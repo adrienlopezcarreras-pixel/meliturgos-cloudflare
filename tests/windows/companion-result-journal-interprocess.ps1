@@ -285,8 +285,22 @@ Write-Output 'RESULT_JOURNAL_ACKNOWLEDGED_AND_REMOVED_BY_NEW_PROCESS'
   if(@(Get-ChildItem -LiteralPath $root -Filter 'observation-fixture.bin.quarantine-*').Count -ne 0){throw 'OBSERVATION_QUARANTINED'}
   $completeAst=$ast.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Complete-ViaExecutionIntent'},$true)
   . ([scriptblock]::Create($completeAst.Extent.Text))
+  # Simulate a process restart after the archive move and before retirement.
+  $script:OwnedExecutionIntent=$null
+  $script:LastGenericReceiptAckId=$null
+  $validRecoveryAck=$script:RecoveryAck
+  $script:RecoveryAck=@{ok=$true}
+  if(Flush-CommandResult){throw 'OBSERVATION_RESTART_LEGACY_ACK_ACCEPTED'}
+  if(-not [IO.File]::Exists($script:ResultJournal+'.intent')){throw 'OBSERVATION_RESTART_INTENT_LOST'}
+  $script:RecoveryAck=$validRecoveryAck.Clone()
+  $script:RecoveryAck.computer_id='wrong'
+  if(Flush-CommandResult){throw 'OBSERVATION_RESTART_WRONG_DEVICE_ACCEPTED'}
+  $script:RecoveryAck=$validRecoveryAck
+  if(!(Flush-CommandResult)){throw 'OBSERVATION_RESTART_RECOVERY_FAILED'}
+  if($script:LastGenericReceiptAckId -cne $obsId){throw 'OBSERVATION_RESTART_ACK_MISSING'}
   Complete-ViaExecutionIntent
   if([IO.File]::Exists($script:ResultJournal+'.intent')){throw 'OBSERVATION_INTENT_REMAINS'}
+  if([Convert]::ToBase64String([IO.File]::ReadAllBytes($obsArchive[0].FullName)) -cne $obsCipher){throw 'OBSERVATION_RESTART_EVIDENCE_CHANGED'}
   if(!(Flush-CommandResult)){throw 'OBSERVATION_ARCHIVE_BLOCKS_FUTURE_CLAIM'}
   Write-Host 'PASS: terminal read-only observation archived byte-identically, matching intent reconciled, no quarantine.'
   # Exercise the real signed receipt reader with DPAPI fixtures, no real network.
