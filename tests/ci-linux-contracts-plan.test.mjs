@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {families,sharedPaths,computeTests,benchmarkTests,deviceSyntax,pathMatches,selectPlan,evolutionPaths,selectCampaigns,evidencePaths,selectEvidenceCampaigns,isolatedFixturePaths,bridgeExactPaths,ownerReviewExactPaths} from '../scripts/ci/linux-contracts-plan.mjs';
+import {families,sharedPaths,computeTests,benchmarkTests,deviceSyntax,pathMatches,selectPlan,evolutionPaths,selectCampaigns,evidencePaths,selectEvidenceCampaigns,isolatedFixturePaths,bridgeExactPaths,ownerReviewExactPaths,max2MandateExactPaths} from '../scripts/ci/linux-contracts-plan.mjs';
 const files=['tests/companion-mcp-readonly.test.mjs','tests/companion-mcp-d1-status.test.mjs','tests/work-example.test.mjs','tests/maintenance/example.test.mjs','tests/contingency-example.test.mjs','tests/gen2/sovereign-regeneration-example.test.mjs','tests/shardvault-ci-single-owner.test.mjs','tests/shardvault-reconstruction-stress.test.mjs'];
 const labInventory=['tests/gen2/max2-policy.test.mjs','tests/gen2/max2-snapshot.test.mjs','tests/gen2/max2-reservation-lab.test.mjs','tests/gen2/max2-reservation-d1-lab.test.mjs','tests/gen2/max2-cloud-tick-lab.test.mjs'];
 const select=(changed,opts={})=>selectPlan(changed,{files:[...files,...labInventory],...opts});
@@ -647,4 +647,21 @@ test('owner-only historical review is automatically qualified using synthetic fi
   assert.ok(combined.tests.includes('tests/computer-companion-api.test.mjs'));
   assert.ok(combined.syntax.includes(ownerReviewExactPaths[0]));
  }
+});
+
+test('MAX2 owner mandate UI triggers exact Linux qualification and remains included in mixed changes',()=>{
+ const entry=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8');
+ for(const path of max2MandateExactPaths){
+  assert.ok(entry.includes("      - '"+path+"'"));
+  assert.deepEqual(selectCampaigns([path]),{linux:true,evolution:false});
+  const p=select([path]);
+  assert.deepEqual(p.families,['exact-max2-owner-mandate']);
+  assert.deepEqual(p.tests,[max2MandateExactPaths[1]]);
+  assert.deepEqual(p.syntax,[max2MandateExactPaths[0]]);
+  assert.equal(p.install,true);assert.equal(p.security,true);
+ }
+ const combined=select([...max2MandateExactPaths,...bridgeExactPaths]);
+ assert.ok(combined.tests.includes(max2MandateExactPaths[1]));
+ assert.ok(combined.syntax.includes(max2MandateExactPaths[0]));
+ assert.ok(combined.tests.includes('tests/exact-candidate-snapshot.test.mjs'));
 });
