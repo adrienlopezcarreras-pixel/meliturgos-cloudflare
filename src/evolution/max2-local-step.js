@@ -52,7 +52,8 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
     jobId:op.jobId,candidateSha:op.candidateSha,canonicalHolder:true,leaseValid:true,maintenanceClear:true,
     localComputeEnabled:m.local_compute_enabled,profile:m.local_compute_profile,backend:'ollama-localhost',
     authenticated:true,activeJobs:m.local_compute_telemetry?.active_jobs,cpuPercent:m.local_compute_telemetry?.cpu_percent,
-    observedAt:m.local_compute_telemetry?.observed_at,gpuAuthorized:readiness.gpu_consent},now()).kind==='LOCAL_ADMISSION_VALIDATED';
+    observedAt:m.local_compute_telemetry?.observed_at,gpuAuthorized:readiness.gpu_consent,
+    observedCpuGuard:m.max2_observed_cpu_guard_contract},now()).kind==='LOCAL_ADMISSION_VALIDATED';
   }
   async function current(){
    const job=await repository.get(op.jobId), records=job?.result_json?.[field]??[];
