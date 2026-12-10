@@ -64,7 +64,7 @@ export function discoverMax2MandateMission(state) {
       OWNER_PROFILE_NOT_LIGHT:'Choisir le profil léger dans COMPANION sur le PC.',
       EFFECTIVE_PROFILE_NOT_LIGHT:'Le profil léger effectif doit être confirmé par COMPANION.',
       CPU_SAMPLE_INVALID:'Attendre une mesure CPU locale valide.',
-      CPU_AT_OR_ABOVE_TARGET:'Le CPU doit être strictement inférieur à 15 %.',
+      CPU_AT_OR_ABOVE_TARGET:'Ancien moteur COMPANION : CPU global inférieur à 15 % requis. Mettre à jour le moteur pour utiliser uniquement la politique COMPANION.',
       IDLE_SLOT_NOT_CONFIRMED:'Aucun calcul actif ne doit être en cours.'
     };
     const detail=admission.reason_detail;
@@ -75,7 +75,7 @@ export function discoverMax2MandateMission(state) {
     const resourceGuidance={
       INSUFFICIENT_FREE_RAM:'Le profil LIGHT exige au moins 2 Gio de mémoire physique disponible (1 Gio pour le calcul, 1 Gio de réserve). Libérer de la mémoire si possible ; la disponibilité sera revérifiée automatiquement.',
       PC_PRIORITY:'Le PC reste prioritaire ; vérifier notamment son alimentation.',
-      PC_CPU_BUSY:'Le CPU est trop occupé. Attendre une nouvelle mesure ; la cible MAX2 reste strictement inférieure à 15 %.',
+      PC_CPU_BUSY:'Le CPU est trop occupé selon la politique de priorité de COMPANION (70 % ou plus). Attendre une nouvelle mesure.',
       COMPUTE_BUSY:'Un calcul local occupe déjà le créneau disponible.',
       COMPUTE_TELEMETRY_STALE:'Attendre une mesure locale récente.',
       COMPUTE_TELEMETRY_MISSING:'Attendre une mesure locale de COMPANION.',
