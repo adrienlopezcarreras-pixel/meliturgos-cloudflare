@@ -328,6 +328,11 @@ try {
   $grant=@{device=$ComputerId;server=$Server;scope='desktop_v2';id=$session}
   $grant | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -LiteralPath $SignedControlGrantPath
   if(Test-SignedCatalogGrant $current $session){throw 'CATALOG_LEGACY_GRANT_EXPANDED'}
+  foreach($badGrant in @('true','false',1,0,@('true'))){
+    $grant.catalog_apps=$badGrant
+    $grant | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -LiteralPath $SignedControlGrantPath
+    if(Test-SignedCatalogGrant $current $session){throw 'CATALOG_NON_BOOLEAN_GRANT_ACCEPTED'}
+  }
   $grant.catalog_apps=$true
   $grant | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -LiteralPath $SignedControlGrantPath
   if(-not (Test-SignedCatalogGrant $current $session)){throw 'CATALOG_EXPLICIT_GRANT_REJECTED'}
