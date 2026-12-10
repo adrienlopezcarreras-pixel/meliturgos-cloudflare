@@ -352,3 +352,27 @@ test('automatic promotion yields only to a fresh exact canonical main synchroniz
   const r=run(data,opts);assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/PUSH_ATTEMPT/);assert.doesNotMatch(r.stdout,/CANDIDATE_SYNC_DEFERRED/);
  }
 });
+
+
+test('promotion coalesces only an exact fresh main-push release wrapper and preserves dispatch fallback',async()=>{
+ const workflow=await read('.github/workflows/mel-candidate-promotion.yml');
+ const start=workflow.indexOf('dispatch_release() {'),end=workflow.indexOf('# Recheck owner control at the last possible point',start);
+ assert.ok(start>=0&&end>start);
+ const block=workflow.slice(start,end).split('\n').map(l=>l.trimStart()).join('\n');
+ const sha='a'.repeat(40),other='b'.repeat(40),repository='adrienlopezcarreras-pixel/meliturgos-cloudflare',repo={full_name:repository};
+ const row={head_sha:sha,head_branch:'main',event:'push',path:'.github/workflows/mel-autonomous-production-release.yml',repository:repo,head_repository:repo,actor:{login:'adrienlopezcarreras-pixel'},status:'in_progress',created_at:new Date(Date.now()-10000).toISOString().replace(/\.\d{3}Z$/,'Z')};
+ const page=(r=row)=>({total_count:1,workflow_runs:[r]});
+ const run=(data,{live=sha,apiFail=false}={})=>spawnSync('bash',['-c',
+  'set -euo pipefail\n'+
+  'git(){ printf "%s\\trefs/heads/main\\n" "$MOCK_LIVE"; }\n'+
+  'gh(){ [ "$MOCK_FAIL" = 0 ] || return 1; printf "%s\\n" "$MOCK_RUNS"; }\n'+
+  'curl(){ printf 204; }\n'+block+'\ndispatch_release\n'
+ ],{encoding:'utf8',env:{...process.env,CAND:sha,GITHUB_REPOSITORY:repository,GH_TOKEN:'fixture',RUNNER_TEMP:'/tmp',MOCK_LIVE:live,MOCK_FAIL:apiFail?'1':'0',MOCK_RUNS:JSON.stringify(data)},timeout:5000});
+ for(const status of ['queued','in_progress','pending','requested','waiting']){
+  const r=run(page({...row,status}));assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/PRODUCTION_RELEASE_DEFERRED_TO_ACTIVE_MAIN_PUSH/);assert.doesNotMatch(r.stdout,/PRODUCTION_RELEASE_DISPATCH_ACKNOWLEDGED/);
+ }
+ for(const [data,opts] of [[page(),{live:other}],[page(),{apiFail:true}],[page({...row,head_sha:other}),{}],[page({...row,status:'completed'}),{}],[page({...row,event:'workflow_dispatch'}),{}],[page({...row,actor:{login:'foreign-actor'}}),{}],[page({...row,actor:null}),{}],[page({...row,path:'.github/workflows/other.yml'}),{}],[page({...row,head_repository:{full_name:'foreign/repo'}}),{}],[page({...row,created_at:'2020-01-01T00:00:00Z'}),{}],[{total_count:2,workflow_runs:[row]},{}],[{total_count:0,workflow_runs:[]},{}]]){
+  const r=run(data,opts);assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/PRODUCTION_RELEASE_DISPATCH_ACKNOWLEDGED http=204/);assert.doesNotMatch(r.stdout,/PRODUCTION_RELEASE_DEFERRED/);
+ }
+ assert.ok(block.indexOf('PRODUCTION_RELEASE_DEFERRED_TO_ACTIVE_MAIN_PUSH')<block.indexOf('/dispatches'));
+});
