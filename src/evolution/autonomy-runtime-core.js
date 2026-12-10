@@ -1038,6 +1038,12 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
   // proof, Council round, repair mutation or Mentor fallback.
   if(job){
     const preparation=only?await prepareMax2TeacherFromScheduler({env,job,runtimeLeaseOwner,signal:runtimeSignal,fetchImpl}):null;
+    // A one-click intent is consumed once, against the selected canonical
+    // mission, by this same lease holder. No new scheduler or automatic enable.
+    if(only&&!preparation&&job.status==='TEACHER_APPROVED'){
+      const {consumeMax2OneClickIntent}=await import('./max2-one-click-consumer.js');
+      await consumeMax2OneClickIntent({env,job,runtimeLeaseOwner,signal:runtimeSignal});
+    }
     const pilot=preparation||await runMax2RuntimeHandoff({env,job,runtimeLeaseOwner,signal:runtimeSignal,fetchImpl});
     runtimeSignal?.throwIfAborted();
     if(pilot.handled){
