@@ -44,3 +44,11 @@ test('stale heartbeat and stale queue remain distinguishable',async t=>{
  f.db.prepare('UPDATE computer_devices SET metadata=?').run(JSON.stringify({command_queue_diag:{state:'idle',received_at:now-30000}}));
  assert.equal((await f.run()).queue_state,'UNKNOWN_OR_STALE');
 });
+
+test('HTTP diagnostics expose only status and bounded numeric Cloudflare error codes',async()=>{
+ const r=await readLeaseDiagnosis({...config,fetchImpl:async()=>Response.json({errors:[{code:10000,message:'SECRET_SQL'},{code:10000},{code:'TOKEN'},{code:-1},{code:7400}]},{status:403})});
+ assert.deepEqual(r,{ok:false,code:'DIAGNOSTIC_HTTP_FAILED',http_status:403,cloudflare_codes:[10000,7400]});
+ assert.doesNotMatch(JSON.stringify(r),/SECRET_SQL|TOKEN/);
+ const plain=await readLeaseDiagnosis({...config,fetchImpl:async()=>new Response('PRIVATE',{status:502})});
+ assert.deepEqual(plain,{ok:false,code:'DIAGNOSTIC_HTTP_FAILED',http_status:502,cloudflare_codes:[]});
+});
