@@ -1470,7 +1470,6 @@ export const mainSpecializedPaths = {
     ".github/workflows/mel-self-audit-supervisor-ci.yml"
   ],
   "mel-media-02-ci": [
-    "audit/final-hardening-cleanup-20261007",
     "src/media/**",
     "src/capabilities/creative-media-capabilities.js",
     "src/capabilities/default-bus.js",
@@ -1491,7 +1490,6 @@ export const mainSpecializedPaths = {
     ".github/workflows/workers-ai-zero-cost-proof-refresh.yml"
   ],
   "shardvault-ci": [
-    "fix/shardvault-*",
     "src/continuity/shardvault-runtime.js",
     "src/continuity/shardvault-memory-export.js",
     "src/continuity/sovereign-regeneration-bundle.js",

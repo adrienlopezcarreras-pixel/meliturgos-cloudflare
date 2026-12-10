@@ -599,6 +599,9 @@ test('Media workflow-definition-only changes qualify before merge, without repea
  assert.deepEqual(patterns,family.paths.filter(p=>p!==path));
  assert.doesNotMatch(push,/branches:\n      - main\n/);
  assert.deepEqual(mainSpecializedPaths['mel-media-02-ci'],patterns);
+ assert.equal(mainSpecializedPaths['shardvault-ci'].length,18);
+ assert.equal(mainSpecializedPaths['mel-media-02-ci'].length,18);
+ assert.ok(!Object.values(mainSpecializedPaths).flat().some(p=>p.startsWith('audit/')||p.startsWith('fix/')));
  assert.match(legacy,/^  workflow_dispatch:/m);
  assert.match(legacy,/run: npm test/);
 });
@@ -736,7 +739,7 @@ test('one main specialized entry owns the four original exact path sets and keep
  assert.equal(selectMainSpecialized([],{files}).families.length,4);
  assert.throws(()=>selectMainSpecialized(['src/continuity/shardvault-runtime.js'],{files:[]}),/missing test glob/);
  assert.equal((entry.match(/run: npm ci/g)||[]).length,1);
- assert.equal((entry.match(/run\('npm',\['test'\]\)/g)||[]).length,1);
+ assert.equal((entry.match(/run\('npm',\['test'\],/g)||[]).length,1);
  assert.match(entry,/uses: \.\/\.github\/workflows\/companion-auth-bootstrap-ci\.yml/);
  assert.match(entry,/checkout SHA mismatch/);
  assert.match(entry,/permissions:\n  contents: read/);
