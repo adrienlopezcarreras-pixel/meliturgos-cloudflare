@@ -1,5 +1,8 @@
 name: Publish externally signed Companion (owner only)
 on:
+  pull_request:
+    paths:
+      - '.github/workflows/publish-external-companion-93e20309.yml'
   workflow_dispatch:
     inputs:
       draft_id:
@@ -16,8 +19,40 @@ concurrency:
   group: companion-external-signed-93e20309
   cancel-in-progress: false
 jobs:
+  qualify:
+    if: github.event_name == 'pull_request'
+    runs-on: windows-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Parse publication PowerShell and assert read-only PR gate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $p = '.github/workflows/publish-external-companion-93e20309.yml'
+          $yaml = Get-Content -Raw -LiteralPath $p
+          $marker = '      - name: Validate owner draft, qualify native signatures and publish'
+          $offset = $yaml.IndexOf($marker,[StringComparison]::Ordinal)
+          if ($offset -lt 0) { throw 'PUBLICATION_TEST_MARKER_MISSING' }
+          $lines = ($yaml.Substring($offset) -split '\r?\n')
+          $run = [Array]::IndexOf($lines,'        run: |')
+          if ($run -lt 0) { throw 'PUBLICATION_TEST_SCRIPT_MISSING' }
+          $body = (($lines | Select-Object -Skip ($run+1) | ForEach-Object { if ($_ -ne '') { if (!$_.StartsWith('          ')) { throw 'PUBLICATION_TEST_INDENT' }; $_.Substring(10) } }) -join "`n")
+          $tokens = $null; $errors = $null
+          [void][Management.Automation.Language.Parser]::ParseInput($body,[ref]$tokens,[ref]$errors)
+          if (@($errors).Count) { $errors | Out-String | Write-Host; throw 'PUBLICATION_TEST_PARSE_FAILED' }
+          if (!$yaml.Contains("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner")) { throw 'PUBLICATION_TEST_OWNER_GATE' }
+          foreach ($pin in @('8305e199edf220bbbab189934a9dae570eb5c171815193eadee76d8e66bad50a','339f449ee3f23cd40e6284b818a371854d86b6f189400cefd368a1c4d3dafdda','bedc7d1fa88421fc931c9a7f164d98228205e0d54ce8d071e5ec77b683b5bd41')) {
+            if (!$yaml.Contains($pin)) { throw 'PUBLICATION_TEST_PIN_MISSING' }
+          }
+          if ($body.IndexOf('EXTERNAL_RELEASE_READBACK_MISMATCH') -lt 0 -or $body.IndexOf('EXTERNAL_RELEASE_READBACK_MISMATCH') -ge $body.IndexOf('--method PATCH')) { throw 'PUBLICATION_TEST_READBACK_ORDER' }
+          Write-Host 'EXTERNAL_PUBLICATION_SCRIPT_SYNTAX_AND_GATE=PASS'
   publish:
-    if: github.ref == 'refs/heads/main' && github.actor == github.repository_owner && inputs.approval == 'PUBLISH_EXTERNAL_COMPANION_93E20309'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && inputs.approval == 'PUBLISH_EXTERNAL_COMPANION_93E20309'
     runs-on: windows-latest
     timeout-minutes: 12
     permissions:
@@ -95,7 +130,11 @@ jobs:
           $engine = Join-Path $stage 'MEL-Computer-Companion.ps1'
           if ((Hash $engine) -cne $env:ENGINE_SHA256) { throw 'EXTERNAL_RELEASE_ENGINE_PIN_MISMATCH' }
           $raw = [IO.File]::ReadAllBytes($engine)
-          $source = [IO.File]::ReadAllBytes((Join-Path $PWD 'assets/MEL-Computer-Companion.ps1'))
+          # Read the Git blob, not a Windows checkout that may translate LF to CRLF.
+          $sourcePath = Join-Path $work 'source-engine.bin'
+          git show "${env:SOURCE_SHA}:assets/MEL-Computer-Companion.ps1" > $sourcePath
+          if ($LASTEXITCODE -or (Hash $sourcePath) -cne '8e5f04d029c6bed3d2b8d309c2562722bac0c62ae1612a66ad7ca1e77008b196') { throw 'EXTERNAL_RELEASE_SOURCE_BLOB_MISMATCH' }
+          $source = [IO.File]::ReadAllBytes($sourcePath)
           $h = [Security.Cryptography.SHA256]::Create()
           try {
             if ($raw.Length -le $source.Length -or
