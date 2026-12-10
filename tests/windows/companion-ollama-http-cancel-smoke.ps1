@@ -137,16 +137,19 @@ $script:CpuSampleIndex=0
 $script:CpuSamples=@(,@(0L,0L,0L);,@(90L,100L,0L);,@(180L,200L,0L);,@(270L,300L,0L))
 if((CallCpuMock 25).message.content -ne 'MOCK_OK'){throw 'LIGHT_CPU_VALID_ANSWER_LOST'}
 $script:CpuSampleIndex=0
-$script:CpuSamples=@(,@(0L,0L,0L);,@(85L,100L,0L))
+$script:CpuSamples=@(,@(0L,0L,0L);,@(75L,100L,0L);,@(150L,200L,0L);,@(225L,300L,0L))
+if((CallCpuMock 25).message.content -ne 'MOCK_OK'){throw 'ORDINARY_PC_LOAD_WRONGLY_BLOCKED'}
+$script:CpuSampleIndex=0
+$script:CpuSamples=@(,@(0L,0L,0L);,@(30L,100L,0L))
 ExpectCode 'SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED' {CallCpuMock 25}
 $script:CpuSampleIndex=0
-$script:CpuSamples=@(,@(0L,0L,0L);,@(90L,100L,0L);,@(170L,200L,0L))
+$script:CpuSamples=@(,@(0L,0L,0L);,@(90L,100L,0L);,@(120L,200L,0L))
 ExpectCode 'SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED' {CallCpuMock 1600}
 $script:CpuSampleIndex=0
 $script:CpuSamples=@(,@(0L,0L,0L);,@(0L,0L,0L))
 ExpectCode 'SOVEREIGNTY_AI_LOCAL_CPU_SAMPLE_UNAVAILABLE' {CallCpuMock 25}
 $script:CpuSampleIndex=0
-$script:CpuSamples=@(,@(0L,0L,0L);,@(90L,100L,0L);,@(175L,200L,0L))
+$script:CpuSamples=@(,@(0L,0L,0L);,@(90L,100L,0L);,@(120L,200L,0L))
 ExpectCode 'SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED' {CallCpuMock 25}
 # The added preflight sample must not open a stale-authority POST window.
 $script:AuthorityChecks=0
@@ -162,7 +165,7 @@ try {
 } finally {$preflightAuthorityServer.Dispose()}
 # Also prove the exact-boundary CPU refusal sends no HTTP request.
 $script:CpuSampleIndex=0
-$script:CpuSamples=@(,@(0L,0L,0L);,@(85L,100L,0L))
+$script:CpuSamples=@(,@(0L,0L,0L);,@(30L,100L,0L))
 $preflightCpuServer=[MelMockOllama]::new(25)
 try {
   ExpectCode 'SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED' {
