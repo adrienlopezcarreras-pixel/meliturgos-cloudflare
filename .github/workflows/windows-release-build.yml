@@ -213,6 +213,10 @@ on:
         required: true
         default: false
         type: boolean
+      expected_signer_thumbprint:
+        description: Independently approved signing certificate thumbprint (uppercase hex; required for signed release)
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -392,6 +396,7 @@ jobs:
         shell: pwsh
         env:
           REQUESTED_SHA: ${{ inputs.expected_sha }}
+          APPROVED_SIGNER: ${{ inputs.expected_signer_thumbprint }}
         run: |
           if ($env:GITHUB_EVENT_NAME -ne 'workflow_dispatch' -or
               $env:GITHUB_REF -ne 'refs/heads/main' -or
@@ -401,6 +406,9 @@ jobs:
           if ($env:REQUESTED_SHA -notmatch '^[0-9a-fA-F]{40}$' -or
               $env:REQUESTED_SHA.ToLowerInvariant() -ne $env:GITHUB_SHA.ToLowerInvariant()) {
             throw 'WINDOWS_SIGN_CURRENT_MAIN_SHA_REQUIRED'
+          }
+          if ($env:APPROVED_SIGNER -cnotmatch '^[0-9A-F]{40}$') {
+            throw 'WINDOWS_SIGN_EXPECTED_SIGNER_REQUIRED'
           }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -835,6 +843,29 @@ jobs:
           ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA" -PackagePreparedUnsigned
           if ((Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash -cne $hash) { throw 'WINDOWS_UNSIGNED_STAGE_EXE_CHANGED' }
 
+      - name: Reject unapproved PFX signer and malformed PFX without changing package bytes
+        if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
+        shell: pwsh
+        run: |
+          $stage = ".windows-release/MEL-Windows-$env:RELEASE_VERSION"
+          $before = @(Get-ChildItem -LiteralPath $stage -File | Sort-Object Name | ForEach-Object {
+            $_.Name + ':' + (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+          }) -join ';'
+          foreach ($case in @(
+            @{pin='';error='WINDOWS_SIGN_EXPECTED_SIGNER_REQUIRED'},
+            @{pin=('A' * 40);error='WINDOWS_SIGN_PFX_IMPORT_FAILED'}
+          )) {
+            $caught = $null
+            try {
+              ./scripts/sign-windows-release.ps1 -StageDir $stage -PfxBase64 'not-a-pfx' -PfxPassword 'synthetic-only' -ExpectedSignerThumbprint $case.pin
+            } catch { $caught = $_.Exception.Message }
+            if ($caught -cne $case.error) { throw 'WINDOWS_SIGN_NEGATIVE_FIXTURE_FAILED' }
+          }
+          $after = @(Get-ChildItem -LiteralPath $stage -File | Sort-Object Name | ForEach-Object {
+            $_.Name + ':' + (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+          }) -join ';'
+          if ($before -cne $after) { throw 'WINDOWS_SIGN_NEGATIVE_FIXTURE_CHANGED_STAGE' }
+
       - name: Prove external signing finalization fails closed without signed provenance
         if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
         shell: pwsh
@@ -935,8 +966,9 @@ jobs:
         env:
           MEL_WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.MEL_WINDOWS_SIGNING_PFX_BASE64 }}
           MEL_WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.MEL_WINDOWS_SIGNING_PFX_PASSWORD }}
+          APPROVED_SIGNER: ${{ inputs.expected_signer_thumbprint }}
         run: |
-          ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA" -Sign
+          ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA" -Sign -ExpectedSignerThumbprint $env:APPROVED_SIGNER
 
       - name: Verify native receipt components in the exact packaged executable
         if: needs.contract.outputs.package == 'true'

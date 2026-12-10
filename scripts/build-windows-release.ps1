@@ -277,7 +277,8 @@ if ($Sign) {
   $password = [string]$env:MEL_WINDOWS_SIGNING_PFX_PASSWORD
   if ([string]::IsNullOrWhiteSpace($pfx)) { throw "WINDOWS_SIGN_PFX_MISSING" }
   if ([string]::IsNullOrWhiteSpace($password)) { throw "WINDOWS_SIGN_PASSWORD_MISSING" }
-  & (Join-Path $PSScriptRoot "sign-windows-release.ps1") -StageDir $stage -PfxBase64 $pfx -PfxPassword $password
+  if ($ExpectedSignerThumbprint -cnotmatch '^[0-9A-F]{40}$') { throw "WINDOWS_SIGN_EXPECTED_SIGNER_REQUIRED" }
+  & (Join-Path $PSScriptRoot "sign-windows-release.ps1") -StageDir $stage -PfxBase64 $pfx -PfxPassword $password -ExpectedSignerThumbprint $ExpectedSignerThumbprint
 }
 
 if ($PrepareForExternalSigning) {

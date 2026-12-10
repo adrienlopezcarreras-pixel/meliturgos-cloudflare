@@ -1,7 +1,8 @@
 param(
   [Parameter(Mandatory=$true)][string]$StageDir,
   [Parameter(Mandatory=$true)][string]$PfxBase64,
-  [Parameter(Mandatory=$true)][string]$PfxPassword
+  [Parameter(Mandatory=$true)][string]$PfxPassword,
+  [string]$ExpectedSignerThumbprint = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -10,30 +11,62 @@ Set-StrictMode -Version Latest
 if (-not (Test-Path -LiteralPath $StageDir -PathType Container)) { throw "WINDOWS_SIGN_STAGE_MISSING" }
 if ([string]::IsNullOrWhiteSpace($PfxBase64)) { throw "WINDOWS_SIGN_PFX_MISSING" }
 if ([string]::IsNullOrWhiteSpace($PfxPassword)) { throw "WINDOWS_SIGN_PASSWORD_MISSING" }
+if ($ExpectedSignerThumbprint -cnotmatch '^[0-9A-F]{40}$') { throw 'WINDOWS_SIGN_EXPECTED_SIGNER_REQUIRED' }
+$stage = Get-Item -LiteralPath $StageDir -Force
+if (($stage.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'WINDOWS_SIGN_STAGE_INVALID' }
+$targets = @(
+  Get-ChildItem -LiteralPath $stage.FullName -Filter *.ps1 -File
+  Get-ChildItem -LiteralPath $stage.FullName -Filter *.exe -File
+)
+foreach ($name in @('MEL-Companion.exe','MEL-Computer-Companion.ps1','Update-MEL-Computer-Companion.ps1')) {
+  if (@($targets | Where-Object { $_.Name -ceq $name }).Count -ne 1) { throw 'WINDOWS_SIGN_REQUIRED_TARGET_MISSING' }
+}
+foreach ($file in $targets) {
+  if (($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or $file.Length -le 0) {
+    throw 'WINDOWS_SIGN_TARGET_INVALID'
+  }
+}
 
-$tempRoot = if ([string]::IsNullOrWhiteSpace([string]$env:RUNNER_TEMP)) { [IO.Path]::GetTempPath() } else { [string]$env:RUNNER_TEMP }
-$tempPfx = Join-Path $tempRoot "mel-windows-signing.pfx"
+# No exportable key or PFX file on disk. UserKeySet is needed by Authenticode;
+# do not request PersistKeySet. Dispose the certificate even on failure.
+$cert = $null
+$pfxBytes = $null
 try {
-  [IO.File]::WriteAllBytes($tempPfx, [Convert]::FromBase64String($PfxBase64))
-  $secure = ConvertTo-SecureString -String $PfxPassword -AsPlainText -Force
-  $cert = New-Object Security.Cryptography.X509Certificates.X509Certificate2(
-    $tempPfx,
-    $secure,
-    ([Security.Cryptography.X509Certificates.X509KeyStorageFlags]::UserKeySet -bor
-     [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::Exportable)
-  )
+  if ($PfxBase64.Length -gt 4MB) { throw 'WINDOWS_SIGN_PFX_LIMIT' }
+  try {
+    $pfxBytes = [Convert]::FromBase64String($PfxBase64)
+    $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new(
+      $pfxBytes, $PfxPassword,
+      [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::UserKeySet)
+  } catch { throw 'WINDOWS_SIGN_PFX_IMPORT_FAILED' }
   if (-not $cert.HasPrivateKey) { throw "WINDOWS_SIGN_PRIVATE_KEY_MISSING" }
-
-  $targets = @(
-    Get-ChildItem -LiteralPath $StageDir -Filter *.ps1 -File
-    Get-ChildItem -LiteralPath $StageDir -Filter *.exe -File
-  )
+  if ($cert.Thumbprint.ToUpperInvariant() -cne $ExpectedSignerThumbprint) { throw 'WINDOWS_SIGN_UNEXPECTED_SIGNER' }
+  $now = [DateTime]::UtcNow
+  if ($now -lt $cert.NotBefore.ToUniversalTime() -or $now -ge $cert.NotAfter.ToUniversalTime()) {
+    throw 'WINDOWS_SIGN_CERTIFICATE_TIME_INVALID'
+  }
+  $eku = @($cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.37' })
+  if ($eku.Count -ne 1) { throw 'WINDOWS_SIGN_CODE_SIGNING_EKU_REQUIRED' }
+  $purposes = @(([Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]$eku[0]).EnhancedKeyUsages |
+    ForEach-Object { $_.Value })
+  if ($purposes -notcontains '1.3.6.1.5.5.7.3.3') { throw 'WINDOWS_SIGN_CODE_SIGNING_EKU_REQUIRED' }
   foreach ($file in $targets) {
-    $sig = Set-AuthenticodeSignature -FilePath $file.FullName -Certificate $cert -HashAlgorithm SHA256
-    if ($sig.Status -ne 'Valid') { throw "WINDOWS_SIGN_FAILED:$($file.Name):$($sig.Status)" }
+    $sig = Set-AuthenticodeSignature -LiteralPath $file.FullName -Certificate $cert -HashAlgorithm SHA256
+    if ($sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate -or
+        $sig.SignerCertificate.Thumbprint.ToUpperInvariant() -cne $ExpectedSignerThumbprint) {
+      throw 'WINDOWS_SIGN_FAILED'
+    }
+  }
+  # Re-read all completed signatures before the builder calculates the manifest.
+  foreach ($file in $targets) {
+    $sig = Get-AuthenticodeSignature -LiteralPath $file.FullName
+    if ($sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate -or
+        $sig.SignerCertificate.Thumbprint.ToUpperInvariant() -cne $ExpectedSignerThumbprint) {
+      throw 'WINDOWS_SIGN_POST_VERIFY_FAILED'
+    }
   }
 }
 finally {
-  if ($null -ne $cert) { try { $cert.Dispose() } catch {} }
-  if (Test-Path -LiteralPath $tempPfx) { Remove-Item -Force $tempPfx }
+  if ($null -ne $cert) { $cert.Dispose() }
+  if ($null -ne $pfxBytes) { [Array]::Clear($pfxBytes,0,$pfxBytes.Length) }
 }

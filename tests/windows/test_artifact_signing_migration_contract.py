@@ -53,6 +53,20 @@ class SigningMigrationBaseline(unittest.TestCase):
         self.assertIn("Get-AuthenticodeSignature", w)
         self.assertIn("WINDOWS_RELEASE_SIGNATURE_INVALID", w)
 
+    def test_pfx_signer_is_pinned_before_private_key_use(self):
+        s, b, w = self.sign, self.build, self.workflow
+        self.assertIn("ExpectedSignerThumbprint", s)
+        self.assertLess(s.index("WINDOWS_SIGN_UNEXPECTED_SIGNER"), s.index("Set-AuthenticodeSignature"))
+        self.assertIn("WINDOWS_SIGN_CODE_SIGNING_EKU_REQUIRED", s)
+        self.assertIn("WINDOWS_SIGN_CERTIFICATE_TIME_INVALID", s)
+        self.assertIn("WINDOWS_SIGN_POST_VERIFY_FAILED", s)
+        self.assertNotIn("WriteAllBytes", s)
+        self.assertNotIn("::Exportable", s)
+        self.assertIn("[Array]::Clear", s)
+        self.assertIn("-ExpectedSignerThumbprint $ExpectedSignerThumbprint", b)
+        self.assertIn("-ExpectedSignerThumbprint $env:APPROVED_SIGNER", w)
+        self.assertIn("WINDOWS_SIGN_NEGATIVE_FIXTURE_CHANGED_STAGE", w)
+
     def test_external_release_rejects_mixed_signers(self):
         b = self.build
         self.assertIn("WINDOWS_EXTERNAL_SIGN_SIGNER_MISSING", b)
