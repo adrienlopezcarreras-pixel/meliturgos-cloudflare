@@ -80,6 +80,21 @@ class SigningMigrationBaseline(unittest.TestCase):
         self.assertIn("WINDOWS_EMBEDDED_ENGINE_PACKAGE_BYTES_MATCH", w)
         self.assertIn("GetRawConstantValue()", w)
 
+    def test_local_store_signing_preserves_pinned_stage_and_engine(self):
+        s = self.sign
+        for marker in (
+            "WINDOWS_SIGN_LOCAL_MODE_CONFLICT",
+            "WINDOWS_SIGN_LOCAL_DIGESTS_REQUIRED",
+            "WINDOWS_SIGN_LOCAL_PROOF_MISMATCH",
+            "WINDOWS_SIGN_LOCAL_INVENTORY_INVALID",
+            "WINDOWS_SIGN_LOCAL_INPUT_CHANGED",
+        ):
+            self.assertLess(s.index(marker), s.index("Set-AuthenticodeSignature"))
+        self.assertIn(r"Cert:\CurrentUser\My\$ExpectedSignerThumbprint", s)
+        self.assertIn("if ($PreserveSignedEngine -and $file.Name -ceq $engineName) { continue }", s)
+        self.assertLess(s.index("WINDOWS_SIGN_LOCAL_INPUT_CHANGED"), s.index(r"Cert:\CurrentUser"))
+        self.assertNotIn("Export-PfxCertificate", s)
+
     def test_external_release_rejects_mixed_signers(self):
         b = self.build
         self.assertIn("WINDOWS_EXTERNAL_SIGN_SIGNER_MISSING", b)
