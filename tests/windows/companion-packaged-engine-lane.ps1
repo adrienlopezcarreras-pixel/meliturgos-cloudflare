@@ -190,7 +190,7 @@ try {
   # Full marker-to-native adapter in an independent fixture, only in a
   # nonzero Windows session. No real input, peer, signing or owner grant.
   foreach ($name in @('New-ViaLocalPreflightNonce','Get-ViaLocalPreflightState','Seal-ViaLocalImmediatePreflight',
-      'Consume-ViaLocalImmediatePreflight','New-ViaLocalPendingBinding','Start-ViaLocalImmediateProducerAdmission',
+      'Consume-ViaLocalImmediatePreflight','New-ViaLocalPendingBinding','Start-ViaLocalImmediateProducerAdmission','Get-ViaLocalImmediateTerminalEvidence',
       'Test-ViaLocalSlotQuarantined','Test-ViaExecutionIntentPending','Save-CommandResult')) {
     $def=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true))
     if ($def.Count -ne 1) { throw "PACKAGED_MARKER_FUNCTION_MISSING:$name" }
@@ -241,6 +241,28 @@ try {
     Assert-True ((Invoke-Internal $next $preparedJournal ([object[]]@($lease))) -eq 2) 'PACKAGED_V2_ACTUAL_MARKER_TO_BEGIN'
     Assert-True ((Invoke-Internal $complete $actualProducer $terminalArgs) -eq 2) 'PACKAGED_V2_ACTUAL_MARKER_TO_COMPLETE'
     Assert-True ([Convert]::ToBase64String([IO.File]::ReadAllBytes($marker)) -ceq $before) 'PACKAGED_V2_MARKER_NEVER_REMOVED'
+    # Read-only historical consultation uses the same original marker even
+    # after its freshness interval. The test verifier is synthetic only.
+    $historyQuery=New-Internal $queryType ([object[]]@(('d'*64),$fields.action_id,[int]1,$sealed.payload_sha256,$sealed.target_sha256,$sealed.context_sha256))
+    $historyMethod=Get-MethodExact $journalType 'ReadVerifiedPreparedTerminal'
+    $historyVerifierType=$historyMethod.GetParameters()[5].ParameterType
+    $expectedEvidence=[Convert]::ToBase64String($evidence)
+    $fixtureVerifier={
+      param($candidate)
+      $method=$candidate.GetType().GetMethod('CopyEvidence',[Reflection.BindingFlags]'Instance,NonPublic,Public')
+      return ([Convert]::ToBase64String([byte[]]$method.Invoke($candidate,@())) -ceq $expectedEvidence)
+    }.GetNewClosure()
+    $historyVerifier=[Management.Automation.LanguagePrimitives]::ConvertTo($fixtureVerifier,$historyVerifierType)
+    $markerHash=(Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash.ToLowerInvariant()
+    $lease.Dispose();$lease=$null
+    $history=Get-ViaLocalImmediateTerminalEvidence $preparedJournal $historyQuery $historyVerifier $markerHash $fields.native_sha256 $fields.engine_sha256
+    Assert-True ($history.GetType().GetField('Revision',$flags).GetValue($history) -eq 2) 'PACKAGED_V2_HISTORICAL_MARKER_TO_NATIVE_RECEIPT'
+    $denied=$false
+    try { Get-ViaLocalImmediateTerminalEvidence $preparedJournal $historyQuery $historyVerifier ('9'*64) $fields.native_sha256 $fields.engine_sha256 | Out-Null }
+    catch { if ($_.Exception.Message -cne 'VIA_IMMEDIATE_HISTORY_MARKER_PIN') { throw };$denied=$true }
+    Assert-True $denied 'PACKAGED_V2_HISTORICAL_MARKER_PIN_MISMATCH'
+    Assert-True ([Convert]::ToBase64String([IO.File]::ReadAllBytes($marker)) -ceq $before) 'PACKAGED_V2_HISTORICAL_MARKER_UNCHANGED'
+
   } else {
     Write-Host 'PACKAGED_V2_MARKER_ADAPTER_INTERACTIVE_CASE_SKIPPED_SESSION_ZERO'
   }
