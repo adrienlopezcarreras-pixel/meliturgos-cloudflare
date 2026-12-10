@@ -81,11 +81,27 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
    const holder=await db.prepare(SINGLE_FLIGHT_AUTONOMY_JOB_SQL).first();
    return a.allowed&&a.workerSha===identity.workerSha&&a.ownerControlVersion===identity.ownerControlVersion&&holder?.id===j.id&&!signal?.aborted;
   }
-  async function candidateHead(){
+  async function readHead(){
    const reader=createGitHubCodeReader({repository:request.candidate.repository,branch:request.candidate.branch,
      token:String(env.MEL_GITHUB_TOKEN||''),fetchImpl});
    const head=await reader.head();
-   return head.remote_verified===true&&head.sha===identity.candidateSha;
+   return head.remote_verified===true&&exactSha(head.sha)?head.sha:null;
+  }
+  async function candidateHead(){return await readHead()===identity.candidateSha;}
+  async function archiveStale(j,head){
+   if(!exactSha(head)||head===identity.candidateSha||!await authorized(j))return wait('MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED');
+   const result={...j.result_json},plan={...j.plan_json};
+   const history=Array.isArray(result.teacher_bridge_history)?result.teacher_bridge_history:[];
+   if(history.length>=20)return wait('MAX2_LOCAL_TEACHER_HISTORY_FULL');
+   const at=new Date().toISOString();
+   result.teacher_bridge_history=[...history,{...result.teacher_bridge,status:'STALE',stale_at:at,
+      stale_reason:'CANDIDATE_SHA_DRIFT',current_candidate_sha:head}];
+   result.teacher_bridge=null;
+   plan.revision={requested_at:at,previous_request_id:identity.requestId,previous_target_sha:identity.candidateSha,
+     current_candidate_sha:head,reason:'TEACHER_REQUEST_STALE_SHA',reuse_council_preflight:true};
+   const saved=await repository.update(j.id,{status:'QUEUED',result_json:result,plan_json:plan,error:null},{expected:j});
+   if(saved?.status!=='QUEUED'||saved.result_json?.teacher_bridge!==null)return wait('MAX2_LOCAL_TEACHER_STALE_WRITE_UNVERIFIED');
+   return {...wait('MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED'),kind:'LOCAL_TEACHER_STALE_ARCHIVED',advanced:true};
   }
   async function ready(){
    const {j}=await current();
@@ -115,7 +131,10 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
     return wait('MAX2_LOCAL_TEACHER_RESULT_UNVERIFIED');
    const answer=parseLocalTeacherVerdict(result.outputs[0].text);
    if(!answer)return wait('MAX2_LOCAL_TEACHER_VERDICT_INVALID');
-   if(!await candidateHead()||!await authorized(j))return wait('MAX2_LOCAL_TEACHER_CANDIDATE_OR_AUTHORITY_CHANGED');
+   const head=await readHead();
+   if(!head)return wait('MAX2_LOCAL_TEACHER_CANDIDATE_UNVERIFIED');
+   if(head!==identity.candidateSha)return archiveStale(j,head);
+   if(!await authorized(j))return wait('MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED');
    const resultDigest=await planSha256(row.result_json);
    // Use the existing exact-review transition with the scoped canonical repo;
    // only the correlated persisted Ollama response can supply the verdict.
@@ -137,7 +156,9 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
   if(!await authorized(initial.j))return wait('MAX2_LOCAL_TEACHER_AUTHORITY_REQUIRED');
   if(initial.record)return observe();
   if(initial.records.length>=8)return wait('MAX2_LOCAL_TEACHER_JOURNAL_FULL');
-  if(!await candidateHead())return wait('MAX2_LOCAL_TEACHER_CANDIDATE_CHANGED');
+  const head=await readHead();
+  if(!head)return wait('MAX2_LOCAL_TEACHER_CANDIDATE_UNVERIFIED');
+  if(head!==identity.candidateSha)return archiveStale(initial.j,head);
   if(!await ready())return wait('MAX2_LOCAL_TEACHER_COMPUTE_WAIT');
   const execute=createPeriodicCompanionReceiptStore(db,'ai').createExecutor({DB:db},{
     sourceSha:identity.workerSha,deviceId:spec.deviceId,timeoutMs:40000,
