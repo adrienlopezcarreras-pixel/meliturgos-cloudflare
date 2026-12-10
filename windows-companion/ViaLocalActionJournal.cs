@@ -629,11 +629,11 @@ internal sealed class ViaLocalActionJournal
     // independently pinned by the authorized native host, never by a query.
     // This is not a reconciliation authorization or an action admission.
     internal TerminalCandidate ReadImmediateMarkerTerminal(string approvedMarkerHash,
-        string approvedDevice,int approvedEnginePID,int approvedSession,
+        string approvedDevice,int approvedEnginePID,int approvedSession,string approvedClientHash,
         ViaLocalActionReceiptContract.Query query,string currentNativeHash,string currentEngineHash)
     {
         if(!Hex(approvedMarkerHash,64)||approvedDevice==null||approvedDevice.Length==0||
-            approvedEnginePID<=0||approvedSession<=0||!Hex(currentNativeHash,64)||
+            approvedEnginePID<=0||approvedSession<=0||!Hex(approvedClientHash,64)||!Hex(currentNativeHash,64)||
             !Hex(currentEngineHash,64)||currentNativeHash==currentEngineHash)
             throw new ArgumentException("LOCAL_IMMEDIATE_MARKER_PIN");
         string directory=Path.GetDirectoryName(laneLock);
@@ -675,7 +675,7 @@ internal sealed class ViaLocalActionJournal
                 var b=ViaLocalOnDemandActivation.Build(pair.Item1,pair.Item2);
                 if(schema!="via.native-local-pending-binding.v2"||state!="PREPARED_UNCERTAIN_NO_REPLAY"||
                     mode!="LOCAL_ONLY"||device!=approvedDevice||pid!=approvedEnginePID||session!=approvedSession||
-                    session!=pair.Item1.Session||attempt!=1||action!=b.ActionId||payload!=b.PayloadHash||
+                    session!=pair.Item1.Session||pair.Item2.ClientHash!=approvedClientHash||attempt!=1||action!=b.ActionId||payload!=b.PayloadHash||
                     target!=b.TargetHash||context!=b.ContextHash||issued<pair.Item2.Observed/1000||
                     issued>(pair.Item2.ValidUntil-1)/1000)
                     throw new InvalidDataException("LOCAL_IMMEDIATE_MARKER_BINDING");
