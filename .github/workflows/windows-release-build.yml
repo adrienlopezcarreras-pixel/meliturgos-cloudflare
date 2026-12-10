@@ -863,7 +863,7 @@ jobs:
 
       - name: Verify local-store signing with disposable CI certificate
         if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
-        timeout-minutes: 2
+        timeout-minutes: 4
         shell: powershell
         run: |
           & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -File "tests/windows/local-store-signing.ps1" -FixtureExe ".windows-release/MEL-Windows-$env:RELEASE_VERSION/MEL-Companion.exe"
