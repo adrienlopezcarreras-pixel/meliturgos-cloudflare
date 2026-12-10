@@ -1,0 +1,55 @@
+name: One-shot stale run cleanup 2026-12-10
+on:
+  push:
+    branches:
+      - ops/ci-stale-run-cleanup-20261210
+    paths:
+      - '.github/workflows/ops-ci-stale-run-cleanup-20261210.yml'
+permissions:
+  actions: write
+  contents: read
+concurrency:
+  group: ops-ci-stale-run-cleanup-20261210
+  cancel-in-progress: false
+jobs:
+  cancel-exact-queued-runs:
+    if: github.repository == 'adrienlopezcarreras-pixel/meliturgos-cloudflare' && github.ref == 'refs/heads/ops/ci-stale-run-cleanup-20261210'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Validate exact identities and request normal cancellation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess, time
+          targets = [[39578105956,"GEN2-42 authenticated runtime tick","7b217ac4c92185c33a674a3607e9097003aa173c","main","2026-10-21T09:35:10Z"],[34748502831,"full-candidate-ci","55ab4f59710e65f0713a79e74df7ee7c956632b3","candidate/mel-clean-autonomy","2026-09-13T08:48:34Z"],[34748422737,"runtime-teacher-smoke","c4dc780040a7caf0a8eaccc8dba639d9f80e3119","candidate/mel-clean-autonomy","2026-09-13T08:44:33Z"],[34748422786,"full-candidate-ci","c4dc780040a7caf0a8eaccc8dba639d9f80e3119","candidate/mel-clean-autonomy","2026-09-13T08:44:33Z"]]
+          repo = "adrienlopezcarreras-pixel/meliturgos-cloudflare"
+          def gh(*args):
+              return subprocess.check_output(["gh","api","--hostname","github.com",*args],text=True)
+          def read(t):
+              rid,name,sha,branch,created=t
+              r=json.loads(gh(f"repos/{repo}/actions/runs/{rid}"))
+              if (r["id"],r["name"],r["head_sha"],r["head_branch"],r["created_at"]) != (rid,name,sha,branch,created):
+                  raise RuntimeError(f"identity mismatch: {rid}")
+              return r
+          assert os.environ["GITHUB_REPOSITORY"] == repo
+          assert os.environ["GITHUB_REF"] == "refs/heads/ops/ci-stale-run-cleanup-20261210"
+          for t in targets: read(t)
+          for t in targets:
+              r=read(t)
+              if r["status"]=="queued":
+                  gh("-X","POST",f"repos/{repo}/actions/runs/{t[0]}/cancel")
+                  print(f"normal cancellation requested: {t[0]}",flush=True)
+              else:
+                  print(f"not queued; skipped: {t[0]} {r['status']}",flush=True)
+          for attempt in range(10):
+              rows=[read(t) for t in targets]
+              if all(r["status"]=="completed" for r in rows): break
+              time.sleep(3)
+          for r in rows:
+              print(f"{r['id']} {r['status']} {r['conclusion']}",flush=True)
+          if not all(r["status"]=="completed" and r["conclusion"]=="cancelled" for r in rows):
+              raise RuntimeError("Not all four cancellation outcomes verified; no force cancellation attempted.")
+          PY
