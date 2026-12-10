@@ -74,3 +74,58 @@ test('D1 and HTTP artifacts never publish raw preview response content', async (
     for(const key of ['COMPANION_HISTORICAL_FENCE_REQUIRED','COMPANION_HISTORICAL_FENCE_EPOCH','COMPANION_HISTORICAL_FENCE_BOOTSTRAP_ALLOWED','COMPANION_HISTORICAL_FENCE_BOOTSTRAP_OBJECT_ID','COMPANION_HISTORICAL_FENCE_BOOTSTRAP_EPOCH'])assert.ok(!Object.hasOwn(scope.vars,key));
   }
 });
+
+const {previewBootstrapInput,provePreviewBootstrap}=await import('../scripts/companion-historical-preview-bootstrap.mjs');
+const objectId='a'.repeat(64),epoch='b'.repeat(32),sha='c'.repeat(40);
+const decision='INITIALIZE_NEW_EMPTY_REGISTRY',event='workflow_dispatch';
+const init=previewBootstrapInput({mode:'initialize',objectId,epoch,decision,event});
+test('historical preview recipe is explicit, manual and isolated',()=>{
+ assert.equal(init.ok,true);
+ assert.equal(previewBootstrapInput({mode:'initialize',objectId,epoch,decision,event:'push'}).ok,false);
+ assert.equal(previewBootstrapInput({mode:'initialize',objectId,epoch,decision:'',event}).ok,false);
+ assert.equal(previewBootstrapInput({mode:'discover',objectId,event}).ok,false);
+ assert.deepEqual(previewBootstrapInput({event:'push'}),{ok:true,mode:'skip'});
+});
+test('preview bootstrap discovers without writes and initializes only exact identity',async()=>{
+ const schema='via.companion.historical-bootstrap.v1';
+ let calls=[],anchor=false;
+ const fetchImpl=async(url,options)=>{
+  assert.ok(url.startsWith('https://meliturgos-preview.'));
+  assert.equal(options.redirect,'error');
+  calls.push(options.method);
+  if(url.endsWith('/expectation'))return Response.json({ok:true,status:'EXACT_DEPLOYMENT_EXPECTATION',deployed_sha:sha});
+  if(options.method==='POST'){
+   assert.deepEqual(JSON.parse(options.body),{schema,decision,object_id:objectId,epoch});
+   anchor=true;
+   return Response.json({ok:true,schema,anchor_verified:true,runtime_enabled:false,reconciliation_authorized:false});
+  }
+  const expectedEpoch=new URL(url).searchParams.get('expected_epoch');
+  if(expectedEpoch!==null&&expectedEpoch!==epoch)return new Response('',{status:409});
+  return Response.json({ok:true,schema,object_id:objectId,identity_pinned:true,anchor_verified:anchor,runtime_enabled:false,reconciliation_authorized:false});
+ };
+ const args={sha,password:'fixture',fetchImpl};
+ assert.equal((await provePreviewBootstrap({...args,input:previewBootstrapInput({mode:'discover',event})})).ok,true);
+ assert.ok(calls.every(m=>m==='GET'));
+ calls=[];
+ assert.equal((await provePreviewBootstrap({...args,input:{...init,objectId:'d'.repeat(64)}})).ok,false);
+ assert.ok(calls.every(m=>m==='GET'));
+ calls=[];
+ assert.equal((await provePreviewBootstrap({...args,input:init})).anchor_verified,true);
+ assert.equal(calls.filter(m=>m==='POST').length,1);
+ calls=[];
+ assert.equal((await provePreviewBootstrap({...args,input:init})).ok,true);
+ assert.ok(calls.every(m=>m==='GET'));
+ calls=[];
+ assert.equal((await provePreviewBootstrap({...args,input:{...init,epoch:'d'.repeat(32)}})).ok,false);
+ assert.ok(calls.every(m=>m==='GET'));
+ calls=[];
+ assert.equal((await provePreviewBootstrap({...args,input:init,sha:'d'.repeat(40)})).ok,false);
+ assert.ok(calls.every(m=>m==='GET'));
+});
+test('workflow only injects preview bootstrap fields and runs proof after exact-SHA check',async()=>{
+ const workflow=await readFile(new URL('../.github/workflows/deploy-candidate-preview.yml',import.meta.url),'utf8');
+ assert.ok(workflow.includes("Object.assign(config.env.preview.vars,{\n              COMPANION_HISTORICAL_FENCE_BOOTSTRAP_ALLOWED:'true'"));
+ const proof=workflow.indexOf('name: Prove isolated historical registry bootstrap');
+ assert.ok(proof>workflow.indexOf('name: Wait for exact-SHA critical bundle expectation on isolated preview'));
+ assert.ok(workflow.slice(proof,proof+220).includes("github.event_name == 'workflow_dispatch'"));
+});

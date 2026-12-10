@@ -32,6 +32,25 @@ on:
         type: boolean
         default: false
 
+      historical_registry_mode:
+        description: Isolated historical registry recipe (never production)
+        required: false
+        type: choice
+        options: [skip, discover, initialize]
+        default: skip
+      historical_registry_object:
+        description: Exact preview object ID from discovery (64 hex)
+        required: false
+        type: string
+      historical_registry_epoch:
+        description: Owner-selected new preview epoch (32 hex)
+        required: false
+        type: string
+      historical_registry_decision:
+        description: Exact INITIALIZE_NEW_EMPTY_REGISTRY decision for preview only
+        required: false
+        type: string
+
 permissions:
   contents: read
 
@@ -118,6 +137,10 @@ jobs:
           MEL_PREVIEW_D1_DATABASE_ID: ${{ vars.MEL_PREVIEW_D1_DATABASE_ID || secrets.MEL_PREVIEW_D1_DATABASE_ID }}
           MEL_PREVIEW_R2_BUCKET: ${{ vars.MEL_PREVIEW_R2_BUCKET || secrets.MEL_PREVIEW_R2_BUCKET }}
           MEL_PREVIEW_COMPANION_DESKTOP_VALIDATION: ${{ github.event_name == 'workflow_dispatch' && inputs.companion_desktop_validation }}
+          MEL_PREVIEW_HISTORICAL_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.historical_registry_mode || 'skip' }}
+          MEL_PREVIEW_HISTORICAL_OBJECT: ${{ inputs.historical_registry_object }}
+          MEL_PREVIEW_HISTORICAL_EPOCH: ${{ inputs.historical_registry_epoch }}
+          MEL_PREVIEW_HISTORICAL_DECISION: ${{ inputs.historical_registry_decision }}
           MEL_PREVIEW_COMPANION_OAUTH_VALIDATION: ${{ github.event_name == 'workflow_dispatch' && inputs.companion_oauth_validation }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -127,6 +150,17 @@ jobs:
           import fs from 'node:fs';
           import { resolvePreviewBindings } from './scripts/resolve-preview-bindings.mjs';
           const config = JSON.parse(fs.readFileSync('wrangler.jsonc', 'utf8'));
+          const { previewBootstrapInput } = await import('./scripts/companion-historical-preview-bootstrap.mjs');
+          const historical=previewBootstrapInput({mode:process.env.MEL_PREVIEW_HISTORICAL_MODE||'skip',objectId:process.env.MEL_PREVIEW_HISTORICAL_OBJECT||'',epoch:process.env.MEL_PREVIEW_HISTORICAL_EPOCH||'',decision:process.env.MEL_PREVIEW_HISTORICAL_DECISION||'',event:process.env.GITHUB_EVENT_NAME});
+          if(!historical.ok)throw Error(historical.code);
+          if(historical.mode==='initialize'){
+            if(config.env.preview.vars.MEL_RUNTIME_ENV!=='preview'||config.env.preview.vars.MEL_PREVIEW_ISOLATED!=='true')throw Error('PREVIEW_BOOTSTRAP_ISOLATION_REQUIRED');
+            Object.assign(config.env.preview.vars,{
+              COMPANION_HISTORICAL_FENCE_BOOTSTRAP_ALLOWED:'true',
+              COMPANION_HISTORICAL_FENCE_BOOTSTRAP_OBJECT_ID:historical.objectId,
+              COMPANION_HISTORICAL_FENCE_BOOTSTRAP_EPOCH:historical.epoch
+            });
+          }
           const { d1, bucket } = await resolvePreviewBindings({ config });
           const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
           const productionD1 = config.d1_databases?.find(x => x.binding === 'DB');
@@ -387,6 +421,15 @@ jobs:
             exit 1
           fi
           rm -f preview-code-expectation.json
+
+      - name: Prove isolated historical registry bootstrap
+        if: github.event_name == 'workflow_dispatch' && inputs.historical_registry_mode != 'skip'
+        env:
+          MEL_PREVIEW_HISTORICAL_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.historical_registry_mode || 'skip' }}
+          MEL_PREVIEW_HISTORICAL_OBJECT: ${{ inputs.historical_registry_object }}
+          MEL_PREVIEW_HISTORICAL_EPOCH: ${{ inputs.historical_registry_epoch }}
+          MEL_PREVIEW_HISTORICAL_DECISION: ${{ inputs.historical_registry_decision }}
+        run: node scripts/companion-historical-preview-bootstrap.mjs
 
       - name: Bind exact critical bundle through preview Worker
         shell: bash

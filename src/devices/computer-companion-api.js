@@ -245,6 +245,9 @@ async function historicalRegistryBootstrap(request,env){
  const pinnedId=env.COMPANION_HISTORICAL_FENCE_BOOTSTRAP_OBJECT_ID;
  const pinned=typeof epoch==="string"&&/^[a-f0-9]{32}$/.test(epoch)&&pinnedId===objectId;
  if(request.method==="GET"){
+  const requestedEpoch=new URL(request.url).searchParams.getAll("expected_epoch");
+  if(requestedEpoch.length&&(requestedEpoch.length!==1||!pinned||requestedEpoch[0]!==epoch))
+   return reply({ok:false,code:"HISTORICAL_BOOTSTRAP_EPOCH_MISMATCH"},409);
   const anchor=pinned?await inspectHistoricalFenceAnchor(ns,epoch):null;
   return reply({ok:true,schema:"via.companion.historical-bootstrap.v1",object_id:objectId,
    identity_pinned:pinned,anchor_verified:anchor?.ok===true,runtime_enabled:false,reconciliation_authorized:false});
