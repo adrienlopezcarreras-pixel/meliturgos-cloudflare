@@ -725,7 +725,7 @@ jobs:
           }
           if(plan.full){
             run('git',['switch','-c','candidate/linux-contracts-ci']);
-            run('npm',['test']);
+            execFileSync('npm',['test'],{stdio:'inherit',env:{...process.env,MEL_CI_TEST_PARALLEL:'2'}});
           }
           JS
       - name: Retain browser matrix, inventory, requests and screenshots
