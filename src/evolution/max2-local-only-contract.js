@@ -23,7 +23,7 @@ export function evaluateMax2LocalAdmission(op, proof, now = Date.now()) {
   if (proof.localComputeEnabled !== true || proof.profile !== 'light' ||
       proof.backend !== 'ollama-localhost' || proof.authenticated !== true ||
       proof.activeJobs !== 0 || !Number.isFinite(proof.cpuPercent) ||
-      proof.cpuPercent < 0 || proof.cpuPercent >= 15 ||
+      proof.cpuPercent < 0 || proof.cpuPercent >= (proof.observedCpuGuard === 'v2' ? 70 : 15) ||
       !Number.isSafeInteger(proof.observedAt) || !Number.isSafeInteger(now) ||
       proof.observedAt <= 0 || proof.observedAt > now || now-proof.observedAt > 10000 ||
       typeof proof.gpuAuthorized !== 'boolean') return wait('MAX2_LOCAL_COMPUTE_WAIT');

@@ -21,6 +21,10 @@ export async function consumeMax2OneClickIntent({env,job,runtimeLeaseOwner,signa
   const row=await db.prepare('SELECT id,status,requested_by,updated_at,plan_json,result_json FROM dev_jobs WHERE id=?').bind(job.id).first();
   const current=row&&{...row,plan_json:JSON.parse(row.plan_json||'null'),result_json:JSON.parse(row.result_json||'{}')};
   if(!current||current.updated_at!==job.updated_at||!isMax2LocalTeacherApproval(current))return wait('MAX2_LOCAL_TEACHER_REVIEW_REQUIRED');
+  if(env.MEL_MAX2_LOCAL_TEACHER_ENABLED==='true'){
+   const {verifyMax2LocalTeacherApprovalReceipt}=await import('./max2-local-teacher-review.js');
+   if(!await verifyMax2LocalTeacherApprovalReceipt({env,job:current,intent,policy}))return wait('MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED');
+  }
   const bridge=current.result_json.teacher_bridge;
   // This is a digest of a real machine-checked review, not a human signature.
   const review={schema:'mel.max2.one-click-review/v1',policy,workerSha,launchGateDigest:intent.launchGateDigest,
