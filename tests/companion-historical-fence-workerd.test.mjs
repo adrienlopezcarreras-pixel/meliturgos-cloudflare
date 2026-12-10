@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { Miniflare } from 'miniflare';
+import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import {
   readHistoricalFenceRegistry,
   recordHistoricalFenceRegistry,
@@ -12,18 +12,17 @@ import {
 // storage mock. It has no production bindings, credentials or network calls.
 test('local workerd SQLite registry survives a restored local D1 command', {timeout: 60000}, async t => {
   const source = await readFile(new URL('../src/devices/companion-historical-fence-registry.js', import.meta.url), 'utf8');
-  const mf = new Miniflare({
+  const mf = new Miniflare({...convertV4MiniflareOptions({
     name: 'companion-historical-fence-fixture',
     modules: true,
     script: source + '\nexport default { fetch() { return new Response(null, {status: 404}); } };',
     compatibilityDate: '2026-09-04',
     cf: false,
-    enableDevRegistry: false,
     durableObjects: {
       FIXTURE_REGISTRY: {className: 'CompanionHistoricalFenceRegistry', useSQLite: true}
     },
     d1Databases: {FIXTURE_DB: 'companion-fence-local-fixture'}
-  });
+  }), enableDevRegistry: false, cf: false});
   t.after(() => mf.dispose());
   const ns = await mf.getDurableObjectNamespace('FIXTURE_REGISTRY');
   const db = await mf.getD1Database('FIXTURE_DB');
