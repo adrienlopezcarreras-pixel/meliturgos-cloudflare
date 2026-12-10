@@ -148,3 +148,32 @@ test('mandate discovery distinguishes blockers without selecting any mission',as
     assert.deepEqual(f.stateCalls.map(x=>x.opts.method),['GET']);
   }
 });
+
+test('light profile blocker explains only canonical details without selecting or authorizing a mission',async()=>{
+  for(const [detail,expected] of [
+    ['OWNER_PROFILE_NOT_LIGHT',/Choisir le profil léger/],
+    ['EFFECTIVE_PROFILE_NOT_LIGHT',/profil léger effectif/],
+    ['CPU_SAMPLE_INVALID',/mesure CPU locale valide/],
+    ['CPU_AT_OR_ABOVE_TARGET',/inférieur à 15 %/],
+    ['IDLE_SLOT_NOT_CONFIRMED',/Aucun calcul actif/],
+    ['unknown-private-data',null],
+    ['constructor',null],
+    [null,null]
+  ]){
+    const s=readyState();
+    s.max2_local_admission={local_readiness:'WAIT',reason:'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE',reason_detail:detail};
+    const f=uiFixture({state:s});await f.el('melFullMax2Mandate').onclick();
+    const note=f.el('max2MandateNote').textContent;
+    assert.match(note,/LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE/);
+    if(expected){assert.match(note,expected);assert.ok(note.includes(detail));}
+    else assert.equal(note,'Calcul local en attente : LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE');
+    assert.equal(f.el('max2MandateJob').value,'');
+    assert.equal(f.el('max2MandateSend').disabled,true);
+    await f.el('max2MandateSend').onclick();
+    assert.deepEqual(f.calls,[]);
+    assert.deepEqual(f.stateCalls.map(x=>x.opts.method),['GET']);
+  }
+  const s=readyState();
+  s.max2_local_admission={local_readiness:'WAIT',reason:'OTHER_REASON',reason_detail:'CPU_AT_OR_ABOVE_TARGET'};
+  assert.equal(discoverMax2MandateMission(s).note,'Calcul local en attente : OTHER_REASON');
+});
