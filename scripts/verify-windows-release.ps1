@@ -1,7 +1,9 @@
 param(
   [Parameter(Mandatory=$true)][string]$PackageDir,
   [Parameter(Mandatory=$true)][string]$Version,
-  [Parameter(Mandatory=$true)][string]$SourceSha
+  [Parameter(Mandatory=$true)][string]$SourceSha,
+  [string]$ExpectedSignerThumbprint = "",
+  [string]$ExpectedSignedEngineSha256 = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -23,6 +25,16 @@ if ($meta.version -ne $Version) { throw "WINDOWS_RELEASE_VERSION_MISMATCH" }
 if ($meta.source_sha -ne $SourceSha.ToLowerInvariant()) { throw "WINDOWS_RELEASE_SHA_MISMATCH" }
 
 if ($meta.package -cne [IO.Path]::GetFileName($zip)) { throw "WINDOWS_RELEASE_PACKAGE_NAME_MISMATCH" }
+
+# Explicit local signed-package readback: both independent pins are mandatory.
+$verifySigned = [bool]($ExpectedSignerThumbprint -or $ExpectedSignedEngineSha256)
+if ($verifySigned) {
+  if ($ExpectedSignerThumbprint -cnotmatch '^[0-9A-F]{40}$' -or
+      $ExpectedSignedEngineSha256 -cnotmatch '^[0-9a-f]{64}$') {
+    throw 'WINDOWS_RELEASE_SIGNED_READBACK_PINS_REQUIRED'
+  }
+  if ($meta.signed -isnot [bool] -or !$meta.signed) { throw 'WINDOWS_RELEASE_SIGNED_READBACK_UNSIGNED' }
+}
 
 $actualZipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
 if ($actualZipHash -ne [string]$meta.package_sha256) { throw "WINDOWS_PACKAGE_CHECKSUM_MISMATCH" }
@@ -96,6 +108,22 @@ try {
     if ($entry.Name -cne 'release-manifest.json' -and !$listed.ContainsKey($entry.Name)) {
       throw "WINDOWS_MANIFEST_UNLISTED_FILE:$($entry.Name)"
     }
+  }
+  # Check the final archive, not the pre-archive staging directory.
+  if ($verifySigned) {
+    $engine = Join-Path $temp 'MEL-Computer-Companion.ps1'
+    if ((Get-FileHash -LiteralPath $engine -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedSignedEngineSha256) {
+      throw 'WINDOWS_RELEASE_SIGNED_READBACK_ENGINE_MISMATCH'
+    }
+    $targets = @(Get-ChildItem -LiteralPath $temp -Force -File | Where-Object { $_.Extension -in @('.ps1','.exe') })
+    foreach ($file in $targets) {
+      $sig = Get-AuthenticodeSignature -LiteralPath $file.FullName
+      if ($sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate -or
+          $sig.SignerCertificate.Thumbprint.ToUpperInvariant() -cne $ExpectedSignerThumbprint) {
+        throw "WINDOWS_RELEASE_SIGNED_READBACK_SIGNATURE_INVALID:$($file.Name)"
+      }
+    }
+    Write-Output 'WINDOWS_RELEASE_SIGNED_READBACK_VERIFIED'
   }
 }
 finally {
