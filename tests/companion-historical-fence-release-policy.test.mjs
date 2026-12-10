@@ -92,3 +92,50 @@ test('ordinary releases refuse production bootstrap bindings and bootstrap switc
  }
  assert.deepEqual(compareHistoricalFenceReleaseConfig(inactive,{...configOff,env:{preview:stagedConfig}}),{ok:true,active:false});
 });
+
+test('forward verification retries only transient metadata reads with an unchanged stable version pin',async()=>{
+ const previousVersion='00000000-0000-0000-0000-000000000001';
+ const currentVersion='00000000-0000-0000-0000-000000000002';
+ const common={phase:'verify',accountId:'1'.repeat(32),apiToken:'synthetic',previousVersion};
+ function scenario(status,{drift=false,wrongId=false,never=false,phase='verify',changedRegistry=false}={}){
+  let currentReads=0,pins=0;const delays=[];
+  const fetchImpl=async(url,init)=>{
+   assert.equal(init.method,'GET');assert.equal(init.redirect,'error');
+   if(url.endsWith('/deployments')){
+    pins++;
+    return Response.json({success:true,result:[{versions:[{version_id:drift&&pins>1?previousVersion:currentVersion,percentage:100}]}]});
+   }
+   const id=url.split('/').at(-1);
+   if(id===currentVersion){
+    currentReads++;
+    if(status&&(currentReads===1||never))return new Response('',{status});
+    return Response.json({success:true,result:{...(changedRegistry?active():inactive),id:wrongId?previousVersion:id}});
+   }
+   return Response.json({success:true,result:{...inactive,id}});
+  };
+  return {run:()=>inspectHistoricalFenceRelease({...common,phase,fetchImpl,delay:async ms=>{delays.push(ms)}}),counts:()=>({currentReads,pins,delays})};
+ }
+ for(const status of [404,429,503]){
+  const s=scenario(status);
+  assert.deepEqual(await s.run(),{ok:true,active:false});
+  assert.deepEqual(s.counts(),{currentReads:2,pins:3,delays:[500]});
+ }
+ const denied=scenario(403);
+ assert.equal((await denied.run()).detail,'CURRENT_HTTP_403');
+ assert.deepEqual(denied.counts().delays,[]);
+ const wrong=scenario(0,{wrongId:true});
+ assert.equal((await wrong.run()).detail,'CURRENT_VERSION_ID_MISMATCH');
+ assert.deepEqual(wrong.counts().delays,[]);
+ const drift=scenario(404,{drift:true});
+ assert.equal((await drift.run()).ok,false);
+ assert.equal(drift.counts().currentReads,1);
+ const never=scenario(404,{never:true});
+ assert.equal((await never.run()).ok,false);
+ assert.deepEqual(never.counts().delays,[500,1000]);
+ assert.equal(never.counts().currentReads,3);
+ const rollback=scenario(404,{phase:'rollback'});
+ assert.equal((await rollback.run()).ok,false);
+ assert.deepEqual(rollback.counts().delays,[]);
+ const changed=scenario(404,{changedRegistry:true});
+ assert.equal((await changed.run()).code,'HISTORICAL_RELEASE_ACTIVATION_REQUIRES_PROOF');
+});
