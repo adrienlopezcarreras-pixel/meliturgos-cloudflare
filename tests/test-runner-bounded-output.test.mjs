@@ -44,7 +44,7 @@ test('failed files and their not-ok subtests are repeated at the end for tail-on
   assert.match(source,/Failed test files:/);
   assert.match(source,/not ok \\d\+/);
   const bridge=fs.readFileSync('.github/workflows/gen2-42-apply-ready-bridge.yml','utf8');
-  assert.match(bridge,/\^\s\+not ok \[0-9\]\+ - /);
+  assert.match(bridge,/\^\\s\+not ok \[0-9\]\+ - /);
 });
 
 
