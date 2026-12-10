@@ -1,0 +1,112 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {sqliteD1} from '../helpers/sqlite-d1.mjs';
+import {D1DevJobRepository} from '../../src/dev/d1-dev-job-repository.js';
+import {ensureCompanionSovereigntyTables} from '../../src/portability/companion-sovereignty-executor.js';
+import {tryAcquireAutonomyRuntimeLease} from '../../src/evolution/autonomy-runtime-lease.js';
+import {readMax2OneClickPolicy,makeMax2OneClickIntent} from '../../src/evolution/max2-one-click-policy.js';
+import {buildLocalTeacherMessages,parseLocalTeacherVerdict,runMax2LocalTeacherReview,verifyMax2LocalTeacherApprovalReceipt} from '../../src/evolution/max2-local-teacher-review.js';
+
+const sha='a'.repeat(40),candidate='b'.repeat(40),model='qwen2.5:1.5b',modelDigest='d'.repeat(64);
+const objective='Change only src/test.js and add a regression test for duplicate events.';
+const feedback='The objective names the source and a testable regression.';
+const answer={verdict:'APPROVE_PLAN',feedback};
+function waiting(){
+ return {id:'teacher-local-fixture',requested_by:'mel-autonomy',status:'WAITING_TEACHER',goal:objective,
+ plan_json:{max2_execution_policy:'LOCAL_ONLY',preflight:{execution_policy:'LOCAL_ONLY',provider_invocation_attempted:false,
+  cloud_fallback_allowed:false,council:{degraded:true,development_allowed:false}}},
+ result_json:{teacher_bridge:{status:'WAITING_TEACHER',request:{type:'MEL_TEACHER_REVIEW_REQUEST',request_id:'review-1',
+  objective,target_sha:candidate,candidate:{repository:'owner/repo',branch:'candidate/mel-clean-autonomy',sha:candidate},
+  provenance:{job_id:'teacher-local-fixture'},spec:{execution_policy:'LOCAL_ONLY',code_generation_allowed:false,candidate_only:true,zero_added_cost:true},
+  council:{status:'DEGRADED',development_allowed:false},
+  inspection:{status:'COMPLETE',candidate_sha:candidate,candidate_remote_verified:true,evidence:[{kind:'CODE_READ',path:'src/test.js',branch:candidate,repository:'owner/repo',bytes:100}]},
+  security:{candidate_only:true,no_secret_exposure:true,no_destructive_d1:true,zero_added_cost:true,production_deploy_allowed:false}},
+  evidence:{execution_policy:'LOCAL_ONLY',candidate_sha:candidate}}}};
+}
+test('local Teacher requires exact inspected candidate and cannot accept bare or embellished approval',()=>{
+ const j=waiting();assert.ok(buildLocalTeacherMessages(j));
+ for(const mutate of [x=>x.result_json.teacher_bridge.request.inspection.candidate_remote_verified=false,
+  x=>x.result_json.teacher_bridge.request.inspection.evidence=[],
+  x=>x.result_json.teacher_bridge.request.inspection.evidence[0].branch=sha,
+  x=>x.result_json.teacher_bridge.request.security.production_deploy_allowed=true]){
+   const bad=structuredClone(j);mutate(bad);assert.equal(buildLocalTeacherMessages(bad),null);
+ }
+ assert.deepEqual(parseLocalTeacherVerdict(JSON.stringify(answer)),answer);
+ for(const bad of ['APPROVE_PLAN','{}','{"verdict":"APPROVE_PLAN","feedback":"ok"}',
+  JSON.stringify({...answer,publish:true}),JSON.stringify({...answer,verdict:'APPROVED'})])
+   assert.equal(parseLocalTeacherVerdict(bad),null);
+});
+async function fixture(fn,{stop=false,head=candidate,withIntent=true}={}){
+ const db=sqliteD1();
+ try{
+  const at=Date.now(),canonical=new D1DevJobRepository(db),j=waiting();
+  const created=await canonical.create({id:j.id,requested_by:'mel-autonomy',goal:objective,optional_context:{roadmap_id:'TEST-LOCAL-TEACHER'}});
+  const job=await canonical.update(j.id,{status:j.status,plan_json:j.plan_json,result_json:j.result_json},{expected:created});
+  const env={DB:db,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true',
+   MEL_MAX2_LOCAL_TEACHER_ENABLED:'true',MEL_DEPLOYED_GIT_SHA:sha,MEL_GITHUB_REPOSITORY:'owner/repo',
+   MEL_MAX2_ONE_CLICK_LOCAL_MODELS:JSON.stringify({deviceId:'pc-1',models:[{model,modelDigest},{model:'qwen2.5-coder:1.5b',modelDigest:'e'.repeat(64)}]})};
+  Object.defineProperties(env,{AI:{get(){throw Error('NO_AI');}},MEL_CLOUD_AI:{get(){throw Error('NO_CLOUD');}}});
+  const policy=readMax2OneClickPolicy(env),control={paused:false,max_autonomy:true,owner_control_version:at,
+   updated_at:at,launch_approved_sha:sha,launch_gate_digest:'c'.repeat(64),source:'owner-ui'};
+  const intent=makeMax2OneClickIntent(policy,control,at);
+  if(withIntent)control.max2_one_click_intent=intent;
+  if(stop){control.paused=true;control.owner_stopped=true;}
+  await db.prepare('INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,?,?)')
+    .bind('mel-autonomy-control',at,'MAX_AUTONOMY',JSON.stringify(control)).run();
+  const lease='local-teacher-test';assert.equal((await tryAcquireAutonomyRuntimeLease({db,owner:lease,now:at})).acquired,true);
+  const repository=canonical.scopeAutonomyRuntimeWrites({owner:lease,controlVersion:at});
+  await ensureCompanionSovereigntyTables(db);
+  const metadata={engine_heartbeat_at:at,engine_version:'1.5.46',max2_observed_cpu_guard_contract:'v2',
+   remote_access_enabled:true,local_only_ollama_contract:'v1',local_only_model_digest_contract:'v1',
+   local_compute_enabled:true,local_compute_profile:'light',local_compute_gpu_enabled:false,
+   local_compute_telemetry:{observed_at:at,cpu_percent:35,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:false,active_jobs:0}};
+  await db.prepare('INSERT INTO computer_devices(id,token_hash,name,platform,capabilities,allowed_apps,halted,created_at,last_seen_at,metadata) VALUES(?,?,?,?,?,?,?,?,?,?)')
+   .bind('pc-1','fixture','pc','windows','[]','[]',0,at,at,JSON.stringify(metadata)).run();
+  let dispatches=0;const batch=db.batch.bind(db);
+  db.batch=async statements=>{
+   const result=await batch(statements);
+   const rows=(await db.prepare("SELECT * FROM computer_commands WHERE status='PENDING'").all()).results;
+   for(const row of rows){
+    dispatches++;const plan=JSON.parse(row.plan_json);
+    const persisted=await canonical.get(j.id);
+    assert.equal(persisted.result_json.max2_local_teacher_receipts.filter(r=>r.commandId===row.id).length,1);
+    assert.equal(plan.steps[0].payload.local_only,true);assert.equal(plan.steps[0].payload.model_digest,modelDigest);
+    const output={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',
+     ollama_cloud_disabled:true,model,model_digest:modelDigest,text:JSON.stringify(answer)}]};
+    await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',result_json=?,finished_at=? WHERE id=?")
+      .bind(JSON.stringify(output),Date.now(),row.id).run();
+   }
+   return result;
+  };
+  const fetchImpl=async url=>{
+   assert.match(String(url),/api\.github\.com\/repos\/owner\/repo\/git\/ref\/heads\//);
+   return Response.json({object:{sha:head}});
+  };
+  const run=async()=>runMax2LocalTeacherReview({env,job:await canonical.get(j.id),repository,runtimeLeaseOwner:lease,fetchImpl});
+  await fn({run,db,canonical,job,env,intent,policy,dispatches:()=>dispatches});
+ }finally{db.close();}
+}
+test('canonical local Teacher dispatches exactly one receipt-bound simulated Ollama review; grant must re-read proof',()=>fixture(async f=>{
+ const out=await f.run();
+ assert.equal(out.kind,'LOCAL_TEACHER_REVIEW_RECORDED',JSON.stringify(out));
+ assert.equal(out.verdict,'APPROVE_PLAN');
+ const j=await f.canonical.get(f.job.id);
+ assert.equal(j.status,'TEACHER_APPROVED');
+ assert.equal(j.result_json.teacher_bridge.review.provenance.teacher,'MAX2_LOCAL_OLLAMA');
+ assert.equal(await verifyMax2LocalTeacherApprovalReceipt({env:f.env,job:j,intent:f.intent,policy:f.policy}),true);
+ assert.equal(f.dispatches(),1);
+ assert.equal((await f.run()).advanced,false);
+ assert.equal(f.dispatches(),1);
+ await f.db.prepare("UPDATE computer_commands SET session_id='wrong-session'").run();
+ assert.equal(await verifyMax2LocalTeacherApprovalReceipt({env:f.env,job:j,intent:f.intent,policy:f.policy}),false);
+}));
+test('STOP and missing intent never dispatch; verified SHA drift archives request without losing mission',async()=>{
+ for(const opts of [{stop:true},{withIntent:false},{head:'f'.repeat(40)}])await fixture(async f=>{
+  const out=await f.run();
+  assert.equal(f.dispatches(),0);
+  const j=await f.canonical.get(f.job.id);
+  if(opts.head){assert.equal(out.kind,'LOCAL_TEACHER_STALE_ARCHIVED',JSON.stringify(out));assert.equal(j.status,'QUEUED');
+   assert.equal(j.result_json.teacher_bridge_history[0].stale_reason,'CANDIDATE_SHA_DRIFT');}
+  else {assert.equal(out.advanced,false);assert.equal(j.status,'WAITING_TEACHER');}
+ },opts);
+});
