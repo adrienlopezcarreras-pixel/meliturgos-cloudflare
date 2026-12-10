@@ -341,7 +341,17 @@ test('authenticated state observes MAX2 configuration without starting a cycle',
     const env={...f.env,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_DEPLOYED_GIT_SHA:CANDIDATE_HEAD_SHA,...flags};
     const response=await maybeHandleAutonomyApi(new Request('http://mel/api/gen2/autonomy/state',{headers:{authorization:authHeader()}}),env,{repository:f.repository,roadmap:TEST_ROADMAP});
     assert.equal(response.status,200);
-    const d=(await response.json()).runtime_configuration;
+    const state=await response.json();
+    const d=state.runtime_configuration;
+    if(reason)assert.equal(state.max2_local_admission,null);
+    else {
+      assert.equal(state.max2_local_admission.local_readiness,'WAIT');
+      assert.equal(state.max2_local_admission.reason,'MAX2_LOCAL_CANONICAL_DB_REQUIRED');
+      assert.equal(state.max2_local_admission.provider_invocation_attempted,false);
+      assert.equal(state.max2_local_admission.activation_authorized,false);
+      assert.equal(state.max2_local_admission.production_readiness,false);
+      assert.equal(Object.hasOwn(state.max2_local_admission,'device_id'),false);
+    }
     assert.equal(d.engine,'MAX2_ONLY');
     assert.equal(d.runtime_enabled,flags.MEL_MAX2_RUNTIME_ENABLED==='true');
     assert.equal(d.local_runtime_enabled,flags.MEL_MAX2_LOCAL_RUNTIME_ENABLED==='true');
@@ -440,4 +450,30 @@ test('authenticated MAX2 initial cutover draft uses only exact local evidence an
  body=await(await post(1,{...cutover,implementationSpec:{...specs[2],deviceId:'other-pc'}})).json();
  assert.equal(body.code,'MAX2_REVIEW_DEVICE_CHANGED');
  assert.equal(f.aiCalls.length,0);
+});
+
+test('MAX2 current admission status explains CPU without confusing metadata with execution',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const {runInNewContext}=await import('node:vm');
+ const src=readFileSync(new URL('../src/pages/full-interface-v2.js',import.meta.url),'utf8');
+ const start=src.indexOf('function max2LocalAdmissionText('),end=src.indexOf('let autonomyRefreshFlight=null;',start);
+ assert.ok(start>=0&&end>start);
+ const format=runInNewContext(src.slice(start,end)+'\nmax2LocalAdmissionText');
+ const base={schema:'mel.max2.local-release-preflight/v1',production_readiness:false,provider_invocation_attempted:false,
+  activation_authorized:false,cloud_invocation_allowed:false,local_readiness:'WAIT',reason:'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE'};
+ assert.match(format({...base,reason_detail:'CPU_AT_OR_ABOVE_TARGET'}),/CPU à 15 % ou plus.*aucun repli distant/);
+ assert.match(format({...base,reason_detail:'IDLE_SLOT_NOT_CONFIRMED'}),/créneau inactif non confirmé/);
+ assert.match(format({...base,local_readiness:'READY',reason:'LOCAL_ADMISSION_METADATA_READY'}),/aucune exécution Ollama démontrée/);
+ assert.match(format({...base,production_readiness:true}),/preuve non vérifiable/);
+ assert.doesNotMatch(format({...base,reason:'SECRET_PAYLOAD'}),/SECRET_PAYLOAD/);
+ assert.match(format({...base,reason:'toString'}),/motif non classifié/);
+ for(const [reason,expected] of [
+  ['PC_CPU_BUSY',/CPU à 70 % ou plus.*15 %/],['COMPUTE_BUSY',/créneau de calcul occupé/],
+  ['COMPUTE_TELEMETRY_INVALID',/télémétrie invalide/],['COMPUTE_TELEMETRY_MISSING',/télémétrie absente/],
+  ['INSUFFICIENT_FREE_RAM',/mémoire disponible insuffisante/],['PC_PRIORITY',/priorité au PC/],
+  ['COMPANION_OFFLINE_OR_NOT_AUTHORIZED',/hors ligne ou non autorisé/],
+  ['COMPUTE_PROFILE_DISABLED',/profil de calcul désactivé/],['COMPANION_UNAVAILABLE',/Companion indisponible/],
+  ['LOCAL_DB_UNAVAILABLE',/base locale indisponible/]])
+   assert.match(format({...base,reason}),expected);
+ assert.match(format(null),/non vérifiée/);
 });

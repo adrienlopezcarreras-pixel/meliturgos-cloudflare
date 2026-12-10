@@ -1045,6 +1045,33 @@ function runtimeConfigurationText(runtime){
     +(runtime.sha_match===false?' · SHA distincts':'')+(runtime.disabled_reason?' · '+runtime.disabled_reason:'')
     +' · configuration seule, sans preuve de travail local.';
 }
+function max2LocalAdmissionText(admission){
+  if(!admission)return 'Admission locale : non vérifiée.';
+  if(admission.schema!=='mel.max2.local-release-preflight/v1'||admission.production_readiness!==false||
+     admission.provider_invocation_attempted!==false||admission.activation_authorized!==false||
+     admission.cloud_invocation_allowed!==false)return 'Admission locale : preuve non vérifiable.';
+  if(admission.local_readiness==='READY'&&admission.reason==='LOCAL_ADMISSION_METADATA_READY')
+    return 'Admission locale : métadonnées compatibles · aucune exécution Ollama démontrée.';
+  if(admission.local_readiness!=='WAIT')return 'Admission locale : état non vérifiable.';
+  const details={CPU_AT_OR_ABOVE_TARGET:'CPU à 15 % ou plus',CPU_SAMPLE_INVALID:'mesure CPU invalide',
+    OWNER_PROFILE_NOT_LIGHT:'profil propriétaire non léger',EFFECTIVE_PROFILE_NOT_LIGHT:'profil effectif non léger',
+    IDLE_SLOT_NOT_CONFIRMED:'créneau inactif non confirmé'};
+  const reasons={MAX2_LOCAL_CANONICAL_DB_REQUIRED:'base canonique indisponible',LOCAL_COMPUTE_DISABLED:'calcul local désactivé',
+    COMPUTE_TELEMETRY_STALE:'télémétrie périmée',LOCAL_AI_STRICT_ENGINE_REQUIRED:'moteur local strict requis',
+    LOCAL_AI_MODEL_DIGEST_ENGINE_REQUIRED:'contrat des empreintes requis',COMPANION_REMOTE_ACCESS_DISABLED:'accès Companion désactivé',
+    MAX2_LOCAL_PC_NOT_READY:'PC non prêt',MAX2_LOCAL_DEVICE_UNVERIFIED:'PC non vérifié',
+    MAX2_LOCAL_READINESS_UNAVAILABLE:'état local indisponible',
+    LOCAL_DB_UNAVAILABLE:'base locale indisponible',COMPANION_OFFLINE_OR_NOT_AUTHORIZED:'Companion hors ligne ou non autorisé',
+    COMPUTE_PROFILE_DISABLED:'profil de calcul désactivé',COMPANION_UNAVAILABLE:'Companion indisponible',
+    PC_PRIORITY:'priorité au PC ou alimentation sur batterie',INSUFFICIENT_FREE_RAM:'mémoire disponible insuffisante',
+    COMPUTE_BUSY:'créneau de calcul occupé',COMPUTE_TELEMETRY_MISSING:'télémétrie absente',
+    COMPUTE_TELEMETRY_INVALID:'télémétrie invalide',PC_CPU_BUSY:'CPU à 70 % ou plus (seuil MAX2 : strictement inférieur à 15 %)'};
+  const known=(map,key)=>typeof key==='string'&&Object.hasOwn(map,key)?map[key]:null;
+  const detail=admission.reason==='LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE'
+    ?known(details,admission.reason_detail)||'profil léger indisponible'
+    :known(reasons,admission.reason)||'motif non classifié';
+  return 'Admission locale en attente : '+detail+' · aucun repli distant.';
+}
 let autonomyRefreshFlight=null;
 async function loadAutonomy(){
   if(autonomyRefreshFlight)return autonomyRefreshFlight;
@@ -1064,6 +1091,7 @@ async function loadAutonomy(){
             ?'Readiness : '+blockers.length+' blocage(s) explicite(s) · '+blockers.slice(0,3).join(' · ')
             :'Boucle prête · candidate uniquement · production verrouillée.';
     qs('#autonomyNote').textContent=runtimeConfigurationText(d?.runtime_configuration)+' · '+(d?.runtime_configuration?.disabled_reason?'Moteur bloqué.':qs('#autonomyNote').textContent);
+    if(d?.runtime_configuration?.engine==='MAX2_ONLY')qs('#autonomyNote').textContent+=' · '+max2LocalAdmissionText(d.max2_local_admission);
     refreshPcMode();
     return d;
   }catch(e){

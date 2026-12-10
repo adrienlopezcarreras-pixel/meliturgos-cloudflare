@@ -12,7 +12,7 @@ import { max2OnlyDisabledReason, max2OnlyRuntime } from './max2-runtime-handoff.
 import { readAutonomyControl } from './autonomy-control.js';
 import { canAuthorizeMax2Pilot } from './max2-owner-cutover.js';
 import { isMax2LocalTeacherApproval } from './max2-preteacher-admission.js';
-import { readMax2LocalReadiness } from './max2-local-only-policy.js';
+import { readMax2LocalReadiness, readMax2LocalReleasePreflight } from './max2-local-only-policy.js';
 import { getAutonomyReadiness } from './autonomy-readiness.js';
 import { getAutonomyControl, setAutonomyControl, setOwnerMaxAutonomy, isReleaseAutonomyPause, isRollbackAutonomyPause, isOwnerAutonomyStop } from './autonomy-control.js';
 import { AUTONOMY_RUNTIME_CRON } from './autonomy-schedule.js';
@@ -299,7 +299,14 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
 
   if (isState) {
     if (request.method !== 'GET') return Response.json({ ok: false, code: 'METHOD_NOT_ALLOWED' }, { status: 405, headers: { allow: 'GET' } });
-    return Response.json(await getAutonomyState(env, { repository, autonomyControlState, roadmap }), { headers: { 'cache-control': 'no-store' } });
+    const [state, localAdmission] = await Promise.all([
+      getAutonomyState(env, { repository, autonomyControlState, roadmap }),
+      max2OnlyRuntime(env) && !max2OnlyDisabledReason(env) ? readMax2LocalReleasePreflight(env) : null,
+    ]);
+    // Authenticated state only: a fresh read of stored admission metadata.
+    // No additional command, inference, or authorization. No device ID or
+    // raw telemetry is returned by the existing release preflight contract.
+    return Response.json({ ...state, max2_local_admission: localAdmission }, { headers: { 'cache-control': 'no-store' } });
   }
 
   if (isActivity) {
