@@ -389,3 +389,8 @@ try {
 $inventoryFixture = & (Join-Path $PSScriptRoot 'windows\companion-catalog-inventory-smoke.ps1') -FixtureOnly | ConvertFrom-Json
 if ($inventoryFixture.engine_parse -ne 'ok' -or $inventoryFixture.resolver_fixture -ne 'ok' -or $inventoryFixture.catalog_read -ne $false -or $inventoryFixture.launch_tested -ne $false -or $inventoryFixture.control_tested -ne $false) { throw 'CATALOG_INVENTORY_FIXTURE_WRONG_RESULT' }
 Write-Host 'COMPANION_CATALOG_INVENTORY_FIXTURE_OK'
+
+# Exercise portable path validation without writing a real Start menu shortcut.
+$portableFixture = & (Join-Path $PSScriptRoot '..\scripts\windows\register-companion-catalog-app.ps1') -FixtureOnly
+if (@($portableFixture).Count -ne 1 -or $portableFixture -ne 'COMPANION_PORTABLE_REGISTRATION_FIXTURE_OK') { throw 'PORTABLE_REGISTRATION_FIXTURE_WRONG_RESULT' }
+Write-Host $portableFixture

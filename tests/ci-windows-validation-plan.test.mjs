@@ -131,3 +131,16 @@ test('isolated local signing fixture selects Windows package qualification witho
  assert.equal(trigger.split("      - '"+fixture+"'").length-1,2);
  assert.ok(workflow.includes('-File "'+fixture+'"'));
 });
+
+ test('portable registration changes run the native package tests on integration branches and main',()=>{
+ const fixture='scripts/windows/register-companion-catalog-app.ps1';
+ for(const baseRef of ['main','companion/catalog-release-candidate-20261211']) {
+  const plan=selectUnifiedPlan([fixture,'tests/windows-companion-unattended-access.ps1'],{baseRef});
+  assert.equal(plan.package,true);
+ }
+ assert.equal(selectUnifiedPlan([fixture],{event:'push'}).package,true);
+ assert.ok(mainQualificationPaths.windows.includes(fixture));
+ const workflow=read('.github/workflows/windows-release-build.yml');
+ const block=workflow.slice(workflow.indexOf('      - name: Parse PowerShell sources'),workflow.indexOf('      - name: Qualify owner updater preflight'));
+ assert.ok(block.includes("'"+fixture+"'"));
+ });
