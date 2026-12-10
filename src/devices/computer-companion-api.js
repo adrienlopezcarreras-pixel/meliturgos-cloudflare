@@ -483,7 +483,7 @@ async function historicalPlanReview(request,env,url){
  // Deliberately skip schema initialization and all write paths.
  let row;
  try{
-  row=await env.DB.prepare("SELECT id,device_id,session_id,status,created_at,claimed_at,finished_at,error_code,plan_json FROM computer_commands WHERE id=? AND device_id=? LIMIT 1").bind(commandId,deviceId).first();
+  row=await env.DB.prepare("SELECT id,device_id,session_id,status,created_at,claimed_at,finished_at,error_code,plan_json,result_json FROM computer_commands WHERE id=? AND device_id=? LIMIT 1").bind(commandId,deviceId).first();
  }catch{return json({ok:false,code:"HISTORICAL_REVIEW_READ_UNAVAILABLE"},503)}
  if(!row||row.id!==commandId||row.device_id!==deviceId)return json({ok:false,code:"HISTORICAL_REVIEW_NOT_FOUND"},404);
  if(!mayQuarantineTerminalReceipt(row)||!Number.isSafeInteger(row.created_at)||row.created_at<=0||row.created_at>row.claimed_at)
@@ -492,7 +492,7 @@ async function historicalPlanReview(request,env,url){
  return json({ok:true,schema:"via.companion.historical-plan-review.v1",read_only:true,
   computer_id:deviceId,command_id:commandId,status:row.status,created_at:row.created_at,
   claimed_at:row.claimed_at,finished_at:row.finished_at,
-  plan_sha256:await sha(row.plan_json),classification:classifyHistoricalLocalModelPlan(row),
+  plan_sha256:await sha(row.plan_json),classification:mayDiscardExpiredObservationReceipt(row)?"EXPIRED_SINGLE_UI_SNAPSHOT":classifyHistoricalLocalModelPlan(row),
   native_quiescence_proven:false,persistent_effects_reviewed:false,reconciliation_authorized:false,replay_fence_installed:false});
 }
 
@@ -1610,15 +1610,15 @@ async function result(request,env,a){
     saved.result_json===JSON.stringify(b.result??null)&&
     (saved.error_code||null)===(b.error_code?safe(b.error_code):null))
    return json({ok:true,already_recorded:true});
- // Only new engines explicitly supporting ciphertext quarantine get this
- // disposition. Older engines must retain their existing refusal behavior.
- if(b.receipt_recovery==="quarantine-v1"&&typeof b.ok==="boolean"&&mayQuarantineTerminalReceipt(saved))
-  return json({ok:true,command_id:id,computer_id:a.device.id,disposition:"quarantine_terminal_receipt",executed:null,verified:false});
  // The device identity and command ID are already bound by the exact SELECT.
  // Leave the FAILED row, error code and terminal timestamp unchanged; neither
  // save the expired snapshot nor treat this acknowledgement as a success.
  if(typeof b.ok==="boolean"&&mayDiscardExpiredObservationReceipt(saved))
   return json({ok:true,command_id:id,disposition:"discarded_expired_observation",executed:null});
+ // Only new engines explicitly supporting ciphertext quarantine get this
+ // disposition. Older engines must retain their existing refusal behavior.
+ if(b.receipt_recovery==="quarantine-v1"&&typeof b.ok==="boolean"&&mayQuarantineTerminalReceipt(saved))
+  return json({ok:true,command_id:id,computer_id:a.device.id,disposition:"quarantine_terminal_receipt",executed:null,verified:false});
  let resultPermissionPlan=null;
  if(b.ok===true){
   const current=await env.DB.prepare("SELECT status,plan_json FROM computer_commands WHERE id=? AND device_id=? LIMIT 1").bind(id,a.device.id).first();
