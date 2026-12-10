@@ -175,13 +175,13 @@ test('native fence and runtime share one automatic Windows runner with independe
  assert.doesNotMatch(fence,/^  pull_request:/m);assert.match(fence,/^  workflow_dispatch:/m);
  const normalized=runtime.replace(/^        if: steps\.scope\.outputs\.fence == 'true'\n/gm,'');
  assert.ok(normalized.includes(fence.slice(fence.indexOf('      - name: Compile isolated native fence')).trimEnd()));
- assert.deepEqual(selectWindowsRuntimeScope(['assets/MEL-Computer-Companion.ps1']),{runtime:true,fence:true});
- assert.deepEqual(selectWindowsRuntimeScope(['tests/windows/companion-local-execution-fence-smoke.cs']),{runtime:false,fence:true});
- assert.deepEqual(selectWindowsRuntimeScope(['tests/windows/companion-inference-no-bootstrap-smoke.ps1']),{runtime:true,fence:false});
- for(const path of [".github/workflows/companion-windows-runtime-ci.yml",".github/workflows/companion-local-execution-fence.yml","tests/ci-validation-policy.test.mjs","scripts/ci/companion-windows-runtime-scope.mjs"])assert.deepEqual(selectWindowsRuntimeScope([path]),{runtime:true,fence:true});
- assert.deepEqual(selectWindowsRuntimeScope([]),{runtime:true,fence:true});
- assert.deepEqual(selectWindowsRuntimeScope(['unknown']),{runtime:true,fence:true});
- assert.deepEqual(selectWindowsRuntimeScope(['tests/windows/companion-local-execution-fence-smoke.cs'],{manual:true}),{runtime:true,fence:true});
+ assert.deepEqual(selectWindowsRuntimeScope(['assets/MEL-Computer-Companion.ps1']),{runtime:true,fence:true,journal:false});
+ assert.deepEqual(selectWindowsRuntimeScope(['tests/windows/companion-local-execution-fence-smoke.cs']),{runtime:false,fence:true,journal:false});
+ assert.deepEqual(selectWindowsRuntimeScope(['tests/windows/companion-inference-no-bootstrap-smoke.ps1']),{runtime:true,fence:false,journal:false});
+ for(const path of [".github/workflows/companion-windows-runtime-ci.yml",".github/workflows/companion-local-execution-fence.yml","tests/ci-validation-policy.test.mjs","scripts/ci/companion-windows-runtime-scope.mjs"])assert.deepEqual(selectWindowsRuntimeScope([path]),{runtime:true,fence:true,journal:true});
+ assert.deepEqual(selectWindowsRuntimeScope([]),{runtime:true,fence:true,journal:true});
+ assert.deepEqual(selectWindowsRuntimeScope(['unknown']),{runtime:true,fence:true,journal:true});
+ assert.deepEqual(selectWindowsRuntimeScope(['tests/windows/companion-local-execution-fence-smoke.cs'],{manual:true}),{runtime:true,fence:true,journal:true});
 });
 
 
@@ -201,8 +201,29 @@ test('all Windows runtime and fence steps honor their selected scope', async()=>
  }
  for(const path of ["tests/gen2/companion-ai-prevalidation-runtime.test.mjs","tests/gen2/companion-prebootstrap-deadline.test.mjs"]) {
   assert.ok(workflow.includes("      - '"+path+"'"),path);
-  assert.deepEqual(selectWindowsRuntimeScope([path]),{runtime:true,fence:false});
+  assert.deepEqual(selectWindowsRuntimeScope([path]),{runtime:true,fence:false,journal:false});
  }
- assert.deepEqual(selectWindowsRuntimeScope(['tests/windows/companion-local-execution-fence-smoke.cs','unknown']),{runtime:true,fence:true});
- assert.deepEqual(selectWindowsRuntimeScope(['tests/windows/companion-inference-no-bootstrap-smoke.ps1','unknown']),{runtime:true,fence:true});
+ assert.deepEqual(selectWindowsRuntimeScope(['tests/windows/companion-local-execution-fence-smoke.cs','unknown']),{runtime:true,fence:true,journal:true});
+ assert.deepEqual(selectWindowsRuntimeScope(['tests/windows/companion-inference-no-bootstrap-smoke.ps1','unknown']),{runtime:true,fence:true,journal:true});
+});
+
+test('journal and codec use the existing automatic Windows runner with exact manual fallback', async()=>{
+ const {selectWindowsRuntimeScope}=await import('../scripts/ci/companion-windows-runtime-scope.mjs');
+ const runtime=read('companion-windows-runtime-ci'), journal=read('companion-local-action-journal');
+ const paths=["windows-companion/ViaLocalActionJournal.cs","windows-companion/ViaLocalActionReceiptContract.cs","tests/windows/companion-local-action-journal-smoke.cs",".github/workflows/companion-local-action-journal.yml",".github/workflows/companion-local-action-receipt-codec.yml","tests/windows/companion-local-action-receipt-contract-smoke.cs"];
+ assert.doesNotMatch(journal,/^  pull_request:/m);
+ assert.match(journal,/^  workflow_dispatch:/m);
+ for(const path of paths){
+  assert.ok(runtime.includes("      - '"+path+"'"),path);
+  assert.deepEqual(selectWindowsRuntimeScope([path]),{runtime:false,fence:false,journal:true});
+ }
+ assert.deepEqual(selectWindowsRuntimeScope([paths[0],'assets/MEL-Computer-Companion.ps1']),{runtime:true,fence:true,journal:true});
+ assert.deepEqual(selectWindowsRuntimeScope([paths[0],'unknown']),{runtime:true,fence:true,journal:true});
+ assert.deepEqual(selectWindowsRuntimeScope([paths[0]],{manual:true}),{runtime:true,fence:true,journal:true});
+ const original=journal.slice(journal.indexOf('      - name: Compile strict native codec')).trimEnd();
+ const normalized=runtime.replace(/^        if: steps\.scope\.outputs\.journal == 'true'\n/gm,'');
+ assert.ok(normalized.includes(original),'exact original native test steps must survive');
+ for(const name of ['Compile strict native codec and qualify synthetic protocol cases','Compile isolated durable journal and qualify Windows fixtures']){
+  assert.ok(runtime.includes('      - name: '+name+"\n        if: steps.scope.outputs.journal == 'true'"),name);
+ }
 });
