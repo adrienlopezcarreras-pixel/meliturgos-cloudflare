@@ -167,8 +167,94 @@ try {
   $chainEngine = Join-Path $chainStage 'MEL-Computer-Companion.ps1'
   $unsignedBytes = [IO.File]::ReadAllBytes($chainEngine)
   $unsignedHash = (Get-FileHash -LiteralPath $chainEngine -Algorithm SHA256).Hash.ToLowerInvariant()
-  $sig = Set-AuthenticodeSignature -LiteralPath $chainEngine -Certificate $cert -HashAlgorithm SHA256
-  if ($sig.Status -ne 'Valid') { throw 'WINDOWS_LOCAL_SIGN_CHAIN_ENGINE_INVALID' }
+  # A junction in a staging ancestor must be rejected before the signing key
+  # is used, even if the redirected files and approved hashes are identical.
+  $junction = Join-Path $root 'chain-junction'
+  New-Item -ItemType Junction -Path $junction -Target $chainRoot | Out-Null
+  try {
+    $aliasedStage = Join-Path (Join-Path $junction '.windows-release') "MEL-Windows-$releaseVersion"
+    $caught = $null
+    try { & $signer -StageDir $aliasedStage -UseCurrentUserCertificate -EngineOnly -InstalledExe $exe -ExpectedSignerThumbprint $pin -ExpectedStageProofSha256 $chainProofHash } catch { $caught=$_.Exception.Message }
+    if ($caught -cne 'WINDOWS_SIGN_LOCAL_PATH_INVALID' -or
+        (Get-FileHash -LiteralPath $chainEngine -Algorithm SHA256).Hash.ToLowerInvariant() -cne $unsignedHash) {
+      throw "WINDOWS_LOCAL_SIGN_ENGINE_JUNCTION_ACCEPTED:$caught"
+    }
+  } finally { [IO.Directory]::Delete($junction) }
+  # A hard link can share an external file's bytes without a reparse point.
+  # The exact approved engine hash is insufficient to permit in-place signing.
+  $externalEngine = Join-Path $root 'external-engine-hardlink-fixture.ps1'
+  Copy-Item -LiteralPath $chainEngine -Destination $externalEngine
+  Remove-Item -LiteralPath $chainEngine -ErrorAction Stop
+  try {
+    New-Item -ItemType HardLink -Path $chainEngine -Target $externalEngine -ErrorAction Stop | Out-Null
+    $caught = $null
+    try { & $signer -StageDir $chainStage -UseCurrentUserCertificate -EngineOnly -InstalledExe $exe -ExpectedSignerThumbprint $pin -ExpectedStageProofSha256 $chainProofHash } catch { $caught=$_.Exception.Message }
+    if ($caught -cne 'WINDOWS_SIGN_LOCAL_TARGET_LINK_UNSAFE' -or
+        (Get-FileHash -LiteralPath $externalEngine -Algorithm SHA256).Hash.ToLowerInvariant() -cne $unsignedHash -or
+        (Get-AuthenticodeSignature -LiteralPath $externalEngine).Status -ne 'NotSigned') {
+      throw "WINDOWS_LOCAL_SIGN_ENGINE_HARDLINK_ACCEPTED:$caught"
+    }
+  } finally {
+    if (Test-Path -LiteralPath $chainEngine) { Remove-Item -LiteralPath $chainEngine -ErrorAction Stop }
+    Copy-Item -LiteralPath $externalEngine -Destination $chainEngine
+  }
+  Write-Host 'WINDOWS_LOCAL_SIGN_ENGINE_HARDLINK_REFUSED=PASS'
+  # Inventory mismatch must fail before invoking the signing key.
+  $otherRecord = @($releaseProof.files | Where-Object { $_.name -ceq 'Update-MEL-Computer-Companion.ps1' })[0]
+  $otherFile = Join-Path $chainStage $otherRecord.name
+  $otherBytes = [IO.File]::ReadAllBytes($otherFile)
+  try {
+    [IO.File]::AppendAllText($otherFile, [Environment]::NewLine + '# CI inventory mismatch')
+    $caught = $null
+    try { & $signer -StageDir $chainStage -UseCurrentUserCertificate -EngineOnly -InstalledExe $exe -ExpectedSignerThumbprint $pin -ExpectedStageProofSha256 $chainProofHash } catch { $caught=$_.Exception.Message }
+    if ($caught -cne ('WINDOWS_SIGN_LOCAL_INPUT_CHANGED:' + $otherRecord.name) -or
+        (Get-FileHash -LiteralPath $chainEngine -Algorithm SHA256).Hash.ToLowerInvariant() -cne $unsignedHash) {
+      throw "WINDOWS_LOCAL_SIGN_ENGINE_OTHER_FILE_MISMATCH_ACCEPTED:$caught"
+    }
+  } finally { [IO.File]::WriteAllBytes($otherFile,$otherBytes) }
+  $unexpected = Join-Path $chainStage 'unexpected-ci-file.txt'
+  try {
+    [IO.File]::WriteAllText($unexpected,'unexpected inventory entry')
+    $caught = $null
+    try { & $signer -StageDir $chainStage -UseCurrentUserCertificate -EngineOnly -InstalledExe $exe -ExpectedSignerThumbprint $pin -ExpectedStageProofSha256 $chainProofHash } catch { $caught=$_.Exception.Message }
+    if ($caught -cne 'WINDOWS_SIGN_LOCAL_INVENTORY_INVALID' -or
+        (Get-FileHash -LiteralPath $chainEngine -Algorithm SHA256).Hash.ToLowerInvariant() -cne $unsignedHash) {
+      throw "WINDOWS_LOCAL_SIGN_ENGINE_EXTRA_FILE_ACCEPTED:$caught"
+    }
+  } finally { Remove-Item -LiteralPath $unexpected -ErrorAction Stop }
+  # Exercise the actual first-signature mode instead of signing directly.
+  foreach ($case in @(
+    @{pin=('0' * 40);proof=$chainProofHash;error='WINDOWS_SIGN_LOCAL_INSTALLED_PUBLISHER_MISMATCH'},
+    @{pin=$pin;proof=('0' * 64);error='WINDOWS_SIGN_LOCAL_PROOF_MISMATCH'},
+    @{pin=$pin;proof=($chainProofHash + [char]10);error='WINDOWS_SIGN_LOCAL_DIGESTS_REQUIRED'},
+    @{pin=($pin + [char]10);proof=$chainProofHash;error='WINDOWS_SIGN_EXPECTED_SIGNER_REQUIRED'}
+  )) {
+    $caught = $null
+    try { & $signer -StageDir $chainStage -UseCurrentUserCertificate -EngineOnly -InstalledExe $exe -ExpectedSignerThumbprint $case.pin -ExpectedStageProofSha256 $case.proof } catch { $caught=$_.Exception.Message }
+    if ($caught -cne $case.error -or (Get-FileHash -LiteralPath $chainEngine -Algorithm SHA256).Hash.ToLowerInvariant() -cne $unsignedHash) {
+      throw "WINDOWS_LOCAL_SIGN_ENGINE_FIRST_NEGATIVE_FAILED:$caught"
+    }
+  }
+  & $signer -StageDir $chainStage -UseCurrentUserCertificate -EngineOnly -InstalledExe $exe -ExpectedSignerThumbprint $pin -ExpectedStageProofSha256 $chainProofHash
+  $sig = Get-AuthenticodeSignature -LiteralPath $chainEngine
+  if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -cne $pin) { throw 'WINDOWS_LOCAL_SIGN_CHAIN_ENGINE_INVALID' }
+  foreach ($record in @($releaseProof.files)) {
+    if ($record.name -ceq 'MEL-Computer-Companion.ps1') { continue }
+    if ((Get-FileHash -LiteralPath (Join-Path $chainStage $record.name) -Algorithm SHA256).Hash.ToLowerInvariant() -cne $record.sha256) {
+      throw 'WINDOWS_LOCAL_SIGN_ENGINE_FIRST_OTHER_FILE_CHANGED'
+    }
+  }
+  # A second first-sign request must refuse the already signed engine without
+  # changing the signed bytes or the approved external manifest.
+  $firstSignedHash = (Get-FileHash -LiteralPath $chainEngine -Algorithm SHA256).Hash
+  $caught = $null
+  try { & $signer -StageDir $chainStage -UseCurrentUserCertificate -EngineOnly -InstalledExe $exe -ExpectedSignerThumbprint $pin -ExpectedStageProofSha256 $chainProofHash } catch { $caught=$_.Exception.Message }
+  if ($caught -cne 'WINDOWS_SIGN_LOCAL_INPUT_CHANGED:MEL-Computer-Companion.ps1' -or
+      (Get-FileHash -LiteralPath $chainEngine -Algorithm SHA256).Hash -cne $firstSignedHash -or
+      (Get-FileHash -LiteralPath $chainProof -Algorithm SHA256).Hash.ToLowerInvariant() -cne $chainProofHash) {
+    throw 'WINDOWS_LOCAL_SIGN_ENGINE_FIRST_RETRY_NOT_REFUSED'
+  }
+  Write-Host 'WINDOWS_LOCAL_SIGN_ENGINE_FIRST=PASS'
   $signedBytes = [IO.File]::ReadAllBytes($chainEngine)
   $sha256 = [Security.Cryptography.SHA256]::Create()
   try {
