@@ -211,6 +211,15 @@ $catalogRegistrationSource = Join-Path $repoRoot 'scripts\windows\register-compa
 if (-not (Test-Path -LiteralPath $catalogRegistrationSource -PathType Leaf)) { throw 'WINDOWS_CATALOG_REGISTRATION_MISSING' }
 Copy-Item -LiteralPath $catalogRegistrationSource -Destination (Join-Path $stage 'MEL-Register-Catalog-App.ps1')
 
+# Owner-local packaged-app launch utility; all dependencies are shipped beside
+# the launcher and included in the existing signed file inventory.
+foreach ($packagedName in @('MEL-Packaged-Catalog.ps1','MEL-Packaged-Process-Identity.ps1','MEL-Packaged-Local-Launch.ps1')) {
+  $packagedSource = Join-Path $repoRoot ("windows-companion\" + $packagedName)
+  if (-not (Test-Path -LiteralPath $packagedSource -PathType Leaf)) { throw "WINDOWS_PACKAGED_APP_UTILITY_MISSING:$packagedName" }
+  Copy-Item -LiteralPath $packagedSource -Destination (Join-Path $stage $packagedName)
+}
+
+
 # Owner-run cleanup, started only from the Companion button.
 foreach ($cleanupName in @("MEL-Grand-Nettoyage.ps1","MEL-Nettoyage-GitHub.ps1","MEL-Restaurer-Branches.ps1","MEL-Sauvegarde-Locale-D1.ps1")) {
   $cleanupSource = Join-Path $repoRoot ("windows-companion\" + $cleanupName)
