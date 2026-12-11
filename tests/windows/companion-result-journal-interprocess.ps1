@@ -620,6 +620,36 @@ Write-Output 'RESULT_JOURNAL_ACKNOWLEDGED_AND_REMOVED_BY_NEW_PROCESS'
   Complete-ViaExecutionIntent
   if (Test-ViaExecutionIntentPending) { throw 'SIGNED_INTENT_ACK_NOT_RETIRED' }
   Write-Host 'PASS: shared pre-action intent denies second lane, preserves orphan evidence and requires exact owned acknowledgement.'
+  # Signed ACK cleanup must preserve the receipt if intent retirement fails.
+  # This is isolated DPAPI fixture data, not a Windows action or replay.
+  $script:ResultJournal = Join-Path $root 'signed-intent-order-fixture.bin'
+  $script:SignedReceiptJournal = $script:ResultJournal + '.signed'
+  $script:OwnedExecutionIntent = $null
+  $intentPath = $script:ResultJournal + '.intent'
+  $orderId = '8'*32
+  Start-ViaExecutionIntent 'signed' $orderId
+  $orderIntent = $script:OwnedExecutionIntent.Clone()
+  $orderBody = $signedBody.Clone()
+  $orderBody.request_id = $orderId
+  $orderBody.issued_at = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+  Save-CommandResult $orderBody $script:SignedReceiptJournal
+  $orderCipher = [Convert]::ToBase64String([IO.File]::ReadAllBytes($script:SignedReceiptJournal))
+  $orderArchive = $script:SignedReceiptJournal + '.acked-' + $orderId + '.bin'
+  $script:OwnedExecutionIntent.token = '7'*32
+  $script:SignedAck = @{status='acknowledged';request_id=$orderId;executed=$true}
+  $script:SignedReceiptRetryAt = [DateTime]::MinValue
+  if (Flush-SignedProposalReceipt) { throw 'SIGNED_INTENT_ORDER_MISMATCH_ACCEPTED' }
+  if (![IO.File]::Exists($intentPath) -or ![IO.File]::Exists($orderArchive) -or
+      [Convert]::ToBase64String([IO.File]::ReadAllBytes($script:SignedReceiptJournal)) -cne $orderCipher) {
+    throw 'SIGNED_INTENT_ORDER_EVIDENCE_LOST'
+  }
+  $script:OwnedExecutionIntent = $orderIntent
+  $script:SignedReceiptRetryAt = [DateTime]::MinValue
+  $orderCalls = $script:SignedNetworkCalls
+  if (!(Flush-SignedProposalReceipt) -or [IO.File]::Exists($intentPath) -or
+      [IO.File]::Exists($script:SignedReceiptJournal) -or ![IO.File]::Exists($orderArchive) -or
+      $script:SignedNetworkCalls -ne $orderCalls) { throw 'SIGNED_INTENT_ORDER_NOT_RECONCILED' }
+  Write-Host 'PASS: signed intent retirement precedes active receipt deletion; validated archive retained and no second network ACK.'
   # A separate PowerShell process must be unable to enter while the parent
   # owns the exclusive handle, then enter after disposal without unlinking.
   $gateAst = $ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Enter-ViaExecutionCycle'},$true)
