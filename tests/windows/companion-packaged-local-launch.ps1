@@ -139,6 +139,38 @@ if ($FixtureOnly) {
     if ($r.state -cne 'activation_unverified' -or $count.activation -ne 2) {throw 'LOCAL_ACTIVATION_UNCERTAIN_RETRIED'}
     $r=Invoke-LocalLaunchRecipe Fixture $read $yes $activate {param($p) $null} $delay
     if ($r.state -cne 'process_identity_unverified' -or $count.activation -ne 3) {throw 'LOCAL_ACTIVATION_MISSING_IDENTITY_ACCEPTED'}
+    # A slow app may publish its identity later. Polling is bounded and never
+    # reactivates the application; the final independent read still has to match.
+    $polls=@{reads=0;delays=0;activations=0}
+    $singleActivation={param($id) $polls.activations++; [uint32]42}
+    $slowProof={param($p) $polls.reads++; if ($polls.reads -ge 3) { $proof }}
+    $countDelay={$polls.delays++}
+    $r=Invoke-LocalLaunchRecipe Fixture $read $yes $singleActivation $slowProof $countDelay
+    if ($r.state -cne 'launch_identity_verified' -or $polls.activations -ne 1 -or $polls.reads -ne 4 -or $polls.delays -ne 2) {
+        throw 'LOCAL_ACTIVATION_SLOW_IDENTITY_FAILED'
+    }
+    $polls.reads=0; $polls.delays=0; $polls.activations=0
+    $missingProof={param($p) $polls.reads++; $null}
+    $r=Invoke-LocalLaunchRecipe Fixture $read $yes $singleActivation $missingProof $countDelay
+    if ($r.state -cne 'process_identity_unverified' -or $polls.activations -ne 1 -or $polls.reads -ne 10 -or $polls.delays -ne 9) {
+        throw 'LOCAL_ACTIVATION_POLL_LIMIT_FAILED'
+    }
+    $polls.reads=0; $polls.activations=0
+    $reusedPid={param($p) $polls.reads++; $copy=$proof.PSObject.Copy(); if ($polls.reads -gt 1) {$copy.CreationFileTime=[long]12346}; $copy}
+    $r=Invoke-LocalLaunchRecipe Fixture $read $yes $singleActivation $reusedPid $delay
+    if ($r.state -cne 'process_identity_unverified' -or $polls.activations -ne 1 -or $polls.reads -ne 2) {
+        throw 'LOCAL_ACTIVATION_REUSED_PID_ACCEPTED'
+    }
+    $polls.reads=0; $polls.activations=0
+    $updatedPackage={param($n) $polls.reads++; $copy=$reg.PSObject.Copy(); if ($polls.reads -gt 2) {$copy.package_full_name='Fixture.App_2.0.0.0_x64__abcdefghijklm'}; $copy}
+    $r=Invoke-LocalLaunchRecipe Fixture $updatedPackage $yes $singleActivation $proc $delay
+    if ($r.state -cne 'process_identity_unverified' -or $polls.activations -ne 1 -or $polls.reads -ne 3) {
+        throw 'LOCAL_ACTIVATION_UPDATED_PACKAGE_ACCEPTED'
+    }
+    $r=Invoke-LocalLaunchRecipe Fixture $read $yes {param($id) '42'} $proc $delay
+    if ($r.state -cne 'activation_unverified' -or -not $r.activation_attempted) {
+        throw 'LOCAL_ACTIVATION_UNTYPED_PID_ACCEPTED'
+    }
     Initialize-MelLocalActivation
     Write-Output 'COMPANION_PACKAGED_LOCAL_LAUNCH_FIXTURES_OK'
     return
