@@ -149,8 +149,27 @@ try {
   $chainEngine = Join-Path $chainStage 'MEL-Computer-Companion.ps1'
   $unsignedBytes = [IO.File]::ReadAllBytes($chainEngine)
   $unsignedHash = (Get-FileHash -LiteralPath $chainEngine -Algorithm SHA256).Hash.ToLowerInvariant()
-  $sig = Set-AuthenticodeSignature -LiteralPath $chainEngine -Certificate $cert -HashAlgorithm SHA256
-  if ($sig.Status -ne 'Valid') { throw 'WINDOWS_LOCAL_SIGN_CHAIN_ENGINE_INVALID' }
+  # Exercise the actual first-signature mode instead of signing directly.
+  foreach ($case in @(
+    @{pin=('0' * 40);proof=$chainProofHash;error='WINDOWS_SIGN_LOCAL_INSTALLED_PUBLISHER_MISMATCH'},
+    @{pin=$pin;proof=('0' * 64);error='WINDOWS_SIGN_LOCAL_PROOF_MISMATCH'}
+  )) {
+    $caught = $null
+    try { & $signer -StageDir $chainStage -UseCurrentUserCertificate -EngineOnly -InstalledExe $exe -ExpectedSignerThumbprint $case.pin -ExpectedStageProofSha256 $case.proof } catch { $caught=$_.Exception.Message }
+    if ($caught -cne $case.error -or (Get-FileHash -LiteralPath $chainEngine -Algorithm SHA256).Hash.ToLowerInvariant() -cne $unsignedHash) {
+      throw "WINDOWS_LOCAL_SIGN_ENGINE_FIRST_NEGATIVE_FAILED:$caught"
+    }
+  }
+  & $signer -StageDir $chainStage -UseCurrentUserCertificate -EngineOnly -InstalledExe $exe -ExpectedSignerThumbprint $pin -ExpectedStageProofSha256 $chainProofHash
+  $sig = Get-AuthenticodeSignature -LiteralPath $chainEngine
+  if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -cne $pin) { throw 'WINDOWS_LOCAL_SIGN_CHAIN_ENGINE_INVALID' }
+  foreach ($record in @($releaseProof.files)) {
+    if ($record.name -ceq 'MEL-Computer-Companion.ps1') { continue }
+    if ((Get-FileHash -LiteralPath (Join-Path $chainStage $record.name) -Algorithm SHA256).Hash.ToLowerInvariant() -cne $record.sha256) {
+      throw 'WINDOWS_LOCAL_SIGN_ENGINE_FIRST_OTHER_FILE_CHANGED'
+    }
+  }
+  Write-Host 'WINDOWS_LOCAL_SIGN_ENGINE_FIRST=PASS'
   $signedBytes = [IO.File]::ReadAllBytes($chainEngine)
   $sha256 = [Security.Cryptography.SHA256]::Create()
   try {
