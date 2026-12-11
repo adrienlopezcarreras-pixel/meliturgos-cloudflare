@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$AppName,[switch]$FixtureOnly)
+param([string]$AppName,[switch]$FixtureOnly,[switch]$ListEligible)
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'MEL-Packaged-Catalog.ps1')
 . (Join-Path $PSScriptRoot 'MEL-Packaged-Process-Identity.ps1')
@@ -175,6 +175,12 @@ if ($FixtureOnly) {
     }
     Initialize-MelLocalActivation
     Write-Output 'COMPANION_PACKAGED_LOCAL_LAUNCH_FIXTURES_OK'
+    return
+}
+if ($ListEligible) {
+    if (-not [string]::IsNullOrWhiteSpace($AppName)) { throw 'PACKAGED_APP_LIST_AND_LAUNCH_CONFLICT' }
+    $items=@(Get-MelLocalPackagedAppInventory)
+    [pscustomobject]@{schema='mel.packaged-local-inventory.v1';apps=$items;control_authorized=$false} | ConvertTo-Json -Depth 5
     return
 }
 if ([string]::IsNullOrWhiteSpace($AppName)) {throw 'LOCAL_ACTIVATION_NAME_REQUIRED'}
