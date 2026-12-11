@@ -272,3 +272,38 @@ test('shared observation queue classification preserves all active vetoes and ex
     assert.equal(blocked(state),false);
   }
 });
+
+test('execution readiness never equates presence or consent with claimability', async () => {
+  const now=1800000000000;
+  const pc={platform:'windows',last_seen_at:now-1,engine_seen:now-1,
+    observation_engine_seen:now-1,remote_access_flag:1,powershell_opt_in_flag:1,
+    command_queue_seen:now-1,command_queue_state:'idle',receipt_delivery:'acknowledged'};
+  const rows=[
+    pc,
+    {...pc,command_queue_state:'receipt_pending'},
+    {...pc,command_queue_state:'execution_intent_pending'},
+    {...pc,command_queue_state:'local_slot_quarantined'},
+    {...pc,command_queue_state:'executing'},
+    {...pc,command_queue_state:'idle',receipt_delivery:'quarantined'},
+    {...pc,command_queue_state:'idle',receipt_delivery:'retry_pending'},
+    {...pc,command_queue_seen:now-20001},
+    {...pc,command_queue_state:null},
+    {...pc,command_queue_state:'unknown'},
+    {...pc,command_queue_state:'halted'},
+    {...pc,halted:1},
+    {...pc,archived_at:now-100},
+    {...pc,remote_access_flag:0},
+    {...pc,remote_access_flag:null},
+    {...pc,last_seen_at:now-35000},
+    {...pc,observation_engine_seen:now+1}
+  ];
+  const {devices}=await readCompanionStatusFromD1({DB:fakeDb(rows)},now);
+  assert.deepEqual(devices.map(d=>d.execution_readiness),[
+    'queue_reported_ready','queue_recovery_required','queue_recovery_required',
+    'queue_recovery_required','busy','receipt_recovery_required','receipt_recovery_required',
+    'queue_unconfirmed','queue_unconfirmed','queue_unconfirmed','halted','halted',
+    'archived','local_access_disabled','unconfirmed','offline','unconfirmed'
+  ]);
+  assert.equal(devices[1].windows_presence,'engine_online');
+  assert.equal(devices[1].powershell_local_readiness,'local_prerequisites_met');
+});

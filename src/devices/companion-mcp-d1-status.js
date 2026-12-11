@@ -1,4 +1,4 @@
-import { isCompanionQueueState, isCompanionReceiptDeliveryState } from "./companion-receipt-diagnostics.js";
+import { isCompanionQueueState, isCompanionReceiptDeliveryState, isCompanionObservationBlockedQueueState } from "./companion-receipt-diagnostics.js";
 
 /**
  * Server-side D1 status reader for the MCP read-only tool.
@@ -70,6 +70,27 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
       supervisorSeen <= now && now - supervisorSeen < 35_000;
     const windowsPresence = !online ? "offline" : freshEngine ? "engine_online" :
       freshSupervisor ? "supervisor_only" : "engine_unconfirmed";
+    const queueFresh = online && freshEngine &&
+      Number.isSafeInteger(row?.command_queue_seen) && row.command_queue_seen > 0 &&
+      row.command_queue_seen <= now &&
+      now - row.command_queue_seen <= COMPANION_OBSERVATION_HEARTBEAT_MAX_AGE_MS &&
+      isCompanionQueueState(row.command_queue_state);
+    // Presence and execution readiness are separate. No state here is a grant
+    // or proof that a command has actually been claimed or executed.
+    const executionReadiness = row?.archived_at ? "archived"
+      : Number(row?.halted) === 1 ? "halted"
+      : !online ? "offline"
+      : !freshEngine || observationAge === null || observationAge > COMPANION_OBSERVATION_HEARTBEAT_MAX_AGE_MS ? "unconfirmed"
+      : row.remote_access_flag === 0 ? "local_access_disabled"
+      : row.remote_access_flag !== 1 ? "unconfirmed"
+      : isCompanionReceiptDeliveryState(row?.receipt_delivery) &&
+        ["retry_pending","quarantined","journal_unavailable"].includes(row.receipt_delivery) ? "receipt_recovery_required"
+      : !queueFresh ? "queue_unconfirmed"
+      : isCompanionObservationBlockedQueueState(row.command_queue_state) ? "queue_recovery_required"
+      : row.command_queue_state === "halted" ? "halted"
+      : row.command_queue_state === "executing" ? "busy"
+      : ["idle","completed"].includes(row.command_queue_state) ? "queue_reported_ready"
+      : "queue_unconfirmed";
     // This is a read-only diagnostic, not authorization. The owner API still
     // enforces the exact-device Broker grant and rechecks local consent at execution.
     const localPowerShellReadiness = Number.isSafeInteger(row?.archived_at) && row.archived_at > 0
@@ -92,12 +113,10 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
       ...(row?.platform === "windows" ? { windows_presence: windowsPresence,
         observation_heartbeat_age_ms: observationAge,
         observation_heartbeat_fresh: observationAge !== null && observationAge <= COMPANION_OBSERVATION_HEARTBEAT_MAX_AGE_MS,
-        powershell_local_readiness: localPowerShellReadiness } : {}),
+        powershell_local_readiness: localPowerShellReadiness,
+        execution_readiness: executionReadiness } : {}),
       last_seen_at: validTime ? lastSeen : 0,
-      ...(row?.platform === "windows" && online && freshEngine &&
-        Number.isSafeInteger(row?.command_queue_seen) && row.command_queue_seen > 0 && row.command_queue_seen <= now &&
-        now - row.command_queue_seen <= COMPANION_OBSERVATION_HEARTBEAT_MAX_AGE_MS &&
-        isCompanionQueueState(row.command_queue_state)
+      ...(row?.platform === "windows" && queueFresh
         ? { command_queue_state: row.command_queue_state, command_queue_observed_at: row.command_queue_seen } : {}),
       ...(online && freshEngine && isCompanionReceiptDeliveryState(row?.receipt_delivery)
         ? { receipt_delivery: row.receipt_delivery,
