@@ -7177,6 +7177,15 @@ function Flush-CommandResult {
       Write-Warning "MEL_RESULT_QUARANTINED_TERMINAL"
       return $false
     }
+    # Retire an exactly owned generic intent while its acknowledged receipt
+    # still exists. A crash before receipt deletion can only retry receipt
+    # delivery, not execute the command again.
+    if ($null -ne $script:OwnedExecutionIntent -and
+        $script:OwnedExecutionIntent.lane -ceq "generic" -and
+        $script:OwnedExecutionIntent.request_id -ceq [string]$body.command_id) {
+      $script:LastGenericReceiptAckId = [string]$body.command_id
+      Complete-ViaExecutionIntent
+    }
     [System.IO.File]::Delete($script:ResultJournal)
     $script:LastGenericReceiptAckId = [string]$body.command_id
     return $true
