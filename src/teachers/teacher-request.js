@@ -29,6 +29,16 @@ function safeValue(value, depth = 0) {
   return bounded(value);
 }
 
+function safeSecurity(security) {
+  const clean = safeValue(security);
+  if (clean && !Array.isArray(clean) && typeof clean === 'object' &&
+      Object.hasOwn(security, 'no_secret_exposure') &&
+      typeof security.no_secret_exposure === 'boolean') {
+    clean.no_secret_exposure = security.no_secret_exposure;
+  }
+  return clean;
+}
+
 function requiredObject(value, code) {
   if (!value || typeof value !== 'object') throw Object.assign(new Error(code), { code });
   return value;
@@ -126,7 +136,9 @@ export function createTeacherReviewRequest({
     candidate: safeValue(candidate),
     patch_summary: safeValue(patchSummary),
     tests: safeValue(tests),
-    security: safeValue(security),
+    // The security assertion is a boolean, never a secret value. Preserve
+    // only this exact top-level flag; every other field remains sanitized.
+    security: safeSecurity(security),
     unknowns: safeValue(unknowns),
     rollback: safeValue(rollback),
     provenance: safeValue({ ...provenance, target_sha: targetSha, producer: 'MEL', contract: 'teacher-review/v2' }),
