@@ -21,7 +21,7 @@ import { boundedCouncilDeferral, activeAutonomyMission, singleFlightAutonomyMiss
 import { prepareDevelopmentRequest, prepareLocalDevelopmentRequest } from './development-preflight.js';
 import { isMax2LocalMission } from './max2-local-only-policy.js';
 import { inspectMax2PreTeacherAdmission, isMax2LocalTeacherRequest, isRetirableMax1TeacherReview } from './max2-preteacher-admission.js';
-import {localTeacherEnabled,runMax2LocalTeacherReview} from './max2-local-teacher-review.js';
+import {hasUsableMax2TeacherInspection,localTeacherEnabled,runMax2LocalTeacherReview} from './max2-local-teacher-review.js';
 import { createGitHubCodeReader } from '../capabilities/github-code-capabilities.js';
 import { createTeacherReviewRequest } from '../teachers/teacher-request.js';
 import { queueRuntimeTeacherRequest } from '../teachers/runtime-teacher-bridge.js';
@@ -781,6 +781,11 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
   const inspection = await inspectCandidateCode(env, current, { fetchImpl, minimal: minimalInspection });
   signal?.throwIfAborted();
   const { repository: repoName, branch } = codeConfig(env);
+  // A search hit or an empty read is not sufficient for a local Teacher.
+  // Leave the job in preparation instead of persisting an unusable request.
+  if (productionLocalOnly && !hasUsableMax2TeacherInspection(inspection,repoName,inspection.candidate_sha)) {
+    throw Object.assign(new Error('MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'),{code:'MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'});
+  }
   const request = createTeacherReviewRequest({
     goal: current.goal,
     council: preflight.council,
