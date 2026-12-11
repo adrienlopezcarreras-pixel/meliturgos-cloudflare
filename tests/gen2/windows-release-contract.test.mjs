@@ -461,3 +461,20 @@ test('owner-local packaged application recipe is delivered, verified and signed 
   assert.match(fixture,/& \$deliverable -AppName \$AppName -FixtureOnly:\$FixtureOnly/);
   assert.doesNotMatch(build, /(?:&|Start-Process).*packagedSource/i);
 });
+
+test('native attended signed maintenance does not depend on engine queue or claim readiness',async()=>{
+  const source=await read('windows-companion/MEL-Companion.cs');
+  const start=source.indexOf('maintenance.Controls.Add(ActionButton("Réparation signée"');
+  assert.ok(start>=0);
+  const button=source.slice(start,source.indexOf('maintenance.Controls.Add(ActionButton("Réinstaller localement"',start));
+  assert.match(button,/DialogResult\.Yes/);
+  assert.match(button,/MelApp\.MaybeRefreshCompanionEngine\(true\)/);
+  assert.match(button,/La disponibilité du moteur doit encore être confirmée/);
+  assert.doesNotMatch(button,/File\.Delete|File\.Move|InstallFiles|StartCompanion|RestartCompanion|Invoke-MelJson/);
+  const refresh=source.slice(source.indexOf('public static bool MaybeRefreshCompanionEngine'),source.indexOf('static bool FinishEngineRefresh'));
+  const sameHash=refresh.slice(refresh.indexOf('if (string.Equals(latestHash, currentHash'),refresh.indexOf('Directory.CreateDirectory(MelDir)'));
+  assert.ok(sameHash.includes('if (!ValidateEnginePublisher(CompanionPath))'));
+  assert.ok(sameHash.indexOf('SIGNATURE_REJECTED')<sameHash.indexOf('FinishEngineRefresh()'));
+  assert.ok(sameHash.indexOf('SIGNATURE_REJECTED')<sameHash.indexOf('LastEngineRefreshStatus = "CURRENT"'));
+  assert.match(source,/if \(serverOk && o\.TryGetValue\("engine_update_required", out updateRequired\) &&\s*updateRequired is bool && \(bool\)updateRequired\)/);
+});
