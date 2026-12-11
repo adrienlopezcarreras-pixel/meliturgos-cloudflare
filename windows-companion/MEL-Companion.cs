@@ -1878,8 +1878,10 @@ static class MelApp
         }
         if(blocks.Count!=urls.Count||blocks.Count==0)throw new InvalidOperationException("VIA_OBSERVATION_HANDOFF_INVALID");
         using(var form=new Form{Text="VIA LITE — références de lecture",StartPosition=FormStartPosition.CenterScreen,
-            Width=820,Height=510,MinimizeBox=false,MaximizeBox=false,FormBorderStyle=FormBorderStyle.FixedDialog}) {
-            var layout=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=4,Padding=new Padding(12)};
+            Width=820,Height=530,MinimizeBox=false,MaximizeBox=false,FormBorderStyle=FormBorderStyle.FixedDialog})
+        using(var referenceTimer=new System.Windows.Forms.Timer{Interval=1000}) {
+            var layout=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=5,Padding=new Padding(12)};
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
@@ -1887,18 +1889,40 @@ static class MelApp
             form.Controls.Add(layout);
             layout.Controls.Add(new Label{AutoSize=true,MaximumSize=new Size(770,0),
                 Text="Lecture locale uniquement, 60 min maximum. Comparer les empreintes avec les versions signées approuvées indépendamment. Sélectionner la mission, copier les 12 lignes dans LITE et confirmer séparément. Ces références ne donnent aucun droit d'action."});
+            var status=new Label{AutoSize=true};
+            layout.Controls.Add(status);
             var select=new ComboBox{Dock=DockStyle.Top,DropDownStyle=ComboBoxStyle.DropDownList};
             layout.Controls.Add(select);
             var reference=new TextBox{Dock=DockStyle.Fill,Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Both,WordWrap=false};
             layout.Controls.Add(reference);
+            // Presentation follows the exact approved generation. It cannot
+            // renew a lease, revoke a newer lease, or authorize a read.
+            Func<bool> refreshReferences=delegate {
+                int remaining=LocalObservationSession.RemainingListenerMilliseconds(revision);
+                if(remaining<=0) {
+                    referenceTimer.Stop();
+                    select.Enabled=false;
+                    reference.Clear();
+                    reference.Enabled=false;
+                    status.Text="Session expirée ou révoquée — fermer ce dialogue.";
+                    return false;
+                }
+                int seconds=(remaining+999)/1000;
+                status.Text=String.Format(inv,"Références disponibles : {0:00}:{1:00} restantes (lecture locale uniquement).",seconds/60,seconds%60);
+                return true;
+            };
             select.SelectedIndexChanged+=delegate {
+                if(!refreshReferences())return;
                 string key=select.SelectedItem as string;
                 reference.Text=key!=null&&blocks.ContainsKey(key)?blocks[key]:String.Empty;
             };
+            referenceTimer.Tick+=delegate {refreshReferences();};
             foreach(var mission in missions)if(blocks.ContainsKey(mission))select.Items.Add(mission);
             if(select.Items.Count>0)select.SelectedIndex=0;
             var close=new Button{Text="Fermer",DialogResult=DialogResult.OK,AutoSize=true};
             layout.Controls.Add(close);form.AcceptButton=close;form.CancelButton=close;
+            form.Shown+=delegate {if(refreshReferences())referenceTimer.Start();};
+            form.FormClosed+=delegate {referenceTimer.Stop();};
             form.ShowDialog();
         }
     }
