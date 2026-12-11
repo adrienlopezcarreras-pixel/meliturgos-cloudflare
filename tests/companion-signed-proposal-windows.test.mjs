@@ -764,8 +764,11 @@ test('native signed receipt cleanup follows exact durable ACK archive readback',
   const readback = flush.indexOf('SIGNED_PROPOSAL_ARCHIVE_READBACK_MISMATCH');
   const original = flush.indexOf('SIGNED_PROPOSAL_ARCHIVE_ACTIVE_JOURNAL_CHANGED');
   const retire = flush.indexOf('[IO.File]::Delete($journal)');
-  const settled = flush.indexOf('$script:LastSignedReceiptAckId =');
-  assert.ok(ack >= 0 && ack < archive && archive < readback && readback < original && original < retire && retire < settled);
+  const ownedAck = flush.indexOf('$script:LastSignedReceiptAckId =');
+  const intentComplete = flush.indexOf('\n      Complete-ViaExecutionIntent', ownedAck);
+  const settled = flush.indexOf('$script:LastSignedReceiptAckId =', retire);
+  assert.ok(ack >= 0 && ack < archive && archive < readback && readback < original && original < ownedAck && ownedAck < intentComplete && intentComplete < retire && retire < settled);
+  assert.match(flush,/if \(\$null -ne \$script:OwnedExecutionIntent -and\s+\$script:OwnedExecutionIntent\.lane -ceq "signed" -and\s+\$script:OwnedExecutionIntent\.request_id -ceq \[string\]\$body\.request_id\) \{\s+\$script:LastSignedReceiptAckId = \[string\]\$body\.request_id\s+Complete-ViaExecutionIntent\s+\}/);
   assert.match(flush,/receipt_ciphertext_b64=\[Convert\]::ToBase64String\(\$encrypted\)/);
   assert.match(flush,/if \(!\$archivePresent\) \{[\s\S]+SIGNED_PROPOSAL_RECEIPT_ACK_INVALID[\s\S]+Save-CommandResult \$record \$archive/);
   assert.ok(flush.indexOf('if (!$archivePresent)') < flush.indexOf('ToUnixTimeSeconds() - [long]$body.issued_at'));
