@@ -394,3 +394,18 @@ Write-Host 'COMPANION_CATALOG_INVENTORY_FIXTURE_OK'
 $portableFixture = & (Join-Path $PSScriptRoot '..\scripts\windows\register-companion-catalog-app.ps1') -FixtureOnly
 if (@($portableFixture).Count -ne 1 -or $portableFixture -ne 'COMPANION_PORTABLE_REGISTRATION_FIXTURE_OK') { throw 'PORTABLE_REGISTRATION_FIXTURE_WRONG_RESULT' }
 Write-Host $portableFixture
+
+# Packaged identity is not authorization: offline Windows fixture only.
+$packagedFixture = & (Join-Path $PSScriptRoot 'windows\companion-packaged-catalog.ps1')
+if (@($packagedFixture).Count -ne 1 -or $packagedFixture -ne 'COMPANION_PACKAGED_IDENTITY_FIXTURES_OK') { throw 'PACKAGED_IDENTITY_FIXTURE_WRONG_RESULT' }
+Write-Host $packagedFixture
+
+# Exercise local packaged acceptance without launching any application.
+$acceptanceFixture = & (Join-Path $PSScriptRoot 'windows\companion-packaged-acceptance.ps1') -FixtureOnly
+if (@($acceptanceFixture).Count -ne 1 -or $acceptanceFixture -ne 'COMPANION_PACKAGED_ACCEPTANCE_FIXTURES_OK') { throw 'PACKAGED_ACCEPTANCE_FIXTURE_WRONG_RESULT' }
+Write-Host $acceptanceFixture
+
+# Exercise owner-local packaged launch logic with synthetic activation only.
+$launchFixture = & (Join-Path $PSScriptRoot 'windows\companion-packaged-local-launch.ps1') -FixtureOnly
+if (@($launchFixture).Count -ne 1 -or $launchFixture -ne 'COMPANION_PACKAGED_LOCAL_LAUNCH_FIXTURES_OK') { throw 'PACKAGED_LOCAL_LAUNCH_FIXTURE_WRONG_RESULT' }
+Write-Host $launchFixture
