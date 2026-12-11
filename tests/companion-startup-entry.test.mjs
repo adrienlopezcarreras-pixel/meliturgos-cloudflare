@@ -81,3 +81,17 @@ test('native Permission Center requests a permanent exact-device grant and check
  assert.ok(!form.includes('{"ttl_seconds",3600}'));
  assert.ok(form.includes('VerifyGrant(grant,owner,false)'));
 });
+
+test('LITE reference handoff is an attended twelve-field draft without approval', () => {
+  const start = source.indexOf('static void ShowLocalObservationReferences(');
+  const end = source.indexOf('public static void BuildTray()', start);
+  assert.ok(start >= 0 && end > start);
+  const handoff = source.slice(start, end);
+  assert.match(handoff, /var fields=new\[\]\{\(i\+1\)\.ToString\(inv\),url,revision\.ToString\(inv\),desktopPid\.ToString\(inv\),\s*desktopCreated\.ToString\(inv\),enginePid\.ToString\(inv\),engineCreated\.ToString\(inv\),\s*desktopPath,desktopHash,enginePath,engineHash,clientHash\}/);
+  assert.match(handoff, /ReadOnly=true/);
+  assert.match(handoff, /blocks\.Add\(missions\[i\],String\.Join/);
+  assert.doesNotMatch(handoff, /"OUI"|OpenReadOnly\(|File\.Write|Clipboard\.Set|ViaObservationClientListener\.Start/);
+  const configure = source.slice(source.indexOf('static void ConfigureLocalObservationSession()'), start);
+  assert.match(configure, /OpenReadOnly\(urls,client,desktopHash,\s*engineHash/);
+  assert.ok(configure.indexOf('ViaObservationClientListener.Start(') < configure.indexOf('ShowLocalObservationReferences('));
+});
