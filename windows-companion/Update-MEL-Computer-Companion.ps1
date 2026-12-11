@@ -2,7 +2,7 @@
 # Explicit backups are already made before replacement; NullString avoids empty-path coercion.
 # Owner-attended native Companion upgrade. The native executable embeds and supervises
 # the PowerShell engine; updating only the .ps1 is not a complete upgrade.
-param([string]$ExpectedSignerThumbprint = '')
+param([string]$ExpectedSignerThumbprint = '', [string]$ExpectedManifestSha256 = '')
 $ErrorActionPreference = 'Stop'
 $melDir = Join-Path $env:LOCALAPPDATA 'MEL'
 $configPath = Join-Path $melDir 'computer.json'
@@ -75,6 +75,51 @@ foreach ($name in $supportFiles) {
     $supportUpdates += $name
   }
 }
+# Support files include executable scripts and must not be trusted merely
+# because the native EXE is unchanged or their syntax parses. The manifest
+# pin must be supplied through an independently trusted release channel.
+$supportPins = @{}
+if ($supportUpdates.Count -gt 0) {
+  if ($ExpectedManifestSha256 -notmatch '^[0-9A-Fa-f]{64}$') {
+    throw 'COMPANION_SUPPORT_MANIFEST_PIN_REQUIRED'
+  }
+  $manifestPath = Join-Path $PSScriptRoot 'release-manifest.json'
+  $manifestItem = Get-Item -LiteralPath $manifestPath -Force
+  if ($manifestItem.PSIsContainer -or $manifestItem.Length -gt 1MB -or
+      ($manifestItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    throw 'COMPANION_SUPPORT_MANIFEST_INVALID'
+  }
+  $manifestBytes = [IO.File]::ReadAllBytes($manifestPath)
+  $sha = [Security.Cryptography.SHA256]::Create()
+  try { $manifestDigest = [BitConverter]::ToString($sha.ComputeHash($manifestBytes)).Replace('-','') }
+  finally { $sha.Dispose() }
+  if ($manifestDigest -ine $ExpectedManifestSha256) { throw 'COMPANION_SUPPORT_MANIFEST_HASH_MISMATCH' }
+  $manifest = [Text.Encoding]::UTF8.GetString($manifestBytes).TrimStart([char]0xFEFF) | ConvertFrom-Json
+  if ($manifest.schema -cne 'mel.windows-release-manifest.v1' -or
+      $manifest.platform -cne 'windows' -or $manifest.source_sha -cnotmatch '^[0-9a-f]{40}$') {
+    throw 'COMPANION_SUPPORT_MANIFEST_INVALID'
+  }
+  foreach ($record in @($manifest.files)) {
+    $name = [string]$record.name
+    if ($name -notmatch '^[A-Za-z0-9_.-]+$' -or $supportPins.ContainsKey($name) -or
+        [string]$record.sha256 -cnotmatch '^[0-9a-f]{64}$') { throw 'COMPANION_SUPPORT_MANIFEST_INVALID' }
+    $supportPins[$name] = [string]$record.sha256
+  }
+  foreach ($name in $supportUpdates) {
+    if (!$supportPins.ContainsKey($name)) { throw "COMPANION_SUPPORT_MANIFEST_ENTRY_MISSING:$name" }
+  }
+}
+function Assert-SupportBytes([string]$Path,[string]$Name) {
+  $item = Get-Item -LiteralPath $Path -Force
+  if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+      !$supportPins.ContainsKey($Name) -or
+      (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ine $supportPins[$Name]) {
+    throw "COMPANION_SUPPORT_PACKAGE_BYTES_CHANGED:$Name"
+  }
+}
+foreach ($name in $supportUpdates) {
+  Assert-SupportBytes (Join-Path $PSScriptRoot $name) $name
+}
 function Install-SupportUpdates([string[]]$names) {
   $changed = New-Object System.Collections.Generic.List[object]
   try {
@@ -83,13 +128,11 @@ function Install-SupportUpdates([string[]]$names) {
       $to = Join-Path $melDir $name
       $staged = $to + '.new'
       $backup = $to + '.previous'
+      Assert-SupportBytes $from $name
       $hadOriginal = Test-Path -LiteralPath $to -PathType Leaf
       if ($hadOriginal) { Copy-Item -LiteralPath $to -Destination $backup -Force }
       Copy-Item -LiteralPath $from -Destination $staged -Force
-      if ((Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash -ne
-          (Get-FileHash -LiteralPath $from -Algorithm SHA256).Hash) {
-        throw "COMPANION_SUPPORT_STAGING_HASH_MISMATCH:$name"
-      }
+      Assert-SupportBytes $staged $name
       if ($hadOriginal) { [System.IO.File]::Replace($staged,$to,[NullString]::Value) }
       else { Move-Item -LiteralPath $staged -Destination $to -Force }
       $changed.Add([pscustomobject]@{Path=$to;Backup=$backup;HadOriginal=$hadOriginal})
@@ -166,6 +209,7 @@ Write-Host "PC existant : $($config.computer_id)"
 Write-Host 'Cette operation conserve computer.json et ne modifie aucun fichier avant confirmation.'
 $approval = Read-Host 'Confirmer la mise a jour native et des scripts ? Tapez METTRE_A_JOUR'
 if ($approval -cne 'METTRE_A_JOUR') { throw 'COMPANION_UPDATE_NOT_APPROVED' }
+foreach ($name in $supportUpdates) { Assert-SupportBytes (Join-Path $PSScriptRoot $name) $name }
 if (!$nativeUpdateNeeded) {
   $supportUpdated = Install-SupportUpdates -names $supportUpdates
   if ($supportUpdated) { Write-Host "Ressources locales mises a jour : $supportUpdated." }
@@ -233,12 +277,10 @@ try {
     $stagedPortrait = $installedPortrait + '.new'
     $hadBackupPortrait = Test-Path -LiteralPath $installedPortrait -PathType Leaf
     if (!(Test-Path -LiteralPath $packagePortrait -PathType Leaf)) { throw 'COMPANION_PORTRAIT_PACKAGE_MISSING' }
+    Assert-SupportBytes $packagePortrait 'MEL-portrait.png'
     if ($hadBackupPortrait) { Copy-Item -LiteralPath $installedPortrait -Destination $backupPortrait -Force }
     Copy-Item -LiteralPath $packagePortrait -Destination $stagedPortrait -Force
-    if ((Get-FileHash -LiteralPath $stagedPortrait -Algorithm SHA256).Hash -ne
-        (Get-FileHash -LiteralPath $packagePortrait -Algorithm SHA256).Hash) {
-      throw 'COMPANION_PORTRAIT_STAGING_HASH_MISMATCH'
-    }
+    Assert-SupportBytes $stagedPortrait 'MEL-portrait.png'
     if ($hadBackupPortrait) { [System.IO.File]::Replace($stagedPortrait,$installedPortrait,[NullString]::Value) }
     else { Move-Item -LiteralPath $stagedPortrait -Destination $installedPortrait -Force }
     $portraitReplaced = $true
@@ -316,10 +358,8 @@ try {
   if (Test-Path -LiteralPath $backupPortrait) { Remove-Item -LiteralPath $backupPortrait -Force -ErrorAction SilentlyContinue }
   if (Test-Path -LiteralPath $stagedExe) { Remove-Item -LiteralPath $stagedExe -Force -ErrorAction SilentlyContinue }
   if (Test-Path -LiteralPath $stagedEngine) { Remove-Item -LiteralPath $stagedEngine -Force -ErrorAction SilentlyContinue }
-  # If failure happened before replacement, the previous installed binary is
-  # untouched. Restart it only when the old process was stopped successfully.
-  $currentNative = @(Get-CimInstance Win32_Process -Filter "Name = 'MEL-Companion.exe'" |
-    Where-Object { $_.ExecutablePath -and [string]::Equals([string]$_.ExecutablePath,$exePath,[StringComparison]::OrdinalIgnoreCase) })
-  if (!$currentNative.Count) { Start-Process -FilePath $installedExe | Out-Null }
+  # A failed update is not an authorization to execute the previous binary.
+  # Preserve the rollback evidence and require a separate security review.
+  Write-Warning 'COMPANION_UPDATE_FAILED_NO_AUTOMATIC_RESTART'
   throw $upgradeError
 }

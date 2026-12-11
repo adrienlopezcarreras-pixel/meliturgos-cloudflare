@@ -41,7 +41,7 @@ function Snapshot([string]$path) {
     $_.FullName + '|' + (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
   }) -join "`n")
 }
-function Run-Case([string]$label,[string]$missing,[bool]$malformed,[string]$expected,[string]$approval = '',[bool]$changeSupport = $false,[bool]$missingInstalled = $false,[bool]$changeNative = $false,[string]$signerMode = '',[string]$expectedPin = '',[bool]$mutateAfterConsent = $false) {
+function Run-Case([string]$label,[string]$missing,[bool]$malformed,[string]$expected,[string]$approval = '',[bool]$changeSupport = $false,[bool]$missingInstalled = $false,[bool]$changeNative = $false,[string]$signerMode = '',[string]$expectedPin = '',[bool]$mutateAfterConsent = $false,[string]$manifestMode = 'valid') {
   $caseRoot = Join-Path $root $label
   $env:LOCALAPPDATA = Join-Path $caseRoot 'local'
   $mel = Join-Path $env:LOCALAPPDATA 'MEL'
@@ -65,16 +65,27 @@ function Run-Case([string]$label,[string]$missing,[bool]$malformed,[string]$expe
     Set-Content -LiteralPath (Join-Path $package $worker) -Value '# updated fixture worker' -Encoding ASCII
   }
   if ($missingInstalled) { Remove-Item -LiteralPath (Join-Path $mel $worker) }
+  $manifestPin = ''
+  if ($changeSupport -or $missingInstalled) {
+    $manifestPath = Join-Path $package 'release-manifest.json'
+    $entries = @($required | Where-Object { $_ -ne $worker -or $manifestMode -ne 'missing-entry' } | ForEach-Object {
+      @{ name=$_; sha256=(Get-FileHash -LiteralPath (Join-Path $package $_) -Algorithm SHA256).Hash.ToLowerInvariant() }
+    })
+    @{ schema='mel.windows-release-manifest.v1'; platform='windows'; source_sha=('a'*40); files=$entries } |
+      ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
+    if ($manifestMode -ne 'no-pin') { $manifestPin=(Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash }
+    if ($manifestMode -eq 'wrong-pin') { $manifestPin='0'*64 }
+  }
   $fixturePrompt.approval = if ($approval) { $approval } else { $null }
   $fixturePrompt.count = 0
-  $fixturePrompt.mutationPath = if ($mutateAfterConsent) { Join-Path $package 'MEL-Companion.exe' } else { '' }
+  $fixturePrompt.mutationPath = if ($mutateAfterConsent) { if ($manifestMode -eq 'mutate-support') { Join-Path $package $worker } else { Join-Path $package 'MEL-Companion.exe' } } else { '' }
   $fixturePrompt.mutatedHash = ''
   $fixtureSigner.mode = $signerMode
   $fixtureSigner.package = $package
   $fixtureSigner.installed = Join-Path $mel 'MEL-Companion.exe'
   $before = Snapshot $caseRoot
   $beforeMutationHash = if ($mutateAfterConsent) { (Get-FileHash -LiteralPath $fixturePrompt.mutationPath -Algorithm SHA256).Hash } else { '' }
-  if ($changeSupport -and $approval -ceq 'METTRE_A_JOUR') {
+  if ($changeSupport -and $approval -ceq 'METTRE_A_JOUR' -and !$expected) {
     $oldWorker = Join-Path $mel $worker
     $newHash = (Get-FileHash -LiteralPath (Join-Path $package $worker) -Algorithm SHA256).Hash
     if ($missingInstalled) {
@@ -86,7 +97,7 @@ function Run-Case([string]$label,[string]$missing,[bool]$malformed,[string]$expe
     }
   }
   $failure = $null
-  try { & $updater -ExpectedSignerThumbprint $expectedPin } catch { $failure = $_.Exception.Message }
+  try { & $updater -ExpectedSignerThumbprint $expectedPin -ExpectedManifestSha256 $manifestPin } catch { $failure = $_.Exception.Message }
   if ($expected) {
     if ($failure -ne $expected) { throw "PREFLIGHT_EXPECTED_ERROR:${label}:${failure}" }
   } elseif ($null -ne $failure) { throw "PREFLIGHT_UNEXPECTED_ERROR:${label}:${failure}" }
@@ -122,7 +133,11 @@ try {
   Run-Case 'reject-invalid-explicit-pin' '' $false 'COMPANION_NATIVE_PUBLISHER_PIN_INVALID' '' $false $false $true 'legacy' 'bad-pin'
   Run-Case 'explicit-approved-pin-still-requires-consent' '' $false 'COMPANION_UPDATE_NOT_APPROVED' 'REFUSER' $false $false $true 'legacy' ('A' * 40)
   Run-Case 'reject-mutation-after-consent' '' $false 'COMPANION_NATIVE_PACKAGE_BYTES_CHANGED' 'METTRE_A_JOUR' $false $false $true 'same' '' $true
-  Write-Host 'WINDOWS_COMPANION_UPDATER_PREFLIGHT=14/14'
+  Run-Case 'reject-support-without-pin' '' $false 'COMPANION_SUPPORT_MANIFEST_PIN_REQUIRED' '' $true $false $false '' '' $false 'no-pin'
+  Run-Case 'reject-support-wrong-pin' '' $false 'COMPANION_SUPPORT_MANIFEST_HASH_MISMATCH' '' $true $false $false '' '' $false 'wrong-pin'
+  Run-Case 'reject-support-missing-entry' '' $false 'COMPANION_SUPPORT_MANIFEST_ENTRY_MISSING:MEL-PowerShell-Worker.ps1' '' $true $false $false '' '' $false 'missing-entry'
+  Run-Case 'reject-support-mutation-after-consent' '' $false 'COMPANION_SUPPORT_PACKAGE_BYTES_CHANGED:MEL-PowerShell-Worker.ps1' 'METTRE_A_JOUR' $true $false $false '' '' $true 'mutate-support'
+  Write-Host 'WINDOWS_COMPANION_UPDATER_PREFLIGHT=18/18'
 } finally {
   $env:LOCALAPPDATA = $oldLocal
   if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }

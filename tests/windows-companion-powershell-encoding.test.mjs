@@ -22,7 +22,8 @@ test('restarts and updates never leave a stale cleanup script installed', () => 
   assert.ok(update.indexOf("Read-Host 'Confirmer la mise a jour native et des scripts ? Tapez METTRE_A_JOUR'") < update.lastIndexOf('Install-SupportUpdates -names $supportUpdates'));
   assert.match(update, /'mel-companion-mcp\.mjs'/);
   assert.match(update, /'Start-MEL-Companion-MCP\.ps1'/);
-  assert.match(update, /COMPANION_SUPPORT_STAGING_HASH_MISMATCH/);
+  assert.match(update, /Assert-SupportBytes \$staged \$name/);
+  assert.match(update, /COMPANION_SUPPORT_PACKAGE_BYTES_CHANGED/);
   assert.match(update, /\[System\.IO\.File\]::Replace\(\$staged,\$to,\[NullString\]::Value\)/);
   assert.match(update, /Move-Item -LiteralPath \$staged -Destination \$to -Force/);
   assert.match(update, /Copy-Item -LiteralPath \$entry\.Backup -Destination \$entry\.Path -Force/);
@@ -78,7 +79,9 @@ test('native Companion updater starts the installed executable, not the extracte
 test('MCP/support files are committed only after the installed native process and engine pass verification', () => {
   const update = readFileSync('windows-companion/Update-MEL-Computer-Companion.ps1', 'utf8');
   const installFunction = update.slice(update.indexOf('function Install-SupportUpdates'), update.indexOf('$nativeUpdateNeeded ='));
-  assert.match(installFunction, /COMPANION_SUPPORT_STAGING_HASH_MISMATCH/);
+  assert.match(installFunction, /Assert-SupportBytes \$from \$name/);
+  assert.match(installFunction, /Assert-SupportBytes \$staged \$name/);
+  assert.ok(installFunction.indexOf('Assert-SupportBytes $staged $name') < installFunction.indexOf('[System.IO.File]::Replace'));
   assert.match(installFunction, /\[System\.IO\.File\]::Replace\(\$staged,\$to,\[NullString\]::Value\)/);
   assert.match(installFunction, /COMPANION_SUPPORT_ROLLBACK_FAILED/);
   assert.match(installFunction, /throw \$supportError/);
@@ -99,7 +102,8 @@ test('updater restores the previous EXE only after the new EXE was actually repl
   const catchBlock = update.slice(update.indexOf('} catch {\n  $upgradeError = $_'));
   assert.match(catchBlock, /if \(\$nativeReplaced\)\s*\{/);
   assert.ok(catchBlock.indexOf('if ($nativeReplaced)') < catchBlock.indexOf('Copy-Item -LiteralPath $backupExe'));
-  assert.match(catchBlock, /if \(!\$currentNative\.Count\) \{ Start-Process -FilePath \$installedExe/);
+  assert.match(catchBlock, /COMPANION_UPDATE_FAILED_NO_AUTOMATIC_RESTART/);
+  assert.doesNotMatch(catchBlock, /Start-Process\b/);
 });
 
 
@@ -111,7 +115,8 @@ test('updater installs the portrait expected beside the executable and restores 
   assert.match(build, /MEL-portrait\.png/);
   assert.match(update, /'MEL-portrait\.png'/);
   assert.match(update, /\$portraitReplaced = \$false/);
-  assert.match(update, /COMPANION_PORTRAIT_STAGING_HASH_MISMATCH/);
+  assert.match(update, /Assert-SupportBytes \$packagePortrait 'MEL-portrait\.png'/);
+  assert.match(update, /Assert-SupportBytes \$stagedPortrait 'MEL-portrait\.png'/);
   assert.match(update, /\$portraitReplaced = \$true/);
   assert.match(update, /\[System\.IO\.File\]::Replace\(\$stagedPortrait,\$installedPortrait,\[NullString\]::Value\)/);
   const portraitInstall = update.indexOf("if ($supportUpdates -contains 'MEL-portrait.png')");
@@ -171,7 +176,7 @@ test('native updater verifies publisher and installs the exact signed engine bef
 
 test('native updater pins an independently approved publisher and rechecks staged and installed bytes', () => {
   const update = readFileSync('windows-companion/Update-MEL-Computer-Companion.ps1', 'utf8');
-  assert.match(update, /param\(\[string\]\$ExpectedSignerThumbprint = ''\)/);
+  assert.match(update, /param\(\[string\]\$ExpectedSignerThumbprint = '', \[string\]\$ExpectedManifestSha256 = ''\)/);
   assert.match(update, /\$approvedPublisher = Get-ValidPublisher \$installedExe/);
   assert.match(update, /COMPANION_NATIVE_PUBLISHER_PIN_REQUIRED/);
   assert.match(update, /\$packageSigner -cne \$approvedPublisher/);
@@ -193,4 +198,18 @@ test('native updater pins an independently approved publisher and rechecks stage
     update.indexOf('Assert-PinnedPackageFile $installedEngine $expectedEngineHash $approvedPublisher') < launch);
   assert.ok(nativeReplace < update.indexOf('Assert-PinnedPackageFile $installedExe $newHash $approvedPublisher') &&
     update.indexOf('Assert-PinnedPackageFile $installedExe $newHash $approvedPublisher') < launch);
+});
+
+test('support bytes are independently pinned before consent and after consent', () => {
+  const update = readFileSync('windows-companion/Update-MEL-Computer-Companion.ps1', 'utf8');
+  assert.match(update, /COMPANION_SUPPORT_MANIFEST_PIN_REQUIRED/);
+  assert.match(update, /COMPANION_SUPPORT_MANIFEST_HASH_MISMATCH/);
+  assert.match(update, /COMPANION_SUPPORT_MANIFEST_ENTRY_MISSING/);
+  const check = update.slice(update.indexOf('function Assert-SupportBytes'),update.indexOf('function Install-SupportUpdates'));
+  assert.match(check, /Get-FileHash -LiteralPath \$Path -Algorithm SHA256\)\.Hash -ine \$supportPins\[\$Name\]/);
+  const consent = update.indexOf("if ($approval -cne 'METTRE_A_JOUR')");
+  const sourceCheck = 'foreach ($name in $supportUpdates) { Assert-SupportBytes (Join-Path $PSScriptRoot $name) $name }';
+  assert.ok(update.indexOf('COMPANION_SUPPORT_MANIFEST_HASH_MISMATCH') < consent);
+  assert.ok(update.indexOf(sourceCheck) > consent);
+  assert.ok(update.indexOf(sourceCheck) < update.indexOf('Copy-Item -LiteralPath $installedExe -Destination $backupExe'));
 });
