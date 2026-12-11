@@ -262,9 +262,12 @@ test('inconsistent bridge state, prior review or missing request never initiates
  }
 });
 
-test('redacted request missing candidate identity is rejected without dispatch or generic reconciliation error',()=>fixture(async f=>{
+test('redacted request missing candidate identity is rejected at inspection admission without dispatch',()=>fixture(async f=>{
+ const before=await f.canonical.get(f.job.id);
  const out=await f.run();
- assert.equal(out.code,'MAX2_LOCAL_TEACHER_IDENTITY_INVALID',JSON.stringify(out));
+ assert.equal(out.code,'MAX2_LOCAL_TEACHER_INSPECTION_REQUIRED',JSON.stringify(out));
+ assert.equal(out.cloudFallbackAllowed,false);
+ assert.deepEqual((await f.canonical.get(f.job.id)).result_json,before.result_json);
  assert.equal(out.advanced,false);
  assert.equal(out.releaseAuthorized,false);
  assert.equal(f.dispatches(),0);
