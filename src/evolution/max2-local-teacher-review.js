@@ -22,6 +22,16 @@ const id=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,180}$/.test(v);
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 export function localTeacherEnabled(env){return env?.MEL_AUTONOMY_ENGINE==='MAX2_ONLY'&&env?.MEL_MAX2_LOCAL_TEACHER_ENABLED==='true';}
 
+function usableTeacherPaths(inspection,repository,sha){
+ return (Array.isArray(inspection?.evidence)?inspection.evidence:[]).filter(e=>e?.kind==='CODE_READ'&&
+   typeof e.path==='string'&&e.path.length<=180&&e.repository===repository&&
+   e.branch===sha&&Number.isSafeInteger(e.bytes)&&e.bytes>0).map(e=>e.path);
+}
+export function hasUsableMax2TeacherInspection(inspection,repository,sha){
+ return exactSha(sha)&&inspection?.status==='COMPLETE'&&inspection.candidate_sha===sha&&
+   inspection.candidate_remote_verified===true&&usableTeacherPaths(inspection,repository,sha).length>0;
+}
+
 // Review the actual persisted inspection and objective. Do not equate this
 // preliminary plan review with code review or test/CI evidence.
 export function buildLocalTeacherMessages(job){
@@ -33,9 +43,7 @@ export function buildLocalTeacherMessages(job){
     s?.candidate_only!==true||s.no_secret_exposure!==true||s.no_destructive_d1!==true||
     s.zero_added_cost!==true||s.production_deploy_allowed!==false||
     typeof r.objective!=='string'||!r.objective.trim()||r.objective.length>1500)return null;
- const files=(Array.isArray(i.evidence)?i.evidence:[]).filter(e=>e?.kind==='CODE_READ'&&
-   typeof e.path==='string'&&e.path.length<=180&&e.repository===r.candidate.repository&&
-   e.branch===r.target_sha&&Number.isSafeInteger(e.bytes)&&e.bytes>0).map(e=>e.path);
+ const files=usableTeacherPaths(i,r.candidate.repository,r.target_sha);
  if(!files.length)return null;
  const revision=r.spec?.teacher_revision;
  const previous=revision&&typeof revision.feedback==='string'&&revision.feedback.trim()?
@@ -109,20 +117,26 @@ export async function verifyMax2LocalTeacherApprovalReceipt({env,job,intent,poli
  }catch{return false;}
 }
 
-// A legacy sanitizer masked the boolean no_secret_exposure. Rebuild that
-// exact untouched request through canonical inspection, never reinterpret
-// the redaction as true or send it to a model. Once per mission; preserve
-// the old request and every receipt. The scoped CAS still fences STOP.
-async function requeueRedactedInspection({env,job,repository,runtimeLeaseOwner,signal}){
+// Recover only known invalid, untouched runtime requests by repeating canonical
+// inspection, never by granting approval or replaying an execution. Once per
+// mission per reason; preserve the old request and every receipt.
+async function requeueInvalidInspection({env,job,repository,runtimeLeaseOwner,signal}){
  const db=env.DB,bridge=job?.result_json?.teacher_bridge,request=bridge?.request;
  const result=job?.result_json,history=result?.teacher_bridge_history??[];
  const records=result?.[field]??[],retries=result?.[archiveField]??[];
+ const security=request?.security;
+ const reason=security?.no_secret_exposure==='[REDACTED]'?'TEACHER_SECURITY_FLAG_REDACTED':
+   security?.no_secret_exposure===true&&security.candidate_only===true&&security.no_destructive_d1===true&&
+   security.zero_added_cost===true&&security.production_deploy_allowed===false&&
+   request?.spec?.candidate_only===true&&request.spec.zero_added_cost===true&&
+   !hasUsableMax2TeacherInspection(request.inspection,request.candidate?.repository,request.target_sha)?
+   'TEACHER_CODE_EVIDENCE_INCOMPLETE':null;
  if(!isMax2LocalTeacherRequest(job)||job.status!=='WAITING_TEACHER'||
     bridge?.status!=='WAITING_TEACHER'||bridge.review!=null||request?.version!==2||
     request?.provenance?.source!=='MEL_RUNTIME_CRON'||bridge.evidence?.runtime_generated!==true||
-    request?.security?.no_secret_exposure!=='[REDACTED]'||
+    !reason||
     !id(request.request_id)||!Array.isArray(history)||history.length>=20||
-    history.some(h=>h?.stale_reason==='TEACHER_SECURITY_FLAG_REDACTED')||
+    history.some(h=>h?.stale_reason===reason)||
     !Array.isArray(records)||records.length>8||records.some(r=>!id(r?.requestId)||r.requestId===request.request_id)||
     !Array.isArray(retries)||retries.length>maxArchiveEntries||
     retries.some(r=>!id(r?.receipt?.requestId)||r.receipt.requestId===request.request_id))
@@ -140,10 +154,10 @@ async function requeueRedactedInspection({env,job,repository,runtimeLeaseOwner,s
     !max2OneClickIntentMatches(fresh.max2_one_click_intent,fresh,readMax2OneClickPolicy(env))||signal?.aborted)
    return wait('MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED');
  const at=new Date().toISOString();
- const archived={...bridge,status:'STALE',stale_at:at,stale_reason:'TEACHER_SECURITY_FLAG_REDACTED'};
+ const archived={...bridge,status:'STALE',stale_at:at,stale_reason:reason};
  const next={...result,teacher_bridge:null,teacher_bridge_history:[...history,archived]};
  const plan={...job.plan_json,revision:{requested_at:at,previous_request_id:request.request_id,
-   previous_target_sha:request.target_sha,reason:'TEACHER_SECURITY_FLAG_REDACTED',reuse_council_preflight:true}};
+   previous_target_sha:request.target_sha,reason,reuse_council_preflight:true}};
  const saved=await repository.update(job.id,{status:'QUEUED',result_json:next,plan_json:plan,error:null},{expected:job});
  if(saved?.status!=='QUEUED'||saved.result_json?.teacher_bridge!==null||
     !same(saved.result_json?.teacher_bridge_history?.at(-1),archived))
@@ -156,7 +170,7 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
  try{
   if(!localTeacherEnabled(env)||!db?.prepare||signal?.aborted)return wait('MAX2_LOCAL_TEACHER_DISABLED');
   const messages=buildLocalTeacherMessages(job);
-  if(!messages)return await requeueRedactedInspection({env,job,repository,runtimeLeaseOwner,signal});
+  if(!messages)return await requeueInvalidInspection({env,job,repository,runtimeLeaseOwner,signal});
   const pendingBridge=job?.result_json?.teacher_bridge;
   if(pendingBridge?.status!=='WAITING_TEACHER'||pendingBridge.review!=null)
     return wait('MAX2_LOCAL_TEACHER_INSPECTION_REQUIRED');
