@@ -1174,6 +1174,31 @@ test('historical observation check is device-bound, strictly read-only and never
  }finally{DB.close();}
 });
 
+test('already recorded observation proof requires exact terminal result and read-only device-bound plan',async()=>{
+ const DB=sqliteD1();
+ try{
+  const env={DB,MELITURGOS_USER:'adrien',MELITURGOS_PASSWORD:'test'},device='pc-recorded-proof';
+  const code=(await (await maybeHandleComputerApi(ownerRequest('/api/computer/v1/pair-code','POST',{}),env)).json()).code;
+  const pair=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/pair',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({pair_code:code,computer_id:device,platform:'windows'})}),env);
+  assert.equal(pair.status,200);
+  const {token}=await pair.json(),now=Date.now();
+  const result={outputs:[{action:'ui.snapshot'}]},plan={schema:'mel.devices.computer-use.v1',steps:[{action:'ui.snapshot'}]};
+  const post=body=>maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/result',{method:'POST',headers:{authorization:'Bearer '+token,'x-mel-computer-id':device,'content-type':'application/json'},body:JSON.stringify(body)}),env);
+  for(const [index,p] of [plan,{...plan,cleanup_on_completion:true},{...plan,steps:[{action:'system.exec'}]}].entries()){
+   const id='00000000-0000-0000-0000-'+String(index+1).padStart(12,'0');
+   await DB.prepare('INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at,claimed_at,finished_at,result_json,error_code) VALUES(?,?,?,?,?,?,?,?,?,?)').bind(id,device,'session',JSON.stringify(p),'SUCCEEDED',now-3000,now-2000,now-1000,JSON.stringify(result),null).run();
+   const before=await DB.prepare('SELECT * FROM computer_commands WHERE id=?').bind(id).first();
+   const body={command_id:id,ok:true,result,receipt_recovery:'observation-archive-v1'};
+   const response=await post(body);assert.equal(response.status,200);
+   assert.deepEqual(await response.json(),index===0?{ok:true,already_recorded:true,schema:'mel.recorded-observation-ack.v1',command_id:id,computer_id:device,terminal_observation:true,clearance_granted:false}:{ok:true,already_recorded:true});
+   const legacy=await post({...body,receipt_recovery:undefined});assert.deepEqual(await legacy.json(),{ok:true,already_recorded:true});
+   const mismatch=await post({...body,result:{outputs:[{action:'ui.snapshot',different:true}]}});
+   assert.notEqual((await mismatch.json()).schema,'mel.recorded-observation-ack.v1');
+   const after=await DB.prepare('SELECT * FROM computer_commands WHERE id=?').bind(id).first();assert.deepEqual({...after},{...before});
+  }
+ }finally{DB.close();}
+});
+
 test('queue diagnosis preserves the durable result before a claim and never contains the journal payload',async()=>{
  const companion=await readFile(new URL('../assets/MEL-Computer-Companion.ps1',import.meta.url),'utf8');
  const flush=companion.slice(companion.indexOf('function Flush-CommandResult {'),companion.indexOf('function Submit-CommandResult'));
