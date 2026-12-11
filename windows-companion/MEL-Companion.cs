@@ -1846,12 +1846,12 @@ static class MelApp
                     try {
                         if(!CanConfigureObservation()||engine.HasExited||CompanionProcess!=engine)throw new InvalidOperationException("VIA_OBSERVATION_ENGINE_CHANGED");
                         ViaObservationClientListener.Start(LocalObservationSession,approvedRevision,owner.User.Value);
+                        ShowLocalObservationReferences(urls,approvedRevision,current.Id,desktopCreated,enginePid,engineCreated,
+                            desktopPath,desktopHash,enginePath,engineHash,client);
                     }catch {
-                        if(LocalObservationSession.Revision==approvedRevision)LocalObservationSession.Revoke();
+                        LocalObservationSession.TryRevokeRevision(approvedRevision);
                         throw;
                     }
-                    ShowLocalObservationReferences(urls,approvedRevision,current.Id,desktopCreated,enginePid,engineCreated,
-                        desktopPath,desktopHash,enginePath,engineHash,client);
                 }
             }
         }
@@ -1872,9 +1872,11 @@ static class MelApp
             var fields=new[]{(i+1).ToString(inv),url,revision.ToString(inv),desktopPid.ToString(inv),
                 desktopCreated.ToString(inv),enginePid.ToString(inv),engineCreated.ToString(inv),
                 desktopPath,desktopHash,enginePath,engineHash,clientHash};
-            if(fields.Any(x=>String.IsNullOrEmpty(x)||x.IndexOfAny(new[]{'\r','\n','\0'})>=0))continue;
+            if(fields.Any(x=>String.IsNullOrEmpty(x)||x.IndexOfAny(new[]{'\r','\n','\0'})>=0))
+                throw new InvalidOperationException("VIA_OBSERVATION_HANDOFF_INVALID");
             blocks.Add(missions[i],String.Join("\r\n",fields)+"\r\n");
         }
+        if(blocks.Count!=urls.Count||blocks.Count==0)throw new InvalidOperationException("VIA_OBSERVATION_HANDOFF_INVALID");
         using(var form=new Form{Text="VIA LITE — références de lecture",StartPosition=FormStartPosition.CenterScreen,
             Width=820,Height=510,MinimizeBox=false,MaximizeBox=false,FormBorderStyle=FormBorderStyle.FixedDialog}) {
             var layout=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=4,Padding=new Padding(12)};
@@ -3719,6 +3721,16 @@ internal sealed class ViaObservationSession
     internal void Revoke()
     {
         lock(gate) { missions=null;clientHash=nativeHash=engineHash=ownerSid=null;session=enginePid=0;engineCreated=0;lifetime=null;revision=checked(revision+1);if(listenerStop!=null)listenerStop.Set(); }
+    }
+    // Roll back only the exact failed setup, under the same lock as OpenReadOnly.
+    // Revoke retains pending/consumed tickets and the listener drain fence.
+    internal bool TryRevokeRevision(long expectedRevision)
+    {
+        lock(gate) {
+            if(revision!=expectedRevision||missions==null)return false;
+            Revoke();
+            return true;
+        }
     }
     static bool Hash(string value)
     { return value!=null&&value.Length==64&&value.Any(c=>c!='0')&&value.All(c=>(c>='0'&&c<='9')||(c>='a'&&c<='f')); }
