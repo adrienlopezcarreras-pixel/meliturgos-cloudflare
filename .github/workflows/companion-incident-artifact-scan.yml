@@ -7,7 +7,36 @@ permissions:
   contents: read
   actions: read
 jobs:
+  verify-provenance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify pinned artifact metadata without downloading payload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo=adrienlopezcarreras-pixel/meliturgos-cloudflare
+          gh api "repos/$repo/actions/artifacts/16507127122" > "$RUNNER_TEMP/incident-artifact-metadata.json"
+          jq -e '
+            .id == 16507127122 and
+            .expired == false and
+            .size_in_bytes == 1141251 and
+            .digest == "sha256:a7414232a1ec86212dc925f7b081b6d9cfa5d5792dc294e80797fb06832608f6" and
+            .workflow_run.id == 48756648529 and
+            .workflow_run.repository_id == 1360608854 and
+            .workflow_run.head_repository_id == 1360608854 and
+            .workflow_run.head_sha == "0afd9c62f20e3d290150428c09f265bf97aa78a6"
+          ' "$RUNNER_TEMP/incident-artifact-metadata.json" > /dev/null
+          gh api "repos/$repo/actions/runs/48756648529" | jq -e '
+            .id == 48756648529 and .status == "completed" and
+            .conclusion == "success" and
+            .head_sha == "0afd9c62f20e3d290150428c09f265bf97aa78a6"
+          ' > /dev/null
+          echo 'PINNED_METADATA_VERIFIED; ARCHIVE_BYTES_NOT_VERIFIED; MALWARE_CLEARANCE=false; RELEASE_APPROVED=false'
   scan-only:
+    needs: verify-provenance
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
@@ -45,7 +74,7 @@ jobs:
           $url = 'https://api.github.com/repos/adrienlopezcarreras-pixel/meliturgos-cloudflare/actions/artifacts/16507127122/zip'
           $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
           Invoke-WebRequest -UseBasicParsing -Uri $url -Headers $headers -OutFile $archive
-          if ((Get-Item -LiteralPath $archive).Length -gt 16MB) { throw 'ARCHIVE_SIZE_LIMIT' }
+          if ((Get-Item -LiteralPath $archive).Length -ne 1141251) { throw 'ARCHIVE_SIZE_MISMATCH' }
           $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
           if ($hash -ine 'a7414232a1ec86212dc925f7b081b6d9cfa5d5792dc294e80797fb06832608f6') { throw 'ARCHIVE_DIGEST_MISMATCH' }
       - name: Request archive scan without extracting or running any payload
@@ -57,13 +86,13 @@ jobs:
           $start = [DateTime]::Parse($baseline.started_utc).ToUniversalTime()
           $prior = @($baseline.ids)
           $before = Get-MpComputerStatus
-          if (!$before.AMServiceEnabled -or !$before.AntivirusEnabled -or !$before.RealTimeProtectionEnabled -or $before.DefenderSignaturesOutOfDate) {
+          if ($before.AMServiceEnabled -ne $true -or $before.AntivirusEnabled -ne $true -or $before.RealTimeProtectionEnabled -ne $true -or $before.DefenderSignaturesOutOfDate -ne $false) {
             throw 'DEFENDER_PROTECTION_UNAVAILABLE_OR_STALE'
           }
           if ((Get-MpPreference).DisableArchiveScanning -ne $false) { throw 'DEFENDER_ARCHIVE_SCAN_UNAVAILABLE' }
           Start-MpScan -ScanType CustomScan -ScanPath $archive
           $after = Get-MpComputerStatus
-          if (!$after.AMServiceEnabled -or !$after.AntivirusEnabled -or !$after.RealTimeProtectionEnabled -or $after.DefenderSignaturesOutOfDate) {
+          if ($after.AMServiceEnabled -ne $true -or $after.AntivirusEnabled -ne $true -or $after.RealTimeProtectionEnabled -ne $true -or $after.DefenderSignaturesOutOfDate -ne $false) {
             throw 'DEFENDER_PROTECTION_UNAVAILABLE_OR_STALE'
           }
           $detections = @(Get-MpThreatDetection | Where-Object { ([string]$_.DetectionID -notin $prior) -or ($_.InitialDetectionTime.ToUniversalTime() -ge $start) })
