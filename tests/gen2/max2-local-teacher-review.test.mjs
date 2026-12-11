@@ -37,6 +37,27 @@ test('local Teacher requires exact inspected candidate and cannot accept bare or
   JSON.stringify({...answer,publish:true}),JSON.stringify({...answer,verdict:'APPROVED'})])
    assert.equal(parseLocalTeacherVerdict(bad),null);
 });
+test('oversize optional inspection paths are compacted without changing objective, SHA or prior review',()=>{
+ const j=waiting(),r=j.result_json.teacher_bridge.request;
+ r.objective='A'.repeat(1450);
+ r.spec.teacher_revision={verdict:'NEEDS_CHANGES',feedback:'B'.repeat(160)};
+ r.inspection.evidence=Array.from({length:6},(_,i)=>({kind:'CODE_READ',path:'src/'+String(i)+'x'.repeat(160)+'.js',branch:candidate,repository:'owner/repo',bytes:100}));
+ const messages=buildLocalTeacherMessages(j);
+ assert.ok(messages);
+ assert.ok(messages[1].content.length<=2000);
+ const e=JSON.parse(messages[1].content);
+ assert.equal(e.objective,r.objective);assert.equal(e.sha,candidate);
+ assert.deepEqual(e.previousReview,r.spec.teacher_revision);
+ assert.ok(e.inspectedFiles.length>=1&&e.inspectedFiles.length<6);
+ assert.ok(e.inspectedFiles.every(path=>r.inspection.evidence.some(x=>x.path===path)));
+ assert.deepEqual(buildLocalTeacherMessages(structuredClone(j)),messages);
+});
+test('existing in-budget Teacher inputs stay identical and oversized mandatory evidence fails closed',()=>{
+ const j=waiting(),r=j.result_json.teacher_bridge.request;
+ assert.equal(buildLocalTeacherMessages(j)[1].content,JSON.stringify({objective:r.objective,sha:candidate,inspectedFiles:['src/test.js']}));
+ r.objective='"'.repeat(1500);
+ assert.equal(buildLocalTeacherMessages(j),null);
+});
 async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer,terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false}={}){
  const db=sqliteD1();
  try{
