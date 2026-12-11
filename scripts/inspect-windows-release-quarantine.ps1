@@ -25,7 +25,7 @@ function Get-ReceiptSummary($Receipt) {
     }
     [pscustomobject]@{command_id=$id;action_class=$kind}
 }
-function Read-HistoricalReceiptFile([IO.FileInfo]$File) {
+function Read-HistoricalReceiptFile([IO.FileInfo]$File,[string]$Lane='generic',[string]$Device='') {
     $stream=$null; $cipher=$null; $plain=$null; $hash=$null; $digest=$null
     $length=0L; $state='unreadable'; $id=$null; $kind='unknown'
     try {
@@ -47,8 +47,17 @@ function Read-HistoricalReceiptFile([IO.FileInfo]$File) {
         $digest=[BitConverter]::ToString($hash.ComputeHash($cipher)).Replace('-','').ToLowerInvariant()
         $plain=[Security.Cryptography.ProtectedData]::Unprotect($cipher,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
         if ($plain.Length -gt 1048576) {throw 'RECEIPT_PLAINTEXT_LIMIT'}
-        $summary=Get-ReceiptSummary (ConvertFrom-Json -InputObject ([Text.Encoding]::UTF8.GetString($plain)) -ErrorAction Stop)
-        $id=$summary.command_id; $kind=$summary.action_class
+        $body=ConvertFrom-Json -InputObject ([Text.Encoding]::UTF8.GetString($plain)) -ErrorAction Stop
+        if ($Lane -ceq 'signed') {
+            if ($null -ne $body -and $null -ne $body.PSObject.Properties['schema'] -and $body.schema -ceq 'vi.companion.receipt.v1' -and
+                $null -ne $body.PSObject.Properties['computer_id'] -and $body.computer_id -ceq $Device -and
+                $null -ne $body.PSObject.Properties['request_id'] -and $body.request_id -is [string] -and $body.request_id -cmatch '^[a-f0-9]{32}$') {
+                $id=$body.request_id; $kind='signed_receipt_unverified'
+            }
+        } else {
+            $summary=Get-ReceiptSummary $body
+            $id=$summary.command_id; $kind=$summary.action_class
+        }
         if ($null -ne $id) {$state='identity_read'} else {$state='identity_unverified'}
     } catch { $state='unreadable'; $id=$null; $kind='unknown' }
     finally {
@@ -57,7 +66,7 @@ function Read-HistoricalReceiptFile([IO.FileInfo]$File) {
         if ($null -ne $cipher) {[Array]::Clear($cipher,0,$cipher.Length)}
         if ($null -ne $plain) {[Array]::Clear($plain,0,$plain.Length)}
     }
-    [pscustomobject]@{state=$state;command_id=$id;action_class=$kind;sha256=$digest;length=$length;reconciliation_authorized=$false}
+    [pscustomobject]@{lane=$Lane;state=$state;command_id=$id;action_class=$kind;sha256=$digest;length=$length;reconciliation_authorized=$false}
 }
 function Get-HistoricalInventory([string]$Directory,[string]$Id) {
     if ($Id -cnotmatch '^[A-Za-z0-9_.-]{1,128}$') {throw 'INVALID_COMPUTER_ID'}
@@ -74,11 +83,17 @@ function Get-HistoricalInventory([string]$Directory,[string]$Id) {
     foreach ($file in $files) {
         if ($file -isnot [IO.FileInfo] -or -not $file.Name.StartsWith($prefix,[StringComparison]::Ordinal) -or
             $file.Name.Substring($prefix.Length) -cnotmatch '^[a-f0-9]{32}$') {
-            [pscustomobject]@{state='unexpected_entry';command_id=$null;action_class='unknown';sha256=$null;length=0;reconciliation_authorized=$false}
+            [pscustomobject]@{lane='generic';state='unexpected_entry';command_id=$null;action_class='unknown';sha256=$null;length=0;reconciliation_authorized=$false}
             continue
         }
         Read-HistoricalReceiptFile $file
     }
+    $signed=Join-Path $root.FullName ('result-'+$Id+'.bin.signed.invalid')
+    try {[void][IO.File]::GetAttributes($signed)} catch {
+        if ($_.Exception.GetBaseException() -is [IO.FileNotFoundException]) {return}
+        throw 'HISTORICAL_SIGNED_INVENTORY_UNAVAILABLE'
+    }
+    Read-HistoricalReceiptFile ([IO.FileInfo]::new($signed)) 'signed' $Id
 }
 if ($FixtureOnly) {
     if ($ComputerId) {throw 'FIXTURE_ARGUMENT_CONFLICT'}
@@ -93,6 +108,39 @@ if ($FixtureOnly) {
     if ((Get-ReceiptSummary $fixture).action_class -cne 'unknown') {throw 'HISTORICAL_INVENTORY_MULTIPLE_ACTIONS'}
     $fixture.command_id='malformed'
     if ($null -ne (Get-ReceiptSummary $fixture).command_id) {throw 'HISTORICAL_INVENTORY_INVALID_ID'}
+    Add-Type -AssemblyName System.Security
+    $dir=Join-Path ([IO.Path]::GetTempPath()) ('mel-history-fixture-'+[guid]::NewGuid().ToString('N'))
+    [void][IO.Directory]::CreateDirectory($dir)
+    try {
+        $device='pc-fixture'
+        $nonce='a'*32
+        $generic=Join-Path $dir ('result-pc-fixture.bin.quarantine-'+('c'*32))
+        $signed=Join-Path $dir 'result-pc-fixture.bin.signed.invalid'
+        $bad=Join-Path $dir ('result-pc-fixture.bin.quarantine-'+('d'*32))
+        $other=Join-Path $dir ('result-other-pc.bin.quarantine-'+('e'*32))
+        foreach ($entry in @(
+            @{path=$generic;body=@{command_id=$id;result=@{outputs=@(@{action='ui.snapshot';text='PRIVATE_FIXTURE'})}}},
+            @{path=$signed;body=@{schema='vi.companion.receipt.v1';computer_id=$device;request_id=$nonce;signature=('b'*64)}},
+            @{path=$other;body=@{command_id=$id}}
+        )) {
+            $bytes=[Text.Encoding]::UTF8.GetBytes(($entry.body | ConvertTo-Json -Depth 8 -Compress))
+            [IO.File]::WriteAllBytes($entry.path,[Security.Cryptography.ProtectedData]::Protect($bytes,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser))
+        }
+        [IO.File]::WriteAllBytes($bad,[byte[]]@(1,2,3))
+        $before=@(Get-ChildItem -LiteralPath $dir -File | Sort-Object Name | ForEach-Object {(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash}) -join ';'
+        $items=@(Get-HistoricalInventory $dir $device)
+        $json=$items | ConvertTo-Json -Depth 5 -Compress
+        if ($items.Count -ne 3 -or $json.Contains('PRIVATE_FIXTURE') -or $json.Contains(('b'*64))) {throw 'HISTORICAL_NATIVE_INVENTORY_INVALID'}
+        $observed=@($items | Where-Object {$_.command_id -ceq $id -and $_.lane -ceq 'generic'})
+        if ($observed.Count -ne 1 -or $observed[0].action_class -cne 'observation') {throw 'HISTORICAL_NATIVE_OBSERVATION_FAILED'}
+        $signedObserved=@($items | Where-Object {$_.command_id -ceq $nonce -and $_.lane -ceq 'signed'})
+        if ($signedObserved.Count -ne 1 -or $signedObserved[0].action_class -cne 'signed_receipt_unverified') {throw 'HISTORICAL_NATIVE_SIGNED_FAILED'}
+        $unreadable=@($items | Where-Object {$_.state -ceq 'unreadable'})
+        if ($unreadable.Count -ne 1 -or $null -ne $unreadable[0].command_id) {throw 'HISTORICAL_NATIVE_CORRUPT_FAILED'}
+        if (@($items | Where-Object {$_.reconciliation_authorized -isnot [bool] -or $_.reconciliation_authorized}).Count -ne 0) {throw 'HISTORICAL_NATIVE_AUTHORITY_INVALID'}
+        $after=@(Get-ChildItem -LiteralPath $dir -File | Sort-Object Name | ForEach-Object {(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash}) -join ';'
+        if ($before -cne $after) {throw 'HISTORICAL_NATIVE_EVIDENCE_CHANGED'}
+    } finally {Remove-Item -LiteralPath $dir -Recurse -Force}
     Write-Output 'WINDOWS_HISTORICAL_RECEIPT_INVENTORY_FIXTURES_OK'
     return
 }
