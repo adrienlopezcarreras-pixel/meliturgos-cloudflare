@@ -105,9 +105,9 @@ async function requeueRedactedInspection({env,job,repository,runtimeLeaseOwner,s
  const result=job?.result_json,history=result?.teacher_bridge_history??[];
  const records=result?.[field]??[],retries=result?.[archiveField]??[];
  if(!isMax2LocalTeacherRequest(job)||job.status!=='WAITING_TEACHER'||
-    bridge.status!=='WAITING_TEACHER'||bridge.review!=null||request.version!==2||
-    request.provenance?.source!=='MEL_RUNTIME_CRON'||bridge.evidence?.runtime_generated!==true||
-    request.security?.no_secret_exposure!=='[REDACTED]'||
+    bridge?.status!=='WAITING_TEACHER'||bridge.review!=null||request?.version!==2||
+    request?.provenance?.source!=='MEL_RUNTIME_CRON'||bridge.evidence?.runtime_generated!==true||
+    request?.security?.no_secret_exposure!=='[REDACTED]'||
     !id(request.request_id)||!Array.isArray(history)||history.length>=20||
     history.some(h=>h?.stale_reason==='TEACHER_SECURITY_FLAG_REDACTED')||
     !Array.isArray(records)||records.length>8||records.some(r=>!id(r?.requestId)||r.requestId===request.request_id)||
