@@ -44,6 +44,20 @@ Assert-Error { Resolve-Fixture @($entry) @($package) {'not xml'} } 'PACKAGED_APP
 Assert-Error { Resolve-Fixture @($entry) @($package) {[xml]'<Package><Applications><Application Id="editor"/></Applications></Package>'} } 'PACKAGED_APP_MANIFEST_ID_NOT_UNIQUE'
 Assert-Error { Resolve-Fixture @($entry) @($package) {[xml]'<Package><Applications><Application Id="Editor"/><Application Id="Editor"/></Applications></Package>'} } 'PACKAGED_APP_MANIFEST_ID_NOT_UNIQUE'
 
+# Inventory shares the exact-name resolver and does not authorize control.
+$viewer=[pscustomobject]@{Name='Fixture Viewer';AppID="$family!Viewer"}
+$inventory=@(Get-MelPackagedAppInventory -StartEntries @($entry,$entry,$viewer) -RegisteredPackages @($package) -ReadManifest $manifest)
+if ($inventory.Count -ne 2 -or @($inventory | Where-Object { $_.control_authorized -isnot [bool] -or $_.control_authorized }).Count -ne 0) { throw 'PACKAGED_INVENTORY_UNEXPECTED' }
+$inventory=@(Get-MelPackagedAppInventory -StartEntries @($entry,$other,$viewer) -RegisteredPackages @($package) -ReadManifest $manifest)
+if ($inventory.Count -ne 1 -or $inventory[0].name -cne 'Fixture Viewer') { throw 'PACKAGED_INVENTORY_AMBIGUITY_ACCEPTED' }
+$inventory=@(Get-MelPackagedAppInventory -StartEntries @($entry,$uri) -RegisteredPackages @($package) -ReadManifest $manifest)
+if ($inventory.Count -ne 0) { throw 'PACKAGED_INVENTORY_NONPACKAGED_COLLISION_ACCEPTED' }
+$inventory=@(Get-MelPackagedAppInventory -StartEntries @($entry) -RegisteredPackages @($framework) -ReadManifest $manifest)
+if ($inventory.Count -ne 0) { throw 'PACKAGED_INVENTORY_FRAMEWORK_ACCEPTED' }
+$inventory=@(Get-MelPackagedAppInventory -StartEntries @() -RegisteredPackages @() -ReadManifest $manifest)
+if ($inventory.Count -ne 0) { throw 'PACKAGED_INVENTORY_EMPTY_FAILED' }
+Assert-Error { Get-MelPackagedAppInventory -StartEntries (@($entry)*8193) -RegisteredPackages @($package) -ReadManifest $manifest } 'PACKAGED_APP_INVENTORY_LIMIT'
+
 . (Join-Path $PSScriptRoot '..\..\windows-companion\MEL-Packaged-Process-Identity.ps1')
 $proof=[pscustomobject]@{
     ProcessId=[uint32]42
