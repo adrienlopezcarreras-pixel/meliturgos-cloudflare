@@ -358,10 +358,8 @@ try {
   if (Test-Path -LiteralPath $backupPortrait) { Remove-Item -LiteralPath $backupPortrait -Force -ErrorAction SilentlyContinue }
   if (Test-Path -LiteralPath $stagedExe) { Remove-Item -LiteralPath $stagedExe -Force -ErrorAction SilentlyContinue }
   if (Test-Path -LiteralPath $stagedEngine) { Remove-Item -LiteralPath $stagedEngine -Force -ErrorAction SilentlyContinue }
-  # If failure happened before replacement, the previous installed binary is
-  # untouched. Restart it only when the old process was stopped successfully.
-  $currentNative = @(Get-CimInstance Win32_Process -Filter "Name = 'MEL-Companion.exe'" |
-    Where-Object { $_.ExecutablePath -and [string]::Equals([string]$_.ExecutablePath,$exePath,[StringComparison]::OrdinalIgnoreCase) })
-  if (!$currentNative.Count) { Start-Process -FilePath $installedExe | Out-Null }
+  # A failed update is not an authorization to execute the previous binary.
+  # Preserve the rollback evidence and require a separate security review.
+  Write-Warning 'COMPANION_UPDATE_FAILED_NO_AUTOMATIC_RESTART'
   throw $upgradeError
 }
