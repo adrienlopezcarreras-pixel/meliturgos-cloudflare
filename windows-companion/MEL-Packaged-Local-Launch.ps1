@@ -103,13 +103,13 @@ function Invoke-LocalLaunchRecipe {
         activation_attempted=$attempted;control_tested=$false;authorization_granted=$false}
 }
 if ($FixtureOnly) {
-    $reg=[pscustomobject]@{schema='mel.packaged-app-identity.v1';kind='packaged';control_authorized=$false;name='Fixture Paint';
+    $fixtureRegistration=[pscustomobject]@{schema='mel.packaged-app-identity.v1';kind='packaged';control_authorized=$false;name='Fixture Paint';
         app_user_model_id='Fixture.App_abcdefghijklm!Editor';package_full_name='Fixture.App_1.0.0.0_x64__abcdefghijklm'}
-    $prompt=Get-LocalLaunchConsentText $reg
-    foreach ($expected in @($reg.name,$reg.app_user_model_id,$reg.package_full_name)) {
+    $prompt=Get-LocalLaunchConsentText $fixtureRegistration
+    foreach ($expected in @($fixtureRegistration.name,$fixtureRegistration.app_user_model_id,$fixtureRegistration.package_full_name)) {
         if (-not $prompt.Contains($expected)) {throw 'LOCAL_ACTIVATION_CONSENT_REFERENCE_MISSING'}
     }
-    $spoof=$reg.PSObject.Copy()
+    $spoof=$fixtureRegistration.PSObject.Copy()
     $spoof.name="Fixture`r`nPackage : spoof"
     $rejected=$false
     try { Get-LocalLaunchConsentText $spoof | Out-Null } catch {
@@ -117,10 +117,12 @@ if ($FixtureOnly) {
         $rejected=$true
     }
     if (-not $rejected) {throw 'LOCAL_ACTIVATION_CONSENT_MULTILINE_ACCEPTED'}
-    $proof=[pscustomobject]@{ProcessId=[uint32]42;CreationFileTime=[long]12345;
-        AppUserModelId=$reg.app_user_model_id;PackageFullName=$reg.package_full_name}
-    $read={param($n) $reg}
-    $proc={param($p) $proof}
+    # Use fixture-specific names: PowerShell 5.1 scriptblocks resolve caller-local variables dynamically.
+    # The delayed callback must not read the recipe's previous (null) $proof.
+    $fixtureProcessEvidence=[pscustomobject]@{ProcessId=[uint32]42;CreationFileTime=[long]12345;
+        AppUserModelId=$fixtureRegistration.app_user_model_id;PackageFullName=$fixtureRegistration.package_full_name}
+    $read={param($n) $fixtureRegistration}
+    $proc={param($p) $fixtureProcessEvidence}
     $count=@{activation=0;reads=0}
     $activate={param($id) $count.activation++; [uint32]42}
     $yes={param($r) $true}
@@ -132,7 +134,7 @@ if ($FixtureOnly) {
     if ($r.state -cne 'cancelled' -or $r.activation_attempted -or $count.activation -ne 1) {throw 'LOCAL_ACTIVATION_CANCEL_FAILED'}
     $r=Invoke-LocalLaunchRecipe Fixture $read {'true'} $activate $proc $delay
     if ($r.state -cne 'cancelled' -or $count.activation -ne 1) {throw 'LOCAL_ACTIVATION_STRING_CONSENT_ACCEPTED'}
-    $change={param($n) $count.reads++; $copy=$reg.PSObject.Copy(); if ($count.reads -gt 1) {$copy.package_full_name='changed'}; $copy}
+    $change={param($n) $count.reads++; $copy=$fixtureRegistration.PSObject.Copy(); if ($count.reads -gt 1) {$copy.package_full_name='changed'}; $copy}
     $r=Invoke-LocalLaunchRecipe Fixture $change $yes $activate $proc $delay
     if ($r.state -cne 'registration_changed' -or $count.activation -ne 1) {throw 'LOCAL_ACTIVATION_STALE_REGISTRATION_ACCEPTED'}
     $r=Invoke-LocalLaunchRecipe Fixture $read $yes {param($id) $count.activation++; throw 'unknown'} $proc $delay
@@ -143,7 +145,7 @@ if ($FixtureOnly) {
     # reactivates the application; the final independent read still has to match.
     $polls=@{reads=0;delays=0;activations=0}
     $singleActivation={param($id) $polls.activations++; [uint32]42}
-    $slowProof={param($p) $polls.reads++; if ($polls.reads -ge 3) { $proof }}
+    $slowProof={param($p) $polls.reads++; if ($polls.reads -ge 3) { $fixtureProcessEvidence }}
     $countDelay={$polls.delays++}
     $r=Invoke-LocalLaunchRecipe Fixture $read $yes $singleActivation $slowProof $countDelay
     if ($r.state -cne 'launch_identity_verified' -or $polls.activations -ne 1 -or $polls.reads -ne 4 -or $polls.delays -ne 2) {
@@ -156,13 +158,13 @@ if ($FixtureOnly) {
         throw 'LOCAL_ACTIVATION_POLL_LIMIT_FAILED'
     }
     $polls.reads=0; $polls.activations=0
-    $reusedPid={param($p) $polls.reads++; $copy=$proof.PSObject.Copy(); if ($polls.reads -gt 1) {$copy.CreationFileTime=[long]12346}; $copy}
+    $reusedPid={param($p) $polls.reads++; $copy=$fixtureProcessEvidence.PSObject.Copy(); if ($polls.reads -gt 1) {$copy.CreationFileTime=[long]12346}; $copy}
     $r=Invoke-LocalLaunchRecipe Fixture $read $yes $singleActivation $reusedPid $delay
     if ($r.state -cne 'process_identity_unverified' -or $polls.activations -ne 1 -or $polls.reads -ne 2) {
         throw 'LOCAL_ACTIVATION_REUSED_PID_ACCEPTED'
     }
     $polls.reads=0; $polls.activations=0
-    $updatedPackage={param($n) $polls.reads++; $copy=$reg.PSObject.Copy(); if ($polls.reads -gt 2) {$copy.package_full_name='Fixture.App_2.0.0.0_x64__abcdefghijklm'}; $copy}
+    $updatedPackage={param($n) $polls.reads++; $copy=$fixtureRegistration.PSObject.Copy(); if ($polls.reads -gt 2) {$copy.package_full_name='Fixture.App_2.0.0.0_x64__abcdefghijklm'}; $copy}
     $r=Invoke-LocalLaunchRecipe Fixture $updatedPackage $yes $singleActivation $proc $delay
     if ($r.state -cne 'process_identity_unverified' -or $polls.activations -ne 1 -or $polls.reads -ne 3) {
         throw 'LOCAL_ACTIVATION_UPDATED_PACKAGE_ACCEPTED'
