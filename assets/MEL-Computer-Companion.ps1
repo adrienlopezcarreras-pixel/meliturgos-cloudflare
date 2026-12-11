@@ -7186,6 +7186,42 @@ function Flush-CommandResult {
       Write-Warning "MEL_RESULT_QUARANTINED_TERMINAL"
       return $false
     }
+    # After restart, a matching persisted read-only observation may be
+    # reconciled only with the server's explicit already-recorded proof.
+    # Preserve the active receipt on missing proof; never replay an action.
+    if ($null -eq $script:OwnedExecutionIntent -and [IO.File]::Exists($script:ResultJournal + ".intent")) {
+      if (!$singleObservation -or $body.ok -isnot [bool] -or !$body.ok -or
+          $body.command_id -isnot [string] -or $body.command_id -cnotmatch '^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$' -or
+          $ack.already_recorded -isnot [bool] -or !$ack.already_recorded -or
+          $ack.schema -cne "mel.recorded-observation-ack.v1" -or
+          $ack.command_id -cne $body.command_id -or $ack.computer_id -cne $ComputerId -or
+          $ack.terminal_observation -isnot [bool] -or !$ack.terminal_observation -or
+          $ack.clearance_granted -isnot [bool] -or $ack.clearance_granted) {
+        throw "COMPUTER_RECORDED_OBSERVATION_PROOF_REQUIRED"
+      }
+      $intentPath = $script:ResultJournal + ".intent"
+      for ($dir=[IO.DirectoryInfo]::new([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($intentPath)));$null -ne $dir;$dir=$dir.Parent) {
+        if (!$dir.Exists -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "COMPUTER_RECORDED_OBSERVATION_PATH" }
+      }
+      $intentInfo = [IO.FileInfo]::new($intentPath)
+      if (!$intentInfo.Exists -or ($intentInfo.Attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) -or
+          $intentInfo.Length -le 0 -or $intentInfo.Length -gt 65536) { throw "COMPUTER_RECORDED_OBSERVATION_INTENT" }
+      $intentCipher = [IO.File]::ReadAllBytes($intentPath)
+      $intentPlain = [Security.Cryptography.ProtectedData]::Unprotect($intentCipher,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+      try { $stored = [Text.Encoding]::UTF8.GetString($intentPlain) | ConvertFrom-Json }
+      finally { [Array]::Clear($intentPlain,0,$intentPlain.Length) }
+      if ($null -eq $stored -or $stored -is [array] -or $stored.schema -cne "via.execution-intent.v1" -or
+          $stored.device_id -cne $ComputerId -or $stored.lane -cne "generic" -or
+          $stored.request_id -isnot [string] -or $stored.request_id -cne $body.command_id -or
+          $stored.token -isnot [string] -or $stored.token -cnotmatch '^[a-f0-9]{32}$') { throw "COMPUTER_RECORDED_OBSERVATION_INTENT" }
+      $archive = $script:ResultJournal + ".observation-recorded-" + $stored.token
+      if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($receiptPath)) -cne [Convert]::ToBase64String($encrypted)) { throw "COMPUTER_RECORDED_OBSERVATION_CHANGED" }
+      if (![IO.File]::Exists($archive)) { [IO.File]::Copy($receiptPath,$archive,$false) }
+      if (([IO.File]::GetAttributes($archive) -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) -or
+          [Convert]::ToBase64String([IO.File]::ReadAllBytes($archive)) -cne [Convert]::ToBase64String($encrypted) -or
+          [Convert]::ToBase64String([IO.File]::ReadAllBytes($intentPath)) -cne [Convert]::ToBase64String($intentCipher)) { throw "COMPUTER_RECORDED_OBSERVATION_CHANGED" }
+      $script:OwnedExecutionIntent = $stored
+    }
     # Retire an exactly owned generic intent while its acknowledged receipt
     # still exists. A crash before receipt deletion can only retry receipt
     # delivery, not execute the command again.
