@@ -1,5 +1,6 @@
 # Read-only Windows process identity evidence. Not an activation or control API.
-# Requires PROCESS_QUERY_LIMITED_INFORMATION and TOKEN_QUERY only.
+# Requires PROCESS_QUERY_LIMITED_INFORMATION, SYNCHRONIZE and TOKEN_QUERY.
+# A zero-time wait checks liveness on the same handle; exit code 259 is ambiguous.
 # Both identity values and the process creation time are read from one handle.
 # https://learn.microsoft.com/windows/win32/api/appmodel/nf-appmodel-getapplicationusermodelid
 # https://learn.microsoft.com/windows/win32/api/appmodel/nf-appmodel-getpackagefullname
@@ -21,10 +22,11 @@ namespace MelPackagedIdentity {
     }
     public static class NativeReader {
         const uint QueryLimited = 0x1000;
+        const uint Synchronize = 0x00100000;
         const uint TokenQuery = 0x0008;
         const int TokenSessionId = 12;
         const int BufferTooSmall = 122;
-        const uint StillActive = 259;
+        const uint WaitTimeout = 258;
         const uint MaxChars = 1024;
 
         [DllImport("kernel32.dll", SetLastError=true)]
@@ -32,7 +34,7 @@ namespace MelPackagedIdentity {
         [DllImport("kernel32.dll", SetLastError=true)]
         static extern bool CloseHandle(IntPtr handle);
         [DllImport("kernel32.dll", SetLastError=true)]
-        static extern bool GetExitCodeProcess(IntPtr process, out uint exitCode);
+        static extern uint WaitForSingleObject(IntPtr process, uint milliseconds);
         [DllImport("kernel32.dll", SetLastError=true)]
         static extern bool GetProcessTimes(IntPtr process, out long creation, out long exit,
                                            out long kernel, out long user);
@@ -57,7 +59,7 @@ namespace MelPackagedIdentity {
         }
         public static Evidence Read(uint processId) {
             if (processId==0) return null;
-            IntPtr process=OpenProcess(QueryLimited, false, processId);
+            IntPtr process=OpenProcess(QueryLimited | Synchronize, false, processId);
             if (process==IntPtr.Zero) return null;
             IntPtr token=IntPtr.Zero;
             try {
@@ -72,12 +74,11 @@ namespace MelPackagedIdentity {
                 }
                 long creation, exit, kernel, user;
                 if (!GetProcessTimes(process,out creation,out exit,out kernel,out user) || creation<=0) return null;
-                uint state;
-                if (!GetExitCodeProcess(process,out state) || state!=StillActive) return null;
+                if (WaitForSingleObject(process,0)!=WaitTimeout) return null;
                 string aumid=ReadString(process, GetApplicationUserModelId);
                 string package=ReadString(process, GetPackageFullName);
                 if (String.IsNullOrEmpty(aumid) || String.IsNullOrEmpty(package)) return null;
-                if (!GetExitCodeProcess(process,out state) || state!=StillActive) return null;
+                if (WaitForSingleObject(process,0)!=WaitTimeout) return null;
                 return new Evidence { ProcessId=processId, CreationFileTime=creation,
                     AppUserModelId=aumid, PackageFullName=package };
             } catch (SystemException) { return null; }

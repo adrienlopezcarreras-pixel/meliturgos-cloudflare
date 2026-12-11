@@ -66,6 +66,13 @@ if (Test-MelPackagedIdentityEvidence $result $null) { throw 'PACKAGED_PROCESS_EM
 $untrusted=$result.PSObject.Copy()
 $untrusted.control_authorized=$true
 if (Test-MelPackagedIdentityEvidence $untrusted $proof) { throw 'PACKAGED_PROCESS_FORGED_AUTHORIZATION_ACCEPTED' }
+# Liveness uses the actual handle's signaled state, not the ambiguous exit code 259.
+$nativeSource=Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '..\..\windows-companion\MEL-Packaged-Process-Identity.ps1')
+if ($nativeSource -match 'GetExitCodeProcess|StillActive' -or
+    $nativeSource -notmatch 'OpenProcess\(QueryLimited \| Synchronize, false, processId\)' -or
+    ([regex]::Matches($nativeSource,'WaitForSingleObject\(process,0\)!=WaitTimeout')).Count -ne 2) {
+    throw 'PACKAGED_NATIVE_LIVENESS_CONTRACT_INVALID'
+}
 # Invoke real native query against the test host itself: no launch, no external process.
 $native=Get-MelOwnPackagedProcessIdentity -ProcessId ([uint32]$PID)
 if ($null -ne $native -and ($native.ProcessId -ne $PID -or $native.CreationFileTime -le 0)) { throw 'PACKAGED_NATIVE_SELF_EVIDENCE_INVALID' }
