@@ -1,0 +1,20 @@
+name: companion-source-provenance-audit
+on:
+  pull_request:
+    paths:
+      - 'scripts/windows/audit-companion-source-provenance.py'
+      - 'tests/windows/test_companion_source_provenance.py'
+      - '.github/workflows/companion-source-provenance-audit.yml'
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tests/windows -p 'test_companion_source_provenance.py' -v
+      - name: Verify raw tracked inputs against checkout commit
+        run: python3 scripts/windows/audit-companion-source-provenance.py --commit "$(git rev-parse HEAD)"
