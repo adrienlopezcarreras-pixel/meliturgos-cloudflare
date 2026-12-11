@@ -220,6 +220,10 @@ foreach ($packagedName in @('MEL-Packaged-Catalog.ps1','MEL-Packaged-Process-Ide
 }
 
 
+$storePickerLauncher = Join-Path $repoRoot 'windows-companion\Applications-Store-MEL.cmd'
+if (-not (Test-Path -LiteralPath $storePickerLauncher -PathType Leaf)) { throw 'WINDOWS_STORE_PICKER_LAUNCHER_MISSING' }
+Copy-Item -LiteralPath $storePickerLauncher -Destination (Join-Path $stage 'Applications-Store-MEL.cmd')
+
 # Owner-run cleanup, started only from the Companion button.
 foreach ($cleanupName in @("MEL-Grand-Nettoyage.ps1","MEL-Nettoyage-GitHub.ps1","MEL-Restaurer-Branches.ps1","MEL-Sauvegarde-Locale-D1.ps1")) {
   $cleanupSource = Join-Path $repoRoot ("windows-companion\" + $cleanupName)
