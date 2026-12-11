@@ -257,3 +257,18 @@ test('supervision does not report ONLINE while a fresh engine queue blocks obser
   const partial=await readCompanionSupervision({DB:fakeDb(Array.from({length:21},()=>({...pc,command_queue_state:'execution_intent_pending'})))},{now});
   assert.equal(partial.state,'PARTIAL');
 });
+
+test('shared observation queue classification preserves all active vetoes and excludes unknown diagnostics', async () => {
+  const { isCompanionQueueState, isCompanionObservationBlockedQueueState: blocked } =
+    await import('../src/devices/companion-receipt-diagnostics.js');
+  const vetoes=['receipt_pending','execution_intent_pending','local_slot_quarantined',
+    'journal_read_failed','journal_delivery_failed','journal_cleanup_failed','execution_cycle_unavailable'];
+  for (const state of vetoes) {
+    assert.equal(isCompanionQueueState(state),true);
+    assert.equal(blocked(state),true);
+  }
+  for (const state of ['starting','supervision_failed','proposal_poll_failed','claim_failed','halted',
+    'executing','processing_failed','completed','idle','historical_quarantine','unknown',null,undefined,{}]) {
+    assert.equal(blocked(state),false);
+  }
+});
