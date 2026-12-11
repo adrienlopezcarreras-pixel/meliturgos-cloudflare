@@ -16,10 +16,19 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $status = Get-MpComputerStatus
-          if (!$status.AMServiceEnabled -or !$status.AntivirusEnabled -or !$status.RealTimeProtectionEnabled -or $status.DefenderSignaturesOutOfDate) {
-            throw 'DEFENDER_PROTECTION_UNAVAILABLE_OR_STALE'
+          # Record the individual protection checks without changing Defender settings.
+          $checks = [ordered]@{
+            AMServiceEnabled = ($status.AMServiceEnabled -eq $true)
+            AntivirusEnabled = ($status.AntivirusEnabled -eq $true)
+            RealTimeProtectionEnabled = ($status.RealTimeProtectionEnabled -eq $true)
+            SignaturesCurrent = ($status.DefenderSignaturesOutOfDate -eq $false)
           }
-          if ((Get-MpPreference).DisableArchiveScanning) {
+          $checks | ConvertTo-Json -Compress | Write-Host
+          $failed = @($checks.Keys | Where-Object { $checks[$_] -ne $true })
+          if ($failed.Count -gt 0) {
+            throw ('DEFENDER_PROTECTION_UNAVAILABLE_OR_STALE: ' + ($failed -join ', '))
+          }
+          if ((Get-MpPreference).DisableArchiveScanning -ne $false) {
             throw 'DEFENDER_ARCHIVE_SCAN_UNAVAILABLE'
           }
           if (@(Get-MpThreat | Where-Object { $_.IsActive }).Count) { throw 'DEFENDER_ACTIVE_THREAT' }
@@ -51,7 +60,7 @@ jobs:
           if (!$before.AMServiceEnabled -or !$before.AntivirusEnabled -or !$before.RealTimeProtectionEnabled -or $before.DefenderSignaturesOutOfDate) {
             throw 'DEFENDER_PROTECTION_UNAVAILABLE_OR_STALE'
           }
-          if ((Get-MpPreference).DisableArchiveScanning) { throw 'DEFENDER_ARCHIVE_SCAN_UNAVAILABLE' }
+          if ((Get-MpPreference).DisableArchiveScanning -ne $false) { throw 'DEFENDER_ARCHIVE_SCAN_UNAVAILABLE' }
           Start-MpScan -ScanType CustomScan -ScanPath $archive
           $after = Get-MpComputerStatus
           if (!$after.AMServiceEnabled -or !$after.AntivirusEnabled -or !$after.RealTimeProtectionEnabled -or $after.DefenderSignaturesOutOfDate) {
