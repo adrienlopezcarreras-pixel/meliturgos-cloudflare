@@ -154,19 +154,19 @@ function Show-LocalPackagedAppPicker([object[]]$Items) {
         $label.Dock='Fill'
         $list=New-Object Windows.Forms.ListBox
         $list.Dock='Fill'; $list.HorizontalScrollbar=$true
-        $eligible=@($Items | Where-Object { Test-LocalLaunchRegistration $_ })
-        foreach ($item in $eligible) {
+        $displayedItems=New-Object 'System.Collections.Generic.List[object]'
+        foreach ($item in @($Items | Where-Object { Test-LocalLaunchRegistration $_ })) {
             try { [void](Get-LocalLaunchConsentText $item) } catch { continue }
-            [void]$list.Items.Add($item)
+            [void]$displayedItems.Add($item)
+            [void]$list.Items.Add([string]$item.name)
         }
-        $list.DisplayMember='name'
         $buttons=New-Object Windows.Forms.FlowLayoutPanel
         $buttons.Dock='Fill'; $buttons.FlowDirection='RightToLeft'
         $cancel=New-Object Windows.Forms.Button
         $cancel.Text='Annuler'; $cancel.AutoSize=$true; $cancel.DialogResult='Cancel'
         $select=New-Object Windows.Forms.Button
         $select.Text='Continuer'; $select.AutoSize=$true; $select.DialogResult='OK'; $select.Enabled=$false
-        $list.add_SelectedIndexChanged({ $select.Enabled=($list.SelectedIndex -ge 0) })
+        $list.add_SelectedIndexChanged({ $select.Enabled=($list.SelectedIndex -ge 0) }.GetNewClosure())
         [void]$buttons.Controls.Add($cancel); [void]$buttons.Controls.Add($select)
         $form.CancelButton=$cancel
         [void]$layout.Controls.Add($label,0,0)
@@ -174,7 +174,7 @@ function Show-LocalPackagedAppPicker([object[]]$Items) {
         [void]$layout.Controls.Add($buttons,0,2)
         [void]$form.Controls.Add($layout)
         if ($form.ShowDialog() -eq [Windows.Forms.DialogResult]::OK -and $list.SelectedIndex -ge 0) {
-            return $list.SelectedItem
+            return $displayedItems[$list.SelectedIndex]
         }
         return $null
     } finally { $form.Dispose() }
