@@ -11,7 +11,7 @@ Set-StrictMode -Version Latest
 # Never export a key, change certificate stores, trust a new publisher,
 # install an engine or execute either inspected file.
 function Get-ReleaseSigningReadiness {
-    param([object]$Installed,[object]$Candidate,[object]$LocalCertificate,[bool]$CandidateRequested)
+    param([object]$Installed,[object]$Candidate,[object]$LocalCertificate,[bool]$CandidateRequested,[bool]$CertificateReadFailed=$false)
     $state='installed_signature_unverified'
     $publisher=$null
     $candidateState=if ($CandidateRequested) {'not_verified'} else {'not_requested'}
@@ -27,7 +27,9 @@ function Get-ReleaseSigningReadiness {
             }
         }
         $keyState='matching_certificate_missing'
-        if ($null -ne $LocalCertificate -and $LocalCertificate.thumbprint -ceq $publisher) {
+        if ($CertificateReadFailed) {
+            $keyState='certificate_store_unavailable'
+        } elseif ($null -ne $LocalCertificate -and $LocalCertificate.thumbprint -ceq $publisher) {
             if ($LocalCertificate.has_private_key -isnot [bool] -or -not $LocalCertificate.has_private_key) {
                 $keyState='private_key_not_available'
             } elseif ($LocalCertificate.time_valid -isnot [bool] -or -not $LocalCertificate.time_valid) {
@@ -68,9 +70,16 @@ function Read-LocalSignature([string]$Path,[string]$Extension) {
 }
 function Read-MatchingLocalSigningCertificate([string]$Publisher) {
     if ($Publisher -cnotmatch '^[0-9A-F]{40}$') {return $null}
-    $certificate=Get-Item -LiteralPath ("Cert:\CurrentUser\My\"+$Publisher) -ErrorAction SilentlyContinue
-    if ($null -eq $certificate) {return $null}
+    # Open an existing store read-only; a provider/access failure is not proof
+    # of absence. Do not create a store or import any certificate.
+    $store=[Security.Cryptography.X509Certificates.X509Store]::new('My',[Security.Cryptography.X509Certificates.StoreLocation]::CurrentUser)
+    $matches=$null
     try {
+        $store.Open([Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly -bor [Security.Cryptography.X509Certificates.OpenFlags]::OpenExistingOnly)
+        $matches=$store.Certificates.Find([Security.Cryptography.X509Certificates.X509FindType]::FindByThumbprint,$Publisher,$false)
+        if ($matches.Count -eq 0) {return $null}
+        if ($matches.Count -ne 1) {throw 'SIGNING_PREFLIGHT_CERTIFICATE_AMBIGUOUS'}
+        $certificate=$matches[0]
         $now=[DateTime]::UtcNow
         $eku=@($certificate.Extensions | Where-Object {$_.Oid.Value -eq '2.5.29.37'} | ForEach-Object {$_.EnhancedKeyUsages} | ForEach-Object {$_.Value})
         [pscustomobject]@{
@@ -79,7 +88,10 @@ function Read-MatchingLocalSigningCertificate([string]$Publisher) {
             time_valid=($certificate.NotBefore.ToUniversalTime() -le $now -and $certificate.NotAfter.ToUniversalTime() -ge $now)
             code_signing_eku=('1.3.6.1.5.5.7.3.3' -in $eku)
         }
-    } finally { $certificate.Dispose() }
+    } finally {
+        if ($null -ne $matches) {foreach ($item in $matches) {$item.Dispose()}}
+        $store.Dispose()
+    }
 }
 if ($FixtureOnly) {
     if ($InstalledExe -or $CandidateEngine) {throw 'SIGNING_PREFLIGHT_FIXTURE_CONFLICT'}
@@ -99,6 +111,8 @@ if ($FixtureOnly) {
         $fixtureCert.($case[0])=$false
         if ((Get-ReleaseSigningReadiness $installed $null $fixtureCert $false).current_user_signing_key -cne $case[1]) {throw 'SIGNING_PREFLIGHT_CERTIFICATE_STATE'}
     }
+    if ((Get-ReleaseSigningReadiness $installed $null $null $false $true).current_user_signing_key -cne 'certificate_store_unavailable') {throw 'SIGNING_PREFLIGHT_STORE_FAILURE_MISCLASSIFIED'}
+    if ((Get-ReleaseSigningReadiness $installed $null $cert $false $true).current_user_signing_key -cne 'certificate_store_unavailable') {throw 'SIGNING_PREFLIGHT_STORE_FAILURE_ACCEPTED'}
     $cert.has_private_key='true'
     if ((Get-ReleaseSigningReadiness $installed $null $cert $false).current_user_signing_key -cne 'private_key_not_available') {throw 'SIGNING_PREFLIGHT_UNTYPED_KEY_ACCEPTED'}
     $installed.status='HashMismatch'
@@ -110,10 +124,12 @@ if ([string]::IsNullOrWhiteSpace($InstalledExe)) {throw 'SIGNING_PREFLIGHT_INSTA
 $installed=Read-LocalSignature $InstalledExe '.exe'
 $candidate=$null
 $cert=$null
-if ($installed.status -ceq 'Valid') {
-    $cert=Read-MatchingLocalSigningCertificate $installed.thumbprint
+$certificateReadFailed=$false
+if ($installed.status -ceq 'Valid' -and $installed.thumbprint -cmatch '^[0-9A-F]{40}$') {
+    try {$cert=Read-MatchingLocalSigningCertificate $installed.thumbprint}
+    catch {$certificateReadFailed=$true}
 }
 if (-not [string]::IsNullOrWhiteSpace($CandidateEngine)) {
     $candidate=Read-LocalSignature $CandidateEngine '.ps1'
 }
-Get-ReleaseSigningReadiness $installed $candidate $cert (-not [string]::IsNullOrWhiteSpace($CandidateEngine)) | ConvertTo-Json -Compress
+Get-ReleaseSigningReadiness $installed $candidate $cert (-not [string]::IsNullOrWhiteSpace($CandidateEngine)) $certificateReadFailed | ConvertTo-Json -Compress
