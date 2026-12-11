@@ -441,3 +441,23 @@ test('portable catalog registration is shipped, verified and never invoked by in
   assert.doesNotMatch(desktop, /MEL-Register-Catalog-App\.ps1/);
   assert.match(script,/MessageBoxDefaultButton\]::Button2/);
 });
+
+test('owner-local packaged application recipe is delivered, verified and signed with its siblings', async () => {
+  const build=await read('scripts/build-windows-release.ps1');
+  const verify=await read('scripts/verify-windows-release.ps1');
+  const sign=await read('scripts/sign-windows-release.ps1');
+  const launch=await read('windows-companion/MEL-Packaged-Local-Launch.ps1');
+  const fixture=await read('tests/windows/companion-packaged-local-launch.ps1');
+  for(const name of ['MEL-Packaged-Catalog.ps1','MEL-Packaged-Process-Identity.ps1','MEL-Packaged-Local-Launch.ps1']){
+    assert.ok(build.includes(name), 'missing build asset '+name);
+    assert.ok(verify.includes(name), 'missing verify asset '+name);
+  }
+  assert.ok(build.indexOf('Copy-Item -LiteralPath $packagedSource')<build.indexOf('$manifestFiles = @()'));
+  assert.match(verify,/WINDOWS_PACKAGED_APP_UTILITY_MISSING/);
+  assert.match(sign,/Get-ChildItem -LiteralPath \$stage.FullName -Filter \*\.ps1 -File/);
+  assert.match(launch,/Join-Path \$PSScriptRoot 'MEL-Packaged-Catalog\.ps1'/);
+  assert.match(launch,/Join-Path \$PSScriptRoot 'MEL-Packaged-Process-Identity\.ps1'/);
+  assert.match(launch,/MessageBoxDefaultButton\]::Button2/);
+  assert.match(fixture,/& \$deliverable -AppName \$AppName -FixtureOnly:\$FixtureOnly/);
+  assert.doesNotMatch(build, /(?:&|Start-Process).*packagedSource/i);
+});

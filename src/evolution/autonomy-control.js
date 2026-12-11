@@ -262,6 +262,18 @@ export async function setAutonomyControl(db, {
     || (current.paused === true && isOwnerAutonomyStop(current));
   const protectedPause = (releaseActor || automatic)
     && ((current.paused === true && (isOwnerAutonomyStop(current) || isMissionRepairAutonomyPause(current))) || isLegacyOwnerMaxStop(current));
+  // MAX2 uses owner_stopped as a compatibility latch for a revoked exact-SHA
+  // grant. That latch must remain set, but must not freeze a technical release
+  // label forever. Only the two canonical release transitions may relabel it;
+  // a genuine owner/safety/repair stop keeps its existing provenance.
+  const relabelMax2ReleasePause = protectedPause && releasePause
+    && current.max2_release_reauthorization_required === true
+    && current.owner_stopped === true && !current.repair && !current.repair_invalid
+    && current.paused === true
+    && ((current.source === 'release-predeploy-binder' && current.reason === 'predeploy-release-safety')
+      || (current.source === 'release-launch-bootstrap' && current.reason === 'NEW_RELEASE_AWAITING_OWNER_LAUNCH'))
+    && ((source === 'release-predeploy-binder' && reason === 'predeploy-release-safety')
+      || (source === 'release-launch-bootstrap' && reason === 'NEW_RELEASE_AWAITING_OWNER_LAUNCH'));
   // Only a fresh explicit owner decision clears this stop. Technical writers may
   // add their own safety pause, but cannot erase the owner's prior shutdown.
   const preserveOwnerStop = !ownerActor && ownerStopped;
@@ -307,8 +319,8 @@ export async function setAutonomyControl(db, {
     status: nextPaused ? 'PAUSED' : (nextMax ? 'MAX_AUTONOMY' : 'RUNNING'),
     updated_at: updatedAt,
     owner_control_version: (releasePause || automatic || protectedPause) ? ownerControlVersion(current) : updatedAt,
-    source: protectedPause ? current.source : String(source || 'owner-ui').slice(0, 100),
-    reason: protectedPause ? current.reason : reason === undefined ? (current.reason || null) : (reason ? String(reason).slice(0, 500) : null),
+    source: protectedPause && !relabelMax2ReleasePause ? current.source : String(source || 'owner-ui').slice(0, 100),
+    reason: protectedPause && !relabelMax2ReleasePause ? current.reason : reason === undefined ? (current.reason || null) : (reason ? String(reason).slice(0, 500) : null),
     launch_approved_sha: launch_approved_sha === undefined
       ? (current.launch_approved_sha || null)
       : (/^[a-f0-9]{40}$/i.test(String(launch_approved_sha || '')) ? String(launch_approved_sha).toLowerCase() : null),

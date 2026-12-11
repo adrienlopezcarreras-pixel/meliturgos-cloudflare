@@ -81,6 +81,11 @@ try {
   }
   $catalogRegistration = Join-Path $temp 'MEL-Register-Catalog-App.ps1'
   if (-not (Test-Path -LiteralPath $catalogRegistration -PathType Leaf)) { throw 'WINDOWS_CATALOG_REGISTRATION_MISSING' }
+  foreach ($packagedName in @('MEL-Packaged-Catalog.ps1','MEL-Packaged-Process-Identity.ps1','MEL-Packaged-Local-Launch.ps1')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $temp $packagedName) -PathType Leaf)) {
+      throw "WINDOWS_PACKAGED_APP_UTILITY_MISSING:$packagedName"
+    }
+  }
   $benchmark = Join-Path $temp "MEL-Local-AI-Benchmark.ps1"
   if (-not (Test-Path -LiteralPath $benchmark -PathType Leaf)) { throw "WINDOWS_LOCAL_AI_BENCHMARK_MISSING" }
   $desktopExe = Join-Path $temp "MEL-Companion.exe"

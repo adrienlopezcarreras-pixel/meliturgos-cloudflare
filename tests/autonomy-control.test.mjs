@@ -342,3 +342,64 @@ test('null-safe CAS rejects concurrent source changes',async()=>{
     assert.equal(Number((await predicate()).n),0);
   }finally{db.close();}
 });
+
+test('MAX2 revoked release grant can transition from predeploy to owner launch and back without clearing STOP', async () => {
+  const { releaseAutonomyPatch } = await import('../src/legacy/survival-mode.js');
+  const db = sqliteD1();
+  try {
+    // Start from the authenticated launch path, not the legacy owner-ui
+    // label which is intentionally recognized as a protected owner stop.
+    const active = await setOwnerMaxAutonomy(db, {enabled:true,paused:false,source:'owner-ui-launch-gate',reason:'owner-max-autonomy'});
+    assert.equal(active.paused,false);
+    assert.equal(active.max_autonomy,true);
+    const before = await setAutonomyControl(db, {paused:true,max_autonomy:false,source:'release-predeploy-binder',reason:'predeploy-release-safety',launch_approved_sha:null,launch_approved_at:null,launch_gate_digest:null});
+    assert.equal(before.source,'release-predeploy-binder');
+    assert.equal(before.reason,'predeploy-release-safety');
+    assert.equal(before.owner_control_version,active.owner_control_version);
+    // Persist the exact legacy-compatible latch observed on production after a
+    // release revoked a MAX2 grant. No actual grant or inference is created.
+    await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.owner_stopped',json('true'),'$.max2_release_reauthorization_required',json('true')) WHERE bridge_id=?").bind('mel-autonomy-control').run();
+    const latched = await getAutonomyControl(db);
+    assert.equal(latched.owner_stopped,true);
+    assert.equal(latched.max2_release_reauthorization_required,true);
+    const finished = await setAutonomyControl(db, releaseAutonomyPatch(false));
+    assert.equal(finished.source,'release-launch-bootstrap');
+    assert.equal(finished.reason,'NEW_RELEASE_AWAITING_OWNER_LAUNCH');
+    for (const key of ['paused','owner_stopped','max2_release_reauthorization_required']) assert.equal(finished[key],true,key);
+    assert.equal(finished.max_autonomy,false);
+    assert.equal(finished.max_remembered,false);
+    assert.equal(finished.launch_approved_sha,null);
+    assert.equal(finished.launch_gate_digest,null);
+    assert.equal(finished.owner_control_version,before.owner_control_version);
+    assert.equal(finished.max2_cutover,undefined);
+    assert.equal(finished.max2_one_click_intent,undefined);
+    const next = await setAutonomyControl(db,{paused:true,max_autonomy:false,source:'release-predeploy-binder',reason:'predeploy-release-safety'});
+    assert.equal(next.reason,'predeploy-release-safety');
+    assert.equal(next.source,'release-predeploy-binder');
+    assert.equal(next.owner_stopped,true);
+    assert.equal(next.max2_release_reauthorization_required,true);
+    assert.equal(next.owner_control_version,before.owner_control_version);
+    const automatic = await setAutonomyControl(db,{paused:false,max_autonomy:true,source:'autonomous-launch-bind'});
+    assert.equal(automatic.paused,true);
+    assert.equal(automatic.max_autonomy,false);
+    assert.equal(automatic.owner_stopped,true);
+    // A mismatched technical source/reason pair is not an exact release phase.
+    // Do not turn malformed provenance into a launchable post-release label.
+    await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.reason','NEW_RELEASE_AWAITING_OWNER_LAUNCH') WHERE bridge_id=?").bind('mel-autonomy-control').run();
+    const mismatched=await setAutonomyControl(db,releaseAutonomyPatch(false));
+    assert.equal(mismatched.source,'release-predeploy-binder');
+    assert.equal(mismatched.reason,'NEW_RELEASE_AWAITING_OWNER_LAUNCH');
+    assert.equal(mismatched.paused,true);
+    assert.equal(mismatched.owner_stopped,true);
+    assert.equal(mismatched.max2_release_reauthorization_required,true);
+    assert.equal(mismatched.max_autonomy,false);
+    // A real owner STOP after the technical pause must still win.
+    const stopped=await setOwnerMaxAutonomy(db,{enabled:false,paused:true,source:'owner-ui',reason:'owner-stop'});
+    const preserved=await setAutonomyControl(db,releaseAutonomyPatch(false));
+    assert.equal(preserved.source,'owner-ui');
+    assert.equal(preserved.reason,'owner-stop');
+    assert.equal(preserved.owner_control_version,stopped.owner_control_version);
+    assert.equal(preserved.owner_stopped,true);
+    assert.equal(preserved.paused,true);
+  } finally {db.close();}
+});
