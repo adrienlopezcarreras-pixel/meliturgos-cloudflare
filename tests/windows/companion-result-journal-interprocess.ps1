@@ -344,10 +344,14 @@ Write-Output 'RESULT_JOURNAL_ACKNOWLEDGED_AND_REMOVED_BY_NEW_PROCESS'
   if ($script:LegacyProofCalls -ne 0) {throw 'LEGACY_WITHOUT_INTENT_SENT'}
   Save-CommandResult $legacyIntent ($script:ResultJournal+'.intent')
   $otherArchive=$script:ResultJournal+'.quarantine-'+('d'*32)
-  [IO.File]::Copy($legacyPath,$otherArchive)
-  if (Flush-CommandResult) {throw 'LEGACY_MULTIPLE_ARCHIVES_ACCEPTED'}
-  if ($script:LegacyProofCalls -ne 0) {throw 'LEGACY_MULTIPLE_ARCHIVES_SENT'}
+  # Different encrypted receipts cannot be dismissed as duplicates.
+  Save-CommandResult @{command_id=$obsId;ok=$false;result=@{outputs=@(@{action='ui.snapshot';text='DISTINCT_FIXTURE'})}} $otherArchive
+  $otherCipher=[Convert]::ToBase64String([IO.File]::ReadAllBytes($otherArchive))
+  if (Flush-CommandResult) {throw 'LEGACY_DISTINCT_ARCHIVES_ACCEPTED'}
+  if ($script:LegacyProofCalls -ne 0) {throw 'LEGACY_DISTINCT_ARCHIVES_SENT'}
+  if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($otherArchive)) -cne $otherCipher) {throw 'LEGACY_DISTINCT_ARCHIVE_CHANGED'}
   [IO.File]::Delete($otherArchive) # fixture only
+  [IO.File]::Copy($legacyPath,$otherArchive)
   foreach ($case in @(
     @{field='computer_id';value='wrong'},
     @{field='command_id';value='wrong'},
@@ -359,7 +363,9 @@ Write-Output 'RESULT_JOURNAL_ACKNOWLEDGED_AND_REMOVED_BY_NEW_PROCESS'
     $oldValue=$script:LegacyProof[$case.field]
     $script:LegacyProof[$case.field]=$case.value
     if (Flush-CommandResult) {throw 'LEGACY_BAD_PROOF_ACCEPTED'}
-    if (![IO.File]::Exists($legacyPath) -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($legacyPath)) -cne $legacyCipher) {throw 'LEGACY_BAD_PROOF_CHANGED_EVIDENCE'}
+    foreach ($candidate in @($legacyPath,$otherArchive)) {
+      if (![IO.File]::Exists($candidate) -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($candidate)) -cne $legacyCipher) {throw 'LEGACY_BAD_PROOF_CHANGED_EVIDENCE'}
+    }
     $script:LegacyProof[$case.field]=$oldValue
   }
   $script:LegacyProof.Remove('executed')
@@ -368,8 +374,10 @@ Write-Output 'RESULT_JOURNAL_ACKNOWLEDGED_AND_REMOVED_BY_NEW_PROCESS'
   $script:LegacyProof=$script:LegacyProof | ConvertTo-Json -Compress | ConvertFrom-Json
   if (!(Flush-CommandResult)) {throw 'LEGACY_EXACT_OBSERVATION_BLOCKED'}
   $legacyArchive=$script:ResultJournal+'.observation-archived-'+$legacyIntent.token
-  if ([IO.File]::Exists($legacyPath) -or ![IO.File]::Exists($legacyArchive) -or
+  if ([IO.File]::Exists($legacyPath) -or [IO.File]::Exists($otherArchive) -or ![IO.File]::Exists($legacyArchive) -or
       [Convert]::ToBase64String([IO.File]::ReadAllBytes($legacyArchive)) -cne $legacyCipher) {throw 'LEGACY_ARCHIVE_EVIDENCE_CHANGED'}
+  $copies=@(Get-ChildItem -LiteralPath $root -Filter 'legacy-observation.bin.observation-duplicate-*' -File)
+  if ($copies.Count -ne 1 -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($copies[0].FullName)) -cne $legacyCipher) {throw 'LEGACY_DUPLICATE_EVIDENCE_CHANGED'}
   # Crash after reclassification, before the durable intent is retired.
   $script:OwnedExecutionIntent=$null
   $script:LastGenericReceiptAckId=$null
