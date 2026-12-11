@@ -1266,6 +1266,14 @@ jobs:
         run: |
           ./scripts/verify-windows-release.ps1 -PackageDir "artifacts/windows" -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA"
 
+      - name: Prove exact packaged Store launch utility under Windows PowerShell 5.1
+        if: needs.contract.outputs.package == 'true' && env.SIGNED_RELEASE != 'true'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Join-Path 'artifacts/windows' ("MEL-Windows-$env:RELEASE_VERSION.zip")
+          & ./tests/windows/companion-packaged-archive-proof.ps1 -Archive $archive -SourceRoot 'windows-companion'
+
       - name: Prove MINI USB helper requires owner confirmation before bootloader access
         if: needs.contract.outputs.package == 'true'
         shell: pwsh
