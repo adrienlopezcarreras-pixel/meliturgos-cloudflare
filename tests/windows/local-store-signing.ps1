@@ -162,6 +162,25 @@ try {
       throw "WINDOWS_LOCAL_SIGN_ENGINE_JUNCTION_ACCEPTED:$caught"
     }
   } finally { [IO.Directory]::Delete($junction) }
+  # A hard link can share an external file's bytes without a reparse point.
+  # The exact approved engine hash is insufficient to permit in-place signing.
+  $externalEngine = Join-Path $root 'external-engine-hardlink-fixture.ps1'
+  Copy-Item -LiteralPath $chainEngine -Destination $externalEngine
+  Remove-Item -LiteralPath $chainEngine -ErrorAction Stop
+  try {
+    New-Item -ItemType HardLink -Path $chainEngine -Target $externalEngine -ErrorAction Stop | Out-Null
+    $caught = $null
+    try { & $signer -StageDir $chainStage -UseCurrentUserCertificate -EngineOnly -InstalledExe $exe -ExpectedSignerThumbprint $pin -ExpectedStageProofSha256 $chainProofHash } catch { $caught=$_.Exception.Message }
+    if ($caught -cne 'WINDOWS_SIGN_LOCAL_TARGET_LINK_UNSAFE' -or
+        (Get-FileHash -LiteralPath $externalEngine -Algorithm SHA256).Hash.ToLowerInvariant() -cne $unsignedHash -or
+        (Get-AuthenticodeSignature -LiteralPath $externalEngine).Status -ne 'NotSigned') {
+      throw "WINDOWS_LOCAL_SIGN_ENGINE_HARDLINK_ACCEPTED:$caught"
+    }
+  } finally {
+    if (Test-Path -LiteralPath $chainEngine) { Remove-Item -LiteralPath $chainEngine -ErrorAction Stop }
+    Copy-Item -LiteralPath $externalEngine -Destination $chainEngine
+  }
+  Write-Host 'WINDOWS_LOCAL_SIGN_ENGINE_HARDLINK_REFUSED=PASS'
   # Inventory mismatch must fail before invoking the signing key.
   $otherRecord = @($releaseProof.files | Where-Object { $_.name -ceq 'Update-MEL-Computer-Companion.ps1' })[0]
   $otherFile = Join-Path $chainStage $otherRecord.name

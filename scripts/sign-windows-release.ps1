@@ -44,6 +44,17 @@ function Assert-LocalSigningPath([IO.FileSystemInfo]$Item) {
     $node = if ($node -is [IO.FileInfo]) { $node.Directory } else { $node.Parent }
   }
 }
+# A hard link is not a reparse point. Signing such a file in place could
+# also modify a file outside the isolated, approved staging directory.
+function Assert-LocalSigningTarget([string]$Path) {
+  $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+  if ($item -isnot [IO.FileInfo]) { throw 'WINDOWS_SIGN_TARGET_INVALID' }
+  Assert-LocalSigningPath $item
+  $linkType = $item.PSObject.Properties['LinkType']
+  if ($null -eq $linkType -or -not [string]::IsNullOrEmpty([string]$linkType.Value)) {
+    throw 'WINDOWS_SIGN_LOCAL_TARGET_LINK_UNSAFE'
+  }
+}
 $stage = Get-Item -LiteralPath $StageDir -Force
 if ($UseCurrentUserCertificate) { Assert-LocalSigningPath $stage }
 if (($stage.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'WINDOWS_SIGN_STAGE_INVALID' }
@@ -59,6 +70,7 @@ foreach ($name in $required) {
   if (@($targets | Where-Object { $_.Name -ceq $name }).Count -ne 1) { throw 'WINDOWS_SIGN_REQUIRED_TARGET_MISSING' }
 }
 foreach ($file in $targets) {
+  if ($UseCurrentUserCertificate) { Assert-LocalSigningTarget $file.FullName }
   if (($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or $file.Length -le 0) {
     throw 'WINDOWS_SIGN_TARGET_INVALID'
   }
@@ -195,6 +207,7 @@ try {
         throw 'WINDOWS_SIGN_LOCAL_ENGINE_SOURCE_CHANGED'
       }
     }
+    if ($UseCurrentUserCertificate) { Assert-LocalSigningTarget $file.FullName }
     $sig = Set-AuthenticodeSignature -LiteralPath $file.FullName -Certificate $cert -HashAlgorithm SHA256
     if ($sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate -or
         $sig.SignerCertificate.Thumbprint.ToUpperInvariant() -cne $ExpectedSignerThumbprint) {
