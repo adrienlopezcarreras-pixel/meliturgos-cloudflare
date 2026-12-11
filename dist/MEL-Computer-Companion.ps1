@@ -6973,8 +6973,14 @@ function Flush-CommandResult {
       if ($quarantine.MoveNext()) {
         $script:CommandQueueState = "receipt_pending"
         $legacyPath = [string]$quarantine.Current
-        # A second unresolved archive cannot be silently ignored.
-        if ($quarantine.MoveNext()) { return $false }
+        # Identical ciphertext copies of one verified read-only receipt are
+        # redundant evidence, not independent unresolved executions.
+        # Bound the scan and keep distinct or unrecognized receipts blocked.
+        $duplicates = [System.Collections.Generic.List[string]]::new()
+        while ($quarantine.MoveNext()) {
+          if ($duplicates.Count -ge 15) { return $false }
+          $duplicates.Add([string]$quarantine.Current)
+        }
         # The existing execution-cycle lease serializes both lanes. Recover
         # only an exact old observation with its original durable intent.
         # Neither an inventory nor a local claimed action is authorization.
@@ -6990,7 +6996,7 @@ function Flush-CommandResult {
         }
         $intentPath = $script:ResultJournal + ".intent"
         if (-not [IO.File]::Exists($intentPath)) { return $false }
-        foreach ($candidatePath in @($legacyPath,$intentPath)) {
+        foreach ($candidatePath in (@($legacyPath,$intentPath) + $duplicates.ToArray())) {
           $info=[IO.FileInfo]::new($candidatePath)
           if (!$info.Exists -or ($info.Attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) -or
               $info.Length -le 0 -or $info.Length -gt 16777216) { return $false }
@@ -6998,6 +7004,11 @@ function Flush-CommandResult {
         $intentCipher=[IO.File]::ReadAllBytes($intentPath)
         $legacyCipher=[IO.File]::ReadAllBytes($legacyPath)
         if ($intentCipher.Length -gt 65536 -or $legacyCipher.Length -gt 16777216) { return $false }
+        $legacyEncoded = [Convert]::ToBase64String($legacyCipher)
+        foreach ($duplicatePath in $duplicates) {
+          if ([IO.Path]::GetFileName($duplicatePath) -cnotmatch ('^'+[regex]::Escape($journalLeaf)+'\.quarantine-[a-f0-9]{32}$')) { return $false }
+          if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($duplicatePath)) -cne $legacyEncoded) { return $false }
+        }
         $intentPlain=[Security.Cryptography.ProtectedData]::Unprotect($intentCipher,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
         $legacyPlain=$null
         try {
@@ -7044,6 +7055,18 @@ function Flush-CommandResult {
         if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($legacyPath)) -cne [Convert]::ToBase64String($legacyCipher) -or
             [Convert]::ToBase64String([IO.File]::ReadAllBytes($intentPath)) -cne [Convert]::ToBase64String($intentCipher)) { return $false }
         $archive=$script:ResultJournal + ".observation-archived-" + $stored.token
+        # Validate all destinations before moving anything. Archive duplicates
+        # first, leaving the canonical receipt and intent recoverable on crash.
+        if (Test-Path -LiteralPath $archive) { return $false }
+        foreach ($duplicatePath in $duplicates) {
+          $destination = $script:ResultJournal + ".observation-duplicate-" + [IO.Path]::GetFileName($duplicatePath).Substring($journalLeaf.Length + 12)
+          if (Test-Path -LiteralPath $destination) { return $false }
+          if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($duplicatePath)) -cne $legacyEncoded) { return $false }
+        }
+        foreach ($duplicatePath in $duplicates) {
+          $destination = $script:ResultJournal + ".observation-duplicate-" + [IO.Path]::GetFileName($duplicatePath).Substring($journalLeaf.Length + 12)
+          [IO.File]::Move($duplicatePath,$destination)
+        }
         [IO.File]::Move($legacyPath,$archive)
         $script:OwnedExecutionIntent=$stored
         $script:LastGenericReceiptAckId=$stored.request_id
