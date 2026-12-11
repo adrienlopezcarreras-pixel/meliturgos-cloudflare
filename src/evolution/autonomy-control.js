@@ -269,7 +269,9 @@ export async function setAutonomyControl(db, {
   const relabelMax2ReleasePause = protectedPause && releasePause
     && current.max2_release_reauthorization_required === true
     && current.owner_stopped === true && !current.repair && !current.repair_invalid
-    && isReleaseAutonomyPause(current)
+    && current.paused === true
+    && ((current.source === 'release-predeploy-binder' && current.reason === 'predeploy-release-safety')
+      || (current.source === 'release-launch-bootstrap' && current.reason === 'NEW_RELEASE_AWAITING_OWNER_LAUNCH'))
     && ((source === 'release-predeploy-binder' && reason === 'predeploy-release-safety')
       || (source === 'release-launch-bootstrap' && reason === 'NEW_RELEASE_AWAITING_OWNER_LAUNCH'));
   // Only a fresh explicit owner decision clears this stop. Technical writers may

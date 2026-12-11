@@ -376,6 +376,16 @@ test('MAX2 revoked release grant can transition from predeploy to owner launch a
     assert.equal(automatic.paused,true);
     assert.equal(automatic.max_autonomy,false);
     assert.equal(automatic.owner_stopped,true);
+    // A mismatched technical source/reason pair is not an exact release phase.
+    // Do not turn malformed provenance into a launchable post-release label.
+    await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.reason','NEW_RELEASE_AWAITING_OWNER_LAUNCH') WHERE bridge_id=?").bind('mel-autonomy-control').run();
+    const mismatched=await setAutonomyControl(db,releaseAutonomyPatch(false));
+    assert.equal(mismatched.source,'release-predeploy-binder');
+    assert.equal(mismatched.reason,'NEW_RELEASE_AWAITING_OWNER_LAUNCH');
+    assert.equal(mismatched.paused,true);
+    assert.equal(mismatched.owner_stopped,true);
+    assert.equal(mismatched.max2_release_reauthorization_required,true);
+    assert.equal(mismatched.max_autonomy,false);
     // A real owner STOP after the technical pause must still win.
     const stopped=await setOwnerMaxAutonomy(db,{enabled:false,paused:true,source:'owner-ui',reason:'owner-stop'});
     const preserved=await setAutonomyControl(db,releaseAutonomyPatch(false));
