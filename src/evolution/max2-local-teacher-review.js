@@ -116,8 +116,8 @@ async function requeueRedactedInspection({env,job,repository,runtimeLeaseOwner,s
    return wait('MAX2_LOCAL_TEACHER_INSPECTION_REQUIRED');
  const policy=readMax2OneClickPolicy(env),control=await readAutonomyControl(db),intent=control.max2_one_click_intent;
  if(!max2OneClickIntentMatches(intent,control,policy))return wait('MAX2_LOCAL_TEACHER_OWNER_INTENT_REQUIRED');
- if(request.candidate.repository!==String(env.MEL_GITHUB_REPOSITORY||'adrienlopezcarreras-pixel/meliturgos-cloudflare')||
-    request.candidate.branch!=='candidate/mel-clean-autonomy')
+ if(request.candidate?.repository!==String(env.MEL_GITHUB_REPOSITORY||'adrienlopezcarreras-pixel/meliturgos-cloudflare')||
+    request.candidate?.branch!=='candidate/mel-clean-autonomy')
    return wait('MAX2_LOCAL_TEACHER_IDENTITY_INVALID');
  const a=await inspectMax2PreTeacherAdmission({env,repository,job,runtimeLeaseOwner,signal,purpose:'mirror'});
  const holder=await db.prepare(SINGLE_FLIGHT_AUTONOMY_JOB_SQL).first();
