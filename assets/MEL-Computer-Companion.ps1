@@ -7339,69 +7339,16 @@ function Complete-CommandAppCleanup([string]$commandId) {
 $script:CommandAppCleanup = $null
 
 function Process-Command($command) {
-  $outputs = @()
-  $resultSubmissionStarted = $false
-  $cleanupReceipt = $null
-  $script:CommandAppCleanup = $null
-  $isRemoteGui = [string]$command.plan.schema -in @('mel.devices.computer-use.v1','mel.devices.pc-control.v1')
-  try {
-    if (Test-ViaLocalSlotQuarantined) { throw 'COMPUTER_LOCAL_SLOT_QUARANTINED' }
-    if ([string]$command.plan.schema -eq 'mel.devices.computer-use.v1' -and $command.plan.cleanup_on_completion -eq $true) {
-      if ([string]::IsNullOrWhiteSpace([string]$command.session_id) -or [string]$command.session_id -cne [string]$command.plan.session_id) {
-        throw "CLEANUP_SESSION_MISMATCH"
-      }
-      Assert-ActiveRemoteCommand ([string]$command.id)
-      $script:CommandAppCleanup = @{ session_id=[string]$command.session_id; owned=[System.Collections.Generic.List[object]]::new(); skipped=[System.Collections.Generic.List[object]]::new() }
-      Restore-CommandAppCleanup $script:CommandAppCleanup
-    }
-    if ([string]$command.plan.schema -eq 'mel.companion.desktop-view-request/v1' -or [string]$command.plan.action -eq 'desktop.view.request') {
-      if ([string]$command.plan.schema -ne 'mel.companion.desktop-view-request/v1' -or
-          [string]$command.plan.action -ne 'desktop.view.request' -or
-          $command.plan.screen_capture_only -ne $true -or
-          $command.plan.requires_local_stop -ne $true -or
-          [string]$command.plan.device_id -ne $ComputerId -or
-          [string]$command.plan.session_id -eq '') { throw 'DESKTOP_VIEW_PLAN_INVALID' }
-      # The owner has already opted in on this PC via remote_access_enabled.
-      # Do NOT display an interactive dialog on each remote request.
-      Assert-UnattendedCapturePermission
-      Assert-ActiveRemoteCommand ([string]$command.id)
-      $expiry = [long]$command.plan.expires_at
-      $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-      if ($expiry -le $now -or $expiry -gt ($now + 300000)) { throw 'DESKTOP_VIEW_CONSENT_EXPIRED' }
-      Assert-UnattendedCapturePermission
-      if ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $expiry) { throw 'DESKTOP_VIEW_CONSENT_EXPIRED' }
-      $shot = Upload-Screenshot ([string]$command.id)
-      if ([string]$shot.key -eq '' -or [string]$shot.view_url -eq '' -or [string]$shot.key -notlike "computer/screenshots/$ComputerId/*") { throw 'DESKTOP_VIEW_UPLOAD_UNCONFIRMED' }
-      $outputs += ,@{ action='desktop.view.request'; screenshot_key=$shot.key; view_url=$shot.view_url; screen_bounds=$shot.screen_bounds }
-      Assert-ActiveRemoteCommand ([string]$command.id)
-      $body = @{ command_id=$command.id; ok=$true; result=@{ outputs=$outputs; capture_count=1 } }
-      $resultSubmissionStarted = $true
-      [void](Submit-CommandResult $body)
-      return
-    }
-    foreach ($step in @($command.plan.steps)) {
-      if (Test-ViaLocalSlotQuarantined) { throw 'COMPUTER_LOCAL_SLOT_QUARANTINED' }
-      if ($isRemoteGui) { Assert-ActiveRemoteCommand ([string]$command.id) }
-      $outputs += ,(Perform-Step $step ([string]$command.id) ([string]$command.plan.schema))
-    }
-    if ($isRemoteGui) { Assert-ActiveRemoteCommand ([string]$command.id) }
-    $cleanupReceipt = Complete-CommandAppCleanup ([string]$command.id)
-    $body = @{ command_id=$command.id; ok=$true; result=@{ outputs=$outputs; active_window=(Active-Window) } }
-    if ($null -ne $cleanupReceipt) { $body.result.cleanup=$cleanupReceipt }
-    $resultSubmissionStarted = $true
-    [void](Submit-CommandResult $body)
-  } catch {
-    # A delivery failure is not an execution failure. Preserve the durable terminal
-    # outcome and let the outer polling loop retry its acknowledgement.
-    # A failed durable write may leave no file at all; do not turn an already
-    # completed operation into a synthetic execution failure in that case.
-    if ($resultSubmissionStarted -or [System.IO.File]::Exists($script:ResultJournal)) { throw }
-    $code = [string]$_.Exception.Message
-    $cleanupReceipt = Complete-CommandAppCleanup ([string]$command.id)
-    $body = @{ command_id=$command.id; ok=$false; error_code=$code; result=@{ outputs=$outputs } }
-    if ($null -ne $cleanupReceipt) { $body.result.cleanup=$cleanupReceipt }
-    [void](Submit-CommandResult $body)
-  } finally { $script:CommandAppCleanup = $null }
+  # Incident containment candidate only. No remote plan may execute while
+  # the malware detection remains unresolved. There is deliberately no
+  # configuration switch or remote override for this restriction.
+  $body = @{
+    command_id = $command.id
+    ok = $false
+    error_code = 'COMPANION_SECURITY_INCIDENT_CONTAINMENT'
+    result = @{ outputs = @() }
+  }
+  [void](Submit-CommandResult $body)
 }
 
 $trayResources = $null
