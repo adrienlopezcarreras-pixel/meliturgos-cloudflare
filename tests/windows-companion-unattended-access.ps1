@@ -399,3 +399,8 @@ Write-Host $portableFixture
 $packagedFixture = & (Join-Path $PSScriptRoot 'windows\companion-packaged-catalog.ps1')
 if (@($packagedFixture).Count -ne 1 -or $packagedFixture -ne 'COMPANION_PACKAGED_IDENTITY_FIXTURES_OK') { throw 'PACKAGED_IDENTITY_FIXTURE_WRONG_RESULT' }
 Write-Host $packagedFixture
+
+# Exercise local packaged acceptance without launching any application.
+$acceptanceFixture = & (Join-Path $PSScriptRoot 'windows\companion-packaged-acceptance.ps1') -FixtureOnly
+if (@($acceptanceFixture).Count -ne 1 -or $acceptanceFixture -ne 'COMPANION_PACKAGED_ACCEPTANCE_FIXTURES_OK') { throw 'PACKAGED_ACCEPTANCE_FIXTURE_WRONG_RESULT' }
+Write-Host $acceptanceFixture
