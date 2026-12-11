@@ -1837,8 +1837,12 @@ static class MelApp
                     if(engine==null||engine.HasExited)throw new InvalidOperationException("VIA_OBSERVATION_ENGINE_CHANGED");
                     int enginePid=engine.Id;long engineCreated=engine.StartTime.ToUniversalTime().ToFileTimeUtc();
                     long desktopCreated=current.StartTime.ToUniversalTime().ToFileTimeUtc();
-                    long approvedRevision=LocalObservationSession.OpenReadOnly(urls,client,ViaLocalStatusIpc.BinaryHash(current.MainModule.FileName),
-                        ViaLocalStatusIpc.BinaryHash(CompanionPath),owner.User.Value,current.SessionId,enginePid,engineCreated,setupRevision);
+                    string desktopPath=current.MainModule.FileName;
+                    string enginePath=CompanionPath;
+                    string desktopHash=ViaLocalStatusIpc.BinaryHash(desktopPath);
+                    string engineHash=ViaLocalStatusIpc.BinaryHash(enginePath);
+                    long approvedRevision=LocalObservationSession.OpenReadOnly(urls,client,desktopHash,
+                        engineHash,owner.User.Value,current.SessionId,enginePid,engineCreated,setupRevision);
                     try {
                         if(!CanConfigureObservation()||engine.HasExited||CompanionProcess!=engine)throw new InvalidOperationException("VIA_OBSERVATION_ENGINE_CHANGED");
                         ViaObservationClientListener.Start(LocalObservationSession,approvedRevision,owner.User.Value);
@@ -1846,13 +1850,54 @@ static class MelApp
                         if(LocalObservationSession.Revision==approvedRevision)LocalObservationSession.Revoke();
                         throw;
                     }
-                    var inv=System.Globalization.CultureInfo.InvariantCulture;
-                    MessageBox.Show("Session de lecture locale autorisée (60 min maximum). Aucun droit d'action accordé.\n"+
-                        "Révision : "+approvedRevision.ToString(inv)+"\nDesktop PID / FILETIME : "+current.Id.ToString(inv)+" / "+desktopCreated.ToString(inv)+
-                        "\nMoteur PID / FILETIME : "+enginePid.ToString(inv)+" / "+engineCreated.ToString(inv)+
-                        "\nCes identités doivent être retenues indépendamment par LITE avant toute lecture.","VIA LITE");
+                    ShowLocalObservationReferences(urls,approvedRevision,current.Id,desktopCreated,enginePid,engineCreated,
+                        desktopPath,desktopHash,enginePath,engineHash,client);
                 }
             }
+        }
+    }
+
+    // Attended handoff only. The block contains observed references, not an
+    // approval, a ticket or an action. LITE still requires independent release
+    // pins, exact live peer verification, and the owner's explicit OUI.
+    static void ShowLocalObservationReferences(Dictionary<string,string> urls,long revision,int desktopPid,long desktopCreated,
+        int enginePid,long engineCreated,string desktopPath,string desktopHash,string enginePath,string engineHash,string clientHash)
+    {
+        var inv=System.Globalization.CultureInfo.InvariantCulture;
+        var missions=new[]{"COMPANION","MEL_MAX","VIA_ONE"};
+        var blocks=new Dictionary<string,string>(StringComparer.Ordinal);
+        for(int i=0;i<missions.Length;i++) {
+            string url;
+            if(!urls.TryGetValue(missions[i],out url))continue;
+            var fields=new[]{(i+1).ToString(inv),url,revision.ToString(inv),desktopPid.ToString(inv),
+                desktopCreated.ToString(inv),enginePid.ToString(inv),engineCreated.ToString(inv),
+                desktopPath,desktopHash,enginePath,engineHash,clientHash};
+            if(fields.Any(x=>String.IsNullOrEmpty(x)||x.IndexOfAny(new[]{'\r','\n','\0'})>=0))continue;
+            blocks.Add(missions[i],String.Join("\r\n",fields)+"\r\n");
+        }
+        using(var form=new Form{Text="VIA LITE — références de lecture",StartPosition=FormStartPosition.CenterScreen,
+            Width=820,Height=510,MinimizeBox=false,MaximizeBox=false,FormBorderStyle=FormBorderStyle.FixedDialog}) {
+            var layout=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=4,Padding=new Padding(12)};
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            form.Controls.Add(layout);
+            layout.Controls.Add(new Label{AutoSize=true,MaximumSize=new Size(770,0),
+                Text="Lecture locale uniquement, 60 min maximum. Comparer les empreintes avec les versions signées approuvées indépendamment. Sélectionner la mission, copier les 12 lignes dans LITE et confirmer séparément. Ces références ne donnent aucun droit d'action."});
+            var select=new ComboBox{Dock=DockStyle.Top,DropDownStyle=ComboBoxStyle.DropDownList};
+            layout.Controls.Add(select);
+            var reference=new TextBox{Dock=DockStyle.Fill,Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Both,WordWrap=false};
+            layout.Controls.Add(reference);
+            select.SelectedIndexChanged+=delegate {
+                string key=select.SelectedItem as string;
+                reference.Text=key!=null&&blocks.ContainsKey(key)?blocks[key]:String.Empty;
+            };
+            foreach(var mission in missions)if(blocks.ContainsKey(mission))select.Items.Add(mission);
+            if(select.Items.Count>0)select.SelectedIndex=0;
+            var close=new Button{Text="Fermer",DialogResult=DialogResult.OK,AutoSize=true};
+            layout.Controls.Add(close);form.AcceptButton=close;form.CancelButton=close;
+            form.ShowDialog();
         }
     }
 
