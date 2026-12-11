@@ -347,8 +347,15 @@ test('MAX2 revoked release grant can transition from predeploy to owner launch a
   const { releaseAutonomyPatch } = await import('../src/legacy/survival-mode.js');
   const db = sqliteD1();
   try {
-    await setOwnerMaxAutonomy(db, {enabled:true,source:'owner-ui'});
+    // Start from the authenticated launch path, not the legacy owner-ui
+    // label which is intentionally recognized as a protected owner stop.
+    const active = await setOwnerMaxAutonomy(db, {enabled:true,paused:false,source:'owner-ui-launch-gate',reason:'owner-max-autonomy'});
+    assert.equal(active.paused,false);
+    assert.equal(active.max_autonomy,true);
     const before = await setAutonomyControl(db, {paused:true,max_autonomy:false,source:'release-predeploy-binder',reason:'predeploy-release-safety',launch_approved_sha:null,launch_approved_at:null,launch_gate_digest:null});
+    assert.equal(before.source,'release-predeploy-binder');
+    assert.equal(before.reason,'predeploy-release-safety');
+    assert.equal(before.owner_control_version,active.owner_control_version);
     // Persist the exact legacy-compatible latch observed on production after a
     // release revoked a MAX2 grant. No actual grant or inference is created.
     await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.owner_stopped',json('true'),'$.max2_release_reauthorization_required',json('true')) WHERE bridge_id=?").bind('mel-autonomy-control').run();
