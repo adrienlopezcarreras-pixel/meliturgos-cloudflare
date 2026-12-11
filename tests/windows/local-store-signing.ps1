@@ -84,6 +84,8 @@ try {
   if ($receipt.schema -cne 'mel.windows-release-signing-preflight.v1' -or
       $receipt.state -cne 'installed_publisher_verified' -or
       $receipt.observed_installed_publisher -cne $pin -or
+      $receipt.observed_installed_sha256 -cne (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() -or
+      $receipt.observed_candidate_sha256 -cne $engineHash -or
       $receipt.candidate_signature -cne 'same_publisher_verified' -or
       $receipt.current_user_signing_key -cne 'matching_key_present_not_exercised' -or
       $receipt.signing_attempted -ne $false -or $receipt.approval_granted -ne $false -or
@@ -93,17 +95,20 @@ try {
   $receipt = & $preflight -InstalledExe $exe -CandidateEngine $unsignedCandidate | ConvertFrom-Json
   if ($receipt.state -cne 'installed_publisher_verified' -or
       $receipt.candidate_signature -cne 'signature_unverified' -or
+      $receipt.observed_candidate_sha256 -cne (Get-FileHash -LiteralPath $unsignedCandidate -Algorithm SHA256).Hash.ToLowerInvariant() -or
       $receipt.signing_attempted -ne $false) {
     throw 'WINDOWS_SIGNING_PREFLIGHT_NATIVE_UNSIGNED_ACCEPTED'
   }
   $receipt = & $preflight -InstalledExe $exe | ConvertFrom-Json
   if ($receipt.candidate_signature -cne 'not_requested' -or
+      $null -ne $receipt.observed_candidate_sha256 -or
       $receipt.current_user_signing_key -cne 'matching_key_present_not_exercised') {
     throw 'WINDOWS_SIGNING_PREFLIGHT_NATIVE_NO_CANDIDATE_FAILED'
   }
   $receipt = & $preflight -InstalledExe $exe -CandidateEngine $tamperedCandidate | ConvertFrom-Json
   if ($receipt.state -cne 'installed_publisher_verified' -or
       $receipt.candidate_signature -cne 'signature_unverified' -or
+      $receipt.observed_candidate_sha256 -cne (Get-FileHash -LiteralPath $tamperedCandidate -Algorithm SHA256).Hash.ToLowerInvariant() -or
       $receipt.signing_attempted -isnot [bool] -or $receipt.signing_attempted -or
       $receipt.approval_granted -isnot [bool] -or $receipt.approval_granted -or
       $receipt.trust_changed -isnot [bool] -or $receipt.trust_changed -or
