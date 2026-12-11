@@ -64,7 +64,20 @@ try {
   $preflight = Join-Path (Split-Path $signer -Parent) 'inspect-windows-release-signing.ps1'
   $unsignedCandidate = Join-Path $root 'unsigned-candidate.ps1'
   Set-Content -LiteralPath $unsignedCandidate -Value "# unsigned CI fixture" -Encoding UTF8
-  $beforePreflight = @($exe,$engine,$unsignedCandidate | ForEach-Object {
+  # Alter only one known source byte of a copy; retain its signature block.
+  $tamperedCandidate = Join-Path $root 'tampered-candidate.ps1'
+  $tamperedBytes = [IO.File]::ReadAllBytes($engine)
+  $sourceOffset = -1
+  for ($i=0; $i -lt [Math]::Min(16,$tamperedBytes.Length); $i++) {
+    if ($tamperedBytes[$i] -eq [byte]0x57) { $sourceOffset=$i; break }
+  }
+  if ($sourceOffset -lt 0) { throw 'WINDOWS_SIGNING_PREFLIGHT_NATIVE_TAMPER_FIXTURE_INVALID' }
+  $tamperedBytes[$sourceOffset]=[byte]0x58
+  [IO.File]::WriteAllBytes($tamperedCandidate,$tamperedBytes)
+  if ((Get-AuthenticodeSignature -LiteralPath $tamperedCandidate).Status -ne 'HashMismatch') {
+    throw 'WINDOWS_SIGNING_PREFLIGHT_NATIVE_TAMPER_NOT_PROVEN'
+  }
+  $beforePreflight = @($exe,$engine,$unsignedCandidate,$tamperedCandidate | ForEach-Object {
     (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash
   }) -join ';'
   $receipt = & $preflight -InstalledExe $exe -CandidateEngine $engine | ConvertFrom-Json
@@ -88,7 +101,16 @@ try {
       $receipt.current_user_signing_key -cne 'matching_key_present_not_exercised') {
     throw 'WINDOWS_SIGNING_PREFLIGHT_NATIVE_NO_CANDIDATE_FAILED'
   }
-  $afterPreflight = @($exe,$engine,$unsignedCandidate | ForEach-Object {
+  $receipt = & $preflight -InstalledExe $exe -CandidateEngine $tamperedCandidate | ConvertFrom-Json
+  if ($receipt.state -cne 'installed_publisher_verified' -or
+      $receipt.candidate_signature -cne 'signature_unverified' -or
+      $receipt.signing_attempted -isnot [bool] -or $receipt.signing_attempted -or
+      $receipt.approval_granted -isnot [bool] -or $receipt.approval_granted -or
+      $receipt.trust_changed -isnot [bool] -or $receipt.trust_changed -or
+      $receipt.installation_attempted -isnot [bool] -or $receipt.installation_attempted) {
+    throw 'WINDOWS_SIGNING_PREFLIGHT_NATIVE_TAMPER_ACCEPTED'
+  }
+  $afterPreflight = @($exe,$engine,$unsignedCandidate,$tamperedCandidate | ForEach-Object {
     (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash
   }) -join ';'
   if ($beforePreflight -cne $afterPreflight) { throw 'WINDOWS_SIGNING_PREFLIGHT_NATIVE_INPUT_CHANGED' }
