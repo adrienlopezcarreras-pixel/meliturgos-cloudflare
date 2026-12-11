@@ -1602,6 +1602,18 @@ export function mayQuarantineTerminalReceipt(row){
 }
 async function result(request,env,a){
  const b=await request.json().catch(()=>({}));
+ // Historical inspection is a distinct, read-only request. Never fall
+ // through to result ingestion, even if the command is still running.
+ if(b?.receipt_recovery==="historical-observation-check-v1"){
+  if(typeof b.command_id!=="string"||
+     !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(b.command_id)||
+     Object.keys(b).some(key=>key!=="command_id"&&key!=="receipt_recovery"))
+   return json({ok:false,code:"COMPUTER_HISTORICAL_CHECK_INVALID"},400);
+  const saved=await env.DB.prepare("SELECT status,result_json,error_code,plan_json,claimed_at,finished_at FROM computer_commands WHERE id=? AND device_id=? LIMIT 1").bind(b.command_id,a.device.id).first();
+  if(!mayDiscardExpiredObservationReceipt(saved))
+   return json({ok:false,code:"COMPUTER_HISTORICAL_OBSERVATION_UNPROVEN"},409);
+  return json({ok:true,schema:"mel.historical-observation-check.v1",command_id:b.command_id,computer_id:a.device.id,terminal_observation:true,executed:null,verified:false,clearance_granted:false});
+ }
  const id=safe(b.command_id);
  if(!id)return json({ok:false,code:"COMPUTER_RESULT_ID_REQUIRED"},400);
  // A lost HTTP acknowledgment must not turn an already recorded execution into a failure.
