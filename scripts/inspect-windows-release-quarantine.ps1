@@ -25,6 +25,16 @@ function Get-ReceiptSummary($Receipt) {
     }
     [pscustomobject]@{command_id=$id;action_class=$kind}
 }
+function Get-IntentIdentity($Intent,[string]$Device) {
+    if ($null -eq $Intent -or $Intent -is [array]) {return $null}
+    foreach ($key in @('schema','device_id','lane','request_id','token')) {
+        if ($null -eq $Intent.PSObject.Properties[$key] -or $Intent.$key -isnot [string]) {return $null}
+    }
+    if ($Intent.schema -cne 'via.execution-intent.v1' -or $Intent.device_id -cne $Device -or
+        $Intent.lane -cne 'generic' -or $Intent.request_id -cnotmatch '^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$' -or
+        $Intent.token -cnotmatch '^[a-f0-9]{32}$') {return $null}
+    return $Intent.request_id
+}
 function Read-HistoricalReceiptFile([IO.FileInfo]$File,[string]$Lane='generic',[string]$Device='') {
     $stream=$null; $cipher=$null; $plain=$null; $hash=$null; $digest=$null
     $length=0L; $state='unreadable'; $id=$null; $kind='unknown'
@@ -35,7 +45,7 @@ function Read-HistoricalReceiptFile([IO.FileInfo]$File,[string]$Lane='generic',[
         }
         $stream=[IO.FileStream]::new($File.FullName,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
         $length=$stream.Length
-        if ($length -lt 1 -or $length -gt 1048576) {throw 'RECEIPT_SIZE_LIMIT'}
+        if ($length -lt 1 -or $length -gt 1048576 -or ($Lane -ceq 'intent' -and $length -gt 65536)) {throw 'RECEIPT_SIZE_LIMIT'}
         $cipher=[byte[]]::new([int]$length)
         $offset=0
         while ($offset -lt $cipher.Length) {
@@ -48,7 +58,10 @@ function Read-HistoricalReceiptFile([IO.FileInfo]$File,[string]$Lane='generic',[
         $plain=[Security.Cryptography.ProtectedData]::Unprotect($cipher,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
         if ($plain.Length -gt 1048576) {throw 'RECEIPT_PLAINTEXT_LIMIT'}
         $body=ConvertFrom-Json -InputObject ([Text.Encoding]::UTF8.GetString($plain)) -ErrorAction Stop
-        if ($Lane -ceq 'signed') {
+        if ($Lane -ceq 'intent') {
+            $id=Get-IntentIdentity $body $Device
+            if ($null -ne $id) {$kind='generic_intent'}
+        } elseif ($Lane -ceq 'signed') {
             if ($null -ne $body -and $null -ne $body.PSObject.Properties['schema'] -and $body.schema -ceq 'vi.companion.receipt.v1' -and
                 $null -ne $body.PSObject.Properties['computer_id'] -and $body.computer_id -ceq $Device -and
                 $null -ne $body.PSObject.Properties['request_id'] -and $body.request_id -is [string] -and $body.request_id -cmatch '^[a-f0-9]{32}$') {
@@ -95,6 +108,22 @@ function Get-HistoricalInventory([string]$Directory,[string]$Id) {
     }
     Read-HistoricalReceiptFile ([IO.FileInfo]::new($signed)) 'signed' $Id
 }
+# Local consistency only. No server proof, authority, retirement or replay.
+function Get-IntentConsistency([string]$Directory,[string]$Device,[object[]]$Receipts) {
+    $state='missing'; $matches=$false
+    $path=Join-Path $Directory ('result-'+$Device+'.bin.intent')
+    try {
+        $null=[IO.File]::GetAttributes($path)
+        $intent=Read-HistoricalReceiptFile ([IO.FileInfo]::new($path)) 'intent' $Device
+        $state=$intent.state
+        $generic=@($Receipts | Where-Object {$_.lane -ceq 'generic'})
+        $matches=($intent.state -ceq 'identity_read' -and $generic.Count -eq 1 -and
+            $generic[0].state -ceq 'identity_read' -and $generic[0].command_id -ceq $intent.command_id)
+    } catch {
+        if ($_.Exception.GetBaseException() -isnot [IO.FileNotFoundException]) {$state='unreadable'}
+    }
+    [pscustomobject]@{state=$state;single_generic_identity_matches=[bool]$matches;reconciliation_authorized=$false}
+}
 if ($FixtureOnly) {
     if ($ComputerId) {throw 'FIXTURE_ARGUMENT_CONFLICT'}
     $id='12345678-1234-1234-1234-123456789abc'
@@ -127,6 +156,10 @@ if ($FixtureOnly) {
             [IO.File]::WriteAllBytes($entry.path,[Security.Cryptography.ProtectedData]::Protect($bytes,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser))
         }
         [IO.File]::WriteAllBytes($bad,[byte[]]@(1,2,3))
+        $intentPath=Join-Path $dir 'result-pc-fixture.bin.intent'
+        $intentBody=@{schema='via.execution-intent.v1';device_id=$device;lane='generic';request_id=$id;token=('f'*32)}
+        $intentBytes=[Text.Encoding]::UTF8.GetBytes(($intentBody | ConvertTo-Json -Compress))
+        [IO.File]::WriteAllBytes($intentPath,[Security.Cryptography.ProtectedData]::Protect($intentBytes,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser))
         $before=@(Get-ChildItem -LiteralPath $dir -File | Sort-Object Name | ForEach-Object {(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash}) -join ';'
         $items=@(Get-HistoricalInventory $dir $device)
         $json=$items | ConvertTo-Json -Depth 5 -Compress
@@ -138,6 +171,16 @@ if ($FixtureOnly) {
         $unreadable=@($items | Where-Object {$_.state -ceq 'unreadable'})
         if ($unreadable.Count -ne 1 -or $null -ne $unreadable[0].command_id) {throw 'HISTORICAL_NATIVE_CORRUPT_FAILED'}
         if (@($items | Where-Object {$_.reconciliation_authorized -isnot [bool] -or $_.reconciliation_authorized}).Count -ne 0) {throw 'HISTORICAL_NATIVE_AUTHORITY_INVALID'}
+        $match=Get-IntentConsistency $dir $device $observed
+        if (!$match.single_generic_identity_matches -or $match.reconciliation_authorized -or
+            ($match | ConvertTo-Json -Compress).Contains(('f'*32))) {throw 'HISTORICAL_INTENT_MATCH_FAILED'}
+        if ((Get-IntentConsistency $dir $device $items).single_generic_identity_matches) {throw 'HISTORICAL_MULTIPLE_INTENTS_ACCEPTED'}
+        $wrong=@([pscustomobject]@{lane='generic';state='identity_read';command_id='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'})
+        if ((Get-IntentConsistency $dir $device $wrong).single_generic_identity_matches) {throw 'HISTORICAL_WRONG_INTENT_ACCEPTED'}
+        if ((Get-IntentConsistency $dir 'other-device' @()).state -cne 'missing') {throw 'HISTORICAL_MISSING_INTENT_FAILED'}
+        $intentObject=[pscustomobject]$intentBody
+        $intentObject.token='invalid'
+        if ($null -ne (Get-IntentIdentity $intentObject $device)) {throw 'HISTORICAL_INVALID_INTENT_ACCEPTED'}
         $after=@(Get-ChildItem -LiteralPath $dir -File | Sort-Object Name | ForEach-Object {(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash}) -join ';'
         if ($before -cne $after) {throw 'HISTORICAL_NATIVE_EVIDENCE_CHANGED'}
     } finally {Remove-Item -LiteralPath $dir -Recurse -Force}
@@ -147,5 +190,7 @@ if ($FixtureOnly) {
 if (-not [Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) {throw 'OWNER_INTERACTIVE_SESSION_REQUIRED'}
 if ([string]::IsNullOrWhiteSpace($ComputerId)) {throw 'COMPUTER_ID_REQUIRED'}
 Add-Type -AssemblyName System.Security
-$items=@(Get-HistoricalInventory (Join-Path $env:LOCALAPPDATA 'MEL') $ComputerId)
-[pscustomobject]@{schema='mel.historical-receipt-inventory.v1';computer_id=$ComputerId;receipts=$items;read_only=$true;reconciliation_authorized=$false;replay_fence_installed=$false} | ConvertTo-Json -Depth 4
+$directory=Join-Path $env:LOCALAPPDATA 'MEL'
+$items=@(Get-HistoricalInventory $directory $ComputerId)
+$intent=Get-IntentConsistency $directory $ComputerId $items
+[pscustomobject]@{schema='mel.historical-receipt-inventory.v1';computer_id=$ComputerId;receipts=$items;intent_consistency=$intent;read_only=$true;reconciliation_authorized=$false;replay_fence_installed=$false} | ConvertTo-Json -Depth 4
