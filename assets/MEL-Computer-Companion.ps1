@@ -7186,6 +7186,808 @@ function Flush-CommandResult {
       Write-Warning "MEL_RESULT_QUARANTINED_TERMINAL"
       return $false
     }
+    # After restart, a matching persisted read-only observation may be
+    # reconciled only with the server's explicit already-recorded proof.
+    # Preserve the active receipt on missing proof; never replay an action.
+    if ($null -eq $script:OwnedExecutionIntent -and [IO.File]::Exists($script:ResultJournal + ".intent")) {
+      if (!$singleObservation -or $body.ok -isnot [bool] -or !$body.ok -or
+          $body.command_id -isnot [string] -or $body.command_id -cnotmatch '^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}
+    # still exists. A crash before receipt deletion can only retry receipt
+    # delivery, not execute the command again.
+    if ($null -ne $script:OwnedExecutionIntent -and
+        $script:OwnedExecutionIntent.lane -ceq "generic" -and
+        $script:OwnedExecutionIntent.request_id -ceq [string]$body.command_id) {
+      $script:LastGenericReceiptAckId = [string]$body.command_id
+      Complete-ViaExecutionIntent
+    }
+    [System.IO.File]::Delete($script:ResultJournal)
+    $script:LastGenericReceiptAckId = [string]$body.command_id
+    return $true
+  } catch {
+    $script:CommandQueueState = $failureState
+    Write-Warning "MEL_RESULT_DELIVERY_UNCONFIRMED"
+    return $false
+  }
+}
+function Submit-CommandResult($body) {
+  Save-CommandResult $body
+  return Flush-CommandResult
+}
+
+# A command can span multiple steps. Cleanup is opt-in at the explicit
+# command boundary, never inferred from an arbitrary desktop observation.
+# Immutable per-launch journal. A pending launch without a trustworthy identity
+# is never guessed from process names. A close attempt is fenced before WM_CLOSE.
+function Read-AppCleanupJournal([string]$path) {
+  $encrypted = [IO.File]::ReadAllBytes($path)
+  $plain = [Security.Cryptography.ProtectedData]::Unprotect($encrypted,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+  return ([Text.Encoding]::UTF8.GetString($plain) | ConvertFrom-Json)
+}
+function Get-AppCleanupJournalRoot {
+  return ($script:ResultJournal + ".cleanup")
+}
+function Restore-CommandAppCleanup($scope) {
+  $root = Get-AppCleanupJournalRoot
+  if (-not [IO.Directory]::Exists($root)) { return }
+  $intents = @(Get-ChildItem -LiteralPath $root -Filter "*.intent" -File -ErrorAction Stop | Select-Object -First 257)
+  if ($intents.Count -gt 256) { $scope.skipped.Add(@{ status="cleanup_journal_scan_incomplete" }) }
+  foreach ($file in @($intents | Select-Object -First 256)) {
+    $base = $file.FullName.Substring(0,$file.FullName.Length - 7)
+    try {
+      $intent = Read-AppCleanupJournal $file.FullName
+      if ([string]$intent.session_id -cne $scope.session_id -or [string]$intent.device_id -cne $ComputerId) { continue }
+      if ([IO.File]::Exists($base + ".attempt")) {
+        # No retry after an ambiguous close: it may have displayed a save dialog.
+        # A passive identity check can retire journals whose process has exited.
+        if ([IO.File]::Exists($base + ".owned")) {
+          $old = Read-AppCleanupJournal ($base + ".owned")
+          if ([string]$old.app -ceq "powershell" -and [int]$old.pid -gt 0 -and [long]$old.started_ticks -gt 0) {
+            $observed = Get-Process -Id ([int]$old.pid) -ErrorAction SilentlyContinue
+            $retired = $false
+            try {
+              $retired = ($null -eq $observed -or $observed.StartTime.ToUniversalTime().Ticks -ne [long]$old.started_ticks)
+            } finally { if ($observed) { $observed.Dispose() } }
+            if ($retired) {
+              Remove-CompletedAppCleanupJournal $base
+              $scope.skipped.Add(@{ app=$intent.app; status="already_exited"; journal_id=$file.BaseName })
+              continue
+            }
+          }
+        }
+        $scope.skipped.Add(@{ app=$intent.app; status="previous_close_unconfirmed"; journal_id=$file.BaseName })
+        continue
+      }
+      if (-not [IO.File]::Exists($base + ".owned")) {
+        $scope.skipped.Add(@{ app=$intent.app; status="interrupted_launch_identity_unknown"; journal_id=$file.BaseName })
+        continue
+      }
+      $owned = Read-AppCleanupJournal ($base + ".owned")
+      if ([string]$intent.app -cne "powershell" -or [string]$owned.app -cne [string]$intent.app -or
+          [int]$owned.pid -le 0 -or [long]$owned.started_ticks -le 0) { throw "CLEANUP_JOURNAL_INVALID" }
+      $scope.owned.Add(@{ app=$owned.app; pid=[int]$owned.pid; started_ticks=[long]$owned.started_ticks; journal=$base })
+    } catch { $scope.skipped.Add(@{ status="cleanup_journal_unreadable"; journal_id=$file.BaseName }) }
+  }
+}
+function Remove-CompletedAppCleanupJournal([string]$base) {
+  if ([string]::IsNullOrWhiteSpace($base)) { return }
+  # Remove intent first so a crash here cannot replay a completed close.
+  try { [IO.File]::Delete($base + ".intent") } catch { Write-Warning "CLEANUP_JOURNAL_DELETE_FAILED"; return }
+  # Retain the ownership and attempt fences if intent deletion was not verified.
+  if ([IO.File]::Exists($base + ".intent")) { Write-Warning "CLEANUP_JOURNAL_DELETE_UNCONFIRMED"; return }
+  foreach ($suffix in @(".owned",".attempt")) {
+    try { [IO.File]::Delete($base + $suffix) } catch { Write-Warning "CLEANUP_JOURNAL_DELETE_FAILED" }
+  }
+}
+
+function Start-CommandOwnedApp([string]$app,[string]$exe) {
+  $scope = $script:CommandAppCleanup
+  if ($null -eq $scope) { Start-Process $exe -ErrorAction Stop; return }
+  $name = [IO.Path]::GetFileNameWithoutExtension($exe)
+  # Shell/browsers and modern single-instance apps may reuse an existing
+  # process or tab. In that case do not infer ownership of a window.
+  if ($app -ine "powershell") {
+    Start-Process $exe -ErrorAction Stop
+    $scope.skipped.Add(@{ app=$app; status="untracked_shared_app" })
+    return
+  }
+  $before = @(Get-Process -Name $name -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+  $journal = Join-Path (Get-AppCleanupJournalRoot) ([Guid]::NewGuid().ToString("N"))
+  Save-CommandResult @{ session_id=$scope.session_id; device_id=$ComputerId; app=$app } ($journal + ".intent")
+  $launchAt = [DateTime]::UtcNow
+  $p = Start-Process $exe -PassThru -ErrorAction Stop
+  if ($null -eq $p) {
+    $scope.skipped.Add(@{ app=$app; status="untracked_launch" })
+    return
+  }
+  try {
+    $started = $p.StartTime.ToUniversalTime()
+    if ($p.Id -eq $PID -or $before -contains $p.Id -or $started -lt $launchAt -or $p.ProcessName -ine $name) {
+      $scope.skipped.Add(@{ app=$app; status="untracked_identity" })
+      return
+    }
+    $entry = @{ app=$app; pid=$p.Id; started_ticks=$started.Ticks; journal=$journal }
+    $scope.owned.Add($entry)
+    Save-CommandResult $entry ($journal + ".owned")
+  } catch {
+    $scope.skipped.Add(@{ app=$app; status="untracked_identity" })
+  } finally { $p.Dispose() }
+}
+
+function Complete-CommandAppCleanup([string]$commandId) {
+  $scope = $script:CommandAppCleanup
+  if ($null -eq $scope) { return }
+  # Detach first: receipt retries and error paths must not close twice.
+  $script:CommandAppCleanup = $null
+  $results = @($scope.skipped.ToArray())
+  foreach ($entry in $scope.owned) {
+    $row = @{ app=$entry.app; pid=$entry.pid; status="pending" }
+    $p = $null
+    try {
+      $p = Get-Process -Id $entry.pid -ErrorAction SilentlyContinue
+      if ($null -eq $p) { $row.status="already_exited" }
+      elseif ($p.StartTime.ToUniversalTime().Ticks -ne $entry.started_ticks) { $row.status="identity_changed" }
+      else {
+        $p.Refresh()
+        $hwnd = $p.MainWindowHandle
+        if ($hwnd -eq [IntPtr]::Zero) { $row.status="no_dedicated_window" }
+        else {
+          Assert-ActiveRemoteCommand $commandId
+          [void](Resolve-App $entry.app)
+          $p.Refresh()
+          if ($p.HasExited -or $p.StartTime.ToUniversalTime().Ticks -ne $entry.started_ticks -or $p.MainWindowHandle -ne $hwnd) {
+            $row.status="identity_changed"
+          } else {
+            # Atomic create-new fence, also across companion engine restarts.
+            Save-CommandResult @{ pid=$entry.pid; started_ticks=$entry.started_ticks; window_handle=$hwnd.ToInt64().ToString() } ($entry.journal + ".attempt")
+            [void](Close-AppGracefully $entry.app ($hwnd.ToInt64().ToString()) $commandId ([uint32]$entry.pid) ([long]$entry.started_ticks))
+            if ($p.WaitForExit(750)) { $row.status="closed" }
+            else {
+              [uint32]$remainingPid = 0
+              $remainingThread = [MelNative]::GetWindowThreadProcessId($hwnd,[ref]$remainingPid)
+              if ($remainingThread -eq 0) { $row.status="window_closed" }
+              else { $row.status="close_requested_unconfirmed" }
+            }
+          }
+        }
+      }
+    } catch { $row.status="cleanup_blocked"; $row.reason=[string]$_.Exception.Message }
+    finally { if ($p) { $p.Dispose() } }
+    if ($row.status -in @("closed","window_closed","already_exited","identity_changed")) {
+      Remove-CompletedAppCleanupJournal $entry.journal
+    }
+    $results += ,$row
+  }
+  return @{ resources=$results; complete=(@($results | Where-Object { $_.status -notin @("closed","window_closed","already_exited") }).Count -eq 0) }
+}
+
+$script:CommandAppCleanup = $null
+
+function Process-Command($command) {
+  $outputs = @()
+  $resultSubmissionStarted = $false
+  $cleanupReceipt = $null
+  $script:CommandAppCleanup = $null
+  $isRemoteGui = [string]$command.plan.schema -in @('mel.devices.computer-use.v1','mel.devices.pc-control.v1')
+  try {
+    if (Test-ViaLocalSlotQuarantined) { throw 'COMPUTER_LOCAL_SLOT_QUARANTINED' }
+    if ([string]$command.plan.schema -eq 'mel.devices.computer-use.v1' -and $command.plan.cleanup_on_completion -eq $true) {
+      if ([string]::IsNullOrWhiteSpace([string]$command.session_id) -or [string]$command.session_id -cne [string]$command.plan.session_id) {
+        throw "CLEANUP_SESSION_MISMATCH"
+      }
+      Assert-ActiveRemoteCommand ([string]$command.id)
+      $script:CommandAppCleanup = @{ session_id=[string]$command.session_id; owned=[System.Collections.Generic.List[object]]::new(); skipped=[System.Collections.Generic.List[object]]::new() }
+      Restore-CommandAppCleanup $script:CommandAppCleanup
+    }
+    if ([string]$command.plan.schema -eq 'mel.companion.desktop-view-request/v1' -or [string]$command.plan.action -eq 'desktop.view.request') {
+      if ([string]$command.plan.schema -ne 'mel.companion.desktop-view-request/v1' -or
+          [string]$command.plan.action -ne 'desktop.view.request' -or
+          $command.plan.screen_capture_only -ne $true -or
+          $command.plan.requires_local_stop -ne $true -or
+          [string]$command.plan.device_id -ne $ComputerId -or
+          [string]$command.plan.session_id -eq '') { throw 'DESKTOP_VIEW_PLAN_INVALID' }
+      # The owner has already opted in on this PC via remote_access_enabled.
+      # Do NOT display an interactive dialog on each remote request.
+      Assert-UnattendedCapturePermission
+      Assert-ActiveRemoteCommand ([string]$command.id)
+      $expiry = [long]$command.plan.expires_at
+      $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+      if ($expiry -le $now -or $expiry -gt ($now + 300000)) { throw 'DESKTOP_VIEW_CONSENT_EXPIRED' }
+      Assert-UnattendedCapturePermission
+      if ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $expiry) { throw 'DESKTOP_VIEW_CONSENT_EXPIRED' }
+      $shot = Upload-Screenshot ([string]$command.id)
+      if ([string]$shot.key -eq '' -or [string]$shot.view_url -eq '' -or [string]$shot.key -notlike "computer/screenshots/$ComputerId/*") { throw 'DESKTOP_VIEW_UPLOAD_UNCONFIRMED' }
+      $outputs += ,@{ action='desktop.view.request'; screenshot_key=$shot.key; view_url=$shot.view_url; screen_bounds=$shot.screen_bounds }
+      Assert-ActiveRemoteCommand ([string]$command.id)
+      $body = @{ command_id=$command.id; ok=$true; result=@{ outputs=$outputs; capture_count=1 } }
+      $resultSubmissionStarted = $true
+      [void](Submit-CommandResult $body)
+      return
+    }
+    foreach ($step in @($command.plan.steps)) {
+      if (Test-ViaLocalSlotQuarantined) { throw 'COMPUTER_LOCAL_SLOT_QUARANTINED' }
+      if ($isRemoteGui) { Assert-ActiveRemoteCommand ([string]$command.id) }
+      $outputs += ,(Perform-Step $step ([string]$command.id) ([string]$command.plan.schema))
+    }
+    if ($isRemoteGui) { Assert-ActiveRemoteCommand ([string]$command.id) }
+    $cleanupReceipt = Complete-CommandAppCleanup ([string]$command.id)
+    $body = @{ command_id=$command.id; ok=$true; result=@{ outputs=$outputs; active_window=(Active-Window) } }
+    if ($null -ne $cleanupReceipt) { $body.result.cleanup=$cleanupReceipt }
+    $resultSubmissionStarted = $true
+    [void](Submit-CommandResult $body)
+  } catch {
+    # A delivery failure is not an execution failure. Preserve the durable terminal
+    # outcome and let the outer polling loop retry its acknowledgement.
+    # A failed durable write may leave no file at all; do not turn an already
+    # completed operation into a synthetic execution failure in that case.
+    if ($resultSubmissionStarted -or [System.IO.File]::Exists($script:ResultJournal)) { throw }
+    $code = [string]$_.Exception.Message
+    $cleanupReceipt = Complete-CommandAppCleanup ([string]$command.id)
+    $body = @{ command_id=$command.id; ok=$false; error_code=$code; result=@{ outputs=$outputs } }
+    if ($null -ne $cleanupReceipt) { $body.result.cleanup=$cleanupReceipt }
+    [void](Submit-CommandResult $body)
+  } finally { $script:CommandAppCleanup = $null }
+}
+
+$trayResources = $null
+
+function Start-HiddenImageEngine {
+  try {
+    try {
+      Invoke-WebRequest 'http://127.0.0.1:7860/sdapi/v1/sd-models' -UseBasicParsing -TimeoutSec 2 | Out-Null
+      return
+    } catch {}
+    $roots = @()
+    if ($config.PSObject.Properties.Name -contains 'image_engine_dir' -and -not [string]::IsNullOrWhiteSpace([string]$config.image_engine_dir)) {
+      $roots += [string]$config.image_engine_dir
+    }
+    $roots += (Join-Path $env:USERPROFILE 'stable-diffusion-webui')
+    foreach ($root in $roots) {
+      $python = Join-Path $root 'venv\Scripts\python.exe'
+      $launch = Join-Path $root 'launch.py'
+      if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { continue }
+      if (-not (Test-Path -LiteralPath $launch -PathType Leaf)) { continue }
+      $psi = New-Object System.Diagnostics.ProcessStartInfo
+      $psi.FileName = $python
+      $psi.Arguments = '"' + $launch + '" --api --skip-python-version-check'
+      $psi.WorkingDirectory = $root
+      $psi.UseShellExecute = $false
+      $psi.CreateNoWindow = $true
+      $psi.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden
+      [void][System.Diagnostics.Process]::Start($psi)
+      return
+    }
+  } catch {}
+}
+
+try { Start-HiddenImageEngine } catch {}
+if (-not $NoTrayUi) { $trayResources = New-MelTrayIcon }
+elseif (-not $Headless -and [Environment]::UserInteractive -and
+        (Get-SignedControlGrant) -and -not (Get-SignedControlGrant -Extended)) {
+  # A native launcher can update the engine without updating its permissions UI.
+  # Offer the existing local opt-in. The old grant keeps its original scope.
+  $trayResources = New-MelTrayIcon -GrantRecovery
+}
+$script:SupervisionHeartbeatAt = Get-Date "2000-01-01"
+$script:ExpressUiWatch = $null
+try {
+while (-not $script:MelExitRequested) {
+  if ($ParentPid -gt 0 -and -not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { break }
+  $executionCycle = $null
+  $retryDelayMs = 0
+  try {
+    $failureState = "supervision_failed"
+    Update-CompanionSupervision
+    $failureState = "execution_cycle_unavailable"
+    $executionCycle = Enter-ViaExecutionCycle
+    if ($null -eq $executionCycle) {
+      $script:CommandQueueState = "execution_cycle_unavailable"
+      $retryDelayMs = 2000
+      continue
+    }
+    $failureState = "proposal_poll_failed"
+    $proposalWait = if ($script:ProposalWakeSocket.State -ne [System.Net.WebSockets.WebSocketState]::Open -and [DateTime]::UtcNow -lt $script:SignedProposalActiveUntil) { 900 } else { 0 }
+    $proposalCycle = [System.Diagnostics.Stopwatch]::StartNew()
+    # Drain both journals before either lane can claim a new action.
+    # Evaluate independently so one pending receipt cannot starve the other.
+    $script:LastGenericReceiptAckId = $null
+    $script:LastSignedReceiptAckId = $null
+    $genericReceiptReady = Flush-CommandResult
+    $signedReceiptReady = Flush-SignedProposalReceipt
+    Complete-ViaExecutionIntent
+    if (-not $genericReceiptReady -or -not $signedReceiptReady) {
+      # Flush-CommandResult already sets a precise bounded failure state.
+      # Do not erase historical quarantine or a journal failure with a generic state.
+      if ($genericReceiptReady) { $script:CommandQueueState = "receipt_pending" }
+      $retryDelayMs = 2000
+      continue
+    }
+    if (Test-ViaExecutionIntentPending) {
+      $script:CommandQueueState = "execution_intent_pending"
+      $retryDelayMs = 2000
+      continue
+    }
+    Poll-SignedProposalOnce $proposalWait
+    # A signed action may have produced a new unacknowledged receipt.
+    if (-not (Flush-SignedProposalReceipt)) {
+      $script:CommandQueueState = "receipt_pending"
+      $retryDelayMs = 2000
+      continue
+    }
+    if (-not (Flush-CommandResult)) { $retryDelayMs = 2000; continue }
+    Complete-ViaExecutionIntent
+    if (Test-ViaExecutionIntentPending) {
+      $script:CommandQueueState = "execution_intent_pending"
+      $retryDelayMs = 2000
+      continue
+    }
+    if (Test-ViaLocalSlotQuarantined) {
+      $script:CommandQueueState = "local_slot_quarantined"
+      $retryDelayMs = 2000
+      continue
+    }
+    $failureState = "claim_failed"
+    $reply = Invoke-MelJson -Path "/api/computer/v1/commands" -Method "GET"
+    if ($null -eq $reply -or $reply.ok -isnot [bool] -or $reply.ok -ne $true) { throw "COMPUTER_CLAIM_ACK_INVALID" }
+    $script:LocalStatusRemoteHalted = ($reply.halted -eq $true)
+    if ($script:LocalStatusRemoteHalted) {
+      $script:CommandQueueState = "halted"
+      Publish-DevExecutorView
+      $retryDelayMs = 2000
+      continue
+    }
+    if ($null -ne $reply.command) {
+      $failureState = "processing_failed"
+      $script:CommandQueueState = "executing"
+      Start-ViaExecutionIntent "generic" ([string]$reply.command.id)
+      Process-Command $reply.command
+      Complete-ViaExecutionIntent
+      if ($script:CommandQueueState -eq "executing") { $script:CommandQueueState = "completed" }
+      continue
+    }
+    $script:CommandQueueState = "idle"
+    Invoke-ViaEnginePreviewOnce
+  } catch {
+    $script:CommandQueueState = $failureState
+    $retryDelayMs = 3000
+    continue
+  } finally {
+    # Never reserve the PC while waiting to retry a claim or receipt.
+    # The durable intent/journals and quarantine veto remain authoritative.
+    if ($null -ne $executionCycle) { $executionCycle.Dispose() }
+    if ($retryDelayMs -gt 0) { Start-Sleep -Milliseconds $retryDelayMs }
+  }
+  $idleDelay = if ($proposalWait -gt 0 -and $proposalCycle) { [Math]::Max(200, 1200 - [int]$proposalCycle.ElapsedMilliseconds) } else { 1200 }
+  Wait-ProposalWake $idleDelay
+}
+} finally {
+if ($script:ExpressUiWatch) { $script:ExpressUiWatch.Dispose() }
+Close-ProposalWake
+Stop-DevExecutor
+Publish-DevExecutorView
+if ($script:MelPanel -and -not $script:MelPanel.IsDisposed) { $script:MelPanel.Close(); $script:MelPanel.Dispose() }
+if ($trayResources) {
+  try { $trayResources.notify.Visible = $false } catch {}
+  try { $trayResources.notify.Dispose() } catch {}
+  try { $trayResources.menu.Dispose() } catch {}
+  try { $trayResources.icon.Dispose() } catch {}
+  try { $trayResources.bitmap.Dispose() } catch {}
+}
+
+}
+ -or
+          $ack.already_recorded -isnot [bool] -or !$ack.already_recorded -or
+          $ack.schema -cne "mel.recorded-observation-ack.v1" -or
+          $ack.command_id -cne $body.command_id -or $ack.computer_id -cne $ComputerId -or
+          $ack.terminal_observation -isnot [bool] -or !$ack.terminal_observation -or
+          $ack.clearance_granted -isnot [bool] -or $ack.clearance_granted) {
+        throw "COMPUTER_RECORDED_OBSERVATION_PROOF_REQUIRED"
+      }
+      $intentPath = $script:ResultJournal + ".intent"
+      for ($dir=[IO.DirectoryInfo]::new([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($intentPath)));$null -ne $dir;$dir=$dir.Parent) {
+        if (!$dir.Exists -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "COMPUTER_RECORDED_OBSERVATION_PATH" }
+      }
+      $intentInfo = [IO.FileInfo]::new($intentPath)
+      if (!$intentInfo.Exists -or ($intentInfo.Attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) -or
+          $intentInfo.Length -le 0 -or $intentInfo.Length -gt 65536) { throw "COMPUTER_RECORDED_OBSERVATION_INTENT" }
+      $intentCipher = [IO.File]::ReadAllBytes($intentPath)
+      $intentPlain = [Security.Cryptography.ProtectedData]::Unprotect($intentCipher,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+      try { $stored = [Text.Encoding]::UTF8.GetString($intentPlain) | ConvertFrom-Json }
+      finally { [Array]::Clear($intentPlain,0,$intentPlain.Length) }
+      if ($null -eq $stored -or $stored -is [array] -or $stored.schema -cne "via.execution-intent.v1" -or
+          $stored.device_id -cne $ComputerId -or $stored.lane -cne "generic" -or
+          $stored.request_id -isnot [string] -or $stored.request_id -cne $body.command_id -or
+          $stored.token -isnot [string] -or $stored.token -cnotmatch '^[a-f0-9]{32}
+    # still exists. A crash before receipt deletion can only retry receipt
+    # delivery, not execute the command again.
+    if ($null -ne $script:OwnedExecutionIntent -and
+        $script:OwnedExecutionIntent.lane -ceq "generic" -and
+        $script:OwnedExecutionIntent.request_id -ceq [string]$body.command_id) {
+      $script:LastGenericReceiptAckId = [string]$body.command_id
+      Complete-ViaExecutionIntent
+    }
+    [System.IO.File]::Delete($script:ResultJournal)
+    $script:LastGenericReceiptAckId = [string]$body.command_id
+    return $true
+  } catch {
+    $script:CommandQueueState = $failureState
+    Write-Warning "MEL_RESULT_DELIVERY_UNCONFIRMED"
+    return $false
+  }
+}
+function Submit-CommandResult($body) {
+  Save-CommandResult $body
+  return Flush-CommandResult
+}
+
+# A command can span multiple steps. Cleanup is opt-in at the explicit
+# command boundary, never inferred from an arbitrary desktop observation.
+# Immutable per-launch journal. A pending launch without a trustworthy identity
+# is never guessed from process names. A close attempt is fenced before WM_CLOSE.
+function Read-AppCleanupJournal([string]$path) {
+  $encrypted = [IO.File]::ReadAllBytes($path)
+  $plain = [Security.Cryptography.ProtectedData]::Unprotect($encrypted,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+  return ([Text.Encoding]::UTF8.GetString($plain) | ConvertFrom-Json)
+}
+function Get-AppCleanupJournalRoot {
+  return ($script:ResultJournal + ".cleanup")
+}
+function Restore-CommandAppCleanup($scope) {
+  $root = Get-AppCleanupJournalRoot
+  if (-not [IO.Directory]::Exists($root)) { return }
+  $intents = @(Get-ChildItem -LiteralPath $root -Filter "*.intent" -File -ErrorAction Stop | Select-Object -First 257)
+  if ($intents.Count -gt 256) { $scope.skipped.Add(@{ status="cleanup_journal_scan_incomplete" }) }
+  foreach ($file in @($intents | Select-Object -First 256)) {
+    $base = $file.FullName.Substring(0,$file.FullName.Length - 7)
+    try {
+      $intent = Read-AppCleanupJournal $file.FullName
+      if ([string]$intent.session_id -cne $scope.session_id -or [string]$intent.device_id -cne $ComputerId) { continue }
+      if ([IO.File]::Exists($base + ".attempt")) {
+        # No retry after an ambiguous close: it may have displayed a save dialog.
+        # A passive identity check can retire journals whose process has exited.
+        if ([IO.File]::Exists($base + ".owned")) {
+          $old = Read-AppCleanupJournal ($base + ".owned")
+          if ([string]$old.app -ceq "powershell" -and [int]$old.pid -gt 0 -and [long]$old.started_ticks -gt 0) {
+            $observed = Get-Process -Id ([int]$old.pid) -ErrorAction SilentlyContinue
+            $retired = $false
+            try {
+              $retired = ($null -eq $observed -or $observed.StartTime.ToUniversalTime().Ticks -ne [long]$old.started_ticks)
+            } finally { if ($observed) { $observed.Dispose() } }
+            if ($retired) {
+              Remove-CompletedAppCleanupJournal $base
+              $scope.skipped.Add(@{ app=$intent.app; status="already_exited"; journal_id=$file.BaseName })
+              continue
+            }
+          }
+        }
+        $scope.skipped.Add(@{ app=$intent.app; status="previous_close_unconfirmed"; journal_id=$file.BaseName })
+        continue
+      }
+      if (-not [IO.File]::Exists($base + ".owned")) {
+        $scope.skipped.Add(@{ app=$intent.app; status="interrupted_launch_identity_unknown"; journal_id=$file.BaseName })
+        continue
+      }
+      $owned = Read-AppCleanupJournal ($base + ".owned")
+      if ([string]$intent.app -cne "powershell" -or [string]$owned.app -cne [string]$intent.app -or
+          [int]$owned.pid -le 0 -or [long]$owned.started_ticks -le 0) { throw "CLEANUP_JOURNAL_INVALID" }
+      $scope.owned.Add(@{ app=$owned.app; pid=[int]$owned.pid; started_ticks=[long]$owned.started_ticks; journal=$base })
+    } catch { $scope.skipped.Add(@{ status="cleanup_journal_unreadable"; journal_id=$file.BaseName }) }
+  }
+}
+function Remove-CompletedAppCleanupJournal([string]$base) {
+  if ([string]::IsNullOrWhiteSpace($base)) { return }
+  # Remove intent first so a crash here cannot replay a completed close.
+  try { [IO.File]::Delete($base + ".intent") } catch { Write-Warning "CLEANUP_JOURNAL_DELETE_FAILED"; return }
+  # Retain the ownership and attempt fences if intent deletion was not verified.
+  if ([IO.File]::Exists($base + ".intent")) { Write-Warning "CLEANUP_JOURNAL_DELETE_UNCONFIRMED"; return }
+  foreach ($suffix in @(".owned",".attempt")) {
+    try { [IO.File]::Delete($base + $suffix) } catch { Write-Warning "CLEANUP_JOURNAL_DELETE_FAILED" }
+  }
+}
+
+function Start-CommandOwnedApp([string]$app,[string]$exe) {
+  $scope = $script:CommandAppCleanup
+  if ($null -eq $scope) { Start-Process $exe -ErrorAction Stop; return }
+  $name = [IO.Path]::GetFileNameWithoutExtension($exe)
+  # Shell/browsers and modern single-instance apps may reuse an existing
+  # process or tab. In that case do not infer ownership of a window.
+  if ($app -ine "powershell") {
+    Start-Process $exe -ErrorAction Stop
+    $scope.skipped.Add(@{ app=$app; status="untracked_shared_app" })
+    return
+  }
+  $before = @(Get-Process -Name $name -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+  $journal = Join-Path (Get-AppCleanupJournalRoot) ([Guid]::NewGuid().ToString("N"))
+  Save-CommandResult @{ session_id=$scope.session_id; device_id=$ComputerId; app=$app } ($journal + ".intent")
+  $launchAt = [DateTime]::UtcNow
+  $p = Start-Process $exe -PassThru -ErrorAction Stop
+  if ($null -eq $p) {
+    $scope.skipped.Add(@{ app=$app; status="untracked_launch" })
+    return
+  }
+  try {
+    $started = $p.StartTime.ToUniversalTime()
+    if ($p.Id -eq $PID -or $before -contains $p.Id -or $started -lt $launchAt -or $p.ProcessName -ine $name) {
+      $scope.skipped.Add(@{ app=$app; status="untracked_identity" })
+      return
+    }
+    $entry = @{ app=$app; pid=$p.Id; started_ticks=$started.Ticks; journal=$journal }
+    $scope.owned.Add($entry)
+    Save-CommandResult $entry ($journal + ".owned")
+  } catch {
+    $scope.skipped.Add(@{ app=$app; status="untracked_identity" })
+  } finally { $p.Dispose() }
+}
+
+function Complete-CommandAppCleanup([string]$commandId) {
+  $scope = $script:CommandAppCleanup
+  if ($null -eq $scope) { return }
+  # Detach first: receipt retries and error paths must not close twice.
+  $script:CommandAppCleanup = $null
+  $results = @($scope.skipped.ToArray())
+  foreach ($entry in $scope.owned) {
+    $row = @{ app=$entry.app; pid=$entry.pid; status="pending" }
+    $p = $null
+    try {
+      $p = Get-Process -Id $entry.pid -ErrorAction SilentlyContinue
+      if ($null -eq $p) { $row.status="already_exited" }
+      elseif ($p.StartTime.ToUniversalTime().Ticks -ne $entry.started_ticks) { $row.status="identity_changed" }
+      else {
+        $p.Refresh()
+        $hwnd = $p.MainWindowHandle
+        if ($hwnd -eq [IntPtr]::Zero) { $row.status="no_dedicated_window" }
+        else {
+          Assert-ActiveRemoteCommand $commandId
+          [void](Resolve-App $entry.app)
+          $p.Refresh()
+          if ($p.HasExited -or $p.StartTime.ToUniversalTime().Ticks -ne $entry.started_ticks -or $p.MainWindowHandle -ne $hwnd) {
+            $row.status="identity_changed"
+          } else {
+            # Atomic create-new fence, also across companion engine restarts.
+            Save-CommandResult @{ pid=$entry.pid; started_ticks=$entry.started_ticks; window_handle=$hwnd.ToInt64().ToString() } ($entry.journal + ".attempt")
+            [void](Close-AppGracefully $entry.app ($hwnd.ToInt64().ToString()) $commandId ([uint32]$entry.pid) ([long]$entry.started_ticks))
+            if ($p.WaitForExit(750)) { $row.status="closed" }
+            else {
+              [uint32]$remainingPid = 0
+              $remainingThread = [MelNative]::GetWindowThreadProcessId($hwnd,[ref]$remainingPid)
+              if ($remainingThread -eq 0) { $row.status="window_closed" }
+              else { $row.status="close_requested_unconfirmed" }
+            }
+          }
+        }
+      }
+    } catch { $row.status="cleanup_blocked"; $row.reason=[string]$_.Exception.Message }
+    finally { if ($p) { $p.Dispose() } }
+    if ($row.status -in @("closed","window_closed","already_exited","identity_changed")) {
+      Remove-CompletedAppCleanupJournal $entry.journal
+    }
+    $results += ,$row
+  }
+  return @{ resources=$results; complete=(@($results | Where-Object { $_.status -notin @("closed","window_closed","already_exited") }).Count -eq 0) }
+}
+
+$script:CommandAppCleanup = $null
+
+function Process-Command($command) {
+  $outputs = @()
+  $resultSubmissionStarted = $false
+  $cleanupReceipt = $null
+  $script:CommandAppCleanup = $null
+  $isRemoteGui = [string]$command.plan.schema -in @('mel.devices.computer-use.v1','mel.devices.pc-control.v1')
+  try {
+    if (Test-ViaLocalSlotQuarantined) { throw 'COMPUTER_LOCAL_SLOT_QUARANTINED' }
+    if ([string]$command.plan.schema -eq 'mel.devices.computer-use.v1' -and $command.plan.cleanup_on_completion -eq $true) {
+      if ([string]::IsNullOrWhiteSpace([string]$command.session_id) -or [string]$command.session_id -cne [string]$command.plan.session_id) {
+        throw "CLEANUP_SESSION_MISMATCH"
+      }
+      Assert-ActiveRemoteCommand ([string]$command.id)
+      $script:CommandAppCleanup = @{ session_id=[string]$command.session_id; owned=[System.Collections.Generic.List[object]]::new(); skipped=[System.Collections.Generic.List[object]]::new() }
+      Restore-CommandAppCleanup $script:CommandAppCleanup
+    }
+    if ([string]$command.plan.schema -eq 'mel.companion.desktop-view-request/v1' -or [string]$command.plan.action -eq 'desktop.view.request') {
+      if ([string]$command.plan.schema -ne 'mel.companion.desktop-view-request/v1' -or
+          [string]$command.plan.action -ne 'desktop.view.request' -or
+          $command.plan.screen_capture_only -ne $true -or
+          $command.plan.requires_local_stop -ne $true -or
+          [string]$command.plan.device_id -ne $ComputerId -or
+          [string]$command.plan.session_id -eq '') { throw 'DESKTOP_VIEW_PLAN_INVALID' }
+      # The owner has already opted in on this PC via remote_access_enabled.
+      # Do NOT display an interactive dialog on each remote request.
+      Assert-UnattendedCapturePermission
+      Assert-ActiveRemoteCommand ([string]$command.id)
+      $expiry = [long]$command.plan.expires_at
+      $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+      if ($expiry -le $now -or $expiry -gt ($now + 300000)) { throw 'DESKTOP_VIEW_CONSENT_EXPIRED' }
+      Assert-UnattendedCapturePermission
+      if ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $expiry) { throw 'DESKTOP_VIEW_CONSENT_EXPIRED' }
+      $shot = Upload-Screenshot ([string]$command.id)
+      if ([string]$shot.key -eq '' -or [string]$shot.view_url -eq '' -or [string]$shot.key -notlike "computer/screenshots/$ComputerId/*") { throw 'DESKTOP_VIEW_UPLOAD_UNCONFIRMED' }
+      $outputs += ,@{ action='desktop.view.request'; screenshot_key=$shot.key; view_url=$shot.view_url; screen_bounds=$shot.screen_bounds }
+      Assert-ActiveRemoteCommand ([string]$command.id)
+      $body = @{ command_id=$command.id; ok=$true; result=@{ outputs=$outputs; capture_count=1 } }
+      $resultSubmissionStarted = $true
+      [void](Submit-CommandResult $body)
+      return
+    }
+    foreach ($step in @($command.plan.steps)) {
+      if (Test-ViaLocalSlotQuarantined) { throw 'COMPUTER_LOCAL_SLOT_QUARANTINED' }
+      if ($isRemoteGui) { Assert-ActiveRemoteCommand ([string]$command.id) }
+      $outputs += ,(Perform-Step $step ([string]$command.id) ([string]$command.plan.schema))
+    }
+    if ($isRemoteGui) { Assert-ActiveRemoteCommand ([string]$command.id) }
+    $cleanupReceipt = Complete-CommandAppCleanup ([string]$command.id)
+    $body = @{ command_id=$command.id; ok=$true; result=@{ outputs=$outputs; active_window=(Active-Window) } }
+    if ($null -ne $cleanupReceipt) { $body.result.cleanup=$cleanupReceipt }
+    $resultSubmissionStarted = $true
+    [void](Submit-CommandResult $body)
+  } catch {
+    # A delivery failure is not an execution failure. Preserve the durable terminal
+    # outcome and let the outer polling loop retry its acknowledgement.
+    # A failed durable write may leave no file at all; do not turn an already
+    # completed operation into a synthetic execution failure in that case.
+    if ($resultSubmissionStarted -or [System.IO.File]::Exists($script:ResultJournal)) { throw }
+    $code = [string]$_.Exception.Message
+    $cleanupReceipt = Complete-CommandAppCleanup ([string]$command.id)
+    $body = @{ command_id=$command.id; ok=$false; error_code=$code; result=@{ outputs=$outputs } }
+    if ($null -ne $cleanupReceipt) { $body.result.cleanup=$cleanupReceipt }
+    [void](Submit-CommandResult $body)
+  } finally { $script:CommandAppCleanup = $null }
+}
+
+$trayResources = $null
+
+function Start-HiddenImageEngine {
+  try {
+    try {
+      Invoke-WebRequest 'http://127.0.0.1:7860/sdapi/v1/sd-models' -UseBasicParsing -TimeoutSec 2 | Out-Null
+      return
+    } catch {}
+    $roots = @()
+    if ($config.PSObject.Properties.Name -contains 'image_engine_dir' -and -not [string]::IsNullOrWhiteSpace([string]$config.image_engine_dir)) {
+      $roots += [string]$config.image_engine_dir
+    }
+    $roots += (Join-Path $env:USERPROFILE 'stable-diffusion-webui')
+    foreach ($root in $roots) {
+      $python = Join-Path $root 'venv\Scripts\python.exe'
+      $launch = Join-Path $root 'launch.py'
+      if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { continue }
+      if (-not (Test-Path -LiteralPath $launch -PathType Leaf)) { continue }
+      $psi = New-Object System.Diagnostics.ProcessStartInfo
+      $psi.FileName = $python
+      $psi.Arguments = '"' + $launch + '" --api --skip-python-version-check'
+      $psi.WorkingDirectory = $root
+      $psi.UseShellExecute = $false
+      $psi.CreateNoWindow = $true
+      $psi.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden
+      [void][System.Diagnostics.Process]::Start($psi)
+      return
+    }
+  } catch {}
+}
+
+try { Start-HiddenImageEngine } catch {}
+if (-not $NoTrayUi) { $trayResources = New-MelTrayIcon }
+elseif (-not $Headless -and [Environment]::UserInteractive -and
+        (Get-SignedControlGrant) -and -not (Get-SignedControlGrant -Extended)) {
+  # A native launcher can update the engine without updating its permissions UI.
+  # Offer the existing local opt-in. The old grant keeps its original scope.
+  $trayResources = New-MelTrayIcon -GrantRecovery
+}
+$script:SupervisionHeartbeatAt = Get-Date "2000-01-01"
+$script:ExpressUiWatch = $null
+try {
+while (-not $script:MelExitRequested) {
+  if ($ParentPid -gt 0 -and -not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { break }
+  $executionCycle = $null
+  $retryDelayMs = 0
+  try {
+    $failureState = "supervision_failed"
+    Update-CompanionSupervision
+    $failureState = "execution_cycle_unavailable"
+    $executionCycle = Enter-ViaExecutionCycle
+    if ($null -eq $executionCycle) {
+      $script:CommandQueueState = "execution_cycle_unavailable"
+      $retryDelayMs = 2000
+      continue
+    }
+    $failureState = "proposal_poll_failed"
+    $proposalWait = if ($script:ProposalWakeSocket.State -ne [System.Net.WebSockets.WebSocketState]::Open -and [DateTime]::UtcNow -lt $script:SignedProposalActiveUntil) { 900 } else { 0 }
+    $proposalCycle = [System.Diagnostics.Stopwatch]::StartNew()
+    # Drain both journals before either lane can claim a new action.
+    # Evaluate independently so one pending receipt cannot starve the other.
+    $script:LastGenericReceiptAckId = $null
+    $script:LastSignedReceiptAckId = $null
+    $genericReceiptReady = Flush-CommandResult
+    $signedReceiptReady = Flush-SignedProposalReceipt
+    Complete-ViaExecutionIntent
+    if (-not $genericReceiptReady -or -not $signedReceiptReady) {
+      # Flush-CommandResult already sets a precise bounded failure state.
+      # Do not erase historical quarantine or a journal failure with a generic state.
+      if ($genericReceiptReady) { $script:CommandQueueState = "receipt_pending" }
+      $retryDelayMs = 2000
+      continue
+    }
+    if (Test-ViaExecutionIntentPending) {
+      $script:CommandQueueState = "execution_intent_pending"
+      $retryDelayMs = 2000
+      continue
+    }
+    Poll-SignedProposalOnce $proposalWait
+    # A signed action may have produced a new unacknowledged receipt.
+    if (-not (Flush-SignedProposalReceipt)) {
+      $script:CommandQueueState = "receipt_pending"
+      $retryDelayMs = 2000
+      continue
+    }
+    if (-not (Flush-CommandResult)) { $retryDelayMs = 2000; continue }
+    Complete-ViaExecutionIntent
+    if (Test-ViaExecutionIntentPending) {
+      $script:CommandQueueState = "execution_intent_pending"
+      $retryDelayMs = 2000
+      continue
+    }
+    if (Test-ViaLocalSlotQuarantined) {
+      $script:CommandQueueState = "local_slot_quarantined"
+      $retryDelayMs = 2000
+      continue
+    }
+    $failureState = "claim_failed"
+    $reply = Invoke-MelJson -Path "/api/computer/v1/commands" -Method "GET"
+    if ($null -eq $reply -or $reply.ok -isnot [bool] -or $reply.ok -ne $true) { throw "COMPUTER_CLAIM_ACK_INVALID" }
+    $script:LocalStatusRemoteHalted = ($reply.halted -eq $true)
+    if ($script:LocalStatusRemoteHalted) {
+      $script:CommandQueueState = "halted"
+      Publish-DevExecutorView
+      $retryDelayMs = 2000
+      continue
+    }
+    if ($null -ne $reply.command) {
+      $failureState = "processing_failed"
+      $script:CommandQueueState = "executing"
+      Start-ViaExecutionIntent "generic" ([string]$reply.command.id)
+      Process-Command $reply.command
+      Complete-ViaExecutionIntent
+      if ($script:CommandQueueState -eq "executing") { $script:CommandQueueState = "completed" }
+      continue
+    }
+    $script:CommandQueueState = "idle"
+    Invoke-ViaEnginePreviewOnce
+  } catch {
+    $script:CommandQueueState = $failureState
+    $retryDelayMs = 3000
+    continue
+  } finally {
+    # Never reserve the PC while waiting to retry a claim or receipt.
+    # The durable intent/journals and quarantine veto remain authoritative.
+    if ($null -ne $executionCycle) { $executionCycle.Dispose() }
+    if ($retryDelayMs -gt 0) { Start-Sleep -Milliseconds $retryDelayMs }
+  }
+  $idleDelay = if ($proposalWait -gt 0 -and $proposalCycle) { [Math]::Max(200, 1200 - [int]$proposalCycle.ElapsedMilliseconds) } else { 1200 }
+  Wait-ProposalWake $idleDelay
+}
+} finally {
+if ($script:ExpressUiWatch) { $script:ExpressUiWatch.Dispose() }
+Close-ProposalWake
+Stop-DevExecutor
+Publish-DevExecutorView
+if ($script:MelPanel -and -not $script:MelPanel.IsDisposed) { $script:MelPanel.Close(); $script:MelPanel.Dispose() }
+if ($trayResources) {
+  try { $trayResources.notify.Visible = $false } catch {}
+  try { $trayResources.notify.Dispose() } catch {}
+  try { $trayResources.menu.Dispose() } catch {}
+  try { $trayResources.icon.Dispose() } catch {}
+  try { $trayResources.bitmap.Dispose() } catch {}
+}
+
+}
+) { throw "COMPUTER_RECORDED_OBSERVATION_INTENT" }
+      $archive = $script:ResultJournal + ".observation-recorded-" + $stored.token
+      if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($receiptPath)) -cne [Convert]::ToBase64String($encrypted)) { throw "COMPUTER_RECORDED_OBSERVATION_CHANGED" }
+      if (![IO.File]::Exists($archive)) { [IO.File]::Copy($receiptPath,$archive,$false) }
+      if (([IO.File]::GetAttributes($archive) -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) -or
+          [Convert]::ToBase64String([IO.File]::ReadAllBytes($archive)) -cne [Convert]::ToBase64String($encrypted) -or
+          [Convert]::ToBase64String([IO.File]::ReadAllBytes($intentPath)) -cne [Convert]::ToBase64String($intentCipher)) { throw "COMPUTER_RECORDED_OBSERVATION_CHANGED" }
+      $script:OwnedExecutionIntent = $stored
+    }
     # Retire an exactly owned generic intent while its acknowledged receipt
     # still exists. A crash before receipt deletion can only retry receipt
     # delivery, not execute the command again.
