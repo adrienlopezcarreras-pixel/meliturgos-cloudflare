@@ -656,8 +656,19 @@ Write-Output 'RESULT_JOURNAL_ACKNOWLEDGED_AND_REMOVED_BY_NEW_PROCESS'
   $orderArchive = $script:SignedReceiptJournal + '.acked-' + $orderId + '.bin'
   $script:OwnedExecutionIntent.token = '7'*32
   $script:SignedAck = @{status='acknowledged';request_id=$orderId;executed=$true}
+  # The generic ACK-order fixture above replaces the transport mock.
+  # Restore an isolated signed-only transport with strict route and ID checks.
+  function Invoke-MelJson {
+    param([string]$Path,[string]$Method,$Body,[int]$TimeoutSec)
+    $script:SignedNetworkCalls++
+    if ($Path -cne '/api/computer/v1/proposals/receipt' -or $Method -cne 'POST' -or
+        $Body.request_id -cne $orderId) { throw 'SIGNED_INTENT_ORDER_UNEXPECTED_REQUEST' }
+    return $script:SignedAck
+  }
+  $firstOrderCalls = $script:SignedNetworkCalls
   $script:SignedReceiptRetryAt = [DateTime]::MinValue
   if (Flush-SignedProposalReceipt) { throw 'SIGNED_INTENT_ORDER_MISMATCH_ACCEPTED' }
+  if ($script:SignedNetworkCalls -ne ($firstOrderCalls + 1)) { throw 'SIGNED_INTENT_ORDER_ACK_NOT_ATTEMPTED' }
   if (![IO.File]::Exists($intentPath) -or ![IO.File]::Exists($orderArchive) -or
       [Convert]::ToBase64String([IO.File]::ReadAllBytes($script:SignedReceiptJournal)) -cne $orderCipher) {
     throw 'SIGNED_INTENT_ORDER_EVIDENCE_LOST'
