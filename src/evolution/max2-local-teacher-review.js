@@ -144,6 +144,9 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
   if(!localTeacherEnabled(env)||!db?.prepare||signal?.aborted)return wait('MAX2_LOCAL_TEACHER_DISABLED');
   const messages=buildLocalTeacherMessages(job);
   if(!messages)return await requeueRedactedInspection({env,job,repository,runtimeLeaseOwner,signal});
+  const pendingBridge=job?.result_json?.teacher_bridge;
+  if(pendingBridge?.status!=='WAITING_TEACHER'||pendingBridge.review!=null)
+    return wait('MAX2_LOCAL_TEACHER_INSPECTION_REQUIRED');
   const policy=readMax2OneClickPolicy(env),control=await readAutonomyControl(db),intent=control.max2_one_click_intent;
   if(!max2OneClickIntentMatches(intent,control,policy))return wait('MAX2_LOCAL_TEACHER_OWNER_INTENT_REQUIRED');
   const spec=policy.modelSpecs[0],bridge=job.result_json.teacher_bridge,request=bridge.request;
@@ -164,6 +167,7 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
   }
   async function authorized(j){
    if(signal?.aborted||!localTeacherEnabled(env)||!isMax2LocalTeacherRequest(j)||j.status!=='WAITING_TEACHER'||
+      j.result_json.teacher_bridge.status!=='WAITING_TEACHER'||j.result_json.teacher_bridge.review!=null||
       await planSha256(JSON.stringify(j.result_json.teacher_bridge.request))!==requestDigest)return false;
    const c=await readAutonomyControl(db);
    if(!same(c.max2_one_click_intent,intent)||!max2OneClickIntentMatches(c.max2_one_click_intent,c,readMax2OneClickPolicy(env)))return false;
