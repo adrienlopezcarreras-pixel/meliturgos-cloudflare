@@ -8,8 +8,24 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 function Assert-Protection {
     $s = Get-MpComputerStatus
-    if (-not $s.AMServiceEnabled -or -not $s.AntivirusEnabled -or
-        -not $s.RealTimeProtectionEnabled -or $s.DefenderSignaturesOutOfDate) {
+    # Reject missing, ambiguous or non-Boolean status values rather than
+    # relying on PowerShell truthiness (e.g. the string "False").
+    if ($null -eq $s -or @($s).Count -ne 1) {
+        throw 'DEFENDER_PROTECTION_UNAVAILABLE_OR_STALE'
+    }
+    foreach ($name in @('AMServiceEnabled','AntivirusEnabled','RealTimeProtectionEnabled','DefenderSignaturesOutOfDate')) {
+        $p = $s.PSObject.Properties[$name]
+        if ($null -eq $p -or $p.Value -isnot [bool]) {
+            throw 'DEFENDER_PROTECTION_UNAVAILABLE_OR_STALE'
+        }
+        $expected = ($name -ne 'DefenderSignaturesOutOfDate')
+        if ($p.Value -ne $expected) {
+            throw 'DEFENDER_PROTECTION_UNAVAILABLE_OR_STALE'
+        }
+    }
+    $version = $s.PSObject.Properties['AntivirusSignatureVersion']
+    if ($null -eq $version -or $version.Value -isnot [string] -or
+        [string]::IsNullOrWhiteSpace($version.Value)) {
         throw 'DEFENDER_PROTECTION_UNAVAILABLE_OR_STALE'
     }
     return $s
@@ -27,6 +43,9 @@ function Read-CandidateHash {
     return $h.ToLowerInvariant()
 }
 $before = Assert-Protection
+if (@(Get-MpThreat | Where-Object { $_.IsActive }).Count -gt 0) {
+    throw 'DEFENDER_ACTIVE_THREAT'
+}
 # Establish the detection baseline before opening the candidate at all.
 $start = Get-Date
 $previous = @(Get-MpThreatDetection | ForEach-Object { [string]$_.DetectionID })
