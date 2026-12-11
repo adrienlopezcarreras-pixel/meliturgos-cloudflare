@@ -680,6 +680,37 @@ Write-Output 'RESULT_JOURNAL_ACKNOWLEDGED_AND_REMOVED_BY_NEW_PROCESS'
       [IO.File]::Exists($script:SignedReceiptJournal) -or ![IO.File]::Exists($orderArchive) -or
       $script:SignedNetworkCalls -ne $orderCalls) { throw 'SIGNED_INTENT_ORDER_NOT_RECONCILED' }
   Write-Host 'PASS: signed intent retirement precedes active receipt deletion; validated archive retained and no second network ACK.'
+  # Restart recovery requires exact already-recorded server proof AND
+  # matching encrypted local receipt/intent. A wrong proof changes no bytes.
+  $script:ResultJournal = Join-Path $root 'recorded-observation-restart.bin'
+  $script:OwnedExecutionIntent = $null
+  $recordId = '12345678-1234-1234-1234-123456789abc'
+  Start-ViaExecutionIntent 'generic' $recordId
+  $recordToken = $script:OwnedExecutionIntent.token
+  $recordIntentPath = $script:ResultJournal + '.intent'
+  Save-CommandResult @{command_id=$recordId;ok=$true;result=@{outputs=@(@{action='ui.snapshot'})}}
+  $recordCipher = [Convert]::ToBase64String([IO.File]::ReadAllBytes($script:ResultJournal))
+  $recordIntentCipher = [Convert]::ToBase64String([IO.File]::ReadAllBytes($recordIntentPath))
+  $script:OwnedExecutionIntent = $null
+  function Invoke-MelJson {
+    param([string]$Path,[string]$Method,$Body)
+    if ($Path -cne '/api/computer/v1/result' -or $Method -cne 'POST' -or
+        $Body.command_id -cne $recordId -or $Body.receipt_recovery -cne 'observation-archive-v1') { throw 'RECORDED_PROOF_UNEXPECTED_REQUEST' }
+    return $script:RecordedProof
+  }
+  $goodProof=@{ok=$true;already_recorded=$true;schema='mel.recorded-observation-ack.v1';command_id=$recordId;computer_id=$ComputerId;terminal_observation=$true;clearance_granted=$false}
+  $badProof=$goodProof.Clone()
+  $badProof.computer_id='wrong-device'
+  foreach ($proof in @(@{ok=$true},$badProof)) {
+    $script:RecordedProof=$proof
+    if (Flush-CommandResult) { throw 'RECORDED_OBSERVATION_BAD_PROOF_ACCEPTED' }
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($recordIntentPath)) -cne $recordIntentCipher -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($script:ResultJournal)) -cne $recordCipher) { throw 'RECORDED_OBSERVATION_EVIDENCE_CHANGED' }
+  }
+  $script:RecordedProof=$goodProof
+  if (!(Flush-CommandResult) -or [IO.File]::Exists($recordIntentPath) -or [IO.File]::Exists($script:ResultJournal) -or
+      [Convert]::ToBase64String([IO.File]::ReadAllBytes($script:ResultJournal+'.observation-recorded-'+$recordToken)) -cne $recordCipher) { throw 'RECORDED_OBSERVATION_RESTART_NOT_RECONCILED' }
+  Write-Host 'PASS: exact recorded observation recovered after restart; original ciphertext archived, no action replay.'
   # A separate PowerShell process must be unable to enter while the parent
   # owns the exclusive handle, then enter after disposal without unlinking.
   $gateAst = $ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Enter-ViaExecutionCycle'},$true)
