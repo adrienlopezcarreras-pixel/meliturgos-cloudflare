@@ -43,4 +43,32 @@ Assert-Error { Resolve-Fixture @($entry) @($package) {throw 'unavailable'} } 'PA
 Assert-Error { Resolve-Fixture @($entry) @($package) {'not xml'} } 'PACKAGED_APP_MANIFEST_UNAVAILABLE'
 Assert-Error { Resolve-Fixture @($entry) @($package) {[xml]'<Package><Applications><Application Id="editor"/></Applications></Package>'} } 'PACKAGED_APP_MANIFEST_ID_NOT_UNIQUE'
 Assert-Error { Resolve-Fixture @($entry) @($package) {[xml]'<Package><Applications><Application Id="Editor"/><Application Id="Editor"/></Applications></Package>'} } 'PACKAGED_APP_MANIFEST_ID_NOT_UNIQUE'
+
+. (Join-Path $PSScriptRoot '..\..\windows-companion\MEL-Packaged-Process-Identity.ps1')
+$proof=[pscustomobject]@{
+    ProcessId=[uint32]42
+    CreationFileTime=[long]12345
+    AppUserModelId=$result.app_user_model_id
+    PackageFullName=$result.package_full_name
+}
+if (-not (Test-MelPackagedIdentityEvidence $result $proof)) { throw 'PACKAGED_PROCESS_EVIDENCE_MATCH_FAILED' }
+foreach ($field in @('AppUserModelId','PackageFullName','ProcessId','CreationFileTime')) {
+    $wrongProof=$proof.PSObject.Copy()
+    switch ($field) {
+        'AppUserModelId' { $wrongProof.$field='Other.App_abcdefghijklm!Editor' }
+        'PackageFullName' { $wrongProof.$field='Other.Package' }
+        'ProcessId' { $wrongProof.$field=[uint32]0 }
+        'CreationFileTime' { $wrongProof.$field=[long]0 }
+    }
+    if (Test-MelPackagedIdentityEvidence $result $wrongProof) { throw "PACKAGED_PROCESS_MISMATCH_ACCEPTED:$field" }
+}
+if (Test-MelPackagedIdentityEvidence $result $null) { throw 'PACKAGED_PROCESS_EMPTY_EVIDENCE_ACCEPTED' }
+$untrusted=$result.PSObject.Copy()
+$untrusted.control_authorized=$true
+if (Test-MelPackagedIdentityEvidence $untrusted $proof) { throw 'PACKAGED_PROCESS_FORGED_AUTHORIZATION_ACCEPTED' }
+# Invoke real native query against the test host itself: no launch, no external process.
+$native=Get-MelOwnPackagedProcessIdentity -ProcessId ([uint32]$PID)
+if ($null -ne $native -and ($native.ProcessId -ne $PID -or $native.CreationFileTime -le 0)) { throw 'PACKAGED_NATIVE_SELF_EVIDENCE_INVALID' }
+if ($null -ne (Get-MelOwnPackagedProcessIdentity -ProcessId 0)) { throw 'PACKAGED_NATIVE_ZERO_PID_ACCEPTED' }
+
 Write-Output 'COMPANION_PACKAGED_IDENTITY_FIXTURES_OK'
