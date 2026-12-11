@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$AppName,[switch]$FixtureOnly,[switch]$ListEligible)
+param([string]$AppName,[switch]$FixtureOnly,[switch]$ListEligible,[long]$VerifyWindowHandle)
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'MEL-Packaged-Catalog.ps1')
 . (Join-Path $PSScriptRoot 'MEL-Packaged-Process-Identity.ps1')
@@ -102,6 +102,29 @@ function Invoke-LocalLaunchRecipe {
     [pscustomobject]@{schema='mel.packaged-local-launch.v1';state=$state;
         activation_attempted=$attempted;control_tested=$false;authorization_granted=$false}
 }
+# Owner-local read-only proof. Not a grant and not a control endpoint.
+function Invoke-LocalWindowIdentityRecipe {
+    param([string]$Name,[IntPtr]$WindowHandle,[scriptblock]$ReadIdentity,[scriptblock]$VerifyDirectWindow)
+    $state='window_identity_unverified'
+    if ($WindowHandle -ne [IntPtr]::Zero) {
+        try {
+            $initialRegistration=& $ReadIdentity $Name
+            if (Test-LocalLaunchRegistration $initialRegistration) {
+                $initialVerified=& $VerifyDirectWindow $WindowHandle $initialRegistration
+                if ($initialVerified -isnot [bool] -or -not $initialVerified) { throw 'WINDOW_IDENTITY_INITIAL_UNVERIFIED' }
+                $freshRegistration=& $ReadIdentity $Name
+                if ((Test-LocalLaunchRegistration $freshRegistration) -and
+                    $freshRegistration.app_user_model_id -ceq $initialRegistration.app_user_model_id -and
+                    $freshRegistration.package_full_name -ceq $initialRegistration.package_full_name) {
+                    $verified=& $VerifyDirectWindow $WindowHandle $freshRegistration
+                    if ($verified -is [bool] -and $verified) { $state='direct_window_identity_verified' }
+                }
+            }
+        } catch { $state='window_identity_unverified' }
+    }
+    [pscustomobject]@{schema='mel.packaged-local-window.v1';state=$state;
+        activation_attempted=$false;control_tested=$false;authorization_granted=$false}
+}
 if ($FixtureOnly) {
     $fixtureRegistration=[pscustomobject]@{schema='mel.packaged-app-identity.v1';kind='packaged';control_authorized=$false;name='Fixture Paint';
         app_user_model_id='Fixture.App_abcdefghijklm!Editor';package_full_name='Fixture.App_1.0.0.0_x64__abcdefghijklm'}
@@ -173,8 +196,36 @@ if ($FixtureOnly) {
     if ($r.state -cne 'activation_unverified' -or -not $r.activation_attempted) {
         throw 'LOCAL_ACTIVATION_UNTYPED_PID_ACCEPTED'
     }
+    $windowRecipeHandle=[IntPtr]123
+    $windowRecipeCheck={param($h,$identity) $true}
+    $windowResult=Invoke-LocalWindowIdentityRecipe Fixture $windowRecipeHandle $read $windowRecipeCheck
+    if ($windowResult.state -cne 'direct_window_identity_verified' -or $windowResult.activation_attempted -or $windowResult.authorization_granted -or $windowResult.control_tested) { throw 'WINDOW_RECIPE_POSITIVE_FAILED' }
+    $windowResult=Invoke-LocalWindowIdentityRecipe Fixture ([IntPtr]::Zero) $read $windowRecipeCheck
+    if ($windowResult.state -cne 'window_identity_unverified') { throw 'WINDOW_RECIPE_ZERO_HANDLE_ACCEPTED' }
+    $windowResult=Invoke-LocalWindowIdentityRecipe Fixture $windowRecipeHandle $read {param($h,$identity) 'true'}
+    if ($windowResult.state -cne 'window_identity_unverified') { throw 'WINDOW_RECIPE_UNTYPED_PROOF_ACCEPTED' }
+    $windowRecipeCounter=@{reads=0}
+    $windowRecipeChanging={param($n) $windowRecipeCounter.reads++; $copy=$fixtureRegistration.PSObject.Copy(); if ($windowRecipeCounter.reads -gt 1) {$copy.package_full_name='changed'}; $copy}
+    $windowResult=Invoke-LocalWindowIdentityRecipe Fixture $windowRecipeHandle $windowRecipeChanging $windowRecipeCheck
+    if ($windowResult.state -cne 'window_identity_unverified') { throw 'WINDOW_RECIPE_CHANGED_PACKAGE_ACCEPTED' }
+    $windowRecipeCounter.reads=0
+    $windowRecipeStale={param($h,$identity) $windowRecipeCounter.reads++; return ($windowRecipeCounter.reads -eq 1)}
+    $windowResult=Invoke-LocalWindowIdentityRecipe Fixture $windowRecipeHandle $read $windowRecipeStale
+    if ($windowResult.state -cne 'window_identity_unverified') { throw 'WINDOW_RECIPE_STALE_WINDOW_ACCEPTED' }
     Initialize-MelLocalActivation
     Write-Output 'COMPANION_PACKAGED_LOCAL_LAUNCH_FIXTURES_OK'
+    return
+}
+if ($PSBoundParameters.ContainsKey('VerifyWindowHandle')) {
+    if ($ListEligible -or [string]::IsNullOrWhiteSpace($AppName) -or $VerifyWindowHandle -le 0) { throw 'WINDOW_RECIPE_ARGUMENT_INVALID' }
+    if (-not [Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) { throw 'WINDOW_RECIPE_INTERACTIVE_SESSION_REQUIRED' }
+    $report=Invoke-LocalWindowIdentityRecipe $AppName ([IntPtr]$VerifyWindowHandle) {
+        param($name) Get-MelPackagedAppIdentity -Name $name
+    } {
+        param($handle,$identity) Test-MelOwnDirectPackagedWindowEvidence -WindowHandle $handle -RegisteredIdentity $identity
+    }
+    $report | ConvertTo-Json -Compress
+    if ($report.state -cne 'direct_window_identity_verified') { exit 2 }
     return
 }
 if ($ListEligible) {
