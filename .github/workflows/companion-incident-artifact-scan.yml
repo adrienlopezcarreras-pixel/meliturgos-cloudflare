@@ -1,0 +1,67 @@
+name: companion-incident-artifact-scan
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/companion-incident-artifact-scan.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  scan-only:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Require existing, healthy Defender protection
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $status = Get-MpComputerStatus
+          if (!$status.AMServiceEnabled -or !$status.AntivirusEnabled -or !$status.RealTimeProtectionEnabled -or $status.DefenderSignaturesOutOfDate) {
+            throw 'DEFENDER_PROTECTION_UNAVAILABLE_OR_STALE'
+          }
+          if ((Get-MpPreference).DisableArchiveScanning) {
+            throw 'DEFENDER_ARCHIVE_SCAN_UNAVAILABLE'
+          }
+          if (@(Get-MpThreat | Where-Object { $_.IsActive }).Count) { throw 'DEFENDER_ACTIVE_THREAT' }
+          $baseline = @{ started_utc = [DateTime]::UtcNow.ToString('o'); ids = @(Get-MpThreatDetection | ForEach-Object { [string]$_.DetectionID }) }
+          $baseline | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'companion-review-baseline.json') -Encoding UTF8
+          Write-Host "Defender signature version: $($status.AntivirusSignatureVersion)"
+      - name: Fetch exact existing CI archive into disposable runner
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Join-Path $env:RUNNER_TEMP 'companion-incident-review.zip'
+          $url = 'https://api.github.com/repos/adrienlopezcarreras-pixel/meliturgos-cloudflare/actions/artifacts/16507127122/zip'
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
+          Invoke-WebRequest -UseBasicParsing -Uri $url -Headers $headers -OutFile $archive
+          if ((Get-Item -LiteralPath $archive).Length -gt 16MB) { throw 'ARCHIVE_SIZE_LIMIT' }
+          $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+          if ($hash -ine 'a7414232a1ec86212dc925f7b081b6d9cfa5d5792dc294e80797fb06832608f6') { throw 'ARCHIVE_DIGEST_MISMATCH' }
+      - name: Request archive scan without extracting or running any payload
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Join-Path $env:RUNNER_TEMP 'companion-incident-review.zip'
+          $baseline = Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'companion-review-baseline.json') -Raw | ConvertFrom-Json
+          $start = [DateTime]::Parse($baseline.started_utc).ToUniversalTime()
+          $prior = @($baseline.ids)
+          $before = Get-MpComputerStatus
+          if (!$before.AMServiceEnabled -or !$before.AntivirusEnabled -or !$before.RealTimeProtectionEnabled -or $before.DefenderSignaturesOutOfDate) {
+            throw 'DEFENDER_PROTECTION_UNAVAILABLE_OR_STALE'
+          }
+          if ((Get-MpPreference).DisableArchiveScanning) { throw 'DEFENDER_ARCHIVE_SCAN_UNAVAILABLE' }
+          Start-MpScan -ScanType CustomScan -ScanPath $archive
+          $after = Get-MpComputerStatus
+          if (!$after.AMServiceEnabled -or !$after.AntivirusEnabled -or !$after.RealTimeProtectionEnabled -or $after.DefenderSignaturesOutOfDate) {
+            throw 'DEFENDER_PROTECTION_UNAVAILABLE_OR_STALE'
+          }
+          $detections = @(Get-MpThreatDetection | Where-Object { ([string]$_.DetectionID -notin $prior) -or ($_.InitialDetectionTime.ToUniversalTime() -ge $start) })
+          if ($detections.Count -or @(Get-MpThreat | Where-Object { $_.IsActive }).Count) {
+            throw 'DEFENDER_DETECTION_DURING_REVIEW'
+          }
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine 'a7414232a1ec86212dc925f7b081b6d9cfa5d5792dc294e80797fb06832608f6') {
+            throw 'ARCHIVE_CHANGED'
+          }
+          Write-Host 'SCAN_REQUEST_OBSERVED; COMPLETION_NOT_INDEPENDENTLY_VERIFIED; MALWARE_CLEARANCE=false; RELEASE_APPROVED=false'
