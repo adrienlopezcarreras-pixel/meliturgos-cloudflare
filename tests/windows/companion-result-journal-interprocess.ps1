@@ -302,7 +302,13 @@ Write-Output 'RESULT_JOURNAL_ACKNOWLEDGED_AND_REMOVED_BY_NEW_PROCESS'
   # Simulate a process restart after the archive move and before retirement.
   $script:OwnedExecutionIntent=$null
   $script:LastGenericReceiptAckId=$null
-  $validRecoveryAck=$script:RecoveryAck
+  $validRecoveryAck=@{ok=$true;schema='mel.historical-observation-check.v1';command_id=$obsId;computer_id=$ComputerId;terminal_observation=$true;executed=$null;verified=$false;clearance_granted=$false}
+  function Invoke-MelJson {
+    param([string]$Path,[string]$Method,$Body)
+    if ($Path -cne '/api/computer/v1/result' -or $Method -cne 'POST' -or $Body.Count -ne 2 -or
+        $Body.command_id -cne $obsId -or $Body.receipt_recovery -cne 'historical-observation-check-v1') {throw 'OBSERVATION_RESTART_PRIVATE_PAYLOAD_SENT'}
+    return $script:RecoveryAck
+  }
   $script:RecoveryAck=@{ok=$true}
   if(Flush-CommandResult){throw 'OBSERVATION_RESTART_LEGACY_ACK_ACCEPTED'}
   if(-not [IO.File]::Exists($script:ResultJournal+'.intent')){throw 'OBSERVATION_RESTART_INTENT_LOST'}
@@ -317,6 +323,67 @@ Write-Output 'RESULT_JOURNAL_ACKNOWLEDGED_AND_REMOVED_BY_NEW_PROCESS'
   if([Convert]::ToBase64String([IO.File]::ReadAllBytes($obsArchive[0].FullName)) -cne $obsCipher){throw 'OBSERVATION_RESTART_EVIDENCE_CHANGED'}
   if(!(Flush-CommandResult)){throw 'OBSERVATION_ARCHIVE_BLOCKS_FUTURE_CLAIM'}
   Write-Host 'PASS: terminal read-only observation archived byte-identically, matching intent reconciled, no quarantine.'
+  # Recover an exact legacy observation only after independent server proof.
+  $script:ResultJournal=Join-Path $root 'legacy-observation.bin'
+  $legacyPath=$script:ResultJournal+'.quarantine-'+('f'*32)
+  $legacyIntent=@{schema='via.execution-intent.v1';device_id=$ComputerId;lane='generic';request_id=$obsId;token=('e'*32)}
+  Save-CommandResult @{command_id=$obsId;ok=$false;result=@{outputs=@(@{action='ui.snapshot';text='PRIVATE_LEGACY_FIXTURE'})}} $legacyPath
+  $legacyCipher=[Convert]::ToBase64String([IO.File]::ReadAllBytes($legacyPath))
+  $script:OwnedExecutionIntent=$null
+  $script:LastGenericReceiptAckId=$null
+  $script:LegacyProofCalls=0
+  $script:LegacyProof=@{ok=$true;schema='mel.historical-observation-check.v1';command_id=$obsId;computer_id=$ComputerId;terminal_observation=$true;executed=$null;verified=$false;clearance_granted=$false}
+  function Invoke-MelJson {
+    param([string]$Path,[string]$Method,$Body)
+    $script:LegacyProofCalls++
+    if ($Path -cne '/api/computer/v1/result' -or $Method -cne 'POST' -or $Body.Count -ne 2 -or
+        $Body.command_id -cne $obsId -or $Body.receipt_recovery -cne 'historical-observation-check-v1') {throw 'LEGACY_PROOF_PAYLOAD_INVALID'}
+    return $script:LegacyProof
+  }
+  if (Flush-CommandResult) {throw 'LEGACY_WITHOUT_INTENT_ACCEPTED'}
+  if ($script:LegacyProofCalls -ne 0) {throw 'LEGACY_WITHOUT_INTENT_SENT'}
+  Save-CommandResult $legacyIntent ($script:ResultJournal+'.intent')
+  $otherArchive=$script:ResultJournal+'.quarantine-'+('d'*32)
+  [IO.File]::Copy($legacyPath,$otherArchive)
+  if (Flush-CommandResult) {throw 'LEGACY_MULTIPLE_ARCHIVES_ACCEPTED'}
+  if ($script:LegacyProofCalls -ne 0) {throw 'LEGACY_MULTIPLE_ARCHIVES_SENT'}
+  [IO.File]::Delete($otherArchive) # fixture only
+  foreach ($case in @(
+    @{field='computer_id';value='wrong'},
+    @{field='command_id';value='wrong'},
+    @{field='terminal_observation';value='true'},
+    @{field='verified';value=$true},
+    @{field='clearance_granted';value=$true},
+    @{field='executed';value=$false}
+  )) {
+    $oldValue=$script:LegacyProof[$case.field]
+    $script:LegacyProof[$case.field]=$case.value
+    if (Flush-CommandResult) {throw 'LEGACY_BAD_PROOF_ACCEPTED'}
+    if (![IO.File]::Exists($legacyPath) -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($legacyPath)) -cne $legacyCipher) {throw 'LEGACY_BAD_PROOF_CHANGED_EVIDENCE'}
+    $script:LegacyProof[$case.field]=$oldValue
+  }
+  $script:LegacyProof.Remove('executed')
+  if (Flush-CommandResult) {throw 'LEGACY_MISSING_EXECUTED_ACCEPTED'}
+  $script:LegacyProof.executed=$null
+  $script:LegacyProof=$script:LegacyProof | ConvertTo-Json -Compress | ConvertFrom-Json
+  if (!(Flush-CommandResult)) {throw 'LEGACY_EXACT_OBSERVATION_BLOCKED'}
+  $legacyArchive=$script:ResultJournal+'.observation-archived-'+$legacyIntent.token
+  if ([IO.File]::Exists($legacyPath) -or ![IO.File]::Exists($legacyArchive) -or
+      [Convert]::ToBase64String([IO.File]::ReadAllBytes($legacyArchive)) -cne $legacyCipher) {throw 'LEGACY_ARCHIVE_EVIDENCE_CHANGED'}
+  # Crash after reclassification, before the durable intent is retired.
+  $script:OwnedExecutionIntent=$null
+  $script:LastGenericReceiptAckId=$null
+  $callsBefore=$script:LegacyProofCalls
+  $validProof=$script:LegacyProof
+  $script:LegacyProof=@{ok=$true}
+  if (Flush-CommandResult) {throw 'LEGACY_RESTART_AMBIGUOUS_ACK_ACCEPTED'}
+  if (![IO.File]::Exists($script:ResultJournal+'.intent')) {throw 'LEGACY_RESTART_INTENT_LOST'}
+  $script:LegacyProof=$validProof
+  if (!(Flush-CommandResult) -or $script:LegacyProofCalls -ne ($callsBefore+2)) {throw 'LEGACY_RESTART_READONLY_PROOF_FAILED'}
+  if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($legacyArchive)) -cne $legacyCipher) {throw 'LEGACY_RESTART_EVIDENCE_CHANGED'}
+  Complete-ViaExecutionIntent
+  if ([IO.File]::Exists($script:ResultJournal+'.intent') -or !(Flush-CommandResult)) {throw 'LEGACY_RECONCILIATION_NOT_RETIRED'}
+  Write-Host 'PASS: historical observation reclassified only with exact durable intent and read-only server proof; bytes preserved.'
   # Exercise the real signed receipt reader with DPAPI fixtures, no real network.
   $signedAst = $ast.Find({
     param($node)
