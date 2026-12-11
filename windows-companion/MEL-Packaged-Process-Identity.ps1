@@ -110,3 +110,59 @@ function Test-MelPackagedIdentityEvidence {
     return ([string]$ProcessEvidence.AppUserModelId -ceq [string]$RegisteredIdentity.app_user_model_id -and
             [string]$ProcessEvidence.PackageFullName -ceq [string]$RegisteredIdentity.package_full_name)
 }
+
+
+# Read-only evidence for a directly owned, visible, top-level window.
+# Hosted windows intentionally remain unverified: the host PID is not proof
+# of the application displayed inside it. No focus, input or grant changes.
+function Initialize-MelPackagedWindowEvidence {
+    if ('MelPackagedIdentity.WindowReader' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace MelPackagedIdentity {
+    public static class WindowReader {
+        [DllImport("user32.dll")] static extern bool IsWindow(IntPtr window);
+        [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+        [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint flags);
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+        public static uint ReadDirectOwner(IntPtr window) {
+            uint pid;
+            if (window==IntPtr.Zero || !IsWindow(window) || !IsWindowVisible(window) ||
+                GetAncestor(window,2)!=window || GetWindowThreadProcessId(window,out pid)==0) return 0;
+            return pid;
+        }
+    }
+}
+'@ -ErrorAction Stop
+}
+function Test-MelDirectPackagedWindowEvidence {
+    param([IntPtr]$WindowHandle,$RegisteredIdentity,
+        [Parameter(Mandatory=$true)][scriptblock]$ReadWindowOwner,
+        [Parameter(Mandatory=$true)][scriptblock]$ReadProcess)
+    if ($WindowHandle -eq [IntPtr]::Zero) { return $false }
+    try {
+        $ownerBefore=& $ReadWindowOwner $WindowHandle
+        if ($ownerBefore -isnot [uint32] -or $ownerBefore -eq 0) { return $false }
+        $firstEvidence=& $ReadProcess $ownerBefore
+        if (-not (Test-MelPackagedIdentityEvidence $RegisteredIdentity $firstEvidence) -or
+            $firstEvidence.ProcessId -ne $ownerBefore) { return $false }
+        $ownerAfter=& $ReadWindowOwner $WindowHandle
+        if ($ownerAfter -isnot [uint32] -or $ownerAfter -ne $ownerBefore) { return $false }
+        $secondEvidence=& $ReadProcess $ownerAfter
+        if (-not (Test-MelPackagedIdentityEvidence $RegisteredIdentity $secondEvidence) -or
+            $secondEvidence.ProcessId -ne $ownerAfter -or
+            $secondEvidence.CreationFileTime -ne $firstEvidence.CreationFileTime) { return $false }
+        $lastOwner=& $ReadWindowOwner $WindowHandle
+        return ($lastOwner -is [uint32] -and $lastOwner -eq $ownerBefore)
+    } catch { return $false }
+}
+function Test-MelOwnDirectPackagedWindowEvidence {
+    param([IntPtr]$WindowHandle,$RegisteredIdentity)
+    Initialize-MelPackagedWindowEvidence
+    Test-MelDirectPackagedWindowEvidence -WindowHandle $WindowHandle -RegisteredIdentity $RegisteredIdentity -ReadWindowOwner {
+        param($handle) [MelPackagedIdentity.WindowReader]::ReadDirectOwner($handle)
+    } -ReadProcess {
+        param($processId) Get-MelOwnPackagedProcessIdentity -ProcessId $processId
+    }
+}
