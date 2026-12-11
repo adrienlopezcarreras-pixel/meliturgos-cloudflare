@@ -872,6 +872,12 @@ jobs:
           if ($before -cne $after) { throw 'WINDOWS_LOCAL_SIGN_FIXTURE_CHANGED_STAGE' }
           Write-Host 'WINDOWS_LOCAL_SIGN_NEGATIVE_TESTS=6/6'
 
+      - name: Qualify local historical receipt inventory
+        shell: powershell
+        run: |
+          $result = & .\scripts\inspect-windows-release-quarantine.ps1 -FixtureOnly
+          if ($result -cne 'WINDOWS_HISTORICAL_RECEIPT_INVENTORY_FIXTURES_OK') { throw 'WINDOWS_HISTORICAL_RECEIPT_INVENTORY_FAILED' }
+
       - name: Qualify read-only owner signing preflight
         shell: powershell
         run: |
