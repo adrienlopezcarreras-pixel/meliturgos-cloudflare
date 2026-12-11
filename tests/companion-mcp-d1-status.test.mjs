@@ -235,3 +235,25 @@ test('supervision aggregate refuses to claim health from absent or truncated obs
   assert.ok(!JSON.stringify(devices).includes('PRIVATE_PATH_OR_COMMAND'));
   assert.equal(devices.at(-1).receipt_delivery,'journal_unavailable');
 });
+
+test('supervision does not report ONLINE while a fresh engine queue blocks observations', async () => {
+  const { readCompanionSupervision } = await import('../src/diagnostics/companion-supervision.js');
+  const now=1800000000000;
+  const pc={platform:'windows',last_seen_at:now-1,engine_seen:now-1,command_queue_seen:now-1};
+  for (const command_queue_state of ['receipt_pending','execution_intent_pending','local_slot_quarantined',
+    'journal_read_failed','journal_delivery_failed','journal_cleanup_failed','execution_cycle_unavailable']) {
+    const result=await readCompanionSupervision({DB:fakeDb([{...pc,command_queue_state}])},{now});
+    assert.equal(result.state,'DEGRADED');
+    assert.equal(result.counts.engine_online,1);
+    assert.equal(result.blocked_queues,1);
+    assert.equal(result.via.state,'UNVERIFIED');
+  }
+  const healthy=await readCompanionSupervision({DB:fakeDb([{...pc,command_queue_state:'idle'}])},{now});
+  assert.equal(healthy.state,'ONLINE');
+  assert.ok(!Object.hasOwn(healthy,'blocked_queues'));
+  const stopped=await readCompanionSupervision({DB:fakeDb([{...pc,halted:1,command_queue_state:'execution_intent_pending'}])},{now});
+  assert.equal(stopped.state,'HALTED');
+  assert.ok(!Object.hasOwn(stopped,'blocked_queues'));
+  const partial=await readCompanionSupervision({DB:fakeDb(Array.from({length:21},()=>({...pc,command_queue_state:'execution_intent_pending'})))},{now});
+  assert.equal(partial.state,'PARTIAL');
+});
