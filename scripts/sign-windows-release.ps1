@@ -6,6 +6,7 @@ param(
   [string]$ExpectedStageProofSha256 = "",
   [string]$ExpectedSignedEngineSha256 = "",
   [string]$ExpectedSignerThumbprint = "",
+  [string]$InstalledExe = "",
   [switch]$EngineOnly,
   [switch]$PreserveSignedEngine
 )
@@ -15,11 +16,15 @@ Set-StrictMode -Version Latest
 
 if (-not (Test-Path -LiteralPath $StageDir -PathType Container)) { throw "WINDOWS_SIGN_STAGE_MISSING" }
 if ($UseCurrentUserCertificate) {
-  if ($PfxBase64 -or $PfxPassword -or -not $PreserveSignedEngine -or $EngineOnly) { throw 'WINDOWS_SIGN_LOCAL_MODE_CONFLICT' }
-  if ($ExpectedStageProofSha256 -cnotmatch '^[0-9a-f]{64}$' -or
-      $ExpectedSignedEngineSha256 -cnotmatch '^[0-9a-f]{64}$') { throw 'WINDOWS_SIGN_LOCAL_DIGESTS_REQUIRED' }
+  if ($PfxBase64 -or $PfxPassword -or ([bool]$PreserveSignedEngine -eq [bool]$EngineOnly)) { throw 'WINDOWS_SIGN_LOCAL_MODE_CONFLICT' }
+  if ($ExpectedStageProofSha256 -cnotmatch '^[0-9a-f]{64}$') { throw 'WINDOWS_SIGN_LOCAL_DIGESTS_REQUIRED' }
+  if ($EngineOnly) {
+    if ($ExpectedSignedEngineSha256 -or [string]::IsNullOrWhiteSpace($InstalledExe)) { throw 'WINDOWS_SIGN_LOCAL_ENGINE_INPUT_REQUIRED' }
+  } elseif ($ExpectedSignedEngineSha256 -cnotmatch '^[0-9a-f]{64}$') {
+    throw 'WINDOWS_SIGN_LOCAL_DIGESTS_REQUIRED'
+  } elseif ($InstalledExe) { throw 'WINDOWS_SIGN_LOCAL_MODE_CONFLICT' }
 } else {
-  if ($ExpectedStageProofSha256 -or $ExpectedSignedEngineSha256) { throw 'WINDOWS_SIGN_LOCAL_MODE_CONFLICT' }
+  if ($ExpectedStageProofSha256 -or $ExpectedSignedEngineSha256 -or $InstalledExe) { throw 'WINDOWS_SIGN_LOCAL_MODE_CONFLICT' }
   if ([string]::IsNullOrWhiteSpace($PfxBase64)) { throw "WINDOWS_SIGN_PFX_MISSING" }
   if ([string]::IsNullOrWhiteSpace($PfxPassword)) { throw "WINDOWS_SIGN_PASSWORD_MISSING" }
 }
@@ -63,18 +68,43 @@ if ($UseCurrentUserCertificate) {
         -not $aliases.Add($record.name)) { throw 'WINDOWS_SIGN_LOCAL_INVENTORY_INVALID' }
     $records.Add($record.name, $record.sha256)
   }
+  if (-not $records.ContainsKey($engineName)) { throw 'WINDOWS_SIGN_LOCAL_INVENTORY_INVALID' }
+  $originalEngineHash = $records[$engineName]
   $actual = @(Get-ChildItem -LiteralPath $stage.FullName -Force)
   if ($actual.Count -ne $records.Count -or $records.Count -eq 0) { throw 'WINDOWS_SIGN_LOCAL_INVENTORY_INVALID' }
   foreach ($file in $actual) {
     if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
         -not $records.ContainsKey($file.Name)) { throw 'WINDOWS_SIGN_LOCAL_INVENTORY_INVALID' }
-    $expected = if ($file.Name -ceq $engineName) { $ExpectedSignedEngineSha256 } else { $records[$file.Name] }
+    $expected = if ($PreserveSignedEngine -and $file.Name -ceq $engineName) { $ExpectedSignedEngineSha256 } else { $records[$file.Name] }
     if ((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected) {
       throw "WINDOWS_SIGN_LOCAL_INPUT_CHANGED:$($file.Name)"
     }
     [void]$records.Remove($file.Name)
   }
   if ($records.Count -ne 0) { throw 'WINDOWS_SIGN_LOCAL_INVENTORY_INVALID' }
+}
+
+$unsignedEngineBytes = $null
+$unsignedEngineHash = $null
+if ($UseCurrentUserCertificate -and $EngineOnly) {
+  # Explicit pin supplied independently by the owner; an observed signer
+  # alone is never authorization. The current installed publisher must match.
+  $installed = Get-Item -LiteralPath $InstalledExe -Force
+  if ($installed.PSIsContainer -or $installed.Extension -ine '.exe' -or
+      ($installed.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+      $installed.Directory.FullName -ieq $stage.FullName) { throw 'WINDOWS_SIGN_LOCAL_INSTALLED_EXE_INVALID' }
+  $installedSignature = Get-AuthenticodeSignature -LiteralPath $installed.FullName
+  if ($installedSignature.Status -ne 'Valid' -or $null -eq $installedSignature.SignerCertificate -or
+      $installedSignature.SignerCertificate.Thumbprint.ToUpperInvariant() -cne $ExpectedSignerThumbprint) {
+    throw 'WINDOWS_SIGN_LOCAL_INSTALLED_PUBLISHER_MISMATCH'
+  }
+  $engine = $targets[0]
+  if ($engine.Length -gt 4MB -or (Get-AuthenticodeSignature -LiteralPath $engine.FullName).Status -ne 'NotSigned') {
+    throw 'WINDOWS_SIGN_LOCAL_ENGINE_NOT_UNSIGNED'
+  }
+  $unsignedEngineBytes = [IO.File]::ReadAllBytes($engine.FullName)
+  $unsignedEngineHash = (Get-FileHash -LiteralPath $engine.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($unsignedEngineHash -cne $originalEngineHash) { throw 'WINDOWS_SIGN_LOCAL_ENGINE_SOURCE_CHANGED' }
 }
 
 $engineHashBefore = $null
@@ -130,6 +160,16 @@ try {
         $sig.SignerCertificate.Thumbprint.ToUpperInvariant() -cne $ExpectedSignerThumbprint) {
       throw 'WINDOWS_SIGN_POST_VERIFY_FAILED'
     }
+  }
+  if ($null -ne $unsignedEngineBytes) {
+    $signedBytes = [IO.File]::ReadAllBytes($engine.FullName)
+    $sha256 = [Security.Cryptography.SHA256]::Create()
+    try {
+      if ($signedBytes.Length -le $unsignedEngineBytes.Length -or
+          [BitConverter]::ToString($sha256.ComputeHash($signedBytes,0,$unsignedEngineBytes.Length)).Replace('-','').ToLowerInvariant() -cne $unsignedEngineHash) {
+        throw 'WINDOWS_SIGN_LOCAL_ENGINE_PREFIX_CHANGED'
+      }
+    } finally { $sha256.Dispose() }
   }
   if ($PreserveSignedEngine -and (Get-FileHash -LiteralPath $engine.FullName -Algorithm SHA256).Hash -cne $engineHashBefore) {
     throw 'WINDOWS_SIGN_EMBEDDED_ENGINE_CHANGED'
