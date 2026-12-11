@@ -355,7 +355,7 @@ test('guarded Firefox text context is included in signed payload and idempotency
 
 test('fresh unresolved journal blocks active MCP observations without inserting a command', async () => {
   const blocked = ['receipt_pending', 'execution_intent_pending', 'local_slot_quarantined',
-    'historical_quarantine', 'journal_read_failed', 'journal_delivery_failed',
+    'journal_read_failed', 'journal_delivery_failed',
     'journal_cleanup_failed', 'execution_cycle_unavailable'];
   const now = Date.now();
   const metadata = { remote_access_enabled: true, engine_heartbeat_at: now,
@@ -382,11 +382,16 @@ test('fresh unresolved journal blocks active MCP observations without inserting 
   assert.equal(heartbeat.event_source, 'heartbeat');
   assert.deepEqual(heartbeat.snapshot, {});
   assert.equal(inserts, 0);
+  // An archival-only quarantine must not prevent a new observation request.
+  // This asserts admission to the normal queue, not execution or replay.
+  metadata.command_queue_diag = { state: 'historical_quarantine', received_at: now };
+  await assert.rejects(observe({ include_screenshot: false }), reachedQueue);
+  assert.equal(inserts, 1);
   for (const diag of [{ state: 'receipt_pending', received_at: now - 60_000 },
     { state: 'idle', received_at: now }, { state: 'receipt_pending', received_at: now + 60_000 },
     { state: 'receipt_pending', received_at: 'invalid' }, undefined]) {
     metadata.command_queue_diag = diag;
     await assert.rejects(observe({}), reachedQueue);
   }
-  assert.equal(inserts, 5);
+  assert.equal(inserts, 6);
 });
