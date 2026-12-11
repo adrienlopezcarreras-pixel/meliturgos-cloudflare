@@ -6962,7 +6962,83 @@ function Flush-CommandResult {
     try {
       if ($quarantine.MoveNext()) {
         $script:CommandQueueState = "historical_quarantine"
-        return $false
+        $legacyPath = [string]$quarantine.Current
+        # A second unresolved archive cannot be silently ignored.
+        if ($quarantine.MoveNext()) { return $false }
+        # The existing execution-cycle lease serializes both lanes. Recover
+        # only an exact old observation with its original durable intent.
+        # Neither an inventory nor a local claimed action is authorization.
+        if ([IO.Path]::GetFileName($legacyPath) -cnotmatch ('^'+[regex]::Escape($journalLeaf)+'\.quarantine-[a-f0-9]{32}$')) { return $false }
+        for ($dir=[IO.DirectoryInfo]::new($journalFolder);$null -ne $dir;$dir=$dir.Parent) {
+          if (!$dir.Exists -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+        }
+        try {
+          [void][IO.File]::GetAttributes($script:ResultJournal)
+          return $false
+        } catch {
+          if ($_.Exception.GetBaseException() -isnot [IO.FileNotFoundException]) { return $false }
+        }
+        $intentPath = $script:ResultJournal + ".intent"
+        if (-not [IO.File]::Exists($intentPath)) { return $false }
+        foreach ($candidatePath in @($legacyPath,$intentPath)) {
+          $info=[IO.FileInfo]::new($candidatePath)
+          if (!$info.Exists -or ($info.Attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) -or
+              $info.Length -le 0 -or $info.Length -gt 16777216) { return $false }
+        }
+        $intentCipher=[IO.File]::ReadAllBytes($intentPath)
+        $legacyCipher=[IO.File]::ReadAllBytes($legacyPath)
+        if ($intentCipher.Length -gt 65536 -or $legacyCipher.Length -gt 16777216) { return $false }
+        $intentPlain=[Security.Cryptography.ProtectedData]::Unprotect($intentCipher,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+        $legacyPlain=$null
+        try {
+          $stored=[Text.Encoding]::UTF8.GetString($intentPlain) | ConvertFrom-Json
+          $legacyPlain=[Security.Cryptography.ProtectedData]::Unprotect($legacyCipher,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+          $legacy=[Text.Encoding]::UTF8.GetString($legacyPlain) | ConvertFrom-Json
+        } finally {
+          [Array]::Clear($intentPlain,0,$intentPlain.Length)
+          if ($null -ne $legacyPlain) { [Array]::Clear($legacyPlain,0,$legacyPlain.Length) }
+        }
+        if ($null -eq $stored -or $stored -is [array] -or $stored.schema -isnot [string] -or $stored.schema -cne "via.execution-intent.v1" -or
+            $stored.device_id -isnot [string] -or $stored.device_id -cne $ComputerId -or
+            $stored.lane -isnot [string] -or $stored.lane -cne "generic" -or
+            $stored.request_id -isnot [string] -or $stored.request_id -cnotmatch '^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$' -or
+            $stored.token -isnot [string] -or $stored.token -cnotmatch '^[a-f0-9]{32}$') { return $false }
+        if ($null -ne $script:OwnedExecutionIntent) {
+          $owned=$script:OwnedExecutionIntent
+          if ($owned.schema -cne $stored.schema -or $owned.device_id -cne $stored.device_id -or $owned.lane -cne $stored.lane -or
+              $owned.request_id -cne $stored.request_id -or $owned.token -cne $stored.token) { return $false }
+        }
+        if ($null -eq $legacy -or $legacy -is [array] -or $legacy.command_id -isnot [string] -or
+            $legacy.command_id -cne $stored.request_id -or $legacy.ok -isnot [bool] -or
+            $null -eq $legacy.result -or $legacy.result.outputs -isnot [array] -or $legacy.result.outputs.Count -ne 1 -or
+            $null -eq $legacy.result.outputs[0] -or $legacy.result.outputs[0].action -isnot [string] -or
+            $legacy.result.outputs[0].action -cne "ui.snapshot") { return $false }
+        # The read-only server proof includes only the command identifier.
+        # Never upload the legacy result, retry the action or accept an ACK
+        # that claims execution or grants clearance.
+        $proof = Invoke-MelJson -Path "/api/computer/v1/result" -Method "POST" -Body @{
+          command_id=$stored.request_id;receipt_recovery="historical-observation-check-v1"
+        }
+        if ($null -eq $proof -or $proof -is [array]) { return $false }
+        $hasExecuted=if ($proof -is [System.Collections.IDictionary]) { $proof.Contains("executed") } else { $null -ne $proof.PSObject.Properties["executed"] }
+        if (!$hasExecuted -or $null -ne $proof.executed -or $proof.ok -isnot [bool] -or !$proof.ok -or
+            $proof.schema -isnot [string] -or $proof.schema -cne "mel.historical-observation-check.v1" -or
+            $proof.command_id -isnot [string] -or $proof.command_id -cne $stored.request_id -or
+            $proof.computer_id -isnot [string] -or $proof.computer_id -cne $ComputerId -or
+            $proof.terminal_observation -isnot [bool] -or !$proof.terminal_observation -or
+            $proof.verified -isnot [bool] -or $proof.verified -or
+            $proof.clearance_granted -isnot [bool] -or $proof.clearance_granted) { return $false }
+        # Keep the original encrypted bytes, and never overwrite an archive.
+        # The existing observation-archive recovery path remains restart-safe
+        # if the process exits between this move and intent retirement.
+        if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($legacyPath)) -cne [Convert]::ToBase64String($legacyCipher) -or
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($intentPath)) -cne [Convert]::ToBase64String($intentCipher)) { return $false }
+        $archive=$script:ResultJournal + ".observation-archived-" + $stored.token
+        [IO.File]::Move($legacyPath,$archive)
+        $script:OwnedExecutionIntent=$stored
+        $script:LastGenericReceiptAckId=$stored.request_id
+        $script:CommandQueueState="completed"
+        return $true
       }
     } finally { $quarantine.Dispose() }
   } catch {
