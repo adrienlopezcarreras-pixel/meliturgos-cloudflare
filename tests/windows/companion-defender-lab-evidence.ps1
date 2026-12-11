@@ -8,13 +8,22 @@ $fixture = Join-Path $root 'fixture.exe'
 $state = @{ mode='clean'; reads=0; scans=0; statusReads=0 }
 function Get-MpComputerStatus {
     $state.statusReads++
-    [pscustomobject]@{
+    if ($state.mode -eq 'missing-status') { return }
+    $status = [pscustomobject]@{
         AMServiceEnabled = $true
         AntivirusEnabled = ($state.mode -ne 'disabled')
         RealTimeProtectionEnabled = ($state.mode -ne 'disabled' -and -not ($state.mode -eq 'late-disabled' -and $state.statusReads -ge 3))
         DefenderSignaturesOutOfDate = ($state.mode -eq 'stale')
         AntivirusSignatureVersion = 'fixture'
     }
+    switch ($state.mode) {
+        'null-stale' { $status.DefenderSignaturesOutOfDate = $null }
+        'string-enabled' { $status.RealTimeProtectionEnabled = 'False' }
+        'missing-property' { $status.PSObject.Properties.Remove('DefenderSignaturesOutOfDate') }
+        'empty-version' { $status.AntivirusSignatureVersion = ' ' }
+        'multiple-status' { $status; $status; return }
+    }
+    $status
 }
 function Get-MpThreatDetection {
     $state.reads++
@@ -24,7 +33,7 @@ function Get-MpThreatDetection {
     }
 }
 function Get-MpThreat {
-    if ($state.mode -eq 'active') { [pscustomobject]@{ IsActive=$true } }
+    if ($state.mode -eq 'active' -or ($state.mode -eq 'new-active' -and $state.scans -gt 0)) { [pscustomobject]@{ IsActive=$true } }
 }
 function Start-MpScan {
     param([string]$ScanType,[string]$ScanPath)
@@ -65,8 +74,12 @@ try {
     Expect-Rejection 'detection' 'DEFENDER_DETECTION_DURING_REVIEW'
     Expect-Rejection 'late-detection' 'DEFENDER_DETECTION_DURING_REVIEW'
     Expect-Rejection 'late-disabled' 'DEFENDER_PROTECTION_UNAVAILABLE_OR_STALE'
-    Expect-Rejection 'active' 'DEFENDER_ACTIVE_THREAT'
+    Expect-Rejection 'active' 'DEFENDER_ACTIVE_THREAT' $false
+    Expect-Rejection 'new-active' 'DEFENDER_ACTIVE_THREAT'
+    foreach ($mode in @('missing-status','null-stale','string-enabled','missing-property','empty-version','multiple-status')) {
+        Expect-Rejection $mode 'DEFENDER_PROTECTION_UNAVAILABLE_OR_STALE' $false
+    }
     Expect-Rejection 'changed' 'CANDIDATE_HASH_MISMATCH'
     Expect-Rejection 'scan-failed' 'FIXTURE_SCAN_ERROR'
-    Write-Host 'DEFENDER_LAB_CONTRACT: 10/10'
+    Write-Host 'DEFENDER_LAB_CONTRACT: 17/17'
 } finally { Remove-Item -LiteralPath $root -Recurse -Force }
