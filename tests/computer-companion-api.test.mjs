@@ -1132,6 +1132,48 @@ test('opted-in expired single snapshot archives without accepting result; other 
  }finally{DB.close();}
 });
 
+test('historical observation check is device-bound, strictly read-only and never ingests results',async()=>{
+ const DB=sqliteD1();
+ try{
+  const env={DB,MELITURGOS_USER:'adrien',MELITURGOS_PASSWORD:'test'}, device='pc-historical-check';
+  const code=(await (await maybeHandleComputerApi(ownerRequest('/api/computer/v1/pair-code','POST',{}),env)).json()).code;
+  const pair=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/pair',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({pair_code:code,computer_id:device,platform:'windows'})}),env);
+  assert.equal(pair.status,200);
+  const {token}=await pair.json(),now=Date.now();
+  const plan={schema:'mel.devices.computer-use.v1',steps:[{action:'ui.snapshot'}]};
+  const cases=[
+   [device,plan,'FAILED','COMPUTER_AGENT_TIMEOUT',null,true],
+   [device,plan,'FAILED','COMPUTER_COMMAND_CANCELLED',null,true],
+   [device,plan,'RUNNING',null,null,false],
+   [device,plan,'SUCCEEDED',null,'{}',false],
+   [device,{...plan,steps:[{action:'system.exec'}]},'FAILED','COMPUTER_AGENT_TIMEOUT',null,false],
+   [device,{...plan,cleanup_on_completion:true},'FAILED','COMPUTER_AGENT_TIMEOUT',null,false],
+   [device,{...plan,steps:[{action:'ui.snapshot'},{action:'ui.snapshot'}]},'FAILED','COMPUTER_AGENT_TIMEOUT',null,false],
+   [device,plan,'FAILED','COMPUTER_AGENT_TIMEOUT','{}',false],
+   [device,plan,'FAILED','OTHER_FAILURE',null,false],
+   ['different-device',plan,'FAILED','COMPUTER_AGENT_TIMEOUT',null,false]
+  ];
+  const post=body=>maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/result',{method:'POST',headers:{authorization:'Bearer '+token,'x-mel-computer-id':device,'content-type':'application/json'},body:JSON.stringify(body)}),env);
+  for(const [index,[owner,p,status,error,stored,allowed]] of cases.entries()){
+   const id='00000000-0000-0000-0000-'+String(index+1).padStart(12,'0');
+   await DB.prepare('INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at,claimed_at,finished_at,result_json,error_code) VALUES(?,?,?,?,?,?,?,?,?,?)').bind(id,owner,'session',JSON.stringify(p),status,now-3000,now-2000,status==='RUNNING'?null:now-1000,stored,error).run();
+   const before=await DB.prepare('SELECT * FROM computer_commands WHERE id=?').bind(id).first();
+   const request={command_id:id,receipt_recovery:'historical-observation-check-v1'};
+   for(let n=0;n<2;n++){
+    const response=await post(request);
+    assert.equal(response.status,allowed?200:409);
+    if(allowed)assert.deepEqual(await response.json(),{ok:true,schema:'mel.historical-observation-check.v1',command_id:id,computer_id:device,terminal_observation:true,executed:null,verified:false,clearance_granted:false});
+    else assert.deepEqual(await response.json(),{ok:false,code:'COMPUTER_HISTORICAL_OBSERVATION_UNPROVEN'});
+   }
+   for(const extra of [{ok:true},{result:{outputs:[]}},{error_code:'OTHER'}])assert.equal((await post({...request,...extra})).status,400);
+   const after=await DB.prepare('SELECT * FROM computer_commands WHERE id=?').bind(id).first();
+   assert.deepEqual({...after},{...before});
+  }
+  assert.equal((await post({command_id:'00000000-0000-0000-0000-999999999999',receipt_recovery:'historical-observation-check-v1'})).status,409);
+  assert.equal((await post({command_id:' malformed ',receipt_recovery:'historical-observation-check-v1'})).status,400);
+ }finally{DB.close();}
+});
+
 test('queue diagnosis preserves the durable result before a claim and never contains the journal payload',async()=>{
  const companion=await readFile(new URL('../assets/MEL-Computer-Companion.ps1',import.meta.url),'utf8');
  const flush=companion.slice(companion.indexOf('function Flush-CommandResult {'),companion.indexOf('function Submit-CommandResult'));
