@@ -31,8 +31,9 @@ function Get-IntentIdentity($Intent,[string]$Device) {
         if ($null -eq $Intent.PSObject.Properties[$key] -or $Intent.$key -isnot [string]) {return $null}
     }
     if ($Intent.schema -cne 'via.execution-intent.v1' -or $Intent.device_id -cne $Device -or
-        $Intent.lane -cne 'generic' -or $Intent.request_id -cnotmatch '^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$' -or
-        $Intent.token -cnotmatch '^[a-f0-9]{32}$') {return $null}
+        $Intent.lane -cnotin @('generic','signed') -or $Intent.token -cnotmatch '^[a-f0-9]{32}$') {return $null}
+    if ($Intent.lane -ceq 'generic' -and $Intent.request_id -cnotmatch '^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$') {return $null}
+    if ($Intent.lane -ceq 'signed' -and $Intent.request_id -cnotmatch '^[a-f0-9]{32}$') {return $null}
     return $Intent.request_id
 }
 function Read-HistoricalReceiptFile([IO.FileInfo]$File,[string]$Lane='generic',[string]$Device='') {
@@ -60,7 +61,7 @@ function Read-HistoricalReceiptFile([IO.FileInfo]$File,[string]$Lane='generic',[
         $body=ConvertFrom-Json -InputObject ([Text.Encoding]::UTF8.GetString($plain)) -ErrorAction Stop
         if ($Lane -ceq 'intent') {
             $id=Get-IntentIdentity $body $Device
-            if ($null -ne $id) {$kind='generic_intent'}
+            if ($null -ne $id) {$kind=$body.lane+'_intent'}
         } elseif ($Lane -ceq 'signed') {
             if ($null -ne $body -and $null -ne $body.PSObject.Properties['schema'] -and $body.schema -ceq 'vi.companion.receipt.v1' -and
                 $null -ne $body.PSObject.Properties['computer_id'] -and $body.computer_id -ceq $Device -and
@@ -110,19 +111,24 @@ function Get-HistoricalInventory([string]$Directory,[string]$Id) {
 }
 # Local consistency only. No server proof, authority, retirement or replay.
 function Get-IntentConsistency([string]$Directory,[string]$Device,[object[]]$Receipts) {
-    $state='missing'; $matches=$false
+    $state='missing'; $matches=$false; $intentLane='unknown'; $signedMatches=$false
     $path=Join-Path $Directory ('result-'+$Device+'.bin.intent')
     try {
         $null=[IO.File]::GetAttributes($path)
         $intent=Read-HistoricalReceiptFile ([IO.FileInfo]::new($path)) 'intent' $Device
         $state=$intent.state
+        if ($intent.action_class -ceq 'generic_intent') {$intentLane='generic'}
+        elseif ($intent.action_class -ceq 'signed_intent') {$intentLane='signed'}
         $generic=@($Receipts | Where-Object {$_.lane -ceq 'generic'})
-        $matches=($intent.state -ceq 'identity_read' -and $generic.Count -eq 1 -and
+        $signed=@($Receipts | Where-Object {$_.lane -ceq 'signed'})
+        $matches=($intentLane -ceq 'generic' -and $state -ceq 'identity_read' -and $generic.Count -eq 1 -and
             $generic[0].state -ceq 'identity_read' -and $generic[0].command_id -ceq $intent.command_id)
+        $signedMatches=($intentLane -ceq 'signed' -and $state -ceq 'identity_read' -and $signed.Count -eq 1 -and
+            $signed[0].state -ceq 'identity_read' -and $signed[0].command_id -ceq $intent.command_id)
     } catch {
         if ($_.Exception.GetBaseException() -isnot [IO.FileNotFoundException]) {$state='unreadable'}
     }
-    [pscustomobject]@{state=$state;single_generic_identity_matches=[bool]$matches;reconciliation_authorized=$false}
+    [pscustomobject]@{state=$state;intent_lane=$intentLane;single_generic_identity_matches=[bool]$matches;single_signed_unverified_identity_matches=[bool]$signedMatches;reconciliation_authorized=$false}
 }
 if ($FixtureOnly) {
     if ($ComputerId) {throw 'FIXTURE_ARGUMENT_CONFLICT'}
@@ -178,6 +184,24 @@ if ($FixtureOnly) {
         $wrong=@([pscustomobject]@{lane='generic';state='identity_read';command_id='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'})
         if ((Get-IntentConsistency $dir $device $wrong).single_generic_identity_matches) {throw 'HISTORICAL_WRONG_INTENT_ACCEPTED'}
         if ((Get-IntentConsistency $dir 'other-device' @()).state -cne 'missing') {throw 'HISTORICAL_MISSING_INTENT_FAILED'}
+        # Synthetic signed intent: preserve the original fixture bytes.
+        $originalIntent=[IO.File]::ReadAllBytes($intentPath)
+        try {
+            $signedIntentBody=@{schema='via.execution-intent.v1';device_id=$device;lane='signed';request_id=$nonce;token=('e'*32)}
+            $signedBytes=[Text.Encoding]::UTF8.GetBytes(($signedIntentBody | ConvertTo-Json -Compress))
+            [IO.File]::WriteAllBytes($intentPath,[Security.Cryptography.ProtectedData]::Protect($signedBytes,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser))
+            $signedBefore=(Get-FileHash -LiteralPath $intentPath -Algorithm SHA256).Hash
+            $signedMatch=Get-IntentConsistency $dir $device $items
+            if ($signedMatch.intent_lane -cne 'signed' -or !$signedMatch.single_signed_unverified_identity_matches -or
+                $signedMatch.single_generic_identity_matches -or $signedMatch.reconciliation_authorized -or
+                ($signedMatch | ConvertTo-Json -Compress).Contains(('e'*32))) {throw 'HISTORICAL_SIGNED_INTENT_MATCH_FAILED'}
+            if ((Get-IntentConsistency $dir $device $observed).single_signed_unverified_identity_matches) {throw 'HISTORICAL_SIGNED_WRONG_LANE_ACCEPTED'}
+            if ((Get-IntentConsistency $dir $device @($signedObserved[0],$signedObserved[0])).single_signed_unverified_identity_matches) {throw 'HISTORICAL_SIGNED_MULTIPLE_ACCEPTED'}
+            $signedObject=[pscustomobject]$signedIntentBody
+            $signedObject.request_id=$id
+            if ($null -ne (Get-IntentIdentity $signedObject $device)) {throw 'HISTORICAL_SIGNED_INVALID_ID_ACCEPTED'}
+            if ($signedBefore -cne (Get-FileHash -LiteralPath $intentPath -Algorithm SHA256).Hash) {throw 'HISTORICAL_SIGNED_EVIDENCE_CHANGED'}
+        } finally {[IO.File]::WriteAllBytes($intentPath,$originalIntent)}
         $intentObject=[pscustomobject]$intentBody
         $intentObject.token='invalid'
         if ($null -ne (Get-IntentIdentity $intentObject $device)) {throw 'HISTORICAL_INVALID_INTENT_ACCEPTED'}
