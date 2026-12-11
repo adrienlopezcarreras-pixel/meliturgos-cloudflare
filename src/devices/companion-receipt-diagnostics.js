@@ -17,3 +17,11 @@ const RECEIPT_DELIVERY_STATES = new Set([
 ]);
 export const isCompanionQueueState = state => COMMAND_QUEUE_STATES.has(state);
 export const isCompanionReceiptDeliveryState = state => RECEIPT_DELIVERY_STATES.has(state);
+
+// Shared observation and supervision classification; no authorization effect.
+const OBSERVATION_BLOCKED_QUEUE_STATES = new Set([
+  "receipt_pending", "execution_intent_pending", "local_slot_quarantined",
+  "journal_read_failed", "journal_delivery_failed",
+  "journal_cleanup_failed", "execution_cycle_unavailable"
+]);
+export const isCompanionObservationBlockedQueueState = state => OBSERVATION_BLOCKED_QUEUE_STATES.has(state);
