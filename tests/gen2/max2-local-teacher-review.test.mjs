@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createTeacherReviewRequest} from '../../src/teachers/teacher-request.js';
 import {sqliteD1} from '../helpers/sqlite-d1.mjs';
 import {D1DevJobRepository} from '../../src/dev/d1-dev-job-repository.js';
 import {ensureCompanionSovereigntyTables} from '../../src/portability/companion-sovereignty-executor.js';
@@ -36,10 +37,16 @@ test('local Teacher requires exact inspected candidate and cannot accept bare or
   JSON.stringify({...answer,publish:true}),JSON.stringify({...answer,verdict:'APPROVED'})])
    assert.equal(parseLocalTeacherVerdict(bad),null);
 });
-async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer,terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false}={}){
+async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer,terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,receipt=false}={}){
  const db=sqliteD1();
  try{
   const at=Date.now(),canonical=new D1DevJobRepository(db),j=waiting();
+  if(redacted){
+   const b=j.result_json.teacher_bridge;
+   b.request.version=2;b.request.provenance.source='MEL_RUNTIME_CRON';
+   b.request.security.no_secret_exposure='[REDACTED]';b.evidence.runtime_generated=true;
+   if(receipt)j.result_json.max2_local_teacher_receipts=[{requestId:b.request.request_id}];
+  }
   const created=await canonical.create({id:j.id,requested_by:'mel-autonomy',goal:objective,optional_context:{roadmap_id:'TEST-LOCAL-TEACHER'}});
   const job=await canonical.update(j.id,{status:j.status,plan_json:j.plan_json,result_json:j.result_json},{expected:created});
   const env={DB:db,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true',
@@ -183,3 +190,42 @@ test('verified malformed responses have a bounded retry budget and never approve
  assert.equal(f.dispatches(),3);
  assert.equal((await f.canonical.get(f.job.id)).status,'WAITING_TEACHER');
 },{response:{verdict:'UNKNOWN',feedback:'No valid verdict from the model.'}}));
+
+test('real Teacher request constructor retains only a boolean security assertion and keeps secrets redacted',()=>{
+ const j=waiting(),b=j.result_json.teacher_bridge,r=b.request;
+ const council={status:'DEGRADED',degraded:true,degraded_reason:'NOT_ENOUGH_ZERO_COST_PROVIDERS',
+  phase:'STATE_OF_PLAY_BEFORE_DEVELOPMENT',teacher_required:true,council_ready_for_teacher:true,development_allowed:false};
+ const make=flag=>createTeacherReviewRequest({goal:r.objective,council,inspection:r.inspection,
+  spec:r.spec,candidate:r.candidate,provenance:{...r.provenance,source:'MEL_RUNTIME_CRON'},
+  security:{...r.security,no_secret_exposure:flag,token:'sensitive',nested:{no_secret_exposure:'sensitive'}}});
+ b.request=make(true);
+ assert.equal(b.request.security.no_secret_exposure,true);
+ assert.equal(b.request.security.token,'[REDACTED]');
+ assert.equal(b.request.security.nested.no_secret_exposure,'[REDACTED]');
+ assert.ok(buildLocalTeacherMessages(j));
+ for(const flag of [false,'sensitive',undefined]){
+  b.request=make(flag);
+  assert.notEqual(b.request.security.no_secret_exposure,true);
+  assert.equal(buildLocalTeacherMessages(j),null);
+ }
+});
+test('legacy redacted untouched request is archived and requeued with no model call',()=>fixture(async f=>{
+ const before=await f.canonical.get(f.job.id);
+ const out=await f.run();
+ assert.equal(out.kind,'LOCAL_TEACHER_STALE_ARCHIVED',JSON.stringify(out));
+ assert.equal(out.advanced,true);
+ assert.equal(f.dispatches(),0);
+ const after=await f.canonical.get(f.job.id);
+ assert.equal(after.status,'QUEUED');assert.equal(after.result_json.teacher_bridge,null);
+ const archived=after.result_json.teacher_bridge_history.at(-1);
+ assert.deepEqual(archived.request,before.result_json.teacher_bridge.request);
+ assert.equal(archived.stale_reason,'TEACHER_SECURITY_FLAG_REDACTED');
+ assert.equal(await verifyMax2LocalTeacherApprovalReceipt({env:f.env,job:after,intent:f.intent,policy:f.policy}),false);
+},{redacted:true}));
+test('redacted request with STOP, missing delegation or existing receipt never requeues or dispatches',async()=>{
+ for(const opts of [{stop:true},{withIntent:false},{receipt:true}])await fixture(async f=>{
+  const out=await f.run();
+  assert.equal(out.advanced,false,JSON.stringify(out));assert.equal(f.dispatches(),0);
+  assert.equal((await f.canonical.get(f.job.id)).status,'WAITING_TEACHER');
+ },{...opts,redacted:true});
+});
