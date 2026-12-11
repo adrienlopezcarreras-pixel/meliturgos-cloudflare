@@ -67,3 +67,34 @@ function Get-MelPackagedAppIdentity {
         Get-AppxPackageManifest -Package $registeredPackage.PackageFullName -ErrorAction Stop
     }
 }
+
+
+# Read-only owner-local inventory. Resolve every candidate against the entire
+# Start catalogue so a duplicate display name cannot silently select an app.
+function Get-MelPackagedAppInventory {
+    param(
+        [AllowEmptyCollection()][object[]]$StartEntries,
+        [AllowEmptyCollection()][object[]]$RegisteredPackages,
+        [Parameter(Mandatory=$true)][scriptblock]$ReadManifest
+    )
+    if (@($StartEntries).Count -gt 8192 -or @($RegisteredPackages).Count -gt 8192) {
+        throw 'PACKAGED_APP_INVENTORY_LIMIT'
+    }
+    $names=@($StartEntries | Where-Object {
+        [string]$_.AppID -cmatch '^[A-Za-z0-9][A-Za-z0-9.-]*_[a-z0-9]{13}![A-Za-z0-9][A-Za-z0-9.-]{0,63}$'
+    } | ForEach-Object { [string]$_.Name } | Sort-Object -Unique)
+    if ($names.Count -gt 512) { throw 'PACKAGED_APP_INVENTORY_LIMIT' }
+    foreach ($name in $names) {
+        try {
+            Resolve-MelPackagedAppIdentity -Name $name -StartEntries $StartEntries -RegisteredPackages $RegisteredPackages -ReadManifest $ReadManifest
+        } catch { continue }
+    }
+}
+function Get-MelLocalPackagedAppInventory {
+    $entries=@(Get-StartApps -ErrorAction Stop)
+    $packages=@(Get-AppxPackage -ErrorAction Stop)
+    Get-MelPackagedAppInventory -StartEntries $entries -RegisteredPackages $packages -ReadManifest {
+        param($registeredPackage)
+        Get-AppxPackageManifest -Package $registeredPackage.PackageFullName -ErrorAction Stop
+    }
+}
