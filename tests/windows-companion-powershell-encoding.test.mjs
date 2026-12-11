@@ -102,7 +102,8 @@ test('updater restores the previous EXE only after the new EXE was actually repl
   const catchBlock = update.slice(update.indexOf('} catch {\n  $upgradeError = $_'));
   assert.match(catchBlock, /if \(\$nativeReplaced\)\s*\{/);
   assert.ok(catchBlock.indexOf('if ($nativeReplaced)') < catchBlock.indexOf('Copy-Item -LiteralPath $backupExe'));
-  assert.match(catchBlock, /if \(!\$currentNative\.Count\) \{ Start-Process -FilePath \$installedExe/);
+  assert.match(catchBlock, /COMPANION_UPDATE_FAILED_NO_AUTOMATIC_RESTART/);
+  assert.doesNotMatch(catchBlock, /Start-Process\b/);
 });
 
 
