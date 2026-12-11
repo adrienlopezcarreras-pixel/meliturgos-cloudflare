@@ -6,7 +6,7 @@ import {D1DevJobRepository} from '../../src/dev/d1-dev-job-repository.js';
 import {ensureCompanionSovereigntyTables} from '../../src/portability/companion-sovereignty-executor.js';
 import {tryAcquireAutonomyRuntimeLease} from '../../src/evolution/autonomy-runtime-lease.js';
 import {readMax2OneClickPolicy,makeMax2OneClickIntent} from '../../src/evolution/max2-one-click-policy.js';
-import {buildLocalTeacherMessages,parseLocalTeacherVerdict,runMax2LocalTeacherReview,verifyMax2LocalTeacherApprovalReceipt} from '../../src/evolution/max2-local-teacher-review.js';
+import {hasUsableMax2TeacherInspection,buildLocalTeacherMessages,parseLocalTeacherVerdict,runMax2LocalTeacherReview,verifyMax2LocalTeacherApprovalReceipt} from '../../src/evolution/max2-local-teacher-review.js';
 
 const sha='a'.repeat(40),candidate='b'.repeat(40),model='qwen2.5:1.5b',modelDigest='d'.repeat(64);
 const objective='Change only src/test.js and add a regression test for duplicate events.';
@@ -58,17 +58,19 @@ test('existing in-budget Teacher inputs stay identical and oversized mandatory e
  r.objective='"'.repeat(1500);
  assert.equal(buildLocalTeacherMessages(j),null);
 });
-async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer,terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false}={}){
+async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer,terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false}={}){
  const db=sqliteD1();
  try{
   const at=Date.now(),canonical=new D1DevJobRepository(db),j=waiting();
-  if(redacted){
+  if(redacted||incompleteInspection){
    const b=j.result_json.teacher_bridge;
    b.request.version=2;b.request.provenance.source='MEL_RUNTIME_CRON';
-   b.request.security.no_secret_exposure='[REDACTED]';b.evidence.runtime_generated=true;
+   if(redacted)b.request.security.no_secret_exposure='[REDACTED]';
+   if(incompleteInspection)b.request.inspection.evidence=[{kind:'CODE_READ_FAILED',path:'src/test.js',code:'READ_UNAVAILABLE'}];
+   b.evidence.runtime_generated=true;
    if(receipt)j.result_json.max2_local_teacher_receipts=[{requestId:b.request.request_id}];
    if(archivedRetry)j.result_json.max2_local_teacher_retry_archive=[{receipt:{requestId:b.request.request_id},reason:'TERMINAL_FAILURE'}];
-   if(alreadyRequeued)j.result_json.teacher_bridge_history=[{request:{request_id:'older-review'},stale_reason:'TEACHER_SECURITY_FLAG_REDACTED'}];
+   if(alreadyRequeued)j.result_json.teacher_bridge_history=[{request:{request_id:'older-review'},stale_reason:incompleteInspection?'TEACHER_CODE_EVIDENCE_INCOMPLETE':'TEACHER_SECURITY_FLAG_REDACTED'}];
   }
   if(missingBridge)delete j.result_json.teacher_bridge;
   if(bridgeState!==null)j.result_json.teacher_bridge.status=bridgeState;
@@ -294,3 +296,32 @@ test('redacted request missing candidate identity is rejected at inspection admi
  assert.equal(f.dispatches(),0);
  assert.equal((await f.canonical.get(f.job.id)).status,'WAITING_TEACHER');
 },{redacted:true,missingCandidate:true}));
+
+test('local inspection must contain a nonempty exact-SHA code read',()=>{
+ const r=waiting().result_json.teacher_bridge.request;
+ assert.equal(hasUsableMax2TeacherInspection(r.inspection,'owner/repo',candidate),true);
+ for(const mutate of [i=>i.evidence=[{kind:'CODE_SEARCH',matches:['hit']}],
+  i=>i.evidence[0].bytes=0,i=>i.evidence[0].branch=sha,i=>i.candidate_remote_verified=false]){
+   const i=structuredClone(r.inspection);mutate(i);
+   assert.equal(hasUsableMax2TeacherInspection(i,'owner/repo',candidate),false);
+ }
+});
+test('untouched runtime request without code evidence requeues exactly the same job with no dispatch',()=>fixture(async f=>{
+ const before=await f.canonical.get(f.job.id),out=await f.run();
+ assert.equal(out.kind,'LOCAL_TEACHER_STALE_ARCHIVED',JSON.stringify(out));
+ assert.equal(f.dispatches(),0);
+ const after=await f.canonical.get(f.job.id);
+ assert.equal(after.status,'QUEUED');assert.equal(after.result_json.teacher_bridge,null);
+ const archived=after.result_json.teacher_bridge_history.at(-1);
+ assert.deepEqual(archived.request,before.result_json.teacher_bridge.request);
+ assert.equal(archived.stale_reason,'TEACHER_CODE_EVIDENCE_INCOMPLETE');
+},{incompleteInspection:true}));
+test('incomplete inspection with STOP, absent delegation, receipt or previous recovery cannot requeue',async()=>{
+ for(const opts of [{stop:true},{withIntent:false},{receipt:true},{archivedRetry:true},{alreadyRequeued:true}]){
+  await fixture(async f=>{
+   const out=await f.run();
+   assert.equal(out.advanced,false);assert.equal(f.dispatches(),0);
+   assert.equal((await f.canonical.get(f.job.id)).status,'WAITING_TEACHER');
+  },{...opts,incompleteInspection:true});
+ }
+});
