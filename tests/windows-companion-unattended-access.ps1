@@ -404,3 +404,8 @@ Write-Host $packagedFixture
 $acceptanceFixture = & (Join-Path $PSScriptRoot 'windows\companion-packaged-acceptance.ps1') -FixtureOnly
 if (@($acceptanceFixture).Count -ne 1 -or $acceptanceFixture -ne 'COMPANION_PACKAGED_ACCEPTANCE_FIXTURES_OK') { throw 'PACKAGED_ACCEPTANCE_FIXTURE_WRONG_RESULT' }
 Write-Host $acceptanceFixture
+
+# Exercise owner-local packaged launch logic with synthetic activation only.
+$launchFixture = & (Join-Path $PSScriptRoot 'windows\companion-packaged-local-launch.ps1') -FixtureOnly
+if (@($launchFixture).Count -ne 1 -or $launchFixture -ne 'COMPANION_PACKAGED_LOCAL_LAUNCH_FIXTURES_OK') { throw 'PACKAGED_LOCAL_LAUNCH_FIXTURE_WRONG_RESULT' }
+Write-Host $launchFixture
