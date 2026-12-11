@@ -95,3 +95,20 @@ test('LITE reference handoff is an attended twelve-field draft without approval'
   assert.match(configure, /OpenReadOnly\(urls,client,desktopHash,\s*engineHash/);
   assert.ok(configure.indexOf('ViaObservationClientListener.Start(') < configure.indexOf('ShowLocalObservationReferences('));
 });
+
+test('LITE reference dialog clears expired generations without renewing or revoking a scope', () => {
+  const start = source.indexOf('static void ShowLocalObservationReferences(');
+  const end = source.indexOf('public static void BuildTray()', start);
+  assert.ok(start >= 0 && end > start);
+  const handoff = source.slice(start, end);
+  assert.match(handoff, /new System\.Windows\.Forms\.Timer\{Interval=1000\}/);
+  const refresh = handoff.slice(handoff.indexOf('Func<bool> refreshReferences='), handoff.indexOf('select.SelectedIndexChanged+='));
+  assert.match(refresh, /LocalObservationSession\.RemainingListenerMilliseconds\(revision\)/);
+  assert.match(refresh, /if\(remaining<=0\)\s*\{\s*referenceTimer\.Stop\(\);\s*select\.Enabled=false;\s*reference\.Clear\(\);\s*reference\.Enabled=false;/);
+  assert.match(refresh, /return false;/);
+  assert.match(handoff, /select\.SelectedIndexChanged\+=delegate\s*\{\s*if\(!refreshReferences\(\)\)return;/);
+  assert.match(handoff, /referenceTimer\.Tick\+=delegate\s*\{refreshReferences\(\);\}/);
+  assert.match(handoff, /form\.Shown\+=delegate\s*\{if\(refreshReferences\(\)\)referenceTimer\.Start\(\);\}/);
+  assert.match(handoff, /form\.FormClosed\+=delegate\s*\{referenceTimer\.Stop\(\);\}/);
+  assert.doesNotMatch(refresh, /OpenReadOnly|TryRevokeRevision|\.Revoke\(|ViaObservationClientListener\.Start|Clipboard\.Set/);
+});
