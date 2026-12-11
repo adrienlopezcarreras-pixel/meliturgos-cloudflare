@@ -149,6 +149,19 @@ try {
   $chainEngine = Join-Path $chainStage 'MEL-Computer-Companion.ps1'
   $unsignedBytes = [IO.File]::ReadAllBytes($chainEngine)
   $unsignedHash = (Get-FileHash -LiteralPath $chainEngine -Algorithm SHA256).Hash.ToLowerInvariant()
+  # A junction in a staging ancestor must be rejected before the signing key
+  # is used, even if the redirected files and approved hashes are identical.
+  $junction = Join-Path $root 'chain-junction'
+  New-Item -ItemType Junction -Path $junction -Target $chainRoot | Out-Null
+  try {
+    $aliasedStage = Join-Path (Join-Path $junction '.windows-release') "MEL-Windows-$releaseVersion"
+    $caught = $null
+    try { & $signer -StageDir $aliasedStage -UseCurrentUserCertificate -EngineOnly -InstalledExe $exe -ExpectedSignerThumbprint $pin -ExpectedStageProofSha256 $chainProofHash } catch { $caught=$_.Exception.Message }
+    if ($caught -cne 'WINDOWS_SIGN_LOCAL_PATH_INVALID' -or
+        (Get-FileHash -LiteralPath $chainEngine -Algorithm SHA256).Hash.ToLowerInvariant() -cne $unsignedHash) {
+      throw "WINDOWS_LOCAL_SIGN_ENGINE_JUNCTION_ACCEPTED:$caught"
+    }
+  } finally { [IO.Directory]::Delete($junction) }
   # Exercise the actual first-signature mode instead of signing directly.
   foreach ($case in @(
     @{pin=('0' * 40);proof=$chainProofHash;error='WINDOWS_SIGN_LOCAL_INSTALLED_PUBLISHER_MISMATCH'},

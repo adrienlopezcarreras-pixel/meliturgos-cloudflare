@@ -29,7 +29,23 @@ if ($UseCurrentUserCertificate) {
   if ([string]::IsNullOrWhiteSpace($PfxPassword)) { throw "WINDOWS_SIGN_PASSWORD_MISSING" }
 }
 if ($ExpectedSignerThumbprint -cnotmatch '\A[0-9A-F]{40}\z') { throw 'WINDOWS_SIGN_EXPECTED_SIGNER_REQUIRED' }
+# Local signing requires fixed-disk paths, not network shares, alternate
+# data streams or an ancestor junction which redirects the approved staging.
+function Assert-LocalSigningPath([IO.FileSystemInfo]$Item) {
+  $full = $Item.FullName
+  if ($full -notmatch '\A[A-Za-z]:\\' -or $full.Substring(2).Contains(':')) {
+    throw 'WINDOWS_SIGN_LOCAL_PATH_INVALID'
+  }
+  $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($full))
+  if ($drive.DriveType -ne [IO.DriveType]::Fixed) { throw 'WINDOWS_SIGN_LOCAL_PATH_INVALID' }
+  $node = $Item
+  while ($null -ne $node) {
+    if (($node.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'WINDOWS_SIGN_LOCAL_PATH_INVALID' }
+    $node = if ($node -is [IO.FileInfo]) { $node.Directory } else { $node.Parent }
+  }
+}
 $stage = Get-Item -LiteralPath $StageDir -Force
+if ($UseCurrentUserCertificate) { Assert-LocalSigningPath $stage }
 if (($stage.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'WINDOWS_SIGN_STAGE_INVALID' }
 if ($EngineOnly -and $PreserveSignedEngine) { throw 'WINDOWS_SIGN_MODE_CONFLICT' }
 $engineName = 'MEL-Computer-Companion.ps1'
@@ -102,6 +118,7 @@ if ($UseCurrentUserCertificate -and $EngineOnly) {
   if ($installed.PSIsContainer -or $installed.Extension -ine '.exe' -or
       ($installed.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
       $installed.Directory.FullName -ieq $stage.FullName) { throw 'WINDOWS_SIGN_LOCAL_INSTALLED_EXE_INVALID' }
+  Assert-LocalSigningPath $installed
   $installedSignature = Get-AuthenticodeSignature -LiteralPath $installed.FullName
   if ($installedSignature.Status -ne 'Valid' -or $null -eq $installedSignature.SignerCertificate -or
       $installedSignature.SignerCertificate.Thumbprint.ToUpperInvariant() -cne $ExpectedSignerThumbprint) {
@@ -111,8 +128,20 @@ if ($UseCurrentUserCertificate -and $EngineOnly) {
   if ($engine.Length -gt 4MB -or (Get-AuthenticodeSignature -LiteralPath $engine.FullName).Status -ne 'NotSigned') {
     throw 'WINDOWS_SIGN_LOCAL_ENGINE_NOT_UNSIGNED'
   }
-  $unsignedEngineBytes = [IO.File]::ReadAllBytes($engine.FullName)
-  $unsignedEngineHash = (Get-FileHash -LiteralPath $engine.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+  $sourceStream = [IO.File]::Open($engine.FullName,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+  try {
+    if ($sourceStream.Length -le 0 -or $sourceStream.Length -gt 4MB) { throw 'WINDOWS_SIGN_LOCAL_ENGINE_SOURCE_CHANGED' }
+    $unsignedEngineBytes = [byte[]]::new([int]$sourceStream.Length)
+    $read = 0
+    while ($read -lt $unsignedEngineBytes.Length) {
+      $count = $sourceStream.Read($unsignedEngineBytes,$read,$unsignedEngineBytes.Length-$read)
+      if ($count -le 0) { throw 'WINDOWS_SIGN_LOCAL_ENGINE_SOURCE_CHANGED' }
+      $read += $count
+    }
+    $sourceHash = [Security.Cryptography.SHA256]::Create()
+    try { $unsignedEngineHash = [BitConverter]::ToString($sourceHash.ComputeHash($unsignedEngineBytes)).Replace('-','').ToLowerInvariant() }
+    finally { $sourceHash.Dispose() }
+  } finally { $sourceStream.Dispose() }
   if ($unsignedEngineHash -cne $originalEngineHash) { throw 'WINDOWS_SIGN_LOCAL_ENGINE_SOURCE_CHANGED' }
 }
 
