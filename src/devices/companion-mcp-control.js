@@ -1,5 +1,5 @@
 import { COMPANION_OBSERVATION_HEARTBEAT_MAX_AGE_MS } from "./companion-mcp-d1-status.js";
-import { isCompanionReceiptReason } from "./companion-receipt-diagnostics.js";
+import { isCompanionReceiptReason, isCompanionObservationBlockedQueueState } from "./companion-receipt-diagnostics.js";
 import { runCompanionCommand } from "./computer-agent.js";
 import { proposeSignedCompanionActionForVerifiedOwner, signalCompanionWorkReady } from "./computer-companion-api.js";
 
@@ -284,12 +284,9 @@ export async function observeCompanionForMcp(env, { computer_id = "", include_sc
   const now = Date.now();
   // Historical quarantine is archival, not proof of an active in-flight command.
   // Preserve all live intent, receipt and journal-error vetoes for observations.
-  const blocked = ["receipt_pending", "execution_intent_pending", "local_slot_quarantined",
-    "journal_read_failed", "journal_delivery_failed",
-    "journal_cleanup_failed", "execution_cycle_unavailable"];
   if (Number.isSafeInteger(queue?.received_at) && queue.received_at > 0 &&
       queue.received_at <= now && now - queue.received_at <= COMPANION_OBSERVATION_HEARTBEAT_MAX_AGE_MS &&
-      blocked.includes(queue.state)) {
+      isCompanionObservationBlockedQueueState(queue.state)) {
     throw fail("COMPANION_OBSERVATION_QUEUE_BLOCKED");
   }
   const sessionId = crypto.randomUUID();
