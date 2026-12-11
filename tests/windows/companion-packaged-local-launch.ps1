@@ -47,6 +47,17 @@ function Test-LocalLaunchRegistration($Registration) {
         -not [string]::IsNullOrWhiteSpace([string]$Registration.app_user_model_id) -and
         -not [string]::IsNullOrWhiteSpace([string]$Registration.package_full_name))
 }
+# Display the exact same registered identity that is revalidated after consent.
+function Get-LocalLaunchConsentText($Registration) {
+    if (-not (Test-LocalLaunchRegistration $Registration)) { throw 'LOCAL_ACTIVATION_CONSENT_IDENTITY_INVALID' }
+    $values=@([string]$Registration.name,[string]$Registration.app_user_model_id,[string]$Registration.package_full_name)
+    foreach ($value in $values) {
+        if ([string]::IsNullOrWhiteSpace($value) -or $value.Length -gt 1024 -or $value -match '[\p{Cc}\p{Cf}]') {
+            throw 'LOCAL_ACTIVATION_CONSENT_DISPLAY_INVALID'
+        }
+    }
+    return ("Ouvrir cette application pour la recette locale ?{0}{0}Nom : {1}{0}AUMID : {2}{0}Package : {3}{0}{0}Aucun droit de pilotage ne sera accordé." -f [Environment]::NewLine,$values[0],$values[1],$values[2])
+}
 function Invoke-LocalLaunchRecipe {
     param([string]$Name,[scriptblock]$ReadRegistration,[scriptblock]$ConfirmLaunch,[scriptblock]$Activate,[scriptblock]$ReadProcess,[scriptblock]$Delay)
     $state='registration_unavailable'
@@ -92,8 +103,20 @@ function Invoke-LocalLaunchRecipe {
         activation_attempted=$attempted;control_tested=$false;authorization_granted=$false}
 }
 if ($FixtureOnly) {
-    $reg=[pscustomobject]@{schema='mel.packaged-app-identity.v1';kind='packaged';control_authorized=$false;
+    $reg=[pscustomobject]@{schema='mel.packaged-app-identity.v1';kind='packaged';control_authorized=$false;name='Fixture Paint';
         app_user_model_id='Fixture.App_abcdefghijklm!Editor';package_full_name='Fixture.App_1.0.0.0_x64__abcdefghijklm'}
+    $prompt=Get-LocalLaunchConsentText $reg
+    foreach ($expected in @($reg.name,$reg.app_user_model_id,$reg.package_full_name)) {
+        if (-not $prompt.Contains($expected)) {throw 'LOCAL_ACTIVATION_CONSENT_REFERENCE_MISSING'}
+    }
+    $spoof=$reg.PSObject.Copy()
+    $spoof.name="Fixture`r`nPackage : spoof"
+    $rejected=$false
+    try { Get-LocalLaunchConsentText $spoof | Out-Null } catch {
+        if ($_.Exception.Message -cne 'LOCAL_ACTIVATION_CONSENT_DISPLAY_INVALID') {throw}
+        $rejected=$true
+    }
+    if (-not $rejected) {throw 'LOCAL_ACTIVATION_CONSENT_MULTILINE_ACCEPTED'}
     $proof=[pscustomobject]@{ProcessId=[uint32]42;CreationFileTime=[long]12345;
         AppUserModelId=$reg.app_user_model_id;PackageFullName=$reg.package_full_name}
     $read={param($n) $reg}
@@ -125,7 +148,7 @@ if (-not [Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq
 Add-Type -AssemblyName System.Windows.Forms
 $read={param($n) Get-MelPackagedAppIdentity -Name $n}
 $confirm={param($reg)
-    $choice=[Windows.Forms.MessageBox]::Show("Ouvrir cette application pour la recette locale ?\n$($reg.name)".Replace('\n',[Environment]::NewLine),'COMPANION - recette de lancement',
+    $choice=[Windows.Forms.MessageBox]::Show((Get-LocalLaunchConsentText $reg),'COMPANION - recette de lancement',
       [Windows.Forms.MessageBoxButtons]::YesNo,[Windows.Forms.MessageBoxIcon]::Question,[Windows.Forms.MessageBoxDefaultButton]::Button2)
     return ($choice -eq [Windows.Forms.DialogResult]::Yes)
 }
