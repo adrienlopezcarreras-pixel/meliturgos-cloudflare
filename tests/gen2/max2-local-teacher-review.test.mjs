@@ -37,7 +37,7 @@ test('local Teacher requires exact inspected candidate and cannot accept bare or
   JSON.stringify({...answer,publish:true}),JSON.stringify({...answer,verdict:'APPROVED'})])
    assert.equal(parseLocalTeacherVerdict(bad),null);
 });
-async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer,terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,receipt=false,archivedRetry=false,alreadyRequeued=false}={}){
+async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer,terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false}={}){
  const db=sqliteD1();
  try{
   const at=Date.now(),canonical=new D1DevJobRepository(db),j=waiting();
@@ -49,6 +49,7 @@ async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=an
    if(archivedRetry)j.result_json.max2_local_teacher_retry_archive=[{receipt:{requestId:b.request.request_id},reason:'TERMINAL_FAILURE'}];
    if(alreadyRequeued)j.result_json.teacher_bridge_history=[{request:{request_id:'older-review'},stale_reason:'TEACHER_SECURITY_FLAG_REDACTED'}];
   }
+  if(missingBridge)delete j.result_json.teacher_bridge;
   const created=await canonical.create({id:j.id,requested_by:'mel-autonomy',goal:objective,optional_context:{roadmap_id:'TEST-LOCAL-TEACHER'}});
   const job=await canonical.update(j.id,{status:j.status,plan_json:j.plan_json,result_json:j.result_json},{expected:created});
   const env={DB:db,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true',
@@ -231,3 +232,11 @@ test('redacted request with STOP, missing delegation, current or archived receip
   assert.equal((await f.canonical.get(f.job.id)).status,'WAITING_TEACHER');
  },{...opts,redacted:true});
 });
+
+test('missing Teacher bridge reports inspection required without dispatch or generic reconciliation error',()=>fixture(async f=>{
+ const out=await f.run();
+ assert.equal(out.code,'MAX2_LOCAL_TEACHER_INSPECTION_REQUIRED',JSON.stringify(out));
+ assert.equal(out.advanced,false);
+ assert.equal(f.dispatches(),0);
+ assert.equal((await f.canonical.get(f.job.id)).status,'WAITING_TEACHER');
+},{missingBridge:true}));
