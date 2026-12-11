@@ -1,0 +1,136 @@
+[CmdletBinding()]
+param([string]$AppName,[switch]$FixtureOnly)
+$ErrorActionPreference='Stop'
+. (Join-Path $PSScriptRoot '..\..\windows-companion\MEL-Packaged-Catalog.ps1')
+. (Join-Path $PSScriptRoot '..\..\windows-companion\MEL-Packaged-Process-Identity.ps1')
+
+# Local owner-operated launch recipe, not a remote endpoint or a control grant.
+# No caller-provided URI, path, activation argument, file or protocol.
+# https://learn.microsoft.com/windows/win32/api/shobjidl_core/nf-shobjidl_core-iapplicationactivationmanager-activateapplication
+function Initialize-MelLocalActivation {
+    if ('MelLocalActivation.Launcher' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace MelLocalActivation {
+    [ComImport, Guid("2E941141-7F97-4756-BA1D-9DECDE894A3D"),
+     InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IApplicationActivationManager {
+        [PreserveSig]
+        int ActivateApplication([MarshalAs(UnmanagedType.LPWStr)] string appUserModelId,
+            [MarshalAs(UnmanagedType.LPWStr)] string arguments, uint options, out uint processId);
+    }
+    public static class Launcher {
+        public static uint Activate(string identity) {
+            object instance=null;
+            try {
+                var clsid=new Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C");
+                instance=Activator.CreateInstance(Type.GetTypeFromCLSID(clsid,true));
+                uint pid;
+                int hr=((IApplicationActivationManager)instance).ActivateApplication(identity,null,0,out pid);
+                if (hr<0) Marshal.ThrowExceptionForHR(hr);
+                return pid;
+            } finally {
+                if (instance!=null && Marshal.IsComObject(instance)) Marshal.ReleaseComObject(instance);
+            }
+        }
+    }
+}
+'@ -ErrorAction Stop
+}
+function Test-LocalLaunchRegistration($Registration) {
+    return ($null -ne $Registration -and
+        $Registration.schema -ceq 'mel.packaged-app-identity.v1' -and
+        $Registration.kind -ceq 'packaged' -and
+        $Registration.control_authorized -is [bool] -and
+        -not $Registration.control_authorized -and
+        -not [string]::IsNullOrWhiteSpace([string]$Registration.app_user_model_id) -and
+        -not [string]::IsNullOrWhiteSpace([string]$Registration.package_full_name))
+}
+function Invoke-LocalLaunchRecipe {
+    param([string]$Name,[scriptblock]$ReadRegistration,[scriptblock]$ConfirmLaunch,[scriptblock]$Activate,[scriptblock]$ReadProcess,[scriptblock]$Delay)
+    $state='registration_unavailable'
+    $attempted=$false
+    try {
+        $reg=& $ReadRegistration $Name
+        if (Test-LocalLaunchRegistration $reg) {
+            $answer=& $ConfirmLaunch $reg
+            if ($answer -isnot [bool] -or -not $answer) { $state='cancelled' }
+            else {
+                $fresh=& $ReadRegistration $Name
+                if (-not (Test-LocalLaunchRegistration $fresh) -or
+                    $fresh.app_user_model_id -cne $reg.app_user_model_id -or
+                    $fresh.package_full_name -cne $reg.package_full_name) { $state='registration_changed' }
+                else {
+                    # Never retry activation: it may have succeeded even if the response is lost.
+                    $attempted=$true
+                    $state='activation_unverified'
+                    $targetPid=& $Activate $fresh.app_user_model_id
+                    if ($targetPid -is [uint32] -and $targetPid -ne 0) {
+                        $state='process_identity_unverified'
+                        for ($i=0;$i -lt 10;$i++) {
+                            $proof=& $ReadProcess $targetPid
+                            if ($null -ne $proof -and $proof.ProcessId -eq $targetPid -and
+                                (Test-MelPackagedIdentityEvidence $fresh $proof)) {
+                                $check=& $ReadRegistration $Name
+                                $second=& $ReadProcess $targetPid
+                                if ((Test-LocalLaunchRegistration $check) -and
+                                    $null -ne $second -and $second.ProcessId -eq $targetPid -and
+                                    $second.CreationFileTime -eq $proof.CreationFileTime -and
+                                    (Test-MelPackagedIdentityEvidence $check $second) -and
+                                    (Test-MelPackagedIdentityEvidence $fresh $second)) { $state='launch_identity_verified' }
+                                break
+                            }
+                            if ($i -lt 9) { & $Delay | Out-Null }
+                        }
+                    }
+                }
+            }
+        }
+    } catch { if ($attempted) { $state='activation_unverified' } else { $state='registration_unavailable' } }
+    [pscustomobject]@{schema='mel.packaged-local-launch.v1';state=$state;
+        activation_attempted=$attempted;control_tested=$false;authorization_granted=$false}
+}
+if ($FixtureOnly) {
+    $reg=[pscustomobject]@{schema='mel.packaged-app-identity.v1';kind='packaged';control_authorized=$false;
+        app_user_model_id='Fixture.App_abcdefghijklm!Editor';package_full_name='Fixture.App_1.0.0.0_x64__abcdefghijklm'}
+    $proof=[pscustomobject]@{ProcessId=[uint32]42;CreationFileTime=[long]12345;
+        AppUserModelId=$reg.app_user_model_id;PackageFullName=$reg.package_full_name}
+    $read={param($n) $reg}
+    $proc={param($p) $proof}
+    $count=@{activation=0;reads=0}
+    $activate={param($id) $count.activation++; [uint32]42}
+    $yes={param($r) $true}
+    $no={param($r) $false}
+    $delay={}
+    $r=Invoke-LocalLaunchRecipe Fixture $read $yes $activate $proc $delay
+    if ($r.state -cne 'launch_identity_verified' -or $count.activation -ne 1 -or $r.control_tested -or $r.authorization_granted) {throw 'LOCAL_ACTIVATION_POSITIVE_FAILED'}
+    $r=Invoke-LocalLaunchRecipe Fixture $read $no $activate $proc $delay
+    if ($r.state -cne 'cancelled' -or $r.activation_attempted -or $count.activation -ne 1) {throw 'LOCAL_ACTIVATION_CANCEL_FAILED'}
+    $r=Invoke-LocalLaunchRecipe Fixture $read {'true'} $activate $proc $delay
+    if ($r.state -cne 'cancelled' -or $count.activation -ne 1) {throw 'LOCAL_ACTIVATION_STRING_CONSENT_ACCEPTED'}
+    $change={param($n) $count.reads++; $copy=$reg.PSObject.Copy(); if ($count.reads -gt 1) {$copy.package_full_name='changed'}; $copy}
+    $r=Invoke-LocalLaunchRecipe Fixture $change $yes $activate $proc $delay
+    if ($r.state -cne 'registration_changed' -or $count.activation -ne 1) {throw 'LOCAL_ACTIVATION_STALE_REGISTRATION_ACCEPTED'}
+    $r=Invoke-LocalLaunchRecipe Fixture $read $yes {param($id) $count.activation++; throw 'unknown'} $proc $delay
+    if ($r.state -cne 'activation_unverified' -or $count.activation -ne 2) {throw 'LOCAL_ACTIVATION_UNCERTAIN_RETRIED'}
+    $r=Invoke-LocalLaunchRecipe Fixture $read $yes $activate {param($p) $null} $delay
+    if ($r.state -cne 'process_identity_unverified' -or $count.activation -ne 3) {throw 'LOCAL_ACTIVATION_MISSING_IDENTITY_ACCEPTED'}
+    Initialize-MelLocalActivation
+    Write-Output 'COMPANION_PACKAGED_LOCAL_LAUNCH_FIXTURES_OK'
+    return
+}
+if ([string]::IsNullOrWhiteSpace($AppName)) {throw 'LOCAL_ACTIVATION_NAME_REQUIRED'}
+if (-not [Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) {throw 'LOCAL_ACTIVATION_INTERACTIVE_SESSION_REQUIRED'}
+Add-Type -AssemblyName System.Windows.Forms
+$read={param($n) Get-MelPackagedAppIdentity -Name $n}
+$confirm={param($reg)
+    $choice=[Windows.Forms.MessageBox]::Show("Ouvrir cette application pour la recette locale ?\n$($reg.name)".Replace('\n',[Environment]::NewLine),'COMPANION - recette de lancement',
+      [Windows.Forms.MessageBoxButtons]::YesNo,[Windows.Forms.MessageBoxIcon]::Question,[Windows.Forms.MessageBoxDefaultButton]::Button2)
+    return ($choice -eq [Windows.Forms.DialogResult]::Yes)
+}
+$activate={param($id) Initialize-MelLocalActivation; [MelLocalActivation.Launcher]::Activate($id)}
+$process={param($p) Get-MelOwnPackagedProcessIdentity -ProcessId $p}
+$report=Invoke-LocalLaunchRecipe $AppName $read $confirm $activate $process {Start-Sleep -Milliseconds 250}
+$report | ConvertTo-Json -Compress
+if ($report.state -ne 'launch_identity_verified') {exit 2}
