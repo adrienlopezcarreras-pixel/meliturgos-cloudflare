@@ -302,7 +302,13 @@ Write-Output 'RESULT_JOURNAL_ACKNOWLEDGED_AND_REMOVED_BY_NEW_PROCESS'
   # Simulate a process restart after the archive move and before retirement.
   $script:OwnedExecutionIntent=$null
   $script:LastGenericReceiptAckId=$null
-  $validRecoveryAck=$script:RecoveryAck
+  $validRecoveryAck=@{ok=$true;schema='mel.historical-observation-check.v1';command_id=$obsId;computer_id=$ComputerId;terminal_observation=$true;executed=$null;verified=$false;clearance_granted=$false}
+  function Invoke-MelJson {
+    param([string]$Path,[string]$Method,$Body)
+    if ($Path -cne '/api/computer/v1/result' -or $Method -cne 'POST' -or $Body.Count -ne 2 -or
+        $Body.command_id -cne $obsId -or $Body.receipt_recovery -cne 'historical-observation-check-v1') {throw 'OBSERVATION_RESTART_PRIVATE_PAYLOAD_SENT'}
+    return $script:RecoveryAck
+  }
   $script:RecoveryAck=@{ok=$true}
   if(Flush-CommandResult){throw 'OBSERVATION_RESTART_LEGACY_ACK_ACCEPTED'}
   if(-not [IO.File]::Exists($script:ResultJournal+'.intent')){throw 'OBSERVATION_RESTART_INTENT_LOST'}
@@ -364,6 +370,17 @@ Write-Output 'RESULT_JOURNAL_ACKNOWLEDGED_AND_REMOVED_BY_NEW_PROCESS'
   $legacyArchive=$script:ResultJournal+'.observation-archived-'+$legacyIntent.token
   if ([IO.File]::Exists($legacyPath) -or ![IO.File]::Exists($legacyArchive) -or
       [Convert]::ToBase64String([IO.File]::ReadAllBytes($legacyArchive)) -cne $legacyCipher) {throw 'LEGACY_ARCHIVE_EVIDENCE_CHANGED'}
+  # Crash after reclassification, before the durable intent is retired.
+  $script:OwnedExecutionIntent=$null
+  $script:LastGenericReceiptAckId=$null
+  $callsBefore=$script:LegacyProofCalls
+  $validProof=$script:LegacyProof
+  $script:LegacyProof=@{ok=$true}
+  if (Flush-CommandResult) {throw 'LEGACY_RESTART_AMBIGUOUS_ACK_ACCEPTED'}
+  if (![IO.File]::Exists($script:ResultJournal+'.intent')) {throw 'LEGACY_RESTART_INTENT_LOST'}
+  $script:LegacyProof=$validProof
+  if (!(Flush-CommandResult) -or $script:LegacyProofCalls -ne ($callsBefore+2)) {throw 'LEGACY_RESTART_READONLY_PROOF_FAILED'}
+  if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($legacyArchive)) -cne $legacyCipher) {throw 'LEGACY_RESTART_EVIDENCE_CHANGED'}
   Complete-ViaExecutionIntent
   if ([IO.File]::Exists($script:ResultJournal+'.intent') -or !(Flush-CommandResult)) {throw 'LEGACY_RECONCILIATION_NOT_RETIRED'}
   Write-Host 'PASS: historical observation reclassified only with exact durable intent and read-only server proof; bytes preserved.'

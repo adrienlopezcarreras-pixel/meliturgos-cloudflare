@@ -7090,9 +7090,19 @@ function Flush-CommandResult {
       $body.result.outputs.Count -eq 1 -and $null -ne $body.result.outputs[0] -and
       $body.result.outputs[0].action -ceq "ui.snapshot")
     if ($recoveringObservation -and (!$singleObservation -or $body.command_id -cne $recoveryIntent.request_id)) { throw "COMPUTER_OBSERVATION_ARCHIVE_INTENT_MISMATCH" }
-    $recoveryMode = if ($singleObservation) { "observation-archive-v1" } else { "quarantine-v1" }
-    $body | Add-Member -NotePropertyName receipt_recovery -NotePropertyValue $recoveryMode -Force
-    $ack = Invoke-MelJson -Path "/api/computer/v1/result" -Method "POST" -Body $body
+    if ($recoveringObservation) {
+      # A durable archive is not a new result. On restart, recheck only its
+      # terminal command identity; never upload the archived payload again.
+      if ($body.command_id -isnot [string] -or $body.command_id -cnotmatch '^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$' -or
+          $body.ok -isnot [bool] -or $recoveryIntent.request_id -isnot [string]) { throw "COMPUTER_OBSERVATION_ARCHIVE_INTENT_MISMATCH" }
+      $ack = Invoke-MelJson -Path "/api/computer/v1/result" -Method "POST" -Body @{
+        command_id=$body.command_id;receipt_recovery="historical-observation-check-v1"
+      }
+    } else {
+      $recoveryMode = if ($singleObservation) { "observation-archive-v1" } else { "quarantine-v1" }
+      $body | Add-Member -NotePropertyName receipt_recovery -NotePropertyValue $recoveryMode -Force
+      $ack = Invoke-MelJson -Path "/api/computer/v1/result" -Method "POST" -Body $body
+    }
     if ($null -eq $ack -or $ack.ok -isnot [bool] -or $ack.ok -ne $true) { throw "COMPUTER_RESULT_ACK_INVALID" }
     $failureState = "journal_cleanup_failed"
     # A missing disposition is the legacy success acknowledgment. An explicit
@@ -7104,20 +7114,26 @@ function Flush-CommandResult {
       $hasDisposition = $null -ne $ack.PSObject.Properties["disposition"]
       $hasExecuted = $null -ne $ack.PSObject.Properties["executed"]
     }
-    if ($recoveringObservation -and (!$hasDisposition -or $ack.disposition -cne "archive_expired_observation")) { throw "COMPUTER_OBSERVATION_ARCHIVE_ACK_MISMATCH" }
-    if ($hasDisposition) {
+    if ($recoveringObservation -and ($hasDisposition -or !$hasExecuted -or $null -ne $ack.executed -or
+        $ack.schema -isnot [string] -or $ack.schema -cne "mel.historical-observation-check.v1" -or
+        $ack.command_id -isnot [string] -or $ack.command_id -cne $body.command_id -or
+        $ack.computer_id -isnot [string] -or $ack.computer_id -cne $ComputerId -or
+        $ack.terminal_observation -isnot [bool] -or !$ack.terminal_observation -or
+        $ack.verified -isnot [bool] -or $ack.verified -or
+        $ack.clearance_granted -isnot [bool] -or $ack.clearance_granted)) { throw "COMPUTER_OBSERVATION_ARCHIVE_ACK_MISMATCH" }
+    if ($hasDisposition -or $recoveringObservation) {
       # A terminal refusal is not an execution receipt. Keep the original
       # encrypted evidence in a unique sibling file; never replay the action.
-      if ($ack.disposition -isnot [string] -or
+      if (!$recoveringObservation -and ($ack.disposition -isnot [string] -or
           $ack.disposition -cnotin @("quarantine_terminal_receipt","discarded_expired_observation","archive_expired_observation") -or
           [string]$ack.command_id -cne [string]$body.command_id -or
           -not $hasExecuted -or $null -ne $ack.executed -or
           ($ack.disposition -cin @("quarantine_terminal_receipt","archive_expired_observation") -and
            ([string]$ack.computer_id -cne [string]$ComputerId -or
-            $ack.verified -isnot [bool] -or $ack.verified -ne $false))) {
+            $ack.verified -isnot [bool] -or $ack.verified -ne $false)))) {
         throw "COMPUTER_RESULT_RECOVERY_ACK_MISMATCH"
       }
-      if ($ack.disposition -ceq "archive_expired_observation") {
+      if ($recoveringObservation -or $ack.disposition -ceq "archive_expired_observation") {
         # Only the exact authenticated terminal disposition plus a matching
         # DPAPI execution intent may release this read-only observation.
         # After a restart the active result may still await its first ack.
