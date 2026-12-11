@@ -1620,8 +1620,18 @@ async function result(request,env,a){
  const saved=await env.DB.prepare("SELECT status,result_json,error_code,plan_json,claimed_at,finished_at FROM computer_commands WHERE id=? AND device_id=? LIMIT 1").bind(id,a.device.id).first();
  if(saved&&saved.status===(b.ok===true?COMPUTER_COMMAND_STATUS.SUCCEEDED:COMPUTER_COMMAND_STATUS.FAILED)&&
     saved.result_json===JSON.stringify(b.result??null)&&
-    (saved.error_code||null)===(b.error_code?safe(b.error_code):null))
+    (saved.error_code||null)===(b.error_code?safe(b.error_code):null)){
+   const plan=parse(saved.plan_json,{});
+   if(b.receipt_recovery==="observation-archive-v1"&&b.ok===true&&
+      mayQuarantineTerminalReceipt(saved)&&
+      plan?.schema==="mel.devices.computer-use.v1"&&Array.isArray(plan.steps)&&plan.steps.length===1&&
+      plan.steps[0]?.action==="ui.snapshot"&&!plan.cleanup_on_completion&&
+      Array.isArray(b.result?.outputs)&&b.result.outputs.length===1&&b.result.outputs[0]?.action==="ui.snapshot"){
+    return json({ok:true,already_recorded:true,schema:"mel.recorded-observation-ack.v1",
+      command_id:id,computer_id:a.device.id,terminal_observation:true,clearance_granted:false});
+   }
    return json({ok:true,already_recorded:true});
+ }
  // A late read-only observation is not a successful execution. Only the
  // explicitly opted-in client may archive this exact terminal disposition.
  if(b.receipt_recovery==="observation-archive-v1"&&typeof b.ok==="boolean"&&
