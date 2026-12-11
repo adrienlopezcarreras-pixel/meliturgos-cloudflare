@@ -86,6 +86,11 @@ try {
       throw "WINDOWS_PACKAGED_APP_UTILITY_MISSING:$packagedName"
     }
   }
+  $storePickerLauncher = Join-Path $temp 'Applications-Store-MEL.cmd'
+  if (-not (Test-Path -LiteralPath $storePickerLauncher -PathType Leaf)) { throw 'WINDOWS_STORE_PICKER_LAUNCHER_MISSING' }
+  $storePickerText=Get-Content -Raw -LiteralPath $storePickerLauncher
+  if ($storePickerText -notmatch 'MEL-Packaged-Local-Launch\.ps1"\s+-ChooseApp' -or
+      $storePickerText -match '(?i)-ExecutionPolicy|-EncodedCommand') { throw 'WINDOWS_STORE_PICKER_LAUNCHER_INVALID' }
   $benchmark = Join-Path $temp "MEL-Local-AI-Benchmark.ps1"
   if (-not (Test-Path -LiteralPath $benchmark -PathType Leaf)) { throw "WINDOWS_LOCAL_AI_BENCHMARK_MISSING" }
   $desktopExe = Join-Path $temp "MEL-Companion.exe"
