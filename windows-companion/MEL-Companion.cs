@@ -1837,22 +1837,93 @@ static class MelApp
                     if(engine==null||engine.HasExited)throw new InvalidOperationException("VIA_OBSERVATION_ENGINE_CHANGED");
                     int enginePid=engine.Id;long engineCreated=engine.StartTime.ToUniversalTime().ToFileTimeUtc();
                     long desktopCreated=current.StartTime.ToUniversalTime().ToFileTimeUtc();
-                    long approvedRevision=LocalObservationSession.OpenReadOnly(urls,client,ViaLocalStatusIpc.BinaryHash(current.MainModule.FileName),
-                        ViaLocalStatusIpc.BinaryHash(CompanionPath),owner.User.Value,current.SessionId,enginePid,engineCreated,setupRevision);
+                    string desktopPath=current.MainModule.FileName;
+                    string enginePath=CompanionPath;
+                    string desktopHash=ViaLocalStatusIpc.BinaryHash(desktopPath);
+                    string engineHash=ViaLocalStatusIpc.BinaryHash(enginePath);
+                    long approvedRevision=LocalObservationSession.OpenReadOnly(urls,client,desktopHash,
+                        engineHash,owner.User.Value,current.SessionId,enginePid,engineCreated,setupRevision);
                     try {
                         if(!CanConfigureObservation()||engine.HasExited||CompanionProcess!=engine)throw new InvalidOperationException("VIA_OBSERVATION_ENGINE_CHANGED");
                         ViaObservationClientListener.Start(LocalObservationSession,approvedRevision,owner.User.Value);
+                        ShowLocalObservationReferences(urls,approvedRevision,current.Id,desktopCreated,enginePid,engineCreated,
+                            desktopPath,desktopHash,enginePath,engineHash,client);
                     }catch {
-                        if(LocalObservationSession.Revision==approvedRevision)LocalObservationSession.Revoke();
+                        LocalObservationSession.TryRevokeRevision(approvedRevision);
                         throw;
                     }
-                    var inv=System.Globalization.CultureInfo.InvariantCulture;
-                    MessageBox.Show("Session de lecture locale autorisée (60 min maximum). Aucun droit d'action accordé.\n"+
-                        "Révision : "+approvedRevision.ToString(inv)+"\nDesktop PID / FILETIME : "+current.Id.ToString(inv)+" / "+desktopCreated.ToString(inv)+
-                        "\nMoteur PID / FILETIME : "+enginePid.ToString(inv)+" / "+engineCreated.ToString(inv)+
-                        "\nCes identités doivent être retenues indépendamment par LITE avant toute lecture.","VIA LITE");
                 }
             }
+        }
+    }
+
+    // Attended handoff only. The block contains observed references, not an
+    // approval, a ticket or an action. LITE still requires independent release
+    // pins, exact live peer verification, and the owner's explicit OUI.
+    static void ShowLocalObservationReferences(Dictionary<string,string> urls,long revision,int desktopPid,long desktopCreated,
+        int enginePid,long engineCreated,string desktopPath,string desktopHash,string enginePath,string engineHash,string clientHash)
+    {
+        var inv=System.Globalization.CultureInfo.InvariantCulture;
+        var missions=new[]{"COMPANION","MEL_MAX","VIA_ONE"};
+        var blocks=new Dictionary<string,string>(StringComparer.Ordinal);
+        for(int i=0;i<missions.Length;i++) {
+            string url;
+            if(!urls.TryGetValue(missions[i],out url))continue;
+            var fields=new[]{(i+1).ToString(inv),url,revision.ToString(inv),desktopPid.ToString(inv),
+                desktopCreated.ToString(inv),enginePid.ToString(inv),engineCreated.ToString(inv),
+                desktopPath,desktopHash,enginePath,engineHash,clientHash};
+            if(fields.Any(x=>String.IsNullOrEmpty(x)||x.IndexOfAny(new[]{'\r','\n','\0'})>=0))
+                throw new InvalidOperationException("VIA_OBSERVATION_HANDOFF_INVALID");
+            blocks.Add(missions[i],String.Join("\r\n",fields)+"\r\n");
+        }
+        if(blocks.Count!=urls.Count||blocks.Count==0)throw new InvalidOperationException("VIA_OBSERVATION_HANDOFF_INVALID");
+        using(var form=new Form{Text="VIA LITE — références de lecture",StartPosition=FormStartPosition.CenterScreen,
+            Width=820,Height=530,MinimizeBox=false,MaximizeBox=false,FormBorderStyle=FormBorderStyle.FixedDialog})
+        using(var referenceTimer=new System.Windows.Forms.Timer{Interval=1000}) {
+            var layout=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=5,Padding=new Padding(12)};
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            form.Controls.Add(layout);
+            layout.Controls.Add(new Label{AutoSize=true,MaximumSize=new Size(770,0),
+                Text="Lecture locale uniquement, 60 min maximum. Comparer les empreintes avec les versions signées approuvées indépendamment. Sélectionner la mission, copier les 12 lignes dans LITE et confirmer séparément. Ces références ne donnent aucun droit d'action."});
+            var status=new Label{AutoSize=true};
+            layout.Controls.Add(status);
+            var select=new ComboBox{Dock=DockStyle.Top,DropDownStyle=ComboBoxStyle.DropDownList};
+            layout.Controls.Add(select);
+            var reference=new TextBox{Dock=DockStyle.Fill,Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Both,WordWrap=false};
+            layout.Controls.Add(reference);
+            // Presentation follows the exact approved generation. It cannot
+            // renew a lease, revoke a newer lease, or authorize a read.
+            Func<bool> refreshReferences=delegate {
+                int remaining=LocalObservationSession.RemainingListenerMilliseconds(revision);
+                if(remaining<=0) {
+                    referenceTimer.Stop();
+                    select.Enabled=false;
+                    reference.Clear();
+                    reference.Enabled=false;
+                    status.Text="Session expirée ou révoquée — fermer ce dialogue.";
+                    return false;
+                }
+                int seconds=(remaining+999)/1000;
+                status.Text=String.Format(inv,"Références disponibles : {0:00}:{1:00} restantes (lecture locale uniquement).",seconds/60,seconds%60);
+                return true;
+            };
+            select.SelectedIndexChanged+=delegate {
+                if(!refreshReferences())return;
+                string key=select.SelectedItem as string;
+                reference.Text=key!=null&&blocks.ContainsKey(key)?blocks[key]:String.Empty;
+            };
+            referenceTimer.Tick+=delegate {refreshReferences();};
+            foreach(var mission in missions)if(blocks.ContainsKey(mission))select.Items.Add(mission);
+            if(select.Items.Count>0)select.SelectedIndex=0;
+            var close=new Button{Text="Fermer",DialogResult=DialogResult.OK,AutoSize=true};
+            layout.Controls.Add(close);form.AcceptButton=close;form.CancelButton=close;
+            form.Shown+=delegate {if(refreshReferences())referenceTimer.Start();};
+            form.FormClosed+=delegate {referenceTimer.Stop();};
+            form.ShowDialog();
         }
     }
 
@@ -3674,6 +3745,16 @@ internal sealed class ViaObservationSession
     internal void Revoke()
     {
         lock(gate) { missions=null;clientHash=nativeHash=engineHash=ownerSid=null;session=enginePid=0;engineCreated=0;lifetime=null;revision=checked(revision+1);if(listenerStop!=null)listenerStop.Set(); }
+    }
+    // Roll back only the exact failed setup, under the same lock as OpenReadOnly.
+    // Revoke retains pending/consumed tickets and the listener drain fence.
+    internal bool TryRevokeRevision(long expectedRevision)
+    {
+        lock(gate) {
+            if(revision!=expectedRevision||missions==null)return false;
+            Revoke();
+            return true;
+        }
     }
     static bool Hash(string value)
     { return value!=null&&value.Length==64&&value.Any(c=>c!='0')&&value.All(c=>(c>='0'&&c<='9')||(c>='a'&&c<='f')); }
