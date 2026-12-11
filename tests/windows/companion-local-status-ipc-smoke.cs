@@ -138,7 +138,8 @@ internal static class ViaLocalStatusIpcSmoke
             long listenerRevision=listenerScope.OpenReadOnly(new Dictionary<string,string>{{"COMPANION",url}},client,native,engine,"S-1-5-21-1-2-3-1001",1,100,123,listenerScope.Revision);
             using(var stopSignal=new ManualResetEvent(false))using(var competingSignal=new ManualResetEvent(false)){
                 Check(listenerScope.AttachListener(listenerRevision,stopSignal)&&!listenerScope.AttachListener(listenerRevision,competingSignal),"OBSERVATION_SINGLE_LISTENER");
-                listenerScope.Revoke();
+                Check(listenerScope.TryRevokeRevision(listenerRevision),"OBSERVATION_EXACT_SETUP_ROLLBACK");
+                Check(!listenerScope.TryRevokeRevision(listenerRevision),"OBSERVATION_ROLLBACK_NOT_REPEATED");
                 Check(stopSignal.WaitOne(0)&&listenerScope.RemainingListenerMilliseconds(listenerRevision)==0,"OBSERVATION_LISTENER_REVOKE_WAKE");
                 bool renewDenied=false;
                 try{listenerScope.OpenReadOnly(new Dictionary<string,string>{{"COMPANION",url}},client,native,engine,"S-1-5-21-1-2-3-1001",1,100,123,listenerScope.Revision);}
@@ -148,6 +149,7 @@ internal static class ViaLocalStatusIpcSmoke
                 long nextRevision=listenerScope.OpenReadOnly(new Dictionary<string,string>{{"COMPANION",url}},client,native,engine,"S-1-5-21-1-2-3-1001",1,100,123,listenerScope.Revision);
                 Check(listenerScope.AttachListener(nextRevision,competingSignal),"OBSERVATION_LISTENER_RENEW_AFTER_EXIT");
                 listenerScope.CloseListener(listenerRevision,stopSignal);
+                Check(!listenerScope.TryRevokeRevision(listenerRevision),"OBSERVATION_STALE_SETUP_ROLLBACK_DENIED");
                 Check(!competingSignal.WaitOne(0)&&listenerScope.RemainingListenerMilliseconds(nextRevision)>0,"OBSERVATION_STALE_LISTENER_CLEANUP_DENIED");
                 listenerScope.CloseListener(nextRevision,competingSignal);
                 Check(competingSignal.WaitOne(0)&&listenerScope.RemainingListenerMilliseconds(nextRevision)==0,"OBSERVATION_LISTENER_EXIT_REVOKES");
