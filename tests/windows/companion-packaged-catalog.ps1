@@ -99,4 +99,27 @@ $native=Get-MelOwnPackagedProcessIdentity -ProcessId ([uint32]$PID)
 if ($null -ne $native -and ($native.ProcessId -ne $PID -or $native.CreationFileTime -le 0)) { throw 'PACKAGED_NATIVE_SELF_EVIDENCE_INVALID' }
 if ($null -ne (Get-MelOwnPackagedProcessIdentity -ProcessId 0)) { throw 'PACKAGED_NATIVE_ZERO_PID_ACCEPTED' }
 
+# Direct top-level window evidence never accepts the host PID as app identity.
+$windowFixtureIdentity=$result
+$windowFixtureEvidence=$proof
+$handleFixture=[IntPtr]123
+$readWindow={param($h) [uint32]42}
+$readEvidence={param($id) $windowFixtureEvidence}
+if (-not (Test-MelDirectPackagedWindowEvidence $handleFixture $windowFixtureIdentity $readWindow $readEvidence)) { throw 'PACKAGED_WINDOW_DIRECT_PROOF_FAILED' }
+if (Test-MelDirectPackagedWindowEvidence ([IntPtr]::Zero) $windowFixtureIdentity $readWindow $readEvidence) { throw 'PACKAGED_WINDOW_ZERO_HANDLE_ACCEPTED' }
+if (Test-MelDirectPackagedWindowEvidence $handleFixture $windowFixtureIdentity {param($h) [uint32]0} $readEvidence) { throw 'PACKAGED_WINDOW_INVALID_OWNER_ACCEPTED' }
+if (Test-MelDirectPackagedWindowEvidence $handleFixture $windowFixtureIdentity $readWindow {param($id) $null}) { throw 'PACKAGED_WINDOW_HOST_WITHOUT_IDENTITY_ACCEPTED' }
+$windowCount=@{reads=0}
+$changedWindow={param($h) $windowCount.reads++; if ($windowCount.reads -eq 1) {[uint32]42} else {[uint32]43}}
+if (Test-MelDirectPackagedWindowEvidence $handleFixture $windowFixtureIdentity $changedWindow $readEvidence) { throw 'PACKAGED_WINDOW_OWNER_CHANGED_ACCEPTED' }
+$windowCount.reads=0
+$changedLifetime={param($id) $windowCount.reads++; $copy=$windowFixtureEvidence.PSObject.Copy(); if ($windowCount.reads -gt 1) {$copy.CreationFileTime=[long]12346}; $copy}
+if (Test-MelDirectPackagedWindowEvidence $handleFixture $windowFixtureIdentity $readWindow $changedLifetime) { throw 'PACKAGED_WINDOW_PID_REUSE_ACCEPTED' }
+$windowCount.reads=0
+$lastOwnerChanged={param($h) $windowCount.reads++; if ($windowCount.reads -lt 3) {[uint32]42} else {[uint32]43}}
+if (Test-MelDirectPackagedWindowEvidence $handleFixture $windowFixtureIdentity $lastOwnerChanged $readEvidence) { throw 'PACKAGED_WINDOW_FINAL_OWNER_CHANGED_ACCEPTED' }
+if (Test-MelDirectPackagedWindowEvidence $handleFixture $windowFixtureIdentity {param($h) '42'} $readEvidence) { throw 'PACKAGED_WINDOW_UNTYPED_OWNER_ACCEPTED' }
+Initialize-MelPackagedWindowEvidence
+if ([MelPackagedIdentity.WindowReader]::ReadDirectOwner([IntPtr]::Zero) -ne 0) { throw 'PACKAGED_NATIVE_WINDOW_ZERO_HANDLE_ACCEPTED' }
+
 Write-Output 'COMPANION_PACKAGED_IDENTITY_FIXTURES_OK'
