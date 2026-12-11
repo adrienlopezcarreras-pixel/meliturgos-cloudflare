@@ -394,3 +394,8 @@ Write-Host 'COMPANION_CATALOG_INVENTORY_FIXTURE_OK'
 $portableFixture = & (Join-Path $PSScriptRoot '..\scripts\windows\register-companion-catalog-app.ps1') -FixtureOnly
 if (@($portableFixture).Count -ne 1 -or $portableFixture -ne 'COMPANION_PORTABLE_REGISTRATION_FIXTURE_OK') { throw 'PORTABLE_REGISTRATION_FIXTURE_WRONG_RESULT' }
 Write-Host $portableFixture
+
+# Packaged identity is not authorization: offline Windows fixture only.
+$packagedFixture = & (Join-Path $PSScriptRoot 'windows\companion-packaged-catalog.ps1')
+if (@($packagedFixture).Count -ne 1 -or $packagedFixture -ne 'COMPANION_PACKAGED_IDENTITY_FIXTURES_OK') { throw 'PACKAGED_IDENTITY_FIXTURE_WRONG_RESULT' }
+Write-Host $packagedFixture
