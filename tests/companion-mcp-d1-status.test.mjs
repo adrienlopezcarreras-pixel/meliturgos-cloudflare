@@ -223,14 +223,14 @@ test('supervision aggregate refuses to claim health from absent or truncated obs
  test('live blocked queue states and signed journal failures remain visible without leaking private data', async () => {
   const now=1_800_000_000_000;
   const pc={platform:'windows',last_seen_at:now-1,engine_seen:now-1,command_queue_seen:now-1};
-  const states=['execution_cycle_unavailable','receipt_pending','execution_intent_pending','local_slot_quarantined','historical_quarantine'];
-  const rows=[...states.map(command_queue_state=>({...pc,command_queue_state,receipt_delivery:'historical_quarantine'})),
-    {...pc,command_queue_state:'historical_quarantine',command_queue_seen:now-20001},
+  const states=['execution_cycle_unavailable','receipt_pending','execution_intent_pending','local_slot_quarantined'];
+  const rows=[...states.map(command_queue_state=>({...pc,command_queue_state,receipt_delivery:'quarantined'})),
+    {...pc,command_queue_state:'receipt_pending',command_queue_seen:now-20001},
     {...pc,command_queue_state:'PRIVATE_PATH_OR_COMMAND',receipt_delivery:'PRIVATE_PATH_OR_COMMAND'},
     {...pc,receipt_delivery:'journal_unavailable'}];
   const {devices}=await readCompanionStatusFromD1({DB:fakeDb(rows)},now);
   assert.deepEqual(devices.slice(0,states.length).map(d=>d.command_queue_state),states);
-  assert.ok(devices.slice(0,states.length).every(d=>d.receipt_delivery==='historical_quarantine'));
+  assert.ok(devices.slice(0,states.length).every(d=>d.receipt_delivery==='quarantined'));
   assert.ok(!Object.hasOwn(devices[states.length],'command_queue_state'));
   assert.ok(!JSON.stringify(devices).includes('PRIVATE_PATH_OR_COMMAND'));
   assert.equal(devices.at(-1).receipt_delivery,'journal_unavailable');
