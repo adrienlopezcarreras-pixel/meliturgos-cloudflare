@@ -27,10 +27,11 @@ function Read-CandidateHash {
     return $h.ToLowerInvariant()
 }
 $before = Assert-Protection
-$hash = Read-CandidateHash
-$path = (Get-Item -LiteralPath $Candidate).FullName
+# Establish the detection baseline before opening the candidate at all.
 $start = Get-Date
 $previous = @(Get-MpThreatDetection | ForEach-Object { [string]$_.DetectionID })
+$hash = Read-CandidateHash
+$path = (Get-Item -LiteralPath $Candidate).FullName
 Start-MpScan -ScanType CustomScan -ScanPath $path
 $after = Assert-Protection
 $observations = @(Get-MpThreatDetection | Where-Object {
@@ -42,6 +43,15 @@ if (@(Get-MpThreat | Where-Object { $_.IsActive }).Count -gt 0) {
     throw 'DEFENDER_ACTIVE_THREAT'
 }
 if ((Read-CandidateHash) -cne $hash) { throw 'CANDIDATE_CHANGED' }
+# A scan can report asynchronously. This observation is deliberately incomplete;
+# independently correlate completion and event records before any approval.
+$final = Assert-Protection
+$late = @(Get-MpThreatDetection | Where-Object {
+    ([string]$_.DetectionID -notin $previous) -or
+    ($_.InitialDetectionTime -ge $start)
+})
+if ($late.Count -gt 0) { throw 'DEFENDER_DETECTION_DURING_REVIEW' }
+if (@(Get-MpThreat | Where-Object { $_.IsActive }).Count -gt 0) { throw 'DEFENDER_ACTIVE_THREAT' }
 [ordered]@{
     schema = 'via.companion.lab-defender-observation.v1'
     candidate_sha256 = $hash
@@ -49,6 +59,7 @@ if ((Read-CandidateHash) -cne $hash) { throw 'CANDIDATE_CHANGED' }
     observed_utc = [DateTime]::UtcNow.ToString('o')
     signature_version_before = $before.AntivirusSignatureVersion
     signature_version_after = $after.AntivirusSignatureVersion
+    signature_version_final = $final.AntivirusSignatureVersion
     new_detection_count = $observations.Count
     scan_completion_independently_verified = $false
     release_approved = $false
