@@ -45,6 +45,22 @@ try {
   $sig = Set-AuthenticodeSignature -LiteralPath $engine -Certificate $cert -HashAlgorithm SHA256
   if ($sig.Status -ne 'Valid') { throw "WINDOWS_LOCAL_SIGN_FIXTURE_ENGINE_INVALID:$($sig.Status)" }
   $engineHash = (Get-FileHash -LiteralPath $engine -Algorithm SHA256).Hash.ToLowerInvariant()
+  # The independently approved signed-engine hash cannot be replaced by an
+  # observed valid signature. Reject an incorrect pin without signing the rest.
+  $beforeWrongPin = @($engine,$updater,$exe,$data,$proofPath | ForEach-Object {
+    (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash
+  }) -join ';'
+  $caught = $null
+  try {
+    & $signer -StageDir $stage -UseCurrentUserCertificate -PreserveSignedEngine -ExpectedSignerThumbprint $pin -ExpectedStageProofSha256 $proofHash -ExpectedSignedEngineSha256 ('0'*64)
+  } catch { $caught=$_.Exception.Message }
+  $afterWrongPin = @($engine,$updater,$exe,$data,$proofPath | ForEach-Object {
+    (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash
+  }) -join ';'
+  if ($caught -cne 'WINDOWS_SIGN_LOCAL_INPUT_CHANGED:MEL-Computer-Companion.ps1' -or $beforeWrongPin -cne $afterWrongPin) {
+    throw "WINDOWS_LOCAL_SIGN_PRESERVE_WRONG_PIN_ACCEPTED:$caught"
+  }
+  Write-Host 'WINDOWS_LOCAL_SIGN_PRESERVE_WRONG_PIN_REFUSED=PASS'
   Write-Host 'WINDOWS_LOCAL_SIGN_FIXTURE_PACKAGE_SIGNING'
   & $signer -StageDir $stage -UseCurrentUserCertificate -PreserveSignedEngine -ExpectedSignerThumbprint $pin -ExpectedStageProofSha256 $proofHash -ExpectedSignedEngineSha256 $engineHash
   foreach ($target in @($engine,$updater,$exe)) {
