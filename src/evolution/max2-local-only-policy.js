@@ -4,7 +4,7 @@ import { localPcModelReady } from '../models/local-pc-model.js';
 import { getOwnerCompanionComputeReadiness,supportsMax2ObservedCpuGuard } from '../devices/companion-compute-admission.js';
 
 // The same 20-second observation horizon as the Companion owner status.
-const receiptVetoStates=new Set(['receipt_pending','execution_intent_pending','local_slot_quarantined','historical_quarantine',
+const receiptVetoStates=new Set(['receipt_pending','execution_intent_pending','local_slot_quarantined',
   'journal_read_failed','journal_delivery_failed','journal_cleanup_failed','execution_cycle_unavailable']);
 export function hasFreshMax2CompanionReceiptVeto(metadata,now=Date.now()){
   const queue=metadata?.command_queue_diag;
