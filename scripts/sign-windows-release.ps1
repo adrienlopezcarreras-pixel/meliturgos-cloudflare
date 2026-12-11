@@ -95,6 +95,8 @@ if ($UseCurrentUserCertificate) {
   }
   if (-not $records.ContainsKey($engineName)) { throw 'WINDOWS_SIGN_LOCAL_INVENTORY_INVALID' }
   $originalEngineHash = $records[$engineName]
+  # Retain exact approved inventory for first-signature readback.
+  $approvedInventory = [System.Collections.Generic.Dictionary[string,string]]::new($records,[StringComparer]::Ordinal)
   $actual = @(Get-ChildItem -LiteralPath $stage.FullName -Force)
   if ($actual.Count -ne $records.Count -or $records.Count -eq 0) { throw 'WINDOWS_SIGN_LOCAL_INVENTORY_INVALID' }
   foreach ($file in $actual) {
@@ -216,6 +218,26 @@ try {
         throw 'WINDOWS_SIGN_LOCAL_ENGINE_PREFIX_CHANGED'
       }
     } finally { $sha256.Dispose() }
+    # Success also requires the staging inventory and external proof to remain
+    # unchanged, apart from the one explicitly signed engine. No repair or
+    # automatic retry is attempted on a failed readback.
+    Assert-LocalSigningPath (Get-Item -LiteralPath $stage.FullName -Force)
+    $readback = @(Get-ChildItem -LiteralPath $stage.FullName -Force)
+    if ($readback.Count -ne $approvedInventory.Count) { throw 'WINDOWS_SIGN_LOCAL_POST_INVENTORY_CHANGED' }
+    foreach ($item in $readback) {
+      if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+          -not $approvedInventory.ContainsKey($item.Name)) { throw 'WINDOWS_SIGN_LOCAL_POST_INVENTORY_CHANGED' }
+      if ($item.Name -cne $engineName -and
+          (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $approvedInventory[$item.Name]) {
+        throw 'WINDOWS_SIGN_LOCAL_POST_INVENTORY_CHANGED'
+      }
+    }
+    $proofReadback = Get-Item -LiteralPath $proofFile.FullName -Force
+    if ($proofReadback.PSIsContainer -or ($proofReadback.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        $proofReadback.Length -le 0 -or $proofReadback.Length -gt 1MB -or
+        (Get-FileHash -LiteralPath $proofReadback.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedStageProofSha256) {
+      throw 'WINDOWS_SIGN_LOCAL_POST_PROOF_CHANGED'
+    }
   }
   if ($PreserveSignedEngine -and (Get-FileHash -LiteralPath $engine.FullName -Algorithm SHA256).Hash -cne $engineHashBefore) {
     throw 'WINDOWS_SIGN_EMBEDDED_ENGINE_CHANGED'

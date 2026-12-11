@@ -162,6 +162,29 @@ try {
       throw "WINDOWS_LOCAL_SIGN_ENGINE_JUNCTION_ACCEPTED:$caught"
     }
   } finally { [IO.Directory]::Delete($junction) }
+  # Inventory mismatch must fail before invoking the signing key.
+  $otherRecord = @($releaseProof.files | Where-Object { $_.name -ceq 'Update-MEL-Computer-Companion.ps1' })[0]
+  $otherFile = Join-Path $chainStage $otherRecord.name
+  $otherBytes = [IO.File]::ReadAllBytes($otherFile)
+  try {
+    [IO.File]::AppendAllText($otherFile, [Environment]::NewLine + '# CI inventory mismatch')
+    $caught = $null
+    try { & $signer -StageDir $chainStage -UseCurrentUserCertificate -EngineOnly -InstalledExe $exe -ExpectedSignerThumbprint $pin -ExpectedStageProofSha256 $chainProofHash } catch { $caught=$_.Exception.Message }
+    if ($caught -cne ('WINDOWS_SIGN_LOCAL_INPUT_CHANGED:' + $otherRecord.name) -or
+        (Get-FileHash -LiteralPath $chainEngine -Algorithm SHA256).Hash.ToLowerInvariant() -cne $unsignedHash) {
+      throw "WINDOWS_LOCAL_SIGN_ENGINE_OTHER_FILE_MISMATCH_ACCEPTED:$caught"
+    }
+  } finally { [IO.File]::WriteAllBytes($otherFile,$otherBytes) }
+  $unexpected = Join-Path $chainStage 'unexpected-ci-file.txt'
+  try {
+    [IO.File]::WriteAllText($unexpected,'unexpected inventory entry')
+    $caught = $null
+    try { & $signer -StageDir $chainStage -UseCurrentUserCertificate -EngineOnly -InstalledExe $exe -ExpectedSignerThumbprint $pin -ExpectedStageProofSha256 $chainProofHash } catch { $caught=$_.Exception.Message }
+    if ($caught -cne 'WINDOWS_SIGN_LOCAL_INVENTORY_INVALID' -or
+        (Get-FileHash -LiteralPath $chainEngine -Algorithm SHA256).Hash.ToLowerInvariant() -cne $unsignedHash) {
+      throw "WINDOWS_LOCAL_SIGN_ENGINE_EXTRA_FILE_ACCEPTED:$caught"
+    }
+  } finally { Remove-Item -LiteralPath $unexpected -ErrorAction Stop }
   # Exercise the actual first-signature mode instead of signing directly.
   foreach ($case in @(
     @{pin=('0' * 40);proof=$chainProofHash;error='WINDOWS_SIGN_LOCAL_INSTALLED_PUBLISHER_MISMATCH'},
