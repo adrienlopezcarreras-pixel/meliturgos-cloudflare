@@ -168,6 +168,9 @@ if ($PreserveSignedEngine) {
     throw 'WINDOWS_SIGN_EMBEDDED_ENGINE_NOT_SIGNED'
   }
   $engineHashBefore = (Get-FileHash -LiteralPath $engine.FullName -Algorithm SHA256).Hash
+  if ($UseCurrentUserCertificate -and $engineHashBefore.ToLowerInvariant() -cne $ExpectedSignedEngineSha256) {
+    throw 'WINDOWS_SIGN_LOCAL_PRESERVED_ENGINE_CHANGED'
+  }
 }
 
 # No exportable key or PFX file on disk. UserKeySet is needed by Authenticode;
@@ -207,7 +210,20 @@ try {
         throw 'WINDOWS_SIGN_LOCAL_ENGINE_SOURCE_CHANGED'
       }
     }
-    if ($UseCurrentUserCertificate) { Assert-LocalSigningTarget $file.FullName }
+    if ($UseCurrentUserCertificate) {
+      Assert-LocalSigningTarget $file.FullName
+      # Check the approved bytes again for every target, not only EngineOnly.
+      # This is an isolated staging contract, not a race-free path-based signer.
+      if ((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $approvedInventory[$file.Name]) {
+        throw "WINDOWS_SIGN_LOCAL_INPUT_CHANGED:$($file.Name)"
+      }
+      if ($PreserveSignedEngine) {
+        Assert-LocalSigningTarget $engine.FullName
+        if ((Get-FileHash -LiteralPath $engine.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedSignedEngineSha256) {
+          throw 'WINDOWS_SIGN_LOCAL_PRESERVED_ENGINE_CHANGED'
+        }
+      }
+    }
     $sig = Set-AuthenticodeSignature -LiteralPath $file.FullName -Certificate $cert -HashAlgorithm SHA256
     if ($sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate -or
         $sig.SignerCertificate.Thumbprint.ToUpperInvariant() -cne $ExpectedSignerThumbprint) {
@@ -252,8 +268,13 @@ try {
       throw 'WINDOWS_SIGN_LOCAL_POST_PROOF_CHANGED'
     }
   }
-  if ($PreserveSignedEngine -and (Get-FileHash -LiteralPath $engine.FullName -Algorithm SHA256).Hash -cne $engineHashBefore) {
-    throw 'WINDOWS_SIGN_EMBEDDED_ENGINE_CHANGED'
+  if ($PreserveSignedEngine) {
+    if ($UseCurrentUserCertificate) { Assert-LocalSigningTarget $engine.FullName }
+    $finalEngineHash = (Get-FileHash -LiteralPath $engine.FullName -Algorithm SHA256).Hash
+    if ($finalEngineHash -cne $engineHashBefore -or
+        ($UseCurrentUserCertificate -and $finalEngineHash.ToLowerInvariant() -cne $ExpectedSignedEngineSha256)) {
+      throw 'WINDOWS_SIGN_EMBEDDED_ENGINE_CHANGED'
+    }
   }
 }
 finally {
