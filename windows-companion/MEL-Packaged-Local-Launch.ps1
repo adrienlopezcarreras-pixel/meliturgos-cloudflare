@@ -56,7 +56,7 @@ function Get-LocalLaunchConsentText($Registration) {
             throw 'LOCAL_ACTIVATION_CONSENT_DISPLAY_INVALID'
         }
     }
-    return ("Ouvrir cette application pour la recette locale ?{0}{0}Nom : {1}{0}AUMID : {2}{0}Package : {3}{0}{0}Aucun droit de pilotage ne sera accordé." -f [Environment]::NewLine,$values[0],$values[1],$values[2])
+    return ("Ouvrir cette application pour la recette locale ?{0}{0}Nom : {1}{0}AUMID : {2}{0}Package : {3}{0}{0}Aucun droit de pilotage ne sera accorde." -f [Environment]::NewLine,$values[0],$values[1],$values[2])
 }
 function Invoke-LocalLaunchRecipe {
     param([string]$Name,[scriptblock]$ReadRegistration,[scriptblock]$ConfirmLaunch,[scriptblock]$Activate,[scriptblock]$ReadProcess,[scriptblock]$Delay)
