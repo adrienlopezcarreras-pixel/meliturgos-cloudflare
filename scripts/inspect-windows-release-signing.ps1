@@ -10,6 +10,13 @@ Set-StrictMode -Version Latest
 # Read-only owner-local inspection. The result is not signing approval.
 # Never export a key, change certificate stores, trust a new publisher,
 # install an engine or execute either inspected file.
+# Observed digests are never approved signing or release pins.
+function Get-ObservedDigest([object]$Record) {
+    if ($null -eq $Record -or $null -eq $Record.PSObject.Properties['sha256']) {return $null}
+    if ($Record.sha256 -is [string] -and $Record.sha256 -cmatch '\A[0-9a-f]{64}\z' -and
+        $Record.sha256 -cne ('0'*64)) {return $Record.sha256}
+    return $null
+}
 function Get-ReleaseSigningReadiness {
     param([object]$Installed,[object]$Candidate,[object]$LocalCertificate,[bool]$CandidateRequested,[bool]$CertificateReadFailed=$false)
     $state='installed_signature_unverified'
@@ -46,6 +53,8 @@ function Get-ReleaseSigningReadiness {
         schema='mel.windows-release-signing-preflight.v1'
         state=$state
         observed_installed_publisher=$publisher
+        observed_installed_sha256=(Get-ObservedDigest $Installed)
+        observed_candidate_sha256=(Get-ObservedDigest $Candidate)
         candidate_signature=$candidateState
         current_user_signing_key=$keyState
         signing_attempted=$false
@@ -54,18 +63,46 @@ function Get-ReleaseSigningReadiness {
         installation_attempted=$false
     }
 }
+# Match local signing's fixed-disk, no-reparse path policy.
+function Assert-LocalPreflightPath([IO.FileSystemInfo]$Item) {
+    $full=$Item.FullName
+    if ($full -notmatch '\A[A-Za-z]:\\' -or $full.Substring(2).Contains(':')) {throw 'SIGNING_PREFLIGHT_INVALID_FILE'}
+    $drive=[IO.DriveInfo]::new([IO.Path]::GetPathRoot($full))
+    if ($drive.DriveType -ne [IO.DriveType]::Fixed) {throw 'SIGNING_PREFLIGHT_INVALID_FILE'}
+    $node=$Item
+    while ($null -ne $node) {
+        if (($node.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {throw 'SIGNING_PREFLIGHT_INVALID_FILE'}
+        $node=if ($node -is [IO.FileInfo]) {$node.Directory} else {$node.Parent}
+    }
+}
 function Read-LocalSignature([string]$Path,[string]$Extension) {
     $file=Get-Item -LiteralPath $Path -Force -ErrorAction Stop
     if ($file.PSIsContainer -or $file.Extension -ine $Extension -or
         ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
         $file.FullName -notmatch '^[A-Za-z]:\\' -or
         $file.FullName.Substring(2).Contains(':')) { throw 'SIGNING_PREFLIGHT_INVALID_FILE' }
-    $signature=Get-AuthenticodeSignature -LiteralPath $file.FullName
-    [pscustomobject]@{
-        status=[string]$signature.Status
-        thumbprint=if ($null -ne $signature.SignerCertificate) {
-            $signature.SignerCertificate.Thumbprint.ToUpperInvariant()
-        } else {$null}
+    Assert-LocalPreflightPath $file
+    # Hold a read-only handle without write/delete sharing while inspecting.
+    $stream=[IO.File]::Open($file.FullName,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+    try {
+        $before=(Get-FileHash -InputStream $stream -Algorithm SHA256).Hash.ToLowerInvariant()
+        $signature=Get-AuthenticodeSignature -LiteralPath $file.FullName
+        $stream.Position=0
+        $after=(Get-FileHash -InputStream $stream -Algorithm SHA256).Hash.ToLowerInvariant()
+        Assert-LocalPreflightPath (Get-Item -LiteralPath $file.FullName -Force -ErrorAction Stop)
+        $pathDigest=(Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($before -cnotmatch '\A[0-9a-f]{64}\z' -or $before -ceq ('0'*64) -or $before -cne $after -or $before -cne $pathDigest) {
+            throw 'SIGNING_PREFLIGHT_FILE_CHANGED'
+        }
+        [pscustomobject]@{
+            status=[string]$signature.Status
+            sha256=$before
+            thumbprint=if ($null -ne $signature.SignerCertificate) {
+                $signature.SignerCertificate.Thumbprint.ToUpperInvariant()
+            } else {$null}
+        }
+    } finally {
+        $stream.Dispose()
     }
 }
 function Read-MatchingLocalSigningCertificate([string]$Publisher) {
@@ -96,11 +133,19 @@ function Read-MatchingLocalSigningCertificate([string]$Publisher) {
 if ($FixtureOnly) {
     if ($InstalledExe -or $CandidateEngine) {throw 'SIGNING_PREFLIGHT_FIXTURE_CONFLICT'}
     $pin='A'*40
-    $installed=[pscustomobject]@{status='Valid';thumbprint=$pin}
-    $candidate=[pscustomobject]@{status='Valid';thumbprint=$pin}
+    $installed=[pscustomobject]@{status='Valid';thumbprint=$pin;sha256=('a'*64)}
+    $candidate=[pscustomobject]@{status='Valid';thumbprint=$pin;sha256=('b'*64)}
     $cert=[pscustomobject]@{thumbprint=$pin;has_private_key=$true;time_valid=$true;code_signing_eku=$true}
     $result=Get-ReleaseSigningReadiness $installed $candidate $cert $true
     if ($result.candidate_signature -cne 'same_publisher_verified' -or $result.current_user_signing_key -cne 'matching_key_present_not_exercised' -or $result.approval_granted -or $result.signing_attempted -or $result.trust_changed -or $result.installation_attempted) {throw 'SIGNING_PREFLIGHT_POSITIVE_FAILED'}
+    if ($result.observed_installed_sha256 -cne ('a'*64) -or $result.observed_candidate_sha256 -cne ('b'*64)) {throw 'SIGNING_PREFLIGHT_DIGEST_LOST'}
+    foreach ($invalid in @(('B'*64),('0'*64),'short',$null,42,('b'*64 + [char]10))) {
+        $fixtureCandidate=$candidate.PSObject.Copy()
+        $fixtureCandidate.sha256=$invalid
+        $fixtureResult=Get-ReleaseSigningReadiness $installed $fixtureCandidate $cert $true
+        if ($null -ne $fixtureResult.observed_candidate_sha256 -or $fixtureResult.approval_granted) {throw 'SIGNING_PREFLIGHT_INVALID_DIGEST_ACCEPTED'}
+    }
+    if ($null -ne (Get-ReleaseSigningReadiness $installed $null $cert $false).observed_candidate_sha256) {throw 'SIGNING_PREFLIGHT_UNREQUESTED_DIGEST'}
     $candidate.thumbprint='B'*40
     if ((Get-ReleaseSigningReadiness $installed $candidate $cert $true).candidate_signature -cne 'publisher_mismatch') {throw 'SIGNING_PREFLIGHT_MISMATCH_ACCEPTED'}
     $candidate.status='NotSigned'
