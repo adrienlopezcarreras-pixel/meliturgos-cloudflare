@@ -58,6 +58,43 @@ try {
   if ((Get-FileHash -LiteralPath $proofPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $proofHash) { throw 'WINDOWS_LOCAL_SIGN_POSITIVE_PROOF_CHANGED' }
   Write-Host 'WINDOWS_LOCAL_SIGN_POSITIVE=PASS'
 
+  # Read the actual signature and CurrentUser certificate through the production
+  # preflight, not a synthetic classification. The disposable fixture is the
+  # only certificate used; no inspected payload is executed.
+  $preflight = Join-Path (Split-Path $signer -Parent) 'inspect-windows-release-signing.ps1'
+  $unsignedCandidate = Join-Path $root 'unsigned-candidate.ps1'
+  Set-Content -LiteralPath $unsignedCandidate -Value "# unsigned CI fixture" -Encoding UTF8
+  $beforePreflight = @($exe,$engine,$unsignedCandidate | ForEach-Object {
+    (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash
+  }) -join ';'
+  $receipt = & $preflight -InstalledExe $exe -CandidateEngine $engine | ConvertFrom-Json
+  if ($receipt.schema -cne 'mel.windows-release-signing-preflight.v1' -or
+      $receipt.state -cne 'installed_publisher_verified' -or
+      $receipt.observed_installed_publisher -cne $pin -or
+      $receipt.candidate_signature -cne 'same_publisher_verified' -or
+      $receipt.current_user_signing_key -cne 'matching_key_present_not_exercised' -or
+      $receipt.signing_attempted -ne $false -or $receipt.approval_granted -ne $false -or
+      $receipt.trust_changed -ne $false -or $receipt.installation_attempted -ne $false) {
+    throw 'WINDOWS_SIGNING_PREFLIGHT_NATIVE_POSITIVE_FAILED'
+  }
+  $receipt = & $preflight -InstalledExe $exe -CandidateEngine $unsignedCandidate | ConvertFrom-Json
+  if ($receipt.state -cne 'installed_publisher_verified' -or
+      $receipt.candidate_signature -cne 'signature_unverified' -or
+      $receipt.signing_attempted -ne $false) {
+    throw 'WINDOWS_SIGNING_PREFLIGHT_NATIVE_UNSIGNED_ACCEPTED'
+  }
+  $receipt = & $preflight -InstalledExe $exe | ConvertFrom-Json
+  if ($receipt.candidate_signature -cne 'not_requested' -or
+      $receipt.current_user_signing_key -cne 'matching_key_present_not_exercised') {
+    throw 'WINDOWS_SIGNING_PREFLIGHT_NATIVE_NO_CANDIDATE_FAILED'
+  }
+  $afterPreflight = @($exe,$engine,$unsignedCandidate | ForEach-Object {
+    (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash
+  }) -join ';'
+  if ($beforePreflight -cne $afterPreflight) { throw 'WINDOWS_SIGNING_PREFLIGHT_NATIVE_INPUT_CHANGED' }
+  Write-Host 'WINDOWS_SIGNING_PREFLIGHT_NATIVE=PASS'
+
+
   # Exercise the actual delivery chain in a separate disposable workspace.
   # Neither the original CI staging directory nor its uploaded artefact is changed.
   $originalStage = (Get-Item -LiteralPath $FixtureExe).Directory
