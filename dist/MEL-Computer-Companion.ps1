@@ -1838,7 +1838,8 @@ function Flush-SignedProposalReceipt {
   # Their presence is unresolved evidence, not proof of non-execution.
   try {
     [void][IO.File]::GetAttributes($journal + ".invalid")
-    $script:SignedReceiptDeliveryState = "historical_quarantine"
+    # An archived legacy receipt is evidence, not a new blocking queue state.
+    $script:SignedReceiptDeliveryState = "quarantined"
     return $false
   } catch {
     if ($_.Exception.GetBaseException() -isnot [IO.FileNotFoundException]) {
@@ -6961,7 +6962,7 @@ function Flush-CommandResult {
     $quarantine = [IO.Directory]::EnumerateFileSystemEntries($journalFolder,($journalLeaf + ".quarantine-*"),[IO.SearchOption]::TopDirectoryOnly).GetEnumerator()
     try {
       if ($quarantine.MoveNext()) {
-        $script:CommandQueueState = "historical_quarantine"
+        $script:CommandQueueState = "receipt_pending"
         $legacyPath = [string]$quarantine.Current
         # A second unresolved archive cannot be silently ignored.
         if ($quarantine.MoveNext()) { return $false }
@@ -7172,7 +7173,7 @@ function Flush-CommandResult {
       }
       $archive = $script:ResultJournal + ".quarantine-" + [Guid]::NewGuid().ToString("N")
       [System.IO.File]::Move($script:ResultJournal,$archive)
-      $script:CommandQueueState = "historical_quarantine"
+      $script:CommandQueueState = "receipt_pending"
       Write-Warning "MEL_RESULT_QUARANTINED_TERMINAL"
       return $false
     }

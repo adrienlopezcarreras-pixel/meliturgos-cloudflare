@@ -9,11 +9,11 @@ const COMMAND_QUEUE_STATES = new Set([
   "starting","supervision_failed","proposal_poll_failed","journal_read_failed",
   "journal_delivery_failed","journal_cleanup_failed","claim_failed","halted",
   "executing","processing_failed","completed","idle","execution_cycle_unavailable",
-  "receipt_pending","execution_intent_pending","local_slot_quarantined","historical_quarantine"
+  "receipt_pending","execution_intent_pending","local_slot_quarantined"
 ]);
 const RECEIPT_DELIVERY_STATES = new Set([
   "acknowledged","retry_pending","expired_or_device_changed","quarantined",
-  "historical_quarantine","journal_unavailable"
+  "journal_unavailable"
 ]);
 export const isCompanionQueueState = state => COMMAND_QUEUE_STATES.has(state);
 export const isCompanionReceiptDeliveryState = state => RECEIPT_DELIVERY_STATES.has(state);

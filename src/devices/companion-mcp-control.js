@@ -282,8 +282,10 @@ export async function observeCompanionForMcp(env, { computer_id = "", include_sc
   // unresolved native journal, however, cannot claim an active observation.
   const queue = device.command_queue_diag;
   const now = Date.now();
+  // Historical quarantine is archival, not proof of an active in-flight command.
+  // Preserve all live intent, receipt and journal-error vetoes for observations.
   const blocked = ["receipt_pending", "execution_intent_pending", "local_slot_quarantined",
-    "historical_quarantine", "journal_read_failed", "journal_delivery_failed",
+    "journal_read_failed", "journal_delivery_failed",
     "journal_cleanup_failed", "execution_cycle_unavailable"];
   if (Number.isSafeInteger(queue?.received_at) && queue.received_at > 0 &&
       queue.received_at <= now && now - queue.received_at <= COMPANION_OBSERVATION_HEARTBEAT_MAX_AGE_MS &&
