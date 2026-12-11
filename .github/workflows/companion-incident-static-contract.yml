@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'assets/MEL-Computer-Companion.ps1'
+      - 'dist/MEL-Computer-Companion.ps1'
       - 'tests/windows/test_companion_incident_containment.py'
       - '.github/workflows/companion-incident-static-contract.yml'
 permissions:
