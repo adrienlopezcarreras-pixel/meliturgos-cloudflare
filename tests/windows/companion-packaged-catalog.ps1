@@ -54,6 +54,13 @@ $inventory=@(Get-MelPackagedAppInventory -StartEntries @($entry,$uri) -Registere
 if ($inventory.Count -ne 0) { throw 'PACKAGED_INVENTORY_NONPACKAGED_COLLISION_ACCEPTED' }
 $inventory=@(Get-MelPackagedAppInventory -StartEntries @($entry) -RegisteredPackages @($framework) -ReadManifest $manifest)
 if ($inventory.Count -ne 0) { throw 'PACKAGED_INVENTORY_FRAMEWORK_ACCEPTED' }
+# An invalid padded alias must not resolve a second time to a different catalogue row.
+$padded=[pscustomobject]@{Name='Fixture Paint ';AppID="$family!Viewer"}
+$inventory=@(Get-MelPackagedAppInventory -StartEntries @($entry,$padded) -RegisteredPackages @($package) -ReadManifest $manifest)
+if ($inventory.Count -ne 1 -or $inventory[0].app_user_model_id -cne "$family!Editor") { throw 'PACKAGED_INVENTORY_PADDED_ALIAS_DUPLICATE' }
+$caseAlias=[pscustomobject]@{Name='fixture paint';AppID="$family!Viewer"}
+$inventory=@(Get-MelPackagedAppInventory -StartEntries @($entry,$caseAlias,$viewer) -RegisteredPackages @($package) -ReadManifest $manifest)
+if ($inventory.Count -ne 1 -or $inventory[0].name -cne 'Fixture Viewer') { throw 'PACKAGED_INVENTORY_CASE_COLLISION_ACCEPTED' }
 $inventory=@(Get-MelPackagedAppInventory -StartEntries @() -RegisteredPackages @() -ReadManifest $manifest)
 if ($inventory.Count -ne 0) { throw 'PACKAGED_INVENTORY_EMPTY_FAILED' }
 Assert-Error { Get-MelPackagedAppInventory -StartEntries (@($entry)*8193) -RegisteredPackages @($package) -ReadManifest $manifest } 'PACKAGED_APP_INVENTORY_LIMIT'

@@ -82,7 +82,10 @@ function Get-MelPackagedAppInventory {
     }
     $names=@($StartEntries | Where-Object {
         [string]$_.AppID -cmatch '^[A-Za-z0-9][A-Za-z0-9.-]*_[a-z0-9]{13}![A-Za-z0-9][A-Za-z0-9.-]{0,63}$'
-    } | ForEach-Object { [string]$_.Name } | Sort-Object -Unique)
+    } | ForEach-Object { [string]$_.Name } | Where-Object {
+        -not [string]::IsNullOrWhiteSpace($_) -and $_.Length -le 200 -and
+        $_ -ceq $_.Trim() -and $_ -notmatch '[\p{Cc}\p{Cf}]'
+    } | Sort-Object -Unique)
     if ($names.Count -gt 512) { throw 'PACKAGED_APP_INVENTORY_LIMIT' }
     foreach ($name in $names) {
         try {
