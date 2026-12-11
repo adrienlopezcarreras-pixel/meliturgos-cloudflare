@@ -96,12 +96,54 @@ export async function verifyMax2LocalTeacherApprovalReceipt({env,job,intent,poli
  }catch{return false;}
 }
 
+// A legacy sanitizer masked the boolean no_secret_exposure. Rebuild that
+// exact untouched request through canonical inspection, never reinterpret
+// the redaction as true or send it to a model. Once per mission; preserve
+// the old request and every receipt. The scoped CAS still fences STOP.
+async function requeueRedactedInspection({env,job,repository,runtimeLeaseOwner,signal}){
+ const db=env.DB,bridge=job?.result_json?.teacher_bridge,request=bridge?.request;
+ const result=job?.result_json,history=result?.teacher_bridge_history??[];
+ const records=result?.[field]??[],retries=result?.[archiveField]??[];
+ if(!isMax2LocalTeacherRequest(job)||job.status!=='WAITING_TEACHER'||
+    bridge.status!=='WAITING_TEACHER'||bridge.review!=null||request.version!==2||
+    request.provenance?.source!=='MEL_RUNTIME_CRON'||bridge.evidence?.runtime_generated!==true||
+    request.security?.no_secret_exposure!=='[REDACTED]'||
+    !id(request.request_id)||!Array.isArray(history)||history.length>=20||
+    history.some(h=>h?.stale_reason==='TEACHER_SECURITY_FLAG_REDACTED')||
+    !Array.isArray(records)||records.length>8||records.some(r=>!id(r?.requestId)||r.requestId===request.request_id)||
+    !Array.isArray(retries)||retries.length>maxArchiveEntries||
+    retries.some(r=>!id(r?.receipt?.requestId)||r.receipt.requestId===request.request_id))
+   return wait('MAX2_LOCAL_TEACHER_INSPECTION_REQUIRED');
+ const policy=readMax2OneClickPolicy(env),control=await readAutonomyControl(db),intent=control.max2_one_click_intent;
+ if(!max2OneClickIntentMatches(intent,control,policy))return wait('MAX2_LOCAL_TEACHER_OWNER_INTENT_REQUIRED');
+ if(request.candidate.repository!==String(env.MEL_GITHUB_REPOSITORY||'adrienlopezcarreras-pixel/meliturgos-cloudflare')||
+    request.candidate.branch!=='candidate/mel-clean-autonomy')
+   return wait('MAX2_LOCAL_TEACHER_IDENTITY_INVALID');
+ const a=await inspectMax2PreTeacherAdmission({env,repository,job,runtimeLeaseOwner,signal,purpose:'mirror'});
+ const holder=await db.prepare(SINGLE_FLIGHT_AUTONOMY_JOB_SQL).first();
+ const fresh=await readAutonomyControl(db);
+ if(!a.allowed||a.workerSha!==intent.workerSha||a.ownerControlVersion!==intent.ownerControlVersion||
+    holder?.id!==job.id||!same(fresh.max2_one_click_intent,intent)||
+    !max2OneClickIntentMatches(fresh.max2_one_click_intent,fresh,readMax2OneClickPolicy(env))||signal?.aborted)
+   return wait('MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED');
+ const at=new Date().toISOString();
+ const archived={...bridge,status:'STALE',stale_at:at,stale_reason:'TEACHER_SECURITY_FLAG_REDACTED'};
+ const next={...result,teacher_bridge:null,teacher_bridge_history:[...history,archived]};
+ const plan={...job.plan_json,revision:{requested_at:at,previous_request_id:request.request_id,
+   previous_target_sha:request.target_sha,reason:'TEACHER_SECURITY_FLAG_REDACTED',reuse_council_preflight:true}};
+ const saved=await repository.update(job.id,{status:'QUEUED',result_json:next,plan_json:plan,error:null},{expected:job});
+ if(saved?.status!=='QUEUED'||saved.result_json?.teacher_bridge!==null||
+    !same(saved.result_json?.teacher_bridge_history?.at(-1),archived))
+   return wait('MAX2_LOCAL_TEACHER_STALE_WRITE_UNVERIFIED');
+ return {...wait('MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED'),kind:'LOCAL_TEACHER_STALE_ARCHIVED',advanced:true};
+}
+
 export async function runMax2LocalTeacherReview({env,job,repository,runtimeLeaseOwner,signal,fetchImpl=fetch}={}){
  const db=env?.DB;
  try{
   if(!localTeacherEnabled(env)||!db?.prepare||signal?.aborted)return wait('MAX2_LOCAL_TEACHER_DISABLED');
   const messages=buildLocalTeacherMessages(job);
-  if(!messages)return wait('MAX2_LOCAL_TEACHER_INSPECTION_REQUIRED');
+  if(!messages)return await requeueRedactedInspection({env,job,repository,runtimeLeaseOwner,signal});
   const policy=readMax2OneClickPolicy(env),control=await readAutonomyControl(db),intent=control.max2_one_click_intent;
   if(!max2OneClickIntentMatches(intent,control,policy))return wait('MAX2_LOCAL_TEACHER_OWNER_INTENT_REQUIRED');
   const spec=policy.modelSpecs[0],bridge=job.result_json.teacher_bridge,request=bridge.request;

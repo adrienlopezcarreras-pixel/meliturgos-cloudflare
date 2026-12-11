@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$AppName,[switch]$FixtureOnly,[switch]$ListEligible,[long]$VerifyWindowHandle)
+param([string]$AppName,[switch]$FixtureOnly,[switch]$ListEligible,[long]$VerifyWindowHandle,[switch]$ChooseApp)
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'MEL-Packaged-Catalog.ps1')
 . (Join-Path $PSScriptRoot 'MEL-Packaged-Process-Identity.ps1')
@@ -125,6 +125,60 @@ function Invoke-LocalWindowIdentityRecipe {
     [pscustomobject]@{schema='mel.packaged-local-window.v1';state=$state;
         activation_attempted=$false;control_tested=$false;authorization_granted=$false}
 }
+# Selection is local UI only. Preserve the exact identity displayed by the
+# picker; a package update or an ambiguous name requires a new selection.
+function Test-LocalPickedIdentity($SelectedIdentity,$CurrentIdentity) {
+    return ((Test-LocalLaunchRegistration $SelectedIdentity) -and
+        (Test-LocalLaunchRegistration $CurrentIdentity) -and
+        $SelectedIdentity.name -ceq $CurrentIdentity.name -and
+        $SelectedIdentity.app_user_model_id -ceq $CurrentIdentity.app_user_model_id -and
+        $SelectedIdentity.package_full_name -ceq $CurrentIdentity.package_full_name)
+}
+function Show-LocalPackagedAppPicker([object[]]$Items) {
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    $form=New-Object Windows.Forms.Form
+    try {
+        $form.Text='COMPANION - Applications Microsoft Store'
+        $form.StartPosition='CenterScreen'
+        $form.ClientSize=[Drawing.Size]::new(720,460)
+        $form.MinimumSize=[Drawing.Size]::new(620,380)
+        $layout=New-Object Windows.Forms.TableLayoutPanel
+        $layout.Dock='Fill'; $layout.ColumnCount=1; $layout.RowCount=3
+        $layout.Padding=[Windows.Forms.Padding]::new(12)
+        [void]$layout.RowStyles.Add([Windows.Forms.RowStyle]::new([Windows.Forms.SizeType]::Absolute,40))
+        [void]$layout.RowStyles.Add([Windows.Forms.RowStyle]::new([Windows.Forms.SizeType]::Percent,100))
+        [void]$layout.RowStyles.Add([Windows.Forms.RowStyle]::new([Windows.Forms.SizeType]::Absolute,42))
+        $label=New-Object Windows.Forms.Label
+        $label.Text='Choisissez une application. Aucun droit de pilotage ne sera modifie.'
+        $label.Dock='Fill'
+        $list=New-Object Windows.Forms.ListBox
+        $list.Dock='Fill'; $list.HorizontalScrollbar=$true
+        $displayedItems=New-Object 'System.Collections.Generic.List[object]'
+        foreach ($item in @($Items | Where-Object { Test-LocalLaunchRegistration $_ })) {
+            try { [void](Get-LocalLaunchConsentText $item) } catch { continue }
+            [void]$displayedItems.Add($item)
+            [void]$list.Items.Add([string]$item.name)
+        }
+        $buttons=New-Object Windows.Forms.FlowLayoutPanel
+        $buttons.Dock='Fill'; $buttons.FlowDirection='RightToLeft'
+        $cancel=New-Object Windows.Forms.Button
+        $cancel.Text='Annuler'; $cancel.AutoSize=$true; $cancel.DialogResult='Cancel'
+        $select=New-Object Windows.Forms.Button
+        $select.Text='Continuer'; $select.AutoSize=$true; $select.DialogResult='OK'; $select.Enabled=$false
+        $list.add_SelectedIndexChanged({ $select.Enabled=($list.SelectedIndex -ge 0) }.GetNewClosure())
+        [void]$buttons.Controls.Add($cancel); [void]$buttons.Controls.Add($select)
+        $form.CancelButton=$cancel
+        [void]$layout.Controls.Add($label,0,0)
+        [void]$layout.Controls.Add($list,0,1)
+        [void]$layout.Controls.Add($buttons,0,2)
+        [void]$form.Controls.Add($layout)
+        if ($form.ShowDialog() -eq [Windows.Forms.DialogResult]::OK -and $list.SelectedIndex -ge 0) {
+            return $displayedItems[$list.SelectedIndex]
+        }
+        return $null
+    } finally { $form.Dispose() }
+}
 if ($FixtureOnly) {
     $fixtureRegistration=[pscustomobject]@{schema='mel.packaged-app-identity.v1';kind='packaged';control_authorized=$false;name='Fixture Paint';
         app_user_model_id='Fixture.App_abcdefghijklm!Editor';package_full_name='Fixture.App_1.0.0.0_x64__abcdefghijklm'}
@@ -212,9 +266,30 @@ if ($FixtureOnly) {
     $windowRecipeStale={param($h,$identity) $windowRecipeCounter.reads++; return ($windowRecipeCounter.reads -eq 1)}
     $windowResult=Invoke-LocalWindowIdentityRecipe Fixture $windowRecipeHandle $read $windowRecipeStale
     if ($windowResult.state -cne 'window_identity_unverified') { throw 'WINDOW_RECIPE_STALE_WINDOW_ACCEPTED' }
+    if (-not (Test-LocalPickedIdentity $fixtureRegistration $fixtureRegistration)) { throw 'LOCAL_PICKER_MATCH_FAILED' }
+    foreach ($field in @('name','app_user_model_id','package_full_name')) {
+        $pickerChanged=$fixtureRegistration.PSObject.Copy()
+        $pickerChanged.$field='changed'
+        if (Test-LocalPickedIdentity $fixtureRegistration $pickerChanged) { throw "LOCAL_PICKER_CHANGED_IDENTITY_ACCEPTED:$field" }
+    }
+    if (Test-LocalPickedIdentity $fixtureRegistration $null) { throw 'LOCAL_PICKER_MISSING_IDENTITY_ACCEPTED' }
     Initialize-MelLocalActivation
     Write-Output 'COMPANION_PACKAGED_LOCAL_LAUNCH_FIXTURES_OK'
     return
+}
+$pickedIdentity=$null
+if ($ChooseApp) {
+    if ($ListEligible -or $PSBoundParameters.ContainsKey('VerifyWindowHandle') -or -not [string]::IsNullOrWhiteSpace($AppName)) {
+        throw 'LOCAL_PICKER_ARGUMENT_CONFLICT'
+    }
+    if (-not [Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) { throw 'LOCAL_PICKER_INTERACTIVE_SESSION_REQUIRED' }
+    if ([Threading.Thread]::CurrentThread.ApartmentState -ne [Threading.ApartmentState]::STA) { throw 'LOCAL_PICKER_STA_REQUIRED' }
+    $pickedIdentity=Show-LocalPackagedAppPicker @(Get-MelLocalPackagedAppInventory)
+    if ($null -eq $pickedIdentity) {
+        [pscustomobject]@{schema='mel.packaged-local-launch.v1';state='cancelled';activation_attempted=$false;control_tested=$false;authorization_granted=$false} | ConvertTo-Json -Compress
+        return
+    }
+    $AppName=[string]$pickedIdentity.name
 }
 if ($PSBoundParameters.ContainsKey('VerifyWindowHandle')) {
     if ($ListEligible -or [string]::IsNullOrWhiteSpace($AppName) -or $VerifyWindowHandle -le 0) { throw 'WINDOW_RECIPE_ARGUMENT_INVALID' }
@@ -237,7 +312,14 @@ if ($ListEligible) {
 if ([string]::IsNullOrWhiteSpace($AppName)) {throw 'LOCAL_ACTIVATION_NAME_REQUIRED'}
 if (-not [Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) {throw 'LOCAL_ACTIVATION_INTERACTIVE_SESSION_REQUIRED'}
 Add-Type -AssemblyName System.Windows.Forms
-$read={param($n) Get-MelPackagedAppIdentity -Name $n}
+$read={
+    param($n)
+    $localRegistration=Get-MelPackagedAppIdentity -Name $n
+    if ($null -ne $pickedIdentity -and -not (Test-LocalPickedIdentity $pickedIdentity $localRegistration)) {
+        throw 'LOCAL_PICKER_IDENTITY_CHANGED'
+    }
+    $localRegistration
+}
 $confirm={param($reg)
     $choice=[Windows.Forms.MessageBox]::Show((Get-LocalLaunchConsentText $reg),'COMPANION - recette de lancement',
       [Windows.Forms.MessageBoxButtons]::YesNo,[Windows.Forms.MessageBoxIcon]::Question,[Windows.Forms.MessageBoxDefaultButton]::Button2)
