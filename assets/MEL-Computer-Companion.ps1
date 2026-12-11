@@ -1958,6 +1958,15 @@ function Flush-SignedProposalReceipt {
     if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($journal)) -cne $record.receipt_ciphertext_b64) {
       throw 'SIGNED_PROPOSAL_ARCHIVE_ACTIVE_JOURNAL_CHANGED'
     }
+    # Retire an exactly owned signed intent only after validating the
+    # durable acknowledgement archive, but before deleting the active receipt.
+    # An interruption leaves a receipt that can be reconciled without replay.
+    if ($null -ne $script:OwnedExecutionIntent -and
+        $script:OwnedExecutionIntent.lane -ceq "signed" -and
+        $script:OwnedExecutionIntent.request_id -ceq [string]$body.request_id) {
+      $script:LastSignedReceiptAckId = [string]$body.request_id
+      Complete-ViaExecutionIntent
+    }
     [IO.File]::Delete($journal)
     $script:LastSignedReceiptAckId = [string]$body.request_id
     $script:SignedReceiptRetryAt = [DateTime]::MinValue
