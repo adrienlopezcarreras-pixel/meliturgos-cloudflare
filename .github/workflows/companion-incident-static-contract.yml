@@ -1,0 +1,21 @@
+name: Companion incident static containment
+on:
+  pull_request:
+    paths:
+      - 'assets/MEL-Computer-Companion.ps1'
+      - 'tests/windows/test_companion_incident_containment.py'
+      - '.github/workflows/companion-incident-static-contract.yml'
+permissions:
+  contents: read
+jobs:
+  incident-static-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify static terminal rejection contract
+        run: python3 tests/windows/test_companion_incident_containment.py
+      - name: Record qualification scope
+        run: echo 'STATIC_DISPATCH_CONTRACT_ONLY; PRODUCTION_RELEASE_APPROVED=false; MALWARE_CLEARANCE=false'
