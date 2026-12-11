@@ -37,7 +37,8 @@ jobs:
           echo 'PINNED_METADATA_VERIFIED; ARCHIVE_BYTES_NOT_VERIFIED; MALWARE_CLEARANCE=false; RELEASE_APPROVED=false'
   scan-only:
     needs: verify-provenance
-    runs-on: windows-latest
+    # Try a distinct supported hosted image; the full Defender gate remains mandatory.
+    runs-on: windows-2022
     timeout-minutes: 10
     steps:
       - name: Test scan-event correlation using synthetic data only
@@ -186,6 +187,7 @@ jobs:
           if ($after.AMServiceEnabled -ne $true -or $after.AntivirusEnabled -ne $true -or $after.RealTimeProtectionEnabled -ne $true -or $after.DefenderSignaturesOutOfDate -ne $false) {
             throw 'DEFENDER_PROTECTION_UNAVAILABLE_OR_STALE'
           }
+          if ((Get-MpPreference).DisableArchiveScanning -ne $false) { throw 'DEFENDER_ARCHIVE_SCAN_UNAVAILABLE' }
           $detections = @(Get-MpThreatDetection | Where-Object { ([string]$_.DetectionID -notin $prior) -or ($_.InitialDetectionTime.ToUniversalTime() -ge $start) })
           if ($detections.Count -or @(Get-MpThreat | Where-Object { $_.IsActive }).Count) {
             throw 'DEFENDER_DETECTION_DURING_REVIEW'
