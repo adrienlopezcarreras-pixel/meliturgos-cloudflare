@@ -63,12 +63,25 @@ function Get-ReleaseSigningReadiness {
         installation_attempted=$false
     }
 }
+# Match local signing's fixed-disk, no-reparse path policy.
+function Assert-LocalPreflightPath([IO.FileSystemInfo]$Item) {
+    $full=$Item.FullName
+    if ($full -notmatch '\A[A-Za-z]:\\' -or $full.Substring(2).Contains(':')) {throw 'SIGNING_PREFLIGHT_INVALID_FILE'}
+    $drive=[IO.DriveInfo]::new([IO.Path]::GetPathRoot($full))
+    if ($drive.DriveType -ne [IO.DriveType]::Fixed) {throw 'SIGNING_PREFLIGHT_INVALID_FILE'}
+    $node=$Item
+    while ($null -ne $node) {
+        if (($node.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {throw 'SIGNING_PREFLIGHT_INVALID_FILE'}
+        $node=if ($node -is [IO.FileInfo]) {$node.Directory} else {$node.Parent}
+    }
+}
 function Read-LocalSignature([string]$Path,[string]$Extension) {
     $file=Get-Item -LiteralPath $Path -Force -ErrorAction Stop
     if ($file.PSIsContainer -or $file.Extension -ine $Extension -or
         ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
         $file.FullName -notmatch '^[A-Za-z]:\\' -or
         $file.FullName.Substring(2).Contains(':')) { throw 'SIGNING_PREFLIGHT_INVALID_FILE' }
+    Assert-LocalPreflightPath $file
     # Hold a read-only handle without write/delete sharing while inspecting.
     $stream=[IO.File]::Open($file.FullName,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
     try {
@@ -76,6 +89,7 @@ function Read-LocalSignature([string]$Path,[string]$Extension) {
         $signature=Get-AuthenticodeSignature -LiteralPath $file.FullName
         $stream.Position=0
         $after=(Get-FileHash -InputStream $stream -Algorithm SHA256).Hash.ToLowerInvariant()
+        Assert-LocalPreflightPath (Get-Item -LiteralPath $file.FullName -Force -ErrorAction Stop)
         $pathDigest=(Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($before -cnotmatch '\A[0-9a-f]{64}\z' -or $before -ceq ('0'*64) -or $before -cne $after -or $before -cne $pathDigest) {
             throw 'SIGNING_PREFLIGHT_FILE_CHANGED'

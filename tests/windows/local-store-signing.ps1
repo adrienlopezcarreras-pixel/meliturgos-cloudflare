@@ -115,6 +115,19 @@ try {
       $receipt.installation_attempted -isnot [bool] -or $receipt.installation_attempted) {
     throw 'WINDOWS_SIGNING_PREFLIGHT_NATIVE_TAMPER_ACCEPTED'
   }
+  # Identical bytes behind a junction must not count as local path evidence.
+  $preflightJunction = Join-Path $root 'preflight-stage-junction'
+  New-Item -ItemType Junction -Path $preflightJunction -Target $stage | Out-Null
+  try {
+    foreach ($case in @(
+      @{installed=(Join-Path $preflightJunction 'MEL-Companion.exe');candidate=$engine},
+      @{installed=$exe;candidate=(Join-Path $preflightJunction 'MEL-Computer-Companion.ps1')}
+    )) {
+      $caught = $null
+      try { & $preflight -InstalledExe $case.installed -CandidateEngine $case.candidate | Out-Null } catch { $caught=$_.Exception.Message }
+      if ($caught -cne 'SIGNING_PREFLIGHT_INVALID_FILE') { throw "WINDOWS_SIGNING_PREFLIGHT_NATIVE_JUNCTION_ACCEPTED:$caught" }
+    }
+  } finally { [IO.Directory]::Delete($preflightJunction) }
   $afterPreflight = @($exe,$engine,$unsignedCandidate,$tamperedCandidate | ForEach-Object {
     (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash
   }) -join ';'
