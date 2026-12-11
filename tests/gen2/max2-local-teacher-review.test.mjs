@@ -37,7 +37,7 @@ test('local Teacher requires exact inspected candidate and cannot accept bare or
   JSON.stringify({...answer,publish:true}),JSON.stringify({...answer,verdict:'APPROVED'})])
    assert.equal(parseLocalTeacherVerdict(bad),null);
 });
-async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer,terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,receipt=false}={}){
+async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer,terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,receipt=false,archivedRetry=false,alreadyRequeued=false}={}){
  const db=sqliteD1();
  try{
   const at=Date.now(),canonical=new D1DevJobRepository(db),j=waiting();
@@ -46,6 +46,8 @@ async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=an
    b.request.version=2;b.request.provenance.source='MEL_RUNTIME_CRON';
    b.request.security.no_secret_exposure='[REDACTED]';b.evidence.runtime_generated=true;
    if(receipt)j.result_json.max2_local_teacher_receipts=[{requestId:b.request.request_id}];
+   if(archivedRetry)j.result_json.max2_local_teacher_retry_archive=[{receipt:{requestId:b.request.request_id},reason:'TERMINAL_FAILURE'}];
+   if(alreadyRequeued)j.result_json.teacher_bridge_history=[{request:{request_id:'older-review'},stale_reason:'TEACHER_SECURITY_FLAG_REDACTED'}];
   }
   const created=await canonical.create({id:j.id,requested_by:'mel-autonomy',goal:objective,optional_context:{roadmap_id:'TEST-LOCAL-TEACHER'}});
   const job=await canonical.update(j.id,{status:j.status,plan_json:j.plan_json,result_json:j.result_json},{expected:created});
@@ -222,8 +224,8 @@ test('legacy redacted untouched request is archived and requeued with no model c
  assert.equal(archived.stale_reason,'TEACHER_SECURITY_FLAG_REDACTED');
  assert.equal(await verifyMax2LocalTeacherApprovalReceipt({env:f.env,job:after,intent:f.intent,policy:f.policy}),false);
 },{redacted:true}));
-test('redacted request with STOP, missing delegation or existing receipt never requeues or dispatches',async()=>{
- for(const opts of [{stop:true},{withIntent:false},{receipt:true}])await fixture(async f=>{
+test('redacted request with STOP, missing delegation, current or archived receipt, or prior recovery never requeues or dispatches',async()=>{
+ for(const opts of [{stop:true},{withIntent:false},{receipt:true},{archivedRetry:true},{alreadyRequeued:true}])await fixture(async f=>{
   const out=await f.run();
   assert.equal(out.advanced,false,JSON.stringify(out));assert.equal(f.dispatches(),0);
   assert.equal((await f.canonical.get(f.job.id)).status,'WAITING_TEACHER');
