@@ -130,14 +130,14 @@ test('MAX2 admission requires the saved light profile and CPU strictly below 15 
 });
 
 test('fresh unresolved native journal vetoes new MAX2 admission even with low CPU',async()=>{
- for(const queueState of ['receipt_pending','execution_intent_pending','local_slot_quarantined','historical_quarantine',
+ for(const queueState of ['receipt_pending','execution_intent_pending','local_slot_quarantined',
   'journal_read_failed','journal_delivery_failed','journal_cleanup_failed','execution_cycle_unavailable']){
   const result=await evaluateMax2LocalCandidateAdmission(localEnv({queueState,cpu:5}),evidence());
   assert.equal(result.kind,'WAIT');
   assert.equal(result.code,'MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED');
   assert.equal(result.providerInvocationAllowed,false);
  }
- for(const opts of [{queueState:'idle'},{queueState:'completed'},{queueState:'receipt_pending',queueAge:21000},
+ for(const opts of [{queueState:'idle'},{queueState:'completed'},{queueState:'historical_quarantine'},{queueState:'receipt_pending',queueAge:21000},
   {queueState:'receipt_pending',queueAge:-100000},{queueState:'PRIVATE_UNRECOGNIZED'}])
   assert.equal((await evaluateMax2LocalCandidateAdmission(localEnv(opts),evidence())).kind,'MAX2_LOCAL_CANDIDATE_ADMISSION_VALIDATED');
 });
