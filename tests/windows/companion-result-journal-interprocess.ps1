@@ -620,6 +620,25 @@ Write-Output 'RESULT_JOURNAL_ACKNOWLEDGED_AND_REMOVED_BY_NEW_PROCESS'
   Complete-ViaExecutionIntent
   if (Test-ViaExecutionIntentPending) { throw 'SIGNED_INTENT_ACK_NOT_RETIRED' }
   Write-Host 'PASS: shared pre-action intent denies second lane, preserves orphan evidence and requires exact owned acknowledgement.'
+  # A normal ACK must not remove its only durable receipt before the
+  # independently owned intent is retired. A mismatch preserves both files.
+  $script:ResultJournal = Join-Path $root 'intent-ack-order-fixture.bin'
+  $script:OwnedExecutionIntent = $null
+  $intentPath = $script:ResultJournal + '.intent'
+  Start-ViaExecutionIntent 'generic' 'ack-order-fixture'
+  Save-CommandResult @{command_id='ack-order-fixture';ok=$true;result=@{marker='ack-order'}}
+  $ackOrderIntent = $script:OwnedExecutionIntent.Clone()
+  $script:OwnedExecutionIntent.token = ('f'*32)
+  function Invoke-MelJson {
+    param([string]$Path,[string]$Method,$Body)
+    if ($Path -cne '/api/computer/v1/result' -or $Method -cne 'POST' -or $Body.command_id -cne 'ack-order-fixture') { throw 'ACK_ORDER_UNEXPECTED_REQUEST' }
+    return @{ok=$true}
+  }
+  if (Flush-CommandResult) { throw 'ACK_ORDER_MISMATCH_ACCEPTED' }
+  if (![IO.File]::Exists($intentPath) -or ![IO.File]::Exists($script:ResultJournal)) { throw 'ACK_ORDER_EVIDENCE_LOST' }
+  $script:OwnedExecutionIntent = $ackOrderIntent
+  if (!(Flush-CommandResult) -or [IO.File]::Exists($intentPath) -or [IO.File]::Exists($script:ResultJournal)) { throw 'ACK_ORDER_NOT_RETIRED' }
+  Write-Host 'PASS: acknowledged generic journal survives intent mismatch and is retired only after exact owned intent.'
   # A separate PowerShell process must be unable to enter while the parent
   # owns the exclusive handle, then enter after disposal without unlinking.
   $gateAst = $ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Enter-ViaExecutionCycle'},$true)
