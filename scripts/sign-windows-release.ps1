@@ -17,10 +17,10 @@ Set-StrictMode -Version Latest
 if (-not (Test-Path -LiteralPath $StageDir -PathType Container)) { throw "WINDOWS_SIGN_STAGE_MISSING" }
 if ($UseCurrentUserCertificate) {
   if ($PfxBase64 -or $PfxPassword -or ([bool]$PreserveSignedEngine -eq [bool]$EngineOnly)) { throw 'WINDOWS_SIGN_LOCAL_MODE_CONFLICT' }
-  if ($ExpectedStageProofSha256 -cnotmatch '^[0-9a-f]{64}$') { throw 'WINDOWS_SIGN_LOCAL_DIGESTS_REQUIRED' }
+  if ($ExpectedStageProofSha256 -cnotmatch '\A[0-9a-f]{64}\z') { throw 'WINDOWS_SIGN_LOCAL_DIGESTS_REQUIRED' }
   if ($EngineOnly) {
     if ($ExpectedSignedEngineSha256 -or [string]::IsNullOrWhiteSpace($InstalledExe)) { throw 'WINDOWS_SIGN_LOCAL_ENGINE_INPUT_REQUIRED' }
-  } elseif ($ExpectedSignedEngineSha256 -cnotmatch '^[0-9a-f]{64}$') {
+  } elseif ($ExpectedSignedEngineSha256 -cnotmatch '\A[0-9a-f]{64}\z') {
     throw 'WINDOWS_SIGN_LOCAL_DIGESTS_REQUIRED'
   } elseif ($InstalledExe) { throw 'WINDOWS_SIGN_LOCAL_MODE_CONFLICT' }
 } else {
@@ -28,7 +28,7 @@ if ($UseCurrentUserCertificate) {
   if ([string]::IsNullOrWhiteSpace($PfxBase64)) { throw "WINDOWS_SIGN_PFX_MISSING" }
   if ([string]::IsNullOrWhiteSpace($PfxPassword)) { throw "WINDOWS_SIGN_PASSWORD_MISSING" }
 }
-if ($ExpectedSignerThumbprint -cnotmatch '^[0-9A-F]{40}$') { throw 'WINDOWS_SIGN_EXPECTED_SIGNER_REQUIRED' }
+if ($ExpectedSignerThumbprint -cnotmatch '\A[0-9A-F]{40}\z') { throw 'WINDOWS_SIGN_EXPECTED_SIGNER_REQUIRED' }
 $stage = Get-Item -LiteralPath $StageDir -Force
 if (($stage.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'WINDOWS_SIGN_STAGE_INVALID' }
 if ($EngineOnly -and $PreserveSignedEngine) { throw 'WINDOWS_SIGN_MODE_CONFLICT' }
@@ -54,17 +54,26 @@ if ($UseCurrentUserCertificate) {
   if (($stage.Parent.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'WINDOWS_SIGN_STAGE_INVALID' }
   $proofFile = Get-Item -LiteralPath (Join-Path $stage.Parent.FullName 'external-signing-stage.json') -Force
   if ($proofFile.PSIsContainer -or ($proofFile.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-      $proofFile.Length -gt 1MB -or
-      (Get-FileHash -LiteralPath $proofFile.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedStageProofSha256) {
-    throw 'WINDOWS_SIGN_LOCAL_PROOF_MISMATCH'
-  }
-  $proof = Get-Content -Raw -LiteralPath $proofFile.FullName | ConvertFrom-Json
+      $proofFile.Length -gt 1MB) { throw 'WINDOWS_SIGN_LOCAL_PROOF_MISMATCH' }
+  # Hash and parse the exact same bytes, through one read-only handle which
+  # denies write/delete sharing. Never reopen the approved manifest by path.
+  $proofStream = [IO.File]::Open($proofFile.FullName,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+  try {
+    if ($proofStream.Length -le 0 -or $proofStream.Length -gt 1MB -or
+        (Get-FileHash -InputStream $proofStream -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedStageProofSha256) {
+      throw 'WINDOWS_SIGN_LOCAL_PROOF_MISMATCH'
+    }
+    $proofStream.Position = 0
+    $proofReader = [IO.StreamReader]::new($proofStream,[Text.UTF8Encoding]::new($false,$true),$true,4096,$true)
+    try { $proof = $proofReader.ReadToEnd() | ConvertFrom-Json }
+    finally { $proofReader.Dispose() }
+  } finally { $proofStream.Dispose() }
   $records = [System.Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
   $aliases = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
   foreach ($record in @($proof.files)) {
     if ($record.name -isnot [string] -or [string]::IsNullOrWhiteSpace($record.name) -or
         $record.name -cne [IO.Path]::GetFileName($record.name) -or
-        $record.sha256 -isnot [string] -or $record.sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+        $record.sha256 -isnot [string] -or $record.sha256 -cnotmatch '\A[0-9a-f]{64}\z' -or
         -not $aliases.Add($record.name)) { throw 'WINDOWS_SIGN_LOCAL_INVENTORY_INVALID' }
     $records.Add($record.name, $record.sha256)
   }
@@ -147,6 +156,14 @@ try {
   if ($purposes -notcontains '1.3.6.1.5.5.7.3.3') { throw 'WINDOWS_SIGN_CODE_SIGNING_EKU_REQUIRED' }
   foreach ($file in $targets) {
     if ($PreserveSignedEngine -and $file.Name -ceq $engineName) { continue }
+    if ($UseCurrentUserCertificate -and $EngineOnly) {
+      # The staging directory must remain isolated; fail closed if the source
+      # changes during certificate selection, before invoking the local key.
+      if ((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $originalEngineHash -or
+          (Get-AuthenticodeSignature -LiteralPath $file.FullName).Status -ne 'NotSigned') {
+        throw 'WINDOWS_SIGN_LOCAL_ENGINE_SOURCE_CHANGED'
+      }
+    }
     $sig = Set-AuthenticodeSignature -LiteralPath $file.FullName -Certificate $cert -HashAlgorithm SHA256
     if ($sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate -or
         $sig.SignerCertificate.Thumbprint.ToUpperInvariant() -cne $ExpectedSignerThumbprint) {

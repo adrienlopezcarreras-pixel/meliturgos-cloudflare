@@ -152,7 +152,9 @@ try {
   # Exercise the actual first-signature mode instead of signing directly.
   foreach ($case in @(
     @{pin=('0' * 40);proof=$chainProofHash;error='WINDOWS_SIGN_LOCAL_INSTALLED_PUBLISHER_MISMATCH'},
-    @{pin=$pin;proof=('0' * 64);error='WINDOWS_SIGN_LOCAL_PROOF_MISMATCH'}
+    @{pin=$pin;proof=('0' * 64);error='WINDOWS_SIGN_LOCAL_PROOF_MISMATCH'},
+    @{pin=$pin;proof=($chainProofHash + [char]10);error='WINDOWS_SIGN_LOCAL_DIGESTS_REQUIRED'},
+    @{pin=($pin + [char]10);proof=$chainProofHash;error='WINDOWS_SIGN_EXPECTED_SIGNER_REQUIRED'}
   )) {
     $caught = $null
     try { & $signer -StageDir $chainStage -UseCurrentUserCertificate -EngineOnly -InstalledExe $exe -ExpectedSignerThumbprint $case.pin -ExpectedStageProofSha256 $case.proof } catch { $caught=$_.Exception.Message }
@@ -168,6 +170,16 @@ try {
     if ((Get-FileHash -LiteralPath (Join-Path $chainStage $record.name) -Algorithm SHA256).Hash.ToLowerInvariant() -cne $record.sha256) {
       throw 'WINDOWS_LOCAL_SIGN_ENGINE_FIRST_OTHER_FILE_CHANGED'
     }
+  }
+  # A second first-sign request must refuse the already signed engine without
+  # changing the signed bytes or the approved external manifest.
+  $firstSignedHash = (Get-FileHash -LiteralPath $chainEngine -Algorithm SHA256).Hash
+  $caught = $null
+  try { & $signer -StageDir $chainStage -UseCurrentUserCertificate -EngineOnly -InstalledExe $exe -ExpectedSignerThumbprint $pin -ExpectedStageProofSha256 $chainProofHash } catch { $caught=$_.Exception.Message }
+  if ($caught -cne 'WINDOWS_SIGN_LOCAL_INPUT_CHANGED:MEL-Computer-Companion.ps1' -or
+      (Get-FileHash -LiteralPath $chainEngine -Algorithm SHA256).Hash -cne $firstSignedHash -or
+      (Get-FileHash -LiteralPath $chainProof -Algorithm SHA256).Hash.ToLowerInvariant() -cne $chainProofHash) {
+    throw 'WINDOWS_LOCAL_SIGN_ENGINE_FIRST_RETRY_NOT_REFUSED'
   }
   Write-Host 'WINDOWS_LOCAL_SIGN_ENGINE_FIRST=PASS'
   $signedBytes = [IO.File]::ReadAllBytes($chainEngine)
