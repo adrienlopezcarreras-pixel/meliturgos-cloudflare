@@ -7097,10 +7097,19 @@ function Flush-CommandResult {
     try {
       $intentPath = $script:ResultJournal + ".intent"
       if (-not [IO.File]::Exists($intentPath)) { return $true }
-      if ([IO.File]::GetAttributes($intentPath) -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) { return $false }
-      $intentBytes = [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($intentPath),$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
-      $recoveryIntent = [Text.Encoding]::UTF8.GetString($intentBytes) | ConvertFrom-Json
-      if ($recoveryIntent.schema -cne "via.execution-intent.v1" -or $recoveryIntent.device_id -cne $ComputerId -or
+      # Validate the local path and size before reading or decrypting it.
+      for ($dir=[IO.DirectoryInfo]::new([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($intentPath)));$null -ne $dir;$dir=$dir.Parent) {
+        if (!$dir.Exists -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+      }
+      $intentInfo=[IO.FileInfo]::new($intentPath)
+      if (!$intentInfo.Exists -or ($intentInfo.Attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) -or
+          $intentInfo.Length -le 0 -or $intentInfo.Length -gt 65536) { return $false }
+      $intentCipherOriginal=[IO.File]::ReadAllBytes($intentPath)
+      if ($intentCipherOriginal.Length -le 0 -or $intentCipherOriginal.Length -gt 65536) { return $false }
+      $intentBytes = [Security.Cryptography.ProtectedData]::Unprotect($intentCipherOriginal,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+      try { $recoveryIntent = [Text.Encoding]::UTF8.GetString($intentBytes) | ConvertFrom-Json }
+      finally { [Array]::Clear($intentBytes,0,$intentBytes.Length) }
+      if ($null -eq $recoveryIntent -or $recoveryIntent -is [array] -or $recoveryIntent.schema -cne "via.execution-intent.v1" -or $recoveryIntent.device_id -cne $ComputerId -or
           $recoveryIntent.lane -cne "generic" -or $recoveryIntent.token -isnot [string] -or
           $recoveryIntent.token -cnotmatch "^[a-f0-9]{32}$" -or [string]::IsNullOrWhiteSpace($recoveryIntent.request_id)) { return $true }
       $receiptPath = $script:ResultJournal + ".observation-archived-" + $recoveryIntent.token
@@ -7126,9 +7135,17 @@ function Flush-CommandResult {
               $current.lane -cne "generic" -or $current.request_id -cne $recoveryIntent.request_id -or
               $current.token -cne $recoveryIntent.token) { return $false }
         } finally { [Array]::Clear($plain,0,$plain.Length) }
+        if ($cipher.Length -gt 65536 -or
+            [Convert]::ToBase64String($cipher) -cne [Convert]::ToBase64String($intentCipherOriginal)) { return $false }
         # The existing server proof is read-only and never grants execution.
-        $proof=Invoke-MelJson -Path "/api/computer/v1/result" -Method "POST" -Body @{
-          command_id=$current.request_id;receipt_recovery="historical-observation-check-v1"
+        # Distinguish transport errors from unreadable local evidence.
+        try {
+          $proof=Invoke-MelJson -Path "/api/computer/v1/result" -Method "POST" -Body @{
+            command_id=$current.request_id;receipt_recovery="historical-observation-check-v1"
+          }
+        } catch {
+          $script:CommandQueueState="journal_delivery_failed"
+          return $false
         }
         if ($null -eq $proof -or $proof -is [array]) { return $false }
         $hasExecuted=if ($proof -is [System.Collections.IDictionary]) { $proof.Contains("executed") } else { $null -ne $proof.PSObject.Properties["executed"] }
