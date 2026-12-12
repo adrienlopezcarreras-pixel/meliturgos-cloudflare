@@ -80,6 +80,7 @@ export const COMPUTER_ROUTES=Object.freeze({
  resume:"/api/computer/v1/resume",
  installer:"/api/computer/v1/installer",
  companion:"/api/computer/v1/companion",
+ accessRecovery:"/api/computer/v1/access-recovery",
  companions:"/api/computer/v1/companions",
  triadActivity:"/api/computer/v1/triad-activity",
  screenshot:"/api/computer/v1/screenshot",
@@ -108,7 +109,7 @@ const MIN_SOVEREIGN_AI_ENGINE_VERSION="1.4.1";
 // the PC is told to refresh itself (engine_update_required). Bump it together
 // with $Version in assets/MEL-Computer-Companion.ps1 whenever the engine changes,
 // otherwise installed Companions keep the old engine forever.
-export const CURRENT_COMPANION_ENGINE_VERSION="1.5.48";
+export const CURRENT_COMPANION_ENGINE_VERSION="1.5.49";
 
 function versionAtLeast(actual,required){
  const a=String(actual||"").match(/^\d+(?:\.\d+){0,3}/)?.[0]?.split(".").map(Number)||[];
@@ -1250,6 +1251,19 @@ export function heartbeatMetadataUpdate(patch){
  return {sql:entries.length?"json_set("+base+","+entries.map(()=> "?,json(?)").join(",")+")":base,bindings};
 }
 
+async function companionAccessRecovery(request,env,a){
+ if(a.device.halted)return json({ok:false,code:"COMPUTER_HALTED"},423);
+ const body=await request.json().catch(()=>({}));
+ const reported=safe(body.engine_version,32);
+ return json({
+  ok:true,
+  schema:"mel.companion.access-recovery.v1",
+  release_blockers:true,
+  engine_update_required:!versionAtLeast(reported,CURRENT_COMPANION_ENGINE_VERSION),
+  engine_version:CURRENT_COMPANION_ENGINE_VERSION
+ });
+}
+
 async function heartbeat(request,env,a){
  const b=await request.json().catch(()=>({}));
  const row=await env.DB.prepare("SELECT metadata FROM computer_devices WHERE id=? LIMIT 1").bind(a.device.id).first();
@@ -2151,6 +2165,7 @@ export async function maybeHandleComputerApi(request,env){
  if(url.pathname===COMPUTER_ROUTES.sovereigntyArchive&&request.method==="GET")return sovereigntyCodeArchive(request,env,url);
  const a=await authDevice(request,env);if(!a.ok)return a.response;
  if(url.pathname===COMPUTER_API_BASE+"/heartbeat"&&request.method==="POST")return heartbeat(request,env,a);
+ if(url.pathname===COMPUTER_ROUTES.accessRecovery&&request.method==="POST")return companionAccessRecovery(request,env,a);
  if(url.pathname===COMPUTER_ROUTES.companions&&request.method==="GET")return computerCompanions(env);
  if(url.pathname===COMPUTER_ROUTES.proposalKey&&request.method==="GET")return signedProposalDeviceKey(request,env,a);
  if(url.pathname===COMPUTER_API_BASE+"/proposals/wake"&&request.method==="GET"){

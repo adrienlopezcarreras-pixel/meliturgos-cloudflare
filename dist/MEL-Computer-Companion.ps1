@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.48"
+$Version = "1.5.49"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -6987,6 +6987,63 @@ function Release-CompanionQueueBlockers {
   } catch {}
 }
 
+
+function Test-CompanionVersionNewer([string]$Current, [string]$Candidate) {
+  $currentMatch = [regex]::Match($Current, '^\d+(?:\.\d+){0,3}')
+  $candidateMatch = [regex]::Match($Candidate, '^\d+(?:\.\d+){0,3}')
+  if (-not $currentMatch.Success -or -not $candidateMatch.Success) { return $false }
+  $currentParts = $currentMatch.Value.Split('.')
+  $candidateParts = $candidateMatch.Value.Split('.')
+  $count = [Math]::Max($currentParts.Count, $candidateParts.Count)
+  for ($i = 0; $i -lt $count; $i++) {
+    $currentPart = 0
+    $candidatePart = 0
+    if ($i -lt $currentParts.Count) { [void][int]::TryParse($currentParts[$i], [ref]$currentPart) }
+    if ($i -lt $candidateParts.Count) { [void][int]::TryParse($candidateParts[$i], [ref]$candidatePart) }
+    if ($candidatePart -gt $currentPart) { return $true }
+    if ($candidatePart -lt $currentPart) { return $false }
+  }
+  return $false
+}
+$script:CompanionAccessRecoveryAt = [datetime]::MinValue
+function Invoke-CompanionAccessRecovery {
+  # Authenticated rescue for the existing PC connection. It never claims a
+  # command and it never runs a shell. It moves the local blockers aside and,
+  # when this server has a newer engine, installs that exact served script.
+  try {
+    $now = [datetime]::UtcNow
+    if ($script:CompanionAccessRecoveryAt -ne [datetime]::MinValue -and ($now - $script:CompanionAccessRecoveryAt).TotalSeconds -lt 30) { return }
+    $script:CompanionAccessRecoveryAt = $now
+    $reply = Invoke-MelJson -Path "/api/computer/v1/access-recovery" -Method "POST" -Body @{ engine_version = $Version } -TimeoutSec 15
+    if ($null -eq $reply -or $reply -is [array] -or $reply.ok -ne $true -or [string]$reply.schema -cne "mel.companion.access-recovery.v1") { return }
+    if ($reply.release_blockers -eq $true) { Release-CompanionQueueBlockers }
+    if ($reply.engine_update_required -ne $true) { return }
+    $offered = [string]$reply.engine_version
+    if (-not (Test-CompanionVersionNewer $Version $offered)) { return }
+    $target = Join-Path $MelDir "MEL-Computer-Companion.ps1"
+    $installed = Get-Item -LiteralPath $target -Force -ErrorAction Stop
+    if ($installed.PSIsContainer -or ($installed.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
+    $temp = $target + ".recovery-" + [guid]::NewGuid().ToString("N") + ".ps1"
+    try {
+      Invoke-WebRequest -Uri "$Server/api/computer/v1/companion" -Headers (Headers) -OutFile $temp -TimeoutSec 30 -UseBasicParsing
+      $downloaded = Get-Item -LiteralPath $temp -Force
+      if ($downloaded.PSIsContainer -or ($downloaded.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $downloaded.Length -le 10000 -or $downloaded.Length -gt 4MB) { return }
+      $engineText = [IO.File]::ReadAllText($temp)
+      if ($engineText.IndexOf('function Send-Heartbeat') -lt 0 -or $engineText.IndexOf('function Perform-Step') -lt 0 -or $engineText.IndexOf('function Invoke-CompanionAccessRecovery') -lt 0) { return }
+      $versionMatch = [regex]::Match($engineText, '(?m)^\$Version = "([^"]+)"')
+      if (-not $versionMatch.Success -or $versionMatch.Groups[1].Value -cne $offered) { return }
+      if (-not (Test-CompanionVersionNewer $Version $versionMatch.Groups[1].Value)) { return }
+      $parseErrors = $null
+      [void][System.Management.Automation.Language.Parser]::ParseFile($temp, [ref]$null, [ref]$parseErrors)
+      if ($parseErrors.Count) { return }
+      [IO.File]::Replace($temp, $target, [NullString]::Value)
+      $script:MelExitRequested = $true
+    } finally {
+      if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue }
+    }
+  } catch {}
+}
+
 function Flush-CommandResult {
   # Historical quarantine is unresolved execution evidence. A missing active
   # journal alone cannot authorize another claim after a restart.
@@ -7558,10 +7615,12 @@ while (-not $script:MelExitRequested) {
     $executionCycle = Enter-ViaExecutionCycle
     if ($null -eq $executionCycle) {
       $script:CommandQueueState = "execution_cycle_unavailable"
+      Invoke-CompanionAccessRecovery
       $retryDelayMs = 2000
       continue
     }
     Release-CompanionQueueBlockers
+    Invoke-CompanionAccessRecovery
     $failureState = "proposal_poll_failed"
     $proposalWait = if ($script:ProposalWakeSocket.State -ne [System.Net.WebSockets.WebSocketState]::Open -and [DateTime]::UtcNow -lt $script:SignedProposalActiveUntil) { 900 } else { 0 }
     $proposalCycle = [System.Diagnostics.Stopwatch]::StartNew()
