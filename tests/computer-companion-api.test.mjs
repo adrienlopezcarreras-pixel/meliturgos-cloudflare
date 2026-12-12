@@ -1151,10 +1151,15 @@ test('historical observation check is device-bound, strictly read-only and never
    [device,{...plan,steps:[{action:'ui.snapshot'},{action:'ui.snapshot'}]},'FAILED','COMPUTER_AGENT_TIMEOUT',null,false],
    [device,plan,'FAILED','COMPUTER_AGENT_TIMEOUT','{}',false],
    [device,plan,'FAILED','OTHER_FAILURE',null,false],
-   ['different-device',plan,'FAILED','COMPUTER_AGENT_TIMEOUT',null,false]
+   ['different-device',plan,'FAILED','COMPUTER_AGENT_TIMEOUT',null,false],
+   [device,plan,'SUCCEEDED',null,JSON.stringify({outputs:[{action:'ui.snapshot'}]}),false,'recorded'],
+   [device,{...plan,cleanup_on_completion:true},'SUCCEEDED',null,JSON.stringify({outputs:[{action:'ui.snapshot'}]}),false],
+   [device,{...plan,steps:[{action:'system.exec'}]},'SUCCEEDED',null,JSON.stringify({outputs:[{action:'ui.snapshot'}]}),false],
+   [device,plan,'SUCCEEDED',null,JSON.stringify({outputs:[{action:'system.exec'}]}),false],
+   ['different-device',plan,'SUCCEEDED',null,JSON.stringify({outputs:[{action:'ui.snapshot'}]}),false]
   ];
   const post=body=>maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/result',{method:'POST',headers:{authorization:'Bearer '+token,'x-mel-computer-id':device,'content-type':'application/json'},body:JSON.stringify(body)}),env);
-  for(const [index,[owner,p,status,error,stored,allowed]] of cases.entries()){
+  for(const [index,[owner,p,status,error,stored,allowed,recorded]] of cases.entries()){
    const id='00000000-0000-0000-0000-'+String(index+1).padStart(12,'0');
    await DB.prepare('INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at,claimed_at,finished_at,result_json,error_code) VALUES(?,?,?,?,?,?,?,?,?,?)').bind(id,owner,'session',JSON.stringify(p),status,now-3000,now-2000,status==='RUNNING'?null:now-1000,stored,error).run();
    const before=await DB.prepare('SELECT * FROM computer_commands WHERE id=?').bind(id).first();
@@ -1165,7 +1170,18 @@ test('historical observation check is device-bound, strictly read-only and never
     if(allowed)assert.deepEqual(await response.json(),{ok:true,schema:'mel.historical-observation-check.v1',command_id:id,computer_id:device,terminal_observation:true,executed:null,verified:false,clearance_granted:false});
     else assert.deepEqual(await response.json(),{ok:false,code:'COMPUTER_HISTORICAL_OBSERVATION_UNPROVEN'});
    }
-   for(const extra of [{ok:true},{result:{outputs:[]}},{error_code:'OTHER'}])assert.equal((await post({...request,...extra})).status,400);
+   const v2={...request,receipt_recovery:'historical-observation-terminal-v2'};
+   const terminalKind=allowed?'expired':recorded;
+   for(let n=0;n<2;n++){
+    const response=await post(v2);
+    assert.equal(response.status,terminalKind?200:409);
+    if(terminalKind)assert.deepEqual(await response.json(),{ok:true,schema:'mel.historical-observation-terminal.v2',command_id:id,computer_id:device,terminal_observation:true,terminal_kind:terminalKind,executed:null,verified:false,clearance_granted:false});
+    else assert.deepEqual(await response.json(),{ok:false,code:'COMPUTER_HISTORICAL_OBSERVATION_UNPROVEN'});
+   }
+   for(const extra of [{ok:true},{result:{outputs:[]}},{error_code:'OTHER'}]){
+    assert.equal((await post({...request,...extra})).status,400);
+    assert.equal((await post({...v2,...extra})).status,400);
+   }
    const after=await DB.prepare('SELECT * FROM computer_commands WHERE id=?').bind(id).first();
    assert.deepEqual({...after},{...before});
   }
