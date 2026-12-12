@@ -108,6 +108,7 @@ test('signed proposal polling runs inside the existing Companion supervision loo
   const loop = asset.slice(start);
   const ordered = ['Update-CompanionSupervision', '$executionCycle = Enter-ViaExecutionCycle',
     'Release-CompanionQueueBlockers',
+    'Invoke-CompanionAccessRecovery',
     '$genericReceiptReady = Flush-CommandResult', '$signedReceiptReady = Flush-SignedProposalReceipt',
     'Poll-SignedProposalOnce $proposalWait',
     'if (-not (Flush-SignedProposalReceipt))', 'if (-not (Flush-CommandResult))',
