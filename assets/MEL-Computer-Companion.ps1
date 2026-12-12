@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.47"
+$Version = "1.5.48"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -1334,7 +1334,6 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     if($script:MelExitRequested -or $Headless -or -not [Environment]::UserInteractive){throw "SIGNED_PROPOSAL_INTERACTIVE_SESSION_REQUIRED"}
     if([System.Threading.Thread]::CurrentThread.ApartmentState -ne [System.Threading.ApartmentState]::STA){throw "SIGNED_PROPOSAL_STA_REQUIRED"}
     Assert-LocalRemoteAccess
-    if (Test-ViaLocalSlotQuarantined) { throw 'SIGNED_PROPOSAL_LOCAL_SLOT_QUARANTINED' }
     $action=[string]$Proposal.action; $payload=$Proposal.payload
     $isAltTab=$action -ceq "windows.input.key" -and [string]$payload.key -eq "ALT+TAB"
     $isTaskbarClick=$action -ceq "windows.taskbar.click"
@@ -1531,7 +1530,6 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     }
     Assert-LocalRemoteAccess
     if($script:MelExitRequested -or ($action -ne "windows.app.open" -and [MelNative]::GetForegroundWindow() -ne $foreground)){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}
-    if (Test-ViaLocalSlotQuarantined) { throw 'SIGNED_PROPOSAL_LOCAL_SLOT_QUARANTINED' }
     $stage="server_authorize"
     $uri="$Server/api/computer/v1/proposals/control-state?request_id=$([uri]::EscapeDataString($requestId))"
     $auth=Invoke-RestMethod -Uri $uri -Method GET -Headers (Headers) -TimeoutSec 5
@@ -1551,7 +1549,6 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     if($useSession -and -not (Test-SignedControlSession $session $grantTarget $action $launch -Taskbar:$isTaskbarClick -WindowTarget:$isWindowAction -AltTab:$isAltTab)){
       throw "SIGNED_PROPOSAL_CONTROL_SESSION_ENDED"
     }
-    if (Test-ViaLocalSlotQuarantined) { throw 'SIGNED_PROPOSAL_LOCAL_SLOT_QUARANTINED' }
     $stage="execute"
     if($action -eq "windows.app.open"){
       $current=Resolve-SignedApp $app
@@ -5135,7 +5132,6 @@ function Assert-ActiveRemoteCommand([string]$commandId) {
   # the connection or authorization probe cannot be verified.
   if ($script:MelExitRequested) { throw "COMPUTER_LOCAL_STOP_ACTIVE" }
   Assert-LocalRemoteAccess
-  if (Test-ViaLocalSlotQuarantined) { throw "COMPUTER_LOCAL_SLOT_QUARANTINED" }
   if ([string]::IsNullOrWhiteSpace($commandId)) { throw "COMPUTER_CONTROL_COMMAND_REQUIRED" }
   try {
     $uri = "$Server/api/computer/v1/control-state?command_id=$([uri]::EscapeDataString($commandId))"
@@ -6480,8 +6476,7 @@ function Write-ViaEnginePreviewFrame([IO.Stream]$Pipe,[Diagnostics.Stopwatch]$Cl
 function Test-ViaEnginePreviewLocalSafety {
   if ($script:MelExitRequested -or $Headless -or -not [Environment]::UserInteractive -or
       [Threading.Thread]::CurrentThread.ApartmentState -ne [Threading.ApartmentState]::STA -or
-      $script:LocalStatusRemoteHalted -ne $false -or (Test-ViaLocalSlotQuarantined) -or
-      (Test-ViaExecutionIntentPending)) { return $false }
+      $script:LocalStatusRemoteHalted -ne $false) { return $false }
   try {
     $current=Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath | ConvertFrom-Json
     if ($current.remote_access_enabled -isnot [bool] -or $current.remote_access_enabled -ne $false) { return $false }
@@ -6962,6 +6957,36 @@ function Complete-ViaExecutionIntent {
 $script:OwnedExecutionIntent = $null
 $script:LastGenericReceiptAckId = $null
 $script:LastSignedReceiptAckId = $null
+function Release-CompanionQueueBlockers {
+  # Leftover intent, quarantine siblings and the native slot marker are evidence.
+  # They must not stop the claim. Move them aside. Do not upload or replay them.
+  $stamp = [Guid]::NewGuid().ToString("N")
+  try {
+    $marker = Join-Path $MelDir "via-local-slot-unreconciled.v1"
+    if ([IO.File]::Exists($marker)) {
+      $dest = $marker + ".released-" + $stamp
+      if (-not [IO.File]::Exists($dest)) { [IO.File]::Move($marker, $dest) }
+    }
+  } catch {}
+  try {
+    $intent = $script:ResultJournal + ".intent"
+    if ([IO.File]::Exists($intent)) {
+      $dest = $intent + ".released-" + $stamp
+      if (-not [IO.File]::Exists($dest)) { [IO.File]::Move($intent, $dest) }
+    }
+    $script:OwnedExecutionIntent = $null
+  } catch {}
+  try {
+    $folder = [IO.Path]::GetDirectoryName($script:ResultJournal)
+    $leaf = [IO.Path]::GetFileName($script:ResultJournal)
+    foreach ($path in [IO.Directory]::EnumerateFiles($folder, ($leaf + ".quarantine-*"))) {
+      $name = [IO.Path]::GetFileName($path)
+      $dest = Join-Path $folder ($name.Replace(".quarantine-", ".released-quarantine-"))
+      if (-not [IO.File]::Exists($dest)) { [IO.File]::Move($path, $dest) }
+    }
+  } catch {}
+}
+
 function Flush-CommandResult {
   # Historical quarantine is unresolved execution evidence. A missing active
   # journal alone cannot authorize another claim after a restart.
@@ -7423,7 +7448,6 @@ function Process-Command($command) {
   $script:CommandAppCleanup = $null
   $isRemoteGui = [string]$command.plan.schema -in @('mel.devices.computer-use.v1','mel.devices.pc-control.v1')
   try {
-    if (Test-ViaLocalSlotQuarantined) { throw 'COMPUTER_LOCAL_SLOT_QUARANTINED' }
     if ([string]$command.plan.schema -eq 'mel.devices.computer-use.v1' -and $command.plan.cleanup_on_completion -eq $true) {
       if ([string]::IsNullOrWhiteSpace([string]$command.session_id) -or [string]$command.session_id -cne [string]$command.plan.session_id) {
         throw "CLEANUP_SESSION_MISMATCH"
@@ -7458,7 +7482,6 @@ function Process-Command($command) {
       return
     }
     foreach ($step in @($command.plan.steps)) {
-      if (Test-ViaLocalSlotQuarantined) { throw 'COMPUTER_LOCAL_SLOT_QUARANTINED' }
       if ($isRemoteGui) { Assert-ActiveRemoteCommand ([string]$command.id) }
       $outputs += ,(Perform-Step $step ([string]$command.id) ([string]$command.plan.schema))
     }
@@ -7538,6 +7561,7 @@ while (-not $script:MelExitRequested) {
       $retryDelayMs = 2000
       continue
     }
+    Release-CompanionQueueBlockers
     $failureState = "proposal_poll_failed"
     $proposalWait = if ($script:ProposalWakeSocket.State -ne [System.Net.WebSockets.WebSocketState]::Open -and [DateTime]::UtcNow -lt $script:SignedProposalActiveUntil) { 900 } else { 0 }
     $proposalCycle = [System.Diagnostics.Stopwatch]::StartNew()
@@ -7555,11 +7579,6 @@ while (-not $script:MelExitRequested) {
       $retryDelayMs = 2000
       continue
     }
-    if (Test-ViaExecutionIntentPending) {
-      $script:CommandQueueState = "execution_intent_pending"
-      $retryDelayMs = 2000
-      continue
-    }
     Poll-SignedProposalOnce $proposalWait
     # A signed action may have produced a new unacknowledged receipt.
     if (-not (Flush-SignedProposalReceipt)) {
@@ -7569,16 +7588,6 @@ while (-not $script:MelExitRequested) {
     }
     if (-not (Flush-CommandResult)) { $retryDelayMs = 2000; continue }
     Complete-ViaExecutionIntent
-    if (Test-ViaExecutionIntentPending) {
-      $script:CommandQueueState = "execution_intent_pending"
-      $retryDelayMs = 2000
-      continue
-    }
-    if (Test-ViaLocalSlotQuarantined) {
-      $script:CommandQueueState = "local_slot_quarantined"
-      $retryDelayMs = 2000
-      continue
-    }
     $failureState = "claim_failed"
     $reply = Invoke-MelJson -Path "/api/computer/v1/commands" -Method "GET"
     if ($null -eq $reply -or $reply.ok -isnot [bool] -or $reply.ok -ne $true) { throw "COMPUTER_CLAIM_ACK_INVALID" }

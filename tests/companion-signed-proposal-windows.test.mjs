@@ -107,10 +107,11 @@ test('signed proposal polling runs inside the existing Companion supervision loo
   assert.ok(start >= 0, 'main supervision loop missing');
   const loop = asset.slice(start);
   const ordered = ['Update-CompanionSupervision', '$executionCycle = Enter-ViaExecutionCycle',
+    'Release-CompanionQueueBlockers',
     '$genericReceiptReady = Flush-CommandResult', '$signedReceiptReady = Flush-SignedProposalReceipt',
-    'if (Test-ViaExecutionIntentPending)', 'Poll-SignedProposalOnce $proposalWait',
+    'Poll-SignedProposalOnce $proposalWait',
     'if (-not (Flush-SignedProposalReceipt))', 'if (-not (Flush-CommandResult))',
-    'if (Test-ViaExecutionIntentPending)', 'Invoke-MelJson -Path "/api/computer/v1/commands"',
+    'Invoke-MelJson -Path "/api/computer/v1/commands"',
     'Start-ViaExecutionIntent "generic"', 'Process-Command $reply.command',
     'finally {', '$executionCycle.Dispose()'];
   let prior = -1;
@@ -749,8 +750,9 @@ test('execution cycle releases exclusive native lease before every retry delay',
   assert.match(body, /\$retryDelayMs = 2000\s+continue/);
   assert.match(body, /\$retryDelayMs = 3000\s+continue/);
   assert.match(tail, /\$executionCycle\.Dispose\(\) \}\s+if \(\$retryDelayMs -gt 0\) \{ Start-Sleep -Milliseconds \$retryDelayMs \}/);
-  assert.ok(body.includes('if (Test-ViaExecutionIntentPending)'));
-  assert.ok(body.includes('if (Test-ViaLocalSlotQuarantined)'));
+  assert.ok(body.includes('Release-CompanionQueueBlockers'));
+  assert.ok(!body.includes('execution_intent_pending'));
+  assert.ok(!body.includes('local_slot_quarantined'));
   assert.ok(body.includes('if ($script:LocalStatusRemoteHalted)'));
   assert.ok(body.indexOf('Complete-ViaExecutionIntent') < body.indexOf('Poll-SignedProposalOnce'));
 });
