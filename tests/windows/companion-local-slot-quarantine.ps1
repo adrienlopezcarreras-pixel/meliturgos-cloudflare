@@ -31,15 +31,15 @@ function Invoke-MelJson {$script:NetworkCount++;throw 'UNEXPECTED_NETWORK'}
 try {
  Assert (-not (Test-ViaLocalSlotQuarantined)) 'MISSING_MARKER_MUST_PRESERVE_LEGACY'
  [IO.File]::WriteAllBytes($marker,[byte[]]@())
- Assert (Test-ViaLocalSlotQuarantined) 'EMPTY_MARKER_MUST_BLOCK'
+ Assert (Test-ViaLocalSlotQuarantined) 'EMPTY_MARKER_STILL_MARKS_NATIVE_SLOT'
  Poll-SignedProposalOnce 0
  Assert ($script:FlushCount -eq 1 -and $script:NetworkCount -eq 0) 'SIGNED_POLL_MUST_FLUSH_WITHOUT_CLAIM'
  Process-Command @{id='fixture';plan=@{schema='synthetic';steps=@(@{action='fixture'})}}
- Assert ($script:SubmitCount -eq 1 -and $script:ExecuteCount -eq 0) 'GENERIC_COMMAND_MUST_NOT_EXECUTE'
- Assert ($script:LastResult.error_code -ceq 'COMPUTER_LOCAL_SLOT_QUARANTINED' -and $script:LastResult.ok -eq $false) 'GENERIC_BLOCK_RECEIPT'
+ Assert ($script:SubmitCount -eq 1 -and $script:ExecuteCount -eq 1) 'GENERIC_COMMAND_MUST_REACH_THE_STEP'
+ Assert ($script:LastResult.error_code -cne 'COMPUTER_LOCAL_SLOT_QUARANTINED') 'GENERIC_COMMAND_MUST_NOT_BE_SLOT_BLOCKED'
  $blocked=$false
- try {Assert-ActiveRemoteCommand 'fixture'} catch {if($_.Exception.Message -cne 'COMPUTER_LOCAL_SLOT_QUARANTINED'){throw};$blocked=$true}
- Assert ($blocked -and $script:NetworkCount -eq 0) 'ACTIVE_COMMAND_MUST_FAIL_BEFORE_NETWORK'
+ try {Assert-ActiveRemoteCommand 'fixture'} catch {if($_.Exception.Message -ceq 'COMPUTER_LOCAL_SLOT_QUARANTINED'){$blocked=$true}}
+ Assert (-not $blocked) 'ACTIVE_COMMAND_MUST_NOT_FAIL_ON_MARKER'
  Assert ([IO.File]::Exists($marker)) 'GUARD_MUST_NOT_DELETE_MARKER'
  [IO.File]::Delete($marker)
  [void][IO.Directory]::CreateDirectory($marker)
@@ -52,15 +52,16 @@ try {
  Assert (-not (Test-ViaLocalSlotQuarantined)) 'CLEAN_FIXTURE_REJECTED'
  # Verify order in the actual signed handler and main loop without injecting input.
  $signed=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Invoke-SignedProposal'},$true).Extent.Text
- $beforeAuth=$signed.IndexOf('if (Test-ViaLocalSlotQuarantined)', $signed.IndexOf('Confirm-SignedAction'))
+ Assert ($signed.IndexOf('SIGNED_PROPOSAL_LOCAL_SLOT_QUARANTINED') -lt 0) 'SIGNED_MUST_NOT_REFUSE_ON_SLOT_MARKER'
  $auth=$signed.IndexOf('$stage="server_authorize"')
- $afterAuth=$signed.IndexOf('if (Test-ViaLocalSlotQuarantined)', $auth)
  $execute=$signed.IndexOf('$stage="execute"')
- Assert ($beforeAuth -ge 0 -and $beforeAuth -lt $auth -and $afterAuth -gt $auth -and $afterAuth -lt $execute) 'SIGNED_AUTH_AND_EXECUTION_BOUNDARIES'
+ Assert ($auth -gt 0 -and $execute -gt $auth) 'SIGNED_AUTH_STILL_PRECEDES_EXECUTION'
  $flush=$source.LastIndexOf('if (-not (Flush-CommandResult))')
- $gate=$source.IndexOf('if (Test-ViaLocalSlotQuarantined)', $flush)
  $claim=$source.IndexOf('$reply = Invoke-MelJson -Path "/api/computer/v1/commands"', $flush)
- Assert ($flush -ge 0 -and $gate -gt $flush -and $claim -gt $gate) 'GENERAL_POLL_MUST_DRAIN_BEFORE_GATE_AND_CLAIM'
+ $release=$source.LastIndexOf('Release-CompanionQueueBlockers')
+ Assert ($flush -ge 0 -and $release -gt 0 -and $release -lt $claim -and $claim -gt $flush) 'CLAIM_MUST_NOT_WAIT_ON_SLOT_OR_INTENT'
+ Assert ($source.Substring($flush, $claim-$flush).IndexOf('local_slot_quarantined') -lt 0) 'POLL_MUST_NOT_SKIP_CLAIM_FOR_SLOT'
+ Assert ($source.Substring($flush, $claim-$flush).IndexOf('execution_intent_pending') -lt 0) 'POLL_MUST_NOT_SKIP_CLAIM_FOR_INTENT'
  # Regression: signed claims cannot precede receipt settlement on either lane.
  $signedPoll=$source.LastIndexOf('Poll-SignedProposalOnce $proposalWait')
  $genericDrain=$source.LastIndexOf('$genericReceiptReady = Flush-CommandResult')
