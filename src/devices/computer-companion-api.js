@@ -1600,18 +1600,32 @@ export function mayQuarantineTerminalReceipt(row){
   Number.isSafeInteger(row.claimed_at)&&row.claimed_at>0&&
   Number.isSafeInteger(row.finished_at)&&row.finished_at>=row.claimed_at;
 }
+// This proof concerns only the server's own immutable read-only observation.
+ // It neither certifies local execution nor authorizes a subsequent action.
+function isRecordedTerminalObservation(row){
+ if(!mayQuarantineTerminalReceipt(row)||row.status!=="SUCCEEDED"||row.error_code!==null)return false;
+ const plan=parse(row.plan_json,{}),result=parse(row.result_json,{});
+ return plan?.schema==="mel.devices.computer-use.v1"&&Array.isArray(plan.steps)&&
+  plan.steps.length===1&&plan.steps[0]?.action==="ui.snapshot"&&!plan.cleanup_on_completion&&
+  Array.isArray(result?.outputs)&&result.outputs.length===1&&result.outputs[0]?.action==="ui.snapshot";
+}
 async function result(request,env,a){
  const b=await request.json().catch(()=>({}));
  // Historical inspection is a distinct, read-only request. Never fall
  // through to result ingestion, even if the command is still running.
- if(b?.receipt_recovery==="historical-observation-check-v1"){
+ if(["historical-observation-check-v1","historical-observation-terminal-v2"].includes(b?.receipt_recovery)){
   if(typeof b.command_id!=="string"||
      !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(b.command_id)||
      Object.keys(b).some(key=>key!=="command_id"&&key!=="receipt_recovery"))
    return json({ok:false,code:"COMPUTER_HISTORICAL_CHECK_INVALID"},400);
   const saved=await env.DB.prepare("SELECT status,result_json,error_code,plan_json,claimed_at,finished_at FROM computer_commands WHERE id=? AND device_id=? LIMIT 1").bind(b.command_id,a.device.id).first();
-  if(!mayDiscardExpiredObservationReceipt(saved))
+  const v2=b.receipt_recovery==="historical-observation-terminal-v2";
+  const expired=mayDiscardExpiredObservationReceipt(saved);
+  const recorded=v2&&isRecordedTerminalObservation(saved);
+  if(!expired&&!recorded)
    return json({ok:false,code:"COMPUTER_HISTORICAL_OBSERVATION_UNPROVEN"},409);
+  if(v2)return json({ok:true,schema:"mel.historical-observation-terminal.v2",command_id:b.command_id,computer_id:a.device.id,
+    terminal_observation:true,terminal_kind:expired?"expired":"recorded",executed:null,verified:false,clearance_granted:false});
   return json({ok:true,schema:"mel.historical-observation-check.v1",command_id:b.command_id,computer_id:a.device.id,terminal_observation:true,executed:null,verified:false,clearance_granted:false});
  }
  const id=safe(b.command_id);
