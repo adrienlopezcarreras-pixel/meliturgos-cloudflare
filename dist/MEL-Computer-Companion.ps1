@@ -7115,8 +7115,8 @@ function Flush-CommandResult {
       $receiptPath = $script:ResultJournal + ".observation-archived-" + $recoveryIntent.token
       if (-not [IO.File]::Exists($receiptPath)) {
         # An orphan intent can precede receipt creation. Only a terminal,
-        # device-bound, expired single read-only observation is recoverable
-        # without its result. Do not recover signed or uncertain actions.
+        # device-bound single read-only observation is recoverable without
+        # its result. Do not recover signed or uncertain actions.
         if ($null -ne $script:OwnedExecutionIntent -or
             $recoveryIntent.request_id -isnot [string] -or
             $recoveryIntent.request_id -cnotmatch '^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$') { return $true }
@@ -7141,7 +7141,7 @@ function Flush-CommandResult {
         # Distinguish transport errors from unreadable local evidence.
         try {
           $proof=Invoke-MelJson -Path "/api/computer/v1/result" -Method "POST" -Body @{
-            command_id=$current.request_id;receipt_recovery="historical-observation-check-v1"
+            command_id=$current.request_id;receipt_recovery="historical-observation-terminal-v2"
           }
         } catch {
           $script:CommandQueueState="journal_delivery_failed"
@@ -7150,7 +7150,8 @@ function Flush-CommandResult {
         if ($null -eq $proof -or $proof -is [array]) { return $false }
         $hasExecuted=if ($proof -is [System.Collections.IDictionary]) { $proof.Contains("executed") } else { $null -ne $proof.PSObject.Properties["executed"] }
         if (!$hasExecuted -or $null -ne $proof.executed -or $proof.ok -isnot [bool] -or !$proof.ok -or
-            $proof.schema -cne "mel.historical-observation-check.v1" -or
+            $proof.schema -cne "mel.historical-observation-terminal.v2" -or
+            $proof.terminal_kind -isnot [string] -or $proof.terminal_kind -cnotin @("expired","recorded") -or
             $proof.command_id -isnot [string] -or $proof.command_id -cne $current.request_id -or
             $proof.computer_id -isnot [string] -or $proof.computer_id -cne $ComputerId -or
             $proof.terminal_observation -isnot [bool] -or !$proof.terminal_observation -or
