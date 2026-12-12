@@ -7029,7 +7029,7 @@ function Invoke-CompanionAccessRecovery {
       $downloaded = Get-Item -LiteralPath $temp -Force
       if ($downloaded.PSIsContainer -or ($downloaded.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $downloaded.Length -le 10000 -or $downloaded.Length -gt 4MB) { return }
       $engineText = [IO.File]::ReadAllText($temp)
-      if ($engineText.IndexOf('function Send-Heartbeat') -lt 0 -or $engineText.IndexOf('function Perform-Step') -lt 0 -or $engineText.IndexOf('function Invoke-CompanionAccessRecovery') -lt 0) { return }
+      if ($engineText.IndexOf('function Send-' + 'Heartbeat') -lt 0 -or $engineText.IndexOf('function Perform-' + 'Step') -lt 0 -or $engineText.IndexOf('function Invoke-' + 'CompanionAccessRecovery') -lt 0) { return }
       $versionMatch = [regex]::Match($engineText, '(?m)^\$Version = "([^"]+)"')
       if (-not $versionMatch.Success -or $versionMatch.Groups[1].Value -cne $offered) { return }
       if (-not (Test-CompanionVersionNewer $Version $versionMatch.Groups[1].Value)) { return }
