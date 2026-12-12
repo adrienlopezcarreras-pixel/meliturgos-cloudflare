@@ -738,6 +738,7 @@ Write-Output 'RESULT_JOURNAL_ACKNOWLEDGED_AND_REMOVED_BY_NEW_PROCESS'
     if ($Path -cne '/api/computer/v1/result' -or $Method -cne 'POST' -or
         $Body.command_id -cne $orphanId -or $Body.receipt_recovery -cne 'historical-observation-check-v1' -or
         $Body.Count -ne 2) { throw 'ORPHAN_PROOF_UNEXPECTED_REQUEST' }
+    if ($script:OrphanNetworkUnavailable) { throw 'ORPHAN_SIMULATED_NETWORK_OUTAGE' }
     return $script:OrphanProof
   }
   $goodOrphanProof=@{ok=$true;schema='mel.historical-observation-check.v1';command_id=$orphanId;computer_id=$ComputerId;terminal_observation=$true;executed=$null;verified=$false;clearance_granted=$false}
@@ -752,6 +753,18 @@ Write-Output 'RESULT_JOURNAL_ACKNOWLEDGED_AND_REMOVED_BY_NEW_PROCESS'
         [IO.File]::Exists($orphanArchive)) { throw 'ORPHAN_OBSERVATION_EVIDENCE_CHANGED' }
   }
   $script:OrphanProof=$goodOrphanProof
+  $script:OrphanNetworkUnavailable=$true
+  if (Flush-CommandResult) { throw 'ORPHAN_NETWORK_OUTAGE_ACCEPTED' }
+  if ($script:CommandQueueState -cne 'journal_delivery_failed' -or
+      [Convert]::ToBase64String([IO.File]::ReadAllBytes($orphanPath)) -cne $orphanCipher -or
+      [IO.File]::Exists($orphanArchive)) { throw 'ORPHAN_NETWORK_OUTAGE_CHANGED_EVIDENCE' }
+  $script:OrphanNetworkUnavailable=$false
+  # Oversized input cannot be decrypted or sent to the server.
+  $beforeOversized=$script:OrphanProofCalls
+  [IO.File]::WriteAllBytes($orphanPath,(New-Object 'byte[]' 65537))
+  if (Flush-CommandResult) { throw 'ORPHAN_OVERSIZED_INTENT_ACCEPTED' }
+  if ($script:OrphanProofCalls -ne $beforeOversized -or [IO.FileInfo]::new($orphanPath).Length -ne 65537) { throw 'ORPHAN_OVERSIZED_INTENT_TOUCHED' }
+  [IO.File]::WriteAllBytes($orphanPath,[Convert]::FromBase64String($orphanCipher))
   if (!(Flush-CommandResult) -or (Test-ViaExecutionIntentPending) -or
       [Convert]::ToBase64String([IO.File]::ReadAllBytes($orphanArchive)) -cne $orphanCipher) { throw 'ORPHAN_OBSERVATION_NOT_RECONCILED' }
   $callsAfter=$script:OrphanProofCalls
