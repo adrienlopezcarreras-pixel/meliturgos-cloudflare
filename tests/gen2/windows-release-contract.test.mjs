@@ -335,7 +335,8 @@ test('native engine refresh refuses an unsigned or different publisher before re
   assert.match(helper,/\$s\.SignerCertificate\.Thumbprint -ne/);
   assert.match(helper,/catch \{ return false; \}/);
   const gate = refresh.indexOf('if (!ValidateEnginePublisher(temp))');
-  const rejection = refresh.indexOf('LastEngineRefreshStatus = "SIGNATURE_REJECTED"');
+  // Select the rejection for the candidate gate, not the earlier same-hash trust gate.
+  const rejection = refresh.indexOf('LastEngineRefreshStatus = "SIGNATURE_REJECTED"', gate);
   const replacement = refresh.indexOf('File.Replace(temp, CompanionPath');
   assert.ok(gate >= 0 && rejection > gate && replacement > rejection);
   assert.match(refresh.slice(gate,replacement),/SIGNATURE_REJECTED";\s+return false;/);
