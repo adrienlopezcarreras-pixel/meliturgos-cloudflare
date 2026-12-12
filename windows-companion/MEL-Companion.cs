@@ -417,6 +417,13 @@ static class MelApp
             var currentHash = File.Exists(CompanionPath) ? Sha256Hex(File.ReadAllBytes(CompanionPath)) : "";
             if (string.Equals(latestHash, currentHash, StringComparison.OrdinalIgnoreCase))
             {
+                // Equality alone does not establish trust. The currently
+                // installed file must still have the approved publisher.
+                if (!ValidateEnginePublisher(CompanionPath))
+                {
+                    LastEngineRefreshStatus = "SIGNATURE_REJECTED";
+                    return false;
+                }
                 if (EngineRefreshRestartPending) return FinishEngineRefresh();
                 LastEngineRefreshStatus = "CURRENT";
                 return false;
@@ -1358,7 +1365,8 @@ static class MelApp
             if (serverOk) { LastHeartbeatError = null; LastHeartbeatFailures = 0; NextHeartbeatAttemptUtc = DateTime.MinValue; }
             else ScheduleHeartbeatRetry("HEARTBEAT_REJECTED");
             object updateRequired;
-            if (o.TryGetValue("engine_update_required", out updateRequired) && updateRequired != null && Convert.ToBoolean(updateRequired))
+            if (serverOk && o.TryGetValue("engine_update_required", out updateRequired) &&
+                updateRequired is bool && (bool)updateRequired)
                 MaybeRefreshCompanionEngine(true);
             object engineOnline;
             if (o.TryGetValue("engine_online", out engineOnline) && engineOnline != null)
@@ -2861,10 +2869,28 @@ int powerShellTestBusy;
             Margin=new Padding(0),Padding=new Padding(0,3,0,0)
         };
         footer.Controls.Add(maintenance);
-        maintenance.Controls.Add(ActionButton("Réparer",115,delegate{
-            try{MelApp.InstallFiles(autostart.Checked);MelApp.StartCompanion();
-                MessageBox.Show("Moteur relancé.","MEL Companion");}
-            catch(Exception ex){MessageBox.Show(ex.Message,"Erreur de réparation");}
+        maintenance.Controls.Add(ActionButton("Réparation signée",150,delegate{
+            // The desktop owner can request the existing authenticated refresh
+            // independently of the engine queue. No new remote action, no
+            // journal deletion, no trust change or unsigned fallback.
+            if (MessageBox.Show("Vérifier et appliquer uniquement une mise à jour signée du moteur ? Les journaux sont conservés.",
+                "MEL Companion",MessageBoxButtons.YesNo,MessageBoxIcon.Question) != DialogResult.Yes) return;
+            try {
+                bool applied = MelApp.MaybeRefreshCompanionEngine(true);
+                string message = applied
+                    ? "Mise à jour signée appliquée. La disponibilité du moteur doit encore être confirmée."
+                    : "Aucune mise à jour appliquée par cette demande. Dernier état observé : " + MelApp.LastEngineRefreshStatus;
+                MessageBox.Show(message,"MEL Companion");
+            }
+            catch(Exception ex){MessageBox.Show(ex.GetType().Name,"Erreur de réparation");}
+        }));
+        maintenance.Controls.Add(ActionButton("Réinstaller localement",158,delegate{
+            try {
+                MelApp.InstallFiles(autostart.Checked);
+                MelApp.StartCompanion();
+                MessageBox.Show("Demande de démarrage effectuée. Vérifier la connexion et la file de commandes.","MEL Companion");
+            }
+            catch(Exception ex){MessageBox.Show(ex.GetType().Name,"Erreur de réinstallation");}
         }));
         maintenance.Controls.Add(ActionButton("Réappairer",132,RePair));
         maintenance.Controls.Add(ActionButton("Désinstaller",148,delegate{MelApp.Uninstall();}));
