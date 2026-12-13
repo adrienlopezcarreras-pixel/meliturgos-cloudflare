@@ -1,3 +1,4 @@
+import { githubBearer } from './github-credentials.js';
 import { readGitHubJson } from './github-json.js';
 /**
  * Validate the authenticated GitHub account during the upstream OAuth callback.
@@ -7,8 +8,7 @@ import { readGitHubJson } from './github-json.js';
 export async function verifyGitHubOwner(accessToken, env, fetcher = fetch) {
   const expected = String(env?.GITHUB_OWNER_USER_ID ?? '');
   if (!/^[1-9][0-9]{0,19}$/.test(expected) ||
-      typeof accessToken !== 'string' ||
-      !/^[A-Za-z0-9_\-]{20,512}$/.test(accessToken)) return null;
+      !githubBearer(accessToken)) return null;
   try {
     const response = await fetcher('https://api.github.com/user', {
       method: 'GET',
