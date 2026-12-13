@@ -1024,7 +1024,10 @@ test('strict upload retains Dashboard previews and logging without copying arbit
   summary.script.last_deployed_from='api';
   await assert.rejects(read,/AUTH_SCRIPT_API_CONFLICT/);
   summary.script.last_deployed_from='wrangler';
-  assert.deepEqual(await dashboardGuard(credentials)(),{});
+  summary.environment='production';
+  script.limits.cpu_ms=50;
+  assert.deepEqual(await dashboardGuard(credentials)(),{preview_urls:true,observability:script.observability,
+    limits:{cpu_ms:50},placement:{mode:'smart'}});
   await assert.rejects(dashboardGuard({...credentials,fetchImpl:async()=>new Response(null,{status:403})}),/AUTH_DASHBOARD_UNAVAILABLE/);
 });
 
@@ -1069,4 +1072,34 @@ test('private publication retains all serving plain vars and refuses changes out
   }
   bindings.push(binding('COMPANION_MCP_POWERSHELL_ENABLED','false'));
   assert.equal(authUploadManifest(await read(),{}).vars.COMPANION_MCP_POWERSHELL_ENABLED,'false');
+});
+
+test('upload can change Dashboard provenance but never the settings or environment before promotion',async()=>{
+  const {dashboardGuard}=await import('../scripts/companion-auth-dashboard.mjs');
+  const {publishAuthRefresh}=await import('../scripts/publish-companion-auth-release.mjs');
+  const previousVersion='11111111-1111-1111-1111-111111111111';
+  const candidate='22222222-2222-2222-2222-222222222222';
+  const config={vars:{COMPANION_MCP_POWERSHELL_ENABLED:'false'}};
+  for(const change of ['source-only','logs','preview','environment','api']){
+    let uploaded=false,promoted=false;
+    const guard=dashboardGuard({accountId:'a'.repeat(32),apiToken:'fixture',fetchImpl:async url=>{
+      const result=url.endsWith('/mel-companion-auth')?{default_environment:{
+        environment:uploaded&&change==='environment'?'other':'production',
+        script:{last_deployed_from:uploaded?(change==='api'?'api':'wrangler'):'dash'}
+      }}:url.endsWith('/subdomain')?{enabled:true,previews_enabled:uploaded&&change==='preview'}:
+        {script:{observability:{enabled:!(uploaded&&change==='logs')}}};
+      return Response.json({success:true,result});
+    }});
+    const attempt=publishAuthRefresh({
+      inspect:async()=>{await guard();return {previousVersion,config};},
+      discovery:async()=>({ok:true}),
+      upload:async()=>{uploaded=true;return candidate;},
+      inspectCandidate:async()=>config,
+      activate:async id=>{assert.equal(id,candidate);promoted=true;},
+      verify:async()=>{}
+    });
+    if(change==='source-only') await attempt;
+    else await assert.rejects(attempt,/AUTH_DASHBOARD_CHANGED|AUTH_SCRIPT_API_CONFLICT/);
+    assert.equal(promoted,change==='source-only');
+  }
 });

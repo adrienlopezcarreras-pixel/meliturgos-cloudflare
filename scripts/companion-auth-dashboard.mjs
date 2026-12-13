@@ -24,7 +24,7 @@ function readObservability(value, section='root') {
   return result;
 }
 
-export async function authDashboardSettings({accountId,apiToken,fetchImpl=fetch},expectedVars) {
+async function readEnvironmentSnapshot({accountId,apiToken,fetchImpl=fetch},expectedVars) {
   if (!/^[0-9a-f]{32}$/i.test(accountId || '') || !apiToken) fail('AUTH_READ_CREDENTIALS_MISSING');
   async function get(path) {
     const response=await fetchImpl('https://api.cloudflare.com/client/v4/accounts/'+accountId+'/workers/'+path,{
@@ -39,7 +39,8 @@ export async function authDashboardSettings({accountId,apiToken,fetchImpl=fetch}
   const script=service.default_environment?.script;
   if(!script) fail('AUTH_DASHBOARD_UNAVAILABLE');
   if(script.last_deployed_from==='api') fail('AUTH_SCRIPT_API_CONFLICT');
-  if(script.last_deployed_from!=='dash') return {};
+  // A versions upload can change last_deployed_from before it receives any
+  // traffic. Never let provenance select which settings are compared.
   // Read the same environment endpoints as Wrangler's strict pre-upload diff.
   // The service summary can omit settings present on the deployed environment.
   const environment=service.default_environment.environment;
@@ -67,17 +68,21 @@ export async function authDashboardSettings({accountId,apiToken,fetchImpl=fetch}
       fail('AUTH_DASHBOARD_LIMITS_UNSUPPORTED');
     settings.limits={cpu_ms};
   }
-  return settings;
+  return {environment,settings};
+}
+
+export async function authDashboardSettings(credentials,expectedVars){
+  return (await readEnvironmentSnapshot(credentials,expectedVars)).settings;
 }
 
 // The same snapshot must still be current before traffic can change.
 export function dashboardGuard(credentials) {
   let baseline;
   return async expectedVars => {
-    const current=await authDashboardSettings(credentials,expectedVars);
+    const current=await readEnvironmentSnapshot(credentials,expectedVars);
     if (baseline && JSON.stringify(current)!==JSON.stringify(baseline))
       fail('AUTH_DASHBOARD_CHANGED');
     baseline=current;
-    return current;
+    return current.settings;
   };
 }
