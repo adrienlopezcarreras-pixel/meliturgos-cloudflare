@@ -53,6 +53,37 @@ class SignedDeploymentInputTest(unittest.TestCase):
     def test_new_engine_not_downgraded(self):
         newer = self.original.replace(b"1.5.46", b"1.5.47")
         self.assertEqual(module.classify(newer, newer, self.body_pin), "UNPINNED_ENGINE")
+    def test_withdraw_unpinned_distribution_preserves_source_and_other_assets(self):
+        assets = self.path.parent / "assets"
+        dist = self.path.parent / "dist"
+        assets.mkdir()
+        dist.mkdir()
+        source = assets / module.ENGINE
+        candidate = dist / module.ENGINE
+        source.write_bytes(self.original)
+        candidate.write_bytes(self.original)
+        other = dist / "other.txt"
+        other.write_bytes(b"untouched")
+        inventory = module.withdraw_unpinned_engine(source, candidate, self.original)
+        self.assertFalse(candidate.exists())
+        self.assertEqual(source.read_bytes(), self.original)
+        self.assertEqual(other.read_bytes(), b"untouched")
+        self.assertEqual(inventory, module.verify.inventory_digest(module.verify.source_inventory(dist)))
+
+    def test_withdraw_refuses_changed_candidate(self):
+        assets = self.path.parent / "assets"
+        dist = self.path.parent / "dist"
+        assets.mkdir()
+        dist.mkdir()
+        source = assets / module.ENGINE
+        candidate = dist / module.ENGINE
+        source.write_bytes(self.original)
+        candidate.write_bytes(self.signed)
+        with self.assertRaisesRegex(ValueError, "WORKTREE_CHANGED"):
+            module.withdraw_unpinned_engine(source, candidate, self.original)
+        self.assertEqual(candidate.read_bytes(), self.signed)
+        self.assertEqual(source.read_bytes(), self.original)
+
     def test_exact_source(self):
         self.assertEqual(module.classify(self.original, self.original, self.body_pin), "EXACT_BODY_MATCH")
     def test_divergence(self):
