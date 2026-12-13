@@ -83,7 +83,7 @@ def withdraw_unpinned_engine(source, distribution, original):
     distribution.unlink()
     expected = dict(before)
     del expected[ENGINE]
-    if verify.source_inventory(distribution.parent) != expected or read_plain(source, 4 * 1024 * 1024) != original:
+    if verify.source_inventory(distribution.parent, engine_expected=False) != expected or read_plain(source, 4 * 1024 * 1024) != original:
         raise ValueError("SIGNED_DEPLOY_OTHER_FILES_CHANGED")
     return verify.inventory_digest(expected)
 
