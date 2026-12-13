@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { stableProductionVersionId } from './read-production-provenance.mjs';
 import { inspectAuthRefresh, inspectAuthVersion } from './prepare-companion-auth-release.mjs';
+import { dashboardGuard } from './companion-auth-dashboard.mjs';
 import { inspectPowerShellDiscovery } from './check-companion-powershell-discovery.mjs';
 
 const versionPattern=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -16,6 +17,7 @@ export function classifyAuthWranglerFailure(error) {
   const output = String(error?.stderr ?? '') + '\n' + String(error?.stdout ?? '');
   if (error?.code === 'ETIMEDOUT') return 'TIMEOUT';
   if (error?.code === 'ENOENT') return 'EXECUTABLE_MISSING';
+  if (/differs from the remote configuration of your Worker set via the Cloudflare Dashboard/i.test(output)) return 'DASHBOARD_CONFLICT';
   if (/aborting the upload operation because of conflicts|last updated via the script API|conflicting remote changes|last deployed (?:from|via) the (?:dashboard|API)|strict mode|remote configuration.*conflict/i.test(output)) return 'REMOTE_CONFIGURATION_CONFLICT';
   if (/authentication error|not authorized|unauthorized|permission denied|insufficient permissions|\[code: (?:10000|9109)\]/i.test(output)) return 'CLOUDFLARE_AUTHORIZATION';
   if (/missing required secret|required secrets? (?:are|is) missing|secret.*not configured/i.test(output)) return 'REQUIRED_SECRET_MISSING';
@@ -81,7 +83,10 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
         process.env.EXPECTED_SHA!==process.env.GITHUB_SHA) throw fail('AUTH_PUBLICATION_NOT_APPROVED');
     const template=JSON.parse(readFileSync(new URL('../wrangler.companion-auth.jsonc',import.meta.url),'utf8'));
     const creds={accountId:process.env.CLOUDFLARE_ACCOUNT_ID,apiToken:process.env.CLOUDFLARE_API_TOKEN};
+    const checkDashboard=dashboardGuard(creds);
+    let dashboard;
     const inspect=async()=>{
+      dashboard=await checkDashboard();
       const snapshot=await inspectAuthRefresh(template,creds);
       if(snapshot.previousVersion!==process.env.AUTH_PREPARED_VERSION)
         throw fail('AUTH_REFRESH_BASELINE_CHANGED');
@@ -109,7 +114,7 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
     const result=await publishAuthRefresh({
       inspect,discovery,stagePowerShell,
       upload:config=>{
-        writeFileSync(configPath,JSON.stringify(config),{flag:'wx',mode:0o600});
+        writeFileSync(configPath,JSON.stringify({...config,...dashboard}),{flag:'wx',mode:0o600});
         ownsConfig=true;
         const receipt=join(scratch,'upload.jsonl');
         // Validate the actual candidate, including the stage flag. Keep the full
