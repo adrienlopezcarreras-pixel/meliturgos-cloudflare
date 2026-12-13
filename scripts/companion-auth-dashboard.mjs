@@ -39,11 +39,27 @@ export async function authDashboardSettings({accountId,apiToken,fetchImpl=fetch}
   if(!script) fail('AUTH_DASHBOARD_UNAVAILABLE');
   if(script.last_deployed_from==='api') fail('AUTH_SCRIPT_API_CONFLICT');
   if(script.last_deployed_from!=='dash') return {};
-  const subdomain=await get('scripts/mel-companion-auth/subdomain');
+  // Read the same environment endpoints as Wrangler's strict pre-upload diff.
+  // The service summary can omit settings present on the deployed environment.
+  const environment=service.default_environment.environment;
+  if(typeof environment!=='string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(environment))
+    fail('AUTH_DASHBOARD_ENVIRONMENT_INVALID');
+  const path='services/mel-companion-auth/environments/'+environment;
+  const [detail,subdomain]=await Promise.all([get(path),get(path+'/subdomain')]);
+  const runtime=detail.script;
+  if(!runtime || typeof runtime!=='object' || Array.isArray(runtime))
+    fail('AUTH_DASHBOARD_UNAVAILABLE');
   if(subdomain.enabled!==true || typeof subdomain.previews_enabled!=='boolean')
     fail('AUTH_SUBDOMAIN_MISMATCH');
   const settings={preview_urls:subdomain.previews_enabled};
-  if(script.observability!=null) settings.observability=readObservability(script.observability);
+  if(runtime.observability!=null) settings.observability=readObservability(runtime.observability);
+  if(runtime.placement_mode==='smart') settings.placement={mode:'smart'};
+  if(runtime.limits!=null){
+    const {cpu_ms}=runtime.limits;
+    if(Object.keys(runtime.limits).length!==1 || !Number.isSafeInteger(cpu_ms) || cpu_ms<1)
+      fail('AUTH_DASHBOARD_LIMITS_UNSUPPORTED');
+    settings.limits={cpu_ms};
+  }
   return settings;
 }
 

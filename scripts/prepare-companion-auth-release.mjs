@@ -37,12 +37,21 @@ export function prepareAuthRefreshConfig(template, settings, { expectedPowerShel
       !Array.isArray(current.compatibility_flags) ||
       JSON.stringify([...current.compatibility_flags].sort()) !== JSON.stringify([...template.compatibility_flags].sort()))
     fail('AUTH_COMPATIBILITY_MISMATCH');
+  // Wrangler compares vars before --keep-vars takes effect. Preserve only
+  // validated legacy switches from the immutable serving version.
+  const existingSwitches={};
+  for (const name of ['COMPANION_MCP_HTTP_ENABLED','COMPANION_MCP_DESKTOP_ENABLED']) {
+    if (!bindings.has(name)) continue;
+    const value=plain(name);
+    if (!['true','false'].includes(value)) fail('AUTH_EXISTING_SWITCH_INVALID');
+    existingSwitches[name]=value;
+  }
   // Do not copy secret values or arbitrary dashboard variables. Keep them on
   // Cloudflare with keep_vars; use the existing KV, never a new namespace.
   return {
     ...template, keep_vars: true,
     kv_namespaces: [{binding:'OAUTH_KV',id:kv.namespace_id}],
-    vars: {...template.vars,GITHUB_OAUTH_ENABLED:'true',GITHUB_OAUTH_CLIENT_ID:client,
+    vars: {...template.vars,...existingSwitches,GITHUB_OAUTH_ENABLED:'true',GITHUB_OAUTH_CLIENT_ID:client,
       COMPANION_MCP_POWERSHELL_ENABLED:String(expectedPowerShell)}
   };
 }
