@@ -258,8 +258,8 @@ test('canonical owner auth preflight stays isolated and never uploads artifacts'
   assert.match(job,/test "\$EXPECTED_SHA" = "\$GITHUB_SHA"/);
   assert.match(job,/test -z "\$OWNER_PLAN"/);
   assert.match(job,/node scripts\/prepare-companion-auth-release\.mjs/);
-  assert.match(job,/wrangler deploy --dry-run --config \.companion-auth-release\.json/);
-  assert.equal((job.match(/wrangler deploy/g)||[]).length,1);
+  assert.match(job,/node scripts\/publish-companion-auth-release\.mjs --dry-run/);
+  assert.equal((job.match(/wrangler deploy/g)||[]).length,0);
   assert.doesNotMatch(job,/--secrets-file|wrangler rollback|actions\/upload-artifact/);
   assert.match(job,/if: always\(\)\n        run: rm -f \.companion-auth-release\.json/);
 });
@@ -977,4 +977,25 @@ test('auth publication CLI failures use bounded phase classifications without ex
   assert.match(publisher,/--keep-vars','--strict'/);
   assert.match(publisher,/AUTH_UPLOAD_RECEIPT_MISSING/);
   assert.doesNotMatch(publisher,/console\.(?:error|log)\(error\.(?:stderr|stdout)/);
+});
+
+
+test('version upload preflight and publication use the same strict arguments, exact SHA and isolated receipt',async()=>{
+ const {authUploadArgs,classifyAuthWranglerFailure}=await import('../scripts/publish-companion-auth-release.mjs');
+ const sha='a'.repeat(40);
+ const live=authUploadArgs('.companion-auth-publish.json',sha);
+ assert.deepEqual(live,['versions','upload','--config','.companion-auth-publish.json','--keep-vars','--strict','--tag',sha]);
+ assert.deepEqual(authUploadArgs('.companion-auth-publish.json',sha,{outdir:'/tmp/fixture'}),[...live,'--dry-run','--outdir','/tmp/fixture']);
+ assert.throws(()=>authUploadArgs('wrangler.jsonc',sha),/AUTH_UPLOAD_INPUT_INVALID/);
+ assert.throws(()=>authUploadArgs('.companion-auth-release.json','main'),/AUTH_UPLOAD_INPUT_INVALID/);
+ assert.equal(classifyAuthWranglerFailure({stderr:'The last deployment of your Worker was made via the Cloudflare Dashboard'}),'REMOTE_CONFIGURATION_CONFLICT');
+ assert.equal(classifyAuthWranglerFailure({stderr:'error [code: 10057]'}),'REMOTE_CONFIGURATION_CONFLICT');
+ const publisher=readFileSync(new URL('../scripts/publish-companion-auth-release.mjs',import.meta.url),'utf8');
+ assert.match(publisher,/WRANGLER_OUTPUT_FILE_PATH:join\(scratch,'dry-run\.jsonl'\)/);
+ assert.match(publisher,/WRANGLER_OUTPUT_FILE_PATH:receipt/);
+ assert.match(source,/url\.searchParams\.getAll\('code'\)\.length !== 1/);
+ assert.match(source,/original\.scope\.includes\(POWERSHELL_SCOPE\) && data\?\.previousGrantId/);
+ const gate=source.indexOf('if (!powerShellConsentAcknowledged(approved.request, form))');
+ assert.ok(gate>source.indexOf('api.approveConsent(request,'));
+ assert.ok(gate<source.indexOf('return await continueToGitHub(api, approved.request'));
 });

@@ -1,7 +1,7 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { hasMatchingGrant, rememberConsentOptions } from './remember-consent.js';
 import { consentPage } from './consent-page.js';
-import { POWERSHELL_SCOPE, powerShellAuthorizationAllowed } from './powershell-scope.js';
+import { POWERSHELL_SCOPE, powerShellAuthorizationAllowed, powerShellConsentAcknowledged } from './powershell-scope.js';
 import { githubAuthorizationUrl } from './github-authorize.js';
 import { exchangeGitHubCode } from './github-exchange.js';
 import { verifyGitHubOwner } from './github-owner.js';
@@ -75,6 +75,15 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
           headers.set('Cache-Control', 'no-store');
           return new Response(null, { status: 302, headers });
         }
+        // Consume and validate the upstream state first, then reject ambiguous
+        // callbacks and any remembered path carrying PowerShell authority.
+        if (url.searchParams.getAll('code').length !== 1 ||
+            url.searchParams.getAll('state').length !== 1 ||
+            (original.scope.includes(POWERSHELL_SCOPE) && data?.previousGrantId)) {
+          headers.set('Location', authorizationErrorRedirect(original, 'access_denied'));
+          headers.set('Cache-Control', 'no-store');
+          return new Response(null, { status: 302, headers });
+        }
         stage = 'github_token_exchange';
         const token = await exchangeGitHubCode(url.searchParams.get('code'), data?.codeVerifier, this.env);
         stage = 'github_owner_verification';
@@ -101,7 +110,9 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
         return new Response(null, { status: 302, headers });
       } catch (error) {
         console.warn('companion_oauth_callback', stage, error instanceof AuthorizationError ? 'rejected' : 'unexpected_failure');
-        if (!(error instanceof AuthorizationError)) throw error;
+        // Never allow an upstream exception to escape with request data.
+        if (!(error instanceof AuthorizationError))
+          return new Response('Owner authentication temporarily unavailable', { status: 503, headers: { 'Cache-Control': 'no-store' } });
         return new Response(error.description, { status: 400, headers: { 'Cache-Control': 'no-store' } });
       }
     }
@@ -112,7 +123,11 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
         if (form.get('decision') === 'approve') {
           if (!githubLoginReady(this.env)) return new Response('Owner authentication is not configured', { status: 503 });
           try {
-            const remember = await rememberConsentOptions(this.env);
+            // The provider accepts remember options before returning the
+            // validated request. In PowerShell-enabled mode, never mint a
+            // remembered approval cookie for a potentially privileged request.
+            const remember = this.env?.COMPANION_MCP_POWERSHELL_ENABLED === 'true'
+              ? undefined : await rememberConsentOptions(this.env);
             const approved = await api.approveConsent(request, String(form.get('handle') || ''), { remember });
             if (!approved.request.scope.includes('companion:status')) {
               return new Response('Companion status permission is required', {
@@ -121,6 +136,10 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
             }
             if (!powerShellAuthorizationAllowed(this.env, approved.request)) {
               return new Response('PowerShell permission is unavailable', { status: 403, headers: approved.headers });
+            }
+            if (!powerShellConsentAcknowledged(approved.request, form)) {
+              approved.headers.set('Cache-Control', 'no-store');
+              return new Response('Explicit PowerShell acknowledgement required. Restart authorization.', { status: 400, headers: approved.headers });
             }
             return await continueToGitHub(api, approved.request, this.env, approved.headers);
           } catch (error) {

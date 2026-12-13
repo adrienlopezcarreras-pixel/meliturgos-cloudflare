@@ -11,6 +11,15 @@ export function powerShellAuthorizationAllowed(env, request) {
     request.scope.includes('companion:status');
 }
 
+// Use the browser-bound approved request, never a requested scope in a
+// submitted form. The extra acknowledgement cannot confer any permission.
+export function powerShellConsentAcknowledged(request, form) {
+  if (!Array.isArray(request?.scope)) return false;
+  if (!request.scope.includes(POWERSHELL_SCOPE)) return true;
+  const values = form?.getAll?.('powershell_ack');
+  return Array.isArray(values) && values.length === 1 && values[0] === 'yes';
+}
+
 // Static configuration only: this is not authentication or a grant.
 // Share the exact same predicate between resource discovery and token verification.
 export function configuredPowerShellPrincipal(env) {

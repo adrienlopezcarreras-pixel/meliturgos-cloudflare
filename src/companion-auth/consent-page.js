@@ -29,8 +29,8 @@ export function consentPage(details, handle, ownerSignInEnabled = false) {
     '<form method="post"><input type="hidden" name="handle" value="' + escapeHtml(handle) + '">' +
     '<p>Continuing authorizes these permissions:</p><ul>' + scopes + '</ul>' +
     (details.scope.includes('companion:control') ? '<p>Mouse and keyboard control also requires local consent on Windows.</p>' : '') +
-    (details.scope.includes('companion:powershell') ? '<p><strong>PowerShell may change files and system settings. This permission does not override the local opt-in, device-specific Permission Broker grant, or emergency stop.</strong></p>' : '') +
-    '<button type="submit" name="decision" value="deny">Deny access</button>' +
+    (details.scope.includes('companion:powershell') ? '<p><strong>PowerShell may change files and system settings. This permission does not override the local opt-in, device-specific Permission Broker grant, or emergency stop.</strong></p><p><label><input type="checkbox" name="powershell_ack" value="yes" required> I explicitly acknowledge this additional permission for this authorization.</label></p>' : '') +
+    '<button type="submit" name="decision" value="deny" formnovalidate>Deny access</button>' +
     (ownerSignInEnabled
       ? '<button type="submit" name="decision" value="approve">Authorize and continue to GitHub</button>'
       : '<button type="submit" name="decision" value="approve" disabled>Allow (owner sign-in not configured)</button>') + '</form></html>';

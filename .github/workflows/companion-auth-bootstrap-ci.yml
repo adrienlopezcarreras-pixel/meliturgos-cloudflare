@@ -68,4 +68,6 @@ jobs:
         run: |
           npm ci
           node --input-type=module -e "import fs from 'node:fs'; const p='wrangler.companion-auth.jsonc'; const c=JSON.parse(fs.readFileSync(p,'utf8')); c.kv_namespaces[0].id='00000000000000000000000000000000'; fs.writeFileSync('.companion-auth-build.json', JSON.stringify(c));"
-          npx wrangler deploy --dry-run --config .companion-auth-build.json --outdir /tmp/companion-auth-dry-run
+          mv .companion-auth-build.json .companion-auth-release.json
+          EXPECTED_SHA="$GITHUB_SHA" node scripts/publish-companion-auth-release.mjs --dry-run
+          rm -f .companion-auth-release.json

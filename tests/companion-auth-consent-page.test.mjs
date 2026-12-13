@@ -77,3 +77,21 @@ test('PowerShell consent is distinct from desktop consent and explains its effec
   assert.match(html,/device-specific Permission Broker grant/);
   assert.doesNotMatch(html,/Allow mouse and keyboard control/);
 });
+
+
+test('PowerShell acknowledgement must be explicit, single and derived from the browser-bound approved scope',async()=>{
+ const {powerShellConsentAcknowledged}=await import('../src/companion-auth/powershell-scope.js');
+ const request={scope:['companion:status','companion:powershell']};
+ for(const values of [[],['no'],['yes','yes'],['yes','no']]){
+   const f=new FormData();for(const value of values)f.append('powershell_ack',value);
+   assert.equal(powerShellConsentAcknowledged(request,f),false);
+ }
+ const f=new FormData();f.append('powershell_ack','yes');
+ assert.equal(powerShellConsentAcknowledged(request,f),true);
+ assert.equal(powerShellConsentAcknowledged({scope:['companion:status']},new FormData()),true);
+ assert.equal(powerShellConsentAcknowledged({},f),false);
+ const html=consentPage({...details,scope:request.scope},'h',true);
+ assert.match(html,/name="powershell_ack" value="yes" required/);
+ assert.match(html,/value="deny" formnovalidate/);
+ assert.doesNotMatch(consentPage(details,'h',true),/powershell_ack/);
+});

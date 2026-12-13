@@ -1880,9 +1880,11 @@ jobs:
           fi
           node scripts/prepare-companion-auth-release.mjs
       - name: Compile exact OAuth refresh with no production mutation
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
         run: |
           set -euo pipefail
-          npx wrangler deploy --dry-run --config .companion-auth-release.json --outdir /tmp/companion-auth-release-dry-run >/dev/null
+          node scripts/publish-companion-auth-release.mjs --dry-run
           echo 'OAuth refresh preparation verified; no deployment or activation was performed.' >> "$GITHUB_STEP_SUMMARY"
       - name: Publish exact OAuth code or stage issuer scope with guarded rollback
         if: inputs.companion_auth_publish || inputs.companion_auth_scope_stage

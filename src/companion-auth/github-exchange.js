@@ -35,18 +35,23 @@ export async function exchangeGitHubCode(code, codeVerifier, env, fetcher = fetc
         redirect_uri: callback,
         code_verifier: codeVerifier
       }),
-      signal: AbortSignal.timeout(5000)
+      cache: 'no-store',
+      // One attempt only: the authorization code may have been consumed
+      // even if the response did not reach this Worker.
+      signal: AbortSignal.timeout(15000)
     });
-    if (!response.ok) return failure('upstream_http_' + (Number.isInteger(response.status) && response.status >= 100 && response.status <= 599 ? response.status : 'unknown'));
     const payload = await readGitHubJson(response);
-    if (!payload) return failure('invalid_upstream_json');
-    if (payload?.token_type?.toLowerCase() !== 'bearer' ||
-        typeof payload.access_token !== 'string' ||
-        !/^[A-Za-z0-9_-]{20,512}$/.test(payload.access_token)) {
+    // GitHub errors may be returned as JSON on either successful or failing
+    // HTTP responses. Never accept a token in a contradictory error body.
+    if (payload && Object.hasOwn(payload, 'error'))
       return failure(KNOWN_ERRORS.has(payload.error) ? payload.error : 'invalid_token_response');
-    }
+    if (!response.ok) return failure('upstream_http_' + (Number.isInteger(response.status) && response.status >= 100 && response.status <= 599 ? response.status : 'unknown'));
+    if (!payload) return failure('invalid_upstream_json');
+    if (typeof payload.token_type !== 'string' || payload.token_type.toLowerCase() !== 'bearer' ||
+        typeof payload.access_token !== 'string' ||
+        !/^[A-Za-z0-9_-]{20,512}$/.test(payload.access_token)) return failure('invalid_token_response');
     return payload.access_token;
-  } catch {
-    return failure('transport_or_parse_failure');
+  } catch (error) {
+    return failure(error?.name === 'TimeoutError' || error?.name === 'AbortError' ? 'upstream_timeout' : 'transport_or_parse_failure');
   }
 }

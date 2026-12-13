@@ -64,3 +64,22 @@ test('logs only bounded reason labels and never upstream secrets or arbitrary er
   const logs = JSON.stringify(logger.mock.calls.map(c => c.arguments));
   for (const value of [privateValue, code, verifier, env.GITHUB_OAUTH_CLIENT_SECRET, access]) assert.equal(logs.includes(value), false);
 });
+
+
+test('GitHub errors on non-2xx, contradictory tokens, non-string token types and timeout fail closed without retry', async ctx=>{
+  const logger=ctx.mock.method(console,'warn',()=>{});
+  let calls=0;
+  for(const [fixture,reason] of [
+    [()=>Response.json({error:'incorrect_client_credentials'},{status:401}),'incorrect_client_credentials'],
+    [()=>Response.json({error:'bad_verification_code',token_type:'bearer',access_token:access}),'bad_verification_code'],
+    [()=>Response.json({token_type:42,access_token:access}),'invalid_token_response'],
+    [()=>{throw new DOMException('fixture','TimeoutError');},'upstream_timeout']
+  ]){
+    const before=calls;
+    assert.equal(await exchangeGitHubCode(code,verifier,env,async(_url,options)=>{
+      calls++;assert.equal(options.cache,'no-store');return fixture();
+    }),null);
+    assert.equal(calls,before+1);
+    assert.deepEqual(logger.mock.calls.at(-1).arguments,['companion_oauth_exchange',reason]);
+  }
+});
