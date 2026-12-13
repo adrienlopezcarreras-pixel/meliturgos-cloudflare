@@ -40,6 +40,39 @@ const exactSha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
 const digest=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,180}$/.test(v);
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+// Historical archive entries predate errorCode. Recover accounting only from
+// the exact immutable command row; never rewrite an archived receipt or infer
+// a terminal outcome from an absent row. This does not grant execution.
+export async function recoverArchivedTeacherExpiry({db,entry,identity,requestDigest}={}){
+ try{
+  const record=entry?.receipt,proof=entry?.proof,old=record?.identity;
+  if(entry?.schema!=='mel.max2.local-teacher-retry/v1'||entry.reason!=='TERMINAL_FAILURE'||
+     proof?.errorCode!==undefined||proof?.claimedAt!==null||
+     record?.schema!=='mel.max2.local-teacher-receipt/v1'||record.requestId!==identity?.requestId||
+     record.requestDigest!==requestDigest||!digest(requestDigest)||!id(record.commandId)||!id(record.sessionId)||
+     !digest(record.planDigest)||!Number.isSafeInteger(record.deadlineAt)||
+     !exactSha(old?.workerSha)||!Number.isSafeInteger(old.ownerControlVersion)||old.ownerControlVersion<=0||
+     !['jobId','requestId','candidateSha','model','modelDigest','deviceId','inputDigest'].every(k=>old[k]===identity[k]))
+    return entry;
+  const row=await db.prepare('SELECT status,session_id,plan_json,result_json,created_at,claimed_at,finished_at,error_code FROM computer_commands WHERE id=? AND device_id=? LIMIT 1')
+   .bind(record.commandId,identity.deviceId).first();
+  if(row?.status!=='FAILED'||row.error_code!=='MAX2_LOCAL_TEACHER_EXPIRED_NOT_CLAIMED'||
+     row.session_id!==record.sessionId||row.claimed_at!==null||row.result_json!==null||
+     row.created_at!==proof.createdAt||row.finished_at!==proof.finishedAt||
+     !Number.isSafeInteger(row.created_at)||row.created_at<=0||
+     record.deadlineAt<=row.created_at||record.deadlineAt>row.created_at+120000||
+     !Number.isSafeInteger(row.finished_at)||row.finished_at<record.deadlineAt||
+     typeof row.plan_json!=='string'||await planSha256(row.plan_json)!==record.planDigest)return entry;
+  const plan=JSON.parse(row.plan_json),step=plan.steps?.[0],p=step?.payload;
+  if(plan.schema!=='mel.sovereignty.local-command/v1'||plan.owner_authorized!==true||plan.internal_executor!==true||
+     plan.steps?.length!==1||step.action!=='sovereignty.ai.invoke'||p?.local_only!==true||
+     p.required_compute_profile!=='light'||p.model!==identity.model||p.model_digest!==identity.modelDigest||
+     p.owner_inference_deadline_ms!==record.deadlineAt||
+     await planSha256(JSON.stringify({messages:p.messages,max_tokens:p.max_tokens}))!==identity.inputDigest)return entry;
+  return {...entry,proof:{...proof,errorCode:row.error_code}};
+ }catch{return entry;}
+}
+
 export function localTeacherEnabled(env){return env?.MEL_AUTONOMY_ENGINE==='MAX2_ONLY'&&env?.MEL_MAX2_LOCAL_TEACHER_ENABLED==='true';}
 
 function usableTeacherPaths(inspection,repository,sha){
@@ -309,7 +342,10 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
    // Preserve the actual inference failure cap; verified transient failures
    // before native claim have their own bounded counter. Legacy or ambiguous
    // receipts remain in the conservative original budget.
-   const budget=max2TeacherRetryBudget(fresh.archive,identity.requestId,reason,proof);
+   const accountingArchive=await Promise.all(fresh.archive.map(entry=>
+     entry?.receipt?.requestId===identity.requestId?
+       recoverArchivedTeacherExpiry({db,entry,identity,requestDigest}):entry));
+   const budget=max2TeacherRetryBudget(accountingArchive,identity.requestId,reason,proof);
    if(!budget.allowed)return wait('MAX2_LOCAL_TEACHER_RETRY_LIMIT');
    const archived={schema:'mel.max2.local-teacher-retry/v1',receipt:record,reason,proof,archivedAt:Date.now()};
    const next={...j.result_json,[field]:fresh.records.filter(r=>r.commandId!==record.commandId),

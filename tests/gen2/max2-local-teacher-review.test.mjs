@@ -508,3 +508,35 @@ test('only proven transient never-claimed Teacher commands have a distinct bound
  assert.equal(max2TeacherRetryBudget([row,row,unknown,unknown],requestId,'INVALID_VERDICT',{}).allowed,false);
  assert.equal(max2TeacherRetryBudget(Array(16).fill({...row,receipt:{requestId:'other'}}),requestId,reason,proof).allowed,false);
 });
+
+
+test('historic expiry is reclassified only with exact immutable terminal command proof',async()=>{
+ const {recoverArchivedTeacherExpiry,max2TeacherRetryBudget}=await import('../../src/evolution/max2-local-teacher-review.js');
+ const {planSha256}=await import('../../src/portability/atomic-dispatch.mjs');
+ const messages=[{role:'user',content:'fixture'}],max_tokens=64;
+ const identity={jobId:'job-1',requestId:'review-1',candidateSha:'a'.repeat(40),
+  workerSha:'b'.repeat(40),ownerControlVersion:100,model:'fixture-model',
+  modelDigest:'c'.repeat(64),deviceId:'pc-1',inputDigest:await planSha256(JSON.stringify({messages,max_tokens}))};
+ const requestDigest='d'.repeat(64),deadlineAt=100100;
+ const plan_json=JSON.stringify({schema:'mel.sovereignty.local-command/v1',owner_authorized:true,internal_executor:true,
+  steps:[{action:'sovereignty.ai.invoke',payload:{messages,max_tokens,model:identity.model,model_digest:identity.modelDigest,
+   local_only:true,required_compute_profile:'light',owner_inference_deadline_ms:deadlineAt}}]});
+ const record={schema:'mel.max2.local-teacher-receipt/v1',requestId:identity.requestId,identity,
+  requestDigest,commandId:'command-1',sessionId:'session-1',planDigest:await planSha256(plan_json),deadlineAt};
+ const entry={schema:'mel.max2.local-teacher-retry/v1',receipt:record,reason:'TERMINAL_FAILURE',
+  proof:{createdAt:100,finishedAt:100101,claimedAt:null}};
+ const row={status:'FAILED',session_id:record.sessionId,plan_json,result_json:null,
+  created_at:100,claimed_at:null,finished_at:100101,error_code:'MAX2_LOCAL_TEACHER_EXPIRED_NOT_CLAIMED'};
+ const read=async value=>recoverArchivedTeacherExpiry({entry,identity,requestDigest,db:{prepare(sql){
+  assert.match(sql,/SELECT .* FROM computer_commands WHERE id=\? AND device_id=\?/);
+  return {bind(...args){assert.deepEqual(args,['command-1','pc-1']);return {first:async()=>value};}};
+ }}});
+ const verified=await read(row);
+ assert.notEqual(verified,entry);
+ assert.equal(verified.proof.errorCode,row.error_code);
+ assert.equal(entry.proof.errorCode,undefined);
+ assert.equal(max2TeacherRetryBudget([verified,verified],identity.requestId,entry.reason,verified.proof).allowed,true);
+ for(const value of [null,{...row,claimed_at:101},{...row,status:'RUNNING'},{...row,session_id:'other'},
+  {...row,plan_json:plan_json+' '},{...row,result_json:'{}'},{...row,finished_at:100},
+  {...row,error_code:'SIGNATURE_REJECTED'}])assert.equal(await read(value),entry);
+});
