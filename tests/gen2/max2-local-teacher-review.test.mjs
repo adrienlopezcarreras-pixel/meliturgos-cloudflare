@@ -491,3 +491,20 @@ test('incomplete inspection with STOP, absent delegation, receipt or previous re
   },{...opts,incompleteInspection:true});
  }
 });
+
+
+test('only proven transient never-claimed Teacher commands have a distinct bounded retry budget',async()=>{
+ const {max2TeacherRetryBudget,isMax2TeacherPreExecutionFailure}=await import('../../src/evolution/max2-local-teacher-review.js');
+ const requestId='review-1',proof={createdAt:100,finishedAt:200,claimedAt:null,errorCode:'MAX2_LOCAL_TEACHER_EXPIRED_NOT_CLAIMED'};
+ const reason='TERMINAL_FAILURE',receipt={requestId};
+ const row={receipt,reason,proof};
+ assert.equal(isMax2TeacherPreExecutionFailure(reason,proof),true);
+ for(const p of [{...proof,claimedAt:101},{...proof,errorCode:'LOCAL_AI_OWNER_HALT'},{...proof,errorCode:'SIGNATURE_REJECTED'},{...proof,errorCode:undefined},{...proof,finishedAt:99}])
+  assert.equal(isMax2TeacherPreExecutionFailure(reason,p),false);
+ assert.equal(max2TeacherRetryBudget([row,row],requestId,reason,proof).allowed,true);
+ assert.equal(max2TeacherRetryBudget([row,row,row,row],requestId,reason,proof).allowed,false);
+ const unknown={receipt,reason,proof:{createdAt:100,finishedAt:200,claimedAt:null}};
+ assert.equal(max2TeacherRetryBudget([unknown,unknown],requestId,reason,proof).allowed,false);
+ assert.equal(max2TeacherRetryBudget([row,row,unknown,unknown],requestId,'INVALID_VERDICT',{}).allowed,false);
+ assert.equal(max2TeacherRetryBudget(Array(16).fill({...row,receipt:{requestId:'other'}}),requestId,reason,proof).allowed,false);
+});

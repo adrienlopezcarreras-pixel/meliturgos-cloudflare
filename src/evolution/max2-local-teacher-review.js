@@ -15,6 +15,26 @@ const wait=code=>({handled:true,kind:'WAIT',code,advanced:false,releaseAuthorize
 const field='max2_local_teacher_receipts';
 const archiveField='max2_local_teacher_retry_archive';
 const maxRetriesPerRequest=2;
+const maxPreExecutionRetriesPerRequest=4;
+// Only these verified never-claimed outcomes get a separate bounded budget.
+// STOP, revoked authorization, signature/model errors and unknown failures do not.
+const preExecutionCodes=new Set(['MAX2_LOCAL_TEACHER_EXPIRED_NOT_CLAIMED',
+ 'MAX2_LOCAL_TEACHER_COMPUTE_WAIT','LOCAL_AI_COMPUTE_BUSY','LOCAL_AI_PC_CPU_BUSY',
+ 'LOCAL_AI_INSUFFICIENT_FREE_RAM','LOCAL_AI_COMPUTE_TELEMETRY_STALE']);
+export function isMax2TeacherPreExecutionFailure(reason,proof){
+ return reason==='TERMINAL_FAILURE'&&proof?.claimedAt===null&&
+  Number.isSafeInteger(proof.createdAt)&&proof.createdAt>0&&
+  Number.isSafeInteger(proof.finishedAt)&&proof.finishedAt>=proof.createdAt&&preExecutionCodes.has(proof.errorCode);
+}
+export function max2TeacherRetryBudget(archive,requestId,reason,proof){
+ const relevant=archive.filter(a=>a?.receipt?.requestId===requestId);
+ const pre=relevant.filter(a=>isMax2TeacherPreExecutionFailure(a.reason,a.proof)).length;
+ const execution=relevant.length-pre;
+ // In the absence of a verified pre-execution proof use the original budget.
+ return {allowed:archive.length<maxArchiveEntries&&execution<maxRetriesPerRequest&&
+   (!isMax2TeacherPreExecutionFailure(reason,proof)||pre<maxPreExecutionRetriesPerRequest),
+   preExecutionRetries:pre,executionRetries:execution};
+}
 const maxArchiveEntries=16;
 const exactSha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
 const digest=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -286,9 +306,11 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
    if(!await authorized(j))return wait('MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED');
    const fresh=await current();
    if(fresh.j.updated_at!==j.updated_at||!same(fresh.record,record))return wait('MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED');
-   if(fresh.archive.length>=maxArchiveEntries||
-      fresh.archive.filter(a=>a?.receipt?.requestId===identity.requestId).length>=maxRetriesPerRequest)
-     return wait('MAX2_LOCAL_TEACHER_RETRY_LIMIT');
+   // Preserve the actual inference failure cap; verified transient failures
+   // before native claim have their own bounded counter. Legacy or ambiguous
+   // receipts remain in the conservative original budget.
+   const budget=max2TeacherRetryBudget(fresh.archive,identity.requestId,reason,proof);
+   if(!budget.allowed)return wait('MAX2_LOCAL_TEACHER_RETRY_LIMIT');
    const archived={schema:'mel.max2.local-teacher-retry/v1',receipt:record,reason,proof,archivedAt:Date.now()};
    const next={...j.result_json,[field]:fresh.records.filter(r=>r.commandId!==record.commandId),
       [archiveField]:[...fresh.archive,archived]};
@@ -304,7 +326,7 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
    if(!await authorized(j)||record.schema!=='mel.max2.local-teacher-receipt/v1'||!same(record.identity,identity)||record.requestDigest!==requestDigest||
       !id(record.commandId)||!id(record.sessionId)||!digest(record.planDigest)||
       !Number.isSafeInteger(record.deadlineAt))return wait('MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED');
-   const row=await db.prepare('SELECT status,session_id,plan_json,result_json,created_at,claimed_at,finished_at FROM computer_commands WHERE id=? AND device_id=? LIMIT 1')
+   const row=await db.prepare('SELECT status,session_id,plan_json,result_json,created_at,claimed_at,finished_at,error_code FROM computer_commands WHERE id=? AND device_id=? LIMIT 1')
     .bind(record.commandId,spec.deviceId).first();
    if(!row){
     // Expired RESERVED can prove no queue insertion; mere absence cannot.
@@ -354,7 +376,8 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
     if(row.created_at<=0||(row.claimed_at!==null&&
        (!Number.isSafeInteger(row.claimed_at)||row.claimed_at<row.created_at||row.claimed_at>row.finished_at)))
       return wait('MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN');
-    return archiveRetry(j,record,'TERMINAL_FAILURE',{createdAt:row.created_at,claimedAt:row.claimed_at,finishedAt:row.finished_at});
+    return archiveRetry(j,record,'TERMINAL_FAILURE',{createdAt:row.created_at,claimedAt:row.claimed_at,finishedAt:row.finished_at,
+     ...(row.claimed_at===null&&preExecutionCodes.has(row.error_code)?{errorCode:row.error_code}:{})});
    }
    if(row.finished_at>=record.deadlineAt)return wait('MAX2_LOCAL_TEACHER_RESULT_UNVERIFIED');
    let result;try{result=JSON.parse(row.result_json);}catch{return wait('MAX2_LOCAL_TEACHER_RESULT_UNVERIFIED');}
