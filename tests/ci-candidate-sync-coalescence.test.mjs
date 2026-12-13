@@ -243,3 +243,38 @@ test('one canonical main push routes all former qualification scopes without can
  assert.doesNotMatch(router,/fetch\(|Authorization:|git push/);
  assert.doesNotMatch(master,/secrets: inherit/);
 });
+
+
+test('read-only main routing uses the authoritative OAuth-only receipt classifier',async()=>{
+ const repository='adrienlopezcarreras-pixel/meliturgos-cloudflare';
+ const now=7200000;
+ const policy=readFileSync(new URL('../scripts/ci/main-release-path-policy.json',import.meta.url),'utf8');
+ for(const mode of ['oauth-recent','older-oauth-recent','oauth-exact-old','main-recent','main-exact-old','incomplete','active']){
+  const oauth=mode.includes('oauth');
+  const current={id:501,event:'workflow_dispatch',head_sha:mode.startsWith('older-')?c:b,
+   status:mode==='active'?'in_progress':'completed',conclusion:'failure',
+   created_at:new Date(mode.endsWith('-old')?0:now-1000).toISOString()};
+  const rows=[current,{id:499,event:'push',head_sha:a,status:'completed',conclusion:'success',created_at:new Date(0).toISOString()}];
+  const calls=[];
+  const fetchImpl=async(url,options)=>{
+   assert.ok(!options.method||options.method==='GET');calls.push(url);
+   let value;
+   if(url.endsWith('/branches/main'))value={commit:{sha:b}};
+   else if(url.endsWith('/branches/release/mel-hardware-v0.1.0'))value={commit:{sha:a}};
+   else if(url.includes('/actions/workflows/'))value={workflow_runs:rows};
+   else if(url.endsWith('/actions/runs/501/jobs?per_page=100'))value={
+    total_count:mode==='incomplete'?3:2,jobs:[
+     {name:'deploy',status:'completed',conclusion:oauth||mode==='incomplete'?'skipped':'failure'},
+     {name:'Prepare or publish owner-approved OAuth Worker refresh',status:'completed',conclusion:oauth||mode==='incomplete'?'failure':'skipped'}
+    ]};
+   else if(url.includes('/contents/'))value={encoding:'base64',content:Buffer.from(policy).toString('base64')};
+   else if(url.includes('/compare/'))value={status:'ahead',base_commit:{sha:a},merge_base_commit:{sha:a},files:[{filename:'src/index.js',status:'modified'}]};
+   else throw Error('unexpected URL '+url);
+   return {ok:true,json:async()=>value};
+  };
+  const out=await inspectMainReleaseRequest({repository,token:'fixture',fetchImpl,now});
+  assert.equal(out.request,oauth,mode);
+  assert.equal(out.reason,oauth?'PRODUCT_OR_RELEASE_INPUT_CHANGED':mode==='active'?'ACTIVE_PRODUCTION_RELEASE':mode==='main-exact-old'?'EXACT_MAIN_ALREADY_ATTEMPTED':'RELEASE_BATCH_WINDOW',mode);
+  assert.equal(calls.some(url=>url.includes('/actions/runs/501/jobs')),mode!=='active',mode);
+ }
+});
