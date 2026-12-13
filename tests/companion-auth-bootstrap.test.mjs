@@ -966,6 +966,7 @@ test('canonical observation is separate from owner dispatch and uses no deployme
 test('auth publication CLI failures use bounded phase classifications without exposing command output', async () => {
   const {classifyAuthWranglerFailure}=await import('../scripts/publish-companion-auth-release.mjs');
   for(const [error,expected] of [
+    [{stderr:Buffer.from('Aborting the upload operation because of conflicts.')},'REMOTE_CONFIGURATION_CONFLICT'],
     [{stderr:Buffer.from('strict mode prevents conflicting remote changes')},'REMOTE_CONFIGURATION_CONFLICT'],
     [{stderr:Buffer.from('Authentication error [code: 10000]')},'CLOUDFLARE_AUTHORIZATION'],
     [{stderr:Buffer.from('Missing required secret: fixture-value')},'REQUIRED_SECRET_MISSING'],

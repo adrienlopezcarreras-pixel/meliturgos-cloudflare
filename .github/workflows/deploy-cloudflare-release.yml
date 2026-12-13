@@ -1867,6 +1867,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
           npm ci
       - name: Prepare refresh using existing live bindings
+        id: auth_baseline
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -1887,6 +1888,7 @@ jobs:
       - name: Publish exact OAuth code or stage issuer scope with guarded rollback
         if: inputs.companion_auth_publish || inputs.companion_auth_scope_stage
         env:
+          AUTH_PREPARED_VERSION: ${{ steps.auth_baseline.outputs.previous_version }}
           AUTH_PUBLISH_APPROVAL: ${{ inputs.approval }}
           AUTH_SCOPE_STAGE: ${{ inputs.companion_auth_scope_stage }}
           EXPECTED_SHA: ${{ inputs.expected_sha }}

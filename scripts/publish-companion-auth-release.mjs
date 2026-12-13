@@ -16,7 +16,7 @@ export function classifyAuthWranglerFailure(error) {
   const output = String(error?.stderr ?? '') + '\n' + String(error?.stdout ?? '');
   if (error?.code === 'ETIMEDOUT') return 'TIMEOUT';
   if (error?.code === 'ENOENT') return 'EXECUTABLE_MISSING';
-  if (/conflicting remote changes|last deployed (?:from|via) the (?:dashboard|API)|strict mode|remote configuration.*conflict/i.test(output)) return 'REMOTE_CONFIGURATION_CONFLICT';
+  if (/aborting the upload operation because of conflicts|last updated via the script API|conflicting remote changes|last deployed (?:from|via) the (?:dashboard|API)|strict mode|remote configuration.*conflict/i.test(output)) return 'REMOTE_CONFIGURATION_CONFLICT';
   if (/authentication error|not authorized|unauthorized|permission denied|insufficient permissions|\[code: (?:10000|9109)\]/i.test(output)) return 'CLOUDFLARE_AUTHORIZATION';
   if (/missing required secret|required secrets? (?:are|is) missing|secret.*not configured/i.test(output)) return 'REQUIRED_SECRET_MISSING';
   if (/unknown argument|unknown option|unrecognized option/i.test(output)) return 'CLI_ARGUMENT_INVALID';
@@ -81,7 +81,12 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
         process.env.EXPECTED_SHA!==process.env.GITHUB_SHA) throw fail('AUTH_PUBLICATION_NOT_APPROVED');
     const template=JSON.parse(readFileSync(new URL('../wrangler.companion-auth.jsonc',import.meta.url),'utf8'));
     const creds={accountId:process.env.CLOUDFLARE_ACCOUNT_ID,apiToken:process.env.CLOUDFLARE_API_TOKEN};
-    const inspect=()=>inspectAuthRefresh(template,creds);
+    const inspect=async()=>{
+      const snapshot=await inspectAuthRefresh(template,creds);
+      if(snapshot.previousVersion!==process.env.AUTH_PREPARED_VERSION)
+        throw fail('AUTH_REFRESH_BASELINE_CHANGED');
+      return snapshot;
+    };
     const discovery=()=>inspectPowerShellDiscovery('disabled',globalThis.fetch,{requireDesktop:stagePowerShell});
     const active=async()=>{
       const res=await fetch('https://api.cloudflare.com/client/v4/accounts/'+creds.accountId+'/workers/scripts/mel-companion-auth/deployments',{
@@ -107,7 +112,11 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
         writeFileSync(configPath,JSON.stringify(config),{flag:'wx',mode:0o600});
         ownsConfig=true;
         const receipt=join(scratch,'upload.jsonl');
-        run(['versions','upload','--config',configPath,'--keep-vars','--strict','--tag',process.env.GITHUB_SHA],
+        // Validate the actual candidate, including the stage flag. Keep the full
+        // revision in the message without relying on version tag length limits.
+        const args=['versions','upload','--config',configPath,'--keep-vars','--strict','--message','OAuth '+process.env.GITHUB_SHA];
+        run([...args,'--dry-run']);
+        run(args,
           {...process.env,WRANGLER_OUTPUT_FILE_PATH:receipt});
         let receiptText;
         try { receiptText=readFileSync(receipt,'utf8'); } catch { throw fail('AUTH_UPLOAD_RECEIPT_MISSING'); }
