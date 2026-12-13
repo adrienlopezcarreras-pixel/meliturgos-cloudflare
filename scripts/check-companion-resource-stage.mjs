@@ -11,7 +11,7 @@ const fail=code=>Object.assign(new Error(code),{code});
 // headers, bodies or credentials. Existing semantic gate codes stay intact.
 export async function resourcePreflightStep(stage,operation){
   if(!['ISSUER_BEFORE','PROVENANCE_BEFORE','RESOURCE_VERSION','MODULES','CANDIDATE_VERSION',
-    'DISCOVERY','PROVENANCE_AFTER','ISSUER_AFTER','RESOURCE_DEPLOYMENTS'].includes(stage))
+    'DISCOVERY','PROVENANCE_AFTER','ISSUER_AFTER','RESOURCE_DEPLOYMENTS','LATEST_VERSION'].includes(stage))
     throw fail('RESOURCE_DIAGNOSTIC_STAGE_INVALID');
   try{return await operation();}
   catch(error){
@@ -238,6 +238,27 @@ export function planResourceStageInheritance(baseline,{baselineVersion,expectedS
     secret_preservation_verified:false,activation_approved:false};
 }
 
+// Cloudflare's documented PATCH versions/latest merges individual env entries
+// and inherits omitted fields. This is a local request plan only: latest is
+// not an atomic compare-and-swap target, and no transport may execute it here.
+export function planResourceLatestPatch(baseline,latest,{baselineVersion,expectedSubject,expectedActor,expectedOwner}={}){
+  if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(baselineVersion||'')||
+    baseline?.success!==true||baseline?.result?.id!==baselineVersion)
+    throw fail('RESOURCE_PATCH_BASELINE_INVALID');
+  verifyResourceStageSettings({success:true,result:{bindings:baseline.result.resources?.bindings}},
+    {expectedSubject,expectedActor,expectedOwner});
+  if(latest?.success!==true||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(latest.result?.id||''))
+    throw fail('RESOURCE_LATEST_VERSION_UNAVAILABLE');
+  if(latest.result.id!==baselineVersion)
+    throw fail('RESOURCE_LATEST_NOT_SERVING');
+  return {baseline_version:baselineVersion,method:'PATCH',path:'/versions/latest?deploy=false',
+    body:{env:{
+      COMPANION_MCP_POWERSHELL_ENABLED:{type:'plain_text',text:'true'},
+      MCP_OAUTH_POWERSHELL_OWNER_SUB:{type:'plain_text',text:expectedSubject},
+      MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID:{type:'plain_text',text:expectedOwner}
+    }},mutation_allowed:false,atomic_fence_verified:false,activation_approved:false};
+}
+
 // Read-only preparation inventory. A binding plan is not a complete upload body.
 // In particular, assets and Durable Object state require separate preservation evidence.
 export function summarizeResourceStagePreparation(version,betaVersion,identities){
@@ -393,9 +414,23 @@ export async function inspectResourceStage({accountId,apiToken,expectedSha,expec
     if(response.status!==200)throw fail('RESOURCE_MODULES_UNAVAILABLE');
     return response.json();
   };
-  let candidateProof,preparationProof;
-  if(prepareCandidate)preparationProof=summarizeResourceStagePreparation(version,await resourcePreflightStep('MODULES',()=>readModules(before.cloudflare_version_id)),
-    {baselineVersion:before.cloudflare_version_id,expectedSubject,expectedActor,expectedOwner});
+  const readLatest=async()=>{
+    const response=await fetchImpl(moduleBase+'latest',{method:'GET',headers:{authorization:'Bearer '+apiToken},
+      redirect:'error',cache:'no-store',signal:AbortSignal.timeout(20000)});
+    if(response.status!==200)throw fail('RESOURCE_LATEST_VERSION_UNAVAILABLE');
+    return response.json();
+  };
+  let candidateProof,preparationProof,latestBefore;
+  if(prepareCandidate){
+    const identities={baselineVersion:before.cloudflare_version_id,expectedSubject,expectedActor,expectedOwner};
+    latestBefore=await resourcePreflightStep('LATEST_VERSION',readLatest);
+    const plan=planResourceLatestPatch(version,latestBefore,identities);
+    preparationProof=summarizeResourceStagePreparation(version,await resourcePreflightStep('MODULES',()=>readModules(before.cloudflare_version_id)),identities);
+    // Do not log the request body or any owner binding value.
+    preparationProof={...preparationProof,latest_version_matches_serving:true,
+      minimal_patch_plan_prepared:true,patch_binding_count:Object.keys(plan.body.env).length,
+      patch_mutation_allowed:false};
+  }
   if(candidateVersion!==undefined){
     if(candidateVersion===before.cloudflare_version_id)throw fail('RESOURCE_CANDIDATE_ALREADY_SERVING');
     const uploaded=await resourcePreflightStep('CANDIDATE_VERSION',()=>read('/versions/'+candidateVersion));
@@ -420,6 +455,11 @@ export async function inspectResourceStage({accountId,apiToken,expectedSha,expec
      after.cloudflare_version_id!==stableProductionVersionId(await resourcePreflightStep('RESOURCE_DEPLOYMENTS',()=>read('/deployments')))||
      authBefore.previousVersion!==authAfter.previousVersion||
      JSON.stringify(authBefore.config)!==JSON.stringify(authAfter.config))throw fail('RESOURCE_PREFLIGHT_BASELINE_CHANGED');
+  if(prepareCandidate){
+    const latestAfter=await resourcePreflightStep('LATEST_VERSION',readLatest);
+    if(latestAfter?.success!==true||latestAfter.result?.id!==latestBefore.result.id)
+      throw fail('RESOURCE_LATEST_VERSION_CHANGED');
+  }
   return {ok:true,mode:'auth-only',deployed_sha:before.deployed_sha,
     resource_version:before.cloudflare_version_id,auth_version:authBefore.previousVersion,
     resource_scope_enabled:false,activation_approved:false,device_grant_verified:false,
