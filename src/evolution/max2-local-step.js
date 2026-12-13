@@ -5,6 +5,7 @@ import { createPeriodicCompanionReceiptStore } from '../portability/periodic-com
 import { planSha256 } from '../portability/atomic-dispatch.mjs';
 import { evaluateOptionalAiResultProof,getOwnerCompanionComputeReadiness,supportsMax2ObservedCpuGuard } from '../devices/companion-compute-admission.js';
 import { createMax2CanonicalFence } from './max2-canonical-fence.js';
+import { MAX2_LOCAL_INFERENCE_TIMEOUT_MS } from './max2-local-only-policy.js';
 import { validateMax2LocalOperation,evaluateMax2LocalAdmission } from './max2-local-only-contract.js';
 const wait=code=>({kind:'WAIT',code,replayAllowed:false,cloudFallbackAllowed:false,activationAuthorized:false});
 const sha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
