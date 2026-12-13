@@ -69,7 +69,15 @@ export function buildLocalTeacherMessages(job){
 export function parseLocalTeacherVerdict(text){
  try{
   if(typeof text!=='string'||text.length>2400)return null;
-  const r=JSON.parse(text.trim());
+  // Accept a single JSON code fence from Ollama, never free-form prose.
+  // The parsed verdict still needs the exact two-field schema and signed receipt.
+  let payload=text.trim();
+  if(payload.startsWith('```')){
+   const fenced=/^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i.exec(payload);
+   if(!fenced)return null;
+   payload=fenced[1].trim();
+  }
+  const r=JSON.parse(payload);
   if(!r||Array.isArray(r)||Object.keys(r).sort().join(',')!=='feedback,verdict'||
     !['APPROVE_PLAN','NEEDS_CHANGES','REJECT'].includes(r.verdict)||
     typeof r.feedback!=='string'||r.feedback.trim().length<20||r.feedback.length>400)return null;
