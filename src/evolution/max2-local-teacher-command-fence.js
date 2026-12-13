@@ -10,7 +10,7 @@ import {AUTONOMY_RUNTIME_LEASE_KEY} from './autonomy-runtime-lease.js';
 import {SINGLE_FLIGHT_AUTONOMY_JOB_SQL} from './provider-exhaustion-rotation.js';
 import {MAINTENANCE_FENCE_ID} from '../maintenance/maintenance-gate.js';
 import {planSha256} from '../portability/atomic-dispatch.mjs';
-import {evaluateQueuedOptionalComputeClaim,supportsMax2ObservedCpuGuard} from '../devices/companion-compute-admission.js';
+import {evaluateQueuedOptionalComputeClaim,supportsMax2ObservedCpuGuard,isTransientPinnedLocalAiClaimDelay} from '../devices/companion-compute-admission.js';
 
 const NOW_SQL="(CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER))";
 const sha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
