@@ -29,6 +29,18 @@ export async function isAuthOnlyCompletedReleaseRun(row, api) {
     auth[0].status === 'completed' && ['success','failure'].includes(auth[0].conclusion);
 }
 
+// Use the same positive job-level classification for exact-SHA dedup and
+// the MEL deployment rate window. Keep all active/unknown runs in the lane.
+export async function readAuthOnlyReleaseIds(rows, api, {mainSha, now, window=0}) {
+  const ids = new Set();
+  for (const row of rows) {
+    if (row?.status !== 'completed') continue;
+    if (row.head_sha !== mainSha && !(window > 0 && now - Date.parse(row.created_at) < window)) continue;
+    if (await isAuthOnlyCompletedReleaseRun(row, api)) ids.add(String(row.id));
+  }
+  return ids;
+}
+
 export async function requestAutonomousRelease({ token, fetchImpl = fetch, repo = REPO, requireProtectedRefs = false, completedReleaseSha = '', completedReleaseRunId = '', skipPreviouslyCompletedSha = false, batchWindowMs = 0, fullR2Backup = false, now = Date.now(), sleepImpl = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
   if (repo !== REPO) throw new Error('UNEXPECTED_RELEASE_REPOSITORY');
   if (typeof token !== 'string' || !token) throw new Error('GH_TOKEN_REQUIRED');
@@ -94,22 +106,22 @@ export async function requestAutonomousRelease({ token, fetchImpl = fetch, repo 
   }
   // Only the exact triggering OAuth-only run can waive the same-SHA catch-up
   // shortcut. A missing or ambiguous receipt remains a completed attempt.
-  const currentRuns = releaseRuns.filter(row => row?.head_sha === mainSha && row.status === 'completed');
-  const authOnlyIds = new Set();
-  for (const row of currentRuns) {
-    if (await isAuthOnlyCompletedReleaseRun(row, api)) authOnlyIds.add(String(row.id));
+  const window = Number(batchWindowMs) || 0;
+  if (window > 0 && releaseRuns.some(row => !Number.isFinite(Date.parse(row?.created_at || '')))) {
+    throw new Error('RELEASE_HISTORY_TIMESTAMP_INVALID');
   }
+  const currentRuns = releaseRuns.filter(row => row?.head_sha === mainSha && row.status === 'completed');
+  const authOnlyIds = await readAuthOnlyReleaseIds(releaseRuns, api, {mainSha,now,window});
   if (completedSha === mainSha && !authOnlyIds.has(String(completedReleaseRunId))) {
     return { accepted:false, reason:'NO_NEW_MAIN_SINCE_COMPLETED_RELEASE', main_sha:mainSha, release_branch:RELEASE_BRANCH };
   }
   const mainAttempts = currentRuns.filter(row => !authOnlyIds.has(String(row.id)));
 
-  // Unattended requests keep releases batched: at most one per window.
-  const window = Number(batchWindowMs) || 0;
-  if (window > 0 && releaseRuns.some(row => !Number.isFinite(Date.parse(row?.created_at || '')))) {
-    throw new Error('RELEASE_HISTORY_TIMESTAMP_INVALID');
-  }
-  if (window > 0 && releaseRuns.some(row => now - Date.parse(row?.created_at || '') < window)) {
+  // At most one actual MEL attempt per window. OAuth maintenance shares
+  // active serialization but does not refresh the MEL production proof.
+  if (window > 0 && releaseRuns.some(row =>
+    !authOnlyIds.has(String(row.id)) && now - Date.parse(row?.created_at || '') < window
+  )) {
     return { accepted: false, reason: 'RELEASE_BATCH_WINDOW', main_sha: mainSha, release_branch: RELEASE_BRANCH };
   }
   // A previous completed attempt for the latest SHA means a catch-up event

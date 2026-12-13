@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { REPO, RELEASE_BRANCH, isAuthOnlyCompletedReleaseRun } from './mel-autonomous-release-dispatch.mjs';
+import { REPO, RELEASE_BRANCH, readAuthOnlyReleaseIds } from './mel-autonomous-release-dispatch.mjs';
 
 const HOUR = 3600000;
 const SHA40 = /^[0-9a-f]{40}$/i;
@@ -31,10 +31,10 @@ export async function reconcileDueRelease({ proof, token, fetchImpl = fetch, now
   const runs = (await api('/actions/workflows/deploy-cloudflare-release.yml/runs?per_page=100'))?.workflow_runs;
   if (!Array.isArray(runs) || runs.some(row => !Number.isFinite(Date.parse(row?.created_at)))) throw new Error('RECONCILE_RELEASE_HISTORY_INVALID');
   if (runs.some(row => row?.status !== 'completed')) return skip('PRODUCTION_DEPLOY_ALREADY_ACTIVE');
-  for (const row of runs.filter(row => row?.head_sha === sha && row.status === 'completed')) {
-    if (!(await isAuthOnlyCompletedReleaseRun(row, api))) return skip('LATEST_MAIN_ALREADY_ATTEMPTED');
-  }
-  if (runs.some(row => now - Date.parse(row.created_at) < HOUR)) return skip('RELEASE_BATCH_WINDOW');
+  const authOnlyIds = await readAuthOnlyReleaseIds(runs, api, {mainSha:sha,now,window:HOUR});
+  const mainAttempts = runs.filter(row => !authOnlyIds.has(String(row.id)));
+  if (mainAttempts.some(row => row?.head_sha === sha && row.status === 'completed')) return skip('LATEST_MAIN_ALREADY_ATTEMPTED');
+  if (mainAttempts.some(row => now - Date.parse(row.created_at) < HOUR)) return skip('RELEASE_BATCH_WINDOW');
   const promotions = (await api('/actions/workflows/mel-autonomous-production-release.yml/runs?per_page=100'))?.workflow_runs;
   if (!Array.isArray(promotions)) throw new Error('RECONCILE_PROMOTION_HISTORY_INVALID');
   if (promotions.some(row => row?.status !== 'completed')) return skip('RELEASE_PROMOTION_ALREADY_ACTIVE');

@@ -706,11 +706,11 @@ test('only the canonical main synchronizer listens to main push and calls protec
 test('OAuth-only completion does not suppress the actual MEL release', async () => {
   const { reconcileDueRelease } = await import('../scripts/mel-release-reconcile-needed.mjs');
   const now=1797177600000;
-  for (const mode of ['oauth-failure','oauth-success','main-failure','unknown','incomplete','batched']) {
-    const oauth=mode.startsWith('oauth')||mode==='batched';
-    const row={id:501,event:'workflow_dispatch',head_sha:MAIN_SHA,status:'completed',
+  for (const mode of ['oauth-failure','oauth-success','main-failure','unknown','incomplete','oauth-recent','older-oauth-recent','older-mel-recent']) {
+    const oauth=mode.includes('oauth');
+    const row={id:501,event:'workflow_dispatch',head_sha:mode.startsWith('older-')?OLD_SHA:MAIN_SHA,status:'completed',
       conclusion:mode==='oauth-success'?'success':'failure',
-      created_at:new Date(now-(mode==='batched'?1000:7200000)).toISOString()};
+      created_at:new Date(now-(mode.endsWith('recent')?1000:7200000)).toISOString()};
     const jobs=[
       {name:'deploy',status:'completed',conclusion:oauth||mode==='incomplete'?'skipped':'failure'},
       {name:'Prepare or publish owner-approved OAuth Worker refresh',status:'completed',conclusion:mode==='unknown'?'skipped':row.conclusion},
@@ -728,11 +728,12 @@ test('OAuth-only completion does not suppress the actual MEL release', async () 
       if(path.endsWith('/dispatches')){posts.push(JSON.parse(request.body));return {ok:true,status:204};}
       throw Error('UNEXPECTED:'+path);
     };
-    const accepted=oauth&&mode!=='batched';
+    const accepted=oauth;
     const result=await requestAutonomousRelease({token:'TEST_ONLY',fetchImpl:fakeFetch,
-      requireProtectedRefs:true,completedReleaseSha:MAIN_SHA,completedReleaseRunId:'501',
+      requireProtectedRefs:true,completedReleaseSha:row.head_sha,completedReleaseRunId:'501',
       skipPreviouslyCompletedSha:true,batchWindowMs:3600000,now});
     assert.equal(result.accepted,accepted,mode);
+    if(mode==='older-mel-recent')assert.equal(result.reason,'RELEASE_BATCH_WINDOW');
     if(accepted){
       assert.equal(posts[0].inputs.owner_max_autorelease,'false');
       assert.equal(posts[0].inputs.expected_sha,MAIN_SHA);
@@ -740,6 +741,7 @@ test('OAuth-only completion does not suppress the actual MEL release', async () 
     const reconcile=await reconcileDueRelease({proof:{ok:true,max_autonomy:true,paused:false},
       token:'TEST_ONLY',fetchImpl:fakeFetch,now});
     assert.equal(reconcile.requested,accepted,mode);
+    if(mode==='older-mel-recent')assert.equal(reconcile.reason,'RELEASE_BATCH_WINDOW');
     assert.equal(posts.length,accepted?2:0,mode);
   }
 });
