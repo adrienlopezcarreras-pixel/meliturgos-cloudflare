@@ -89,6 +89,36 @@ export function parseLocalTeacherVerdict(text){
  }catch{return null;}
 }
 
+// Retire only a provably never-claimed, deadline-expired local Teacher command.
+// This is an atomic PENDING -> FAILED transition, never a cancelled RUNNING job,
+// a speculative result, or a retry of an execution with an unknown outcome.
+export async function expireUnclaimedMax2TeacherReceipt({db,row,record,deviceId,now=Date.now()}={}){
+ if(!db?.prepare||row?.status!=='PENDING'||row.claimed_at!=null||
+    row.finished_at!=null||row.result_json!=null||
+    !Number.isSafeInteger(row.created_at)||row.created_at<=0||
+    !Number.isSafeInteger(now)||now<row.created_at||
+    !Number.isSafeInteger(record?.deadlineAt)||record.deadlineAt<=row.created_at||
+    record.deadlineAt>row.created_at+120000||now<record.deadlineAt||
+    !id(record?.commandId)||!id(record?.sessionId)||!id(deviceId)||
+    typeof row.plan_json!=='string')return false;
+ try{
+  const plan=JSON.parse(row.plan_json),step=plan?.steps?.[0],p=step?.payload;
+  if(plan.schema!=='mel.sovereignty.local-command/v1'||plan.owner_authorized!==true||
+     plan.internal_executor!==true||plan.steps?.length!==1||
+     step.action!=='sovereignty.ai.invoke'||p?.local_only!==true||
+     p.required_compute_profile!=='light'||p.owner_inference_deadline_ms!==record.deadlineAt||
+     !exactSha(record?.identity?.workerSha)||!digest(record?.planDigest)||
+     await planSha256(row.plan_json)!==record.planDigest)return false;
+  const saved=await db.prepare(
+   "UPDATE computer_commands SET status='FAILED',finished_at=?,error_code=? "+
+   "WHERE id=? AND device_id=? AND session_id=? AND plan_json=? "+
+   "AND status='PENDING' AND claimed_at IS NULL AND result_json IS NULL AND finished_at IS NULL"
+  ).bind(now,'MAX2_LOCAL_TEACHER_EXPIRED_NOT_CLAIMED',
+    record.commandId,deviceId,record.sessionId,row.plan_json).run();
+  return saved?.success!==false&&Number(saved?.meta?.changes)===1;
+ }catch{return false;}
+}
+
 // Grant consumption must independently read the exact device receipt again.
 // A GitHub/manual reply that merely claims local provenance is not enough.
 export async function verifyMax2LocalTeacherApprovalReceipt({env,job,intent,policy}={}){
@@ -294,6 +324,15 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
    }
    if(row.session_id!==record.sessionId||typeof row.plan_json!=='string'||
       await planSha256(row.plan_json)!==record.planDigest)return wait('MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN');
+   // A registered PENDING command that passed its signed deadline and was
+   // never claimed cannot execute. Atomically settle just that exact receipt;
+   // a later tick reconciles its terminal failure under the usual retry cap.
+   // RUNNING or ambiguously claimed work is never retired by this path.
+   if(row.status==='PENDING'&&row.claimed_at==null&&Date.now()>=record.deadlineAt){
+    if(!await authorized(j))return wait('MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED');
+    const retired=await expireUnclaimedMax2TeacherReceipt({db,row,record,deviceId:spec.deviceId});
+    return wait(retired?'MAX2_LOCAL_TEACHER_EXPIRED_NOT_CLAIMED':'MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN');
+   }
    // Never release a pending, running or uncorrelated command for a new review.
    if(!['SUCCEEDED','FAILED'].includes(row.status))return wait('MAX2_LOCAL_TEACHER_COMMAND_PENDING');
    if(!Number.isSafeInteger(row.created_at)||!Number.isSafeInteger(row.finished_at)||row.finished_at<row.created_at)
