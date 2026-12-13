@@ -42,15 +42,19 @@ export function buildLocalTeacherMessages(job){
     r.spec?.candidate_only!==true||r.spec?.zero_added_cost!==true||
     s?.candidate_only!==true||s.no_secret_exposure!==true||s.no_destructive_d1!==true||
     s.zero_added_cost!==true||s.production_deploy_allowed!==false||
-    typeof r.objective!=='string'||!r.objective.trim()||r.objective.length>1500)return null;
+    typeof r.objective!=='string'||!r.objective.trim())return null;
  const files=usableTeacherPaths(i,r.candidate.repository,r.target_sha);
  if(!files.length)return null;
  const revision=r.spec?.teacher_revision;
  const previous=revision&&typeof revision.feedback==='string'&&revision.feedback.trim()?
    {verdict:revision.verdict,feedback:revision.feedback.slice(0,400)}:null;
- // Keep byte-identical input for existing receipts. Only compact the optional
- // list of inspected paths if the original bounded request would be rejected.
- // Preserve the full objective, exact candidate SHA and prior review.
+ // Keep byte-identical input for existing receipts. The 2,000-character
+ // serialized evidence limit (below) is the authoritative prompt budget:
+ // reject escaped/oversized content, not a shorter arbitrary raw goal limit.
+ // A supervised roadmap may carry a detailed failure reason beyond 1,500
+ // characters while its entire objective still fits this existing bound.
+ // Only compact optional inspected paths; preserve the full objective, exact
+ // candidate SHA and prior review. Never silently trim the goal.
  const encodeEvidence=paths=>JSON.stringify({objective:r.objective,sha:r.target_sha,inspectedFiles:paths,...(previous?{previousReview:previous}:{})});
  let evidence=encodeEvidence(files.slice(0,6));
  if(evidence.length>2000){

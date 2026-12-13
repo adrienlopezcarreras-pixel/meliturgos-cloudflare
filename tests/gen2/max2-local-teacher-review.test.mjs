@@ -65,6 +65,24 @@ test('oversize optional inspection paths are compacted without changing objectiv
  assert.ok(e.inspectedFiles.every(path=>r.inspection.evidence.some(x=>x.path===path)));
  assert.deepEqual(buildLocalTeacherMessages(structuredClone(j)),messages);
 });
+test('roadmap Teacher keeps complete detailed objective beyond old raw 1500 cutoff inside 2000 serialized limit',()=>{
+ const j=waiting(),r=j.result_json.teacher_bridge.request;
+ r.objective='A'.repeat(1750);
+ const messages=buildLocalTeacherMessages(j);
+ assert.ok(messages,'the full objective and SHA fit inside the bounded local-only receipt');
+ const payload=JSON.parse(messages[1].content);
+ assert.equal(payload.objective,r.objective);
+ assert.equal(payload.sha,candidate);
+ assert.deepEqual(payload.inspectedFiles,['src/test.js']);
+ assert.ok(messages[1].content.length<=2000);
+ assert.equal(buildLocalTeacherMessages(structuredClone(j))[1].content,messages[1].content);
+ // A raw goal may not be truncated to create a fictional approval:
+ r.objective='A'.repeat(1950);
+ assert.equal(buildLocalTeacherMessages(j),null);
+ // JSON escaping can exceed the wire budget even below the raw length cap.
+ r.objective='"'.repeat(1450);
+ assert.equal(buildLocalTeacherMessages(j),null);
+});
 test('existing in-budget Teacher inputs stay identical and oversized mandatory evidence fails closed',()=>{
  const j=waiting(),r=j.result_json.teacher_bridge.request;
  assert.equal(buildLocalTeacherMessages(j)[1].content,JSON.stringify({objective:r.objective,sha:candidate,inspectedFiles:['src/test.js']}));
