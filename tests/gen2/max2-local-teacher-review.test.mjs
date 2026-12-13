@@ -153,6 +153,13 @@ async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=an
      .bind(row.id,row.device_id,...fence.bindings).first();
     assert.equal((await matches())?.id,row.id,'atomic claim must bind the active receipt and owner snapshot');
     if(claimAudit)await claimAudit({db,row,plan,env,fence,matches,control});
+    if(claimAudit&&!(await matches())){
+     // A refused native claim cannot produce an Ollama success. The existing
+     // mock executor used to fabricate success after a proven SQL rejection.
+     await db.prepare("UPDATE computer_commands SET status='FAILED',finished_at=?,error_code=? WHERE id=? AND status='PENDING'")
+      .bind(Date.now(),'MAX2_LOCAL_TEACHER_CLAIM_REVOKED',row.id).run();
+     continue;
+    }
     const output={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',
      ollama_cloud_disabled:true,model,model_digest:modelDigest,text:JSON.stringify(response)}]};
     await db.prepare("UPDATE computer_commands SET status=?,result_json=?,finished_at=? WHERE id=?")
@@ -182,7 +189,8 @@ test('native Teacher claim SQL fails closed on owner STOP after positive prechec
 }}));
 test('native Teacher claim SQL fails closed on local device opt-out',()=>fixture(async f=>{
  const out=await f.run();
- assert.equal(out.advanced,false,JSON.stringify(out));
+ assert.notEqual(out.kind,'LOCAL_TEACHER_REVIEW_RECORDED',JSON.stringify(out));
+ assert.notEqual((await f.canonical.get(f.job.id)).status,'TEACHER_APPROVED');
  assert.equal(f.dispatches(),1);
 },{claimAudit:async({db,matches})=>{
  const before=await db.prepare("SELECT metadata FROM computer_devices WHERE id='pc-1'").first();
