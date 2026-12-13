@@ -29,6 +29,10 @@ export function isMax2LocalOnly(env, dag = null) {
     Boolean(node.local_receipt) || (node.payload?.schema === 'mel.max2.receipt-step/v1' && node.payload.policy === 'LOCAL_ONLY'));
 }
 
+// A bounded CPU-light Ollama response can take longer than the old 40s window.
+// Keep margin below the signed native admission maximum of 120 seconds.
+export const MAX2_LOCAL_INFERENCE_TIMEOUT_MS=110_000;
+
 // A locally bound mission stays local even if a stale caller has lost the
 // DAG or the PC mode marker. An unknown/malformed local journal is not
 // evidence that cloud execution is safe.
