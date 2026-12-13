@@ -3,7 +3,7 @@
 import {readAutonomyControl} from './autonomy-control.js';
 import {readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
 import {inspectMax2PreTeacherAdmission,isMax2LocalTeacherRequest} from './max2-preteacher-admission.js';
-import {readMax2LocalReadiness} from './max2-local-only-policy.js';
+import {readMax2LocalReadiness,MAX2_LOCAL_INFERENCE_TIMEOUT_MS} from './max2-local-only-policy.js';
 import {SINGLE_FLIGHT_AUTONOMY_JOB_SQL} from './provider-exhaustion-rotation.js';
 import {createGitHubCodeReader} from '../capabilities/github-code-capabilities.js';
 import {createPeriodicCompanionReceiptStore} from '../portability/periodic-companion-receipt-store.js';
@@ -69,7 +69,15 @@ export function buildLocalTeacherMessages(job){
 export function parseLocalTeacherVerdict(text){
  try{
   if(typeof text!=='string'||text.length>2400)return null;
-  const r=JSON.parse(text.trim());
+  // Accept a single JSON code fence from Ollama, never free-form prose.
+  // The parsed verdict still needs the exact two-field schema and signed receipt.
+  let payload=text.trim();
+  if(payload.startsWith('```')){
+   const fenced=/^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i.exec(payload);
+   if(!fenced)return null;
+   payload=fenced[1].trim();
+  }
+  const r=JSON.parse(payload);
   if(!r||Array.isArray(r)||Object.keys(r).sort().join(',')!=='feedback,verdict'||
     !['APPROVE_PLAN','NEEDS_CHANGES','REJECT'].includes(r.verdict)||
     typeof r.feedback!=='string'||r.feedback.trim().length<20||r.feedback.length>400)return null;
@@ -332,7 +340,7 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
   if(head!==identity.candidateSha)return archiveStale(initial.j,head);
   if(!await ready())return wait('MAX2_LOCAL_TEACHER_COMPUTE_WAIT');
   const execute=createPeriodicCompanionReceiptStore(db,'ai').createExecutor({DB:db},{
-    sourceSha:identity.workerSha,deviceId:spec.deviceId,timeoutMs:40000,
+    sourceSha:identity.workerSha,deviceId:spec.deviceId,timeoutMs:MAX2_LOCAL_INFERENCE_TIMEOUT_MS,
     beforeDispatch:async(receipt,{sessionId,planJson})=>{
      const {j,records,record}=await current(),p=JSON.parse(planJson).steps?.[0]?.payload;
      if(record||records.length>=8||j.updated_at!==initial.j.updated_at||receipt.device_id!==spec.deviceId||

@@ -37,6 +37,8 @@ async function fixture(fn){
    for(const row of rows){
     dispatches++;
     const plan=JSON.parse(row.plan_json);
+    const window=plan.steps[0].payload.owner_inference_deadline_ms-row.created_at;
+    assert.ok(window>=100000&&window<=110000,`Candidate CPU-light inference window ${window}`);
     assert.equal(evaluateQueuedOptionalComputeClaim({plan,device:{halted:0,metadata},now:Date.now()}).ok,true);
     const persisted=await repository.get(job.id);
     assert.equal(persisted.result_json.max2_local_journal.filter(receipt=>receipt.commandId===row.id).length,1);

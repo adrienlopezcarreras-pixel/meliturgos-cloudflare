@@ -37,6 +37,18 @@ test('local Teacher requires exact inspected candidate and cannot accept bare or
   JSON.stringify({...answer,publish:true}),JSON.stringify({...answer,verdict:'APPROVED'})])
    assert.equal(parseLocalTeacherVerdict(bad),null);
 });
+test('local Ollama JSON fenced verdicts are accepted only without surrounding commentary',()=>{
+ for(const prefix of ['```json\n','```JSON\r\n','```\n']){
+  const wrapped=prefix+JSON.stringify(answer)+'\n```';
+  assert.deepEqual(parseLocalTeacherVerdict(wrapped),answer);
+ }
+ for(const bad of [
+  'Review: ```json\n'+JSON.stringify(answer)+'\n```',
+  '```json\n'+JSON.stringify(answer)+'\n```\nApproved',
+  '```javascript\n'+JSON.stringify(answer)+'\n```',
+  '```json\n'+JSON.stringify({...answer,publish:true})+'\n```',
+ ]) assert.equal(parseLocalTeacherVerdict(bad),null);
+});
 test('oversize optional inspection paths are compacted without changing objective, SHA or prior review',()=>{
  const j=waiting(),r=j.result_json.teacher_bridge.request;
  r.objective='A'.repeat(1450);
@@ -105,6 +117,8 @@ async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=an
    const rows=(await db.prepare("SELECT * FROM computer_commands WHERE status='PENDING'").all()).results;
    for(const row of rows){
     dispatches++;const plan=JSON.parse(row.plan_json);
+    const window=plan.steps[0].payload.owner_inference_deadline_ms-row.created_at;
+    assert.ok(window>=100000&&window<=110000,`Teacher CPU-light inference window ${window}`);
     const persisted=await canonical.get(j.id);
     assert.equal(persisted.result_json.max2_local_teacher_receipts.filter(r=>r.commandId===row.id).length,1);
     assert.equal(plan.steps[0].payload.local_only,true);assert.equal(plan.steps[0].payload.model_digest,modelDigest);

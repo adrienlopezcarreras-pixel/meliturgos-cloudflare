@@ -5,6 +5,7 @@ import { createPeriodicCompanionReceiptStore } from '../portability/periodic-com
 import { planSha256 } from '../portability/atomic-dispatch.mjs';
 import { evaluateOptionalAiResultProof,getOwnerCompanionComputeReadiness,supportsMax2ObservedCpuGuard } from '../devices/companion-compute-admission.js';
 import { createMax2CanonicalFence } from './max2-canonical-fence.js';
+import { MAX2_LOCAL_INFERENCE_TIMEOUT_MS } from './max2-local-only-policy.js';
 import { validateMax2LocalOperation,evaluateMax2LocalAdmission } from './max2-local-only-contract.js';
 const wait=code=>({kind:'WAIT',code,replayAllowed:false,cloudFallbackAllowed:false,activationAuthorized:false});
 const sha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
@@ -114,7 +115,7 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
   if(initial.job.updated_at!==op.jobRevision)return wait('MAX2_LOCAL_REVISION_CHANGED');
   if(!await localReady())return wait('MAX2_LOCAL_COMPUTE_WAIT');
   const store=createPeriodicCompanionReceiptStore(db,'ai');
-  const execute=store.createExecutor({DB:db},{sourceSha:op.workerSha,deviceId:op.deviceId,timeoutMs:40000,
+  const execute=store.createExecutor({DB:db},{sourceSha:op.workerSha,deviceId:op.deviceId,timeoutMs:MAX2_LOCAL_INFERENCE_TIMEOUT_MS,
    beforeDispatch:async(receipt,{sessionId,planJson})=>{
     if(receipt.device_id!==op.deviceId||receipt.action!=='sovereignty.ai.invoke'||!await localReady())return false;
     const plan=JSON.parse(planJson), p=plan.steps?.[0]?.payload;
