@@ -69,6 +69,24 @@ def replace_engine(path, original, signed, *, body_sha=BODY_SHA, signed_sha=PINS
         if os.path.exists(name):
             os.unlink(name)
 
+def withdraw_unpinned_engine(source, distribution, original):
+    """Withdraw only the unapproved deployment copy; retain the Git source."""
+    if source.name != ENGINE or distribution.name != ENGINE or source.parent.name != "assets" or distribution.parent.name != "dist":
+        raise ValueError("SIGNED_DEPLOY_WITHDRAW_PATH_INVALID")
+    if source.resolve() == distribution.resolve() or os.path.samefile(source, distribution):
+        raise ValueError("SIGNED_DEPLOY_WITHDRAW_ALIAS")
+    if read_plain(source, 4 * 1024 * 1024) != original or read_plain(distribution, 4 * 1024 * 1024) != original:
+        raise ValueError("SIGNED_DEPLOY_WORKTREE_CHANGED")
+    before = verify.source_inventory(distribution.parent)
+    if before.get(ENGINE) != (len(original), digest(original)):
+        raise ValueError("SIGNED_DEPLOY_WITHDRAW_INVENTORY_MISMATCH")
+    distribution.unlink()
+    expected = dict(before)
+    del expected[ENGINE]
+    if verify.source_inventory(distribution.parent) != expected or read_plain(source, 4 * 1024 * 1024) != original:
+        raise ValueError("SIGNED_DEPLOY_OTHER_FILES_CHANGED")
+    return verify.inventory_digest(expected)
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--expected-sha", required=True)
@@ -97,6 +115,12 @@ def main():
     if status == "UNPINNED_ENGINE":
         if args.require_signed:
             raise ValueError("SIGNED_DEPLOY_NO_MATCHING_APPROVED_ENGINE")
+        # Do not publish an unpinned candidate to any Windows device. The installed
+        # signed engine is not touched; a later independently approved signed
+        # release can restore distribution through the existing verified path.
+        inventory = withdraw_unpinned_engine(paths[0], paths[1], raw[0])
+        receipt.update(status="UNPINNED_ENGINE_WITHDRAWN", distribution_withdrawn=True,
+                       dist_inventory_sha256=inventory)
     else:
         subprocess.run(["git", "merge-base", "--is-ancestor", SOURCE, args.expected_sha], check=True)
         tag_commit = git("rev-parse", "--verify", "refs/tags/" + TAG + "^{commit}").decode().strip()
