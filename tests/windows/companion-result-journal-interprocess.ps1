@@ -719,6 +719,70 @@ Write-Output 'RESULT_JOURNAL_ACKNOWLEDGED_AND_REMOVED_BY_NEW_PROCESS'
   if (!(Flush-CommandResult) -or [IO.File]::Exists($recordIntentPath) -or [IO.File]::Exists($script:ResultJournal) -or
       [Convert]::ToBase64String([IO.File]::ReadAllBytes($script:ResultJournal+'.observation-recorded-'+$recordToken)) -cne $recordCipher) { throw 'RECORDED_OBSERVATION_RESTART_NOT_RECONCILED' }
   Write-Host 'PASS: exact recorded observation recovered after restart; original ciphertext archived, no action replay.'
+
+  # A crash before creating the observation receipt can leave only an intent.
+  # Recover exactly a terminal expired observation, not an uncertain action.
+  $script:ResultJournal = Join-Path $root 'orphan-observation-intent.bin'
+  $script:OwnedExecutionIntent = $null
+  $orphanId = '12345678-1234-1234-1234-123456789abd'
+  Start-ViaExecutionIntent 'generic' $orphanId
+  $orphanToken = $script:OwnedExecutionIntent.token
+  $orphanPath = $script:ResultJournal + '.intent'
+  $orphanCipher = [Convert]::ToBase64String([IO.File]::ReadAllBytes($orphanPath))
+  $orphanArchive = $script:ResultJournal + '.observation-intent-archived-' + $orphanToken
+  $script:OwnedExecutionIntent = $null
+  $script:OrphanProofCalls = 0
+  function Invoke-MelJson {
+    param([string]$Path,[string]$Method,$Body)
+    $script:OrphanProofCalls++
+    if ($Path -cne '/api/computer/v1/result' -or $Method -cne 'POST' -or
+        $Body.command_id -cne $orphanId -or $Body.receipt_recovery -cne 'historical-observation-terminal-v2' -or
+        $Body.Count -ne 2) { throw 'ORPHAN_PROOF_UNEXPECTED_REQUEST' }
+    if ($script:OrphanNetworkUnavailable) { throw 'ORPHAN_SIMULATED_NETWORK_OUTAGE' }
+    return $script:OrphanProof
+  }
+  $goodOrphanProof=@{ok=$true;schema='mel.historical-observation-terminal.v2';command_id=$orphanId;computer_id=$ComputerId;terminal_observation=$true;terminal_kind='expired';executed=$null;verified=$false;clearance_granted=$false}
+  $wrongDevice=$goodOrphanProof.Clone();$wrongDevice.computer_id='wrong-device'
+  $wrongCommand=$goodOrphanProof.Clone();$wrongCommand.command_id='12345678-1234-1234-1234-123456789abe'
+  $clearance=$goodOrphanProof.Clone();$clearance.clearance_granted=$true
+  $missingExecuted=$goodOrphanProof.Clone();$missingExecuted.Remove('executed')
+  $wrongKind=$goodOrphanProof.Clone();$wrongKind.terminal_kind='running'
+  foreach ($proof in @(@{ok=$true},$wrongDevice,$wrongCommand,$clearance,$missingExecuted,$wrongKind)) {
+    $script:OrphanProof=$proof
+    if (Flush-CommandResult) { throw 'ORPHAN_OBSERVATION_BAD_PROOF_ACCEPTED' }
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($orphanPath)) -cne $orphanCipher -or
+        [IO.File]::Exists($orphanArchive)) { throw 'ORPHAN_OBSERVATION_EVIDENCE_CHANGED' }
+  }
+  $script:OrphanProof=$goodOrphanProof
+  $script:OrphanNetworkUnavailable=$true
+  if (Flush-CommandResult) { throw 'ORPHAN_NETWORK_OUTAGE_ACCEPTED' }
+  if ($script:CommandQueueState -cne 'journal_delivery_failed' -or
+      [Convert]::ToBase64String([IO.File]::ReadAllBytes($orphanPath)) -cne $orphanCipher -or
+      [IO.File]::Exists($orphanArchive)) { throw 'ORPHAN_NETWORK_OUTAGE_CHANGED_EVIDENCE' }
+  $script:OrphanNetworkUnavailable=$false
+  # Oversized input cannot be decrypted or sent to the server.
+  $beforeOversized=$script:OrphanProofCalls
+  [IO.File]::WriteAllBytes($orphanPath,(New-Object 'byte[]' 65537))
+  if (Flush-CommandResult) { throw 'ORPHAN_OVERSIZED_INTENT_ACCEPTED' }
+  if ($script:OrphanProofCalls -ne $beforeOversized -or [IO.FileInfo]::new($orphanPath).Length -ne 65537) { throw 'ORPHAN_OVERSIZED_INTENT_TOUCHED' }
+  [IO.File]::WriteAllBytes($orphanPath,[Convert]::FromBase64String($orphanCipher))
+  if (!(Flush-CommandResult) -or (Test-ViaExecutionIntentPending) -or
+      [Convert]::ToBase64String([IO.File]::ReadAllBytes($orphanArchive)) -cne $orphanCipher) { throw 'ORPHAN_OBSERVATION_NOT_RECONCILED' }
+  $callsAfter=$script:OrphanProofCalls
+  if (!(Flush-CommandResult) -or $script:OrphanProofCalls -ne $callsAfter) { throw 'ORPHAN_OBSERVATION_ARCHIVE_REBLOCKED' }
+  Write-Host 'PASS: terminal expired observation orphan intent archived byte-identically; no action replay or result upload.'
+  # A separate already recorded observation also has an immutable terminal
+  # server state, without sending a result or executing any fixture action.
+  Start-ViaExecutionIntent 'generic' $orphanId
+  $recordedOrphanPath=$script:ResultJournal+'.intent'
+  $recordedOrphanArchive=$script:ResultJournal+'.observation-intent-archived-'+$script:OwnedExecutionIntent.token
+  $recordedOrphanCipher=[Convert]::ToBase64String([IO.File]::ReadAllBytes($recordedOrphanPath))
+  $script:OwnedExecutionIntent=$null
+  $script:OrphanProof=$goodOrphanProof.Clone()
+  $script:OrphanProof.terminal_kind='recorded'
+  if (!(Flush-CommandResult) -or (Test-ViaExecutionIntentPending) -or
+      [Convert]::ToBase64String([IO.File]::ReadAllBytes($recordedOrphanArchive)) -cne $recordedOrphanCipher) { throw 'RECORDED_ORPHAN_NOT_RECONCILED' }
+  Write-Host 'PASS: recorded read-only observation orphan intent archived; no result upload or action replay.'
   # A separate PowerShell process must be unable to enter while the parent
   # owns the exclusive handle, then enter after disposal without unlinking.
   $gateAst = $ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Enter-ViaExecutionCycle'},$true)

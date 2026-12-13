@@ -7179,14 +7179,76 @@ function Flush-CommandResult {
     try {
       $intentPath = $script:ResultJournal + ".intent"
       if (-not [IO.File]::Exists($intentPath)) { return $true }
-      if ([IO.File]::GetAttributes($intentPath) -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) { return $false }
-      $intentBytes = [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($intentPath),$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
-      $recoveryIntent = [Text.Encoding]::UTF8.GetString($intentBytes) | ConvertFrom-Json
-      if ($recoveryIntent.schema -cne "via.execution-intent.v1" -or $recoveryIntent.device_id -cne $ComputerId -or
+      # Validate the local path and size before reading or decrypting it.
+      for ($dir=[IO.DirectoryInfo]::new([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($intentPath)));$null -ne $dir;$dir=$dir.Parent) {
+        if (!$dir.Exists -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+      }
+      $intentInfo=[IO.FileInfo]::new($intentPath)
+      if (!$intentInfo.Exists -or ($intentInfo.Attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) -or
+          $intentInfo.Length -le 0 -or $intentInfo.Length -gt 65536) { return $false }
+      $intentCipherOriginal=[IO.File]::ReadAllBytes($intentPath)
+      if ($intentCipherOriginal.Length -le 0 -or $intentCipherOriginal.Length -gt 65536) { return $false }
+      $intentBytes = [Security.Cryptography.ProtectedData]::Unprotect($intentCipherOriginal,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+      try { $recoveryIntent = [Text.Encoding]::UTF8.GetString($intentBytes) | ConvertFrom-Json }
+      finally { [Array]::Clear($intentBytes,0,$intentBytes.Length) }
+      if ($null -eq $recoveryIntent -or $recoveryIntent -is [array] -or $recoveryIntent.schema -cne "via.execution-intent.v1" -or $recoveryIntent.device_id -cne $ComputerId -or
           $recoveryIntent.lane -cne "generic" -or $recoveryIntent.token -isnot [string] -or
           $recoveryIntent.token -cnotmatch "^[a-f0-9]{32}$" -or [string]::IsNullOrWhiteSpace($recoveryIntent.request_id)) { return $true }
       $receiptPath = $script:ResultJournal + ".observation-archived-" + $recoveryIntent.token
-      if (-not [IO.File]::Exists($receiptPath)) { return $true }
+      if (-not [IO.File]::Exists($receiptPath)) {
+        # An orphan intent can precede receipt creation. Only a terminal,
+        # device-bound single read-only observation is recoverable without
+        # its result. Do not recover signed or uncertain actions.
+        if ($null -ne $script:OwnedExecutionIntent -or
+            $recoveryIntent.request_id -isnot [string] -or
+            $recoveryIntent.request_id -cnotmatch '^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$') { return $true }
+        for ($dir=[IO.DirectoryInfo]::new([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($intentPath)));$null -ne $dir;$dir=$dir.Parent) {
+          if (!$dir.Exists -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+        }
+        $info=[IO.FileInfo]::new($intentPath)
+        if (!$info.Exists -or ($info.Attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) -or
+            $info.Length -le 0 -or $info.Length -gt 65536) { return $false }
+        $cipher=[IO.File]::ReadAllBytes($intentPath)
+        $plain=[Security.Cryptography.ProtectedData]::Unprotect($cipher,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+        try {
+          $current=[Text.Encoding]::UTF8.GetString($plain) | ConvertFrom-Json
+          if ($null -eq $current -or $current -is [array] -or
+              $current.schema -cne "via.execution-intent.v1" -or $current.device_id -cne $ComputerId -or
+              $current.lane -cne "generic" -or $current.request_id -cne $recoveryIntent.request_id -or
+              $current.token -cne $recoveryIntent.token) { return $false }
+        } finally { [Array]::Clear($plain,0,$plain.Length) }
+        if ($cipher.Length -gt 65536 -or
+            [Convert]::ToBase64String($cipher) -cne [Convert]::ToBase64String($intentCipherOriginal)) { return $false }
+        # The existing server proof is read-only and never grants execution.
+        # Distinguish transport errors from unreadable local evidence.
+        try {
+          $proof=Invoke-MelJson -Path "/api/computer/v1/result" -Method "POST" -Body @{
+            command_id=$current.request_id;receipt_recovery="historical-observation-terminal-v2"
+          }
+        } catch {
+          $script:CommandQueueState="journal_delivery_failed"
+          return $false
+        }
+        if ($null -eq $proof -or $proof -is [array]) { return $false }
+        $hasExecuted=if ($proof -is [System.Collections.IDictionary]) { $proof.Contains("executed") } else { $null -ne $proof.PSObject.Properties["executed"] }
+        if (!$hasExecuted -or $null -ne $proof.executed -or $proof.ok -isnot [bool] -or !$proof.ok -or
+            $proof.schema -cne "mel.historical-observation-terminal.v2" -or
+            $proof.terminal_kind -isnot [string] -or $proof.terminal_kind -cnotin @("expired","recorded") -or
+            $proof.command_id -isnot [string] -or $proof.command_id -cne $current.request_id -or
+            $proof.computer_id -isnot [string] -or $proof.computer_id -cne $ComputerId -or
+            $proof.terminal_observation -isnot [bool] -or !$proof.terminal_observation -or
+            $proof.verified -isnot [bool] -or $proof.verified -or
+            $proof.clearance_granted -isnot [bool] -or $proof.clearance_granted) { return $false }
+        # Preserve evidence byte-for-byte; never overwrite. All remaining
+        # native slot and receipt admission gates are unchanged.
+        $destination=$script:ResultJournal + ".observation-intent-archived-" + $current.token
+        if (Test-Path -LiteralPath $destination) { return $false }
+        if (([IO.File]::GetAttributes($intentPath) -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) -or
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($intentPath)) -cne [Convert]::ToBase64String($cipher)) { return $false }
+        [IO.File]::Move($intentPath,$destination)
+        $script:CommandQueueState="completed"
+        return $true
+      }
       if ([IO.File]::GetAttributes($receiptPath) -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) { return $false }
       $recoveringObservation = $true
     } catch {
