@@ -340,7 +340,7 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
   if(head!==identity.candidateSha)return archiveStale(initial.j,head);
   if(!await ready())return wait('MAX2_LOCAL_TEACHER_COMPUTE_WAIT');
   const execute=createPeriodicCompanionReceiptStore(db,'ai').createExecutor({DB:db},{
-    sourceSha:identity.workerSha,deviceId:spec.deviceId,timeoutMs:40000,
+    sourceSha:identity.workerSha,deviceId:spec.deviceId,timeoutMs:MAX2_LOCAL_INFERENCE_TIMEOUT_MS,
     beforeDispatch:async(receipt,{sessionId,planJson})=>{
      const {j,records,record}=await current(),p=JSON.parse(planJson).steps?.[0]?.payload;
      if(record||records.length>=8||j.updated_at!==initial.j.updated_at||receipt.device_id!==spec.deviceId||
