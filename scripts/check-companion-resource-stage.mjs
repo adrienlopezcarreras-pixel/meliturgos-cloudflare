@@ -383,6 +383,17 @@ export function compareResourceAssetManifests(baseline,candidate,{baselineVersio
     asset_manifest_provenance_verified:false,asset_content_verified:false,activation_approved:false};
 }
 
+// Equal module inventories can both omit a binding visible in the version API.
+function verifyStatefulInventory(version,modules){
+  const inventory=bindings=>bindings
+    .filter(b=>b.type==='assets'||b.name==='ASSETS'||b.type==='durable_object_namespace')
+    .map(b=>JSON.stringify([b.name,b.type,b.class_name??null]))
+    .sort();
+  if(JSON.stringify(inventory(version.result.resources.bindings))!==
+     JSON.stringify(inventory(modules.result.bindings)))
+    throw fail('RESOURCE_STATEFUL_INVENTORY_MISMATCH');
+}
+
 export async function inspectResourceStage({accountId,apiToken,expectedSha,expectedSubject,expectedActor,expectedOwner,authTemplate,candidateVersion,prepareCandidate=false,fetchImpl=fetch}={}){
   if(!/^[a-f0-9]{32}$/i.test(accountId||'')||!apiToken||!/^[a-f0-9]{40}$/.test(expectedSha||''))throw fail('RESOURCE_PREFLIGHT_INPUT_INVALID');
   if(!validId(expectedSubject)||!validId(expectedActor)||!validId(expectedOwner))throw fail('RESOURCE_EXPECTED_IDENTITY_INVALID');
@@ -447,6 +458,8 @@ export async function inspectResourceStage({accountId,apiToken,expectedSha,expec
       {baselineVersion:before.cloudflare_version_id,candidateVersion})};
     candidateProof={...candidateProof,...verifyResourceStageStatefulMetadata(baselineModules,candidateModules,
       {baselineVersion:before.cloudflare_version_id,candidateVersion})};
+    verifyStatefulInventory(version,baselineModules);
+    verifyStatefulInventory(uploaded,candidateModules);
   }
   if(!(await resourcePreflightStep('DISCOVERY',()=>inspectPowerShellDiscovery('auth-only',fetchImpl,{requireDesktop:true}))).ok)throw fail('RESOURCE_ISSUER_ONLY_DISCOVERY_FAILED');
   const after=await resourcePreflightStep('PROVENANCE_AFTER',()=>observeProductionProvenance(productionOptions));
