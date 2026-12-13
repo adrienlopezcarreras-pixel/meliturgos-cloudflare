@@ -568,3 +568,47 @@ test('new owner grant may retire only a proven old-grant terminal expiry, never 
  assert.equal(saved.result_json.max2_local_teacher_retry_archive[0].proof.errorCode,'MAX2_LOCAL_TEACHER_EXPIRED_NOT_CLAIMED');
  assert.equal(f.dispatches(),1,'retirement is not a replay or an approval');
 },{terminalStatus:'FAILED'}));
+
+
+test('rotated grant settles exact expired pending Teacher receipt without replay, then archives the terminal proof',()=>fixture(async f=>{
+ assert.equal((await f.run()).kind,'LOCAL_TEACHER_RETRY_ARCHIVED');
+ const j=await f.canonical.get(f.job.id),old=j.result_json.max2_local_teacher_retry_archive[0].receipt;
+ const row=await f.db.prepare('SELECT plan_json FROM computer_commands WHERE id=?').bind(old.commandId).first();
+ const plan=JSON.parse(row.plan_json);
+ const createdAt=Date.now()-115000,deadlineAt=createdAt+105000;
+ plan.steps[0].payload.owner_inference_deadline_ms=deadlineAt;
+ const planJson=JSON.stringify(plan);
+ const record={...old,identity:{...old.identity,workerSha:'f'.repeat(40),ownerControlVersion:old.identity.ownerControlVersion-1},
+  deadlineAt,planDigest:await planSha256(planJson)};
+ const read=()=>f.db.prepare('SELECT * FROM computer_commands WHERE id=?').bind(old.commandId).first();
+ const bindRecord=async rec=>{
+  const current=await f.canonical.get(f.job.id);
+  await f.canonical.update(current.id,{result_json:{...current.result_json,max2_local_teacher_receipts:[rec],max2_local_teacher_retry_archive:[]}},{expected:current});
+ };
+ await f.db.prepare("UPDATE computer_commands SET status='PENDING',plan_json=?,created_at=?,claimed_at=NULL,finished_at=NULL,result_json=NULL,error_code=NULL WHERE id=?")
+  .bind(planJson,createdAt,record.commandId).run();
+ for(const invalid of [{...record,identity:{...record.identity,inputDigest:'e'.repeat(64)}},
+  {...record,planDigest:'e'.repeat(64)},{...record,sessionId:'different-session'}]){
+  await bindRecord(invalid);
+  assert.equal((await f.run()).code,'MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED');
+  assert.equal((await read()).status,'PENDING');
+ }
+ await bindRecord(record);
+ await f.db.prepare("UPDATE computer_commands SET status='RUNNING',claimed_at=? WHERE id=?").bind(createdAt+1,record.commandId).run();
+ assert.equal((await f.run()).code,'MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED');
+ assert.equal((await read()).status,'RUNNING');
+ await f.db.prepare("UPDATE computer_commands SET status='PENDING',claimed_at=NULL WHERE id=?").bind(record.commandId).run();
+ const settled=await f.run();
+ assert.equal(settled.code,'MAX2_LOCAL_TEACHER_EXPIRED_NOT_CLAIMED',JSON.stringify(settled));
+ assert.equal(settled.advanced,false);
+ const terminal=await read();
+ assert.equal(terminal.status,'FAILED');
+ assert.equal(terminal.claimed_at,null);
+ assert.equal(terminal.result_json,null);
+ assert.equal(terminal.error_code,'MAX2_LOCAL_TEACHER_EXPIRED_NOT_CLAIMED');
+ assert.equal((await f.run()).kind,'LOCAL_TEACHER_RETRY_ARCHIVED');
+ const saved=await f.canonical.get(f.job.id);
+ assert.equal(saved.status,'WAITING_TEACHER');
+ assert.deepEqual(saved.result_json.max2_local_teacher_retry_archive[0].receipt,record);
+ assert.equal(f.dispatches(),1,'settling and archiving must not dispatch or approve');
+},{terminalStatus:'FAILED'}));
