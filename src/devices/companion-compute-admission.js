@@ -139,6 +139,37 @@ export function evaluateQueuedOptionalComputeClaim({plan,device,now=Date.now()}=
    :{ok:false,code:'LOCAL_AI_'+admission.reason};
 }
 
+// A temporary CPU/RAM/heartbeat fluctuation is not proof that an already
+// authorized, unclaimed local-model command has failed. Keep its exact PENDING
+// row for a later native poll, bounded by its original signed deadline.
+// This must never defer STOP, local compute opt-out, invalid signatures,
+// mismatched models, authority, permission or expired commands.
+const transientPinnedClaimCodes=new Set([
+ 'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE',
+ 'LOCAL_AI_COMPUTE_TELEMETRY_STALE','LOCAL_AI_COMPUTE_TELEMETRY_MISSING',
+ 'LOCAL_AI_COMPUTE_TELEMETRY_INVALID','LOCAL_AI_COMPUTE_BUSY',
+ 'LOCAL_AI_PC_CPU_BUSY','LOCAL_AI_PC_PRIORITY',
+ 'LOCAL_AI_INSUFFICIENT_FREE_RAM','LOCAL_AI_ENGINE_OFFLINE',
+ 'MAX2_LOCAL_TEACHER_COMPUTE_WAIT','MAX2_LOCAL_COMMAND_COMPUTE_WAIT'
+]);
+export function isTransientPinnedLocalAiClaimDelay({plan,device,code,now=Date.now()}={}){
+ const steps=plan?.steps,p=steps?.[0]?.payload;
+ if(!transientPinnedClaimCodes.has(code)||plan?.schema!=='mel.sovereignty.local-command/v1'||
+    plan.internal_executor!==true||plan.owner_authorized!==true||
+    !Array.isArray(steps)||steps.length!==1||steps[0].action!=='sovereignty.ai.invoke'||
+    p?.local_only!==true||typeof p.model_digest!=='string'||
+    !/^[a-f0-9]{64}$/.test(p.model_digest)||p.required_compute_profile!=='light'||
+    !Number.isSafeInteger(now)||!Number.isSafeInteger(p.owner_inference_deadline_ms)||
+    p.owner_inference_deadline_ms<=now||p.owner_inference_deadline_ms>now+120000||
+    Number(device?.halted)!==0)return false;
+ let metadata;try{
+  metadata=typeof device.metadata==='string'?JSON.parse(device.metadata):device.metadata;
+ }catch{return false;}
+ return metadata?.local_compute_enabled===true&&metadata.remote_access_enabled===true&&
+  metadata.local_compute_profile==='light'&&metadata.local_only_ollama_contract==='v1'&&
+  metadata.local_only_model_digest_contract==='v1'&&supportsMax2ObservedCpuGuard(metadata);
+}
+
 /**
  * Successful Ollama reports must arrive before the deadline stamped by MEL.
  * This avoids claiming a response was usable after the native chat request
