@@ -462,7 +462,7 @@ test('resource preflight correlates both live versions, exact SHA and issuer-onl
     {name:'OAUTH_KV',type:'kv_namespace',namespace_id:'1234567890abcdef1234567890abcdef'},
     {name:'GITHUB_OAUTH_CLIENT_SECRET',type:'secret_text'},plain('COMPANION_MCP_POWERSHELL_ENABLED','true')
   ]}};
-  const resourceSettings={success:true,result:{bindings:[
+  const initialSettings={success:true,result:{bindings:[
     plain('MCP_RESOURCE_URL',resource),plain('MCP_OAUTH_ISSUER',issuer),plain('MCP_OAUTH_VALIDATION_MODE','service-binding'),
     plain('MCP_OAUTH_OWNER_SUB',subject),plain('MELITURGOS_USER',actor),plain('MEL_PERMISSION_OWNER_ID',owner),
     plain('COMPANION_MCP_HTTP_ENABLED','true'),plain('COMPANION_MCP_DESKTOP_ENABLED','true'),
@@ -471,6 +471,9 @@ test('resource preflight correlates both live versions, exact SHA and issuer-onl
   const deployment=version_id=>({success:true,result:{deployments:[{versions:[{version_id,percentage:100}]}]}});
   const candidateVersion='33333333-3333-3333-3333-333333333333';
   const run=async (mode,candidate,prepareCandidate=false,canonical=false)=>{
+    const omitted=mode==='missing-assets'?'assets':mode==='missing-objects'?'durable_object_namespace':null;
+    const resourceSettings=structuredClone(initialSettings);
+    if(omitted)resourceSettings.result.bindings.push({name:'STATEFUL',type:omitted});
     let authReads=0;let requests=0;let latestReads=0;
     const fetchImpl=async(url,options)=>{
       requests++;assert.ok(!options.method||options.method==='GET');assert.equal(options.redirect,'error');
@@ -489,7 +492,7 @@ test('resource preflight correlates both live versions, exact SHA and issuer-onl
         if(url.includes('/workers/workers/meliturgos/versions/')&&url.endsWith('?include=modules')){
           const id=new URL(url).pathname.split('/').at(-1);
           if(mode==='modules-unavailable')return new Response('',{status:403});
-          return Response.json({success:true,result:{id,bindings:mode==='stateful-missing'?undefined:resourceSettings.result.bindings,main_module:'index.js',...(mode==='preparation-assets'?{assets:{config:{}},migration_tag:'fixture-migration'}:{}),modules:[
+          return Response.json({success:true,result:{id,bindings:mode==='stateful-missing'?undefined:resourceSettings.result.bindings.filter(b=>b.name!=='STATEFUL'),main_module:'index.js',...(mode==='preparation-assets'?{assets:{config:{}},migration_tag:'fixture-migration'}:{}),modules:[
             {name:'index.js',content_type:'application/javascript+module',content_base64:(mode==='large-module'?Buffer.alloc(4*1024*1024,65):Buffer.from(mode==='modules-changed'&&id===candidateVersion?'different code':'fixture code')).toString('base64')}
           ]}});
         }
@@ -529,6 +532,8 @@ test('resource preflight correlates both live versions, exact SHA and issuer-onl
   await assert.rejects(run('runtime-changed',candidateVersion),/RESOURCE_RUNTIME_CHANGED/);
   await assert.rejects(run('modules-unavailable',candidateVersion),/RESOURCE_MODULES_UNAVAILABLE/);
   await assert.rejects(run('modules-changed',candidateVersion),/RESOURCE_MODULES_CHANGED/);
+  for(const mode of ['missing-assets','missing-objects'])
+    await assert.rejects(run(mode,candidateVersion),/RESOURCE_STATEFUL_INVENTORY_MISMATCH/);
   await assert.rejects(run('stateful-missing',candidateVersion),/RESOURCE_STATEFUL_METADATA_UNAVAILABLE/);
   await assert.rejects(run('candidate-wrong-id',candidateVersion),/RESOURCE_CANDIDATE_VERSION_SETTINGS_INVALID/);
   await assert.rejects(run('ok',resVersion),/RESOURCE_CANDIDATE_ALREADY_SERVING/);
