@@ -42,3 +42,25 @@ test('denies missing credentials, PKCE verifier, unexpected callback, bad respon
   assert.equal(await exchangeGitHubCode(code, verifier, env, async () => Response.json({ access_token: access, token_type: 'mac' })), null);
   assert.equal(await exchangeGitHubCode(code, verifier, env, async () => { throw Error('offline'); }), null);
 });
+
+test('logs only bounded reason labels and never upstream secrets or arbitrary errors', async (ctx) => {
+  const logger = ctx.mock.method(console, 'warn', () => {});
+  const privateValue = 'PRIVATE_FIXTURE_DO_NOT_LOG';
+  for (const [response, expected] of [
+    [() => Response.json({ error: 'incorrect_client_credentials', error_description: privateValue }), 'incorrect_client_credentials'],
+    [() => Response.json({ error: privateValue, access_token: privateValue }), 'invalid_token_response'],
+    [() => new Response(privateValue, { status: 502 }), 'upstream_http_502'],
+    [() => new Response(privateValue, { headers: { 'content-type': 'text/plain' } }), 'invalid_upstream_json'],
+    [() => { throw new Error(privateValue); }, 'transport_or_parse_failure']
+  ]) {
+    assert.equal(await exchangeGitHubCode(code, verifier, env, async () => response()), null);
+    assert.deepEqual(logger.mock.calls.at(-1).arguments, ['companion_oauth_exchange', expected]);
+  }
+  assert.equal(await exchangeGitHubCode(code, undefined, env), null);
+  assert.deepEqual(logger.mock.calls.at(-1).arguments, ['companion_oauth_exchange', 'invalid_local_configuration_or_input']);
+  const before = logger.mock.callCount();
+  assert.equal(await exchangeGitHubCode(code, verifier, env, async () => Response.json({ access_token: access, token_type: 'bearer' })), access);
+  assert.equal(logger.mock.callCount(), before);
+  const logs = JSON.stringify(logger.mock.calls.map(c => c.arguments));
+  for (const value of [privateValue, code, verifier, env.GITHUB_OAUTH_CLIENT_SECRET, access]) assert.equal(logs.includes(value), false);
+});
