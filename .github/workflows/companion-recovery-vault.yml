@@ -1,0 +1,102 @@
+name: companion-recovery-vault
+
+on:
+  pull_request:
+    paths:
+      - scripts/companion-recovery-vault.py
+      - tests/test_companion_recovery_vault.py
+      - .github/workflows/companion-recovery-vault.yml
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Exact source SHA of an already signed Windows release
+        required: true
+      version:
+        description: Exact desktop version
+        required: true
+      publisher:
+        description: Independently approved signer thumbprint (uppercase)
+        required: true
+      engine_sha256:
+        description: Independently approved signed engine SHA-256
+        required: true
+      package_sha256:
+        description: Independently approved signed ZIP SHA-256
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tests -p test_companion_recovery_vault.py
+  vault:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner
+    needs: contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      RELEASE_VERSION: ${{ inputs.version }}
+      PUBLISHER: ${{ inputs.publisher }}
+      ENGINE_SHA256: ${{ inputs.engine_sha256 }}
+      PACKAGE_SHA256: ${{ inputs.package_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check approved release identity and download only exact assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$PUBLISHER" =~ ^[0-9A-F]{40}$ ]]
+          [[ "$ENGINE_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$PACKAGE_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          git merge-base --is-ancestor "$SOURCE_SHA" refs/remotes/origin/main
+          tag="mel-companion-windows-v$RELEASE_VERSION-$(echo "$SOURCE_SHA" | cut -c1-12)"
+          tag_commit="$(git rev-parse --verify "refs/tags/$tag^{commit}")"
+          test "$tag_commit" = "$SOURCE_SHA"
+          printf 'TAG_COMMIT=%s\n' "$tag_commit" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/recovery-vault/engine-stage"
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,assets > "$RUNNER_TEMP/recovery-vault/release-info.json"
+          python3 - <<'PY'
+          import importlib.util, os
+          from pathlib import Path
+          spec=importlib.util.spec_from_file_location("verifier","scripts/verify-windows-release-package.py")
+          verifier=importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(verifier)
+          p=Path(os.environ["RUNNER_TEMP"])/"recovery-vault/release-info.json"
+          verifier.require(p.stat().st_size<=verifier.MAX_MANIFEST,"WINDOWS_PACKAGE_METADATA_LIMIT")
+          verifier.verify_release_identity(verifier.parse_json(p.read_bytes()),os.environ["SOURCE_SHA"],os.environ["RELEASE_VERSION"],os.environ["SOURCE_SHA"])
+          PY
+          package="MEL-Windows-$RELEASE_VERSION"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$package.zip" --pattern "$package.release.json" --dir "$RUNNER_TEMP/recovery-vault"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern MEL-Computer-Companion.ps1 --pattern signed-engine-receipt.json --dir "$RUNNER_TEMP/recovery-vault/engine-stage"
+      - name: Verify independent pins and preserve exact Grok source bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/companion-recovery-vault.py --source-sha "$SOURCE_SHA" \
+            --version "$RELEASE_VERSION" --publisher "$PUBLISHER" \
+            --engine-sha256 "$ENGINE_SHA256" --package-sha256 "$PACKAGE_SHA256" \
+            --release-dir "$RUNNER_TEMP/recovery-vault" --repo-root "$GITHUB_WORKSPACE" \
+            --release-info "$RUNNER_TEMP/recovery-vault/release-info.json" --tag-commit "$TAG_COMMIT" \
+            --output "$RUNNER_TEMP/recovery-vault/recovery-vault.json"
+      - name: Archive verified signed recovery candidate (no activation)
+        uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08
+        with:
+          name: MEL-Companion-Recovery-Vault-${{ inputs.source_sha }}
+          path: ${{ runner.temp }}/recovery-vault/
+          if-no-files-found: error
+          retention-days: 90
