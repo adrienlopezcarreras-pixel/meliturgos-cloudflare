@@ -4,6 +4,7 @@ import {execFileSync} from 'node:child_process';
 import {setTimeout as delay} from 'node:timers/promises';
 import {pathToFileURL} from 'node:url';
 import {appendFileSync} from 'node:fs';
+import {readAuthOnlyReleaseIds} from '../mel-autonomous-release-dispatch.mjs';
 export const QUIET_MS = 180_000;
 export const MAX_WAIT_MS = 300_000;
 export const POLL_MS = 15_000;
@@ -144,8 +145,17 @@ export async function inspectMainReleaseRequest({repository,token,fetchImpl=fetc
  }
  try{
   const [m,r,h]=await Promise.all([get('/branches/main'),get('/branches/'+RELEASE_POINTER),get('/actions/workflows/deploy-cloudflare-release.yml/runs?per_page=100')]);
-  const main=m?.commit?.sha,release=r?.commit?.sha,runs=h?.workflow_runs;
-  const preliminary=planMainReleaseRequest({main,release,runs,now});
+  const main=m?.commit?.sha,release=r?.commit?.sha;
+  let runs=h?.workflow_runs;
+  let preliminary=planMainReleaseRequest({main,release,runs,now});
+  // A read-only early exit must use the same positively identified OAuth-only
+  // exclusions as the authoritative release dispatcher. Never exclude active
+  // jobs or incomplete history, and never authorize a deployment here.
+  if(['RELEASE_BATCH_WINDOW','EXACT_MAIN_ALREADY_ATTEMPTED'].includes(preliminary.reason)){
+   const authOnlyIds=await readAuthOnlyReleaseIds(runs,get,{mainSha:main,now,window:3600000});
+   runs=runs.filter(row=>!authOnlyIds.has(String(row.id)));
+   preliminary=planMainReleaseRequest({main,release,runs,now});
+  }
   if(!preliminary.request||preliminary.reason!=='UNVERIFIED_PATH_POLICY')return preliminary;
   const [policy,diff]=await Promise.all([get('/contents/scripts/ci/main-release-path-policy.json?ref='+main),get('/compare/'+release+'...'+main+'?per_page=1')]);
   const patterns=policy?.encoding==='base64'&&typeof policy.content==='string'?readReleaseIgnorePatterns(Buffer.from(policy.content,'base64').toString('utf8')):null;
