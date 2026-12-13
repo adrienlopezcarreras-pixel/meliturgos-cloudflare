@@ -7,6 +7,7 @@ const escapeHtml = value => String(value).replace(/[&<>"']/g, char =>
   '&#' + char.charCodeAt(0) + ';');
 
 export function consentPage(details, handle, ownerSignInEnabled = false) {
+  const powerShell = details.scope.includes('companion:powershell');
   const labels = new Map([
     ['companion:status', 'View Companion status'],
     ['companion:control', 'Allow mouse and keyboard control'],
@@ -32,6 +33,8 @@ export function consentPage(details, handle, ownerSignInEnabled = false) {
     (details.scope.includes('companion:powershell') ? '<p><strong>PowerShell may change files and system settings. This permission does not override the local opt-in, device-specific Permission Broker grant, or emergency stop.</strong></p>' : '') +
     '<button type="submit" name="decision" value="deny">Deny access</button>' +
     (ownerSignInEnabled
-      ? '<button type="submit" name="decision" value="approve">Authorize and continue to GitHub</button>'
+      ? (powerShell
+        ? '<button type="submit" name="decision" value="approve-powershell">Authorize PowerShell and continue to GitHub</button>'
+        : '<button type="submit" name="decision" value="approve">Authorize and continue to GitHub</button>')
       : '<button type="submit" name="decision" value="approve" disabled>Allow (owner sign-in not configured)</button>') + '</form></html>';
 }

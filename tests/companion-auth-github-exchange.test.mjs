@@ -64,3 +64,21 @@ test('logs only bounded reason labels and never upstream secrets or arbitrary er
   const logs = JSON.stringify(logger.mock.calls.map(c => c.arguments));
   for (const value of [privateValue, code, verifier, env.GITHUB_OAUTH_CLIENT_SECRET, access]) assert.equal(logs.includes(value), false);
 });
+
+test('exchange and owner verification share bearer syntax and reject ambiguous success', async () => {
+  const {verifyGitHubOwner}=await import('../src/companion-auth/github-owner.js');
+  const candidate=access+'.opaque~part+/==';
+  const config={...env,GITHUB_OWNER_USER_ID:'123',GITHUB_OAUTH_CLIENT_SECRET:env.GITHUB_OAUTH_CLIENT_SECRET+'\r\n'};
+  const token=await exchangeGitHubCode(code,verifier,config,async(_,options)=>{
+    assert.equal(options.body.get('client_secret'),env.GITHUB_OAUTH_CLIENT_SECRET);
+    return Response.json({token_type:'Bearer',access_token:candidate});
+  });
+  assert.equal(token,candidate);
+  assert.deepEqual(await verifyGitHubOwner(token,config,async(_,options)=>{
+    assert.equal(options.headers.Authorization,'Bearer '+candidate);
+    return Response.json({id:123});
+  }),{userId:'github%3A123'});
+  for(const payload of [{access_token:access,error:'invalid_grant'},{access_token:access+'\r\nInjected'}]){
+    assert.equal(await exchangeGitHubCode(code,verifier,env,async()=>Response.json({...payload,token_type:'bearer'})),null);
+  }
+});

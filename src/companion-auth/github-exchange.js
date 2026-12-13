@@ -1,3 +1,4 @@
+import { githubSecret, githubBearer } from './github-credentials.js';
 import { readGitHubJson } from './github-json.js';
 import { isConfiguredGitHubOAuthClientId } from './github-client-id.js';
 // Only fixed reason labels are logged. Never log upstream bodies, URLs, codes or credentials.
@@ -12,12 +13,12 @@ function failure(reason) {
  */
 export async function exchangeGitHubCode(code, codeVerifier, env, fetcher = fetch) {
   const clientId = env?.GITHUB_OAUTH_CLIENT_ID;
-  const secret = env?.GITHUB_OAUTH_CLIENT_SECRET;
+  const secret = githubSecret(env);
   const callback = env?.GITHUB_OAUTH_REDIRECT_URI;
   if (typeof code !== 'string' || !/^[A-Za-z0-9_-]{8,256}$/.test(code) ||
       typeof codeVerifier !== 'string' || !/^[A-Za-z0-9_-]{43,128}$/.test(codeVerifier) ||
       !isConfiguredGitHubOAuthClientId(clientId) ||
-      typeof secret !== 'string' || secret.length < 16 ||
+      !secret ||
       callback !== 'https://mel-companion-auth.adrien-lopezcarreras.workers.dev/github/callback') return failure('invalid_local_configuration_or_input');
   try {
     const response = await fetcher('https://github.com/login/oauth/access_token', {
@@ -41,8 +42,7 @@ export async function exchangeGitHubCode(code, codeVerifier, env, fetcher = fetc
     const payload = await readGitHubJson(response);
     if (!payload) return failure('invalid_upstream_json');
     if (payload?.token_type?.toLowerCase() !== 'bearer' ||
-        typeof payload.access_token !== 'string' ||
-        !/^[A-Za-z0-9_-]{20,512}$/.test(payload.access_token)) {
+        Object.hasOwn(payload, 'error') || !githubBearer(payload.access_token)) {
       return failure(KNOWN_ERRORS.has(payload.error) ? payload.error : 'invalid_token_response');
     }
     return payload.access_token;

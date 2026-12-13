@@ -1,0 +1,79 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {registerHooks} from 'node:module';
+
+// Keep Cloudflare's actual transaction encryption, cookie checks and PKCE.
+// Node only needs a stand-in for the workerd entrypoint base class.
+const hooks=registerHooks({resolve(specifier,context,next){
+  if(specifier==='cloudflare:workers') return {shortCircuit:true,url:'data:text/javascript,export class WorkerEntrypoint {}'};
+  return next(specifier,context);
+}});
+const {default:Worker}=await import('../src/companion-auth/index.js');
+
+hooks.deregister();
+const issuer='https://mel-companion-auth.adrien-lopezcarreras.workers.dev';
+const resource='https://meliturgos.adrien-lopezcarreras.workers.dev/mcp';
+const scope=['companion:status','companion:powershell'];
+const cookie=headers=>headers.getSetCookie().at(-1).split(';')[0];
+
+test('PowerShell requires explicit browser-bound approval and sends the matching GitHub verifier once',async t=>{
+  const store=new Map();
+  const worker=new Worker();
+  const env=worker.env={OAUTH_KV:{put:(k,v)=>store.set(k,v),list:()=>({keys:[],list_complete:true}),get:(k,o)=>o?.type==='json'||o==='json'?JSON.parse(store.get(k)??'null'):store.get(k),delete:k=>store.delete(k)},
+    COMPANION_MCP_POWERSHELL_ENABLED:'true',GITHUB_OAUTH_ENABLED:'true',
+    GITHUB_OAUTH_CLIENT_ID:'fixture-client',GITHUB_OAUTH_CLIENT_SECRET:'fixture-secret-123456',
+    GITHUB_OWNER_USER_ID:'123',GITHUB_OAUTH_REDIRECT_URI:issuer+'/github/callback'};
+
+  store.set('client:fixture',JSON.stringify({clientId:'fixture',redirectUris:['https://client.test/cb'],tokenEndpointAuthMethod:'none',responseTypes:['code']}));
+  const verifier='v'.repeat(43);
+  const clientChallenge=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))).toString('base64url');
+  const approve=async decision=>{
+    const query=new URLSearchParams({client_id:'fixture',redirect_uri:'https://client.test/cb',resource,
+      scope:scope.join(' '),state:'client-state',response_type:'code',code_challenge:clientChallenge,code_challenge_method:'S256'});
+    const page=await worker.fetch(new Request(issuer+'/authorize?'+query));
+    assert.equal(page.status,200);
+    const headers=page.headers,html=await page.text();
+    assert.match(html,/value="approve-powershell"/);
+    const handle=html.match(/name="handle" value="([^"]+)"/)[1];
+    return worker.fetch(new Request(issuer+'/authorize',{method:'POST',headers:{cookie:cookie(headers)},body:new URLSearchParams({handle,decision})}));
+  };
+  assert.equal((await approve('approve')).status,403);
+  const response=await approve('approve-powershell');
+  assert.equal(response.status,302);
+  assert.equal(response.headers.getSetCookie().length,2);
+  const url=new URL(response.headers.get('location'));
+  const callback=()=>new Request(env.GITHUB_OAUTH_REDIRECT_URI+'?code=fixture-code&state='+url.searchParams.get('state'),{headers:{cookie:cookie(response.headers)}});
+  let challenge;
+  const upstream=t.mock.method(globalThis,'fetch',async(endpoint,options)=>{
+    if(endpoint==='https://github.com/login/oauth/access_token'){
+      challenge=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(options.body.get('code_verifier')))).toString('base64url');
+      return Response.json({token_type:'bearer',access_token:'fixture-opaque-token-12345'});
+    }
+    return Response.json({id:123});
+  });
+  const result=await worker.fetch(callback());
+  assert.equal(challenge,url.searchParams.get('code_challenge'));
+  assert.equal(result.status,302);
+  assert.ok(new URL(result.headers.get('location')).searchParams.has('code'));
+  const code=new URL(result.headers.get('location')).searchParams.get('code');
+  const metadata=await (await worker.fetch(new Request(issuer+'/.well-known/oauth-authorization-server'))).json();
+  assert.ok(metadata.scopes_supported.includes('companion:powershell'));
+  const {companionMcpProtectedResourceMetadata}=await import('../src/devices/companion-mcp-metadata.js');
+  const {checkPowerShellDiscovery}=await import('../scripts/check-companion-powershell-discovery.mjs');
+  const settings={...env,AUTH_SERVER:worker,MCP_OAUTH_VALIDATION_MODE:'service-binding',MCP_RESOURCE_URL:resource,
+    MCP_OAUTH_ISSUER:issuer,MELITURGOS_USER:'fixture',MCP_OAUTH_OWNER_SUB:'github%3A123',
+    MCP_OAUTH_POWERSHELL_OWNER_SUB:'github%3A123',MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID:'fixture'};
+  for(const [flag,mode] of [['false','auth-only'],['true','enabled']]){
+    const doc=await companionMcpProtectedResourceMetadata({...settings,COMPANION_MCP_POWERSHELL_ENABLED:flag}).json();
+    assert.deepEqual(checkPowerShellDiscovery(metadata,doc,mode,{requireDesktop:true}).errors,[]);
+  }
+  const token=await worker.fetch(new Request(metadata.token_endpoint,{method:'POST',body:new URLSearchParams({
+    grant_type:'authorization_code',code,code_verifier:verifier,client_id:'fixture',redirect_uri:'https://client.test/cb',resource
+  })}));
+  assert.equal(token.status,200);
+  const identity=await worker.validateToken(resource,(await token.json()).access_token);
+  assert.deepEqual(identity.scope,scope);
+  assert.equal(identity.userId,'github%3A123');
+  assert.equal((await worker.fetch(callback())).status,400);
+  assert.equal(upstream.mock.callCount(),2);
+});

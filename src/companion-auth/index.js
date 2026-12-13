@@ -109,11 +109,16 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
       const api = oauth.getOAuthApi(this.env);
       if (request.method === 'POST') {
         const form = await request.formData();
-        if (form.get('decision') === 'approve') {
+        const powerShellDecision = form.get('decision') === 'approve-powershell';
+        if (form.getAll('decision').length !== 1 || form.getAll('handle').length !== 1)
+          return new Response('Ambiguous consent', { status: 400 });
+        if (form.get('decision') === 'approve' || powerShellDecision) {
           if (!githubLoginReady(this.env)) return new Response('Owner authentication is not configured', { status: 503 });
           try {
-            const remember = await rememberConsentOptions(this.env);
+            const remember = powerShellDecision ? undefined : await rememberConsentOptions(this.env);
             const approved = await api.approveConsent(request, String(form.get('handle') || ''), { remember });
+            if (approved.request.scope.includes(POWERSHELL_SCOPE) !== powerShellDecision)
+              return new Response('Consent does not match request', { status: 403 });
             if (!approved.request.scope.includes('companion:status')) {
               return new Response('Companion status permission is required', {
                 status: 400, headers: approved.headers

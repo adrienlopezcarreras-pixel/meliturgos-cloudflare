@@ -120,17 +120,19 @@ const HALT_TOOL = {
 const TOOLS = [OBSERVE_TOOL, ACT_TOOL, AWAIT_TOOL, HALT_TOOL];
 const POWERSHELL_EXEC_TOOL = {
  name:"mel_companion_powershell_exec",
+ annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:true},
  description:"Submit one PowerShell command to the authorized Windows PC. Use one stable idempotency_key per intended execution. Queue acceptance is not execution proof. If submission is uncertain, use mel_companion_powershell_wait with the same request key; never generate a new key to retry.",
  inputSchema:{type:"object",additionalProperties:false,required:["computer_id","idempotency_key","command"],properties:{
   computer_id:{type:"string",pattern:"^[A-Za-z0-9._:-]{1,128}$"},
   idempotency_key:{type:"string",pattern:"^[A-Za-z0-9._:-]{8,128}$"},
-  command:{type:"string",minLength:1,maxLength:8192},
+  command:{type:"string",minLength:1,maxLength:8192,pattern:"\\S"},
   timeout_ms:{type:"integer",minimum:500,maximum:600000},
   require_success_exit:{type:"boolean"}
  }}
 };
 const POWERSHELL_WAIT_TOOL = {
  name:"mel_companion_powershell_wait",
+ annotations:{readOnlyHint:true},
  description:"Read the exact existing request by its original idempotency key. This is a one-shot status lookup; it never submits a command. Output requires a still-active local permission and Broker grant. A missing request does not prove that submission failed.",
  inputSchema:{type:"object",additionalProperties:false,required:["computer_id","request_key"],properties:{
   computer_id:{type:"string",pattern:"^[A-Za-z0-9._:-]{1,128}$"},
