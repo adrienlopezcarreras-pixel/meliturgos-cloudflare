@@ -1027,3 +1027,46 @@ test('strict upload retains Dashboard previews and logging without copying arbit
   assert.deepEqual(await dashboardGuard(credentials)(),{});
   await assert.rejects(dashboardGuard({...credentials,fetchImpl:async()=>new Response(null,{status:403})}),/AUTH_DASHBOARD_UNAVAILABLE/);
 });
+
+test('private publication retains all serving plain vars and refuses changes outside the serving version',async()=>{
+  const {inspectAuthVersion,privateAuthVariables}=await import('../scripts/prepare-companion-auth-release.mjs');
+  const {authUploadManifest}=await import('../scripts/publish-companion-auth-release.mjs');
+  const {authDashboardSettings}=await import('../scripts/companion-auth-dashboard.mjs');
+  const versionId='11111111-1111-1111-1111-111111111111';
+  const binding=(name,text)=>({type:'plain_text',name,text});
+  const bindings=[
+    ...Object.entries({...config.vars,GITHUB_OAUTH_ENABLED:'true',GITHUB_OAUTH_CLIENT_ID:'fixture-client-id'}).map(([k,v])=>binding(k,v)),
+    {type:'kv_namespace',name:'OAUTH_KV',namespace_id:'a'.repeat(32)},
+    {type:'secret_text',name:'GITHUB_OAUTH_CLIENT_SECRET',text:'redaction-canary'},
+    binding('LEGACY_SETTING','001'),binding('ANOTHER_SETTING','false')
+  ];
+  let remote=[...bindings].reverse();
+  const creds={accountId:'a'.repeat(32),apiToken:'fixture',versionId,fetchImpl:async url=>{
+    const route=url.split('/').pop();
+    const result=route===versionId ? {id:versionId,resources:{bindings,script_runtime:config}} :
+      route==='mel-companion-auth'?{default_environment:{environment:'production',script:{last_deployed_from:'dash'}}}:
+      route==='bindings'?remote:route==='production'?{script:{}}:{enabled:true,previews_enabled:false};
+    return Response.json({success:true,result});
+  }};
+  assert.equal((await inspectAuthVersion(config,creds)).vars.LEGACY_SETTING,undefined);
+  const read=()=>inspectAuthVersion(config,{...creds,privatePublication:true});
+  const initial=await read();
+  const manifest=authUploadManifest(initial,{});
+  assert.equal(manifest.vars.LEGACY_SETTING,'001');
+  assert.equal(manifest.vars.ANOTHER_SETTING,'false');
+  assert.equal(Object.hasOwn(manifest.vars,'COMPANION_MCP_POWERSHELL_ENABLED'),false);
+  assert.doesNotMatch(JSON.stringify(manifest),/redaction-canary|powerShellFlagPresent/);
+  await authDashboardSettings(creds,manifest.vars);
+  bindings.reverse();
+  assert.equal(JSON.stringify(initial),JSON.stringify(await read()));
+  for(const changed of [bindings.slice(1),[...bindings,binding('NEW_FLAG','1')],
+      bindings.map(b=>b.name==='LEGACY_SETTING'?binding(b.name,'2'):b)]){
+    remote=changed;
+    await assert.rejects(authDashboardSettings(creds,manifest.vars),/AUTH_DASHBOARD_VARIABLE_DRIFT/);
+  }
+  for(const key of ['__proto__','constructor','prototype','bad key','OTHER_API_KEY','ADMIN_PASSWORD']){
+    assert.throws(()=>privateAuthVariables([binding(key,'redaction-canary')]),/AUTH_(VARIABLE_SNAPSHOT_INVALID|SENSITIVE_PLAINTEXT_REVIEW)$/);
+  }
+  bindings.push(binding('COMPANION_MCP_POWERSHELL_ENABLED','false'));
+  assert.equal(authUploadManifest(await read(),{}).vars.COMPANION_MCP_POWERSHELL_ENABLED,'false');
+});
