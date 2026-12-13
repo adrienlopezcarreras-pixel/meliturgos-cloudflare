@@ -486,7 +486,7 @@ test('resource preflight correlates both live versions, exact SHA and issuer-onl
           const id=new URL(url).pathname.split('/').at(-1);
           if(mode==='modules-unavailable')return new Response('',{status:403});
           return Response.json({success:true,result:{id,bindings:mode==='stateful-missing'?undefined:resourceSettings.result.bindings,main_module:'index.js',...(mode==='preparation-assets'?{assets:{config:{}},migration_tag:'fixture-migration'}:{}),modules:[
-            {name:'index.js',content_type:'application/javascript+module',content_base64:Buffer.from(mode==='modules-changed'&&id===candidateVersion?'different code':'fixture code').toString('base64')}
+            {name:'index.js',content_type:'application/javascript+module',content_base64:(mode==='large-module'?Buffer.alloc(4*1024*1024,65):Buffer.from(mode==='modules-changed'&&id===candidateVersion?'different code':'fixture code')).toString('base64')}
           ]}});
         }
         if(url.endsWith('/meliturgos/versions/'+candidateVersion)){
@@ -530,6 +530,12 @@ test('resource preflight correlates both live versions, exact SHA and issuer-onl
   await assert.rejects(run('ok',resVersion),/RESOURCE_CANDIDATE_ALREADY_SERVING/);
   await assert.rejects(run('ok','latest'),/RESOURCE_CANDIDATE_VERSION_INVALID/);
   await assert.rejects(run('drift',candidateVersion),/RESOURCE_PREFLIGHT_BASELINE_CHANGED/);
+  const largePreparation=await run('large-module',undefined,true);
+  assert.equal(largePreparation.preparation_inventory_verified,true);
+  assert.equal(largePreparation.candidate_upload_ready,false);
+  const largeCandidate=await run('large-module',candidateVersion);
+  assert.equal(largeCandidate.module_identity_verified,true);
+  assert.equal(largeCandidate.activation_approved,false);
   const preparation=await run('preparation-assets',undefined,true);
   assert.equal(preparation.preparation_inventory_verified,true);
   assert.equal(preparation.inheritance_plan_verified,true);
