@@ -11,6 +11,20 @@ const versionPattern=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const fail=code=>Object.assign(new Error(code),{code});
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 
+// Wrangler output may contain runtime configuration. Classify locally; never emit it.
+export function classifyAuthWranglerFailure(error) {
+  const output = String(error?.stderr ?? '') + '\n' + String(error?.stdout ?? '');
+  if (error?.code === 'ETIMEDOUT') return 'TIMEOUT';
+  if (error?.code === 'ENOENT') return 'EXECUTABLE_MISSING';
+  if (/conflicting remote changes|last deployed (?:from|via) the (?:dashboard|API)|strict mode|remote configuration.*conflict/i.test(output)) return 'REMOTE_CONFIGURATION_CONFLICT';
+  if (/authentication error|not authorized|unauthorized|permission denied|insufficient permissions|\[code: (?:10000|9109)\]/i.test(output)) return 'CLOUDFLARE_AUTHORIZATION';
+  if (/missing required secret|required secrets? (?:are|is) missing|secret.*not configured/i.test(output)) return 'REQUIRED_SECRET_MISSING';
+  if (/unknown argument|unknown option|unrecognized option/i.test(output)) return 'CLI_ARGUMENT_INVALID';
+  if (/validation error|invalid configuration|invalid binding/i.test(output)) return 'CONFIGURATION_REJECTED';
+  if (/rate limit|too many requests/i.test(output)) return 'RATE_LIMITED';
+  return 'COMMAND_FAILED';
+}
+
 export function uploadedAuthVersion(output) {
   const records=output.trim().split(/\r?\n/).map(line=>JSON.parse(line)).filter(x=>x.type==='version-upload');
   if(records.length!==1 || records[0].worker_name!=='mel-companion-auth' ||
@@ -77,7 +91,16 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
     };
     scratch=mkdtempSync(join(tmpdir(),'companion-auth-version-'));
     const configPath='.companion-auth-publish.json';
-    const run=(args,env=process.env)=>execFileSync('node_modules/.bin/wrangler',args,{env,stdio:'ignore',timeout:120000});
+    const run=(args,env=process.env)=>{
+      const phase=args[0]==='rollback'?'ROLLBACK':args[1]==='upload'?'UPLOAD':'PROMOTION';
+      try {
+        return execFileSync('node_modules/.bin/wrangler',args,{env,stdio:['ignore','pipe','pipe'],timeout:120000,maxBuffer:2*1024*1024});
+      } catch(error) {
+        const code='AUTH_WRANGLER_'+phase+'_'+classifyAuthWranglerFailure(error);
+        console.error(code);
+        throw fail(code);
+      }
+    };
     const result=await publishAuthRefresh({
       inspect,discovery,stagePowerShell,
       upload:config=>{
@@ -86,7 +109,9 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
         const receipt=join(scratch,'upload.jsonl');
         run(['versions','upload','--config',configPath,'--keep-vars','--strict','--tag',process.env.GITHUB_SHA],
           {...process.env,WRANGLER_OUTPUT_FILE_PATH:receipt});
-        return uploadedAuthVersion(readFileSync(receipt,'utf8'));
+        let receiptText;
+        try { receiptText=readFileSync(receipt,'utf8'); } catch { throw fail('AUTH_UPLOAD_RECEIPT_MISSING'); }
+        try { return uploadedAuthVersion(receiptText); } catch { throw fail('AUTH_UPLOAD_RECEIPT_INVALID'); }
       },
       inspectCandidate:(id,config)=>inspectAuthVersion(template,{...creds,versionId:id,expectedPowerShell:config.vars.COMPANION_MCP_POWERSHELL_ENABLED==='true'}),
       activate:id=>run(['versions','deploy',id+'@100%','--config',configPath,'--yes']),
