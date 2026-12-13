@@ -12,7 +12,8 @@ export async function verifyGitHubOwner(accessToken, env, fetcher = fetch) {
   try {
     const response = await fetcher('https://api.github.com/user', {
       method: 'GET',
-      redirect: 'error',
+      // workerd rejects 'error'. Manual mode never follows a redirect.
+      redirect: 'manual',
       headers: {
         Authorization: 'Bearer ' + accessToken,
         Accept: 'application/vnd.github+json',
@@ -21,7 +22,7 @@ export async function verifyGitHubOwner(accessToken, env, fetcher = fetch) {
       },
       signal: AbortSignal.timeout(5000)
     });
-    if (!response.ok) return null;
+    if (response.status !== 200 || response.redirected) return null;
     const user = await readGitHubJson(response);
     if (!user) return null;
     if (!Number.isSafeInteger(user?.id) || String(user.id) !== expected) return null;

@@ -23,7 +23,8 @@ export async function exchangeGitHubCode(code, codeVerifier, env, fetcher = fetc
   try {
     const response = await fetcher('https://github.com/login/oauth/access_token', {
       method: 'POST',
-      redirect: 'error',
+      // workerd rejects 'error'. Manual mode never follows a redirect.
+      redirect: 'manual',
       headers: {
         Accept: 'application/json',
         'Content-Type': 'application/x-www-form-urlencoded',
@@ -38,7 +39,7 @@ export async function exchangeGitHubCode(code, codeVerifier, env, fetcher = fetc
       }),
       signal: AbortSignal.timeout(5000)
     });
-    if (!response.ok) return failure('upstream_http_' + (Number.isInteger(response.status) && response.status >= 100 && response.status <= 599 ? response.status : 'unknown'));
+    if (response.status !== 200 || response.redirected) return failure('upstream_http_' + (Number.isInteger(response.status) && response.status >= 100 && response.status <= 599 ? response.status : 'unknown'));
     const payload = await readGitHubJson(response);
     if (!payload) return failure('invalid_upstream_json');
     if (payload?.token_type?.toLowerCase() !== 'bearer' ||

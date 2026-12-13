@@ -142,3 +142,9 @@ Le modèle de préparation reste limité aux variables connues. Pour la publicat
 En cas de AUTH_DASHBOARD_VARIABLE_DRIFT, vérifier si une version non promue ou une modification concurrente existe. En cas de AUTH_SENSITIVE_PLAINTEXT_REVIEW, examiner localement les variables pouvant contenir des identifiants. Ne pas exporter les valeurs. Seule une nouvelle approbation indépendante peut autoriser un changement de configuration. Le mode strict, les contrôles du candidat, la vérification après promotion et le retour arrière restent actifs.
 
 Après le run 1602, comparer le même environnement avant et après envoi, y compris si la source passe du Dashboard à Wrangler. Un changement de source seul ne prouve aucune dérive de configuration. Un changement d’environnement, de prévisualisation, de journalisation, de placement ou de limite CPU bloque toujours la promotion. Une édition par API reste bloquante. Ne pas promouvoir manuellement le candidat non activé du run 1602.
+
+### Vérification du transport GitHub dans Workers
+
+Après npm ci, exécuter `node --test tests/companion-auth-github-workerd.test.mjs`. Le test utilise le fetch natif de workerd et un service sortant simulé. Workers rejette le mode de redirection error avant tout appel réseau. Pour les deux requêtes GitHub, conserver le mode manual et accepter uniquement HTTP 200 sans redirection. Vérifier le refus des redirections sur les deux endpoints.
+
+Après publication, confirmer une nouvelle connexion dans le client officiel et une lecture authentifiée du statut. Pour le diagnostic, relever uniquement l’heure, la version du Worker et le motif fixe companion_oauth_exchange ou companion_oauth_callback. Ne pas partager les URL, les paramètres de requête ou les événements complets.
