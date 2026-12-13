@@ -1103,3 +1103,22 @@ test('upload can change Dashboard provenance but never the settings or environme
     assert.equal(promoted,change==='source-only');
   }
 });
+
+
+test('resource preflight reports bounded stage failures without leaking transport details',async()=>{
+  const {resourcePreflightStep:step}=await import('../scripts/check-companion-resource-stage.mjs');
+  const privateText='PRIVATE_VALUE_DO_NOT_EMIT';
+  const cases=[
+    ['ISSUER_BEFORE',Object.assign(new TypeError(privateText),{cause:{code:'ENOTFOUND'}}),'RESOURCE_ISSUER_BEFORE_DNS_FAILED'],
+    ['RESOURCE_VERSION',new SyntaxError(privateText),'RESOURCE_RESOURCE_VERSION_RESPONSE_INVALID_JSON'],
+    ['MODULES',Object.assign(new Error(privateText),{name:'TimeoutError'}),'RESOURCE_MODULES_TIMEOUT'],
+    ['DISCOVERY',new TypeError(privateText),'RESOURCE_DISCOVERY_TRANSPORT_OR_TYPE_ERROR'],
+    ['ISSUER_AFTER',Object.assign(new Error(privateText),{code:'untrusted secret'}),'RESOURCE_ISSUER_AFTER_UNEXPECTED_ERROR']
+  ];
+  for(const [stage,error,expected] of cases){
+    await assert.rejects(step(stage,async()=>{throw error;}),actual=>actual.code===expected&&actual.message===expected&&!actual.cause);
+  }
+  await assert.rejects(step('ISSUER_BEFORE',async()=>{throw Object.assign(new Error('AUTH_API_READ_FAILED'),{code:'AUTH_API_READ_FAILED'});}),/AUTH_API_READ_FAILED/);
+  await assert.rejects(step(privateText,async()=>true),/RESOURCE_DIAGNOSTIC_STAGE_INVALID/);
+  assert.equal(await step('RESOURCE_VERSION',async()=>42),42);
+});

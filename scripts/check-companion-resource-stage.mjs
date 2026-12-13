@@ -6,6 +6,29 @@ import { inspectPowerShellDiscovery } from './check-companion-powershell-discove
 import { stableProductionVersionId, observeProductionProvenance } from './read-production-provenance.mjs';
 
 const fail=code=>Object.assign(new Error(code),{code});
+
+// Report bounded stage/transport labels only; never raw exception text, URLs,
+// headers, bodies or credentials. Existing semantic gate codes stay intact.
+export async function resourcePreflightStep(stage,operation){
+  if(!['ISSUER_BEFORE','PROVENANCE_BEFORE','RESOURCE_VERSION','MODULES','CANDIDATE_VERSION',
+    'DISCOVERY','PROVENANCE_AFTER','ISSUER_AFTER','RESOURCE_DEPLOYMENTS'].includes(stage))
+    throw fail('RESOURCE_DIAGNOSTIC_STAGE_INVALID');
+  try{return await operation();}
+  catch(error){
+    const code=error?.code;
+    if(typeof code==='string'&&/^(?:AUTH|RESOURCE|PRODUCTION)_[A-Z_]{1,100}$/.test(code))
+      throw error;
+    const cause=error?.cause?.code||code;
+    const kind=error?.name==='TimeoutError'||cause==='UND_ERR_CONNECT_TIMEOUT'?'TIMEOUT':
+      ['ENOTFOUND','EAI_AGAIN'].includes(cause)?'DNS_FAILED':
+      ['ECONNRESET','ECONNREFUSED','UND_ERR_SOCKET'].includes(cause)?'CONNECTION_FAILED':
+      ['UND_ERR_INVALID_ARG','ERR_INVALID_CHAR','ERR_INVALID_ARG_VALUE'].includes(cause)?'REQUEST_INVALID':
+      error instanceof SyntaxError?'RESPONSE_INVALID_JSON':
+      error instanceof TypeError?'TRANSPORT_OR_TYPE_ERROR':'UNEXPECTED_ERROR';
+    throw fail('RESOURCE_'+stage+'_'+kind);
+  }
+}
+
 const resource='https://meliturgos.adrien-lopezcarreras.workers.dev/mcp';
 const issuer='https://mel-companion-auth.adrien-lopezcarreras.workers.dev';
 const validId=value=>typeof value==='string' && value.length>0 && value.length<=80 &&
@@ -339,9 +362,9 @@ export async function inspectResourceStage({accountId,apiToken,expectedSha,expec
   if(typeof prepareCandidate!=='boolean'||(prepareCandidate&&candidateVersion!==undefined))throw fail('RESOURCE_PREPARATION_MODE_INVALID');
   const authOptions={accountId,apiToken,fetchImpl,expectedPowerShell:true};
   const productionOptions={accountId,apiToken,fetchImpl};
-  const authBefore=await inspectAuthRefresh(authTemplate,authOptions);
+  const authBefore=await resourcePreflightStep('ISSUER_BEFORE',()=>inspectAuthRefresh(authTemplate,authOptions));
   if(expectedSubject!=='github%3A'+authBefore.config.vars.GITHUB_OWNER_USER_ID)throw fail('RESOURCE_ISSUER_OWNER_MISMATCH');
-  const before=await observeProductionProvenance(productionOptions);
+  const before=await resourcePreflightStep('PROVENANCE_BEFORE',()=>observeProductionProvenance(productionOptions));
   if(before.deployed_sha!==expectedSha)throw fail('RESOURCE_DEPLOYED_SHA_MISMATCH');
   const base='https://api.cloudflare.com/client/v4/accounts/'+accountId+'/workers/scripts/meliturgos';
   const read=async path=>{
@@ -351,7 +374,7 @@ export async function inspectResourceStage({accountId,apiToken,expectedSha,expec
     return response.json();
   };
   // A loaded but inactive version must never serve as the resource baseline.
-  const version=await read('/versions/'+before.cloudflare_version_id);
+  const version=await resourcePreflightStep('RESOURCE_VERSION',()=>read('/versions/'+before.cloudflare_version_id));
   if(version?.success!==true||version.result?.id!==before.cloudflare_version_id||
      !Array.isArray(version.result?.resources?.bindings))throw fail('RESOURCE_VERSION_SETTINGS_INVALID');
   verifyResourceStageSettings({success:true,result:{bindings:version.result.resources.bindings}},
@@ -364,11 +387,11 @@ export async function inspectResourceStage({accountId,apiToken,expectedSha,expec
     return response.json();
   };
   let candidateProof,preparationProof;
-  if(prepareCandidate)preparationProof=summarizeResourceStagePreparation(version,await readModules(before.cloudflare_version_id),
+  if(prepareCandidate)preparationProof=summarizeResourceStagePreparation(version,await resourcePreflightStep('MODULES',()=>readModules(before.cloudflare_version_id)),
     {baselineVersion:before.cloudflare_version_id,expectedSubject,expectedActor,expectedOwner});
   if(candidateVersion!==undefined){
     if(candidateVersion===before.cloudflare_version_id)throw fail('RESOURCE_CANDIDATE_ALREADY_SERVING');
-    const uploaded=await read('/versions/'+candidateVersion);
+    const uploaded=await resourcePreflightStep('CANDIDATE_VERSION',()=>read('/versions/'+candidateVersion));
     if(uploaded?.success!==true||uploaded.result?.id!==candidateVersion||!Array.isArray(uploaded.result?.resources?.bindings))
       throw fail('RESOURCE_CANDIDATE_VERSION_SETTINGS_INVALID');
     candidateProof=verifyResourceStageBindingDelta({success:true,result:{bindings:version.result.resources.bindings}},
@@ -376,18 +399,18 @@ export async function inspectResourceStage({accountId,apiToken,expectedSha,expec
     candidateProof={...candidateProof,...verifyResourceStageRuntime(version,uploaded,
       {baselineVersion:before.cloudflare_version_id,candidateVersion})};
 
-    const baselineModules=await readModules(before.cloudflare_version_id);
-    const candidateModules=await readModules(candidateVersion);
+    const baselineModules=await resourcePreflightStep('MODULES',()=>readModules(before.cloudflare_version_id));
+    const candidateModules=await resourcePreflightStep('MODULES',()=>readModules(candidateVersion));
     candidateProof={...candidateProof,...verifyResourceStageModules(baselineModules,candidateModules,
       {baselineVersion:before.cloudflare_version_id,candidateVersion})};
     candidateProof={...candidateProof,...verifyResourceStageStatefulMetadata(baselineModules,candidateModules,
       {baselineVersion:before.cloudflare_version_id,candidateVersion})};
   }
-  if(!(await inspectPowerShellDiscovery('auth-only',fetchImpl,{requireDesktop:true})).ok)throw fail('RESOURCE_ISSUER_ONLY_DISCOVERY_FAILED');
-  const after=await observeProductionProvenance(productionOptions);
-  const authAfter=await inspectAuthRefresh(authTemplate,authOptions);
+  if(!(await resourcePreflightStep('DISCOVERY',()=>inspectPowerShellDiscovery('auth-only',fetchImpl,{requireDesktop:true}))).ok)throw fail('RESOURCE_ISSUER_ONLY_DISCOVERY_FAILED');
+  const after=await resourcePreflightStep('PROVENANCE_AFTER',()=>observeProductionProvenance(productionOptions));
+  const authAfter=await resourcePreflightStep('ISSUER_AFTER',()=>inspectAuthRefresh(authTemplate,authOptions));
   if(before.deployed_sha!==after.deployed_sha||before.cloudflare_version_id!==after.cloudflare_version_id||
-     after.cloudflare_version_id!==stableProductionVersionId(await read('/deployments'))||
+     after.cloudflare_version_id!==stableProductionVersionId(await resourcePreflightStep('RESOURCE_DEPLOYMENTS',()=>read('/deployments')))||
      authBefore.previousVersion!==authAfter.previousVersion||
      JSON.stringify(authBefore.config)!==JSON.stringify(authAfter.config))throw fail('RESOURCE_PREFLIGHT_BASELINE_CHANGED');
   return {ok:true,mode:'auth-only',deployed_sha:before.deployed_sha,
