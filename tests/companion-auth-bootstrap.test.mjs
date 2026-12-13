@@ -962,3 +962,19 @@ test('canonical observation is separate from owner dispatch and uses no deployme
   assert.match(workflow.slice(end),/test "\$GITHUB_ACTOR" = "\$OWNER"/);
   assert.match(workflow.slice(end),/test "\$TRIGGERING_ACTOR" = "\$OWNER"/);
 });
+
+test('auth publication CLI failures use bounded phase classifications without exposing command output', async () => {
+  const {classifyAuthWranglerFailure}=await import('../scripts/publish-companion-auth-release.mjs');
+  for(const [error,expected] of [
+    [{stderr:Buffer.from('strict mode prevents conflicting remote changes')},'REMOTE_CONFIGURATION_CONFLICT'],
+    [{stderr:Buffer.from('Authentication error [code: 10000]')},'CLOUDFLARE_AUTHORIZATION'],
+    [{stderr:Buffer.from('Missing required secret: fixture-value')},'REQUIRED_SECRET_MISSING'],
+    [{stderr:Buffer.from('Unknown argument: fixture-value')},'CLI_ARGUMENT_INVALID'],
+    [{code:'ETIMEDOUT'},'TIMEOUT'],
+    [{stderr:Buffer.from('fixture-private-token')},'COMMAND_FAILED']
+  ]) assert.equal(classifyAuthWranglerFailure(error),expected);
+  const publisher=readFileSync(new URL('../scripts/publish-companion-auth-release.mjs',import.meta.url),'utf8');
+  assert.match(publisher,/--keep-vars','--strict'/);
+  assert.match(publisher,/AUTH_UPLOAD_RECEIPT_MISSING/);
+  assert.doesNotMatch(publisher,/console\.(?:error|log)\(error\.(?:stderr|stdout)/);
+});
