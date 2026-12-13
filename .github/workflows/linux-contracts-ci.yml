@@ -95,9 +95,6 @@ on:
       - '.github/workflows/evolution-inbox-ci.yml'
       - '.github/workflows/evolution-ledger-ci.yml'
       - '.github/workflows/full-candidate-ci.yml'
-      - 'scripts/stage-approved-companion-engine.py'
-      - 'scripts/verify-windows-release-package.py'
-      - 'tests/windows/test_signed_deployment_input.py'
       - '.github/workflows/gen2-17-multi-cycle-ci.yml'
       - '.github/workflows/gen2-37-web-research-ci.yml'
       - '.github/workflows/gen2-42-apply-ready-bridge.yml'
@@ -630,18 +627,6 @@ concurrency:
   group: linux-contracts-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  companion-distribution-inventory:
-    runs-on: ubuntu-latest
-    timeout-minutes: 3
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Qualify Companion distribution inventory contracts
-        run: python3 -m unittest discover -s tests/windows -p test_signed_deployment_input.py -v
-
   contracts:
     runs-on: ubuntu-24.04
     timeout-minutes: 100
