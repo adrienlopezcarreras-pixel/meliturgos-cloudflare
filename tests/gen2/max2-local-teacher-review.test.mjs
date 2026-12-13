@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createTeacherReviewRequest} from '../../src/teachers/teacher-request.js';
 import {queueRuntimeTeacherRequest} from '../../src/teachers/runtime-teacher-bridge.js';
+import {readMax2LocalCommandClaimFence} from '../../src/evolution/max2-local-command-fence.js';
 import {sqliteD1} from '../helpers/sqlite-d1.mjs';
 import {D1DevJobRepository} from '../../src/dev/d1-dev-job-repository.js';
 import {ensureCompanionSovereigntyTables} from '../../src/portability/companion-sovereignty-executor.js';
@@ -89,7 +90,7 @@ test('existing in-budget Teacher inputs stay identical and oversized mandatory e
  r.objective='"'.repeat(1500);
  assert.equal(buildLocalTeacherMessages(j),null);
 });
-async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer,terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false}={}){
+async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer,terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null}={}){
  const db=sqliteD1();
  try{
   const at=Date.now(),canonical=new D1DevJobRepository(db),j=waiting();
@@ -142,6 +143,16 @@ async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=an
     const persisted=await canonical.get(j.id);
     assert.equal(persisted.result_json.max2_local_teacher_receipts.filter(r=>r.commandId===row.id).length,1);
     assert.equal(plan.steps[0].payload.local_only,true);assert.equal(plan.steps[0].payload.model_digest,modelDigest);
+    // Exact native pre-cutover Teacher claims must be possible without a
+    // grant to generate candidate code, and carry a complete SQL CAS.
+    const fence=await readMax2LocalCommandClaimFence({env,row,plan,now:Date.now()});
+    assert.equal(fence.ok,true,JSON.stringify(fence));
+    assert.equal(fence.required,true);
+    assert.ok(!control.max2_cutover,'Teacher must not manufacture implementation authority');
+    const matches=async()=>await db.prepare("SELECT id FROM computer_commands WHERE id=? AND device_id=? AND status='PENDING'"+fence.sql)
+     .bind(row.id,row.device_id,...fence.bindings).first();
+    assert.equal((await matches())?.id,row.id,'atomic claim must bind the active receipt and owner snapshot');
+    if(claimAudit)await claimAudit({db,row,plan,env,fence,matches,control});
     const output={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',
      ollama_cloud_disabled:true,model,model_digest:modelDigest,text:JSON.stringify(response)}]};
     await db.prepare("UPDATE computer_commands SET status=?,result_json=?,finished_at=? WHERE id=?")
@@ -158,6 +169,27 @@ async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=an
   await fn({run,db,canonical,job,env,intent,policy,dispatches:()=>dispatches});
  }finally{db.close();}
 }
+test('native Teacher claim SQL fails closed on owner STOP after positive precheck',()=>fixture(async f=>{
+ const out=await f.run();
+ assert.equal(out.advanced,false,JSON.stringify(out));
+ assert.equal(f.dispatches(),1);
+ assert.equal((await f.canonical.get(f.job.id)).status,'WAITING_TEACHER');
+},{claimAudit:async({db,control,matches})=>{
+ const stopped={...control,paused:true,owner_stopped:true,max_autonomy:false};
+ await db.prepare("UPDATE dev_bridge_state SET metadata_json=? WHERE bridge_id=?")
+  .bind(JSON.stringify(stopped),'mel-autonomy-control').run();
+ assert.equal(await matches(),null,'a concurrent owner STOP must revoke the SQL claim');
+}}));
+test('native Teacher claim SQL fails closed on local device opt-out',()=>fixture(async f=>{
+ const out=await f.run();
+ assert.equal(out.advanced,false,JSON.stringify(out));
+ assert.equal(f.dispatches(),1);
+},{claimAudit:async({db,matches})=>{
+ const before=await db.prepare("SELECT metadata FROM computer_devices WHERE id='pc-1'").first();
+ await db.prepare("UPDATE computer_devices SET metadata=? WHERE id='pc-1'")
+  .bind(JSON.stringify({...JSON.parse(before.metadata),remote_access_enabled:false})).run();
+ assert.equal(await matches(),null,'local opt-out must revoke the SQL claim');
+}}));
 test('canonical local Teacher dispatches exactly one receipt-bound simulated Ollama review; grant must re-read proof',()=>fixture(async f=>{
  const out=await f.run();
  assert.equal(out.kind,'LOCAL_TEACHER_REVIEW_RECORDED',JSON.stringify(out));
