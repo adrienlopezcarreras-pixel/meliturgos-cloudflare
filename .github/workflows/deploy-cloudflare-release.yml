@@ -121,6 +121,7 @@ jobs:
     outputs:
       full_certification: ${{ steps.certification.outputs.verified }}
     env:
+      EXPECTED_COMPANION_POWERSHELL: ${{ vars.EXPECTED_COMPANION_POWERSHELL || 'false' }}
       RELEASE_BRANCH: ${{ github.event_name == 'workflow_dispatch' && inputs.release_branch || github.ref_name }}
       EXPECTED_SHA: ${{ github.event_name == 'workflow_dispatch' && inputs.expected_sha || github.sha }}
       APPROVAL: ${{ github.event_name == 'workflow_dispatch' && inputs.approval || 'NOT_APPROVED' }}
@@ -974,7 +975,6 @@ jobs:
           set -euo pipefail
           test -f predeploy-backup-verified.marker
           node scripts/companion-historical-fence-release-policy.mjs predeploy
-          touch production-deploy-started.marker
           test -s media-vault-release-secrets.json
           # Production already grants Companion desktop access through owner OAuth.
           # Ordinary releases preserve that deployment mode.
@@ -986,6 +986,17 @@ jobs:
             COMPANION_MCP_DESKTOP_ENABLED=false
           fi
           echo "EXPECTED_COMPANION_DESKTOP=${COMPANION_MCP_DESKTOP_ENABLED}" >> "$GITHUB_ENV"
+          # Preservation only. This expectation never sets a Worker binding.
+          case "$EXPECTED_COMPANION_POWERSHELL" in
+            true)
+              test "$COMPANION_MCP_DESKTOP_ENABLED" = true
+              node scripts/check-companion-powershell-discovery.mjs enabled
+              node scripts/verify-production-companion-mcp.mjs true true
+              ;;
+            false) ;;
+            *) exit 1 ;;
+          esac
+          touch production-deploy-started.marker
           npx wrangler deploy \
             --var "COMPANION_MCP_HTTP_ENABLED:true" \
             --var "COMPANION_MCP_DESKTOP_ENABLED:${COMPANION_MCP_DESKTOP_ENABLED}" \
@@ -1048,7 +1059,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          node scripts/verify-production-companion-mcp.mjs "$EXPECTED_COMPANION_DESKTOP"
+          node scripts/verify-production-companion-mcp.mjs "$EXPECTED_COMPANION_DESKTOP" "$EXPECTED_COMPANION_POWERSHELL"
+          if [ "$EXPECTED_COMPANION_POWERSHELL" = true ]; then
+            node scripts/check-companion-powershell-discovery.mjs enabled
+          fi
 
       - name: Verify bundled Workers AI zero-cost proof
         shell: bash

@@ -156,3 +156,23 @@ test('authenticated main observations share one entry without sharing credential
  assert.match(caller,/checkout SHA mismatch/);
  assert.match(entry,/github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/);
 });
+
+test('ordinary releases can preserve an independently enabled scope but cannot activate it', async () => {
+  const {spawnSync}=await import('node:child_process');
+  const wf=readFileSync('.github/workflows/deploy-cloudflare-release.yml','utf8');
+  assert.ok(wf.includes("EXPECTED_COMPANION_POWERSHELL: ${{ vars.EXPECTED_COMPANION_POWERSHELL || 'false' }}"));
+  const start=wf.indexOf('case "$EXPECTED_COMPANION_POWERSHELL"');
+  const end=wf.indexOf('touch production-deploy-started.marker');
+  assert.ok(start>0 && end>start);
+  const check=(mode,desktop,fail='')=>spawnSync('bash',['-c',[
+    'set -eu','node(){ echo "$*"; [[ "$1" != "$FAIL" ]]; }',wf.slice(start,end)
+  ].join('\n')],{encoding:'utf8',env:{EXPECTED_COMPANION_POWERSHELL:mode,COMPANION_MCP_DESKTOP_ENABLED:desktop,FAIL:fail}});
+  const ok=check('true','true');
+  assert.equal(ok.status,0);
+  assert.equal(ok.stdout.trim(),'scripts/check-companion-powershell-discovery.mjs enabled\nscripts/verify-production-companion-mcp.mjs true true');
+  assert.equal(check('false','true').stdout,'');
+  for(const args of [['other','true'],['true','false'],['true','true','scripts/check-companion-powershell-discovery.mjs'],['true','true','scripts/verify-production-companion-mcp.mjs']])
+    assert.notEqual(check(...args).status,0);
+  assert.ok(wf.slice(end).includes('verify-production-companion-mcp.mjs "$EXPECTED_COMPANION_DESKTOP" "$EXPECTED_COMPANION_POWERSHELL"'));
+  assert.doesNotMatch(wf,/--var .*COMPANION_MCP_POWERSHELL_ENABLED/);
+});
