@@ -979,3 +979,34 @@ test('auth publication CLI failures use bounded phase classifications without ex
   assert.match(publisher,/AUTH_UPLOAD_RECEIPT_MISSING/);
   assert.doesNotMatch(publisher,/console\.(?:error|log)\(error\.(?:stderr|stdout)/);
 });
+
+test('strict upload retains Dashboard previews and logging without copying arbitrary fields',async()=>{
+  const {dashboardGuard}=await import('../scripts/companion-auth-dashboard.mjs');
+  const script={last_deployed_from:'dash',observability:{enabled:true,logs:{head_sampling_rate:0.5,enabled:true}},
+    bindings:[{type:'secret_text',text:'never-copy'}],vars:{COMPANION_MCP_POWERSHELL_ENABLED:'true'}};
+  const subdomain={enabled:true,previews_enabled:false};
+  const credentials={accountId:'a'.repeat(32),apiToken:'fixture',fetchImpl:async(url,options)=>{
+    assert.equal(options.redirect,'error');
+    assert.equal(options.cache,'no-store');
+    assert.equal(options.method??'GET','GET');
+    const base='https://api.cloudflare.com/client/v4/accounts/'+'a'.repeat(32)+'/workers/';
+    if(url===base+'services/mel-companion-auth')return Response.json({success:true,result:{default_environment:{script}}});
+    assert.equal(url,base+'scripts/mel-companion-auth/subdomain');
+    return Response.json({success:true,result:subdomain});
+  }};
+  const read=dashboardGuard(credentials);
+  assert.deepEqual(await read(),{preview_urls:false,observability:script.observability});
+  assert.deepEqual(await read(),{preview_urls:false,observability:script.observability});
+  subdomain.previews_enabled=true;
+  await assert.rejects(read,/AUTH_DASHBOARD_CHANGED/);
+  subdomain.enabled=false;
+  await assert.rejects(read,/AUTH_SUBDOMAIN_MISMATCH/);
+  subdomain.enabled=true;
+  script.observability.logs.destinations=['unreviewed'];
+  await assert.rejects(read,/AUTH_OBSERVABILITY_UNSUPPORTED/);
+  script.last_deployed_from='api';
+  await assert.rejects(read,/AUTH_SCRIPT_API_CONFLICT/);
+  script.last_deployed_from='wrangler';
+  assert.deepEqual(await dashboardGuard(credentials)(),{});
+  await assert.rejects(dashboardGuard({...credentials,fetchImpl:async()=>new Response(null,{status:403})}),/AUTH_DASHBOARD_UNAVAILABLE/);
+});
