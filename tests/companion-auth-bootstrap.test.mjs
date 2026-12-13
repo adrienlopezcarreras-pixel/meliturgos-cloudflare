@@ -222,7 +222,8 @@ test('code-only auth refresh retains live OAuth client and KV, never secret cont
     binding('GITHUB_OAUTH_REDIRECT_URI',config.vars.GITHUB_OAUTH_REDIRECT_URI),binding('GITHUB_OAUTH_CLIENT_ID','fixture-client-id'),
     {name:'OAUTH_KV',type:'kv_namespace',namespace_id:'1234567890abcdef1234567890abcdef'},
     {name:'GITHUB_OAUTH_CLIENT_SECRET',type:'secret_text',text:'fixture-secret-never-copy'},
-    binding('COMPANION_MCP_HTTP_ENABLED','true')
+    binding('COMPANION_MCP_HTTP_ENABLED','true'),binding('COMPANION_MCP_DESKTOP_ENABLED','false'),
+    binding('UNRELATED','fixture-secret-never-copy')
   ]}};
   const out=prepareAuthRefreshConfig(config,settings);
   assert.equal(out.keep_vars,true);
@@ -231,9 +232,12 @@ test('code-only auth refresh retains live OAuth client and KV, never secret cont
   assert.equal(out.vars.COMPANION_MCP_POWERSHELL_ENABLED,'false');
   assert.equal(out.kv_namespaces[0].id,'1234567890abcdef1234567890abcdef');
   assert.doesNotMatch(JSON.stringify(out),/fixture-secret-never-copy|REPLACE_WITH_/);
-  assert.equal(out.vars.COMPANION_MCP_HTTP_ENABLED,undefined);
+  assert.equal(out.vars.COMPANION_MCP_HTTP_ENABLED,'true');
+  assert.equal(out.vars.COMPANION_MCP_DESKTOP_ENABLED,'false');
+  assert.equal(out.vars.UNRELATED,undefined);
   const mutate=fn=>{const s=structuredClone(settings);fn(s.result.bindings,s.result);return s;};
   for (const [change,error] of [
+    [b=>b.find(x=>x.name==='COMPANION_MCP_HTTP_ENABLED').text='1','AUTH_EXISTING_SWITCH_INVALID'],
     [b=>b.push(binding('COMPANION_MCP_POWERSHELL_ENABLED','true')), 'AUTH_POWERSHELL_ALREADY_ENABLED'],
     [b=>b.push({name:'OTHER_KV',type:'kv_namespace',namespace_id:'1'.repeat(32)}), 'AUTH_UNEXPECTED_RESOURCE_BINDING'],
     [b=>b.push(binding('GITHUB_OAUTH_CLIENT_ID','second-id')), 'AUTH_BINDINGS_INVALID'],
@@ -966,6 +970,7 @@ test('canonical observation is separate from owner dispatch and uses no deployme
 test('auth publication CLI failures use bounded phase classifications without exposing command output', async () => {
   const {classifyAuthWranglerFailure}=await import('../scripts/publish-companion-auth-release.mjs');
   for(const [error,expected] of [
+    [{stderr:Buffer.from('differs from the remote configuration of your Worker set via the Cloudflare Dashboard:\n    vars: {\n -    PRIVATE_NAME: "fixture-value"\n  }\n -  limits: {')},'DASHBOARD_CONFLICT_VARS_LIMITS'],
     [{stderr:Buffer.from('Aborting the upload operation because of conflicts.')},'REMOTE_CONFIGURATION_CONFLICT'],
     [{stderr:Buffer.from('strict mode prevents conflicting remote changes')},'REMOTE_CONFIGURATION_CONFLICT'],
     [{stderr:Buffer.from('Authentication error [code: 10000]')},'CLOUDFLARE_AUTHORIZATION'],
@@ -984,14 +989,17 @@ test('strict upload retains Dashboard previews and logging without copying arbit
   const {dashboardGuard}=await import('../scripts/companion-auth-dashboard.mjs');
   const script={last_deployed_from:'dash',observability:{enabled:true,logs:{head_sampling_rate:0.5,enabled:true}},
     bindings:[{type:'secret_text',text:'never-copy'}],vars:{COMPANION_MCP_POWERSHELL_ENABLED:'true'}};
+  const summary={environment:'production',script:{last_deployed_from:'dash'}};
   const subdomain={enabled:true,previews_enabled:false};
   const credentials={accountId:'a'.repeat(32),apiToken:'fixture',fetchImpl:async(url,options)=>{
     assert.equal(options.redirect,'error');
     assert.equal(options.cache,'no-store');
     assert.equal(options.method??'GET','GET');
     const base='https://api.cloudflare.com/client/v4/accounts/'+'a'.repeat(32)+'/workers/';
-    if(url===base+'services/mel-companion-auth')return Response.json({success:true,result:{default_environment:{script}}});
-    assert.equal(url,base+'scripts/mel-companion-auth/subdomain');
+    if(url===base+'services/mel-companion-auth')return Response.json({success:true,result:{default_environment:summary}});
+    const path=base+'services/mel-companion-auth/environments/production';
+    if(url===path)return Response.json({success:true,result:{script}});
+    assert.equal(url,path+'/subdomain');
     return Response.json({success:true,result:subdomain});
   }};
   const read=dashboardGuard(credentials);
@@ -1004,9 +1012,18 @@ test('strict upload retains Dashboard previews and logging without copying arbit
   subdomain.enabled=true;
   script.observability.logs.destinations=['unreviewed'];
   await assert.rejects(read,/AUTH_OBSERVABILITY_UNSUPPORTED/);
-  script.last_deployed_from='api';
+  delete script.observability.logs.destinations;
+  script.limits={cpu_ms:50};
+  script.placement_mode='smart';
+  assert.deepEqual(await dashboardGuard(credentials)(),{preview_urls:true,observability:script.observability,
+    limits:{cpu_ms:50},placement:{mode:'smart'}});
+  script.limits.cpu_ms=-1;
+  await assert.rejects(read,/AUTH_DASHBOARD_LIMITS_UNSUPPORTED/);
+  summary.environment='../other';
+  await assert.rejects(read,/AUTH_DASHBOARD_ENVIRONMENT_INVALID/);
+  summary.script.last_deployed_from='api';
   await assert.rejects(read,/AUTH_SCRIPT_API_CONFLICT/);
-  script.last_deployed_from='wrangler';
+  summary.script.last_deployed_from='wrangler';
   assert.deepEqual(await dashboardGuard(credentials)(),{});
   await assert.rejects(dashboardGuard({...credentials,fetchImpl:async()=>new Response(null,{status:403})}),/AUTH_DASHBOARD_UNAVAILABLE/);
 });

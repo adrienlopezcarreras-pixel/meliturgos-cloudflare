@@ -17,7 +17,14 @@ export function classifyAuthWranglerFailure(error) {
   const output = String(error?.stderr ?? '') + '\n' + String(error?.stdout ?? '');
   if (error?.code === 'ETIMEDOUT') return 'TIMEOUT';
   if (error?.code === 'ENOENT') return 'EXECUTABLE_MISSING';
-  if (/differs from the remote configuration of your Worker set via the Cloudflare Dashboard/i.test(output)) return 'DASHBOARD_CONFLICT';
+  if (/differs from the remote configuration of your Worker set via the Cloudflare Dashboard/i.test(output)) {
+    // Only fixed section labels may leave this process, never variable names or values.
+    const diff=output.replace(/\x1b\[[0-9;]*m/g,'');
+    const sections=['vars','kv_namespaces','routes','observability','limits','placement',
+      'compatibility_date','compatibility_flags','preview_urls','workers_dev','tail_consumers','triggers'];
+    const matched=sections.filter(key=>new RegExp('^ *[+-]? +'+key+':','m').test(diff));
+    return matched.length ? 'DASHBOARD_CONFLICT_'+matched.join('_').toUpperCase() : 'DASHBOARD_CONFLICT';
+  }
   if (/aborting the upload operation because of conflicts|last updated via the script API|conflicting remote changes|last deployed (?:from|via) the (?:dashboard|API)|strict mode|remote configuration.*conflict/i.test(output)) return 'REMOTE_CONFIGURATION_CONFLICT';
   if (/authentication error|not authorized|unauthorized|permission denied|insufficient permissions|\[code: (?:10000|9109)\]/i.test(output)) return 'CLOUDFLARE_AUTHORIZATION';
   if (/missing required secret|required secrets? (?:are|is) missing|secret.*not configured/i.test(output)) return 'REQUIRED_SECRET_MISSING';
