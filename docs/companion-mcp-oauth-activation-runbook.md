@@ -109,3 +109,12 @@ After stage 1 is verified in production, use scripts/check-companion-resource-st
 ### Optional candidate inspection (still read-only)
 
 The owner-only `companion-resource-stage-readonly.yml` workflow accepts the optional `expected_candidate_version` input. Leave it empty for the normal baseline observation; otherwise supply the exact inactive Cloudflare version UUID. The workflow retains its dedicated read-only credential and exact canonical main/serving SHA/identity gates. The script compares the candidate bindings to the serving baseline and rechecks both live versions. No deployment, secret replacement, grant or OAuth consent is performed. A matching binding delta does not prove code identity or unchanged secret values; those are independent prerequisites for a future approved promotion. Do not retry by weakening these checks.
+
+
+## Maintenance when discovery is not disabled
+
+A successful merge or OAuth CI run does not publish the separate authorization Worker. The ordinary main release may skip it intentionally. If the code-only refresh dry-run fails with `AUTH_POWERSHELL_SCOPE_MISMATCH`, the current discovery state is incompatible with the independently approved disabled-baseline release mode. Observe it using `node scripts/check-companion-powershell-discovery.mjs --observe` (public metadata only). This is not authorization, consent, or execution evidence.
+
+Do not repeatedly dispatch the blocked release, change a secret to satisfy discovery, or treat an observed state as approval. A code-only maintenance release currently requires the documented rollback to the disabled baseline, separately authorized and performed by the owner, followed by the existing dry-run and exact-SHA publication procedure. If rollback is not acceptable, stop publication and obtain a separately reviewed maintenance design; do not weaken the existing release gate. Preserve the existing status/control connection and Windows binaries. No restoration or activation of additional scopes is implicit in a maintenance release.
+
+For GitHub code-exchange failures, the redacted diagnostic in PR #3903 is present on main but cannot be assumed live until a new authorization Worker version is verified. Once published, consult the fixed diagnostic labels only, not callback URLs, authorization codes, token responses, or secrets. An OAuth callback HTTP redirect is not proof of successful authentication.

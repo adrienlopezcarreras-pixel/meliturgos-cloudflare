@@ -1872,7 +1872,12 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
-          node scripts/check-companion-powershell-discovery.mjs disabled
+          if ! node scripts/check-companion-powershell-discovery.mjs disabled; then
+            echo '::error::OAuth publication requires the disabled discovery baseline. No production mutation attempted.'
+            node scripts/check-companion-powershell-discovery.mjs --observe || true
+            echo 'See docs/companion-mcp-oauth-activation-runbook.md: Maintenance when discovery is not disabled.'
+            exit 1
+          fi
           node scripts/prepare-companion-auth-release.mjs
       - name: Compile exact OAuth refresh with no production mutation
         run: |
