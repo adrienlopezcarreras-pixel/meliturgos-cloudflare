@@ -108,7 +108,9 @@ export async function readMax2LocalCommandClaimFence({env,row,plan,now=Date.now(
   if(device?.platform!=='windows'||Number(device.halted)!==0||metadata.remote_access_enabled!==true)
    return reject('MAX2_LOCAL_COMMAND_COMPUTE_UNAVAILABLE');
   if(mode==='claim'){
-   if(!evaluateQueuedOptionalComputeClaim({plan,device,now}).ok)return reject('MAX2_LOCAL_COMMAND_COMPUTE_UNAVAILABLE');
+   const compute=evaluateQueuedOptionalComputeClaim({plan,device,now});
+   if(!compute.ok)return reject(isTransientPinnedLocalAiClaimDelay({plan,device,code:compute.code,now})
+    ?'MAX2_LOCAL_COMMAND_COMPUTE_WAIT':'MAX2_LOCAL_COMMAND_COMPUTE_UNAVAILABLE');
   }else{
    // A running inference itself consumes the one light slot. Do not treat
    // active_jobs=1 as a new claim; verify continuing owner consent instead.
