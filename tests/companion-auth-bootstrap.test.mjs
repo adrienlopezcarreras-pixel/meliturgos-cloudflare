@@ -471,7 +471,7 @@ test('resource preflight correlates both live versions, exact SHA and issuer-onl
   const deployment=version_id=>({success:true,result:{deployments:[{versions:[{version_id,percentage:100}]}]}});
   const candidateVersion='33333333-3333-3333-3333-333333333333';
   const run=async (mode,candidate,prepareCandidate=false,canonical=false)=>{
-    let authReads=0;let requests=0;
+    let authReads=0;let requests=0;let latestReads=0;
     const fetchImpl=async(url,options)=>{
       requests++;assert.ok(!options.method||options.method==='GET');assert.equal(options.redirect,'error');
       assert.ok(options.signal instanceof AbortSignal);
@@ -482,6 +482,10 @@ test('resource preflight correlates both live versions, exact SHA and issuer-onl
         }
         if(url.includes('/mel-companion-auth/versions/'))return Response.json({success:true,result:{id:url.split('/').at(-1),resources:{bindings:authSettings.result.bindings,script_runtime:{compatibility_date:config.compatibility_date,compatibility_flags:config.compatibility_flags}}}});
         if(url.endsWith('/meliturgos/deployments'))return Response.json(deployment(resVersion));
+        if(url.endsWith('/workers/workers/meliturgos/versions/latest')){
+          latestReads++;
+          return Response.json({success:true,result:{id:mode==='latest-not-serving'||(mode==='latest-drift'&&latestReads>1)?candidateVersion:resVersion}});
+        }
         if(url.includes('/workers/workers/meliturgos/versions/')&&url.endsWith('?include=modules')){
           const id=new URL(url).pathname.split('/').at(-1);
           if(mode==='modules-unavailable')return new Response('',{status:403});
@@ -532,6 +536,12 @@ test('resource preflight correlates both live versions, exact SHA and issuer-onl
   await assert.rejects(run('drift',candidateVersion),/RESOURCE_PREFLIGHT_BASELINE_CHANGED/);
   const largePreparation=await run('large-module',undefined,true);
   assert.equal(largePreparation.preparation_inventory_verified,true);
+  assert.equal(largePreparation.latest_version_matches_serving,true);
+  assert.equal(largePreparation.minimal_patch_plan_prepared,true);
+  assert.equal(largePreparation.patch_binding_count,3);
+  assert.equal(largePreparation.patch_mutation_allowed,false);
+  await assert.rejects(run('latest-not-serving',undefined,true),/RESOURCE_LATEST_NOT_SERVING/);
+  await assert.rejects(run('latest-drift',undefined,true),/RESOURCE_LATEST_VERSION_CHANGED/);
   assert.equal(largePreparation.candidate_upload_ready,false);
   const largeCandidate=await run('large-module',candidateVersion);
   assert.equal(largeCandidate.module_identity_verified,true);
