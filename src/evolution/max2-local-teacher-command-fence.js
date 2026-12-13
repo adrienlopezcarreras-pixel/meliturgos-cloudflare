@@ -46,6 +46,11 @@ export async function readMax2LocalTeacherCommandClaimFence({env,row,plan,now=Da
   if(!isMax2LocalTeacherRequest(job)||bridge?.status!=='WAITING_TEACHER'||bridge.review!=null)
    return denied('MAX2_LOCAL_TEACHER_REQUEST_INVALID');
   const request=bridge.request,rec=records.find(r=>r.commandId===row.id),messages=buildLocalTeacherMessages(job);
+  // The parsed owner authority and the CAS row MUST describe the same
+  // snapshot. An owner STOP between those reads must never be treated as
+  // newly-authorized metadata simply because the SQL predicate is fresh.
+  const controlBefore=await db.prepare('SELECT status,last_seen,metadata_json FROM dev_bridge_state WHERE bridge_id=?')
+   .bind('mel-autonomy-control').first();
   const policy=readMax2OneClickPolicy(env),control=await readAutonomyControl(db),intent=control.max2_one_click_intent;
   if(!messages||!policy||!max2OneClickIntentMatches(intent,control,policy,now))
    return denied('MAX2_LOCAL_TEACHER_OWNER_INTENT_REQUIRED');
@@ -77,6 +82,8 @@ export async function readMax2LocalTeacherCommandClaimFence({env,row,plan,now=Da
    return denied('MAX2_LOCAL_TEACHER_PLAN_INVALID');
   const controlRow=await db.prepare('SELECT status,last_seen,metadata_json FROM dev_bridge_state WHERE bridge_id=?')
    .bind('mel-autonomy-control').first();
+  if(!same(controlBefore,controlRow))
+   return denied('MAX2_LOCAL_TEACHER_OWNER_AUTHORITY_CHANGED');
   const lease=await db.prepare('SELECT status,last_seen,metadata_json FROM dev_bridge_state WHERE bridge_id=?')
    .bind(AUTONOMY_RUNTIME_LEASE_KEY).first();
   const owner=typeof lease?.status==='string'&&lease.status.startsWith('LEASED:')?lease.status.slice(7):'';
