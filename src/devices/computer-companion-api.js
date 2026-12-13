@@ -13,6 +13,7 @@ import {
  evaluateMeasuredOptionalCompute,
  shouldInvalidateOptionalComputeTelemetryOnHeartbeat,
  evaluateQueuedOptionalComputeClaim,
+ isTransientPinnedLocalAiClaimDelay,
  evaluateOptionalAiResultDeadline,
  evaluateOptionalAiResultProof,
  getOwnerCompanionComputeReadiness,
@@ -1552,6 +1553,13 @@ async function claim(env,a){
    plan,device:a.device,now:Date.now()
  }):max2Claim;
  if(!computeVerdict.ok){
+   // Transient, measured resource pressure must not consume a real Teacher
+   // attempt. Keep the same unclaimed command pending until its own signed
+   // expiry; never treat an authority, signature or STOP rejection as a wait.
+   if(isMax2PinnedCommand(plan)&&isTransientPinnedLocalAiClaimDelay({
+    plan,device:a.device,code:computeVerdict.code,now:Date.now()
+   }))return json({ok:true,halted:false,command:null,
+     deferred_command:{id:r.id,code:computeVerdict.code}});
    const updated=await env.DB.prepare("UPDATE computer_commands SET status=?,finished_at=?,error_code=? WHERE id=? AND device_id=? AND status=?")
     .bind(COMPUTER_COMMAND_STATUS.FAILED,Date.now(),computeVerdict.code,r.id,a.device.id,"PENDING").run();
    if(!updated||updated.success===false||Number(updated.meta?.changes)!==1)

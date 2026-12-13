@@ -10,7 +10,7 @@ import {AUTONOMY_RUNTIME_LEASE_KEY} from './autonomy-runtime-lease.js';
 import {SINGLE_FLIGHT_AUTONOMY_JOB_SQL} from './provider-exhaustion-rotation.js';
 import {MAINTENANCE_FENCE_ID} from '../maintenance/maintenance-gate.js';
 import {planSha256} from '../portability/atomic-dispatch.mjs';
-import {evaluateQueuedOptionalComputeClaim,supportsMax2ObservedCpuGuard} from '../devices/companion-compute-admission.js';
+import {evaluateQueuedOptionalComputeClaim,supportsMax2ObservedCpuGuard,isTransientPinnedLocalAiClaimDelay} from '../devices/companion-compute-admission.js';
 
 const NOW_SQL="(CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER))";
 const sha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
@@ -98,8 +98,9 @@ export async function readMax2LocalTeacherCommandClaimFence({env,row,plan,now=Da
      metadata.remote_access_enabled!==true)
    return denied('MAX2_LOCAL_TEACHER_DEVICE_UNAVAILABLE');
   if(mode==='claim'){
-   if(!evaluateQueuedOptionalComputeClaim({plan,device,now}).ok)
-    return denied('MAX2_LOCAL_TEACHER_CPU_ADMISSION_REQUIRED');
+   const compute=evaluateQueuedOptionalComputeClaim({plan,device,now});
+   if(!compute.ok)return denied(isTransientPinnedLocalAiClaimDelay({plan,device,code:compute.code,now})
+    ?'MAX2_LOCAL_TEACHER_COMPUTE_WAIT':'MAX2_LOCAL_TEACHER_CPU_ADMISSION_REQUIRED');
   }else{
    // A running inference consumes the only light slot. Do not require
    // active_jobs=0 after the claim, but continue to verify owner consent.
