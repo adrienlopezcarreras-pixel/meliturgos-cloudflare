@@ -424,6 +424,19 @@ test('resource-stage preflight checks explicit identities, exact private service
     {name:'UNRELATED_SECRET',type:'secret_text',text:'not-for-output'}
   ]}};
   const check=(name,value)=>{const copy=structuredClone(settings);const b=copy.result.bindings.find(b=>b.name===name);if(b)Object.assign(b,value);else copy.result.bindings.push({name,...value});return copy;};
+  for(const [flag,subject,broker,code] of [
+    ['True',false,false,'RESOURCE_POWERSHELL_FLAG_INVALID'],
+    ['true',false,false,'RESOURCE_POWERSHELL_BOTH_MAPPINGS_MISSING'],
+    ['true',true,false,'RESOURCE_POWERSHELL_BROKER_MISSING'],
+    ['true',false,true,'RESOURCE_POWERSHELL_SUBJECT_MISSING'],
+    ['true',true,true,'RESOURCE_POWERSHELL_NOT_DISABLED'],
+    ['true','wrong',true,'RESOURCE_EXISTING_MAPPING_CONFLICT']
+  ]){
+    const partial=check('COMPANION_MCP_POWERSHELL_ENABLED',{type:'plain_text',text:flag});
+    if(subject)partial.result.bindings.push(plain('MCP_OAUTH_POWERSHELL_OWNER_SUB',subject===true?ids.expectedSubject:'private-fixture'));
+    if(broker)partial.result.bindings.push(plain('MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID',ids.expectedOwner));
+    assert.throws(()=>verifyResourceStageSettings(partial,ids),{message:code,code});
+  }
   assert.deepEqual(verifyResourceStageSettings(settings,ids),{resource_configuration_verified:true,resource_scope_enabled:false});
   assert.doesNotMatch(JSON.stringify(verifyResourceStageSettings(settings,ids)),/not-for-output|fixture-owner/);
   for(const [name,value,error] of [
@@ -433,7 +446,7 @@ test('resource-stage preflight checks explicit identities, exact private service
     ['MEL_PERMISSION_OWNER_ID',{text:'other'},'RESOURCE_OWNER_MISMATCH'],
     ['MCP_OAUTH_VALIDATION_MODE',{text:'introspection'},'RESOURCE_OAUTH_CONFIGURATION_MISMATCH'],
     ['COMPANION_MCP_DESKTOP_ENABLED',{text:'false'},'RESOURCE_EXISTING_ACCESS_NOT_PRESERVED'],
-    ['COMPANION_MCP_POWERSHELL_ENABLED',{type:'plain_text',text:'true'},'RESOURCE_POWERSHELL_NOT_DISABLED'],
+    ['COMPANION_MCP_POWERSHELL_ENABLED',{type:'plain_text',text:'true'},'RESOURCE_POWERSHELL_BOTH_MAPPINGS_MISSING'],
     ['MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID',{type:'plain_text',text:'other'},'RESOURCE_EXISTING_MAPPING_CONFLICT'],
     ['MCP_OAUTH_POWERSHELL_OWNER_SUB',{type:'plain_text',text:'other'},'RESOURCE_EXISTING_MAPPING_CONFLICT']
   ])assert.throws(()=>verifyResourceStageSettings(check(name,value),ids),new RegExp(error));
@@ -854,7 +867,7 @@ test('resource binding inheritance pins every unchanged binding to exact baselin
   assert.throws(()=>plan(altered(b=>b.push(b[0])),ids),/RESOURCE_BINDINGS_INVALID/);
   assert.throws(()=>plan(altered(b=>b.push({name:'OTHER',type:'inherit'})),ids),/RESOURCE_INHERITANCE_BINDING_INVALID/);
   assert.throws(()=>plan(altered(b=>b.push({name:' OTHER',type:'plain_text',text:'x'})),ids),/RESOURCE_INHERITANCE_BINDING_INVALID/);
-  assert.throws(()=>plan(altered(b=>b.find(x=>x.name===changes[0]).text='true'),ids),/RESOURCE_POWERSHELL_NOT_DISABLED/);
+  assert.throws(()=>plan(altered(b=>b.find(x=>x.name===changes[0]).text='true'),ids),/RESOURCE_POWERSHELL_BOTH_MAPPINGS_MISSING/);
   assert.throws(()=>plan(baseline,{...ids,expectedOwner:'other'}),/RESOURCE_OWNER_MISMATCH/);
 });
 

@@ -70,10 +70,17 @@ export function verifyResourceStageSettings(settings,{expectedSubject,expectedAc
   if(read('COMPANION_MCP_HTTP_ENABLED')!=='true'||read('COMPANION_MCP_DESKTOP_ENABLED')!=='true')
     throw fail('RESOURCE_EXISTING_ACCESS_NOT_PRESERVED');
   const flag=read('COMPANION_MCP_POWERSHELL_ENABLED',true);
-  if(flag!==undefined&&flag!=='false')throw fail('RESOURCE_POWERSHELL_NOT_DISABLED');
   const sub=read('MCP_OAUTH_POWERSHELL_OWNER_SUB',true);
   const owner=read('MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID',true);
   if((sub!==undefined&&sub!==expectedSubject)||(owner!==undefined&&owner!==expectedOwner))throw fail('RESOURCE_EXISTING_MAPPING_CONFLICT');
+  // The disabled baseline is mandatory even when both mappings match.
+  if(flag!==undefined&&flag!=='false'){
+    if(flag!=='true')throw fail('RESOURCE_POWERSHELL_FLAG_INVALID');
+    if(sub===undefined&&owner===undefined)throw fail('RESOURCE_POWERSHELL_BOTH_MAPPINGS_MISSING');
+    if(sub===undefined)throw fail('RESOURCE_POWERSHELL_SUBJECT_MISSING');
+    if(owner===undefined)throw fail('RESOURCE_POWERSHELL_BROKER_MISSING');
+    throw fail('RESOURCE_POWERSHELL_NOT_DISABLED');
+  }
   return {resource_configuration_verified:true,resource_scope_enabled:false};
 }
 
