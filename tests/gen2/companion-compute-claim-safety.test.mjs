@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {evaluateQueuedOptionalComputeClaim as check} from '../../src/devices/companion-compute-admission.js';
+import {evaluateQueuedOptionalComputeClaim as check,isTransientPinnedLocalAiClaimDelay} from '../../src/devices/companion-compute-admission.js';
 const now=1700000000000;
 const telemetry={observed_at:now-2000,cpu_percent:18,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:false,active_jobs:0};
 const device={halted:0,metadata:{local_compute_enabled:true,local_compute_profile:'light',engine_heartbeat_at:now-5000,local_compute_telemetry:telemetry}};
@@ -25,11 +25,36 @@ test('stale or revoked AI work never reaches Windows execution',()=>{
   'LOCAL_AI_REQUEST_EXPIRED','LOCAL_AI_LOCAL_COMPUTE_DISABLED','LOCAL_AI_COMPUTE_TELEMETRY_STALE',
   'LOCAL_AI_ENGINE_OFFLINE','LOCAL_AI_OWNER_HALT','LOCAL_AI_PLAN_INVALID','LOCAL_AI_REQUEST_EXPIRED']);
 });
+test('only transient CPU pressure defers an exact signed MAX2 command',()=>{
+ const plan={schema:'mel.sovereignty.local-command/v1',owner_authorized:true,internal_executor:true,
+  steps:[{action:'sovereignty.ai.invoke',payload:{local_only:true,model_digest:'a'.repeat(64),
+   required_compute_profile:'light',owner_inference_deadline_ms:now+110000}}]};
+ const green={halted:0,metadata:{remote_access_enabled:true,local_compute_enabled:true,
+  local_compute_profile:'light',local_only_ollama_contract:'v1',local_only_model_digest_contract:'v1',
+  engine_version:'1.5.49',max2_observed_cpu_guard_contract:'v2'}};
+ const check=(code,device=green,p=plan,time=now)=>isTransientPinnedLocalAiClaimDelay({plan:p,device,code,now:time});
+ for(const code of ['LOCAL_AI_COMPUTE_TELEMETRY_STALE','LOCAL_AI_COMPUTE_BUSY','LOCAL_AI_PC_CPU_BUSY',
+  'LOCAL_AI_INSUFFICIENT_FREE_RAM','LOCAL_AI_ENGINE_OFFLINE',
+  'MAX2_LOCAL_TEACHER_COMPUTE_WAIT','MAX2_LOCAL_COMMAND_COMPUTE_WAIT'])assert.equal(check(code),true,code);
+ for(const code of ['LOCAL_AI_OWNER_HALT','LOCAL_AI_LOCAL_COMPUTE_DISABLED','LOCAL_AI_REQUEST_EXPIRED',
+  'MAX2_LOCAL_COMMAND_AUTHORITY_REQUIRED','LOCAL_AI_STRICT_ENGINE_REQUIRED'])assert.equal(check(code),false,code);
+ const code='LOCAL_AI_COMPUTE_BUSY';
+ assert.equal(check(code,{...green,halted:1}),false,'STOP');
+ assert.equal(check(code,{...green,metadata:{...green.metadata,remote_access_enabled:false}}),false,'opt out');
+ assert.equal(check(code,{...green,metadata:{...green.metadata,local_compute_enabled:false}}),false,'compute opt out');
+ assert.equal(check(code,{...green,metadata:{...green.metadata,local_compute_profile:'off'}}),false,'owner profile');
+ assert.equal(check(code,{...green,metadata:{...green.metadata,local_only_model_digest_contract:null}}),false,'digest contract');
+ assert.equal(check(code,green,{...plan,owner_authorized:false}),false,'permission');
+ assert.equal(check(code,green,{...plan,steps:[{...plan.steps[0],payload:{...plan.steps[0].payload,local_only:false}}]}),false,'no fallback');
+ assert.equal(check(code,green,plan,now+110000),false,'expired');
+ assert.equal(check(code,green,plan,now-20000),false,'overlong');
+});
 function hasClaimFence(s){
  const fence=s.indexOf('const max2Claim=await readMax2LocalCommandClaimFence(');
  const call=s.indexOf('const computeVerdict=max2Claim.ok?evaluateQueuedOptionalComputeClaim(',fence+1);
+ const deferred=s.indexOf('if(isMax2PinnedCommand(plan)&&isTransientPinnedLocalAiClaimDelay({',call+1);
  const claim=s.indexOf('const update=await env.DB.prepare("UPDATE computer_commands SET status=?,claimed_at=?',call+1);
- if(!(fence>=0&&call>fence&&claim>call))return false;
+ if(!(fence>=0&&call>fence&&deferred>call&&claim>deferred))return false;
  const guard=s.slice(call,claim);
  const end=s.indexOf('.run();',claim);
  if(end<claim)return false;
