@@ -421,7 +421,11 @@ export async function handleCompanionMcp(request, deps) {
         }
       }
       if(name===POWERSHELL_EXEC_TOOL.name||name===POWERSHELL_WAIT_TOOL.name){
-        if(!powerShellAvailable(deps))return response(error(id,-32602,"POWERSHELL_OAUTH_SCOPE_REQUIRED"),403);
+        if(!powerShellAvailable(deps)){
+          const denied=response(error(id,-32602,"POWERSHELL_OAUTH_SCOPE_REQUIRED"),403);
+          if(deps.powerShellChallenge)denied.headers.set("WWW-Authenticate",deps.powerShellChallenge());
+          return denied;
+        }
         const submit=name===POWERSHELL_EXEC_TOOL.name;
         if(!(submit?validMcpPowerShellSubmit(args):validMcpPowerShellLookup(args)))return response(error(id,-32602,"Invalid arguments"),400);
         try{
