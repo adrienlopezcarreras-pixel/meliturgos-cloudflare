@@ -1,0 +1,26 @@
+name: Companion distribution inventory CI
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/companion-distribution-inventory-ci.yml'
+      - '.github/workflows/full-candidate-ci.yml'
+      - '.github/workflows/deploy-cloudflare-release.yml'
+      - 'scripts/stage-approved-companion-engine.py'
+      - 'scripts/verify-windows-release-package.py'
+      - 'tests/windows/test_signed_deployment_input.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: companion-distribution-inventory-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Qualify Companion distribution inventory contracts
+        run: python3 -m unittest discover -s tests/windows -p test_signed_deployment_input.py -v
