@@ -68,7 +68,12 @@ class SignedDeploymentInputTest(unittest.TestCase):
         self.assertFalse(candidate.exists())
         self.assertEqual(source.read_bytes(), self.original)
         self.assertEqual(other.read_bytes(), b"untouched")
-        self.assertEqual(inventory, module.verify.inventory_digest(module.verify.source_inventory(dist)))
+        self.assertEqual(inventory, module.verify.inventory_digest(module.verify.source_inventory(dist, engine_withdrawn=True)))
+        with self.assertRaisesRegex(ValueError, "WINDOWS_PACKAGE_DIST_ENGINE_MISSING"):
+            module.verify.source_inventory(dist)
+        candidate.write_bytes(self.original)
+        with self.assertRaisesRegex(ValueError, "WINDOWS_PACKAGE_DIST_ENGINE_NOT_WITHDRAWN"):
+            module.verify.source_inventory(dist, engine_withdrawn=True)
 
     def test_withdraw_refuses_changed_candidate(self):
         assets = self.path.parent / "assets"
