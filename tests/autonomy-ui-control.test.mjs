@@ -74,7 +74,7 @@ test('one visible MAX2 button sends only a bounded launch request, then stops th
    jfetch:async(url,opts)=>{calls.push({url,method:opts.method});return {ok:true,control,runtime_configuration};},
    autonomyAction:async(button,url,body)=>{calls.push({url,body:JSON.parse(JSON.stringify(body))});}};
   runInNewContext(html.slice(start,end),ctx);await topMax.onclick();
-  assert.deepEqual(calls,[{url:'/api/gen2/autonomy/state',method:'GET'},
+  assert.deepEqual(calls,[{url:'/api/gen2/autonomy/state?view=launch',method:'GET'},
    {url:'/api/gen2/autonomy/max',body:active?{enabled:false}:{enabled:true,max2_one_click:true,max2_observed_control_version:42,max2_observed_control_revision:43}}]);
  }
 });
@@ -89,4 +89,33 @@ test('a stale start/stop label cannot send a mutation after state changes',async
   jfetch:async()=>({ok:true,runtime_configuration,control:{paused:false,max_autonomy:true,max2_one_click_intent:{}}}),
   autonomyAction:async()=>{writes++;}});
  await topMax.onclick();assert.equal(writes,0);
+});
+
+test('MAX2 launch recovers from dashboard failure but fails closed when authenticated state is lost',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const html=await(await onRequestGet()).text();
+ const start=html.indexOf('let autonomyControl={paused:true,max_autonomy:false');
+ const end=html.indexOf('function autonomyCycleFeedback(',start);
+ assert.ok(start>=0&&end>start);
+ const nodes=new Map();
+ const qs=id=>{if(!nodes.has(id))nodes.set(id,{classList:{toggle(){}},disabled:true,textContent:''});return nodes.get(id)};
+ const control={paused:true,max_autonomy:false,owner_control_version:42,updated_at:43};
+ let mode='ready';const reads=[];
+ const ctx={qs,document:{querySelector:()=>null},isReleaseAutonomyPause:()=>false,
+  jfetch:async(url)=>{reads.push(url);
+   if(url==='/api/gen2/autonomy/state')throw Error('dashboard timeout');
+   if(url==='/api/gen2/autonomy/state?view=launch'&&mode!=='lost')
+     return {ok:true,control,runtime_configuration:{engine:'MAX2_ONLY',disabled_reason:mode==='veto'?'MAX2_LOCAL_RUNTIME_DISABLED':null}};
+   throw Error('state unavailable');
+  }};
+ const refresh=runInNewContext(html.slice(start,end)+';loadAutonomy',ctx);
+ await refresh();
+ assert.deepEqual(reads,['/api/gen2/autonomy/state','/api/gen2/autonomy/state?view=launch']);
+ assert.equal(qs('#melFullMax').disabled,false);
+ mode='veto';await refresh();
+ assert.equal(qs('#melFullMax').disabled,true);
+ assert.match(qs('#max2LaunchFeedback').textContent,/MAX2_LOCAL_RUNTIME_DISABLED/);
+ mode='lost';await refresh();
+ assert.equal(qs('#melFullMax').disabled,true);
+ assert.match(qs('#max2LaunchFeedback').textContent,/état authentifié du moteur non reçu/);
 });
