@@ -286,6 +286,9 @@ jobs:
           git checkout -B candidate/release-ci-head "$EXPECTED_SHA"
           npm test
 
+      - name: Qualify Companion distribution inventory contracts
+        run: python3 -m unittest discover -s tests/windows -p test_signed_deployment_input.py
+
       - name: Build critical MEL code bundle
         shell: bash
         run: |
