@@ -133,10 +133,17 @@ async function requeueInvalidInspection({env,job,repository,runtimeLeaseOwner,si
  const result=job?.result_json,history=result?.teacher_bridge_history??[];
  const records=result?.[field]??[],retries=result?.[archiveField]??[];
  const security=request?.security;
- const reason=security?.no_secret_exposure==='[REDACTED]'?'TEACHER_SECURITY_FLAG_REDACTED':
-   security?.no_secret_exposure===true&&security.candidate_only===true&&security.no_destructive_d1===true&&
+ // Previously the bridge sanitizer removed the no_secret_exposure key even
+ // when the canonical constructor had produced the required boolean. Only
+ // untouched runtime-created requests with no receipt may be retired.
+ const otherSecurityValid=security?.candidate_only===true&&security.no_destructive_d1===true&&
    security.zero_added_cost===true&&security.production_deploy_allowed===false&&
-   request?.spec?.candidate_only===true&&request.spec.zero_added_cost===true&&
+   request?.spec?.candidate_only===true&&request.spec.zero_added_cost===true;
+ const flagMissing=security&&typeof security==='object'&&!Array.isArray(security)&&
+   !Object.hasOwn(security,'no_secret_exposure');
+ const reason=security?.no_secret_exposure==='[REDACTED]'?'TEACHER_SECURITY_FLAG_REDACTED':
+   otherSecurityValid&&flagMissing?'TEACHER_SECURITY_FLAG_STRIPPED':
+   otherSecurityValid&&security.no_secret_exposure===true&&
    !hasUsableMax2TeacherInspection(request.inspection,request.candidate?.repository,request.target_sha)?
    'TEACHER_CODE_EVIDENCE_INCOMPLETE':null;
  if(!isMax2LocalTeacherRequest(job)||job.status!=='WAITING_TEACHER'||

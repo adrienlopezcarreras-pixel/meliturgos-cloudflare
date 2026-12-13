@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createTeacherReviewRequest} from '../../src/teachers/teacher-request.js';
+import {queueRuntimeTeacherRequest} from '../../src/teachers/runtime-teacher-bridge.js';
 import {sqliteD1} from '../helpers/sqlite-d1.mjs';
 import {D1DevJobRepository} from '../../src/dev/d1-dev-job-repository.js';
 import {ensureCompanionSovereigntyTables} from '../../src/portability/companion-sovereignty-executor.js';
@@ -70,19 +71,20 @@ test('existing in-budget Teacher inputs stay identical and oversized mandatory e
  r.objective='"'.repeat(1500);
  assert.equal(buildLocalTeacherMessages(j),null);
 });
-async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer,terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false}={}){
+async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer,terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false}={}){
  const db=sqliteD1();
  try{
   const at=Date.now(),canonical=new D1DevJobRepository(db),j=waiting();
-  if(redacted||incompleteInspection){
+  if(redacted||stripped||incompleteInspection){
    const b=j.result_json.teacher_bridge;
    b.request.version=2;b.request.provenance.source='MEL_RUNTIME_CRON';
    if(redacted)b.request.security.no_secret_exposure='[REDACTED]';
+   if(stripped)delete b.request.security.no_secret_exposure;
    if(incompleteInspection)b.request.inspection.evidence=[{kind:'CODE_READ_FAILED',path:'src/test.js',code:'READ_UNAVAILABLE'}];
    b.evidence.runtime_generated=true;
    if(receipt)j.result_json.max2_local_teacher_receipts=[{requestId:b.request.request_id}];
    if(archivedRetry)j.result_json.max2_local_teacher_retry_archive=[{receipt:{requestId:b.request.request_id},reason:'TERMINAL_FAILURE'}];
-   if(alreadyRequeued)j.result_json.teacher_bridge_history=[{request:{request_id:'older-review'},stale_reason:incompleteInspection?'TEACHER_CODE_EVIDENCE_INCOMPLETE':'TEACHER_SECURITY_FLAG_REDACTED'}];
+   if(alreadyRequeued)j.result_json.teacher_bridge_history=[{request:{request_id:'older-review'},stale_reason:incompleteInspection?'TEACHER_CODE_EVIDENCE_INCOMPLETE':stripped?'TEACHER_SECURITY_FLAG_STRIPPED':'TEACHER_SECURITY_FLAG_REDACTED'}];
   }
   if(missingBridge)delete j.result_json.teacher_bridge;
   if(bridgeState!==null)j.result_json.teacher_bridge.status=bridgeState;
@@ -251,6 +253,45 @@ test('real Teacher request constructor retains only a boolean security assertion
   b.request=make(flag);
   assert.notEqual(b.request.security.no_secret_exposure,true);
   assert.equal(buildLocalTeacherMessages(j),null);
+ }
+});
+test('canonical queue keeps only the Teacher boolean and never persists secret values',async()=>{
+ const db=sqliteD1();
+ try{
+  const seed=waiting(),repo=new D1DevJobRepository(db);
+  const created=await repo.create({id:seed.id,requested_by:'mel-autonomy',goal:objective,optional_context:{roadmap_id:'TEST-LOCAL-TEACHER'}});
+  const planning=await repo.update(created.id,{status:'COUNCIL_COMPLETE',plan_json:seed.plan_json},{expected:created});
+  const request=structuredClone(seed.result_json.teacher_bridge.request);
+  request.security.token='do-not-store';
+  request.security.nested={private_key:'do-not-store'};
+  await queueRuntimeTeacherRequest(repo,created.id,request,seed.result_json.teacher_bridge.evidence,{expected:planning});
+  const persisted=await repo.get(created.id),security=persisted.result_json.teacher_bridge.request.security;
+  assert.equal(persisted.status,'WAITING_TEACHER');
+  assert.equal(security.no_secret_exposure,true);
+  assert.equal(security.token,undefined);
+  assert.equal(security.nested?.private_key,undefined);
+  assert.ok(buildLocalTeacherMessages(persisted));
+ }finally{db.close();}
+});
+test('stripped historic runtime Teacher assertion archives only untouched requests and never dispatches',()=>fixture(async f=>{
+ const before=await f.canonical.get(f.job.id);
+ const out=await f.run();
+ assert.equal(out.kind,'LOCAL_TEACHER_STALE_ARCHIVED',JSON.stringify(out));
+ assert.equal(f.dispatches(),0);
+ const after=await f.canonical.get(f.job.id);
+ assert.equal(after.status,'QUEUED');
+ assert.equal(after.result_json.teacher_bridge,null);
+ assert.deepEqual(after.result_json.teacher_bridge_history.at(-1).request,before.result_json.teacher_bridge.request);
+ assert.equal(after.result_json.teacher_bridge_history.at(-1).stale_reason,'TEACHER_SECURITY_FLAG_STRIPPED');
+},{stripped:true}));
+test('stripped historic flag cannot bypass STOP, missing delegation, receipt or prior recovery',async()=>{
+ for(const opts of [{stop:true},{withIntent:false},{receipt:true},{archivedRetry:true},{alreadyRequeued:true}]){
+  await fixture(async f=>{
+   const before=await f.canonical.get(f.job.id),out=await f.run();
+   assert.equal(out.advanced,false,JSON.stringify(out));
+   assert.equal(f.dispatches(),0);
+   assert.deepEqual((await f.canonical.get(f.job.id)).result_json,before.result_json);
+  },{...opts,stripped:true});
  }
 });
 test('legacy redacted untouched request is archived and requeued with no model call',()=>fixture(async f=>{
