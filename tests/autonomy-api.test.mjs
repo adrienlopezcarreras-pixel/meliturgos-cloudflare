@@ -335,6 +335,28 @@ test('MAX2_ONLY rejects an explicit metered cutover even with both flags enabled
  assert.equal(options.autonomyControlState.control,null);assert.equal(calls,0);
 });
 
+test('lightweight MAX2 launch state requires owner auth and does not enumerate jobs or run admission', async () => {
+  const f=fixture();
+  const env={...f.env,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_DEPLOYED_GIT_SHA:CANDIDATE_HEAD_SHA,
+    MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true'};
+  const url='http://mel/api/gen2/autonomy/state?view=launch';
+  const options={repository:new Proxy({}, {get(){throw Error('must not enumerate jobs');}}),
+    fetchImpl:async()=>{throw Error('must not fetch or invoke');},prepareLaunch:async()=>{throw Error('must not prepare launch');}};
+  const denied=await maybeHandleAutonomyApi(new Request(url),env,options);
+  assert.equal(denied.status,401);
+  const response=await maybeHandleAutonomyApi(new Request(url,{headers:{authorization:authHeader()}}),env,options);
+  assert.equal(response.status,200);
+  assert.equal(response.headers.get('cache-control'),'no-store');
+  const body=await response.json();
+  assert.deepEqual(Object.keys(body).sort(),['control','ok','runtime_configuration']);
+  assert.equal(body.ok,true);
+  assert.ok(body.control);
+  assert.equal(body.runtime_configuration.engine,'MAX2_ONLY');
+  assert.equal(body.runtime_configuration.disabled_reason,null);
+  assert.equal(body.runtime_configuration.local_execution_proven,false);
+  assert.equal(f.aiCalls.length,0);
+});
+
 test('authenticated state observes MAX2 configuration without starting a cycle', async () => {
   for (const [flags, reason] of [[{},'MAX2_RUNTIME_DISABLED'],[{MEL_MAX2_RUNTIME_ENABLED:'true'},'MAX2_LOCAL_RUNTIME_DISABLED'],[{MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true'},null]]) {
     const f=fixture();
