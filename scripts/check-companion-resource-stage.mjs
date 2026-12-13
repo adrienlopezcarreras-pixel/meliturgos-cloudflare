@@ -124,27 +124,29 @@ export function planResourceStageTransition({phase,expected,observation,proof}={
   const live=observation.resourceVersion;
   if(live!==baseline&&live!==candidate)return deny('RESOURCE_CONCURRENT_DEPLOYMENT_MANUAL_REVIEW');
   const consistent=observation.authVersion===issuerVersion&&observation.sha===sha;
+  const matchesAttempt=proof?.candidateVersion===candidate&&proof?.previousVersion===baseline&&
+    proof?.authVersion===issuerVersion&&proof?.sha===sha;
   if(phase==='recover'){
     if(live===baseline)return deny(consistent&&observation.mode==='auth-only'?'RESOURCE_BASELINE_RESTORED':'RESOURCE_BASELINE_REQUIRES_REVIEW');
     // Never plan a rollback merely from seeing the candidate: require a receipt
     // of this exact attempt from the trusted future publication adapter.
-    if(proof?.promotionReceiptVerified!==true||proof?.candidateVersion!==candidate||
-       proof?.previousVersion!==baseline||proof?.sha!==sha)return deny('RESOURCE_PROMOTION_RECEIPT_REQUIRED');
+    if(!consistent)return deny('RESOURCE_BASELINE_CHANGED');
+    if(proof?.promotionReceiptVerified!==true||!matchesAttempt)return deny('RESOURCE_PROMOTION_RECEIPT_REQUIRED');
     return {action:'restore',fromVersion:candidate,toVersion:baseline,
       requireAtomicVersionFence:true,requirePostRestoreProof:true,activation_approved:false};
   }
   if(!consistent)return deny('RESOURCE_BASELINE_CHANGED');
   if(phase==='verify'){
     if(live!==candidate||observation.mode!=='enabled'||proof?.postDeploymentVerified!==true||
-       proof?.candidateVersion!==candidate||proof?.sha!==sha)
+       !matchesAttempt)
       return deny('RESOURCE_POSTDEPLOY_PROOF_REQUIRED');
     return {action:'complete',reason:'RESOURCE_METADATA_VERIFIED',activation_approved:false,execution_verified:false};
   }
   if(live!==baseline||observation.mode!=='auth-only')return deny('RESOURCE_BASELINE_CHANGED');
   if(proof?.ownerApprovalVerified!==true||proof?.bindingDeltaVerified!==true||
      proof?.codeIdentityVerified!==true||proof?.secretPreservationVerified!==true||
-     proof?.atomicVersionFenceAvailable!==true||proof?.candidateVersion!==candidate||
-     proof?.previousVersion!==baseline||proof?.authVersion!==issuerVersion||proof?.sha!==sha)
+     proof?.assetContentVerified!==true||proof?.durableDataVerified!==true||
+     proof?.runtimeMetadataVerified!==true||proof?.atomicVersionFenceAvailable!==true||!matchesAttempt)
     return deny('RESOURCE_PROMOTION_PROOFS_REQUIRED');
   return {action:'promote',fromVersion:baseline,toVersion:candidate,
     requireAtomicVersionFence:true,requirePostDeployProof:true,activation_approved:false};
