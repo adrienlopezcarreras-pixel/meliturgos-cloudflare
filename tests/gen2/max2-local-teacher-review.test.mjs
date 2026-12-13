@@ -37,6 +37,18 @@ test('local Teacher requires exact inspected candidate and cannot accept bare or
   JSON.stringify({...answer,publish:true}),JSON.stringify({...answer,verdict:'APPROVED'})])
    assert.equal(parseLocalTeacherVerdict(bad),null);
 });
+test('local Ollama JSON fenced verdicts are accepted only without surrounding commentary',()=>{
+ for(const prefix of ['```json\n','```JSON\r\n','```\n']){
+  const wrapped=prefix+JSON.stringify(answer)+'\n```';
+  assert.deepEqual(parseLocalTeacherVerdict(wrapped),answer);
+ }
+ for(const bad of [
+  'Review: ```json\n'+JSON.stringify(answer)+'\n```',
+  '```json\n'+JSON.stringify(answer)+'\n```\nApproved',
+  '```javascript\n'+JSON.stringify(answer)+'\n```',
+  '```json\n'+JSON.stringify({...answer,publish:true})+'\n```',
+ ]) assert.equal(parseLocalTeacherVerdict(bad),null);
+});
 test('oversize optional inspection paths are compacted without changing objective, SHA or prior review',()=>{
  const j=waiting(),r=j.result_json.teacher_bridge.request;
  r.objective='A'.repeat(1450);
