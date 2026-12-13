@@ -154,3 +154,29 @@ test('status-only OAuth reads the bound device registry without exposing credent
   assert.equal(status.devices[0].name, 'Windows PC');
   assert.equal(Object.hasOwn(status.devices[0], 'token'), false);
 });
+
+test('only an explicit denied PowerShell call on a configured resource challenges for additional consent', async () => {
+  const {POWERSHELL_RESOURCE:resource}=await import('../src/companion-auth/powershell-scope.js');
+  const settings={...env,MCP_RESOURCE_URL:resource,COMPANION_MCP_POWERSHELL_ENABLED:'true',
+    MCP_OAUTH_VALIDATION_MODE:'service-binding',AUTH_SERVER:{validateToken:async()=>null},
+    MELITURGOS_USER:'fixture',MCP_OAUTH_POWERSHELL_OWNER_SUB:env.MCP_OAUTH_OWNER_SUB,
+    MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID:'fixture'};
+  const call=(name,config=settings,url=resource)=>handleAuthenticatedCompanionMcp(
+    new Request(url,request(name?'tools/call':'tools/list',name?{name}:undefined)),
+    config,owner(['companion:status','companion:control']),callbacks);
+  const list=await call();
+  assert.equal(list.status,200);
+  assert.equal(list.headers.get('www-authenticate'),null);
+  assert.doesNotMatch(await list.text(),/powershell/i);
+  for(const name of ['mel_companion_powershell_exec','mel_companion_powershell_wait']){
+    const denied=await call(name);
+    assert.equal(denied.status,403);
+    assert.equal(denied.headers.get('www-authenticate'),
+      'Bearer error="insufficient_scope", scope="companion:status companion:control companion:powershell", resource_metadata="'+new URL('/.well-known/oauth-protected-resource/mcp',resource).href+'"');
+    for(const result of [await call(name,{...settings,MCP_OAUTH_POWERSHELL_OWNER_SUB:'other'}),
+      await call(name,settings,resource+'?other=1'),await call(name,{...settings,COMPANION_MCP_POWERSHELL_ENABLED:'false'})]){
+      assert.equal(result.status,403);
+      assert.equal(result.headers.get('www-authenticate'),null);
+    }
+  }
+});

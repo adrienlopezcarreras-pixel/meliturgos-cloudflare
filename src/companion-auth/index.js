@@ -158,6 +158,10 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
       if (!powerShellAuthorizationAllowed(this.env, authRequest)) {
         return Response.redirect(authorizationErrorRedirect(authRequest, 'invalid_scope'), 302);
       }
+      if (this.env.COMPANION_MCP_POWERSHELL_ENABLED === 'true' && authRequest.resource === resource) {
+        console.info('companion_oauth_request', authRequest.scope.includes(POWERSHELL_SCOPE)
+          ? 'powershell_requested' : 'powershell_not_requested');
+      }
       if (!authRequest.scope.includes(POWERSHELL_SCOPE) && githubLoginReady(this.env) && url.searchParams.get('prompt') !== 'consent') {
         const remember = await rememberConsentOptions(this.env);
         if (await api.isConsentRemembered(request, authRequest, remember)) {

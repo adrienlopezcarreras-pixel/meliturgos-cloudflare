@@ -27,6 +27,12 @@ test('PowerShell requires explicit browser-bound approval and sends the matching
   store.set('client:fixture',JSON.stringify({clientId:'fixture',redirectUris:['https://client.test/cb'],tokenEndpointAuthMethod:'none',responseTypes:['code']}));
   const verifier='v'.repeat(43);
   const clientChallenge=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))).toString('base64url');
+  const logs=t.mock.method(console,'info',()=>{});
+  const ordinary=new URLSearchParams({client_id:'fixture',redirect_uri:'https://client.test/cb',resource,
+    scope:'companion:status companion:control',state:'private-state',response_type:'code',code_challenge:clientChallenge,code_challenge_method:'S256'});
+  const basic=await worker.fetch(new Request(issuer+'/authorize?'+ordinary));
+  assert.equal(basic.status,200);
+  assert.doesNotMatch(await basic.text(),/approve-powershell/);
   const approve=async decision=>{
     const query=new URLSearchParams({client_id:'fixture',redirect_uri:'https://client.test/cb',resource,
       scope:scope.join(' '),state:'client-state',response_type:'code',code_challenge:clientChallenge,code_challenge_method:'S256'});
@@ -38,6 +44,10 @@ test('PowerShell requires explicit browser-bound approval and sends the matching
     return worker.fetch(new Request(issuer+'/authorize',{method:'POST',headers:{cookie:cookie(headers)},body:new URLSearchParams({handle,decision})}));
   };
   const denied=await approve('deny');
+  assert.deepEqual(logs.mock.calls.map(call=>call.arguments),[
+    ['companion_oauth_request','powershell_not_requested'],
+    ['companion_oauth_request','powershell_requested']
+  ]);
   assert.equal(denied.status,302);
   assert.equal(new URL(denied.headers.get('location')).searchParams.get('error'),'access_denied');
   assert.equal((await approve('approve')).status,403);

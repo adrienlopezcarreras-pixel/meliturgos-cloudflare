@@ -1,3 +1,4 @@
+import { configuredPowerShellPrincipal, POWERSHELL_SCOPE, POWERSHELL_RESOURCE } from '../companion-auth/powershell-scope.js';
 import { readCompanionStatusFromD1 } from './companion-mcp-d1-status.js';
 import { submitPowerShellForMcp, lookupPowerShellForMcp } from './computer-companion-api.js';
 import { handleCompanionMcp } from './companion-mcp-readonly.js';
@@ -60,7 +61,17 @@ export async function handleAuthenticatedCompanionMcp(
   // Match the exact resource required by the command and result adapters.
   const powerShellAuthorized = verified && request.url === env?.MCP_RESOURCE_URL && env?.COMPANION_MCP_POWERSHELL_ENABLED === 'true' &&
     identity.scopes?.includes('companion:powershell') && !!identity.powerShellPrincipal;
+  // Never challenge ordinary requests for optional privileges. Only a denied
+  // explicit call can signal insufficient_scope to a step-up capable client.
+  const challengeAllowed = !powerShellAuthorized && request.url === POWERSHELL_RESOURCE &&
+    Array.isArray(identity.scopes) && identity.scopes.includes('companion:status') &&
+    !identity.scopes.includes(POWERSHELL_SCOPE) && configuredPowerShellPrincipal(env);
   const handlers = {
+    powerShellChallenge: challengeAllowed ? () => {
+      const scopes = ['companion:status', ...(controlAuthorized ? ['companion:control'] : []), POWERSHELL_SCOPE];
+      const metadata = new URL('/.well-known/oauth-protected-resource/mcp', POWERSHELL_RESOURCE);
+      return 'Bearer error="insufficient_scope", scope="' + scopes.join(' ') + '", resource_metadata="' + metadata.href + '"';
+    } : undefined,
     authorizedOwner: true,
     controlAuthorized,
     powerShellAuthorized,
