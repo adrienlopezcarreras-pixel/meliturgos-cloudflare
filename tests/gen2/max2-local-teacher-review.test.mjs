@@ -540,3 +540,31 @@ test('historic expiry is reclassified only with exact immutable terminal command
   {...row,plan_json:plan_json+' '},{...row,result_json:'{}'},{...row,finished_at:100},
   {...row,error_code:'SIGNATURE_REJECTED'}])assert.equal(await read(value),entry);
 });
+
+
+test('new owner grant may retire only a proven old-grant terminal expiry, never reuse its verdict',()=>fixture(async f=>{
+ const {planSha256}=await import('../../src/portability/atomic-dispatch.mjs');
+ assert.equal((await f.run()).kind,'LOCAL_TEACHER_RETRY_ARCHIVED');
+ const j=await f.canonical.get(f.job.id),old=j.result_json.max2_local_teacher_retry_archive[0].receipt;
+ const row=await f.db.prepare('SELECT plan_json FROM computer_commands WHERE id=?').bind(old.commandId).first();
+ const plan=JSON.parse(row.plan_json);
+ const createdAt=Date.now()-110000,deadlineAt=createdAt+105000,finishedAt=deadlineAt+1;
+ plan.steps[0].payload.owner_inference_deadline_ms=deadlineAt;
+ const planJson=JSON.stringify(plan);
+ const record={...old,identity:{...old.identity,workerSha:'f'.repeat(40),ownerControlVersion:old.identity.ownerControlVersion-1},
+  deadlineAt,planDigest:await planSha256(planJson)};
+ await f.db.prepare("UPDATE computer_commands SET plan_json=?,created_at=?,claimed_at=NULL,finished_at=?,result_json=NULL,error_code=? WHERE id=?")
+  .bind(planJson,createdAt,finishedAt,'SIGNATURE_REJECTED',record.commandId).run();
+ await f.canonical.update(j.id,{result_json:{...j.result_json,max2_local_teacher_receipts:[record],max2_local_teacher_retry_archive:[]}},{expected:j});
+ assert.equal((await f.run()).code,'MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED');
+ assert.equal(f.dispatches(),1);
+ await f.db.prepare('UPDATE computer_commands SET error_code=? WHERE id=?')
+  .bind('MAX2_LOCAL_TEACHER_EXPIRED_NOT_CLAIMED',record.commandId).run();
+ const out=await f.run();
+ assert.equal(out.kind,'LOCAL_TEACHER_RETRY_ARCHIVED',JSON.stringify(out));
+ const saved=await f.canonical.get(j.id);
+ assert.equal(saved.status,'WAITING_TEACHER');
+ assert.deepEqual(saved.result_json.max2_local_teacher_retry_archive[0].receipt,record);
+ assert.equal(saved.result_json.max2_local_teacher_retry_archive[0].proof.errorCode,'MAX2_LOCAL_TEACHER_EXPIRED_NOT_CLAIMED');
+ assert.equal(f.dispatches(),1,'retirement is not a replay or an approval');
+},{terminalStatus:'FAILED'}));

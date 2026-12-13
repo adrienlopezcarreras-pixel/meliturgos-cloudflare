@@ -359,11 +359,27 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
   async function observe(){
    const {j,record}=await current();
    if(!record)return wait('MAX2_LOCAL_TEACHER_RECEIPT_ABSENT');
-   if(!await authorized(j)||record.schema!=='mel.max2.local-teacher-receipt/v1'||!same(record.identity,identity)||record.requestDigest!==requestDigest||
+   if(!await authorized(j)||record.schema!=='mel.max2.local-teacher-receipt/v1'||record.requestDigest!==requestDigest||
       !id(record.commandId)||!id(record.sessionId)||!digest(record.planDigest)||
       !Number.isSafeInteger(record.deadlineAt))return wait('MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED');
    const row=await db.prepare('SELECT status,session_id,plan_json,result_json,created_at,claimed_at,finished_at,error_code FROM computer_commands WHERE id=? AND device_id=? LIMIT 1')
     .bind(record.commandId,spec.deviceId).first();
+   // An exact-SHA release revokes the previous grant. It cannot turn a
+   // historical response into an approval under the new grant. Only a
+   // proven never-claimed, terminal expiry may be retired under freshly
+   // authorized control, with its original receipt and bounded budget.
+   if(!same(record.identity,identity)){
+    if(!row||!Number.isSafeInteger(row.finished_at)||row.finished_at>Date.now())
+     return wait('MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED');
+    const entry={schema:'mel.max2.local-teacher-retry/v1',receipt:record,reason:'TERMINAL_FAILURE',
+      proof:{createdAt:row.created_at,claimedAt:row.claimed_at,finishedAt:row.finished_at}};
+    const verified=await recoverArchivedTeacherExpiry({db,entry,identity,requestDigest});
+    if(verified===entry)return wait('MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED');
+    const head=await readHead();
+    if(!head)return wait('MAX2_LOCAL_TEACHER_CANDIDATE_UNVERIFIED');
+    if(head!==identity.candidateSha)return archiveStale(j,head);
+    return archiveRetry(j,record,verified.reason,verified.proof);
+   }
    if(!row){
     // Expired RESERVED can prove no queue insertion; mere absence cannot.
     const raw=await db.prepare('SELECT state_json FROM mel_sovereignty_runtime_state WHERE id=?')
