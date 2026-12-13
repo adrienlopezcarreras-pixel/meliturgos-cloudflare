@@ -1,6 +1,6 @@
 import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { stableProductionVersionId } from './read-production-provenance.mjs';
@@ -41,6 +41,14 @@ export function uploadedAuthVersion(output) {
   return records[0].version_id;
 }
 
+export function authUploadManifest(config,dashboard){
+  const {powerShellFlagPresent,...manifest}=config;
+  const vars={...config.vars};
+  if(powerShellFlagPresent===false && vars.COMPANION_MCP_POWERSHELL_ENABLED==='false')
+    delete vars.COMPANION_MCP_POWERSHELL_ENABLED;
+  return {...manifest,...dashboard,main:resolve(manifest.main),vars};
+}
+
 export async function publishAuthRefresh({inspect,discovery,upload,inspectCandidate,activate,active,verify,restore,stagePowerShell=false}) {
   if(typeof stagePowerShell!=='boolean') throw fail('AUTH_STAGE_MODE_INVALID');
   if(typeof inspectCandidate!=='function') throw fail('AUTH_CANDIDATE_INSPECTION_REQUIRED');
@@ -49,7 +57,7 @@ export async function publishAuthRefresh({inspect,discovery,upload,inspectCandid
     throw fail('AUTH_REFRESH_BASELINE_INVALID');
   if(!(await discovery()).ok) throw fail('AUTH_DISCOVERY_BASELINE_FAILED');
   const candidateConfig=stagePowerShell
-    ? {...original.config,vars:{...original.config.vars,COMPANION_MCP_POWERSHELL_ENABLED:'true'}}
+    ? {...original.config,...(Object.hasOwn(original.config,'powerShellFlagPresent')?{powerShellFlagPresent:true}:{}),vars:{...original.config.vars,COMPANION_MCP_POWERSHELL_ENABLED:'true'}}
     : original.config;
   const candidate=await upload(candidateConfig);
   if(!versionPattern.test(candidate || '') || candidate===original.previousVersion) throw fail('AUTH_CANDIDATE_INVALID');
@@ -78,7 +86,7 @@ export async function publishAuthRefresh({inspect,discovery,upload,inspectCandid
 }
 
 if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
-  let scratch, ownsConfig=false;
+  let scratch;
   try {
     // Independent workflow checks also validate actor, exact main SHA and approval.
     const stageMode=process.env.AUTH_SCOPE_STAGE || 'false';
@@ -89,14 +97,16 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
         !/^[a-f0-9]{40}$/.test(process.env.GITHUB_SHA || '') ||
         process.env.EXPECTED_SHA!==process.env.GITHUB_SHA) throw fail('AUTH_PUBLICATION_NOT_APPROVED');
     const template=JSON.parse(readFileSync(new URL('../wrangler.companion-auth.jsonc',import.meta.url),'utf8'));
-    const creds={accountId:process.env.CLOUDFLARE_ACCOUNT_ID,apiToken:process.env.CLOUDFLARE_API_TOKEN};
+    const creds={privatePublication:true,accountId:process.env.CLOUDFLARE_ACCOUNT_ID,apiToken:process.env.CLOUDFLARE_API_TOKEN};
     const checkDashboard=dashboardGuard(creds);
     let dashboard;
     const inspect=async()=>{
-      dashboard=await checkDashboard();
       const snapshot=await inspectAuthRefresh(template,creds);
       if(snapshot.previousVersion!==process.env.AUTH_PREPARED_VERSION)
         throw fail('AUTH_REFRESH_BASELINE_CHANGED');
+      // Compare only with the serving version before upload. A staged candidate
+      // can subsequently change the latest Dashboard bindings before promotion.
+      dashboard=await checkDashboard(dashboard ? undefined : authUploadManifest(snapshot.config,{}).vars);
       return snapshot;
     };
     const discovery=()=>inspectPowerShellDiscovery('disabled',globalThis.fetch,{requireDesktop:stagePowerShell});
@@ -107,11 +117,11 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
       return stableProductionVersionId(await res.json());
     };
     scratch=mkdtempSync(join(tmpdir(),'companion-auth-version-'));
-    const configPath='.companion-auth-publish.json';
+    const configPath=join(scratch,'worker.json');
     const run=(args,env=process.env)=>{
       const phase=args[0]==='rollback'?'ROLLBACK':args[1]==='upload'?'UPLOAD':'PROMOTION';
       try {
-        return execFileSync('node_modules/.bin/wrangler',args,{env,stdio:['ignore','pipe','pipe'],timeout:120000,maxBuffer:2*1024*1024});
+        return execFileSync('node_modules/.bin/wrangler',args,{env:{...env,WRANGLER_LOG_PATH:scratch,WRANGLER_LOG_SANITIZE:'true',WRANGLER_SEND_METRICS:'false'},stdio:['ignore','pipe','pipe'],timeout:120000,maxBuffer:2*1024*1024});
       } catch(error) {
         const code='AUTH_WRANGLER_'+phase+'_'+classifyAuthWranglerFailure(error);
         console.error(code);
@@ -121,8 +131,8 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
     const result=await publishAuthRefresh({
       inspect,discovery,stagePowerShell,
       upload:config=>{
-        writeFileSync(configPath,JSON.stringify({...config,...dashboard}),{flag:'wx',mode:0o600});
-        ownsConfig=true;
+        const manifest=authUploadManifest(config,dashboard);
+        writeFileSync(configPath,JSON.stringify(manifest),{flag:'wx',mode:0o600});
         const receipt=join(scratch,'upload.jsonl');
         // Validate the actual candidate, including the stage flag. Keep the full
         // revision in the message without relying on version tag length limits.
@@ -157,6 +167,5 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
     process.exitCode=1;
   }finally{
     if(scratch)rmSync(scratch,{recursive:true,force:true});
-    if(ownsConfig)rmSync('.companion-auth-publish.json',{force:true});
   }
 }

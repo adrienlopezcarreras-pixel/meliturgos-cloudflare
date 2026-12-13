@@ -83,10 +83,36 @@ export function authVersionSettings(body,versionId){
     compatibility_flags:runtime.compatibility_flags??[]}};
 }
 
-export async function inspectAuthVersion(template,{versionId,expectedPowerShell=false,...credentials}={}){
+// Only the guarded publisher may use this complete view. Never print it or
+// serialize it into the workflow's ordinary preparation file or artifacts.
+export function privateAuthVariables(bindings) {
+  if (!Array.isArray(bindings)) fail('AUTH_VARIABLE_SNAPSHOT_INVALID');
+  const vars=new Map();
+  for(const item of bindings){
+    if(item?.type!=='plain_text') continue;
+    const {name,text}=item;
+    if(typeof name!=='string' || !/^[a-zA-Z_][a-zA-Z0-9_]{0,255}$/.test(name) ||
+       Object.hasOwn(Object.prototype,name) || name==='prototype' || vars.has(name) ||
+       typeof text!=='string') fail('AUTH_VARIABLE_SNAPSHOT_INVALID');
+    if(/(?:^|_)(?:SECRET|PASSWORD|TOKEN|CREDENTIALS?|PRIVATE_KEY|API_KEY)(?:_|$)/i.test(name))
+      fail('AUTH_SENSITIVE_PLAINTEXT_REVIEW');
+    vars.set(name,text);
+  }
+  return Object.fromEntries([...vars.keys()].sort().map(key=>[key,vars.get(key)]));
+}
+
+export async function inspectAuthVersion(template,{versionId,expectedPowerShell=false,privatePublication=false,...credentials}={}){
   if(!versionPattern.test(versionId||''))fail('AUTH_VERSION_ID_INVALID');
   const get=authReader(credentials);
-  return prepareAuthRefreshConfig(template,authVersionSettings(await get('/versions/'+versionId),versionId),{expectedPowerShell});
+  const settings=authVersionSettings(await get('/versions/'+versionId),versionId);
+  const config=prepareAuthRefreshConfig(template,settings,{expectedPowerShell});
+  if(privatePublication===true){
+    const vars=privateAuthVariables(settings.result.bindings);
+    config.powerShellFlagPresent=Object.hasOwn(vars,'COMPANION_MCP_POWERSHELL_ENABLED');
+    delete vars.COMPANION_MCP_POWERSHELL_ENABLED;
+    config.vars={...vars,COMPANION_MCP_POWERSHELL_ENABLED:String(expectedPowerShell)};
+  }
+  return config;
 }
 
 export async function inspectAuthRefresh(template,{expectedPowerShell=false,...credentials}={}){

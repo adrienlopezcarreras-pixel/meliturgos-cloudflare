@@ -1,3 +1,4 @@
+import { privateAuthVariables } from './prepare-companion-auth-release.mjs';
 // Service-level settings are separate from immutable version bindings.
 // Never copy arbitrary dashboard fields, bindings, destinations or credentials.
 const fail = code => { throw Object.assign(new Error(code), {code}); };
@@ -23,7 +24,7 @@ function readObservability(value, section='root') {
   return result;
 }
 
-export async function authDashboardSettings({accountId,apiToken,fetchImpl=fetch}) {
+export async function authDashboardSettings({accountId,apiToken,fetchImpl=fetch},expectedVars) {
   if (!/^[0-9a-f]{32}$/i.test(accountId || '') || !apiToken) fail('AUTH_READ_CREDENTIALS_MISSING');
   async function get(path) {
     const response=await fetchImpl('https://api.cloudflare.com/client/v4/accounts/'+accountId+'/workers/'+path,{
@@ -45,6 +46,12 @@ export async function authDashboardSettings({accountId,apiToken,fetchImpl=fetch}
   if(typeof environment!=='string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(environment))
     fail('AUTH_DASHBOARD_ENVIRONMENT_INVALID');
   const path='services/mel-companion-auth/environments/'+environment;
+  if(expectedVars!==undefined){
+    const remote=privateAuthVariables(await get(path+'/bindings'));
+    if(Object.keys(remote).length!==Object.keys(expectedVars).length ||
+       Object.keys(remote).some(key=>!Object.hasOwn(expectedVars,key) || remote[key]!==expectedVars[key]))
+      fail('AUTH_DASHBOARD_VARIABLE_DRIFT');
+  }
   const [detail,subdomain]=await Promise.all([get(path),get(path+'/subdomain')]);
   const runtime=detail.script;
   if(!runtime || typeof runtime!=='object' || Array.isArray(runtime))
@@ -66,8 +73,8 @@ export async function authDashboardSettings({accountId,apiToken,fetchImpl=fetch}
 // The same snapshot must still be current before traffic can change.
 export function dashboardGuard(credentials) {
   let baseline;
-  return async () => {
-    const current=await authDashboardSettings(credentials);
+  return async expectedVars => {
+    const current=await authDashboardSettings(credentials,expectedVars);
     if (baseline && JSON.stringify(current)!==JSON.stringify(baseline))
       fail('AUTH_DASHBOARD_CHANGED');
     baseline=current;
