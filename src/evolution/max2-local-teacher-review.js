@@ -73,6 +73,30 @@ export async function recoverArchivedTeacherExpiry({db,entry,identity,requestDig
  }catch{return entry;}
 }
 
+// A rotated grant cannot validate an old verdict. It can only settle an exact,
+// expired, never-claimed command belonging to the same immutable request.
+// The existing PENDING CAS still decides whether the command is retired.
+async function matchesExpiredHistoricalPending({row,record,identity,requestDigest,now=Date.now()}){
+ try{
+  const old=record?.identity;
+  if(record?.schema!=='mel.max2.local-teacher-receipt/v1'||record.requestId!==identity.requestId||
+     record.requestDigest!==requestDigest||!digest(requestDigest)||!id(record.commandId)||!id(record.sessionId)||
+     !digest(record.planDigest)||!exactSha(old?.workerSha)||!Number.isSafeInteger(old.ownerControlVersion)||
+     old.ownerControlVersion<=0||!['jobId','requestId','candidateSha','model','modelDigest','deviceId','inputDigest'].every(k=>old[k]===identity[k])||
+     row?.status!=='PENDING'||row.session_id!==record.sessionId||row.claimed_at!==null||
+     row.finished_at!==null||row.result_json!==null||!Number.isSafeInteger(row.created_at)||row.created_at<=0||
+     !Number.isSafeInteger(record.deadlineAt)||record.deadlineAt<=row.created_at||
+     record.deadlineAt>row.created_at+120000||!Number.isSafeInteger(now)||now<record.deadlineAt||
+     typeof row.plan_json!=='string'||await planSha256(row.plan_json)!==record.planDigest)return false;
+  const plan=JSON.parse(row.plan_json),step=plan.steps?.[0],p=step?.payload;
+  return plan.schema==='mel.sovereignty.local-command/v1'&&plan.owner_authorized===true&&
+     plan.internal_executor===true&&plan.steps?.length===1&&step.action==='sovereignty.ai.invoke'&&
+     p?.local_only===true&&p.required_compute_profile==='light'&&p.model===identity.model&&
+     p.model_digest===identity.modelDigest&&p.owner_inference_deadline_ms===record.deadlineAt&&
+     await planSha256(JSON.stringify({messages:p.messages,max_tokens:p.max_tokens}))===identity.inputDigest;
+ }catch{return false;}
+}
+
 export function localTeacherEnabled(env){return env?.MEL_AUTONOMY_ENGINE==='MAX2_ONLY'&&env?.MEL_MAX2_LOCAL_TEACHER_ENABLED==='true';}
 
 function usableTeacherPaths(inspection,repository,sha){
@@ -369,6 +393,14 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
    // proven never-claimed, terminal expiry may be retired under freshly
    // authorized control, with its original receipt and bounded budget.
    if(!same(record.identity,identity)){
+    // An expired pending command from the preceding grant may otherwise remain
+    // permanently unverified. Settle only its exact never-claimed row, then
+    // reconcile the terminal expiry under the existing bounded budget next tick.
+    if(await matchesExpiredHistoricalPending({row,record,identity,requestDigest})){
+     if(!await authorized(j))return wait('MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED');
+     const retired=await expireUnclaimedMax2TeacherReceipt({db,row,record,deviceId:spec.deviceId});
+     return wait(retired?'MAX2_LOCAL_TEACHER_EXPIRED_NOT_CLAIMED':'MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN');
+    }
     if(!row||!Number.isSafeInteger(row.finished_at)||row.finished_at>Date.now())
      return wait('MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED');
     const entry={schema:'mel.max2.local-teacher-retry/v1',receipt:record,reason:'TERMINAL_FAILURE',
