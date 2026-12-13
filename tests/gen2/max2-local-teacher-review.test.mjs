@@ -117,6 +117,8 @@ async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=an
    const rows=(await db.prepare("SELECT * FROM computer_commands WHERE status='PENDING'").all()).results;
    for(const row of rows){
     dispatches++;const plan=JSON.parse(row.plan_json);
+    const window=plan.steps[0].payload.owner_inference_deadline_ms-row.created_at;
+    assert.ok(window>=100000&&window<=110000,`Teacher CPU-light inference window ${window}`);
     const persisted=await canonical.get(j.id);
     assert.equal(persisted.result_json.max2_local_teacher_receipts.filter(r=>r.commandId===row.id).length,1);
     assert.equal(plan.steps[0].payload.local_only,true);assert.equal(plan.steps[0].payload.model_digest,modelDigest);
