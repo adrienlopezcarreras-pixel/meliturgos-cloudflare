@@ -699,3 +699,47 @@ test('only the canonical main synchronizer listens to main push and calls protec
  assert.match(release,/github\.event_name == 'workflow_call'.*inputs\.reconcile_only == true/);
  for(const key of ['MEL_REQUIRE_PROTECTED_REFS','MEL_SKIP_ALREADY_ATTEMPTED_SHA','MEL_RELEASE_BATCH_WINDOW_MS'])assert.ok(release.split('\n').find(line=>line.includes(key+':')).includes('inputs.reconcile_only == true'));
 });
+
+
+// Regression: a successful or failed OAuth maintenance run must not count as
+// the exact-SHA MEL deployment. Real failed deploys still never auto-retry.
+test('OAuth-only completion does not suppress the actual MEL release', async () => {
+  const { reconcileDueRelease } = await import('../scripts/mel-release-reconcile-needed.mjs');
+  const now=1797177600000;
+  for (const mode of ['oauth-failure','oauth-success','main-failure','unknown','incomplete','batched']) {
+    const oauth=mode.startsWith('oauth')||mode==='batched';
+    const row={id:501,event:'workflow_dispatch',head_sha:MAIN_SHA,status:'completed',
+      conclusion:mode==='oauth-success'?'success':'failure',
+      created_at:new Date(now-(mode==='batched'?1000:7200000)).toISOString()};
+    const jobs=[
+      {name:'deploy',status:'completed',conclusion:oauth||mode==='incomplete'?'skipped':'failure'},
+      {name:'Prepare or publish owner-approved OAuth Worker refresh',status:'completed',conclusion:mode==='unknown'?'skipped':row.conclusion},
+    ];
+    let releaseSha=MAIN_SHA;
+    const posts=[];
+    const fakeFetch=async(url,request)=>{
+      const path=new URL(url).pathname;
+      const response=body=>({ok:true,status:200,json:async()=>body});
+      if(path.endsWith('/branches/main'))return response({protected:true,commit:{sha:MAIN_SHA}});
+      if(path.endsWith('/branches/'+RELEASE_BRANCH))return response({protected:true,commit:{sha:releaseSha}});
+      if(path.endsWith('/actions/workflows/deploy-cloudflare-release.yml/runs'))return response({workflow_runs:[row]});
+      if(path.endsWith('/actions/runs/501/jobs'))return response({total_count:mode==='incomplete'?3:2,jobs});
+      if(path.endsWith('/actions/workflows/mel-autonomous-production-release.yml/runs'))return response({workflow_runs:[]});
+      if(path.endsWith('/dispatches')){posts.push(JSON.parse(request.body));return {ok:true,status:204};}
+      throw Error('UNEXPECTED:'+path);
+    };
+    const accepted=oauth&&mode!=='batched';
+    const result=await requestAutonomousRelease({token:'TEST_ONLY',fetchImpl:fakeFetch,
+      requireProtectedRefs:true,completedReleaseSha:MAIN_SHA,completedReleaseRunId:'501',
+      skipPreviouslyCompletedSha:true,batchWindowMs:3600000,now});
+    assert.equal(result.accepted,accepted,mode);
+    if(accepted){
+      assert.equal(posts[0].inputs.owner_max_autorelease,'false');
+      assert.equal(posts[0].inputs.expected_sha,MAIN_SHA);
+    }
+    const reconcile=await reconcileDueRelease({proof:{ok:true,max_autonomy:true,paused:false},
+      token:'TEST_ONLY',fetchImpl:fakeFetch,now});
+    assert.equal(reconcile.requested,accepted,mode);
+    assert.equal(posts.length,accepted?2:0,mode);
+  }
+});

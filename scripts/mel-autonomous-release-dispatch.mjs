@@ -13,7 +13,23 @@ export function assertNoActiveDeploy(runs) {
   }
 }
 
-export async function requestAutonomousRelease({ token, fetchImpl = fetch, repo = REPO, requireProtectedRefs = false, completedReleaseSha = '', skipPreviouslyCompletedSha = false, batchWindowMs = 0, fullR2Backup = false, now = Date.now(), sleepImpl = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+// A completed OAuth-only workflow shares the production lane, but has not
+// attempted to deploy MEL. Exclude it only with positive job-level proof;
+// unknown, incomplete or cancelled history retains the existing dedup fence.
+export async function isAuthOnlyCompletedReleaseRun(row, api) {
+  if (row?.event !== 'workflow_dispatch' || row.status !== 'completed' ||
+      !Number.isSafeInteger(row.id) || row.id <= 0 ||
+      !['success','failure'].includes(row.conclusion)) return false;
+  const body = await api('/actions/runs/' + row.id + '/jobs?per_page=100');
+  if (!Array.isArray(body?.jobs) || body.total_count !== body.jobs.length) return false;
+  const deploy = body.jobs.filter(job => job.name === 'deploy');
+  const auth = body.jobs.filter(job => job.name === 'Prepare or publish owner-approved OAuth Worker refresh');
+  return deploy.length === 1 && auth.length === 1 &&
+    deploy[0].status === 'completed' && deploy[0].conclusion === 'skipped' &&
+    auth[0].status === 'completed' && ['success','failure'].includes(auth[0].conclusion);
+}
+
+export async function requestAutonomousRelease({ token, fetchImpl = fetch, repo = REPO, requireProtectedRefs = false, completedReleaseSha = '', completedReleaseRunId = '', skipPreviouslyCompletedSha = false, batchWindowMs = 0, fullR2Backup = false, now = Date.now(), sleepImpl = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
   if (repo !== REPO) throw new Error('UNEXPECTED_RELEASE_REPOSITORY');
   if (typeof token !== 'string' || !token) throw new Error('GH_TOKEN_REQUIRED');
   const base = 'https://api.github.com/repos/' + repo;
@@ -38,7 +54,7 @@ export async function requestAutonomousRelease({ token, fetchImpl = fetch, repo 
   // never trigger an infinite chain of identical deployments.
   const completedSha = String(completedReleaseSha || '').trim();
   if (completedSha && !SHA40.test(completedSha)) throw new Error('COMPLETED_RELEASE_SHA_INVALID');
-  if (completedSha && completedSha === mainSha) {
+  if (completedSha && completedSha === mainSha && !completedReleaseRunId) {
     return { accepted:false, reason:'NO_NEW_MAIN_SINCE_COMPLETED_RELEASE', main_sha:mainSha, release_branch:RELEASE_BRANCH };
   }
   const release = await api('/branches/' + RELEASE_BRANCH);
@@ -76,6 +92,18 @@ export async function requestAutonomousRelease({ token, fetchImpl = fetch, repo 
       blocking_run_status: ['queued', 'in_progress', 'waiting', 'pending', 'requested'].includes(String(active?.status || '').toLowerCase()) ? String(active.status).toLowerCase() : 'unknown',
     };
   }
+  // Only the exact triggering OAuth-only run can waive the same-SHA catch-up
+  // shortcut. A missing or ambiguous receipt remains a completed attempt.
+  const currentRuns = releaseRuns.filter(row => row?.head_sha === mainSha && row.status === 'completed');
+  const authOnlyIds = new Set();
+  for (const row of currentRuns) {
+    if (await isAuthOnlyCompletedReleaseRun(row, api)) authOnlyIds.add(String(row.id));
+  }
+  if (completedSha === mainSha && !authOnlyIds.has(String(completedReleaseRunId))) {
+    return { accepted:false, reason:'NO_NEW_MAIN_SINCE_COMPLETED_RELEASE', main_sha:mainSha, release_branch:RELEASE_BRANCH };
+  }
+  const mainAttempts = currentRuns.filter(row => !authOnlyIds.has(String(row.id)));
+
   // Unattended requests keep releases batched: at most one per window.
   const window = Number(batchWindowMs) || 0;
   if (window > 0 && releaseRuns.some(row => !Number.isFinite(Date.parse(row?.created_at || '')))) {
@@ -87,19 +115,13 @@ export async function requestAutonomousRelease({ token, fetchImpl = fetch, repo 
   // A previous completed attempt for the latest SHA means a catch-up event
   // must not schedule a duplicate after that SHA failed. A manual dispatch
   // remains possible for an intentional, supervised retry.
-  if ((completedSha || skipPreviouslyCompletedSha) && releaseRuns.some(row =>
-    row?.head_sha === mainSha &&
-    row?.status === 'completed'
-  )) {
+  if ((completedSha || skipPreviouslyCompletedSha) && mainAttempts.length > 0) {
     return { accepted:false, reason:'LATEST_MAIN_ALREADY_ATTEMPTED', main_sha:mainSha, release_branch:RELEASE_BRANCH };
   }
   // The release ref alone is not proof of a completed production deployment.
   // A prior pointer update can succeed while the subsequent confirmation or
   // workflow dispatch fails. Only a successful exact-SHA release is current.
-  const alreadyReleased = releaseRuns.some(row =>
-    row?.head_sha === mainSha &&
-    row?.status === 'completed' && row?.conclusion === 'success'
-  );
+  const alreadyReleased = mainAttempts.some(row => row.conclusion === 'success');
   if (releaseSha === mainSha && alreadyReleased) {
     return { accepted: false, reason: 'ALREADY_CURRENT', main_sha: mainSha, release_branch: RELEASE_BRANCH };
   }
@@ -153,6 +175,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     token: process.env.GH_TOKEN || process.env.GITHUB_TOKEN,
     requireProtectedRefs: process.env.MEL_REQUIRE_PROTECTED_REFS === 'true',
     completedReleaseSha: process.env.MEL_CATCHUP_COMPLETED_SHA || '',
+    completedReleaseRunId: process.env.MEL_CATCHUP_COMPLETED_RUN_ID || '',
     skipPreviouslyCompletedSha: process.env.MEL_SKIP_ALREADY_ATTEMPTED_SHA === 'true',
     batchWindowMs: Number(process.env.MEL_RELEASE_BATCH_WINDOW_MS || 0),
     fullR2Backup: process.env.MEL_FULL_R2_BACKUP === 'true',
