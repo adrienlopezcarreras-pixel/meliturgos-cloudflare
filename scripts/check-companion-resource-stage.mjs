@@ -29,6 +29,16 @@ export async function resourcePreflightStep(stage,operation){
   }
 }
 
+// Avoid a repeated-group regexp on multi-megabyte Worker modules: V8 can
+// exhaust its regexp stack on otherwise valid base64. Canonical roundtrip
+// rejects whitespace, URL-safe variants, bad padding and nonzero pad bits.
+function decodeCanonicalModuleBase64(value){
+  if(typeof value!=='string'||value.length%4!==0)throw fail('RESOURCE_MODULE_INVALID');
+  const bytes=Buffer.from(value,'base64');
+  if(bytes.toString('base64')!==value)throw fail('RESOURCE_MODULE_INVALID');
+  return bytes;
+}
+
 const resource='https://meliturgos.adrien-lopezcarreras.workers.dev/mcp';
 const issuer='https://mel-companion-auth.adrien-lopezcarreras.workers.dev';
 const validId=value=>typeof value==='string' && value.length>0 && value.length<=80 &&
@@ -156,11 +166,9 @@ export function verifyResourceStageModules(baseline,candidate,{baselineVersion,c
     for(const entry of value.modules){
       if(typeof entry?.name!=='string'||!entry.name||modules.has(entry.name)||
         typeof entry.content_type!=='string'||!entry.content_type||
-        typeof entry.content_base64!=='string'||
-        !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(entry.content_base64))
+        typeof entry.content_base64!=='string')
         throw fail('RESOURCE_MODULE_INVALID');
-      const bytes=Buffer.from(entry.content_base64,'base64');
-      if(bytes.toString('base64')!==entry.content_base64)throw fail('RESOURCE_MODULE_INVALID');
+      const bytes=decodeCanonicalModuleBase64(entry.content_base64);
       modules.set(entry.name,{type:entry.content_type,bytes});
     }
     if(!modules.has(value.main_module)||modules.get(value.main_module).bytes.length===0)
@@ -246,10 +254,9 @@ export function summarizeResourceStagePreparation(version,betaVersion,identities
   for(const module of meta.modules){
     if(typeof module?.name!=='string'||!module.name||names.has(module.name)||
        typeof module.content_type!=='string'||!module.content_type||
-       typeof module.content_base64!=='string'||
-       !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(module.content_base64)||
-       Buffer.from(module.content_base64,'base64').toString('base64')!==module.content_base64)
+       typeof module.content_base64!=='string')
       throw fail('RESOURCE_MODULE_INVALID');
+    decodeCanonicalModuleBase64(module.content_base64);
     names.add(module.name);
   }
   const runtime=resources.script_runtime;
