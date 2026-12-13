@@ -300,6 +300,14 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
 
   if (isState) {
     if (request.method !== 'GET') return Response.json({ ok: false, code: 'METHOD_NOT_ALLOWED' }, { status: 405, headers: { allow: 'GET' } });
+    // The owner launch control must not depend on enumerating every roadmap job
+    // or on the local admission probe. Same authentication as the full state;
+    // this projection neither prepares a launch nor grants authorization.
+    if (url.searchParams.get('view') === 'launch') {
+      const control = await getAutonomyControl(env.DB, { memoryState: autonomyControlState });
+      return Response.json({ ok: true, control, runtime_configuration: readRuntimeConfiguration(env, control) },
+        { headers: { 'cache-control': 'no-store' } });
+    }
     const [state, localAdmission] = await Promise.all([
       getAutonomyState(env, { repository, autonomyControlState, roadmap }),
       max2OnlyRuntime(env) && !max2OnlyDisabledReason(env) ? readMax2LocalReleasePreflight(env) : null,
