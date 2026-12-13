@@ -98,8 +98,9 @@ export async function readMax2LocalTeacherCommandClaimFence({env,row,plan,now=Da
      metadata.remote_access_enabled!==true)
    return denied('MAX2_LOCAL_TEACHER_DEVICE_UNAVAILABLE');
   if(mode==='claim'){
-   if(!evaluateQueuedOptionalComputeClaim({plan,device,now}).ok)
-    return denied('MAX2_LOCAL_TEACHER_CPU_ADMISSION_REQUIRED');
+   const compute=evaluateQueuedOptionalComputeClaim({plan,device,now});
+   if(!compute.ok)return denied(isTransientPinnedLocalAiClaimDelay({plan,device,code:compute.code,now})
+    ?'MAX2_LOCAL_TEACHER_COMPUTE_WAIT':'MAX2_LOCAL_TEACHER_CPU_ADMISSION_REQUIRED');
   }else{
    // A running inference consumes the only light slot. Do not require
    // active_jobs=0 after the claim, but continue to verify owner consent.
