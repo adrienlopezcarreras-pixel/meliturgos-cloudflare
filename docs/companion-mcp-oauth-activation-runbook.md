@@ -148,3 +148,9 @@ Après le run 1602, comparer le même environnement avant et après envoi, y com
 Après npm ci, exécuter `node --test tests/companion-auth-github-workerd.test.mjs`. Le test utilise le fetch natif de workerd et un service sortant simulé. Workers rejette le mode de redirection error avant tout appel réseau. Pour les deux requêtes GitHub, conserver le mode manual et accepter uniquement HTTP 200 sans redirection. Vérifier le refus des redirections sur les deux endpoints.
 
 Après publication, confirmer une nouvelle connexion dans le client officiel et une lecture authentifiée du statut. Pour le diagnostic, relever uniquement l’heure, la version du Worker et le motif fixe companion_oauth_exchange ou companion_oauth_callback. Ne pas partager les URL, les paramètres de requête ou les événements complets.
+
+### Maintien du scope pendant les publications MEL ordinaires
+
+Laisser la variable GitHub Actions EXPECTED_COMPANION_POWERSHELL absente ou à false pendant la phase où seul le serveur OAuth annonce le scope. Cette variable exprime un état attendu et ne crée aucun droit. Seul le propriétaire peut décider de passer à true après activation indépendante et vérification des deux serveurs. Suspendre les publications ordinaires pendant cette transition. En cas de retour arrière coordonné, rétablir false avant de reprendre les publications ordinaires.
+
+En mode true, le workflow exige le contrôle du bureau et vérifie avant et après publication la découverte sur les deux serveurs et le refus HTTP 401 sans jeton. Pour valider la connexion, renouveler ensuite le consentement explicite dans le client officiel, vérifier la présence de mel_companion_powershell_exec et mel_companion_powershell_wait dans tools/list et confirmer que la connexion antérieure sans ce scope ne les reçoit pas. Si la découverte reste limitée à status et control, conserver la connexion existante et interrompre la validation.
