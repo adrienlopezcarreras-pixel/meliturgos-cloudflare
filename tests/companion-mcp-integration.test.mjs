@@ -167,7 +167,26 @@ test('only an explicit denied PowerShell call on a configured resource challenge
   const list=await call();
   assert.equal(list.status,200);
   assert.equal(list.headers.get('www-authenticate'),null);
-  assert.doesNotMatch(await list.text(),/powershell/i);
+  const consentName='mel_companion_request_powershell_consent';
+  const available=(await list.json()).result.tools;
+  assert.deepEqual(available.filter(t=>t.name.includes('powershell')).map(t=>t.name),[consentName]);
+  const consent=available.find(t=>t.name===consentName);
+  assert.deepEqual(consent.securitySchemes,consent._meta.securitySchemes);
+  const invoke=(args,config=settings,scopes=['companion:status','companion:control'])=>
+    handleAuthenticatedCompanionMcp(new Request(resource,request('tools/call',{name:consentName,arguments:args})),config,owner(scopes),callbacks);
+  for(const args of [{},{request_consent:false},{request_consent:true,command:'forbidden'}])
+    assert.equal((await invoke(args)).status,400);
+  const intent={request_consent:true};
+  const consentResult=(await (await invoke(intent)).json()).result;
+  assert.equal(consentResult.isError,true);
+  assert.match(consentResult._meta['mcp/www_authenticate'][0],/insufficient_scope.*companion:powershell/);
+  assert.equal((await invoke(intent,settings,['companion:status'])).status,403);
+  for(const config of [{...settings,COMPANION_MCP_POWERSHELL_ENABLED:'false'},
+      {...settings,MCP_OAUTH_POWERSHELL_OWNER_SUB:'wrong'}]){
+    assert.equal((await invoke(intent,config)).status,403);
+    assert.doesNotMatch(await (await call(null,config)).text(),/powershell/i);
+  }
+  assert.deepEqual((await (await call()).json()).result.tools,available);
   for(const name of ['mel_companion_powershell_exec','mel_companion_powershell_wait']){
     const denied=await call(name);
     assert.equal(denied.status,403);

@@ -1296,7 +1296,14 @@ test('scoped HTTP MCP PowerShell uses the existing exact owner ledger and never 
   assert.deepEqual(schema.required,Object.keys(args));
   const count=async()=>Number((await DB.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n);
   for(const e of [{...oauth,COMPANION_MCP_POWERSHELL_ENABLED:'false'},{...oauth,MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID:'wrong'},{...oauth,AUTH_SERVER:{validateToken:async()=>({...token,scope:['companion:status','companion:control']})}}]){
-   assert.equal((await rpc(e,'tools/list')).tools.some(t=>t.name.includes('powershell')),false);
+   const listed=(await rpc(e,'tools/list')).tools.map(t=>t.name);
+   assert.equal(listed.includes(exec)||listed.includes(wait),false);
+   assert.equal(listed.includes('mel_companion_request_powershell_consent'),e.AUTH_SERVER!==oauth.AUTH_SERVER);
+   if(e.AUTH_SERVER!==oauth.AUTH_SERVER){
+    const prompt=await rpc(e,'tools/call',{name:'mel_companion_request_powershell_consent',arguments:{request_consent:true}});
+    assert.equal(prompt.isError,true);
+    assert.equal(await count(),0);
+   }
    assert.equal((await submitPowerShellForMcp(request,e,args)).code,'POWERSHELL_OAUTH_SCOPE_REQUIRED');
   }
   assert.equal((await submitPowerShellForMcp(request,oauth,{...args,action:'other'})).code,'POWERSHELL_MCP_ARGUMENTS_INVALID');

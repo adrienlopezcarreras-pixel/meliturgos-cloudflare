@@ -324,11 +324,27 @@ function streamExpressEvents(id, args, observe, progressToken, signal) {
   return new Response(stream, { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-store" } });
 }
 
+// This tool only returns an OAuth challenge. A retry after consent cannot
+// reach any device handler, and the original token remains unchanged.
+const consentSchemes = [{type:"oauth2", scopes:["companion:status","companion:control","companion:powershell"]}];
+const CONSENT_TOOL = {
+  name:"mel_companion_request_powershell_consent",
+  description:"Only on the owner's explicit request, ask the client to show OAuth consent for Windows PowerShell. No command is accepted or executed. Approval must occur in the browser.",
+  securitySchemes:consentSchemes,
+  _meta:{securitySchemes:consentSchemes},
+  annotations:{readOnlyHint:false, destructiveHint:false, openWorldHint:true},
+  inputSchema:{type:"object",properties:{request_consent:{type:"boolean",enum:[true]}},
+    required:["request_consent"],additionalProperties:false}
+};
+function canRequestConsent(deps){
+  return deps.controlAuthorized===true && !powerShellAvailable(deps) && typeof deps.powerShellChallenge==="function";
+}
+
 function availableTools(deps) {
   const statusTools = typeof deps.readStatus === "function" ? [STATUS_TOOL] : [];
   const complete = deps.controlAuthorized === true &&
     ["observe", "act", "awaitProposal", "halt"].every(key => typeof deps[key] === "function");
-  return [...statusTools,...(complete?TOOLS:[]),...(powerShellAvailable(deps)?[POWERSHELL_EXEC_TOOL,POWERSHELL_WAIT_TOOL]:[])];
+  return [...statusTools,...(complete?TOOLS:[]),...(canRequestConsent(deps)?[CONSENT_TOOL]:[]),...(powerShellAvailable(deps)?[POWERSHELL_EXEC_TOOL,POWERSHELL_WAIT_TOOL]:[])];
 }
 
 async function toolInventory(deps) {
@@ -419,6 +435,16 @@ export async function handleCompanionMcp(request, deps) {
         } catch {
           return toolError(id, "COMPANION_STATUS_UNAVAILABLE");
         }
+      }
+      if(name===CONSENT_TOOL.name){
+        if(!canRequestConsent(deps))return response(error(id,-32602,"CONSENT_REQUEST_UNAVAILABLE"),403);
+        if(!exactKeys(args,["request_consent"])||args.request_consent!==true)
+          return response(error(id,-32602,"Invalid arguments"),400);
+        return response(result(id,{
+          isError:true,
+          content:[{type:"text",text:"Explicit OAuth consent required. No command was executed."}],
+          _meta:{"mcp/www_authenticate":[deps.powerShellChallenge()]}
+        }));
       }
       if(name===POWERSHELL_EXEC_TOOL.name||name===POWERSHELL_WAIT_TOOL.name){
         if(!powerShellAvailable(deps)){
