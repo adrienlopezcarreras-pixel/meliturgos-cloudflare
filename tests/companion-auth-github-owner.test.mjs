@@ -16,7 +16,7 @@ test('accepts only immutable GitHub owner ID', async () => {
   });
   assert.deepEqual(result, { userId: 'github%3A123456' });
   assert.equal(calls[0].url, 'https://api.github.com/user');
-  assert.equal(calls[0].options.redirect, 'error');
+  assert.equal(calls[0].options.redirect, 'manual');
   assert.equal(calls[0].options.headers.Accept, 'application/vnd.github+json');
   assert.equal(calls[0].options.headers.Authorization, 'Bearer ' + token);
 });

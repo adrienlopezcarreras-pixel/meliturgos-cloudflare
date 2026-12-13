@@ -15,7 +15,7 @@ test('exchanges code using GitHub token endpoint without URL secret leakage', as
   const result = await exchangeGitHubCode(code, verifier, env, async (url, options) => {
     assert.equal(url, 'https://github.com/login/oauth/access_token');
     assert.equal(options.method, 'POST');
-    assert.equal(options.redirect, 'error');
+    assert.equal(options.redirect, 'manual');
     assert.equal(options.body.get('client_secret'), env.GITHUB_OAUTH_CLIENT_SECRET);
     assert.equal(options.body.get('code_verifier'), verifier);
     return Response.json({ access_token: access, token_type: 'bearer' });

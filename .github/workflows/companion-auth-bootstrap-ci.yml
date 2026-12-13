@@ -67,6 +67,6 @@ jobs:
         if: steps.oauth_scope.outputs.full != 'false'
         run: |
           npm ci
-          node --test tests/companion-auth-consent-scopes.test.mjs
+          node --test tests/companion-auth-consent-scopes.test.mjs tests/companion-auth-github-workerd.test.mjs
           node --input-type=module -e "import fs from 'node:fs'; const p='wrangler.companion-auth.jsonc'; const c=JSON.parse(fs.readFileSync(p,'utf8')); c.kv_namespaces[0].id='00000000000000000000000000000000'; fs.writeFileSync('.companion-auth-build.json', JSON.stringify(c));"
           npx wrangler deploy --dry-run --config .companion-auth-build.json --outdir /tmp/companion-auth-dry-run
