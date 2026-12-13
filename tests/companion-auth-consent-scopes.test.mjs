@@ -37,6 +37,9 @@ test('PowerShell requires explicit browser-bound approval and sends the matching
     const handle=html.match(/name="handle" value="([^"]+)"/)[1];
     return worker.fetch(new Request(issuer+'/authorize',{method:'POST',headers:{cookie:cookie(headers)},body:new URLSearchParams({handle,decision})}));
   };
+  const denied=await approve('deny');
+  assert.equal(denied.status,302);
+  assert.equal(new URL(denied.headers.get('location')).searchParams.get('error'),'access_denied');
   assert.equal((await approve('approve')).status,403);
   const response=await approve('approve-powershell');
   assert.equal(response.status,302);
@@ -71,9 +74,23 @@ test('PowerShell requires explicit browser-bound approval and sends the matching
     grant_type:'authorization_code',code,code_verifier:verifier,client_id:'fixture',redirect_uri:'https://client.test/cb',resource
   })}));
   assert.equal(token.status,200);
-  const identity=await worker.validateToken(resource,(await token.json()).access_token);
+  const {access_token}=await token.json();
+  const identity=await worker.validateToken(resource,access_token);
   assert.deepEqual(identity.scope,scope);
   assert.equal(identity.userId,'github%3A123');
+  const {dispatchCompanionMcp}=await import('../src/devices/companion-mcp-integration.js');
+  const list=async (env,endpoint=resource)=>{
+    const response=await dispatchCompanionMcp(new Request(endpoint,{
+      method:'POST',headers:{authorization:'Bearer '+access_token,'content-type':'application/json'},
+      body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})
+    }),env);
+    assert.equal(response.status,200);
+    return (await response.json()).result.tools.map(tool=>tool.name);
+  };
+  assert.deepEqual(await list(settings),['mel_companion_status','mel_companion_powershell_exec','mel_companion_powershell_wait']);
+  assert.deepEqual(await list(settings,resource+'?other=1'),['mel_companion_status']);
+  assert.deepEqual(await list({...settings,COMPANION_MCP_POWERSHELL_ENABLED:'false'}),['mel_companion_status']);
+  assert.deepEqual(await list({...settings,MCP_OAUTH_POWERSHELL_OWNER_SUB:'github%3A456'}),['mel_companion_status']);
   assert.equal((await worker.fetch(callback())).status,400);
   assert.equal(upstream.mock.callCount(),2);
 });

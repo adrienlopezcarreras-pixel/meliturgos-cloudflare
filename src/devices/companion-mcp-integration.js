@@ -57,7 +57,8 @@ export async function handleAuthenticatedCompanionMcp(
     });
   }
 
-  const powerShellAuthorized = verified && env?.COMPANION_MCP_POWERSHELL_ENABLED === 'true' &&
+  // Match the exact resource required by the command and result adapters.
+  const powerShellAuthorized = verified && request.url === env?.MCP_RESOURCE_URL && env?.COMPANION_MCP_POWERSHELL_ENABLED === 'true' &&
     identity.scopes?.includes('companion:powershell') && !!identity.powerShellPrincipal;
   const handlers = {
     authorizedOwner: true,
