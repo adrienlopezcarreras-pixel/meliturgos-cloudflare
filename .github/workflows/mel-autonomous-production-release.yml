@@ -70,4 +70,5 @@ jobs:
           MEL_SKIP_ALREADY_ATTEMPTED_SHA: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_run' || inputs.reconcile_only == true) && 'true' || 'false' }}
           MEL_RELEASE_BATCH_WINDOW_MS: ${{ (github.event_name != 'workflow_dispatch' || inputs.reconcile_only == true) && '3600000' || '0' }}
           MEL_CATCHUP_COMPLETED_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
+          MEL_CATCHUP_COMPLETED_RUN_ID: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.id || '' }}
         run: node scripts/mel-autonomous-release-dispatch.mjs
