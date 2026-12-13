@@ -45,6 +45,9 @@ jobs:
         run: npm ci
       - name: Syntax
         run: npm run check
+      - name: Qualify Companion distribution inventory contracts
+        run: python3 -m unittest discover -s tests/windows -p test_signed_deployment_input.py
+
       - name: Full test suite
         shell: bash
         # Same bounded, source-pinned fixture pairs already qualified by Linux CI.
