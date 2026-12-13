@@ -9,6 +9,7 @@ import {SINGLE_FLIGHT_AUTONOMY_JOB_SQL} from './provider-exhaustion-rotation.js'
 import {MAINTENANCE_FENCE_ID} from '../maintenance/maintenance-gate.js';
 import {planSha256} from '../portability/atomic-dispatch.mjs';
 import {verifyWorkDag} from '../work/work-dag.js';
+import {readMax2LocalTeacherCommandClaimFence} from './max2-local-teacher-command-fence.js';
 import {createMax2LocalOperation} from './max2-local-step.js';
 import {evaluateQueuedOptionalComputeClaim,supportsMax2ObservedCpuGuard} from '../devices/companion-compute-admission.js';
 
@@ -37,6 +38,9 @@ export async function readMax2LocalCommandClaimFence({env,row,plan,now=Date.now(
      JSON.stringify(JSON.parse(row.plan_json))!==JSON.stringify(plan)||
      !Number.isSafeInteger(p.owner_inference_deadline_ms)||p.owner_inference_deadline_ms<=now)
    return reject('MAX2_LOCAL_COMMAND_INVALID');
+  // A preliminary local Teacher verdict precedes, and cannot require, an implementation cutover.
+  const teacher=await readMax2LocalTeacherCommandClaimFence({env,row,plan,now,mode});
+  if(teacher.matched)return teacher;
   const control=await db.prepare('SELECT status,last_seen,metadata_json FROM dev_bridge_state WHERE bridge_id=?')
    .bind('mel-autonomy-control').first();
   const g=normalizeMax2OwnerCutover(JSON.parse(control?.metadata_json||'{}').max2_cutover);
