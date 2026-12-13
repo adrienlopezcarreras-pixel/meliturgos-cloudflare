@@ -176,3 +176,20 @@ test('ordinary releases can preserve an independently enabled scope but cannot a
   assert.ok(wf.slice(end).includes('verify-production-companion-mcp.mjs "$EXPECTED_COMPANION_DESKTOP" "$EXPECTED_COMPANION_POWERSHELL"'));
   assert.doesNotMatch(wf,/--var .*COMPANION_MCP_POWERSHELL_ENABLED/);
 });
+
+test('release rejects scope drift before backup, Browser Companion or MEL writes', async () => {
+  const {verifyExistingPowerShellMode:check}=await import('../scripts/verify-production-companion-mcp.mjs');
+  const wf=readFileSync('.github/workflows/deploy-cloudflare-release.yml','utf8');
+  const guard=wf.indexOf('await verifyExistingPowerShellMode(process.env.EXPECTED_COMPANION_POWERSHELL)');
+  assert.ok(guard>0 && guard<wf.indexOf('Refresh current production backup') && guard<wf.indexOf('npx wrangler deploy'));
+  const mock=enabled=>async()=>Response.json({
+    resource:'https://meliturgos.adrien-lopezcarreras.workers.dev/mcp',
+    authorization_servers:['https://mel-companion-auth.adrien-lopezcarreras.workers.dev'],
+    scopes_supported:['companion:status',...(enabled?['companion:powershell']:[])]
+  });
+  for(const enabled of [true,false]){
+    await check(String(enabled),mock(enabled));
+    await assert.rejects(check(String(!enabled),mock(enabled)),/COMPANION_METADATA_MISMATCH/);
+  }
+  await assert.rejects(check('True',mock(true)),/MODE_INVALID/);
+});

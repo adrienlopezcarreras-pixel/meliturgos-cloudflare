@@ -5,10 +5,7 @@ const resource = 'https://meliturgos.adrien-lopezcarreras.workers.dev/mcp';
 const issuer = 'https://mel-companion-auth.adrien-lopezcarreras.workers.dev';
 const metadataUrl = new URL('/.well-known/oauth-protected-resource/mcp', resource).href;
 
-export async function verifyProductionCompanionMcp({ desktop, powerShell = false, request = fetch }) {
-  if (typeof desktop !== 'boolean' || typeof powerShell !== 'boolean') {
-    throw new Error('COMPANION_SCOPE_MODE_INVALID');
-  }
+async function checkMetadata(request, desktop, powerShell) {
   const metadata = await request(metadataUrl, {
     redirect: 'error', signal: AbortSignal.timeout(10_000)
   });
@@ -19,11 +16,23 @@ export async function verifyProductionCompanionMcp({ desktop, powerShell = false
       document.authorization_servers.length !== 1 || document.authorization_servers[0] !== issuer ||
       !Array.isArray(document.scopes_supported) ||
       !document.scopes_supported.includes('companion:status') ||
-      document.scopes_supported.includes('companion:control') !== desktop ||
+      (desktop !== undefined && document.scopes_supported.includes('companion:control') !== desktop) ||
       document.scopes_supported.includes('companion:powershell') !== powerShell) {
     throw new Error('COMPANION_METADATA_MISMATCH');
   }
+}
 
+// Desktop access can change during an approved release. PowerShell cannot.
+export async function verifyExistingPowerShellMode(mode, request = fetch) {
+  if (!['true','false'].includes(mode)) throw new Error('COMPANION_POWERSHELL_MODE_INVALID');
+  await checkMetadata(request, undefined, mode === 'true');
+}
+
+export async function verifyProductionCompanionMcp({ desktop, powerShell = false, request = fetch }) {
+  if (typeof desktop !== 'boolean' || typeof powerShell !== 'boolean') {
+    throw new Error('COMPANION_SCOPE_MODE_INVALID');
+  }
+  await checkMetadata(request, desktop, powerShell);
   const endpoint = await request(resource, {
     method: 'POST',
     redirect: 'error',

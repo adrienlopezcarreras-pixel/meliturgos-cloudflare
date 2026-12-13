@@ -259,6 +259,15 @@ jobs:
           node-version: '22'
           cache: npm
 
+      - name: Verify existing Companion scope before any production writes
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import {verifyExistingPowerShellMode} from './scripts/verify-production-companion-mcp.mjs';
+          await verifyExistingPowerShellMode(process.env.EXPECTED_COMPANION_POWERSHELL);
+          NODE
+
       - name: Install exact lockfile
         run: npm ci
 
