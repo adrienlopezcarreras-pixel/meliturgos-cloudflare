@@ -204,7 +204,7 @@ MAX_DIST_BYTES = 2 * 1024**3
 MAX_DIST_FILES = 20000
 
 
-def source_inventory(root):
+def source_inventory(root, *, engine_expected=True):
     """Bounded flat/recursive inventory, with no symlink or special-file reads."""
     require(root.is_dir() and not root.is_symlink(), "WINDOWS_PACKAGE_DIST_INVALID")
     entries = {}
@@ -234,7 +234,10 @@ def source_inventory(root):
                     (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns),
                     "WINDOWS_PACKAGE_DIST_CHANGED")
             entries[relative] = (size, digest)
-    require(ENGINE_NAME in entries, "WINDOWS_PACKAGE_DIST_ENGINE_MISSING")
+    if engine_expected:
+        require(ENGINE_NAME in entries, "WINDOWS_PACKAGE_DIST_ENGINE_MISSING")
+    else:
+        require(ENGINE_NAME not in entries, "WINDOWS_PACKAGE_DIST_ENGINE_NOT_WITHDRAWN")
     return entries
 
 
