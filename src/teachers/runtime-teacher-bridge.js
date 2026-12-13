@@ -51,9 +51,18 @@ export async function queueRuntimeTeacherRequest(repository, jobId, request, evi
   }
 
   const result = job.result_json && typeof job.result_json === 'object' ? { ...job.result_json } : {};
+  const sanitizedRequest = clean(request);
+  // The boolean is an assertion, not a credential. The generic sanitizer
+  // strips its name because it contains 'secret', leaving local Teacher
+  // permanently WAITING_TEACHER. Preserve only this single boolean at the
+  // top-level security object; keep every actual secret key redacted.
+  if (typeof request.security?.no_secret_exposure === 'boolean' &&
+      sanitizedRequest?.security && !Array.isArray(sanitizedRequest.security)) {
+    sanitizedRequest.security.no_secret_exposure = request.security.no_secret_exposure;
+  }
   const state = {
     status: 'WAITING_TEACHER',
-    request: clean(request),
+    request: sanitizedRequest,
     evidence: clean(evidence),
     review: null,
     queued_at: new Date().toISOString(),
