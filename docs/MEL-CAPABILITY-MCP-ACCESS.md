@@ -59,3 +59,19 @@ The existing production MEL configuration sets `MEL_OWNER_PERSONAL_AGENT=true` a
 ## Limits
 
 This provides parity with MEL's *currently configured and authorized CapabilityBus*, not automatic parity with every ChatGPT connector. A service that is not connected/configured in MEL remains unavailable. Disabling the MEL flag leaves the existing Companion status/control/PowerShell routes available according to their own scopes; it does not switch them off. Per-capability permissions and approval policies remain authoritative. Credential setup, external OAuth consent and production deployment are separate release steps.
+
+## MEL owner access audit
+
+The Gen2 runtime also registers `access.audit`, a non-destructive diagnostic that reports:
+
+- the effective owner permission set after `CAPABILITY_PERMISSIONS` and `MEL_OWNER_PERSONAL_AGENT` are applied;
+- Google, Microsoft and Yahoo connector credential status, granted scopes, expiry and refreshability from MEL's own encrypted D1 OAuth vault;
+- live Pipedream connected-app names and healthy account count when `probe_pipedream=true`;
+- GitHub and Cloudflare configuration flags, Companion binding readiness, and CapabilityBus entries blocked by missing permissions or unavailable providers.
+
+It does not return OAuth access/refresh tokens, client secrets, passwords, account IDs or raw provider responses. It does not create, refresh, rewrite or revoke a credential or Permission Broker grant. A first read of an existing D1 vault may issue idempotent `CREATE TABLE IF NOT EXISTS` schema checks. Use `probe_pipedream=false` for a no-network snapshot.
+
+A configured OAuth client secret or stored token is not proof that the external provider currently accepts an API request. This audit reports credential presence/last-known state; provider-specific health probes and actual operations are separate evidence. A Pipedream account is marked connected only when the live accounts endpoint returns it as healthy.
+
+The diagnostic is available through the Gen2 runtime as `access.audit` and, after owner OAuth consent, through the MCP inventory. It does not change `MEL_CAPABILITY_MCP_ENABLED` or activate the new MCP scope.
+
