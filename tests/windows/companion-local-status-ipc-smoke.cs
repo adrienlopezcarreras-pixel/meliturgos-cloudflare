@@ -40,7 +40,7 @@ internal static class ViaLocalStatusIpcSmoke
         }
     }
     static string Request(char c){return "{\"challenge\":\""+new string(c,64)+"\"}";}
-    static void Verify(string raw,char nonce,string expected,CngKey publicKey)
+    static void Verify(string raw,char nonce,string expected,CngKey publicKey,string engineVersion="1.5.43")
     {
         Check(raw!=null,"NO_SIGNED_REPLY");
         var d=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(raw);
@@ -48,10 +48,10 @@ internal static class ViaLocalStatusIpcSmoke
         string challenge=new string(nonce,64);
         Check((string)d["protocol"]=="via.companion.local-status.v1"&&(string)d["challenge"]==challenge,"CONTRACT_OR_CHALLENGE");
         Check(Convert.ToInt32(d["pid"])==Process.GetCurrentProcess().Id&&Convert.ToInt32(d["session"])==Process.GetCurrentProcess().SessionId,"PROCESS_SESSION");
-        Check((string)d["engine_version"]=="1.5.43"&&(string)d["mode"]=="LOCAL_ONLY"&&(string)d["state"]==expected,"STATE");
+        Check((string)d["engine_version"]==engineVersion&&(string)d["mode"]=="LOCAL_ONLY"&&(string)d["state"]==expected,"STATE");
         long issued=Convert.ToInt64(d["issued_unix"]);long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         Check(now>=issued&&now-issued<10,"FRESHNESS");
-        string canonical=String.Join("\n",new[]{"via.companion.local-status.v1",challenge,Convert.ToString(d["pid"],System.Globalization.CultureInfo.InvariantCulture),Convert.ToString(d["session"],System.Globalization.CultureInfo.InvariantCulture),"1.5.43","LOCAL_ONLY",expected,issued.ToString(System.Globalization.CultureInfo.InvariantCulture)})+"\n";
+        string canonical=String.Join("\n",new[]{"via.companion.local-status.v1",challenge,Convert.ToString(d["pid"],System.Globalization.CultureInfo.InvariantCulture),Convert.ToString(d["session"],System.Globalization.CultureInfo.InvariantCulture),engineVersion,"LOCAL_ONLY",expected,issued.ToString(System.Globalization.CultureInfo.InvariantCulture)})+"\n";
         byte[] sig=Unhex((string)d["signature"]);Check(sig.Length==64,"P1363_LENGTH");
         using(var sha=SHA256.Create())using(var verifier=new ECDsaCng(publicKey)){
             var digest=sha.ComputeHash(Encoding.ASCII.GetBytes(canonical));
@@ -59,19 +59,51 @@ internal static class ViaLocalStatusIpcSmoke
             digest[0]^=1;Check(!verifier.VerifyHash(digest,sig),"ALTERED_DIGEST_ACCEPTED");
         }
     }
-    static void RunGoProbe(string exe,string name,string serverHash,CngKey pub,string expected)
+    static void RunGoProbe(string exe,string name,string serverHash,CngKey pub,string expected,string engineVersion="1.5.43")
     {
         byte[] key=pub.Export(CngKeyBlobFormat.EccPublicBlob);
         var x=new byte[32];var y=new byte[32];
         Buffer.BlockCopy(key,8,x,0,32);Buffer.BlockCopy(key,40,y,0,32);
         var current=Process.GetCurrentProcess();
-        string arguments=String.Join(" ",new[]{name,current.Id.ToString(),current.SessionId.ToString(),serverHash,Hex(x),Hex(y),expected});
+        string arguments=String.Join(" ",new[]{name,current.Id.ToString(),current.SessionId.ToString(),serverHash,Hex(x),Hex(y),engineVersion,expected});
         using(var probe=Process.Start(new ProcessStartInfo(exe,arguments){UseShellExecute=false,CreateNoWindow=true})){
             if(!probe.WaitForExit(15000)){
                 probe.Kill();probe.WaitForExit();throw new TimeoutException("GO_IPC_PROBE_TIMEOUT");
             }
             Check(probe.ExitCode==0,"GO_IPC_PROBE_FAILED:"+probe.ExitCode);
         }
+    }
+
+    // Exercise both the historical pin and the installed 1.5.49 engine version.
+    // These are synthetic server/client fixtures only; they do not inspect or
+    // authorize a production LITE executable or change any local permission.
+    static void ExerciseVersionCompatibility(string goExe,string engineVersion)
+    {
+        string name="VIA.Companion.LocalStatus.test."+Guid.NewGuid().ToString("N");
+        string selfHash;
+        using(var sha=SHA256.Create())
+        using(var file=File.OpenRead(Process.GetCurrentProcess().MainModule.FileName))
+            selfHash=Hex(sha.ComputeHash(file));
+        using(var key=CngKey.Create(CngAlgorithm.ECDsaP256))
+        using(var pub=CngKey.Import(key.Export(CngKeyBlobFormat.EccPublicBlob),CngKeyBlobFormat.EccPublicBlob))
+        using(var server=new ViaLocalStatusIpc(name,selfHash,key,()=>new[]{engineVersion,"READY"},Diagnostic))
+        {
+            server.Start();
+            Verify(Exchange(name,Request('g')),'g',"READY",pub,engineVersion);
+        }
+
+        string goHash;
+        using(var sha=SHA256.Create())
+        using(var file=File.OpenRead(goExe))
+            goHash=Hex(sha.ComputeHash(file));
+        using(var goKey=CngKey.Create(CngAlgorithm.ECDsaP256))
+        using(var goPub=CngKey.Import(goKey.Export(CngKeyBlobFormat.EccPublicBlob),CngKeyBlobFormat.EccPublicBlob))
+        using(var goServer=new ViaLocalStatusIpc(name,goHash,goKey,()=>new[]{engineVersion,"READY"},Diagnostic))
+        {
+            goServer.Start();
+            RunGoProbe(goExe,name,goHash,goPub,"READY",engineVersion);
+        }
+        Console.WriteLine("PASS IPC_ENGINE_VERSION "+engineVersion);
     }
     public static int Main(string[] args)
     {
@@ -289,6 +321,8 @@ internal static class ViaLocalStatusIpcSmoke
                     state="STOPPED";RunGoProbe(goExe,name,hash,goPub,"STOPPED");
                     state="UNAVAILABLE";RunGoProbe(goExe,name,hash,goPub,"UNAVAILABLE");
                 }
+                ExerciseVersionCompatibility(goExe,"1.5.47");
+                ExerciseVersionCompatibility(goExe,"1.5.49");
             } else if(args.Length!=0)throw new ArgumentException("Expected zero or one Go probe path");
             Console.WriteLine("IPC_INTERACTIVE_SMOKE_OK: identification, OS PID/session before/after, READY, STOPPED, UNAVAILABLE, P1363, replay, action, duplicate field, anonymous, client pin, disconnect/restart");return 0;
         }catch(Exception e){Console.Error.WriteLine(e);return 1;}
