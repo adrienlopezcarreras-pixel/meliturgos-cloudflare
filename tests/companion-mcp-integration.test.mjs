@@ -51,8 +51,9 @@ test('MEL CapabilityBus tools require their distinct OAuth scope and feature fla
   const unavailable = await handleAuthenticatedCompanionMcp(makeRequest(), {
     ...env, MELITURGOS_USER: 'owner', MEL_CAPABILITY_MCP_ENABLED: 'false'
   }, owner(['companion:status', 'mel:capabilities']), callbacks);
-  assert.equal(unavailable.status, 503);
-  assert.equal((await unavailable.json()).code, 'MEL_CAPABILITY_MCP_DISABLED');
+  assert.equal(unavailable.status, 200);
+  assert.deepEqual((await unavailable.json()).result.tools.map(tool => tool.name), ['mel_companion_status'],
+    'disabling MEL capability exposure must preserve the existing Companion status surface');
 });
 
 test('separately consented MEL scope exposes the real CapabilityBus and executes through its gates', async () => {
