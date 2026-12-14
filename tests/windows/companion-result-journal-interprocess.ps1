@@ -1056,6 +1056,9 @@ try {
     }
     function Flush-CommandResult {
       if ($script:DemandScenario -eq 'exception') { throw 'SYNTHETIC_CYCLE_FAILURE' }
+      # Mirror the real flush vetoes: a pending owned intent or an unresolved
+      # local quarantine must hold the lane just like an unacknowledged receipt.
+      if ((Test-ViaExecutionIntentPending) -or (Test-ViaLocalSlotQuarantined)) { return $false }
       return ($script:DemandScenario -ne 'receipt')
     }
     function Flush-SignedProposalReceipt { return $true }
