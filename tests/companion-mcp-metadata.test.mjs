@@ -22,6 +22,18 @@ test('OAuth protected resource metadata publishes only HTTPS issuer and resource
   assert.deepEqual(data.scopes_supported, ['companion:status', 'companion:control']);
 });
 
+test('MEL capability scope is advertised only when its explicit feature flag is enabled', async () => {
+  const disabled = companionMcpProtectedResourceMetadata({
+    MCP_RESOURCE_URL: 'https://mel.test/mcp', MCP_OAUTH_ISSUER: 'https://issuer.test'
+  });
+  assert.equal((await disabled.json()).scopes_supported.includes('mel:capabilities'), false);
+  const enabled = companionMcpProtectedResourceMetadata({
+    MCP_RESOURCE_URL: 'https://mel.test/mcp', MCP_OAUTH_ISSUER: 'https://issuer.test',
+    MEL_CAPABILITY_MCP_ENABLED: 'true'
+  });
+  assert.equal((await enabled.json()).scopes_supported.includes('mel:capabilities'), true);
+});
+
 test('read-only preview advertises only the status scope', async () => {
   const response = companionMcpProtectedResourceMetadata({
     MCP_RESOURCE_URL: 'https://preview.test/mcp',
