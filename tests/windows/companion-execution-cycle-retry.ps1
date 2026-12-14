@@ -96,7 +96,6 @@ try {
 } finally {
   if ([IO.File]::Exists($lanePath)) { [IO.File]::Delete($lanePath) }
   if ([IO.File]::Exists($script:ResultJournal)) { [IO.File]::Delete($script:ResultJournal) }
-} -and $exhausted.logical_operation_id -ceq $exhausted.cycle_id)
   Assert-Test '08_EXHAUSTION_TYPED_NOT_ADMITTED' ($exhausted.status -ceq 'CONTENTION_RETRY_EXHAUSTED' -and $exhausted.code -ceq 'MAX2_CONTENTION_RETRY_EXHAUSTED' -and $null -eq $exhausted.lease)
   Assert-Test '09_EXACT_PROGRESSIVE_BACKOFF' (($script:RecordedDelays -join ',') -ceq '250,500,1000,2000')
 
