@@ -24,7 +24,7 @@ Connector OAuth/API credentials are separate. A visible tool is not proof that i
 The committed defaults are intentionally disabled:
 
 - MEL_CAPABILITY_MCP_HTTP_ENABLED=false
-- MEL_CAPABILITY_MCP_OAUTH_ENABLED=false
+- MEL_CAPABILITY_MCP_OAUTH_ENABLED=false in both the MEL Worker and wrangler.companion-auth.jsonc
 
 Before enabling either setting in a staging environment:
 
