@@ -295,3 +295,58 @@ test('scheduled recovery isolates a corrupt authority without clearing its fence
   await assert.rejects(createPeriodicCompanionReceiptStore(db,'infrastructure').recoverOutstanding(),
     {code:'SOURCE_CONTROL_RECEIPT_INVALID'});
 });
+
+
+const AI_SLOT='companion-ai-prevalidation:remote-receipt';
+async function insertAiReservation({expired=false}={}){
+  const now=Date.now();
+  const state={schema:'mel.ai.remote-receipt/v1',status:'PREPARED',dispatch_phase:'RESERVED',
+    source_sha:null,receipt:{command_id:crypto.randomUUID(),device_id:'fixture-pc',
+      action:'sovereignty.ai.invoke',prepared_at:now-120000,
+      deadline_at:now+(expired?-5000:120000)}};
+  await db.prepare('INSERT INTO mel_sovereignty_runtime_state VALUES(?,?,?)')
+    .bind(AI_SLOT,JSON.stringify(state),now).run();
+  return async()=>JSON.parse((await db.prepare('SELECT state_json FROM mel_sovereignty_runtime_state WHERE id=?')
+    .bind(AI_SLOT).first()).state_json);
+}
+async function insertFixtureCompanion(){
+  await ensureCompanionSovereigntyTables(db);
+  const now=Date.now();
+  await db.prepare('INSERT OR REPLACE INTO computer_devices(id,token_hash,name,platform,capabilities,allowed_apps,halted,created_at,last_seen_at,metadata) VALUES(?,?,?,?,?,?,?,?,?,?)')
+    .bind('fixture-pc','test-only','fixture','windows','[]','[]',0,now,now,
+      JSON.stringify({engine_heartbeat_at:now})).run();
+}
+
+test('MAX2 reservation retries once after exact expired peer receipt recovery',async()=>{
+  await fixture();
+  const readAi=await insertAiReservation({expired:true});
+  await insertFixtureCompanion();
+  const execute=createPeriodicCompanionReceiptStore(db,'source_control').createExecutor({DB:db},{
+    sourceSha:'a'.repeat(40),deviceId:'fixture-pc',timeoutMs:1000,
+  });
+  const result=await execute({capability:'sovereignty.source_control',action:'health'});
+  assert.equal(result.code,'COMPANION_SOVEREIGNTY_TIMEOUT',JSON.stringify(result));
+  assert.equal((await readAi()).status,'SETTLED');
+  const rows=await db.prepare('SELECT * FROM computer_commands').all();
+  assert.equal(rows.results.length,1);
+  assert.equal(rows.results[0].status,'FAILED');
+  assert.equal(rows.results[0].error_code,'COMPANION_SOVEREIGNTY_TIMEOUT');
+  const source=JSON.parse((await db.prepare('SELECT state_json FROM mel_sovereignty_runtime_state WHERE id=?')
+    .bind(SLOT).first()).state_json);
+  assert.equal(source.status,'SETTLED');
+});
+
+test('MAX2 does not retry through a live peer receipt reservation',async()=>{
+  await fixture();
+  const readAi=await insertAiReservation({expired:false});
+  await insertFixtureCompanion();
+  const execute=createPeriodicCompanionReceiptStore(db,'source_control').createExecutor({DB:db},{
+    sourceSha:'a'.repeat(40),deviceId:'fixture-pc',timeoutMs:1000,
+  });
+  const result=await execute({capability:'sovereignty.source_control',action:'health'});
+  assert.equal(result.code,'COMPANION_RECEIPT_SLOT_BUSY',JSON.stringify(result));
+  assert.equal((await readAi()).status,'PREPARED');
+  assert.deepEqual((await db.prepare('SELECT * FROM computer_commands').all()).results,[]);
+  assert.equal((await db.prepare('SELECT * FROM mel_sovereignty_runtime_state WHERE id=?')
+    .bind(SLOT).first()),null);
+});
