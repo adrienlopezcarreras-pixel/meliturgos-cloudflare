@@ -638,6 +638,29 @@ test('rotated grant settles exact expired pending Teacher receipt without replay
 },{terminalStatus:'FAILED'}));
 
 
+test('local Teacher compute readiness blocks preserve exact reason and never dispatch',async()=>{
+ for(const [patch,expected] of [
+  [{local_only_ollama_contract:'legacy'},'LOCAL_AI_STRICT_ENGINE_REQUIRED'],
+  [{local_only_model_digest_contract:'legacy'},'LOCAL_AI_MODEL_DIGEST_ENGINE_REQUIRED'],
+  [{max2_observed_cpu_guard_contract:'legacy'},'LOCAL_AI_CPU_GUARD_ENGINE_REQUIRED']
+ ]){
+  await fixture(async f=>{
+   const row=await f.db.prepare("SELECT metadata FROM computer_devices WHERE id='pc-1'").first();
+   const metadata={...JSON.parse(row.metadata),...patch};
+   await f.db.prepare("UPDATE computer_devices SET metadata=? WHERE id='pc-1'").bind(JSON.stringify(metadata)).run();
+   const out=await f.run();
+   assert.equal(out.code,expected,JSON.stringify(out));
+   assert.equal(out.advanced,false);
+   assert.equal(out.releaseAuthorized,false);
+   assert.equal(out.cloudFallbackAllowed,false);
+   assert.equal(f.dispatches(),0,'readiness refusal must happen before any local command claim');
+   const saved=await f.canonical.get(f.job.id);
+   assert.equal(saved.status,'WAITING_TEACHER');
+   assert.equal(saved.result_json.max2_local_teacher_receipts,undefined);
+  });
+ }
+});
+
 test('local Teacher readiness preserves owner, device and exact local compute block reasons',async()=>{
  const {max2LocalTeacherReadinessBlock}=await import('../../src/evolution/max2-local-teacher-review.js');
  assert.equal(max2LocalTeacherReadinessBlock({authorized:false,readiness:{ok:false,code:'LOCAL_AI_STRICT_ENGINE_REQUIRED'},expectedDeviceId:'pc-1'}),
