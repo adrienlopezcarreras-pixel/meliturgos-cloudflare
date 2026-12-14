@@ -535,7 +535,8 @@ test('MAX2 lab has one automatic Linux entry and keeps all exact-head read-only 
  const script=read('scripts/ci/run-max2-receipt-lab.sh');
  const f=families.find(x=>x.name==='max2-receipt-lab-contracts');
  assert.ok(f);
- assert.equal(f.paths.length,31);
+ assert.equal(f.paths.length,32);
+ assert.ok(f.paths.includes('tests/autonomy-api.test.mjs'),'the exact MAX2 API regression must remain in the automatic Linux lab inventory');
  assert.doesNotMatch(legacy,/^  pull_request:/m);
  assert.match(legacy,/^  workflow_dispatch:/m);
  for(const path of f.paths){
