@@ -1414,7 +1414,7 @@ export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
  }
  // MAX2 laboratory contracts must run directly, not just as a side effect
  // of a later full regression. Use the exact checkout inventory.
- const max2Changed=changed.some(p=>/^src\/evolution\/max2-.*\.js$|^tests\/gen2\/max2-.*\.test\.mjs$/.test(p));
+ const max2Changed=changed.some(p=>/^src\/evolution\/max2-.*\.js$|^tests\/gen2\/max2-.*\.test\.mjs$/.test(p)||max2MandateExactPaths.includes(p)||max2InventoryExactPaths.includes(p));
  if(max2Changed||all) {
   const max2Tests=files.filter(p=>/^tests\/gen2\/max2-[^/]+\.test\.mjs$/.test(p));
   if(max2Changed&&!max2Tests.length)throw Error('missing MAX2 laboratory tests');
@@ -1436,7 +1436,7 @@ export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
  }
  // Routing assertions are executed separately before business tests.
  for(const t of routingTests)tests.delete(t);
- return {oauth:!manual&&active.some(f=>f.name==='companion-auth-bootstrap-ci'),max2Lab:!manual&&active.some(f=>f.name==='max2-receipt-lab-contracts'),families:active.map(f=>f.name),tests:[...tests].sort(),zeroCostTests:[...zeroCostTests].sort(),syntax:[...syntax].sort(),routingTests:[...routingTests].sort(),install:install||ignoreScriptsInstall,ignoreScripts:ignoreScriptsInstall&&!install,security,check,proof,full,npmAudit,professorBrowser,mediaBrowser};
+ return {oauth:!manual&&active.some(f=>f.name==='companion-auth-bootstrap-ci'),max2Lab:manual?max2Changed:active.some(f=>f.name==='max2-receipt-lab-contracts'),families:active.map(f=>f.name),tests:[...tests].sort(),zeroCostTests:[...zeroCostTests].sort(),syntax:[...syntax].sort(),routingTests:[...routingTests].sort(),install:install||ignoreScriptsInstall,ignoreScripts:ignoreScriptsInstall&&!install,security,check,proof,full,npmAudit,professorBrowser,mediaBrowser};
 }
 
 export const evolutionPaths = [
