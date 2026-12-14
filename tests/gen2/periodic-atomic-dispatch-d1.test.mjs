@@ -336,6 +336,30 @@ test('MAX2 reservation retries once after exact expired peer receipt recovery',a
   assert.equal(source.status,'SETTLED');
 });
 
+test('MAX2 opt-in retries only pre-admission contention five times and returns an explicit no-execution proof',async()=>{
+  await db.batch([db.prepare('DELETE FROM computer_commands'),db.prepare('DELETE FROM mel_sovereignty_runtime_state')]);
+  const readAi=await insertAiReservation({expired:false});
+  await insertFixtureCompanion();
+  const execute=createPeriodicCompanionReceiptStore(db,'source_control').createExecutor({DB:db},{
+    sourceSha:'a'.repeat(40),deviceId:'fixture-pc',timeoutMs:1000,retryPreAdmissionContention:true,
+  });
+  const result=await execute({capability:'sovereignty.source_control',action:'health'});
+  assert.equal(result.code,'MAX2_CONTENTION_RETRY_EXHAUSTED',JSON.stringify(result));
+  assert.equal(result.execution_outcome,'NOT_SUBMITTED');
+  assert.equal(result.executed,false);
+  assert.equal(result.device_reported,false);
+  assert.equal(result.admitted,false);
+  assert.equal(result.attempts,5);
+  assert.equal(result.acquisition_attempt_ids.length,5);
+  assert.equal(new Set(result.acquisition_attempt_ids).size,5);
+  assert.ok(result.acquisition_attempt_ids.every(id=>/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)));
+  assert.match(result.command_id,/^[0-9a-f-]{36}$/);
+  assert.equal((await readAi()).status,'PREPARED');
+  assert.deepEqual((await db.prepare('SELECT * FROM computer_commands').all()).results,[]);
+  assert.equal((await db.prepare('SELECT * FROM mel_sovereignty_runtime_state WHERE id=?')
+    .bind(SLOT).first()),null);
+});
+
 test('MAX2 does not retry through a live peer receipt reservation',async()=>{
   await db.batch([db.prepare('DELETE FROM computer_commands'),db.prepare('DELETE FROM mel_sovereignty_runtime_state')]);
   const readAi=await insertAiReservation({expired:false});
