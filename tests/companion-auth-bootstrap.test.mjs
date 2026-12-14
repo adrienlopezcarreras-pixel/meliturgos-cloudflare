@@ -166,7 +166,8 @@ test('new OAuth MCP entrypoint stays disabled without changing the existing nati
 
 test('PowerShell OAuth is separately enabled, production-bound and requires fresh consent', () => {
   assert.match(source, /scopesSupported: \['companion:status', 'companion:control', 'offline_access', POWERSHELL_SCOPE\]/);
-  assert.match(source, /const powerShellEnabled = env\?\.COMPANION_MCP_POWERSHELL_ENABLED === 'true'/);\n  assert.match(source, /return powerShellEnabled \? powerShellOAuth : oauth/);
+  assert.match(source, /const powerShellEnabled = env\?\.COMPANION_MCP_POWERSHELL_ENABLED === 'true'/);
+  assert.match(source, /return powerShellEnabled \? powerShellOAuth : oauth/);
   assert.match(source, /powerShellAuthorizationAllowed\(this\.env, authRequest\)/);
   assert.match(source, /powerShellAuthorizationAllowed\(this\.env, approved\.request\)/);
   assert.match(source, /powerShellAuthorizationAllowed\(this\.env, original\)/);
