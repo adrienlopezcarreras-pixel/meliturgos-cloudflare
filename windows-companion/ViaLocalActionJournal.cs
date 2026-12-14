@@ -941,6 +941,93 @@ internal sealed class ViaLocalImmediateActionRequestV2
         NativeSha256=native; EngineSha256=engine; ConsentRevision=consentRevision;
         ReceiptSha256=receipt; IssuedUnixMs=issuedUnixMs;
     }
+
+    const int MaxFrame = 4096;
+    static readonly System.Text.RegularExpressions.Regex WireField =
+        new System.Text.RegularExpressions.Regex(@"\A *""([a-z0-9_]+)"" *: *(?:""([A-Za-z0-9._-]*)""|([0-9]+)) *\z",
+            System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    static void AddString(StringBuilder b,string name,string value,bool first)
+    {
+        if(!first)b.Append(',');
+        b.Append('"').Append(name).Append("\":\"").Append(value).Append('"');
+    }
+    static void AddNumber(StringBuilder b,string name,long value)
+    {
+        b.Append(',').Append('"').Append(name).Append("\":").Append(value.ToString(CultureInfo.InvariantCulture));
+    }
+
+    // The request schema is intentionally closed and scalar-only. No JSON
+    // escaping, nested object, command, executable, arguments or UI selector
+    // can enter this native action protocol.
+    internal byte[] EncodeFrame()
+    {
+        ViaLocalImmediateActionSequenceGuard.Validate(this);
+        var b=new StringBuilder("{");
+        AddString(b,"protocol",Protocol,true); AddString(b,"phase",Phase,false);
+        AddString(b,"challenge",Challenge,false); AddString(b,"action_id",ActionId,false);
+        AddNumber(b,"attempt",Attempt); AddString(b,"payload_sha256",PayloadSha256,false);
+        AddString(b,"target_sha256",TargetSha256,false); AddString(b,"context_sha256",ContextSha256,false);
+        AddString(b,"native_nonce",NativeNonce,false); AddNumber(b,"pid",Pid);
+        AddNumber(b,"session",Session); AddNumber(b,"process_creation_filetime",ProcessCreationFiletime);
+        AddString(b,"client_sha256",ClientSha256,false); AddString(b,"native_sha256",NativeSha256,false);
+        AddString(b,"engine_sha256",EngineSha256,false); AddNumber(b,"consent_revision",ConsentRevision);
+        AddString(b,"receipt_sha256",ReceiptSha256,false); AddNumber(b,"issued_unix_ms",IssuedUnixMs);
+        b.Append("}\n");
+        byte[] frame=Encoding.ASCII.GetBytes(b.ToString());
+        if(frame.Length>MaxFrame)throw new FormatException("IMMEDIATE_V2_FRAME_OVERSIZE");
+        return frame;
+    }
+
+    internal static ViaLocalImmediateActionRequestV2 ParseFrame(byte[] frame)
+    {
+        if(frame==null||frame.Length<2||frame.Length>MaxFrame||frame[frame.Length-1]!=10)
+            throw new FormatException("IMMEDIATE_V2_FRAME_BOUNDARY");
+        for(int i=0;i<frame.Length-1;i++)
+            if(frame[i]<32||frame[i]>126)throw new FormatException("IMMEDIATE_V2_FRAME_ASCII");
+        string json=Encoding.ASCII.GetString(frame,0,frame.Length-1).Trim(' ');
+        if(json.Length<2||json[0]!='{'||json[json.Length-1]!='}')
+            throw new FormatException("IMMEDIATE_V2_FRAME_OBJECT");
+        var values=new Dictionary<string,string>(StringComparer.Ordinal);
+        var numeric=new HashSet<string>(StringComparer.Ordinal);
+        string[] required={"protocol","phase","challenge","action_id","attempt","payload_sha256",
+            "target_sha256","context_sha256","native_nonce","pid","session","process_creation_filetime",
+            "client_sha256","native_sha256","engine_sha256","consent_revision","receipt_sha256","issued_unix_ms"};
+        var numericNames=new HashSet<string>(new[]{"attempt","pid","session","process_creation_filetime","consent_revision","issued_unix_ms"},StringComparer.Ordinal);
+        string body=json.Substring(1,json.Length-2);
+        foreach(string part in body.Split(',')) {
+            var match=WireField.Match(part);
+            if(!match.Success)throw new FormatException("IMMEDIATE_V2_FRAME_FIELD");
+            string key=match.Groups[1].Value;
+            if(values.ContainsKey(key))throw new FormatException("IMMEDIATE_V2_FRAME_DUPLICATE");
+            if(Array.IndexOf(required,key)<0)throw new FormatException("IMMEDIATE_V2_FRAME_UNKNOWN");
+            bool isNumeric=match.Groups[3].Success;
+            if(isNumeric!=numericNames.Contains(key))throw new FormatException("IMMEDIATE_V2_FRAME_TYPE");
+            string value=match.Groups[isNumeric?3:2].Value;
+            values.Add(key,value);
+            if(isNumeric)numeric.Add(key);
+        }
+        if(values.Count!=required.Length)throw new FormatException("IMMEDIATE_V2_FRAME_FIELD_SET");
+        foreach(string key in required)if(!values.ContainsKey(key))throw new FormatException("IMMEDIATE_V2_FRAME_FIELD_SET");
+        Func<string,bool,long> readNumber=(name,allowZero)=>{
+            string value=values[name];
+            if(value.Length==0||(value.Length>1&&value[0]=='0'))throw new FormatException("IMMEDIATE_V2_FRAME_NUMBER");
+            long number;
+            if(!Int64.TryParse(value,NumberStyles.None,CultureInfo.InvariantCulture,out number)||
+               (allowZero?number<0:number<=0))throw new FormatException("IMMEDIATE_V2_FRAME_NUMBER");
+            return number;
+        };
+        long attempt=readNumber("attempt",false),pid=readNumber("pid",false),session=readNumber("session",false);
+        if(attempt>Int32.MaxValue||pid>Int32.MaxValue||session>Int32.MaxValue)throw new FormatException("IMMEDIATE_V2_FRAME_NUMBER_RANGE");
+        var request=new ViaLocalImmediateActionRequestV2(
+            values["protocol"],values["phase"],values["challenge"],values["action_id"],(int)attempt,
+            values["payload_sha256"],values["target_sha256"],values["context_sha256"],values["native_nonce"],
+            (int)pid,(int)session,readNumber("process_creation_filetime",false),
+            values["client_sha256"],values["native_sha256"],values["engine_sha256"],
+            readNumber("consent_revision",true),values["receipt_sha256"],readNumber("issued_unix_ms",false));
+        ViaLocalImmediateActionSequenceGuard.Validate(request);
+        return request;
+    }
 }
 
 // One exchange, one challenge, one immutable binding and one accepted phase
@@ -964,7 +1051,7 @@ internal sealed class ViaLocalImmediateActionSequenceGuard
     static void Require(bool ok,string code)
     { if(!ok)throw new ArgumentException(code); }
 
-    static void Validate(ViaLocalImmediateActionRequestV2 r)
+    internal static void Validate(ViaLocalImmediateActionRequestV2 r)
     {
         Require(r!=null,"IMMEDIATE_V2_REQUEST_REQUIRED");
         Require(r.Protocol==ViaLocalImmediateActionRequestV2.ProtocolName,"IMMEDIATE_V2_PROTOCOL");
@@ -972,6 +1059,8 @@ internal sealed class ViaLocalImmediateActionSequenceGuard
         Require(IsHex(r.Challenge,64)&&IsHex(r.ActionId,64)&&r.Attempt==1,"IMMEDIATE_V2_ACTION_BINDING");
         Require(IsHex(r.PayloadSha256,64)&&IsHex(r.TargetSha256,64)&&IsHex(r.ContextSha256,64),"IMMEDIATE_V2_DIGESTS");
         Require(r.Pid>0&&r.Session>0&&r.ProcessCreationFiletime>0&&r.IssuedUnixMs>0,"IMMEDIATE_V2_PROCESS_IDENTITY");
+        Require(r.IssuedUnixMs<=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+1000&&
+            r.IssuedUnixMs>=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()-5000,"IMMEDIATE_V2_REQUEST_FRESHNESS");
         Require(IsHex(r.ClientSha256,64)&&IsHex(r.NativeSha256,64)&&IsHex(r.EngineSha256,64),"IMMEDIATE_V2_BINARY_PINS");
         if(r.Phase=="BEFORE") {
             Require(String.IsNullOrEmpty(r.NativeNonce)&&r.ConsentRevision==0&&String.IsNullOrEmpty(r.ReceiptSha256),

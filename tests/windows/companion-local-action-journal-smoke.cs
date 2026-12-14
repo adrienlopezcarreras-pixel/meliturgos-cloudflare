@@ -58,14 +58,30 @@ internal static class ViaLocalActionJournalSmoke
 
     static void RunImmediateActionSequenceGuard()
     {
+        long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var guard=new ViaLocalImmediateActionSequenceGuard();
-        var before=ImmediateRequest("BEFORE","",0,"",1796820000000L);
-        var attempt=ImmediateRequest("TRY_ONCE",new string('b',32),8,"",1796820000100L);
+        var before=ImmediateRequest("BEFORE","",0,"",now-3000);
+        byte[] beforeFrame=before.EncodeFrame();
+        var parsed=ViaLocalImmediateActionRequestV2.ParseFrame(beforeFrame);
+        Check(parsed.Phase=="BEFORE"&&parsed.Challenge==before.Challenge,"IMMEDIATE_V2_WIRE_ROUNDTRIP");
+        string wire=Encoding.ASCII.GetString(beforeFrame);
+        Reject(()=>ViaLocalImmediateActionRequestV2.ParseFrame(Encoding.ASCII.GetBytes(wire.Replace("\"phase\":\"BEFORE\"","\"phase\":\"BEFORE\",\"phase\":\"BEFORE\""))),"IMMEDIATE_V2_WIRE_DUPLICATE");
+        Reject(()=>ViaLocalImmediateActionRequestV2.ParseFrame(Encoding.ASCII.GetBytes(wire.Replace("}\n",",\"command\":\"x\"}\n"))),"IMMEDIATE_V2_WIRE_UNKNOWN_FIELD");
+        Reject(()=>ViaLocalImmediateActionRequestV2.ParseFrame(Encoding.ASCII.GetBytes(wire.Replace("\"native_nonce\":\"\"","\"native_nonce\":null"))),"IMMEDIATE_V2_WIRE_NULL");
+        Reject(()=>ViaLocalImmediateActionRequestV2.ParseFrame(Encoding.ASCII.GetBytes(wire.Replace("\"attempt\":1","\"attempt\":\"1\""))),"IMMEDIATE_V2_WIRE_NUMBER_AS_STRING");
+        Reject(()=>ViaLocalImmediateActionRequestV2.ParseFrame(Encoding.ASCII.GetBytes(wire.Replace("\"attempt\":1","\"attempt\":01"))),"IMMEDIATE_V2_WIRE_NONCANONICAL_NUMBER");
+        Reject(()=>ViaLocalImmediateActionRequestV2.ParseFrame(Encoding.ASCII.GetBytes(wire.Replace("}\n","}\n{}\n"))),"IMMEDIATE_V2_WIRE_TRAILING_FRAME");
+        Reject(()=>ViaLocalImmediateActionRequestV2.ParseFrame(Encoding.ASCII.GetBytes(wire.Replace("\n","\r\n"))),"IMMEDIATE_V2_WIRE_CRLF");
+        Reject(()=>ViaLocalImmediateActionRequestV2.ParseFrame(Encoding.ASCII.GetBytes(wire.Substring(0,wire.Length-1))),"IMMEDIATE_V2_WIRE_MISSING_LF");
+        var over=new byte[4097];Array.Copy(beforeFrame,over,Math.Min(beforeFrame.Length,over.Length-1));over[over.Length-1]=10;
+        Reject(()=>ViaLocalImmediateActionRequestV2.ParseFrame(over),"IMMEDIATE_V2_WIRE_OVERSIZE");
+
+        var attempt=ImmediateRequest("TRY_ONCE",new string('b',32),8,"",now-2000);
         Reject(()=>guard.Accept(attempt),"IMMEDIATE_V2_SEQUENCE_REJECT_TRY_BEFORE");
         Check(guard.CurrentPhase=="","IMMEDIATE_V2_SEQUENCE_REJECT_NO_ADVANCE");
         guard.Accept(before);
         Check(guard.CurrentPhase=="BEFORE","IMMEDIATE_V2_SEQUENCE_BEFORE");
-        var rebound=ImmediateRequest("TRY_ONCE",new string('b',32),8,"",1796820000100L);
+        var rebound=ImmediateRequest("TRY_ONCE",new string('b',32),8,"",now-2000);
         rebound=new ViaLocalImmediateActionRequestV2(rebound.Protocol,rebound.Phase,rebound.Challenge,rebound.ActionId,
             rebound.Attempt,rebound.PayloadSha256,rebound.TargetSha256,H('9'),rebound.NativeNonce,rebound.Pid,
             rebound.Session,rebound.ProcessCreationFiletime,rebound.ClientSha256,rebound.NativeSha256,
@@ -86,16 +102,20 @@ internal static class ViaLocalActionJournalSmoke
         Check(wins==1,"IMMEDIATE_V2_SEQUENCE_CONCURRENT_TRY_ONCE_SINGLE_WINNER");
         Check(guard.CurrentPhase=="TRY_ONCE","IMMEDIATE_V2_SEQUENCE_TRY_ONCE");
 
-        var wrongNonce=ImmediateRequest("AFTER",new string('d',32),8,H('7'),1796820000200L);
+        var wrongNonce=ImmediateRequest("AFTER",new string('d',32),8,H('7'),now-1000);
         Reject(()=>guard.Accept(wrongNonce),"IMMEDIATE_V2_SEQUENCE_REJECT_NONCE_REBIND");
-        var wrongRevision=ImmediateRequest("AFTER",new string('b',32),9,H('7'),1796820000200L);
+        var wrongRevision=ImmediateRequest("AFTER",new string('b',32),9,H('7'),now-1000);
         Reject(()=>guard.Accept(wrongRevision),"IMMEDIATE_V2_SEQUENCE_REJECT_REVISION_REBIND");
         Check(guard.CurrentPhase=="TRY_ONCE","IMMEDIATE_V2_SEQUENCE_AFTER_REJECTIONS_NO_ADVANCE");
-        var after=ImmediateRequest("AFTER",new string('b',32),8,H('7'),1796820000200L);
+        var after=ImmediateRequest("AFTER",new string('b',32),8,H('7'),now-1000);
         guard.Accept(after);
         Check(guard.CurrentPhase=="AFTER","IMMEDIATE_V2_SEQUENCE_AFTER");
         Reject(()=>guard.Accept(after),"IMMEDIATE_V2_SEQUENCE_REJECT_DUPLICATE_AFTER");
         Check(guard.CurrentPhase=="AFTER","IMMEDIATE_V2_SEQUENCE_TERMINAL_STABLE");
+
+        var stale=new ViaLocalImmediateActionSequenceGuard();
+        Reject(()=>stale.Accept(ImmediateRequest("BEFORE","",0,"",now-10000)),"IMMEDIATE_V2_SEQUENCE_STALE_REQUEST");
+        Check(stale.CurrentPhase=="","IMMEDIATE_V2_SEQUENCE_STALE_NO_ADVANCE");
     }
 
     // Exact cross-language LITE v2 vector and real native journal primitives.
