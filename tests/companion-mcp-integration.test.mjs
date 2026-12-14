@@ -107,6 +107,9 @@ test('separately consented MEL scope exposes the real CapabilityBus and executes
   const names = (await listed.json()).result.tools.map(tool => tool.name);
   assert.ok(names.includes('echo'));
   assert.ok(names.includes('roadmap.read'));
+  assert.ok(names.includes('code.read'));
+  assert.ok(names.includes('code.search'));
+  assert.ok(names.includes('github.repository.read'));
   assert.ok(names.includes('mel_companion_status'));
   assert.ok(names.length > 10);
   assert.equal(names.includes('gmail.messages.search'), false,
