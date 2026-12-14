@@ -70,6 +70,30 @@ test('local candidate refuses busy CPU, missing cutover and changed request with
  assert.equal((await run()).code,'MAX2_LOCAL_COMPUTE_WAIT');
  assert.equal(dispatches(),0);
 }));
+test('MAX2 local step surfaces five exhausted pre-admission CAS attempts without creating a mission receipt or command',()=>fixture(async({run,dispatches,db})=>{
+ const now=Date.now();
+ await db.prepare(`CREATE TABLE IF NOT EXISTS mel_sovereignty_runtime_state(id TEXT PRIMARY KEY,state_json TEXT NOT NULL,updated_at INTEGER NOT NULL)`).run();
+ const held={schema:'mel.source-control.remote-receipt',status:'PREPARED',dispatch_phase:'RESERVED',
+  source_sha:'c'.repeat(40),receipt:{command_id:'held-command',device_id:'other-pc',
+   action:'sovereignty.source_control.health',prepared_at:now,deadline_at:now+60000}};
+ await db.prepare('INSERT INTO mel_sovereignty_runtime_state(id,state_json,updated_at) VALUES(?,?,?)')
+  .bind('companion-source-control-prevalidation:remote-receipt',JSON.stringify(held),now).run();
+ const result=await run();
+ assert.equal(result.code,'MAX2_CONTENTION_RETRY_EXHAUSTED',JSON.stringify(result));
+ assert.equal(result.executionOutcome,'NOT_SUBMITTED');
+ assert.equal(result.deviceReported,false);
+ assert.equal(result.attempts,5);
+ assert.equal(result.acquisitionAttemptIds.length,5);
+ assert.equal(new Set(result.acquisitionAttemptIds).size,5);
+ assert.equal(dispatches(),0);
+ assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n,0);
+ const job=await db.prepare('SELECT result_json FROM dev_jobs WHERE id=?').bind('job-local').first();
+ assert.equal(JSON.parse(job.result_json).max2_local_journal,undefined);
+ const stillHeld=await db.prepare('SELECT state_json FROM mel_sovereignty_runtime_state WHERE id=?')
+  .bind('companion-source-control-prevalidation:remote-receipt').first();
+ assert.equal(stillHeld.state_json,JSON.stringify(held),'competing receipt must remain byte-identical');
+}));
+
 test('unknown or altered local command never triggers a replacement command',()=>fixture(async({run,dispatches,db})=>{
  const result=await run();
  assert.equal(result.kind,'MAX2_LOCAL_RESULT_OBSERVED');
