@@ -118,6 +118,48 @@ internal static class ViaLocalActionJournalSmoke
         Check(stale.CurrentPhase=="","IMMEDIATE_V2_SEQUENCE_STALE_NO_ADVANCE");
     }
 
+
+    static void RunImmediateActionReceiptEncoder()
+    {
+        long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var completed=new ViaLocalImmediateActionReceiptV2(H('a'),H('b'),1,H('c'),H('d'),H('e'),
+            new string('f',32),"completed",false,H('1'),H('2'),8,42,1,134000000000000000L,
+            H('3'),H('4'),H('5'),"LOCAL_ONLY",now);
+        byte[] canonical=completed.Canonical(7);
+        string[] fields=Encoding.ASCII.GetString(canonical).Split('\n');
+        Check(fields.Length==22&&fields[0]==ViaLocalImmediateActionReceiptV2.ProtocolName&&
+            fields[8]=="completed"&&fields[9]=="false"&&fields[10]==H('1')&&fields[11]==H('2')&&
+            fields[12]=="8"&&fields[20]==now.ToString(System.Globalization.CultureInfo.InvariantCulture)&&fields[21]=="",
+            "IMMEDIATE_V2_RECEIPT_CANONICAL_FIELD_ORDER");
+        byte[] signature=new byte[64];for(int i=0;i<signature.Length;i++)signature[i]=(byte)i;
+        byte[] frame=completed.Encode(signature,7);
+        string wire=Encoding.ASCII.GetString(frame);
+        Check(wire.StartsWith("{\"protocol\":\""+ViaLocalImmediateActionReceiptV2.ProtocolName+"\",",StringComparison.Ordinal)&&
+            wire.Contains("\"never_admitted\":false")&&wire.Contains("\"signature\":\""+BitConverter.ToString(signature).Replace("-","").ToLowerInvariant()+"\"}\n"),
+            "IMMEDIATE_V2_RECEIPT_EXACT_WIRE_P1363");
+
+        foreach(string outcome in new[]{"busy","unavailable","denied"}) {
+            var notAdmitted=new ViaLocalImmediateActionReceiptV2(H('a'),H('b'),1,H('c'),H('d'),H('e'),
+                new string('f',32),outcome,true,H('1'),"",8,42,1,134000000000000000L,
+                H('3'),H('4'),H('5'),"LOCAL_ONLY",now);
+            Check(notAdmitted.Canonical(7).Length>0,"IMMEDIATE_V2_RECEIPT_"+outcome.ToUpperInvariant());
+        }
+        Reject(()=>completed.Canonical(8),"IMMEDIATE_V2_RECEIPT_REVISION_NOT_ADVANCED");
+        var missingEffect=new ViaLocalImmediateActionReceiptV2(H('a'),H('b'),1,H('c'),H('d'),H('e'),
+            new string('f',32),"completed",false,H('1'),"",8,42,1,134000000000000000L,
+            H('3'),H('4'),H('5'),"LOCAL_ONLY",now);
+        Reject(()=>missingEffect.Canonical(7),"IMMEDIATE_V2_RECEIPT_COMPLETED_REQUIRES_EFFECT");
+        var falseBusy=new ViaLocalImmediateActionReceiptV2(H('a'),H('b'),1,H('c'),H('d'),H('e'),
+            new string('f',32),"busy",false,H('1'),"",8,42,1,134000000000000000L,
+            H('3'),H('4'),H('5'),"LOCAL_ONLY",now);
+        Reject(()=>falseBusy.Canonical(7),"IMMEDIATE_V2_RECEIPT_BUSY_REQUIRES_NEVER_ADMITTED");
+        Reject(()=>completed.Encode(new byte[63],7),"IMMEDIATE_V2_RECEIPT_SIGNATURE_P1363_LENGTH");
+        var zeroEffect=new ViaLocalImmediateActionReceiptV2(H('a'),H('b'),1,H('c'),H('d'),H('e'),
+            new string('f',32),"completed",false,H('1'),new string('0',64),8,42,1,134000000000000000L,
+            H('3'),H('4'),H('5'),"LOCAL_ONLY",now);
+        Reject(()=>zeroEffect.Canonical(7),"IMMEDIATE_V2_RECEIPT_ZERO_EFFECT_REJECTED");
+    }
+
     // Exact cross-language LITE v2 vector and real native journal primitives.
     // These are synthetic data and a new isolated fixture only, not a PC action.
     static void RunImmediateV2(string root)
@@ -341,6 +383,7 @@ internal static class ViaLocalActionJournalSmoke
         try {
             Directory.CreateDirectory(root);
             RunImmediateActionSequenceGuard();
+            RunImmediateActionReceiptEncoder();
             RunImmediateV2(root);
             string lane=Path.Combine(root,"existing.lane-lock");
             string evidenceDir=Path.Combine(root,"evidence");

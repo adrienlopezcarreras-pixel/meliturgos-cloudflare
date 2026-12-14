@@ -1120,3 +1120,107 @@ internal sealed class ViaLocalImmediateActionSequenceGuard
         }
     }
 }
+
+
+// Native encoder for the distinct LITE ImmediateReceipt.v2 signed terminal.
+// This class only canonicalizes and encodes a signature supplied by the
+// authenticated producer after durable read-back. It never signs, authorizes,
+// executes or claims a terminal outcome on its own.
+internal sealed class ViaLocalImmediateActionReceiptV2
+{
+    internal const string ProtocolName = "via.companion.local-action.immediate-receipt.v2";
+    internal const int MaxFrame = 6144;
+
+    internal readonly string Challenge, ActionId, PayloadSha256, TargetSha256, ContextSha256;
+    internal readonly string NativeNonce, Outcome, EvidenceSha256, EffectSha256;
+    internal readonly string ClientSha256, NativeSha256, EngineSha256, Mode;
+    internal readonly int Attempt, Pid, Session;
+    internal readonly bool NeverAdmitted;
+    internal readonly long Revision, ProcessCreationFiletime, IssuedUnixMs;
+
+    internal ViaLocalImmediateActionReceiptV2(string challenge,string actionId,int attempt,
+        string payload,string target,string context,string nativeNonce,string outcome,bool neverAdmitted,
+        string evidence,string effect,long revision,int pid,int session,long processCreationFiletime,
+        string client,string native,string engine,string mode,long issuedUnixMs)
+    {
+        Challenge=challenge;ActionId=actionId;Attempt=attempt;PayloadSha256=payload;TargetSha256=target;
+        ContextSha256=context;NativeNonce=nativeNonce;Outcome=outcome;NeverAdmitted=neverAdmitted;
+        EvidenceSha256=evidence;EffectSha256=effect;Revision=revision;Pid=pid;Session=session;
+        ProcessCreationFiletime=processCreationFiletime;ClientSha256=client;NativeSha256=native;
+        EngineSha256=engine;Mode=mode;IssuedUnixMs=issuedUnixMs;
+    }
+
+    static bool IsHex(string value,int length)
+    {
+        if(value==null||value.Length!=length)return false;
+        bool nonzero=false;
+        foreach(char c in value) {
+            if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')))return false;
+            if(c!='0')nonzero=true;
+        }
+        return nonzero;
+    }
+    static string N(long value)
+    { if(value<=0)throw new ArgumentException("IMMEDIATE_V2_RECEIPT_NUMBER");return value.ToString(CultureInfo.InvariantCulture); }
+    static string Hex(byte[] value)
+    { return BitConverter.ToString(value).Replace("-","").ToLowerInvariant(); }
+
+    void Validate(long lastRevision)
+    {
+        if(!IsHex(Challenge,64)||!IsHex(ActionId,64)||Attempt!=1||
+           !IsHex(PayloadSha256,64)||!IsHex(TargetSha256,64)||!IsHex(ContextSha256,64)||
+           !IsHex(NativeNonce,32)||!IsHex(EvidenceSha256,64)||
+           !IsHex(ClientSha256,64)||!IsHex(NativeSha256,64)||!IsHex(EngineSha256,64)||
+           Pid<=0||Session<=0||ProcessCreationFiletime<=0||IssuedUnixMs<=0||
+           Revision<=lastRevision||Revision>Int64.MaxValue||lastRevision<0||Mode!="LOCAL_ONLY")
+            throw new ArgumentException("IMMEDIATE_V2_RECEIPT_BINDING");
+        if(Outcome=="completed") {
+            if(NeverAdmitted||!IsHex(EffectSha256,64))
+                throw new ArgumentException("IMMEDIATE_V2_RECEIPT_COMPLETED_EVIDENCE");
+        } else if(Outcome=="busy"||Outcome=="unavailable"||Outcome=="denied") {
+            if(!NeverAdmitted||!String.IsNullOrEmpty(EffectSha256))
+                throw new ArgumentException("IMMEDIATE_V2_RECEIPT_NONADMISSION");
+        } else throw new ArgumentException("IMMEDIATE_V2_RECEIPT_OUTCOME");
+    }
+
+    internal byte[] Canonical(long lastRevision)
+    {
+        Validate(lastRevision);
+        string canonical=String.Join("\n",new[]{
+            ProtocolName,Challenge,ActionId,Attempt.ToString(CultureInfo.InvariantCulture),
+            PayloadSha256,TargetSha256,ContextSha256,NativeNonce,Outcome,
+            NeverAdmitted?"true":"false",EvidenceSha256,EffectSha256,
+            N(Revision),N(Pid),N(Session),N(ProcessCreationFiletime),
+            ClientSha256,NativeSha256,EngineSha256,Mode,N(IssuedUnixMs)
+        })+"\n";
+        return Encoding.ASCII.GetBytes(canonical);
+    }
+
+    internal byte[] Encode(byte[] p1363Signature,long lastRevision)
+    {
+        if(p1363Signature==null||p1363Signature.Length!=64)
+            throw new ArgumentException("IMMEDIATE_V2_RECEIPT_SIGNATURE_LENGTH");
+        // Construct the exact signed bytes first; caller is responsible for
+        // signing SHA-256(Canonical(...)) using the owner-approved receipt key.
+        byte[] canonical=Canonical(lastRevision);
+        string[] fields=Encoding.ASCII.GetString(canonical).Split('\n');
+        if(fields.Length!=22||fields[21]!="")throw new InvalidOperationException("IMMEDIATE_V2_RECEIPT_CANONICAL_FIELDS");
+        string[] names={"protocol","challenge","action_id","attempt","payload_sha256","target_sha256",
+            "context_sha256","native_nonce","outcome","never_admitted","evidence_sha256","effect_sha256",
+            "revision","pid","session","process_creation_filetime","client_sha256","native_sha256",
+            "engine_sha256","mode","issued_unix_ms"};
+        var json=new StringBuilder("{");
+        for(int i=0;i<names.Length;i++) {
+            if(i!=0)json.Append(',');
+            json.Append('"').Append(names[i]).Append("\":");
+            bool literal=i==3||i==9||i==12||i==13||i==14||i==15||i==20;
+            if(!literal)json.Append('"');
+            json.Append(fields[i]);
+            if(!literal)json.Append('"');
+        }
+        json.Append(",\"signature\":\"").Append(Hex(p1363Signature)).Append("\"}\n");
+        byte[] frame=Encoding.ASCII.GetBytes(json.ToString());
+        if(frame.Length>MaxFrame)throw new InvalidOperationException("IMMEDIATE_V2_RECEIPT_FRAME_OVERSIZE");
+        return frame;
+    }
+}
