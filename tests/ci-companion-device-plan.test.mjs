@@ -85,6 +85,9 @@ test('Gen2 owner access audit installs locked dependencies and selects live acce
   const plan=selectMainPlan([path]);
   assert.equal(plan.accessAudit,true,path);
   assert.equal(plan.install,true,path);
+  assert.equal(plan.cloudBridge,false,path);
+  assert.equal(plan.mcp,false,path);
+  assert.equal(plan.proposal,false,path);
   assert.ok(plan.tests.includes('tests/capability-inventory-gate.test.mjs'),path);
   assert.ok(plan.syntax.includes('src/capabilities/owner-access-audit.js'));
   assert.ok(plan.syntax.includes('src/core/orchestrator/gen2-runtime.js'));
