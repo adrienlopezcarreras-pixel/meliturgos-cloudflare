@@ -48,6 +48,56 @@ internal static class ViaLocalActionJournalSmoke
     }
 
 
+
+    static ViaLocalImmediateActionRequestV2 ImmediateRequest(string phase,string nonce,long revision,string receipt,long issued)
+    {
+        return new ViaLocalImmediateActionRequestV2(
+            ViaLocalImmediateActionRequestV2.ProtocolName,phase,H('c'),H('a'),1,H('1'),H('2'),H('3'),
+            nonce,42,1,134000000000000000L,H('4'),H('5'),H('6'),revision,receipt,issued);
+    }
+
+    static void RunImmediateActionSequenceGuard()
+    {
+        var guard=new ViaLocalImmediateActionSequenceGuard();
+        var before=ImmediateRequest("BEFORE","",0,"",1796820000000L);
+        var attempt=ImmediateRequest("TRY_ONCE",new string('b',32),8,"",1796820000100L);
+        Reject(()=>guard.Accept(attempt),"IMMEDIATE_V2_SEQUENCE_REJECT_TRY_BEFORE");
+        Check(guard.CurrentPhase=="","IMMEDIATE_V2_SEQUENCE_REJECT_NO_ADVANCE");
+        guard.Accept(before);
+        Check(guard.CurrentPhase=="BEFORE","IMMEDIATE_V2_SEQUENCE_BEFORE");
+        var rebound=ImmediateRequest("TRY_ONCE",new string('b',32),8,"",1796820000100L);
+        rebound=new ViaLocalImmediateActionRequestV2(rebound.Protocol,rebound.Phase,rebound.Challenge,rebound.ActionId,
+            rebound.Attempt,rebound.PayloadSha256,rebound.TargetSha256,H('9'),rebound.NativeNonce,rebound.Pid,
+            rebound.Session,rebound.ProcessCreationFiletime,rebound.ClientSha256,rebound.NativeSha256,
+            rebound.EngineSha256,rebound.ConsentRevision,rebound.ReceiptSha256,rebound.IssuedUnixMs);
+        Reject(()=>guard.Accept(rebound),"IMMEDIATE_V2_SEQUENCE_REJECT_CONTEXT_REBIND");
+        Check(guard.CurrentPhase=="BEFORE","IMMEDIATE_V2_SEQUENCE_REBIND_NO_ADVANCE");
+
+        int wins=0;
+        var workers=new System.Threading.Thread[32];
+        for(int i=0;i<workers.Length;i++) {
+            workers[i]=new System.Threading.Thread(delegate {
+                try { guard.Accept(attempt);System.Threading.Interlocked.Increment(ref wins); }
+                catch(InvalidOperationException) { }
+            });
+            workers[i].Start();
+        }
+        foreach(var worker in workers)worker.Join();
+        Check(wins==1,"IMMEDIATE_V2_SEQUENCE_CONCURRENT_TRY_ONCE_SINGLE_WINNER");
+        Check(guard.CurrentPhase=="TRY_ONCE","IMMEDIATE_V2_SEQUENCE_TRY_ONCE");
+
+        var wrongNonce=ImmediateRequest("AFTER",new string('d',32),8,H('7'),1796820000200L);
+        Reject(()=>guard.Accept(wrongNonce),"IMMEDIATE_V2_SEQUENCE_REJECT_NONCE_REBIND");
+        var wrongRevision=ImmediateRequest("AFTER",new string('b',32),9,H('7'),1796820000200L);
+        Reject(()=>guard.Accept(wrongRevision),"IMMEDIATE_V2_SEQUENCE_REJECT_REVISION_REBIND");
+        Check(guard.CurrentPhase=="TRY_ONCE","IMMEDIATE_V2_SEQUENCE_AFTER_REJECTIONS_NO_ADVANCE");
+        var after=ImmediateRequest("AFTER",new string('b',32),8,H('7'),1796820000200L);
+        guard.Accept(after);
+        Check(guard.CurrentPhase=="AFTER","IMMEDIATE_V2_SEQUENCE_AFTER");
+        Reject(()=>guard.Accept(after),"IMMEDIATE_V2_SEQUENCE_REJECT_DUPLICATE_AFTER");
+        Check(guard.CurrentPhase=="AFTER","IMMEDIATE_V2_SEQUENCE_TERMINAL_STABLE");
+    }
+
     // Exact cross-language LITE v2 vector and real native journal primitives.
     // These are synthetic data and a new isolated fixture only, not a PC action.
     static void RunImmediateV2(string root)
@@ -270,6 +320,7 @@ internal static class ViaLocalActionJournalSmoke
         string root=Path.Combine(Path.GetTempPath(),"VIA-journal-fixture-"+Guid.NewGuid().ToString("N"));
         try {
             Directory.CreateDirectory(root);
+            RunImmediateActionSequenceGuard();
             RunImmediateV2(root);
             string lane=Path.Combine(root,"existing.lane-lock");
             string evidenceDir=Path.Combine(root,"evidence");

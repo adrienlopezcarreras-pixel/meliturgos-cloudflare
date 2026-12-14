@@ -914,3 +914,120 @@ internal static class ViaLocalOnDemandActivation
            catch(InvalidDataException) { return false; }
      }
  }
+
+
+// Closed native-side state machine for the LITE ImmediateActivation.v2 request
+// envelope. This validates phase semantics only; it does not open a pipe,
+// authenticate a peer, grant consent, acquire a lane or execute an effect.
+internal sealed class ViaLocalImmediateActionRequestV2
+{
+    internal const string ProtocolName = "via.companion.local-action.immediate-request.v2";
+    internal readonly string Protocol, Phase, Challenge, ActionId;
+    internal readonly int Attempt, Pid, Session;
+    internal readonly string PayloadSha256, TargetSha256, ContextSha256;
+    internal readonly long ProcessCreationFiletime, ConsentRevision, IssuedUnixMs;
+    internal readonly string NativeNonce, ClientSha256, NativeSha256, EngineSha256, ReceiptSha256;
+
+    internal ViaLocalImmediateActionRequestV2(string protocol, string phase, string challenge,
+        string actionId, int attempt, string payload, string target, string context,
+        string nativeNonce, int pid, int session, long processCreationFiletime,
+        string client, string native, string engine, long consentRevision,
+        string receipt, long issuedUnixMs)
+    {
+        Protocol=protocol; Phase=phase; Challenge=challenge; ActionId=actionId;
+        Attempt=attempt; PayloadSha256=payload; TargetSha256=target; ContextSha256=context;
+        NativeNonce=nativeNonce; Pid=pid; Session=session;
+        ProcessCreationFiletime=processCreationFiletime; ClientSha256=client;
+        NativeSha256=native; EngineSha256=engine; ConsentRevision=consentRevision;
+        ReceiptSha256=receipt; IssuedUnixMs=issuedUnixMs;
+    }
+}
+
+// One exchange, one challenge, one immutable binding and one accepted phase
+// transition at a time. Durable nonce consumption remains the responsibility
+// of ViaLocalActionJournal. A rejected phase never advances this guard.
+internal sealed class ViaLocalImmediateActionSequenceGuard
+{
+    readonly object gate = new object();
+    ViaLocalImmediateActionRequestV2 before, tryOnce, after;
+
+    static bool IsHex(string value, int length)
+    {
+        if(value==null||value.Length!=length)return false;
+        bool nonzero=false;
+        foreach(char c in value) {
+            if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')))return false;
+            if(c!='0')nonzero=true;
+        }
+        return nonzero;
+    }
+    static void Require(bool ok,string code)
+    { if(!ok)throw new ArgumentException(code); }
+
+    static void Validate(ViaLocalImmediateActionRequestV2 r)
+    {
+        Require(r!=null,"IMMEDIATE_V2_REQUEST_REQUIRED");
+        Require(r.Protocol==ViaLocalImmediateActionRequestV2.ProtocolName,"IMMEDIATE_V2_PROTOCOL");
+        Require(r.Phase=="BEFORE"||r.Phase=="TRY_ONCE"||r.Phase=="AFTER","IMMEDIATE_V2_PHASE");
+        Require(IsHex(r.Challenge,64)&&IsHex(r.ActionId,64)&&r.Attempt==1,"IMMEDIATE_V2_ACTION_BINDING");
+        Require(IsHex(r.PayloadSha256,64)&&IsHex(r.TargetSha256,64)&&IsHex(r.ContextSha256,64),"IMMEDIATE_V2_DIGESTS");
+        Require(r.Pid>0&&r.Session>0&&r.ProcessCreationFiletime>0&&r.IssuedUnixMs>0,"IMMEDIATE_V2_PROCESS_IDENTITY");
+        Require(IsHex(r.ClientSha256,64)&&IsHex(r.NativeSha256,64)&&IsHex(r.EngineSha256,64),"IMMEDIATE_V2_BINARY_PINS");
+        if(r.Phase=="BEFORE") {
+            Require(String.IsNullOrEmpty(r.NativeNonce)&&r.ConsentRevision==0&&String.IsNullOrEmpty(r.ReceiptSha256),
+                "IMMEDIATE_V2_BEFORE_PHASE_FIELDS");
+        } else {
+            Require(IsHex(r.NativeNonce,32)&&r.ConsentRevision>0,"IMMEDIATE_V2_NATIVE_CONSENT_FIELDS");
+            if(r.Phase=="TRY_ONCE")
+                Require(String.IsNullOrEmpty(r.ReceiptSha256),"IMMEDIATE_V2_TRY_ONCE_RECEIPT");
+            else
+                Require(IsHex(r.ReceiptSha256,64),"IMMEDIATE_V2_AFTER_RECEIPT");
+        }
+    }
+
+    static bool SameBinding(ViaLocalImmediateActionRequestV2 a,ViaLocalImmediateActionRequestV2 b)
+    {
+        return a.Protocol==b.Protocol&&a.Challenge==b.Challenge&&a.ActionId==b.ActionId&&
+            a.Attempt==b.Attempt&&a.PayloadSha256==b.PayloadSha256&&a.TargetSha256==b.TargetSha256&&
+            a.ContextSha256==b.ContextSha256&&a.Pid==b.Pid&&a.Session==b.Session&&
+            a.ProcessCreationFiletime==b.ProcessCreationFiletime&&a.ClientSha256==b.ClientSha256&&
+            a.NativeSha256==b.NativeSha256&&a.EngineSha256==b.EngineSha256;
+    }
+
+    internal void Accept(ViaLocalImmediateActionRequestV2 next)
+    {
+        Validate(next);
+        lock(gate) {
+            if(before==null) {
+                if(next.Phase!="BEFORE")throw new InvalidOperationException("IMMEDIATE_V2_EXPECT_BEFORE");
+                before=next;
+                return;
+            }
+            if(!SameBinding(before,next))
+                throw new InvalidOperationException("IMMEDIATE_V2_BINDING_CHANGED");
+            if(tryOnce==null) {
+                if(next.Phase!="TRY_ONCE"||next.IssuedUnixMs<=before.IssuedUnixMs)
+                    throw new InvalidOperationException("IMMEDIATE_V2_EXPECT_TRY_ONCE");
+                tryOnce=next;
+                return;
+            }
+            if(after!=null)throw new InvalidOperationException("IMMEDIATE_V2_TERMINAL");
+            if(next.Phase!="AFTER"||next.IssuedUnixMs<=tryOnce.IssuedUnixMs||
+               next.NativeNonce!=tryOnce.NativeNonce||next.ConsentRevision!=tryOnce.ConsentRevision)
+                throw new InvalidOperationException("IMMEDIATE_V2_EXPECT_AFTER");
+            after=next;
+        }
+    }
+
+    internal string CurrentPhase
+    {
+        get {
+            lock(gate) {
+                if(after!=null)return "AFTER";
+                if(tryOnce!=null)return "TRY_ONCE";
+                if(before!=null)return "BEFORE";
+                return "";
+            }
+        }
+    }
+}
