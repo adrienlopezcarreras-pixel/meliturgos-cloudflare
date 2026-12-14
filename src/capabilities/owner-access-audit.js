@@ -45,10 +45,34 @@ async function fetchProbe(fetcher, url, headers) {
   }
   const status = Number(response?.status || 0);
   let body = null;
-  try {
-    const raw = await response.text();
-    if (raw && raw.length <= 256 * 1024) body = JSON.parse(raw);
-  } catch {}
+  const declaredLength = Number(response?.headers?.get?.('content-length') || 0);
+  if (!Number.isFinite(declaredLength) || declaredLength <= 256 * 1024) {
+    try {
+      const reader = response.body?.getReader();
+      if (reader) {
+        const chunks = [];
+        let total = 0;
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          total += value.byteLength;
+          if (total > 256 * 1024) {
+            await reader.cancel();
+            chunks.length = 0;
+            break;
+          }
+          chunks.push(value);
+        }
+        if (total <= 256 * 1024) {
+          const bytes = new Uint8Array(total);
+          let offset = 0;
+          for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+          const raw = new TextDecoder().decode(bytes);
+          if (raw) body = JSON.parse(raw);
+        }
+      }
+    } catch {}
+  }
   return { status: response?.ok ? 'HTTP_OK' : 'HTTP_ERROR', http_status: status, body };
 }
 
@@ -87,15 +111,19 @@ async function probeCloudflare(fetcher, env) {
   if (!token) return { configured: false, probed: false, status: 'TOKEN_MISSING' };
   if (!accountId) return { configured: true, probed: false, status: 'ACCOUNT_ID_MISSING' };
   const headers = { authorization: 'Bearer ' + token, accept: 'application/json' };
-  const [verification, account] = await Promise.all([
+  const accountUrl = 'https://api.cloudflare.com/client/v4/accounts/' + encodeURIComponent(accountId);
+  const [verification, account, workerScripts] = await Promise.all([
     fetchProbe(fetcher, 'https://api.cloudflare.com/client/v4/user/tokens/verify', headers),
-    fetchProbe(fetcher, 'https://api.cloudflare.com/client/v4/accounts/' + encodeURIComponent(accountId), headers),
+    fetchProbe(fetcher, accountUrl, headers),
+    fetchProbe(fetcher, accountUrl + '/workers/scripts', headers),
   ]);
   const verifyBody = verification.body || {};
   const accountBody = account.body || {};
+  const scriptsBody = workerScripts.body || {};
   const tokenActive = verification.http_status === 200 && verifyBody.success === true
     && String(verifyBody.result?.status || '').toLowerCase() === 'active';
   const accountAccess = account.http_status === 200 && accountBody.success === true;
+  const workerScriptsRead = workerScripts.http_status === 200 && scriptsBody.success === true;
   return {
     configured: true,
     probed: true,
@@ -106,8 +134,10 @@ async function probeCloudflare(fetcher, env) {
             : 'PROBE_INCOMPLETE',
     token_active: tokenActive,
     account_access: accountAccess,
+    worker_scripts_read: workerScriptsRead,
     token_http_status: verification.http_status,
     account_http_status: account.http_status,
+    worker_scripts_http_status: workerScripts.http_status,
     write_permission_verified: false,
   };
 }
