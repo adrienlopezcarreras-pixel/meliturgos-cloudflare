@@ -49,6 +49,7 @@ on:
       - 'src/evolution/autonomy-implementation-planner.js'
       - 'src/evolution/autonomy-runtime*.js'
       - 'tests/autonomy-implementation-planner.test.mjs'
+      - 'tests/autonomy-api.test.mjs'
       - 'src/teachers/runtime-teacher-bridge.js'
       - 'src/teachers/public-teacher-api.js'
       - 'tests/runtime-teacher-bridge.test.mjs'
