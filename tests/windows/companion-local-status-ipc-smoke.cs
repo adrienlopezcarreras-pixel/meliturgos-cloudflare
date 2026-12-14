@@ -89,7 +89,7 @@ internal static class ViaLocalStatusIpcSmoke
         using(var server=new ViaLocalStatusIpc(name,selfHash,key,()=>new[]{engineVersion,"READY"},Diagnostic))
         {
             server.Start();
-            Verify(Exchange(name,Request('g')),'g',"READY",pub,engineVersion);
+            Verify(Exchange(name,Request('a')),'a',"READY",pub,engineVersion);
         }
 
         string goHash;
