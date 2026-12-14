@@ -1,8 +1,20 @@
-import { MAX2_CANONICAL_JOB_ID } from '../src/evolution/max2-canonical-mission.js';
+import { MAX2_CANONICAL_JOB_ID, isMax2CanonicalJobId } from '../src/evolution/max2-canonical-mission.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {max2DraftIdentity,buildMax2LocalMandate,discoverMax2MandateMission,matchesMax2MandateReceipt,readMax2OllamaManifestInventory,matchesMax2MandateReadback,mountMax2Mandate,MAX2_MANDATE_SOURCE,MAX2_MANDATE_MARKUP} from '../src/pages/max2-owner-mandate-ui.js';
 import {normalizeMax2CutoverRequest,sealMax2OwnerCutover} from '../src/evolution/max2-owner-cutover.js';
+test('canonical mission validator accepts only the exact configured string identifier',()=>{
+  assert.equal(isMax2CanonicalJobId(MAX2_CANONICAL_JOB_ID),true);
+  assert.equal(isMax2CanonicalJobId('mel-autonomy-roadmap-proof-mel-mem-07-e1796999434456-11'),false);
+  assert.equal(isMax2CanonicalJobId(''),false);
+  assert.equal(isMax2CanonicalJobId(' '+MAX2_CANONICAL_JOB_ID),false);
+  assert.equal(isMax2CanonicalJobId(null),false);
+  assert.equal(isMax2CanonicalJobId(undefined),false);
+  assert.equal(isMax2CanonicalJobId(14),false);
+  assert.equal(isMax2CanonicalJobId({toString:()=>MAX2_CANONICAL_JOB_ID}),false);
+  assert.equal(isMax2CanonicalJobId(new String(MAX2_CANONICAL_JOB_ID)),false);
+});
+
 const d=()=>({ok:true,code:'MAX2_INITIAL_CUTOVER_DRAFT',executionPolicy:'LOCAL_ONLY',activation_authorized:false,provider_invocation_attempted:false,
   device_id:'pc-local',profile:'light',owner_control_version:2,draft:{schema:'mel.max2.cutover-request/v1',confirm:false,
   jobId:MAX2_CANONICAL_JOB_ID,candidateSha:'a'.repeat(40),workerSha:'b'.repeat(40),teacherRequestId:'review-1',executionPolicy:'LOCAL_ONLY',localPublication:false}});
