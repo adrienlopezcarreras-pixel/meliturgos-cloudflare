@@ -56,7 +56,10 @@ export function discoverMax2MandateMission(state) {
   if(control?.paused!==false||control.max_autonomy!==true||control.owner_stopped===true)
     return wait('Lancement MAX propriétaire requis. Fermer puis vérifier « Activer MAX 100 % » dans Avancé.');
   if(state.runtime_configuration?.sha_match!==true)
-    return wait('SHA de lancement non confirmé pour le commit déployé. Vérifier la version et le contrôle propriétaire.');
+    return wait('SHA du Worker déployé non confirmé. Vérifier la version active avant toute autorisation propriétaire.');
+  const deployedSha=state.runtime_configuration?.deployed_sha;
+  if(!/^[a-f0-9]{40}$/.test(deployedSha||'')||control.launch_approved_sha!==deployedSha)
+    return wait('MAX2 est activé dans le tableau, mais le SHA de lancement propriétaire ne correspond pas au Worker déployé. Réconcilier « Activer MAX 100 % » dans Avancé pour le SHA exact ; aucun mandat Teacher ni calcul local ne sera lancé avant cette preuve.',true);
   if(admission?.local_readiness==='WAIT'){
     const reason=String(admission.reason||'MAX2_LOCAL_READINESS_REQUIRED');
     // Only canonical, bounded reason details are rendered; they never grant compute.
