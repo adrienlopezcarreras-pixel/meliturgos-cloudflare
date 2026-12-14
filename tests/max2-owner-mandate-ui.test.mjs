@@ -3,6 +3,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {max2DraftIdentity,buildMax2LocalMandate,discoverMax2MandateMission,matchesMax2MandateReceipt,readMax2OllamaManifestInventory,matchesMax2MandateReadback,mountMax2Mandate,MAX2_MANDATE_SOURCE,MAX2_MANDATE_MARKUP} from '../src/pages/max2-owner-mandate-ui.js';
 import {normalizeMax2CutoverRequest,sealMax2OwnerCutover} from '../src/evolution/max2-owner-cutover.js';
+test('MAX2 retries explicit pre-admission contention without introducing reserved slots or uncertain replays', async()=>{
+ const policy=await readFile(new URL('../docs/MAX2_CONTENTION_RETRY_POLICY.md',import.meta.url),'utf8');
+ assert.match(policy,/Pas de créneau réservé/);
+ assert.match(policy,/5 tentatives maximum/);
+ assert.match(policy,/250 ms, 500 ms, 1 000 ms, puis 2 000 ms/);
+ assert.match(policy,/CONTENDED_BEFORE_ADMISSION/);
+ assert.match(policy,/executed=false/);
+ assert.match(policy,/executed=null/);
+ assert.match(policy,/ne créer aucune nouvelle tentative/);
+ assert.match(policy,/ne modifie ni STOP\/HALT/);
+});
+
 test('canonical mission validator accepts only the exact configured string identifier',()=>{
   assert.equal(isMax2CanonicalJobId(MAX2_CANONICAL_JOB_ID),true);
   assert.equal(isMax2CanonicalJobId('mel-autonomy-roadmap-proof-mel-mem-07-e1796999434456-11'),false);
