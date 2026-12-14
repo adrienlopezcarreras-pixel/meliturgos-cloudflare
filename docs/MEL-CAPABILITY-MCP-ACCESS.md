@@ -50,6 +50,7 @@ The CapabilityBus includes a non-destructive `access.audit` tool that reads perm
 - OAuth client configuration from stored provider connection state;
 - connected Pipedream apps and healthy account count;
 - GitHub and Cloudflare configuration presence;
+- MCP feature-flag and OAuth-resource readiness, with PowerShell and desktop-control scopes reported separately;
 - registered CapabilityBus count, permission blocks and approval-required count.
 
 It does not return tokens, client secrets, passwords or account IDs. A configured OAuth client is not proof of a connected account or successful provider API call.
