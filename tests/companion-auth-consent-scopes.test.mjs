@@ -83,6 +83,25 @@ test('MEL CapabilityBus scope is owner-consented end-to-end without granting Pow
   const result=await call.json();
   assert.equal(result.result.isError,false);
   assert.match(result.result.content[0].text,/MEL_OAUTH_SCOPE_OK/);
+
+  // The bearer token is owner-authenticated, but an MCP caller cannot turn a
+  // request header into the separate explicit approval required by d1.write.
+  const d1Writes=[];
+  const testDb={prepare(sql){return {bind(...args){return {
+    run:async()=>{d1Writes.push({sql,args});return {success:true,meta:{changes:1}};},
+    first:async()=>({}),all:async()=>({results:[]})
+  };}};}};
+  const guardedSettings={...settings,DB:testDb,CAPABILITY_PERMISSIONS:'d1.write'};
+  const forgedApproval=await dispatchCompanionMcp(new Request(resource,{method:'POST',headers:{
+    authorization:'Bearer '+access,'content-type':'application/json','x-mel-approve-capability':'d1.write'
+  },body:JSON.stringify({jsonrpc:'2.0',id:9,method:'tools/call',params:{
+    name:'d1.write',arguments:{operation:'insert',table:'notes',values:{title:'must-not-write'}}
+  }})}),guardedSettings);
+  assert.equal(forgedApproval.status,200);
+  const refusal=await forgedApproval.json();
+  assert.equal(refusal.result.isError,true);
+  assert.match(refusal.result.content[0].text,/EXPLICIT_APPROVAL_REQUIRED/);
+  assert.equal(d1Writes.length,0,'MCP-supplied approval headers must never reach the D1 write handler');
   assert.equal(mockFetch.mock.callCount(),2);
 });
 
