@@ -41,7 +41,6 @@ import { registerBrowserRuntimeCapabilities } from './browser-runtime-capabiliti
 import { registerComputerRuntimeCapabilities } from './computer-runtime-capabilities.js';
 import { registerGoogleWorkspaceCapabilities } from './google-workspace-capabilities.js';
 import { registerPipedreamLinkedCapabilities } from './pipedream-linked-capabilities.js';
-import { registerOwnerAccessAuditCapability } from './owner-access-audit.js';
 import { registerCreativeMediaCapabilities } from './creative-media-capabilities.js';
 import { createWorkersAiZeroCostMediaCapabilities, inspectWorkersAiMediaMissingReasons } from '../media/workers-ai-media-capabilities.js';
 import { createProceduralAudioCapabilities } from '../media/procedural-audio-capabilities.js';
@@ -898,7 +897,6 @@ export function createDefaultCapabilityBus({ audit, env, repository, branch, tok
     pipedreamRuntime,
   });
   registerPipedreamLinkedCapabilities(bus, { pipedreamRuntime });
-  registerOwnerAccessAuditCapability(bus, { env: runtimeEnv, pipedreamRuntime });
 
   registerPresentationCapabilities(bus);
 
