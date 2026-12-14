@@ -184,6 +184,54 @@ internal static class ViaLocalActionJournalSmoke
         Reject(()=>zeroEffect.Canonical(7),"IMMEDIATE_V2_RECEIPT_ZERO_EFFECT_REJECTED");
     }
 
+
+    static void RunImmediateActionAttestationV2()
+    {
+        const long now=1796820000000L;
+        var before=new ViaLocalImmediateActionAttestationV2("BEFORE",H('a'),H('b'),1,H('c'),H('d'),H('e'),
+            "READY",H('e'),"","",false,"",0,42,1,134000000000000000L,H('1'),H('2'),H('3'),now);
+        byte[] canonical=before.Canonical(now);
+        string[] fields=Encoding.ASCII.GetString(canonical).Split('\n');
+        Check(fields.Length==24&&fields[0]==ViaLocalImmediateActionAttestationV2.ProtocolName&&
+            fields[1]=="BEFORE"&&fields[8]=="READY"&&fields[9]==H('e')&&fields[10]==""&&
+            fields[11]==""&&fields[12]=="false"&&fields[13]==""&&fields[14]=="0"&&fields[23]=="",
+            "IMMEDIATE_V2_ATTEST_BEFORE_CANONICAL");
+        byte[] signature=new byte[64];for(int i=0;i<signature.Length;i++)signature[i]=(byte)(255-i);
+        byte[] frame=before.Encode(signature,now);
+        string wire=Encoding.ASCII.GetString(frame);
+        Check(wire.StartsWith("{\"protocol\":\""+ViaLocalImmediateActionAttestationV2.ProtocolName+"\",\"phase\":\"BEFORE\"",StringComparison.Ordinal)&&
+            wire.Contains("\"outcome\":\"READY\"")&&wire.Contains("\"effect_verified\":false")&&
+            wire.EndsWith("\"signature\":\""+BitConverter.ToString(signature).Replace("-","").ToLowerInvariant()+"\"}\n"),
+            "IMMEDIATE_V2_ATTEST_BEFORE_P1363_FRAME");
+        var busy=new ViaLocalImmediateActionAttestationV2("BEFORE",H('a'),H('b'),1,H('c'),H('d'),H('e'),
+            "NOT_ADMITTED_BUSY","","","",false,"",0,42,1,134000000000000000L,H('1'),H('2'),H('3'),now);
+        Check(busy.Canonical(now).Length>0,"IMMEDIATE_V2_ATTEST_BEFORE_BUSY");
+        var after=new ViaLocalImmediateActionAttestationV2("AFTER",H('a'),H('b'),1,H('c'),H('d'),H('e'),
+            "POST_OBSERVED","",H('f'),H('4'),true,new string('5',32),9,42,1,134000000000000000L,
+            H('1'),H('2'),H('3'),now);
+        byte[] afterCanonical=after.Canonical(now);
+        string[] afterFields=Encoding.ASCII.GetString(afterCanonical).Split('\n');
+        Check(afterFields[1]=="AFTER"&&afterFields[8]=="POST_OBSERVED"&&afterFields[10]==H('f')&&
+            afterFields[11]==H('4')&&afterFields[12]=="true"&&afterFields[13]==new string('5',32)&&afterFields[14]=="9",
+            "IMMEDIATE_V2_ATTEST_AFTER_CANONICAL");
+        byte[] afterFrame=after.Encode(signature,now);
+        Check(Encoding.ASCII.GetString(afterFrame).Contains("\"outcome\":\"POST_OBSERVED\"")&&
+            Encoding.ASCII.GetString(afterFrame).Contains("\"effect_verified\":true"),
+            "IMMEDIATE_V2_ATTEST_AFTER_FRAME");
+        Reject(()=>new ViaLocalImmediateActionAttestationV2("BEFORE",H('a'),H('b'),1,H('c'),H('d'),H('e'),
+            "READY","","","",false,"",0,42,1,134000000000000000L,H('1'),H('2'),H('3'),now).Canonical(now),
+            "IMMEDIATE_V2_ATTEST_READY_REQUIRES_CONTEXT_TOKEN");
+        Reject(()=>new ViaLocalImmediateActionAttestationV2("AFTER",H('a'),H('b'),1,H('c'),H('d'),H('e'),
+            "POST_OBSERVED","",H('f'),H('e'),true,new string('5',32),9,42,1,134000000000000000L,
+            H('1'),H('2'),H('3'),now).Canonical(now),"IMMEDIATE_V2_ATTEST_AFTER_REJECTS_CONTEXT_REPLAY");
+        Reject(()=>before.Encode(new byte[63],now),"IMMEDIATE_V2_ATTEST_SIGNATURE_LENGTH");
+        Reject(()=>busy.Canonical(now-6000),"IMMEDIATE_V2_ATTEST_STALE");
+        var falseEffect=new ViaLocalImmediateActionAttestationV2("AFTER",H('a'),H('b'),1,H('c'),H('d'),H('e'),
+            "POST_OBSERVED","",H('f'),H('4'),false,new string('5',32),9,42,1,134000000000000000L,
+            H('1'),H('2'),H('3'),now);
+        Reject(()=>falseEffect.Canonical(now),"IMMEDIATE_V2_ATTEST_AFTER_REQUIRES_EFFECT_VERIFIED");
+    }
+
     // Exact cross-language LITE v2 vector and real native journal primitives.
     // These are synthetic data and a new isolated fixture only, not a PC action.
     static void RunImmediateV2(string root)
@@ -408,6 +456,7 @@ internal static class ViaLocalActionJournalSmoke
             Directory.CreateDirectory(root);
             RunImmediateActionSequenceGuard();
             RunImmediateActionReceiptEncoder();
+            RunImmediateActionAttestationV2();
             RunImmediateV2(root);
             string lane=Path.Combine(root,"existing.lane-lock");
             string evidenceDir=Path.Combine(root,"evidence");
