@@ -207,7 +207,7 @@ for(const [pendingAuthority,otherAuthority] of Object.keys(periodicAuthorities).
       const execute=createPeriodicCompanionReceiptStore(db,otherAuthority).createExecutor({DB:db},
         {sourceSha:'a'.repeat(40),deviceId:'device-1',timeoutMs:1000});
       const result=await execute({capability:periodicAuthorities[otherAuthority].capability,action:'health'});
-      assert.equal(result.code,'COMPANION_RECEIPT_PERSISTENCE_UNVERIFIED');
+      assert.equal(result.code,'COMPANION_RECEIPT_SLOT_BUSY');
       assert.equal((await db.prepare('SELECT * FROM computer_commands').all()).results.length,0);
       assert.equal((await db.prepare('SELECT * FROM mel_sovereignty_runtime_state').all()).results.length,1);
     }finally{db.close();}
@@ -252,7 +252,7 @@ test('simultaneous periodic authorities observing empty peer slots admit only on
     ]);
     assert.equal(arrived,3);
     assert.equal(results.filter(row=>row.ok===true).length,1);
-    assert.equal(results.filter(row=>row.code==='COMPANION_RECEIPT_PERSISTENCE_UNVERIFIED').length,2);
+    assert.equal(results.filter(row=>row.code==='COMPANION_RECEIPT_SLOT_BUSY').length,2);
     assert.equal((await db.prepare('SELECT * FROM computer_commands').all()).results.length,1);
     assert.equal((await db.prepare('SELECT * FROM mel_sovereignty_runtime_state').all()).results.length,1);
   }finally{db.close();}

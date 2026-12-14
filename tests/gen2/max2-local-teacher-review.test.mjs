@@ -244,7 +244,7 @@ async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=an
 }
 test('local Teacher reports a busy shared receipt slot instead of masking dispatch refusal as a missing job receipt',()=>fixture(async f=>{
  const out=await f.run();
- assert.equal(out.code,'COMPANION_RECEIPT_PERSISTENCE_UNVERIFIED',JSON.stringify(out));
+ assert.equal(out.code,'COMPANION_RECEIPT_SLOT_BUSY',JSON.stringify(out));
  assert.equal(out.advanced,false);
  assert.equal(out.releaseAuthorized,false);
  assert.equal(out.cloudFallbackAllowed,false);

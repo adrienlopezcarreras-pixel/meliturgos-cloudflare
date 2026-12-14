@@ -213,9 +213,19 @@ export function createPeriodicCompanionReceiptStore(db,authority){
       const transport=createCompanionSovereigntyExecutor(env,{
         deviceId,timeoutMs,
         persistReceipt:async receipt=>{
-          const accepted=await prepare(receipt,sourceSha);
-          if(accepted)prepared=receipt;
-          return accepted;
+          let accepted=await prepare(receipt,sourceSha);
+          if(!accepted){
+            // A prior authority may own an expired but still unsettled receipt.
+            // Reconcile exact command IDs first, then retry this same reservation
+            // once. Recovery never replays or inserts a command.
+            await recoverAllOutstanding();
+            accepted=await prepare(receipt,sourceSha);
+          }
+          if(!accepted)throw Object.assign(new Error('Companion receipt slot remains occupied'),{
+            code:'COMPANION_RECEIPT_SLOT_BUSY',
+          });
+          prepared=receipt;
+          return true;
         },
         dispatchReserved:beforeDispatch===null?dispatchReserved:async(receipt,context)=>{
           // Optional internal mission binding must be durable before the
