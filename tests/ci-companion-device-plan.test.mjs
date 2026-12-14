@@ -101,7 +101,8 @@ test('cloud bridge and Companion share one exact-main runner without losing manu
  assert.equal(selectMainPlan([],{manual:true}).cloudBridge,false);
  assert.equal(selectMainPlan([]).cloudBridge,true);
  assert.equal(selectMainPlan(['unknown']).cloudBridge,true);
- assert.match(entry,/if\(plan\.cloudBridge\)\{run\('npm',\['ci'\]\);run\('npm',\['run','check','--',\.\.\.plan\.syntax\]\);\}\n          else for\(const p of plan\.syntax\)run\(process\.execPath,\['--check',p\]\);/);
+ assert.match(entry,/if\(plan\.mcp\|\|plan\.proposal\|\|plan\.cloudBridge\)run\('npm',\['ci'\]\);/);
+ assert.match(entry,/if\(plan\.cloudBridge\)run\('npm',\['run','check','--',\.\.\.plan\.syntax\]\);\n          else for\(const p of plan\.syntax\)run\(process\.execPath,\['--check',p\]\);/);
  assert.ok(combined.syntax.includes('tools/mel-companion-mcp.mjs'),'extra path outside standard inventory must survive');
  assert.ok(combined.syntax.includes('src/devices/computer-companion-api.js'),'normal inventory path must survive');
  assert.equal((entry.match(/runs-on:/g)||[]).length,1);
