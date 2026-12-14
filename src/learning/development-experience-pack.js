@@ -757,6 +757,26 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   }),
 
   Object.freeze({
+    id: 'bootstrap-exact-static-dryrun-allowlist-20261214',
+    source: 'chatgpt-teacher',
+    domain: 'deployment-governance',
+    task: 'Distinguer plusieurs compilations Wrangler statiques de tout chemin de déploiement effectif.',
+    input: 'Un workflow de qualification doit compiler le Worker OAuth existant et son Worker Preview isolé avec deux commandes Wrangler distinctes.',
+    before: 'Autoriser une seule occurrence générique de wrangler deploy, ou accepter tout nom de configuration contenant preview ; cela transforme un garde de sécurité en faux positif ou ouvre une allowlist trop large.',
+    after: 'Définir une allowlist exacte : nombre attendu de commandes, chaque invocation doit porter --dry-run et son fichier de configuration explicite autorisé ; conserver le refus des méthodes de mutation de l’API Workers et tester l’absence de troisième commande, de config inconnue ou de dry-run manquant. Un dry-run réussi prouve uniquement la compilation du bundle, jamais un déploiement ou une autorisation active.',
+    rationale: 'La sécurité du pipeline dépend de la distinction entre mutation et validation statique. Un garde borné par configuration et cardinalité préserve cette différence sans autoriser d’autre workflow de déploiement.',
+    tests: [
+      'PR #3954 / SHA 2f409d0ee13a6864fb82cd8c2c08e19f96bb0766 : OAuth production + Preview dry-runs SUCCESS.',
+      'Post-merge candidate #49366946145 : échec du garde historique qui exigeait une seule invocation.',
+      'PR #3955 : garde limité à exactement .companion-auth-build.json et .companion-auth-preview-build.json, chacun sous --dry-run ; qualification candidate exacte à venir.'
+    ],
+    tags: ['deployment', 'wrangler', 'dry-run', 'allowlist', 'unicity', 'preview', 'fail-closed'],
+    validated: false,
+    quality: 0.8,
+    created_at: 1797275489866
+  }),
+
+  Object.freeze({
     id: 'bootstrap-active-pr-branch-unicity-20260927',
     source: 'chatgpt-teacher',
     domain: 'branch-governance',

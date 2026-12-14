@@ -238,3 +238,7 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 - `claude-roadmap-contract-must-allow-verified-existing-20261030` — clôturer l’existant seulement avec reçus fonctionnels et cas CI réels au SHA exact, distincts du plan du modèle ; toute correction de preuve après veto reste bornée et repasse les gates. Extension validée localement le 07/11/2026.
 
 - `mentor-top-code-fallback-without-specialist-label-20261108` — conserver les modèles prioritaires CODE réellement autorisés même sans étiquette spécialiste ; secours séquentiel après refus, premier succès seul et Council difficile inchangé. Preuves locales du vrai pool/adapter avec AI mock, sans certification production.
+
+## Expérience 2026-12-14 — garde des dry-runs statiques
+
+- `bootstrap-exact-static-dryrun-allowlist-20261214` — autoriser le nombre exact de dry-runs Wrangler et leurs fichiers de configuration connus, sans ouvrir de chemin de déploiement ni confondre compilation et publication.
