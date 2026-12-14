@@ -754,6 +754,7 @@ export const families = [
     "tests/gen2/runtime-observability.test.mjs",
     "tests/gen2/health-dashboard.test.mjs",
     "tests/system-readiness.test.mjs",
+    "tests/capability-inventory-gate.test.mjs",
     "tests/capability-permissions-enforcement.test.mjs",
     "tests/runtime-diagnostics-capabilities.test.mjs"
   ],
