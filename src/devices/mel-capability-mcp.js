@@ -5,6 +5,16 @@ import { runtimeCapabilityPermissions } from '../security/runtime-permissions.js
 const MAX_BODY_BYTES = 256 * 1024;
 const PROTOCOL_VERSION = '2026-07-28';
 const CAPABILITY_SCOPE = 'mel:capabilities';
+const COMPANION_TOOL_NAMES = new Set([
+  'mel_companion_status',
+  'mel_companion_request_powershell_consent',
+  'mel_companion_powershell_exec',
+  'mel_companion_powershell_wait',
+  'mel_observe',
+  'mel_act',
+  'mel_await',
+  'mel_halt',
+]);
 
 function json(value, status = 200) {
   return Response.json(value, {
@@ -26,7 +36,7 @@ function json(value, status = 200) {
  * checks. We intentionally do not synthesize per-capability approvals here.
  * No token, credential, or capability permission is created by this module.
  */
-export async function dispatchMelCapabilityMcp(request, env, identity) {
+export async function dispatchMelCapabilityMcp(request, env, identity, companionHandler = null) {
   if (env?.MEL_CAPABILITY_MCP_ENABLED !== 'true') {
     return json({ error: 'MEL_CAPABILITY_MCP_DISABLED', code: 'MEL_CAPABILITY_MCP_DISABLED' }, 503);
   }
@@ -63,12 +73,24 @@ export async function dispatchMelCapabilityMcp(request, env, identity) {
     return json({ error: 'INVALID_JSON_RPC', code: 'INVALID_JSON_RPC' }, 400);
   }
 
+  const replayRequest = () => new Request(request.url, {
+    method: 'POST',
+    headers: request.headers,
+    body: raw,
+  });
+  // When one OAuth token includes both MEL and Companion scopes, keep one
+  // combined MCP inventory and route each tool back to its original runtime.
+  if (message.method === 'tools/call' && companionHandler &&
+      COMPANION_TOOL_NAMES.has(String(message.params?.name || ''))) {
+    return companionHandler(replayRequest());
+  }
+
   const runtime = createGen2Runtime({ env });
   const adapter = createMcpCapabilityAdapter({
     bus: runtime.bus,
     serverInfo: { name: 'mel-capabilities', version: '1.0.0' },
     instructions: 'Authenticated owner access to MEL capabilities. Every operation remains subject to MEL permissions, approval gates, validation, audit and provider readiness.',
-    maxToolsPerPage: 100,
+    maxToolsPerPage: 1000,
     listTtlMs: 0,
     cacheScope: 'private',
   });
@@ -81,7 +103,25 @@ export async function dispatchMelCapabilityMcp(request, env, identity) {
   if (!context.owner) {
     return json({ error: 'MEL_OWNER_NOT_CONFIGURED', code: 'MEL_OWNER_NOT_CONFIGURED' }, 503);
   }
-  const result = await adapter.handle(message, context);
+  let result = await adapter.handle(message, context);
+  if (message.method === 'tools/list' && companionHandler) {
+    const companionResponse = await companionHandler(replayRequest());
+    if (companionResponse?.ok) {
+      const companionResult = await companionResponse.json();
+      const melTools = result?.result?.tools || [];
+      const companionTools = companionResult?.result?.tools || [];
+      const seen = new Set();
+      const tools = [...melTools, ...companionTools].filter(tool => {
+        if (!tool || typeof tool.name !== 'string' || seen.has(tool.name)) return false;
+        seen.add(tool.name);
+        return true;
+      });
+      result = {
+        ...result,
+        result: { ...(result?.result || {}), tools },
+      };
+    }
+  }
   if (result === null) return new Response(null, { status: 202, headers: { 'cache-control': 'no-store' } });
   return json(result);
 }
