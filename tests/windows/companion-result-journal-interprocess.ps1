@@ -1040,6 +1040,13 @@ try {
     $script:CompanionAccessRecoveryAt = [DateTime]::MinValue
     $script:SignedProposalActiveUntil = [DateTime]::MinValue
     $ParentPid = 0
+    $Version = '1.5.49'
+    $recoveryAst = $ast.Find({param($n)
+      $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
+      $n.Name -eq 'Invoke-CompanionAccessRecovery'
+    },$true)
+    if (-not $recoveryAst) { throw 'DEMAND_RECOVERY_FUNCTION_MISSING' }
+    . ([scriptblock]::Create($recoveryAst.Extent.Text))
     function Update-CompanionSupervision {}
     function Invoke-ViaEnginePreviewOnce {} # No live peer in isolated loop fixtures.
     function Enter-ViaExecutionCycle {
@@ -1056,7 +1063,7 @@ try {
     function Test-ViaLocalSlotQuarantined { return ($script:DemandScenario -eq 'quarantine') }
     function Poll-SignedProposalOnce([int]$WaitMs) {}
     function Invoke-MelJson {
-      param([string]$Path,[string]$Method)
+      param([string]$Path,[string]$Method,[object]$Body,[int]$TimeoutSec)
       if ($Path -eq '/api/computer/v1/access-recovery') {
         # The real loop performs one bounded recovery probe even when the
         # execution lane is busy. This is not a command claim or dispatch.
