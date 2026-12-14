@@ -9,6 +9,7 @@ const source = readFileSync(new URL('../src/companion-auth/index.js', import.met
 
 test('OAuth authorization Worker remains a separate deployment', () => {
   assert.equal(config.name, 'mel-companion-auth');
+  assert.equal(config.vars.MEL_CAPABILITY_MCP_ENABLED, 'false', 'MEL capability MCP consent is disabled by default');
   assert.equal(config.main, 'src/companion-auth/index.js');
   assert.ok(config.compatibility_flags.includes('global_fetch_strictly_public'));
   assert.ok(config.kv_namespaces.some(kv => kv.binding === 'OAUTH_KV'));
