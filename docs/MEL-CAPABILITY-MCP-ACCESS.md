@@ -42,6 +42,20 @@ The bridge shares the existing HTTPS resource URL configured by `MCP_RESOURCE_UR
 
 MEL tools are registered from the runtime at request time. The adapter exposes no owner tokens, provider credentials or secret bindings. No new external account permission is created by this code.
 
+## Access inventory
+
+The CapabilityBus includes a read-only `access.audit` tool. A client can call it with `{"probe_pipedream":false}` for a no-network snapshot, or omit the option to request a read-only Pipedream connected-app status probe. The report separates:
+
+- effective owner permissions and the personal-agent policy switch;
+- OAuth client configuration from stored provider connection state;
+- connected Pipedream apps and healthy account count;
+- GitHub and Cloudflare configuration presence;
+- registered CapabilityBus count, permission blocks and approval-required count.
+
+It does not return tokens, client secrets, passwords or account IDs. A configured OAuth client is not proof of a connected account or successful provider API call.
+
+The existing production MEL configuration sets `MEL_OWNER_PERSONAL_AGENT=true` and `CAPABILITY_PERMISSIONS=browser.control`. The personal-agent policy adds owner permissions for Gmail read/draft/send, Calendar and Tasks read/write/delete, Google Drive read/write/delete, Microsoft mail read/send/move, Microsoft files read/write/delete, roadmap write and D1 read. This bridge does not add those permissions; it exposes the effective policy already configured in MEL. Individual capabilities remain subject to their own provider connection and runtime health.
+
 ## Limits
 
 This provides parity with MEL's *currently configured and authorized CapabilityBus*, not automatic parity with every ChatGPT connector. A service that is not connected/configured in MEL remains unavailable. Disabling the MEL flag leaves the existing Companion status/control/PowerShell routes available according to their own scopes; it does not switch them off. Per-capability permissions and approval policies remain authoritative. Credential setup, external OAuth consent and production deployment are separate release steps.
