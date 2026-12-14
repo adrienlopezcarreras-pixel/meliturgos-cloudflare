@@ -31,6 +31,87 @@ function safeCode(error, fallback) {
   return clean(error?.code || fallback, 120) || fallback;
 }
 
+async function fetchProbe(fetcher, url, headers) {
+  let response;
+  try {
+    response = await fetcher(url, {
+      method: 'GET',
+      headers,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(6000),
+    });
+  } catch {
+    return { status: 'UNREACHABLE', http_status: null, body: null };
+  }
+  const status = Number(response?.status || 0);
+  let body = null;
+  try {
+    const raw = await response.text();
+    if (raw && raw.length <= 256 * 1024) body = JSON.parse(raw);
+  } catch {}
+  return { status: response?.ok ? 'HTTP_OK' : 'HTTP_ERROR', http_status: status, body };
+}
+
+async function probeGitHub(fetcher, env) {
+  const token = clean(env?.MEL_GITHUB_TOKEN, 1000);
+  const repo = clean(env?.MEL_GITHUB_REPOSITORY || 'adrienlopezcarreras-pixel/meliturgos-cloudflare', 300);
+  if (!token) return { configured: false, probed: false, status: 'TOKEN_MISSING' };
+  const headers = { authorization: 'Bearer ' + token, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' };
+  const [user, repository] = await Promise.all([
+    fetchProbe(fetcher, 'https://api.github.com/user', headers),
+    fetchProbe(fetcher, 'https://api.github.com/repos/' + repo.split('/').map(encodeURIComponent).join('/'), headers),
+  ]);
+  const repoBody = repository.body || {};
+  const permissions = repoBody.permissions && typeof repoBody.permissions === 'object' ? repoBody.permissions : {};
+  const ready = user.http_status === 200 && repository.http_status === 200;
+  return {
+    configured: true,
+    probed: true,
+    status: ready ? 'AUTHENTICATED_REPOSITORY_ACCESS' : user.http_status === 401
+      ? 'TOKEN_INVALID' : repository.http_status === 404 ? 'REPOSITORY_NOT_ACCESSIBLE'
+        : repository.http_status === 403 ? 'REPOSITORY_ACCESS_FORBIDDEN'
+          : 'PROBE_INCOMPLETE',
+    identity_verified: user.http_status === 200,
+    repository_access: repository.http_status === 200,
+    repository_push_permission: typeof permissions.push === 'boolean' ? permissions.push : null,
+    repository_admin_permission: typeof permissions.admin === 'boolean' ? permissions.admin : null,
+    user_http_status: user.http_status,
+    repository_http_status: repository.http_status,
+    write_permission_verified: typeof permissions.push === 'boolean',
+  };
+}
+
+async function probeCloudflare(fetcher, env) {
+  const token = clean(env?.CLOUDFLARE_API_TOKEN, 1000);
+  const accountId = clean(env?.CLOUDFLARE_ACCOUNT_ID, 200);
+  if (!token) return { configured: false, probed: false, status: 'TOKEN_MISSING' };
+  if (!accountId) return { configured: true, probed: false, status: 'ACCOUNT_ID_MISSING' };
+  const headers = { authorization: 'Bearer ' + token, accept: 'application/json' };
+  const [verification, account] = await Promise.all([
+    fetchProbe(fetcher, 'https://api.cloudflare.com/client/v4/user/tokens/verify', headers),
+    fetchProbe(fetcher, 'https://api.cloudflare.com/client/v4/accounts/' + encodeURIComponent(accountId), headers),
+  ]);
+  const verifyBody = verification.body || {};
+  const accountBody = account.body || {};
+  const tokenActive = verification.http_status === 200 && verifyBody.success === true
+    && String(verifyBody.result?.status || '').toLowerCase() === 'active';
+  const accountAccess = account.http_status === 200 && accountBody.success === true;
+  return {
+    configured: true,
+    probed: true,
+    status: tokenActive && accountAccess ? 'ACTIVE_ACCOUNT_ACCESS'
+      : verification.http_status === 401 ? 'TOKEN_INVALID'
+        : account.http_status === 403 ? 'ACCOUNT_ACCESS_FORBIDDEN'
+          : account.http_status === 404 ? 'ACCOUNT_NOT_ACCESSIBLE'
+            : 'PROBE_INCOMPLETE',
+    token_active: tokenActive,
+    account_access: accountAccess,
+    token_http_status: verification.http_status,
+    account_http_status: account.http_status,
+    write_permission_verified: false,
+  };
+}
+
 function credentialsConfigured(env, provider) {
   const values = {
     google: ['GOOGLE_OAUTH_CLIENT_ID','GOOGLE_OAUTH_CLIENT_SECRET'],
@@ -100,7 +181,7 @@ async function statusRows(runtime, provider, connectorIds, owner) {
  * connector credentials, connected Pipedream accounts, and registered
  * CapabilityBus gates. It never returns token, secret, password or account IDs.
  */
-export function registerOwnerAccessAuditCapability(bus, { env = {}, pipedreamRuntime = null } = {}) {
+export function registerOwnerAccessAuditCapability(bus, { env = {}, pipedreamRuntime = null, fetchImpl = fetch } = {}) {
   if (!bus || typeof bus.discover !== 'function') throw new TypeError('CAPABILITY_BUS_REQUIRED');
 
   bus.discover({
@@ -114,6 +195,7 @@ export function registerOwnerAccessAuditCapability(bus, { env = {}, pipedreamRun
       type: 'object',
       properties: {
         probe_pipedream: { type: 'boolean' },
+        probe_platform_access: { type: 'boolean' },
       },
       additionalProperties: false,
     },
@@ -233,6 +315,10 @@ export function registerOwnerAccessAuditCapability(bus, { env = {}, pipedreamRun
       pipedream.status = 'NOT_PROBED_BY_REQUEST';
     }
 
+    const platformProbed = input.probe_platform_access === true;
+    const platformProbe = platformProbed
+      ? await Promise.all([probeGitHub(fetchImpl, env), probeCloudflare(fetchImpl, env)])
+      : null;
     const enabled = records.filter(row => row.enabled !== false);
     return {
       schema: 'mel.access.audit/v1',
@@ -268,6 +354,9 @@ export function registerOwnerAccessAuditCapability(bus, { env = {}, pipedreamRun
         cloudflare_account_configured: Boolean(clean(env.CLOUDFLARE_ACCOUNT_ID, 200)),
         cloudflare_script_configured: Boolean(clean(env.MEL_CLOUDFLARE_SCRIPT, 200)),
         browser_companion_binding_configured: Boolean(env.MEL_BROWSER_COMPANION?.fetch),
+        probed: platformProbed,
+        github_live: platformProbe ? platformProbe[0] : { probed: false, status: 'NOT_PROBED_BY_REQUEST' },
+        cloudflare_live: platformProbe ? platformProbe[1] : { probed: false, status: 'NOT_PROBED_BY_REQUEST' },
       },
       capability_bus: {
         registered_count: records.length,
