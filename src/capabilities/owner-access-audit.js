@@ -1,4 +1,4 @@
-import { runtimeCapabilityPermissions } from '../security/runtime-permissions.js';
+import { runtimeCapabilityPermissions, PERSONAL_AGENT_OWNER_PERMISSIONS } from '../security/runtime-permissions.js';
 import { createGoogleOAuthRuntime } from '../connectors/google-oauth-runtime.js';
 import { createMailOAuthRuntime } from '../connectors/mail-oauth-runtime.js';
 import { createD1OAuthVaults } from '../connectors/d1-oauth-vault.js';
@@ -11,6 +11,20 @@ const MAIL_CONNECTORS = Object.freeze({
 
 function clean(value, max = 200) {
   return String(value ?? '').trim().slice(0, max);
+}
+
+function explicitPermissions(env = {}) {
+  const raw = env.CAPABILITY_PERMISSIONS;
+  if (Array.isArray(raw)) return [...new Set(raw.map(value => clean(value, 160)).filter(Boolean))].sort();
+  const value = clean(raw, 8000);
+  if (!value) return [];
+  if (value.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(value);
+      if (Array.isArray(parsed)) return [...new Set(parsed.map(item => clean(item, 160)).filter(Boolean))].sort();
+    } catch {}
+  }
+  return [...new Set(value.split(/[\\s,]+/).map(item => clean(item, 160)).filter(Boolean))].sort();
 }
 
 function safeCode(error, fallback) {
@@ -90,6 +104,11 @@ export function registerOwnerAccessAuditCapability(bus, { env = {}, pipedreamRun
   }, async (input = {}, context = {}) => {
     const owner = clean(context.owner || env.MELITURGOS_USER || '', 200);
     const permissions = runtimeCapabilityPermissions(env);
+    const explicit = explicitPermissions(env);
+    const ownerPolicyEnabled = String(env.MEL_OWNER_PERSONAL_AGENT || '').toLowerCase() === 'true';
+    const ownerPolicyPermissions = ownerPolicyEnabled
+      ? PERSONAL_AGENT_OWNER_PERMISSIONS.filter(permission => permissions.includes(permission))
+      : [];
     const granted = new Set(permissions);
     const records = bus.list();
     const missingPermissionRecords = [];
@@ -197,17 +216,13 @@ export function registerOwnerAccessAuditCapability(bus, { env = {}, pipedreamRun
       owner_configured: Boolean(owner),
       database_configured: Boolean(env.DB),
       permission_policy: {
-        personal_agent_owner_enabled: String(env.MEL_OWNER_PERSONAL_AGENT || '').toLowerCase() === 'true',
+        personal_agent_owner_enabled: ownerPolicyEnabled,
+        explicit_environment_permission_count: explicit.length,
+        explicit_environment_permissions: explicit,
+        owner_policy_added_permission_count: ownerPolicyPermissions.length,
+        owner_policy_added_permissions: ownerPolicyPermissions,
         effective_permission_count: permissions.length,
         effective_permissions: permissions,
-        configured_permission_count: permissions.filter(item => ![
-          'google.gmail.read','google.gmail.draft','google.gmail.send',
-          'google.calendar.read','google.calendar.write','google.calendar.delete',
-          'google.tasks.read','google.tasks.write','google.tasks.delete',
-          'google.drive.read','google.drive.write','google.drive.delete',
-          'microsoft.mail.read','microsoft.mail.send','microsoft.mail.move',
-          'microsoft.files.read','microsoft.files.write','microsoft.files.delete',
-        ].includes(item)).length,
       },
       oauth_app_configuration: oauthAppConfiguration,
       oauth_connections: oauthConnections,
