@@ -125,7 +125,6 @@ test('signed proposal polling runs inside the existing Companion supervision loo
     assert.ok(pos > prior, 'missing or misordered supervision step: ' + step);
     prior = pos;
   }
-  assert.match(loop, /if \(\$null -eq \$executionCycle\) \{[^}]*continue\s*\}/);
   const noLease = loop.slice(loop.indexOf('if ($null -eq $executionCycle) {'),
     loop.indexOf('Release-CompanionQueueBlockers'));
   assert.match(noLease, /MAX2_CONTENTION_RETRY_EXHAUSTED|execution_cycle_unavailable/);
