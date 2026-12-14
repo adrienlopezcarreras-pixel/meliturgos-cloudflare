@@ -198,7 +198,7 @@ internal static class ViaLocalActionJournalSmoke
                     publicX,publicY,H('7'),H('8'),7,issued);
                 string signedWire=Encoding.ASCII.GetString(signedFrame);
                 Check(signedWire.Contains("\"protocol\":\""+ViaLocalImmediateActionReceiptV2.ProtocolName+"\"")&&
-                    signedWire.EndsWith("\"signature\":\"")&&signedWire.EndsWith("}\n"),
+                    signedWire.Contains("\"signature\":\"")&&signedWire.EndsWith("}\n"),
                     "IMMEDIATE_V2_RECEIPT_SIGNED_HELPER_FRAME");
                 int sigStart=signedWire.IndexOf("\"signature\":\"",StringComparison.Ordinal)+"\"signature\":\"".Length;
                 string signedHex=signedWire.Substring(sigStart,128);
