@@ -95,6 +95,7 @@ export async function handleAuthenticatedCompanionMcp(
   // execution boundary and authorization checks.
   // The MEL adapter rebuilds the internal Companion request without forwarding
   // the already-verified bearer token to this in-process handler.
+  // Each transport response retains the MCP version negotiated by the client.
   if (verified && Array.isArray(identity?.scopes) &&
       identity.scopes.includes(MEL_CAPABILITY_MCP_SCOPE)) {
     return dispatchMelCapabilityMcp(
