@@ -6218,21 +6218,21 @@ function Enter-ViaExecutionCycleWithRetry {
     $lease = Enter-ViaExecutionCycle
     if ($null -ne $lease) {
       return [pscustomobject]@{
-        status='ACQUIRED'; code=$null; cycle_id=$cycleId
+        status='ACQUIRED'; code=$null; cycle_id=$cycleId; logical_operation_id=$cycleId
         attempts=$attempt; attempt_ids=@($attemptIds); lease=$lease
       }
     }
     if ($script:ViaExecutionCycleLastFailureCode -cne 'NATIVE_LOCK_CONTENTION') {
       return [pscustomobject]@{
         status='UNAVAILABLE'; code=($script:ViaExecutionCycleLastFailureCode)
-        cycle_id=$cycleId; attempts=$attempt; attempt_ids=@($attemptIds); lease=$null
+        cycle_id=$cycleId; logical_operation_id=$cycleId; attempts=$attempt; attempt_ids=@($attemptIds); lease=$null
       }
     }
     if ($attempt -lt 5) { Start-Sleep -Milliseconds $backoffMilliseconds[$attempt-1] }
   }
   return [pscustomobject]@{
     status='CONTENTION_RETRY_EXHAUSTED'; code='MAX2_CONTENTION_RETRY_EXHAUSTED'
-    cycle_id=$cycleId; attempts=5; attempt_ids=@($attemptIds); lease=$null
+    cycle_id=$cycleId; logical_operation_id=$cycleId; attempts=5; attempt_ids=@($attemptIds); lease=$null
   }
 }
 # Pure activation proposal codec: exact agreed candidate bytes, no OS access,
