@@ -67,10 +67,26 @@ test('exact sealed local mandate receipt is verified and all reviewed fields are
   ]){const reply=sealedReply(request);mutate(reply);assert.equal(matchesMax2MandateReceipt(reply,request),false);}
 });
 
-const readyState=()=>({ok:true,runtime_configuration:{engine:'MAX2_ONLY',sha_match:true},
-  control:{paused:false,max_autonomy:true,owner_stopped:false},
+const readyState=()=>({ok:true,runtime_configuration:{engine:'MAX2_ONLY',sha_match:true,deployed_sha:'b'.repeat(40)},
+  control:{paused:false,max_autonomy:true,owner_stopped:false,launch_approved_sha:'b'.repeat(40)},
   max2_local_admission:{local_readiness:'READY',runtime_enabled:true,local_runtime_enabled:true},
   active_jobs:[{id:'job-1',requested_by:'mel-autonomy',status:'TEACHER_APPROVED',teacher:{status:'ANSWERED',verdict:'APPROVE_PLAN'}}]});
+test('missing or mismatched owner launch SHA explains why active MAX2 cannot start local Teacher',()=>{
+  for(const mutate of [
+    s=>delete s.control.launch_approved_sha,
+    s=>s.control.launch_approved_sha=null,
+    s=>s.control.launch_approved_sha='a'.repeat(40),
+    s=>delete s.runtime_configuration.deployed_sha
+  ]){
+    const state=readyState();mutate(state);
+    const result=discoverMax2MandateMission(state);
+    assert.equal(result.jobId,null);
+    assert.equal(result.retry,true);
+    assert.match(result.note,/SHA de lancement propriétaire ne correspond pas/);
+    assert.match(result.note,/SHA exact/);
+  }
+  assert.equal(discoverMax2MandateMission(readyState()).jobId,'job-1');
+});
 test('discovery only selects one canonical Teacher-approved active mission',()=>{
   assert.equal(discoverMax2MandateMission(readyState()).jobId,'job-1');
   for(const mutate of [s=>s.active_jobs=[],s=>s.active_jobs.push({...s.active_jobs[0],id:'other'}),
@@ -165,7 +181,7 @@ test('mandate discovery distinguishes blockers without selecting any mission',as
     [s=>s.control.max2_cutover={jobId:'job-1'},/Mandat MAX2 déjà présent/],
     [s=>s.control.repair={jobId:'job-1'},/Réparation MAX2/],
     [s=>s.control.repair_invalid=true,/Réparation MAX2/],
-    [s=>s.runtime_configuration.sha_match=false,/SHA de lancement non confirmé/],
+    [s=>s.runtime_configuration.sha_match=false,/SHA du Worker déployé non confirmé/],
   ]){
     const s=readyState();mutate(s);
     const f=uiFixture({state:s});await f.el('melFullMax2Mandate').onclick();
