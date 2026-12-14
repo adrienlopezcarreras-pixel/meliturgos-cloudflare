@@ -159,11 +159,11 @@ test('Companion OAuth unicity exception allows only the two exact Wrangler dry-r
   const guard = await readFile(path.join(WORKFLOWS, GUARD), 'utf8');
   const companionCase = guard.split("              .github/workflows/companion-auth-bootstrap-ci.yml)")[1]?.split("              .github/workflows/deploy-candidate-preview.yml)")[0] || '';
   const workflow = await readFile(path.join(WORKFLOWS, 'companion-auth-bootstrap-ci.yml'), 'utf8');
-  assert.match(companionCase, /command_count=\\"\\$\(grep -c \. <<<\\"\\$commands\\" \|\| true\)\\"/);
-  assert.match(companionCase, /command_count\\" -eq 2/);
-  assert.match(companionCase, /--dry-run.*--config\[[:space:]\]\+\.companion-auth-build/);
-  assert.match(companionCase, /--dry-run.*--config\[[:space:]\]\+\.companion-auth-preview-build/);
-  assert.match(companionCase, /--request\[[:space:]\]\+\(POST\|PUT\|PATCH\|DELETE\)/);
+  assert.ok(companionCase.includes('command_count="$(grep -c . <<<"$commands" || true)"'));
+  assert.ok(companionCase.includes('[[ "$command_count" -eq 2 && "$production_dry_run" == true && "$preview_dry_run" == true ]]'));
+  assert.ok(companionCase.includes(".companion-auth-build[.]json"));
+  assert.ok(companionCase.includes(".companion-auth-preview-build[.]json"));
+  assert.ok(companionCase.includes('--request[[:space:]]+(POST|PUT|PATCH|DELETE)'));
   const commands = workflow.split(/\r?\n/).filter(line => /wrangler deploy/.test(line));
   assert.equal(commands.length, 2);
   assert.ok(commands.every(line => /--dry-run/.test(line)));
