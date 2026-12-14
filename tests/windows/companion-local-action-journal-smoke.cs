@@ -182,6 +182,31 @@ internal static class ViaLocalActionJournalSmoke
             new string('f',32),"completed",false,H('1'),new string('0',64),8,42,1,134000000000000000L,
             H('3'),H('4'),H('5'),"LOCAL_ONLY",issued);
         Reject(()=>zeroEffect.Canonical(7),"IMMEDIATE_V2_RECEIPT_ZERO_EFFECT_REJECTED");
+
+        string fixtureName="VIA.ImmediateReceipt.Fixture."+Guid.NewGuid().ToString("N");
+        var parameters=new CngKeyCreationParameters {
+            Provider=CngProvider.MicrosoftSoftwareKeyStorageProvider,
+            ExportPolicy=CngExportPolicies.None,
+            KeyUsage=CngKeyUsages.Signing
+        };
+        using(var fixture=CngKey.Create(CngAlgorithm.ECDsaP256,fixtureName,parameters)) {
+            try {
+                byte[] canonicalReceipt=completed.Canonical(7);
+                byte[] digest=ViaLocalActionReceiptContract.Digest(canonicalReceipt);
+                byte[] sig;
+                using(var signer=new ECDsaCng(fixture))sig=signer.SignHash(digest);
+                byte[] pub=fixture.Export(CngKeyBlobFormat.EccPublicBlob);
+                using(var publicKey=CngKey.Import(pub,CngKeyBlobFormat.EccPublicBlob))
+                using(var verifier=new ECDsaCng(publicKey))
+                    Check(sig.Length==64&&verifier.VerifyHash(digest,sig),
+                        "IMMEDIATE_V2_RECEIPT_CNG_P1363_VERIFY");
+                byte[] altered=(byte[])canonicalReceipt.Clone();altered[0]^=1;
+                using(var publicKey=CngKey.Import(pub,CngKeyBlobFormat.EccPublicBlob))
+                using(var verifier=new ECDsaCng(publicKey))
+                    Check(!verifier.VerifyHash(ViaLocalActionReceiptContract.Digest(altered),sig),
+                        "IMMEDIATE_V2_RECEIPT_CNG_ALTERED_REJECTED");
+            } finally { fixture.Delete(); }
+        }
     }
 
 

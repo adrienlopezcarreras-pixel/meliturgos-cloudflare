@@ -1220,6 +1220,26 @@ internal sealed class ViaLocalImmediateActionReceiptV2
         return Encoding.ASCII.GetBytes(canonical);
     }
 
+    // Production signing entry point for a caller that has already read back
+    // and independently verified this exact terminal candidate. The DTO is a
+    // serialization value, not evidence of admission or terminal durability.
+    // Key access is owner-pinned and non-exportable; no key is created here.
+    internal byte[] EncodeSigned(string directory,string approvedClientSha256,
+        string receiptX,string receiptY,string statusX,string statusY,long lastRevision)
+    {
+        if(approvedClientSha256!=ClientSha256)
+            throw new InvalidOperationException("IMMEDIATE_V2_RECEIPT_CLIENT_PIN");
+        byte[] canonical=Canonical(lastRevision);
+        byte[] signature;
+        using(var key=ViaLocalActionReceiptContract.OpenApprovedReceiptKey(directory,
+            approvedClientSha256,receiptX,receiptY,statusX,statusY))
+        using(var signer=new ECDsaCng(key))
+            signature=signer.SignHash(ViaLocalActionReceiptContract.Digest(canonical));
+        if(signature==null||signature.Length!=64)
+            throw new CryptographicException("IMMEDIATE_V2_RECEIPT_SIGNATURE");
+        return Encode(signature,lastRevision);
+    }
+
     internal byte[] Encode(byte[] p1363Signature,long lastRevision)
     {
         if(p1363Signature==null||p1363Signature.Length!=64)
