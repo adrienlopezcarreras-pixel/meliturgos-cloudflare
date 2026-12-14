@@ -152,6 +152,8 @@ export function registerOwnerAccessAuditCapability(bus, { env = {}, pipedreamRun
       microsoft: credentialsConfigured(env, 'microsoft'),
       yahoo: credentialsConfigured(env, 'yahoo'),
       public_origin_configured: Boolean(clean(env.MEL_PUBLIC_ORIGIN || env.GOOGLE_OAUTH_REDIRECT_ORIGIN, 500)),
+      google_redirect_origin_configured: Boolean(clean(env.MEL_PUBLIC_ORIGIN || env.GOOGLE_OAUTH_REDIRECT_ORIGIN, 500)),
+      mail_redirect_origin_configured: Boolean(clean(env.MEL_PUBLIC_ORIGIN || env.MAIL_OAUTH_REDIRECT_ORIGIN, 500)),
     };
 
     if (env.DB) {
@@ -248,6 +250,15 @@ export function registerOwnerAccessAuditCapability(bus, { env = {}, pipedreamRun
       },
       oauth_app_configuration: oauthAppConfiguration,
       oauth_connections: oauthConnections,
+      mcp_bridge: {
+        capability_scope_feature_enabled: String(env.MEL_CAPABILITY_MCP_ENABLED || '').toLowerCase() === 'true',
+        resource_url_configured: Boolean(clean(env.MCP_RESOURCE_URL, 500)),
+        oauth_issuer_configured: Boolean(clean(env.MCP_OAUTH_ISSUER || env.COMPANION_OAUTH_ISSUER, 500)),
+        owner_subject_configured: Boolean(clean(env.MCP_OAUTH_OWNER_SUB, 500)),
+        companion_status_scope_available: true,
+        companion_control_scope_feature_enabled: String(env.COMPANION_MCP_DESKTOP_ENABLED ?? 'true').toLowerCase() !== 'false',
+        companion_powershell_scope_feature_enabled: String(env.COMPANION_MCP_POWERSHELL_ENABLED || '').toLowerCase() === 'true',
+      },
       pipedream,
       platform_access: {
         github_repository: clean(env.MEL_GITHUB_REPOSITORY || 'adrienlopezcarreras-pixel/meliturgos-cloudflare', 300),
