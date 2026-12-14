@@ -2099,18 +2099,20 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "id": "bootstrap-companion-capability-oauth-fresh-consent-20261214",
     "source": "chatgpt-teacher",
     "domain": "oauth-security",
-    "task": "PrÃ©server le consentement explicite et frais pour chaque scope CapabilityBus, y compris les anciens scopes conservÃ©s pendant une migration OAuth.",
-    "input": "Le Worker OAuth supporte deux gÃ©nÃ©rations de permissions CapabilityBus, l'ancien scope mel:capabilities et le nouveau mel:capabilities:full, avec deux feature flags indÃ©pendants.",
-    "before": "Exclure uniquement le nouveau scope du chemin de consentement mÃ©morisÃ©, ou laisser l'ancien scope bÃ©nÃ©ficier d'un remembered consent parce qu'il utilise un flag historique.",
-    "after": "Traiter chaque scope qui Ã©largit l'accÃ¨s CapabilityBus comme une permission propriÃ©taire sÃ©parÃ©e : exclure l'ancien et le nouveau scope du remembered-consent shortcut, appliquer un contrÃ´le de feature flag indÃ©pendant au parseAuthRequest, au callback et Ã  approveConsent, et garder les deux flags explicitement dÃ©sactivÃ©s dans les manifests tant que le dÃ©ploiement dÃ©diÃ© n'est pas provisionnÃ©.",
-    "rationale": "Une migration de nom ou de ressource ne doit ni hÃ©riter d'un consentement antÃ©rieur ni transformer une permission historique en Ã©largissement implicite. Chaque scope doit rester explicitement autorisÃ© et rÃ©versible.",
+    "task": "Preserve explicit fresh consent for every CapabilityBus OAuth scope, including legacy scopes retained during migration.",
+    "input": "The authorization Worker supports two generations of CapabilityBus permissions: the legacy mel:capabilities scope and the new mel:capabilities:full scope, each controlled by an independent feature flag.",
+    "before": "Exclude only the new scope from remembered-consent shortcuts, or let the legacy scope inherit an old remembered grant because it uses a historical feature flag.",
+    "after": "Treat each CapabilityBus scope as a separately owner-consented permission. Exclude both legacy and full scopes from remembered-consent shortcuts, enforce each independent feature flag at authorization parsing, approval and callback boundaries, and keep both flags disabled in production and Preview until dedicated resources are provisioned.",
+    "rationale": "A scope rename or audience migration must not inherit previous consent or silently expand access. Every CapabilityBus permission must remain explicit, independently gated and reversible.",
     "tests": [
-      "tests/companion-auth-bootstrap.test.mjs : assertion de fresh consent pour les deux scopes ajoutÃ©e ; validation CI exacte encore en attente.",
-      "wrangler.companion-auth-preview.jsonc : MEL_CAPABILITY_MCP_ENABLED=false explicite en plus de MEL_CAPABILITY_MCP_OAUTH_ENABLED=false.",
-      "node --check src/companion-auth/index.js et tests/companion-auth-bootstrap.test.mjs : PASS sur le worktree isolÃ©."
+      "PR #3957 exact HEAD 10749af6a7a81844ba1d65335b35ab65dfe31d13: Linux Contracts CI #49384160990 SUCCESS; oauth-contract 127 PASS, release-scope 8 PASS and Workerd 3 PASS.",
+      "Companion resource stage read-only contract #49384160989 SUCCESS; deployment preflight stages are skipped for pull_request events.",
+      "LoRA runtime contract #49384161082 SUCCESS.",
+      "Static assertions verify both scopes are excluded from remembered consent and both Preview flags remain false."
     ],
     "tags": ["oauth", "consent", "capabilitybus", "scope-migration", "fail-closed", "preview"],
-    "validated": false,
-    "quality": 0.8,
+    "validated": true,
+    "quality": 1,
     "created_at": 1797279400000
+  })
   }),]);

@@ -240,6 +240,6 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 - `mentor-top-code-fallback-without-specialist-label-20261108` — conserver les modèles prioritaires CODE réellement autorisés même sans étiquette spécialiste ; secours séquentiel après refus, premier succès seul et Council difficile inchangé. Preuves locales du vrai pool/adapter avec AI mock, sans certification production.
 
 
-## ExpÃ©rience 2026-12-14 â consentement frais CapabilityBus
+## Experience 2026-12-14 - CapabilityBus fresh consent
 
-- bootstrap-companion-capability-oauth-fresh-consent-20261214 â exclure chaque scope CapabilityBus du consentement mÃ©morisÃ©, vÃ©rifier les flags indÃ©pendants Ã  chaque frontiÃ¨re OAuth et garder tous les manifests dÃ©sactivÃ©s jusqu'au provisionnement dÃ©diÃ©. (validation CI en attente)
+- `bootstrap-companion-capability-oauth-fresh-consent-20261214` - exclude every CapabilityBus scope from remembered consent, enforce independent flags at every OAuth boundary, and keep production and Preview manifests fail-closed until dedicated resources are provisioned. Exact-HEAD CI passed: 127 OAuth/contract tests, 8 release-scope tests and 3 Workerd tests.
