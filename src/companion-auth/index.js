@@ -13,23 +13,34 @@ const resource = 'https://meliturgos.adrien-lopezcarreras.workers.dev/mcp';
 const previewResource = 'https://meliturgos-preview.adrien-lopezcarreras.workers.dev/mcp';
 const issuer = 'https://mel-companion-auth.adrien-lopezcarreras.workers.dev';
 
+const baseScopes = ['companion:status', 'companion:control', 'offline_access'];
 const oauth = new OAuthAuthorizationServer({
   issuer,
   resources: [resource, previewResource],
-  scopesSupported: ['companion:status', 'companion:control', 'offline_access'],
+  scopesSupported: baseScopes,
   clientIdMetadataDocumentEnabled: true
 });
 
-// The standard provider never advertises PowerShell. A separate configuration
-// exposes the scope only after the operator enables this feature explicitly.
+// MEL's CapabilityBus gets a separate, owner-consented scope. It does not
+// inherit the PowerShell scope and does not bypass per-capability permissions.
+const melCapabilityOAuth = new OAuthAuthorizationServer({
+  issuer,
+  resources: [resource, previewResource],
+  scopesSupported: [...baseScopes, 'mel:capabilities'],
+  clientIdMetadataDocumentEnabled: true
+});
+
+// PowerShell remains a distinct, separately enabled and explicitly consented scope.
 const powerShellOAuth = new OAuthAuthorizationServer({
   issuer,
   resources: [resource, previewResource],
-  scopesSupported: ['companion:status', 'companion:control', 'offline_access', POWERSHELL_SCOPE],
+  scopesSupported: [...baseScopes, 'mel:capabilities', POWERSHELL_SCOPE],
   clientIdMetadataDocumentEnabled: true
 });
 function oauthFor(env) {
-  return env?.COMPANION_MCP_POWERSHELL_ENABLED === 'true' ? powerShellOAuth : oauth;
+  if (env?.COMPANION_MCP_POWERSHELL_ENABLED === 'true') return powerShellOAuth;
+  if (env?.MEL_CAPABILITY_MCP_ENABLED === 'true') return melCapabilityOAuth;
+  return oauth;
 }
 
 async function continueToGitHub(api, request, env, headers, previousGrantId) {
