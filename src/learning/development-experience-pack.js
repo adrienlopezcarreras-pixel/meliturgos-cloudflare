@@ -2095,4 +2095,22 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "quality": 1,
     "created_at": 1794509000000
 }),
-]);
+  Object.freeze({
+    "id": "bootstrap-companion-capability-oauth-fresh-consent-20261214",
+    "source": "chatgpt-teacher",
+    "domain": "oauth-security",
+    "task": "PrÃ©server le consentement explicite et frais pour chaque scope CapabilityBus, y compris les anciens scopes conservÃ©s pendant une migration OAuth.",
+    "input": "Le Worker OAuth supporte deux gÃ©nÃ©rations de permissions CapabilityBus, l'ancien scope mel:capabilities et le nouveau mel:capabilities:full, avec deux feature flags indÃ©pendants.",
+    "before": "Exclure uniquement le nouveau scope du chemin de consentement mÃ©morisÃ©, ou laisser l'ancien scope bÃ©nÃ©ficier d'un remembered consent parce qu'il utilise un flag historique.",
+    "after": "Traiter chaque scope qui Ã©largit l'accÃ¨s CapabilityBus comme une permission propriÃ©taire sÃ©parÃ©e : exclure l'ancien et le nouveau scope du remembered-consent shortcut, appliquer un contrÃ´le de feature flag indÃ©pendant au parseAuthRequest, au callback et Ã  approveConsent, et garder les deux flags explicitement dÃ©sactivÃ©s dans les manifests tant que le dÃ©ploiement dÃ©diÃ© n'est pas provisionnÃ©.",
+    "rationale": "Une migration de nom ou de ressource ne doit ni hÃ©riter d'un consentement antÃ©rieur ni transformer une permission historique en Ã©largissement implicite. Chaque scope doit rester explicitement autorisÃ© et rÃ©versible.",
+    "tests": [
+      "tests/companion-auth-bootstrap.test.mjs : assertion de fresh consent pour les deux scopes ajoutÃ©e ; validation CI exacte encore en attente.",
+      "wrangler.companion-auth-preview.jsonc : MEL_CAPABILITY_MCP_ENABLED=false explicite en plus de MEL_CAPABILITY_MCP_OAUTH_ENABLED=false.",
+      "node --check src/companion-auth/index.js et tests/companion-auth-bootstrap.test.mjs : PASS sur le worktree isolÃ©."
+    ],
+    "tags": ["oauth", "consent", "capabilitybus", "scope-migration", "fail-closed", "preview"],
+    "validated": false,
+    "quality": 0.8,
+    "created_at": 1797279400000
+  }),]);

@@ -95,7 +95,8 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
           headers.set('Location', authorizationErrorRedirect(original, 'invalid_scope'));
           headers.set('Cache-Control', 'no-store');
           return new Response(null, { status: 302, headers });
-        }        if (original.scope.includes(MEL_CAPABILITY_MCP_SCOPE) &&
+        }
+        if (original.scope.includes(MEL_CAPABILITY_MCP_SCOPE) &&
             this.env.MEL_CAPABILITY_MCP_OAUTH_ENABLED !== 'true') {
           headers.set('Location', authorizationErrorRedirect(original, 'invalid_scope'));
           headers.set('Cache-Control', 'no-store');
@@ -149,7 +150,8 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
             const capabilityScopeRequested = approved.request.scope.includes(MEL_CAPABILITY_MCP_SCOPE);
             const legacyCapabilityScopeRequested = approved.request.scope.includes(MEL_CAPABILITY_MCP_LEGACY_SCOPE);
             if (legacyCapabilityScopeRequested && this.env.MEL_CAPABILITY_MCP_ENABLED !== 'true')
-              return new Response('Legacy MEL capabilities permission is unavailable', { status: 403 });            if (capabilityScopeRequested && this.env.MEL_CAPABILITY_MCP_OAUTH_ENABLED !== 'true')
+              return new Response('Legacy MEL capabilities permission is unavailable', { status: 403 });
+            if (capabilityScopeRequested && this.env.MEL_CAPABILITY_MCP_OAUTH_ENABLED !== 'true')
               return new Response('MEL capabilities permission is unavailable', { status: 403 });
             if (approved.request.scope.includes(POWERSHELL_SCOPE) !== powerShellDecision)
               return new Response('Consent does not match request', { status: 403 });
@@ -199,12 +201,13 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
       const legacyCapabilityScopeRequested = authRequest.scope.includes(MEL_CAPABILITY_MCP_LEGACY_SCOPE);
       if (legacyCapabilityScopeRequested && this.env.MEL_CAPABILITY_MCP_ENABLED !== 'true') {
         return Response.redirect(authorizationErrorRedirect(authRequest, 'invalid_scope'), 302);
-      }      const capabilityScopeRequested = authRequest.scope.includes(MEL_CAPABILITY_MCP_SCOPE);
+      }
+      const capabilityScopeRequested = authRequest.scope.includes(MEL_CAPABILITY_MCP_SCOPE);
       if (capabilityScopeRequested && this.env.MEL_CAPABILITY_MCP_OAUTH_ENABLED !== 'true') {
         return Response.redirect(authorizationErrorRedirect(authRequest, 'invalid_scope'), 302);
       }
       if (!authRequest.scope.includes(POWERSHELL_SCOPE) && githubLoginReady(this.env) &&
-          !capabilityScopeRequested && url.searchParams.get('prompt') !== 'consent') {
+          !legacyCapabilityScopeRequested && !capabilityScopeRequested && url.searchParams.get('prompt') !== 'consent') {
         const remember = await rememberConsentOptions(this.env);
         if (await api.isConsentRemembered(request, authRequest, remember)) {
           const grant = await hasMatchingGrant(api, authRequest, remember.subject);
