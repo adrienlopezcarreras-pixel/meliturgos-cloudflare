@@ -167,7 +167,8 @@
     "tests/release-shardvault-prep.test.mjs",
     "tests/shardvault-*.test.mjs",
     "wrangler.companion-auth.jsonc",
-    "wrangler.jsonc"
+    "wrangler.jsonc",
+    "tests/companion-auth-remember-consent.test.mjs"
   ],
   "companion": [
     ".github/workflows/companion-main-contracts-ci.yml",
