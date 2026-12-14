@@ -7723,7 +7723,15 @@ while (-not $script:MelExitRequested) {
     $failureState = "supervision_failed"
     Update-CompanionSupervision
     $failureState = "execution_cycle_unavailable"
-    $executionCycle = Enter-ViaExecutionCycle
+    $cycleAcquisition = Enter-ViaExecutionCycleWithRetry
+    $executionCycle = $cycleAcquisition.lease
+    # Keep a bounded, non-secret diagnostic for the exact poll cycle. Its
+    # cycle_id is stable across acquisitions; each attempt has its own ID.
+    $script:LastExecutionCycleAcquisition = [pscustomobject]@{
+      status=$cycleAcquisition.status; code=$cycleAcquisition.code
+      cycle_id=$cycleAcquisition.cycle_id; attempts=$cycleAcquisition.attempts
+      attempt_ids=@($cycleAcquisition.attempt_ids)
+    }
     if ($null -eq $executionCycle) {
       $script:CommandQueueState = "execution_cycle_unavailable"
       Invoke-CompanionAccessRecovery
