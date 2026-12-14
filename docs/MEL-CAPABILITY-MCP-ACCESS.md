@@ -21,7 +21,7 @@ The scope is not a wildcard grant and does not confer `companion:control` or `co
 
 ## Safe activation procedure
 
-This PR does not change production Worker variables, secrets, OAuth grants, Windows local consent, Permission Broker records, STOP, or the Companion installation.
+This PR explicitly keeps `MEL_CAPABILITY_MCP_ENABLED=false` in both resource and authorization Worker configuration (including the resource preview). It does not change any live production Worker variables, secrets, OAuth grants, Windows local consent, Permission Broker records, STOP, or the Companion installation.
 
 Before activation, deploy the exact reviewed source to a staging environment and run:
 
@@ -37,10 +37,10 @@ The two Workers are separately configured; enabling the flag on only one side mu
 
 ## Endpoint and protocol
 
-The bridge shares the existing HTTPS resource URL configured by `MCP_RESOURCE_URL`. It accepts bounded JSON-RPC POST bodies only, has no GET/SSE streaming path, and sets `Cache-Control: no-store`. The body limit is 256 KiB.
+The bridge shares the existing HTTPS resource URL configured by `MCP_RESOURCE_URL`. It accepts JSON-RPC POST bodies only, has no GET/SSE streaming path, enforces the 256 KiB body limit while streaming (not after full buffering), applies same-site Origin/Fetch Metadata checks, and sets `Cache-Control: no-store`.
 
 MEL tools are registered from the runtime at request time. The adapter exposes no owner tokens, provider credentials or secret bindings. No new external account permission is created by this code.
 
 ## Limits
 
-This provides parity with MEL's *currently configured and authorized CapabilityBus*, not automatic parity with every ChatGPT connector. A service that is not connected/configured in MEL remains unavailable. Per-capability permissions and approval policies remain authoritative. Credential setup, external OAuth consent and production deployment are separate release steps.
+This provides parity with MEL's *currently configured and authorized CapabilityBus*, not automatic parity with every ChatGPT connector. A service that is not connected/configured in MEL remains unavailable. Disabling the MEL flag leaves the existing Companion status/control/PowerShell routes available according to their own scopes; it does not switch them off. Per-capability permissions and approval policies remain authoritative. Credential setup, external OAuth consent and production deployment are separate release steps.
