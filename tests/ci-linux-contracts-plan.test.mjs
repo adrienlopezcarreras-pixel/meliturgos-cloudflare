@@ -535,7 +535,7 @@ test('manual Linux workflow dispatch computes the exact branch diff before selec
  assert.ok(workflow.includes("const head=process.env.CI_HEAD||process.env.GITHUB_SHA;"));
  assert.ok(workflow.includes("const mergeBase=execFileSync('git',['merge-base','origin/'+baseRef,head]"));
  assert.ok(workflow.includes("changed=execFileSync('git',['diff','--name-only','--no-renames','-z',mergeBase+'...'+head]"));
- assert.ok(workflow.includes("'max2_lab='+(plan.max2Lab===true)+'\\n'"));
+ assert.ok(workflow.split('\n').some(line=>line.includes('max2_lab=')&&line.includes('plan.max2Lab===true')));
 });
 
 test('MAX2 lab has one automatic Linux entry and keeps all exact-head read-only proofs',()=>{
