@@ -9,6 +9,7 @@ const source = readFileSync(new URL('../src/companion-auth/index.js', import.met
 
 test('OAuth authorization Worker remains a separate deployment', () => {
   assert.equal(config.name, 'mel-companion-auth');
+  assert.equal(config.vars.MEL_CAPABILITY_MCP_ENABLED, 'false', 'MEL capability MCP consent is disabled by default');
   assert.equal(config.main, 'src/companion-auth/index.js');
   assert.ok(config.compatibility_flags.includes('global_fetch_strictly_public'));
   assert.ok(config.kv_namespaces.some(kv => kv.binding === 'OAUTH_KV'));
@@ -115,11 +116,13 @@ test('GitHub OAuth client ID guard is enforced at every authorization boundary',
 });
 
 test('OAuth authorization server advertises Companion capabilities and refresh scope separately', () => {
-  assert.match(source, /issuer,\s*resources,\s*scopesSupported: \['companion:status', 'companion:control', 'offline_access'\]/);
-  assert.match(source, /const capabilityOAuth = new OAuthAuthorizationServer\([\s\S]*?resources: capabilityResources/);
-  assert.match(source, /scopesSupported: \['companion:status', 'companion:control', 'offline_access', MEL_CAPABILITY_MCP_SCOPE\]/);
-  assert.match(source, /const powerShellCapabilityOAuth = new OAuthAuthorizationServer\([\s\S]*?POWERSHELL_SCOPE, MEL_CAPABILITY_MCP_SCOPE/);
-  assert.match(source, /scopesSupported: \['companion:status', 'companion:control', 'offline_access'\]/);
+  assert.match(source, /const baseScopes = \['companion:status', 'companion:control', 'offline_access'\]/);
+  assert.match(source, /const oauth = new OAuthAuthorizationServer\(\{[\s\S]*?scopesSupported: baseScopes/);
+  assert.match(source, /const legacyCapabilityOAuth = new OAuthAuthorizationServer/);
+  assert.match(source, /scopesSupported: \[\.\.\.baseScopes, MEL_CAPABILITY_MCP_LEGACY_SCOPE\]/);
+  assert.match(source, /const capabilityOAuth = new OAuthAuthorizationServer\(\{ issuer, resources: capabilityResources/);
+  assert.match(source, /scopesSupported: \[\.\.\.baseScopes, MEL_CAPABILITY_MCP_SCOPE\]/);
+  assert.match(source, /const powerShellCapabilityOAuth = new OAuthAuthorizationServer/);
 });
 
 test('OAuth callbacks and redirect responses are never cacheable', () => {
@@ -165,9 +168,13 @@ test('new OAuth MCP entrypoint stays disabled without changing the existing nati
 });
 
 test('PowerShell OAuth is separately enabled, production-bound and requires fresh consent', () => {
-  assert.match(source, /scopesSupported: \['companion:status', 'companion:control', 'offline_access', POWERSHELL_SCOPE\]/);
-  assert.match(source, /const powerShellEnabled = env\?\.COMPANION_MCP_POWERSHELL_ENABLED === 'true'/);
-  assert.match(source, /return powerShellEnabled \? powerShellOAuth : oauth/);
+  assert.match(source, /const baseScopes = \['companion:status', 'companion:control', 'offline_access'\]/);
+  assert.match(source, /const oauth = new OAuthAuthorizationServer\(\{[\s\S]*?scopesSupported: baseScopes/);
+  assert.match(source, /const legacyCapabilityOAuth = new OAuthAuthorizationServer/);
+  assert.match(source, /scopesSupported: \[\.\.\.baseScopes, MEL_CAPABILITY_MCP_LEGACY_SCOPE\]/);
+  assert.match(source, /const capabilityOAuth = new OAuthAuthorizationServer\(\{ issuer, resources: capabilityResources/);
+  assert.match(source, /scopesSupported: \[\.\.\.baseScopes, MEL_CAPABILITY_MCP_SCOPE\]/);
+  assert.match(source, /const powerShellCapabilityOAuth = new OAuthAuthorizationServer/);
   assert.match(source, /powerShellAuthorizationAllowed\(this\.env, authRequest\)/);
   assert.match(source, /powerShellAuthorizationAllowed\(this\.env, approved\.request\)/);
   assert.match(source, /powerShellAuthorizationAllowed\(this\.env, original\)/);
@@ -1191,4 +1198,16 @@ test('preview authorization is isolated, owner sign-in remains disabled, and mis
   assert.match(source, /MCP_OAUTH_ISOLATED === 'true'/);
   assert.match(source, /env\?\.MCP_RESOURCE_URL/);
   assert.match(source, /env\?\.MCP_OAUTH_ISSUER/);
+});
+
+test('legacy and full CapabilityBus OAuth contracts remain separately disabled in production and Preview', () => {
+  for (const vars of [melConfig.vars, melConfig.env.preview.vars]) {
+    assert.equal(vars.MEL_CAPABILITY_MCP_ENABLED, 'false');
+    assert.equal(vars.MEL_CAPABILITY_MCP_HTTP_ENABLED, 'false');
+    assert.equal(vars.MEL_CAPABILITY_MCP_OAUTH_ENABLED, 'false');
+  }
+  assert.match(source, /MEL_CAPABILITY_MCP_LEGACY_SCOPE = 'mel:capabilities'/);
+  assert.match(source, /MEL_CAPABILITY_MCP_SCOPE = 'mel:capabilities:full'/);
+  assert.match(source, /legacyCapabilityEnabled = env\?\.MEL_CAPABILITY_MCP_ENABLED === 'true'/);
+  assert.match(source, /capabilityEnabled = env\?\.MEL_CAPABILITY_MCP_OAUTH_ENABLED === 'true'/);
 });

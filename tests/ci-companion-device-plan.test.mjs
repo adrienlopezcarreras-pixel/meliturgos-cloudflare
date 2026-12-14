@@ -79,6 +79,25 @@ test('main MCP and proposal push contracts share one runner with exact routing a
  assert.equal((entry.match(/runs-on:/g)||[]).length,1);assert.match(entry,/permissions:\n  contents: read/);assert.match(entry,/checkout SHA mismatch/);
 });
 
+test('Gen2 owner access audit installs locked dependencies and selects live access contracts',()=>{
+ const paths=['src/capabilities/owner-access-audit.js','src/core/orchestrator/gen2-runtime.js','tests/capability-inventory-gate.test.mjs'];
+ for(const path of paths){
+  const plan=selectMainPlan([path]);
+  assert.equal(plan.accessAudit,true,path);
+  assert.equal(plan.install,true,path);
+  assert.equal(plan.cloudBridge,false,path);
+  assert.equal(plan.mcp,false,path);
+  assert.equal(plan.proposal,false,path);
+  assert.ok(plan.tests.includes('tests/capability-inventory-gate.test.mjs'),path);
+  assert.ok(plan.syntax.includes('src/capabilities/owner-access-audit.js'));
+  assert.ok(plan.syntax.includes('src/core/orchestrator/gen2-runtime.js'));
+  assert.ok(mainQualificationPaths.companion.includes(path),path);
+ }
+ const entry=readFileSync(new URL('../.github/workflows/companion-main-contracts-ci.yml',import.meta.url),'utf8');
+ assert.match(entry,/if\(plan\.install\)run\('npm',\['ci'\]\)/);
+ assert.match(entry,/if\(plan\.cloudBridge\)run\('npm',\['run','check','--',\.\.\.plan\.syntax\]\)/);
+});
+
 test('cloud bridge and Companion share one exact-main runner without losing manual gates',()=>{
  const read=name=>readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8');
  const entry=read('companion-main-contracts-ci'),legacy=read('cloud-bridge-auth-ci');
@@ -101,7 +120,9 @@ test('cloud bridge and Companion share one exact-main runner without losing manu
  assert.equal(selectMainPlan([],{manual:true}).cloudBridge,false);
  assert.equal(selectMainPlan([]).cloudBridge,true);
  assert.equal(selectMainPlan(['unknown']).cloudBridge,true);
- assert.match(entry,/if\(plan\.cloudBridge\)\{run\('npm',\['ci'\]\);run\('npm',\['run','check','--',\.\.\.plan\.syntax\]\);\}\n          else for\(const p of plan\.syntax\)run\(process\.execPath,\['--check',p\]\);/);
+ assert.match(entry,/if\(plan\.install\)run\('npm',\['ci'\]\);/);
+ assert.match(entry,/if\(plan\.cloudBridge\)run\('npm',\['run','check','--',\.\.\.plan\.syntax\]\)/);
+ assert.match(entry,/else for\(const p of plan\.syntax\)run\(process\.execPath,\['--check',p\]\);/);
  assert.ok(combined.syntax.includes('tools/mel-companion-mcp.mjs'),'extra path outside standard inventory must survive');
  assert.ok(combined.syntax.includes('src/devices/computer-companion-api.js'),'normal inventory path must survive');
  assert.equal((entry.match(/runs-on:/g)||[]).length,1);

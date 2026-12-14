@@ -285,8 +285,10 @@ export function createCompanionSovereigntyExecutor(env,{
       durableReceipt=receipt;
       try{
         if(await persistReceipt(receipt)!==true)throw Error('receipt not confirmed');
-      }catch{
-        return{ok:false,code:'COMPANION_RECEIPT_PERSISTENCE_UNVERIFIED',
+      }catch(error){
+        const code=error?.code==='COMPANION_RECEIPT_SLOT_BUSY'
+          ?'COMPANION_RECEIPT_SLOT_BUSY':'COMPANION_RECEIPT_PERSISTENCE_UNVERIFIED';
+        return{ok:false,code,
           command_id:commandId,device_id:device.id,execution_outcome:'NOT_SUBMITTED'};
       }
       signal?.throwIfAborted();

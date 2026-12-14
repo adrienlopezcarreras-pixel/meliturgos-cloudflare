@@ -34,7 +34,7 @@ try {
  Assert (Test-ViaLocalSlotQuarantined) 'EMPTY_MARKER_STILL_MARKS_NATIVE_SLOT'
  Poll-SignedProposalOnce 0
  Assert ($script:FlushCount -eq 1 -and $script:NetworkCount -eq 0) 'SIGNED_POLL_MUST_FLUSH_WITHOUT_CLAIM'
- Process-Command @{id='fixture';plan=@{schema='synthetic';steps=@(@{action='fixture'})}}
+ Process-Command @{id='fixture';plan=@{schema='synthetic';action='fixture';steps=@(@{action='fixture'})}}
  Assert ($script:SubmitCount -eq 1 -and $script:ExecuteCount -eq 1) 'GENERIC_COMMAND_MUST_REACH_THE_STEP'
  Assert ($script:LastResult.error_code -cne 'COMPUTER_LOCAL_SLOT_QUARANTINED') 'GENERIC_COMMAND_MUST_NOT_BE_SLOT_BLOCKED'
  $blocked=$false

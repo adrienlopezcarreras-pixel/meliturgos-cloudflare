@@ -36,7 +36,7 @@ export async function verifyCompanionCloudflareOAuthOwner(request, env) {
         !Number.isSafeInteger(data.expiresAt) || data.expiresAt <= now ||
         !Array.isArray(data.scope) || !data.scope.every(s => typeof s === 'string') ||
         !data.scope.includes('companion:status')) return deny;
-    const scopes = data.scope.filter(s => s === 'companion:status' || s === 'companion:control');
+    const scopes = data.scope.filter(s => s === 'companion:status' || s === 'companion:control' || s === 'mel:capabilities');
     const principal = powerShellOAuthPrincipal(env, data.userId, data.scope);
     if (principal) scopes.push(POWERSHELL_SCOPE);
     return { authenticated: true, owner: true, scopes, ...(principal ? { powerShellPrincipal: principal } : {}) };
@@ -109,7 +109,7 @@ export async function verifyCompanionOAuthOwner(request, env) {
       Number.isSafeInteger(data?.exp) && data.exp > now &&
       (!Number.isSafeInteger(data?.nbf) || data.nbf <= now) &&
       (!Number.isSafeInteger(data?.iat) || data.iat <= now);
-    return { authenticated: valid, owner: valid, scopes: valid ? scopes.filter(scope => scope === 'companion:status' || scope === 'companion:control') : [] };
+    return { authenticated: valid, owner: valid, scopes: valid ? scopes.filter(scope => scope === 'companion:status' || scope === 'companion:control' || scope === 'mel:capabilities') : [] };
   } catch {
     return { authenticated: false, owner: false };
   }

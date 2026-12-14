@@ -10,6 +10,7 @@ import {
   awaitCompanionProposalForMcp,
   haltCompanionForMcp
 } from './companion-mcp-control.js';
+import { dispatchMelCapabilityMcp, MEL_CAPABILITY_MCP_SCOPE } from './mel-capability-mcp.js';
 
 /**
  * The sole public-facing MCP surface for the existing Windows Companion.
@@ -34,6 +35,7 @@ export async function handleAuthenticatedCompanionMcp(
     identity = null;
   }
   const verified = identity?.authenticated === true && identity?.owner === true;
+
   // The preview can expose status and discovery, but must never advertise
   // desktop input tools even when the GitHub owner has the control scope.
   const controlAuthorized = verified &&
@@ -88,6 +90,23 @@ export async function handleAuthenticatedCompanionMcp(
       halt: callbacks.halt || (args => haltCompanionForMcp(env, args))
     } : {})
   };
+  // A token may intentionally consent to both MEL capabilities and Companion
+  // tools. Publish one MCP inventory while retaining each tool's original
+  // execution boundary and authorization checks.
+  // The MEL adapter rebuilds the internal Companion request without forwarding
+  // the already-verified bearer token to this in-process handler.
+  // Each transport response retains the MCP version negotiated by the client.
+  // Origin and Fetch Metadata checks are enforced inside the MEL dispatcher too.
+  // PowerShell and MEL OAuth providers are independent unless both scopes are requested.
+  // The standard provider remains limited to the shared status/control/refresh scopes.
+  if (verified && env?.MEL_CAPABILITY_MCP_ENABLED === 'true' &&
+      Array.isArray(identity?.scopes) &&
+      identity.scopes.includes(MEL_CAPABILITY_MCP_SCOPE)) {
+    return dispatchMelCapabilityMcp(
+      request, env, identity,
+      companionRequest => handleCompanionMcp(companionRequest, handlers)
+    );
+  }
   return handleCompanionMcp(request, handlers);
 }
 

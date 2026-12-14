@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { handleAuthenticatedCompanionMcp } from '../src/devices/companion-mcp-integration.js';
+import { dispatchMelCapabilityMcp } from '../src/devices/mel-capability-mcp.js';
 
 const request = (method = 'tools/list', params = undefined) => new Request('https://mel.test/mcp', {
   method: 'POST',
@@ -34,6 +35,159 @@ test('MCP integration fails closed when OAuth verifier throws', async () => {
   const response = await handleAuthenticatedCompanionMcp(request(), env, async () => { throw new Error('SECRET'); });
   assert.equal(response.status, 401);
   assert.ok(!(await response.text()).includes('SECRET'));
+});
+
+test('MEL capability MCP rejects oversized streaming bodies before buffering them', async () => {
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(' '.repeat(300 * 1024)));
+      controller.close();
+    }
+  });
+  const request = new Request(env.MCP_RESOURCE_URL, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: stream,
+    duplex: 'half'
+  });
+  const response = await dispatchMelCapabilityMcp(request, {
+    ...env, MEL_CAPABILITY_MCP_ENABLED: 'true', MELITURGOS_USER: 'owner'
+  }, { authenticated: true, owner: true, scopes: ['companion:status', 'mel:capabilities'] });
+  assert.equal(response.status, 413);
+  assert.equal((await response.json()).code, 'MCP_BODY_TOO_LARGE');
+});
+
+test('MEL capability MCP refuses cross-site browser requests', async () => {
+  const request = new Request(env.MCP_RESOURCE_URL, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: 'https://attacker.example' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 8, method: 'tools/list' })
+  });
+  const response = await dispatchMelCapabilityMcp(request, {
+    ...env, MCP_ALLOWED_ORIGIN: 'https://mel.test', MEL_CAPABILITY_MCP_ENABLED: 'true',
+    MELITURGOS_USER: 'owner'
+  }, { authenticated: true, owner: true, scopes: ['companion:status', 'mel:capabilities'] });
+  assert.equal(response.status, 403);
+  assert.equal((await response.json()).code, 'CROSS_ORIGIN_MCP_FORBIDDEN');
+});
+
+test('MEL CapabilityBus tools require their distinct OAuth scope and feature flag', async () => {
+  const makeRequest = () => new Request(env.MCP_RESOURCE_URL, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'tools/list' })
+  });
+  const denied = await handleAuthenticatedCompanionMcp(makeRequest(), {
+    ...env, MELITURGOS_USER: 'owner', MEL_CAPABILITY_MCP_ENABLED: 'true'
+  }, owner(['companion:status']), callbacks);
+  assert.equal(denied.status, 200);
+  assert.deepEqual((await denied.json()).result.tools.map(tool => tool.name), ['mel_companion_status']);
+
+  const unavailable = await handleAuthenticatedCompanionMcp(makeRequest(), {
+    ...env, MELITURGOS_USER: 'owner', MEL_CAPABILITY_MCP_ENABLED: 'false'
+  }, owner(['companion:status', 'mel:capabilities']), callbacks);
+  assert.equal(unavailable.status, 200);
+  assert.deepEqual((await unavailable.json()).result.tools.map(tool => tool.name), ['mel_companion_status'],
+    'disabling MEL capability exposure must preserve the existing Companion status surface');
+});
+
+test('separately consented MEL scope exposes the real CapabilityBus and executes through its gates', async () => {
+  const config = {
+    ...env,
+    MELITURGOS_USER: 'owner',
+    MEL_CAPABILITY_MCP_ENABLED: 'true',
+  };
+  const identity = owner(['companion:status', 'mel:capabilities']);
+  const listRequest = new Request(env.MCP_RESOURCE_URL, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 6, method: 'tools/list' })
+  });
+  const listed = await handleAuthenticatedCompanionMcp(listRequest, config, identity, callbacks);
+  assert.equal(listed.status, 200);
+  const names = (await listed.json()).result.tools.map(tool => tool.name);
+  assert.ok(names.includes('echo'));
+  assert.ok(names.includes('roadmap.read'));
+  assert.ok(names.includes('access.audit'));
+  assert.ok(names.includes('code.read'));
+  assert.ok(names.includes('code.search'));
+  assert.ok(names.includes('github.repository.read'));
+  assert.ok(names.includes('mel_companion_status'));
+  assert.ok(names.length > 10);
+  assert.equal(names.includes('gmail.messages.search'), false,
+    'Google read tools stay hidden when their MEL owner permission is absent');
+
+  const personalRequest = new Request(env.MCP_RESOURCE_URL, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 61, method: 'tools/list' })
+  });
+  const personal = await handleAuthenticatedCompanionMcp(
+    personalRequest, { ...config, MEL_OWNER_PERSONAL_AGENT: 'true' }, identity, callbacks
+  );
+  assert.equal(personal.status, 200);
+  const personalNames = (await personal.json()).result.tools.map(tool => tool.name);
+  for (const id of [
+    'gmail.messages.search', 'calendar.events.read', 'tasks.tasklists.read',
+    'drive.files.create', 'mail.messages.search', 'files.write'
+  ]) {
+    assert.ok(personalNames.includes(id), 'owner personal permission should expose ' + id);
+  }
+
+  const callRequest = new Request(env.MCP_RESOURCE_URL, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: {
+      name: 'echo', arguments: { value: 'MEL_CAPABILITY_MCP_OK' }
+    } })
+  });
+  const called = await handleAuthenticatedCompanionMcp(callRequest, config, identity, callbacks);
+  assert.equal(called.status, 200);
+  const response = await called.json();
+  assert.equal(response.result.isError, false);
+  assert.match(response.result.content[0].text, /MEL_CAPABILITY_MCP_OK/);
+
+  const auditRequest = new Request(env.MCP_RESOURCE_URL, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 8, method: 'tools/call', params: {
+      name: 'access.audit', arguments: { probe_pipedream: false }
+    } })
+  });
+  const auditCall = await handleAuthenticatedCompanionMcp(auditRequest, config, identity, callbacks);
+  assert.equal(auditCall.status, 200);
+  const auditResult = JSON.parse((await auditCall.json()).result.content[0].text);
+  assert.equal(auditResult.schema, 'mel.access.audit/v1');
+  assert.equal(auditResult.pipedream.probed, false,
+    'access audit must remain no-network when the owner disables its optional live probe');
+});
+
+test('combined OAuth scopes expose one inventory and route Companion actions to the native bridge', async () => {
+  const config = {
+    ...env, MELITURGOS_USER: 'owner', MEL_CAPABILITY_MCP_ENABLED: 'true'
+  };
+  const identity = owner(['companion:status', 'companion:control', 'mel:capabilities']);
+  const listed = await handleAuthenticatedCompanionMcp(
+    request('tools/list'), config, identity, callbacks
+  );
+  assert.equal(listed.status, 200);
+  const names = (await listed.json()).result.tools.map(tool => tool.name);
+  assert.ok(names.includes('echo'));
+  assert.ok(names.includes('roadmap.read'));
+  assert.ok(names.includes('mel_companion_status'));
+  assert.ok(names.includes('mel_observe'));
+  assert.ok(names.includes('mel_act'));
+
+  let called = false;
+  const acted = await handleAuthenticatedCompanionMcp(
+    request('tools/call', { name: 'mel_act', arguments: {
+      computer_id: 'pc-1', idempotency_key: 'combined-test-001',
+      action: 'windows.input.click', payload: { x: 120, y: 180 }
+    } }),
+    config, identity,
+    { ...callbacks, act: async args => {
+      called = args.idempotency_key === 'combined-test-001';
+      return callbacks.act();
+    } }
+  );
+  assert.equal(acted.status, 200);
+  assert.equal(called, true);
 });
 
 test('authenticated status-only owner receives no desktop-control tools', async () => {

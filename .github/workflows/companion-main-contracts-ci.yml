@@ -48,7 +48,8 @@ jobs:
               for(const f of matches)tests.add(f);
             }else tests.add(p);
           }
-          if(plan.cloudBridge){run('npm',['ci']);run('npm',['run','check','--',...plan.syntax]);}
+          if(plan.install)run('npm',['ci']);
+          if(plan.cloudBridge)run('npm',['run','check','--',...plan.syntax]);
           else for(const p of plan.syntax)run(process.execPath,['--check',p]);
           if(!tests.size)throw Error('no selected tests');
           run(process.execPath,['--test',...tests]);

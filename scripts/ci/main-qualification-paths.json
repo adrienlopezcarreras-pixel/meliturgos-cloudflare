@@ -118,6 +118,7 @@
     "src/api/*media*.js",
     "src/capabilities/creative-media-capabilities.js",
     "src/capabilities/default-bus.js",
+    "src/capabilities/owner-access-audit.js",
     "src/capabilities/platform-control-capabilities.js",
     "src/capabilities/platform-read-capabilities.js",
     "src/capabilities/self-audit-capability.js",
@@ -127,6 +128,7 @@
     "src/continuity/shardvault-memory-export.js",
     "src/continuity/shardvault-runtime.js",
     "src/continuity/sovereign-regeneration-bundle.js",
+    "src/core/orchestrator/gen2-runtime.js",
     "src/devices/companion-mcp-integration.js",
     "src/devices/companion-mcp-oauth.js",
     "src/diagnostics/domain-audit.js",
@@ -143,6 +145,7 @@
     "src/search/image-search.js",
     "src/visual-final-entry.js",
     "tests/*media*.test.mjs",
+    "tests/capability-inventory-gate.test.mjs",
     "tests/chat-audio-video-execution.test.mjs",
     "tests/companion-auth-consent-page.test.mjs",
     "tests/companion-auth-consent-scopes.test.mjs",
@@ -153,6 +156,7 @@
     "tests/companion-auth-github-owner.test.mjs",
     "tests/companion-auth-github-pkce.test.mjs",
     "tests/companion-auth-github-ready.test.mjs",
+    "tests/companion-auth-remember-consent.test.mjs",
     "tests/companion-mcp-cloudflare-oauth.test.mjs",
     "tests/companion-mcp-oauth.test.mjs",
     "tests/domain-audit.test.mjs",
@@ -192,6 +196,9 @@
     ".github/workflows/mel-candidate-promotion.yml",
     "scripts/mel-autonomous-release-dispatch.mjs",
     "scripts/run-tests.mjs",
-    ".github/workflows/cloud-bridge-auth-ci.yml"
+    ".github/workflows/cloud-bridge-auth-ci.yml",
+    "src/capabilities/owner-access-audit.js",
+    "src/core/orchestrator/gen2-runtime.js",
+    "tests/capability-inventory-gate.test.mjs"
   ]
 }

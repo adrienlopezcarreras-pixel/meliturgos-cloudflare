@@ -19,8 +19,10 @@ const maxPreExecutionRetriesPerRequest=4;
 // Only these verified never-claimed outcomes get a separate bounded budget.
 // STOP, revoked authorization, signature/model errors and unknown failures do not.
 const preExecutionCodes=new Set(['MAX2_LOCAL_TEACHER_EXPIRED_NOT_CLAIMED',
- 'MAX2_LOCAL_TEACHER_COMPUTE_WAIT','LOCAL_AI_COMPUTE_BUSY','LOCAL_AI_PC_CPU_BUSY',
- 'LOCAL_AI_INSUFFICIENT_FREE_RAM','LOCAL_AI_COMPUTE_TELEMETRY_STALE']);
+ 'MAX2_LOCAL_TEACHER_COMPUTE_WAIT','LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE',
+ 'LOCAL_AI_COMPUTE_TELEMETRY_STALE','LOCAL_AI_COMPUTE_TELEMETRY_MISSING','LOCAL_AI_COMPUTE_TELEMETRY_INVALID',
+ 'LOCAL_AI_COMPUTE_BUSY','LOCAL_AI_PC_CPU_BUSY','LOCAL_AI_PC_PRIORITY',
+ 'LOCAL_AI_INSUFFICIENT_FREE_RAM','LOCAL_AI_ENGINE_OFFLINE']);
 export function isMax2TeacherPreExecutionFailure(reason,proof){
  return reason==='TERMINAL_FAILURE'&&proof?.claimedAt===null&&
   Number.isSafeInteger(proof.createdAt)&&proof.createdAt>0&&
@@ -298,6 +300,38 @@ async function requeueInvalidInspection({env,job,repository,runtimeLeaseOwner,si
  return {...wait('MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED'),kind:'LOCAL_TEACHER_STALE_ARCHIVED',advanced:true};
 }
 
+// Keep owner-fence failures distinct from device/model/CPU readiness failures.
+// Only bounded diagnostic codes are exposed; no device metadata or model payload.
+const max2LocalTeacherReadinessCodes=new Set([
+ 'MAX2_LOCAL_CANONICAL_DB_REQUIRED','MAX2_LOCAL_PC_NOT_READY','MAX2_LOCAL_DEVICE_UNVERIFIED',
+ 'COMPANION_REMOTE_ACCESS_DISABLED','MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED',
+ 'LOCAL_AI_STRICT_ENGINE_REQUIRED','LOCAL_AI_MODEL_DIGEST_ENGINE_REQUIRED',
+ 'LOCAL_AI_CPU_GUARD_ENGINE_REQUIRED','LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE',
+ 'MAX2_LOCAL_READINESS_UNAVAILABLE',
+ 'LOCAL_DB_UNAVAILABLE','COMPANION_DEVICE_LOOKUP_FAILED','COMPANION_OFFLINE_OR_NOT_AUTHORIZED',
+ 'COMPANION_MISSION_ROUTE_NOT_READY','POWERSHELL_LOCAL_OPT_IN_REQUIRED',
+ 'LOCAL_MODEL_ADMISSION_CHANGED','LOCAL_MODEL_ADMISSION_UNAVAILABLE',
+ 'LOCAL_COMPUTE_DISABLED','COMPUTE_PROFILE_DISABLED','COMPANION_UNAVAILABLE',
+ 'PERMISSION_OWNER_IDENTITY_NOT_CONFIGURED','PERMISSION_BROKER_UNAVAILABLE',
+ 'PERMISSION_GRANT_REQUIRED','PERMISSION_GRANT_ID_INVALID',
+ 'PC_PRIORITY','INSUFFICIENT_FREE_RAM','COMPUTE_BUSY','COMPUTE_TELEMETRY_MISSING',
+ 'COMPUTE_TELEMETRY_STALE','COMPUTE_TELEMETRY_INVALID','PC_CPU_BUSY',
+ 'LOCAL_AI_COMPUTE_TELEMETRY_MISSING','LOCAL_AI_COMPUTE_TELEMETRY_STALE',
+ 'LOCAL_AI_COMPUTE_TELEMETRY_INVALID','LOCAL_AI_COMPUTE_BUSY','LOCAL_AI_PC_CPU_BUSY',
+ 'LOCAL_AI_INSUFFICIENT_FREE_RAM','LOCAL_AI_ENGINE_OFFLINE'
+]);
+
+export function max2LocalTeacherReadinessBlock({authorized,readiness,expectedDeviceId}={}){
+ if(authorized!==true)return 'MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED';
+ if(readiness?.ok!==true){
+  const code=typeof readiness?.code==='string'?readiness.code:'';
+  return max2LocalTeacherReadinessCodes.has(code)?code:'MAX2_LOCAL_TEACHER_COMPUTE_WAIT';
+ }
+ if(typeof expectedDeviceId!=='string'||readiness.device_id!==expectedDeviceId)
+  return 'MAX2_LOCAL_TEACHER_DEVICE_MISMATCH';
+ return null;
+}
+
 export async function runMax2LocalTeacherReview({env,job,repository,runtimeLeaseOwner,signal,fetchImpl=fetch}={}){
  const db=env?.DB;
  try{
@@ -357,11 +391,16 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
    if(saved?.status!=='QUEUED'||saved.result_json?.teacher_bridge!==null)return wait('MAX2_LOCAL_TEACHER_STALE_WRITE_UNVERIFIED');
    return {...wait('MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED'),kind:'LOCAL_TEACHER_STALE_ARCHIVED',advanced:true};
   }
+  async function readyState(j){
+   if(signal?.aborted)return {ok:false,code:'MAX2_LOCAL_TEACHER_ABORTED'};
+   if(!await authorized(j))return {ok:false,code:'MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED'};
+   const local=await readMax2LocalReadiness(env,{requirePinnedModel:true});
+   const code=max2LocalTeacherReadinessBlock({authorized:true,readiness:local,expectedDeviceId:spec.deviceId});
+   return {ok:code===null,code};
+  }
   async function ready(){
    const {j}=await current();
-   if(!await authorized(j))return false;
-   const local=await readMax2LocalReadiness(env,{requirePinnedModel:true});
-   return local.ok&&local.device_id===spec.deviceId&&!signal?.aborted;
+   return (await readyState(j)).ok;
   }
   // A retry is a new bounded review, never a replay of the old command.
   // Only an exact terminal row or an atomic NOT_SUBMITTED receipt can retire
@@ -502,7 +541,8 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
   const head=await readHead();
   if(!head)return wait('MAX2_LOCAL_TEACHER_CANDIDATE_UNVERIFIED');
   if(head!==identity.candidateSha)return archiveStale(initial.j,head);
-  if(!await ready())return wait('MAX2_LOCAL_TEACHER_COMPUTE_WAIT');
+  const initialReadiness=await readyState(initial.j);
+  if(!initialReadiness.ok)return wait(initialReadiness.code||'MAX2_LOCAL_TEACHER_COMPUTE_WAIT');
   const execute=createPeriodicCompanionReceiptStore(db,'ai').createExecutor({DB:db},{
     sourceSha:identity.workerSha,deviceId:spec.deviceId,timeoutMs:MAX2_LOCAL_INFERENCE_TIMEOUT_MS,
     beforeDispatch:async(receipt,{sessionId,planJson})=>{

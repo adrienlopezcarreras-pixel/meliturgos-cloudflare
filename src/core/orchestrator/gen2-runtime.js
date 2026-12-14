@@ -1,4 +1,5 @@
 import { createDefaultCapabilityBus } from '../../capabilities/default-bus.js';
+import { registerOwnerAccessAuditCapability } from '../../capabilities/owner-access-audit.js';
 import { registerAutonomyCapabilities } from '../../capabilities/autonomy-capabilities.js';
 import { registerMentorCapabilities } from '../../capabilities/mentor-capabilities.js';
 import { registerCapabilityAuditCapability } from '../../capabilities/capability-audit-capability.js';
@@ -56,7 +57,7 @@ function runtimeAuditSink(env = {}, override) {
  * Local composition root for integrated Gen2 proofs. Production adapters can
  * replace handlers, but all execution still crosses the same CapabilityBus.
  */
-export function createGen2Runtime({ audit, env = {} } = {}) {
+export function createGen2Runtime({ audit, env = {}, pipedreamRuntime: injectedPipedreamRuntime = null, accessAuditFetchImpl = fetch } = {}) {
   let googleAccessTokenResolver = null;
   try {
     googleAccessTokenResolver = createGoogleAccessTokenResolver(env);
@@ -64,7 +65,7 @@ export function createGen2Runtime({ audit, env = {} } = {}) {
     googleAccessTokenResolver = async () => { throw error; };
   }
   const vercelConfigResolver = createVercelConfigResolver(env);
-  const pipedreamRuntime = createPipedreamRuntime({ env });
+  const pipedreamRuntime = injectedPipedreamRuntime || createPipedreamRuntime({ env });
   const bus = createDefaultCapabilityBus({
     audit: runtimeAuditSink(env, audit),
     env,
@@ -99,6 +100,7 @@ export function createGen2Runtime({ audit, env = {} } = {}) {
   registerRecoveryDrillCapability(bus, env);
   registerPatrimonyCompareCapability(bus);
   registerColdStandbyCapability(bus, env);
+  registerOwnerAccessAuditCapability(bus, { env, pipedreamRuntime, fetchImpl: accessAuditFetchImpl });
   const plugins = new Map();
   const modules = new Map();
   const agents = new Map();

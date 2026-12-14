@@ -10,6 +10,8 @@ import {tryAcquireAutonomyRuntimeLease} from '../../src/evolution/autonomy-runti
 import {readMax2OneClickPolicy,makeMax2OneClickIntent} from '../../src/evolution/max2-one-click-policy.js';
 import {hasUsableMax2TeacherInspection,buildLocalTeacherMessages,parseLocalTeacherVerdict,runMax2LocalTeacherReview,verifyMax2LocalTeacherApprovalReceipt,expireUnclaimedMax2TeacherReceipt} from '../../src/evolution/max2-local-teacher-review.js';
 import {planSha256} from '../../src/portability/atomic-dispatch.mjs';
+import {max2LocalTeacherComputeClaimCode} from '../../src/evolution/max2-local-teacher-command-fence.js';
+import {isMax2TeacherPreExecutionFailure} from '../../src/evolution/max2-local-teacher-review.js';
 
 const sha='a'.repeat(40),candidate='b'.repeat(40),model='qwen2.5:1.5b',modelDigest='d'.repeat(64);
 const objective='Change only src/test.js and add a regression test for duplicate events.';
@@ -143,7 +145,7 @@ test('existing in-budget Teacher inputs stay identical and oversized mandatory e
  r.objective='"'.repeat(1500);
  assert.equal(buildLocalTeacherMessages(j),null);
 });
-async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer,terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null,receiptSlotBusy=false}={}){
+async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer,terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null,receiptSlotBusy=false,missingLaunchSha=false}={}){
  const db=sqliteD1();
  try{
   const at=Date.now(),canonical=new D1DevJobRepository(db),j=waiting();
@@ -173,6 +175,7 @@ async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=an
    updated_at:at,launch_approved_sha:sha,launch_gate_digest:'c'.repeat(64),source:'owner-ui'};
   const intent=makeMax2OneClickIntent(policy,control,at);
   if(withIntent)control.max2_one_click_intent=intent;
+  if(missingLaunchSha)control.launch_approved_sha=null; // Simulates a revoked/missing owner launch proof after intent creation.
   if(stop){control.paused=true;control.owner_stopped=true;}
   await db.prepare('INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,?,?)')
     .bind('mel-autonomy-control',at,'MAX_AUTONOMY',JSON.stringify(control)).run();
@@ -241,7 +244,7 @@ async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=an
 }
 test('local Teacher reports a busy shared receipt slot instead of masking dispatch refusal as a missing job receipt',()=>fixture(async f=>{
  const out=await f.run();
- assert.equal(out.code,'COMPANION_RECEIPT_PERSISTENCE_UNVERIFIED',JSON.stringify(out));
+ assert.equal(out.code,'COMPANION_RECEIPT_SLOT_BUSY',JSON.stringify(out));
  assert.equal(out.advanced,false);
  assert.equal(out.releaseAuthorized,false);
  assert.equal(out.cloudFallbackAllowed,false);
@@ -289,6 +292,18 @@ test('canonical local Teacher dispatches exactly one receipt-bound simulated Oll
  await f.db.prepare("UPDATE computer_commands SET session_id='wrong-session'").run();
  assert.equal(await verifyMax2LocalTeacherApprovalReceipt({env:f.env,job:j,intent:f.intent,policy:f.policy}),false);
 }));
+test('missing owner launch SHA is reported as an Owner intent block before any Teacher dispatch',()=>fixture(async f=>{
+ const out=await f.run();
+ assert.equal(out.code,'MAX2_LOCAL_TEACHER_OWNER_INTENT_REQUIRED',JSON.stringify(out));
+ assert.equal(out.advanced,false);
+ assert.equal(out.releaseAuthorized,false);
+ assert.equal(out.cloudFallbackAllowed,false);
+ assert.equal(f.dispatches(),0);
+ const saved=await f.canonical.get(f.job.id);
+ assert.equal(saved.status,'WAITING_TEACHER');
+ assert.equal(saved.result_json.max2_local_teacher_receipts,undefined);
+},{missingLaunchSha:true}));
+
 test('STOP and missing intent never dispatch; verified SHA drift archives request without losing mission',async()=>{
  for(const opts of [{stop:true},{withIntent:false},{head:'f'.repeat(40)}])await fixture(async f=>{
   const out=await f.run();
@@ -636,3 +651,95 @@ test('rotated grant settles exact expired pending Teacher receipt without replay
  assert.deepEqual(saved.result_json.max2_local_teacher_retry_archive[0].receipt,record);
  assert.equal(f.dispatches(),1,'settling and archiving must not dispatch or approve');
 },{terminalStatus:'FAILED'}));
+
+
+test('local Teacher compute readiness blocks preserve exact reason and never dispatch',async()=>{
+ for(const [patch,expected] of [
+  [{local_only_ollama_contract:'legacy'},'LOCAL_AI_STRICT_ENGINE_REQUIRED'],
+  [{local_only_model_digest_contract:'legacy'},'LOCAL_AI_MODEL_DIGEST_ENGINE_REQUIRED'],
+  [{max2_observed_cpu_guard_contract:'legacy'},'LOCAL_AI_CPU_GUARD_ENGINE_REQUIRED']
+ ]){
+  await fixture(async f=>{
+   const row=await f.db.prepare("SELECT metadata FROM computer_devices WHERE id='pc-1'").first();
+   const metadata={...JSON.parse(row.metadata),...patch};
+   await f.db.prepare("UPDATE computer_devices SET metadata=? WHERE id='pc-1'").bind(JSON.stringify(metadata)).run();
+   const out=await f.run();
+   assert.equal(out.code,expected,JSON.stringify(out));
+   assert.equal(out.advanced,false);
+   assert.equal(out.releaseAuthorized,false);
+   assert.equal(out.cloudFallbackAllowed,false);
+   assert.equal(f.dispatches(),0,'readiness refusal must happen before any local command claim');
+   const saved=await f.canonical.get(f.job.id);
+   assert.equal(saved.status,'WAITING_TEACHER');
+   assert.equal(saved.result_json.max2_local_teacher_receipts,undefined);
+  });
+ }
+});
+
+test('local Teacher readiness preserves owner, device and exact local compute block reasons',async()=>{
+ const {max2LocalTeacherReadinessBlock}=await import('../../src/evolution/max2-local-teacher-review.js');
+ assert.equal(max2LocalTeacherReadinessBlock({authorized:false,readiness:{ok:false,code:'LOCAL_AI_STRICT_ENGINE_REQUIRED'},expectedDeviceId:'pc-1'}),
+  'MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED');
+ assert.equal(max2LocalTeacherReadinessBlock({authorized:true,readiness:{ok:false,code:'LOCAL_AI_MODEL_DIGEST_ENGINE_REQUIRED'},expectedDeviceId:'pc-1'}),
+  'LOCAL_AI_MODEL_DIGEST_ENGINE_REQUIRED');
+ assert.equal(max2LocalTeacherReadinessBlock({authorized:true,readiness:{ok:false,code:'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE'},expectedDeviceId:'pc-1'}),
+  'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE');
+ assert.equal(max2LocalTeacherReadinessBlock({authorized:true,readiness:{ok:false},expectedDeviceId:'pc-1'}),
+  'MAX2_LOCAL_TEACHER_COMPUTE_WAIT');
+ assert.equal(max2LocalTeacherReadinessBlock({authorized:true,readiness:{ok:false,code:'PRIVATE_CREDENTIAL_LEAK'},expectedDeviceId:'pc-1'}),
+  'MAX2_LOCAL_TEACHER_COMPUTE_WAIT','unknown diagnostic codes must never be reflected to the caller');
+
+ const legitimate=[
+  'MAX2_LOCAL_CANONICAL_DB_REQUIRED','MAX2_LOCAL_PC_NOT_READY','MAX2_LOCAL_DEVICE_UNVERIFIED',
+  'COMPANION_REMOTE_ACCESS_DISABLED','MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED',
+  'LOCAL_AI_STRICT_ENGINE_REQUIRED','LOCAL_AI_MODEL_DIGEST_ENGINE_REQUIRED',
+  'LOCAL_AI_CPU_GUARD_ENGINE_REQUIRED','LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE',
+  'MAX2_LOCAL_READINESS_UNAVAILABLE','LOCAL_DB_UNAVAILABLE','COMPANION_DEVICE_LOOKUP_FAILED',
+  'COMPANION_OFFLINE_OR_NOT_AUTHORIZED','COMPANION_MISSION_ROUTE_NOT_READY',
+  'POWERSHELL_LOCAL_OPT_IN_REQUIRED','LOCAL_MODEL_ADMISSION_CHANGED','LOCAL_MODEL_ADMISSION_UNAVAILABLE',
+  'LOCAL_COMPUTE_DISABLED','COMPUTE_PROFILE_DISABLED','COMPANION_UNAVAILABLE','PC_PRIORITY',
+  'INSUFFICIENT_FREE_RAM','COMPUTE_BUSY','COMPUTE_TELEMETRY_MISSING','COMPUTE_TELEMETRY_STALE',
+  'COMPUTE_TELEMETRY_INVALID','PC_CPU_BUSY','PERMISSION_OWNER_IDENTITY_NOT_CONFIGURED',
+  'PERMISSION_BROKER_UNAVAILABLE','PERMISSION_GRANT_REQUIRED','PERMISSION_GRANT_ID_INVALID'
+ ];
+ for(const code of legitimate)
+  assert.equal(max2LocalTeacherReadinessBlock({authorized:true,readiness:{ok:false,code},expectedDeviceId:'pc-1'}),code,code);
+ assert.equal(max2LocalTeacherReadinessBlock({authorized:true,readiness:{ok:false,code:'LOCAL_AI_CPU_GUARD_ENGINE_REQUIRED'},expectedDeviceId:'pc-1'}),
+  'LOCAL_AI_CPU_GUARD_ENGINE_REQUIRED');
+ assert.equal(max2LocalTeacherReadinessBlock({authorized:true,readiness:{ok:false,code:'LOCAL_AI_COMPUTE_TELEMETRY_STALE'},expectedDeviceId:'pc-1'}),
+  'LOCAL_AI_COMPUTE_TELEMETRY_STALE');
+ assert.equal(max2LocalTeacherReadinessBlock({authorized:true,readiness:{ok:false,code:'LOCAL_COMPUTE_DISABLED'},expectedDeviceId:'pc-1'}),
+  'LOCAL_COMPUTE_DISABLED');
+ assert.equal(max2LocalTeacherReadinessBlock({authorized:true,readiness:{ok:false,code:'PERMISSION_GRANT_REQUIRED'},expectedDeviceId:'pc-1'}),
+  'PERMISSION_GRANT_REQUIRED');
+ assert.equal(max2LocalTeacherReadinessBlock({authorized:true,readiness:{ok:true,device_id:'pc-2'},expectedDeviceId:'pc-1'}),
+  'MAX2_LOCAL_TEACHER_DEVICE_MISMATCH');
+ assert.equal(max2LocalTeacherReadinessBlock({authorized:true,readiness:{ok:true,device_id:'pc-1'},expectedDeviceId:'pc-1'}),null);
+});
+
+
+test('native Teacher claim preserves exact CPU/RAM/telemetry block and keeps bounded pre-execution retry accounting',()=>{
+ const transient=[
+  'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE',
+  'LOCAL_AI_COMPUTE_TELEMETRY_STALE','LOCAL_AI_COMPUTE_TELEMETRY_MISSING','LOCAL_AI_COMPUTE_TELEMETRY_INVALID',
+  'LOCAL_AI_COMPUTE_BUSY','LOCAL_AI_PC_CPU_BUSY','LOCAL_AI_PC_PRIORITY',
+  'LOCAL_AI_INSUFFICIENT_FREE_RAM','LOCAL_AI_ENGINE_OFFLINE'
+ ];
+ for(const code of transient){
+  assert.equal(max2LocalTeacherComputeClaimCode({ok:false,code}),code);
+  assert.equal(isMax2TeacherPreExecutionFailure('TERMINAL_FAILURE',{
+   createdAt:100,claimedAt:null,finishedAt:200,errorCode:code
+  }),true,code);
+ }
+ for(const code of ['LOCAL_AI_STRICT_ENGINE_REQUIRED','LOCAL_AI_MODEL_DIGEST_CONTRACT_REQUIRED',
+  'LOCAL_AI_OWNER_HALT','LOCAL_AI_REQUEST_EXPIRED']){
+  assert.equal(max2LocalTeacherComputeClaimCode({ok:false,code}),code);
+  assert.equal(isMax2TeacherPreExecutionFailure('TERMINAL_FAILURE',{
+   createdAt:100,claimedAt:null,finishedAt:200,errorCode:code
+  }),false,code);
+ }
+ assert.equal(max2LocalTeacherComputeClaimCode({ok:false}), 'MAX2_LOCAL_TEACHER_CPU_ADMISSION_REQUIRED');
+ assert.equal(isMax2TeacherPreExecutionFailure('TERMINAL_FAILURE',{
+  createdAt:100,claimedAt:123,finishedAt:200,errorCode:'LOCAL_AI_PC_CPU_BUSY'
+ }),false,'claimed commands are not pre-execution retries');
+});
