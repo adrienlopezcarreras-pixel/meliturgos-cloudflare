@@ -78,7 +78,6 @@ test('invalid registry implementation does not become an invented successful aud
 
 
 test('owner access audit reports effective permissions and connected apps without exposing provider secrets', async () => {
-  const { createDefaultCapabilityBus } = await import('../src/capabilities/default-bus.js');
   const env = {
     MELITURGOS_USER: 'owner',
     MEL_OWNER_PERSONAL_AGENT: 'true',
@@ -103,7 +102,7 @@ test('owner access audit reports effective permissions and connected apps withou
       };
     },
   };
-  const bus = createDefaultCapabilityBus({ env, pipedreamRuntime });
+  const bus = createGen2Runtime({ env, pipedreamRuntime }).bus;
   const result = await bus.execute('access.audit', { probe_pipedream: true }, {
     owner: 'owner', permissions: [], requestId: 'owner-access-audit-test',
   });
@@ -128,13 +127,12 @@ test('owner access audit reports effective permissions and connected apps withou
 });
 
 test('owner access audit can produce a no-network snapshot and labels OAuth as unprobed', async () => {
-  const { createDefaultCapabilityBus } = await import('../src/capabilities/default-bus.js');
   let calls = 0;
   const pipedreamRuntime = { async status() { calls += 1; throw new Error('must not probe'); } };
-  const bus = createDefaultCapabilityBus({
+  const bus = createGen2Runtime({
     env: { MELITURGOS_USER: 'owner', MEL_OWNER_PERSONAL_AGENT: 'true' },
     pipedreamRuntime,
-  });
+  }).bus;
   const result = await bus.execute('access.audit', { probe_pipedream: false }, {
     owner: 'owner', permissions: [], requestId: 'owner-access-audit-no-network',
   });
