@@ -1,4 +1,4 @@
-import { MAX2_CANONICAL_JOB_ID, isMax2CanonicalJobId } from '../evolution/max2-canonical-mission.js';
+import { MAX2_CANONICAL_JOB_ID, isMax2CanonicalJobId, isMax2CanonicalMission } from '../evolution/max2-canonical-mission.js';
 // Browser-side owner review only. The server remains the sole grant authority.
 export function max2DraftIdentity(response) {
   const d=response?.draft;
@@ -45,8 +45,7 @@ export function discoverMax2MandateMission(state) {
   const admission=state.max2_local_admission;
   const jobs=state.active_jobs;
   const job=Array.isArray(jobs)&&jobs.length===1?jobs[0]:null;
-  const canonicalJobId=job?.requested_by==='mel-autonomy'&&isMax2CanonicalJobId(job.id)
-    ?MAX2_CANONICAL_JOB_ID:null;
+  const canonicalJobId=isMax2CanonicalMission(job)?MAX2_CANONICAL_JOB_ID:null;
   const wait=(note,retry=false)=>({jobId:null,canonicalJobId,note,retry});
   if(control?.repair||control?.repair_invalid)
     return wait('Réparation MAX2 en cours ou état de réparation invalide. Vérifier la réconciliation avant toute nouvelle autorisation.');
