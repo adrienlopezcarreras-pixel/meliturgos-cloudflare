@@ -73,11 +73,14 @@ export async function dispatchMelCapabilityMcp(request, env, identity, companion
     return json({ error: 'INVALID_JSON_RPC', code: 'INVALID_JSON_RPC' }, 400);
   }
 
-  const replayRequest = () => new Request(request.url, {
-    method: 'POST',
-    headers: request.headers,
-    body: raw,
-  });
+  const replayRequest = () => {
+    const headers = new Headers();
+    for (const name of ['content-type', 'origin', 'sec-fetch-site', 'mcp-protocol-version']) {
+      const value = request.headers.get(name);
+      if (value) headers.set(name, value);
+    }
+    return new Request(request.url, { method: 'POST', headers, body: raw });
+  };
   // When one OAuth token includes both MEL and Companion scopes, keep one
   // combined MCP inventory and route each tool back to its original runtime.
   if (message.method === 'tools/call' && companionHandler &&
