@@ -242,9 +242,9 @@ async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=an
   await fn({run,db,canonical,job,env,intent,policy,dispatches:()=>dispatches});
  }finally{db.close();}
 }
-test('local Teacher reports a busy shared receipt slot instead of masking dispatch refusal as a missing job receipt',()=>fixture(async f=>{
+test('local Teacher retries only pre-admission receipt contention and preserves the no-dispatch proof on exhaustion',()=>fixture(async f=>{
  const out=await f.run();
- assert.equal(out.code,'COMPANION_RECEIPT_SLOT_BUSY',JSON.stringify(out));
+ assert.equal(out.code,'MAX2_CONTENTION_RETRY_EXHAUSTED',JSON.stringify(out));
  assert.equal(out.advanced,false);
  assert.equal(out.releaseAuthorized,false);
  assert.equal(out.cloudFallbackAllowed,false);
