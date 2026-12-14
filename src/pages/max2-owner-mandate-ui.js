@@ -1,3 +1,4 @@
+import { MAX2_CANONICAL_JOB_ID } from '../evolution/max2-canonical-mission.js';
 // Browser-side owner review only. The server remains the sole grant authority.
 export function max2DraftIdentity(response) {
   const d=response?.draft;
@@ -7,7 +8,7 @@ export function max2DraftIdentity(response) {
      response.executionPolicy!=='LOCAL_ONLY'||response.activation_authorized!==false||
      response.provider_invocation_attempted!==false||d?.schema!=='mel.max2.cutover-request/v1'||
      d.confirm!==false||d.executionPolicy!=='LOCAL_ONLY'||d.localPublication!==false||
-     !id(d.jobId)||!sha(d.candidateSha)||!sha(d.workerSha)||!id(d.teacherRequestId)||
+     d.jobId!==MAX2_CANONICAL_JOB_ID||!sha(d.candidateSha)||!sha(d.workerSha)||!id(d.teacherRequestId)||
      !id(response.device_id)||response.profile!=='light'||
      !Number.isSafeInteger(response.owner_control_version)||response.owner_control_version<1) return null;
   return {jobId:d.jobId,candidateSha:d.candidateSha,workerSha:d.workerSha,
@@ -44,8 +45,8 @@ export function discoverMax2MandateMission(state) {
   const admission=state.max2_local_admission;
   const jobs=state.active_jobs;
   const job=Array.isArray(jobs)&&jobs.length===1?jobs[0]:null;
-  const canonicalJobId=job?.requested_by==='mel-autonomy'&&typeof job.id==='string'&&
-    /^[A-Za-z0-9_.:-]{1,180}$/.test(job.id)?job.id:null;
+  const canonicalJobId=job?.requested_by==='mel-autonomy'&&job.id===MAX2_CANONICAL_JOB_ID
+    ?MAX2_CANONICAL_JOB_ID:null;
   const wait=(note,retry=false)=>({jobId:null,canonicalJobId,note,retry});
   if(control?.repair||control?.repair_invalid)
     return wait('Réparation MAX2 en cours ou état de réparation invalide. Vérifier la réconciliation avant toute nouvelle autorisation.');
@@ -87,7 +88,9 @@ export function discoverMax2MandateMission(state) {
   if(admission?.local_readiness!=='READY'||admission.runtime_enabled!==true||
      admission.local_runtime_enabled!==true)
     return wait('Disponibilité locale non confirmée.');
-  if(!canonicalJobId)return wait('Aucune mission canonique unique active.',true);
+  if(!canonicalJobId)return wait(job?.id
+    ?'Mission active hors périmètre : '+String(job.id)+'. Le mandat est réservé au job canonique '+MAX2_CANONICAL_JOB_ID+' ; attendre sa prise en charge.'
+    :'Aucune mission canonique unique active.',true);
   if(job.status!=='TEACHER_APPROVED'||job.teacher?.status!=='ANSWERED'||job.teacher.verdict!=='APPROVE_PLAN')
     return wait('Mission en attente de validation Teacher.',true);
   return {jobId:canonicalJobId,canonicalJobId,note:'Mission canonique détectée. Lecture du mandat…',retry:false};
