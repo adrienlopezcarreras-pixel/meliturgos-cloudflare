@@ -8,7 +8,7 @@ const files=['tests/companion-mcp-readonly.test.mjs','tests/companion-mcp-d1-sta
 const labInventory=['tests/gen2/max2-policy.test.mjs','tests/gen2/max2-snapshot.test.mjs','tests/gen2/max2-reservation-lab.test.mjs','tests/gen2/max2-reservation-d1-lab.test.mjs','tests/gen2/max2-cloud-tick-lab.test.mjs'];
 const select=(changed,opts={})=>selectPlan(changed,{files:[...files,...labInventory],...opts});
 test('Platform Connectors shares automatic main PR validation without losing its security or full regression',()=>{
- const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8').replace(/\r\n/g,'\n');
  const legacy=read('.github/workflows/gen2-36-platform-connectors-ci.yml');
  const entry=read('.github/workflows/linux-contracts-ci.yml');
  const f=families.find(x=>x.name==='gen2-36-platform-connectors-ci');
@@ -33,7 +33,7 @@ test('Platform Connectors shares automatic main PR validation without losing its
  assert.equal((entry.match(/run\('npm',\['test'\]\)/g)||[]).length,1);
 });
 test('ShardVault PR qualification shares Linux but preserves all legacy proof commands and daily/manual drills',()=>{
- const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8').replace(/\r\n/g,'\n');
  const legacy=read('.github/workflows/shardvault-ci.yml');
  const entry=read('.github/workflows/linux-contracts-ci.yml');
  const f=families.find(x=>x.name==='shardvault-ci');
@@ -63,7 +63,7 @@ test('ShardVault PR qualification shares Linux but preserves all legacy proof co
  assert.throws(()=>select(['tests/shardvault-ci-single-owner.test.mjs'],{files:[]}),/missing test glob/);
 });
 test('Preview ShardVault transport and sanitized stress share one automatic Linux qualification',()=>{
- const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8').replace(/\r\n/g,'\n');
  const entry=read('.github/workflows/linux-contracts-ci.yml');
  const family=families.find(x=>x.name==='preview-shardvault-stress-evidence-ci');
  assert.ok(family);
@@ -90,7 +90,7 @@ test('Preview ShardVault transport and sanitized stress share one automatic Linu
  }
 });
 test('OAuth PRs call original Node 24 proof once while manual and main recovery remain available',()=>{
- const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8').replace(/\r\n/g,'\n');
  const legacy=read('.github/workflows/companion-auth-bootstrap-ci.yml');
  const entry=read('.github/workflows/linux-contracts-ci.yml');
  const f=families.find(x=>x.name==='companion-auth-bootstrap-ci');
@@ -139,7 +139,7 @@ test('shared, empty and unknown changes run all families; no duplicate test argu
  }
 });
 test('all legacy automatic paths now belong to one entry and manual jobs survive',()=>{
- const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8').replace(/\r\n/g,'\n');
  const entry=read('.github/workflows/linux-contracts-ci.yml');
  for(const f of families) {
   const legacy=read('.github/workflows/'+f.name+'.yml');
@@ -546,7 +546,7 @@ test('manual dispatch passes its exact workflow SHA to all exact-source qualific
 });
 
 test('MAX2 lab has one automatic Linux entry and keeps all exact-head read-only proofs',()=>{
- const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8').replace(/\r\n/g,'\n');
  const legacy=read('.github/workflows/max2-receipt-lab-contracts.yml');
  const entry=read('.github/workflows/linux-contracts-ci.yml');
  const script=read('scripts/ci/run-max2-receipt-lab.sh');
@@ -577,7 +577,7 @@ test('MAX2 lab has one automatic Linux entry and keeps all exact-head read-only 
 });
 
 test('Media PRs share the same Linux installation and regression while preserving all browser and media contracts',()=>{
- const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8').replace(/\r\n/g,'\n');
  const legacy=read('.github/workflows/mel-media-02-ci.yml');
  const entry=read('.github/workflows/linux-contracts-ci.yml');
  const f=families.find(x=>x.name==='mel-media-02-ci');
@@ -743,7 +743,7 @@ test('MAX2 local inventory routes exact changes to one Node contract and mixed c
 
 
 test('one main specialized entry owns the four original exact path sets and keeps all legacy checks',()=>{
- const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8').replace(/\r\n/g,'\n');
  const entry=read('.github/workflows/linux-main-specialized-ci.yml');
  const triggered=mainQualificationPaths.linux;
  assert.deepEqual(triggered,[...new Set([...Object.values(mainSpecializedPaths).flat(),...mainSpecializedOrchestration,...mainAdditionalQualificationPaths,...Object.values(authenticatedProofPaths).flat(),...authenticatedProofOrchestration])].filter(path=>!mainPrOnlyQualificationPaths.includes(path)).sort());
@@ -801,7 +801,7 @@ test('combined main qualification routes all six families with one push and avoi
  }
  const uncertain=selectMainQualification(['src/capabilities/platform-read-capabilities.js'],{files,unknown:true});
  assert.equal(uncertain.families.length,4);assert.ok(uncertain.resource&&uncertain.provider);
- const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8').replace(/\r\n/g,'\n');
  const entry=read('.github/workflows/linux-main-specialized-ci.yml');
  const auth=read('.github/workflows/main-authenticated-proofs.yml');
  assert.doesNotMatch(entry,/^  push:/m);
@@ -815,7 +815,7 @@ test('combined main qualification routes all six families with one push and avoi
 
 
 test('isolated OAuth bootstrap regression qualifies on PR and candidate without a main push launch',()=>{
- const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8').replace(/\r\n/g,'\n');
  const entry=read('.github/workflows/linux-main-specialized-ci.yml');
  const pr=read('.github/workflows/linux-contracts-ci.yml');
  const oauth=read('.github/workflows/companion-auth-bootstrap-ci.yml');
