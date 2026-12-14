@@ -4,6 +4,7 @@ import fs from 'node:fs';
 
 const source = fs.readFileSync(new URL('../src/pages/full-interface-v2.js', import.meta.url), 'utf8');
 const objectiveRuntime = fs.readFileSync(new URL('../src/pages/objective-panel-runtime.js', import.meta.url), 'utf8');
+const max2MandateRuntime = fs.readFileSync(new URL('../src/pages/max2-owner-mandate-ui.js', import.meta.url), 'utf8');
 
 function buttons() {
   return [...source.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)].map((match, index) => ({
@@ -22,7 +23,10 @@ test('full control surface stays bounded and free of retired Vercel controls', (
   const rows = buttons();
   assert.ok(rows.length <= 102, 'existing control surface budget unchanged');
   assert.equal(rows.filter(row=>attr(row.attrs,'id')==='melFullMax'&&row.label==='Lancer MAX2').length,1);
-  assert.ok(!rows.some(row=>['melFullMax2Mandate','mobileMax2Mandate','mobileMaxAutonomy'].includes(attr(row.attrs,'id'))));
+  assert.equal(rows.filter(row=>attr(row.attrs,'id')==='melFullMax2Mandate'&&row.label==='Mandat local Teacher MAX2').length,1);
+  assert.ok(!rows.some(row=>['mobileMax2Mandate','mobileMaxAutonomy'].includes(attr(row.attrs,'id'))));
+  assert.ok(max2MandateRuntime.includes("if(el('melFullMax2Mandate'))document.getElementById('melFullMax2Mandate').onclick=open"),
+    'the single advanced MAX2 mandate control must open the guarded local Teacher dialogue');
   assert.equal(rows.filter(row => attr(row.attrs, 'id') === 'pcMode').length, 1, 'one PC mode light');
   assert.equal(rows.filter(row => attr(row.attrs, 'id') === 'chatLoraMode').length, 1, 'one canonical LoRA mode button');
   assert.equal(rows.filter(row => /id="melRole(?:Assistant|Code)"/.test(row.attrs)).length, 2, 'exactly two role controls in Professor');
@@ -66,7 +70,10 @@ test('every id-bearing button is uniquely declared and wired outside its markup 
     const objectiveWired = objectiveControls.has(id)
       && objectiveRuntime.includes("document.getElementById('" + id + "')")
       && objectiveRuntime.includes(id + ".addEventListener('click'");
-    assert.ok(occurrences >= 2 || objectiveSubmit || objectiveWired, 'orphan button without runtime wiring: ' + id);
+    const max2MandateWired = id === 'melFullMax2Mandate'
+      && max2MandateRuntime.includes("document.getElementById('melFullMax2Mandate').onclick=open");
+    assert.ok(occurrences >= 2 || objectiveSubmit || objectiveWired || max2MandateWired,
+      'orphan button without runtime wiring: ' + id);
   }
 });
 
