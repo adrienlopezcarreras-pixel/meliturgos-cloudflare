@@ -546,6 +546,8 @@ test('MAX2 lab has one automatic Linux entry and keeps all exact-head read-only 
  }
  assert.equal(select(['tests/gen2/companion-benchmark-ui.test.mjs']).max2Lab,false);
  assert.equal(select([],{manual:true}).max2Lab,false);
+ assert.equal(select(['src/evolution/max2-canonical-mission.js'],{manual:true}).max2Lab,true);
+ assert.equal(select(['src/pages/max2-owner-mandate-ui.js'],{manual:true}).max2Lab,true);
  assert.ok(entry.includes('git worktree add --detach "$LAB" "$CI_HEAD"'));
  assert.ok(entry.includes('bash "$GITHUB_WORKSPACE/scripts/ci/run-max2-receipt-lab.sh" "$CI_HEAD"'));
  assert.ok(legacy.includes('bash scripts/ci/run-max2-receipt-lab.sh "$GITHUB_SHA"'));
