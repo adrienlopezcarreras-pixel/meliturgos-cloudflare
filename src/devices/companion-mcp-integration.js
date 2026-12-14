@@ -10,6 +10,7 @@ import {
   awaitCompanionProposalForMcp,
   haltCompanionForMcp
 } from './companion-mcp-control.js';
+import { dispatchMelCapabilityMcp, MEL_CAPABILITY_MCP_SCOPE } from './mel-capability-mcp.js';
 
 /**
  * The sole public-facing MCP surface for the existing Windows Companion.
