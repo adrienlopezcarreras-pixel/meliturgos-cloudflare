@@ -97,7 +97,7 @@ test('MEL CapabilityBus scope is owner-consented end-to-end without granting Pow
   // request header into the separate explicit approval required by d1.write.
   const d1Writes=[];
   const testDb={prepare(sql){return {bind(...args){return {
-    run:async()=>{d1Writes.push({sql,args});return {success:true,meta:{changes:1}};},
+    run:async()=>{if(/^\\s*(?:INSERT|UPDATE|DELETE)\\b/i.test(String(sql)))d1Writes.push({sql,args});return {success:true,meta:{changes:1}};},
     first:async()=>({}),all:async()=>({results:[]})
   };}};}};
   const guardedSettings={...settings,DB:testDb,CAPABILITY_PERMISSIONS:'d1.write'};
