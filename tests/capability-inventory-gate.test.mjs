@@ -119,6 +119,9 @@ test('owner access audit reports effective permissions and connected apps withou
   assert.equal(result.platform_access.github_token_configured, true);
   assert.equal(result.platform_access.cloudflare_token_configured, true);
   assert.equal(result.oauth_app_configuration.google, true);
+  assert.equal(result.mcp_bridge.capability_scope_feature_enabled, false);
+  assert.equal(result.mcp_bridge.resource_url_configured, false);
+  assert.equal(result.mcp_bridge.companion_powershell_scope_feature_enabled, false);
   assert.deepEqual(result.pipedream.connected_apps, ['google_drive', 'microsoft_onedrive']);
   assert.equal(result.pipedream.healthy_account_count, 2);
   assert.equal(pipedreamCalls.length, 1);
