@@ -57,7 +57,7 @@ function runtimeAuditSink(env = {}, override) {
  * Local composition root for integrated Gen2 proofs. Production adapters can
  * replace handlers, but all execution still crosses the same CapabilityBus.
  */
-export function createGen2Runtime({ audit, env = {} } = {}) {
+export function createGen2Runtime({ audit, env = {}, pipedreamRuntime: injectedPipedreamRuntime = null } = {}) {
   let googleAccessTokenResolver = null;
   try {
     googleAccessTokenResolver = createGoogleAccessTokenResolver(env);
@@ -65,7 +65,7 @@ export function createGen2Runtime({ audit, env = {} } = {}) {
     googleAccessTokenResolver = async () => { throw error; };
   }
   const vercelConfigResolver = createVercelConfigResolver(env);
-  const pipedreamRuntime = createPipedreamRuntime({ env });
+  const pipedreamRuntime = injectedPipedreamRuntime || createPipedreamRuntime({ env });
   const bus = createDefaultCapabilityBus({
     audit: runtimeAuditSink(env, audit),
     env,
