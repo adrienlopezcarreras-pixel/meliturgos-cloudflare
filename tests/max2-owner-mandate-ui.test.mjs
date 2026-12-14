@@ -123,13 +123,20 @@ test('real UI handler sends nothing when explicit confirmation is cancelled',asy
   assert.deepEqual(f.calls.map(x=>x.opts.method),['GET']);
 });
 
-test('canonical production page exposes one launch and no manual MAX2 mandate fields',async()=>{
+test('canonical production page exposes one MAX launch and the guarded local Teacher mandate',async()=>{
   const {onRequestGet}=await import('../src/pages/full-interface-v2.js');
   const html=await(await onRequestGet()).text();
   assert.equal((html.match(/<button id="melFullMax"/g)||[]).length,1);
   assert.match(html,/Lancer MAX2/);
   assert.match(html,/max2_one_click:true/);
-  assert.doesNotMatch(html,/id="(?:max2MandateDialog|max2MandateSafety|melFullMax2Mandate|mobileMax2Mandate|mobileMaxAutonomy)"/);
+  assert.equal((html.match(/id="melFullMax2Mandate"/g)||[]).length,1);
+  assert.match(html,/Mandat local Teacher MAX2/);
+  assert.match(html,/id="max2MandateDialog"/);
+  assert.match(html,/id="max2MandateSafety"/);
+  assert.match(html,/id="max2MandateConfirm" type="checkbox"/);
+  assert.match(html,/id="max2MandateSend" type="button" disabled/);
+  assert.doesNotMatch(html,/id="max2MandateConfirm"[^>]*checked/);
+  assert.doesNotMatch(html,/id="(?:mobileMax2Mandate|mobileMaxAutonomy)"/);
 });
 
 test('opening the mandate automatically reads an eligible mission, never posts or preconfirms',async()=>{
