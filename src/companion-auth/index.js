@@ -12,6 +12,7 @@ import { AuthorizationError, OAuthAuthorizationServer, authorizationErrorRedirec
 const DEFAULT_RESOURCE = 'https://meliturgos.adrien-lopezcarreras.workers.dev/mcp';
 const DEFAULT_PREVIEW_RESOURCE = 'https://meliturgos-preview.adrien-lopezcarreras.workers.dev/mcp';
 const DEFAULT_ISSUER = 'https://mel-companion-auth.adrien-lopezcarreras.workers.dev';
+
 const MEL_CAPABILITY_MCP_SCOPE = 'mel:capabilities:full';
 const DEFAULT_CAPABILITY_RESOURCE = 'https://meliturgos.adrien-lopezcarreras.workers.dev/mcp/capabilities';
 const DEFAULT_PREVIEW_CAPABILITY_RESOURCE = 'https://meliturgos-preview.adrien-lopezcarreras.workers.dev/mcp/capabilities';
@@ -26,24 +27,31 @@ function oauthFor(env) {
     (env?.MEL_CAPABILITY_MCP_PREVIEW_RESOURCE_URL || DEFAULT_PREVIEW_CAPABILITY_RESOURCE);
   const resources = [...new Set([resource, previewResource].filter(Boolean))];
   const capabilityResources = [...new Set([
-    ...resources, capabilityResource, previewCapabilityResource
+    resource, previewResource, capabilityResource, previewCapabilityResource
   ].filter(Boolean))];
-  const baseScopes = ['companion:status', 'companion:control', 'offline_access'];
+
   const oauth = new OAuthAuthorizationServer({
-    issuer, resources, scopesSupported: baseScopes, clientIdMetadataDocumentEnabled: true
+    issuer,
+    resources,
+    scopesSupported: ['companion:status', 'companion:control', 'offline_access'],
+    clientIdMetadataDocumentEnabled: true
   });
   const powerShellOAuth = new OAuthAuthorizationServer({
-    issuer, resources, scopesSupported: [...baseScopes, POWERSHELL_SCOPE],
+    issuer,
+    resources,
+    scopesSupported: ['companion:status', 'companion:control', 'offline_access', POWERSHELL_SCOPE],
     clientIdMetadataDocumentEnabled: true
   });
   const capabilityOAuth = new OAuthAuthorizationServer({
-    issuer, resources: capabilityResources,
-    scopesSupported: [...baseScopes, MEL_CAPABILITY_MCP_SCOPE],
+    issuer,
+    resources: capabilityResources,
+    scopesSupported: ['companion:status', 'companion:control', 'offline_access', MEL_CAPABILITY_MCP_SCOPE],
     clientIdMetadataDocumentEnabled: true
   });
   const powerShellCapabilityOAuth = new OAuthAuthorizationServer({
-    issuer, resources: capabilityResources,
-    scopesSupported: [...baseScopes, POWERSHELL_SCOPE, MEL_CAPABILITY_MCP_SCOPE],
+    issuer,
+    resources: capabilityResources,
+    scopesSupported: ['companion:status', 'companion:control', 'offline_access', POWERSHELL_SCOPE, MEL_CAPABILITY_MCP_SCOPE],
     clientIdMetadataDocumentEnabled: true
   });
   const capabilityEnabled = env?.MEL_CAPABILITY_MCP_OAUTH_ENABLED === 'true';
@@ -52,7 +60,6 @@ function oauthFor(env) {
   if (capabilityEnabled) return capabilityOAuth;
   return powerShellEnabled ? powerShellOAuth : oauth;
 }
-
 async function continueToGitHub(api, request, env, headers, previousGrantId) {
   const pkce = await createGitHubPkcePair();
   const upstream = await api.beginUpstream(request, {

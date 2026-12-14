@@ -115,11 +115,11 @@ test('GitHub OAuth client ID guard is enforced at every authorization boundary',
 });
 
 test('OAuth authorization server advertises Companion capabilities and refresh scope separately', () => {
-  assert.match(source, /issuer, resources, scopesSupported: baseScopes/);
+  assert.match(source, /issuer,\s*resources,\s*scopesSupported: \['companion:status', 'companion:control', 'offline_access'\]/);
   assert.match(source, /const capabilityOAuth = new OAuthAuthorizationServer\([\s\S]*?resources: capabilityResources/);
-  assert.match(source, /scopesSupported: \[\.\.\.baseScopes, MEL_CAPABILITY_MCP_SCOPE\]/);
+  assert.match(source, /scopesSupported: \['companion:status', 'companion:control', 'offline_access', MEL_CAPABILITY_MCP_SCOPE\]/);
   assert.match(source, /const powerShellCapabilityOAuth = new OAuthAuthorizationServer\([\s\S]*?POWERSHELL_SCOPE, MEL_CAPABILITY_MCP_SCOPE/);
-  assert.match(source, /scopesSupported: baseScopes/);
+  assert.match(source, /scopesSupported: \['companion:status', 'companion:control', 'offline_access'\]/);
 });
 
 test('OAuth callbacks and redirect responses are never cacheable', () => {
@@ -166,7 +166,7 @@ test('new OAuth MCP entrypoint stays disabled without changing the existing nati
 
 test('PowerShell OAuth is separately enabled, production-bound and requires fresh consent', () => {
   assert.match(source, /scopesSupported: \['companion:status', 'companion:control', 'offline_access', POWERSHELL_SCOPE\]/);
-  assert.match(source, /COMPANION_MCP_POWERSHELL_ENABLED === 'true' \? powerShellOAuth : oauth/);
+  assert.match(source, /const powerShellEnabled = env\?\.COMPANION_MCP_POWERSHELL_ENABLED === 'true'/);\n  assert.match(source, /return powerShellEnabled \? powerShellOAuth : oauth/);
   assert.match(source, /powerShellAuthorizationAllowed\(this\.env, authRequest\)/);
   assert.match(source, /powerShellAuthorizationAllowed\(this\.env, approved\.request\)/);
   assert.match(source, /powerShellAuthorizationAllowed\(this\.env, original\)/);
