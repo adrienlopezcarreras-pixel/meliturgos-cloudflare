@@ -988,12 +988,12 @@ internal sealed class ViaLocalImmediateActionRequestV2
         string json=Encoding.ASCII.GetString(frame,0,frame.Length-1).Trim(' ');
         if(json.Length<2||json[0]!='{'||json[json.Length-1]!='}')
             throw new FormatException("IMMEDIATE_V2_FRAME_OBJECT");
-        var values=new Dictionary<string,string>(StringComparer.Ordinal);
-        var numeric=new HashSet<string>(StringComparer.Ordinal);
+        var values=new System.Collections.Generic.Dictionary<string,string>(StringComparer.Ordinal);
+        var numeric=new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
         string[] required={"protocol","phase","challenge","action_id","attempt","payload_sha256",
             "target_sha256","context_sha256","native_nonce","pid","session","process_creation_filetime",
             "client_sha256","native_sha256","engine_sha256","consent_revision","receipt_sha256","issued_unix_ms"};
-        var numericNames=new HashSet<string>(new[]{"attempt","pid","session","process_creation_filetime","consent_revision","issued_unix_ms"},StringComparer.Ordinal);
+        var numericNames=new System.Collections.Generic.HashSet<string>(new[]{"attempt","pid","session","process_creation_filetime","consent_revision","issued_unix_ms"},StringComparer.Ordinal);
         string body=json.Substring(1,json.Length-2);
         foreach(string part in body.Split(',')) {
             var match=WireField.Match(part);
