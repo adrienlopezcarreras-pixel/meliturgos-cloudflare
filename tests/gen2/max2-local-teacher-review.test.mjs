@@ -10,6 +10,8 @@ import {tryAcquireAutonomyRuntimeLease} from '../../src/evolution/autonomy-runti
 import {readMax2OneClickPolicy,makeMax2OneClickIntent} from '../../src/evolution/max2-one-click-policy.js';
 import {hasUsableMax2TeacherInspection,buildLocalTeacherMessages,parseLocalTeacherVerdict,runMax2LocalTeacherReview,verifyMax2LocalTeacherApprovalReceipt,expireUnclaimedMax2TeacherReceipt} from '../../src/evolution/max2-local-teacher-review.js';
 import {planSha256} from '../../src/portability/atomic-dispatch.mjs';
+import {max2LocalTeacherComputeClaimCode} from '../../src/evolution/max2-local-teacher-command-fence.js';
+import {isMax2TeacherPreExecutionFailure} from '../../src/evolution/max2-local-teacher-review.js';
 
 const sha='a'.repeat(40),candidate='b'.repeat(40),model='qwen2.5:1.5b',modelDigest='d'.repeat(64);
 const objective='Change only src/test.js and add a regression test for duplicate events.';
@@ -678,4 +680,31 @@ test('local Teacher readiness preserves owner, device and exact local compute bl
  assert.equal(max2LocalTeacherReadinessBlock({authorized:true,readiness:{ok:true,device_id:'pc-2'},expectedDeviceId:'pc-1'}),
   'MAX2_LOCAL_TEACHER_DEVICE_MISMATCH');
  assert.equal(max2LocalTeacherReadinessBlock({authorized:true,readiness:{ok:true,device_id:'pc-1'},expectedDeviceId:'pc-1'}),null);
+});
+
+
+test('native Teacher claim preserves exact CPU/RAM/telemetry block and keeps bounded pre-execution retry accounting',()=>{
+ const transient=[
+  'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE',
+  'LOCAL_AI_COMPUTE_TELEMETRY_STALE','LOCAL_AI_COMPUTE_TELEMETRY_MISSING','LOCAL_AI_COMPUTE_TELEMETRY_INVALID',
+  'LOCAL_AI_COMPUTE_BUSY','LOCAL_AI_PC_CPU_BUSY','LOCAL_AI_PC_PRIORITY',
+  'LOCAL_AI_INSUFFICIENT_FREE_RAM','LOCAL_AI_ENGINE_OFFLINE'
+ ];
+ for(const code of transient){
+  assert.equal(max2LocalTeacherComputeClaimCode({ok:false,code}),code);
+  assert.equal(isMax2TeacherPreExecutionFailure('TERMINAL_FAILURE',{
+   createdAt:100,claimedAt:null,finishedAt:200,errorCode:code
+  }),true,code);
+ }
+ for(const code of ['LOCAL_AI_STRICT_ENGINE_REQUIRED','LOCAL_AI_MODEL_DIGEST_CONTRACT_REQUIRED',
+  'LOCAL_AI_OWNER_HALT','LOCAL_AI_REQUEST_EXPIRED']){
+  assert.equal(max2LocalTeacherComputeClaimCode({ok:false,code}),code);
+  assert.equal(isMax2TeacherPreExecutionFailure('TERMINAL_FAILURE',{
+   createdAt:100,claimedAt:null,finishedAt:200,errorCode:code
+  }),false,code);
+ }
+ assert.equal(max2LocalTeacherComputeClaimCode({ok:false}), 'MAX2_LOCAL_TEACHER_CPU_ADMISSION_REQUIRED');
+ assert.equal(isMax2TeacherPreExecutionFailure('TERMINAL_FAILURE',{
+  createdAt:100,claimedAt:123,finishedAt:200,errorCode:'LOCAL_AI_PC_CPU_BUSY'
+ }),false,'claimed commands are not pre-execution retries');
 });
