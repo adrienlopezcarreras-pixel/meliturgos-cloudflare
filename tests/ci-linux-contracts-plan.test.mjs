@@ -757,6 +757,12 @@ test('combined main qualification routes all six families with one push and avoi
  assert.deepEqual(resource.families,[]);assert.ok(resource.resource&&!resource.provider&&!resource.install&&!resource.oauth);
  const provider=selectMainQualification(['src/capabilities/platform-read-capabilities.js'],{files});
  assert.deepEqual(provider.families,[]);assert.ok(provider.provider&&!provider.resource&&!provider.install);
+ const access=selectMainQualification(['src/capabilities/owner-access-audit.js'],{files});
+ assert.deepEqual(access.families,['gen2-44-observability-ci']);
+ assert.ok(access.tests.includes('tests/capability-inventory-gate.test.mjs'));
+ assert.ok(access.syntax.includes('src/capabilities/owner-access-audit.js'));
+ assert.ok(access.install&&access.check&&access.full&&access.npmAudit);
+ assert.ok(!access.resource&&!access.provider&&!access.oauth);
  const shard=selectMainQualification(['src/continuity/shardvault-runtime.js'],{files});
  assert.deepEqual(shard.families,['shardvault-ci']);assert.ok(shard.security&&!shard.resource&&!shard.provider);
  for(const paths of [[],['unknown']]){
