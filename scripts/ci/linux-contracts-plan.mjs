@@ -738,6 +738,7 @@ export const families = [
     "src/diagnostics/runtime-observability.js",
     "src/diagnostics/system-readiness.js",
     "src/roadmap/master-roadmap.js",
+    "tests/capability-inventory-gate.test.mjs",
     "tests/gen2/runtime-observability.test.mjs",
     "tests/system-readiness.test.mjs",
     ".github/workflows/gen2-44-observability-ci.yml"
