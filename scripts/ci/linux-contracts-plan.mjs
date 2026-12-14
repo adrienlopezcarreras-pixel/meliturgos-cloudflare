@@ -108,6 +108,7 @@ export const families = [
       "src/dev/runtime-api.js",
       "src/evolution/cloud-bridge-dispatch.js",
       "tests/autonomy-implementation-planner.test.mjs",
+      "tests/autonomy-api.test.mjs",
       "src/teachers/runtime-teacher-bridge.js",
       "src/teachers/public-teacher-api.js",
       "tests/runtime-teacher-bridge.test.mjs",
