@@ -5,3 +5,11 @@ export const MAX2_CANONICAL_JOB_ID='mel-autonomy-roadmap-proof-mel-evol-03-e1796
 export function isMax2CanonicalJobId(value) {
   return typeof value === 'string' && value === MAX2_CANONICAL_JOB_ID;
 }
+
+export function isMax2CanonicalMission(value) {
+  return value !== null
+    && typeof value === 'object'
+    && !Array.isArray(value)
+    && value.requested_by === 'mel-autonomy'
+    && isMax2CanonicalJobId(value.id);
+}
