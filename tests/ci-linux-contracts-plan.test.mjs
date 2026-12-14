@@ -656,6 +656,17 @@ test('owner-only historical review is automatically qualified using synthetic fi
  }
 });
 
+test('MAX2 receipt lab always executes the autonomy API contract changed by MAX2 cutover',()=>{
+ const family=families.find(x=>x.name==='max2-receipt-lab-contracts');
+ const entry=readFileSync(new URL('../scripts/ci/run-max2-receipt-lab.sh',import.meta.url),'utf8');
+ const workflow=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8');
+ assert.ok(family.paths.includes('tests/autonomy-api.test.mjs'));
+ assert.ok(workflow.includes("      - 'tests/autonomy-api.test.mjs'"));
+ assert.match(entry,/node --test tests\/autonomy-api\.test\.mjs tests\/autonomy-implementation-planner\.test\.mjs/);
+ assert.ok(select(['src/evolution/autonomy-api.js']).max2Lab);
+ assert.ok(select(['tests/autonomy-api.test.mjs']).max2Lab);
+});
+
 test('MAX2 owner mandate UI triggers exact Linux qualification and remains included in mixed changes',()=>{
  const entry=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8');
  for(const path of max2MandateExactPaths){
