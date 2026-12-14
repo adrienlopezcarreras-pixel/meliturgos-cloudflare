@@ -46,6 +46,8 @@ export const packagePaths = [
   "tests/helpers/sqlite-d1.mjs"
 ];
 export const uiPaths = [
+  "tests/windows/companion-local-status-ipc-smoke.cs",
+  "tests/windows/companion-local-status-ipc-go-probe.go",
   "assets/MEL-Computer-Companion.ps1",
   "dist/MEL-Computer-Companion.ps1",
   "src/devices/computer-agent*.js",
@@ -85,6 +87,8 @@ export function selectPlan(paths,{event='pull_request',baseRef='main'}={}){
 }
 
 export const windowsPushPaths = [
+  "tests/windows/companion-local-status-ipc-smoke.cs",
+  "tests/windows/companion-local-status-ipc-go-probe.go",
   "assets/MEL-Computer-*.ps1",
   "windows-companion/**",
   "tests/windows/companion-*.ps1",

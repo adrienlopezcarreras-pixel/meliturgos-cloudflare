@@ -84,7 +84,9 @@
     "tools/mini-updater/inspect_partitions.py",
     "tools/mini-updater/local_readonly_preflight.py",
     "tools/mini-updater/ota_backup_worker.py",
-    "tools/mini-updater/plan_ota_upgrade.py"
+    "tools/mini-updater/plan_ota_upgrade.py",
+    "tests/windows/companion-local-status-ipc-smoke.cs",
+    "tests/windows/companion-local-status-ipc-go-probe.go"
   ],
   "linux": [
     ".github/workflows/companion-auth-bootstrap-ci.yml",

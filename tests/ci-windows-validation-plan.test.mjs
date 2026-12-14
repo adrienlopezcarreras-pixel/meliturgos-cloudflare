@@ -8,6 +8,8 @@ test('Windows package and UI share a machine only when selected, preserving manu
  assert.deepEqual(selectPlan(['src/devices/computer-agent-worker.js']),{package:false,ui:true});
  assert.deepEqual(selectPlan(['src/security/permission-broker.js']),{package:true,ui:false});
  assert.deepEqual(selectPlan(['windows-companion/MEL-Companion.cs']),{package:true,ui:true});
+ for(const path of ['tests/windows/companion-local-status-ipc-smoke.cs','tests/windows/companion-local-status-ipc-go-probe.go'])
+  assert.deepEqual(selectPlan([path]),{package:false,ui:true});
  assert.deepEqual(selectPlan(['windows-companion/MEL-Companion.cs'],{baseRef:'integration'}),{package:true,ui:false});
  for(const event of ['push','workflow_dispatch'])assert.deepEqual(selectPlan([],{event}),{package:true,ui:false});
  assert.deepEqual(selectPlan(sharedPaths),{package:true,ui:true});

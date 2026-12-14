@@ -61,14 +61,15 @@ func processPin(h syscall.Handle) (string,syscall.Filetime,error) {
 
 func run() error {
  // Pipe name is randomized by the C# test harness, never an arbitrary UNC.
- if len(os.Args)!=8{return fmt.Errorf("usage: probe test-pipe server-pid server-session server-sha x y expected-state")}
+ if len(os.Args)!=9{return fmt.Errorf("usage: probe test-pipe server-pid server-session server-sha x y engine-version expected-state")}
  name:=os.Args[1]
  if !strings.HasPrefix(name,"VIA.Companion.LocalStatus.test.")||len(name)!=len("VIA.Companion.LocalStatus.test.")+32{return fmt.Errorf("invalid test pipe name")}
  if _,e:=hex.DecodeString(strings.TrimPrefix(name,"VIA.Companion.LocalStatus.test."));e!=nil{return e}
  pid,e:=strconv.ParseUint(os.Args[2],10,32);if e!=nil||pid==0{return fmt.Errorf("expected PID")}
  session,e:=strconv.ParseUint(os.Args[3],10,32);if e!=nil||session==0{return fmt.Errorf("expected session")}
  wantHash:=os.Args[4];x,ok:=new(big.Int).SetString(os.Args[5],16);if !ok{return fmt.Errorf("public x")};y,ok:=new(big.Int).SetString(os.Args[6],16);if !ok||!elliptic.P256().IsOnCurve(x,y){return fmt.Errorf("public y")}
- expectedState:=os.Args[7]
+ engineVersion:=os.Args[7]
+ expectedState:=os.Args[8]
  path,e:=syscall.UTF16PtrFromString("\\\\.\\pipe\\"+name);if e!=nil{return e}
  const securitySQOSPresent=0x00100000
  const securityIdentification=0x00010000
@@ -102,7 +103,7 @@ func run() error {
  var m map[string]json.RawMessage;if e=json.Unmarshal(raw,&m);e!=nil||len(m)!=9{return fmt.Errorf("response field set: %v",e)}
  var v signedStatus;if e=json.Unmarshal(raw,&v);e!=nil{return e}
  now:=time.Now().Unix()
- if v.Protocol!="via.companion.local-status.v1"||v.Challenge!=challenge||v.PID!=p||v.Session!=s||v.EngineVersion!="1.5.43"||v.Mode!="LOCAL_ONLY"||v.State!=expectedState||v.Issued>now||now-v.Issued>=10{return fmt.Errorf("response claims mismatch")}
+ if v.Protocol!="via.companion.local-status.v1"||v.Challenge!=challenge||v.PID!=p||v.Session!=s||v.EngineVersion!=engineVersion||v.Mode!="LOCAL_ONLY"||v.State!=expectedState||v.Issued>now||now-v.Issued>=10{return fmt.Errorf("response claims mismatch")}
  sig,e:=hex.DecodeString(v.Signature);if e!=nil||len(sig)!=64{return fmt.Errorf("P1363 signature length")}
  canonical:=strings.Join([]string{v.Protocol,v.Challenge,strconv.FormatUint(uint64(v.PID),10),strconv.FormatUint(uint64(v.Session),10),v.EngineVersion,v.Mode,v.State,strconv.FormatInt(v.Issued,10)},"\n")+"\n"
  digest:=sha256.Sum256([]byte(canonical))

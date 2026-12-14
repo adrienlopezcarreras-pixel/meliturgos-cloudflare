@@ -1035,9 +1035,20 @@ try {
     $script:ResultJournal = Join-Path $root 'demand-cycle-fixture.bin'
     $demandPath = $script:ResultJournal + '.lane-lock'
     $script:ProposalWakeSocket = @{State=[System.Net.WebSockets.WebSocketState]::Closed}
+    # The loop AST is executed without the preceding production initialization.
+    # Recreate the real throttle baseline so the first access-recovery probe runs.
+    $script:CompanionAccessRecoveryAt = [DateTime]::MinValue
     $script:SignedProposalActiveUntil = [DateTime]::MinValue
     $ParentPid = 0
+    $Version = '1.5.49'
+    $recoveryAst = $ast.Find({param($n)
+      $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
+      $n.Name -eq 'Invoke-CompanionAccessRecovery'
+    },$true)
+    if (-not $recoveryAst) { throw 'DEMAND_RECOVERY_FUNCTION_MISSING' }
+    . ([scriptblock]::Create($recoveryAst.Extent.Text))
     function Update-CompanionSupervision {}
+    function Release-CompanionQueueBlockers {} # No live UI/queue blocker is present in this isolated loop fixture.
     function Invoke-ViaEnginePreviewOnce {} # No live peer in isolated loop fixtures.
     function Enter-ViaExecutionCycle {
       if ($script:DemandScenario -eq 'busy') { return $null }
@@ -1045,6 +1056,9 @@ try {
     }
     function Flush-CommandResult {
       if ($script:DemandScenario -eq 'exception') { throw 'SYNTHETIC_CYCLE_FAILURE' }
+      # Mirror the real flush vetoes: a pending owned intent or an unresolved
+      # local quarantine must hold the lane just like an unacknowledged receipt.
+      if ((Test-ViaExecutionIntentPending) -or (Test-ViaLocalSlotQuarantined)) { return $false }
       return ($script:DemandScenario -ne 'receipt')
     }
     function Flush-SignedProposalReceipt { return $true }
@@ -1053,9 +1067,18 @@ try {
     function Test-ViaLocalSlotQuarantined { return ($script:DemandScenario -eq 'quarantine') }
     function Poll-SignedProposalOnce([int]$WaitMs) {}
     function Invoke-MelJson {
-      param([string]$Path,[string]$Method)
-      $script:DemandClaims++
-      return @{ok=$true;halted=($script:DemandScenario -eq 'halted');command=$null}
+      param([string]$Path,[string]$Method,[object]$Body,[int]$TimeoutSec)
+      if ($Path -eq '/api/computer/v1/access-recovery') {
+        # The real loop performs one bounded recovery probe even when the
+        # execution lane is busy. This is not a command claim or dispatch.
+        $script:DemandRecoveryCalls++
+        return @{ok=$true;schema='mel.companion.access-recovery.v1';release_blockers=$false;engine_update_required=$false}
+      }
+      if ($Path -eq '/api/computer/v1/commands') {
+        $script:DemandClaims++
+        return @{ok=$true;halted=($script:DemandScenario -eq 'halted');command=$null}
+      }
+      throw "DEMAND_TEST_UNEXPECTED_ENDPOINT:$Path"
     }
     function Publish-DevExecutorView {}
     function Start-ViaExecutionIntent { throw 'DEMAND_TEST_UNEXPECTED_INTENT' }
@@ -1078,14 +1101,17 @@ try {
       $script:DemandWaits = 0
       $script:DemandDelay = 0
       $script:DemandClaims = 0
+      $script:DemandRecoveryCalls = 0
+      $script:CompanionAccessRecoveryAt = [DateTime]::MinValue
       $script:DemandReleased = $false
       $script:MelExitRequested = $false
       & $loopScript
       $expectedDelay = if ($scenario -eq 'exception') { 3000 } else { 2000 }
       $expectedClaims = if ($scenario -eq 'halted') { 1 } else { 0 }
       if (-not $script:DemandReleased -or $script:DemandWaits -ne 1 -or
-          $script:DemandDelay -ne $expectedDelay -or $script:DemandClaims -ne $expectedClaims) {
-        throw "DEMAND_RETRY_CONTRACT_FAILED:$scenario"
+          $script:DemandDelay -ne $expectedDelay -or $script:DemandClaims -ne $expectedClaims -or
+          $script:DemandRecoveryCalls -ne 1) {
+        throw ("DEMAND_RETRY_CONTRACT_FAILED:{0}:released={1};waits={2};delay={3};claims={4};recovery={5}" -f $scenario,$script:DemandReleased,$script:DemandWaits,$script:DemandDelay,$script:DemandClaims,$script:DemandRecoveryCalls)
       }
     }
     Write-Host 'PASS: six real-loop retry paths release the exclusive lease before waiting; no uncertain execution or action replay.'
