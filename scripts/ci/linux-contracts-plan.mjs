@@ -741,6 +741,7 @@ export const families = [
     "tests/capability-inventory-gate.test.mjs",
     "tests/gen2/runtime-observability.test.mjs",
     "tests/system-readiness.test.mjs",
+    "tests/capability-inventory-gate.test.mjs",
     ".github/workflows/gen2-44-observability-ci.yml"
   ],
   "tests": [
@@ -1465,6 +1466,9 @@ export function selectCampaigns(changed,{manual=false}={}) {
 // Exact main-push policy migrated from the four independent legacy workflows.
 export const mainSpecializedPaths = {
   "mel-self-audit-supervisor-ci": [
+    "src/capabilities/owner-access-audit.js",
+    "src/core/orchestrator/gen2-runtime.js",
+    "tests/capability-inventory-gate.test.mjs",
     "src/diagnostics/self-audit-supervisor.js",
     "src/diagnostics/domain-audit.js",
     "tests/domain-audit.test.mjs",
@@ -1519,11 +1523,6 @@ export const mainSpecializedPaths = {
     "tests/release-shardvault-prep.test.mjs",
     "package.json",
     "package-lock.json"
-  ],
-  "gen2-44-observability-ci": [
-    "src/capabilities/owner-access-audit.js",
-    "src/core/orchestrator/gen2-runtime.js",
-    "tests/capability-inventory-gate.test.mjs"
   ],
   "companion-auth-bootstrap-ci": [
     "src/companion-auth/**",
