@@ -105,6 +105,9 @@ test('owner access audit reports effective permissions and connected apps withou
     if (String(url) === 'https://api.cloudflare.com/client/v4/accounts/account-fixture') {
       return Response.json({ success: true, result: { id: 'account-fixture' } });
     }
+    if (String(url) === 'https://api.cloudflare.com/client/v4/accounts/account-fixture/workers/scripts') {
+      return Response.json({ success: true, result: [] });
+    }
     throw new Error('unexpected platform probe target');
   };
   const pipedreamRuntime = {
@@ -141,8 +144,9 @@ test('owner access audit reports effective permissions and connected apps withou
   assert.equal(result.platform_access.cloudflare_live.status, 'ACTIVE_ACCOUNT_ACCESS');
   assert.equal(result.platform_access.cloudflare_live.token_active, true);
   assert.equal(result.platform_access.cloudflare_live.account_access, true);
+  assert.equal(result.platform_access.cloudflare_live.worker_scripts_read, true);
   assert.equal(result.platform_access.cloudflare_live.write_permission_verified, false);
-  assert.equal(platformCalls.length, 4);
+  assert.equal(platformCalls.length, 5);
   assert.equal(result.oauth_app_configuration.google, true);
   assert.equal(result.mcp_bridge.capability_scope_feature_enabled, false);
   assert.equal(result.mcp_bridge.resource_url_configured, false);
