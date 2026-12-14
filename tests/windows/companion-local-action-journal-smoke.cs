@@ -76,10 +76,10 @@ internal static class ViaLocalActionJournalSmoke
         int wins=0;
         var workers=new System.Threading.Thread[32];
         for(int i=0;i<workers.Length;i++) {
-            workers[i]=new System.Threading.Thread(delegate {
+            workers[i]=new System.Threading.Thread(new System.Threading.ThreadStart(delegate {
                 try { guard.Accept(attempt);System.Threading.Interlocked.Increment(ref wins); }
                 catch(InvalidOperationException) { }
-            });
+            }));
             workers[i].Start();
         }
         foreach(var worker in workers)worker.Join();
