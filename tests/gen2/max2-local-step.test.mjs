@@ -73,7 +73,7 @@ test('local candidate refuses busy CPU, missing cutover and changed request with
 test('MAX2 local step surfaces five exhausted pre-admission CAS attempts without creating a mission receipt or command',()=>fixture(async({run,dispatches,db})=>{
  const now=Date.now();
  await db.prepare(`CREATE TABLE IF NOT EXISTS mel_sovereignty_runtime_state(id TEXT PRIMARY KEY,state_json TEXT NOT NULL,updated_at INTEGER NOT NULL)`).run();
- const held={schema:'mel.source-control.remote-receipt',status:'PREPARED',dispatch_phase:'RESERVED',
+ const held={schema:'mel.source-control.remote-receipt/v1',status:'PREPARED',dispatch_phase:'RESERVED',
   source_sha:'c'.repeat(40),receipt:{command_id:'held-command',device_id:'other-pc',
    action:'sovereignty.source_control.health',prepared_at:now,deadline_at:now+60000}};
  await db.prepare('INSERT INTO mel_sovereignty_runtime_state(id,state_json,updated_at) VALUES(?,?,?)')
