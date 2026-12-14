@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { handleAuthenticatedCompanionMcp } from '../src/devices/companion-mcp-integration.js';
+import { dispatchMelCapabilityMcp } from '../src/devices/mel-capability-mcp.js';
 
 const request = (method = 'tools/list', params = undefined) => new Request('https://mel.test/mcp', {
   method: 'POST',
@@ -34,6 +35,40 @@ test('MCP integration fails closed when OAuth verifier throws', async () => {
   const response = await handleAuthenticatedCompanionMcp(request(), env, async () => { throw new Error('SECRET'); });
   assert.equal(response.status, 401);
   assert.ok(!(await response.text()).includes('SECRET'));
+});
+
+test('MEL capability MCP rejects oversized streaming bodies before buffering them', async () => {
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(' '.repeat(300 * 1024)));
+      controller.close();
+    }
+  });
+  const request = new Request(env.MCP_RESOURCE_URL, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: stream,
+    duplex: 'half'
+  });
+  const response = await dispatchMelCapabilityMcp(request, {
+    ...env, MEL_CAPABILITY_MCP_ENABLED: 'true', MELITURGOS_USER: 'owner'
+  }, { authenticated: true, owner: true, scopes: ['companion:status', 'mel:capabilities'] });
+  assert.equal(response.status, 413);
+  assert.equal((await response.json()).code, 'MCP_BODY_TOO_LARGE');
+});
+
+test('MEL capability MCP refuses cross-site browser requests', async () => {
+  const request = new Request(env.MCP_RESOURCE_URL, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: 'https://attacker.example' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 8, method: 'tools/list' })
+  });
+  const response = await dispatchMelCapabilityMcp(request, {
+    ...env, MCP_ALLOWED_ORIGIN: 'https://mel.test', MEL_CAPABILITY_MCP_ENABLED: 'true',
+    MELITURGOS_USER: 'owner'
+  }, { authenticated: true, owner: true, scopes: ['companion:status', 'mel:capabilities'] });
+  assert.equal(response.status, 403);
+  assert.equal((await response.json()).code, 'CROSS_ORIGIN_MCP_FORBIDDEN');
 });
 
 test('MEL CapabilityBus tools require their distinct OAuth scope and feature flag', async () => {
