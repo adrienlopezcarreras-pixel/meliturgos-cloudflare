@@ -63,6 +63,25 @@ internal static class ViaLocalActionJournalSmoke
         var before=ImmediateRequest("BEFORE","",0,"",now-3000);
         byte[] beforeFrame=before.EncodeFrame();
         var parsed=ViaLocalImmediateActionRequestV2.ParseFrame(beforeFrame);
+        var joined=new byte[beforeFrame.Length+3];
+        Array.Copy(beforeFrame,joined,beforeFrame.Length);
+        joined[beforeFrame.Length]=(byte)'x';joined[beforeFrame.Length+1]=10;joined[beforeFrame.Length+2]=10;
+        using(var stream=new System.IO.MemoryStream(joined)) {
+            byte[] one=ViaLocalImmediateActionRequestV2.ReadFrame(stream,ViaLocalImmediateActionRequestV2.MaxFrame);
+            Check(System.Linq.Enumerable.SequenceEqual(one,beforeFrame),"IMMEDIATE_V2_READ_ONE_FRAME");
+            Check(stream.Position==beforeFrame.Length&&stream.ReadByte()==(byte)'x',
+                "IMMEDIATE_V2_READ_NO_AHEAD");
+        }
+        using(var truncated=new System.IO.MemoryStream(new byte[]{(byte)'{',(byte)'}'}))
+            Reject(()=>ViaLocalImmediateActionRequestV2.ReadFrame(truncated,16),"IMMEDIATE_V2_READ_TRUNCATED");
+        using(var empty=new System.IO.MemoryStream(new byte[]{10}))
+            Reject(()=>ViaLocalImmediateActionRequestV2.ReadFrame(empty,16),"IMMEDIATE_V2_READ_EMPTY");
+        using(var over=new System.IO.MemoryStream(new byte[]{(byte)'a',(byte)'b',(byte)'c',(byte)'d',10}))
+            Reject(()=>ViaLocalImmediateActionRequestV2.ReadFrame(over,4),"IMMEDIATE_V2_READ_OVERSIZE");
+        Check(ViaLocalImmediateActionRequestV2.PipeName==@"\\.\pipe\VIA.Companion.ImmediateActivation.v2"&&
+            ViaLocalImmediateActionRequestV2.PipeName!=ViaLocalStatusIpc.PipeName&&
+            ViaLocalImmediateActionRequestV2.PipeName!=ViaLocalActionReceiptContract.PipeName,
+            "IMMEDIATE_V2_PIPE_DEDICATED");
         Check(parsed.Phase=="BEFORE"&&parsed.Challenge==before.Challenge,"IMMEDIATE_V2_WIRE_ROUNDTRIP");
         string wire=Encoding.ASCII.GetString(beforeFrame);
         Reject(()=>ViaLocalImmediateActionRequestV2.ParseFrame(Encoding.ASCII.GetBytes(wire.Replace("\"phase\":\"BEFORE\"","\"phase\":\"BEFORE\",\"phase\":\"BEFORE\""))),"IMMEDIATE_V2_WIRE_DUPLICATE");

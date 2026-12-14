@@ -922,6 +922,7 @@ internal static class ViaLocalOnDemandActivation
 internal sealed class ViaLocalImmediateActionRequestV2
 {
     internal const string ProtocolName = "via.companion.local-action.immediate-request.v2";
+    internal const string PipeName = @"\\.\pipe\VIA.Companion.ImmediateActivation.v2";
     internal readonly string Protocol, Phase, Challenge, ActionId;
     internal readonly int Attempt, Pid, Session;
     internal readonly string PayloadSha256, TargetSha256, ContextSha256;
@@ -942,7 +943,7 @@ internal sealed class ViaLocalImmediateActionRequestV2
         ReceiptSha256=receipt; IssuedUnixMs=issuedUnixMs;
     }
 
-    const int MaxFrame = 4096;
+    internal const int MaxFrame = 4096;
     static readonly System.Text.RegularExpressions.Regex WireField =
         new System.Text.RegularExpressions.Regex(@"\A *""([a-z0-9_]+)"" *: *(?:""([A-Za-z0-9._-]*)""|([0-9]+)) *\z",
             System.Text.RegularExpressions.RegexOptions.CultureInvariant);
@@ -977,6 +978,29 @@ internal sealed class ViaLocalImmediateActionRequestV2
         byte[] frame=Encoding.ASCII.GetBytes(b.ToString());
         if(frame.Length>MaxFrame)throw new FormatException("IMMEDIATE_V2_FRAME_OVERSIZE");
         return frame;
+    }
+
+    // Read exactly one bounded ASCII line. The caller must enforce its own
+    // connection deadline. No StreamReader or buffered read-ahead is used:
+    // bytes after the first LF remain available to the caller.
+    internal static byte[] ReadFrame(System.IO.Stream stream,int maxWireBytes)
+    {
+        if(stream==null||maxWireBytes<2||maxWireBytes>MaxFrame)
+            throw new ArgumentException("IMMEDIATE_V2_FRAME_READER_ARGUMENT");
+        using(var bytes=new System.IO.MemoryStream()) {
+            for(int i=0;i<maxWireBytes;i++) {
+                int next=stream.ReadByte();
+                if(next<0)throw new System.IO.EndOfStreamException("IMMEDIATE_V2_FRAME_TRUNCATED");
+                if(next==10) {
+                    if(bytes.Length==0)throw new FormatException("IMMEDIATE_V2_FRAME_EMPTY");
+                    bytes.WriteByte(10);
+                    return bytes.ToArray();
+                }
+                if(next<32||next>126)throw new FormatException("IMMEDIATE_V2_FRAME_ASCII");
+                bytes.WriteByte((byte)next);
+            }
+        }
+        throw new FormatException("IMMEDIATE_V2_FRAME_OVERSIZE");
     }
 
     internal static ViaLocalImmediateActionRequestV2 ParseFrame(byte[] frame)
