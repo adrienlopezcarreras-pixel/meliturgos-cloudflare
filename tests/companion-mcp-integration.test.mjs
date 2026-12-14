@@ -71,6 +71,7 @@ test('separately consented MEL scope exposes the real CapabilityBus and executes
   const names = (await listed.json()).result.tools.map(tool => tool.name);
   assert.ok(names.includes('echo'));
   assert.ok(names.includes('roadmap.read'));
+  assert.ok(names.includes('mel_companion_status'));
   assert.ok(names.length > 10);
 
   const callRequest = new Request(env.MCP_RESOURCE_URL, {
@@ -84,6 +85,38 @@ test('separately consented MEL scope exposes the real CapabilityBus and executes
   const response = await called.json();
   assert.equal(response.result.isError, false);
   assert.match(response.result.content[0].text, /MEL_CAPABILITY_MCP_OK/);
+});
+
+test('combined OAuth scopes expose one inventory and route Companion actions to the native bridge', async () => {
+  const config = {
+    ...env, MELITURGOS_USER: 'owner', MEL_CAPABILITY_MCP_ENABLED: 'true'
+  };
+  const identity = owner(['companion:status', 'companion:control', 'mel:capabilities']);
+  const listed = await handleAuthenticatedCompanionMcp(
+    request('tools/list'), config, identity, callbacks
+  );
+  assert.equal(listed.status, 200);
+  const names = (await listed.json()).result.tools.map(tool => tool.name);
+  assert.ok(names.includes('echo'));
+  assert.ok(names.includes('roadmap.read'));
+  assert.ok(names.includes('mel_companion_status'));
+  assert.ok(names.includes('mel_observe'));
+  assert.ok(names.includes('mel_act'));
+
+  let called = false;
+  const acted = await handleAuthenticatedCompanionMcp(
+    request('tools/call', { name: 'mel_act', arguments: {
+      computer_id: 'pc-1', idempotency_key: 'combined-test-001',
+      action: 'windows.input.click', payload: { x: 120, y: 180 }
+    } }),
+    config, identity,
+    { ...callbacks, act: async args => {
+      called = args.idempotency_key === 'combined-test-001';
+      return callbacks.act();
+    } }
+  );
+  assert.equal(acted.status, 200);
+  assert.equal(called, true);
 });
 
 test('authenticated status-only owner receives no desktop-control tools', async () => {
