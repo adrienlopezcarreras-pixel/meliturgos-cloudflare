@@ -322,7 +322,7 @@ test('MAX2 reservation retries once after exact expired peer receipt recovery',a
   const readAi=await insertAiReservation({expired:true});
   await insertFixtureCompanion();
   const execute=createPeriodicCompanionReceiptStore(db,'source_control').createExecutor({DB:db},{
-    sourceSha:'a'.repeat(40),deviceId:'fixture-pc',timeoutMs:1000,
+    sourceSha:'a'.repeat(40),deviceId:'fixture-pc',timeoutMs:5000,
   });
   const result=await execute({capability:'sovereignty.source_control',action:'health'});
   assert.equal(result.code,'COMPANION_SOVEREIGNTY_TIMEOUT',JSON.stringify(result));
