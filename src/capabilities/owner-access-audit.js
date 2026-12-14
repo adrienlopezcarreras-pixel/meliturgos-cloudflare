@@ -24,7 +24,7 @@ function explicitPermissions(env = {}) {
       if (Array.isArray(parsed)) return [...new Set(parsed.map(item => clean(item, 160)).filter(Boolean))].sort();
     } catch {}
   }
-  return [...new Set(value.split(/[, \\t\\r\\n]+/).map(item => clean(item, 160)).filter(Boolean))].sort();
+  return [...new Set(value.split(/[, \t\r\n]+/).map(item => clean(item, 160)).filter(Boolean))].sort();
 }
 
 function safeCode(error, fallback) {
