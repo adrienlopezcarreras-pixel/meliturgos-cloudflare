@@ -143,7 +143,7 @@ test('existing in-budget Teacher inputs stay identical and oversized mandatory e
  r.objective='"'.repeat(1500);
  assert.equal(buildLocalTeacherMessages(j),null);
 });
-async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer,terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null}={}){
+async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer,terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null,receiptSlotBusy=false}={}){
  const db=sqliteD1();
  try{
   const at=Date.now(),canonical=new D1DevJobRepository(db),j=waiting();
@@ -179,6 +179,16 @@ async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=an
   const lease='local-teacher-test';assert.equal((await tryAcquireAutonomyRuntimeLease({db,owner:lease,now:at})).acquired,true);
   const repository=canonical.scopeAutonomyRuntimeWrites({owner:lease,controlVersion:at});
   await ensureCompanionSovereigntyTables(db);
+  if(receiptSlotBusy){
+   await db.prepare(`CREATE TABLE IF NOT EXISTS mel_sovereignty_runtime_state (
+    id TEXT PRIMARY KEY,state_json TEXT NOT NULL,updated_at INTEGER NOT NULL)`).run();
+   const receipt={command_id:'source-control-held-command',device_id:'pc-1',action:'sovereignty.source_control.health',
+    prepared_at:at,deadline_at:at+110000};
+   const state={schema:'mel.source-control.remote-receipt/v1',status:'PREPARED',dispatch_phase:'RESERVED',
+    source_sha:sha,receipt};
+   await db.prepare('INSERT INTO mel_sovereignty_runtime_state(id,state_json,updated_at) VALUES(?,?,?)')
+    .bind('companion-source-control-prevalidation:remote-receipt',JSON.stringify(state),at).run();
+  }
   const metadata={engine_heartbeat_at:at,engine_version:'1.5.46',max2_observed_cpu_guard_contract:'v2',
    remote_access_enabled:true,local_only_ollama_contract:'v1',local_only_model_digest_contract:'v1',
    local_compute_enabled:true,local_compute_profile:'light',local_compute_gpu_enabled:false,
@@ -229,6 +239,20 @@ async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=an
   await fn({run,db,canonical,job,env,intent,policy,dispatches:()=>dispatches});
  }finally{db.close();}
 }
+test('local Teacher reports a busy shared receipt slot instead of masking dispatch refusal as a missing job receipt',()=>fixture(async f=>{
+ const out=await f.run();
+ assert.equal(out.code,'COMPANION_RECEIPT_PERSISTENCE_UNVERIFIED',JSON.stringify(out));
+ assert.equal(out.advanced,false);
+ assert.equal(out.releaseAuthorized,false);
+ assert.equal(out.cloudFallbackAllowed,false);
+ assert.equal(f.dispatches(),0);
+ assert.equal((await f.canonical.get(f.job.id)).result_json.max2_local_teacher_receipts,undefined);
+ const held=await f.db.prepare('SELECT state_json FROM mel_sovereignty_runtime_state WHERE id=?')
+  .bind('companion-source-control-prevalidation:remote-receipt').first();
+ assert.ok(held,'the competing receipt remains untouched');
+ assert.equal((await f.db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n,0);
+},{receiptSlotBusy:true}));
+
 test('native Teacher claim SQL fails closed on owner STOP after positive precheck',()=>fixture(async f=>{
  const out=await f.run();
  assert.equal(out.advanced,false,JSON.stringify(out));
