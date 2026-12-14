@@ -526,6 +526,9 @@ export const families = [
 {
   "name": "mel-self-audit-supervisor-ci",
   "paths": [
+    "src/capabilities/owner-access-audit.js",
+    "src/core/orchestrator/gen2-runtime.js",
+    "tests/capability-inventory-gate.test.mjs",
     "src/diagnostics/self-audit-supervisor.js",
     "src/diagnostics/error-ledger.js",
     "src/diagnostics/domain-audit.js",
@@ -542,6 +545,7 @@ export const families = [
     ".github/workflows/mel-self-audit-supervisor-ci.yml"
   ],
   "tests": [
+    "tests/capability-inventory-gate.test.mjs",
     "tests/domain-audit.test.mjs",
     "tests/outcome-loop.test.mjs",
     "tests/error-ledger.test.mjs",
@@ -551,7 +555,10 @@ export const families = [
     "tests/gen2/sovereignty-candidate-validator.test.mjs",
     "tests/resilience-survival.test.mjs"
   ],
-  "syntax": [],
+  "syntax": [
+    "src/capabilities/owner-access-audit.js",
+    "src/core/orchestrator/gen2-runtime.js"
+  ],
   "install": true,
   "check": true,
   "branches": [
@@ -741,7 +748,6 @@ export const families = [
     "tests/capability-inventory-gate.test.mjs",
     "tests/gen2/runtime-observability.test.mjs",
     "tests/system-readiness.test.mjs",
-    "tests/capability-inventory-gate.test.mjs",
     ".github/workflows/gen2-44-observability-ci.yml"
   ],
   "tests": [
