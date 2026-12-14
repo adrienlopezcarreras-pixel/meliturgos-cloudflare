@@ -16,6 +16,104 @@ const resource='https://meliturgos.adrien-lopezcarreras.workers.dev/mcp';
 const scope=['companion:status','companion:powershell'];
 const cookie=headers=>headers.getSetCookie().at(-1).split(';')[0];
 
+test('MEL CapabilityBus scope is owner-consented end-to-end without granting PowerShell or desktop control',async t=>{
+  const store=new Map();
+  const worker=new Worker();
+  const env=worker.env={OAUTH_KV:{put:(k,v)=>store.set(k,v),list:()=>({keys:[],list_complete:true}),get:(k,o)=>o?.type==='json'||o==='json'?JSON.parse(store.get(k)??'null'):store.get(k),delete:k=>store.delete(k)},
+    MEL_CAPABILITY_MCP_ENABLED:'true',COMPANION_MCP_POWERSHELL_ENABLED:'false',GITHUB_OAUTH_ENABLED:'true',
+    GITHUB_OAUTH_CLIENT_ID:'fixture-client',GITHUB_OAUTH_CLIENT_SECRET:'fixture-secret-123456',
+    GITHUB_OWNER_USER_ID:'123',GITHUB_OAUTH_REDIRECT_URI:issuer+'/github/callback'};
+  store.set('client:fixture',JSON.stringify({clientId:'fixture',redirectUris:['https://client.test/cb'],tokenEndpointAuthMethod:'none',responseTypes:['code']}));
+  const verifier='m'.repeat(43);
+  const challenge=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))).toString('base64url');
+  const requested=['companion:status','mel:capabilities'];
+  const query=new URLSearchParams({client_id:'fixture',redirect_uri:'https://client.test/cb',resource,
+    scope:requested.join(' '),state:'mel-capabilities-state',response_type:'code',
+    code_challenge:challenge,code_challenge_method:'S256'});
+  const page=await worker.fetch(new Request(issuer+'/authorize?'+query));
+  assert.equal(page.status,200);
+  const html=await page.text();
+  assert.match(html,/MEL tools allowed by your configured owner permissions/);
+  assert.doesNotMatch(html,/Submit PowerShell commands/);
+  assert.doesNotMatch(html,/Allow mouse and keyboard control/);
+  const handle=html.match(/name="handle" value="([^"]+)"/)[1];
+  const cookieValue=cookie(page.headers);
+  const approved=await worker.fetch(new Request(issuer+'/authorize',{method:'POST',
+    headers:{cookie:cookieValue},body:new URLSearchParams({handle,decision:'approve'})}));
+  assert.equal(approved.status,302);
+  const approvedCookies = approved.headers.getSetCookie();
+  assert.ok(approvedCookies.length >= 2, 'OAuth must return its browser-bound continuation cookies');
+  assert.ok(approvedCookies.every(value => typeof value === 'string' && value.includes('=')));
+  const redirect=new URL(approved.headers.get('location'));
+  const mockFetch=t.mock.method(globalThis,'fetch',async(endpoint,options)=>{
+    if(endpoint==='https://github.com/login/oauth/access_token')
+      return Response.json({token_type:'bearer',access_token:'fixture-mel-owner-token-12345'});
+    if(endpoint==='https://api.github.com/user') return Response.json({id:123});
+    throw new Error('unexpected upstream '+endpoint);
+  });
+  const callback=await worker.fetch(new Request(env.GITHUB_OAUTH_REDIRECT_URI+
+    '?code=fixture-code&state='+redirect.searchParams.get('state'),{headers:{cookie:cookie(approved.headers)}}));
+  assert.equal(callback.status,302);
+  const code=new URL(callback.headers.get('location')).searchParams.get('code');
+  const metadata=await (await worker.fetch(new Request(issuer+'/.well-known/oauth-authorization-server'))).json();
+  assert.ok(metadata.scopes_supported.includes('mel:capabilities'));
+  assert.equal(metadata.scopes_supported.includes('companion:powershell'),false);
+  const token=await worker.fetch(new Request(metadata.token_endpoint,{method:'POST',body:new URLSearchParams({
+    grant_type:'authorization_code',code,code_verifier:verifier,client_id:'fixture',
+    redirect_uri:'https://client.test/cb',resource
+  })}));
+  assert.equal(token.status,200);
+  const access=(await token.json()).access_token;
+  const settings={...env,AUTH_SERVER:worker,MCP_OAUTH_VALIDATION_MODE:'service-binding',
+    MCP_RESOURCE_URL:resource,MCP_OAUTH_ISSUER:issuer,MCP_OAUTH_OWNER_SUB:'github%3A123',
+    MELITURGOS_USER:'fixture'};
+  const {dispatchCompanionMcp}=await import('../src/devices/companion-mcp-integration.js');
+  const invoke=async message=>dispatchCompanionMcp(new Request(resource,{method:'POST',
+    headers:{authorization:'Bearer '+access,'content-type':'application/json'},
+    body:JSON.stringify({jsonrpc:'2.0',id:message.id||1,method:message.method,params:message.params})}),settings);
+  const list=await invoke({method:'tools/list'});
+  assert.equal(list.status,200);
+  const names=(await list.json()).result.tools.map(tool=>tool.name);
+  assert.ok(names.includes('echo'));
+  assert.ok(names.includes('access.audit'));
+  assert.ok(names.includes('mel_companion_status'));
+  assert.equal(names.includes('mel_observe'),false);
+  assert.equal(names.includes('mel_companion_powershell_exec'),false);
+  const auditCall=await invoke({id:7,method:'tools/call',params:{
+    name:'access.audit',arguments:{probe_pipedream:false}
+  }});
+  assert.equal(auditCall.status,200);
+  const auditResult=JSON.parse((await auditCall.json()).result.content[0].text);
+  assert.equal(auditResult.schema,'mel.access.audit/v1');
+  assert.equal(auditResult.mcp_bridge.capability_scope_feature_enabled,true);
+  assert.equal(auditResult.pipedream.probed,false);
+  const call=await invoke({id:2,method:'tools/call',params:{name:'echo',arguments:{value:'MEL_OAUTH_SCOPE_OK'}}});
+  assert.equal(call.status,200);
+  const result=await call.json();
+  assert.equal(result.result.isError,false);
+  assert.match(result.result.content[0].text,/MEL_OAUTH_SCOPE_OK/);
+
+  // The bearer token is owner-authenticated, but an MCP caller cannot turn a
+  // request header into the separate explicit approval required by d1.write.
+  const d1Writes=[];
+  const testDb={prepare(sql){return {bind(...args){return {
+    run:async()=>{if(/^\\s*(?:INSERT|UPDATE|DELETE)\\b/i.test(String(sql)))d1Writes.push({sql,args});return {success:true,meta:{changes:1}};},
+    first:async()=>({}),all:async()=>({results:[]})
+  };}};}};
+  const guardedSettings={...settings,DB:testDb,CAPABILITY_PERMISSIONS:'d1.write'};
+  const forgedApproval=await dispatchCompanionMcp(new Request(resource,{method:'POST',headers:{
+    authorization:'Bearer '+access,'content-type':'application/json','x-mel-approve-capability':'d1.write'
+  },body:JSON.stringify({jsonrpc:'2.0',id:9,method:'tools/call',params:{
+    name:'d1.write',arguments:{operation:'insert',table:'notes',values:{title:'must-not-write'}}
+  }})}),guardedSettings);
+  assert.equal(forgedApproval.status,200);
+  const refusal=await forgedApproval.json();
+  assert.equal(refusal.result.isError,true);
+  assert.match(refusal.result.content[0].text,/EXPLICIT_APPROVAL_REQUIRED/);
+  assert.equal(d1Writes.length,0,'MCP-supplied approval headers must never reach the D1 write handler');
+  assert.equal(mockFetch.mock.callCount(),2);
+});
+
 test('PowerShell requires explicit browser-bound approval and sends the matching GitHub verifier once',async t=>{
   const store=new Map();
   const worker=new Worker();

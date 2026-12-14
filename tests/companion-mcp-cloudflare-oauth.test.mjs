@@ -12,7 +12,7 @@ const base = {
   MCP_OAUTH_OWNER_SUB: 'owner-1',
   MCP_OAUTH_ISSUER: 'https://auth.example/',
 };
-const good = { audience: resource, userId: 'owner-1', expiresAt: Math.floor(Date.now()/1000)+300, scope: ['companion:status','companion:control'] };
+const good = { audience: resource, userId: 'owner-1', expiresAt: Math.floor(Date.now()/1000)+300, scope: ['companion:status','companion:control','mel:capabilities'] };
 const makeEnv = (token = good) => ({ ...base, AUTH_SERVER: { validateToken: async (aud, value) => {
   assert.equal(aud, resource);
   assert.equal(value, 'sample-token');
@@ -21,8 +21,21 @@ const makeEnv = (token = good) => ({ ...base, AUTH_SERVER: { validateToken: asyn
 
 test('binding verifier accepts resource-bound owner status and control scopes', async () => {
   assert.deepEqual(await verifyConfiguredCompanionOAuthOwner(req, makeEnv()), {
-    authenticated: true, owner: true, scopes: ['companion:status','companion:control']
+    authenticated: true, owner: true, scopes: ['companion:status','companion:control','mel:capabilities']
   });
+});
+
+test('MEL CapabilityBus scope is preserved only as an explicit owner OAuth scope', async () => {
+  const identity = await verifyConfiguredCompanionOAuthOwner(req, makeEnv({
+    ...good, scope: ['companion:status', 'mel:capabilities']
+  }));
+  assert.deepEqual(identity, {
+    authenticated: true, owner: true, scopes: ['companion:status', 'mel:capabilities']
+  });
+  const denied = await verifyConfiguredCompanionOAuthOwner(req, makeEnv({
+    ...good, scope: ['mel:capabilities']
+  }));
+  assert.equal(denied.authenticated, false, 'the existing mandatory status scope remains required');
 });
 
 test('service binding receives a Cloudflare opaque token with an encoded owner ID', async () => {
@@ -97,6 +110,7 @@ test('MEL Worker binds OAuth validation privately to the dedicated auth Worker',
   // Keep the new OAuth/MCP route closed while preserving the existing
   // production native signed-proposal release policy from main.
   assert.equal(config.vars?.COMPANION_MCP_HTTP_ENABLED, 'true');
+  assert.equal(config.vars?.MEL_CAPABILITY_MCP_ENABLED, 'false');
   assert.equal(config.vars?.COMPANION_MCP_DESKTOP_ENABLED, 'false');
   assert.equal(config.vars?.COMPANION_SIGNED_PROPOSALS_ENABLED, 'true');
   assert.equal(config.vars?.MCP_RESOURCE_URL, 'https://meliturgos.adrien-lopezcarreras.workers.dev/mcp');
@@ -115,6 +129,7 @@ test('preview environment keeps private auth binding and both control features d
   assert.equal(preview.vars.MCP_OAUTH_OWNER_SUB, 'github%3A325292704');
   assert.equal(preview.vars.MCP_OAUTH_VALIDATION_MODE, 'service-binding');
   assert.equal(preview.vars.COMPANION_MCP_HTTP_ENABLED, 'false');
+  assert.equal(preview.vars.MEL_CAPABILITY_MCP_ENABLED, 'false');
   assert.equal(preview.vars.COMPANION_SIGNED_PROPOSALS_ENABLED, 'false');
 });
 

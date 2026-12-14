@@ -75,3 +75,77 @@ test('invalid registry implementation does not become an invented successful aud
   assert.throws(() => validateCapabilityInventory({list:()=>[]}),
     {code:'CAPABILITY_BUS_CONTRACT_REQUIRED'});
 });
+
+
+test('owner access audit reports effective permissions and connected apps without exposing provider secrets', async () => {
+  const env = {
+    MELITURGOS_USER: 'owner',
+    MEL_OWNER_PERSONAL_AGENT: 'true',
+    CAPABILITY_PERMISSIONS: 'browser.control',
+    MEL_GITHUB_REPOSITORY: 'owner/repo',
+    MEL_GITHUB_TOKEN: 'github-private-token-fixture',
+    CLOUDFLARE_API_TOKEN: 'cloudflare-private-token-fixture',
+    CLOUDFLARE_ACCOUNT_ID: 'account-fixture',
+    MEL_CLOUDFLARE_SCRIPT: 'script-fixture',
+    GOOGLE_OAUTH_CLIENT_ID: 'google-client-fixture',
+    GOOGLE_OAUTH_CLIENT_SECRET: 'google-secret-fixture',
+  };
+  const pipedreamCalls = [];
+  const pipedreamRuntime = {
+    async status(owner, options) {
+      pipedreamCalls.push({ owner, options });
+      return {
+        configured: true,
+        environment: 'production',
+        connected_apps: ['google_drive', 'microsoft_onedrive'],
+        healthy_account_count: 2,
+      };
+    },
+  };
+  const bus = createGen2Runtime({ env, pipedreamRuntime }).bus;
+  const result = await bus.execute('access.audit', { probe_pipedream: true }, {
+    owner: 'owner', permissions: [], requestId: 'owner-access-audit-test',
+  });
+  assert.equal(result.schema, 'mel.access.audit/v1');
+  assert.equal(result.owner_configured, true);
+  assert.equal(result.permission_policy.personal_agent_owner_enabled, true);
+  assert.equal(result.permission_policy.explicit_environment_permission_count, 1);
+  assert.deepEqual(result.permission_policy.explicit_environment_permissions, ['browser.control']);
+  assert.equal(result.permission_policy.owner_policy_added_permission_count, 20);
+  assert.ok(result.permission_policy.owner_policy_added_permissions.includes('google.gmail.read'));
+  assert.ok(result.permission_policy.effective_permissions.includes('google.gmail.read'));
+  assert.ok(result.permission_policy.effective_permissions.includes('microsoft.files.delete'));
+  assert.ok(result.permission_policy.effective_permissions.includes('browser.control'));
+  assert.equal(result.platform_access.github_token_configured, true);
+  assert.equal(result.platform_access.cloudflare_token_configured, true);
+  assert.equal(result.oauth_app_configuration.google, true);
+  assert.equal(result.mcp_bridge.capability_scope_feature_enabled, false);
+  assert.equal(result.mcp_bridge.resource_url_configured, false);
+  assert.equal(result.mcp_bridge.companion_powershell_scope_feature_enabled, false);
+  assert.deepEqual(result.pipedream.connected_apps, ['google_drive', 'microsoft_onedrive']);
+  assert.equal(result.pipedream.healthy_account_count, 2);
+  assert.equal(pipedreamCalls.length, 1);
+  assert.equal(pipedreamCalls[0].owner, 'owner');
+  const serialized = JSON.stringify(result);
+  for (const secret of [
+    'github-private-token-fixture', 'cloudflare-private-token-fixture',
+    'google-secret-fixture', 'google-client-fixture',
+  ]) assert.equal(serialized.includes(secret), false, 'access audit must never disclose configured secrets');
+});
+
+test('owner access audit can produce a no-network snapshot and labels OAuth as unprobed', async () => {
+  let calls = 0;
+  const pipedreamRuntime = { async status() { calls += 1; throw new Error('must not probe'); } };
+  const bus = createGen2Runtime({
+    env: { MELITURGOS_USER: 'owner', MEL_OWNER_PERSONAL_AGENT: 'true' },
+    pipedreamRuntime,
+  }).bus;
+  const result = await bus.execute('access.audit', { probe_pipedream: false }, {
+    owner: 'owner', permissions: [], requestId: 'owner-access-audit-no-network',
+  });
+  assert.equal(calls, 0);
+  assert.equal(result.pipedream.probed, false);
+  assert.equal(result.pipedream.status, 'NOT_PROBED_BY_REQUEST');
+  assert.equal(result.capability_bus.health_is_live_probe, false);
+  assert.ok(result.oauth_connections.every(row => row.status === 'DB_UNAVAILABLE'));
+});

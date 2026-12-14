@@ -2,7 +2,7 @@ import {mainQualificationPaths,routeMainQualification} from '../scripts/ci/main-
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {families,sharedPaths,computeTests,benchmarkTests,deviceSyntax,pathMatches,selectPlan,evolutionPaths,selectCampaigns,evidencePaths,selectEvidenceCampaigns,isolatedFixturePaths,bridgeExactPaths,ownerReviewExactPaths,max2MandateExactPaths,max2InventoryExactPaths,mainSpecializedPaths,mainSpecializedOrchestration,selectMainSpecialized,selectMainQualification,mainPrOnlyQualificationPaths} from '../scripts/ci/linux-contracts-plan.mjs';
+import {families,sharedPaths,computeTests,benchmarkTests,deviceSyntax,pathMatches,selectPlan,evolutionPaths,selectCampaigns,evidencePaths,selectEvidenceCampaigns,isolatedFixturePaths,bridgeExactPaths,ownerReviewExactPaths,max2MandateExactPaths,max2InventoryExactPaths,mainSpecializedPaths,mainSpecializedOrchestration,mainAdditionalQualificationPaths,selectMainSpecialized,selectMainQualification,mainPrOnlyQualificationPaths} from '../scripts/ci/linux-contracts-plan.mjs';
 import {authenticatedProofPaths,authenticatedProofOrchestration} from '../scripts/ci/main-authenticated-proof-plan.mjs';
 const files=['tests/companion-mcp-readonly.test.mjs','tests/companion-mcp-d1-status.test.mjs','tests/work-example.test.mjs','tests/maintenance/example.test.mjs','tests/contingency-example.test.mjs','tests/gen2/sovereign-regeneration-example.test.mjs','tests/shardvault-ci-single-owner.test.mjs','tests/shardvault-reconstruction-stress.test.mjs'];
 const labInventory=['tests/gen2/max2-policy.test.mjs','tests/gen2/max2-snapshot.test.mjs','tests/gen2/max2-reservation-lab.test.mjs','tests/gen2/max2-reservation-d1-lab.test.mjs','tests/gen2/max2-cloud-tick-lab.test.mjs'];
@@ -95,7 +95,7 @@ test('OAuth PRs call original Node 24 proof once while manual and main recovery 
  const entry=read('.github/workflows/linux-contracts-ci.yml');
  const f=families.find(x=>x.name==='companion-auth-bootstrap-ci');
  assert.ok(f);
- assert.equal(f.paths.length,29);
+ assert.equal(f.paths.length,30);
  assert.doesNotMatch(legacy,/^  pull_request:/m);
  assert.match(legacy,/^  workflow_call:/m);
  assert.match(legacy,/^  workflow_dispatch:/m);
@@ -715,7 +715,7 @@ test('one main specialized entry owns the four original exact path sets and keep
  const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
  const entry=read('.github/workflows/linux-main-specialized-ci.yml');
  const triggered=mainQualificationPaths.linux;
- assert.deepEqual(triggered,[...new Set([...Object.values(mainSpecializedPaths).flat(),...mainSpecializedOrchestration,...Object.values(authenticatedProofPaths).flat(),...authenticatedProofOrchestration])].filter(path=>!mainPrOnlyQualificationPaths.includes(path)).sort());
+ assert.deepEqual(triggered,[...new Set([...Object.values(mainSpecializedPaths).flat(),...mainSpecializedOrchestration,...mainAdditionalQualificationPaths,...Object.values(authenticatedProofPaths).flat(),...authenticatedProofOrchestration])].filter(path=>!mainPrOnlyQualificationPaths.includes(path)).sort());
  assert.equal(triggered.length,new Set(triggered).size);
  for(const [name,paths] of Object.entries(mainSpecializedPaths)){
   const legacy=read('.github/workflows/'+name+'.yml');
@@ -757,6 +757,12 @@ test('combined main qualification routes all six families with one push and avoi
  assert.deepEqual(resource.families,[]);assert.ok(resource.resource&&!resource.provider&&!resource.install&&!resource.oauth);
  const provider=selectMainQualification(['src/capabilities/platform-read-capabilities.js'],{files});
  assert.deepEqual(provider.families,[]);assert.ok(provider.provider&&!provider.resource&&!provider.install);
+ const access=selectMainQualification(['src/capabilities/owner-access-audit.js'],{files});
+ assert.deepEqual(access.families,['gen2-44-observability-ci']);
+ assert.ok(access.tests.includes('tests/capability-inventory-gate.test.mjs'));
+ assert.ok(access.syntax.includes('src/capabilities/owner-access-audit.js'));
+ assert.ok(access.install&&access.check&&access.full&&access.npmAudit);
+ assert.ok(!access.resource&&!access.provider&&!access.oauth);
  const shard=selectMainQualification(['src/continuity/shardvault-runtime.js'],{files});
  assert.deepEqual(shard.families,['shardvault-ci']);assert.ok(shard.security&&!shard.resource&&!shard.provider);
  for(const paths of [[],['unknown']]){

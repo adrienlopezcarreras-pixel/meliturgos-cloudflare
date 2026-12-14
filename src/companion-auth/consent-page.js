@@ -12,6 +12,7 @@ export function consentPage(details, handle, ownerSignInEnabled = false) {
     ['companion:status', 'View Companion status'],
     ['companion:control', 'Allow mouse and keyboard control'],
     ['companion:powershell', 'Submit PowerShell commands on an authorized Windows computer'],
+    ['mel:capabilities', 'Use MEL tools allowed by your configured owner permissions and per-tool approval rules'],
     ['offline_access', 'Keep this connection active (refresh token)']
   ]);
   const scopes = details.scope

@@ -26,6 +26,14 @@ test('renewal requires the same active grant and sufficient scopes', async () =>
   }
 });
 
+test('old Companion grants cannot silently renew the additional MEL capability scope', async () => {
+  const priorGrant = { ...grant };
+  const melRequest = { ...request, scope: [...request.scope, 'mel:capabilities'] };
+  assert.equal(await hasMatchingGrant(api(priorGrant), melRequest, 'owner'), undefined);
+  const explicitlyConsented = { ...priorGrant, scope: [...priorGrant.scope, 'mel:capabilities'] };
+  assert.equal(await hasMatchingGrant(api(explicitlyConsented), melRequest, 'owner'), explicitlyConsented);
+});
+
 test('remembered consent uses an owner-bound key that changes with the OAuth secret', async () => {
   const env = { GITHUB_OWNER_USER_ID: '123', GITHUB_OAUTH_CLIENT_SECRET: 'test-secret-one' };
   const options = await rememberConsentOptions(env);

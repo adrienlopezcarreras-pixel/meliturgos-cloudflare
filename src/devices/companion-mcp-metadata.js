@@ -26,6 +26,6 @@ export function companionMcpProtectedResourceMetadata(env) {
     resource: resourceUrl.toString(),
     authorization_servers: [issuer],
     bearer_methods_supported: ['header'],
-    scopes_supported: ['companion:status',...(env?.COMPANION_MCP_DESKTOP_ENABLED === 'false'?[]:['companion:control']),...(powerShellEnabled?[POWERSHELL_SCOPE]:[])]
+    scopes_supported: ['companion:status',...(env?.COMPANION_MCP_DESKTOP_ENABLED === 'false'?[]:['companion:control']),...(env?.MEL_CAPABILITY_MCP_ENABLED === 'true'?['mel:capabilities']:[]),...(powerShellEnabled?[POWERSHELL_SCOPE]:[])]
   }, { headers: { 'Cache-Control': 'no-store' } });
 }

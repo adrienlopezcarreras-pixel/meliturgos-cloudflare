@@ -26,6 +26,7 @@ export const families = [
       "scripts/read-production-provenance.mjs",
       "tests/companion-auth-bootstrap.test.mjs",
       "tests/companion-auth-consent-page.test.mjs",
+    "tests/companion-auth-remember-consent.test.mjs",
       "tests/companion-auth-consent-scopes.test.mjs",
       "tests/companion-auth-github-owner.test.mjs",
       "tests/companion-auth-github-json.test.mjs",
@@ -525,6 +526,9 @@ export const families = [
 {
   "name": "mel-self-audit-supervisor-ci",
   "paths": [
+    "src/capabilities/owner-access-audit.js",
+    "src/core/orchestrator/gen2-runtime.js",
+    "tests/capability-inventory-gate.test.mjs",
     "src/diagnostics/self-audit-supervisor.js",
     "src/diagnostics/error-ledger.js",
     "src/diagnostics/domain-audit.js",
@@ -541,6 +545,7 @@ export const families = [
     ".github/workflows/mel-self-audit-supervisor-ci.yml"
   ],
   "tests": [
+    "tests/capability-inventory-gate.test.mjs",
     "tests/domain-audit.test.mjs",
     "tests/outcome-loop.test.mjs",
     "tests/error-ledger.test.mjs",
@@ -550,7 +555,10 @@ export const families = [
     "tests/gen2/sovereignty-candidate-validator.test.mjs",
     "tests/resilience-survival.test.mjs"
   ],
-  "syntax": [],
+  "syntax": [
+    "src/capabilities/owner-access-audit.js",
+    "src/core/orchestrator/gen2-runtime.js"
+  ],
   "install": true,
   "check": true,
   "branches": [
@@ -731,11 +739,13 @@ export const families = [
   "name": "gen2-44-observability-ci",
   "paths": [
     "src/capabilities/capability-bus.js",
+    "src/capabilities/owner-access-audit.js",
     "src/core/orchestrator/gen2-runtime.js",
     "src/diagnostics/health-dashboard.js",
     "src/diagnostics/runtime-observability.js",
     "src/diagnostics/system-readiness.js",
     "src/roadmap/master-roadmap.js",
+    "tests/capability-inventory-gate.test.mjs",
     "tests/gen2/runtime-observability.test.mjs",
     "tests/system-readiness.test.mjs",
     ".github/workflows/gen2-44-observability-ci.yml"
@@ -749,6 +759,7 @@ export const families = [
   ],
   "syntax": [
     "src/capabilities/capability-bus.js",
+    "src/capabilities/owner-access-audit.js",
     "src/core/orchestrator/gen2-runtime.js",
     "src/diagnostics/health-dashboard.js",
     "src/diagnostics/runtime-observability.js",
@@ -1416,6 +1427,11 @@ export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
   syntax.add(historicalReleasePaths[0]);tests.add(historicalReleasePaths[1]);
  }
  for(const file of changed)if(isolatedFixturePaths.includes(file))tests.add(file);
+ if(changed.some(path=>['src/capabilities/owner-access-audit.js','src/core/orchestrator/gen2-runtime.js','tests/capability-inventory-gate.test.mjs'].includes(path))){
+  tests.add('tests/capability-inventory-gate.test.mjs');
+  syntax.add('src/capabilities/owner-access-audit.js');
+  syntax.add('src/core/orchestrator/gen2-runtime.js');
+ }
  // Routing assertions are executed separately before business tests.
  for(const t of routingTests)tests.delete(t);
  return {oauth:!manual&&active.some(f=>f.name==='companion-auth-bootstrap-ci'),max2Lab:!manual&&active.some(f=>f.name==='max2-receipt-lab-contracts'),families:active.map(f=>f.name),tests:[...tests].sort(),zeroCostTests:[...zeroCostTests].sort(),syntax:[...syntax].sort(),routingTests:[...routingTests].sort(),install:install||ignoreScriptsInstall,ignoreScripts:ignoreScriptsInstall&&!install,security,check,proof,full,npmAudit,professorBrowser,mediaBrowser};
@@ -1533,6 +1549,7 @@ export const mainSpecializedPaths = {
     "package-lock.json",
     "tests/companion-auth-bootstrap.test.mjs",
     "tests/companion-auth-consent-page.test.mjs",
+    "tests/companion-auth-remember-consent.test.mjs",
     "tests/companion-auth-consent-scopes.test.mjs",
     "tests/companion-auth-github-owner.test.mjs",
     "tests/companion-auth-github-json.test.mjs",
@@ -1548,6 +1565,11 @@ export const mainSpecializedPaths = {
 // This exact regression is qualified in the Node 24 PR caller and full candidate CI.
 // Keep the full PR OAuth scope, but do not start an independent main workflow for this fixture.
 export const mainPrOnlyQualificationPaths = ["tests/companion-auth-bootstrap.test.mjs"];
+export const mainAdditionalQualificationPaths = [
+  "src/capabilities/owner-access-audit.js",
+  "src/core/orchestrator/gen2-runtime.js",
+  "tests/capability-inventory-gate.test.mjs"
+];
 export const mainSpecializedOrchestration = [".github/workflows/linux-main-specialized-ci.yml","scripts/ci/linux-contracts-plan.mjs"];
 
 export function selectMainSpecialized(changed,{files=[],unknown=false,allowNoMatch=false}={}){
@@ -1582,6 +1604,24 @@ export function selectMainSpecialized(changed,{files=[],unknown=false,allowNoMat
 export function selectMainQualification(changed,{files=[],unknown=false}={}){
  const specialized=selectMainSpecialized(changed,{files,unknown,allowNoMatch:true});
  const authenticated=selectAuthenticatedProofs(changed,{unknown,allowNoMatch:true});
+ const accessAuditChanged=!unknown&&Array.isArray(changed)&&changed.some(path=>mainAdditionalQualificationPaths.includes(path));
+ if(accessAuditChanged){
+  const family=families.find(row=>row.name==='gen2-44-observability-ci');
+  if(!family)throw Error('missing additional main qualification family gen2-44-observability-ci');
+  const tests=new Set([...specialized.tests,...family.tests,'tests/capability-inventory-gate.test.mjs']);
+  const syntax=new Set([...specialized.syntax,...family.syntax,'src/capabilities/owner-access-audit.js','src/core/orchestrator/gen2-runtime.js']);
+  return {
+   ...specialized,
+   families:[...specialized.families,'gen2-44-observability-ci'],
+   tests:[...tests].sort(),
+   syntax:[...syntax].sort(),
+   install:true,
+   check:true,
+   full:true,
+   npmAudit:true,
+   ...authenticated,
+  };
+ }
  if(specialized.families.length||authenticated.resource||authenticated.provider)return {...specialized,...authenticated};
  return {...selectMainSpecialized(changed,{files,unknown:true}),...selectAuthenticatedProofs(changed,{unknown:true})};
 }
