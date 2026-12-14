@@ -30,6 +30,7 @@ Before activation, deploy the exact reviewed source to a staging environment and
 - Consent denial and owner mismatch: both must fail.
 - Authenticated status-only token: no MEL CapabilityBus tools.
 - Owner token with only `mel:capabilities`: MCP tools list/call is allowed, but each tool remains subject to CapabilityBus checks.
+- The bridge forwards the existing trusted per-capability approval header unchanged into MEL's approval gate; no approval is inferred from OAuth.
 - Missing runtime permission, unhealthy capability, and explicit approval requirement: execution must be refused.
 - Feature-flag rollback: remove `mel:capabilities` from metadata and authorization provider discovery while preserving existing Companion status/control and PowerShell policy.
 
