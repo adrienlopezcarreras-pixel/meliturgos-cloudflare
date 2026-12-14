@@ -1048,6 +1048,7 @@ try {
     if (-not $recoveryAst) { throw 'DEMAND_RECOVERY_FUNCTION_MISSING' }
     . ([scriptblock]::Create($recoveryAst.Extent.Text))
     function Update-CompanionSupervision {}
+    function Release-CompanionQueueBlockers {} # No live UI/queue blocker is present in this isolated loop fixture.
     function Invoke-ViaEnginePreviewOnce {} # No live peer in isolated loop fixtures.
     function Enter-ViaExecutionCycle {
       if ($script:DemandScenario -eq 'busy') { return $null }
@@ -1098,6 +1099,7 @@ try {
       $script:DemandDelay = 0
       $script:DemandClaims = 0
       $script:DemandRecoveryCalls = 0
+      $script:CompanionAccessRecoveryAt = [DateTime]::MinValue
       $script:DemandReleased = $false
       $script:MelExitRequested = $false
       & $loopScript
