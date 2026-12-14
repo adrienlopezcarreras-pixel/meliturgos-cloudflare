@@ -11,6 +11,7 @@ import { runAutonomyRuntimeTick } from './autonomy-runtime.js';
 import { max2OnlyDisabledReason, max2OnlyRuntime } from './max2-runtime-handoff.js';
 import { readAutonomyControl } from './autonomy-control.js';
 import { canAuthorizeMax2Pilot } from './max2-owner-cutover.js';
+import { MAX2_CANONICAL_JOB_ID } from './max2-canonical-mission.js';
 import {readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
 import { isMax2LocalTeacherApproval } from './max2-preteacher-admission.js';
 import { readMax2LocalReadiness, readMax2LocalReleasePreflight } from './max2-local-only-policy.js';
@@ -255,6 +256,7 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
     const jobId = url.searchParams.get('job_id');
     if (!jobId || !/^[A-Za-z0-9_.:-]{1,180}$/.test(jobId))
       return reply('MAX2_EXACT_JOB_REQUIRED', {}, 400);
+    if (jobId !== MAX2_CANONICAL_JOB_ID) return reply('MAX2_CANONICAL_JOB_MISMATCH');
     if (!env.DB?.prepare) return reply('MAX2_LOCAL_CANONICAL_DB_REQUIRED');
     try {
       const control = await readAutonomyControl(env.DB);
