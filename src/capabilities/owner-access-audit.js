@@ -127,8 +127,9 @@ export function registerOwnerAccessAuditCapability(bus, { env = {}, pipedreamRun
     const permissions = runtimeCapabilityPermissions(env);
     const explicit = explicitPermissions(env);
     const ownerPolicyEnabled = String(env.MEL_OWNER_PERSONAL_AGENT || '').toLowerCase() === 'true';
+    const explicitSet = new Set(explicit);
     const ownerPolicyPermissions = ownerPolicyEnabled
-      ? PERSONAL_AGENT_OWNER_PERMISSIONS.filter(permission => permissions.includes(permission))
+      ? PERSONAL_AGENT_OWNER_PERMISSIONS.filter(permission => permissions.includes(permission) && !explicitSet.has(permission))
       : [];
     const granted = new Set(permissions);
     const records = bus.list();
