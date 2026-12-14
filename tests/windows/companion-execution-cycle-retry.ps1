@@ -60,7 +60,7 @@ try {
   $exhausted = Enter-ViaExecutionCycleWithRetry
   Assert-Test '05_MAX_FIVE_NATIVE_ATTEMPTS' ($script:MockAttempts -eq 5 -and $exhausted.attempts -eq 5)
   Assert-Test '06_FIVE_DISTINCT_ATTEMPT_IDS' (@($exhausted.attempt_ids | Select-Object -Unique).Count -eq 5)
-  Assert-Test '07_STABLE_CYCLE_ID' ($exhausted.cycle_id -match '^[a-f0-9]{32}
+  Assert-Test '07_STABLE_CYCLE_ID' ($exhausted.cycle_id -match '^[a-f0-9]{32}$' -and $exhausted.logical_operation_id -ceq $exhausted.cycle_id)
   Assert-Test '08_EXHAUSTION_TYPED_NOT_ADMITTED' ($exhausted.status -ceq 'CONTENTION_RETRY_EXHAUSTED' -and $exhausted.code -ceq 'MAX2_CONTENTION_RETRY_EXHAUSTED' -and $null -eq $exhausted.lease)
   Assert-Test '09_EXACT_PROGRESSIVE_BACKOFF' (($script:RecordedDelays -join ',') -ceq '250,500,1000,2000')
 
