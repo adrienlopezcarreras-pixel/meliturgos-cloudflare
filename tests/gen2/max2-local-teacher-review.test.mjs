@@ -180,6 +180,8 @@ async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=an
   const repository=canonical.scopeAutonomyRuntimeWrites({owner:lease,controlVersion:at});
   await ensureCompanionSovereigntyTables(db);
   if(receiptSlotBusy){
+   await db.prepare(`CREATE TABLE IF NOT EXISTS mel_sovereignty_runtime_state (
+    id TEXT PRIMARY KEY,state_json TEXT NOT NULL,updated_at INTEGER NOT NULL)`).run();
    const receipt={command_id:'source-control-held-command',device_id:'pc-1',action:'sovereignty.source_control.health',
     prepared_at:at,deadline_at:at+110000};
    const state={schema:'mel.source-control.remote-receipt/v1',status:'PREPARED',dispatch_phase:'RESERVED',
