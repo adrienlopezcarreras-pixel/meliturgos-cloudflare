@@ -8,7 +8,7 @@ const files=['tests/companion-mcp-readonly.test.mjs','tests/companion-mcp-d1-sta
 const labInventory=['tests/gen2/max2-policy.test.mjs','tests/gen2/max2-snapshot.test.mjs','tests/gen2/max2-reservation-lab.test.mjs','tests/gen2/max2-reservation-d1-lab.test.mjs','tests/gen2/max2-cloud-tick-lab.test.mjs'];
 const select=(changed,opts={})=>selectPlan(changed,{files:[...files,...labInventory],...opts});
 test('Platform Connectors shares automatic main PR validation without losing its security or full regression',()=>{
- const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8').replace(/\r\n/g,'\n');
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8').replace(/\r\n/g,'\n').replace(/\r\n/g,'\n');
  const legacy=read('.github/workflows/gen2-36-platform-connectors-ci.yml');
  const entry=read('.github/workflows/linux-contracts-ci.yml');
  const f=families.find(x=>x.name==='gen2-36-platform-connectors-ci');
@@ -33,7 +33,7 @@ test('Platform Connectors shares automatic main PR validation without losing its
  assert.equal((entry.match(/run\('npm',\['test'\]\)/g)||[]).length,1);
 });
 test('ShardVault PR qualification shares Linux but preserves all legacy proof commands and daily/manual drills',()=>{
- const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8').replace(/\r\n/g,'\n');
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8').replace(/\r\n/g,'\n').replace(/\r\n/g,'\n');
  const legacy=read('.github/workflows/shardvault-ci.yml');
  const entry=read('.github/workflows/linux-contracts-ci.yml');
  const f=families.find(x=>x.name==='shardvault-ci');
@@ -63,7 +63,7 @@ test('ShardVault PR qualification shares Linux but preserves all legacy proof co
  assert.throws(()=>select(['tests/shardvault-ci-single-owner.test.mjs'],{files:[]}),/missing test glob/);
 });
 test('Preview ShardVault transport and sanitized stress share one automatic Linux qualification',()=>{
- const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8').replace(/\r\n/g,'\n');
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8').replace(/\r\n/g,'\n').replace(/\r\n/g,'\n');
  const entry=read('.github/workflows/linux-contracts-ci.yml');
  const family=families.find(x=>x.name==='preview-shardvault-stress-evidence-ci');
  assert.ok(family);
@@ -90,7 +90,7 @@ test('Preview ShardVault transport and sanitized stress share one automatic Linu
  }
 });
 test('OAuth PRs call original Node 24 proof once while manual and main recovery remain available',()=>{
- const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8').replace(/\r\n/g,'\n');
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8').replace(/\r\n/g,'\n').replace(/\r\n/g,'\n');
  const legacy=read('.github/workflows/companion-auth-bootstrap-ci.yml');
  const entry=read('.github/workflows/linux-contracts-ci.yml');
  const f=families.find(x=>x.name==='companion-auth-bootstrap-ci');
@@ -139,7 +139,7 @@ test('shared, empty and unknown changes run all families; no duplicate test argu
  }
 });
 test('all legacy automatic paths now belong to one entry and manual jobs survive',()=>{
- const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8').replace(/\r\n/g,'\n');
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8').replace(/\r\n/g,'\n').replace(/\r\n/g,'\n');
  const entry=read('.github/workflows/linux-contracts-ci.yml');
  for(const f of families) {
   const legacy=read('.github/workflows/'+f.name+'.yml');
@@ -158,7 +158,7 @@ test('consent, opt-in and latency preserve each legacy suite and deduplicate ove
  for(const name of ["companion-independent-gpu-consent-ci","companion-native-compute-optin-ci","companion-local-ai-latency-ci"]){
   const f=families.find(x=>x.name===name);assert.ok(f);
   for(const path of f.paths){const p=select([path]);assert.ok(p.families.includes(name),path);for(const t of f.tests)assert.ok(p.tests.includes(t),t);}
-  const legacy=readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8');
+  const legacy=readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
   const original=legacy.match(/^      - run: node --test (.+)$/m)[1].split(' ');assert.deepEqual(f.tests,original);
  }
  const p=select(['windows-companion/MEL-Companion.cs','src/portability/companion-local-ai-adapter.js']);
@@ -171,7 +171,7 @@ test('additional three families preserve exact legacy tests, install mode and ma
  for(const name of ["companion-ollama-result-route-ci","native-chat-companion-fallback-ci","mel-work-free-validation"]){
   const f=families.find(x=>x.name===name);assert.ok(f);
   for(const path of f.paths){const p=select([path]);assert.ok(p.families.includes(name),path);for(const t of f.tests){if(!t.includes('*'))assert.ok(p.tests.includes(t),t);}}
-  const legacy=readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8');
+  const legacy=readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
   const original=legacy.match(/^        ?run: node --test (.+)$/m)?.[1]||legacy.match(/^      - run: node --test (.+)$/m)[1];assert.deepEqual(f.tests,original.split(/\s+/));
  }
  const isolated=select(['tests/native-chat-augmentio.test.mjs']);assert.equal(isolated.install,true);assert.equal(isolated.ignoreScripts,true);
@@ -185,7 +185,7 @@ test('resilience and integrity keep mandatory full gate and deduplicate syntax a
  for(const name of ["mel-res-03-provider-escape-ci","gen2-55-data-integrity-ci","mel-self-audit-supervisor-ci"]){
   const f=families.find(x=>x.name===name);assert.ok(f);
   for(const path of f.paths){const p=select([path]);assert.ok(p.families.includes(name),path);for(const t of f.tests)assert.ok(p.tests.includes(t),t);for(const s of f.syntax)assert.ok(p.syntax.includes(s),s);if(f.full)assert.equal(p.full,true);}
-  const legacy=readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8');
+  const legacy=readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
   for(const t of f.tests)assert.ok(legacy.includes(t),t);
   if(f.full)assert.match(legacy,/run: npm test/);
  }
@@ -203,7 +203,7 @@ test('multi-cycle and contingency preserve legacy tests, isolated mock environme
  const contingency=families.find(x=>x.name==='contingency-external-monitor');
  const q=select(['src/continuity/example.js']);assert.ok(q.install);assert.ok(q.tests.includes('tests/contingency-example.test.mjs'));
  for(const t of contingency.tests.filter(t=>!t.includes('*')))assert.ok(q.tests.includes(t),t);
- const read=name=>readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8');
+ const read=name=>readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
  assert.match(read(gen.name),/push:\n    branches:\n      - 'work\/gen2-17-multi-cycle-proof'/);
  assert.match(read(contingency.name),/schedule:\n    - cron: '\*\/15 \* \* \* \*'/);
  assert.match(read(contingency.name),/source-rescue:/);
@@ -215,22 +215,22 @@ test('context, observability and audit share full regression without removing se
  for(const name of ["mel-context-02-long-context-ci","gen2-44-observability-ci","gen2-45-audit-ci"]){
   const f=families.find(x=>x.name===name);assert.ok(f);
   for(const path of f.paths){const p=select([path]);assert.ok(p.families.includes(name),path);for(const t of f.tests)assert.ok(p.tests.includes(t),t);for(const s of f.syntax)assert.ok(p.syntax.includes(s),s);assert.ok(p.full&&p.install&&p.check);if(f.security)assert.ok(p.security);if(f.npmAudit)assert.ok(p.npmAudit);}
-  const legacy=readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8');
+  const legacy=readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
   for(const t of [...f.tests,...f.syntax])assert.ok(legacy.includes(t),t);
   assert.match(legacy,/run: npm test/);assert.match(legacy,/^  push:/m);
  }
  const p=select(['src/roadmap/master-roadmap.js']);assert.ok(p.full&&p.npmAudit&&p.security);assert.equal(p.tests.length,new Set(p.tests).size);
- assert.match(readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8'),/if\(plan\.npmAudit\)run\('npm',\['audit','--omit=dev','--audit-level=high'\]\)/);
+ assert.match(readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n'),/if\(plan\.npmAudit\)run\('npm',\['audit','--omit=dev','--audit-level=high'\]\)/);
 });
 
 test('cloud bridge main PR checks share the Linux installation and retain post-merge and manual validation',()=>{
  const f=families.find(x=>x.name==='cloud-bridge-auth-ci');assert.ok(f);
- const legacy=readFileSync(new URL('../.github/workflows/cloud-bridge-auth-ci.yml',import.meta.url),'utf8');
- const entry=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8').replace(/\\r\\n/g,'\\n');
+ const legacy=readFileSync(new URL('../.github/workflows/cloud-bridge-auth-ci.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
+ const entry=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n').replace(/\\r\\n/g,'\\n');
  const original=legacy.match(/^        run: node --test (.+)$/m)[1].split(/\s+/);
  assert.deepEqual(f.tests,original);
  assert.doesNotMatch(legacy,/^  push:/m);
- const mainEntry=readFileSync(new URL('../.github/workflows/companion-main-contracts-ci.yml',import.meta.url),'utf8');
+ const mainEntry=readFileSync(new URL('../.github/workflows/companion-main-contracts-ci.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
  assert.doesNotMatch(mainEntry,/^  push:/m);
  assert.match(mainEntry,/^  workflow_call:/m);
  for(const path of f.paths){
@@ -254,8 +254,8 @@ test('cloud bridge main PR checks share the Linux installation and retain post-m
 
 test('MEL autonomy preserves exact per-suite selection and shares the complete regression',()=>{
  const f=families.find(x=>x.name==='mel-autonomy-contracts-ci');assert.ok(f);
- const legacy=readFileSync(new URL('../.github/workflows/mel-autonomy-contracts-ci.yml',import.meta.url),'utf8');
- const entry=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8');
+ const legacy=readFileSync(new URL('../.github/workflows/mel-autonomy-contracts-ci.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
+ const entry=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
  assert.doesNotMatch(legacy,/^  pull_request:/m);
  assert.match(legacy,/^  workflow_dispatch:/m);
  for(const path of f.paths){assert.ok(entry.includes("      - '"+path+"'"),path);const p=select([path]);assert.ok(p.families.includes(f.name),path);assert.ok(p.install);}
@@ -270,7 +270,7 @@ test('MEL autonomy preserves exact per-suite selection and shares the complete r
 });
 
 test('backup and relay offline PR tests share the Linux runner without exposing production credentials',()=>{
- const read=name=>readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8');
+ const read=name=>readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
  const entry=read('linux-contracts-ci');
  const backup=families.find(f=>f.name==='mel-res-05-encrypted-backup-ci');
  const relay=families.find(f=>f.name==='cloudflare-api-relay');
@@ -295,7 +295,7 @@ test('backup and relay offline PR tests share the Linux runner without exposing 
 });
 
 test('routing defects fail before installing dependencies or starting the full suite',()=>{
- const entry=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8');
+ const entry=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
  const install=entry.indexOf('Install exact lockfile once if needed');
  const route=entry.indexOf('if(plan.routingTests.length)');
  assert.ok(route>0&&route<install);
@@ -304,7 +304,7 @@ test('routing defects fail before installing dependencies or starting the full s
  assert.ok(entry.indexOf("run('npm',['test'])")>install);
 });
 test('Evolution uses one machine without dropping the exact-head, syntax, security or regression gates',()=>{
- const legacy=readFileSync(new URL('../.github/workflows/evolution-inbox-ci.yml',import.meta.url),'utf8');
+ const legacy=readFileSync(new URL('../.github/workflows/evolution-inbox-ci.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
  assert.equal((legacy.match(/runs-on:/g)||[]).length,1);
  assert.equal((legacy.match(/uses: actions\/checkout@/g)||[]).length,1);
  assert.equal((legacy.match(/run: npm ci/g)||[]).length,1);
@@ -320,8 +320,8 @@ test('Evolution uses one machine without dropping the exact-head, syntax, securi
 
 test('Professor audits use one merged Linux installation and regression with original browser artifact',()=>{
  const f=families.find(x=>x.name==='professor-ui-audit-ci');assert.ok(f);
- const original=readFileSync(new URL('../.github/workflows/professor-ui-audit-ci.yml',import.meta.url),'utf8');
- const entry=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8');
+ const original=readFileSync(new URL('../.github/workflows/professor-ui-audit-ci.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
+ const entry=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
  const expected=[...new Set([...original.matchAll(/^\s*(?:run: node --test |node --test )((?:tests\/[^\s]+\s*)+)/gm)].flatMap(m=>m[1].trim().split(/\s+/)))];
  assert.deepEqual(f.tests,expected);
  const p=select(['src/evolution/autonomy-runtime-core.js']);assert.ok(p.professorBrowser&&p.install&&p.full&&p.check);
@@ -333,7 +333,7 @@ test('Professor audits use one merged Linux installation and regression with ori
 });
 
 test('Evolution and Linux share one automatic campaign but retain separate exact commits',()=>{
- const read=name=>readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8');
+ const read=name=>readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
  const legacy=read('evolution-inbox-ci'),entry=read('linux-contracts-ci');
  assert.doesNotMatch(legacy,/^  pull_request:/m);
  assert.match(legacy,/^  workflow_dispatch:/m);
@@ -378,7 +378,7 @@ test('MEL WORK Broker and device-binding changes retain the focused integration 
 });
 
 test('GEN2-42 PR contracts use shared Linux without transferring production credentials or diagnostics',()=>{
- const read=name=>readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8');
+ const read=name=>readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
  const legacy=read('gen2-42-live-proof'),entry=read('linux-contracts-ci');
  const f=families.find(x=>x.name==='gen2-42-live-proof');
  assert.ok(f);
@@ -406,7 +406,7 @@ test('GEN2-42 PR contracts use shared Linux without transferring production cred
 });
 
 test('Evidence and Linux share one PR planner while preserving exact proof jobs and manual dispatch',()=>{
- const read=name=>readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8');
+ const read=name=>readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
  const entry=read('linux-contracts-ci'),legacy=read('mel-evidence-contracts-ci');
  assert.doesNotMatch(legacy,/^  pull_request:/m);
  assert.match(legacy,/^  workflow_dispatch:/m);
@@ -430,7 +430,7 @@ test('Evidence and Linux share one PR planner while preserving exact proof jobs 
 });
 
 test('GitHub relay PR checks cannot queue behind the live production watcher',()=>{
- const read=name=>readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8');
+ const read=name=>readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
  const legacy=read('github-action-relay'),entry=read('linux-contracts-ci');
  const f=families.find(x=>x.name==='github-action-relay');assert.ok(f);
  assert.equal(f.paths.length,15);
@@ -452,7 +452,7 @@ test('GitHub relay PR checks cannot queue behind the live production watcher',()
 });
 
 test('runtime tick and Teacher handoff PR tests share Linux without touching autonomous execution',()=>{
- const read=name=>readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8');
+ const read=name=>readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
  const entry=read('linux-contracts-ci');
  const tick=read('gen2-42-runtime-tick'),teacher=read('mel-council-03-teacher-handoff-ci');
  for(const [name,count] of [['gen2-42-runtime-tick',3],['mel-council-03-teacher-handoff-ci',4]]){
@@ -485,7 +485,7 @@ test('runtime tick and Teacher handoff PR tests share Linux without touching aut
 
 test('candidate synchronization edits have a focused read-only PR gate',()=>{
  const f=families.find(x=>x.name==='candidate-fast-forward');assert.ok(f);
- const entry=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8');
+ const entry=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
  for(const path of f.paths){
   assert.ok(entry.includes("      - '"+path+"'"),path);
   assert.deepEqual(selectCampaigns([path]),{linux:true,evolution:false});
@@ -495,7 +495,7 @@ test('candidate synchronization edits have a focused read-only PR gate',()=>{
   assert.equal(plan.install,false);assert.equal(plan.full,false);
   assert.deepEqual(plan.syntax,f.syntax);
  }
- const legacy=readFileSync(new URL('../.github/workflows/candidate-fast-forward.yml',import.meta.url),'utf8');
+ const legacy=readFileSync(new URL('../.github/workflows/candidate-fast-forward.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
  assert.match(legacy,/^  push:\n    branches: \[main\]/m);
  assert.match(legacy,/^  workflow_dispatch:/m);
  assert.doesNotMatch(legacy,/^  pull_request:/m);
@@ -529,7 +529,7 @@ test('standalone Cloud Bridge integration fixtures have one focused Linux qualif
 });
 
 test('manual Linux workflow dispatch computes the exact branch diff before selecting MAX2 labs',()=>{
- const workflow=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8');
+ const workflow=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
  assert.ok(workflow.includes("CI_BASE_REF: ${{ github.event.pull_request.base.ref || 'main' }}"));
  assert.ok(workflow.includes("CI_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}"));
  assert.ok(workflow.includes("const head=process.env.CI_HEAD||process.env.GITHUB_SHA;"));
@@ -539,14 +539,14 @@ test('manual Linux workflow dispatch computes the exact branch diff before selec
 });
 
 test('manual dispatch passes its exact workflow SHA to all exact-source qualification steps',()=>{
- const workflow=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8');
+ const workflow=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
  const fallback='CI_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}';
  assert.equal(workflow.split(fallback).length-1,4,
   'plan, MAX2, Evolution and Windows qualification must all use the PR-head/workflow-SHA fallback');
 });
 
 test('MAX2 lab has one automatic Linux entry and keeps all exact-head read-only proofs',()=>{
- const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8').replace(/\r\n/g,'\n');
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8').replace(/\r\n/g,'\n').replace(/\r\n/g,'\n');
  const legacy=read('.github/workflows/max2-receipt-lab-contracts.yml');
  const entry=read('.github/workflows/linux-contracts-ci.yml');
  const script=read('scripts/ci/run-max2-receipt-lab.sh');
@@ -582,7 +582,7 @@ test('MAX2 lab has one automatic Linux entry and keeps all exact-head read-only 
 });
 
 test('Media PRs share the same Linux installation and regression while preserving all browser and media contracts',()=>{
- const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8').replace(/\r\n/g,'\n');
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8').replace(/\r\n/g,'\n').replace(/\r\n/g,'\n');
  const legacy=read('.github/workflows/mel-media-02-ci.yml');
  const entry=read('.github/workflows/linux-contracts-ci.yml');
  const f=families.find(x=>x.name==='mel-media-02-ci');
@@ -613,8 +613,8 @@ test('Media PRs share the same Linux installation and regression while preservin
 });
 
 test('Media workflow-definition-only changes qualify before merge, without repeating the full Media push suite',()=>{
- const legacy=readFileSync(new URL('../.github/workflows/mel-media-02-ci.yml',import.meta.url),'utf8').replace(/\\r\\n/g,'\\n');
- const entry=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8');
+ const legacy=readFileSync(new URL('../.github/workflows/mel-media-02-ci.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n').replace(/\\r\\n/g,'\\n');
+ const entry=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
  const path='.github/workflows/mel-media-02-ci.yml';
  const family=families.find(f=>f.name==='mel-media-02-ci');
  assert.ok(family.paths.includes(path));
@@ -649,8 +649,8 @@ test('exact local Bridge changes always qualify snapshot, integration and real c
 });
 
 test('hung child guard is automatic on canonical Linux and remains manually callable',()=>{
- const legacy=readFileSync(new URL('../.github/workflows/run-tests-hung-child-guard-ci.yml',import.meta.url),'utf8');
- const entry=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8');
+ const legacy=readFileSync(new URL('../.github/workflows/run-tests-hung-child-guard-ci.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
+ const entry=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
  assert.doesNotMatch(legacy,/^  pull_request:/m);
  assert.match(legacy,/^  workflow_dispatch:/m);
  for(const file of ['scripts/run-tests.mjs','tests/run-tests-hung-child-guard.test.mjs','.github/workflows/run-tests-hung-child-guard-ci.yml']){
@@ -663,7 +663,7 @@ test('hung child guard is automatic on canonical Linux and remains manually call
 });
 
 test('owner-only historical review is automatically qualified using synthetic fixtures without network or full suite',()=>{
- const workflow=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8');
+ const workflow=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
  for(const path of ownerReviewExactPaths){
   assert.ok(workflow.includes("      - '"+path+"'"));
   assert.deepEqual(selectCampaigns([path]),{linux:true,evolution:false});
@@ -683,8 +683,8 @@ test('owner-only historical review is automatically qualified using synthetic fi
 
 test('MAX2 receipt lab always executes the autonomy API contract changed by MAX2 cutover',()=>{
  const family=families.find(x=>x.name==='max2-receipt-lab-contracts');
- const entry=readFileSync(new URL('../scripts/ci/run-max2-receipt-lab.sh',import.meta.url),'utf8');
- const workflow=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8');
+ const entry=readFileSync(new URL('../scripts/ci/run-max2-receipt-lab.sh',import.meta.url),'utf8').replace(/\r\n/g,'\n');
+ const workflow=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
  assert.ok(family.paths.includes('tests/autonomy-api.test.mjs'));
  assert.ok(workflow.includes("      - 'tests/autonomy-api.test.mjs'"));
  assert.match(entry,/node --test tests\/autonomy-api\.test\.mjs tests\/autonomy-implementation-planner\.test\.mjs/);
@@ -693,7 +693,7 @@ test('MAX2 receipt lab always executes the autonomy API contract changed by MAX2
 });
 
 test('MAX2 owner mandate UI triggers exact Linux qualification and remains included in mixed changes',()=>{
- const entry=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8');
+ const entry=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
  for(const path of max2MandateExactPaths){
   assert.ok(entry.includes("      - '"+path+"'"));
   assert.deepEqual(selectCampaigns([path]),{linux:true,evolution:false});
@@ -712,8 +712,8 @@ test('MAX2 owner mandate UI triggers exact Linux qualification and remains inclu
 
 test('historical recovery PR contracts share Linux runner with original Node 24 commands and preserve manual live proofs',()=>{
  const family=families.find(x=>x.name==='historical-release-recovery-proof');assert.ok(family);
- const entry=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8');
- const legacy=readFileSync(new URL('../.github/workflows/historical-release-recovery-proof.yml',import.meta.url),'utf8');
+ const entry=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
+ const legacy=readFileSync(new URL('../.github/workflows/historical-release-recovery-proof.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
  assert.deepEqual(family.paths,[".github/workflows/historical-release-recovery-proof.yml","scripts/read-historical-release-recovery.mjs","tests/historical-release-recovery-proof.test.mjs","scripts/companion-historical-fence-release-policy.mjs","tests/companion-historical-fence-release-policy.test.mjs","scripts/read-production-provenance.mjs","tests/production-sha-provenance.test.mjs"]);
  for(const path of family.paths){assert.ok(selectCampaigns([path]).linux);assert.ok(select([path]).families.includes(family.name),path);assert.ok(entry.includes("      - '"+path+"'"),path);}
  assert.equal(select(['scripts/read-historical-release-recovery.mjs']).install,false);
@@ -730,7 +730,7 @@ test('historical recovery PR contracts share Linux runner with original Node 24 
 });
 
 test('MAX2 local inventory routes exact changes to one Node contract and mixed changes retain other gates',()=>{
- const workflow=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8');
+ const workflow=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
  for(const path of max2InventoryExactPaths){
   assert.ok(workflow.includes("      - '"+path+"'"),path);
   assert.deepEqual(selectCampaigns([path]),{linux:true,evolution:false});
@@ -748,7 +748,7 @@ test('MAX2 local inventory routes exact changes to one Node contract and mixed c
 
 
 test('one main specialized entry owns the four original exact path sets and keeps all legacy checks',()=>{
- const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8').replace(/\r\n/g,'\n');
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8').replace(/\r\n/g,'\n').replace(/\r\n/g,'\n');
  const entry=read('.github/workflows/linux-main-specialized-ci.yml');
  const triggered=mainQualificationPaths.linux;
  assert.deepEqual(triggered,[...new Set([...Object.values(mainSpecializedPaths).flat(),...mainSpecializedOrchestration,...mainAdditionalQualificationPaths,...Object.values(authenticatedProofPaths).flat(),...authenticatedProofOrchestration])].filter(path=>!mainPrOnlyQualificationPaths.includes(path)).sort());
@@ -806,7 +806,7 @@ test('combined main qualification routes all six families with one push and avoi
  }
  const uncertain=selectMainQualification(['src/capabilities/platform-read-capabilities.js'],{files,unknown:true});
  assert.equal(uncertain.families.length,4);assert.ok(uncertain.resource&&uncertain.provider);
- const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8').replace(/\r\n/g,'\n');
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8').replace(/\r\n/g,'\n').replace(/\r\n/g,'\n');
  const entry=read('.github/workflows/linux-main-specialized-ci.yml');
  const auth=read('.github/workflows/main-authenticated-proofs.yml');
  assert.doesNotMatch(entry,/^  push:/m);
@@ -820,7 +820,7 @@ test('combined main qualification routes all six families with one push and avoi
 
 
 test('isolated OAuth bootstrap regression qualifies on PR and candidate without a main push launch',()=>{
- const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8').replace(/\r\n/g,'\n');
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8').replace(/\r\n/g,'\n').replace(/\r\n/g,'\n');
  const entry=read('.github/workflows/linux-main-specialized-ci.yml');
  const pr=read('.github/workflows/linux-contracts-ci.yml');
  const oauth=read('.github/workflows/companion-auth-bootstrap-ci.yml');
