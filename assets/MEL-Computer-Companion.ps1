@@ -7733,7 +7733,7 @@ while (-not $script:MelExitRequested) {
       attempt_ids=@($cycleAcquisition.attempt_ids)
     }
     if ($null -eq $executionCycle) {
-      $script:CommandQueueState = "execution_cycle_unavailable"
+      $script:CommandQueueState = if ($cycleAcquisition.status -ceq "CONTENTION_RETRY_EXHAUSTED") { "execution_cycle_contention_retry_exhausted" } else { "execution_cycle_unavailable" }
       Invoke-CompanionAccessRecovery
       $retryDelayMs = 2000
       continue
