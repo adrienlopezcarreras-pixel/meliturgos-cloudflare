@@ -44,7 +44,7 @@ MEL tools are registered from the runtime at request time. The adapter exposes n
 
 ## Access inventory
 
-The CapabilityBus includes a read-only `access.audit` tool. A client can call it with `{"probe_pipedream":false}` for a no-network snapshot, or omit the option to request a read-only Pipedream connected-app status probe. The report separates:
+The CapabilityBus includes a non-destructive `access.audit` tool that reads permissions and connector state without modifying credentials, grants or account data. A client can call it with `{"probe_pipedream":false}` for a no-network snapshot, or omit the option to request a read-only Pipedream connected-app status probe. The report separates:
 
 - effective owner permissions and the personal-agent policy switch;
 - OAuth client configuration from stored provider connection state;
@@ -69,7 +69,7 @@ The Gen2 runtime also registers `access.audit`, a non-destructive diagnostic tha
 - live Pipedream connected-app names and healthy account count when `probe_pipedream=true`;
 - GitHub and Cloudflare configuration flags, Companion binding readiness, and CapabilityBus entries blocked by missing permissions or unavailable providers.
 
-It does not return OAuth access/refresh tokens, client secrets, passwords, account IDs or raw provider responses. It does not create, refresh, rewrite or revoke a credential or Permission Broker grant. A first read of an existing D1 vault may issue idempotent `CREATE TABLE IF NOT EXISTS` schema checks. Use `probe_pipedream=false` for a no-network snapshot.
+It does not return OAuth access/refresh tokens, client secrets, passwords, account IDs or raw provider responses. It does not create, refresh, rewrite or revoke a credential or Permission Broker grant. A first read of an existing D1 vault may issue idempotent `CREATE TABLE IF NOT EXISTS` schema initialization; no token or grant rows are written. Use `probe_pipedream=false` for a no-network snapshot.
 
 A configured OAuth client secret or stored token is not proof that the external provider currently accepts an API request. This audit reports credential presence/last-known state; provider-specific health probes and actual operations are separate evidence. A Pipedream account is marked connected only when the live accounts endpoint returns it as healthy.
 
