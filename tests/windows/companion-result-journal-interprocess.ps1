@@ -1054,8 +1054,17 @@ try {
     function Poll-SignedProposalOnce([int]$WaitMs) {}
     function Invoke-MelJson {
       param([string]$Path,[string]$Method)
-      $script:DemandClaims++
-      return @{ok=$true;halted=($script:DemandScenario -eq 'halted');command=$null}
+      if ($Path -eq '/api/computer/v1/access-recovery') {
+        # The real loop performs one bounded recovery probe even when the
+        # execution lane is busy. This is not a command claim or dispatch.
+        $script:DemandRecoveryCalls++
+        return @{ok=$true;schema='mel.companion.access-recovery.v1';release_blockers=$false;engine_update_required=$false}
+      }
+      if ($Path -eq '/api/computer/v1/commands') {
+        $script:DemandClaims++
+        return @{ok=$true;halted=($script:DemandScenario -eq 'halted');command=$null}
+      }
+      throw "DEMAND_TEST_UNEXPECTED_ENDPOINT:$Path"
     }
     function Publish-DevExecutorView {}
     function Start-ViaExecutionIntent { throw 'DEMAND_TEST_UNEXPECTED_INTENT' }
@@ -1078,13 +1087,15 @@ try {
       $script:DemandWaits = 0
       $script:DemandDelay = 0
       $script:DemandClaims = 0
+      $script:DemandRecoveryCalls = 0
       $script:DemandReleased = $false
       $script:MelExitRequested = $false
       & $loopScript
       $expectedDelay = if ($scenario -eq 'exception') { 3000 } else { 2000 }
       $expectedClaims = if ($scenario -eq 'halted') { 1 } else { 0 }
       if (-not $script:DemandReleased -or $script:DemandWaits -ne 1 -or
-          $script:DemandDelay -ne $expectedDelay -or $script:DemandClaims -ne $expectedClaims) {
+          $script:DemandDelay -ne $expectedDelay -or $script:DemandClaims -ne $expectedClaims -or
+          $script:DemandRecoveryCalls -ne 1) {
         throw "DEMAND_RETRY_CONTRACT_FAILED:$scenario"
       }
     }
