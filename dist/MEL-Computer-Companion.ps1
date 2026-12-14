@@ -6168,22 +6168,71 @@ function Save-CommandResult($body,[string]$Journal = $script:ResultJournal) {
 # Keep the lock file permanently; deleting it would allow split ownership.
 # An inaccessible or ambiguous lock path never grants admission.
 function Enter-ViaExecutionCycle {
+  $script:ViaExecutionCycleLastFailureCode = 'NATIVE_LOCK_UNAVAILABLE'
   $path = $script:ResultJournal + ".lane-lock"
   $lease = $null
   try {
     try {
       $attributes = [IO.File]::GetAttributes($path)
-      if ($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) { return $null }
+      if ($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) {
+        $script:ViaExecutionCycleLastFailureCode = 'NATIVE_LOCK_PATH_INVALID'
+        return $null
+      }
     } catch {
-      if ($_.Exception.GetBaseException() -isnot [IO.FileNotFoundException]) { return $null }
+      if ($_.Exception.GetBaseException() -isnot [IO.FileNotFoundException]) {
+        $script:ViaExecutionCycleLastFailureCode = 'NATIVE_LOCK_UNAVAILABLE'
+        return $null
+      }
     }
     $lease = [IO.FileStream]::new($path,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
     $attributes = [IO.File]::GetAttributes($path)
-    if ($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) { $lease.Dispose(); return $null }
+    if ($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) {
+      $lease.Dispose()
+      $script:ViaExecutionCycleLastFailureCode = 'NATIVE_LOCK_PATH_INVALID'
+      return $null
+    }
+    $script:ViaExecutionCycleLastFailureCode = $null
     return $lease
   } catch {
     if ($null -ne $lease) { $lease.Dispose() }
+    $base = $_.Exception.GetBaseException()
+    $nativeError = [int]$base.HResult -band 0xffff
+    # Only Win32 sharing/lock violations prove another process currently owns
+    # the exact exclusive file handle. Access, path, device and I/O errors are
+    # not contention and must never be retried.
+    if (($base -is [IO.IOException]) -and $nativeError -in @(32,33)) {
+      $script:ViaExecutionCycleLastFailureCode = 'NATIVE_LOCK_CONTENTION'
+    } else {
+      $script:ViaExecutionCycleLastFailureCode = 'NATIVE_LOCK_UNAVAILABLE'
+    }
     return $null
+  }
+}
+function Enter-ViaExecutionCycleWithRetry {
+  $backoffMilliseconds = @(250,500,1000,2000)
+  $cycleId = [Guid]::NewGuid().ToString('N')
+  $attemptIds = New-Object 'System.Collections.Generic.List[string]'
+  for ($attempt = 1; $attempt -le 5; $attempt++) {
+    $attemptId = [Guid]::NewGuid().ToString('N')
+    [void]$attemptIds.Add($attemptId)
+    $lease = Enter-ViaExecutionCycle
+    if ($null -ne $lease) {
+      return [pscustomobject]@{
+        status='ACQUIRED'; code=$null; cycle_id=$cycleId
+        attempts=$attempt; attempt_ids=@($attemptIds); lease=$lease
+      }
+    }
+    if ($script:ViaExecutionCycleLastFailureCode -cne 'NATIVE_LOCK_CONTENTION') {
+      return [pscustomobject]@{
+        status='UNAVAILABLE'; code=($script:ViaExecutionCycleLastFailureCode)
+        cycle_id=$cycleId; attempts=$attempt; attempt_ids=@($attemptIds); lease=$null
+      }
+    }
+    if ($attempt -lt 5) { Start-Sleep -Milliseconds $backoffMilliseconds[$attempt-1] }
+  }
+  return [pscustomobject]@{
+    status='CONTENTION_RETRY_EXHAUSTED'; code='MAX2_CONTENTION_RETRY_EXHAUSTED'
+    cycle_id=$cycleId; attempts=5; attempt_ids=@($attemptIds); lease=$null
   }
 }
 # Pure activation proposal codec: exact agreed candidate bytes, no OS access,
