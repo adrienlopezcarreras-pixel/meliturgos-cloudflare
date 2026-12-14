@@ -165,16 +165,22 @@ test('owner access audit reports effective permissions and connected apps withou
 test('owner access audit can produce a no-network snapshot and labels OAuth as unprobed', async () => {
   let calls = 0;
   const pipedreamRuntime = { async status() { calls += 1; throw new Error('must not probe'); } };
+  const accessAuditFetchImpl = async () => { calls += 1; throw new Error('platform probes must remain disabled'); };
   const bus = createGen2Runtime({
     env: { MELITURGOS_USER: 'owner', MEL_OWNER_PERSONAL_AGENT: 'true' },
     pipedreamRuntime,
+    accessAuditFetchImpl,
   }).bus;
-  const result = await bus.execute('access.audit', { probe_pipedream: false }, {
+  const result = await bus.execute('access.audit', { probe_pipedream: false, probe_platform_access: false }, {
     owner: 'owner', permissions: [], requestId: 'owner-access-audit-no-network',
   });
   assert.equal(calls, 0);
   assert.equal(result.pipedream.probed, false);
   assert.equal(result.pipedream.status, 'NOT_PROBED_BY_REQUEST');
+  assert.equal(result.platform_access.probed, false);
+  assert.equal(result.platform_access.github_live.status, 'NOT_PROBED_BY_REQUEST');
+  assert.equal(result.platform_access.cloudflare_live.status, 'NOT_PROBED_BY_REQUEST');
+  assert.equal(calls, 0, 'disabled external probes must produce no provider requests');
   assert.equal(result.capability_bus.health_is_live_probe, false);
   assert.ok(result.oauth_connections.every(row => row.status === 'DB_UNAVAILABLE'));
 });
