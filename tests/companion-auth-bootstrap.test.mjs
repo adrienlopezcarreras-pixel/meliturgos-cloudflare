@@ -115,7 +115,8 @@ test('GitHub OAuth client ID guard is enforced at every authorization boundary',
 });
 
 test('OAuth authorization server advertises Companion capabilities and refresh scope separately', () => {
-  assert.match(source, /scopesSupported: \['companion:status', 'companion:control', 'offline_access'\]/);
+  assert.match(source, /const baseScopes = \['companion:status', 'companion:control', 'offline_access'\]/);
+  assert.match(source, /const oauth = new OAuthAuthorizationServer\(\{[\s\S]*?scopesSupported: baseScopes/);
 });
 
 test('OAuth callbacks and redirect responses are never cacheable', () => {
