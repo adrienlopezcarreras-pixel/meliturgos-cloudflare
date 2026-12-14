@@ -1,0 +1,28 @@
+{
+    "$schema":  "node_modules/wrangler/config-schema.json",
+    "name":  "mel-companion-auth-preview",
+    "main":  "src/companion-auth/index.js",
+    "compatibility_date":  "2026-09-04",
+    "compatibility_flags":  [
+                                "global_fetch_strictly_public"
+                            ],
+    "workers_dev":  true,
+    "kv_namespaces":  [
+                          {
+                              "binding":  "OAUTH_KV",
+                              "id":  "REPLACE_WITH_PREVIEW_OAUTH_KV_NAMESPACE_ID"
+                          }
+                      ],
+    "vars":  {
+                 "MCP_OAUTH_ISSUER":  "https://mel-companion-auth-preview.adrien-lopezcarreras.workers.dev",
+                 "MCP_RESOURCE_URL":  "https://meliturgos-preview.adrien-lopezcarreras.workers.dev/mcp",
+                 "MEL_CAPABILITY_MCP_RESOURCE_URL":  "https://meliturgos-preview.adrien-lopezcarreras.workers.dev/mcp/capabilities",
+                 "MCP_OAUTH_ISOLATED":  "true",
+                 "GITHUB_OAUTH_ENABLED":  "false",
+                 "GITHUB_OWNER_USER_ID":  "325292704",
+                 "GITHUB_OAUTH_CLIENT_ID":  "REPLACE_WITH_PREVIEW_GITHUB_OAUTH_CLIENT_ID",
+                 "GITHUB_OAUTH_REDIRECT_URI":  "https://mel-companion-auth-preview.adrien-lopezcarreras.workers.dev/github/callback",
+                 "MEL_CAPABILITY_MCP_OAUTH_ENABLED":  "false",
+                 "COMPANION_MCP_POWERSHELL_ENABLED":  "false"
+             }
+}

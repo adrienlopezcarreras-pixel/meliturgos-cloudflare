@@ -37,3 +37,21 @@ Before enabling either setting in a staging environment:
 7. Only then consider the HTTP resource flag. Production release remains governed by the canonical release workflow; no code change alone enables it.
 
 The existence of this route is not proof of an active ChatGPT connection or of every provider account being authorized.
+## Isolated Preview authorization Worker
+
+The Preview OAuth worker is a separate deployment named `mel-companion-auth-preview`.
+It must never share the production OAuth issuer, GitHub callback, or `OAUTH_KV` namespace.
+
+Required Preview identity:
+
+- Issuer: `https://mel-companion-auth-preview.adrien-lopezcarreras.workers.dev`
+- Resource: `https://meliturgos-preview.adrien-lopezcarreras.workers.dev/mcp`
+- Capability resource: `https://meliturgos-preview.adrien-lopezcarreras.workers.dev/mcp/capabilities`
+- GitHub callback: `https://mel-companion-auth-preview.adrien-lopezcarreras.workers.dev/github/callback`
+- `MCP_OAUTH_ISOLATED=true`; this makes discovery list only the Preview resource and excludes production/other Preview audiences.
+- A newly created KV namespace dedicated to this Worker; never bind production `mel-companion-auth` KV.
+- A separate GitHub OAuth App whose callback URL is exactly the Preview callback above. The existing production OAuth App has a different callback and cannot be reused for this Preview flow.
+
+The committed Preview manifest intentionally stays fail-closed while these owner-only prerequisites are missing: `GITHUB_OAUTH_ENABLED=false`, `MEL_CAPABILITY_MCP_OAUTH_ENABLED=false`, `COMPANION_MCP_POWERSHELL_ENABLED=false`. The client ID and KV namespace ID are placeholders, and no secret is committed. A Wrangler dry-run may validate bundling but does not prove that the Worker can be deployed or authorize an owner.
+
+Do not switch the Preview resource Worker service binding or enable its MCP HTTP/OAuth flags until the dedicated authorization Worker has been deployed and its issuer, exact audience, owner login, and KV isolation have passed the Preview contract tests. Production bindings, grants, flags and secrets remain unchanged.

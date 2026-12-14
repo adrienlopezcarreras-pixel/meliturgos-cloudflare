@@ -1,6 +1,5 @@
 import { isConfiguredGitHubOAuthClientId } from './github-client-id.js';
-
-const CALLBACK = 'https://mel-companion-auth.adrien-lopezcarreras.workers.dev/github/callback';
+import { githubCallbackUrl } from './github-callback.js';
 
 /**
  * Construct GitHub's upstream authorization URL. The caller must obtain
@@ -9,13 +8,14 @@ const CALLBACK = 'https://mel-companion-auth.adrien-lopezcarreras.workers.dev/gi
  */
 export function githubAuthorizationUrl(state, codeChallenge, env) {
   const id = env?.GITHUB_OAUTH_CLIENT_ID;
+  const callback = githubCallbackUrl(env);
   if (!isConfiguredGitHubOAuthClientId(id) ||
+      !callback ||
       typeof state !== 'string' || !/^[A-Za-z0-9_-]{20,512}$/.test(state) ||
-      typeof codeChallenge !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(codeChallenge) ||
-      env?.GITHUB_OAUTH_REDIRECT_URI !== CALLBACK) return null;
+      typeof codeChallenge !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(codeChallenge)) return null;
   const url = new URL('https://github.com/login/oauth/authorize');
   url.searchParams.set('client_id', id);
-  url.searchParams.set('redirect_uri', CALLBACK);
+  url.searchParams.set('redirect_uri', callback);
   url.searchParams.set('state', state);
   url.searchParams.set('code_challenge', codeChallenge);
   url.searchParams.set('code_challenge_method', 'S256');

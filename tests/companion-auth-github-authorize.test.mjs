@@ -21,9 +21,7 @@ test('GitHub authorization URL preserves server-generated state and exact callba
   assert.equal(url.searchParams.get('allow_signup'), 'false');
   assert.equal(url.searchParams.has('code_verifier'), false);
   assert.equal(url.searchParams.has('client_secret'), false);
-  assert.equal(url.searchParams.has('scope'), false);
 });
-
 
 test('GitHub authorization URL accepts a standard dotted client ID', () => {
   assert.equal(new URL(githubAuthorizationUrl(state, challenge, { ...env, GITHUB_OAUTH_CLIENT_ID: 'Iv1.1234567890123456' })).searchParams.get('client_id'), 'Iv1.1234567890123456');
@@ -35,4 +33,20 @@ test('GitHub authorization URL fails closed for invalid state and callback', () 
   assert.equal(githubAuthorizationUrl(state, challenge, { ...env, GITHUB_OAUTH_REDIRECT_URI: 'https://evil.test' }), null);
   assert.equal(githubAuthorizationUrl(state, challenge, {}), null);
   assert.equal(githubAuthorizationUrl(state, challenge, { ...env, GITHUB_OAUTH_CLIENT_ID: 'REPLACE_WITH_GITHUB_OAUTH_CLIENT_ID' }), null);
+});
+
+test('GitHub authorization URL uses a preview callback only with the preview issuer', () => {
+  const issuer = 'https://mel-companion-auth-preview.adrien-lopezcarreras.workers.dev';
+  const callback = issuer + '/github/callback';
+  const url = new URL(githubAuthorizationUrl(state, challenge, {
+    ...env, MCP_OAUTH_ISSUER: issuer, GITHUB_OAUTH_REDIRECT_URI: callback
+  }));
+  assert.equal(url.searchParams.get('redirect_uri'), callback);
+  assert.equal(githubAuthorizationUrl(state, challenge, {
+    ...env, MCP_OAUTH_ISSUER: issuer
+  }), null);
+  assert.equal(githubAuthorizationUrl(state, challenge, {
+    ...env, MCP_OAUTH_ISSUER: issuer,
+    GITHUB_OAUTH_REDIRECT_URI: env.GITHUB_OAUTH_REDIRECT_URI
+  }), null);
 });

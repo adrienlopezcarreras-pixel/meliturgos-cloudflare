@@ -115,11 +115,11 @@ test('GitHub OAuth client ID guard is enforced at every authorization boundary',
 });
 
 test('OAuth authorization server advertises Companion capabilities and refresh scope separately', () => {
-  assert.match(source, /resources: \[resource, previewResource\]/);
-  assert.match(source, /const capabilityOAuth = new OAuthAuthorizationServer\([\s\S]*?resources: \[resource, previewResource, capabilityResource, previewCapabilityResource\]/);
-  assert.match(source, /scopesSupported: \['companion:status', 'companion:control', 'offline_access', MEL_CAPABILITY_MCP_SCOPE\]/);
+  assert.match(source, /issuer, resources, scopesSupported: baseScopes/);
+  assert.match(source, /const capabilityOAuth = new OAuthAuthorizationServer\([\s\S]*?resources: capabilityResources/);
+  assert.match(source, /scopesSupported: \[\.\.\.baseScopes, MEL_CAPABILITY_MCP_SCOPE\]/);
   assert.match(source, /const powerShellCapabilityOAuth = new OAuthAuthorizationServer\([\s\S]*?POWERSHELL_SCOPE, MEL_CAPABILITY_MCP_SCOPE/);
-  assert.match(source, /scopesSupported: \['companion:status', 'companion:control', 'offline_access'\]/);
+  assert.match(source, /scopesSupported: baseScopes/);
 });
 
 test('OAuth callbacks and redirect responses are never cacheable', () => {
@@ -1170,4 +1170,24 @@ test('resource preflight reports bounded stage failures without leaking transpor
   await assert.rejects(step('ISSUER_BEFORE',async()=>{throw Object.assign(new Error('AUTH_API_READ_FAILED'),{code:'AUTH_API_READ_FAILED'});}),/AUTH_API_READ_FAILED/);
   await assert.rejects(step(privateText,async()=>true),/RESOURCE_DIAGNOSTIC_STAGE_INVALID/);
   assert.equal(await step('RESOURCE_VERSION',async()=>42),42);
+});
+
+
+test('preview authorization is isolated, owner sign-in remains disabled, and missing KV fails closed', () => {
+  const preview = JSON.parse(readFileSync(new URL('../wrangler.companion-auth-preview.jsonc', import.meta.url), 'utf8'));
+  assert.equal(preview.name, 'mel-companion-auth-preview');
+  assert.equal(preview.vars.MCP_OAUTH_ISOLATED, 'true');
+  assert.equal(preview.vars.MCP_OAUTH_ISSUER, 'https://mel-companion-auth-preview.adrien-lopezcarreras.workers.dev');
+  assert.equal(preview.vars.MCP_RESOURCE_URL, 'https://meliturgos-preview.adrien-lopezcarreras.workers.dev/mcp');
+  assert.equal(preview.vars.MEL_CAPABILITY_MCP_RESOURCE_URL, 'https://meliturgos-preview.adrien-lopezcarreras.workers.dev/mcp/capabilities');
+  assert.equal(preview.vars.GITHUB_OAUTH_REDIRECT_URI,
+    'https://mel-companion-auth-preview.adrien-lopezcarreras.workers.dev/github/callback');
+  assert.equal(preview.vars.GITHUB_OAUTH_ENABLED, 'false');
+  assert.equal(preview.vars.MEL_CAPABILITY_MCP_OAUTH_ENABLED, 'false');
+  assert.equal(preview.vars.COMPANION_MCP_POWERSHELL_ENABLED, 'false');
+  assert.equal(preview.kv_namespaces.find(x => x.binding === 'OAUTH_KV')?.id,
+    'REPLACE_WITH_PREVIEW_OAUTH_KV_NAMESPACE_ID');
+  assert.match(source, /MCP_OAUTH_ISOLATED === 'true'/);
+  assert.match(source, /env\?\.MCP_RESOURCE_URL/);
+  assert.match(source, /env\?\.MCP_OAUTH_ISSUER/);
 });
