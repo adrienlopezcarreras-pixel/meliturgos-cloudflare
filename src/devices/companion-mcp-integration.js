@@ -36,12 +36,6 @@ export async function handleAuthenticatedCompanionMcp(
   }
   const verified = identity?.authenticated === true && identity?.owner === true;
 
-  // MEL tools are exposed only through a distinct, explicit OAuth scope.
-  // Their handlers remain behind the canonical CapabilityBus permission and
-  // approval checks; this route does not mint or infer per-tool approvals.
-  if (verified && identity.scopes?.includes(MEL_CAPABILITY_MCP_SCOPE)) {
-    return dispatchMelCapabilityMcp(request, env, identity);
-  }
   // The preview can expose status and discovery, but must never advertise
   // desktop input tools even when the GitHub owner has the control scope.
   const controlAuthorized = verified &&
@@ -96,6 +90,16 @@ export async function handleAuthenticatedCompanionMcp(
       halt: callbacks.halt || (args => haltCompanionForMcp(env, args))
     } : {})
   };
+  // A token may intentionally consent to both MEL capabilities and Companion
+  // tools. Publish one MCP inventory while retaining each tool's original
+  // execution boundary and authorization checks.
+  if (verified && Array.isArray(identity?.scopes) &&
+      identity.scopes.includes(MEL_CAPABILITY_MCP_SCOPE)) {
+    return dispatchMelCapabilityMcp(
+      request, env, identity,
+      companionRequest => handleCompanionMcp(companionRequest, handlers)
+    );
+  }
   return handleCompanionMcp(request, handlers);
 }
 
