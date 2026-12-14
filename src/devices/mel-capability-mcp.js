@@ -67,10 +67,30 @@ export async function dispatchMelCapabilityMcp(request, env, identity, companion
     return json({ error: 'MCP_BODY_TOO_LARGE', code: 'MCP_BODY_TOO_LARGE' }, 413);
   }
   let raw;
-  try { raw = await request.text(); }
-  catch { return json({ error: 'MCP_BODY_UNREADABLE', code: 'MCP_BODY_UNREADABLE' }, 400); }
-  if (new TextEncoder().encode(raw).byteLength > MAX_BODY_BYTES) {
-    return json({ error: 'MCP_BODY_TOO_LARGE', code: 'MCP_BODY_TOO_LARGE' }, 413);
+  try {
+    const reader = request.body?.getReader();
+    if (!reader) return json({ error: 'MCP_BODY_REQUIRED', code: 'MCP_BODY_REQUIRED' }, 400);
+    const chunks = [];
+    let total = 0;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_BODY_BYTES) {
+        await reader.cancel();
+        return json({ error: 'MCP_BODY_TOO_LARGE', code: 'MCP_BODY_TOO_LARGE' }, 413);
+      }
+      chunks.push(value);
+    }
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return json({ error: 'MCP_BODY_UNREADABLE', code: 'MCP_BODY_UNREADABLE' }, 400);
   }
   let message;
   try { message = JSON.parse(raw); }
