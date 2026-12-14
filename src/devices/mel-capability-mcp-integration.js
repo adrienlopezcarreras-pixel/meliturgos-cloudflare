@@ -60,6 +60,7 @@ export async function handleAuthenticatedMelCapabilityMcp(
     return json({ error: 'MEL_CAPABILITY_MCP_DISABLED' }, 404);
   }
 
+  if (request.method !== 'POST') return json({ error: 'METHOD_NOT_ALLOWED' }, 405, { Allow: 'POST' });
   let identity;
   try { identity = await verifyOwner(request, env); }
   catch { identity = null; }
@@ -73,7 +74,6 @@ export async function handleAuthenticatedMelCapabilityMcp(
     });
   }
 
-  if (request.method !== 'POST') return json({ error: 'METHOD_NOT_ALLOWED' }, 405, { Allow: 'POST' });
   const contentType = (request.headers.get('content-type') || '').split(';', 1)[0].trim().toLowerCase();
   if (contentType !== 'application/json') return json({ error: 'JSON_CONTENT_TYPE_REQUIRED' }, 415);
   const declaredLength = Number(request.headers.get('content-length'));

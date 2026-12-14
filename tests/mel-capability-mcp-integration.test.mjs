@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CapabilityBus } from '../src/capabilities/capability-bus.js';
+import { MCP_MODERN_VERSION } from '../src/mcp/capability-adapter.js';
 import { MEL_CAPABILITY_MCP_SCOPE, verifyMelCapabilityCloudflareOAuthOwner } from '../src/devices/mel-capability-mcp-oauth.js';
 import { dispatchMelCapabilityMcp, handleAuthenticatedMelCapabilityMcp } from '../src/devices/mel-capability-mcp-integration.js';
 
 const resource = 'https://mel.example/mcp/capabilities';
 const ownerSubject = 'github%3A325292704';
+const modern = { _meta: { 'io.modelcontextprotocol/protocolVersion': MCP_MODERN_VERSION } };
 const env = {
   MEL_CAPABILITY_MCP_HTTP_ENABLED: 'true',
   MEL_CAPABILITY_MCP_OAUTH_ENABLED: 'true',
@@ -45,7 +47,7 @@ function fixture() {
 test('general capability MCP rejects disabled HTTP/OAuth flags before authentication', async () => {
   const f = fixture();
   let authCalls = 0;
-  const disabled = await handleAuthenticatedMelCapabilityMcp(request({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+  const disabled = await handleAuthenticatedMelCapabilityMcp(request({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: modern }),
     { ...env, MEL_CAPABILITY_MCP_HTTP_ENABLED: 'false' }, async () => { authCalls++; }, () => ({ bus: f.bus }));
   assert.equal(disabled.status, 404);
   assert.equal(authCalls, 0);
@@ -60,7 +62,7 @@ test('general capability MCP requires a verified owner and the dedicated full sc
     identity(['companion:status'])
   ]) {
     const response = await handleAuthenticatedMelCapabilityMcp(
-      request({ jsonrpc: '2.0', id: 2, method: 'tools/list' }), env, verify,
+      request({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: modern }), env, verify,
       () => { runtimeCalls++; return { bus: f.bus }; }
     );
     assert.equal(response.status, 401);
@@ -71,7 +73,7 @@ test('general capability MCP requires a verified owner and the dedicated full sc
 test('tools/list exposes the enabled CapabilityBus inventory using only server-derived permissions', async () => {
   const f = fixture();
   const response = await handleAuthenticatedMelCapabilityMcp(
-    request({ jsonrpc: '2.0', id: 3, method: 'tools/list' }), env, identity(),
+    request({ jsonrpc: '2.0', id: 3, method: 'tools/list', params: modern }), env, identity(),
     () => ({ bus: f.bus })
   );
   assert.equal(response.status, 200);
@@ -81,7 +83,7 @@ test('tools/list exposes the enabled CapabilityBus inventory using only server-d
 test('tools/call runs through the canonical bus with owner, permissions and approval checks', async () => {
   const f = fixture();
   const read = await handleAuthenticatedMelCapabilityMcp(
-    request({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'files.read', arguments: { path: '/safe' } } }),
+    request({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { ...modern, name: 'files.read', arguments: { path: '/safe' } } }),
     env, identity(), () => ({ bus: f.bus })
   );
   assert.equal(read.status, 200);
@@ -91,7 +93,7 @@ test('tools/call runs through the canonical bus with owner, permissions and appr
   assert.deepEqual(f.context().permissions, ['files.read', 'files.write']);
 
   const denied = await handleAuthenticatedMelCapabilityMcp(
-    request({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'files.write', arguments: { value: 'x' } } }),
+    request({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { ...modern, name: 'files.write', arguments: { value: 'x' } } }),
     env, identity(), () => ({ bus: f.bus })
   );
   assert.equal(denied.status, 200);
@@ -103,7 +105,7 @@ test('tools/call runs through the canonical bus with owner, permissions and appr
 test('an explicit capability approval header is passed to the existing bus gate', async () => {
   const f = fixture();
   const response = await handleAuthenticatedMelCapabilityMcp(
-    request({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'files.write', arguments: { value: 'x' } } },
+    request({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { ...modern, name: 'files.write', arguments: { value: 'x' } } },
       { 'x-mel-approve-capability': 'files.write.approve' }),
     env, identity(), () => ({ bus: f.bus })
   );
