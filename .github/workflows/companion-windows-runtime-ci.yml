@@ -16,6 +16,7 @@ on:
       - 'tests/windows/companion-inference-no-bootstrap-smoke.ps1'
       - 'tests/windows/companion-ollama-http-cancel-smoke.ps1'
       - 'tests/windows/companion-system-exec-liveness-smoke.ps1'
+      - 'tests/windows/companion-execution-cycle-retry.ps1'
       - 'windows-companion/ViaLocalExecutionFence.cs'
       - 'tests/windows/companion-local-slot-quarantine.ps1'
       - 'tests/windows/companion-local-execution-fence-smoke.cs'
@@ -85,6 +86,10 @@ jobs:
             }
           }
 
+      - name: Qualify native execution-cycle contention retry before queue admission
+        if: steps.scope.outputs.runtime == 'true'
+        shell: powershell
+        run: .\tests\windows\companion-execution-cycle-retry.ps1
       - name: Verify no-bootstrap model selection at runtime using mocked Ollama
         if: steps.scope.outputs.runtime == 'true'
         shell: powershell
