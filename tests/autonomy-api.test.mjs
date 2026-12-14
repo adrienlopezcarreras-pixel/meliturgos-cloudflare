@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { D1DevJobRepository } from '../src/dev/d1-dev-job-repository.js';
 import { maybeHandleAutonomyApi } from '../src/evolution/autonomy-api.js';
+import { MAX2_CANONICAL_JOB_ID } from '../src/evolution/max2-canonical-mission.js';
 import { selectNextAutonomyItem } from '../src/evolution/autonomy-supervisor.js';
 
 process.env.MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS = '1';
@@ -416,9 +417,9 @@ test('authenticated MAX2 initial cutover draft uses only exact local evidence an
  const control={paused:false,max_autonomy:true,owner_control_version:1,launch_approved_sha:sha,
   launch_gate_digest:digest,updated_at:at};
  const request={type:'MEL_TEACHER_REVIEW_REQUEST',request_id:'teacher-1',target_sha:candidate,
-  candidate:{branch:CANDIDATE_BRANCH,sha:candidate},provenance:{job_id:'job-1'},
+  candidate:{branch:CANDIDATE_BRANCH,sha:candidate},provenance:{job_id:MAX2_CANONICAL_JOB_ID},
   spec:{execution_policy:'LOCAL_ONLY',code_generation_allowed:false},council:{status:'DEGRADED',development_allowed:false}};
- const job={id:'job-1',status:'TEACHER_APPROVED',requested_by:'mel-autonomy',updated_at:at,
+ const job={id:MAX2_CANONICAL_JOB_ID,status:'TEACHER_APPROVED',requested_by:'mel-autonomy',updated_at:at,
   plan_json:JSON.stringify({max2_execution_policy:'LOCAL_ONLY',preflight:{execution_policy:'LOCAL_ONLY',
    provider_invocation_attempted:false,cloud_fallback_allowed:false,council:{degraded:true,development_allowed:false}}}),
   result_json:JSON.stringify({teacher_bridge:{status:'ANSWERED',request,evidence:{execution_policy:'LOCAL_ONLY',candidate_sha:candidate},
@@ -438,13 +439,13 @@ test('authenticated MAX2 initial cutover draft uses only exact local evidence an
   MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true',MEL_DEPLOYED_GIT_SHA:sha};
  const forbidden=()=>assert.fail('read-only draft cannot launch or invoke');
  const opts={prepareLaunch:forbidden,waitUntil:forbidden,fetchImpl:forbidden};
- const read=(id='job-1',auth=true)=>maybeHandleAutonomyApi(new Request('http://mel/api/gen2/autonomy/max?job_id='+encodeURIComponent(id),
+ const read=(id=MAX2_CANONICAL_JOB_ID,auth=true)=>maybeHandleAutonomyApi(new Request('http://mel/api/gen2/autonomy/max?job_id='+encodeURIComponent(id),
   {headers:auth?{authorization:authHeader()}: {}}),env,opts);
- assert.equal((await read('job-1',false)).status,401);assert.equal(queries.length,0);
+ assert.equal((await read(MAX2_CANONICAL_JOB_ID,false)).status,401);assert.equal(queries.length,0);
  assert.equal((await read('bad id')).status,400);assert.equal(queries.length,0);
  let response=await read(),body=await response.json();
  assert.equal(response.status,200,JSON.stringify(body));assert.equal(body.code,'MAX2_INITIAL_CUTOVER_DRAFT');
- assert.equal(body.draft.confirm,false);assert.equal(body.draft.jobId,'job-1');assert.equal(body.draft.candidateSha,candidate);
+ assert.equal(body.draft.confirm,false);assert.equal(body.draft.jobId,MAX2_CANONICAL_JOB_ID);assert.equal(body.draft.candidateSha,candidate);
  assert.equal(body.draft.workerSha,sha);assert.equal(body.draft.teacherRequestId,'teacher-1');assert.equal(body.device_id,'pc');
  assert.equal(body.activation_authorized,false);assert.equal(body.provider_invocation_attempted,false);
  assert.equal(Object.hasOwn(body.draft,'safetyReviewDigest'),false);assert.equal(Object.hasOwn(body.draft,'modelSpecs'),false);
@@ -458,7 +459,7 @@ test('authenticated MAX2 initial cutover draft uses only exact local evidence an
  // A UI-reviewed version cannot be reused after a later owner change.
  control.paused=false;
  const specs=[1,2,3].map(n=>({model:'model:'+n,modelDigest:String(n).repeat(64),deviceId:'pc',outputLimit:256}));
- const cutover={schema:'mel.max2.cutover-request/v1',confirm:true,jobId:'job-1',candidateSha:candidate,workerSha:sha,
+ const cutover={schema:'mel.max2.cutover-request/v1',confirm:true,jobId:MAX2_CANONICAL_JOB_ID,candidateSha:candidate,workerSha:sha,
   teacherRequestId:'teacher-1',safetyReviewDigest:digest,executionPolicy:'LOCAL_ONLY',localPublication:false,
   modelSpecs:specs.slice(0,2),implementationSpec:specs[2],ttlMinutes:20};
  const post=(version,grant=cutover)=>maybeHandleAutonomyApi(new Request('http://mel/api/gen2/autonomy/max',{
