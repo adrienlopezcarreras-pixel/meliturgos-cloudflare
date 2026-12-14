@@ -1,4 +1,4 @@
-import { MAX2_CANONICAL_JOB_ID, isMax2CanonicalJobId } from '../src/evolution/max2-canonical-mission.js';
+import { MAX2_CANONICAL_JOB_ID, isMax2CanonicalJobId, isMax2CanonicalMission } from '../src/evolution/max2-canonical-mission.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {max2DraftIdentity,buildMax2LocalMandate,discoverMax2MandateMission,matchesMax2MandateReceipt,readMax2OllamaManifestInventory,matchesMax2MandateReadback,mountMax2Mandate,MAX2_MANDATE_SOURCE,MAX2_MANDATE_MARKUP} from '../src/pages/max2-owner-mandate-ui.js';
@@ -14,6 +14,17 @@ test('canonical mission validator accepts only the exact configured string ident
   assert.equal(isMax2CanonicalJobId({toString:()=>MAX2_CANONICAL_JOB_ID}),false);
   assert.equal(isMax2CanonicalJobId(new String(MAX2_CANONICAL_JOB_ID)),false);
 });
+test('canonical mission record requires the exact owner marker and primitive job ID',()=>{
+  assert.equal(isMax2CanonicalMission({id:MAX2_CANONICAL_JOB_ID,requested_by:'mel-autonomy'}),true);
+  assert.equal(isMax2CanonicalMission({id:MAX2_CANONICAL_JOB_ID,requested_by:'other'}),false);
+  assert.equal(isMax2CanonicalMission({id:MAX2_CANONICAL_JOB_ID}),false);
+  assert.equal(isMax2CanonicalMission({id:new String(MAX2_CANONICAL_JOB_ID),requested_by:'mel-autonomy'}),false);
+  assert.equal(isMax2CanonicalMission({id:MAX2_CANONICAL_JOB_ID,requested_by:new String('mel-autonomy')}),false);
+  assert.equal(isMax2CanonicalMission(null),false);
+  assert.equal(isMax2CanonicalMission([]),false);
+  assert.equal(isMax2CanonicalMission('mel-autonomy'),false);
+});
+
 
 const d=()=>({ok:true,code:'MAX2_INITIAL_CUTOVER_DRAFT',executionPolicy:'LOCAL_ONLY',activation_authorized:false,provider_invocation_attempted:false,
   device_id:'pc-local',profile:'light',owner_control_version:2,draft:{schema:'mel.max2.cutover-request/v1',confirm:false,
