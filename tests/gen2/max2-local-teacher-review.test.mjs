@@ -673,6 +673,8 @@ test('local Teacher readiness preserves owner, device and exact local compute bl
   'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE');
  assert.equal(max2LocalTeacherReadinessBlock({authorized:true,readiness:{ok:false},expectedDeviceId:'pc-1'}),
   'MAX2_LOCAL_TEACHER_COMPUTE_WAIT');
+ assert.equal(max2LocalTeacherReadinessBlock({authorized:true,readiness:{ok:false,code:'PRIVATE_CREDENTIAL_LEAK'},expectedDeviceId:'pc-1'}),
+  'MAX2_LOCAL_TEACHER_COMPUTE_WAIT','unknown diagnostic codes must never be reflected to the caller');
  assert.equal(max2LocalTeacherReadinessBlock({authorized:true,readiness:{ok:false,code:'LOCAL_AI_CPU_GUARD_ENGINE_REQUIRED'},expectedDeviceId:'pc-1'}),
   'LOCAL_AI_CPU_GUARD_ENGINE_REQUIRED');
  assert.equal(max2LocalTeacherReadinessBlock({authorized:true,readiness:{ok:false,code:'LOCAL_AI_COMPUTE_TELEMETRY_STALE'},expectedDeviceId:'pc-1'}),
