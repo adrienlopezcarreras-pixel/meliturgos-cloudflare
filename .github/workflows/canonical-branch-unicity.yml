@@ -44,8 +44,10 @@ jobs:
                 # Wrangler --dry-run; it must never mutate a Cloudflare script.
                 commands="$(grep -Ei 'wrangler[[:space:]]+(deploy|publish)' "$file" || true)"
                 command_count="$(grep -c . <<<"$commands" || true)"
-                if [[ "$command_count" -eq 1 ]] && grep -Eiq 'wrangler[[:space:]]+deploy[[:space:]].*--dry-run.*--config[[:space:]]+.companion-auth-build[.]json' <<<"$commands" && ! grep -Eiq -- '--request[[:space:]]+(POST|PUT|PATCH|DELETE).*workers/scripts' "$file"; then
-                  echo "OAuth Worker static dry-run accepted; no production mutation."
+                production_dry_run="$(grep -Eiq 'wrangler[[:space:]]+deploy[[:space:]].*--dry-run.*--config[[:space:]]+.companion-auth-build[.]json' <<<"$commands" && echo true || echo false)"
+                preview_dry_run="$(grep -Eiq 'wrangler[[:space:]]+deploy[[:space:]].*--dry-run.*--config[[:space:]]+.companion-auth-preview-build[.]json' <<<"$commands" && echo true || echo false)"
+                if [[ "$command_count" -eq 2 && "$production_dry_run" == true && "$preview_dry_run" == true ]] && ! grep -Eiq -- '--request[[:space:]]+(POST|PUT|PATCH|DELETE).*workers/scripts' "$file"; then
+                  echo "OAuth production and isolated Preview bundles are static dry-runs only; no Worker mutation."
                 else
                   violations+=("$file")
                 fi
