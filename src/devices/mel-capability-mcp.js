@@ -1,7 +1,6 @@
 import { createGen2Runtime } from '../core/orchestrator/gen2-runtime.js';
 import { createMcpCapabilityAdapter } from '../mcp/capability-adapter.js';
 import { runtimeCapabilityPermissions } from '../security/runtime-permissions.js';
-import { approvedCapabilitiesFromRequest } from '../security/approval-gates.js';
 
 const MAX_BODY_BYTES = 256 * 1024;
 const PROTOCOL_VERSION = '2025-03-26';
@@ -128,7 +127,8 @@ export async function dispatchMelCapabilityMcp(request, env, identity, companion
   const context = {
     owner: String(env.MELITURGOS_USER || ''),
     permissions: runtimeCapabilityPermissions(env),
-    approvedCapabilities: approvedCapabilitiesFromRequest(request),
+    // MCP credentials and client-supplied headers are not per-operation approval.
+    approvedCapabilities: [],
     requestId: 'mcp-mel:' + String(message.id ?? crypto.randomUUID()).slice(0, 100),
   };
   if (!context.owner) {
