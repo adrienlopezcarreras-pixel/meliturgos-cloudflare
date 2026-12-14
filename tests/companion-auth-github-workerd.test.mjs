@@ -25,7 +25,7 @@ test('GitHub exchange and owner lookup work in workerd and never follow redirect
           return Response.json({verified: owner?.userId === 'github%3A123'});
         }};
       ` },
-      ...['github-exchange','github-owner','github-credentials','github-client-id','github-json'].map(name => ({
+      ...['github-exchange','github-callback','github-owner','github-credentials','github-client-id','github-json'].map(name => ({
         type:'ESModule',path:name+'.js',contents:read('src/companion-auth/'+name+'.js')
       }))
     ],
