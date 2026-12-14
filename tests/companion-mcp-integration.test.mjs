@@ -107,6 +107,7 @@ test('separately consented MEL scope exposes the real CapabilityBus and executes
   const names = (await listed.json()).result.tools.map(tool => tool.name);
   assert.ok(names.includes('echo'));
   assert.ok(names.includes('roadmap.read'));
+  assert.ok(names.includes('access.audit'));
   assert.ok(names.includes('code.read'));
   assert.ok(names.includes('code.search'));
   assert.ok(names.includes('github.repository.read'));
@@ -142,6 +143,19 @@ test('separately consented MEL scope exposes the real CapabilityBus and executes
   const response = await called.json();
   assert.equal(response.result.isError, false);
   assert.match(response.result.content[0].text, /MEL_CAPABILITY_MCP_OK/);
+
+  const auditRequest = new Request(env.MCP_RESOURCE_URL, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 8, method: 'tools/call', params: {
+      name: 'access.audit', arguments: { probe_pipedream: false }
+    } })
+  });
+  const auditCall = await handleAuthenticatedCompanionMcp(auditRequest, config, identity, callbacks);
+  assert.equal(auditCall.status, 200);
+  const auditResult = JSON.parse((await auditCall.json()).result.content[0].text);
+  assert.equal(auditResult.schema, 'mel.access.audit/v1');
+  assert.equal(auditResult.pipedream.probed, false,
+    'access audit must remain no-network when the owner disables its optional live probe');
 });
 
 test('combined OAuth scopes expose one inventory and route Companion actions to the native bridge', async () => {
