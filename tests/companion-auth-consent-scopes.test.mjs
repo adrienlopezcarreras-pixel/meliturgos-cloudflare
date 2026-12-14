@@ -75,9 +75,18 @@ test('MEL CapabilityBus scope is owner-consented end-to-end without granting Pow
   assert.equal(list.status,200);
   const names=(await list.json()).result.tools.map(tool=>tool.name);
   assert.ok(names.includes('echo'));
+  assert.ok(names.includes('access.audit'));
   assert.ok(names.includes('mel_companion_status'));
   assert.equal(names.includes('mel_observe'),false);
   assert.equal(names.includes('mel_companion_powershell_exec'),false);
+  const auditCall=await invoke({id:7,method:'tools/call',params:{
+    name:'access.audit',arguments:{probe_pipedream:false}
+  }});
+  assert.equal(auditCall.status,200);
+  const auditResult=JSON.parse((await auditCall.json()).result.content[0].text);
+  assert.equal(auditResult.schema,'mel.access.audit/v1');
+  assert.equal(auditResult.mcp_bridge.capability_scope_feature_enabled,true);
+  assert.equal(auditResult.pipedream.probed,false);
   const call=await invoke({id:2,method:'tools/call',params:{name:'echo',arguments:{value:'MEL_OAUTH_SCOPE_OK'}}});
   assert.equal(call.status,200);
   const result=await call.json();
