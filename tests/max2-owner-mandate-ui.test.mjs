@@ -1,10 +1,11 @@
+import { MAX2_CANONICAL_JOB_ID } from '../src/evolution/max2-canonical-mission.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {max2DraftIdentity,buildMax2LocalMandate,discoverMax2MandateMission,matchesMax2MandateReceipt,readMax2OllamaManifestInventory,matchesMax2MandateReadback,mountMax2Mandate,MAX2_MANDATE_SOURCE,MAX2_MANDATE_MARKUP} from '../src/pages/max2-owner-mandate-ui.js';
 import {normalizeMax2CutoverRequest,sealMax2OwnerCutover} from '../src/evolution/max2-owner-cutover.js';
 const d=()=>({ok:true,code:'MAX2_INITIAL_CUTOVER_DRAFT',executionPolicy:'LOCAL_ONLY',activation_authorized:false,provider_invocation_attempted:false,
   device_id:'pc-local',profile:'light',owner_control_version:2,draft:{schema:'mel.max2.cutover-request/v1',confirm:false,
-  jobId:'job-1',candidateSha:'a'.repeat(40),workerSha:'b'.repeat(40),teacherRequestId:'review-1',executionPolicy:'LOCAL_ONLY',localPublication:false}});
+  jobId:MAX2_CANONICAL_JOB_ID,candidateSha:'a'.repeat(40),workerSha:'b'.repeat(40),teacherRequestId:'review-1',executionPolicy:'LOCAL_ONLY',localPublication:false}});
 const e=()=>({confirmed:true,safetyReviewDigest:'c'.repeat(64),ttlMinutes:20,models:[1,2,3].map(n=>({model:'model:'+n,modelDigest:String(n).repeat(64),outputLimit:256}))});
 test('explicit exact owner input satisfies canonical local cutover validator',()=>{
   const body=buildMax2LocalMandate(d(),e());
@@ -70,9 +71,9 @@ test('exact sealed local mandate receipt is verified and all reviewed fields are
 const readyState=()=>({ok:true,runtime_configuration:{engine:'MAX2_ONLY',sha_match:true},
   control:{paused:false,max_autonomy:true,owner_stopped:false},
   max2_local_admission:{local_readiness:'READY',runtime_enabled:true,local_runtime_enabled:true},
-  active_jobs:[{id:'job-1',requested_by:'mel-autonomy',status:'TEACHER_APPROVED',teacher:{status:'ANSWERED',verdict:'APPROVE_PLAN'}}]});
+  active_jobs:[{id:MAX2_CANONICAL_JOB_ID,requested_by:'mel-autonomy',status:'TEACHER_APPROVED',teacher:{status:'ANSWERED',verdict:'APPROVE_PLAN'}}]});
 test('discovery only selects one canonical Teacher-approved active mission',()=>{
-  assert.equal(discoverMax2MandateMission(readyState()).jobId,'job-1');
+  assert.equal(discoverMax2MandateMission(readyState()).jobId,MAX2_CANONICAL_JOB_ID);
   for(const mutate of [s=>s.active_jobs=[],s=>s.active_jobs.push({...s.active_jobs[0],id:'other'}),
     s=>s.active_jobs[0].requested_by='owner-chat',s=>s.active_jobs[0].teacher.verdict='REJECT',
     s=>s.control.paused=true,s=>s.control.max2_release_reauthorization_required=true,
@@ -83,6 +84,17 @@ test('discovery only selects one canonical Teacher-approved active mission',()=>
   const s=readyState();s.max2_local_admission={local_readiness:'WAIT',reason:'MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED'};
   assert.match(discoverMax2MandateMission(s).note,/MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED/);
 });
+
+test('discovery refuses a different active roadmap job while the canonical mission waits behind single-flight',()=>{
+  const state=readyState();
+  state.active_jobs[0].id='mel-autonomy-roadmap-proof-mel-mem-07-e1796999434456-11';
+  const result=discoverMax2MandateMission(state);
+  assert.equal(result.jobId,null);
+  assert.equal(result.canonicalJobId,null);
+  assert.match(result.note,/mel-autonomy-roadmap-proof-mel-evol-03-e1796999434456-14/);
+  assert.equal(result.retry,true);
+});
+
 function uiFixture({fresh=d(),confirm=true,state=null,draftRead=null,postReply=sealedReply,refresh=async()=>{}}={}){
   const nodes=new Map();
   const el=id=>{if(!nodes.has(id))nodes.set(id,{value:'',checked:false,disabled:false,hidden:false,textContent:'',open:false,
@@ -95,7 +107,7 @@ function uiFixture({fresh=d(),confirm=true,state=null,draftRead=null,postReply=s
     return postReply(JSON.parse(opts.body));};
   mountMax2Mandate({getElementById:el},jfetch,refresh,()=>confirm,timers);
   async function prepare(){
-    await el('melFullMax2Mandate').onclick();el('max2MandateJob').value='job-1';await el('max2MandateRead').onclick();
+    await el('melFullMax2Mandate').onclick();el('max2MandateJob').value=MAX2_CANONICAL_JOB_ID;await el('max2MandateRead').onclick();
     const evidence=e();
     el('max2MandateSafety').value=evidence.safetyReviewDigest;el('max2MandateTtl').value='20';
     evidence.models.forEach((v,i)=>{const n=i+1;el('max2Model'+n).value=v.model;el('max2Digest'+n).value=v.modelDigest;el('max2Limit'+n).value=String(v.outputLimit);});
@@ -142,7 +154,7 @@ test('canonical production page exposes one MAX launch and the guarded local Tea
 test('opening the mandate automatically reads an eligible mission, never posts or preconfirms',async()=>{
   const f=uiFixture({state:readyState()});
   await f.el('melFullMax2Mandate').onclick();
-  assert.equal(f.el('max2MandateJob').value,'job-1');
+  assert.equal(f.el('max2MandateJob').value,MAX2_CANONICAL_JOB_ID);
   assert.equal(f.stateCalls.length,1);
   assert.deepEqual(f.calls.map(x=>x.opts.method),['GET']);
   assert.equal(f.el('max2MandateConfirm').checked,false);
@@ -152,7 +164,7 @@ test('opening the mandate automatically reads an eligible mission, never posts o
 test('blocked local state is explained without opening a draft',async()=>{
   const s=readyState();s.max2_local_admission={local_readiness:'WAIT',reason:'MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED'};
   const f=uiFixture({state:s});await f.el('melFullMax2Mandate').onclick();
-  assert.equal(f.calls.length,0);assert.equal(f.el('max2MandateJob').value,'job-1');
+  assert.equal(f.calls.length,0);assert.equal(f.el('max2MandateJob').value,MAX2_CANONICAL_JOB_ID);
   assert.equal(f.el('max2MandateRead').disabled,true);assert.equal(f.pending.size,1);
   assert.match(f.el('max2MandateNote').textContent,/MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED/);
 });
@@ -169,15 +181,15 @@ test('mandate discovery distinguishes blockers without selecting any mission',as
     [s=>s.control.paused=true,/Lancement MAX propriétaire requis/],
     [s=>s.control.owner_stopped=true,/Lancement MAX propriétaire requis/],
     [s=>s.control.max2_release_reauthorization_required=true,/Réautorisation du commit/],
-    [s=>s.control.max2_cutover={jobId:'job-1'},/Mandat MAX2 déjà présent/],
-    [s=>s.control.repair={jobId:'job-1'},/Réparation MAX2/],
+    [s=>s.control.max2_cutover={jobId:MAX2_CANONICAL_JOB_ID},/Mandat MAX2 déjà présent/],
+    [s=>s.control.repair={jobId:MAX2_CANONICAL_JOB_ID},/Réparation MAX2/],
     [s=>s.control.repair_invalid=true,/Réparation MAX2/],
     [s=>s.runtime_configuration.sha_match=false,/SHA de lancement non confirmé/],
   ]){
     const s=readyState();mutate(s);
     const f=uiFixture({state:s});await f.el('melFullMax2Mandate').onclick();
     assert.match(f.el('max2MandateNote').textContent,expected);
-    assert.equal(f.el('max2MandateJob').value,'job-1');
+    assert.equal(f.el('max2MandateJob').value,MAX2_CANONICAL_JOB_ID);
     assert.equal(f.el('max2MandateSend').disabled,true);
     await f.el('max2MandateSend').onclick();
     assert.deepEqual(f.calls,[]);
@@ -203,7 +215,7 @@ test('light profile blocker explains only canonical details without selecting or
     assert.match(note,/LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE/);
     if(expected){assert.match(note,expected);assert.ok(note.includes(detail));}
     else assert.equal(note,'Calcul local en attente : LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE');
-    assert.equal(f.el('max2MandateJob').value,'job-1');
+    assert.equal(f.el('max2MandateJob').value,MAX2_CANONICAL_JOB_ID);
     assert.equal(f.el('max2MandateSend').disabled,true);
     await f.el('max2MandateSend').onclick();
     assert.deepEqual(f.calls,[]);
@@ -243,7 +255,7 @@ test('signed Companion capability wait displays mission and automatically reads 
   state.max2_local_admission={local_readiness:'WAIT',reason:'LOCAL_AI_CPU_GUARD_ENGINE_REQUIRED'};
   const f=uiFixture({state:()=>state});
   await f.el('melFullMax2Mandate').onclick();
-  assert.equal(f.el('max2MandateJob').value,'job-1');
+  assert.equal(f.el('max2MandateJob').value,MAX2_CANONICAL_JOB_ID);
   assert.match(f.el('max2MandateNote').textContent,/moteur COMPANION signé/);
   assert.equal(f.el('max2MandateRead').disabled,true);
   await f.el('max2MandateRead').onclick();
@@ -267,7 +279,7 @@ test('owner stop takes precedence over local WAIT and stops automatic polling',a
   await f.tick();
   assert.equal(f.pending.size,0);
   assert.match(f.el('max2MandateNote').textContent,/Lancement MAX propriétaire requis/);
-  assert.equal(f.el('max2MandateJob').value,'job-1');
+  assert.equal(f.el('max2MandateJob').value,MAX2_CANONICAL_JOB_ID);
   assert.equal(f.el('max2MandateRead').disabled,true);
   assert.deepEqual(f.calls,[]);
 });
