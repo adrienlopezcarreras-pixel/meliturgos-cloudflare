@@ -101,7 +101,7 @@ internal static class ViaLocalStatusIpcSmoke
         using(var goServer=new ViaLocalStatusIpc(name,goHash,goKey,()=>new[]{engineVersion,"READY"},Diagnostic))
         {
             goServer.Start();
-            RunGoProbe(goExe,name,goHash,goPub,"READY",engineVersion);
+            RunGoProbe(goExe,name,selfHash,goPub,"READY",engineVersion);
         }
         Console.WriteLine("PASS IPC_ENGINE_VERSION "+engineVersion);
     }
