@@ -1,0 +1,237 @@
+import { runtimeCapabilityPermissions } from '../security/runtime-permissions.js';
+import { createGoogleOAuthRuntime } from '../connectors/google-oauth-runtime.js';
+import { createMailOAuthRuntime } from '../connectors/mail-oauth-runtime.js';
+import { createD1OAuthVaults } from '../connectors/d1-oauth-vault.js';
+
+const GOOGLE_CONNECTORS = Object.freeze(['gmail','google-calendar','google-tasks','google-drive']);
+const MAIL_CONNECTORS = Object.freeze({
+  microsoft: ['microsoft-mail','microsoft-onedrive'],
+  yahoo: ['yahoo-mail'],
+});
+
+function clean(value, max = 200) {
+  return String(value ?? '').trim().slice(0, max);
+}
+
+function safeCode(error, fallback) {
+  return clean(error?.code || fallback, 120) || fallback;
+}
+
+function credentialsConfigured(env, provider) {
+  const values = {
+    google: ['GOOGLE_OAUTH_CLIENT_ID','GOOGLE_OAUTH_CLIENT_SECRET'],
+    microsoft: ['MICROSOFT_OAUTH_CLIENT_ID','MICROSOFT_OAUTH_CLIENT_SECRET'],
+    yahoo: ['YAHOO_OAUTH_CLIENT_ID','YAHOO_OAUTH_CLIENT_SECRET'],
+  }[provider] || [];
+  return values.length > 0 && values.every(key => Boolean(clean(env?.[key], 2000)));
+}
+
+function connectorStatus(provider, connectorId, status) {
+  const scopes = Array.isArray(status?.scopes) ? status.scopes.map(scope => clean(scope, 500)).filter(Boolean) : [];
+  return {
+    provider,
+    connector_id: connectorId,
+    credential_present: status?.authorized === true,
+    token_source: status?.token_source || 'connector',
+    granted_scopes: scopes,
+    expires_at: Number.isFinite(Number(status?.expires_at)) ? Number(status.expires_at) : null,
+    refreshable: status?.refreshable === true,
+  };
+}
+
+async function statusRows(runtime, provider, connectorIds, owner) {
+  const rows = [];
+  for (const connectorId of connectorIds) {
+    try {
+      const status = await runtime.status(connectorId, { owner });
+      rows.push(connectorStatus(provider, connectorId, status));
+    } catch (error) {
+      rows.push({
+        provider,
+        connector_id: connectorId,
+        credential_present: false,
+        status: 'UNAVAILABLE',
+        reason: safeCode(error, 'CONNECTOR_STATUS_UNAVAILABLE'),
+      });
+    }
+  }
+  return rows;
+}
+
+/**
+ * Read-only, secret-free access inventory for MEL.
+ *
+ * It distinguishes owner permissions, OAuth app configuration, stored
+ * connector credentials, connected Pipedream accounts, and registered
+ * CapabilityBus gates. It never returns token, secret, password or account IDs.
+ */
+export function registerOwnerAccessAuditCapability(bus, { env = {}, pipedreamRuntime = null } = {}) {
+  if (!bus || typeof bus.discover !== 'function') throw new TypeError('CAPABILITY_BUS_REQUIRED');
+
+  bus.discover({
+    id: 'access.audit',
+    name: 'Audit des accès MEL',
+    category: 'diagnostic',
+    version: '1.0.0',
+    provider: 'core',
+    description: 'Builds a read-only, secret-free inventory of effective owner permissions, Google/Microsoft/Yahoo OAuth connection state, live Pipedream linked apps, GitHub/Cloudflare configuration and CapabilityBus permission/health gates.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        probe_pipedream: { type: 'boolean' },
+      },
+      additionalProperties: false,
+    },
+    output_schema: { type: 'object', additionalProperties: true },
+    risk: 'LOW',
+    permissions: [],
+    health: 'HEALTHY',
+    enabled: true,
+  }, async (input = {}, context = {}) => {
+    const owner = clean(context.owner || env.MELITURGOS_USER || '', 200);
+    const permissions = runtimeCapabilityPermissions(env);
+    const granted = new Set(permissions);
+    const records = bus.list();
+    const missingPermissionRecords = [];
+    let approvalRequired = 0;
+    for (const row of records) {
+      if (row.approval?.required === true) approvalRequired += 1;
+      const missing = (Array.isArray(row.permissions) ? row.permissions : []).filter(item => !granted.has(item));
+      if (missing.length) missingPermissionRecords.push({ capability: row.id, missing_permissions: missing });
+    }
+    const health = records.reduce((result, row) => {
+      const state = row.enabled === false ? 'DISABLED' : clean(row.health || 'UNKNOWN', 40).toUpperCase();
+      result[state] = (result[state] || 0) + 1;
+      return result;
+    }, {});
+
+    const oauthConnections = [];
+    const oauthAppConfiguration = {
+      google: credentialsConfigured(env, 'google'),
+      microsoft: credentialsConfigured(env, 'microsoft'),
+      yahoo: credentialsConfigured(env, 'yahoo'),
+      public_origin_configured: Boolean(clean(env.MEL_PUBLIC_ORIGIN || env.GOOGLE_OAUTH_REDIRECT_ORIGIN, 500)),
+    };
+
+    if (env.DB) {
+      try {
+        const google = createGoogleOAuthRuntime({ env });
+        oauthConnections.push(...await statusRows(google, 'google', GOOGLE_CONNECTORS, owner));
+      } catch (error) {
+        for (const connectorId of GOOGLE_CONNECTORS) oauthConnections.push({
+          provider: 'google', connector_id: connectorId, credential_present: false,
+          status: 'UNAVAILABLE', reason: safeCode(error, 'GOOGLE_OAUTH_VAULT_UNAVAILABLE'),
+        });
+      }
+      for (const [provider, connectors] of Object.entries(MAIL_CONNECTORS)) {
+        try {
+          const mail = createMailOAuthRuntime({ providerId: provider, env });
+          oauthConnections.push(...await statusRows(mail, provider, connectors, owner));
+        } catch (error) {
+          for (const connectorId of connectors) oauthConnections.push({
+            provider, connector_id: connectorId, credential_present: false,
+            status: 'UNAVAILABLE', reason: safeCode(error, 'MAIL_OAUTH_VAULT_UNAVAILABLE'),
+          });
+        }
+      }
+      try {
+        const vault = createD1OAuthVaults(env);
+        const direct = await vault.tokenVault.get({ owner, connector_id: 'yahoo-imap-smtp' });
+        oauthConnections.push({
+          provider: 'yahoo-imap',
+          connector_id: 'yahoo-imap-smtp',
+          credential_present: Boolean(direct?.username && direct?.password),
+          configured: Boolean(direct?.imap_host && direct?.smtp_host),
+        });
+      } catch (error) {
+        oauthConnections.push({
+          provider: 'yahoo-imap', connector_id: 'yahoo-imap-smtp',
+          credential_present: false, status: 'UNAVAILABLE',
+          reason: safeCode(error, 'YAHOO_DIRECT_VAULT_UNAVAILABLE'),
+        });
+      }
+    } else {
+      for (const connectorId of [...GOOGLE_CONNECTORS, ...Object.values(MAIL_CONNECTORS).flat(), 'yahoo-imap-smtp']) {
+        const provider = connectorId.startsWith('google') || connectorId === 'gmail' ? 'google'
+          : connectorId.startsWith('microsoft') ? 'microsoft'
+            : connectorId.startsWith('yahoo') ? 'yahoo' : 'unknown';
+        oauthConnections.push({ provider, connector_id: connectorId, credential_present: false, status: 'DB_UNAVAILABLE' });
+      }
+    }
+
+    let pipedream = {
+      configured: false,
+      probed: false,
+      connected_apps: [],
+      healthy_account_count: 0,
+      status: 'NOT_CONFIGURED',
+    };
+    if (input.probe_pipedream !== false && pipedreamRuntime && owner) {
+      try {
+        const state = await pipedreamRuntime.status(owner, { signal: context.signal });
+        pipedream = {
+          configured: state.configured === true,
+          probed: true,
+          environment: state.environment || null,
+          connected_apps: Array.isArray(state.connected_apps) ? state.connected_apps : [],
+          healthy_account_count: Number(state.healthy_account_count || 0),
+          status: 'READ_SUCCEEDED',
+        };
+      } catch (error) {
+        pipedream = {
+          configured: !['PIPEDREAM_NOT_CONFIGURED','PIPEDREAM_RUNTIME_DB_REQUIRED'].includes(safeCode(error, 'PIPEDREAM_STATUS_FAILED')),
+          probed: true,
+          connected_apps: [],
+          healthy_account_count: 0,
+          status: safeCode(error, 'PIPEDREAM_STATUS_FAILED'),
+        };
+      }
+    } else if (pipedreamRuntime && input.probe_pipedream === false) {
+      pipedream.status = 'NOT_PROBED_BY_REQUEST';
+    }
+
+    const enabled = records.filter(row => row.enabled !== false);
+    return {
+      schema: 'mel.access.audit/v1',
+      observed_at: new Date().toISOString(),
+      owner_configured: Boolean(owner),
+      database_configured: Boolean(env.DB),
+      permission_policy: {
+        personal_agent_owner_enabled: String(env.MEL_OWNER_PERSONAL_AGENT || '').toLowerCase() === 'true',
+        effective_permission_count: permissions.length,
+        effective_permissions: permissions,
+        configured_permission_count: permissions.filter(item => ![
+          'google.gmail.read','google.gmail.draft','google.gmail.send',
+          'google.calendar.read','google.calendar.write','google.calendar.delete',
+          'google.tasks.read','google.tasks.write','google.tasks.delete',
+          'google.drive.read','google.drive.write','google.drive.delete',
+          'microsoft.mail.read','microsoft.mail.send','microsoft.mail.move',
+          'microsoft.files.read','microsoft.files.write','microsoft.files.delete',
+        ].includes(item)).length,
+      },
+      oauth_app_configuration: oauthAppConfiguration,
+      oauth_connections: oauthConnections,
+      pipedream,
+      platform_access: {
+        github_repository: clean(env.MEL_GITHUB_REPOSITORY || 'adrienlopezcarreras-pixel/meliturgos-cloudflare', 300),
+        github_token_configured: Boolean(clean(env.MEL_GITHUB_TOKEN, 1000)),
+        github_writable_workflow_count: String(env.MEL_GITHUB_WRITABLE_WORKFLOWS || '').split(/[\s,]+/).filter(Boolean).length,
+        cloudflare_token_configured: Boolean(clean(env.CLOUDFLARE_API_TOKEN, 1000)),
+        cloudflare_account_configured: Boolean(clean(env.CLOUDFLARE_ACCOUNT_ID, 200)),
+        cloudflare_script_configured: Boolean(clean(env.MEL_CLOUDFLARE_SCRIPT, 200)),
+        browser_companion_binding_configured: Boolean(env.MEL_BROWSER_COMPANION?.fetch),
+      },
+      capability_bus: {
+        registered_count: records.length,
+        enabled_count: enabled.length,
+        disabled_count: records.length - enabled.length,
+        last_registered_health_counts: health,
+        approvals_required_count: approvalRequired,
+        permission_blocked_count: missingPermissionRecords.length,
+        permission_blocked: missingPermissionRecords.slice(0, 40),
+        health_is_live_probe: false,
+      },
+      interpretation: 'A stored OAuth credential is not proof of a successful provider API call. Pipedream connected_apps are read from its live accounts endpoint. CapabilityBus health values are registration/last-known state unless a separate capability probe is executed. No credentials, tokens, passwords or account IDs are returned.',
+    };
+  });
+}
