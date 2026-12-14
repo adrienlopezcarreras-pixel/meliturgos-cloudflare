@@ -26,6 +26,11 @@ export const families = [
   }
 ];
 export const sharedPaths = [".github/workflows/companion-main-contracts-ci.yml","scripts/ci/companion-main-plan.mjs","tests/ci-companion-device-plan.test.mjs"];
+export const accessAuditPaths = [
+  "src/capabilities/owner-access-audit.js",
+  "src/core/orchestrator/gen2-runtime.js",
+  "tests/capability-inventory-gate.test.mjs"
+];
 export const cloudBridgePaths = [
   "src/core/dev-bridge-auth.js",
   "src/capabilities/github-code-capabilities.js",
@@ -56,6 +61,7 @@ export function selectMainPlan(changed,{manual=false}={}){
  const all=manual||!changed.length||changed.some(p=>sharedPaths.includes(p));
  const matched=families.filter(f=>all||changed.some(p=>f.paths.some(g=>pathMatches(g,p))));
  const bridgeMatch=!manual&&(all||changed.some(p=>cloudBridgePaths.some(g=>pathMatches(g,p))));
+ const accessAudit=!manual&&(all||changed.some(p=>accessAuditPaths.some(g=>pathMatches(g,p))));
  const unknown=!matched.length&&!bridgeMatch;
  const active=unknown?families:matched;
  const cloudBridge=!manual&&(bridgeMatch||unknown);
@@ -72,5 +78,9 @@ export function selectMainPlan(changed,{manual=false}={}){
   tests.add('tests/computer-companion-api.test.mjs');tests.add('tests/companion-proposal-capabilities.test.mjs');
  }
  if(cloudBridge)for(const p of cloudBridgeTests)tests.add(p);
- return {mcp,proposal,cloudBridge,syntax:[...syntax],tests:[...tests],directPowerShellOnly:mcp&&!proposal};
+ if(accessAudit){
+  for(const p of ['src/capabilities/owner-access-audit.js','src/core/orchestrator/gen2-runtime.js'])syntax.add(p);
+  tests.add('tests/capability-inventory-gate.test.mjs');
+ }
+ return {mcp,proposal,cloudBridge,accessAudit,install:accessAudit,syntax:[...syntax],tests:[...tests],directPowerShellOnly:mcp&&!proposal};
 }
