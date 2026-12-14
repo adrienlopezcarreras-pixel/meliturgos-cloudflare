@@ -157,3 +157,19 @@ test('isolated Bridge regression tests avoid redundant main runner while mixed r
  assert.match(entry,/checkout SHA mismatch/);
  assert.match(entry,/^  workflow_dispatch:/m);
 });
+
+
+test('main Companion MCP and proposal lanes install runtime dependencies before executing Gen2-backed contracts',()=>{
+ const workflow=readFileSync(new URL('../.github/workflows/companion-main-contracts-ci.yml',import.meta.url),'utf8');
+ const install=workflow.indexOf("if(plan.mcp||plan.proposal||plan.cloudBridge)run('npm',['ci']);");
+ const runTests=workflow.indexOf("run(process.execPath,['--test',...tests]);");
+ assert.ok(install>=0,'MCP/proposal/cloud bridge lanes must install the lockfile');
+ assert.ok(runTests>install,'npm ci must run before Node loads MCP integration tests');
+ const mcp=selectMainPlan(['src/devices/companion-mcp-integration.js']);
+ assert.ok(mcp.mcp&&!mcp.proposal&&!mcp.cloudBridge);
+ const proposal=selectMainPlan(['tests/companion-proposal-capabilities.test.mjs']);
+ assert.ok(proposal.proposal&&!proposal.cloudBridge);
+ const bridge=selectMainPlan(['src/core/dev-bridge-auth.js']);
+ assert.ok(bridge.cloudBridge);
+ assert.match(workflow,/if\(plan\.cloudBridge\)run\('npm',\['run','check','--',\.\.\.plan\.syntax\]\);/);
+});
