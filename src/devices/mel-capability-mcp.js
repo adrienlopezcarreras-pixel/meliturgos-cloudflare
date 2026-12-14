@@ -3,7 +3,7 @@ import { createMcpCapabilityAdapter } from '../mcp/capability-adapter.js';
 import { runtimeCapabilityPermissions } from '../security/runtime-permissions.js';
 
 const MAX_BODY_BYTES = 256 * 1024;
-const PROTOCOL_VERSION = '2026-07-28';
+const PROTOCOL_VERSION = '2025-03-26';
 const CAPABILITY_SCOPE = 'mel:capabilities';
 const COMPANION_TOOL_NAMES = new Set([
   'mel_companion_status',
@@ -16,13 +16,13 @@ const COMPANION_TOOL_NAMES = new Set([
   'mel_halt',
 ]);
 
-function json(value, status = 200) {
+function json(value, status = 200, protocolVersion = PROTOCOL_VERSION) {
   return Response.json(value, {
     status,
     headers: {
       'cache-control': 'no-store',
       'content-type': 'application/json; charset=utf-8',
-      'mcp-protocol-version': PROTOCOL_VERSION,
+      'mcp-protocol-version': protocolVersion,
       'x-content-type-options': 'nosniff',
     },
   });
@@ -126,7 +126,10 @@ export async function dispatchMelCapabilityMcp(request, env, identity, companion
     }
   }
   if (result === null) return new Response(null, { status: 202, headers: { 'cache-control': 'no-store' } });
-  return json(result);
+  const negotiatedVersion = message.method === 'initialize'
+    ? result?.result?.protocolVersion
+    : request.headers.get('mcp-protocol-version');
+  return json(result, 200, typeof negotiatedVersion === 'string' ? negotiatedVersion : PROTOCOL_VERSION);
 }
 
 export const MEL_CAPABILITY_MCP_SCOPE = CAPABILITY_SCOPE;
