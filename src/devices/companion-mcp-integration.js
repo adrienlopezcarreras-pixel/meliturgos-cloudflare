@@ -97,6 +97,7 @@ export async function handleAuthenticatedCompanionMcp(
   // the already-verified bearer token to this in-process handler.
   // Each transport response retains the MCP version negotiated by the client.
   // Origin and Fetch Metadata checks are enforced inside the MEL dispatcher too.
+  // PowerShell and MEL OAuth providers are independent unless both scopes are requested.
   if (verified && Array.isArray(identity?.scopes) &&
       identity.scopes.includes(MEL_CAPABILITY_MCP_SCOPE)) {
     return dispatchMelCapabilityMcp(
