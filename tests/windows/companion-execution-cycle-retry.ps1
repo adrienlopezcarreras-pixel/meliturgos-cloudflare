@@ -60,7 +60,43 @@ try {
   $exhausted = Enter-ViaExecutionCycleWithRetry
   Assert-Test '05_MAX_FIVE_NATIVE_ATTEMPTS' ($script:MockAttempts -eq 5 -and $exhausted.attempts -eq 5)
   Assert-Test '06_FIVE_DISTINCT_ATTEMPT_IDS' (@($exhausted.attempt_ids | Select-Object -Unique).Count -eq 5)
-  Assert-Test '07_STABLE_CYCLE_ID' ($exhausted.cycle_id -match '^[a-f0-9]{32}$')
+  Assert-Test '07_STABLE_CYCLE_ID' ($exhausted.cycle_id -match '^[a-f0-9]{32}
+  Assert-Test '08_EXHAUSTION_TYPED_NOT_ADMITTED' ($exhausted.status -ceq 'CONTENTION_RETRY_EXHAUSTED' -and $exhausted.code -ceq 'MAX2_CONTENTION_RETRY_EXHAUSTED' -and $null -eq $exhausted.lease)
+  Assert-Test '09_EXACT_PROGRESSIVE_BACKOFF' (($script:RecordedDelays -join ',') -ceq '250,500,1000,2000')
+
+  # An access/path failure is not contention and must not enter the retry loop.
+  $script:MockAttempts = 0
+  $script:RecordedDelays = @()
+  function Enter-ViaExecutionCycle {
+    $script:MockAttempts++
+    $script:ViaExecutionCycleLastFailureCode = 'NATIVE_LOCK_UNAVAILABLE'
+    return $null
+  }
+  $unavailable = Enter-ViaExecutionCycleWithRetry
+  Assert-Test '10_UNAVAILABLE_FAILS_CLOSED_WITHOUT_RETRY' ($script:MockAttempts -eq 1 -and $unavailable.status -ceq 'UNAVAILABLE' -and $script:RecordedDelays.Count -eq 0)
+
+  # Contention followed by admission succeeds on the third acquisition.
+  $script:MockAttempts = 0
+  $script:RecordedDelays = @()
+  function Enter-ViaExecutionCycle {
+    $script:MockAttempts++
+    if ($script:MockAttempts -lt 3) {
+      $script:ViaExecutionCycleLastFailureCode = 'NATIVE_LOCK_CONTENTION'
+      return $null
+    }
+    $script:ViaExecutionCycleLastFailureCode = $null
+    return [pscustomobject]@{ marker='synthetic-lock-handle' }
+  }
+  $recovered = Enter-ViaExecutionCycleWithRetry
+  Assert-Test '11_CONTENTION_RECOVERS_ON_THIRD_ATTEMPT' ($recovered.status -ceq 'ACQUIRED' -and $recovered.attempts -eq 3 -and $script:MockAttempts -eq 3)
+  Assert-Test '12_RECOVERY_USES_ONLY_TWO_BACKOFFS' (($script:RecordedDelays -join ',') -ceq '250,500')
+  Assert-Test '13_RECOVERY_ATTEMPT_IDS_ARE_UNIQUE' (@($recovered.attempt_ids | Select-Object -Unique).Count -eq 3)
+
+  Write-Output ('COMPANION_EXECUTION_CYCLE_RETRY_TESTS=' + $script:passed + '/13')
+} finally {
+  if ([IO.File]::Exists($lanePath)) { [IO.File]::Delete($lanePath) }
+  if ([IO.File]::Exists($script:ResultJournal)) { [IO.File]::Delete($script:ResultJournal) }
+} -and $exhausted.logical_operation_id -ceq $exhausted.cycle_id)
   Assert-Test '08_EXHAUSTION_TYPED_NOT_ADMITTED' ($exhausted.status -ceq 'CONTENTION_RETRY_EXHAUSTED' -and $exhausted.code -ceq 'MAX2_CONTENTION_RETRY_EXHAUSTED' -and $null -eq $exhausted.lease)
   Assert-Test '09_EXACT_PROGRESSIVE_BACKOFF' (($script:RecordedDelays -join ',') -ceq '250,500,1000,2000')
 
