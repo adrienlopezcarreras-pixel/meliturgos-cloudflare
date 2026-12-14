@@ -43,6 +43,13 @@ export async function dispatchMelCapabilityMcp(request, env, identity, companion
   if (request.method !== 'POST') {
     return json({ error: 'METHOD_NOT_ALLOWED', code: 'METHOD_NOT_ALLOWED' }, 405);
   }
+  const origin = String(request.headers.get('origin') || '').trim();
+  if (origin && (!env?.MCP_ALLOWED_ORIGIN || origin !== env.MCP_ALLOWED_ORIGIN)) {
+    return json({ error: 'CROSS_ORIGIN_MCP_FORBIDDEN', code: 'CROSS_ORIGIN_MCP_FORBIDDEN' }, 403);
+  }
+  if (String(request.headers.get('sec-fetch-site') || '').toLowerCase() === 'cross-site') {
+    return json({ error: 'CROSS_ORIGIN_MCP_FORBIDDEN', code: 'CROSS_ORIGIN_MCP_FORBIDDEN' }, 403);
+  }
   if (identity?.authenticated !== true || identity?.owner !== true ||
       !Array.isArray(identity?.scopes) || !identity.scopes.includes(CAPABILITY_SCOPE)) {
     return json({ error: 'MEL_CAPABILITY_SCOPE_REQUIRED', code: 'MEL_CAPABILITY_SCOPE_REQUIRED' }, 403);
