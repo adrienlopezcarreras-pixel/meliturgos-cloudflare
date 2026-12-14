@@ -36,6 +36,56 @@ test('MCP integration fails closed when OAuth verifier throws', async () => {
   assert.ok(!(await response.text()).includes('SECRET'));
 });
 
+test('MEL CapabilityBus tools require their distinct OAuth scope and feature flag', async () => {
+  const request = new Request(env.MCP_RESOURCE_URL, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'tools/list' })
+  });
+  const denied = await handleAuthenticatedCompanionMcp(request, {
+    ...env, MELITURGOS_USER: 'owner', MEL_CAPABILITY_MCP_ENABLED: 'true'
+  }, owner(['companion:status']), callbacks);
+  assert.equal(denied.status, 200);
+  assert.deepEqual((await denied.json()).result.tools.map(tool => tool.name), ['mel_companion_status']);
+
+  const unavailable = await handleAuthenticatedCompanionMcp(request, {
+    ...env, MELITURGOS_USER: 'owner', MEL_CAPABILITY_MCP_ENABLED: 'false'
+  }, owner(['companion:status', 'mel:capabilities']), callbacks);
+  assert.equal(unavailable.status, 503);
+  assert.equal((await unavailable.json()).code, 'MEL_CAPABILITY_MCP_DISABLED');
+});
+
+test('separately consented MEL scope exposes the real CapabilityBus and executes through its gates', async () => {
+  const config = {
+    ...env,
+    MELITURGOS_USER: 'owner',
+    MEL_CAPABILITY_MCP_ENABLED: 'true',
+  };
+  const identity = owner(['companion:status', 'mel:capabilities']);
+  const listRequest = new Request(env.MCP_RESOURCE_URL, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 6, method: 'tools/list' })
+  });
+  const listed = await handleAuthenticatedCompanionMcp(listRequest, config, identity, callbacks);
+  assert.equal(listed.status, 200);
+  const names = (await listed.json()).result.tools.map(tool => tool.name);
+  assert.ok(names.includes('echo'));
+  assert.ok(names.includes('roadmap.read'));
+  assert.ok(names.length > 10);
+
+  const callRequest = new Request(env.MCP_RESOURCE_URL, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: {
+      name: 'echo', arguments: { value: 'MEL_CAPABILITY_MCP_OK' }
+    } })
+  });
+  const called = await handleAuthenticatedCompanionMcp(callRequest, config, identity, callbacks);
+  assert.equal(called.status, 200);
+  const response = await called.json();
+  assert.equal(response.result.isError, false);
+  assert.match(response.result.content[0].text, /MEL_CAPABILITY_MCP_OK/);
+});
+
 test('authenticated status-only owner receives no desktop-control tools', async () => {
   const response = await handleAuthenticatedCompanionMcp(request(), env, owner(['companion:status']), callbacks);
   assert.equal(response.status, 200);
