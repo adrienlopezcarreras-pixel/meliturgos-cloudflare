@@ -349,7 +349,7 @@ test('Evolution and Linux share one automatic campaign but retain separate exact
  for(const path of evolutionPaths)assert.ok(selectCampaigns([path]).evolution,path);
  const phase=entry.slice(entry.indexOf('      - name: Qualify Evolution inbox on exact source SHA'));
  assert.match(phase,/git worktree add --detach/);
-  assert.match(phase,/CI_HEAD: \\$\\{\\{ github\\.event\\.pull_request\\.head\\.sha \\|\\| github\\.sha \\}\\}/);
+  assert.match(phase,/CI_HEAD: \$\{\{ github.event.pull_request.head.sha \|\| github.sha \}\}/);
  assert.equal((phase.match(/test "\$\(git rev-parse HEAD\)" = "\$CI_HEAD"/g)||[]).length,2);
  for(const line of legacy.split('\n').map(l=>l.trim()).filter(l=>l.startsWith('node --check ')||l.startsWith('run: node --test ')||['run: npm ci','run: npm run check','run: npm test','run: node scripts/runtime-security-gate.mjs','git checkout -B candidate/evolution-pr-ci HEAD'].includes(l)))assert.ok(phase.includes(line.replace(/^run: /,'')),line);
  // A single Linux campaign plus the conditional, exact-SHA Windows Bridge proof.
