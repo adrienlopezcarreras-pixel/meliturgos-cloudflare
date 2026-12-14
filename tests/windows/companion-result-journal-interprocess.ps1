@@ -1035,6 +1035,9 @@ try {
     $script:ResultJournal = Join-Path $root 'demand-cycle-fixture.bin'
     $demandPath = $script:ResultJournal + '.lane-lock'
     $script:ProposalWakeSocket = @{State=[System.Net.WebSockets.WebSocketState]::Closed}
+    # The loop AST is executed without the preceding production initialization.
+    # Recreate the real throttle baseline so the first access-recovery probe runs.
+    $script:CompanionAccessRecoveryAt = [DateTime]::MinValue
     $script:SignedProposalActiveUntil = [DateTime]::MinValue
     $ParentPid = 0
     function Update-CompanionSupervision {}
@@ -1096,7 +1099,7 @@ try {
       if (-not $script:DemandReleased -or $script:DemandWaits -ne 1 -or
           $script:DemandDelay -ne $expectedDelay -or $script:DemandClaims -ne $expectedClaims -or
           $script:DemandRecoveryCalls -ne 1) {
-        throw "DEMAND_RETRY_CONTRACT_FAILED:$scenario"
+        throw ("DEMAND_RETRY_CONTRACT_FAILED:{0}:released={1};waits={2};delay={3};claims={4};recovery={5}" -f $scenario,$script:DemandReleased,$script:DemandWaits,$script:DemandDelay,$script:DemandClaims,$script:DemandRecoveryCalls)
       }
     }
     Write-Host 'PASS: six real-loop retry paths release the exclusive lease before waiting; no uncertain execution or action replay.'
