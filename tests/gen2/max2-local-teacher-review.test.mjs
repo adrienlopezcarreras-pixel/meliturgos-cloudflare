@@ -145,7 +145,7 @@ test('existing in-budget Teacher inputs stay identical and oversized mandatory e
  r.objective='"'.repeat(1500);
  assert.equal(buildLocalTeacherMessages(j),null);
 });
-async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer,terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null,receiptSlotBusy=false}={}){
+async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer,terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null,receiptSlotBusy=false,missingLaunchSha=false}={}){
  const db=sqliteD1();
  try{
   const at=Date.now(),canonical=new D1DevJobRepository(db),j=waiting();
@@ -175,6 +175,7 @@ async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=an
    updated_at:at,launch_approved_sha:sha,launch_gate_digest:'c'.repeat(64),source:'owner-ui'};
   const intent=makeMax2OneClickIntent(policy,control,at);
   if(withIntent)control.max2_one_click_intent=intent;
+  if(missingLaunchSha)control.launch_approved_sha=null; // Simulates a revoked/missing owner launch proof after intent creation.
   if(stop){control.paused=true;control.owner_stopped=true;}
   await db.prepare('INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,?,?)')
     .bind('mel-autonomy-control',at,'MAX_AUTONOMY',JSON.stringify(control)).run();
@@ -291,6 +292,18 @@ test('canonical local Teacher dispatches exactly one receipt-bound simulated Oll
  await f.db.prepare("UPDATE computer_commands SET session_id='wrong-session'").run();
  assert.equal(await verifyMax2LocalTeacherApprovalReceipt({env:f.env,job:j,intent:f.intent,policy:f.policy}),false);
 }));
+test('missing owner launch SHA is reported as an Owner intent block before any Teacher dispatch',()=>fixture(async f=>{
+ const out=await f.run();
+ assert.equal(out.code,'MAX2_LOCAL_TEACHER_OWNER_INTENT_REQUIRED',JSON.stringify(out));
+ assert.equal(out.advanced,false);
+ assert.equal(out.releaseAuthorized,false);
+ assert.equal(out.cloudFallbackAllowed,false);
+ assert.equal(f.dispatches(),0);
+ const saved=await f.canonical.get(f.job.id);
+ assert.equal(saved.status,'WAITING_TEACHER');
+ assert.equal(saved.result_json.max2_local_teacher_receipts,undefined);
+},{missingLaunchSha:true}));
+
 test('STOP and missing intent never dispatch; verified SHA drift archives request without losing mission',async()=>{
  for(const opts of [{stop:true},{withIntent:false},{head:'f'.repeat(40)}])await fixture(async f=>{
   const out=await f.run();
