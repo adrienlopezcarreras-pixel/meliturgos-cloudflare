@@ -298,6 +298,19 @@ async function requeueInvalidInspection({env,job,repository,runtimeLeaseOwner,si
  return {...wait('MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED'),kind:'LOCAL_TEACHER_STALE_ARCHIVED',advanced:true};
 }
 
+// Keep owner-fence failures distinct from device/model/CPU readiness failures.
+// Only bounded diagnostic codes are exposed; no device metadata or model payload.
+export function max2LocalTeacherReadinessBlock({authorized,readiness,expectedDeviceId}={}){
+ if(authorized!==true)return 'MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED';
+ if(readiness?.ok!==true){
+  const code=typeof readiness?.code==='string'?readiness.code:'';
+  return /^[A-Z0-9_:-]{1,120}$/.test(code)?code:'MAX2_LOCAL_TEACHER_COMPUTE_WAIT';
+ }
+ if(typeof expectedDeviceId!=='string'||readiness.device_id!==expectedDeviceId)
+  return 'MAX2_LOCAL_TEACHER_DEVICE_MISMATCH';
+ return null;
+}
+
 export async function runMax2LocalTeacherReview({env,job,repository,runtimeLeaseOwner,signal,fetchImpl=fetch}={}){
  const db=env?.DB;
  try{
@@ -357,11 +370,16 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
    if(saved?.status!=='QUEUED'||saved.result_json?.teacher_bridge!==null)return wait('MAX2_LOCAL_TEACHER_STALE_WRITE_UNVERIFIED');
    return {...wait('MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED'),kind:'LOCAL_TEACHER_STALE_ARCHIVED',advanced:true};
   }
+  async function readyState(j){
+   if(signal?.aborted)return {ok:false,code:'MAX2_LOCAL_TEACHER_ABORTED'};
+   if(!await authorized(j))return {ok:false,code:'MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED'};
+   const local=await readMax2LocalReadiness(env,{requirePinnedModel:true});
+   const code=max2LocalTeacherReadinessBlock({authorized:true,readiness:local,expectedDeviceId:spec.deviceId});
+   return {ok:code===null,code};
+  }
   async function ready(){
    const {j}=await current();
-   if(!await authorized(j))return false;
-   const local=await readMax2LocalReadiness(env,{requirePinnedModel:true});
-   return local.ok&&local.device_id===spec.deviceId&&!signal?.aborted;
+   return (await readyState(j)).ok;
   }
   // A retry is a new bounded review, never a replay of the old command.
   // Only an exact terminal row or an atomic NOT_SUBMITTED receipt can retire
@@ -502,7 +520,8 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
   const head=await readHead();
   if(!head)return wait('MAX2_LOCAL_TEACHER_CANDIDATE_UNVERIFIED');
   if(head!==identity.candidateSha)return archiveStale(initial.j,head);
-  if(!await ready())return wait('MAX2_LOCAL_TEACHER_COMPUTE_WAIT');
+  const initialReadiness=await readyState(initial.j);
+  if(!initialReadiness.ok)return wait(initialReadiness.code||'MAX2_LOCAL_TEACHER_COMPUTE_WAIT');
   const execute=createPeriodicCompanionReceiptStore(db,'ai').createExecutor({DB:db},{
     sourceSha:identity.workerSha,deviceId:spec.deviceId,timeoutMs:MAX2_LOCAL_INFERENCE_TIMEOUT_MS,
     beforeDispatch:async(receipt,{sessionId,planJson})=>{
