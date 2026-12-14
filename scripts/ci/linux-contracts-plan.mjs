@@ -1604,6 +1604,24 @@ export function selectMainSpecialized(changed,{files=[],unknown=false,allowNoMat
 export function selectMainQualification(changed,{files=[],unknown=false}={}){
  const specialized=selectMainSpecialized(changed,{files,unknown,allowNoMatch:true});
  const authenticated=selectAuthenticatedProofs(changed,{unknown,allowNoMatch:true});
+ const accessAuditChanged=!unknown&&Array.isArray(changed)&&changed.some(path=>mainAdditionalQualificationPaths.includes(path));
+ if(accessAuditChanged){
+  const family=families.find(row=>row.name==='gen2-44-observability-ci');
+  if(!family)throw Error('missing additional main qualification family gen2-44-observability-ci');
+  const tests=new Set([...specialized.tests,...family.tests,'tests/capability-inventory-gate.test.mjs']);
+  const syntax=new Set([...specialized.syntax,...family.syntax,'src/capabilities/owner-access-audit.js','src/core/orchestrator/gen2-runtime.js']);
+  return {
+   ...specialized,
+   families:[...specialized.families,'gen2-44-observability-ci'],
+   tests:[...tests].sort(),
+   syntax:[...syntax].sort(),
+   install:true,
+   check:true,
+   full:true,
+   npmAudit:true,
+   ...authenticated,
+  };
+ }
  if(specialized.families.length||authenticated.resource||authenticated.provider)return {...specialized,...authenticated};
  return {...selectMainSpecialized(changed,{files,unknown:true}),...selectAuthenticatedProofs(changed,{unknown:true})};
 }
