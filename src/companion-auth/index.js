@@ -195,8 +195,8 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
       if (capabilityScopeRequested && this.env.MEL_CAPABILITY_MCP_OAUTH_ENABLED !== 'true') {
         return Response.redirect(authorizationErrorRedirect(authRequest, 'invalid_scope'), 302);
       }
-      if (!authRequest.scope.includes(POWERSHELL_SCOPE) && !capabilityScopeRequested &&
-          githubLoginReady(this.env) && url.searchParams.get('prompt') !== 'consent') {
+      if (!authRequest.scope.includes(POWERSHELL_SCOPE) && githubLoginReady(this.env) &&
+          !capabilityScopeRequested && url.searchParams.get('prompt') !== 'consent') {
         const remember = await rememberConsentOptions(this.env);
         if (await api.isConsentRemembered(request, authRequest, remember)) {
           const grant = await hasMatchingGrant(api, authRequest, remember.subject);
