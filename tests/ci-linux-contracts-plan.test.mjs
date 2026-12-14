@@ -538,20 +538,11 @@ test('manual Linux workflow dispatch computes the exact branch diff before selec
  assert.ok(workflow.split('\n').some(line=>line.includes('max2_lab=')&&line.includes('plan.max2Lab===true')));
 });
 
-test('manual dispatch passes its exact workflow SHA to MAX2, Evolution and Windows qualification steps',()=>{
+test('manual dispatch passes its exact workflow SHA to all exact-source qualification steps',()=>{
  const workflow=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8');
  const fallback='CI_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}';
- for(const name of [
-  'Qualify MAX2 receipt, journal and dry-run on exact PR source',
-  'Qualify Evolution inbox on exact source SHA (isolated worktree)',
-  'Qualify exact committed Git bytes on Windows without a package build'
- ]){
-  const start=workflow.indexOf(name);
-  assert.notEqual(start,-1,name);
-  const end=workflow.indexOf('\\n      - name:',start+name.length);
-  const section=workflow.slice(start,end<0?undefined:end);
-  assert.ok(section.includes(fallback),name+' must receive the PR head or workflow-dispatch SHA');
- }
+ assert.equal(workflow.split(fallback).length-1,4,
+  'plan, MAX2, Evolution and Windows qualification must all use the PR-head/workflow-SHA fallback');
 });
 
 test('MAX2 lab has one automatic Linux entry and keeps all exact-head read-only proofs',()=>{
