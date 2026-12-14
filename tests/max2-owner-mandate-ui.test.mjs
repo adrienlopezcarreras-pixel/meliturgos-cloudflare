@@ -181,7 +181,7 @@ test('mandate discovery distinguishes blockers without selecting any mission',as
     [s=>s.control.max2_cutover={jobId:'job-1'},/Mandat MAX2 déjà présent/],
     [s=>s.control.repair={jobId:'job-1'},/Réparation MAX2/],
     [s=>s.control.repair_invalid=true,/Réparation MAX2/],
-    [s=>s.runtime_configuration.sha_match=false,/SHA de lancement non confirmé/],
+    [s=>s.runtime_configuration.sha_match=false,/SHA du Worker déployé non confirmé/],
   ]){
     const s=readyState();mutate(s);
     const f=uiFixture({state:s});await f.el('melFullMax2Mandate').onclick();
