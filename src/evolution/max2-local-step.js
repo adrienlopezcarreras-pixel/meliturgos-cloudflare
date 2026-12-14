@@ -116,6 +116,7 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
   if(!await localReady())return wait('MAX2_LOCAL_COMPUTE_WAIT');
   const store=createPeriodicCompanionReceiptStore(db,'ai');
   const execute=store.createExecutor({DB:db},{sourceSha:op.workerSha,deviceId:op.deviceId,timeoutMs:MAX2_LOCAL_INFERENCE_TIMEOUT_MS,
+   retryPreAdmissionContention:true,
    beforeDispatch:async(receipt,{sessionId,planJson})=>{
     if(receipt.device_id!==op.deviceId||receipt.action!=='sovereignty.ai.invoke'||!await localReady())return false;
     const plan=JSON.parse(planJson), p=plan.steps?.[0]?.payload;
