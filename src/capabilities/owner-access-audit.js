@@ -59,7 +59,7 @@ async function statusRows(runtime, provider, connectorIds, owner) {
 }
 
 /**
- * Read-only, secret-free access inventory for MEL.
+ * Non-destructive, secret-free access inventory for MEL.
  *
  * It distinguishes owner permissions, OAuth app configuration, stored
  * connector credentials, connected Pipedream accounts, and registered
@@ -74,7 +74,7 @@ export function registerOwnerAccessAuditCapability(bus, { env = {}, pipedreamRun
     category: 'diagnostic',
     version: '1.0.0',
     provider: 'core',
-    description: 'Builds a read-only, secret-free inventory of effective owner permissions, Google/Microsoft/Yahoo OAuth connection state, live Pipedream linked apps, GitHub/Cloudflare configuration and CapabilityBus permission/health gates.',
+    description: 'Builds a non-destructive, secret-free inventory of effective owner permissions, Google/Microsoft/Yahoo OAuth connection state, live Pipedream linked apps, GitHub/Cloudflare configuration and CapabilityBus permission/health gates. Existing OAuth vault access may ensure its D1 tables exist; it never creates, refreshes, changes or revokes credentials.',
     input_schema: {
       type: 'object',
       properties: {
@@ -231,7 +231,7 @@ export function registerOwnerAccessAuditCapability(bus, { env = {}, pipedreamRun
         permission_blocked: missingPermissionRecords.slice(0, 40),
         health_is_live_probe: false,
       },
-      interpretation: 'A stored OAuth credential is not proof of a successful provider API call. Pipedream connected_apps are read from its live accounts endpoint. CapabilityBus health values are registration/last-known state unless a separate capability probe is executed. No credentials, tokens, passwords or account IDs are returned.',
+      interpretation: 'A stored OAuth credential is not proof of a successful provider API call. Pipedream connected_apps are read from its live accounts endpoint. CapabilityBus health values are registration/last-known state unless a separate capability probe is executed. No credentials, tokens, passwords or account IDs are returned. OAuth vault readers may execute idempotent CREATE TABLE IF NOT EXISTS checks when the vault schema has not yet been initialized; existing token and grant rows are never changed.',
     };
   });
 }
