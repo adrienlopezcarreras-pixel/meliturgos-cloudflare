@@ -1,4 +1,5 @@
 import { createDefaultCapabilityBus } from '../../capabilities/default-bus.js';
+import { registerOwnerAccessAuditCapability } from '../../capabilities/owner-access-audit.js';
 import { registerAutonomyCapabilities } from '../../capabilities/autonomy-capabilities.js';
 import { registerMentorCapabilities } from '../../capabilities/mentor-capabilities.js';
 import { registerCapabilityAuditCapability } from '../../capabilities/capability-audit-capability.js';
@@ -99,6 +100,7 @@ export function createGen2Runtime({ audit, env = {} } = {}) {
   registerRecoveryDrillCapability(bus, env);
   registerPatrimonyCompareCapability(bus);
   registerColdStandbyCapability(bus, env);
+  registerOwnerAccessAuditCapability(bus, { env, pipedreamRuntime });
   const plugins = new Map();
   const modules = new Map();
   const agents = new Map();
