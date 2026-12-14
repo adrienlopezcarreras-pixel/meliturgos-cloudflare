@@ -653,9 +653,9 @@ jobs:
         id: plan
         env:
           CI_EVENT: ${{ github.event_name }}
-          CI_BASE: ${{ github.event.pull_request.base.sha }}
-          CI_BASE_REF: ${{ github.event.pull_request.base.ref }}
-          CI_HEAD: ${{ github.event.pull_request.head.sha }}
+          CI_BASE: ${{ github.event.pull_request.base.sha || '' }}
+          CI_BASE_REF: ${{ github.event.pull_request.base.ref || 'main' }}
+          CI_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           CI_PR_NUMBER: ${{ github.event.pull_request.number }}
           CI_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         run: |
@@ -666,7 +666,17 @@ jobs:
           import {selectPlan,selectCampaigns,selectEvidenceCampaigns,bridgeExactPaths} from './scripts/ci/linux-contracts-plan.mjs';
           const manual=process.env.CI_EVENT==='workflow_dispatch';
           let changed=[];
-          if(!manual){
+          if(manual){
+            // A manual run on a PR branch still needs the exact source diff;
+            // otherwise the plan receives [] and silently skips branch-specific labs.
+            const head=process.env.CI_HEAD||process.env.GITHUB_SHA;
+            if(!/^[a-f0-9]{40}$/.test(head||'')) throw Error('missing exact manual HEAD SHA');
+            const baseRef=process.env.CI_BASE_REF||'main';
+            if(!/^[A-Za-z0-9._/-]{1,120}$/.test(baseRef)) throw Error('invalid manual base ref');
+            const mergeBase=execFileSync('git',['merge-base','origin/'+baseRef,head],{encoding:'utf8'}).trim();
+            if(!/^[a-f0-9]{40}$/.test(mergeBase)) throw Error('missing exact manual merge base');
+            changed=execFileSync('git',['diff','--name-only','--no-renames','-z',mergeBase+'...'+head],{maxBuffer:32*1024*1024}).toString().split('\0').filter(Boolean);
+          } else {
             for(const sha of [process.env.CI_BASE,process.env.CI_HEAD]){
               if(!/^[a-f0-9]{40}$/.test(sha||'')) throw Error('missing exact PR SHA');
             }
