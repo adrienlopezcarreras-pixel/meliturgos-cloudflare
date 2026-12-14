@@ -784,7 +784,7 @@ jobs:
         if: ${{ !cancelled() && steps.plan.outputs.max2_lab == 'true' }}
         timeout-minutes: 10
         env:
-          CI_HEAD: ${{ github.event.pull_request.head.sha }}
+          CI_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         shell: bash
         run: |
           set -euo pipefail
@@ -799,7 +799,7 @@ jobs:
         if: ${{ !cancelled() && steps.plan.outputs.evolution == 'true' }}
         timeout-minutes: 35
         env:
-          CI_HEAD: ${{ github.event.pull_request.head.sha }}
+          CI_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         shell: bash
         run: |
           set -euo pipefail
@@ -880,7 +880,7 @@ jobs:
       - name: Qualify exact committed Git bytes on Windows without a package build
         shell: pwsh
         env:
-          CI_HEAD: ${{ github.event.pull_request.head.sha }}
+          CI_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           if ($env:CI_HEAD.Length -ne 40 -or $env:CI_HEAD -cnotmatch '^[a-f0-9]+$' -or (git rev-parse HEAD) -cne $env:CI_HEAD) { throw 'BRIDGE_WINDOWS_SHA_MISMATCH' }
           node --test tests/exact-candidate-snapshot.test.mjs
