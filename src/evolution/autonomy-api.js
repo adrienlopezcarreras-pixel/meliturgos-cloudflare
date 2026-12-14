@@ -547,6 +547,8 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
     const body = await request.clone().json().catch(() => ({}));
     const enabled = body?.enabled !== false;
     const max2Requested=Object.hasOwn(body||{},'max2_cutover');
+    if(max2Requested&&body.max2_cutover?.jobId!==MAX2_CANONICAL_JOB_ID)
+      return Response.json({ok:false,code:'MAX2_CANONICAL_JOB_MISMATCH'},{status:409,headers:{'cache-control':'no-store'}});
     const oneClickRequested=Object.hasOwn(body||{},'max2_one_click');
     const oneClickPolicy=oneClickRequested?readMax2OneClickPolicy(env):null;
     if(oneClickRequested&&(!enabled||body.max2_one_click!==true||max2Requested||!oneClickPolicy))
