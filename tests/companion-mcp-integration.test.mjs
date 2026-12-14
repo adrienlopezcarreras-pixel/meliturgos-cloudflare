@@ -109,6 +109,24 @@ test('separately consented MEL scope exposes the real CapabilityBus and executes
   assert.ok(names.includes('roadmap.read'));
   assert.ok(names.includes('mel_companion_status'));
   assert.ok(names.length > 10);
+  assert.equal(names.includes('gmail.messages.search'), false,
+    'Google read tools stay hidden when their MEL owner permission is absent');
+
+  const personalRequest = new Request(env.MCP_RESOURCE_URL, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 61, method: 'tools/list' })
+  });
+  const personal = await handleAuthenticatedCompanionMcp(
+    personalRequest, { ...config, MEL_OWNER_PERSONAL_AGENT: 'true' }, identity, callbacks
+  );
+  assert.equal(personal.status, 200);
+  const personalNames = (await personal.json()).result.tools.map(tool => tool.name);
+  for (const id of [
+    'gmail.messages.search', 'calendar.events.read', 'tasks.tasklists.read',
+    'drive.files.create', 'mail.messages.search', 'files.write'
+  ]) {
+    assert.ok(personalNames.includes(id), 'owner personal permission should expose ' + id);
+  }
 
   const callRequest = new Request(env.MCP_RESOURCE_URL, {
     method: 'POST', headers: { 'content-type': 'application/json' },
