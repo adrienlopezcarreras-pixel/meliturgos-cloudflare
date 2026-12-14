@@ -547,8 +547,6 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
     const body = await request.clone().json().catch(() => ({}));
     const enabled = body?.enabled !== false;
     const max2Requested=Object.hasOwn(body||{},'max2_cutover');
-    if(max2Requested&&!isMax2CanonicalJobId(body.max2_cutover?.jobId))
-      return Response.json({ok:false,code:'MAX2_CANONICAL_JOB_MISMATCH'},{status:409,headers:{'cache-control':'no-store'}});
     const oneClickRequested=Object.hasOwn(body||{},'max2_one_click');
     const oneClickPolicy=oneClickRequested?readMax2OneClickPolicy(env):null;
     if(oneClickRequested&&(!enabled||body.max2_one_click!==true||max2Requested||!oneClickPolicy))
@@ -565,6 +563,10 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
       return Response.json({ok:false,code:'MAX2_LOCAL_PUBLICATION_DISABLED'},{status:409,headers:{'cache-control':'no-store'}});
     if(max2Requested&&body.max2_cutover?.repairRevisionDigest!==undefined&&env.MEL_MAX2_REPAIR_RUNTIME_ENABLED!=='true')
       return Response.json({ok:false,code:'MAX2_REPAIR_RUNTIME_DISABLED'},{status:409,headers:{'cache-control':'no-store'}});
+    // Preserve the established feature-policy refusals above, then reject an
+    // invalid mission identity before any D1 lookup, review binding or launch.
+    if(max2Requested&&!isMax2CanonicalJobId(body.max2_cutover?.jobId))
+      return Response.json({ok:false,code:'MAX2_CANONICAL_JOB_MISMATCH'},{status:409,headers:{'cache-control':'no-store'}});
     // Bind the browser's reviewed control version to the POST, not only
     // to its preceding GET. The existing CAS still fences later changes.
     // Other explicit owner API callers retain the canonical grant checks.
