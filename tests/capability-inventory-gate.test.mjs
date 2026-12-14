@@ -91,6 +91,25 @@ test('owner access audit reports effective permissions and connected apps withou
     GOOGLE_OAUTH_CLIENT_SECRET: 'google-secret-fixture',
   };
   const pipedreamCalls = [];
+  const platformCalls = [];
+  const accessAuditFetchImpl = async (url, init = {}) => {
+    platformCalls.push({ url: String(url), method: init.method, authorization: init.headers?.authorization });
+    assert.equal(init.method, 'GET');
+    if (String(url) === 'https://api.github.com/user') return Response.json({ login: 'owner' });
+    if (String(url) === 'https://api.github.com/repos/owner/repo') {
+      return Response.json({ permissions: { pull: true, push: true, admin: true } });
+    }
+    if (String(url) === 'https://api.cloudflare.com/client/v4/user/tokens/verify') {
+      return Response.json({ success: true, result: { status: 'active' } });
+    }
+    if (String(url) === 'https://api.cloudflare.com/client/v4/accounts/account-fixture') {
+      return Response.json({ success: true, result: { id: 'account-fixture' } });
+    }
+    if (String(url) === 'https://api.cloudflare.com/client/v4/accounts/account-fixture/workers/scripts') {
+      return Response.json({ success: true, result: [] });
+    }
+    throw new Error('unexpected platform probe target');
+  };
   const pipedreamRuntime = {
     async status(owner, options) {
       pipedreamCalls.push({ owner, options });
@@ -102,8 +121,8 @@ test('owner access audit reports effective permissions and connected apps withou
       };
     },
   };
-  const bus = createGen2Runtime({ env, pipedreamRuntime }).bus;
-  const result = await bus.execute('access.audit', { probe_pipedream: true }, {
+  const bus = createGen2Runtime({ env, pipedreamRuntime, accessAuditFetchImpl }).bus;
+  const result = await bus.execute('access.audit', { probe_pipedream: true, probe_platform_access: true }, {
     owner: 'owner', permissions: [], requestId: 'owner-access-audit-test',
   });
   assert.equal(result.schema, 'mel.access.audit/v1');
@@ -118,6 +137,16 @@ test('owner access audit reports effective permissions and connected apps withou
   assert.ok(result.permission_policy.effective_permissions.includes('browser.control'));
   assert.equal(result.platform_access.github_token_configured, true);
   assert.equal(result.platform_access.cloudflare_token_configured, true);
+  assert.equal(result.platform_access.probed, true);
+  assert.equal(result.platform_access.github_live.status, 'AUTHENTICATED_REPOSITORY_ACCESS');
+  assert.equal(result.platform_access.github_live.repository_push_permission, true);
+  assert.equal(result.platform_access.github_live.write_permission_verified, true);
+  assert.equal(result.platform_access.cloudflare_live.status, 'ACTIVE_ACCOUNT_ACCESS');
+  assert.equal(result.platform_access.cloudflare_live.token_active, true);
+  assert.equal(result.platform_access.cloudflare_live.account_access, true);
+  assert.equal(result.platform_access.cloudflare_live.worker_scripts_read, true);
+  assert.equal(result.platform_access.cloudflare_live.write_permission_verified, false);
+  assert.equal(platformCalls.length, 5);
   assert.equal(result.oauth_app_configuration.google, true);
   assert.equal(result.mcp_bridge.capability_scope_feature_enabled, false);
   assert.equal(result.mcp_bridge.resource_url_configured, false);
@@ -136,16 +165,22 @@ test('owner access audit reports effective permissions and connected apps withou
 test('owner access audit can produce a no-network snapshot and labels OAuth as unprobed', async () => {
   let calls = 0;
   const pipedreamRuntime = { async status() { calls += 1; throw new Error('must not probe'); } };
+  const accessAuditFetchImpl = async () => { calls += 1; throw new Error('platform probes must remain disabled'); };
   const bus = createGen2Runtime({
     env: { MELITURGOS_USER: 'owner', MEL_OWNER_PERSONAL_AGENT: 'true' },
     pipedreamRuntime,
+    accessAuditFetchImpl,
   }).bus;
-  const result = await bus.execute('access.audit', { probe_pipedream: false }, {
+  const result = await bus.execute('access.audit', { probe_pipedream: false, probe_platform_access: false }, {
     owner: 'owner', permissions: [], requestId: 'owner-access-audit-no-network',
   });
   assert.equal(calls, 0);
   assert.equal(result.pipedream.probed, false);
   assert.equal(result.pipedream.status, 'NOT_PROBED_BY_REQUEST');
+  assert.equal(result.platform_access.probed, false);
+  assert.equal(result.platform_access.github_live.status, 'NOT_PROBED_BY_REQUEST');
+  assert.equal(result.platform_access.cloudflare_live.status, 'NOT_PROBED_BY_REQUEST');
+  assert.equal(calls, 0, 'disabled external probes must produce no provider requests');
   assert.equal(result.capability_bus.health_is_live_probe, false);
   assert.ok(result.oauth_connections.every(row => row.status === 'DB_UNAVAILABLE'));
 });

@@ -57,6 +57,17 @@ It does not return tokens, client secrets, passwords or account IDs. A configure
 
 The existing production MEL configuration sets `MEL_OWNER_PERSONAL_AGENT=true` and `CAPABILITY_PERMISSIONS=browser.control`. The personal-agent policy adds owner permissions for Gmail read/draft/send, Calendar and Tasks read/write/delete, Google Drive read/write/delete, Microsoft mail read/send/move, Microsoft files read/write/delete, roadmap write and D1 read. This bridge does not add those permissions; it exposes the effective policy already configured in MEL. Individual capabilities remain subject to their own provider connection and runtime health.
 
+## Live platform access checks
+
+The Gen2 `access.audit` capability optionally accepts `probe_platform_access: true`. It performs only bounded HTTPS GET requests:
+
+- GitHub: `GET /user` and `GET /repos/{owner}/{repo}`; returns authenticated identity status, repository access and the API's push/admin permission booleans when present.
+- Cloudflare: token verification, account read, and Workers Scripts list read for the configured account. This proves token activity and the specific read endpoints only; it does not prove deployment or write permissions.
+
+Responses are reduced to boolean/status fields. No provider response body, account identifier, token, or secret is returned. Request bodies are never sent. Redirects are disabled, requests time out, and response bodies are bounded to 256 KiB. Set `probe_platform_access: false` or omit the flag for a configuration-only report with no GitHub/Cloudflare network calls.
+
+These probes are not a substitute for attempting a real write in an approved staging environment. Write access must not be inferred from a valid token or read access.
+
 ## Limits
 
 This provides parity with MEL's *currently configured and authorized CapabilityBus*, not automatic parity with every ChatGPT connector. A service that is not connected/configured in MEL remains unavailable. Disabling the MEL flag leaves the existing Companion status/control/PowerShell routes available according to their own scopes; it does not switch them off. Per-capability permissions and approval policies remain authoritative. Credential setup, external OAuth consent and production deployment are separate release steps.
