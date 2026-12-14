@@ -13,7 +13,10 @@ test('full mode exposes phone-only autonomy controls without replacing desktop l
   assert.match(html, /class="mobile-home-controls"/);
   assert.doesNotMatch(html, /id="mobileMaxAutonomy"/);
   assert.match(html, /<header class="top">[\s\S]*?<button id="melFullMax"[^>]*>Lancer MAX2<\/button>[\s\S]*?<\/header>/);
-  assert.doesNotMatch(html, /id="(?:melFullMax2Mandate|mobileMax2Mandate|max2MandateDialog)"/);
+  assert.match(html, /id="melFullMax2Mandate"[^>]*>Mandat local Teacher MAX2<\/button>/);
+  assert.match(html, /id="max2MandateDialog"/);
+  assert.match(html, /mountMax2Mandate\(document,jfetch,loadAutonomy\)/);
+  assert.match(html, /MAX2_MANDATE_SOURCE/);
   assert.match(html, /id="mobileStartCycle"/);
   assert.match(html, /id="mobilePauseAutonomy"/);
   assert.doesNotMatch(html, /id="mobileResumeAutonomy"/);
