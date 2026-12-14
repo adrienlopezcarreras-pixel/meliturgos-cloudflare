@@ -121,16 +121,21 @@ internal static class ViaLocalActionJournalSmoke
 
     static void RunImmediateActionReceiptEncoder()
     {
-        long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        const long issued=1796820000000L;
         var completed=new ViaLocalImmediateActionReceiptV2(H('a'),H('b'),1,H('c'),H('d'),H('e'),
             new string('f',32),"completed",false,H('1'),H('2'),8,42,1,134000000000000000L,
-            H('3'),H('4'),H('5'),"LOCAL_ONLY",now);
+            H('3'),H('4'),H('5'),"LOCAL_ONLY",issued);
         byte[] canonical=completed.Canonical(7);
         string[] fields=Encoding.ASCII.GetString(canonical).Split('\n');
         Check(fields.Length==22&&fields[0]==ViaLocalImmediateActionReceiptV2.ProtocolName&&
             fields[8]=="completed"&&fields[9]=="false"&&fields[10]==H('1')&&fields[11]==H('2')&&
-            fields[12]=="8"&&fields[20]==now.ToString(System.Globalization.CultureInfo.InvariantCulture)&&fields[21]=="",
+            fields[12]=="8"&&fields[20]==issued.ToString(System.Globalization.CultureInfo.InvariantCulture)&&fields[21]=="",
             "IMMEDIATE_V2_RECEIPT_CANONICAL_FIELD_ORDER");
+        using(var sha=System.Security.Cryptography.SHA256.Create()) {
+            string digest=BitConverter.ToString(sha.ComputeHash(canonical)).Replace("-","").ToLowerInvariant();
+            Check(digest=="690c930e0723ed0c4d5d57d4aad3a84ae59da821a0b59ad2f2877b1315b8ca45",
+                "IMMEDIATE_V2_RECEIPT_GO_CSHARP_GOLDEN_SHA256");
+        }
         byte[] signature=new byte[64];for(int i=0;i<signature.Length;i++)signature[i]=(byte)i;
         byte[] frame=completed.Encode(signature,7);
         string wire=Encoding.ASCII.GetString(frame);
@@ -141,22 +146,22 @@ internal static class ViaLocalActionJournalSmoke
         foreach(string outcome in new[]{"busy","unavailable","denied"}) {
             var notAdmitted=new ViaLocalImmediateActionReceiptV2(H('a'),H('b'),1,H('c'),H('d'),H('e'),
                 new string('f',32),outcome,true,H('1'),"",8,42,1,134000000000000000L,
-                H('3'),H('4'),H('5'),"LOCAL_ONLY",now);
+                H('3'),H('4'),H('5'),"LOCAL_ONLY",issued);
             Check(notAdmitted.Canonical(7).Length>0,"IMMEDIATE_V2_RECEIPT_"+outcome.ToUpperInvariant());
         }
         Reject(()=>completed.Canonical(8),"IMMEDIATE_V2_RECEIPT_REVISION_NOT_ADVANCED");
         var missingEffect=new ViaLocalImmediateActionReceiptV2(H('a'),H('b'),1,H('c'),H('d'),H('e'),
             new string('f',32),"completed",false,H('1'),"",8,42,1,134000000000000000L,
-            H('3'),H('4'),H('5'),"LOCAL_ONLY",now);
+            H('3'),H('4'),H('5'),"LOCAL_ONLY",issued);
         Reject(()=>missingEffect.Canonical(7),"IMMEDIATE_V2_RECEIPT_COMPLETED_REQUIRES_EFFECT");
         var falseBusy=new ViaLocalImmediateActionReceiptV2(H('a'),H('b'),1,H('c'),H('d'),H('e'),
             new string('f',32),"busy",false,H('1'),"",8,42,1,134000000000000000L,
-            H('3'),H('4'),H('5'),"LOCAL_ONLY",now);
+            H('3'),H('4'),H('5'),"LOCAL_ONLY",issued);
         Reject(()=>falseBusy.Canonical(7),"IMMEDIATE_V2_RECEIPT_BUSY_REQUIRES_NEVER_ADMITTED");
         Reject(()=>completed.Encode(new byte[63],7),"IMMEDIATE_V2_RECEIPT_SIGNATURE_P1363_LENGTH");
         var zeroEffect=new ViaLocalImmediateActionReceiptV2(H('a'),H('b'),1,H('c'),H('d'),H('e'),
             new string('f',32),"completed",false,H('1'),new string('0',64),8,42,1,134000000000000000L,
-            H('3'),H('4'),H('5'),"LOCAL_ONLY",now);
+            H('3'),H('4'),H('5'),"LOCAL_ONLY",issued);
         Reject(()=>zeroEffect.Canonical(7),"IMMEDIATE_V2_RECEIPT_ZERO_EFFECT_REJECTED");
     }
 
