@@ -1,6 +1,7 @@
 import { MAX2_CANONICAL_JOB_ID, isMax2CanonicalJobId, isMax2CanonicalMission } from '../src/evolution/max2-canonical-mission.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import {max2DraftIdentity,buildMax2LocalMandate,discoverMax2MandateMission,matchesMax2MandateReceipt,readMax2OllamaManifestInventory,matchesMax2MandateReadback,mountMax2Mandate,MAX2_MANDATE_SOURCE,MAX2_MANDATE_MARKUP} from '../src/pages/max2-owner-mandate-ui.js';
 import {normalizeMax2CutoverRequest,sealMax2OwnerCutover} from '../src/evolution/max2-owner-cutover.js';
 test('MAX2 retries explicit pre-admission contention without introducing reserved slots or uncertain replays', async()=>{
