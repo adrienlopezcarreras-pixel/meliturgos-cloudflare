@@ -13,23 +13,25 @@ const resource = 'https://meliturgos.adrien-lopezcarreras.workers.dev/mcp';
 const previewResource = 'https://meliturgos-preview.adrien-lopezcarreras.workers.dev/mcp';
 const issuer = 'https://mel-companion-auth.adrien-lopezcarreras.workers.dev';
 
-const oauth = new OAuthAuthorizationServer({
-  issuer,
-  resources: [resource, previewResource],
-  scopesSupported: ['companion:status', 'companion:control', 'offline_access'],
-  clientIdMetadataDocumentEnabled: true
-});
+const MEL_CAPABILITY_MCP_SCOPE = 'mel:capabilities:full';
+const capabilityResource = 'https://meliturgos.adrien-lopezcarreras.workers.dev/mcp/capabilities';
+const previewCapabilityResource = 'https://meliturgos-preview.adrien-lopezcarreras.workers.dev/mcp/capabilities';
 
-// The standard provider never advertises PowerShell. A separate configuration
-// exposes the scope only after the operator enables this feature explicitly.
-const powerShellOAuth = new OAuthAuthorizationServer({
-  issuer,
-  resources: [resource, previewResource],
-  scopesSupported: ['companion:status', 'companion:control', 'offline_access', POWERSHELL_SCOPE],
-  clientIdMetadataDocumentEnabled: true
-});
+// Publish only resource families whose operator-controlled feature flags are on.
+// Desktop-control and PowerShell grants remain separate from general capabilities.
 function oauthFor(env) {
-  return env?.COMPANION_MCP_POWERSHELL_ENABLED === 'true' ? powerShellOAuth : oauth;
+  const powerShellEnabled = env?.COMPANION_MCP_POWERSHELL_ENABLED === 'true';
+  const capabilityEnabled = env?.MEL_CAPABILITY_MCP_OAUTH_ENABLED === 'true';
+  const resources = [resource, previewResource];
+  const scopesSupported = ['companion:status', 'companion:control', 'offline_access'];
+  if (powerShellEnabled) scopesSupported.push(POWERSHELL_SCOPE);
+  if (capabilityEnabled) {
+    resources.push(capabilityResource, previewCapabilityResource);
+    scopesSupported.push(MEL_CAPABILITY_MCP_SCOPE);
+  }
+  return new OAuthAuthorizationServer({
+    issuer, resources, scopesSupported, clientIdMetadataDocumentEnabled: true
+  });
 }
 
 async function continueToGitHub(api, request, env, headers, previousGrantId) {
@@ -75,6 +77,12 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
           headers.set('Cache-Control', 'no-store');
           return new Response(null, { status: 302, headers });
         }
+        if (original.scope.includes(MEL_CAPABILITY_MCP_SCOPE) &&
+            this.env.MEL_CAPABILITY_MCP_OAUTH_ENABLED !== 'true') {
+          headers.set('Location', authorizationErrorRedirect(original, 'invalid_scope'));
+          headers.set('Cache-Control', 'no-store');
+          return new Response(null, { status: 302, headers });
+        }
         stage = 'github_token_exchange';
         const token = await exchangeGitHubCode(url.searchParams.get('code'), data?.codeVerifier, this.env);
         stage = 'github_owner_verification';
@@ -115,7 +123,11 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
         if (form.get('decision') === 'approve' || powerShellDecision) {
           if (!githubLoginReady(this.env)) return new Response('Owner authentication is not configured', { status: 503 });
           try {
-            const remember = powerShellDecision ? undefined : await rememberConsentOptions(this.env);
+            const capabilityScopeRequested = approved.request.scope.includes(MEL_CAPABILITY_MCP_SCOPE);
+            if (capabilityScopeRequested && this.env.MEL_CAPABILITY_MCP_OAUTH_ENABLED !== 'true')
+              return new Response('MEL capabilities permission is unavailable', { status: 403 });
+            const remember = powerShellDecision || capabilityScopeRequested
+              ? undefined : await rememberConsentOptions(this.env);
             const approved = await api.approveConsent(request, String(form.get('handle') || ''), { remember });
             if (approved.request.scope.includes(POWERSHELL_SCOPE) !== powerShellDecision)
               return new Response('Consent does not match request', { status: 403 });
@@ -162,7 +174,12 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
         console.info('companion_oauth_request', authRequest.scope.includes(POWERSHELL_SCOPE)
           ? 'powershell_requested' : 'powershell_not_requested');
       }
-      if (!authRequest.scope.includes(POWERSHELL_SCOPE) && githubLoginReady(this.env) && url.searchParams.get('prompt') !== 'consent') {
+      const capabilityScopeRequested = authRequest.scope.includes(MEL_CAPABILITY_MCP_SCOPE);
+      if (capabilityScopeRequested && this.env.MEL_CAPABILITY_MCP_OAUTH_ENABLED !== 'true') {
+        return Response.redirect(authorizationErrorRedirect(authRequest, 'invalid_scope'), 302);
+      }
+      if (!authRequest.scope.includes(POWERSHELL_SCOPE) && !capabilityScopeRequested &&
+          githubLoginReady(this.env) && url.searchParams.get('prompt') !== 'consent') {
         const remember = await rememberConsentOptions(this.env);
         if (await api.isConsentRemembered(request, authRequest, remember)) {
           const grant = await hasMatchingGrant(api, authRequest, remember.subject);

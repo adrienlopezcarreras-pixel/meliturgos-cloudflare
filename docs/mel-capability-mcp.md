@@ -1,0 +1,39 @@
+# MEL — General CapabilityBus MCP
+
+## Purpose
+
+This is a distinct, owner-authenticated MCP resource for the registered MEL CapabilityBus inventory. It is deliberately separate from the /mcp Windows Companion surface.
+
+## Authorization
+
+- Production resource: https://meliturgos.adrien-lopezcarreras.workers.dev/mcp/capabilities.
+- Preview resource: https://meliturgos-preview.adrien-lopezcarreras.workers.dev/mcp/capabilities.
+- Dedicated OAuth scope: mel:capabilities:full, issued only when MEL_CAPABILITY_MCP_OAUTH_ENABLED=true.
+- OAuth tokens must belong to the configured immutable GitHub owner, target the exact resource, be unexpired and include both companion:status and mel:capabilities:full.
+- The scope is never inferred from Companion desktop control or the PowerShell scope. Capability calls do not automatically grant Windows input.
+- The owner OAuth consent is not remembered for this full-capability scope; a fresh explicit consent is required.
+
+## Execution
+
+The transport builds the permission set from the server-side CapabilityBus registry for the authenticated owner. It does not accept permissions from client arguments. Calls are delegated to the canonical MCP adapter and CapabilityBus.execute, retaining per-capability authorization, input/output schema validation, health checks, approval gates, idempotency and audit logging. Approval-gated tools still require their existing explicit capability approval; the OAuth scope itself does not bypass that gate.
+
+Connector OAuth/API credentials are separate. A visible tool is not proof that its external provider has been connected or that its environment binding is present. Every connector must retain its own least-privilege scopes, health checks and explicit owner authorization. Missing credentials/bindings fail closed.
+
+## Activation gates
+
+The committed defaults are intentionally disabled:
+
+- MEL_CAPABILITY_MCP_HTTP_ENABLED=false
+- MEL_CAPABILITY_MCP_OAUTH_ENABLED=false
+
+Before enabling either setting in a staging environment:
+
+1. Provision and verify the dedicated OAuth authorization Worker, its GitHub OAuth App, owner binding, KV namespace, OAuth secrets and private AUTH_SERVER service binding.
+2. Run focused MCP, OAuth, permission and full candidate CI tests.
+3. Enable the OAuth scope only in staging and complete a browser-bound consent using the correct owner account.
+4. Verify unauthorized, wrong-owner, expired, wrong-audience and status-only tokens are refused.
+5. Connect an MCP client using the exact resource URL and verify tools/list, a harmless read capability, an approval-gated write denial, and a separately approved write.
+6. Verify connector health and per-service OAuth scopes independently.
+7. Only then consider the HTTP resource flag. Production release remains governed by the canonical release workflow; no code change alone enables it.
+
+The existence of this route is not proof of an active ChatGPT connection or of every provider account being authorized.

@@ -45,6 +45,7 @@ import { getChatGPTImportStatus, recordChatGPTCollectorCoverage } from "./persis
 import { maybeHandleWaveshareTerminalApi } from "./devices/waveshare-terminal-api.js";
 import { maybeHandleComputerApi, windowsCompanionRecentlyOpen } from "./devices/computer-companion-api.js";
 import { dispatchCompanionMcpWithSignedProposals } from "./devices/companion-mcp-integration.js";
+import { dispatchMelCapabilityMcp } from "./devices/mel-capability-mcp-integration.js";
 import { maybeHandleAndroidCompanionApi } from "./devices/android-companion-api.js";
 import { enforceHttpAuthPolicy } from "./security/http-auth-policy.js";
 import { acceptContingencyProbe } from './continuity/contingency-probe-inbox.js';
@@ -497,6 +498,16 @@ async function fetchResolvedRequest(request, env, ctx) {
              path === "/.well-known/oauth-protected-resource" ||
              path === "/.well-known/oauth-protected-resource" + resource.pathname)) {
           return dispatchCompanionMcpWithSignedProposals(request, env);
+        }
+      }
+      // General CapabilityBus MCP is separate from Companion desktop control.
+      if (env?.MEL_CAPABILITY_MCP_HTTP_ENABLED === "true") {
+        let capabilityResource = null;
+        try { capabilityResource = new URL(env.MEL_CAPABILITY_MCP_RESOURCE_URL); } catch {}
+        if (capabilityResource?.protocol === "https:" && url.origin === capabilityResource.origin &&
+            (path === capabilityResource.pathname ||
+             path === "/.well-known/oauth-protected-resource" + capabilityResource.pathname)) {
+          return dispatchMelCapabilityMcp(request, env);
         }
       }
       const authPolicyResponse = enforceHttpAuthPolicy(request, env);
