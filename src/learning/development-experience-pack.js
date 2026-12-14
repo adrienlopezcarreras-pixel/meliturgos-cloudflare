@@ -2095,4 +2095,23 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "quality": 1,
     "created_at": 1794509000000
 }),
-]);
+  Object.freeze({
+    "id": "bootstrap-companion-capability-oauth-fresh-consent-20261214",
+    "source": "chatgpt-teacher",
+    "domain": "oauth-security",
+    "task": "Preserve explicit fresh consent for every CapabilityBus OAuth scope, including legacy scopes retained during migration.",
+    "input": "The authorization Worker supports two generations of CapabilityBus permissions: the legacy mel:capabilities scope and the new mel:capabilities:full scope, each controlled by an independent feature flag.",
+    "before": "Exclude only the new scope from remembered-consent shortcuts, or let the legacy scope inherit an old remembered grant because it uses a historical feature flag.",
+    "after": "Treat each CapabilityBus scope as a separately owner-consented permission. Exclude both legacy and full scopes from remembered-consent shortcuts, enforce each independent feature flag at authorization parsing, approval and callback boundaries, and keep both flags disabled in production and Preview until dedicated resources are provisioned.",
+    "rationale": "A scope rename or audience migration must not inherit previous consent or silently expand access. Every CapabilityBus permission must remain explicit, independently gated and reversible.",
+    "tests": [
+      "PR #3957 exact HEAD 10749af6a7a81844ba1d65335b35ab65dfe31d13: Linux Contracts CI #49384160990 SUCCESS; oauth-contract 127 PASS, release-scope 8 PASS and Workerd 3 PASS.",
+      "Companion resource stage read-only contract #49384160989 SUCCESS; deployment preflight stages are skipped for pull_request events.",
+      "LoRA runtime contract #49384161082 SUCCESS.",
+      "Static assertions verify both scopes are excluded from remembered consent and both Preview flags remain false."
+    ],
+    "tags": ["oauth", "consent", "capabilitybus", "scope-migration", "fail-closed", "preview"],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797279400000
+  }),]);

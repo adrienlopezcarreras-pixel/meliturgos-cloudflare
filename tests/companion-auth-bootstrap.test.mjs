@@ -167,20 +167,29 @@ test('new OAuth MCP entrypoint stays disabled without changing the existing nati
   assert.ok(melConfig.env.preview.services.some(item => item.binding === 'AUTH_SERVER' && item.service === 'mel-companion-auth'));
 });
 
-test('PowerShell OAuth is separately enabled, production-bound and requires fresh consent', () => {
-  assert.match(source, /const baseScopes = \['companion:status', 'companion:control', 'offline_access'\]/);
-  assert.match(source, /const oauth = new OAuthAuthorizationServer\(\{[\s\S]*?scopesSupported: baseScopes/);
-  assert.match(source, /const legacyCapabilityOAuth = new OAuthAuthorizationServer/);
-  assert.match(source, /scopesSupported: \[\.\.\.baseScopes, MEL_CAPABILITY_MCP_LEGACY_SCOPE\]/);
-  assert.match(source, /const capabilityOAuth = new OAuthAuthorizationServer\(\{ issuer, resources: capabilityResources/);
-  assert.match(source, /scopesSupported: \[\.\.\.baseScopes, MEL_CAPABILITY_MCP_SCOPE\]/);
-  assert.match(source, /const powerShellCapabilityOAuth = new OAuthAuthorizationServer/);
+test('PowerShell and both CapabilityBus OAuth scopes remain separate and require fresh consent', () => {
+  assert.match(source, /scopesSupported: \[\.\.\.baseScopes, POWERSHELL_SCOPE\]/);
+  assert.match(source, /const powerShellEnabled = env\?\.COMPANION_MCP_POWERSHELL_ENABLED === 'true'/);
+  assert.match(source, /return powerShellEnabled \? powerShellOAuth : oauth/);
+  assert.match(source, /legacyCapabilityEnabled = env\?\.MEL_CAPABILITY_MCP_ENABLED === 'true'/);
+  assert.match(source, /capabilityEnabled = env\?\.MEL_CAPABILITY_MCP_OAUTH_ENABLED === 'true'/);
+  assert.match(source, /if \(legacyCapabilityEnabled && powerShellEnabled\) return legacyCapabilityPowerShellOAuth/);
+  assert.match(source, /MEL_CAPABILITY_MCP_LEGACY_SCOPE = 'mel:capabilities'/);
+  assert.match(source, /MEL_CAPABILITY_MCP_SCOPE = 'mel:capabilities:full'/);
+  assert.match(source, /!legacyCapabilityScopeRequested && !capabilityScopeRequested && url\.searchParams\.get\('prompt'\) !== 'consent'/);
   assert.match(source, /powerShellAuthorizationAllowed\(this\.env, authRequest\)/);
   assert.match(source, /powerShellAuthorizationAllowed\(this\.env, approved\.request\)/);
   assert.match(source, /powerShellAuthorizationAllowed\(this\.env, original\)/);
-  assert.match(source, /!authRequest\.scope\.includes\(POWERSHELL_SCOPE\) && githubLoginReady/);
   assert.equal(config.vars.COMPANION_MCP_POWERSHELL_ENABLED, undefined);
   assert.equal(melConfig.vars.COMPANION_MCP_POWERSHELL_ENABLED, undefined);
+});
+
+test('Preview authorization explicitly disables the legacy and full CapabilityBus OAuth scopes', () => {
+  const previewAuth = JSON.parse(readFileSync(new URL('../wrangler.companion-auth-preview.jsonc', import.meta.url), 'utf8'));
+  assert.equal(previewAuth.vars.MEL_CAPABILITY_MCP_ENABLED, 'false');
+  assert.equal(previewAuth.vars.MEL_CAPABILITY_MCP_OAUTH_ENABLED, 'false');
+  assert.equal(previewAuth.vars.GITHUB_OAUTH_ENABLED, 'false');
+  assert.equal(previewAuth.vars.COMPANION_MCP_POWERSHELL_ENABLED, 'false');
 });
 
 
