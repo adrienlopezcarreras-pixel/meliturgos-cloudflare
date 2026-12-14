@@ -106,7 +106,11 @@ test('signed proposal polling runs inside the existing Companion supervision loo
   const start = asset.lastIndexOf('while (-not $script:MelExitRequested) {');
   assert.ok(start >= 0, 'main supervision loop missing');
   const loop = asset.slice(start);
-  const ordered = ['Update-CompanionSupervision', '$executionCycle = Enter-ViaExecutionCycle',
+  const ordered = ['Update-CompanionSupervision',
+    '$cycleAcquisition = Enter-ViaExecutionCycleWithRetry',
+    '$executionCycle = $cycleAcquisition.lease',
+    'if ($null -eq $executionCycle) {',
+    'continue',
     'Release-CompanionQueueBlockers',
     'Invoke-CompanionAccessRecovery',
     '$genericReceiptReady = Flush-CommandResult', '$signedReceiptReady = Flush-SignedProposalReceipt',
@@ -122,6 +126,12 @@ test('signed proposal polling runs inside the existing Companion supervision loo
     prior = pos;
   }
   assert.match(loop, /if \(\$null -eq \$executionCycle\) \{[^}]*continue\s*\}/);
+  const noLease = loop.slice(loop.indexOf('if ($null -eq $executionCycle) {'),
+    loop.indexOf('Release-CompanionQueueBlockers'));
+  assert.match(noLease, /MAX2_CONTENTION_RETRY_EXHAUSTED|execution_cycle_unavailable/);
+  assert.match(noLease, /continue/);
+  assert.doesNotMatch(noLease, /Invoke-MelJson -Path "\/api\/computer\/v1\/commands"/,
+    'an unacquired native lane must never reach command queue read/claim');
   const poll = asset.slice(asset.indexOf('function Poll-SignedProposalOnce'), asset.indexOf('function Get-ExpressUiSnapshot'));
   assert.match(poll, /Start-ViaExecutionIntent "signed" \(\[string\]\$proposal\.nonce\)\s+Invoke-SignedProposal/);
 });
