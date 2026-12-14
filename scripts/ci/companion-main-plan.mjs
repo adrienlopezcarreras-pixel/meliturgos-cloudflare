@@ -62,7 +62,7 @@ export function selectMainPlan(changed,{manual=false}={}){
  const matched=families.filter(f=>all||changed.some(p=>f.paths.some(g=>pathMatches(g,p))));
  const bridgeMatch=!manual&&(all||changed.some(p=>cloudBridgePaths.some(g=>pathMatches(g,p))));
  const accessAudit=!manual&&(all||changed.some(p=>accessAuditPaths.some(g=>pathMatches(g,p))));
- const unknown=!matched.length&&!bridgeMatch;
+ const unknown=!matched.length&&!bridgeMatch&&!accessAudit;
  const active=unknown?families:matched;
  const cloudBridge=!manual&&(bridgeMatch||unknown);
  const mcp=active.some(f=>f.name==='companion-mcp-readonly');
