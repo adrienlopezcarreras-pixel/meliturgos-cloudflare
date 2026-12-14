@@ -176,6 +176,7 @@ test('native Companion lane acquisition retries only proven pre-admission Window
   assert.match(assets, /NATIVE_LOCK_CONTENTION/);
   assert.match(assets, /MAX2_CONTENTION_RETRY_EXHAUSTED/);
   assert.match(assets, /nativeError -in \@\(32,33\)/);
+  assert.ok(assets.includes('$script:CommandQueueState = if ($cycleAcquisition.status -ceq "CONTENTION_RETRY_EXHAUSTED") { "execution_cycle_contention_retry_exhausted" } else { "execution_cycle_unavailable" }'));
   const acquire = assets.indexOf('$cycleAcquisition = Enter-ViaExecutionCycleWithRetry');
   const claim = assets.indexOf('Invoke-MelJson -Path "/api/computer/v1/commands"', acquire);
   assert.ok(acquire >= 0 && claim > acquire, 'native lane must be acquired before the queue claim/read');
