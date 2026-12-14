@@ -17,23 +17,38 @@ const MEL_CAPABILITY_MCP_SCOPE = 'mel:capabilities:full';
 const capabilityResource = 'https://meliturgos.adrien-lopezcarreras.workers.dev/mcp/capabilities';
 const previewCapabilityResource = 'https://meliturgos-preview.adrien-lopezcarreras.workers.dev/mcp/capabilities';
 
-// Publish only resource families whose operator-controlled feature flags are on.
-// Desktop-control and PowerShell grants remain separate from general capabilities.
-function oauthFor(env) {
-  const powerShellEnabled = env?.COMPANION_MCP_POWERSHELL_ENABLED === 'true';
-  const capabilityEnabled = env?.MEL_CAPABILITY_MCP_OAUTH_ENABLED === 'true';
-  const resources = [resource, previewResource];
-  const scopesSupported = ['companion:status', 'companion:control', 'offline_access'];
-  if (powerShellEnabled) scopesSupported.push(POWERSHELL_SCOPE);
-  if (capabilityEnabled) {
-    resources.push(capabilityResource, previewCapabilityResource);
-    scopesSupported.push(MEL_CAPABILITY_MCP_SCOPE);
-  }
-  return new OAuthAuthorizationServer({
-    issuer, resources, scopesSupported, clientIdMetadataDocumentEnabled: true
-  });
-}
+const oauth = new OAuthAuthorizationServer({
+  issuer,
+  resources: [resource, previewResource],
+  scopesSupported: ['companion:status', 'companion:control', 'offline_access'],
+  clientIdMetadataDocumentEnabled: true
+});
 
+// Preserve the established Companion OAuth instances and scope contract.
+const powerShellOAuth = new OAuthAuthorizationServer({
+  issuer,
+  resources: [resource, previewResource],
+  scopesSupported: ['companion:status', 'companion:control', 'offline_access', POWERSHELL_SCOPE],
+  clientIdMetadataDocumentEnabled: true
+});
+const capabilityOAuth = new OAuthAuthorizationServer({
+  issuer,
+  resources: [capabilityResource, previewCapabilityResource],
+  scopesSupported: ['companion:status', MEL_CAPABILITY_MCP_SCOPE],
+  clientIdMetadataDocumentEnabled: true
+});
+const powerShellCapabilityOAuth = new OAuthAuthorizationServer({
+  issuer,
+  resources: [capabilityResource, previewCapabilityResource],
+  scopesSupported: ['companion:status', MEL_CAPABILITY_MCP_SCOPE, POWERSHELL_SCOPE],
+  clientIdMetadataDocumentEnabled: true
+});
+function oauthFor(env) {
+  const capabilityEnabled = env?.MEL_CAPABILITY_MCP_OAUTH_ENABLED === 'true';
+  if (capabilityEnabled && env?.COMPANION_MCP_POWERSHELL_ENABLED === 'true') return powerShellCapabilityOAuth;
+  if (capabilityEnabled) return capabilityOAuth;
+  return env?.COMPANION_MCP_POWERSHELL_ENABLED === 'true' ? powerShellOAuth : oauth;
+}
 async function continueToGitHub(api, request, env, headers, previousGrantId) {
   const pkce = await createGitHubPkcePair();
   const upstream = await api.beginUpstream(request, {
@@ -123,12 +138,14 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
         if (form.get('decision') === 'approve' || powerShellDecision) {
           if (!githubLoginReady(this.env)) return new Response('Owner authentication is not configured', { status: 503 });
           try {
+            // The grant scope is stored behind the browser-bound consent handle.
+            // Avoid remembered consent while the optional full-capability scope is enabled.
+            const remember = powerShellDecision || this.env.MEL_CAPABILITY_MCP_OAUTH_ENABLED === 'true'
+              ? undefined : await rememberConsentOptions(this.env);
+            const approved = await api.approveConsent(request, String(form.get('handle') || ''), { remember });
             const capabilityScopeRequested = approved.request.scope.includes(MEL_CAPABILITY_MCP_SCOPE);
             if (capabilityScopeRequested && this.env.MEL_CAPABILITY_MCP_OAUTH_ENABLED !== 'true')
               return new Response('MEL capabilities permission is unavailable', { status: 403 });
-            const remember = powerShellDecision || capabilityScopeRequested
-              ? undefined : await rememberConsentOptions(this.env);
-            const approved = await api.approveConsent(request, String(form.get('handle') || ''), { remember });
             if (approved.request.scope.includes(POWERSHELL_SCOPE) !== powerShellDecision)
               return new Response('Consent does not match request', { status: 403 });
             if (!approved.request.scope.includes('companion:status')) {
