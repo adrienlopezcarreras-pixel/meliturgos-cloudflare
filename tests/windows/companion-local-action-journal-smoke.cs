@@ -76,11 +76,11 @@ internal static class ViaLocalActionJournalSmoke
             Reject(()=>ViaLocalImmediateActionRequestV2.ReadFrame(truncated,16),"IMMEDIATE_V2_READ_TRUNCATED");
         using(var empty=new System.IO.MemoryStream(new byte[]{10}))
             Reject(()=>ViaLocalImmediateActionRequestV2.ReadFrame(empty,16),"IMMEDIATE_V2_READ_EMPTY");
-        using(var over=new System.IO.MemoryStream(new byte[]{(byte)'a',(byte)'b',(byte)'c',(byte)'d',10}))
-            Reject(()=>ViaLocalImmediateActionRequestV2.ReadFrame(over,4),"IMMEDIATE_V2_READ_OVERSIZE");
+        using(var overStream=new System.IO.MemoryStream(new byte[]{(byte)'a',(byte)'b',(byte)'c',(byte)'d',10}))
+            Reject(()=>ViaLocalImmediateActionRequestV2.ReadFrame(overStream,4),"IMMEDIATE_V2_READ_OVERSIZE");
         Check(ViaLocalImmediateActionRequestV2.PipeName==@"\\.\pipe\VIA.Companion.ImmediateActivation.v2"&&
-            ViaLocalImmediateActionRequestV2.PipeName!=ViaLocalStatusIpc.PipeName&&
-            ViaLocalImmediateActionRequestV2.PipeName!=ViaLocalActionReceiptContract.PipeName,
+            ViaLocalImmediateActionRequestV2.PipeName!=@"\\.\pipe\VIA.Companion.LocalStatus.v1"&&
+            ViaLocalImmediateActionRequestV2.PipeName!=@"\\.\pipe\VIA.Companion.LocalActionReceipt.v1",
             "IMMEDIATE_V2_PIPE_DEDICATED");
         Check(parsed.Phase=="BEFORE"&&parsed.Challenge==before.Challenge,"IMMEDIATE_V2_WIRE_ROUNDTRIP");
         string wire=Encoding.ASCII.GetString(beforeFrame);
