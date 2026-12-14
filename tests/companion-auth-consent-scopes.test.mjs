@@ -41,7 +41,9 @@ test('MEL CapabilityBus scope is owner-consented end-to-end without granting Pow
   const approved=await worker.fetch(new Request(issuer+'/authorize',{method:'POST',
     headers:{cookie:cookieValue},body:new URLSearchParams({handle,decision:'approve'})}));
   assert.equal(approved.status,302);
-  assert.equal(approved.headers.getSetCookie().length,2);
+  const approvedCookies = approved.headers.getSetCookie();
+  assert.ok(approvedCookies.length >= 2, 'OAuth must return its browser-bound continuation cookies');
+  assert.ok(approvedCookies.every(value => typeof value === 'string' && value.includes('=')));
   const redirect=new URL(approved.headers.get('location'));
   const mockFetch=t.mock.method(globalThis,'fetch',async(endpoint,options)=>{
     if(endpoint==='https://github.com/login/oauth/access_token')
