@@ -1,4 +1,4 @@
-import { MAX2_CANONICAL_JOB_ID } from '../evolution/max2-canonical-mission.js';
+import { MAX2_CANONICAL_JOB_ID, isMax2CanonicalJobId } from '../evolution/max2-canonical-mission.js';
 // Browser-side owner review only. The server remains the sole grant authority.
 export function max2DraftIdentity(response) {
   const d=response?.draft;
@@ -8,7 +8,7 @@ export function max2DraftIdentity(response) {
      response.executionPolicy!=='LOCAL_ONLY'||response.activation_authorized!==false||
      response.provider_invocation_attempted!==false||d?.schema!=='mel.max2.cutover-request/v1'||
      d.confirm!==false||d.executionPolicy!=='LOCAL_ONLY'||d.localPublication!==false||
-     d.jobId!==MAX2_CANONICAL_JOB_ID||!sha(d.candidateSha)||!sha(d.workerSha)||!id(d.teacherRequestId)||
+     !isMax2CanonicalJobId(d.jobId)||!sha(d.candidateSha)||!sha(d.workerSha)||!id(d.teacherRequestId)||
      !id(response.device_id)||response.profile!=='light'||
      !Number.isSafeInteger(response.owner_control_version)||response.owner_control_version<1) return null;
   return {jobId:d.jobId,candidateSha:d.candidateSha,workerSha:d.workerSha,
@@ -45,7 +45,7 @@ export function discoverMax2MandateMission(state) {
   const admission=state.max2_local_admission;
   const jobs=state.active_jobs;
   const job=Array.isArray(jobs)&&jobs.length===1?jobs[0]:null;
-  const canonicalJobId=job?.requested_by==='mel-autonomy'&&job.id===MAX2_CANONICAL_JOB_ID
+  const canonicalJobId=job?.requested_by==='mel-autonomy'&&isMax2CanonicalJobId(job.id)
     ?MAX2_CANONICAL_JOB_ID:null;
   const wait=(note,retry=false)=>({jobId:null,canonicalJobId,note,retry});
   if(control?.repair||control?.repair_invalid)
