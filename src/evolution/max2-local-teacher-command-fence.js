@@ -10,7 +10,7 @@ import {AUTONOMY_RUNTIME_LEASE_KEY} from './autonomy-runtime-lease.js';
 import {SINGLE_FLIGHT_AUTONOMY_JOB_SQL} from './provider-exhaustion-rotation.js';
 import {MAINTENANCE_FENCE_ID} from '../maintenance/maintenance-gate.js';
 import {planSha256} from '../portability/atomic-dispatch.mjs';
-import {evaluateQueuedOptionalComputeClaim,supportsMax2ObservedCpuGuard,isTransientPinnedLocalAiClaimDelay} from '../devices/companion-compute-admission.js';
+import {evaluateQueuedOptionalComputeClaim,supportsMax2ObservedCpuGuard} from '../devices/companion-compute-admission.js';
 
 const NOW_SQL="(CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER))";
 const sha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
@@ -19,6 +19,15 @@ const id=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,180}$/.test(v);
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const denied=code=>({matched:true,ok:false,required:true,code,sql:'',bindings:[]});
 const unbound=()=>({matched:false});
+
+// Preserve the exact native admission denial so the owner can distinguish
+// CPU pressure, RAM pressure, stale telemetry and profile/contract failures.
+// The outer claim path still uses isTransientPinnedLocalAiClaimDelay to defer
+// only its existing allowlisted, unclaimed transient cases.
+export function max2LocalTeacherComputeClaimCode(compute){
+ const code=typeof compute?.code==='string'?compute.code:'';
+ return /^[A-Z0-9_:-]{1,120}$/.test(code)?code:'MAX2_LOCAL_TEACHER_CPU_ADMISSION_REQUIRED';
+}
 
 // The only discovery key is the single-flight canonical job and its durable
 // receipt. Neither an untrusted plan field nor a guessed device id can select
@@ -99,8 +108,7 @@ export async function readMax2LocalTeacherCommandClaimFence({env,row,plan,now=Da
    return denied('MAX2_LOCAL_TEACHER_DEVICE_UNAVAILABLE');
   if(mode==='claim'){
    const compute=evaluateQueuedOptionalComputeClaim({plan,device,now});
-   if(!compute.ok)return denied(isTransientPinnedLocalAiClaimDelay({plan,device,code:compute.code,now})
-    ?'MAX2_LOCAL_TEACHER_COMPUTE_WAIT':'MAX2_LOCAL_TEACHER_CPU_ADMISSION_REQUIRED');
+   if(!compute.ok)return denied(max2LocalTeacherComputeClaimCode(compute));
   }else{
    // A running inference consumes the only light slot. Do not require
    // active_jobs=0 after the claim, but continue to verify owner consent.
