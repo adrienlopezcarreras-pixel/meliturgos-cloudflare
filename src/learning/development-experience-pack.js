@@ -2114,5 +2114,4 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "validated": true,
     "quality": 1,
     "created_at": 1797279400000
-  })
   }),]);
