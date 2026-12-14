@@ -19,8 +19,10 @@ const maxPreExecutionRetriesPerRequest=4;
 // Only these verified never-claimed outcomes get a separate bounded budget.
 // STOP, revoked authorization, signature/model errors and unknown failures do not.
 const preExecutionCodes=new Set(['MAX2_LOCAL_TEACHER_EXPIRED_NOT_CLAIMED',
- 'MAX2_LOCAL_TEACHER_COMPUTE_WAIT','LOCAL_AI_COMPUTE_BUSY','LOCAL_AI_PC_CPU_BUSY',
- 'LOCAL_AI_INSUFFICIENT_FREE_RAM','LOCAL_AI_COMPUTE_TELEMETRY_STALE']);
+ 'MAX2_LOCAL_TEACHER_COMPUTE_WAIT','LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE',
+ 'LOCAL_AI_COMPUTE_TELEMETRY_STALE','LOCAL_AI_COMPUTE_TELEMETRY_MISSING','LOCAL_AI_COMPUTE_TELEMETRY_INVALID',
+ 'LOCAL_AI_COMPUTE_BUSY','LOCAL_AI_PC_CPU_BUSY','LOCAL_AI_PC_PRIORITY',
+ 'LOCAL_AI_INSUFFICIENT_FREE_RAM','LOCAL_AI_ENGINE_OFFLINE']);
 export function isMax2TeacherPreExecutionFailure(reason,proof){
  return reason==='TERMINAL_FAILURE'&&proof?.claimedAt===null&&
   Number.isSafeInteger(proof.createdAt)&&proof.createdAt>0&&
