@@ -732,6 +732,7 @@ export const families = [
   "name": "gen2-44-observability-ci",
   "paths": [
     "src/capabilities/capability-bus.js",
+    "src/capabilities/owner-access-audit.js",
     "src/core/orchestrator/gen2-runtime.js",
     "src/diagnostics/health-dashboard.js",
     "src/diagnostics/runtime-observability.js",
@@ -745,11 +746,13 @@ export const families = [
     "tests/gen2/runtime-observability.test.mjs",
     "tests/gen2/health-dashboard.test.mjs",
     "tests/system-readiness.test.mjs",
+    "tests/capability-inventory-gate.test.mjs",
     "tests/capability-permissions-enforcement.test.mjs",
     "tests/runtime-diagnostics-capabilities.test.mjs"
   ],
   "syntax": [
     "src/capabilities/capability-bus.js",
+    "src/capabilities/owner-access-audit.js",
     "src/core/orchestrator/gen2-runtime.js",
     "src/diagnostics/health-dashboard.js",
     "src/diagnostics/runtime-observability.js",
@@ -1515,6 +1518,11 @@ export const mainSpecializedPaths = {
     "tests/release-shardvault-prep.test.mjs",
     "package.json",
     "package-lock.json"
+  ],
+  "gen2-44-observability-ci": [
+    "src/capabilities/owner-access-audit.js",
+    "src/core/orchestrator/gen2-runtime.js",
+    "tests/capability-inventory-gate.test.mjs"
   ],
   "companion-auth-bootstrap-ci": [
     "src/companion-auth/**",
