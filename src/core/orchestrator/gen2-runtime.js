@@ -57,7 +57,7 @@ function runtimeAuditSink(env = {}, override) {
  * Local composition root for integrated Gen2 proofs. Production adapters can
  * replace handlers, but all execution still crosses the same CapabilityBus.
  */
-export function createGen2Runtime({ audit, env = {}, pipedreamRuntime: injectedPipedreamRuntime = null } = {}) {
+export function createGen2Runtime({ audit, env = {}, pipedreamRuntime: injectedPipedreamRuntime = null, accessAuditFetchImpl = fetch } = {}) {
   let googleAccessTokenResolver = null;
   try {
     googleAccessTokenResolver = createGoogleAccessTokenResolver(env);
@@ -100,7 +100,7 @@ export function createGen2Runtime({ audit, env = {}, pipedreamRuntime: injectedP
   registerRecoveryDrillCapability(bus, env);
   registerPatrimonyCompareCapability(bus);
   registerColdStandbyCapability(bus, env);
-  registerOwnerAccessAuditCapability(bus, { env, pipedreamRuntime });
+  registerOwnerAccessAuditCapability(bus, { env, pipedreamRuntime, fetchImpl: accessAuditFetchImpl });
   const plugins = new Map();
   const modules = new Map();
   const agents = new Map();
