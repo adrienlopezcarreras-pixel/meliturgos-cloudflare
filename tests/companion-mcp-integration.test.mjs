@@ -37,18 +37,18 @@ test('MCP integration fails closed when OAuth verifier throws', async () => {
 });
 
 test('MEL CapabilityBus tools require their distinct OAuth scope and feature flag', async () => {
-  const request = new Request(env.MCP_RESOURCE_URL, {
+  const makeRequest = () => new Request(env.MCP_RESOURCE_URL, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'tools/list' })
   });
-  const denied = await handleAuthenticatedCompanionMcp(request, {
+  const denied = await handleAuthenticatedCompanionMcp(makeRequest(), {
     ...env, MELITURGOS_USER: 'owner', MEL_CAPABILITY_MCP_ENABLED: 'true'
   }, owner(['companion:status']), callbacks);
   assert.equal(denied.status, 200);
   assert.deepEqual((await denied.json()).result.tools.map(tool => tool.name), ['mel_companion_status']);
 
-  const unavailable = await handleAuthenticatedCompanionMcp(request, {
+  const unavailable = await handleAuthenticatedCompanionMcp(makeRequest(), {
     ...env, MELITURGOS_USER: 'owner', MEL_CAPABILITY_MCP_ENABLED: 'false'
   }, owner(['companion:status', 'mel:capabilities']), callbacks);
   assert.equal(unavailable.status, 503);
