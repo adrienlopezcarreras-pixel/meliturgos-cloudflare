@@ -40,16 +40,32 @@ function credentialsConfigured(env, provider) {
   return values.length > 0 && values.every(key => Boolean(clean(env?.[key], 2000)));
 }
 
-function connectorStatus(provider, connectorId, status) {
+function connectorStatus(provider, connectorId, status, manifest = null) {
   const scopes = Array.isArray(status?.scopes) ? status.scopes.map(scope => clean(scope, 500)).filter(Boolean) : [];
+  const requiredScopes = Array.isArray(manifest?.scopes?.required)
+    ? manifest.scopes.required.map(scope => clean(scope, 500)).filter(Boolean)
+    : [];
+  const missingRequiredScopes = requiredScopes.filter(scope => !scopes.includes(scope));
+  const credentialPresent = status?.authorized === true;
+  const expiresAt = Number.isFinite(Number(status?.expires_at)) ? Number(status.expires_at) : null;
+  const expired = expiresAt !== null && expiresAt <= Date.now();
   return {
     provider,
     connector_id: connectorId,
-    credential_present: status?.authorized === true,
+    credential_present: credentialPresent,
+    authorization_complete: credentialPresent && missingRequiredScopes.length === 0,
     token_source: status?.token_source || 'connector',
     granted_scopes: scopes,
-    expires_at: Number.isFinite(Number(status?.expires_at)) ? Number(status.expires_at) : null,
+    required_scopes: requiredScopes,
+    missing_required_scopes: missingRequiredScopes,
+    expires_at: expiresAt,
+    expired,
     refreshable: status?.refreshable === true,
+    token_state: !credentialPresent ? 'MISSING'
+      : missingRequiredScopes.length ? 'SCOPES_INCOMPLETE'
+        : expired && status?.refreshable === true ? 'EXPIRED_REFRESHABLE'
+          : expired ? 'EXPIRED'
+            : 'PRESENT',
   };
 }
 
@@ -58,12 +74,14 @@ async function statusRows(runtime, provider, connectorIds, owner) {
   for (const connectorId of connectorIds) {
     try {
       const status = await runtime.status(connectorId, { owner });
-      rows.push(connectorStatus(provider, connectorId, status));
+      const manifest = typeof runtime.manifest === 'function' ? runtime.manifest(connectorId) : null;
+      rows.push(connectorStatus(provider, connectorId, status, manifest));
     } catch (error) {
       rows.push({
         provider,
         connector_id: connectorId,
         credential_present: false,
+        authorization_complete: false,
         status: 'UNAVAILABLE',
         reason: safeCode(error, 'CONNECTOR_STATUS_UNAVAILABLE'),
       });
