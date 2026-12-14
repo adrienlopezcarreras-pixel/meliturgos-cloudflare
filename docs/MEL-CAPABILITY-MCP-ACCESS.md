@@ -17,7 +17,7 @@ All of these must succeed:
 5. The individual capability is enabled and healthy, and its declared permissions are present in `CAPABILITY_PERMISSIONS` or the already-defined `MEL_OWNER_PERSONAL_AGENT=true` policy.
 6. Existing capability schema validation, approval policy, audit, connector health and provider-specific authorization succeed.
 
-The scope is not a wildcard grant and does not confer `companion:control` or `companion:powershell`. Those remain distinct OAuth scopes. A capability with a required per-call approval is not automatically approved by OAuth; this adapter deliberately sends an empty `approvedCapabilities` list.
+The scope is not a wildcard grant and does not confer `companion:control` or `companion:powershell`. Those remain distinct OAuth scopes. A capability with a required per-call approval is not automatically approved by OAuth. The MCP bridge always supplies an empty `approvedCapabilities` list and ignores caller-supplied approval headers; those operations remain refused until separately approved through MEL's trusted owner workflow.
 
 ## Safe activation procedure
 
@@ -30,7 +30,7 @@ Before activation, deploy the exact reviewed source to a staging environment and
 - Consent denial and owner mismatch: both must fail.
 - Authenticated status-only token: no MEL CapabilityBus tools.
 - Owner token with only `mel:capabilities`: MCP tools list/call is allowed, but each tool remains subject to CapabilityBus checks.
-- The bridge forwards the existing trusted per-capability approval header unchanged into MEL's approval gate; no approval is inferred from OAuth.
+- The bridge never accepts per-capability approval from MCP request headers or tool arguments. OAuth scope and possession of the owner token cannot self-approve a protected operation.
 - Missing runtime permission, unhealthy capability, and explicit approval requirement: execution must be refused.
 - Feature-flag rollback: remove `mel:capabilities` from metadata and authorization provider discovery while preserving existing Companion status/control and PowerShell policy.
 
