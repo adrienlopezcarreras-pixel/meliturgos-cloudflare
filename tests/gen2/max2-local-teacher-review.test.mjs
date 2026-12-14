@@ -679,6 +679,10 @@ test('local Teacher readiness preserves owner, device and exact local compute bl
   'LOCAL_AI_CPU_GUARD_ENGINE_REQUIRED');
  assert.equal(max2LocalTeacherReadinessBlock({authorized:true,readiness:{ok:false,code:'LOCAL_AI_COMPUTE_TELEMETRY_STALE'},expectedDeviceId:'pc-1'}),
   'LOCAL_AI_COMPUTE_TELEMETRY_STALE');
+ assert.equal(max2LocalTeacherReadinessBlock({authorized:true,readiness:{ok:false,code:'LOCAL_COMPUTE_DISABLED'},expectedDeviceId:'pc-1'}),
+  'LOCAL_COMPUTE_DISABLED');
+ assert.equal(max2LocalTeacherReadinessBlock({authorized:true,readiness:{ok:false,code:'PERMISSION_GRANT_REQUIRED'},expectedDeviceId:'pc-1'}),
+  'PERMISSION_GRANT_REQUIRED');
  assert.equal(max2LocalTeacherReadinessBlock({authorized:true,readiness:{ok:true,device_id:'pc-2'},expectedDeviceId:'pc-1'}),
   'MAX2_LOCAL_TEACHER_DEVICE_MISMATCH');
  assert.equal(max2LocalTeacherReadinessBlock({authorized:true,readiness:{ok:true,device_id:'pc-1'},expectedDeviceId:'pc-1'}),null);
