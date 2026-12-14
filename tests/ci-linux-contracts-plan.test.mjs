@@ -569,7 +569,7 @@ test('MAX2 lab has one automatic Linux entry and keeps all exact-head read-only 
  assert.ok(entry.includes('bash "$GITHUB_WORKSPACE/scripts/ci/run-max2-receipt-lab.sh" "$CI_HEAD"'));
  assert.ok(legacy.includes('bash scripts/ci/run-max2-receipt-lab.sh "$GITHUB_SHA"'));
  assert.ok(script.includes('npm ci --ignore-scripts --no-audit --no-fund'));
- const coreCommand=script.split('\\n').map(line=>line.trimStart()).find(line=>line.startsWith('env -u MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS node --test '));
+ const coreCommand=script.split(/\\r?\\n/).map(line=>line.trimStart()).find(line=>line.startsWith('env -u MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS node --test '));
   assert.ok(coreCommand,'dedicated receipt lab must run its explicit MAX2 core suite');
   const coreTests=coreCommand.slice('env -u MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS node --test '.length).trim().split(/\\s+/);
   assert.equal(coreTests.length,25,'all 25 exact MAX2 lab regression files must be run');
