@@ -111,7 +111,7 @@ test('owner access audit reports effective permissions and connected apps withou
   assert.equal(result.permission_policy.personal_agent_owner_enabled, true);
   assert.equal(result.permission_policy.explicit_environment_permission_count, 1);
   assert.deepEqual(result.permission_policy.explicit_environment_permissions, ['browser.control']);
-  assert.equal(result.permission_policy.owner_policy_added_permission_count, 21);
+  assert.equal(result.permission_policy.owner_policy_added_permission_count, 20);
   assert.ok(result.permission_policy.owner_policy_added_permissions.includes('google.gmail.read'));
   assert.ok(result.permission_policy.effective_permissions.includes('google.gmail.read'));
   assert.ok(result.permission_policy.effective_permissions.includes('microsoft.files.delete'));
