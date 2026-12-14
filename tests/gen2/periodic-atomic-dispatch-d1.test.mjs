@@ -318,7 +318,7 @@ async function insertFixtureCompanion(){
 }
 
 test('MAX2 reservation retries once after exact expired peer receipt recovery',async()=>{
-  await fixture();
+  await db.batch([db.prepare('DELETE FROM computer_commands'),db.prepare('DELETE FROM mel_sovereignty_runtime_state')]);
   const readAi=await insertAiReservation({expired:true});
   await insertFixtureCompanion();
   const execute=createPeriodicCompanionReceiptStore(db,'source_control').createExecutor({DB:db},{
@@ -337,7 +337,7 @@ test('MAX2 reservation retries once after exact expired peer receipt recovery',a
 });
 
 test('MAX2 does not retry through a live peer receipt reservation',async()=>{
-  await fixture();
+  await db.batch([db.prepare('DELETE FROM computer_commands'),db.prepare('DELETE FROM mel_sovereignty_runtime_state')]);
   const readAi=await insertAiReservation({expired:false});
   await insertFixtureCompanion();
   const execute=createPeriodicCompanionReceiptStore(db,'source_control').createExecutor({DB:db},{
