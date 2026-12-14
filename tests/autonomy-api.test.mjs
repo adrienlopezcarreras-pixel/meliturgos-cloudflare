@@ -443,6 +443,10 @@ test('authenticated MAX2 initial cutover draft uses only exact local evidence an
   {headers:auth?{authorization:authHeader()}: {}}),env,opts);
  assert.equal((await read(MAX2_CANONICAL_JOB_ID,false)).status,401);assert.equal(queries.length,0);
  assert.equal((await read('bad id')).status,400);assert.equal(queries.length,0);
+ const wrongGet=await read('mel-autonomy-roadmap-proof-mel-mem-07-e1796999434456-11');
+ assert.equal(wrongGet.status,409);
+ assert.equal((await wrongGet.json()).code,'MAX2_CANONICAL_JOB_MISMATCH');
+ assert.equal(queries.length,0,'a different roadmap job must be refused before D1 lookup');
  let response=await read(),body=await response.json();
  assert.equal(response.status,200,JSON.stringify(body));assert.equal(body.code,'MAX2_INITIAL_CUTOVER_DRAFT');
  assert.equal(body.draft.confirm,false);assert.equal(body.draft.jobId,MAX2_CANONICAL_JOB_ID);assert.equal(body.draft.candidateSha,candidate);
@@ -465,6 +469,10 @@ test('authenticated MAX2 initial cutover draft uses only exact local evidence an
  const post=(version,grant=cutover)=>maybeHandleAutonomyApi(new Request('http://mel/api/gen2/autonomy/max',{
   method:'POST',headers:{authorization:authHeader(),'content-type':'application/json'},
   body:JSON.stringify({enabled:true,max2_reviewed_owner_control_version:version,max2_cutover:grant})}),env,opts);
+ const beforeWrongPost=queries.length;
+ body=await(await post(1,{...cutover,jobId:'mel-autonomy-roadmap-proof-mel-mem-07-e1796999434456-11'})).json();
+ assert.equal(body.code,'MAX2_CANONICAL_JOB_MISMATCH');
+ assert.equal(queries.length,beforeWrongPost,'a non-canonical POST must be refused before D1 lookup');
  body=await(await post(2)).json();assert.equal(body.code,'MAX2_REVIEW_CHANGED');
  body=await(await post(0)).json();assert.equal(body.code,'MAX2_REVIEW_BINDING_INVALID');
  metadata.local_compute_telemetry.cpu_percent=15;
