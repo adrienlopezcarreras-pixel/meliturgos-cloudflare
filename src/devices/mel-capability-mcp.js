@@ -1,0 +1,89 @@
+import { createGen2Runtime } from '../core/orchestrator/gen2-runtime.js';
+import { createMcpCapabilityAdapter } from '../mcp/capability-adapter.js';
+import { runtimeCapabilityPermissions } from '../security/runtime-permissions.js';
+
+const MAX_BODY_BYTES = 256 * 1024;
+const PROTOCOL_VERSION = '2026-07-28';
+const CAPABILITY_SCOPE = 'mel:capabilities';
+
+function json(value, status = 200) {
+  return Response.json(value, {
+    status,
+    headers: {
+      'cache-control': 'no-store',
+      'content-type': 'application/json; charset=utf-8',
+      'mcp-protocol-version': PROTOCOL_VERSION,
+      'x-content-type-options': 'nosniff',
+    },
+  });
+}
+
+/**
+ * Dispatch the authenticated owner's MEL CapabilityBus through MCP.
+ *
+ * The OAuth scope is a coarse entry gate only. Each tool still passes through
+ * MEL's existing CapabilityBus permission, schema, approval, health and audit
+ * checks. We intentionally do not synthesize per-capability approvals here.
+ * No token, credential, or capability permission is created by this module.
+ */
+export async function dispatchMelCapabilityMcp(request, env, identity) {
+  if (env?.MEL_CAPABILITY_MCP_ENABLED !== 'true') {
+    return json({ error: 'MEL_CAPABILITY_MCP_DISABLED', code: 'MEL_CAPABILITY_MCP_DISABLED' }, 503);
+  }
+  if (request.method !== 'POST') {
+    return json({ error: 'METHOD_NOT_ALLOWED', code: 'METHOD_NOT_ALLOWED' }, 405);
+  }
+  if (identity?.authenticated !== true || identity?.owner !== true ||
+      !Array.isArray(identity?.scopes) || !identity.scopes.includes(CAPABILITY_SCOPE)) {
+    return json({ error: 'MEL_CAPABILITY_SCOPE_REQUIRED', code: 'MEL_CAPABILITY_SCOPE_REQUIRED' }, 403);
+  }
+  const resource = String(env?.MCP_RESOURCE_URL || '');
+  if (!resource || request.url !== resource) {
+    return json({ error: 'MCP_RESOURCE_MISMATCH', code: 'MCP_RESOURCE_MISMATCH' }, 404);
+  }
+  const contentType = request.headers.get('content-type') || '';
+  if (!/^application\/json(?:\s*;|\s*$)/i.test(contentType)) {
+    return json({ error: 'MCP_JSON_REQUIRED', code: 'MCP_JSON_REQUIRED' }, 415);
+  }
+  const length = Number(request.headers.get('content-length') || 0);
+  if (Number.isFinite(length) && length > MAX_BODY_BYTES) {
+    return json({ error: 'MCP_BODY_TOO_LARGE', code: 'MCP_BODY_TOO_LARGE' }, 413);
+  }
+  let raw;
+  try { raw = await request.text(); }
+  catch { return json({ error: 'MCP_BODY_UNREADABLE', code: 'MCP_BODY_UNREADABLE' }, 400); }
+  if (new TextEncoder().encode(raw).byteLength > MAX_BODY_BYTES) {
+    return json({ error: 'MCP_BODY_TOO_LARGE', code: 'MCP_BODY_TOO_LARGE' }, 413);
+  }
+  let message;
+  try { message = JSON.parse(raw); }
+  catch { return json({ error: 'INVALID_JSON', code: 'INVALID_JSON' }, 400); }
+  if (!message || typeof message !== 'object' || Array.isArray(message) ||
+      message.jsonrpc !== '2.0' || typeof message.method !== 'string') {
+    return json({ error: 'INVALID_JSON_RPC', code: 'INVALID_JSON_RPC' }, 400);
+  }
+
+  const runtime = createGen2Runtime({ env });
+  const adapter = createMcpCapabilityAdapter({
+    bus: runtime.bus,
+    serverInfo: { name: 'mel-capabilities', version: '1.0.0' },
+    instructions: 'Authenticated owner access to MEL capabilities. Every operation remains subject to MEL permissions, approval gates, validation, audit and provider readiness.',
+    maxToolsPerPage: 100,
+    listTtlMs: 0,
+    cacheScope: 'private',
+  });
+  const context = {
+    owner: String(env.MELITURGOS_USER || ''),
+    permissions: runtimeCapabilityPermissions(env),
+    approvedCapabilities: [],
+    requestId: 'mcp-mel:' + String(message.id ?? crypto.randomUUID()).slice(0, 100),
+  };
+  if (!context.owner) {
+    return json({ error: 'MEL_OWNER_NOT_CONFIGURED', code: 'MEL_OWNER_NOT_CONFIGURED' }, 503);
+  }
+  const result = await adapter.handle(message, context);
+  if (result === null) return new Response(null, { status: 202, headers: { 'cache-control': 'no-store' } });
+  return json(result);
+}
+
+export const MEL_CAPABILITY_MCP_SCOPE = CAPABILITY_SCOPE;
