@@ -33,14 +33,14 @@ const powerShellOAuth = new OAuthAuthorizationServer({
 });
 const capabilityOAuth = new OAuthAuthorizationServer({
   issuer,
-  resources: [capabilityResource, previewCapabilityResource],
-  scopesSupported: ['companion:status', MEL_CAPABILITY_MCP_SCOPE],
+  resources: [resource, previewResource, capabilityResource, previewCapabilityResource],
+  scopesSupported: ['companion:status', 'companion:control', 'offline_access', MEL_CAPABILITY_MCP_SCOPE],
   clientIdMetadataDocumentEnabled: true
 });
 const powerShellCapabilityOAuth = new OAuthAuthorizationServer({
   issuer,
-  resources: [capabilityResource, previewCapabilityResource],
-  scopesSupported: ['companion:status', MEL_CAPABILITY_MCP_SCOPE, POWERSHELL_SCOPE],
+  resources: [resource, previewResource, capabilityResource, previewCapabilityResource],
+  scopesSupported: ['companion:status', 'companion:control', 'offline_access', POWERSHELL_SCOPE, MEL_CAPABILITY_MCP_SCOPE],
   clientIdMetadataDocumentEnabled: true
 });
 function oauthFor(env) {

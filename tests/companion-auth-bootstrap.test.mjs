@@ -115,6 +115,10 @@ test('GitHub OAuth client ID guard is enforced at every authorization boundary',
 });
 
 test('OAuth authorization server advertises Companion capabilities and refresh scope separately', () => {
+  assert.match(source, /resources: \[resource, previewResource\]/);
+  assert.match(source, /const capabilityOAuth = new OAuthAuthorizationServer\([\s\S]*?resources: \[resource, previewResource, capabilityResource, previewCapabilityResource\]/);
+  assert.match(source, /scopesSupported: \['companion:status', 'companion:control', 'offline_access', MEL_CAPABILITY_MCP_SCOPE\]/);
+  assert.match(source, /const powerShellCapabilityOAuth = new OAuthAuthorizationServer\([\s\S]*?POWERSHELL_SCOPE, MEL_CAPABILITY_MCP_SCOPE/);
   assert.match(source, /scopesSupported: \['companion:status', 'companion:control', 'offline_access'\]/);
 });
 
