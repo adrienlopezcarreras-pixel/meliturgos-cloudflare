@@ -47,7 +47,10 @@ function connectorStatus(provider, connectorId, status, manifest = null) {
     : [];
   const missingRequiredScopes = requiredScopes.filter(scope => !scopes.includes(scope));
   const credentialPresent = status?.authorized === true;
-  const expiresAt = Number.isFinite(Number(status?.expires_at)) ? Number(status.expires_at) : null;
+  const expiryValue = status?.expires_at;
+  const expiresAt = expiryValue === null || expiryValue === undefined
+    ? null
+    : Number.isFinite(Number(expiryValue)) ? Number(expiryValue) : null;
   const expired = expiresAt !== null && expiresAt <= Date.now();
   return {
     provider,
