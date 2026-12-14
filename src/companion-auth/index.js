@@ -34,12 +34,21 @@ const melCapabilityOAuth = new OAuthAuthorizationServer({
 const powerShellOAuth = new OAuthAuthorizationServer({
   issuer,
   resources: [resource, previewResource],
+  scopesSupported: [...baseScopes, POWERSHELL_SCOPE],
+  clientIdMetadataDocumentEnabled: true
+});
+const combinedCapabilityPowerShellOAuth = new OAuthAuthorizationServer({
+  issuer,
+  resources: [resource, previewResource],
   scopesSupported: [...baseScopes, 'mel:capabilities', POWERSHELL_SCOPE],
   clientIdMetadataDocumentEnabled: true
 });
 function oauthFor(env) {
-  if (env?.COMPANION_MCP_POWERSHELL_ENABLED === 'true') return powerShellOAuth;
-  if (env?.MEL_CAPABILITY_MCP_ENABLED === 'true') return melCapabilityOAuth;
+  const melEnabled = env?.MEL_CAPABILITY_MCP_ENABLED === 'true';
+  const powerShellEnabled = env?.COMPANION_MCP_POWERSHELL_ENABLED === 'true';
+  if (melEnabled && powerShellEnabled) return combinedCapabilityPowerShellOAuth;
+  if (powerShellEnabled) return powerShellOAuth;
+  if (melEnabled) return melCapabilityOAuth;
   return oauth;
 }
 
