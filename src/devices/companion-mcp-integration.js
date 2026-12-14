@@ -99,7 +99,8 @@ export async function handleAuthenticatedCompanionMcp(
   // Origin and Fetch Metadata checks are enforced inside the MEL dispatcher too.
   // PowerShell and MEL OAuth providers are independent unless both scopes are requested.
   // The standard provider remains limited to the shared status/control/refresh scopes.
-  if (verified && Array.isArray(identity?.scopes) &&
+  if (verified && env?.MEL_CAPABILITY_MCP_ENABLED === 'true' &&
+      Array.isArray(identity?.scopes) &&
       identity.scopes.includes(MEL_CAPABILITY_MCP_SCOPE)) {
     return dispatchMelCapabilityMcp(
       request, env, identity,
