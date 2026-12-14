@@ -79,6 +79,22 @@ test('main MCP and proposal push contracts share one runner with exact routing a
  assert.equal((entry.match(/runs-on:/g)||[]).length,1);assert.match(entry,/permissions:\n  contents: read/);assert.match(entry,/checkout SHA mismatch/);
 });
 
+test('Gen2 owner access audit installs locked dependencies and selects live access contracts',()=>{
+ const paths=['src/capabilities/owner-access-audit.js','src/core/orchestrator/gen2-runtime.js','tests/capability-inventory-gate.test.mjs'];
+ for(const path of paths){
+  const plan=selectMainPlan([path]);
+  assert.equal(plan.accessAudit,true,path);
+  assert.equal(plan.install,true,path);
+  assert.ok(plan.tests.includes('tests/capability-inventory-gate.test.mjs'),path);
+  assert.ok(plan.syntax.includes('src/capabilities/owner-access-audit.js'));
+  assert.ok(plan.syntax.includes('src/core/orchestrator/gen2-runtime.js'));
+  assert.ok(mainQualificationPaths.companion.includes(path),path);
+ }
+ const entry=readFileSync(new URL('../.github/workflows/companion-main-contracts-ci.yml',import.meta.url),'utf8');
+ assert.match(entry,/if\(plan\.install\)run\('npm',\['ci'\]\)/);
+ assert.match(entry,/if\(plan\.cloudBridge\)run\('npm',\['run','check','--',\.\.\.plan\.syntax\]\)/);
+});
+
 test('cloud bridge and Companion share one exact-main runner without losing manual gates',()=>{
  const read=name=>readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8');
  const entry=read('companion-main-contracts-ci'),legacy=read('cloud-bridge-auth-ci');
