@@ -28,12 +28,37 @@ Cette règle concerne uniquement l'acquisition du verrou Companion pour les opé
 
 ## Branchement runtime — état au 14 décembre 2026
 
-Le retry borné est maintenant raccordé au point de réservation atomique du broker de reçus Companion utilisé par les deux chemins MAX2 :
+### CAS du reçu partagé côté Worker
+
+Le retry borné est raccordé au point de réservation atomique du broker de reçus Companion utilisé par les deux chemins MAX2 :
 - `src/evolution/max2-local-step.js`
 - `src/evolution/max2-local-teacher-review.js`
 
 Ils activent explicitement `retryPreAdmissionContention`. Le broker `src/portability/periodic-companion-receipt-store.js` effectue cinq CAS d'acquisition au maximum, chaque tentative ayant un identifiant UUID distinct tandis que `command_id` reste l'identité logique stable. Les temporisations sont 250, 500, 1 000 et 2 000 ms. Seul un échec du CAS de réservation, avant toute écriture dans `computer_commands`, est réessayé. L'épuisement retourne `MAX2_CONTENTION_RETRY_EXHAUSTED` avec `executed=false`, `device_reported=false`, `admitted=false`, `execution_outcome=NOT_SUBMITTED` et les cinq identifiants d'essai.
 
-Le retry ne couvre pas les erreurs de lecture, les reçus incohérents, les refus de garde, les refus postérieurs à l'admission ni les réponses incertaines. Une fois la réservation acquise, le comportement existant de corrélation et de réconciliation du reçu reste inchangé.
+### Verrou natif du cycle Companion — nouveau branchement source
 
-**Limite de portée à ne pas masquer :** ce branchement concerne le CAS du slot de reçu partagé côté broker Worker, avant la création de commande. Il ne modifie pas le verrou local Windows `Enter-ViaExecutionCycle` ni le candidat isolé `ViaLocalExecutionFence`. La qualification native sur le PC reste donc distincte et doit être vérifiée par les tests Companion Windows avant toute affirmation de qualification complète.
+Le moteur réel est `assets/MEL-Computer-Companion.ps1`, répliqué à l'identique dans `dist/MEL-Computer-Companion.ps1`. Le cycle principal acquiert le handle exclusif `ResultJournal.lane-lock` via `Enter-ViaExecutionCycle` **avant** de lire `GET /api/computer/v1/commands`. L'acquisition du handle précède donc l'admission/claim local de la commande ; tant que le handle manque, la file n'est pas lue ni claimée par ce cycle.
+
+Le code distingue maintenant :
+- contention certaine : uniquement `IOException` dont le code Win32 est 32 (`ERROR_SHARING_VIOLATION`) ou 33 (`ERROR_LOCK_VIOLATION`) ;
+- erreurs de chemin, accès refusé, I/O ou état ambigu : `NATIVE_LOCK_UNAVAILABLE` ou `NATIVE_LOCK_PATH_INVALID`, sans retry.
+
+`Enter-ViaExecutionCycleWithRetry` effectue cinq acquisitions directes maximum par cycle de polling, avec les délais 250, 500, 1 000 et 2 000 ms entre tentatives. Chaque tentative a un UUID propre ; le même `logical_operation_id` (identité du cycle) est conservé pendant les cinq essais. Sur succès, le même `FileStream` exclusif reste ouvert pendant toute la lecture/claim/dispatch et est libéré dans le `finally` existant. Sur épuisement, le helper retourne `MAX2_CONTENTION_RETRY_EXHAUSTED` et le cycle n'appelle pas le GET/claim des commandes. Les résultats d'acquisition (code, cycle ID, nombre d'essais et IDs de tentative) sont retenus dans le diagnostic local `LastExecutionCycleAcquisition`.
+
+La limite d'identité est explicite : le Companion doit acquérir le verrou avant de demander au serveur la commande qui sera claimée ; le `command_id` n'est donc pas encore connu au moment des tentatives natives. L'identité logique stable de ces tentatives est le cycle de polling, pas un ID de commande inventé. Un cycle de polling ultérieur est une nouvelle demande d'acquisition ; aucun second POST/commande n'est créé par ces retries. Une commande déjà en file reste la même ligne D1 en attente jusqu'à son claim par un cycle ayant acquis le verrou.
+
+Le nouveau contrat Windows `tests/windows/companion-execution-cycle-retry.ps1` :
+- provoque une vraie contention avec un handle `FileShare.None` détenu ;
+- vérifie que seuls les codes Win32 32/33 sont classés comme contention ;
+- vérifie les cinq tentatives, les UUID uniques et les temporisations exactes ;
+- vérifie la reprise après libération du handle ;
+- vérifie qu'une erreur non-contention ne déclenche aucune répétition.
+
+Le workflow `.github/workflows/companion-windows-runtime-ci.yml` exécute ce test sur Windows lorsque les sources moteur sont modifiées. Les sources `assets` et `dist` doivent rester strictement identiques.
+
+### Limites inchangées
+
+Le retry ne couvre pas les erreurs de lecture, les reçus incohérents, les refus de garde, les refus postérieurs à l'admission ni les réponses incertaines. Aucun timeout, `executed=null`, reçu absent ou contradictoire ne déclenche de rejeu. Une fois la réservation D1 acquise, le comportement existant de corrélation et de réconciliation du reçu reste inchangé.
+
+Le retry natif concerne le verrou de cycle partagé du Companion ; il n'ajoute pas de deuxième mutex, ne réserve aucun créneau et ne modifie ni STOP/HALT, ni les grants, ni le consentement Owner/Teacher, ni les gardes LOCAL_ONLY, ni l'authentification, ni la validation du reçu terminal. Le test CI Windows est une qualification du code source sur runner ; il ne constitue pas à lui seul une qualification physique du Companion installé ni une release signée/déployée.
