@@ -7,11 +7,13 @@ on:
       - 'work/gen2-44-observability-runtime'
     paths:
       - 'src/capabilities/capability-bus.js'
+      - 'src/capabilities/owner-access-audit.js'
       - 'src/core/orchestrator/gen2-runtime.js'
       - 'src/diagnostics/health-dashboard.js'
       - 'src/diagnostics/runtime-observability.js'
       - 'src/diagnostics/system-readiness.js'
       - 'src/roadmap/master-roadmap.js'
+      - 'tests/capability-inventory-gate.test.mjs'
       - 'tests/gen2/runtime-observability.test.mjs'
       - 'tests/system-readiness.test.mjs'
       - '.github/workflows/gen2-44-observability-ci.yml'
@@ -36,6 +38,7 @@ jobs:
       - name: Observability syntax
         run: >
           node --check src/capabilities/capability-bus.js &&
+          node --check src/capabilities/owner-access-audit.js &&
           node --check src/core/orchestrator/gen2-runtime.js &&
           node --check src/diagnostics/health-dashboard.js &&
           node --check src/diagnostics/runtime-observability.js &&
@@ -43,6 +46,7 @@ jobs:
       - name: Observability targeted tests
         run: >
           node --test
+          tests/capability-inventory-gate.test.mjs
           tests/gen2/runtime-observability.test.mjs
           tests/gen2/health-dashboard.test.mjs
           tests/system-readiness.test.mjs
