@@ -110,6 +110,7 @@ test('MEL Worker binds OAuth validation privately to the dedicated auth Worker',
   // Keep the new OAuth/MCP route closed while preserving the existing
   // production native signed-proposal release policy from main.
   assert.equal(config.vars?.COMPANION_MCP_HTTP_ENABLED, 'true');
+  assert.equal(config.vars?.MEL_CAPABILITY_MCP_ENABLED, 'false');
   assert.equal(config.vars?.COMPANION_MCP_DESKTOP_ENABLED, 'false');
   assert.equal(config.vars?.COMPANION_SIGNED_PROPOSALS_ENABLED, 'true');
   assert.equal(config.vars?.MCP_RESOURCE_URL, 'https://meliturgos.adrien-lopezcarreras.workers.dev/mcp');
@@ -128,6 +129,7 @@ test('preview environment keeps private auth binding and both control features d
   assert.equal(preview.vars.MCP_OAUTH_OWNER_SUB, 'github%3A325292704');
   assert.equal(preview.vars.MCP_OAUTH_VALIDATION_MODE, 'service-binding');
   assert.equal(preview.vars.COMPANION_MCP_HTTP_ENABLED, 'false');
+  assert.equal(preview.vars.MEL_CAPABILITY_MCP_ENABLED, 'false');
   assert.equal(preview.vars.COMPANION_SIGNED_PROPOSALS_ENABLED, 'false');
 });
 
