@@ -40,6 +40,13 @@ const exactSha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
 const digest=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,180}$/.test(v);
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+// Preserve the executor's fixed diagnostic when no mission-bound receipt was
+// persisted. In particular, a busy shared Companion receipt slot or a refused
+// beforeDispatch fence must not be collapsed into RECEIPT_ABSENT.
+function max2LocalTeacherDispatchFailure(result){
+ const code=typeof result?.code==='string'?result.code:'';
+ return /^[A-Z0-9_:-]{1,120}$/.test(code)?code:'MAX2_LOCAL_TEACHER_DISPATCH_UNCONFIRMED';
+}
 // Historical archive entries predate errorCode. Recover accounting only from
 // the exact immutable command row; never rewrite an archived receipt or infer
 // a terminal outcome from an absent row. This does not grant execution.
@@ -509,8 +516,14 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
      await repository.update(j.id,{result_json:{...j.result_json,[field]:[...records,binding]}},{expected:j});
      return same((await current()).record,binding)&&await ready();
     }});
-  await execute({capability:'sovereignty.ai',action:'invoke',signal,payload:{model:spec.model,model_digest:spec.modelDigest,
+  const dispatched=await execute({capability:'sovereignty.ai',action:'invoke',signal,payload:{model:spec.model,model_digest:spec.modelDigest,
     messages,max_tokens:spec.outputLimit,temperature:0,local_only:true,required_compute_profile:'light'}});
-  return observe();
+  // A receipt binding wins over the immediate return: the command may have
+  // been durably queued even when the acknowledgement was lost. Reconcile
+  // that exact command; never create a second command here.
+  const afterDispatch=await current();
+  if(afterDispatch.record)return observe();
+  if(dispatched?.ok!==true)return wait(max2LocalTeacherDispatchFailure(dispatched));
+  return wait('MAX2_LOCAL_TEACHER_RECEIPT_RECONCILIATION_REQUIRED');
  }catch{return wait('MAX2_LOCAL_TEACHER_RECONCILIATION_REQUIRED');}
 }
