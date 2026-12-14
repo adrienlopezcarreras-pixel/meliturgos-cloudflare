@@ -473,6 +473,12 @@ test('authenticated MAX2 initial cutover draft uses only exact local evidence an
  body=await(await post(1,{...cutover,jobId:'mel-autonomy-roadmap-proof-mel-mem-07-e1796999434456-11'})).json();
  assert.equal(body.code,'MAX2_CANONICAL_JOB_MISMATCH');
  assert.equal(queries.length,beforeWrongPost,'a non-canonical POST must be refused before D1 lookup');
+ for(const invalidJobId of [null,14,{},[], ' '+MAX2_CANONICAL_JOB_ID, MAX2_CANONICAL_JOB_ID+' ']){
+  const invalid=await post(1,{...cutover,jobId:invalidJobId});
+  assert.equal(invalid.status,409,'invalid canonical job identity must fail closed');
+  assert.equal((await invalid.json()).code,'MAX2_CANONICAL_JOB_MISMATCH');
+  assert.equal(queries.length,beforeWrongPost,'invalid canonical job identity must be refused before D1 lookup');
+ }
  body=await(await post(2)).json();assert.equal(body.code,'MAX2_REVIEW_CHANGED');
  body=await(await post(0)).json();assert.equal(body.code,'MAX2_REVIEW_BINDING_INVALID');
  metadata.local_compute_telemetry.cpu_percent=15;
