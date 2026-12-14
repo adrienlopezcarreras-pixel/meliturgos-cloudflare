@@ -754,7 +754,6 @@ export const families = [
     "tests/gen2/runtime-observability.test.mjs",
     "tests/gen2/health-dashboard.test.mjs",
     "tests/system-readiness.test.mjs",
-    "tests/capability-inventory-gate.test.mjs",
     "tests/capability-permissions-enforcement.test.mjs",
     "tests/runtime-diagnostics-capabilities.test.mjs"
   ],
@@ -1428,6 +1427,11 @@ export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
   syntax.add(historicalReleasePaths[0]);tests.add(historicalReleasePaths[1]);
  }
  for(const file of changed)if(isolatedFixturePaths.includes(file))tests.add(file);
+ if(changed.some(path=>['src/capabilities/owner-access-audit.js','src/core/orchestrator/gen2-runtime.js','tests/capability-inventory-gate.test.mjs'].includes(path))){
+  tests.add('tests/capability-inventory-gate.test.mjs');
+  syntax.add('src/capabilities/owner-access-audit.js');
+  syntax.add('src/core/orchestrator/gen2-runtime.js');
+ }
  // Routing assertions are executed separately before business tests.
  for(const t of routingTests)tests.delete(t);
  return {oauth:!manual&&active.some(f=>f.name==='companion-auth-bootstrap-ci'),max2Lab:!manual&&active.some(f=>f.name==='max2-receipt-lab-contracts'),families:active.map(f=>f.name),tests:[...tests].sort(),zeroCostTests:[...zeroCostTests].sort(),syntax:[...syntax].sort(),routingTests:[...routingTests].sort(),install:install||ignoreScriptsInstall,ignoreScripts:ignoreScriptsInstall&&!install,security,check,proof,full,npmAudit,professorBrowser,mediaBrowser};
@@ -1472,9 +1476,6 @@ export function selectCampaigns(changed,{manual=false}={}) {
 // Exact main-push policy migrated from the four independent legacy workflows.
 export const mainSpecializedPaths = {
   "mel-self-audit-supervisor-ci": [
-    "src/capabilities/owner-access-audit.js",
-    "src/core/orchestrator/gen2-runtime.js",
-    "tests/capability-inventory-gate.test.mjs",
     "src/diagnostics/self-audit-supervisor.js",
     "src/diagnostics/domain-audit.js",
     "tests/domain-audit.test.mjs",
