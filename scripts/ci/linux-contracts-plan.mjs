@@ -26,6 +26,7 @@ export const families = [
       "scripts/read-production-provenance.mjs",
       "tests/companion-auth-bootstrap.test.mjs",
       "tests/companion-auth-consent-page.test.mjs",
+    "tests/companion-auth-remember-consent.test.mjs",
       "tests/companion-auth-consent-scopes.test.mjs",
       "tests/companion-auth-github-owner.test.mjs",
       "tests/companion-auth-github-json.test.mjs",
