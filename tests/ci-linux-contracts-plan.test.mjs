@@ -528,6 +528,16 @@ test('standalone Cloud Bridge integration fixtures have one focused Linux qualif
  }
 });
 
+test('manual Linux workflow dispatch computes the exact branch diff before selecting MAX2 labs',()=>{
+ const workflow=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8');
+ assert.ok(workflow.includes("CI_BASE_REF: ${{ github.event.pull_request.base.ref || 'main' }}"));
+ assert.ok(workflow.includes("CI_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}"));
+ assert.ok(workflow.includes("const head=process.env.CI_HEAD||process.env.GITHUB_SHA;"));
+ assert.ok(workflow.includes("const mergeBase=execFileSync('git',['merge-base','origin/'+baseRef,head]"));
+ assert.ok(workflow.includes("changed=execFileSync('git',['diff','--name-only','--no-renames','-z',mergeBase+'...'+head]"));
+ assert.ok(workflow.includes("'max2_lab='+(plan.max2Lab===true)+'\\n'"));
+});
+
 test('MAX2 lab has one automatic Linux entry and keeps all exact-head read-only proofs',()=>{
  const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
  const legacy=read('.github/workflows/max2-receipt-lab-contracts.yml');
