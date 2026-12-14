@@ -1565,6 +1565,11 @@ export const mainSpecializedPaths = {
 // This exact regression is qualified in the Node 24 PR caller and full candidate CI.
 // Keep the full PR OAuth scope, but do not start an independent main workflow for this fixture.
 export const mainPrOnlyQualificationPaths = ["tests/companion-auth-bootstrap.test.mjs"];
+export const mainAdditionalQualificationPaths = [
+  "src/capabilities/owner-access-audit.js",
+  "src/core/orchestrator/gen2-runtime.js",
+  "tests/capability-inventory-gate.test.mjs"
+];
 export const mainSpecializedOrchestration = [".github/workflows/linux-main-specialized-ci.yml","scripts/ci/linux-contracts-plan.mjs"];
 
 export function selectMainSpecialized(changed,{files=[],unknown=false,allowNoMatch=false}={}){
