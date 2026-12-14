@@ -191,6 +191,29 @@ internal static class ViaLocalActionJournalSmoke
         };
         using(var fixture=CngKey.Create(CngAlgorithm.ECDsaP256,fixtureName,parameters)) {
             try {
+                byte[] blobForSign=fixture.Export(CngKeyBlobFormat.EccPublicBlob);
+                string publicX=BitConverter.ToString(blobForSign,8,32).Replace("-","").ToLowerInvariant();
+                string publicY=BitConverter.ToString(blobForSign,40,32).Replace("-","").ToLowerInvariant();
+                byte[] signedFrame=completed.EncodeSignedWithKey(fixture,fixtureName,H('3'),
+                    publicX,publicY,H('7'),H('8'),7,issued);
+                string signedWire=Encoding.ASCII.GetString(signedFrame);
+                Check(signedWire.Contains("\"protocol\":\""+ViaLocalImmediateActionReceiptV2.ProtocolName+"\"")&&
+                    signedWire.EndsWith("\"signature\":\"")&&signedWire.EndsWith("}\n"),
+                    "IMMEDIATE_V2_RECEIPT_SIGNED_HELPER_FRAME");
+                int sigStart=signedWire.IndexOf("\"signature\":\"",StringComparison.Ordinal)+"\"signature\":\"".Length;
+                string signedHex=signedWire.Substring(sigStart,128);
+                byte[] helperSignature=new byte[64];
+                for(int i=0;i<64;i++)helperSignature[i]=Convert.ToByte(signedHex.Substring(i*2,2),16);
+                using(var publicKey=CngKey.Import(blobForSign,CngKeyBlobFormat.EccPublicBlob))
+                using(var verifier=new ECDsaCng(publicKey))
+                    Check(verifier.VerifyHash(ViaLocalActionReceiptContract.Digest(completed.Canonical(7)),helperSignature),
+                        "IMMEDIATE_V2_RECEIPT_SIGNED_HELPER_SIGNATURE_VALID");
+                Reject(()=>completed.EncodeSignedWithKey(fixture,fixtureName,H('9'),
+                    publicX,publicY,H('7'),H('8'),7,issued),
+                    "IMMEDIATE_V2_RECEIPT_SIGNED_HELPER_CLIENT_PIN_REJECTED");
+                Reject(()=>completed.EncodeSignedWithKey(fixture,fixtureName,H('3'),
+                    publicX,publicY,H('7'),H('8'),7,issued-6000),
+                    "IMMEDIATE_V2_RECEIPT_SIGNED_HELPER_STALE_REJECTED");
                 byte[] canonicalReceipt=completed.Canonical(7);
                 byte[] digest=ViaLocalActionReceiptContract.Digest(canonicalReceipt);
                 byte[] sig;

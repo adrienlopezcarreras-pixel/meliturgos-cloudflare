@@ -1224,20 +1224,42 @@ internal sealed class ViaLocalImmediateActionReceiptV2
     // and independently verified this exact terminal candidate. The DTO is a
     // serialization value, not evidence of admission or terminal durability.
     // Key access is owner-pinned and non-exportable; no key is created here.
-    internal byte[] EncodeSigned(string directory,string approvedClientSha256,
-        string receiptX,string receiptY,string statusX,string statusY,long lastRevision)
+    // Testable/key-injected variant: callers must provide the exact approved
+    // key name and public pins. ValidateKey enforces non-exportability, usage,
+    // algorithm, key-name separation and the public pin. Production callers
+    // should use EncodeSigned(directory,...) below, which opens the approved
+    // owner key through the protected public-pin document.
+    internal byte[] EncodeSignedWithKey(CngKey key,string expectedKeyName,string approvedClientSha256,
+        string receiptX,string receiptY,string statusX,string statusY,long lastRevision,long nowUnixMs)
     {
+        if(key==null)throw new ArgumentNullException("key");
         if(approvedClientSha256!=ClientSha256)
             throw new InvalidOperationException("IMMEDIATE_V2_RECEIPT_CLIENT_PIN");
+        if(nowUnixMs<=0||IssuedUnixMs>nowUnixMs+1000||IssuedUnixMs<nowUnixMs-5000)
+            throw new InvalidOperationException("IMMEDIATE_V2_RECEIPT_FRESHNESS");
+        ViaLocalActionReceiptContract.ValidateKey(key,expectedKeyName,receiptX,receiptY,statusX,statusY);
         byte[] canonical=Canonical(lastRevision);
         byte[] signature;
-        using(var key=ViaLocalActionReceiptContract.OpenApprovedReceiptKey(directory,
-            approvedClientSha256,receiptX,receiptY,statusX,statusY))
         using(var signer=new ECDsaCng(key))
             signature=signer.SignHash(ViaLocalActionReceiptContract.Digest(canonical));
         if(signature==null||signature.Length!=64)
             throw new CryptographicException("IMMEDIATE_V2_RECEIPT_SIGNATURE");
         return Encode(signature,lastRevision);
+    }
+
+    // Production signing entry point for a caller that has already read back
+    // and independently verified this exact terminal candidate. The DTO is a
+    // serialization value, not evidence of admission or terminal durability.
+    // Key access is owner-pinned and non-exportable; no key is created here.
+    internal byte[] EncodeSigned(string directory,string approvedClientSha256,
+        string receiptX,string receiptY,string statusX,string statusY,long lastRevision,long nowUnixMs)
+    {
+        if(approvedClientSha256!=ClientSha256)
+            throw new InvalidOperationException("IMMEDIATE_V2_RECEIPT_CLIENT_PIN");
+        using(var key=ViaLocalActionReceiptContract.OpenApprovedReceiptKey(directory,
+            approvedClientSha256,receiptX,receiptY,statusX,statusY))
+            return EncodeSignedWithKey(key,ViaLocalActionReceiptContract.ReceiptKeyName,
+                approvedClientSha256,receiptX,receiptY,statusX,statusY,lastRevision,nowUnixMs);
     }
 
     internal byte[] Encode(byte[] p1363Signature,long lastRevision)
