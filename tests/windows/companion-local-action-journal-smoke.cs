@@ -191,6 +191,10 @@ internal static class ViaLocalActionJournalSmoke
         var before=new ViaLocalImmediateActionAttestationV2("BEFORE",H('a'),H('b'),1,H('c'),H('d'),H('e'),
             "READY",H('e'),"","",false,"",0,42,1,134000000000000000L,H('1'),H('2'),H('3'),now);
         byte[] canonical=before.Canonical(now);
+        using(var sha=System.Security.Cryptography.SHA256.Create())
+            Check(BitConverter.ToString(sha.ComputeHash(canonical)).Replace("-","").ToLowerInvariant()==
+                "fd5f09b552c05732ebdd54a6744c8c07f4036505ec00aaf4f08f36f25b2433d8",
+                "IMMEDIATE_V2_ATTEST_BEFORE_GO_CSHARP_GOLDEN_SHA256");
         string[] fields=Encoding.ASCII.GetString(canonical).Split('\n');
         Check(fields.Length==24&&fields[0]==ViaLocalImmediateActionAttestationV2.ProtocolName&&
             fields[1]=="BEFORE"&&fields[8]=="READY"&&fields[9]==H('e')&&fields[10]==""&&
@@ -234,6 +238,10 @@ internal static class ViaLocalActionJournalSmoke
             "POST_OBSERVED","",H('f'),H('4'),true,new string('5',32),9,42,1,134000000000000000L,
             H('1'),H('2'),H('3'),now);
         byte[] afterCanonical=after.Canonical(now);
+        using(var sha=System.Security.Cryptography.SHA256.Create())
+            Check(BitConverter.ToString(sha.ComputeHash(afterCanonical)).Replace("-","").ToLowerInvariant()==
+                "c27684e194265fb0f78e33763eb5949bd22846a710037aef14de464357a47885",
+                "IMMEDIATE_V2_ATTEST_AFTER_GO_CSHARP_GOLDEN_SHA256");
         string[] afterFields=Encoding.ASCII.GetString(afterCanonical).Split('\n');
         Check(afterFields[1]=="AFTER"&&afterFields[8]=="POST_OBSERVED"&&afterFields[10]==H('f')&&
             afterFields[11]==H('4')&&afterFields[12]=="true"&&afterFields[13]==new string('5',32)&&afterFields[14]=="9",
