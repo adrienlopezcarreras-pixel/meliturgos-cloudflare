@@ -203,6 +203,30 @@ internal static class ViaLocalActionJournalSmoke
             wire.Contains("\"outcome\":\"READY\"")&&wire.Contains("\"effect_verified\":false")&&
             wire.EndsWith("\"signature\":\""+BitConverter.ToString(signature).Replace("-","").ToLowerInvariant()+"\"}\n"),
             "IMMEDIATE_V2_ATTEST_BEFORE_P1363_FRAME");
+        string fixtureName="VIA.Attestation.Fixture."+Guid.NewGuid().ToString("N");
+        var parameters=new CngKeyCreationParameters {
+            Provider=CngProvider.MicrosoftSoftwareKeyStorageProvider,
+            ExportPolicy=CngExportPolicies.None,
+            KeyUsage=CngKeyUsages.Signing
+        };
+        using(var fixture=CngKey.Create(CngAlgorithm.ECDsaP256,fixtureName,parameters)) {
+            try {
+                byte[] digest=ViaLocalActionReceiptContract.Digest(canonical);
+                byte[] signed;
+                using(var signer=new ECDsaCng(fixture))signed=signer.SignHash(digest);
+                byte[] publicBlob=fixture.Export(CngKeyBlobFormat.EccPublicBlob);
+                using(var publicKey=CngKey.Import(publicBlob,CngKeyBlobFormat.EccPublicBlob))
+                using(var verifier=new ECDsaCng(publicKey))
+                    Check(signed.Length==64&&verifier.VerifyHash(digest,signed),
+                        "IMMEDIATE_V2_ATTEST_CNG_P1363_VERIFY");
+                byte[] changed=(byte[])canonical.Clone();changed[0]^=1;
+                using(var publicKey=CngKey.Import(publicBlob,CngKeyBlobFormat.EccPublicBlob))
+                using(var verifier=new ECDsaCng(publicKey))
+                    Check(!verifier.VerifyHash(ViaLocalActionReceiptContract.Digest(changed),signed),
+                        "IMMEDIATE_V2_ATTEST_CNG_ALTERED_REJECTED");
+            } finally { fixture.Delete(); }
+        }
+
         var busy=new ViaLocalImmediateActionAttestationV2("BEFORE",H('a'),H('b'),1,H('c'),H('d'),H('e'),
             "NOT_ADMITTED_BUSY","","","",false,"",0,42,1,134000000000000000L,H('1'),H('2'),H('3'),now);
         Check(busy.Canonical(now).Length>0,"IMMEDIATE_V2_ATTEST_BEFORE_BUSY");

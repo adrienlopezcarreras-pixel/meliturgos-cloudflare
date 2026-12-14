@@ -1338,6 +1338,25 @@ internal sealed class ViaLocalImmediateActionAttestationV2
 
     // The caller supplies P-256/P1363 bytes after signing SHA-256(Canonical).
     // No private key is exported or created by this serializer.
+    // Production signing entry point. The key is opened only through the
+    // approved public-pin document and the existing owner-provisioned receipt
+    // key; this method never creates, exports, adopts or rotates key material.
+    internal byte[] EncodeSigned(string directory,string approvedClientSha256,
+        string receiptX,string receiptY,string statusX,string statusY,long nowUnixMs)
+    {
+        if(approvedClientSha256!=ClientSha256)
+            throw new InvalidOperationException("IMMEDIATE_V2_ATTEST_CLIENT_PIN");
+        byte[] canonical=Canonical(nowUnixMs);
+        byte[] signature;
+        using(var key=ViaLocalActionReceiptContract.OpenApprovedReceiptKey(directory,
+            approvedClientSha256,receiptX,receiptY,statusX,statusY))
+        using(var signer=new ECDsaCng(key))
+            signature=signer.SignHash(ViaLocalActionReceiptContract.Digest(canonical));
+        if(signature==null||signature.Length!=64)
+            throw new CryptographicException("IMMEDIATE_V2_ATTEST_SIGNATURE");
+        return Encode(signature,nowUnixMs);
+    }
+
     internal byte[] Encode(byte[] p1363Signature,long nowUnixMs)
     {
         if(p1363Signature==null||p1363Signature.Length!=64)
