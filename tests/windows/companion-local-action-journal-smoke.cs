@@ -211,6 +211,15 @@ internal static class ViaLocalActionJournalSmoke
         foreach(var worker in workers)worker.Join();
         Check(wins==1,"IMMEDIATE_V2_SEQUENCE_CONCURRENT_TRY_ONCE_SINGLE_WINNER");
         Check(guard.CurrentPhase=="TRY_ONCE","IMMEDIATE_V2_SEQUENCE_TRY_ONCE");
+        Reject(()=>guard.BeginPreparedAdmissionAttempt(attempt),
+            "IMMEDIATE_V2_PRODUCTION_ADMISSION_REJECTS_RAW_READY");
+        Reject(()=>guard.BeginPreparedAdmissionAttempt(ImmediateRequest("TRY_ONCE",new string('b',32),8,"",now-2000)),
+            "IMMEDIATE_V2_PRODUCTION_ADMISSION_REJECTS_RECONSTRUCTED_REQUEST");
+        Reject(()=>signFailure.BeginPreparedAdmissionAttempt(attempt),
+            "IMMEDIATE_V2_PRODUCTION_ADMISSION_REJECTS_FAILED_READY");
+        Reject(()=>refused.BeginPreparedAdmissionAttempt(attempt),
+            "IMMEDIATE_V2_PRODUCTION_ADMISSION_REJECTS_REFUSED_READY");
+
         guard.RequirePendingTerminalRequest(attempt);
         Check(true,"IMMEDIATE_V2_SIGN_PENDING_ORIGINAL_REQUEST");
         Reject(()=>guard.RequirePendingTerminalRequest(ImmediateRequest("TRY_ONCE",new string('b',32),8,"",now-2000)),
