@@ -596,20 +596,61 @@ internal static class ViaLocalActionJournalSmoke
             consent.ActionId,1,pair[0],pair[1],H('e'),H('f'),H('3'),approved,consent.Expires,approved,1L});
         InvokePrivate(st,store,"AppendRecord",new object[]{approval});
         ((IDisposable)store).Dispose();
-        object opened=InvokePrivate(st,null,"OpenInternal",new object[]{mel,device,false});
-        Reject(()=>InvokePrivate(st,opened,"AcquireCurrentConsent",new object[]{mel,device,target,prep,now,H('9')}),
+        Reject(()=>InvokePrivate(st,null,"AcquireCurrent",new object[]{mel,device,target,prep,H('9')}),
             "OWNER_CONSENT_WRONG_CONTEXT_NO_CONSUME");
-        object lease=InvokePrivate(st,opened,"AcquireCurrentConsent",new object[]{mel,device,target,prep,now,context});
-        Check(lease is IDisposable,"OWNER_CONSENT_ADMISSION_LEASE");
+        Reject(()=>InvokePrivate(st,null,"AcquireCurrent",new object[]{mel,"OTHER-CONSENT-SMOKE-DEVICE",target,prep,context}),
+            "OWNER_CONSENT_WRONG_DEVICE_NO_CONSUME");
+        string absentMel=Path.Combine(root,"consent-not-provisioned");
+        Reject(()=>InvokePrivate(st,null,"AcquireCurrent",new object[]{absentMel,device,target,prep,context}),
+            "OWNER_CONSENT_UNPROVISIONED_STORE_REFUSED");
+        Check(!Directory.Exists(absentMel),"OWNER_CONSENT_UNPROVISIONED_STORE_NOT_CREATED");
+        object lease=InvokePrivate(st,null,"AcquireCurrent",new object[]{mel,device,target,prep,context});
+        Check(lease is IDisposable,"OWNER_CONSENT_TYPED_ADMISSION_LEASE");
         long revision=(long)lease.GetType().GetField("CurrentRevision",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(lease);
         Check(revision==1,"OWNER_CONSENT_CURRENT_REVISION");
+        Exception crossThread=null;
+        var wrongThread=new System.Threading.Thread(()=>{try{((IDisposable)lease).Dispose();}catch(Exception ex){crossThread=ex;}});
+        wrongThread.Start();wrongThread.Join();
+        Check(crossThread is InvalidOperationException&&crossThread.Message=="LOCAL_CONSENT_LEASE_WRONG_THREAD",
+            "OWNER_CONSENT_LEASE_REJECTS_CROSS_THREAD_RELEASE");
         ((IDisposable)lease).Dispose();
-        Reject(()=>InvokePrivate(st,opened,"AcquireCurrentConsent",new object[]{mel,device,target,prep,now,context}),
+        Reject(()=>InvokePrivate(st,null,"AcquireCurrent",new object[]{mel,device,target,prep,context}),
             "OWNER_CONSENT_SINGLE_CONSUMPTION");
-        ((IDisposable)opened).Dispose();
         object[] queryArgs={mel,device,H('a'),pair[0],pair[1],1,H('e'),H('f'),H('3'),now,0L};
         object current=InvokePrivate(st,null,"ReadCurrent",queryArgs);
         Check(current==null,"OWNER_CONSENT_CONSUMED_NOT_CURRENT");
+
+        // A valid synthetic approval expires while the owner remains on the
+        // engine thread. Admission must reject it without appending CONSUME.
+        string expiredMel=Path.Combine(root,"consent-expired-mel");Directory.CreateDirectory(expiredMel);
+        object expiredStore=InvokePrivate(st,null,"OpenInternal",new object[]{expiredMel,device,true});
+        string expiredOwner=PrivateString(expiredStore,"ownerHash"),expiredDevice=PrivateString(expiredStore,"deviceHash");
+        long expiredApproved=now-20,expiredUntil=now+180,expiredObserved=now-10,expiredValidUntil=now+120;
+        var expiredTarget=new ViaLocalOnDemandActivation.Target{Window=12347,PID=62,Thread=63,Session=1,
+            CreationFiletime=134000000000000020L,Process="notepad",ImageHash=H('1'),TitleHash=H('2')};
+        string[] expiredPair=ViaLocalOnDemandActivation.Intent(expiredTarget,H('e'));
+        var expiredConsent=new ViaLocalOnDemandActivation.Consent{ApprovalId=H('6'),OwnerHash=expiredOwner,
+            DeviceHash=expiredDevice,ActionId=H('e'),PayloadHash=expiredPair[0],TargetHash=expiredPair[1],
+            Attempt=1,Approved=expiredApproved,Expires=expiredUntil,Revision=1,ClientHash=H('e'),
+            NativeHash=H('f'),EngineHash=H('3')};
+        var expiredPreparation=new ViaLocalOnDemandActivation.Preparation{ActionId=H('e'),Attempt=1,
+            Nonce=new string('e',32),Observed=expiredObserved,ValidUntil=expiredValidUntil,ClientHash=H('e'),
+            NativeHash=H('f'),EngineHash=H('3'),ForegroundWindow=8890,ForegroundPID=64,
+            ForegroundThread=65,ForegroundCreation=134000000000000021L};
+        expiredPreparation.GrantEvidence=ViaLocalOnDemandActivation.ConsentEvidence(expiredTarget,
+            expiredPreparation,expiredConsent,expiredOwner,expiredDevice,1,now)[1];
+        string expiredContext=ViaLocalOnDemandActivation.Build(expiredTarget,expiredPreparation).ContextHash;
+        object expiredApproval=InvokePrivate(st,null,"NewEvent",new object[]{"APPROVE",H('6'),expiredOwner,
+            expiredDevice,H('e'),1,expiredPair[0],expiredPair[1],H('e'),H('f'),H('3'),expiredApproved,
+            expiredUntil,expiredApproved,1L});
+        InvokePrivate(st,expiredStore,"AppendRecord",new object[]{expiredApproval});
+        ((IDisposable)expiredStore).Dispose();
+        string expiredRoot=Path.Combine(expiredMel,"via-local-action-consent-v2");
+        string expiredBefore=Snapshot(expiredRoot);
+        System.Threading.Thread.Sleep(260);
+        Reject(()=>InvokePrivate(st,null,"AcquireCurrent",new object[]{expiredMel,device,expiredTarget,
+            expiredPreparation,expiredContext}),"OWNER_CONSENT_EXPIRED_NO_ADMISSION");
+        Check(expiredBefore==Snapshot(expiredRoot),"OWNER_CONSENT_EXPIRED_NO_CONSUME_WRITE");
 
         string revokeMel=Path.Combine(root,"consent-revoke-mel");Directory.CreateDirectory(revokeMel);
         object revokeStore=InvokePrivate(st,null,"OpenInternal",new object[]{revokeMel,device,true});
@@ -634,7 +675,7 @@ internal static class ViaLocalActionJournalSmoke
         InvokePrivate(st,revokeStore,"AppendRecord",new object[]{revoked});
         ((IDisposable)revokeStore).Dispose();
         object afterRevoke=InvokePrivate(st,null,"OpenInternal",new object[]{revokeMel,device,false});
-        Reject(()=>InvokePrivate(st,afterRevoke,"AcquireCurrentConsent",new object[]{revokeMel,device,target2,prep2,now,context2}),
+        Reject(()=>InvokePrivate(st,afterRevoke,"AcquireCurrentConsent",new object[]{revokeMel,device,target2,prep2,context2}),
             "OWNER_CONSENT_REVOKED_NO_ADMISSION");
         ((IDisposable)afterRevoke).Dispose();
         object current2=InvokePrivate(st,null,"ReadCurrent",new object[]{revokeMel,device,H('c'),pair2[0],pair2[1],
