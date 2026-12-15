@@ -247,6 +247,7 @@ test('isolated MAX2 cleanup requires exact deployed SHA and confirmed pause, wit
     workflow.indexOf('      - name: Verify production still responds'));
   assert.ok(cleanup.includes('set -euo pipefail'));
   assert.ok(cleanup.includes('/api/gen2/autonomy/state?view=launch'));
+  assert.ok(cleanup.includes('/api/gen2/autonomy/state?view=launch" || return $?'));
   assert.ok(cleanup.includes('d.runtime_configuration?.deployed_sha!==process.env.GITHUB_SHA'));
   assert.ok(cleanup.includes('PREVIEW_PAUSE_STATE_UNVERIFIED'));
   assert.ok(cleanup.includes('BEFORE="$(read_pause_state)"'));
