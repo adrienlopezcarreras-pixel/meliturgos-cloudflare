@@ -429,3 +429,29 @@ test('a question about seeing future development targets stays conversational in
  assert.equal(calls,1,'no action planner or development preclassification');assert.equal(events.at(-1).type,'done');
  assert.match(events.filter(e=>e.type==='delta').map(e=>e.text).join(''),/fichiers du dépôt/);
 });
+
+test('browser chat preserves a failed execution receipt instead of replacing it with a generic HTTP error', async () => {
+  const { MEL_CHAT_STREAM_SOURCE, melIsFailedCapabilityReceipt } = await import('../src/pages/mel-chat-stream.js');
+  const data = {
+    ok:false, response_mode:'capability-receipt', model:'deterministic-capability-receipt', provider:'mel',
+    text:'Écriture potentiellement exécutée : ne pas relancer sans vérifier. Identifiant : partial-fixture.',
+    tool_results:[{capability:'drive.files.create',status:'FAILED',error:'UPLOAD_FAILED',action_may_have_run:true,partial_creation:true,created_file_id:'partial-fixture'}],
+  };
+  assert.equal(melIsFailedCapabilityReceipt(data,502),true);
+  assert.equal(melIsFailedCapabilityReceipt(data,503),false);
+  assert.equal(melIsFailedCapabilityReceipt({...data,tool_results:[]},502),false);
+  assert.equal(melIsFailedCapabilityReceipt({...data,tool_results:[{capability:'echo',status:'SUCCEEDED'}]},502),false);
+  assert.equal(melIsFailedCapabilityReceipt({...data,model:'other'},502),false);
+  let calls=0;
+  const request = (body,status) => vm.runInNewContext(MEL_CHAT_STREAM_SOURCE+'\nmelChatFetch({text:"fixture"})',{
+    AbortController, setTimeout, clearTimeout, fetch:async()=>{calls++;return Response.json(body,{status});},
+  });
+  const result=await request(data,502);
+  assert.equal(result.ok,false);
+  assert.equal(result.text,data.text);
+  assert.equal(result.tool_results[0].created_file_id,'partial-fixture');
+  assert.equal(result.tool_results[0].action_may_have_run,true);
+  assert.equal(calls,1);
+  await assert.rejects(request({ok:false,code:'GATEWAY_FAILED'},502),/HTTP 502/);
+  assert.equal(calls,2);
+});
