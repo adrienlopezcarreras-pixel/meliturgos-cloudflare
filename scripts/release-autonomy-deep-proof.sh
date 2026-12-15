@@ -890,8 +890,16 @@ const reason=d.local_readiness==='READY'
  ? (d.reason==='LOCAL_ADMISSION_METADATA_READY'?'LOCAL_ADMISSION_METADATA_READY':'UNCLASSIFIED_READY_REASON')
  : (waitReasons.has(d.reason)?d.reason:'UNCLASSIFIED_WAIT_REASON');
 const lightDetails=new Set(['OWNER_PROFILE_NOT_LIGHT','EFFECTIVE_PROFILE_NOT_LIGHT','CPU_SAMPLE_INVALID','CPU_AT_OR_ABOVE_TARGET','IDLE_SLOT_NOT_CONFIRMED']);
-const reason_detail=d.local_readiness==='WAIT'&&reason==='LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE'
+const lightReasonDetail=d.local_readiness==='WAIT'&&reason==='LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE'
  ? (lightDetails.has(d.reason_detail)?d.reason_detail:'UNCLASSIFIED_LIGHT_DETAIL'):null;
+// Only disclose the two measured RAM integers for the exact RAM WAIT code.
+// Never pass raw telemetry, device identity, or arbitrary detail fields.
+const ramReasonDetail=d.local_readiness==='WAIT'&&reason==='INSUFFICIENT_FREE_RAM'&&
+ d.reason_detail&&typeof d.reason_detail==='object'&&!Array.isArray(d.reason_detail)&&
+ Number.isSafeInteger(d.reason_detail.free_ram_mb)&&d.reason_detail.free_ram_mb>=0&&d.reason_detail.free_ram_mb<=1048576&&
+ Number.isSafeInteger(d.reason_detail.required_ram_mb)&&d.reason_detail.required_ram_mb>=1024&&d.reason_detail.required_ram_mb<=65536
+ ? {free_ram_mb:d.reason_detail.free_ram_mb,required_ram_mb:d.reason_detail.required_ram_mb}:null;
+const reason_detail=lightReasonDetail??ramReasonDetail;
 console.log(JSON.stringify({proof:'MAX2_LOCAL_ADMISSION_METADATA',state:d.local_readiness,reason,reason_detail,
  mode_selected:d.mode_selected===true,mode_marker_scope:'REQUEST_ENV_ONLY',runtime_enabled:d.runtime_enabled===true,
  local_runtime_enabled:d.local_runtime_enabled===true,production_readiness:false}));

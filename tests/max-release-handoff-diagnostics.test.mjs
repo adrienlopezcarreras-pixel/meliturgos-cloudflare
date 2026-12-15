@@ -95,6 +95,19 @@ test('MAX2 release preflight log reports allowlisted WAIT reasons without privat
  }
  const unknown=execute({...base,reason:'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE',reason_detail:'PRIVATE_CPU_VALUE'});
  assert.equal(unknown.reason_detail,'UNCLASSIFIED_LIGHT_DETAIL');assert.doesNotMatch(JSON.stringify(unknown),/PRIVATE_CPU_VALUE/);
+ const ram=execute({...base,reason:'INSUFFICIENT_FREE_RAM',reason_detail:{
+  free_ram_mb:1536,required_ram_mb:2048,device_id:'PRIVATE_DEVICE',raw:'PRIVATE_TELEMETRY'}});
+ assert.deepEqual(ram.reason_detail,{free_ram_mb:1536,required_ram_mb:2048});
+ assert.doesNotMatch(JSON.stringify(ram),/PRIVATE_DEVICE|PRIVATE_TELEMETRY/);
+ for(const detail of [
+  {free_ram_mb:-1,required_ram_mb:2048},
+  {free_ram_mb:1536.5,required_ram_mb:2048},
+  {free_ram_mb:1536,required_ram_mb:999},
+  {free_ram_mb:'1536',required_ram_mb:2048},
+  {free_ram_mb:1536,required_ram_mb:70000}
+ ]) assert.equal(execute({...base,reason:'INSUFFICIENT_FREE_RAM',reason_detail:detail}).reason_detail,null);
+ assert.equal(execute({...base,reason:'COMPUTE_BUSY',reason_detail:{free_ram_mb:1536,required_ram_mb:2048}}).reason_detail,null);
+
  assert.equal(execute({...base,reason:'COMPUTE_BUSY',reason_detail:'OWNER_PROFILE_NOT_LIGHT'}).reason_detail,null);
  for(const reason of ['private-token-abc','LOCAL_ADMISSION_METADATA_READY',undefined]){
   const r=execute({...base,reason});assert.equal(r.reason,'UNCLASSIFIED_WAIT_REASON');assert.doesNotMatch(JSON.stringify(r),/private-token-abc/);
