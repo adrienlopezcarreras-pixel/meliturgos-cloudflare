@@ -85,7 +85,11 @@ export function discoverMax2MandateMission(state) {
       COMPUTE_TELEMETRY_INVALID:'Attendre une mesure locale valide.'
     };
     const resource=Object.hasOwn(resourceGuidance,reason)?' — '+resourceGuidance[reason]:'';
-    return wait('Calcul local en attente : '+reason+extra+update+resource,true);
+    const ramDetail=reason==='INSUFFICIENT_FREE_RAM'&&detail&&typeof detail==='object'&&!Array.isArray(detail)&&
+      Number.isSafeInteger(detail.free_ram_mb)&&detail.free_ram_mb>=0&&detail.free_ram_mb<=1048576&&
+      Number.isSafeInteger(detail.required_ram_mb)&&detail.required_ram_mb>=1024&&detail.required_ram_mb<=65536
+      ?' RAM libre mesurée : '+detail.free_ram_mb+' Mio ; minimum requis : '+detail.required_ram_mb+' Mio.':'';
+    return wait('Calcul local en attente : '+reason+extra+update+resource+ramDetail,true);
   }
   if(admission?.local_readiness!=='READY'||admission.runtime_enabled!==true||
      admission.local_runtime_enabled!==true)

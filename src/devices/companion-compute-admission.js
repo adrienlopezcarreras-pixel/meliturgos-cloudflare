@@ -206,15 +206,26 @@ export function getOwnerCompanionComputeReadiness(device,{now=Date.now()}={}){
    telemetry:m.local_compute_telemetry,
    now
  });
- const observedAt=Number(m.local_compute_telemetry?.observed_at);
+ const telemetry=m.local_compute_telemetry&&typeof m.local_compute_telemetry==='object'?m.local_compute_telemetry:null;
+ const observedAt=Number(telemetry?.observed_at);
+ const freeRamRaw=telemetry?.free_ram_mb;
+ const freeRamMb=Number.isFinite(freeRamRaw)&&freeRamRaw>=0
+   ?Math.floor(freeRamRaw):null;
+ const requestedProfile=['light','balanced','performance'].includes(m.local_compute_profile)?m.local_compute_profile:'off';
+ const profileLimits=COMPANION_COMPUTE_PROFILES[requestedProfile];
+ const requiredRamMb=profileLimits?profileLimits.ram_mb+1024:null;
+ const resource_detail=decision.reason==='INSUFFICIENT_FREE_RAM'&&freeRamMb!==null&&
+   Number.isSafeInteger(freeRamMb)&&Number.isSafeInteger(requiredRamMb)
+   ?{free_ram_mb:freeRamMb,required_ram_mb:requiredRamMb}:null;
  return{
    allowed:decision.allowed===true,
    reason:decision.reason,
-   profile:['light','balanced','performance'].includes(m.local_compute_profile)?m.local_compute_profile:'off',
+   profile:requestedProfile,
    effective_profile:decision.effective_profile||null,
    gpu_consent:m.local_compute_enabled===true&&m.local_compute_gpu_enabled===true,
    gpu_compute_proven:false, // Actual Ollama VRAM evidence is per completed request.
-   telemetry_at:Number.isFinite(observedAt)&&observedAt>0?observedAt:null
+   telemetry_at:Number.isFinite(observedAt)&&observedAt>0?observedAt:null,
+   resource_detail
  };
 }
 

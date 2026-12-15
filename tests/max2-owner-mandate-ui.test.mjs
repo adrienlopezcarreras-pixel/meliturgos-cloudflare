@@ -303,6 +303,20 @@ test('resource WAIT describes actual LIGHT constraints and never submits a manda
   }
 });
 
+test('RAM WAIT displays the exact owner-observed free memory without enabling the mandate',async()=>{
+  const s=readyState();
+  s.max2_local_admission={local_readiness:'WAIT',reason:'INSUFFICIENT_FREE_RAM',
+    reason_detail:{free_ram_mb:1536,required_ram_mb:2048,telemetry_at:1700000000000}};
+  const found=discoverMax2MandateMission(s);
+  assert.equal(found.jobId,null);
+  assert.match(found.note,/RAM libre mesurée : 1536 Mio ; minimum requis : 2048 Mio/);
+  const f=uiFixture({state:s});await f.el('melFullMax2Mandate').onclick();
+  assert.match(f.el('max2MandateNote').textContent,/1536 Mio.*2048 Mio/);
+  assert.equal(f.el('max2MandateSend').disabled,true);
+  await f.el('max2MandateSend').onclick();
+  assert.deepEqual(f.calls,[]);
+  assert.deepEqual(f.stateCalls.map(x=>x.opts.method),['GET']);
+});
 test('signed Companion capability wait displays mission and automatically reads only after READY',async()=>{
   let state=readyState();
   state.max2_local_admission={local_readiness:'WAIT',reason:'LOCAL_AI_CPU_GUARD_ENGINE_REQUIRED'};
