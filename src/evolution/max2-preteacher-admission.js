@@ -2,6 +2,7 @@
 // This is NOT a cutover grant, an inference permission, or a release gate.
 import { verifyMax2AutonomyLeaseFence } from './max2-runtime-lease-fence.js';
 import { isMax2ReceiptMission } from './max2-owner-cutover.js';
+import { ROADMAP_RECERTIFICATION_PROFILES } from '../roadmap/runtime-recertification.js';
 
 const SHA = /^[a-f0-9]{40}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
@@ -78,7 +79,12 @@ export function isRetirableMax1TeacherReview(job) {
     (j.max2_legacy_teacher_archive==null || Array.isArray(j.max2_legacy_teacher_archive)));
 }
 function preparable(job, purpose) {
-  const stage = purpose === 'claim' ? job?.status === 'QUEUED' :
+  const verification = purpose === 'verify' || purpose === 'verify-claim';
+  if (verification && (!Object.hasOwn(ROADMAP_RECERTIFICATION_PROFILES,job?.optional_context?.roadmap_id || '') ||
+      job?.result_json?.runtime_recertification || job?.result_json?.dev_bridge || job?.result_json?.bridge_package ||
+      job?.result_json?.teacher_handoff || job?.patch_json || (job?.files_json?.length || 0) > 0)) return false;
+  const stage = purpose === 'verify' ? job?.status === 'PLANNING' :
+    purpose === 'verify-claim' || purpose === 'claim' ? job?.status === 'QUEUED' :
     purpose === 'mirror' ? job?.status === 'WAITING_TEACHER' &&
       job.result_json?.teacher_bridge?.status === 'WAITING_TEACHER' &&
       isMax2LocalTeacherRequest(job) :
@@ -86,7 +92,7 @@ function preparable(job, purpose) {
     purpose === 'prepare' && STAGES.has(job?.status);
   return typeof job?.id === 'string' && job.id.length > 0 &&
     job.requested_by === 'mel-autonomy' && stage &&
-    job.optional_context?.work_mode !== 'VERIFY_RUNTIME' &&
+    (verification ? job.optional_context?.work_mode === 'VERIFY_RUNTIME' : job.optional_context?.work_mode !== 'VERIFY_RUNTIME') &&
     (purpose === 'mirror' || purpose === 'retire' || !job.result_json?.teacher_bridge) && !isMax2ReceiptMission(job) &&
     !job.result_json?.work_dag && !job.result_json?.implementation_proposal &&
     !job.result_json?.bridge_preparation && !job.result_json?.repair_cycle &&
@@ -132,6 +138,7 @@ export async function inspectMax2PreTeacherAdmission({
     const current = await repository.get(job.id);
     if (!preparable(current, purpose) || current.id !== job.id ||
         current.updated_at !== job.updated_at || current.status !== job.status ||
+        JSON.stringify(current.optional_context) !== JSON.stringify(job.optional_context) ||
         JSON.stringify(current.plan_json) !== JSON.stringify(job.plan_json) ||
         JSON.stringify(current.result_json) !== JSON.stringify(job.result_json))
       return wait('MAX2_PRETEACHER_JOB_CHANGED');
@@ -145,7 +152,7 @@ export async function inspectMax2PreTeacherAdmission({
         env.MEL_MAX2_RUNTIME_ENABLED !== 'true' ||
         env.MEL_MAX2_LOCAL_RUNTIME_ENABLED !== 'true' || deployedSha(env) !== sha)
       return wait('MAX2_PRETEACHER_DISABLED');
-    return { allowed: true, code: 'MAX2_PRETEACHER_PREPARATION_ONLY',
+    return { allowed: true, code: purpose === 'verify' || purpose === 'verify-claim' ? 'MAX2_RUNTIME_VERIFICATION_ONLY' : 'MAX2_PRETEACHER_PREPARATION_ONLY',
       executionPolicy: 'LOCAL_ONLY', jobId: current.id,
       jobRevision: current.updated_at, workerSha: sha, ownerControlVersion: before.version,
       inferenceAllowed: false, developmentAllowed: false, releaseAuthorized: false };

@@ -1059,6 +1059,46 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
   globalThis.__melTickStage = 'ensure-next-job';
   const ensured = await supervisor.ensureNextJob();
   let job = ensured.job;
+  // A reviewed software diagnostic has a separate, non-inference lane.
+  // Never send VERIFY_RUNTIME to the Teacher gate (which must reject it).
+  if (only && job?.optional_context?.work_mode === 'VERIFY_RUNTIME') {
+    const canonical = new D1DevJobRepository(env?.DB);
+    const inspect = (j,purpose) => inspectMax2PreTeacherAdmission({
+      env,repository:canonical,job:j,runtimeLeaseOwner,signal:runtimeSignal,purpose});
+    const blocked = code => ({ok:true,advanced:false,
+      job:{id:job.id,status:job.status},
+      runtime_recertification:{status:'BLOCKED',code},
+      progress:{advanced:false,events:[],work_remaining:true,waiting_external:true,
+        active_jobs:1,job_id:job.id,job_status:job.status,block_reason:code},
+      max2:{kind:'WAIT',code,releaseAuthorized:false,cloudFallbackAllowed:false}});
+    const admission = await inspect(job,job.status === 'QUEUED' ? 'verify-claim' : 'verify');
+    if (!admission.allowed) return blocked(admission.code);
+    const scoped = canonical.scopeAutonomyRuntimeWrites({
+      owner:runtimeLeaseOwner,controlVersion:admission.ownerControlVersion,signal:runtimeSignal});
+    if (job.status === 'QUEUED') {
+      const claimed = Number(job.result_json?.autonomy_queue_pass?.round || 1) === 2
+        ? await scoped.resumeSecondPassQueued(job.id,{expected:job})
+        : await scoped.claimQueuedAutonomy(job.id,{expected:job});
+      if (!claimed) return blocked('MAX2_PRETEACHER_QUEUE_CLAIM_REQUIRED');
+      job=claimed;
+    }
+    const current = await inspect(job,'verify');
+    if (!current.allowed || current.workerSha !== admission.workerSha ||
+        current.ownerControlVersion !== admission.ownerControlVersion)
+      return blocked(current.allowed?'MAX2_PRETEACHER_AUTHORITY_CHANGED':current.code);
+    runtimeSignal?.throwIfAborted();
+    const verification = await executeRuntimeRecertification(env,scoped,job);
+    const verified=verification.status==='VERIFIED';
+    const after=await supervisor.state();
+    return {ok:true,advanced:verified,job:verification.job,
+      runtime_recertification:{status:verification.status,code:verification.code},
+      progress:{advanced:verified,events:verified?['JOB_COMPLETED','ROADMAP_RUNTIME_RECERTIFIED']:[],
+        work_remaining:true,waiting_external:!verified,block_reason:verification.code,
+        active_jobs:verification.status==='BLOCKED'?1:0,job_id:verification.job.id,job_status:verification.job.status,
+        completed_roadmap_items:after.completedIds.filter(id=>!id.startsWith('ROADMAP-PROOF-')).length,
+        next_roadmap_id:after.next?.id||null},
+      max2:{kind:'RUNTIME_VERIFICATION',code:verification.code,releaseAuthorized:false,cloudFallbackAllowed:false}};
+  }
   // A MAX2-selected mission is handled here before any legacy optional
   // proof, Council round, repair mutation or Mentor fallback.
   if(job){
