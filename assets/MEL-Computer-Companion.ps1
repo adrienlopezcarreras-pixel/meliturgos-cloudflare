@@ -6824,7 +6824,7 @@ function New-ViaLocalPendingBinding([System.Collections.IDictionary]$Fields,[str
       $expected=$record | ConvertTo-Json -Depth 12 -Compress
       if ($stream.Length -ne $cipher.Length -or $saved -cne $expected) { throw 'VIA_LOCAL_BINDING_MARKER_MISMATCH' }
     } finally { $stream.Dispose() }
-    $result=[pscustomobject]@{lease=$lease;binding=$record;producer_attempted=$false;producer_terminal_attempted=$false;producer_handle=$null;consent_lease=$null}
+    $result=[pscustomobject]@{lease=$lease;binding=$record;producer_attempted=$false;producer_terminal_attempted=$false;producer_handle=$null;consent_lease=$null;owner_thread=[Threading.Thread]::CurrentThread.ManagedThreadId;closed=$false}
     $handedOff=$true
     return $result
   } finally { if (-not $handedOff) { $lease.Dispose() } }
@@ -6911,6 +6911,28 @@ function Start-ViaLocalImmediateProducerAdmission($Prepared,$NativeJournal,$Nati
       if (-not $handedOff -and $arguments[8] -is [IDisposable]) { $arguments[8].Dispose() }
     }
   } finally { $stream.Dispose() }
+}
+
+# Original attended host cleanup. Release consent before the engine lane;
+# never remove the durable marker or reset an uncertain admission.
+function Close-ViaLocalImmediateProducer($Prepared) {
+  if ($null -eq $Prepared -or $Prepared.closed -isnot [bool] -or
+      $Prepared.owner_thread -isnot [int] -or
+      $Prepared.owner_thread -ne [Threading.Thread]::CurrentThread.ManagedThreadId) { throw 'VIA_IMMEDIATE_CLOSE_THREAD_OR_STATE' }
+  if ($Prepared.closed) { return }
+  if ($Prepared.lease -isnot [IO.FileStream]) { throw 'VIA_IMMEDIATE_CLOSE_LANE' }
+  if ($null -ne $Prepared.consent_lease) {
+    $consent=$Prepared.consent_lease
+    if ($consent -isnot [IDisposable] -or
+        $consent.GetType().FullName -cne 'ViaLocalImmediateConsentStore+ConsentLease') { throw 'VIA_IMMEDIATE_CLOSE_CONSENT_TYPE' }
+    # A failed consent release must not release the lane or report closure.
+    $consent.Dispose()
+    $Prepared.consent_lease=$null
+  }
+  $Prepared.lease.Dispose()
+  $Prepared.lease=$null
+  $Prepared.producer_handle=$null
+  $Prepared.closed=$true
 }
 
 # Called only by the authenticated original attended producer after its
