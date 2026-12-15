@@ -90,9 +90,7 @@ export async function publishAuthRefresh({inspect,discovery,upload,inspectCandid
   try {
     await activate(candidate);
     await verify(candidate,candidateConfig);
-    return {previousVersion:original.previousVersion,candidate,rolledBack:false,
-      powershell_enabled:candidateConfig.vars.COMPANION_MCP_POWERSHELL_ENABLED==='true',
-      capability_oauth_enabled:candidateConfig.vars.MEL_CAPABILITY_MCP_OAUTH_ENABLED==='true'};
+    return {previousVersion:original.previousVersion,candidate,rolledBack:false};
   } catch {
     // Roll back only our own promoted version; never overwrite a third-party deployment.
     const current=await active();
