@@ -261,3 +261,19 @@ test('native chat factual fallback explicitly identifies partial connected resul
   assert.match(summary, /contacts\.list : exécuté$/);
   assert.doesNotMatch(summary, /PRIVATE_FIXTURE/);
 });
+
+test('native chat explains an uncertain write without treating it as a success or suggesting a retry', () => {
+  const summary = connectorReadsFactualAnswer([
+    { capability:'drive.files.create', status:'FAILED', error:'UPLOAD_FAILED', action_may_have_run:true,
+      retryable:false,partial_creation:true,created_file_id:'partial-fixture_01' },
+    { capability:'gmail.messages.send', status:'FAILED', error:'AUTH_REQUIRED', action_may_have_run:false },
+    { capability:'calendar.events.create', status:'FAILED', error:'TIMEOUT', action_may_have_run:true },
+  ]);
+  assert.match(summary,/drive\.files\.create : échec/);
+  assert.match(summary,/Création partielle confirmée/);
+  assert.match(summary,/partial-fixture_01/);
+  assert.equal((summary.match(/ne pas relancer sans vérifier/g)||[]).length,2);
+  assert.doesNotMatch(summary,/gmail\.messages\.send[^\n]*potentiellement exécutée/);
+  const unsafe=connectorReadsFactualAnswer([{capability:'drive.files.create',status:'FAILED',error:'UPLOAD_FAILED',action_may_have_run:true,partial_creation:true,created_file_id:'https://private.example/?token=fixture'}]);
+  assert.doesNotMatch(unsafe,/private\.example/);
+});

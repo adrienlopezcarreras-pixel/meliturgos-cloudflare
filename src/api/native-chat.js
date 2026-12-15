@@ -919,6 +919,15 @@ export function inferConnectedReadPlan(value) {
   return unique.length >= 2 ? unique : [];
 }
 
+export function uncertainWriteReceipt(row) {
+  if (row?.status !== 'FAILED' || row.action_may_have_run !== true) return '';
+  const id = row.partial_creation === true && typeof row.created_file_id === 'string'
+    && /^[A-Za-z0-9_-]{1,500}$/.test(row.created_file_id) ? row.created_file_id : '';
+  return ' — opération potentiellement exécutée : ne pas relancer sans vérifier son état.'
+    + (row.partial_creation === true ? ' Création partielle confirmée.' : '')
+    + (id ? ' Identifiant de la ressource : ' + id + '.' : '');
+}
+
 export function connectorReadsFactualAnswer(toolResults = []) {
   const rows = (Array.isArray(toolResults) ? toolResults : []).filter(row => /^(gmail\.|calendar\.|contacts\.|drive\.|outlook\.|onedrive\.|mail\.|files\.|tasks\.)/.test(String(row?.capability || '')));
   if (!rows.length) return '';
@@ -928,7 +937,7 @@ export function connectorReadsFactualAnswer(toolResults = []) {
     const why = row.status === 'FAILED' ? ' — ' + diagnostics.map(code => String(code).slice(0, 160)).join(' ; ') : '';
     const partial = row.status === 'SUCCEEDED' && (row.result?.has_more === true ||
       row.result?.incomplete_search === true || row.result?.content_truncated === true);
-    return row.capability + ' : ' + state + why + (partial ? ' — résultats partiels' : '');
+    return row.capability + ' : ' + state + why + (partial ? ' — résultats partiels' : '') + uncertainWriteReceipt(row);
   });
   return 'Lectures connectées, sans recopier le contenu privé :\n' + lines.join('\n');
 }
@@ -2421,7 +2430,7 @@ export async function handleNativeChat(request, env, options = {}) {
     const responseText = succeeded
       ? 'Compétence ' + String(executed.capability) + ' exécutée et vérifiée par le bus. Résultat :\\n'
         + data.slice(0, 7000) + (data.length > 7000 ? '\\n[Résultat abrégé, données structurées dans tool_results]' : '')
-      : 'La compétence ' + String(executed.capability) + ' n’a pas été exécutée avec succès : ' + code + '.';
+      : 'La compétence ' + String(executed.capability) + ' n’a pas été exécutée avec succès : ' + code + '.' + uncertainWriteReceipt(executed);
     let archiveSaved = false;
     if (service) {
       try {
@@ -2539,7 +2548,7 @@ export async function handleNativeChat(request, env, options = {}) {
     'Le champ health décrit seulement la santé technique d’un enregistrement; HEALTHY ne constitue jamais à lui seul une preuve EXISTANT_ET_TESTE. tested_now=true signifie qu’une exécution de cette requête a réellement produit le dernier statut.',
     'Lorsqu’un résultat d’outil prouve que tu as lu ou recherché ton dépôt, dis clairement que tu as accès à ce code et cite le fichier ou la branche observée.',
     'Ne prétends jamais ne pas avoir accès au code si un TOOL_RESULT SUCCEEDED de cette requête démontre le contraire.',
-    'Si un TOOL_RESULT FAILED existe, donne son code d’échec exact au lieu d’inventer une incapacité générale.',
+    'Si un TOOL_RESULT FAILED existe, donne son code d’échec exact au lieu d’inventer une incapacité générale. Si action_may_have_run=true, signale que l’écriture a pu être exécutée et ne conseille pas de la relancer avant vérification. Si partial_creation=true, signale la création partielle et son identifiant fourni, sans inventer de confirmation de contenu.',
     'CHANGEMENTS : ne dis pas remarquer tous les changements sans preuve. Si la cible est ambiguë, demande de quels changements il s’agit. N’invente aucune observation de l’apparence de l’utilisateur sans image reçue. Une seule lecture de code ne prouve pas un changement : il faut une version de référence et une comparaison.',
     'DIAGNOSTIC DU CODE : distingue observations, cause étayée, hypothèses et vérifications manquantes. Cite uniquement fichiers, lignes, branche et SHA réellement reçus. code.search prouve des extraits trouvés ; code.integrity prouve une identité ; aucun ne prouve une lecture intégrale. Une lecture avec partial=true ne couvre que start_line à end_line. Cible une plage de lignes si un fichier est trop grand. Une recherche bornée sans résultat ne prouve pas l’absence dans tout le dépôt. Ne déclare ni test réussi ni correctif livré sans résultat d’exécution correspondant.',
     autonomyActivityObserved
