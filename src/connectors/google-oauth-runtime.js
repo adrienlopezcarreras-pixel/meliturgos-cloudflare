@@ -75,9 +75,11 @@ const MANIFESTS = Object.freeze({
     version: '1.0.0',
     auth: 'oauth2',
     capabilities: Object.freeze([
+      'drive.files.list',
+      'drive.files.search',
+      'drive.files.read',
       'drive.files.create',
-      'drive.files.read-created',
-      'drive.files.delete-created',
+      'drive.files.delete',
     ]),
     scopes: Object.freeze({
       required: Object.freeze(['https://www.googleapis.com/auth/drive.file']),
