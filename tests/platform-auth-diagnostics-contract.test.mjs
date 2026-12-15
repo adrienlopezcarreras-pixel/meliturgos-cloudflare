@@ -66,3 +66,10 @@ test('Cloudflare read proofs share one relay dispatch and require both real resu
   assert.ok(block.includes('Array.isArray(d?.result?.deployments)'));
   assert.ok(!block.includes('capability cloudflare.deployments.create'));
 });
+
+
+test('production platform proof runs the owner access audit without provider network probes', () => {
+  assert.match(workflow,/capability access\\.audit '\\{\\"probe_pipedream\\":false,\\"probe_platform_access\\":false\\}' access-audit\\.json/);
+  assert.match(workflow,/access_audit:/);
+  assert.match(workflow,/secret_values_exposed:false/);
+});
