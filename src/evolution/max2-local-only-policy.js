@@ -64,7 +64,7 @@ export async function readMax2LocalReadiness(env, { requirePinnedModel = false }
     if (hasFreshMax2CompanionReceiptVeto(metadata)) return wait('MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED');
     const decision = getOwnerCompanionComputeReadiness({ ...row, metadata });
     if (!decision.allowed) return wait(decision.reason || 'MAX2_LOCAL_PC_NOT_READY',
-      decision.reason === 'INSUFFICIENT_FREE_RAM' ? decision.resource_detail : undefined);
+      ['INSUFFICIENT_FREE_RAM','PC_CPU_BUSY'].includes(decision.reason) ? decision.resource_detail : undefined);
     if (metadata.local_only_ollama_contract !== 'v1') return wait('LOCAL_AI_STRICT_ENGINE_REQUIRED');
     // Owner-authorized MAX2 operations pin the exact local model digest.
     if (requirePinnedModel && metadata.local_only_model_digest_contract !== 'v1')

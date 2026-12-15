@@ -30,9 +30,25 @@ test('RAM refusal exposes only bounded measured free memory and the exact profil
  assert.equal(u.reason,'INSUFFICIENT_FREE_RAM');
  assert.equal(u.resource_detail,null);
 });
+test('CPU busy refusal exposes bounded measured CPU and the unchanged 70 percent priority threshold',()=>{
+ const busy={...device,metadata:{...device.metadata,local_compute_telemetry:{
+  ...device.metadata.local_compute_telemetry,cpu_percent:72.4
+ }}};
+ const s=status(busy,{now});
+ assert.equal(s.allowed,false);
+ assert.equal(s.reason,'PC_CPU_BUSY');
+ assert.deepEqual(s.resource_detail,{cpu_percent:72.4,threshold_percent:70});
+ const invalid={...device,metadata:{...device.metadata,local_compute_telemetry:{
+  ...device.metadata.local_compute_telemetry,cpu_percent:NaN
+ }}};
+ const u=status(invalid,{now});
+ assert.equal(u.allowed,false);
+ assert.equal(u.reason,'COMPUTE_TELEMETRY_INVALID');
+ assert.equal(u.resource_detail,null);
+});
 test('MAX2 readiness carries resource detail only for an insufficient-RAM wait',async()=>{
  const source=await readFile(new URL('../../src/evolution/max2-local-only-policy.js',import.meta.url),'utf8');
- assert.match(source,/decision\.reason === 'INSUFFICIENT_FREE_RAM' \? decision\.resource_detail : undefined/);
+ assert.match(source,/\['INSUFFICIENT_FREE_RAM','PC_CPU_BUSY'\]\.includes\(decision\.reason\) \? decision\.resource_detail : undefined/);
 });
 test('owner reasons stay fail closed for stale, busy and revoked PC',()=>{
  const scenarios=[
