@@ -6943,6 +6943,54 @@ function Get-ViaLocalImmediateSignedReceipt($Prepared,$NativeSequence,$NativeReq
   return ,$frame
 }
 
+# Internal AFTER handoff. The authenticated host retains the original
+# prepared state and sequence and independently revalidates peer and pins.
+# Obtain a fresh foreground observation, never reuse the terminal digest.
+function Get-ViaLocalImmediateAfterAttestation($Prepared,$NativeSequence,$NativeRequest,
+    [string]$ApprovedClientHash,[string]$AttestationX,[string]$AttestationY,
+    [string]$ReceiptX,[string]$ReceiptY,[string]$StatusX,[string]$StatusY) {
+  if ($null -eq $Prepared -or $null -eq $NativeSequence -or $null -eq $NativeRequest -or
+      $Prepared.producer_terminal_attempted -ne $true -or $null -eq $Prepared.producer_handle -or
+      $Prepared.lease -isnot [IO.FileStream]) { throw 'VIA_IMMEDIATE_AFTER_STATE' }
+  $lease=$Prepared.lease
+  if ($lease.SafeFileHandle.IsClosed -or $lease.SafeFileHandle.IsInvalid -or
+      -not [string]::Equals([IO.Path]::GetFullPath($lease.Name),[IO.Path]::GetFullPath($script:ResultJournal+'.lane-lock'),[StringComparison]::OrdinalIgnoreCase)) { throw 'VIA_IMMEDIATE_AFTER_LANE' }
+  $record=$Prepared.binding
+  if ($record.schema -cne 'via.native-local-pending-binding.v2' -or
+      $record.state -cne 'PREPARED_UNCERTAIN_NO_REPLAY' -or $record.mode -cne 'LOCAL_ONLY' -or
+      $record.engine_pid -ne $PID -or $record.device_id -cne [string]$ComputerId) { throw 'VIA_IMMEDIATE_AFTER_MARKER' }
+  $directory=[IO.Path]::GetFullPath($MelDir)
+  if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($script:ResultJournal)) -ine $directory) { throw 'VIA_IMMEDIATE_AFTER_PATH' }
+  $type=$Prepared.producer_handle.GetType()
+  if ($type.FullName -cne 'ViaLocalActionJournal+ProducerAdmission' -or
+      $NativeSequence.GetType() -ne $type.Assembly.GetType('ViaLocalImmediateActionSequenceGuard',$true) -or
+      $NativeRequest.GetType() -ne $type.Assembly.GetType('ViaLocalImmediateActionRequestV2',$true)) { throw 'VIA_IMMEDIATE_AFTER_TYPE' }
+  $bound=Get-ViaLocalImmediateActivationBinding $record.activation_fields ([string]$record.native_nonce)
+  if ($bound.payload_sha256 -cne $record.payload_sha256 -or $bound.target_sha256 -cne $record.target_sha256 -or
+      $bound.context_sha256 -cne $record.context_sha256 -or $bound.fields.client_sha256 -cne $ApprovedClientHash) { throw 'VIA_IMMEDIATE_AFTER_BINDING' }
+  $sign=$NativeSequence.GetType().GetMethod('SignObservedAfter',[Reflection.BindingFlags]'Instance,NonPublic,Public')
+  if ($null -eq $sign) { throw 'VIA_IMMEDIATE_AFTER_METHOD' }
+  $observed=Get-ViaLocalActivationAfterObservation $bound.fields
+  $names=@('hwnd','pid','thread','session','creation_filetime','image_sha256','title_sha256','observed_unix_ms')
+  $after=New-Object 'string[]' 8
+  for ($i=0;$i -lt $names.Count;$i++) {
+    if ($observed[$names[$i]] -isnot [string]) { throw 'VIA_IMMEDIATE_AFTER_OBSERVATION' }
+    $after[$i]=$observed[$names[$i]]
+  }
+  $arguments=New-Object 'object[]' 12
+  $arguments[0]=$NativeRequest;$arguments[1]=[string[]]@($bound.fields.Values)
+  $arguments[2]=[string]$record.native_nonce;$arguments[3]=$after
+  $arguments[4]=$directory;$arguments[5]=$ApprovedClientHash
+  $arguments[6]=$AttestationX;$arguments[7]=$AttestationY
+  $arguments[8]=$ReceiptX;$arguments[9]=$ReceiptY;$arguments[10]=$StatusX;$arguments[11]=$StatusY
+  for ($i=0;$i -lt $arguments.Length;$i++) {
+    if ($null -ne $arguments[$i]) { $arguments[$i]=$arguments[$i].PSObject.BaseObject }
+  }
+  $frame=$sign.Invoke($NativeSequence.PSObject.BaseObject,$arguments)
+  if ($frame -isnot [byte[]] -or $frame.Length -le 1 -or $frame.Length -gt 6144 -or $frame[$frame.Length-1] -ne 10) { throw 'VIA_IMMEDIATE_AFTER_FRAME' }
+  return ,$frame
+}
+
 # Historical V2 consultation only: original marker and terminal stay intact.
 # The trusted native host supplies an independently retained marker digest,
 # current binary pins, authenticated query and real terminal-evidence verifier.
