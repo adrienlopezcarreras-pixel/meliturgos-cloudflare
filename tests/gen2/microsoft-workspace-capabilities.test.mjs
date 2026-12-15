@@ -50,6 +50,17 @@ test('native Microsoft Graph tools register once with separated read and mutatio
   }
 });
 
+test('Microsoft native tools register even when D1 is not bound; OAuth stays lazy', () => {
+  const instance = new CapabilityBus();
+  const ids = registerMicrosoftWorkspaceCapabilities(instance, {
+    env: { MELITURGOS_USER: 'adrien' },
+    fetchImpl: async () => json({ value: [] }),
+  });
+  assert.equal(ids.length, 9);
+  assert.equal(instance.describe('outlook.messages.search').enabled, true);
+  assert.equal(instance.describe('onedrive.files.list').enabled, true);
+});
+
 test('Outlook search and read use only the native Microsoft Graph token path', async () => {
   const calls = [];
   const { bus: runtime } = bus(async (url, init) => {
