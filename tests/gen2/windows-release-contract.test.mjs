@@ -547,3 +547,23 @@ test('Defender release scanner retries only transient provider-load failures wit
   assert.match(scanner, /WINDOWS_DEFENDER_SIGNATURE_OR_PROTECTION_NOT_CURRENT/);
   assert.match(scanner, /WINDOWS_DEFENDER_RELEASE_SCAN_PASS/);
 });
+
+
+test('Defender signature refresh retries only classified provider/RPC failures and still rejects stale signatures', async () => {
+  const scanner = await read('scripts/windows/scan-release-defender.ps1');
+  const start = scanner.indexOf('function Update-DefenderSignatures');
+  const end = scanner.indexOf('function Get-FileInventory', start);
+  assert.ok(start >= 0 && end > start, 'bounded signature updater must be present');
+  const updater = scanner.slice(start, end);
+  assert.match(updater, /for \(\$attempt = 1; \$attempt -le 3; \$attempt\+\+\)/);
+  assert.match(updater, /provider load failure\|RPC server is unavailable\|0x80041013\|0x800706ba/);
+  assert.match(updater, /if \(-not \$transient\)/);
+  assert.match(updater, /WINDOWS_DEFENDER_SIGNATURE_UPDATE_FAILED_UNCLASSIFIED/);
+  assert.match(updater, /WINDOWS_DEFENDER_SIGNATURE_UPDATE_RETRIES_EXHAUSTED/);
+  assert.match(updater, /Get-DefenderComputerStatus/);
+  assert.match(updater, /Start-Sleep -Seconds 2/);
+  assert.match(scanner, /\$signatureUpdateSucceeded = Update-DefenderSignatures/);
+  assert.match(scanner, /WINDOWS_DEFENDER_SIGNATURE_UPDATE_FAILED_AND_SIGNATURE_NOT_CURRENT/);
+  assert.match(scanner, /\$status\.AntivirusSignatureAge -le 1/);
+  assert.match(scanner, /\$signatureUpdated\.ToUniversalTime\(\) -ge \[DateTime\]::UtcNow\.AddHours\(-24\)/);
+});
