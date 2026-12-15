@@ -239,3 +239,20 @@ test('isolated preview explicitly selects MAX2_ONLY while keeping proof stages g
   assert.ok(step('Pause isolated preview after autonomy proof')
     .includes("always() && steps.preview_autonomy_proof.outputs.enabled == 'true'"));
 });
+
+
+test('isolated MAX2 cleanup requires exact deployed SHA and confirmed pause, without retrying mutation', async () => {
+  const workflow = await readFile(new URL('../.github/workflows/deploy-candidate-preview.yml', import.meta.url), 'utf8');
+  const cleanup = workflow.slice(workflow.indexOf('      - name: Pause isolated preview after autonomy proof'),
+    workflow.indexOf('      - name: Verify production still responds'));
+  assert.ok(cleanup.includes('set -euo pipefail'));
+  assert.ok(cleanup.includes('/api/gen2/autonomy/state?view=launch'));
+  assert.ok(cleanup.includes('d.runtime_configuration?.deployed_sha!==process.env.GITHUB_SHA'));
+  assert.ok(cleanup.includes('PREVIEW_PAUSE_STATE_UNVERIFIED'));
+  assert.ok(cleanup.includes('BEFORE="$(read_pause_state)"'));
+  assert.ok(cleanup.includes('AFTER="$(read_pause_state)"'));
+  assert.ok(cleanup.includes('PREVIEW_PAUSE_NOT_VERIFIED'));
+  assert.ok(cleanup.includes('PREVIEW_PAUSE_VERIFIED'));
+  assert.equal((cleanup.match(/\/api\/gen2\/autonomy\/pause"/g)||[]).length,1);
+  assert.doesNotMatch(cleanup, /--retry|\|\| true/);
+});
