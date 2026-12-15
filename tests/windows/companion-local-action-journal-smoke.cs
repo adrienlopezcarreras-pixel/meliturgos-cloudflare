@@ -333,9 +333,29 @@ internal static class ViaLocalActionJournalSmoke
         using(var fixture=CngKey.Create(CngAlgorithm.ECDsaP256,fixtureName,parameters)) {
             try {
                 byte[] digest=ViaLocalActionReceiptContract.Digest(canonical);
-                byte[] signed;
-                using(var signer=new ECDsaCng(fixture))signed=signer.SignHash(digest);
                 byte[] publicBlob=fixture.Export(CngKeyBlobFormat.EccPublicBlob);
+                string x=BitConverter.ToString(publicBlob,8,32).Replace("-","").ToLowerInvariant();
+                string y=BitConverter.ToString(publicBlob,40,32).Replace("-","").ToLowerInvariant();
+                byte[] signedFrame=before.EncodeSignedWithKey(fixture,fixtureName,H('1'),
+                    x,y,H('7'),H('8'),H('9'),H('a'),now);
+                string signedWire=Encoding.ASCII.GetString(signedFrame);
+                string signatureHex=signedWire.Substring(signedWire.IndexOf("\"signature\":\"",StringComparison.Ordinal)+13,128);
+                byte[] signed=new byte[64];
+                for(int i=0;i<signed.Length;i++)signed[i]=Convert.ToByte(signatureHex.Substring(i*2,2),16);
+                Reject(()=>before.EncodeSignedWithKey(fixture,fixtureName,H('1'),
+                    x,y,x,y,H('9'),H('a'),now),"IMMEDIATE_V2_ATTEST_RECEIPT_KEY_REUSE_REFUSED");
+                Reject(()=>before.EncodeSignedWithKey(fixture,fixtureName,H('1'),
+                    x,y,H('7'),H('8'),x,y,now),"IMMEDIATE_V2_ATTEST_STATUS_KEY_REUSE_REFUSED");
+                Reject(()=>before.EncodeSignedWithKey(fixture,ViaLocalActionReceiptContract.ReceiptKeyName,H('1'),
+                    x,y,H('7'),H('8'),H('9'),H('a'),now),"IMMEDIATE_V2_ATTEST_RECEIPT_PURPOSE_REFUSED");
+                Reject(()=>before.EncodeSignedWithKey(fixture,ViaLocalActionReceiptContract.StatusKeyName,H('1'),
+                    x,y,H('7'),H('8'),H('9'),H('a'),now),"IMMEDIATE_V2_ATTEST_STATUS_PURPOSE_REFUSED");
+                Reject(()=>before.EncodeSignedWithKey(fixture,fixtureName,H('9'),
+                    x,y,H('7'),H('8'),H('9'),H('a'),now),"IMMEDIATE_V2_ATTEST_WRONG_CLIENT_REFUSED");
+                Reject(()=>before.EncodeSignedWithKey(fixture,fixtureName,H('1'),
+                    x,y,H('7'),H('8'),H('9'),H('a'),now-6000),"IMMEDIATE_V2_ATTEST_SIGNER_STALE_REFUSED");
+                Check(signedWire.StartsWith("{\"protocol\":\""+ViaLocalImmediateActionAttestationV2.ProtocolName+"\"",StringComparison.Ordinal),
+                    "IMMEDIATE_V2_ATTEST_SIGNED_HELPER_FRAME");
                 using(var publicKey=CngKey.Import(publicBlob,CngKeyBlobFormat.EccPublicBlob))
                 using(var verifier=new ECDsaCng(publicKey))
                     Check(signed.Length==64&&verifier.VerifyHash(digest,signed),
