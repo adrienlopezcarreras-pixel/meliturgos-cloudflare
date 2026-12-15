@@ -12,6 +12,62 @@ $ErrorActionPreference = 'Stop'
 $logName = 'Microsoft-Windows-Windows Defender/Operational'
 $scanTimeoutMinutes = 25
 
+# Windows-hosted runners can briefly lose the Defender WMI provider after a
+# signature-update RPC failure. Retry only that transient provider-load error;
+# every other error remains fatal, and no protection/signature gate is waived.
+function Get-DefenderComputerStatus {
+    for ($attempt = 1; $attempt -le 10; $attempt++) {
+        try {
+            return Get-MpComputerStatus -ErrorAction Stop
+        } catch {
+            $detail = ([string]$_.Exception.Message) + ' ' + ([string]$_.FullyQualifiedErrorId)
+            if ($detail -notmatch '(?i)provider load failure|0x80041013') { throw }
+            if ($attempt -ge 10) { throw 'WINDOWS_DEFENDER_STATUS_PROVIDER_UNAVAILABLE' }
+            Write-Warning ("WINDOWS_DEFENDER_STATUS_PROVIDER_RETRY:" + $attempt)
+            Start-Sleep -Seconds 2
+        }
+    }
+    throw 'WINDOWS_DEFENDER_STATUS_PROVIDER_UNAVAILABLE'
+}
+
+# Retry only known transient Defender provider/RPC failures. An unknown
+# update error is not retried; the caller still enforces the <=24h signature
+# freshness rule before allowing either scan.
+function Update-DefenderSignatures {
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        try {
+            Update-MpSignature -ErrorAction Stop | Out-Null
+            return $true
+        } catch {
+            $detail = ([string]$_.Exception.Message) + ' ' + ([string]$_.FullyQualifiedErrorId)
+            $transient = $detail -match '(?i)provider load failure|RPC server is unavailable|0x80041013|0x800706ba'
+            if (-not $transient) {
+                $hresult = '0x{0:X8}' -f ([int64]$_.Exception.HResult -band 0xffffffffL)
+                $exceptionType = [string]$_.Exception.GetType().FullName
+                $fullyQualifiedId = ([string]$_.FullyQualifiedErrorId -replace '[^A-Za-z0-9_.-]', '_')
+                if ($fullyQualifiedId.Length -gt 120) { $fullyQualifiedId = $fullyQualifiedId.Substring(0,120) }
+                Write-Warning ("WINDOWS_DEFENDER_SIGNATURE_UPDATE_FAILED_UNCLASSIFIED HRESULT=$hresult TYPE=$exceptionType FQID=$fullyQualifiedId")
+                return $false
+            }
+            if ($attempt -ge 3) {
+                Write-Warning 'WINDOWS_DEFENDER_SIGNATURE_UPDATE_RETRIES_EXHAUSTED'
+                return $false
+            }
+            Write-Warning ("WINDOWS_DEFENDER_SIGNATURE_UPDATE_RETRY:" + $attempt)
+            Start-Sleep -Seconds 2
+            $recovered = Get-DefenderComputerStatus
+            if ($recovered.AMServiceEnabled -ne $true -or
+                $recovered.AntivirusEnabled -ne $true -or
+                $recovered.AntispywareEnabled -ne $true -or
+                $recovered.RealTimeProtectionEnabled -ne $true -or
+                $recovered.OnAccessProtectionEnabled -ne $true) {
+                throw 'WINDOWS_DEFENDER_PROTECTION_NOT_FULLY_ENABLED'
+            }
+        }
+    }
+    return $false
+}
+
 function Get-FileInventory([string]$Root) {
     $rootPath = [IO.Path]::GetFullPath($Root).TrimEnd('\')
     $files = @(Get-ChildItem -LiteralPath $rootPath -File -Recurse -Force | Sort-Object FullName)
@@ -34,6 +90,25 @@ function Get-EventDataMap($Event) {
         $data[$name] = [string]$node.InnerText
     }
     return $data
+}
+
+# An event log can legitimately return no matching records immediately
+# after Start-MpScan. Treat only that precise condition as an empty poll;
+# provider, access and query failures remain fatal.
+function Get-DefenderScanEvents([datetime]$StartTime) {
+    try {
+        return @(Get-WinEvent -FilterHashtable @{
+            LogName = $logName
+            Id = @(1000,1001,1002,1006,1007,1008,1116,1117)
+            StartTime = $StartTime
+        } -ErrorAction Stop)
+    } catch {
+        $detail = ([string]$_.Exception.Message) + ' ' + ([string]$_.FullyQualifiedErrorId)
+        if ($detail -match '(?i)NoMatchingEventsFound|No events were found') {
+            return @()
+        }
+        throw
+    }
 }
 
 function Test-ExcludedPath([string]$Candidate, [string[]]$ExcludedPaths) {
@@ -63,11 +138,7 @@ function Invoke-VerifiedDefenderScan([string]$TargetPath, [string]$Label) {
     $scanResult = $null
 
     while ([DateTime]::Now -lt $deadline) {
-        $events = @(Get-WinEvent -FilterHashtable @{
-            LogName = $logName
-            Id = @(1000,1001,1002,1006,1007,1008,1116,1117)
-            StartTime = $scanStartedAt.AddSeconds(-2)
-        } -ErrorAction Stop)
+        $events = @(Get-DefenderScanEvents -StartTime ($scanStartedAt.AddSeconds(-2)))
 
         if ($null -eq $scanStartRecord) {
             $starts = @($events | Where-Object { $_.Id -eq 1000 -and $_.TimeCreated -ge $scanStartedAt } | Sort-Object TimeCreated)
@@ -156,24 +227,18 @@ if ($stageExclusions.Count -gt 0 -or $archiveExclusions.Count -gt 0) {
     throw 'WINDOWS_DEFENDER_RELEASE_PATH_EXCLUDED'
 }
 
-$before = Get-MpComputerStatus -ErrorAction Stop
+$before = Get-DefenderComputerStatus
 if ($before.AMServiceEnabled -ne $true -or $before.AntivirusEnabled -ne $true -or
     $before.AntispywareEnabled -ne $true -or $before.RealTimeProtectionEnabled -ne $true -or
     $before.OnAccessProtectionEnabled -ne $true) {
     throw 'WINDOWS_DEFENDER_PROTECTION_NOT_FULLY_ENABLED'
 }
 
-$signatureUpdateSucceeded = $true
-try {
-    Update-MpSignature -ErrorAction Stop | Out-Null
-} catch {
-    # GitHub-hosted Windows images can have a healthy Defender service but a
-    # transient signature-update RPC failure. Do not waive freshness: read the
-    # installed signature below and accept the cache only when it is <=24h old.
-    $signatureUpdateSucceeded = $false
+$signatureUpdateSucceeded = Update-DefenderSignatures
+if (-not $signatureUpdateSucceeded) {
     Write-Warning 'WINDOWS_DEFENDER_SIGNATURE_UPDATE_FAILED; requiring fresh installed signatures'
 }
-$status = Get-MpComputerStatus -ErrorAction Stop
+$status = Get-DefenderComputerStatus
 $signatureUpdated = $status.AntivirusSignatureLastUpdated
 $signatureCurrent = $null -ne $signatureUpdated -and
     -not [string]::IsNullOrWhiteSpace([string]$status.AntivirusSignatureVersion) -and
