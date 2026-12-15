@@ -975,6 +975,14 @@ internal static class ViaLocalActionJournalSmoke
             "OWNER_CONSENT_ZERO_EXPECTED_REVISION_REFUSED");
         object lease=ViaLocalImmediateConsentStore.AcquireExactCurrent(mel,device,target,prep,context,1);
         Check(lease is IDisposable,"OWNER_CONSENT_TYPED_ADMISSION_LEASE");
+        var typedLease=(ViaLocalImmediateConsentStore.ConsentLease)lease;
+        typedLease.RequireHeld();
+        Check(true,"OWNER_CONSENT_LEASE_HELD_ON_ORIGINAL_THREAD");
+        Exception wrongUse=null;
+        var misuseThread=new Thread(()=>{try{typedLease.RequireHeld();}catch(Exception ex){wrongUse=ex;}});
+        misuseThread.Start();misuseThread.Join();
+        Check(wrongUse is InvalidOperationException&&wrongUse.Message=="LOCAL_CONSENT_LEASE_WRONG_THREAD",
+            "OWNER_CONSENT_LEASE_REJECTS_CROSS_THREAD_USE");
         long revision=(long)lease.GetType().GetField("CurrentRevision",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(lease);
         Check(revision==1,"OWNER_CONSENT_CURRENT_REVISION");
         Exception crossThread=null;
@@ -983,6 +991,9 @@ internal static class ViaLocalActionJournalSmoke
         Check(crossThread is InvalidOperationException&&crossThread.Message=="LOCAL_CONSENT_LEASE_WRONG_THREAD",
             "OWNER_CONSENT_LEASE_REJECTS_CROSS_THREAD_RELEASE");
         ((IDisposable)lease).Dispose();
+        string releasedError=null;
+        try { typedLease.RequireHeld(); } catch(InvalidOperationException ex) { releasedError=ex.Message; }
+        Check(releasedError=="LOCAL_CONSENT_LEASE_RELEASED","OWNER_CONSENT_LEASE_REJECTS_USE_AFTER_RELEASE");
         Reject(()=>InvokePrivate(st,null,"AcquireCurrent",new object[]{mel,device,target,prep,context}),
             "OWNER_CONSENT_SINGLE_CONSUMPTION");
         object[] queryArgs={mel,device,H('a'),pair[0],pair[1],1,H('e'),H('f'),H('3'),now,0L};
