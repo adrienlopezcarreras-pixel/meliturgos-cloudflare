@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const workflow = file => readFileSync(new URL('../../.github/workflows/' + file, import.meta.url), 'utf8');
+const workflow = file => readFileSync(new URL('../../.github/workflows/' + file, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 function embedded(source, marker) {
   const block = source.split("<<'" + marker + "'\n").at(-1).split('\n          ' + marker + '\n')[0];
   return block.split('\n').map(line => line.replace(/^ {10}/, '')).join('\n');
