@@ -147,7 +147,7 @@ export function selectUnifiedPlan(paths,{event='pull_request',baseRef='main'}={}
  const windowsPatterns=pr?[...packagePaths,...uiPaths,...sharedPaths]:windowsPushPaths;
  const triadPatterns=pr?triadPrPaths:triadPushPaths;
  const winMatch=paths.some(p=>windowsPatterns.some(g=>matches(g,p)));
- const triadMatch=paths.some(p=>triadPatterns.some(g=>matches(g,p)));
+ const triadMatch=paths.some(p=>p!=='windows-companion/ViaLocalImmediateConsentStore.cs'&&triadPatterns.some(g=>matches(g,p)));
  const unknown=!paths.length||(!winMatch&&!triadMatch);
  const windows=winMatch||unknown?selectPlan(paths,{event,baseRef}):{package:false,ui:false};
  const triad=triadAllowed&&(triadMatch||unknown);

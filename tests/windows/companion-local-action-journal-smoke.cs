@@ -529,6 +529,49 @@ internal static class ViaLocalActionJournalSmoke
         }
     }
 
+    static object InvokePrivate(Type type, object instance, string name, object[] args)
+    {
+        if(args==null)args=new object[0];
+        BindingFlags flags=BindingFlags.NonPublic|BindingFlags.Public|BindingFlags.DeclaredOnly;
+        flags|=instance==null?BindingFlags.Static:BindingFlags.Instance;
+        MethodInfo method=null;
+        MethodInfo[] methods=type.GetMethods(flags);
+        for(int i=0;i<methods.Length;i++)
+        {
+            MethodInfo candidate=methods[i];
+            if(candidate.Name!=name)continue;
+            ParameterInfo[] parameters=candidate.GetParameters();
+            if(parameters.Length!=args.Length)continue;
+            bool compatible=true;
+            for(int p=0;p<parameters.Length;p++)
+            {
+                Type expected=parameters[p].ParameterType;
+                if(expected.IsByRef)expected=expected.GetElementType();
+                object value=args[p];
+                if(value==null)
+                {
+                    if(expected.IsValueType&&Nullable.GetUnderlyingType(expected)==null){compatible=false;break;}
+                    continue;
+                }
+                if(!expected.IsInstanceOfType(value)){compatible=false;break;}
+            }
+            if(compatible){method=candidate;break;}
+        }
+        if(method==null)throw new MissingMethodException(type.FullName,name);
+        try{return method.Invoke(instance,args);}
+        catch(TargetInvocationException error)
+        {
+            if(error.InnerException!=null)throw error.InnerException;
+            throw;
+        }
+    }
+    static string PrivateString(object instance, string name)
+    {
+        FieldInfo field=instance.GetType().GetField(name,BindingFlags.Instance|BindingFlags.NonPublic);
+        if(field==null)throw new MissingFieldException(instance.GetType().FullName,name);
+        return (string)field.GetValue(instance);
+    }
+
     static void RunImmediateConsentStore(string root)
     {
         Type st=typeof(ViaLocalActionJournal).Assembly.GetType("ViaLocalImmediateConsentStore",true);
