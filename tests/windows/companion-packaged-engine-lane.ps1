@@ -209,12 +209,40 @@ try {
   # Full marker-to-native adapter in an independent fixture, only in a
   # nonzero Windows session. No real input, peer, signing or owner grant.
   foreach ($name in @('New-ViaLocalPreflightNonce','Get-ViaLocalPreflightState','Seal-ViaLocalImmediatePreflight',
-      'Consume-ViaLocalImmediatePreflight','New-ViaLocalPendingBinding','Start-ViaLocalImmediateProducerAdmission','Get-ViaLocalImmediateTerminalEvidence','Complete-ViaLocalImmediateProducerObservation','Get-ViaLocalImmediateSignedReceipt','Get-ViaLocalImmediateAfterAttestation','Get-ViaLocalImmediateReadyAttestation',
+      'Consume-ViaLocalImmediatePreflight','New-ViaLocalPendingBinding','Start-ViaLocalImmediateProducerAdmission','Close-ViaLocalImmediateProducer','Get-ViaLocalImmediateTerminalEvidence','Complete-ViaLocalImmediateProducerObservation','Get-ViaLocalImmediateSignedReceipt','Get-ViaLocalImmediateAfterAttestation','Get-ViaLocalImmediateReadyAttestation',
       'Test-ViaLocalSlotQuarantined','Test-ViaExecutionIntentPending','Save-CommandResult')) {
     $def=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true))
     if ($def.Count -ne 1) { throw "PACKAGED_MARKER_FUNCTION_MISSING:$name" }
     . ([scriptblock]::Create($def[0].Extent.Text))
   }
+  # Exercise cleanup even when the CI runner has no interactive session.
+  # The existing lane contains synthetic evidence only.
+  $cleanupThread=[Threading.Thread]::CurrentThread.ManagedThreadId
+  $cleanup=[pscustomobject]@{lease=$lease;consent_lease=$null;producer_handle=$v2producer;closed=$false;owner_thread=($cleanupThread+1)}
+  $cleanupDenied=$false
+  try { Close-ViaLocalImmediateProducer $cleanup }
+  catch { if ($_.Exception.Message -cne 'VIA_IMMEDIATE_CLOSE_THREAD_OR_STATE') { throw };$cleanupDenied=$true }
+  Assert-True ($cleanupDenied -and -not $cleanup.closed -and -not $lease.SafeFileHandle.IsClosed) 'PACKAGED_CLOSE_WRONG_OWNER_PRESERVES_LANE'
+  $cleanup.owner_thread=$cleanupThread
+  $cleanup.consent_lease='invalid-consent-type'
+  $cleanupDenied=$false
+  try { Close-ViaLocalImmediateProducer $cleanup }
+  catch { if ($_.Exception.Message -cne 'VIA_IMMEDIATE_CLOSE_CONSENT_TYPE') { throw };$cleanupDenied=$true }
+  Assert-True ($cleanupDenied -and -not $cleanup.closed -and -not $lease.SafeFileHandle.IsClosed) 'PACKAGED_CLOSE_INVALID_CONSENT_PRESERVES_LANE'
+  $cleanup.consent_lease=$null
+  # Capture the handle before disposal: .NET Framework FileStream may no
+  # longer expose SafeFileHandle through its property after disposal.
+  $originalHandle=$lease.SafeFileHandle
+  Close-ViaLocalImmediateProducer $cleanup
+  Assert-True ($cleanup.closed -and $null -eq $cleanup.lease -and
+    $null -eq $cleanup.producer_handle -and $null -eq $cleanup.consent_lease) 'PACKAGED_CLOSE_STATE_CLEARED'
+  Assert-True ($originalHandle.IsClosed -and -not $lease.CanRead -and -not $lease.CanWrite) 'PACKAGED_CLOSE_ORIGINAL_HANDLE_CLOSED'
+  Close-ViaLocalImmediateProducer $cleanup
+  Assert-True ($cleanup.closed -and $originalHandle.IsClosed -and
+    $null -eq $cleanup.producer_handle) 'PACKAGED_CLOSE_IDEMPOTENT'
+  $lease=Enter-ViaExecutionCycle
+  Assert-True ($lease -is [IO.FileStream]) 'PACKAGED_CLOSE_LANE_REACQUIRED'
+
   $session=[Diagnostics.Process]::GetCurrentProcess()
   try { $sessionId=$session.SessionId } finally { $session.Dispose() }
   if ($sessionId -gt 0) {
@@ -381,7 +409,15 @@ try {
     }.GetNewClosure()
     $historyVerifier=[Management.Automation.LanguagePrimitives]::ConvertTo($fixtureVerifier,$historyVerifierType)
     $markerHash=(Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash.ToLowerInvariant()
-    $lease.Dispose();$lease=$null
+    Close-ViaLocalImmediateProducer $prepared
+    $lease=$null
+    Assert-True ($prepared.closed -and $null -eq $prepared.lease -and
+      $null -eq $prepared.consent_lease -and $null -eq $prepared.producer_handle) 'PACKAGED_V2_CLOSE_RELEASES_HANDLES'
+    Close-ViaLocalImmediateProducer $prepared
+    Assert-True ([Convert]::ToBase64String([IO.File]::ReadAllBytes($marker)) -ceq $before) 'PACKAGED_V2_CLOSE_PRESERVES_MARKER'
+    $releasedLane=Enter-ViaExecutionCycle
+    try { Assert-True ($releasedLane -is [IO.FileStream]) 'PACKAGED_V2_CLOSE_RELEASES_ENGINE_LANE' }
+    finally { if ($null -ne $releasedLane) { $releasedLane.Dispose() } }
     $history=Get-ViaLocalImmediateTerminalEvidence $preparedJournal $historyQuery $historyVerifier $markerHash $fields.native_sha256 $fields.engine_sha256
     Assert-True ($history.GetType().GetField('Revision',$flags).GetValue($history) -eq 2) 'PACKAGED_V2_HISTORICAL_MARKER_TO_NATIVE_RECEIPT'
     $denied=$false
