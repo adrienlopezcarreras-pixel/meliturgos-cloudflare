@@ -1220,3 +1220,13 @@ test('legacy and full CapabilityBus OAuth contracts remain separately disabled i
   assert.match(source, /legacyCapabilityEnabled = env\?\.MEL_CAPABILITY_MCP_ENABLED === 'true'/);
   assert.match(source, /capabilityEnabled = env\?\.MEL_CAPABILITY_MCP_OAUTH_ENABLED === 'true'/);
 });
+
+test('CapabilityBus access documentation uses the full OAuth scope and separate issuer/resource gates', () => {
+  const docs = readFileSync(new URL('../docs/MEL-CAPABILITY-MCP-ACCESS.md', import.meta.url), 'utf8');
+  assert.match(docs, /\`mel:capabilities:full\`/);
+  assert.match(docs, /MEL_CAPABILITY_MCP_OAUTH_ENABLED=true/);
+  assert.match(docs, /MEL_CAPABILITY_MCP_HTTP_ENABLED=true/);
+  assert.match(docs, /Fresh consent/);
+  assert.match(docs, /separate approval requirements/);
+  assert.doesNotMatch(docs, /permission: \`mel:capabilities\`\./);
+});
