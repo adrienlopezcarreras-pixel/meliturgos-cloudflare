@@ -491,7 +491,7 @@ async function sha256Hex(value){
   const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes(value)));
   return [...digest].map(x=>x.toString(16).padStart(2,'0')).join('');
 }
-const REPRESENTATIVE_BASE64_ADAPTERS=new Set(['pastebin_ai_b64','dpaste_b64','dpaste_org_b64','pastemyst_b64','onec3_b64','msk_paste_b64','pastebox_b64','pastehtml_b64','fileditch_b64','pastegg_b64','markdownpaste_b64','udrop_dev_b64','waifuvault_b64','telegraph_b64']);
+const REPRESENTATIVE_BASE64_ADAPTERS=new Set(['pastebin_ai_b64','dpaste_b64','dpaste_org_b64','pastemyst_b64','onec3_b64','msk_paste_b64','pastebox_b64','pastehtml_b64','fileditch_b64','pastegg_b64','markdownpaste_b64','udrop_dev_b64','waifuvault_b64','telegraph_b64','pst_rs_b64']);
 function representativeChunkLimit(c){
   const max=Math.max(256,Number(c?.maxBytes)||256);
   if(String(c?.adapter||'')==='markdownpaste_b64')return Math.max(256,Math.min(24000,Math.floor(max*0.32)));
@@ -1191,7 +1191,7 @@ async function candidateWrite(c,url,payload,objectId,env){
       'x-paste-title':objectId,
       'user-agent':'MEL-ShardVault/1.0'
     },body:b64u(payload)},15000);
-    if(!r.ok)throw new Error('WRITE_HTTP_'+r.status);
+    if(r.status!==201)throw new Error('WRITE_HTTP_'+r.status);
     const data=await r.json().catch(()=>null);
     const id=String(data?.id||'').trim();
     if(!id)throw new Error('WRITE_REMOTE_ID_MISSING');
@@ -1316,10 +1316,11 @@ async function candidateReadBytes(c,url){
     return unb64u(code);
   }
   if(['pastebin_ai_b64','dpaste_b64','dpaste_org_b64','onec3_b64','msk_paste_b64','pastebox_b64','fileditch_b64','pst_rs_b64'].includes(c.adapter)){
-    const r=await fetchTimed(url,{method:'GET',headers:{'accept':'text/plain,application/json','user-agent':'MEL-ShardVault/1.0'}},12000);
+    const r=await fetchTimed(url,{method:'GET',headers:{'accept':c.adapter==='pst_rs_b64'?'text/plain':'text/plain,application/json','user-agent':'MEL-ShardVault/1.0'}},12000);
     if(!r.ok)throw new Error('READ_HTTP_'+r.status);
     const text=String(await r.text()).trim();
     if(!text)throw new Error('READ_CONTENT_MISSING');
+    if(c.adapter==='pst_rs_b64'&&!/^[A-Za-z0-9_-]+$/.test(text))throw new Error('PST_RS_RAW_CONTENT_INVALID');
     let encoded=text;
     if(c.adapter==='pastebox_b64'){
       try{const data=JSON.parse(text);encoded=String(data?.content??data?.data?.content??data?.paste?.content??text).trim();}catch{}
@@ -1568,4 +1569,4 @@ export async function discoverAutonomousRepositories(env,{masterKey,vaultId,requ
   };
 }
 
-export const __autonomousTest = Object.freeze({ normalize, eligible, choose, parseCatalogLeads, validatePublicPolicy, appendCachedDiscoveryCandidates, discoveryProbeBatch });
+export const __autonomousTest = Object.freeze({ normalize, eligible, choose, parseCatalogLeads, validatePublicPolicy, appendCachedDiscoveryCandidates, discoveryProbeBatch, candidateWrite, candidateReadBytes, representativeChunkLimit });
