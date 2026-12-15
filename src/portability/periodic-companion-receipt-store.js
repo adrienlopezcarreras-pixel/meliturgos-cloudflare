@@ -27,6 +27,19 @@ const AUTHORITIES=Object.freeze({
 });
 const validId=value=>typeof value==='string'&&value.length>0&&value.length<=200&&value===value.trim();
 const validSha=value=>typeof value==='string'&&/^[0-9a-f]{40}$/.test(value);
+const CONTENTION_BACKOFF_MS=Object.freeze([250,500,1000,2000]);
+function throwIfAborted(signal){
+  if(signal?.aborted)throw signal.reason||Object.assign(new Error('OPERATION_ABORTED'),{name:'AbortError'});
+}
+function waitForContentionRetry(ms,signal){
+  return new Promise(resolve=>{
+    let timer;
+    const finish=()=>{clearTimeout(timer);signal?.removeEventListener('abort',finish);resolve();};
+    if(signal?.aborted){resolve();return;}
+    timer=setTimeout(finish,ms);
+    signal?.addEventListener('abort',finish,{once:true});
+  });
+}
 
 export function createPeriodicCompanionReceiptStore(db,authority){
   const config=Object.hasOwn(AUTHORITIES,authority)?AUTHORITIES[authority]:null;
@@ -44,6 +57,9 @@ export function createPeriodicCompanionReceiptStore(db,authority){
       !Number.isSafeInteger(receipt.deadline_at)||receipt.deadline_at<=receipt.prepared_at||
       !(validSha(state.source_sha)||(!cfg.requiresSha&&state.source_sha===null)))
       throw fail(cfg);
+    if(state.acquisition!==undefined&&(!state.acquisition||!validId(state.acquisition.attempt_id)||
+      !Number.isSafeInteger(state.acquisition.attempt_number)||state.acquisition.attempt_number<1||
+      state.acquisition.logical_operation_id!==receipt.command_id))throw fail(cfg);
     const bound=state.session_id!==undefined||state.plan_sha256!==undefined;
     if(bound&&(state.dispatch_phase!=='DISPATCHING'||!validId(state.session_id)||
       typeof state.plan_sha256!=='string'||!/^[0-9a-f]{64}$/.test(state.plan_sha256)))throw fail(cfg);
@@ -62,9 +78,10 @@ export function createPeriodicCompanionReceiptStore(db,authority){
     validate(state,cfg);
     return {state,raw:row.state_json};
   }
-  async function prepare(receipt,sourceSha){
+  async function prepare(receipt,sourceSha,acquisition=null){
     const state={schema:config.schema,status:'PREPARED',dispatch_phase:'RESERVED',
-      source_sha:validSha(sourceSha)?sourceSha:null,receipt};
+      source_sha:validSha(sourceSha)?sourceSha:null,receipt,
+      ...(acquisition?{acquisition}: {})};
     validate(state);
     const previous=await read();
     if(previous&&previous.state.status!=='SETTLED')return false;
@@ -206,24 +223,52 @@ export function createPeriodicCompanionReceiptStore(db,authority){
       receipt_reason:ok?'ALL_OBSERVED_RECEIPTS_SETTLED':'UNRESOLVED_RECEIPTS_REMAIN',
       replay_safe:false,recoveries};
   }
-  function createExecutor(env,{sourceSha,deviceId,timeoutMs,beforeDispatch=null}={}){
+  function createExecutor(env,{sourceSha,deviceId,timeoutMs,beforeDispatch=null,retryPreAdmissionContention=false}={}){
     if(beforeDispatch!==null&&typeof beforeDispatch!=='function')throw Error('PERIODIC_DISPATCH_HOOK_INVALID');
+    if(typeof retryPreAdmissionContention!=='boolean')throw Error('PERIODIC_CONTENTION_RETRY_POLICY_INVALID');
     return async input=>{
       let prepared=null;
       const transport=createCompanionSovereigntyExecutor(env,{
         deviceId,timeoutMs,
-        persistReceipt:async receipt=>{
-          let accepted=await prepare(receipt,sourceSha);
-          if(!accepted){
-            // A prior authority may own an expired but still unsettled receipt.
-            // Reconcile exact command IDs first, then retry this same reservation
-            // once. Recovery never replays or inserts a command.
-            await recoverAllOutstanding();
+        persistReceipt:async (receipt,signal)=>{
+          let accepted=false;
+          if(retryPreAdmissionContention){
+            // A failed prepare is a proven pre-admission contention: the
+            // exact-slot CAS did not reserve the receipt and no queue write
+            // or device request has occurred. Each attempt gets its own ID;
+            // the command ID remains the stable logical operation identity.
+            const attemptIds=[];
+            for(let attempt=1;attempt<=CONTENTION_BACKOFF_MS.length+1;attempt++){
+              throwIfAborted(signal);
+              const attemptId=crypto.randomUUID();
+              attemptIds.push(attemptId);
+              accepted=await prepare(receipt,sourceSha,{
+                attempt_id:attemptId,attempt_number:attempt,logical_operation_id:receipt.command_id,
+              });
+              if(accepted)break;
+              if(attempt<=CONTENTION_BACKOFF_MS.length){
+                await waitForContentionRetry(CONTENTION_BACKOFF_MS[attempt-1],signal);
+                throwIfAborted(signal);
+                await recoverAllOutstanding();
+              }
+            }
+            if(!accepted)throw Object.assign(new Error('MAX2 Companion contention retries exhausted'),{
+              code:'MAX2_CONTENTION_RETRY_EXHAUSTED',
+              attempts:CONTENTION_BACKOFF_MS.length+1,
+              acquisition_attempt_ids:attemptIds,
+            });
+          }else{
             accepted=await prepare(receipt,sourceSha);
+            if(!accepted){
+              // Legacy authorities retain their existing one-shot recovery
+              // behavior. MAX2 opts into the bounded five-attempt policy.
+              await recoverAllOutstanding();
+              accepted=await prepare(receipt,sourceSha);
+            }
+            if(!accepted)throw Object.assign(new Error('Companion receipt slot remains occupied'),{
+              code:'COMPANION_RECEIPT_SLOT_BUSY',
+            });
           }
-          if(!accepted)throw Object.assign(new Error('Companion receipt slot remains occupied'),{
-            code:'COMPANION_RECEIPT_SLOT_BUSY',
-          });
           prepared=receipt;
           return true;
         },

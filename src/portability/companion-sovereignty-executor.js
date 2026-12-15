@@ -284,8 +284,16 @@ export function createCompanionSovereigntyExecutor(env,{
       });
       durableReceipt=receipt;
       try{
-        if(await persistReceipt(receipt)!==true)throw Error('receipt not confirmed');
+        if(await persistReceipt(receipt,signal)!==true)throw Error('receipt not confirmed');
       }catch(error){
+        if(error?.code==='MAX2_CONTENTION_RETRY_EXHAUSTED'){
+          return{ok:false,code:'MAX2_CONTENTION_RETRY_EXHAUSTED',
+            command_id:commandId,device_id:device.id,execution_outcome:'NOT_SUBMITTED',
+            executed:false,device_reported:false,admitted:false,
+            attempts:Number.isSafeInteger(error.attempts)?error.attempts:5,
+            acquisition_attempt_ids:Array.isArray(error.acquisition_attempt_ids)
+              ?error.acquisition_attempt_ids.slice(0,5):[]};
+        }
         const code=error?.code==='COMPANION_RECEIPT_SLOT_BUSY'
           ?'COMPANION_RECEIPT_SLOT_BUSY':'COMPANION_RECEIPT_PERSISTENCE_UNVERIFIED';
         return{ok:false,code,
