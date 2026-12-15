@@ -1,3 +1,4 @@
+import {writePasters,readPasters,deletePastersProbe,PASTERS_MAX_RAW_BYTES,PASTERS_MAX_ENCODED_BYTES} from './shardvault-pasters-adapter.js';
 const te = new TextEncoder();
 const DAY = 24 * 60 * 60 * 1000;
 const DEFAULT_DISCOVERY_INDEX = 'https://raw.githubusercontent.com/adrienlopezcarreras-pixel/meliturgos-cloudflare/main/shardvault/discovery-index.json';
@@ -23,7 +24,8 @@ const BOUNDED_PROVIDER_PRIORITY = Object.freeze([
   '1c3-public',
   'pastehtml-public',
   'msk-paste-public',
-  'pst-rs-abhicracker-public'
+  'pst-rs-abhicracker-public',
+  'pasters-io-public'
 ]);
 const QUERY_SETS = Object.freeze([
   ['anonymous file hosting api in:name,description,readme','temporary file upload api in:name,description,readme','free file hosting api in:name,description,readme'],
@@ -286,6 +288,27 @@ const DOCUMENTED_CANDIDATES = Object.freeze([
     evidenceUrls:['https://pst.rs.abhicracker.com/']
   },
   {
+    id:'pasters-io-public',
+    adapter:'pasters_io_b64',
+    urlTemplate:'https://pasters.io/?mel_object={objectId}',
+    method:'POST',
+    maxObjectBytes:PASTERS_MAX_ENCODED_BYTES,
+    operatorDomain:'pasters.io',
+    providerId:'pasters-io',
+    jurisdiction:'UNKNOWN',
+    expectedRetentionDays:365,
+    retentionModel:'fixed',
+    authMode:'none',
+    anonymousWriteDeclared:true,
+    publicReadDeclared:true,
+    automationAllowedDeclared:true,
+    freeDeclared:true,
+    writeProbeAllowed:true,
+    evidenceMode:'documented_api',
+    evidenceReviewedAt:'2026-12-15T00:00:00.000Z',
+    evidenceUrls:['https://pasters.io/']
+  },
+  {
     id:'paste-c-net-public',
     adapter:'paste_c_net',
     urlTemplate:'https://paste.c-net.org/?mel_object={objectId}',
@@ -493,6 +516,7 @@ async function sha256Hex(value){
 }
 const REPRESENTATIVE_BASE64_ADAPTERS=new Set(['pastebin_ai_b64','dpaste_b64','dpaste_org_b64','pastemyst_b64','onec3_b64','msk_paste_b64','pastebox_b64','pastehtml_b64','fileditch_b64','pastegg_b64','markdownpaste_b64','udrop_dev_b64','waifuvault_b64','telegraph_b64','pst_rs_b64']);
 function representativeChunkLimit(c){
+  if(c?.adapter==='pasters_io_b64')return Math.min(PASTERS_MAX_RAW_BYTES,Math.max(256,Math.floor((Number(c.maxBytes)||256)*0.75)));
   const max=Math.max(256,Number(c?.maxBytes)||256);
   if(String(c?.adapter||'')==='markdownpaste_b64')return Math.max(256,Math.min(24000,Math.floor(max*0.32)));
   const ratio=REPRESENTATIVE_BASE64_ADAPTERS.has(String(c?.adapter||''))?0.70:0.90;
@@ -1091,6 +1115,10 @@ async function telegraphAccessToken(env,seed='melshardvault'){
   return token;
 }
 async function candidateWrite(c,url,payload,objectId,env){
+  if(c.adapter==='pasters_io_b64'){
+    const result=await writePasters(b64u(payload));
+    return {readUrl:result.remoteUrl,deleteUrl:result.deleteUrl};
+  }
   if(c.adapter==='catbox'){
     const form=new FormData();
     form.append('reqtype','fileupload');
@@ -1308,6 +1336,7 @@ async function candidateRead(c,url){
   return r;
 }
 async function candidateReadBytes(c,url){
+  if(c.adapter==='pasters_io_b64')return unb64u(await readPasters(url,{minRetentionDays:c.expectedRetentionDays||90}));
   if(c.adapter==='pastemyst_b64'){
     const r=await fetchTimed(url,{method:'GET',headers:{'accept':'application/json'}},12000);
     if(!r.ok)throw new Error('READ_HTTP_'+r.status);
@@ -1428,7 +1457,9 @@ async function probe(c, requiredBytes, policyMaxAgeDays=180, env=null){
   const write=await candidateWrite(c,url,payload,objectId,env);
   const writeLatency=Date.now()-writeStart;
   const readStart=Date.now();
-  const got=await candidateReadBytes(c,write.readUrl);const readLatency=Date.now()-readStart;
+  let got;
+  try{got=await candidateReadBytes(c,write.readUrl);}finally{if(c.adapter==='pasters_io_b64')await deletePastersProbe(write.deleteUrl);}
+  const readLatency=Date.now()-readStart;
   if(got.length!==payload.length)throw new Error('PROBE_LENGTH_MISMATCH');
   let diff=0;for(let i=0;i<got.length;i++)diff|=got[i]^payload[i];if(diff)throw new Error('PROBE_CONTENT_MISMATCH');
   const latency=writeLatency+readLatency;
@@ -1464,7 +1495,8 @@ async function representativeProbe(c,requiredBytes,env,proofs){
           const objectId='mel-representative-'+rid(10)+'-p'+String(index).padStart(4,'0');
           const url=publicHttps(c.urlTemplate.replaceAll('{objectId}',encodeURIComponent(objectId)),'REPRESENTATIVE_TARGET').toString();
           const write=await candidateWrite(c,url,chunk,objectId,env);
-          const got=await candidateReadBytes(c,write.readUrl);
+          let got;
+          try{got=await candidateReadBytes(c,write.readUrl);}finally{if(c.adapter==='pasters_io_b64')await deletePastersProbe(write.deleteUrl);}
           if(!byteArraysEqual(got,chunk))throw new Error('REPRESENTATIVE_CHUNK_MISMATCH_'+index);
           rebuilt.set(got,offset);
         }

@@ -1,3 +1,4 @@
+import {writePasters,readPasters,PASTERS_MAX_RAW_BYTES} from './shardvault-pasters-adapter.js';
 import { buildShardVaultMemoryPayload } from './shardvault-memory-export.js';
 import { discoverAutonomousRepositories, invalidateRepresentativeProof } from './autonomous-repositories.js';
 import { D1GitHubActionRelayStore } from '../platform/github-action-relay.js';
@@ -492,6 +493,10 @@ async function upload(env,e,objectId,payload){
     if(!r.ok)throw new Error(`WRITE_${e.id}_${r.status}`);
     return {remoteUrl:responseRemoteUrl(await r.text(),r.headers,endpoint)};
   }
+  if(e.adapter==='pasters_io_b64'){
+    const result=await writePasters(b64u(payload));
+    return {remoteUrl:result.remoteUrl};
+  }
   if(e.adapter==='pst_rs_b64'){
     const endpoint=fixedApiUrl(u);
     const r=await fetchTimed(endpoint,{method:'POST',headers:{
@@ -629,6 +634,7 @@ async function download(env,e,objectId,descriptor=null){
     return payload;
   }
   const remote=descriptor?.remoteUrl;
+  if(e.adapter==='pasters_io_b64')return unb64u(await readPasters(remote));
   if(e.adapter==='github_actions_code_mirror'){
     if(!remote)throw new Error(`READ_${e.id}_REMOTE_URL_MISSING`);
     const readUrl=publicUrl(remote,`READ_${e.id}_REMOTE`);
@@ -749,6 +755,7 @@ async function download(env,e,objectId,descriptor=null){
 }
 const BASE64_WRAPPED_ADAPTERS=new Set(['pastebin_ai_b64','dpaste_b64','dpaste_org_b64','pastemyst_b64','onec3_b64','msk_paste_b64','pastebox_b64','pastehtml_b64','fileditch_b64','pastegg_b64','markdownpaste_b64','udrop_dev_b64','waifuvault_b64','telegraph_b64','pst_rs_b64']);
 function fragmentChunkLimit(e){
+  if(e?.adapter==='pasters_io_b64')return Math.min(PASTERS_MAX_RAW_BYTES,Math.max(256,Math.floor((Number(e.maxBytes)||256)*0.75)));
   const max=Math.max(256,Number(e?.maxBytes)||256);
   if(e?.backend==='r2'||e?.backend==='d1')return max;
   if(String(e?.adapter||'')==='markdownpaste_b64')return Math.max(256,Math.min(24000,Math.floor(max*0.32)));
