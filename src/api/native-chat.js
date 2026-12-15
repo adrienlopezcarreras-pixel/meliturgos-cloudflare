@@ -775,6 +775,19 @@ function connectedSearchQuery(value, providerPattern) {
   return stripped.length >= 2 ? stripped.slice(0, 300) : '';
 }
 
+function connectedUnreadRequested(raw) {
+  return /\b(?:non[\s-]+lu(?:e)?s?|unread)\b/i.test(raw);
+}
+
+function withoutConnectedUnread(raw) {
+  return raw.replace(/\b(?:non[\s-]+lu(?:e)?s?|unread)\b/gi, ' ');
+}
+
+function gmailConnectedQuery(query, unread, defaultQuery) {
+  if (!unread) return query || defaultQuery;
+  return query ? (query.startsWith('is:unread ') ? query : 'is:unread ' + query) : 'is:unread newer_than:14d';
+}
+
 export function inferConnectedDataCapability(value) {
   const raw = String(value || '').trim();
   if (!raw || !privateConnectedDataRequest(raw)) return null;
@@ -798,14 +811,14 @@ export function inferConnectedDataCapability(value) {
   }
 
   if (/\b(?:outlook|msn|hotmail|live\.com)\b/i.test(raw)) {
-    const unreadOnly = /\b(?:non[\s-]+lu(?:e)?s?|unread)\b/i.test(raw);
-    const query = connectedSearchQuery(raw.replace(/\b(?:non[\s-]+lu(?:e)?s?|unread)\b/gi, ' '),
+    const unreadOnly = connectedUnreadRequested(raw);
+    const query = connectedSearchQuery(withoutConnectedUnread(raw),
       /\b(?:outlook|msn|hotmail|live\.com)\b/gi);
     return { id: 'outlook.messages.search', input: { ...(query ? { query } : {}), ...(unreadOnly ? { unread_only: true } : {}), limit: 20 } };
   }
   if (/\bgmail\b/i.test(raw)) {
-    const query = connectedSearchQuery(raw, /\bgmail\b/gi);
-    return { id: 'gmail.messages.search', input: { query: query || 'newer_than:30d', limit: 20 } };
+    const query = connectedSearchQuery(withoutConnectedUnread(raw), /\bgmail\b/gi);
+    return { id: 'gmail.messages.search', input: { query: gmailConnectedQuery(query, connectedUnreadRequested(raw), 'newer_than:30d'), limit: 20 } };
   }
   if (/\b(?:agenda|calendrier|calendar|rendez[- ]?vous|rdv|r[ée]unions?|[ée]v[ée]nements?|planning|de\s+pr[ée]vu|au\s+programme)\b/i.test(raw)) {
     return { id: 'calendar.events.read', input: { ...parisTimeWindow(raw), limit: 20 } };
@@ -836,9 +849,8 @@ export function inferConnectedDataCapability(value) {
   }
   // Mail without a named provider: Gmail is the connected Google account.
   if (/\b(?:mails?|e-?mails?|courriels?|messages?|bo[iî]te\s+(?:mail|de\s+r[ée]ception)|messagerie)\b/i.test(raw)) {
-    const query = connectedSearchQuery(raw, /\b(?:gmail|derniers?|derni[eè]res?|r[ée]cents?|nouveaux|non\s+lus)\b/gi);
-    const unread = /\bnon\s+lus?\b/i.test(raw);
-    return { id: 'gmail.messages.search', input: { query: query ? query : (unread ? 'is:unread newer_than:14d' : 'newer_than:7d'), limit: 15 } };
+    const query = connectedSearchQuery(withoutConnectedUnread(raw), /\b(?:gmail|derniers?|derni[eè]res?|r[ée]cents?|nouveaux)\b/gi);
+    return { id: 'gmail.messages.search', input: { query: gmailConnectedQuery(query, connectedUnreadRequested(raw), 'newer_than:7d'), limit: 15 } };
   }
   return null;
 }
@@ -853,7 +865,7 @@ export function inferConnectedReadPlan(value) {
   const outlookRequested = /\b(?:outlook|msn|hotmail|live\.com)\b/i.test(raw);
   const onedriveRequested = /\bonedrive\b/i.test(raw);
   const commonProviderQuery = connectedSearchQuery(
-    raw,
+    withoutConnectedUnread(raw),
     /\b(?:gmail|outlook|msn|hotmail|live\.com|onedrive|google\s+drive)\b/gi,
   ).replace(/\b(?:et|puis)\b/gi, ' ').replace(/\s+/g, ' ').trim();
   const genericMailRequest = /\b(?:mails?|e-?mails?|courriels?|messages?|bo[iî]te\s+(?:mail|de\s+r[ée]ception))\b/i.test(raw)
@@ -862,16 +874,16 @@ export function inferConnectedReadPlan(value) {
     const carried = single?.id === 'gmail.messages.search'
       ? String(single.input?.query || '').trim()
       : commonProviderQuery;
-    const unread = /\bnon\s+lus?\b/i.test(raw);
+    const unread = connectedUnreadRequested(raw);
     const leftoverInstruction = !carried
       || /\b(?:agenda|calendrier|calendar|drive|pipedream|outlook|onedrive|[ée]v[ée]nements?|fichiers?)\b/i.test(carried);
     plan.push({
       id: 'gmail.messages.search',
-      input: { query: leftoverInstruction ? (unread ? 'is:unread newer_than:14d' : 'in:inbox') : carried, limit: 5 },
+      input: { query: gmailConnectedQuery(leftoverInstruction ? '' : carried, unread, 'in:inbox'), limit: 5 },
     });
   }
   if (outlookRequested) {
-    const unreadOnly = /\bnon\s+lus?\b/i.test(raw);
+    const unreadOnly = connectedUnreadRequested(raw);
     plan.push({
       id: 'outlook.messages.search',
       input: { ...(commonProviderQuery ? { query: commonProviderQuery } : {}), ...(unreadOnly ? { unread_only: true } : {}), limit: 5 },
@@ -887,7 +899,10 @@ export function inferConnectedReadPlan(value) {
       : { id: 'contacts.list', input: { limit: 5 } });
   }
   if (/\bgoogle\s+drive\b/i.test(raw)) {
-    plan.push({ id: 'drive.files.list', input: { limit: 5 } });
+    const explicitJointSearch = onedriveRequested && /\b(?:cherche|recherche|trouve)\b/i.test(raw) && commonProviderQuery;
+    plan.push(explicitJointSearch
+      ? { id: 'drive.files.search', input: { query: commonProviderQuery, limit: 5 } }
+      : { id: 'drive.files.list', input: { limit: 5 } });
   }
   if (onedriveRequested) {
     plan.push(commonProviderQuery
