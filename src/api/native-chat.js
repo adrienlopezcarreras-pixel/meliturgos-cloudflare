@@ -928,6 +928,32 @@ export function uncertainWriteReceipt(row) {
     + (id ? ' Identifiant de la ressource : ' + id + '.' : '');
 }
 
+export function deterministicToolReceipts(toolResults = []) {
+  const rows = Array.isArray(toolResults) ? toolResults : [];
+  if (!rows.length) return null;
+  const succeeded = rows.every(row => row.status === 'SUCCEEDED');
+  const failed = rows.every(row => row.status === 'FAILED');
+  const queued = rows.some(row => row.status === 'QUEUED');
+  const lines = rows.map(row => {
+    const id = String(row.capability);
+    if (row.status === 'QUEUED') return 'Compétence ' + id + ' mise en attente : exécution non confirmée.';
+    if (row.status === 'SUCCEEDED') {
+      // Multi-connector receipts preserve status without copying private records into the transcript.
+      if (rows.length > 1) {
+        const partial = row.result?.has_more === true || row.result?.incomplete_search === true || row.result?.content_truncated === true;
+        return 'Compétence ' + id + ' exécutée et vérifiée par le bus.' + (partial ? ' Résultats partiels.' : '');
+      }
+      const data = JSON.stringify(row.result ?? null);
+      return 'Compétence ' + id + ' exécutée et vérifiée par le bus. Résultat :\n'
+        + data.slice(0, 7000) + (data.length > 7000 ? '\n[Résultat abrégé, données structurées dans tool_results]' : '');
+    }
+    return 'La compétence ' + id + ' n’a pas été exécutée avec succès : '
+      + String(row.error || 'CAPABILITY_FAILED') + '.' + uncertainWriteReceipt(row);
+  });
+  const status = succeeded ? 200 : failed ? 502 : queued && rows.every(row => ['QUEUED','SUCCEEDED'].includes(row.status)) ? 202 : 207;
+  return { ok:succeeded, status, text:lines.join('\n\n') };
+}
+
 export function connectorReadsFactualAnswer(toolResults = []) {
   const rows = (Array.isArray(toolResults) ? toolResults : []).filter(row => /^(gmail\.|calendar\.|contacts\.|drive\.|outlook\.|onedrive\.|mail\.|files\.|tasks\.)/.test(String(row?.capability || '')));
   if (!rows.length) return '';
@@ -2417,34 +2443,26 @@ export async function handleNativeChat(request, env, options = {}) {
   // If Workers AI is offline, an already authorized tool still returns its
   // actual receipt; ordinary conversation still requires inference.
   if (!env?.AI || typeof env.AI.run !== 'function') {
-    const executed = capability?.id
-      ? toolResults.find(row => String(row.capability) === String(capability.id))
-      : null;
-    if (!executed) {
+    const receipt = deterministicToolReceipts(toolResults);
+    if (!receipt) {
       return Response.json({ ok:false, error:'AI_BINDING_MISSING', code:'AI_BINDING_MISSING' },
         { status:503, headers:{'cache-control':'no-store'} });
     }
-    const succeeded = executed.status === 'SUCCEEDED';
-    const code = String(executed.error || 'CAPABILITY_FAILED');
-    const data = succeeded ? JSON.stringify(executed.result ?? null) : '';
-    const responseText = succeeded
-      ? 'Compétence ' + String(executed.capability) + ' exécutée et vérifiée par le bus. Résultat :\\n'
-        + data.slice(0, 7000) + (data.length > 7000 ? '\\n[Résultat abrégé, données structurées dans tool_results]' : '')
-      : 'La compétence ' + String(executed.capability) + ' n’a pas été exécutée avec succès : ' + code + '.' + uncertainWriteReceipt(executed);
+    const responseText = receipt.text;
     let archiveSaved = false;
     if (service) {
       try {
         await service.archiveMessage({ conversationId, deviceId, role:'user', content:text, timestamp:Date.now(), provenance:userProvenance, metadata:userMetadata });
-        await service.archiveMessage({ conversationId, deviceId, role:'assistant', content:responseText, timestamp:Date.now()+1, provenance:'native-chat:capability-receipt', metadata:{ capability:executed.capability, status:executed.status, error_code:succeeded ? null : code } });
+        await service.archiveMessage({ conversationId, deviceId, role:'assistant', content:responseText, timestamp:Date.now()+1, provenance:'native-chat:capability-receipt', metadata:{ receipts:toolResults.map(row => ({capability:row.capability,status:row.status,error_code:row.error || null})) } });
         archiveSaved = true;
       } catch {}
     }
     return Response.json({
-      ok:succeeded, text:responseText,
+      ok:receipt.ok, text:responseText,
       model:'deterministic-capability-receipt', provider:'mel',
       response_mode:'capability-receipt', capability_used:capabilitiesUsed,
       tool_results:toolResults, archive_saved:archiveSaved,
-    }, { status:succeeded ? 200 : 502, headers:{'cache-control':'no-store'} });
+    }, { status:receipt.status, headers:{'cache-control':'no-store'} });
   }
 
   const knowledgeMemory = toolResults.find(row => row.capability === 'knowledge.research' && row.status === 'SUCCEEDED')?.result?.memory || null;
