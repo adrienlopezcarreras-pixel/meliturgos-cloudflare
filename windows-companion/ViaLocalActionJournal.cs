@@ -1564,6 +1564,15 @@ internal sealed class ViaLocalImmediateActionSequenceGuard
     // a live consent check or an execution grant. A refusal closes admission.
     internal void BindBeforeAttestation(ViaLocalImmediateActionAttestationV2 attestation)
     {
+        lock(gate) {
+            if(beforeSigningAttempted)
+                throw new InvalidOperationException("IMMEDIATE_V2_READY_SIGN_ALREADY_ATTEMPTED");
+            BindBeforeAttestationCore(attestation);
+        }
+    }
+
+    private void BindBeforeAttestationCore(ViaLocalImmediateActionAttestationV2 attestation)
+    {
         if(attestation==null)throw new ArgumentNullException("attestation");
         lock(gate) {
             if(before==null||beforeAttestation!=null||tryOnce!=null||after!=null)
@@ -1614,7 +1623,7 @@ internal sealed class ViaLocalImmediateActionSequenceGuard
                 receiptX,receiptY,statusX,statusY,now);
             if(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()>=pair.Item2.ValidUntil)
                 throw new InvalidOperationException("IMMEDIATE_V2_READY_PREPARATION_EXPIRED");
-            BindBeforeAttestation(ready);
+            BindBeforeAttestationCore(ready);
             preparedReadyNonce=bound.Nonce;
             preparedReadyRevision=currentRevision;
             preparedReadyValidUntil=pair.Item2.ValidUntil;
