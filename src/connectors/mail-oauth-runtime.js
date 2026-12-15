@@ -181,7 +181,7 @@ export function createMailOAuthRuntime({ providerId, env = {}, fetcher = fetch, 
     return Object.freeze({
       provider: providerKey,
       connector_id: id,
-      authorized: Boolean(tokenSet?.access_token),
+      authorized: Boolean(tokenSet?.access_token) && (Boolean(tokenSet.refresh_token) || !(Number(tokenSet.expires_at) > 0 && Number(tokenSet.expires_at) <= Date.now())),
       scopes: Array.isArray(tokenSet?.scopes) ? [...tokenSet.scopes] : [],
       expires_at: Number.isFinite(Number(tokenSet?.expires_at)) ? Number(tokenSet.expires_at) : null,
       refreshable: Boolean(tokenSet?.refresh_token),
@@ -203,6 +203,8 @@ export function createMailOAuthRuntime({ providerId, env = {}, fetcher = fetch, 
       await oauth.refresh({ connector_id: id }, context);
       tokenSet = await durableVaults.tokenVault.get({ owner, connector_id: id });
     }
+    const finalExpiry = Number(tokenSet?.expires_at);
+    if (Number.isFinite(finalExpiry) && finalExpiry > 0 && finalExpiry <= Date.now()) return '';
     return clean(tokenSet?.access_token, 20000);
   };
 
