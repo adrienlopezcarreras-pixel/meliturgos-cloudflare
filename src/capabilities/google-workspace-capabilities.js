@@ -23,6 +23,21 @@ function listLimit(value, fallback = 20) {
   return Number.isInteger(n) ? Math.max(1, Math.min(MAX_LIST, n)) : fallback;
 }
 
+function planningPage(body, limit, code) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)
+      || (Object.hasOwn(body, 'items') && !Array.isArray(body.items))
+      || (Object.hasOwn(body, 'nextPageToken') && typeof body.nextPageToken !== 'string')) {
+    throw error(code + '_INVALID_RESPONSE');
+  }
+  const items = body.items || [];
+  const page = items.slice(0, limit);
+  if (page.some(item => !item || typeof item !== 'object' || Array.isArray(item)
+      || typeof item.id !== 'string' || !item.id.trim())) {
+    throw error(code + '_INVALID_RESPONSE');
+  }
+  return { page, hasMore: items.length > limit || Boolean(body.nextPageToken?.trim()) };
+}
+
 function fixedTokenResolver(env = {}) {
   return async connectorId => {
     const keys = {
@@ -675,12 +690,13 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
       url: CALENDAR_API + '/calendars/' + calendarId + '/events?' + params,
       code: 'CALENDAR_READ_FAILED',
     });
-    const events = (Array.isArray(transport.body?.items) ? transport.body.items : []).slice(0, listLimit(input.limit));
+    const { page: events, hasMore } = planningPage(transport.body, listLimit(input.limit), 'CALENDAR_READ_FAILED');
     return {
       provider: transport.provider,
       calendar_id: input.calendar_id || 'primary',
       events,
       count: events.length,
+      has_more: hasMore,
     };
   });
 
@@ -774,8 +790,8 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
       resolveAccessToken: resolveToken, fetchImpl, pipedreamRuntime, env, context,
       url: TASKS_API + '/users/@me/lists?' + query({ maxResults: limit }), code: 'TASKLISTS_READ_FAILED',
     });
-    const tasklists = (Array.isArray(transport.body?.items) ? transport.body.items : []).slice(0, limit);
-    return { provider: transport.provider, tasklists, count: tasklists.length };
+    const { page: tasklists, hasMore } = planningPage(transport.body, limit, 'TASKLISTS_READ_FAILED');
+    return { provider: transport.provider, tasklists, count: tasklists.length, has_more: hasMore };
   });
 
   bus.discover({
@@ -811,8 +827,8 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
         showCompleted: input.show_completed === false ? 'false' : 'true',
       }), code: 'TASKS_READ_FAILED',
     });
-    const tasks = (Array.isArray(transport.body?.items) ? transport.body.items : []).slice(0, limit);
-    return { provider: transport.provider, tasklist_id: input.tasklist_id, tasks, count: tasks.length };
+    const { page: tasks, hasMore } = planningPage(transport.body, limit, 'TASKS_READ_FAILED');
+    return { provider: transport.provider, tasklist_id: input.tasklist_id, tasks, count: tasks.length, has_more: hasMore };
   });
 
   for (const spec of [

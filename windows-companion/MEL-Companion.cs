@@ -3649,6 +3649,16 @@ class Program
     static void Main(string[] args)
     {
         MelApp.EnableDpiAwareness();
+        if(args!=null&&Array.Exists(args,a=>a=="--provision-local-action-attestation-key")) {
+            if(args.Length!=1) { MessageBox.Show("Cette commande locale doit être utilisée seule.","VIA — clé d’attestation");return; }
+            try { ViaLocalStatusIpc.ProvisionActionAttestation(); }
+            catch(Exception ex) {
+                StartupError("local-action-attestation-provision",ex);
+                MessageBox.Show("Provisionnement refusé. Ne supprimez aucune clé ni preuve. Consultez le journal local.",
+                    "VIA — clé d’attestation",MessageBoxButtons.OK,MessageBoxIcon.Error);
+            }
+            return;
+        }
         if(args!=null&&Array.Exists(args,a=>a=="--provision-local-action-receipt-key")) {
             if(args.Length!=1) { MessageBox.Show("Cette commande locale doit être utilisée seule.","VIA — clé de reçus");return; }
             try { ViaLocalStatusIpc.ProvisionActionReceipt(); }
@@ -4318,6 +4328,53 @@ internal sealed class ViaLocalStatusIpc : IDisposable
         }
     }
 
+    // Explicit attended approval for a third, independent signing purpose.
+    // The existing status and receipt permissions are not expanded.
+    internal static void ProvisionActionAttestation()
+    {
+        using(var process=Process.GetCurrentProcess())
+            if(!Environment.UserInteractive||process.SessionId<=0||
+                Thread.CurrentThread.GetApartmentState()!=ApartmentState.STA)
+                throw new InvalidOperationException("INTERACTIVE_SESSION_REQUIRED");
+        string path=Path.Combine(MelApp.MelDir,ViaLocalActionReceiptContract.ReceiptPublicFileName);
+        string snapshot;
+        if((File.GetAttributes(path)&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0)
+            throw new IOException("LOCAL_RECEIPT_PUBLIC_PATH");
+        using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read)) {
+            if(stream.Length<=0||stream.Length>4096)throw new IOException("LOCAL_RECEIPT_PUBLIC_SIZE");
+            byte[] data=new byte[(int)stream.Length];int offset=0;
+            while(offset<data.Length){int n=stream.Read(data,offset,data.Length-offset);if(n==0)throw new EndOfStreamException();offset+=n;}
+            if(stream.Length!=data.Length)throw new IOException("LOCAL_RECEIPT_PUBLIC_CHANGED");
+            snapshot=new UTF8Encoding(false,true).GetString(data);
+        }
+        var cfg=new JavaScriptSerializer{MaxJsonLength=4096}.Deserialize<Dictionary<string,object>>(snapshot);
+        if(cfg==null||cfg.Count!=6||!cfg.ContainsKey("protocol")||
+            !Object.Equals(cfg["protocol"],"via.companion.local-action-receipt.v1"))
+            throw new InvalidDataException("LOCAL_RECEIPT_PIN_INVALID");
+        foreach(string field in new[]{"client_sha256","x","y","status_x","status_y"})
+            if(!cfg.ContainsKey(field)||!IsHex(cfg[field] as string,64))
+                throw new InvalidDataException("LOCAL_RECEIPT_PIN_INVALID");
+        string hash=(string)cfg["client_sha256"],rx=(string)cfg["x"],ry=(string)cfg["y"],
+            sx=(string)cfg["status_x"],sy=(string)cfg["status_y"];
+        using(var pins=ViaLocalActionReceiptContract.OpenApprovedPublicFile(MelApp.MelDir,hash,rx,ry,sx,sy))
+        using(var receipt=ViaLocalActionReceiptContract.OpenPinnedReceiptKey(rx,ry,sx,sy))
+        using(var picker=new OpenFileDialog{Title="Sélectionner le même binaire SUPERVISION LITE approuvé",
+            Filter="Exécutable Windows (*.exe)|*.exe",CheckFileExists=true,Multiselect=false}) {
+            if(picker.ShowDialog()!=DialogResult.OK)return;
+            if(BinaryHash(picker.FileName)!=hash)throw new InvalidDataException("LOCAL_ATTESTATION_CLIENT_PIN_MISMATCH");
+            if(MessageBox.Show("Créer une clé indépendante pour signer les attestations locales BEFORE et AFTER ?"+
+                "\nSHA-256 du binaire : "+hash+"\nClé de reçus X : "+rx+"\nClé de reçus Y : "+ry+
+                "\nClé de statut X : "+sx+"\nClé de statut Y : "+sy+
+                "\nAucune exécution, activation de service ou autorisation Windows n’est accordée.",
+                "VIA — clé d’attestation",MessageBoxButtons.YesNo,MessageBoxIcon.Question,
+                MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+            if(BinaryHash(picker.FileName)!=hash)throw new InvalidDataException("LOCAL_ATTESTATION_CLIENT_PIN_CHANGED");
+            string output=ViaLocalActionReceiptContract.ProvisionOwnerAttestationKey(MelApp.MelDir,hash,rx,ry,sx,sy);
+            MessageBox.Show("Clé dédiée créée. Paramètres publics :\n"+output+
+                "\nAucun service n’a été activé.","VIA — clé d’attestation");
+        }
+    }
+
     internal static ViaLocalStatusIpc StartIfProvisioned(Func<string[]> snapshot)
     {
         if(!Environment.UserInteractive||Process.GetCurrentProcess().SessionId==0||!File.Exists(PublicPath)||!CngKey.Exists(KeyName))return null;
@@ -4499,6 +4556,54 @@ internal sealed class ViaLocalStatusIpc : IDisposable
                 EnginePreviewTokenMatches(pipe,sid)&&BinaryHash(peer.MainModule.FileName)==hash;
         }catch{return false;}
     }
+    // Inbound V2 frame receiver only. No listener registration, action
+    // dispatch, signing, or admission. The caller owns the connected pipe
+    // and retains the returned peer through its independently authorized
+    // exchange. Pins must originate from the trusted native scope.
+    internal static ViaLocalImmediateActionRequestV2 ReadAuthenticatedImmediateRequest(
+        System.IO.Pipes.NamedPipeServerStream pipe,Stopwatch clock,string approvedSid,int approvedSession,
+        string approvedClient,string approvedNative,string approvedEngine,out Process authenticatedPeer)
+    {
+        authenticatedPeer=null;
+        if(pipe==null||clock==null||!pipe.IsConnected||approvedSession<=0||String.IsNullOrEmpty(approvedSid))
+            throw new InvalidOperationException("IMMEDIATE_V2_PEER_SCOPE");
+        uint id,session;
+        if(!GetNamedPipeClientProcessId(pipe.SafePipeHandle,out id)||id==0||id>Int32.MaxValue||
+            !ProcessIdToSessionId(id,out session)||session!=(uint)approvedSession)
+            throw new InvalidOperationException("IMMEDIATE_V2_PEER_SESSION");
+        // The client must write before the kernel impersonation check.
+        byte[] frame;
+        using(var bytes=new MemoryStream()) {
+            var one=new byte[1];
+            bool complete=false;
+            for(int i=0;i<ViaLocalImmediateActionRequestV2.MaxFrame;i++) {
+                if(clock.ElapsedMilliseconds>=5000)throw new TimeoutException("IMMEDIATE_V2_FRAME_TIMEOUT");
+                var read=pipe.BeginRead(one,0,1,null,null);
+                WaitPreviewIo(read,clock);
+                if(pipe.EndRead(read)!=1)throw new EndOfStreamException("IMMEDIATE_V2_FRAME_EOF");
+                bytes.WriteByte(one[0]);
+                if(one[0]==10){complete=true;break;}
+                if(one[0]<32||one[0]>126)throw new InvalidDataException("IMMEDIATE_V2_FRAME_ASCII");
+            }
+            if(!complete)throw new InvalidDataException("IMMEDIATE_V2_FRAME_OVERSIZE");
+            frame=bytes.ToArray();
+        }
+        var request=ViaLocalImmediateActionRequestV2.ParseFrame(frame);
+        var peer=OpenObservationClientPeer(pipe,approvedSid,approvedSession);
+        if(peer==null)throw new InvalidOperationException("IMMEDIATE_V2_PEER_AUTHENTICATION");
+        try {
+            long created=peer.StartTime.ToUniversalTime().ToFileTimeUtc();
+            if(peer.Id!=(int)id||
+                !ObservationClientStillMatches(pipe,peer,created,approvedSid,approvedSession,approvedClient)||
+                clock.ElapsedMilliseconds>=5000)
+                throw new InvalidOperationException("IMMEDIATE_V2_PEER_CHANGED");
+            request.RequireAuthenticatedPeer(peer.Id,approvedSession,created,
+                approvedClient,approvedNative,approvedEngine);
+            authenticatedPeer=peer;
+            return request;
+        } catch { peer.Dispose();throw; }
+    }
+
     void Loop()
     {
         while(!stopping.WaitOne(0)) {
