@@ -89,7 +89,7 @@ internal static class ViaLocalActionJournalSmoke
     {
         return new ViaLocalImmediateActionReceiptV2(r.Challenge,r.ActionId,r.Attempt,
             r.PayloadSha256,r.TargetSha256,context??r.ContextSha256,nonce??r.NativeNonce,
-            outcome,outcome!="completed",H('e'),outcome=="completed"?H('f'):"",11,
+            outcome,outcome!="completed",H('7'),outcome=="completed"?H('f'):"",11,
             r.Pid,r.Session,r.ProcessCreationFiletime,r.ClientSha256,r.NativeSha256,
             engine??r.EngineSha256,"LOCAL_ONLY",issued);
     }
@@ -185,6 +185,9 @@ internal static class ViaLocalActionJournalSmoke
             "IMMEDIATE_V2_TERMINAL_FUTURE_REFUSED");
         Reject(()=>guard.BindTerminalReceiptDigest(terminalFixture,H('7'),11),"IMMEDIATE_V2_TERMINAL_REVISION_NOT_ADVANCED");
         Check(guard.CurrentPhase=="TRY_ONCE","IMMEDIATE_V2_INVALID_TERMINAL_NO_ADVANCE");
+        Reject(()=>guard.BindTerminalReceiptDigest(terminalFixture,H('8'),10),
+            "IMMEDIATE_V2_TERMINAL_EVIDENCE_DIGEST_MISMATCH_REFUSED");
+        Check(guard.CurrentPhase=="TRY_ONCE","IMMEDIATE_V2_TERMINAL_EVIDENCE_MISMATCH_NO_ADVANCE");
         guard.BindTerminalReceiptDigest(terminalFixture,H('7'),10);
         Reject(()=>guard.BindTerminalReceiptDigest(terminalFixture,H('8'),10),"IMMEDIATE_V2_TERMINAL_REBIND_REFUSED");
         Reject(()=>guard.Accept(ImmediateRequest("AFTER",new string('b',32),8,H('7'),now-1700)),
