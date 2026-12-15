@@ -3649,6 +3649,16 @@ class Program
     static void Main(string[] args)
     {
         MelApp.EnableDpiAwareness();
+        if(args!=null&&Array.Exists(args,a=>a=="--provision-local-action-attestation-key")) {
+            if(args.Length!=1) { MessageBox.Show("Cette commande locale doit être utilisée seule.","VIA — clé d’attestation");return; }
+            try { ViaLocalStatusIpc.ProvisionActionAttestation(); }
+            catch(Exception ex) {
+                StartupError("local-action-attestation-provision",ex);
+                MessageBox.Show("Provisionnement refusé. Ne supprimez aucune clé ni preuve. Consultez le journal local.",
+                    "VIA — clé d’attestation",MessageBoxButtons.OK,MessageBoxIcon.Error);
+            }
+            return;
+        }
         if(args!=null&&Array.Exists(args,a=>a=="--provision-local-action-receipt-key")) {
             if(args.Length!=1) { MessageBox.Show("Cette commande locale doit être utilisée seule.","VIA — clé de reçus");return; }
             try { ViaLocalStatusIpc.ProvisionActionReceipt(); }
@@ -4315,6 +4325,53 @@ internal sealed class ViaLocalStatusIpc : IDisposable
             string output=ViaLocalActionReceiptContract.ProvisionOwnerReceiptKey(MelApp.MelDir,hash,(string)cfg["x"],(string)cfg["y"]);
             MessageBox.Show("Clé dédiée créée. Seuls les paramètres publics sont enregistrés dans :\n"+output+
                 "\nAucun service n'a été activé.","VIA — clé de reçus");
+        }
+    }
+
+    // Explicit attended approval for a third, independent signing purpose.
+    // The existing status and receipt permissions are not expanded.
+    internal static void ProvisionActionAttestation()
+    {
+        using(var process=Process.GetCurrentProcess())
+            if(!Environment.UserInteractive||process.SessionId<=0||
+                Thread.CurrentThread.GetApartmentState()!=ApartmentState.STA)
+                throw new InvalidOperationException("INTERACTIVE_SESSION_REQUIRED");
+        string path=Path.Combine(MelApp.MelDir,ViaLocalActionReceiptContract.ReceiptPublicFileName);
+        string snapshot;
+        if((File.GetAttributes(path)&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0)
+            throw new IOException("LOCAL_RECEIPT_PUBLIC_PATH");
+        using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read)) {
+            if(stream.Length<=0||stream.Length>4096)throw new IOException("LOCAL_RECEIPT_PUBLIC_SIZE");
+            byte[] data=new byte[(int)stream.Length];int offset=0;
+            while(offset<data.Length){int n=stream.Read(data,offset,data.Length-offset);if(n==0)throw new EndOfStreamException();offset+=n;}
+            if(stream.Length!=data.Length)throw new IOException("LOCAL_RECEIPT_PUBLIC_CHANGED");
+            snapshot=new UTF8Encoding(false,true).GetString(data);
+        }
+        var cfg=new JavaScriptSerializer{MaxJsonLength=4096}.Deserialize<Dictionary<string,object>>(snapshot);
+        if(cfg==null||cfg.Count!=6||!cfg.ContainsKey("protocol")||
+            !Object.Equals(cfg["protocol"],"via.companion.local-action-receipt.v1"))
+            throw new InvalidDataException("LOCAL_RECEIPT_PIN_INVALID");
+        foreach(string field in new[]{"client_sha256","x","y","status_x","status_y"})
+            if(!cfg.ContainsKey(field)||!IsHex(cfg[field] as string,64))
+                throw new InvalidDataException("LOCAL_RECEIPT_PIN_INVALID");
+        string hash=(string)cfg["client_sha256"],rx=(string)cfg["x"],ry=(string)cfg["y"],
+            sx=(string)cfg["status_x"],sy=(string)cfg["status_y"];
+        using(var pins=ViaLocalActionReceiptContract.OpenApprovedPublicFile(MelApp.MelDir,hash,rx,ry,sx,sy))
+        using(var receipt=ViaLocalActionReceiptContract.OpenPinnedReceiptKey(rx,ry,sx,sy))
+        using(var picker=new OpenFileDialog{Title="Sélectionner le même binaire SUPERVISION LITE approuvé",
+            Filter="Exécutable Windows (*.exe)|*.exe",CheckFileExists=true,Multiselect=false}) {
+            if(picker.ShowDialog()!=DialogResult.OK)return;
+            if(BinaryHash(picker.FileName)!=hash)throw new InvalidDataException("LOCAL_ATTESTATION_CLIENT_PIN_MISMATCH");
+            if(MessageBox.Show("Créer une clé indépendante pour signer les attestations locales BEFORE et AFTER ?"+
+                "\nSHA-256 du binaire : "+hash+"\nClé de reçus X : "+rx+"\nClé de reçus Y : "+ry+
+                "\nClé de statut X : "+sx+"\nClé de statut Y : "+sy+
+                "\nAucune exécution, activation de service ou autorisation Windows n’est accordée.",
+                "VIA — clé d’attestation",MessageBoxButtons.YesNo,MessageBoxIcon.Question,
+                MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+            if(BinaryHash(picker.FileName)!=hash)throw new InvalidDataException("LOCAL_ATTESTATION_CLIENT_PIN_CHANGED");
+            string output=ViaLocalActionReceiptContract.ProvisionOwnerAttestationKey(MelApp.MelDir,hash,rx,ry,sx,sy);
+            MessageBox.Show("Clé dédiée créée. Paramètres publics :\n"+output+
+                "\nAucun service n’a été activé.","VIA — clé d’attestation");
         }
     }
 
