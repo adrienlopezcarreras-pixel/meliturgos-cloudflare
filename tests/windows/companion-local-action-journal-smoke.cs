@@ -89,7 +89,7 @@ internal static class ViaLocalActionJournalSmoke
     {
         return new ViaLocalImmediateActionReceiptV2(r.Challenge,r.ActionId,r.Attempt,
             r.PayloadSha256,r.TargetSha256,context??r.ContextSha256,nonce??r.NativeNonce,
-            outcome,outcome!="completed",H('e'),outcome=="completed"?H('f'):"",11,
+            outcome,outcome!="completed",H('7'),outcome=="completed"?H('f'):"",11,
             r.Pid,r.Session,r.ProcessCreationFiletime,r.ClientSha256,r.NativeSha256,
             engine??r.EngineSha256,"LOCAL_ONLY",issued);
     }
@@ -185,6 +185,9 @@ internal static class ViaLocalActionJournalSmoke
             "IMMEDIATE_V2_TERMINAL_FUTURE_REFUSED");
         Reject(()=>guard.BindTerminalReceiptDigest(terminalFixture,H('7'),11),"IMMEDIATE_V2_TERMINAL_REVISION_NOT_ADVANCED");
         Check(guard.CurrentPhase=="TRY_ONCE","IMMEDIATE_V2_INVALID_TERMINAL_NO_ADVANCE");
+        Reject(()=>guard.BindTerminalReceiptDigest(terminalFixture,H('8'),10),
+            "IMMEDIATE_V2_TERMINAL_EVIDENCE_DIGEST_MISMATCH_REFUSED");
+        Check(guard.CurrentPhase=="TRY_ONCE","IMMEDIATE_V2_TERMINAL_EVIDENCE_MISMATCH_NO_ADVANCE");
         guard.BindTerminalReceiptDigest(terminalFixture,H('7'),10);
         Reject(()=>guard.BindTerminalReceiptDigest(terminalFixture,H('8'),10),"IMMEDIATE_V2_TERMINAL_REBIND_REFUSED");
         Reject(()=>guard.Accept(ImmediateRequest("AFTER",new string('b',32),8,H('7'),now-1700)),
@@ -330,9 +333,29 @@ internal static class ViaLocalActionJournalSmoke
         using(var fixture=CngKey.Create(CngAlgorithm.ECDsaP256,fixtureName,parameters)) {
             try {
                 byte[] digest=ViaLocalActionReceiptContract.Digest(canonical);
-                byte[] signed;
-                using(var signer=new ECDsaCng(fixture))signed=signer.SignHash(digest);
                 byte[] publicBlob=fixture.Export(CngKeyBlobFormat.EccPublicBlob);
+                string x=BitConverter.ToString(publicBlob,8,32).Replace("-","").ToLowerInvariant();
+                string y=BitConverter.ToString(publicBlob,40,32).Replace("-","").ToLowerInvariant();
+                byte[] signedFrame=before.EncodeSignedWithKey(fixture,fixtureName,H('1'),
+                    x,y,H('7'),H('8'),H('9'),H('a'),now);
+                string signedWire=Encoding.ASCII.GetString(signedFrame);
+                string signatureHex=signedWire.Substring(signedWire.IndexOf("\"signature\":\"",StringComparison.Ordinal)+13,128);
+                byte[] signed=new byte[64];
+                for(int i=0;i<signed.Length;i++)signed[i]=Convert.ToByte(signatureHex.Substring(i*2,2),16);
+                Reject(()=>before.EncodeSignedWithKey(fixture,fixtureName,H('1'),
+                    x,y,x,y,H('9'),H('a'),now),"IMMEDIATE_V2_ATTEST_RECEIPT_KEY_REUSE_REFUSED");
+                Reject(()=>before.EncodeSignedWithKey(fixture,fixtureName,H('1'),
+                    x,y,H('7'),H('8'),x,y,now),"IMMEDIATE_V2_ATTEST_STATUS_KEY_REUSE_REFUSED");
+                Reject(()=>before.EncodeSignedWithKey(fixture,ViaLocalActionReceiptContract.ReceiptKeyName,H('1'),
+                    x,y,H('7'),H('8'),H('9'),H('a'),now),"IMMEDIATE_V2_ATTEST_RECEIPT_PURPOSE_REFUSED");
+                Reject(()=>before.EncodeSignedWithKey(fixture,ViaLocalActionReceiptContract.StatusKeyName,H('1'),
+                    x,y,H('7'),H('8'),H('9'),H('a'),now),"IMMEDIATE_V2_ATTEST_STATUS_PURPOSE_REFUSED");
+                Reject(()=>before.EncodeSignedWithKey(fixture,fixtureName,H('9'),
+                    x,y,H('7'),H('8'),H('9'),H('a'),now),"IMMEDIATE_V2_ATTEST_WRONG_CLIENT_REFUSED");
+                Reject(()=>before.EncodeSignedWithKey(fixture,fixtureName,H('1'),
+                    x,y,H('7'),H('8'),H('9'),H('a'),now-6000),"IMMEDIATE_V2_ATTEST_SIGNER_STALE_REFUSED");
+                Check(signedWire.StartsWith("{\"protocol\":\""+ViaLocalImmediateActionAttestationV2.ProtocolName+"\"",StringComparison.Ordinal),
+                    "IMMEDIATE_V2_ATTEST_SIGNED_HELPER_FRAME");
                 using(var publicKey=CngKey.Import(publicBlob,CngKeyBlobFormat.EccPublicBlob))
                 using(var verifier=new ECDsaCng(publicKey))
                     Check(signed.Length==64&&verifier.VerifyHash(digest,signed),

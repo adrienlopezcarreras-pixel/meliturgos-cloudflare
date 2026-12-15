@@ -1432,6 +1432,9 @@ internal sealed class ViaLocalImmediateActionSequenceGuard
             if(tryOnce==null||after!=null||terminalReceiptDigest!=null)
                 throw new InvalidOperationException("IMMEDIATE_V2_TERMINAL_RECEIPT_BIND_STATE");
             receipt.Canonical(lastJournalRevision);
+            // Go V97 sends the verified receipt's EvidenceSHA256 in AFTER.
+            if(receiptSha256!=receipt.EvidenceSha256)
+                throw new InvalidOperationException("IMMEDIATE_V2_TERMINAL_EVIDENCE_DIGEST_MISMATCH");
             if(receipt.Outcome!="completed"||receipt.NeverAdmitted||
                 receipt.Challenge!=tryOnce.Challenge||receipt.ActionId!=tryOnce.ActionId||
                 receipt.Attempt!=tryOnce.Attempt||receipt.PayloadSha256!=tryOnce.PayloadSha256||
@@ -1696,25 +1699,38 @@ internal sealed class ViaLocalImmediateActionAttestationV2
         return Encoding.ASCII.GetBytes(canonical);
     }
 
-    // The caller supplies P-256/P1363 bytes after signing SHA-256(Canonical).
-    // No private key is exported or created by this serializer.
-    // Production signing entry point. The key is opened only through the
-    // approved public-pin document and the existing owner-provisioned receipt
-    // key; this method never creates, exports, adopts or rotates key material.
-    internal byte[] EncodeSigned(string directory,string approvedClientSha256,
-        string receiptX,string receiptY,string statusX,string statusY,long nowUnixMs)
+    // Signing is restricted to the independently pinned attestation key.
+    // A caller must still verify the live phase evidence before using this
+    // codec; it cannot grant an action or make an observation authentic.
+    internal byte[] EncodeSignedWithKey(CngKey key,string expectedKeyName,string approvedClientSha256,
+        string attestationX,string attestationY,string receiptX,string receiptY,
+        string statusX,string statusY,long nowUnixMs)
     {
         if(approvedClientSha256!=ClientSha256)
             throw new InvalidOperationException("IMMEDIATE_V2_ATTEST_CLIENT_PIN");
+        ViaLocalActionReceiptContract.ValidateAttestationKey(key,expectedKeyName,
+            attestationX,attestationY,receiptX,receiptY,statusX,statusY);
         byte[] canonical=Canonical(nowUnixMs);
         byte[] signature;
-        using(var key=ViaLocalActionReceiptContract.OpenApprovedReceiptKey(directory,
-            approvedClientSha256,receiptX,receiptY,statusX,statusY))
         using(var signer=new ECDsaCng(key))
             signature=signer.SignHash(ViaLocalActionReceiptContract.Digest(canonical));
         if(signature==null||signature.Length!=64)
             throw new CryptographicException("IMMEDIATE_V2_ATTEST_SIGNATURE");
         return Encode(signature,nowUnixMs);
+    }
+
+    // Only opens existing, separately approved key material. No provisioning,
+    // implicit adoption or use of the status/receipt private keys.
+    internal byte[] EncodeSigned(string directory,string approvedClientSha256,
+        string attestationX,string attestationY,string receiptX,string receiptY,
+        string statusX,string statusY,long nowUnixMs)
+    {
+        if(approvedClientSha256!=ClientSha256)
+            throw new InvalidOperationException("IMMEDIATE_V2_ATTEST_CLIENT_PIN");
+        using(var key=ViaLocalActionReceiptContract.OpenApprovedAttestationKey(directory,
+            approvedClientSha256,attestationX,attestationY,receiptX,receiptY,statusX,statusY))
+            return EncodeSignedWithKey(key,ViaLocalActionReceiptContract.AttestationKeyName,
+                approvedClientSha256,attestationX,attestationY,receiptX,receiptY,statusX,statusY,nowUnixMs);
     }
 
     internal byte[] Encode(byte[] p1363Signature,long nowUnixMs)
