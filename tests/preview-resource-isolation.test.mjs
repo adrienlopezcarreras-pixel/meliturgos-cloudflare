@@ -267,3 +267,20 @@ test('preview UI smoke reports the failing read-only endpoint without exposing r
   assert.ok(smoke.includes('return 22'));
   assert.doesNotMatch(smoke, /cat "\$body"|--retry|--data/);
 });
+
+test('isolated Teacher preview explicitly enables MAX with cleanup armed before mutation',async()=>{
+ const workflow=await readFile(new URL('../.github/workflows/deploy-candidate-preview.yml',import.meta.url),'utf8');
+ const start=workflow.indexOf('      - name: Prove preview is paused then enable isolated autonomy proof');
+ const end=workflow.indexOf('      - name: Run isolated GEN2-42 sourced watch proof',start);
+ const s=workflow.slice(start,end);
+ assert.ok(s.includes('/api/gen2/autonomy/owner-max"'));
+ assert.ok(s.includes("--data '{\"enabled\":true}'"));
+ assert.doesNotMatch(s,/\/api\/gen2\/autonomy\/resume"|--retry/);
+ assert.ok(s.includes('PREVIEW_MAX2_DEPLOYED_SHA_UNVERIFIED'));
+ assert.ok(s.includes('PREVIEW_EXISTING_MANDATE_OR_REPAIR'));
+ assert.ok(s.includes('PREVIEW_MAX2_EXACT_AUTHORITY_NOT_VERIFIED'));
+ assert.ok(s.includes('PREVIEW_MAX2_OWNER_MAX_NOT_VERIFIED'));
+ assert.ok(s.includes("payload.tick?.via!=='preview-manual-tick'"));
+ assert.ok(s.indexOf("echo 'enabled=true'")<s.indexOf('HTTP_CODE=$(curl'));
+ assert.ok(s.includes('PREVIEW_MAX_TRANSPORT_FAILED'));
+});
