@@ -471,6 +471,38 @@ jobs:
           # A timed-out upload has an indeterminate result. Retry only that
           # transport case, at most twice, after a read-only exact-SHA recheck.
           timeout_retries=0
+          # After an edge-version mismatch, a single expectation read can
+          # still land on a stale POP. Poll only the read-only expectation
+          # until BOTH the deployed SHA and byte count match this exact build.
+          # No code-source upload is retried before that proof is current.
+          wait_for_exact_expectation() {
+            local recheck_attempt EXPECT_HTTP
+            for recheck_attempt in {1..10}; do
+              : > shardvault-code-expectation.retry.json
+              EXPECT_HTTP="$(curl --show-error --silent --max-time 20 \
+                --header "Authorization: Bearer ${MEL_PREVIEW_PASSWORD}" \
+                --write-out '%{http_code}' \
+                --output shardvault-code-expectation.retry.json \
+                "${BASE_URL}/api/gen2/shardvault/code-source/expectation" || true)"
+              if [ "${EXPECT_HTTP}" = "200" ] && EXPECTED_BYTES="${MEL_CRITICAL_CODE_BUNDLE_BYTES}" GITHUB_SHA="${GITHUB_SHA}" node - <<'NODE'
+          const fs=require('fs');
+          let d;
+          try { d=JSON.parse(fs.readFileSync('shardvault-code-expectation.retry.json','utf8')); }
+          catch { process.exit(1); }
+          if(d?.ok!==true||d?.status!=='EXACT_DEPLOYMENT_EXPECTATION'
+            ||d?.deployed_sha!==process.env.GITHUB_SHA
+            ||Number(d?.declared_bytes)!==Number(process.env.EXPECTED_BYTES)) process.exit(1);
+          NODE
+              then
+                echo "PREVIEW_EXACT_SHA_AND_BUNDLE_SIZE_RECONFIRMED"
+                return 0
+              fi
+              echo "PREVIEW_EDGE_EXPECTATION_STALE attempt ${recheck_attempt}/10 HTTP ${EXPECT_HTTP}"
+              if [ "${recheck_attempt}" -lt 10 ]; then sleep 5; fi
+            done
+            echo "::error title=ShardVault::PREVIEW_EXACT_SHA_RECHECK_RETRY_LIMIT_REACHED"
+            return 1
+          }
           for attempt in {1..10}; do
             : > shardvault-code-source.json
             # Reset per attempt: a successful retry must not inherit exit 28.
@@ -490,23 +522,10 @@ jobs:
                 echo "::error title=ShardVault::CRITICAL_BUNDLE_TRANSPORT_TIMEOUT_LIMIT_REACHED"
                 exit 28
               fi
-              EXPECT_HTTP="$(curl --show-error --silent --max-time 20 \
-                --header "Authorization: Bearer ${MEL_PREVIEW_PASSWORD}" \
-                --write-out '%{http_code}' \
-                --output shardvault-code-expectation.retry.json \
-                "${BASE_URL}/api/gen2/shardvault/code-source/expectation" || true)"
-              if [ "${EXPECT_HTTP}" != "200" ]; then
+              if ! wait_for_exact_expectation; then
                 echo "::error title=ShardVault::CRITICAL_BUNDLE_TIMEOUT_RECHECK_UNAVAILABLE"
                 exit 28
               fi
-              EXPECTED_BYTES="${MEL_CRITICAL_CODE_BUNDLE_BYTES}" GITHUB_SHA="${GITHUB_SHA}" node - <<'NODE'
-          const fs=require('fs');
-          const d=JSON.parse(fs.readFileSync('shardvault-code-expectation.retry.json','utf8'));
-          if(d?.ok!==true||d?.status!=='EXACT_DEPLOYMENT_EXPECTATION'
-            ||d?.deployed_sha!==process.env.GITHUB_SHA
-            ||Number(d?.declared_bytes)!==Number(process.env.EXPECTED_BYTES))
-            throw Error('PREVIEW_EXACT_SHA_RECHECK_FAILED');
-          NODE
               sleep 5
               continue
             fi
@@ -553,20 +572,9 @@ jobs:
             if [ "$result" -ne 10 ]; then exit "$result"; fi
             echo "PREVIEW_CRITICAL_BUNDLE_EDGE_PROPAGATION_RETRY ${attempt}/10"
             # Recheck the exact SHA and bytes using the side-effect-free route.
-            EXPECT_HTTP="$(curl --show-error --silent --max-time 20 \
-              --header "Authorization: Bearer ${MEL_PREVIEW_PASSWORD}" \
-              --write-out '%{http_code}' \
-              --output shardvault-code-expectation.retry.json \
-              "${BASE_URL}/api/gen2/shardvault/code-source/expectation" || true)"
-            if [ "${EXPECT_HTTP}" = "200" ]; then
-              EXPECTED_BYTES="${MEL_CRITICAL_CODE_BUNDLE_BYTES}" GITHUB_SHA="${GITHUB_SHA}" node - <<'NODE'
-          const fs=require('fs');
-          const d=JSON.parse(fs.readFileSync('shardvault-code-expectation.retry.json','utf8'));
-          if(d?.ok!==true||d?.status!=='EXACT_DEPLOYMENT_EXPECTATION'
-            ||d?.deployed_sha!==process.env.GITHUB_SHA
-            ||Number(d?.declared_bytes)!==Number(process.env.EXPECTED_BYTES))
-            throw Error('PREVIEW_EXACT_SHA_RECHECK_FAILED');
-          NODE
+            if ! wait_for_exact_expectation; then
+              echo "::error title=ShardVault::PREVIEW_EDGE_EXPECTATION_NEVER_CONVERGED"
+              exit 1
             fi
             if [ "$attempt" -lt 10 ]; then sleep 5; fi
           done
