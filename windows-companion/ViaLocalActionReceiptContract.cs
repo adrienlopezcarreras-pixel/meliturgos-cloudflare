@@ -263,6 +263,64 @@ internal static class ViaLocalActionReceiptContract
     }
 
 
+    // Dedicated attestation purpose: the existing status key is read-only
+    // and the receipt key is terminal-only. Never create or adopt a key here.
+    internal const string AttestationKeyName="VIA.Companion.ImmediateAttestation.v2";
+    internal const string AttestationPublicFileName="via-local-action-attestation-public.json";
+
+    internal static void ValidateAttestationKey(CngKey key,string expectedName,
+        string x,string y,string receiptX,string receiptY,string statusX,string statusY)
+    {
+        ValidateDistinctPins(receiptX,receiptY,statusX,statusY);
+        ValidateDistinctPins(x,y,receiptX,receiptY);
+        ValidateDistinctPins(x,y,statusX,statusY);
+        if(expectedName==ReceiptKeyName||expectedName==StatusKeyName)
+            throw new ArgumentException("LOCAL_ATTESTATION_KEY_PURPOSE");
+        ValidateKeyPolicy(key,expectedName,x,y);
+    }
+
+    static byte[] AttestationPublicDocument(string clientHash,string x,string y,
+        string receiptX,string receiptY,string statusX,string statusY)
+    {
+        if(!Hex64(clientHash))throw new ArgumentException("LOCAL_ATTESTATION_CLIENT_PIN");
+        ValidateDistinctPins(receiptX,receiptY,statusX,statusY);
+        ValidateDistinctPins(x,y,receiptX,receiptY);
+        ValidateDistinctPins(x,y,statusX,statusY);
+        return Encoding.ASCII.GetBytes("{\"protocol\":\"via.companion.local-action.immediate-attestation.v2\",\"x\":\""+x+
+            "\",\"y\":\""+y+"\",\"client_sha256\":\""+clientHash+
+            "\",\"receipt_x\":\""+receiptX+"\",\"receipt_y\":\""+receiptY+
+            "\",\"status_x\":\""+statusX+"\",\"status_y\":\""+statusY+"\"}\n");
+    }
+
+    // Requires an independently approved, protected attestation pin file and
+    // exact receipt/status pins. The file is not an approval source. Missing
+    // material fails closed; provisioning and live dispatch remain separate.
+    internal static CngKey OpenApprovedAttestationKey(string directory,string clientHash,
+        string x,string y,string receiptX,string receiptY,string statusX,string statusY)
+    {
+        byte[] expected=AttestationPublicDocument(clientHash,x,y,receiptX,receiptY,statusX,statusY);
+        string path=Path.Combine(Path.GetDirectoryName(ApprovedPublicPath(directory)),AttestationPublicFileName);
+        if((File.GetAttributes(path)&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0)
+            throw new IOException("LOCAL_ATTESTATION_PUBLIC_PATH");
+        using(var pins=OpenApprovedPublicFile(directory,clientHash,receiptX,receiptY,statusX,statusY))
+        using(var receipt=OpenPinnedReceiptKey(receiptX,receiptY,statusX,statusY))
+        using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read)) {
+            CheckPublicFileAcl(stream);
+            if(stream.Length!=expected.Length)throw new IOException("LOCAL_ATTESTATION_PUBLIC_PIN_MISMATCH");
+            for(int i=0;i<expected.Length;i++)if(stream.ReadByte()!=expected[i])
+                throw new IOException("LOCAL_ATTESTATION_PUBLIC_PIN_MISMATCH");
+            if(stream.ReadByte()!=-1||stream.Length!=expected.Length||
+               Path.Combine(Path.GetDirectoryName(ApprovedPublicPath(directory)),AttestationPublicFileName)!=path||
+               (File.GetAttributes(path)&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0)
+                throw new IOException("LOCAL_ATTESTATION_PUBLIC_CHANGED");
+            var key=CngKey.Open(AttestationKeyName,CngProvider.MicrosoftSoftwareKeyStorageProvider,CngKeyOpenOptions.None);
+            try {
+                ValidateAttestationKey(key,AttestationKeyName,x,y,receiptX,receiptY,statusX,statusY);
+                return key;
+            } catch { key.Dispose();throw; }
+        }
+    }
+
     // Called only after attended confirmation in the native desktop.
     // Requires an already provisioned exact status key. Never a startup
     // action, remote command, IPC listener or action grant.
