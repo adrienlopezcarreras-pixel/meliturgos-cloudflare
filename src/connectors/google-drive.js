@@ -8,8 +8,17 @@ export const definition = Object.freeze({
     "GOOGLE_DRIVE_ACCESS_TOKEN"
   ],
   "capabilities": [
-    "drive.files.read"
-  ]
+    "drive.files.list",
+    "drive.files.search",
+    "drive.files.read",
+    "drive.files.create",
+    "drive.files.update",
+    "drive.files.delete"
+  ],
+  "oauth_connector_id": "google-drive",
+  "oauth_scopes": {
+    "access": "https://www.googleapis.com/auth/drive.file"
+  }
 });
-// TODO implement bounded read adapter via CapabilityBus; OAuth grant is external.
+// Runtime execution is registered through CapabilityBus; owner OAuth tokens resolve from the encrypted D1 vault.
 export const createConnector = options => new Connector(definition,options);
