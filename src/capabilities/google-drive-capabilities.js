@@ -42,6 +42,20 @@ function rows(body) {
   return Array.isArray(body?.files) ? body.files : [];
 }
 
+function textExportMime(mimeType) {
+  const mime = String(mimeType || '').split(';', 1)[0].trim().toLowerCase();
+  if (mime === 'application/vnd.google-apps.document') return 'text/plain';
+  if (mime === 'application/vnd.google-apps.spreadsheet') return 'text/csv';
+  if (mime.startsWith('application/vnd.google-apps.')) return null;
+  if (mime.startsWith('text/')) return '';
+  if (['application/json', 'application/xml', 'application/javascript', 'application/x-yaml'].includes(mime)) return '';
+  return null;
+}
+
+function isTextWritableMime(mimeType) {
+  return textExportMime(mimeType) !== null;
+}
+
 async function request(fetchImpl, token, url, {
   method = 'GET',
   body,
@@ -307,24 +321,33 @@ export function registerGoogleDriveCapabilities(bus, {
       DRIVE_API + '/files/' + id + '?fields=id,name,mimeType,modifiedTime,size,webViewLink,parents,trashed',
       { code: 'GOOGLE_DRIVE_READ_FAILED', signal: context?.signal });
     let content = null;
+    let contentUnavailableReason = '';
+    let contentMimeType = '';
     if (input.include_content === true) {
-      const mime = String(metadata.mimeType || '');
-      const googleNative = mime.startsWith('application/vnd.google-apps.');
-      const exportMime = googleNative ? 'text/plain' : '';
-      const endpoint = googleNative
-        ? DRIVE_API + '/files/' + id + '/export?mimeType=' + encodeURIComponent(exportMime)
-        : DRIVE_API + '/files/' + id + '?alt=media';
-      const raw = await request(fetchImpl, token, endpoint, {
-        code: 'GOOGLE_DRIVE_CONTENT_READ_FAILED',
-        responseType: 'text',
-        signal: context?.signal,
-      });
-      content = String(raw.text || '').slice(0, MAX_CONTENT);
+      const exportMime = textExportMime(metadata.mimeType);
+      if (exportMime === null) {
+        contentUnavailableReason = String(metadata.mimeType || '').startsWith('application/vnd.google-apps.')
+          ? 'GOOGLE_NATIVE_EXPORT_UNSUPPORTED'
+          : 'NON_TEXT_CONTENT';
+      } else {
+        const endpoint = exportMime
+          ? DRIVE_API + '/files/' + id + '/export?mimeType=' + encodeURIComponent(exportMime)
+          : DRIVE_API + '/files/' + id + '?alt=media';
+        const raw = await request(fetchImpl, token, endpoint, {
+          code: 'GOOGLE_DRIVE_CONTENT_READ_FAILED',
+          responseType: 'text',
+          signal: context?.signal,
+        });
+        content = String(raw.text || '').slice(0, MAX_CONTENT);
+        contentMimeType = exportMime || String(metadata.mimeType || '');
+      }
     }
     return {
       provider: 'google-drive-api',
       metadata,
       content,
+      ...(contentUnavailableReason ? { content_unavailable_reason: contentUnavailableReason } : {}),
+      content_mime_type: contentMimeType,
       content_truncated: typeof content === 'string' && content.length >= MAX_CONTENT,
       access_scope: 'drive.file',
     };
@@ -444,6 +467,56 @@ export function registerGoogleDriveCapabilities(bus, {
   });
 
   register(bus, {
+    id: 'drive.files.update',
+    name: 'Google Drive text file update',
+    category: 'files',
+    description: 'Replaces the bounded text content of an app-created or user-opened non-Google-native Drive file through the native upload API after explicit owner approval.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        file_id: { type: 'string', minLength: 1, maxLength: 500 },
+        content: { type: 'string', maxLength: MAX_CONTENT },
+      },
+      required: ['file_id', 'content'],
+      additionalProperties: false,
+    },
+    risk: 'HIGH',
+    permissions: ['google.drive.write'],
+    approval: { required: true, scope: 'drive.files.update', reason: 'GOOGLE_DRIVE_FILE_UPDATE' },
+    healthcheck: health,
+  }, async (input, context) => {
+    const id = encodeId(input.file_id);
+    const content = String(input.content ?? '');
+    if (content.length > MAX_CONTENT) throw capError('GOOGLE_DRIVE_CONTENT_INVALID', 400);
+    const token = await tokenFor(context);
+    const metadata = await request(fetchImpl, token,
+      DRIVE_API + '/files/' + id + '?fields=id,name,mimeType,modifiedTime,size,webViewLink,parents,trashed',
+      { code: 'GOOGLE_DRIVE_UPDATE_READ_FAILED', signal: context?.signal });
+    const mimeType = String(metadata.mimeType || '').split(';', 1)[0].trim();
+    if (!isTextWritableMime(mimeType) || mimeType.startsWith('application/vnd.google-apps.')) {
+      throw capError('GOOGLE_DRIVE_UPDATE_TEXT_ONLY', 415);
+    }
+    if (mimeType.startsWith('application/') && !['application/json', 'application/xml', 'application/javascript', 'application/x-yaml'].includes(mimeType)) {
+      throw capError('GOOGLE_DRIVE_UPDATE_TEXT_ONLY', 415);
+    }
+    const updated = await requestRaw(fetchImpl, token,
+      UPLOAD_API + '/files/' + id + '?uploadType=media&fields=id,name,mimeType,modifiedTime,size,webViewLink',
+      {
+        method: 'PATCH',
+        body: content,
+        contentType: mimeType || 'text/plain',
+        code: 'GOOGLE_DRIVE_UPDATE_FAILED',
+        signal: context?.signal,
+      });
+    return {
+      provider: 'google-drive-api',
+      accepted: true,
+      file: updated?.id ? updated : metadata,
+      access_scope: 'drive.file',
+    };
+  });
+
+  register(bus, {
     id: 'drive.files.delete',
     name: 'Google Drive file delete',
     category: 'files',
@@ -474,6 +547,7 @@ export function registerGoogleDriveCapabilities(bus, {
     'drive.files.search',
     'drive.files.read',
     'drive.files.create',
+    'drive.files.update',
     'drive.files.delete',
   ];
 }
