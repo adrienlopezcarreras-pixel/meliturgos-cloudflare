@@ -933,6 +933,12 @@ internal static class ViaLocalActionJournalSmoke
                     "PRODUCER_IDENTITY_WRONG_DEVICE");
                 Reject(()=>OpenProducerStoreFixture(producerDir,lane,producerDevice,H('3'),H('2'),held),
                     "PRODUCER_IDENTITY_WRONG_NATIVE_PIN");
+                Reject(()=>OpenProducerStoreFixture(producerDir,lane,producerDevice,H('1'),H('3'),held),
+                    "PRODUCER_IDENTITY_WRONG_ENGINE_PIN");
+                string wrongLanePath=Path.Combine(root,"producer-other.lane-lock");
+                using(var wrongLane=OpenLane(wrongLanePath))
+                    Reject(()=>OpenProducerStoreFixture(producerDir,wrongLanePath,producerDevice,H('1'),H('2'),wrongLane),
+                        "PRODUCER_IDENTITY_WRONG_LANE");
                 var producer=ViaLocalActionJournal.ProducerAdmission.Begin(producerJournal,held,H('a'),1,H('c'),H('d'),H('e'),new string('a',32),H('1'),H('2'));
                 Check(producer.Intent.Revision==1&&producerJournal.NextRevision(held)==2,"PRODUCER_ADMISSION_DURABLE_BEFORE_RETURN");
                 string before=Snapshot(producerDir);
@@ -984,6 +990,25 @@ internal static class ViaLocalActionJournalSmoke
                 Reject(()=>ViaLocalActionJournal.ProducerAdmission.Begin(staleJournal,held,H('d'),1,H('c'),H('d'),H('e'),new string('d',32),H('1'),H('2')),"PRODUCER_MISSING_MARKER_BLOCKS");
                 Check(before==Snapshot(staleDir),"PRODUCER_MISSING_MARKER_NO_WRITE");
             }
+            // Corruption of the independent DPAPI identity is terminal: opening
+            // never recreates it or resets the producer ledger.
+            string corruptDir=Path.Combine(root,"producer-corrupt-identity");
+            ViaLocalActionJournal corruptJournal;
+            using(var held=OpenLane(lane))
+                corruptJournal=ProvisionProducerStoreFixture(corruptDir,lane,"fixture-corrupt-device",H('1'),H('2'),'c',held);
+            string corruptIdentity=Path.Combine(corruptDir,"producer-store-identity.bin");
+            byte[] corruptBefore=File.ReadAllBytes(corruptIdentity);
+            File.WriteAllBytes(corruptIdentity,new byte[]{1,2,3,4,5});
+            byte[] corruptBytes=File.ReadAllBytes(corruptIdentity);
+            using(var held=OpenLane(lane)) {
+                Reject(()=>OpenProducerStoreFixture(corruptDir,lane,"fixture-corrupt-device",H('1'),H('2'),held),
+                    "PRODUCER_IDENTITY_CORRUPTION_REFUSED");
+                Check(Convert.ToBase64String(corruptBytes)==Convert.ToBase64String(File.ReadAllBytes(corruptIdentity)),
+                    "PRODUCER_IDENTITY_CORRUPTION_NOT_REPAIRED");
+            }
+            Check(!Convert.ToBase64String(corruptBefore).Equals(Convert.ToBase64String(corruptBytes),StringComparison.Ordinal),
+                "PRODUCER_IDENTITY_CORRUPTION_FIXTURE_APPLIED");
+
             string rawDir=Path.Combine(root,"raw-no-adoption");
             Directory.CreateDirectory(rawDir);
             var rawJournal=new ViaLocalActionJournal(rawDir,lane,H('b'));
