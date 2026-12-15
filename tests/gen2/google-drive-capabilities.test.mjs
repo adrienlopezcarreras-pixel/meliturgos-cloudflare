@@ -402,3 +402,27 @@ test('Drive does not substitute stale metadata for an unconfirmed content write'
       {code:'GOOGLE_DRIVE_UPLOAD_FAILED_INVALID_RESPONSE',retryable:false,action_may_have_run:true});
   }
 });
+
+test('Drive multi-stage creation failures preserve the created resource and forbid full retry', async () => {
+  for (const [format, createResponse, code] of [
+    ['txt', {id:'partial-file'}, 'GOOGLE_DRIVE_UPLOAD_FAILED_RATE_LIMITED'],
+    ['gslides', {presentationId:'partial-file',slides:[{objectId:'slide-1'}]}, 'GOOGLE_DRIVE_CREATE_CONTENT_FAILED_RATE_LIMITED'],
+    ['gform', {formId:'partial-file'}, 'GOOGLE_DRIVE_CREATE_CONTENT_FAILED_RATE_LIMITED'],
+  ]) {
+    let creates=0, contentWrites=0;
+    const { bus } = makeBus(async (url, init) => {
+      if ((init?.method || 'GET') === 'GET') return json({files:[]});
+      if (init.method === 'PATCH' || String(url).endsWith(':batchUpdate')) {
+        contentWrites++;
+        return new Response(null,{status:429});
+      }
+      creates++;
+      return json(createResponse);
+    });
+    await assert.rejects(() => bus.execute('drive.files.create',{name:'Test',content:'Line one',format},
+      {...OWNER,permissions:['google.drive.write'],approvedCapabilities:['drive.files.create']}),
+      {code,retryable:false,action_may_have_run:true,partial_creation:true,created_file_id:'partial-file'});
+    assert.equal(creates,1);
+    assert.equal(contentWrites,1);
+  }
+});
