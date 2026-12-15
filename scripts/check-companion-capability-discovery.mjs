@@ -48,13 +48,11 @@ export function checkCapabilityDiscovery(auth, protectedResource, capabilityMeta
   if (expected === 'enabled') {
     const capabilityScopes = validDocument(capabilityMetadata, capabilityResource, errors, 'CAPABILITY_RESOURCE');
     if (!capabilityScopes.includes(capabilityScope)) errors.push('CAPABILITY_RESOURCE_SCOPE_MISSING');
-  } else {
-    if (Number(capabilityHttpStatus) === 200) {
-      const capabilityScopes = Array.isArray(capabilityMetadata?.scopes_supported)
-        ? capabilityMetadata.scopes_supported : [];
-      if (capabilityMetadata?.resource === capabilityResource && capabilityScopes.includes(capabilityScope))
-        errors.push('CAPABILITY_RESOURCE_OPEN_BEFORE_RESOURCE_STAGE');
-    }
+  } else if (Number(capabilityHttpStatus) === 200) {
+    // The resource dispatcher is fail-closed before metadata handling. A 200
+    // therefore means the resource-side stage has opened and needs its own
+    // separately approved release, even if the scope list is malformed.
+    errors.push('CAPABILITY_RESOURCE_OPEN_BEFORE_RESOURCE_STAGE');
   }
 
   return {
