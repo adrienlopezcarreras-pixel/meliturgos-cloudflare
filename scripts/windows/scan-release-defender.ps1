@@ -142,7 +142,17 @@ $excludedPaths = @($preference.ExclusionPath | Where-Object { -not [string]::IsN
 $excludedExtensions = @($preference.ExclusionExtension | ForEach-Object { ([string]$_).Trim().ToLowerInvariant() })
 $blockedExtensions = @('.exe','exe','.zip','zip','.ps1','ps1') | Where-Object { $excludedExtensions -contains $_ }
 if ($blockedExtensions.Count -gt 0) { throw 'WINDOWS_DEFENDER_RELEASE_EXTENSION_EXCLUDED' }
-if ((Test-ExcludedPath $stage $excludedPaths) -or (Test-ExcludedPath $archive $excludedPaths)) {
+$stageExclusions = @($excludedPaths | Where-Object { Test-ExcludedPath $stage @([string]$_) })
+$archiveExclusions = @($excludedPaths | Where-Object { Test-ExcludedPath $archive @([string]$_) })
+if ($stageExclusions.Count -gt 0 -or $archiveExclusions.Count -gt 0) {
+    # Diagnostic only: retain the fail-closed gate and report the exact runner
+    # exclusion intersection so the build path can be moved without weakening Defender.
+    Write-Host ('WINDOWS_DEFENDER_EXCLUSION_DIAGNOSTIC:' + (ConvertTo-Json -Compress -InputObject @{
+        stage = $stage
+        archive = $archive
+        stage_exclusions = $stageExclusions
+        archive_exclusions = $archiveExclusions
+    }))
     throw 'WINDOWS_DEFENDER_RELEASE_PATH_EXCLUDED'
 }
 
