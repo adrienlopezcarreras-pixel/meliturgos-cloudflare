@@ -109,6 +109,13 @@ internal static class ViaLocalStatusIpcSmoke
     // No production endpoint, action, owner grant or private-key provisioning.
     static void ExercisePreparedAdmissionBinding()
     {
+        Check(ViaImmediateAuthenticatedConnection.OutcomeContinues("BEFORE","READY"),"IMMEDIATE_HOST_READY_CONTINUES");
+        Check(!ViaImmediateAuthenticatedConnection.OutcomeContinues("BEFORE","NOT_ADMITTED_DENIED"),"IMMEDIATE_HOST_DENIED_BEFORE_TERMINAL");
+        Check(!ViaImmediateAuthenticatedConnection.OutcomeContinues("BEFORE","NOT_ADMITTED_UNAVAILABLE"),"IMMEDIATE_HOST_UNAVAILABLE_BEFORE_TERMINAL");
+        Check(ViaImmediateAuthenticatedConnection.OutcomeContinues("TRY_ONCE","completed"),"IMMEDIATE_HOST_COMPLETED_CONTINUES_AFTER");
+        foreach(string outcome in new[]{"busy","unavailable","denied"})
+            Check(!ViaImmediateAuthenticatedConnection.OutcomeContinues("TRY_ONCE",outcome),"IMMEDIATE_HOST_REFUSAL_TERMINAL_"+outcome);
+        Check(!ViaImmediateAuthenticatedConnection.OutcomeContinues("AFTER","POST_OBSERVED"),"IMMEDIATE_HOST_AFTER_TERMINAL");
         long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var culture=System.Globalization.CultureInfo.InvariantCulture;
         string nonce=new string('a',32);
@@ -219,6 +226,7 @@ internal static class ViaLocalStatusIpcSmoke
                                 if(revokeBeforeDelivery)scope=false;
                                 try {
                                     connection.Deliver(response,new string('7',64),new string('8',64),x,y,0);
+                                    Check(connection.DeliveryCompleted&&!connection.HasNextPhase,"IMMEDIATE_PIPE_SIGNED_REFUSAL_TERMINAL");
                                     delivered=true;
                                 } catch(CryptographicException) { refused=true; }
                                 catch(InvalidOperationException ex) { if(ex.Message!="IMMEDIATE_V2_RESPONSE_SCOPE")throw;scopeRefused=true; }
