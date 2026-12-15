@@ -5,11 +5,14 @@ on:
   pull_request:
     branches:
       - main
+      - candidate/mel-clean-autonomy
     paths:
       - '.github/workflows/gen2-37-native-mail-oauth-proof.yml'
       - 'src/connectors/mail-oauth-runtime.js'
       - 'tests/gen2/mail-provider-oauth-runtime.test.mjs'
       - 'tests/gen2/microsoft-files-oauth-runtime.test.mjs'
+      - 'tests/gen2/oauth-proof-stored-app-metadata.test.mjs'
+      - 'src/connectors/oauth-app-config.js'
 
 permissions:
   contents: read
@@ -36,7 +39,8 @@ jobs:
         run: |
           node --test \
             tests/gen2/mail-provider-oauth-runtime.test.mjs \
-            tests/gen2/microsoft-files-oauth-runtime.test.mjs
+            tests/gen2/microsoft-files-oauth-runtime.test.mjs \
+            tests/gen2/oauth-proof-stored-app-metadata.test.mjs
 
   production-proof:
     needs: contract
@@ -118,7 +122,7 @@ jobs:
             > oauth-table.raw.json
           if grep -q 'mel_oauth_tokens' oauth-table.raw.json; then
             npx wrangler d1 execute DB --remote --json \
-              --command "SELECT connector_id,COUNT(*) AS token_rows,MAX(updated_at) AS updated_at FROM mel_oauth_tokens WHERE connector_id IN ('microsoft-mail','microsoft-onedrive','yahoo-mail') GROUP BY connector_id ORDER BY connector_id" \
+              --command "SELECT connector_id,COUNT(*) AS token_rows,MAX(updated_at) AS updated_at FROM mel_oauth_tokens WHERE connector_id IN ('microsoft-mail','microsoft-onedrive','yahoo-mail','oauth-app-microsoft','oauth-app-yahoo') GROUP BY connector_id ORDER BY connector_id" \
               > native-mail-token-metadata.raw.json
           else
             printf '[]\n' > native-mail-token-metadata.raw.json
@@ -169,7 +173,11 @@ jobs:
               client_secret_present: present('YAHOO_OAUTH_CLIENT_SECRET'),
             },
           };
-          for (const app of Object.values(apps)) app.configured = app.client_id_present && app.client_secret_present;
+          for (const [provider, app] of Object.entries(apps)) {
+            app.configured = app.client_id_present && app.client_secret_present;
+            app.stored_app_config_present = tokenMap.get('oauth-app-' + provider)?.present === true;
+            app.stored_app_config_verified = false;
+          }
 
           const connectors = Object.fromEntries(
             ['microsoft-mail','microsoft-onedrive','yahoo-mail'].map(id => [
@@ -179,23 +187,26 @@ jobs:
           const tablePresent = tableRows.some(x => String(x.name || '') === 'mel_oauth_tokens');
           const status = {};
           for (const id of ['microsoft-mail','microsoft-onedrive']) {
-            status[id] = !apps.microsoft.configured
+            status[id] = !apps.microsoft.configured && !apps.microsoft.stored_app_config_present
               ? 'BLOCKED_APP_CREDENTIALS_MISSING'
               : !tablePresent
                 ? 'BLOCKED_OAUTH_VAULT_TABLE_MISSING'
-                : connectors[id].present ? 'TOKEN_PRESENT_REQUIRES_LIVE_PROBE' : 'READY_FOR_OWNER_CONSENT';
+                : !apps.microsoft.configured ? 'STORED_APP_CONFIG_PRESENT_REQUIRES_RUNTIME_PROBE'
+                  : connectors[id].present ? 'TOKEN_PRESENT_REQUIRES_LIVE_PROBE' : 'READY_FOR_OWNER_CONSENT';
           }
-          status['yahoo-mail'] = !apps.yahoo.configured
+          status['yahoo-mail'] = !apps.yahoo.configured && !apps.yahoo.stored_app_config_present
             ? 'BLOCKED_APP_CREDENTIALS_MISSING'
             : !tablePresent
               ? 'BLOCKED_OAUTH_VAULT_TABLE_MISSING'
-              : connectors['yahoo-mail'].present ? 'TOKEN_PRESENT_REQUIRES_LIVE_PROBE' : 'READY_FOR_OWNER_CONSENT';
+              : !apps.yahoo.configured ? 'STORED_APP_CONFIG_PRESENT_REQUIRES_RUNTIME_PROBE'
+                : connectors['yahoo-mail'].present ? 'TOKEN_PRESENT_REQUIRES_LIVE_PROBE' : 'READY_FOR_OWNER_CONSENT';
 
           const proof = {
             schema: 'mel.gen2-37-native-mail-oauth-proof/v1',
             source_sha: process.env.GITHUB_SHA || null,
             status,
             applications: apps,
+            live_api_probe_performed: false,
             vault_table_present: tablePresent,
             connectors,
             rules: {
