@@ -8,9 +8,12 @@ on:
     paths:
       - src/connectors/google-oauth-runtime.js
       - src/capabilities/google-workspace-capabilities.js
+      - src/capabilities/google-contacts-capabilities.js
+      - src/connectors/google-contacts.js
       - src/api/google-oauth-api.js
       - tests/gen2/google-oauth-runtime.test.mjs
       - tests/gen2/google-workspace-agentic.test.mjs
+      - tests/gen2/google-contacts-capabilities.test.mjs
       - tests/gen2/oauth-google-runtime.test.mjs
       - .github/workflows/gen2-33-google-oauth-proof.yml
 
@@ -69,7 +72,7 @@ jobs:
             > oauth-table.raw.json
           if grep -q 'mel_oauth_tokens' oauth-table.raw.json; then
             npx wrangler d1 execute DB --remote --json \
-              --command "SELECT connector_id,COUNT(*) AS token_rows,MAX(updated_at) AS updated_at FROM mel_oauth_tokens WHERE connector_id IN ('gmail','google-calendar','google-tasks','google-drive') GROUP BY connector_id ORDER BY connector_id" \
+              --command "SELECT connector_id,COUNT(*) AS token_rows,MAX(updated_at) AS updated_at FROM mel_oauth_tokens WHERE connector_id IN ('gmail','google-calendar','google-tasks','google-drive','google-contacts') GROUP BY connector_id ORDER BY connector_id" \
               > oauth-token-metadata.raw.json
           else
             printf '[]\n' > oauth-token-metadata.raw.json
@@ -138,7 +141,7 @@ jobs:
           secret_presence = {name: name in secret_names for name in required_secret_names}
           connectors = {
               name: tokens.get(name, {'present': False, 'updated_at': None})
-              for name in ('gmail', 'google-calendar', 'google-tasks', 'google-drive')
+              for name in ('gmail', 'google-calendar', 'google-tasks', 'google-drive', 'google-contacts')
           }
 
           oauth_app_ready = secret_presence['GOOGLE_OAUTH_CLIENT_ID'] and secret_presence['GOOGLE_OAUTH_CLIENT_SECRET']
@@ -197,7 +200,7 @@ jobs:
                   h.write(f'- OAuth app credentials present: {oauth_app_ready}\n')
                   h.write(f'- OAuth vault crypto present: {vault_crypto_ready} ({vault_crypto_source})\n')
                   h.write(f'- OAuth token table present: {vault_table_present}\n')
-                  h.write(f'- Persisted Google connector rows: {connected_count}/4 (a single shared grant is valid)\n')
+                  h.write(f'- Persisted Google connector rows: {connected_count}/5 (a single shared grant is valid)\n')
           PY
 
       - name: Upload sanitized proof
