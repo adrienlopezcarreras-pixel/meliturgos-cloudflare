@@ -646,7 +646,8 @@ internal sealed class ViaLocalActionJournal
         readonly FileStream held;
         readonly int ownerThread;
         internal readonly Binding Intent;
-        bool terminalAttempted;
+        bool terminalAttempted,observedActivationCompleted;
+        long preparedConsentRevision;
         ProducerAdmission(ViaLocalActionJournal journal,FileStream held,Binding intent)
         {
             this.journal=journal;this.held=held;Intent=intent;
@@ -676,8 +677,10 @@ internal sealed class ViaLocalActionJournal
             journal.RequireExistingLane(held);
             var b=ViaLocalOnDemandActivation.CheckPrepared(target,preparation,consent,owner,device,
                 currentRevision,now,expectedPreparedContext);
-            return Begin(journal,held,b.ActionId,b.Attempt,b.PayloadHash,b.TargetHash,b.ContextHash,
+            var admission=Begin(journal,held,b.ActionId,b.Attempt,b.PayloadHash,b.TargetHash,b.ContextHash,
                 b.Nonce,b.NativeHash,b.EngineHash);
+            admission.preparedConsentRevision=currentRevision;
+            return admission;
         }
         // Narrow engine interop: the ordered values are the exact V2
         // PowerShell preparation; they are not a grant. The existing engine
@@ -729,7 +732,9 @@ internal sealed class ViaLocalActionJournal
             BeginTerminalAttempt();
             journal.RequireExistingLane(held);
             byte[] evidence=ViaLocalActivationEffect.Build(Intent,originalFields,originalNonce,startedUnixMs,afterFields);
-            return CommitVerifiedTerminal(evidence);
+            long revision=CommitVerifiedTerminal(evidence);
+            observedActivationCompleted=true;
+            return revision;
         }
         // Read back only this admission, on its original engine thread and
         // lane. The canonical effect must be the exact typed terminal record.
@@ -739,7 +744,7 @@ internal sealed class ViaLocalActionJournal
             ViaLocalImmediateActionRequestV2 request,string[] originalFields,
             string originalNonce,long lastJournalRevision,long issuedUnixMs)
         {
-            if(Thread.CurrentThread.ManagedThreadId!=ownerThread||!terminalAttempted)
+            if(Thread.CurrentThread.ManagedThreadId!=ownerThread||!observedActivationCompleted||preparedConsentRevision<=0)
                 throw new InvalidOperationException("IMMEDIATE_V2_PRODUCER_TERMINAL_STATE");
             journal.RequireExistingLane(held);
             if(request==null||request.Protocol!=ViaLocalImmediateActionRequestV2.ProtocolName||
@@ -748,7 +753,7 @@ internal sealed class ViaLocalActionJournal
                 request.TargetSha256!=Intent.TargetHash||request.ContextSha256!=Intent.ContextHash||
                 request.NativeNonce!=Intent.NativeRequestId||originalNonce!=Intent.NativeRequestId||
                 request.NativeSha256!=Intent.NativeHash||request.EngineSha256!=Intent.EngineHash||
-                request.ConsentRevision<=0||!String.IsNullOrEmpty(request.ReceiptSha256)||
+                request.ConsentRevision!=preparedConsentRevision||!String.IsNullOrEmpty(request.ReceiptSha256)||
                 request.IssuedUnixMs<=0||issuedUnixMs<request.IssuedUnixMs)
                 throw new InvalidOperationException("IMMEDIATE_V2_PRODUCER_RECEIPT_BINDING");
             var pair=ViaLocalOnDemandActivation.ParseEngineFields(originalFields,originalNonce);
