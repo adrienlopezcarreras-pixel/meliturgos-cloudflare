@@ -304,3 +304,26 @@ test('deterministic receipts distinguish queued, failed, successful and absent e
   assert.equal(deterministicToolReceipts([{capability:'echo',status:'SUCCEEDED',result:{value:1}}]).status,200);
   assert.equal(deterministicToolReceipts([]),null);
 });
+
+test('native chat preserves completed receipts when all configured inference attempts fail', async () => {
+  const {handleNativeChat} = await import('../src/api/native-chat.js');
+  const env = {AI:{async run() {
+    throw Object.assign(new Error('FIXTURE_PROVIDER_DOWN'),{code:'FIXTURE_PROVIDER_DOWN'});
+  }}};
+  const request = new Request('https://mel.test/api/chat',{
+    method:'POST', headers:{'content-type':'application/json'},
+    body:JSON.stringify({text:'Utilise la compétence echo', capability:{id:'echo',input:{value:'RECEIPT_AFTER_AI_FAILURE'}},
+      use_companion_compute:false, conversation_id:'failed-inference-receipt'}),
+  });
+  const response = await handleNativeChat(request,env,{authorized:true});
+  const payload = await response.json();
+  assert.equal(response.status,200,JSON.stringify(payload));
+  assert.equal(payload.response_mode,'capability-receipt');
+  assert.equal(payload.ok,true);
+  assert.equal(payload.analysis_available,false);
+  assert.equal(payload.analysis_error,'CHAT_INFERENCE_FAILED');
+  assert.equal(payload.tool_results.length,1);
+  assert.equal(payload.tool_results[0].status,'SUCCEEDED');
+  assert.match(payload.text,/RECEIPT_AFTER_AI_FAILURE/);
+  assert.match(payload.text,/synthèse IA est indisponible/);
+});
