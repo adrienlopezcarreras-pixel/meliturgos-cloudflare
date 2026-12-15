@@ -217,7 +217,7 @@ test('isolated preview explicitly selects MAX2_ONLY while keeping proof stages g
     const marker = '      - name: ' + name;
     const stepStart = workflow.indexOf(marker);
     assert.ok(stepStart >= 0, 'missing workflow step: ' + name);
-    const stepEnd = workflow.indexOf('\\n      - name:', stepStart + marker.length);
+    const stepEnd = workflow.indexOf('\n      - name:', stepStart + marker.length);
     return workflow.slice(stepStart, stepEnd < 0 ? workflow.length : stepEnd);
   };
   for (const name of [
