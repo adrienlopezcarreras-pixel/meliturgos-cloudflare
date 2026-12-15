@@ -380,8 +380,6 @@ internal sealed class ViaLocalImmediateConsentStore : IDisposable
             throw new ArgumentException("LOCAL_CONSENT_BINARY_PINS");
         SecurityIdentifier sid=CurrentSid();
         string owner=HashAscii(sid.Value),device=DeviceHash(deviceId);
-        long approved=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),expires=approved+60000;
-        string approval=Hex(RandomBytes(32));
         string prompt="Autoriser UNE activation de cette fenetre Notepad ?\n\nAction: "+actionId+
             "\nPID: "+target.PID.ToString(Inv)+" Session: "+target.Session.ToString(Inv)+
             "\nFenetre: "+target.Window.ToString(Inv)+"\nCible SHA-256: "+pair[1]+
@@ -390,6 +388,8 @@ internal sealed class ViaLocalImmediateConsentStore : IDisposable
             "\n\nValidite: 60 secondes. Usage unique. Aucun script ou clic generique.";
         if(MessageBox.Show(prompt,"VIA - consentement local LITE",MessageBoxButtons.YesNo,
             MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return null;
+        long approved=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),expires=approved+60000;
+        string approval=Hex(RandomBytes(32));
         var store=OpenInternal(melDirectory,deviceId,true);
         try {
             if(!store.WaitGate(5000))throw new IOException("LOCAL_CONSENT_BUSY");
@@ -466,15 +466,16 @@ internal sealed class ViaLocalImmediateConsentStore : IDisposable
         if(!store.WaitGate(5000)){store.Dispose();throw new IOException("LOCAL_CONSENT_BUSY");}
         bool handed=false;
         try {
+            long admittedNow=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             LedgerRecord last=CurrentRecord(store.ReadLedgerSnapshot());
-            if(last.Event!="APPROVE"||last.Expires<=now)
+            if(last.Event!="APPROVE"||last.Expires<=admittedNow)
                 throw new InvalidOperationException("LOCAL_CONSENT_NOT_CURRENT");
             var consent=store.ToConsent(last);
             ViaLocalOnDemandActivation.CheckPrepared(target,preparation,consent,store.ownerHash,
-                store.deviceHash,last.ConsentRevision,now,expectedPreparedContext);
+                store.deviceHash,last.ConsentRevision,admittedNow,expectedPreparedContext);
             store.AppendRecord(NewEvent("CONSUME",last.ApprovalId,last.OwnerHash,last.DeviceHash,last.ActionId,
                 last.Attempt,last.PayloadHash,last.TargetHash,last.ClientHash,last.NativeHash,last.EngineHash,
-                last.Approved,last.Expires,now,last.ConsentRevision));
+                last.Approved,last.Expires,admittedNow,last.ConsentRevision));
             LedgerRecord terminal=CurrentRecord(store.ReadLedgerSnapshot());
             Require(terminal.Event=="CONSUME"&&terminal.ApprovalId==last.ApprovalId,
                 "LOCAL_CONSENT_CONSUME_READBACK");
