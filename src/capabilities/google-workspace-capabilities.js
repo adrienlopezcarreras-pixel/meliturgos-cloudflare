@@ -50,7 +50,7 @@ function planningPage(body, limit, code) {
       || typeof item.id !== 'string' || !item.id.trim())) {
     throw error(code + '_INVALID_RESPONSE');
   }
-  return { page, hasMore: items.length > limit || Boolean(body.nextPageToken?.trim()) };
+  return { page, hasMore: items.length > limit || Boolean(body.nextPageToken?.trim()), nextPageToken: body.nextPageToken || '' };
 }
 
 function fixedTokenResolver(env = {}) {
@@ -248,6 +248,7 @@ async function calendarRequest({
   method = 'GET',
   body,
   code,
+  nativeOnly = false,
 } = {}) {
   let nativeError = null;
   try {
@@ -263,6 +264,7 @@ async function calendarRequest({
     nativeError = error;
   }
 
+  if (nativeOnly) throw nativeError;
   if (method !== 'GET' && nativeError?.action_may_have_run) throw nativeError;
   if (!pipedreamRuntime || typeof pipedreamRuntime.proxy !== 'function') throw nativeError;
   try {
@@ -328,6 +330,7 @@ async function tasksRequest({
   method = 'GET',
   body,
   code,
+  nativeOnly = false,
 } = {}) {
   let nativeError = null;
   try {
@@ -343,6 +346,7 @@ async function tasksRequest({
     nativeError = error;
   }
 
+  if (nativeOnly) throw nativeError;
   if (method !== 'GET' && nativeError?.action_may_have_run) throw nativeError;
   if (!pipedreamRuntime || typeof pipedreamRuntime.proxy !== 'function') throw nativeError;
   try {
@@ -438,6 +442,7 @@ async function gmailRequest({
   body,
   code,
   provider = null,
+  nativeOnly = false,
 } = {}) {
   const owner = context?.owner || env?.MELITURGOS_USER || 'owner';
   const viaPipedream = async () => {
@@ -456,6 +461,7 @@ async function gmailRequest({
   } catch (error_) {
     nativeError = error_;
   }
+  if (nativeOnly) throw nativeError;
   try {
     const proxied = await viaPipedream();
     if (!proxied) throw nativeError;
@@ -517,6 +523,7 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
       properties: {
         query: { type: 'string', minLength: 1, maxLength: 1000 },
         limit: { type: 'integer', minimum: 1, maximum: MAX_LIST },
+        page_token: { type: 'string', minLength: 1, maxLength: 2000 },
       },
       required: ['query'],
       additionalProperties: false,
@@ -529,9 +536,9 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
     enabled: true,
   }, async (input, context) => {
     const q = text(input.query, 'GMAIL_QUERY_INVALID', 1000);
-    const url = GMAIL_API + '/messages?' + query({ q, maxResults: listLimit(input.limit) });
+    const url = GMAIL_API + '/messages?' + query({ q, maxResults: listLimit(input.limit), pageToken: input.page_token });
     const listed = await gmailRequest({
-      resolveAccessToken: resolveToken, fetchImpl, pipedreamRuntime, env, context, url, code: 'GMAIL_SEARCH_FAILED',
+      resolveAccessToken: resolveToken, fetchImpl, pipedreamRuntime, env, context, url, code: 'GMAIL_SEARCH_FAILED', nativeOnly: Boolean(input.page_token),
     });
     const body = listed.body;
     if (!body || typeof body !== 'object' || Array.isArray(body)
@@ -560,7 +567,7 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
         const metaResult = await gmailRequest({
           resolveAccessToken: resolveToken, fetchImpl, pipedreamRuntime, env, context,
           url: GMAIL_API + '/messages/' + encodeURIComponent(row.id) + '?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date',
-          code: 'GMAIL_METADATA_FAILED', provider: listed.provider,
+          code: 'GMAIL_METADATA_FAILED', provider: listed.provider, nativeOnly: Boolean(input.page_token),
         });
         const meta = metaResult.body;
         const headers = meta?.payload?.headers;
@@ -583,6 +590,7 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
     return {
       provider: listed.provider, query: q, messages, count: messages.length, rendered,
       has_more: hasMore, incomplete_search: hasMore || rendered < messages.length,
+      next_page_token: listed.provider === 'google' ? (body.nextPageToken || '') : '',
     };
   });
 
@@ -685,6 +693,7 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
         time_max: { type: 'string', maxLength: 80 },
         query: { type: 'string', maxLength: 1000 },
         limit: { type: 'integer', minimum: 1, maximum: MAX_LIST },
+        page_token: { type: 'string', minLength: 1, maxLength: 2000 },
       },
       additionalProperties: false,
     },
@@ -703,6 +712,7 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
       timeMin: input.time_min ? text(input.time_min, 'CALENDAR_TIME_INVALID', 80) : '',
       timeMax: input.time_max ? text(input.time_max, 'CALENDAR_TIME_INVALID', 80) : '',
       q: input.query ? text(input.query, 'CALENDAR_QUERY_INVALID', 1000) : '',
+      pageToken: input.page_token,
     });
     const transport = await calendarRequest({
       resolveAccessToken: resolveToken,
@@ -711,15 +721,16 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
       env,
       context,
       url: CALENDAR_API + '/calendars/' + calendarId + '/events?' + params,
-      code: 'CALENDAR_READ_FAILED',
+      code: 'CALENDAR_READ_FAILED', nativeOnly: Boolean(input.page_token),
     });
-    const { page: events, hasMore } = planningPage(transport.body, listLimit(input.limit), 'CALENDAR_READ_FAILED');
+    const { page: events, hasMore, nextPageToken } = planningPage(transport.body, listLimit(input.limit), 'CALENDAR_READ_FAILED');
     return {
       provider: transport.provider,
       calendar_id: input.calendar_id || 'primary',
       events,
       count: events.length,
       has_more: hasMore,
+      next_page_token: transport.provider === 'google' ? nextPageToken : '',
     };
   });
 
@@ -798,7 +809,7 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
     description: 'Lists bounded Google Tasks task lists, using native Google first and the linked Pipedream account as fallback.',
     input_schema: {
       type: 'object',
-      properties: { limit: { type: 'integer', minimum: 1, maximum: MAX_LIST } },
+      properties: { limit: { type: 'integer', minimum: 1, maximum: MAX_LIST }, page_token: { type: 'string', minLength: 1, maxLength: 2000 } },
       additionalProperties: false,
     },
     output_schema: objectOutput,
@@ -811,10 +822,10 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
     const limit = listLimit(input.limit);
     const transport = await tasksRequest({
       resolveAccessToken: resolveToken, fetchImpl, pipedreamRuntime, env, context,
-      url: TASKS_API + '/users/@me/lists?' + query({ maxResults: limit }), code: 'TASKLISTS_READ_FAILED',
+      url: TASKS_API + '/users/@me/lists?' + query({ maxResults: limit, pageToken: input.page_token }), code: 'TASKLISTS_READ_FAILED', nativeOnly: Boolean(input.page_token),
     });
-    const { page: tasklists, hasMore } = planningPage(transport.body, limit, 'TASKLISTS_READ_FAILED');
-    return { provider: transport.provider, tasklists, count: tasklists.length, has_more: hasMore };
+    const { page: tasklists, hasMore, nextPageToken } = planningPage(transport.body, limit, 'TASKLISTS_READ_FAILED');
+    return { provider: transport.provider, tasklists, count: tasklists.length, has_more: hasMore, next_page_token: transport.provider === 'google' ? nextPageToken : '' };
   });
 
   bus.discover({
@@ -829,6 +840,7 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
       properties: {
         tasklist_id: { type: 'string', minLength: 1, maxLength: 300 },
         limit: { type: 'integer', minimum: 1, maximum: MAX_LIST },
+        page_token: { type: 'string', minLength: 1, maxLength: 2000 },
         show_completed: { type: 'boolean' },
       },
       required: ['tasklist_id'],
@@ -848,10 +860,11 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
       url: TASKS_API + '/lists/' + tasklist + '/tasks?' + query({
         maxResults: limit,
         showCompleted: input.show_completed === false ? 'false' : 'true',
-      }), code: 'TASKS_READ_FAILED',
+        pageToken: input.page_token,
+      }), code: 'TASKS_READ_FAILED', nativeOnly: Boolean(input.page_token),
     });
-    const { page: tasks, hasMore } = planningPage(transport.body, limit, 'TASKS_READ_FAILED');
-    return { provider: transport.provider, tasklist_id: input.tasklist_id, tasks, count: tasks.length, has_more: hasMore };
+    const { page: tasks, hasMore, nextPageToken } = planningPage(transport.body, limit, 'TASKS_READ_FAILED');
+    return { provider: transport.provider, tasklist_id: input.tasklist_id, tasks, count: tasks.length, has_more: hasMore, next_page_token: transport.provider === 'google' ? nextPageToken : '' };
   });
 
   for (const spec of [
