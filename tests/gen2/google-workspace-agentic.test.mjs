@@ -583,3 +583,39 @@ test('missing Drive grant reports a typed auth diagnostic without network calls'
   assert.equal(health.health_detail, 'PIPEDREAM_GOOGLE_DRIVE_ACCOUNT_REQUIRED');
   assert.equal(calls, 1, 'only an authenticated linked-account health probe, not a file listing');
 });
+
+test('Gmail search rejects malformed pages rather than reporting an empty inbox', async () => {
+  for (const body of [null, [], { messages: null }, { messages: {} }, { messages: [null] },
+    { messages: [{ id: '' }] }, { nextPageToken: 42 }]) {
+    const bus = new CapabilityBus();
+    registerGoogleWorkspaceCapabilities(bus, {
+      resolveAccessToken: async () => 'fixture-token',
+      fetchImpl: async url => String(url).includes('/messages?') ? response(body) : response({ emailAddress: 'fixture@example.test' }),
+    });
+    await assert.rejects(() => bus.execute('gmail.messages.search', { query: 'invoice' },
+      { owner: 'adrien', permissions: ['google.gmail.read'] }),
+      { code: 'GMAIL_SEARCH_FAILED_INVALID_RESPONSE' });
+  }
+});
+
+test('Gmail reports partial pages and incomplete metadata without hiding valid empty pages', async () => {
+  for (const [body, limit, count, more, incomplete] of [
+    [{}, 5, 0, false, false],
+    [{ messages: [{ id: 'm1' }], nextPageToken: 'next' }, 5, 1, true, true],
+    [{ messages: [{ id: 'm1' }, { id: 'm2' }] }, 1, 1, true, true],
+    [{ messages: Array.from({ length: 11 }, (_, i) => ({ id: 'm' + i })) }, 20, 11, false, true],
+  ]) {
+    const bus = new CapabilityBus();
+    registerGoogleWorkspaceCapabilities(bus, {
+      resolveAccessToken: async () => 'fixture-token',
+      fetchImpl: async url => String(url).includes('/messages?') ? response(body) : response({
+        payload: { headers: [{ name: 'Subject', value: 'Fixture' }] },
+      }),
+    });
+    const result = await bus.execute('gmail.messages.search', { query: 'invoice', limit },
+      { owner: 'adrien', permissions: ['google.gmail.read'] });
+    assert.equal(result.count, count);
+    assert.equal(result.has_more, more);
+    assert.equal(result.incomplete_search, incomplete);
+  }
+});
