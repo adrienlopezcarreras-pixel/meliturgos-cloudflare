@@ -1054,6 +1054,11 @@ internal static class ViaLocalActionJournalSmoke
         string expiredRoot=Path.Combine(expiredMel,"via-local-action-consent-v2");
         string expiredBefore=Snapshot(expiredRoot);
         System.Threading.Thread.Sleep(260);
+        long expiredReadRevision;
+        Check(ViaLocalImmediateConsentStore.ReadCurrent(expiredMel,device,H('e'),expiredPair[0],expiredPair[1],1,
+            H('e'),H('f'),H('3'),now,out expiredReadRevision)==null,
+            "OWNER_CONSENT_READY_STALE_CLOCK_CANNOT_REVIVE_EXPIRED_APPROVAL");
+        Check(expiredBefore==Snapshot(expiredRoot),"OWNER_CONSENT_READY_EXPIRED_READ_NO_WRITE");
         Reject(()=>InvokePrivate(st,null,"AcquireCurrent",new object[]{expiredMel,device,expiredTarget,
             expiredPreparation,expiredContext}),"OWNER_CONSENT_EXPIRED_NO_ADMISSION");
         Check(expiredBefore==Snapshot(expiredRoot),"OWNER_CONSENT_EXPIRED_NO_CONSUME_WRITE");
