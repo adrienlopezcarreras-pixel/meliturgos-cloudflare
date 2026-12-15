@@ -14,9 +14,10 @@ on:
 permissions:
   contents: read
 
+# Preserve the manual proof lock; supersede only stale PR contracts.
 concurrency:
-  group: gen2-37-native-mail-oauth-proof
-  cancel-in-progress: false
+  group: gen2-37-native-mail-oauth-proof-${{ github.event_name == 'pull_request' && github.event.pull_request.number || 'manual-proof' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   contract:
