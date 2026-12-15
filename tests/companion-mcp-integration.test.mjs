@@ -127,6 +127,7 @@ test('separately consented MEL scope exposes the real CapabilityBus and executes
   const personalNames = (await personal.json()).result.tools.map(tool => tool.name);
   for (const id of [
     'gmail.messages.search', 'calendar.events.read', 'tasks.tasklists.read',
+    'contacts.list', 'contacts.search', 'contacts.read', 'drive.files.read',
     'drive.files.create', 'mail.messages.search', 'files.write'
   ]) {
     assert.ok(personalNames.includes(id), 'owner personal permission should expose ' + id);
