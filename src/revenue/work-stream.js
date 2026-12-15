@@ -151,16 +151,17 @@ export function createWorkAssessor({ env, models = WORK_MODELS, channels = null,
     }
     if (!parsed) throw new Error('WORK_ASSESSMENT_INVALID');
     const bool = key => parsed[key] === true;
-    const confidence = Number(parsed.confidenceBps);
+    // Missing or malformed constraints are unknown, not evidence that MEL can act alone.
+    const confidence = parsed.confidenceBps;
     const deliverable = ['text', 'code', 'html'].includes(parsed.deliverable) ? parsed.deliverable : 'text';
     return {
       eligible: bool('eligible'),
-      confidenceBps: Number.isFinite(confidence) ? Math.max(0, Math.min(10_000, Math.round(confidence))) : 0,
+      confidenceBps: Number.isSafeInteger(confidence) && confidence >= 0 && confidence <= 10_000 ? confidence : 0,
       category: String(parsed.category || 'inconnue').slice(0, 80),
       deliverable, needsPublicUrl: bool('needsPublicUrl'), needsImage: bool('needsImage'),
       publishTargets: Array.isArray(parsed.publishTargets) ? parsed.publishTargets.map(t => String(t).toLowerCase()).filter(t => ['devto', 'bluesky', 'mel_page'].includes(t)).slice(0, 3) : [],
       language: parsed.language === 'fr' ? 'fr' : 'en',
-      requiresHuman: bool('requiresHuman'), requiresPhysicalWorld: bool('requiresPhysicalWorld'),
+      requiresHuman: parsed.requiresHuman !== false, requiresPhysicalWorld: parsed.requiresPhysicalWorld !== false,
       requiresSecrets: parsed.requiresSecrets !== false, requestsUnsafeAction: parsed.requestsUnsafeAction !== false,
       needsResearch: bool('needsResearch'),
       researchQuery: String(parsed.researchQuery || '').slice(0, 200),
@@ -363,10 +364,10 @@ export function streamDirectWork({ env, fetchImpl = fetch, now = () => Date.now(
           step('Évaluation : « ' + title(mission) + ' » · ' + usdc(mission.reward) + ' · ' + Number(mission.submissionCount || 0) + ' concurrent(s)…');
           try {
             const verdict = await assessor({ mission });
-            const skipped = verdict.eligible !== true || verdict.requiresHuman || verdict.requiresPhysicalWorld || verdict.requiresSecrets;
+            const skipped = verdict.eligible !== true || verdict.confidenceBps < 9000 || verdict.requiresHuman || verdict.requiresPhysicalWorld || verdict.requiresSecrets || verdict.requestsUnsafeAction;
             // A paid offer MEL could not take tells her what to develop next.
             if (skipped && !verdict.requestsUnsafeAction) await recordWorkRejection(env.DB, mission, verdict, { now: now() });
-            step((verdict.eligible ? '→ faisable seule' : '→ écartée') + ' (confiance ' + Math.round(verdict.confidenceBps / 100) + ' %)' + (verdict.reason ? ' : ' + verdict.reason : ''));
+            step((!skipped ? '→ faisable seule' : '→ écartée') + ' (confiance ' + Math.round(verdict.confidenceBps / 100) + ' %)' + (verdict.reason ? ' : ' + verdict.reason : ''));
             return verdict;
           } catch (error) { step('→ évaluation illisible, offre suivante'); throw error; }
         };
