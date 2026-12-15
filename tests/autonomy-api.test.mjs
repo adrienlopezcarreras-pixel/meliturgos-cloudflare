@@ -571,6 +571,6 @@ test('isolated preview explicitly runs the MAX2-only supervised lane without cha
   assert.equal(production.MEL_MAX2_LOCAL_RUNTIME_ENABLED, 'true');
   assert.equal(max2OnlyDisabledReason({
     ...preview,
-    MEL_AUTONOMY_ENGINE: undefined,
+    MEL_AUTONOMY_ENGINE: 'MAX1',
   }), 'MAX1_RETIRED_MAX2_CONFIGURATION_REQUIRED');
 });
