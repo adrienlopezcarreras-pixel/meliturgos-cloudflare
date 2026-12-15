@@ -12,6 +12,24 @@ $ErrorActionPreference = 'Stop'
 $logName = 'Microsoft-Windows-Windows Defender/Operational'
 $scanTimeoutMinutes = 25
 
+# Windows-hosted runners can briefly lose the Defender WMI provider after a
+# signature-update RPC failure. Retry only that transient provider-load error;
+# every other error remains fatal, and no protection/signature gate is waived.
+function Get-DefenderComputerStatus {
+    for ($attempt = 1; $attempt -le 10; $attempt++) {
+        try {
+            return Get-MpComputerStatus -ErrorAction Stop
+        } catch {
+            $detail = ([string]$_.Exception.Message) + ' ' + ([string]$_.FullyQualifiedErrorId)
+            if ($detail -notmatch '(?i)provider load failure|0x80041013') { throw }
+            if ($attempt -ge 10) { throw 'WINDOWS_DEFENDER_STATUS_PROVIDER_UNAVAILABLE' }
+            Write-Warning ("WINDOWS_DEFENDER_STATUS_PROVIDER_RETRY:" + $attempt)
+            Start-Sleep -Seconds 2
+        }
+    }
+    throw 'WINDOWS_DEFENDER_STATUS_PROVIDER_UNAVAILABLE'
+}
+
 function Get-FileInventory([string]$Root) {
     $rootPath = [IO.Path]::GetFullPath($Root).TrimEnd('\')
     $files = @(Get-ChildItem -LiteralPath $rootPath -File -Recurse -Force | Sort-Object FullName)
@@ -156,7 +174,7 @@ if ($stageExclusions.Count -gt 0 -or $archiveExclusions.Count -gt 0) {
     throw 'WINDOWS_DEFENDER_RELEASE_PATH_EXCLUDED'
 }
 
-$before = Get-MpComputerStatus -ErrorAction Stop
+$before = Get-DefenderComputerStatus
 if ($before.AMServiceEnabled -ne $true -or $before.AntivirusEnabled -ne $true -or
     $before.AntispywareEnabled -ne $true -or $before.RealTimeProtectionEnabled -ne $true -or
     $before.OnAccessProtectionEnabled -ne $true) {
@@ -173,7 +191,7 @@ try {
     $signatureUpdateSucceeded = $false
     Write-Warning 'WINDOWS_DEFENDER_SIGNATURE_UPDATE_FAILED; requiring fresh installed signatures'
 }
-$status = Get-MpComputerStatus -ErrorAction Stop
+$status = Get-DefenderComputerStatus
 $signatureUpdated = $status.AntivirusSignatureLastUpdated
 $signatureCurrent = $null -ne $signatureUpdated -and
     -not [string]::IsNullOrWhiteSpace([string]$status.AntivirusSignatureVersion) -and
