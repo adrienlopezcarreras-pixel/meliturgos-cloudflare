@@ -6968,8 +6968,10 @@ function Get-ViaLocalImmediateAfterAttestation($Prepared,$NativeSequence,$Native
   $bound=Get-ViaLocalImmediateActivationBinding $record.activation_fields ([string]$record.native_nonce)
   if ($bound.payload_sha256 -cne $record.payload_sha256 -or $bound.target_sha256 -cne $record.target_sha256 -or
       $bound.context_sha256 -cne $record.context_sha256 -or $bound.fields.client_sha256 -cne $ApprovedClientHash) { throw 'VIA_IMMEDIATE_AFTER_BINDING' }
-  $sign=$NativeSequence.GetType().GetMethod('SignObservedAfter',[Reflection.BindingFlags]'Instance,NonPublic,Public')
-  if ($null -eq $sign) { throw 'VIA_IMMEDIATE_AFTER_METHOD' }
+  $require=$type.GetMethod('RequireSignedReceiptAfterRequest',[Reflection.BindingFlags]'Instance,NonPublic,Public')
+  $sign=$type.GetMethod('SignCompletedAfterAttestation',[Reflection.BindingFlags]'Instance,NonPublic,Public')
+  if ($null -eq $require -or $null -eq $sign) { throw 'VIA_IMMEDIATE_AFTER_METHOD' }
+  $null=$require.Invoke($Prepared.producer_handle.PSObject.BaseObject,[object[]]@($NativeSequence.PSObject.BaseObject,$NativeRequest.PSObject.BaseObject))
   $observed=Get-ViaLocalActivationAfterObservation $bound.fields
   $names=@('hwnd','pid','thread','session','creation_filetime','image_sha256','title_sha256','observed_unix_ms')
   $after=New-Object 'string[]' 8
@@ -6977,16 +6979,16 @@ function Get-ViaLocalImmediateAfterAttestation($Prepared,$NativeSequence,$Native
     if ($observed[$names[$i]] -isnot [string]) { throw 'VIA_IMMEDIATE_AFTER_OBSERVATION' }
     $after[$i]=$observed[$names[$i]]
   }
-  $arguments=New-Object 'object[]' 12
-  $arguments[0]=$NativeRequest;$arguments[1]=[string[]]@($bound.fields.Values)
-  $arguments[2]=[string]$record.native_nonce;$arguments[3]=$after
-  $arguments[4]=$directory;$arguments[5]=$ApprovedClientHash
-  $arguments[6]=$AttestationX;$arguments[7]=$AttestationY
-  $arguments[8]=$ReceiptX;$arguments[9]=$ReceiptY;$arguments[10]=$StatusX;$arguments[11]=$StatusY
+  $arguments=New-Object 'object[]' 13
+  $arguments[0]=$NativeSequence;$arguments[1]=$NativeRequest;$arguments[2]=[string[]]@($bound.fields.Values)
+  $arguments[3]=[string]$record.native_nonce;$arguments[4]=$after
+  $arguments[5]=$directory;$arguments[6]=$ApprovedClientHash
+  $arguments[7]=$AttestationX;$arguments[8]=$AttestationY
+  $arguments[9]=$ReceiptX;$arguments[10]=$ReceiptY;$arguments[11]=$StatusX;$arguments[12]=$StatusY
   for ($i=0;$i -lt $arguments.Length;$i++) {
     if ($null -ne $arguments[$i]) { $arguments[$i]=$arguments[$i].PSObject.BaseObject }
   }
-  $frame=$sign.Invoke($NativeSequence.PSObject.BaseObject,$arguments)
+  $frame=$sign.Invoke($Prepared.producer_handle.PSObject.BaseObject,$arguments)
   if ($frame -isnot [byte[]] -or $frame.Length -le 1 -or $frame.Length -gt 6144 -or $frame[$frame.Length-1] -ne 10) { throw 'VIA_IMMEDIATE_AFTER_FRAME' }
   return ,$frame
 }
