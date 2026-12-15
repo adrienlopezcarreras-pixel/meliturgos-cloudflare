@@ -308,6 +308,7 @@ test('MAX2 reviewed software diagnostic: '+scenario.name,async t=>{
   Object.defineProperties(env,{AI:{get(){throw Error('UNEXPECTED_AI');}},MEL_CLOUD_AI:{get(){throw Error('UNEXPECTED_CLOUD');}}});
   // Focused ticks require an already-claimed slot. Initial QUEUED missions
   // must be selected by the normal scheduler, never by bypassing that guard.
+  const before=await repository.get(job.id);
   const r=await runAutonomyRuntimeTick(env,{repository,epochMs:0,
     ...(scenario.planning?{onlyJobId:job.id}:{}),runtimeLeaseOwner:owner,
     roadmap:[{id:'GEN2-03',title:'Registry',status:'RECERTIFICATION_REQUIRED',mode:'VERIFY_RUNTIME',priority:'P0'}],
@@ -318,7 +319,8 @@ test('MAX2 reviewed software diagnostic: '+scenario.name,async t=>{
     assert.equal(r.advanced,false);
     assert.equal(r.max2.releaseAuthorized,false);
     assert.equal(r.max2.cloudFallbackAllowed,false);
-    assert.deepEqual(await repository.get(job.id),job);
+    // Compare canonical persisted rows, including their SQLite representation.
+    assert.deepEqual(await repository.get(job.id),before);
     const audit=await DB.prepare("SELECT COUNT(*) AS n FROM audit_logs WHERE action='capability_bus'").first();
     assert.equal(Number(audit.n),0);
     return;
