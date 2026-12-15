@@ -1563,6 +1563,7 @@ export const mainSpecializedPaths = {
     "wrangler.companion-auth.jsonc",
     "wrangler.jsonc",
     "scripts/check-companion-auth-deploy.mjs",
+    "scripts/check-companion-capability-discovery.mjs",
     "scripts/check-companion-powershell-discovery.mjs",
     "scripts/check-companion-resource-stage.mjs",
     "scripts/check-capability-resource-stage.mjs",
