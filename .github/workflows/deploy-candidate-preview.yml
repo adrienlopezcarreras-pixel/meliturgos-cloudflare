@@ -780,6 +780,10 @@ jobs:
           const control=state?.control||state;
           if(control?.paused!==true) throw new Error('PREVIEW_AUTONOMY_NOT_PAUSED_BEFORE_PROOF');
           if(!control?.source) throw new Error('PREVIEW_PAUSE_SOURCE_MISSING');
+          if(state.runtime_configuration?.deployed_sha!==process.env.GITHUB_SHA)
+            throw new Error('PREVIEW_MAX2_DEPLOYED_SHA_UNVERIFIED');
+          if(control.max2_cutover||control.max2_one_click_intent||control.repair||control.repair_invalid)
+            throw new Error('PREVIEW_EXISTING_MANDATE_OR_REPAIR');
           NODE
 
           curl --show-error --silent --max-time 45 \
@@ -806,13 +810,23 @@ jobs:
           },null,2));
           NODE
 
+          # Resume alone leaves MAX false after pause; the local pre-Teacher
+          # admission requires the explicit owner MAX state. No cutover/one-click
+          # mandate is requested. Preview's API suppresses main workflow dispatch.
+          # Arm exact-SHA cleanup before POST: a lost response is ambiguous.
+          echo 'enabled=true' >> "$GITHUB_OUTPUT"
+          MAX_CURL_EXIT=0
           HTTP_CODE=$(curl --show-error --silent --max-time 45 \
             --header "$AUTH" \
             --header "content-type: application/json" \
-            --data '{}' \
+            --data '{"enabled":true}' \
             --output preview-autonomy-resume.json \
             --write-out '%{http_code}' \
-            "$BASE_URL/api/gen2/autonomy/resume")
+            "$BASE_URL/api/gen2/autonomy/owner-max") || MAX_CURL_EXIT=$?
+          if [ "$MAX_CURL_EXIT" -ne 0 ]; then
+            echo "::error::PREVIEW_MAX_TRANSPORT_FAILED curl_exit=$MAX_CURL_EXIT; no automatic replay."
+            exit 1
+          fi
 
           export HTTP_CODE
           node - <<'NODE'
@@ -841,7 +855,15 @@ jobs:
             process.exit(22);
           }
           const control=payload?.control||payload?.state?.control||payload?.state||payload;
-          if(control?.paused===true) throw new Error('PREVIEW_AUTONOMY_RESUME_FAILED');
+          if(payload?.ok!==true||control?.paused!==false||control?.max_autonomy!==true)
+            throw new Error('PREVIEW_MAX2_OWNER_MAX_NOT_VERIFIED');
+          if(control?.launch_approved_sha!==process.env.GITHUB_SHA||
+             !/^[a-f0-9]{64}$/.test(control?.launch_gate_digest||'')||
+             !Number.isSafeInteger(control?.owner_control_version)||control.owner_control_version<=0)
+            throw new Error('PREVIEW_MAX2_EXACT_AUTHORITY_NOT_VERIFIED');
+          if(control.max2_cutover||control.max2_one_click_intent||
+             payload.tick?.via!=='preview-manual-tick'||payload.tick?.detached!==false)
+            throw new Error('PREVIEW_MAX2_DISPATCH_OR_MANDATE_UNVERIFIED');
           fs.appendFileSync(process.env.GITHUB_OUTPUT,'enabled=true\n');
           NODE
 
