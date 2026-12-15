@@ -15,6 +15,7 @@ test('everyday owner requests reach the right connector', () => {
     'cherche dans mes mails la facture EDF': 'gmail.messages.search',
     'ai-je des mails non lus ?': 'gmail.messages.search',
     'cherche dans outlook le devis': 'outlook.messages.search',
+    'cherche dans live.com le devis': 'outlook.messages.search',
     'montre mes tâches': 'tasks.tasklists.read',
     'cherche Sophie dans mes contacts': 'contacts.search',
     'liste mes contacts Google': 'contacts.list',
