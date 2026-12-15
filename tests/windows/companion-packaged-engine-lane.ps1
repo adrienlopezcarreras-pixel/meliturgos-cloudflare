@@ -215,6 +215,27 @@ try {
     if ($def.Count -ne 1) { throw "PACKAGED_MARKER_FUNCTION_MISSING:$name" }
     . ([scriptblock]::Create($def[0].Extent.Text))
   }
+  # Exercise cleanup even when the CI runner has no interactive session.
+  # The existing lane contains synthetic evidence only.
+  $cleanupThread=[Threading.Thread]::CurrentThread.ManagedThreadId
+  $cleanup=[pscustomobject]@{lease=$lease;consent_lease=$null;producer_handle=$v2producer;closed=$false;owner_thread=($cleanupThread+1)}
+  $cleanupDenied=$false
+  try { Close-ViaLocalImmediateProducer $cleanup }
+  catch { if ($_.Exception.Message -cne 'VIA_IMMEDIATE_CLOSE_THREAD_OR_STATE') { throw };$cleanupDenied=$true }
+  Assert-True ($cleanupDenied -and -not $cleanup.closed -and -not $lease.SafeFileHandle.IsClosed) 'PACKAGED_CLOSE_WRONG_OWNER_PRESERVES_LANE'
+  $cleanup.owner_thread=$cleanupThread
+  $cleanup.consent_lease='invalid-consent-type'
+  $cleanupDenied=$false
+  try { Close-ViaLocalImmediateProducer $cleanup }
+  catch { if ($_.Exception.Message -cne 'VIA_IMMEDIATE_CLOSE_CONSENT_TYPE') { throw };$cleanupDenied=$true }
+  Assert-True ($cleanupDenied -and -not $cleanup.closed -and -not $lease.SafeFileHandle.IsClosed) 'PACKAGED_CLOSE_INVALID_CONSENT_PRESERVES_LANE'
+  $cleanup.consent_lease=$null
+  Close-ViaLocalImmediateProducer $cleanup
+  Close-ViaLocalImmediateProducer $cleanup
+  Assert-True ($cleanup.closed -and $lease.SafeFileHandle.IsClosed -and $null -eq $cleanup.producer_handle) 'PACKAGED_CLOSE_IDEMPOTENT'
+  $lease=Enter-ViaExecutionCycle
+  Assert-True ($lease -is [IO.FileStream]) 'PACKAGED_CLOSE_LANE_REACQUIRED'
+
   $session=[Diagnostics.Process]::GetCurrentProcess()
   try { $sessionId=$session.SessionId } finally { $session.Dispose() }
   if ($sessionId -gt 0) {
