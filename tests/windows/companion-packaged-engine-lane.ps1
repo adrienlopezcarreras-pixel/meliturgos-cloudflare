@@ -295,59 +295,13 @@ try {
     $prepareReceipt=Get-MethodExact $producerType 'PrepareCompletedImmediateReceipt'
     $receiptArgs=New-Object 'object[]' 5
     $receiptArgs[0]=$receiptRequest;$receiptArgs[1]=$retainedFields;$receiptArgs[2]=$retainedNonce
-    $receiptArgs[3]=[long]1;$receiptArgs[4]=[long][DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $receiptArgs[3]=[long]1;$receiptArgs[4]=[long]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
     $durableReceipt=Invoke-Internal $prepareReceipt $actualProducer $receiptArgs
     $receiptType=$durableReceipt.GetType()
     Assert-True ($receiptType.GetField('Outcome',$flags).GetValue($durableReceipt) -ceq 'completed' -and
       $receiptType.GetField('Revision',$flags).GetValue($durableReceipt) -eq 2) 'PACKAGED_V2_DURABLE_COMPLETED_RECEIPT'
     $evidenceHash=$receiptType.GetField('EvidenceSha256',$flags).GetValue($durableReceipt)
-    Assert-True ($evidenceHash -cmatch '^[0-9a-f]{64}
-    $fixtureVerifier={
-      param($candidate)
-      $verifyArgs=New-Object 'object[]' 3
-      $verifyArgs[0]=$candidate.PSObject.BaseObject
-      $verifyArgs[1]=$retainedFields
-      $verifyArgs[2]=$retainedNonce
-      return [bool]$verifyEffect.Invoke($null,$verifyArgs)
-    }.GetNewClosure()
-    $historyVerifier=[Management.Automation.LanguagePrimitives]::ConvertTo($fixtureVerifier,$historyVerifierType)
-    $markerHash=(Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash.ToLowerInvariant()
-    $lease.Dispose();$lease=$null
-    $history=Get-ViaLocalImmediateTerminalEvidence $preparedJournal $historyQuery $historyVerifier $markerHash $fields.native_sha256 $fields.engine_sha256
-    Assert-True ($history.GetType().GetField('Revision',$flags).GetValue($history) -eq 2) 'PACKAGED_V2_HISTORICAL_MARKER_TO_NATIVE_RECEIPT'
-    $denied=$false
-    try { Get-ViaLocalImmediateTerminalEvidence $preparedJournal $historyQuery $historyVerifier ('9'*64) $fields.native_sha256 $fields.engine_sha256 | Out-Null }
-    catch { if ($_.Exception.Message -cne 'VIA_IMMEDIATE_HISTORY_MARKER_PIN') { throw };$denied=$true }
-    Assert-True $denied 'PACKAGED_V2_HISTORICAL_MARKER_PIN_MISMATCH'
-    Assert-True ([Convert]::ToBase64String([IO.File]::ReadAllBytes($marker)) -ceq $before) 'PACKAGED_V2_HISTORICAL_MARKER_UNCHANGED'
-    # No callback or path supplied by the client: native source reads the
-    # exact DPAPI marker written by this packaged PowerShell engine.
-    $typedRead=Get-MethodExact $journalType 'ReadImmediateMarkerTerminal'
-    $typedArgs=[object[]]@($markerHash,$ComputerId,[int]$PID,[int]$sessionId,$fields.client_sha256,$historyQuery,$fields.native_sha256,$fields.engine_sha256)
-    $typedTerminal=Invoke-Internal $typedRead $preparedJournal $typedArgs
-    Assert-True ($typedTerminal.GetType().GetField('Revision',$flags).GetValue($typedTerminal) -eq 2) 'PACKAGED_V2_TYPED_NATIVE_MARKER_RECEIPT'
-    $statusType=$assembly.GetType('ViaLocalStatusIpc',$true)
-    $typedSource=$statusType.GetMethod('CreateImmediateMarkerReceiptSource',[Reflection.BindingFlags]'Static,NonPublic,Public')
-    if ($null -eq $typedSource) { throw 'PACKAGED_TYPED_RECEIPT_SOURCE_MISSING' }
-    $sourceArgs=[object[]]@($preparedJournal,$markerHash,$ComputerId,[int]$PID,[int]$sessionId,$fields.client_sha256,$fields.native_sha256,$fields.engine_sha256)
-    $source=$typedSource.Invoke($null,(Get-ClrArguments $sourceArgs))
-    $reply=$source.Invoke($historyQuery.PSObject.BaseObject)
-    Assert-True ($reply.GetType().GetField('EvidenceHash',$flags).GetValue($reply) -ceq $typedTerminal.GetType().GetField('EvidenceHash',$flags).GetValue($typedTerminal)) 'PACKAGED_V2_TYPED_RECEIPT_SOURCE_EXACT'
-    Assert-True ([Convert]::ToBase64String([IO.File]::ReadAllBytes($marker)) -ceq $before) 'PACKAGED_V2_TYPED_RECEIPT_MARKER_UNCHANGED'
-
-
-  } else {
-    Write-Host 'PACKAGED_V2_MARKER_ADAPTER_INTERACTIVE_CASE_SKIPPED_SESSION_ZERO'
-  }
-  Write-Host 'PACKAGED_PRODUCER_RECEIPT_BINDING_PASS=5'
-  Write-Host 'PACKAGED_ENGINE_LANE_JOURNAL_INTEROP_PASS=10'
-  Write-Host 'Isolated fixture only: no producer, endpoint, pairing, actual action or signature authorized.'
-} finally {
-  if ($null -ne $other) { $other.Dispose() }
-  if ($null -ne $lease) { $lease.Dispose() }
-  if ([IO.Directory]::Exists($root)) { [IO.Directory]::Delete($root,$true) }
-}
- -and
+    Assert-True ($evidenceHash -cmatch '^[0-9a-f]{64}$' -and
       $receiptType.GetField('EffectSha256',$flags).GetValue($durableReceipt) -ceq $evidenceHash) 'PACKAGED_V2_RECEIPT_EFFECT_DIGEST'
     Assert-True ((Invoke-Internal $next $preparedJournal ([object[]]@($lease))) -eq 3) 'PACKAGED_V2_RECEIPT_READBACK_NO_REVISION_WRITE'
 
