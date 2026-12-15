@@ -30,6 +30,13 @@ test('Google Drive uses the existing restricted drive.file OAuth grant', () => {
   const manifest = googleOAuthManifest('google-drive');
   assert.deepEqual(manifest.scopes.required, ['https://www.googleapis.com/auth/drive.file']);
   assert.deepEqual(manifest.scopes.optional, []);
+  assert.deepEqual(manifest.capabilities, [
+    'drive.files.list',
+    'drive.files.search',
+    'drive.files.read',
+    'drive.files.create',
+    'drive.files.delete',
+  ]);
 });
 
 test('native Google Drive capabilities register once with separated read and mutation gates', () => {
