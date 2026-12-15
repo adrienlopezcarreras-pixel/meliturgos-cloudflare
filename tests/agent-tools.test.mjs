@@ -112,7 +112,7 @@ test('agent catalog discovers only active low-risk read capabilities from the li
   assert.equal(isSafeDynamicReadCapability(rows[0]), true);
   assert.equal(isSafeDynamicReadCapability(rows.at(-2)), true);
   assert.equal(isSafeDynamicReadCapability(rows.at(-1)), true);
-  for (const row of rows.slice(3)) assert.equal(isSafeDynamicReadCapability(row), false, row.id);
+  for (const row of rows.slice(3, -2)) assert.equal(isSafeDynamicReadCapability(row), false, row.id);
 });
 
 test('a dynamically discovered read executes from a leaked tool call exactly once', async () => {
