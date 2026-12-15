@@ -185,3 +185,20 @@ test('registry input preflight rejects the observed skip-plus-pins error before 
  assert.equal(previewBootstrapInput({mode:'skip',objectId,epoch,decision,event}).code,'PREVIEW_BOOTSTRAP_EXPLICIT_PINS_REQUIRED');
  assert.equal(previewBootstrapInput({mode:'initialize',objectId,epoch,decision,event}).ok,true);
 });
+
+
+test('isolated preview explicitly selects MAX2_ONLY and never falls back to retired MAX1', async () => {
+  const config = JSON.parse(await readFile(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));
+  const vars = config.env.preview.vars;
+  assert.equal(vars.MEL_RUNTIME_ENV, 'preview');
+  assert.equal(vars.MEL_PREVIEW_ISOLATED, 'true');
+  assert.equal(vars.MEL_AUTONOMY_ENGINE, 'MAX2_ONLY');
+  assert.equal(vars.MEL_MAX2_RUNTIME_ENABLED, 'true');
+  assert.equal(vars.MEL_MAX2_LOCAL_RUNTIME_ENABLED, 'true');
+  const runtime = await readFile(new URL('../src/evolution/max2-runtime-handoff.js', import.meta.url), 'utf8');
+  assert.match(runtime, /if\(env\?\.MEL_AUTONOMY_ENGINE!=='MAX2_ONLY'\)return 'MAX1_RETIRED_MAX2_CONFIGURATION_REQUIRED'/);
+  assert.equal(config.vars.MEL_AUTONOMY_ENGINE, 'MAX2_ONLY',
+    'production MAX2 configuration remains unchanged');
+  assert.equal(config.vars.MEL_MAX2_RUNTIME_ENABLED, 'true');
+  assert.equal(config.vars.MEL_MAX2_LOCAL_RUNTIME_ENABLED, 'true');
+});
