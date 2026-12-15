@@ -42,6 +42,29 @@ export const families = [
     "tests": []
   },
   {
+    "name": "companion-resource-stage-readonly",
+    "paths": [
+      ".github/workflows/companion-resource-stage-readonly.yml",
+      "scripts/check-capability-resource-stage.mjs",
+      "scripts/check-companion-capability-discovery.mjs",
+      "tests/capability-resource-stage.test.mjs",
+      "tests/companion-auth-capability-stage.test.mjs"
+    ],
+    "tests": [
+      "tests/capability-resource-stage.test.mjs",
+      "tests/companion-auth-capability-stage.test.mjs",
+      "tests/release-weekly-heavy-proofs.test.mjs"
+    ],
+    "syntax": [
+      "scripts/check-capability-resource-stage.mjs",
+      "scripts/check-companion-capability-discovery.mjs"
+    ],
+    "install": true,
+    "security": true,
+    "check": false,
+    "full": false
+  },
+  {
     "name": "mel-media-02-ci",
     "paths": [
       "src/media/**",

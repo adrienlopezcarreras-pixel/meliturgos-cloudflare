@@ -3,6 +3,9 @@ export const authenticatedProofPaths={
   "resource": [
     ".github/workflows/companion-resource-stage-readonly.yml",
     "scripts/check-companion-resource-stage.mjs",
+    "scripts/check-capability-resource-stage.mjs",
+    "scripts/check-companion-capability-discovery.mjs",
+    "tests/capability-resource-stage.test.mjs",
     "scripts/read-production-provenance.mjs",
     "tests/production-sha-provenance.test.mjs",
     "wrangler.jsonc",

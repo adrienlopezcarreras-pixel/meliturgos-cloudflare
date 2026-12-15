@@ -123,10 +123,11 @@ test('authenticated main observations share one entry without sharing credential
  assert.doesNotMatch(entry,/^  push:/m);
  assert.match(entry,/^  workflow_call:/m);
  assert.match(caller,/uses: \.\/\.github\/workflows\/main-authenticated-proofs\.yml/);
- assert.equal(authenticatedProofPaths.resource.length,6);
+ assert.equal(authenticatedProofPaths.resource.length,9);
  assert.equal(authenticatedProofPaths.provider.length,5);
  assert.deepEqual(selectAuthenticatedProofs(['wrangler.jsonc']),{resource:true,provider:true});
  assert.deepEqual(selectAuthenticatedProofs(['scripts/check-companion-resource-stage.mjs']),{resource:true,provider:false});
+ assert.deepEqual(selectAuthenticatedProofs(['scripts/check-capability-resource-stage.mjs']),{resource:true,provider:false});
  assert.deepEqual(selectAuthenticatedProofs(['src/capabilities/platform-read-capabilities.js']),{resource:false,provider:true});
  for(const path of authenticatedProofOrchestration)assert.deepEqual(selectAuthenticatedProofs([path]),{resource:true,provider:true});
  for(const paths of [[],['unknown']])assert.deepEqual(selectAuthenticatedProofs(paths),{resource:true,provider:true});
@@ -137,6 +138,8 @@ test('authenticated main observations share one entry without sharing credential
  }
  assert.match(resource,/^  pull_request:/m);
  assert.match(resource,/--observe-canonical/);
+ assert.match(resource,/capabilitybus-canonical-observation/);
+ assert.match(resource,/check-capability-resource-stage\.mjs --observe-canonical/);
  assert.match(resource,/test "\$GITHUB_ACTOR" = "\$OWNER"/);
  assert.match(provider,/gen2-36-provider-write-smoke\.yml\/dispatches/);
  assert.match(provider,/CLOUDFLARE_AUTH_SMOKE_FAILED/);
