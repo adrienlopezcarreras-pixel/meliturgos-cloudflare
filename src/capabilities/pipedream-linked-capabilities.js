@@ -118,7 +118,7 @@ function register(bus, record, execute) {
   }, execute);
 }
 
-export function registerPipedreamLinkedCapabilities(bus, { pipedreamRuntime = null } = {}) {
+export function registerPipedreamLinkedCapabilities(bus, { pipedreamRuntime = null, excludeGoogleDrive = false } = {}) {
   if (!bus || typeof bus.discover !== 'function') throw new TypeError('CAPABILITY_BUS_REQUIRED');
   const ids = [];
 
@@ -395,6 +395,7 @@ export function registerPipedreamLinkedCapabilities(bus, { pipedreamRuntime = nu
   });
   ids.push('files.delete');
 
+  if (!excludeGoogleDrive) {
   register(bus, {
     id: 'drive.files.list',
     name: 'Google Drive files list',
@@ -578,6 +579,8 @@ export function registerPipedreamLinkedCapabilities(bus, { pipedreamRuntime = nu
     return { provider: 'pipedream', service: 'google-drive', accepted: true, file_id: input.file_id };
   });
   ids.push('drive.files.delete');
+  }
+
 
 
   // SharePoint is excluded by the owner's zero-cost policy; no sites.* capabilities are registered.
