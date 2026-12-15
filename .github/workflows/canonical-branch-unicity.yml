@@ -196,6 +196,53 @@ jobs:
                 continue
                 ;;
 
+              feat/lite-dpapi-consent-lease-factory-20261215)
+                # Isolated LITE consent-lease workstream. Keep it independent
+                # from MEL promotion and admit only its two reviewed files.
+                branch_ref="refs/remotes/origin/$branch"
+                base="$(git merge-base "$branch_ref" "$canonical")"
+                unexpected="$(git diff --name-only "$base" "$branch_ref" | grep -Ev '^(windows-companion/ViaLocalImmediateConsentStore[.]cs|tests/windows/companion-local-action-journal-smoke[.]cs)
+                branch_ref="refs/remotes/origin/$branch"
+                base="$(git merge-base "$branch_ref" "$canonical")"
+                unexpected="$(git diff --name-only "$base" "$branch_ref" | grep -Ev '^(\.github/workflows/godot-private-test\.yml|ci-godot-test/)' || true)"
+                if [[ -n "$unexpected" ]]; then
+                  echo "GODOT_LAB_SCOPE_VIOLATION:$branch"
+                  printf '%s\n' "$unexpected"
+                  divergent+=("$branch")
+                else
+                  echo "Isolated Godot lab branch accepted: $branch"
+                fi
+                continue
+                ;;
+            esac
+
+            if ! is_active_pr_branch "$branch"; then
+              continue
+            fi
+
+            if ! git merge-base --is-ancestor "refs/remotes/origin/$branch" "$canonical"; then
+              divergent+=("$branch")
+            fi
+          done < <(git for-each-ref --format='%(refname:short)' refs/remotes/origin)
+
+          if (( ${#divergent[@]} )); then
+            printf 'DIVERGENT_NON_EXEMPT_BRANCHES:\n'
+            printf ' - %s\n' "${divergent[@]}"
+            exit 1
+          fi
+
+          echo "Canonical unicity verified: every active branch is convergent or strictly isolated."
+ || true)"
+                if [[ -n "$unexpected" ]]; then
+                  echo "LITE_CONSENT_SCOPE_VIOLATION:$branch"
+                  printf '%s\\n' "$unexpected"
+                  divergent+=("$branch")
+                else
+                  echo "Isolated LITE consent lease branch accepted: $branch"
+                fi
+                continue
+                ;;
+
               godot-private-test-*)
                 branch_ref="refs/remotes/origin/$branch"
                 base="$(git merge-base "$branch_ref" "$canonical")"
