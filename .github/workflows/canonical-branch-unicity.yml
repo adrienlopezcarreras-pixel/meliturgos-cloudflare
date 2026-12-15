@@ -94,7 +94,7 @@ jobs:
                 ' "$file")"
                 if grep -Eiq 'wrangler[[:space:]]+(deploy|publish|versions[[:space:]]+(upload|deploy|rollback))' <<< "$flattened" ||
                    grep -Eiq "method:[[:space:]]*['\\\"](POST|PUT|PATCH|DELETE)['\\\"]|--request[[:space:]]+(POST|PUT|PATCH|DELETE)" <<< "$flattened" ||
-                   grep -Eiq -- '--command[[:space:]]+["\\x27][[:space:]]*(INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP)([[:space:]]|$)' <<< "$d1_commands" ||
+                   grep -Eiq -- '--command[[:space:]]+"[[:space:]]*(INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP)([[:space:]]|$)' <<< "$d1_commands" ||
                    { ! grep -Fq "method: 'GET'" <<< "$flattened" && ! grep -Fq 'method: "GET"' <<< "$flattened"; }; then
                   violations+=("$file")
                 else
