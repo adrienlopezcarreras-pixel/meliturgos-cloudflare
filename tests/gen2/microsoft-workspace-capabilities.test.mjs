@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import { CapabilityBus } from '../../src/capabilities/capability-bus.js';
 import { registerMicrosoftWorkspaceCapabilities } from '../../src/capabilities/microsoft-workspace-capabilities.js';
+import { createDefaultCapabilityBus } from '../../src/capabilities/default-bus.js';
 
 function json(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -23,6 +24,32 @@ function bus(fetchImpl = async () => json({ value: [] })) {
   });
   return { bus: instance, ids };
 }
+
+test('canonical default CapabilityBus discovers all native Microsoft tools without D1', () => {
+  const runtime = createDefaultCapabilityBus({
+    env: { MELITURGOS_USER: 'adrien' },
+    fetchImpl: async () => json({ value: [] }),
+  });
+  const expected = [
+    'outlook.messages.search',
+    'outlook.messages.read',
+    'outlook.messages.send',
+    'outlook.messages.move',
+    'onedrive.files.list',
+    'onedrive.files.search',
+    'onedrive.files.read',
+    'onedrive.files.write',
+    'onedrive.files.delete',
+  ];
+  const ids = runtime.list().map(row => row.id);
+  for (const id of expected) assert.ok(ids.includes(id), 'default bus missing ' + id);
+  for (const id of expected) {
+    assert.equal(ids.filter(value => value === id).length, 1, 'duplicate ' + id);
+    assert.equal(runtime.describe(id).provider, 'microsoft-native');
+  }
+  assert.equal(runtime.describe('outlook.messages.search').risk, 'LOW');
+  assert.equal(runtime.describe('onedrive.files.write').approval.required, true);
+});
 
 test('native Microsoft Graph tools register once with separated read and mutation gates', () => {
   const { bus: runtime, ids } = bus();
