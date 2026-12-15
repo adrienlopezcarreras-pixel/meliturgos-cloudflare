@@ -1768,6 +1768,9 @@ jobs:
           path: gen2-42-teacher-rebase.json
           if-no-files-found: warn
           retention-days: 7
+      # MAX2-disabled preview is already paused by design. Only undo a
+      # proven isolated resume; never send a redundant pause after the
+      # MAX1-retired/MAX2-disabled refusal path.
       - name: Pause isolated preview after autonomy proof
         if: ${{ always() && steps.preview_autonomy_proof.outputs.enabled == 'true' && steps.preview_autonomy_proof.outcome != 'skipped' }}
         shell: bash
