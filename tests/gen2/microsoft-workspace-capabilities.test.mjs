@@ -247,3 +247,55 @@ test('native Graph collection capabilities accurately mark bounded and incomplet
     }
   }
 });
+
+test('native Outlook selects compatible Graph search, list and unread modes', async () => {
+  const cases = [
+    [{}, 'server_list', null, null, 'receivedDateTime desc'],
+    [{ unread_only: true }, 'server_unread', null, 'isRead eq false', null],
+    [{ query: 'Facture' }, 'server_search', '"Facture"', null, null],
+    [{ query: 'Facture', unread_only: true }, 'bounded_local_unread', '"Facture"', null, null],
+  ];
+  for (const [input, mode, search, filter, orderby] of cases) {
+    const calls = [];
+    const { bus: runtime } = bus(async url => {
+      const parsed = new URL(String(url));
+      calls.push(parsed);
+      return json({ value: [{ id: 'm1', isRead: false }] });
+    });
+    const result = await runtime.execute('outlook.messages.search', { ...input, limit: 3 },
+      { ...OWNER, permissions: ['microsoft.mail.read'] });
+    const params = calls.at(-1).searchParams;
+    assert.equal(params.get('$search'), search);
+    assert.equal(params.get('$filter'), filter);
+    assert.equal(params.get('$orderby'), orderby);
+    assert.equal(params.get('$top'), mode === 'bounded_local_unread' ? '50' : '3');
+    assert.equal(result.filter_mode, mode);
+    assert.equal(result.count, 1);
+  }
+});
+
+test('native Outlook keyword unread search filters the bounded page and reports remaining results', async () => {
+  const { bus: runtime } = bus(async url => {
+    if (!new URL(String(url)).searchParams.has('$search')) return json({ value: [] });
+    return json({
+      value: [{ id: 'read', isRead: true }, { id: 'unknown' }, { id: 'unread1', isRead: false },
+        { id: 'unread2', isRead: false }],
+      '@odata.nextLink': 'https://graph.microsoft.com/v1.0/me/messages?$skiptoken=fixture',
+    });
+  });
+  const result = await runtime.execute('outlook.messages.search', { query: 'Facture', unread_only: true, limit: 1 },
+    { ...OWNER, permissions: ['microsoft.mail.read'] });
+  assert.deepEqual(result.messages.map(row => row.id), ['unread1']);
+  assert.equal(result.scanned_count, 4);
+  assert.equal(result.has_more, true);
+  assert.equal(result.filter_mode, 'bounded_local_unread');
+});
+
+test('native Outlook keyword unread search does not claim a complete empty result when provider has another page', async () => {
+  const { bus: runtime } = bus(async () => json({ value: [{ id: 'read', isRead: true }],
+    '@odata.nextLink': 'https://graph.microsoft.com/v1.0/me/messages?$skiptoken=fixture' }));
+  const result = await runtime.execute('outlook.messages.search', { query: 'Facture', unread_only: true },
+    { ...OWNER, permissions: ['microsoft.mail.read'] });
+  assert.equal(result.count, 0);
+  assert.equal(result.has_more, true);
+});
