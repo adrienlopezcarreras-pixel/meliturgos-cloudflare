@@ -798,7 +798,7 @@ export function inferConnectedDataCapability(value) {
   }
 
   if (/\b(?:outlook|msn|hotmail|live\.com)\b/i.test(raw)) {
-    const query = connectedSearchQuery(raw, /\b(?:outlook|msn|hotmail)\b/gi);
+    const query = connectedSearchQuery(raw, /\b(?:outlook|msn|hotmail|live\.com)\b/gi);
     return { id: 'outlook.messages.search', input: { ...(query ? { query } : {}), limit: 20 } };
   }
   if (/\bgmail\b/i.test(raw)) {
@@ -853,7 +853,7 @@ export function inferConnectedReadPlan(value) {
   const commonProviderQuery = connectedSearchQuery(
     raw,
     /\b(?:gmail|outlook|msn|hotmail|live\.com|onedrive|google\s+drive)\b/gi,
-  );
+  ).replace(/\b(?:et|puis)\b/gi, ' ').replace(/\s+/g, ' ').trim();
   const genericMailRequest = /\b(?:mails?|e-?mails?|courriels?|messages?|bo[iî]te\s+(?:mail|de\s+r[ée]ception))\b/i.test(raw)
     && !outlookRequested;
   if (/\bgmail\b/i.test(raw) || genericMailRequest) {
