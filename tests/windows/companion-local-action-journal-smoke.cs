@@ -162,6 +162,19 @@ internal static class ViaLocalActionJournalSmoke
         Check(guard.CurrentPhase=="","IMMEDIATE_V2_SEQUENCE_REJECT_NO_ADVANCE");
         guard.Accept(before);
         Check(guard.CurrentPhase=="BEFORE","IMMEDIATE_V2_SEQUENCE_BEFORE");
+        var signFailure=new ViaLocalImmediateActionSequenceGuard();
+        signFailure.Accept(before);
+        Reject(()=>signFailure.SignPreparedBeforeReady(ImmediateRequest("BEFORE","",0,"",now-3000),
+            null,"",null,H('5'),H('6'),8,null,H('4'),H('1'),H('2'),H('3'),H('4'),H('5'),H('6')),
+            "IMMEDIATE_V2_READY_SIGN_RECONSTRUCTED_REQUEST_REFUSED");
+        Reject(()=>signFailure.SignPreparedBeforeReady(before,null,"",null,H('5'),H('6'),8,null,
+            H('4'),H('1'),H('2'),H('3'),H('4'),H('5'),H('6')),"IMMEDIATE_V2_READY_SIGN_INVALID_PREPARATION_REFUSED");
+        Reject(()=>signFailure.SignPreparedBeforeReady(before,null,"",null,H('5'),H('6'),8,null,
+            H('4'),H('1'),H('2'),H('3'),H('4'),H('5'),H('6')),"IMMEDIATE_V2_READY_SIGN_SECOND_ATTEMPT_REFUSED");
+        Reject(()=>signFailure.BindBeforeAttestation(BeforeFixture(before,now-2500)),
+            "IMMEDIATE_V2_READY_SIGN_FAILURE_NO_FALLBACK");
+        Reject(()=>signFailure.Accept(attempt),"IMMEDIATE_V2_READY_SIGN_FAILURE_NO_TRY");
+
         var ready=BeforeFixture(before,now-2500);
         Reject(()=>guard.Accept(attempt),"IMMEDIATE_V2_TRY_WITHOUT_READY_REFUSED");
         Reject(()=>guard.BindBeforeAttestation(BeforeFixture(before,now-2500,challenge:H('9'))),"IMMEDIATE_V2_READY_OTHER_CHALLENGE_REFUSED");
