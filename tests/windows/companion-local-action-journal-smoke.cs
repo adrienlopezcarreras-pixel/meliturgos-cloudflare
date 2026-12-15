@@ -596,9 +596,15 @@ internal static class ViaLocalActionJournalSmoke
             consent.ActionId,1,pair[0],pair[1],H('e'),H('f'),H('3'),approved,consent.Expires,approved,1L});
         InvokePrivate(st,store,"AppendRecord",new object[]{approval});
         ((IDisposable)store).Dispose();
-        Reject(()=>InvokePrivate(st,null,"AcquireCurrent",new object[]{mel,device,target,prep,now,H('9')}),
+        Reject(()=>InvokePrivate(st,null,"AcquireCurrent",new object[]{mel,device,target,prep,H('9')}),
             "OWNER_CONSENT_WRONG_CONTEXT_NO_CONSUME");
-        object lease=InvokePrivate(st,null,"AcquireCurrent",new object[]{mel,device,target,prep,now,context});
+        Reject(()=>InvokePrivate(st,null,"AcquireCurrent",new object[]{mel,"OTHER-CONSENT-SMOKE-DEVICE",target,prep,context}),
+            "OWNER_CONSENT_WRONG_DEVICE_NO_CONSUME");
+        string absentMel=Path.Combine(root,"consent-not-provisioned");
+        Reject(()=>InvokePrivate(st,null,"AcquireCurrent",new object[]{absentMel,device,target,prep,context}),
+            "OWNER_CONSENT_UNPROVISIONED_STORE_REFUSED");
+        Check(!Directory.Exists(absentMel),"OWNER_CONSENT_UNPROVISIONED_STORE_NOT_CREATED");
+        object lease=InvokePrivate(st,null,"AcquireCurrent",new object[]{mel,device,target,prep,context});
         Check(lease is IDisposable,"OWNER_CONSENT_TYPED_ADMISSION_LEASE");
         long revision=(long)lease.GetType().GetField("CurrentRevision",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(lease);
         Check(revision==1,"OWNER_CONSENT_CURRENT_REVISION");
@@ -608,7 +614,7 @@ internal static class ViaLocalActionJournalSmoke
         Check(crossThread is InvalidOperationException&&crossThread.Message=="LOCAL_CONSENT_LEASE_WRONG_THREAD",
             "OWNER_CONSENT_LEASE_REJECTS_CROSS_THREAD_RELEASE");
         ((IDisposable)lease).Dispose();
-        Reject(()=>InvokePrivate(st,null,"AcquireCurrent",new object[]{mel,device,target,prep,now,context}),
+        Reject(()=>InvokePrivate(st,null,"AcquireCurrent",new object[]{mel,device,target,prep,context}),
             "OWNER_CONSENT_SINGLE_CONSUMPTION");
         object[] queryArgs={mel,device,H('a'),pair[0],pair[1],1,H('e'),H('f'),H('3'),now,0L};
         object current=InvokePrivate(st,null,"ReadCurrent",queryArgs);
