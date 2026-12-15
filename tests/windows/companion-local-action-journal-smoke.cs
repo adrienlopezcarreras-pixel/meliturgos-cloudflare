@@ -908,6 +908,23 @@ internal static class ViaLocalActionJournalSmoke
         Reject(()=>InvokePrivate(st,null,"AcquireCurrent",new object[]{absentMel,device,target,prep,context}),
             "OWNER_CONSENT_UNPROVISIONED_STORE_REFUSED");
         Check(!Directory.Exists(absentMel),"OWNER_CONSENT_UNPROVISIONED_STORE_NOT_CREATED");
+        // READY is read-only and cannot provision a missing owner store.
+        long readyTime=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var readyRequest=new ViaLocalImmediateActionRequestV2(ViaLocalImmediateActionRequestV2.ProtocolName,
+            "BEFORE",H('c'),H('a'),1,pair[0],pair[1],context,"",77,1,134000000000000000L,
+            prep.ClientHash,prep.NativeHash,prep.EngineHash,0,"",readyTime);
+        var readyGuard=new ViaLocalImmediateActionSequenceGuard();
+        readyGuard.Accept(readyRequest);
+        Reject(()=>readyGuard.SignPreparedBeforeReadyFromStore(readyRequest,null,prep.Nonce,
+            absentMel,device,prep.ClientHash,H('1'),H('2'),H('3'),H('4'),H('5'),H('6')),
+            "OWNER_CONSENT_READY_MISSING_STORE_REFUSED");
+        Check(!Directory.Exists(absentMel),"OWNER_CONSENT_READY_NO_STORE_CREATION");
+        Reject(()=>readyGuard.SignPreparedBeforeReadyFromStore(readyRequest,null,prep.Nonce,
+            mel,device,prep.ClientHash,H('1'),H('2'),H('3'),H('4'),H('5'),H('6')),
+            "OWNER_CONSENT_READY_FAILED_ATTEMPT_NOT_REUSED");
+        Reject(()=>readyGuard.BindBeforeAttestation(BeforeFixture(readyRequest,readyTime)),
+            "OWNER_CONSENT_READY_FAILURE_NO_RAW_FALLBACK");
+
         object lease=InvokePrivate(st,null,"AcquireCurrent",new object[]{mel,device,target,prep,context});
         Check(lease is IDisposable,"OWNER_CONSENT_TYPED_ADMISSION_LEASE");
         long revision=(long)lease.GetType().GetField("CurrentRevision",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(lease);
