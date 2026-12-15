@@ -76,11 +76,25 @@ async function request(fetchImpl, token, url, {
     await response.body?.cancel?.();
     throw capError(code, response.status >= 400 && response.status < 600 ? response.status : 502);
   }
-  if (response.status === 204) return {};
   const raw = await response.text();
-  if (!raw.trim()) return {};
-  try { return JSON.parse(raw); }
-  catch { throw capError(code + '_INVALID_RESPONSE', 502); }
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new TypeError('Expected a People API response object');
+    }
+    return parsed;
+  } catch { throw capError(code + '_INVALID_RESPONSE', 502); }
+}
+
+// Google can omit an empty repeated field; a malformed field is not an empty address book.
+function boundedPeopleRows(rows, max, code) {
+  if (rows === undefined) return [];
+  if (!Array.isArray(rows)) throw capError(code, 502);
+  const bounded = rows.slice(0, max);
+  if (bounded.some(row => !row || typeof row !== 'object' || Array.isArray(row))) {
+    throw capError(code, 502);
+  }
+  return bounded;
 }
 
 function register(bus, record, execute, healthcheck = null) {
@@ -161,7 +175,7 @@ export function registerGoogleContactsCapabilities(bus, {
       code: 'GOOGLE_CONTACTS_LIST_FAILED',
       signal: context?.signal,
     });
-    const connections = Array.isArray(body.connections) ? body.connections.slice(0, limit(input.limit)) : [];
+    const connections = boundedPeopleRows(body.connections, limit(input.limit), 'GOOGLE_CONTACTS_LIST_FAILED_INVALID_RESPONSE');
     return {
       provider: 'google-people-api',
       contacts: connections,
@@ -191,7 +205,8 @@ export function registerGoogleContactsCapabilities(bus, {
   }, async (input, context) => {
     const search = text(input.query, 'GOOGLE_CONTACT_QUERY_INVALID', 300);
     const token = await tokenFor(context);
-    const pageSize = String(Math.max(1, Math.min(30, limit(input.limit, 10))));
+    const searchLimit = Math.min(30, limit(input.limit, 10));
+    const pageSize = String(searchLimit);
     // Google requires a warmup request with an empty query before each search
     // session so its contacts search cache is fresh.
     const warmup = new URLSearchParams({
@@ -212,8 +227,13 @@ export function registerGoogleContactsCapabilities(bus, {
       code: 'GOOGLE_CONTACTS_SEARCH_FAILED',
       signal: context?.signal,
     });
-    const results = Array.isArray(body.results) ? body.results.slice(0, limit(input.limit, 10)) : [];
-    const contacts = results.map(row => row.person).filter(Boolean);
+    const results = boundedPeopleRows(body.results, searchLimit, 'GOOGLE_CONTACTS_SEARCH_FAILED_INVALID_RESPONSE');
+    const contacts = results.map(row => {
+      if (!row.person || typeof row.person !== 'object' || Array.isArray(row.person)) {
+        throw capError('GOOGLE_CONTACTS_SEARCH_FAILED_INVALID_RESPONSE', 502);
+      }
+      return row.person;
+    });
     return {
       provider: 'google-people-api',
       query: search,
