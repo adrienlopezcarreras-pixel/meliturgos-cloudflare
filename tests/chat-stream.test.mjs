@@ -455,3 +455,23 @@ test('browser chat preserves a failed execution receipt instead of replacing it 
   await assert.rejects(request({ok:false,code:'GATEWAY_FAILED'},502),/HTTP 502/);
   assert.equal(calls,2);
 });
+
+test('native failed capability receipt survives the actual browser JSON handling contract', async () => {
+  const { MEL_CHAT_STREAM_SOURCE, melIsFailedCapabilityReceipt } = await import('../src/pages/mel-chat-stream.js');
+  const response = await handleNativeChat(new Request('https://mel.test/api/chat',{
+    method:'POST', headers:{'content-type':'application/json'},
+    body:JSON.stringify({text:'Test de validation',capability:{id:'echo',input:{wrong:'bad'}}}),
+  }),{}, {authorized:true});
+  const status=response.status;
+  const payload=await response.json();
+  assert.equal(status,502);
+  assert.equal(melIsFailedCapabilityReceipt(payload,status),true);
+  let calls=0;
+  const actual=await vm.runInNewContext(MEL_CHAT_STREAM_SOURCE+'\nmelChatFetch({text:"fixture"})',{
+    AbortController,setTimeout,clearTimeout,fetch:async()=>{calls++;return Response.json(payload,{status});},
+  });
+  assert.equal(actual.ok,false);
+  assert.equal(actual.text,payload.text);
+  assert.equal(actual.tool_results[0].status,'FAILED');
+  assert.equal(calls,1);
+});
