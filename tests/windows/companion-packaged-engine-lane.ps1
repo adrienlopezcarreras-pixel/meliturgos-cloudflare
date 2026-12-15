@@ -335,10 +335,10 @@ try {
       Get-ViaLocalImmediateAfterAttestation $prepared $emptySequence $receiptRequest $fields.client_sha256 ('1'*64) ('2'*64) ('3'*64) ('4'*64) ('5'*64) ('6'*64) | Out-Null
     } catch {
       $cause=$_.Exception.GetBaseException()
-      if ($cause -isnot [InvalidOperationException] -or $cause.Message -cne 'IMMEDIATE_V2_AFTER_SIGN_STATE') { throw }
+      if ($cause -isnot [InvalidOperationException] -or $cause.Message -cne 'IMMEDIATE_V2_AFTER_PRODUCER_SIGN_STATE') { throw }
       $afterDenied=$true
     }
-    Assert-True $afterDenied 'PACKAGED_V2_AFTER_HANDOFF_REQUIRES_ACCEPTED_REQUEST'
+    Assert-True $afterDenied 'PACKAGED_V2_AFTER_HANDOFF_REQUIRES_SIGNED_PRODUCER'
     Assert-True ([Convert]::ToBase64String([IO.File]::ReadAllBytes($marker)) -ceq $before) 'PACKAGED_V2_AFTER_HANDOFF_MARKER_UNCHANGED'
 
 
