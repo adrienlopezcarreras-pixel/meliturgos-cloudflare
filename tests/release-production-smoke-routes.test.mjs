@@ -474,9 +474,31 @@ test('MEL-REL-03 release token cannot use the generic capability route outside t
   assert.equal(response.status, 403);
   const body = await response.json();
   assert.equal(body.code, 'RELEASE_SMOKE_CAPABILITY_DENIED');
-  assert.deepEqual(body.allowed_capabilities, ['echo', 'resilience.recovery.drill.latest', 'memory.export', 'memory.export.verify', 'system.integrity', 'system.maturity', 'timeline.list', 'project.list', 'event.list', 'skill.list', 'work.plan.get', 'work.plan.save', 'work.plan.generate', 'work.plan', 'model.council', 'cloudflare.workers.read', 'cloudflare.deployments.read', 'cloudflare.deployments.create', 'github.actions.workflow.dispatch', 'github.actions.workflow.dispatch.status', 'browser.execute', 'capability.audit', 'capability.audit.status', 'self.audit.status', 'self.audit.run']);
+  assert.deepEqual(body.allowed_capabilities, ['echo', 'resilience.recovery.drill.latest', 'memory.export', 'memory.export.verify', 'system.integrity', 'system.maturity', 'timeline.list', 'project.list', 'event.list', 'skill.list', 'work.plan.get', 'work.plan.save', 'work.plan.generate', 'work.plan', 'model.council', 'cloudflare.workers.read', 'cloudflare.deployments.read', 'cloudflare.deployments.create', 'github.actions.workflow.dispatch', 'github.actions.workflow.dispatch.status', 'browser.execute', 'capability.audit', 'capability.audit.status', 'self.audit.status', 'self.audit.run', 'access.audit']);
 });
 
+
+test('MEL-ACCESS-01 release token can run only the no-probe owner access audit', async () => {
+  const response = await worker.fetch(
+    smokeRequest('/api/gen2/capabilities/execute', 'POST', {
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        id: 'access.audit',
+        input: { probe_pipedream: false, probe_platform_access: false },
+      }),
+    }),
+    env(),
+    {},
+  );
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.capability, 'access.audit');
+  assert.equal(body.result.schema, 'mel.access.audit/v1');
+  assert.equal(body.result.pipedream.probed, false);
+  assert.equal(body.result.pipedream.status, 'NOT_PROBED_BY_REQUEST');
+  assert.equal(body.result.platform_access.probed, false);
+});
 
 test('GEN2-12/13/40 release token can prove only read-only durable state capabilities', async () => {
   const runtimeEnv = env();
