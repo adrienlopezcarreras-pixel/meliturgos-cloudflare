@@ -64,6 +64,7 @@ const RELEASE_SMOKE_CAPABILITY_ALLOWLIST = Object.freeze([
   "capability.audit.status",
   "self.audit.status",
   "self.audit.run",
+  "access.audit",
 ]);
 
 function capabilityContext(env, request = null, ctx = null) {
