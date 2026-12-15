@@ -59,3 +59,22 @@ test('bounded cursors cover every eligible provider even after catalogue growth 
  assert.deepEqual(boundedProbeBatch(pool,1,-1),[5]);
  assert.deepEqual(boundedProbeBatch(pool,1,Infinity),[5]);
 });
+
+test('partial refresh keeps other authenticated descriptions without renewing their expiry',async()=>{
+ const f=fixture(),now=Date.now(),ttl=86400000;
+ await writeDiscoveredCandidateCache(f.env,master,vault,[candidate,{...candidate,id:'older-only'}],now);
+ await writeDiscoveredCandidateCache(f.env,master,vault,[{...candidate,id:'fresh-only'},candidate,candidate],now+1000);
+ const refreshed=await readDiscoveredCandidateCache(f.env,master,vault,now+1000);
+ assert.deepEqual(refreshed.map(c=>c.id),['fresh-only',candidate.id,'older-only']);
+ assert.ok(refreshed.every(c=>c.representativeVerifiedAt===null&&c.representativeBytes===0));
+ const expired=await readDiscoveredCandidateCache(f.env,master,vault,now+ttl+1);
+ assert.deepEqual(expired.map(c=>c.id),['fresh-only',candidate.id]);
+ assert.deepEqual(await readDiscoveredCandidateCache(f.env,master,vault,now+ttl+1001),[]);
+});
+test('unusable refresh does not erase the existing cache or extend its original TTL',async()=>{
+ const f=fixture(),now=Date.now();
+ await writeDiscoveredCandidateCache(f.env,master,vault,[candidate],now);
+ await writeDiscoveredCandidateCache(f.env,master,vault,[{...candidate,writeProbeAllowed:false}],now+1000);
+ assert.deepEqual((await readDiscoveredCandidateCache(f.env,master,vault,now+1000)).map(c=>c.id),[candidate.id]);
+ assert.deepEqual(await readDiscoveredCandidateCache(f.env,master,vault,now+86400001),[]);
+});

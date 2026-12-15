@@ -955,19 +955,27 @@ async function discoveryCacheMac(master,vaultId,payload){
   const key=await hkdf(master,utf8(vaultId),utf8('MEL-ShardVault/v1/discovered-candidate-cache'));
   return b64u(await hmac(key,utf8(stable(payload))));
 }
+// Each description keeps its own observation time. A successful but partial
+// feed refresh cannot erase other recent descriptions or extend their TTL.
 export async function writeDiscoveredCandidateCache(env,master,vaultId,candidates,now=Date.now()){
-  if(!env?.MEDIA_BUCKET?.put)return;
+  if(!env?.MEDIA_BUCKET?.put||!Number.isSafeInteger(now))return;
   try{
-    const rows=[];
+    const rows=[],ids=new Set();
     for(const raw of candidates){
-      // Only public feed discoveries, not local configuration or built-ins.
       if(raw.source==='builtin-documented'||raw.source==='configured')continue;
-      const c=normalize(raw,'cached-discovery');
-      if(c.authMode!=='none'||c.evidenceMode!=='mel_policy')continue;
-      if(!eligible(c).ok)continue;
+      let c;try{c=normalize(raw,'cached-discovery');}catch{continue;}
+      if(c.authMode!=='none'||c.evidenceMode!=='mel_policy'||!eligible(c).ok||ids.has(c.id))continue;
       for(const key of Object.keys(c))if(key.startsWith('representative'))delete c[key];
-      rows.push(c);
+      rows.push({...c,cachedObservedAt:now});ids.add(c.id);
       if(rows.length>=DISCOVERED_CACHE_LIMIT)break;
+    }
+    // A feed response with no usable new descriptions is not a cache refresh.
+    if(!rows.length)return;
+    for(const {candidate,observedAt} of await readDiscoveredCandidateCacheEntries(env,master,vaultId,now)){
+      if(rows.length>=DISCOVERED_CACHE_LIMIT)break;
+      if(ids.has(candidate.id))continue;
+      for(const key of Object.keys(candidate))if(key.startsWith('representative'))delete candidate[key];
+      rows.push({...candidate,cachedObservedAt:observedAt});ids.add(candidate.id);
     }
     const payload={vaultId,createdAt:now,candidates:rows};
     const mac=await discoveryCacheMac(master,vaultId,payload);
@@ -976,7 +984,7 @@ export async function writeDiscoveredCandidateCache(env,master,vaultId,candidate
       await env.MEDIA_BUCKET.put(DISCOVERED_CACHE_KEY,serialized,{httpMetadata:{contentType:'application/json'}});
   }catch{}
 }
-export async function readDiscoveredCandidateCache(env,master,vaultId,now=Date.now()){
+async function readDiscoveredCandidateCacheEntries(env,master,vaultId,now=Date.now()){
   if(!env?.MEDIA_BUCKET?.get)return [];
   try{
     const body=await env.MEDIA_BUCKET.get(DISCOVERED_CACHE_KEY);
@@ -988,9 +996,22 @@ export async function readDiscoveredCandidateCache(env,master,vaultId,now=Date.n
       ||payload.createdAt>now||now-payload.createdAt>DISCOVERED_CACHE_TTL
       ||!Array.isArray(payload.candidates)||payload.candidates.length>DISCOVERED_CACHE_LIMIT
       ||typeof mac!=='string'||await discoveryCacheMac(master,vaultId,payload)!==mac)return [];
-    return payload.candidates.map(row=>normalize(row,'cached-discovery'))
-      .filter(c=>c.authMode==='none'&&eligible(c).ok);
+    const rows=[],ids=new Set();
+    for(const row of payload.candidates){
+      // Backward compatible with authenticated caches written before per-row timestamps.
+      const observedAt=Object.hasOwn(row,'cachedObservedAt')?row.cachedObservedAt:payload.createdAt;
+      if(!Number.isSafeInteger(observedAt)||observedAt>payload.createdAt||now-observedAt>DISCOVERED_CACHE_TTL)continue;
+      let candidate;try{candidate=normalize(row,'cached-discovery');}catch{continue;}
+      if(candidate.authMode!=='none'||candidate.evidenceMode!=='mel_policy'||!eligible(candidate).ok||ids.has(candidate.id))continue;
+      // Even authenticated cached descriptions are never representative proof.
+      candidate.representativeVerifiedAt=null;candidate.representativeBytes=0;
+      rows.push({candidate,observedAt});ids.add(candidate.id);
+    }
+    return rows;
   }catch{return [];}
+}
+export async function readDiscoveredCandidateCache(env,master,vaultId,now=Date.now()){
+  return (await readDiscoveredCandidateCacheEntries(env,master,vaultId,now)).map(row=>row.candidate);
 }
 
 function appendCachedDiscoveryCandidates(accepted,cached){
