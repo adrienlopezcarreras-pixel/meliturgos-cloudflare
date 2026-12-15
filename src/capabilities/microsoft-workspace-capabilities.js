@@ -46,8 +46,18 @@ function safePath(value) {
   return parts.map(part => encodeURIComponent(part)).join('/');
 }
 
-function rows(body) {
-  return Array.isArray(body?.value) ? body.value : [];
+function rows(body, code, max) {
+  if (!Array.isArray(body?.value)) throw capError(code + '_INVALID_RESPONSE', 502);
+  const bounded = body.value.slice(0, max);
+  if (bounded.some(row => !row || typeof row !== 'object' || Array.isArray(row))) {
+    throw capError(code + '_INVALID_RESPONSE', 502);
+  }
+  return bounded;
+}
+
+// A bounded page is not necessarily the complete mailbox or drive.
+function hasMoreRows(body, max) {
+  return body.value.length > max || (typeof body['@odata.nextLink'] === 'string' && body['@odata.nextLink'].trim().length > 0);
 }
 
 async function requestJson(fetchImpl, token, url, {
@@ -194,7 +204,7 @@ export function registerMicrosoftWorkspaceCapabilities(bus, {
       code: 'OUTLOOK_SEARCH_FAILED',
       signal: context?.signal,
     });
-    const messages = rows(body).slice(0, listLimit(input.limit)).map(row => ({
+    const messages = rows(body, 'OUTLOOK_SEARCH_FAILED', listLimit(input.limit)).map(row => ({
       id: String(row.id || ''),
       subject: String(row.subject || ''),
       from: String(row.from?.emailAddress?.address || row.from?.emailAddress?.name || ''),
@@ -202,7 +212,7 @@ export function registerMicrosoftWorkspaceCapabilities(bus, {
       unread: row.isRead === false,
       preview: String(row.bodyPreview || '').slice(0, 1000),
     }));
-    return { provider: 'microsoft-graph', messages, count: messages.length };
+    return { provider: 'microsoft-graph', messages, count: messages.length, has_more: hasMoreRows(body, listLimit(input.limit)) };
   });
 
   register(bus, {
@@ -337,8 +347,8 @@ export function registerMicrosoftWorkspaceCapabilities(bus, {
       code: 'ONEDRIVE_LIST_FAILED',
       signal: context?.signal,
     });
-    const files = rows(body).slice(0, listLimit(input.limit));
-    return { provider: 'microsoft-graph', files, count: files.length };
+    const files = rows(body, 'ONEDRIVE_LIST_FAILED', listLimit(input.limit));
+    return { provider: 'microsoft-graph', files, count: files.length, has_more: hasMoreRows(body, listLimit(input.limit)) };
   });
 
   register(bus, {
@@ -366,8 +376,8 @@ export function registerMicrosoftWorkspaceCapabilities(bus, {
       code: 'ONEDRIVE_SEARCH_FAILED',
       signal: context?.signal,
     });
-    const files = rows(body).slice(0, listLimit(input.limit));
-    return { provider: 'microsoft-graph', query: input.query, files, count: files.length };
+    const files = rows(body, 'ONEDRIVE_SEARCH_FAILED', listLimit(input.limit));
+    return { provider: 'microsoft-graph', query: input.query, files, count: files.length, has_more: hasMoreRows(body, listLimit(input.limit)) };
   });
 
   register(bus, {
