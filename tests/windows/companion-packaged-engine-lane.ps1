@@ -209,7 +209,7 @@ try {
   # Full marker-to-native adapter in an independent fixture, only in a
   # nonzero Windows session. No real input, peer, signing or owner grant.
   foreach ($name in @('New-ViaLocalPreflightNonce','Get-ViaLocalPreflightState','Seal-ViaLocalImmediatePreflight',
-      'Consume-ViaLocalImmediatePreflight','New-ViaLocalPendingBinding','Start-ViaLocalImmediateProducerAdmission','Get-ViaLocalImmediateTerminalEvidence','Complete-ViaLocalImmediateProducerObservation','Get-ViaLocalImmediateSignedReceipt','Get-ViaLocalImmediateAfterAttestation',
+      'Consume-ViaLocalImmediatePreflight','New-ViaLocalPendingBinding','Start-ViaLocalImmediateProducerAdmission','Get-ViaLocalImmediateTerminalEvidence','Complete-ViaLocalImmediateProducerObservation','Get-ViaLocalImmediateSignedReceipt','Get-ViaLocalImmediateAfterAttestation','Get-ViaLocalImmediateReadyAttestation',
       'Test-ViaLocalSlotQuarantined','Test-ViaExecutionIntentPending','Save-CommandResult')) {
     $def=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true))
     if ($def.Count -ne 1) { throw "PACKAGED_MARKER_FUNCTION_MISSING:$name" }
@@ -375,6 +375,28 @@ try {
     $reply=$source.Invoke($historyQuery.PSObject.BaseObject)
     Assert-True ($reply.GetType().GetField('EvidenceHash',$flags).GetValue($reply) -ceq $typedTerminal.GetType().GetField('EvidenceHash',$flags).GetValue($typedTerminal)) 'PACKAGED_V2_TYPED_RECEIPT_SOURCE_EXACT'
     Assert-True ([Convert]::ToBase64String([IO.File]::ReadAllBytes($marker)) -ceq $before) 'PACKAGED_V2_TYPED_RECEIPT_MARKER_UNCHANGED'
+
+    # Separate sealed preflight fixture: no production key, no action and no
+    # native sequence accepted. Failure must discard the retained preflight.
+    $readyNonce=New-ViaLocalPreflightNonce
+    $readyFields=[ordered]@{}
+    foreach ($name in $fields.Keys) { $readyFields[$name]=$fields[$name] }
+    $readyNow=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $readyFields.observed_unix_ms=$readyNow.ToString($inv)
+    $readyFields.valid_until_unix_ms=($readyNow+5000).ToString($inv)
+    $null=Seal-ViaLocalImmediatePreflight $readyFields $readyNonce
+    $readyDenied=$false
+    try {
+      Get-ViaLocalImmediateReadyAttestation $readyNonce $emptySequence $receiptRequest $consent ('5'*64) ('6'*64) ([long]8) $fields.client_sha256 ('1'*64) ('2'*64) ('3'*64) ('4'*64) ('5'*64) ('6'*64) | Out-Null
+    } catch {
+      $cause=$_.Exception.GetBaseException()
+      if ($cause -isnot [InvalidOperationException] -or $cause.Message -cne 'IMMEDIATE_V2_READY_SIGN_STATE') { throw }
+      $readyDenied=$true
+    }
+    Assert-True $readyDenied 'PACKAGED_V2_READY_HANDOFF_REQUIRES_ACCEPTED_BEFORE'
+    Assert-True ($null -eq $script:ViaLocalPreflight) 'PACKAGED_V2_READY_FAILURE_DISCARDS_PREFLIGHT'
+    Assert-True ([Convert]::ToBase64String([IO.File]::ReadAllBytes($marker)) -ceq $before) 'PACKAGED_V2_READY_HANDOFF_MARKER_UNCHANGED'
+
 
 
   } else {
