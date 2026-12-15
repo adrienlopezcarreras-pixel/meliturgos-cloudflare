@@ -41,6 +41,7 @@ import { registerBrowserRuntimeCapabilities } from './browser-runtime-capabiliti
 import { registerComputerRuntimeCapabilities } from './computer-runtime-capabilities.js';
 import { registerGoogleWorkspaceCapabilities } from './google-workspace-capabilities.js';
 import { registerGoogleDriveCapabilities } from './google-drive-capabilities.js';
+import { registerGoogleContactsCapabilities } from './google-contacts-capabilities.js';
 import { registerMicrosoftWorkspaceCapabilities } from './microsoft-workspace-capabilities.js';
 import { registerPipedreamLinkedCapabilities } from './pipedream-linked-capabilities.js';
 import { registerCreativeMediaCapabilities } from './creative-media-capabilities.js';
@@ -899,6 +900,11 @@ export function createDefaultCapabilityBus({ audit, env, repository, branch, tok
     pipedreamRuntime,
   });
   registerGoogleDriveCapabilities(bus, {
+    env: runtimeEnv,
+    fetchImpl: platformFetch,
+    resolveAccessToken: typeof googleAccessTokenResolver === 'function' ? googleAccessTokenResolver : null,
+  });
+  registerGoogleContactsCapabilities(bus, {
     env: runtimeEnv,
     fetchImpl: platformFetch,
     resolveAccessToken: typeof googleAccessTokenResolver === 'function' ? googleAccessTokenResolver : null,
