@@ -4295,6 +4295,33 @@ internal sealed class ViaImmediatePreparedListener : IDisposable
         if(Thread.CurrentThread.ManagedThreadId!=ownerThread)
             throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_HOST_THREAD");
     }
+    // Phase-specific handoff on the original engine thread. The caller
+    // supplies the existing native producer and independently approved pins.
+    // No implicit consent, action retry, or unsigned fallback is available.
+    internal void ServeSequence(
+        Func<ViaLocalImmediateActionSequenceGuard,ViaLocalImmediateActionRequestV2,byte[]> before,
+        Func<ViaLocalImmediateActionSequenceGuard,ViaLocalImmediateActionRequestV2,byte[]> tryOnce,
+        Func<ViaLocalImmediateActionSequenceGuard,ViaLocalImmediateActionRequestV2,byte[]> after,
+        string receiptX,string receiptY,string attestationX,string attestationY,long lastRevision)
+    {
+        RequireOwner();
+        if(closed||serving||sequence.CurrentPhase!=""||before==null||tryOnce==null||after==null)
+            throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_HOST_STATE");
+        try {
+            for(int phase=0;phase<3&&!closed;phase++) {
+                string expected=phase==0?"BEFORE":phase==1?"TRY_ONCE":"AFTER";
+                ServeNext((connection,guard)=>{
+                    var request=connection.Request;
+                    if(request.Phase!=expected||stop.WaitOne(0)||!scopeCurrent()||!connection.PeerStillMatches())
+                        throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_DISPATCH_SCOPE");
+                    byte[] frame=(phase==0?before:phase==1?tryOnce:after)(guard,request);
+                    if(frame==null||stop.WaitOne(0)||!scopeCurrent()||!connection.PeerStillMatches())
+                        throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_DISPATCH_SCOPE");
+                    connection.Deliver(frame,receiptX,receiptY,attestationX,attestationY,lastRevision);
+                });
+            }
+        } finally {closed=true;}
+    }
     internal void ServeNext(Action<ViaImmediateAuthenticatedConnection,ViaLocalImmediateActionSequenceGuard> dispatch)
     {
         RequireOwner();
