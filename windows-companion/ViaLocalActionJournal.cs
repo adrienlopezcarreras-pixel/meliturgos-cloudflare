@@ -185,10 +185,11 @@ internal sealed class ViaLocalActionJournal
         string ownerSid=CurrentOwnerSid();
         CheckProducerAcl(new DirectoryInfo(directory).GetAccessControl(AccessControlSections.Owner|AccessControlSections.Access),
             new SecurityIdentifier(ownerSid),true);
-        CheckProducerAcl(File.GetAccessControl(path,AccessControlSections.Owner|AccessControlSections.Access),
-            new SecurityIdentifier(ownerSid),false);
         byte[] cipher;
         using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read)) {
+            // Validate the ACL on the same open handle used to read the identity.
+            // FileShare.Read prevents replacement while this handle is held.
+            CheckProducerAcl(stream.GetAccessControl(),new SecurityIdentifier(ownerSid),false);
             if(stream.Length<=0||stream.Length>8192)throw new InvalidDataException("LOCAL_JOURNAL_IDENTITY_SIZE");
             cipher=new byte[(int)stream.Length];
             int offset=0;
