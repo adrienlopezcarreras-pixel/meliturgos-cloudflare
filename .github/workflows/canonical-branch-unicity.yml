@@ -58,8 +58,7 @@ jobs:
                 workflow=".github/workflows/companion-auth-capability-scope-stage.yml"
                 publisher="scripts/publish-companion-auth-release.mjs"
                 discovery_auth_only=false
-                if grep -Fq "inspectCapabilityDiscovery('auth-only'" "$publisher" ||
-                   grep -Fq 'inspectCapabilityDiscovery("auth-only"' "$publisher"; then
+                if grep -Fq "inspectCapabilityDiscovery(expectedCapabilityOAuth?'auth-only':'disabled'" "$publisher"; then
                   discovery_auth_only=true
                 fi
                 if [[ "$discovery_auth_only" == true ]] &&
