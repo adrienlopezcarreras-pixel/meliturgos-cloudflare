@@ -104,10 +104,14 @@ test('agent catalog discovers only active low-risk read capabilities from the li
     { id: 'files.search.disabled', risk: 'LOW', enabled: false },
     { id: 'future.read', risk: 'LOW', enabled: true, implementation_status: 'NOT_IMPLEMENTED' },
     { id: 'mail.messages.send', risk: 'HIGH', enabled: true, approval: { required: true } },
+    { id: 'outlook.messages.search', risk: 'LOW', enabled: true },
+    { id: 'onedrive.files.list', risk: 'LOW', enabled: true },
   ];
   const ids = agentToolCatalog({ list: () => rows }).map(row => row.id);
-  assert.deepEqual(ids, ['calendar.events.read', 'files.search', 'system.bindings.get']);
+  assert.deepEqual(ids, ['calendar.events.read', 'files.search', 'onedrive.files.list', 'outlook.messages.search', 'system.bindings.get']);
   assert.equal(isSafeDynamicReadCapability(rows[0]), true);
+  assert.equal(isSafeDynamicReadCapability(rows.at(-2)), true);
+  assert.equal(isSafeDynamicReadCapability(rows.at(-1)), true);
   for (const row of rows.slice(3)) assert.equal(isSafeDynamicReadCapability(row), false, row.id);
 });
 

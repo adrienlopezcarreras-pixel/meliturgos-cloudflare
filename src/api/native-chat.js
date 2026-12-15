@@ -787,7 +787,7 @@ export function inferConnectedDataCapability(value) {
     if (address && subject && body) {
       const outlook = /\b(?:outlook|msn|hotmail|live\.com)\b/i.test(raw);
       return {
-        id: outlook ? 'mail.messages.send' : 'gmail.messages.send',
+        id: outlook ? 'outlook.messages.send' : 'gmail.messages.send',
         input: { to: [address], subject: subject.slice(0, 998), body: body.slice(0, 100000) },
         execution_intent: 'CONNECTED_DATA_MUTATION',
       };
@@ -797,9 +797,9 @@ export function inferConnectedDataCapability(value) {
     return null;
   }
 
-  if (/\b(?:outlook|msn|hotmail)\b/i.test(raw)) {
+  if (/\b(?:outlook|msn|hotmail|live\.com)\b/i.test(raw)) {
     const query = connectedSearchQuery(raw, /\b(?:outlook|msn|hotmail)\b/gi);
-    return { id: 'mail.messages.search', input: { ...(query ? { query } : {}), limit: 20 } };
+    return { id: 'outlook.messages.search', input: { ...(query ? { query } : {}), limit: 20 } };
   }
   if (/\bgmail\b/i.test(raw)) {
     const query = connectedSearchQuery(raw, /\bgmail\b/gi);
@@ -822,8 +822,8 @@ export function inferConnectedDataCapability(value) {
     const wantsSearch = /\b(?:cherche|recherche|trouve)\b/i.test(raw);
     const query = connectedSearchQuery(raw, /\bonedrive\b/gi);
     return wantsSearch && query
-      ? { id: 'files.search', input: { query, limit: 20 } }
-      : { id: 'files.list', input: { limit: 20 } };
+      ? { id: 'onedrive.files.search', input: { query, limit: 20 } }
+      : { id: 'onedrive.files.list', input: { limit: 20 } };
   }
   if (/\b(?:google\s+drive|mon\s+drive|drive)\b/i.test(raw)) {
     const wantsSearch = /\b(?:cherche|recherche|trouve)\b/i.test(raw);
@@ -848,13 +848,31 @@ export function inferConnectedReadPlan(value) {
   const single = inferConnectedDataCapability(raw);
   if (single?.execution_intent === 'CONNECTED_DATA_MUTATION') return [];
   const plan = [];
-  if (/\bgmail\b/i.test(raw) || /\b(?:mails?|e-?mails?|courriels?|bo[iî]te\s+(?:mail|de\s+r[ée]ception))\b/i.test(raw)) {
-    const carried = single?.id === 'gmail.messages.search' ? String(single.input?.query || '').trim() : '';
+  const outlookRequested = /\b(?:outlook|msn|hotmail|live\.com)\b/i.test(raw);
+  const onedriveRequested = /\bonedrive\b/i.test(raw);
+  const commonProviderQuery = connectedSearchQuery(
+    raw,
+    /\b(?:gmail|outlook|msn|hotmail|live\.com|onedrive|google\s+drive)\b/gi,
+  );
+  const genericMailRequest = /\b(?:mails?|e-?mails?|courriels?|messages?|bo[iî]te\s+(?:mail|de\s+r[ée]ception))\b/i.test(raw)
+    && !outlookRequested;
+  if (/\bgmail\b/i.test(raw) || genericMailRequest) {
+    const carried = single?.id === 'gmail.messages.search'
+      ? String(single.input?.query || '').trim()
+      : commonProviderQuery;
+    const unread = /\bnon\s+lus?\b/i.test(raw);
     const leftoverInstruction = !carried
-      || /\b(?:agenda|calendrier|calendar|drive|pipedream|[ée]v[ée]nements?|fichiers?)\b/i.test(carried);
+      || /\b(?:agenda|calendrier|calendar|drive|pipedream|outlook|onedrive|[ée]v[ée]nements?|fichiers?)\b/i.test(carried);
     plan.push({
       id: 'gmail.messages.search',
-      input: { query: leftoverInstruction ? 'in:inbox' : carried, limit: 5 },
+      input: { query: leftoverInstruction ? (unread ? 'is:unread newer_than:14d' : 'in:inbox') : carried, limit: 5 },
+    });
+  }
+  if (outlookRequested) {
+    const unreadOnly = /\bnon\s+lus?\b/i.test(raw);
+    plan.push({
+      id: 'outlook.messages.search',
+      input: { ...(commonProviderQuery ? { query: commonProviderQuery } : {}), ...(unreadOnly ? { unread_only: true } : {}), limit: 5 },
     });
   }
   if (/\b(?:google\s+agenda|google\s+calendar|agenda|calendrier|calendar)\b/i.test(raw)) {
@@ -869,6 +887,11 @@ export function inferConnectedReadPlan(value) {
   if (/\bgoogle\s+drive\b/i.test(raw)) {
     plan.push({ id: 'drive.files.list', input: { limit: 5 } });
   }
+  if (onedriveRequested) {
+    plan.push(commonProviderQuery
+      ? { id: 'onedrive.files.search', input: { query: commonProviderQuery, limit: 5 } }
+      : { id: 'onedrive.files.list', input: { limit: 5 } });
+  }
   const unique = [];
   const seen = new Set();
   for (const step of plan) {
@@ -880,7 +903,7 @@ export function inferConnectedReadPlan(value) {
 }
 
 export function connectorReadsFactualAnswer(toolResults = []) {
-  const rows = (Array.isArray(toolResults) ? toolResults : []).filter(row => /^(gmail\.|calendar\.|contacts\.|drive\.|mail\.|files\.|tasks\.)/.test(String(row?.capability || '')));
+  const rows = (Array.isArray(toolResults) ? toolResults : []).filter(row => /^(gmail\.|calendar\.|contacts\.|drive\.|outlook\.|onedrive\.|mail\.|files\.|tasks\.)/.test(String(row?.capability || '')));
   if (!rows.length) return '';
   const lines = rows.map(row => {
     const state = row.status === 'SUCCEEDED' ? 'exécuté' : 'échec';

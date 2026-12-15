@@ -14,16 +14,35 @@ test('everyday owner requests reach the right connector', () => {
     'lis mes derniers mails': 'gmail.messages.search',
     'cherche dans mes mails la facture EDF': 'gmail.messages.search',
     'ai-je des mails non lus ?': 'gmail.messages.search',
-    'cherche dans outlook le devis': 'mail.messages.search',
+    'cherche dans outlook le devis': 'outlook.messages.search',
     'montre mes tâches': 'tasks.tasklists.read',
     'cherche Sophie dans mes contacts': 'contacts.search',
     'liste mes contacts Google': 'contacts.list',
     'liste mes fichiers Google Drive': 'drive.files.list',
-    'liste mon onedrive': 'files.list',
+    'liste mon onedrive': 'onedrive.files.list',
+    'cherche facture dans OneDrive': 'onedrive.files.search',
   };
   for (const [text, id] of Object.entries(cases)) {
     assert.equal(inferConnectedDataCapability(text)?.id, id, text);
   }
+});
+
+test('Outlook and OneDrive searches use native Microsoft Graph capabilities', () => {
+  assert.deepEqual(
+    inferConnectedDataCapability('cherche dans outlook le devis').input,
+    { query: 'devis', limit: 20 },
+  );
+  assert.deepEqual(
+    inferConnectedDataCapability('cherche facture dans OneDrive').input,
+    { query: 'facture', limit: 20 },
+  );
+});
+
+test('multi-provider read plans route Outlook and OneDrive natively without falling back to Gmail', () => {
+  const plan = inferConnectedReadPlan('Recherche la facture EDF dans Outlook et OneDrive');
+  assert.deepEqual(plan.map(step => step.id), ['outlook.messages.search', 'onedrive.files.search']);
+  assert.deepEqual(plan[0].input, { query: 'facture EDF', limit: 5 });
+  assert.deepEqual(plan[1].input, { query: 'facture EDF', limit: 5 });
 });
 
 test('mail search keeps only the useful words of the request', () => {

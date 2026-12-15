@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { inferNativeCodeCapability, inferConnectedDataCapability, inferExplicitRegisteredCapability, buildRuntimeCapabilityManifest, applyCapabilityExecutionEvidence } from '../src/api/native-chat.js';
+import { inferNativeCodeCapability, inferConnectedDataCapability, inferExplicitRegisteredCapability, buildRuntimeCapabilityManifest, applyCapabilityExecutionEvidence, connectorReadsFactualAnswer } from '../src/api/native-chat.js';
 
 test('follow-up access question reuses recent code context and path', () => {
   const recent = [
@@ -88,11 +88,11 @@ test('failed tool execution becomes explicit runtime failure without erasing STU
 test('connected private-data routing maps natural read requests to real capabilities', () => {
   assert.deepEqual(
     inferConnectedDataCapability('Regarde mes mails Outlook'),
-    { id:'mail.messages.search', input:{ limit:20 } },
+    { id:'outlook.messages.search', input:{ limit:20 } },
   );
   assert.deepEqual(
     inferConnectedDataCapability('Liste mes fichiers OneDrive'),
-    { id:'files.list', input:{ limit:20 } },
+    { id:'onedrive.files.list', input:{ limit:20 } },
   );
   assert.deepEqual(
     inferConnectedDataCapability('Cherche facture dans Google Drive'),
@@ -118,11 +118,20 @@ test('connected private-data routing maps natural read requests to real capabili
   );
 });
 
+test('Microsoft native connector results are recognized as private connected-data evidence', () => {
+  const summary = connectorReadsFactualAnswer([
+    { capability: 'outlook.messages.search', status: 'SUCCEEDED' },
+    { capability: 'onedrive.files.list', status: 'SUCCEEDED' },
+  ]);
+  assert.match(summary, /outlook\.messages\.search : exécuté/);
+  assert.match(summary, /onedrive\.files\.list : exécuté/);
+});
+
 test('connected private-data routing only plans an email mutation when recipient subject and body are explicit', () => {
   assert.deepEqual(
     inferConnectedDataCapability('Envoie un mail Outlook à test@example.com objet: Test MEL message: Bonjour'),
     {
-      id:'mail.messages.send',
+      id:'outlook.messages.send',
       input:{ to:['test@example.com'], subject:'Test MEL', body:'Bonjour' },
       execution_intent:'CONNECTED_DATA_MUTATION',
     },
