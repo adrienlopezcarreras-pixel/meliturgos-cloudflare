@@ -107,6 +107,34 @@ internal static class ViaLocalStatusIpcSmoke
     }
     // Real kernel pipe, isolated process identity and fixture-only signing key.
     // No production endpoint, action, owner grant or private-key provisioning.
+    static void ExercisePreparedAdmissionBinding()
+    {
+        long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var culture=System.Globalization.CultureInfo.InvariantCulture;
+        string nonce=new string('a',32);
+        string[] fields={"12345","42","43","1","134000000000000000",
+            new string('1',64),new string('2',64),new string('3',64),"1",
+            (now-50).ToString(culture),(now+4000).ToString(culture),new string('4',64),
+            new string('5',64),new string('6',64),new string('7',64),
+            "8888","44","45","134000000000000001"};
+        var pair=ViaLocalOnDemandActivation.ParseEngineFields(fields,nonce);
+        var bound=ViaLocalOnDemandActivation.Build(pair.Item1,pair.Item2);
+        var matches=ViaImmediateListenerAdmission.BindPrepared(fields,nonce,8);
+        // A later mutation of the caller's array must not replace the retained scope.
+        fields[7]=new string('f',64);
+        Func<string,string,long,string,ViaLocalImmediateActionRequestV2> request=(phase,n,revision,target)=>
+            new ViaLocalImmediateActionRequestV2(ViaLocalImmediateActionRequestV2.ProtocolName,phase,
+                new string('b',64),bound.ActionId,1,bound.PayloadHash,target,bound.ContextHash,n,
+                77,1,134000000000000000L,pair.Item2.ClientHash,bound.NativeHash,bound.EngineHash,
+                revision,phase=="AFTER"?new string('c',64):"",now);
+        Check(matches(request("BEFORE","",0,bound.TargetHash)),"IMMEDIATE_PREPARED_EXACT_BEFORE");
+        Check(matches(request("TRY_ONCE",nonce,8,bound.TargetHash)),"IMMEDIATE_PREPARED_EXACT_TRY");
+        Check(matches(request("AFTER",nonce,8,bound.TargetHash)),"IMMEDIATE_PREPARED_EXACT_AFTER");
+        Check(!matches(request("TRY_ONCE",nonce,9,bound.TargetHash)),"IMMEDIATE_PREPARED_WRONG_REVISION");
+        Check(!matches(request("TRY_ONCE",new string('c',32),8,bound.TargetHash)),"IMMEDIATE_PREPARED_WRONG_NONCE");
+        Check(!matches(request("BEFORE","",0,new string('d',64))),"IMMEDIATE_PREPARED_WRONG_TARGET");
+    }
+
     static void ExerciseImmediateDelivery(string hash)
     {
         using(var self=Process.GetCurrentProcess())
@@ -225,6 +253,7 @@ internal static class ViaLocalStatusIpcSmoke
         try{
             string hash;using(var sha=SHA256.Create())using(var file=File.OpenRead(Process.GetCurrentProcess().MainModule.FileName))hash=Hex(sha.ComputeHash(file));
             string name="VIA.Companion.LocalStatus.test."+Guid.NewGuid().ToString("N");
+            ExercisePreparedAdmissionBinding();
             ExerciseImmediateDelivery(hash);
             // Existing smoke, no new workflow. In-memory scope is not a live
             // authorization; these synthetic values exercise only matching.
