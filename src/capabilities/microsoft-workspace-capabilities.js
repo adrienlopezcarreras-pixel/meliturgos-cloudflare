@@ -46,6 +46,22 @@ function safePath(value) {
   return parts.map(part => encodeURIComponent(part)).join('/');
 }
 
+function invalidGraphResponse(code, mutation = false) {
+  return Object.assign(capError(code + '_INVALID_RESPONSE', 502), {
+    retryable: !mutation,
+    action_may_have_run: mutation,
+  });
+}
+
+function graphItem(body, code, { mutation = false, expectedId = null } = {}) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)
+      || typeof body.id !== 'string' || !body.id.trim()
+      || (expectedId !== null && body.id !== expectedId)) {
+    throw invalidGraphResponse(code, mutation);
+  }
+  return body;
+}
+
 function rows(body, code, max) {
   if (!Array.isArray(body?.value)) throw capError(code + '_INVALID_RESPONSE', 502);
   const bounded = body.value.slice(0, max);
@@ -105,10 +121,12 @@ async function requestJson(fetchImpl, token, url, {
     throw capError(code, response.status >= 400 && response.status < 600 ? response.status : 502);
   }
   if (response.status === 204) return {};
-  const raw = await response.text();
-  if (!raw.trim()) return {};
-  try { return JSON.parse(raw); }
-  catch { throw capError(code + '_INVALID_RESPONSE', 502); }
+  try {
+    const raw = await response.text();
+    return raw.trim() ? JSON.parse(raw) : {};
+  } catch {
+    throw invalidGraphResponse(code, method !== 'GET');
+  }
 }
 
 function register(bus, record, execute, healthcheck) {
@@ -251,7 +269,7 @@ export function registerMicrosoftWorkspaceCapabilities(bus, {
     const message = await requestJson(fetchImpl, token,
       GRAPH + '/me/messages/' + id + '?$select=id,subject,from,toRecipients,ccRecipients,receivedDateTime,sentDateTime,isRead,bodyPreview,body',
       { code: 'OUTLOOK_READ_FAILED', signal: context?.signal });
-    return { provider: 'microsoft-graph', message };
+    return { provider: 'microsoft-graph', message: graphItem(message, 'OUTLOOK_READ_FAILED', { expectedId: String(input.message_id).trim() }) };
   });
 
   register(bus, {
@@ -331,7 +349,7 @@ export function registerMicrosoftWorkspaceCapabilities(bus, {
       code: 'OUTLOOK_MOVE_FAILED',
       signal: context?.signal,
     });
-    return { provider: 'microsoft-graph', accepted: true, message_id: String(moved.id || input.message_id) };
+    return { provider: 'microsoft-graph', accepted: true, message_id: graphItem(moved, 'OUTLOOK_MOVE_FAILED', { mutation: true }).id };
   });
 
   register(bus, {
@@ -416,7 +434,7 @@ export function registerMicrosoftWorkspaceCapabilities(bus, {
     const metadata = await requestJson(fetchImpl, token,
       GRAPH + '/me/drive/items/' + id + '?$select=id,name,size,lastModifiedDateTime,webUrl,file,folder,parentReference',
       { code: 'ONEDRIVE_READ_FAILED', signal: context?.signal });
-    return { provider: 'microsoft-graph', metadata };
+    return { provider: 'microsoft-graph', metadata: graphItem(metadata, 'ONEDRIVE_READ_FAILED', { expectedId: String(input.file_id).trim() }) };
   });
 
   register(bus, {
@@ -477,7 +495,10 @@ export function registerMicrosoftWorkspaceCapabilities(bus, {
       await response.body?.cancel?.();
       throw capError('ONEDRIVE_WRITE_FAILED', response.status >= 400 ? response.status : 502);
     }
-    const item = response.status === 204 ? {} : await response.json();
+    let item;
+    try { item = await response.json(); }
+    catch { throw invalidGraphResponse('ONEDRIVE_WRITE_FAILED', true); }
+    graphItem(item, 'ONEDRIVE_WRITE_FAILED', { mutation: true });
     return {
       provider: 'microsoft-graph',
       accepted: true,
