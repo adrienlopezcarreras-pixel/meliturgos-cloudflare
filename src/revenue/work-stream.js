@@ -50,8 +50,9 @@ const usdc = reward => { try { return (Number(BigInt(reward)) / 1e6).toFixed(2) 
 export function rankMissions(tasks, { now = Date.now(), alreadyDrafted = new Set() } = {}) {
   return (Array.isArray(tasks) ? tasks : [])
     .filter(task => Date.parse(task.expiryTime) - now >= MIN_REMAINING_MS)
-    .filter(task => task.claimStateKnown !== true || task.claimedBy === null)
-    .filter(task => task.stakeRequired !== true)
+    // Unknown stake or claim status is not a confirmed free, unclaimed offer.
+    .filter(task => task.claimedBy === null && task.claimStateKnown !== false)
+    .filter(task => task.stakeRequired === false && task.stakeStateKnown !== false)
     .map(task => {
       let reward = 0;
       try { reward = Number(BigInt(task.reward)) / 1e6; } catch {}
@@ -88,8 +89,10 @@ export async function loadOpenTasks(fetchImpl, now = Date.now()) {
     try {
       const response = await fetchImpl(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(12_000) });
       if (!response?.ok) continue;
+      const payload = await response.json();
+      if (!Array.isArray(payload?.data?.tasks) && !Array.isArray(payload?.tasks)) continue;
       reached = true;
-      for (const task of normalizeRevenueTasks(await response.json(), now)) {
+      for (const task of normalizeRevenueTasks(payload, now)) {
         if (task?.id) byId.set(task.id, task);
       }
     } catch { /* the next list can still pay */ }
