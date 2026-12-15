@@ -2,6 +2,14 @@ name: gen2-37-native-mail-oauth-proof
 
 on:
   workflow_dispatch:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/gen2-37-native-mail-oauth-proof.yml'
+      - 'src/connectors/mail-oauth-runtime.js'
+      - 'tests/gen2/mail-provider-oauth-runtime.test.mjs'
+      - 'tests/gen2/microsoft-files-oauth-runtime.test.mjs'
 
 permissions:
   contents: read
