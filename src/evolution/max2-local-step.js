@@ -116,6 +116,7 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
   if(!await localReady())return wait('MAX2_LOCAL_COMPUTE_WAIT');
   const store=createPeriodicCompanionReceiptStore(db,'ai');
   const execute=store.createExecutor({DB:db},{sourceSha:op.workerSha,deviceId:op.deviceId,timeoutMs:MAX2_LOCAL_INFERENCE_TIMEOUT_MS,
+   retryPreAdmissionContention:true,
    beforeDispatch:async(receipt,{sessionId,planJson})=>{
     if(receipt.device_id!==op.deviceId||receipt.action!=='sovereignty.ai.invoke'||!await localReady())return false;
     const plan=JSON.parse(planJson), p=plan.steps?.[0]?.payload;
@@ -132,8 +133,15 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
     // for the node, including an unknown or unacknowledged queue write.
     return JSON.stringify(saved)===JSON.stringify(next)&&await localReady();
    }});
-  await execute({capability:'sovereignty.ai',action:'invoke',signal,
+  const dispatched=await execute({capability:'sovereignty.ai',action:'invoke',signal,
    payload:{model:op.model,...(op.modelDigest!==undefined?{model_digest:op.modelDigest}:{}),messages:payload.messages,max_tokens:payload.max_tokens,temperature:0,local_only:true,required_compute_profile:'light'}});
+  // A bounded acquisition exhaustion is an exact pre-admission result. Surface
+  // it to MAX2 directly; do not reduce it to RECEIPT_ABSENT or start a new op.
+  if(dispatched?.code==='MAX2_CONTENTION_RETRY_EXHAUSTED'&&dispatched.executed===false&&
+     dispatched.execution_outcome==='NOT_SUBMITTED'&&dispatched.admitted===false)
+   return {...wait('MAX2_CONTENTION_RETRY_EXHAUSTED'),executionOutcome:'NOT_SUBMITTED',
+    attempts:dispatched.attempts,acquisitionAttemptIds:dispatched.acquisition_attempt_ids,
+    commandId:dispatched.command_id,deviceReported:false};
   return observe();
  }catch{return wait('MAX2_LOCAL_STEP_UNCONFIRMED');}
 }

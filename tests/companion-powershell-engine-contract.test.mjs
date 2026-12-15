@@ -164,3 +164,24 @@ test('integrated engine upgrades the previously installed 1.5.31 instead of reta
     'new native PowerShell engine must be newer than installed 1.5.31');
   assert.match(installerSource, /installedVersion\.CompareTo\(embeddedVersion\)\s*>=\s*0/);
 });
+
+test('native Companion lane acquisition retries only proven pre-admission Windows contention', async () => {
+  const assets = await readFile(new URL('../assets/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
+  const dist = await readFile(new URL('../dist/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
+  const windowsTest = await readFile(new URL('../tests/windows/companion-execution-cycle-retry.ps1', import.meta.url), 'utf8');
+  const runtimeWorkflow = await readFile(new URL('../.github/workflows/companion-windows-runtime-ci.yml', import.meta.url), 'utf8');
+  assert.equal(assets, dist, 'installed and packaged PowerShell engine sources must remain identical');
+  assert.match(assets, /function Enter-ViaExecutionCycleWithRetry/);
+  assert.match(assets, /\$backoffMilliseconds = \@\(250,500,1000,2000\)/);
+  assert.match(assets, /NATIVE_LOCK_CONTENTION/);
+  assert.match(assets, /MAX2_CONTENTION_RETRY_EXHAUSTED/);
+  assert.match(assets, /nativeError -in \@\(32,33\)/);
+  assert.ok(assets.includes('$script:CommandQueueState = if ($cycleAcquisition.status -ceq "CONTENTION_RETRY_EXHAUSTED") { "execution_cycle_contention_retry_exhausted" } else { "execution_cycle_unavailable" }'));
+  const acquire = assets.indexOf('$cycleAcquisition = Enter-ViaExecutionCycleWithRetry');
+  const claim = assets.indexOf('Invoke-MelJson -Path "/api/computer/v1/commands"', acquire);
+  assert.ok(acquire >= 0 && claim > acquire, 'native lane must be acquired before the queue claim/read');
+  assert.match(windowsTest, /01_REAL_EXCLUSIVE_HANDLE_BLOCKS/);
+  assert.match(windowsTest, /09_EXACT_PROGRESSIVE_BACKOFF/);
+  assert.match(windowsTest, /10_UNAVAILABLE_FAILS_CLOSED_WITHOUT_RETRY/);
+  assert.match(runtimeWorkflow, /tests\\windows\\companion-execution-cycle-retry\.ps1/);
+});
