@@ -6824,7 +6824,7 @@ function New-ViaLocalPendingBinding([System.Collections.IDictionary]$Fields,[str
       $expected=$record | ConvertTo-Json -Depth 12 -Compress
       if ($stream.Length -ne $cipher.Length -or $saved -cne $expected) { throw 'VIA_LOCAL_BINDING_MARKER_MISMATCH' }
     } finally { $stream.Dispose() }
-    $result=[pscustomobject]@{lease=$lease;binding=$record;producer_attempted=$false;producer_terminal_attempted=$false;producer_handle=$null}
+    $result=[pscustomobject]@{lease=$lease;binding=$record;producer_attempted=$false;producer_terminal_attempted=$false;producer_handle=$null;consent_lease=$null}
     $handedOff=$true
     return $result
   } finally { if (-not $handedOff) { $lease.Dispose() } }
@@ -6834,9 +6834,9 @@ function New-ViaLocalPendingBinding([System.Collections.IDictionary]$Fields,[str
 # holding its original lane and independently verified live consent, peer,
 # target, pins and STOP state. Never expose this to remote command dispatch.
 # No execution, journal provisioning, marker removal, retry or signing here.
-function Start-ViaLocalImmediateProducerAdmission($Prepared,$NativeJournal,$NativeConsent,
-    [string]$OwnerHash,[string]$DeviceHash,[long]$CurrentRevision,[string]$ExpectedContextHash) {
-  if ($null -eq $Prepared -or $null -eq $NativeJournal -or $null -eq $NativeConsent -or
+function Start-ViaLocalImmediateProducerAdmission($Prepared,$NativeJournal,$NativeSequence,$NativeRequest,
+    [string]$ExpectedContextHash) {
+  if ($null -eq $Prepared -or $null -eq $NativeJournal -or $null -eq $NativeSequence -or $null -eq $NativeRequest -or
       $Prepared.lease -isnot [IO.FileStream] -or $null -eq $Prepared.binding) { throw 'VIA_IMMEDIATE_PRODUCER_ARGUMENT' }
   if ($Prepared.producer_attempted -isnot [bool] -or $Prepared.producer_attempted) { throw 'VIA_IMMEDIATE_PRODUCER_ALREADY_ATTEMPTED' }
   # The in-memory handoff is one-use even if the native call fails. The
@@ -6881,21 +6881,35 @@ function Start-ViaLocalImmediateProducerAdmission($Prepared,$NativeJournal,$Nati
     # This helper never loads an assembly from a path or a request.
     $journalType=$NativeJournal.GetType()
     if ($journalType.FullName -cne 'ViaLocalActionJournal' -or
-        $NativeConsent.GetType() -ne $journalType.Assembly.GetType('ViaLocalOnDemandActivation+Consent',$true)) { throw 'VIA_IMMEDIATE_PRODUCER_TYPE' }
+        $NativeSequence.GetType() -ne $journalType.Assembly.GetType('ViaLocalImmediateActionSequenceGuard',$true) -or
+        $NativeRequest.GetType() -ne $journalType.Assembly.GetType('ViaLocalImmediateActionRequestV2',$true)) { throw 'VIA_IMMEDIATE_PRODUCER_TYPE' }
     $producerType=$journalType.Assembly.GetType('ViaLocalActionJournal+ProducerAdmission',$true)
-    $begin=$producerType.GetMethod('BeginPreparedFields',[Reflection.BindingFlags]'Static,NonPublic,Public')
+    $consentType=$journalType.Assembly.GetType('ViaLocalImmediateConsentStore+ConsentLease',$true)
+    $begin=$producerType.GetMethod('BeginPreparedWithCurrentConsent',[Reflection.BindingFlags]'Static,NonPublic,Public')
     if ($null -eq $begin) { throw 'VIA_IMMEDIATE_PRODUCER_METHOD' }
-    $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-    $arguments=New-Object 'object[]' 10
-    $arguments[0]=$NativeJournal.PSObject.BaseObject;$arguments[1]=$lease.PSObject.BaseObject
-    $arguments[2]=[string[]]@($bound.fields.Values);$arguments[3]=[string]$record.native_nonce
-    $arguments[4]=$NativeConsent.PSObject.BaseObject;$arguments[5]=$OwnerHash;$arguments[6]=$DeviceHash
-    $arguments[7]=$CurrentRevision;$arguments[8]=$now;$arguments[9]=$ExpectedContextHash
-    # Native admission rechecks exact consent/context/time and journal state
-    # under the same held lane. Failure leaves the existing marker untouched.
-    $producer=$begin.Invoke($null,$arguments)
-    $Prepared.producer_handle=$producer
-    return $producer
+    $arguments=New-Object 'object[]' 9
+    $arguments[0]=$NativeJournal;$arguments[1]=$lease;$arguments[2]=$NativeSequence;$arguments[3]=$NativeRequest
+    $arguments[4]=[string[]]@($bound.fields.Values);$arguments[5]=[string]$record.native_nonce
+    $arguments[6]=$directory;$arguments[7]=[string]$ComputerId;$arguments[8]=$null
+    for ($i=0;$i -lt $arguments.Length;$i++) {
+      if ($null -ne $arguments[$i]) { $arguments[$i]=$arguments[$i].PSObject.BaseObject }
+    }
+    # The native adapter checks the retained signed READY, original request
+    # and protected consent revision, then owns the durable journal admission.
+    # The original engine thread retains the consent lease through terminal
+    # read-back; the authenticated host must dispose it on all exit paths.
+    $handedOff=$false
+    try {
+      $producer=$begin.Invoke($null,$arguments)
+      if ($null -eq $producer -or $producer.GetType() -ne $producerType -or
+          $null -eq $arguments[8] -or $arguments[8].GetType() -ne $consentType) { throw 'VIA_IMMEDIATE_PRODUCER_LEASE' }
+      $Prepared.consent_lease=$arguments[8]
+      $Prepared.producer_handle=$producer
+      $handedOff=$true
+      return $producer
+    } finally {
+      if (-not $handedOff -and $arguments[8] -is [IDisposable]) { $arguments[8].Dispose() }
+    }
   } finally { $stream.Dispose() }
 }
 
