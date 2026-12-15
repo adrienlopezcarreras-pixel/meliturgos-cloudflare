@@ -1062,6 +1062,18 @@ internal static class ViaLocalActionJournalSmoke
         Reject(()=>InvokePrivate(st,null,"AcquireCurrent",new object[]{expiredMel,device,expiredTarget,
             expiredPreparation,expiredContext}),"OWNER_CONSENT_EXPIRED_NO_ADMISSION");
         Check(expiredBefore==Snapshot(expiredRoot),"OWNER_CONSENT_EXPIRED_NO_CONSUME_WRITE");
+        // A stale admission timestamp is valid in the record schema, but
+        // the production append must recheck the actual deadline after IO.
+        object staleStore=InvokePrivate(st,null,"OpenInternal",new object[]{expiredMel,device,false});
+        try {
+            object staleConsume=InvokePrivate(st,null,"NewEvent",new object[]{"CONSUME",H('6'),expiredOwner,
+                expiredDevice,H('e'),1,expiredPair[0],expiredPair[1],H('e'),H('f'),H('3'),expiredApproved,
+                expiredUntil,expiredObserved,1L});
+            Reject(()=>InvokePrivate(st,staleStore,"AppendRecordBeforeDeadline",
+                new object[]{staleConsume,expiredValidUntil}),"OWNER_CONSENT_APPEND_EXPIRED_REJECTED");
+            Check(expiredBefore==Snapshot(expiredRoot),"OWNER_CONSENT_APPEND_EXPIRED_NO_WRITE");
+        } finally { ((IDisposable)staleStore).Dispose(); }
+
 
         string revokeMel=Path.Combine(root,"consent-revoke-mel");Directory.CreateDirectory(revokeMel);
         object revokeStore=InvokePrivate(st,null,"OpenInternal",new object[]{revokeMel,device,true});
