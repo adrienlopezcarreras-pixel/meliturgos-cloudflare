@@ -230,9 +230,16 @@ try {
   catch { if ($_.Exception.Message -cne 'VIA_IMMEDIATE_CLOSE_CONSENT_TYPE') { throw };$cleanupDenied=$true }
   Assert-True ($cleanupDenied -and -not $cleanup.closed -and -not $lease.SafeFileHandle.IsClosed) 'PACKAGED_CLOSE_INVALID_CONSENT_PRESERVES_LANE'
   $cleanup.consent_lease=$null
+  # Capture the handle before disposal: .NET Framework FileStream may no
+  # longer expose SafeFileHandle through its property after disposal.
+  $originalHandle=$lease.SafeFileHandle
   Close-ViaLocalImmediateProducer $cleanup
+  Assert-True ($cleanup.closed -and $null -eq $cleanup.lease -and
+    $null -eq $cleanup.producer_handle -and $null -eq $cleanup.consent_lease) 'PACKAGED_CLOSE_STATE_CLEARED'
+  Assert-True ($originalHandle.IsClosed -and -not $lease.CanRead -and -not $lease.CanWrite) 'PACKAGED_CLOSE_ORIGINAL_HANDLE_CLOSED'
   Close-ViaLocalImmediateProducer $cleanup
-  Assert-True ($cleanup.closed -and $lease.SafeFileHandle.IsClosed -and $null -eq $cleanup.producer_handle) 'PACKAGED_CLOSE_IDEMPOTENT'
+  Assert-True ($cleanup.closed -and $originalHandle.IsClosed -and
+    $null -eq $cleanup.producer_handle) 'PACKAGED_CLOSE_IDEMPOTENT'
   $lease=Enter-ViaExecutionCycle
   Assert-True ($lease -is [IO.FileStream]) 'PACKAGED_CLOSE_LANE_REACQUIRED'
 
