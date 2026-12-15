@@ -462,7 +462,7 @@ internal sealed class ViaLocalImmediateConsentStore : IDisposable
     // retains the mutex and store inside ConsentLease on the calling thread.
     internal ConsentLease AcquireCurrentConsent(string melDirectory,string device,
         ViaLocalOnDemandActivation.Target target,ViaLocalOnDemandActivation.Preparation preparation,
-        long now,string expectedPreparedContext)
+        string expectedPreparedContext)
     {
         CheckAlive();
         string expectedRoot=ConsentRoot(melDirectory);
@@ -497,11 +497,11 @@ internal sealed class ViaLocalImmediateConsentStore : IDisposable
     // On every pre-admission failure, the store is disposed and no lease escapes.
     internal static ConsentLease AcquireCurrent(string melDirectory,string device,
         ViaLocalOnDemandActivation.Target target,ViaLocalOnDemandActivation.Preparation preparation,
-        long now,string expectedPreparedContext)
+        string expectedPreparedContext)
     {
         var store=OpenInternal(melDirectory,device,false);
         try {
-            return store.AcquireCurrentConsent(melDirectory,device,target,preparation,now,expectedPreparedContext);
+            return store.AcquireCurrentConsent(melDirectory,device,target,preparation,expectedPreparedContext);
         } catch {
             store.Dispose();
             throw;
