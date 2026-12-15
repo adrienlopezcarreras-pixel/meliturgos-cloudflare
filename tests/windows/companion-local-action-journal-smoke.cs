@@ -910,14 +910,29 @@ internal static class ViaLocalActionJournalSmoke
             }
             // The producer adapter binds admission and completion to the exact
             // original engine handle/thread and selects revisions internally.
+            string unprovisionedDir=Path.Combine(root,"producer-unprovisioned");
+            Directory.CreateDirectory(unprovisionedDir);
             string producerDir=Path.Combine(root,"producer-evidence");
-            Directory.CreateDirectory(producerDir);
-            var producerJournal=new ViaLocalActionJournal(producerDir,lane,H('9'));
+            const string producerDevice="fixture-producer-device";
+            ViaLocalActionJournal producerJournal=null;
             using(var held=OpenLane(lane)) {
-                Reject(()=>ViaLocalActionJournal.ProducerAdmission.Begin(producerJournal,held,H('a'),1,H('c'),H('d'),H('e'),new string('a',32),H('1'),H('2')),
-                    "PRODUCER_REQUIRES_PROVISION");
-                Check(Directory.GetFiles(producerDir).Length==0,"PRODUCER_NO_IMPLICIT_PROVISION");
-                producerJournal.ProvisionProducerLedger(held);
+                string unprovisionedBefore=Snapshot(unprovisionedDir);
+                Reject(()=>OpenProducerStoreFixture(unprovisionedDir,lane,producerDevice,H('1'),H('2'),held),
+                    "PRODUCER_REQUIRES_OWNER_PROVISIONING");
+                Check(unprovisionedBefore==Snapshot(unprovisionedDir),"PRODUCER_UNPROVISIONED_NO_IMPLICIT_WRITE");
+                producerJournal=ProvisionProducerStoreFixture(producerDir,lane,producerDevice,H('1'),H('2'),'9',held);
+                string identityPath=Path.Combine(producerDir,"producer-store-identity.bin");
+                Check(File.Exists(identityPath),"PRODUCER_IDENTITY_DURABLE");
+                string identityCipher=Encoding.ASCII.GetString(File.ReadAllBytes(identityPath));
+                Check(identityCipher.IndexOf(H('9'),StringComparison.Ordinal)<0&&
+                    identityCipher.IndexOf(producerDevice,StringComparison.Ordinal)<0,"PRODUCER_IDENTITY_DPAPI_CIPHERTEXT");
+                Reject(()=>ProvisionProducerStoreFixture(producerDir,lane,producerDevice,H('1'),H('2'),'9',held),
+                    "PRODUCER_IDENTITY_CREATE_ONLY");
+                Check(File.Exists(identityPath),"PRODUCER_IDENTITY_NOT_REPLACED");
+                Reject(()=>OpenProducerStoreFixture(producerDir,lane,"different-device",H('1'),H('2'),held),
+                    "PRODUCER_IDENTITY_WRONG_DEVICE");
+                Reject(()=>OpenProducerStoreFixture(producerDir,lane,producerDevice,H('3'),H('2'),held),
+                    "PRODUCER_IDENTITY_WRONG_NATIVE_PIN");
                 var producer=ViaLocalActionJournal.ProducerAdmission.Begin(producerJournal,held,H('a'),1,H('c'),H('d'),H('e'),new string('a',32),H('1'),H('2'));
                 Check(producer.Intent.Revision==1&&producerJournal.NextRevision(held)==2,"PRODUCER_ADMISSION_DURABLE_BEFORE_RETURN");
                 string before=Snapshot(producerDir);
@@ -942,8 +957,8 @@ internal static class ViaLocalActionJournalSmoke
                 Reject(()=>interrupted.Complete(evidence),"PRODUCER_NO_RETRY_AFTER_FAILED_TERMINAL");
                 Check(pendingSnapshot==Snapshot(producerDir),"PRODUCER_FAILED_TERMINAL_PRESERVES_ADMISSION");
             }
-            producerJournal=new ViaLocalActionJournal(producerDir,lane,H('9'));
             using(var held=OpenLane(lane)) {
+                producerJournal=OpenProducerStoreFixture(producerDir,lane,producerDevice,H('1'),H('2'),held);
                 string before=Snapshot(producerDir);
                 Reject(()=>ViaLocalActionJournal.ProducerAdmission.Begin(producerJournal,held,H('c'),1,H('c'),H('d'),H('e'),new string('c',32),H('1'),H('2')),"PRODUCER_UNRESOLVED_BLOCKS_AFTER_REOPEN");
                 Reject(()=>producerJournal.ProvisionProducerLedger(held),"PRODUCER_CANNOT_RESET_PENDING");
@@ -951,11 +966,9 @@ internal static class ViaLocalActionJournalSmoke
                 Check(before==Snapshot(producerDir),"PRODUCER_REOPEN_REJECTIONS_NO_WRITE");
             }
             string staleDir=Path.Combine(root,"producer-stale");
-            Directory.CreateDirectory(staleDir);
-            var staleJournal=new ViaLocalActionJournal(staleDir,lane,H('a'));
             ViaLocalActionJournal.ProducerAdmission stale;
             using(var held=OpenLane(lane)) {
-                staleJournal.ProvisionProducerLedger(held);
+                var staleJournal=ProvisionProducerStoreFixture(staleDir,lane,"fixture-stale-device",H('1'),H('2'),'a',held);
                 stale=ViaLocalActionJournal.ProducerAdmission.Begin(staleJournal,held,H('c'),1,H('c'),H('d'),H('e'),new string('c',32),H('1'),H('2'));
             }
             using(var held=OpenLane(lane)) {
