@@ -4316,6 +4316,7 @@ internal sealed class ViaImmediatePreparedListener : IDisposable
                 dispatch(connection,sequence);
                 if(!connection.DeliveryCompleted)
                     throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_NO_COMPLETED_DELIVERY");
+                if(!connection.HasNextPhase)closed=true;
             }
             if(sequence.CurrentPhase=="AFTER")closed=true;
         } catch {closed=true;throw;}
@@ -4342,8 +4343,13 @@ internal sealed class ViaImmediateAuthenticatedConnection : IDisposable
     readonly ViaLocalImmediateActionRequestV2 request;
     readonly Func<bool> scopeCurrent;
     int responseAttempted;
-    bool deliveryCompleted;
+    bool deliveryCompleted,hasNextPhase;
     internal bool DeliveryCompleted {get{return deliveryCompleted;}}
+    internal bool HasNextPhase {get{return deliveryCompleted&&hasNextPhase;}}
+    internal static bool OutcomeContinues(string phase,string outcome)
+    {
+        return (phase=="BEFORE"&&outcome=="READY")||(phase=="TRY_ONCE"&&outcome=="completed");
+    }
     ViaImmediateAuthenticatedConnection(System.IO.Pipes.NamedPipeServerStream pipe,
         Stopwatch clock,Process peer,string sid,int session,string client,ViaLocalImmediateActionRequestV2 request,
         Func<bool> scopeCurrent)
@@ -4382,8 +4388,9 @@ internal sealed class ViaImmediateAuthenticatedConnection : IDisposable
             throw new InvalidOperationException("IMMEDIATE_V2_RESPONSE_ALREADY_ATTEMPTED");
         RequireScope();
         if(!PeerStillMatches())throw new InvalidOperationException("IMMEDIATE_V2_RESPONSE_PEER_CHANGED");
+        string verifiedOutcome;
         byte[] frame=ViaLocalImmediateResponseFrame.Verify(request,response,receiptX,receiptY,
-            attestationX,attestationY,lastRevision,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            attestationX,attestationY,lastRevision,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),out verifiedOutcome);
         if(!PeerStillMatches())throw new InvalidOperationException("IMMEDIATE_V2_RESPONSE_PEER_CHANGED");
         RequireScope();
         var write=pipe.BeginWrite(frame,0,frame.Length,null,null);
@@ -4394,6 +4401,7 @@ internal sealed class ViaImmediateAuthenticatedConnection : IDisposable
         var close=pipe.BeginRead(extra,0,1,null,null);
         ViaLocalStatusIpc.WaitPreviewIo(close,clock);
         if(pipe.EndRead(close)!=0)throw new InvalidDataException("IMMEDIATE_V2_RESPONSE_EXTRA_FRAME");
+        hasNextPhase=OutcomeContinues(request.Phase,verifiedOutcome);
         deliveryCompleted=true;
     }
     public void Dispose()
