@@ -143,8 +143,16 @@ test('all legacy automatic paths now belong to one entry and manual jobs survive
  const entry=read('.github/workflows/linux-contracts-ci.yml');
  for(const f of families) {
   const legacy=read('.github/workflows/'+f.name+'.yml');
-  assert.doesNotMatch(legacy,/^  pull_request:/m);
-  assert.match(legacy,/^  workflow_dispatch:/m);
+  if(f.name==='companion-resource-stage-readonly'){
+   // New read-only lane is intentionally PR-testable and still manually observable.
+   assert.match(legacy,/^  pull_request:/m);
+   assert.match(legacy,/^  workflow_dispatch:/m);
+   assert.match(legacy,/capabilitybus-canonical-observation:/);
+   assert.match(legacy,/check-capability-resource-stage\.mjs --observe-canonical/);
+  }else{
+   assert.doesNotMatch(legacy,/^  pull_request:/m);
+   assert.match(legacy,/^  workflow_dispatch:/m);
+  }
   for(const p of f.paths)assert.ok(entry.includes("      - '"+p+"'"),p);
  }
  for(const p of sharedPaths)assert.ok(entry.includes("      - '"+p+"'"),p);
