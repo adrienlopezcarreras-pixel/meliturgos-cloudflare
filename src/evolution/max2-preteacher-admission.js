@@ -106,9 +106,24 @@ export async function inspectMax2PreTeacherAdmission({
       env?.MEL_MAX2_LOCAL_RUNTIME_ENABLED !== 'true')
     return wait('MAX2_PRETEACHER_DISABLED');
   const sha = deployedSha(env);
-  if (!sha || !env?.DB?.prepare || !repository?.get || !preparable(job, purpose) ||
-      job.updated_at == null || typeof runtimeLeaseOwner !== 'string' || !runtimeLeaseOwner.trim())
-    return wait('MAX2_PRETEACHER_CANONICAL_INPUT_REQUIRED');
+  // Keep the exact same admission fence, but distinguish missing deployment
+  // identity, scheduler plumbing, and ineligible persisted mission state.
+  // Return fixed codes only, never raw job content or authority material.
+  if (!sha) return wait('MAX2_PRETEACHER_WORKER_SHA_REQUIRED');
+  if (!env?.DB?.prepare || !repository?.get)
+    return wait('MAX2_PRETEACHER_CANONICAL_REPOSITORY_REQUIRED');
+  if (!preparable(job, purpose)) {
+    if (job?.optional_context?.work_mode === 'VERIFY_RUNTIME')
+      return wait('MAX2_PRETEACHER_RUNTIME_VERIFICATION_REQUIRED');
+    if (isMax2ReceiptMission(job))
+      return wait('MAX2_PRETEACHER_RECEIPT_RECOVERY_REQUIRED');
+    if (job?.requested_by !== 'mel-autonomy')
+      return wait('MAX2_PRETEACHER_INTERNAL_MISSION_REQUIRED');
+    return wait('MAX2_PRETEACHER_MISSION_STATE_REQUIRED');
+  }
+  if (job.updated_at == null) return wait('MAX2_PRETEACHER_JOB_REVISION_REQUIRED');
+  if (typeof runtimeLeaseOwner !== 'string' || !runtimeLeaseOwner.trim())
+    return wait('MAX2_PRETEACHER_LEASE_OWNER_REQUIRED');
   try {
     const before = await controlSnapshot(env.DB, sha);
     if (!before) return wait('MAX2_PRETEACHER_OWNER_AUTHORITY_REQUIRED');

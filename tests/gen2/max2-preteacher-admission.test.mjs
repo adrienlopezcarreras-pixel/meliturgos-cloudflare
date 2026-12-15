@@ -239,3 +239,22 @@ test('deployed autonomy rejects explicit retired MAX1 and unknown engine selecti
  }
  assert.equal(max2OnlyDisabledReason({MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true'}),null);
 });
+
+test('canonical input failures identify the missing input without touching authority or granting work',async()=>{
+  for(const [change,code] of [
+    [f=>{f.args.env.MEL_DEPLOYED_GIT_SHA='invalid'},'MAX2_PRETEACHER_WORKER_SHA_REQUIRED'],
+    [f=>{f.args.repository=null},'MAX2_PRETEACHER_CANONICAL_REPOSITORY_REQUIRED'],
+    [f=>{f.args.job.optional_context={work_mode:'VERIFY_RUNTIME'}},'MAX2_PRETEACHER_RUNTIME_VERIFICATION_REQUIRED'],
+    [f=>{f.args.job.result_json={max2_local_journal:[{}]}},'MAX2_PRETEACHER_RECEIPT_RECOVERY_REQUIRED'],
+    [f=>{f.args.job.requested_by='owner-chat'},'MAX2_PRETEACHER_INTERNAL_MISSION_REQUIRED'],
+    [f=>{f.args.job.status='QUEUED'},'MAX2_PRETEACHER_MISSION_STATE_REQUIRED'],
+    [f=>{delete f.args.job.updated_at},'MAX2_PRETEACHER_JOB_REVISION_REQUIRED'],
+    [f=>{f.args.runtimeLeaseOwner='  '},'MAX2_PRETEACHER_LEASE_OWNER_REQUIRED']
+  ]){
+    const f=fixture();change(f);
+    const out=await inspectMax2PreTeacherAdmission(f.args);
+    assert.deepEqual(out,{allowed:false,code,executionPolicy:'LOCAL_ONLY',
+      inferenceAllowed:false,developmentAllowed:false,releaseAuthorized:false});
+    assert.equal(f.state.reads,0);
+  }
+});
