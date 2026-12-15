@@ -558,3 +558,32 @@ test('Google capability token resolver fails closed on partial backup-vault conf
     /OAUTH_VAULT_RECOVERY_CONFIGURATION_INCOMPLETE/,
   );
 });
+
+test('Google canonical resolver refreshes using the current owner encrypted app configuration', async () => {
+  const { vaults, calls, fetcher } = fixture();
+  for (const owner of ['adrien', 'second-owner']) {
+    await vaults.tokenVault.put({ owner, connector_id: 'oauth-app-google', token_set: {
+      client_id: owner + '-client-id', client_secret: owner + '-client-secret',
+    } });
+    await vaults.tokenVault.put({ owner, connector_id: 'gmail', token_set: {
+      access_token: 'expired', refresh_token: owner + '-refresh', expires_at: Date.now() - 1000,
+      scopes: ['https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/gmail.compose', 'https://www.googleapis.com/auth/gmail.send'],
+    } });
+  }
+  const resolver = createGoogleAccessTokenResolver({
+    DB: {}, MEL_PUBLIC_ORIGIN: 'https://mel.example',
+    MEL_BACKUP_ENCRYPTION_KEY_ID: 'fixture-key',
+    MEL_BACKUP_ENCRYPTION_KEY_B64: Buffer.alloc(32, 7).toString('base64'),
+  }, { vaults, fetcher });
+  for (const owner of ['adrien', 'second-owner']) {
+    assert.equal(await resolver('gmail', { owner }), 'access-secret-2');
+  }
+  assert.equal(calls.length, 2);
+  for (const [i, owner] of ['adrien', 'second-owner'].entries()) {
+    const form = new URLSearchParams(calls[i].init.body);
+    assert.equal(form.get('client_id'), owner + '-client-id');
+    assert.equal(form.get('client_secret'), owner + '-client-secret');
+    assert.equal(form.get('refresh_token'), owner + '-refresh');
+  }
+  assert.equal(await resolver('gmail', { owner: 'unconfigured-owner' }), '');
+});
