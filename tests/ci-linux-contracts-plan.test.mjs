@@ -95,7 +95,7 @@ test('OAuth PRs call original Node 24 proof once while manual and main recovery 
  const entry=read('.github/workflows/linux-contracts-ci.yml');
  const f=families.find(x=>x.name==='companion-auth-bootstrap-ci');
  assert.ok(f);
- assert.equal(f.paths.length,30);
+ assert.equal(f.paths.length,34);
  assert.doesNotMatch(legacy,/^  pull_request:/m);
  assert.match(legacy,/^  workflow_call:/m);
  assert.match(legacy,/^  workflow_dispatch:/m);
