@@ -726,7 +726,8 @@ internal sealed class ViaLocalActionJournal
             // Check the sequence and the journal before consuming consent.
             sequence.BeginPreparedAdmissionAttempt(request);
             journal.NextProducerRevision(held,true);
-            var lease=ViaLocalImmediateConsentStore.AcquireCurrent(directory,deviceId,pair.Item1,pair.Item2,bound.ContextHash);
+            var lease=ViaLocalImmediateConsentStore.AcquireExactCurrent(directory,deviceId,pair.Item1,pair.Item2,
+                bound.ContextHash,request.ConsentRevision);
             try {
                 if(lease.CurrentRevision!=request.ConsentRevision)
                     throw new InvalidOperationException("IMMEDIATE_V2_ADMISSION_CONSENT_REVISION");

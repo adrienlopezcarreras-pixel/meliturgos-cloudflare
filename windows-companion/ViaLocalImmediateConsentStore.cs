@@ -464,6 +464,13 @@ internal sealed class ViaLocalImmediateConsentStore : IDisposable
         ViaLocalOnDemandActivation.Target target,ViaLocalOnDemandActivation.Preparation preparation,
         string expectedPreparedContext)
     {
+        return AcquireCurrentConsentCore(melDirectory,device,target,preparation,expectedPreparedContext,null);
+    }
+
+    ConsentLease AcquireCurrentConsentCore(string melDirectory,string device,
+        ViaLocalOnDemandActivation.Target target,ViaLocalOnDemandActivation.Preparation preparation,
+        string expectedPreparedContext,long? expectedRevision)
+    {
         CheckAlive();
         string expectedRoot=ConsentRoot(melDirectory);
         if(!String.Equals(expectedRoot,root,StringComparison.OrdinalIgnoreCase)||
@@ -476,6 +483,9 @@ internal sealed class ViaLocalImmediateConsentStore : IDisposable
             LedgerRecord last=CurrentRecord(ReadLedgerSnapshot());
             if(last.Event!="APPROVE"||last.Expires<=admittedNow)
                 throw new InvalidOperationException("LOCAL_CONSENT_NOT_CURRENT");
+            // Compare the signed READY revision under the same mutex, before CONSUME.
+            if(expectedRevision.HasValue&&last.ConsentRevision!=expectedRevision.Value)
+                throw new InvalidOperationException("LOCAL_CONSENT_REVISION_CHANGED");
             var consent=ToConsent(last);
             ViaLocalOnDemandActivation.CheckPrepared(target,preparation,consent,ownerHash,
                 deviceHash,last.ConsentRevision,admittedNow,expectedPreparedContext);
@@ -502,6 +512,21 @@ internal sealed class ViaLocalImmediateConsentStore : IDisposable
         var store=OpenInternal(melDirectory,device,false);
         try {
             return store.AcquireCurrentConsent(melDirectory,device,target,preparation,expectedPreparedContext);
+        } catch {
+            store.Dispose();
+            throw;
+        }
+    }
+
+    internal static ConsentLease AcquireExactCurrent(string melDirectory,string device,
+        ViaLocalOnDemandActivation.Target target,ViaLocalOnDemandActivation.Preparation preparation,
+        string expectedPreparedContext,long expectedRevision)
+    {
+        if(expectedRevision<=0)throw new ArgumentOutOfRangeException("expectedRevision");
+        var store=OpenInternal(melDirectory,device,false);
+        try {
+            return store.AcquireCurrentConsentCore(melDirectory,device,target,preparation,
+                expectedPreparedContext,expectedRevision);
         } catch {
             store.Dispose();
             throw;

@@ -961,7 +961,19 @@ internal static class ViaLocalActionJournalSmoke
         Reject(()=>readyGuard.BindBeforeAttestation(BeforeFixture(readyRequest,readyTime)),
             "OWNER_CONSENT_READY_FAILURE_NO_RAW_FALLBACK");
 
-        object lease=InvokePrivate(st,null,"AcquireCurrent",new object[]{mel,device,target,prep,context});
+        // A wrong signed revision must not consume an otherwise valid approval.
+        string revisionError=null;
+        try {
+            using(var unexpected=ViaLocalImmediateConsentStore.AcquireExactCurrent(mel,device,target,prep,context,2)) {}
+        } catch(InvalidOperationException ex) { revisionError=ex.Message; }
+        Check(revisionError=="LOCAL_CONSENT_REVISION_CHANGED","OWNER_CONSENT_EXACT_REVISION_REFUSED");
+        long stillCurrentRevision;
+        var stillCurrent=ViaLocalImmediateConsentStore.ReadCurrent(mel,device,H('a'),pair[0],pair[1],1,
+            H('e'),H('f'),H('3'),DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),out stillCurrentRevision);
+        Check(stillCurrent!=null&&stillCurrentRevision==1,"OWNER_CONSENT_WRONG_REVISION_NOT_CONSUMED");
+        Reject(()=>ViaLocalImmediateConsentStore.AcquireExactCurrent(mel,device,target,prep,context,0),
+            "OWNER_CONSENT_ZERO_EXPECTED_REVISION_REFUSED");
+        object lease=ViaLocalImmediateConsentStore.AcquireExactCurrent(mel,device,target,prep,context,1);
         Check(lease is IDisposable,"OWNER_CONSENT_TYPED_ADMISSION_LEASE");
         long revision=(long)lease.GetType().GetField("CurrentRevision",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(lease);
         Check(revision==1,"OWNER_CONSENT_CURRENT_REVISION");
