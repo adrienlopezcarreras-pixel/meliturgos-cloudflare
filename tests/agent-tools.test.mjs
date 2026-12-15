@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { missingCapabilityShouldBeLearned, runAgentToolLoop, parseAgentAction, responseIsBareToolCall, stripLeakedToolCalls, executeLeakedReads, AGENT_MAX_STEPS, wantsAgentTools } from '../src/api/agent-tools.js';
+import { missingCapabilityShouldBeLearned, runAgentToolLoop, parseAgentAction, responseIsBareToolCall, stripLeakedToolCalls, executeLeakedReads, agentToolCatalog, isSafeDynamicReadCapability, AGENT_MAX_STEPS, wantsAgentTools } from '../src/api/agent-tools.js';
 
 const bus = (calls) => ({
   list: () => ['capability.audit', 'evolution.enqueue', 'autonomy.status'].map(id => ({ id, description: id, input_schema: { type: 'object' } })),
@@ -89,6 +89,44 @@ test('Google Contacts search is an approved read tool and recovered once from le
     already: rows,
   });
   assert.deepEqual(again, []);
+  assert.equal(calls.length, 1);
+});
+
+test('agent catalog discovers only active low-risk read capabilities from the live bus', () => {
+  const rows = [
+    { id: 'files.search', risk: 'LOW', enabled: true, description: 'Search private files' },
+    { id: 'calendar.events.read', risk: 'LOW', enabled: true },
+    { id: 'system.bindings.get', risk: 'LOW', enabled: true },
+    { id: 'payments.read', risk: 'HIGH', enabled: true },
+    { id: 'danger.search', risk: 'LOW', enabled: true, approval: { required: true } },
+    { id: 'files.delete', risk: 'LOW', enabled: true },
+    { id: 'files.write', risk: 'LOW', enabled: true },
+    { id: 'files.search.disabled', risk: 'LOW', enabled: false },
+    { id: 'future.read', risk: 'LOW', enabled: true, implementation_status: 'NOT_IMPLEMENTED' },
+    { id: 'mail.messages.send', risk: 'HIGH', enabled: true, approval: { required: true } },
+  ];
+  const ids = agentToolCatalog({ list: () => rows }).map(row => row.id);
+  assert.deepEqual(ids, ['files.search', 'system.bindings.get']);
+  assert.equal(isSafeDynamicReadCapability(rows[0]), true);
+  for (const row of rows.slice(3)) assert.equal(isSafeDynamicReadCapability(row), false, row.id);
+});
+
+test('a dynamically discovered read executes from a leaked tool call exactly once', async () => {
+  const calls = [];
+  const bus = {
+    list: () => [{ id: 'files.search', risk: 'LOW', enabled: true, description: 'Search files', input_schema: { type: 'object' } }],
+    async execute(id, input) {
+      calls.push([id, input]);
+      return { files: [{ id: 'f1', name: 'invoice.pdf' }] };
+    },
+  };
+  const raw = JSON.stringify({ tool: 'files.search', input: { query: 'invoice', limit: 5 } });
+  const result = await executeLeakedReads({ bus, text: raw });
+  assert.equal(result.length, 1);
+  assert.equal(result[0].status, 'SUCCEEDED');
+  assert.deepEqual(calls, [['files.search', { query: 'invoice', limit: 5 }]]);
+  const replay = await executeLeakedReads({ bus, text: raw, already: result });
+  assert.deepEqual(replay, []);
   assert.equal(calls.length, 1);
 });
 
