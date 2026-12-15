@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { D1DevJobRepository } from '../src/dev/d1-dev-job-repository.js';
 import { maybeHandleAutonomyApi } from '../src/evolution/autonomy-api.js';
 import { MAX2_CANONICAL_JOB_ID } from '../src/evolution/max2-canonical-mission.js';
+import { max2OnlyDisabledReason } from '../src/evolution/max2-runtime-handoff.js';
 import { selectNextAutonomyItem } from '../src/evolution/autonomy-supervisor.js';
 
 process.env.MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS = '1';
@@ -551,4 +552,24 @@ test('one-click MAX2 rejects a stale or missing observed control before launch p
   assert.equal(res.status,409);assert.equal((await res.json()).code,'MAX2_LAUNCH_CONTROL_CHANGED');
  }
  assert.equal(launches,0);
+});
+
+
+test('isolated preview explicitly runs the MAX2-only supervised lane without changing production flags', async () => {
+  const config = JSON.parse(await readFile(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));
+  const preview = config.env.preview.vars;
+  const production = config.vars;
+  assert.equal(preview.MEL_RUNTIME_ENV, 'preview');
+  assert.equal(preview.MEL_PREVIEW_ISOLATED, 'true');
+  assert.equal(preview.MEL_AUTONOMY_ENGINE, 'MAX2_ONLY');
+  assert.equal(preview.MEL_MAX2_RUNTIME_ENABLED, 'true');
+  assert.equal(preview.MEL_MAX2_LOCAL_RUNTIME_ENABLED, 'true');
+  assert.equal(max2OnlyDisabledReason(preview), null);
+  assert.equal(production.MEL_AUTONOMY_ENGINE, 'MAX2_ONLY');
+  assert.equal(production.MEL_MAX2_RUNTIME_ENABLED, 'true');
+  assert.equal(production.MEL_MAX2_LOCAL_RUNTIME_ENABLED, 'true');
+  assert.equal(max2OnlyDisabledReason({
+    ...preview,
+    MEL_AUTONOMY_ENGINE: undefined,
+  }), 'MAX1_RETIRED_MAX2_CONFIGURATION_REQUIRED');
 });
