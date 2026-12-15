@@ -27,3 +27,19 @@ test('TTS selects exact language before playback and fails closed without instal
 test('original French voice entrypoint remains backward compatible',()=>{
  assert.match(tts,/fun playSystemFrench\(context: Context, text: String\): Long =\s*playSystemVoice\(context, text, "fr-FR"\)/);
 });
+
+test('an interrupted system utterance cannot clear a newer generation using the same engine',()=>{
+ const system=tts.slice(tts.indexOf('fun playSystemVoice('),tts.indexOf('private fun selectSystemVoice('));
+ assert.match(system,/if \(playbackGeneration == myGeneration && activeTts === tts\) activeTts = null/);
+});
+test('delayed main-thread speech callbacks check ownership before replacing listeners or speaking',()=>{
+ const chunk=tts.slice(tts.indexOf('private fun speakSystemFrenchChunk('),tts.indexOf('private fun cancelSystemVoiceGeneration('));
+ assert.match(chunk,/synchronized\(lock\)\s*\{\s*if \(playbackGeneration != generation \|\| activeTts !== tts\) throw MelPlaybackInterruptedException\(\)\s*tts\.setOnUtteranceProgressListener/);
+ assert.match(chunk,/tts\.speak\(text, TextToSpeech\.QUEUE_FLUSH, params, utteranceId\)/);
+});
+test('TTS start, selection and playback timeouts cancel only the owning generation',()=>{
+ assert.match(tts,/if \(!ready\.await\(5L, TimeUnit\.SECONDS\)\) \{\s*cancelSystemVoiceGeneration\(tts, generation\)/);
+ assert.match(tts,/if \(!ready\.await\(4, TimeUnit\.SECONDS\)\) \{\s*cancelSystemVoiceGeneration\(tts, generation\)/);
+ assert.match(tts,/if \(!completed\) \{\s*cancelSystemVoiceGeneration\(tts, generation\)\s*throw IllegalStateException\("ANDROID_TTS_TIMEOUT"\)/);
+ assert.match(tts,/private fun cancelSystemVoiceGeneration[\s\S]*?synchronized\(lock\)\s*\{\s*if \(playbackGeneration == generation && activeTts === tts\) \{\s*playbackGeneration \+= 1L\s*stopLocked\(\)/);
+});
