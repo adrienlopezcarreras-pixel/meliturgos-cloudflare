@@ -209,7 +209,7 @@ try {
   # Full marker-to-native adapter in an independent fixture, only in a
   # nonzero Windows session. No real input, peer, signing or owner grant.
   foreach ($name in @('New-ViaLocalPreflightNonce','Get-ViaLocalPreflightState','Seal-ViaLocalImmediatePreflight',
-      'Consume-ViaLocalImmediatePreflight','New-ViaLocalPendingBinding','Start-ViaLocalImmediateProducerAdmission','Get-ViaLocalImmediateTerminalEvidence','Complete-ViaLocalImmediateProducerObservation',
+      'Consume-ViaLocalImmediatePreflight','New-ViaLocalPendingBinding','Start-ViaLocalImmediateProducerAdmission','Get-ViaLocalImmediateTerminalEvidence','Complete-ViaLocalImmediateProducerObservation','Get-ViaLocalImmediateSignedReceipt',
       'Test-ViaLocalSlotQuarantined','Test-ViaExecutionIntentPending','Save-CommandResult')) {
     $def=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true))
     if ($def.Count -ne 1) { throw "PACKAGED_MARKER_FUNCTION_MISSING:$name" }
@@ -304,6 +304,30 @@ try {
     Assert-True ($evidenceHash -cmatch '^[0-9a-f]{64}$' -and
       $receiptType.GetField('EffectSha256',$flags).GetValue($durableReceipt) -ceq $evidenceHash) 'PACKAGED_V2_RECEIPT_EFFECT_DIGEST'
     Assert-True ((Invoke-Internal $next $preparedJournal ([object[]]@($lease))) -eq 3) 'PACKAGED_V2_RECEIPT_READBACK_NO_REVISION_WRITE'
+
+    # A real prepared producer with a non-pending native sequence must fail
+    # before opening any receipt key. Never provision production key names.
+    $sequenceType=$assembly.GetType('ViaLocalImmediateActionSequenceGuard',$true)
+    $emptySequence=New-Internal $sequenceType ([object[]]@())
+    $signDenied=$false
+    try {
+      Get-ViaLocalImmediateSignedReceipt $prepared $emptySequence $receiptRequest $fields.client_sha256 ('1'*64) ('2'*64) ('3'*64) ('4'*64) ([long]1) | Out-Null
+    } catch {
+      $cause=$_.Exception.GetBaseException()
+      if ($cause -isnot [InvalidOperationException] -or $cause.Message -cne 'IMMEDIATE_V2_TERMINAL_REQUEST_NOT_PENDING') { throw }
+      $signDenied=$true
+    }
+    Assert-True $signDenied 'PACKAGED_V2_SIGN_HANDOFF_REQUIRES_PENDING_SEQUENCE'
+    $signDenied=$false
+    try {
+      Get-ViaLocalImmediateSignedReceipt $prepared $emptySequence $receiptRequest ('9'*64) ('1'*64) ('2'*64) ('3'*64) ('4'*64) ([long]1) | Out-Null
+    } catch {
+      if ($_.Exception.Message -cne 'VIA_IMMEDIATE_SIGN_BINDING') { throw }
+      $signDenied=$true
+    }
+    Assert-True $signDenied 'PACKAGED_V2_SIGN_HANDOFF_REJECTS_CLIENT_SUBSTITUTION'
+    Assert-True ([Convert]::ToBase64String([IO.File]::ReadAllBytes($marker)) -ceq $before) 'PACKAGED_V2_SIGN_HANDOFF_MARKER_UNCHANGED'
+
 
     $fixtureVerifier={
       param($candidate)
