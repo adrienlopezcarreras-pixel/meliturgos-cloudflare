@@ -95,6 +95,18 @@ test('MAX2 release preflight log reports allowlisted WAIT reasons without privat
  }
  const unknown=execute({...base,reason:'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE',reason_detail:'PRIVATE_CPU_VALUE'});
  assert.equal(unknown.reason_detail,'UNCLASSIFIED_LIGHT_DETAIL');assert.doesNotMatch(JSON.stringify(unknown),/PRIVATE_CPU_VALUE/);
+ const cpu=execute({...base,reason:'PC_CPU_BUSY',reason_detail:{
+  cpu_percent:72.4,threshold_percent:70,device_id:'PRIVATE_DEVICE',raw:'PRIVATE_TELEMETRY'}});
+ assert.deepEqual(cpu.reason_detail,{cpu_percent:72.4,threshold_percent:70});
+ assert.doesNotMatch(JSON.stringify(cpu),/PRIVATE_DEVICE|PRIVATE_TELEMETRY/);
+ for(const detail of [
+  {cpu_percent:-1,threshold_percent:70},
+  {cpu_percent:101,threshold_percent:70},
+  {cpu_percent:'72.4',threshold_percent:70},
+  {cpu_percent:72.4,threshold_percent:15},
+  {cpu_percent:72.4,threshold_percent:80}
+ ]) assert.equal(execute({...base,reason:'PC_CPU_BUSY',reason_detail:detail}).reason_detail,null);
+ assert.equal(execute({...base,reason:'COMPUTE_BUSY',reason_detail:{cpu_percent:72.4,threshold_percent:70}}).reason_detail,null);
  const ram=execute({...base,reason:'INSUFFICIENT_FREE_RAM',reason_detail:{
   free_ram_mb:1536,required_ram_mb:2048,device_id:'PRIVATE_DEVICE',raw:'PRIVATE_TELEMETRY'}});
  assert.deepEqual(ram.reason_detail,{free_ram_mb:1536,required_ram_mb:2048});

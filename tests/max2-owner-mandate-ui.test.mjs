@@ -317,6 +317,20 @@ test('RAM WAIT displays the exact owner-observed free memory without enabling th
   assert.deepEqual(f.calls,[]);
   assert.deepEqual(f.stateCalls.map(x=>x.opts.method),['GET']);
 });
+test('CPU busy WAIT displays measured CPU and threshold while leaving authorization disabled',async()=>{
+  const s=readyState();
+  s.max2_local_admission={local_readiness:'WAIT',reason:'PC_CPU_BUSY',
+    reason_detail:{cpu_percent:72.4,threshold_percent:70}};
+  const found=discoverMax2MandateMission(s);
+  assert.equal(found.jobId,null);
+  assert.match(found.note,/CPU mesuré : 72\.4 % ; seuil de priorité : 70 %/);
+  const f=uiFixture({state:s});await f.el('melFullMax2Mandate').onclick();
+  assert.match(f.el('max2MandateNote').textContent,/72\.4 %.*70 %/);
+  assert.equal(f.el('max2MandateSend').disabled,true);
+  await f.el('max2MandateSend').onclick();
+  assert.deepEqual(f.calls,[]);
+  assert.deepEqual(f.stateCalls.map(x=>x.opts.method),['GET']);
+});
 test('signed Companion capability wait displays mission and automatically reads only after READY',async()=>{
   let state=readyState();
   state.max2_local_admission={local_readiness:'WAIT',reason:'LOCAL_AI_CPU_GUARD_ENGINE_REQUIRED'};

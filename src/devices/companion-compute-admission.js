@@ -211,12 +211,17 @@ export function getOwnerCompanionComputeReadiness(device,{now=Date.now()}={}){
  const freeRamRaw=telemetry?.free_ram_mb;
  const freeRamMb=Number.isFinite(freeRamRaw)&&freeRamRaw>=0
    ?Math.floor(freeRamRaw):null;
+ const cpuRaw=telemetry?.cpu_percent;
+ const cpuPercent=Number.isFinite(cpuRaw)&&cpuRaw>=0&&cpuRaw<=100
+   ?Math.round(cpuRaw*10)/10:null;
  const requestedProfile=['light','balanced','performance'].includes(m.local_compute_profile)?m.local_compute_profile:'off';
  const profileLimits=COMPANION_COMPUTE_PROFILES[requestedProfile];
  const requiredRamMb=profileLimits?profileLimits.ram_mb+1024:null;
  const resource_detail=decision.reason==='INSUFFICIENT_FREE_RAM'&&freeRamMb!==null&&
    Number.isSafeInteger(freeRamMb)&&Number.isSafeInteger(requiredRamMb)
-   ?{free_ram_mb:freeRamMb,required_ram_mb:requiredRamMb}:null;
+   ?{free_ram_mb:freeRamMb,required_ram_mb:requiredRamMb}
+   :decision.reason==='PC_CPU_BUSY'&&cpuPercent!==null
+     ?{cpu_percent:cpuPercent,threshold_percent:70}:null;
  return{
    allowed:decision.allowed===true,
    reason:decision.reason,

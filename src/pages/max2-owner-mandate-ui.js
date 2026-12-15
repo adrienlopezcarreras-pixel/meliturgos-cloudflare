@@ -89,7 +89,11 @@ export function discoverMax2MandateMission(state) {
       Number.isSafeInteger(detail.free_ram_mb)&&detail.free_ram_mb>=0&&detail.free_ram_mb<=1048576&&
       Number.isSafeInteger(detail.required_ram_mb)&&detail.required_ram_mb>=1024&&detail.required_ram_mb<=65536
       ?' RAM libre mesurée : '+detail.free_ram_mb+' Mio ; minimum requis : '+detail.required_ram_mb+' Mio.':'';
-    return wait('Calcul local en attente : '+reason+extra+update+resource+ramDetail,true);
+    const cpuDetail=reason==='PC_CPU_BUSY'&&detail&&typeof detail==='object'&&!Array.isArray(detail)&&
+      typeof detail.cpu_percent==='number'&&Number.isFinite(detail.cpu_percent)&&detail.cpu_percent>=0&&detail.cpu_percent<=100&&
+      detail.threshold_percent===70
+      ?' CPU mesuré : '+detail.cpu_percent+' % ; seuil de priorité : 70 %.':'';
+    return wait('Calcul local en attente : '+reason+extra+update+resource+ramDetail+cpuDetail,true);
   }
   if(admission?.local_readiness!=='READY'||admission.runtime_enabled!==true||
      admission.local_runtime_enabled!==true)

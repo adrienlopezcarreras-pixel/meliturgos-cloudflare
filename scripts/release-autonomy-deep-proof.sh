@@ -899,7 +899,14 @@ const ramReasonDetail=d.local_readiness==='WAIT'&&reason==='INSUFFICIENT_FREE_RA
  Number.isSafeInteger(d.reason_detail.free_ram_mb)&&d.reason_detail.free_ram_mb>=0&&d.reason_detail.free_ram_mb<=1048576&&
  Number.isSafeInteger(d.reason_detail.required_ram_mb)&&d.reason_detail.required_ram_mb>=1024&&d.reason_detail.required_ram_mb<=65536
  ? {free_ram_mb:d.reason_detail.free_ram_mb,required_ram_mb:d.reason_detail.required_ram_mb}:null;
-const reason_detail=lightReasonDetail??ramReasonDetail;
+// Only disclose measured CPU and the fixed 70% Companion priority threshold
+// for the exact PC_CPU_BUSY code. Reject every other shape or threshold.
+const cpuReasonDetail=d.local_readiness==='WAIT'&&reason==='PC_CPU_BUSY'&&
+ d.reason_detail&&typeof d.reason_detail==='object'&&!Array.isArray(d.reason_detail)&&
+ typeof d.reason_detail.cpu_percent==='number'&&Number.isFinite(d.reason_detail.cpu_percent)&&
+ d.reason_detail.cpu_percent>=0&&d.reason_detail.cpu_percent<=100&&d.reason_detail.threshold_percent===70
+ ? {cpu_percent:d.reason_detail.cpu_percent,threshold_percent:70}:null;
+const reason_detail=lightReasonDetail??ramReasonDetail??cpuReasonDetail;
 console.log(JSON.stringify({proof:'MAX2_LOCAL_ADMISSION_METADATA',state:d.local_readiness,reason,reason_detail,
  mode_selected:d.mode_selected===true,mode_marker_scope:'REQUEST_ENV_ONLY',runtime_enabled:d.runtime_enabled===true,
  local_runtime_enabled:d.local_runtime_enabled===true,production_readiness:false}));
