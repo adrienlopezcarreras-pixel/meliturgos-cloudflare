@@ -212,3 +212,35 @@ test('lessons from lost contracts are given to the assessor and the writer', asy
   assert.equal(prompts.length,2);
   for(const p of prompts)assert.match(p,/LEÇONS DE TES CONTRATS PERDUS[\s\S]*exemple chiffré/);
 });
+
+test('incomplete or malformed autonomy assessments never draft or queue a mission and are reported as rejected', async t => {
+  const valid = {eligible:true,confidenceBps:9500,category:'writing',requiresHuman:false,
+    requiresPhysicalWorld:false,requiresSecrets:false,requestsUnsafeAction:false};
+  for (const [label, patch] of [
+    ['human requirement omitted',{requiresHuman:undefined}],
+    ['physical requirement omitted',{requiresPhysicalWorld:undefined}],
+    ['human requirement string',{requiresHuman:'false'}],
+    ['physical requirement null',{requiresPhysicalWorld:null}],
+    ['confidence string',{confidenceBps:'9500'}],
+    ['confidence outside range',{confidenceBps:10001}],
+    ['confidence rounded across threshold',{confidenceBps:8999.9}],
+    ['unsafe action',{requestsUnsafeAction:true}],
+  ]) await t.test(label, async t => {
+    const db=sqliteD1({maintenanceFence:true});
+    t.after(()=>db.close());
+    let drafts=0, submissions=0;
+    const env={DB:db,AI:{async run(_model,input){
+      if(input.messages[0].content.startsWith('Tu es MEL WORK')){drafts++;return sseStream(['unexpected']);}
+      return {response:JSON.stringify({...valid,...patch})};
+    }}};
+    const events=await readEvents(streamDirectWork({env,now:()=>NOW,autonomous:true,
+      fetchImpl:async()=>Response.json({tasks:[task('unknown',2_000_000,0)]}),
+      queueSubmission:async()=>{submissions++;return {status:'QUEUED'};},
+    }));
+    assert.equal(events.at(-1)?.result?.status,'NO_ELIGIBLE_MISSION',JSON.stringify(events));
+    assert.equal(drafts,0);
+    assert.equal(submissions,0);
+    assert.ok(events.some(e=>e.type==='step'&&e.text.includes('→ écartée')));
+    assert.ok(!events.some(e=>e.type==='step'&&e.text.includes('→ faisable seule')));
+  });
+});
