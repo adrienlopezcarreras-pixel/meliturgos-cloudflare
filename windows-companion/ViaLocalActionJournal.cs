@@ -1432,6 +1432,9 @@ internal sealed class ViaLocalImmediateActionSequenceGuard
             if(tryOnce==null||after!=null||terminalReceiptDigest!=null)
                 throw new InvalidOperationException("IMMEDIATE_V2_TERMINAL_RECEIPT_BIND_STATE");
             receipt.Canonical(lastJournalRevision);
+            // Go V97 sends the verified receipt's EvidenceSHA256 in AFTER.
+            if(receiptSha256!=receipt.EvidenceSha256)
+                throw new InvalidOperationException("IMMEDIATE_V2_TERMINAL_EVIDENCE_DIGEST_MISMATCH");
             if(receipt.Outcome!="completed"||receipt.NeverAdmitted||
                 receipt.Challenge!=tryOnce.Challenge||receipt.ActionId!=tryOnce.ActionId||
                 receipt.Attempt!=tryOnce.Attempt||receipt.PayloadSha256!=tryOnce.PayloadSha256||
