@@ -121,6 +121,21 @@ internal static class ViaLocalActionJournalSmoke
             ViaLocalImmediateActionRequestV2.PipeName!=@"\\.\pipe\VIA.Companion.LocalActionReceipt.v1",
             "IMMEDIATE_V2_PIPE_DEDICATED");
         Check(parsed.Phase=="BEFORE"&&parsed.Challenge==before.Challenge,"IMMEDIATE_V2_WIRE_ROUNDTRIP");
+
+        parsed.RequireAuthenticatedPeer(42,1,134000000000000000L,H('4'),H('5'),H('6'));
+        Check(true,"IMMEDIATE_V2_AUTHENTICATED_PEER_BINDING_MATCH");
+        Reject(()=>parsed.RequireAuthenticatedPeer(43,1,134000000000000000L,H('4'),H('5'),H('6')),
+            "IMMEDIATE_V2_AUTHENTICATED_PID_MISMATCH");
+        Reject(()=>parsed.RequireAuthenticatedPeer(42,2,134000000000000000L,H('4'),H('5'),H('6')),
+            "IMMEDIATE_V2_AUTHENTICATED_SESSION_MISMATCH");
+        Reject(()=>parsed.RequireAuthenticatedPeer(42,1,134000000000000001L,H('4'),H('5'),H('6')),
+            "IMMEDIATE_V2_AUTHENTICATED_CREATION_MISMATCH");
+        Reject(()=>parsed.RequireAuthenticatedPeer(42,1,134000000000000000L,H('9'),H('5'),H('6')),
+            "IMMEDIATE_V2_AUTHENTICATED_CLIENT_PIN_MISMATCH");
+        Reject(()=>parsed.RequireAuthenticatedPeer(42,1,134000000000000000L,H('4'),H('9'),H('6')),
+            "IMMEDIATE_V2_AUTHENTICATED_NATIVE_PIN_MISMATCH");
+        Reject(()=>parsed.RequireAuthenticatedPeer(42,1,134000000000000000L,H('4'),H('5'),H('9')),
+            "IMMEDIATE_V2_AUTHENTICATED_ENGINE_PIN_MISMATCH");
         string wire=Encoding.ASCII.GetString(beforeFrame);
         Reject(()=>ViaLocalImmediateActionRequestV2.ParseFrame(Encoding.ASCII.GetBytes(wire.Replace("\"phase\":\"BEFORE\"","\"phase\":\"BEFORE\",\"phase\":\"BEFORE\""))),"IMMEDIATE_V2_WIRE_DUPLICATE");
         Reject(()=>ViaLocalImmediateActionRequestV2.ParseFrame(Encoding.ASCII.GetBytes(wire.Replace("}\n",",\"command\":\"x\"}\n"))),"IMMEDIATE_V2_WIRE_UNKNOWN_FIELD");
