@@ -19,6 +19,24 @@ test('connector catalog is declarative, unique and stores only secret references
   }
 });
 
+test('Google and Microsoft connector catalog entries resolve OAuth through encrypted vault clients', () => {
+  for (const id of ['gmail','google-calendar','google-tasks','google-drive','google-contacts']) {
+    const row = connectorDefinitions.find(item => item.id === id);
+    assert.ok(row, 'missing ' + id);
+    assert.equal(row.oauth_connector_id, id);
+    assert.ok(row.secret_references.includes('GOOGLE_OAUTH_CLIENT_ID'));
+    assert.ok(row.secret_references.includes('GOOGLE_OAUTH_CLIENT_SECRET'));
+    assert.equal(row.secret_references.some(name => /ACCESS_TOKEN/.test(name)), false);
+  }
+  for (const id of ['outlook','onedrive']) {
+    const row = connectorDefinitions.find(item => item.id === id);
+    assert.ok(row, 'missing ' + id);
+    assert.ok(row.secret_references.includes('MICROSOFT_OAUTH_CLIENT_ID'));
+    assert.ok(row.secret_references.includes('MICROSOFT_OAUTH_CLIENT_SECRET'));
+    assert.equal(row.secret_references.some(name => /ACCESS_TOKEN/.test(name)), false);
+  }
+});
+
 test('connector execution stays fail-closed until an authorized bus adapter is supplied', async () => {
   const runner=new ModuleRunner({});
   await assert.rejects(()=>runner.run('gmail.messages.read',{}),/MODULE_EXECUTOR_UNCONFIGURED/);
