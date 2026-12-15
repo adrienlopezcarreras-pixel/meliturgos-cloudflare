@@ -42,7 +42,11 @@ function Update-DefenderSignatures {
             $detail = ([string]$_.Exception.Message) + ' ' + ([string]$_.FullyQualifiedErrorId)
             $transient = $detail -match '(?i)provider load failure|RPC server is unavailable|0x80041013|0x800706ba'
             if (-not $transient) {
-                Write-Warning 'WINDOWS_DEFENDER_SIGNATURE_UPDATE_FAILED_UNCLASSIFIED'
+                $hresult = '0x{0:X8}' -f ([int64]$_.Exception.HResult -band 0xffffffffL)
+                $exceptionType = [string]$_.Exception.GetType().FullName
+                $fullyQualifiedId = ([string]$_.FullyQualifiedErrorId -replace '[^A-Za-z0-9_.-]', '_')
+                if ($fullyQualifiedId.Length -gt 120) { $fullyQualifiedId = $fullyQualifiedId.Substring(0,120) }
+                Write-Warning ("WINDOWS_DEFENDER_SIGNATURE_UPDATE_FAILED_UNCLASSIFIED HRESULT=$hresult TYPE=$exceptionType FQID=$fullyQualifiedId")
                 return $false
             }
             if ($attempt -ge 3) {
