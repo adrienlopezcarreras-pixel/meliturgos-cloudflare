@@ -8,7 +8,6 @@ on:
       - 'wrangler.companion-auth.jsonc'
       - 'scripts/check-companion-auth-deploy.mjs'
       - 'scripts/check-companion-capability-discovery.mjs'
-      - 'scripts/ci/main-authenticated-proof-plan.mjs'
       - 'scripts/check-capability-resource-stage.mjs'
       - 'scripts/check-companion-powershell-discovery.mjs'
       - 'scripts/check-companion-resource-stage.mjs'
