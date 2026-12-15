@@ -5,7 +5,8 @@ export const definition = Object.freeze({
   "auth_type": "OAUTH2",
   "probe": "https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=1",
   "secret_references": [
-    "GOOGLE_CALENDAR_ACCESS_TOKEN"
+    "GOOGLE_OAUTH_CLIENT_ID",
+    "GOOGLE_OAUTH_CLIENT_SECRET"
   ],
   "capabilities": [
     "calendar.events.read",
@@ -13,6 +14,7 @@ export const definition = Object.freeze({
     "calendar.events.update",
     "calendar.events.delete"
   ],
+  "oauth_connector_id": "google-calendar",
   "oauth_scopes": {
     "read": "https://www.googleapis.com/auth/calendar.events.readonly",
     "write": "https://www.googleapis.com/auth/calendar.events"
