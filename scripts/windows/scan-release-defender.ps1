@@ -30,6 +30,40 @@ function Get-DefenderComputerStatus {
     throw 'WINDOWS_DEFENDER_STATUS_PROVIDER_UNAVAILABLE'
 }
 
+# Retry only known transient Defender provider/RPC failures. An unknown
+# update error is not retried; the caller still enforces the <=24h signature
+# freshness rule before allowing either scan.
+function Update-DefenderSignatures {
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        try {
+            Update-MpSignature -ErrorAction Stop | Out-Null
+            return $true
+        } catch {
+            $detail = ([string]$_.Exception.Message) + ' ' + ([string]$_.FullyQualifiedErrorId)
+            $transient = $detail -match '(?i)provider load failure|RPC server is unavailable|0x80041013|0x800706ba'
+            if (-not $transient) {
+                Write-Warning 'WINDOWS_DEFENDER_SIGNATURE_UPDATE_FAILED_UNCLASSIFIED'
+                return $false
+            }
+            if ($attempt -ge 3) {
+                Write-Warning 'WINDOWS_DEFENDER_SIGNATURE_UPDATE_RETRIES_EXHAUSTED'
+                return $false
+            }
+            Write-Warning ("WINDOWS_DEFENDER_SIGNATURE_UPDATE_RETRY:" + $attempt)
+            Start-Sleep -Seconds 2
+            $recovered = Get-DefenderComputerStatus
+            if ($recovered.AMServiceEnabled -ne $true -or
+                $recovered.AntivirusEnabled -ne $true -or
+                $recovered.AntispywareEnabled -ne $true -or
+                $recovered.RealTimeProtectionEnabled -ne $true -or
+                $recovered.OnAccessProtectionEnabled -ne $true) {
+                throw 'WINDOWS_DEFENDER_PROTECTION_NOT_FULLY_ENABLED'
+            }
+        }
+    }
+    return $false
+}
+
 function Get-FileInventory([string]$Root) {
     $rootPath = [IO.Path]::GetFullPath($Root).TrimEnd('\')
     $files = @(Get-ChildItem -LiteralPath $rootPath -File -Recurse -Force | Sort-Object FullName)
@@ -181,14 +215,8 @@ if ($before.AMServiceEnabled -ne $true -or $before.AntivirusEnabled -ne $true -o
     throw 'WINDOWS_DEFENDER_PROTECTION_NOT_FULLY_ENABLED'
 }
 
-$signatureUpdateSucceeded = $true
-try {
-    Update-MpSignature -ErrorAction Stop | Out-Null
-} catch {
-    # GitHub-hosted Windows images can have a healthy Defender service but a
-    # transient signature-update RPC failure. Do not waive freshness: read the
-    # installed signature below and accept the cache only when it is <=24h old.
-    $signatureUpdateSucceeded = $false
+$signatureUpdateSucceeded = Update-DefenderSignatures
+if (-not $signatureUpdateSucceeded) {
     Write-Warning 'WINDOWS_DEFENDER_SIGNATURE_UPDATE_FAILED; requiring fresh installed signatures'
 }
 $status = Get-DefenderComputerStatus
