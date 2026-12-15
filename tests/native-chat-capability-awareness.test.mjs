@@ -327,3 +327,37 @@ test('native chat preserves completed receipts when all configured inference att
   assert.match(payload.text,/RECEIPT_AFTER_AI_FAILURE/);
   assert.match(payload.text,/synthèse IA est indisponible/);
 });
+
+test('voice inference failure preserves both success and failure receipts without disguising ordinary chat errors', async () => {
+  const {handleNativeChat} = await import('../src/api/native-chat.js');
+  const env = {AI:{async run() {
+    throw Object.assign(new Error('FIXTURE_PROVIDER_DOWN'),{code:'FIXTURE_PROVIDER_DOWN'});
+  }}};
+  const voice = {input_source:'voice-browser-recognition',voice_reply:true};
+  const send = async (body) => {
+    const response = await handleNativeChat(new Request('https://mel.test/api/chat',{
+      method:'POST', headers:{'content-type':'application/json'},
+      body:JSON.stringify({...body,use_companion_compute:false}),
+    }),env,{authorized:true});
+    return {status:response.status,payload:await response.json()};
+  };
+  const success = await send({...voice,text:'Utilise la compétence echo',
+    capability:{id:'echo',input:{value:'VOICE_RECEIPT_FIXTURE'}}});
+  assert.equal(success.status,200,JSON.stringify(success.payload));
+  assert.equal(success.payload.analysis_error,'VOICE_CHAT_TIMEOUT');
+  assert.equal(success.payload.analysis_available,false);
+  assert.equal(success.payload.tool_results[0].status,'SUCCEEDED');
+  assert.match(success.payload.text,/VOICE_RECEIPT_FIXTURE/);
+  const failure = await send({...voice,text:'Test de validation',
+    capability:{id:'echo',input:{wrong:'bad'}}});
+  assert.equal(failure.status,502,JSON.stringify(failure.payload));
+  assert.equal(failure.payload.ok,false);
+  assert.equal(failure.payload.tool_results[0].status,'FAILED');
+  assert.equal(failure.payload.analysis_available,false);
+  const ordinaryVoice = await send({...voice,text:'Bonjour'});
+  assert.equal(ordinaryVoice.status,504);
+  assert.equal(ordinaryVoice.payload.code,'VOICE_CHAT_TIMEOUT');
+  const ordinaryText = await send({text:'Bonjour'});
+  assert.equal(ordinaryText.status,503);
+  assert.equal(ordinaryText.payload.code,'CHAT_INFERENCE_FAILED');
+});
