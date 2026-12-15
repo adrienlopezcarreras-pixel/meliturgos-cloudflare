@@ -556,7 +556,7 @@ test('one-click MAX2 rejects a stale or missing observed control before launch p
 });
 
 
-test('isolated preview explicitly runs the MAX2-only supervised lane without changing production flags', async () => {
+test('preview resume configuration selects MAX2-only and preserves production runtime flags', async () => {
   const config = JSON.parse(await readFile(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));
   const preview = config.env.preview.vars;
   const production = config.vars;
