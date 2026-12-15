@@ -163,17 +163,33 @@ if ($before.AMServiceEnabled -ne $true -or $before.AntivirusEnabled -ne $true -o
     throw 'WINDOWS_DEFENDER_PROTECTION_NOT_FULLY_ENABLED'
 }
 
-Update-MpSignature -ErrorAction Stop | Out-Null
+$signatureUpdateSucceeded = $true
+try {
+    Update-MpSignature -ErrorAction Stop | Out-Null
+} catch {
+    # GitHub-hosted Windows images can have a healthy Defender service but a
+    # transient signature-update RPC failure. Do not waive freshness: read the
+    # installed signature below and accept the cache only when it is <=24h old.
+    $signatureUpdateSucceeded = $false
+    Write-Warning 'WINDOWS_DEFENDER_SIGNATURE_UPDATE_FAILED; requiring fresh installed signatures'
+}
 $status = Get-MpComputerStatus -ErrorAction Stop
 $signatureUpdated = $status.AntivirusSignatureLastUpdated
-if ($null -eq $signatureUpdated -or
-    [string]::IsNullOrWhiteSpace([string]$status.AntivirusSignatureVersion) -or
-    $status.AntivirusSignatureAge -gt 1 -or
-    $signatureUpdated.ToUniversalTime() -lt [DateTime]::UtcNow.AddHours(-24) -or
-    $status.AMServiceEnabled -ne $true -or $status.AntivirusEnabled -ne $true -or
-    $status.AntispywareEnabled -ne $true -or $status.RealTimeProtectionEnabled -ne $true -or
-    $status.OnAccessProtectionEnabled -ne $true) {
+$signatureCurrent = $null -ne $signatureUpdated -and
+    -not [string]::IsNullOrWhiteSpace([string]$status.AntivirusSignatureVersion) -and
+    $status.AntivirusSignatureAge -le 1 -and
+    $signatureUpdated.ToUniversalTime() -ge [DateTime]::UtcNow.AddHours(-24) -and
+    $status.AMServiceEnabled -eq $true -and $status.AntivirusEnabled -eq $true -and
+    $status.AntispywareEnabled -eq $true -and $status.RealTimeProtectionEnabled -eq $true -and
+    $status.OnAccessProtectionEnabled -eq $true
+if (-not $signatureCurrent) {
+    if (-not $signatureUpdateSucceeded) {
+        throw 'WINDOWS_DEFENDER_SIGNATURE_UPDATE_FAILED_AND_SIGNATURE_NOT_CURRENT'
+    }
     throw 'WINDOWS_DEFENDER_SIGNATURE_OR_PROTECTION_NOT_CURRENT'
+}
+if (-not $signatureUpdateSucceeded) {
+    Write-Host 'WINDOWS_DEFENDER_CACHED_SIGNATURE_ACCEPTED_WITHIN_24H'
 }
 
 $scanResults = @()
