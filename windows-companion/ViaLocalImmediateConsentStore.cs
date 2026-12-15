@@ -458,31 +458,53 @@ internal sealed class ViaLocalImmediateConsentStore : IDisposable
         finally{store.Dispose();}
     }
 
+    // The instance method consumes this exact opened store. It deliberately
+    // retains the mutex and store inside ConsentLease on the calling thread.
     internal ConsentLease AcquireCurrentConsent(string melDirectory,string device,
         ViaLocalOnDemandActivation.Target target,ViaLocalOnDemandActivation.Preparation preparation,
         long now,string expectedPreparedContext)
     {
-        var store=OpenInternal(melDirectory,device,false);
-        if(!store.WaitGate(5000)){store.Dispose();throw new IOException("LOCAL_CONSENT_BUSY");}
+        CheckAlive();
+        string expectedRoot=ConsentRoot(melDirectory);
+        if(!String.Equals(expectedRoot,root,StringComparison.OrdinalIgnoreCase)||
+            !String.Equals(device,deviceId,StringComparison.Ordinal))
+            throw new InvalidOperationException("LOCAL_CONSENT_STORE_BINDING");
+        if(!WaitGate(5000))throw new IOException("LOCAL_CONSENT_BUSY");
         bool handed=false;
         try {
             long admittedNow=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            LedgerRecord last=CurrentRecord(store.ReadLedgerSnapshot());
+            LedgerRecord last=CurrentRecord(ReadLedgerSnapshot());
             if(last.Event!="APPROVE"||last.Expires<=admittedNow)
                 throw new InvalidOperationException("LOCAL_CONSENT_NOT_CURRENT");
-            var consent=store.ToConsent(last);
-            ViaLocalOnDemandActivation.CheckPrepared(target,preparation,consent,store.ownerHash,
-                store.deviceHash,last.ConsentRevision,admittedNow,expectedPreparedContext);
-            store.AppendRecord(NewEvent("CONSUME",last.ApprovalId,last.OwnerHash,last.DeviceHash,last.ActionId,
+            var consent=ToConsent(last);
+            ViaLocalOnDemandActivation.CheckPrepared(target,preparation,consent,ownerHash,
+                deviceHash,last.ConsentRevision,admittedNow,expectedPreparedContext);
+            AppendRecord(NewEvent("CONSUME",last.ApprovalId,last.OwnerHash,last.DeviceHash,last.ActionId,
                 last.Attempt,last.PayloadHash,last.TargetHash,last.ClientHash,last.NativeHash,last.EngineHash,
                 last.Approved,last.Expires,admittedNow,last.ConsentRevision));
-            LedgerRecord terminal=CurrentRecord(store.ReadLedgerSnapshot());
+            LedgerRecord terminal=CurrentRecord(ReadLedgerSnapshot());
             Require(terminal.Event=="CONSUME"&&terminal.ApprovalId==last.ApprovalId,
                 "LOCAL_CONSENT_CONSUME_READBACK");
             handed=true;
-            return new ConsentLease(store,consent,last.ConsentRevision,terminal.StoreRevision);
+            return new ConsentLease(this,consent,last.ConsentRevision,terminal.StoreRevision);
         } finally {
-            if(!handed){store.ReleaseGate();store.Dispose();}
+            if(!handed)ReleaseGate();
+        }
+    }
+
+    // Typed factory for the authenticated native producer. The returned lease
+    // owns the exact opened store and mutex until Dispose on this same thread.
+    // On every pre-admission failure, the store is disposed and no lease escapes.
+    internal static ConsentLease AcquireCurrent(string melDirectory,string device,
+        ViaLocalOnDemandActivation.Target target,ViaLocalOnDemandActivation.Preparation preparation,
+        long now,string expectedPreparedContext)
+    {
+        var store=OpenInternal(melDirectory,device,false);
+        try {
+            return store.AcquireCurrentConsent(melDirectory,device,target,preparation,now,expectedPreparedContext);
+        } catch {
+            store.Dispose();
+            throw;
         }
     }
 
