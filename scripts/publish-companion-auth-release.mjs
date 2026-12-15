@@ -124,7 +124,7 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
     const inspect=async()=>{
       const snapshot=await inspectAuthRefresh(template,{...creds,
         expectedPowerShell:stageCapabilityBus||stagePowerShell,
-        expectedCapabilityOAuth:stageCapabilityBus});
+        expectedCapabilityOAuth:false});
       if(snapshot.previousVersion!==process.env.AUTH_PREPARED_VERSION)
         throw fail('AUTH_REFRESH_BASELINE_CHANGED');
       // Compare only with the serving version before upload. A staged candidate
