@@ -909,6 +909,17 @@ internal static class ViaLocalActionJournalSmoke
             // original engine handle/thread and selects revisions internally.
             string unprovisionedDir=Path.Combine(root,"producer-unprovisioned");
             Directory.CreateDirectory(unprovisionedDir);
+            // A read-only original lane must be rejected before creating any
+            // DPAPI identity directory or durable producer ledger.
+            string readonlyLane=Path.Combine(root,"producer-readonly.lane-lock");
+            File.WriteAllBytes(readonlyLane,new byte[]{0});
+            string readonlyStore=Path.Combine(root,"producer-readonly-store");
+            using(var readOnly=new FileStream(readonlyLane,FileMode.Open,FileAccess.Read,FileShare.None)) {
+                Reject(()=>ProvisionProducerStoreFixture(readonlyStore,readonlyLane,"fixture-readonly-device",H('1'),H('2'),'9',readOnly),
+                    "PRODUCER_READONLY_LANE_REFUSED_BEFORE_CREATE");
+                Check(!Directory.Exists(readonlyStore)&&!File.Exists(readonlyStore),
+                    "PRODUCER_READONLY_LANE_NO_STORE_MUTATION");
+            }
             string producerDir=Path.Combine(root,"producer-evidence");
             const string producerDevice="fixture-producer-device";
             ViaLocalActionJournal producerJournal=null;
