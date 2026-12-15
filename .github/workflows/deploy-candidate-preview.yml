@@ -639,24 +639,41 @@ jobs:
           AUTH="Authorization: Bearer ${MEL_PREVIEW_PASSWORD}"
           rm -f preview-ui-surfaces.txt
 
+          fetch_readonly() {
+            local path="$1" body="$2" status curl_exit=0
+            printf 'CHECK PREVIEW %s\n' "$path"
+            status="$(curl --show-error --silent --max-time 45 \
+              --header "$AUTH" --output "$body" --write-out '%{http_code}' "$BASE_URL$path")" || curl_exit=$?
+            if [ "$curl_exit" -ne 0 ]; then
+              printf 'PREVIEW_TRANSPORT_ERROR path=%s curl_exit=%s http=%s\n' "$path" "$curl_exit" "$status" >&2
+              return "$curl_exit"
+            fi
+            case "$status" in
+              2??) ;;
+              *) printf 'PREVIEW_HTTP_ERROR path=%s http=%s\n' "$path" "$status" >&2; return 22 ;;
+            esac
+          }
+
           check_surface() {
-            path="$1"; marker="$2"
+            local path="$1" marker="$2" body
             body="$(mktemp)"
-            status="$(curl --fail-with-body --show-error --silent --max-time 45 \
-              --header "$AUTH" --output "$body" --write-out '%{http_code}' "$BASE_URL$path")"
-            case "$status" in 2??) ;; *) echo "HTTP_${status}:$path"; exit 22 ;; esac
-            grep -Fq "$marker" "$body"
+            if ! fetch_readonly "$path" "$body"; then rm -f "$body"; return 22; fi
+            if ! grep -Fq "$marker" "$body"; then
+              printf 'PREVIEW_MARKER_MISSING path=%s\n' "$path" >&2
+              rm -f "$body"; return 22
+            fi
             printf 'OK SURFACE %s marker=%s\n' "$path" "$marker" >> preview-ui-surfaces.txt
             rm -f "$body"
           }
 
           check_json() {
-            path="$1"
+            local path="$1" body
             body="$(mktemp)"
-            status="$(curl --fail-with-body --show-error --silent --max-time 45 \
-              --header "$AUTH" --output "$body" --write-out '%{http_code}' "$BASE_URL$path")"
-            case "$status" in 2??) ;; *) echo "HTTP_${status}:$path"; cat "$body"; exit 22 ;; esac
-            node -e "JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'))" "$body"
+            if ! fetch_readonly "$path" "$body"; then rm -f "$body"; return 22; fi
+            if ! node -e "try { JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')) } catch { process.exit(1) }" "$body"; then
+              printf 'PREVIEW_JSON_INVALID path=%s\n' "$path" >&2
+              rm -f "$body"; return 22
+            fi
             printf 'OK JSON %s\n' "$path" >> preview-ui-surfaces.txt
             rm -f "$body"
           }
@@ -1775,13 +1792,44 @@ jobs:
         if: ${{ always() && steps.preview_autonomy_proof.outputs.enabled == 'true' && steps.preview_autonomy_proof.outcome != 'skipped' }}
         shell: bash
         run: |
+          set -euo pipefail
           BASE_URL="https://meliturgos-preview.adrien-lopezcarreras.workers.dev"
-          curl --show-error --silent --max-time 30 \
-            --header "Authorization: Bearer ${MEL_PREVIEW_PASSWORD}" \
+          AUTH="Authorization: Bearer ${MEL_PREVIEW_PASSWORD}"
+          STATE_FILE="$(mktemp)"
+          trap 'rm -f "$STATE_FILE"' EXIT
+          read_pause_state() {
+            curl --fail --show-error --silent --max-time 30 \
+              --header "$AUTH" \
+              --output "$STATE_FILE" \
+              "$BASE_URL/api/gen2/autonomy/state?view=launch" || return $?
+            node - "$STATE_FILE" <<'NODE'
+          const fs=require('fs');
+          const d=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
+          if(d?.ok!==true||d.runtime_configuration?.deployed_sha!==process.env.GITHUB_SHA)
+            throw new Error('PREVIEW_PAUSE_SHA_UNVERIFIED');
+          if(typeof d.control?.paused!=='boolean') throw new Error('PREVIEW_PAUSE_STATE_UNVERIFIED');
+          console.log(d.control.paused?'paused':'active');
+          NODE
+          }
+          BEFORE="$(read_pause_state)"
+          if [ "$BEFORE" = "paused" ]; then
+            echo "PREVIEW_PAUSE_ALREADY_VERIFIED"
+            exit 0
+          fi
+          # A lost POST response is ambiguous. Never retry a mutation; read state.
+          PAUSE_EXIT=0
+          curl --fail --show-error --silent --max-time 30 \
+            --header "$AUTH" \
             --header "content-type: application/json" \
             --data '{"reason":"preview-proof-complete"}' \
-            "$BASE_URL/api/gen2/autonomy/pause" \
-            > /dev/null || true
+            --output /dev/null \
+            "$BASE_URL/api/gen2/autonomy/pause" || PAUSE_EXIT=$?
+          AFTER="$(read_pause_state)"
+          if [ "$AFTER" != "paused" ]; then
+            echo "PREVIEW_PAUSE_NOT_VERIFIED (curl exit ${PAUSE_EXIT})"
+            exit 22
+          fi
+          echo "PREVIEW_PAUSE_VERIFIED (curl exit ${PAUSE_EXIT})"
 
       - name: Verify production still responds
         shell: bash
