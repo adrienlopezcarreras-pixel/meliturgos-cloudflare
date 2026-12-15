@@ -8,8 +8,13 @@ export const definition = Object.freeze({
     "GOOGLE_CONTACTS_ACCESS_TOKEN"
   ],
   "capabilities": [
+    "contacts.list",
+    "contacts.search",
     "contacts.read"
-  ]
+  ],
+  "oauth_scopes": {
+    "read": "https://www.googleapis.com/auth/contacts.readonly"
+  }
 });
-// TODO implement bounded read adapter via CapabilityBus; OAuth grant is external.
+// Runtime execution is registered through CapabilityBus and resolves owner OAuth tokens from the encrypted D1 vault.
 export const createConnector = options => new Connector(definition,options);
