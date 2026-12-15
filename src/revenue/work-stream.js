@@ -117,7 +117,7 @@ const ASSESS_SYSTEM = [
   'Réponds UNIQUEMENT par un objet JSON :',
   'Les canaux de publication réellement disponibles pour MEL sont donnés dans le message (ses propres comptes). Si l’offre accepte un de ces canaux (« Medium ou dev.to », « X ou Bluesky »…), la publication n’exige PAS d’humain. Une image demandée peut être générée par MEL si « image » est disponible.',
   '{"eligible":bool,"confidenceBps":0-10000,"category":"…","deliverable":"text|code|html","needsPublicUrl":bool,"publishTargets":["devto|bluesky|mel_page"],"needsImage":bool,"language":"en|fr","requiresHuman":bool,"requiresPhysicalWorld":bool,"requiresSecrets":bool,"requestsUnsafeAction":bool,"needsResearch":bool,"researchQuery":"…","missingCapability":"…","reason":"…"}',
-  'eligible = MEL peut produire et remettre un livrable qui répond vraiment à l’offre. deliverable = forme du livrable. needsPublicUrl = l’offre demande un lien public (MEL le fournit elle-même avec sa page publique).',
+  'eligible = MEL peut produire et remettre un livrable qui répond vraiment à l’offre. deliverable = forme du livrable. needsPublicUrl = l’offre demande un lien public (MEL le fournit elle-même avec sa page publique). publishTargets = uniquement les canaux effectivement requis et disponibles ; si plusieurs canaux sont des alternatives, choisis un seul canal disponible.',
   'requiresHuman = UNIQUEMENT si une étape exige une personne ou un compte qui n’est pas celui de MEL (voir la liste ci-dessus). Écrire du code, créer une page ou publier sur le site de MEL ne demande PAS d’humain.',
   'requiresSecrets = clés privées, mots de passe, KYC. requestsUnsafeAction = envoyer des fonds, spam, faux avis, contenu trompeur, violer des règles.',
   'confidenceBps = ta confiance dans cette classification. reason = une phrase en français.',
@@ -252,7 +252,12 @@ export async function publishDeliverable({ env, mission, assessment, output, cha
   let socialUrl = null;
   let articleMeta = null;
   try {
+    // Reject missing required channels before any external publication or image generation.
+    if (targets.has('devto') && (channels?.devto !== true || html)) throw new Error('REQUIRED_DEVTO_UNAVAILABLE');
+    if (targets.has('bluesky') && channels?.bluesky !== true) throw new Error('REQUIRED_BLUESKY_UNAVAILABLE');
+    if (assessment?.needsImage === true && channels?.image !== true) throw new Error('REQUIRED_IMAGE_UNAVAILABLE');
     const meta = (targets.size || assessment?.needsImage) ? await publicationMeta(env, output.content, mission?.description) : null;
+    if (assessment?.needsImage === true && (typeof meta?.image_prompt !== 'string' || !meta.image_prompt.trim())) throw new Error('REQUIRED_IMAGE_PROMPT_MISSING');
     const missionDisclosure = output.requiredDisclosure || null;
     articleMeta = meta;
     const english = assessment?.language !== 'fr';
@@ -269,7 +274,7 @@ export async function publishDeliverable({ env, mission, assessment, output, cha
       links.push('Article dev.to : ' + main);
       step('Publié sur dev.to : ' + main);
     }
-    if (!main && (wantsPage || targets.has('bluesky'))) {
+    if (targets.has('mel_page') || Boolean(html) || (!main && (wantsPage || targets.has('bluesky')))) {
       const content = image && !html ? '![' + (meta?.title || '') + '](' + image.url + ')\n\n' + output.content : output.content;
       main = (await publishWork(env, { taskId: mission.id, title: meta?.title || title(mission), content, origin })).url;
       links.push('Lien public : ' + main);

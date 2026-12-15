@@ -101,3 +101,47 @@ test('publishing pipeline success: image generated, dev.to article and Bluesky p
   assert.match(out.content, /Post Bluesky : https:\/\/bsky\.app\/profile\/mel\.bsky\.social\/post\/3kabc/);
   assert.equal(stored.length, 1);
 });
+
+test('required missing publication channels or image block hand-in before external actions', async t => {
+  for (const [label,assessment,channels,content] of [
+    ['devto unavailable',{publishTargets:['devto']},{devto:false},'Article.'],
+    ['bluesky unavailable',{publishTargets:['bluesky']},{bluesky:false},'Article.'],
+    ['image unavailable',{publishTargets:['devto'],needsImage:true},{devto:true,image:false},'Article.'],
+    ['HTML cannot be delivered on devto',{publishTargets:['devto']},{devto:true},'<!doctype html><html><body>Demo</body></html>'],
+  ]) await t.test(label,async()=>{
+    let calls=0;
+    const steps=[];
+    await assert.rejects(publishDeliverable({
+      env:{AI:{run:async()=>{calls++;throw Error('unexpected inference');}}},
+      mission:{id:'fixture',description:'Publication exercise'},assessment,channels,output:{content},
+      step:s=>steps.push(s),deps:{fetchImpl:async()=>{calls++;throw Error('unexpected publication');}},
+    }),/WORK_SOLVER_OUTPUT_INVALID/);
+    assert.equal(calls,0);
+    assert.ok(steps.some(s=>s.includes('Publication impossible')));
+  });
+});
+
+test('missing required image prompt does not silently publish an incomplete deliverable', async()=>{
+  let externalCalls=0;
+  await assert.rejects(publishDeliverable({
+    env:{AI:{run:async()=>({response:'{"title":"Article"}'})}},
+    mission:{id:'fixture',description:'Publication exercise'},assessment:{publishTargets:['devto'],needsImage:true},
+    channels:{devto:true,image:true},output:{content:'Article.'},
+    deps:{fetchImpl:async()=>{externalCalls++;throw Error('unexpected publication');}},
+  }),/WORK_SOLVER_OUTPUT_INVALID/);
+  assert.equal(externalCalls,0);
+});
+
+test('an explicitly requested MEL page is not omitted when devto also succeeds', async()=>{
+  const vaults=memoryVault();
+  const env={...env0(),DB:sqliteD1(),MEL_PUBLIC_ORIGIN:'https://mel.test',
+    AI:{run:async()=>({response:'{"title":"Article"}'})}};
+  await saveChannelCredential(env,'devto',{api_key:'AbCdEfGhIjKlMnOpQrSt'},{vaults});
+  const out=await publishDeliverable({
+    env,mission:{id:'fixture',description:'Publish on both channels'},assessment:{publishTargets:['devto','mel_page']},
+    output:{content:'# Article\n\nText.'},channels:{devto:true},
+    deps:{vaults,fetchImpl:async()=>Response.json({url:'https://dev.to/mel/article'},{status:201})},
+  });
+  assert.match(out.content,/Article dev\.to : https:\/\/dev\.to\/mel\/article/);
+  assert.match(out.content,/Lien public : https:\/\/mel\.test\/p\/[a-z0-9]{12}/);
+});
