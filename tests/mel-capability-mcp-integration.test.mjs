@@ -27,6 +27,7 @@ const identity = (scopes = ['companion:status', MEL_CAPABILITY_MCP_SCOPE]) =>
 function fixture() {
   const bus = new CapabilityBus();
   let called = 0;
+  let writeCalled = 0;
   let receivedContext = null;
   bus.discover({
     id: 'files.read', name: 'Read files', category: 'files', version: '1.0.0', provider: 'core',
@@ -40,8 +41,8 @@ function fixture() {
     output_schema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'], additionalProperties: false },
     risk: 'HIGH', permissions: ['files.write'], health: 'HEALTHY', enabled: true,
     approval: { required: true, scope: 'files.write.approve' }
-  }, async () => ({ ok: true }));
-  return { bus, called: () => called, context: () => receivedContext };
+  }, async () => { writeCalled++; return { ok: true }; });
+  return { bus, called: () => called, writeCalled: () => writeCalled, context: () => receivedContext };
 }
 
 test('general capability MCP rejects disabled HTTP/OAuth flags before authentication', async () => {
@@ -118,7 +119,8 @@ test('MCP caller-supplied approval headers cannot self-approve protected capabil
     assert.equal(body.result.isError, true);
     assert.match(body.result.content[0].text, /EXPLICIT_APPROVAL_REQUIRED/);
   }
-  assert.equal(f.called(), 0, 'approval-gated handler must never execute from a client-supplied header');
+  assert.equal(f.called(), 0);
+  assert.equal(f.writeCalled(), 0, 'approval-gated handler must never execute from a client-supplied header');
 });
 
 test('Cloudflare OAuth verifier requires exact resource, owner, expiry and both status/full scopes', async () => {
