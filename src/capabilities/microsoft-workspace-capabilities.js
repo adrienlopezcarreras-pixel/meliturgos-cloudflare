@@ -122,13 +122,16 @@ export function registerMicrosoftWorkspaceCapabilities(bus, {
   resolveAccessToken = null,
 } = {}) {
   if (!bus || typeof bus.discover !== 'function') throw new TypeError('CAPABILITY_BUS_REQUIRED');
-  const mailRuntime = resolveAccessToken ? null : createMailOAuthRuntime({
-    providerId: 'microsoft',
-    env,
-    fetcher: fetchImpl,
+  let mailRuntime = null;
+  const resolveToken = resolveAccessToken || ((connectorId, context) => {
+    if (!env?.DB) throw capError('MICROSOFT_OAUTH_DB_REQUIRED', 503);
+    if (!mailRuntime) mailRuntime = createMailOAuthRuntime({
+      providerId: 'microsoft',
+      env,
+      fetcher: fetchImpl,
+    });
+    return mailRuntime.accessTokenResolver(connectorId, context);
   });
-  const resolveToken = resolveAccessToken || ((connectorId, context) =>
-    mailRuntime.accessTokenResolver(connectorId, context));
   const ownerFor = context => text(context?.owner || env.MELITURGOS_USER, 'OAUTH_OWNER_REQUIRED', 200);
   const tokenFor = async (connectorId, context) => {
     const token = String(await resolveToken(connectorId, {
