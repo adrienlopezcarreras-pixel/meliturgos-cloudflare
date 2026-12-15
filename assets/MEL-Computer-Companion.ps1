@@ -6666,19 +6666,17 @@ function Seal-ViaLocalImmediatePreflight([System.Collections.IDictionary]$Fields
 # fields, is the source of the signed READY. The authenticated host must
 # independently verify live peer, consent, target, binary pins and STOP.
 # This helper never acquires the lane or admits an action.
-function Get-ViaLocalImmediateReadyAttestation([string]$NativeNonce,$NativeSequence,$NativeRequest,$NativeConsent,
-    [string]$OwnerHash,[string]$DeviceHash,[long]$CurrentRevision,
+function Get-ViaLocalImmediateReadyAttestation([string]$NativeNonce,$NativeSequence,$NativeRequest,
     [string]$ApprovedClientHash,[string]$AttestationX,[string]$AttestationY,
     [string]$ReceiptX,[string]$ReceiptY,[string]$StatusX,[string]$StatusY) {
   $state=Get-ViaLocalPreflightState $NativeNonce
   if ($null -eq $state.binding -or $state.ready_attempted -isnot [bool] -or $state.ready_attempted) { throw 'VIA_IMMEDIATE_READY_STATE' }
   $state.ready_attempted=$true
   try {
-    if ($null -eq $NativeSequence -or $null -eq $NativeRequest -or $null -eq $NativeConsent) { throw 'VIA_IMMEDIATE_READY_ARGUMENT' }
+    if ($null -eq $NativeSequence -or $null -eq $NativeRequest) { throw 'VIA_IMMEDIATE_READY_ARGUMENT' }
     $type=$NativeSequence.GetType()
     if ($type.FullName -cne 'ViaLocalImmediateActionSequenceGuard' -or
-        $NativeRequest.GetType() -ne $type.Assembly.GetType('ViaLocalImmediateActionRequestV2',$true) -or
-        $NativeConsent.GetType() -ne $type.Assembly.GetType('ViaLocalOnDemandActivation+Consent',$true)) { throw 'VIA_IMMEDIATE_READY_TYPE' }
+        $NativeRequest.GetType() -ne $type.Assembly.GetType('ViaLocalImmediateActionRequestV2',$true)) { throw 'VIA_IMMEDIATE_READY_TYPE' }
     $binding=Get-ViaLocalImmediateActivationBinding $state.binding.fields $NativeNonce
     if ($binding.payload_sha256 -cne $state.binding.payload_sha256 -or $binding.target_sha256 -cne $state.binding.target_sha256 -or
         $binding.context_sha256 -cne $state.binding.context_sha256 -or $binding.fields.client_sha256 -cne $ApprovedClientHash) { throw 'VIA_IMMEDIATE_READY_BINDING' }
@@ -6686,14 +6684,13 @@ function Get-ViaLocalImmediateReadyAttestation([string]$NativeNonce,$NativeSeque
     if ([long]$binding.fields.observed_unix_ms -gt $now -or [long]$binding.fields.valid_until_unix_ms -le $now) { throw 'VIA_IMMEDIATE_READY_EXPIRED' }
     $directory=[IO.Path]::GetFullPath($MelDir)
     if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($script:ResultJournal)) -ine $directory) { throw 'VIA_IMMEDIATE_READY_PATH' }
-    $sign=$type.GetMethod('SignPreparedBeforeReady',[Reflection.BindingFlags]'Instance,NonPublic,Public')
+    $sign=$type.GetMethod('SignPreparedBeforeReadyFromStore',[Reflection.BindingFlags]'Instance,NonPublic,Public')
     if ($null -eq $sign) { throw 'VIA_IMMEDIATE_READY_METHOD' }
-    $arguments=New-Object 'object[]' 15
+    $arguments=New-Object 'object[]' 12
     $arguments[0]=$NativeRequest;$arguments[1]=[string[]]@($binding.fields.Values);$arguments[2]=$NativeNonce
-    $arguments[3]=$NativeConsent;$arguments[4]=$OwnerHash;$arguments[5]=$DeviceHash;$arguments[6]=$CurrentRevision
-    $arguments[7]=$directory;$arguments[8]=$ApprovedClientHash
-    $arguments[9]=$AttestationX;$arguments[10]=$AttestationY;$arguments[11]=$ReceiptX;$arguments[12]=$ReceiptY
-    $arguments[13]=$StatusX;$arguments[14]=$StatusY
+    $arguments[3]=$directory;$arguments[4]=[string]$ComputerId;$arguments[5]=$ApprovedClientHash
+    $arguments[6]=$AttestationX;$arguments[7]=$AttestationY;$arguments[8]=$ReceiptX;$arguments[9]=$ReceiptY
+    $arguments[10]=$StatusX;$arguments[11]=$StatusY
     for ($i=0;$i -lt $arguments.Length;$i++) {
       if ($null -ne $arguments[$i]) { $arguments[$i]=$arguments[$i].PSObject.BaseObject }
     }
