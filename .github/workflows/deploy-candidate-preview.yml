@@ -1800,6 +1800,24 @@ jobs:
             "${BASE_URL}/api/teacher/pending" \
             --output gen2-42-teacher-pending.raw.json
 
+          # A previous watch may have been explicitly refused by the occupied
+          # autonomy lane. After a successful completion and an empty pending
+          # list, make one fresh observation/admission, never replay a lost POST.
+          RECHECK="$(node .github/scripts/gen2-42-watch-recheck.mjs capability-watch-run.json gen2-42-autonomy-tick.raw.json gen2-42-teacher-pending.raw.json)"
+          if [ "$RECHECK" = "RECHECK" ]; then
+            echo "GEN2_42_RECHECK_AFTER_CONFIRMED_COMPLETION"
+            curl --fail-with-body --show-error --silent --max-time 240 \
+              --header "Authorization: Bearer ${MEL_PREVIEW_PASSWORD}" \
+              --header "content-type: application/json" \
+              --data '{"force":true,"wait":true,"heartbeat":true}' \
+              "${BASE_URL}/api/mel/capability-watch/run" \
+              --output gen2-42-watch-recheck.raw.json
+            node -e 'const p=require("./gen2-42-watch-recheck.raw.json");if(p.ok!==true||p.result?.status!=="RAN")process.exit(1)'
+            curl --fail-with-body --show-error --silent --max-time 60 \
+              "${BASE_URL}/api/teacher/pending" \
+              --output gen2-42-teacher-pending.raw.json
+            rm -f gen2-42-watch-recheck.raw.json
+          fi
           node .github/scripts/gen2-42-teacher-rebase-proof.mjs
           rm -f gen2-42-autonomy-tick.raw.json gen2-42-teacher-pending.raw.json
 
