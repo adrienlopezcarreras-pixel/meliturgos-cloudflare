@@ -57,6 +57,7 @@ export const uiPaths = [
   "tests/windows/companion-permission-center-controls.ps1",
   "scripts/mel-dev-bridge.mjs",
   "windows-companion/MEL-Companion.cs",
+  "windows-companion/ViaLocalImmediateConsentStore.cs",
   "tests/windows-companion-unattended-access.ps1",
   "tests/windows/companion-engine-watchdog.ps1",
   "tests/windows/companion-system-exec-liveness-smoke.ps1",
