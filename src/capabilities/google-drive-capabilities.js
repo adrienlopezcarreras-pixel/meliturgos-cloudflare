@@ -16,6 +16,21 @@ function capError(code, status = 502) {
   return error;
 }
 
+function responseError(code, method = 'GET') {
+  return Object.assign(capError(code + '_INVALID_RESPONSE'), {
+    retryable: method === 'GET', action_may_have_run: method !== 'GET',
+  });
+}
+
+function requireFileIdentity(file, code, method = 'GET', expected = null) {
+  if (!file || typeof file !== 'object' || Array.isArray(file)
+      || typeof file.id !== 'string' || !file.id.trim()
+      || (expected !== null && file.id !== expected)) {
+    throw responseError(code, method);
+  }
+  return file;
+}
+
 function text(value, code, max = 4000, { required = true } = {}) {
   const normalized = String(value ?? '').trim();
   if (required && !normalized) throw capError(code, 400);
@@ -47,7 +62,7 @@ function collectionPage(body, max, code) {
   }
   const all = body.files ?? [];
   const files = all.slice(0, max);
-  if (files.some(row => !row || typeof row !== 'object' || Array.isArray(row))) {
+  if (files.some(row => !row || typeof row !== 'object' || Array.isArray(row) || typeof row.id !== 'string' || !row.id.trim())) {
     throw capError(code + '_INVALID_RESPONSE', 502);
   }
   const next = body.nextPageToken || '';
@@ -149,10 +164,11 @@ async function request(fetchImpl, token, url, {
   if (responseType === 'text') {
     return boundedText(response);
   }
-  const raw = await response.text();
-  if (!raw.trim()) return {};
-  try { return JSON.parse(raw); }
-  catch { throw capError(code + '_INVALID_RESPONSE', 502); }
+  try {
+    const raw = await response.text();
+    if (!raw.trim()) return {};
+    return JSON.parse(raw);
+  } catch { throw responseError(code, method); }
 }
 
 async function requestRaw(fetchImpl, token, url, {
@@ -199,10 +215,11 @@ async function requestRaw(fetchImpl, token, url, {
     throw capError(code, response.status >= 400 && response.status < 600 ? response.status : 502);
   }
   if (response.status === 204) return {};
-  const raw = await response.text();
-  if (!raw.trim()) return {};
-  try { return JSON.parse(raw); }
-  catch { throw capError(code + '_INVALID_RESPONSE', 502); }
+  try {
+    const raw = await response.text();
+    if (!raw.trim()) return {};
+    return JSON.parse(raw);
+  } catch { throw responseError(code, method); }
 }
 
 function register(bus, record, execute, healthcheck = null) {
@@ -359,6 +376,7 @@ export function registerGoogleDriveCapabilities(bus, {
     const metadata = await request(fetchImpl, token,
       DRIVE_API + '/files/' + id + '?fields=id,name,mimeType,modifiedTime,size,webViewLink,parents,trashed',
       { code: 'GOOGLE_DRIVE_READ_FAILED', signal: context?.signal });
+    requireFileIdentity(metadata, 'GOOGLE_DRIVE_READ_FAILED', 'GET', String(input.file_id).trim());
     let content = null;
     let contentTruncated = false;
     let contentUnavailableReason = '';
@@ -477,7 +495,7 @@ export function registerGoogleDriveCapabilities(bus, {
         code: 'GOOGLE_DRIVE_CREATE_FAILED',
         signal: context?.signal,
       });
-      if (!created?.id) throw capError('GOOGLE_DRIVE_CREATE_ID_MISSING', 502);
+      requireFileIdentity(created, 'GOOGLE_DRIVE_CREATE_FAILED', 'POST');
       return { provider: 'google-drive-api', accepted: true, format: upload.format, file: created };
     }
 
@@ -489,7 +507,8 @@ export function registerGoogleDriveCapabilities(bus, {
       code: 'GOOGLE_DRIVE_CREATE_FAILED',
       signal: context?.signal,
     });
-    const id = encodeId(created?.id, 'GOOGLE_DRIVE_CREATE_ID_MISSING');
+    requireFileIdentity(created, 'GOOGLE_DRIVE_CREATE_FAILED', 'POST');
+    const id = encodeId(created.id, 'GOOGLE_DRIVE_CREATE_ID_MISSING');
     const uploaded = await requestRaw(fetchImpl, token,
       UPLOAD_API + '/files/' + id + '?uploadType=media&fields=id,name,mimeType,webViewLink',
       {
@@ -503,7 +522,7 @@ export function registerGoogleDriveCapabilities(bus, {
       provider: 'google-drive-api',
       accepted: true,
       format: upload.format,
-      file: uploaded?.id ? uploaded : created,
+      file: requireFileIdentity(uploaded, 'GOOGLE_DRIVE_UPLOAD_FAILED', 'PATCH', created.id),
     };
   });
 
@@ -533,6 +552,7 @@ export function registerGoogleDriveCapabilities(bus, {
     const metadata = await request(fetchImpl, token,
       DRIVE_API + '/files/' + id + '?fields=id,name,mimeType,modifiedTime,size,webViewLink,parents,trashed',
       { code: 'GOOGLE_DRIVE_UPDATE_READ_FAILED', signal: context?.signal });
+    requireFileIdentity(metadata, 'GOOGLE_DRIVE_UPDATE_READ_FAILED', 'GET', String(input.file_id).trim());
     const mimeType = String(metadata.mimeType || '').split(';', 1)[0].trim();
     if (!isTextWritableMime(mimeType) || mimeType.startsWith('application/vnd.google-apps.')) {
       throw capError('GOOGLE_DRIVE_UPDATE_TEXT_ONLY', 415);
@@ -552,7 +572,7 @@ export function registerGoogleDriveCapabilities(bus, {
     return {
       provider: 'google-drive-api',
       accepted: true,
-      file: updated?.id ? updated : metadata,
+      file: requireFileIdentity(updated, 'GOOGLE_DRIVE_UPDATE_FAILED', 'PATCH', String(input.file_id).trim()),
       access_scope: 'drive.file',
     };
   });
