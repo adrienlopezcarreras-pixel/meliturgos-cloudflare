@@ -556,7 +556,7 @@ test('Defender signature refresh retries only classified provider/RPC failures a
   assert.ok(start >= 0 && end > start, 'bounded signature updater must be present');
   const updater = scanner.slice(start, end);
   assert.match(updater, /for \(\$attempt = 1; \$attempt -le 3; \$attempt\+\+\)/);
-  assert.match(updater, /provider load failure\|RPC server is unavailable\|0x80041013\|0x800706ba/);
+  assert.match(updater, /provider load failure\|RPC server is unavailable\|0x80041013\|0x800706ba\|0x800706be/);
   assert.match(updater, /if \(-not \$transient\)/);
   assert.match(updater, /WINDOWS_DEFENDER_SIGNATURE_UPDATE_FAILED_UNCLASSIFIED HRESULT=\$hresult TYPE=\$exceptionType FQID=\$fullyQualifiedId/);
   assert.match(updater, /\$_.Exception.HResult/);
