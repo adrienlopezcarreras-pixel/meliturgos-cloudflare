@@ -2,8 +2,6 @@
 // Read-only, exhaustive ledger: source mappings are NOT runtime certifications.
 import { flattenRoadmap } from '../src/roadmap/master-roadmap.js';
 import { ROADMAP_PROOF_SOURCES } from '../src/roadmap/roadmap-truth.js';
-import { pathToFileURL } from 'node:url';
-import { resolve } from 'node:path';
 
 export function createCompleteEvidenceLedger(items = flattenRoadmap(), sources = ROADMAP_PROOF_SOURCES, runtimeTruth = null) {
   const runtimeAvailable = runtimeTruth?.available === true;
@@ -75,6 +73,14 @@ export function createCompleteEvidenceLedger(items = flattenRoadmap(), sources =
     items:rows,
   };
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  process.stdout.write(JSON.stringify(createCompleteEvidenceLedger(),null,2)+'\n');
+const cliEntry = globalThis.process?.argv?.[1];
+if (cliEntry) {
+  const normalized = String(cliEntry).replace(/\\/g, '/');
+  const absolute = normalized.startsWith('/') || /^[A-Za-z]:\//.test(normalized)
+    ? normalized
+    : `${String(globalThis.process.cwd()).replace(/\\/g, '/').replace(/\/$/, '')}/${normalized.replace(/^\.\//, '')}`;
+  const pathname = decodeURIComponent(new URL(import.meta.url).pathname).replace(/^\/([A-Za-z]:\/)/, '$1');
+  if (pathname === absolute) {
+    globalThis.process.stdout.write(JSON.stringify(createCompleteEvidenceLedger(), null, 2)+'\n');
+  }
 }
