@@ -15,7 +15,7 @@ This is a distinct, owner-authenticated MCP resource for the registered MEL Capa
 
 ## Execution
 
-The transport builds the permission set from the server-side CapabilityBus registry for the authenticated owner. It does not accept permissions from client arguments. Calls are delegated to the canonical MCP adapter and CapabilityBus.execute, retaining per-capability authorization, input/output schema validation, health checks, approval gates, idempotency and audit logging. Approval-gated tools still require their existing explicit capability approval; the OAuth scope itself does not bypass that gate.
+The transport builds the permission set from the server-side CapabilityBus registry for the authenticated owner. It does not accept permissions from client arguments. Calls are delegated to the canonical MCP adapter and CapabilityBus.execute, retaining per-capability authorization, input/output schema validation, health checks, approval gates, idempotency and audit logging. Approval-gated tools still require their existing explicit capability approval; the OAuth scope itself does not bypass that gate. The MCP bridge always supplies an empty `approvedCapabilities` list and ignores caller-supplied approval headers and tool arguments; these actions remain refused until separately approved through MEL's trusted owner workflow.
 
 Connector OAuth/API credentials are separate. A visible tool is not proof that its external provider has been connected or that its environment binding is present. Every connector must retain its own least-privilege scopes, health checks and explicit owner authorization. Missing credentials/bindings fail closed.
 
@@ -32,7 +32,7 @@ Before enabling either setting in a staging environment:
 2. Run focused MCP, OAuth, permission and full candidate CI tests.
 3. Enable the OAuth scope only in staging and complete a browser-bound consent using the correct owner account.
 4. Verify unauthorized, wrong-owner, expired, wrong-audience and status-only tokens are refused.
-5. Connect an MCP client using the exact resource URL and verify tools/list, a harmless read capability, an approval-gated write denial, and a separately approved write.
+5. Connect an MCP client using the exact resource URL and verify tools/list, a harmless read capability, and that an approval-gated write remains denied even with forged MCP headers; verify a separately approved write only through MEL's trusted owner workflow.
 6. Verify connector health and per-service OAuth scopes independently.
 7. Only then consider the HTTP resource flag. Production release remains governed by the canonical release workflow; no code change alone enables it.
 

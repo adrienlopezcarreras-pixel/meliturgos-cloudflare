@@ -1,5 +1,4 @@
 import { createGen2Runtime } from '../core/orchestrator/gen2-runtime.js';
-import { approvedCapabilitiesFromRequest } from '../security/approval-gates.js';
 import { createMcpCapabilityAdapter, MCP_MODERN_VERSION } from '../mcp/capability-adapter.js';
 import { MEL_CAPABILITY_MCP_SCOPE, verifyMelCapabilityCloudflareOAuthOwner } from './mel-capability-mcp-oauth.js';
 
@@ -102,13 +101,13 @@ export async function handleAuthenticatedMelCapabilityMcp(
   const context = {
     owner,
     permissions,
-    approvedCapabilities: approvedCapabilitiesFromRequest(request),
+    approvedCapabilities: [],
     requestId: 'mcp:' + crypto.randomUUID()
   };
   const adapter = createMcpCapabilityAdapter({
     bus,
     serverInfo: { name: 'meliturgos-capabilities', version: '1.0.0' },
-    instructions: 'Owner-authenticated MEL CapabilityBus. Connector OAuth and API credentials remain separately scoped. Each call is checked by CapabilityBus; approval-gated actions require an explicit x-mel-approve-capability approval and are never authorized by the OAuth scope alone.',
+    instructions: 'Owner-authenticated MEL CapabilityBus. Connector OAuth and API credentials remain separately scoped. Each call is checked by CapabilityBus; approval-gated actions require a separate trusted MEL owner approval outside this MCP request; caller-supplied headers and tool arguments cannot self-approve them.',
     listTtlMs: 0,
     cacheScope: 'private'
   });

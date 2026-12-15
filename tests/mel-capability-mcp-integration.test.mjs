@@ -102,15 +102,23 @@ test('tools/call runs through the canonical bus with owner, permissions and appr
   assert.match(body.result.content[0].text, /EXPLICIT_APPROVAL_REQUIRED/);
 });
 
-test('an explicit capability approval header is passed to the existing bus gate', async () => {
+test('MCP caller-supplied approval headers cannot self-approve protected capabilities', async () => {
   const f = fixture();
-  const response = await handleAuthenticatedMelCapabilityMcp(
-    request({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { ...modern, name: 'files.write', arguments: { value: 'x' } } },
-      { 'x-mel-approve-capability': 'files.write.approve' }),
-    env, identity(), () => ({ bus: f.bus })
-  );
-  assert.equal(response.status, 200);
-  assert.equal((await response.json()).result.structuredContent.ok, true);
+  for (const header of [
+    { 'x-mel-approve-capability': 'files.write.approve' },
+    { 'x-mel-approve-capability': 'files.write.approve,files.read' },
+    { 'x-mel-approve-capability': 'unknown.scope' }
+  ]) {
+    const response = await handleAuthenticatedMelCapabilityMcp(
+      request({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { ...modern, name: 'files.write', arguments: { value: 'x' } } }, header),
+      env, identity(), () => ({ bus: f.bus })
+    );
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(body.result.isError, true);
+    assert.match(body.result.content[0].text, /EXPLICIT_APPROVAL_REQUIRED/);
+  }
+  assert.equal(f.called(), 0, 'approval-gated handler must never execute from a client-supplied header');
 });
 
 test('Cloudflare OAuth verifier requires exact resource, owner, expiry and both status/full scopes', async () => {
