@@ -47,3 +47,25 @@ test('Gmail full read rejects mismatched identity', async () => {
   await assert.rejects(()=>f.bus.execute('gmail.messages.read',{message_id:'expected'},{owner:'adrien',permissions:['google.gmail.read']}),
     {code:'GMAIL_READ_FAILED_INVALID_RESPONSE',retryable:true,action_may_have_run:false});
 });
+
+test('Google writes preserve uncertain HTTP server and timeout outcomes', async () => {
+  for (const [id,input,permission,code] of cases) {
+    for (const status of [408,500,502,503,504]) {
+      const bus = new CapabilityBus();
+      let writes=0, fallbacks=0;
+      registerGoogleWorkspaceCapabilities(bus, {
+        resolveAccessToken: async () => 'fixture',
+        fetchImpl: async (url, init={}) => {
+          if ((init.method || 'GET') === 'GET') return json({id:'health',items:[]});
+          writes++;
+          return new Response(null,{status});
+        },
+        pipedreamRuntime: { async proxy() { fallbacks++; return {body:{id:'fallback'}}; } },
+      });
+      await assert.rejects(() => bus.execute(id,input,{owner:'adrien',permissions:[permission],approvedCapabilities:[id]}),
+        {code,retryable:false,action_may_have_run:true});
+      assert.equal(writes,1);
+      assert.equal(fallbacks,0);
+    }
+  }
+});

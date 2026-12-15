@@ -113,7 +113,14 @@ async function requestJson(fetchImpl, token, url, { method = 'GET', body, code =
   }
   if (!response.ok) {
     await response.body?.cancel?.();
-    throw error(code, response.status >= 400 && response.status < 600 ? response.status : 502);
+    const status = response.status >= 400 && response.status < 600 ? response.status : 502;
+    const failure = error(code, status);
+    // A server error or request timeout can arrive after an upstream write.
+    // Do not retry or select another transport when the outcome is uncertain.
+    if (method !== 'GET' && (status >= 500 || status === 408)) {
+      Object.assign(failure, { retryable: false, action_may_have_run: true });
+    }
+    throw failure;
   }
   if (response.status === 204) return {};
   try {
