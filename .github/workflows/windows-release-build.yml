@@ -1397,6 +1397,33 @@ jobs:
             if ($meta.source_sha -ne $env:GITHUB_SHA.ToLowerInvariant()) { throw 'WINDOWS_MAIN_PUBLISH_SHA_MISMATCH' }
           }
 
+      - name: Ensure Windows Defender real-time protection is operational
+        if: needs.contract.outputs.package == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Restore real-time protection on the ephemeral runner; never weaken
+          # protection or add exclusions. The subsequent scanner remains read-only.
+          Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction Stop
+          $deadline = [DateTime]::UtcNow.AddSeconds(30)
+          do {
+            $status = Get-MpComputerStatus -ErrorAction Stop
+            $state = [ordered]@{
+              AMServiceEnabled = [bool]$status.AMServiceEnabled
+              AntivirusEnabled = [bool]$status.AntivirusEnabled
+              AntispywareEnabled = [bool]$status.AntispywareEnabled
+              RealTimeProtectionEnabled = [bool]$status.RealTimeProtectionEnabled
+              OnAccessProtectionEnabled = [bool]$status.OnAccessProtectionEnabled
+            }
+            $ready = $status.AMServiceEnabled -eq $true -and
+              $status.AntivirusEnabled -eq $true -and $status.AntispywareEnabled -eq $true -and
+              $status.RealTimeProtectionEnabled -eq $true -and $status.OnAccessProtectionEnabled -eq $true
+            if ($ready) { break }
+            Start-Sleep -Seconds 2
+          } while ([DateTime]::UtcNow -lt $deadline)
+          Write-Host ('WINDOWS_DEFENDER_PROTECTION_STATE:' + (ConvertTo-Json -Compress -InputObject $state))
+          if (-not $ready) { throw 'WINDOWS_DEFENDER_PROTECTION_NOT_FULLY_ENABLED' }
+
       - name: Scan exact Windows release with operational Defender
         if: needs.contract.outputs.package == 'true'
         shell: pwsh
