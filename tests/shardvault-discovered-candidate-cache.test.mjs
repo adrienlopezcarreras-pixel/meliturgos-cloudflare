@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readDiscoveredCandidateCache,writeDiscoveredCandidateCache} from '../src/continuity/autonomous-repositories.js';
+import {readDiscoveredCandidateCache,writeDiscoveredCandidateCache,__autonomousTest} from '../src/continuity/autonomous-repositories.js';
 const master=new Uint8Array(32).fill(7),vault='cache-test';
 const candidate={id:'external-test',source:'https://feed.example.test/feed',urlTemplate:'https://storage.example.test/{objectId}',policyUrl:'https://storage.example.test/policy',method:'PUT',maxBytes:65536,expectedRetentionDays:120,policyReviewedAt:new Date().toISOString(),authMode:'none',anonymousWriteDeclared:true,publicReadDeclared:true,automationAllowedDeclared:true,freeDeclared:true,writeProbeAllowed:true,representativeVerifiedAt:new Date().toISOString(),representativeBytes:65536};
 function fixture(){let stored;return {env:{MEDIA_BUCKET:{async put(_k,v){stored=v;},async get(){return stored?{size:stored.length,text:async()=>stored}:null;}}},mutate(fn){stored=JSON.stringify(fn(JSON.parse(stored)));}};}
@@ -20,4 +20,30 @@ test('cache excludes configured, non-consenting and authenticated targets',async
  const f=fixture();
  await writeDiscoveredCandidateCache(f.env,master,vault,[{...candidate,source:'configured'},{...candidate,writeProbeAllowed:false},{...candidate,authMode:'token'}]);
  assert.deepEqual(await readDiscoveredCandidateCache(f.env,master,vault),[]);
+});
+
+test('full discovery fallback retains authenticated cached descriptions without shadowing fresh rows',async()=>{
+ const f=fixture(),now=Date.now();
+ await writeDiscoveredCandidateCache(f.env,master,vault,[candidate,{...candidate,id:'second'}],now);
+ const fresh={id:candidate.id,urlTemplate:'https://fresh.example.test/{objectId}'};
+ const accepted=[fresh];
+ __autonomousTest.appendCachedDiscoveryCandidates(accepted,await readDiscoveredCandidateCache(f.env,master,vault,now));
+ assert.deepEqual(accepted.map(c=>c.id),[candidate.id,'second']);
+ assert.equal(accepted[0],fresh);
+ assert.equal(accepted[1].representativeVerifiedAt,null);
+ assert.equal(accepted[1].representativeBytes,0);
+ const expired=[];
+ __autonomousTest.appendCachedDiscoveryCandidates(expired,await readDiscoveredCandidateCache(f.env,master,vault,now+86400001));
+ assert.deepEqual(expired,[]);
+});
+test('unrestricted generations rotate a larger probe pool without raising its budget',()=>{
+ const pool=Array.from({length:20},(_,i)=>i);
+ const batch=__autonomousTest.discoveryProbeBatch;
+ assert.deepEqual(batch(pool,14,0,1,true),pool.slice(0,14));
+ const second=batch(pool,14,0,2,true);
+ assert.equal(second.length,14);
+ assert.equal(new Set(second).size,14);
+ assert.deepEqual([...new Set([...batch(pool,14,0,1,true),...second])].sort((a,b)=>a-b),pool);
+ assert.deepEqual(batch(pool,4,3,7,false),pool.slice(3,7));
+ assert.deepEqual(batch(pool.slice(0,3),14,0,5,true),pool.slice(0,3));
 });

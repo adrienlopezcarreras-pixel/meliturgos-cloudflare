@@ -969,6 +969,23 @@ export async function readDiscoveredCandidateCache(env,master,vaultId,now=Date.n
   }catch{return [];}
 }
 
+function appendCachedDiscoveryCandidates(accepted,cached){
+  const knownIds=new Set(accepted.map(c=>c.id));
+  for(const candidate of cached){
+    if(knownIds.has(candidate.id))continue;
+    accepted.push(candidate);
+    knownIds.add(candidate.id);
+  }
+}
+
+// Rotate only unrestricted discovery. Explicit offsets remain deterministic
+// for bounded maintenance; wrapping keeps the probe budget unchanged.
+function discoveryProbeBatch(pool,limit,offset,generation,rotate){
+  if(!rotate||pool.length<=limit||offset!==0)return pool.slice(offset,offset+limit);
+  const start=((Math.max(1,Math.trunc(Number(generation)||1))-1)*limit)%pool.length;
+  return pool.slice(start,start+limit).concat(pool.slice(0,Math.max(0,start+limit-pool.length)));
+}
+
 async function loadCandidates(env,master,vaultId,{internetDiscovery=true}={}){
   const accepted=[],rejected=[];
   for(const raw of DOCUMENTED_CANDIDATES){
@@ -993,10 +1010,12 @@ async function loadCandidates(env,master,vaultId,{internetDiscovery=true}={}){
     internet=await discoverInternetSources(env,accepted,rejected);
     const discovered=accepted.slice(before);
     if(discovered.length)await writeDiscoveredCandidateCache(env,master,vaultId,discovered);
-  }else if(allowInternet){
-    const knownIds=new Set(accepted.map(c=>c.id));
-    for(const c of await readDiscoveredCandidateCache(env,master,vaultId))
-      if(!knownIds.has(c.id)){accepted.push(c);knownIds.add(c.id);}
+  }
+  // Full discovery can yield no fresh feeds (transport failures, rotation,
+  // or provider downtime). Preserve the same authenticated, TTL-bounded
+  // fallback used by bounded discovery; fresh/configured candidates win.
+  if(allowInternet){
+    appendCachedDiscoveryCandidates(accepted,await readDiscoveredCandidateCache(env,master,vaultId));
   }
   const byId=new Map();for(const c of accepted)byId.set(c.id,c);
   return {
@@ -1506,7 +1525,7 @@ export async function discoverAutonomousRepositories(env,{masterKey,vaultId,requ
         const br=bi<0?BOUNDED_PROVIDER_PRIORITY.length:bi;
         return ar-br||a.id.localeCompare(b.id);
       });
-  const probeBatch=probePool.slice(boundedProbeOffset,boundedProbeOffset+probeLimit);
+  const probeBatch=discoveryProbeBatch(probePool,probeLimit,boundedProbeOffset,loaded.generation,requestedProbeLimit==null&&internetDiscovery!==false);
   for(const c of probeBatch){try{probed.push(await probe(c,requiredBytes,policyMaxAgeDays,env));}catch(error){rejected.push({source:c.source,id:c.id,reason:String(error?.message||error)});}}
   const representativeProofs=await readRepresentativeProofs(env);
   const qualified=[];
@@ -1546,4 +1565,4 @@ export async function discoverAutonomousRepositories(env,{masterKey,vaultId,requ
   };
 }
 
-export const __autonomousTest = Object.freeze({ normalize, eligible, choose, parseCatalogLeads, validatePublicPolicy });
+export const __autonomousTest = Object.freeze({ normalize, eligible, choose, parseCatalogLeads, validatePublicPolicy, appendCachedDiscoveryCandidates, discoveryProbeBatch });
