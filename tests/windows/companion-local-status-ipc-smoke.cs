@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.IO.Pipes;
 using System.Text;
 using System.Diagnostics;
@@ -116,6 +117,22 @@ internal static class ViaLocalStatusIpcSmoke
         foreach(string outcome in new[]{"busy","unavailable","denied"})
             Check(!ViaImmediateAuthenticatedConnection.OutcomeContinues("TRY_ONCE",outcome),"IMMEDIATE_HOST_REFUSAL_TERMINAL_"+outcome);
         Check(!ViaImmediateAuthenticatedConnection.OutcomeContinues("AFTER","POST_OBSERVED"),"IMMEDIATE_HOST_AFTER_TERMINAL");
+        using(var receipt=CngKey.Create(CngAlgorithm.ECDsaP256))
+        using(var attestation=CngKey.Create(CngAlgorithm.ECDsaP256)) {
+            byte[] r=receipt.Export(CngKeyBlobFormat.EccPublicBlob),a=attestation.Export(CngKeyBlobFormat.EccPublicBlob);
+            string rx=Hex(r.Skip(8).Take(32).ToArray());
+            string ry=Hex(r.Skip(40).Take(32).ToArray());
+            string ax=Hex(a.Skip(8).Take(32).ToArray()),ay=Hex(a.Skip(40).Take(32).ToArray());
+            ViaLocalImmediateResponseFrame.RequireApprovedPins(rx,ry,ax,ay,7);
+            bool same=false,negative=false,malformed=false;
+            try {ViaLocalImmediateResponseFrame.RequireApprovedPins(rx,ry,rx,ry,7);}
+            catch(InvalidDataException) {same=true;}
+            try {ViaLocalImmediateResponseFrame.RequireApprovedPins(rx,ry,ax,ay,-1);}
+            catch(InvalidDataException) {negative=true;}
+            try {ViaLocalImmediateResponseFrame.RequireApprovedPins(rx,ry,"xyz",ay,7);}
+            catch(InvalidDataException) {malformed=true;}
+            Check(same&&negative&&malformed,"IMMEDIATE_PHASE_APPROVED_PINS_VALIDATION");
+        }
         long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var culture=System.Globalization.CultureInfo.InvariantCulture;
         string nonce=new string('a',32);
@@ -164,6 +181,36 @@ internal static class ViaLocalStatusIpcSmoke
                 try {host.ServeNext((c,g)=>called=true);}
                 catch(InvalidOperationException ex) {terminal=ex.Message=="IMMEDIATE_V2_LISTENER_HOST_STATE";}
                 Check(terminal&&!called,"IMMEDIATE_HOST_FAILURE_TERMINAL");
+            }
+            stop.Reset();
+            using(var host=new ViaImmediatePreparedListener(fields,nonce,8,stop,()=>true,
+                "fixture",1,pair.Item2.ClientHash,bound.NativeHash,bound.EngineHash)) {
+                bool called=false,missing=false,stopped=false,terminal=false;
+                Func<ViaLocalImmediateActionSequenceGuard,ViaLocalImmediateActionRequestV2,byte[]> handler=
+                    (g,r)=>{called=true;return null;};
+                try {host.ServeSequence(handler,null,handler,null,null,null,null,7);}
+                catch(InvalidOperationException ex) {missing=ex.Message=="IMMEDIATE_V2_LISTENER_HOST_STATE";}
+                Check(missing&&!called,"IMMEDIATE_PHASE_HANDLERS_REQUIRED");
+                stop.Set();
+                try {host.ServeSequence(handler,handler,handler,null,null,null,null,7);}
+                catch(InvalidOperationException ex) {stopped=ex.Message=="IMMEDIATE_V2_LISTENER_SCOPE";}
+                Check(stopped&&!called,"IMMEDIATE_PHASE_STOP_BEFORE_DISPATCH");
+                try {host.ServeSequence(handler,handler,handler,null,null,null,null,7);}
+                catch(InvalidOperationException ex) {terminal=ex.Message=="IMMEDIATE_V2_LISTENER_HOST_STATE";}
+                Check(terminal&&!called,"IMMEDIATE_PHASE_SEQUENCE_TERMINAL");
+            }
+            stop.Reset();
+            using(var host=new ViaImmediatePreparedListener(fields,nonce,8,stop,()=>true,
+                "fixture",1,pair.Item2.ClientHash,bound.NativeHash,bound.EngineHash)) {
+                bool called=false,rejected=false,terminal=false;
+                Func<ViaLocalImmediateActionSequenceGuard,ViaLocalImmediateActionRequestV2,byte[]> handler=
+                    (g,r)=>{called=true;return null;};
+                try {host.ServeSequence(handler,handler,handler,null,null,null,null,7);}
+                catch(InvalidDataException) {rejected=true;}
+                Check(rejected&&!called,"IMMEDIATE_PHASE_INVALID_PINS_BEFORE_DISPATCH");
+                try {host.ServeSequence(handler,handler,handler,null,null,null,null,7);}
+                catch(InvalidOperationException ex) {terminal=ex.Message=="IMMEDIATE_V2_LISTENER_HOST_STATE";}
+                Check(terminal&&!called,"IMMEDIATE_PHASE_INVALID_PINS_TERMINAL");
             }
         }
     }
