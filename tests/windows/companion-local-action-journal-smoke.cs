@@ -381,13 +381,12 @@ internal static class ViaLocalActionJournalSmoke
         t.CreationFiletime++;Reject(()=>verify(),"V2_REFUSES_REUSED_WINDOW_HANDLE");t.CreationFiletime--;
         b=verify();
         string dir=Path.Combine(root,"immediate-v2-fixture");
-        Directory.CreateDirectory(dir);
         string lane=Path.Combine(root,"immediate-v2-fixture.lane-lock");
-        var journal=new ViaLocalActionJournal(dir,lane,H('8'));
+        ViaLocalActionJournal journal=null;
         byte[] synthetic=Encoding.ASCII.GetBytes("SYNTHETIC V2 terminal observation; not a physical action");
         var q=new ViaLocalActionReceiptContract.Query(H('d'),b.ActionId,b.Attempt,b.PayloadHash,b.TargetHash,b.ContextHash);
         using(var held=OpenLane(lane)) {
-            journal.ProvisionProducerLedger(held); // new synthetic fixture only
+            journal=ProvisionProducerStoreFixture(dir,lane,"fixture-device",p.NativeHash,p.EngineHash,'8',held);
             string genesis=Snapshot(dir);
             Func<ViaLocalActionJournal.ProducerAdmission> begin=()=>ViaLocalActionJournal.ProducerAdmission.BeginPrepared(
                 journal,held,t,p,c,H('5'),H('6'),8,now,context);
@@ -452,9 +451,7 @@ internal static class ViaLocalActionJournalSmoke
             Check(calls==2&&Snapshot(dir)==committed,"V2_HISTORICAL_READ_ONLY_NO_REPLAY");
 
             string deniedDir=Path.Combine(root,"immediate-v2-denied-terminal");
-            Directory.CreateDirectory(deniedDir);
-            var deniedJournal=new ViaLocalActionJournal(deniedDir,lane,H('7'));
-            deniedJournal.ProvisionProducerLedger(held);
+            var deniedJournal=ProvisionProducerStoreFixture(deniedDir,lane,"fixture-device",p.NativeHash,p.EngineHash,'7',held);
             var denied=ViaLocalActionJournal.ProducerAdmission.BeginPreparedFields(deniedJournal,held,engineFields,p.Nonce,c,H('5'),H('6'),8,now,context);
             string pending=Snapshot(deniedDir);
             Reject(()=>denied.CompleteVerified(synthetic,(intent,bytes)=>false),"V2_COMPLETE_REFUSES_UNVERIFIED");
@@ -462,9 +459,7 @@ internal static class ViaLocalActionJournalSmoke
             Reject(()=>deniedJournal.PrepareProducerTerminal(q,b.NativeHash,b.EngineHash,77,1,now/1000),"V2_COMPLETE_REJECTION_NOT_TERMINAL");
             Check(pending==Snapshot(deniedDir),"V2_COMPLETE_REJECTION_PRESERVES_ADMISSION");
             string effectDir=Path.Combine(root,"immediate-v2-effect");
-            Directory.CreateDirectory(effectDir);
-            var effectJournal=new ViaLocalActionJournal(effectDir,lane,H('8'));
-            effectJournal.ProvisionProducerLedger(held);
+            var effectJournal=ProvisionProducerStoreFixture(effectDir,lane,"fixture-device",p.NativeHash,p.EngineHash,'6',held);
             var effect=ViaLocalActionJournal.ProducerAdmission.BeginPreparedFields(effectJournal,held,engineFields,p.Nonce,c,H('5'),H('6'),8,now,context);
             string[] after={"12345","42","43","1","134000000000000000",H('1'),H('2'),"1796820000400"};
             byte[] effectBytes=ViaLocalActivationEffect.Build(effect.Intent,engineFields,p.Nonce,1796820000200L,after);
@@ -547,9 +542,7 @@ internal static class ViaLocalActionJournalSmoke
                 effectSnapshot==Snapshot(effectDir),"V2_MARKER_VALID_AFTER_NEGATIVE_CASES");
 
             string failedEffectDir=Path.Combine(root,"immediate-v2-effect-failed");
-            Directory.CreateDirectory(failedEffectDir);
-            var failedEffectJournal=new ViaLocalActionJournal(failedEffectDir,lane,H('9'));
-            failedEffectJournal.ProvisionProducerLedger(held);
+            var failedEffectJournal=ProvisionProducerStoreFixture(failedEffectDir,lane,"fixture-device",p.NativeHash,p.EngineHash,'5',held);
             var failedEffect=ViaLocalActionJournal.ProducerAdmission.BeginPreparedFields(failedEffectJournal,held,engineFields,p.Nonce,c,H('5'),H('6'),8,now,context);
             string failedSnapshot=Snapshot(failedEffectDir);
             after[1]="43";
