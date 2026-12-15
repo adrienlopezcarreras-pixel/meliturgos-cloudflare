@@ -7,6 +7,7 @@ import { stableProductionVersionId } from './read-production-provenance.mjs';
 import { inspectAuthRefresh, inspectAuthVersion } from './prepare-companion-auth-release.mjs';
 import { dashboardGuard } from './companion-auth-dashboard.mjs';
 import { inspectPowerShellDiscovery } from './check-companion-powershell-discovery.mjs';
+import { inspectCapabilityDiscovery } from './check-companion-capability-discovery.mjs';
 
 const versionPattern=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const fail=code=>Object.assign(new Error(code),{code});
@@ -42,23 +43,37 @@ export function uploadedAuthVersion(output) {
 }
 
 export function authUploadManifest(config,dashboard){
-  const {powerShellFlagPresent,...manifest}=config;
+  const {powerShellFlagPresent,capabilityFlagPresent,...manifest}=config;
   const vars={...config.vars};
   if(powerShellFlagPresent===false && vars.COMPANION_MCP_POWERSHELL_ENABLED==='false')
     delete vars.COMPANION_MCP_POWERSHELL_ENABLED;
+  if(capabilityFlagPresent===false && vars.MEL_CAPABILITY_MCP_OAUTH_ENABLED==='false')
+    delete vars.MEL_CAPABILITY_MCP_OAUTH_ENABLED;
   return {...manifest,...dashboard,main:resolve(manifest.main),vars};
 }
 
-export async function publishAuthRefresh({inspect,discovery,upload,inspectCandidate,activate,active,verify,restore,stagePowerShell=false}) {
-  if(typeof stagePowerShell!=='boolean') throw fail('AUTH_STAGE_MODE_INVALID');
+export async function publishAuthRefresh({inspect,discovery,upload,inspectCandidate,activate,active,verify,restore,stagePowerShell=false,stageCapabilityBus=false}) {
+  if(typeof stagePowerShell!=='boolean'||typeof stageCapabilityBus!=='boolean'||(stagePowerShell&&stageCapabilityBus))
+    throw fail('AUTH_STAGE_MODE_INVALID');
   if(typeof inspectCandidate!=='function') throw fail('AUTH_CANDIDATE_INSPECTION_REQUIRED');
   const original=await inspect();
-  if(!versionPattern.test(original.previousVersion || '') || original.config?.vars?.COMPANION_MCP_POWERSHELL_ENABLED!=='false')
+  const vars=original.config?.vars||{};
+  if(!versionPattern.test(original.previousVersion || '')) throw fail('AUTH_REFRESH_BASELINE_INVALID');
+  if(stageCapabilityBus){
+    if(vars.COMPANION_MCP_POWERSHELL_ENABLED!=='true'||vars.MEL_CAPABILITY_MCP_OAUTH_ENABLED!=='false')
+      throw fail('AUTH_CAPABILITY_STAGE_BASELINE_INVALID');
+  }else if(vars.COMPANION_MCP_POWERSHELL_ENABLED!=='false'){
     throw fail('AUTH_REFRESH_BASELINE_INVALID');
+  }
   if(!(await discovery()).ok) throw fail('AUTH_DISCOVERY_BASELINE_FAILED');
-  const candidateConfig=stagePowerShell
-    ? {...original.config,...(Object.hasOwn(original.config,'powerShellFlagPresent')?{powerShellFlagPresent:true}:{}),vars:{...original.config.vars,COMPANION_MCP_POWERSHELL_ENABLED:'true'}}
-    : original.config;
+  let candidateConfig=original.config;
+  if(stagePowerShell){
+    candidateConfig={...original.config,...(Object.hasOwn(original.config,'powerShellFlagPresent')?{powerShellFlagPresent:true}:{}),
+      vars:{...original.config.vars,COMPANION_MCP_POWERSHELL_ENABLED:'true'}};
+  }else if(stageCapabilityBus){
+    candidateConfig={...original.config,capabilityFlagPresent:true,
+      vars:{...original.config.vars,COMPANION_MCP_POWERSHELL_ENABLED:'true',MEL_CAPABILITY_MCP_OAUTH_ENABLED:'true'}};
+  }
   const candidate=await upload(candidateConfig);
   if(!versionPattern.test(candidate || '') || candidate===original.previousVersion) throw fail('AUTH_CANDIDATE_INVALID');
   const uploadedConfig=await inspectCandidate(candidate,candidateConfig);
@@ -67,9 +82,11 @@ export async function publishAuthRefresh({inspect,discovery,upload,inspectCandid
   const before=await inspect();
   if(before.previousVersion!==original.previousVersion || !same(before.config,original.config))
     throw fail('AUTH_REFRESH_BASELINE_CHANGED');
-  // Recheck both public boundaries after upload, before any traffic change.
-  // The issuer may be stable while the resource is changed independently.
-  if(stagePowerShell && !(await discovery()).ok) throw fail('AUTH_STAGE_DISCOVERY_CHANGED');
+  // Recheck public metadata after upload before any traffic change. For the
+  // CapabilityBus stage, the resource endpoint remains closed and PowerShell
+  // plus desktop/control discovery must stay exactly as before.
+  if((stagePowerShell||stageCapabilityBus) && !(await discovery()).ok)
+    throw fail(stageCapabilityBus?'AUTH_CAPABILITY_STAGE_DISCOVERY_CHANGED':'AUTH_STAGE_DISCOVERY_CHANGED');
   try {
     await activate(candidate);
     await verify(candidate,candidateConfig);
@@ -90,9 +107,13 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   try {
     // Independent workflow checks also validate actor, exact main SHA and approval.
     const stageMode=process.env.AUTH_SCOPE_STAGE || 'false';
-    if(!['true','false'].includes(stageMode)) throw fail('AUTH_STAGE_MODE_INVALID');
+    const capabilityStage=process.env.AUTH_CAPABILITY_SCOPE_STAGE || 'false';
+    if(!['true','false'].includes(stageMode)||!['true','false'].includes(capabilityStage)||
+       (stageMode==='true'&&capabilityStage==='true')) throw fail('AUTH_STAGE_MODE_INVALID');
     const stagePowerShell=stageMode==='true';
-    const requiredApproval=stagePowerShell?'AUTH_POWERSHELL_SCOPE_APPROVED':'AUTH_REFRESH_APPROVED';
+    const stageCapabilityBus=capabilityStage==='true';
+    const requiredApproval=stageCapabilityBus?'AUTH_CAPABILITY_SCOPE_APPROVED':
+      stagePowerShell?'AUTH_POWERSHELL_SCOPE_APPROVED':'AUTH_REFRESH_APPROVED';
     if(process.env.AUTH_PUBLISH_APPROVAL!==requiredApproval ||
         !/^[a-f0-9]{40}$/.test(process.env.GITHUB_SHA || '') ||
         process.env.EXPECTED_SHA!==process.env.GITHUB_SHA) throw fail('AUTH_PUBLICATION_NOT_APPROVED');
@@ -101,7 +122,9 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
     const checkDashboard=dashboardGuard(creds);
     let dashboard;
     const inspect=async()=>{
-      const snapshot=await inspectAuthRefresh(template,creds);
+      const snapshot=await inspectAuthRefresh(template,{...creds,
+        expectedPowerShell:stageCapabilityBus,
+        expectedCapabilityOAuth:false});
       if(snapshot.previousVersion!==process.env.AUTH_PREPARED_VERSION)
         throw fail('AUTH_REFRESH_BASELINE_CHANGED');
       // Compare only with the serving version before upload. A staged candidate
@@ -109,7 +132,9 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
       dashboard=await checkDashboard(dashboard ? undefined : authUploadManifest(snapshot.config,{}).vars);
       return snapshot;
     };
-    const discovery=()=>inspectPowerShellDiscovery('disabled',globalThis.fetch,{requireDesktop:stagePowerShell});
+    const discovery=stageCapabilityBus
+      ? ()=>inspectCapabilityDiscovery('disabled',globalThis.fetch,{requirePowerShell:true})
+      : ()=>inspectPowerShellDiscovery('disabled',globalThis.fetch,{requireDesktop:stagePowerShell});
     const active=async()=>{
       const res=await fetch('https://api.cloudflare.com/client/v4/accounts/'+creds.accountId+'/workers/scripts/mel-companion-auth/deployments',{
         headers:{authorization:'Bearer '+creds.apiToken},redirect:'error',cache:'no-store',signal:AbortSignal.timeout(20000)});
@@ -129,7 +154,7 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
       }
     };
     const result=await publishAuthRefresh({
-      inspect,discovery,stagePowerShell,
+      inspect,discovery,stagePowerShell,stageCapabilityBus,
       upload:config=>{
         const manifest=authUploadManifest(config,dashboard);
         writeFileSync(configPath,JSON.stringify(manifest),{flag:'wx',mode:0o600});
@@ -144,16 +169,21 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
         try { receiptText=readFileSync(receipt,'utf8'); } catch { throw fail('AUTH_UPLOAD_RECEIPT_MISSING'); }
         try { return uploadedAuthVersion(receiptText); } catch { throw fail('AUTH_UPLOAD_RECEIPT_INVALID'); }
       },
-      inspectCandidate:(id,config)=>inspectAuthVersion(template,{...creds,versionId:id,expectedPowerShell:config.vars.COMPANION_MCP_POWERSHELL_ENABLED==='true'}),
+      inspectCandidate:(id,config)=>inspectAuthVersion(template,{...creds,versionId:id,
+        expectedPowerShell:config.vars.COMPANION_MCP_POWERSHELL_ENABLED==='true',
+        expectedCapabilityOAuth:config.vars.MEL_CAPABILITY_MCP_OAUTH_ENABLED==='true'}),
       activate:id=>run(['versions','deploy',id+'@100%','--config',configPath,'--yes']),
       active,
       verify:async(id,config)=>{
         for(let attempt=0;attempt<5;attempt++){
           try{
             const expectedPowerShell=config.vars.COMPANION_MCP_POWERSHELL_ENABLED==='true';
-            const live=await inspectAuthRefresh(template,{...creds,expectedPowerShell});
-            const mode=expectedPowerShell?'auth-only':'disabled';
-            if(live.previousVersion===id && same(live.config,config) && (await inspectPowerShellDiscovery(mode,globalThis.fetch,{requireDesktop:stagePowerShell})).ok) return;
+            const expectedCapabilityOAuth=config.vars.MEL_CAPABILITY_MCP_OAUTH_ENABLED==='true';
+            const live=await inspectAuthRefresh(template,{...creds,expectedPowerShell,expectedCapabilityOAuth});
+            const discoveryCheck=stageCapabilityBus
+              ? await inspectCapabilityDiscovery(expectedCapabilityOAuth?'auth-only':'disabled',globalThis.fetch,{requirePowerShell:true})
+              : await inspectPowerShellDiscovery(expectedPowerShell?'auth-only':'disabled',globalThis.fetch,{requireDesktop:stagePowerShell});
+            if(live.previousVersion===id && same(live.config,config) && discoveryCheck.ok) return;
           }catch{}
           if(attempt<4) await new Promise(resolve=>setTimeout(resolve,2000));
         }
@@ -161,7 +191,9 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
       },
       restore:id=>run(['rollback',id,'--config',configPath,'--message','Restore previous auth Worker after failed verification'])
     });
-    console.log(JSON.stringify({ok:true,previous_version:result.previousVersion,active_version:result.candidate,powershell_enabled:stagePowerShell,resource_powershell_enabled:false}));
+    console.log(JSON.stringify({ok:true,previous_version:result.previousVersion,active_version:result.candidate,
+      powershell_enabled:stageCapabilityBus||stagePowerShell,capability_oauth_enabled:stageCapabilityBus,
+      capability_resource_enabled:false,capability_resource_http_enabled:false,consent_verified:false,execution_verified:false}));
   }catch(error){
     console.error(error?.code && /^[A-Z0-9_]+$/.test(error.code)?error.code:'AUTH_PUBLICATION_FAILED');
     process.exitCode=1;

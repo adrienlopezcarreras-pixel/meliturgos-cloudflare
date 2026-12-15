@@ -1,0 +1,131 @@
+name: Companion CapabilityBus issuer-only scope stage
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/companion-auth-capability-scope-stage.yml'
+      - 'scripts/check-companion-capability-discovery.mjs'
+      - 'scripts/prepare-companion-auth-release.mjs'
+      - 'scripts/publish-companion-auth-release.mjs'
+      - 'tests/companion-auth-capability-stage.test.mjs'
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Exact current main SHA containing the reviewed issuer-only stage
+        required: true
+        type: string
+      approval:
+        description: Type AUTH_CAPABILITY_SCOPE_APPROVED to authorize the issuer-only scope stage
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mel-capabilitybus-issuer-only-stage
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install exact lockfile
+        run: npm ci
+      - name: Qualify CapabilityBus issuer-only stage and rollback contracts
+        run: |
+          node --check scripts/check-companion-capability-discovery.mjs
+          node --check scripts/prepare-companion-auth-release.mjs
+          node --check scripts/publish-companion-auth-release.mjs
+          node --test \
+            tests/companion-auth-capability-stage.test.mjs \
+            tests/companion-auth-bootstrap.test.mjs
+
+  issuer-only-stage:
+    needs: contract
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Require exact owner, current main and separate CapabilityBus approval
+        env:
+          APPROVAL: ${{ inputs.approval }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          OWNER: ${{ github.repository_owner }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REF" = refs/heads/main
+          test "$WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/companion-auth-capability-scope-stage.yml@refs/heads/main"
+          test "$GITHUB_ACTOR" = "$OWNER"
+          test "$TRIGGERING_ACTOR" = "$OWNER"
+          test "$APPROVAL" = AUTH_CAPABILITY_SCOPE_APPROVED
+          [[ "$EXPECTED_SHA" =~ ^[a-f0-9]{40}$ ]]
+          test "$EXPECTED_SHA" = "$GITHUB_SHA"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install exact lockfile
+        run: npm ci
+      - name: Verify the current issuer is disabled for CapabilityBus and PowerShell is preserved
+        run: |
+          set -euo pipefail
+          node scripts/check-companion-capability-discovery.mjs disabled
+      - name: Inspect exact serving auth version with PowerShell on and CapabilityBus off
+        id: baseline
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          EXPECTED_COMPANION_POWERSHELL: 'true'
+          EXPECTED_CAPABILITY_MCP_OAUTH: 'false'
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN"
+          test -n "$CLOUDFLARE_ACCOUNT_ID"
+          node scripts/prepare-companion-auth-release.mjs
+          test -s .companion-auth-release.json
+      - name: Compile exact issuer-only candidate without publishing
+        run: |
+          set -euo pipefail
+          npx wrangler deploy --dry-run --config .companion-auth-release.json --outdir /tmp/mel-capabilitybus-auth-dry-run >/dev/null
+          echo 'Issuer-only candidate bundle compiled. No production mutation has occurred in this step.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish only the CapabilityBus OAuth scope to the dedicated issuer
+        env:
+          AUTH_CAPABILITY_SCOPE_STAGE: 'true'
+          AUTH_PUBLISH_APPROVAL: ${{ inputs.approval }}
+          AUTH_PREPARED_VERSION: ${{ steps.baseline.outputs.previous_version }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          test -n "$AUTH_PREPARED_VERSION"
+          node scripts/publish-companion-auth-release.mjs
+      - name: Verify issuer advertises full scope while resource remains closed
+        run: |
+          set -euo pipefail
+          node scripts/check-companion-capability-discovery.mjs auth-only
+          echo 'Issuer-only CapabilityBus scope verified. Resource HTTP/OAuth flags remain unchanged and closed; no owner consent, MCP execution or provider mutation was performed.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove temporary auth configuration
+        if: always()
+        run: rm -f .companion-auth-release.json
