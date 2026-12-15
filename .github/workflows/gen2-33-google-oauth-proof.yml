@@ -36,6 +36,7 @@ jobs:
           node --test \
             tests/gen2/google-oauth-runtime.test.mjs \
             tests/gen2/google-workspace-agentic.test.mjs \
+            tests/gen2/google-contacts-capabilities.test.mjs \
             tests/gen2/oauth-google-runtime.test.mjs
 
   production-proof:
