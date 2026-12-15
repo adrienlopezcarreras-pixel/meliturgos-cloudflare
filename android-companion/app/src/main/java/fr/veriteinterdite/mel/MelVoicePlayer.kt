@@ -318,7 +318,7 @@ object MelVoicePlayer {
             }
         } finally {
             synchronized(lock) {
-                if (activeTts === tts) activeTts = null
+                if (playbackGeneration == myGeneration && activeTts === tts) activeTts = null
             }
         }
 
@@ -336,7 +336,9 @@ object MelVoicePlayer {
         val failure = AtomicReference<Throwable?>(null)
         main.post {
             try {
-                if (playbackGeneration != generation) throw MelPlaybackInterruptedException()
+                synchronized(lock) {
+                    if (playbackGeneration != generation || activeTts !== tts) throw MelPlaybackInterruptedException()
+                }
                 val available = tts.isLanguageAvailable(locale)
                 if (available == TextToSpeech.LANG_NOT_SUPPORTED ||
                     available == TextToSpeech.LANG_MISSING_DATA) {
@@ -362,8 +364,10 @@ object MelVoicePlayer {
                 ready.countDown()
             }
         }
-        if (!ready.await(5L, TimeUnit.SECONDS))
+        if (!ready.await(5L, TimeUnit.SECONDS)) {
+            cancelSystemVoiceGeneration(tts, generation)
             throw IllegalStateException("ANDROID_TTS_LANGUAGE_SELECTION_TIMEOUT")
+        }
         failure.get()?.let { throw it }
         if (playbackGeneration != generation) throw MelPlaybackInterruptedException()
     }
@@ -382,32 +386,35 @@ object MelVoicePlayer {
 
         main.post {
             try {
-                tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(id: String?) = Unit
-                    override fun onDone(id: String?) {
-                        if (id == utteranceId) done.countDown()
-                    }
-                    @Deprecated("Deprecated in Java")
-                    override fun onError(id: String?) {
-                        if (id == utteranceId) {
-                            playbackError.set(IllegalStateException("ANDROID_TTS_PLAYBACK_FAILED"))
-                            done.countDown()
+                synchronized(lock) {
+                    if (playbackGeneration != generation || activeTts !== tts) throw MelPlaybackInterruptedException()
+                    tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(id: String?) = Unit
+                        override fun onDone(id: String?) {
+                            if (id == utteranceId) done.countDown()
                         }
-                    }
-                    override fun onError(id: String?, errorCode: Int) {
-                        if (id == utteranceId) {
-                            playbackError.set(IllegalStateException("ANDROID_TTS_ERROR_$errorCode"))
-                            done.countDown()
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(id: String?) {
+                            if (id == utteranceId) {
+                                playbackError.set(IllegalStateException("ANDROID_TTS_PLAYBACK_FAILED"))
+                                done.countDown()
+                            }
                         }
+                        override fun onError(id: String?, errorCode: Int) {
+                            if (id == utteranceId) {
+                                playbackError.set(IllegalStateException("ANDROID_TTS_ERROR_$errorCode"))
+                                done.countDown()
+                            }
+                        }
+                    })
+                    val params = Bundle().apply {
+                        putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+                        @Suppress("DEPRECATION")
+                        putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
                     }
-                })
-                val params = Bundle().apply {
-                    putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
-                    @Suppress("DEPRECATION")
-                    putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
+                    val result = tts.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
+                    if (result == TextToSpeech.ERROR) throw IllegalStateException("ANDROID_TTS_SPEAK_FAILED")
                 }
-                val result = tts.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
-                if (result == TextToSpeech.ERROR) throw IllegalStateException("ANDROID_TTS_SPEAK_FAILED")
             } catch (error: Throwable) {
                 startError.set(error)
             } finally {
@@ -415,7 +422,10 @@ object MelVoicePlayer {
             }
         }
 
-        if (!ready.await(4, TimeUnit.SECONDS)) throw IllegalStateException("ANDROID_TTS_START_TIMEOUT")
+        if (!ready.await(4, TimeUnit.SECONDS)) {
+            cancelSystemVoiceGeneration(tts, generation)
+            throw IllegalStateException("ANDROID_TTS_START_TIMEOUT")
+        }
         startError.get()?.let { throw it }
 
         val timeoutSeconds = (text.length / 7L + 30L).coerceIn(20L, 240L)
@@ -430,10 +440,20 @@ object MelVoicePlayer {
         }
         if (playbackGeneration != generation) throw MelPlaybackInterruptedException()
         if (!completed) {
-            main.post { runCatching { tts.stop() } }
+            cancelSystemVoiceGeneration(tts, generation)
             throw IllegalStateException("ANDROID_TTS_TIMEOUT")
         }
         playbackError.get()?.let { throw it }
+    }
+
+    // Timeout/STOP must invalidate only the generation that owns the engine.
+    private fun cancelSystemVoiceGeneration(tts: TextToSpeech, generation: Long) {
+        synchronized(lock) {
+            if (playbackGeneration == generation && activeTts === tts) {
+                playbackGeneration += 1L
+                stopLocked()
+            }
+        }
     }
 
     private fun splitForTts(text: String, maxLength: Int): List<String> {
