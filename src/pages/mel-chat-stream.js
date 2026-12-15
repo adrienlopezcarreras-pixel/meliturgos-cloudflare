@@ -17,6 +17,19 @@ export function melParseNdjsonLines(buffer) {
   return { events, rest };
 }
 
+// Only an explicit, structured execution receipt may survive a failed HTTP
+// status. Ordinary API/network errors still use the existing error path.
+export function melIsFailedCapabilityReceipt(data, status) {
+  return status === 502 && data?.ok === false
+    && data.response_mode === 'capability-receipt'
+    && data.model === 'deterministic-capability-receipt'
+    && data.provider === 'mel'
+    && typeof data.text === 'string' && data.text.trim().length > 0
+    && Array.isArray(data.tool_results) && data.tool_results.length > 0
+    && data.tool_results.every(row => row?.status === 'FAILED'
+      && typeof row.capability === 'string' && row.capability.length > 0);
+}
+
 // Le serveur peut travailler 90 s sans nouveau fragment si un appel de modèle
 // bloque les battements. Le silence autorisé reste sous le délai client de
 // 120 s, et au-dessus de ce budget, pour ne pas couper une réponse encore en cours.
@@ -47,7 +60,7 @@ async function melChatFetch(payload, { firstByteMs = 90000, idleMs = 105000, sig
       const raw = await response.text();
       let data;
       try { data = raw ? JSON.parse(raw) : {}; } catch { throw Error('Réponse serveur invalide'); }
-      if (!response.ok) throw Error(typeof apiErrorMessage === 'function' ? apiErrorMessage(data, response.status) : 'HTTP ' + response.status);
+      if (!response.ok && !melIsFailedCapabilityReceipt(data, response.status)) throw Error(typeof apiErrorMessage === 'function' ? apiErrorMessage(data, response.status) : 'HTTP ' + response.status);
       if (data && typeof data === 'object') data.elapsed_ms = Date.now() - startedAt;
       return data;
     } catch (error) {
@@ -164,4 +177,4 @@ async function melChatFetch(payload, { firstByteMs = 90000, idleMs = 105000, sig
   return { ...result, outcome, mode: payload?.mode ?? result.mode ?? null, references: Array.isArray(result.references) ? result.references : [], ok: !failure && result.ok !== false, text, model: meta.model || result.model || null, streamed: true, progress: [...progress.values()], agent_steps: meta.steps || 0, proof_url: meta.proof_url || null, archive_saved: meta.archived === true, response_truncated: meta.truncated === true, elapsed_ms: Date.now() - startedAt, stream_error: failure ? String(failure.code || 'STREAM_FAILED') : null };
 }
 
-export const MEL_CHAT_STREAM_SOURCE = [melParseNdjsonLines, melChatFetch].map(fn => fn.toString()).join('\n') + '\n';
+export const MEL_CHAT_STREAM_SOURCE = [melParseNdjsonLines, melIsFailedCapabilityReceipt, melChatFetch].map(fn => fn.toString()).join('\n') + '\n';
