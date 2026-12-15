@@ -16,6 +16,8 @@ test('everyday owner requests reach the right connector', () => {
     'ai-je des mails non lus ?': 'gmail.messages.search',
     'cherche dans outlook le devis': 'mail.messages.search',
     'montre mes tâches': 'tasks.tasklists.read',
+    'cherche Sophie dans mes contacts': 'contacts.search',
+    'liste mes contacts Google': 'contacts.list',
     'liste mes fichiers Google Drive': 'drive.files.list',
     'liste mon onedrive': 'files.list',
   };
