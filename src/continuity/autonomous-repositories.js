@@ -1,3 +1,4 @@
+import {writePasters,readPasters,deletePastersProbe,PASTERS_MAX_RAW_BYTES,PASTERS_MAX_ENCODED_BYTES} from './shardvault-pasters-adapter.js';
 const te = new TextEncoder();
 const DAY = 24 * 60 * 60 * 1000;
 const DEFAULT_DISCOVERY_INDEX = 'https://raw.githubusercontent.com/adrienlopezcarreras-pixel/meliturgos-cloudflare/main/shardvault/discovery-index.json';
@@ -23,7 +24,8 @@ const BOUNDED_PROVIDER_PRIORITY = Object.freeze([
   '1c3-public',
   'pastehtml-public',
   'msk-paste-public',
-  'pst-rs-abhicracker-public'
+  'pst-rs-abhicracker-public',
+  'pasters-io-public'
 ]);
 const QUERY_SETS = Object.freeze([
   ['anonymous file hosting api in:name,description,readme','temporary file upload api in:name,description,readme','free file hosting api in:name,description,readme'],
@@ -286,6 +288,27 @@ const DOCUMENTED_CANDIDATES = Object.freeze([
     evidenceUrls:['https://pst.rs.abhicracker.com/']
   },
   {
+    id:'pasters-io-public',
+    adapter:'pasters_io_b64',
+    urlTemplate:'https://pasters.io/?mel_object={objectId}',
+    method:'POST',
+    maxObjectBytes:PASTERS_MAX_ENCODED_BYTES,
+    operatorDomain:'pasters.io',
+    providerId:'pasters-io',
+    jurisdiction:'UNKNOWN',
+    expectedRetentionDays:365,
+    retentionModel:'fixed',
+    authMode:'none',
+    anonymousWriteDeclared:true,
+    publicReadDeclared:true,
+    automationAllowedDeclared:true,
+    freeDeclared:true,
+    writeProbeAllowed:true,
+    evidenceMode:'documented_api',
+    evidenceReviewedAt:'2026-12-15T00:00:00.000Z',
+    evidenceUrls:['https://pasters.io/']
+  },
+  {
     id:'paste-c-net-public',
     adapter:'paste_c_net',
     urlTemplate:'https://paste.c-net.org/?mel_object={objectId}',
@@ -491,8 +514,9 @@ async function sha256Hex(value){
   const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes(value)));
   return [...digest].map(x=>x.toString(16).padStart(2,'0')).join('');
 }
-const REPRESENTATIVE_BASE64_ADAPTERS=new Set(['pastebin_ai_b64','dpaste_b64','dpaste_org_b64','pastemyst_b64','onec3_b64','msk_paste_b64','pastebox_b64','pastehtml_b64','fileditch_b64','pastegg_b64','markdownpaste_b64','udrop_dev_b64','waifuvault_b64','telegraph_b64']);
+const REPRESENTATIVE_BASE64_ADAPTERS=new Set(['pastebin_ai_b64','dpaste_b64','dpaste_org_b64','pastemyst_b64','onec3_b64','msk_paste_b64','pastebox_b64','pastehtml_b64','fileditch_b64','pastegg_b64','markdownpaste_b64','udrop_dev_b64','waifuvault_b64','telegraph_b64','pst_rs_b64']);
 function representativeChunkLimit(c){
+  if(c?.adapter==='pasters_io_b64')return Math.min(PASTERS_MAX_RAW_BYTES,Math.max(256,Math.floor((Number(c.maxBytes)||256)*0.75)));
   const max=Math.max(256,Number(c?.maxBytes)||256);
   if(String(c?.adapter||'')==='markdownpaste_b64')return Math.max(256,Math.min(24000,Math.floor(max*0.32)));
   const ratio=REPRESENTATIVE_BASE64_ADAPTERS.has(String(c?.adapter||''))?0.70:0.90;
@@ -931,19 +955,27 @@ async function discoveryCacheMac(master,vaultId,payload){
   const key=await hkdf(master,utf8(vaultId),utf8('MEL-ShardVault/v1/discovered-candidate-cache'));
   return b64u(await hmac(key,utf8(stable(payload))));
 }
+// Each description keeps its own observation time. A successful but partial
+// feed refresh cannot erase other recent descriptions or extend their TTL.
 export async function writeDiscoveredCandidateCache(env,master,vaultId,candidates,now=Date.now()){
-  if(!env?.MEDIA_BUCKET?.put)return;
+  if(!env?.MEDIA_BUCKET?.put||!Number.isSafeInteger(now))return;
   try{
-    const rows=[];
+    const rows=[],ids=new Set();
     for(const raw of candidates){
-      // Only public feed discoveries, not local configuration or built-ins.
       if(raw.source==='builtin-documented'||raw.source==='configured')continue;
-      const c=normalize(raw,'cached-discovery');
-      if(c.authMode!=='none'||c.evidenceMode!=='mel_policy')continue;
-      if(!eligible(c).ok)continue;
+      let c;try{c=normalize(raw,'cached-discovery');}catch{continue;}
+      if(c.authMode!=='none'||c.evidenceMode!=='mel_policy'||!eligible(c).ok||ids.has(c.id))continue;
       for(const key of Object.keys(c))if(key.startsWith('representative'))delete c[key];
-      rows.push(c);
+      rows.push({...c,cachedObservedAt:now});ids.add(c.id);
       if(rows.length>=DISCOVERED_CACHE_LIMIT)break;
+    }
+    // A feed response with no usable new descriptions is not a cache refresh.
+    if(!rows.length)return;
+    for(const {candidate,observedAt} of await readDiscoveredCandidateCacheEntries(env,master,vaultId,now)){
+      if(rows.length>=DISCOVERED_CACHE_LIMIT)break;
+      if(ids.has(candidate.id))continue;
+      for(const key of Object.keys(candidate))if(key.startsWith('representative'))delete candidate[key];
+      rows.push({...candidate,cachedObservedAt:observedAt});ids.add(candidate.id);
     }
     const payload={vaultId,createdAt:now,candidates:rows};
     const mac=await discoveryCacheMac(master,vaultId,payload);
@@ -952,7 +984,7 @@ export async function writeDiscoveredCandidateCache(env,master,vaultId,candidate
       await env.MEDIA_BUCKET.put(DISCOVERED_CACHE_KEY,serialized,{httpMetadata:{contentType:'application/json'}});
   }catch{}
 }
-export async function readDiscoveredCandidateCache(env,master,vaultId,now=Date.now()){
+async function readDiscoveredCandidateCacheEntries(env,master,vaultId,now=Date.now()){
   if(!env?.MEDIA_BUCKET?.get)return [];
   try{
     const body=await env.MEDIA_BUCKET.get(DISCOVERED_CACHE_KEY);
@@ -964,9 +996,49 @@ export async function readDiscoveredCandidateCache(env,master,vaultId,now=Date.n
       ||payload.createdAt>now||now-payload.createdAt>DISCOVERED_CACHE_TTL
       ||!Array.isArray(payload.candidates)||payload.candidates.length>DISCOVERED_CACHE_LIMIT
       ||typeof mac!=='string'||await discoveryCacheMac(master,vaultId,payload)!==mac)return [];
-    return payload.candidates.map(row=>normalize(row,'cached-discovery'))
-      .filter(c=>c.authMode==='none'&&eligible(c).ok);
+    const rows=[],ids=new Set();
+    for(const row of payload.candidates){
+      // Backward compatible with authenticated caches written before per-row timestamps.
+      const observedAt=Object.hasOwn(row,'cachedObservedAt')?row.cachedObservedAt:payload.createdAt;
+      if(!Number.isSafeInteger(observedAt)||observedAt>payload.createdAt||now-observedAt>DISCOVERED_CACHE_TTL)continue;
+      let candidate;try{candidate=normalize(row,'cached-discovery');}catch{continue;}
+      if(candidate.authMode!=='none'||candidate.evidenceMode!=='mel_policy'||!eligible(candidate).ok||ids.has(candidate.id))continue;
+      // Even authenticated cached descriptions are never representative proof.
+      candidate.representativeVerifiedAt=null;candidate.representativeBytes=0;
+      rows.push({candidate,observedAt});ids.add(candidate.id);
+    }
+    return rows;
   }catch{return [];}
+}
+export async function readDiscoveredCandidateCache(env,master,vaultId,now=Date.now()){
+  return (await readDiscoveredCandidateCacheEntries(env,master,vaultId,now)).map(row=>row.candidate);
+}
+
+function appendCachedDiscoveryCandidates(accepted,cached){
+  const knownIds=new Set(accepted.map(c=>c.id));
+  for(const candidate of cached){
+    if(knownIds.has(candidate.id))continue;
+    accepted.push(candidate);
+    knownIds.add(candidate.id);
+  }
+}
+
+// A caller supplies a monotonic cursor, not a hard-coded catalogue size.
+// Resolve it only after policy filtering and active-endpoint exclusions.
+export function boundedProbeBatch(pool,limit,cursor){
+  const count=Math.min(pool.length,Math.max(0,Math.trunc(Number(limit)||0)));
+  if(!count)return [];
+  const n=Number(cursor);
+  const start=(Number.isSafeInteger(n)&&n>=0?n:0)%pool.length;
+  return pool.slice(start,start+count).concat(pool.slice(0,Math.max(0,start+count-pool.length)));
+}
+
+// Rotate only unrestricted discovery. Explicit offsets remain deterministic
+// for bounded maintenance; wrapping keeps the probe budget unchanged.
+function discoveryProbeBatch(pool,limit,offset,generation,rotate){
+  if(!rotate||pool.length<=limit||offset!==0)return pool.slice(offset,offset+limit);
+  const start=((Math.max(1,Math.trunc(Number(generation)||1))-1)*limit)%pool.length;
+  return pool.slice(start,start+limit).concat(pool.slice(0,Math.max(0,start+limit-pool.length)));
 }
 
 async function loadCandidates(env,master,vaultId,{internetDiscovery=true}={}){
@@ -988,15 +1060,18 @@ async function loadCandidates(env,master,vaultId,{internetDiscovery=true}={}){
   }
   const allowInternet=String(env?.MEL_SHARDVAULT_INTERNET_DISCOVERY||'true')==='true';
   let internet={sources:[],leads:[]};
+  const cached=allowInternet?await readDiscoveredCandidateCache(env,master,vaultId):[];
   if(internetDiscovery!==false&&allowInternet){
     const before=accepted.length;
     internet=await discoverInternetSources(env,accepted,rejected);
     const discovered=accepted.slice(before);
     if(discovered.length)await writeDiscoveredCandidateCache(env,master,vaultId,discovered);
-  }else if(allowInternet){
-    const knownIds=new Set(accepted.map(c=>c.id));
-    for(const c of await readDiscoveredCandidateCache(env,master,vaultId))
-      if(!knownIds.has(c.id)){accepted.push(c);knownIds.add(c.id);}
+  }
+  // Full discovery can yield no fresh feeds (transport failures, rotation,
+  // or provider downtime). Preserve the same authenticated, TTL-bounded
+  // fallback used by bounded discovery; fresh/configured candidates win.
+  if(allowInternet){
+    appendCachedDiscoveryCandidates(accepted,cached);
   }
   const byId=new Map();for(const c of accepted)byId.set(c.id,c);
   return {
@@ -1071,6 +1146,10 @@ async function telegraphAccessToken(env,seed='melshardvault'){
   return token;
 }
 async function candidateWrite(c,url,payload,objectId,env){
+  if(c.adapter==='pasters_io_b64'){
+    const result=await writePasters(b64u(payload));
+    return {readUrl:result.remoteUrl,deleteUrl:result.deleteUrl};
+  }
   if(c.adapter==='catbox'){
     const form=new FormData();
     form.append('reqtype','fileupload');
@@ -1171,7 +1250,7 @@ async function candidateWrite(c,url,payload,objectId,env){
       'x-paste-title':objectId,
       'user-agent':'MEL-ShardVault/1.0'
     },body:b64u(payload)},15000);
-    if(!r.ok)throw new Error('WRITE_HTTP_'+r.status);
+    if(r.status!==201)throw new Error('WRITE_HTTP_'+r.status);
     const data=await r.json().catch(()=>null);
     const id=String(data?.id||'').trim();
     if(!id)throw new Error('WRITE_REMOTE_ID_MISSING');
@@ -1288,6 +1367,7 @@ async function candidateRead(c,url){
   return r;
 }
 async function candidateReadBytes(c,url){
+  if(c.adapter==='pasters_io_b64')return unb64u(await readPasters(url,{minRetentionDays:c.expectedRetentionDays||90}));
   if(c.adapter==='pastemyst_b64'){
     const r=await fetchTimed(url,{method:'GET',headers:{'accept':'application/json'}},12000);
     if(!r.ok)throw new Error('READ_HTTP_'+r.status);
@@ -1296,10 +1376,11 @@ async function candidateReadBytes(c,url){
     return unb64u(code);
   }
   if(['pastebin_ai_b64','dpaste_b64','dpaste_org_b64','onec3_b64','msk_paste_b64','pastebox_b64','fileditch_b64','pst_rs_b64'].includes(c.adapter)){
-    const r=await fetchTimed(url,{method:'GET',headers:{'accept':'text/plain,application/json','user-agent':'MEL-ShardVault/1.0'}},12000);
+    const r=await fetchTimed(url,{method:'GET',headers:{'accept':c.adapter==='pst_rs_b64'?'text/plain':'text/plain,application/json','user-agent':'MEL-ShardVault/1.0'}},12000);
     if(!r.ok)throw new Error('READ_HTTP_'+r.status);
     const text=String(await r.text()).trim();
     if(!text)throw new Error('READ_CONTENT_MISSING');
+    if(c.adapter==='pst_rs_b64'&&!/^[A-Za-z0-9_-]+$/.test(text))throw new Error('PST_RS_RAW_CONTENT_INVALID');
     let encoded=text;
     if(c.adapter==='pastebox_b64'){
       try{const data=JSON.parse(text);encoded=String(data?.content??data?.data?.content??data?.paste?.content??text).trim();}catch{}
@@ -1407,7 +1488,9 @@ async function probe(c, requiredBytes, policyMaxAgeDays=180, env=null){
   const write=await candidateWrite(c,url,payload,objectId,env);
   const writeLatency=Date.now()-writeStart;
   const readStart=Date.now();
-  const got=await candidateReadBytes(c,write.readUrl);const readLatency=Date.now()-readStart;
+  let got;
+  try{got=await candidateReadBytes(c,write.readUrl);}finally{if(c.adapter==='pasters_io_b64')await deletePastersProbe(write.deleteUrl);}
+  const readLatency=Date.now()-readStart;
   if(got.length!==payload.length)throw new Error('PROBE_LENGTH_MISMATCH');
   let diff=0;for(let i=0;i<got.length;i++)diff|=got[i]^payload[i];if(diff)throw new Error('PROBE_CONTENT_MISMATCH');
   const latency=writeLatency+readLatency;
@@ -1443,7 +1526,8 @@ async function representativeProbe(c,requiredBytes,env,proofs){
           const objectId='mel-representative-'+rid(10)+'-p'+String(index).padStart(4,'0');
           const url=publicHttps(c.urlTemplate.replaceAll('{objectId}',encodeURIComponent(objectId)),'REPRESENTATIVE_TARGET').toString();
           const write=await candidateWrite(c,url,chunk,objectId,env);
-          const got=await candidateReadBytes(c,write.readUrl);
+          let got;
+          try{got=await candidateReadBytes(c,write.readUrl);}finally{if(c.adapter==='pasters_io_b64')await deletePastersProbe(write.deleteUrl);}
           if(!byteArraysEqual(got,chunk))throw new Error('REPRESENTATIVE_CHUNK_MISMATCH_'+index);
           rebuilt.set(got,offset);
         }
@@ -1487,7 +1571,8 @@ export async function discoverAutonomousRepositories(env,{masterKey,vaultId,requ
   const probeLimit=requestedProbeLimit==null
     ? configuredProbeLimit
     : Math.max(selectionTarget,Math.min(14,Math.trunc(Number(requestedProbeLimit)||selectionTarget)));
-  const boundedProbeOffset=Math.max(0,Math.min(49,Math.trunc(Number(probeOffset)||0)));
+  const offsetNumber=Number(probeOffset);
+  const boundedProbeOffset=Number.isSafeInteger(offsetNumber)&&offsetNumber>=0?offsetNumber:0;
   const maxPerOperator=Math.max(1,Number(env?.MEL_WATCH_MAX_PER_OPERATOR)||2);
   const maxPerProvider=Math.max(1,Number(env?.MEL_WATCH_MAX_PER_PROVIDER)||2);
   const minRetentionDays=Math.max(1,Number(env?.MEL_AUTONOMOUS_MIN_RETENTION_DAYS)||90);
@@ -1506,7 +1591,9 @@ export async function discoverAutonomousRepositories(env,{masterKey,vaultId,requ
         const br=bi<0?BOUNDED_PROVIDER_PRIORITY.length:bi;
         return ar-br||a.id.localeCompare(b.id);
       });
-  const probeBatch=probePool.slice(boundedProbeOffset,boundedProbeOffset+probeLimit);
+  const probeBatch=requestedProbeLimit==null&&internetDiscovery!==false
+    ? discoveryProbeBatch(probePool,probeLimit,boundedProbeOffset,loaded.generation,true)
+    : boundedProbeBatch(probePool,probeLimit,boundedProbeOffset);
   for(const c of probeBatch){try{probed.push(await probe(c,requiredBytes,policyMaxAgeDays,env));}catch(error){rejected.push({source:c.source,id:c.id,reason:String(error?.message||error)});}}
   const representativeProofs=await readRepresentativeProofs(env);
   const qualified=[];
@@ -1546,4 +1633,4 @@ export async function discoverAutonomousRepositories(env,{masterKey,vaultId,requ
   };
 }
 
-export const __autonomousTest = Object.freeze({ normalize, eligible, choose, parseCatalogLeads, validatePublicPolicy });
+export const __autonomousTest = Object.freeze({ normalize, eligible, choose, parseCatalogLeads, validatePublicPolicy, appendCachedDiscoveryCandidates, discoveryProbeBatch, candidateWrite, candidateReadBytes, representativeChunkLimit });

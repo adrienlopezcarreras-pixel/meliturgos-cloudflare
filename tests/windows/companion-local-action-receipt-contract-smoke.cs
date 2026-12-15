@@ -138,6 +138,50 @@ internal static class ViaLocalActionReceiptContractSmoke
                             catch(IOException) { mismatch=true; }
                             Check(mismatch,"PUBLIC_FILE_CANNOT_APPROVE_DIFFERENT_CLIENT");
 
+                            // Isolated third-purpose CNG fixture, never the real key.
+                            string attestName=fixtureName+"-attestation";
+                            string attestPath=Path.Combine(directory,ViaLocalActionReceiptContract.AttestationPublicFileName);
+                            try {
+                                Reject(()=>ViaLocalActionReceiptContract.ProvisionNewAttestationKey(directory,
+                                    provisionName,provisioned,provisionName,fixture,fixtureName,H('4'),px,py,x,y),
+                                    "ATTESTATION_PROVISION_RECEIPT_NAME_REFUSED");
+                                Check(!File.Exists(attestPath),"ATTESTATION_INVALID_PROVISION_NO_WRITE");
+                                string resultPath=ViaLocalActionReceiptContract.ProvisionNewAttestationKey(directory,
+                                    attestName,provisioned,provisionName,fixture,fixtureName,H('4'),px,py,x,y);
+                                string attestJson=File.ReadAllText(resultPath);
+                                using(var attestation=CngKey.Open(attestName)) {
+                                    byte[] ap=attestation.Export(CngKeyBlobFormat.EccPublicBlob);
+                                    string ax=BitConverter.ToString(ap,8,32).Replace("-","").ToLowerInvariant();
+                                    string ay=BitConverter.ToString(ap,40,32).Replace("-","").ToLowerInvariant();
+                                    ViaLocalActionReceiptContract.ValidateAttestationKey(attestation,attestName,ax,ay,px,py,x,y);
+                                    Check(resultPath==attestPath&&attestJson.Contains("\"x\":\""+ax+"\"")&&
+                                        attestJson.Contains("\"y\":\""+ay+"\"")&&
+                                        attestJson.Contains("\"receipt_x\":\""+px+"\"")&&
+                                        attestJson.Contains("\"status_x\":\""+x+"\"")&&
+                                        attestJson.Contains("\"client_sha256\":\""+H('4')+"\""),
+                                        "ATTESTATION_PROVISION_EXACT_INDEPENDENT_PINS");
+                                }
+                                Check(File.GetAccessControl(attestPath).AreAccessRulesProtected,
+                                    "ATTESTATION_PROVISION_PUBLIC_ACL_PROTECTED");
+                                bool attestRefused=false;
+                                try { ViaLocalActionReceiptContract.ProvisionNewAttestationKey(directory,
+                                    attestName,provisioned,provisionName,fixture,fixtureName,H('4'),px,py,x,y); }
+                                catch(IOException) { attestRefused=true; }
+                                Check(attestRefused&&File.ReadAllText(attestPath)==attestJson,
+                                    "ATTESTATION_PROVISION_NO_REPLACEMENT");
+                                File.Delete(attestPath); // fixture fault injection only
+                                attestRefused=false;
+                                try { ViaLocalActionReceiptContract.ProvisionNewAttestationKey(directory,
+                                    attestName,provisioned,provisionName,fixture,fixtureName,H('4'),px,py,x,y); }
+                                catch(IOException) { attestRefused=true; }
+                                Check(attestRefused&&!File.Exists(attestPath)&&CngKey.Exists(attestName),
+                                    "ATTESTATION_PROVISION_ORPHAN_REFUSED");
+                            } finally {
+                                if(CngKey.Exists(attestName))using(var cleanup=CngKey.Open(attestName))cleanup.Delete();
+                                if(File.Exists(attestPath))File.Delete(attestPath);
+                            }
+
+
                         }
                         Check(File.GetAccessControl(publicPath).AreAccessRulesProtected,"PROVISION_PUBLIC_ACL_NOT_INHERITED");
                         bool refused=false;

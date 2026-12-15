@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { missingCapabilityShouldBeLearned, runAgentToolLoop, parseAgentAction, responseIsBareToolCall, stripLeakedToolCalls, executeLeakedReads, AGENT_MAX_STEPS, wantsAgentTools } from '../src/api/agent-tools.js';
+import { missingCapabilityShouldBeLearned, runAgentToolLoop, parseAgentAction, responseIsBareToolCall, stripLeakedToolCalls, executeLeakedReads, agentToolCatalog, isSafeDynamicReadCapability, AGENT_MAX_STEPS, wantsAgentTools, toolFailureDetails } from '../src/api/agent-tools.js';
 
 const bus = (calls) => ({
   list: () => ['capability.audit', 'evolution.enqueue', 'autonomy.status'].map(id => ({ id, description: id, input_schema: { type: 'object' } })),
@@ -67,6 +67,71 @@ test('a gmail read requested with arguments is executed, not left as text', asyn
   });
   assert.deepEqual(calls, [['gmail.messages.search', { query: 'in:inbox', maxResults: 5 }]]);
   assert.equal(r[0].status, 'SUCCEEDED');
+});
+
+test('Google Contacts search is an approved read tool and recovered once from leaked JSON', async () => {
+  const calls = [];
+  const text = 'Lecture des contacts.\n' + JSON.stringify({
+    tool: 'contacts.search',
+    input: { query: 'Sophie', limit: 5 },
+  });
+  const rows = await executeLeakedReads({
+    bus: { async execute(id, input) { calls.push([id, input]); return { contacts: [{ resourceName: 'people/1' }] }; } },
+    text,
+  });
+  assert.deepEqual(calls, [['contacts.search', { query: 'Sophie', limit: 5 }]]);
+  assert.equal(rows[0].status, 'SUCCEEDED');
+  assert.equal(rows[0].result.contacts.length, 1);
+  assert.equal(stripLeakedToolCalls(text), 'Lecture des contacts.');
+  const again = await executeLeakedReads({
+    bus: { async execute(id) { calls.push([id]); } },
+    text,
+    already: rows,
+  });
+  assert.deepEqual(again, []);
+  assert.equal(calls.length, 1);
+});
+
+test('agent catalog discovers only active low-risk read capabilities from the live bus', () => {
+  const rows = [
+    { id: 'files.search', risk: 'LOW', enabled: true, description: 'Search private files' },
+    { id: 'calendar.events.read', risk: 'LOW', enabled: true },
+    { id: 'system.bindings.get', risk: 'LOW', enabled: true },
+    { id: 'payments.read', risk: 'HIGH', enabled: true },
+    { id: 'danger.search', risk: 'LOW', enabled: true, approval: { required: true } },
+    { id: 'files.delete', risk: 'LOW', enabled: true },
+    { id: 'files.write', risk: 'LOW', enabled: true },
+    { id: 'files.search.disabled', risk: 'LOW', enabled: false },
+    { id: 'future.read', risk: 'LOW', enabled: true, implementation_status: 'NOT_IMPLEMENTED' },
+    { id: 'mail.messages.send', risk: 'HIGH', enabled: true, approval: { required: true } },
+    { id: 'outlook.messages.search', risk: 'LOW', enabled: true },
+    { id: 'onedrive.files.list', risk: 'LOW', enabled: true },
+  ];
+  const ids = agentToolCatalog({ list: () => rows }).map(row => row.id);
+  assert.deepEqual(ids, ['calendar.events.read', 'files.search', 'onedrive.files.list', 'outlook.messages.search', 'system.bindings.get']);
+  assert.equal(isSafeDynamicReadCapability(rows[0]), true);
+  assert.equal(isSafeDynamicReadCapability(rows.at(-2)), true);
+  assert.equal(isSafeDynamicReadCapability(rows.at(-1)), true);
+  for (const row of rows.slice(3, -2)) assert.equal(isSafeDynamicReadCapability(row), false, row.id);
+});
+
+test('a dynamically discovered read executes from a leaked tool call exactly once', async () => {
+  const calls = [];
+  const bus = {
+    list: () => [{ id: 'files.search', risk: 'LOW', enabled: true, description: 'Search files', input_schema: { type: 'object' } }],
+    async execute(id, input) {
+      calls.push([id, input]);
+      return { files: [{ id: 'f1', name: 'invoice.pdf' }] };
+    },
+  };
+  const raw = JSON.stringify({ tool: 'files.search', input: { query: 'invoice', limit: 5 } });
+  const result = await executeLeakedReads({ bus, text: raw });
+  assert.equal(result.length, 1);
+  assert.equal(result[0].status, 'SUCCEEDED');
+  assert.deepEqual(calls, [['files.search', { query: 'invoice', limit: 5 }]]);
+  const replay = await executeLeakedReads({ bus, text: raw, already: result });
+  assert.deepEqual(replay, []);
+  assert.equal(calls.length, 1);
 });
 
 test('only a whole JSON tool call counts as a bare call', () => {
@@ -325,4 +390,51 @@ test('a request for a plan is conversation, even when the plan mentions launchin
  const calls=[];let inference=0;
  const result=await runAgentToolLoop({text:'Établis un plan d’action en 5 étapes pour lancer une activité de traduction en ligne',bus:bus(calls),env:{AI:{async run(){inference++;return {response:'{"tool":"evolution.enqueue","input":{"goal":"unrequested execution"}}'};}}}});
  assert.equal(inference,0);assert.deepEqual(calls,[]);assert.deepEqual(result,[]);
+});
+
+test('tool failure receipts preserve typed write uncertainty and partial file identity', () => {
+  const err = Object.assign(new Error('GOOGLE_DRIVE_UPLOAD_FAILED'), {
+    code:'GOOGLE_DRIVE_UPLOAD_FAILED',retryable:false,action_may_have_run:true,
+    partial_creation:true,created_file_id:'partial-file_01',provider_body:'private fixture',
+  });
+  assert.deepEqual(toolFailureDetails(err), {
+    error:'GOOGLE_DRIVE_UPLOAD_FAILED',retryable:false,action_may_have_run:true,
+    partial_creation:true,created_file_id:'partial-file_01',
+  });
+  assert.deepEqual(toolFailureDetails({code:'FAILED',retryable:'false',partial_creation:true,
+    created_file_id:'https://private.example/file?secret=fixture'}),{
+    error:'FAILED',partial_creation:true,
+  });
+  assert.deepEqual(toolFailureDetails({code:'FAILED',action_may_have_run:false,created_file_id:'unrelated'}),{
+    error:'FAILED',action_may_have_run:false,
+  });
+});
+
+test('agent loop forwards uncertain mutation receipts and does not repeat the same invocation', async () => {
+  const calls = [];
+  const observations = [];
+  const invocation = JSON.stringify({tool:'evolution.enqueue',input:{goal:'qualification fixture'}});
+  const localBus = {
+    list: () => [{id:'evolution.enqueue',input_schema:{type:'object'}}],
+    async execute(id,input) {
+      calls.push([id,input]);
+      throw Object.assign(new Error('QUEUE_WRITE_UNCERTAIN'), {
+        code:'QUEUE_WRITE_UNCERTAIN',retryable:false,action_may_have_run:true,
+        provider_body:'PRIVATE_RECEIPT_FIXTURE',
+      });
+    },
+  };
+  const env = {AI:{async run(_model,{messages}) {
+    observations.push(...messages.filter(m=>m.content.startsWith('TOOL_RESULT ')));
+    return {response:invocation};
+  }}};
+  const rows = await runAgentToolLoop({env,bus:localBus,text:'développe un test de qualification'});
+  assert.equal(calls.length,1);
+  assert.deepEqual(rows,[{capability:'evolution.enqueue',status:'FAILED',
+    error:'QUEUE_WRITE_UNCERTAIN',retryable:false,action_may_have_run:true}]);
+  assert.equal(observations.length,1);
+  const receipt = JSON.parse(observations[0].content.slice('TOOL_RESULT '.length));
+  assert.equal(receipt.action_may_have_run,true);
+  assert.equal(receipt.retryable,false);
+  assert.doesNotMatch(observations[0].content,/PRIVATE_RECEIPT_FIXTURE/);
 });

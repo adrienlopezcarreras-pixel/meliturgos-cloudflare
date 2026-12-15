@@ -100,7 +100,7 @@ export async function executeRuntimeRecertification(env, repository, job, { crea
   if (!/^[a-f0-9]{40}$/.test(sha)) return { status: 'BLOCKED', job, code: 'ROADMAP_RECERTIFICATION_DEPLOYMENT_REQUIRED' };
   try {
     const factory = createRuntime || (await import('../core/orchestrator/gen2-runtime.js')).createGen2Runtime;
-    const { bus } = factory({ env });
+    const { bus } = await factory({ env });
     const record = bus.describe(capability);
     if (record.provider !== 'core' || record.category !== 'diagnostic' || record.risk !== 'LOW'
         || record.enabled !== true || record.permissions?.length !== 0)

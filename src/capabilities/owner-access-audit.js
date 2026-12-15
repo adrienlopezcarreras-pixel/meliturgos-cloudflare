@@ -3,7 +3,7 @@ import { createGoogleOAuthRuntime } from '../connectors/google-oauth-runtime.js'
 import { createMailOAuthRuntime } from '../connectors/mail-oauth-runtime.js';
 import { createD1OAuthVaults } from '../connectors/d1-oauth-vault.js';
 
-const GOOGLE_CONNECTORS = Object.freeze(['gmail','google-calendar','google-tasks','google-drive']);
+const GOOGLE_CONNECTORS = Object.freeze(['gmail','google-calendar','google-tasks','google-drive','google-contacts']);
 const MAIL_CONNECTORS = Object.freeze({
   microsoft: ['microsoft-mail','microsoft-onedrive'],
   yahoo: ['yahoo-mail'],

@@ -86,8 +86,8 @@ class ProvenanceTests(unittest.TestCase):
         self.assertEqual(self.assess()["state"], "SOURCE_MISMATCH")
 
     def test_inventory(self):
-        self.assertEqual(len(MODULE.INPUTS), 35)
-        self.assertEqual(len(set(MODULE.INPUTS)), 35)
+        self.assertEqual(len(MODULE.INPUTS), 36)
+        self.assertEqual(len(set(MODULE.INPUTS)), 36)
 
 
 if __name__ == "__main__":

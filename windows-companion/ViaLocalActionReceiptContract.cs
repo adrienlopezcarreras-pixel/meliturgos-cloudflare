@@ -8,6 +8,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 
 // Native wire codec only. No listener, admission, signing key or action API.
 // A parsed query is untrusted. A terminal record must originate from the
@@ -262,6 +263,130 @@ internal static class ViaLocalActionReceiptContract
             return OpenPinnedReceiptKey(x,y,statusX,statusY);
     }
 
+
+    // Dedicated attestation purpose: the existing status key is read-only
+    // and the receipt key is terminal-only. Never create or adopt a key here.
+    internal const string AttestationKeyName="VIA.Companion.ImmediateAttestation.v2";
+    internal const string AttestationPublicFileName="via-local-action-attestation-public.json";
+
+    internal static void ValidateAttestationKey(CngKey key,string expectedName,
+        string x,string y,string receiptX,string receiptY,string statusX,string statusY)
+    {
+        ValidateDistinctPins(receiptX,receiptY,statusX,statusY);
+        ValidateDistinctPins(x,y,receiptX,receiptY);
+        ValidateDistinctPins(x,y,statusX,statusY);
+        if(expectedName==ReceiptKeyName||expectedName==StatusKeyName)
+            throw new ArgumentException("LOCAL_ATTESTATION_KEY_PURPOSE");
+        ValidateKeyPolicy(key,expectedName,x,y);
+    }
+
+    static byte[] AttestationPublicDocument(string clientHash,string x,string y,
+        string receiptX,string receiptY,string statusX,string statusY)
+    {
+        if(!Hex64(clientHash))throw new ArgumentException("LOCAL_ATTESTATION_CLIENT_PIN");
+        ValidateDistinctPins(receiptX,receiptY,statusX,statusY);
+        ValidateDistinctPins(x,y,receiptX,receiptY);
+        ValidateDistinctPins(x,y,statusX,statusY);
+        return Encoding.ASCII.GetBytes("{\"protocol\":\"via.companion.local-action.immediate-attestation.v2\",\"x\":\""+x+
+            "\",\"y\":\""+y+"\",\"client_sha256\":\""+clientHash+
+            "\",\"receipt_x\":\""+receiptX+"\",\"receipt_y\":\""+receiptY+
+            "\",\"status_x\":\""+statusX+"\",\"status_y\":\""+statusY+"\"}\n");
+    }
+
+    // Requires an independently approved, protected attestation pin file and
+    // exact receipt/status pins. The file is not an approval source. Missing
+    // material fails closed; provisioning and live dispatch remain separate.
+    internal static CngKey OpenApprovedAttestationKey(string directory,string clientHash,
+        string x,string y,string receiptX,string receiptY,string statusX,string statusY)
+    {
+        byte[] expected=AttestationPublicDocument(clientHash,x,y,receiptX,receiptY,statusX,statusY);
+        string path=Path.Combine(Path.GetDirectoryName(ApprovedPublicPath(directory)),AttestationPublicFileName);
+        if((File.GetAttributes(path)&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0)
+            throw new IOException("LOCAL_ATTESTATION_PUBLIC_PATH");
+        using(var pins=OpenApprovedPublicFile(directory,clientHash,receiptX,receiptY,statusX,statusY))
+        using(var receipt=OpenPinnedReceiptKey(receiptX,receiptY,statusX,statusY))
+        using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read)) {
+            CheckPublicFileAcl(stream);
+            if(stream.Length!=expected.Length)throw new IOException("LOCAL_ATTESTATION_PUBLIC_PIN_MISMATCH");
+            for(int i=0;i<expected.Length;i++)if(stream.ReadByte()!=expected[i])
+                throw new IOException("LOCAL_ATTESTATION_PUBLIC_PIN_MISMATCH");
+            if(stream.ReadByte()!=-1||stream.Length!=expected.Length||
+               Path.Combine(Path.GetDirectoryName(ApprovedPublicPath(directory)),AttestationPublicFileName)!=path||
+               (File.GetAttributes(path)&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0)
+                throw new IOException("LOCAL_ATTESTATION_PUBLIC_CHANGED");
+            var key=CngKey.Open(AttestationKeyName,CngProvider.MicrosoftSoftwareKeyStorageProvider,CngKeyOpenOptions.None);
+            try {
+                ValidateAttestationKey(key,AttestationKeyName,x,y,receiptX,receiptY,statusX,statusY);
+                return key;
+            } catch { key.Dispose();throw; }
+        }
+    }
+
+    // Explicit attended provisioning, with the original protected receipt
+    // pin document held open and both existing keys checked. This method
+    // is called only after the native desktop confirmation; no listener or
+    // action permission is created.
+    internal static string ProvisionOwnerAttestationKey(string directory,string clientHash,
+        string receiptX,string receiptY,string statusX,string statusY)
+    {
+        using(var process=Process.GetCurrentProcess())
+            if(!Environment.UserInteractive||process.SessionId<=0||
+                Thread.CurrentThread.GetApartmentState()!=ApartmentState.STA)
+                throw new InvalidOperationException("LOCAL_ATTESTATION_INTERACTIVE_REQUIRED");
+        using(var pins=OpenApprovedPublicFile(directory,clientHash,receiptX,receiptY,statusX,statusY))
+        using(var status=CngKey.Open(StatusKeyName,CngProvider.MicrosoftSoftwareKeyStorageProvider,CngKeyOpenOptions.None))
+        using(var receipt=OpenPinnedReceiptKey(receiptX,receiptY,statusX,statusY))
+            return ProvisionNewAttestationKey(directory,AttestationKeyName,
+                receipt,ReceiptKeyName,status,StatusKeyName,clientHash,receiptX,receiptY,statusX,statusY);
+    }
+
+    // The same create-only writer is exercised with isolated named fixtures.
+    // Orphaned keys and partial files are not automatically repaired.
+    internal static string ProvisionNewAttestationKey(string directory,string attestationName,
+        CngKey receipt,string receiptName,CngKey status,string statusName,string clientHash,
+        string receiptX,string receiptY,string statusX,string statusY)
+    {
+        if(!Hex64(clientHash)||String.IsNullOrEmpty(attestationName)||receiptName==statusName||
+           attestationName==receiptName||attestationName==statusName||
+           attestationName==ReceiptKeyName||attestationName==StatusKeyName)
+            throw new ArgumentException("LOCAL_ATTESTATION_PROVISION_ARGUMENT");
+        ValidateDistinctPins(receiptX,receiptY,statusX,statusY);
+        ValidateKeyPolicy(receipt,receiptName,receiptX,receiptY);
+        ValidateKeyPolicy(status,statusName,statusX,statusY);
+        string path=Path.Combine(Path.GetDirectoryName(ApprovedPublicPath(directory)),AttestationPublicFileName);
+        try { File.GetAttributes(path);throw new IOException("LOCAL_ATTESTATION_PUBLIC_ALREADY_PRESENT"); }
+        catch(FileNotFoundException) { }
+        var provider=CngProvider.MicrosoftSoftwareKeyStorageProvider;
+        if(CngKey.Exists(attestationName,provider,CngKeyOpenOptions.None))
+            throw new IOException("LOCAL_ATTESTATION_KEY_ALREADY_PRESENT");
+        var security=new FileSecurity();
+        using(var identity=WindowsIdentity.GetCurrent()) {
+            var owner=identity.User;
+            var system=new SecurityIdentifier(WellKnownSidType.LocalSystemSid,null);
+            if(owner==null||owner.Equals(system))throw new InvalidOperationException("LOCAL_ATTESTATION_OWNER_REQUIRED");
+            security.SetOwner(owner);
+            security.SetAccessRuleProtection(true,false);
+            security.AddAccessRule(new FileSystemAccessRule(owner,FileSystemRights.FullControl,AccessControlType.Allow));
+            security.AddAccessRule(new FileSystemAccessRule(system,FileSystemRights.FullControl,AccessControlType.Allow));
+        }
+        var parameters=new CngKeyCreationParameters{Provider=provider,KeyUsage=CngKeyUsages.Signing,ExportPolicy=CngExportPolicies.None};
+        using(var key=CngKey.Create(CngAlgorithm.ECDsaP256,attestationName,parameters)) {
+            string[] xy=PublicCoordinates(key);
+            ValidateAttestationKey(key,attestationName,xy[0],xy[1],receiptX,receiptY,statusX,statusY);
+            byte[] data=AttestationPublicDocument(clientHash,xy[0],xy[1],receiptX,receiptY,statusX,statusY);
+            using(var stream=new FileStream(path,FileMode.CreateNew,FileSystemRights.FullControl,
+                FileShare.None,4096,FileOptions.WriteThrough,security)) {
+                CheckPublicFileAcl(stream);
+                stream.Write(data,0,data.Length);stream.Flush(true);stream.Position=0;
+                for(int i=0;i<data.Length;i++)if(stream.ReadByte()!=data[i])
+                    throw new IOException("LOCAL_ATTESTATION_PUBLIC_READBACK");
+                if(stream.ReadByte()!=-1||stream.Length!=data.Length)
+                    throw new IOException("LOCAL_ATTESTATION_PUBLIC_READBACK");
+                CheckPublicFileAcl(stream);
+            }
+        }
+        return path;
+    }
 
     // Called only after attended confirmation in the native desktop.
     // Requires an already provisioned exact status key. Never a startup

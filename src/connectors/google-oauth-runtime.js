@@ -1,6 +1,7 @@
 import { DomainError, requireValue } from '../core/contracts.js';
 import { createOAuth2, createOAuthHttpTokenClient } from './oauth.js';
 import { createD1OAuthVaults } from './d1-oauth-vault.js';
+import { resolveOAuthAppEnv } from './oauth-app-config.js';
 
 const GOOGLE_AUTHORIZATION = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_TOKEN = 'https://oauth2.googleapis.com/token';
@@ -75,12 +76,30 @@ const MANIFESTS = Object.freeze({
     version: '1.0.0',
     auth: 'oauth2',
     capabilities: Object.freeze([
+      'drive.files.list',
+      'drive.files.search',
+      'drive.files.read',
       'drive.files.create',
-      'drive.files.read-created',
-      'drive.files.delete-created',
+      'drive.files.update',
+      'drive.files.delete',
     ]),
     scopes: Object.freeze({
       required: Object.freeze(['https://www.googleapis.com/auth/drive.file']),
+      optional: Object.freeze([]),
+    }),
+  }),
+  'google-contacts': Object.freeze({
+    id: 'google-contacts',
+    name: 'Google Contacts',
+    version: '1.0.0',
+    auth: 'oauth2',
+    capabilities: Object.freeze([
+      'contacts.list',
+      'contacts.search',
+      'contacts.read',
+    ]),
+    scopes: Object.freeze({
+      required: Object.freeze(['https://www.googleapis.com/auth/contacts.readonly']),
       optional: Object.freeze([]),
     }),
   }),
@@ -130,14 +149,29 @@ function tokenHasRequiredScopes(tokenSet, connectorId) {
   return required.every(scope => granted.has(scope) || granted.has(impliedByBroaderGrant.get(scope)));
 }
 
+function usableGoogleGrant(tokenSet, connectorId) {
+  if (!tokenSet?.access_token || !tokenHasRequiredScopes(tokenSet, connectorId)) return false;
+  const expiry = Number(tokenSet.expires_at);
+  return !(Number.isFinite(expiry) && expiry > 0 && expiry <= Date.now() && !tokenSet.refresh_token);
+}
+
+// A refreshable grant can be authorized without its current access token
+// being usable. Check the actual bearer again after refreshing the vault.
+function liveGoogleBearer(tokenSet, connectorId) {
+  if (!usableGoogleGrant(tokenSet, connectorId)) return '';
+  const expiry = Number(tokenSet.expires_at);
+  if (Number.isFinite(expiry) && expiry > 0 && expiry <= Date.now()) return '';
+  return clean(tokenSet.access_token, 20000);
+}
+
 async function reusableGoogleToken(tokenVault, owner, connectorId) {
   for (const candidateId of Object.keys(MANIFESTS)) {
     if (candidateId === connectorId) continue;
     const candidate = await tokenVault.get({ owner, connector_id: candidateId });
     if (!candidate?.access_token || !tokenHasRequiredScopes(candidate, connectorId)) continue;
     const expiresAt = Number(candidate.expires_at);
-    const expiring = Number.isFinite(expiresAt) && expiresAt <= Date.now() + 60_000;
-    if (expiring && !candidate.refresh_token) continue;
+    const expiring = Number.isFinite(expiresAt) && expiresAt > 0 && expiresAt <= Date.now() + 60_000;
+    if (!usableGoogleGrant(candidate, connectorId)) continue;
     return Object.freeze({
       source_connector_id: candidateId,
       token_set: candidate,
@@ -167,12 +201,13 @@ function providerFor(env, connectorId) {
   };
 }
 
-function googleTokenClient({ env = {}, fetcher = fetch } = {}) {
+function googleTokenClient({ env = {}, fetcher = fetch, resolveEnv = async () => env } = {}) {
   const base = createOAuthHttpTokenClient({
     fetcher,
-    resolveClientSecret: async connectorId => {
+    resolveClientSecret: async (connectorId, context) => {
       connectorManifest(connectorId);
-      const secret = clean(env.GOOGLE_OAUTH_CLIENT_SECRET, 2000);
+      const resolved = await resolveEnv(context);
+      const secret = clean(resolved.GOOGLE_OAUTH_CLIENT_SECRET, 2000);
       requireValue(secret, 'GOOGLE_OAUTH_CLIENT_SECRET_REQUIRED', 503);
       return secret;
     },
@@ -220,9 +255,10 @@ export function googleOAuthManifest(connectorId) {
 
 export function createGoogleOAuthRuntime({ env = {}, fetcher = fetch, vaults = null } = {}) {
   const durableVaults = vaults || createD1OAuthVaults(env);
-  const tokenClient = googleTokenClient({ env, fetcher });
+  const resolveEnv = context => resolveOAuthAppEnv(env, 'google', durableVaults.tokenVault, context);
+  const tokenClient = googleTokenClient({ env, fetcher, resolveEnv });
   const oauth = createOAuth2({
-    resolveProvider: async connectorId => providerFor(env, connectorId),
+    resolveProvider: async (connectorId, context) => providerFor(await resolveEnv(context), connectorId),
     resolveManifest: async connectorId => connectorManifest(connectorId),
     transactionVault: durableVaults.transactionVault,
     tokenVault: durableVaults.tokenVault,
@@ -235,19 +271,18 @@ export function createGoogleOAuthRuntime({ env = {}, fetcher = fetch, vaults = n
     const owner = clean(context.owner, 200);
     requireValue(owner, 'OAUTH_OWNER_REQUIRED', 401);
     let tokenSet = await durableVaults.tokenVault.get({ owner, connector_id: id });
-    if (!tokenSet?.access_token) {
+    if (!usableGoogleGrant(tokenSet, id)) {
       const reusable = await reusableGoogleToken(durableVaults.tokenVault, owner, id);
       if (!reusable) return '';
-      if (reusable.expiring) {
+      if (reusable.expiring && reusable.token_set.refresh_token) {
         await oauth.refresh({ connector_id: reusable.source_connector_id }, context);
         tokenSet = await durableVaults.tokenVault.get({
           owner,
           connector_id: reusable.source_connector_id,
         });
-        if (!tokenSet?.access_token || !tokenHasRequiredScopes(tokenSet, id)) return '';
-        return clean(tokenSet.access_token, 20000);
+        return liveGoogleBearer(tokenSet, id);
       }
-      return clean(reusable.token_set?.access_token, 20000);
+      return liveGoogleBearer(reusable.token_set, id);
     }
     const expiresAt = Number(tokenSet.expires_at);
     const shouldRefresh = Number.isFinite(expiresAt)
@@ -257,7 +292,7 @@ export function createGoogleOAuthRuntime({ env = {}, fetcher = fetch, vaults = n
       await oauth.refresh({ connector_id: id }, context);
       tokenSet = await durableVaults.tokenVault.get({ owner, connector_id: id });
     }
-    return clean(tokenSet?.access_token, 20000);
+    return liveGoogleBearer(tokenSet, id);
   };
 
   const status = async (connectorId, context = {}) => {
@@ -266,14 +301,13 @@ export function createGoogleOAuthRuntime({ env = {}, fetcher = fetch, vaults = n
     const owner = clean(context.owner, 200);
     requireValue(owner, 'OAUTH_OWNER_REQUIRED', 401);
     const directTokenSet = await durableVaults.tokenVault.get({ owner, connector_id: id });
-    const reusable = directTokenSet?.access_token
-      ? null
-      : await reusableGoogleToken(durableVaults.tokenVault, owner, id);
-    const tokenSet = directTokenSet?.access_token ? directTokenSet : reusable?.token_set;
+    const directUsable = usableGoogleGrant(directTokenSet, id);
+    const reusable = directUsable ? null : await reusableGoogleToken(durableVaults.tokenVault, owner, id);
+    const tokenSet = directUsable ? directTokenSet : reusable?.token_set;
     return Object.freeze({
       connector_id: id,
       authorized: Boolean(tokenSet?.access_token),
-      token_source: directTokenSet?.access_token
+      token_source: directUsable
         ? 'connector'
         : reusable?.token_set?.access_token ? 'shared_google_grant' : 'none',
       scopes: Array.isArray(tokenSet?.scopes) ? [...tokenSet.scopes] : [],
@@ -311,11 +345,7 @@ export function createGoogleAccessTokenResolver(env = {}, options = {}) {
   // preserves legacy dedicated OAuth keys and otherwise derives the OAuth vault
   // key from MEL's canonical backup root.
   const vaults = options.vaults || createD1OAuthVaults(env, options);
-  const fullOAuth = Boolean(
-    clean(env.GOOGLE_OAUTH_CLIENT_ID, 1000)
-    && clean(env.GOOGLE_OAUTH_CLIENT_SECRET, 2000)
-    && clean(env.MEL_PUBLIC_ORIGIN || env.GOOGLE_OAUTH_REDIRECT_ORIGIN, 500)
-  );
-  if (!fullOAuth) return vaults.accessTokenResolver();
+  const hasOrigin = Boolean(clean(env.MEL_PUBLIC_ORIGIN || env.GOOGLE_OAUTH_REDIRECT_ORIGIN, 500));
+  if (!hasOrigin || !vaults.tokenVault || !vaults.transactionVault) return vaults.accessTokenResolver();
   return createGoogleOAuthRuntime({ env, fetcher: options.fetcher || fetch, vaults }).accessTokenResolver;
 }

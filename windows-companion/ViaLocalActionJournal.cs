@@ -2,7 +2,11 @@ using System;
 using System.IO;
 using System.Globalization;
 using System.Security.Cryptography;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
+using System.Threading;
+using System.Windows.Forms;
 
 // Storage component for the future native producer. NOT an execution grant,
 // an IPC listener, a revision allocator, or an authority for terminal outcomes.
@@ -15,9 +19,56 @@ internal sealed class ViaLocalActionJournal
     const string AdmissionSchema = "via.local-action-intent.v1";
     const string TerminalSchema = "via.local-action-terminal.v1";
     const string NonceSchema = "via.local-action-nonce.v1";
+    const string ProducerIdentitySchema = "via.local-action-producer-store-identity.v1";
+    const string ProducerIdentityFile = "producer-store-identity.bin";
     const int MaxEvidence = 65536, MaxRecord = 131072;
     static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
     readonly string root, laneLock, storeIdentity;
+    string producerDeviceHash,producerNativeHash,producerEngineHash;
+
+    // One-use capability produced only after an attended desktop confirmation.
+    // It is bound to the exact original lane FileStream and engine thread.
+    internal sealed class OwnerProvisioningApproval
+    {
+        internal readonly string DirectoryPath,LanePath,DeviceId,NativeHash,EngineHash,
+            StoreIdentity,OwnerSid;
+        internal readonly FileStream HeldLane;
+        internal readonly int OwnerThread;
+        internal readonly long ExpiresUnixMs;
+        bool consumed;
+        private OwnerProvisioningApproval(string directory,string lane,string device,string nativeHash,
+            string engineHash,string identity,string ownerSid,FileStream held,int thread,long expires)
+        {
+            DirectoryPath=directory;LanePath=lane;DeviceId=device;NativeHash=nativeHash;
+            EngineHash=engineHash;StoreIdentity=identity;OwnerSid=ownerSid;HeldLane=held;
+            OwnerThread=thread;ExpiresUnixMs=expires;
+        }
+        internal static OwnerProvisioningApproval Create(string directory,string lane,string device,string nativeHash,
+            string engineHash,string identity,string ownerSid,FileStream held,int thread,long expires)
+        {
+            return new OwnerProvisioningApproval(directory,lane,device,nativeHash,engineHash,identity,ownerSid,held,thread,expires);
+        }
+        internal void Consume(FileStream held)
+        {
+            if(consumed)throw new InvalidOperationException("LOCAL_JOURNAL_PROVISION_APPROVAL_USED");
+            consumed=true;
+            if(held==null||!Object.ReferenceEquals(held,HeldLane)||
+                Thread.CurrentThread.ManagedThreadId!=OwnerThread||
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()>=ExpiresUnixMs)
+                throw new InvalidOperationException("LOCAL_JOURNAL_PROVISION_APPROVAL_EXPIRED_OR_REBOUND");
+            if(held.SafeFileHandle.IsClosed||held.SafeFileHandle.IsInvalid||
+                !String.Equals(Path.GetFullPath(held.Name),LanePath,StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("LOCAL_JOURNAL_PROVISION_LANE");
+            using(var owner=WindowsIdentity.GetCurrent())
+                if(owner.User==null||owner.User.Value!=OwnerSid)
+                    throw new InvalidOperationException("LOCAL_JOURNAL_PROVISION_OWNER_CHANGED");
+        }
+    }
+
+    sealed class ProducerIdentityRecord
+    {
+        internal string Identity,OwnerSid,DeviceHash,NativeHash,EngineHash;
+    }
 
     internal ViaLocalActionJournal(string existingProtectedDirectory,string existingLaneLock,string approvedStoreIdentity)
     {
@@ -43,6 +94,231 @@ internal sealed class ViaLocalActionJournal
             if(!d.Exists||(d.Attributes&FileAttributes.ReparsePoint)!=0)
                 throw new IOException("LOCAL_JOURNAL_DIRECTORY_UNAVAILABLE");
     }
+    static string IdentityFilePath(string directory)
+    { return Path.Combine(directory,ProducerIdentityFile); }
+
+    static string CurrentOwnerSid()
+    {
+        using(var owner=WindowsIdentity.GetCurrent()) {
+            if(owner.User==null)throw new InvalidOperationException("LOCAL_JOURNAL_OWNER_SID");
+            return owner.User.Value;
+        }
+    }
+    static string HashText(string value)
+    { return Hash(new UTF8Encoding(false,true).GetBytes(value)); }
+    static string HexBytes(byte[] value)
+    { return BitConverter.ToString(value).Replace("-","").ToLowerInvariant(); }
+    static string RandomIdentity()
+    {
+        byte[] value=new byte[32];
+        using(var rng=RandomNumberGenerator.Create())rng.GetBytes(value);
+        string result=HexBytes(value);Array.Clear(value,0,value.Length);return result;
+    }
+    static byte[] ProducerIdentityEntropy(string directory,string lane,string ownerSid)
+    {
+        return Ascii(ProducerIdentitySchema+"\n"+HashText(Path.GetFullPath(directory))+"\n"+
+            HashText(Path.GetFullPath(lane))+"\n"+ownerSid+"\n"+ProducerIdentityFile+"\n");
+    }
+    static DirectorySecurity NewProducerDirectorySecurity(SecurityIdentifier owner)
+    {
+        var sec=new DirectorySecurity();sec.SetOwner(owner);sec.SetAccessRuleProtection(true,false);
+        var system=new SecurityIdentifier(WellKnownSidType.LocalSystemSid,null);
+        var inherit=InheritanceFlags.ContainerInherit|InheritanceFlags.ObjectInherit;
+        sec.AddAccessRule(new FileSystemAccessRule(owner,FileSystemRights.FullControl,inherit,
+            PropagationFlags.None,AccessControlType.Allow));
+        sec.AddAccessRule(new FileSystemAccessRule(system,FileSystemRights.FullControl,inherit,
+            PropagationFlags.None,AccessControlType.Allow));
+        return sec;
+    }
+    static FileSecurity NewProducerFileSecurity(SecurityIdentifier owner)
+    {
+        var sec=new FileSecurity();sec.SetOwner(owner);sec.SetAccessRuleProtection(true,false);
+        var system=new SecurityIdentifier(WellKnownSidType.LocalSystemSid,null);
+        sec.AddAccessRule(new FileSystemAccessRule(owner,FileSystemRights.FullControl,AccessControlType.Allow));
+        sec.AddAccessRule(new FileSystemAccessRule(system,FileSystemRights.FullControl,AccessControlType.Allow));
+        return sec;
+    }
+    static void CheckProducerAcl(CommonObjectSecurity security,SecurityIdentifier owner,bool directory)
+    {
+        if(!owner.Equals(security.GetOwner(typeof(SecurityIdentifier)))||!security.AreAccessRulesProtected)
+            throw new IOException("LOCAL_JOURNAL_IDENTITY_ACL_OWNER_OR_INHERITANCE");
+        bool user=false,system=false;
+        var systemSid=new SecurityIdentifier(WellKnownSidType.LocalSystemSid,null);
+        InheritanceFlags expected=directory?
+            (InheritanceFlags.ContainerInherit|InheritanceFlags.ObjectInherit):InheritanceFlags.None;
+        foreach(AuthorizationRule rule in security.GetAccessRules(true,true,typeof(SecurityIdentifier))) {
+            var access=rule as FileSystemAccessRule;
+            if(access==null||access.IsInherited||access.AccessControlType!=AccessControlType.Allow||
+                access.FileSystemRights!=FileSystemRights.FullControl||
+                access.InheritanceFlags!=expected||access.PropagationFlags!=PropagationFlags.None)
+                throw new IOException("LOCAL_JOURNAL_IDENTITY_ACL_RULE");
+            var sid=(SecurityIdentifier)access.IdentityReference;
+            if(sid.Equals(owner)&&!user)user=true;
+            else if(sid.Equals(systemSid)&&!system)system=true;
+            else throw new IOException("LOCAL_JOURNAL_IDENTITY_ACL_EXTRA_PRINCIPAL");
+        }
+        if(!user||!system)throw new IOException("LOCAL_JOURNAL_IDENTITY_ACL_MISSING");
+    }
+    static void RequireExistingLaneHandle(string lanePath,FileStream held)
+    {
+        if(held==null||!held.CanRead||!held.CanWrite||held.SafeFileHandle.IsClosed||held.SafeFileHandle.IsInvalid||
+            !String.Equals(Path.GetFullPath(held.Name),Path.GetFullPath(lanePath),StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("LOCAL_JOURNAL_EXISTING_LANE_REQUIRED");
+        string parent=Path.GetDirectoryName(Path.GetFullPath(lanePath));
+        CheckDirectory(parent);
+        if((File.GetAttributes(lanePath)&(FileAttributes.ReparsePoint|FileAttributes.Directory))!=0)
+            throw new IOException("LOCAL_JOURNAL_UNTRUSTED_LANE");
+    }
+    static void RequireProducerIdentityPathAbsent(string directory)
+    {
+        try { File.GetAttributes(IdentityFilePath(directory));throw new IOException("LOCAL_JOURNAL_IDENTITY_ALREADY_PRESENT"); }
+        catch(FileNotFoundException) { }
+        catch(DirectoryNotFoundException) { }
+    }
+    static ProducerIdentityRecord ReadProducerIdentity(string directory,string lane,string expectedStoreId=null)
+    {
+        directory=Path.GetFullPath(directory);lane=Path.GetFullPath(lane);
+        CheckDirectory(directory);
+        string path=IdentityFilePath(directory);
+        if((File.GetAttributes(path)&(FileAttributes.ReparsePoint|FileAttributes.Directory))!=0)
+            throw new IOException("LOCAL_JOURNAL_IDENTITY_PATH");
+        string ownerSid=CurrentOwnerSid();
+        CheckProducerAcl(new DirectoryInfo(directory).GetAccessControl(AccessControlSections.Owner|AccessControlSections.Access),
+            new SecurityIdentifier(ownerSid),true);
+        byte[] cipher;
+        using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read)) {
+            // Validate the ACL on the same open handle used to read the identity.
+            // FileShare.Read prevents replacement while this handle is held.
+            CheckProducerAcl(stream.GetAccessControl(),new SecurityIdentifier(ownerSid),false);
+            if(stream.Length<=0||stream.Length>8192)throw new InvalidDataException("LOCAL_JOURNAL_IDENTITY_SIZE");
+            cipher=new byte[(int)stream.Length];
+            int offset=0;
+            while(offset<cipher.Length){int count=stream.Read(cipher,offset,cipher.Length-offset);if(count<=0)throw new EndOfStreamException();offset+=count;}
+        }
+        byte[] plain=ProtectedData.Unprotect(cipher,ProducerIdentityEntropy(directory,lane,ownerSid),
+            DataProtectionScope.CurrentUser);
+        Array.Clear(cipher,0,cipher.Length);
+        if(plain.Length<=0||plain.Length>4096)throw new InvalidDataException("LOCAL_JOURNAL_IDENTITY_PLAIN_SIZE");
+        string decoded=Decode(plain);Array.Clear(plain,0,plain.Length);
+        string[] fields=decoded.Split('\n');
+        if(fields.Length!=9||fields[8]!="")throw new InvalidDataException("LOCAL_JOURNAL_IDENTITY_FIELDS");
+        var record=new ProducerIdentityRecord{Identity=fields[1],OwnerSid=fields[2],DeviceHash=fields[3],
+            NativeHash=fields[4],EngineHash=fields[5]};
+        if(fields[0]!=ProducerIdentitySchema||!Hex(record.Identity,64)||record.OwnerSid!=ownerSid||
+            !Hex(record.DeviceHash,64)||!Hex(record.NativeHash,64)||!Hex(record.EngineHash,64)||
+            fields[6]!=HashText(directory)||fields[7]!=HashText(lane)||
+            (!String.IsNullOrEmpty(expectedStoreId)&&record.Identity!=expectedStoreId))
+            throw new InvalidDataException("LOCAL_JOURNAL_IDENTITY_BINDING");
+        return record;
+    }
+    static void WriteNewProducerIdentity(string directory,string lane,string ownerSid,string device,
+        string nativeHash,string engineHash,string identity)
+    {
+        string path=IdentityFilePath(directory);
+        string[] fields={ProducerIdentitySchema,identity,ownerSid,
+            HashText(device),nativeHash,engineHash,HashText(directory),HashText(lane)};
+        byte[] plain=Ascii(String.Join("\n",fields)+"\n");
+        byte[] cipher=ProtectedData.Protect(plain,ProducerIdentityEntropy(directory,lane,ownerSid),
+            DataProtectionScope.CurrentUser);
+        Array.Clear(plain,0,plain.Length);
+        if(cipher.Length<=0||cipher.Length>8192)throw new InvalidDataException("LOCAL_JOURNAL_IDENTITY_CIPHER_SIZE");
+        using(var stream=new FileStream(path,FileMode.CreateNew,FileSystemRights.FullControl,FileShare.None,
+            4096,FileOptions.WriteThrough,NewProducerFileSecurity(new SecurityIdentifier(ownerSid)))) {
+            stream.Write(cipher,0,cipher.Length);stream.Flush(true);
+        }
+        Array.Clear(cipher,0,cipher.Length);
+        ProducerIdentityRecord readback=ReadProducerIdentity(directory,lane,identity);
+        if(readback.DeviceHash!=HashText(device)||readback.NativeHash!=nativeHash||readback.EngineHash!=engineHash)
+            throw new IOException("LOCAL_JOURNAL_IDENTITY_READBACK");
+    }
+    internal static OwnerProvisioningApproval RequestProducerStoreProvisioningApproval(
+        string existingLaneLock,string newProtectedDirectory,string device,string nativeHash,string engineHash,
+        FileStream heldLane)
+    {
+        using(var process=System.Diagnostics.Process.GetCurrentProcess())
+            if(!Environment.UserInteractive||process.SessionId<=0||Thread.CurrentThread.GetApartmentState()!=ApartmentState.STA)
+                throw new InvalidOperationException("LOCAL_JOURNAL_PROVISION_INTERACTIVE_STA_REQUIRED");
+        if(String.IsNullOrWhiteSpace(device)||device.IndexOf('\0')>=0||!Hex(nativeHash,64)||
+            !Hex(engineHash,64)||nativeHash==engineHash)
+            throw new ArgumentException("LOCAL_JOURNAL_PROVISION_ARGUMENT");
+        string lane=Path.GetFullPath(existingLaneLock),directory=Path.GetFullPath(newProtectedDirectory);
+        RequireExistingLaneHandle(lane,heldLane);
+        CheckDirectory(Path.GetDirectoryName(directory));
+        if(Directory.Exists(directory)||File.Exists(directory))
+            throw new IOException("LOCAL_JOURNAL_PROVISION_DIRECTORY_PRESENT");
+        RequireProducerIdentityPathAbsent(directory);
+        string ownerSid=CurrentOwnerSid(),identity=RandomIdentity();
+        string prompt="Provisionner l'identite DPAPI du journal LITE natif ?\n\n"+
+            "Appareil : "+device+"\nUtilisateur Windows (SID) : "+ownerSid+
+            "\nJournal : "+directory+"\nVerrou moteur existant : "+lane+
+            "\nCompanion SHA-256 : "+nativeHash+"\nMoteur SHA-256 : "+engineHash+
+            "\n\nCette operation cree une identite DPAPI CurrentUser et un journal create-only. "+
+            "Elle n'autorise aucune action, ne cree aucun listener et ne modifie ni STOP ni les permissions.";
+        if(MessageBox.Show(prompt,"VIA — provisionnement du journal LITE",MessageBoxButtons.YesNo,
+            MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return null;
+        return OwnerProvisioningApproval.Create(directory,lane,device,nativeHash,engineHash,identity,ownerSid,
+            heldLane,Thread.CurrentThread.ManagedThreadId,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+30000);
+    }
+
+    internal static ViaLocalActionJournal ProvisionProducerStore(OwnerProvisioningApproval approval)
+    {
+        if(approval==null)throw new ArgumentNullException("approval");
+        approval.Consume(approval.HeldLane);
+        string directory=Path.GetFullPath(approval.DirectoryPath),lane=Path.GetFullPath(approval.LanePath);
+        if(String.IsNullOrWhiteSpace(approval.DeviceId)||!Hex(approval.NativeHash,64)||
+            !Hex(approval.EngineHash,64)||approval.NativeHash==approval.EngineHash||!Hex(approval.StoreIdentity,64))
+            throw new InvalidOperationException("LOCAL_JOURNAL_PROVISION_APPROVAL_BINDING");
+        // Revalidate the original writable lane immediately before any store mutation.
+        RequireExistingLaneHandle(lane,approval.HeldLane);
+        CheckDirectory(Path.GetDirectoryName(directory));
+        if(Directory.Exists(directory)||File.Exists(directory))
+            throw new IOException("LOCAL_JOURNAL_PROVISION_DIRECTORY_PRESENT");
+        RequireProducerIdentityPathAbsent(directory);
+        Directory.CreateDirectory(directory,NewProducerDirectorySecurity(new SecurityIdentifier(approval.OwnerSid)));
+        CheckProducerAcl(new DirectoryInfo(directory).GetAccessControl(AccessControlSections.Owner|AccessControlSections.Access),
+            new SecurityIdentifier(approval.OwnerSid),true);
+        WriteNewProducerIdentity(directory,lane,approval.OwnerSid,approval.DeviceId,
+            approval.NativeHash,approval.EngineHash,approval.StoreIdentity);
+        var journal=new ViaLocalActionJournal(directory,lane,approval.StoreIdentity);
+        journal.producerDeviceHash=HashText(approval.DeviceId);
+        journal.producerNativeHash=approval.NativeHash;
+        journal.producerEngineHash=approval.EngineHash;
+        journal.ProvisionProducerLedger(approval.HeldLane);
+        journal.RequireProducerMode();
+        if(journal.NextRevision(approval.HeldLane)!=1)throw new IOException("LOCAL_JOURNAL_PROVISION_NEXT_REVISION");
+        return journal;
+    }
+
+    internal static ViaLocalActionJournal OpenExistingProducerStore(string directory,string lane,string device,
+        string nativeHash,string engineHash,FileStream heldLane)
+    {
+        if(String.IsNullOrWhiteSpace(device)||!Hex(nativeHash,64)||!Hex(engineHash,64)||nativeHash==engineHash)
+            throw new ArgumentException("LOCAL_JOURNAL_IDENTITY_OPEN_ARGUMENT");
+        directory=Path.GetFullPath(directory);lane=Path.GetFullPath(lane);
+        RequireExistingLaneHandle(lane,heldLane);
+        ProducerIdentityRecord record=ReadProducerIdentity(directory,lane);
+        if(record.DeviceHash!=HashText(device)||record.NativeHash!=nativeHash||record.EngineHash!=engineHash)
+            throw new InvalidDataException("LOCAL_JOURNAL_IDENTITY_CURRENT_BINDING");
+        var journal=new ViaLocalActionJournal(directory,lane,record.Identity);
+        journal.producerDeviceHash=record.DeviceHash;
+        journal.producerNativeHash=record.NativeHash;
+        journal.producerEngineHash=record.EngineHash;
+        journal.RequireProducerMode();
+        journal.NextRevision(heldLane);
+        return journal;
+    }
+
+    void RequireCurrentProducerIdentity()
+    {
+        if(String.IsNullOrEmpty(producerDeviceHash)||!Hex(producerDeviceHash,64)||
+            !Hex(producerNativeHash,64)||!Hex(producerEngineHash,64))
+            throw new InvalidOperationException("LOCAL_PRODUCER_STORE_BINDING_NOT_OPENED");
+        ProducerIdentityRecord record=ReadProducerIdentity(root,laneLock,storeIdentity);
+        if(record.DeviceHash!=producerDeviceHash||record.NativeHash!=producerNativeHash||
+            record.EngineHash!=producerEngineHash)
+            throw new InvalidDataException("LOCAL_PRODUCER_STORE_BINDING_CHANGED");
+    }
+
     static bool Hex(string value,int length)
     {
         if(value==null||value.Length!=length)return false;
@@ -222,10 +498,15 @@ internal sealed class ViaLocalActionJournal
     {
         RequireExistingLane(held);
         CheckDirectory(root);
-        // Provision only a new empty store. Never infer provisioning from
-        // missing/corrupt state or modify a prior store's evidence.
-        using(var entries=Directory.EnumerateFileSystemEntries(root).GetEnumerator())
-            if(entries.MoveNext())throw new IOException("LOCAL_REVISION_STORE_NOT_EMPTY");
+        // Producer mode accepts exactly one pre-existing owner-attended DPAPI
+        // identity file. Raw fixtures/stores remain strictly empty at genesis.
+        string[] entries=Directory.GetFileSystemEntries(root);
+        if(producer) {
+            if(entries.Length!=1||!String.Equals(Path.GetFullPath(entries[0]),
+                Path.GetFullPath(IdentityFilePath(root)),StringComparison.OrdinalIgnoreCase))
+                throw new IOException("LOCAL_REVISION_PRODUCER_IDENTITY_REQUIRED");
+            ReadProducerIdentity(root,laneLock,storeIdentity);
+        } else if(entries.Length!=0)throw new IOException("LOCAL_REVISION_STORE_NOT_EMPTY");
         WriteNew(RevisionPath(0),RevisionClaim(0,"genesis",producer?ProducerGenesisIdentity():storeIdentity));
         string path=RevisionIndex();
         using(var stream=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None,4096,FileOptions.WriteThrough))
@@ -324,11 +605,13 @@ internal sealed class ViaLocalActionJournal
     internal void ProvisionProducerLedger(FileStream held)
     {
         RequireExistingLane(held);
+        RequireCurrentProducerIdentity();
         ProvisionLedgerCore(held,true);
         WriteNew(ProducerModePath(),ProducerModeRecord());
     }
     void RequireProducerMode()
     {
+        RequireCurrentProducerIdentity();
         if(!Same(ReadProtected(RevisionPath(0)),RevisionClaim(0,"genesis",ProducerGenesisIdentity()))||
            !Same(ReadProtected(ProducerModePath()),ProducerModeRecord()))
             throw new InvalidDataException("LOCAL_PRODUCER_STORE_MODE");
@@ -363,7 +646,23 @@ internal sealed class ViaLocalActionJournal
         readonly FileStream held;
         readonly int ownerThread;
         internal readonly Binding Intent;
-        bool terminalAttempted;
+        bool terminalAttempted,observedActivationCompleted;
+        bool receiptSigningAttempted;
+        ViaLocalImmediateActionSequenceGuard signedReceiptSequence;
+        long preparedConsentRevision;
+        ViaLocalImmediateConsentStore.ConsentLease admittedConsentLease;
+        ViaLocalImmediateActionSequenceGuard admittedSequence;
+        ViaLocalImmediateActionRequestV2 admittedRequest;
+        void RequireAdmittedConsent()
+        {
+            if(admittedConsentLease!=null)admittedConsentLease.RequireHeld();
+        }
+        void RequireAdmittedRequest(ViaLocalImmediateActionRequestV2 request)
+        {
+            RequireAdmittedConsent();
+            if(admittedRequest!=null&&!Object.ReferenceEquals(admittedRequest,request))
+                throw new InvalidOperationException("IMMEDIATE_V2_PRODUCER_ADMITTED_REQUEST_CHANGED");
+        }
         ProducerAdmission(ViaLocalActionJournal journal,FileStream held,Binding intent)
         {
             this.journal=journal;this.held=held;Intent=intent;
@@ -393,8 +692,10 @@ internal sealed class ViaLocalActionJournal
             journal.RequireExistingLane(held);
             var b=ViaLocalOnDemandActivation.CheckPrepared(target,preparation,consent,owner,device,
                 currentRevision,now,expectedPreparedContext);
-            return Begin(journal,held,b.ActionId,b.Attempt,b.PayloadHash,b.TargetHash,b.ContextHash,
+            var admission=Begin(journal,held,b.ActionId,b.Attempt,b.PayloadHash,b.TargetHash,b.ContextHash,
                 b.Nonce,b.NativeHash,b.EngineHash);
+            admission.preparedConsentRevision=currentRevision;
+            return admission;
         }
         // Narrow engine interop: the ordered values are the exact V2
         // PowerShell preparation; they are not a grant. The existing engine
@@ -410,10 +711,58 @@ internal sealed class ViaLocalActionJournal
             return BeginPrepared(journal,held,pair.Item1,pair.Item2,consent,owner,device,currentRevision,
                 now,expectedPreparedContext);
         }
+        // Attended host entry. Keep the durable, one-use consent mutex on the
+        // engine thread through the effect and terminal read-back. The host
+        // still checks live peer, STOP and the real target before admission
+        // and immediately before the action. Never dispatches an action here.
+        internal static ProducerAdmission BeginPreparedWithCurrentConsent(
+            ViaLocalActionJournal journal,FileStream held,ViaLocalImmediateActionSequenceGuard sequence,
+            ViaLocalImmediateActionRequestV2 request,string[] fields,string nonce,string directory,string deviceId,
+            out ViaLocalImmediateConsentStore.ConsentLease consentLease)
+        {
+            consentLease=null;
+            if(journal==null||sequence==null||request==null)throw new ArgumentNullException("prepared admission");
+            journal.RequireExistingLane(held);
+            journal.RequireProducerMode();
+            if(!String.Equals(Path.GetFullPath(directory),Path.GetDirectoryName(journal.laneLock),StringComparison.OrdinalIgnoreCase)||
+                journal.producerDeviceHash!=HashText(deviceId)||journal.producerNativeHash!=request.NativeSha256||
+                journal.producerEngineHash!=request.EngineSha256)
+                throw new InvalidOperationException("IMMEDIATE_V2_ADMISSION_STORE_BINDING");
+            var pair=ViaLocalOnDemandActivation.ParseEngineFields(fields,nonce);
+            var bound=ViaLocalOnDemandActivation.Build(pair.Item1,pair.Item2);
+            if(bound.ActionId!=request.ActionId||bound.Attempt!=request.Attempt||
+                bound.PayloadHash!=request.PayloadSha256||bound.TargetHash!=request.TargetSha256||
+                bound.ContextHash!=request.ContextSha256||bound.Nonce!=request.NativeNonce||
+                bound.NativeHash!=request.NativeSha256||bound.EngineHash!=request.EngineSha256||
+                pair.Item2.ClientHash!=request.ClientSha256||pair.Item1.Session!=request.Session)
+                throw new InvalidOperationException("IMMEDIATE_V2_ADMISSION_PREPARATION_BINDING");
+            // Check the sequence and the journal before consuming consent.
+            sequence.BeginPreparedAdmissionAttempt(request);
+            journal.NextProducerRevision(held,true);
+            var lease=ViaLocalImmediateConsentStore.AcquireExactCurrent(directory,deviceId,pair.Item1,pair.Item2,
+                bound.ContextHash,request.ConsentRevision);
+            try {
+                if(lease.CurrentRevision!=request.ConsentRevision)
+                    throw new InvalidOperationException("IMMEDIATE_V2_ADMISSION_CONSENT_REVISION");
+                var admission=BeginPrepared(journal,held,pair.Item1,pair.Item2,lease.Consent,
+                    lease.Consent.OwnerHash,lease.Consent.DeviceHash,lease.CurrentRevision,
+                    DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),bound.ContextHash);
+                admission.admittedConsentLease=lease;
+                admission.admittedSequence=sequence;
+                admission.admittedRequest=request;
+                consentLease=lease;
+                return admission;
+            } catch {
+                lease.Dispose();
+                throw;
+            }
+        }
+
         void BeginTerminalAttempt()
         {
             if(System.Threading.Thread.CurrentThread.ManagedThreadId!=ownerThread)
                 throw new InvalidOperationException("LOCAL_PRODUCER_WRONG_THREAD");
+            RequireAdmittedConsent();
             if(terminalAttempted)throw new InvalidOperationException("LOCAL_PRODUCER_TERMINAL_ALREADY_ATTEMPTED");
             // Fail closed after any terminal attempt; no replacement handle,
             // re-admission, automatic retry or inferred terminal is allowed.
@@ -446,8 +795,143 @@ internal sealed class ViaLocalActionJournal
             BeginTerminalAttempt();
             journal.RequireExistingLane(held);
             byte[] evidence=ViaLocalActivationEffect.Build(Intent,originalFields,originalNonce,startedUnixMs,afterFields);
-            return CommitVerifiedTerminal(evidence);
+            long revision=CommitVerifiedTerminal(evidence);
+            observedActivationCompleted=true;
+            return revision;
         }
+        // Read back only this admission, on its original engine thread and
+        // lane. The canonical effect must be the exact typed terminal record.
+        // This prepares a DTO, not a signature, grant, or live observation.
+        // The authenticated caller still verifies peer, STOP and key pins.
+        internal ViaLocalImmediateActionReceiptV2 PrepareCompletedImmediateReceipt(
+            ViaLocalImmediateActionRequestV2 request,string[] originalFields,
+            string originalNonce,long lastJournalRevision,long issuedUnixMs)
+        {
+            if(Thread.CurrentThread.ManagedThreadId!=ownerThread||!observedActivationCompleted||preparedConsentRevision<=0)
+                throw new InvalidOperationException("IMMEDIATE_V2_PRODUCER_TERMINAL_STATE");
+            RequireAdmittedRequest(request);
+            journal.RequireExistingLane(held);
+            if(request==null||request.Protocol!=ViaLocalImmediateActionRequestV2.ProtocolName||
+                request.Phase!="TRY_ONCE"||request.ActionId!=Intent.ActionId||
+                request.Attempt!=Intent.Attempt||request.PayloadSha256!=Intent.PayloadHash||
+                request.TargetSha256!=Intent.TargetHash||request.ContextSha256!=Intent.ContextHash||
+                request.NativeNonce!=Intent.NativeRequestId||originalNonce!=Intent.NativeRequestId||
+                request.NativeSha256!=Intent.NativeHash||request.EngineSha256!=Intent.EngineHash||
+                request.ConsentRevision!=preparedConsentRevision||!String.IsNullOrEmpty(request.ReceiptSha256)||
+                request.IssuedUnixMs<=0||issuedUnixMs<request.IssuedUnixMs)
+                throw new InvalidOperationException("IMMEDIATE_V2_PRODUCER_RECEIPT_BINDING");
+            var pair=ViaLocalOnDemandActivation.ParseEngineFields(originalFields,originalNonce);
+            if(request.ClientSha256!=pair.Item2.ClientHash||request.Session!=pair.Item1.Session)
+                throw new InvalidOperationException("IMMEDIATE_V2_PRODUCER_RECEIPT_PEER_PINS");
+            var query=new ViaLocalActionReceiptContract.Query(request.Challenge,request.ActionId,
+                request.Attempt,request.PayloadSha256,request.TargetSha256,request.ContextSha256);
+            var candidate=journal.ReadVerifiedPreparedTerminal(originalFields,originalNonce,query,
+                Intent.NativeHash,Intent.EngineHash,c=>ViaLocalActivationEffect.Verify(c,originalFields,originalNonce));
+            if(candidate.Intent.Revision!=Intent.Revision||candidate.Revision-1!=Intent.Revision||
+                candidate.Revision<=lastJournalRevision)
+                throw new InvalidDataException("IMMEDIATE_V2_PRODUCER_RECEIPT_REVISION");
+            byte[] raw=candidate.CopyEvidence();
+            string digest=Hash(raw);
+            if(digest!=candidate.EvidenceHash)
+                throw new InvalidDataException("IMMEDIATE_V2_PRODUCER_RECEIPT_EVIDENCE");
+            // The typed effect record contains both native start and observation
+            // times; receipt issuance cannot precede either or predate TRY_ONCE.
+            string[] parts=Encoding.ASCII.GetString(raw).Split('\n');
+            long started=Positive(parts[7]),observed=Positive(parts[8]);
+            if(started<request.IssuedUnixMs||observed<started||issuedUnixMs<observed)
+                throw new InvalidDataException("IMMEDIATE_V2_PRODUCER_RECEIPT_CHRONOLOGY");
+            var receipt=new ViaLocalImmediateActionReceiptV2(request.Challenge,Intent.ActionId,
+                Intent.Attempt,Intent.PayloadHash,Intent.TargetHash,Intent.ContextHash,
+                Intent.NativeRequestId,"completed",false,digest,digest,candidate.Revision,
+                request.Pid,request.Session,request.ProcessCreationFiletime,request.ClientSha256,
+                Intent.NativeHash,Intent.EngineHash,"LOCAL_ONLY",issuedUnixMs);
+            receipt.Canonical(lastJournalRevision);
+            return receipt;
+        }
+        // One signing attempt, only on the original engine thread and lane,
+        // with evidence re-read from the successfully committed typed terminal.
+        // The native caller must still authenticate the live peer and retain
+        // the independently approved pin set. A signing failure is terminal.
+        internal byte[] SignCompletedImmediateReceiptWithKey(CngKey key,string expectedKeyName,
+            ViaLocalImmediateActionRequestV2 request,string[] originalFields,string originalNonce,
+            string approvedClient,string receiptX,string receiptY,string statusX,string statusY,
+            long lastJournalRevision,long issuedUnixMs,long nowUnixMs,
+            out ViaLocalImmediateActionReceiptV2 receipt)
+        {
+            receipt=null;
+            if(Thread.CurrentThread.ManagedThreadId!=ownerThread||receiptSigningAttempted||
+                !observedActivationCompleted)
+                throw new InvalidOperationException("IMMEDIATE_V2_PRODUCER_SIGN_STATE");
+            journal.RequireExistingLane(held);
+            receiptSigningAttempted=true;
+            if(expectedKeyName==ViaLocalActionReceiptContract.AttestationKeyName)
+                throw new InvalidOperationException("IMMEDIATE_V2_RECEIPT_KEY_PURPOSE");
+            var completed=PrepareCompletedImmediateReceipt(request,originalFields,originalNonce,
+                lastJournalRevision,issuedUnixMs);
+            byte[] frame=completed.EncodeSignedWithKey(key,expectedKeyName,approvedClient,
+                receiptX,receiptY,statusX,statusY,lastJournalRevision,nowUnixMs);
+            receipt=completed;
+            return frame;
+        }
+
+        // The caller supplies the same accepted TRY_ONCE object retained by
+        // the authenticated exchange. No caller-supplied terminal digest,
+        // signature or success flag enters this adapter.
+        internal byte[] SignCompletedImmediateReceipt(ViaLocalImmediateActionSequenceGuard sequence,
+            ViaLocalImmediateActionRequestV2 request,string[] originalFields,string originalNonce,
+            string directory,string approvedClient,string receiptX,string receiptY,string statusX,string statusY,
+            long lastJournalRevision)
+        {
+            if(sequence==null||Thread.CurrentThread.ManagedThreadId!=ownerThread||
+                receiptSigningAttempted||!observedActivationCompleted)
+                throw new InvalidOperationException("IMMEDIATE_V2_PRODUCER_SIGN_STATE");
+            RequireAdmittedRequest(request);
+            if(admittedSequence!=null&&!Object.ReferenceEquals(admittedSequence,sequence))
+                throw new InvalidOperationException("IMMEDIATE_V2_PRODUCER_ADMITTED_SEQUENCE_CHANGED");
+            journal.RequireExistingLane(held);
+            sequence.RequirePendingTerminalRequest(request);
+            long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            ViaLocalImmediateActionReceiptV2 receipt;
+            byte[] frame;
+            try {
+                using(var key=ViaLocalActionReceiptContract.OpenApprovedReceiptKey(directory,
+                    approvedClient,receiptX,receiptY,statusX,statusY))
+                    frame=SignCompletedImmediateReceiptWithKey(key,ViaLocalActionReceiptContract.ReceiptKeyName,
+                        request,originalFields,originalNonce,approvedClient,receiptX,receiptY,statusX,statusY,
+                        lastJournalRevision,now,now,out receipt);
+                sequence.BindTerminalReceiptDigest(receipt,receipt.EvidenceSha256,lastJournalRevision);
+                signedReceiptSequence=sequence;
+                return frame;
+            } catch {
+                receiptSigningAttempted=true;
+                throw;
+            }
+        }
+
+        // Only the producer which actually signed and bound the terminal
+        // receipt can continue to AFTER. The original lease/thread remains
+        // mandatory even for this read-only observation handoff.
+        internal void RequireSignedReceiptAfterRequest(ViaLocalImmediateActionSequenceGuard sequence,
+            ViaLocalImmediateActionRequestV2 request)
+        {
+            if(Thread.CurrentThread.ManagedThreadId!=ownerThread||signedReceiptSequence==null||
+                !Object.ReferenceEquals(signedReceiptSequence,sequence)||!observedActivationCompleted)
+                throw new InvalidOperationException("IMMEDIATE_V2_AFTER_PRODUCER_SIGN_STATE");
+            RequireAdmittedConsent();
+            journal.RequireExistingLane(held);
+            sequence.RequirePendingAfterRequest(request);
+        }
+
+        internal byte[] SignCompletedAfterAttestation(ViaLocalImmediateActionSequenceGuard sequence,
+            ViaLocalImmediateActionRequestV2 request,string[] originalFields,string originalNonce,string[] afterFields,
+            string directory,string approvedClient,string attestationX,string attestationY,
+            string receiptX,string receiptY,string statusX,string statusY)
+        {
+            RequireSignedReceiptAfterRequest(sequence,request);
+            return sequence.SignObservedAfter(request,originalFields,originalNonce,afterFields,
+                directory,approvedClient,attestationX,attestationY,receiptX,receiptY,statusX,statusY);
+        }
+
         internal long CompleteVerified(byte[] evidence,Func<Binding,byte[],bool> verify)
         {
             BeginTerminalAttempt();
@@ -943,6 +1427,18 @@ internal sealed class ViaLocalImmediateActionRequestV2
         ReceiptSha256=receipt; IssuedUnixMs=issuedUnixMs;
     }
 
+    // The supplied identity is obtained by the native receiver from the
+    // retained kernel pipe peer and independently approved binary pins.
+    // This is a consistency veto, not an authentication or admission API.
+    internal void RequireAuthenticatedPeer(int actualPid,int actualSession,long actualCreation,
+        string approvedClient,string approvedNative,string approvedEngine)
+    {
+        ViaLocalImmediateActionSequenceGuard.Validate(this);
+        if(Pid!=actualPid||Session!=actualSession||ProcessCreationFiletime!=actualCreation||
+            ClientSha256!=approvedClient||NativeSha256!=approvedNative||EngineSha256!=approvedEngine)
+            throw new InvalidOperationException("IMMEDIATE_V2_AUTHENTICATED_PEER_BINDING");
+    }
+
     internal const int MaxFrame = 4096;
     static readonly System.Text.RegularExpressions.Regex WireField =
         new System.Text.RegularExpressions.Regex(@"\A *""([a-z0-9_]+)"" *: *(?:""([A-Za-z0-9._-]*)""|([0-9]+)) *\z",
@@ -1061,6 +1557,12 @@ internal sealed class ViaLocalImmediateActionSequenceGuard
 {
     readonly object gate = new object();
     ViaLocalImmediateActionRequestV2 before, tryOnce, after;
+    ViaLocalImmediateActionAttestationV2 beforeAttestation;
+    bool beforeSigningAttempted;
+    string preparedReadyNonce;
+    long preparedReadyRevision,preparedReadyValidUntil;
+    string terminalReceiptDigest;
+    long terminalReceiptIssuedUnixMs;
 
     static bool IsHex(string value, int length)
     {
@@ -1121,6 +1623,15 @@ internal sealed class ViaLocalImmediateActionSequenceGuard
             if(tryOnce==null) {
                 if(next.Phase!="TRY_ONCE"||next.IssuedUnixMs<=before.IssuedUnixMs)
                     throw new InvalidOperationException("IMMEDIATE_V2_EXPECT_TRY_ONCE");
+                if(beforeAttestation==null||beforeAttestation.Outcome!="READY"||
+                    next.IssuedUnixMs<beforeAttestation.IssuedUnixMs||
+                    DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()-beforeAttestation.IssuedUnixMs>5000)
+                    throw new InvalidOperationException("IMMEDIATE_V2_BEFORE_READY_REQUIRED");
+                if(preparedReadyNonce!=null&&(next.NativeNonce!=preparedReadyNonce||
+                    next.ConsentRevision!=preparedReadyRevision||
+                    next.IssuedUnixMs>=preparedReadyValidUntil||
+                    DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()>=preparedReadyValidUntil))
+                    throw new InvalidOperationException("IMMEDIATE_V2_TRY_PREPARATION_CHANGED");
                 tryOnce=next;
                 return;
             }
@@ -1128,7 +1639,251 @@ internal sealed class ViaLocalImmediateActionSequenceGuard
             if(next.Phase!="AFTER"||next.IssuedUnixMs<=tryOnce.IssuedUnixMs||
                next.NativeNonce!=tryOnce.NativeNonce||next.ConsentRevision!=tryOnce.ConsentRevision)
                 throw new InvalidOperationException("IMMEDIATE_V2_EXPECT_AFTER");
+            if(terminalReceiptDigest==null||next.ReceiptSha256!=terminalReceiptDigest)
+                throw new InvalidOperationException("IMMEDIATE_V2_TERMINAL_RECEIPT_NOT_BOUND");
+            if(next.IssuedUnixMs<terminalReceiptIssuedUnixMs)
+                throw new InvalidOperationException("IMMEDIATE_V2_AFTER_PRECEDES_TERMINAL_RECEIPT");
             after=next;
+        }
+    }
+
+    // The authenticated producer supplies the verified receipt and its exact
+    // protocol digest only after durable terminal read-back. This consistency
+    // veto does not authenticate the signature, prove an effect or grant an action.
+    // Called by the authenticated producer only after successful signing of
+    // the BEFORE reply. This consistency check is not signature verification,
+    // a live consent check or an execution grant. A refusal closes admission.
+    internal void BindBeforeAttestation(ViaLocalImmediateActionAttestationV2 attestation)
+    {
+        lock(gate) {
+            if(beforeSigningAttempted)
+                throw new InvalidOperationException("IMMEDIATE_V2_READY_SIGN_ALREADY_ATTEMPTED");
+            BindBeforeAttestationCore(attestation);
+        }
+    }
+
+    private void BindBeforeAttestationCore(ViaLocalImmediateActionAttestationV2 attestation)
+    {
+        if(attestation==null)throw new ArgumentNullException("attestation");
+        lock(gate) {
+            if(before==null||beforeAttestation!=null||tryOnce!=null||after!=null)
+                throw new InvalidOperationException("IMMEDIATE_V2_BEFORE_ATTESTATION_STATE");
+            attestation.Canonical(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            if(attestation.Phase!="BEFORE"||attestation.Challenge!=before.Challenge||
+                attestation.ActionId!=before.ActionId||attestation.Attempt!=before.Attempt||
+                attestation.PayloadSha256!=before.PayloadSha256||attestation.TargetSha256!=before.TargetSha256||
+                attestation.ContextSha256!=before.ContextSha256||attestation.Pid!=before.Pid||
+                attestation.Session!=before.Session||attestation.ProcessCreationFiletime!=before.ProcessCreationFiletime||
+                attestation.ClientSha256!=before.ClientSha256||attestation.NativeSha256!=before.NativeSha256||
+                attestation.EngineSha256!=before.EngineSha256||attestation.IssuedUnixMs<before.IssuedUnixMs)
+                throw new InvalidOperationException("IMMEDIATE_V2_BEFORE_ATTESTATION_BINDING");
+            beforeAttestation=attestation;
+        }
+    }
+
+    // The host must authenticate the peer, durable owner consent, STOP and
+    // live observation before entry. No grant, action or listener is created.
+    // The READY DTO is derived only from the retained typed preparation.
+    internal byte[] SignPreparedBeforeReady(ViaLocalImmediateActionRequestV2 request,
+        string[] fields,string nonce,ViaLocalOnDemandActivation.Consent consent,
+        string owner,string device,long currentRevision,string directory,string approvedClient,
+        string attestationX,string attestationY,string receiptX,string receiptY,
+        string statusX,string statusY)
+    {
+        lock(gate) {
+            BeginReadySigningAttempt(request);
+            return SignPreparedBeforeReadyCore(request,fields,nonce,consent,owner,device,currentRevision,
+                directory,approvedClient,attestationX,attestationY,receiptX,receiptY,statusX,statusY);
+        }
+    }
+
+    void BeginReadySigningAttempt(ViaLocalImmediateActionRequestV2 request)
+    {
+        if(before==null||!Object.ReferenceEquals(before,request)||beforeAttestation!=null||
+            beforeSigningAttempted||tryOnce!=null||after!=null)
+            throw new InvalidOperationException("IMMEDIATE_V2_READY_SIGN_STATE");
+        beforeSigningAttempted=true;
+        Validate(request);
+    }
+
+    // Production engine entry: read existing protected owner consent by
+    // exact action and binary pins; never create, consume or renew it here.
+    // TRY_ONCE must still acquire the live one-use durable consent lease.
+    internal byte[] SignPreparedBeforeReadyFromStore(ViaLocalImmediateActionRequestV2 request,
+        string[] fields,string nonce,string directory,string deviceId,string approvedClient,
+        string attestationX,string attestationY,string receiptX,string receiptY,string statusX,string statusY)
+    {
+        lock(gate) {
+            BeginReadySigningAttempt(request);
+            long revision;
+            var consent=ViaLocalImmediateConsentStore.ReadCurrent(directory,deviceId,request.ActionId,
+                request.PayloadSha256,request.TargetSha256,request.Attempt,request.ClientSha256,
+                request.NativeSha256,request.EngineSha256,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),out revision);
+            if(consent==null)
+                throw new InvalidOperationException("IMMEDIATE_V2_READY_CONSENT_NOT_CURRENT");
+            return SignPreparedBeforeReadyCore(request,fields,nonce,consent,consent.OwnerHash,consent.DeviceHash,
+                revision,directory,approvedClient,attestationX,attestationY,receiptX,receiptY,statusX,statusY);
+        }
+    }
+
+    byte[] SignPreparedBeforeReadyCore(ViaLocalImmediateActionRequestV2 request,
+        string[] fields,string nonce,ViaLocalOnDemandActivation.Consent consent,
+        string owner,string device,long currentRevision,string directory,string approvedClient,
+        string attestationX,string attestationY,string receiptX,string receiptY,string statusX,string statusY)
+    {
+        long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var pair=ViaLocalOnDemandActivation.ParseEngineFields(fields,nonce);
+        var bound=ViaLocalOnDemandActivation.CheckPrepared(pair.Item1,pair.Item2,consent,
+            owner,device,currentRevision,now,request.ContextSha256);
+        if(request.ActionId!=bound.ActionId||request.Attempt!=bound.Attempt||
+            request.PayloadSha256!=bound.PayloadHash||request.TargetSha256!=bound.TargetHash||
+            request.NativeSha256!=bound.NativeHash||request.EngineSha256!=bound.EngineHash||
+            request.ClientSha256!=pair.Item2.ClientHash||request.ClientSha256!=approvedClient||
+            request.Session!=pair.Item1.Session||now<request.IssuedUnixMs)
+            throw new InvalidOperationException("IMMEDIATE_V2_READY_PREPARATION_BINDING");
+        var ready=new ViaLocalImmediateActionAttestationV2("BEFORE",request.Challenge,
+            bound.ActionId,bound.Attempt,bound.PayloadHash,bound.TargetHash,bound.ContextHash,
+            "READY",bound.ContextHash,"","",false,"",0,request.Pid,request.Session,
+            request.ProcessCreationFiletime,request.ClientSha256,bound.NativeHash,bound.EngineHash,now);
+        byte[] frame=ready.EncodeSigned(directory,approvedClient,attestationX,attestationY,
+            receiptX,receiptY,statusX,statusY,now);
+        if(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()>=pair.Item2.ValidUntil)
+            throw new InvalidOperationException("IMMEDIATE_V2_READY_PREPARATION_EXPIRED");
+        BindBeforeAttestationCore(ready);
+        preparedReadyNonce=bound.Nonce;
+        preparedReadyRevision=currentRevision;
+        preparedReadyValidUntil=pair.Item2.ValidUntil;
+        return frame;
+    }
+
+    bool preparedAdmissionAttempted;
+    // Only the exact retained TRY_ONCE following a real signed preparation
+    // can enter this production path. A fixture/raw READY binding is not
+    // authority. Consuming this attempt cannot be undone by a later failure.
+    internal void BeginPreparedAdmissionAttempt(ViaLocalImmediateActionRequestV2 request)
+    {
+        lock(gate) {
+            if(request==null||!Object.ReferenceEquals(tryOnce,request)||after!=null||
+                terminalReceiptDigest!=null||preparedAdmissionAttempted||
+                !beforeSigningAttempted||preparedReadyNonce==null||
+                preparedReadyNonce!=request.NativeNonce||preparedReadyRevision!=request.ConsentRevision||
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()>=preparedReadyValidUntil)
+                throw new InvalidOperationException("IMMEDIATE_V2_PREPARED_ADMISSION_STATE");
+            preparedAdmissionAttempted=true;
+            Validate(request);
+        }
+    }
+
+    internal void RequirePendingTerminalRequest(ViaLocalImmediateActionRequestV2 request)
+    {
+        lock(gate) {
+            if(request==null||!Object.ReferenceEquals(tryOnce,request)||after!=null||terminalReceiptDigest!=null)
+                throw new InvalidOperationException("IMMEDIATE_V2_TERMINAL_REQUEST_NOT_PENDING");
+        }
+    }
+
+    internal void BindTerminalReceiptDigest(ViaLocalImmediateActionReceiptV2 receipt,
+        string receiptSha256,long lastJournalRevision)
+    {
+        Require(receipt!=null&&IsHex(receiptSha256,64),"IMMEDIATE_V2_TERMINAL_RECEIPT_DIGEST");
+        lock(gate) {
+            if(tryOnce==null||after!=null||terminalReceiptDigest!=null)
+                throw new InvalidOperationException("IMMEDIATE_V2_TERMINAL_RECEIPT_BIND_STATE");
+            receipt.Canonical(lastJournalRevision);
+            // Go V97 sends the verified receipt's EvidenceSHA256 in AFTER.
+            if(receiptSha256!=receipt.EvidenceSha256)
+                throw new InvalidOperationException("IMMEDIATE_V2_TERMINAL_EVIDENCE_DIGEST_MISMATCH");
+            if(receipt.Outcome!="completed"||receipt.NeverAdmitted||
+                receipt.Challenge!=tryOnce.Challenge||receipt.ActionId!=tryOnce.ActionId||
+                receipt.Attempt!=tryOnce.Attempt||receipt.PayloadSha256!=tryOnce.PayloadSha256||
+                receipt.TargetSha256!=tryOnce.TargetSha256||receipt.ContextSha256!=tryOnce.ContextSha256||
+                receipt.NativeNonce!=tryOnce.NativeNonce||receipt.Pid!=tryOnce.Pid||
+                receipt.Session!=tryOnce.Session||receipt.ProcessCreationFiletime!=tryOnce.ProcessCreationFiletime||
+                receipt.ClientSha256!=tryOnce.ClientSha256||receipt.NativeSha256!=tryOnce.NativeSha256||
+                receipt.EngineSha256!=tryOnce.EngineSha256)
+                throw new InvalidOperationException("IMMEDIATE_V2_TERMINAL_RECEIPT_EXCHANGE");
+            long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            if(receipt.IssuedUnixMs<tryOnce.IssuedUnixMs||receipt.IssuedUnixMs>now+1000||
+                receipt.IssuedUnixMs<now-5000)
+                throw new InvalidOperationException("IMMEDIATE_V2_TERMINAL_RECEIPT_TIME");
+            terminalReceiptIssuedUnixMs=receipt.IssuedUnixMs;
+            terminalReceiptDigest=receiptSha256;
+        }
+    }
+
+    // The host supplies a new, independently obtained native foreground
+    // observation, not the terminal proof or a client-supplied digest.
+    // No action or signing is performed by this preparation helper.
+    internal ViaLocalImmediateActionAttestationV2 PrepareObservedAfter(
+        ViaLocalImmediateActionRequestV2 request,string[] originalFields,
+        string originalNonce,string[] afterFields)
+    {
+        lock(gate) {
+            if(after==null||!Object.ReferenceEquals(after,request)||terminalReceiptDigest==null)
+                throw new InvalidOperationException("IMMEDIATE_V2_AFTER_OBSERVATION_STATE");
+            Validate(request);
+            long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var pair=ViaLocalOnDemandActivation.ParseEngineFields(originalFields,originalNonce);
+            var t=pair.Item1;var p=pair.Item2;
+            var bound=ViaLocalOnDemandActivation.Build(t,p);
+            if(bound.ActionId!=request.ActionId||bound.Attempt!=request.Attempt||
+                bound.PayloadHash!=request.PayloadSha256||bound.TargetHash!=request.TargetSha256||
+                bound.ContextHash!=request.ContextSha256||bound.Nonce!=request.NativeNonce||
+                bound.NativeHash!=request.NativeSha256||bound.EngineHash!=request.EngineSha256||
+                p.ClientHash!=request.ClientSha256||t.Session!=request.Session||
+                afterFields==null||afterFields.Length!=8)
+                throw new InvalidOperationException("IMMEDIATE_V2_AFTER_PREPARATION_BINDING");
+            var fields=(string[])afterFields.Clone();
+            var inv=CultureInfo.InvariantCulture;
+            string[] expected={t.Window.ToString(inv),t.PID.ToString(inv),t.Thread.ToString(inv),
+                t.Session.ToString(inv),t.CreationFiletime.ToString(inv),t.ImageHash,t.TitleHash};
+            for(int index=0;index<expected.Length;index++)
+                if(fields[index]!=expected[index])
+                    throw new InvalidDataException("IMMEDIATE_V2_AFTER_OBSERVATION_TARGET");
+            long observed;
+            if(!Int64.TryParse(fields[7],NumberStyles.None,inv,out observed)||observed.ToString(inv)!=fields[7]||
+                observed<request.IssuedUnixMs||observed<=terminalReceiptIssuedUnixMs||
+                observed>now||now-observed>1000)
+                throw new InvalidDataException("IMMEDIATE_V2_AFTER_OBSERVATION_TIME");
+            string canonical=String.Join("\n",new[]{"via.local-action.independent-post-observation.v2",
+                request.Challenge,bound.ActionId,"1",bound.PayloadHash,bound.TargetHash,bound.ContextHash,
+                terminalReceiptDigest,bound.Nonce,request.ConsentRevision.ToString(inv),
+                String.Join("\n",fields),"LOCAL_ONLY"})+"\n";
+            string digest=BitConverter.ToString(ViaLocalActionReceiptContract.Digest(
+                Encoding.ASCII.GetBytes(canonical))).Replace("-","").ToLowerInvariant();
+            var result=new ViaLocalImmediateActionAttestationV2("AFTER",request.Challenge,
+                bound.ActionId,bound.Attempt,bound.PayloadHash,bound.TargetHash,bound.ContextHash,
+                "POST_OBSERVED","",terminalReceiptDigest,digest,true,bound.Nonce,request.ConsentRevision,
+                request.Pid,request.Session,request.ProcessCreationFiletime,request.ClientSha256,
+                bound.NativeHash,bound.EngineHash,now);
+            result.Canonical(now);
+            return result;
+        }
+    }
+
+    internal void RequirePendingAfterRequest(ViaLocalImmediateActionRequestV2 request)
+    {
+        lock(gate) {
+            if(after==null||!Object.ReferenceEquals(after,request)||terminalReceiptDigest==null||afterSigningAttempted)
+                throw new InvalidOperationException("IMMEDIATE_V2_AFTER_SIGN_STATE");
+        }
+    }
+
+    bool afterSigningAttempted;
+    // One attempt with the separate approved attestation key. The host
+    // retains and authenticates the peer and supplies a fresh OS observation.
+    internal byte[] SignObservedAfter(ViaLocalImmediateActionRequestV2 request,
+        string[] originalFields,string originalNonce,string[] afterFields,
+        string directory,string approvedClient,string attestationX,string attestationY,
+        string receiptX,string receiptY,string statusX,string statusY)
+    {
+        lock(gate) {
+            if(after==null||!Object.ReferenceEquals(after,request)||afterSigningAttempted)
+                throw new InvalidOperationException("IMMEDIATE_V2_AFTER_SIGN_STATE");
+            afterSigningAttempted=true;
+            var attestation=PrepareObservedAfter(request,originalFields,originalNonce,afterFields);
+            return attestation.EncodeSigned(directory,approvedClient,attestationX,attestationY,
+                receiptX,receiptY,statusX,statusY,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         }
     }
 
@@ -1378,25 +2133,38 @@ internal sealed class ViaLocalImmediateActionAttestationV2
         return Encoding.ASCII.GetBytes(canonical);
     }
 
-    // The caller supplies P-256/P1363 bytes after signing SHA-256(Canonical).
-    // No private key is exported or created by this serializer.
-    // Production signing entry point. The key is opened only through the
-    // approved public-pin document and the existing owner-provisioned receipt
-    // key; this method never creates, exports, adopts or rotates key material.
-    internal byte[] EncodeSigned(string directory,string approvedClientSha256,
-        string receiptX,string receiptY,string statusX,string statusY,long nowUnixMs)
+    // Signing is restricted to the independently pinned attestation key.
+    // A caller must still verify the live phase evidence before using this
+    // codec; it cannot grant an action or make an observation authentic.
+    internal byte[] EncodeSignedWithKey(CngKey key,string expectedKeyName,string approvedClientSha256,
+        string attestationX,string attestationY,string receiptX,string receiptY,
+        string statusX,string statusY,long nowUnixMs)
     {
         if(approvedClientSha256!=ClientSha256)
             throw new InvalidOperationException("IMMEDIATE_V2_ATTEST_CLIENT_PIN");
+        ViaLocalActionReceiptContract.ValidateAttestationKey(key,expectedKeyName,
+            attestationX,attestationY,receiptX,receiptY,statusX,statusY);
         byte[] canonical=Canonical(nowUnixMs);
         byte[] signature;
-        using(var key=ViaLocalActionReceiptContract.OpenApprovedReceiptKey(directory,
-            approvedClientSha256,receiptX,receiptY,statusX,statusY))
         using(var signer=new ECDsaCng(key))
             signature=signer.SignHash(ViaLocalActionReceiptContract.Digest(canonical));
         if(signature==null||signature.Length!=64)
             throw new CryptographicException("IMMEDIATE_V2_ATTEST_SIGNATURE");
         return Encode(signature,nowUnixMs);
+    }
+
+    // Only opens existing, separately approved key material. No provisioning,
+    // implicit adoption or use of the status/receipt private keys.
+    internal byte[] EncodeSigned(string directory,string approvedClientSha256,
+        string attestationX,string attestationY,string receiptX,string receiptY,
+        string statusX,string statusY,long nowUnixMs)
+    {
+        if(approvedClientSha256!=ClientSha256)
+            throw new InvalidOperationException("IMMEDIATE_V2_ATTEST_CLIENT_PIN");
+        using(var key=ViaLocalActionReceiptContract.OpenApprovedAttestationKey(directory,
+            approvedClientSha256,attestationX,attestationY,receiptX,receiptY,statusX,statusY))
+            return EncodeSignedWithKey(key,ViaLocalActionReceiptContract.AttestationKeyName,
+                approvedClientSha256,attestationX,attestationY,receiptX,receiptY,statusX,statusY,nowUnixMs);
     }
 
     internal byte[] Encode(byte[] p1363Signature,long nowUnixMs)
@@ -1423,6 +2191,112 @@ internal sealed class ViaLocalImmediateActionAttestationV2
         json.Append(",\"signature\":\"").Append(BitConverter.ToString(p1363Signature).Replace("-","").ToLowerInvariant()).Append("\"}\n");
         byte[] frame=Encoding.ASCII.GetBytes(json.ToString());
         if(frame.Length>MaxFrame)throw new InvalidOperationException("IMMEDIATE_V2_ATTEST_FRAME_OVERSIZE");
+        return frame;
+    }
+}
+
+
+// Outbound transport verifier: no private key, action, or authority lookup.
+// Only exact frames produced by the native codecs can be delivered. The
+// independently approved receipt/attestation pins come from the host.
+internal static class ViaLocalImmediateResponseFrame
+{
+    static readonly CultureInfo Inv=CultureInfo.InvariantCulture;
+    static void Require(bool ok)
+    { if(!ok)throw new InvalidDataException("IMMEDIATE_V2_RESPONSE_BINDING"); }
+    static byte[] HexBytes(string value,int count)
+    {
+        Require(value!=null&&value.Length==count*2);
+        byte[] bytes=new byte[count];
+        for(int i=0;i<value.Length;i++)
+            Require((value[i]>='0'&&value[i]<='9')||(value[i]>='a'&&value[i]<='f'));
+        for(int i=0;i<count;i++)bytes[i]=Byte.Parse(value.Substring(i*2,2),NumberStyles.HexNumber,Inv);
+        return bytes;
+    }
+    static long Number(string s)
+    {
+        long n;Require(Int64.TryParse(s,NumberStyles.None,Inv,out n)&&n>=0&&n.ToString(Inv)==s);
+        return n;
+    }
+    static int Small(string s) { long n=Number(s);Require(n<=Int32.MaxValue);return (int)n; }
+    static bool BooleanValue(string s) { Require(s=="true"||s=="false");return s=="true"; }
+
+    internal static byte[] Verify(ViaLocalImmediateActionRequestV2 request,byte[] input,
+        string receiptX,string receiptY,string attestationX,string attestationY,long lastRevision,long now)
+    {
+        string outcome;
+        return Verify(request,input,receiptX,receiptY,attestationX,attestationY,lastRevision,now,out outcome);
+    }
+
+    internal static byte[] Verify(ViaLocalImmediateActionRequestV2 request,byte[] input,
+        string receiptX,string receiptY,string attestationX,string attestationY,long lastRevision,long now,
+        out string verifiedOutcome)
+    {
+        verifiedOutcome=null;
+        Require(request!=null&&input!=null&&input.Length>=2&&input.Length<=6144&&
+            (request.Phase=="BEFORE"||request.Phase=="TRY_ONCE"||request.Phase=="AFTER")&&
+            (receiptX!=attestationX||receiptY!=attestationY));
+        byte[] frame=(byte[])input.Clone();
+        Require(frame[0]==123&&frame[frame.Length-2]==125&&frame[frame.Length-1]==10);
+        for(int i=0;i<frame.Length-1;i++)Require(frame[i]>=32&&frame[i]<=126);
+        bool terminal=request.Phase=="TRY_ONCE";
+        string[] names=terminal?new[]{"protocol","challenge","action_id","attempt","payload_sha256","target_sha256",
+            "context_sha256","native_nonce","outcome","never_admitted","evidence_sha256","effect_sha256",
+            "revision","pid","session","process_creation_filetime","client_sha256","native_sha256","engine_sha256",
+            "mode","issued_unix_ms","signature"}:new[]{"protocol","phase","challenge","action_id","attempt",
+            "payload_sha256","target_sha256","context_sha256","outcome","token_sha256","receipt_sha256",
+            "observation_sha256","effect_verified","native_nonce","consent_revision","pid","session",
+            "process_creation_filetime","client_sha256","native_sha256","engine_sha256","mode","issued_unix_ms","signature"};
+        string[] parts=Encoding.ASCII.GetString(frame,1,frame.Length-3).Split(',');
+        Require(parts.Length==names.Length);
+        var values=new System.Collections.Generic.Dictionary<string,string>(StringComparer.Ordinal);
+        for(int i=0;i<names.Length;i++) {
+            string prefix="\""+names[i]+"\":";
+            Require(parts[i].StartsWith(prefix,StringComparison.Ordinal));
+            string value=parts[i].Substring(prefix.Length);
+            if(value.Length>=2&&value[0]=='"'&&value[value.Length-1]=='"')
+                value=value.Substring(1,value.Length-2);
+            values.Add(names[i],value);
+        }
+        Func<string,string> v=name=>values[name];
+        Require(v("protocol")== (terminal?ViaLocalImmediateActionReceiptV2.ProtocolName:ViaLocalImmediateActionAttestationV2.ProtocolName)&&
+            v("challenge")==request.Challenge&&v("action_id")==request.ActionId&&Small(v("attempt"))==request.Attempt&&
+            v("payload_sha256")==request.PayloadSha256&&v("target_sha256")==request.TargetSha256&&
+            v("context_sha256")==request.ContextSha256&&v("native_nonce")==request.NativeNonce&&
+            Small(v("pid"))==request.Pid&&Small(v("session"))==request.Session&&
+            Number(v("process_creation_filetime"))==request.ProcessCreationFiletime&&
+            v("client_sha256")==request.ClientSha256&&v("native_sha256")==request.NativeSha256&&
+            v("engine_sha256")==request.EngineSha256&&v("mode")=="LOCAL_ONLY");
+        long issued=Number(v("issued_unix_ms"));
+        Require(now>0&&issued>=request.IssuedUnixMs&&issued>=now-5000&&issued<=now+1000);
+        byte[] signature=HexBytes(v("signature"),64),canonical,encoded;
+        if(terminal) {
+            var receipt=new ViaLocalImmediateActionReceiptV2(v("challenge"),v("action_id"),Small(v("attempt")),
+                v("payload_sha256"),v("target_sha256"),v("context_sha256"),v("native_nonce"),v("outcome"),
+                BooleanValue(v("never_admitted")),v("evidence_sha256"),v("effect_sha256"),Number(v("revision")),
+                Small(v("pid")),Small(v("session")),Number(v("process_creation_filetime")),
+                v("client_sha256"),v("native_sha256"),v("engine_sha256"),v("mode"),issued);
+            canonical=receipt.Canonical(lastRevision);encoded=receipt.Encode(signature,lastRevision);
+        } else {
+            Require(v("phase")==request.Phase&&Number(v("consent_revision"))==request.ConsentRevision&&
+                v("receipt_sha256")==request.ReceiptSha256);
+            var attestation=new ViaLocalImmediateActionAttestationV2(v("phase"),v("challenge"),v("action_id"),
+                Small(v("attempt")),v("payload_sha256"),v("target_sha256"),v("context_sha256"),v("outcome"),
+                v("token_sha256"),v("receipt_sha256"),v("observation_sha256"),BooleanValue(v("effect_verified")),
+                v("native_nonce"),Number(v("consent_revision")),Small(v("pid")),Small(v("session")),
+                Number(v("process_creation_filetime")),v("client_sha256"),v("native_sha256"),v("engine_sha256"),issued);
+            canonical=attestation.Canonical(now);encoded=attestation.Encode(signature,now);
+        }
+        Require(System.Linq.Enumerable.SequenceEqual(frame,encoded));
+        byte[] rx=HexBytes(receiptX,32),ry=HexBytes(receiptY,32),ax=HexBytes(attestationX,32),ay=HexBytes(attestationY,32);
+        byte[] blob=new byte[72];Buffer.BlockCopy(BitConverter.GetBytes(0x31534345U),0,blob,0,4);
+        Buffer.BlockCopy(BitConverter.GetBytes(32),0,blob,4,4);
+        Buffer.BlockCopy(terminal?rx:ax,0,blob,8,32);Buffer.BlockCopy(terminal?ry:ay,0,blob,40,32);
+        using(var pub=CngKey.Import(blob,CngKeyBlobFormat.EccPublicBlob))
+        using(var verifier=new ECDsaCng(pub))
+            if(!verifier.VerifyHash(ViaLocalActionReceiptContract.Digest(canonical),signature))
+                throw new CryptographicException("IMMEDIATE_V2_RESPONSE_SIGNATURE");
+        verifiedOutcome=v("outcome");
         return frame;
     }
 }

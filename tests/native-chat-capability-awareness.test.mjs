@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { inferNativeCodeCapability, inferConnectedDataCapability, inferExplicitRegisteredCapability, buildRuntimeCapabilityManifest, applyCapabilityExecutionEvidence } from '../src/api/native-chat.js';
+import { inferNativeCodeCapability, inferConnectedDataCapability, inferExplicitRegisteredCapability, buildRuntimeCapabilityManifest, applyCapabilityExecutionEvidence, connectorReadsFactualAnswer, deterministicToolReceipts } from '../src/api/native-chat.js';
 
 test('follow-up access question reuses recent code context and path', () => {
   const recent = [
@@ -88,11 +88,11 @@ test('failed tool execution becomes explicit runtime failure without erasing STU
 test('connected private-data routing maps natural read requests to real capabilities', () => {
   assert.deepEqual(
     inferConnectedDataCapability('Regarde mes mails Outlook'),
-    { id:'mail.messages.search', input:{ limit:20 } },
+    { id:'outlook.messages.search', input:{ limit:20 } },
   );
   assert.deepEqual(
     inferConnectedDataCapability('Liste mes fichiers OneDrive'),
-    { id:'files.list', input:{ limit:20 } },
+    { id:'onedrive.files.list', input:{ limit:20 } },
   );
   assert.deepEqual(
     inferConnectedDataCapability('Cherche facture dans Google Drive'),
@@ -108,13 +108,30 @@ test('connected private-data routing maps natural read requests to real capabili
     inferConnectedDataCapability('Montre mes tâches Google Tasks'),
     { id:'tasks.tasklists.read', input:{ limit:20 } },
   );
+  assert.deepEqual(
+    inferConnectedDataCapability('cherche Sophie dans mes contacts'),
+    { id:'contacts.search', input:{ query:'Sophie', limit:20 } },
+  );
+  assert.deepEqual(
+    inferConnectedDataCapability('liste mes contacts Google'),
+    { id:'contacts.list', input:{ limit:20 } },
+  );
+});
+
+test('Microsoft native connector results are recognized as private connected-data evidence', () => {
+  const summary = connectorReadsFactualAnswer([
+    { capability: 'outlook.messages.search', status: 'SUCCEEDED' },
+    { capability: 'onedrive.files.list', status: 'SUCCEEDED' },
+  ]);
+  assert.match(summary, /outlook\.messages\.search : exécuté/);
+  assert.match(summary, /onedrive\.files\.list : exécuté/);
 });
 
 test('connected private-data routing only plans an email mutation when recipient subject and body are explicit', () => {
   assert.deepEqual(
     inferConnectedDataCapability('Envoie un mail Outlook à test@example.com objet: Test MEL message: Bonjour'),
     {
-      id:'mail.messages.send',
+      id:'outlook.messages.send',
       input:{ to:['test@example.com'], subject:'Test MEL', body:'Bonjour' },
       execution_intent:'CONNECTED_DATA_MUTATION',
     },
@@ -222,4 +239,68 @@ test('direct tool discovery never scans health of all unrelated connectors', asy
   assert.deepEqual(calls,['list']);
   assert.equal(manifest[0].id,'echo');
   assert.equal(manifest[0].tested_now,false);
+});
+
+test('native chat preserves Outlook unread intent with and without search terms', () => {
+  for (const phrase of ['Regarde mes mails non lus Outlook', 'Liste mes messages non-lus Outlook', 'Liste mes messages unread Outlook']) {
+    assert.deepEqual(inferConnectedDataCapability(phrase),
+      { id: 'outlook.messages.search', input: { unread_only: true, limit: 20 } });
+  }
+  assert.deepEqual(inferConnectedDataCapability('Cherche facture dans mes mails non lus Outlook'),
+    { id: 'outlook.messages.search', input: { query: 'facture', unread_only: true, limit: 20 } });
+});
+
+test('native chat factual fallback explicitly identifies partial connected results without copying private data', () => {
+  const summary = connectorReadsFactualAnswer([
+    { capability: 'outlook.messages.search', status: 'SUCCEEDED', result: { has_more: true, messages: [{ subject: 'PRIVATE_FIXTURE' }] } },
+    { capability: 'drive.files.search', status: 'SUCCEEDED', result: { incomplete_search: true } },
+    { capability: 'drive.files.read', status: 'SUCCEEDED', result: { content_truncated: true } },
+    { capability: 'contacts.list', status: 'SUCCEEDED', result: { count: 0 } },
+  ]);
+  assert.equal((summary.match(/résultats partiels/g) || []).length, 3);
+  assert.match(summary, /contacts\.list : exécuté$/);
+  assert.doesNotMatch(summary, /PRIVATE_FIXTURE/);
+});
+
+test('native chat explains an uncertain write without treating it as a success or suggesting a retry', () => {
+  const summary = connectorReadsFactualAnswer([
+    { capability:'drive.files.create', status:'FAILED', error:'UPLOAD_FAILED', action_may_have_run:true,
+      retryable:false,partial_creation:true,created_file_id:'partial-fixture_01' },
+    { capability:'gmail.messages.send', status:'FAILED', error:'AUTH_REQUIRED', action_may_have_run:false },
+    { capability:'calendar.events.create', status:'FAILED', error:'TIMEOUT', action_may_have_run:true },
+  ]);
+  assert.match(summary,/drive\.files\.create : échec/);
+  assert.match(summary,/Création partielle confirmée/);
+  assert.match(summary,/partial-fixture_01/);
+  assert.equal((summary.match(/ne pas relancer sans vérifier/g)||[]).length,2);
+  assert.doesNotMatch(summary,/gmail\.messages\.send[^\n]*potentiellement exécutée/);
+  const unsafe=connectorReadsFactualAnswer([{capability:'drive.files.create',status:'FAILED',error:'UPLOAD_FAILED',action_may_have_run:true,partial_creation:true,created_file_id:'https://private.example/?token=fixture'}]);
+  assert.doesNotMatch(unsafe,/private\.example/);
+});
+
+test('deterministic receipts retain all completed and failed tools without an AI binding', () => {
+  const receipt = deterministicToolReceipts([
+    {capability:'gmail.messages.search',status:'SUCCEEDED',result:{count:2,has_more:true,messages:[{subject:'PRIVATE_MULTI_RECEIPT'}]}},
+    {capability:'drive.files.create',status:'FAILED',error:'UPLOAD_FAILED',action_may_have_run:true,
+      partial_creation:true,created_file_id:'partial-fixture_01'},
+  ]);
+  assert.equal(receipt.ok,false);
+  assert.equal(receipt.status,207);
+  assert.match(receipt.text,/gmail\.messages\.search exécutée/);
+  assert.match(receipt.text,/drive\.files\.create n’a pas été exécutée avec succès/);
+  assert.match(receipt.text,/ne pas relancer sans vérifier/);
+  assert.match(receipt.text,/partial-fixture_01/);
+  assert.match(receipt.text,/Résultats partiels/);
+  assert.doesNotMatch(receipt.text,/PRIVATE_MULTI_RECEIPT/);
+});
+
+test('deterministic receipts distinguish queued, failed, successful and absent executions', () => {
+  const queued = deterministicToolReceipts([{capability:'autonomy.tick',status:'QUEUED'}]);
+  assert.equal(queued.status,202);
+  assert.equal(queued.ok,false);
+  assert.match(queued.text,/mise en attente : exécution non confirmée/);
+  assert.doesNotMatch(queued.text,/exécutée et vérifiée|CAPABILITY_FAILED/);
+  assert.equal(deterministicToolReceipts([{capability:'echo',status:'FAILED'}]).status,502);
+  assert.equal(deterministicToolReceipts([{capability:'echo',status:'SUCCEEDED',result:{value:1}}]).status,200);
+  assert.equal(deterministicToolReceipts([]),null);
 });

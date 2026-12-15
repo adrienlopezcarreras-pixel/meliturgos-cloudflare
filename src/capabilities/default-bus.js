@@ -40,6 +40,9 @@ import { registerSelfAuditCapabilities } from './self-audit-capability.js';
 import { registerBrowserRuntimeCapabilities } from './browser-runtime-capabilities.js';
 import { registerComputerRuntimeCapabilities } from './computer-runtime-capabilities.js';
 import { registerGoogleWorkspaceCapabilities } from './google-workspace-capabilities.js';
+import { registerGoogleDriveCapabilities } from './google-drive-capabilities.js';
+import { registerGoogleContactsCapabilities } from './google-contacts-capabilities.js';
+import { registerMicrosoftWorkspaceCapabilities } from './microsoft-workspace-capabilities.js';
 import { registerPipedreamLinkedCapabilities } from './pipedream-linked-capabilities.js';
 import { registerCreativeMediaCapabilities } from './creative-media-capabilities.js';
 import { createWorkersAiZeroCostMediaCapabilities, inspectWorkersAiMediaMissingReasons } from '../media/workers-ai-media-capabilities.js';
@@ -896,7 +899,18 @@ export function createDefaultCapabilityBus({ audit, env, repository, branch, tok
     resolveAccessToken: typeof googleAccessTokenResolver === 'function' ? googleAccessTokenResolver : null,
     pipedreamRuntime,
   });
-  registerPipedreamLinkedCapabilities(bus, { pipedreamRuntime });
+  registerGoogleDriveCapabilities(bus, {
+    env: runtimeEnv,
+    fetchImpl: platformFetch,
+    resolveAccessToken: typeof googleAccessTokenResolver === 'function' ? googleAccessTokenResolver : null,
+  });
+  registerGoogleContactsCapabilities(bus, {
+    env: runtimeEnv,
+    fetchImpl: platformFetch,
+    resolveAccessToken: typeof googleAccessTokenResolver === 'function' ? googleAccessTokenResolver : null,
+  });
+  registerMicrosoftWorkspaceCapabilities(bus, { env: runtimeEnv, fetchImpl: platformFetch });
+  registerPipedreamLinkedCapabilities(bus, { pipedreamRuntime, excludeGoogleDrive: true });
 
   registerPresentationCapabilities(bus);
 

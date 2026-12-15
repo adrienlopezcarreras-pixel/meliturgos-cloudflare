@@ -47,6 +47,7 @@ INPUTS = (
     "windows-companion/MEL-ADB-WiFi.ps1",
     "windows-companion/ViaLocalActionReceiptContract.cs",
     "windows-companion/ViaLocalActionJournal.cs",
+    "windows-companion/ViaLocalImmediateConsentStore.cs",
 )
 LIMIT = 16 * 1024 * 1024
 

@@ -365,7 +365,14 @@ test('canonical production configuration enables LOCAL_ONLY runtime without auth
  assert.equal(vars.MEL_MAX2_LOCAL_RUNTIME_ENABLED,'true');
  assert.notEqual(vars.MEL_MAX2_LOCAL_PUBLICATION_ENABLED,'true');
  assert.notEqual(vars.MEL_MAX2_REPAIR_RUNTIME_ENABLED,'true');
- assert.notEqual(config.env.preview.vars.MEL_MAX2_RUNTIME_ENABLED,'true');
+ const preview=config.env.preview.vars;
+ assert.equal(preview.MEL_RUNTIME_ENV,'preview');
+ assert.equal(preview.MEL_PREVIEW_ISOLATED,'true');
+ assert.equal(preview.MEL_AUTONOMY_ENGINE,'MAX2_ONLY');
+ assert.equal(preview.MEL_MAX2_RUNTIME_ENABLED,'true');
+ assert.equal(preview.MEL_MAX2_LOCAL_RUNTIME_ENABLED,'true');
+ assert.notEqual(preview.MEL_MAX2_LOCAL_PUBLICATION_ENABLED,'true');
+ assert.notEqual(preview.MEL_MAX2_REPAIR_RUNTIME_ENABLED,'true');
  const {max2OnlyDisabledReason}=await import('../../src/evolution/max2-runtime-handoff.js');
  const {isMax2LocalOnly,readMax2LocalReleasePreflight}=await import('../../src/evolution/max2-local-only-policy.js');
  const {evaluateMax2RuntimeCandidateAdmission}=await import('../../src/evolution/max2-runtime-candidate-admission.js');

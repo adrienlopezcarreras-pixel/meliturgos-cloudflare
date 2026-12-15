@@ -112,7 +112,11 @@ test('preview retries only declared Worker-size propagation races without loosen
   assert.ok(section.includes("status==='CRITICAL_BUNDLE_DECLARED_SIZE_MISMATCH'"));
   assert.ok(section.includes('process.exit(10)'));
   assert.ok(section.includes('PREVIEW_CRITICAL_BUNDLE_EDGE_PROPAGATION_RETRY'));
-  assert.ok(section.includes('PREVIEW_EXACT_SHA_RECHECK_FAILED'));
+  assert.ok(section.includes('wait_for_exact_expectation()'));
+  assert.ok(section.includes('for recheck_attempt in {1..10}; do'));
+  assert.ok(section.includes('PREVIEW_EDGE_EXPECTATION_STALE'));
+  assert.ok(section.includes('PREVIEW_EXACT_SHA_RECHECK_RETRY_LIMIT_REACHED'));
+  assert.ok(section.includes('PREVIEW_EDGE_EXPECTATION_NEVER_CONVERGED'));
   assert.ok(section.includes('CRITICAL_BUNDLE_RUNTIME_SHA_MISMATCH'));
   assert.ok(section.includes('CRITICAL_BUNDLE_RUNTIME_SIZE_MISMATCH'));
   assert.ok(section.includes('CRITICAL_BUNDLE_RUNTIME_HASH_INVALID'));

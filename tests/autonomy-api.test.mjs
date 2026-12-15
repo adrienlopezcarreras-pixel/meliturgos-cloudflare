@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { D1DevJobRepository } from '../src/dev/d1-dev-job-repository.js';
 import { maybeHandleAutonomyApi } from '../src/evolution/autonomy-api.js';
 import { MAX2_CANONICAL_JOB_ID } from '../src/evolution/max2-canonical-mission.js';
+import { max2OnlyDisabledReason } from '../src/evolution/max2-runtime-handoff.js';
 import { selectNextAutonomyItem } from '../src/evolution/autonomy-supervisor.js';
 
 process.env.MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS = '1';
@@ -551,4 +553,63 @@ test('one-click MAX2 rejects a stale or missing observed control before launch p
   assert.equal(res.status,409);assert.equal((await res.json()).code,'MAX2_LAUNCH_CONTROL_CHANGED');
  }
  assert.equal(launches,0);
+});
+
+
+test('isolated preview explicitly runs the MAX2-only supervised lane without changing production flags', async () => {
+  const config = JSON.parse(await readFile(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));
+  const preview = config.env.preview.vars;
+  const production = config.vars;
+  assert.equal(preview.MEL_RUNTIME_ENV, 'preview');
+  assert.equal(preview.MEL_PREVIEW_ISOLATED, 'true');
+  assert.equal(preview.MEL_AUTONOMY_ENGINE, 'MAX2_ONLY');
+  assert.equal(preview.MEL_MAX2_RUNTIME_ENABLED, 'true');
+  assert.equal(preview.MEL_MAX2_LOCAL_RUNTIME_ENABLED, 'true');
+  assert.equal(max2OnlyDisabledReason(preview), null);
+  assert.equal(production.MEL_AUTONOMY_ENGINE, 'MAX2_ONLY');
+  assert.equal(production.MEL_MAX2_RUNTIME_ENABLED, 'true');
+  assert.equal(production.MEL_MAX2_LOCAL_RUNTIME_ENABLED, 'true');
+  for (const engine of [undefined, null, 'MAX1', '', 'max2_only', 'MAX2_ONLY ']) {
+    assert.equal(max2OnlyDisabledReason({ ...preview, MEL_AUTONOMY_ENGINE: engine }),
+      'MAX1_RETIRED_MAX2_CONFIGURATION_REQUIRED', `unexpected preview engine: ${JSON.stringify(engine)}`);
+  }
+  for (const value of [undefined, 'false', 'TRUE', ' true ']) {
+    assert.equal(max2OnlyDisabledReason({ ...preview, MEL_MAX2_RUNTIME_ENABLED: value }),
+      'MAX2_RUNTIME_DISABLED');
+    assert.equal(max2OnlyDisabledReason({ ...preview, MEL_MAX2_LOCAL_RUNTIME_ENABLED: value }),
+      'MAX2_LOCAL_RUNTIME_DISABLED');
+  }
+});
+
+test('preview owner MAX grants only exact launch authority and never dispatches main',async()=>{
+ const {sqliteD1}=await import('./helpers/sqlite-d1.mjs');
+ const {setAutonomyControl,getAutonomyControl}=await import('../src/evolution/autonomy-control.js');
+ for(const flags of [
+  {MEL_RUNTIME_ENV:'preview',MEL_PREVIEW_ISOLATED:'true'},
+  {MEL_RUNTIME_ENV:'preview'},{MEL_PREVIEW_ISOLATED:'true'}
+ ]){
+  const DB=sqliteD1();
+  try{
+   const f=fixture(),env={...f.env,...flags,DB,MEL_GITHUB_TOKEN:'fixture-token',
+    MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_DEPLOYED_GIT_SHA:CANDIDATE_HEAD_SHA,
+    MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true'};
+   await setAutonomyControl(DB,{paused:true,max_autonomy:false,source:'owner-ui'});
+   let detached=0,dispatch=0;
+   const response=await maybeHandleAutonomyApi(new Request('http://mel/api/gen2/autonomy/owner-max',{
+    method:'POST',headers:{authorization:authHeader(),'content-type':'application/json'},
+    body:JSON.stringify({enabled:true})}),env,{
+     repository:new D1DevJobRepository(DB),roadmap:TEST_ROADMAP,
+     waitUntil:()=>{detached++},fetchImpl:async()=>{dispatch++;throw Error('preview must not dispatch');},
+     prepareLaunch:async()=>({ok:true,readiness:{launch_ready:true,candidate_sha:CANDIDATE_HEAD_SHA,
+      evaluated_at:new Date().toISOString(),gate_digest:'b'.repeat(64)}})
+   });
+   assert.equal(response.status,200);
+   const payload=await response.json(),control=await getAutonomyControl(DB);
+   assert.equal(control.paused,false);assert.equal(control.max_autonomy,true);
+   assert.equal(control.launch_approved_sha,CANDIDATE_HEAD_SHA);
+   assert.equal(control.max2_cutover??null,null);assert.equal(control.max2_one_click_intent??null,null);
+   assert.deepEqual(payload.tick,{status:'SCHEDULED',via:'preview-manual-tick',detached:false});
+   assert.equal(detached,0);assert.equal(dispatch,0);assert.equal(f.aiCalls.length,0);
+  }finally{DB.close();}
+ }
 });

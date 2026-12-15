@@ -60,6 +60,7 @@
     ".github/workflows/companion-local-action-journal.yml",
     ".github/workflows/companion-local-action-receipt-codec.yml",
     "windows-companion/ViaLocalActionJournal.cs",
+    "windows-companion/ViaLocalImmediateConsentStore.cs",
     "windows-companion/ViaLocalActionReceiptContract.cs",
     "tests/windows/companion-local-action-journal-smoke.cs",
     "tests/windows/companion-local-action-receipt-contract-smoke.cs",

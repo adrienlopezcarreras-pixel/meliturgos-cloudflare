@@ -541,3 +541,38 @@ test('lost response and unavailable readback preserves uncertainty with no repla
   assert.deepEqual(f.calls.map(x=>x.opts.method),['GET','GET','POST']);
   assert.equal(f.stateCalls.length,2);
 });
+
+
+test('paused owner state still identifies the exact canonical mission from waiting_jobs without opening a draft',async()=>{
+  const state=readyState();
+  const canonical=state.active_jobs[0];
+  state.active_jobs=[];
+  state.waiting_jobs=[canonical];
+  state.control.paused=true;
+  state.control.max_autonomy=false;
+  state.control.owner_stopped=true;
+  const found=discoverMax2MandateMission(state);
+  assert.equal(found.jobId,null);
+  assert.equal(found.canonicalJobId,MAX2_CANONICAL_JOB_ID);
+  assert.match(found.note,/Lancement MAX propriétaire requis/);
+  assert.equal(found.retry,false);
+
+  const f=uiFixture({state});
+  await f.el('melFullMax2Mandate').onclick();
+  assert.equal(f.el('max2MandateJob').value,MAX2_CANONICAL_JOB_ID);
+  assert.equal(f.el('max2MandateRead').disabled,true);
+  assert.equal(f.el('max2MandateSend').disabled,true);
+  assert.deepEqual(f.calls,[]);
+  assert.deepEqual(f.stateCalls.map(x=>x.opts.method),['GET']);
+});
+
+test('waiting canonical mission is not selected behind a different active single-flight mission',()=>{
+  const state=readyState();
+  const canonical=state.active_jobs[0];
+  state.active_jobs=[{...canonical,id:'other-roadmap-job'}];
+  state.waiting_jobs=[canonical];
+  const found=discoverMax2MandateMission(state);
+  assert.equal(found.jobId,null);
+  assert.equal(found.canonicalJobId,null);
+  assert.match(found.note,/Mission active hors périmètre/);
+});

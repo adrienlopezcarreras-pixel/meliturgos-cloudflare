@@ -3649,6 +3649,16 @@ class Program
     static void Main(string[] args)
     {
         MelApp.EnableDpiAwareness();
+        if(args!=null&&Array.Exists(args,a=>a=="--provision-local-action-attestation-key")) {
+            if(args.Length!=1) { MessageBox.Show("Cette commande locale doit être utilisée seule.","VIA — clé d’attestation");return; }
+            try { ViaLocalStatusIpc.ProvisionActionAttestation(); }
+            catch(Exception ex) {
+                StartupError("local-action-attestation-provision",ex);
+                MessageBox.Show("Provisionnement refusé. Ne supprimez aucune clé ni preuve. Consultez le journal local.",
+                    "VIA — clé d’attestation",MessageBoxButtons.OK,MessageBoxIcon.Error);
+            }
+            return;
+        }
         if(args!=null&&Array.Exists(args,a=>a=="--provision-local-action-receipt-key")) {
             if(args.Length!=1) { MessageBox.Show("Cette commande locale doit être utilisée seule.","VIA — clé de reçus");return; }
             try { ViaLocalStatusIpc.ProvisionActionReceipt(); }
@@ -4161,6 +4171,243 @@ internal static class ViaObservationClientListener
     }
 }
 
+// One bounded accept on a dedicated local pipe. The attended host owns the
+// scope and stop event; this adapter never opens an authority or retries.
+// The caller retains the authenticated connection only on success.
+internal static class ViaImmediateListenerAdmission
+{
+    // Construct the matcher only from the retained native preparation.
+    // The host still obtains the consent revision from its protected store
+    // and independently checks STOP, current peer, target and lane ownership.
+    internal static Func<ViaLocalImmediateActionRequestV2,bool> BindPrepared(
+        string[] retainedFields,string retainedNonce,long consentRevision)
+    {
+        if(consentRevision<=0)throw new ArgumentException("IMMEDIATE_V2_LISTENER_CONSENT_REVISION");
+        var pair=ViaLocalOnDemandActivation.ParseEngineFields(retainedFields,retainedNonce);
+        var bound=ViaLocalOnDemandActivation.Build(pair.Item1,pair.Item2);
+        int session=pair.Item1.Session;
+        string client=pair.Item2.ClientHash;
+        long observed=pair.Item2.Observed,validUntil=pair.Item2.ValidUntil;
+        return request=>{
+            if(request==null)return false;
+            long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            if(request.ActionId!=bound.ActionId||request.Attempt!=bound.Attempt||
+                request.PayloadSha256!=bound.PayloadHash||request.TargetSha256!=bound.TargetHash||
+                request.ContextSha256!=bound.ContextHash||request.ClientSha256!=client||
+                request.NativeSha256!=bound.NativeHash||request.EngineSha256!=bound.EngineHash||
+                request.Session!=session)return false;
+            if(request.Phase=="BEFORE")
+                return now>=observed&&now<validUntil&&String.IsNullOrEmpty(request.NativeNonce)&&request.ConsentRevision==0;
+            if(request.Phase!="TRY_ONCE"&&request.Phase!="AFTER")return false;
+            // AFTER may follow an already completed action after preparation expiry.
+            // The retained sequence still requires the exact durable receipt digest.
+            return request.NativeNonce==bound.Nonce&&request.ConsentRevision==consentRevision&&
+                (request.Phase=="AFTER"||(now>=observed&&now<validUntil));
+        };
+    }
+
+    internal static ViaImmediateAuthenticatedConnection AcceptPrepared(
+        System.IO.Pipes.NamedPipeServerStream pipe,WaitHandle stop,Func<bool> scopeCurrent,
+        ViaLocalImmediateActionSequenceGuard sequence,string[] retainedFields,string retainedNonce,
+        long consentRevision,string sid,int session,string client,string native,string engine)
+    {
+        if(pipe==null)throw new ArgumentNullException("pipe");
+        Func<ViaLocalImmediateActionRequestV2,bool> matches;
+        try { matches=BindPrepared(retainedFields,retainedNonce,consentRevision); }
+        catch { pipe.Dispose();throw; }
+        return AcceptOne(pipe,stop,scopeCurrent,sequence,matches,sid,session,client,native,engine);
+    }
+
+    internal static ViaImmediateAuthenticatedConnection AcceptOne(
+        System.IO.Pipes.NamedPipeServerStream pipe,WaitHandle stop,Func<bool> scopeCurrent,
+        ViaLocalImmediateActionSequenceGuard sequence,Func<ViaLocalImmediateActionRequestV2,bool> requestMatches,
+        string sid,int session,string client,string native,string engine)
+    {
+        if(pipe==null)throw new ArgumentNullException("pipe");
+        ViaImmediateAuthenticatedConnection connection=null;
+        bool handed=false;
+        try {
+            if(stop==null||scopeCurrent==null||sequence==null||requestMatches==null||stop.WaitOne(0)||!scopeCurrent())
+                throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_SCOPE");
+            var clock=Stopwatch.StartNew();
+            var wait=pipe.BeginWaitForConnection(null,null);
+            int remaining=Math.Max(0,5000-(int)Math.Min(5000,clock.ElapsedMilliseconds));
+            if(remaining==0||WaitHandle.WaitAny(new WaitHandle[]{stop,wait.AsyncWaitHandle},remaining)!=1)
+                throw new TimeoutException("IMMEDIATE_V2_LISTENER_WAIT");
+            pipe.EndWaitForConnection(wait);
+            if(stop.WaitOne(0)||!scopeCurrent()||clock.ElapsedMilliseconds>=5000)
+                throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_SCOPE");
+            connection=ViaImmediateAuthenticatedConnection.Read(pipe,clock,sid,session,client,native,engine,
+                ()=>!stop.WaitOne(0)&&scopeCurrent());
+            if(stop.WaitOne(0)||!scopeCurrent()||!connection.PeerStillMatches())
+                throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_SCOPE");
+            // Match the exact retained preparation before consuming any phase.
+            // Authentication of the peer alone does not bind an action or target.
+            if(!requestMatches(connection.Request))
+                throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_REQUEST_BINDING");
+            if(stop.WaitOne(0)||!scopeCurrent()||!connection.PeerStillMatches())
+                throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_SCOPE");
+            // Use the host's retained sequence, not one created per pipe.
+            // A duplicate or out-of-order phase closes the connection before dispatch.
+            sequence.Accept(connection.Request);
+            if(stop.WaitOne(0)||!scopeCurrent()||!connection.PeerStillMatches())
+                throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_SCOPE");
+            handed=true;
+            return connection;
+        } finally {
+            if(!handed) {
+                if(connection!=null)connection.Dispose();
+                else pipe.Dispose();
+            }
+        }
+    }
+}
+
+// A retained, synchronous host session. The existing engine owns the lane,
+// current scope predicate and dispatch implementation. This class creates no
+// worker, execution grant, signing key or automatic production registration.
+internal sealed class ViaImmediatePreparedListener : IDisposable
+{
+    readonly ViaLocalImmediateActionSequenceGuard sequence=new ViaLocalImmediateActionSequenceGuard();
+    readonly Func<ViaLocalImmediateActionRequestV2,bool> matches;
+    readonly Func<bool> scopeCurrent;
+    readonly WaitHandle stop;
+    readonly string sid,client,native,engine;
+    readonly int session,ownerThread;
+    bool closed,serving;
+    internal ViaImmediatePreparedListener(string[] fields,string nonce,long revision,
+        WaitHandle stop,Func<bool> scopeCurrent,string sid,int session,string client,string native,string engine)
+    {
+        if(stop==null||scopeCurrent==null||stop.WaitOne(0)||!scopeCurrent())
+            throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_SCOPE");
+        var pair=ViaLocalOnDemandActivation.ParseEngineFields(fields,nonce);
+        if(pair.Item1.Session!=session||pair.Item2.ClientHash!=client||
+            pair.Item2.NativeHash!=native||pair.Item2.EngineHash!=engine||
+            String.IsNullOrEmpty(sid))
+            throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_HOST_BINDING");
+        matches=ViaImmediateListenerAdmission.BindPrepared(fields,nonce,revision);
+        this.stop=stop;this.scopeCurrent=scopeCurrent;this.sid=sid;this.session=session;
+        this.client=client;this.native=native;this.engine=engine;
+        ownerThread=Thread.CurrentThread.ManagedThreadId;
+    }
+    void RequireOwner()
+    {
+        if(Thread.CurrentThread.ManagedThreadId!=ownerThread)
+            throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_HOST_THREAD");
+    }
+    internal void ServeNext(Action<ViaImmediateAuthenticatedConnection,ViaLocalImmediateActionSequenceGuard> dispatch)
+    {
+        RequireOwner();
+        if(closed||serving||dispatch==null||sequence.CurrentPhase=="AFTER")
+            throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_HOST_STATE");
+        serving=true;
+        try {
+            if(stop.WaitOne(0)||!scopeCurrent())
+                throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_SCOPE");
+            string prefix=@"\\.\pipe\";
+            string fullName=ViaLocalImmediateActionRequestV2.PipeName;
+            if(!fullName.StartsWith(prefix,StringComparison.Ordinal))
+                throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_PIPE_NAME");
+            using(var pipe=ViaLocalStatusIpc.OpenProtectedPipe(fullName.Substring(prefix.Length),sid))
+            using(var connection=ViaImmediateListenerAdmission.AcceptOne(pipe,stop,
+                ()=>!closed&&scopeCurrent(),sequence,matches,sid,session,client,native,engine)) {
+                if(!connection.PeerStillMatches()||stop.WaitOne(0)||closed||!scopeCurrent())
+                    throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_SCOPE");
+                dispatch(connection,sequence);
+                if(!connection.DeliveryCompleted)
+                    throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_NO_COMPLETED_DELIVERY");
+                if(!connection.HasNextPhase)closed=true;
+            }
+            if(sequence.CurrentPhase=="AFTER")closed=true;
+        } catch {closed=true;throw;}
+        finally {serving=false;}
+    }
+    public void Dispose()
+    {
+        RequireOwner();
+        closed=true;
+    }
+}
+
+// One authenticated local connection and at most one response delivery.
+// The attended host supplies the exact approved scope, phase and public
+// pins. This class does not start a listener, dispatch an action or sign.
+internal sealed class ViaImmediateAuthenticatedConnection : IDisposable
+{
+    readonly System.IO.Pipes.NamedPipeServerStream pipe;
+    readonly Stopwatch clock;
+    readonly Process peer;
+    readonly string sid,client;
+    readonly int session;
+    readonly long created;
+    readonly ViaLocalImmediateActionRequestV2 request;
+    readonly Func<bool> scopeCurrent;
+    int responseAttempted;
+    bool deliveryCompleted,hasNextPhase;
+    internal bool DeliveryCompleted {get{return deliveryCompleted;}}
+    internal bool HasNextPhase {get{return deliveryCompleted&&hasNextPhase;}}
+    internal static bool OutcomeContinues(string phase,string outcome)
+    {
+        return (phase=="BEFORE"&&outcome=="READY")||(phase=="TRY_ONCE"&&outcome=="completed");
+    }
+    ViaImmediateAuthenticatedConnection(System.IO.Pipes.NamedPipeServerStream pipe,
+        Stopwatch clock,Process peer,string sid,int session,string client,ViaLocalImmediateActionRequestV2 request,
+        Func<bool> scopeCurrent)
+    {
+        this.pipe=pipe;this.clock=clock;this.peer=peer;this.sid=sid;this.session=session;
+        this.client=client;this.request=request;this.scopeCurrent=scopeCurrent;created=request.ProcessCreationFiletime;
+    }
+    internal ViaLocalImmediateActionRequestV2 Request {get{return request;}}
+    internal static ViaImmediateAuthenticatedConnection Read(System.IO.Pipes.NamedPipeServerStream pipe,
+        Stopwatch clock,string sid,int session,string client,string native,string engine,Func<bool> scopeCurrent)
+    {
+        Process peer=null;
+        try {
+            if(scopeCurrent==null||!scopeCurrent())throw new InvalidOperationException("IMMEDIATE_V2_RESPONSE_SCOPE");
+            var request=ViaLocalStatusIpc.ReadAuthenticatedImmediateRequest(pipe,clock,sid,session,
+                client,native,engine,out peer);
+            return new ViaImmediateAuthenticatedConnection(pipe,clock,peer,sid,session,client,request,scopeCurrent);
+        } catch { if(peer!=null)peer.Dispose();if(pipe!=null)pipe.Dispose();throw; }
+    }
+    internal bool PeerStillMatches()
+    {
+        return clock.ElapsedMilliseconds<5000&&
+            ViaLocalStatusIpc.ObservationClientStillMatches(pipe,peer,created,sid,session,client);
+    }
+    void RequireScope()
+    {
+        if(!scopeCurrent())throw new InvalidOperationException("IMMEDIATE_V2_RESPONSE_SCOPE");
+    }
+    // A verified signature is not authorization. The retained listener scope
+    // is checked before delivery; the host must also check its native phase.
+    // Mark attempted before validation/write: never retransmit after failure.
+    internal void Deliver(byte[] response,string receiptX,string receiptY,
+        string attestationX,string attestationY,long lastRevision)
+    {
+        if(Interlocked.Exchange(ref responseAttempted,1)!=0)
+            throw new InvalidOperationException("IMMEDIATE_V2_RESPONSE_ALREADY_ATTEMPTED");
+        RequireScope();
+        if(!PeerStillMatches())throw new InvalidOperationException("IMMEDIATE_V2_RESPONSE_PEER_CHANGED");
+        string verifiedOutcome;
+        byte[] frame=ViaLocalImmediateResponseFrame.Verify(request,response,receiptX,receiptY,
+            attestationX,attestationY,lastRevision,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),out verifiedOutcome);
+        if(!PeerStillMatches())throw new InvalidOperationException("IMMEDIATE_V2_RESPONSE_PEER_CHANGED");
+        RequireScope();
+        var write=pipe.BeginWrite(frame,0,frame.Length,null,null);
+        ViaLocalStatusIpc.WaitPreviewIo(write,clock);pipe.EndWrite(write);
+        // Keep the connection alive for the Go client's post-read identity
+        // check. EOF is not action evidence and is never a retry signal.
+        var extra=new byte[1];
+        var close=pipe.BeginRead(extra,0,1,null,null);
+        ViaLocalStatusIpc.WaitPreviewIo(close,clock);
+        if(pipe.EndRead(close)!=0)throw new InvalidDataException("IMMEDIATE_V2_RESPONSE_EXTRA_FRAME");
+        hasNextPhase=OutcomeContinues(request.Phase,verifiedOutcome);
+        deliveryCompleted=true;
+    }
+    public void Dispose()
+    { try {pipe.Dispose();}finally{peer.Dispose();} }
+}
+
 internal sealed class ViaLocalStatusIpc : IDisposable
 {
     internal const string Protocol = "via.companion.local-status.v1";
@@ -4315,6 +4562,53 @@ internal sealed class ViaLocalStatusIpc : IDisposable
             string output=ViaLocalActionReceiptContract.ProvisionOwnerReceiptKey(MelApp.MelDir,hash,(string)cfg["x"],(string)cfg["y"]);
             MessageBox.Show("Clé dédiée créée. Seuls les paramètres publics sont enregistrés dans :\n"+output+
                 "\nAucun service n'a été activé.","VIA — clé de reçus");
+        }
+    }
+
+    // Explicit attended approval for a third, independent signing purpose.
+    // The existing status and receipt permissions are not expanded.
+    internal static void ProvisionActionAttestation()
+    {
+        using(var process=Process.GetCurrentProcess())
+            if(!Environment.UserInteractive||process.SessionId<=0||
+                Thread.CurrentThread.GetApartmentState()!=ApartmentState.STA)
+                throw new InvalidOperationException("INTERACTIVE_SESSION_REQUIRED");
+        string path=Path.Combine(MelApp.MelDir,ViaLocalActionReceiptContract.ReceiptPublicFileName);
+        string snapshot;
+        if((File.GetAttributes(path)&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0)
+            throw new IOException("LOCAL_RECEIPT_PUBLIC_PATH");
+        using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read)) {
+            if(stream.Length<=0||stream.Length>4096)throw new IOException("LOCAL_RECEIPT_PUBLIC_SIZE");
+            byte[] data=new byte[(int)stream.Length];int offset=0;
+            while(offset<data.Length){int n=stream.Read(data,offset,data.Length-offset);if(n==0)throw new EndOfStreamException();offset+=n;}
+            if(stream.Length!=data.Length)throw new IOException("LOCAL_RECEIPT_PUBLIC_CHANGED");
+            snapshot=new UTF8Encoding(false,true).GetString(data);
+        }
+        var cfg=new JavaScriptSerializer{MaxJsonLength=4096}.Deserialize<Dictionary<string,object>>(snapshot);
+        if(cfg==null||cfg.Count!=6||!cfg.ContainsKey("protocol")||
+            !Object.Equals(cfg["protocol"],"via.companion.local-action-receipt.v1"))
+            throw new InvalidDataException("LOCAL_RECEIPT_PIN_INVALID");
+        foreach(string field in new[]{"client_sha256","x","y","status_x","status_y"})
+            if(!cfg.ContainsKey(field)||!IsHex(cfg[field] as string,64))
+                throw new InvalidDataException("LOCAL_RECEIPT_PIN_INVALID");
+        string hash=(string)cfg["client_sha256"],rx=(string)cfg["x"],ry=(string)cfg["y"],
+            sx=(string)cfg["status_x"],sy=(string)cfg["status_y"];
+        using(var pins=ViaLocalActionReceiptContract.OpenApprovedPublicFile(MelApp.MelDir,hash,rx,ry,sx,sy))
+        using(var receipt=ViaLocalActionReceiptContract.OpenPinnedReceiptKey(rx,ry,sx,sy))
+        using(var picker=new OpenFileDialog{Title="Sélectionner le même binaire SUPERVISION LITE approuvé",
+            Filter="Exécutable Windows (*.exe)|*.exe",CheckFileExists=true,Multiselect=false}) {
+            if(picker.ShowDialog()!=DialogResult.OK)return;
+            if(BinaryHash(picker.FileName)!=hash)throw new InvalidDataException("LOCAL_ATTESTATION_CLIENT_PIN_MISMATCH");
+            if(MessageBox.Show("Créer une clé indépendante pour signer les attestations locales BEFORE et AFTER ?"+
+                "\nSHA-256 du binaire : "+hash+"\nClé de reçus X : "+rx+"\nClé de reçus Y : "+ry+
+                "\nClé de statut X : "+sx+"\nClé de statut Y : "+sy+
+                "\nAucune exécution, activation de service ou autorisation Windows n’est accordée.",
+                "VIA — clé d’attestation",MessageBoxButtons.YesNo,MessageBoxIcon.Question,
+                MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+            if(BinaryHash(picker.FileName)!=hash)throw new InvalidDataException("LOCAL_ATTESTATION_CLIENT_PIN_CHANGED");
+            string output=ViaLocalActionReceiptContract.ProvisionOwnerAttestationKey(MelApp.MelDir,hash,rx,ry,sx,sy);
+            MessageBox.Show("Clé dédiée créée. Paramètres publics :\n"+output+
+                "\nAucun service n’a été activé.","VIA — clé d’attestation");
         }
     }
 
@@ -4499,6 +4793,54 @@ internal sealed class ViaLocalStatusIpc : IDisposable
                 EnginePreviewTokenMatches(pipe,sid)&&BinaryHash(peer.MainModule.FileName)==hash;
         }catch{return false;}
     }
+    // Inbound V2 frame receiver only. No listener registration, action
+    // dispatch, signing, or admission. The caller owns the connected pipe
+    // and retains the returned peer through its independently authorized
+    // exchange. Pins must originate from the trusted native scope.
+    internal static ViaLocalImmediateActionRequestV2 ReadAuthenticatedImmediateRequest(
+        System.IO.Pipes.NamedPipeServerStream pipe,Stopwatch clock,string approvedSid,int approvedSession,
+        string approvedClient,string approvedNative,string approvedEngine,out Process authenticatedPeer)
+    {
+        authenticatedPeer=null;
+        if(pipe==null||clock==null||!pipe.IsConnected||approvedSession<=0||String.IsNullOrEmpty(approvedSid))
+            throw new InvalidOperationException("IMMEDIATE_V2_PEER_SCOPE");
+        uint id,session;
+        if(!GetNamedPipeClientProcessId(pipe.SafePipeHandle,out id)||id==0||id>Int32.MaxValue||
+            !ProcessIdToSessionId(id,out session)||session!=(uint)approvedSession)
+            throw new InvalidOperationException("IMMEDIATE_V2_PEER_SESSION");
+        // The client must write before the kernel impersonation check.
+        byte[] frame;
+        using(var bytes=new MemoryStream()) {
+            var one=new byte[1];
+            bool complete=false;
+            for(int i=0;i<ViaLocalImmediateActionRequestV2.MaxFrame;i++) {
+                if(clock.ElapsedMilliseconds>=5000)throw new TimeoutException("IMMEDIATE_V2_FRAME_TIMEOUT");
+                var read=pipe.BeginRead(one,0,1,null,null);
+                WaitPreviewIo(read,clock);
+                if(pipe.EndRead(read)!=1)throw new EndOfStreamException("IMMEDIATE_V2_FRAME_EOF");
+                bytes.WriteByte(one[0]);
+                if(one[0]==10){complete=true;break;}
+                if(one[0]<32||one[0]>126)throw new InvalidDataException("IMMEDIATE_V2_FRAME_ASCII");
+            }
+            if(!complete)throw new InvalidDataException("IMMEDIATE_V2_FRAME_OVERSIZE");
+            frame=bytes.ToArray();
+        }
+        var request=ViaLocalImmediateActionRequestV2.ParseFrame(frame);
+        var peer=OpenObservationClientPeer(pipe,approvedSid,approvedSession);
+        if(peer==null)throw new InvalidOperationException("IMMEDIATE_V2_PEER_AUTHENTICATION");
+        try {
+            long created=peer.StartTime.ToUniversalTime().ToFileTimeUtc();
+            if(peer.Id!=(int)id||
+                !ObservationClientStillMatches(pipe,peer,created,approvedSid,approvedSession,approvedClient)||
+                clock.ElapsedMilliseconds>=5000)
+                throw new InvalidOperationException("IMMEDIATE_V2_PEER_CHANGED");
+            request.RequireAuthenticatedPeer(peer.Id,approvedSession,created,
+                approvedClient,approvedNative,approvedEngine);
+            authenticatedPeer=peer;
+            return request;
+        } catch { peer.Dispose();throw; }
+    }
+
     void Loop()
     {
         while(!stopping.WaitOne(0)) {

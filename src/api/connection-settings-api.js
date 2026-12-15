@@ -9,7 +9,7 @@ const OAUTH_APP_KEYS = Object.freeze({
   yahoo: Object.freeze({ id: 'oauth-app-yahoo', clientIdEnv: 'YAHOO_OAUTH_CLIENT_ID', clientSecretEnv: 'YAHOO_OAUTH_CLIENT_SECRET' }),
 });
 const PROVIDER_CONNECTORS = Object.freeze({
-  google: Object.freeze(['gmail','google-calendar','google-tasks','google-drive']),
+  google: Object.freeze(['gmail','google-calendar','google-tasks','google-drive','google-contacts']),
   microsoft: Object.freeze(['microsoft-mail','microsoft-onedrive']),
   yahoo: Object.freeze(['yahoo-mail']),
 });
@@ -318,6 +318,22 @@ export function classifyOAuthProbeFailure({ provider, connectorId, status, body 
     }
   }
 
+  if (provider === 'google' && connectorId === 'google-contacts') {
+    if (upstreamStatus === 401) {
+      code = 'GOOGLE_CONTACTS_REAUTH_REQUIRED';
+      actionRequired = 'RECONNECT_GOOGLE';
+    } else if (upstreamStatus === 403 && /(accessnotconfigured|service_disabled|has not been used in project|api[^a-z0-9]+(?:is )?disabled)/i.test(serialized)) {
+      code = 'GOOGLE_CONTACTS_API_NOT_ENABLED';
+      actionRequired = 'ENABLE_GOOGLE_PEOPLE_API';
+    } else if (upstreamStatus === 403 && /(insufficientpermissions|insufficient[^a-z0-9]+(?:authentication )?scopes|access_token_scope_insufficient)/i.test(serialized)) {
+      code = 'GOOGLE_CONTACTS_RECONSENT_REQUIRED';
+      actionRequired = 'RECONNECT_GOOGLE_WITH_CONTACTS_SCOPE';
+    } else if (upstreamStatus === 403) {
+      code = 'GOOGLE_CONTACTS_ACCESS_FORBIDDEN';
+      actionRequired = 'VERIFY_GOOGLE_PEOPLE_API_AND_CONSENT';
+    }
+  }
+
   if (provider === 'google' && connectorId === 'google-drive') {
     if (upstreamStatus === 401) {
       code = 'GOOGLE_DRIVE_REAUTH_REQUIRED';
@@ -353,6 +369,7 @@ async function testOAuthConnector(env, provider, connectorId, contextOwner, sign
     else if (connectorId === 'google-calendar') url = 'https://www.googleapis.com/calendar/v3/calendars/primary/events?maxResults=1&singleEvents=true';
     else if (connectorId === 'google-tasks') url = 'https://tasks.googleapis.com/tasks/v1/users/@me/lists?maxResults=1';
     else if (connectorId === 'google-drive') url = 'https://www.googleapis.com/drive/v3/files?pageSize=1&fields=files(id)';
+    else if (connectorId === 'google-contacts') url = 'https://people.googleapis.com/v1/people/me/connections?pageSize=1&personFields=names';
   } else if (provider === 'microsoft') {
     token = await createMailOAuthRuntime({ providerId: 'microsoft', env: resolved }).accessTokenResolver(connectorId, context);
     if (connectorId === 'microsoft-mail') url = 'https://graph.microsoft.com/v1.0/me/messages?$top=1&$select=id';

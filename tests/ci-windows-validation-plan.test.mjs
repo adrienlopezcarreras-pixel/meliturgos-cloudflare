@@ -8,9 +8,16 @@ test('Windows package and UI share a machine only when selected, preserving manu
  assert.deepEqual(selectPlan(['src/devices/computer-agent-worker.js']),{package:false,ui:true});
  assert.deepEqual(selectPlan(['src/security/permission-broker.js']),{package:true,ui:false});
  assert.deepEqual(selectPlan(['windows-companion/MEL-Companion.cs']),{package:true,ui:true});
+ assert.deepEqual(selectPlan(['windows-companion/ViaLocalImmediateConsentStore.cs']),{package:true,ui:true});
  for(const path of ['tests/windows/companion-local-status-ipc-smoke.cs','tests/windows/companion-local-status-ipc-go-probe.go'])
   assert.deepEqual(selectPlan([path]),{package:false,ui:true});
  assert.deepEqual(selectPlan(['windows-companion/MEL-Companion.cs'],{baseRef:'integration'}),{package:true,ui:false});
+ for(const path of ['tests/windows/companion-local-status-ipc-smoke.cs','tests/windows/companion-local-status-ipc-go-probe.go']){
+  assert.deepEqual(selectPlan([path],{baseRef:'candidate/mel-clean-autonomy'}),{package:false,ui:true});
+  assert.deepEqual(selectUnifiedPlan([path],{baseRef:'candidate/mel-clean-autonomy'}),{package:false,ui:true,triad:false,shared_windows:false});
+  assert.deepEqual(selectPlan([path,'windows-companion/MEL-Companion.cs'],{baseRef:'integration'}),{package:true,ui:true});
+ }
+
  for(const event of ['push','workflow_dispatch'])assert.deepEqual(selectPlan([],{event}),{package:true,ui:false});
  assert.deepEqual(selectPlan(sharedPaths),{package:true,ui:true});
  for(const p of packagePaths)assert.ok(selectPlan([p]).package,p);
@@ -48,6 +55,7 @@ test('unified router preserves independent device and Windows events and shares 
  assert.match(w,/^  workflow_call:/m);
  assert.deepEqual(selectUnifiedPlan(['android-companion/app/src/Main.kt']),{package:false,ui:false,triad:true,shared_windows:false});
  assert.deepEqual(selectUnifiedPlan(['windows-companion/MEL-Companion.cs']),{package:true,ui:true,triad:true,shared_windows:true});
+ assert.deepEqual(selectUnifiedPlan(['windows-companion/ViaLocalImmediateConsentStore.cs']),{package:true,ui:true,triad:false,shared_windows:false});
  assert.deepEqual(selectUnifiedPlan(['src/security/permission-broker.js']),{package:true,ui:false,triad:false,shared_windows:false});
  assert.deepEqual(selectUnifiedPlan(['src/devices/computer-agent-worker.js']),{package:false,ui:true,triad:false,shared_windows:false});
  assert.deepEqual(selectUnifiedPlan(['windows-companion/MEL-Companion.cs'],{event:'push'}),{package:true,ui:false,triad:true,shared_windows:true});

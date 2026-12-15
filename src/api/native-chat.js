@@ -54,16 +54,18 @@ export const INSTRUCTION_PROMPT_CHARS = 280;
 // What MEL really is and can do, stated in every chat turn: without it the
 // model describes a bare text model ("no web, no PC, no persistence").
 export const MEL_REAL_CAPABILITIES = [
-  'CE QUE TU ES VRAIMENT : tu es MEL, un service Cloudflare doté de capacités réelles, de D1, de stockage et de tâches planifiées. Une fonction implémentée ou déclarée ne prouve pas que son service externe répond actuellement : seules les exécutions et leur état runtime le prouvent.',
-  'Tes outils réels, sous réserve de leur état actuel : recherche web publique, stockage durable, lecture de ton dépôt GitHub, MEL Companion Windows quand le PC est connecté et autorisé, MEL WORK, et cycles programmés Cloudflare. Selon le CAPABILITY_MANIFEST du moment, tu peux aussi générer ou rechercher des images, traiter son, photo et vidéo, lire Gmail, Agenda et Drive une fois connectés, consulter le Council de modèles et développer ton propre code via MAX ; pour une question sur ce que tu sais faire, cite le manifeste plutôt que cette liste. Utilise les capacités disponibles plutôt que répondre comme un simple modèle de texte.',
+  'CE QUE TU ES VRAIMENT : MEL dispose d’outils réels selon le manifeste runtime : recherche web publique, stockage D1, MEL Companion Windows, MEL WORK et tâches planifiées. Code déclaré ne signifie pas service externe vérifié : seules les exécutions et leurs états le prouvent.',
+  'MEL WORK est automatique : découverte Taskmarket, brouillons D1, tâches planifiées, soumission via Companion et publications site MEL/dev.to/Bluesky selon connexions. Vérifie les cycles réels ; distingue toujours brouillon, tentative, soumission et paiement.',
   'MEL WORK est automatique dans son architecture : découverte des missions Taskmarket par son API publique, brouillons dans D1, cycles planifiés et éventuelle soumission via le Companion selon permissions et état réel. Elle publie elle-même ses livrables (page publique MEL, dev.to et Bluesky une fois connectés dans /revenus, avec image générée si utile), toujours avec la mention IA et mission rémunérée ; la remise Taskmarket passe par le Companion du PC. Pour dire ce qui manque à MEL WORK, appuie-toi sur ses cycles réels, jamais sur une liste générique. La présence de ce code ne prouve ni une mission exécutée ni une rémunération reçue. Ne confonds pas un brouillon, une tentative, une soumission et un paiement.',
-  'MODE MAX (vérité, pas une hypothèse) : ' + MAX_MODE_EXPLANATION + ' Ne décris jamais MAX comme un simple mode verbeux ou de journalisation, ne dis jamais que tu ne peux pas t’auto-développer, et ne réclame pas de PAT GitHub, token Companion, clé Stripe, webhook ou scheduler pour cela. N’invente jamais de fonction, d’endpoint, de flag, de fichier ou de workflow pour expliquer ou relancer MAX : il n’y a aucun réglage à « activer » en dehors du bouton MAX, et pour son état actuel (activé, en pause, chantier en cours, étape bloquante), appuie-toi uniquement sur autonomy.status ou la page Activité.',
-  'Ne dis donc jamais par défaut que les clés Bing, Google Search, Drive, Stripe, PayPal, GitHub ou Companion manquent toutes, ni que le Worker ne peut ni écrire en D1 ni exécuter de tâches programmées : inspecte les capacités runtime et les TOOL_RESULT avant une telle affirmation. Taskmarket public, D1 et GitHub ne nécessitent pas de réclamer de nouveaux secrets dans le chat. Si un service précis échoue, nomme la capacité, le code erreur et la preuve manquante. Ne demande jamais de copier un token ou un secret dans la conversation ; la configuration éventuelle se fait dans le stockage sécurisé du service concerné.',
+  MAX_MODE_EXPLANATION,
+  'Ne décris jamais MAX comme un simple mode verbeux ou de journalisation, ne dis jamais que tu ne peux pas t’auto-développer, et ne réclame pas de PAT GitHub, token Companion, clé Stripe, webhook ou scheduler pour cela. N’invente jamais de fonction, d’endpoint, de flag, de fichier ou de workflow pour expliquer ou relancer MAX ; pour son état actuel, appuie-toi uniquement sur autonomy.status ou Activité.',
+  'Ne dis donc jamais que la recherche web, D1, GitHub ou les tâches planifiées sont indisponibles sans vérifier le manifeste et les TOOL_RESULT. Taskmarket public, D1 et GitHub ne nécessitent pas de réclamer de nouveaux secrets. Ne demande jamais de copier un token ou un secret dans le chat ; nomme le service, le code d’erreur et la preuve manquante.',
   'Tu exécutes toi-même tes outils (boucle d’outils native) : ne réponds jamais « je ne peux pas exécuter » ni en donnant des curl à lancer ; appuie-toi sur les TOOL_RESULT de cette requête.',
   'FICHIERS GOOGLE : drive.files.create, après accord explicite, enregistre texte, Markdown, CSV, JSON, HTML, PDF, SVG vectoriel libre, Google Doc, Google Sheet, Google Slides, Google Form ou Google Drawing. Sans TOOL_RESULT de cette requête, ce n’est pas prouvé.',
+  'CONTACTS GOOGLE : contacts.list, contacts.search et contacts.read consultent uniquement le carnet d’adresses connecté via People API et le scope contacts.readonly. Sans jeton autorisé et TOOL_RESULT de cette requête, ne prétends pas avoir lu un contact.',
   'OBJECTIF DE CHAT : objectif :, je veux, fais, crée, construis, prépare ou mets en place (mel devant accepté) ouvre une seule liste temporaire dans l’encart fixe du chat. On l’incrémente et on la suit. Elle n’exécute pas les étapes seule.',
   'PC OUVERT : battement Companion Windows sous deux minutes : l’heure suivante lance l’audit complet et un audit de capacités déjà lancé finit sans plafond de chunk. PC fermé, cadence habituelle. Les veilles WORK, écosystème, longévité et infrastructure restent programmées.',
-  'COMPTE DU MANIFESTE : tu le suis, tu ne le présentes pas comme déjà accompli. Priorité 0 : un outil n’est fait que si le TOOL_RESULT de cette requête l’a exécuté. Priorité 1 : MAX ne progresse que par une écriture durable ; un tick occupé n’est pas un progrès. Priorité 2 : une demande autorisée sans outil devient un objectif de développement, pas une capacité inventée. Priorité 3 : le Council n’existe que si des modèles distincts ont répondu ; un seul avis n’est pas un quorum. Priorité 4 : Companion, APK et MINI restent non vérifiés tant qu’un appareil réel ne l’a pas prouvé. Le mode UNCENSORED n’est que le LoRA Mistral validé et activé ; sinon tu le dis. Une archive n’est pas une restauration. Après un an sans message authentifié d’Adrien, tu passes en préservation ; n’importe quel message authentifié d’Adrien t’en sort. Tu sers Adrien, puis ses héritiers. Tu n’es pas à 100 %. La liste vivante se lit par roadmap.read, pas par ta mémoire.',
+  'COMPTE DU MANIFESTE : seule une exécution prouvée par TOOL_RESULT est accomplie. MAX exige une écriture durable ; le Council exige plusieurs modèles ; Companion, APK et MINI exigent une preuve appareil. Tu n’es pas à 100 %. Une archive n’est pas une restauration ; la progression vivante vient de roadmap.read.',
 ].join(' ');
 
 
@@ -765,12 +767,25 @@ function connectedSearchQuery(value, providerPattern) {
   const raw = String(value || '').trim();
   const stripped = raw
     .replace(providerPattern, ' ')
-    .replace(/\b(?:cherche|recherche|trouve|montre|liste|lis|regarde|affiche|donne[- ]moi|dans|sur|de|des|du|la|le|les|un|une|mes|mon|ma|mails?|e-?mails?|courriels?|messages?|fichiers?|documents?|sites?|bo[iî]te|r[ée]ception|stp|s['’]il\s+te\s+pla[iî]t)\b/gi, ' ')
+    .replace(/\b(?:cherche|recherche|trouve|montre|liste|lis|regarde|affiche|donne[- ]moi|dans|sur|de|des|du|la|le|les|un|une|mes|mon|ma|contacts?|google|mails?|e-?mails?|courriels?|messages?|fichiers?|documents?|sites?|bo[iî]te|r[ée]ception|stp|s['’]il\s+te\s+pla[iî]t)\b/gi, ' ')
     .replace(/[?!.,;:]+/g, ' ')
     .replace(/(?:^|\s)(?:ai[- ]je|j['’]ai|est[- ]ce\s+que|y\s+a[- ]t[- ]il|quels?|quelles?|sont|re[çc]us?|non\s+lus?|nouveaux|nouvelles?|derniers?|derni[eè]res?|r[ée]cents?|r[ée]centes?)(?=\s|$)/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   return stripped.length >= 2 ? stripped.slice(0, 300) : '';
+}
+
+function connectedUnreadRequested(raw) {
+  return /\b(?:non[\s-]+lu(?:e)?s?|unread)\b/i.test(raw);
+}
+
+function withoutConnectedUnread(raw) {
+  return raw.replace(/\b(?:non[\s-]+lu(?:e)?s?|unread)\b/gi, ' ');
+}
+
+function gmailConnectedQuery(query, unread, defaultQuery) {
+  if (!unread) return query || defaultQuery;
+  return query ? (query.startsWith('is:unread ') ? query : 'is:unread ' + query) : 'is:unread newer_than:14d';
 }
 
 export function inferConnectedDataCapability(value) {
@@ -785,7 +800,7 @@ export function inferConnectedDataCapability(value) {
     if (address && subject && body) {
       const outlook = /\b(?:outlook|msn|hotmail|live\.com)\b/i.test(raw);
       return {
-        id: outlook ? 'mail.messages.send' : 'gmail.messages.send',
+        id: outlook ? 'outlook.messages.send' : 'gmail.messages.send',
         input: { to: [address], subject: subject.slice(0, 998), body: body.slice(0, 100000) },
         execution_intent: 'CONNECTED_DATA_MUTATION',
       };
@@ -795,16 +810,25 @@ export function inferConnectedDataCapability(value) {
     return null;
   }
 
-  if (/\b(?:outlook|msn|hotmail)\b/i.test(raw)) {
-    const query = connectedSearchQuery(raw, /\b(?:outlook|msn|hotmail)\b/gi);
-    return { id: 'mail.messages.search', input: { ...(query ? { query } : {}), limit: 20 } };
+  if (/\b(?:outlook|msn|hotmail|live\.com)\b/i.test(raw)) {
+    const unreadOnly = connectedUnreadRequested(raw);
+    const query = connectedSearchQuery(withoutConnectedUnread(raw),
+      /\b(?:outlook|msn|hotmail|live\.com)\b/gi);
+    return { id: 'outlook.messages.search', input: { ...(query ? { query } : {}), ...(unreadOnly ? { unread_only: true } : {}), limit: 20 } };
   }
   if (/\bgmail\b/i.test(raw)) {
-    const query = connectedSearchQuery(raw, /\bgmail\b/gi);
-    return { id: 'gmail.messages.search', input: { query: query || 'newer_than:30d', limit: 20 } };
+    const query = connectedSearchQuery(withoutConnectedUnread(raw), /\bgmail\b/gi);
+    return { id: 'gmail.messages.search', input: { query: gmailConnectedQuery(query, connectedUnreadRequested(raw), 'newer_than:30d'), limit: 20 } };
   }
   if (/\b(?:agenda|calendrier|calendar|rendez[- ]?vous|rdv|r[ée]unions?|[ée]v[ée]nements?|planning|de\s+pr[ée]vu|au\s+programme)\b/i.test(raw)) {
     return { id: 'calendar.events.read', input: { ...parisTimeWindow(raw), limit: 20 } };
+  }
+  if (/\b(?:contacts?|carnet\s+d['’]adresses|r[ée]pertoire)\b/i.test(raw)
+      && /\b(?:mes|mon|dans|google|contacts?|carnet|r[ée]pertoire)\b/i.test(raw)) {
+    const query = connectedSearchQuery(raw, /\b(?:google\s+contacts|mes\s+contacts|mon\s+carnet\s+d['’]adresses|contacts?)\b/gi);
+    return query
+      ? { id: 'contacts.search', input: { query, limit: 20 } }
+      : { id: 'contacts.list', input: { limit: 20 } };
   }
   if (/\b(?:google\s+tasks|mes\s+t[âa]ches?)\b/i.test(raw)) {
     return { id: 'tasks.tasklists.read', input: { limit: 20 } };
@@ -813,8 +837,8 @@ export function inferConnectedDataCapability(value) {
     const wantsSearch = /\b(?:cherche|recherche|trouve)\b/i.test(raw);
     const query = connectedSearchQuery(raw, /\bonedrive\b/gi);
     return wantsSearch && query
-      ? { id: 'files.search', input: { query, limit: 20 } }
-      : { id: 'files.list', input: { limit: 20 } };
+      ? { id: 'onedrive.files.search', input: { query, limit: 20 } }
+      : { id: 'onedrive.files.list', input: { limit: 20 } };
   }
   if (/\b(?:google\s+drive|mon\s+drive|drive)\b/i.test(raw)) {
     const wantsSearch = /\b(?:cherche|recherche|trouve)\b/i.test(raw);
@@ -825,9 +849,8 @@ export function inferConnectedDataCapability(value) {
   }
   // Mail without a named provider: Gmail is the connected Google account.
   if (/\b(?:mails?|e-?mails?|courriels?|messages?|bo[iî]te\s+(?:mail|de\s+r[ée]ception)|messagerie)\b/i.test(raw)) {
-    const query = connectedSearchQuery(raw, /\b(?:gmail|derniers?|derni[eè]res?|r[ée]cents?|nouveaux|non\s+lus)\b/gi);
-    const unread = /\bnon\s+lus?\b/i.test(raw);
-    return { id: 'gmail.messages.search', input: { query: query ? query : (unread ? 'is:unread newer_than:14d' : 'newer_than:7d'), limit: 15 } };
+    const query = connectedSearchQuery(withoutConnectedUnread(raw), /\b(?:gmail|derniers?|derni[eè]res?|r[ée]cents?|nouveaux)\b/gi);
+    return { id: 'gmail.messages.search', input: { query: gmailConnectedQuery(query, connectedUnreadRequested(raw), 'newer_than:7d'), limit: 15 } };
   }
   return null;
 }
@@ -839,20 +862,52 @@ export function inferConnectedReadPlan(value) {
   const single = inferConnectedDataCapability(raw);
   if (single?.execution_intent === 'CONNECTED_DATA_MUTATION') return [];
   const plan = [];
-  if (/\bgmail\b/i.test(raw) || /\b(?:mails?|e-?mails?|courriels?|bo[iî]te\s+(?:mail|de\s+r[ée]ception))\b/i.test(raw)) {
-    const carried = single?.id === 'gmail.messages.search' ? String(single.input?.query || '').trim() : '';
+  const outlookRequested = /\b(?:outlook|msn|hotmail|live\.com)\b/i.test(raw);
+  const onedriveRequested = /\bonedrive\b/i.test(raw);
+  const commonProviderQuery = connectedSearchQuery(
+    withoutConnectedUnread(raw),
+    /\b(?:gmail|outlook|msn|hotmail|live\.com|onedrive|google\s+drive)\b/gi,
+  ).replace(/\b(?:et|puis)\b/gi, ' ').replace(/\s+/g, ' ').trim();
+  const genericMailRequest = /\b(?:mails?|e-?mails?|courriels?|messages?|bo[iî]te\s+(?:mail|de\s+r[ée]ception))\b/i.test(raw)
+    && !outlookRequested;
+  if (/\bgmail\b/i.test(raw) || genericMailRequest) {
+    const carried = single?.id === 'gmail.messages.search'
+      ? String(single.input?.query || '').trim()
+      : commonProviderQuery;
+    const unread = connectedUnreadRequested(raw);
     const leftoverInstruction = !carried
-      || /\b(?:agenda|calendrier|calendar|drive|pipedream|[ée]v[ée]nements?|fichiers?)\b/i.test(carried);
+      || /\b(?:agenda|calendrier|calendar|drive|pipedream|outlook|onedrive|[ée]v[ée]nements?|fichiers?)\b/i.test(carried);
     plan.push({
       id: 'gmail.messages.search',
-      input: { query: leftoverInstruction ? 'in:inbox' : carried, limit: 5 },
+      input: { query: gmailConnectedQuery(leftoverInstruction ? '' : carried, unread, 'in:inbox'), limit: 5 },
+    });
+  }
+  if (outlookRequested) {
+    const unreadOnly = connectedUnreadRequested(raw);
+    plan.push({
+      id: 'outlook.messages.search',
+      input: { ...(commonProviderQuery ? { query: commonProviderQuery } : {}), ...(unreadOnly ? { unread_only: true } : {}), limit: 5 },
     });
   }
   if (/\b(?:google\s+agenda|google\s+calendar|agenda|calendrier|calendar)\b/i.test(raw)) {
     plan.push({ id: 'calendar.events.read', input: { ...parisTimeWindow(raw), limit: 5 } });
   }
+  if (/\b(?:google\s+contacts|contacts?\s+google|mes\s+contacts|mon\s+carnet\s+d['’]adresses(?:\s+google)?)\b/i.test(raw)) {
+    const query = single?.id === 'contacts.search' ? String(single.input?.query || '').trim() : '';
+    plan.push(query
+      ? { id: 'contacts.search', input: { query, limit: 5 } }
+      : { id: 'contacts.list', input: { limit: 5 } });
+  }
   if (/\bgoogle\s+drive\b/i.test(raw)) {
-    plan.push({ id: 'drive.files.list', input: { limit: 5 } });
+    const explicitJointSearch = onedriveRequested && /\b(?:cherche|recherche|trouve)\b/i.test(raw) && commonProviderQuery;
+    plan.push(explicitJointSearch
+      ? { id: 'drive.files.search', input: { query: commonProviderQuery, limit: 5 } }
+      : { id: 'drive.files.list', input: { limit: 5 } });
+  }
+  if (onedriveRequested) {
+    plan.push(commonProviderQuery
+      ? { id: 'onedrive.files.search', input: { query: commonProviderQuery, limit: 5 } }
+      : { id: 'onedrive.files.list', input: { limit: 5 } });
   }
   const unique = [];
   const seen = new Set();
@@ -864,14 +919,51 @@ export function inferConnectedReadPlan(value) {
   return unique.length >= 2 ? unique : [];
 }
 
+export function uncertainWriteReceipt(row) {
+  if (row?.status !== 'FAILED' || row.action_may_have_run !== true) return '';
+  const id = row.partial_creation === true && typeof row.created_file_id === 'string'
+    && /^[A-Za-z0-9_-]{1,500}$/.test(row.created_file_id) ? row.created_file_id : '';
+  return ' — opération potentiellement exécutée : ne pas relancer sans vérifier son état.'
+    + (row.partial_creation === true ? ' Création partielle confirmée.' : '')
+    + (id ? ' Identifiant de la ressource : ' + id + '.' : '');
+}
+
+export function deterministicToolReceipts(toolResults = []) {
+  const rows = Array.isArray(toolResults) ? toolResults : [];
+  if (!rows.length) return null;
+  const succeeded = rows.every(row => row.status === 'SUCCEEDED');
+  const failed = rows.every(row => row.status === 'FAILED');
+  const queued = rows.some(row => row.status === 'QUEUED');
+  const lines = rows.map(row => {
+    const id = String(row.capability);
+    if (row.status === 'QUEUED') return 'Compétence ' + id + ' mise en attente : exécution non confirmée.';
+    if (row.status === 'SUCCEEDED') {
+      // Multi-connector receipts preserve status without copying private records into the transcript.
+      if (rows.length > 1) {
+        const partial = row.result?.has_more === true || row.result?.incomplete_search === true || row.result?.content_truncated === true;
+        return 'Compétence ' + id + ' exécutée et vérifiée par le bus.' + (partial ? ' Résultats partiels.' : '');
+      }
+      const data = JSON.stringify(row.result ?? null);
+      return 'Compétence ' + id + ' exécutée et vérifiée par le bus. Résultat :\n'
+        + data.slice(0, 7000) + (data.length > 7000 ? '\n[Résultat abrégé, données structurées dans tool_results]' : '');
+    }
+    return 'La compétence ' + id + ' n’a pas été exécutée avec succès : '
+      + String(row.error || 'CAPABILITY_FAILED') + '.' + uncertainWriteReceipt(row);
+  });
+  const status = succeeded ? 200 : failed ? 502 : queued && rows.every(row => ['QUEUED','SUCCEEDED'].includes(row.status)) ? 202 : 207;
+  return { ok:succeeded, status, text:lines.join('\n\n') };
+}
+
 export function connectorReadsFactualAnswer(toolResults = []) {
-  const rows = (Array.isArray(toolResults) ? toolResults : []).filter(row => /^(gmail\.|calendar\.|drive\.|mail\.|files\.|tasks\.)/.test(String(row?.capability || '')));
+  const rows = (Array.isArray(toolResults) ? toolResults : []).filter(row => /^(gmail\.|calendar\.|contacts\.|drive\.|outlook\.|onedrive\.|mail\.|files\.|tasks\.)/.test(String(row?.capability || '')));
   if (!rows.length) return '';
   const lines = rows.map(row => {
     const state = row.status === 'SUCCEEDED' ? 'exécuté' : 'échec';
     const diagnostics = [row.error || 'erreur', row.native_code, row.fallback_code].filter(Boolean);
     const why = row.status === 'FAILED' ? ' — ' + diagnostics.map(code => String(code).slice(0, 160)).join(' ; ') : '';
-    return row.capability + ' : ' + state + why;
+    const partial = row.status === 'SUCCEEDED' && (row.result?.has_more === true ||
+      row.result?.incomplete_search === true || row.result?.content_truncated === true);
+    return row.capability + ' : ' + state + why + (partial ? ' — résultats partiels' : '') + uncertainWriteReceipt(row);
   });
   return 'Lectures connectées, sans recopier le contenu privé :\n' + lines.join('\n');
 }
@@ -2351,34 +2443,26 @@ export async function handleNativeChat(request, env, options = {}) {
   // If Workers AI is offline, an already authorized tool still returns its
   // actual receipt; ordinary conversation still requires inference.
   if (!env?.AI || typeof env.AI.run !== 'function') {
-    const executed = capability?.id
-      ? toolResults.find(row => String(row.capability) === String(capability.id))
-      : null;
-    if (!executed) {
+    const receipt = deterministicToolReceipts(toolResults);
+    if (!receipt) {
       return Response.json({ ok:false, error:'AI_BINDING_MISSING', code:'AI_BINDING_MISSING' },
         { status:503, headers:{'cache-control':'no-store'} });
     }
-    const succeeded = executed.status === 'SUCCEEDED';
-    const code = String(executed.error || 'CAPABILITY_FAILED');
-    const data = succeeded ? JSON.stringify(executed.result ?? null) : '';
-    const responseText = succeeded
-      ? 'Compétence ' + String(executed.capability) + ' exécutée et vérifiée par le bus. Résultat :\\n'
-        + data.slice(0, 7000) + (data.length > 7000 ? '\\n[Résultat abrégé, données structurées dans tool_results]' : '')
-      : 'La compétence ' + String(executed.capability) + ' n’a pas été exécutée avec succès : ' + code + '.';
+    const responseText = receipt.text;
     let archiveSaved = false;
     if (service) {
       try {
         await service.archiveMessage({ conversationId, deviceId, role:'user', content:text, timestamp:Date.now(), provenance:userProvenance, metadata:userMetadata });
-        await service.archiveMessage({ conversationId, deviceId, role:'assistant', content:responseText, timestamp:Date.now()+1, provenance:'native-chat:capability-receipt', metadata:{ capability:executed.capability, status:executed.status, error_code:succeeded ? null : code } });
+        await service.archiveMessage({ conversationId, deviceId, role:'assistant', content:responseText, timestamp:Date.now()+1, provenance:'native-chat:capability-receipt', metadata:{ receipts:toolResults.map(row => ({capability:row.capability,status:row.status,error_code:row.error || null})) } });
         archiveSaved = true;
       } catch {}
     }
     return Response.json({
-      ok:succeeded, text:responseText,
+      ok:receipt.ok, text:responseText,
       model:'deterministic-capability-receipt', provider:'mel',
       response_mode:'capability-receipt', capability_used:capabilitiesUsed,
       tool_results:toolResults, archive_saved:archiveSaved,
-    }, { status:succeeded ? 200 : 502, headers:{'cache-control':'no-store'} });
+    }, { status:receipt.status, headers:{'cache-control':'no-store'} });
   }
 
   const knowledgeMemory = toolResults.find(row => row.capability === 'knowledge.research' && row.status === 'SUCCEEDED')?.result?.memory || null;
@@ -2482,7 +2566,7 @@ export async function handleNativeChat(request, env, options = {}) {
     'Le champ health décrit seulement la santé technique d’un enregistrement; HEALTHY ne constitue jamais à lui seul une preuve EXISTANT_ET_TESTE. tested_now=true signifie qu’une exécution de cette requête a réellement produit le dernier statut.',
     'Lorsqu’un résultat d’outil prouve que tu as lu ou recherché ton dépôt, dis clairement que tu as accès à ce code et cite le fichier ou la branche observée.',
     'Ne prétends jamais ne pas avoir accès au code si un TOOL_RESULT SUCCEEDED de cette requête démontre le contraire.',
-    'Si un TOOL_RESULT FAILED existe, donne son code d’échec exact au lieu d’inventer une incapacité générale.',
+    'Si un TOOL_RESULT FAILED existe, donne son code d’échec exact au lieu d’inventer une incapacité générale. Si action_may_have_run=true, signale que l’écriture a pu être exécutée et ne conseille pas de la relancer avant vérification. Si partial_creation=true, signale la création partielle et son identifiant fourni, sans inventer de confirmation de contenu.',
     'CHANGEMENTS : ne dis pas remarquer tous les changements sans preuve. Si la cible est ambiguë, demande de quels changements il s’agit. N’invente aucune observation de l’apparence de l’utilisateur sans image reçue. Une seule lecture de code ne prouve pas un changement : il faut une version de référence et une comparaison.',
     'DIAGNOSTIC DU CODE : distingue observations, cause étayée, hypothèses et vérifications manquantes. Cite uniquement fichiers, lignes, branche et SHA réellement reçus. code.search prouve des extraits trouvés ; code.integrity prouve une identité ; aucun ne prouve une lecture intégrale. Une lecture avec partial=true ne couvre que start_line à end_line. Cible une plage de lignes si un fichier est trop grand. Une recherche bornée sans résultat ne prouve pas l’absence dans tout le dépôt. Ne déclare ni test réussi ni correctif livré sans résultat d’exécution correspondant.',
     autonomyActivityObserved

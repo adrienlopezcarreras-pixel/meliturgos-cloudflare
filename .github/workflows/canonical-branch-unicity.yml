@@ -52,6 +52,55 @@ jobs:
                   violations+=("$file")
                 fi
                 ;;
+              .github/workflows/companion-auth-capability-scope-stage.yml)
+                # Dedicated issuer-only publication is allowed only as a separate,
+                # owner-approved exact-main-SHA stage. It never opens the resource.
+                workflow=".github/workflows/companion-auth-capability-scope-stage.yml"
+                publisher="scripts/publish-companion-auth-release.mjs"
+                discovery_auth_only=false
+                if grep -Fq "inspectCapabilityDiscovery(expectedCapabilityOAuth?'auth-only':'disabled'" "$publisher"; then
+                  discovery_auth_only=true
+                fi
+                if [[ "$discovery_auth_only" == true ]] &&
+                   grep -Fq 'test "$GITHUB_REF" = refs/heads/main' "$workflow" &&
+                   grep -Fq 'test "$GITHUB_ACTOR" = "$OWNER"' "$workflow" &&
+                   grep -Fq 'test "$TRIGGERING_ACTOR" = "$OWNER"' "$workflow" &&
+                   grep -Fq 'test "$APPROVAL" = AUTH_CAPABILITY_SCOPE_APPROVED' "$workflow" &&
+                   grep -Fq 'test "$EXPECTED_SHA" = "$GITHUB_SHA"' "$workflow" &&
+                   grep -Fq "AUTH_CAPABILITY_SCOPE_STAGE: 'true'" "$workflow" &&
+                   grep -Fq 'node scripts/publish-companion-auth-release.mjs' "$workflow" &&
+                   grep -Fq 'AUTH_CAPABILITY_SCOPE_APPROVED' "$publisher" &&
+                   grep -Fq 'capability_resource_enabled:false' "$publisher" &&
+                   grep -Fq 'consent_verified:false' "$publisher" &&
+                   grep -Fq 'execution_verified:false' "$publisher" &&
+                   grep -Fq 'stageCapabilityBus' "$publisher" &&
+                   grep -Fq 'AUTH_CAPABILITY_STAGE_BASELINE_INVALID' "$publisher"; then
+                  echo "Owner-approved issuer-only scope stage verified; CapabilityBus resource and execution remain closed."
+                else
+                  violations+=("$file")
+                fi
+                ;;
+              .github/workflows/gen2-37-native-mail-oauth-proof.yml|.github/workflows/gen2-38-capabilitybus-live-proof.yml)
+                # These workflows are read-only evidence: secret names, D1 SELECT
+                # metadata and HTTP GETs only; no Worker deployment or mutation.
+                flattened="$(tr '\\r\\n' ' ' < "$file")"
+                # Inspect SQL verbs in each D1 invocation only. A broad flattened
+                # grep falsely treats identifiers such as updated_at as UPDATE.
+                d1_commands="$(awk '
+                  /wrangler[[:space:]]+d1[[:space:]]+execute/ { capture=1; command=$0; next }
+                  capture { command=command " " $0 }
+                  capture && /[[:space:]]>[[:space:]]*[^=]/ { print command; capture=0; command="" }
+                  END { if (capture) print command }
+                ' "$file")"
+                if grep -Eiq 'wrangler[[:space:]]+(deploy|publish|versions[[:space:]]+(upload|deploy|rollback))' <<< "$flattened" ||
+                   grep -Eiq "method:[[:space:]]*['\\\"](POST|PUT|PATCH|DELETE)['\\\"]|--request[[:space:]]+(POST|PUT|PATCH|DELETE)" <<< "$flattened" ||
+                   grep -Eiq -- '--command[[:space:]]+"[[:space:]]*(INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP)([[:space:]]|$)' <<< "$d1_commands" ||
+                   { ! grep -Fq "method: 'GET'" <<< "$flattened" && ! grep -Fq 'method: "GET"' <<< "$flattened"; }; then
+                  violations+=("$file")
+                else
+                  echo "Read-only OAuth/CapabilityBus production proof workflow verified."
+                fi
+                ;;
               .github/workflows/deploy-candidate-preview.yml)
                 grep -Fq -- '--env preview' "$file" || violations+=("$file")
                 ;;
@@ -143,6 +192,22 @@ jobs:
                   divergent+=("$branch")
                 else
                   echo "Isolated MINI hardware lab branch accepted: $branch"
+                fi
+                continue
+                ;;
+
+              feat/lite-dpapi-consent-lease-factory-20261215)
+                # Isolated LITE consent-lease workstream; do not merge it into MEL.
+                # Only the two reviewed DPAPI lease files are allowed on this branch.
+                branch_ref="refs/remotes/origin/$branch"
+                base="$(git merge-base "$branch_ref" "$canonical")"
+                unexpected="$(git diff --name-only "$base" "$branch_ref" | grep -Ev '^(windows-companion/ViaLocalImmediateConsentStore[.]cs|tests/windows/companion-local-action-journal-smoke[.]cs)$' || true)"
+                if [[ -n "$unexpected" ]]; then
+                  echo "LITE_CONSENT_SCOPE_VIOLATION:$branch"
+                  printf '%s\n' "$unexpected"
+                  divergent+=("$branch")
+                else
+                  echo "Isolated LITE consent lease branch accepted: $branch"
                 fi
                 continue
                 ;;

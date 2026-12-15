@@ -2,6 +2,9 @@ using System;
 using System.IO;
 using System.Text;
 using System.Security.Cryptography;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Threading;
 using System.Reflection;
 
 internal static class ViaLocalActionJournalSmoke
@@ -37,6 +40,31 @@ internal static class ViaLocalActionJournalSmoke
     static FileStream OpenLane(string path)
     { return new FileStream(path,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None); }
 
+    // Test-only minting of the private one-use approval token. It bypasses the
+    // interactive dialog so CI can qualify DPAPI, ACL, path/pin binding and
+    // failure semantics; it never creates an owner grant or runs an action.
+    static ViaLocalActionJournal ProvisionProducerStoreFixture(string directory,string lane,string device,
+        string nativeHash,string engineHash,char identity,FileStream held)
+    {
+        string ownerSid;
+        using(var owner=WindowsIdentity.GetCurrent())ownerSid=owner.User.Value;
+        Type approvalType=typeof(ViaLocalActionJournal).GetNestedType("OwnerProvisioningApproval",
+            BindingFlags.Public|BindingFlags.NonPublic);
+        Type[] signature={typeof(string),typeof(string),typeof(string),typeof(string),typeof(string),
+            typeof(string),typeof(string),typeof(FileStream),typeof(int),typeof(long)};
+        object approval=InvokePrivate(approvalType,null,"Create",new object[]{Path.GetFullPath(directory),
+            Path.GetFullPath(lane),device,nativeHash,engineHash,H(identity),ownerSid,held,
+            Thread.CurrentThread.ManagedThreadId,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+30000});
+        return (ViaLocalActionJournal)InvokePrivate(typeof(ViaLocalActionJournal),null,
+            "ProvisionProducerStore",new object[]{approval});
+    }
+    static ViaLocalActionJournal OpenProducerStoreFixture(string directory,string lane,string device,
+        string nativeHash,string engineHash,FileStream held)
+    {
+        return (ViaLocalActionJournal)InvokePrivate(typeof(ViaLocalActionJournal),null,
+            "OpenExistingProducerStore",new object[]{directory,lane,device,nativeHash,engineHash,held});
+    }
+
     // Invoke the actual private phase boundary to simulate termination at
     // an exact durable write boundary without exposing a production fault hook.
     static void InvokePhase(ViaLocalActionJournal journal,string method,FileStream held,long revision,string phase,byte[] record)
@@ -54,6 +82,25 @@ internal static class ViaLocalActionJournalSmoke
         return new ViaLocalImmediateActionRequestV2(
             ViaLocalImmediateActionRequestV2.ProtocolName,phase,H('c'),H('a'),1,H('1'),H('2'),H('3'),
             nonce,42,1,134000000000000000L,H('4'),H('5'),H('6'),revision,receipt,issued);
+    }
+
+    static ViaLocalImmediateActionReceiptV2 ImmediateTerminalFixture(ViaLocalImmediateActionRequestV2 r,
+        long issued,string outcome="completed",string context=null,string nonce=null,string engine=null)
+    {
+        return new ViaLocalImmediateActionReceiptV2(r.Challenge,r.ActionId,r.Attempt,
+            r.PayloadSha256,r.TargetSha256,context??r.ContextSha256,nonce??r.NativeNonce,
+            outcome,outcome!="completed",H('7'),outcome=="completed"?H('f'):"",11,
+            r.Pid,r.Session,r.ProcessCreationFiletime,r.ClientSha256,r.NativeSha256,
+            engine??r.EngineSha256,"LOCAL_ONLY",issued);
+    }
+
+    static ViaLocalImmediateActionAttestationV2 BeforeFixture(ViaLocalImmediateActionRequestV2 r,
+        long issued,string outcome="READY",string challenge=null)
+    {
+        return new ViaLocalImmediateActionAttestationV2("BEFORE",challenge??r.Challenge,
+            r.ActionId,r.Attempt,r.PayloadSha256,r.TargetSha256,r.ContextSha256,outcome,
+            outcome=="READY"?r.ContextSha256:"","","",false,"",0,r.Pid,r.Session,
+            r.ProcessCreationFiletime,r.ClientSha256,r.NativeSha256,r.EngineSha256,issued);
     }
 
     static void RunImmediateActionSequenceGuard()
@@ -83,6 +130,21 @@ internal static class ViaLocalActionJournalSmoke
             ViaLocalImmediateActionRequestV2.PipeName!=@"\\.\pipe\VIA.Companion.LocalActionReceipt.v1",
             "IMMEDIATE_V2_PIPE_DEDICATED");
         Check(parsed.Phase=="BEFORE"&&parsed.Challenge==before.Challenge,"IMMEDIATE_V2_WIRE_ROUNDTRIP");
+
+        parsed.RequireAuthenticatedPeer(42,1,134000000000000000L,H('4'),H('5'),H('6'));
+        Check(true,"IMMEDIATE_V2_AUTHENTICATED_PEER_BINDING_MATCH");
+        Reject(()=>parsed.RequireAuthenticatedPeer(43,1,134000000000000000L,H('4'),H('5'),H('6')),
+            "IMMEDIATE_V2_AUTHENTICATED_PID_MISMATCH");
+        Reject(()=>parsed.RequireAuthenticatedPeer(42,2,134000000000000000L,H('4'),H('5'),H('6')),
+            "IMMEDIATE_V2_AUTHENTICATED_SESSION_MISMATCH");
+        Reject(()=>parsed.RequireAuthenticatedPeer(42,1,134000000000000001L,H('4'),H('5'),H('6')),
+            "IMMEDIATE_V2_AUTHENTICATED_CREATION_MISMATCH");
+        Reject(()=>parsed.RequireAuthenticatedPeer(42,1,134000000000000000L,H('9'),H('5'),H('6')),
+            "IMMEDIATE_V2_AUTHENTICATED_CLIENT_PIN_MISMATCH");
+        Reject(()=>parsed.RequireAuthenticatedPeer(42,1,134000000000000000L,H('4'),H('9'),H('6')),
+            "IMMEDIATE_V2_AUTHENTICATED_NATIVE_PIN_MISMATCH");
+        Reject(()=>parsed.RequireAuthenticatedPeer(42,1,134000000000000000L,H('4'),H('5'),H('9')),
+            "IMMEDIATE_V2_AUTHENTICATED_ENGINE_PIN_MISMATCH");
         string wire=Encoding.ASCII.GetString(beforeFrame);
         Reject(()=>ViaLocalImmediateActionRequestV2.ParseFrame(Encoding.ASCII.GetBytes(wire.Replace("\"phase\":\"BEFORE\"","\"phase\":\"BEFORE\",\"phase\":\"BEFORE\""))),"IMMEDIATE_V2_WIRE_DUPLICATE");
         Reject(()=>ViaLocalImmediateActionRequestV2.ParseFrame(Encoding.ASCII.GetBytes(wire.Replace("}\n",",\"command\":\"x\"}\n"))),"IMMEDIATE_V2_WIRE_UNKNOWN_FIELD");
@@ -100,6 +162,35 @@ internal static class ViaLocalActionJournalSmoke
         Check(guard.CurrentPhase=="","IMMEDIATE_V2_SEQUENCE_REJECT_NO_ADVANCE");
         guard.Accept(before);
         Check(guard.CurrentPhase=="BEFORE","IMMEDIATE_V2_SEQUENCE_BEFORE");
+        var signFailure=new ViaLocalImmediateActionSequenceGuard();
+        signFailure.Accept(before);
+        Reject(()=>signFailure.SignPreparedBeforeReady(ImmediateRequest("BEFORE","",0,"",now-3000),
+            null,"",null,H('5'),H('6'),8,null,H('4'),H('1'),H('2'),H('3'),H('4'),H('5'),H('6')),
+            "IMMEDIATE_V2_READY_SIGN_RECONSTRUCTED_REQUEST_REFUSED");
+        Reject(()=>signFailure.SignPreparedBeforeReady(before,null,"",null,H('5'),H('6'),8,null,
+            H('4'),H('1'),H('2'),H('3'),H('4'),H('5'),H('6')),"IMMEDIATE_V2_READY_SIGN_INVALID_PREPARATION_REFUSED");
+        Reject(()=>signFailure.SignPreparedBeforeReady(before,null,"",null,H('5'),H('6'),8,null,
+            H('4'),H('1'),H('2'),H('3'),H('4'),H('5'),H('6')),"IMMEDIATE_V2_READY_SIGN_SECOND_ATTEMPT_REFUSED");
+        Reject(()=>signFailure.BindBeforeAttestation(BeforeFixture(before,now-2500)),
+            "IMMEDIATE_V2_READY_SIGN_FAILURE_NO_FALLBACK");
+        Reject(()=>signFailure.Accept(attempt),"IMMEDIATE_V2_READY_SIGN_FAILURE_NO_TRY");
+
+        var ready=BeforeFixture(before,now-2500);
+        Reject(()=>guard.Accept(attempt),"IMMEDIATE_V2_TRY_WITHOUT_READY_REFUSED");
+        Reject(()=>guard.BindBeforeAttestation(BeforeFixture(before,now-2500,challenge:H('9'))),"IMMEDIATE_V2_READY_OTHER_CHALLENGE_REFUSED");
+        Reject(()=>guard.BindBeforeAttestation(BeforeFixture(before,now-3500)),"IMMEDIATE_V2_READY_PRECEDES_BEFORE_REFUSED");
+        var refused=new ViaLocalImmediateActionSequenceGuard();
+        refused.Accept(before);
+        refused.BindBeforeAttestation(BeforeFixture(before,now-2500,"NOT_ADMITTED_DENIED"));
+        Reject(()=>refused.Accept(attempt),"IMMEDIATE_V2_TRY_AFTER_DENIAL_REFUSED");
+        Reject(()=>refused.BindBeforeAttestation(ready),"IMMEDIATE_V2_DENIAL_CANNOT_BECOME_READY");
+        guard.BindBeforeAttestation(ready);
+        Reject(()=>guard.BindBeforeAttestation(ready),"IMMEDIATE_V2_READY_REBIND_REFUSED");
+        Reject(()=>guard.Accept(ImmediateRequest("TRY_ONCE",new string('b',32),8,"",now-2700)),"IMMEDIATE_V2_TRY_PRECEDES_READY_REFUSED");
+
+        Reject(()=>guard.RequirePendingTerminalRequest(attempt),"IMMEDIATE_V2_SIGN_PENDING_BEFORE_TRY_REFUSED");
+        var terminalFixture=ImmediateTerminalFixture(ImmediateRequest("TRY_ONCE",new string('b',32),8,"",now-2000),now-1500);
+        Reject(()=>guard.BindTerminalReceiptDigest(terminalFixture,H('7'),10),"IMMEDIATE_V2_TERMINAL_BIND_BEFORE_TRY_REFUSED");
         var rebound=ImmediateRequest("TRY_ONCE",new string('b',32),8,"",now-2000);
         rebound=new ViaLocalImmediateActionRequestV2(rebound.Protocol,rebound.Phase,rebound.Challenge,rebound.ActionId,
             rebound.Attempt,rebound.PayloadSha256,rebound.TargetSha256,H('9'),rebound.NativeNonce,rebound.Pid,
@@ -120,6 +211,19 @@ internal static class ViaLocalActionJournalSmoke
         foreach(var worker in workers)worker.Join();
         Check(wins==1,"IMMEDIATE_V2_SEQUENCE_CONCURRENT_TRY_ONCE_SINGLE_WINNER");
         Check(guard.CurrentPhase=="TRY_ONCE","IMMEDIATE_V2_SEQUENCE_TRY_ONCE");
+        Reject(()=>guard.BeginPreparedAdmissionAttempt(attempt),
+            "IMMEDIATE_V2_PRODUCTION_ADMISSION_REJECTS_RAW_READY");
+        Reject(()=>guard.BeginPreparedAdmissionAttempt(ImmediateRequest("TRY_ONCE",new string('b',32),8,"",now-2000)),
+            "IMMEDIATE_V2_PRODUCTION_ADMISSION_REJECTS_RECONSTRUCTED_REQUEST");
+        Reject(()=>signFailure.BeginPreparedAdmissionAttempt(attempt),
+            "IMMEDIATE_V2_PRODUCTION_ADMISSION_REJECTS_FAILED_READY");
+        Reject(()=>refused.BeginPreparedAdmissionAttempt(attempt),
+            "IMMEDIATE_V2_PRODUCTION_ADMISSION_REJECTS_REFUSED_READY");
+
+        guard.RequirePendingTerminalRequest(attempt);
+        Check(true,"IMMEDIATE_V2_SIGN_PENDING_ORIGINAL_REQUEST");
+        Reject(()=>guard.RequirePendingTerminalRequest(ImmediateRequest("TRY_ONCE",new string('b',32),8,"",now-2000)),
+            "IMMEDIATE_V2_SIGN_PENDING_RECONSTRUCTED_REQUEST_REFUSED");
 
         var wrongNonce=ImmediateRequest("AFTER",new string('d',32),8,H('7'),now-1000);
         Reject(()=>guard.Accept(wrongNonce),"IMMEDIATE_V2_SEQUENCE_REJECT_NONCE_REBIND");
@@ -127,8 +231,38 @@ internal static class ViaLocalActionJournalSmoke
         Reject(()=>guard.Accept(wrongRevision),"IMMEDIATE_V2_SEQUENCE_REJECT_REVISION_REBIND");
         Check(guard.CurrentPhase=="TRY_ONCE","IMMEDIATE_V2_SEQUENCE_AFTER_REJECTIONS_NO_ADVANCE");
         var after=ImmediateRequest("AFTER",new string('b',32),8,H('7'),now-1000);
+        Reject(()=>guard.Accept(after),"IMMEDIATE_V2_AFTER_WITHOUT_BOUND_RECEIPT_REFUSED");
+        Check(guard.CurrentPhase=="TRY_ONCE","IMMEDIATE_V2_UNBOUND_AFTER_NO_ADVANCE");
+        Reject(()=>guard.BindTerminalReceiptDigest(terminalFixture,new string('0',64),10),"IMMEDIATE_V2_ZERO_RECEIPT_DIGEST_REFUSED");
+        Reject(()=>guard.BindTerminalReceiptDigest(null,H('7'),10),"IMMEDIATE_V2_NULL_TERMINAL_REFUSED");
+        Reject(()=>guard.BindTerminalReceiptDigest(ImmediateTerminalFixture(attempt,now-1500,"denied"),H('7'),10),
+            "IMMEDIATE_V2_NONADMISSION_CANNOT_AUTHORIZE_AFTER");
+        Reject(()=>guard.BindTerminalReceiptDigest(ImmediateTerminalFixture(attempt,now-1500,context:H('9')),H('7'),10),
+            "IMMEDIATE_V2_TERMINAL_CONTEXT_REBOUND");
+        Reject(()=>guard.BindTerminalReceiptDigest(ImmediateTerminalFixture(attempt,now-1500,nonce:new string('d',32)),H('7'),10),
+            "IMMEDIATE_V2_TERMINAL_NONCE_REBOUND");
+        Reject(()=>guard.BindTerminalReceiptDigest(ImmediateTerminalFixture(attempt,now-1500,engine:H('9')),H('7'),10),
+            "IMMEDIATE_V2_TERMINAL_ENGINE_PIN_REBOUND");
+        Reject(()=>guard.BindTerminalReceiptDigest(ImmediateTerminalFixture(attempt,now-2500),H('7'),10),
+            "IMMEDIATE_V2_TERMINAL_PRECEDES_TRY");
+        Reject(()=>guard.BindTerminalReceiptDigest(ImmediateTerminalFixture(attempt,now+10000),H('7'),10),
+            "IMMEDIATE_V2_TERMINAL_FUTURE_REFUSED");
+        Reject(()=>guard.BindTerminalReceiptDigest(terminalFixture,H('7'),11),"IMMEDIATE_V2_TERMINAL_REVISION_NOT_ADVANCED");
+        Check(guard.CurrentPhase=="TRY_ONCE","IMMEDIATE_V2_INVALID_TERMINAL_NO_ADVANCE");
+        Reject(()=>guard.BindTerminalReceiptDigest(terminalFixture,H('8'),10),
+            "IMMEDIATE_V2_TERMINAL_EVIDENCE_DIGEST_MISMATCH_REFUSED");
+        Check(guard.CurrentPhase=="TRY_ONCE","IMMEDIATE_V2_TERMINAL_EVIDENCE_MISMATCH_NO_ADVANCE");
+        guard.BindTerminalReceiptDigest(terminalFixture,H('7'),10);
+        Reject(()=>guard.RequirePendingTerminalRequest(attempt),"IMMEDIATE_V2_SIGN_PENDING_ALREADY_BOUND_REFUSED");
+        Reject(()=>guard.BindTerminalReceiptDigest(terminalFixture,H('8'),10),"IMMEDIATE_V2_TERMINAL_REBIND_REFUSED");
+        Reject(()=>guard.Accept(ImmediateRequest("AFTER",new string('b',32),8,H('7'),now-1700)),
+            "IMMEDIATE_V2_AFTER_PRECEDES_TERMINAL_REFUSED");
+        var wrongReceipt=ImmediateRequest("AFTER",new string('b',32),8,H('8'),now-1000);
+        Reject(()=>guard.Accept(wrongReceipt),"IMMEDIATE_V2_WRONG_TERMINAL_DIGEST_REFUSED");
+        Check(guard.CurrentPhase=="TRY_ONCE","IMMEDIATE_V2_WRONG_TERMINAL_NO_ADVANCE");
         guard.Accept(after);
         Check(guard.CurrentPhase=="AFTER","IMMEDIATE_V2_SEQUENCE_AFTER");
+        Reject(()=>guard.BindTerminalReceiptDigest(terminalFixture,H('7'),10),"IMMEDIATE_V2_TERMINAL_REBIND_AFTER_REFUSED");
         Reject(()=>guard.Accept(after),"IMMEDIATE_V2_SEQUENCE_REJECT_DUPLICATE_AFTER");
         Check(guard.CurrentPhase=="AFTER","IMMEDIATE_V2_SEQUENCE_TERMINAL_STABLE");
 
@@ -264,9 +398,73 @@ internal static class ViaLocalActionJournalSmoke
         using(var fixture=CngKey.Create(CngAlgorithm.ECDsaP256,fixtureName,parameters)) {
             try {
                 byte[] digest=ViaLocalActionReceiptContract.Digest(canonical);
-                byte[] signed;
-                using(var signer=new ECDsaCng(fixture))signed=signer.SignHash(digest);
                 byte[] publicBlob=fixture.Export(CngKeyBlobFormat.EccPublicBlob);
+                string x=BitConverter.ToString(publicBlob,8,32).Replace("-","").ToLowerInvariant();
+                string y=BitConverter.ToString(publicBlob,40,32).Replace("-","").ToLowerInvariant();
+                byte[] signedFrame=before.EncodeSignedWithKey(fixture,fixtureName,H('1'),
+                    x,y,H('7'),H('8'),H('9'),H('a'),now);
+                string signedWire=Encoding.ASCII.GetString(signedFrame);
+
+                var deliveryRequest=new ViaLocalImmediateActionRequestV2(ViaLocalImmediateActionRequestV2.ProtocolName,
+                    "BEFORE",before.Challenge,before.ActionId,1,before.PayloadSha256,before.TargetSha256,before.ContextSha256,
+                    "",before.Pid,before.Session,before.ProcessCreationFiletime,before.ClientSha256,before.NativeSha256,
+                    before.EngineSha256,0,"",now-1);
+                var verifiedFrame=ViaLocalImmediateResponseFrame.Verify(deliveryRequest,signedFrame,H('7'),H('8'),x,y,0,now);
+                Check(!Object.ReferenceEquals(verifiedFrame,signedFrame)&&System.Linq.Enumerable.SequenceEqual(verifiedFrame,signedFrame),
+                    "IMMEDIATE_V2_DELIVERY_VERIFIED_COPY");
+                Reject(()=>ViaLocalImmediateResponseFrame.Verify(deliveryRequest,signedFrame,x,y,x,y,0,now),
+                    "IMMEDIATE_V2_DELIVERY_KEY_PURPOSE_REUSE");
+                Reject(()=>ViaLocalImmediateResponseFrame.Verify(deliveryRequest,signedFrame,H('7'),H('8'),x,y,0,now+6000),
+                    "IMMEDIATE_V2_DELIVERY_EXPIRED");
+                var anotherRequest=new ViaLocalImmediateActionRequestV2(deliveryRequest.Protocol,"BEFORE",H('9'),
+                    deliveryRequest.ActionId,1,deliveryRequest.PayloadSha256,deliveryRequest.TargetSha256,deliveryRequest.ContextSha256,
+                    "",deliveryRequest.Pid,deliveryRequest.Session,deliveryRequest.ProcessCreationFiletime,deliveryRequest.ClientSha256,
+                    deliveryRequest.NativeSha256,deliveryRequest.EngineSha256,0,"",now-1);
+                Reject(()=>ViaLocalImmediateResponseFrame.Verify(anotherRequest,signedFrame,H('7'),H('8'),x,y,0,now),
+                    "IMMEDIATE_V2_DELIVERY_WRONG_CHALLENGE");
+                Reject(()=>ViaLocalImmediateResponseFrame.Verify(deliveryRequest,
+                    Encoding.ASCII.GetBytes(signedWire.Replace("\"attempt\":1","\"attempt\":\"1\"")),H('7'),H('8'),x,y,0,now),
+                    "IMMEDIATE_V2_DELIVERY_NONCANONICAL_TYPE");
+                var corruptFrame=(byte[])signedFrame.Clone();
+                corruptFrame[corruptFrame.Length-4]=(byte)(corruptFrame[corruptFrame.Length-4]==(byte)'0'?'1':'0');
+                Reject(()=>ViaLocalImmediateResponseFrame.Verify(deliveryRequest,corruptFrame,H('7'),H('8'),x,y,0,now),
+                    "IMMEDIATE_V2_DELIVERY_SIGNATURE_TAMPERED");
+                Reject(()=>ViaLocalImmediateResponseFrame.Verify(deliveryRequest,
+                    Encoding.ASCII.GetBytes(signedWire.Replace("}\n",",\"extra\":true}\n")),H('7'),H('8'),x,y,0,now),
+                    "IMMEDIATE_V2_DELIVERY_EXTRA_FIELD");
+                var terminalRequest=new ViaLocalImmediateActionRequestV2(deliveryRequest.Protocol,"TRY_ONCE",deliveryRequest.Challenge,
+                    deliveryRequest.ActionId,1,deliveryRequest.PayloadSha256,deliveryRequest.TargetSha256,deliveryRequest.ContextSha256,
+                    new string('b',32),deliveryRequest.Pid,deliveryRequest.Session,deliveryRequest.ProcessCreationFiletime,
+                    deliveryRequest.ClientSha256,deliveryRequest.NativeSha256,deliveryRequest.EngineSha256,8,"",now-1);
+                var terminalReceipt=ImmediateTerminalFixture(terminalRequest,now);
+                byte[] terminalSignature;
+                using(var signer=new ECDsaCng(fixture))terminalSignature=signer.SignHash(ViaLocalActionReceiptContract.Digest(terminalReceipt.Canonical(10)));
+                byte[] terminalFrame=terminalReceipt.Encode(terminalSignature,10);
+                Check(System.Linq.Enumerable.SequenceEqual(terminalFrame,
+                    ViaLocalImmediateResponseFrame.Verify(terminalRequest,terminalFrame,x,y,H('7'),H('8'),10,now)),
+                    "IMMEDIATE_V2_DELIVERY_RECEIPT_SIGNATURE");
+                Reject(()=>ViaLocalImmediateResponseFrame.Verify(terminalRequest,terminalFrame,x,y,H('7'),H('8'),11,now),
+                    "IMMEDIATE_V2_DELIVERY_RECEIPT_REVISION");
+                Reject(()=>ViaLocalImmediateResponseFrame.Verify(terminalRequest,signedFrame,H('7'),H('8'),x,y,0,now),
+                    "IMMEDIATE_V2_DELIVERY_PHASE_MISMATCH");
+
+                string signatureHex=signedWire.Substring(signedWire.IndexOf("\"signature\":\"",StringComparison.Ordinal)+13,128);
+                byte[] signed=new byte[64];
+                for(int i=0;i<signed.Length;i++)signed[i]=Convert.ToByte(signatureHex.Substring(i*2,2),16);
+                Reject(()=>before.EncodeSignedWithKey(fixture,fixtureName,H('1'),
+                    x,y,x,y,H('9'),H('a'),now),"IMMEDIATE_V2_ATTEST_RECEIPT_KEY_REUSE_REFUSED");
+                Reject(()=>before.EncodeSignedWithKey(fixture,fixtureName,H('1'),
+                    x,y,H('7'),H('8'),x,y,now),"IMMEDIATE_V2_ATTEST_STATUS_KEY_REUSE_REFUSED");
+                Reject(()=>before.EncodeSignedWithKey(fixture,ViaLocalActionReceiptContract.ReceiptKeyName,H('1'),
+                    x,y,H('7'),H('8'),H('9'),H('a'),now),"IMMEDIATE_V2_ATTEST_RECEIPT_PURPOSE_REFUSED");
+                Reject(()=>before.EncodeSignedWithKey(fixture,ViaLocalActionReceiptContract.StatusKeyName,H('1'),
+                    x,y,H('7'),H('8'),H('9'),H('a'),now),"IMMEDIATE_V2_ATTEST_STATUS_PURPOSE_REFUSED");
+                Reject(()=>before.EncodeSignedWithKey(fixture,fixtureName,H('9'),
+                    x,y,H('7'),H('8'),H('9'),H('a'),now),"IMMEDIATE_V2_ATTEST_WRONG_CLIENT_REFUSED");
+                Reject(()=>before.EncodeSignedWithKey(fixture,fixtureName,H('1'),
+                    x,y,H('7'),H('8'),H('9'),H('a'),now-6000),"IMMEDIATE_V2_ATTEST_SIGNER_STALE_REFUSED");
+                Check(signedWire.StartsWith("{\"protocol\":\""+ViaLocalImmediateActionAttestationV2.ProtocolName+"\"",StringComparison.Ordinal),
+                    "IMMEDIATE_V2_ATTEST_SIGNED_HELPER_FRAME");
                 using(var publicKey=CngKey.Import(publicBlob,CngKeyBlobFormat.EccPublicBlob))
                 using(var verifier=new ECDsaCng(publicKey))
                     Check(signed.Length==64&&verifier.VerifyHash(digest,signed),
@@ -351,13 +549,12 @@ internal static class ViaLocalActionJournalSmoke
         t.CreationFiletime++;Reject(()=>verify(),"V2_REFUSES_REUSED_WINDOW_HANDLE");t.CreationFiletime--;
         b=verify();
         string dir=Path.Combine(root,"immediate-v2-fixture");
-        Directory.CreateDirectory(dir);
         string lane=Path.Combine(root,"immediate-v2-fixture.lane-lock");
-        var journal=new ViaLocalActionJournal(dir,lane,H('8'));
+        ViaLocalActionJournal journal=null;
         byte[] synthetic=Encoding.ASCII.GetBytes("SYNTHETIC V2 terminal observation; not a physical action");
         var q=new ViaLocalActionReceiptContract.Query(H('d'),b.ActionId,b.Attempt,b.PayloadHash,b.TargetHash,b.ContextHash);
         using(var held=OpenLane(lane)) {
-            journal.ProvisionProducerLedger(held); // new synthetic fixture only
+            journal=ProvisionProducerStoreFixture(dir,lane,"fixture-device",p.NativeHash,p.EngineHash,'8',held);
             string genesis=Snapshot(dir);
             Func<ViaLocalActionJournal.ProducerAdmission> begin=()=>ViaLocalActionJournal.ProducerAdmission.BeginPrepared(
                 journal,held,t,p,c,H('5'),H('6'),8,now,context);
@@ -368,6 +565,73 @@ internal static class ViaLocalActionJournalSmoke
             Check(genesis==Snapshot(dir),"V2_PREPARED_REJECTIONS_NO_WRITE");
             string[] engineFields={"12345","42","43","1","134000000000000000",H('1'),H('2'),H('a'),"1",
                 "1796820000000","1796820005000",evidence[1],H('e'),H('f'),H('3'),"54321","51","52","134000000000000100"};
+
+            long postNow=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            Func<string,string,long,string,long,ViaLocalImmediateActionRequestV2> postRequest=(phase,nonce,rev,digest,issued)=>
+                new ViaLocalImmediateActionRequestV2(ViaLocalImmediateActionRequestV2.ProtocolName,phase,H('d'),
+                    b.ActionId,1,b.PayloadHash,b.TargetHash,b.ContextHash,nonce,77,1,134000000000000000L,
+                    p.ClientHash,b.NativeHash,b.EngineHash,rev,digest,issued);
+            var postGuard=new ViaLocalImmediateActionSequenceGuard();
+            var postBefore=postRequest("BEFORE","",0,"",postNow-1000);
+            var postTry=postRequest("TRY_ONCE",p.Nonce,8,"",postNow-700);
+            var postAfter=postRequest("AFTER",p.Nonce,8,H('7'),postNow-100);
+            postGuard.Accept(postBefore);
+            postGuard.BindBeforeAttestation(BeforeFixture(postBefore,postNow-900));
+            postGuard.Accept(postTry);
+            postGuard.BindTerminalReceiptDigest(ImmediateTerminalFixture(postTry,postNow-500),H('7'),10);
+            postGuard.Accept(postAfter);
+            postGuard.RequirePendingAfterRequest(postAfter);
+            Check(true,"IMMEDIATE_V2_AFTER_PENDING_ORIGINAL_REQUEST");
+            Reject(()=>postGuard.RequirePendingAfterRequest(postRequest("AFTER",p.Nonce,8,H('7'),postNow-100)),
+                "IMMEDIATE_V2_AFTER_PENDING_RECONSTRUCTED_REFUSED");
+            string[] postFields={"12345","42","43","1","134000000000000000",H('1'),H('2'),
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString(System.Globalization.CultureInfo.InvariantCulture)};
+            var postAttestation=postGuard.PrepareObservedAfter(postAfter,engineFields,p.Nonce,postFields);
+            Check(postAttestation.Outcome=="POST_OBSERVED"&&postAttestation.EffectVerified&&
+                postAttestation.ReceiptSha256==H('7')&&postAttestation.ObservationSha256!=H('7')&&
+                postAttestation.ObservationSha256!=b.ContextHash,"IMMEDIATE_V2_AFTER_OBSERVATION_INDEPENDENT_DIGEST");
+            Reject(()=>postGuard.PrepareObservedAfter(postRequest("AFTER",p.Nonce,8,H('7'),postNow-100),
+                engineFields,p.Nonce,postFields),"IMMEDIATE_V2_AFTER_OBSERVATION_RECONSTRUCTED_REQUEST");
+            Reject(()=>postGuard.PrepareObservedAfter(postAfter,engineFields,new string('9',32),postFields),
+                "IMMEDIATE_V2_AFTER_OBSERVATION_WRONG_NONCE");
+            string[] wrongPostFields=(string[])postFields.Clone();wrongPostFields[1]="43";
+            Reject(()=>postGuard.PrepareObservedAfter(postAfter,engineFields,p.Nonce,wrongPostFields),
+                "IMMEDIATE_V2_AFTER_OBSERVATION_WRONG_TARGET");
+            wrongPostFields=(string[])postFields.Clone();wrongPostFields[7]=(postNow-600).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            Reject(()=>postGuard.PrepareObservedAfter(postAfter,engineFields,p.Nonce,wrongPostFields),
+                "IMMEDIATE_V2_AFTER_OBSERVATION_BEFORE_RECEIPT");
+            Reject(()=>postGuard.SignObservedAfter(postAfter,engineFields,p.Nonce,wrongPostFields,null,
+                p.ClientHash,H('1'),H('2'),H('3'),H('4'),H('5'),H('6')),"IMMEDIATE_V2_AFTER_SIGN_INVALID_OBSERVATION");
+            Reject(()=>postGuard.SignObservedAfter(postAfter,engineFields,p.Nonce,postFields,null,
+                p.ClientHash,H('1'),H('2'),H('3'),H('4'),H('5'),H('6')),"IMMEDIATE_V2_AFTER_SIGN_SECOND_ATTEMPT_REFUSED");
+
+            // Exercise the production adapter itself, not just its sequence guard.
+            // No consent store is provisioned in this fixture and no action is dispatched.
+            var rawAdmissionGuard=new ViaLocalImmediateActionSequenceGuard();
+            rawAdmissionGuard.Accept(postBefore);
+            rawAdmissionGuard.BindBeforeAttestation(BeforeFixture(postBefore,postNow-900));
+            rawAdmissionGuard.Accept(postTry);
+            ViaLocalImmediateConsentStore.ConsentLease rejectedLease=null;
+            Action<Action,string,string> rejectAdmission=(invoke,expected,label)=>{
+                try { invoke(); }
+                catch(InvalidOperationException ex) { Check(ex.Message==expected,label);return; }
+                throw new Exception(label);
+            };
+            rejectAdmission(()=>ViaLocalActionJournal.ProducerAdmission.BeginPreparedWithCurrentConsent(
+                journal,held,rawAdmissionGuard,postTry,engineFields,p.Nonce,root,"wrong-device",out rejectedLease),
+                "IMMEDIATE_V2_ADMISSION_STORE_BINDING","V2_PRODUCTION_ADAPTER_WRONG_DEVICE");
+            rejectAdmission(()=>ViaLocalActionJournal.ProducerAdmission.BeginPreparedWithCurrentConsent(
+                journal,held,rawAdmissionGuard,postTry,engineFields,p.Nonce,dir,"fixture-device",out rejectedLease),
+                "IMMEDIATE_V2_ADMISSION_STORE_BINDING","V2_PRODUCTION_ADAPTER_WRONG_DIRECTORY");
+            rejectAdmission(()=>ViaLocalActionJournal.ProducerAdmission.BeginPreparedWithCurrentConsent(
+                journal,held,rawAdmissionGuard,postTry,engineFields,new string('9',32),root,"fixture-device",out rejectedLease),
+                "IMMEDIATE_V2_ADMISSION_PREPARATION_BINDING","V2_PRODUCTION_ADAPTER_WRONG_NONCE");
+            rejectAdmission(()=>ViaLocalActionJournal.ProducerAdmission.BeginPreparedWithCurrentConsent(
+                journal,held,rawAdmissionGuard,postTry,engineFields,p.Nonce,root,"fixture-device",out rejectedLease),
+                "IMMEDIATE_V2_PREPARED_ADMISSION_STATE","V2_PRODUCTION_ADAPTER_RAW_READY");
+            Check(rejectedLease==null&&genesis==Snapshot(dir)&&journal.NextRevision(held)==1,
+                "V2_PRODUCTION_ADAPTER_REJECTIONS_NO_JOURNAL_WRITE_OR_LEASE");
+
             Func<ViaLocalActionJournal.ProducerAdmission> engineBegin=()=>ViaLocalActionJournal.ProducerAdmission.BeginPreparedFields(
                 journal,held,engineFields,p.Nonce,c,H('5'),H('6'),8,now,context);
             Reject(()=>ViaLocalActionJournal.ProducerAdmission.BeginPreparedFields(journal,held,new string[22],p.Nonce,c,H('5'),H('6'),8,now,context),"V2_ENGINE_REJECT_LEGACY_SHAPE");
@@ -422,9 +686,7 @@ internal static class ViaLocalActionJournalSmoke
             Check(calls==2&&Snapshot(dir)==committed,"V2_HISTORICAL_READ_ONLY_NO_REPLAY");
 
             string deniedDir=Path.Combine(root,"immediate-v2-denied-terminal");
-            Directory.CreateDirectory(deniedDir);
-            var deniedJournal=new ViaLocalActionJournal(deniedDir,lane,H('7'));
-            deniedJournal.ProvisionProducerLedger(held);
+            var deniedJournal=ProvisionProducerStoreFixture(deniedDir,lane,"fixture-device",p.NativeHash,p.EngineHash,'7',held);
             var denied=ViaLocalActionJournal.ProducerAdmission.BeginPreparedFields(deniedJournal,held,engineFields,p.Nonce,c,H('5'),H('6'),8,now,context);
             string pending=Snapshot(deniedDir);
             Reject(()=>denied.CompleteVerified(synthetic,(intent,bytes)=>false),"V2_COMPLETE_REFUSES_UNVERIFIED");
@@ -432,9 +694,7 @@ internal static class ViaLocalActionJournalSmoke
             Reject(()=>deniedJournal.PrepareProducerTerminal(q,b.NativeHash,b.EngineHash,77,1,now/1000),"V2_COMPLETE_REJECTION_NOT_TERMINAL");
             Check(pending==Snapshot(deniedDir),"V2_COMPLETE_REJECTION_PRESERVES_ADMISSION");
             string effectDir=Path.Combine(root,"immediate-v2-effect");
-            Directory.CreateDirectory(effectDir);
-            var effectJournal=new ViaLocalActionJournal(effectDir,lane,H('8'));
-            effectJournal.ProvisionProducerLedger(held);
+            var effectJournal=ProvisionProducerStoreFixture(effectDir,lane,"fixture-device",p.NativeHash,p.EngineHash,'6',held);
             var effect=ViaLocalActionJournal.ProducerAdmission.BeginPreparedFields(effectJournal,held,engineFields,p.Nonce,c,H('5'),H('6'),8,now,context);
             string[] after={"12345","42","43","1","134000000000000000",H('1'),H('2'),"1796820000400"};
             byte[] effectBytes=ViaLocalActivationEffect.Build(effect.Intent,engineFields,p.Nonce,1796820000200L,after);
@@ -453,6 +713,88 @@ internal static class ViaLocalActionJournalSmoke
             string effectSnapshot=Snapshot(effectDir);
             var effectHistory=effectJournal.ReadVerifiedPreparedTerminal(engineFields,p.Nonce,q,b.NativeHash,b.EngineHash,x=>ViaLocalActivationEffect.Verify(x,engineFields,p.Nonce));
             Check(effectHistory.Revision==2&&Convert.ToBase64String(effectHistory.CopyEvidence())==Convert.ToBase64String(effectBytes),"V2_EFFECT_DURABLE_HISTORICAL_VERIFY");
+
+            var receiptRequest=new ViaLocalImmediateActionRequestV2(ViaLocalImmediateActionRequestV2.ProtocolName,
+                "TRY_ONCE",H('d'),b.ActionId,1,b.PayloadHash,b.TargetHash,b.ContextHash,p.Nonce,
+                77,1,134000000000000000L,p.ClientHash,b.NativeHash,b.EngineHash,8,"",1796820000100L);
+            var durableReceipt=effect.PrepareCompletedImmediateReceipt(receiptRequest,engineFields,p.Nonce,1,1796820000500L);
+            Check(durableReceipt.Outcome=="completed"&&!durableReceipt.NeverAdmitted&&
+                durableReceipt.Revision==2&&durableReceipt.EvidenceSha256==effectHistory.EvidenceHash&&
+                durableReceipt.EffectSha256==effectHistory.EvidenceHash&&durableReceipt.Challenge==receiptRequest.Challenge&&
+                durableReceipt.Pid==77&&durableReceipt.ClientSha256==p.ClientHash,"V2_DURABLE_RECEIPT_EXACT_EFFECT_AND_PEER");
+            Reject(()=>admitted.PrepareCompletedImmediateReceipt(receiptRequest,engineFields,p.Nonce,1,1796820000500L),
+                "V2_DURABLE_RECEIPT_UNTYPED_EFFECT_REFUSED");
+            Reject(()=>denied.PrepareCompletedImmediateReceipt(receiptRequest,engineFields,p.Nonce,1,1796820000500L),
+                "V2_DURABLE_RECEIPT_PENDING_REFUSED");
+            Reject(()=>effect.PrepareCompletedImmediateReceipt(receiptRequest,engineFields,p.Nonce,2,1796820000500L),
+                "V2_DURABLE_RECEIPT_STALE_REVISION_REFUSED");
+            Reject(()=>effect.PrepareCompletedImmediateReceipt(receiptRequest,engineFields,new string('9',32),1,1796820000500L),
+                "V2_DURABLE_RECEIPT_NONCE_SUBSTITUTION_REFUSED");
+            Reject(()=>effect.PrepareCompletedImmediateReceipt(receiptRequest,engineFields,p.Nonce,1,1796820000300L),
+                "V2_DURABLE_RECEIPT_PRECEDES_OBSERVATION_REFUSED");
+            var mismatchedReceiptRequest=new ViaLocalImmediateActionRequestV2(receiptRequest.Protocol,
+                receiptRequest.Phase,receiptRequest.Challenge,receiptRequest.ActionId,1,receiptRequest.PayloadSha256,
+                receiptRequest.TargetSha256,receiptRequest.ContextSha256,receiptRequest.NativeNonce,77,1,
+                receiptRequest.ProcessCreationFiletime,H('9'),receiptRequest.NativeSha256,receiptRequest.EngineSha256,8,"",1796820000100L);
+            Reject(()=>effect.PrepareCompletedImmediateReceipt(mismatchedReceiptRequest,engineFields,p.Nonce,1,1796820000500L),
+                "V2_DURABLE_RECEIPT_CLIENT_SUBSTITUTION_REFUSED");
+
+            var wrongConsentReceiptRequest=new ViaLocalImmediateActionRequestV2(receiptRequest.Protocol,
+                receiptRequest.Phase,receiptRequest.Challenge,receiptRequest.ActionId,1,receiptRequest.PayloadSha256,
+                receiptRequest.TargetSha256,receiptRequest.ContextSha256,receiptRequest.NativeNonce,77,1,
+                receiptRequest.ProcessCreationFiletime,p.ClientHash,receiptRequest.NativeSha256,receiptRequest.EngineSha256,9,"",1796820000100L);
+            Reject(()=>effect.PrepareCompletedImmediateReceipt(wrongConsentReceiptRequest,engineFields,p.Nonce,1,1796820000500L),
+                "V2_DURABLE_RECEIPT_CONSENT_REVISION_REFUSED");
+            bool wrongReceiptThread=false;
+            var receiptThread=new Thread(new ThreadStart(delegate {
+                try { effect.PrepareCompletedImmediateReceipt(receiptRequest,engineFields,p.Nonce,1,1796820000500L); }
+                catch(InvalidOperationException) { wrongReceiptThread=true; }
+            }));
+            receiptThread.Start();receiptThread.Join();
+            Check(wrongReceiptThread,"V2_DURABLE_RECEIPT_WRONG_THREAD_REFUSED");
+            Check(effectSnapshot==Snapshot(effectDir),"V2_DURABLE_RECEIPT_READ_ONLY");
+
+            string signFixtureName="VIA.DurableReceipt.Fixture."+Guid.NewGuid().ToString("N");
+            var signParameters=new CngKeyCreationParameters {
+                Provider=CngProvider.MicrosoftSoftwareKeyStorageProvider,
+                ExportPolicy=CngExportPolicies.None,KeyUsage=CngKeyUsages.Signing
+            };
+            using(var signFixture=CngKey.Create(CngAlgorithm.ECDsaP256,signFixtureName,signParameters)) {
+                try {
+                    byte[] pub=signFixture.Export(CngKeyBlobFormat.EccPublicBlob);
+                    string sx=BitConverter.ToString(pub,8,32).Replace("-","").ToLowerInvariant();
+                    string sy=BitConverter.ToString(pub,40,32).Replace("-","").ToLowerInvariant();
+                    ViaLocalImmediateActionReceiptV2 signedReceipt=null;
+                    Reject(()=>admitted.SignCompletedImmediateReceiptWithKey(signFixture,signFixtureName,
+                        receiptRequest,engineFields,p.Nonce,p.ClientHash,sx,sy,H('7'),H('8'),1,
+                        1796820000500L,1796820000500L,out signedReceipt),"V2_SIGN_DURABLE_UNTYPED_REFUSED");
+                    Check(signedReceipt==null,"V2_SIGN_REFUSAL_NO_RECEIPT");
+                    byte[] signedFrame=effect.SignCompletedImmediateReceiptWithKey(signFixture,signFixtureName,
+                        receiptRequest,engineFields,p.Nonce,p.ClientHash,sx,sy,H('7'),H('8'),1,
+                        1796820000500L,1796820000500L,out signedReceipt);
+                    string wire=Encoding.ASCII.GetString(signedFrame);
+                    string sigHex=wire.Substring(wire.IndexOf("\"signature\":\"",StringComparison.Ordinal)+13,128);
+                    byte[] sigBytes=new byte[64];
+                    for(int signatureIndex=0;signatureIndex<sigBytes.Length;signatureIndex++)
+                        sigBytes[signatureIndex]=Convert.ToByte(sigHex.Substring(signatureIndex*2,2),16);
+                    using(var pubKey=CngKey.Import(pub,CngKeyBlobFormat.EccPublicBlob))
+                    using(var verifierKey=new ECDsaCng(pubKey))
+                        Check(signedReceipt.EvidenceSha256==effectHistory.EvidenceHash&&
+                            verifierKey.VerifyHash(ViaLocalActionReceiptContract.Digest(signedReceipt.Canonical(1)),sigBytes),
+                            "V2_SIGN_DURABLE_EXACT_SIGNATURE");
+                    Reject(()=>effect.SignCompletedImmediateReceiptWithKey(signFixture,signFixtureName,
+                        receiptRequest,engineFields,p.Nonce,p.ClientHash,sx,sy,H('7'),H('8'),1,
+                        1796820000500L,1796820000500L,out signedReceipt),"V2_SIGN_DURABLE_SECOND_ATTEMPT_REFUSED");
+                    Check(effectSnapshot==Snapshot(effectDir),"V2_SIGN_DURABLE_NO_JOURNAL_WRITE");
+                    Reject(()=>effect.RequireSignedReceiptAfterRequest(postGuard,postAfter),
+                        "V2_AFTER_FIXTURE_SIGNER_NOT_PRODUCTION_HANDOFF");
+                    Reject(()=>effect.SignCompletedAfterAttestation(postGuard,postAfter,engineFields,p.Nonce,postFields,
+                        null,p.ClientHash,H('1'),H('2'),H('3'),H('4'),H('5'),H('6')),
+                        "V2_AFTER_UNSIGNED_SEQUENCE_CANNOT_ACCESS_KEY");
+                } finally { signFixture.Delete(); }
+            }
+
+
             Reject(()=>effect.CompleteObservedActivation(engineFields,p.Nonce,1796820000200L,after),"V2_EFFECT_SECOND_TERMINAL_REFUSED");
             Check(effectSnapshot==Snapshot(effectDir),"V2_EFFECT_HISTORICAL_NO_WRITE");
             // Actual create-only DPAPI fixture in the original lane directory.
@@ -517,9 +859,7 @@ internal static class ViaLocalActionJournalSmoke
                 effectSnapshot==Snapshot(effectDir),"V2_MARKER_VALID_AFTER_NEGATIVE_CASES");
 
             string failedEffectDir=Path.Combine(root,"immediate-v2-effect-failed");
-            Directory.CreateDirectory(failedEffectDir);
-            var failedEffectJournal=new ViaLocalActionJournal(failedEffectDir,lane,H('9'));
-            failedEffectJournal.ProvisionProducerLedger(held);
+            var failedEffectJournal=ProvisionProducerStoreFixture(failedEffectDir,lane,"fixture-device",p.NativeHash,p.EngineHash,'5',held);
             var failedEffect=ViaLocalActionJournal.ProducerAdmission.BeginPreparedFields(failedEffectJournal,held,engineFields,p.Nonce,c,H('5'),H('6'),8,now,context);
             string failedSnapshot=Snapshot(failedEffectDir);
             after[1]="43";
@@ -529,6 +869,251 @@ internal static class ViaLocalActionJournalSmoke
         }
     }
 
+    static object InvokePrivate(Type type, object instance, string name, object[] args)
+    {
+        if(args==null)args=new object[0];
+        BindingFlags flags=BindingFlags.NonPublic|BindingFlags.Public|BindingFlags.DeclaredOnly;
+        flags|=instance==null?BindingFlags.Static:BindingFlags.Instance;
+        MethodInfo method=null;
+        MethodInfo[] methods=type.GetMethods(flags);
+        for(int i=0;i<methods.Length;i++)
+        {
+            MethodInfo candidate=methods[i];
+            if(candidate.Name!=name)continue;
+            ParameterInfo[] parameters=candidate.GetParameters();
+            if(parameters.Length!=args.Length)continue;
+            bool compatible=true;
+            for(int p=0;p<parameters.Length;p++)
+            {
+                Type expected=parameters[p].ParameterType;
+                if(expected.IsByRef)expected=expected.GetElementType();
+                object value=args[p];
+                if(value==null)
+                {
+                    if(expected.IsValueType&&Nullable.GetUnderlyingType(expected)==null){compatible=false;break;}
+                    continue;
+                }
+                if(!expected.IsInstanceOfType(value)){compatible=false;break;}
+            }
+            if(compatible){method=candidate;break;}
+        }
+        if(method==null)throw new MissingMethodException(type.FullName,name);
+        try{return method.Invoke(instance,args);}
+        catch(TargetInvocationException error)
+        {
+            if(error.InnerException!=null)throw error.InnerException;
+            throw;
+        }
+    }
+    static string PrivateString(object instance, string name)
+    {
+        FieldInfo field=instance.GetType().GetField(name,BindingFlags.Instance|BindingFlags.NonPublic);
+        if(field==null)throw new MissingFieldException(instance.GetType().FullName,name);
+        return (string)field.GetValue(instance);
+    }
+
+    static void RunImmediateConsentStore(string root)
+    {
+        Type st=typeof(ViaLocalActionJournal).Assembly.GetType("ViaLocalImmediateConsentStore",true);
+        string mel=Path.Combine(root,"consent-mel");Directory.CreateDirectory(mel);
+        const string device="LITE-CONSENT-SMOKE-DEVICE";
+        object store=InvokePrivate(st,null,"OpenInternal",new object[]{mel,device,true});
+        string owner=PrivateString(store,"ownerHash"),deviceHash=PrivateString(store,"deviceHash");
+        long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),approved=now-300;
+        var target=new ViaLocalOnDemandActivation.Target{Window=12345,PID=42,Thread=43,Session=1,
+            CreationFiletime=134000000000000000L,Process="notepad",ImageHash=H('1'),TitleHash=H('2')};
+        var pair=ViaLocalOnDemandActivation.Intent(target,H('a'));
+        var consent=new ViaLocalOnDemandActivation.Consent{ApprovalId=H('4'),OwnerHash=owner,DeviceHash=deviceHash,
+            ActionId=H('a'),PayloadHash=pair[0],TargetHash=pair[1],Attempt=1,Approved=approved,
+            Expires=now+20000,Revision=1,ClientHash=H('e'),NativeHash=H('f'),EngineHash=H('3')};
+        var prep=new ViaLocalOnDemandActivation.Preparation{ActionId=H('a'),Attempt=1,Nonce=new string('b',32),
+            Observed=now-100,ValidUntil=now+3500,ClientHash=H('e'),NativeHash=H('f'),EngineHash=H('3'),
+            ForegroundWindow=8888,ForegroundPID=44,ForegroundThread=45,ForegroundCreation=134000000000000001L};
+        string[] evidence=ViaLocalOnDemandActivation.ConsentEvidence(target,prep,consent,owner,deviceHash,1,now);
+        prep.GrantEvidence=evidence[1];
+        string context=ViaLocalOnDemandActivation.Build(target,prep).ContextHash;
+        object approval=InvokePrivate(st,null,"NewEvent",new object[]{"APPROVE",consent.ApprovalId,owner,deviceHash,
+            consent.ActionId,1,pair[0],pair[1],H('e'),H('f'),H('3'),approved,consent.Expires,approved,1L});
+        InvokePrivate(st,store,"AppendRecord",new object[]{approval});
+        ((IDisposable)store).Dispose();
+        Reject(()=>InvokePrivate(st,null,"AcquireCurrent",new object[]{mel,device,target,prep,H('9')}),
+            "OWNER_CONSENT_WRONG_CONTEXT_NO_CONSUME");
+        Reject(()=>InvokePrivate(st,null,"AcquireCurrent",new object[]{mel,"OTHER-CONSENT-SMOKE-DEVICE",target,prep,context}),
+            "OWNER_CONSENT_WRONG_DEVICE_NO_CONSUME");
+        string absentMel=Path.Combine(root,"consent-not-provisioned");
+        Reject(()=>InvokePrivate(st,null,"AcquireCurrent",new object[]{absentMel,device,target,prep,context}),
+            "OWNER_CONSENT_UNPROVISIONED_STORE_REFUSED");
+        Check(!Directory.Exists(absentMel),"OWNER_CONSENT_UNPROVISIONED_STORE_NOT_CREATED");
+        // READY is read-only even when a caller substitutes a bound field.
+        string consentRoot=Path.Combine(mel,"via-local-action-consent-v2");
+        string consentBeforeRead=Snapshot(consentRoot);
+        long readRevision;
+        var exactRead=ViaLocalImmediateConsentStore.ReadCurrent(mel,device,H('a'),pair[0],pair[1],1,
+            H('e'),H('f'),H('3'),now,out readRevision);
+        Check(exactRead!=null&&readRevision==1&&exactRead.ApprovalId==consent.ApprovalId,
+            "OWNER_CONSENT_READY_EXACT_READ");
+        Check(ViaLocalImmediateConsentStore.ReadCurrent(mel,device,H('9'),pair[0],pair[1],1,
+            H('e'),H('f'),H('3'),now,out readRevision)==null,"OWNER_CONSENT_READY_WRONG_ACTION");
+        Check(ViaLocalImmediateConsentStore.ReadCurrent(mel,device,H('a'),H('9'),pair[1],1,
+            H('e'),H('f'),H('3'),now,out readRevision)==null,"OWNER_CONSENT_READY_WRONG_PAYLOAD");
+        Check(ViaLocalImmediateConsentStore.ReadCurrent(mel,device,H('a'),pair[0],H('9'),1,
+            H('e'),H('f'),H('3'),now,out readRevision)==null,"OWNER_CONSENT_READY_WRONG_TARGET");
+        Check(ViaLocalImmediateConsentStore.ReadCurrent(mel,device,H('a'),pair[0],pair[1],2,
+            H('e'),H('f'),H('3'),now,out readRevision)==null,"OWNER_CONSENT_READY_WRONG_ATTEMPT");
+        Check(ViaLocalImmediateConsentStore.ReadCurrent(mel,device,H('a'),pair[0],pair[1],1,
+            H('9'),H('f'),H('3'),now,out readRevision)==null,"OWNER_CONSENT_READY_WRONG_CLIENT");
+        Check(ViaLocalImmediateConsentStore.ReadCurrent(mel,device,H('a'),pair[0],pair[1],1,
+            H('e'),H('9'),H('3'),now,out readRevision)==null,"OWNER_CONSENT_READY_WRONG_NATIVE");
+        Check(ViaLocalImmediateConsentStore.ReadCurrent(mel,device,H('a'),pair[0],pair[1],1,
+            H('e'),H('f'),H('9'),now,out readRevision)==null,"OWNER_CONSENT_READY_WRONG_ENGINE");
+        Check(ViaLocalImmediateConsentStore.ReadCurrent(mel,device,H('a'),pair[0],pair[1],1,
+            H('e'),H('f'),H('3'),consent.Expires,out readRevision)==null,"OWNER_CONSENT_READY_EXPIRED_BOUNDARY");
+        Check(consentBeforeRead==Snapshot(consentRoot),"OWNER_CONSENT_READY_READS_NO_LEDGER_WRITE");
+
+        // READY is read-only and cannot provision a missing owner store.
+        long readyTime=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var readyRequest=new ViaLocalImmediateActionRequestV2(ViaLocalImmediateActionRequestV2.ProtocolName,
+            "BEFORE",H('c'),H('a'),1,pair[0],pair[1],context,"",77,1,134000000000000000L,
+            prep.ClientHash,prep.NativeHash,prep.EngineHash,0,"",readyTime);
+        var readyGuard=new ViaLocalImmediateActionSequenceGuard();
+        readyGuard.Accept(readyRequest);
+        Reject(()=>readyGuard.SignPreparedBeforeReadyFromStore(readyRequest,null,prep.Nonce,
+            absentMel,device,prep.ClientHash,H('1'),H('2'),H('3'),H('4'),H('5'),H('6')),
+            "OWNER_CONSENT_READY_MISSING_STORE_REFUSED");
+        Check(!Directory.Exists(absentMel),"OWNER_CONSENT_READY_NO_STORE_CREATION");
+        Reject(()=>readyGuard.SignPreparedBeforeReadyFromStore(readyRequest,null,prep.Nonce,
+            mel,device,prep.ClientHash,H('1'),H('2'),H('3'),H('4'),H('5'),H('6')),
+            "OWNER_CONSENT_READY_FAILED_ATTEMPT_NOT_REUSED");
+        Reject(()=>readyGuard.BindBeforeAttestation(BeforeFixture(readyRequest,readyTime)),
+            "OWNER_CONSENT_READY_FAILURE_NO_RAW_FALLBACK");
+
+        // A wrong signed revision must not consume an otherwise valid approval.
+        string revisionError=null;
+        try {
+            using(var unexpected=ViaLocalImmediateConsentStore.AcquireExactCurrent(mel,device,target,prep,context,2)) {}
+        } catch(InvalidOperationException ex) { revisionError=ex.Message; }
+        Check(revisionError=="LOCAL_CONSENT_REVISION_CHANGED","OWNER_CONSENT_EXACT_REVISION_REFUSED");
+        long stillCurrentRevision;
+        var stillCurrent=ViaLocalImmediateConsentStore.ReadCurrent(mel,device,H('a'),pair[0],pair[1],1,
+            H('e'),H('f'),H('3'),DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),out stillCurrentRevision);
+        Check(stillCurrent!=null&&stillCurrentRevision==1,"OWNER_CONSENT_WRONG_REVISION_NOT_CONSUMED");
+        Reject(()=>ViaLocalImmediateConsentStore.AcquireExactCurrent(mel,device,target,prep,context,0),
+            "OWNER_CONSENT_ZERO_EXPECTED_REVISION_REFUSED");
+        object lease=ViaLocalImmediateConsentStore.AcquireExactCurrent(mel,device,target,prep,context,1);
+        Check(lease is IDisposable,"OWNER_CONSENT_TYPED_ADMISSION_LEASE");
+        var typedLease=(ViaLocalImmediateConsentStore.ConsentLease)lease;
+        typedLease.RequireHeld();
+        Check(true,"OWNER_CONSENT_LEASE_HELD_ON_ORIGINAL_THREAD");
+        Exception wrongUse=null;
+        var misuseThread=new Thread(()=>{try{typedLease.RequireHeld();}catch(Exception ex){wrongUse=ex;}});
+        misuseThread.Start();misuseThread.Join();
+        Check(wrongUse is InvalidOperationException&&wrongUse.Message=="LOCAL_CONSENT_LEASE_WRONG_THREAD",
+            "OWNER_CONSENT_LEASE_REJECTS_CROSS_THREAD_USE");
+        long revision=(long)lease.GetType().GetField("CurrentRevision",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(lease);
+        Check(revision==1,"OWNER_CONSENT_CURRENT_REVISION");
+        Exception crossThread=null;
+        var wrongThread=new System.Threading.Thread(()=>{try{((IDisposable)lease).Dispose();}catch(Exception ex){crossThread=ex;}});
+        wrongThread.Start();wrongThread.Join();
+        Check(crossThread is InvalidOperationException&&crossThread.Message=="LOCAL_CONSENT_LEASE_WRONG_THREAD",
+            "OWNER_CONSENT_LEASE_REJECTS_CROSS_THREAD_RELEASE");
+        ((IDisposable)lease).Dispose();
+        string releasedError=null;
+        try { typedLease.RequireHeld(); } catch(InvalidOperationException ex) { releasedError=ex.Message; }
+        Check(releasedError=="LOCAL_CONSENT_LEASE_RELEASED","OWNER_CONSENT_LEASE_REJECTS_USE_AFTER_RELEASE");
+        Reject(()=>InvokePrivate(st,null,"AcquireCurrent",new object[]{mel,device,target,prep,context}),
+            "OWNER_CONSENT_SINGLE_CONSUMPTION");
+        object[] queryArgs={mel,device,H('a'),pair[0],pair[1],1,H('e'),H('f'),H('3'),now,0L};
+        object current=InvokePrivate(st,null,"ReadCurrent",queryArgs);
+        Check(current==null,"OWNER_CONSENT_CONSUMED_NOT_CURRENT");
+
+        // A valid synthetic approval expires while the owner remains on the
+        // engine thread. Admission must reject it without appending CONSUME.
+        string expiredMel=Path.Combine(root,"consent-expired-mel");Directory.CreateDirectory(expiredMel);
+        object expiredStore=InvokePrivate(st,null,"OpenInternal",new object[]{expiredMel,device,true});
+        string expiredOwner=PrivateString(expiredStore,"ownerHash"),expiredDevice=PrivateString(expiredStore,"deviceHash");
+        long expiredApproved=now-20,expiredUntil=now+180,expiredObserved=now-10,expiredValidUntil=now+120;
+        var expiredTarget=new ViaLocalOnDemandActivation.Target{Window=12347,PID=62,Thread=63,Session=1,
+            CreationFiletime=134000000000000020L,Process="notepad",ImageHash=H('1'),TitleHash=H('2')};
+        string[] expiredPair=ViaLocalOnDemandActivation.Intent(expiredTarget,H('e'));
+        var expiredConsent=new ViaLocalOnDemandActivation.Consent{ApprovalId=H('6'),OwnerHash=expiredOwner,
+            DeviceHash=expiredDevice,ActionId=H('e'),PayloadHash=expiredPair[0],TargetHash=expiredPair[1],
+            Attempt=1,Approved=expiredApproved,Expires=expiredUntil,Revision=1,ClientHash=H('e'),
+            NativeHash=H('f'),EngineHash=H('3')};
+        var expiredPreparation=new ViaLocalOnDemandActivation.Preparation{ActionId=H('e'),Attempt=1,
+            Nonce=new string('e',32),Observed=expiredObserved,ValidUntil=expiredValidUntil,ClientHash=H('e'),
+            NativeHash=H('f'),EngineHash=H('3'),ForegroundWindow=8890,ForegroundPID=64,
+            ForegroundThread=65,ForegroundCreation=134000000000000021L};
+        expiredPreparation.GrantEvidence=ViaLocalOnDemandActivation.ConsentEvidence(expiredTarget,
+            expiredPreparation,expiredConsent,expiredOwner,expiredDevice,1,now)[1];
+        string expiredContext=ViaLocalOnDemandActivation.Build(expiredTarget,expiredPreparation).ContextHash;
+        object expiredApproval=InvokePrivate(st,null,"NewEvent",new object[]{"APPROVE",H('6'),expiredOwner,
+            expiredDevice,H('e'),1,expiredPair[0],expiredPair[1],H('e'),H('f'),H('3'),expiredApproved,
+            expiredUntil,expiredApproved,1L});
+        InvokePrivate(st,expiredStore,"AppendRecord",new object[]{expiredApproval});
+        ((IDisposable)expiredStore).Dispose();
+        string expiredRoot=Path.Combine(expiredMel,"via-local-action-consent-v2");
+        string expiredBefore=Snapshot(expiredRoot);
+        System.Threading.Thread.Sleep(260);
+        long expiredReadRevision;
+        Check(ViaLocalImmediateConsentStore.ReadCurrent(expiredMel,device,H('e'),expiredPair[0],expiredPair[1],1,
+            H('e'),H('f'),H('3'),now,out expiredReadRevision)==null,
+            "OWNER_CONSENT_READY_STALE_CLOCK_CANNOT_REVIVE_EXPIRED_APPROVAL");
+        Check(expiredBefore==Snapshot(expiredRoot),"OWNER_CONSENT_READY_EXPIRED_READ_NO_WRITE");
+        Reject(()=>InvokePrivate(st,null,"AcquireCurrent",new object[]{expiredMel,device,expiredTarget,
+            expiredPreparation,expiredContext}),"OWNER_CONSENT_EXPIRED_NO_ADMISSION");
+        Check(expiredBefore==Snapshot(expiredRoot),"OWNER_CONSENT_EXPIRED_NO_CONSUME_WRITE");
+        // A stale admission timestamp is valid in the record schema, but
+        // the production append must recheck the actual deadline after IO.
+        object staleStore=InvokePrivate(st,null,"OpenInternal",new object[]{expiredMel,device,false});
+        try {
+            object staleConsume=InvokePrivate(st,null,"NewEvent",new object[]{"CONSUME",H('6'),expiredOwner,
+                expiredDevice,H('e'),1,expiredPair[0],expiredPair[1],H('e'),H('f'),H('3'),expiredApproved,
+                expiredUntil,expiredObserved,1L});
+            Reject(()=>InvokePrivate(st,staleStore,"AppendRecordBeforeDeadline",
+                new object[]{staleConsume,expiredValidUntil}),"OWNER_CONSENT_APPEND_EXPIRED_REJECTED");
+            Check(expiredBefore==Snapshot(expiredRoot),"OWNER_CONSENT_APPEND_EXPIRED_NO_WRITE");
+        } finally { ((IDisposable)staleStore).Dispose(); }
+
+
+        string revokeMel=Path.Combine(root,"consent-revoke-mel");Directory.CreateDirectory(revokeMel);
+        object revokeStore=InvokePrivate(st,null,"OpenInternal",new object[]{revokeMel,device,true});
+        string revokeOwner=PrivateString(revokeStore,"ownerHash"),revokeDevice=PrivateString(revokeStore,"deviceHash");
+        var target2=new ViaLocalOnDemandActivation.Target{Window=12346,PID=52,Thread=53,Session=1,
+            CreationFiletime=134000000000000010L,Process="notepad",ImageHash=H('1'),TitleHash=H('2')};
+        string[] pair2=ViaLocalOnDemandActivation.Intent(target2,H('c'));
+        long approved2=now-200,expires2=now+20000;
+        var consent2=new ViaLocalOnDemandActivation.Consent{ApprovalId=H('5'),OwnerHash=revokeOwner,
+            DeviceHash=revokeDevice,ActionId=H('c'),PayloadHash=pair2[0],TargetHash=pair2[1],Attempt=1,
+            Approved=approved2,Expires=expires2,Revision=1,ClientHash=H('e'),NativeHash=H('f'),EngineHash=H('3')};
+        var prep2=new ViaLocalOnDemandActivation.Preparation{ActionId=H('c'),Attempt=1,Nonce=new string('d',32),
+            Observed=now-50,ValidUntil=now+3000,ClientHash=H('e'),NativeHash=H('f'),EngineHash=H('3'),
+            ForegroundWindow=8889,ForegroundPID=54,ForegroundThread=55,ForegroundCreation=134000000000000011L};
+        prep2.GrantEvidence=ViaLocalOnDemandActivation.ConsentEvidence(target2,prep2,consent2,revokeOwner,revokeDevice,1,now)[1];
+        string context2=ViaLocalOnDemandActivation.Build(target2,prep2).ContextHash;
+        object approval2=InvokePrivate(st,null,"NewEvent",new object[]{"APPROVE",H('5'),revokeOwner,revokeDevice,
+            H('c'),1,pair2[0],pair2[1],H('e'),H('f'),H('3'),approved2,expires2,approved2,1L});
+        InvokePrivate(st,revokeStore,"AppendRecord",new object[]{approval2});
+        object revoked=InvokePrivate(st,null,"NewEvent",new object[]{"REVOKE",H('5'),revokeOwner,revokeDevice,
+            H('c'),1,pair2[0],pair2[1],H('e'),H('f'),H('3'),approved2,expires2,now,2L});
+        InvokePrivate(st,revokeStore,"AppendRecord",new object[]{revoked});
+        ((IDisposable)revokeStore).Dispose();
+        object afterRevoke=InvokePrivate(st,null,"OpenInternal",new object[]{revokeMel,device,false});
+        Reject(()=>InvokePrivate(st,afterRevoke,"AcquireCurrentConsent",new object[]{revokeMel,device,target2,prep2,context2}),
+            "OWNER_CONSENT_REVOKED_NO_ADMISSION");
+        ((IDisposable)afterRevoke).Dispose();
+        object current2=InvokePrivate(st,null,"ReadCurrent",new object[]{revokeMel,device,H('c'),pair2[0],pair2[1],
+            1,H('e'),H('f'),H('3'),now,0L});
+        Check(current2==null,"OWNER_CONSENT_REVOKED_NOT_CURRENT");
+        string corruptMel=Path.Combine(root,"consent-corrupt-mel");Directory.CreateDirectory(corruptMel);
+        object corruptStore=InvokePrivate(st,null,"OpenInternal",new object[]{corruptMel,device,true});
+        ((IDisposable)corruptStore).Dispose();
+        string corruptHead=Path.Combine(corruptMel,"via-local-action-consent-v2","head.bin");
+        File.WriteAllBytes(corruptHead,new byte[]{1,2,3,4});
+        Reject(()=>InvokePrivate(st,null,"ReadCurrent",new object[]{corruptMel,device,H('a'),pair[0],pair[1],
+            1,H('e'),H('f'),H('3'),now,0L}),"OWNER_CONSENT_CORRUPT_HEAD_FAILS_CLOSED");
+        Console.WriteLine("PASS OWNER_CONSENT_REVOKE_AND_CORRUPTION_FAIL_CLOSED");
+        Console.WriteLine("PASS OWNER_CONSENT_DURABLE_REOPEN_AND_SINGLE_USE");
+    }
     public static int Main()
     {
         string root=Path.Combine(Path.GetTempPath(),"VIA-journal-fixture-"+Guid.NewGuid().ToString("N"));
@@ -538,6 +1123,7 @@ internal static class ViaLocalActionJournalSmoke
             RunImmediateActionReceiptEncoder();
             RunImmediateActionAttestationV2();
             RunImmediateV2(root);
+            RunImmediateConsentStore(root);
             string lane=Path.Combine(root,"existing.lane-lock");
             string evidenceDir=Path.Combine(root,"evidence");
             Directory.CreateDirectory(evidenceDir);
@@ -724,14 +1310,68 @@ internal static class ViaLocalActionJournalSmoke
             }
             // The producer adapter binds admission and completion to the exact
             // original engine handle/thread and selects revisions internally.
+            string unprovisionedDir=Path.Combine(root,"producer-unprovisioned");
+            Directory.CreateDirectory(unprovisionedDir);
+            // A read-only original lane must be rejected before creating any
+            // DPAPI identity directory or durable producer ledger.
+            string readonlyLane=Path.Combine(root,"producer-readonly.lane-lock");
+            File.WriteAllBytes(readonlyLane,new byte[]{0});
+            string readonlyStore=Path.Combine(root,"producer-readonly-store");
+            using(var readOnly=new FileStream(readonlyLane,FileMode.Open,FileAccess.Read,FileShare.None)) {
+                Reject(()=>ProvisionProducerStoreFixture(readonlyStore,readonlyLane,"fixture-readonly-device",H('1'),H('2'),'9',readOnly),
+                    "PRODUCER_READONLY_LANE_REFUSED_BEFORE_CREATE");
+                Check(!Directory.Exists(readonlyStore)&&!File.Exists(readonlyStore),
+                    "PRODUCER_READONLY_LANE_NO_STORE_MUTATION");
+            }
             string producerDir=Path.Combine(root,"producer-evidence");
-            Directory.CreateDirectory(producerDir);
-            var producerJournal=new ViaLocalActionJournal(producerDir,lane,H('9'));
+            const string producerDevice="fixture-producer-device";
+            ViaLocalActionJournal producerJournal=null;
             using(var held=OpenLane(lane)) {
-                Reject(()=>ViaLocalActionJournal.ProducerAdmission.Begin(producerJournal,held,H('a'),1,H('c'),H('d'),H('e'),new string('a',32),H('1'),H('2')),
-                    "PRODUCER_REQUIRES_PROVISION");
-                Check(Directory.GetFiles(producerDir).Length==0,"PRODUCER_NO_IMPLICIT_PROVISION");
-                producerJournal.ProvisionProducerLedger(held);
+                string unprovisionedBefore=Snapshot(unprovisionedDir);
+                Reject(()=>OpenProducerStoreFixture(unprovisionedDir,lane,producerDevice,H('1'),H('2'),held),
+                    "PRODUCER_REQUIRES_OWNER_PROVISIONING");
+                Check(unprovisionedBefore==Snapshot(unprovisionedDir),"PRODUCER_UNPROVISIONED_NO_IMPLICIT_WRITE");
+                producerJournal=ProvisionProducerStoreFixture(producerDir,lane,producerDevice,H('1'),H('2'),'9',held);
+                string identityPath=Path.Combine(producerDir,"producer-store-identity.bin");
+                Check(File.Exists(identityPath),"PRODUCER_IDENTITY_DURABLE");
+                string identityCipher=Encoding.ASCII.GetString(File.ReadAllBytes(identityPath));
+                Check(identityCipher.IndexOf(H('9'),StringComparison.Ordinal)<0&&
+                    identityCipher.IndexOf(producerDevice,StringComparison.Ordinal)<0,"PRODUCER_IDENTITY_DPAPI_CIPHERTEXT");
+                Reject(()=>ProvisionProducerStoreFixture(producerDir,lane,producerDevice,H('1'),H('2'),'9',held),
+                    "PRODUCER_IDENTITY_CREATE_ONLY");
+                Check(File.Exists(identityPath),"PRODUCER_IDENTITY_NOT_REPLACED");
+                // A fixture-only extra principal must be rejected on open,
+                // without rewriting the protected identity or its ledger.
+                var originalAcl=File.GetAccessControl(identityPath,AccessControlSections.Access);
+                var alteredAcl=File.GetAccessControl(identityPath,AccessControlSections.Access);
+                alteredAcl.AddAccessRule(new FileSystemAccessRule(
+                    new SecurityIdentifier(WellKnownSidType.WorldSid,null),
+                    FileSystemRights.Read,AccessControlType.Allow));
+                string aclBefore=Snapshot(producerDir);
+                try {
+                    File.SetAccessControl(identityPath,alteredAcl);
+                    Reject(()=>OpenProducerStoreFixture(producerDir,lane,producerDevice,H('1'),H('2'),held),
+                        "PRODUCER_IDENTITY_EXTRA_ACL_PRINCIPAL_REFUSED");
+                    Check(aclBefore==Snapshot(producerDir),"PRODUCER_IDENTITY_ACL_REFUSAL_NO_WRITE");
+                } finally {
+                    // Mark Access modified explicitly: a freshly read FileSecurity
+                    // object otherwise need not persist its unchanged sections.
+                    originalAcl.SetSecurityDescriptorBinaryForm(originalAcl.GetSecurityDescriptorBinaryForm(),
+                        AccessControlSections.Access);
+                    File.SetAccessControl(identityPath,originalAcl);
+                }
+                Check(OpenProducerStoreFixture(producerDir,lane,producerDevice,H('1'),H('2'),held).NextRevision(held)==1,
+                    "PRODUCER_IDENTITY_RESTORED_FIXTURE_ACL_OPENS");
+                Reject(()=>OpenProducerStoreFixture(producerDir,lane,"different-device",H('1'),H('2'),held),
+                    "PRODUCER_IDENTITY_WRONG_DEVICE");
+                Reject(()=>OpenProducerStoreFixture(producerDir,lane,producerDevice,H('3'),H('2'),held),
+                    "PRODUCER_IDENTITY_WRONG_NATIVE_PIN");
+                Reject(()=>OpenProducerStoreFixture(producerDir,lane,producerDevice,H('1'),H('3'),held),
+                    "PRODUCER_IDENTITY_WRONG_ENGINE_PIN");
+                string wrongLanePath=Path.Combine(root,"producer-other.lane-lock");
+                using(var producerWrongLane=OpenLane(wrongLanePath))
+                    Reject(()=>OpenProducerStoreFixture(producerDir,wrongLanePath,producerDevice,H('1'),H('2'),producerWrongLane),
+                        "PRODUCER_IDENTITY_WRONG_LANE");
                 var producer=ViaLocalActionJournal.ProducerAdmission.Begin(producerJournal,held,H('a'),1,H('c'),H('d'),H('e'),new string('a',32),H('1'),H('2'));
                 Check(producer.Intent.Revision==1&&producerJournal.NextRevision(held)==2,"PRODUCER_ADMISSION_DURABLE_BEFORE_RETURN");
                 string before=Snapshot(producerDir);
@@ -756,8 +1396,8 @@ internal static class ViaLocalActionJournalSmoke
                 Reject(()=>interrupted.Complete(evidence),"PRODUCER_NO_RETRY_AFTER_FAILED_TERMINAL");
                 Check(pendingSnapshot==Snapshot(producerDir),"PRODUCER_FAILED_TERMINAL_PRESERVES_ADMISSION");
             }
-            producerJournal=new ViaLocalActionJournal(producerDir,lane,H('9'));
             using(var held=OpenLane(lane)) {
+                producerJournal=OpenProducerStoreFixture(producerDir,lane,producerDevice,H('1'),H('2'),held);
                 string before=Snapshot(producerDir);
                 Reject(()=>ViaLocalActionJournal.ProducerAdmission.Begin(producerJournal,held,H('c'),1,H('c'),H('d'),H('e'),new string('c',32),H('1'),H('2')),"PRODUCER_UNRESOLVED_BLOCKS_AFTER_REOPEN");
                 Reject(()=>producerJournal.ProvisionProducerLedger(held),"PRODUCER_CANNOT_RESET_PENDING");
@@ -765,11 +1405,10 @@ internal static class ViaLocalActionJournalSmoke
                 Check(before==Snapshot(producerDir),"PRODUCER_REOPEN_REJECTIONS_NO_WRITE");
             }
             string staleDir=Path.Combine(root,"producer-stale");
-            Directory.CreateDirectory(staleDir);
-            var staleJournal=new ViaLocalActionJournal(staleDir,lane,H('a'));
+            ViaLocalActionJournal staleJournal;
             ViaLocalActionJournal.ProducerAdmission stale;
             using(var held=OpenLane(lane)) {
-                staleJournal.ProvisionProducerLedger(held);
+                staleJournal=ProvisionProducerStoreFixture(staleDir,lane,"fixture-stale-device",H('1'),H('2'),'a',held);
                 stale=ViaLocalActionJournal.ProducerAdmission.Begin(staleJournal,held,H('c'),1,H('c'),H('d'),H('e'),new string('c',32),H('1'),H('2'));
             }
             using(var held=OpenLane(lane)) {
@@ -785,6 +1424,25 @@ internal static class ViaLocalActionJournalSmoke
                 Reject(()=>ViaLocalActionJournal.ProducerAdmission.Begin(staleJournal,held,H('d'),1,H('c'),H('d'),H('e'),new string('d',32),H('1'),H('2')),"PRODUCER_MISSING_MARKER_BLOCKS");
                 Check(before==Snapshot(staleDir),"PRODUCER_MISSING_MARKER_NO_WRITE");
             }
+            // Corruption of the independent DPAPI identity is terminal: opening
+            // never recreates it or resets the producer ledger.
+            string corruptDir=Path.Combine(root,"producer-corrupt-identity");
+            ViaLocalActionJournal corruptJournal;
+            using(var held=OpenLane(lane))
+                corruptJournal=ProvisionProducerStoreFixture(corruptDir,lane,"fixture-corrupt-device",H('1'),H('2'),'c',held);
+            string corruptIdentity=Path.Combine(corruptDir,"producer-store-identity.bin");
+            byte[] corruptBefore=File.ReadAllBytes(corruptIdentity);
+            File.WriteAllBytes(corruptIdentity,new byte[]{1,2,3,4,5});
+            byte[] corruptBytes=File.ReadAllBytes(corruptIdentity);
+            using(var held=OpenLane(lane)) {
+                Reject(()=>OpenProducerStoreFixture(corruptDir,lane,"fixture-corrupt-device",H('1'),H('2'),held),
+                    "PRODUCER_IDENTITY_CORRUPTION_REFUSED");
+                Check(Convert.ToBase64String(corruptBytes)==Convert.ToBase64String(File.ReadAllBytes(corruptIdentity)),
+                    "PRODUCER_IDENTITY_CORRUPTION_NOT_REPAIRED");
+            }
+            Check(!Convert.ToBase64String(corruptBefore).Equals(Convert.ToBase64String(corruptBytes),StringComparison.Ordinal),
+                "PRODUCER_IDENTITY_CORRUPTION_FIXTURE_APPLIED");
+
             string rawDir=Path.Combine(root,"raw-no-adoption");
             Directory.CreateDirectory(rawDir);
             var rawJournal=new ViaLocalActionJournal(rawDir,lane,H('b'));

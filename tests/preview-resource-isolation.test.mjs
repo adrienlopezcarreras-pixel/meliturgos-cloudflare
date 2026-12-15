@@ -37,7 +37,7 @@ test('skipped preview stages do not invent diagnostic artifacts or call the auto
   assert.ok(workflow.includes('id: preview_http_smoke'));
   assert.ok(workflow.includes("if: ${{ always() && steps.preview_http_smoke.outcome != 'skipped' }}"));
   assert.ok(workflow.includes('id: preview_autonomy_proof'));
-  assert.ok(workflow.includes("if: ${{ always() && steps.preview_autonomy_proof.outcome != 'skipped' }}"));
+  assert.ok(workflow.includes("if: ${{ always() && steps.preview_autonomy_proof.outputs.enabled == 'true' && steps.preview_autonomy_proof.outcome != 'skipped' }}"));
   assert.ok(workflow.includes('if-no-files-found: error'), 'missing required diagnostic remains an error if its stage ran');
   assert.ok(workflow.indexOf('name: Require isolated preview resource identities before any mutation')
     < workflow.indexOf('name: Initialize isolated preview D1'));
@@ -184,4 +184,103 @@ test('registry input preflight rejects the observed skip-plus-pins error before 
  assert.doesNotMatch(early,/secrets\.|CLOUDFLARE_API_TOKEN|wrangler|npm ci/);
  assert.equal(previewBootstrapInput({mode:'skip',objectId,epoch,decision,event}).code,'PREVIEW_BOOTSTRAP_EXPLICIT_PINS_REQUIRED');
  assert.equal(previewBootstrapInput({mode:'initialize',objectId,epoch,decision,event}).ok,true);
+});
+
+
+test('isolated preview explicitly selects MAX2_ONLY while keeping proof stages gated and production unchanged', async () => {
+  const workflow = await readFile(new URL('../.github/workflows/deploy-candidate-preview.yml', import.meta.url), 'utf8');
+  const config = JSON.parse(await readFile(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));
+  const preview = config.env.preview.vars;
+  const production = config.vars;
+  assert.equal(preview.MEL_RUNTIME_ENV, 'preview');
+  assert.equal(preview.MEL_PREVIEW_ISOLATED, 'true');
+  assert.equal(preview.MEL_AUTONOMY_ENGINE, 'MAX2_ONLY');
+  assert.equal(preview.MEL_MAX2_RUNTIME_ENABLED, 'true');
+  assert.equal(preview.MEL_MAX2_LOCAL_RUNTIME_ENABLED, 'true');
+  assert.notEqual(preview.MEL_MAX2_LOCAL_PUBLICATION_ENABLED, 'true');
+  assert.notEqual(preview.MEL_MAX2_REPAIR_RUNTIME_ENABLED, 'true');
+  assert.equal(production.MEL_AUTONOMY_ENGINE, 'MAX2_ONLY');
+  assert.equal(production.MEL_MAX2_RUNTIME_ENABLED, 'true');
+  assert.equal(production.MEL_MAX2_LOCAL_RUNTIME_ENABLED, 'true');
+
+  const proofStart = workflow.indexOf('      - name: Prove preview is paused then enable isolated autonomy proof');
+  const proofEnd = workflow.indexOf('      - name: Run isolated GEN2-42 sourced watch proof', proofStart);
+  assert.ok(proofStart >= 0 && proofEnd > proofStart);
+  const proof = workflow.slice(proofStart, proofEnd);
+  assert.ok(proof.includes("if(control?.paused!==true) throw new Error('PREVIEW_AUTONOMY_NOT_PAUSED_BEFORE_PROOF')"));
+  assert.ok(proof.includes("code==='MAX1_RETIRED_MAX2_CONFIGURATION_REQUIRED'"));
+  assert.ok(proof.includes("fs.appendFileSync(process.env.GITHUB_OUTPUT,'enabled=false\\n')"));
+  assert.ok(proof.includes("fs.appendFileSync(process.env.GITHUB_OUTPUT,'enabled=true\\n')"));
+  assert.ok(proof.includes('PREVIEW_MAX2_DISABLED_BY_DESIGN'));
+
+  const step = name => {
+    const marker = '      - name: ' + name;
+    const stepStart = workflow.indexOf(marker);
+    assert.ok(stepStart >= 0, 'missing workflow step: ' + name);
+    const stepEnd = workflow.indexOf('\n      - name:', stepStart + marker.length);
+    return workflow.slice(stepStart, stepEnd < 0 ? workflow.length : stepEnd);
+  };
+  for (const name of [
+    'Run isolated GEN2-42 sourced watch proof',
+    'Prove autonomy launch readiness on isolated preview',
+    'Refresh zero-cost Benchmark and LoRA readiness',
+    'Rebase GEN2-42 Teacher handoff through canonical tick',
+  ]) {
+    assert.ok(step(name).includes("steps.preview_autonomy_proof.outputs.enabled == 'true'"), name);
+  }
+  for (const name of [
+    'Upload GEN2-42 preview proof',
+    'Upload autonomy launch readiness evidence',
+    'Upload learning refresh evidence',
+    'Upload GEN2-42 Teacher rebase proof',
+  ]) {
+    assert.ok(step(name).includes("steps.preview_autonomy_proof.outputs.enabled == 'true'"), name);
+  }
+  assert.ok(step('Pause isolated preview after autonomy proof')
+    .includes("always() && steps.preview_autonomy_proof.outputs.enabled == 'true'"));
+});
+
+
+test('isolated MAX2 cleanup requires exact deployed SHA and confirmed pause, without retrying mutation', async () => {
+  const workflow = await readFile(new URL('../.github/workflows/deploy-candidate-preview.yml', import.meta.url), 'utf8');
+  const cleanup = workflow.slice(workflow.indexOf('      - name: Pause isolated preview after autonomy proof'),
+    workflow.indexOf('      - name: Verify production still responds'));
+  assert.ok(cleanup.includes('set -euo pipefail'));
+  assert.ok(cleanup.includes('/api/gen2/autonomy/state?view=launch'));
+  assert.ok(cleanup.includes('/api/gen2/autonomy/state?view=launch" || return $?'));
+  assert.ok(cleanup.includes('d.runtime_configuration?.deployed_sha!==process.env.GITHUB_SHA'));
+  assert.ok(cleanup.includes('PREVIEW_PAUSE_STATE_UNVERIFIED'));
+  assert.ok(cleanup.includes('BEFORE="$(read_pause_state)"'));
+  assert.ok(cleanup.includes('AFTER="$(read_pause_state)"'));
+  assert.ok(cleanup.includes('PREVIEW_PAUSE_NOT_VERIFIED'));
+  assert.ok(cleanup.includes('PREVIEW_PAUSE_VERIFIED'));
+  assert.equal((cleanup.match(/\/api\/gen2\/autonomy\/pause"/g)||[]).length,1);
+  assert.doesNotMatch(cleanup, /--retry|\|\| true/);
+});
+
+
+test('preview UI smoke reports the failing read-only endpoint without exposing response bodies', async () => {
+  const workflow = await readFile(new URL('../.github/workflows/deploy-candidate-preview.yml', import.meta.url), 'utf8');
+  const smoke = workflow.slice(workflow.indexOf('name: Smoke all canonical UI surfaces'), workflow.indexOf('name: Inspect capability contracts without starting persistent stress'));
+  for (const marker of ['PREVIEW_TRANSPORT_ERROR path=', 'PREVIEW_HTTP_ERROR path=', 'PREVIEW_MARKER_MISSING path=', 'PREVIEW_JSON_INVALID path=']) assert.ok(smoke.includes(marker), marker);
+  assert.ok(smoke.includes('|| curl_exit=$?'));
+  assert.ok(smoke.includes('return 22'));
+  assert.doesNotMatch(smoke, /cat "\$body"|--retry|--data/);
+});
+
+test('isolated Teacher preview explicitly enables MAX with cleanup armed before mutation',async()=>{
+ const workflow=await readFile(new URL('../.github/workflows/deploy-candidate-preview.yml',import.meta.url),'utf8');
+ const start=workflow.indexOf('      - name: Prove preview is paused then enable isolated autonomy proof');
+ const end=workflow.indexOf('      - name: Run isolated GEN2-42 sourced watch proof',start);
+ const s=workflow.slice(start,end);
+ assert.ok(s.includes('/api/gen2/autonomy/owner-max"'));
+ assert.ok(s.includes("--data '{\"enabled\":true}'"));
+ assert.doesNotMatch(s,/\/api\/gen2\/autonomy\/resume"|--retry/);
+ assert.ok(s.includes('PREVIEW_MAX2_DEPLOYED_SHA_UNVERIFIED'));
+ assert.ok(s.includes('PREVIEW_EXISTING_MANDATE_OR_REPAIR'));
+ assert.ok(s.includes('PREVIEW_MAX2_EXACT_AUTHORITY_NOT_VERIFIED'));
+ assert.ok(s.includes('PREVIEW_MAX2_OWNER_MAX_NOT_VERIFIED'));
+ assert.ok(s.includes("payload.tick?.via!=='preview-manual-tick'"));
+ assert.ok(s.indexOf("echo 'enabled=true'")<s.indexOf('HTTP_CODE=$(curl'));
+ assert.ok(s.includes('PREVIEW_MAX_TRANSPORT_FAILED'));
 });

@@ -1,6 +1,7 @@
 import { DomainError, requireValue } from '../core/contracts.js';
 import { createOAuth2, createOAuthHttpTokenClient } from './oauth.js';
 import { createD1OAuthVaults } from './d1-oauth-vault.js';
+import { resolveOAuthAppEnv } from './oauth-app-config.js';
 
 const PROVIDERS = Object.freeze({
   microsoft: Object.freeze({
@@ -15,10 +16,10 @@ const PROVIDERS = Object.freeze({
         version: '1.0.0',
         auth: 'oauth2',
         capabilities: Object.freeze([
-          'mail.messages.search',
-          'mail.messages.read',
-          'mail.messages.move',
-          'mail.messages.send',
+          'outlook.messages.search',
+          'outlook.messages.read',
+          'outlook.messages.move',
+          'outlook.messages.send',
         ]),
         scopes: Object.freeze({
           required: Object.freeze(['https://graph.microsoft.com/Mail.Read']),
@@ -35,11 +36,11 @@ const PROVIDERS = Object.freeze({
         version: '1.0.0',
         auth: 'oauth2',
         capabilities: Object.freeze([
-          'files.list',
-          'files.read',
-          'files.search',
-          'files.write',
-          'files.delete',
+          'onedrive.files.list',
+          'onedrive.files.read',
+          'onedrive.files.search',
+          'onedrive.files.write',
+          'onedrive.files.delete',
         ]),
         scopes: Object.freeze({
           required: Object.freeze(['https://graph.microsoft.com/Files.Read.All']),
@@ -124,13 +125,14 @@ function providerFor(env, providerId, connectorId) {
   };
 }
 
-function tokenClientFor(env, providerId, fetcher) {
+function tokenClientFor(env, providerId, fetcher, resolveEnv = async () => env) {
   const provider = providerDefinition(providerId);
   const base = createOAuthHttpTokenClient({
     fetcher,
-    resolveClientSecret: async connectorId => {
+    resolveClientSecret: async (connectorId, context) => {
       manifestFor(providerId, connectorId);
-      const secret = clean(env[provider.client_secret_env], 2000);
+      const resolved = await resolveEnv(context);
+      const secret = clean(resolved[provider.client_secret_env], 2000);
       requireValue(secret, providerId.toUpperCase() + '_OAUTH_CLIENT_SECRET_REQUIRED', 503);
       return secret;
     },
@@ -161,12 +163,13 @@ export function createMailOAuthRuntime({ providerId, env = {}, fetcher = fetch, 
   const providerKey = clean(providerId, 80);
   providerDefinition(providerKey);
   const durableVaults = vaults || createD1OAuthVaults(env);
+  const resolveEnv = context => resolveOAuthAppEnv(env, providerKey, durableVaults.tokenVault, context);
   const oauth = createOAuth2({
-    resolveProvider: async connectorId => providerFor(env, providerKey, connectorId),
+    resolveProvider: async (connectorId, context) => providerFor(await resolveEnv(context), providerKey, connectorId),
     resolveManifest: async connectorId => manifestFor(providerKey, connectorId),
     transactionVault: durableVaults.transactionVault,
     tokenVault: durableVaults.tokenVault,
-    tokenClient: tokenClientFor(env, providerKey, fetcher),
+    tokenClient: tokenClientFor(env, providerKey, fetcher, resolveEnv),
   });
 
   const status = async (connectorId, context = {}) => {
@@ -178,7 +181,7 @@ export function createMailOAuthRuntime({ providerId, env = {}, fetcher = fetch, 
     return Object.freeze({
       provider: providerKey,
       connector_id: id,
-      authorized: Boolean(tokenSet?.access_token),
+      authorized: Boolean(tokenSet?.access_token) && (Boolean(tokenSet.refresh_token) || !(Number(tokenSet.expires_at) > 0 && Number(tokenSet.expires_at) <= Date.now())),
       scopes: Array.isArray(tokenSet?.scopes) ? [...tokenSet.scopes] : [],
       expires_at: Number.isFinite(Number(tokenSet?.expires_at)) ? Number(tokenSet.expires_at) : null,
       refreshable: Boolean(tokenSet?.refresh_token),
@@ -200,6 +203,8 @@ export function createMailOAuthRuntime({ providerId, env = {}, fetcher = fetch, 
       await oauth.refresh({ connector_id: id }, context);
       tokenSet = await durableVaults.tokenVault.get({ owner, connector_id: id });
     }
+    const finalExpiry = Number(tokenSet?.expires_at);
+    if (Number.isFinite(finalExpiry) && finalExpiry > 0 && finalExpiry <= Date.now()) return '';
     return clean(tokenSet?.access_token, 20000);
   };
 

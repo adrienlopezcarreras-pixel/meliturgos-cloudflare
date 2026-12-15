@@ -6662,6 +6662,48 @@ function Seal-ViaLocalImmediatePreflight([System.Collections.IDictionary]$Fields
   $state.binding=$binding
   return [pscustomobject]@{native_nonce=$NativeNonce;payload_sha256=$binding.payload_sha256;target_sha256=$binding.target_sha256;context_sha256=$binding.context_sha256}
 }
+# Internal BEFORE handoff: the existing sealed preflight, not request-supplied
+# fields, is the source of the signed READY. The authenticated host must
+# independently verify live peer, consent, target, binary pins and STOP.
+# This helper never acquires the lane or admits an action.
+function Get-ViaLocalImmediateReadyAttestation([string]$NativeNonce,$NativeSequence,$NativeRequest,
+    [string]$ApprovedClientHash,[string]$AttestationX,[string]$AttestationY,
+    [string]$ReceiptX,[string]$ReceiptY,[string]$StatusX,[string]$StatusY) {
+  $state=Get-ViaLocalPreflightState $NativeNonce
+  if ($null -eq $state.binding -or $state.ready_attempted -isnot [bool] -or $state.ready_attempted) { throw 'VIA_IMMEDIATE_READY_STATE' }
+  $state.ready_attempted=$true
+  try {
+    if ($null -eq $NativeSequence -or $null -eq $NativeRequest) { throw 'VIA_IMMEDIATE_READY_ARGUMENT' }
+    $type=$NativeSequence.GetType()
+    if ($type.FullName -cne 'ViaLocalImmediateActionSequenceGuard' -or
+        $NativeRequest.GetType() -ne $type.Assembly.GetType('ViaLocalImmediateActionRequestV2',$true)) { throw 'VIA_IMMEDIATE_READY_TYPE' }
+    $binding=Get-ViaLocalImmediateActivationBinding $state.binding.fields $NativeNonce
+    if ($binding.payload_sha256 -cne $state.binding.payload_sha256 -or $binding.target_sha256 -cne $state.binding.target_sha256 -or
+        $binding.context_sha256 -cne $state.binding.context_sha256 -or $binding.fields.client_sha256 -cne $ApprovedClientHash) { throw 'VIA_IMMEDIATE_READY_BINDING' }
+    $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    if ([long]$binding.fields.observed_unix_ms -gt $now -or [long]$binding.fields.valid_until_unix_ms -le $now) { throw 'VIA_IMMEDIATE_READY_EXPIRED' }
+    $directory=[IO.Path]::GetFullPath($MelDir)
+    if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($script:ResultJournal)) -ine $directory) { throw 'VIA_IMMEDIATE_READY_PATH' }
+    $sign=$type.GetMethod('SignPreparedBeforeReadyFromStore',[Reflection.BindingFlags]'Instance,NonPublic,Public')
+    if ($null -eq $sign) { throw 'VIA_IMMEDIATE_READY_METHOD' }
+    $arguments=New-Object 'object[]' 12
+    $arguments[0]=$NativeRequest;$arguments[1]=[string[]]@($binding.fields.Values);$arguments[2]=$NativeNonce
+    $arguments[3]=$directory;$arguments[4]=[string]$ComputerId;$arguments[5]=$ApprovedClientHash
+    $arguments[6]=$AttestationX;$arguments[7]=$AttestationY;$arguments[8]=$ReceiptX;$arguments[9]=$ReceiptY
+    $arguments[10]=$StatusX;$arguments[11]=$StatusY
+    for ($i=0;$i -lt $arguments.Length;$i++) {
+      if ($null -ne $arguments[$i]) { $arguments[$i]=$arguments[$i].PSObject.BaseObject }
+    }
+    $frame=$sign.Invoke($NativeSequence.PSObject.BaseObject,$arguments)
+    if ($frame -isnot [byte[]] -or $frame.Length -le 1 -or $frame.Length -gt 6144 -or $frame[$frame.Length-1] -ne 10) { throw 'VIA_IMMEDIATE_READY_FRAME' }
+    return ,$frame
+  } catch {
+    # Never reuse a preflight after an uncertain or rejected signing attempt.
+    $script:ViaLocalPreflight=$null
+    throw
+  }
+}
+
 function Consume-ViaLocalImmediatePreflight([System.Collections.IDictionary]$Fields,[string]$NativeNonce,[string]$ExpectedContextHash) {
   $state=Get-ViaLocalPreflightState $NativeNonce
   if ($null -eq $state.binding) { throw 'VIA_LOCAL_PREFLIGHT_NOT_SEALED' }
@@ -6683,7 +6725,7 @@ function New-ViaLocalPreflightNonce {
   if ($null -ne $prior -and $prior.clock.ElapsedMilliseconds -lt 5000) { throw 'VIA_LOCAL_PREFLIGHT_BUSY' }
   $script:ViaLocalPreflight=$null
   $nonce=[Guid]::NewGuid().ToString('N')
-  $script:ViaLocalPreflight=[pscustomobject]@{nonce=$nonce;clock=[Diagnostics.Stopwatch]::StartNew();binding=$null}
+  $script:ViaLocalPreflight=[pscustomobject]@{nonce=$nonce;clock=[Diagnostics.Stopwatch]::StartNew();binding=$null;ready_attempted=$false}
   return $nonce
 }
 function Get-ViaLocalPreflightState([string]$NativeNonce) {
@@ -6782,7 +6824,7 @@ function New-ViaLocalPendingBinding([System.Collections.IDictionary]$Fields,[str
       $expected=$record | ConvertTo-Json -Depth 12 -Compress
       if ($stream.Length -ne $cipher.Length -or $saved -cne $expected) { throw 'VIA_LOCAL_BINDING_MARKER_MISMATCH' }
     } finally { $stream.Dispose() }
-    $result=[pscustomobject]@{lease=$lease;binding=$record;producer_attempted=$false;producer_terminal_attempted=$false;producer_handle=$null}
+    $result=[pscustomobject]@{lease=$lease;binding=$record;producer_attempted=$false;producer_terminal_attempted=$false;producer_handle=$null;consent_lease=$null;owner_thread=[Threading.Thread]::CurrentThread.ManagedThreadId;closed=$false}
     $handedOff=$true
     return $result
   } finally { if (-not $handedOff) { $lease.Dispose() } }
@@ -6792,9 +6834,9 @@ function New-ViaLocalPendingBinding([System.Collections.IDictionary]$Fields,[str
 # holding its original lane and independently verified live consent, peer,
 # target, pins and STOP state. Never expose this to remote command dispatch.
 # No execution, journal provisioning, marker removal, retry or signing here.
-function Start-ViaLocalImmediateProducerAdmission($Prepared,$NativeJournal,$NativeConsent,
-    [string]$OwnerHash,[string]$DeviceHash,[long]$CurrentRevision,[string]$ExpectedContextHash) {
-  if ($null -eq $Prepared -or $null -eq $NativeJournal -or $null -eq $NativeConsent -or
+function Start-ViaLocalImmediateProducerAdmission($Prepared,$NativeJournal,$NativeSequence,$NativeRequest,
+    [string]$ExpectedContextHash) {
+  if ($null -eq $Prepared -or $null -eq $NativeJournal -or $null -eq $NativeSequence -or $null -eq $NativeRequest -or
       $Prepared.lease -isnot [IO.FileStream] -or $null -eq $Prepared.binding) { throw 'VIA_IMMEDIATE_PRODUCER_ARGUMENT' }
   if ($Prepared.producer_attempted -isnot [bool] -or $Prepared.producer_attempted) { throw 'VIA_IMMEDIATE_PRODUCER_ALREADY_ATTEMPTED' }
   # The in-memory handoff is one-use even if the native call fails. The
@@ -6839,22 +6881,58 @@ function Start-ViaLocalImmediateProducerAdmission($Prepared,$NativeJournal,$Nati
     # This helper never loads an assembly from a path or a request.
     $journalType=$NativeJournal.GetType()
     if ($journalType.FullName -cne 'ViaLocalActionJournal' -or
-        $NativeConsent.GetType() -ne $journalType.Assembly.GetType('ViaLocalOnDemandActivation+Consent',$true)) { throw 'VIA_IMMEDIATE_PRODUCER_TYPE' }
+        $NativeSequence.GetType() -ne $journalType.Assembly.GetType('ViaLocalImmediateActionSequenceGuard',$true) -or
+        $NativeRequest.GetType() -ne $journalType.Assembly.GetType('ViaLocalImmediateActionRequestV2',$true)) { throw 'VIA_IMMEDIATE_PRODUCER_TYPE' }
     $producerType=$journalType.Assembly.GetType('ViaLocalActionJournal+ProducerAdmission',$true)
-    $begin=$producerType.GetMethod('BeginPreparedFields',[Reflection.BindingFlags]'Static,NonPublic,Public')
+    $consentType=$journalType.Assembly.GetType('ViaLocalImmediateConsentStore+ConsentLease',$true)
+    $begin=$producerType.GetMethod('BeginPreparedWithCurrentConsent',[Reflection.BindingFlags]'Static,NonPublic,Public')
     if ($null -eq $begin) { throw 'VIA_IMMEDIATE_PRODUCER_METHOD' }
-    $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-    $arguments=New-Object 'object[]' 10
-    $arguments[0]=$NativeJournal.PSObject.BaseObject;$arguments[1]=$lease.PSObject.BaseObject
-    $arguments[2]=[string[]]@($bound.fields.Values);$arguments[3]=[string]$record.native_nonce
-    $arguments[4]=$NativeConsent.PSObject.BaseObject;$arguments[5]=$OwnerHash;$arguments[6]=$DeviceHash
-    $arguments[7]=$CurrentRevision;$arguments[8]=$now;$arguments[9]=$ExpectedContextHash
-    # Native admission rechecks exact consent/context/time and journal state
-    # under the same held lane. Failure leaves the existing marker untouched.
-    $producer=$begin.Invoke($null,$arguments)
-    $Prepared.producer_handle=$producer
-    return $producer
+    $arguments=New-Object 'object[]' 9
+    $arguments[0]=$NativeJournal;$arguments[1]=$lease;$arguments[2]=$NativeSequence;$arguments[3]=$NativeRequest
+    $arguments[4]=[string[]]@($bound.fields.Values);$arguments[5]=[string]$record.native_nonce
+    $arguments[6]=$directory;$arguments[7]=[string]$ComputerId;$arguments[8]=$null
+    for ($i=0;$i -lt $arguments.Length;$i++) {
+      if ($null -ne $arguments[$i]) { $arguments[$i]=$arguments[$i].PSObject.BaseObject }
+    }
+    # The native adapter checks the retained signed READY, original request
+    # and protected consent revision, then owns the durable journal admission.
+    # The original engine thread retains the consent lease through terminal
+    # read-back; the authenticated host must dispose it on all exit paths.
+    $handedOff=$false
+    try {
+      $producer=$begin.Invoke($null,$arguments)
+      if ($null -eq $producer -or $producer.GetType() -ne $producerType -or
+          $null -eq $arguments[8] -or $arguments[8].GetType() -ne $consentType) { throw 'VIA_IMMEDIATE_PRODUCER_LEASE' }
+      $Prepared.consent_lease=$arguments[8]
+      $Prepared.producer_handle=$producer
+      $handedOff=$true
+      return $producer
+    } finally {
+      if (-not $handedOff -and $arguments[8] -is [IDisposable]) { $arguments[8].Dispose() }
+    }
   } finally { $stream.Dispose() }
+}
+
+# Original attended host cleanup. Release consent before the engine lane;
+# never remove the durable marker or reset an uncertain admission.
+function Close-ViaLocalImmediateProducer($Prepared) {
+  if ($null -eq $Prepared -or $Prepared.closed -isnot [bool] -or
+      $Prepared.owner_thread -isnot [int] -or
+      $Prepared.owner_thread -ne [Threading.Thread]::CurrentThread.ManagedThreadId) { throw 'VIA_IMMEDIATE_CLOSE_THREAD_OR_STATE' }
+  if ($Prepared.closed) { return }
+  if ($Prepared.lease -isnot [IO.FileStream]) { throw 'VIA_IMMEDIATE_CLOSE_LANE' }
+  if ($null -ne $Prepared.consent_lease) {
+    $consent=$Prepared.consent_lease
+    if ($consent -isnot [IDisposable] -or
+        $consent.GetType().FullName -cne 'ViaLocalImmediateConsentStore+ConsentLease') { throw 'VIA_IMMEDIATE_CLOSE_CONSENT_TYPE' }
+    # A failed consent release must not release the lane or report closure.
+    $consent.Dispose()
+    $Prepared.consent_lease=$null
+  }
+  $Prepared.lease.Dispose()
+  $Prepared.lease=$null
+  $Prepared.producer_handle=$null
+  $Prepared.closed=$true
 }
 
 # Called only by the authenticated original attended producer after its
@@ -6899,6 +6977,98 @@ function Complete-ViaLocalImmediateProducerObservation($Prepared,[long]$StartedU
     if ($null -ne $arguments[$i]) { $arguments[$i]=$arguments[$i].PSObject.BaseObject }
   }
   return $complete.Invoke($producer.PSObject.BaseObject,$arguments)
+}
+
+# Internal handoff only, after the original producer has committed its typed
+# terminal. Caller retains the authenticated exchange, live STOP check and
+# independently approved public pins. Never register as a command handler.
+function Get-ViaLocalImmediateSignedReceipt($Prepared,$NativeSequence,$NativeRequest,
+    [string]$ApprovedClientHash,[string]$ReceiptX,[string]$ReceiptY,
+    [string]$StatusX,[string]$StatusY,[long]$LastJournalRevision) {
+  if ($null -eq $Prepared -or $null -eq $NativeSequence -or $null -eq $NativeRequest -or
+      $Prepared.producer_attempted -ne $true -or $Prepared.producer_terminal_attempted -ne $true -or
+      $null -eq $Prepared.producer_handle -or $Prepared.lease -isnot [IO.FileStream]) { throw 'VIA_IMMEDIATE_SIGN_STATE' }
+  $lease=$Prepared.lease
+  if ($lease.SafeFileHandle.IsClosed -or $lease.SafeFileHandle.IsInvalid -or
+      -not [string]::Equals([IO.Path]::GetFullPath($lease.Name),[IO.Path]::GetFullPath($script:ResultJournal+'.lane-lock'),[StringComparison]::OrdinalIgnoreCase)) { throw 'VIA_IMMEDIATE_SIGN_LANE' }
+  $record=$Prepared.binding
+  if ($record.schema -cne 'via.native-local-pending-binding.v2' -or
+      $record.state -cne 'PREPARED_UNCERTAIN_NO_REPLAY' -or $record.mode -cne 'LOCAL_ONLY' -or
+      $record.engine_pid -ne $PID -or $record.device_id -cne [string]$ComputerId) { throw 'VIA_IMMEDIATE_SIGN_MARKER' }
+  $directory=[IO.Path]::GetFullPath($MelDir)
+  if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($script:ResultJournal)) -ine $directory) { throw 'VIA_IMMEDIATE_SIGN_PATH' }
+  $producer=$Prepared.producer_handle
+  $type=$producer.GetType()
+  if ($type.FullName -cne 'ViaLocalActionJournal+ProducerAdmission' -or
+      $NativeSequence.GetType() -ne $type.Assembly.GetType('ViaLocalImmediateActionSequenceGuard',$true) -or
+      $NativeRequest.GetType() -ne $type.Assembly.GetType('ViaLocalImmediateActionRequestV2',$true)) { throw 'VIA_IMMEDIATE_SIGN_TYPE' }
+  $bound=Get-ViaLocalImmediateActivationBinding $record.activation_fields ([string]$record.native_nonce)
+  if ($bound.payload_sha256 -cne $record.payload_sha256 -or $bound.target_sha256 -cne $record.target_sha256 -or
+      $bound.context_sha256 -cne $record.context_sha256 -or $bound.fields.client_sha256 -cne $ApprovedClientHash) { throw 'VIA_IMMEDIATE_SIGN_BINDING' }
+  $sign=$type.GetMethod('SignCompletedImmediateReceipt',[Reflection.BindingFlags]'Instance,NonPublic,Public')
+  if ($null -eq $sign) { throw 'VIA_IMMEDIATE_SIGN_METHOD' }
+  $arguments=New-Object 'object[]' 11
+  $arguments[0]=$NativeSequence;$arguments[1]=$NativeRequest
+  $arguments[2]=[string[]]@($bound.fields.Values);$arguments[3]=[string]$record.native_nonce
+  $arguments[4]=$directory;$arguments[5]=$ApprovedClientHash
+  $arguments[6]=$ReceiptX;$arguments[7]=$ReceiptY;$arguments[8]=$StatusX;$arguments[9]=$StatusY
+  $arguments[10]=$LastJournalRevision
+  for ($i=0;$i -lt $arguments.Length;$i++) {
+    if ($null -ne $arguments[$i]) { $arguments[$i]=$arguments[$i].PSObject.BaseObject }
+  }
+  $frame=$sign.Invoke($producer.PSObject.BaseObject,$arguments)
+  if ($frame -isnot [byte[]] -or $frame.Length -le 1 -or $frame.Length -gt 6144 -or $frame[$frame.Length-1] -ne 10) { throw 'VIA_IMMEDIATE_SIGN_FRAME' }
+  return ,$frame
+}
+
+# Internal AFTER handoff. The authenticated host retains the original
+# prepared state and sequence and independently revalidates peer and pins.
+# Obtain a fresh foreground observation, never reuse the terminal digest.
+function Get-ViaLocalImmediateAfterAttestation($Prepared,$NativeSequence,$NativeRequest,
+    [string]$ApprovedClientHash,[string]$AttestationX,[string]$AttestationY,
+    [string]$ReceiptX,[string]$ReceiptY,[string]$StatusX,[string]$StatusY) {
+  if ($null -eq $Prepared -or $null -eq $NativeSequence -or $null -eq $NativeRequest -or
+      $Prepared.producer_terminal_attempted -ne $true -or $null -eq $Prepared.producer_handle -or
+      $Prepared.lease -isnot [IO.FileStream]) { throw 'VIA_IMMEDIATE_AFTER_STATE' }
+  $lease=$Prepared.lease
+  if ($lease.SafeFileHandle.IsClosed -or $lease.SafeFileHandle.IsInvalid -or
+      -not [string]::Equals([IO.Path]::GetFullPath($lease.Name),[IO.Path]::GetFullPath($script:ResultJournal+'.lane-lock'),[StringComparison]::OrdinalIgnoreCase)) { throw 'VIA_IMMEDIATE_AFTER_LANE' }
+  $record=$Prepared.binding
+  if ($record.schema -cne 'via.native-local-pending-binding.v2' -or
+      $record.state -cne 'PREPARED_UNCERTAIN_NO_REPLAY' -or $record.mode -cne 'LOCAL_ONLY' -or
+      $record.engine_pid -ne $PID -or $record.device_id -cne [string]$ComputerId) { throw 'VIA_IMMEDIATE_AFTER_MARKER' }
+  $directory=[IO.Path]::GetFullPath($MelDir)
+  if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($script:ResultJournal)) -ine $directory) { throw 'VIA_IMMEDIATE_AFTER_PATH' }
+  $type=$Prepared.producer_handle.GetType()
+  if ($type.FullName -cne 'ViaLocalActionJournal+ProducerAdmission' -or
+      $NativeSequence.GetType() -ne $type.Assembly.GetType('ViaLocalImmediateActionSequenceGuard',$true) -or
+      $NativeRequest.GetType() -ne $type.Assembly.GetType('ViaLocalImmediateActionRequestV2',$true)) { throw 'VIA_IMMEDIATE_AFTER_TYPE' }
+  $bound=Get-ViaLocalImmediateActivationBinding $record.activation_fields ([string]$record.native_nonce)
+  if ($bound.payload_sha256 -cne $record.payload_sha256 -or $bound.target_sha256 -cne $record.target_sha256 -or
+      $bound.context_sha256 -cne $record.context_sha256 -or $bound.fields.client_sha256 -cne $ApprovedClientHash) { throw 'VIA_IMMEDIATE_AFTER_BINDING' }
+  $require=$type.GetMethod('RequireSignedReceiptAfterRequest',[Reflection.BindingFlags]'Instance,NonPublic,Public')
+  $sign=$type.GetMethod('SignCompletedAfterAttestation',[Reflection.BindingFlags]'Instance,NonPublic,Public')
+  if ($null -eq $require -or $null -eq $sign) { throw 'VIA_IMMEDIATE_AFTER_METHOD' }
+  $null=$require.Invoke($Prepared.producer_handle.PSObject.BaseObject,[object[]]@($NativeSequence.PSObject.BaseObject,$NativeRequest.PSObject.BaseObject))
+  $observed=Get-ViaLocalActivationAfterObservation $bound.fields
+  $names=@('hwnd','pid','thread','session','creation_filetime','image_sha256','title_sha256','observed_unix_ms')
+  $after=New-Object 'string[]' 8
+  for ($i=0;$i -lt $names.Count;$i++) {
+    if ($observed[$names[$i]] -isnot [string]) { throw 'VIA_IMMEDIATE_AFTER_OBSERVATION' }
+    $after[$i]=$observed[$names[$i]]
+  }
+  $arguments=New-Object 'object[]' 13
+  $arguments[0]=$NativeSequence;$arguments[1]=$NativeRequest;$arguments[2]=[string[]]@($bound.fields.Values)
+  $arguments[3]=[string]$record.native_nonce;$arguments[4]=$after
+  $arguments[5]=$directory;$arguments[6]=$ApprovedClientHash
+  $arguments[7]=$AttestationX;$arguments[8]=$AttestationY
+  $arguments[9]=$ReceiptX;$arguments[10]=$ReceiptY;$arguments[11]=$StatusX;$arguments[12]=$StatusY
+  for ($i=0;$i -lt $arguments.Length;$i++) {
+    if ($null -ne $arguments[$i]) { $arguments[$i]=$arguments[$i].PSObject.BaseObject }
+  }
+  $frame=$sign.Invoke($Prepared.producer_handle.PSObject.BaseObject,$arguments)
+  if ($frame -isnot [byte[]] -or $frame.Length -le 1 -or $frame.Length -gt 6144 -or $frame[$frame.Length-1] -ne 10) { throw 'VIA_IMMEDIATE_AFTER_FRAME' }
+  return ,$frame
 }
 
 # Historical V2 consultation only: original marker and terminal stay intact.

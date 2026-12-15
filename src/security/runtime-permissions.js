@@ -8,6 +8,7 @@ export const PERSONAL_AGENT_OWNER_PERMISSIONS = Object.freeze([
   'google.tasks.read',
   'google.tasks.write',
   'google.tasks.delete',
+  'google.contacts.read',
   'google.drive.read',
   'google.drive.write',
   'google.drive.delete',

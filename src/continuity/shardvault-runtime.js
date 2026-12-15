@@ -1,5 +1,6 @@
+import {writePasters,readPasters,PASTERS_MAX_RAW_BYTES} from './shardvault-pasters-adapter.js';
 import { buildShardVaultMemoryPayload } from './shardvault-memory-export.js';
-import { discoverAutonomousRepositories, invalidateRepresentativeProof } from './autonomous-repositories.js';
+import { discoverAutonomousRepositories, invalidateRepresentativeProof, boundedProbeBatch } from './autonomous-repositories.js';
 import { D1GitHubActionRelayStore } from '../platform/github-action-relay.js';
 import { allowCodeEndpointForShard } from './shardvault-code-target-policy.js';
 import { readAuthoritativeGitHubMirror } from './github-mirror-authoritative.js';
@@ -492,6 +493,10 @@ async function upload(env,e,objectId,payload){
     if(!r.ok)throw new Error(`WRITE_${e.id}_${r.status}`);
     return {remoteUrl:responseRemoteUrl(await r.text(),r.headers,endpoint)};
   }
+  if(e.adapter==='pasters_io_b64'){
+    const result=await writePasters(b64u(payload));
+    return {remoteUrl:result.remoteUrl};
+  }
   if(e.adapter==='pst_rs_b64'){
     const endpoint=fixedApiUrl(u);
     const r=await fetchTimed(endpoint,{method:'POST',headers:{
@@ -501,7 +506,7 @@ async function upload(env,e,objectId,payload){
       'x-paste-title':objectId,
       'user-agent':'MEL-ShardVault/1.0'
     },body:b64u(payload)},15000);
-    if(!r.ok)throw new Error(`WRITE_${e.id}_${r.status}`);
+    if(r.status!==201)throw new Error(`WRITE_${e.id}_${r.status}`);
     const data=await r.json().catch(()=>null),id=String(data?.id||'').trim();
     if(!id)throw new Error(`WRITE_${e.id}_REMOTE_ID_MISSING`);
     return {remoteUrl:'https://pst.rs.abhicracker.com/raw/'+encodeURIComponent(id)};
@@ -629,6 +634,7 @@ async function download(env,e,objectId,descriptor=null){
     return payload;
   }
   const remote=descriptor?.remoteUrl;
+  if(e.adapter==='pasters_io_b64')return unb64u(await readPasters(remote));
   if(e.adapter==='github_actions_code_mirror'){
     if(!remote)throw new Error(`READ_${e.id}_REMOTE_URL_MISSING`);
     const readUrl=publicUrl(remote,`READ_${e.id}_REMOTE`);
@@ -659,10 +665,11 @@ async function download(env,e,objectId,descriptor=null){
   if(['pastebin_ai_b64','dpaste_b64','dpaste_org_b64','onec3_b64','msk_paste_b64','pastebox_b64','fileditch_b64','pst_rs_b64'].includes(e.adapter)){
     if(!remote)throw new Error(`READ_${e.id}_REMOTE_URL_MISSING`);
     const readTimeout=e.adapter==='pastebox_b64'?30000:15000;
-    const r=await fetchTimed(publicUrl(remote,`READ_${e.id}_REMOTE`),{method:'GET',headers:{'accept':'text/plain,application/json','user-agent':'MEL-ShardVault/1.0'}},readTimeout);
+    const r=await fetchTimed(publicUrl(remote,`READ_${e.id}_REMOTE`),{method:'GET',headers:{'accept':e.adapter==='pst_rs_b64'?'text/plain':'text/plain,application/json','user-agent':'MEL-ShardVault/1.0'}},readTimeout);
     if(!r.ok)throw new Error(`READ_${e.id}_${r.status}`);
     const text=String(await r.text()).trim();
     if(!text)throw new Error(`READ_${e.id}_CONTENT_MISSING`);
+    if(e.adapter==='pst_rs_b64'&&!/^[A-Za-z0-9_-]+$/.test(text))throw new Error('PST_RS_RAW_CONTENT_INVALID');
     let encoded=text;
     if(e.adapter==='pastebox_b64'){
       try{const data=JSON.parse(text);encoded=String(data?.content??data?.data?.content??data?.paste?.content??text).trim();}catch{}
@@ -748,6 +755,7 @@ async function download(env,e,objectId,descriptor=null){
 }
 const BASE64_WRAPPED_ADAPTERS=new Set(['pastebin_ai_b64','dpaste_b64','dpaste_org_b64','pastemyst_b64','onec3_b64','msk_paste_b64','pastebox_b64','pastehtml_b64','fileditch_b64','pastegg_b64','markdownpaste_b64','udrop_dev_b64','waifuvault_b64','telegraph_b64','pst_rs_b64']);
 function fragmentChunkLimit(e){
+  if(e?.adapter==='pasters_io_b64')return Math.min(PASTERS_MAX_RAW_BYTES,Math.max(256,Math.floor((Number(e.maxBytes)||256)*0.75)));
   const max=Math.max(256,Number(e?.maxBytes)||256);
   if(e?.backend==='r2'||e?.backend==='d1')return max;
   if(String(e?.adapter||'')==='markdownpaste_b64')return Math.max(256,Math.min(24000,Math.floor(max*0.32)));
@@ -1746,7 +1754,7 @@ export const __shardvaultTest = Object.freeze({
   shardVaultWriteFailureEndpoint, rotateActiveEndpointsForWriteFailure, excludeShardVaultEndpoints,
   rankExternalCodeCandidates, assignDistinctExternalTargets, byteArraysEqual, reconstructExternalCodeArchive,
   codeTargetFailureClass, codeTargetRetryDelayMs, codeTargetAvailableNow, prioritizeExternalCodeCandidates,
-  codeTargetDiscoveryRefreshNeeded, recordCodeTargetFailure, clearCodeTargetFailure, roundtripCodeFallbackCandidates, codeFragmentDeadlineMs
+  codeTargetDiscoveryRefreshNeeded, recordCodeTargetFailure, clearCodeTargetFailure, roundtripCodeFallbackCandidates, codeFragmentDeadlineMs, upload, download
 });
 
 
@@ -2300,9 +2308,7 @@ export async function searchAutonomousShardVaultRepositories(env,{maxNewEndpoint
       const activeIds=new Set(active.map(e=>e.id));
       const validatedPool=(await readValidatedExternalEndpoints(env,qualificationBytes))
         .filter(e=>!activeIds.has(e.id));
-      const validatedOffset=Math.max(0,Math.trunc(Number(probeOffset)||0));
-      const validated=validatedPool
-        .slice(validatedOffset,validatedOffset+boundedMaxNew);
+      const validated=boundedProbeBatch(validatedPool,boundedMaxNew,probeOffset);
       if(validated.length){
         try{
           const promoted=await promoteExternalEndpointWithExistingShard(env,c,last,validated[0]);

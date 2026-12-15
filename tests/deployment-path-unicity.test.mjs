@@ -33,6 +33,43 @@ test('only the canonical release workflow can mutate Cloudflare production', asy
   assert.deepEqual(violations, [], 'parallel production deployment paths are forbidden');
 });
 
+test('issuer-only OAuth stage and native OAuth proof workflows are tightly scoped', async () => {
+  const guard = await readFile(path.join(WORKFLOWS, GUARD), 'utf8');
+  const stage = await readFile(path.join(WORKFLOWS, 'companion-auth-capability-scope-stage.yml'), 'utf8');
+  const publisher = await readFile(path.join(process.cwd(), 'scripts/publish-companion-auth-release.mjs'), 'utf8');
+  for (const required of [
+    'test "$GITHUB_REF" = refs/heads/main',
+    'test "$GITHUB_ACTOR" = "$OWNER"',
+    'test "$TRIGGERING_ACTOR" = "$OWNER"',
+    'test "$APPROVAL" = AUTH_CAPABILITY_SCOPE_APPROVED',
+    'test "$EXPECTED_SHA" = "$GITHUB_SHA"',
+    "AUTH_CAPABILITY_SCOPE_STAGE: 'true'",
+    'node scripts/publish-companion-auth-release.mjs',
+  ]) assert.ok(stage.includes(required), required);
+  for (const required of [
+    'stageCapabilityBus',
+    'AUTH_CAPABILITY_SCOPE_APPROVED',
+    'AUTH_CAPABILITY_STAGE_BASELINE_INVALID',
+    'capability_resource_enabled:false',
+    'consent_verified:false',
+    'execution_verified:false',
+  ]) assert.ok(publisher.includes(required), required);
+  const stageCase = guard.split('.github/workflows/companion-auth-capability-scope-stage.yml)')[1]?.split('.github/workflows/gen2-37-native-mail-oauth-proof.yml)')[0] || '';
+  assert.ok(stageCase.includes('AUTH_CAPABILITY_SCOPE_APPROVED'));
+  assert.ok(stageCase.includes('AUTH_CAPABILITY_STAGE_BASELINE_INVALID'));
+  assert.ok(stageCase.includes('capability_resource_enabled:false'));
+
+  for (const name of ['gen2-37-native-mail-oauth-proof.yml','gen2-38-capabilitybus-live-proof.yml']) {
+    const source = await readFile(path.join(WORKFLOWS, name), 'utf8');
+    assert.doesNotMatch(source, /wrangler\s+(?:deploy|publish|versions\s+(?:upload|deploy|rollback))/i);
+    assert.doesNotMatch(source, /method:\s*['"](?:POST|PUT|PATCH|DELETE)['"]/i);
+    const flattened = source.replace(/\r?\n/g, ' ');
+    assert.doesNotMatch(flattened, /wrangler\s+d1\s+execute.*--command.*\b(?:INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP)\b/i);
+    if (name.startsWith('gen2-37')) assert.match(source, /SELECT connector_id,COUNT\(\*\)/);
+    assert.match(source, /method:\s*['"]GET['"]/);
+  }
+});
+
 test('canonical production release requires human approval and exact immutable identity', async () => {
   const canonical = await readFile(path.join(WORKFLOWS, CANONICAL), 'utf8');
   const proof = await readFile(path.join(process.cwd(), 'scripts/release-autonomy-deep-proof.sh'), 'utf8');
@@ -170,4 +207,13 @@ test('Companion OAuth unicity exception allows only the two exact Wrangler dry-r
   assert.ok(commands.some(line => /--config \.companion-auth-build\.json/.test(line)));
   assert.ok(commands.some(line => /--config \.companion-auth-preview-build\.json/.test(line)));
   assert.ok(!commands.some(line => /--config \.companion-auth-preview\.jsonc/.test(line)));
+});
+
+
+test('native OAuth proof shell guard applies all mutation checks to flattened multi-line workflow content', async () => {
+  const guard = await readFile(path.join(WORKFLOWS, GUARD), 'utf8');
+  const proofCase = guard.split('              .github/workflows/gen2-37-native-mail-oauth-proof.yml|.github/workflows/gen2-38-capabilitybus-live-proof.yml)')[1]?.split('              .github/workflows/deploy-candidate-preview.yml)')[0] || '';
+  assert.ok(proofCase.includes('flattened="$(tr'));
+  assert.equal(proofCase.split('<<< "$flattened"').length - 1, 4);
+  assert.ok(!/grep -Eiq[^\n]*"\$file"/.test(proofCase));
 });

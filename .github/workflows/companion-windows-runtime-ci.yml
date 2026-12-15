@@ -24,6 +24,7 @@ on:
       - 'tests/ci-validation-policy.test.mjs'
       - 'scripts/ci/companion-windows-runtime-scope.mjs'
       - 'windows-companion/ViaLocalActionJournal.cs'
+      - 'windows-companion/ViaLocalImmediateConsentStore.cs'
       - 'windows-companion/ViaLocalActionReceiptContract.cs'
       - 'tests/windows/companion-local-action-journal-smoke.cs'
       - '.github/workflows/companion-local-action-journal.yml'
@@ -141,10 +142,12 @@ jobs:
         run: |
           $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
           $test = Join-Path $env:RUNNER_TEMP 'VIA-LocalActionJournalSmoke.exe'
+          $native = (Resolve-Path 'windows-companion\MEL-Companion.cs').Path
           $codec = (Resolve-Path 'windows-companion\ViaLocalActionReceiptContract.cs').Path
           $journal = (Resolve-Path 'windows-companion\ViaLocalActionJournal.cs').Path
+          $consent = (Resolve-Path 'windows-companion\ViaLocalImmediateConsentStore.cs').Path
           $smoke = (Resolve-Path 'tests\windows\companion-local-action-journal-smoke.cs').Path
-          & $csc /nologo /target:exe /reference:System.Security.dll /main:ViaLocalActionJournalSmoke /out:$test $codec $journal $smoke
+          & $csc /nologo /target:exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll /main:ViaLocalActionJournalSmoke /out:$test $native $codec $journal $consent $smoke
           if ($LASTEXITCODE -ne 0) { throw 'LOCAL_ACTION_JOURNAL_COMPILE_FAILED' }
           & $test
           if ($LASTEXITCODE -ne 0) { throw 'LOCAL_ACTION_JOURNAL_CONTRACT_FAILED' }

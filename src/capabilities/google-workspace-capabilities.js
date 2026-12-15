@@ -11,6 +11,21 @@ function error(code, status = 502) {
   return err;
 }
 
+function responseError(code, method = 'GET') {
+  return Object.assign(error(code + '_INVALID_RESPONSE'), {
+    retryable: method === 'GET', action_may_have_run: method !== 'GET',
+  });
+}
+
+function resourceReceipt(body, code, method = 'GET', expectedId = null) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)
+      || typeof body.id !== 'string' || !body.id.trim()
+      || (expectedId !== null && body.id !== expectedId)) {
+    throw responseError(code, method);
+  }
+  return body.id;
+}
+
 function text(value, code, max = 4000, { required = true } = {}) {
   const normalized = String(value ?? '').trim();
   if (required && !normalized) throw error(code, 400);
@@ -21,6 +36,21 @@ function text(value, code, max = 4000, { required = true } = {}) {
 function listLimit(value, fallback = 20) {
   const n = Number(value);
   return Number.isInteger(n) ? Math.max(1, Math.min(MAX_LIST, n)) : fallback;
+}
+
+function planningPage(body, limit, code) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)
+      || (Object.hasOwn(body, 'items') && !Array.isArray(body.items))
+      || (Object.hasOwn(body, 'nextPageToken') && typeof body.nextPageToken !== 'string')) {
+    throw error(code + '_INVALID_RESPONSE');
+  }
+  const items = body.items || [];
+  const page = items.slice(0, limit);
+  if (page.some(item => !item || typeof item !== 'object' || Array.isArray(item)
+      || typeof item.id !== 'string' || !item.id.trim())) {
+    throw error(code + '_INVALID_RESPONSE');
+  }
+  return { page, hasMore: items.length > limit || Boolean(body.nextPageToken?.trim()), nextPageToken: body.nextPageToken || '' };
 }
 
 function fixedTokenResolver(env = {}) {
@@ -83,12 +113,21 @@ async function requestJson(fetchImpl, token, url, { method = 'GET', body, code =
   }
   if (!response.ok) {
     await response.body?.cancel?.();
-    throw error(code, response.status >= 400 && response.status < 600 ? response.status : 502);
+    const status = response.status >= 400 && response.status < 600 ? response.status : 502;
+    const failure = error(code, status);
+    // A server error or request timeout can arrive after an upstream write.
+    // Do not retry or select another transport when the outcome is uncertain.
+    if (method !== 'GET' && (status >= 500 || status === 408)) {
+      Object.assign(failure, { retryable: false, action_may_have_run: true });
+    }
+    throw failure;
   }
   if (response.status === 204) return {};
-  const raw = await response.text();
-  if (!raw.trim()) return {};
-  try { return JSON.parse(raw); } catch { throw error(code + '_INVALID_RESPONSE', 502); }
+  try {
+    const raw = await response.text();
+    if (!raw.trim()) return {};
+    return JSON.parse(raw);
+  } catch { throw responseError(code, method); }
 }
 
 function safeEmail(value) {
@@ -216,6 +255,7 @@ async function calendarRequest({
   method = 'GET',
   body,
   code,
+  nativeOnly = false,
 } = {}) {
   let nativeError = null;
   try {
@@ -231,6 +271,8 @@ async function calendarRequest({
     nativeError = error;
   }
 
+  if (nativeOnly) throw nativeError;
+  if (method !== 'GET' && nativeError?.action_may_have_run) throw nativeError;
   if (!pipedreamRuntime || typeof pipedreamRuntime.proxy !== 'function') throw nativeError;
   try {
     const proxied = await pipedreamRuntime.proxy({
@@ -295,6 +337,7 @@ async function tasksRequest({
   method = 'GET',
   body,
   code,
+  nativeOnly = false,
 } = {}) {
   let nativeError = null;
   try {
@@ -310,6 +353,8 @@ async function tasksRequest({
     nativeError = error;
   }
 
+  if (nativeOnly) throw nativeError;
+  if (method !== 'GET' && nativeError?.action_may_have_run) throw nativeError;
   if (!pipedreamRuntime || typeof pipedreamRuntime.proxy !== 'function') throw nativeError;
   try {
     const proxied = await pipedreamRuntime.proxy({
@@ -404,6 +449,7 @@ async function gmailRequest({
   body,
   code,
   provider = null,
+  nativeOnly = false,
 } = {}) {
   const owner = context?.owner || env?.MELITURGOS_USER || 'owner';
   const viaPipedream = async () => {
@@ -422,6 +468,7 @@ async function gmailRequest({
   } catch (error_) {
     nativeError = error_;
   }
+  if (nativeOnly) throw nativeError;
   try {
     const proxied = await viaPipedream();
     if (!proxied) throw nativeError;
@@ -483,6 +530,7 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
       properties: {
         query: { type: 'string', minLength: 1, maxLength: 1000 },
         limit: { type: 'integer', minimum: 1, maximum: MAX_LIST },
+        page_token: { type: 'string', minLength: 1, maxLength: 2000 },
       },
       required: ['query'],
       additionalProperties: false,
@@ -495,13 +543,25 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
     enabled: true,
   }, async (input, context) => {
     const q = text(input.query, 'GMAIL_QUERY_INVALID', 1000);
-    const url = GMAIL_API + '/messages?' + query({ q, maxResults: listLimit(input.limit) });
+    const url = GMAIL_API + '/messages?' + query({ q, maxResults: listLimit(input.limit), pageToken: input.page_token });
     const listed = await gmailRequest({
-      resolveAccessToken: resolveToken, fetchImpl, pipedreamRuntime, env, context, url, code: 'GMAIL_SEARCH_FAILED',
+      resolveAccessToken: resolveToken, fetchImpl, pipedreamRuntime, env, context, url, code: 'GMAIL_SEARCH_FAILED', nativeOnly: Boolean(input.page_token),
     });
-    const body = listed.body || {};
-    const ids = (Array.isArray(body.messages) ? body.messages : []).slice(0, listLimit(input.limit)).map(row => ({
-      id: String(row.id || ''),
+    const body = listed.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)
+        || (Object.hasOwn(body, 'messages') && !Array.isArray(body.messages))
+        || (Object.hasOwn(body, 'nextPageToken') && typeof body.nextPageToken !== 'string')) {
+      throw error('GMAIL_SEARCH_FAILED_INVALID_RESPONSE');
+    }
+    const page = body.messages || [];
+    const limit = listLimit(input.limit);
+    const bounded = page.slice(0, limit);
+    if (bounded.some(row => !row || typeof row !== 'object' || Array.isArray(row)
+        || typeof row.id !== 'string' || !row.id.trim())) {
+      throw error('GMAIL_SEARCH_FAILED_INVALID_RESPONSE');
+    }
+    const ids = bounded.map(row => ({
+      id: row.id,
       thread_id: String(row.threadId || ''),
     }));
     // Identifiers alone are useless in a conversation: add subject, sender,
@@ -514,7 +574,7 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
         const metaResult = await gmailRequest({
           resolveAccessToken: resolveToken, fetchImpl, pipedreamRuntime, env, context,
           url: GMAIL_API + '/messages/' + encodeURIComponent(row.id) + '?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date',
-          code: 'GMAIL_METADATA_FAILED', provider: listed.provider,
+          code: 'GMAIL_METADATA_FAILED', provider: listed.provider, nativeOnly: Boolean(input.page_token),
         });
         const meta = metaResult.body;
         const headers = meta?.payload?.headers;
@@ -533,7 +593,12 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
       }
     }));
     const rendered = messages.filter(row => !row.metadata_error && row.subject !== undefined).length;
-    return { provider: listed.provider, query: q, messages, count: messages.length, rendered };
+    const hasMore = page.length > limit || Boolean(body.nextPageToken?.trim());
+    return {
+      provider: listed.provider, query: q, messages, count: messages.length, rendered,
+      has_more: hasMore, incomplete_search: hasMore || rendered < messages.length,
+      next_page_token: listed.provider === 'google' ? (body.nextPageToken || '') : '',
+    };
   });
 
   bus.discover({
@@ -561,6 +626,7 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
       resolveAccessToken: resolveToken, fetchImpl, pipedreamRuntime, env, context,
       url: GMAIL_API + '/messages/' + id + '?format=full', code: 'GMAIL_READ_FAILED',
     });
+    resourceReceipt(read.body, 'GMAIL_READ_FAILED', 'GET', String(input.message_id).trim());
     return { provider: read.provider, message: read.body };
   });
 
@@ -606,11 +672,14 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
         code: draft ? 'GMAIL_DRAFT_CREATE_FAILED' : 'GMAIL_SEND_FAILED',
         signal: context?.signal,
       });
+      const receiptCode = draft ? 'GMAIL_DRAFT_CREATE_FAILED' : 'GMAIL_SEND_FAILED';
+      const receiptId = resourceReceipt(body, receiptCode, 'POST');
+      const messageId = draft ? resourceReceipt(body.message, receiptCode, 'POST') : receiptId;
       return {
         provider: 'google',
         accepted: true,
-        draft_id: draft ? String(body.id || '') : '',
-        message_id: draft ? String(body.message?.id || '') : String(body.id || ''),
+        draft_id: draft ? receiptId : '',
+        message_id: messageId,
         thread_id: draft ? String(body.message?.threadId || '') : String(body.threadId || ''),
       };
     });
@@ -631,6 +700,7 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
         time_max: { type: 'string', maxLength: 80 },
         query: { type: 'string', maxLength: 1000 },
         limit: { type: 'integer', minimum: 1, maximum: MAX_LIST },
+        page_token: { type: 'string', minLength: 1, maxLength: 2000 },
       },
       additionalProperties: false,
     },
@@ -649,6 +719,7 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
       timeMin: input.time_min ? text(input.time_min, 'CALENDAR_TIME_INVALID', 80) : '',
       timeMax: input.time_max ? text(input.time_max, 'CALENDAR_TIME_INVALID', 80) : '',
       q: input.query ? text(input.query, 'CALENDAR_QUERY_INVALID', 1000) : '',
+      pageToken: input.page_token,
     });
     const transport = await calendarRequest({
       resolveAccessToken: resolveToken,
@@ -657,14 +728,16 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
       env,
       context,
       url: CALENDAR_API + '/calendars/' + calendarId + '/events?' + params,
-      code: 'CALENDAR_READ_FAILED',
+      code: 'CALENDAR_READ_FAILED', nativeOnly: Boolean(input.page_token),
     });
-    const events = (Array.isArray(transport.body?.items) ? transport.body.items : []).slice(0, listLimit(input.limit));
+    const { page: events, hasMore, nextPageToken } = planningPage(transport.body, listLimit(input.limit), 'CALENDAR_READ_FAILED');
     return {
       provider: transport.provider,
       calendar_id: input.calendar_id || 'primary',
       events,
       count: events.length,
+      has_more: hasMore,
+      next_page_token: transport.provider === 'google' ? nextPageToken : '',
     };
   });
 
@@ -728,7 +801,7 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
       return {
         provider: transport.provider,
         calendar_id: input.calendar_id || 'primary',
-        event_id: String(transport.body?.id || input.event_id || ''),
+        event_id: spec.action === 'delete' ? String(input.event_id).trim() : resourceReceipt(transport.body, 'CALENDAR_' + spec.action.toUpperCase() + '_FAILED', spec.method, spec.action === 'update' ? String(input.event_id).trim() : null),
         accepted: true,
       };
     });
@@ -743,7 +816,7 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
     description: 'Lists bounded Google Tasks task lists, using native Google first and the linked Pipedream account as fallback.',
     input_schema: {
       type: 'object',
-      properties: { limit: { type: 'integer', minimum: 1, maximum: MAX_LIST } },
+      properties: { limit: { type: 'integer', minimum: 1, maximum: MAX_LIST }, page_token: { type: 'string', minLength: 1, maxLength: 2000 } },
       additionalProperties: false,
     },
     output_schema: objectOutput,
@@ -756,10 +829,10 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
     const limit = listLimit(input.limit);
     const transport = await tasksRequest({
       resolveAccessToken: resolveToken, fetchImpl, pipedreamRuntime, env, context,
-      url: TASKS_API + '/users/@me/lists?' + query({ maxResults: limit }), code: 'TASKLISTS_READ_FAILED',
+      url: TASKS_API + '/users/@me/lists?' + query({ maxResults: limit, pageToken: input.page_token }), code: 'TASKLISTS_READ_FAILED', nativeOnly: Boolean(input.page_token),
     });
-    const tasklists = (Array.isArray(transport.body?.items) ? transport.body.items : []).slice(0, limit);
-    return { provider: transport.provider, tasklists, count: tasklists.length };
+    const { page: tasklists, hasMore, nextPageToken } = planningPage(transport.body, limit, 'TASKLISTS_READ_FAILED');
+    return { provider: transport.provider, tasklists, count: tasklists.length, has_more: hasMore, next_page_token: transport.provider === 'google' ? nextPageToken : '' };
   });
 
   bus.discover({
@@ -774,6 +847,7 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
       properties: {
         tasklist_id: { type: 'string', minLength: 1, maxLength: 300 },
         limit: { type: 'integer', minimum: 1, maximum: MAX_LIST },
+        page_token: { type: 'string', minLength: 1, maxLength: 2000 },
         show_completed: { type: 'boolean' },
       },
       required: ['tasklist_id'],
@@ -793,10 +867,11 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
       url: TASKS_API + '/lists/' + tasklist + '/tasks?' + query({
         maxResults: limit,
         showCompleted: input.show_completed === false ? 'false' : 'true',
-      }), code: 'TASKS_READ_FAILED',
+        pageToken: input.page_token,
+      }), code: 'TASKS_READ_FAILED', nativeOnly: Boolean(input.page_token),
     });
-    const tasks = (Array.isArray(transport.body?.items) ? transport.body.items : []).slice(0, limit);
-    return { provider: transport.provider, tasklist_id: input.tasklist_id, tasks, count: tasks.length };
+    const { page: tasks, hasMore, nextPageToken } = planningPage(transport.body, limit, 'TASKS_READ_FAILED');
+    return { provider: transport.provider, tasklist_id: input.tasklist_id, tasks, count: tasks.length, has_more: hasMore, next_page_token: transport.provider === 'google' ? nextPageToken : '' };
   });
 
   for (const spec of [
@@ -846,7 +921,8 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
         url, method: spec.method, body,
         code: 'TASKS_' + spec.action.toUpperCase() + '_FAILED',
       });
-      return { provider: transport.provider, tasklist_id: input.tasklist_id, task_id: String(transport.body?.id || input.task_id || ''), accepted: true };
+      const taskId = spec.action === 'delete' ? String(input.task_id).trim() : resourceReceipt(transport.body, 'TASKS_' + spec.action.toUpperCase() + '_FAILED', spec.method, spec.action === 'update' ? String(input.task_id).trim() : null);
+      return { provider: transport.provider, tasklist_id: input.tasklist_id, task_id: taskId, accepted: true };
     });
   }
 
