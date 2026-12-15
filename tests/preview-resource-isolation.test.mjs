@@ -187,18 +187,55 @@ test('registry input preflight rejects the observed skip-plus-pins error before 
 });
 
 
-test('isolated preview explicitly selects MAX2_ONLY and never falls back to retired MAX1', async () => {
+test('isolated preview explicitly selects MAX2_ONLY while keeping proof stages gated and production unchanged', async () => {
+  const workflow = await readFile(new URL('../.github/workflows/deploy-candidate-preview.yml', import.meta.url), 'utf8');
   const config = JSON.parse(await readFile(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));
-  const vars = config.env.preview.vars;
-  assert.equal(vars.MEL_RUNTIME_ENV, 'preview');
-  assert.equal(vars.MEL_PREVIEW_ISOLATED, 'true');
-  assert.equal(vars.MEL_AUTONOMY_ENGINE, 'MAX2_ONLY');
-  assert.equal(vars.MEL_MAX2_RUNTIME_ENABLED, 'true');
-  assert.equal(vars.MEL_MAX2_LOCAL_RUNTIME_ENABLED, 'true');
-  const runtime = await readFile(new URL('../src/evolution/max2-runtime-handoff.js', import.meta.url), 'utf8');
-  assert.match(runtime, /if\(env\?\.MEL_AUTONOMY_ENGINE!=='MAX2_ONLY'\)return 'MAX1_RETIRED_MAX2_CONFIGURATION_REQUIRED'/);
-  assert.equal(config.vars.MEL_AUTONOMY_ENGINE, 'MAX2_ONLY',
-    'production MAX2 configuration remains unchanged');
-  assert.equal(config.vars.MEL_MAX2_RUNTIME_ENABLED, 'true');
-  assert.equal(config.vars.MEL_MAX2_LOCAL_RUNTIME_ENABLED, 'true');
+  const preview = config.env.preview.vars;
+  const production = config.vars;
+  assert.equal(preview.MEL_RUNTIME_ENV, 'preview');
+  assert.equal(preview.MEL_PREVIEW_ISOLATED, 'true');
+  assert.equal(preview.MEL_AUTONOMY_ENGINE, 'MAX2_ONLY');
+  assert.equal(preview.MEL_MAX2_RUNTIME_ENABLED, 'true');
+  assert.equal(preview.MEL_MAX2_LOCAL_RUNTIME_ENABLED, 'true');
+  assert.notEqual(preview.MEL_MAX2_LOCAL_PUBLICATION_ENABLED, 'true');
+  assert.notEqual(preview.MEL_MAX2_REPAIR_RUNTIME_ENABLED, 'true');
+  assert.equal(production.MEL_AUTONOMY_ENGINE, 'MAX2_ONLY');
+  assert.equal(production.MEL_MAX2_RUNTIME_ENABLED, 'true');
+  assert.equal(production.MEL_MAX2_LOCAL_RUNTIME_ENABLED, 'true');
+
+  const proofStart = workflow.indexOf('      - name: Prove preview is paused then enable isolated autonomy proof');
+  const proofEnd = workflow.indexOf('      - name: Run isolated GEN2-42 sourced watch proof', proofStart);
+  assert.ok(proofStart >= 0 && proofEnd > proofStart);
+  const proof = workflow.slice(proofStart, proofEnd);
+  assert.ok(proof.includes("if(control?.paused!==true) throw new Error('PREVIEW_AUTONOMY_NOT_PAUSED_BEFORE_PROOF')"));
+  assert.ok(proof.includes("code==='MAX1_RETIRED_MAX2_CONFIGURATION_REQUIRED'"));
+  assert.ok(proof.includes("fs.appendFileSync(process.env.GITHUB_OUTPUT,'enabled=false\\n')"));
+  assert.ok(proof.includes("fs.appendFileSync(process.env.GITHUB_OUTPUT,'enabled=true\\n')"));
+  assert.ok(proof.includes('PREVIEW_MAX2_DISABLED_BY_DESIGN'));
+
+  const step = name => {
+    const marker = '      - name: ' + name;
+    const stepStart = workflow.indexOf(marker);
+    assert.ok(stepStart >= 0, 'missing workflow step: ' + name);
+    const stepEnd = workflow.indexOf('\\n      - name:', stepStart + marker.length);
+    return workflow.slice(stepStart, stepEnd < 0 ? workflow.length : stepEnd);
+  };
+  for (const name of [
+    'Run isolated GEN2-42 sourced watch proof',
+    'Prove autonomy launch readiness on isolated preview',
+    'Refresh zero-cost Benchmark and LoRA readiness',
+    'Rebase GEN2-42 Teacher handoff through canonical tick',
+  ]) {
+    assert.ok(step(name).includes("steps.preview_autonomy_proof.outputs.enabled == 'true'"), name);
+  }
+  for (const name of [
+    'Upload GEN2-42 preview proof',
+    'Upload autonomy launch readiness evidence',
+    'Upload learning refresh evidence',
+    'Upload GEN2-42 Teacher rebase proof',
+  ]) {
+    assert.ok(step(name).includes("steps.preview_autonomy_proof.outputs.enabled == 'true'"), name);
+  }
+  assert.ok(step('Pause isolated preview after autonomy proof')
+    .includes("always() && steps.preview_autonomy_proof.outputs.enabled == 'true'"));
 });
