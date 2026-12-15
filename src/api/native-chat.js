@@ -2442,18 +2442,19 @@ export async function handleNativeChat(request, env, options = {}) {
   // Execution belongs to CapabilityBus, not to the text-generation provider.
   // If Workers AI is offline, an already authorized tool still returns its
   // actual receipt; ordinary conversation still requires inference.
-  if (!env?.AI || typeof env.AI.run !== 'function') {
+  const respondWithDeterministicReceipts = async (analysisError = null) => {
+    // Media delivery has a separate validated evidence path. A successful bus
+    // call is not proof that its media is complete or safe to render. Never
+    // serialize raw media results into an inference-failure receipt.
+    if (analysisError && toolResults.some(row => /^(?:media\.|web\.(?:images|media)\.)/.test(String(row?.capability || '')))) return null;
     const receipt = deterministicToolReceipts(toolResults);
-    if (!receipt) {
-      return Response.json({ ok:false, error:'AI_BINDING_MISSING', code:'AI_BINDING_MISSING' },
-        { status:503, headers:{'cache-control':'no-store'} });
-    }
-    const responseText = receipt.text;
+    if (!receipt) return null;
+    const responseText = receipt.text + (analysisError ? '\n\nLa synthèse IA est indisponible ; les reçus ci-dessus restent les résultats d’exécution observés.' : '');
     let archiveSaved = false;
     if (service) {
       try {
         await service.archiveMessage({ conversationId, deviceId, role:'user', content:text, timestamp:Date.now(), provenance:userProvenance, metadata:userMetadata });
-        await service.archiveMessage({ conversationId, deviceId, role:'assistant', content:responseText, timestamp:Date.now()+1, provenance:'native-chat:capability-receipt', metadata:{ receipts:toolResults.map(row => ({capability:row.capability,status:row.status,error_code:row.error || null})) } });
+        await service.archiveMessage({ conversationId, deviceId, role:'assistant', content:responseText, timestamp:Date.now()+1, provenance:'native-chat:capability-receipt', metadata:{ receipts:toolResults.map(row => ({capability:row.capability,status:row.status,error_code:row.error || null})), ...(analysisError ? {analysis_available:false,analysis_error:analysisError} : {}) } });
         archiveSaved = true;
       } catch {}
     }
@@ -2462,7 +2463,15 @@ export async function handleNativeChat(request, env, options = {}) {
       model:'deterministic-capability-receipt', provider:'mel',
       response_mode:'capability-receipt', capability_used:capabilitiesUsed,
       tool_results:toolResults, archive_saved:archiveSaved,
+      ...(analysisError ? {analysis_available:false,analysis_error:analysisError} : {}),
     }, { status:receipt.status, headers:{'cache-control':'no-store'} });
+  };
+
+  if (!env?.AI || typeof env.AI.run !== 'function') {
+    const receiptResponse = await respondWithDeterministicReceipts();
+    if (receiptResponse) return receiptResponse;
+    return Response.json({ ok:false, error:'AI_BINDING_MISSING', code:'AI_BINDING_MISSING' },
+      { status:503, headers:{'cache-control':'no-store'} });
   }
 
   const knowledgeMemory = toolResults.find(row => row.capability === 'knowledge.research' && row.status === 'SUCCEEDED')?.result?.memory || null;
@@ -2742,6 +2751,8 @@ export async function handleNativeChat(request, env, options = {}) {
           primary: error?.code || error?.message || String(error),
           fallback: voiceError?.code || voiceError?.message || String(voiceError),
         });
+        const receiptResponse = await respondWithDeterministicReceipts('VOICE_CHAT_TIMEOUT');
+        if (receiptResponse) return receiptResponse;
         return Response.json({
           ok: false,
           error: 'VOICE_CHAT_TIMEOUT',
@@ -2862,6 +2873,8 @@ export async function handleNativeChat(request, env, options = {}) {
           primary: error?.code || error?.message || String(error),
           fallback: fallbackError?.code || fallbackError?.message || String(fallbackError),
         });
+        const receiptResponse = await respondWithDeterministicReceipts('CHAT_INFERENCE_FAILED');
+        if (receiptResponse) return receiptResponse;
         return Response.json({
           ok: false,
           error: 'CHAT_INFERENCE_FAILED',

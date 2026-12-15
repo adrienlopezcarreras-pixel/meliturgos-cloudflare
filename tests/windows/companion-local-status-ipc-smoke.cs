@@ -121,7 +121,19 @@ internal static class ViaLocalStatusIpcSmoke
             byte[] publicBlob=fixture.Export(CngKeyBlobFormat.EccPublicBlob);
             string x=BitConverter.ToString(publicBlob,8,32).Replace("-","").ToLowerInvariant();
             string y=BitConverter.ToString(publicBlob,40,32).Replace("-","").ToLowerInvariant();
-            foreach(bool tampered in new[]{false,true}) {
+            // Pre-stopped scope must not wait or accept a client.
+            using(var stopped=new ManualResetEvent(true))
+            using(var stoppedPipe=ViaLocalStatusIpc.OpenProtectedPipe(
+                "VIA.Companion.ImmediateStopped.test."+Guid.NewGuid().ToString("N"),sid)) {
+                bool blocked=false;
+                try {
+                    using(var unexpected=ViaImmediateListenerAdmission.AcceptOne(stoppedPipe,stopped,
+                        ()=>true,new ViaLocalImmediateActionSequenceGuard(),sid,self.SessionId,hash,native,engine)) {}
+                } catch(InvalidOperationException ex) {blocked=ex.Message=="IMMEDIATE_V2_LISTENER_SCOPE";}
+                Check(blocked,"IMMEDIATE_LISTENER_STOP_BEFORE_ACCEPT");
+            }
+            foreach(int scenario in new[]{0,1,2,3,4}) {
+                bool tampered=scenario==1,stopBeforeDelivery=scenario==2,revokeBeforeDelivery=scenario==3,duplicateBefore=scenario==4;
                 string name="VIA.Companion.ImmediateDelivery.test."+Guid.NewGuid().ToString("N");
                 long issued=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 var request=new ViaLocalImmediateActionRequestV2(ViaLocalImmediateActionRequestV2.ProtocolName,
@@ -136,23 +148,29 @@ internal static class ViaLocalStatusIpcSmoke
                 byte[] response=attestation.Encode(sig,issued);
                 if(tampered)response[response.Length-4]=(byte)(response[response.Length-4]==(byte)'0'?'1':'0');
                 Exception failure=null;
-                bool authenticated=false,refused=false,repeatRefused=false,delivered=false;
+                bool authenticated=false,refused=false,repeatRefused=false,delivered=false,scopeRefused=false,phaseRefused=false;
                 using(var server=ViaLocalStatusIpc.OpenProtectedPipe(name,sid)) {
                     var thread=new Thread(delegate() {
                         try {
-                            var clock=Stopwatch.StartNew();
-                            var wait=server.BeginWaitForConnection(null,null);
-                            ViaLocalStatusIpc.WaitPreviewIo(wait,clock);server.EndWaitForConnection(wait);
-                            using(var connection=ViaImmediateAuthenticatedConnection.Read(server,clock,sid,
+                            bool scope=true;
+                            var sequence=new ViaLocalImmediateActionSequenceGuard();
+                            if(duplicateBefore)sequence.Accept(request);
+                            using(var stop=new ManualResetEvent(false))
+                            using(var connection=ViaImmediateListenerAdmission.AcceptOne(server,stop,()=>scope,sequence,sid,
                                 self.SessionId,hash,native,engine)) {
                                 authenticated=connection.PeerStillMatches()&&connection.Request.Challenge==request.Challenge;
+                                if(stopBeforeDelivery)stop.Set();
+                                if(revokeBeforeDelivery)scope=false;
                                 try {
                                     connection.Deliver(response,new string('7',64),new string('8',64),x,y,0);
                                     delivered=true;
                                 } catch(CryptographicException) { refused=true; }
+                                catch(InvalidOperationException ex) { if(ex.Message!="IMMEDIATE_V2_RESPONSE_SCOPE")throw;scopeRefused=true; }
                                 try { connection.Deliver(response,new string('7',64),new string('8',64),x,y,0); }
                                 catch(InvalidOperationException ex) { repeatRefused=ex.Message=="IMMEDIATE_V2_RESPONSE_ALREADY_ATTEMPTED"; }
                             }
+                        } catch(InvalidOperationException ex) {
+                            if(duplicateBefore&&ex.Message=="IMMEDIATE_V2_EXPECT_TRY_ONCE")phaseRefused=true;else failure=ex;
                         } catch(Exception ex) { failure=ex; }
                     }){IsBackground=true};
                     thread.Start();
@@ -176,9 +194,16 @@ internal static class ViaLocalStatusIpcSmoke
                         }
                     }
                     if(failure!=null)throw new Exception("IMMEDIATE_PIPE_FIXTURE_SERVER",failure);
+                    if(duplicateBefore) {
+                        Check(phaseRefused&&!authenticated&&!delivered&&reply==null,"IMMEDIATE_PIPE_DUPLICATE_BEFORE_REFUSED");
+                        continue;
+                    }
                     Check(authenticated&&repeatRefused,"IMMEDIATE_PIPE_AUTHENTICATED_SINGLE_DELIVERY");
-                    Check(tampered?refused&&!delivered&&reply==null:
-                        delivered&&!refused&&reply==Encoding.ASCII.GetString(response).TrimEnd('\n'),
+                    if(stopBeforeDelivery||revokeBeforeDelivery)
+                        Check(scopeRefused&&!refused&&!delivered&&reply==null,
+                            stopBeforeDelivery?"IMMEDIATE_PIPE_STOP_BEFORE_DELIVERY":"IMMEDIATE_PIPE_REVOKED_BEFORE_DELIVERY");
+                    else Check(tampered?refused&&!scopeRefused&&!delivered&&reply==null:
+                        delivered&&!refused&&!scopeRefused&&reply==Encoding.ASCII.GetString(response).TrimEnd('\n'),
                         tampered?"IMMEDIATE_PIPE_TAMPERED_EOF":"IMMEDIATE_PIPE_EXACT_SIGNED_RESPONSE");
                 }
             }
