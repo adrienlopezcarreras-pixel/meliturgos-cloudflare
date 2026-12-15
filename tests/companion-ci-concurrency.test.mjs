@@ -128,3 +128,25 @@ test('native journal qualification cancels only superseded revisions of the same
   assert.match(journal, /Compile strict native codec and qualify synthetic protocol cases/);
   assert.match(journal, /Compile isolated durable journal and qualify Windows fixtures/);
 });
+
+
+test('CapabilityBus resource proof runs in the separate read-only lane without expanding the OAuth bootstrap trigger',()=>{
+  const workflow=readFileSync(new URL('../.github/workflows/companion-resource-stage-readonly.yml',import.meta.url),'utf8');
+  const oauth=readFileSync(new URL('../.github/workflows/companion-auth-bootstrap-ci.yml',import.meta.url),'utf8');
+  const start=workflow.indexOf('  capabilitybus-canonical-observation:');
+  const end=workflow.indexOf('\n  preflight:',start);
+  assert.ok(start>=0&&end>start);
+  const lane=workflow.slice(start,end);
+  for(const path of [
+    'scripts/check-capability-resource-stage.mjs',
+    'scripts/check-companion-capability-discovery.mjs',
+    'tests/capability-resource-stage.test.mjs',
+  ]){
+    assert.ok(workflow.includes("'" + path + "'"),path);
+  }
+  assert.match(workflow,/^  pull_request:/m);
+  assert.match(workflow,/node --test tests\/capability-resource-stage\.test\.mjs/);
+  assert.match(lane,/COMPANION_CLOUDFLARE_READONLY_TOKEN/);
+  assert.doesNotMatch(lane,/secrets\.CLOUDFLARE_API_TOKEN|wrangler deploy|wrangler versions deploy/);
+  assert.doesNotMatch(oauth,/check-capability-resource-stage\.mjs|capability-resource-stage\.test\.mjs/);
+});
