@@ -70,6 +70,10 @@ test('People API list, search and read use only native Google endpoints with the
       return json({ connections: [{ resourceName: 'people/c1', names: [{ displayName: 'Marie Curie' }] }], nextPageToken: 'next-1' });
     }
     if (value.includes('/people:searchContacts?')) {
+      const query = new URL(value).searchParams.get('query');
+      assert.equal(init.method || 'GET', 'GET');
+      if (query === '') return json({ results: [] });
+      assert.equal(query, 'Jean');
       return json({ results: [{ person: { resourceName: 'people/c2', names: [{ displayName: 'Jean Dupont' }] } }] });
     }
     if (value.includes('/people/c3?')) {
@@ -88,7 +92,11 @@ test('People API list, search and read use only native Google endpoints with the
   assert.equal(read.contact.names[0].displayName, 'Ada Lovelace');
   assert.ok(calls.every(call => call.url.startsWith('https://people.googleapis.com/v1/')));
   assert.ok(calls.every(call => call.init.headers.authorization === 'Bearer google-contacts-test-token'));
-  assert.ok(calls.some(call => call.init.method === 'POST' && call.url.includes('/people:searchContacts?')));
+  const searches = calls.filter(call => call.url.includes('/people:searchContacts?'));
+  assert.equal(searches.length, 2);
+  assert.equal(new URL(searches[0].url).searchParams.get('query'), '');
+  assert.equal(new URL(searches[1].url).searchParams.get('query'), 'Jean');
+  assert.ok(searches.every(call => (call.init.method || 'GET') === 'GET' && call.init.body === undefined));
 });
 
 test('invalid resource names fail before any People API request', async () => {
