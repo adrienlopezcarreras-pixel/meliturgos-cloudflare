@@ -87,6 +87,21 @@ const MANIFESTS = Object.freeze({
       optional: Object.freeze([]),
     }),
   }),
+  'google-contacts': Object.freeze({
+    id: 'google-contacts',
+    name: 'Google Contacts',
+    version: '1.0.0',
+    auth: 'oauth2',
+    capabilities: Object.freeze([
+      'contacts.list',
+      'contacts.search',
+      'contacts.read',
+    ]),
+    scopes: Object.freeze({
+      required: Object.freeze(['https://www.googleapis.com/auth/contacts.readonly']),
+      optional: Object.freeze([]),
+    }),
+  }),
 });
 
 function oauthError(code, status = 503) {
