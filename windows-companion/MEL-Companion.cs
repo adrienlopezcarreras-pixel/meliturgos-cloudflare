@@ -4308,6 +4308,9 @@ internal sealed class ViaImmediatePreparedListener : IDisposable
         if(closed||serving||sequence.CurrentPhase!=""||before==null||tryOnce==null||after==null)
             throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_HOST_STATE");
         try {
+            if(stop.WaitOne(0)||!scopeCurrent())
+                throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_SCOPE");
+            ViaLocalImmediateResponseFrame.RequireApprovedPins(receiptX,receiptY,attestationX,attestationY,lastRevision);
             for(int phase=0;phase<3&&!closed;phase++) {
                 string expected=phase==0?"BEFORE":phase==1?"TRY_ONCE":"AFTER";
                 ServeNext((connection,guard)=>{
