@@ -587,3 +587,23 @@ test('Google canonical resolver refreshes using the current owner encrypted app 
   }
   assert.equal(await resolver('gmail', { owner: 'unconfigured-owner' }), '');
 });
+
+test('Google refuses expired nonrefreshable grants and prefers a valid scoped shared grant', async () => {
+  const { runtime, vaults, calls } = fixture();
+  const scope = 'https://www.googleapis.com/auth/drive.file';
+  await vaults.tokenVault.put({ owner: 'adrien', connector_id: 'google-drive', token_set: {
+    access_token: 'expired', expires_at: Date.now() - 1000, scopes: [scope],
+  } });
+  assert.equal(await runtime.accessTokenResolver('google-drive', { owner: 'adrien' }), '');
+  assert.equal((await runtime.status('google-drive', { owner: 'adrien' })).authorized, false);
+  await vaults.tokenVault.put({ owner: 'adrien', connector_id: 'gmail', token_set: {
+    access_token: 'valid-shared', expires_at: Date.now() + 300000, scopes: [scope],
+  } });
+  assert.equal(await runtime.accessTokenResolver('google-drive', { owner: 'adrien' }), 'valid-shared');
+  assert.equal((await runtime.status('google-drive', { owner: 'adrien' })).token_source, 'shared_google_grant');
+  await vaults.tokenVault.put({ owner: 'adrien', connector_id: 'google-drive', token_set: {
+    access_token: 'wrong-scope', expires_at: Date.now() + 300000, scopes: ['https://www.googleapis.com/auth/gmail.readonly'],
+  } });
+  assert.equal(await runtime.accessTokenResolver('google-drive', { owner: 'adrien' }), 'valid-shared');
+  assert.equal(calls.length, 0);
+});
