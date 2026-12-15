@@ -1406,6 +1406,16 @@ jobs:
           $archiveSource = (Resolve-Path -LiteralPath "artifacts/windows/MEL-Windows-$env:RELEASE_VERSION.zip").Path
           $scanRoot = Join-Path $env:LOCALAPPDATA ("MEL-Defender-Scan-" + $env:EXPECTED_SHA)
           if ([IO.Path]::GetPathRoot($scanRoot) -eq 'D:\') { throw 'WINDOWS_DEFENDER_SCAN_COPY_ON_EXCLUDED_DRIVE' }
+          $driveRootExclusions = @()
+          foreach ($preferencePath in @((Get-MpPreference).ExclusionPath)) {
+            if ($null -eq $preferencePath) { continue }
+            $preferenceText = ([string]$preferencePath).Trim().Trim('"')
+            if ($preferenceText -match '^[A-Za-z]:\\$') { $driveRootExclusions += $preferenceText }
+          }
+          if ($driveRootExclusions.Count -gt 0) {
+            Remove-MpPreference -ExclusionPath $driveRootExclusions
+            Write-Host ('WINDOWS_DEFENDER_DRIVE_ROOT_EXCLUSION_REMOVED:' + ($driveRootExclusions -join ','))
+          }
           if (Test-Path -LiteralPath $scanRoot) { Remove-Item -LiteralPath $scanRoot -Recurse -Force }
           $scanStage = Join-Path $scanRoot 'stage'
           $scanArchive = Join-Path $scanRoot "MEL-Windows-$env:RELEASE_VERSION.zip"
