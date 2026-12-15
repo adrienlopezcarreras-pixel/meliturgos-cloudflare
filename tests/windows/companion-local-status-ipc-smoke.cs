@@ -165,6 +165,23 @@ internal static class ViaLocalStatusIpcSmoke
                 catch(InvalidOperationException ex) {terminal=ex.Message=="IMMEDIATE_V2_LISTENER_HOST_STATE";}
                 Check(terminal&&!called,"IMMEDIATE_HOST_FAILURE_TERMINAL");
             }
+            stop.Reset();
+            using(var host=new ViaImmediatePreparedListener(fields,nonce,8,stop,()=>true,
+                "fixture",1,pair.Item2.ClientHash,bound.NativeHash,bound.EngineHash)) {
+                bool called=false,missing=false,stopped=false,terminal=false;
+                Func<ViaLocalImmediateActionSequenceGuard,ViaLocalImmediateActionRequestV2,byte[]> handler=
+                    (g,r)=>{called=true;return null;};
+                try {host.ServeSequence(handler,null,handler,null,null,null,null,7);}
+                catch(InvalidOperationException ex) {missing=ex.Message=="IMMEDIATE_V2_LISTENER_HOST_STATE";}
+                Check(missing&&!called,"IMMEDIATE_PHASE_HANDLERS_REQUIRED");
+                stop.Set();
+                try {host.ServeSequence(handler,handler,handler,null,null,null,null,7);}
+                catch(InvalidOperationException ex) {stopped=ex.Message=="IMMEDIATE_V2_LISTENER_SCOPE";}
+                Check(stopped&&!called,"IMMEDIATE_PHASE_STOP_BEFORE_DISPATCH");
+                try {host.ServeSequence(handler,handler,handler,null,null,null,null,7);}
+                catch(InvalidOperationException ex) {terminal=ex.Message=="IMMEDIATE_V2_LISTENER_HOST_STATE";}
+                Check(terminal&&!called,"IMMEDIATE_PHASE_SEQUENCE_TERMINAL");
+            }
         }
     }
 
