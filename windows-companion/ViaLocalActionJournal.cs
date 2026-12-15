@@ -43,6 +43,11 @@ internal sealed class ViaLocalActionJournal
             EngineHash=engineHash;StoreIdentity=identity;OwnerSid=ownerSid;HeldLane=held;
             OwnerThread=thread;ExpiresUnixMs=expires;
         }
+        internal static OwnerProvisioningApproval Create(string directory,string lane,string device,string nativeHash,
+            string engineHash,string identity,string ownerSid,FileStream held,int thread,long expires)
+        {
+            return new OwnerProvisioningApproval(directory,lane,device,nativeHash,engineHash,identity,ownerSid,held,thread,expires);
+        }
         internal void Consume(FileStream held)
         {
             if(consumed)throw new InvalidOperationException("LOCAL_JOURNAL_PROVISION_APPROVAL_USED");
@@ -250,7 +255,7 @@ internal sealed class ViaLocalActionJournal
             "Elle n'autorise aucune action, ne cree aucun listener et ne modifie ni STOP ni les permissions.";
         if(MessageBox.Show(prompt,"VIA — provisionnement du journal LITE",MessageBoxButtons.YesNo,
             MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return null;
-        return new OwnerProvisioningApproval(directory,lane,device,nativeHash,engineHash,identity,ownerSid,
+        return OwnerProvisioningApproval.Create(directory,lane,device,nativeHash,engineHash,identity,ownerSid,
             heldLane,Thread.CurrentThread.ManagedThreadId,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+30000);
     }
 
