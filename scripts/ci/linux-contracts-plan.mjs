@@ -47,7 +47,8 @@ export const families = [
       ".github/workflows/companion-resource-stage-readonly.yml",
       "scripts/check-capability-resource-stage.mjs",
       "scripts/check-companion-capability-discovery.mjs",
-      "tests/capability-resource-stage.test.mjs"
+      "tests/capability-resource-stage.test.mjs",
+      "tests/companion-auth-capability-stage.test.mjs"
     ],
     "tests": [
       "tests/capability-resource-stage.test.mjs",
