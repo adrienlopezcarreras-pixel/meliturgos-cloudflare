@@ -1344,6 +1344,7 @@ internal sealed class ViaLocalImmediateActionSequenceGuard
 {
     readonly object gate = new object();
     ViaLocalImmediateActionRequestV2 before, tryOnce, after;
+    string terminalReceiptDigest;
 
     static bool IsHex(string value, int length)
     {
@@ -1411,7 +1412,22 @@ internal sealed class ViaLocalImmediateActionSequenceGuard
             if(next.Phase!="AFTER"||next.IssuedUnixMs<=tryOnce.IssuedUnixMs||
                next.NativeNonce!=tryOnce.NativeNonce||next.ConsentRevision!=tryOnce.ConsentRevision)
                 throw new InvalidOperationException("IMMEDIATE_V2_EXPECT_AFTER");
+            if(terminalReceiptDigest==null||next.ReceiptSha256!=terminalReceiptDigest)
+                throw new InvalidOperationException("IMMEDIATE_V2_TERMINAL_RECEIPT_NOT_BOUND");
             after=next;
+        }
+    }
+
+    // The authenticated native producer supplies this digest only after
+    // durable terminal read-back and verification of the signed receipt.
+    // This guard cannot verify evidence, sign receipts or authorize actions.
+    internal void BindTerminalReceiptDigest(string receiptSha256)
+    {
+        Require(IsHex(receiptSha256,64),"IMMEDIATE_V2_TERMINAL_RECEIPT_DIGEST");
+        lock(gate) {
+            if(tryOnce==null||after!=null||terminalReceiptDigest!=null)
+                throw new InvalidOperationException("IMMEDIATE_V2_TERMINAL_RECEIPT_BIND_STATE");
+            terminalReceiptDigest=receiptSha256;
         }
     }
 

@@ -128,6 +128,7 @@ internal static class ViaLocalActionJournalSmoke
         Check(guard.CurrentPhase=="","IMMEDIATE_V2_SEQUENCE_REJECT_NO_ADVANCE");
         guard.Accept(before);
         Check(guard.CurrentPhase=="BEFORE","IMMEDIATE_V2_SEQUENCE_BEFORE");
+        Reject(()=>guard.BindTerminalReceiptDigest(H('7')),"IMMEDIATE_V2_TERMINAL_BIND_BEFORE_TRY_REFUSED");
         var rebound=ImmediateRequest("TRY_ONCE",new string('b',32),8,"",now-2000);
         rebound=new ViaLocalImmediateActionRequestV2(rebound.Protocol,rebound.Phase,rebound.Challenge,rebound.ActionId,
             rebound.Attempt,rebound.PayloadSha256,rebound.TargetSha256,H('9'),rebound.NativeNonce,rebound.Pid,
@@ -155,8 +156,17 @@ internal static class ViaLocalActionJournalSmoke
         Reject(()=>guard.Accept(wrongRevision),"IMMEDIATE_V2_SEQUENCE_REJECT_REVISION_REBIND");
         Check(guard.CurrentPhase=="TRY_ONCE","IMMEDIATE_V2_SEQUENCE_AFTER_REJECTIONS_NO_ADVANCE");
         var after=ImmediateRequest("AFTER",new string('b',32),8,H('7'),now-1000);
+        Reject(()=>guard.Accept(after),"IMMEDIATE_V2_AFTER_WITHOUT_BOUND_RECEIPT_REFUSED");
+        Check(guard.CurrentPhase=="TRY_ONCE","IMMEDIATE_V2_UNBOUND_AFTER_NO_ADVANCE");
+        Reject(()=>guard.BindTerminalReceiptDigest(new string('0',64)),"IMMEDIATE_V2_ZERO_RECEIPT_DIGEST_REFUSED");
+        guard.BindTerminalReceiptDigest(H('7'));
+        Reject(()=>guard.BindTerminalReceiptDigest(H('8')),"IMMEDIATE_V2_TERMINAL_REBIND_REFUSED");
+        var wrongReceipt=ImmediateRequest("AFTER",new string('b',32),8,H('8'),now-1000);
+        Reject(()=>guard.Accept(wrongReceipt),"IMMEDIATE_V2_WRONG_TERMINAL_DIGEST_REFUSED");
+        Check(guard.CurrentPhase=="TRY_ONCE","IMMEDIATE_V2_WRONG_TERMINAL_NO_ADVANCE");
         guard.Accept(after);
         Check(guard.CurrentPhase=="AFTER","IMMEDIATE_V2_SEQUENCE_AFTER");
+        Reject(()=>guard.BindTerminalReceiptDigest(H('7')),"IMMEDIATE_V2_TERMINAL_REBIND_AFTER_REFUSED");
         Reject(()=>guard.Accept(after),"IMMEDIATE_V2_SEQUENCE_REJECT_DUPLICATE_AFTER");
         Check(guard.CurrentPhase=="AFTER","IMMEDIATE_V2_SEQUENCE_TERMINAL_STABLE");
 
