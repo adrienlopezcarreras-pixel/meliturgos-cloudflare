@@ -1,0 +1,232 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory=$true)][string]$StagePath,
+    [Parameter(Mandatory=$true)][string]$ArchivePath,
+    [Parameter(Mandatory=$true)][string]$SourceSha,
+    [Parameter(Mandatory=$true)][string]$Version,
+    [Parameter(Mandatory=$true)][string]$EvidencePath,
+    [switch]$RequireAuthenticode
+)
+
+$ErrorActionPreference = 'Stop'
+$logName = 'Microsoft-Windows-Windows Defender/Operational'
+$scanTimeoutMinutes = 25
+
+function Get-FileInventory([string]$Root) {
+    $rootPath = [IO.Path]::GetFullPath($Root).TrimEnd('\')
+    $files = @(Get-ChildItem -LiteralPath $rootPath -File -Recurse -Force | Sort-Object FullName)
+    if ($files.Count -eq 0) { throw 'WINDOWS_DEFENDER_EMPTY_RELEASE_STAGE' }
+    @($files | ForEach-Object {
+        [pscustomobject]@{
+            name = $_.FullName.Substring($rootPath.Length).TrimStart('\')
+            length = [int64]$_.Length
+            sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+    })
+}
+
+function Get-EventDataMap($Event) {
+    [xml]$xml = $Event.ToXml()
+    $data = @{}
+    foreach ($node in @($xml.SelectNodes("//*[local-name()='EventData']/*[local-name()='Data']"))) {
+        $name = [string]$node.GetAttribute('Name')
+        if ([string]::IsNullOrWhiteSpace($name)) { continue }
+        $data[$name] = [string]$node.InnerText
+    }
+    return $data
+}
+
+function Test-ExcludedPath([string]$Candidate, [string[]]$ExcludedPaths) {
+    $candidatePath = [IO.Path]::GetFullPath($Candidate).TrimEnd('\')
+    foreach ($entry in $ExcludedPaths) {
+        if ([string]::IsNullOrWhiteSpace($entry)) { continue }
+        $expanded = [Environment]::ExpandEnvironmentVariables($entry.Trim().Trim('"'))
+        if ($expanded.IndexOfAny([char[]]'*?') -ge 0) { throw 'WINDOWS_DEFENDER_AMBIGUOUS_PATH_EXCLUSION' }
+        $excludedPath = [IO.Path]::GetFullPath($expanded).TrimEnd('\')
+        if ($candidatePath.Equals($excludedPath, [StringComparison]::OrdinalIgnoreCase) -or
+            $candidatePath.StartsWith($excludedPath + '\', [StringComparison]::OrdinalIgnoreCase) -or
+            $excludedPath.StartsWith($candidatePath + '\', [StringComparison]::OrdinalIgnoreCase)) {
+            return $true
+        }
+    }
+    return $false
+}
+
+function Invoke-VerifiedDefenderScan([string]$TargetPath, [string]$Label) {
+    $scanStartedAt = [DateTime]::Now
+    Start-MpScan -ScanType CustomScan -ScanPath $TargetPath -ErrorAction Stop | Out-Null
+
+    $deadline = [DateTime]::Now.AddMinutes($scanTimeoutMinutes)
+    $scanId = $null
+    $scanStartRecord = $null
+    $scanEndRecord = $null
+    $scanResult = $null
+
+    while ([DateTime]::Now -lt $deadline) {
+        $events = @(Get-WinEvent -FilterHashtable @{
+            LogName = $logName
+            Id = @(1000,1001,1002,1006,1007,1008,1116,1117)
+            StartTime = $scanStartedAt.AddSeconds(-2)
+        } -ErrorAction Stop)
+
+        if ($null -eq $scanStartRecord) {
+            $starts = @($events | Where-Object { $_.Id -eq 1000 -and $_.TimeCreated -ge $scanStartedAt } | Sort-Object TimeCreated)
+            foreach ($candidate in $starts) {
+                $candidateData = Get-EventDataMap $candidate
+                if (-not [string]::IsNullOrWhiteSpace([string]$candidateData['Scan ID'])) {
+                    $scanStartRecord = $candidate
+                    $scanId = [string]$candidateData['Scan ID']
+                    break
+                }
+            }
+        }
+
+        if ($scanId) {
+            $related = @($events | Where-Object {
+                $_.Id -in @(1001,1002) -and
+                [string](Get-EventDataMap $_)['Scan ID'] -eq $scanId
+            } | Sort-Object TimeCreated)
+            $cancelled = @($related | Where-Object { $_.Id -eq 1002 } | Select-Object -First 1)
+            if ($cancelled.Count -gt 0) { throw "WINDOWS_DEFENDER_SCAN_CANCELLED:$Label" }
+            $completed = @($related | Where-Object { $_.Id -eq 1001 } | Select-Object -First 1)
+            if ($completed.Count -gt 0) {
+                $scanEndRecord = $completed[0]
+                $scanResult = 'COMPLETED'
+                $threatEvents = @($events | Where-Object {
+                    $_.Id -in @(1006,1007,1008,1116,1117) -and
+                    $_.TimeCreated -ge $scanStartedAt -and
+                    $_.TimeCreated -le $scanEndRecord.TimeCreated
+                })
+                if ($threatEvents.Count -gt 0) { throw "WINDOWS_DEFENDER_THREAT_EVENT:$Label" }
+                break
+            }
+        }
+        Start-Sleep -Seconds 2
+    }
+
+    if ($scanResult -ne 'COMPLETED' -or -not $scanId -or $null -eq $scanStartRecord -or $null -eq $scanEndRecord) {
+        throw "WINDOWS_DEFENDER_SCAN_COMPLETION_UNPROVEN:$Label"
+    }
+
+    [pscustomobject]@{
+        target = $Label
+        scan_id = $scanId
+        started_utc = $scanStartRecord.TimeCreated.ToUniversalTime().ToString('o')
+        completed_utc = $scanEndRecord.TimeCreated.ToUniversalTime().ToString('o')
+        start_record_id = [long]$scanStartRecord.RecordId
+        completion_record_id = [long]$scanEndRecord.RecordId
+        status = $scanResult
+    }
+}
+
+if ($SourceSha -cnotmatch '\A[0-9a-f]{40}\z') { throw 'WINDOWS_DEFENDER_SOURCE_SHA_INVALID' }
+if ($Version -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+\z') { throw 'WINDOWS_DEFENDER_VERSION_INVALID' }
+
+$stage = (Resolve-Path -LiteralPath $StagePath -ErrorAction Stop).Path
+$archive = (Resolve-Path -LiteralPath $ArchivePath -ErrorAction Stop).Path
+if (-not (Test-Path -LiteralPath $stage -PathType Container)) { throw 'WINDOWS_DEFENDER_STAGE_MISSING' }
+if (-not (Test-Path -LiteralPath $archive -PathType Leaf) -or [IO.Path]::GetExtension($archive) -ine '.zip') {
+    throw 'WINDOWS_DEFENDER_ARCHIVE_MISSING'
+}
+
+$stageInventoryBefore = Get-FileInventory $stage
+$archiveHashBefore = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+$archiveBytes = [int64](Get-Item -LiteralPath $archive).Length
+if ($archiveBytes -le 0) { throw 'WINDOWS_DEFENDER_ARCHIVE_EMPTY' }
+
+$preference = Get-MpPreference -ErrorAction Stop
+$excludedPaths = @($preference.ExclusionPath | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+$excludedExtensions = @($preference.ExclusionExtension | ForEach-Object { ([string]$_).Trim().ToLowerInvariant() })
+if (@('.exe','exe','.zip','zip','.ps1','ps1') | Where-Object { $excludedExtensions -contains $_ }) {
+    throw 'WINDOWS_DEFENDER_RELEASE_EXTENSION_EXCLUDED'
+}
+if (Test-ExcludedPath $stage $excludedPaths -or Test-ExcludedPath $archive $excludedPaths) {
+    throw 'WINDOWS_DEFENDER_RELEASE_PATH_EXCLUDED'
+}
+
+$before = Get-MpComputerStatus -ErrorAction Stop
+if ($before.AMServiceEnabled -ne $true -or $before.AntivirusEnabled -ne $true -or
+    $before.AntispywareEnabled -ne $true -or $before.RealTimeProtectionEnabled -ne $true -or
+    $before.OnAccessProtectionEnabled -ne $true) {
+    throw 'WINDOWS_DEFENDER_PROTECTION_NOT_FULLY_ENABLED'
+}
+
+Update-MpSignature -ErrorAction Stop | Out-Null
+$status = Get-MpComputerStatus -ErrorAction Stop
+$signatureUpdated = $status.AntivirusSignatureLastUpdated
+if ($null -eq $signatureUpdated -or
+    [string]::IsNullOrWhiteSpace([string]$status.AntivirusSignatureVersion) -or
+    $status.AntivirusSignatureAge -gt 1 -or
+    $signatureUpdated.ToUniversalTime() -lt [DateTime]::UtcNow.AddHours(-24) -or
+    $status.AMServiceEnabled -ne $true -or $status.AntivirusEnabled -ne $true -or
+    $status.AntispywareEnabled -ne $true -or $status.RealTimeProtectionEnabled -ne $true -or
+    $status.OnAccessProtectionEnabled -ne $true) {
+    throw 'WINDOWS_DEFENDER_SIGNATURE_OR_PROTECTION_NOT_CURRENT'
+}
+
+$scanResults = @()
+$scanResults += Invoke-VerifiedDefenderScan -TargetPath $stage -Label 'unpacked-release-stage'
+$scanResults += Invoke-VerifiedDefenderScan -TargetPath $archive -Label 'final-release-archive'
+
+$stageInventoryAfter = Get-FileInventory $stage
+$stageBeforeJson = ConvertTo-Json -InputObject $stageInventoryBefore -Depth 4 -Compress
+$stageAfterJson = ConvertTo-Json -InputObject $stageInventoryAfter -Depth 4 -Compress
+if ($stageBeforeJson -cne $stageAfterJson) { throw 'WINDOWS_DEFENDER_STAGE_CHANGED_DURING_SCAN' }
+$archiveHashAfter = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($archiveHashAfter -cne $archiveHashBefore) { throw 'WINDOWS_DEFENDER_ARCHIVE_CHANGED_DURING_SCAN' }
+
+$authenticode = @()
+if ($RequireAuthenticode) {
+    $signedTargets = @(
+        Get-ChildItem -LiteralPath $stage -Filter '*.exe' -File
+        Get-ChildItem -LiteralPath $stage -Filter '*.ps1' -File
+    )
+    if (-not ($signedTargets | Where-Object { $_.Name -ceq 'MEL-Companion.exe' })) {
+        throw 'WINDOWS_DEFENDER_SIGNED_COMPANION_EXE_MISSING'
+    }
+    foreach ($file in $signedTargets) {
+        $signature = Get-AuthenticodeSignature -LiteralPath $file.FullName
+        if ($signature.Status -ne 'Valid' -or $null -eq $signature.SignerCertificate) {
+            throw "WINDOWS_DEFENDER_AUTHENTICODE_INVALID:$($file.Name)"
+        }
+        $authenticode += [pscustomobject]@{
+            name = $file.Name
+            thumbprint = $signature.SignerCertificate.Thumbprint.ToUpperInvariant()
+        }
+    }
+}
+
+$evidence = [ordered]@{
+    schema = 'mel.windows-defender-release-scan.v1'
+    source_sha = $SourceSha.ToLowerInvariant()
+    version = $Version
+    result = 'CLEAN'
+    defender = [ordered]@{
+        service_enabled = [bool]$status.AMServiceEnabled
+        antivirus_enabled = [bool]$status.AntivirusEnabled
+        antispyware_enabled = [bool]$status.AntispywareEnabled
+        realtime_protection_enabled = [bool]$status.RealTimeProtectionEnabled
+        on_access_protection_enabled = [bool]$status.OnAccessProtectionEnabled
+        engine_version = [string]$status.AMEngineVersion
+        signature_version = [string]$status.AntivirusSignatureVersion
+        signature_updated_utc = $signatureUpdated.ToUniversalTime().ToString('o')
+    }
+    package = [ordered]@{
+        archive_name = [IO.Path]::GetFileName($archive)
+        archive_bytes = $archiveBytes
+        archive_sha256 = $archiveHashAfter
+        stage_file_count = $stageInventoryAfter.Count
+        stage_inventory_sha256 = (Get-FileHash -InputStream ([IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($stageAfterJson))) -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    scans = $scanResults
+    authenticode = $authenticode
+    completed_utc = [DateTime]::UtcNow.ToString('o')
+}
+$evidenceFullPath = [IO.Path]::GetFullPath($EvidencePath)
+$evidenceDirectory = Split-Path -Parent $evidenceFullPath
+New-Item -ItemType Directory -Force -Path $evidenceDirectory | Out-Null
+$evidenceJson = ConvertTo-Json -InputObject $evidence -Depth 6
+[IO.File]::WriteAllText($evidenceFullPath, $evidenceJson, [Text.UTF8Encoding]::new($false))
+Write-Output 'WINDOWS_DEFENDER_RELEASE_SCAN_PASS'
+Write-Output "WINDOWS_DEFENDER_SCAN_COUNT=$($scanResults.Count)"
+Write-Output "WINDOWS_DEFENDER_ARCHIVE_SHA256=$archiveHashAfter"
