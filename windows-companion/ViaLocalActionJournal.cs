@@ -646,7 +646,9 @@ internal sealed class ViaLocalActionJournal
         readonly FileStream held;
         readonly int ownerThread;
         internal readonly Binding Intent;
-        bool terminalAttempted;
+        bool terminalAttempted,observedActivationCompleted;
+        bool receiptSigningAttempted;
+        long preparedConsentRevision;
         ProducerAdmission(ViaLocalActionJournal journal,FileStream held,Binding intent)
         {
             this.journal=journal;this.held=held;Intent=intent;
@@ -676,8 +678,10 @@ internal sealed class ViaLocalActionJournal
             journal.RequireExistingLane(held);
             var b=ViaLocalOnDemandActivation.CheckPrepared(target,preparation,consent,owner,device,
                 currentRevision,now,expectedPreparedContext);
-            return Begin(journal,held,b.ActionId,b.Attempt,b.PayloadHash,b.TargetHash,b.ContextHash,
+            var admission=Begin(journal,held,b.ActionId,b.Attempt,b.PayloadHash,b.TargetHash,b.ContextHash,
                 b.Nonce,b.NativeHash,b.EngineHash);
+            admission.preparedConsentRevision=currentRevision;
+            return admission;
         }
         // Narrow engine interop: the ordered values are the exact V2
         // PowerShell preparation; they are not a grant. The existing engine
@@ -729,8 +733,114 @@ internal sealed class ViaLocalActionJournal
             BeginTerminalAttempt();
             journal.RequireExistingLane(held);
             byte[] evidence=ViaLocalActivationEffect.Build(Intent,originalFields,originalNonce,startedUnixMs,afterFields);
-            return CommitVerifiedTerminal(evidence);
+            long revision=CommitVerifiedTerminal(evidence);
+            observedActivationCompleted=true;
+            return revision;
         }
+        // Read back only this admission, on its original engine thread and
+        // lane. The canonical effect must be the exact typed terminal record.
+        // This prepares a DTO, not a signature, grant, or live observation.
+        // The authenticated caller still verifies peer, STOP and key pins.
+        internal ViaLocalImmediateActionReceiptV2 PrepareCompletedImmediateReceipt(
+            ViaLocalImmediateActionRequestV2 request,string[] originalFields,
+            string originalNonce,long lastJournalRevision,long issuedUnixMs)
+        {
+            if(Thread.CurrentThread.ManagedThreadId!=ownerThread||!observedActivationCompleted||preparedConsentRevision<=0)
+                throw new InvalidOperationException("IMMEDIATE_V2_PRODUCER_TERMINAL_STATE");
+            journal.RequireExistingLane(held);
+            if(request==null||request.Protocol!=ViaLocalImmediateActionRequestV2.ProtocolName||
+                request.Phase!="TRY_ONCE"||request.ActionId!=Intent.ActionId||
+                request.Attempt!=Intent.Attempt||request.PayloadSha256!=Intent.PayloadHash||
+                request.TargetSha256!=Intent.TargetHash||request.ContextSha256!=Intent.ContextHash||
+                request.NativeNonce!=Intent.NativeRequestId||originalNonce!=Intent.NativeRequestId||
+                request.NativeSha256!=Intent.NativeHash||request.EngineSha256!=Intent.EngineHash||
+                request.ConsentRevision!=preparedConsentRevision||!String.IsNullOrEmpty(request.ReceiptSha256)||
+                request.IssuedUnixMs<=0||issuedUnixMs<request.IssuedUnixMs)
+                throw new InvalidOperationException("IMMEDIATE_V2_PRODUCER_RECEIPT_BINDING");
+            var pair=ViaLocalOnDemandActivation.ParseEngineFields(originalFields,originalNonce);
+            if(request.ClientSha256!=pair.Item2.ClientHash||request.Session!=pair.Item1.Session)
+                throw new InvalidOperationException("IMMEDIATE_V2_PRODUCER_RECEIPT_PEER_PINS");
+            var query=new ViaLocalActionReceiptContract.Query(request.Challenge,request.ActionId,
+                request.Attempt,request.PayloadSha256,request.TargetSha256,request.ContextSha256);
+            var candidate=journal.ReadVerifiedPreparedTerminal(originalFields,originalNonce,query,
+                Intent.NativeHash,Intent.EngineHash,c=>ViaLocalActivationEffect.Verify(c,originalFields,originalNonce));
+            if(candidate.Intent.Revision!=Intent.Revision||candidate.Revision-1!=Intent.Revision||
+                candidate.Revision<=lastJournalRevision)
+                throw new InvalidDataException("IMMEDIATE_V2_PRODUCER_RECEIPT_REVISION");
+            byte[] raw=candidate.CopyEvidence();
+            string digest=Hash(raw);
+            if(digest!=candidate.EvidenceHash)
+                throw new InvalidDataException("IMMEDIATE_V2_PRODUCER_RECEIPT_EVIDENCE");
+            // The typed effect record contains both native start and observation
+            // times; receipt issuance cannot precede either or predate TRY_ONCE.
+            string[] parts=Encoding.ASCII.GetString(raw).Split('\n');
+            long started=Positive(parts[7]),observed=Positive(parts[8]);
+            if(started<request.IssuedUnixMs||observed<started||issuedUnixMs<observed)
+                throw new InvalidDataException("IMMEDIATE_V2_PRODUCER_RECEIPT_CHRONOLOGY");
+            var receipt=new ViaLocalImmediateActionReceiptV2(request.Challenge,Intent.ActionId,
+                Intent.Attempt,Intent.PayloadHash,Intent.TargetHash,Intent.ContextHash,
+                Intent.NativeRequestId,"completed",false,digest,digest,candidate.Revision,
+                request.Pid,request.Session,request.ProcessCreationFiletime,request.ClientSha256,
+                Intent.NativeHash,Intent.EngineHash,"LOCAL_ONLY",issuedUnixMs);
+            receipt.Canonical(lastJournalRevision);
+            return receipt;
+        }
+        // One signing attempt, only on the original engine thread and lane,
+        // with evidence re-read from the successfully committed typed terminal.
+        // The native caller must still authenticate the live peer and retain
+        // the independently approved pin set. A signing failure is terminal.
+        internal byte[] SignCompletedImmediateReceiptWithKey(CngKey key,string expectedKeyName,
+            ViaLocalImmediateActionRequestV2 request,string[] originalFields,string originalNonce,
+            string approvedClient,string receiptX,string receiptY,string statusX,string statusY,
+            long lastJournalRevision,long issuedUnixMs,long nowUnixMs,
+            out ViaLocalImmediateActionReceiptV2 receipt)
+        {
+            receipt=null;
+            if(Thread.CurrentThread.ManagedThreadId!=ownerThread||receiptSigningAttempted||
+                !observedActivationCompleted)
+                throw new InvalidOperationException("IMMEDIATE_V2_PRODUCER_SIGN_STATE");
+            journal.RequireExistingLane(held);
+            receiptSigningAttempted=true;
+            if(expectedKeyName==ViaLocalActionReceiptContract.AttestationKeyName)
+                throw new InvalidOperationException("IMMEDIATE_V2_RECEIPT_KEY_PURPOSE");
+            var completed=PrepareCompletedImmediateReceipt(request,originalFields,originalNonce,
+                lastJournalRevision,issuedUnixMs);
+            byte[] frame=completed.EncodeSignedWithKey(key,expectedKeyName,approvedClient,
+                receiptX,receiptY,statusX,statusY,lastJournalRevision,nowUnixMs);
+            receipt=completed;
+            return frame;
+        }
+
+        // The caller supplies the same accepted TRY_ONCE object retained by
+        // the authenticated exchange. No caller-supplied terminal digest,
+        // signature or success flag enters this adapter.
+        internal byte[] SignCompletedImmediateReceipt(ViaLocalImmediateActionSequenceGuard sequence,
+            ViaLocalImmediateActionRequestV2 request,string[] originalFields,string originalNonce,
+            string directory,string approvedClient,string receiptX,string receiptY,string statusX,string statusY,
+            long lastJournalRevision)
+        {
+            if(sequence==null||Thread.CurrentThread.ManagedThreadId!=ownerThread||
+                receiptSigningAttempted||!observedActivationCompleted)
+                throw new InvalidOperationException("IMMEDIATE_V2_PRODUCER_SIGN_STATE");
+            journal.RequireExistingLane(held);
+            sequence.RequirePendingTerminalRequest(request);
+            long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            ViaLocalImmediateActionReceiptV2 receipt;
+            byte[] frame;
+            try {
+                using(var key=ViaLocalActionReceiptContract.OpenApprovedReceiptKey(directory,
+                    approvedClient,receiptX,receiptY,statusX,statusY))
+                    frame=SignCompletedImmediateReceiptWithKey(key,ViaLocalActionReceiptContract.ReceiptKeyName,
+                        request,originalFields,originalNonce,approvedClient,receiptX,receiptY,statusX,statusY,
+                        lastJournalRevision,now,now,out receipt);
+                sequence.BindTerminalReceiptDigest(receipt,receipt.EvidenceSha256,lastJournalRevision);
+                return frame;
+            } catch {
+                receiptSigningAttempted=true;
+                throw;
+            }
+        }
+
         internal long CompleteVerified(byte[] evidence,Func<Binding,byte[],bool> verify)
         {
             BeginTerminalAttempt();
@@ -1226,6 +1336,18 @@ internal sealed class ViaLocalImmediateActionRequestV2
         ReceiptSha256=receipt; IssuedUnixMs=issuedUnixMs;
     }
 
+    // The supplied identity is obtained by the native receiver from the
+    // retained kernel pipe peer and independently approved binary pins.
+    // This is a consistency veto, not an authentication or admission API.
+    internal void RequireAuthenticatedPeer(int actualPid,int actualSession,long actualCreation,
+        string approvedClient,string approvedNative,string approvedEngine)
+    {
+        ViaLocalImmediateActionSequenceGuard.Validate(this);
+        if(Pid!=actualPid||Session!=actualSession||ProcessCreationFiletime!=actualCreation||
+            ClientSha256!=approvedClient||NativeSha256!=approvedNative||EngineSha256!=approvedEngine)
+            throw new InvalidOperationException("IMMEDIATE_V2_AUTHENTICATED_PEER_BINDING");
+    }
+
     internal const int MaxFrame = 4096;
     static readonly System.Text.RegularExpressions.Regex WireField =
         new System.Text.RegularExpressions.Regex(@"\A *""([a-z0-9_]+)"" *: *(?:""([A-Za-z0-9._-]*)""|([0-9]+)) *\z",
@@ -1424,6 +1546,14 @@ internal sealed class ViaLocalImmediateActionSequenceGuard
     // The authenticated producer supplies the verified receipt and its exact
     // protocol digest only after durable terminal read-back. This consistency
     // veto does not authenticate the signature, prove an effect or grant an action.
+    internal void RequirePendingTerminalRequest(ViaLocalImmediateActionRequestV2 request)
+    {
+        lock(gate) {
+            if(request==null||!Object.ReferenceEquals(tryOnce,request)||after!=null||terminalReceiptDigest!=null)
+                throw new InvalidOperationException("IMMEDIATE_V2_TERMINAL_REQUEST_NOT_PENDING");
+        }
+    }
+
     internal void BindTerminalReceiptDigest(ViaLocalImmediateActionReceiptV2 receipt,
         string receiptSha256,long lastJournalRevision)
     {

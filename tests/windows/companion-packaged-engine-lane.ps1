@@ -282,6 +282,29 @@ try {
     $verifyEffect=$effectType.GetMethod('Verify',[Reflection.BindingFlags]'Static,NonPublic,Public')
     $retainedFields=[string[]]@($prepared.binding.activation_fields.Values)
     $retainedNonce=[string]$prepared.binding.native_nonce
+
+    # Construct the completed V2 receipt from the original packaged producer,
+    # before releasing its actual engine lane. No signing or external action.
+    $requestType=$assembly.GetType('ViaLocalImmediateActionRequestV2',$true)
+    $receiptRequest=New-Internal $requestType ([object[]]@(
+      'via.companion.local-action.immediate-request.v2','TRY_ONCE',('d'*64),
+      $fields.action_id,[int]1,$sealed.payload_sha256,$sealed.target_sha256,$sealed.context_sha256,
+      $retainedNonce,[int]$PID,[int]$sessionId,[long]134000000000000000,
+      $fields.client_sha256,$fields.native_sha256,$fields.engine_sha256,[long]8,'',[long]$started
+    ))
+    $prepareReceipt=Get-MethodExact $producerType 'PrepareCompletedImmediateReceipt'
+    $receiptArgs=New-Object 'object[]' 5
+    $receiptArgs[0]=$receiptRequest;$receiptArgs[1]=$retainedFields;$receiptArgs[2]=$retainedNonce
+    $receiptArgs[3]=[long]1;$receiptArgs[4]=[long]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
+    $durableReceipt=Invoke-Internal $prepareReceipt $actualProducer $receiptArgs
+    $receiptType=$durableReceipt.GetType()
+    Assert-True ($receiptType.GetField('Outcome',$flags).GetValue($durableReceipt) -ceq 'completed' -and
+      $receiptType.GetField('Revision',$flags).GetValue($durableReceipt) -eq 2) 'PACKAGED_V2_DURABLE_COMPLETED_RECEIPT'
+    $evidenceHash=$receiptType.GetField('EvidenceSha256',$flags).GetValue($durableReceipt)
+    Assert-True ($evidenceHash -cmatch '^[0-9a-f]{64}$' -and
+      $receiptType.GetField('EffectSha256',$flags).GetValue($durableReceipt) -ceq $evidenceHash) 'PACKAGED_V2_RECEIPT_EFFECT_DIGEST'
+    Assert-True ((Invoke-Internal $next $preparedJournal ([object[]]@($lease))) -eq 3) 'PACKAGED_V2_RECEIPT_READBACK_NO_REVISION_WRITE'
+
     $fixtureVerifier={
       param($candidate)
       $verifyArgs=New-Object 'object[]' 3

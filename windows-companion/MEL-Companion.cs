@@ -4556,6 +4556,54 @@ internal sealed class ViaLocalStatusIpc : IDisposable
                 EnginePreviewTokenMatches(pipe,sid)&&BinaryHash(peer.MainModule.FileName)==hash;
         }catch{return false;}
     }
+    // Inbound V2 frame receiver only. No listener registration, action
+    // dispatch, signing, or admission. The caller owns the connected pipe
+    // and retains the returned peer through its independently authorized
+    // exchange. Pins must originate from the trusted native scope.
+    internal static ViaLocalImmediateActionRequestV2 ReadAuthenticatedImmediateRequest(
+        System.IO.Pipes.NamedPipeServerStream pipe,Stopwatch clock,string approvedSid,int approvedSession,
+        string approvedClient,string approvedNative,string approvedEngine,out Process authenticatedPeer)
+    {
+        authenticatedPeer=null;
+        if(pipe==null||clock==null||!pipe.IsConnected||approvedSession<=0||String.IsNullOrEmpty(approvedSid))
+            throw new InvalidOperationException("IMMEDIATE_V2_PEER_SCOPE");
+        uint id,session;
+        if(!GetNamedPipeClientProcessId(pipe.SafePipeHandle,out id)||id==0||id>Int32.MaxValue||
+            !ProcessIdToSessionId(id,out session)||session!=(uint)approvedSession)
+            throw new InvalidOperationException("IMMEDIATE_V2_PEER_SESSION");
+        // The client must write before the kernel impersonation check.
+        byte[] frame;
+        using(var bytes=new MemoryStream()) {
+            var one=new byte[1];
+            bool complete=false;
+            for(int i=0;i<ViaLocalImmediateActionRequestV2.MaxFrame;i++) {
+                if(clock.ElapsedMilliseconds>=5000)throw new TimeoutException("IMMEDIATE_V2_FRAME_TIMEOUT");
+                var read=pipe.BeginRead(one,0,1,null,null);
+                WaitPreviewIo(read,clock);
+                if(pipe.EndRead(read)!=1)throw new EndOfStreamException("IMMEDIATE_V2_FRAME_EOF");
+                bytes.WriteByte(one[0]);
+                if(one[0]==10){complete=true;break;}
+                if(one[0]<32||one[0]>126)throw new InvalidDataException("IMMEDIATE_V2_FRAME_ASCII");
+            }
+            if(!complete)throw new InvalidDataException("IMMEDIATE_V2_FRAME_OVERSIZE");
+            frame=bytes.ToArray();
+        }
+        var request=ViaLocalImmediateActionRequestV2.ParseFrame(frame);
+        var peer=OpenObservationClientPeer(pipe,approvedSid,approvedSession);
+        if(peer==null)throw new InvalidOperationException("IMMEDIATE_V2_PEER_AUTHENTICATION");
+        try {
+            long created=peer.StartTime.ToUniversalTime().ToFileTimeUtc();
+            if(peer.Id!=(int)id||
+                !ObservationClientStillMatches(pipe,peer,created,approvedSid,approvedSession,approvedClient)||
+                clock.ElapsedMilliseconds>=5000)
+                throw new InvalidOperationException("IMMEDIATE_V2_PEER_CHANGED");
+            request.RequireAuthenticatedPeer(peer.Id,approvedSession,created,
+                approvedClient,approvedNative,approvedEngine);
+            authenticatedPeer=peer;
+            return request;
+        } catch { peer.Dispose();throw; }
+    }
+
     void Loop()
     {
         while(!stopping.WaitOne(0)) {

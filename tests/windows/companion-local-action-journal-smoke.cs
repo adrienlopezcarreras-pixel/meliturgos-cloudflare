@@ -121,6 +121,21 @@ internal static class ViaLocalActionJournalSmoke
             ViaLocalImmediateActionRequestV2.PipeName!=@"\\.\pipe\VIA.Companion.LocalActionReceipt.v1",
             "IMMEDIATE_V2_PIPE_DEDICATED");
         Check(parsed.Phase=="BEFORE"&&parsed.Challenge==before.Challenge,"IMMEDIATE_V2_WIRE_ROUNDTRIP");
+
+        parsed.RequireAuthenticatedPeer(42,1,134000000000000000L,H('4'),H('5'),H('6'));
+        Check(true,"IMMEDIATE_V2_AUTHENTICATED_PEER_BINDING_MATCH");
+        Reject(()=>parsed.RequireAuthenticatedPeer(43,1,134000000000000000L,H('4'),H('5'),H('6')),
+            "IMMEDIATE_V2_AUTHENTICATED_PID_MISMATCH");
+        Reject(()=>parsed.RequireAuthenticatedPeer(42,2,134000000000000000L,H('4'),H('5'),H('6')),
+            "IMMEDIATE_V2_AUTHENTICATED_SESSION_MISMATCH");
+        Reject(()=>parsed.RequireAuthenticatedPeer(42,1,134000000000000001L,H('4'),H('5'),H('6')),
+            "IMMEDIATE_V2_AUTHENTICATED_CREATION_MISMATCH");
+        Reject(()=>parsed.RequireAuthenticatedPeer(42,1,134000000000000000L,H('9'),H('5'),H('6')),
+            "IMMEDIATE_V2_AUTHENTICATED_CLIENT_PIN_MISMATCH");
+        Reject(()=>parsed.RequireAuthenticatedPeer(42,1,134000000000000000L,H('4'),H('9'),H('6')),
+            "IMMEDIATE_V2_AUTHENTICATED_NATIVE_PIN_MISMATCH");
+        Reject(()=>parsed.RequireAuthenticatedPeer(42,1,134000000000000000L,H('4'),H('5'),H('9')),
+            "IMMEDIATE_V2_AUTHENTICATED_ENGINE_PIN_MISMATCH");
         string wire=Encoding.ASCII.GetString(beforeFrame);
         Reject(()=>ViaLocalImmediateActionRequestV2.ParseFrame(Encoding.ASCII.GetBytes(wire.Replace("\"phase\":\"BEFORE\"","\"phase\":\"BEFORE\",\"phase\":\"BEFORE\""))),"IMMEDIATE_V2_WIRE_DUPLICATE");
         Reject(()=>ViaLocalImmediateActionRequestV2.ParseFrame(Encoding.ASCII.GetBytes(wire.Replace("}\n",",\"command\":\"x\"}\n"))),"IMMEDIATE_V2_WIRE_UNKNOWN_FIELD");
@@ -138,6 +153,7 @@ internal static class ViaLocalActionJournalSmoke
         Check(guard.CurrentPhase=="","IMMEDIATE_V2_SEQUENCE_REJECT_NO_ADVANCE");
         guard.Accept(before);
         Check(guard.CurrentPhase=="BEFORE","IMMEDIATE_V2_SEQUENCE_BEFORE");
+        Reject(()=>guard.RequirePendingTerminalRequest(attempt),"IMMEDIATE_V2_SIGN_PENDING_BEFORE_TRY_REFUSED");
         var terminalFixture=ImmediateTerminalFixture(ImmediateRequest("TRY_ONCE",new string('b',32),8,"",now-2000),now-1500);
         Reject(()=>guard.BindTerminalReceiptDigest(terminalFixture,H('7'),10),"IMMEDIATE_V2_TERMINAL_BIND_BEFORE_TRY_REFUSED");
         var rebound=ImmediateRequest("TRY_ONCE",new string('b',32),8,"",now-2000);
@@ -160,6 +176,10 @@ internal static class ViaLocalActionJournalSmoke
         foreach(var worker in workers)worker.Join();
         Check(wins==1,"IMMEDIATE_V2_SEQUENCE_CONCURRENT_TRY_ONCE_SINGLE_WINNER");
         Check(guard.CurrentPhase=="TRY_ONCE","IMMEDIATE_V2_SEQUENCE_TRY_ONCE");
+        guard.RequirePendingTerminalRequest(attempt);
+        Check(true,"IMMEDIATE_V2_SIGN_PENDING_ORIGINAL_REQUEST");
+        Reject(()=>guard.RequirePendingTerminalRequest(ImmediateRequest("TRY_ONCE",new string('b',32),8,"",now-2000)),
+            "IMMEDIATE_V2_SIGN_PENDING_RECONSTRUCTED_REQUEST_REFUSED");
 
         var wrongNonce=ImmediateRequest("AFTER",new string('d',32),8,H('7'),now-1000);
         Reject(()=>guard.Accept(wrongNonce),"IMMEDIATE_V2_SEQUENCE_REJECT_NONCE_REBIND");
@@ -189,6 +209,7 @@ internal static class ViaLocalActionJournalSmoke
             "IMMEDIATE_V2_TERMINAL_EVIDENCE_DIGEST_MISMATCH_REFUSED");
         Check(guard.CurrentPhase=="TRY_ONCE","IMMEDIATE_V2_TERMINAL_EVIDENCE_MISMATCH_NO_ADVANCE");
         guard.BindTerminalReceiptDigest(terminalFixture,H('7'),10);
+        Reject(()=>guard.RequirePendingTerminalRequest(attempt),"IMMEDIATE_V2_SIGN_PENDING_ALREADY_BOUND_REFUSED");
         Reject(()=>guard.BindTerminalReceiptDigest(terminalFixture,H('8'),10),"IMMEDIATE_V2_TERMINAL_REBIND_REFUSED");
         Reject(()=>guard.Accept(ImmediateRequest("AFTER",new string('b',32),8,H('7'),now-1700)),
             "IMMEDIATE_V2_AFTER_PRECEDES_TERMINAL_REFUSED");
@@ -537,6 +558,83 @@ internal static class ViaLocalActionJournalSmoke
             string effectSnapshot=Snapshot(effectDir);
             var effectHistory=effectJournal.ReadVerifiedPreparedTerminal(engineFields,p.Nonce,q,b.NativeHash,b.EngineHash,x=>ViaLocalActivationEffect.Verify(x,engineFields,p.Nonce));
             Check(effectHistory.Revision==2&&Convert.ToBase64String(effectHistory.CopyEvidence())==Convert.ToBase64String(effectBytes),"V2_EFFECT_DURABLE_HISTORICAL_VERIFY");
+
+            var receiptRequest=new ViaLocalImmediateActionRequestV2(ViaLocalImmediateActionRequestV2.ProtocolName,
+                "TRY_ONCE",H('d'),b.ActionId,1,b.PayloadHash,b.TargetHash,b.ContextHash,p.Nonce,
+                77,1,134000000000000000L,p.ClientHash,b.NativeHash,b.EngineHash,8,"",1796820000100L);
+            var durableReceipt=effect.PrepareCompletedImmediateReceipt(receiptRequest,engineFields,p.Nonce,1,1796820000500L);
+            Check(durableReceipt.Outcome=="completed"&&!durableReceipt.NeverAdmitted&&
+                durableReceipt.Revision==2&&durableReceipt.EvidenceSha256==effectHistory.EvidenceHash&&
+                durableReceipt.EffectSha256==effectHistory.EvidenceHash&&durableReceipt.Challenge==receiptRequest.Challenge&&
+                durableReceipt.Pid==77&&durableReceipt.ClientSha256==p.ClientHash,"V2_DURABLE_RECEIPT_EXACT_EFFECT_AND_PEER");
+            Reject(()=>admitted.PrepareCompletedImmediateReceipt(receiptRequest,engineFields,p.Nonce,1,1796820000500L),
+                "V2_DURABLE_RECEIPT_UNTYPED_EFFECT_REFUSED");
+            Reject(()=>denied.PrepareCompletedImmediateReceipt(receiptRequest,engineFields,p.Nonce,1,1796820000500L),
+                "V2_DURABLE_RECEIPT_PENDING_REFUSED");
+            Reject(()=>effect.PrepareCompletedImmediateReceipt(receiptRequest,engineFields,p.Nonce,2,1796820000500L),
+                "V2_DURABLE_RECEIPT_STALE_REVISION_REFUSED");
+            Reject(()=>effect.PrepareCompletedImmediateReceipt(receiptRequest,engineFields,new string('9',32),1,1796820000500L),
+                "V2_DURABLE_RECEIPT_NONCE_SUBSTITUTION_REFUSED");
+            Reject(()=>effect.PrepareCompletedImmediateReceipt(receiptRequest,engineFields,p.Nonce,1,1796820000300L),
+                "V2_DURABLE_RECEIPT_PRECEDES_OBSERVATION_REFUSED");
+            var mismatchedReceiptRequest=new ViaLocalImmediateActionRequestV2(receiptRequest.Protocol,
+                receiptRequest.Phase,receiptRequest.Challenge,receiptRequest.ActionId,1,receiptRequest.PayloadSha256,
+                receiptRequest.TargetSha256,receiptRequest.ContextSha256,receiptRequest.NativeNonce,77,1,
+                receiptRequest.ProcessCreationFiletime,H('9'),receiptRequest.NativeSha256,receiptRequest.EngineSha256,8,"",1796820000100L);
+            Reject(()=>effect.PrepareCompletedImmediateReceipt(mismatchedReceiptRequest,engineFields,p.Nonce,1,1796820000500L),
+                "V2_DURABLE_RECEIPT_CLIENT_SUBSTITUTION_REFUSED");
+
+            var wrongConsentReceiptRequest=new ViaLocalImmediateActionRequestV2(receiptRequest.Protocol,
+                receiptRequest.Phase,receiptRequest.Challenge,receiptRequest.ActionId,1,receiptRequest.PayloadSha256,
+                receiptRequest.TargetSha256,receiptRequest.ContextSha256,receiptRequest.NativeNonce,77,1,
+                receiptRequest.ProcessCreationFiletime,p.ClientHash,receiptRequest.NativeSha256,receiptRequest.EngineSha256,9,"",1796820000100L);
+            Reject(()=>effect.PrepareCompletedImmediateReceipt(wrongConsentReceiptRequest,engineFields,p.Nonce,1,1796820000500L),
+                "V2_DURABLE_RECEIPT_CONSENT_REVISION_REFUSED");
+            bool wrongReceiptThread=false;
+            var receiptThread=new Thread(new ThreadStart(delegate {
+                try { effect.PrepareCompletedImmediateReceipt(receiptRequest,engineFields,p.Nonce,1,1796820000500L); }
+                catch(InvalidOperationException) { wrongReceiptThread=true; }
+            }));
+            receiptThread.Start();receiptThread.Join();
+            Check(wrongReceiptThread,"V2_DURABLE_RECEIPT_WRONG_THREAD_REFUSED");
+            Check(effectSnapshot==Snapshot(effectDir),"V2_DURABLE_RECEIPT_READ_ONLY");
+
+            string signFixtureName="VIA.DurableReceipt.Fixture."+Guid.NewGuid().ToString("N");
+            var signParameters=new CngKeyCreationParameters {
+                Provider=CngProvider.MicrosoftSoftwareKeyStorageProvider,
+                ExportPolicy=CngExportPolicies.None,KeyUsage=CngKeyUsages.Signing
+            };
+            using(var signFixture=CngKey.Create(CngAlgorithm.ECDsaP256,signFixtureName,signParameters)) {
+                try {
+                    byte[] pub=signFixture.Export(CngKeyBlobFormat.EccPublicBlob);
+                    string sx=BitConverter.ToString(pub,8,32).Replace("-","").ToLowerInvariant();
+                    string sy=BitConverter.ToString(pub,40,32).Replace("-","").ToLowerInvariant();
+                    ViaLocalImmediateActionReceiptV2 signedReceipt=null;
+                    Reject(()=>admitted.SignCompletedImmediateReceiptWithKey(signFixture,signFixtureName,
+                        receiptRequest,engineFields,p.Nonce,p.ClientHash,sx,sy,H('7'),H('8'),1,
+                        1796820000500L,1796820000500L,out signedReceipt),"V2_SIGN_DURABLE_UNTYPED_REFUSED");
+                    Check(signedReceipt==null,"V2_SIGN_REFUSAL_NO_RECEIPT");
+                    byte[] signedFrame=effect.SignCompletedImmediateReceiptWithKey(signFixture,signFixtureName,
+                        receiptRequest,engineFields,p.Nonce,p.ClientHash,sx,sy,H('7'),H('8'),1,
+                        1796820000500L,1796820000500L,out signedReceipt);
+                    string wire=Encoding.ASCII.GetString(signedFrame);
+                    string sigHex=wire.Substring(wire.IndexOf("\"signature\":\"",StringComparison.Ordinal)+13,128);
+                    byte[] sigBytes=new byte[64];
+                    for(int signatureIndex=0;signatureIndex<sigBytes.Length;signatureIndex++)
+                        sigBytes[signatureIndex]=Convert.ToByte(sigHex.Substring(signatureIndex*2,2),16);
+                    using(var pubKey=CngKey.Import(pub,CngKeyBlobFormat.EccPublicBlob))
+                    using(var verifierKey=new ECDsaCng(pubKey))
+                        Check(signedReceipt.EvidenceSha256==effectHistory.EvidenceHash&&
+                            verifierKey.VerifyHash(ViaLocalActionReceiptContract.Digest(signedReceipt.Canonical(1)),sigBytes),
+                            "V2_SIGN_DURABLE_EXACT_SIGNATURE");
+                    Reject(()=>effect.SignCompletedImmediateReceiptWithKey(signFixture,signFixtureName,
+                        receiptRequest,engineFields,p.Nonce,p.ClientHash,sx,sy,H('7'),H('8'),1,
+                        1796820000500L,1796820000500L,out signedReceipt),"V2_SIGN_DURABLE_SECOND_ATTEMPT_REFUSED");
+                    Check(effectSnapshot==Snapshot(effectDir),"V2_SIGN_DURABLE_NO_JOURNAL_WRITE");
+                } finally { signFixture.Delete(); }
+            }
+
+
             Reject(()=>effect.CompleteObservedActivation(engineFields,p.Nonce,1796820000200L,after),"V2_EFFECT_SECOND_TERMINAL_REFUSED");
             Check(effectSnapshot==Snapshot(effectDir),"V2_EFFECT_HISTORICAL_NO_WRITE");
             // Actual create-only DPAPI fixture in the original lane directory.
