@@ -1,6 +1,6 @@
 import {writePasters,readPasters,PASTERS_MAX_RAW_BYTES} from './shardvault-pasters-adapter.js';
 import { buildShardVaultMemoryPayload } from './shardvault-memory-export.js';
-import { discoverAutonomousRepositories, invalidateRepresentativeProof } from './autonomous-repositories.js';
+import { discoverAutonomousRepositories, invalidateRepresentativeProof, boundedProbeBatch } from './autonomous-repositories.js';
 import { D1GitHubActionRelayStore } from '../platform/github-action-relay.js';
 import { allowCodeEndpointForShard } from './shardvault-code-target-policy.js';
 import { readAuthoritativeGitHubMirror } from './github-mirror-authoritative.js';
@@ -2308,9 +2308,7 @@ export async function searchAutonomousShardVaultRepositories(env,{maxNewEndpoint
       const activeIds=new Set(active.map(e=>e.id));
       const validatedPool=(await readValidatedExternalEndpoints(env,qualificationBytes))
         .filter(e=>!activeIds.has(e.id));
-      const validatedOffset=Math.max(0,Math.trunc(Number(probeOffset)||0));
-      const validated=validatedPool
-        .slice(validatedOffset,validatedOffset+boundedMaxNew);
+      const validated=boundedProbeBatch(validatedPool,boundedMaxNew,probeOffset);
       if(validated.length){
         try{
           const promoted=await promoteExternalEndpointWithExistingShard(env,c,last,validated[0]);

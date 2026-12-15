@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readDiscoveredCandidateCache,writeDiscoveredCandidateCache,__autonomousTest} from '../src/continuity/autonomous-repositories.js';
+import {readDiscoveredCandidateCache,writeDiscoveredCandidateCache,__autonomousTest,boundedProbeBatch} from '../src/continuity/autonomous-repositories.js';
 const master=new Uint8Array(32).fill(7),vault='cache-test';
 const candidate={id:'external-test',source:'https://feed.example.test/feed',urlTemplate:'https://storage.example.test/{objectId}',policyUrl:'https://storage.example.test/policy',method:'PUT',maxBytes:65536,expectedRetentionDays:120,policyReviewedAt:new Date().toISOString(),authMode:'none',anonymousWriteDeclared:true,publicReadDeclared:true,automationAllowedDeclared:true,freeDeclared:true,writeProbeAllowed:true,representativeVerifiedAt:new Date().toISOString(),representativeBytes:65536};
 function fixture(){let stored;return {env:{MEDIA_BUCKET:{async put(_k,v){stored=v;},async get(){return stored?{size:stored.length,text:async()=>stored}:null;}}},mutate(fn){stored=JSON.stringify(fn(JSON.parse(stored)));}};}
@@ -46,4 +46,16 @@ test('unrestricted generations rotate a larger probe pool without raising its bu
  assert.deepEqual([...new Set([...batch(pool,14,0,1,true),...second])].sort((a,b)=>a-b),pool);
  assert.deepEqual(batch(pool,4,3,7,false),pool.slice(3,7));
  assert.deepEqual(batch(pool.slice(0,3),14,0,5,true),pool.slice(0,3));
+});
+
+test('bounded cursors cover every eligible provider even after catalogue growth or exclusion',()=>{
+ const full=Array.from({length:21},(_,i)=>i);
+ const pool=full.filter(i=>i>=5);
+ const covered=Array.from({length:pool.length},(_,i)=>boundedProbeBatch(pool,1,500000+i)[0]);
+ assert.deepEqual([...new Set(covered)].sort((a,b)=>a-b),pool);
+ assert.deepEqual(boundedProbeBatch(pool,3,15),[20,5,6]);
+ assert.deepEqual(boundedProbeBatch(pool,99,15).length,pool.length);
+ assert.deepEqual(boundedProbeBatch([],1,500000),[]);
+ assert.deepEqual(boundedProbeBatch(pool,1,-1),[5]);
+ assert.deepEqual(boundedProbeBatch(pool,1,Infinity),[5]);
 });
