@@ -1784,7 +1784,7 @@ jobs:
             curl --fail --show-error --silent --max-time 30 \
               --header "$AUTH" \
               --output "$STATE_FILE" \
-              "$BASE_URL/api/gen2/autonomy/state?view=launch"
+              "$BASE_URL/api/gen2/autonomy/state?view=launch" || return $?
             node - "$STATE_FILE" <<'NODE'
           const fs=require('fs');
           const d=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
