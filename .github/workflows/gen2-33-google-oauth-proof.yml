@@ -73,7 +73,7 @@ jobs:
             > oauth-table.raw.json
           if grep -q 'mel_oauth_tokens' oauth-table.raw.json; then
             npx wrangler d1 execute DB --remote --json \
-              --command "SELECT connector_id,COUNT(*) AS token_rows,MAX(updated_at) AS updated_at FROM mel_oauth_tokens WHERE connector_id IN ('gmail','google-calendar','google-tasks','google-drive','google-contacts') GROUP BY connector_id ORDER BY connector_id" \
+              --command "SELECT connector_id,COUNT(*) AS token_rows,MAX(updated_at) AS updated_at FROM mel_oauth_tokens WHERE connector_id IN ('gmail','google-calendar','google-tasks','google-drive','google-contacts','oauth-app-google') GROUP BY connector_id ORDER BY connector_id" \
               > oauth-token-metadata.raw.json
           else
             printf '[]\n' > oauth-token-metadata.raw.json
@@ -146,6 +146,7 @@ jobs:
           }
 
           oauth_app_ready = secret_presence['GOOGLE_OAUTH_CLIENT_ID'] and secret_presence['GOOGLE_OAUTH_CLIENT_SECRET']
+          stored_app_config_present = tokens.get('oauth-app-google', {}).get('present', False)
           dedicated_vault_crypto_ready = secret_presence['MEL_OAUTH_ENCRYPTION_KEY_ID'] and secret_presence['MEL_OAUTH_ENCRYPTION_KEY_B64']
           backup_vault_crypto_ready = secret_presence['MEL_BACKUP_ENCRYPTION_KEY_ID'] and secret_presence['MEL_BACKUP_ENCRYPTION_KEY_B64']
           vault_crypto_ready = dedicated_vault_crypto_ready or backup_vault_crypto_ready
@@ -154,7 +155,7 @@ jobs:
           connected_count = sum(1 for row in connectors.values() if row['present'])
           shared_google_grant_present = connected_count >= 1
 
-          if not oauth_app_ready:
+          if not oauth_app_ready and not stored_app_config_present:
               status = 'BLOCKED_HUMAN_OAUTH_APP_CREDENTIALS_MISSING'
           elif not vault_crypto_ready:
               status = 'BLOCKED_CONFIGURATION_OAUTH_VAULT_KEY_MISSING'
@@ -162,6 +163,8 @@ jobs:
               status = 'BLOCKED_CONFIGURATION_OAUTH_VAULT_TABLE_MISSING'
           elif not shared_google_grant_present:
               status = 'BLOCKED_HUMAN_GOOGLE_CONSENT_INCOMPLETE'
+          elif not oauth_app_ready and stored_app_config_present:
+              status = 'STORED_APP_CONFIG_PRESENT_REQUIRES_RUNTIME_PROBE'
           else:
               status = 'READY_FOR_LIVE_GOOGLE_API_PROBES'
 
@@ -171,6 +174,9 @@ jobs:
               'source_sha': os.environ.get('GITHUB_SHA'),
               'status': status,
               'oauth_app_ready': oauth_app_ready,
+              'stored_app_config_present': stored_app_config_present,
+              'stored_app_config_verified': False,
+              'live_api_probe_performed': False,
               'vault_crypto_ready': vault_crypto_ready,
               'vault_crypto_source': vault_crypto_source,
               'dedicated_vault_crypto_ready': dedicated_vault_crypto_ready,
