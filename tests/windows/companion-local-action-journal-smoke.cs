@@ -48,6 +48,270 @@ internal static class ViaLocalActionJournalSmoke
     }
 
 
+
+    static ViaLocalImmediateActionRequestV2 ImmediateRequest(string phase,string nonce,long revision,string receipt,long issued)
+    {
+        return new ViaLocalImmediateActionRequestV2(
+            ViaLocalImmediateActionRequestV2.ProtocolName,phase,H('c'),H('a'),1,H('1'),H('2'),H('3'),
+            nonce,42,1,134000000000000000L,H('4'),H('5'),H('6'),revision,receipt,issued);
+    }
+
+    static void RunImmediateActionSequenceGuard()
+    {
+        long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var guard=new ViaLocalImmediateActionSequenceGuard();
+        var before=ImmediateRequest("BEFORE","",0,"",now-3000);
+        byte[] beforeFrame=before.EncodeFrame();
+        var parsed=ViaLocalImmediateActionRequestV2.ParseFrame(beforeFrame);
+        var joined=new byte[beforeFrame.Length+3];
+        Array.Copy(beforeFrame,joined,beforeFrame.Length);
+        joined[beforeFrame.Length]=(byte)'x';joined[beforeFrame.Length+1]=10;joined[beforeFrame.Length+2]=10;
+        using(var stream=new System.IO.MemoryStream(joined)) {
+            byte[] one=ViaLocalImmediateActionRequestV2.ReadFrame(stream,ViaLocalImmediateActionRequestV2.MaxFrame);
+            Check(System.Linq.Enumerable.SequenceEqual(one,beforeFrame),"IMMEDIATE_V2_READ_ONE_FRAME");
+            Check(stream.Position==beforeFrame.Length&&stream.ReadByte()==(byte)'x',
+                "IMMEDIATE_V2_READ_NO_AHEAD");
+        }
+        using(var truncated=new System.IO.MemoryStream(new byte[]{(byte)'{',(byte)'}'}))
+            Reject(()=>ViaLocalImmediateActionRequestV2.ReadFrame(truncated,16),"IMMEDIATE_V2_READ_TRUNCATED");
+        using(var empty=new System.IO.MemoryStream(new byte[]{10}))
+            Reject(()=>ViaLocalImmediateActionRequestV2.ReadFrame(empty,16),"IMMEDIATE_V2_READ_EMPTY");
+        using(var overStream=new System.IO.MemoryStream(new byte[]{(byte)'a',(byte)'b',(byte)'c',(byte)'d',10}))
+            Reject(()=>ViaLocalImmediateActionRequestV2.ReadFrame(overStream,4),"IMMEDIATE_V2_READ_OVERSIZE");
+        Check(ViaLocalImmediateActionRequestV2.PipeName==@"\\.\pipe\VIA.Companion.ImmediateActivation.v2"&&
+            ViaLocalImmediateActionRequestV2.PipeName!=@"\\.\pipe\VIA.Companion.LocalStatus.v1"&&
+            ViaLocalImmediateActionRequestV2.PipeName!=@"\\.\pipe\VIA.Companion.LocalActionReceipt.v1",
+            "IMMEDIATE_V2_PIPE_DEDICATED");
+        Check(parsed.Phase=="BEFORE"&&parsed.Challenge==before.Challenge,"IMMEDIATE_V2_WIRE_ROUNDTRIP");
+        string wire=Encoding.ASCII.GetString(beforeFrame);
+        Reject(()=>ViaLocalImmediateActionRequestV2.ParseFrame(Encoding.ASCII.GetBytes(wire.Replace("\"phase\":\"BEFORE\"","\"phase\":\"BEFORE\",\"phase\":\"BEFORE\""))),"IMMEDIATE_V2_WIRE_DUPLICATE");
+        Reject(()=>ViaLocalImmediateActionRequestV2.ParseFrame(Encoding.ASCII.GetBytes(wire.Replace("}\n",",\"command\":\"x\"}\n"))),"IMMEDIATE_V2_WIRE_UNKNOWN_FIELD");
+        Reject(()=>ViaLocalImmediateActionRequestV2.ParseFrame(Encoding.ASCII.GetBytes(wire.Replace("\"native_nonce\":\"\"","\"native_nonce\":null"))),"IMMEDIATE_V2_WIRE_NULL");
+        Reject(()=>ViaLocalImmediateActionRequestV2.ParseFrame(Encoding.ASCII.GetBytes(wire.Replace("\"attempt\":1","\"attempt\":\"1\""))),"IMMEDIATE_V2_WIRE_NUMBER_AS_STRING");
+        Reject(()=>ViaLocalImmediateActionRequestV2.ParseFrame(Encoding.ASCII.GetBytes(wire.Replace("\"attempt\":1","\"attempt\":01"))),"IMMEDIATE_V2_WIRE_NONCANONICAL_NUMBER");
+        Reject(()=>ViaLocalImmediateActionRequestV2.ParseFrame(Encoding.ASCII.GetBytes(wire.Replace("}\n","}\n{}\n"))),"IMMEDIATE_V2_WIRE_TRAILING_FRAME");
+        Reject(()=>ViaLocalImmediateActionRequestV2.ParseFrame(Encoding.ASCII.GetBytes(wire.Replace("\n","\r\n"))),"IMMEDIATE_V2_WIRE_CRLF");
+        Reject(()=>ViaLocalImmediateActionRequestV2.ParseFrame(Encoding.ASCII.GetBytes(wire.Substring(0,wire.Length-1))),"IMMEDIATE_V2_WIRE_MISSING_LF");
+        var over=new byte[4097];Array.Copy(beforeFrame,over,Math.Min(beforeFrame.Length,over.Length-1));over[over.Length-1]=10;
+        Reject(()=>ViaLocalImmediateActionRequestV2.ParseFrame(over),"IMMEDIATE_V2_WIRE_OVERSIZE");
+
+        var attempt=ImmediateRequest("TRY_ONCE",new string('b',32),8,"",now-2000);
+        Reject(()=>guard.Accept(attempt),"IMMEDIATE_V2_SEQUENCE_REJECT_TRY_BEFORE");
+        Check(guard.CurrentPhase=="","IMMEDIATE_V2_SEQUENCE_REJECT_NO_ADVANCE");
+        guard.Accept(before);
+        Check(guard.CurrentPhase=="BEFORE","IMMEDIATE_V2_SEQUENCE_BEFORE");
+        var rebound=ImmediateRequest("TRY_ONCE",new string('b',32),8,"",now-2000);
+        rebound=new ViaLocalImmediateActionRequestV2(rebound.Protocol,rebound.Phase,rebound.Challenge,rebound.ActionId,
+            rebound.Attempt,rebound.PayloadSha256,rebound.TargetSha256,H('9'),rebound.NativeNonce,rebound.Pid,
+            rebound.Session,rebound.ProcessCreationFiletime,rebound.ClientSha256,rebound.NativeSha256,
+            rebound.EngineSha256,rebound.ConsentRevision,rebound.ReceiptSha256,rebound.IssuedUnixMs);
+        Reject(()=>guard.Accept(rebound),"IMMEDIATE_V2_SEQUENCE_REJECT_CONTEXT_REBIND");
+        Check(guard.CurrentPhase=="BEFORE","IMMEDIATE_V2_SEQUENCE_REBIND_NO_ADVANCE");
+
+        int wins=0;
+        var workers=new System.Threading.Thread[32];
+        for(int i=0;i<workers.Length;i++) {
+            workers[i]=new System.Threading.Thread(new System.Threading.ThreadStart(delegate {
+                try { guard.Accept(attempt);System.Threading.Interlocked.Increment(ref wins); }
+                catch(InvalidOperationException) { }
+            }));
+            workers[i].Start();
+        }
+        foreach(var worker in workers)worker.Join();
+        Check(wins==1,"IMMEDIATE_V2_SEQUENCE_CONCURRENT_TRY_ONCE_SINGLE_WINNER");
+        Check(guard.CurrentPhase=="TRY_ONCE","IMMEDIATE_V2_SEQUENCE_TRY_ONCE");
+
+        var wrongNonce=ImmediateRequest("AFTER",new string('d',32),8,H('7'),now-1000);
+        Reject(()=>guard.Accept(wrongNonce),"IMMEDIATE_V2_SEQUENCE_REJECT_NONCE_REBIND");
+        var wrongRevision=ImmediateRequest("AFTER",new string('b',32),9,H('7'),now-1000);
+        Reject(()=>guard.Accept(wrongRevision),"IMMEDIATE_V2_SEQUENCE_REJECT_REVISION_REBIND");
+        Check(guard.CurrentPhase=="TRY_ONCE","IMMEDIATE_V2_SEQUENCE_AFTER_REJECTIONS_NO_ADVANCE");
+        var after=ImmediateRequest("AFTER",new string('b',32),8,H('7'),now-1000);
+        guard.Accept(after);
+        Check(guard.CurrentPhase=="AFTER","IMMEDIATE_V2_SEQUENCE_AFTER");
+        Reject(()=>guard.Accept(after),"IMMEDIATE_V2_SEQUENCE_REJECT_DUPLICATE_AFTER");
+        Check(guard.CurrentPhase=="AFTER","IMMEDIATE_V2_SEQUENCE_TERMINAL_STABLE");
+
+        var stale=new ViaLocalImmediateActionSequenceGuard();
+        Reject(()=>stale.Accept(ImmediateRequest("BEFORE","",0,"",now-10000)),"IMMEDIATE_V2_SEQUENCE_STALE_REQUEST");
+        Check(stale.CurrentPhase=="","IMMEDIATE_V2_SEQUENCE_STALE_NO_ADVANCE");
+    }
+
+
+    static void RunImmediateActionReceiptEncoder()
+    {
+        const long issued=1796820000000L;
+        var completed=new ViaLocalImmediateActionReceiptV2(H('a'),H('b'),1,H('c'),H('d'),H('e'),
+            new string('f',32),"completed",false,H('1'),H('2'),8,42,1,134000000000000000L,
+            H('3'),H('4'),H('5'),"LOCAL_ONLY",issued);
+        byte[] canonical=completed.Canonical(7);
+        string[] fields=Encoding.ASCII.GetString(canonical).Split('\n');
+        Check(fields.Length==22&&fields[0]==ViaLocalImmediateActionReceiptV2.ProtocolName&&
+            fields[8]=="completed"&&fields[9]=="false"&&fields[10]==H('1')&&fields[11]==H('2')&&
+            fields[12]=="8"&&fields[20]==issued.ToString(System.Globalization.CultureInfo.InvariantCulture)&&fields[21]=="",
+            "IMMEDIATE_V2_RECEIPT_CANONICAL_FIELD_ORDER");
+        using(var sha=System.Security.Cryptography.SHA256.Create()) {
+            string digest=BitConverter.ToString(sha.ComputeHash(canonical)).Replace("-","").ToLowerInvariant();
+            Check(digest=="690c930e0723ed0c4d5d57d4aad3a84ae59da821a0b59ad2f2877b1315b8ca45",
+                "IMMEDIATE_V2_RECEIPT_GO_CSHARP_GOLDEN_SHA256");
+        }
+        byte[] signature=new byte[64];for(int i=0;i<signature.Length;i++)signature[i]=(byte)i;
+        byte[] frame=completed.Encode(signature,7);
+        string wire=Encoding.ASCII.GetString(frame);
+        Check(wire.StartsWith("{\"protocol\":\""+ViaLocalImmediateActionReceiptV2.ProtocolName+"\",",StringComparison.Ordinal)&&
+            wire.Contains("\"never_admitted\":false")&&wire.Contains("\"signature\":\""+BitConverter.ToString(signature).Replace("-","").ToLowerInvariant()+"\"}\n"),
+            "IMMEDIATE_V2_RECEIPT_EXACT_WIRE_P1363");
+
+        foreach(string outcome in new[]{"busy","unavailable","denied"}) {
+            var notAdmitted=new ViaLocalImmediateActionReceiptV2(H('a'),H('b'),1,H('c'),H('d'),H('e'),
+                new string('f',32),outcome,true,H('1'),"",8,42,1,134000000000000000L,
+                H('3'),H('4'),H('5'),"LOCAL_ONLY",issued);
+            Check(notAdmitted.Canonical(7).Length>0,"IMMEDIATE_V2_RECEIPT_"+outcome.ToUpperInvariant());
+        }
+        Reject(()=>completed.Canonical(8),"IMMEDIATE_V2_RECEIPT_REVISION_NOT_ADVANCED");
+        var missingEffect=new ViaLocalImmediateActionReceiptV2(H('a'),H('b'),1,H('c'),H('d'),H('e'),
+            new string('f',32),"completed",false,H('1'),"",8,42,1,134000000000000000L,
+            H('3'),H('4'),H('5'),"LOCAL_ONLY",issued);
+        Reject(()=>missingEffect.Canonical(7),"IMMEDIATE_V2_RECEIPT_COMPLETED_REQUIRES_EFFECT");
+        var falseBusy=new ViaLocalImmediateActionReceiptV2(H('a'),H('b'),1,H('c'),H('d'),H('e'),
+            new string('f',32),"busy",false,H('1'),"",8,42,1,134000000000000000L,
+            H('3'),H('4'),H('5'),"LOCAL_ONLY",issued);
+        Reject(()=>falseBusy.Canonical(7),"IMMEDIATE_V2_RECEIPT_BUSY_REQUIRES_NEVER_ADMITTED");
+        Reject(()=>completed.Encode(new byte[63],7),"IMMEDIATE_V2_RECEIPT_SIGNATURE_P1363_LENGTH");
+        var zeroEffect=new ViaLocalImmediateActionReceiptV2(H('a'),H('b'),1,H('c'),H('d'),H('e'),
+            new string('f',32),"completed",false,H('1'),new string('0',64),8,42,1,134000000000000000L,
+            H('3'),H('4'),H('5'),"LOCAL_ONLY",issued);
+        Reject(()=>zeroEffect.Canonical(7),"IMMEDIATE_V2_RECEIPT_ZERO_EFFECT_REJECTED");
+
+        string fixtureName="VIA.ImmediateReceipt.Fixture."+Guid.NewGuid().ToString("N");
+        var parameters=new CngKeyCreationParameters {
+            Provider=CngProvider.MicrosoftSoftwareKeyStorageProvider,
+            ExportPolicy=CngExportPolicies.None,
+            KeyUsage=CngKeyUsages.Signing
+        };
+        using(var fixture=CngKey.Create(CngAlgorithm.ECDsaP256,fixtureName,parameters)) {
+            try {
+                byte[] blobForSign=fixture.Export(CngKeyBlobFormat.EccPublicBlob);
+                string publicX=BitConverter.ToString(blobForSign,8,32).Replace("-","").ToLowerInvariant();
+                string publicY=BitConverter.ToString(blobForSign,40,32).Replace("-","").ToLowerInvariant();
+                byte[] signedFrame=completed.EncodeSignedWithKey(fixture,fixtureName,H('3'),
+                    publicX,publicY,H('7'),H('8'),7,issued);
+                string signedWire=Encoding.ASCII.GetString(signedFrame);
+                Check(signedWire.Contains("\"protocol\":\""+ViaLocalImmediateActionReceiptV2.ProtocolName+"\"")&&
+                    signedWire.Contains("\"signature\":\"")&&signedWire.EndsWith("}\n"),
+                    "IMMEDIATE_V2_RECEIPT_SIGNED_HELPER_FRAME");
+                int sigStart=signedWire.IndexOf("\"signature\":\"",StringComparison.Ordinal)+"\"signature\":\"".Length;
+                string signedHex=signedWire.Substring(sigStart,128);
+                byte[] helperSignature=new byte[64];
+                for(int i=0;i<64;i++)helperSignature[i]=Convert.ToByte(signedHex.Substring(i*2,2),16);
+                using(var publicKey=CngKey.Import(blobForSign,CngKeyBlobFormat.EccPublicBlob))
+                using(var verifier=new ECDsaCng(publicKey))
+                    Check(verifier.VerifyHash(ViaLocalActionReceiptContract.Digest(completed.Canonical(7)),helperSignature),
+                        "IMMEDIATE_V2_RECEIPT_SIGNED_HELPER_SIGNATURE_VALID");
+                Reject(()=>completed.EncodeSignedWithKey(fixture,fixtureName,H('9'),
+                    publicX,publicY,H('7'),H('8'),7,issued),
+                    "IMMEDIATE_V2_RECEIPT_SIGNED_HELPER_CLIENT_PIN_REJECTED");
+                Reject(()=>completed.EncodeSignedWithKey(fixture,fixtureName,H('3'),
+                    publicX,publicY,H('7'),H('8'),7,issued-6000),
+                    "IMMEDIATE_V2_RECEIPT_SIGNED_HELPER_STALE_REJECTED");
+                byte[] canonicalReceipt=completed.Canonical(7);
+                byte[] digest=ViaLocalActionReceiptContract.Digest(canonicalReceipt);
+                byte[] sig;
+                using(var signer=new ECDsaCng(fixture))sig=signer.SignHash(digest);
+                byte[] pub=fixture.Export(CngKeyBlobFormat.EccPublicBlob);
+                using(var publicKey=CngKey.Import(pub,CngKeyBlobFormat.EccPublicBlob))
+                using(var verifier=new ECDsaCng(publicKey))
+                    Check(sig.Length==64&&verifier.VerifyHash(digest,sig),
+                        "IMMEDIATE_V2_RECEIPT_CNG_P1363_VERIFY");
+                byte[] altered=(byte[])canonicalReceipt.Clone();altered[0]^=1;
+                using(var publicKey=CngKey.Import(pub,CngKeyBlobFormat.EccPublicBlob))
+                using(var verifier=new ECDsaCng(publicKey))
+                    Check(!verifier.VerifyHash(ViaLocalActionReceiptContract.Digest(altered),sig),
+                        "IMMEDIATE_V2_RECEIPT_CNG_ALTERED_REJECTED");
+            } finally { fixture.Delete(); }
+        }
+    }
+
+
+    static void RunImmediateActionAttestationV2()
+    {
+        const long now=1796820000000L;
+        var before=new ViaLocalImmediateActionAttestationV2("BEFORE",H('a'),H('b'),1,H('c'),H('d'),H('e'),
+            "READY",H('e'),"","",false,"",0,42,1,134000000000000000L,H('1'),H('2'),H('3'),now);
+        byte[] canonical=before.Canonical(now);
+        using(var sha=System.Security.Cryptography.SHA256.Create())
+            Check(BitConverter.ToString(sha.ComputeHash(canonical)).Replace("-","").ToLowerInvariant()==
+                "fd5f09b552c05732ebdd54a6744c8c07f4036505ec00aaf4f08f36f25b2433d8",
+                "IMMEDIATE_V2_ATTEST_BEFORE_GO_CSHARP_GOLDEN_SHA256");
+        string[] fields=Encoding.ASCII.GetString(canonical).Split('\n');
+        Check(fields.Length==24&&fields[0]==ViaLocalImmediateActionAttestationV2.ProtocolName&&
+            fields[1]=="BEFORE"&&fields[8]=="READY"&&fields[9]==H('e')&&fields[10]==""&&
+            fields[11]==""&&fields[12]=="false"&&fields[13]==""&&fields[14]=="0"&&fields[23]=="",
+            "IMMEDIATE_V2_ATTEST_BEFORE_CANONICAL");
+        byte[] signature=new byte[64];for(int i=0;i<signature.Length;i++)signature[i]=(byte)(255-i);
+        byte[] frame=before.Encode(signature,now);
+        string wire=Encoding.ASCII.GetString(frame);
+        Check(wire.StartsWith("{\"protocol\":\""+ViaLocalImmediateActionAttestationV2.ProtocolName+"\",\"phase\":\"BEFORE\"",StringComparison.Ordinal)&&
+            wire.Contains("\"outcome\":\"READY\"")&&wire.Contains("\"effect_verified\":false")&&
+            wire.EndsWith("\"signature\":\""+BitConverter.ToString(signature).Replace("-","").ToLowerInvariant()+"\"}\n"),
+            "IMMEDIATE_V2_ATTEST_BEFORE_P1363_FRAME");
+        string fixtureName="VIA.Attestation.Fixture."+Guid.NewGuid().ToString("N");
+        var parameters=new CngKeyCreationParameters {
+            Provider=CngProvider.MicrosoftSoftwareKeyStorageProvider,
+            ExportPolicy=CngExportPolicies.None,
+            KeyUsage=CngKeyUsages.Signing
+        };
+        using(var fixture=CngKey.Create(CngAlgorithm.ECDsaP256,fixtureName,parameters)) {
+            try {
+                byte[] digest=ViaLocalActionReceiptContract.Digest(canonical);
+                byte[] signed;
+                using(var signer=new ECDsaCng(fixture))signed=signer.SignHash(digest);
+                byte[] publicBlob=fixture.Export(CngKeyBlobFormat.EccPublicBlob);
+                using(var publicKey=CngKey.Import(publicBlob,CngKeyBlobFormat.EccPublicBlob))
+                using(var verifier=new ECDsaCng(publicKey))
+                    Check(signed.Length==64&&verifier.VerifyHash(digest,signed),
+                        "IMMEDIATE_V2_ATTEST_CNG_P1363_VERIFY");
+                byte[] changed=(byte[])canonical.Clone();changed[0]^=1;
+                using(var publicKey=CngKey.Import(publicBlob,CngKeyBlobFormat.EccPublicBlob))
+                using(var verifier=new ECDsaCng(publicKey))
+                    Check(!verifier.VerifyHash(ViaLocalActionReceiptContract.Digest(changed),signed),
+                        "IMMEDIATE_V2_ATTEST_CNG_ALTERED_REJECTED");
+            } finally { fixture.Delete(); }
+        }
+
+        var busy=new ViaLocalImmediateActionAttestationV2("BEFORE",H('a'),H('b'),1,H('c'),H('d'),H('e'),
+            "NOT_ADMITTED_BUSY","","","",false,"",0,42,1,134000000000000000L,H('1'),H('2'),H('3'),now);
+        Check(busy.Canonical(now).Length>0,"IMMEDIATE_V2_ATTEST_BEFORE_BUSY");
+        var after=new ViaLocalImmediateActionAttestationV2("AFTER",H('a'),H('b'),1,H('c'),H('d'),H('e'),
+            "POST_OBSERVED","",H('f'),H('4'),true,new string('5',32),9,42,1,134000000000000000L,
+            H('1'),H('2'),H('3'),now);
+        byte[] afterCanonical=after.Canonical(now);
+        using(var sha=System.Security.Cryptography.SHA256.Create())
+            Check(BitConverter.ToString(sha.ComputeHash(afterCanonical)).Replace("-","").ToLowerInvariant()==
+                "c27684e194265fb0f78e33763eb5949bd22846a710037aef14de464357a47885",
+                "IMMEDIATE_V2_ATTEST_AFTER_GO_CSHARP_GOLDEN_SHA256");
+        string[] afterFields=Encoding.ASCII.GetString(afterCanonical).Split('\n');
+        Check(afterFields[1]=="AFTER"&&afterFields[8]=="POST_OBSERVED"&&afterFields[10]==H('f')&&
+            afterFields[11]==H('4')&&afterFields[12]=="true"&&afterFields[13]==new string('5',32)&&afterFields[14]=="9",
+            "IMMEDIATE_V2_ATTEST_AFTER_CANONICAL");
+        byte[] afterFrame=after.Encode(signature,now);
+        Check(Encoding.ASCII.GetString(afterFrame).Contains("\"outcome\":\"POST_OBSERVED\"")&&
+            Encoding.ASCII.GetString(afterFrame).Contains("\"effect_verified\":true"),
+            "IMMEDIATE_V2_ATTEST_AFTER_FRAME");
+        Reject(()=>new ViaLocalImmediateActionAttestationV2("BEFORE",H('a'),H('b'),1,H('c'),H('d'),H('e'),
+            "READY","","","",false,"",0,42,1,134000000000000000L,H('1'),H('2'),H('3'),now).Canonical(now),
+            "IMMEDIATE_V2_ATTEST_READY_REQUIRES_CONTEXT_TOKEN");
+        Reject(()=>new ViaLocalImmediateActionAttestationV2("AFTER",H('a'),H('b'),1,H('c'),H('d'),H('e'),
+            "POST_OBSERVED","",H('f'),H('e'),true,new string('5',32),9,42,1,134000000000000000L,
+            H('1'),H('2'),H('3'),now).Canonical(now),"IMMEDIATE_V2_ATTEST_AFTER_REJECTS_CONTEXT_REPLAY");
+        Reject(()=>before.Encode(new byte[63],now),"IMMEDIATE_V2_ATTEST_SIGNATURE_LENGTH");
+        Reject(()=>busy.Canonical(now-6000),"IMMEDIATE_V2_ATTEST_STALE");
+        var falseEffect=new ViaLocalImmediateActionAttestationV2("AFTER",H('a'),H('b'),1,H('c'),H('d'),H('e'),
+            "POST_OBSERVED","",H('f'),H('4'),false,new string('5',32),9,42,1,134000000000000000L,
+            H('1'),H('2'),H('3'),now);
+        Reject(()=>falseEffect.Canonical(now),"IMMEDIATE_V2_ATTEST_AFTER_REQUIRES_EFFECT_VERIFIED");
+    }
+
     // Exact cross-language LITE v2 vector and real native journal primitives.
     // These are synthetic data and a new isolated fixture only, not a PC action.
     static void RunImmediateV2(string root)
@@ -270,6 +534,9 @@ internal static class ViaLocalActionJournalSmoke
         string root=Path.Combine(Path.GetTempPath(),"VIA-journal-fixture-"+Guid.NewGuid().ToString("N"));
         try {
             Directory.CreateDirectory(root);
+            RunImmediateActionSequenceGuard();
+            RunImmediateActionReceiptEncoder();
+            RunImmediateActionAttestationV2();
             RunImmediateV2(root);
             string lane=Path.Combine(root,"existing.lane-lock");
             string evidenceDir=Path.Combine(root,"evidence");
