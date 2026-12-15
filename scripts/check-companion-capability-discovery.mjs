@@ -35,11 +35,13 @@ export function checkCapabilityDiscovery(auth, protectedResource, capabilityMeta
   if (auth?.issuer !== issuer) errors.push('ISSUER_MISMATCH');
   const issuerScopes = Array.isArray(auth?.scopes_supported) ? auth.scopes_supported : [];
   if (!issuerScopes.includes('companion:status')) errors.push('AUTH_STATUS_SCOPE_MISSING');
+  if (!issuerScopes.includes('companion:control')) errors.push('AUTH_CONTROL_SCOPE_MISSING');
   if (requirePowerShell && !issuerScopes.includes(powerShellScope)) errors.push('AUTH_POWERSHELL_SCOPE_MISSING');
   const issuerHasCapability = issuerScopes.includes(capabilityScope);
   if (issuerHasCapability !== (expected !== 'disabled')) errors.push('AUTH_CAPABILITY_SCOPE_MISMATCH');
 
   const resourceScopes = validDocument(protectedResource, resource, errors, 'RESOURCE');
+  if (!resourceScopes.includes('companion:control')) errors.push('RESOURCE_CONTROL_SCOPE_MISSING');
   if (requirePowerShell && !resourceScopes.includes(powerShellScope)) errors.push('RESOURCE_POWERSHELL_SCOPE_MISSING');
   if (resourceScopes.includes(capabilityScope)) errors.push('RESOURCE_CAPABILITY_SCOPE_EARLY');
 
