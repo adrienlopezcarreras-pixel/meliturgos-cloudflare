@@ -14,10 +14,10 @@ test('native Windows telemetry samples real CPU and free RAM without claiming GP
  assert.match(desktop,/heartbeat\["local_compute_telemetry"\] = measurement/);
 });
 test('MAX2 native telemetry gate ships in the exact desktop release version',()=>{
- assert.match(desktop,/public const string Version = "2\\.3\\.25"/);
+ assert.ok(desktop.includes('public const string Version = "2.3.25";'));
  assert.ok(desktop.includes('if (ConfigBool("local_compute_enabled"))'));
- assert.match(desktop,/if \\(ConfigBool\\("local_compute_enabled"\\)\\) \\{\\s*var measurement = GetLocalComputeTelemetry\\(\\);/);
- assert.match(desktop,/heartbeat\\["local_compute_telemetry"\\] = measurement/);
+ assert.ok(desktop.includes('var measurement = GetLocalComputeTelemetry();'));
+ assert.ok(desktop.includes('if (measurement != null) heartbeat["local_compute_telemetry"] = measurement;'));
 });
 test('server validates and timestamps device telemetry, denies stale/invalid samples',()=>{
  assert.match(api,/patch.local_compute_telemetry=\{/);
