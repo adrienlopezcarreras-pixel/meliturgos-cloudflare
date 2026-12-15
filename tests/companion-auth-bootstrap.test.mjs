@@ -118,6 +118,11 @@ test('GitHub OAuth client ID guard is enforced at every authorization boundary',
 test('OAuth authorization server advertises Companion capabilities and refresh scope separately', () => {
   assert.match(source, /const baseScopes = \['companion:status', 'companion:control', 'offline_access'\]/);
   assert.match(source, /const oauth = new OAuthAuthorizationServer\(\{[\s\S]*?scopesSupported: baseScopes/);
+  assert.match(source, /const legacyCapabilityOAuth = new OAuthAuthorizationServer/);
+  assert.match(source, /scopesSupported: \[\.\.\.baseScopes, MEL_CAPABILITY_MCP_LEGACY_SCOPE\]/);
+  assert.match(source, /const capabilityOAuth = new OAuthAuthorizationServer\(\{ issuer, resources: capabilityResources/);
+  assert.match(source, /scopesSupported: \[\.\.\.baseScopes, MEL_CAPABILITY_MCP_SCOPE\]/);
+  assert.match(source, /const powerShellCapabilityOAuth = new OAuthAuthorizationServer/);
 });
 
 test('OAuth callbacks and redirect responses are never cacheable', () => {
@@ -162,18 +167,29 @@ test('new OAuth MCP entrypoint stays disabled without changing the existing nati
   assert.ok(melConfig.env.preview.services.some(item => item.binding === 'AUTH_SERVER' && item.service === 'mel-companion-auth'));
 });
 
-test('PowerShell OAuth is separately enabled, production-bound and requires fresh consent', () => {
+test('PowerShell and both CapabilityBus OAuth scopes remain separate and require fresh consent', () => {
   assert.match(source, /scopesSupported: \[\.\.\.baseScopes, POWERSHELL_SCOPE\]/);
-  assert.match(source, /if \(powerShellEnabled\) return powerShellOAuth/);
-  assert.match(source, /scopesSupported: \[\.\.\.baseScopes, 'mel:capabilities'\]/);
-  assert.match(source, /scopesSupported: \[\.\.\.baseScopes, 'mel:capabilities', POWERSHELL_SCOPE\]/);
-  assert.match(source, /if \(melEnabled && powerShellEnabled\) return combinedCapabilityPowerShellOAuth/);
+  assert.match(source, /const powerShellEnabled = env\?\.COMPANION_MCP_POWERSHELL_ENABLED === 'true'/);
+  assert.match(source, /return powerShellEnabled \? powerShellOAuth : oauth/);
+  assert.match(source, /legacyCapabilityEnabled = env\?\.MEL_CAPABILITY_MCP_ENABLED === 'true'/);
+  assert.match(source, /capabilityEnabled = env\?\.MEL_CAPABILITY_MCP_OAUTH_ENABLED === 'true'/);
+  assert.match(source, /if \(legacyCapabilityEnabled && powerShellEnabled\) return legacyCapabilityPowerShellOAuth/);
+  assert.match(source, /MEL_CAPABILITY_MCP_LEGACY_SCOPE = 'mel:capabilities'/);
+  assert.match(source, /MEL_CAPABILITY_MCP_SCOPE = 'mel:capabilities:full'/);
+  assert.match(source, /!legacyCapabilityScopeRequested && !capabilityScopeRequested && url\.searchParams\.get\('prompt'\) !== 'consent'/);
   assert.match(source, /powerShellAuthorizationAllowed\(this\.env, authRequest\)/);
   assert.match(source, /powerShellAuthorizationAllowed\(this\.env, approved\.request\)/);
   assert.match(source, /powerShellAuthorizationAllowed\(this\.env, original\)/);
-  assert.match(source, /!authRequest\.scope\.includes\(POWERSHELL_SCOPE\) && githubLoginReady/);
   assert.equal(config.vars.COMPANION_MCP_POWERSHELL_ENABLED, undefined);
   assert.equal(melConfig.vars.COMPANION_MCP_POWERSHELL_ENABLED, undefined);
+});
+
+test('Preview authorization explicitly disables the legacy and full CapabilityBus OAuth scopes', () => {
+  const previewAuth = JSON.parse(readFileSync(new URL('../wrangler.companion-auth-preview.jsonc', import.meta.url), 'utf8'));
+  assert.equal(previewAuth.vars.MEL_CAPABILITY_MCP_ENABLED, 'false');
+  assert.equal(previewAuth.vars.MEL_CAPABILITY_MCP_OAUTH_ENABLED, 'false');
+  assert.equal(previewAuth.vars.GITHUB_OAUTH_ENABLED, 'false');
+  assert.equal(previewAuth.vars.COMPANION_MCP_POWERSHELL_ENABLED, 'false');
 });
 
 
@@ -1171,4 +1187,36 @@ test('resource preflight reports bounded stage failures without leaking transpor
   await assert.rejects(step('ISSUER_BEFORE',async()=>{throw Object.assign(new Error('AUTH_API_READ_FAILED'),{code:'AUTH_API_READ_FAILED'});}),/AUTH_API_READ_FAILED/);
   await assert.rejects(step(privateText,async()=>true),/RESOURCE_DIAGNOSTIC_STAGE_INVALID/);
   assert.equal(await step('RESOURCE_VERSION',async()=>42),42);
+});
+
+
+test('preview authorization is isolated, owner sign-in remains disabled, and missing KV fails closed', () => {
+  const preview = JSON.parse(readFileSync(new URL('../wrangler.companion-auth-preview.jsonc', import.meta.url), 'utf8'));
+  assert.equal(preview.name, 'mel-companion-auth-preview');
+  assert.equal(preview.vars.MCP_OAUTH_ISOLATED, 'true');
+  assert.equal(preview.vars.MCP_OAUTH_ISSUER, 'https://mel-companion-auth-preview.adrien-lopezcarreras.workers.dev');
+  assert.equal(preview.vars.MCP_RESOURCE_URL, 'https://meliturgos-preview.adrien-lopezcarreras.workers.dev/mcp');
+  assert.equal(preview.vars.MEL_CAPABILITY_MCP_RESOURCE_URL, 'https://meliturgos-preview.adrien-lopezcarreras.workers.dev/mcp/capabilities');
+  assert.equal(preview.vars.GITHUB_OAUTH_REDIRECT_URI,
+    'https://mel-companion-auth-preview.adrien-lopezcarreras.workers.dev/github/callback');
+  assert.equal(preview.vars.GITHUB_OAUTH_ENABLED, 'false');
+  assert.equal(preview.vars.MEL_CAPABILITY_MCP_OAUTH_ENABLED, 'false');
+  assert.equal(preview.vars.COMPANION_MCP_POWERSHELL_ENABLED, 'false');
+  assert.equal(preview.kv_namespaces.find(x => x.binding === 'OAUTH_KV')?.id,
+    'REPLACE_WITH_PREVIEW_OAUTH_KV_NAMESPACE_ID');
+  assert.match(source, /MCP_OAUTH_ISOLATED === 'true'/);
+  assert.match(source, /env\?\.MCP_RESOURCE_URL/);
+  assert.match(source, /env\?\.MCP_OAUTH_ISSUER/);
+});
+
+test('legacy and full CapabilityBus OAuth contracts remain separately disabled in production and Preview', () => {
+  for (const vars of [melConfig.vars, melConfig.env.preview.vars]) {
+    assert.equal(vars.MEL_CAPABILITY_MCP_ENABLED, 'false');
+    assert.equal(vars.MEL_CAPABILITY_MCP_HTTP_ENABLED, 'false');
+    assert.equal(vars.MEL_CAPABILITY_MCP_OAUTH_ENABLED, 'false');
+  }
+  assert.match(source, /MEL_CAPABILITY_MCP_LEGACY_SCOPE = 'mel:capabilities'/);
+  assert.match(source, /MEL_CAPABILITY_MCP_SCOPE = 'mel:capabilities:full'/);
+  assert.match(source, /legacyCapabilityEnabled = env\?\.MEL_CAPABILITY_MCP_ENABLED === 'true'/);
+  assert.match(source, /capabilityEnabled = env\?\.MEL_CAPABILITY_MCP_OAUTH_ENABLED === 'true'/);
 });

@@ -1,6 +1,7 @@
 import { githubSecret, githubBearer } from './github-credentials.js';
 import { readGitHubJson } from './github-json.js';
 import { isConfiguredGitHubOAuthClientId } from './github-client-id.js';
+import { githubCallbackUrl } from './github-callback.js';
 // Only fixed reason labels are logged. Never log upstream bodies, URLs, codes or credentials.
 const KNOWN_ERRORS = new Set(['incorrect_client_credentials','redirect_uri_mismatch','bad_verification_code','unverified_user_email','unsupported_grant_type','incorrect_code_verifier','invalid_grant','access_denied']);
 function failure(reason) {
@@ -14,12 +15,12 @@ function failure(reason) {
 export async function exchangeGitHubCode(code, codeVerifier, env, fetcher = fetch) {
   const clientId = env?.GITHUB_OAUTH_CLIENT_ID;
   const secret = githubSecret(env);
-  const callback = env?.GITHUB_OAUTH_REDIRECT_URI;
+  const callback = githubCallbackUrl(env);
   if (typeof code !== 'string' || !/^[A-Za-z0-9_-]{8,256}$/.test(code) ||
       typeof codeVerifier !== 'string' || !/^[A-Za-z0-9_-]{43,128}$/.test(codeVerifier) ||
       !isConfiguredGitHubOAuthClientId(clientId) ||
       !secret ||
-      callback !== 'https://mel-companion-auth.adrien-lopezcarreras.workers.dev/github/callback') return failure('invalid_local_configuration_or_input');
+      !callback) return failure('invalid_local_configuration_or_input');
   try {
     const response = await fetcher('https://github.com/login/oauth/access_token', {
       method: 'POST',

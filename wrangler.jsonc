@@ -114,6 +114,9 @@
     "MCP_OAUTH_VALIDATION_MODE": "service-binding",
     "MEL_CAPABILITY_MCP_ENABLED": "false",
     "COMPANION_MCP_HTTP_ENABLED": "true",
+"MEL_CAPABILITY_MCP_RESOURCE_URL": "https://meliturgos.adrien-lopezcarreras.workers.dev/mcp/capabilities",
+"MEL_CAPABILITY_MCP_HTTP_ENABLED": "false",
+"MEL_CAPABILITY_MCP_OAUTH_ENABLED": "false",
     "COMPANION_MCP_DESKTOP_ENABLED": "false"
   },
   "env": {
@@ -190,7 +193,10 @@
         "MCP_OAUTH_OWNER_SUB": "github%3A325292704",
         "MCP_OAUTH_VALIDATION_MODE": "service-binding",
         "MEL_CAPABILITY_MCP_ENABLED": "false",
-        "COMPANION_MCP_HTTP_ENABLED": "false"
+        "COMPANION_MCP_HTTP_ENABLED": "false",
+        "MEL_CAPABILITY_MCP_RESOURCE_URL": "https://meliturgos-preview.adrien-lopezcarreras.workers.dev/mcp/capabilities",
+        "MEL_CAPABILITY_MCP_HTTP_ENABLED": "false",
+        "MEL_CAPABILITY_MCP_OAUTH_ENABLED": "false"
       },
       "services": [
         {
