@@ -765,7 +765,7 @@ function connectedSearchQuery(value, providerPattern) {
   const raw = String(value || '').trim();
   const stripped = raw
     .replace(providerPattern, ' ')
-    .replace(/\b(?:cherche|recherche|trouve|montre|liste|lis|regarde|affiche|donne[- ]moi|dans|sur|de|des|du|la|le|les|un|une|mes|mon|ma|contacts?|mails?|e-?mails?|courriels?|messages?|fichiers?|documents?|sites?|bo[iî]te|r[ée]ception|stp|s['’]il\s+te\s+pla[iî]t)\b/gi, ' ')
+    .replace(/\b(?:cherche|recherche|trouve|montre|liste|lis|regarde|affiche|donne[- ]moi|dans|sur|de|des|du|la|le|les|un|une|mes|mon|ma|mails?|e-?mails?|courriels?|messages?|fichiers?|documents?|sites?|bo[iî]te|r[ée]ception|stp|s['’]il\s+te\s+pla[iî]t)\b/gi, ' ')
     .replace(/[?!.,;:]+/g, ' ')
     .replace(/(?:^|\s)(?:ai[- ]je|j['’]ai|est[- ]ce\s+que|y\s+a[- ]t[- ]il|quels?|quelles?|sont|re[çc]us?|non\s+lus?|nouveaux|nouvelles?|derniers?|derni[eè]res?|r[ée]cents?|r[ée]centes?)(?=\s|$)/gi, ' ')
     .replace(/\s+/g, ' ')
@@ -805,12 +805,6 @@ export function inferConnectedDataCapability(value) {
   }
   if (/\b(?:agenda|calendrier|calendar|rendez[- ]?vous|rdv|r[ée]unions?|[ée]v[ée]nements?|planning|de\s+pr[ée]vu|au\s+programme)\b/i.test(raw)) {
     return { id: 'calendar.events.read', input: { ...parisTimeWindow(raw), limit: 20 } };
-  }
-  if (/\b(?:google\s+contacts|contacts?\s+google|mes\s+contacts|mon\s+carnet\s+d['’]adresses(?:\s+google)?)\b/i.test(raw)) {
-    const query = connectedSearchQuery(raw, /\b(?:google\s+contacts|contacts?\s+google|mes\s+contacts|contacts?)\b/gi);
-    return query
-      ? { id: 'contacts.search', input: { query, limit: 20 } }
-      : { id: 'contacts.list', input: { limit: 20 } };
   }
   if (/\b(?:google\s+tasks|mes\s+t[âa]ches?)\b/i.test(raw)) {
     return { id: 'tasks.tasklists.read', input: { limit: 20 } };
@@ -871,7 +865,7 @@ export function inferConnectedReadPlan(value) {
 }
 
 export function connectorReadsFactualAnswer(toolResults = []) {
-  const rows = (Array.isArray(toolResults) ? toolResults : []).filter(row => /^(gmail\.|calendar\.|contacts\.|drive\.|mail\.|files\.|tasks\.)/.test(String(row?.capability || '')));
+  const rows = (Array.isArray(toolResults) ? toolResults : []).filter(row => /^(gmail\.|calendar\.|drive\.|mail\.|files\.|tasks\.)/.test(String(row?.capability || '')));
   if (!rows.length) return '';
   const lines = rows.map(row => {
     const state = row.status === 'SUCCEEDED' ? 'exécuté' : 'échec';
