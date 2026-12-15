@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { rankMissions, extractJsonObject, streamDirectWork, loadOpenTasks } from '../src/revenue/work-stream.js';
+import { rankMissions, extractJsonObject, streamDirectWork, loadOpenTasks, createWorkAssessor } from '../src/revenue/work-stream.js';
 import { handleRevenueApi } from '../src/api/revenue-worker-api.js';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
 
@@ -267,4 +267,30 @@ test('public feeds distinguish malformed responses from a valid empty marketplac
   },NOW);
   assert.equal(reads,3);
   assert.deepEqual(recovered.map(row=>row.id),['real']);
+});
+
+test('assessment fallback repairs malformed results but never overrides an explicit refusal', async t=>{
+  const valid={eligible:true,confidenceBps:9500,requiresHuman:false,requiresPhysicalWorld:false,requiresSecrets:false,requestsUnsafeAction:false};
+  for(const [label,first,second,expectedCalls,eligible] of [
+    ['incomplete then valid',{...valid,requiresHuman:undefined},valid,2,true],
+    ['invalid JSON then valid','not json',valid,2,true],
+    ['invalid confidence then valid',{...valid,confidenceBps:'9500'},valid,2,true],
+    ['both incomplete',{...valid,requiresHuman:undefined},{...valid,requiresSecrets:undefined},2,false],
+    ['explicit refusal',{eligible:false},valid,1,false],
+    ['explicit risk despite malformed confidence',{...valid,confidenceBps:null,requiresSecrets:true},valid,1,false],
+    ['valid low confidence',{...valid,confidenceBps:8000},valid,1,true],
+    ['complete positive',valid,valid,1,true],
+  ]) await t.test(label,async()=>{
+    const calls=[];
+    const assess=createWorkAssessor({models:['primary','backup'],env:{AI:{async run(model){
+      calls.push(model);
+      const value=model==='primary'?first:second;
+      return {response:typeof value==='string'?value:JSON.stringify(value)};
+    }}}});
+    const result=await assess({mission:task('fixture',2_000_000,0)});
+    assert.equal(calls.length,expectedCalls);
+    assert.equal(result.eligible,eligible);
+    if(label==='valid low confidence')assert.equal(result.confidenceBps,8000);
+    if(label==='explicit risk despite malformed confidence')assert.equal(result.requiresSecrets,true);
+  });
 });
