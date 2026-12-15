@@ -4178,13 +4178,14 @@ internal static class ViaImmediateListenerAdmission
 {
     internal static ViaImmediateAuthenticatedConnection AcceptOne(
         System.IO.Pipes.NamedPipeServerStream pipe,WaitHandle stop,Func<bool> scopeCurrent,
-        ViaLocalImmediateActionSequenceGuard sequence,string sid,int session,string client,string native,string engine)
+        ViaLocalImmediateActionSequenceGuard sequence,Func<ViaLocalImmediateActionRequestV2,bool> requestMatches,
+        string sid,int session,string client,string native,string engine)
     {
         if(pipe==null)throw new ArgumentNullException("pipe");
         ViaImmediateAuthenticatedConnection connection=null;
         bool handed=false;
         try {
-            if(stop==null||scopeCurrent==null||sequence==null||stop.WaitOne(0)||!scopeCurrent())
+            if(stop==null||scopeCurrent==null||sequence==null||requestMatches==null||stop.WaitOne(0)||!scopeCurrent())
                 throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_SCOPE");
             var clock=Stopwatch.StartNew();
             var wait=pipe.BeginWaitForConnection(null,null);
@@ -4196,6 +4197,12 @@ internal static class ViaImmediateListenerAdmission
                 throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_SCOPE");
             connection=ViaImmediateAuthenticatedConnection.Read(pipe,clock,sid,session,client,native,engine,
                 ()=>!stop.WaitOne(0)&&scopeCurrent());
+            if(stop.WaitOne(0)||!scopeCurrent()||!connection.PeerStillMatches())
+                throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_SCOPE");
+            // Match the exact retained preparation before consuming any phase.
+            // Authentication of the peer alone does not bind an action or target.
+            if(!requestMatches(connection.Request))
+                throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_REQUEST_BINDING");
             if(stop.WaitOne(0)||!scopeCurrent()||!connection.PeerStillMatches())
                 throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_SCOPE");
             // Use the host's retained sequence, not one created per pipe.
