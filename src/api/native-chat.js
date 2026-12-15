@@ -859,7 +859,7 @@ export function inferConnectedReadPlan(value) {
   if (/\b(?:google\s+agenda|google\s+calendar|agenda|calendrier|calendar)\b/i.test(raw)) {
     plan.push({ id: 'calendar.events.read', input: { ...parisTimeWindow(raw), limit: 5 } });
   }
-  if (/\b(?:google\s+contacts|mes\s+contacts|mon\s+carnet\s+d['’]adresses)\b/i.test(raw)) {
+  if (/\b(?:google\s+contacts|contacts?\s+google|mes\s+contacts|mon\s+carnet\s+d['’]adresses(?:\s+google)?)\b/i.test(raw)) {
     const query = single?.id === 'contacts.search' ? String(single.input?.query || '').trim() : '';
     plan.push(query
       ? { id: 'contacts.search', input: { query, limit: 5 } }
@@ -879,7 +879,7 @@ export function inferConnectedReadPlan(value) {
 }
 
 export function connectorReadsFactualAnswer(toolResults = []) {
-  const rows = (Array.isArray(toolResults) ? toolResults : []).filter(row => /^(gmail\.|calendar\.|drive\.|mail\.|files\.|tasks\.)/.test(String(row?.capability || '')));
+  const rows = (Array.isArray(toolResults) ? toolResults : []).filter(row => /^(gmail\.|calendar\.|contacts\.|drive\.|mail\.|files\.|tasks\.)/.test(String(row?.capability || '')));
   if (!rows.length) return '';
   const lines = rows.map(row => {
     const state = row.status === 'SUCCEEDED' ? 'exécuté' : 'échec';
