@@ -31,7 +31,7 @@ function encodeId(value, code) {
 
 function safeEmail(value) {
   const email = text(value, 'OUTLOOK_EMAIL_INVALID', 320);
-  if (/[\\r\\n]/.test(email) || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+  if (/[\r\n]/.test(email) || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
     throw capError('OUTLOOK_EMAIL_INVALID', 400);
   }
   return email;
@@ -40,7 +40,7 @@ function safeEmail(value) {
 function safePath(value) {
   const raw = text(value, 'ONEDRIVE_PATH_INVALID', 1200).replaceAll('\\\\', '/');
   const parts = raw.split('/').filter(Boolean);
-  if (!parts.length || parts.some(part => part === '.' || part === '..' || /[\\r\\n]/.test(part))) {
+  if (!parts.length || parts.some(part => part === '.' || part === '..' || /[\r\n]/.test(part))) {
     throw capError('ONEDRIVE_PATH_INVALID', 400);
   }
   return parts.map(part => encodeURIComponent(part)).join('/');
@@ -253,8 +253,9 @@ export function registerMicrosoftWorkspaceCapabilities(bus, {
       emailAddress: { address },
     }));
     const subject = text(input.subject, 'OUTLOOK_SUBJECT_INVALID', 998);
-    const bodyText = text(input.body, 'OUTLOOK_BODY_INVALID', 100000);
-    if (/[\\r\\n]/.test(subject)) throw capError('OUTLOOK_SUBJECT_INVALID', 400);
+    const bodyText = String(input.body ?? '');
+    if (!bodyText.trim() || bodyText.length > 100000) throw capError('OUTLOOK_BODY_INVALID', 400);
+    if (/[\r\n]/.test(subject)) throw capError('OUTLOOK_SUBJECT_INVALID', 400);
     const token = await tokenFor('microsoft-mail', context);
     await requestJson(fetchImpl, token, GRAPH + '/me/sendMail', {
       method: 'POST',
@@ -409,7 +410,8 @@ export function registerMicrosoftWorkspaceCapabilities(bus, {
     healthcheck: health('microsoft-onedrive', driveProbe, 'ONEDRIVE_HEALTH_FAILED', true),
   }, async (input, context) => {
     const path = safePath(input.path);
-    const body = text(input.content, 'ONEDRIVE_CONTENT_INVALID', 120000, { required: false });
+    const body = String(input.content ?? '');
+    if (body.length > 120000) throw capError('ONEDRIVE_CONTENT_INVALID', 400);
     const token = await tokenFor('microsoft-onedrive', context);
     const url = GRAPH + '/me/drive/root:/' + path + ':/content';
     let response;
