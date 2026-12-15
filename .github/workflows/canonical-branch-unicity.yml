@@ -52,6 +52,41 @@ jobs:
                   violations+=("$file")
                 fi
                 ;;
+              .github/workflows/companion-auth-capability-scope-stage.yml)
+                # Dedicated issuer-only publication is allowed only as a separate,
+                # owner-approved exact-main-SHA stage. It never opens the resource.
+                workflow=".github/workflows/companion-auth-capability-scope-stage.yml"
+                publisher="scripts/publish-companion-auth-release.mjs"
+                if grep -Fq "test \"\$GITHUB_REF\" = refs/heads/main" "$workflow" &&
+                   grep -Fq 'test "$GITHUB_ACTOR" = "$OWNER"' "$workflow" &&
+                   grep -Fq 'test "$TRIGGERING_ACTOR" = "$OWNER"' "$workflow" &&
+                   grep -Fq 'test "$APPROVAL" = AUTH_CAPABILITY_SCOPE_APPROVED' "$workflow" &&
+                   grep -Fq 'test "$EXPECTED_SHA" = "$GITHUB_SHA"' "$workflow" &&
+                   grep -Fq "AUTH_CAPABILITY_SCOPE_STAGE: 'true'" "$workflow" &&
+                   grep -Fq 'node scripts/publish-companion-auth-release.mjs' "$workflow" &&
+                   grep -Fq 'AUTH_CAPABILITY_SCOPE_APPROVED' "$publisher" &&
+                   grep -Fq 'capability_resource_enabled:false' "$publisher" &&
+                   grep -Fq 'consent_verified:false' "$publisher" &&
+                   grep -Fq 'execution_verified:false' "$publisher" &&
+                   grep -Fq 'stageCapabilityBus' "$publisher" &&
+                   grep -Fq 'AUTH_CAPABILITY_STAGE_BASELINE_INVALID' "$publisher" &&
+                   grep -Fq 'inspectCapabilityDiscovery("auth-only"' "$publisher" || grep -Fq "inspectCapabilityDiscovery('auth-only'" "$publisher"; then
+                  echo "Owner-approved issuer-only scope stage verified; CapabilityBus resource and execution remain closed."
+                else
+                  violations+=("$file")
+                fi
+                ;;
+              .github/workflows/gen2-37-native-mail-oauth-proof.yml|.github/workflows/gen2-38-capabilitybus-live-proof.yml)
+                # These workflows are read-only evidence: secret names, D1 SELECT
+                # metadata and HTTP GETs only; no Worker deployment or mutation.
+                if grep -Eiq 'wrangler[[:space:]]+(deploy|publish|versions[[:space:]]+(upload|deploy|rollback))' "$file" ||
+                   grep -Eiq 'method:[[:space:]]*["'\\'''](POST|PUT|PATCH|DELETE)["'\\''']|--request[[:space:]]+(POST|PUT|PATCH|DELETE)' "$file" ||
+                   grep -Eiq 'wrangler[[:space:]]+d1[[:space:]]+execute[^\\n]*--command[^\\n]*(INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP)' "$file"; then
+                  violations+=("$file")
+                else
+                  echo "Read-only OAuth/CapabilityBus production proof workflow verified."
+                fi
+                ;;
               .github/workflows/deploy-candidate-preview.yml)
                 grep -Fq -- '--env preview' "$file" || violations+=("$file")
                 ;;
