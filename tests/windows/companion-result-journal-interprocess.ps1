@@ -1054,6 +1054,37 @@ try {
       if ($script:DemandScenario -eq 'busy') { return $null }
       return [IO.FileStream]::new($demandPath,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
     }
+    # Isolate the polling-loop contract from the retry algorithm itself. The
+    # native retry algorithm has its own real FileShare.None contention test;
+    # this fixture supplies its exact terminal pre-admission result so the loop
+    # can prove it never claims a command and releases before the outer wait.
+    function Enter-ViaExecutionCycleWithRetry {
+      $cycleId = [Guid]::NewGuid().ToString('N')
+      $attemptIds = @(
+        [Guid]::NewGuid().ToString('N'),[Guid]::NewGuid().ToString('N'),
+        [Guid]::NewGuid().ToString('N'),[Guid]::NewGuid().ToString('N'),
+        [Guid]::NewGuid().ToString('N')
+      )
+      if ($script:DemandScenario -eq 'busy') {
+        return [pscustomobject]@{
+          status='CONTENTION_RETRY_EXHAUSTED'; code='MAX2_CONTENTION_RETRY_EXHAUSTED'
+          cycle_id=$cycleId; logical_operation_id=$cycleId
+          attempts=5; attempt_ids=$attemptIds; lease=$null
+        }
+      }
+      $lease = Enter-ViaExecutionCycle
+      if ($null -eq $lease) {
+        return [pscustomobject]@{
+          status='UNAVAILABLE'; code='NATIVE_LOCK_UNAVAILABLE'
+          cycle_id=$cycleId; logical_operation_id=$cycleId
+          attempts=1; attempt_ids=@($attemptIds[0]); lease=$null
+        }
+      }
+      return [pscustomobject]@{
+        status='ACQUIRED'; code=$null; cycle_id=$cycleId; logical_operation_id=$cycleId
+        attempts=1; attempt_ids=@($attemptIds[0]); lease=$lease
+      }
+    }
     function Flush-CommandResult {
       if ($script:DemandScenario -eq 'exception') { throw 'SYNTHETIC_CYCLE_FAILURE' }
       # Mirror the real flush vetoes: a pending owned intent or an unresolved
@@ -1106,6 +1137,12 @@ try {
       $script:DemandReleased = $false
       $script:MelExitRequested = $false
       & $loopScript
+      if ($scenario -eq 'busy' -and
+          ($script:CommandQueueState -cne 'execution_cycle_contention_retry_exhausted' -or
+           $script:LastExecutionCycleAcquisition.code -cne 'MAX2_CONTENTION_RETRY_EXHAUSTED' -or
+           $script:LastExecutionCycleAcquisition.attempts -ne 5)) {
+        throw 'DEMAND_RETRY_CONTRACT_MISSING_EXPLICIT_CONTENTION_TERMINAL'
+      }
       $expectedDelay = if ($scenario -eq 'exception') { 3000 } else { 2000 }
       $expectedClaims = if ($scenario -eq 'halted') { 1 } else { 0 }
       if (-not $script:DemandReleased -or $script:DemandWaits -ne 1 -or
