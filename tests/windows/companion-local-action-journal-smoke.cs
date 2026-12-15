@@ -153,6 +153,7 @@ internal static class ViaLocalActionJournalSmoke
         Check(guard.CurrentPhase=="","IMMEDIATE_V2_SEQUENCE_REJECT_NO_ADVANCE");
         guard.Accept(before);
         Check(guard.CurrentPhase=="BEFORE","IMMEDIATE_V2_SEQUENCE_BEFORE");
+        Reject(()=>guard.RequirePendingTerminalRequest(attempt),"IMMEDIATE_V2_SIGN_PENDING_BEFORE_TRY_REFUSED");
         var terminalFixture=ImmediateTerminalFixture(ImmediateRequest("TRY_ONCE",new string('b',32),8,"",now-2000),now-1500);
         Reject(()=>guard.BindTerminalReceiptDigest(terminalFixture,H('7'),10),"IMMEDIATE_V2_TERMINAL_BIND_BEFORE_TRY_REFUSED");
         var rebound=ImmediateRequest("TRY_ONCE",new string('b',32),8,"",now-2000);
@@ -175,6 +176,10 @@ internal static class ViaLocalActionJournalSmoke
         foreach(var worker in workers)worker.Join();
         Check(wins==1,"IMMEDIATE_V2_SEQUENCE_CONCURRENT_TRY_ONCE_SINGLE_WINNER");
         Check(guard.CurrentPhase=="TRY_ONCE","IMMEDIATE_V2_SEQUENCE_TRY_ONCE");
+        guard.RequirePendingTerminalRequest(attempt);
+        Check(true,"IMMEDIATE_V2_SIGN_PENDING_ORIGINAL_REQUEST");
+        Reject(()=>guard.RequirePendingTerminalRequest(ImmediateRequest("TRY_ONCE",new string('b',32),8,"",now-2000)),
+            "IMMEDIATE_V2_SIGN_PENDING_RECONSTRUCTED_REQUEST_REFUSED");
 
         var wrongNonce=ImmediateRequest("AFTER",new string('d',32),8,H('7'),now-1000);
         Reject(()=>guard.Accept(wrongNonce),"IMMEDIATE_V2_SEQUENCE_REJECT_NONCE_REBIND");
@@ -204,6 +209,7 @@ internal static class ViaLocalActionJournalSmoke
             "IMMEDIATE_V2_TERMINAL_EVIDENCE_DIGEST_MISMATCH_REFUSED");
         Check(guard.CurrentPhase=="TRY_ONCE","IMMEDIATE_V2_TERMINAL_EVIDENCE_MISMATCH_NO_ADVANCE");
         guard.BindTerminalReceiptDigest(terminalFixture,H('7'),10);
+        Reject(()=>guard.RequirePendingTerminalRequest(attempt),"IMMEDIATE_V2_SIGN_PENDING_ALREADY_BOUND_REFUSED");
         Reject(()=>guard.BindTerminalReceiptDigest(terminalFixture,H('8'),10),"IMMEDIATE_V2_TERMINAL_REBIND_REFUSED");
         Reject(()=>guard.Accept(ImmediateRequest("AFTER",new string('b',32),8,H('7'),now-1700)),
             "IMMEDIATE_V2_AFTER_PRECEDES_TERMINAL_REFUSED");
