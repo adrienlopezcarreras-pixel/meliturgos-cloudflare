@@ -1,0 +1,28 @@
+{
+  "kind": "MEL_RUNTIME_REQUEST",
+  "schema_version": 2,
+  "request_id": "a52aaa8f-0d67-4c14-b715-da6820fce27e",
+  "job_id": "mel-autonomy-roadmap-proof-gen2-01-1",
+  "roadmap_id": "ROADMAP-PROOF-GEN2-01",
+  "priority": "P0",
+  "created_at": "2026-12-15T23:16:29.076Z",
+  "stage": "TEACHER_REVIEW_REQUIRED",
+  "candidate": {
+    "repository": "adrienlopezcarreras-pixel/meliturgos-cloudflare",
+    "branch": "candidate/mel-clean-autonomy",
+    "sha": "4495a0888d6e99ac2b756781e6933a5e1911a318"
+  },
+  "tests": [],
+  "provenance": {
+    "roadmap_id": "ROADMAP-PROOF-GEN2-01",
+    "source": "MEL_RUNTIME_CRON",
+    "generated_by": null
+  },
+  "handoff": null,
+  "constraints": {
+    "candidate_only": true,
+    "zero_added_cost": true,
+    "production_deploy_allowed": false,
+    "no_destructive_d1": true
+  }
+}
