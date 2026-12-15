@@ -5,7 +5,8 @@ export const definition = Object.freeze({
   "auth_type": "OAUTH2",
   "probe": "https://www.googleapis.com/drive/v3/about?fields=user",
   "secret_references": [
-    "GOOGLE_DRIVE_ACCESS_TOKEN"
+    "GOOGLE_OAUTH_CLIENT_ID",
+    "GOOGLE_OAUTH_CLIENT_SECRET"
   ],
   "capabilities": [
     "drive.files.list",
