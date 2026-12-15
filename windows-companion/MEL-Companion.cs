@@ -4176,6 +4176,48 @@ internal static class ViaObservationClientListener
 // The caller retains the authenticated connection only on success.
 internal static class ViaImmediateListenerAdmission
 {
+    // Construct the matcher only from the retained native preparation.
+    // The host still obtains the consent revision from its protected store
+    // and independently checks STOP, current peer, target and lane ownership.
+    internal static Func<ViaLocalImmediateActionRequestV2,bool> BindPrepared(
+        string[] retainedFields,string retainedNonce,long consentRevision)
+    {
+        if(consentRevision<=0)throw new ArgumentException("IMMEDIATE_V2_LISTENER_CONSENT_REVISION");
+        var pair=ViaLocalOnDemandActivation.ParseEngineFields(retainedFields,retainedNonce);
+        var bound=ViaLocalOnDemandActivation.Build(pair.Item1,pair.Item2);
+        int session=pair.Item1.Session;
+        string client=pair.Item2.ClientHash;
+        long observed=pair.Item2.Observed,validUntil=pair.Item2.ValidUntil;
+        return request=>{
+            if(request==null)return false;
+            long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            if(request.ActionId!=bound.ActionId||request.Attempt!=bound.Attempt||
+                request.PayloadSha256!=bound.PayloadHash||request.TargetSha256!=bound.TargetHash||
+                request.ContextSha256!=bound.ContextHash||request.ClientSha256!=client||
+                request.NativeSha256!=bound.NativeHash||request.EngineSha256!=bound.EngineHash||
+                request.Session!=session)return false;
+            if(request.Phase=="BEFORE")
+                return now>=observed&&now<validUntil&&String.IsNullOrEmpty(request.NativeNonce)&&request.ConsentRevision==0;
+            if(request.Phase!="TRY_ONCE"&&request.Phase!="AFTER")return false;
+            // AFTER may follow an already completed action after preparation expiry.
+            // The retained sequence still requires the exact durable receipt digest.
+            return request.NativeNonce==bound.Nonce&&request.ConsentRevision==consentRevision&&
+                (request.Phase=="AFTER"||(now>=observed&&now<validUntil));
+        };
+    }
+
+    internal static ViaImmediateAuthenticatedConnection AcceptPrepared(
+        System.IO.Pipes.NamedPipeServerStream pipe,WaitHandle stop,Func<bool> scopeCurrent,
+        ViaLocalImmediateActionSequenceGuard sequence,string[] retainedFields,string retainedNonce,
+        long consentRevision,string sid,int session,string client,string native,string engine)
+    {
+        if(pipe==null)throw new ArgumentNullException("pipe");
+        Func<ViaLocalImmediateActionRequestV2,bool> matches;
+        try { matches=BindPrepared(retainedFields,retainedNonce,consentRevision); }
+        catch { pipe.Dispose();throw; }
+        return AcceptOne(pipe,stop,scopeCurrent,sequence,matches,sid,session,client,native,engine);
+    }
+
     internal static ViaImmediateAuthenticatedConnection AcceptOne(
         System.IO.Pipes.NamedPipeServerStream pipe,WaitHandle stop,Func<bool> scopeCurrent,
         ViaLocalImmediateActionSequenceGuard sequence,Func<ViaLocalImmediateActionRequestV2,bool> requestMatches,
