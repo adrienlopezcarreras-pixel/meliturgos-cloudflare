@@ -306,7 +306,10 @@ test('MAX2 reviewed software diagnostic: '+scenario.name,async t=>{
   const env={DB,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true',
     MEL_DEPLOYED_GIT_SHA:sha};
   Object.defineProperties(env,{AI:{get(){throw Error('UNEXPECTED_AI');}},MEL_CLOUD_AI:{get(){throw Error('UNEXPECTED_CLOUD');}}});
-  const r=await runAutonomyRuntimeTick(env,{repository,epochMs:0,onlyJobId:job.id,runtimeLeaseOwner:owner,
+  // Focused ticks require an already-claimed slot. Initial QUEUED missions
+  // must be selected by the normal scheduler, never by bypassing that guard.
+  const r=await runAutonomyRuntimeTick(env,{repository,epochMs:0,
+    ...(scenario.planning?{onlyJobId:job.id}:{}),runtimeLeaseOwner:owner,
     roadmap:[{id:'GEN2-03',title:'Registry',status:'RECERTIFICATION_REQUIRED',mode:'VERIFY_RUNTIME',priority:'P0'}],
     fetchImpl:async()=>{throw Error('UNEXPECTED_NETWORK');}});
   if(scenario.expected){
