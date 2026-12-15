@@ -69,6 +69,29 @@ test('a gmail read requested with arguments is executed, not left as text', asyn
   assert.equal(r[0].status, 'SUCCEEDED');
 });
 
+test('Google Contacts search is an approved read tool and recovered once from leaked JSON', async () => {
+  const calls = [];
+  const text = 'Lecture des contacts.\\n' + JSON.stringify({
+    tool: 'contacts.search',
+    input: { query: 'Sophie', limit: 5 },
+  });
+  const rows = await executeLeakedReads({
+    bus: { async execute(id, input) { calls.push([id, input]); return { contacts: [{ resourceName: 'people/1' }] }; } },
+    text,
+  });
+  assert.deepEqual(calls, [['contacts.search', { query: 'Sophie', limit: 5 }]]);
+  assert.equal(rows[0].status, 'SUCCEEDED');
+  assert.equal(rows[0].result.contacts.length, 1);
+  assert.equal(stripLeakedToolCalls(text), 'Lecture des contacts.');
+  const again = await executeLeakedReads({
+    bus: { async execute(id) { calls.push([id]); } },
+    text,
+    already: rows,
+  });
+  assert.deepEqual(again, []);
+  assert.equal(calls.length, 1);
+});
+
 test('only a whole JSON tool call counts as a bare call', () => {
   assert.equal(responseIsBareToolCall('{"tool":"gmail.messages.search","arguments":{}}'), true);
   assert.equal(responseIsBareToolCall('Voici le résultat.\n{"tool":"gmail.messages.search"}'), false);
