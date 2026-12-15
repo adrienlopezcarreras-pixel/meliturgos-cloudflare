@@ -7,11 +7,11 @@ export const definition = Object.freeze({
   probe: 'https://graph.microsoft.com/v1.0/me/drive/root?$select=id,name,webUrl',
   secret_references: ['MICROSOFT_OAUTH_CLIENT_ID','MICROSOFT_OAUTH_CLIENT_SECRET'],
   capabilities: [
-    'files.list',
-    'files.read',
-    'files.search',
-    'files.write',
-    'files.delete',
+    'onedrive.files.list',
+    'onedrive.files.search',
+    'onedrive.files.read',
+    'onedrive.files.write',
+    'onedrive.files.delete',
   ],
   oauth_scopes: {
     read: 'https://graph.microsoft.com/Files.Read.All',
