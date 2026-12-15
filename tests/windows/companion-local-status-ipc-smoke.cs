@@ -182,6 +182,19 @@ internal static class ViaLocalStatusIpcSmoke
                 catch(InvalidOperationException ex) {terminal=ex.Message=="IMMEDIATE_V2_LISTENER_HOST_STATE";}
                 Check(terminal&&!called,"IMMEDIATE_PHASE_SEQUENCE_TERMINAL");
             }
+            stop.Reset();
+            using(var host=new ViaImmediatePreparedListener(fields,nonce,8,stop,()=>true,
+                "fixture",1,pair.Item2.ClientHash,bound.NativeHash,bound.EngineHash)) {
+                bool called=false,rejected=false,terminal=false;
+                Func<ViaLocalImmediateActionSequenceGuard,ViaLocalImmediateActionRequestV2,byte[]> handler=
+                    (g,r)=>{called=true;return null;};
+                try {host.ServeSequence(handler,handler,handler,null,null,null,null,7);}
+                catch(InvalidDataException) {rejected=true;}
+                Check(rejected&&!called,"IMMEDIATE_PHASE_INVALID_PINS_BEFORE_DISPATCH");
+                try {host.ServeSequence(handler,handler,handler,null,null,null,null,7);}
+                catch(InvalidOperationException ex) {terminal=ex.Message=="IMMEDIATE_V2_LISTENER_HOST_STATE";}
+                Check(terminal&&!called,"IMMEDIATE_PHASE_INVALID_PINS_TERMINAL");
+            }
         }
     }
 
