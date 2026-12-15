@@ -202,3 +202,30 @@ test('native People API accepts contact IDs containing s and rejects ambiguous r
   }
   assert.equal(calls.length, before);
 });
+
+test('People API list exposes continuation and refuses malformed tokens', async () => {
+  const context = { ...OWNER, permissions: ['google.contacts.read'] };
+  for (const [body, more] of [
+    [{ connections: [] }, false],
+    [{ connections: [], nextPageToken: 'next' }, true],
+    [{ connections: [{resourceName:'people/c1'}, {resourceName:'people/c2'}] }, true],
+  ]) {
+    const { bus } = makeBus(async () => json(body));
+    const r = await bus.execute('contacts.list', {limit:1}, context);
+    assert.equal(r.has_more, more);
+  }
+  const { bus } = makeBus(async () => json({ nextPageToken: 42 }));
+  await assert.rejects(() => bus.execute('contacts.list', {}, context),
+    {code:'GOOGLE_CONTACTS_LIST_FAILED_INVALID_RESPONSE'});
+});
+
+test('People API search reports the result ceiling and read verifies contact identity', async () => {
+  const context = { ...OWNER, permissions: ['google.contacts.read'] };
+  const { bus } = makeBus(async url => String(url).includes('people:searchContacts')
+    ? json({results:[{person:{resourceName:'people/c1'}}]})
+    : json({resourceName:'people/c2'}));
+  const result = await bus.execute('contacts.search', {query:'Ada',limit:1}, context);
+  assert.equal(result.incomplete_search,true);
+  await assert.rejects(() => bus.execute('contacts.read',{resource_name:'people/c1'},context),
+    {code:'GOOGLE_CONTACTS_READ_FAILED_INVALID_RESPONSE'});
+});
