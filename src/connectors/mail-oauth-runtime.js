@@ -15,10 +15,10 @@ const PROVIDERS = Object.freeze({
         version: '1.0.0',
         auth: 'oauth2',
         capabilities: Object.freeze([
-          'mail.messages.search',
-          'mail.messages.read',
-          'mail.messages.move',
-          'mail.messages.send',
+          'outlook.messages.search',
+          'outlook.messages.read',
+          'outlook.messages.move',
+          'outlook.messages.send',
         ]),
         scopes: Object.freeze({
           required: Object.freeze(['https://graph.microsoft.com/Mail.Read']),
@@ -35,11 +35,11 @@ const PROVIDERS = Object.freeze({
         version: '1.0.0',
         auth: 'oauth2',
         capabilities: Object.freeze([
-          'files.list',
-          'files.read',
-          'files.search',
-          'files.write',
-          'files.delete',
+          'onedrive.files.list',
+          'onedrive.files.read',
+          'onedrive.files.search',
+          'onedrive.files.write',
+          'onedrive.files.delete',
         ]),
         scopes: Object.freeze({
           required: Object.freeze(['https://graph.microsoft.com/Files.Read.All']),
