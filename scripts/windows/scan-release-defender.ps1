@@ -40,7 +40,7 @@ function Update-DefenderSignatures {
             return $true
         } catch {
             $detail = ([string]$_.Exception.Message) + ' ' + ([string]$_.FullyQualifiedErrorId)
-            $transient = $detail -match '(?i)provider load failure|RPC server is unavailable|0x80041013|0x800706ba|0x800706be|0x800706be'
+            $transient = $detail -match '(?i)provider load failure|RPC server is unavailable|0x80041013|0x800706ba|0x800706be'
             if (-not $transient) {
                 $hresult = '0x{0:X8}' -f ([int64]$_.Exception.HResult -band 0xffffffffL)
                 $exceptionType = [string]$_.Exception.GetType().FullName
