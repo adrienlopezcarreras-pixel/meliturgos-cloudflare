@@ -13,6 +13,11 @@ on:
 permissions:
   contents: read
 
+# Cancel obsolete CI for the same PR; never cancel manual proofs.
+concurrency:
+  group: current-fact-reliability-ci-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   current-fact-targeted:
     runs-on: ubuntu-latest
