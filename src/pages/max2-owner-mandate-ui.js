@@ -43,8 +43,18 @@ export function discoverMax2MandateMission(state) {
     return unavailable('État MAX2 indisponible ou moteur non sélectionné.');
   const control=state.control;
   const admission=state.max2_local_admission;
-  const jobs=state.active_jobs;
-  const job=Array.isArray(jobs)&&jobs.length===1?jobs[0]:null;
+  const activeJobs=Array.isArray(state.active_jobs)?state.active_jobs:[];
+  const waitingJobs=Array.isArray(state.waiting_jobs)?state.waiting_jobs:[];
+  // When OWNER_STOP is active, the state API intentionally exposes no active
+  // slot and places pending work in waiting_jobs. Identify only the exact
+  // canonical mission for display; later owner/Teacher gates still decide
+  // whether an authenticated draft can be read or a mandate can be created.
+  let job=null;
+  if(activeJobs.length===1) job=activeJobs[0];
+  else if(activeJobs.length===0){
+    const waitingCanonical=waitingJobs.filter(isMax2CanonicalMission);
+    if(waitingCanonical.length===1) job=waitingCanonical[0];
+  }
   const canonicalJobId=isMax2CanonicalMission(job)?MAX2_CANONICAL_JOB_ID:null;
   const wait=(note,retry=false)=>({jobId:null,canonicalJobId,note,retry});
   if(control?.repair||control?.repair_invalid)
