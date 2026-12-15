@@ -10,6 +10,11 @@ on:
 permissions:
   contents: read
 
+# Cancel obsolete CI for the same PR; never cancel manual proofs.
+concurrency:
+  group: preview-learning-transport-ci-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   bounded-preview-refresh:
     runs-on: ubuntu-24.04

@@ -7,6 +7,12 @@ on:
       - '.github/workflows/companion-source-provenance-audit.yml'
 permissions:
   contents: read
+
+# Cancel obsolete CI for the same PR; never cancel manual proofs.
+concurrency:
+  group: companion-source-provenance-audit-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   audit:
     runs-on: ubuntu-latest
