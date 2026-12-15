@@ -8,8 +8,13 @@ export const definition = Object.freeze({
     "ONEDRIVE_ACCESS_TOKEN"
   ],
   "capabilities": [
-    "onedrive.files.read"
-  ]
+    "onedrive.files.list",
+    "onedrive.files.search",
+    "onedrive.files.read",
+    "onedrive.files.write",
+    "onedrive.files.delete"
+  ],
+  "oauth_connector_id": "microsoft-onedrive"
 });
-// TODO implement bounded read adapter via CapabilityBus; OAuth grant is external.
+// Runtime execution is registered through CapabilityBus; owner OAuth tokens resolve from the encrypted D1 vault.
 export const createConnector = options => new Connector(definition,options);
