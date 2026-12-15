@@ -116,3 +116,29 @@ test('a request naming Gmail, Agenda and Drive plans three reads', () => {
   assert.equal(asked[0].input.query, 'in:inbox');
   assert.deepEqual(inferConnectedReadPlan('lis mes derniers mails'), []);
 });
+
+test('Gmail natural searches preserve unread intent with keyword filters', () => {
+  for (const [phrase, limit] of [
+    ['Cherche facture dans mes mails Gmail non lus', 20],
+    ['Cherche facture dans mes mails non-lus', 15],
+    ['Cherche facture dans mes messages Gmail unread', 20],
+  ]) {
+    assert.deepEqual(inferConnectedDataCapability(phrase),
+      { id: 'gmail.messages.search', input: { query: 'is:unread facture', limit } });
+  }
+  assert.equal(inferConnectedDataCapability('Liste mes mails Gmail non lus').input.query, 'is:unread newer_than:14d');
+});
+
+test('joint Gmail and Outlook keyword searches preserve unread intent for both providers', () => {
+  assert.deepEqual(inferConnectedReadPlan('Recherche facture dans Gmail et Outlook non-lus'), [
+    { id: 'gmail.messages.search', input: { query: 'is:unread facture', limit: 5 } },
+    { id: 'outlook.messages.search', input: { query: 'facture', unread_only: true, limit: 5 } },
+  ]);
+});
+
+test('joint Drive and OneDrive searches retain the requested keyword', () => {
+  assert.deepEqual(inferConnectedReadPlan('Recherche facture EDF dans Google Drive et OneDrive'), [
+    { id: 'drive.files.search', input: { query: 'facture EDF', limit: 5 } },
+    { id: 'onedrive.files.search', input: { query: 'facture EDF', limit: 5 } },
+  ]);
+});
