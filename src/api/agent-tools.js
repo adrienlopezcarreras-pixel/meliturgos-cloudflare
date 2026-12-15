@@ -16,7 +16,8 @@ export const AGENT_TOOL_ALLOWLIST = Object.freeze([
   // et la confirmation explicite, jamais dans cette boucle.
   'gmail.messages.search', 'gmail.messages.read',
   'calendar.events.read',
-  'drive.files.list', 'drive.files.search',
+  'contacts.list', 'contacts.search', 'contacts.read',
+  'drive.files.list', 'drive.files.search', 'drive.files.read',
 ]);
 export const AGENT_MAX_STEPS = 4;
 const AGENT_MODEL = '@cf/openai/gpt-oss-120b';
@@ -114,7 +115,8 @@ export function responseIsBareToolCall(text) {
 const LEAKED_READ_TOOLS = new Set([
   'gmail.messages.search', 'gmail.messages.read',
   'calendar.events.read',
-  'drive.files.list', 'drive.files.search',
+  'contacts.list', 'contacts.search', 'contacts.read',
+  'drive.files.list', 'drive.files.search', 'drive.files.read',
   'self.state', 'autonomy.status', 'capability.audit',
   'code.read', 'code.search', 'web.research', 'web.images.search', 'web.media.search', 'computer.status',
 ]);
