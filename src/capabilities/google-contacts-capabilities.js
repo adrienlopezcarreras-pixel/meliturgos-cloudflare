@@ -236,7 +236,6 @@ export function registerGoogleContactsCapabilities(bus, {
     },
     risk: 'LOW',
     permissions: ['google.contacts.read'],
-    healthcheck: health,
   }, async (input, context) => {
     const resource = personPath(input.resource_name);
     const params = new URLSearchParams({ personFields: PERSON_FIELDS });

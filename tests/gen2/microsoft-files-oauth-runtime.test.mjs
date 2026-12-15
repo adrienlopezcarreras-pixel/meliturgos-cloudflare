@@ -50,8 +50,8 @@ test('OneDrive begin requests read scope by default and write only when selected
 test('connector manifests stay explicit about Graph probes and capabilities', () => {
   assert.equal(oneDrive.id,'microsoft-onedrive');
   assert.match(oneDrive.probe,/graph\.microsoft\.com\/v1\.0\/me\/drive\/root/);
-  assert.ok(oneDrive.capabilities.includes('files.read'));
-  assert.ok(oneDrive.capabilities.includes('files.write'));
+  assert.ok(oneDrive.capabilities.includes('onedrive.files.read'));
+  assert.ok(oneDrive.capabilities.includes('onedrive.files.write'));
 
   assert.ok(!mailOAuthConnectorIds('microsoft').includes('microsoft-sharepoint'));
 });
