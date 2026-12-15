@@ -11,6 +11,21 @@ function error(code, status = 502) {
   return err;
 }
 
+function responseError(code, method = 'GET') {
+  return Object.assign(error(code + '_INVALID_RESPONSE'), {
+    retryable: method === 'GET', action_may_have_run: method !== 'GET',
+  });
+}
+
+function resourceReceipt(body, code, method = 'GET', expectedId = null) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)
+      || typeof body.id !== 'string' || !body.id.trim()
+      || (expectedId !== null && body.id !== expectedId)) {
+    throw responseError(code, method);
+  }
+  return body.id;
+}
+
 function text(value, code, max = 4000, { required = true } = {}) {
   const normalized = String(value ?? '').trim();
   if (required && !normalized) throw error(code, 400);
@@ -101,9 +116,11 @@ async function requestJson(fetchImpl, token, url, { method = 'GET', body, code =
     throw error(code, response.status >= 400 && response.status < 600 ? response.status : 502);
   }
   if (response.status === 204) return {};
-  const raw = await response.text();
-  if (!raw.trim()) return {};
-  try { return JSON.parse(raw); } catch { throw error(code + '_INVALID_RESPONSE', 502); }
+  try {
+    const raw = await response.text();
+    if (!raw.trim()) return {};
+    return JSON.parse(raw);
+  } catch { throw responseError(code, method); }
 }
 
 function safeEmail(value) {
@@ -246,6 +263,7 @@ async function calendarRequest({
     nativeError = error;
   }
 
+  if (method !== 'GET' && nativeError?.action_may_have_run) throw nativeError;
   if (!pipedreamRuntime || typeof pipedreamRuntime.proxy !== 'function') throw nativeError;
   try {
     const proxied = await pipedreamRuntime.proxy({
@@ -325,6 +343,7 @@ async function tasksRequest({
     nativeError = error;
   }
 
+  if (method !== 'GET' && nativeError?.action_may_have_run) throw nativeError;
   if (!pipedreamRuntime || typeof pipedreamRuntime.proxy !== 'function') throw nativeError;
   try {
     const proxied = await pipedreamRuntime.proxy({
@@ -592,6 +611,7 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
       resolveAccessToken: resolveToken, fetchImpl, pipedreamRuntime, env, context,
       url: GMAIL_API + '/messages/' + id + '?format=full', code: 'GMAIL_READ_FAILED',
     });
+    resourceReceipt(read.body, 'GMAIL_READ_FAILED', 'GET', String(input.message_id).trim());
     return { provider: read.provider, message: read.body };
   });
 
@@ -637,11 +657,14 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
         code: draft ? 'GMAIL_DRAFT_CREATE_FAILED' : 'GMAIL_SEND_FAILED',
         signal: context?.signal,
       });
+      const receiptCode = draft ? 'GMAIL_DRAFT_CREATE_FAILED' : 'GMAIL_SEND_FAILED';
+      const receiptId = resourceReceipt(body, receiptCode, 'POST');
+      const messageId = draft ? resourceReceipt(body.message, receiptCode, 'POST') : receiptId;
       return {
         provider: 'google',
         accepted: true,
-        draft_id: draft ? String(body.id || '') : '',
-        message_id: draft ? String(body.message?.id || '') : String(body.id || ''),
+        draft_id: draft ? receiptId : '',
+        message_id: messageId,
         thread_id: draft ? String(body.message?.threadId || '') : String(body.threadId || ''),
       };
     });
@@ -760,7 +783,7 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
       return {
         provider: transport.provider,
         calendar_id: input.calendar_id || 'primary',
-        event_id: String(transport.body?.id || input.event_id || ''),
+        event_id: spec.action === 'delete' ? String(input.event_id).trim() : resourceReceipt(transport.body, 'CALENDAR_' + spec.action.toUpperCase() + '_FAILED', spec.method, spec.action === 'update' ? String(input.event_id).trim() : null),
         accepted: true,
       };
     });
@@ -878,7 +901,8 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
         url, method: spec.method, body,
         code: 'TASKS_' + spec.action.toUpperCase() + '_FAILED',
       });
-      return { provider: transport.provider, tasklist_id: input.tasklist_id, task_id: String(transport.body?.id || input.task_id || ''), accepted: true };
+      const taskId = spec.action === 'delete' ? String(input.task_id).trim() : resourceReceipt(transport.body, 'TASKS_' + spec.action.toUpperCase() + '_FAILED', spec.method, spec.action === 'update' ? String(input.task_id).trim() : null);
+      return { provider: transport.provider, tasklist_id: input.tasklist_id, task_id: taskId, accepted: true };
     });
   }
 
