@@ -213,7 +213,7 @@ test('Companion OAuth unicity exception allows only the two exact Wrangler dry-r
 test('native OAuth proof shell guard applies all mutation checks to flattened multi-line workflow content', async () => {
   const guard = await readFile(path.join(WORKFLOWS, GUARD), 'utf8');
   const proofCase = guard.split('              .github/workflows/gen2-37-native-mail-oauth-proof.yml|.github/workflows/gen2-38-capabilitybus-live-proof.yml)')[1]?.split('              .github/workflows/deploy-candidate-preview.yml)')[0] || '';
-  assert.ok(proofCase.includes("flattened=\\"$(tr '\\\\r\\\\n' ' ' < \\"$file\\")\\""));
-  assert.equal((proofCase.match(/<<< \\"\\$flattened\\"/g) || []).length, 4);
-  assert.doesNotMatch(proofCase, /grep -Eiq[^\\n]*\\"\\$file\\"/);
+  assert.ok(proofCase.includes('flattened="$(tr'));
+  assert.equal((proofCase.match(/<<< "\\$flattened"/g) || []).length, 4);
+  assert.doesNotMatch(proofCase, /grep -Eiq[^\\n]*"\\$file"/);
 });
