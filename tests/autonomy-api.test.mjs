@@ -569,8 +569,14 @@ test('isolated preview explicitly runs the MAX2-only supervised lane without cha
   assert.equal(production.MEL_AUTONOMY_ENGINE, 'MAX2_ONLY');
   assert.equal(production.MEL_MAX2_RUNTIME_ENABLED, 'true');
   assert.equal(production.MEL_MAX2_LOCAL_RUNTIME_ENABLED, 'true');
-  assert.equal(max2OnlyDisabledReason({
-    ...preview,
-    MEL_AUTONOMY_ENGINE: 'MAX1',
-  }), 'MAX1_RETIRED_MAX2_CONFIGURATION_REQUIRED');
+  for (const engine of ['MAX1', '', 'max2_only', 'MAX2_ONLY ']) {
+    assert.equal(max2OnlyDisabledReason({ ...preview, MEL_AUTONOMY_ENGINE: engine }),
+      'MAX1_RETIRED_MAX2_CONFIGURATION_REQUIRED', `unexpected preview engine: ${JSON.stringify(engine)}`);
+  }
+  for (const value of [undefined, 'false', 'TRUE', ' true ']) {
+    assert.equal(max2OnlyDisabledReason({ ...preview, MEL_MAX2_RUNTIME_ENABLED: value }),
+      'MAX2_RUNTIME_DISABLED');
+    assert.equal(max2OnlyDisabledReason({ ...preview, MEL_MAX2_LOCAL_RUNTIME_ENABLED: value }),
+      'MAX2_LOCAL_RUNTIME_DISABLED');
+  }
 });
