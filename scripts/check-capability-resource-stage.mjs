@@ -4,13 +4,12 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { inspectAuthRefresh } from './prepare-companion-auth-release.mjs';
 import { inspectCapabilityDiscovery } from './check-companion-capability-discovery.mjs';
-import { observeProductionProvenance } from './read-production-provenance.mjs';
+import { observeProductionProvenance, stableProductionVersionId } from './read-production-provenance.mjs';
 
 const RESOURCE='https://meliturgos.adrien-lopezcarreras.workers.dev/mcp';
 const CAPABILITY_RESOURCE=RESOURCE+'/capabilities';
 const ISSUER='https://mel-companion-auth.adrien-lopezcarreras.workers.dev';
 const fail=code=>Object.assign(new Error(code),{code});
-const validSha=value=>/^[a-f0-9]{40}$/.test(value||'');
 const validUuid=value=>/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value||'');
 
 function canonical(value){
@@ -181,10 +180,7 @@ export async function observeCapabilityResourceStage({accountId,apiToken,canonic
     inspectCapabilityDiscovery('auth-only',fetchImpl,{requirePowerShell:true}),
     cloudflareJson(fetchImpl,base+'/deployments',apiToken,'CAPABILITY_RESOURCE_DEPLOYMENT_READ_FAILED'),
   ]);
-  const deployedRows=deploymentState.result?.deployments;
-  const deployedVersion=deployedRows?.[0]?.versions;
-  if(!Array.isArray(deployedVersion)||deployedVersion.length!==1||Number(deployedVersion[0]?.percentage)!==100||
-     deployedVersion[0].version_id!==provenanceBefore.cloudflare_version_id)
+  if(stableProductionVersionId(deploymentState)!==provenanceBefore.cloudflare_version_id)
     throw fail('CAPABILITY_RESOURCE_DEPLOYMENT_NOT_STABLE');
   if(provenanceBefore.deployed_sha!==provenanceAfter.deployed_sha||
      provenanceBefore.cloudflare_version_id!==provenanceAfter.cloudflare_version_id||
