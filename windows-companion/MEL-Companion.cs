@@ -4171,6 +4171,43 @@ internal static class ViaObservationClientListener
     }
 }
 
+// One bounded accept on a dedicated local pipe. The attended host owns the
+// scope and stop event; this adapter never opens an authority or retries.
+// The caller retains the authenticated connection only on success.
+internal static class ViaImmediateListenerAdmission
+{
+    internal static ViaImmediateAuthenticatedConnection AcceptOne(
+        System.IO.Pipes.NamedPipeServerStream pipe,WaitHandle stop,Func<bool> scopeCurrent,
+        string sid,int session,string client,string native,string engine)
+    {
+        if(pipe==null)throw new ArgumentNullException("pipe");
+        ViaImmediateAuthenticatedConnection connection=null;
+        bool handed=false;
+        try {
+            if(stop==null||scopeCurrent==null||stop.WaitOne(0)||!scopeCurrent())
+                throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_SCOPE");
+            var clock=Stopwatch.StartNew();
+            var wait=pipe.BeginWaitForConnection(null,null);
+            int remaining=Math.Max(0,5000-(int)Math.Min(5000,clock.ElapsedMilliseconds));
+            if(remaining==0||WaitHandle.WaitAny(new WaitHandle[]{stop,wait.AsyncWaitHandle},remaining)!=1)
+                throw new TimeoutException("IMMEDIATE_V2_LISTENER_WAIT");
+            pipe.EndWaitForConnection(wait);
+            if(stop.WaitOne(0)||!scopeCurrent()||clock.ElapsedMilliseconds>=5000)
+                throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_SCOPE");
+            connection=ViaImmediateAuthenticatedConnection.Read(pipe,clock,sid,session,client,native,engine);
+            if(stop.WaitOne(0)||!scopeCurrent()||!connection.PeerStillMatches())
+                throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_SCOPE");
+            handed=true;
+            return connection;
+        } finally {
+            if(!handed) {
+                if(connection!=null)connection.Dispose();
+                else pipe.Dispose();
+            }
+        }
+    }
+}
+
 // One authenticated local connection and at most one response delivery.
 // The attended host supplies the exact approved scope, phase and public
 // pins. This class does not start a listener, dispatch an action or sign.
