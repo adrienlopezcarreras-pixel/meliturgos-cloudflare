@@ -2076,3 +2076,99 @@ internal sealed class ViaLocalImmediateActionAttestationV2
         return frame;
     }
 }
+
+
+// Outbound transport verifier: no private key, action, or authority lookup.
+// Only exact frames produced by the native codecs can be delivered. The
+// independently approved receipt/attestation pins come from the host.
+internal static class ViaLocalImmediateResponseFrame
+{
+    static readonly CultureInfo Inv=CultureInfo.InvariantCulture;
+    static void Require(bool ok)
+    { if(!ok)throw new InvalidDataException("IMMEDIATE_V2_RESPONSE_BINDING"); }
+    static byte[] HexBytes(string value,int count)
+    {
+        Require(value!=null&&value.Length==count*2);
+        byte[] bytes=new byte[count];
+        for(int i=0;i<value.Length;i++)
+            Require((value[i]>='0'&&value[i]<='9')||(value[i]>='a'&&value[i]<='f'));
+        for(int i=0;i<count;i++)bytes[i]=Byte.Parse(value.Substring(i*2,2),NumberStyles.HexNumber,Inv);
+        return bytes;
+    }
+    static long Number(string s)
+    {
+        long n;Require(Int64.TryParse(s,NumberStyles.None,Inv,out n)&&n>=0&&n.ToString(Inv)==s);
+        return n;
+    }
+    static int Small(string s) { long n=Number(s);Require(n<=Int32.MaxValue);return (int)n; }
+    static bool BooleanValue(string s) { Require(s=="true"||s=="false");return s=="true"; }
+
+    internal static byte[] Verify(ViaLocalImmediateActionRequestV2 request,byte[] input,
+        string receiptX,string receiptY,string attestationX,string attestationY,long lastRevision,long now)
+    {
+        Require(request!=null&&input!=null&&input.Length>=2&&input.Length<=6144&&
+            (request.Phase=="BEFORE"||request.Phase=="TRY_ONCE"||request.Phase=="AFTER")&&
+            (receiptX!=attestationX||receiptY!=attestationY));
+        byte[] frame=(byte[])input.Clone();
+        Require(frame[0]==123&&frame[frame.Length-2]==125&&frame[frame.Length-1]==10);
+        for(int i=0;i<frame.Length-1;i++)Require(frame[i]>=32&&frame[i]<=126);
+        bool terminal=request.Phase=="TRY_ONCE";
+        string[] names=terminal?new[]{"protocol","challenge","action_id","attempt","payload_sha256","target_sha256",
+            "context_sha256","native_nonce","outcome","never_admitted","evidence_sha256","effect_sha256",
+            "revision","pid","session","process_creation_filetime","client_sha256","native_sha256","engine_sha256",
+            "mode","issued_unix_ms","signature"}:new[]{"protocol","phase","challenge","action_id","attempt",
+            "payload_sha256","target_sha256","context_sha256","outcome","token_sha256","receipt_sha256",
+            "observation_sha256","effect_verified","native_nonce","consent_revision","pid","session",
+            "process_creation_filetime","client_sha256","native_sha256","engine_sha256","mode","issued_unix_ms","signature"};
+        string[] parts=Encoding.ASCII.GetString(frame,1,frame.Length-3).Split(',');
+        Require(parts.Length==names.Length);
+        var values=new System.Collections.Generic.Dictionary<string,string>(StringComparer.Ordinal);
+        for(int i=0;i<names.Length;i++) {
+            string prefix="\""+names[i]+"\":";
+            Require(parts[i].StartsWith(prefix,StringComparison.Ordinal));
+            string value=parts[i].Substring(prefix.Length);
+            if(value.Length>=2&&value[0]=='"'&&value[value.Length-1]=='"')
+                value=value.Substring(1,value.Length-2);
+            values.Add(names[i],value);
+        }
+        Func<string,string> v=name=>values[name];
+        Require(v("protocol")== (terminal?ViaLocalImmediateActionReceiptV2.ProtocolName:ViaLocalImmediateActionAttestationV2.ProtocolName)&&
+            v("challenge")==request.Challenge&&v("action_id")==request.ActionId&&Small(v("attempt"))==request.Attempt&&
+            v("payload_sha256")==request.PayloadSha256&&v("target_sha256")==request.TargetSha256&&
+            v("context_sha256")==request.ContextSha256&&v("native_nonce")==request.NativeNonce&&
+            Small(v("pid"))==request.Pid&&Small(v("session"))==request.Session&&
+            Number(v("process_creation_filetime"))==request.ProcessCreationFiletime&&
+            v("client_sha256")==request.ClientSha256&&v("native_sha256")==request.NativeSha256&&
+            v("engine_sha256")==request.EngineSha256&&v("mode")=="LOCAL_ONLY");
+        long issued=Number(v("issued_unix_ms"));
+        Require(now>0&&issued>=request.IssuedUnixMs&&issued>=now-5000&&issued<=now+1000);
+        byte[] signature=HexBytes(v("signature"),64),canonical,encoded;
+        if(terminal) {
+            var receipt=new ViaLocalImmediateActionReceiptV2(v("challenge"),v("action_id"),Small(v("attempt")),
+                v("payload_sha256"),v("target_sha256"),v("context_sha256"),v("native_nonce"),v("outcome"),
+                BooleanValue(v("never_admitted")),v("evidence_sha256"),v("effect_sha256"),Number(v("revision")),
+                Small(v("pid")),Small(v("session")),Number(v("process_creation_filetime")),
+                v("client_sha256"),v("native_sha256"),v("engine_sha256"),v("mode"),issued);
+            canonical=receipt.Canonical(lastRevision);encoded=receipt.Encode(signature,lastRevision);
+        } else {
+            Require(v("phase")==request.Phase&&Number(v("consent_revision"))==request.ConsentRevision&&
+                v("receipt_sha256")==request.ReceiptSha256);
+            var attestation=new ViaLocalImmediateActionAttestationV2(v("phase"),v("challenge"),v("action_id"),
+                Small(v("attempt")),v("payload_sha256"),v("target_sha256"),v("context_sha256"),v("outcome"),
+                v("token_sha256"),v("receipt_sha256"),v("observation_sha256"),BooleanValue(v("effect_verified")),
+                v("native_nonce"),Number(v("consent_revision")),Small(v("pid")),Small(v("session")),
+                Number(v("process_creation_filetime")),v("client_sha256"),v("native_sha256"),v("engine_sha256"),issued);
+            canonical=attestation.Canonical(now);encoded=attestation.Encode(signature,now);
+        }
+        Require(System.Linq.Enumerable.SequenceEqual(frame,encoded));
+        byte[] rx=HexBytes(receiptX,32),ry=HexBytes(receiptY,32),ax=HexBytes(attestationX,32),ay=HexBytes(attestationY,32);
+        byte[] blob=new byte[72];Buffer.BlockCopy(BitConverter.GetBytes(0x31534345U),0,blob,0,4);
+        Buffer.BlockCopy(BitConverter.GetBytes(32),0,blob,4,4);
+        Buffer.BlockCopy(terminal?rx:ax,0,blob,8,32);Buffer.BlockCopy(terminal?ry:ay,0,blob,40,32);
+        using(var pub=CngKey.Import(blob,CngKeyBlobFormat.EccPublicBlob))
+        using(var verifier=new ECDsaCng(pub))
+            if(!verifier.VerifyHash(ViaLocalActionReceiptContract.Digest(canonical),signature))
+                throw new CryptographicException("IMMEDIATE_V2_RESPONSE_SIGNATURE");
+        return frame;
+    }
+}

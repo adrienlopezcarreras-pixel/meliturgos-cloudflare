@@ -85,7 +85,11 @@ export function selectPlan(paths,{event='pull_request',baseRef='main'}={}){
  const pkg=all||paths.some(p=>packagePaths.some(g=>matches(g,p)));
  const uiMatch=all||paths.some(p=>uiPaths.some(g=>matches(g,p)));
  if(!pkg&&!uiMatch)return {package:true,ui:baseRef==='main'};
- return {package:pkg,ui:baseRef==='main'&&uiMatch};
+ // An explicitly changed native IPC fixture must not disappear on
+ // integration branches. Keep other UI routing and push behavior unchanged.
+ const ipcFixtureChanged=paths.some(p=>p==='tests/windows/companion-local-status-ipc-smoke.cs'||
+  p==='tests/windows/companion-local-status-ipc-go-probe.go');
+ return {package:pkg,ui:(baseRef==='main'||ipcFixtureChanged)&&uiMatch};
 }
 
 export const windowsPushPaths = [

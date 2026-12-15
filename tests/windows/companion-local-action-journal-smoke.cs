@@ -395,6 +395,50 @@ internal static class ViaLocalActionJournalSmoke
                 byte[] signedFrame=before.EncodeSignedWithKey(fixture,fixtureName,H('1'),
                     x,y,H('7'),H('8'),H('9'),H('a'),now);
                 string signedWire=Encoding.ASCII.GetString(signedFrame);
+
+                var deliveryRequest=new ViaLocalImmediateActionRequestV2(ViaLocalImmediateActionRequestV2.ProtocolName,
+                    "BEFORE",before.Challenge,before.ActionId,1,before.PayloadSha256,before.TargetSha256,before.ContextSha256,
+                    "",before.Pid,before.Session,before.ProcessCreationFiletime,before.ClientSha256,before.NativeSha256,
+                    before.EngineSha256,0,"",now-1);
+                var verifiedFrame=ViaLocalImmediateResponseFrame.Verify(deliveryRequest,signedFrame,H('7'),H('8'),x,y,0,now);
+                Check(!Object.ReferenceEquals(verifiedFrame,signedFrame)&&System.Linq.Enumerable.SequenceEqual(verifiedFrame,signedFrame),
+                    "IMMEDIATE_V2_DELIVERY_VERIFIED_COPY");
+                Reject(()=>ViaLocalImmediateResponseFrame.Verify(deliveryRequest,signedFrame,x,y,x,y,0,now),
+                    "IMMEDIATE_V2_DELIVERY_KEY_PURPOSE_REUSE");
+                Reject(()=>ViaLocalImmediateResponseFrame.Verify(deliveryRequest,signedFrame,H('7'),H('8'),x,y,0,now+6000),
+                    "IMMEDIATE_V2_DELIVERY_EXPIRED");
+                var anotherRequest=new ViaLocalImmediateActionRequestV2(deliveryRequest.Protocol,"BEFORE",H('9'),
+                    deliveryRequest.ActionId,1,deliveryRequest.PayloadSha256,deliveryRequest.TargetSha256,deliveryRequest.ContextSha256,
+                    "",deliveryRequest.Pid,deliveryRequest.Session,deliveryRequest.ProcessCreationFiletime,deliveryRequest.ClientSha256,
+                    deliveryRequest.NativeSha256,deliveryRequest.EngineSha256,0,"",now-1);
+                Reject(()=>ViaLocalImmediateResponseFrame.Verify(anotherRequest,signedFrame,H('7'),H('8'),x,y,0,now),
+                    "IMMEDIATE_V2_DELIVERY_WRONG_CHALLENGE");
+                Reject(()=>ViaLocalImmediateResponseFrame.Verify(deliveryRequest,
+                    Encoding.ASCII.GetBytes(signedWire.Replace("\"attempt\":1","\"attempt\":\"1\"")),H('7'),H('8'),x,y,0,now),
+                    "IMMEDIATE_V2_DELIVERY_NONCANONICAL_TYPE");
+                var corruptFrame=(byte[])signedFrame.Clone();
+                corruptFrame[corruptFrame.Length-4]=(byte)(corruptFrame[corruptFrame.Length-4]==(byte)'0'?'1':'0');
+                Reject(()=>ViaLocalImmediateResponseFrame.Verify(deliveryRequest,corruptFrame,H('7'),H('8'),x,y,0,now),
+                    "IMMEDIATE_V2_DELIVERY_SIGNATURE_TAMPERED");
+                Reject(()=>ViaLocalImmediateResponseFrame.Verify(deliveryRequest,
+                    Encoding.ASCII.GetBytes(signedWire.Replace("}\n",",\"extra\":true}\n")),H('7'),H('8'),x,y,0,now),
+                    "IMMEDIATE_V2_DELIVERY_EXTRA_FIELD");
+                var terminalRequest=new ViaLocalImmediateActionRequestV2(deliveryRequest.Protocol,"TRY_ONCE",deliveryRequest.Challenge,
+                    deliveryRequest.ActionId,1,deliveryRequest.PayloadSha256,deliveryRequest.TargetSha256,deliveryRequest.ContextSha256,
+                    new string('b',32),deliveryRequest.Pid,deliveryRequest.Session,deliveryRequest.ProcessCreationFiletime,
+                    deliveryRequest.ClientSha256,deliveryRequest.NativeSha256,deliveryRequest.EngineSha256,8,"",now-1);
+                var terminalReceipt=ImmediateTerminalFixture(terminalRequest,now);
+                byte[] terminalSignature;
+                using(var signer=new ECDsaCng(fixture))terminalSignature=signer.SignHash(ViaLocalActionReceiptContract.Digest(terminalReceipt.Canonical(10)));
+                byte[] terminalFrame=terminalReceipt.Encode(terminalSignature,10);
+                Check(System.Linq.Enumerable.SequenceEqual(terminalFrame,
+                    ViaLocalImmediateResponseFrame.Verify(terminalRequest,terminalFrame,x,y,H('7'),H('8'),10,now)),
+                    "IMMEDIATE_V2_DELIVERY_RECEIPT_SIGNATURE");
+                Reject(()=>ViaLocalImmediateResponseFrame.Verify(terminalRequest,terminalFrame,x,y,H('7'),H('8'),11,now),
+                    "IMMEDIATE_V2_DELIVERY_RECEIPT_REVISION");
+                Reject(()=>ViaLocalImmediateResponseFrame.Verify(terminalRequest,signedFrame,H('7'),H('8'),x,y,0,now),
+                    "IMMEDIATE_V2_DELIVERY_PHASE_MISMATCH");
+
                 string signatureHex=signedWire.Substring(signedWire.IndexOf("\"signature\":\"",StringComparison.Ordinal)+13,128);
                 byte[] signed=new byte[64];
                 for(int i=0;i<signed.Length;i++)signed[i]=Convert.ToByte(signatureHex.Substring(i*2,2),16);
