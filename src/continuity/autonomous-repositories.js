@@ -1005,6 +1005,7 @@ async function loadCandidates(env,master,vaultId,{internetDiscovery=true}={}){
   }
   const allowInternet=String(env?.MEL_SHARDVAULT_INTERNET_DISCOVERY||'true')==='true';
   let internet={sources:[],leads:[]};
+  const cached=allowInternet?await readDiscoveredCandidateCache(env,master,vaultId):[];
   if(internetDiscovery!==false&&allowInternet){
     const before=accepted.length;
     internet=await discoverInternetSources(env,accepted,rejected);
@@ -1015,7 +1016,7 @@ async function loadCandidates(env,master,vaultId,{internetDiscovery=true}={}){
   // or provider downtime). Preserve the same authenticated, TTL-bounded
   // fallback used by bounded discovery; fresh/configured candidates win.
   if(allowInternet){
-    appendCachedDiscoveryCandidates(accepted,await readDiscoveredCandidateCache(env,master,vaultId));
+    appendCachedDiscoveryCandidates(accepted,cached);
   }
   const byId=new Map();for(const c of accepted)byId.set(c.id,c);
   return {
@@ -1525,7 +1526,9 @@ export async function discoverAutonomousRepositories(env,{masterKey,vaultId,requ
         const br=bi<0?BOUNDED_PROVIDER_PRIORITY.length:bi;
         return ar-br||a.id.localeCompare(b.id);
       });
-  const probeBatch=discoveryProbeBatch(probePool,probeLimit,boundedProbeOffset,loaded.generation,requestedProbeLimit==null&&internetDiscovery!==false);
+  const probeBatch=requestedProbeLimit==null&&internetDiscovery!==false
+    ? discoveryProbeBatch(probePool,probeLimit,boundedProbeOffset,loaded.generation,true)
+    : probePool.slice(boundedProbeOffset,boundedProbeOffset+probeLimit);
   for(const c of probeBatch){try{probed.push(await probe(c,requiredBytes,policyMaxAgeDays,env));}catch(error){rejected.push({source:c.source,id:c.id,reason:String(error?.message||error)});}}
   const representativeProofs=await readRepresentativeProofs(env);
   const qualified=[];
