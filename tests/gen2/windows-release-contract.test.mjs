@@ -479,3 +479,115 @@ test('native attended signed maintenance does not depend on engine queue or clai
   assert.ok(sameHash.indexOf('SIGNATURE_REJECTED')<sameHash.indexOf('LastEngineRefreshStatus = "CURRENT"'));
   assert.match(source,/if \(serverOk && o\.TryGetValue\("engine_update_required", out updateRequired\) &&\s*updateRequired is bool && \(bool\)updateRequired\)/);
 });
+
+test('Windows release requires an up-to-date Defender scan of the exact stage and final archive before artifact upload', async () => {
+  const workflow = await read('.github/workflows/windows-release-build.yml');
+  const scanner = await read('scripts/windows/scan-release-defender.ps1');
+  const scanStep = workflow.indexOf('name: Scan exact Windows release with operational Defender');
+  const uploadStep = workflow.indexOf('name: Upload Windows release artifacts');
+  const provenanceStep = workflow.indexOf('name: Prove archive metadata matches the packaged SHA');
+  assert.ok(provenanceStep >= 0 && scanStep > provenanceStep && uploadStep > scanStep,
+    'Defender must scan the final package after provenance checks and before artifact upload');
+  assert.match(workflow.slice(scanStep, uploadStep), /scripts\/windows\/scan-release-defender\.ps1/);
+  assert.match(workflow.slice(scanStep, uploadStep), /RequireAuthenticode/);
+  const scanBlock = workflow.slice(scanStep, uploadStep);
+  for (const required of [
+    '$env:LOCALAPPDATA',
+    'WINDOWS_DEFENDER_SCAN_COPY_ON_EXCLUDED_DRIVE',
+    'WINDOWS_DEFENDER_SCAN_COPY_IDENTITY_MISMATCH',
+    'WINDOWS_DEFENDER_SCAN_COPY_DRIFT',
+    'Copy-Item -LiteralPath $stageSource -Destination $scanStage -Recurse',
+    'Copy-Item -LiteralPath $archiveSource -Destination $scanArchive',
+    'exact_copy_verified_before_and_after_scan = $true',
+    'WINDOWS_DEFENDER_SCANNED_COPIES_MATCH_UPLOADED_PAYLOADS',
+  ]) assert.ok(scanBlock.includes(required), 'missing exact Defender copy identity control: ' + required);
+  for (const required of [
+    'Get-MpComputerStatus',
+    'Update-MpSignature',
+    'RealTimeProtectionEnabled',
+    'OnAccessProtectionEnabled',
+    'AntivirusSignatureLastUpdated',
+    'WINDOWS_DEFENDER_SIGNATURE_UPDATE_FAILED_AND_SIGNATURE_NOT_CURRENT',
+    'WINDOWS_DEFENDER_CACHED_SIGNATURE_ACCEPTED_WITHIN_24H',
+    '$signatureUpdated.ToUniversalTime() -ge [DateTime]::UtcNow.AddHours(-24)',
+    'Get-MpPreference',
+    'Start-MpScan -ScanType CustomScan -ScanPath',
+    "Id = @(1000,1001,1002,1006,1007,1008,1116,1117)",
+    'WINDOWS_DEFENDER_SCAN_CANCELLED',
+    'WINDOWS_DEFENDER_SCAN_COMPLETION_UNPROVEN',
+    'WINDOWS_DEFENDER_THREAT_EVENT',
+    'WINDOWS_DEFENDER_STAGE_CHANGED_DURING_SCAN',
+    'WINDOWS_DEFENDER_ARCHIVE_CHANGED_DURING_SCAN',
+    'WINDOWS_DEFENDER_RELEASE_SCAN_PASS',
+  ]) assert.ok(scanner.includes(required), 'missing Defender release gate: ' + required);
+  assert.doesNotMatch(scanner, /Add-MpPreference|Set-MpPreference|Remove-MpPreference/,
+    'release scan must never create or change Defender exclusions/settings');
+  // This path is declared in both event filters and invoked once by the scan step.
+  assert.equal((workflow.match(/scripts\/windows\/scan-release-defender\.ps1/g) || []).length, 3);
+  assert.equal((workflow.match(/name: Scan exact Windows release with operational Defender/g) || []).length, 1);
+});
+
+
+test('Defender release scanner retries only transient provider-load failures without weakening its gates', async () => {
+  const scanner = await read('scripts/windows/scan-release-defender.ps1');
+  const start = scanner.indexOf('function Get-DefenderComputerStatus');
+  const end = scanner.indexOf('function Get-FileInventory', start);
+  assert.ok(start >= 0 && end > start, 'bounded Defender status reader must be present');
+  const reader = scanner.slice(start, end);
+  assert.match(reader, /for \(\$attempt = 1; \$attempt -le 10; \$attempt\+\+\)/);
+  assert.match(reader, /provider load failure\|0x80041013/);
+  assert.match(reader, /WINDOWS_DEFENDER_STATUS_PROVIDER_UNAVAILABLE/);
+  assert.match(reader, /Start-Sleep -Seconds 2/);
+  assert.equal((reader.match(/return Get-MpComputerStatus -ErrorAction Stop/g) || []).length, 1);
+  assert.doesNotMatch(scanner.replace(reader, ''), /Get-MpComputerStatus -ErrorAction Stop/,
+    'all Defender status snapshots must use the bounded reader');
+  assert.match(scanner, /\$before = Get-DefenderComputerStatus/);
+  assert.match(scanner, /\$status = Get-DefenderComputerStatus/);
+  assert.match(scanner, /WINDOWS_DEFENDER_SIGNATURE_UPDATE_FAILED_AND_SIGNATURE_NOT_CURRENT/);
+  assert.match(scanner, /WINDOWS_DEFENDER_SIGNATURE_OR_PROTECTION_NOT_CURRENT/);
+  assert.match(scanner, /WINDOWS_DEFENDER_RELEASE_SCAN_PASS/);
+});
+
+
+test('Defender signature refresh retries only classified provider/RPC failures and still rejects stale signatures', async () => {
+  const scanner = await read('scripts/windows/scan-release-defender.ps1');
+  const start = scanner.indexOf('function Update-DefenderSignatures');
+  const end = scanner.indexOf('function Get-FileInventory', start);
+  assert.ok(start >= 0 && end > start, 'bounded signature updater must be present');
+  const updater = scanner.slice(start, end);
+  assert.match(updater, /for \(\$attempt = 1; \$attempt -le 3; \$attempt\+\+\)/);
+  assert.match(updater, /provider load failure\|RPC server is unavailable\|0x80041013\|0x800706ba/);
+  assert.match(updater, /if \(-not \$transient\)/);
+  assert.match(updater, /WINDOWS_DEFENDER_SIGNATURE_UPDATE_FAILED_UNCLASSIFIED HRESULT=\$hresult TYPE=\$exceptionType FQID=\$fullyQualifiedId/);
+  assert.match(updater, /\$_.Exception.HResult/);
+  assert.match(updater, /\$_.FullyQualifiedErrorId/);
+  assert.match(updater, /WINDOWS_DEFENDER_SIGNATURE_UPDATE_RETRIES_EXHAUSTED/);
+  assert.match(updater, /Get-DefenderComputerStatus/);
+  assert.match(updater, /Start-Sleep -Seconds 2/);
+  assert.match(scanner, /\$signatureUpdateSucceeded = Update-DefenderSignatures/);
+  assert.match(scanner, /WINDOWS_DEFENDER_SIGNATURE_UPDATE_FAILED_AND_SIGNATURE_NOT_CURRENT/);
+  assert.match(scanner, /\$status\.AntivirusSignatureAge -le 1/);
+  assert.match(scanner, /\$signatureUpdated\.ToUniversalTime\(\) -ge \[DateTime\]::UtcNow\.AddHours\(-24\)/);
+});
+
+
+test('Defender scan event polling tolerates an empty first poll but fails closed on other event-log errors', async () => {
+  const scanner = await read('scripts/windows/scan-release-defender.ps1');
+  const start = scanner.indexOf('function Get-DefenderScanEvents');
+  const end = scanner.indexOf('function Test-ExcludedPath', start);
+  assert.ok(start >= 0 && end > start, 'empty-poll-safe event reader must be present');
+  const reader = scanner.slice(start, end);
+  assert.match(reader, /Get-WinEvent -FilterHashtable/);
+  assert.match(reader, /NoMatchingEventsFound\|No events were found/);
+  assert.match(reader, /return @\(\)/);
+  assert.match(reader, /\n        throw\n/);
+  const scanStart = scanner.indexOf('function Invoke-VerifiedDefenderScan');
+  const scanEnd = scanner.indexOf('\nif ($SourceSha', scanStart);
+  assert.ok(scanStart >= 0 && scanEnd > scanStart);
+  const scan = scanner.slice(scanStart, scanEnd);
+  assert.match(scan, /Get-DefenderScanEvents -StartTime/);
+  assert.doesNotMatch(scan, /Get-WinEvent -FilterHashtable/);
+  assert.match(scan, /WINDOWS_DEFENDER_SCAN_COMPLETION_UNPROVEN/);
+  assert.match(scan, /WINDOWS_DEFENDER_SCAN_CANCELLED/);
+  assert.match(scan, /WINDOWS_DEFENDER_THREAT_EVENT/);
+});
