@@ -31,6 +31,19 @@ function requireFileIdentity(file, code, method = 'GET', expected = null) {
   return file;
 }
 
+// The first stage already created a resource. A failed second stage must
+// never encourage a retry of the entire create capability.
+async function completeCreatedResource(id, operation) {
+  try {
+    return await operation();
+  } catch (cause) {
+    throw Object.assign(capError(cause?.code || 'GOOGLE_DRIVE_CREATE_CONTENT_FAILED', cause?.status || 502), {
+      retryable: false, action_may_have_run: true,
+      partial_creation: true, created_file_id: id,
+    });
+  }
+}
+
 function text(value, code, max = 4000, { required = true } = {}) {
   const normalized = String(value ?? '').trim();
   if (required && !normalized) throw capError(code, 400);
@@ -457,8 +470,8 @@ export function registerGoogleDriveCapabilities(bus, {
         code: 'GOOGLE_DRIVE_CREATE_FAILED',
         signal: context?.signal,
       });
-      const id = String(upload.api === 'slides' ? created?.presentationId || '' : created?.formId || '');
-      if (!id || /[/?#\s]/.test(id)) throw capError('GOOGLE_DRIVE_CREATE_ID_MISSING', 502);
+      const id = upload.api === 'slides' ? created?.presentationId : created?.formId;
+      if (typeof id !== 'string' || !id.trim() || /[/?#\s]/.test(id)) throw responseError('GOOGLE_DRIVE_CREATE_FAILED', 'POST');
       const requests = upload.api === 'slides'
         ? upload.batch(created?.slides?.[0]?.objectId || '').requests
         : upload.batch().requests;
@@ -466,12 +479,12 @@ export function registerGoogleDriveCapabilities(bus, {
         const batchPath = upload.api === 'slides'
           ? origin + '/' + encodeURIComponent(id) + ':batchUpdate'
           : origin + '/' + encodeURIComponent(id) + ':batchUpdate';
-        await request(fetchImpl, token, batchPath, {
+        await completeCreatedResource(id, () => request(fetchImpl, token, batchPath, {
           method: 'POST',
           body: { requests },
           code: 'GOOGLE_DRIVE_CREATE_CONTENT_FAILED',
           signal: context?.signal,
-        });
+        }));
       }
       const mime = upload.api === 'slides'
         ? 'application/vnd.google-apps.presentation'
@@ -509,20 +522,23 @@ export function registerGoogleDriveCapabilities(bus, {
     });
     requireFileIdentity(created, 'GOOGLE_DRIVE_CREATE_FAILED', 'POST');
     const id = encodeId(created.id, 'GOOGLE_DRIVE_CREATE_ID_MISSING');
-    const uploaded = await requestRaw(fetchImpl, token,
-      UPLOAD_API + '/files/' + id + '?uploadType=media&fields=id,name,mimeType,webViewLink',
-      {
-        method: 'PATCH',
-        body: upload.body,
-        contentType: upload.mimeType,
-        code: 'GOOGLE_DRIVE_UPLOAD_FAILED',
-        signal: context?.signal,
-      });
+    const uploaded = await completeCreatedResource(created.id, async () => {
+      const result = await requestRaw(fetchImpl, token,
+        UPLOAD_API + '/files/' + id + '?uploadType=media&fields=id,name,mimeType,webViewLink',
+        {
+          method: 'PATCH',
+          body: upload.body,
+          contentType: upload.mimeType,
+          code: 'GOOGLE_DRIVE_UPLOAD_FAILED',
+          signal: context?.signal,
+        });
+      return requireFileIdentity(result, 'GOOGLE_DRIVE_UPLOAD_FAILED', 'PATCH', created.id);
+    });
     return {
       provider: 'google-drive-api',
       accepted: true,
       format: upload.format,
-      file: requireFileIdentity(uploaded, 'GOOGLE_DRIVE_UPLOAD_FAILED', 'PATCH', created.id),
+      file: uploaded,
     };
   });
 
