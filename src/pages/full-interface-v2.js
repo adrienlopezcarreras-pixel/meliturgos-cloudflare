@@ -1081,7 +1081,7 @@ function max2LocalAdmissionText(admission){
     COMPUTE_PROFILE_DISABLED:'profil de calcul désactivé',COMPANION_UNAVAILABLE:'Companion indisponible',
     PC_PRIORITY:'priorité au PC ou alimentation sur batterie',INSUFFICIENT_FREE_RAM:'mémoire disponible insuffisante',
     COMPUTE_BUSY:'créneau de calcul occupé',COMPUTE_TELEMETRY_MISSING:'télémétrie absente',
-    COMPUTE_TELEMETRY_INVALID:'télémétrie invalide',PC_CPU_BUSY:'CPU à 70 % ou plus (seuil MAX2 : strictement inférieur à 15 %)'};
+    COMPUTE_TELEMETRY_INVALID:'télémétrie invalide',PC_CPU_BUSY:'CPU à 70 % ou plus selon le seuil de priorité Companion'};
   const known=(map,key)=>typeof key==='string'&&Object.hasOwn(map,key)?map[key]:null;
   const detail=admission.reason==='LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE'
     ?known(details,admission.reason_detail)||'profil léger indisponible'

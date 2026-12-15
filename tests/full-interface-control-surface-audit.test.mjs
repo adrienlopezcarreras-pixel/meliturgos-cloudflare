@@ -192,3 +192,8 @@ test('cycle feedback separates runtime veto, no progress and reported progress',
   assert.ok(source.includes("if(feedback)feedback.textContent=autonomyCycleFeedback(label,d?.tick)"));
   assert.match(source, /exécution IPC et Ollama à confirmer par une preuve de travail/);
 });
+
+test('MAX2 CPU busy copy identifies the Companion threshold without conflating the strict local guard', () => {
+  assert.match(source, /PC_CPU_BUSY:'CPU à 70 % ou plus selon le seuil de priorité Companion'/);
+  assert.doesNotMatch(source, /PC_CPU_BUSY:'[^']*strictement inférieur à 15 %'/);
+});
