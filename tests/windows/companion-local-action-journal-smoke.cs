@@ -577,6 +577,13 @@ internal static class ViaLocalActionJournalSmoke
                 receiptRequest.ProcessCreationFiletime,H('9'),receiptRequest.NativeSha256,receiptRequest.EngineSha256,8,"",1796820000100L);
             Reject(()=>effect.PrepareCompletedImmediateReceipt(mismatchedReceiptRequest,engineFields,p.Nonce,1,1796820000500L),
                 "V2_DURABLE_RECEIPT_CLIENT_SUBSTITUTION_REFUSED");
+
+            var wrongConsentReceiptRequest=new ViaLocalImmediateActionRequestV2(receiptRequest.Protocol,
+                receiptRequest.Phase,receiptRequest.Challenge,receiptRequest.ActionId,1,receiptRequest.PayloadSha256,
+                receiptRequest.TargetSha256,receiptRequest.ContextSha256,receiptRequest.NativeNonce,77,1,
+                receiptRequest.ProcessCreationFiletime,p.ClientHash,receiptRequest.NativeSha256,receiptRequest.EngineSha256,9,"",1796820000100L);
+            Reject(()=>effect.PrepareCompletedImmediateReceipt(wrongConsentReceiptRequest,engineFields,p.Nonce,1,1796820000500L),
+                "V2_DURABLE_RECEIPT_CONSENT_REVISION_REFUSED");
             bool wrongReceiptThread=false;
             var receiptThread=new Thread(new ThreadStart(delegate {
                 try { effect.PrepareCompletedImmediateReceipt(receiptRequest,engineFields,p.Nonce,1,1796820000500L); }
