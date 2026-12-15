@@ -106,7 +106,7 @@ test('agent catalog discovers only active low-risk read capabilities from the li
     { id: 'mail.messages.send', risk: 'HIGH', enabled: true, approval: { required: true } },
   ];
   const ids = agentToolCatalog({ list: () => rows }).map(row => row.id);
-  assert.deepEqual(ids, ['files.search', 'system.bindings.get']);
+  assert.deepEqual(ids, ['calendar.events.read', 'files.search', 'system.bindings.get']);
   assert.equal(isSafeDynamicReadCapability(rows[0]), true);
   for (const row of rows.slice(3)) assert.equal(isSafeDynamicReadCapability(row), false, row.id);
 });
