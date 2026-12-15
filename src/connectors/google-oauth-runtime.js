@@ -1,6 +1,7 @@
 import { DomainError, requireValue } from '../core/contracts.js';
 import { createOAuth2, createOAuthHttpTokenClient } from './oauth.js';
 import { createD1OAuthVaults } from './d1-oauth-vault.js';
+import { resolveOAuthAppEnv } from './oauth-app-config.js';
 
 const GOOGLE_AUTHORIZATION = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_TOKEN = 'https://oauth2.googleapis.com/token';
@@ -185,12 +186,13 @@ function providerFor(env, connectorId) {
   };
 }
 
-function googleTokenClient({ env = {}, fetcher = fetch } = {}) {
+function googleTokenClient({ env = {}, fetcher = fetch, resolveEnv = async () => env } = {}) {
   const base = createOAuthHttpTokenClient({
     fetcher,
-    resolveClientSecret: async connectorId => {
+    resolveClientSecret: async (connectorId, context) => {
       connectorManifest(connectorId);
-      const secret = clean(env.GOOGLE_OAUTH_CLIENT_SECRET, 2000);
+      const resolved = await resolveEnv(context);
+      const secret = clean(resolved.GOOGLE_OAUTH_CLIENT_SECRET, 2000);
       requireValue(secret, 'GOOGLE_OAUTH_CLIENT_SECRET_REQUIRED', 503);
       return secret;
     },
@@ -238,9 +240,10 @@ export function googleOAuthManifest(connectorId) {
 
 export function createGoogleOAuthRuntime({ env = {}, fetcher = fetch, vaults = null } = {}) {
   const durableVaults = vaults || createD1OAuthVaults(env);
-  const tokenClient = googleTokenClient({ env, fetcher });
+  const resolveEnv = context => resolveOAuthAppEnv(env, 'google', durableVaults.tokenVault, context);
+  const tokenClient = googleTokenClient({ env, fetcher, resolveEnv });
   const oauth = createOAuth2({
-    resolveProvider: async connectorId => providerFor(env, connectorId),
+    resolveProvider: async (connectorId, context) => providerFor(await resolveEnv(context), connectorId),
     resolveManifest: async connectorId => connectorManifest(connectorId),
     transactionVault: durableVaults.transactionVault,
     tokenVault: durableVaults.tokenVault,
@@ -329,11 +332,7 @@ export function createGoogleAccessTokenResolver(env = {}, options = {}) {
   // preserves legacy dedicated OAuth keys and otherwise derives the OAuth vault
   // key from MEL's canonical backup root.
   const vaults = options.vaults || createD1OAuthVaults(env, options);
-  const fullOAuth = Boolean(
-    clean(env.GOOGLE_OAUTH_CLIENT_ID, 1000)
-    && clean(env.GOOGLE_OAUTH_CLIENT_SECRET, 2000)
-    && clean(env.MEL_PUBLIC_ORIGIN || env.GOOGLE_OAUTH_REDIRECT_ORIGIN, 500)
-  );
-  if (!fullOAuth) return vaults.accessTokenResolver();
+  const hasOrigin = Boolean(clean(env.MEL_PUBLIC_ORIGIN || env.GOOGLE_OAUTH_REDIRECT_ORIGIN, 500));
+  if (!hasOrigin || !vaults.tokenVault || !vaults.transactionVault) return vaults.accessTokenResolver();
   return createGoogleOAuthRuntime({ env, fetcher: options.fetcher || fetch, vaults }).accessTokenResolver;
 }

@@ -1,6 +1,7 @@
 import { DomainError, requireValue } from '../core/contracts.js';
 import { createOAuth2, createOAuthHttpTokenClient } from './oauth.js';
 import { createD1OAuthVaults } from './d1-oauth-vault.js';
+import { resolveOAuthAppEnv } from './oauth-app-config.js';
 
 const PROVIDERS = Object.freeze({
   microsoft: Object.freeze({
@@ -124,13 +125,14 @@ function providerFor(env, providerId, connectorId) {
   };
 }
 
-function tokenClientFor(env, providerId, fetcher) {
+function tokenClientFor(env, providerId, fetcher, resolveEnv = async () => env) {
   const provider = providerDefinition(providerId);
   const base = createOAuthHttpTokenClient({
     fetcher,
-    resolveClientSecret: async connectorId => {
+    resolveClientSecret: async (connectorId, context) => {
       manifestFor(providerId, connectorId);
-      const secret = clean(env[provider.client_secret_env], 2000);
+      const resolved = await resolveEnv(context);
+      const secret = clean(resolved[provider.client_secret_env], 2000);
       requireValue(secret, providerId.toUpperCase() + '_OAUTH_CLIENT_SECRET_REQUIRED', 503);
       return secret;
     },
@@ -161,12 +163,13 @@ export function createMailOAuthRuntime({ providerId, env = {}, fetcher = fetch, 
   const providerKey = clean(providerId, 80);
   providerDefinition(providerKey);
   const durableVaults = vaults || createD1OAuthVaults(env);
+  const resolveEnv = context => resolveOAuthAppEnv(env, providerKey, durableVaults.tokenVault, context);
   const oauth = createOAuth2({
-    resolveProvider: async connectorId => providerFor(env, providerKey, connectorId),
+    resolveProvider: async (connectorId, context) => providerFor(await resolveEnv(context), providerKey, connectorId),
     resolveManifest: async connectorId => manifestFor(providerKey, connectorId),
     transactionVault: durableVaults.transactionVault,
     tokenVault: durableVaults.tokenVault,
-    tokenClient: tokenClientFor(env, providerKey, fetcher),
+    tokenClient: tokenClientFor(env, providerKey, fetcher, resolveEnv),
   });
 
   const status = async (connectorId, context = {}) => {
