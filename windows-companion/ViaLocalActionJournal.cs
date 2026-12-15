@@ -1226,6 +1226,18 @@ internal sealed class ViaLocalImmediateActionRequestV2
         ReceiptSha256=receipt; IssuedUnixMs=issuedUnixMs;
     }
 
+    // The supplied identity is obtained by the native receiver from the
+    // retained kernel pipe peer and independently approved binary pins.
+    // This is a consistency veto, not an authentication or admission API.
+    internal void RequireAuthenticatedPeer(int actualPid,int actualSession,long actualCreation,
+        string approvedClient,string approvedNative,string approvedEngine)
+    {
+        ViaLocalImmediateActionSequenceGuard.Validate(this);
+        if(Pid!=actualPid||Session!=actualSession||ProcessCreationFiletime!=actualCreation||
+            ClientSha256!=approvedClient||NativeSha256!=approvedNative||EngineSha256!=approvedEngine)
+            throw new InvalidOperationException("IMMEDIATE_V2_AUTHENTICATED_PEER_BINDING");
+    }
+
     internal const int MaxFrame = 4096;
     static readonly System.Text.RegularExpressions.Regex WireField =
         new System.Text.RegularExpressions.Regex(@"\A *""([a-z0-9_]+)"" *: *(?:""([A-Za-z0-9._-]*)""|([0-9]+)) *\z",
