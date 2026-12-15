@@ -39,7 +39,7 @@ The attestation canonical content is exactly 23 ASCII lines plus a final LF:
 22. mode (`LOCAL_ONLY`)
 23. issued_unix_ms
 
-The wire frame is a single bounded ASCII JSON object plus LF. The `signature` property contains the 64-byte P-256/P1363 signature as lowercase hexadecimal. Signature input is SHA-256 of the exact canonical bytes. The native encoder opens the owner-pinned receipt key only via `OpenApprovedReceiptKey`; it does not create, export, adopt or rotate a key.
+The wire frame is a single bounded ASCII JSON object plus LF. The `signature` property contains the 64-byte P-256/P1363 signature as lowercase hexadecimal. Signature input is SHA-256 of the exact canonical bytes. The native attestation encoder requires a separately approved `VIA.Companion.ImmediateAttestation.v2` key via `OpenApprovedAttestationKey`. It checks the independently supplied client, attestation, receipt and status public pins against protected files; the three key purposes must remain distinct. No key is created, exported, adopted or rotated. The separate attended provisioning path for the attestation key and trusted registration of its public pins are still required; an existing status-only approval is not an attestation approval.
 
 ## Phase rules
 
