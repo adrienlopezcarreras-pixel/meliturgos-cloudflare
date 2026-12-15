@@ -267,6 +267,8 @@ internal sealed class ViaLocalActionJournal
         if(String.IsNullOrWhiteSpace(approval.DeviceId)||!Hex(approval.NativeHash,64)||
             !Hex(approval.EngineHash,64)||approval.NativeHash==approval.EngineHash||!Hex(approval.StoreIdentity,64))
             throw new InvalidOperationException("LOCAL_JOURNAL_PROVISION_APPROVAL_BINDING");
+        // Revalidate the original writable lane immediately before any store mutation.
+        RequireExistingLaneHandle(lane,approval.HeldLane);
         CheckDirectory(Path.GetDirectoryName(directory));
         if(Directory.Exists(directory)||File.Exists(directory))
             throw new IOException("LOCAL_JOURNAL_PROVISION_DIRECTORY_PRESENT");
