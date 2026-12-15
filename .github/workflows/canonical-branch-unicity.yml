@@ -85,6 +85,7 @@ jobs:
                 # metadata and HTTP GETs only; no Worker deployment or mutation.
                 if grep -Eiq 'wrangler[[:space:]]+(deploy|publish|versions[[:space:]]+(upload|deploy|rollback))' "$file" ||
                    grep -Eiq "method:[[:space:]]*['\"](POST|PUT|PATCH|DELETE)['\"]|--request[[:space:]]+(POST|PUT|PATCH|DELETE)" "$file" ||
+                flattened="$(tr '\r\n' ' ' < "$file")"
                    grep -Eiq 'wrangler[[:space:]]+d1[[:space:]]+execute.*--command.*(INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP)' "$file" ||
                    { ! grep -Fq "method: 'GET'" "$file" && ! grep -Fq 'method: "GET"' "$file"; }; then
                   violations+=("$file")
