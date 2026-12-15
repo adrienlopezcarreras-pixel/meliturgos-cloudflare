@@ -85,3 +85,16 @@ test('Microsoft native refresh uses encrypted per-owner application credentials 
   }
   assert.equal(await runtime.accessTokenResolver('microsoft-onedrive', { owner: 'unconfigured-owner' }), '');
 });
+
+test('Microsoft refuses expired nonrenewable tokens without provider calls', async () => {
+  const durable = vaults();
+  let calls = 0;
+  const runtime = createMailOAuthRuntime({ providerId: 'microsoft', env, vaults: durable,
+    fetcher: async () => { calls++; throw new Error('unexpected network call'); } });
+  await durable.tokenVault.put({ owner: 'adrien', connector_id: 'microsoft-onedrive', token_set: {
+    access_token: 'expired', expires_at: Date.now() - 1000, scopes: ['https://graph.microsoft.com/Files.Read.All'],
+  } });
+  assert.equal(await runtime.accessTokenResolver('microsoft-onedrive', { owner: 'adrien' }), '');
+  assert.equal((await runtime.status('microsoft-onedrive', { owner: 'adrien' })).authorized, false);
+  assert.equal(calls, 0);
+});
