@@ -42,12 +42,12 @@ const READ_CAPABILITY_ACTIONS = new Set([
   'read', 'list', 'search', 'get', 'status', 'inspect', 'preview',
   'audit', 'describe', 'recent', 'history', 'discover', 'validate', 'health', 'check',
 ]);
-const MUTATION_CAPABILITY_PARTS = /(?:^|\\.)(?:send|create|update|delete|write|move|submit|post|publish|deploy|run|execute|tick|enqueue|start|stop|approve|revoke|archive|restore|download|upload|share|transfer|buy|pay)(?:\\.|$)/i;
+const MUTATION_CAPABILITY_PARTS = /(?:^|\.)(?:send|create|update|delete|write|move|submit|post|publish|deploy|run|execute|tick|enqueue|start|stop|approve|revoke|archive|restore|download|upload|share|transfer|buy|pay)(?:\.|$)/i;
 
 export function isSafeDynamicReadCapability(record) {
   const id = String(record?.id || '').trim();
   const action = id.split('.').at(-1)?.toLowerCase() || '';
-  if (!/^[a-z][a-z0-9_-]*(?:\\.[a-z][a-z0-9_-]*)+$/.test(id)) return false;
+  if (!/^[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)+$/.test(id)) return false;
   if (record?.enabled === false) return false;
   if (String(record?.risk || '').toUpperCase() !== 'LOW') return false;
   if (record?.approval?.required === true) return false;
