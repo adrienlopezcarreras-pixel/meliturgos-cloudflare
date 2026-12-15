@@ -280,7 +280,14 @@ test('MAX2 reviewed runtime verification has its own admission, never Teacher or
   f.state.job=structuredClone(f.args.job);
   assert.equal((await inspectMax2PreTeacherAdmission({...f.args,purpose:'verify'})).allowed,false);
 });
-test('MAX2 scheduler recertifies a reviewed software diagnostic with durable audit, no Teacher or AI',async t=>{
+for(const scenario of [
+  {name:'already PLANNING',planning:true},
+  {name:'first-pass QUEUED'},
+  {name:'QUEUED with owner STOP',ownerStopped:true,expected:'MAX2_PRETEACHER_OWNER_AUTHORITY_REQUIRED'},
+  {name:'QUEUED with foreign lease',foreignLease:true,expected:'MAX2_PRETEACHER_LEASE_REQUIRED'},
+  {name:'QUEUED with receipt history',receipt:true,expected:'MAX2_PRETEACHER_RUNTIME_VERIFICATION_REQUIRED'}
+]){
+test('MAX2 reviewed software diagnostic: '+scenario.name,async t=>{
   const {sqliteD1}=await import('../helpers/sqlite-d1.mjs');
   const {D1DevJobRepository}=await import('../../src/dev/d1-dev-job-repository.js');
   const {runAutonomyRuntimeTick}=await import('../../src/evolution/autonomy-runtime-core.js');
@@ -289,19 +296,35 @@ test('MAX2 scheduler recertifies a reviewed software diagnostic with durable aud
   const repository=new D1DevJobRepository(DB);
   const created=await repository.create({id:'max2-recert',requested_by:'mel-autonomy',goal:'Verify model registry software',
     optional_context:{roadmap_id:'GEN2-03',work_mode:'VERIFY_RUNTIME'}});
-  const job=await repository.update(created.id,{status:'PLANNING'},{expected:created});
+  const job=scenario.planning?await repository.update(created.id,{status:'PLANNING'},{expected:created}):scenario.receipt?await repository.update(created.id,{result_json:{max2_local_journal:[{fixture:true}]}},{expected:created}):created;
   const at=Date.now(),expiry=at+120000,owner='recert-lease';
   await DB.prepare('INSERT OR REPLACE INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,?,?)')
-    .bind('mel-autonomy-control',at,'MAX_AUTONOMY',JSON.stringify({paused:false,max_autonomy:true,owner_control_version:at,
+    .bind('mel-autonomy-control',at,'MAX_AUTONOMY',JSON.stringify({paused:false,max_autonomy:true,owner_stopped:scenario.ownerStopped===true,owner_control_version:at,
       launch_approved_sha:sha,launch_gate_digest:'b'.repeat(64),source:'owner-ui',updated_at:at})).run();
   await DB.prepare('INSERT OR REPLACE INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,?,?)')
-    .bind(AUTONOMY_RUNTIME_LEASE_KEY,expiry,'LEASED:'+owner,JSON.stringify({kind:'AUTONOMY_RUNTIME_LEASE',expires_at:expiry})).run();
+    .bind(AUTONOMY_RUNTIME_LEASE_KEY,expiry,'LEASED:'+(scenario.foreignLease?'foreign-owner':owner),JSON.stringify({kind:'AUTONOMY_RUNTIME_LEASE',expires_at:expiry})).run();
   const env={DB,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true',
     MEL_DEPLOYED_GIT_SHA:sha};
   Object.defineProperties(env,{AI:{get(){throw Error('UNEXPECTED_AI');}},MEL_CLOUD_AI:{get(){throw Error('UNEXPECTED_CLOUD');}}});
-  const r=await runAutonomyRuntimeTick(env,{repository,epochMs:0,onlyJobId:job.id,runtimeLeaseOwner:owner,
+  // Focused ticks require an already-claimed slot. Initial QUEUED missions
+  // must be selected by the normal scheduler, never by bypassing that guard.
+  const before=await repository.get(job.id);
+  const r=await runAutonomyRuntimeTick(env,{repository,epochMs:0,
+    ...(scenario.planning?{onlyJobId:job.id}:{}),runtimeLeaseOwner:owner,
     roadmap:[{id:'GEN2-03',title:'Registry',status:'RECERTIFICATION_REQUIRED',mode:'VERIFY_RUNTIME',priority:'P0'}],
     fetchImpl:async()=>{throw Error('UNEXPECTED_NETWORK');}});
+  if(scenario.expected){
+    assert.equal(r.runtime_recertification?.status,'BLOCKED');
+    assert.equal(r.runtime_recertification.code,scenario.expected);
+    assert.equal(r.advanced,false);
+    assert.equal(r.max2.releaseAuthorized,false);
+    assert.equal(r.max2.cloudFallbackAllowed,false);
+    // Compare canonical persisted rows, including their SQLite representation.
+    assert.deepEqual(await repository.get(job.id),before);
+    const audit=await DB.prepare("SELECT COUNT(*) AS n FROM audit_logs WHERE action='capability_bus'").first();
+    assert.equal(Number(audit.n),0);
+    return;
+  }
   assert.equal(r.runtime_recertification?.status,'VERIFIED');
   assert.equal(r.job.status,'COMPLETED');
   assert.equal(r.job.result_json.runtime_recertification.deployed_sha,sha);
@@ -310,3 +333,4 @@ test('MAX2 scheduler recertifies a reviewed software diagnostic with durable aud
   assert.equal(r.max2.releaseAuthorized,false);
   assert.ok(r.progress.events.includes('ROADMAP_RUNTIME_RECERTIFIED'));
 });
+}
