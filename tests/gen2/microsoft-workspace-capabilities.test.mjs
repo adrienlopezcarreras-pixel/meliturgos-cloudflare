@@ -131,14 +131,14 @@ test('OneDrive write preserves exact text and remains approval-gated', async () 
     return json({ id: 'root' });
   });
   await assert.rejects(
-    () => runtime.execute('onedrive.files.write', { path: 'Folder/notes.txt', content: 'line 1\nline 2\n' }, {
+    () => runtime.execute('onedrive.files.write', { path: 'Folder\\notes.txt', content: 'line 1\nline 2\n' }, {
       ...OWNER,
       permissions: ['microsoft.files.write'],
     }),
     error => error?.code === 'EXPLICIT_APPROVAL_REQUIRED',
   );
   assert.equal(calls.length, 0);
-  const result = await runtime.execute('onedrive.files.write', { path: 'Folder/notes.txt', content: 'line 1\nline 2\n' }, {
+  const result = await runtime.execute('onedrive.files.write', { path: 'Folder\\notes.txt', content: 'line 1\nline 2\n' }, {
     ...OWNER,
     permissions: ['microsoft.files.write'],
     approvedCapabilities: ['onedrive.files.write'],
