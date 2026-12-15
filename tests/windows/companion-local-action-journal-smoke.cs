@@ -2,6 +2,8 @@ using System;
 using System.IO;
 using System.Text;
 using System.Security.Cryptography;
+using System.Security.Principal;
+using System.Threading;
 using System.Reflection;
 
 internal static class ViaLocalActionJournalSmoke
@@ -36,6 +38,34 @@ internal static class ViaLocalActionJournalSmoke
     }
     static FileStream OpenLane(string path)
     { return new FileStream(path,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None); }
+
+    // Test-only minting of the private one-use approval token. It bypasses the
+    // interactive dialog so CI can qualify DPAPI, ACL, path/pin binding and
+    // failure semantics; it never creates an owner grant or runs an action.
+    static ViaLocalActionJournal ProvisionProducerStoreFixture(string directory,string lane,string device,
+        string nativeHash,string engineHash,char identity,FileStream held)
+    {
+        string ownerSid;
+        using(var owner=WindowsIdentity.GetCurrent())ownerSid=owner.User.Value;
+        Type approvalType=typeof(ViaLocalActionJournal).GetNestedType("OwnerProvisioningApproval",
+            BindingFlags.Public|BindingFlags.NonPublic);
+        Type[] signature={typeof(string),typeof(string),typeof(string),typeof(string),typeof(string),
+            typeof(string),typeof(string),typeof(FileStream),typeof(int),typeof(long)};
+        ConstructorInfo constructor=approvalType.GetConstructor(BindingFlags.Instance|BindingFlags.NonPublic,
+            null,signature,null);
+        if(constructor==null)throw new MissingMethodException("OwnerProvisioningApproval fixture constructor");
+        object approval=constructor.Invoke(new object[]{Path.GetFullPath(directory),Path.GetFullPath(lane),
+            device,nativeHash,engineHash,H(identity),ownerSid,held,Thread.CurrentThread.ManagedThreadId,
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+30000});
+        return (ViaLocalActionJournal)InvokePrivate(typeof(ViaLocalActionJournal),null,
+            "ProvisionProducerStore",new object[]{approval});
+    }
+    static ViaLocalActionJournal OpenProducerStoreFixture(string directory,string lane,string device,
+        string nativeHash,string engineHash,FileStream held)
+    {
+        return (ViaLocalActionJournal)InvokePrivate(typeof(ViaLocalActionJournal),null,
+            "OpenExistingProducerStore",new object[]{directory,lane,device,nativeHash,engineHash,held});
+    }
 
     // Invoke the actual private phase boundary to simulate termination at
     // an exact durable write boundary without exposing a production fault hook.
