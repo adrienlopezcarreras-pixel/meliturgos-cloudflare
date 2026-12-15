@@ -38,9 +38,40 @@ export function wantsAgentTools(text) {
   return /\b(?:lance\w*|ex[ée]cute\w*|teste\w*|test|audit\w*|v[ée]rifi\w*|corrige\w*|r[ée]pare\w*|d[ée]veloppe\w*|cr[ée]e\w*|connecte\w*|appelle\w*|d[ée]marre\w*|active\w*|council|stress|d1|base de donn[ée]es|companion|github|outil\w*|autonom\w*|max|self\.audit|runtime)\b/i.test(String(text || ''));
 }
 
+const READ_CAPABILITY_ACTIONS = new Set([
+  'read', 'list', 'search', 'get', 'status', 'inspect', 'preview',
+  'audit', 'describe', 'recent', 'history', 'discover', 'validate', 'health', 'check',
+]);
+const MUTATION_CAPABILITY_PARTS = /(?:^|\\.)(?:send|create|update|delete|write|move|submit|post|publish|deploy|run|execute|tick|enqueue|start|stop|approve|revoke|archive|restore|download|upload|share|transfer|buy|pay)(?:\\.|$)/i;
+
+export function isSafeDynamicReadCapability(record) {
+  const id = String(record?.id || '').trim();
+  const action = id.split('.').at(-1)?.toLowerCase() || '';
+  if (!/^[a-z][a-z0-9_-]*(?:\\.[a-z][a-z0-9_-]*)+$/.test(id)) return false;
+  if (record?.enabled === false) return false;
+  if (String(record?.risk || '').toUpperCase() !== 'LOW') return false;
+  if (record?.approval?.required === true) return false;
+  if (['STUB', 'NOT_IMPLEMENTED', 'DISABLED'].includes(String(record?.implementation_status || '').toUpperCase())) return false;
+  if (MUTATION_CAPABILITY_PARTS.test(id)) return false;
+  return READ_CAPABILITY_ACTIONS.has(action);
+}
+
+function isAgentReadTool(bus, id) {
+  if (LEAKED_READ_TOOLS.has(id)) return true;
+  if (typeof bus?.list !== 'function') return false;
+  return bus.list().some(record => record?.id === id && isSafeDynamicReadCapability(record));
+}
+
 export function agentToolCatalog(bus) {
-  const known = new Map((typeof bus?.list === 'function' ? bus.list() : []).map(r => [r.id, r]));
-  return AGENT_TOOL_ALLOWLIST.filter(id => known.has(id)).map(id => ({
+  const records = typeof bus?.list === 'function' ? bus.list() : [];
+  const known = new Map(records.map(record => [record.id, record]));
+  const staticIds = AGENT_TOOL_ALLOWLIST.filter(id => known.has(id));
+  const dynamicIds = records
+    .filter(record => isSafeDynamicReadCapability(record))
+    .map(record => record.id)
+    .filter(id => !AGENT_TOOL_ALLOWLIST.includes(id))
+    .sort();
+  return [...new Set([...staticIds, ...dynamicIds])].map(id => ({
     id,
     description: String(known.get(id).description || known.get(id).name || '').slice(0, 220),
     input_schema: known.get(id).input_schema || { type: 'object' },
@@ -210,7 +241,7 @@ export async function executeLeakedReads({ bus, text, already = [], context = {}
   const done = new Set((Array.isArray(already) ? already : []).map(row => String(row?.capability || '')));
   const pending = [];
   for (const action of leakedToolCalls(text)) {
-    if (!LEAKED_READ_TOOLS.has(action.tool) || done.has(action.tool)
+    if (!isAgentReadTool(bus, action.tool) || done.has(action.tool)
         || (action.tool === 'web.research' && (done.has('web.images.search') || done.has('web.media.search')))) continue;
     done.add(action.tool);
     pending.push(action);
@@ -321,7 +352,7 @@ export async function runAgentToolLoop({ env, bus, text, recent = [], context = 
       const execution = bus.execute(action.tool, action.input, context);
       // Reads can stop waiting safely. Never race a mutation into an ambiguous
       // failure which a caller might then retry while it still takes effect.
-      const result = await (LEAKED_READ_TOOLS.has(action.tool)
+      const result = await (isAgentReadTool(bus, action.tool)
         ? raceChatDeadline(execution, plannerDeadline, now()) : execution);
       results.push({ capability: action.tool, input: action.input, status: 'SUCCEEDED', result: summarize(result) });
     } catch (error) {
