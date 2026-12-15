@@ -607,3 +607,28 @@ test('Google refuses expired nonrefreshable grants and prefers a valid scoped sh
   assert.equal(await runtime.accessTokenResolver('google-drive', { owner: 'adrien' }), 'valid-shared');
   assert.equal(calls.length, 0);
 });
+
+test('Google never emits an expired bearer after refresh if the vault still returns the previous token', async () => {
+  for (const target of ['gmail', 'google-drive']) {
+    const {runtime,vaults,calls} = fixture();
+    await vaults.tokenVault.put({owner:'adrien',connector_id:'gmail',token_set:{
+      access_token:'expired-fixture',refresh_token:'refresh-fixture',expires_at:Date.now()-10000,
+      scopes:['https://www.googleapis.com/auth/gmail.readonly','https://www.googleapis.com/auth/drive.file'],
+    }});
+    // Simulate stale read-after-write: the refresh succeeds but the read
+    // remains on the previous record.
+    vaults.tokenVault.put = async () => {};
+    assert.equal(await runtime.accessTokenResolver(target,{owner:'adrien'}),'');
+    assert.equal(calls.length,1);
+  }
+});
+test('Google shared grants remain usable until actual expiry when not refreshable', async () => {
+  const {runtime,vaults,calls} = fixture();
+  await vaults.tokenVault.put({owner:'adrien',connector_id:'gmail',token_set:{
+    access_token:'still-valid',expires_at:Date.now()+30000,
+    scopes:['https://www.googleapis.com/auth/gmail.readonly','https://www.googleapis.com/auth/drive.file'],
+  }});
+  assert.equal(await runtime.accessTokenResolver('google-drive',{owner:'adrien'}),'still-valid');
+  assert.equal((await runtime.status('google-drive',{owner:'adrien'})).authorized,true);
+  assert.equal(calls.length,0);
+});

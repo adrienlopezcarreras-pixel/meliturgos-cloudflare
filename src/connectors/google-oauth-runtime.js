@@ -155,14 +155,23 @@ function usableGoogleGrant(tokenSet, connectorId) {
   return !(Number.isFinite(expiry) && expiry > 0 && expiry <= Date.now() && !tokenSet.refresh_token);
 }
 
+// A refreshable grant can be authorized without its current access token
+// being usable. Check the actual bearer again after refreshing the vault.
+function liveGoogleBearer(tokenSet, connectorId) {
+  if (!usableGoogleGrant(tokenSet, connectorId)) return '';
+  const expiry = Number(tokenSet.expires_at);
+  if (Number.isFinite(expiry) && expiry > 0 && expiry <= Date.now()) return '';
+  return clean(tokenSet.access_token, 20000);
+}
+
 async function reusableGoogleToken(tokenVault, owner, connectorId) {
   for (const candidateId of Object.keys(MANIFESTS)) {
     if (candidateId === connectorId) continue;
     const candidate = await tokenVault.get({ owner, connector_id: candidateId });
     if (!candidate?.access_token || !tokenHasRequiredScopes(candidate, connectorId)) continue;
     const expiresAt = Number(candidate.expires_at);
-    const expiring = Number.isFinite(expiresAt) && expiresAt <= Date.now() + 60_000;
-    if (expiring && !candidate.refresh_token) continue;
+    const expiring = Number.isFinite(expiresAt) && expiresAt > 0 && expiresAt <= Date.now() + 60_000;
+    if (!usableGoogleGrant(candidate, connectorId)) continue;
     return Object.freeze({
       source_connector_id: candidateId,
       token_set: candidate,
@@ -265,16 +274,15 @@ export function createGoogleOAuthRuntime({ env = {}, fetcher = fetch, vaults = n
     if (!usableGoogleGrant(tokenSet, id)) {
       const reusable = await reusableGoogleToken(durableVaults.tokenVault, owner, id);
       if (!reusable) return '';
-      if (reusable.expiring) {
+      if (reusable.expiring && reusable.token_set.refresh_token) {
         await oauth.refresh({ connector_id: reusable.source_connector_id }, context);
         tokenSet = await durableVaults.tokenVault.get({
           owner,
           connector_id: reusable.source_connector_id,
         });
-        if (!tokenSet?.access_token || !tokenHasRequiredScopes(tokenSet, id)) return '';
-        return clean(tokenSet.access_token, 20000);
+        return liveGoogleBearer(tokenSet, id);
       }
-      return clean(reusable.token_set?.access_token, 20000);
+      return liveGoogleBearer(reusable.token_set, id);
     }
     const expiresAt = Number(tokenSet.expires_at);
     const shouldRefresh = Number.isFinite(expiresAt)
@@ -284,7 +292,7 @@ export function createGoogleOAuthRuntime({ env = {}, fetcher = fetch, vaults = n
       await oauth.refresh({ connector_id: id }, context);
       tokenSet = await durableVaults.tokenVault.get({ owner, connector_id: id });
     }
-    return usableGoogleGrant(tokenSet, id) ? clean(tokenSet.access_token, 20000) : '';
+    return liveGoogleBearer(tokenSet, id);
   };
 
   const status = async (connectorId, context = {}) => {
