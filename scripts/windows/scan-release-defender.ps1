@@ -88,6 +88,25 @@ function Get-EventDataMap($Event) {
     return $data
 }
 
+# An event log can legitimately return no matching records immediately
+# after Start-MpScan. Treat only that precise condition as an empty poll;
+# provider, access and query failures remain fatal.
+function Get-DefenderScanEvents([datetime]$StartTime) {
+    try {
+        return @(Get-WinEvent -FilterHashtable @{
+            LogName = $logName
+            Id = @(1000,1001,1002,1006,1007,1008,1116,1117)
+            StartTime = $StartTime
+        } -ErrorAction Stop)
+    } catch {
+        $detail = ([string]$_.Exception.Message) + ' ' + ([string]$_.FullyQualifiedErrorId)
+        if ($detail -match '(?i)NoMatchingEventsFound|No events were found') {
+            return @()
+        }
+        throw
+    }
+}
+
 function Test-ExcludedPath([string]$Candidate, [string[]]$ExcludedPaths) {
     $candidatePath = [IO.Path]::GetFullPath($Candidate).TrimEnd('\')
     foreach ($entry in $ExcludedPaths) {
@@ -115,11 +134,7 @@ function Invoke-VerifiedDefenderScan([string]$TargetPath, [string]$Label) {
     $scanResult = $null
 
     while ([DateTime]::Now -lt $deadline) {
-        $events = @(Get-WinEvent -FilterHashtable @{
-            LogName = $logName
-            Id = @(1000,1001,1002,1006,1007,1008,1116,1117)
-            StartTime = $scanStartedAt.AddSeconds(-2)
-        } -ErrorAction Stop)
+        $events = @(Get-DefenderScanEvents -StartTime ($scanStartedAt.AddSeconds(-2)))
 
         if ($null -eq $scanStartRecord) {
             $starts = @($events | Where-Object { $_.Id -eq 1000 -and $_.TimeCreated -ge $scanStartedAt } | Sort-Object TimeCreated)
