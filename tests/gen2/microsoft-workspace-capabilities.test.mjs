@@ -325,7 +325,11 @@ test('Graph malformed mutation receipts preserve uncertainty and never suggest r
       () => new Response(null, { status: 204 }), () => new Response('invalid json'),
     ]) {
       let calls = 0;
-      const { bus: runtime } = bus(async () => { calls++; return response(); });
+      const { bus: runtime } = bus(async (_url, init) => {
+        if (init?.method === 'GET') return json({ id: 'health-probe', value: [] });
+        calls++;
+        return response();
+      });
       await assert.rejects(() => runtime.execute(id, input, {
         ...OWNER, permissions: [permission], approvedCapabilities: [id],
       }), error => error?.code === code && error.retryable === false && error.action_may_have_run === true);
