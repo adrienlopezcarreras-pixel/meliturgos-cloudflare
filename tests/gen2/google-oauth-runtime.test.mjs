@@ -217,6 +217,97 @@ test('Google access-token resolver automatically refreshes an expiring token', a
   }), true);
 });
 
+test('Google Contacts OAuth requests only the dedicated contacts.readonly scope', async () => {
+  const { runtime } = fixture();
+  const result = await runtime.oauth.begin({
+    connector_id: 'google-contacts',
+  }, { owner: 'adrien' });
+  const url = new URL(result.authorization_url);
+  assert.equal(url.origin, 'https://accounts.google.com');
+  assert.equal(url.searchParams.get('redirect_uri'), 'https://mel.example/api/gen2/oauth/google/google-contacts/callback');
+  assert.deepEqual(result.scopes, [
+    'https://www.googleapis.com/auth/contacts.readonly',
+  ]);
+});
+
+test('Google Contacts reuses a shared Google token only when contacts.readonly was granted', async () => {
+  const { runtime, vaults } = fixture();
+  await vaults.tokenVault.put({
+    owner: 'adrien',
+    connector_id: 'gmail',
+    token_set: {
+      access_token: 'contacts-shared-access',
+      refresh_token: 'contacts-shared-refresh',
+      token_type: 'Bearer',
+      scopes: [
+        'https://www.googleapis.com/auth/gmail.readonly',
+        'https://www.googleapis.com/auth/contacts.readonly',
+      ],
+      expires_at: Date.now() + 300_000,
+    },
+  });
+  const status = await runtime.status('google-contacts', { owner: 'adrien' });
+  assert.equal(status.authorized, true);
+  assert.equal(status.token_source, 'shared_google_grant');
+  assert.ok(status.scopes.includes('https://www.googleapis.com/auth/contacts.readonly'));
+  assert.equal(
+    await runtime.accessTokenResolver('google-contacts', { owner: 'adrien' }),
+    'contacts-shared-access',
+  );
+
+  await vaults.tokenVault.put({
+    owner: 'adrien',
+    connector_id: 'gmail',
+    token_set: {
+      access_token: 'gmail-only-access',
+      refresh_token: 'gmail-only-refresh',
+      token_type: 'Bearer',
+      scopes: ['https://www.googleapis.com/auth/gmail.readonly'],
+      expires_at: Date.now() + 300_000,
+    },
+  });
+  const denied = await runtime.status('google-contacts', { owner: 'adrien' });
+  assert.equal(denied.authorized, false);
+  assert.equal(denied.token_source, 'none');
+  assert.equal(await runtime.accessTokenResolver('google-contacts', { owner: 'adrien' }), '');
+});
+
+test('Google Contacts OAuth API exposes the dedicated begin and status routes', async () => {
+  const { runtime } = fixture();
+  const beginRequest = new Request('https://mel.example/api/gen2/oauth/google/google-contacts/begin', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+  });
+  const beginResponse = await maybeHandleGoogleOAuthApi(
+    beginRequest,
+    env(),
+    new URL(beginRequest.url),
+    { runtime },
+  );
+  assert.equal(beginResponse.status, 200);
+  const begin = await beginResponse.json();
+  assert.equal(begin.ok, true);
+  assert.equal(begin.connector_id, 'google-contacts');
+  assert.deepEqual(begin.scopes, ['https://www.googleapis.com/auth/contacts.readonly']);
+  assert.equal(
+    new URL(begin.authorization_url).searchParams.get('redirect_uri'),
+    'https://mel.example/api/gen2/oauth/google/google-contacts/callback',
+  );
+
+  const statusRequest = new Request('https://mel.example/api/gen2/oauth/google/google-contacts/status', {
+    method: 'GET',
+  });
+  const statusResponse = await maybeHandleGoogleOAuthApi(
+    statusRequest,
+    env(),
+    new URL(statusRequest.url),
+    { runtime },
+  );
+  assert.equal(statusResponse.status, 200);
+  assert.equal((await statusResponse.json()).authorized, false);
+});
+
 test('Google Drive refreshes an expired shared Gmail grant instead of requiring re-consent', async () => {
   const { runtime, vaults, calls } = fixture();
   await vaults.tokenVault.put({
