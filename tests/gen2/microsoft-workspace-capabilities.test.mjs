@@ -146,5 +146,30 @@ test('OneDrive write preserves exact text and remains approval-gated', async () 
   assert.equal(result.accepted, true);
   const write = calls.find(call => call.init?.method === 'PUT');
   assert.equal(write.init.body, 'line 1\nline 2\n');
+  assert.ok(write.url.includes('/me/drive/root:/Folder/notes.txt:/content'));
   assert.ok(write.url.startsWith('https://graph.microsoft.com/v1.0/'));
+});
+
+
+test('Outlook send uses a validated native recipient and exact owner approval', async () => {
+  const calls = [];
+  const { bus: runtime } = bus(async (url, init) => {
+    calls.push({ url: String(url), init });
+    return new Response(null, { status: 202 });
+  });
+  const result = await runtime.execute('outlook.messages.send', {
+    to: ['target@example.test'],
+    subject: 'Validated send',
+    body: 'line 1\nline 2\n',
+  }, {
+    ...OWNER,
+    permissions: ['microsoft.mail.send'],
+    approvedCapabilities: ['outlook.messages.send'],
+  });
+  assert.equal(result.accepted, true);
+  const send = calls.find(call => call.url.endsWith('/me/sendMail'));
+  assert.ok(send);
+  const payload = JSON.parse(send.init.body);
+  assert.equal(payload.message.toRecipients[0].emailAddress.address, 'target@example.test');
+  assert.equal(payload.message.body.content, 'line 1\nline 2\n');
 });
