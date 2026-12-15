@@ -25,3 +25,9 @@ test('normal chat never sends an approval header before the user confirms', () =
   const normalSend = source.slice(sendStart, sendEnd);
   assert.equal(normalSend.includes('x-mel-approve-capability'), false);
 });
+
+test('confirmed chat actions display failed server receipts and do not claim success', () => {
+  assert.match(source,/url===\s*'\/api\/chat'\s*&&\s*melIsFailedCapabilityReceipt\(d,r\.status\)/);
+  assert.match(source,/host\.remove\(\);addMsg\('mel',d\.text\|\|d\.response\|\|\(d\?\.ok===false\?/);
+  assert.match(source,/d\?\.ok===false\?'Action non confirmée : consulter le reçu\.'/);
+});
