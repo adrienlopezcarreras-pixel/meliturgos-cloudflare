@@ -187,30 +187,38 @@ test('registry input preflight rejects the observed skip-plus-pins error before 
 });
 
 
-test('isolated preview keeps MAX2 disabled and skips every autonomy execution stage', async () => {
+test('isolated preview explicitly selects MAX2_ONLY while keeping proof stages gated and production unchanged', async () => {
   const workflow = await readFile(new URL('../.github/workflows/deploy-candidate-preview.yml', import.meta.url), 'utf8');
   const config = JSON.parse(await readFile(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));
   const preview = config.env.preview.vars;
-  assert.notEqual(preview.MEL_AUTONOMY_ENGINE, 'MAX2_ONLY');
-  assert.notEqual(preview.MEL_MAX2_RUNTIME_ENABLED, 'true');
-  assert.notEqual(preview.MEL_MAX2_LOCAL_RUNTIME_ENABLED, 'true');
+  const production = config.vars;
+  assert.equal(preview.MEL_RUNTIME_ENV, 'preview');
+  assert.equal(preview.MEL_PREVIEW_ISOLATED, 'true');
+  assert.equal(preview.MEL_AUTONOMY_ENGINE, 'MAX2_ONLY');
+  assert.equal(preview.MEL_MAX2_RUNTIME_ENABLED, 'true');
+  assert.equal(preview.MEL_MAX2_LOCAL_RUNTIME_ENABLED, 'true');
+  assert.notEqual(preview.MEL_MAX2_LOCAL_PUBLICATION_ENABLED, 'true');
+  assert.notEqual(preview.MEL_MAX2_REPAIR_RUNTIME_ENABLED, 'true');
+  assert.equal(production.MEL_AUTONOMY_ENGINE, 'MAX2_ONLY');
+  assert.equal(production.MEL_MAX2_RUNTIME_ENABLED, 'true');
+  assert.equal(production.MEL_MAX2_LOCAL_RUNTIME_ENABLED, 'true');
 
   const proofStart = workflow.indexOf('      - name: Prove preview is paused then enable isolated autonomy proof');
-  const proofEnd = workflow.indexOf('\n      - name: Run isolated GEN2-42 sourced watch proof', proofStart);
+  const proofEnd = workflow.indexOf('      - name: Run isolated GEN2-42 sourced watch proof', proofStart);
   assert.ok(proofStart >= 0 && proofEnd > proofStart);
   const proof = workflow.slice(proofStart, proofEnd);
+  assert.ok(proof.includes("if(control?.paused!==true) throw new Error('PREVIEW_AUTONOMY_NOT_PAUSED_BEFORE_PROOF')"));
   assert.ok(proof.includes("code==='MAX1_RETIRED_MAX2_CONFIGURATION_REQUIRED'"));
-  assert.ok(proof.includes('PREVIEW_AUTONOMY_NOT_PAUSED_AFTER_MAX2_DISABLED_REFUSAL'));
   assert.ok(proof.includes("fs.appendFileSync(process.env.GITHUB_OUTPUT,'enabled=false\\n')"));
   assert.ok(proof.includes("fs.appendFileSync(process.env.GITHUB_OUTPUT,'enabled=true\\n')"));
   assert.ok(proof.includes('PREVIEW_MAX2_DISABLED_BY_DESIGN'));
 
   const step = name => {
     const marker = '      - name: ' + name;
-    const start = workflow.indexOf(marker);
-    assert.ok(start >= 0, 'missing workflow step: ' + name);
-    const end = workflow.indexOf('\n      - name:', start + marker.length);
-    return workflow.slice(start, end < 0 ? workflow.length : end);
+    const stepStart = workflow.indexOf(marker);
+    assert.ok(stepStart >= 0, 'missing workflow step: ' + name);
+    const stepEnd = workflow.indexOf('\n      - name:', stepStart + marker.length);
+    return workflow.slice(stepStart, stepEnd < 0 ? workflow.length : stepEnd);
   };
   for (const name of [
     'Run isolated GEN2-42 sourced watch proof',
@@ -229,5 +237,5 @@ test('isolated preview keeps MAX2 disabled and skips every autonomy execution st
     assert.ok(step(name).includes("steps.preview_autonomy_proof.outputs.enabled == 'true'"), name);
   }
   assert.ok(step('Pause isolated preview after autonomy proof')
-    .includes("steps.preview_autonomy_proof.outputs.enabled == 'true'"));
+    .includes("always() && steps.preview_autonomy_proof.outputs.enabled == 'true'"));
 });
