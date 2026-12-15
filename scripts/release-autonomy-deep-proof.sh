@@ -69,7 +69,7 @@ if [ "$SHARD_ACTIVE" -lt "$SHARD_RELEASE_QUORUM" ]; then
     # a slow catalogue/search cannot exhaust Worker CPU.
     SHARD_PROBE_LIMIT=1
     SHARD_KNOWN_ONLY=true
-    SHARD_OFFSET=$(( (SHARD_ATTEMPT - 1) % 13 ))
+    SHARD_OFFSET=$(( SHARD_ATTEMPT - 1 ))
     SHARD_SEARCH_CODE="$(curl --silent --show-error --max-time "$SHARD_SEARCH_REQUEST_SECONDS" \
       --header "x-mel-release-smoke: 1" \
       --header "x-mel-launch-bootstrap: ${BOOTSTRAP_TOKEN}" \

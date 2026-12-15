@@ -19,8 +19,7 @@ test('ShardVault has two real Cloudflare fallback stores and rotating discovery 
 
 test('bounded ShardVault activation rotates cached validated endpoints with probeOffset', () => {
   const source = fs.readFileSync(new URL('../src/continuity/shardvault-runtime.js', import.meta.url), 'utf8');
-  assert.match(source, /const validatedOffset=Math\.max\(0,Math\.trunc\(Number\(probeOffset\)\|\|0\)\)/);
-  assert.match(source, /\.slice\(validatedOffset,validatedOffset\+boundedMaxNew\)/);
+  assert.match(source, /boundedProbeBatch\(validatedPool,boundedMaxNew,probeOffset\)/);
   assert.doesNotMatch(source, /filter\(e=>!activeIds\.has\(e\.id\)\)\s*\.slice\(0,boundedMaxNew\)/);
 });
 
@@ -33,7 +32,7 @@ test('bounded ShardVault maintenance excludes already active endpoints before ap
   assert.match(discovery,/const excluded=new Set/);
   assert.match(discovery,/if\(excluded\.has\(c\.id\)\)/);
   assert.ok(
-    discovery.indexOf('if(excluded.has(c.id))') < discovery.indexOf('probePool.slice(boundedProbeOffset'),
+    discovery.indexOf('if(excluded.has(c.id))') < discovery.indexOf('boundedProbeBatch(probePool,probeLimit,boundedProbeOffset)'),
     'active endpoint exclusions must happen before the bounded probe offset is applied'
   );
 });
@@ -85,7 +84,7 @@ test('release ShardVault scan probes one documented candidate per bounded reques
   assert.ok(canonical.includes(entry),'Deep proof entrypoint must exist');
   const workflow=canonical.replace(entry,deepProof.split('\n').map(line=>'          '+line).join('\n'));
   assert.match(workflow,/SHARD_PROBE_LIMIT=1/);
-  assert.match(workflow,/SHARD_OFFSET=\$\(\( \(SHARD_ATTEMPT - 1\) % 13 \)\)/);
+  assert.match(workflow,/SHARD_OFFSET=\$\(\( SHARD_ATTEMPT - 1 \)\)/);
   assert.match(workflow,/SHARD_KNOWN_ONLY=true/);
   assert.doesNotMatch(workflow,/enabling live Internet discovery/);
   assert.match(workflow,/--max-time 90/);

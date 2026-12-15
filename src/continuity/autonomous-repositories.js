@@ -1002,6 +1002,16 @@ function appendCachedDiscoveryCandidates(accepted,cached){
   }
 }
 
+// A caller supplies a monotonic cursor, not a hard-coded catalogue size.
+// Resolve it only after policy filtering and active-endpoint exclusions.
+export function boundedProbeBatch(pool,limit,cursor){
+  const count=Math.min(pool.length,Math.max(0,Math.trunc(Number(limit)||0)));
+  if(!count)return [];
+  const n=Number(cursor);
+  const start=(Number.isSafeInteger(n)&&n>=0?n:0)%pool.length;
+  return pool.slice(start,start+count).concat(pool.slice(0,Math.max(0,start+count-pool.length)));
+}
+
 // Rotate only unrestricted discovery. Explicit offsets remain deterministic
 // for bounded maintenance; wrapping keeps the probe budget unchanged.
 function discoveryProbeBatch(pool,limit,offset,generation,rotate){
@@ -1540,7 +1550,8 @@ export async function discoverAutonomousRepositories(env,{masterKey,vaultId,requ
   const probeLimit=requestedProbeLimit==null
     ? configuredProbeLimit
     : Math.max(selectionTarget,Math.min(14,Math.trunc(Number(requestedProbeLimit)||selectionTarget)));
-  const boundedProbeOffset=Math.max(0,Math.min(49,Math.trunc(Number(probeOffset)||0)));
+  const offsetNumber=Number(probeOffset);
+  const boundedProbeOffset=Number.isSafeInteger(offsetNumber)&&offsetNumber>=0?offsetNumber:0;
   const maxPerOperator=Math.max(1,Number(env?.MEL_WATCH_MAX_PER_OPERATOR)||2);
   const maxPerProvider=Math.max(1,Number(env?.MEL_WATCH_MAX_PER_PROVIDER)||2);
   const minRetentionDays=Math.max(1,Number(env?.MEL_AUTONOMOUS_MIN_RETENTION_DAYS)||90);
@@ -1561,7 +1572,7 @@ export async function discoverAutonomousRepositories(env,{masterKey,vaultId,requ
       });
   const probeBatch=requestedProbeLimit==null&&internetDiscovery!==false
     ? discoveryProbeBatch(probePool,probeLimit,boundedProbeOffset,loaded.generation,true)
-    : probePool.slice(boundedProbeOffset,boundedProbeOffset+probeLimit);
+    : boundedProbeBatch(probePool,probeLimit,boundedProbeOffset);
   for(const c of probeBatch){try{probed.push(await probe(c,requiredBytes,policyMaxAgeDays,env));}catch(error){rejected.push({source:c.source,id:c.id,reason:String(error?.message||error)});}}
   const representativeProofs=await readRepresentativeProofs(env);
   const qualified=[];
