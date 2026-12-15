@@ -648,6 +648,7 @@ internal sealed class ViaLocalActionJournal
         internal readonly Binding Intent;
         bool terminalAttempted,observedActivationCompleted;
         bool receiptSigningAttempted;
+        ViaLocalImmediateActionSequenceGuard signedReceiptSequence;
         long preparedConsentRevision;
         ProducerAdmission(ViaLocalActionJournal journal,FileStream held,Binding intent)
         {
@@ -834,11 +835,35 @@ internal sealed class ViaLocalActionJournal
                         request,originalFields,originalNonce,approvedClient,receiptX,receiptY,statusX,statusY,
                         lastJournalRevision,now,now,out receipt);
                 sequence.BindTerminalReceiptDigest(receipt,receipt.EvidenceSha256,lastJournalRevision);
+                signedReceiptSequence=sequence;
                 return frame;
             } catch {
                 receiptSigningAttempted=true;
                 throw;
             }
+        }
+
+        // Only the producer which actually signed and bound the terminal
+        // receipt can continue to AFTER. The original lease/thread remains
+        // mandatory even for this read-only observation handoff.
+        internal void RequireSignedReceiptAfterRequest(ViaLocalImmediateActionSequenceGuard sequence,
+            ViaLocalImmediateActionRequestV2 request)
+        {
+            if(Thread.CurrentThread.ManagedThreadId!=ownerThread||signedReceiptSequence==null||
+                !Object.ReferenceEquals(signedReceiptSequence,sequence)||!observedActivationCompleted)
+                throw new InvalidOperationException("IMMEDIATE_V2_AFTER_PRODUCER_SIGN_STATE");
+            journal.RequireExistingLane(held);
+            sequence.RequirePendingAfterRequest(request);
+        }
+
+        internal byte[] SignCompletedAfterAttestation(ViaLocalImmediateActionSequenceGuard sequence,
+            ViaLocalImmediateActionRequestV2 request,string[] originalFields,string originalNonce,string[] afterFields,
+            string directory,string approvedClient,string attestationX,string attestationY,
+            string receiptX,string receiptY,string statusX,string statusY)
+        {
+            RequireSignedReceiptAfterRequest(sequence,request);
+            return sequence.SignObservedAfter(request,originalFields,originalNonce,afterFields,
+                directory,approvedClient,attestationX,attestationY,receiptX,receiptY,statusX,statusY);
         }
 
         internal long CompleteVerified(byte[] evidence,Func<Binding,byte[],bool> verify)
@@ -1715,6 +1740,14 @@ internal sealed class ViaLocalImmediateActionSequenceGuard
                 bound.NativeHash,bound.EngineHash,now);
             result.Canonical(now);
             return result;
+        }
+    }
+
+    internal void RequirePendingAfterRequest(ViaLocalImmediateActionRequestV2 request)
+    {
+        lock(gate) {
+            if(after==null||!Object.ReferenceEquals(after,request)||terminalReceiptDigest==null||afterSigningAttempted)
+                throw new InvalidOperationException("IMMEDIATE_V2_AFTER_SIGN_STATE");
         }
     }
 
