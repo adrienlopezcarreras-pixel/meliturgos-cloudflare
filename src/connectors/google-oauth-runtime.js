@@ -79,6 +79,7 @@ const MANIFESTS = Object.freeze({
       'drive.files.search',
       'drive.files.read',
       'drive.files.create',
+      'drive.files.update',
       'drive.files.delete',
     ]),
     scopes: Object.freeze({
