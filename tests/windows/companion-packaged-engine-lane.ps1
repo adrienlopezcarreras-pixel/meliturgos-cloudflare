@@ -42,12 +42,14 @@ function New-ProducerJournalFixture([string]$Directory,[string]$Lane,[string]$De
   if ($null -eq $create) { throw 'PACKAGED_OWNER_PROVISIONING_FACTORY_MISSING' }
   $owner=[Security.Principal.WindowsIdentity]::GetCurrent()
   try { $ownerSid=$owner.User.Value } finally { $owner.Dispose() }
+  $expiry=[long]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()+30000)
   $approvalArgs=[object[]]@(
     [IO.Path]::GetFullPath($Directory),[IO.Path]::GetFullPath($Lane),$Device,
     $NativeHash,$EngineHash,$StoreIdentity,$ownerSid,$HeldLane,
     [Threading.Thread]::CurrentThread.ManagedThreadId,
-    [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()+30000
+    $expiry
   )
+  Assert-True ($approvalArgs.Length -eq $create.GetParameters().Length) 'PACKAGED_OWNER_PROVISIONING_FACTORY_ARITY'
   $approval=$create.Invoke($null,(Get-ClrArguments $approvalArgs))
   $provision=$journalType.GetMethod('ProvisionProducerStore',[Reflection.BindingFlags]'Static,NonPublic,Public')
   if ($null -eq $provision) { throw 'PACKAGED_PRODUCER_PROVISION_METHOD_MISSING' }
@@ -190,9 +192,7 @@ try {
   $beginFields=$producerType.GetMethod('BeginPreparedFields',[Reflection.BindingFlags]'Static,NonPublic,Public')
   if ($null -eq $beginFields) { throw 'PACKAGED_V2_BEGIN_FIELDS_MISSING' }
   $v2Store=Join-Path $root 'producer-v2-evidence'
-  [void][IO.Directory]::CreateDirectory($v2Store)
-  $v2j=New-Internal $journalType ([object[]]@($v2Store,$lane,('7'*64)))
-  (Invoke-Internal $pp $v2j ([object[]]@($lease))) | Out-Null
+  $v2j=New-ProducerJournalFixture $v2Store $lane 'packaged-v2-fixture' $fields.native_sha256 $fields.engine_sha256 ('7'*64) $lease
   $v2args=New-Object 'object[]' 10
   $v2args[0]=$v2j;$v2args[1]=$lease;$v2args[2]=[string[]]@($bound.fields.Values)
   $v2args[3]='b'*32;$v2args[4]=$consent;$v2args[5]='5'*64;$v2args[6]='6'*64
