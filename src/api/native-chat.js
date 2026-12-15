@@ -2443,6 +2443,10 @@ export async function handleNativeChat(request, env, options = {}) {
   // If Workers AI is offline, an already authorized tool still returns its
   // actual receipt; ordinary conversation still requires inference.
   const respondWithDeterministicReceipts = async (analysisError = null) => {
+    // Media delivery has a separate validated evidence path. A successful bus
+    // call is not proof that its media is complete or safe to render. Never
+    // serialize raw media results into an inference-failure receipt.
+    if (analysisError && toolResults.some(row => /^(?:media\.|web\.(?:images|media)\.)/.test(String(row?.capability || '')))) return null;
     const receipt = deterministicToolReceipts(toolResults);
     if (!receipt) return null;
     const responseText = receipt.text + (analysisError ? '\n\nLa synthèse IA est indisponible ; les reçus ci-dessus restent les résultats d’exécution observés.' : '');
