@@ -28,7 +28,7 @@ function personPath(value) {
   const resource = text(value, 'GOOGLE_CONTACT_RESOURCE_INVALID', 500);
   if (!resource.startsWith('people/')) throw capError('GOOGLE_CONTACT_RESOURCE_INVALID', 400);
   const id = resource.slice('people/'.length);
-  if (!id || id.includes('/') || id.includes('..') || /[?#\\s]/.test(id)) {
+  if (!id || id === '.' || id.includes('/') || id.includes('..') || /[?#\\\s]/.test(id)) {
     throw capError('GOOGLE_CONTACT_RESOURCE_INVALID', 400);
   }
   return 'people/' + encodeURIComponent(id);
