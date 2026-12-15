@@ -71,7 +71,7 @@ test('a gmail read requested with arguments is executed, not left as text', asyn
 
 test('Google Contacts search is an approved read tool and recovered once from leaked JSON', async () => {
   const calls = [];
-  const text = 'Lecture des contacts.\\n' + JSON.stringify({
+  const text = 'Lecture des contacts.\n' + JSON.stringify({
     tool: 'contacts.search',
     input: { query: 'Sophie', limit: 5 },
   });
