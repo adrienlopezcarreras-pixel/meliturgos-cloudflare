@@ -596,17 +596,20 @@ internal static class ViaLocalActionJournalSmoke
             consent.ActionId,1,pair[0],pair[1],H('e'),H('f'),H('3'),approved,consent.Expires,approved,1L});
         InvokePrivate(st,store,"AppendRecord",new object[]{approval});
         ((IDisposable)store).Dispose();
-        object opened=InvokePrivate(st,null,"OpenInternal",new object[]{mel,device,false});
-        Reject(()=>InvokePrivate(st,opened,"AcquireCurrentConsent",new object[]{mel,device,target,prep,now,H('9')}),
+        Reject(()=>InvokePrivate(st,null,"AcquireCurrent",new object[]{mel,device,target,prep,now,H('9')}),
             "OWNER_CONSENT_WRONG_CONTEXT_NO_CONSUME");
-        object lease=InvokePrivate(st,opened,"AcquireCurrentConsent",new object[]{mel,device,target,prep,now,context});
-        Check(lease is IDisposable,"OWNER_CONSENT_ADMISSION_LEASE");
+        object lease=InvokePrivate(st,null,"AcquireCurrent",new object[]{mel,device,target,prep,now,context});
+        Check(lease is IDisposable,"OWNER_CONSENT_TYPED_ADMISSION_LEASE");
         long revision=(long)lease.GetType().GetField("CurrentRevision",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(lease);
         Check(revision==1,"OWNER_CONSENT_CURRENT_REVISION");
+        Exception crossThread=null;
+        var wrongThread=new System.Threading.Thread(()=>{try{((IDisposable)lease).Dispose();}catch(Exception ex){crossThread=ex;}});
+        wrongThread.Start();wrongThread.Join();
+        Check(crossThread is InvalidOperationException&&crossThread.Message=="LOCAL_CONSENT_LEASE_WRONG_THREAD",
+            "OWNER_CONSENT_LEASE_REJECTS_CROSS_THREAD_RELEASE");
         ((IDisposable)lease).Dispose();
-        Reject(()=>InvokePrivate(st,opened,"AcquireCurrentConsent",new object[]{mel,device,target,prep,now,context}),
+        Reject(()=>InvokePrivate(st,null,"AcquireCurrent",new object[]{mel,device,target,prep,now,context}),
             "OWNER_CONSENT_SINGLE_CONSUMPTION");
-        ((IDisposable)opened).Dispose();
         object[] queryArgs={mel,device,H('a'),pair[0],pair[1],1,H('e'),H('f'),H('3'),now,0L};
         object current=InvokePrivate(st,null,"ReadCurrent",queryArgs);
         Check(current==null,"OWNER_CONSENT_CONSUMED_NOT_CURRENT");
