@@ -479,3 +479,34 @@ test('native attended signed maintenance does not depend on engine queue or clai
   assert.ok(sameHash.indexOf('SIGNATURE_REJECTED')<sameHash.indexOf('LastEngineRefreshStatus = "CURRENT"'));
   assert.match(source,/if \(serverOk && o\.TryGetValue\("engine_update_required", out updateRequired\) &&\s*updateRequired is bool && \(bool\)updateRequired\)/);
 });
+
+test('Windows release requires an up-to-date Defender scan of the exact stage and final archive before artifact upload', async () => {
+  const workflow = await read('.github/workflows/windows-release-build.yml');
+  const scanner = await read('scripts/windows/scan-release-defender.ps1');
+  const scanStep = workflow.indexOf('name: Scan exact Windows release with operational Defender');
+  const uploadStep = workflow.indexOf('name: Upload Windows release artifacts');
+  const provenanceStep = workflow.indexOf('name: Prove archive metadata matches the packaged SHA');
+  assert.ok(provenanceStep >= 0 && scanStep > provenanceStep && uploadStep > scanStep,
+    'Defender must scan the final package after provenance checks and before artifact upload');
+  assert.match(workflow.slice(scanStep, uploadStep), /scripts\/windows\/scan-release-defender\.ps1/);
+  assert.match(workflow.slice(scanStep, uploadStep), /RequireAuthenticode/);
+  for (const required of [
+    'Get-MpComputerStatus',
+    'Update-MpSignature',
+    'RealTimeProtectionEnabled',
+    'OnAccessProtectionEnabled',
+    'AntivirusSignatureLastUpdated',
+    'Get-MpPreference',
+    'Start-MpScan -ScanType CustomScan -ScanPath',
+    "Id = @(1000,1001,1002,1006,1007,1008,1116,1117)",
+    'WINDOWS_DEFENDER_SCAN_CANCELLED',
+    'WINDOWS_DEFENDER_SCAN_COMPLETION_UNPROVEN',
+    'WINDOWS_DEFENDER_THREAT_EVENT',
+    'WINDOWS_DEFENDER_STAGE_CHANGED_DURING_SCAN',
+    'WINDOWS_DEFENDER_ARCHIVE_CHANGED_DURING_SCAN',
+    'WINDOWS_DEFENDER_RELEASE_SCAN_PASS',
+  ]) assert.ok(scanner.includes(required), 'missing Defender release gate: ' + required);
+  assert.doesNotMatch(scanner, /Add-MpPreference|Set-MpPreference|Remove-MpPreference/,
+    'release scan must never create or change Defender exclusions/settings');
+  assert.equal((workflow.match(/scripts\/windows\/scan-release-defender\.ps1/g) || []).length, 1);
+});
