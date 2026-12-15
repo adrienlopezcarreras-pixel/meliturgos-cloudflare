@@ -387,7 +387,7 @@ try {
     $null=Seal-ViaLocalImmediatePreflight $readyFields $readyNonce
     $readyDenied=$false
     try {
-      Get-ViaLocalImmediateReadyAttestation $readyNonce $emptySequence $receiptRequest $consent ('5'*64) ('6'*64) ([long]8) $fields.client_sha256 ('1'*64) ('2'*64) ('3'*64) ('4'*64) ('5'*64) ('6'*64) | Out-Null
+      Get-ViaLocalImmediateReadyAttestation $readyNonce $emptySequence $receiptRequest $fields.client_sha256 ('1'*64) ('2'*64) ('3'*64) ('4'*64) ('5'*64) ('6'*64) | Out-Null
     } catch {
       $cause=$_.Exception.GetBaseException()
       if ($cause -isnot [InvalidOperationException] -or $cause.Message -cne 'IMMEDIATE_V2_READY_SIGN_STATE') { throw }
