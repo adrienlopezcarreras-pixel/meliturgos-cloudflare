@@ -5,11 +5,14 @@ on:
   pull_request:
     branches:
       - main
+      - candidate/mel-clean-autonomy
     paths:
       - '.github/workflows/gen2-37-native-mail-oauth-proof.yml'
       - 'src/connectors/mail-oauth-runtime.js'
       - 'tests/gen2/mail-provider-oauth-runtime.test.mjs'
       - 'tests/gen2/microsoft-files-oauth-runtime.test.mjs'
+      - 'tests/gen2/oauth-proof-stored-app-metadata.test.mjs'
+      - 'src/connectors/oauth-app-config.js'
 
 permissions:
   contents: read
@@ -36,7 +39,8 @@ jobs:
         run: |
           node --test \
             tests/gen2/mail-provider-oauth-runtime.test.mjs \
-            tests/gen2/microsoft-files-oauth-runtime.test.mjs
+            tests/gen2/microsoft-files-oauth-runtime.test.mjs \
+            tests/gen2/oauth-proof-stored-app-metadata.test.mjs
 
   production-proof:
     needs: contract
