@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { rankMissions, extractJsonObject, streamDirectWork } from '../src/revenue/work-stream.js';
+import { rankMissions, extractJsonObject, streamDirectWork, loadOpenTasks } from '../src/revenue/work-stream.js';
 import { handleRevenueApi } from '../src/api/revenue-worker-api.js';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
 
@@ -211,4 +211,60 @@ test('lessons from lost contracts are given to the assessor and the writer', asy
   assert.ok(events.some(e=>e.type==='step'&&/1 leçon/.test(e.text)));
   assert.equal(prompts.length,2);
   for(const p of prompts)assert.match(p,/LEÇONS DE TES CONTRATS PERDUS[\s\S]*exemple chiffré/);
+});
+
+test('incomplete or malformed autonomy assessments never draft or queue a mission and are reported as rejected', async t => {
+  const valid = {eligible:true,confidenceBps:9500,category:'writing',requiresHuman:false,
+    requiresPhysicalWorld:false,requiresSecrets:false,requestsUnsafeAction:false};
+  for (const [label, patch] of [
+    ['human requirement omitted',{requiresHuman:undefined}],
+    ['physical requirement omitted',{requiresPhysicalWorld:undefined}],
+    ['human requirement string',{requiresHuman:'false'}],
+    ['physical requirement null',{requiresPhysicalWorld:null}],
+    ['confidence string',{confidenceBps:'9500'}],
+    ['confidence outside range',{confidenceBps:10001}],
+    ['confidence rounded across threshold',{confidenceBps:8999.9}],
+    ['unsafe action',{requestsUnsafeAction:true}],
+  ]) await t.test(label, async t => {
+    const db=sqliteD1({maintenanceFence:true});
+    t.after(()=>db.close());
+    let drafts=0, submissions=0;
+    const env={DB:db,AI:{async run(_model,input){
+      if(input.messages[0].content.startsWith('Tu es MEL WORK')){drafts++;return sseStream(['unexpected']);}
+      return {response:JSON.stringify({...valid,...patch})};
+    }}};
+    const events=await readEvents(streamDirectWork({env,now:()=>NOW,autonomous:true,
+      fetchImpl:async()=>Response.json({tasks:[task('unknown',2_000_000,0)]}),
+      queueSubmission:async()=>{submissions++;return {status:'QUEUED'};},
+    }));
+    assert.equal(events.at(-1)?.result?.status,'NO_ELIGIBLE_MISSION',JSON.stringify(events));
+    assert.equal(drafts,0);
+    assert.equal(submissions,0);
+    assert.ok(events.some(e=>e.type==='step'&&e.text.includes('→ écartée')));
+    assert.ok(!events.some(e=>e.type==='step'&&e.text.includes('→ faisable seule')));
+  });
+});
+
+test('unknown stake or claim information is not equivalent to a free unclaimed mission', () => {
+  const ranked=rankMissions([
+    task('unknown-stake',9_000_000,0,24,{stakeRequired:undefined}),
+    task('unknown-claim',8_000_000,0,24,{claimedBy:undefined}),
+    task('inconsistent-stake',7_000_000,0,24,{stakeStateKnown:false}),
+    task('inconsistent-claim',6_000_000,0,24,{claimStateKnown:false}),
+    task('confirmed',2_000_000,0),
+  ],{now:NOW});
+  assert.deepEqual(ranked.map(row=>row.id),['confirmed']);
+});
+
+test('public feeds distinguish malformed responses from a valid empty marketplace', async () => {
+  await assert.rejects(loadOpenTasks(async()=>Response.json({error:'upstream schema changed'}),NOW),/TASKMARKET_UPSTREAM_ERROR/);
+  await assert.rejects(loadOpenTasks(async()=>new Response('not json'),NOW),/TASKMARKET_UPSTREAM_ERROR/);
+  assert.deepEqual(await loadOpenTasks(async()=>Response.json({tasks:[]}),NOW),[]);
+  let reads=0;
+  const recovered=await loadOpenTasks(async()=>{
+    reads++;
+    return Response.json(reads===2?{data:{tasks:[task('real',2_000_000,0)]}}:{invalid:true});
+  },NOW);
+  assert.equal(reads,3);
+  assert.deepEqual(recovered.map(row=>row.id),['real']);
 });

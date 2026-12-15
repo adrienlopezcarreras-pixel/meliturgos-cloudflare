@@ -50,8 +50,9 @@ const usdc = reward => { try { return (Number(BigInt(reward)) / 1e6).toFixed(2) 
 export function rankMissions(tasks, { now = Date.now(), alreadyDrafted = new Set() } = {}) {
   return (Array.isArray(tasks) ? tasks : [])
     .filter(task => Date.parse(task.expiryTime) - now >= MIN_REMAINING_MS)
-    .filter(task => task.claimStateKnown !== true || task.claimedBy === null)
-    .filter(task => task.stakeRequired !== true)
+    // Unknown stake or claim status is not a confirmed free, unclaimed offer.
+    .filter(task => task.claimedBy === null && task.claimStateKnown !== false)
+    .filter(task => task.stakeRequired === false && task.stakeStateKnown !== false)
     .map(task => {
       let reward = 0;
       try { reward = Number(BigInt(task.reward)) / 1e6; } catch {}
@@ -88,8 +89,10 @@ export async function loadOpenTasks(fetchImpl, now = Date.now()) {
     try {
       const response = await fetchImpl(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(12_000) });
       if (!response?.ok) continue;
+      const payload = await response.json();
+      if (!Array.isArray(payload?.data?.tasks) && !Array.isArray(payload?.tasks)) continue;
       reached = true;
-      for (const task of normalizeRevenueTasks(await response.json(), now)) {
+      for (const task of normalizeRevenueTasks(payload, now)) {
         if (task?.id) byId.set(task.id, task);
       }
     } catch { /* the next list can still pay */ }
@@ -151,16 +154,17 @@ export function createWorkAssessor({ env, models = WORK_MODELS, channels = null,
     }
     if (!parsed) throw new Error('WORK_ASSESSMENT_INVALID');
     const bool = key => parsed[key] === true;
-    const confidence = Number(parsed.confidenceBps);
+    // Missing or malformed constraints are unknown, not evidence that MEL can act alone.
+    const confidence = parsed.confidenceBps;
     const deliverable = ['text', 'code', 'html'].includes(parsed.deliverable) ? parsed.deliverable : 'text';
     return {
       eligible: bool('eligible'),
-      confidenceBps: Number.isFinite(confidence) ? Math.max(0, Math.min(10_000, Math.round(confidence))) : 0,
+      confidenceBps: Number.isSafeInteger(confidence) && confidence >= 0 && confidence <= 10_000 ? confidence : 0,
       category: String(parsed.category || 'inconnue').slice(0, 80),
       deliverable, needsPublicUrl: bool('needsPublicUrl'), needsImage: bool('needsImage'),
       publishTargets: Array.isArray(parsed.publishTargets) ? parsed.publishTargets.map(t => String(t).toLowerCase()).filter(t => ['devto', 'bluesky', 'mel_page'].includes(t)).slice(0, 3) : [],
       language: parsed.language === 'fr' ? 'fr' : 'en',
-      requiresHuman: bool('requiresHuman'), requiresPhysicalWorld: bool('requiresPhysicalWorld'),
+      requiresHuman: parsed.requiresHuman !== false, requiresPhysicalWorld: parsed.requiresPhysicalWorld !== false,
       requiresSecrets: parsed.requiresSecrets !== false, requestsUnsafeAction: parsed.requestsUnsafeAction !== false,
       needsResearch: bool('needsResearch'),
       researchQuery: String(parsed.researchQuery || '').slice(0, 200),
@@ -363,10 +367,10 @@ export function streamDirectWork({ env, fetchImpl = fetch, now = () => Date.now(
           step('Évaluation : « ' + title(mission) + ' » · ' + usdc(mission.reward) + ' · ' + Number(mission.submissionCount || 0) + ' concurrent(s)…');
           try {
             const verdict = await assessor({ mission });
-            const skipped = verdict.eligible !== true || verdict.requiresHuman || verdict.requiresPhysicalWorld || verdict.requiresSecrets;
+            const skipped = verdict.eligible !== true || verdict.confidenceBps < 9000 || verdict.requiresHuman || verdict.requiresPhysicalWorld || verdict.requiresSecrets || verdict.requestsUnsafeAction;
             // A paid offer MEL could not take tells her what to develop next.
             if (skipped && !verdict.requestsUnsafeAction) await recordWorkRejection(env.DB, mission, verdict, { now: now() });
-            step((verdict.eligible ? '→ faisable seule' : '→ écartée') + ' (confiance ' + Math.round(verdict.confidenceBps / 100) + ' %)' + (verdict.reason ? ' : ' + verdict.reason : ''));
+            step((!skipped ? '→ faisable seule' : '→ écartée') + ' (confiance ' + Math.round(verdict.confidenceBps / 100) + ' %)' + (verdict.reason ? ' : ' + verdict.reason : ''));
             return verdict;
           } catch (error) { step('→ évaluation illisible, offre suivante'); throw error; }
         };
