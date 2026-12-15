@@ -620,6 +620,38 @@ internal static class ViaLocalActionJournalSmoke
         object current=InvokePrivate(st,null,"ReadCurrent",queryArgs);
         Check(current==null,"OWNER_CONSENT_CONSUMED_NOT_CURRENT");
 
+        // A valid synthetic approval expires while the owner remains on the
+        // engine thread. Admission must reject it without appending CONSUME.
+        string expiredMel=Path.Combine(root,"consent-expired-mel");Directory.CreateDirectory(expiredMel);
+        object expiredStore=InvokePrivate(st,null,"OpenInternal",new object[]{expiredMel,device,true});
+        string expiredOwner=PrivateString(expiredStore,"ownerHash"),expiredDevice=PrivateString(expiredStore,"deviceHash");
+        long expiredApproved=now-20,expiredUntil=now+180,expiredObserved=now-10,expiredValidUntil=now+120;
+        var expiredTarget=new ViaLocalOnDemandActivation.Target{Window=12347,PID=62,Thread=63,Session=1,
+            CreationFiletime=134000000000000020L,Process="notepad",ImageHash=H('1'),TitleHash=H('2')};
+        string[] expiredPair=ViaLocalOnDemandActivation.Intent(expiredTarget,H('e'));
+        var expiredConsent=new ViaLocalOnDemandActivation.Consent{ApprovalId=H('6'),OwnerHash=expiredOwner,
+            DeviceHash=expiredDevice,ActionId=H('e'),PayloadHash=expiredPair[0],TargetHash=expiredPair[1],
+            Attempt=1,Approved=expiredApproved,Expires=expiredUntil,Revision=1,ClientHash=H('e'),
+            NativeHash=H('f'),EngineHash=H('3')};
+        var expiredPreparation=new ViaLocalOnDemandActivation.Preparation{ActionId=H('e'),Attempt=1,
+            Nonce=new string('e',32),Observed=expiredObserved,ValidUntil=expiredValidUntil,ClientHash=H('e'),
+            NativeHash=H('f'),EngineHash=H('3'),ForegroundWindow=8890,ForegroundPID=64,
+            ForegroundThread=65,ForegroundCreation=134000000000000021L};
+        expiredPreparation.GrantEvidence=ViaLocalOnDemandActivation.ConsentEvidence(expiredTarget,
+            expiredPreparation,expiredConsent,expiredOwner,expiredDevice,1,now)[1];
+        string expiredContext=ViaLocalOnDemandActivation.Build(expiredTarget,expiredPreparation).ContextHash;
+        object expiredApproval=InvokePrivate(st,null,"NewEvent",new object[]{"APPROVE",H('6'),expiredOwner,
+            expiredDevice,H('e'),1,expiredPair[0],expiredPair[1],H('e'),H('f'),H('3'),expiredApproved,
+            expiredUntil,expiredApproved,1L});
+        InvokePrivate(st,expiredStore,"AppendRecord",new object[]{expiredApproval});
+        ((IDisposable)expiredStore).Dispose();
+        string expiredRoot=Path.Combine(expiredMel,"via-local-action-consent-v2");
+        string expiredBefore=Snapshot(expiredRoot);
+        System.Threading.Thread.Sleep(260);
+        Reject(()=>InvokePrivate(st,null,"AcquireCurrent",new object[]{expiredMel,device,expiredTarget,
+            expiredPreparation,expiredContext}),"OWNER_CONSENT_EXPIRED_NO_ADMISSION");
+        Check(expiredBefore==Snapshot(expiredRoot),"OWNER_CONSENT_EXPIRED_NO_CONSUME_WRITE");
+
         string revokeMel=Path.Combine(root,"consent-revoke-mel");Directory.CreateDirectory(revokeMel);
         object revokeStore=InvokePrivate(st,null,"OpenInternal",new object[]{revokeMel,device,true});
         string revokeOwner=PrivateString(revokeStore,"ownerHash"),revokeDevice=PrivateString(revokeStore,"deviceHash");
