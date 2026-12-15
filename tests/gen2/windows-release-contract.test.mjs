@@ -558,7 +558,9 @@ test('Defender signature refresh retries only classified provider/RPC failures a
   assert.match(updater, /for \(\$attempt = 1; \$attempt -le 3; \$attempt\+\+\)/);
   assert.match(updater, /provider load failure\|RPC server is unavailable\|0x80041013\|0x800706ba/);
   assert.match(updater, /if \(-not \$transient\)/);
-  assert.match(updater, /WINDOWS_DEFENDER_SIGNATURE_UPDATE_FAILED_UNCLASSIFIED/);
+  assert.match(updater, /WINDOWS_DEFENDER_SIGNATURE_UPDATE_FAILED_UNCLASSIFIED HRESULT=\$hresult TYPE=\$exceptionType FQID=\$fullyQualifiedId/);
+  assert.match(updater, /\$_.Exception.HResult/);
+  assert.match(updater, /\$_.FullyQualifiedErrorId/);
   assert.match(updater, /WINDOWS_DEFENDER_SIGNATURE_UPDATE_RETRIES_EXHAUSTED/);
   assert.match(updater, /Get-DefenderComputerStatus/);
   assert.match(updater, /Start-Sleep -Seconds 2/);
