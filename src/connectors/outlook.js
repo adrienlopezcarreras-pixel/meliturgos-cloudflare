@@ -5,7 +5,8 @@ export const definition = Object.freeze({
   "auth_type": "OAUTH2",
   "probe": "https://graph.microsoft.com/v1.0/me",
   "secret_references": [
-    "OUTLOOK_ACCESS_TOKEN"
+    "MICROSOFT_OAUTH_CLIENT_ID",
+    "MICROSOFT_OAUTH_CLIENT_SECRET"
   ],
   "capabilities": [
     "outlook.messages.search",
