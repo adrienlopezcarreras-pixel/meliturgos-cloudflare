@@ -94,6 +94,15 @@ internal static class ViaLocalActionJournalSmoke
             engine??r.EngineSha256,"LOCAL_ONLY",issued);
     }
 
+    static ViaLocalImmediateActionAttestationV2 BeforeFixture(ViaLocalImmediateActionRequestV2 r,
+        long issued,string outcome="READY",string challenge=null)
+    {
+        return new ViaLocalImmediateActionAttestationV2("BEFORE",challenge??r.Challenge,
+            r.ActionId,r.Attempt,r.PayloadSha256,r.TargetSha256,r.ContextSha256,outcome,
+            outcome=="READY"?r.ContextSha256:"","","",false,"",0,r.Pid,r.Session,
+            r.ProcessCreationFiletime,r.ClientSha256,r.NativeSha256,r.EngineSha256,issued);
+    }
+
     static void RunImmediateActionSequenceGuard()
     {
         long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -153,6 +162,19 @@ internal static class ViaLocalActionJournalSmoke
         Check(guard.CurrentPhase=="","IMMEDIATE_V2_SEQUENCE_REJECT_NO_ADVANCE");
         guard.Accept(before);
         Check(guard.CurrentPhase=="BEFORE","IMMEDIATE_V2_SEQUENCE_BEFORE");
+        var ready=BeforeFixture(before,now-2500);
+        Reject(()=>guard.Accept(attempt),"IMMEDIATE_V2_TRY_WITHOUT_READY_REFUSED");
+        Reject(()=>guard.BindBeforeAttestation(BeforeFixture(before,now-2500,challenge:H('9'))),"IMMEDIATE_V2_READY_OTHER_CHALLENGE_REFUSED");
+        Reject(()=>guard.BindBeforeAttestation(BeforeFixture(before,now-3500)),"IMMEDIATE_V2_READY_PRECEDES_BEFORE_REFUSED");
+        var refused=new ViaLocalImmediateActionSequenceGuard();
+        refused.Accept(before);
+        refused.BindBeforeAttestation(BeforeFixture(before,now-2500,"NOT_ADMITTED_DENIED"));
+        Reject(()=>refused.Accept(attempt),"IMMEDIATE_V2_TRY_AFTER_DENIAL_REFUSED");
+        Reject(()=>refused.BindBeforeAttestation(ready),"IMMEDIATE_V2_DENIAL_CANNOT_BECOME_READY");
+        guard.BindBeforeAttestation(ready);
+        Reject(()=>guard.BindBeforeAttestation(ready),"IMMEDIATE_V2_READY_REBIND_REFUSED");
+        Reject(()=>guard.Accept(ImmediateRequest("TRY_ONCE",new string('b',32),8,"",now-2700)),"IMMEDIATE_V2_TRY_PRECEDES_READY_REFUSED");
+
         Reject(()=>guard.RequirePendingTerminalRequest(attempt),"IMMEDIATE_V2_SIGN_PENDING_BEFORE_TRY_REFUSED");
         var terminalFixture=ImmediateTerminalFixture(ImmediateRequest("TRY_ONCE",new string('b',32),8,"",now-2000),now-1500);
         Reject(()=>guard.BindTerminalReceiptDigest(terminalFixture,H('7'),10),"IMMEDIATE_V2_TERMINAL_BIND_BEFORE_TRY_REFUSED");
