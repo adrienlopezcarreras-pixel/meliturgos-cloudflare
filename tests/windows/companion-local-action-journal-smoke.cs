@@ -552,6 +552,40 @@ internal static class ViaLocalActionJournalSmoke
             string effectSnapshot=Snapshot(effectDir);
             var effectHistory=effectJournal.ReadVerifiedPreparedTerminal(engineFields,p.Nonce,q,b.NativeHash,b.EngineHash,x=>ViaLocalActivationEffect.Verify(x,engineFields,p.Nonce));
             Check(effectHistory.Revision==2&&Convert.ToBase64String(effectHistory.CopyEvidence())==Convert.ToBase64String(effectBytes),"V2_EFFECT_DURABLE_HISTORICAL_VERIFY");
+
+            var receiptRequest=new ViaLocalImmediateActionRequestV2(ViaLocalImmediateActionRequestV2.ProtocolName,
+                "TRY_ONCE",H('d'),b.ActionId,1,b.PayloadHash,b.TargetHash,b.ContextHash,p.Nonce,
+                77,1,134000000000000000L,p.ClientHash,b.NativeHash,b.EngineHash,8,"",1796820000100L);
+            var durableReceipt=effect.PrepareCompletedImmediateReceipt(receiptRequest,engineFields,p.Nonce,1,1796820000500L);
+            Check(durableReceipt.Outcome=="completed"&&!durableReceipt.NeverAdmitted&&
+                durableReceipt.Revision==2&&durableReceipt.EvidenceSha256==effectHistory.EvidenceHash&&
+                durableReceipt.EffectSha256==effectHistory.EvidenceHash&&durableReceipt.Challenge==receiptRequest.Challenge&&
+                durableReceipt.Pid==77&&durableReceipt.ClientSha256==p.ClientHash,"V2_DURABLE_RECEIPT_EXACT_EFFECT_AND_PEER");
+            Reject(()=>admitted.PrepareCompletedImmediateReceipt(receiptRequest,engineFields,p.Nonce,1,1796820000500L),
+                "V2_DURABLE_RECEIPT_UNTYPED_EFFECT_REFUSED");
+            Reject(()=>denied.PrepareCompletedImmediateReceipt(receiptRequest,engineFields,p.Nonce,1,1796820000500L),
+                "V2_DURABLE_RECEIPT_PENDING_REFUSED");
+            Reject(()=>effect.PrepareCompletedImmediateReceipt(receiptRequest,engineFields,p.Nonce,2,1796820000500L),
+                "V2_DURABLE_RECEIPT_STALE_REVISION_REFUSED");
+            Reject(()=>effect.PrepareCompletedImmediateReceipt(receiptRequest,engineFields,new string('9',32),1,1796820000500L),
+                "V2_DURABLE_RECEIPT_NONCE_SUBSTITUTION_REFUSED");
+            Reject(()=>effect.PrepareCompletedImmediateReceipt(receiptRequest,engineFields,p.Nonce,1,1796820000300L),
+                "V2_DURABLE_RECEIPT_PRECEDES_OBSERVATION_REFUSED");
+            var mismatchedReceiptRequest=new ViaLocalImmediateActionRequestV2(receiptRequest.Protocol,
+                receiptRequest.Phase,receiptRequest.Challenge,receiptRequest.ActionId,1,receiptRequest.PayloadSha256,
+                receiptRequest.TargetSha256,receiptRequest.ContextSha256,receiptRequest.NativeNonce,77,1,
+                receiptRequest.ProcessCreationFiletime,H('9'),receiptRequest.NativeSha256,receiptRequest.EngineSha256,8,"",1796820000100L);
+            Reject(()=>effect.PrepareCompletedImmediateReceipt(mismatchedReceiptRequest,engineFields,p.Nonce,1,1796820000500L),
+                "V2_DURABLE_RECEIPT_CLIENT_SUBSTITUTION_REFUSED");
+            bool wrongReceiptThread=false;
+            var receiptThread=new Thread(new ThreadStart(delegate {
+                try { effect.PrepareCompletedImmediateReceipt(receiptRequest,engineFields,p.Nonce,1,1796820000500L); }
+                catch(InvalidOperationException) { wrongReceiptThread=true; }
+            }));
+            receiptThread.Start();receiptThread.Join();
+            Check(wrongReceiptThread,"V2_DURABLE_RECEIPT_WRONG_THREAD_REFUSED");
+            Check(effectSnapshot==Snapshot(effectDir),"V2_DURABLE_RECEIPT_READ_ONLY");
+
             Reject(()=>effect.CompleteObservedActivation(engineFields,p.Nonce,1796820000200L,after),"V2_EFFECT_SECOND_TERMINAL_REFUSED");
             Check(effectSnapshot==Snapshot(effectDir),"V2_EFFECT_HISTORICAL_NO_WRITE");
             // Actual create-only DPAPI fixture in the original lane directory.
