@@ -409,3 +409,32 @@ test('tool failure receipts preserve typed write uncertainty and partial file id
     error:'FAILED',action_may_have_run:false,
   });
 });
+
+test('agent loop forwards uncertain mutation receipts and does not repeat the same invocation', async () => {
+  const calls = [];
+  const observations = [];
+  const invocation = JSON.stringify({tool:'evolution.enqueue',input:{goal:'qualification fixture'}});
+  const localBus = {
+    list: () => [{id:'evolution.enqueue',input_schema:{type:'object'}}],
+    async execute(id,input) {
+      calls.push([id,input]);
+      throw Object.assign(new Error('QUEUE_WRITE_UNCERTAIN'), {
+        code:'QUEUE_WRITE_UNCERTAIN',retryable:false,action_may_have_run:true,
+        provider_body:'PRIVATE_RECEIPT_FIXTURE',
+      });
+    },
+  };
+  const env = {AI:{async run(_model,{messages}) {
+    observations.push(...messages.filter(m=>m.content.startsWith('TOOL_RESULT ')));
+    return {response:invocation};
+  }}};
+  const rows = await runAgentToolLoop({env,bus:localBus,text:'développe un test de qualification'});
+  assert.equal(calls.length,1);
+  assert.deepEqual(rows,[{capability:'evolution.enqueue',status:'FAILED',
+    error:'QUEUE_WRITE_UNCERTAIN',retryable:false,action_may_have_run:true}]);
+  assert.equal(observations.length,1);
+  const receipt = JSON.parse(observations[0].content.slice('TOOL_RESULT '.length));
+  assert.equal(receipt.action_may_have_run,true);
+  assert.equal(receipt.retryable,false);
+  assert.doesNotMatch(observations[0].content,/PRIVATE_RECEIPT_FIXTURE/);
+});
