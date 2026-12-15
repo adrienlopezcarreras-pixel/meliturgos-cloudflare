@@ -82,3 +82,18 @@ test('exchange and owner verification share bearer syntax and reject ambiguous s
     assert.equal(await exchangeGitHubCode(code,verifier,env,async()=>Response.json({...payload,token_type:'bearer'})),null);
   }
 });
+
+
+test('GitHub token exchange uses the exact preview callback bound to the preview issuer', async () => {
+  const issuer = 'https://mel-companion-auth-preview.adrien-lopezcarreras.workers.dev';
+  const callback = issuer + '/github/callback';
+  const preview = { ...env, MCP_OAUTH_ISSUER: issuer, GITHUB_OAUTH_REDIRECT_URI: callback };
+  const result = await exchangeGitHubCode(code, verifier, preview, async (_url, options) => {
+    assert.equal(options.body.get('redirect_uri'), callback);
+    return Response.json({ access_token: access, token_type: 'bearer' });
+  });
+  assert.equal(result, access);
+  assert.equal(await exchangeGitHubCode(code, verifier, {
+    ...preview, GITHUB_OAUTH_REDIRECT_URI: env.GITHUB_OAUTH_REDIRECT_URI
+  }, async () => { throw Error('cross-environment callback must not be sent'); }), null);
+});

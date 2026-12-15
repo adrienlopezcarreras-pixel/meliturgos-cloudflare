@@ -57,7 +57,7 @@ jobs:
           echo 'Observation only: deployment readiness remains unproven; consent, grants and execution are not verified.' >> "$GITHUB_STEP_SUMMARY"
       - name: Syntax-check authorization Worker and consent renderer
         if: steps.oauth_scope.outputs.full != 'false'
-        run: node --check src/companion-auth/index.js && node --check src/companion-auth/consent-page.js
+        run: node --check src/companion-auth/index.js && node --check src/companion-auth/github-callback.js && node --check src/companion-auth/consent-page.js
       - name: Run OAuth bootstrap and token boundary tests
         if: steps.oauth_scope.outputs.full != 'false'
         run: node --test tests/companion-auth-github-json.test.mjs tests/companion-auth-github-client-id.test.mjs tests/companion-auth-github-pkce.test.mjs tests/companion-auth-remember-consent.test.mjs tests/companion-auth-github-ready.test.mjs tests/companion-auth-github-authorize.test.mjs tests/companion-auth-github-exchange.test.mjs tests/companion-auth-github-owner.test.mjs tests/companion-auth-consent-page.test.mjs tests/companion-auth-bootstrap.test.mjs tests/companion-mcp-cloudflare-oauth.test.mjs tests/companion-mcp-oauth.test.mjs tests/companion-ci-concurrency.test.mjs
@@ -70,3 +70,6 @@ jobs:
           node --test tests/companion-auth-consent-scopes.test.mjs tests/companion-auth-github-workerd.test.mjs
           node --input-type=module -e "import fs from 'node:fs'; const p='wrangler.companion-auth.jsonc'; const c=JSON.parse(fs.readFileSync(p,'utf8')); c.kv_namespaces[0].id='00000000000000000000000000000000'; fs.writeFileSync('.companion-auth-build.json', JSON.stringify(c));"
           npx wrangler deploy --dry-run --config .companion-auth-build.json --outdir /tmp/companion-auth-dry-run
+          node --input-type=module -e "import fs from 'node:fs'; const p='wrangler.companion-auth-preview.jsonc'; const c=JSON.parse(fs.readFileSync(p,'utf8')); if(c.name!=='mel-companion-auth-preview'||c.vars.MCP_OAUTH_ISOLATED!=='true'||c.vars.GITHUB_OAUTH_ENABLED!=='false'||c.vars.MEL_CAPABILITY_MCP_OAUTH_ENABLED!=='false'||c.vars.COMPANION_MCP_POWERSHELL_ENABLED!=='false'||c.kv_namespaces?.[0]?.id!=='REPLACE_WITH_PREVIEW_OAUTH_KV_NAMESPACE_ID') throw Error('PREVIEW_AUTH_MUST_REMAIN_ISOLATED_AND_FAIL_CLOSED'); fs.writeFileSync('.companion-auth-preview-build.json',JSON.stringify(c));"
+          npx wrangler deploy --dry-run --config .companion-auth-preview-build.json --outdir /tmp/companion-auth-preview-dry-run
+

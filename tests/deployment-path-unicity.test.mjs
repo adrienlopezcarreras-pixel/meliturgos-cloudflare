@@ -153,3 +153,21 @@ test('candidate preview materializes an exact-SHA critical code bundle before Sh
     'critical code bundle must exist before live reconstruction proof',
   );
 });
+
+
+test('Companion OAuth unicity exception allows only the two exact Wrangler dry-runs', async () => {
+  const guard = await readFile(path.join(WORKFLOWS, GUARD), 'utf8');
+  const companionCase = guard.split("              .github/workflows/companion-auth-bootstrap-ci.yml)")[1]?.split("              .github/workflows/deploy-candidate-preview.yml)")[0] || '';
+  const workflow = await readFile(path.join(WORKFLOWS, 'companion-auth-bootstrap-ci.yml'), 'utf8');
+  assert.ok(companionCase.includes('command_count="$(grep -c . <<<"$commands" || true)"'));
+  assert.ok(companionCase.includes('[[ "$command_count" -eq 2 && "$production_dry_run" == true && "$preview_dry_run" == true ]]'));
+  assert.ok(companionCase.includes(".companion-auth-build[.]json"));
+  assert.ok(companionCase.includes(".companion-auth-preview-build[.]json"));
+  assert.ok(companionCase.includes('--request[[:space:]]+(POST|PUT|PATCH|DELETE)'));
+  const commands = workflow.split(/\r?\n/).filter(line => /wrangler deploy/.test(line));
+  assert.equal(commands.length, 2);
+  assert.ok(commands.every(line => /--dry-run/.test(line)));
+  assert.ok(commands.some(line => /--config \.companion-auth-build\.json/.test(line)));
+  assert.ok(commands.some(line => /--config \.companion-auth-preview-build\.json/.test(line)));
+  assert.ok(!commands.some(line => /--config \.companion-auth-preview\.jsonc/.test(line)));
+});

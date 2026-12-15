@@ -9,49 +9,43 @@ import { githubLoginReady } from './github-ready.js';
 import { createGitHubPkcePair } from './github-pkce.js';
 import { AuthorizationError, OAuthAuthorizationServer, authorizationErrorRedirect } from '@cloudflare/workers-oauth-provider';
 
-const resource = 'https://meliturgos.adrien-lopezcarreras.workers.dev/mcp';
-const previewResource = 'https://meliturgos-preview.adrien-lopezcarreras.workers.dev/mcp';
-const issuer = 'https://mel-companion-auth.adrien-lopezcarreras.workers.dev';
+const DEFAULT_RESOURCE = 'https://meliturgos.adrien-lopezcarreras.workers.dev/mcp';
+const DEFAULT_PREVIEW_RESOURCE = 'https://meliturgos-preview.adrien-lopezcarreras.workers.dev/mcp';
+const DEFAULT_ISSUER = 'https://mel-companion-auth.adrien-lopezcarreras.workers.dev';
 
 const baseScopes = ['companion:status', 'companion:control', 'offline_access'];
-const oauth = new OAuthAuthorizationServer({
-  issuer,
-  resources: [resource, previewResource],
-  scopesSupported: baseScopes,
-  clientIdMetadataDocumentEnabled: true
-});
+const MEL_CAPABILITY_MCP_LEGACY_SCOPE = 'mel:capabilities';
+const MEL_CAPABILITY_MCP_SCOPE = 'mel:capabilities:full';
+const DEFAULT_CAPABILITY_RESOURCE = 'https://meliturgos.adrien-lopezcarreras.workers.dev/mcp/capabilities';
+const DEFAULT_PREVIEW_CAPABILITY_RESOURCE = 'https://meliturgos-preview.adrien-lopezcarreras.workers.dev/mcp/capabilities';
 
-// MEL's CapabilityBus gets a separate, owner-consented scope. It does not
-// inherit the PowerShell scope and does not bypass per-capability permissions.
-const melCapabilityOAuth = new OAuthAuthorizationServer({
-  issuer,
-  resources: [resource, previewResource],
-  scopesSupported: [...baseScopes, 'mel:capabilities'],
-  clientIdMetadataDocumentEnabled: true
-});
-
-// PowerShell remains a distinct, separately enabled and explicitly consented scope.
-const powerShellOAuth = new OAuthAuthorizationServer({
-  issuer,
-  resources: [resource, previewResource],
-  scopesSupported: [...baseScopes, POWERSHELL_SCOPE],
-  clientIdMetadataDocumentEnabled: true
-});
-const combinedCapabilityPowerShellOAuth = new OAuthAuthorizationServer({
-  issuer,
-  resources: [resource, previewResource],
-  scopesSupported: [...baseScopes, 'mel:capabilities', POWERSHELL_SCOPE],
-  clientIdMetadataDocumentEnabled: true
-});
 function oauthFor(env) {
-  const melEnabled = env?.MEL_CAPABILITY_MCP_ENABLED === 'true';
+  const resource = env?.MCP_RESOURCE_URL || DEFAULT_RESOURCE;
+  const issuer = env?.MCP_OAUTH_ISSUER || DEFAULT_ISSUER;
+  const isolated = env?.MCP_OAUTH_ISOLATED === 'true';
+  const previewResource = isolated ? null : (env?.MCP_PREVIEW_RESOURCE_URL || DEFAULT_PREVIEW_RESOURCE);
+  const capabilityResource = env?.MEL_CAPABILITY_MCP_RESOURCE_URL || DEFAULT_CAPABILITY_RESOURCE;
+  const previewCapabilityResource = isolated ? null :
+    (env?.MEL_CAPABILITY_MCP_PREVIEW_RESOURCE_URL || DEFAULT_PREVIEW_CAPABILITY_RESOURCE);
+  const resources = [...new Set([resource, previewResource].filter(Boolean))];
+  const capabilityResources = [...new Set([
+    resource, previewResource, capabilityResource, previewCapabilityResource
+  ].filter(Boolean))];
+  const oauth = new OAuthAuthorizationServer({ issuer, resources, scopesSupported: baseScopes, clientIdMetadataDocumentEnabled: true });
+  const powerShellOAuth = new OAuthAuthorizationServer({ issuer, resources, scopesSupported: [...baseScopes, POWERSHELL_SCOPE], clientIdMetadataDocumentEnabled: true });
+  const legacyCapabilityOAuth = new OAuthAuthorizationServer({ issuer, resources, scopesSupported: [...baseScopes, MEL_CAPABILITY_MCP_LEGACY_SCOPE], clientIdMetadataDocumentEnabled: true });
+  const legacyCapabilityPowerShellOAuth = new OAuthAuthorizationServer({ issuer, resources, scopesSupported: [...baseScopes, MEL_CAPABILITY_MCP_LEGACY_SCOPE, POWERSHELL_SCOPE], clientIdMetadataDocumentEnabled: true });
+  const capabilityOAuth = new OAuthAuthorizationServer({ issuer, resources: capabilityResources, scopesSupported: [...baseScopes, MEL_CAPABILITY_MCP_SCOPE], clientIdMetadataDocumentEnabled: true });
+  const powerShellCapabilityOAuth = new OAuthAuthorizationServer({ issuer, resources: capabilityResources, scopesSupported: [...baseScopes, POWERSHELL_SCOPE, MEL_CAPABILITY_MCP_SCOPE], clientIdMetadataDocumentEnabled: true });
+  const legacyCapabilityEnabled = env?.MEL_CAPABILITY_MCP_ENABLED === 'true';
+  const capabilityEnabled = env?.MEL_CAPABILITY_MCP_OAUTH_ENABLED === 'true';
   const powerShellEnabled = env?.COMPANION_MCP_POWERSHELL_ENABLED === 'true';
-  if (melEnabled && powerShellEnabled) return combinedCapabilityPowerShellOAuth;
-  if (powerShellEnabled) return powerShellOAuth;
-  if (melEnabled) return melCapabilityOAuth;
-  return oauth;
+  if (capabilityEnabled && powerShellEnabled) return powerShellCapabilityOAuth;
+  if (capabilityEnabled) return capabilityOAuth;
+  if (legacyCapabilityEnabled && powerShellEnabled) return legacyCapabilityPowerShellOAuth;
+  if (legacyCapabilityEnabled) return legacyCapabilityOAuth;
+  return powerShellEnabled ? powerShellOAuth : oauth;
 }
-
 async function continueToGitHub(api, request, env, headers, previousGrantId) {
   const pkce = await createGitHubPkcePair();
   const upstream = await api.beginUpstream(request, {
@@ -73,6 +67,7 @@ async function continueToGitHub(api, request, env, headers, previousGrantId) {
 export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
   async fetch(request) {
     const url = new URL(request.url);
+    const resource = this.env?.MCP_RESOURCE_URL || DEFAULT_RESOURCE;
     const oauth = oauthFor(this.env);
     if (url.pathname === '/github/callback') {
       if (request.method !== 'GET') return new Response('Method not allowed', { status: 405 });
@@ -91,6 +86,18 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
           return new Response(null, { status: 302, headers });
         }
         if (!powerShellAuthorizationAllowed(this.env, original)) {
+          headers.set('Location', authorizationErrorRedirect(original, 'invalid_scope'));
+          headers.set('Cache-Control', 'no-store');
+          return new Response(null, { status: 302, headers });
+        }
+        if (original.scope.includes(MEL_CAPABILITY_MCP_LEGACY_SCOPE) &&
+            this.env.MEL_CAPABILITY_MCP_ENABLED !== 'true') {
+          headers.set('Location', authorizationErrorRedirect(original, 'invalid_scope'));
+          headers.set('Cache-Control', 'no-store');
+          return new Response(null, { status: 302, headers });
+        }
+        if (original.scope.includes(MEL_CAPABILITY_MCP_SCOPE) &&
+            this.env.MEL_CAPABILITY_MCP_OAUTH_ENABLED !== 'true') {
           headers.set('Location', authorizationErrorRedirect(original, 'invalid_scope'));
           headers.set('Cache-Control', 'no-store');
           return new Response(null, { status: 302, headers });
@@ -135,8 +142,17 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
         if (form.get('decision') === 'approve' || powerShellDecision) {
           if (!githubLoginReady(this.env)) return new Response('Owner authentication is not configured', { status: 503 });
           try {
-            const remember = powerShellDecision ? undefined : await rememberConsentOptions(this.env);
+            // The grant scope is stored behind the browser-bound consent handle.
+            // Avoid remembered consent while the optional full-capability scope is enabled.
+            const remember = powerShellDecision || this.env.MEL_CAPABILITY_MCP_OAUTH_ENABLED === 'true' || this.env.MEL_CAPABILITY_MCP_ENABLED === 'true'
+              ? undefined : await rememberConsentOptions(this.env);
             const approved = await api.approveConsent(request, String(form.get('handle') || ''), { remember });
+            const capabilityScopeRequested = approved.request.scope.includes(MEL_CAPABILITY_MCP_SCOPE);
+            const legacyCapabilityScopeRequested = approved.request.scope.includes(MEL_CAPABILITY_MCP_LEGACY_SCOPE);
+            if (legacyCapabilityScopeRequested && this.env.MEL_CAPABILITY_MCP_ENABLED !== 'true')
+              return new Response('Legacy MEL capabilities permission is unavailable', { status: 403 });
+            if (capabilityScopeRequested && this.env.MEL_CAPABILITY_MCP_OAUTH_ENABLED !== 'true')
+              return new Response('MEL capabilities permission is unavailable', { status: 403 });
             if (approved.request.scope.includes(POWERSHELL_SCOPE) !== powerShellDecision)
               return new Response('Consent does not match request', { status: 403 });
             if (!approved.request.scope.includes('companion:status')) {
@@ -182,7 +198,16 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
         console.info('companion_oauth_request', authRequest.scope.includes(POWERSHELL_SCOPE)
           ? 'powershell_requested' : 'powershell_not_requested');
       }
-      if (!authRequest.scope.includes(POWERSHELL_SCOPE) && githubLoginReady(this.env) && url.searchParams.get('prompt') !== 'consent') {
+      const legacyCapabilityScopeRequested = authRequest.scope.includes(MEL_CAPABILITY_MCP_LEGACY_SCOPE);
+      if (legacyCapabilityScopeRequested && this.env.MEL_CAPABILITY_MCP_ENABLED !== 'true') {
+        return Response.redirect(authorizationErrorRedirect(authRequest, 'invalid_scope'), 302);
+      }
+      const capabilityScopeRequested = authRequest.scope.includes(MEL_CAPABILITY_MCP_SCOPE);
+      if (capabilityScopeRequested && this.env.MEL_CAPABILITY_MCP_OAUTH_ENABLED !== 'true') {
+        return Response.redirect(authorizationErrorRedirect(authRequest, 'invalid_scope'), 302);
+      }
+      if (!authRequest.scope.includes(POWERSHELL_SCOPE) && githubLoginReady(this.env) &&
+          !legacyCapabilityScopeRequested && !capabilityScopeRequested && url.searchParams.get('prompt') !== 'consent') {
         const remember = await rememberConsentOptions(this.env);
         if (await api.isConsentRemembered(request, authRequest, remember)) {
           const grant = await hasMatchingGrant(api, authRequest, remember.subject);
