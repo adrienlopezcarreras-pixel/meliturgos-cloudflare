@@ -508,5 +508,7 @@ test('Windows release requires an up-to-date Defender scan of the exact stage an
   ]) assert.ok(scanner.includes(required), 'missing Defender release gate: ' + required);
   assert.doesNotMatch(scanner, /Add-MpPreference|Set-MpPreference|Remove-MpPreference/,
     'release scan must never create or change Defender exclusions/settings');
-  assert.equal((workflow.match(/scripts\/windows\/scan-release-defender\.ps1/g) || []).length, 1);
+  // This path is declared in both event filters and invoked once by the scan step.
+  assert.equal((workflow.match(/scripts\/windows\/scan-release-defender\.ps1/g) || []).length, 3);
+  assert.equal((workflow.match(/name: Scan exact Windows release with operational Defender/g) || []).length, 1);
 });
