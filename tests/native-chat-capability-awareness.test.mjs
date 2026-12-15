@@ -280,7 +280,7 @@ test('native chat explains an uncertain write without treating it as a success o
 
 test('deterministic receipts retain all completed and failed tools without an AI binding', () => {
   const receipt = deterministicToolReceipts([
-    {capability:'gmail.messages.search',status:'SUCCEEDED',result:{count:2}},
+    {capability:'gmail.messages.search',status:'SUCCEEDED',result:{count:2,has_more:true,messages:[{subject:'PRIVATE_MULTI_RECEIPT'}]}},
     {capability:'drive.files.create',status:'FAILED',error:'UPLOAD_FAILED',action_may_have_run:true,
       partial_creation:true,created_file_id:'partial-fixture_01'},
   ]);
@@ -290,6 +290,8 @@ test('deterministic receipts retain all completed and failed tools without an AI
   assert.match(receipt.text,/drive\.files\.create n’a pas été exécutée avec succès/);
   assert.match(receipt.text,/ne pas relancer sans vérifier/);
   assert.match(receipt.text,/partial-fixture_01/);
+  assert.match(receipt.text,/Résultats partiels/);
+  assert.doesNotMatch(receipt.text,/PRIVATE_MULTI_RECEIPT/);
 });
 
 test('deterministic receipts distinguish queued, failed, successful and absent executions', () => {
