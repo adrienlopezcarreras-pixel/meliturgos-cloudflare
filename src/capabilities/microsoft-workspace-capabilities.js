@@ -31,14 +31,14 @@ function encodeId(value, code) {
 
 function safeEmail(value) {
   const email = text(value, 'OUTLOOK_EMAIL_INVALID', 320);
-  if (/[\r\n]/.test(email) || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+  if (/[\r\n]/.test(email) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     throw capError('OUTLOOK_EMAIL_INVALID', 400);
   }
   return email;
 }
 
 function safePath(value) {
-  const raw = text(value, 'ONEDRIVE_PATH_INVALID', 1200).replaceAll('\\\\', '/');
+  const raw = text(value, 'ONEDRIVE_PATH_INVALID', 1200).replaceAll('\\', '/');
   const parts = raw.split('/').filter(Boolean);
   if (!parts.length || parts.some(part => part === '.' || part === '..' || /[\r\n]/.test(part))) {
     throw capError('ONEDRIVE_PATH_INVALID', 400);
