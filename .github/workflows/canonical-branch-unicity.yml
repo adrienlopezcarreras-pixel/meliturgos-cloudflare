@@ -57,7 +57,13 @@ jobs:
                 # owner-approved exact-main-SHA stage. It never opens the resource.
                 workflow=".github/workflows/companion-auth-capability-scope-stage.yml"
                 publisher="scripts/publish-companion-auth-release.mjs"
-                if grep -Fq "test \"\$GITHUB_REF\" = refs/heads/main" "$workflow" &&
+                discovery_auth_only=false
+                if grep -Fq "inspectCapabilityDiscovery('auth-only'" "$publisher" ||
+                   grep -Fq 'inspectCapabilityDiscovery("auth-only"' "$publisher"; then
+                  discovery_auth_only=true
+                fi
+                if [[ "$discovery_auth_only" == true ]] &&
+                   grep -Fq 'test "$GITHUB_REF" = refs/heads/main' "$workflow" &&
                    grep -Fq 'test "$GITHUB_ACTOR" = "$OWNER"' "$workflow" &&
                    grep -Fq 'test "$TRIGGERING_ACTOR" = "$OWNER"' "$workflow" &&
                    grep -Fq 'test "$APPROVAL" = AUTH_CAPABILITY_SCOPE_APPROVED' "$workflow" &&
@@ -69,8 +75,7 @@ jobs:
                    grep -Fq 'consent_verified:false' "$publisher" &&
                    grep -Fq 'execution_verified:false' "$publisher" &&
                    grep -Fq 'stageCapabilityBus' "$publisher" &&
-                   grep -Fq 'AUTH_CAPABILITY_STAGE_BASELINE_INVALID' "$publisher" &&
-                   grep -Fq 'inspectCapabilityDiscovery("auth-only"' "$publisher" || grep -Fq "inspectCapabilityDiscovery('auth-only'" "$publisher"; then
+                   grep -Fq 'AUTH_CAPABILITY_STAGE_BASELINE_INVALID' "$publisher"; then
                   echo "Owner-approved issuer-only scope stage verified; CapabilityBus resource and execution remain closed."
                 else
                   violations+=("$file")
@@ -80,8 +85,9 @@ jobs:
                 # These workflows are read-only evidence: secret names, D1 SELECT
                 # metadata and HTTP GETs only; no Worker deployment or mutation.
                 if grep -Eiq 'wrangler[[:space:]]+(deploy|publish|versions[[:space:]]+(upload|deploy|rollback))' "$file" ||
-                   grep -Eiq 'method:[[:space:]]*["'\\'''](POST|PUT|PATCH|DELETE)["'\\''']|--request[[:space:]]+(POST|PUT|PATCH|DELETE)' "$file" ||
-                   grep -Eiq 'wrangler[[:space:]]+d1[[:space:]]+execute[^\\n]*--command[^\\n]*(INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP)' "$file"; then
+                   grep -Eiq "method:[[:space:]]*['\"](POST|PUT|PATCH|DELETE)['\"]|--request[[:space:]]+(POST|PUT|PATCH|DELETE)" "$file" ||
+                   grep -Eiq 'wrangler[[:space:]]+d1[[:space:]]+execute.*--command.*(INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP)' "$file" ||
+                   { ! grep -Fq "method: 'GET'" "$file" && ! grep -Fq 'method: "GET"' "$file"; }; then
                   violations+=("$file")
                 else
                   echo "Read-only OAuth/CapabilityBus production proof workflow verified."

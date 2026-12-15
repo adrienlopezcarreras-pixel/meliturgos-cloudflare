@@ -63,6 +63,7 @@ test('issuer-only OAuth stage and native OAuth proof workflows are tightly scope
     const source = await readFile(path.join(WORKFLOWS, name), 'utf8');
     assert.doesNotMatch(source, /wrangler\s+(?:deploy|publish|versions\s+(?:upload|deploy|rollback))/i);
     assert.doesNotMatch(source, /method:\s*['"](?:POST|PUT|PATCH|DELETE)['"]/i);
+    assert.doesNotMatch(source, /wrangler\s+d1\s+execute.*--command.*\b(?:INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP)\b/i);
     if (name.startsWith('gen2-37')) assert.match(source, /SELECT connector_id,COUNT\(\*\)/);
     assert.match(source, /method:\s*['"]GET['"]/);
   }
