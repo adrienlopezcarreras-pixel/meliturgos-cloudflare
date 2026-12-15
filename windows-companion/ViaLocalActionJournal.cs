@@ -647,6 +647,7 @@ internal sealed class ViaLocalActionJournal
         readonly int ownerThread;
         internal readonly Binding Intent;
         bool terminalAttempted,observedActivationCompleted;
+        bool receiptSigningAttempted;
         long preparedConsentRevision;
         ProducerAdmission(ViaLocalActionJournal journal,FileStream held,Binding intent)
         {
@@ -784,6 +785,62 @@ internal sealed class ViaLocalActionJournal
             receipt.Canonical(lastJournalRevision);
             return receipt;
         }
+        // One signing attempt, only on the original engine thread and lane,
+        // with evidence re-read from the successfully committed typed terminal.
+        // The native caller must still authenticate the live peer and retain
+        // the independently approved pin set. A signing failure is terminal.
+        internal byte[] SignCompletedImmediateReceiptWithKey(CngKey key,string expectedKeyName,
+            ViaLocalImmediateActionRequestV2 request,string[] originalFields,string originalNonce,
+            string approvedClient,string receiptX,string receiptY,string statusX,string statusY,
+            long lastJournalRevision,long issuedUnixMs,long nowUnixMs,
+            out ViaLocalImmediateActionReceiptV2 receipt)
+        {
+            receipt=null;
+            if(Thread.CurrentThread.ManagedThreadId!=ownerThread||receiptSigningAttempted||
+                !observedActivationCompleted)
+                throw new InvalidOperationException("IMMEDIATE_V2_PRODUCER_SIGN_STATE");
+            journal.RequireExistingLane(held);
+            receiptSigningAttempted=true;
+            if(expectedKeyName==ViaLocalActionReceiptContract.AttestationKeyName)
+                throw new InvalidOperationException("IMMEDIATE_V2_RECEIPT_KEY_PURPOSE");
+            var completed=PrepareCompletedImmediateReceipt(request,originalFields,originalNonce,
+                lastJournalRevision,issuedUnixMs);
+            byte[] frame=completed.EncodeSignedWithKey(key,expectedKeyName,approvedClient,
+                receiptX,receiptY,statusX,statusY,lastJournalRevision,nowUnixMs);
+            receipt=completed;
+            return frame;
+        }
+
+        // The caller supplies the same accepted TRY_ONCE object retained by
+        // the authenticated exchange. No caller-supplied terminal digest,
+        // signature or success flag enters this adapter.
+        internal byte[] SignCompletedImmediateReceipt(ViaLocalImmediateActionSequenceGuard sequence,
+            ViaLocalImmediateActionRequestV2 request,string[] originalFields,string originalNonce,
+            string directory,string approvedClient,string receiptX,string receiptY,string statusX,string statusY,
+            long lastJournalRevision)
+        {
+            if(sequence==null||Thread.CurrentThread.ManagedThreadId!=ownerThread||
+                receiptSigningAttempted||!observedActivationCompleted)
+                throw new InvalidOperationException("IMMEDIATE_V2_PRODUCER_SIGN_STATE");
+            journal.RequireExistingLane(held);
+            sequence.RequirePendingTerminalRequest(request);
+            long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            ViaLocalImmediateActionReceiptV2 receipt;
+            byte[] frame;
+            try {
+                using(var key=ViaLocalActionReceiptContract.OpenApprovedReceiptKey(directory,
+                    approvedClient,receiptX,receiptY,statusX,statusY))
+                    frame=SignCompletedImmediateReceiptWithKey(key,ViaLocalActionReceiptContract.ReceiptKeyName,
+                        request,originalFields,originalNonce,approvedClient,receiptX,receiptY,statusX,statusY,
+                        lastJournalRevision,now,now,out receipt);
+                sequence.BindTerminalReceiptDigest(receipt,receipt.EvidenceSha256,lastJournalRevision);
+                return frame;
+            } catch {
+                receiptSigningAttempted=true;
+                throw;
+            }
+        }
+
         internal long CompleteVerified(byte[] evidence,Func<Binding,byte[],bool> verify)
         {
             BeginTerminalAttempt();
@@ -1489,6 +1546,14 @@ internal sealed class ViaLocalImmediateActionSequenceGuard
     // The authenticated producer supplies the verified receipt and its exact
     // protocol digest only after durable terminal read-back. This consistency
     // veto does not authenticate the signature, prove an effect or grant an action.
+    internal void RequirePendingTerminalRequest(ViaLocalImmediateActionRequestV2 request)
+    {
+        lock(gate) {
+            if(request==null||!Object.ReferenceEquals(tryOnce,request)||after!=null||terminalReceiptDigest!=null)
+                throw new InvalidOperationException("IMMEDIATE_V2_TERMINAL_REQUEST_NOT_PENDING");
+        }
+    }
+
     internal void BindTerminalReceiptDigest(ViaLocalImmediateActionReceiptV2 receipt,
         string receiptSha256,long lastJournalRevision)
     {
