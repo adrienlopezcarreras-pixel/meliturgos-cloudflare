@@ -529,6 +529,84 @@ internal static class ViaLocalActionJournalSmoke
         }
     }
 
+    static void RunImmediateConsentStore(string root)
+    {
+        Type st=typeof(ViaLocalActionJournal).Assembly.GetType("ViaLocalImmediateConsentStore",true);
+        string mel=Path.Combine(root,"consent-mel");Directory.CreateDirectory(mel);
+        const string device="LITE-CONSENT-SMOKE-DEVICE";
+        object store=InvokePrivate(st,null,"OpenInternal",new object[]{mel,device,true});
+        string owner=PrivateString(store,"ownerHash"),deviceHash=PrivateString(store,"deviceHash");
+        long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),approved=now-300;
+        var target=new ViaLocalOnDemandActivation.Target{Window=12345,PID=42,Thread=43,Session=1,
+            CreationFiletime=134000000000000000L,Process="notepad",ImageHash=H('1'),TitleHash=H('2')};
+        var pair=ViaLocalOnDemandActivation.Intent(target,H('a'));
+        var consent=new ViaLocalOnDemandActivation.Consent{ApprovalId=H('4'),OwnerHash=owner,DeviceHash=deviceHash,
+            ActionId=H('a'),PayloadHash=pair[0],TargetHash=pair[1],Attempt=1,Approved=approved,
+            Expires=now+20000,Revision=1,ClientHash=H('e'),NativeHash=H('f'),EngineHash=H('3')};
+        var prep=new ViaLocalOnDemandActivation.Preparation{ActionId=H('a'),Attempt=1,Nonce=new string('b',32),
+            Observed=now-100,ValidUntil=now+3500,ClientHash=H('e'),NativeHash=H('f'),EngineHash=H('3'),
+            ForegroundWindow=8888,ForegroundPID=44,ForegroundThread=45,ForegroundCreation=134000000000000001L};
+        string[] evidence=ViaLocalOnDemandActivation.ConsentEvidence(target,prep,consent,owner,deviceHash,1,now);
+        prep.GrantEvidence=evidence[1];
+        string context=ViaLocalOnDemandActivation.Build(target,prep).ContextHash;
+        object approval=InvokePrivate(st,null,"NewEvent",new object[]{"APPROVE",consent.ApprovalId,owner,deviceHash,
+            consent.ActionId,1,pair[0],pair[1],H('e'),H('f'),H('3'),approved,consent.Expires,approved,1L});
+        InvokePrivate(st,store,"AppendRecord",new object[]{approval});
+        ((IDisposable)store).Dispose();
+        object opened=InvokePrivate(st,null,"OpenInternal",new object[]{mel,device,false});
+        Reject(()=>InvokePrivate(st,opened,"AcquireCurrentConsent",new object[]{mel,device,target,prep,now,H('9')}),
+            "OWNER_CONSENT_WRONG_CONTEXT_NO_CONSUME");
+        object lease=InvokePrivate(st,opened,"AcquireCurrentConsent",new object[]{mel,device,target,prep,now,context});
+        Check(lease is IDisposable,"OWNER_CONSENT_ADMISSION_LEASE");
+        long revision=(long)lease.GetType().GetField("CurrentRevision",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(lease);
+        Check(revision==1,"OWNER_CONSENT_CURRENT_REVISION");
+        ((IDisposable)lease).Dispose();
+        Reject(()=>InvokePrivate(st,opened,"AcquireCurrentConsent",new object[]{mel,device,target,prep,now,context}),
+            "OWNER_CONSENT_SINGLE_CONSUMPTION");
+        ((IDisposable)opened).Dispose();
+        object[] queryArgs={mel,device,H('a'),pair[0],pair[1],1,H('e'),H('f'),H('3'),now,0L};
+        object current=InvokePrivate(st,null,"ReadCurrent",queryArgs);
+        Check(current==null,"OWNER_CONSENT_CONSUMED_NOT_CURRENT");
+
+        string revokeMel=Path.Combine(root,"consent-revoke-mel");Directory.CreateDirectory(revokeMel);
+        object revokeStore=InvokePrivate(st,null,"OpenInternal",new object[]{revokeMel,device,true});
+        string revokeOwner=PrivateString(revokeStore,"ownerHash"),revokeDevice=PrivateString(revokeStore,"deviceHash");
+        var target2=new ViaLocalOnDemandActivation.Target{Window=12346,PID=52,Thread=53,Session=1,
+            CreationFiletime=134000000000000010L,Process="notepad",ImageHash=H('1'),TitleHash=H('2')};
+        string[] pair2=ViaLocalOnDemandActivation.Intent(target2,H('c'));
+        long approved2=now-200,expires2=now+20000;
+        var consent2=new ViaLocalOnDemandActivation.Consent{ApprovalId=H('5'),OwnerHash=revokeOwner,
+            DeviceHash=revokeDevice,ActionId=H('c'),PayloadHash=pair2[0],TargetHash=pair2[1],Attempt=1,
+            Approved=approved2,Expires=expires2,Revision=1,ClientHash=H('e'),NativeHash=H('f'),EngineHash=H('3')};
+        var prep2=new ViaLocalOnDemandActivation.Preparation{ActionId=H('c'),Attempt=1,Nonce=new string('d',32),
+            Observed=now-50,ValidUntil=now+3000,ClientHash=H('e'),NativeHash=H('f'),EngineHash=H('3'),
+            ForegroundWindow=8889,ForegroundPID=54,ForegroundThread=55,ForegroundCreation=134000000000000011L};
+        prep2.GrantEvidence=ViaLocalOnDemandActivation.ConsentEvidence(target2,prep2,consent2,revokeOwner,revokeDevice,1,now)[1];
+        string context2=ViaLocalOnDemandActivation.Build(target2,prep2).ContextHash;
+        object approval2=InvokePrivate(st,null,"NewEvent",new object[]{"APPROVE",H('5'),revokeOwner,revokeDevice,
+            H('c'),1,pair2[0],pair2[1],H('e'),H('f'),H('3'),approved2,expires2,approved2,1L});
+        InvokePrivate(st,revokeStore,"AppendRecord",new object[]{approval2});
+        object revoked=InvokePrivate(st,null,"NewEvent",new object[]{"REVOKE",H('5'),revokeOwner,revokeDevice,
+            H('c'),1,pair2[0],pair2[1],H('e'),H('f'),H('3'),approved2,expires2,now,2L});
+        InvokePrivate(st,revokeStore,"AppendRecord",new object[]{revoked});
+        ((IDisposable)revokeStore).Dispose();
+        object afterRevoke=InvokePrivate(st,null,"OpenInternal",new object[]{revokeMel,device,false});
+        Reject(()=>InvokePrivate(st,afterRevoke,"AcquireCurrentConsent",new object[]{revokeMel,device,target2,prep2,now,context2}),
+            "OWNER_CONSENT_REVOKED_NO_ADMISSION");
+        ((IDisposable)afterRevoke).Dispose();
+        object current2=InvokePrivate(st,null,"ReadCurrent",new object[]{revokeMel,device,H('c'),pair2[0],pair2[1],
+            1,H('e'),H('f'),H('3'),now,0L});
+        Check(current2==null,"OWNER_CONSENT_REVOKED_NOT_CURRENT");
+        string corruptMel=Path.Combine(root,"consent-corrupt-mel");Directory.CreateDirectory(corruptMel);
+        object corruptStore=InvokePrivate(st,null,"OpenInternal",new object[]{corruptMel,device,true});
+        ((IDisposable)corruptStore).Dispose();
+        string corruptHead=Path.Combine(corruptMel,"via-local-action-consent-v2","head.bin");
+        File.WriteAllBytes(corruptHead,new byte[]{1,2,3,4});
+        Reject(()=>InvokePrivate(st,null,"ReadCurrent",new object[]{corruptMel,device,H('a'),pair[0],pair[1],
+            1,H('e'),H('f'),H('3'),now,0L}),"OWNER_CONSENT_CORRUPT_HEAD_FAILS_CLOSED");
+        Console.WriteLine("PASS OWNER_CONSENT_REVOKE_AND_CORRUPTION_FAIL_CLOSED");
+        Console.WriteLine("PASS OWNER_CONSENT_DURABLE_REOPEN_AND_SINGLE_USE");
+    }
     public static int Main()
     {
         string root=Path.Combine(Path.GetTempPath(),"VIA-journal-fixture-"+Guid.NewGuid().ToString("N"));
@@ -538,6 +616,7 @@ internal static class ViaLocalActionJournalSmoke
             RunImmediateActionReceiptEncoder();
             RunImmediateActionAttestationV2();
             RunImmediateV2(root);
+            RunImmediateConsentStore(root);
             string lane=Path.Combine(root,"existing.lane-lock");
             string evidenceDir=Path.Combine(root,"evidence");
             Directory.CreateDirectory(evidenceDir);
