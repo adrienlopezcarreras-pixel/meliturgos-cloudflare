@@ -49,7 +49,8 @@ function New-ProducerJournalFixture([string]$Directory,[string]$Lane,[string]$De
     [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()+30000
   )
   $approval=$create.Invoke($null,(Get-ClrArguments $approvalArgs))
-  $provision=Get-MethodExact $journalType 'ProvisionProducerStore'
+  $provision=$journalType.GetMethod('ProvisionProducerStore',[Reflection.BindingFlags]'Static,NonPublic,Public')
+  if ($null -eq $provision) { throw 'PACKAGED_PRODUCER_PROVISION_METHOD_MISSING' }
   return $provision.Invoke($null,(Get-ClrArguments ([object[]]@($approval))))
 }
 function Expect-Rejection([scriptblock]$Operation,[string]$Name) {
