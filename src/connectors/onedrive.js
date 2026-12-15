@@ -8,7 +8,7 @@ export const definition = Object.freeze({
     "ONEDRIVE_ACCESS_TOKEN"
   ],
   "capabilities": [
-    "onedrive.files.read"
+    "files.read"
   ]
 });
 // TODO implement bounded read adapter via CapabilityBus; OAuth grant is external.
