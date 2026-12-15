@@ -574,5 +574,5 @@ test('waiting canonical mission is not selected behind a different active single
   const found=discoverMax2MandateMission(state);
   assert.equal(found.jobId,null);
   assert.equal(found.canonicalJobId,null);
-  assert.match(found.note,/Aucune mission/);
+  assert.match(found.note,/Mission active hors périmètre/);
 });
