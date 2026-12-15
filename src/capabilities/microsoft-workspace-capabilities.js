@@ -186,17 +186,26 @@ export function registerMicrosoftWorkspaceCapabilities(bus, {
     permissions: ['microsoft.mail.read'],
     healthcheck: health('microsoft-mail', mailProbe, 'OUTLOOK_HEALTH_FAILED'),
   }, async (input, context) => {
+    const requested = listLimit(input.limit);
+    const queryText = input.query ? text(input.query, 'OUTLOOK_QUERY_INVALID', 500).replaceAll('"', '').trim() : '';
+    if (input.query && !queryText) throw capError('OUTLOOK_QUERY_INVALID', 400);
+    const unreadOnly = input.unread_only === true;
+    const localUnread = Boolean(queryText && unreadOnly);
+    const scanLimit = localUnread ? MAX_LIST : requested;
     const params = new URLSearchParams({
-      '$top': String(listLimit(input.limit)),
+      '$top': String(scanLimit),
       '$select': 'id,subject,from,receivedDateTime,isRead,bodyPreview',
-      '$orderby': 'receivedDateTime desc',
     });
-    if (input.unread_only === true) params.set('$filter', 'isRead eq false');
-    const queryText = input.query ? text(input.query, 'OUTLOOK_QUERY_INVALID', 500) : '';
     const headers = {};
+    // Graph message search cannot be combined with $filter or a custom sort.
+    // A keyword + unread request filters the bounded search page locally.
     if (queryText) {
-      params.set('$search', '"' + queryText.replaceAll('"', '') + '"');
+      params.set('$search', '"' + queryText + '"');
       headers.ConsistencyLevel = 'eventual';
+    } else if (unreadOnly) {
+      params.set('$filter', 'isRead eq false');
+    } else {
+      params.set('$orderby', 'receivedDateTime desc');
     }
     const token = await tokenFor('microsoft-mail', context);
     const body = await requestJson(fetchImpl, token, GRAPH + '/me/messages?' + params.toString(), {
@@ -204,7 +213,9 @@ export function registerMicrosoftWorkspaceCapabilities(bus, {
       code: 'OUTLOOK_SEARCH_FAILED',
       signal: context?.signal,
     });
-    const messages = rows(body, 'OUTLOOK_SEARCH_FAILED', listLimit(input.limit)).map(row => ({
+    const scanned = rows(body, 'OUTLOOK_SEARCH_FAILED', scanLimit);
+    const matching = unreadOnly ? scanned.filter(row => row.isRead === false) : scanned;
+    const messages = matching.slice(0, requested).map(row => ({
       id: String(row.id || ''),
       subject: String(row.subject || ''),
       from: String(row.from?.emailAddress?.address || row.from?.emailAddress?.name || ''),
@@ -212,7 +223,12 @@ export function registerMicrosoftWorkspaceCapabilities(bus, {
       unread: row.isRead === false,
       preview: String(row.bodyPreview || '').slice(0, 1000),
     }));
-    return { provider: 'microsoft-graph', messages, count: messages.length, has_more: hasMoreRows(body, listLimit(input.limit)) };
+    return {
+      provider: 'microsoft-graph', messages, count: messages.length,
+      has_more: hasMoreRows(body, scanLimit) || matching.length > requested,
+      scanned_count: scanned.length,
+      filter_mode: localUnread ? 'bounded_local_unread' : unreadOnly ? 'server_unread' : queryText ? 'server_search' : 'server_list',
+    };
   });
 
   register(bus, {
