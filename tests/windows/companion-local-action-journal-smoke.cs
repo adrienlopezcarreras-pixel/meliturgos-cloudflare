@@ -593,6 +593,41 @@ internal static class ViaLocalActionJournalSmoke
             Check(wrongReceiptThread,"V2_DURABLE_RECEIPT_WRONG_THREAD_REFUSED");
             Check(effectSnapshot==Snapshot(effectDir),"V2_DURABLE_RECEIPT_READ_ONLY");
 
+            string signFixtureName="VIA.DurableReceipt.Fixture."+Guid.NewGuid().ToString("N");
+            var signParameters=new CngKeyCreationParameters {
+                Provider=CngProvider.MicrosoftSoftwareKeyStorageProvider,
+                ExportPolicy=CngExportPolicies.None,KeyUsage=CngKeyUsages.Signing
+            };
+            using(var signFixture=CngKey.Create(CngAlgorithm.ECDsaP256,signFixtureName,signParameters)) {
+                try {
+                    byte[] pub=signFixture.Export(CngKeyBlobFormat.EccPublicBlob);
+                    string sx=BitConverter.ToString(pub,8,32).Replace("-","").ToLowerInvariant();
+                    string sy=BitConverter.ToString(pub,40,32).Replace("-","").ToLowerInvariant();
+                    ViaLocalImmediateActionReceiptV2 signedReceipt=null;
+                    Reject(()=>admitted.SignCompletedImmediateReceiptWithKey(signFixture,signFixtureName,
+                        receiptRequest,engineFields,p.Nonce,p.ClientHash,sx,sy,H('7'),H('8'),1,
+                        1796820000500L,1796820000500L,out signedReceipt),"V2_SIGN_DURABLE_UNTYPED_REFUSED");
+                    Check(signedReceipt==null,"V2_SIGN_REFUSAL_NO_RECEIPT");
+                    byte[] signedFrame=effect.SignCompletedImmediateReceiptWithKey(signFixture,signFixtureName,
+                        receiptRequest,engineFields,p.Nonce,p.ClientHash,sx,sy,H('7'),H('8'),1,
+                        1796820000500L,1796820000500L,out signedReceipt);
+                    string wire=Encoding.ASCII.GetString(signedFrame);
+                    string sigHex=wire.Substring(wire.IndexOf("\"signature\":\"",StringComparison.Ordinal)+13,128);
+                    byte[] sigBytes=new byte[64];
+                    for(int i=0;i<sigBytes.Length;i++)sigBytes[i]=Convert.ToByte(sigHex.Substring(i*2,2),16);
+                    using(var pubKey=CngKey.Import(pub,CngKeyBlobFormat.EccPublicBlob))
+                    using(var verifierKey=new ECDsaCng(pubKey))
+                        Check(signedReceipt.EvidenceSha256==effectHistory.EvidenceHash&&
+                            verifierKey.VerifyHash(ViaLocalActionReceiptContract.Digest(signedReceipt.Canonical(1)),sigBytes),
+                            "V2_SIGN_DURABLE_EXACT_SIGNATURE");
+                    Reject(()=>effect.SignCompletedImmediateReceiptWithKey(signFixture,signFixtureName,
+                        receiptRequest,engineFields,p.Nonce,p.ClientHash,sx,sy,H('7'),H('8'),1,
+                        1796820000500L,1796820000500L,out signedReceipt),"V2_SIGN_DURABLE_SECOND_ATTEMPT_REFUSED");
+                    Check(effectSnapshot==Snapshot(effectDir),"V2_SIGN_DURABLE_NO_JOURNAL_WRITE");
+                } finally { signFixture.Delete(); }
+            }
+
+
             Reject(()=>effect.CompleteObservedActivation(engineFields,p.Nonce,1796820000200L,after),"V2_EFFECT_SECOND_TERMINAL_REFUSED");
             Check(effectSnapshot==Snapshot(effectDir),"V2_EFFECT_HISTORICAL_NO_WRITE");
             // Actual create-only DPAPI fixture in the original lane directory.
