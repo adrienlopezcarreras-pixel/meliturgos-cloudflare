@@ -567,3 +567,25 @@ test('Defender signature refresh retries only classified provider/RPC failures a
   assert.match(scanner, /\$status\.AntivirusSignatureAge -le 1/);
   assert.match(scanner, /\$signatureUpdated\.ToUniversalTime\(\) -ge \[DateTime\]::UtcNow\.AddHours\(-24\)/);
 });
+
+
+test('Defender scan event polling tolerates an empty first poll but fails closed on other event-log errors', async () => {
+  const scanner = await read('scripts/windows/scan-release-defender.ps1');
+  const start = scanner.indexOf('function Get-DefenderScanEvents');
+  const end = scanner.indexOf('function Test-ExcludedPath', start);
+  assert.ok(start >= 0 && end > start, 'empty-poll-safe event reader must be present');
+  const reader = scanner.slice(start, end);
+  assert.match(reader, /Get-WinEvent -FilterHashtable/);
+  assert.match(reader, /NoMatchingEventsFound\|No events were found/);
+  assert.match(reader, /return @\(\)/);
+  assert.match(reader, /\n        throw\n/);
+  const scanStart = scanner.indexOf('function Invoke-VerifiedDefenderScan');
+  const scanEnd = scanner.indexOf('\nif ($SourceSha', scanStart);
+  assert.ok(scanStart >= 0 && scanEnd > scanStart);
+  const scan = scanner.slice(scanStart, scanEnd);
+  assert.match(scan, /Get-DefenderScanEvents -StartTime/);
+  assert.doesNotMatch(scan, /Get-WinEvent -FilterHashtable/);
+  assert.match(scan, /WINDOWS_DEFENDER_SCAN_COMPLETION_UNPROVEN/);
+  assert.match(scan, /WINDOWS_DEFENDER_SCAN_CANCELLED/);
+  assert.match(scan, /WINDOWS_DEFENDER_THREAT_EVENT/);
+});
