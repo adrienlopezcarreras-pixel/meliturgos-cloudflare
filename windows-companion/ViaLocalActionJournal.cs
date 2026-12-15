@@ -2224,6 +2224,15 @@ internal static class ViaLocalImmediateResponseFrame
     internal static byte[] Verify(ViaLocalImmediateActionRequestV2 request,byte[] input,
         string receiptX,string receiptY,string attestationX,string attestationY,long lastRevision,long now)
     {
+        string outcome;
+        return Verify(request,input,receiptX,receiptY,attestationX,attestationY,lastRevision,now,out outcome);
+    }
+
+    internal static byte[] Verify(ViaLocalImmediateActionRequestV2 request,byte[] input,
+        string receiptX,string receiptY,string attestationX,string attestationY,long lastRevision,long now,
+        out string verifiedOutcome)
+    {
+        verifiedOutcome=null;
         Require(request!=null&&input!=null&&input.Length>=2&&input.Length<=6144&&
             (request.Phase=="BEFORE"||request.Phase=="TRY_ONCE"||request.Phase=="AFTER")&&
             (receiptX!=attestationX||receiptY!=attestationY));
@@ -2287,6 +2296,7 @@ internal static class ViaLocalImmediateResponseFrame
         using(var verifier=new ECDsaCng(pub))
             if(!verifier.VerifyHash(ViaLocalActionReceiptContract.Digest(canonical),signature))
                 throw new CryptographicException("IMMEDIATE_V2_RESPONSE_SIGNATURE");
+        verifiedOutcome=v("outcome");
         return frame;
     }
 }
