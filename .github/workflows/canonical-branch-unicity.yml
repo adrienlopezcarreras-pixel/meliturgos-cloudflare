@@ -83,11 +83,11 @@ jobs:
               .github/workflows/gen2-37-native-mail-oauth-proof.yml|.github/workflows/gen2-38-capabilitybus-live-proof.yml)
                 # These workflows are read-only evidence: secret names, D1 SELECT
                 # metadata and HTTP GETs only; no Worker deployment or mutation.
-                if grep -Eiq 'wrangler[[:space:]]+(deploy|publish|versions[[:space:]]+(upload|deploy|rollback))' "$file" ||
-                   grep -Eiq "method:[[:space:]]*['\"](POST|PUT|PATCH|DELETE)['\"]|--request[[:space:]]+(POST|PUT|PATCH|DELETE)" "$file" ||
                 flattened="$(tr '\r\n' ' ' < "$file")"
-                   grep -Eiq 'wrangler[[:space:]]+d1[[:space:]]+execute.*--command.*(INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP)' "$file" ||
-                   { ! grep -Fq "method: 'GET'" "$file" && ! grep -Fq 'method: "GET"' "$file"; }; then
+                if grep -Eiq 'wrangler[[:space:]]+(deploy|publish|versions[[:space:]]+(upload|deploy|rollback))' <<< "$flattened" ||
+                   grep -Eiq "method:[[:space:]]*['\"](POST|PUT|PATCH|DELETE)['\"]|--request[[:space:]]+(POST|PUT|PATCH|DELETE)" <<< "$flattened" ||
+                   grep -Eiq 'wrangler[[:space:]]+d1[[:space:]]+execute.*--command.*(INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP)' <<< "$flattened" ||
+                   { ! grep -Fq "method: 'GET'" <<< "$flattened" && ! grep -Fq 'method: "GET"' <<< "$flattened"; }; then
                   violations+=("$file")
                 else
                   echo "Read-only OAuth/CapabilityBus production proof workflow verified."
