@@ -211,6 +211,15 @@ internal static class ViaLocalActionJournalSmoke
         foreach(var worker in workers)worker.Join();
         Check(wins==1,"IMMEDIATE_V2_SEQUENCE_CONCURRENT_TRY_ONCE_SINGLE_WINNER");
         Check(guard.CurrentPhase=="TRY_ONCE","IMMEDIATE_V2_SEQUENCE_TRY_ONCE");
+        Reject(()=>guard.BeginPreparedAdmissionAttempt(attempt),
+            "IMMEDIATE_V2_PRODUCTION_ADMISSION_REJECTS_RAW_READY");
+        Reject(()=>guard.BeginPreparedAdmissionAttempt(ImmediateRequest("TRY_ONCE",new string('b',32),8,"",now-2000)),
+            "IMMEDIATE_V2_PRODUCTION_ADMISSION_REJECTS_RECONSTRUCTED_REQUEST");
+        Reject(()=>signFailure.BeginPreparedAdmissionAttempt(attempt),
+            "IMMEDIATE_V2_PRODUCTION_ADMISSION_REJECTS_FAILED_READY");
+        Reject(()=>refused.BeginPreparedAdmissionAttempt(attempt),
+            "IMMEDIATE_V2_PRODUCTION_ADMISSION_REJECTS_REFUSED_READY");
+
         guard.RequirePendingTerminalRequest(attempt);
         Check(true,"IMMEDIATE_V2_SIGN_PENDING_ORIGINAL_REQUEST");
         Reject(()=>guard.RequirePendingTerminalRequest(ImmediateRequest("TRY_ONCE",new string('b',32),8,"",now-2000)),
@@ -395,6 +404,50 @@ internal static class ViaLocalActionJournalSmoke
                 byte[] signedFrame=before.EncodeSignedWithKey(fixture,fixtureName,H('1'),
                     x,y,H('7'),H('8'),H('9'),H('a'),now);
                 string signedWire=Encoding.ASCII.GetString(signedFrame);
+
+                var deliveryRequest=new ViaLocalImmediateActionRequestV2(ViaLocalImmediateActionRequestV2.ProtocolName,
+                    "BEFORE",before.Challenge,before.ActionId,1,before.PayloadSha256,before.TargetSha256,before.ContextSha256,
+                    "",before.Pid,before.Session,before.ProcessCreationFiletime,before.ClientSha256,before.NativeSha256,
+                    before.EngineSha256,0,"",now-1);
+                var verifiedFrame=ViaLocalImmediateResponseFrame.Verify(deliveryRequest,signedFrame,H('7'),H('8'),x,y,0,now);
+                Check(!Object.ReferenceEquals(verifiedFrame,signedFrame)&&System.Linq.Enumerable.SequenceEqual(verifiedFrame,signedFrame),
+                    "IMMEDIATE_V2_DELIVERY_VERIFIED_COPY");
+                Reject(()=>ViaLocalImmediateResponseFrame.Verify(deliveryRequest,signedFrame,x,y,x,y,0,now),
+                    "IMMEDIATE_V2_DELIVERY_KEY_PURPOSE_REUSE");
+                Reject(()=>ViaLocalImmediateResponseFrame.Verify(deliveryRequest,signedFrame,H('7'),H('8'),x,y,0,now+6000),
+                    "IMMEDIATE_V2_DELIVERY_EXPIRED");
+                var anotherRequest=new ViaLocalImmediateActionRequestV2(deliveryRequest.Protocol,"BEFORE",H('9'),
+                    deliveryRequest.ActionId,1,deliveryRequest.PayloadSha256,deliveryRequest.TargetSha256,deliveryRequest.ContextSha256,
+                    "",deliveryRequest.Pid,deliveryRequest.Session,deliveryRequest.ProcessCreationFiletime,deliveryRequest.ClientSha256,
+                    deliveryRequest.NativeSha256,deliveryRequest.EngineSha256,0,"",now-1);
+                Reject(()=>ViaLocalImmediateResponseFrame.Verify(anotherRequest,signedFrame,H('7'),H('8'),x,y,0,now),
+                    "IMMEDIATE_V2_DELIVERY_WRONG_CHALLENGE");
+                Reject(()=>ViaLocalImmediateResponseFrame.Verify(deliveryRequest,
+                    Encoding.ASCII.GetBytes(signedWire.Replace("\"attempt\":1","\"attempt\":\"1\"")),H('7'),H('8'),x,y,0,now),
+                    "IMMEDIATE_V2_DELIVERY_NONCANONICAL_TYPE");
+                var corruptFrame=(byte[])signedFrame.Clone();
+                corruptFrame[corruptFrame.Length-4]=(byte)(corruptFrame[corruptFrame.Length-4]==(byte)'0'?'1':'0');
+                Reject(()=>ViaLocalImmediateResponseFrame.Verify(deliveryRequest,corruptFrame,H('7'),H('8'),x,y,0,now),
+                    "IMMEDIATE_V2_DELIVERY_SIGNATURE_TAMPERED");
+                Reject(()=>ViaLocalImmediateResponseFrame.Verify(deliveryRequest,
+                    Encoding.ASCII.GetBytes(signedWire.Replace("}\n",",\"extra\":true}\n")),H('7'),H('8'),x,y,0,now),
+                    "IMMEDIATE_V2_DELIVERY_EXTRA_FIELD");
+                var terminalRequest=new ViaLocalImmediateActionRequestV2(deliveryRequest.Protocol,"TRY_ONCE",deliveryRequest.Challenge,
+                    deliveryRequest.ActionId,1,deliveryRequest.PayloadSha256,deliveryRequest.TargetSha256,deliveryRequest.ContextSha256,
+                    new string('b',32),deliveryRequest.Pid,deliveryRequest.Session,deliveryRequest.ProcessCreationFiletime,
+                    deliveryRequest.ClientSha256,deliveryRequest.NativeSha256,deliveryRequest.EngineSha256,8,"",now-1);
+                var terminalReceipt=ImmediateTerminalFixture(terminalRequest,now);
+                byte[] terminalSignature;
+                using(var signer=new ECDsaCng(fixture))terminalSignature=signer.SignHash(ViaLocalActionReceiptContract.Digest(terminalReceipt.Canonical(10)));
+                byte[] terminalFrame=terminalReceipt.Encode(terminalSignature,10);
+                Check(System.Linq.Enumerable.SequenceEqual(terminalFrame,
+                    ViaLocalImmediateResponseFrame.Verify(terminalRequest,terminalFrame,x,y,H('7'),H('8'),10,now)),
+                    "IMMEDIATE_V2_DELIVERY_RECEIPT_SIGNATURE");
+                Reject(()=>ViaLocalImmediateResponseFrame.Verify(terminalRequest,terminalFrame,x,y,H('7'),H('8'),11,now),
+                    "IMMEDIATE_V2_DELIVERY_RECEIPT_REVISION");
+                Reject(()=>ViaLocalImmediateResponseFrame.Verify(terminalRequest,signedFrame,H('7'),H('8'),x,y,0,now),
+                    "IMMEDIATE_V2_DELIVERY_PHASE_MISMATCH");
+
                 string signatureHex=signedWire.Substring(signedWire.IndexOf("\"signature\":\"",StringComparison.Ordinal)+13,128);
                 byte[] signed=new byte[64];
                 for(int i=0;i<signed.Length;i++)signed[i]=Convert.ToByte(signatureHex.Substring(i*2,2),16);
@@ -551,6 +604,33 @@ internal static class ViaLocalActionJournalSmoke
                 p.ClientHash,H('1'),H('2'),H('3'),H('4'),H('5'),H('6')),"IMMEDIATE_V2_AFTER_SIGN_INVALID_OBSERVATION");
             Reject(()=>postGuard.SignObservedAfter(postAfter,engineFields,p.Nonce,postFields,null,
                 p.ClientHash,H('1'),H('2'),H('3'),H('4'),H('5'),H('6')),"IMMEDIATE_V2_AFTER_SIGN_SECOND_ATTEMPT_REFUSED");
+
+            // Exercise the production adapter itself, not just its sequence guard.
+            // No consent store is provisioned in this fixture and no action is dispatched.
+            var rawAdmissionGuard=new ViaLocalImmediateActionSequenceGuard();
+            rawAdmissionGuard.Accept(postBefore);
+            rawAdmissionGuard.BindBeforeAttestation(BeforeFixture(postBefore,postNow-900));
+            rawAdmissionGuard.Accept(postTry);
+            ViaLocalImmediateConsentStore.ConsentLease rejectedLease=null;
+            Action<Action,string,string> rejectAdmission=(invoke,expected,label)=>{
+                try { invoke(); }
+                catch(InvalidOperationException ex) { Check(ex.Message==expected,label);return; }
+                throw new Exception(label);
+            };
+            rejectAdmission(()=>ViaLocalActionJournal.ProducerAdmission.BeginPreparedWithCurrentConsent(
+                journal,held,rawAdmissionGuard,postTry,engineFields,p.Nonce,root,"wrong-device",out rejectedLease),
+                "IMMEDIATE_V2_ADMISSION_STORE_BINDING","V2_PRODUCTION_ADAPTER_WRONG_DEVICE");
+            rejectAdmission(()=>ViaLocalActionJournal.ProducerAdmission.BeginPreparedWithCurrentConsent(
+                journal,held,rawAdmissionGuard,postTry,engineFields,p.Nonce,dir,"fixture-device",out rejectedLease),
+                "IMMEDIATE_V2_ADMISSION_STORE_BINDING","V2_PRODUCTION_ADAPTER_WRONG_DIRECTORY");
+            rejectAdmission(()=>ViaLocalActionJournal.ProducerAdmission.BeginPreparedWithCurrentConsent(
+                journal,held,rawAdmissionGuard,postTry,engineFields,new string('9',32),root,"fixture-device",out rejectedLease),
+                "IMMEDIATE_V2_ADMISSION_PREPARATION_BINDING","V2_PRODUCTION_ADAPTER_WRONG_NONCE");
+            rejectAdmission(()=>ViaLocalActionJournal.ProducerAdmission.BeginPreparedWithCurrentConsent(
+                journal,held,rawAdmissionGuard,postTry,engineFields,p.Nonce,root,"fixture-device",out rejectedLease),
+                "IMMEDIATE_V2_PREPARED_ADMISSION_STATE","V2_PRODUCTION_ADAPTER_RAW_READY");
+            Check(rejectedLease==null&&genesis==Snapshot(dir)&&journal.NextRevision(held)==1,
+                "V2_PRODUCTION_ADAPTER_REJECTIONS_NO_JOURNAL_WRITE_OR_LEASE");
 
             Func<ViaLocalActionJournal.ProducerAdmission> engineBegin=()=>ViaLocalActionJournal.ProducerAdmission.BeginPreparedFields(
                 journal,held,engineFields,p.Nonce,c,H('5'),H('6'),8,now,context);
@@ -864,8 +944,71 @@ internal static class ViaLocalActionJournalSmoke
         Reject(()=>InvokePrivate(st,null,"AcquireCurrent",new object[]{absentMel,device,target,prep,context}),
             "OWNER_CONSENT_UNPROVISIONED_STORE_REFUSED");
         Check(!Directory.Exists(absentMel),"OWNER_CONSENT_UNPROVISIONED_STORE_NOT_CREATED");
-        object lease=InvokePrivate(st,null,"AcquireCurrent",new object[]{mel,device,target,prep,context});
+        // READY is read-only even when a caller substitutes a bound field.
+        string consentRoot=Path.Combine(mel,"via-local-action-consent-v2");
+        string consentBeforeRead=Snapshot(consentRoot);
+        long readRevision;
+        var exactRead=ViaLocalImmediateConsentStore.ReadCurrent(mel,device,H('a'),pair[0],pair[1],1,
+            H('e'),H('f'),H('3'),now,out readRevision);
+        Check(exactRead!=null&&readRevision==1&&exactRead.ApprovalId==consent.ApprovalId,
+            "OWNER_CONSENT_READY_EXACT_READ");
+        Check(ViaLocalImmediateConsentStore.ReadCurrent(mel,device,H('9'),pair[0],pair[1],1,
+            H('e'),H('f'),H('3'),now,out readRevision)==null,"OWNER_CONSENT_READY_WRONG_ACTION");
+        Check(ViaLocalImmediateConsentStore.ReadCurrent(mel,device,H('a'),H('9'),pair[1],1,
+            H('e'),H('f'),H('3'),now,out readRevision)==null,"OWNER_CONSENT_READY_WRONG_PAYLOAD");
+        Check(ViaLocalImmediateConsentStore.ReadCurrent(mel,device,H('a'),pair[0],H('9'),1,
+            H('e'),H('f'),H('3'),now,out readRevision)==null,"OWNER_CONSENT_READY_WRONG_TARGET");
+        Check(ViaLocalImmediateConsentStore.ReadCurrent(mel,device,H('a'),pair[0],pair[1],2,
+            H('e'),H('f'),H('3'),now,out readRevision)==null,"OWNER_CONSENT_READY_WRONG_ATTEMPT");
+        Check(ViaLocalImmediateConsentStore.ReadCurrent(mel,device,H('a'),pair[0],pair[1],1,
+            H('9'),H('f'),H('3'),now,out readRevision)==null,"OWNER_CONSENT_READY_WRONG_CLIENT");
+        Check(ViaLocalImmediateConsentStore.ReadCurrent(mel,device,H('a'),pair[0],pair[1],1,
+            H('e'),H('9'),H('3'),now,out readRevision)==null,"OWNER_CONSENT_READY_WRONG_NATIVE");
+        Check(ViaLocalImmediateConsentStore.ReadCurrent(mel,device,H('a'),pair[0],pair[1],1,
+            H('e'),H('f'),H('9'),now,out readRevision)==null,"OWNER_CONSENT_READY_WRONG_ENGINE");
+        Check(ViaLocalImmediateConsentStore.ReadCurrent(mel,device,H('a'),pair[0],pair[1],1,
+            H('e'),H('f'),H('3'),consent.Expires,out readRevision)==null,"OWNER_CONSENT_READY_EXPIRED_BOUNDARY");
+        Check(consentBeforeRead==Snapshot(consentRoot),"OWNER_CONSENT_READY_READS_NO_LEDGER_WRITE");
+
+        // READY is read-only and cannot provision a missing owner store.
+        long readyTime=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var readyRequest=new ViaLocalImmediateActionRequestV2(ViaLocalImmediateActionRequestV2.ProtocolName,
+            "BEFORE",H('c'),H('a'),1,pair[0],pair[1],context,"",77,1,134000000000000000L,
+            prep.ClientHash,prep.NativeHash,prep.EngineHash,0,"",readyTime);
+        var readyGuard=new ViaLocalImmediateActionSequenceGuard();
+        readyGuard.Accept(readyRequest);
+        Reject(()=>readyGuard.SignPreparedBeforeReadyFromStore(readyRequest,null,prep.Nonce,
+            absentMel,device,prep.ClientHash,H('1'),H('2'),H('3'),H('4'),H('5'),H('6')),
+            "OWNER_CONSENT_READY_MISSING_STORE_REFUSED");
+        Check(!Directory.Exists(absentMel),"OWNER_CONSENT_READY_NO_STORE_CREATION");
+        Reject(()=>readyGuard.SignPreparedBeforeReadyFromStore(readyRequest,null,prep.Nonce,
+            mel,device,prep.ClientHash,H('1'),H('2'),H('3'),H('4'),H('5'),H('6')),
+            "OWNER_CONSENT_READY_FAILED_ATTEMPT_NOT_REUSED");
+        Reject(()=>readyGuard.BindBeforeAttestation(BeforeFixture(readyRequest,readyTime)),
+            "OWNER_CONSENT_READY_FAILURE_NO_RAW_FALLBACK");
+
+        // A wrong signed revision must not consume an otherwise valid approval.
+        string revisionError=null;
+        try {
+            using(var unexpected=ViaLocalImmediateConsentStore.AcquireExactCurrent(mel,device,target,prep,context,2)) {}
+        } catch(InvalidOperationException ex) { revisionError=ex.Message; }
+        Check(revisionError=="LOCAL_CONSENT_REVISION_CHANGED","OWNER_CONSENT_EXACT_REVISION_REFUSED");
+        long stillCurrentRevision;
+        var stillCurrent=ViaLocalImmediateConsentStore.ReadCurrent(mel,device,H('a'),pair[0],pair[1],1,
+            H('e'),H('f'),H('3'),DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),out stillCurrentRevision);
+        Check(stillCurrent!=null&&stillCurrentRevision==1,"OWNER_CONSENT_WRONG_REVISION_NOT_CONSUMED");
+        Reject(()=>ViaLocalImmediateConsentStore.AcquireExactCurrent(mel,device,target,prep,context,0),
+            "OWNER_CONSENT_ZERO_EXPECTED_REVISION_REFUSED");
+        object lease=ViaLocalImmediateConsentStore.AcquireExactCurrent(mel,device,target,prep,context,1);
         Check(lease is IDisposable,"OWNER_CONSENT_TYPED_ADMISSION_LEASE");
+        var typedLease=(ViaLocalImmediateConsentStore.ConsentLease)lease;
+        typedLease.RequireHeld();
+        Check(true,"OWNER_CONSENT_LEASE_HELD_ON_ORIGINAL_THREAD");
+        Exception wrongUse=null;
+        var misuseThread=new Thread(()=>{try{typedLease.RequireHeld();}catch(Exception ex){wrongUse=ex;}});
+        misuseThread.Start();misuseThread.Join();
+        Check(wrongUse is InvalidOperationException&&wrongUse.Message=="LOCAL_CONSENT_LEASE_WRONG_THREAD",
+            "OWNER_CONSENT_LEASE_REJECTS_CROSS_THREAD_USE");
         long revision=(long)lease.GetType().GetField("CurrentRevision",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(lease);
         Check(revision==1,"OWNER_CONSENT_CURRENT_REVISION");
         Exception crossThread=null;
@@ -874,6 +1017,9 @@ internal static class ViaLocalActionJournalSmoke
         Check(crossThread is InvalidOperationException&&crossThread.Message=="LOCAL_CONSENT_LEASE_WRONG_THREAD",
             "OWNER_CONSENT_LEASE_REJECTS_CROSS_THREAD_RELEASE");
         ((IDisposable)lease).Dispose();
+        string releasedError=null;
+        try { typedLease.RequireHeld(); } catch(InvalidOperationException ex) { releasedError=ex.Message; }
+        Check(releasedError=="LOCAL_CONSENT_LEASE_RELEASED","OWNER_CONSENT_LEASE_REJECTS_USE_AFTER_RELEASE");
         Reject(()=>InvokePrivate(st,null,"AcquireCurrent",new object[]{mel,device,target,prep,context}),
             "OWNER_CONSENT_SINGLE_CONSUMPTION");
         object[] queryArgs={mel,device,H('a'),pair[0],pair[1],1,H('e'),H('f'),H('3'),now,0L};
@@ -908,9 +1054,26 @@ internal static class ViaLocalActionJournalSmoke
         string expiredRoot=Path.Combine(expiredMel,"via-local-action-consent-v2");
         string expiredBefore=Snapshot(expiredRoot);
         System.Threading.Thread.Sleep(260);
+        long expiredReadRevision;
+        Check(ViaLocalImmediateConsentStore.ReadCurrent(expiredMel,device,H('e'),expiredPair[0],expiredPair[1],1,
+            H('e'),H('f'),H('3'),now,out expiredReadRevision)==null,
+            "OWNER_CONSENT_READY_STALE_CLOCK_CANNOT_REVIVE_EXPIRED_APPROVAL");
+        Check(expiredBefore==Snapshot(expiredRoot),"OWNER_CONSENT_READY_EXPIRED_READ_NO_WRITE");
         Reject(()=>InvokePrivate(st,null,"AcquireCurrent",new object[]{expiredMel,device,expiredTarget,
             expiredPreparation,expiredContext}),"OWNER_CONSENT_EXPIRED_NO_ADMISSION");
         Check(expiredBefore==Snapshot(expiredRoot),"OWNER_CONSENT_EXPIRED_NO_CONSUME_WRITE");
+        // A stale admission timestamp is valid in the record schema, but
+        // the production append must recheck the actual deadline after IO.
+        object staleStore=InvokePrivate(st,null,"OpenInternal",new object[]{expiredMel,device,false});
+        try {
+            object staleConsume=InvokePrivate(st,null,"NewEvent",new object[]{"CONSUME",H('6'),expiredOwner,
+                expiredDevice,H('e'),1,expiredPair[0],expiredPair[1],H('e'),H('f'),H('3'),expiredApproved,
+                expiredUntil,expiredObserved,1L});
+            Reject(()=>InvokePrivate(st,staleStore,"AppendRecordBeforeDeadline",
+                new object[]{staleConsume,expiredValidUntil}),"OWNER_CONSENT_APPEND_EXPIRED_REJECTED");
+            Check(expiredBefore==Snapshot(expiredRoot),"OWNER_CONSENT_APPEND_EXPIRED_NO_WRITE");
+        } finally { ((IDisposable)staleStore).Dispose(); }
+
 
         string revokeMel=Path.Combine(root,"consent-revoke-mel");Directory.CreateDirectory(revokeMel);
         object revokeStore=InvokePrivate(st,null,"OpenInternal",new object[]{revokeMel,device,true});

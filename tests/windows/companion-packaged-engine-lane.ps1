@@ -209,12 +209,40 @@ try {
   # Full marker-to-native adapter in an independent fixture, only in a
   # nonzero Windows session. No real input, peer, signing or owner grant.
   foreach ($name in @('New-ViaLocalPreflightNonce','Get-ViaLocalPreflightState','Seal-ViaLocalImmediatePreflight',
-      'Consume-ViaLocalImmediatePreflight','New-ViaLocalPendingBinding','Start-ViaLocalImmediateProducerAdmission','Get-ViaLocalImmediateTerminalEvidence','Complete-ViaLocalImmediateProducerObservation','Get-ViaLocalImmediateSignedReceipt','Get-ViaLocalImmediateAfterAttestation',
+      'Consume-ViaLocalImmediatePreflight','New-ViaLocalPendingBinding','Start-ViaLocalImmediateProducerAdmission','Close-ViaLocalImmediateProducer','Get-ViaLocalImmediateTerminalEvidence','Complete-ViaLocalImmediateProducerObservation','Get-ViaLocalImmediateSignedReceipt','Get-ViaLocalImmediateAfterAttestation','Get-ViaLocalImmediateReadyAttestation',
       'Test-ViaLocalSlotQuarantined','Test-ViaExecutionIntentPending','Save-CommandResult')) {
     $def=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true))
     if ($def.Count -ne 1) { throw "PACKAGED_MARKER_FUNCTION_MISSING:$name" }
     . ([scriptblock]::Create($def[0].Extent.Text))
   }
+  # Exercise cleanup even when the CI runner has no interactive session.
+  # The existing lane contains synthetic evidence only.
+  $cleanupThread=[Threading.Thread]::CurrentThread.ManagedThreadId
+  $cleanup=[pscustomobject]@{lease=$lease;consent_lease=$null;producer_handle=$v2producer;closed=$false;owner_thread=($cleanupThread+1)}
+  $cleanupDenied=$false
+  try { Close-ViaLocalImmediateProducer $cleanup }
+  catch { if ($_.Exception.Message -cne 'VIA_IMMEDIATE_CLOSE_THREAD_OR_STATE') { throw };$cleanupDenied=$true }
+  Assert-True ($cleanupDenied -and -not $cleanup.closed -and -not $lease.SafeFileHandle.IsClosed) 'PACKAGED_CLOSE_WRONG_OWNER_PRESERVES_LANE'
+  $cleanup.owner_thread=$cleanupThread
+  $cleanup.consent_lease='invalid-consent-type'
+  $cleanupDenied=$false
+  try { Close-ViaLocalImmediateProducer $cleanup }
+  catch { if ($_.Exception.Message -cne 'VIA_IMMEDIATE_CLOSE_CONSENT_TYPE') { throw };$cleanupDenied=$true }
+  Assert-True ($cleanupDenied -and -not $cleanup.closed -and -not $lease.SafeFileHandle.IsClosed) 'PACKAGED_CLOSE_INVALID_CONSENT_PRESERVES_LANE'
+  $cleanup.consent_lease=$null
+  # Capture the handle before disposal: .NET Framework FileStream may no
+  # longer expose SafeFileHandle through its property after disposal.
+  $originalHandle=$lease.SafeFileHandle
+  Close-ViaLocalImmediateProducer $cleanup
+  Assert-True ($cleanup.closed -and $null -eq $cleanup.lease -and
+    $null -eq $cleanup.producer_handle -and $null -eq $cleanup.consent_lease) 'PACKAGED_CLOSE_STATE_CLEARED'
+  Assert-True ($originalHandle.IsClosed -and -not $lease.CanRead -and -not $lease.CanWrite) 'PACKAGED_CLOSE_ORIGINAL_HANDLE_CLOSED'
+  Close-ViaLocalImmediateProducer $cleanup
+  Assert-True ($cleanup.closed -and $originalHandle.IsClosed -and
+    $null -eq $cleanup.producer_handle) 'PACKAGED_CLOSE_IDEMPOTENT'
+  $lease=Enter-ViaExecutionCycle
+  Assert-True ($lease -is [IO.FileStream]) 'PACKAGED_CLOSE_LANE_REACQUIRED'
+
   $session=[Diagnostics.Process]::GetCurrentProcess()
   try { $sessionId=$session.SessionId } finally { $session.Dispose() }
   if ($sessionId -gt 0) {
@@ -250,11 +278,39 @@ try {
     $prepared=New-ViaLocalPendingBinding $fields $nonce $sealed.context_sha256 -Immediate
     $lease=$prepared.lease
     $before=[Convert]::ToBase64String([IO.File]::ReadAllBytes($marker))
-    $actualProducer=Start-ViaLocalImmediateProducerAdmission $prepared $preparedJournal $consent ('5'*64) ('6'*64) ([long]8) $sealed.context_sha256
+    $admissionSequenceType=$assembly.GetType('ViaLocalImmediateActionSequenceGuard',$true)
+    $admissionRequestType=$assembly.GetType('ViaLocalImmediateActionRequestV2',$true)
+    $admissionSequence=New-Internal $admissionSequenceType ([object[]]@())
+    $admissionRequest=New-Internal $admissionRequestType ([object[]]@(
+      'via.companion.local-action.immediate-request.v2','TRY_ONCE',('d'*64),
+      $fields.action_id,[int]1,$sealed.payload_sha256,$sealed.target_sha256,$sealed.context_sha256,
+      $nonce,[int]$PID,[int]$sessionId,[long]134000000000000000,
+      $fields.client_sha256,$fields.native_sha256,$fields.engine_sha256,[long]8,'',[long]$now
+    ))
     $denied=$false
-    try { Start-ViaLocalImmediateProducerAdmission $prepared $preparedJournal $consent ('5'*64) ('6'*64) ([long]8) $sealed.context_sha256 | Out-Null }
+    try { Start-ViaLocalImmediateProducerAdmission $prepared $preparedJournal $admissionSequence $admissionRequest $sealed.context_sha256 | Out-Null }
+    catch {
+      $cause=$_.Exception.GetBaseException()
+      if ($cause -isnot [InvalidOperationException] -or $cause.Message -cne 'IMMEDIATE_V2_PREPARED_ADMISSION_STATE') { throw }
+      $denied=$true
+    }
+    Assert-True $denied 'PACKAGED_V2_ADMISSION_REQUIRES_SIGNED_READY'
+    Assert-True ($null -eq $prepared.consent_lease -and $null -eq $prepared.producer_handle -and
+      (Invoke-Internal $next $preparedJournal ([object[]]@($lease))) -eq 1) 'PACKAGED_V2_ADMISSION_REFUSAL_NO_LEASE_OR_WRITE'
+    Assert-True ([Convert]::ToBase64String([IO.File]::ReadAllBytes($marker)) -ceq $before) 'PACKAGED_V2_ADMISSION_REFUSAL_MARKER_UNCHANGED'
+    $denied=$false
+    try { Start-ViaLocalImmediateProducerAdmission $prepared $preparedJournal $admissionSequence $admissionRequest $sealed.context_sha256 | Out-Null }
     catch { if ($_.Exception.Message -cne 'VIA_IMMEDIATE_PRODUCER_ALREADY_ATTEMPTED') { throw };$denied=$true }
     Assert-True $denied 'PACKAGED_V2_MARKER_HANDOFF_ONE_USE'
+    # Fixture-only synthetic admission for downstream terminal evidence tests.
+    # This direct native primitive is not available from the production PS handoff.
+    $fixtureArgs=New-Object 'object[]' 10
+    $fixtureArgs[0]=$preparedJournal;$fixtureArgs[1]=$lease
+    $fixtureArgs[2]=[string[]]@($prepared.binding.activation_fields.Values);$fixtureArgs[3]=$nonce
+    $fixtureArgs[4]=$consent;$fixtureArgs[5]='5'*64;$fixtureArgs[6]='6'*64
+    $fixtureArgs[7]=[long]8;$fixtureArgs[8]=[long]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds());$fixtureArgs[9]=$sealed.context_sha256
+    $actualProducer=$beginFields.Invoke($null,(Get-ClrArguments $fixtureArgs))
+    $prepared.producer_handle=$actualProducer
     Assert-True ((Invoke-Internal $next $preparedJournal ([object[]]@($lease))) -eq 2) 'PACKAGED_V2_ACTUAL_MARKER_TO_BEGIN'
     # Synthetic foreground source for the isolated adapter test only.
     # The production helper uses the real existing double observation.
@@ -353,7 +409,15 @@ try {
     }.GetNewClosure()
     $historyVerifier=[Management.Automation.LanguagePrimitives]::ConvertTo($fixtureVerifier,$historyVerifierType)
     $markerHash=(Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash.ToLowerInvariant()
-    $lease.Dispose();$lease=$null
+    Close-ViaLocalImmediateProducer $prepared
+    $lease=$null
+    Assert-True ($prepared.closed -and $null -eq $prepared.lease -and
+      $null -eq $prepared.consent_lease -and $null -eq $prepared.producer_handle) 'PACKAGED_V2_CLOSE_RELEASES_HANDLES'
+    Close-ViaLocalImmediateProducer $prepared
+    Assert-True ([Convert]::ToBase64String([IO.File]::ReadAllBytes($marker)) -ceq $before) 'PACKAGED_V2_CLOSE_PRESERVES_MARKER'
+    $releasedLane=Enter-ViaExecutionCycle
+    try { Assert-True ($releasedLane -is [IO.FileStream]) 'PACKAGED_V2_CLOSE_RELEASES_ENGINE_LANE' }
+    finally { if ($null -ne $releasedLane) { $releasedLane.Dispose() } }
     $history=Get-ViaLocalImmediateTerminalEvidence $preparedJournal $historyQuery $historyVerifier $markerHash $fields.native_sha256 $fields.engine_sha256
     Assert-True ($history.GetType().GetField('Revision',$flags).GetValue($history) -eq 2) 'PACKAGED_V2_HISTORICAL_MARKER_TO_NATIVE_RECEIPT'
     $denied=$false
@@ -375,6 +439,28 @@ try {
     $reply=$source.Invoke($historyQuery.PSObject.BaseObject)
     Assert-True ($reply.GetType().GetField('EvidenceHash',$flags).GetValue($reply) -ceq $typedTerminal.GetType().GetField('EvidenceHash',$flags).GetValue($typedTerminal)) 'PACKAGED_V2_TYPED_RECEIPT_SOURCE_EXACT'
     Assert-True ([Convert]::ToBase64String([IO.File]::ReadAllBytes($marker)) -ceq $before) 'PACKAGED_V2_TYPED_RECEIPT_MARKER_UNCHANGED'
+
+    # Separate sealed preflight fixture: no production key, no action and no
+    # native sequence accepted. Failure must discard the retained preflight.
+    $readyNonce=New-ViaLocalPreflightNonce
+    $readyFields=[ordered]@{}
+    foreach ($name in $fields.Keys) { $readyFields[$name]=$fields[$name] }
+    $readyNow=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $readyFields.observed_unix_ms=$readyNow.ToString($inv)
+    $readyFields.valid_until_unix_ms=($readyNow+5000).ToString($inv)
+    $null=Seal-ViaLocalImmediatePreflight $readyFields $readyNonce
+    $readyDenied=$false
+    try {
+      Get-ViaLocalImmediateReadyAttestation $readyNonce $emptySequence $receiptRequest $fields.client_sha256 ('1'*64) ('2'*64) ('3'*64) ('4'*64) ('5'*64) ('6'*64) | Out-Null
+    } catch {
+      $cause=$_.Exception.GetBaseException()
+      if ($cause -isnot [InvalidOperationException] -or $cause.Message -cne 'IMMEDIATE_V2_READY_SIGN_STATE') { throw }
+      $readyDenied=$true
+    }
+    Assert-True $readyDenied 'PACKAGED_V2_READY_HANDOFF_REQUIRES_ACCEPTED_BEFORE'
+    Assert-True ($null -eq $script:ViaLocalPreflight) 'PACKAGED_V2_READY_FAILURE_DISCARDS_PREFLIGHT'
+    Assert-True ([Convert]::ToBase64String([IO.File]::ReadAllBytes($marker)) -ceq $before) 'PACKAGED_V2_READY_HANDOFF_MARKER_UNCHANGED'
+
 
 
   } else {

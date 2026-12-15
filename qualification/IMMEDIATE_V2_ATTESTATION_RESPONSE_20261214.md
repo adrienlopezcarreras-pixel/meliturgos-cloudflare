@@ -63,6 +63,12 @@ The Windows smoke test asserts both vectors and verifies a synthetic CNG P1363 s
 
 ## Production integration boundary
 
-This document and codec do not register or start the action listener. A production adapter must still retain the authenticated LITE peer/process identity, original PowerShell engine thread and original lane handle; revalidate owner consent/revocation, STOP, target and all binary pins at admission; call `BeginPreparedFields` exactly once; execute only the fixed attended action; call `CompleteObservedActivation` on the same thread; read back the durable terminal; sign only the verified result; and independently verify the AFTER observation. Any timeout or uncertain write/read is terminal for that action and must never be replayed.
+This document and codec do not register or start the action listener. The internal PowerShell handoffs and native admission implementation are now qualified in isolated Windows fixtures; this is not a productive end-to-end acceptance.
+
+The authenticated attended host must retain the original LITE peer/process identity, original PowerShell engine thread, native sequence and exact accepted request. Use the existing sealed preparation and protected READY read; the host must independently verify live peer, STOP, target and all binary pins. The production PowerShell admission entry is `Start-ViaLocalImmediateProducerAdmission`, which calls `BeginPreparedWithCurrentConsent` on the original engine lane. It must not pass a caller-created consent DTO to `BeginPreparedFields`. The latter remains a lower-level primitive used by isolated fixtures. The native entry compares the signed consent revision under the protected store mutex before consumption and retains the returned lease and exact admitted exchange through terminal evidence.
+
+The host must recheck the live authorization and target before the fixed attended effect, call `Complete-ViaLocalImmediateProducerObservation` for the actual observation, sign only the durably verified terminal through `Get-ViaLocalImmediateSignedReceipt`, and independently verify the AFTER observation through `Get-ViaLocalImmediateAfterAttestation`. In a finally path, `Close-ViaLocalImmediateProducer` releases the consent lease before the original lane on its owner thread and preserves the durable uncertainty marker. Any timeout or uncertain write/read is terminal for that action; it must never be replayed.
+
+Remaining acceptance: authenticated listener/engine host integration, Go driver integration, actual owner-approved provisioning and a witnessed full physical exchange. The isolated package and native contract results cannot establish those facts.
 
 No action is dispatched by these codecs.

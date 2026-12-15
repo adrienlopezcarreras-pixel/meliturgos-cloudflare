@@ -105,11 +105,93 @@ internal static class ViaLocalStatusIpcSmoke
         }
         Console.WriteLine("PASS IPC_ENGINE_VERSION "+engineVersion);
     }
+    // Real kernel pipe, isolated process identity and fixture-only signing key.
+    // No production endpoint, action, owner grant or private-key provisioning.
+    static void ExerciseImmediateDelivery(string hash)
+    {
+        using(var self=Process.GetCurrentProcess())
+        using(var identity=WindowsIdentity.GetCurrent())
+        using(var fixture=CngKey.Create(CngAlgorithm.ECDsaP256)) {
+            if(self.SessionId<=0) {
+                Console.WriteLine("IMMEDIATE_PIPE_INTERACTIVE_SESSION_REQUIRED; NOT_EXERCISED");
+                return;
+            }
+            string sid=identity.User.Value;
+            string native=new string('b',64),engine=new string('c',64);
+            byte[] publicBlob=fixture.Export(CngKeyBlobFormat.EccPublicBlob);
+            string x=BitConverter.ToString(publicBlob,8,32).Replace("-","").ToLowerInvariant();
+            string y=BitConverter.ToString(publicBlob,40,32).Replace("-","").ToLowerInvariant();
+            foreach(bool tampered in new[]{false,true}) {
+                string name="VIA.Companion.ImmediateDelivery.test."+Guid.NewGuid().ToString("N");
+                long issued=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                var request=new ViaLocalImmediateActionRequestV2(ViaLocalImmediateActionRequestV2.ProtocolName,
+                    "BEFORE",new string('a',64),new string('b',64),1,new string('c',64),new string('d',64),
+                    new string('e',64),"",self.Id,self.SessionId,self.StartTime.ToUniversalTime().ToFileTimeUtc(),
+                    hash,native,engine,0,"",issued);
+                var attestation=new ViaLocalImmediateActionAttestationV2("BEFORE",request.Challenge,request.ActionId,1,
+                    request.PayloadSha256,request.TargetSha256,request.ContextSha256,"NOT_ADMITTED_DENIED",
+                    "","","",false,"",0,request.Pid,request.Session,request.ProcessCreationFiletime,hash,native,engine,issued);
+                byte[] sig;
+                using(var signer=new ECDsaCng(fixture))sig=signer.SignHash(ViaLocalActionReceiptContract.Digest(attestation.Canonical(issued)));
+                byte[] response=attestation.Encode(sig,issued);
+                if(tampered)response[response.Length-4]=(byte)(response[response.Length-4]==(byte)'0'?'1':'0');
+                Exception failure=null;
+                bool authenticated=false,refused=false,repeatRefused=false,delivered=false;
+                using(var server=ViaLocalStatusIpc.OpenProtectedPipe(name,sid)) {
+                    var thread=new Thread(delegate() {
+                        try {
+                            var clock=Stopwatch.StartNew();
+                            var wait=server.BeginWaitForConnection(null,null);
+                            ViaLocalStatusIpc.WaitPreviewIo(wait,clock);server.EndWaitForConnection(wait);
+                            using(var connection=ViaImmediateAuthenticatedConnection.Read(server,clock,sid,
+                                self.SessionId,hash,native,engine)) {
+                                authenticated=connection.PeerStillMatches()&&connection.Request.Challenge==request.Challenge;
+                                try {
+                                    connection.Deliver(response,new string('7',64),new string('8',64),x,y,0);
+                                    delivered=true;
+                                } catch(CryptographicException) { refused=true; }
+                                try { connection.Deliver(response,new string('7',64),new string('8',64),x,y,0); }
+                                catch(InvalidOperationException ex) { repeatRefused=ex.Message=="IMMEDIATE_V2_RESPONSE_ALREADY_ATTEMPTED"; }
+                            }
+                        } catch(Exception ex) { failure=ex; }
+                    }){IsBackground=true};
+                    thread.Start();
+                    string reply=null;
+                    try {
+                        using(var pipe=new NamedPipeClientStream(".",name,PipeDirection.InOut,PipeOptions.Asynchronous,
+                            TokenImpersonationLevel.Identification)) {
+                            pipe.Connect(5000);CheckServer(pipe);
+                            byte[] data=request.EncodeFrame();pipe.Write(data,0,data.Length);pipe.Flush();
+                            using(var reader=new StreamReader(pipe,Encoding.ASCII)) {
+                                var read=reader.ReadLineAsync();
+                                if(!read.Wait(6500))throw new TimeoutException("IMMEDIATE_PIPE_FIXTURE_READ_TIMEOUT");
+                                reply=read.Result;
+                                if(reply!=null)CheckServer(pipe);
+                            }
+                        }
+                    } finally {
+                        if(!thread.Join(6500)) {
+                            server.Dispose();
+                            throw new TimeoutException("IMMEDIATE_PIPE_FIXTURE_JOIN_TIMEOUT");
+                        }
+                    }
+                    if(failure!=null)throw new Exception("IMMEDIATE_PIPE_FIXTURE_SERVER",failure);
+                    Check(authenticated&&repeatRefused,"IMMEDIATE_PIPE_AUTHENTICATED_SINGLE_DELIVERY");
+                    Check(tampered?refused&&!delivered&&reply==null:
+                        delivered&&!refused&&reply==Encoding.ASCII.GetString(response).TrimEnd('\n'),
+                        tampered?"IMMEDIATE_PIPE_TAMPERED_EOF":"IMMEDIATE_PIPE_EXACT_SIGNED_RESPONSE");
+                }
+            }
+        }
+        Console.WriteLine("PASS IMMEDIATE_PIPE_KERNEL_AUTHENTICATED_SIGNED_DELIVERY");
+    }
+
     public static int Main(string[] args)
     {
         try{
             string hash;using(var sha=SHA256.Create())using(var file=File.OpenRead(Process.GetCurrentProcess().MainModule.FileName))hash=Hex(sha.ComputeHash(file));
             string name="VIA.Companion.LocalStatus.test."+Guid.NewGuid().ToString("N");
+            ExerciseImmediateDelivery(hash);
             // Existing smoke, no new workflow. In-memory scope is not a live
             // authorization; these synthetic values exercise only matching.
             var scope=new ViaObservationSession();
