@@ -340,7 +340,18 @@ internal sealed class ViaLocalImmediateConsentStore : IDisposable
     }
     void AppendRecord(LedgerRecord record)
     {
+        AppendRecordBeforeDeadline(record,0);
+    }
+    void AppendRecordBeforeDeadline(LedgerRecord record,long deadline)
+    {
         LedgerRecord previous=CurrentRecord(ReadLedgerSnapshot());
+        if(deadline!=0) {
+            if(record.Event!="CONSUME"||deadline>record.Expires)
+                throw new InvalidOperationException("LOCAL_CONSENT_DEADLINE_BINDING");
+            record.EventAt=Math.Max(record.EventAt,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            if(record.EventAt>=deadline)
+                throw new InvalidOperationException("LOCAL_CONSENT_ADMISSION_EXPIRED");
+        }
         record.StoreRevision=previous.StoreRevision+1;
         ValidateRecord(record,record.StoreRevision,previous);
         WriteNew(RecordPath(record.StoreRevision),Encoding.ASCII.GetBytes(record.Encode(storeId)));
@@ -488,8 +499,8 @@ internal sealed class ViaLocalImmediateConsentStore : IDisposable
         if(!WaitGate(5000))throw new IOException("LOCAL_CONSENT_BUSY");
         bool handed=false;
         try {
-            long admittedNow=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             LedgerRecord last=CurrentRecord(ReadLedgerSnapshot());
+            long admittedNow=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             if(last.Event!="APPROVE"||last.Expires<=admittedNow)
                 throw new InvalidOperationException("LOCAL_CONSENT_NOT_CURRENT");
             // Compare the signed READY revision under the same mutex, before CONSUME.
@@ -498,9 +509,9 @@ internal sealed class ViaLocalImmediateConsentStore : IDisposable
             var consent=ToConsent(last);
             ViaLocalOnDemandActivation.CheckPrepared(target,preparation,consent,ownerHash,
                 deviceHash,last.ConsentRevision,admittedNow,expectedPreparedContext);
-            AppendRecord(NewEvent("CONSUME",last.ApprovalId,last.OwnerHash,last.DeviceHash,last.ActionId,
+            AppendRecordBeforeDeadline(NewEvent("CONSUME",last.ApprovalId,last.OwnerHash,last.DeviceHash,last.ActionId,
                 last.Attempt,last.PayloadHash,last.TargetHash,last.ClientHash,last.NativeHash,last.EngineHash,
-                last.Approved,last.Expires,admittedNow,last.ConsentRevision));
+                last.Approved,last.Expires,admittedNow,last.ConsentRevision),Math.Min(last.Expires,preparation.ValidUntil));
             LedgerRecord terminal=CurrentRecord(ReadLedgerSnapshot());
             Require(terminal.Event=="CONSUME"&&terminal.ApprovalId==last.ApprovalId,
                 "LOCAL_CONSENT_CONSUME_READBACK");
