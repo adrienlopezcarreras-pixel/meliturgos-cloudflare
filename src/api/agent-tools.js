@@ -201,7 +201,7 @@ export function stripLeakedToolCalls(text) {
   });
   let visible = String(text || '');
   for (const [start, end] of spans.reverse()) visible = visible.slice(0, start) + visible.slice(end);
-  return visible.replace(/<\/?tool_call>/gi, '').replace(/```(?:json)?\s*```/gi, '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').replace(/(?:\\r?\\n)+\s*$/g, '').trim();
+  return visible.replace(/<\/?tool_call>/gi, '').replace(/```(?:json)?\s*```/gi, '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').replace(/\\n\s*$/g, '').trim();
 }
 
 /** A read named in the final answer but not already run is executed once. Mutations are not. */
