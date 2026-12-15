@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
 import { classifyOAuthProbeFailure, maybeHandleConnectionSettingsApi, probeYahooDirect, pipedreamAccessToken, pipedreamAccountStatus, testPipedreamCredentials, testPipedreamGoogleTasksRead } from '../../src/api/connection-settings-api.js';
+import { createGoogleOAuthRuntime } from '../../src/connectors/google-oauth-runtime.js';
 
 test('Google Tasks live probe failures become actionable without exposing provider payloads', () => {
   const disabled = classifyOAuthProbeFailure({
@@ -194,9 +195,77 @@ test('OAuth app credentials are encrypted at rest and never returned by status',
   assert.equal(state.connectors['google-calendar'].authorized, false);
   assert.equal(state.connectors['google-tasks'].authorized, false);
   assert.equal(state.connectors['google-drive'].authorized, false);
+  assert.equal(state.connectors['google-contacts'].authorized, false);
 });
 
 
+
+test('Google Contacts live probe uses the native People API and encrypted OAuth vault token', async () => {
+  const runtimeEnv = env();
+  const runtime = createGoogleOAuthRuntime({ env: runtimeEnv });
+  await runtime.vaults.tokenVault.put({
+    owner: 'adrien',
+    connector_id: 'google-contacts',
+    token_set: {
+      access_token: 'contacts-live-probe-token',
+      refresh_token: null,
+      token_type: 'Bearer',
+      scopes: ['https://www.googleapis.com/auth/contacts.readonly'],
+      expires_at: Date.now() + 300_000,
+    },
+  });
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init = {}) => {
+    calls.push({ url: String(url), init });
+    if (String(url).startsWith('https://people.googleapis.com/v1/people/me/connections?')) {
+      return Response.json({ connections: [{ resourceName: 'people/c1' }] });
+    }
+    throw new Error('UNEXPECTED_PEOPLE_API_PROBE:' + String(url));
+  };
+  try {
+    const response = await call('/api/gen2/connections/google/test', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ connector_id: 'google-contacts' }),
+    }, runtimeEnv);
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.ok, true);
+    assert.equal(result.connector_id, 'google-contacts');
+    assert.equal(result.provider, 'google');
+    assert.equal(result.live_probe, true);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].init.headers.authorization, 'Bearer contacts-live-probe-token');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Google Contacts live probe failures identify read-only consent and redact provider details', () => {
+  const disabled = classifyOAuthProbeFailure({
+    provider: 'google',
+    connectorId: 'google-contacts',
+    status: 403,
+    body: { error: { message: 'People API has not been used in project 999 before or it is disabled.' } },
+  });
+  assert.deepEqual(disabled, {
+    code: 'GOOGLE_CONTACTS_API_NOT_ENABLED',
+    status: 409,
+    upstream_status: 403,
+    action_required: 'ENABLE_GOOGLE_PEOPLE_API',
+  });
+  const scope = classifyOAuthProbeFailure({
+    provider: 'google',
+    connectorId: 'google-contacts',
+    status: 403,
+    body: { error: { message: 'Request had insufficient authentication scopes.' } },
+  });
+  assert.equal(scope.code, 'GOOGLE_CONTACTS_RECONSENT_REQUIRED');
+  assert.equal(scope.action_required, 'RECONNECT_GOOGLE_WITH_CONTACTS_SCOPE');
+  assert.equal(JSON.stringify(disabled).includes('project 999'), false);
+  assert.equal(JSON.stringify(scope).includes('Request had'), false);
+});
 
 test('retired direct-mail provider surface is absent', async () => {
   const runtimeEnv = env();
