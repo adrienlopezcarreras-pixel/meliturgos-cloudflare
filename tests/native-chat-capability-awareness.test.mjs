@@ -240,3 +240,24 @@ test('direct tool discovery never scans health of all unrelated connectors', asy
   assert.equal(manifest[0].id,'echo');
   assert.equal(manifest[0].tested_now,false);
 });
+
+test('native chat preserves Outlook unread intent with and without search terms', () => {
+  for (const phrase of ['Regarde mes mails non lus Outlook', 'Liste mes messages non-lus Outlook', 'Liste mes messages unread Outlook']) {
+    assert.deepEqual(inferConnectedDataCapability(phrase),
+      { id: 'outlook.messages.search', input: { unread_only: true, limit: 20 } });
+  }
+  assert.deepEqual(inferConnectedDataCapability('Cherche facture dans mes mails non lus Outlook'),
+    { id: 'outlook.messages.search', input: { query: 'facture', unread_only: true, limit: 20 } });
+});
+
+test('native chat factual fallback explicitly identifies partial connected results without copying private data', () => {
+  const summary = connectorReadsFactualAnswer([
+    { capability: 'outlook.messages.search', status: 'SUCCEEDED', result: { has_more: true, messages: [{ subject: 'PRIVATE_FIXTURE' }] } },
+    { capability: 'drive.files.search', status: 'SUCCEEDED', result: { incomplete_search: true } },
+    { capability: 'drive.files.read', status: 'SUCCEEDED', result: { content_truncated: true } },
+    { capability: 'contacts.list', status: 'SUCCEEDED', result: { count: 0 } },
+  ]);
+  assert.equal((summary.match(/résultats partiels/g) || []).length, 3);
+  assert.match(summary, /contacts\.list : exécuté$/);
+  assert.doesNotMatch(summary, /PRIVATE_FIXTURE/);
+});
