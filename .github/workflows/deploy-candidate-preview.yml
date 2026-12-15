@@ -1775,13 +1775,44 @@ jobs:
         if: ${{ always() && steps.preview_autonomy_proof.outputs.enabled == 'true' && steps.preview_autonomy_proof.outcome != 'skipped' }}
         shell: bash
         run: |
+          set -euo pipefail
           BASE_URL="https://meliturgos-preview.adrien-lopezcarreras.workers.dev"
-          curl --show-error --silent --max-time 30 \
-            --header "Authorization: Bearer ${MEL_PREVIEW_PASSWORD}" \
+          AUTH="Authorization: Bearer ${MEL_PREVIEW_PASSWORD}"
+          STATE_FILE="$(mktemp)"
+          trap 'rm -f "$STATE_FILE"' EXIT
+          read_pause_state() {
+            curl --fail --show-error --silent --max-time 30 \
+              --header "$AUTH" \
+              --output "$STATE_FILE" \
+              "$BASE_URL/api/gen2/autonomy/state?view=launch"
+            node - "$STATE_FILE" <<'NODE'
+          const fs=require('fs');
+          const d=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
+          if(d?.ok!==true||d.runtime_configuration?.deployed_sha!==process.env.GITHUB_SHA)
+            throw new Error('PREVIEW_PAUSE_SHA_UNVERIFIED');
+          if(typeof d.control?.paused!=='boolean') throw new Error('PREVIEW_PAUSE_STATE_UNVERIFIED');
+          console.log(d.control.paused?'paused':'active');
+          NODE
+          }
+          BEFORE="$(read_pause_state)"
+          if [ "$BEFORE" = "paused" ]; then
+            echo "PREVIEW_PAUSE_ALREADY_VERIFIED"
+            exit 0
+          fi
+          # A lost POST response is ambiguous. Never retry a mutation; read state.
+          PAUSE_EXIT=0
+          curl --fail --show-error --silent --max-time 30 \
+            --header "$AUTH" \
             --header "content-type: application/json" \
             --data '{"reason":"preview-proof-complete"}' \
-            "$BASE_URL/api/gen2/autonomy/pause" \
-            > /dev/null || true
+            --output /dev/null \
+            "$BASE_URL/api/gen2/autonomy/pause" || PAUSE_EXIT=$?
+          AFTER="$(read_pause_state)"
+          if [ "$AFTER" != "paused" ]; then
+            echo "PREVIEW_PAUSE_NOT_VERIFIED (curl exit ${PAUSE_EXIT})"
+            exit 22
+          fi
+          echo "PREVIEW_PAUSE_VERIFIED (curl exit ${PAUSE_EXIT})"
 
       - name: Verify production still responds
         shell: bash
