@@ -1,0 +1,275 @@
+name: gen2-38-capabilitybus-live-proof
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/gen2-38-capabilitybus-live-proof.yml'
+      - 'src/devices/mel-capability-mcp-integration.js'
+      - 'src/devices/mel-capability-mcp-oauth.js'
+      - 'tests/mel-capability-mcp-integration.test.mjs'
+      - 'tests/companion-auth-consent-scopes.test.mjs'
+      - 'tests/companion-auth-github-owner.test.mjs'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gen2-38-capabilitybus-live-proof
+  cancel-in-progress: false
+
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install exact lockfile
+        run: npm ci
+      - name: Qualify CapabilityBus owner OAuth contracts
+        run: |
+          node --test \
+            tests/mel-capability-mcp-integration.test.mjs \
+            tests/companion-auth-consent-scopes.test.mjs \
+            tests/companion-auth-github-owner.test.mjs \
+            tests/companion-auth-github-ready.test.mjs
+
+  production-proof:
+    needs: contract
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install exact lockfile
+        run: npm ci
+      - name: Read OAuth Worker secret names only
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_ACTOR" = "$GITHUB_REPOSITORY_OWNER"
+          test -n "$CLOUDFLARE_API_TOKEN"
+          test -n "$CLOUDFLARE_ACCOUNT_ID"
+          npx wrangler secret list --name mel-companion-auth --format json > auth-secrets.raw.json
+      - name: Read live Worker binding names and safe flags
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          const account = encodeURIComponent(process.env.CLOUDFLARE_ACCOUNT_ID);
+          const token = process.env.CLOUDFLARE_API_TOKEN;
+          async function read(script) {
+            const url = 'https://api.cloudflare.com/client/v4/accounts/' + account +
+              '/workers/scripts/' + encodeURIComponent(script) + '/settings';
+            const response = await fetch(url, {
+              method: 'GET', redirect: 'error',
+              headers: { authorization: 'Bearer ' + token },
+              signal: AbortSignal.timeout(20000),
+            });
+            if (!response.ok) throw new Error('CLOUDFLARE_SETTINGS_READ_FAILED');
+            const payload = await response.json();
+            if (payload?.success !== true || !Array.isArray(payload.result?.bindings)) {
+              throw new Error('CLOUDFLARE_SETTINGS_SHAPE_INVALID');
+            }
+            return new Map(payload.result.bindings.filter(x => x?.name).map(x => [String(x.name), x]));
+          }
+          function describe(bindings, keys) {
+            return Object.fromEntries(keys.map(name => {
+              const b = bindings.get(name);
+              const text = typeof b?.text === 'string' ? b.text : '';
+              return [name, {
+                present: Boolean(b),
+                type: b?.type || null,
+                enabled: text === 'true' ? true : text === 'false' ? false : null,
+                expected_value_matches: name === 'MCP_OAUTH_ISSUER'
+                  ? text === 'https://mel-companion-auth.adrien-lopezcarreras.workers.dev'
+                  : name === 'MEL_CAPABILITY_MCP_RESOURCE_URL'
+                    ? text === 'https://meliturgos.adrien-lopezcarreras.workers.dev/mcp/capabilities'
+                    : null,
+                placeholder: /^(?:REPLACE_WITH|0000000000000000)/.test(text),
+                service_matches: name === 'AUTH_SERVER' ? b?.type === 'service' && b?.service === 'mel-companion-auth' : null,
+                kv_present: name === 'OAUTH_KV' ? b?.type === 'kv_namespace' : null,
+              }];
+            }));
+          }
+          const resource = await read('meliturgos');
+          const auth = await read('mel-companion-auth');
+          const output = {
+            resource: describe(resource, [
+              'MEL_CAPABILITY_MCP_ENABLED',
+              'MEL_CAPABILITY_MCP_HTTP_ENABLED',
+              'MEL_CAPABILITY_MCP_OAUTH_ENABLED',
+              'MEL_CAPABILITY_MCP_RESOURCE_URL',
+              'MCP_OAUTH_ISSUER',
+              'MCP_OAUTH_OWNER_SUB',
+              'MCP_OAUTH_VALIDATION_MODE',
+              'AUTH_SERVER',
+              'COMPANION_MCP_HTTP_ENABLED',
+              'COMPANION_MCP_DESKTOP_ENABLED',
+            ]),
+            auth: describe(auth, [
+              'GITHUB_OAUTH_ENABLED',
+              'GITHUB_OAUTH_CLIENT_ID',
+              'GITHUB_OWNER_USER_ID',
+              'GITHUB_OAUTH_REDIRECT_URI',
+              'MEL_CAPABILITY_MCP_OAUTH_ENABLED',
+              'MCP_OAUTH_ISSUER',
+              'COMPANION_MCP_POWERSHELL_ENABLED',
+              'COMPANION_MCP_DESKTOP_ENABLED',
+              'OAUTH_KV',
+            ]),
+          };
+          fs.writeFileSync('worker-binding-proof.json', JSON.stringify(output));
+          const safe = Object.fromEntries(Object.entries(output).map(([worker, rows]) => [
+            worker, Object.fromEntries(Object.entries(rows).map(([name, row]) => [name, {
+              present: row.present, type: row.type, enabled: row.enabled,
+              expected_value_matches: row.expected_value_matches,
+              placeholder: row.placeholder, service_matches: row.service_matches,
+              kv_present: row.kv_present,
+            }]))
+          ]));
+          console.log(JSON.stringify(safe, null, 2));
+          NODE
+      - name: Read public OAuth discovery metadata only
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          const issuer = 'https://mel-companion-auth.adrien-lopezcarreras.workers.dev';
+          const resource = 'https://meliturgos.adrien-lopezcarreras.workers.dev';
+          async function read(url) {
+            try {
+              const response = await fetch(url, {
+                method: 'GET', redirect: 'error',
+                headers: { accept: 'application/json' },
+                signal: AbortSignal.timeout(12000),
+              });
+              let scopes = [];
+              if (response.ok) {
+                try { const json = await response.json(); scopes = Array.isArray(json?.scopes_supported) ? json.scopes_supported : []; }
+                catch {}
+              } else {
+                await response.body?.cancel();
+              }
+              return { http: response.status, capability_scope: scopes.includes('mel:capabilities:full'), status_scope: scopes.includes('companion:status') };
+            } catch {
+              return { http: 0, capability_scope: false, status_scope: false };
+            }
+          }
+          const result = {
+            issuer: await read(issuer + '/.well-known/oauth-authorization-server'),
+            capability_resource: await read(resource + '/.well-known/oauth-protected-resource/mcp/capabilities'),
+          };
+          fs.writeFileSync('oauth-discovery-proof.json', JSON.stringify(result));
+          console.log(JSON.stringify(result, null, 2));
+          NODE
+      - name: Build sanitized CapabilityBus readiness proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import { readFileSync, writeFileSync } from 'node:fs';
+          const bindings = JSON.parse(readFileSync('worker-binding-proof.json', 'utf8'));
+          const discovery = JSON.parse(readFileSync('oauth-discovery-proof.json', 'utf8'));
+          const secretsRaw = JSON.parse(readFileSync('auth-secrets.raw.json', 'utf8'));
+          const secretRows = Array.isArray(secretsRaw) ? secretsRaw : (secretsRaw?.secrets || secretsRaw?.result || []);
+          const secretNames = new Set(secretRows.map(x => typeof x === 'string' ? x : x?.name || x?.key).filter(Boolean).map(String));
+          const r = bindings.resource || {};
+          const a = bindings.auth || {};
+          const present = (object, name) => object?.[name]?.present === true;
+          const enabled = (object, name) => object?.[name]?.enabled === true;
+          const appReady = present(a,'GITHUB_OAUTH_CLIENT_ID') &&
+            !a.GITHUB_OAUTH_CLIENT_ID.placeholder &&
+            secretNames.has('GITHUB_OAUTH_CLIENT_SECRET') &&
+            present(a,'GITHUB_OWNER_USER_ID') && !a.GITHUB_OWNER_USER_ID.placeholder;
+          const issuerReady = enabled(a,'GITHUB_OAUTH_ENABLED') &&
+            enabled(a,'MEL_CAPABILITY_MCP_OAUTH_ENABLED') &&
+            discovery.issuer?.capability_scope === true;
+          const resourceReady = enabled(r,'MEL_CAPABILITY_MCP_ENABLED') &&
+            enabled(r,'MEL_CAPABILITY_MCP_HTTP_ENABLED') &&
+            enabled(r,'MEL_CAPABILITY_MCP_OAUTH_ENABLED') &&
+            r.AUTH_SERVER?.service_matches === true &&
+            r.MEL_CAPABILITY_MCP_RESOURCE_URL?.expected_value_matches === true &&
+            r.MCP_OAUTH_ISSUER?.expected_value_matches === true;
+          const consentReady = discovery.capability_resource?.http === 200 &&
+            discovery.capability_resource?.capability_scope === true;
+          const status = !appReady ? 'BLOCKED_OWNER_OAUTH_APP_CREDENTIALS'
+            : !issuerReady ? 'BLOCKED_ISSUER_SCOPE_OR_FLAG'
+            : !resourceReady ? 'BLOCKED_RESOURCE_FLAGS_OR_BINDING'
+            : !consentReady ? 'BLOCKED_RESOURCE_DISCOVERY'
+            : 'READY_FOR_FRESH_OWNER_CONSENT';
+          const proof = {
+            schema: 'mel.gen2-38-capabilitybus-live-proof/v1',
+            source_sha: process.env.GITHUB_SHA || null,
+            status,
+            app_credentials_ready: appReady,
+            issuer_scope_and_flags_ready: issuerReady,
+            resource_flags_and_binding_ready: resourceReady,
+            public_resource_discovery_ready: consentReady,
+            issuer_discovery: discovery.issuer,
+            capability_resource_discovery: discovery.capability_resource,
+            companion_powershell_scope_preserved: enabled(a,'COMPANION_MCP_POWERSHELL_ENABLED'),
+            companion_desktop_scope_preserved: enabled(a,'COMPANION_MCP_DESKTOP_ENABLED'),
+            oauth_kv_binding_present: present(a,'OAUTH_KV'),
+            rules: {
+              secret_values_exposed: false,
+              token_values_exposed: false,
+              mutation_performed: false,
+              consent_started: false,
+              activation_approved: false,
+              execution_verified: false,
+              pipedream_called: false,
+            },
+          };
+          writeFileSync('gen2-38-capabilitybus-live-proof.json', JSON.stringify(proof, null, 2));
+          console.log(JSON.stringify(proof, null, 2));
+          const summary = process.env.GITHUB_STEP_SUMMARY;
+          if (summary) {
+            const lines = [
+              '### MEL CapabilityBus live readiness',
+              '',
+              `- Status: **${status}**`,
+              `- OAuth application credentials ready: ${appReady}`,
+              `- Issuer scope and flags ready: ${issuerReady}`,
+              `- Resource flags and service binding ready: ${resourceReady}`,
+              `- Public resource discovery ready: ${consentReady}`,
+              '- Secret/token values exposed: false',
+              '- Mutation or consent started: false',
+              '- Pipedream called: false',
+              '',
+            ];
+            fs.appendFileSync(summary, lines.join('\n'));
+          }
+          NODE
+      - name: Upload sanitized proof
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gen2-38-capabilitybus-live-proof-${{ github.sha }}
+          path: gen2-38-capabilitybus-live-proof.json
+          if-no-files-found: error
+          retention-days: 14
