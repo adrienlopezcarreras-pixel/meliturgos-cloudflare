@@ -938,6 +938,11 @@ export function deterministicToolReceipts(toolResults = []) {
     const id = String(row.capability);
     if (row.status === 'QUEUED') return 'Compétence ' + id + ' mise en attente : exécution non confirmée.';
     if (row.status === 'SUCCEEDED') {
+      // Multi-connector receipts preserve status without copying private records into the transcript.
+      if (rows.length > 1) {
+        const partial = row.result?.has_more === true || row.result?.incomplete_search === true || row.result?.content_truncated === true;
+        return 'Compétence ' + id + ' exécutée et vérifiée par le bus.' + (partial ? ' Résultats partiels.' : '');
+      }
       const data = JSON.stringify(row.result ?? null);
       return 'Compétence ' + id + ' exécutée et vérifiée par le bus. Résultat :\n'
         + data.slice(0, 7000) + (data.length > 7000 ? '\n[Résultat abrégé, données structurées dans tool_results]' : '');
