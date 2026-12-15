@@ -4263,6 +4263,71 @@ internal static class ViaImmediateListenerAdmission
     }
 }
 
+// A retained, synchronous host session. The existing engine owns the lane,
+// current scope predicate and dispatch implementation. This class creates no
+// worker, execution grant, signing key or automatic production registration.
+internal sealed class ViaImmediatePreparedListener : IDisposable
+{
+    readonly ViaLocalImmediateActionSequenceGuard sequence=new ViaLocalImmediateActionSequenceGuard();
+    readonly Func<ViaLocalImmediateActionRequestV2,bool> matches;
+    readonly Func<bool> scopeCurrent;
+    readonly WaitHandle stop;
+    readonly string sid,client,native,engine;
+    readonly int session,ownerThread;
+    bool closed,serving;
+    internal ViaImmediatePreparedListener(string[] fields,string nonce,long revision,
+        WaitHandle stop,Func<bool> scopeCurrent,string sid,int session,string client,string native,string engine)
+    {
+        if(stop==null||scopeCurrent==null||stop.WaitOne(0)||!scopeCurrent())
+            throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_SCOPE");
+        var pair=ViaLocalOnDemandActivation.ParseEngineFields(fields,nonce);
+        if(pair.Item1.Session!=session||pair.Item2.ClientHash!=client||
+            pair.Item2.NativeHash!=native||pair.Item2.EngineHash!=engine||
+            String.IsNullOrEmpty(sid))
+            throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_HOST_BINDING");
+        matches=ViaImmediateListenerAdmission.BindPrepared(fields,nonce,revision);
+        this.stop=stop;this.scopeCurrent=scopeCurrent;this.sid=sid;this.session=session;
+        this.client=client;this.native=native;this.engine=engine;
+        ownerThread=Thread.CurrentThread.ManagedThreadId;
+    }
+    void RequireOwner()
+    {
+        if(Thread.CurrentThread.ManagedThreadId!=ownerThread)
+            throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_HOST_THREAD");
+    }
+    internal void ServeNext(Action<ViaImmediateAuthenticatedConnection,ViaLocalImmediateActionSequenceGuard> dispatch)
+    {
+        RequireOwner();
+        if(closed||serving||dispatch==null||sequence.CurrentPhase=="AFTER")
+            throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_HOST_STATE");
+        serving=true;
+        try {
+            if(stop.WaitOne(0)||!scopeCurrent())
+                throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_SCOPE");
+            string prefix=@"\\.\pipe\";
+            string fullName=ViaLocalImmediateActionRequestV2.PipeName;
+            if(!fullName.StartsWith(prefix,StringComparison.Ordinal))
+                throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_PIPE_NAME");
+            using(var pipe=ViaLocalStatusIpc.OpenProtectedPipe(fullName.Substring(prefix.Length),sid))
+            using(var connection=ViaImmediateListenerAdmission.AcceptOne(pipe,stop,
+                ()=>!closed&&scopeCurrent(),sequence,matches,sid,session,client,native,engine)) {
+                if(!connection.PeerStillMatches()||stop.WaitOne(0)||closed||!scopeCurrent())
+                    throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_SCOPE");
+                dispatch(connection,sequence);
+                if(!connection.DeliveryCompleted)
+                    throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_NO_COMPLETED_DELIVERY");
+            }
+            if(sequence.CurrentPhase=="AFTER")closed=true;
+        } catch {closed=true;throw;}
+        finally {serving=false;}
+    }
+    public void Dispose()
+    {
+        RequireOwner();
+        closed=true;
+    }
+}
+
 // One authenticated local connection and at most one response delivery.
 // The attended host supplies the exact approved scope, phase and public
 // pins. This class does not start a listener, dispatch an action or sign.
@@ -4277,6 +4342,8 @@ internal sealed class ViaImmediateAuthenticatedConnection : IDisposable
     readonly ViaLocalImmediateActionRequestV2 request;
     readonly Func<bool> scopeCurrent;
     int responseAttempted;
+    bool deliveryCompleted;
+    internal bool DeliveryCompleted {get{return deliveryCompleted;}}
     ViaImmediateAuthenticatedConnection(System.IO.Pipes.NamedPipeServerStream pipe,
         Stopwatch clock,Process peer,string sid,int session,string client,ViaLocalImmediateActionRequestV2 request,
         Func<bool> scopeCurrent)
@@ -4327,6 +4394,7 @@ internal sealed class ViaImmediateAuthenticatedConnection : IDisposable
         var close=pipe.BeginRead(extra,0,1,null,null);
         ViaLocalStatusIpc.WaitPreviewIo(close,clock);
         if(pipe.EndRead(close)!=0)throw new InvalidDataException("IMMEDIATE_V2_RESPONSE_EXTRA_FRAME");
+        deliveryCompleted=true;
     }
     public void Dispose()
     { try {pipe.Dispose();}finally{peer.Dispose();} }
