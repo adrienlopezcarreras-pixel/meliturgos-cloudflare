@@ -2213,6 +2213,22 @@ internal static class ViaLocalImmediateResponseFrame
         for(int i=0;i<count;i++)bytes[i]=Byte.Parse(value.Substring(i*2,2),NumberStyles.HexNumber,Inv);
         return bytes;
     }
+    // Validate both independently approved P-256 public keys before any
+    // producer callback, not just the key selected by the response phase.
+    internal static void RequireApprovedPins(string receiptX,string receiptY,
+        string attestationX,string attestationY,long lastRevision)
+    {
+        Require(lastRevision>=0&&(receiptX!=attestationX||receiptY!=attestationY));
+        foreach(var pair in new[]{new[]{receiptX,receiptY},new[]{attestationX,attestationY}}) {
+            byte[] x=HexBytes(pair[0],32),y=HexBytes(pair[1],32);
+            byte[] blob=new byte[72];
+            Buffer.BlockCopy(BitConverter.GetBytes(0x31534345U),0,blob,0,4);
+            Buffer.BlockCopy(BitConverter.GetBytes(32),0,blob,4,4);
+            Buffer.BlockCopy(x,0,blob,8,32);Buffer.BlockCopy(y,0,blob,40,32);
+            using(var pub=CngKey.Import(blob,CngKeyBlobFormat.EccPublicBlob))
+            using(var verifier=new ECDsaCng(pub)) Require(verifier.KeySize==256);
+        }
+    }
     static long Number(string s)
     {
         long n;Require(Int64.TryParse(s,NumberStyles.None,Inv,out n)&&n>=0&&n.ToString(Inv)==s);
