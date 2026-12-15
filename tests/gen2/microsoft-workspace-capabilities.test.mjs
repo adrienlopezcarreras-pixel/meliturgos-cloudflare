@@ -299,3 +299,37 @@ test('native Outlook keyword unread search does not claim a complete empty resul
   assert.equal(result.count, 0);
   assert.equal(result.has_more, true);
 });
+
+test('Graph object reads reject missing and mismatched resource identities', async () => {
+  for (const [id, input, permission, code] of [
+    ['outlook.messages.read', { message_id: 'target' }, 'microsoft.mail.read', 'OUTLOOK_READ_FAILED_INVALID_RESPONSE'],
+    ['onedrive.files.read', { file_id: 'target' }, 'microsoft.files.read', 'ONEDRIVE_READ_FAILED_INVALID_RESPONSE'],
+  ]) {
+    for (const body of [null, [], {}, { id: '' }, { id: 'different' }]) {
+      const { bus: runtime } = bus(async () => json(body));
+      await assert.rejects(() => runtime.execute(id, input, { ...OWNER, permissions: [permission] }),
+        error => error?.code === code && error.retryable === true && error.action_may_have_run === false);
+    }
+    const { bus: runtime } = bus(async () => json({ id: 'target' }));
+    assert.equal((await runtime.execute(id, input, { ...OWNER, permissions: [permission] })).provider, 'microsoft-graph');
+  }
+});
+
+test('Graph malformed mutation receipts preserve uncertainty and never suggest retry', async () => {
+  for (const [id, input, permission, code] of [
+    ['outlook.messages.move', { message_id: 'target', destination_id: 'folder' }, 'microsoft.mail.move', 'OUTLOOK_MOVE_FAILED_INVALID_RESPONSE'],
+    ['onedrive.files.write', { path: 'notes.txt', content: 'fixture' }, 'microsoft.files.write', 'ONEDRIVE_WRITE_FAILED_INVALID_RESPONSE'],
+  ]) {
+    for (const response of [
+      () => json(null), () => json({}), () => json({ id: '' }),
+      () => new Response(null, { status: 204 }), () => new Response('invalid json'),
+    ]) {
+      let calls = 0;
+      const { bus: runtime } = bus(async () => { calls++; return response(); });
+      await assert.rejects(() => runtime.execute(id, input, {
+        ...OWNER, permissions: [permission], approvedCapabilities: [id],
+      }), error => error?.code === code && error.retryable === false && error.action_may_have_run === true);
+      assert.equal(calls, 1);
+    }
+  }
+});
