@@ -17,7 +17,9 @@ function fixture(marker, key, failContinuation=false) {
     fetchImpl:async url=>{
       const value=String(url);
       if(!value.includes(marker)) return Response.json({id:'metadata',payload:{headers:[]}});
-      const cursor=new URL(value).searchParams.get('pageToken');
+      const params=new URL(value).searchParams;
+      if(marker==='/users/@me/lists?' && params.get('maxResults')==='1' && !params.has('pageToken')) return Response.json({items:[]});
+      const cursor=params.get('pageToken');
       calls.push(cursor);
       if(cursor && failContinuation) return new Response(null,{status:503});
       return Response.json({[key==='messages'?'messages':'items']: [{id:cursor?'second':'first'}],
@@ -30,10 +32,10 @@ function fixture(marker, key, failContinuation=false) {
 test('native Google reads expose and forward exact provider continuation tokens', async()=>{
   for(const [id,input,permission,key,marker] of cases){
     const f=fixture(marker,key), ctx={owner:'adrien',permissions:[permission]};
-    const first=await f.bus.execute(id,{...input,limit:1},ctx);
+    const first=await f.bus.execute(id,{...input,limit:2},ctx);
     assert.equal(first.next_page_token,'opaque+/= token');
     assert.equal(first.has_more,true);
-    const second=await f.bus.execute(id,{...input,limit:1,page_token:first.next_page_token},ctx);
+    const second=await f.bus.execute(id,{...input,limit:2,page_token:first.next_page_token},ctx);
     assert.equal(second[key][0].id,'second');
     assert.equal(second.next_page_token,'');
     assert.equal(second.has_more,false);
