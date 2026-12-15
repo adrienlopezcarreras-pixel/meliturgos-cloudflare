@@ -211,3 +211,39 @@ test('Outlook send uses a validated native recipient and exact owner approval', 
   assert.equal(payload.message.toRecipients[0].emailAddress.address, 'target@example.test');
   assert.equal(payload.message.body.content, 'line 1\nline 2\n');
 });
+
+test('native Graph collection capabilities reject malformed successful pages', async () => {
+  const cases = [
+    ['outlook.messages.search', {}, 'microsoft.mail.read', 'OUTLOOK_SEARCH_FAILED_INVALID_RESPONSE'],
+    ['onedrive.files.list', {}, 'microsoft.files.read', 'ONEDRIVE_LIST_FAILED_INVALID_RESPONSE'],
+    ['onedrive.files.search', { query: 'Budget' }, 'microsoft.files.read', 'ONEDRIVE_SEARCH_FAILED_INVALID_RESPONSE'],
+  ];
+  for (const [id, input, permission, code] of cases) {
+    for (const body of [null, {}, { value: null }, { value: {} }, { value: [null] }, { value: [42] }]) {
+      const { bus: runtime } = bus(async () => json(body));
+      await assert.rejects(() => runtime.execute(id, input, { ...OWNER, permissions: [permission] }),
+        error => error?.code === code);
+    }
+  }
+});
+
+test('native Graph collection capabilities accurately mark bounded and incomplete pages', async () => {
+  const cases = [
+    ['outlook.messages.search', 'messages', {}, 'microsoft.mail.read'],
+    ['onedrive.files.list', 'files', {}, 'microsoft.files.read'],
+    ['onedrive.files.search', 'files', { query: 'Budget' }, 'microsoft.files.read'],
+  ];
+  for (const [id, key, input, permission] of cases) {
+    for (const [body, count, hasMore] of [
+      [{ value: [] }, 0, false],
+      [{ value: [{ id: 'one' }, { id: 'two' }] }, 1, true],
+      [{ value: [{ id: 'one' }], '@odata.nextLink': 'https://graph.microsoft.com/v1.0/next' }, 1, true],
+    ]) {
+      const { bus: runtime } = bus(async () => json(body));
+      const result = await runtime.execute(id, { ...input, limit: 1 }, { ...OWNER, permissions: [permission] });
+      assert.equal(result[key].length, count);
+      assert.equal(result.count, count);
+      assert.equal(result.has_more, hasMore);
+    }
+  }
+});
