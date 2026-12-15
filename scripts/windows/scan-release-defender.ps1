@@ -156,35 +156,10 @@ if ($stageExclusions.Count -gt 0 -or $archiveExclusions.Count -gt 0) {
     throw 'WINDOWS_DEFENDER_RELEASE_PATH_EXCLUDED'
 }
 
-# Hosted runners may have real-time monitoring disabled by their image defaults.
-# Re-enable protection (never disable or exclude the release payload), then
-# verify the actual Defender state. If policy/tamper protection blocks this,
-# retain the fail-closed behavior and emit diagnostics for the runner image.
-$enableProtectionError = $null
-try {
-    Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction Stop
-} catch {
-    $enableProtectionError = $_.Exception.Message
-}
-$protectionDeadline = [DateTime]::UtcNow.AddSeconds(30)
-do {
-    $before = Get-MpComputerStatus -ErrorAction Stop
-    $protectionState = [ordered]@{
-        AMServiceEnabled = [bool]$before.AMServiceEnabled
-        AntivirusEnabled = [bool]$before.AntivirusEnabled
-        AntispywareEnabled = [bool]$before.AntispywareEnabled
-        RealTimeProtectionEnabled = [bool]$before.RealTimeProtectionEnabled
-        OnAccessProtectionEnabled = [bool]$before.OnAccessProtectionEnabled
-        SetRealtimeProtectionError = $enableProtectionError
-    }
-    $protectionReady = $before.AMServiceEnabled -eq $true -and
-        $before.AntivirusEnabled -eq $true -and $before.AntispywareEnabled -eq $true -and
-        $before.RealTimeProtectionEnabled -eq $true -and $before.OnAccessProtectionEnabled -eq $true
-    if ($protectionReady) { break }
-    Start-Sleep -Seconds 2
-} while ([DateTime]::UtcNow -lt $protectionDeadline)
-Write-Host ('WINDOWS_DEFENDER_PROTECTION_STATE:' + (ConvertTo-Json -Compress -InputObject $protectionState))
-if (-not $protectionReady) {
+$before = Get-MpComputerStatus -ErrorAction Stop
+if ($before.AMServiceEnabled -ne $true -or $before.AntivirusEnabled -ne $true -or
+    $before.AntispywareEnabled -ne $true -or $before.RealTimeProtectionEnabled -ne $true -or
+    $before.OnAccessProtectionEnabled -ne $true) {
     throw 'WINDOWS_DEFENDER_PROTECTION_NOT_FULLY_ENABLED'
 }
 
