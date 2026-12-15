@@ -1087,7 +1087,20 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
         current.ownerControlVersion !== admission.ownerControlVersion)
       return blocked(current.allowed?'MAX2_PRETEACHER_AUTHORITY_CHANGED':current.code);
     runtimeSignal?.throwIfAborted();
-    const verification = await executeRuntimeRecertification(env,scoped,job);
+    const verification = await executeRuntimeRecertification(env,scoped,job,{
+      // Diagnostic recipes must not construct or call Workers AI. A throwing
+      // AI binding is absence, not a failed software receipt.
+      createRuntime: async ({env:runtimeEnv}) => {
+        const {createGen2Runtime} = await import('../core/orchestrator/gen2-runtime.js');
+        const isolated = new Proxy(runtimeEnv, {
+          get(target, prop, receiver) {
+            if (prop === 'AI' || prop === 'MEL_CLOUD_AI') return undefined;
+            return Reflect.get(target, prop, receiver);
+          },
+        });
+        return createGen2Runtime({env:isolated});
+      },
+    });
     const verified=verification.status==='VERIFIED';
     const after=await supervisor.state();
     return {ok:true,advanced:verified,job:verification.job,
