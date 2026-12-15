@@ -526,3 +526,24 @@ test('Windows release requires an up-to-date Defender scan of the exact stage an
   assert.equal((workflow.match(/scripts\/windows\/scan-release-defender\.ps1/g) || []).length, 3);
   assert.equal((workflow.match(/name: Scan exact Windows release with operational Defender/g) || []).length, 1);
 });
+
+
+test('Defender release scanner retries only transient provider-load failures without weakening its gates', async () => {
+  const scanner = await read('scripts/windows/scan-release-defender.ps1');
+  const start = scanner.indexOf('function Get-DefenderComputerStatus');
+  const end = scanner.indexOf('function Get-FileInventory', start);
+  assert.ok(start >= 0 && end > start, 'bounded Defender status reader must be present');
+  const reader = scanner.slice(start, end);
+  assert.match(reader, /for \(\$attempt = 1; \$attempt -le 10; \$attempt\+\+\)/);
+  assert.match(reader, /provider load failure\|0x80041013/);
+  assert.match(reader, /WINDOWS_DEFENDER_STATUS_PROVIDER_UNAVAILABLE/);
+  assert.match(reader, /Start-Sleep -Seconds 2/);
+  assert.equal((reader.match(/return Get-MpComputerStatus -ErrorAction Stop/g) || []).length, 1);
+  assert.doesNotMatch(scanner.replace(reader, ''), /Get-MpComputerStatus -ErrorAction Stop/,
+    'all Defender status snapshots must use the bounded reader');
+  assert.match(scanner, /\$before = Get-DefenderComputerStatus/);
+  assert.match(scanner, /\$status = Get-DefenderComputerStatus/);
+  assert.match(scanner, /WINDOWS_DEFENDER_SIGNATURE_UPDATE_FAILED_AND_SIGNATURE_NOT_CURRENT/);
+  assert.match(scanner, /WINDOWS_DEFENDER_SIGNATURE_OR_PROTECTION_NOT_CURRENT/);
+  assert.match(scanner, /WINDOWS_DEFENDER_RELEASE_SCAN_PASS/);
+});
