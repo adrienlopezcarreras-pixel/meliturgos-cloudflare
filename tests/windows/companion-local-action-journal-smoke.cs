@@ -951,7 +951,13 @@ internal static class ViaLocalActionJournalSmoke
                     Reject(()=>OpenProducerStoreFixture(producerDir,lane,producerDevice,H('1'),H('2'),held),
                         "PRODUCER_IDENTITY_EXTRA_ACL_PRINCIPAL_REFUSED");
                     Check(aclBefore==Snapshot(producerDir),"PRODUCER_IDENTITY_ACL_REFUSAL_NO_WRITE");
-                } finally { File.SetAccessControl(identityPath,originalAcl); }
+                } finally {
+                    // Mark Access modified explicitly: a freshly read FileSecurity
+                    // object otherwise need not persist its unchanged sections.
+                    originalAcl.SetSecurityDescriptorBinaryForm(originalAcl.GetSecurityDescriptorBinaryForm(),
+                        AccessControlSections.Access);
+                    File.SetAccessControl(identityPath,originalAcl);
+                }
                 Check(OpenProducerStoreFixture(producerDir,lane,producerDevice,H('1'),H('2'),held).NextRevision(held)==1,
                     "PRODUCER_IDENTITY_RESTORED_FIXTURE_ACL_OPENS");
                 Reject(()=>OpenProducerStoreFixture(producerDir,lane,"different-device",H('1'),H('2'),held),
