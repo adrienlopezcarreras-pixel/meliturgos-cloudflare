@@ -490,14 +490,17 @@ test('Windows release requires an up-to-date Defender scan of the exact stage an
     'Defender must scan the final package after provenance checks and before artifact upload');
   assert.match(workflow.slice(scanStep, uploadStep), /scripts\/windows\/scan-release-defender\.ps1/);
   assert.match(workflow.slice(scanStep, uploadStep), /RequireAuthenticode/);
-  assert.match(workflow.slice(scanStep, uploadStep), /\\$env:LOCALAPPDATA/);
-  assert.match(workflow.slice(scanStep, uploadStep), /WINDOWS_DEFENDER_SCAN_COPY_ON_EXCLUDED_DRIVE/);
-  assert.match(workflow.slice(scanStep, uploadStep), /WINDOWS_DEFENDER_SCAN_COPY_IDENTITY_MISMATCH/);
-  assert.match(workflow.slice(scanStep, uploadStep), /WINDOWS_DEFENDER_SCAN_COPY_DRIFT/);
-  assert.match(workflow.slice(scanStep, uploadStep), /Copy-Item -LiteralPath \\$stageSource -Destination \\$scanStage -Recurse/);
-  assert.match(workflow.slice(scanStep, uploadStep), /Copy-Item -LiteralPath \\$archiveSource -Destination \\$scanArchive/);
-  assert.match(workflow.slice(scanStep, uploadStep), /exact_copy_verified_before_and_after_scan = \\$true/);
-  assert.match(workflow.slice(scanStep, uploadStep), /WINDOWS_DEFENDER_SCANNED_COPIES_MATCH_UPLOADED_PAYLOADS/);
+  const scanBlock = workflow.slice(scanStep, uploadStep);
+  for (const required of [
+    '$env:LOCALAPPDATA',
+    'WINDOWS_DEFENDER_SCAN_COPY_ON_EXCLUDED_DRIVE',
+    'WINDOWS_DEFENDER_SCAN_COPY_IDENTITY_MISMATCH',
+    'WINDOWS_DEFENDER_SCAN_COPY_DRIFT',
+    'Copy-Item -LiteralPath $stageSource -Destination $scanStage -Recurse',
+    'Copy-Item -LiteralPath $archiveSource -Destination $scanArchive',
+    'exact_copy_verified_before_and_after_scan = $true',
+    'WINDOWS_DEFENDER_SCANNED_COPIES_MATCH_UPLOADED_PAYLOADS',
+  ]) assert.ok(scanBlock.includes(required), 'missing exact Defender copy identity control: ' + required);
   for (const required of [
     'Get-MpComputerStatus',
     'Update-MpSignature',
