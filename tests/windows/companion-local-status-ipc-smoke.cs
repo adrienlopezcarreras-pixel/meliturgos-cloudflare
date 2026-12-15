@@ -133,6 +133,32 @@ internal static class ViaLocalStatusIpcSmoke
         Check(!matches(request("TRY_ONCE",nonce,9,bound.TargetHash)),"IMMEDIATE_PREPARED_WRONG_REVISION");
         Check(!matches(request("TRY_ONCE",new string('c',32),8,bound.TargetHash)),"IMMEDIATE_PREPARED_WRONG_NONCE");
         Check(!matches(request("BEFORE","",0,new string('d',64))),"IMMEDIATE_PREPARED_WRONG_TARGET");
+        fields[7]=bound.ActionId;
+        using(var stop=new ManualResetEvent(false)) {
+            bool wrongHost=false;
+            try {
+                using(var unexpected=new ViaImmediatePreparedListener(fields,nonce,8,stop,()=>true,
+                    "fixture",2,pair.Item2.ClientHash,bound.NativeHash,bound.EngineHash)) {}
+            } catch(InvalidOperationException ex) {wrongHost=ex.Message=="IMMEDIATE_V2_LISTENER_HOST_BINDING";}
+            Check(wrongHost,"IMMEDIATE_HOST_WRONG_SESSION_REFUSED");
+            using(var host=new ViaImmediatePreparedListener(fields,nonce,8,stop,()=>true,
+                "fixture",1,pair.Item2.ClientHash,bound.NativeHash,bound.EngineHash)) {
+                bool wrongThread=false,called=false,stopped=false,terminal=false;
+                var worker=new Thread(delegate() {
+                    try {host.ServeNext((c,g)=>called=true);}
+                    catch(InvalidOperationException ex) {wrongThread=ex.Message=="IMMEDIATE_V2_LISTENER_HOST_THREAD";}
+                });
+                worker.Start();
+                Check(worker.Join(2000)&&wrongThread&&!called,"IMMEDIATE_HOST_WRONG_THREAD_REFUSED");
+                stop.Set();
+                try {host.ServeNext((c,g)=>called=true);}
+                catch(InvalidOperationException ex) {stopped=ex.Message=="IMMEDIATE_V2_LISTENER_SCOPE";}
+                Check(stopped&&!called,"IMMEDIATE_HOST_STOP_BEFORE_PIPE");
+                try {host.ServeNext((c,g)=>called=true);}
+                catch(InvalidOperationException ex) {terminal=ex.Message=="IMMEDIATE_V2_LISTENER_HOST_STATE";}
+                Check(terminal&&!called,"IMMEDIATE_HOST_FAILURE_TERMINAL");
+            }
+        }
     }
 
     static void ExerciseImmediateDelivery(string hash)
