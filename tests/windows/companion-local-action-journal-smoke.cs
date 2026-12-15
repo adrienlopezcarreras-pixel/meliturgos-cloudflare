@@ -527,6 +527,10 @@ internal static class ViaLocalActionJournalSmoke
             postGuard.Accept(postTry);
             postGuard.BindTerminalReceiptDigest(ImmediateTerminalFixture(postTry,postNow-500),H('7'),10);
             postGuard.Accept(postAfter);
+            postGuard.RequirePendingAfterRequest(postAfter);
+            Check(true,"IMMEDIATE_V2_AFTER_PENDING_ORIGINAL_REQUEST");
+            Reject(()=>postGuard.RequirePendingAfterRequest(postRequest("AFTER",p.Nonce,8,H('7'),postNow-100)),
+                "IMMEDIATE_V2_AFTER_PENDING_RECONSTRUCTED_REFUSED");
             string[] postFields={"12345","42","43","1","134000000000000000",H('1'),H('2'),
                 DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString(System.Globalization.CultureInfo.InvariantCulture)};
             var postAttestation=postGuard.PrepareObservedAfter(postAfter,engineFields,p.Nonce,postFields);
@@ -702,6 +706,11 @@ internal static class ViaLocalActionJournalSmoke
                         receiptRequest,engineFields,p.Nonce,p.ClientHash,sx,sy,H('7'),H('8'),1,
                         1796820000500L,1796820000500L,out signedReceipt),"V2_SIGN_DURABLE_SECOND_ATTEMPT_REFUSED");
                     Check(effectSnapshot==Snapshot(effectDir),"V2_SIGN_DURABLE_NO_JOURNAL_WRITE");
+                    Reject(()=>effect.RequireSignedReceiptAfterRequest(postGuard,postAfter),
+                        "V2_AFTER_FIXTURE_SIGNER_NOT_PRODUCTION_HANDOFF");
+                    Reject(()=>effect.SignCompletedAfterAttestation(postGuard,postAfter,engineFields,p.Nonce,postFields,
+                        null,p.ClientHash,H('1'),H('2'),H('3'),H('4'),H('5'),H('6')),
+                        "V2_AFTER_UNSIGNED_SEQUENCE_CANNOT_ACCESS_KEY");
                 } finally { signFixture.Delete(); }
             }
 
