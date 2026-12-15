@@ -23,6 +23,15 @@ test('autonomy selector prioritizes the unfinished Work engine before lower-valu
   assert.equal(next.id, 'MEL-WORK-01');
 });
 
+test('runtime recertification stays first unless a preview teacher rebase skips it', () => {
+  const roadmap = [
+    { id: 'MEL-WORK-01', title: 'Work Engine', status: 'PARTIAL', priority: 'P0', mode: 'IMPLEMENT' },
+    { id: 'MEL-CHAT-04', title: 'Chat proof', status: 'RECERTIFICATION_REQUIRED', priority: 'P0', mode: 'VERIFY_RUNTIME' },
+  ];
+  assert.equal(selectNextAutonomyItem({ roadmap }).id, 'MEL-CHAT-04');
+  assert.equal(selectNextAutonomyItem({ roadmap, skipRuntimeRecertification: true }).id, 'MEL-WORK-01');
+});
+
 test('autonomy supervisor creates one persistent deterministic job and does not duplicate it while active', async () => {
   const repo = isolatedRepo();
   const supervisor = new AutonomySupervisor({ repository: repo, roadmap });

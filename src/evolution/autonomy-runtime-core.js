@@ -933,7 +933,7 @@ export function autonomyQueueReadBlocker(state) {
     : null;
 }
 
-export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repository = null, benchmarkEvaluator = null, benchmarkModelId = '', roadmap = null, maxAutonomy = false, epochMs = null, onlyJobId = null, repairOnly = false, runtimeSignal = null, runtimeDeadline = null, runtimeLeaseOwner = null } = {}) {
+export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repository = null, benchmarkEvaluator = null, benchmarkModelId = '', roadmap = null, maxAutonomy = false, epochMs = null, onlyJobId = null, repairOnly = false, runtimeSignal = null, runtimeDeadline = null, runtimeLeaseOwner = null, previewTeacherRebase = false } = {}) {
   runtimeSignal?.throwIfAborted();
   const only=max2OnlyRuntime(env);
   const disabled=max2OnlyDisabledReason(env);
@@ -1103,7 +1103,7 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
     });
     const verified=verification.status==='VERIFIED';
     const after=await supervisor.state();
-    return {ok:true,advanced:verified,job:verification.job,
+    const verificationReturn = {ok:true,advanced:verified,job:verification.job,
       runtime_recertification:{status:verification.status,code:verification.code},
       progress:{advanced:verified,events:verified?['JOB_COMPLETED','ROADMAP_RUNTIME_RECERTIFIED']:[],
         work_remaining:true,waiting_external:!verified,block_reason:verification.code,
@@ -1111,6 +1111,22 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
         completed_roadmap_items:after.completedIds.filter(id=>!id.startsWith('ROADMAP-PROOF-')).length,
         next_roadmap_id:after.next?.id||null},
       max2:{kind:'RUNTIME_VERIFICATION',code:verification.code,releaseAuthorized:false,cloudFallbackAllowed:false}};
+    // Isolated preview's Teacher proof cannot wait behind every runtime
+    // recertification. After one verified receipt releases the slot, select
+    // the next non-recertification mission and continue into its Teacher handoff.
+    if (!(previewTeacherRebase && verified)) return verificationReturn;
+    const teacherSupervisor = new AutonomySupervisor({
+      singleFlight: true,
+      repository: jobRepository,
+      epochMs: activityEpoch,
+      ...(roadmap ? { roadmap } : recertificationRoadmap ? { roadmap: recertificationRoadmap } : {}),
+      evolutionLoader,
+      onlyJobId,
+      skipRuntimeRecertification: true,
+    });
+    const teacherEnsured = await teacherSupervisor.ensureNextJob();
+    job = teacherEnsured.job;
+    if (!job) return verificationReturn;
   }
   // A MAX2-selected mission is handled here before any legacy optional
   // proof, Council round, repair mutation or Mentor fallback.

@@ -10,6 +10,7 @@ test('ecosystem watch is wired once into schedule, API and its dedicated page', 
   const watchRuntime = await readFile(new URL('../src/evaluation/capability-watch-runtime.js', import.meta.url), 'utf8');
   const previewWorkflow = await readFile(new URL('../.github/workflows/deploy-candidate-preview.yml', import.meta.url), 'utf8');
   const teacherRebaseProof = await readFile(new URL('../.github/scripts/gen2-42-teacher-rebase-proof.mjs', import.meta.url), 'utf8');
+  const autonomyApi = await readFile(new URL('../src/evolution/autonomy-api.js', import.meta.url), 'utf8');
 
   assert.match(index, /runEcosystemCapabilityWatch/);
   assert.match(ui, /\/api\/mel\/capability-watch/);
@@ -34,6 +35,8 @@ test('ecosystem watch is wired once into schedule, API and its dedicated page', 
   assert.match(previewWorkflow, /teacher_request_id/);
   assert.match(previewWorkflow, /Rebase GEN2-42 Teacher handoff through canonical tick/);
   assert.match(previewWorkflow, /\/api\/gen2\/autonomy\/tick/);
+  assert.match(previewWorkflow, /preview_teacher_rebase/);
+  assert.match(autonomyApi, /MEL_PREVIEW_ISOLATED === 'true' && tickBody\?\.preview_teacher_rebase === true/);
   assert.match(previewWorkflow, /\/api\/teacher\/pending/);
   assert.match(previewWorkflow, /gen2-42-teacher-rebase-proof\.mjs/);
   assert.match(previewWorkflow, /gen2-42-teacher-rebase\.json/);

@@ -308,7 +308,7 @@ export function manifestObjective(roadmap = flattenRoadmap()) {
     .slice(0, 900);
 }
 
-export function selectNextAutonomyItem({ roadmap = flattenRoadmap(), completedIds = [], verifiedIds = [], blockedIds = [], activeIds = [], quickWinsFirst = false } = {}) {
+export function selectNextAutonomyItem({ roadmap = flattenRoadmap(), completedIds = [], verifiedIds = [], blockedIds = [], activeIds = [], quickWinsFirst = false, skipRuntimeRecertification = false } = {}) {
   const completed = new Set(completedIds);
   const blocked = new Set(blockedIds);
   const active = new Set(activeIds);
@@ -324,7 +324,8 @@ export function selectNextAutonomyItem({ roadmap = flattenRoadmap(), completedId
     .filter((item) => !BLOCKED_ROADMAP.has(String(item.status || '').trim().toUpperCase()))
     .filter((item) => !active.has(item.id))
     .filter((item) => !completed.has(item.id) || String(item.status).toUpperCase() === 'REGRESSED')
-    .filter((item) => !unmet(item).length);
+    .filter((item) => !unmet(item).length)
+    .filter((item) => !skipRuntimeRecertification || item.mode !== 'VERIFY_RUNTIME');
   // A live mission stays excluded. A prepared package is only eligible once
   // every item that has not spent its attempt budget is already taken.
   return open.filter((item) => !blocked.has(item.id)).sort(rank)[0]
@@ -367,7 +368,7 @@ export async function listAutonomySchedulerJobs(repository) {
 }
 
 export class AutonomySupervisor {
-  constructor({ repository, roadmap = currentRoadmap(), evolutionLoader = null, epochMs = 0, onlyJobId = null, singleFlight = true, quickWinsFirst = true } = {}) {
+  constructor({ repository, roadmap = currentRoadmap(), evolutionLoader = null, epochMs = 0, onlyJobId = null, singleFlight = true, quickWinsFirst = true, skipRuntimeRecertification = false } = {}) {
     if (!repository || typeof repository.list !== 'function' || typeof repository.create !== 'function') {
       throw Object.assign(new Error('AUTONOMY_JOB_REPOSITORY_REQUIRED'), { code: 'AUTONOMY_JOB_REPOSITORY_REQUIRED' });
     }
@@ -377,6 +378,7 @@ export class AutonomySupervisor {
     this.onlyJobId = onlyJobId ? String(onlyJobId) : null;
     this.singleFlight = singleFlight === true;
     this.quickWinsFirst = quickWinsFirst === true;
+    this.skipRuntimeRecertification = skipRuntimeRecertification === true;
     if (evolutionLoader !== null && typeof evolutionLoader !== 'function') throw new Error('EVOLUTION_QUEUE_INVALID_LOADER');
     this.evolutionLoader = evolutionLoader;
   }
@@ -479,6 +481,7 @@ export class AutonomySupervisor {
       blockedIds,
       activeIds,
       quickWinsFirst: this.quickWinsFirst,
+      skipRuntimeRecertification: this.skipRuntimeRecertification,
     });
     if (!next && this.evolutionLoader && this.roadmap.every(row => verifiedRoadmapIds.has(row.id))) {
       const items = evolutionItems === null ? await readEvolution() : approvedEvolutionRoadmap(evolutionItems);

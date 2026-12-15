@@ -1788,10 +1788,10 @@ jobs:
           BASE_URL="https://meliturgos-preview.adrien-lopezcarreras.workers.dev"
 
           curl --fail-with-body --show-error --silent \
-            --max-time 180 \
+            --max-time 240 \
             --header "Authorization: Bearer ${MEL_PREVIEW_PASSWORD}" \
             --header "content-type: application/json" \
-            --data '{}' \
+            --data '{"preview_teacher_rebase":true}' \
             "${BASE_URL}/api/gen2/autonomy/tick" \
             --output gen2-42-autonomy-tick.raw.json
 

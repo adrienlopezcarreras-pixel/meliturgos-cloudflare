@@ -655,7 +655,9 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
     return Response.json({ ok: true, persisted: true, launch: prepared, control, tick, state }, { headers: { 'cache-control': 'no-store' } });
   }
 
-  const tick = await runAutonomyRuntimeTick(env, { repository: repo, fetchImpl, autonomyControlState, roadmap, ownerLeaseWaitMs: 90_000 });
+  const tickBody = isTick ? await request.clone().json().catch(() => ({})) : {};
+  const previewTeacherRebase = isTick && env?.MEL_PREVIEW_ISOLATED === 'true' && tickBody?.preview_teacher_rebase === true;
+  const tick = await runAutonomyRuntimeTick(env, { repository: repo, fetchImpl, autonomyControlState, roadmap, ownerLeaseWaitMs: 90_000, previewTeacherRebase });
   const state = await getAutonomyState(env, { repository: repo, autonomyControlState, roadmap });
   return Response.json({ ok: true, tick, state }, { headers: { 'cache-control': 'no-store' } });
 }
