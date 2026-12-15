@@ -37,7 +37,7 @@ test('skipped preview stages do not invent diagnostic artifacts or call the auto
   assert.ok(workflow.includes('id: preview_http_smoke'));
   assert.ok(workflow.includes("if: ${{ always() && steps.preview_http_smoke.outcome != 'skipped' }}"));
   assert.ok(workflow.includes('id: preview_autonomy_proof'));
-  assert.ok(workflow.includes("if: ${{ always() && steps.preview_autonomy_proof.outcome != 'skipped' }}"));
+  assert.ok(workflow.includes("if: ${{ always() && steps.preview_autonomy_proof.outputs.enabled == 'true' && steps.preview_autonomy_proof.outcome != 'skipped' }}"));
   assert.ok(workflow.includes('if-no-files-found: error'), 'missing required diagnostic remains an error if its stage ran');
   assert.ok(workflow.indexOf('name: Require isolated preview resource identities before any mutation')
     < workflow.indexOf('name: Initialize isolated preview D1'));
