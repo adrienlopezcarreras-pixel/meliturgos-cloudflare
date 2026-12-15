@@ -26,7 +26,46 @@ const canonical = pending.flatMap((row) => {
     roadmap_id: row.provenance && typeof row.provenance === 'object' ? (row.provenance.roadmap_id || null) : null,
   }];
 });
-if (!canonical.length) throw new Error('NO_CANONICAL_TEACHER_HANDOFF_AFTER_TICK');
+// A failed proof must still leave a bounded, sanitized diagnostic artifact.
+// Never include arbitrary error strings, job identifiers, or payloads here.
+if (!canonical.length) {
+  const knownCodes = new Set([
+    'MAX2_PRETEACHER_WORKER_SHA_REQUIRED','MAX2_PRETEACHER_CANONICAL_REPOSITORY_REQUIRED',
+    'MAX2_PRETEACHER_RUNTIME_VERIFICATION_REQUIRED','MAX2_PRETEACHER_RECEIPT_RECOVERY_REQUIRED',
+    'MAX2_PRETEACHER_INTERNAL_MISSION_REQUIRED','MAX2_PRETEACHER_MISSION_STATE_REQUIRED',
+    'MAX2_PRETEACHER_JOB_REVISION_REQUIRED','MAX2_PRETEACHER_LEASE_OWNER_REQUIRED',
+    'MAX2_PRETEACHER_OWNER_AUTHORITY_REQUIRED','MAX2_PRETEACHER_LEASE_REQUIRED',
+    'MAX2_PRETEACHER_JOB_CHANGED','MAX2_PRETEACHER_OWNER_AUTHORITY_CHANGED',
+    'MAX2_PRETEACHER_AUTHORITY_UNAVAILABLE','MAX2_PRETEACHER_DISABLED',
+    'MAX2_TEACHER_TRANSPORT_TOKEN_REQUIRED','MAX2_OWNER_CUTOVER_REQUIRED',
+    'MAX2_RUNTIME_VERIFICATION_ONLY','ROADMAP_PRIORITY_ABSOLUTE',
+    'ROADMAP_PREREQUISITES_PENDING','AUTONOMY_SINGLE_FLIGHT_BUSY',
+    'AUTONOMY_FOCUS_NOT_SLOT_OWNER','PC_CPU_BUSY','PC_RAM_INSUFFICIENT'
+  ]);
+  const knownStages = new Set(['QUEUED','PLANNING','COUNCIL_COMPLETE','WAITING_TEACHER',
+    'TEACHER_APPROVED','WAITING_DEPENDENCY','FAILED','COMPLETED','READY_FOR_REVIEW']);
+  const safe = (value, allowed) => typeof value === 'string' && allowed.has(value) ? value : null;
+  const diagnostic = {
+    schema: 'mel.gen2-42-teacher-rebase/v1',
+    workflow_sha: SHA40.test(process.env.GITHUB_SHA || '') ? process.env.GITHUB_SHA : null,
+    status: 'FAILED',
+    failure_code: 'NO_CANONICAL_TEACHER_HANDOFF_AFTER_TICK',
+    canonical_pending_count: 0,
+    pending_total: pending.length,
+    tick: {
+      advanced: tickValue.advanced === true,
+      job_status: safe(tickValue.job?.status, knownStages),
+      block_reason: safe(tickValue.progress?.block_reason, knownCodes),
+      max2_code: safe(tickValue.max2?.code, knownCodes),
+      verification_code: safe(tickValue.runtime_recertification?.code, knownCodes),
+      external_wait_code: safe(tickValue.ensured?.external_progress?.status, knownCodes)
+    },
+    constraints: {preview_only:true, production_deploy_allowed:false, goal_content_exposed:false, council_content_exposed:false}
+  };
+  await writeFile('gen2-42-teacher-rebase.json', JSON.stringify(diagnostic, null, 2) + '\n', 'utf8');
+  console.error(JSON.stringify(diagnostic));
+  throw new Error(diagnostic.failure_code);
+}
 
 const reconciliation = tickValue.reconciliation && typeof tickValue.reconciliation === 'object' ? tickValue.reconciliation : {};
 const job = tickValue.job && typeof tickValue.job === 'object' ? tickValue.job : {};
