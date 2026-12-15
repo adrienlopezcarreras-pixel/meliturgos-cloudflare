@@ -184,3 +184,21 @@ test('native People API search never returns more contacts than requested', asyn
   assert.equal(result.count, 30);
   assert.equal(result.contacts.length, 30);
 });
+
+test('native People API accepts contact IDs containing s and rejects ambiguous resource segments', async () => {
+  const calls = [];
+  const { bus } = makeBus(async url => {
+    calls.push(String(url));
+    return json({ resourceName: 'people/cs123' });
+  });
+  const context = { ...OWNER, permissions: ['google.contacts.read'] };
+  const result = await bus.execute('contacts.read', { resource_name: 'people/cs123' }, context);
+  assert.equal(result.contact.resourceName, 'people/cs123');
+  assert.equal(new URL(calls[0]).pathname, '/v1/people/cs123');
+  const before = calls.length;
+  for (const resource_name of ['people/.', 'people/c 123', 'people/c\\123', 'people/c\t123', 'people/c?123', 'people/c#123']) {
+    await assert.rejects(() => bus.execute('contacts.read', { resource_name }, context),
+      error => error?.code === 'GOOGLE_CONTACT_RESOURCE_INVALID');
+  }
+  assert.equal(calls.length, before);
+});
