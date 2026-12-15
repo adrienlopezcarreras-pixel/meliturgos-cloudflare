@@ -514,9 +514,21 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
     const listed = await gmailRequest({
       resolveAccessToken: resolveToken, fetchImpl, pipedreamRuntime, env, context, url, code: 'GMAIL_SEARCH_FAILED',
     });
-    const body = listed.body || {};
-    const ids = (Array.isArray(body.messages) ? body.messages : []).slice(0, listLimit(input.limit)).map(row => ({
-      id: String(row.id || ''),
+    const body = listed.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)
+        || (Object.hasOwn(body, 'messages') && !Array.isArray(body.messages))
+        || (Object.hasOwn(body, 'nextPageToken') && typeof body.nextPageToken !== 'string')) {
+      throw error('GMAIL_SEARCH_FAILED_INVALID_RESPONSE');
+    }
+    const page = body.messages || [];
+    const limit = listLimit(input.limit);
+    const bounded = page.slice(0, limit);
+    if (bounded.some(row => !row || typeof row !== 'object' || Array.isArray(row)
+        || typeof row.id !== 'string' || !row.id.trim())) {
+      throw error('GMAIL_SEARCH_FAILED_INVALID_RESPONSE');
+    }
+    const ids = bounded.map(row => ({
+      id: row.id,
       thread_id: String(row.threadId || ''),
     }));
     // Identifiers alone are useless in a conversation: add subject, sender,
@@ -548,7 +560,11 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
       }
     }));
     const rendered = messages.filter(row => !row.metadata_error && row.subject !== undefined).length;
-    return { provider: listed.provider, query: q, messages, count: messages.length, rendered };
+    const hasMore = page.length > limit || Boolean(body.nextPageToken?.trim());
+    return {
+      provider: listed.provider, query: q, messages, count: messages.length, rendered,
+      has_more: hasMore, incomplete_search: hasMore || rendered < messages.length,
+    };
   });
 
   bus.discover({
