@@ -175,12 +175,17 @@ export function registerGoogleContactsCapabilities(bus, {
       code: 'GOOGLE_CONTACTS_LIST_FAILED',
       signal: context?.signal,
     });
-    const connections = boundedPeopleRows(body.connections, limit(input.limit), 'GOOGLE_CONTACTS_LIST_FAILED_INVALID_RESPONSE');
+    const max = limit(input.limit);
+    if (body.nextPageToken !== undefined && typeof body.nextPageToken !== 'string') {
+      throw capError('GOOGLE_CONTACTS_LIST_FAILED_INVALID_RESPONSE', 502);
+    }
+    const connections = boundedPeopleRows(body.connections, max, 'GOOGLE_CONTACTS_LIST_FAILED_INVALID_RESPONSE');
     return {
       provider: 'google-people-api',
       contacts: connections,
       count: connections.length,
-      next_page_token: String(body.nextPageToken || ''),
+      next_page_token: body.nextPageToken || '',
+      has_more: Boolean(body.nextPageToken) || (body.connections?.length || 0) > max,
       access_scope: 'contacts.readonly',
     };
   });
@@ -239,6 +244,8 @@ export function registerGoogleContactsCapabilities(bus, {
       query: search,
       contacts,
       count: contacts.length,
+      has_more: (body.results?.length || 0) > searchLimit,
+      incomplete_search: contacts.length >= searchLimit,
       access_scope: 'contacts.readonly',
     };
   });
@@ -264,6 +271,9 @@ export function registerGoogleContactsCapabilities(bus, {
       code: 'GOOGLE_CONTACTS_READ_FAILED',
       signal: context?.signal,
     });
+    if (person.resourceName !== String(input.resource_name).trim()) {
+      throw capError('GOOGLE_CONTACTS_READ_FAILED_INVALID_RESPONSE', 502);
+    }
     return {
       provider: 'google-people-api',
       contact: person,
