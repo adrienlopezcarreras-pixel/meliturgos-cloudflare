@@ -128,12 +128,12 @@ internal static class ViaLocalStatusIpcSmoke
                 bool blocked=false;
                 try {
                     using(var unexpected=ViaImmediateListenerAdmission.AcceptOne(stoppedPipe,stopped,
-                        ()=>true,new ViaLocalImmediateActionSequenceGuard(),sid,self.SessionId,hash,native,engine)) {}
+                        ()=>true,new ViaLocalImmediateActionSequenceGuard(),r=>true,sid,self.SessionId,hash,native,engine)) {}
                 } catch(InvalidOperationException ex) {blocked=ex.Message=="IMMEDIATE_V2_LISTENER_SCOPE";}
                 Check(blocked,"IMMEDIATE_LISTENER_STOP_BEFORE_ACCEPT");
             }
-            foreach(int scenario in new[]{0,1,2,3,4}) {
-                bool tampered=scenario==1,stopBeforeDelivery=scenario==2,revokeBeforeDelivery=scenario==3,duplicateBefore=scenario==4;
+            foreach(int scenario in new[]{0,1,2,3,4,5}) {
+                bool tampered=scenario==1,stopBeforeDelivery=scenario==2,revokeBeforeDelivery=scenario==3,duplicateBefore=scenario==4,wrongPreparation=scenario==5;
                 string name="VIA.Companion.ImmediateDelivery.test."+Guid.NewGuid().ToString("N");
                 long issued=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 var request=new ViaLocalImmediateActionRequestV2(ViaLocalImmediateActionRequestV2.ProtocolName,
@@ -148,15 +148,17 @@ internal static class ViaLocalStatusIpcSmoke
                 byte[] response=attestation.Encode(sig,issued);
                 if(tampered)response[response.Length-4]=(byte)(response[response.Length-4]==(byte)'0'?'1':'0');
                 Exception failure=null;
-                bool authenticated=false,refused=false,repeatRefused=false,delivered=false,scopeRefused=false,phaseRefused=false;
+                bool authenticated=false,refused=false,repeatRefused=false,delivered=false,scopeRefused=false,phaseRefused=false,bindingRefused=false;
+                var sequence=new ViaLocalImmediateActionSequenceGuard();
                 using(var server=ViaLocalStatusIpc.OpenProtectedPipe(name,sid)) {
                     var thread=new Thread(delegate() {
                         try {
                             bool scope=true;
-                            var sequence=new ViaLocalImmediateActionSequenceGuard();
                             if(duplicateBefore)sequence.Accept(request);
                             using(var stop=new ManualResetEvent(false))
-                            using(var connection=ViaImmediateListenerAdmission.AcceptOne(server,stop,()=>scope,sequence,sid,
+                            using(var connection=ViaImmediateListenerAdmission.AcceptOne(server,stop,()=>scope,sequence,
+                                r=>r.ActionId==request.ActionId&&r.PayloadSha256==request.PayloadSha256&&
+                                    r.ContextSha256==request.ContextSha256&&r.TargetSha256==(wrongPreparation?new string('f',64):request.TargetSha256),sid,
                                 self.SessionId,hash,native,engine)) {
                                 authenticated=connection.PeerStillMatches()&&connection.Request.Challenge==request.Challenge;
                                 if(stopBeforeDelivery)stop.Set();
@@ -170,7 +172,9 @@ internal static class ViaLocalStatusIpcSmoke
                                 catch(InvalidOperationException ex) { repeatRefused=ex.Message=="IMMEDIATE_V2_RESPONSE_ALREADY_ATTEMPTED"; }
                             }
                         } catch(InvalidOperationException ex) {
-                            if(duplicateBefore&&ex.Message=="IMMEDIATE_V2_EXPECT_TRY_ONCE")phaseRefused=true;else failure=ex;
+                            if(duplicateBefore&&ex.Message=="IMMEDIATE_V2_EXPECT_TRY_ONCE")phaseRefused=true;
+                            else if(wrongPreparation&&ex.Message=="IMMEDIATE_V2_LISTENER_REQUEST_BINDING")bindingRefused=true;
+                            else failure=ex;
                         } catch(Exception ex) { failure=ex; }
                     }){IsBackground=true};
                     thread.Start();
@@ -194,6 +198,11 @@ internal static class ViaLocalStatusIpcSmoke
                         }
                     }
                     if(failure!=null)throw new Exception("IMMEDIATE_PIPE_FIXTURE_SERVER",failure);
+                    if(wrongPreparation) {
+                        Check(bindingRefused&&sequence.CurrentPhase==""&&!authenticated&&!delivered&&reply==null,
+                            "IMMEDIATE_PIPE_WRONG_PREPARATION_NOT_CONSUMED");
+                        continue;
+                    }
                     if(duplicateBefore) {
                         Check(phaseRefused&&!authenticated&&!delivered&&reply==null,"IMMEDIATE_PIPE_DUPLICATE_BEFORE_REFUSED");
                         continue;
