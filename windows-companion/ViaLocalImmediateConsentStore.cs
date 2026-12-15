@@ -448,7 +448,10 @@ internal sealed class ViaLocalImmediateConsentStore : IDisposable
         if(!WaitGate(5000))throw new IOException("LOCAL_CONSENT_BUSY");
         try {
             LedgerRecord last=CurrentRecord(ReadLedgerSnapshot());currentRevision=last.ConsentRevision;
-            if(last.Event!="APPROVE"||last.Expires<=now)return null;
+            // A caller timestamp may predate the mutex wait or ledger read.
+            // Never return an approval which has expired on the real clock.
+            long checkedNow=Math.Max(now,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            if(last.Event!="APPROVE"||last.Expires<=checkedNow)return null;
             if(last.OwnerHash!=ownerHash||last.DeviceHash!=deviceHash||last.ActionId!=actionId||
                 last.PayloadHash!=payloadHash||last.TargetHash!=targetHash||last.Attempt!=attempt||
                 last.ClientHash!=clientHash||last.NativeHash!=nativeHash||last.EngineHash!=engineHash)return null;
