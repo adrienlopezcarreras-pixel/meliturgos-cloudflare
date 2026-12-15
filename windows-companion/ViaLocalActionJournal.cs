@@ -698,6 +698,49 @@ internal sealed class ViaLocalActionJournal
             return BeginPrepared(journal,held,pair.Item1,pair.Item2,consent,owner,device,currentRevision,
                 now,expectedPreparedContext);
         }
+        // Attended host entry. Keep the durable, one-use consent mutex on the
+        // engine thread through the effect and terminal read-back. The host
+        // still checks live peer, STOP and the real target before admission
+        // and immediately before the action. Never dispatches an action here.
+        internal static ProducerAdmission BeginPreparedWithCurrentConsent(
+            ViaLocalActionJournal journal,FileStream held,ViaLocalImmediateActionSequenceGuard sequence,
+            ViaLocalImmediateActionRequestV2 request,string[] fields,string nonce,string directory,string deviceId,
+            out ViaLocalImmediateConsentStore.ConsentLease consentLease)
+        {
+            consentLease=null;
+            if(journal==null||sequence==null||request==null)throw new ArgumentNullException("prepared admission");
+            journal.RequireExistingLane(held);
+            journal.RequireProducerMode();
+            if(!String.Equals(Path.GetFullPath(directory),Path.GetDirectoryName(journal.laneLock),StringComparison.OrdinalIgnoreCase)||
+                journal.producerDeviceHash!=HashText(deviceId)||journal.producerNativeHash!=request.NativeSha256||
+                journal.producerEngineHash!=request.EngineSha256)
+                throw new InvalidOperationException("IMMEDIATE_V2_ADMISSION_STORE_BINDING");
+            var pair=ViaLocalOnDemandActivation.ParseEngineFields(fields,nonce);
+            var bound=ViaLocalOnDemandActivation.Build(pair.Item1,pair.Item2);
+            if(bound.ActionId!=request.ActionId||bound.Attempt!=request.Attempt||
+                bound.PayloadHash!=request.PayloadSha256||bound.TargetHash!=request.TargetSha256||
+                bound.ContextHash!=request.ContextSha256||bound.Nonce!=request.NativeNonce||
+                bound.NativeHash!=request.NativeSha256||bound.EngineHash!=request.EngineSha256||
+                pair.Item2.ClientHash!=request.ClientSha256||pair.Item1.Session!=request.Session)
+                throw new InvalidOperationException("IMMEDIATE_V2_ADMISSION_PREPARATION_BINDING");
+            // Check the sequence and the journal before consuming consent.
+            sequence.BeginPreparedAdmissionAttempt(request);
+            journal.NextProducerRevision(held,true);
+            var lease=ViaLocalImmediateConsentStore.AcquireCurrent(directory,deviceId,pair.Item1,pair.Item2,bound.ContextHash);
+            try {
+                if(lease.CurrentRevision!=request.ConsentRevision)
+                    throw new InvalidOperationException("IMMEDIATE_V2_ADMISSION_CONSENT_REVISION");
+                var admission=BeginPrepared(journal,held,pair.Item1,pair.Item2,lease.Consent,
+                    lease.Consent.OwnerHash,lease.Consent.DeviceHash,lease.CurrentRevision,
+                    DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),bound.ContextHash);
+                consentLease=lease;
+                return admission;
+            } catch {
+                lease.Dispose();
+                throw;
+            }
+        }
+
         void BeginTerminalAttempt()
         {
             if(System.Threading.Thread.CurrentThread.ManagedThreadId!=ownerThread)
@@ -1688,6 +1731,24 @@ internal sealed class ViaLocalImmediateActionSequenceGuard
         preparedReadyRevision=currentRevision;
         preparedReadyValidUntil=pair.Item2.ValidUntil;
         return frame;
+    }
+
+    bool preparedAdmissionAttempted;
+    // Only the exact retained TRY_ONCE following a real signed preparation
+    // can enter this production path. A fixture/raw READY binding is not
+    // authority. Consuming this attempt cannot be undone by a later failure.
+    internal void BeginPreparedAdmissionAttempt(ViaLocalImmediateActionRequestV2 request)
+    {
+        lock(gate) {
+            if(request==null||!Object.ReferenceEquals(tryOnce,request)||after!=null||
+                terminalReceiptDigest!=null||preparedAdmissionAttempted||
+                !beforeSigningAttempted||preparedReadyNonce==null||
+                preparedReadyNonce!=request.NativeNonce||preparedReadyRevision!=request.ConsentRevision||
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()>=preparedReadyValidUntil)
+                throw new InvalidOperationException("IMMEDIATE_V2_PREPARED_ADMISSION_STATE");
+            preparedAdmissionAttempted=true;
+            Validate(request);
+        }
     }
 
     internal void RequirePendingTerminalRequest(ViaLocalImmediateActionRequestV2 request)
