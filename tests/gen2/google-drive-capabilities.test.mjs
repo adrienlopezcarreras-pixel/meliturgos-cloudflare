@@ -319,3 +319,56 @@ test('Google Drive tools register without D1 but refuse execution without a vaul
     error => error?.code === 'GOOGLE_OAUTH_DB_REQUIRED',
   );
 });
+
+test('native Drive list and search report partial pages and reject malformed collection responses', async () => {
+  const context = { ...OWNER, permissions: ['google.drive.read'] };
+  for (const [id, input, code] of [
+    ['drive.files.list', {}, 'GOOGLE_DRIVE_LIST_FAILED_INVALID_RESPONSE'],
+    ['drive.files.search', { query: 'Budget' }, 'GOOGLE_DRIVE_SEARCH_FAILED_INVALID_RESPONSE'],
+  ]) {
+    for (const malformed of [null, [], { files: null }, { files: [null] }, { nextPageToken: 42 }, { incompleteSearch: 'true' }]) {
+      const { bus } = makeBus(async () => json(malformed));
+      await assert.rejects(() => bus.execute(id, input, context), error => error?.code === code);
+    }
+    const calls = [];
+    const { bus } = makeBus(async url => {
+      calls.push(String(url));
+      return json({ files: [{ id: 'one' }, { id: 'two' }], nextPageToken: 'next', incompleteSearch: true });
+    });
+    const result = await bus.execute(id, { ...input, limit: 1 }, context);
+    assert.equal(result.count, 1);
+    assert.equal(result.has_more, true);
+    assert.equal(result.next_page_token, 'next');
+    assert.equal(result.incomplete_search, true);
+    assert.ok(new URL(calls.at(-1)).searchParams.get('fields').includes('incompleteSearch'));
+  }
+});
+
+test('native Drive text reads distinguish exact bound from truncation and cancel excess stream', async () => {
+  const context = { ...OWNER, permissions: ['google.drive.read'] };
+  for (const [value, expected, truncated] of [
+    ['a'.repeat(120000), 120000, false],
+    ['a'.repeat(120001), 120000, true],
+    ['a'.repeat(119999) + '😀', 119999, true],
+  ]) {
+    const { bus } = makeBus(async url => {
+      if (String(url).includes('alt=media')) return new Response(value);
+      return json({ id: 'fixture', mimeType: 'text/plain' });
+    });
+    const result = await bus.execute('drive.files.read', { file_id: 'fixture', include_content: true }, context);
+    assert.equal(result.content.length, expected);
+    assert.equal(result.content_truncated, truncated);
+  }
+  let cancelled = false;
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream({
+    pull(controller) { controller.enqueue(encoder.encode('a'.repeat(60001))); },
+    cancel() { cancelled = true; },
+  });
+  const { bus } = makeBus(async url => String(url).includes('alt=media')
+    ? new Response(stream) : json({ id: 'fixture', mimeType: 'text/plain' }));
+  const result = await bus.execute('drive.files.read', { file_id: 'fixture', include_content: true }, context);
+  assert.equal(result.content.length, 120000);
+  assert.equal(result.content_truncated, true);
+  assert.equal(cancelled, true);
+});

@@ -38,8 +38,52 @@ function driveQueryLiteral(value) {
   return String(value).replaceAll('\\', '\\\\').replaceAll("'", "\\'");
 }
 
-function rows(body) {
-  return Array.isArray(body?.files) ? body.files : [];
+function collectionPage(body, max, code) {
+  if (!body || typeof body !== 'object' || Array.isArray(body) ||
+      (body.files !== undefined && !Array.isArray(body.files)) ||
+      (body.nextPageToken !== undefined && typeof body.nextPageToken !== 'string') ||
+      (body.incompleteSearch !== undefined && typeof body.incompleteSearch !== 'boolean')) {
+    throw capError(code + '_INVALID_RESPONSE', 502);
+  }
+  const all = body.files ?? [];
+  const files = all.slice(0, max);
+  if (files.some(row => !row || typeof row !== 'object' || Array.isArray(row))) {
+    throw capError(code + '_INVALID_RESPONSE', 502);
+  }
+  const next = body.nextPageToken || '';
+  return { files, count: files.length, next_page_token: next,
+    has_more: Boolean(next) || all.length > max,
+    incomplete_search: body.incompleteSearch === true };
+}
+
+// Decode only until one character beyond the output bound, then cancel.
+async function boundedText(response) {
+  if (!response.body) return { text: '', truncated: false };
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let value = '';
+  let finished = false;
+  try {
+    while (value.length <= MAX_CONTENT) {
+      const { done, value: chunk } = await reader.read();
+      if (done) {
+        finished = true;
+        value += decoder.decode();
+        break;
+      }
+      value += decoder.decode(chunk, { stream: true });
+    }
+    const truncated = value.length > MAX_CONTENT;
+    let output = value.slice(0, MAX_CONTENT);
+    // Do not return an unpaired high surrogate when clipping an emoji.
+    if (truncated && /[\uD800-\uDBFF]$/.test(output)) output = output.slice(0, -1);
+    return { text: output, truncated };
+  } finally {
+    if (!finished) {
+      try { await reader.cancel(); } catch { /* preserve original result/error */ }
+    }
+    reader.releaseLock();
+  }
 }
 
 function textExportMime(mimeType) {
@@ -103,8 +147,7 @@ async function request(fetchImpl, token, url, {
   }
   if (response.status === 204) return {};
   if (responseType === 'text') {
-    const value = await response.text();
-    return { text: value.slice(0, MAX_CONTENT) };
+    return boundedText(response);
   }
   const raw = await response.text();
   if (!raw.trim()) return {};
@@ -232,7 +275,7 @@ export function registerGoogleDriveCapabilities(bus, {
   }, async (input, context) => {
     const params = new URLSearchParams({
       pageSize: String(limit(input.limit)),
-      fields: 'nextPageToken,files(id,name,mimeType,modifiedTime,size,webViewLink,parents,trashed)',
+      fields: 'nextPageToken,incompleteSearch,files(id,name,mimeType,modifiedTime,size,webViewLink,parents,trashed)',
       q: input.parent_id
         ? "'" + driveQueryLiteral(text(input.parent_id, 'GOOGLE_DRIVE_PARENT_ID_INVALID', 500)) + "' in parents and trashed=false"
         : 'trashed=false',
@@ -244,12 +287,10 @@ export function registerGoogleDriveCapabilities(bus, {
       code: 'GOOGLE_DRIVE_LIST_FAILED',
       signal: context?.signal,
     });
-    const files = rows(body).slice(0, limit(input.limit));
+    const page = collectionPage(body, limit(input.limit), 'GOOGLE_DRIVE_LIST_FAILED');
     return {
       provider: 'google-drive-api',
-      files,
-      count: files.length,
-      next_page_token: String(body.nextPageToken || ''),
+      ...page,
       access_scope: 'drive.file',
     };
   });
@@ -276,7 +317,7 @@ export function registerGoogleDriveCapabilities(bus, {
     const name = driveQueryLiteral(text(input.query, 'GOOGLE_DRIVE_QUERY_INVALID', 300));
     const params = new URLSearchParams({
       pageSize: String(limit(input.limit)),
-      fields: 'nextPageToken,files(id,name,mimeType,modifiedTime,size,webViewLink,parents,trashed)',
+      fields: 'nextPageToken,incompleteSearch,files(id,name,mimeType,modifiedTime,size,webViewLink,parents,trashed)',
       q: "trashed=false and name contains '" + name + "'",
       orderBy: 'modifiedTime desc',
     });
@@ -286,13 +327,11 @@ export function registerGoogleDriveCapabilities(bus, {
       code: 'GOOGLE_DRIVE_SEARCH_FAILED',
       signal: context?.signal,
     });
-    const files = rows(body).slice(0, limit(input.limit));
+    const page = collectionPage(body, limit(input.limit), 'GOOGLE_DRIVE_SEARCH_FAILED');
     return {
       provider: 'google-drive-api',
       query: input.query,
-      files,
-      count: files.length,
-      next_page_token: String(body.nextPageToken || ''),
+      ...page,
       access_scope: 'drive.file',
     };
   });
@@ -321,6 +360,7 @@ export function registerGoogleDriveCapabilities(bus, {
       DRIVE_API + '/files/' + id + '?fields=id,name,mimeType,modifiedTime,size,webViewLink,parents,trashed',
       { code: 'GOOGLE_DRIVE_READ_FAILED', signal: context?.signal });
     let content = null;
+    let contentTruncated = false;
     let contentUnavailableReason = '';
     let contentMimeType = '';
     if (input.include_content === true) {
@@ -338,7 +378,8 @@ export function registerGoogleDriveCapabilities(bus, {
           responseType: 'text',
           signal: context?.signal,
         });
-        content = String(raw.text || '').slice(0, MAX_CONTENT);
+        content = String(raw.text || '');
+        contentTruncated = raw.truncated === true;
         contentMimeType = exportMime || String(metadata.mimeType || '');
       }
     }
@@ -348,7 +389,7 @@ export function registerGoogleDriveCapabilities(bus, {
       content,
       ...(contentUnavailableReason ? { content_unavailable_reason: contentUnavailableReason } : {}),
       content_mime_type: contentMimeType,
-      content_truncated: typeof content === 'string' && content.length >= MAX_CONTENT,
+      content_truncated: contentTruncated,
       access_scope: 'drive.file',
     };
   });
