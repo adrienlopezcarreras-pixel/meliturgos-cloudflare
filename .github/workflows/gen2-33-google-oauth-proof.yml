@@ -5,6 +5,7 @@ on:
   pull_request:
     branches:
       - main
+      - candidate/mel-clean-autonomy
     paths:
       - src/connectors/google-oauth-runtime.js
       - src/capabilities/google-workspace-capabilities.js
@@ -15,6 +16,8 @@ on:
       - tests/gen2/google-workspace-agentic.test.mjs
       - tests/gen2/google-contacts-capabilities.test.mjs
       - tests/gen2/oauth-google-runtime.test.mjs
+      - 'tests/gen2/oauth-proof-stored-app-metadata.test.mjs'
+      - 'src/connectors/oauth-app-config.js'
       - .github/workflows/gen2-33-google-oauth-proof.yml
 
 permissions:
@@ -37,7 +40,8 @@ jobs:
             tests/gen2/google-oauth-runtime.test.mjs \
             tests/gen2/google-workspace-agentic.test.mjs \
             tests/gen2/google-contacts-capabilities.test.mjs \
-            tests/gen2/oauth-google-runtime.test.mjs
+            tests/gen2/oauth-google-runtime.test.mjs \
+            tests/gen2/oauth-proof-stored-app-metadata.test.mjs
 
   production-proof:
     if: github.event_name == 'workflow_dispatch'
