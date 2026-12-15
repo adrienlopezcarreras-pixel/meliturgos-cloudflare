@@ -257,3 +257,13 @@ test('isolated MAX2 cleanup requires exact deployed SHA and confirmed pause, wit
   assert.equal((cleanup.match(/\/api\/gen2\/autonomy\/pause"/g)||[]).length,1);
   assert.doesNotMatch(cleanup, /--retry|\|\| true/);
 });
+
+
+test('preview UI smoke reports the failing read-only endpoint without exposing response bodies', async () => {
+  const workflow = await readFile(new URL('../.github/workflows/deploy-candidate-preview.yml', import.meta.url), 'utf8');
+  const smoke = workflow.slice(workflow.indexOf('name: Smoke all canonical UI surfaces'), workflow.indexOf('name: Inspect capability contracts without starting persistent stress'));
+  for (const marker of ['PREVIEW_TRANSPORT_ERROR path=', 'PREVIEW_HTTP_ERROR path=', 'PREVIEW_MARKER_MISSING path=', 'PREVIEW_JSON_INVALID path=']) assert.ok(smoke.includes(marker), marker);
+  assert.ok(smoke.includes('|| curl_exit=$?'));
+  assert.ok(smoke.includes('return 22'));
+  assert.doesNotMatch(smoke, /cat "\$body"|--retry|--data/);
+});
