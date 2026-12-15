@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { inferNativeCodeCapability, inferConnectedDataCapability, inferExplicitRegisteredCapability, buildRuntimeCapabilityManifest, applyCapabilityExecutionEvidence, connectorReadsFactualAnswer } from '../src/api/native-chat.js';
+import { inferNativeCodeCapability, inferConnectedDataCapability, inferExplicitRegisteredCapability, buildRuntimeCapabilityManifest, applyCapabilityExecutionEvidence, connectorReadsFactualAnswer, deterministicToolReceipts } from '../src/api/native-chat.js';
 
 test('follow-up access question reuses recent code context and path', () => {
   const recent = [
@@ -276,4 +276,29 @@ test('native chat explains an uncertain write without treating it as a success o
   assert.doesNotMatch(summary,/gmail\.messages\.send[^\n]*potentiellement exécutée/);
   const unsafe=connectorReadsFactualAnswer([{capability:'drive.files.create',status:'FAILED',error:'UPLOAD_FAILED',action_may_have_run:true,partial_creation:true,created_file_id:'https://private.example/?token=fixture'}]);
   assert.doesNotMatch(unsafe,/private\.example/);
+});
+
+test('deterministic receipts retain all completed and failed tools without an AI binding', () => {
+  const receipt = deterministicToolReceipts([
+    {capability:'gmail.messages.search',status:'SUCCEEDED',result:{count:2}},
+    {capability:'drive.files.create',status:'FAILED',error:'UPLOAD_FAILED',action_may_have_run:true,
+      partial_creation:true,created_file_id:'partial-fixture_01'},
+  ]);
+  assert.equal(receipt.ok,false);
+  assert.equal(receipt.status,207);
+  assert.match(receipt.text,/gmail\.messages\.search exécutée/);
+  assert.match(receipt.text,/drive\.files\.create n’a pas été exécutée avec succès/);
+  assert.match(receipt.text,/ne pas relancer sans vérifier/);
+  assert.match(receipt.text,/partial-fixture_01/);
+});
+
+test('deterministic receipts distinguish queued, failed, successful and absent executions', () => {
+  const queued = deterministicToolReceipts([{capability:'autonomy.tick',status:'QUEUED'}]);
+  assert.equal(queued.status,202);
+  assert.equal(queued.ok,false);
+  assert.match(queued.text,/mise en attente : exécution non confirmée/);
+  assert.doesNotMatch(queued.text,/exécutée et vérifiée|CAPABILITY_FAILED/);
+  assert.equal(deterministicToolReceipts([{capability:'echo',status:'FAILED'}]).status,502);
+  assert.equal(deterministicToolReceipts([{capability:'echo',status:'SUCCEEDED',result:{value:1}}]).status,200);
+  assert.equal(deterministicToolReceipts([]),null);
 });
