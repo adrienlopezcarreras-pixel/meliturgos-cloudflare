@@ -47,6 +47,7 @@ test('native Google Drive capabilities register once with separated read and mut
     'drive.files.search',
     'drive.files.read',
     'drive.files.create',
+    'drive.files.update',
     'drive.files.delete',
   ]);
   assert.equal(new Set(runtime.list().map(row => row.id)).size, runtime.list().length);
@@ -67,12 +68,13 @@ test('canonical default CapabilityBus registers native Google Drive exactly once
     env: { MELITURGOS_USER: 'adrien' },
     fetchImpl: async () => json({ files: [] }),
   });
-  for (const id of ['drive.files.list','drive.files.search','drive.files.read','drive.files.create','drive.files.delete']) {
+  for (const id of ['drive.files.list','drive.files.search','drive.files.read','drive.files.create','drive.files.update','drive.files.delete']) {
     const matches = runtime.list().filter(row => row.id === id);
     assert.equal(matches.length, 1, 'duplicate or missing native Drive capability ' + id);
     assert.equal(matches[0].provider, 'google-drive-native');
   }
   assert.equal(runtime.describe('drive.files.create').approval.required, true);
+  assert.equal(runtime.describe('drive.files.update').approval.required, true);
   assert.equal(runtime.describe('onedrive.files.list').provider, 'microsoft-native');
 });
 
