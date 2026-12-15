@@ -8,7 +8,7 @@ export function isCompanionReceiptReason(reason) {
 const COMMAND_QUEUE_STATES = new Set([
   "starting","supervision_failed","proposal_poll_failed","journal_read_failed",
   "journal_delivery_failed","journal_cleanup_failed","claim_failed","halted",
-  "executing","processing_failed","completed","idle","execution_cycle_unavailable",
+  "executing","processing_failed","completed","idle","execution_cycle_unavailable","execution_cycle_contention_retry_exhausted",
   "receipt_pending","execution_intent_pending","local_slot_quarantined"
 ]);
 const RECEIPT_DELIVERY_STATES = new Set([
@@ -22,6 +22,6 @@ export const isCompanionReceiptDeliveryState = state => RECEIPT_DELIVERY_STATES.
 const OBSERVATION_BLOCKED_QUEUE_STATES = new Set([
   "receipt_pending", "execution_intent_pending", "local_slot_quarantined",
   "journal_read_failed", "journal_delivery_failed",
-  "journal_cleanup_failed", "execution_cycle_unavailable"
+  "journal_cleanup_failed", "execution_cycle_unavailable", "execution_cycle_contention_retry_exhausted"
 ]);
 export const isCompanionObservationBlockedQueueState = state => OBSERVATION_BLOCKED_QUEUE_STATES.has(state);

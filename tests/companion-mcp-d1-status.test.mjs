@@ -223,7 +223,7 @@ test('supervision aggregate refuses to claim health from absent or truncated obs
  test('live blocked queue states and signed journal failures remain visible without leaking private data', async () => {
   const now=1_800_000_000_000;
   const pc={platform:'windows',last_seen_at:now-1,engine_seen:now-1,command_queue_seen:now-1};
-  const states=['execution_cycle_unavailable','receipt_pending','execution_intent_pending','local_slot_quarantined'];
+  const states=['execution_cycle_unavailable','execution_cycle_contention_retry_exhausted','receipt_pending','execution_intent_pending','local_slot_quarantined'];
   const rows=[...states.map(command_queue_state=>({...pc,command_queue_state,receipt_delivery:'quarantined'})),
     {...pc,command_queue_state:'receipt_pending',command_queue_seen:now-20001},
     {...pc,command_queue_state:'PRIVATE_PATH_OR_COMMAND',receipt_delivery:'PRIVATE_PATH_OR_COMMAND'},
@@ -241,7 +241,7 @@ test('supervision does not report ONLINE while a fresh engine queue blocks obser
   const now=1800000000000;
   const pc={platform:'windows',last_seen_at:now-1,engine_seen:now-1,command_queue_seen:now-1};
   for (const command_queue_state of ['receipt_pending','execution_intent_pending','local_slot_quarantined',
-    'journal_read_failed','journal_delivery_failed','journal_cleanup_failed','execution_cycle_unavailable']) {
+    'journal_read_failed','journal_delivery_failed','journal_cleanup_failed','execution_cycle_unavailable','execution_cycle_contention_retry_exhausted']) {
     const result=await readCompanionSupervision({DB:fakeDb([{...pc,command_queue_state}])},{now});
     assert.equal(result.state,'DEGRADED');
     assert.equal(result.counts.engine_online,1);
@@ -262,7 +262,7 @@ test('shared observation queue classification preserves all active vetoes and ex
   const { isCompanionQueueState, isCompanionObservationBlockedQueueState: blocked } =
     await import('../src/devices/companion-receipt-diagnostics.js');
   const vetoes=['receipt_pending','execution_intent_pending','local_slot_quarantined',
-    'journal_read_failed','journal_delivery_failed','journal_cleanup_failed','execution_cycle_unavailable'];
+    'journal_read_failed','journal_delivery_failed','journal_cleanup_failed','execution_cycle_unavailable','execution_cycle_contention_retry_exhausted'];
   for (const state of vetoes) {
     assert.equal(isCompanionQueueState(state),true);
     assert.equal(blocked(state),true);
