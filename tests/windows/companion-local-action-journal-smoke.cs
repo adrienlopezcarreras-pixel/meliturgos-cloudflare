@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Text;
 using System.Security.Cryptography;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Threading;
 using System.Reflection;
@@ -937,6 +938,22 @@ internal static class ViaLocalActionJournalSmoke
                 Reject(()=>ProvisionProducerStoreFixture(producerDir,lane,producerDevice,H('1'),H('2'),'9',held),
                     "PRODUCER_IDENTITY_CREATE_ONLY");
                 Check(File.Exists(identityPath),"PRODUCER_IDENTITY_NOT_REPLACED");
+                // A fixture-only extra principal must be rejected on open,
+                // without rewriting the protected identity or its ledger.
+                var originalAcl=File.GetAccessControl(identityPath,AccessControlSections.Access);
+                var alteredAcl=File.GetAccessControl(identityPath,AccessControlSections.Access);
+                alteredAcl.AddAccessRule(new FileSystemAccessRule(
+                    new SecurityIdentifier(WellKnownSidType.WorldSid,null),
+                    FileSystemRights.Read,AccessControlType.Allow));
+                string aclBefore=Snapshot(producerDir);
+                try {
+                    File.SetAccessControl(identityPath,alteredAcl);
+                    Reject(()=>OpenProducerStoreFixture(producerDir,lane,producerDevice,H('1'),H('2'),held),
+                        "PRODUCER_IDENTITY_EXTRA_ACL_PRINCIPAL_REFUSED");
+                    Check(aclBefore==Snapshot(producerDir),"PRODUCER_IDENTITY_ACL_REFUSAL_NO_WRITE");
+                } finally { File.SetAccessControl(identityPath,originalAcl); }
+                Check(OpenProducerStoreFixture(producerDir,lane,producerDevice,H('1'),H('2'),held).NextRevision(held)==1,
+                    "PRODUCER_IDENTITY_RESTORED_FIXTURE_ACL_OPENS");
                 Reject(()=>OpenProducerStoreFixture(producerDir,lane,"different-device",H('1'),H('2'),held),
                     "PRODUCER_IDENTITY_WRONG_DEVICE");
                 Reject(()=>OpenProducerStoreFixture(producerDir,lane,producerDevice,H('3'),H('2'),held),
