@@ -6662,6 +6662,51 @@ function Seal-ViaLocalImmediatePreflight([System.Collections.IDictionary]$Fields
   $state.binding=$binding
   return [pscustomobject]@{native_nonce=$NativeNonce;payload_sha256=$binding.payload_sha256;target_sha256=$binding.target_sha256;context_sha256=$binding.context_sha256}
 }
+# Internal BEFORE handoff: the existing sealed preflight, not request-supplied
+# fields, is the source of the signed READY. The authenticated host must
+# independently verify live peer, consent, target, binary pins and STOP.
+# This helper never acquires the lane or admits an action.
+function Get-ViaLocalImmediateReadyAttestation([string]$NativeNonce,$NativeSequence,$NativeRequest,$NativeConsent,
+    [string]$OwnerHash,[string]$DeviceHash,[long]$CurrentRevision,
+    [string]$ApprovedClientHash,[string]$AttestationX,[string]$AttestationY,
+    [string]$ReceiptX,[string]$ReceiptY,[string]$StatusX,[string]$StatusY) {
+  $state=Get-ViaLocalPreflightState $NativeNonce
+  if ($null -eq $state.binding -or $state.ready_attempted -isnot [bool] -or $state.ready_attempted) { throw 'VIA_IMMEDIATE_READY_STATE' }
+  $state.ready_attempted=$true
+  try {
+    if ($null -eq $NativeSequence -or $null -eq $NativeRequest -or $null -eq $NativeConsent) { throw 'VIA_IMMEDIATE_READY_ARGUMENT' }
+    $type=$NativeSequence.GetType()
+    if ($type.FullName -cne 'ViaLocalImmediateActionSequenceGuard' -or
+        $NativeRequest.GetType() -ne $type.Assembly.GetType('ViaLocalImmediateActionRequestV2',$true) -or
+        $NativeConsent.GetType() -ne $type.Assembly.GetType('ViaLocalOnDemandActivation+Consent',$true)) { throw 'VIA_IMMEDIATE_READY_TYPE' }
+    $binding=Get-ViaLocalImmediateActivationBinding $state.binding.fields $NativeNonce
+    if ($binding.payload_sha256 -cne $state.binding.payload_sha256 -or $binding.target_sha256 -cne $state.binding.target_sha256 -or
+        $binding.context_sha256 -cne $state.binding.context_sha256 -or $binding.fields.client_sha256 -cne $ApprovedClientHash) { throw 'VIA_IMMEDIATE_READY_BINDING' }
+    $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    if ([long]$binding.fields.observed_unix_ms -gt $now -or [long]$binding.fields.valid_until_unix_ms -le $now) { throw 'VIA_IMMEDIATE_READY_EXPIRED' }
+    $directory=[IO.Path]::GetFullPath($MelDir)
+    if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($script:ResultJournal)) -ine $directory) { throw 'VIA_IMMEDIATE_READY_PATH' }
+    $sign=$type.GetMethod('SignPreparedBeforeReady',[Reflection.BindingFlags]'Instance,NonPublic,Public')
+    if ($null -eq $sign) { throw 'VIA_IMMEDIATE_READY_METHOD' }
+    $arguments=New-Object 'object[]' 15
+    $arguments[0]=$NativeRequest;$arguments[1]=[string[]]@($binding.fields.Values);$arguments[2]=$NativeNonce
+    $arguments[3]=$NativeConsent;$arguments[4]=$OwnerHash;$arguments[5]=$DeviceHash;$arguments[6]=$CurrentRevision
+    $arguments[7]=$directory;$arguments[8]=$ApprovedClientHash
+    $arguments[9]=$AttestationX;$arguments[10]=$AttestationY;$arguments[11]=$ReceiptX;$arguments[12]=$ReceiptY
+    $arguments[13]=$StatusX;$arguments[14]=$StatusY
+    for ($i=0;$i -lt $arguments.Length;$i++) {
+      if ($null -ne $arguments[$i]) { $arguments[$i]=$arguments[$i].PSObject.BaseObject }
+    }
+    $frame=$sign.Invoke($NativeSequence.PSObject.BaseObject,$arguments)
+    if ($frame -isnot [byte[]] -or $frame.Length -le 1 -or $frame.Length -gt 6144 -or $frame[$frame.Length-1] -ne 10) { throw 'VIA_IMMEDIATE_READY_FRAME' }
+    return ,$frame
+  } catch {
+    # Never reuse a preflight after an uncertain or rejected signing attempt.
+    $script:ViaLocalPreflight=$null
+    throw
+  }
+}
+
 function Consume-ViaLocalImmediatePreflight([System.Collections.IDictionary]$Fields,[string]$NativeNonce,[string]$ExpectedContextHash) {
   $state=Get-ViaLocalPreflightState $NativeNonce
   if ($null -eq $state.binding) { throw 'VIA_LOCAL_PREFLIGHT_NOT_SEALED' }
@@ -6683,7 +6728,7 @@ function New-ViaLocalPreflightNonce {
   if ($null -ne $prior -and $prior.clock.ElapsedMilliseconds -lt 5000) { throw 'VIA_LOCAL_PREFLIGHT_BUSY' }
   $script:ViaLocalPreflight=$null
   $nonce=[Guid]::NewGuid().ToString('N')
-  $script:ViaLocalPreflight=[pscustomobject]@{nonce=$nonce;clock=[Diagnostics.Stopwatch]::StartNew();binding=$null}
+  $script:ViaLocalPreflight=[pscustomobject]@{nonce=$nonce;clock=[Diagnostics.Stopwatch]::StartNew();binding=$null;ready_attempted=$false}
   return $nonce
 }
 function Get-ViaLocalPreflightState([string]$NativeNonce) {
