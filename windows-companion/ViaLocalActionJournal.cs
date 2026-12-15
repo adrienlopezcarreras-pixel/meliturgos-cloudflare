@@ -731,6 +731,54 @@ internal sealed class ViaLocalActionJournal
             byte[] evidence=ViaLocalActivationEffect.Build(Intent,originalFields,originalNonce,startedUnixMs,afterFields);
             return CommitVerifiedTerminal(evidence);
         }
+        // Read back only this admission, on its original engine thread and
+        // lane. The canonical effect must be the exact typed terminal record.
+        // This prepares a DTO, not a signature, grant, or live observation.
+        // The authenticated caller still verifies peer, STOP and key pins.
+        internal ViaLocalImmediateActionReceiptV2 PrepareCompletedImmediateReceipt(
+            ViaLocalImmediateActionRequestV2 request,string[] originalFields,
+            string originalNonce,long lastJournalRevision,long issuedUnixMs)
+        {
+            if(Thread.CurrentThread.ManagedThreadId!=ownerThread||!terminalAttempted)
+                throw new InvalidOperationException("IMMEDIATE_V2_PRODUCER_TERMINAL_STATE");
+            journal.RequireExistingLane(held);
+            if(request==null||request.Protocol!=ViaLocalImmediateActionRequestV2.ProtocolName||
+                request.Phase!="TRY_ONCE"||request.ActionId!=Intent.ActionId||
+                request.Attempt!=Intent.Attempt||request.PayloadSha256!=Intent.PayloadHash||
+                request.TargetSha256!=Intent.TargetHash||request.ContextSha256!=Intent.ContextHash||
+                request.NativeNonce!=Intent.NativeRequestId||originalNonce!=Intent.NativeRequestId||
+                request.NativeSha256!=Intent.NativeHash||request.EngineSha256!=Intent.EngineHash||
+                request.ConsentRevision<=0||!String.IsNullOrEmpty(request.ReceiptSha256)||
+                request.IssuedUnixMs<=0||issuedUnixMs<request.IssuedUnixMs)
+                throw new InvalidOperationException("IMMEDIATE_V2_PRODUCER_RECEIPT_BINDING");
+            var pair=ViaLocalOnDemandActivation.ParseEngineFields(originalFields,originalNonce);
+            if(request.ClientSha256!=pair.Item2.ClientHash||request.Session!=pair.Item1.Session)
+                throw new InvalidOperationException("IMMEDIATE_V2_PRODUCER_RECEIPT_PEER_PINS");
+            var query=new ViaLocalActionReceiptContract.Query(request.Challenge,request.ActionId,
+                request.Attempt,request.PayloadSha256,request.TargetSha256,request.ContextSha256);
+            var candidate=journal.ReadVerifiedPreparedTerminal(originalFields,originalNonce,query,
+                Intent.NativeHash,Intent.EngineHash,c=>ViaLocalActivationEffect.Verify(c,originalFields,originalNonce));
+            if(candidate.Intent.Revision!=Intent.Revision||candidate.Revision-1!=Intent.Revision||
+                candidate.Revision<=lastJournalRevision)
+                throw new InvalidDataException("IMMEDIATE_V2_PRODUCER_RECEIPT_REVISION");
+            byte[] raw=candidate.CopyEvidence();
+            string digest=Hash(raw);
+            if(digest!=candidate.EvidenceHash)
+                throw new InvalidDataException("IMMEDIATE_V2_PRODUCER_RECEIPT_EVIDENCE");
+            // The typed effect record contains both native start and observation
+            // times; receipt issuance cannot precede either or predate TRY_ONCE.
+            string[] parts=Encoding.ASCII.GetString(raw).Split('\n');
+            long started=Positive(parts[7]),observed=Positive(parts[8]);
+            if(started<request.IssuedUnixMs||observed<started||issuedUnixMs<observed)
+                throw new InvalidDataException("IMMEDIATE_V2_PRODUCER_RECEIPT_CHRONOLOGY");
+            var receipt=new ViaLocalImmediateActionReceiptV2(request.Challenge,Intent.ActionId,
+                Intent.Attempt,Intent.PayloadHash,Intent.TargetHash,Intent.ContextHash,
+                Intent.NativeRequestId,"completed",false,digest,digest,candidate.Revision,
+                request.Pid,request.Session,request.ProcessCreationFiletime,request.ClientSha256,
+                Intent.NativeHash,Intent.EngineHash,"LOCAL_ONLY",issuedUnixMs);
+            receipt.Canonical(lastJournalRevision);
+            return receipt;
+        }
         internal long CompleteVerified(byte[] evidence,Func<Binding,byte[],bool> verify)
         {
             BeginTerminalAttempt();
