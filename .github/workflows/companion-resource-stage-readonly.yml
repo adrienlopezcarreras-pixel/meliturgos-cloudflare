@@ -15,6 +15,7 @@ on:
       - 'scripts/check-companion-capability-discovery.mjs'
       - 'scripts/read-production-provenance.mjs'
       - 'tests/capability-resource-stage.test.mjs'
+      - 'tests/companion-auth-capability-stage.test.mjs'
       - 'tests/production-sha-provenance.test.mjs'
       - 'tests/companion-auth-bootstrap.test.mjs'
   workflow_dispatch:
