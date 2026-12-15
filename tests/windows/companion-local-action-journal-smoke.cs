@@ -51,12 +51,9 @@ internal static class ViaLocalActionJournalSmoke
             BindingFlags.Public|BindingFlags.NonPublic);
         Type[] signature={typeof(string),typeof(string),typeof(string),typeof(string),typeof(string),
             typeof(string),typeof(string),typeof(FileStream),typeof(int),typeof(long)};
-        ConstructorInfo constructor=approvalType.GetConstructor(BindingFlags.Instance|BindingFlags.NonPublic,
-            null,signature,null);
-        if(constructor==null)throw new MissingMethodException("OwnerProvisioningApproval fixture constructor");
-        object approval=constructor.Invoke(new object[]{Path.GetFullPath(directory),Path.GetFullPath(lane),
-            device,nativeHash,engineHash,H(identity),ownerSid,held,Thread.CurrentThread.ManagedThreadId,
-            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+30000});
+        object approval=InvokePrivate(approvalType,null,"Create",new object[]{Path.GetFullPath(directory),
+            Path.GetFullPath(lane),device,nativeHash,engineHash,H(identity),ownerSid,held,
+            Thread.CurrentThread.ManagedThreadId,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+30000});
         return (ViaLocalActionJournal)InvokePrivate(typeof(ViaLocalActionJournal),null,
             "ProvisionProducerStore",new object[]{approval});
     }
@@ -936,8 +933,8 @@ internal static class ViaLocalActionJournalSmoke
                 Reject(()=>OpenProducerStoreFixture(producerDir,lane,producerDevice,H('1'),H('3'),held),
                     "PRODUCER_IDENTITY_WRONG_ENGINE_PIN");
                 string wrongLanePath=Path.Combine(root,"producer-other.lane-lock");
-                using(var wrongLane=OpenLane(wrongLanePath))
-                    Reject(()=>OpenProducerStoreFixture(producerDir,wrongLanePath,producerDevice,H('1'),H('2'),wrongLane),
+                using(var producerWrongLane=OpenLane(wrongLanePath))
+                    Reject(()=>OpenProducerStoreFixture(producerDir,wrongLanePath,producerDevice,H('1'),H('2'),producerWrongLane),
                         "PRODUCER_IDENTITY_WRONG_LANE");
                 var producer=ViaLocalActionJournal.ProducerAdmission.Begin(producerJournal,held,H('a'),1,H('c'),H('d'),H('e'),new string('a',32),H('1'),H('2'));
                 Check(producer.Intent.Revision==1&&producerJournal.NextRevision(held)==2,"PRODUCER_ADMISSION_DURABLE_BEFORE_RETURN");
@@ -972,9 +969,10 @@ internal static class ViaLocalActionJournalSmoke
                 Check(before==Snapshot(producerDir),"PRODUCER_REOPEN_REJECTIONS_NO_WRITE");
             }
             string staleDir=Path.Combine(root,"producer-stale");
+            ViaLocalActionJournal staleJournal;
             ViaLocalActionJournal.ProducerAdmission stale;
             using(var held=OpenLane(lane)) {
-                var staleJournal=ProvisionProducerStoreFixture(staleDir,lane,"fixture-stale-device",H('1'),H('2'),'a',held);
+                staleJournal=ProvisionProducerStoreFixture(staleDir,lane,"fixture-stale-device",H('1'),H('2'),'a',held);
                 stale=ViaLocalActionJournal.ProducerAdmission.Begin(staleJournal,held,H('c'),1,H('c'),H('d'),H('e'),new string('c',32),H('1'),H('2'));
             }
             using(var held=OpenLane(lane)) {
