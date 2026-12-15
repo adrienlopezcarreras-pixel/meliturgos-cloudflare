@@ -157,7 +157,7 @@ test('production Teacher inspection follows candidate HEAD when deployed main SH
   );
 });
 
-test('manual main preview inspects the exact deployed SHA while preserving canonical candidate governance', async () => {
+test('manual main preview without MAX2 engine blocks the scheduler before Teacher or inference', async () => {
   const fixture = runtimeFixture();
   fixture.env.MEL_PREVIEW_ISOLATED = 'true';
   fixture.env.MEL_RUNTIME_ENV = 'preview';
@@ -170,15 +170,48 @@ test('manual main preview inspects the exact deployed SHA while preserving canon
   });
 
   assert.equal(result.ok, true);
-  assert.equal(result.job.status, 'WAITING_TEACHER');
-  assert.equal(result.teacher.status, 'WAITING_TEACHER');
-  const stored = await fixture.repository.get(result.job.id);
+  assert.equal(result.status, 'MAX1_RETIRED_MAX2_CONFIGURATION_REQUIRED');
+  assert.equal(result.advanced, false);
+  assert.equal(result.max2.cloudFallbackAllowed, false);
+  assert.equal(result.max2.releaseAuthorized, false);
+  assert.equal(fixture.fetchCalls.length, 0);
+  assert.equal(fixture.aiCalls.length, 0);
+  assert.equal((await fixture.repository.list()).length, 0);
+});
+
+test('manual main preview inspection pins the deployed SHA while preserving canonical candidate governance', async () => {
+  const fixture = runtimeFixture();
+  Object.assign(fixture.env, {
+    MEL_PREVIEW_ISOLATED: 'true',
+    MEL_RUNTIME_ENV: 'preview',
+    MEL_DEPLOYED_GIT_BRANCH: 'main',
+    MEL_DEPLOYED_GIT_SHA: CANDIDATE_HEAD_SHA,
+    MEL_AUTONOMY_ENGINE: 'MAX2_ONLY',
+    MEL_MAX2_RUNTIME_ENABLED: 'true',
+    MEL_MAX2_LOCAL_RUNTIME_ENABLED: 'true',
+    MEL_INFERENCE: 'local-pc',
+  });
+  // An isolated, synthetic owner-chat inspection tests the shared inspection
+  // helper, not the canonical scheduler or its separate local admission fence.
+  const job = await fixture.repository.create({
+    id: 'preview-inspection-fixture',
+    requested_by: 'owner-chat',
+    goal: 'Inspect the deployed preview revision',
+  });
+  const teacher = await prepareAutonomyTeacherRequest({
+    env: fixture.env,
+    repository: fixture.repository,
+    job,
+    fetchImpl: fixture.fetchImpl,
+    minimalInspection: true,
+  });
+  assert.equal(teacher.status, 'WAITING_TEACHER');
+  const stored = await fixture.repository.get(job.id);
   assert.equal(stored.result_json.teacher_bridge.request.candidate.branch, 'candidate/mel-clean-autonomy');
   assert.equal(stored.result_json.teacher_bridge.request.candidate.sha, CANDIDATE_HEAD_SHA);
-  assert.ok(
-    fixture.fetchCalls.some((url) => url.includes(`/commits/${CANDIDATE_HEAD_SHA}`)),
-    'manual main preview must verify the immutable deployed SHA instead of requiring candidate branch HEAD to equal it',
-  );
+  assert.ok(fixture.fetchCalls.some(url => url.includes(`/commits/${CANDIDATE_HEAD_SHA}`)),
+    'manual main preview must verify the immutable deployed SHA');
+  assert.equal(fixture.aiCalls.length, 0);
 });
 
 test('cloud autonomy heartbeat consumes the matching canonical GitHub Teacher reply and resumes the same job', async () => {
