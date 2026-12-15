@@ -2,7 +2,7 @@
 
 ## What this adds
 
-The existing Companion MCP endpoint can expose the real MEL Gen2 CapabilityBus through a separate OAuth permission: `mel:capabilities`.
+The separate CapabilityBus MCP resource exposes the real MEL Gen2 CapabilityBus through the dedicated OAuth scope `mel:capabilities:full`. The legacy scope `mel:capabilities` is distinct and must not be used for this resource.
 
 This is not a second tool implementation and does not copy ChatGPT credentials. It composes the existing runtime with `createMcpCapabilityAdapter`; tool execution still crosses the canonical CapabilityBus.
 
@@ -10,9 +10,9 @@ This is not a second tool implementation and does not copy ChatGPT credentials. 
 
 All of these must succeed:
 
-1. The dedicated authorization Worker has `MEL_CAPABILITY_MCP_ENABLED=true` and offers the new scope.
-2. The MEL resource Worker has the same feature flag enabled.
-3. The caller has a valid owner token for the exact existing `MCP_RESOURCE_URL`, including `companion:status` and the explicitly consented `mel:capabilities` scope.
+1. The dedicated authorization Worker has `MEL_CAPABILITY_MCP_OAUTH_ENABLED=true` and advertises `mel:capabilities:full`.
+2. The MEL resource Worker has both `MEL_CAPABILITY_MCP_HTTP_ENABLED=true` and `MEL_CAPABILITY_MCP_OAUTH_ENABLED=true`; its `AUTH_SERVER` binding targets the dedicated authorization Worker.
+3. The caller has a valid owner token for the exact existing `MCP_RESOURCE_URL`, including `companion:status` and the explicitly consented `mel:capabilities:full` scope.
 4. MEL owner identity is configured.
 5. The individual capability is enabled and healthy, and its declared permissions are present in `CAPABILITY_PERMISSIONS` or the already-defined `MEL_OWNER_PERSONAL_AGENT=true` policy.
 6. Existing capability schema validation, approval policy, audit, connector health and provider-specific authorization succeed.
@@ -21,7 +21,7 @@ The scope is not a wildcard grant and does not confer `companion:control` or `co
 
 ## Safe activation procedure
 
-This PR explicitly keeps `MEL_CAPABILITY_MCP_ENABLED=false` in both resource and authorization Worker configuration (including the resource preview). It does not change any live production Worker variables, secrets, OAuth grants, Windows local consent, Permission Broker records, STOP, or the Companion installation.
+The committed production and Preview defaults keep `MEL_CAPABILITY_MCP_HTTP_ENABLED=false` and `MEL_CAPABILITY_MCP_OAUTH_ENABLED=false`; the legacy `MEL_CAPABILITY_MCP_ENABLED` flag remains a separate compatibility gate. This documentation change does not change any live production Worker variables, secrets, OAuth grants, Windows local consent, Permission Broker records, STOP, or the Companion installation.
 
 Before activation, deploy the exact reviewed source to a staging environment and run:
 
@@ -32,7 +32,7 @@ Before activation, deploy the exact reviewed source to a staging environment and
 - Owner token with only `mel:capabilities`: MCP tools list/call is allowed, but each tool remains subject to CapabilityBus checks.
 - The bridge never accepts per-capability approval from MCP request headers or tool arguments. OAuth scope and possession of the owner token cannot self-approve a protected operation.
 - Missing runtime permission, unhealthy capability, and explicit approval requirement: execution must be refused.
-- Feature-flag rollback: remove `mel:capabilities` from metadata and authorization provider discovery while preserving existing Companion status/control and PowerShell policy.
+- Feature-flag rollback: remove `mel:capabilities:full` from authorization-provider discovery and close the resource HTTP/OAuth flags while preserving existing Companion status/control and PowerShell policy.
 
 The two Workers are separately configured; enabling the flag on only one side must not be treated as a successful rollout.
 
@@ -85,5 +85,19 @@ It does not return OAuth access/refresh tokens, client secrets, passwords, accou
 
 A configured OAuth client secret or stored token is not proof that the external provider currently accepts an API request. This audit reports credential presence/last-known state; provider-specific health probes and actual operations are separate evidence. A Pipedream account is marked connected only when the live accounts endpoint returns it as healthy.
 
-The diagnostic is available through the Gen2 runtime as `access.audit` and, after owner OAuth consent, through the MCP inventory. It does not change `MEL_CAPABILITY_MCP_ENABLED` or activate the new MCP scope.
+The diagnostic is available through the Gen2 runtime as `access.audit` and, after owner OAuth consent, through the MCP inventory. It does not change `MEL_CAPABILITY_MCP_HTTP_ENABLED`, `MEL_CAPABILITY_MCP_OAUTH_ENABLED`, or activate the new MCP scope.
 
+
+
+## Correct scope and staged activation contract — 15 December 2026
+
+The general CapabilityBus scope is exactly `mel:capabilities:full` (see `src/devices/mel-capability-mcp-oauth.js` and `src/companion-auth/index.js`). The legacy `mel:capabilities` scope is separate and is not accepted by the new resource verifier.
+
+Keep the production resource closed until the following independently verified states exist:
+
+- **Issuer stage:** `MEL_CAPABILITY_MCP_OAUTH_ENABLED=true` on `mel-companion-auth`; the issuer must advertise `mel:capabilities:full`. Preserve the live `COMPANION_MCP_POWERSHELL_ENABLED` and desktop/control scopes exactly; do not reuse a PowerShell release stage as approval for the CapabilityBus scope.
+- **Resource stage:** `MEL_CAPABILITY_MCP_HTTP_ENABLED=true` and `MEL_CAPABILITY_MCP_OAUTH_ENABLED=true` on `meliturgos`, with the exact `MEL_CAPABILITY_MCP_RESOURCE_URL`, `MCP_OAUTH_ISSUER`, `MCP_OAUTH_OWNER_SUB`, `MCP_OAUTH_VALIDATION_MODE=service-binding`, and `AUTH_SERVER` service binding.
+- **Fresh consent:** an owner token must target the exact capability resource and contain both `companion:status` and `mel:capabilities:full`. Previously issued status/desktop/PowerShell tokens do not acquire this scope.
+- **Execution:** the authenticated MCP inventory is not proof of provider access. Each capability still passes its own effective permissions, connection status, health, schema, idempotency and separate approval requirements.
+
+The canonical defaults in `wrangler.jsonc` and `wrangler.companion-auth.jsonc` remain closed. A merge, dry-run, public discovery response, token request or HTTP 401/404 is not a production activation receipt.
