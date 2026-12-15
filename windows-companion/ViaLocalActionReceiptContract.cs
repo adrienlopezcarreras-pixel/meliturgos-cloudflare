@@ -8,6 +8,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 
 // Native wire codec only. No listener, admission, signing key or action API.
 // A parsed query is untrusted. A terminal record must originate from the
