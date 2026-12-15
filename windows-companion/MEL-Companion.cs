@@ -4194,7 +4194,8 @@ internal static class ViaImmediateListenerAdmission
             pipe.EndWaitForConnection(wait);
             if(stop.WaitOne(0)||!scopeCurrent()||clock.ElapsedMilliseconds>=5000)
                 throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_SCOPE");
-            connection=ViaImmediateAuthenticatedConnection.Read(pipe,clock,sid,session,client,native,engine);
+            connection=ViaImmediateAuthenticatedConnection.Read(pipe,clock,sid,session,client,native,engine,
+                ()=>!stop.WaitOne(0)&&scopeCurrent());
             if(stop.WaitOne(0)||!scopeCurrent()||!connection.PeerStillMatches())
                 throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_SCOPE");
             handed=true;
@@ -4220,22 +4221,25 @@ internal sealed class ViaImmediateAuthenticatedConnection : IDisposable
     readonly int session;
     readonly long created;
     readonly ViaLocalImmediateActionRequestV2 request;
+    readonly Func<bool> scopeCurrent;
     int responseAttempted;
     ViaImmediateAuthenticatedConnection(System.IO.Pipes.NamedPipeServerStream pipe,
-        Stopwatch clock,Process peer,string sid,int session,string client,ViaLocalImmediateActionRequestV2 request)
+        Stopwatch clock,Process peer,string sid,int session,string client,ViaLocalImmediateActionRequestV2 request,
+        Func<bool> scopeCurrent)
     {
         this.pipe=pipe;this.clock=clock;this.peer=peer;this.sid=sid;this.session=session;
-        this.client=client;this.request=request;created=request.ProcessCreationFiletime;
+        this.client=client;this.request=request;this.scopeCurrent=scopeCurrent;created=request.ProcessCreationFiletime;
     }
     internal ViaLocalImmediateActionRequestV2 Request {get{return request;}}
     internal static ViaImmediateAuthenticatedConnection Read(System.IO.Pipes.NamedPipeServerStream pipe,
-        Stopwatch clock,string sid,int session,string client,string native,string engine)
+        Stopwatch clock,string sid,int session,string client,string native,string engine,Func<bool> scopeCurrent)
     {
         Process peer=null;
         try {
+            if(scopeCurrent==null||!scopeCurrent())throw new InvalidOperationException("IMMEDIATE_V2_RESPONSE_SCOPE");
             var request=ViaLocalStatusIpc.ReadAuthenticatedImmediateRequest(pipe,clock,sid,session,
                 client,native,engine,out peer);
-            return new ViaImmediateAuthenticatedConnection(pipe,clock,peer,sid,session,client,request);
+            return new ViaImmediateAuthenticatedConnection(pipe,clock,peer,sid,session,client,request,scopeCurrent);
         } catch { if(peer!=null)peer.Dispose();if(pipe!=null)pipe.Dispose();throw; }
     }
     internal bool PeerStillMatches()
@@ -4243,18 +4247,24 @@ internal sealed class ViaImmediateAuthenticatedConnection : IDisposable
         return clock.ElapsedMilliseconds<5000&&
             ViaLocalStatusIpc.ObservationClientStillMatches(pipe,peer,created,sid,session,client);
     }
-    // A verified signature is not authorization. The host still checks
-    // revocation/STOP and its retained native phase before invoking this.
+    void RequireScope()
+    {
+        if(!scopeCurrent())throw new InvalidOperationException("IMMEDIATE_V2_RESPONSE_SCOPE");
+    }
+    // A verified signature is not authorization. The retained listener scope
+    // is checked before delivery; the host must also check its native phase.
     // Mark attempted before validation/write: never retransmit after failure.
     internal void Deliver(byte[] response,string receiptX,string receiptY,
         string attestationX,string attestationY,long lastRevision)
     {
         if(Interlocked.Exchange(ref responseAttempted,1)!=0)
             throw new InvalidOperationException("IMMEDIATE_V2_RESPONSE_ALREADY_ATTEMPTED");
+        RequireScope();
         if(!PeerStillMatches())throw new InvalidOperationException("IMMEDIATE_V2_RESPONSE_PEER_CHANGED");
         byte[] frame=ViaLocalImmediateResponseFrame.Verify(request,response,receiptX,receiptY,
             attestationX,attestationY,lastRevision,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         if(!PeerStillMatches())throw new InvalidOperationException("IMMEDIATE_V2_RESPONSE_PEER_CHANGED");
+        RequireScope();
         var write=pipe.BeginWrite(frame,0,frame.Length,null,null);
         ViaLocalStatusIpc.WaitPreviewIo(write,clock);pipe.EndWrite(write);
         // Keep the connection alive for the Go client's post-read identity
