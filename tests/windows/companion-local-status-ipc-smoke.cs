@@ -121,6 +121,17 @@ internal static class ViaLocalStatusIpcSmoke
             byte[] publicBlob=fixture.Export(CngKeyBlobFormat.EccPublicBlob);
             string x=BitConverter.ToString(publicBlob,8,32).Replace("-","").ToLowerInvariant();
             string y=BitConverter.ToString(publicBlob,40,32).Replace("-","").ToLowerInvariant();
+            // Pre-stopped scope must not wait or accept a client.
+            using(var stopped=new ManualResetEvent(true))
+            using(var stoppedPipe=ViaLocalStatusIpc.OpenProtectedPipe(
+                "VIA.Companion.ImmediateStopped.test."+Guid.NewGuid().ToString("N"),sid)) {
+                bool blocked=false;
+                try {
+                    using(var unexpected=ViaImmediateListenerAdmission.AcceptOne(stoppedPipe,stopped,
+                        ()=>true,sid,self.SessionId,hash,native,engine)) {}
+                } catch(InvalidOperationException ex) {blocked=ex.Message=="IMMEDIATE_V2_LISTENER_SCOPE";}
+                Check(blocked,"IMMEDIATE_LISTENER_STOP_BEFORE_ACCEPT");
+            }
             foreach(bool tampered in new[]{false,true}) {
                 string name="VIA.Companion.ImmediateDelivery.test."+Guid.NewGuid().ToString("N");
                 long issued=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -140,10 +151,8 @@ internal static class ViaLocalStatusIpcSmoke
                 using(var server=ViaLocalStatusIpc.OpenProtectedPipe(name,sid)) {
                     var thread=new Thread(delegate() {
                         try {
-                            var clock=Stopwatch.StartNew();
-                            var wait=server.BeginWaitForConnection(null,null);
-                            ViaLocalStatusIpc.WaitPreviewIo(wait,clock);server.EndWaitForConnection(wait);
-                            using(var connection=ViaImmediateAuthenticatedConnection.Read(server,clock,sid,
+                            using(var stop=new ManualResetEvent(false))
+                            using(var connection=ViaImmediateListenerAdmission.AcceptOne(server,stop,()=>true,sid,
                                 self.SessionId,hash,native,engine)) {
                                 authenticated=connection.PeerStillMatches()&&connection.Request.Challenge==request.Challenge;
                                 try {
