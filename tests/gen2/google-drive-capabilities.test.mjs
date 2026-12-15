@@ -35,6 +35,7 @@ test('Google Drive uses the existing restricted drive.file OAuth grant', () => {
     'drive.files.search',
     'drive.files.read',
     'drive.files.create',
+    'drive.files.update',
     'drive.files.delete',
   ]);
 });
@@ -53,7 +54,7 @@ test('native Google Drive capabilities register once with separated read and mut
     assert.equal(runtime.describe(id).risk, 'LOW');
     assert.equal(runtime.describe(id).approval?.required || false, false);
   }
-  for (const id of ['drive.files.create','drive.files.delete']) {
+  for (const id of ['drive.files.create','drive.files.update','drive.files.delete']) {
     assert.equal(runtime.describe(id).risk, 'HIGH');
     assert.equal(runtime.describe(id).approval?.required, true);
     assert.equal(runtime.describe(id).approval?.scope, id);
@@ -99,6 +100,32 @@ test('Drive listing, name search and metadata/content read use only native Googl
   assert.equal(read.content, 'Budget content');
   assert.ok(calls.every(call => call.url.startsWith('https://www.googleapis.com/drive/v3/')));
   assert.ok(calls.every(call => call.init.headers.authorization === 'Bearer google-drive-test-token'));
+});
+
+test('Google Sheets content uses CSV export and binary files are not decoded as text', async () => {
+  const calls = [];
+  const { bus: runtime } = makeBus(async (url, init) => {
+    const value = String(url);
+    calls.push(value);
+    if (value.includes('/files?pageSize=1')) return json({ files: [] });
+    if (value.includes('/files/sheet-1?fields=')) {
+      return json({ id: 'sheet-1', name: 'Budget', mimeType: 'application/vnd.google-apps.spreadsheet' });
+    }
+    if (value.includes('/files/sheet-1/export?mimeType=text%2Fcsv')) return new Response('Category,Amount\\nBooks,30', { status: 200 });
+    if (value.includes('/files/image-1?fields=')) {
+      return json({ id: 'image-1', name: 'Photo', mimeType: 'image/png' });
+    }
+    throw new Error('UNEXPECTED_CONTENT_FETCH:' + value);
+  });
+  const context = { ...OWNER, permissions: ['google.drive.read'] };
+  const sheet = await runtime.execute('drive.files.read', { file_id: 'sheet-1', include_content: true }, context);
+  assert.equal(sheet.content, 'Category,Amount\\nBooks,30');
+  assert.equal(sheet.content_mime_type, 'text/csv');
+  assert.ok(calls.some(url => url.includes('/files/sheet-1/export?mimeType=text%2Fcsv')));
+  const image = await runtime.execute('drive.files.read', { file_id: 'image-1', include_content: true }, context);
+  assert.equal(image.content, null);
+  assert.equal(image.content_unavailable_reason, 'NON_TEXT_CONTENT');
+  assert.equal(calls.some(url => url.includes('/files/image-1?alt=media')), false);
 });
 
 test('Google Doc content uses native Drive export and remains bounded', async () => {
@@ -207,6 +234,48 @@ test('Google Form creation and population use the native Forms API', async () =>
   assert.equal(result.file.id, 'form-1');
   assert.ok(calls.some(call => call.url === 'https://forms.googleapis.com/v1/forms'));
   assert.ok(calls.some(call => call.url.endsWith('/forms/form-1:batchUpdate')));
+});
+
+test('Drive text update is approval-gated and refuses binary or Google-native files', async () => {
+  const calls = [];
+  const { bus: runtime } = makeBus(async (url, init) => {
+    const value = String(url);
+    calls.push({ url: value, init });
+    if (value.includes('/files?pageSize=1')) return json({ files: [] });
+    if (value.includes('/files/text-1?fields=')) {
+      return json({ id: 'text-1', name: 'notes.txt', mimeType: 'text/plain' });
+    }
+    if (value.includes('/files/sheet-1?fields=')) {
+      return json({ id: 'sheet-1', name: 'Budget', mimeType: 'application/vnd.google-apps.spreadsheet' });
+    }
+    if (init?.method === 'PATCH' && value.includes('/upload/drive/v3/files/text-1')) {
+      return json({ id: 'text-1', name: 'notes.txt', mimeType: 'text/plain', webViewLink: 'https://drive.example.test/text-1' });
+    }
+    return json({});
+  });
+  const context = { ...OWNER, permissions: ['google.drive.write'] };
+  await assert.rejects(
+    () => runtime.execute('drive.files.update', { file_id: 'text-1', content: 'updated text' }, context),
+    error => error?.code === 'EXPLICIT_APPROVAL_REQUIRED',
+  );
+  assert.equal(calls.length, 0);
+  const updated = await runtime.execute('drive.files.update', { file_id: 'text-1', content: 'updated text' }, {
+    ...context,
+    approvedCapabilities: ['drive.files.update'],
+  });
+  assert.equal(updated.accepted, true);
+  const upload = calls.find(call => call.init?.method === 'PATCH');
+  assert.ok(upload);
+  assert.equal(upload.init.body, 'updated text');
+  assert.equal(upload.init.headers.authorization, 'Bearer google-drive-test-token');
+  await assert.rejects(
+    () => runtime.execute('drive.files.update', { file_id: 'sheet-1', content: 'A,B' }, {
+      ...context,
+      approvedCapabilities: ['drive.files.update'],
+    }),
+    error => error?.code === 'GOOGLE_DRIVE_UPDATE_TEXT_ONLY',
+  );
+  assert.equal(calls.some(call => call.url.includes('/upload/drive/v3/files/sheet-1')), false);
 });
 
 test('Drive delete refuses missing approval and sends a native DELETE only when approved', async () => {
