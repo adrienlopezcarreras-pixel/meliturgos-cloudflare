@@ -149,6 +149,12 @@ function tokenHasRequiredScopes(tokenSet, connectorId) {
   return required.every(scope => granted.has(scope) || granted.has(impliedByBroaderGrant.get(scope)));
 }
 
+function usableGoogleGrant(tokenSet, connectorId) {
+  if (!tokenSet?.access_token || !tokenHasRequiredScopes(tokenSet, connectorId)) return false;
+  const expiry = Number(tokenSet.expires_at);
+  return !(Number.isFinite(expiry) && expiry > 0 && expiry <= Date.now() && !tokenSet.refresh_token);
+}
+
 async function reusableGoogleToken(tokenVault, owner, connectorId) {
   for (const candidateId of Object.keys(MANIFESTS)) {
     if (candidateId === connectorId) continue;
@@ -256,7 +262,7 @@ export function createGoogleOAuthRuntime({ env = {}, fetcher = fetch, vaults = n
     const owner = clean(context.owner, 200);
     requireValue(owner, 'OAUTH_OWNER_REQUIRED', 401);
     let tokenSet = await durableVaults.tokenVault.get({ owner, connector_id: id });
-    if (!tokenSet?.access_token) {
+    if (!usableGoogleGrant(tokenSet, id)) {
       const reusable = await reusableGoogleToken(durableVaults.tokenVault, owner, id);
       if (!reusable) return '';
       if (reusable.expiring) {
@@ -278,7 +284,7 @@ export function createGoogleOAuthRuntime({ env = {}, fetcher = fetch, vaults = n
       await oauth.refresh({ connector_id: id }, context);
       tokenSet = await durableVaults.tokenVault.get({ owner, connector_id: id });
     }
-    return clean(tokenSet?.access_token, 20000);
+    return usableGoogleGrant(tokenSet, id) ? clean(tokenSet.access_token, 20000) : '';
   };
 
   const status = async (connectorId, context = {}) => {
@@ -287,14 +293,13 @@ export function createGoogleOAuthRuntime({ env = {}, fetcher = fetch, vaults = n
     const owner = clean(context.owner, 200);
     requireValue(owner, 'OAUTH_OWNER_REQUIRED', 401);
     const directTokenSet = await durableVaults.tokenVault.get({ owner, connector_id: id });
-    const reusable = directTokenSet?.access_token
-      ? null
-      : await reusableGoogleToken(durableVaults.tokenVault, owner, id);
-    const tokenSet = directTokenSet?.access_token ? directTokenSet : reusable?.token_set;
+    const directUsable = usableGoogleGrant(directTokenSet, id);
+    const reusable = directUsable ? null : await reusableGoogleToken(durableVaults.tokenVault, owner, id);
+    const tokenSet = directUsable ? directTokenSet : reusable?.token_set;
     return Object.freeze({
       connector_id: id,
       authorized: Boolean(tokenSet?.access_token),
-      token_source: directTokenSet?.access_token
+      token_source: directUsable
         ? 'connector'
         : reusable?.token_set?.access_token ? 'shared_google_grant' : 'none',
       scopes: Array.isArray(tokenSet?.scopes) ? [...tokenSet.scopes] : [],
