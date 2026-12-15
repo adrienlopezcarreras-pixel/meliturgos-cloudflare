@@ -501,7 +501,7 @@ async function upload(env,e,objectId,payload){
       'x-paste-title':objectId,
       'user-agent':'MEL-ShardVault/1.0'
     },body:b64u(payload)},15000);
-    if(!r.ok)throw new Error(`WRITE_${e.id}_${r.status}`);
+    if(r.status!==201)throw new Error(`WRITE_${e.id}_${r.status}`);
     const data=await r.json().catch(()=>null),id=String(data?.id||'').trim();
     if(!id)throw new Error(`WRITE_${e.id}_REMOTE_ID_MISSING`);
     return {remoteUrl:'https://pst.rs.abhicracker.com/raw/'+encodeURIComponent(id)};
@@ -659,10 +659,11 @@ async function download(env,e,objectId,descriptor=null){
   if(['pastebin_ai_b64','dpaste_b64','dpaste_org_b64','onec3_b64','msk_paste_b64','pastebox_b64','fileditch_b64','pst_rs_b64'].includes(e.adapter)){
     if(!remote)throw new Error(`READ_${e.id}_REMOTE_URL_MISSING`);
     const readTimeout=e.adapter==='pastebox_b64'?30000:15000;
-    const r=await fetchTimed(publicUrl(remote,`READ_${e.id}_REMOTE`),{method:'GET',headers:{'accept':'text/plain,application/json','user-agent':'MEL-ShardVault/1.0'}},readTimeout);
+    const r=await fetchTimed(publicUrl(remote,`READ_${e.id}_REMOTE`),{method:'GET',headers:{'accept':e.adapter==='pst_rs_b64'?'text/plain':'text/plain,application/json','user-agent':'MEL-ShardVault/1.0'}},readTimeout);
     if(!r.ok)throw new Error(`READ_${e.id}_${r.status}`);
     const text=String(await r.text()).trim();
     if(!text)throw new Error(`READ_${e.id}_CONTENT_MISSING`);
+    if(e.adapter==='pst_rs_b64'&&!/^[A-Za-z0-9_-]+$/.test(text))throw new Error('PST_RS_RAW_CONTENT_INVALID');
     let encoded=text;
     if(e.adapter==='pastebox_b64'){
       try{const data=JSON.parse(text);encoded=String(data?.content??data?.data?.content??data?.paste?.content??text).trim();}catch{}
@@ -1746,7 +1747,7 @@ export const __shardvaultTest = Object.freeze({
   shardVaultWriteFailureEndpoint, rotateActiveEndpointsForWriteFailure, excludeShardVaultEndpoints,
   rankExternalCodeCandidates, assignDistinctExternalTargets, byteArraysEqual, reconstructExternalCodeArchive,
   codeTargetFailureClass, codeTargetRetryDelayMs, codeTargetAvailableNow, prioritizeExternalCodeCandidates,
-  codeTargetDiscoveryRefreshNeeded, recordCodeTargetFailure, clearCodeTargetFailure, roundtripCodeFallbackCandidates, codeFragmentDeadlineMs
+  codeTargetDiscoveryRefreshNeeded, recordCodeTargetFailure, clearCodeTargetFailure, roundtripCodeFallbackCandidates, codeFragmentDeadlineMs, upload, download
 });
 
 
