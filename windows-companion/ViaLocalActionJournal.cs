@@ -1345,6 +1345,7 @@ internal sealed class ViaLocalImmediateActionSequenceGuard
     readonly object gate = new object();
     ViaLocalImmediateActionRequestV2 before, tryOnce, after;
     string terminalReceiptDigest;
+    long terminalReceiptIssuedUnixMs;
 
     static bool IsHex(string value, int length)
     {
@@ -1414,19 +1415,37 @@ internal sealed class ViaLocalImmediateActionSequenceGuard
                 throw new InvalidOperationException("IMMEDIATE_V2_EXPECT_AFTER");
             if(terminalReceiptDigest==null||next.ReceiptSha256!=terminalReceiptDigest)
                 throw new InvalidOperationException("IMMEDIATE_V2_TERMINAL_RECEIPT_NOT_BOUND");
+            if(next.IssuedUnixMs<terminalReceiptIssuedUnixMs)
+                throw new InvalidOperationException("IMMEDIATE_V2_AFTER_PRECEDES_TERMINAL_RECEIPT");
             after=next;
         }
     }
 
-    // The authenticated native producer supplies this digest only after
-    // durable terminal read-back and verification of the signed receipt.
-    // This guard cannot verify evidence, sign receipts or authorize actions.
-    internal void BindTerminalReceiptDigest(string receiptSha256)
+    // The authenticated producer supplies the verified receipt and its exact
+    // protocol digest only after durable terminal read-back. This consistency
+    // veto does not authenticate the signature, prove an effect or grant an action.
+    internal void BindTerminalReceiptDigest(ViaLocalImmediateActionReceiptV2 receipt,
+        string receiptSha256,long lastJournalRevision)
     {
-        Require(IsHex(receiptSha256,64),"IMMEDIATE_V2_TERMINAL_RECEIPT_DIGEST");
+        Require(receipt!=null&&IsHex(receiptSha256,64),"IMMEDIATE_V2_TERMINAL_RECEIPT_DIGEST");
         lock(gate) {
             if(tryOnce==null||after!=null||terminalReceiptDigest!=null)
                 throw new InvalidOperationException("IMMEDIATE_V2_TERMINAL_RECEIPT_BIND_STATE");
+            receipt.Canonical(lastJournalRevision);
+            if(receipt.Outcome!="completed"||receipt.NeverAdmitted||
+                receipt.Challenge!=tryOnce.Challenge||receipt.ActionId!=tryOnce.ActionId||
+                receipt.Attempt!=tryOnce.Attempt||receipt.PayloadSha256!=tryOnce.PayloadSha256||
+                receipt.TargetSha256!=tryOnce.TargetSha256||receipt.ContextSha256!=tryOnce.ContextSha256||
+                receipt.NativeNonce!=tryOnce.NativeNonce||receipt.Pid!=tryOnce.Pid||
+                receipt.Session!=tryOnce.Session||receipt.ProcessCreationFiletime!=tryOnce.ProcessCreationFiletime||
+                receipt.ClientSha256!=tryOnce.ClientSha256||receipt.NativeSha256!=tryOnce.NativeSha256||
+                receipt.EngineSha256!=tryOnce.EngineSha256)
+                throw new InvalidOperationException("IMMEDIATE_V2_TERMINAL_RECEIPT_EXCHANGE");
+            long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            if(receipt.IssuedUnixMs<tryOnce.IssuedUnixMs||receipt.IssuedUnixMs>now+1000||
+                receipt.IssuedUnixMs<now-5000)
+                throw new InvalidOperationException("IMMEDIATE_V2_TERMINAL_RECEIPT_TIME");
+            terminalReceiptIssuedUnixMs=receipt.IssuedUnixMs;
             terminalReceiptDigest=receiptSha256;
         }
     }

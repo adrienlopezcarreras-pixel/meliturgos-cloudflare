@@ -84,6 +84,16 @@ internal static class ViaLocalActionJournalSmoke
             nonce,42,1,134000000000000000L,H('4'),H('5'),H('6'),revision,receipt,issued);
     }
 
+    static ViaLocalImmediateActionReceiptV2 ImmediateTerminalFixture(ViaLocalImmediateActionRequestV2 r,
+        long issued,string outcome="completed",string context=null,string nonce=null,string engine=null)
+    {
+        return new ViaLocalImmediateActionReceiptV2(r.Challenge,r.ActionId,r.Attempt,
+            r.PayloadSha256,r.TargetSha256,context??r.ContextSha256,nonce??r.NativeNonce,
+            outcome,outcome!="completed",H('e'),outcome=="completed"?H('f'):"",11,
+            r.Pid,r.Session,r.ProcessCreationFiletime,r.ClientSha256,r.NativeSha256,
+            engine??r.EngineSha256,"LOCAL_ONLY",issued);
+    }
+
     static void RunImmediateActionSequenceGuard()
     {
         long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -128,7 +138,8 @@ internal static class ViaLocalActionJournalSmoke
         Check(guard.CurrentPhase=="","IMMEDIATE_V2_SEQUENCE_REJECT_NO_ADVANCE");
         guard.Accept(before);
         Check(guard.CurrentPhase=="BEFORE","IMMEDIATE_V2_SEQUENCE_BEFORE");
-        Reject(()=>guard.BindTerminalReceiptDigest(H('7')),"IMMEDIATE_V2_TERMINAL_BIND_BEFORE_TRY_REFUSED");
+        var terminalFixture=ImmediateTerminalFixture(ImmediateRequest("TRY_ONCE",new string('b',32),8,"",now-2000),now-1500);
+        Reject(()=>guard.BindTerminalReceiptDigest(terminalFixture,H('7'),10),"IMMEDIATE_V2_TERMINAL_BIND_BEFORE_TRY_REFUSED");
         var rebound=ImmediateRequest("TRY_ONCE",new string('b',32),8,"",now-2000);
         rebound=new ViaLocalImmediateActionRequestV2(rebound.Protocol,rebound.Phase,rebound.Challenge,rebound.ActionId,
             rebound.Attempt,rebound.PayloadSha256,rebound.TargetSha256,H('9'),rebound.NativeNonce,rebound.Pid,
@@ -158,15 +169,32 @@ internal static class ViaLocalActionJournalSmoke
         var after=ImmediateRequest("AFTER",new string('b',32),8,H('7'),now-1000);
         Reject(()=>guard.Accept(after),"IMMEDIATE_V2_AFTER_WITHOUT_BOUND_RECEIPT_REFUSED");
         Check(guard.CurrentPhase=="TRY_ONCE","IMMEDIATE_V2_UNBOUND_AFTER_NO_ADVANCE");
-        Reject(()=>guard.BindTerminalReceiptDigest(new string('0',64)),"IMMEDIATE_V2_ZERO_RECEIPT_DIGEST_REFUSED");
-        guard.BindTerminalReceiptDigest(H('7'));
-        Reject(()=>guard.BindTerminalReceiptDigest(H('8')),"IMMEDIATE_V2_TERMINAL_REBIND_REFUSED");
+        Reject(()=>guard.BindTerminalReceiptDigest(terminalFixture,new string('0',64),10),"IMMEDIATE_V2_ZERO_RECEIPT_DIGEST_REFUSED");
+        Reject(()=>guard.BindTerminalReceiptDigest(null,H('7'),10),"IMMEDIATE_V2_NULL_TERMINAL_REFUSED");
+        Reject(()=>guard.BindTerminalReceiptDigest(ImmediateTerminalFixture(attempt,now-1500,"denied"),H('7'),10),
+            "IMMEDIATE_V2_NONADMISSION_CANNOT_AUTHORIZE_AFTER");
+        Reject(()=>guard.BindTerminalReceiptDigest(ImmediateTerminalFixture(attempt,now-1500,context:H('9')),H('7'),10),
+            "IMMEDIATE_V2_TERMINAL_CONTEXT_REBOUND");
+        Reject(()=>guard.BindTerminalReceiptDigest(ImmediateTerminalFixture(attempt,now-1500,nonce:new string('d',32)),H('7'),10),
+            "IMMEDIATE_V2_TERMINAL_NONCE_REBOUND");
+        Reject(()=>guard.BindTerminalReceiptDigest(ImmediateTerminalFixture(attempt,now-1500,engine:H('9')),H('7'),10),
+            "IMMEDIATE_V2_TERMINAL_ENGINE_PIN_REBOUND");
+        Reject(()=>guard.BindTerminalReceiptDigest(ImmediateTerminalFixture(attempt,now-2500),H('7'),10),
+            "IMMEDIATE_V2_TERMINAL_PRECEDES_TRY");
+        Reject(()=>guard.BindTerminalReceiptDigest(ImmediateTerminalFixture(attempt,now+10000),H('7'),10),
+            "IMMEDIATE_V2_TERMINAL_FUTURE_REFUSED");
+        Reject(()=>guard.BindTerminalReceiptDigest(terminalFixture,H('7'),11),"IMMEDIATE_V2_TERMINAL_REVISION_NOT_ADVANCED");
+        Check(guard.CurrentPhase=="TRY_ONCE","IMMEDIATE_V2_INVALID_TERMINAL_NO_ADVANCE");
+        guard.BindTerminalReceiptDigest(terminalFixture,H('7'),10);
+        Reject(()=>guard.BindTerminalReceiptDigest(terminalFixture,H('8'),10),"IMMEDIATE_V2_TERMINAL_REBIND_REFUSED");
+        Reject(()=>guard.Accept(ImmediateRequest("AFTER",new string('b',32),8,H('7'),now-1700)),
+            "IMMEDIATE_V2_AFTER_PRECEDES_TERMINAL_REFUSED");
         var wrongReceipt=ImmediateRequest("AFTER",new string('b',32),8,H('8'),now-1000);
         Reject(()=>guard.Accept(wrongReceipt),"IMMEDIATE_V2_WRONG_TERMINAL_DIGEST_REFUSED");
         Check(guard.CurrentPhase=="TRY_ONCE","IMMEDIATE_V2_WRONG_TERMINAL_NO_ADVANCE");
         guard.Accept(after);
         Check(guard.CurrentPhase=="AFTER","IMMEDIATE_V2_SEQUENCE_AFTER");
-        Reject(()=>guard.BindTerminalReceiptDigest(H('7')),"IMMEDIATE_V2_TERMINAL_REBIND_AFTER_REFUSED");
+        Reject(()=>guard.BindTerminalReceiptDigest(terminalFixture,H('7'),10),"IMMEDIATE_V2_TERMINAL_REBIND_AFTER_REFUSED");
         Reject(()=>guard.Accept(after),"IMMEDIATE_V2_SEQUENCE_REJECT_DUPLICATE_AFTER");
         Check(guard.CurrentPhase=="AFTER","IMMEDIATE_V2_SEQUENCE_TERMINAL_STABLE");
 
