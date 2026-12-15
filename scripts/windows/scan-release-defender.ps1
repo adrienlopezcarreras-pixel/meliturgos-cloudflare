@@ -30,6 +30,29 @@ function Get-DefenderComputerStatus {
     throw 'WINDOWS_DEFENDER_STATUS_PROVIDER_UNAVAILABLE'
 }
 
+function Wait-DefenderProtectionRecovery {
+    for ($attempt = 1; $attempt -le 5; $attempt++) {
+        $status = Get-DefenderComputerStatus
+        $state = [ordered]@{
+            AMServiceEnabled = [bool]$status.AMServiceEnabled
+            AntivirusEnabled = [bool]$status.AntivirusEnabled
+            AntispywareEnabled = [bool]$status.AntispywareEnabled
+            RealTimeProtectionEnabled = [bool]$status.RealTimeProtectionEnabled
+            OnAccessProtectionEnabled = [bool]$status.OnAccessProtectionEnabled
+        }
+        $ready = $state.AMServiceEnabled -and $state.AntivirusEnabled -and
+            $state.AntispywareEnabled -and $state.RealTimeProtectionEnabled -and
+            $state.OnAccessProtectionEnabled
+        Write-Host ('WINDOWS_DEFENDER_POST_RPC_PROTECTION_STATE:' + (ConvertTo-Json -Compress -InputObject $state))
+        if ($ready) { return $status }
+        if ($attempt -lt 5) {
+            Write-Warning ("WINDOWS_DEFENDER_PROTECTION_RECOVERY_RETRY:" + $attempt)
+            Start-Sleep -Seconds 2
+        }
+    }
+    throw 'WINDOWS_DEFENDER_PROTECTION_NOT_FULLY_ENABLED_AFTER_RPC'
+}
+
 # Retry only known transient Defender provider/RPC failures. An unknown
 # update error is not retried; the caller still enforces the <=24h signature
 # freshness rule before allowing either scan.
@@ -55,14 +78,7 @@ function Update-DefenderSignatures {
             }
             Write-Warning ("WINDOWS_DEFENDER_SIGNATURE_UPDATE_RETRY:" + $attempt)
             Start-Sleep -Seconds 2
-            $recovered = Get-DefenderComputerStatus
-            if ($recovered.AMServiceEnabled -ne $true -or
-                $recovered.AntivirusEnabled -ne $true -or
-                $recovered.AntispywareEnabled -ne $true -or
-                $recovered.RealTimeProtectionEnabled -ne $true -or
-                $recovered.OnAccessProtectionEnabled -ne $true) {
-                throw 'WINDOWS_DEFENDER_PROTECTION_NOT_FULLY_ENABLED'
-            }
+            $null = Wait-DefenderProtectionRecovery
         }
     }
     return $false
