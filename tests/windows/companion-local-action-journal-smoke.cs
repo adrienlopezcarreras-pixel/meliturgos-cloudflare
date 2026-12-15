@@ -944,6 +944,32 @@ internal static class ViaLocalActionJournalSmoke
         Reject(()=>InvokePrivate(st,null,"AcquireCurrent",new object[]{absentMel,device,target,prep,context}),
             "OWNER_CONSENT_UNPROVISIONED_STORE_REFUSED");
         Check(!Directory.Exists(absentMel),"OWNER_CONSENT_UNPROVISIONED_STORE_NOT_CREATED");
+        // READY is read-only even when a caller substitutes a bound field.
+        string consentRoot=Path.Combine(mel,"via-local-action-consent-v2");
+        string consentBeforeRead=Snapshot(consentRoot);
+        long readRevision;
+        var exactRead=ViaLocalImmediateConsentStore.ReadCurrent(mel,device,H('a'),pair[0],pair[1],1,
+            H('e'),H('f'),H('3'),now,out readRevision);
+        Check(exactRead!=null&&readRevision==1&&exactRead.ApprovalId==consent.ApprovalId,
+            "OWNER_CONSENT_READY_EXACT_READ");
+        Check(ViaLocalImmediateConsentStore.ReadCurrent(mel,device,H('9'),pair[0],pair[1],1,
+            H('e'),H('f'),H('3'),now,out readRevision)==null,"OWNER_CONSENT_READY_WRONG_ACTION");
+        Check(ViaLocalImmediateConsentStore.ReadCurrent(mel,device,H('a'),H('9'),pair[1],1,
+            H('e'),H('f'),H('3'),now,out readRevision)==null,"OWNER_CONSENT_READY_WRONG_PAYLOAD");
+        Check(ViaLocalImmediateConsentStore.ReadCurrent(mel,device,H('a'),pair[0],H('9'),1,
+            H('e'),H('f'),H('3'),now,out readRevision)==null,"OWNER_CONSENT_READY_WRONG_TARGET");
+        Check(ViaLocalImmediateConsentStore.ReadCurrent(mel,device,H('a'),pair[0],pair[1],2,
+            H('e'),H('f'),H('3'),now,out readRevision)==null,"OWNER_CONSENT_READY_WRONG_ATTEMPT");
+        Check(ViaLocalImmediateConsentStore.ReadCurrent(mel,device,H('a'),pair[0],pair[1],1,
+            H('9'),H('f'),H('3'),now,out readRevision)==null,"OWNER_CONSENT_READY_WRONG_CLIENT");
+        Check(ViaLocalImmediateConsentStore.ReadCurrent(mel,device,H('a'),pair[0],pair[1],1,
+            H('e'),H('9'),H('3'),now,out readRevision)==null,"OWNER_CONSENT_READY_WRONG_NATIVE");
+        Check(ViaLocalImmediateConsentStore.ReadCurrent(mel,device,H('a'),pair[0],pair[1],1,
+            H('e'),H('f'),H('9'),now,out readRevision)==null,"OWNER_CONSENT_READY_WRONG_ENGINE");
+        Check(ViaLocalImmediateConsentStore.ReadCurrent(mel,device,H('a'),pair[0],pair[1],1,
+            H('e'),H('f'),H('3'),consent.Expires,out readRevision)==null,"OWNER_CONSENT_READY_EXPIRED_BOUNDARY");
+        Check(consentBeforeRead==Snapshot(consentRoot),"OWNER_CONSENT_READY_READS_NO_LEDGER_WRITE");
+
         // READY is read-only and cannot provision a missing owner store.
         long readyTime=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var readyRequest=new ViaLocalImmediateActionRequestV2(ViaLocalImmediateActionRequestV2.ProtocolName,
@@ -975,6 +1001,14 @@ internal static class ViaLocalActionJournalSmoke
             "OWNER_CONSENT_ZERO_EXPECTED_REVISION_REFUSED");
         object lease=ViaLocalImmediateConsentStore.AcquireExactCurrent(mel,device,target,prep,context,1);
         Check(lease is IDisposable,"OWNER_CONSENT_TYPED_ADMISSION_LEASE");
+        var typedLease=(ViaLocalImmediateConsentStore.ConsentLease)lease;
+        typedLease.RequireHeld();
+        Check(true,"OWNER_CONSENT_LEASE_HELD_ON_ORIGINAL_THREAD");
+        Exception wrongUse=null;
+        var misuseThread=new Thread(()=>{try{typedLease.RequireHeld();}catch(Exception ex){wrongUse=ex;}});
+        misuseThread.Start();misuseThread.Join();
+        Check(wrongUse is InvalidOperationException&&wrongUse.Message=="LOCAL_CONSENT_LEASE_WRONG_THREAD",
+            "OWNER_CONSENT_LEASE_REJECTS_CROSS_THREAD_USE");
         long revision=(long)lease.GetType().GetField("CurrentRevision",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(lease);
         Check(revision==1,"OWNER_CONSENT_CURRENT_REVISION");
         Exception crossThread=null;
@@ -983,6 +1017,9 @@ internal static class ViaLocalActionJournalSmoke
         Check(crossThread is InvalidOperationException&&crossThread.Message=="LOCAL_CONSENT_LEASE_WRONG_THREAD",
             "OWNER_CONSENT_LEASE_REJECTS_CROSS_THREAD_RELEASE");
         ((IDisposable)lease).Dispose();
+        string releasedError=null;
+        try { typedLease.RequireHeld(); } catch(InvalidOperationException ex) { releasedError=ex.Message; }
+        Check(releasedError=="LOCAL_CONSENT_LEASE_RELEASED","OWNER_CONSENT_LEASE_REJECTS_USE_AFTER_RELEASE");
         Reject(()=>InvokePrivate(st,null,"AcquireCurrent",new object[]{mel,device,target,prep,context}),
             "OWNER_CONSENT_SINGLE_CONSUMPTION");
         object[] queryArgs={mel,device,H('a'),pair[0],pair[1],1,H('e'),H('f'),H('3'),now,0L};

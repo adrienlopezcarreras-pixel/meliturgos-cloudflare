@@ -34,6 +34,12 @@ internal sealed class ViaLocalImmediateConsentStore : IDisposable
             store=s;Consent=c;CurrentRevision=cr;StoreRevision=sr;
             ownerThread=Thread.CurrentThread.ManagedThreadId;
         }
+        internal void RequireHeld()
+        {
+            if(Thread.CurrentThread.ManagedThreadId!=ownerThread)
+                throw new InvalidOperationException("LOCAL_CONSENT_LEASE_WRONG_THREAD");
+            if(disposed)throw new InvalidOperationException("LOCAL_CONSENT_LEASE_RELEASED");
+        }
         public void Dispose()
         {
             if(disposed)return;
