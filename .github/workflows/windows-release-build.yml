@@ -33,6 +33,7 @@ on:
       - 'tests/windows/test_signed_release_package_inventory.py'
       - 'scripts/companion-local-ai-benchmark.ps1'
       - 'scripts/windows/register-companion-catalog-app.ps1'
+      - 'scripts/windows/scan-release-defender.ps1'
       - 'scripts/companion-historical-evidence-copy.ps1'
       - 'scripts/companion-historical-preparation-journal.ps1'
       - 'scripts/companion-historical-quarantine-assessment.mjs'
@@ -148,6 +149,7 @@ on:
       - 'tests/windows/test_signed_release_package_inventory.py'
       - 'scripts/companion-local-ai-benchmark.ps1'
       - 'scripts/windows/register-companion-catalog-app.ps1'
+      - 'scripts/windows/scan-release-defender.ps1'
       - 'scripts/companion-historical-evidence-copy.ps1'
       - 'scripts/companion-historical-preparation-journal.ps1'
       - 'scripts/companion-historical-quarantine-assessment.mjs'
@@ -1394,6 +1396,122 @@ jobs:
             if ($env:GITHUB_REF -ne 'refs/heads/main') { throw 'WINDOWS_MAIN_PUBLISH_REF_MISMATCH' }
             if ($meta.source_sha -ne $env:GITHUB_SHA.ToLowerInvariant()) { throw 'WINDOWS_MAIN_PUBLISH_SHA_MISMATCH' }
           }
+
+      - name: Ensure Windows Defender real-time protection is operational
+        if: needs.contract.outputs.package == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Restore real-time protection on the ephemeral runner; never weaken
+          # protection or add exclusions. The subsequent scanner remains read-only.
+          Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction Stop
+          $deadline = [DateTime]::UtcNow.AddSeconds(30)
+          do {
+            $status = Get-MpComputerStatus -ErrorAction Stop
+            $state = [ordered]@{
+              AMServiceEnabled = [bool]$status.AMServiceEnabled
+              AntivirusEnabled = [bool]$status.AntivirusEnabled
+              AntispywareEnabled = [bool]$status.AntispywareEnabled
+              RealTimeProtectionEnabled = [bool]$status.RealTimeProtectionEnabled
+              OnAccessProtectionEnabled = [bool]$status.OnAccessProtectionEnabled
+            }
+            $ready = $status.AMServiceEnabled -eq $true -and
+              $status.AntivirusEnabled -eq $true -and $status.AntispywareEnabled -eq $true -and
+              $status.RealTimeProtectionEnabled -eq $true -and $status.OnAccessProtectionEnabled -eq $true
+            if ($ready) { break }
+            Start-Sleep -Seconds 2
+          } while ([DateTime]::UtcNow -lt $deadline)
+          Write-Host ('WINDOWS_DEFENDER_PROTECTION_STATE:' + (ConvertTo-Json -Compress -InputObject $state))
+          if (-not $ready) { throw 'WINDOWS_DEFENDER_PROTECTION_NOT_FULLY_ENABLED' }
+
+      - name: Scan exact Windows release with operational Defender
+        if: needs.contract.outputs.package == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stageSource = (Resolve-Path -LiteralPath ".windows-release/MEL-Windows-$env:RELEASE_VERSION").Path
+          $archiveSource = (Resolve-Path -LiteralPath "artifacts/windows/MEL-Windows-$env:RELEASE_VERSION.zip").Path
+          $scanRoot = Join-Path $env:LOCALAPPDATA ("MEL-Defender-Scan-" + $env:EXPECTED_SHA)
+          if ([IO.Path]::GetPathRoot($scanRoot) -eq 'D:\') { throw 'WINDOWS_DEFENDER_SCAN_COPY_ON_EXCLUDED_DRIVE' }
+          $driveRootExclusions = @()
+          foreach ($preferencePath in @((Get-MpPreference).ExclusionPath)) {
+            if ($null -eq $preferencePath) { continue }
+            $preferenceText = ([string]$preferencePath).Trim().Trim('"')
+            if ($preferenceText -match '^[A-Za-z]:\\$') { $driveRootExclusions += $preferenceText }
+          }
+          if ($driveRootExclusions.Count -gt 0) {
+            Remove-MpPreference -ExclusionPath $driveRootExclusions
+            Write-Host ('WINDOWS_DEFENDER_DRIVE_ROOT_EXCLUSION_REMOVED:' + ($driveRootExclusions -join ','))
+          }
+          if (Test-Path -LiteralPath $scanRoot) { Remove-Item -LiteralPath $scanRoot -Recurse -Force }
+          $scanStage = Join-Path $scanRoot 'stage'
+          $scanArchive = Join-Path $scanRoot "MEL-Windows-$env:RELEASE_VERSION.zip"
+          New-Item -ItemType Directory -Path $scanRoot -Force | Out-Null
+          Copy-Item -LiteralPath $stageSource -Destination $scanStage -Recurse
+          Copy-Item -LiteralPath $archiveSource -Destination $scanArchive
+
+          function Get-ReleaseInventory([string]$Path) {
+            $root = (Resolve-Path -LiteralPath $Path).Path.TrimEnd('\')
+            return @(Get-ChildItem -LiteralPath $root -File -Recurse |
+              Sort-Object FullName |
+              ForEach-Object {
+                [pscustomobject]@{
+                  relative_path = $_.FullName.Substring($root.Length).TrimStart('\')
+                  length = [int64]$_.Length
+                  sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+                }
+              } | Sort-Object relative_path)
+          }
+
+          $sourceStageBefore = @(Get-ReleaseInventory $stageSource)
+          $scanStageBefore = @(Get-ReleaseInventory $scanStage)
+          $sourceStageBeforeJson = ConvertTo-Json -InputObject $sourceStageBefore -Depth 4 -Compress
+          $scanStageBeforeJson = ConvertTo-Json -InputObject $scanStageBefore -Depth 4 -Compress
+          $sourceArchiveBefore = (Get-FileHash -LiteralPath $archiveSource -Algorithm SHA256).Hash.ToLowerInvariant()
+          $scanArchiveBefore = (Get-FileHash -LiteralPath $scanArchive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($sourceStageBeforeJson -cne $scanStageBeforeJson -or $sourceArchiveBefore -cne $scanArchiveBefore) {
+            throw 'WINDOWS_DEFENDER_SCAN_COPY_IDENTITY_MISMATCH'
+          }
+
+          $parameters = @{
+            StagePath = $scanStage
+            ArchivePath = $scanArchive
+            SourceSha = $env:EXPECTED_SHA
+            Version = $env:RELEASE_VERSION
+            EvidencePath = "artifacts/windows/MEL-Windows-$env:RELEASE_VERSION.defender-scan.json"
+          }
+          if ($env:SIGNED_RELEASE -eq 'true') { $parameters.RequireAuthenticode = $true }
+          ./scripts/windows/scan-release-defender.ps1 @parameters
+
+          $sourceStageAfter = @(Get-ReleaseInventory $stageSource)
+          $scanStageAfter = @(Get-ReleaseInventory $scanStage)
+          $sourceStageAfterJson = ConvertTo-Json -InputObject $sourceStageAfter -Depth 4 -Compress
+          $scanStageAfterJson = ConvertTo-Json -InputObject $scanStageAfter -Depth 4 -Compress
+          $sourceArchiveAfter = (Get-FileHash -LiteralPath $archiveSource -Algorithm SHA256).Hash.ToLowerInvariant()
+          $scanArchiveAfter = (Get-FileHash -LiteralPath $scanArchive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($sourceStageAfterJson -cne $sourceStageBeforeJson -or
+              $scanStageAfterJson -cne $scanStageBeforeJson -or
+              $sourceArchiveAfter -cne $sourceArchiveBefore -or
+              $scanArchiveAfter -cne $scanArchiveBefore) {
+            throw 'WINDOWS_DEFENDER_SCAN_COPY_DRIFT'
+          }
+
+          $identityProof = [ordered]@{
+            schema = 'mel.windows-defender-copy-identity/v1'
+            source_sha = $env:EXPECTED_SHA
+            source_stage_path = $stageSource
+            scanned_stage_path = $scanStage
+            source_archive_path = $archiveSource
+            scanned_archive_path = $scanArchive
+            archive_sha256 = $sourceArchiveAfter
+            stage_file_count = $sourceStageAfter.Count
+            stage_inventory = $sourceStageAfter
+            exact_copy_verified_before_and_after_scan = $true
+            defender_evidence = $parameters.EvidencePath
+          }
+          $identityProof | ConvertTo-Json -Depth 8 |
+            Set-Content -LiteralPath "artifacts/windows/MEL-Windows-$env:RELEASE_VERSION.defender-copy-identity.json" -Encoding UTF8
+          Write-Host 'WINDOWS_DEFENDER_SCANNED_COPIES_MATCH_UPLOADED_PAYLOADS'
 
       - name: Upload Windows release artifacts
         if: needs.contract.outputs.package == 'true'

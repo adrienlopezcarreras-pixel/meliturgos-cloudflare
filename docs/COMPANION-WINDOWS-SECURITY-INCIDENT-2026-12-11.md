@@ -34,3 +34,23 @@ No production use is approved by this branch.
 This addresses a distinct integrity weakness. It does not identify the cause
 of Cloxer, establish malware clearance, or permit a quarantined executable to
 be restored.
+
+
+## Automated CI scan gate
+
+The Windows release workflow now has a fail-closed Defender gate before it
+uploads any package artifact. It refreshes Defender signatures, requires the
+antivirus service, antivirus/antispyware, real-time and on-access protection,
+rejects path or extension exclusions that could cover the package, scans both
+the unpacked release stage and the exact final ZIP, and requires correlated
+scan-start (1000) and scan-complete (1001) events. Cancelled scans (1002),
+threat/remediation events, unavailable or stale signatures, or any file-hash
+change during scanning block the artifact upload. Signed releases also
+re-verify Authenticode on every executable and PowerShell file before the
+scan. The sanitized scan receipt is retained beside the build artifacts.
+
+This automated scan is necessary but does not close this incident. A clean
+Defender result is not malware clearance, an Authenticode signature is not
+malware clearance, and the independent source/build-provenance review above
+is still required. The RELEASE HOLD remains in force until that separate
+review and final signed-byte scan evidence are complete.

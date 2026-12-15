@@ -12,7 +12,7 @@ class RecoveryVaultTests(unittest.TestCase):
     def setUp(self):
         self.pins = dict(sha="a"*40, publisher="B"*40, engine_hash="c"*64, package_hash="d"*64)
         self.proof = dict(source_sha="a"*40, engine_stage_verified=True, engine_sha256="c"*64,
-                          package_sha256="d"*64, version="2.3.24", engine_version="1.5.48")
+                          package_sha256="d"*64, version="2.3.25", engine_version="1.5.48")
         self.stage = dict(package_signer_thumbprint="B"*40, authenticode_valid=True)
 
     def verify(self):
