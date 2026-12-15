@@ -250,11 +250,39 @@ try {
     $prepared=New-ViaLocalPendingBinding $fields $nonce $sealed.context_sha256 -Immediate
     $lease=$prepared.lease
     $before=[Convert]::ToBase64String([IO.File]::ReadAllBytes($marker))
-    $actualProducer=Start-ViaLocalImmediateProducerAdmission $prepared $preparedJournal $consent ('5'*64) ('6'*64) ([long]8) $sealed.context_sha256
+    $admissionSequenceType=$assembly.GetType('ViaLocalImmediateActionSequenceGuard',$true)
+    $admissionRequestType=$assembly.GetType('ViaLocalImmediateActionRequestV2',$true)
+    $admissionSequence=New-Internal $admissionSequenceType ([object[]]@())
+    $admissionRequest=New-Internal $admissionRequestType ([object[]]@(
+      'via.companion.local-action.immediate-request.v2','TRY_ONCE',('d'*64),
+      $fields.action_id,[int]1,$sealed.payload_sha256,$sealed.target_sha256,$sealed.context_sha256,
+      $nonce,[int]$PID,[int]$sessionId,[long]134000000000000000,
+      $fields.client_sha256,$fields.native_sha256,$fields.engine_sha256,[long]8,'',[long]$now
+    ))
     $denied=$false
-    try { Start-ViaLocalImmediateProducerAdmission $prepared $preparedJournal $consent ('5'*64) ('6'*64) ([long]8) $sealed.context_sha256 | Out-Null }
+    try { Start-ViaLocalImmediateProducerAdmission $prepared $preparedJournal $admissionSequence $admissionRequest $sealed.context_sha256 | Out-Null }
+    catch {
+      $cause=$_.Exception.GetBaseException()
+      if ($cause -isnot [InvalidOperationException] -or $cause.Message -cne 'IMMEDIATE_V2_PREPARED_ADMISSION_STATE') { throw }
+      $denied=$true
+    }
+    Assert-True $denied 'PACKAGED_V2_ADMISSION_REQUIRES_SIGNED_READY'
+    Assert-True ($null -eq $prepared.consent_lease -and $null -eq $prepared.producer_handle -and
+      (Invoke-Internal $next $preparedJournal ([object[]]@($lease))) -eq 1) 'PACKAGED_V2_ADMISSION_REFUSAL_NO_LEASE_OR_WRITE'
+    Assert-True ([Convert]::ToBase64String([IO.File]::ReadAllBytes($marker)) -ceq $before) 'PACKAGED_V2_ADMISSION_REFUSAL_MARKER_UNCHANGED'
+    $denied=$false
+    try { Start-ViaLocalImmediateProducerAdmission $prepared $preparedJournal $admissionSequence $admissionRequest $sealed.context_sha256 | Out-Null }
     catch { if ($_.Exception.Message -cne 'VIA_IMMEDIATE_PRODUCER_ALREADY_ATTEMPTED') { throw };$denied=$true }
     Assert-True $denied 'PACKAGED_V2_MARKER_HANDOFF_ONE_USE'
+    # Fixture-only synthetic admission for downstream terminal evidence tests.
+    # This direct native primitive is not available from the production PS handoff.
+    $fixtureArgs=New-Object 'object[]' 10
+    $fixtureArgs[0]=$preparedJournal;$fixtureArgs[1]=$lease
+    $fixtureArgs[2]=[string[]]@($prepared.binding.activation_fields.Values);$fixtureArgs[3]=$nonce
+    $fixtureArgs[4]=$consent;$fixtureArgs[5]='5'*64;$fixtureArgs[6]='6'*64
+    $fixtureArgs[7]=[long]8;$fixtureArgs[8]=[long]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds());$fixtureArgs[9]=$sealed.context_sha256
+    $actualProducer=$beginFields.Invoke($null,(Get-ClrArguments $fixtureArgs))
+    $prepared.producer_handle=$actualProducer
     Assert-True ((Invoke-Internal $next $preparedJournal ([object[]]@($lease))) -eq 2) 'PACKAGED_V2_ACTUAL_MARKER_TO_BEGIN'
     # Synthetic foreground source for the isolated adapter test only.
     # The production helper uses the real existing double observation.
