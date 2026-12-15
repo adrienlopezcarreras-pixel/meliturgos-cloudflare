@@ -8,8 +8,12 @@ export const definition = Object.freeze({
     "OUTLOOK_ACCESS_TOKEN"
   ],
   "capabilities": [
-    "outlook.messages.read"
-  ]
+    "outlook.messages.search",
+    "outlook.messages.read",
+    "outlook.messages.send",
+    "outlook.messages.move"
+  ],
+  "oauth_connector_id": "microsoft-mail"
 });
-// TODO implement bounded read adapter via CapabilityBus; OAuth grant is external.
+// Runtime execution is registered through CapabilityBus; owner OAuth tokens resolve from the encrypted D1 vault.
 export const createConnector = options => new Connector(definition,options);
