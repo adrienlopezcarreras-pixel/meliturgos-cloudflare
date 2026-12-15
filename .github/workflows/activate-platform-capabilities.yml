@@ -183,6 +183,11 @@ jobs:
             return 1
           }
 
+          # Read-only owner inventory. Keep provider network probes disabled here;
+          # native-provider OAuth status is read from the encrypted D1 vault only.
+          PLATFORM_PROOF_STAGE="owner access audit"
+          capability access.audit '{"probe_pipedream":false,"probe_platform_access":false}' access-audit.json
+
           if [ "${GITHUB_RUNTIME_CREDENTIAL:-RELAY}" = "RELAY" ]; then
             printf '%s' '{"ref":"main"}' > github-relay-dispatch.json
             RELAY_CODE="$(curl --silent --show-error --max-time 30 \
@@ -386,6 +391,48 @@ jobs:
           let dispatchStatus=null;
           try{dispatch=require('./github-dispatch.json')?.result||null;}catch{}
           try{dispatchStatus=require('./github-dispatch-status.json')?.result||null;}catch{}
+          const auditEnvelope=require('./access-audit.json');
+          const audit=auditEnvelope?.result;
+          if(auditEnvelope?.ok!==true||auditEnvelope?.capability!=='access.audit'||audit?.schema!=='mel.access.audit/v1'
+            ||audit?.pipedream?.probed!==false||audit?.platform_access?.probed!==false) {
+            throw Error('OWNER_ACCESS_AUDIT_PROOF_INVALID');
+          }
+          const accessAudit={
+            owner_configured:audit.owner_configured===true,
+            database_configured:audit.database_configured===true,
+            permission_policy:{
+              personal_agent_owner_enabled:audit.permission_policy?.personal_agent_owner_enabled===true,
+              effective_permission_count:Number(audit.permission_policy?.effective_permission_count||0),
+              owner_policy_added_permission_count:Number(audit.permission_policy?.owner_policy_added_permission_count||0),
+            },
+            oauth_app_configuration:audit.oauth_app_configuration||{},
+            oauth_connections:(audit.oauth_connections||[]).map(row=>({
+              provider:row.provider||null,
+              connector_id:row.connector_id||null,
+              credential_present:row.credential_present===true,
+              authorization_complete:row.authorization_complete===true,
+              token_state:row.token_state||row.status||null,
+              refreshable:row.refreshable===true,
+              expired:row.expired===true,
+              granted_scope_count:Array.isArray(row.granted_scopes)?row.granted_scopes.length:0,
+              missing_required_scope_count:Array.isArray(row.missing_required_scopes)?row.missing_required_scopes.length:0,
+            })),
+            mcp_bridge:audit.mcp_bridge||{},
+            pipedream:{probed:false,status:audit.pipedream?.status||'UNKNOWN'},
+            platform_access:{
+              github_token_configured:audit.platform_access?.github_token_configured===true,
+              cloudflare_token_configured:audit.platform_access?.cloudflare_token_configured===true,
+              probed:false,
+            },
+            capability_bus:{
+              registered_count:Number(audit.capability_bus?.registered_count||0),
+              enabled_count:Number(audit.capability_bus?.enabled_count||0),
+              disabled_count:Number(audit.capability_bus?.disabled_count||0),
+              approvals_required_count:Number(audit.capability_bus?.approvals_required_count||0),
+              permission_blocked_count:Number(audit.capability_bus?.permission_blocked_count||0),
+              health_counts:audit.capability_bus?.last_registered_health_counts||{},
+            },
+          };
           const proof={
             schema:'mel.real-platform-capabilities-proof/v1',
             source_sha:process.env.EXPECTED_SHA||null,
@@ -408,6 +455,7 @@ jobs:
               health:gh?.health||null,
               blocker:null,
             },
+            access_audit:accessAudit,
             remaining_mel:remainingMel,
             secret_values_exposed:false,
           };
