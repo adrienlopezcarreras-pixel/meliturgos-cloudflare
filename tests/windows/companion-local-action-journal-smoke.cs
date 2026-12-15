@@ -643,7 +643,7 @@ internal static class ViaLocalActionJournalSmoke
         InvokePrivate(st,revokeStore,"AppendRecord",new object[]{revoked});
         ((IDisposable)revokeStore).Dispose();
         object afterRevoke=InvokePrivate(st,null,"OpenInternal",new object[]{revokeMel,device,false});
-        Reject(()=>InvokePrivate(st,afterRevoke,"AcquireCurrentConsent",new object[]{revokeMel,device,target2,prep2,now,context2}),
+        Reject(()=>InvokePrivate(st,afterRevoke,"AcquireCurrentConsent",new object[]{revokeMel,device,target2,prep2,context2}),
             "OWNER_CONSENT_REVOKED_NO_ADMISSION");
         ((IDisposable)afterRevoke).Dispose();
         object current2=InvokePrivate(st,null,"ReadCurrent",new object[]{revokeMel,device,H('c'),pair2[0],pair2[1],
