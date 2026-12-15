@@ -6901,6 +6901,48 @@ function Complete-ViaLocalImmediateProducerObservation($Prepared,[long]$StartedU
   return $complete.Invoke($producer.PSObject.BaseObject,$arguments)
 }
 
+# Internal handoff only, after the original producer has committed its typed
+# terminal. Caller retains the authenticated exchange, live STOP check and
+# independently approved public pins. Never register as a command handler.
+function Get-ViaLocalImmediateSignedReceipt($Prepared,$NativeSequence,$NativeRequest,
+    [string]$ApprovedClientHash,[string]$ReceiptX,[string]$ReceiptY,
+    [string]$StatusX,[string]$StatusY,[long]$LastJournalRevision) {
+  if ($null -eq $Prepared -or $null -eq $NativeSequence -or $null -eq $NativeRequest -or
+      $Prepared.producer_attempted -ne $true -or $Prepared.producer_terminal_attempted -ne $true -or
+      $null -eq $Prepared.producer_handle -or $Prepared.lease -isnot [IO.FileStream]) { throw 'VIA_IMMEDIATE_SIGN_STATE' }
+  $lease=$Prepared.lease
+  if ($lease.SafeFileHandle.IsClosed -or $lease.SafeFileHandle.IsInvalid -or
+      -not [string]::Equals([IO.Path]::GetFullPath($lease.Name),[IO.Path]::GetFullPath($script:ResultJournal+'.lane-lock'),[StringComparison]::OrdinalIgnoreCase)) { throw 'VIA_IMMEDIATE_SIGN_LANE' }
+  $record=$Prepared.binding
+  if ($record.schema -cne 'via.native-local-pending-binding.v2' -or
+      $record.state -cne 'PREPARED_UNCERTAIN_NO_REPLAY' -or $record.mode -cne 'LOCAL_ONLY' -or
+      $record.engine_pid -ne $PID -or $record.device_id -cne [string]$ComputerId) { throw 'VIA_IMMEDIATE_SIGN_MARKER' }
+  $directory=[IO.Path]::GetFullPath($MelDir)
+  if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($script:ResultJournal)) -ine $directory) { throw 'VIA_IMMEDIATE_SIGN_PATH' }
+  $producer=$Prepared.producer_handle
+  $type=$producer.GetType()
+  if ($type.FullName -cne 'ViaLocalActionJournal+ProducerAdmission' -or
+      $NativeSequence.GetType() -ne $type.Assembly.GetType('ViaLocalImmediateActionSequenceGuard',$true) -or
+      $NativeRequest.GetType() -ne $type.Assembly.GetType('ViaLocalImmediateActionRequestV2',$true)) { throw 'VIA_IMMEDIATE_SIGN_TYPE' }
+  $bound=Get-ViaLocalImmediateActivationBinding $record.activation_fields ([string]$record.native_nonce)
+  if ($bound.payload_sha256 -cne $record.payload_sha256 -or $bound.target_sha256 -cne $record.target_sha256 -or
+      $bound.context_sha256 -cne $record.context_sha256 -or $bound.fields.client_sha256 -cne $ApprovedClientHash) { throw 'VIA_IMMEDIATE_SIGN_BINDING' }
+  $sign=$type.GetMethod('SignCompletedImmediateReceipt',[Reflection.BindingFlags]'Instance,NonPublic,Public')
+  if ($null -eq $sign) { throw 'VIA_IMMEDIATE_SIGN_METHOD' }
+  $arguments=New-Object 'object[]' 11
+  $arguments[0]=$NativeSequence;$arguments[1]=$NativeRequest
+  $arguments[2]=[string[]]@($bound.fields.Values);$arguments[3]=[string]$record.native_nonce
+  $arguments[4]=$directory;$arguments[5]=$ApprovedClientHash
+  $arguments[6]=$ReceiptX;$arguments[7]=$ReceiptY;$arguments[8]=$StatusX;$arguments[9]=$StatusY
+  $arguments[10]=$LastJournalRevision
+  for ($i=0;$i -lt $arguments.Length;$i++) {
+    if ($null -ne $arguments[$i]) { $arguments[$i]=$arguments[$i].PSObject.BaseObject }
+  }
+  $frame=$sign.Invoke($producer.PSObject.BaseObject,$arguments)
+  if ($frame -isnot [byte[]] -or $frame.Length -le 1 -or $frame.Length -gt 6144 -or $frame[$frame.Length-1] -ne 10) { throw 'VIA_IMMEDIATE_SIGN_FRAME' }
+  return ,$frame
+}
+
 # Historical V2 consultation only: original marker and terminal stay intact.
 # The trusted native host supplies an independently retained marker digest,
 # current binary pins, authenticated query and real terminal-evidence verifier.
