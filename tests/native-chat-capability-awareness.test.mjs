@@ -108,6 +108,14 @@ test('connected private-data routing maps natural read requests to real capabili
     inferConnectedDataCapability('Montre mes tâches Google Tasks'),
     { id:'tasks.tasklists.read', input:{ limit:20 } },
   );
+  assert.deepEqual(
+    inferConnectedDataCapability('cherche Sophie dans mes contacts'),
+    { id:'contacts.search', input:{ query:'Sophie', limit:20 } },
+  );
+  assert.deepEqual(
+    inferConnectedDataCapability('liste mes contacts Google'),
+    { id:'contacts.list', input:{ limit:20 } },
+  );
 });
 
 test('connected private-data routing only plans an email mutation when recipient subject and body are explicit', () => {
