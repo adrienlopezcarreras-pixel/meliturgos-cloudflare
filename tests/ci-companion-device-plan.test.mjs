@@ -94,7 +94,7 @@ test('Gen2 owner access audit installs locked dependencies and selects live acce
   assert.ok(mainQualificationPaths.companion.includes(path),path);
  }
  const entry=readFileSync(new URL('../.github/workflows/companion-main-contracts-ci.yml',import.meta.url),'utf8');
- assert.match(entry,/if\(plan\.install\)run\('npm',\['ci'\]\)/);
+ assert.match(entry,/if\(plan\.install\|\|plan\.mcp\|\|plan\.proposal\|\|plan\.cloudBridge\)run\('npm',\['ci'\]\);/);
  assert.match(entry,/if\(plan\.cloudBridge\)run\('npm',\['run','check','--',\.\.\.plan\.syntax\]\)/);
 });
 
@@ -120,7 +120,7 @@ test('cloud bridge and Companion share one exact-main runner without losing manu
  assert.equal(selectMainPlan([],{manual:true}).cloudBridge,false);
  assert.equal(selectMainPlan([]).cloudBridge,true);
  assert.equal(selectMainPlan(['unknown']).cloudBridge,true);
- assert.match(entry,/if\(plan\.install\)run\('npm',\['ci'\]\);/);
+ assert.match(entry,/if\(plan\.install\|\|plan\.mcp\|\|plan\.proposal\|\|plan\.cloudBridge\)run\('npm',\['ci'\]\);/);
  assert.match(entry,/if\(plan\.cloudBridge\)run\('npm',\['run','check','--',\.\.\.plan\.syntax\]\)/);
  assert.match(entry,/else for\(const p of plan\.syntax\)run\(process\.execPath,\['--check',p\]\);/);
  assert.ok(combined.syntax.includes('tools/mel-companion-mcp.mjs'),'extra path outside standard inventory must survive');
@@ -177,4 +177,21 @@ test('isolated Bridge regression tests avoid redundant main runner while mixed r
  assert.match(candidate,/npm test 2>&1/);
  assert.match(entry,/checkout SHA mismatch/);
  assert.match(entry,/^  workflow_dispatch:/m);
+});
+
+
+test('main Companion MCP and proposal lanes install locked runtime dependencies before executing Gen2-backed contracts',()=>{
+ const workflow=readFileSync(new URL('../.github/workflows/companion-main-contracts-ci.yml',import.meta.url),'utf8');
+ const install=workflow.indexOf("if(plan.install||plan.mcp||plan.proposal||plan.cloudBridge)run('npm',['ci']);");
+ const runTests=workflow.indexOf("run(process.execPath,['--test',...tests]);");
+ assert.ok(install>=0,'MCP/proposal/access-audit/cloud-bridge lanes must install the lockfile');
+ assert.ok(runTests>install,'npm ci must run before Node loads Gen2 integration tests');
+ const mcp=selectMainPlan(['src/devices/companion-mcp-integration.js']);
+ assert.ok(mcp.mcp&&!mcp.proposal&&!mcp.cloudBridge);
+ const proposal=selectMainPlan(['tests/companion-proposal-capabilities.test.mjs']);
+ assert.ok(proposal.proposal&&!proposal.cloudBridge);
+ const bridge=selectMainPlan(['src/core/dev-bridge-auth.js']);
+ assert.ok(bridge.cloudBridge);
+ const accessAudit=selectMainPlan(['src/capabilities/owner-access-audit.js']);
+ assert.ok(accessAudit.install,'preserve the existing access-audit dependency installation contract');
 });
