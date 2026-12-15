@@ -257,3 +257,31 @@ test('CapabilityBus issuer stage rolls back only its own candidate after a faile
   assert.deepEqual(actions,['activate','true','rollback','false']);
   assert.equal(active,previous);
 });
+
+
+test('legacy PowerShell stage still starts disabled and never enables the CapabilityBus scope',async()=>{
+  const original={capabilityFlagPresent:false,vars:{
+    COMPANION_MCP_POWERSHELL_ENABLED:'false',
+    MEL_CAPABILITY_MCP_OAUTH_ENABLED:'false',
+  }};
+  let active=previous;
+  let candidateConfig;
+  const result=await publishAuthRefresh({
+    stagePowerShell:true,
+    inspect:async()=>({previousVersion:previous,config:structuredClone(original)}),
+    discovery:async()=>({ok:true}),
+    upload:async config=>{candidateConfig=structuredClone(config);return candidate;},
+    inspectCandidate:async(_id,config)=>structuredClone(config),
+    activate:async id=>{active=id;},
+    active:async()=>active,
+    verify:async(id,config)=>{
+      assert.equal(id,candidate);
+      assert.equal(config.vars.COMPANION_MCP_POWERSHELL_ENABLED,'true');
+      assert.equal(config.vars.MEL_CAPABILITY_MCP_OAUTH_ENABLED,'false');
+    },
+    restore:async id=>{active=id;},
+  });
+  assert.equal(result.candidate,candidate);
+  assert.equal(candidateConfig.vars.COMPANION_MCP_POWERSHELL_ENABLED,'true');
+  assert.equal(candidateConfig.vars.MEL_CAPABILITY_MCP_OAUTH_ENABLED,'false');
+});
