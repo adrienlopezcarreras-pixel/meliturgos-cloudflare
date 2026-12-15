@@ -648,6 +648,7 @@ internal sealed class ViaLocalActionJournal
         internal readonly Binding Intent;
         bool terminalAttempted,observedActivationCompleted;
         bool receiptSigningAttempted;
+        ViaLocalImmediateActionSequenceGuard signedReceiptSequence;
         long preparedConsentRevision;
         ProducerAdmission(ViaLocalActionJournal journal,FileStream held,Binding intent)
         {
@@ -834,11 +835,35 @@ internal sealed class ViaLocalActionJournal
                         request,originalFields,originalNonce,approvedClient,receiptX,receiptY,statusX,statusY,
                         lastJournalRevision,now,now,out receipt);
                 sequence.BindTerminalReceiptDigest(receipt,receipt.EvidenceSha256,lastJournalRevision);
+                signedReceiptSequence=sequence;
                 return frame;
             } catch {
                 receiptSigningAttempted=true;
                 throw;
             }
+        }
+
+        // Only the producer which actually signed and bound the terminal
+        // receipt can continue to AFTER. The original lease/thread remains
+        // mandatory even for this read-only observation handoff.
+        internal void RequireSignedReceiptAfterRequest(ViaLocalImmediateActionSequenceGuard sequence,
+            ViaLocalImmediateActionRequestV2 request)
+        {
+            if(Thread.CurrentThread.ManagedThreadId!=ownerThread||signedReceiptSequence==null||
+                !Object.ReferenceEquals(signedReceiptSequence,sequence)||!observedActivationCompleted)
+                throw new InvalidOperationException("IMMEDIATE_V2_AFTER_PRODUCER_SIGN_STATE");
+            journal.RequireExistingLane(held);
+            sequence.RequirePendingAfterRequest(request);
+        }
+
+        internal byte[] SignCompletedAfterAttestation(ViaLocalImmediateActionSequenceGuard sequence,
+            ViaLocalImmediateActionRequestV2 request,string[] originalFields,string originalNonce,string[] afterFields,
+            string directory,string approvedClient,string attestationX,string attestationY,
+            string receiptX,string receiptY,string statusX,string statusY)
+        {
+            RequireSignedReceiptAfterRequest(sequence,request);
+            return sequence.SignObservedAfter(request,originalFields,originalNonce,afterFields,
+                directory,approvedClient,attestationX,attestationY,receiptX,receiptY,statusX,statusY);
         }
 
         internal long CompleteVerified(byte[] evidence,Func<Binding,byte[],bool> verify)
@@ -1665,6 +1690,82 @@ internal sealed class ViaLocalImmediateActionSequenceGuard
                 throw new InvalidOperationException("IMMEDIATE_V2_TERMINAL_RECEIPT_TIME");
             terminalReceiptIssuedUnixMs=receipt.IssuedUnixMs;
             terminalReceiptDigest=receiptSha256;
+        }
+    }
+
+    // The host supplies a new, independently obtained native foreground
+    // observation, not the terminal proof or a client-supplied digest.
+    // No action or signing is performed by this preparation helper.
+    internal ViaLocalImmediateActionAttestationV2 PrepareObservedAfter(
+        ViaLocalImmediateActionRequestV2 request,string[] originalFields,
+        string originalNonce,string[] afterFields)
+    {
+        lock(gate) {
+            if(after==null||!Object.ReferenceEquals(after,request)||terminalReceiptDigest==null)
+                throw new InvalidOperationException("IMMEDIATE_V2_AFTER_OBSERVATION_STATE");
+            Validate(request);
+            long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var pair=ViaLocalOnDemandActivation.ParseEngineFields(originalFields,originalNonce);
+            var t=pair.Item1;var p=pair.Item2;
+            var bound=ViaLocalOnDemandActivation.Build(t,p);
+            if(bound.ActionId!=request.ActionId||bound.Attempt!=request.Attempt||
+                bound.PayloadHash!=request.PayloadSha256||bound.TargetHash!=request.TargetSha256||
+                bound.ContextHash!=request.ContextSha256||bound.Nonce!=request.NativeNonce||
+                bound.NativeHash!=request.NativeSha256||bound.EngineHash!=request.EngineSha256||
+                p.ClientHash!=request.ClientSha256||t.Session!=request.Session||
+                afterFields==null||afterFields.Length!=8)
+                throw new InvalidOperationException("IMMEDIATE_V2_AFTER_PREPARATION_BINDING");
+            var fields=(string[])afterFields.Clone();
+            var inv=CultureInfo.InvariantCulture;
+            string[] expected={t.Window.ToString(inv),t.PID.ToString(inv),t.Thread.ToString(inv),
+                t.Session.ToString(inv),t.CreationFiletime.ToString(inv),t.ImageHash,t.TitleHash};
+            for(int index=0;index<expected.Length;index++)
+                if(fields[index]!=expected[index])
+                    throw new InvalidDataException("IMMEDIATE_V2_AFTER_OBSERVATION_TARGET");
+            long observed;
+            if(!Int64.TryParse(fields[7],NumberStyles.None,inv,out observed)||observed.ToString(inv)!=fields[7]||
+                observed<request.IssuedUnixMs||observed<=terminalReceiptIssuedUnixMs||
+                observed>now||now-observed>1000)
+                throw new InvalidDataException("IMMEDIATE_V2_AFTER_OBSERVATION_TIME");
+            string canonical=String.Join("\n",new[]{"via.local-action.independent-post-observation.v2",
+                request.Challenge,bound.ActionId,"1",bound.PayloadHash,bound.TargetHash,bound.ContextHash,
+                terminalReceiptDigest,bound.Nonce,request.ConsentRevision.ToString(inv),
+                String.Join("\n",fields),"LOCAL_ONLY"})+"\n";
+            string digest=BitConverter.ToString(ViaLocalActionReceiptContract.Digest(
+                Encoding.ASCII.GetBytes(canonical))).Replace("-","").ToLowerInvariant();
+            var result=new ViaLocalImmediateActionAttestationV2("AFTER",request.Challenge,
+                bound.ActionId,bound.Attempt,bound.PayloadHash,bound.TargetHash,bound.ContextHash,
+                "POST_OBSERVED","",terminalReceiptDigest,digest,true,bound.Nonce,request.ConsentRevision,
+                request.Pid,request.Session,request.ProcessCreationFiletime,request.ClientSha256,
+                bound.NativeHash,bound.EngineHash,now);
+            result.Canonical(now);
+            return result;
+        }
+    }
+
+    internal void RequirePendingAfterRequest(ViaLocalImmediateActionRequestV2 request)
+    {
+        lock(gate) {
+            if(after==null||!Object.ReferenceEquals(after,request)||terminalReceiptDigest==null||afterSigningAttempted)
+                throw new InvalidOperationException("IMMEDIATE_V2_AFTER_SIGN_STATE");
+        }
+    }
+
+    bool afterSigningAttempted;
+    // One attempt with the separate approved attestation key. The host
+    // retains and authenticates the peer and supplies a fresh OS observation.
+    internal byte[] SignObservedAfter(ViaLocalImmediateActionRequestV2 request,
+        string[] originalFields,string originalNonce,string[] afterFields,
+        string directory,string approvedClient,string attestationX,string attestationY,
+        string receiptX,string receiptY,string statusX,string statusY)
+    {
+        lock(gate) {
+            if(after==null||!Object.ReferenceEquals(after,request)||afterSigningAttempted)
+                throw new InvalidOperationException("IMMEDIATE_V2_AFTER_SIGN_STATE");
+            afterSigningAttempted=true;
+            var attestation=PrepareObservedAfter(request,originalFields,originalNonce,afterFields);
+            return attestation.EncodeSigned(directory,approvedClient,attestationX,attestationY,
+                receiptX,receiptY,statusX,statusY,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         }
     }
 

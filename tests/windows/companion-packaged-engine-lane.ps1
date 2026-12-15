@@ -209,7 +209,7 @@ try {
   # Full marker-to-native adapter in an independent fixture, only in a
   # nonzero Windows session. No real input, peer, signing or owner grant.
   foreach ($name in @('New-ViaLocalPreflightNonce','Get-ViaLocalPreflightState','Seal-ViaLocalImmediatePreflight',
-      'Consume-ViaLocalImmediatePreflight','New-ViaLocalPendingBinding','Start-ViaLocalImmediateProducerAdmission','Get-ViaLocalImmediateTerminalEvidence','Complete-ViaLocalImmediateProducerObservation','Get-ViaLocalImmediateSignedReceipt',
+      'Consume-ViaLocalImmediatePreflight','New-ViaLocalPendingBinding','Start-ViaLocalImmediateProducerAdmission','Get-ViaLocalImmediateTerminalEvidence','Complete-ViaLocalImmediateProducerObservation','Get-ViaLocalImmediateSignedReceipt','Get-ViaLocalImmediateAfterAttestation',
       'Test-ViaLocalSlotQuarantined','Test-ViaExecutionIntentPending','Save-CommandResult')) {
     $def=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true))
     if ($def.Count -ne 1) { throw "PACKAGED_MARKER_FUNCTION_MISSING:$name" }
@@ -327,6 +327,20 @@ try {
     }
     Assert-True $signDenied 'PACKAGED_V2_SIGN_HANDOFF_REJECTS_CLIENT_SUBSTITUTION'
     Assert-True ([Convert]::ToBase64String([IO.File]::ReadAllBytes($marker)) -ceq $before) 'PACKAGED_V2_SIGN_HANDOFF_MARKER_UNCHANGED'
+
+    # A fixture-only observation must never reach the attestation key when
+    # the exact AFTER request was not accepted by the native sequence.
+    $afterDenied=$false
+    try {
+      Get-ViaLocalImmediateAfterAttestation $prepared $emptySequence $receiptRequest $fields.client_sha256 ('1'*64) ('2'*64) ('3'*64) ('4'*64) ('5'*64) ('6'*64) | Out-Null
+    } catch {
+      $cause=$_.Exception.GetBaseException()
+      if ($cause -isnot [InvalidOperationException] -or $cause.Message -cne 'IMMEDIATE_V2_AFTER_PRODUCER_SIGN_STATE') { throw }
+      $afterDenied=$true
+    }
+    Assert-True $afterDenied 'PACKAGED_V2_AFTER_HANDOFF_REQUIRES_SIGNED_PRODUCER'
+    Assert-True ([Convert]::ToBase64String([IO.File]::ReadAllBytes($marker)) -ceq $before) 'PACKAGED_V2_AFTER_HANDOFF_MARKER_UNCHANGED'
+
 
 
     $fixtureVerifier={
