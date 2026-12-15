@@ -650,6 +650,19 @@ internal sealed class ViaLocalActionJournal
         bool receiptSigningAttempted;
         ViaLocalImmediateActionSequenceGuard signedReceiptSequence;
         long preparedConsentRevision;
+        ViaLocalImmediateConsentStore.ConsentLease admittedConsentLease;
+        ViaLocalImmediateActionSequenceGuard admittedSequence;
+        ViaLocalImmediateActionRequestV2 admittedRequest;
+        void RequireAdmittedConsent()
+        {
+            if(admittedConsentLease!=null)admittedConsentLease.RequireHeld();
+        }
+        void RequireAdmittedRequest(ViaLocalImmediateActionRequestV2 request)
+        {
+            RequireAdmittedConsent();
+            if(admittedRequest!=null&&!Object.ReferenceEquals(admittedRequest,request))
+                throw new InvalidOperationException("IMMEDIATE_V2_PRODUCER_ADMITTED_REQUEST_CHANGED");
+        }
         ProducerAdmission(ViaLocalActionJournal journal,FileStream held,Binding intent)
         {
             this.journal=journal;this.held=held;Intent=intent;
@@ -734,6 +747,9 @@ internal sealed class ViaLocalActionJournal
                 var admission=BeginPrepared(journal,held,pair.Item1,pair.Item2,lease.Consent,
                     lease.Consent.OwnerHash,lease.Consent.DeviceHash,lease.CurrentRevision,
                     DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),bound.ContextHash);
+                admission.admittedConsentLease=lease;
+                admission.admittedSequence=sequence;
+                admission.admittedRequest=request;
                 consentLease=lease;
                 return admission;
             } catch {
@@ -746,6 +762,7 @@ internal sealed class ViaLocalActionJournal
         {
             if(System.Threading.Thread.CurrentThread.ManagedThreadId!=ownerThread)
                 throw new InvalidOperationException("LOCAL_PRODUCER_WRONG_THREAD");
+            RequireAdmittedConsent();
             if(terminalAttempted)throw new InvalidOperationException("LOCAL_PRODUCER_TERMINAL_ALREADY_ATTEMPTED");
             // Fail closed after any terminal attempt; no replacement handle,
             // re-admission, automatic retry or inferred terminal is allowed.
@@ -792,6 +809,7 @@ internal sealed class ViaLocalActionJournal
         {
             if(Thread.CurrentThread.ManagedThreadId!=ownerThread||!observedActivationCompleted||preparedConsentRevision<=0)
                 throw new InvalidOperationException("IMMEDIATE_V2_PRODUCER_TERMINAL_STATE");
+            RequireAdmittedRequest(request);
             journal.RequireExistingLane(held);
             if(request==null||request.Protocol!=ViaLocalImmediateActionRequestV2.ProtocolName||
                 request.Phase!="TRY_ONCE"||request.ActionId!=Intent.ActionId||
@@ -867,6 +885,9 @@ internal sealed class ViaLocalActionJournal
             if(sequence==null||Thread.CurrentThread.ManagedThreadId!=ownerThread||
                 receiptSigningAttempted||!observedActivationCompleted)
                 throw new InvalidOperationException("IMMEDIATE_V2_PRODUCER_SIGN_STATE");
+            RequireAdmittedRequest(request);
+            if(admittedSequence!=null&&!Object.ReferenceEquals(admittedSequence,sequence))
+                throw new InvalidOperationException("IMMEDIATE_V2_PRODUCER_ADMITTED_SEQUENCE_CHANGED");
             journal.RequireExistingLane(held);
             sequence.RequirePendingTerminalRequest(request);
             long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -896,6 +917,7 @@ internal sealed class ViaLocalActionJournal
             if(Thread.CurrentThread.ManagedThreadId!=ownerThread||signedReceiptSequence==null||
                 !Object.ReferenceEquals(signedReceiptSequence,sequence)||!observedActivationCompleted)
                 throw new InvalidOperationException("IMMEDIATE_V2_AFTER_PRODUCER_SIGN_STATE");
+            RequireAdmittedConsent();
             journal.RequireExistingLane(held);
             sequence.RequirePendingAfterRequest(request);
         }
