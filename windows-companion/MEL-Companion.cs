@@ -4171,6 +4171,66 @@ internal static class ViaObservationClientListener
     }
 }
 
+// One authenticated local connection and at most one response delivery.
+// The attended host supplies the exact approved scope, phase and public
+// pins. This class does not start a listener, dispatch an action or sign.
+internal sealed class ViaImmediateAuthenticatedConnection : IDisposable
+{
+    readonly System.IO.Pipes.NamedPipeServerStream pipe;
+    readonly Stopwatch clock;
+    readonly Process peer;
+    readonly string sid,client;
+    readonly int session;
+    readonly long created;
+    readonly ViaLocalImmediateActionRequestV2 request;
+    int responseAttempted;
+    ViaImmediateAuthenticatedConnection(System.IO.Pipes.NamedPipeServerStream pipe,
+        Stopwatch clock,Process peer,string sid,int session,string client,ViaLocalImmediateActionRequestV2 request)
+    {
+        this.pipe=pipe;this.clock=clock;this.peer=peer;this.sid=sid;this.session=session;
+        this.client=client;this.request=request;created=request.ProcessCreationFiletime;
+    }
+    internal ViaLocalImmediateActionRequestV2 Request {get{return request;}}
+    internal static ViaImmediateAuthenticatedConnection Read(System.IO.Pipes.NamedPipeServerStream pipe,
+        Stopwatch clock,string sid,int session,string client,string native,string engine)
+    {
+        Process peer=null;
+        try {
+            var request=ViaLocalStatusIpc.ReadAuthenticatedImmediateRequest(pipe,clock,sid,session,
+                client,native,engine,out peer);
+            return new ViaImmediateAuthenticatedConnection(pipe,clock,peer,sid,session,client,request);
+        } catch { if(peer!=null)peer.Dispose();if(pipe!=null)pipe.Dispose();throw; }
+    }
+    internal bool PeerStillMatches()
+    {
+        return clock.ElapsedMilliseconds<5000&&
+            ViaLocalStatusIpc.ObservationClientStillMatches(pipe,peer,created,sid,session,client);
+    }
+    // A verified signature is not authorization. The host still checks
+    // revocation/STOP and its retained native phase before invoking this.
+    // Mark attempted before validation/write: never retransmit after failure.
+    internal void Deliver(byte[] response,string receiptX,string receiptY,
+        string attestationX,string attestationY,long lastRevision)
+    {
+        if(Interlocked.Exchange(ref responseAttempted,1)!=0)
+            throw new InvalidOperationException("IMMEDIATE_V2_RESPONSE_ALREADY_ATTEMPTED");
+        if(!PeerStillMatches())throw new InvalidOperationException("IMMEDIATE_V2_RESPONSE_PEER_CHANGED");
+        byte[] frame=ViaLocalImmediateResponseFrame.Verify(request,response,receiptX,receiptY,
+            attestationX,attestationY,lastRevision,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        if(!PeerStillMatches())throw new InvalidOperationException("IMMEDIATE_V2_RESPONSE_PEER_CHANGED");
+        var write=pipe.BeginWrite(frame,0,frame.Length,null,null);
+        ViaLocalStatusIpc.WaitPreviewIo(write,clock);pipe.EndWrite(write);
+        // Keep the connection alive for the Go client's post-read identity
+        // check. EOF is not action evidence and is never a retry signal.
+        var extra=new byte[1];
+        var close=pipe.BeginRead(extra,0,1,null,null);
+        ViaLocalStatusIpc.WaitPreviewIo(close,clock);
+        if(pipe.EndRead(close)!=0)throw new InvalidDataException("IMMEDIATE_V2_RESPONSE_EXTRA_FRAME");
+    }
+    public void Dispose()
+    { try {pipe.Dispose();}finally{peer.Dispose();} }
+}
+
 internal sealed class ViaLocalStatusIpc : IDisposable
 {
     internal const string Protocol = "via.companion.local-status.v1";
