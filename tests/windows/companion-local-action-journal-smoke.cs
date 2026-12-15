@@ -605,6 +605,33 @@ internal static class ViaLocalActionJournalSmoke
             Reject(()=>postGuard.SignObservedAfter(postAfter,engineFields,p.Nonce,postFields,null,
                 p.ClientHash,H('1'),H('2'),H('3'),H('4'),H('5'),H('6')),"IMMEDIATE_V2_AFTER_SIGN_SECOND_ATTEMPT_REFUSED");
 
+            // Exercise the production adapter itself, not just its sequence guard.
+            // No consent store is provisioned in this fixture and no action is dispatched.
+            var rawAdmissionGuard=new ViaLocalImmediateActionSequenceGuard();
+            rawAdmissionGuard.Accept(postBefore);
+            rawAdmissionGuard.BindBeforeAttestation(BeforeFixture(postBefore,postNow-900));
+            rawAdmissionGuard.Accept(postTry);
+            ViaLocalImmediateConsentStore.ConsentLease rejectedLease=null;
+            Action<Action,string,string> rejectAdmission=(invoke,expected,label)=>{
+                try { invoke(); }
+                catch(InvalidOperationException ex) { Check(ex.Message==expected,label);return; }
+                throw new Exception(label);
+            };
+            rejectAdmission(()=>ViaLocalActionJournal.ProducerAdmission.BeginPreparedWithCurrentConsent(
+                journal,held,rawAdmissionGuard,postTry,engineFields,p.Nonce,root,"wrong-device",out rejectedLease),
+                "IMMEDIATE_V2_ADMISSION_STORE_BINDING","V2_PRODUCTION_ADAPTER_WRONG_DEVICE");
+            rejectAdmission(()=>ViaLocalActionJournal.ProducerAdmission.BeginPreparedWithCurrentConsent(
+                journal,held,rawAdmissionGuard,postTry,engineFields,p.Nonce,dir,"fixture-device",out rejectedLease),
+                "IMMEDIATE_V2_ADMISSION_STORE_BINDING","V2_PRODUCTION_ADAPTER_WRONG_DIRECTORY");
+            rejectAdmission(()=>ViaLocalActionJournal.ProducerAdmission.BeginPreparedWithCurrentConsent(
+                journal,held,rawAdmissionGuard,postTry,engineFields,new string('9',32),root,"fixture-device",out rejectedLease),
+                "IMMEDIATE_V2_ADMISSION_PREPARATION_BINDING","V2_PRODUCTION_ADAPTER_WRONG_NONCE");
+            rejectAdmission(()=>ViaLocalActionJournal.ProducerAdmission.BeginPreparedWithCurrentConsent(
+                journal,held,rawAdmissionGuard,postTry,engineFields,p.Nonce,root,"fixture-device",out rejectedLease),
+                "IMMEDIATE_V2_PREPARED_ADMISSION_STATE","V2_PRODUCTION_ADAPTER_RAW_READY");
+            Check(rejectedLease==null&&genesis==Snapshot(dir)&&journal.NextRevision(held)==1,
+                "V2_PRODUCTION_ADAPTER_REJECTIONS_NO_JOURNAL_WRITE_OR_LEASE");
+
             Func<ViaLocalActionJournal.ProducerAdmission> engineBegin=()=>ViaLocalActionJournal.ProducerAdmission.BeginPreparedFields(
                 journal,held,engineFields,p.Nonce,c,H('5'),H('6'),8,now,context);
             Reject(()=>ViaLocalActionJournal.ProducerAdmission.BeginPreparedFields(journal,held,new string[22],p.Nonce,c,H('5'),H('6'),8,now,context),"V2_ENGINE_REJECT_LEGACY_SHAPE");
