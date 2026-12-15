@@ -798,8 +798,10 @@ export function inferConnectedDataCapability(value) {
   }
 
   if (/\b(?:outlook|msn|hotmail|live\.com)\b/i.test(raw)) {
-    const query = connectedSearchQuery(raw, /\b(?:outlook|msn|hotmail|live\.com)\b/gi);
-    return { id: 'outlook.messages.search', input: { ...(query ? { query } : {}), limit: 20 } };
+    const unreadOnly = /\b(?:non[\s-]+lu(?:e)?s?|unread)\b/i.test(raw);
+    const query = connectedSearchQuery(raw.replace(/\b(?:non[\s-]+lu(?:e)?s?|unread)\b/gi, ' '),
+      /\b(?:outlook|msn|hotmail|live\.com)\b/gi);
+    return { id: 'outlook.messages.search', input: { ...(query ? { query } : {}), ...(unreadOnly ? { unread_only: true } : {}), limit: 20 } };
   }
   if (/\bgmail\b/i.test(raw)) {
     const query = connectedSearchQuery(raw, /\bgmail\b/gi);
@@ -909,7 +911,9 @@ export function connectorReadsFactualAnswer(toolResults = []) {
     const state = row.status === 'SUCCEEDED' ? 'exécuté' : 'échec';
     const diagnostics = [row.error || 'erreur', row.native_code, row.fallback_code].filter(Boolean);
     const why = row.status === 'FAILED' ? ' — ' + diagnostics.map(code => String(code).slice(0, 160)).join(' ; ') : '';
-    return row.capability + ' : ' + state + why;
+    const partial = row.status === 'SUCCEEDED' && (row.result?.has_more === true ||
+      row.result?.incomplete_search === true || row.result?.content_truncated === true);
+    return row.capability + ' : ' + state + why + (partial ? ' — résultats partiels' : '');
   });
   return 'Lectures connectées, sans recopier le contenu privé :\n' + lines.join('\n');
 }
