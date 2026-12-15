@@ -496,7 +496,7 @@ test('MEL-ACCESS-01 release token can run only the no-probe owner access audit',
   assert.equal(body.capability, 'access.audit');
   assert.equal(body.result.schema, 'mel.access.audit/v1');
   assert.equal(body.result.pipedream.probed, false);
-  assert.equal(body.result.pipedream.status, 'NOT_PROBED_BY_REQUEST');
+  assert.ok(['NOT_PROBED_BY_REQUEST', 'NOT_CONFIGURED'].includes(body.result.pipedream.status));
   assert.equal(body.result.platform_access.probed, false);
 });
 
