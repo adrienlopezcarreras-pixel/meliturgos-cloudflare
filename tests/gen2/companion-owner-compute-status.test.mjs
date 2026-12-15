@@ -15,6 +15,25 @@ test('owner status reports admission separately from unproven GPU compute',()=>{
  assert.equal(s.gpu_consent,true);assert.equal(s.gpu_compute_proven,false);
  assert.equal(s.profile,'light');assert.equal(s.telemetry_at,now-2000);
 });
+test('RAM refusal exposes only bounded measured free memory and the exact profile reserve',()=>{
+ const low={...device,metadata:{...device.metadata,local_compute_telemetry:{
+  ...device.metadata.local_compute_telemetry,free_ram_mb:1536.8
+ }}};
+ const s=status(low,{now});
+ assert.equal(s.allowed,false);
+ assert.equal(s.reason,'INSUFFICIENT_FREE_RAM');
+ assert.deepEqual(s.resource_detail,{free_ram_mb:1536,required_ram_mb:2048});
+ const unknown={...device,metadata:{...device.metadata,local_compute_telemetry:{
+  ...device.metadata.local_compute_telemetry,free_ram_mb:NaN
+ }}};
+ const u=status(unknown,{now});
+ assert.equal(u.reason,'INSUFFICIENT_FREE_RAM');
+ assert.equal(u.resource_detail,null);
+});
+test('MAX2 readiness carries resource detail only for an insufficient-RAM wait',async()=>{
+ const source=await readFile(new URL('../../src/evolution/max2-local-only-policy.js',import.meta.url),'utf8');
+ assert.match(source,/decision\.reason === 'INSUFFICIENT_FREE_RAM' \? decision\.resource_detail : undefined/);
+});
 test('owner reasons stay fail closed for stale, busy and revoked PC',()=>{
  const scenarios=[
   [{...device,last_seen_at:now-40000},'COMPANION_UNAVAILABLE'],
