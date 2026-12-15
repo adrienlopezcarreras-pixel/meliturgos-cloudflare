@@ -2,7 +2,11 @@ using System;
 using System.IO;
 using System.Globalization;
 using System.Security.Cryptography;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
+using System.Threading;
+using System.Windows.Forms;
 
 // Storage component for the future native producer. NOT an execution grant,
 // an IPC listener, a revision allocator, or an authority for terminal outcomes.
@@ -15,9 +19,56 @@ internal sealed class ViaLocalActionJournal
     const string AdmissionSchema = "via.local-action-intent.v1";
     const string TerminalSchema = "via.local-action-terminal.v1";
     const string NonceSchema = "via.local-action-nonce.v1";
+    const string ProducerIdentitySchema = "via.local-action-producer-store-identity.v1";
+    const string ProducerIdentityFile = "producer-store-identity.bin";
     const int MaxEvidence = 65536, MaxRecord = 131072;
     static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
     readonly string root, laneLock, storeIdentity;
+    string producerDeviceHash,producerNativeHash,producerEngineHash;
+
+    // One-use capability produced only after an attended desktop confirmation.
+    // It is bound to the exact original lane FileStream and engine thread.
+    internal sealed class OwnerProvisioningApproval
+    {
+        internal readonly string DirectoryPath,LanePath,DeviceId,NativeHash,EngineHash,
+            StoreIdentity,OwnerSid;
+        internal readonly FileStream HeldLane;
+        internal readonly int OwnerThread;
+        internal readonly long ExpiresUnixMs;
+        bool consumed;
+        private OwnerProvisioningApproval(string directory,string lane,string device,string nativeHash,
+            string engineHash,string identity,string ownerSid,FileStream held,int thread,long expires)
+        {
+            DirectoryPath=directory;LanePath=lane;DeviceId=device;NativeHash=nativeHash;
+            EngineHash=engineHash;StoreIdentity=identity;OwnerSid=ownerSid;HeldLane=held;
+            OwnerThread=thread;ExpiresUnixMs=expires;
+        }
+        internal static OwnerProvisioningApproval Create(string directory,string lane,string device,string nativeHash,
+            string engineHash,string identity,string ownerSid,FileStream held,int thread,long expires)
+        {
+            return new OwnerProvisioningApproval(directory,lane,device,nativeHash,engineHash,identity,ownerSid,held,thread,expires);
+        }
+        internal void Consume(FileStream held)
+        {
+            if(consumed)throw new InvalidOperationException("LOCAL_JOURNAL_PROVISION_APPROVAL_USED");
+            consumed=true;
+            if(held==null||!Object.ReferenceEquals(held,HeldLane)||
+                Thread.CurrentThread.ManagedThreadId!=OwnerThread||
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()>=ExpiresUnixMs)
+                throw new InvalidOperationException("LOCAL_JOURNAL_PROVISION_APPROVAL_EXPIRED_OR_REBOUND");
+            if(held.SafeFileHandle.IsClosed||held.SafeFileHandle.IsInvalid||
+                !String.Equals(Path.GetFullPath(held.Name),LanePath,StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("LOCAL_JOURNAL_PROVISION_LANE");
+            using(var owner=WindowsIdentity.GetCurrent())
+                if(owner.User==null||owner.User.Value!=OwnerSid)
+                    throw new InvalidOperationException("LOCAL_JOURNAL_PROVISION_OWNER_CHANGED");
+        }
+    }
+
+    sealed class ProducerIdentityRecord
+    {
+        internal string Identity,OwnerSid,DeviceHash,NativeHash,EngineHash;
+    }
 
     internal ViaLocalActionJournal(string existingProtectedDirectory,string existingLaneLock,string approvedStoreIdentity)
     {
@@ -43,6 +94,231 @@ internal sealed class ViaLocalActionJournal
             if(!d.Exists||(d.Attributes&FileAttributes.ReparsePoint)!=0)
                 throw new IOException("LOCAL_JOURNAL_DIRECTORY_UNAVAILABLE");
     }
+    static string IdentityFilePath(string directory)
+    { return Path.Combine(directory,ProducerIdentityFile); }
+
+    static string CurrentOwnerSid()
+    {
+        using(var owner=WindowsIdentity.GetCurrent()) {
+            if(owner.User==null)throw new InvalidOperationException("LOCAL_JOURNAL_OWNER_SID");
+            return owner.User.Value;
+        }
+    }
+    static string HashText(string value)
+    { return Hash(new UTF8Encoding(false,true).GetBytes(value)); }
+    static string HexBytes(byte[] value)
+    { return BitConverter.ToString(value).Replace("-","").ToLowerInvariant(); }
+    static string RandomIdentity()
+    {
+        byte[] value=new byte[32];
+        using(var rng=RandomNumberGenerator.Create())rng.GetBytes(value);
+        string result=HexBytes(value);Array.Clear(value,0,value.Length);return result;
+    }
+    static byte[] ProducerIdentityEntropy(string directory,string lane,string ownerSid)
+    {
+        return Ascii(ProducerIdentitySchema+"\n"+HashText(Path.GetFullPath(directory))+"\n"+
+            HashText(Path.GetFullPath(lane))+"\n"+ownerSid+"\n"+ProducerIdentityFile+"\n");
+    }
+    static DirectorySecurity NewProducerDirectorySecurity(SecurityIdentifier owner)
+    {
+        var sec=new DirectorySecurity();sec.SetOwner(owner);sec.SetAccessRuleProtection(true,false);
+        var system=new SecurityIdentifier(WellKnownSidType.LocalSystemSid,null);
+        var inherit=InheritanceFlags.ContainerInherit|InheritanceFlags.ObjectInherit;
+        sec.AddAccessRule(new FileSystemAccessRule(owner,FileSystemRights.FullControl,inherit,
+            PropagationFlags.None,AccessControlType.Allow));
+        sec.AddAccessRule(new FileSystemAccessRule(system,FileSystemRights.FullControl,inherit,
+            PropagationFlags.None,AccessControlType.Allow));
+        return sec;
+    }
+    static FileSecurity NewProducerFileSecurity(SecurityIdentifier owner)
+    {
+        var sec=new FileSecurity();sec.SetOwner(owner);sec.SetAccessRuleProtection(true,false);
+        var system=new SecurityIdentifier(WellKnownSidType.LocalSystemSid,null);
+        sec.AddAccessRule(new FileSystemAccessRule(owner,FileSystemRights.FullControl,AccessControlType.Allow));
+        sec.AddAccessRule(new FileSystemAccessRule(system,FileSystemRights.FullControl,AccessControlType.Allow));
+        return sec;
+    }
+    static void CheckProducerAcl(CommonObjectSecurity security,SecurityIdentifier owner,bool directory)
+    {
+        if(!owner.Equals(security.GetOwner(typeof(SecurityIdentifier)))||!security.AreAccessRulesProtected)
+            throw new IOException("LOCAL_JOURNAL_IDENTITY_ACL_OWNER_OR_INHERITANCE");
+        bool user=false,system=false;
+        var systemSid=new SecurityIdentifier(WellKnownSidType.LocalSystemSid,null);
+        InheritanceFlags expected=directory?
+            (InheritanceFlags.ContainerInherit|InheritanceFlags.ObjectInherit):InheritanceFlags.None;
+        foreach(AuthorizationRule rule in security.GetAccessRules(true,true,typeof(SecurityIdentifier))) {
+            var access=rule as FileSystemAccessRule;
+            if(access==null||access.IsInherited||access.AccessControlType!=AccessControlType.Allow||
+                access.FileSystemRights!=FileSystemRights.FullControl||
+                access.InheritanceFlags!=expected||access.PropagationFlags!=PropagationFlags.None)
+                throw new IOException("LOCAL_JOURNAL_IDENTITY_ACL_RULE");
+            var sid=(SecurityIdentifier)access.IdentityReference;
+            if(sid.Equals(owner)&&!user)user=true;
+            else if(sid.Equals(systemSid)&&!system)system=true;
+            else throw new IOException("LOCAL_JOURNAL_IDENTITY_ACL_EXTRA_PRINCIPAL");
+        }
+        if(!user||!system)throw new IOException("LOCAL_JOURNAL_IDENTITY_ACL_MISSING");
+    }
+    static void RequireExistingLaneHandle(string lanePath,FileStream held)
+    {
+        if(held==null||!held.CanRead||!held.CanWrite||held.SafeFileHandle.IsClosed||held.SafeFileHandle.IsInvalid||
+            !String.Equals(Path.GetFullPath(held.Name),Path.GetFullPath(lanePath),StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("LOCAL_JOURNAL_EXISTING_LANE_REQUIRED");
+        string parent=Path.GetDirectoryName(Path.GetFullPath(lanePath));
+        CheckDirectory(parent);
+        if((File.GetAttributes(lanePath)&(FileAttributes.ReparsePoint|FileAttributes.Directory))!=0)
+            throw new IOException("LOCAL_JOURNAL_UNTRUSTED_LANE");
+    }
+    static void RequireProducerIdentityPathAbsent(string directory)
+    {
+        try { File.GetAttributes(IdentityFilePath(directory));throw new IOException("LOCAL_JOURNAL_IDENTITY_ALREADY_PRESENT"); }
+        catch(FileNotFoundException) { }
+        catch(DirectoryNotFoundException) { }
+    }
+    static ProducerIdentityRecord ReadProducerIdentity(string directory,string lane,string expectedStoreId=null)
+    {
+        directory=Path.GetFullPath(directory);lane=Path.GetFullPath(lane);
+        CheckDirectory(directory);
+        string path=IdentityFilePath(directory);
+        if((File.GetAttributes(path)&(FileAttributes.ReparsePoint|FileAttributes.Directory))!=0)
+            throw new IOException("LOCAL_JOURNAL_IDENTITY_PATH");
+        string ownerSid=CurrentOwnerSid();
+        CheckProducerAcl(new DirectoryInfo(directory).GetAccessControl(AccessControlSections.Owner|AccessControlSections.Access),
+            new SecurityIdentifier(ownerSid),true);
+        byte[] cipher;
+        using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read)) {
+            // Validate the ACL on the same open handle used to read the identity.
+            // FileShare.Read prevents replacement while this handle is held.
+            CheckProducerAcl(stream.GetAccessControl(),new SecurityIdentifier(ownerSid),false);
+            if(stream.Length<=0||stream.Length>8192)throw new InvalidDataException("LOCAL_JOURNAL_IDENTITY_SIZE");
+            cipher=new byte[(int)stream.Length];
+            int offset=0;
+            while(offset<cipher.Length){int count=stream.Read(cipher,offset,cipher.Length-offset);if(count<=0)throw new EndOfStreamException();offset+=count;}
+        }
+        byte[] plain=ProtectedData.Unprotect(cipher,ProducerIdentityEntropy(directory,lane,ownerSid),
+            DataProtectionScope.CurrentUser);
+        Array.Clear(cipher,0,cipher.Length);
+        if(plain.Length<=0||plain.Length>4096)throw new InvalidDataException("LOCAL_JOURNAL_IDENTITY_PLAIN_SIZE");
+        string decoded=Decode(plain);Array.Clear(plain,0,plain.Length);
+        string[] fields=decoded.Split('\n');
+        if(fields.Length!=9||fields[8]!="")throw new InvalidDataException("LOCAL_JOURNAL_IDENTITY_FIELDS");
+        var record=new ProducerIdentityRecord{Identity=fields[1],OwnerSid=fields[2],DeviceHash=fields[3],
+            NativeHash=fields[4],EngineHash=fields[5]};
+        if(fields[0]!=ProducerIdentitySchema||!Hex(record.Identity,64)||record.OwnerSid!=ownerSid||
+            !Hex(record.DeviceHash,64)||!Hex(record.NativeHash,64)||!Hex(record.EngineHash,64)||
+            fields[6]!=HashText(directory)||fields[7]!=HashText(lane)||
+            (!String.IsNullOrEmpty(expectedStoreId)&&record.Identity!=expectedStoreId))
+            throw new InvalidDataException("LOCAL_JOURNAL_IDENTITY_BINDING");
+        return record;
+    }
+    static void WriteNewProducerIdentity(string directory,string lane,string ownerSid,string device,
+        string nativeHash,string engineHash,string identity)
+    {
+        string path=IdentityFilePath(directory);
+        string[] fields={ProducerIdentitySchema,identity,ownerSid,
+            HashText(device),nativeHash,engineHash,HashText(directory),HashText(lane)};
+        byte[] plain=Ascii(String.Join("\n",fields)+"\n");
+        byte[] cipher=ProtectedData.Protect(plain,ProducerIdentityEntropy(directory,lane,ownerSid),
+            DataProtectionScope.CurrentUser);
+        Array.Clear(plain,0,plain.Length);
+        if(cipher.Length<=0||cipher.Length>8192)throw new InvalidDataException("LOCAL_JOURNAL_IDENTITY_CIPHER_SIZE");
+        using(var stream=new FileStream(path,FileMode.CreateNew,FileSystemRights.FullControl,FileShare.None,
+            4096,FileOptions.WriteThrough,NewProducerFileSecurity(new SecurityIdentifier(ownerSid)))) {
+            stream.Write(cipher,0,cipher.Length);stream.Flush(true);
+        }
+        Array.Clear(cipher,0,cipher.Length);
+        ProducerIdentityRecord readback=ReadProducerIdentity(directory,lane,identity);
+        if(readback.DeviceHash!=HashText(device)||readback.NativeHash!=nativeHash||readback.EngineHash!=engineHash)
+            throw new IOException("LOCAL_JOURNAL_IDENTITY_READBACK");
+    }
+    internal static OwnerProvisioningApproval RequestProducerStoreProvisioningApproval(
+        string existingLaneLock,string newProtectedDirectory,string device,string nativeHash,string engineHash,
+        FileStream heldLane)
+    {
+        using(var process=System.Diagnostics.Process.GetCurrentProcess())
+            if(!Environment.UserInteractive||process.SessionId<=0||Thread.CurrentThread.GetApartmentState()!=ApartmentState.STA)
+                throw new InvalidOperationException("LOCAL_JOURNAL_PROVISION_INTERACTIVE_STA_REQUIRED");
+        if(String.IsNullOrWhiteSpace(device)||device.IndexOf('\0')>=0||!Hex(nativeHash,64)||
+            !Hex(engineHash,64)||nativeHash==engineHash)
+            throw new ArgumentException("LOCAL_JOURNAL_PROVISION_ARGUMENT");
+        string lane=Path.GetFullPath(existingLaneLock),directory=Path.GetFullPath(newProtectedDirectory);
+        RequireExistingLaneHandle(lane,heldLane);
+        CheckDirectory(Path.GetDirectoryName(directory));
+        if(Directory.Exists(directory)||File.Exists(directory))
+            throw new IOException("LOCAL_JOURNAL_PROVISION_DIRECTORY_PRESENT");
+        RequireProducerIdentityPathAbsent(directory);
+        string ownerSid=CurrentOwnerSid(),identity=RandomIdentity();
+        string prompt="Provisionner l'identite DPAPI du journal LITE natif ?\n\n"+
+            "Appareil : "+device+"\nUtilisateur Windows (SID) : "+ownerSid+
+            "\nJournal : "+directory+"\nVerrou moteur existant : "+lane+
+            "\nCompanion SHA-256 : "+nativeHash+"\nMoteur SHA-256 : "+engineHash+
+            "\n\nCette operation cree une identite DPAPI CurrentUser et un journal create-only. "+
+            "Elle n'autorise aucune action, ne cree aucun listener et ne modifie ni STOP ni les permissions.";
+        if(MessageBox.Show(prompt,"VIA — provisionnement du journal LITE",MessageBoxButtons.YesNo,
+            MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return null;
+        return OwnerProvisioningApproval.Create(directory,lane,device,nativeHash,engineHash,identity,ownerSid,
+            heldLane,Thread.CurrentThread.ManagedThreadId,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+30000);
+    }
+
+    internal static ViaLocalActionJournal ProvisionProducerStore(OwnerProvisioningApproval approval)
+    {
+        if(approval==null)throw new ArgumentNullException("approval");
+        approval.Consume(approval.HeldLane);
+        string directory=Path.GetFullPath(approval.DirectoryPath),lane=Path.GetFullPath(approval.LanePath);
+        if(String.IsNullOrWhiteSpace(approval.DeviceId)||!Hex(approval.NativeHash,64)||
+            !Hex(approval.EngineHash,64)||approval.NativeHash==approval.EngineHash||!Hex(approval.StoreIdentity,64))
+            throw new InvalidOperationException("LOCAL_JOURNAL_PROVISION_APPROVAL_BINDING");
+        // Revalidate the original writable lane immediately before any store mutation.
+        RequireExistingLaneHandle(lane,approval.HeldLane);
+        CheckDirectory(Path.GetDirectoryName(directory));
+        if(Directory.Exists(directory)||File.Exists(directory))
+            throw new IOException("LOCAL_JOURNAL_PROVISION_DIRECTORY_PRESENT");
+        RequireProducerIdentityPathAbsent(directory);
+        Directory.CreateDirectory(directory,NewProducerDirectorySecurity(new SecurityIdentifier(approval.OwnerSid)));
+        CheckProducerAcl(new DirectoryInfo(directory).GetAccessControl(AccessControlSections.Owner|AccessControlSections.Access),
+            new SecurityIdentifier(approval.OwnerSid),true);
+        WriteNewProducerIdentity(directory,lane,approval.OwnerSid,approval.DeviceId,
+            approval.NativeHash,approval.EngineHash,approval.StoreIdentity);
+        var journal=new ViaLocalActionJournal(directory,lane,approval.StoreIdentity);
+        journal.producerDeviceHash=HashText(approval.DeviceId);
+        journal.producerNativeHash=approval.NativeHash;
+        journal.producerEngineHash=approval.EngineHash;
+        journal.ProvisionProducerLedger(approval.HeldLane);
+        journal.RequireProducerMode();
+        if(journal.NextRevision(approval.HeldLane)!=1)throw new IOException("LOCAL_JOURNAL_PROVISION_NEXT_REVISION");
+        return journal;
+    }
+
+    internal static ViaLocalActionJournal OpenExistingProducerStore(string directory,string lane,string device,
+        string nativeHash,string engineHash,FileStream heldLane)
+    {
+        if(String.IsNullOrWhiteSpace(device)||!Hex(nativeHash,64)||!Hex(engineHash,64)||nativeHash==engineHash)
+            throw new ArgumentException("LOCAL_JOURNAL_IDENTITY_OPEN_ARGUMENT");
+        directory=Path.GetFullPath(directory);lane=Path.GetFullPath(lane);
+        RequireExistingLaneHandle(lane,heldLane);
+        ProducerIdentityRecord record=ReadProducerIdentity(directory,lane);
+        if(record.DeviceHash!=HashText(device)||record.NativeHash!=nativeHash||record.EngineHash!=engineHash)
+            throw new InvalidDataException("LOCAL_JOURNAL_IDENTITY_CURRENT_BINDING");
+        var journal=new ViaLocalActionJournal(directory,lane,record.Identity);
+        journal.producerDeviceHash=record.DeviceHash;
+        journal.producerNativeHash=record.NativeHash;
+        journal.producerEngineHash=record.EngineHash;
+        journal.RequireProducerMode();
+        journal.NextRevision(heldLane);
+        return journal;
+    }
+
+    void RequireCurrentProducerIdentity()
+    {
+        if(String.IsNullOrEmpty(producerDeviceHash)||!Hex(producerDeviceHash,64)||
+            !Hex(producerNativeHash,64)||!Hex(producerEngineHash,64))
+            throw new InvalidOperationException("LOCAL_PRODUCER_STORE_BINDING_NOT_OPENED");
+        ProducerIdentityRecord record=ReadProducerIdentity(root,laneLock,storeIdentity);
+        if(record.DeviceHash!=producerDeviceHash||record.NativeHash!=producerNativeHash||
+            record.EngineHash!=producerEngineHash)
+            throw new InvalidDataException("LOCAL_PRODUCER_STORE_BINDING_CHANGED");
+    }
+
     static bool Hex(string value,int length)
     {
         if(value==null||value.Length!=length)return false;
@@ -222,10 +498,15 @@ internal sealed class ViaLocalActionJournal
     {
         RequireExistingLane(held);
         CheckDirectory(root);
-        // Provision only a new empty store. Never infer provisioning from
-        // missing/corrupt state or modify a prior store's evidence.
-        using(var entries=Directory.EnumerateFileSystemEntries(root).GetEnumerator())
-            if(entries.MoveNext())throw new IOException("LOCAL_REVISION_STORE_NOT_EMPTY");
+        // Producer mode accepts exactly one pre-existing owner-attended DPAPI
+        // identity file. Raw fixtures/stores remain strictly empty at genesis.
+        string[] entries=Directory.GetFileSystemEntries(root);
+        if(producer) {
+            if(entries.Length!=1||!String.Equals(Path.GetFullPath(entries[0]),
+                Path.GetFullPath(IdentityFilePath(root)),StringComparison.OrdinalIgnoreCase))
+                throw new IOException("LOCAL_REVISION_PRODUCER_IDENTITY_REQUIRED");
+            ReadProducerIdentity(root,laneLock,storeIdentity);
+        } else if(entries.Length!=0)throw new IOException("LOCAL_REVISION_STORE_NOT_EMPTY");
         WriteNew(RevisionPath(0),RevisionClaim(0,"genesis",producer?ProducerGenesisIdentity():storeIdentity));
         string path=RevisionIndex();
         using(var stream=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None,4096,FileOptions.WriteThrough))
@@ -324,11 +605,13 @@ internal sealed class ViaLocalActionJournal
     internal void ProvisionProducerLedger(FileStream held)
     {
         RequireExistingLane(held);
+        RequireCurrentProducerIdentity();
         ProvisionLedgerCore(held,true);
         WriteNew(ProducerModePath(),ProducerModeRecord());
     }
     void RequireProducerMode()
     {
+        RequireCurrentProducerIdentity();
         if(!Same(ReadProtected(RevisionPath(0)),RevisionClaim(0,"genesis",ProducerGenesisIdentity()))||
            !Same(ReadProtected(ProducerModePath()),ProducerModeRecord()))
             throw new InvalidDataException("LOCAL_PRODUCER_STORE_MODE");

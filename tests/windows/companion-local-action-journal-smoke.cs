@@ -2,6 +2,9 @@ using System;
 using System.IO;
 using System.Text;
 using System.Security.Cryptography;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Threading;
 using System.Reflection;
 
 internal static class ViaLocalActionJournalSmoke
@@ -36,6 +39,31 @@ internal static class ViaLocalActionJournalSmoke
     }
     static FileStream OpenLane(string path)
     { return new FileStream(path,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None); }
+
+    // Test-only minting of the private one-use approval token. It bypasses the
+    // interactive dialog so CI can qualify DPAPI, ACL, path/pin binding and
+    // failure semantics; it never creates an owner grant or runs an action.
+    static ViaLocalActionJournal ProvisionProducerStoreFixture(string directory,string lane,string device,
+        string nativeHash,string engineHash,char identity,FileStream held)
+    {
+        string ownerSid;
+        using(var owner=WindowsIdentity.GetCurrent())ownerSid=owner.User.Value;
+        Type approvalType=typeof(ViaLocalActionJournal).GetNestedType("OwnerProvisioningApproval",
+            BindingFlags.Public|BindingFlags.NonPublic);
+        Type[] signature={typeof(string),typeof(string),typeof(string),typeof(string),typeof(string),
+            typeof(string),typeof(string),typeof(FileStream),typeof(int),typeof(long)};
+        object approval=InvokePrivate(approvalType,null,"Create",new object[]{Path.GetFullPath(directory),
+            Path.GetFullPath(lane),device,nativeHash,engineHash,H(identity),ownerSid,held,
+            Thread.CurrentThread.ManagedThreadId,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+30000});
+        return (ViaLocalActionJournal)InvokePrivate(typeof(ViaLocalActionJournal),null,
+            "ProvisionProducerStore",new object[]{approval});
+    }
+    static ViaLocalActionJournal OpenProducerStoreFixture(string directory,string lane,string device,
+        string nativeHash,string engineHash,FileStream held)
+    {
+        return (ViaLocalActionJournal)InvokePrivate(typeof(ViaLocalActionJournal),null,
+            "OpenExistingProducerStore",new object[]{directory,lane,device,nativeHash,engineHash,held});
+    }
 
     // Invoke the actual private phase boundary to simulate termination at
     // an exact durable write boundary without exposing a production fault hook.
@@ -351,13 +379,12 @@ internal static class ViaLocalActionJournalSmoke
         t.CreationFiletime++;Reject(()=>verify(),"V2_REFUSES_REUSED_WINDOW_HANDLE");t.CreationFiletime--;
         b=verify();
         string dir=Path.Combine(root,"immediate-v2-fixture");
-        Directory.CreateDirectory(dir);
         string lane=Path.Combine(root,"immediate-v2-fixture.lane-lock");
-        var journal=new ViaLocalActionJournal(dir,lane,H('8'));
+        ViaLocalActionJournal journal=null;
         byte[] synthetic=Encoding.ASCII.GetBytes("SYNTHETIC V2 terminal observation; not a physical action");
         var q=new ViaLocalActionReceiptContract.Query(H('d'),b.ActionId,b.Attempt,b.PayloadHash,b.TargetHash,b.ContextHash);
         using(var held=OpenLane(lane)) {
-            journal.ProvisionProducerLedger(held); // new synthetic fixture only
+            journal=ProvisionProducerStoreFixture(dir,lane,"fixture-device",p.NativeHash,p.EngineHash,'8',held);
             string genesis=Snapshot(dir);
             Func<ViaLocalActionJournal.ProducerAdmission> begin=()=>ViaLocalActionJournal.ProducerAdmission.BeginPrepared(
                 journal,held,t,p,c,H('5'),H('6'),8,now,context);
@@ -422,9 +449,7 @@ internal static class ViaLocalActionJournalSmoke
             Check(calls==2&&Snapshot(dir)==committed,"V2_HISTORICAL_READ_ONLY_NO_REPLAY");
 
             string deniedDir=Path.Combine(root,"immediate-v2-denied-terminal");
-            Directory.CreateDirectory(deniedDir);
-            var deniedJournal=new ViaLocalActionJournal(deniedDir,lane,H('7'));
-            deniedJournal.ProvisionProducerLedger(held);
+            var deniedJournal=ProvisionProducerStoreFixture(deniedDir,lane,"fixture-device",p.NativeHash,p.EngineHash,'7',held);
             var denied=ViaLocalActionJournal.ProducerAdmission.BeginPreparedFields(deniedJournal,held,engineFields,p.Nonce,c,H('5'),H('6'),8,now,context);
             string pending=Snapshot(deniedDir);
             Reject(()=>denied.CompleteVerified(synthetic,(intent,bytes)=>false),"V2_COMPLETE_REFUSES_UNVERIFIED");
@@ -432,9 +457,7 @@ internal static class ViaLocalActionJournalSmoke
             Reject(()=>deniedJournal.PrepareProducerTerminal(q,b.NativeHash,b.EngineHash,77,1,now/1000),"V2_COMPLETE_REJECTION_NOT_TERMINAL");
             Check(pending==Snapshot(deniedDir),"V2_COMPLETE_REJECTION_PRESERVES_ADMISSION");
             string effectDir=Path.Combine(root,"immediate-v2-effect");
-            Directory.CreateDirectory(effectDir);
-            var effectJournal=new ViaLocalActionJournal(effectDir,lane,H('8'));
-            effectJournal.ProvisionProducerLedger(held);
+            var effectJournal=ProvisionProducerStoreFixture(effectDir,lane,"fixture-device",p.NativeHash,p.EngineHash,'6',held);
             var effect=ViaLocalActionJournal.ProducerAdmission.BeginPreparedFields(effectJournal,held,engineFields,p.Nonce,c,H('5'),H('6'),8,now,context);
             string[] after={"12345","42","43","1","134000000000000000",H('1'),H('2'),"1796820000400"};
             byte[] effectBytes=ViaLocalActivationEffect.Build(effect.Intent,engineFields,p.Nonce,1796820000200L,after);
@@ -517,9 +540,7 @@ internal static class ViaLocalActionJournalSmoke
                 effectSnapshot==Snapshot(effectDir),"V2_MARKER_VALID_AFTER_NEGATIVE_CASES");
 
             string failedEffectDir=Path.Combine(root,"immediate-v2-effect-failed");
-            Directory.CreateDirectory(failedEffectDir);
-            var failedEffectJournal=new ViaLocalActionJournal(failedEffectDir,lane,H('9'));
-            failedEffectJournal.ProvisionProducerLedger(held);
+            var failedEffectJournal=ProvisionProducerStoreFixture(failedEffectDir,lane,"fixture-device",p.NativeHash,p.EngineHash,'5',held);
             var failedEffect=ViaLocalActionJournal.ProducerAdmission.BeginPreparedFields(failedEffectJournal,held,engineFields,p.Nonce,c,H('5'),H('6'),8,now,context);
             string failedSnapshot=Snapshot(failedEffectDir);
             after[1]="43";
@@ -887,14 +908,68 @@ internal static class ViaLocalActionJournalSmoke
             }
             // The producer adapter binds admission and completion to the exact
             // original engine handle/thread and selects revisions internally.
+            string unprovisionedDir=Path.Combine(root,"producer-unprovisioned");
+            Directory.CreateDirectory(unprovisionedDir);
+            // A read-only original lane must be rejected before creating any
+            // DPAPI identity directory or durable producer ledger.
+            string readonlyLane=Path.Combine(root,"producer-readonly.lane-lock");
+            File.WriteAllBytes(readonlyLane,new byte[]{0});
+            string readonlyStore=Path.Combine(root,"producer-readonly-store");
+            using(var readOnly=new FileStream(readonlyLane,FileMode.Open,FileAccess.Read,FileShare.None)) {
+                Reject(()=>ProvisionProducerStoreFixture(readonlyStore,readonlyLane,"fixture-readonly-device",H('1'),H('2'),'9',readOnly),
+                    "PRODUCER_READONLY_LANE_REFUSED_BEFORE_CREATE");
+                Check(!Directory.Exists(readonlyStore)&&!File.Exists(readonlyStore),
+                    "PRODUCER_READONLY_LANE_NO_STORE_MUTATION");
+            }
             string producerDir=Path.Combine(root,"producer-evidence");
-            Directory.CreateDirectory(producerDir);
-            var producerJournal=new ViaLocalActionJournal(producerDir,lane,H('9'));
+            const string producerDevice="fixture-producer-device";
+            ViaLocalActionJournal producerJournal=null;
             using(var held=OpenLane(lane)) {
-                Reject(()=>ViaLocalActionJournal.ProducerAdmission.Begin(producerJournal,held,H('a'),1,H('c'),H('d'),H('e'),new string('a',32),H('1'),H('2')),
-                    "PRODUCER_REQUIRES_PROVISION");
-                Check(Directory.GetFiles(producerDir).Length==0,"PRODUCER_NO_IMPLICIT_PROVISION");
-                producerJournal.ProvisionProducerLedger(held);
+                string unprovisionedBefore=Snapshot(unprovisionedDir);
+                Reject(()=>OpenProducerStoreFixture(unprovisionedDir,lane,producerDevice,H('1'),H('2'),held),
+                    "PRODUCER_REQUIRES_OWNER_PROVISIONING");
+                Check(unprovisionedBefore==Snapshot(unprovisionedDir),"PRODUCER_UNPROVISIONED_NO_IMPLICIT_WRITE");
+                producerJournal=ProvisionProducerStoreFixture(producerDir,lane,producerDevice,H('1'),H('2'),'9',held);
+                string identityPath=Path.Combine(producerDir,"producer-store-identity.bin");
+                Check(File.Exists(identityPath),"PRODUCER_IDENTITY_DURABLE");
+                string identityCipher=Encoding.ASCII.GetString(File.ReadAllBytes(identityPath));
+                Check(identityCipher.IndexOf(H('9'),StringComparison.Ordinal)<0&&
+                    identityCipher.IndexOf(producerDevice,StringComparison.Ordinal)<0,"PRODUCER_IDENTITY_DPAPI_CIPHERTEXT");
+                Reject(()=>ProvisionProducerStoreFixture(producerDir,lane,producerDevice,H('1'),H('2'),'9',held),
+                    "PRODUCER_IDENTITY_CREATE_ONLY");
+                Check(File.Exists(identityPath),"PRODUCER_IDENTITY_NOT_REPLACED");
+                // A fixture-only extra principal must be rejected on open,
+                // without rewriting the protected identity or its ledger.
+                var originalAcl=File.GetAccessControl(identityPath,AccessControlSections.Access);
+                var alteredAcl=File.GetAccessControl(identityPath,AccessControlSections.Access);
+                alteredAcl.AddAccessRule(new FileSystemAccessRule(
+                    new SecurityIdentifier(WellKnownSidType.WorldSid,null),
+                    FileSystemRights.Read,AccessControlType.Allow));
+                string aclBefore=Snapshot(producerDir);
+                try {
+                    File.SetAccessControl(identityPath,alteredAcl);
+                    Reject(()=>OpenProducerStoreFixture(producerDir,lane,producerDevice,H('1'),H('2'),held),
+                        "PRODUCER_IDENTITY_EXTRA_ACL_PRINCIPAL_REFUSED");
+                    Check(aclBefore==Snapshot(producerDir),"PRODUCER_IDENTITY_ACL_REFUSAL_NO_WRITE");
+                } finally {
+                    // Mark Access modified explicitly: a freshly read FileSecurity
+                    // object otherwise need not persist its unchanged sections.
+                    originalAcl.SetSecurityDescriptorBinaryForm(originalAcl.GetSecurityDescriptorBinaryForm(),
+                        AccessControlSections.Access);
+                    File.SetAccessControl(identityPath,originalAcl);
+                }
+                Check(OpenProducerStoreFixture(producerDir,lane,producerDevice,H('1'),H('2'),held).NextRevision(held)==1,
+                    "PRODUCER_IDENTITY_RESTORED_FIXTURE_ACL_OPENS");
+                Reject(()=>OpenProducerStoreFixture(producerDir,lane,"different-device",H('1'),H('2'),held),
+                    "PRODUCER_IDENTITY_WRONG_DEVICE");
+                Reject(()=>OpenProducerStoreFixture(producerDir,lane,producerDevice,H('3'),H('2'),held),
+                    "PRODUCER_IDENTITY_WRONG_NATIVE_PIN");
+                Reject(()=>OpenProducerStoreFixture(producerDir,lane,producerDevice,H('1'),H('3'),held),
+                    "PRODUCER_IDENTITY_WRONG_ENGINE_PIN");
+                string wrongLanePath=Path.Combine(root,"producer-other.lane-lock");
+                using(var producerWrongLane=OpenLane(wrongLanePath))
+                    Reject(()=>OpenProducerStoreFixture(producerDir,wrongLanePath,producerDevice,H('1'),H('2'),producerWrongLane),
+                        "PRODUCER_IDENTITY_WRONG_LANE");
                 var producer=ViaLocalActionJournal.ProducerAdmission.Begin(producerJournal,held,H('a'),1,H('c'),H('d'),H('e'),new string('a',32),H('1'),H('2'));
                 Check(producer.Intent.Revision==1&&producerJournal.NextRevision(held)==2,"PRODUCER_ADMISSION_DURABLE_BEFORE_RETURN");
                 string before=Snapshot(producerDir);
@@ -919,8 +994,8 @@ internal static class ViaLocalActionJournalSmoke
                 Reject(()=>interrupted.Complete(evidence),"PRODUCER_NO_RETRY_AFTER_FAILED_TERMINAL");
                 Check(pendingSnapshot==Snapshot(producerDir),"PRODUCER_FAILED_TERMINAL_PRESERVES_ADMISSION");
             }
-            producerJournal=new ViaLocalActionJournal(producerDir,lane,H('9'));
             using(var held=OpenLane(lane)) {
+                producerJournal=OpenProducerStoreFixture(producerDir,lane,producerDevice,H('1'),H('2'),held);
                 string before=Snapshot(producerDir);
                 Reject(()=>ViaLocalActionJournal.ProducerAdmission.Begin(producerJournal,held,H('c'),1,H('c'),H('d'),H('e'),new string('c',32),H('1'),H('2')),"PRODUCER_UNRESOLVED_BLOCKS_AFTER_REOPEN");
                 Reject(()=>producerJournal.ProvisionProducerLedger(held),"PRODUCER_CANNOT_RESET_PENDING");
@@ -928,11 +1003,10 @@ internal static class ViaLocalActionJournalSmoke
                 Check(before==Snapshot(producerDir),"PRODUCER_REOPEN_REJECTIONS_NO_WRITE");
             }
             string staleDir=Path.Combine(root,"producer-stale");
-            Directory.CreateDirectory(staleDir);
-            var staleJournal=new ViaLocalActionJournal(staleDir,lane,H('a'));
+            ViaLocalActionJournal staleJournal;
             ViaLocalActionJournal.ProducerAdmission stale;
             using(var held=OpenLane(lane)) {
-                staleJournal.ProvisionProducerLedger(held);
+                staleJournal=ProvisionProducerStoreFixture(staleDir,lane,"fixture-stale-device",H('1'),H('2'),'a',held);
                 stale=ViaLocalActionJournal.ProducerAdmission.Begin(staleJournal,held,H('c'),1,H('c'),H('d'),H('e'),new string('c',32),H('1'),H('2'));
             }
             using(var held=OpenLane(lane)) {
@@ -948,6 +1022,25 @@ internal static class ViaLocalActionJournalSmoke
                 Reject(()=>ViaLocalActionJournal.ProducerAdmission.Begin(staleJournal,held,H('d'),1,H('c'),H('d'),H('e'),new string('d',32),H('1'),H('2')),"PRODUCER_MISSING_MARKER_BLOCKS");
                 Check(before==Snapshot(staleDir),"PRODUCER_MISSING_MARKER_NO_WRITE");
             }
+            // Corruption of the independent DPAPI identity is terminal: opening
+            // never recreates it or resets the producer ledger.
+            string corruptDir=Path.Combine(root,"producer-corrupt-identity");
+            ViaLocalActionJournal corruptJournal;
+            using(var held=OpenLane(lane))
+                corruptJournal=ProvisionProducerStoreFixture(corruptDir,lane,"fixture-corrupt-device",H('1'),H('2'),'c',held);
+            string corruptIdentity=Path.Combine(corruptDir,"producer-store-identity.bin");
+            byte[] corruptBefore=File.ReadAllBytes(corruptIdentity);
+            File.WriteAllBytes(corruptIdentity,new byte[]{1,2,3,4,5});
+            byte[] corruptBytes=File.ReadAllBytes(corruptIdentity);
+            using(var held=OpenLane(lane)) {
+                Reject(()=>OpenProducerStoreFixture(corruptDir,lane,"fixture-corrupt-device",H('1'),H('2'),held),
+                    "PRODUCER_IDENTITY_CORRUPTION_REFUSED");
+                Check(Convert.ToBase64String(corruptBytes)==Convert.ToBase64String(File.ReadAllBytes(corruptIdentity)),
+                    "PRODUCER_IDENTITY_CORRUPTION_NOT_REPAIRED");
+            }
+            Check(!Convert.ToBase64String(corruptBefore).Equals(Convert.ToBase64String(corruptBytes),StringComparison.Ordinal),
+                "PRODUCER_IDENTITY_CORRUPTION_FIXTURE_APPLIED");
+
             string rawDir=Path.Combine(root,"raw-no-adoption");
             Directory.CreateDirectory(rawDir);
             var rawJournal=new ViaLocalActionJournal(rawDir,lane,H('b'));

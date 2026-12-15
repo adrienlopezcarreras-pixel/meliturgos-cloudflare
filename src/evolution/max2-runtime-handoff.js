@@ -16,7 +16,9 @@ function buildSha(env){
 // Unconfigured source-only fixtures retain historical test compatibility;
 // no deployed Worker may fall back to that lane on a missing/invalid flag.
 function builtWorker(){return typeof MEL_DEPLOYED_GIT_SHA!=='undefined';}
-export const max2OnlyRuntime=env=>env?.MEL_AUTONOMY_ENGINE==='MAX2_ONLY'||builtWorker()||env?.MEL_AUTONOMY_ENGINE!=null;
+// Explicit isolated-preview markers also require MAX2, including source runners
+// that lack the compile-time Worker SHA. Only unconfigured fixtures retain compatibility.
+export const max2OnlyRuntime=env=>builtWorker()||env?.MEL_RUNTIME_ENV==='preview'||env?.MEL_PREVIEW_ISOLATED==='true'||env?.MEL_AUTONOMY_ENGINE!=null;
 export function max2OnlyDisabledReason(env){
  if(!max2OnlyRuntime(env))return null;
  if(env?.MEL_AUTONOMY_ENGINE!=='MAX2_ONLY')return 'MAX1_RETIRED_MAX2_CONFIGURATION_REQUIRED';

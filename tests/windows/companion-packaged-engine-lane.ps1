@@ -31,6 +31,30 @@ function New-Internal([Type]$Type,[object[]]$Arguments) {
   if ($constructors.Count -ne 1) { throw "PACKAGED_LANE_CONSTRUCTOR_MISMATCH:$($Type.FullName)" }
   return $constructors[0].Invoke((Get-ClrArguments $Arguments))
 }
+function New-ProducerJournalFixture([string]$Directory,[string]$Lane,[string]$Device,
+    [string]$NativeHash,[string]$EngineHash,[string]$StoreIdentity,[IO.FileStream]$HeldLane) {
+  if ([IO.Directory]::Exists($Directory) -or [IO.File]::Exists($Directory)) {
+    throw 'PACKAGED_PRODUCER_FIXTURE_DIRECTORY_ALREADY_EXISTS'
+  }
+  $approvalType=$journalType.GetNestedType('OwnerProvisioningApproval',[Reflection.BindingFlags]'Public,NonPublic')
+  if ($null -eq $approvalType) { throw 'PACKAGED_OWNER_PROVISIONING_APPROVAL_TYPE_MISSING' }
+  $create=$approvalType.GetMethod('Create',[Reflection.BindingFlags]'Static,NonPublic,Public')
+  if ($null -eq $create) { throw 'PACKAGED_OWNER_PROVISIONING_FACTORY_MISSING' }
+  $owner=[Security.Principal.WindowsIdentity]::GetCurrent()
+  try { $ownerSid=$owner.User.Value } finally { $owner.Dispose() }
+  $expiry=[long]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()+30000)
+  $approvalArgs=[object[]]@(
+    [IO.Path]::GetFullPath($Directory),[IO.Path]::GetFullPath($Lane),$Device,
+    $NativeHash,$EngineHash,$StoreIdentity,$ownerSid,$HeldLane,
+    [Threading.Thread]::CurrentThread.ManagedThreadId,
+    $expiry
+  )
+  Assert-True ($approvalArgs.Length -eq $create.GetParameters().Length) 'PACKAGED_OWNER_PROVISIONING_FACTORY_ARITY'
+  $approval=$create.Invoke($null,(Get-ClrArguments $approvalArgs))
+  $provision=$journalType.GetMethod('ProvisionProducerStore',[Reflection.BindingFlags]'Static,NonPublic,Public')
+  if ($null -eq $provision) { throw 'PACKAGED_PRODUCER_PROVISION_METHOD_MISSING' }
+  return $provision.Invoke($null,(Get-ClrArguments ([object[]]@($approval))))
+}
 function Expect-Rejection([scriptblock]$Operation,[string]$Name) {
   $rejected=$false
   try { & $Operation | Out-Null }
@@ -113,11 +137,8 @@ try {
   if ($null -eq $begin) { throw 'PACKAGED_PRODUCER_BEGIN_MISSING' }
   $complete=Get-MethodExact $producerType 'Complete'
   $producerStore=Join-Path $root 'producer-evidence'
-  [void][IO.Directory]::CreateDirectory($producerStore)
-  $pj=New-Internal $journalType ([object[]]@($producerStore,$lane,('5'*64)))
-  $pp=Get-MethodExact $journalType 'ProvisionProducerLedger'
+  $pj=New-ProducerJournalFixture $producerStore $lane 'packaged-producer-fixture' ('1'*64) ('2'*64) ('5'*64) $lease
   $prepare=Get-MethodExact $journalType 'PrepareProducerTerminal'
-  (Invoke-Internal $pp $pj ([object[]]@($lease))) | Out-Null
   $beginArgs=[object[]]@($pj,$lease,('b'*64),[int]1,('c'*64),('d'*64),('e'*64),('f'*32),('1'*64),('2'*64))
   $producer=$begin.Invoke($null,(Get-ClrArguments $beginArgs))
   Assert-True ((Invoke-Internal $next $pj ([object[]]@($lease))) -eq 2) 'PACKAGED_PRODUCER_DURABLE_ADMISSION'
@@ -171,9 +192,7 @@ try {
   $beginFields=$producerType.GetMethod('BeginPreparedFields',[Reflection.BindingFlags]'Static,NonPublic,Public')
   if ($null -eq $beginFields) { throw 'PACKAGED_V2_BEGIN_FIELDS_MISSING' }
   $v2Store=Join-Path $root 'producer-v2-evidence'
-  [void][IO.Directory]::CreateDirectory($v2Store)
-  $v2j=New-Internal $journalType ([object[]]@($v2Store,$lane,('7'*64)))
-  (Invoke-Internal $pp $v2j ([object[]]@($lease))) | Out-Null
+  $v2j=New-ProducerJournalFixture $v2Store $lane 'packaged-v2-fixture' $fields.native_sha256 $fields.engine_sha256 ('7'*64) $lease
   $v2args=New-Object 'object[]' 10
   $v2args[0]=$v2j;$v2args[1]=$lease;$v2args[2]=[string[]]@($bound.fields.Values)
   $v2args[3]='b'*32;$v2args[4]=$consent;$v2args[5]='5'*64;$v2args[6]='6'*64
@@ -207,10 +226,8 @@ try {
     $script:SignedReceiptJournal=$script:ResultJournal+'.signed'
     $marker=Join-Path $MelDir 'via-local-slot-unreconciled.v1'
     $preparedStore=Join-Path $MelDir 'producer'
-    [void][IO.Directory]::CreateDirectory($preparedStore)
-    $preparedJournal=New-Internal $journalType ([object[]]@($preparedStore,($script:ResultJournal+'.lane-lock'),('8'*64)))
     $lease=Enter-ViaExecutionCycle
-    (Invoke-Internal $pp $preparedJournal ([object[]]@($lease))) | Out-Null
+    $preparedJournal=New-ProducerJournalFixture $preparedStore ($script:ResultJournal+'.lane-lock') $ComputerId $fields.native_sha256 $fields.engine_sha256 ('8'*64) $lease
     $lease.Dispose();$lease=$null
     $script:ViaLocalPreflight=$null
     $nonce=New-ViaLocalPreflightNonce
