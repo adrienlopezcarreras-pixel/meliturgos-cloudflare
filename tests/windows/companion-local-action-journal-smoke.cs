@@ -614,7 +614,8 @@ internal static class ViaLocalActionJournalSmoke
                     string wire=Encoding.ASCII.GetString(signedFrame);
                     string sigHex=wire.Substring(wire.IndexOf("\"signature\":\"",StringComparison.Ordinal)+13,128);
                     byte[] sigBytes=new byte[64];
-                    for(int i=0;i<sigBytes.Length;i++)sigBytes[i]=Convert.ToByte(sigHex.Substring(i*2,2),16);
+                    for(int signatureIndex=0;signatureIndex<sigBytes.Length;signatureIndex++)
+                        sigBytes[signatureIndex]=Convert.ToByte(sigHex.Substring(signatureIndex*2,2),16);
                     using(var pubKey=CngKey.Import(pub,CngKeyBlobFormat.EccPublicBlob))
                     using(var verifierKey=new ECDsaCng(pubKey))
                         Check(signedReceipt.EvidenceSha256==effectHistory.EvidenceHash&&
