@@ -6,7 +6,8 @@
 param(
     [Parameter(Mandatory=$true)][ValidateSet('Prepare','Test','Inspect')][string]$Stage,
     [Parameter(Mandatory=$true)][ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$')][string]$RunId,
-    [string]$SourceDirectory
+    [string]$SourceDirectory,
+    [string]$GoExecutable
 )
 $ErrorActionPreference='Stop'
 $root=Join-Path ([IO.Path]::GetTempPath()) ('VIA-LITE-qualification-'+$RunId)
@@ -78,7 +79,15 @@ $prepared=Get-Content -LiteralPath $preparedPath -Raw | ConvertFrom-Json
 $actual=Get-Fingerprint $copy
 if($prepared.run_id -ne $RunId -or $prepared.status -ne 'PREPARED' -or
    $prepared.fingerprint.driver -ne $actual.driver -or $prepared.fingerprint.tests -ne $actual.tests){throw 'LITE_PREPARED_FINGERPRINT_MISMATCH'}
-$go=(Get-Command go.exe -CommandType Application -ErrorAction Stop).Source
+if(-not [string]::IsNullOrWhiteSpace($GoExecutable)){
+    if(-not [IO.Path]::IsPathRooted($GoExecutable)){throw 'LITE_GO_ABSOLUTE_PATH_REQUIRED'}
+    $go=(Resolve-Path -LiteralPath $GoExecutable -ErrorAction Stop).ProviderPath
+    if([IO.Path]::GetFileName($go) -ine 'go.exe' -or -not (Test-Path -LiteralPath $go -PathType Leaf)){throw 'LITE_GO_EXECUTABLE_INVALID'}
+    if(((Get-Item -LiteralPath $go).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'LITE_GO_REPARSE_POINT'}
+} else {
+    $go=(Get-Command go.exe -CommandType Application -ErrorAction Stop).Source
+}
+$goHash=(Get-FileHash -LiteralPath $go -Algorithm SHA256).Hash
 New-Claim 'test'
 $env:GOPROXY='off';$env:GOSUMDB='off';$env:GOTOOLCHAIN='local'
 $env:LOCAL_ONLY='1';$env:OLLAMA_NO_CLOUD='1'
@@ -92,7 +101,7 @@ try {
     $passed=$exitCode -eq 0 -and $final.driver -eq $actual.driver -and $final.tests -eq $actual.tests -and
         (Select-String -LiteralPath $stdout -Pattern '^--- PASS: TestWindowsDriver' -Quiet)
     $state='FAILED';if($passed){$state='PASSED'}
-    Write-Receipt 'test.result.json' ([ordered]@{run_id=$RunId;status=$state;exit_code=$exitCode;fingerprint=$final;stdout_sha256=(Get-FileHash -LiteralPath $stdout -Algorithm SHA256).Hash;stderr_sha256=(Get-FileHash -LiteralPath $stderr -Algorithm SHA256).Hash;finished_utc=[DateTime]::UtcNow.ToString('o')})
+    Write-Receipt 'test.result.json' ([ordered]@{run_id=$RunId;status=$state;exit_code=$exitCode;go_sha256=$goHash;fingerprint=$final;stdout_sha256=(Get-FileHash -LiteralPath $stdout -Algorithm SHA256).Hash;stderr_sha256=(Get-FileHash -LiteralPath $stderr -Algorithm SHA256).Hash;finished_utc=[DateTime]::UtcNow.ToString('o')})
 } catch {
     # A claim without a terminal receipt is explicitly uncertain, never a PASS.
     throw
