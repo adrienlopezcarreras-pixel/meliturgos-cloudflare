@@ -282,7 +282,8 @@ if (-not $csc) { throw "WINDOWS_CSC_COMPILER_MISSING" }
 # This links storage/codec only; it creates no listener, key or execution grant.
 $receiptCodecSource = Join-Path $repoRoot "windows-companion\ViaLocalActionReceiptContract.cs"
 $receiptJournalSource = Join-Path $repoRoot "windows-companion\ViaLocalActionJournal.cs"
-foreach ($source in @($receiptCodecSource,$receiptJournalSource)) {
+$receiptConsentStoreSource = Join-Path $repoRoot "windows-companion\ViaLocalImmediateConsentStore.cs"
+foreach ($source in @($receiptCodecSource,$receiptJournalSource,$receiptConsentStoreSource)) {
   if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "WINDOWS_NATIVE_RECEIPT_SOURCE_MISSING" }
 }
 $compileArgs = @(
@@ -296,7 +297,8 @@ $compileArgs = @(
   "/reference:System.Security.dll",
   $desktopBuildSource,
   $receiptCodecSource,
-  $receiptJournalSource
+  $receiptJournalSource,
+  $receiptConsentStoreSource
 )
 & $csc @compileArgs
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $desktopExe -PathType Leaf)) { throw "WINDOWS_DESKTOP_COMPILE_FAILED" }
