@@ -42,12 +42,11 @@ export const families = [
     "tests": []
   },
   {
-    "name": "companion-capabilitybus-resource-ci",
+    "name": "companion-resource-stage-readonly",
     "paths": [
       ".github/workflows/companion-resource-stage-readonly.yml",
       "scripts/check-capability-resource-stage.mjs",
       "scripts/check-companion-capability-discovery.mjs",
-      "scripts/ci/main-authenticated-proof-plan.mjs",
       "tests/capability-resource-stage.test.mjs"
     ],
     "tests": [
@@ -1565,6 +1564,7 @@ export const mainSpecializedPaths = {
     "scripts/check-companion-auth-deploy.mjs",
     "scripts/check-companion-powershell-discovery.mjs",
     "scripts/check-companion-resource-stage.mjs",
+    "scripts/check-capability-resource-stage.mjs",
     "scripts/verify-production-companion-mcp.mjs",
     "scripts/ci/companion-oauth-scope.mjs",
     "tests/companion-mcp-oauth.test.mjs",
@@ -1573,6 +1573,7 @@ export const mainSpecializedPaths = {
     "package.json",
     "package-lock.json",
     "tests/companion-auth-bootstrap.test.mjs",
+    "tests/capability-resource-stage.test.mjs",
     "tests/companion-auth-consent-page.test.mjs",
     "tests/companion-auth-remember-consent.test.mjs",
     "tests/companion-auth-consent-scopes.test.mjs",
