@@ -8,15 +8,19 @@ import { MAINTENANCE_FENCE_ID } from '../../src/maintenance/maintenance-gate.js'
 const sha='a'.repeat(40),model='qwen2.5:1.5b';
 async function fixture({enabled=true,backend='ollama-localhost',owner=true,kind='AUGMENTIO',maintenance='CLEAR',loseLeaseAfterDispatch=false,cloudModel=false,strict=true,engineVersion='1.5.45',cpuGuard=true,profile='light',cpu=10}={}){
  let cloud=0,commands=0,neuronAccess=0,plan,cmd,session,planJson,finishedAt;
+ // Keep the synthetic Companion observation recent but strictly before every
+ // asynchronous readiness read. Date.now()-1 inside device() can be in the
+ // future relative to diagnoseAgentDevice's earlier captured clock.
+ const heartbeatAt=Date.now()-5000;
  let dag=await signWorkDagCheckpoint(createWorkDag({id:'dag',jobId:'job',goal:'local only',
   candidateSha:sha,candidateBranch:'candidate/mel-clean-autonomy',nodes:[{id:'one',kind,idempotent:true,payload:{input:'Bonjour'}}]}));
  const store={atomicCompareAndSwap:true,load:async()=>structuredClone(dag),saveIfUnchanged:async(next,expected)=>{
   assert.equal(dag.integrity_sha256,expected.integrity_sha256);
   dag=await signWorkDagCheckpoint(next);return structuredClone(dag);
  }};
- const device=()=>({id:'pc',platform:'windows',halted:0,last_seen_at:Date.now()-1,
-   metadata:JSON.stringify({remote_access_enabled:true,engine_heartbeat_at:Date.now()-1,engine_version:engineVersion,max2_observed_cpu_guard_contract:cpuGuard?'v1':null,local_only_ollama_contract:strict?'v1':null,local_compute_enabled:enabled,
-    local_compute_profile:profile,local_compute_telemetry:{observed_at:Date.now()-1,cpu_percent:cpu,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:true,active_jobs:0}})});
+ const device=()=>({id:'pc',platform:'windows',halted:0,last_seen_at:heartbeatAt,
+   metadata:JSON.stringify({remote_access_enabled:true,engine_heartbeat_at:heartbeatAt,engine_version:engineVersion,max2_observed_cpu_guard_contract:cpuGuard?'v1':null,local_only_ollama_contract:strict?'v1':null,local_compute_enabled:enabled,
+    local_compute_profile:profile,local_compute_telemetry:{observed_at:heartbeatAt,cpu_percent:cpu,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:true,active_jobs:0}})});
  const db={prepare(sql){
   if(/mel_ai_neuron/.test(sql))neuronAccess++;
   return {async run(){return {success:true,meta:{changes:0}};},
