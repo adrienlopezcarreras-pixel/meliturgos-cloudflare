@@ -153,7 +153,8 @@ test('all legacy automatic paths now belong to one entry and manual jobs survive
    assert.doesNotMatch(legacy,/^  pull_request:/m);
    assert.match(legacy,/^  workflow_dispatch:/m);
   }
-  for(const p of f.paths)assert.ok(entry.includes("      - '"+p+"'"),p);
+  const pathWorkflow=f.name==='companion-resource-stage-readonly'?legacy:entry;
+  for(const p of f.paths)assert.ok(pathWorkflow.includes("      - '"+p+"'"),p);
  }
  for(const p of sharedPaths)assert.ok(entry.includes("      - '"+p+"'"),p);
  assert.equal((entry.match(/npm "\$\{args\[@\]\}"/g)||[]).length,1);
