@@ -82,10 +82,13 @@ function Invoke-VerifiedDefenderScan([string]$TargetPath, [string]$Label) {
         }
 
         if ($scanId) {
-            $related = @($events | Where-Object {
-                $_.Id -in @(1001,1002) -and
-                [string](Get-EventDataMap $_)['Scan ID'] -eq $scanId
-            } | Sort-Object TimeCreated)
+            $related = @()
+            foreach ($event in $events) {
+                if ($event.Id -notin @(1001,1002)) { continue }
+                $eventData = Get-EventDataMap $event
+                if ([string]$eventData['Scan ID'] -eq $scanId) { $related += $event }
+            }
+            $related = @($related | Sort-Object TimeCreated)
             $cancelled = @($related | Where-Object { $_.Id -eq 1002 } | Select-Object -First 1)
             if ($cancelled.Count -gt 0) { throw "WINDOWS_DEFENDER_SCAN_CANCELLED:$Label" }
             $completed = @($related | Where-Object { $_.Id -eq 1001 } | Select-Object -First 1)
@@ -137,10 +140,9 @@ if ($archiveBytes -le 0) { throw 'WINDOWS_DEFENDER_ARCHIVE_EMPTY' }
 $preference = Get-MpPreference -ErrorAction Stop
 $excludedPaths = @($preference.ExclusionPath | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
 $excludedExtensions = @($preference.ExclusionExtension | ForEach-Object { ([string]$_).Trim().ToLowerInvariant() })
-if (@('.exe','exe','.zip','zip','.ps1','ps1') | Where-Object { $excludedExtensions -contains $_ }) {
-    throw 'WINDOWS_DEFENDER_RELEASE_EXTENSION_EXCLUDED'
-}
-if (Test-ExcludedPath $stage $excludedPaths -or Test-ExcludedPath $archive $excludedPaths) {
+$blockedExtensions = @('.exe','exe','.zip','zip','.ps1','ps1') | Where-Object { $excludedExtensions -contains $_ }
+if ($blockedExtensions.Count -gt 0) { throw 'WINDOWS_DEFENDER_RELEASE_EXTENSION_EXCLUDED' }
+if ((Test-ExcludedPath $stage $excludedPaths) -or (Test-ExcludedPath $archive $excludedPaths)) {
     throw 'WINDOWS_DEFENDER_RELEASE_PATH_EXCLUDED'
 }
 
