@@ -1625,35 +1625,69 @@ internal sealed class ViaLocalImmediateActionSequenceGuard
         string statusX,string statusY)
     {
         lock(gate) {
-            if(before==null||!Object.ReferenceEquals(before,request)||beforeAttestation!=null||
-                beforeSigningAttempted||tryOnce!=null||after!=null)
-                throw new InvalidOperationException("IMMEDIATE_V2_READY_SIGN_STATE");
-            beforeSigningAttempted=true;
-            Validate(request);
-            long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            var pair=ViaLocalOnDemandActivation.ParseEngineFields(fields,nonce);
-            var bound=ViaLocalOnDemandActivation.CheckPrepared(pair.Item1,pair.Item2,consent,
-                owner,device,currentRevision,now,request.ContextSha256);
-            if(request.ActionId!=bound.ActionId||request.Attempt!=bound.Attempt||
-                request.PayloadSha256!=bound.PayloadHash||request.TargetSha256!=bound.TargetHash||
-                request.NativeSha256!=bound.NativeHash||request.EngineSha256!=bound.EngineHash||
-                request.ClientSha256!=pair.Item2.ClientHash||request.ClientSha256!=approvedClient||
-                request.Session!=pair.Item1.Session||now<request.IssuedUnixMs)
-                throw new InvalidOperationException("IMMEDIATE_V2_READY_PREPARATION_BINDING");
-            var ready=new ViaLocalImmediateActionAttestationV2("BEFORE",request.Challenge,
-                bound.ActionId,bound.Attempt,bound.PayloadHash,bound.TargetHash,bound.ContextHash,
-                "READY",bound.ContextHash,"","",false,"",0,request.Pid,request.Session,
-                request.ProcessCreationFiletime,request.ClientSha256,bound.NativeHash,bound.EngineHash,now);
-            byte[] frame=ready.EncodeSigned(directory,approvedClient,attestationX,attestationY,
-                receiptX,receiptY,statusX,statusY,now);
-            if(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()>=pair.Item2.ValidUntil)
-                throw new InvalidOperationException("IMMEDIATE_V2_READY_PREPARATION_EXPIRED");
-            BindBeforeAttestationCore(ready);
-            preparedReadyNonce=bound.Nonce;
-            preparedReadyRevision=currentRevision;
-            preparedReadyValidUntil=pair.Item2.ValidUntil;
-            return frame;
+            BeginReadySigningAttempt(request);
+            return SignPreparedBeforeReadyCore(request,fields,nonce,consent,owner,device,currentRevision,
+                directory,approvedClient,attestationX,attestationY,receiptX,receiptY,statusX,statusY);
         }
+    }
+
+    void BeginReadySigningAttempt(ViaLocalImmediateActionRequestV2 request)
+    {
+        if(before==null||!Object.ReferenceEquals(before,request)||beforeAttestation!=null||
+            beforeSigningAttempted||tryOnce!=null||after!=null)
+            throw new InvalidOperationException("IMMEDIATE_V2_READY_SIGN_STATE");
+        beforeSigningAttempted=true;
+        Validate(request);
+    }
+
+    // Production engine entry: read existing protected owner consent by
+    // exact action and binary pins; never create, consume or renew it here.
+    // TRY_ONCE must still acquire the live one-use durable consent lease.
+    internal byte[] SignPreparedBeforeReadyFromStore(ViaLocalImmediateActionRequestV2 request,
+        string[] fields,string nonce,string directory,string deviceId,string approvedClient,
+        string attestationX,string attestationY,string receiptX,string receiptY,string statusX,string statusY)
+    {
+        lock(gate) {
+            BeginReadySigningAttempt(request);
+            long revision;
+            var consent=ViaLocalImmediateConsentStore.ReadCurrent(directory,deviceId,request.ActionId,
+                request.PayloadSha256,request.TargetSha256,request.Attempt,request.ClientSha256,
+                request.NativeSha256,request.EngineSha256,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),out revision);
+            if(consent==null)
+                throw new InvalidOperationException("IMMEDIATE_V2_READY_CONSENT_NOT_CURRENT");
+            return SignPreparedBeforeReadyCore(request,fields,nonce,consent,consent.OwnerHash,consent.DeviceHash,
+                revision,directory,approvedClient,attestationX,attestationY,receiptX,receiptY,statusX,statusY);
+        }
+    }
+
+    byte[] SignPreparedBeforeReadyCore(ViaLocalImmediateActionRequestV2 request,
+        string[] fields,string nonce,ViaLocalOnDemandActivation.Consent consent,
+        string owner,string device,long currentRevision,string directory,string approvedClient,
+        string attestationX,string attestationY,string receiptX,string receiptY,string statusX,string statusY)
+    {
+        long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var pair=ViaLocalOnDemandActivation.ParseEngineFields(fields,nonce);
+        var bound=ViaLocalOnDemandActivation.CheckPrepared(pair.Item1,pair.Item2,consent,
+            owner,device,currentRevision,now,request.ContextSha256);
+        if(request.ActionId!=bound.ActionId||request.Attempt!=bound.Attempt||
+            request.PayloadSha256!=bound.PayloadHash||request.TargetSha256!=bound.TargetHash||
+            request.NativeSha256!=bound.NativeHash||request.EngineSha256!=bound.EngineHash||
+            request.ClientSha256!=pair.Item2.ClientHash||request.ClientSha256!=approvedClient||
+            request.Session!=pair.Item1.Session||now<request.IssuedUnixMs)
+            throw new InvalidOperationException("IMMEDIATE_V2_READY_PREPARATION_BINDING");
+        var ready=new ViaLocalImmediateActionAttestationV2("BEFORE",request.Challenge,
+            bound.ActionId,bound.Attempt,bound.PayloadHash,bound.TargetHash,bound.ContextHash,
+            "READY",bound.ContextHash,"","",false,"",0,request.Pid,request.Session,
+            request.ProcessCreationFiletime,request.ClientSha256,bound.NativeHash,bound.EngineHash,now);
+        byte[] frame=ready.EncodeSigned(directory,approvedClient,attestationX,attestationY,
+            receiptX,receiptY,statusX,statusY,now);
+        if(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()>=pair.Item2.ValidUntil)
+            throw new InvalidOperationException("IMMEDIATE_V2_READY_PREPARATION_EXPIRED");
+        BindBeforeAttestationCore(ready);
+        preparedReadyNonce=bound.Nonce;
+        preparedReadyRevision=currentRevision;
+        preparedReadyValidUntil=pair.Item2.ValidUntil;
+        return frame;
     }
 
     internal void RequirePendingTerminalRequest(ViaLocalImmediateActionRequestV2 request)
