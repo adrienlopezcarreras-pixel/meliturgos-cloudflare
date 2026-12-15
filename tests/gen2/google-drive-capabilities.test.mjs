@@ -372,3 +372,33 @@ test('native Drive text reads distinguish exact bound from truncation and cancel
   assert.equal(result.content_truncated, true);
   assert.equal(cancelled, true);
 });
+
+test('Drive rejects malformed file identities before reading or updating content', async () => {
+  const calls = [];
+  const { bus } = makeBus(async (url, init) => {
+    calls.push({url:String(url),method:init?.method});
+    return String(url).includes('/files?pageSize=1') ? json({files:[]}) : json({id:'wrong',mimeType:'text/plain'});
+  });
+  await assert.rejects(() => bus.execute('drive.files.read',{file_id:'expected',include_content:true},
+    {...OWNER,permissions:['google.drive.read']}),{code:'GOOGLE_DRIVE_READ_FAILED_INVALID_RESPONSE'});
+  await assert.rejects(() => bus.execute('drive.files.update',{file_id:'expected',content:'text'},
+    {...OWNER,permissions:['google.drive.write'],approvedCapabilities:['drive.files.update']}),
+    {code:'GOOGLE_DRIVE_UPDATE_READ_FAILED_INVALID_RESPONSE'});
+  assert.equal(calls.some(c=>c.method==='PATCH'||c.url.includes('alt=media')),false);
+});
+test('Drive does not substitute stale metadata for an unconfirmed content write', async () => {
+  for (const body of [null,{}, {id:'wrong'}, {id:''}]) {
+    const { bus } = makeBus(async (url, init) => {
+      if (init?.method==='PATCH') return json(body);
+      if (String(url).includes('/files?pageSize=1')) return json({files:[]});
+      return json({id:'expected',mimeType:'text/plain'});
+    });
+    const ctx = {...OWNER,permissions:['google.drive.write']};
+    await assert.rejects(() => bus.execute('drive.files.update',{file_id:'expected',content:'text'},
+      {...ctx,approvedCapabilities:['drive.files.update']}),
+      {code:'GOOGLE_DRIVE_UPDATE_FAILED_INVALID_RESPONSE',retryable:false,action_may_have_run:true});
+    await assert.rejects(() => bus.execute('drive.files.create',{name:'notes.txt',format:'txt',content:'text'},
+      {...ctx,approvedCapabilities:['drive.files.create']}),
+      {code:'GOOGLE_DRIVE_UPLOAD_FAILED_INVALID_RESPONSE',retryable:false,action_may_have_run:true});
+  }
+});
