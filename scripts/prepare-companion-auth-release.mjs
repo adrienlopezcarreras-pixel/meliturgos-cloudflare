@@ -5,8 +5,8 @@ import { stableProductionVersionId } from './read-production-provenance.mjs';
 
 const worker = 'mel-companion-auth';
 const fail = code => { throw Object.assign(new Error(code), { code }); };
-export function prepareAuthRefreshConfig(template, settings, { expectedPowerShell = false } = {}) {
-  if (typeof expectedPowerShell !== 'boolean') fail('AUTH_EXPECTED_MODE_INVALID');
+export function prepareAuthRefreshConfig(template, settings, { expectedPowerShell = false, expectedCapabilityOAuth = false } = {}) {
+  if (typeof expectedPowerShell !== 'boolean' || typeof expectedCapabilityOAuth !== 'boolean') fail('AUTH_EXPECTED_MODE_INVALID');
   if (template?.name !== worker || template.main !== 'src/companion-auth/index.js') fail('AUTH_TEMPLATE_INVALID');
   if (settings?.success !== true || !Array.isArray(settings.result?.bindings)) fail('AUTH_SETTINGS_UNAVAILABLE');
   const current = settings.result;
@@ -33,6 +33,10 @@ export function prepareAuthRefreshConfig(template, settings, { expectedPowerShel
   if (bindings.get('GITHUB_OAUTH_CLIENT_SECRET')?.type !== 'secret_text') fail('AUTH_SECRET_MISSING');
   const flag = bindings.has('COMPANION_MCP_POWERSHELL_ENABLED') ? plain('COMPANION_MCP_POWERSHELL_ENABLED') : 'false';
   if (flag !== String(expectedPowerShell)) fail(expectedPowerShell ? 'AUTH_POWERSHELL_NOT_ENABLED' : 'AUTH_POWERSHELL_ALREADY_ENABLED');
+  const capabilityFlagPresent = bindings.has('MEL_CAPABILITY_MCP_OAUTH_ENABLED');
+  const capabilityFlag = capabilityFlagPresent ? plain('MEL_CAPABILITY_MCP_OAUTH_ENABLED') : 'false';
+  if (capabilityFlag !== String(expectedCapabilityOAuth))
+    fail(expectedCapabilityOAuth ? 'AUTH_CAPABILITY_SCOPE_NOT_ENABLED' : 'AUTH_CAPABILITY_SCOPE_ALREADY_ENABLED');
   if (current.compatibility_date !== template.compatibility_date ||
       !Array.isArray(current.compatibility_flags) ||
       JSON.stringify([...current.compatibility_flags].sort()) !== JSON.stringify([...template.compatibility_flags].sort()))
@@ -52,7 +56,9 @@ export function prepareAuthRefreshConfig(template, settings, { expectedPowerShel
     ...template, keep_vars: true,
     kv_namespaces: [{binding:'OAUTH_KV',id:kv.namespace_id}],
     vars: {...template.vars,...existingSwitches,GITHUB_OAUTH_ENABLED:'true',GITHUB_OAUTH_CLIENT_ID:client,
-      COMPANION_MCP_POWERSHELL_ENABLED:String(expectedPowerShell)}
+      COMPANION_MCP_POWERSHELL_ENABLED:String(expectedPowerShell),
+      MEL_CAPABILITY_MCP_OAUTH_ENABLED:String(expectedCapabilityOAuth)},
+    capabilityFlagPresent
   };
 }
 
@@ -101,24 +107,28 @@ export function privateAuthVariables(bindings) {
   return Object.fromEntries([...vars.keys()].sort().map(key=>[key,vars.get(key)]));
 }
 
-export async function inspectAuthVersion(template,{versionId,expectedPowerShell=false,privatePublication=false,...credentials}={}){
+export async function inspectAuthVersion(template,{versionId,expectedPowerShell=false,expectedCapabilityOAuth=false,privatePublication=false,...credentials}={}){
   if(!versionPattern.test(versionId||''))fail('AUTH_VERSION_ID_INVALID');
   const get=authReader(credentials);
   const settings=authVersionSettings(await get('/versions/'+versionId),versionId);
-  const config=prepareAuthRefreshConfig(template,settings,{expectedPowerShell});
+  const config=prepareAuthRefreshConfig(template,settings,{expectedPowerShell,expectedCapabilityOAuth});
   if(privatePublication===true){
     const vars=privateAuthVariables(settings.result.bindings);
     config.powerShellFlagPresent=Object.hasOwn(vars,'COMPANION_MCP_POWERSHELL_ENABLED');
+    config.capabilityFlagPresent=Object.hasOwn(vars,'MEL_CAPABILITY_MCP_OAUTH_ENABLED');
     delete vars.COMPANION_MCP_POWERSHELL_ENABLED;
-    config.vars={...vars,COMPANION_MCP_POWERSHELL_ENABLED:String(expectedPowerShell)};
+    delete vars.MEL_CAPABILITY_MCP_OAUTH_ENABLED;
+    config.vars={...vars,
+      COMPANION_MCP_POWERSHELL_ENABLED:String(expectedPowerShell),
+      MEL_CAPABILITY_MCP_OAUTH_ENABLED:String(expectedCapabilityOAuth)};
   }
   return config;
 }
 
-export async function inspectAuthRefresh(template,{expectedPowerShell=false,...credentials}={}){
+export async function inspectAuthRefresh(template,{expectedPowerShell=false,expectedCapabilityOAuth=false,privatePublication=false,...credentials}={}){
   const get=authReader(credentials);
   const before=stableProductionVersionId(await get('/deployments'));
-  const config=await inspectAuthVersion(template,{...credentials,versionId:before,expectedPowerShell});
+  const config=await inspectAuthVersion(template,{...credentials,versionId:before,expectedPowerShell,expectedCapabilityOAuth,privatePublication});
   const after=stableProductionVersionId(await get('/deployments'));
   if(before!==after)fail('AUTH_DEPLOYMENT_CHANGED');
   return {config,previousVersion:before};
