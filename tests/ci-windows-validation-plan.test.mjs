@@ -12,6 +12,12 @@ test('Windows package and UI share a machine only when selected, preserving manu
  for(const path of ['tests/windows/companion-local-status-ipc-smoke.cs','tests/windows/companion-local-status-ipc-go-probe.go'])
   assert.deepEqual(selectPlan([path]),{package:false,ui:true});
  assert.deepEqual(selectPlan(['windows-companion/MEL-Companion.cs'],{baseRef:'integration'}),{package:true,ui:false});
+ for(const path of ['tests/windows/companion-local-status-ipc-smoke.cs','tests/windows/companion-local-status-ipc-go-probe.go']){
+  assert.deepEqual(selectPlan([path],{baseRef:'candidate/mel-clean-autonomy'}),{package:false,ui:true});
+  assert.deepEqual(selectUnifiedPlan([path],{baseRef:'candidate/mel-clean-autonomy'}),{package:false,ui:true,triad:false,shared_windows:false});
+  assert.deepEqual(selectPlan([path,'windows-companion/MEL-Companion.cs'],{baseRef:'integration'}),{package:true,ui:true});
+ }
+
  for(const event of ['push','workflow_dispatch'])assert.deepEqual(selectPlan([],{event}),{package:true,ui:false});
  assert.deepEqual(selectPlan(sharedPaths),{package:true,ui:true});
  for(const p of packagePaths)assert.ok(selectPlan([p]).package,p);
