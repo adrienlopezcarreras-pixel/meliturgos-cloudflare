@@ -4,7 +4,7 @@
 # Inspect is read-only. Never replay a stage with an existing claim.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory=$true)][ValidateSet('Prepare','Test','Inspect')][string]$Stage,
+    [Parameter(Mandatory=$true)][ValidateSet('Prepare','Test','Full','Inspect')][string]$Stage,
     [Parameter(Mandatory=$true)][ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$')][string]$RunId,
     [string]$SourceDirectory,
     [string]$GoExecutable
@@ -35,7 +35,7 @@ if($Stage -eq 'Inspect') {
     if(-not (Test-Path -LiteralPath $root -PathType Container)) {
         Write-Output 'NO_LOCAL_RUN_EVIDENCE'; return
     }
-    foreach($name in @('prepare.claim.json','prepare.result.json','test.claim.json','test.result.json')){
+    foreach($name in @('prepare.claim.json','prepare.result.json','test.claim.json','test.result.json','full.claim.json','full.result.json')){
         $path=Join-Path $root $name
         if(Test-Path -LiteralPath $path -PathType Leaf){
             Write-Output ('=== '+$name); Get-Content -LiteralPath $path -Raw
@@ -88,23 +88,34 @@ if(-not [string]::IsNullOrWhiteSpace($GoExecutable)){
     $go=(Get-Command go.exe -CommandType Application -ErrorAction Stop).Source
 }
 $goHash=(Get-FileHash -LiteralPath $go -Algorithm SHA256).Hash
-New-Claim 'test'
+$stageName='test';if($Stage -eq 'Full'){$stageName='full'}
+New-Claim $stageName
 $env:GOPROXY='off';$env:GOSUMDB='off';$env:GOTOOLCHAIN='local'
 $env:LOCAL_ONLY='1';$env:OLLAMA_NO_CLOUD='1'
-$stdout=Join-Path $root 'go-test.stdout.txt'
-$stderr=Join-Path $root 'go-test.stderr.txt'
+$stdout=Join-Path $root ('go-'+$stageName+'.stdout.txt')
+$stderr=Join-Path $root ('go-'+$stageName+'.stderr.txt')
+$arguments=@('test','-count=1','-v','-run','^TestWindowsDriver','.')
+if($Stage -eq 'Full'){$arguments=@('test','-count=1','./...')}
 $exitCode=$null
 try {
-    $process=Start-Process -FilePath $go -ArgumentList @('test','-count=1','-v','-run','^TestWindowsDriver','.') -WorkingDirectory $copy -RedirectStandardOutput $stdout -RedirectStandardError $stderr -NoNewWindow -PassThru -Wait
+    $process=Start-Process -FilePath $go -ArgumentList $arguments -WorkingDirectory $copy -RedirectStandardOutput $stdout -RedirectStandardError $stderr -NoNewWindow -PassThru -Wait
     $exitCode=$process.ExitCode
     $final=Get-Fingerprint $copy
     $passed=$exitCode -eq 0 -and $final.driver -eq $actual.driver -and $final.tests -eq $actual.tests -and
-        (Select-String -LiteralPath $stdout -Pattern '^--- PASS: TestWindowsDriver' -Quiet)
+        (Get-FileHash -LiteralPath $go -Algorithm SHA256).Hash -eq $goHash
+    if($Stage -eq 'Full'){
+        foreach($package in @('via-lite','via-lite/brokerproof','via-lite/closurecontract','via-lite/cmd/qualification-gate','via-lite/demandpolicy')){
+            $pattern='^ok\s+'+[regex]::Escape($package)+'\s+'
+            if(-not (Select-String -LiteralPath $stdout -Pattern $pattern -Quiet)){$passed=$false}
+        }
+    } else {
+        $passed=$passed -and (Select-String -LiteralPath $stdout -Pattern '^--- PASS: TestWindowsDriver' -Quiet)
+    }
     $state='FAILED';if($passed){$state='PASSED'}
-    Write-Receipt 'test.result.json' ([ordered]@{run_id=$RunId;status=$state;exit_code=$exitCode;go_sha256=$goHash;fingerprint=$final;stdout_sha256=(Get-FileHash -LiteralPath $stdout -Algorithm SHA256).Hash;stderr_sha256=(Get-FileHash -LiteralPath $stderr -Algorithm SHA256).Hash;finished_utc=[DateTime]::UtcNow.ToString('o')})
+    Write-Receipt ($stageName+'.result.json') ([ordered]@{run_id=$RunId;status=$state;exit_code=$exitCode;go_sha256=$goHash;fingerprint=$final;stdout_sha256=(Get-FileHash -LiteralPath $stdout -Algorithm SHA256).Hash;stderr_sha256=(Get-FileHash -LiteralPath $stderr -Algorithm SHA256).Hash;finished_utc=[DateTime]::UtcNow.ToString('o')})
 } catch {
     # A claim without a terminal receipt is explicitly uncertain, never a PASS.
     throw
 }
-Get-Content -LiteralPath (Join-Path $root 'test.result.json') -Raw
+Get-Content -LiteralPath (Join-Path $root ($stageName+'.result.json')) -Raw
 if(-not $passed){exit 1}
