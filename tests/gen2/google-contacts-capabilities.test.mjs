@@ -144,3 +144,43 @@ test('connector registry exposes the exact native Google Contacts capabilities a
   assert.equal(definition.oauth_scopes.read, 'https://www.googleapis.com/auth/contacts.readonly');
   assert.equal(JSON.stringify(definition).includes('google-contacts-test-token'), false);
 });
+
+test('native People API rejects malformed successful response bodies instead of reporting empty contacts', async () => {
+  const context = { ...OWNER, permissions: ['google.contacts.read'] };
+  for (const body of [null, [], 42, 'not a response object']) {
+    const { bus } = makeBus(async () => json(body));
+    await assert.rejects(() => bus.execute('contacts.read', { resource_name: 'people/c3' }, context),
+      error => error?.code === 'GOOGLE_CONTACTS_READ_FAILED_INVALID_RESPONSE');
+  }
+  const { bus: empty } = makeBus(async () => new Response(null, { status: 204 }));
+  await assert.rejects(() => empty.execute('contacts.read', { resource_name: 'people/c3' }, context),
+    error => error?.code === 'GOOGLE_CONTACTS_READ_FAILED_INVALID_RESPONSE');
+});
+
+test('native People API distinguishes omitted empty arrays from malformed list and search rows', async () => {
+  const context = { ...OWNER, permissions: ['google.contacts.read'] };
+  const { bus: empty } = makeBus(async () => json({}));
+  assert.deepEqual((await empty.execute('contacts.list', {}, context)).contacts, []);
+  assert.deepEqual((await empty.execute('contacts.search', { query: 'Ada' }, context)).contacts, []);
+  for (const connections of [null, {}, [null]]) {
+    const { bus } = makeBus(async () => json({ connections }));
+    await assert.rejects(() => bus.execute('contacts.list', {}, context),
+      error => error?.code === 'GOOGLE_CONTACTS_LIST_FAILED_INVALID_RESPONSE');
+  }
+  for (const results of [null, {}, [null], [{ person: null }], [{ person: [] }]]) {
+    const { bus } = makeBus(async url => String(url).includes('people:searchContacts')
+      ? json({ results }) : json({ connections: [] }));
+    await assert.rejects(() => bus.execute('contacts.search', { query: 'Ada' }, context),
+      error => error?.code === 'GOOGLE_CONTACTS_SEARCH_FAILED_INVALID_RESPONSE');
+  }
+});
+
+test('native People API search never returns more contacts than requested', async () => {
+  const context = { ...OWNER, permissions: ['google.contacts.read'] };
+  const { bus } = makeBus(async url => String(url).includes('people:searchContacts')
+    ? json({ results: Array.from({ length: 40 }, (_, i) => ({ person: { resourceName: 'people/c' + i } })) })
+    : json({ connections: [] }));
+  const result = await bus.execute('contacts.search', { query: 'Ada', limit: 30 }, context);
+  assert.equal(result.count, 30);
+  assert.equal(result.contacts.length, 30);
+});
