@@ -1174,12 +1174,16 @@ jobs:
                   'REPRESENTATIVE_REASSEMBLY_MISMATCH','REPRESENTATIVE_HASH_MISMATCH',
                   'PASTEHTML_CONTENT_MISSING','PASTEGG_CONTENT_MISSING','MARKDOWNPASTE_CONTENT_MISSING',
                   'UDROP_CONTENT_MISSING','WAIFUVAULT_CONTENT_MISSING','TELEGRAPH_READ_FAILED',
-                  'TELEGRAPH_CONTENT_MISSING','EXCLUDED_ENDPOINT','CAPACITY_TOO_SMALL','RETENTION_TOO_SHORT'}
+                  'TELEGRAPH_CONTENT_MISSING','EXCLUDED_ENDPOINT','CAPACITY_TOO_SMALL','RETENTION_TOO_SHORT',
+                  'PST_RS_RAW_CONTENT_INVALID','PASTERS_LOCATOR_INVALID','PASTERS_PAYLOAD_INVALID',
+                  'PASTERS_DELETE_RECEIPT_MISSING','PASTERS_RETENTION_UNPROVEN','PASTERS_RAW_CONTENT_INVALID'}
               codes=Counter()
               for entry in rejected if isinstance(rejected,list) else []:
                   reason=str(entry.get('reason') or '') if isinstance(entry,dict) else ''
-                  match=re.fullmatch(r'(WRITE|READ|POLICY|TELEGRAPH_ACCOUNT)_HTTP_([1-5][0-9]{2})',reason)
-                  code=reason if reason in fixed_codes else (match.group(0) if match else 'UNCLASSIFIED')
+                  # Representative qualification wraps adapter errors; strip only that exact prefix.
+                  normalized=reason.removeprefix('REPRESENTATIVE_') if reason.startswith('REPRESENTATIVE_') else reason
+                  match=re.fullmatch(r'(WRITE|READ|POLICY|TELEGRAPH_ACCOUNT|PASTERS_WRITE|PASTERS_READ)_HTTP_([1-5][0-9]{2})|PASTERS_PROBE_CLEANUP_([1-5][0-9]{2})',normalized)
+                  code=reason if reason in fixed_codes else (normalized if normalized in fixed_codes or match else 'UNCLASSIFIED')
                   codes[code]+=1
               print('SHARDVAULT_SAFE_REASON_CODES:',json.dumps(dict(sorted(codes.items()))))
               print('SHARDVAULT_REJECTION_CATEGORIES:',json.dumps({

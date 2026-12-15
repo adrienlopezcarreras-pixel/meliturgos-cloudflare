@@ -78,3 +78,19 @@ test('unusable refresh does not erase the existing cache or extend its original 
  assert.deepEqual((await readDiscoveredCandidateCache(f.env,master,vault,now+1000)).map(c=>c.id),[candidate.id]);
  assert.deepEqual(await readDiscoveredCandidateCache(f.env,master,vault,now+86400001),[]);
 });
+
+test('bounded rotation preserves order, budget and coverage for every pool size 1–64',()=>{
+ for(let n=1;n<=64;n++){
+  const pool=Object.freeze(Array.from({length:n},(_,i)=>i));
+  for(const limit of [0,1,2,7,64,100]){
+   for(const cursor of [0,1,n-1,n,n+1,500000,Number.MAX_SAFE_INTEGER]){
+    const result=boundedProbeBatch(pool,limit,cursor);
+    assert.equal(result.length,Math.min(n,limit));
+    assert.equal(new Set(result).size,result.length);
+    assert.deepEqual(result,Array.from({length:Math.min(n,limit)},(_,i)=>pool[(cursor%n+i)%n]));
+   }
+  }
+  const visited=new Set(Array.from({length:n},(_,i)=>boundedProbeBatch(pool,1,500000+i)[0]));
+  assert.equal(visited.size,n);
+ }
+});
