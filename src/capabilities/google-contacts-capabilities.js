@@ -190,15 +190,25 @@ export function registerGoogleContactsCapabilities(bus, {
     healthcheck: health,
   }, async (input, context) => {
     const search = text(input.query, 'GOOGLE_CONTACT_QUERY_INVALID', 300);
-    const params = new URLSearchParams({
-      query: search,
-      pageSize: String(Math.max(1, Math.min(30, limit(input.limit, 10)))),
+    const token = await tokenFor(context);
+    const pageSize = String(Math.max(1, Math.min(30, limit(input.limit, 10))));
+    // Google requires a warmup request with an empty query before each search
+    // session so its contacts search cache is fresh.
+    const warmup = new URLSearchParams({
+      query: '',
+      pageSize: '1',
       readMask: PERSON_FIELDS,
     });
-    const token = await tokenFor(context);
+    await request(fetchImpl, token, PEOPLE_API + '/people:searchContacts?' + warmup.toString(), {
+      code: 'GOOGLE_CONTACTS_SEARCH_WARMUP_FAILED',
+      signal: context?.signal,
+    });
+    const params = new URLSearchParams({
+      query: search,
+      pageSize,
+      readMask: PERSON_FIELDS,
+    });
     const body = await request(fetchImpl, token, PEOPLE_API + '/people:searchContacts?' + params.toString(), {
-      method: 'POST',
-      body: {},
       code: 'GOOGLE_CONTACTS_SEARCH_FAILED',
       signal: context?.signal,
     });
