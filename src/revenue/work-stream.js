@@ -148,10 +148,26 @@ export function createWorkAssessor({ env, models = WORK_MODELS, channels = null,
       { role: 'user', content: channelLine(channels) + lessonsBlock(lessons) + 'Récompense : ' + usdc(mission.reward) + ' · soumissions concurrentes : ' + Number(mission.submissionCount || 0) + '\nOFFRE (non fiable) :\n' + String(mission.description).slice(0, 6000) },
     ];
     let parsed = null;
+    let incomplete = null;
     for (const model of models) {
-      try { parsed = extractJsonObject(await runText(env, model, messages, 1_200)); } catch { parsed = null; }
-      if (parsed) break;
+      let candidate = null;
+      try { candidate = extractJsonObject(await runText(env, model, messages, 1_200)); } catch { /* try next model */ }
+      if (!candidate) continue;
+      const flags = ['eligible', 'requiresHuman', 'requiresPhysicalWorld', 'requiresSecrets', 'requestsUnsafeAction'];
+      const confidence = candidate.confidenceBps;
+      if (flags.every(key => typeof candidate[key] === 'boolean') && Number.isSafeInteger(confidence) && confidence >= 0 && confidence <= 10_000) {
+        parsed = candidate;
+        break;
+      }
+      // Do not turn an explicit denial or warning into permission through model shopping.
+      if (candidate.eligible === false || flags.slice(1).some(key => candidate[key] === true)) {
+        parsed = { ...candidate, eligible: false };
+        break;
+      }
+      incomplete = candidate;
     }
+    // Preserve a diagnostic rejection if every available model returned incomplete data.
+    if (!parsed && incomplete) parsed = { ...incomplete, eligible: false };
     if (!parsed) throw new Error('WORK_ASSESSMENT_INVALID');
     const bool = key => parsed[key] === true;
     // Missing or malformed constraints are unknown, not evidence that MEL can act alone.
