@@ -16,12 +16,8 @@ export const families = [
       "package-lock.json",
       "package.json",
       "scripts/check-companion-auth-deploy.mjs",
-      "scripts/check-companion-capability-discovery.mjs",
       "scripts/check-companion-powershell-discovery.mjs",
       "scripts/check-companion-resource-stage.mjs",
-      "scripts/check-capability-resource-stage.mjs",
-      "tests/companion-auth-capability-stage.test.mjs",
-      "tests/capability-resource-stage.test.mjs",
       "scripts/verify-production-companion-mcp.mjs",
       "tests/release-weekly-heavy-proofs.test.mjs",
       "scripts/ci/companion-oauth-scope.mjs",
@@ -44,6 +40,29 @@ export const families = [
       ".github/workflows/companion-auth-bootstrap-ci.yml"
     ],
     "tests": []
+  },
+  {
+    "name": "companion-capabilitybus-resource-ci",
+    "paths": [
+      ".github/workflows/companion-resource-stage-readonly.yml",
+      "scripts/check-capability-resource-stage.mjs",
+      "scripts/check-companion-capability-discovery.mjs",
+      "scripts/ci/main-authenticated-proof-plan.mjs",
+      "tests/capability-resource-stage.test.mjs"
+    ],
+    "tests": [
+      "tests/capability-resource-stage.test.mjs",
+      "tests/companion-auth-capability-stage.test.mjs",
+      "tests/release-weekly-heavy-proofs.test.mjs"
+    ],
+    "syntax": [
+      "scripts/check-capability-resource-stage.mjs",
+      "scripts/check-companion-capability-discovery.mjs"
+    ],
+    "install": true,
+    "security": true,
+    "check": false,
+    "full": false
   },
   {
     "name": "mel-media-02-ci",
@@ -1544,12 +1563,8 @@ export const mainSpecializedPaths = {
     "wrangler.companion-auth.jsonc",
     "wrangler.jsonc",
     "scripts/check-companion-auth-deploy.mjs",
-    "scripts/check-companion-capability-discovery.mjs",
     "scripts/check-companion-powershell-discovery.mjs",
     "scripts/check-companion-resource-stage.mjs",
-    "scripts/check-capability-resource-stage.mjs",
-    "tests/companion-auth-capability-stage.test.mjs",
-    "tests/capability-resource-stage.test.mjs",
     "scripts/verify-production-companion-mcp.mjs",
     "scripts/ci/companion-oauth-scope.mjs",
     "tests/companion-mcp-oauth.test.mjs",
