@@ -141,11 +141,12 @@ test('CapabilityBus resource proof runs in the separate read-only lane without e
     'scripts/check-capability-resource-stage.mjs',
     'scripts/check-companion-capability-discovery.mjs',
     'tests/capability-resource-stage.test.mjs',
+    'tests/companion-auth-capability-stage.test.mjs',
   ]){
     assert.ok(workflow.includes("'" + path + "'"),path);
   }
   assert.match(workflow,/^  pull_request:/m);
-  assert.match(workflow,/node --test tests\/capability-resource-stage\.test\.mjs/);
+  assert.match(workflow,/node --test[\s\\\\]+tests\/capability-resource-stage\.test\.mjs/);
   assert.match(lane,/COMPANION_CLOUDFLARE_READONLY_TOKEN/);
   assert.doesNotMatch(lane,/secrets\.CLOUDFLARE_API_TOKEN|wrangler deploy|wrangler versions deploy/);
   assert.doesNotMatch(oauth,/check-capability-resource-stage\.mjs|capability-resource-stage\.test\.mjs/);
