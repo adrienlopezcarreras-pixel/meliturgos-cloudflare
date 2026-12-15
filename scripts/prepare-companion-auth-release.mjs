@@ -137,9 +137,14 @@ export async function inspectAuthRefresh(template,{expectedPowerShell=false,expe
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const template=JSON.parse(readFileSync(new URL('../wrangler.companion-auth.jsonc',import.meta.url),'utf8'));
-    const {config,previousVersion}=await inspectAuthRefresh(template,{accountId:process.env.CLOUDFLARE_ACCOUNT_ID,apiToken:process.env.CLOUDFLARE_API_TOKEN});
-    // This local file is temporary, never an artifact or a commit.
-    writeFileSync('.companion-auth-release.json',JSON.stringify(config),{flag:'wx',mode:0o600});
+    const expectedPowerShell=process.env.EXPECTED_COMPANION_POWERSHELL==='true';
+    const expectedCapabilityOAuth=process.env.EXPECTED_CAPABILITY_MCP_OAUTH==='true';
+    const {config,previousVersion}=await inspectAuthRefresh(template,{accountId:process.env.CLOUDFLARE_ACCOUNT_ID,
+      apiToken:process.env.CLOUDFLARE_API_TOKEN,expectedPowerShell,expectedCapabilityOAuth});
+    const {capabilityFlagPresent,...wranglerConfig}=config;
+    // This local file is temporary, never an artifact or a commit. Strip
+    // publisher-only metadata before passing the manifest to Wrangler.
+    writeFileSync('.companion-auth-release.json',JSON.stringify(wranglerConfig),{flag:'wx',mode:0o600});
     if (process.env.GITHUB_OUTPUT) writeFileSync(process.env.GITHUB_OUTPUT,'previous_version='+previousVersion+'\n',{flag:'a'});
     console.log('AUTH_REFRESH_CONFIG_READY_POWERSHELL_DISABLED');
   } catch (error) {
