@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { rankMissions, extractJsonObject, streamDirectWork } from '../src/revenue/work-stream.js';
+import { rankMissions, extractJsonObject, streamDirectWork, loadOpenTasks } from '../src/revenue/work-stream.js';
 import { handleRevenueApi } from '../src/api/revenue-worker-api.js';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
 
@@ -243,4 +243,28 @@ test('incomplete or malformed autonomy assessments never draft or queue a missio
     assert.ok(events.some(e=>e.type==='step'&&e.text.includes('→ écartée')));
     assert.ok(!events.some(e=>e.type==='step'&&e.text.includes('→ faisable seule')));
   });
+});
+
+test('unknown stake or claim information is not equivalent to a free unclaimed mission', () => {
+  const ranked=rankMissions([
+    task('unknown-stake',9_000_000,0,24,{stakeRequired:undefined}),
+    task('unknown-claim',8_000_000,0,24,{claimedBy:undefined}),
+    task('inconsistent-stake',7_000_000,0,24,{stakeStateKnown:false}),
+    task('inconsistent-claim',6_000_000,0,24,{claimStateKnown:false}),
+    task('confirmed',2_000_000,0),
+  ],{now:NOW});
+  assert.deepEqual(ranked.map(row=>row.id),['confirmed']);
+});
+
+test('public feeds distinguish malformed responses from a valid empty marketplace', async () => {
+  await assert.rejects(loadOpenTasks(async()=>Response.json({error:'upstream schema changed'}),NOW),/TASKMARKET_UPSTREAM_ERROR/);
+  await assert.rejects(loadOpenTasks(async()=>new Response('not json'),NOW),/TASKMARKET_UPSTREAM_ERROR/);
+  assert.deepEqual(await loadOpenTasks(async()=>Response.json({tasks:[]}),NOW),[]);
+  let reads=0;
+  const recovered=await loadOpenTasks(async()=>{
+    reads++;
+    return Response.json(reads===2?{data:{tasks:[task('real',2_000_000,0)]}}:{invalid:true});
+  },NOW);
+  assert.equal(reads,3);
+  assert.deepEqual(recovered.map(row=>row.id),['real']);
 });
