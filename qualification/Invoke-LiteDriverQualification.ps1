@@ -1,5 +1,6 @@
 # Windows-only LITE qualification. No production listener, action or deployment.
-# Run Prepare and Test only in an explicitly assigned Windows pilot slot.
+# Run Prepare and Test only in an isolated workspace with the owner's authorization.
+# No scheduled time slot is required; do not interfere with other active work.
 # Inspect is read-only. Never replay a stage with an existing claim.
 [CmdletBinding()]
 param(
