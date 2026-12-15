@@ -55,3 +55,33 @@ test('connector manifests stay explicit about Graph probes and capabilities', ()
 
   assert.ok(!mailOAuthConnectorIds('microsoft').includes('microsoft-sharepoint'));
 });
+
+test('Microsoft native refresh uses encrypted per-owner application credentials without Worker bindings', async () => {
+  const durable = vaults();
+  const calls = [];
+  const runtime = createMailOAuthRuntime({
+    providerId: 'microsoft', env: { MEL_PUBLIC_ORIGIN: 'https://mel.example' }, vaults: durable,
+    fetcher: async (url, init) => {
+      calls.push({ url: String(url), form: new URLSearchParams(init.body) });
+      return Response.json({ access_token: 'new-access', token_type: 'Bearer', expires_in: 3600,
+        scope: 'https://graph.microsoft.com/Files.Read.All offline_access' });
+    },
+  });
+  for (const owner of ['adrien', 'second-owner']) {
+    await durable.tokenVault.put({ owner, connector_id: 'oauth-app-microsoft', token_set: {
+      client_id: owner + '-client-id', client_secret: owner + '-client-secret',
+    } });
+    await durable.tokenVault.put({ owner, connector_id: 'microsoft-onedrive', token_set: {
+      access_token: 'expired', refresh_token: owner + '-refresh', expires_at: Date.now() - 1000,
+      scopes: ['https://graph.microsoft.com/Files.Read.All', 'offline_access'],
+    } });
+    assert.equal(await runtime.accessTokenResolver('microsoft-onedrive', { owner }), 'new-access');
+  }
+  assert.equal(calls.length, 2);
+  for (const [i, owner] of ['adrien', 'second-owner'].entries()) {
+    assert.equal(calls[i].form.get('client_id'), owner + '-client-id');
+    assert.equal(calls[i].form.get('client_secret'), owner + '-client-secret');
+    assert.equal(calls[i].form.get('refresh_token'), owner + '-refresh');
+  }
+  assert.equal(await runtime.accessTokenResolver('microsoft-onedrive', { owner: 'unconfigured-owner' }), '');
+});
