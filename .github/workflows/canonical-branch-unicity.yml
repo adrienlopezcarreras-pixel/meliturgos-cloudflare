@@ -83,10 +83,18 @@ jobs:
               .github/workflows/gen2-37-native-mail-oauth-proof.yml|.github/workflows/gen2-38-capabilitybus-live-proof.yml)
                 # These workflows are read-only evidence: secret names, D1 SELECT
                 # metadata and HTTP GETs only; no Worker deployment or mutation.
-                flattened="$(tr '\r\n' ' ' < "$file")"
+                flattened="$(tr '\\r\\n' ' ' < "$file")"
+                # Inspect SQL verbs in each D1 invocation only. A broad flattened
+                # grep falsely treats identifiers such as updated_at as UPDATE.
+                d1_commands="$(awk '
+                  /wrangler[[:space:]]+d1[[:space:]]+execute/ { capture=1; command=$0; next }
+                  capture { command=command " " $0 }
+                  capture && /[[:space:]]>[[:space:]]*[^=]/ { print command; capture=0; command="" }
+                  END { if (capture) print command }
+                ' "$file")"
                 if grep -Eiq 'wrangler[[:space:]]+(deploy|publish|versions[[:space:]]+(upload|deploy|rollback))' <<< "$flattened" ||
-                   grep -Eiq "method:[[:space:]]*['\"](POST|PUT|PATCH|DELETE)['\"]|--request[[:space:]]+(POST|PUT|PATCH|DELETE)" <<< "$flattened" ||
-                   grep -Eiq 'wrangler[[:space:]]+d1[[:space:]]+execute.*--command.*(INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP)' <<< "$flattened" ||
+                   grep -Eiq "method:[[:space:]]*['\\\"](POST|PUT|PATCH|DELETE)['\\\"]|--request[[:space:]]+(POST|PUT|PATCH|DELETE)" <<< "$flattened" ||
+                   grep -Eiq -- '--command[[:space:]]+["\\x27][[:space:]]*(INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP)([[:space:]]|$)' <<< "$d1_commands" ||
                    { ! grep -Fq "method: 'GET'" <<< "$flattened" && ! grep -Fq 'method: "GET"' <<< "$flattened"; }; then
                   violations+=("$file")
                 else
