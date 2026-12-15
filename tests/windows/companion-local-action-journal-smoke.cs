@@ -211,6 +211,15 @@ internal static class ViaLocalActionJournalSmoke
         foreach(var worker in workers)worker.Join();
         Check(wins==1,"IMMEDIATE_V2_SEQUENCE_CONCURRENT_TRY_ONCE_SINGLE_WINNER");
         Check(guard.CurrentPhase=="TRY_ONCE","IMMEDIATE_V2_SEQUENCE_TRY_ONCE");
+        Reject(()=>guard.BeginPreparedAdmissionAttempt(attempt),
+            "IMMEDIATE_V2_PRODUCTION_ADMISSION_REJECTS_RAW_READY");
+        Reject(()=>guard.BeginPreparedAdmissionAttempt(ImmediateRequest("TRY_ONCE",new string('b',32),8,"",now-2000)),
+            "IMMEDIATE_V2_PRODUCTION_ADMISSION_REJECTS_RECONSTRUCTED_REQUEST");
+        Reject(()=>signFailure.BeginPreparedAdmissionAttempt(attempt),
+            "IMMEDIATE_V2_PRODUCTION_ADMISSION_REJECTS_FAILED_READY");
+        Reject(()=>refused.BeginPreparedAdmissionAttempt(attempt),
+            "IMMEDIATE_V2_PRODUCTION_ADMISSION_REJECTS_REFUSED_READY");
+
         guard.RequirePendingTerminalRequest(attempt);
         Check(true,"IMMEDIATE_V2_SIGN_PENDING_ORIGINAL_REQUEST");
         Reject(()=>guard.RequirePendingTerminalRequest(ImmediateRequest("TRY_ONCE",new string('b',32),8,"",now-2000)),
@@ -596,6 +605,33 @@ internal static class ViaLocalActionJournalSmoke
             Reject(()=>postGuard.SignObservedAfter(postAfter,engineFields,p.Nonce,postFields,null,
                 p.ClientHash,H('1'),H('2'),H('3'),H('4'),H('5'),H('6')),"IMMEDIATE_V2_AFTER_SIGN_SECOND_ATTEMPT_REFUSED");
 
+            // Exercise the production adapter itself, not just its sequence guard.
+            // No consent store is provisioned in this fixture and no action is dispatched.
+            var rawAdmissionGuard=new ViaLocalImmediateActionSequenceGuard();
+            rawAdmissionGuard.Accept(postBefore);
+            rawAdmissionGuard.BindBeforeAttestation(BeforeFixture(postBefore,postNow-900));
+            rawAdmissionGuard.Accept(postTry);
+            ViaLocalImmediateConsentStore.ConsentLease rejectedLease=null;
+            Action<Action,string,string> rejectAdmission=(invoke,expected,label)=>{
+                try { invoke(); }
+                catch(InvalidOperationException ex) { Check(ex.Message==expected,label);return; }
+                throw new Exception(label);
+            };
+            rejectAdmission(()=>ViaLocalActionJournal.ProducerAdmission.BeginPreparedWithCurrentConsent(
+                journal,held,rawAdmissionGuard,postTry,engineFields,p.Nonce,root,"wrong-device",out rejectedLease),
+                "IMMEDIATE_V2_ADMISSION_STORE_BINDING","V2_PRODUCTION_ADAPTER_WRONG_DEVICE");
+            rejectAdmission(()=>ViaLocalActionJournal.ProducerAdmission.BeginPreparedWithCurrentConsent(
+                journal,held,rawAdmissionGuard,postTry,engineFields,p.Nonce,dir,"fixture-device",out rejectedLease),
+                "IMMEDIATE_V2_ADMISSION_STORE_BINDING","V2_PRODUCTION_ADAPTER_WRONG_DIRECTORY");
+            rejectAdmission(()=>ViaLocalActionJournal.ProducerAdmission.BeginPreparedWithCurrentConsent(
+                journal,held,rawAdmissionGuard,postTry,engineFields,new string('9',32),root,"fixture-device",out rejectedLease),
+                "IMMEDIATE_V2_ADMISSION_PREPARATION_BINDING","V2_PRODUCTION_ADAPTER_WRONG_NONCE");
+            rejectAdmission(()=>ViaLocalActionJournal.ProducerAdmission.BeginPreparedWithCurrentConsent(
+                journal,held,rawAdmissionGuard,postTry,engineFields,p.Nonce,root,"fixture-device",out rejectedLease),
+                "IMMEDIATE_V2_PREPARED_ADMISSION_STATE","V2_PRODUCTION_ADAPTER_RAW_READY");
+            Check(rejectedLease==null&&genesis==Snapshot(dir)&&journal.NextRevision(held)==1,
+                "V2_PRODUCTION_ADAPTER_REJECTIONS_NO_JOURNAL_WRITE_OR_LEASE");
+
             Func<ViaLocalActionJournal.ProducerAdmission> engineBegin=()=>ViaLocalActionJournal.ProducerAdmission.BeginPreparedFields(
                 journal,held,engineFields,p.Nonce,c,H('5'),H('6'),8,now,context);
             Reject(()=>ViaLocalActionJournal.ProducerAdmission.BeginPreparedFields(journal,held,new string[22],p.Nonce,c,H('5'),H('6'),8,now,context),"V2_ENGINE_REJECT_LEGACY_SHAPE");
@@ -908,6 +944,23 @@ internal static class ViaLocalActionJournalSmoke
         Reject(()=>InvokePrivate(st,null,"AcquireCurrent",new object[]{absentMel,device,target,prep,context}),
             "OWNER_CONSENT_UNPROVISIONED_STORE_REFUSED");
         Check(!Directory.Exists(absentMel),"OWNER_CONSENT_UNPROVISIONED_STORE_NOT_CREATED");
+        // READY is read-only and cannot provision a missing owner store.
+        long readyTime=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var readyRequest=new ViaLocalImmediateActionRequestV2(ViaLocalImmediateActionRequestV2.ProtocolName,
+            "BEFORE",H('c'),H('a'),1,pair[0],pair[1],context,"",77,1,134000000000000000L,
+            prep.ClientHash,prep.NativeHash,prep.EngineHash,0,"",readyTime);
+        var readyGuard=new ViaLocalImmediateActionSequenceGuard();
+        readyGuard.Accept(readyRequest);
+        Reject(()=>readyGuard.SignPreparedBeforeReadyFromStore(readyRequest,null,prep.Nonce,
+            absentMel,device,prep.ClientHash,H('1'),H('2'),H('3'),H('4'),H('5'),H('6')),
+            "OWNER_CONSENT_READY_MISSING_STORE_REFUSED");
+        Check(!Directory.Exists(absentMel),"OWNER_CONSENT_READY_NO_STORE_CREATION");
+        Reject(()=>readyGuard.SignPreparedBeforeReadyFromStore(readyRequest,null,prep.Nonce,
+            mel,device,prep.ClientHash,H('1'),H('2'),H('3'),H('4'),H('5'),H('6')),
+            "OWNER_CONSENT_READY_FAILED_ATTEMPT_NOT_REUSED");
+        Reject(()=>readyGuard.BindBeforeAttestation(BeforeFixture(readyRequest,readyTime)),
+            "OWNER_CONSENT_READY_FAILURE_NO_RAW_FALLBACK");
+
         object lease=InvokePrivate(st,null,"AcquireCurrent",new object[]{mel,device,target,prep,context});
         Check(lease is IDisposable,"OWNER_CONSENT_TYPED_ADMISSION_LEASE");
         long revision=(long)lease.GetType().GetField("CurrentRevision",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(lease);
