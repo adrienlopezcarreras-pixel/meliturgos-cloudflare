@@ -125,6 +125,22 @@ try {
     Assert-True $denied ('PACKAGED_HOST_CONTEXT_'+$case)
   }
   Assert-True (@([IO.Directory]::GetFileSystemEntries($cd)).Count -eq 2) 'PACKAGED_HOST_CONTEXT_REJECTIONS_NO_CREATION'
+  $rh=New-Internal $runspaceType ([object[]]@($ec,$engineDigest))
+  try {
+    $inspect=Get-MethodExact $runspaceType 'InspectDormantHostContext'
+    $marker=Join-Path $cd 'via-local-slot-unreconciled.v1'
+    $intent=$rj+'.intent'
+    foreach($case in @('clear','marker','both','clear-again')) {
+      if($case -eq 'marker'){[IO.File]::WriteAllText($marker,'fixture')}
+      if($case -eq 'both'){[IO.File]::WriteAllText($intent,'fixture')}
+      if($case -eq 'clear-again'){[IO.File]::Delete($marker);[IO.File]::Delete($intent)}
+      $state=$inspect.Invoke($rh.PSObject.BaseObject,(Get-ClrArguments ([object[]]@($context))))
+      Assert-True ($state.Length -eq 2 -and $state[0] -eq ($case -in @('marker','both')) -and
+        $state[1] -eq ($case -eq 'both')) ('PACKAGED_HOST_RUNSPACE_'+$case)
+      Assert-True (-not [IO.File]::Exists($rj+'.lane-lock')) ('PACKAGED_HOST_RUNSPACE_NO_LANE_'+$case)
+    }
+  } finally { $rh.Dispose() }
+
 } finally { [IO.Directory]::Delete($cd,$true) }
 
 # Extract only the existing lock-acquisition function from the staged engine.
