@@ -209,7 +209,7 @@ try {
   # Full marker-to-native adapter in an independent fixture, only in a
   # nonzero Windows session. No real input, peer, signing or owner grant.
   foreach ($name in @('New-ViaLocalPreflightNonce','Get-ViaLocalPreflightState','Seal-ViaLocalImmediatePreflight',
-      'Consume-ViaLocalImmediatePreflight','Enter-ViaLocalImmediatePreparedLane','Get-ViaLocalImmediatePreparedLane','Close-ViaLocalImmediatePreparedLane','New-ViaLocalPendingBinding','Start-ViaLocalImmediateProducerAdmission','Close-ViaLocalImmediateProducer','Get-ViaLocalImmediateTerminalEvidence','Complete-ViaLocalImmediateProducerObservation','Get-ViaLocalImmediateSignedReceipt','Get-ViaLocalImmediateAfterAttestation','Get-ViaLocalImmediateReadyAttestation','Invoke-ViaLocalImmediateProducerEffect','Invoke-ViaLocalImmediatePreparedSequence','Test-ViaLocalImmediateBridgeScope','New-ViaLocalImmediateObservedPreparation',
+      'Consume-ViaLocalImmediatePreflight','Enter-ViaLocalImmediatePreparedLane','Get-ViaLocalImmediatePreparedLane','Close-ViaLocalImmediatePreparedLane','New-ViaLocalPendingBinding','Start-ViaLocalImmediateProducerAdmission','Close-ViaLocalImmediateProducer','Get-ViaLocalImmediateTerminalEvidence','Complete-ViaLocalImmediateProducerObservation','Get-ViaLocalImmediateSignedReceipt','Get-ViaLocalImmediateAfterAttestation','Get-ViaLocalImmediateReadyAttestation','Invoke-ViaLocalImmediateProducerEffect','Invoke-ViaLocalImmediatePreparedSequence','Open-ViaLocalImmediatePreparedJournal','Test-ViaLocalImmediateBridgeScope','New-ViaLocalImmediateObservedPreparation',
       'Test-ViaLocalSlotQuarantined','Test-ViaExecutionIntentPending','Save-CommandResult')) {
     $def=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true))
     if ($def.Count -ne 1) { throw "PACKAGED_MARKER_FUNCTION_MISSING:$name" }
@@ -352,6 +352,24 @@ try {
     try { Get-ViaLocalImmediatePreparedLane $retained $nonce ('9'*64) | Out-Null }
     catch { if ($_.Exception.Message -cne 'VIA_IMMEDIATE_RETAINED_LANE_STATE') { throw };$wrong=$true }
     Assert-True $wrong 'PACKAGED_RETAINED_WRONG_CONTEXT'
+    $journalStop=[Threading.ManualResetEvent]::new($true)
+    try {
+      $script:journalScopeCalls=0
+      $journalScope=[Func[bool]]{ $script:journalScopeCalls++; return $true }
+      foreach ($case in @('wrong-context','wrong-type','stop')) {
+        $context=$sealed.context_sha256;$nt=$observedType
+        $expected='VIA_IMMEDIATE_JOURNAL_SCOPE'
+        if ($case -eq 'wrong-context') { $context='9'*64;$expected='VIA_IMMEDIATE_RETAINED_LANE_STATE' }
+        if ($case -eq 'wrong-type') { $nt=[string] }
+        $denied=$false
+        try { Open-ViaLocalImmediatePreparedJournal $retained $nt $nonce $context $preparedStore $journalStop $journalScope | Out-Null }
+        catch { if ($_.Exception.Message -cne $expected) { throw };$denied=$true }
+        Assert-True ($denied -and $script:journalScopeCalls -eq 0 -and
+          [object]::ReferenceEquals($lease.SafeFileHandle,$original) -and -not $original.IsClosed -and
+          -not [IO.File]::Exists($marker)) ('PACKAGED_PREPARED_JOURNAL_'+$case)
+      }
+    } finally { $journalStop.Dispose() }
+
     $missingReady=$false
     try { New-ViaLocalPendingBinding $fields $nonce $sealed.context_sha256 -Immediate -RetainedLane $retained | Out-Null }
     catch { if ($_.Exception.Message -cne 'VIA_IMMEDIATE_RETAINED_READY_REQUIRED') { throw };$missingReady=$true }
