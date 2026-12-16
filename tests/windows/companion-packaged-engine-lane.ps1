@@ -210,7 +210,7 @@ try {
   # nonzero Windows session. No real input, peer, signing or owner grant.
   foreach ($name in @('New-ViaLocalPreflightNonce','Get-ViaLocalPreflightState','Seal-ViaLocalImmediatePreflight',
       'Consume-ViaLocalImmediatePreflight','Enter-ViaLocalImmediatePreparedLane','Get-ViaLocalImmediatePreparedLane','Close-ViaLocalImmediatePreparedLane','New-ViaLocalPendingBinding','Start-ViaLocalImmediateProducerAdmission','Close-ViaLocalImmediateProducer','Get-ViaLocalImmediateTerminalEvidence','Complete-ViaLocalImmediateProducerObservation','Get-ViaLocalImmediateSignedReceipt','Get-ViaLocalImmediateAfterAttestation','Get-ViaLocalImmediateReadyAttestation','Invoke-ViaLocalImmediateProducerEffect','Invoke-ViaLocalImmediatePreparedSequence','Open-ViaLocalImmediatePreparedJournal','Test-ViaLocalImmediateBridgeScope','New-ViaLocalImmediateObservedPreparation',
-      'Test-ViaLocalSlotQuarantined','Test-ViaExecutionIntentPending','Save-CommandResult')) {
+      'Test-ViaLocalSlotQuarantined','Test-ViaExecutionIntentPending','Save-CommandResult','Assert-LocalRemoteAccess')) {
     $def=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true))
     if ($def.Count -ne 1) { throw "PACKAGED_MARKER_FUNCTION_MISSING:$name" }
     . ([scriptblock]::Create($def[0].Extent.Text))
@@ -369,6 +369,37 @@ try {
           -not [IO.File]::Exists($marker)) ('PACKAGED_PREPARED_JOURNAL_'+$case)
       }
     } finally { $journalStop.Dispose() }
+    # Positive existing-store open in the isolated test directory only.
+    # No consent creation, producer admission, pipe or native input.
+    if ([Environment]::UserInteractive -and [Threading.Thread]::CurrentThread.ApartmentState -eq [Threading.ApartmentState]::STA) {
+      $ConfigPath=Join-Path $MelDir 'fixture-scope.json'
+      [IO.File]::WriteAllText($ConfigPath,'{"remote_access_enabled":true}',[Text.UTF8Encoding]::new($false))
+      $Headless=$false
+      $script:MelExitRequested=$false
+      $script:LocalStatusRemoteHalted=$false
+      $journalStop=[Threading.ManualResetEvent]::new($false)
+      try {
+        $script:journalScopeCalls=0
+        $journalScope=[Func[bool]]{ $script:journalScopeCalls++; return $true }
+        $revisionBefore=Invoke-Internal $next $preparedJournal ([object[]]@($lease))
+        $opened=Open-ViaLocalImmediatePreparedJournal $retained $observedType $nonce $sealed.context_sha256 $preparedStore $journalStop $journalScope
+        Assert-True ($opened.GetType() -eq $journalType -and $script:journalScopeCalls -eq 2) 'PACKAGED_PREPARED_JOURNAL_EXISTING_OPEN'
+        Assert-True ((Invoke-Internal $next $opened ([object[]]@($lease))) -eq $revisionBefore -and
+          [object]::ReferenceEquals($lease.SafeFileHandle,$original) -and -not $original.IsClosed -and
+          -not [IO.File]::Exists($marker)) 'PACKAGED_PREPARED_JOURNAL_READ_ONLY_EXACT_LANE'
+        $wrongDirectory=$false
+        $missing=Join-Path $MelDir 'absent-producer'
+        try { Open-ViaLocalImmediatePreparedJournal $retained $observedType $nonce $sealed.context_sha256 $missing $journalStop $journalScope | Out-Null }
+        catch { if ($_.Exception.Message -cne 'VIA_IMMEDIATE_JOURNAL_DIRECTORY') { throw };$wrongDirectory=$true }
+        Assert-True ($wrongDirectory -and -not [IO.Directory]::Exists($missing) -and -not $original.IsClosed) 'PACKAGED_PREPARED_JOURNAL_NO_PROVISION'
+      } finally {
+        $journalStop.Dispose()
+        $script:MelExitRequested=$true
+        $script:LocalStatusRemoteHalted=$true
+        $Headless=$true
+      }
+    } else { Write-Host 'PACKAGED_PREPARED_JOURNAL_POSITIVE_SKIPPED_NONINTERACTIVE' }
+
 
     $missingReady=$false
     try { New-ViaLocalPendingBinding $fields $nonce $sealed.context_sha256 -Immediate -RetainedLane $retained | Out-Null }
