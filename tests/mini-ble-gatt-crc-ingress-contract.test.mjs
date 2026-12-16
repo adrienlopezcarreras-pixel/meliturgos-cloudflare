@@ -37,3 +37,19 @@ test('MINI queued BLE TX revalidates connection generation and MTU and reports h
   assert.match(tx, /ble_gatts_notify_custom\(conn, g_event_handle, om\)/);
   assert.match(tx, /GATT TX rejected rc=%d indicate=%d len=%u mtu=%u generation=%u/);
 });
+
+test('MINI GATT indication waits for peer confirmation and bounds retry to immediate ENOMEM', async () => {
+  const src = await readFile(new URL('../firmware/waveshare-terminal/main/mel_link_v2_server.cpp', import.meta.url), 'utf8');
+  const cb = src.slice(src.indexOf('case BLE_GAP_EVENT_NOTIFY_TX:'), src.indexOf('case BLE_GAP_EVENT_ADV_COMPLETE:'));
+  assert.match(cb, /event\.notify_tx\.status != 0 && g_indication_pending\.exchange\(false\)/);
+  assert.match(cb, /g_tx_failed\.store\(event\.notify_tx\.status != BLE_HS_EDONE\)/);
+  const tx = src.slice(src.indexOf('static esp_err_t send_frame('), src.indexOf('esp_err_t mel_link_v2_server_notify('));
+  assert.match(src, /TX_MEMORY_ATTEMPTS = 3/);
+  assert.match(tx, /if \(indicate && g_indication_pending\.load\(\)\)/);
+  assert.match(tx, /attempt < TX_MEMORY_ATTEMPTS/);
+  assert.match(tx, /if \(rc == 0\) break/);
+  assert.match(tx, /rc != BLE_HS_ENOMEM \|\| attempt \+ 1 == TX_MEMORY_ATTEMPTS/);
+  assert.match(tx, /vTaskDelay\(pdMS_TO_TICKS\(40\)\)/);
+  assert.match(tx, /if \(!same_link\) return ESP_ERR_INVALID_STATE/);
+  assert.match(src, /revoke_pending_indication\(\);[\s\S]*?g_ready\.exchange\(false\)/);
+});
