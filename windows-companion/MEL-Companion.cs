@@ -5617,6 +5617,43 @@ internal sealed class ViaLocalStatusIpc : IDisposable
     // One connected, attended preparation exchange. All engine fields,
     // paths, proof pins and scope originate from the retained native host.
     // No listener registration, consent creation, or effect dispatch.
+    // Fixed local-only endpoint, opened only by the attended native host
+    // while it still owns the original engine lane. No background listener.
+    internal const string ImmediatePreparationPipeName="VIA.Companion.ImmediatePreparation.v2";
+    internal static void ServeRetainedPreparation(
+        WaitHandle stop,Func<bool> hostCurrent,string approvedSid,int approvedSession,
+        string approvedClient,string approvedNative,string approvedEngine,
+        string expectedOwner,string expectedDevice,long expectedLastRevision,long consentRevision,
+        string lanePath,FileStream heldLane,string directory,string device,string[] fields,string nonce,
+        string ax,string ay,string rx,string ry,string sx,string sy)
+    {
+        if(stop==null||hostCurrent==null||fields==null||consentRevision<=0||stop.WaitOne(0))
+            throw new InvalidOperationException("IMMEDIATE_PREPARATION_ENDPOINT_SCOPE");
+        ViaImmediatePreparedListener.RequireNativeListenerHost(approvedSid,approvedSession,approvedNative);
+        var retained=ViaLocalActionJournal.BindRetainedListenerScope(lanePath,heldLane,hostCurrent);
+        var snapshot=(string[])fields.Clone();
+        var pair=ViaLocalOnDemandActivation.ParseEngineFields(snapshot,nonce);
+        var bound=ViaLocalOnDemandActivation.Build(pair.Item1,pair.Item2);
+        if(pair.Item1.Session!=approvedSession||pair.Item2.ClientHash!=approvedClient||
+            bound.NativeHash!=approvedNative||bound.EngineHash!=approvedEngine)
+            throw new InvalidOperationException("IMMEDIATE_PREPARATION_DELIVERY_BINDING");
+        Func<bool> scope=()=>!stop.WaitOne(0)&&retained()&&
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()<pair.Item2.ValidUntil&&!stop.WaitOne(0);
+        if(!scope())throw new InvalidOperationException("IMMEDIATE_PREPARATION_ENDPOINT_SCOPE");
+        var clock=Stopwatch.StartNew();
+        using(var pipe=OpenProtectedPipe(ImmediatePreparationPipeName,approvedSid)) {
+            var pending=pipe.BeginWaitForConnection(null,null);
+            int remaining=(int)Math.Max(0,Math.Min(5000,pair.Item2.ValidUntil-DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+            if(WaitHandle.WaitAny(new WaitHandle[]{stop,pending.AsyncWaitHandle},remaining)!=1)
+                throw new TimeoutException("IMMEDIATE_PREPARATION_ENDPOINT_TIMEOUT");
+            pipe.EndWaitForConnection(pending);
+            if(!scope())throw new InvalidOperationException("IMMEDIATE_PREPARATION_ENDPOINT_SCOPE");
+            DeliverAuthenticatedPreparation(pipe,clock,stop,scope,approvedSid,approvedSession,
+                approvedClient,approvedNative,approvedEngine,expectedOwner,expectedDevice,expectedLastRevision,
+                consentRevision,lanePath,heldLane,directory,device,snapshot,nonce,ax,ay,rx,ry,sx,sy);
+        }
+    }
+
     internal static void DeliverAuthenticatedPreparation(
         System.IO.Pipes.NamedPipeServerStream pipe,Stopwatch clock,WaitHandle stop,Func<bool> hostCurrent,
         string approvedSid,int approvedSession,string approvedClient,string approvedNative,string approvedEngine,
