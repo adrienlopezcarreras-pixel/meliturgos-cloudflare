@@ -4,7 +4,7 @@
 Le propriétaire signale « échec chat 503 » sur le MINI. Ce symptôme n'est pas une preuve de cause réseau ni une validation physique. Relever l'heure, la version, l'état BT/Wi-Fi, la capture et la réponse HTTP diagnostique avant de modifier le traitement du chat.
 
 ## MINI
-- Firmware candidat, LVGL 8.4 : bouton CAP USB sur avatar et chat. Appui court = une image; appui long = session locale de cinq minutes, CAP ON visible, appui long à nouveau = révocation. Expiration automatique, pas d'activation distante.
+- Firmware candidat 0.6.19-screen-evidence, LVGL 8.4 : bouton CAP USB sur avatar et chat. Appui court = une image; appui long = session locale de cinq minutes, CAP ON visible, appui long à nouveau = révocation. Expiration automatique, pas d'activation distante.
 - Les vues Wi-Fi, appairage, paramètres et le code BLE affiché sont exclues. Une capture est un rendu LVGL, pas une mesure optique de la dalle. Pas de second pilote USB/JTAG, pas d'écriture flash pendant la capture.
 - Sur Windows, installer pyserial dans l'environnement Python de qualification. Ouvrir le lecteur avant l'appui ou pendant la session :
   `python tools/mel-device-screen-evidence.py --owner-consent --out mini-before.png mini --port COM3`
@@ -24,3 +24,5 @@ Le propriétaire signale « échec chat 503 » sur le MINI. Ce symptôme n'est p
 ## Qualification logicielle
 `python -m unittest discover -s tests -p test_mel_device_screen_evidence.py`
 Le workflow firmware doit compiler avec CONFIG_LV_USE_SNAPSHOT=y effectivement appliqué. La réception USB, les couleurs/dimensions, la charge mémoire/audio et la session locale doivent être qualifiées sur le MINI réel. Aucune capture réelle ni mise à jour automatique n'est revendiquée avant ces preuves.
+
+La version 0.6.19-screen-evidence distingue les nouvelles images des binaires 0.6.18-tts-reserved. Ne pas promouvoir l'archive historique de la PR #4084 comme mise à jour OTA : son numéro de version était encore inchangé. Requalifier les binaires du nouveau SHA et leur manifeste avant installation.
