@@ -2467,6 +2467,27 @@ private fun MiniHomePanel(
             fontSize = 10.sp,
             maxLines = 1
         )
+
+        // This is the verified phone session, not a claim of live BLE/MINI
+        // connectivity. Keep the indicator visible on the voice home screen.
+        val sessionVerified = state.session == SessionStage.CONNECTED && state.error.isNullOrBlank()
+        val sessionAccent = if (sessionVerified) MelSuccess else MelMuted
+        Surface(
+            modifier = Modifier.align(Alignment.BottomCenter)
+                .padding(bottom = 74.dp)
+                .testTag("home-phone-session-status"),
+            color = Color(0xE6030A13),
+            border = BorderStroke(1.dp, sessionAccent.copy(alpha = .55f)),
+            shape = CircleShape
+        ) {
+            Text(
+                if (sessionVerified) "Session MEL vérifiée" else "Session MEL à vérifier",
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                color = sessionAccent,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
     }
 }
 
