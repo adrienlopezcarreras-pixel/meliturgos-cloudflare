@@ -60,7 +60,10 @@ function sanitizeMaintenance(rows){
  if(!rows.length)return {state:'CLEAR'};
  const r=rows[0];
  if(typeof r.status!=='string'||!uint(r.observed_now))throw Error('MAX2_MAINTENANCE_INVALID');
- if(r.status!=='PAUSED')return {state:'CLEAR'};
+ const status=r.status.toUpperCase();
+ if(status==='RUNNING')return {state:'CLEAR'};
+ // Match the runtime's case normalization; unknown persisted states are not proof of release.
+ if(status!=='PAUSED')return {state:'UNVERIFIED'};
  let meta;try{meta=JSON.parse(r.metadata_json||'{}');}catch{return {state:'UNVERIFIED'};}
  if(!uint(meta.expires_at)||typeof meta.lease_id!=='string'||!meta.lease_id)return {state:'UNVERIFIED'};
  return {state:r.observed_now>=meta.expires_at?'EXPIRED_REQUIRES_RECOVERY':'IN_PROGRESS',expires_at:meta.expires_at};
