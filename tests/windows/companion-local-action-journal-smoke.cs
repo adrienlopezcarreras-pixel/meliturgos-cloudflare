@@ -534,6 +534,43 @@ internal static class ViaLocalActionJournalSmoke
         Func<ViaLocalOnDemandActivation.Bound> verify=()=>ViaLocalOnDemandActivation.CheckPrepared(t,p,c,H('5'),H('6'),8,now,context);
         var b=verify();
         Check(b.ContextHash==context,"V2_GO_CONTEXT_VECTOR");
+        string[] prepFields={"12345","42","43","1","134000000000000000",H('1'),H('2'),H('a'),"1",
+            "1796820000000","1796820005000",evidence[1],H('e'),H('f'),H('3'),"54321","51","52","134000000000000100"};
+        Func<byte[]> preparationCanonicalFactory=()=>ViaLocalImmediatePreparationV2.Canonical(prepFields,p.Nonce,context,c,H('5'),H('6'),8,now,H('7'),71,1,134000000000000030L,9);
+        byte[] prepCanonical=preparationCanonicalFactory();
+        Check(BitConverter.ToString(ViaLocalActionReceiptContract.Digest(prepCanonical)).Replace("-","").ToLowerInvariant()==
+            "3a2a7559d618a9275e4cfe2d4035ef2babd8a4096e221545eb33c6b608237ab0","V2_PREPARATION_CROSS_LANGUAGE_GOLDEN");
+        Check(Encoding.ASCII.GetString(prepCanonical).Split('\n').Length==34,"V2_PREPARATION_EXACT_FIELDS");
+        Reject(()=>ViaLocalImmediatePreparationV2.Canonical(prepFields,p.Nonce,context,c,H('5'),H('6'),9,now,H('7'),71,1,134000000000000030L,9),"V2_PREPARATION_REVOKED");
+        Reject(()=>ViaLocalImmediatePreparationV2.Canonical(prepFields,p.Nonce,context,c,H('5'),H('6'),8,p.ValidUntil,H('7'),71,1,134000000000000030L,9),"V2_PREPARATION_EXPIRED");
+        Reject(()=>ViaLocalImmediatePreparationV2.Canonical(prepFields,p.Nonce,context,c,H('5'),H('6'),8,now,H('7'),71,2,134000000000000030L,9),"V2_PREPARATION_WRONG_SESSION");
+        Reject(()=>ViaLocalImmediatePreparationV2.Canonical(prepFields,p.Nonce,context,c,H('5'),H('6'),8,now,H('7'),71,1,134000000000000030L,-1),"V2_PREPARATION_NEGATIVE_REVISION");
+        string prepFixtureName="VIA.Preparation.Fixture."+Guid.NewGuid().ToString("N");
+        var keyParams=new CngKeyCreationParameters{Provider=CngProvider.MicrosoftSoftwareKeyStorageProvider,
+            ExportPolicy=CngExportPolicies.None,KeyUsage=CngKeyUsages.Signing};
+        using(var key=CngKey.Create(CngAlgorithm.ECDsaP256,prepFixtureName,keyParams)) {
+            try {
+                byte[] pub=key.Export(CngKeyBlobFormat.EccPublicBlob);
+                string x=BitConverter.ToString(pub,8,32).Replace("-","").ToLowerInvariant();
+                string y=BitConverter.ToString(pub,40,32).Replace("-","").ToLowerInvariant();
+                byte[] frame=ViaLocalImmediatePreparationV2.EncodeSignedWithKey(key,prepFixtureName,H('e'),x,y,H('7'),H('8'),H('9'),H('a'),
+                    prepFields,p.Nonce,context,c,H('5'),H('6'),8,now,H('7'),71,1,134000000000000030L,9);
+                Check(frame.Length==prepCanonical.Length+129,"V2_PREPARATION_P1363_LENGTH");
+                Check(System.Linq.Enumerable.SequenceEqual(prepCanonical,System.Linq.Enumerable.Take(frame,prepCanonical.Length)),
+                    "V2_PREPARATION_SIGNED_PREFIX");
+                string sh=Encoding.ASCII.GetString(frame,prepCanonical.Length,128);
+                var signature=new byte[64];
+                for(int n=0;n<64;n++)signature[n]=Convert.ToByte(sh.Substring(n*2,2),16);
+                using(var publicKey=CngKey.Import(pub,CngKeyBlobFormat.EccPublicBlob))
+                using(var verifier=new ECDsaCng(publicKey))
+                    Check(verifier.VerifyHash(ViaLocalActionReceiptContract.Digest(prepCanonical),signature),"V2_PREPARATION_SIGNATURE_VERIFIED");
+                Reject(()=>ViaLocalImmediatePreparationV2.EncodeSignedWithKey(key,prepFixtureName,H('9'),x,y,H('7'),H('8'),H('9'),H('a'),
+                    prepFields,p.Nonce,context,c,H('5'),H('6'),8,now,H('7'),71,1,134000000000000030L,9),"V2_PREPARATION_WRONG_CLIENT");
+                Reject(()=>ViaLocalImmediatePreparationV2.EncodeSignedWithKey(key,prepFixtureName,H('e'),x,y,x,y,H('9'),H('a'),
+                    prepFields,p.Nonce,context,c,H('5'),H('6'),8,now,H('7'),71,1,134000000000000030L,9),"V2_PREPARATION_KEY_PURPOSE_REUSE");
+            } finally {key.Delete();}
+        }
+
         Reject(()=>ViaLocalOnDemandActivation.CheckPrepared(t,p,c,H('5'),H('6'),9,now,context),"V2_REVOKED_REVISION");
         Reject(()=>ViaLocalOnDemandActivation.CheckPrepared(t,p,c,H('5'),H('6'),8,p.ValidUntil,context),"V2_EXPIRED");
         Reject(()=>ViaLocalOnDemandActivation.CheckPrepared(t,p,c,H('5'),H('6'),8,p.Observed-1,context),"V2_BEFORE_OBSERVATION");
