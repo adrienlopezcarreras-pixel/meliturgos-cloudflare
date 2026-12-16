@@ -89,7 +89,31 @@ export function isRetirableMax2LocalApproval(job){
    Array.isArray(job.files_json)&&job.files_json.length===0&&
    Array.isArray(job.tests_json)&&job.tests_json.length===0);
 }
+// Only a single old, started PLAN node and a never-started sibling are eligible.
+// This is a shape gate; the terminal row and immutable operation are verified
+// separately before archiving. Never infer failure from the DAG alone.
+export function isRetirableMax2FailedPlanning(job){
+ const j=job?.result_json,b=j?.teacher_bridge,d=j?.work_dag,r=j?.max2_local_journal;
+ if(!j||b?.request?.spec?.local_planning_prompt_version!==undefined||
+    (j.max2_local_planning_archive!=null&&(!Array.isArray(j.max2_local_planning_archive)||j.max2_local_planning_archive.length))||
+    !d||d.status!=='RUNNING'||d.job_id!==job.id||d.candidate_branch!=='candidate/mel-clean-autonomy'||
+    d.candidate_sha!==b?.request?.target_sha||d.max2_execution_policy!=='LOCAL_ONLY'||
+    d.max2_authority?.schema!=='mel.max2.dag-authority/v1'||d.max2_authority?.executionPolicy!=='LOCAL_ONLY'||
+    d.max2_authority?.jobId!==job.id||d.max2_authority?.candidateSha!==d.candidate_sha||
+    d.max2_authority?.teacherRequestId!==b?.request?.request_id||
+    !Array.isArray(r)||r.length!==1||r[0]?.nodeId!=='max2-plan-1'||
+    !Array.isArray(d.nodes)||d.nodes.length!==2||!Array.isArray(d.artifacts)||d.artifacts.length)return false;
+ if(!d.nodes.every((n,i)=>n.id==='max2-plan-'+(i+1)&&n.kind==='TASK'&&n.idempotent===true&&
+    n.status===(i===0?'RUNNING':'PENDING')&&n.attempts===(i===0?1:0)&&
+    n.result==null&&n.error==null&&n.teacher_request==null&&n.teacher_review==null&&!n.local_receipt&&
+    Array.isArray(n.depends_on)&&n.depends_on.length===0&&Array.isArray(n.artifacts)&&n.artifacts.length===0&&
+    n.payload?.schema==='mel.max2.receipt-step/v1'&&n.payload.phase==='PLAN'&&n.payload.policy==='LOCAL_ONLY'))return false;
+ // Reuse every existing prohibition on implementation, other receipts,
+ // repair, handoff, patches and tests without moving the real checkpoint.
+ return isRetirableMax2LocalApproval({...job,result_json:{...j,work_dag:null,max2_local_journal:[]}});
+}
 function preparable(job, purpose) {
+  if(purpose==='retire-failed-planning')return isRetirableMax2FailedPlanning(job)&&job.optional_context?.work_mode!=='VERIFY_RUNTIME';
   const verification = purpose === 'verify' || purpose === 'verify-claim';
   if (verification && (!Object.hasOwn(ROADMAP_RECERTIFICATION_PROFILES,job?.optional_context?.roadmap_id || '') ||
       job?.result_json?.runtime_recertification || job?.result_json?.dev_bridge || job?.result_json?.bridge_package ||
