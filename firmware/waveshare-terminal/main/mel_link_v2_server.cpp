@@ -326,8 +326,12 @@ static int gap_event(struct ble_gap_event *event, void *arg) {
         case BLE_GAP_EVENT_NOTIFY_TX:
             if (event->notify_tx.conn_handle == g_conn && event->notify_tx.attr_handle == g_event_handle) {
                 if (event->notify_tx.indication) {
+                    // Status 0 only means the indication was transmitted.
+                    // EDONE is the peer's ATT confirmation, not the initial TX event.
+                    // Releasing the mutex on status 0 overlaps GATT procedures.
+                    if (event->notify_tx.status == 0) return 0;
                     const bool indication_ack = event->notify_tx.status == BLE_HS_EDONE;
-                    g_tx_failed.store(event->notify_tx.status != 0 && !indication_ack);
+                    g_tx_failed.store(!indication_ack);
                     if (g_tx_done) xSemaphoreGive(g_tx_done);
                 } else if (event->notify_tx.status != 0) {
                     ESP_LOGW(TAG, "notification tx status=%d", event->notify_tx.status);
@@ -522,7 +526,7 @@ static esp_err_t send_frame(const uint8_t *frame, size_t len, bool indicate) {
                  rc, indicate ? 1 : 0, (unsigned)len, (unsigned)g_mtu,
                  (unsigned)generation);
         xSemaphoreGive(g_tx_mutex);
-        return ESP_FAIL;
+        return rc == BLE_HS_ENOMEM ? ESP_ERR_NO_MEM : ESP_FAIL;
     }
 
     if (!indicate) {
@@ -535,8 +539,17 @@ static esp_err_t send_frame(const uint8_t *frame, size_t len, bool indicate) {
 
     const bool completed = xSemaphoreTake(g_tx_done, pdMS_TO_TICKS(5000)) == pdTRUE;
     const bool failed = g_tx_failed.load();
+    const bool same_link = generation == g_link_generation.load() && conn == g_conn && mel_link_v2_server_ready();
+    if (!completed && same_link) {
+        // An unconfirmed indication may still be in flight. Fail closed and
+        // reconnect rather than letting a late confirmation satisfy another send.
+        ESP_LOGW(TAG, "GATT indication confirmation timeout; reconnecting");
+        g_ready.store(false);
+        ble_gap_terminate(conn, BLE_ERR_REM_USER_CONN_TERM);
+    }
     xSemaphoreGive(g_tx_mutex);
     if (!completed) return ESP_ERR_TIMEOUT;
+    if (!same_link) return ESP_ERR_INVALID_STATE;
     return failed ? ESP_FAIL : ESP_OK;
 }
 
