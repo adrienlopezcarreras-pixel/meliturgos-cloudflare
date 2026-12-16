@@ -2837,7 +2837,8 @@ bool mel_terminal_init_storage(void) {
     }
 
     mkdir("/melstore/mel", 0775);
-    const char *probe_path = "/melstore/.mini-storage-test";
+    // FATFS may be built without long filename support. Use a reserved 8.3 probe.
+    const char *probe_path = "/melstore/MELPROBE.TMP";
     errno = 0;
     FILE *probe = fopen(probe_path, "wb");
     if (!probe) {
