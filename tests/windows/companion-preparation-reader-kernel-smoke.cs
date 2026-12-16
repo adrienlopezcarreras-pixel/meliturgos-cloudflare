@@ -77,11 +77,12 @@ internal static class PreparationReaderKernelFixture
 #if LITE_PREPARATION_TEST
     // Isolated fixture only: never touches a real consent store, real action,
     // or production signing key. Exercise the exact delivery path.
-    static void CheckSignedDelivery(string sid,string hash,int session,int pid,long creation)
+    static void CheckSignedDelivery(string sid,string hash,int session,int pid,long creation,bool endpoint=false)
     {
         string root=Path.Combine(Path.GetTempPath(),"via-preparation-positive-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         string device="LITE-PREPARATION-DELIVERY-FIXTURE";
+        string native=endpoint?hash:H('8');
         var type=typeof(ViaLocalImmediateConsentStore);
         var flags=System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.Instance;
         string keyName="VIA.Preparation.Delivery.Fixture."+Guid.NewGuid().ToString("N");
@@ -97,7 +98,7 @@ internal static class PreparationReaderKernelFixture
                 deviceHash=(string)type.GetField("deviceHash",flags).GetValue(store);
                 long approved=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()-100;
                 object approval=type.GetMethod("NewEvent",flags).Invoke(null,new object[]{"APPROVE",H('4'),owner,deviceHash,
-                    H('a'),1,intent[0],intent[1],hash,H('8'),H('9'),approved,approved+30000,approved,1L});
+                    H('a'),1,intent[0],intent[1],hash,native,H('9'),approved,approved+30000,approved,1L});
                 type.GetMethod("AppendRecordBeforeDeadline",flags).Invoke(store,new object[]{approval,approved+30000,
                     (Action)(()=>ViaLocalImmediateConsentStore.RequireUnchangedAttendedTarget(H('a'),intent,()=>target))});
             }
@@ -113,20 +114,20 @@ internal static class PreparationReaderKernelFixture
                     byte[] pub=key.Export(System.Security.Cryptography.CngKeyBlobFormat.EccPublicBlob);
                     string x=BitConverter.ToString(pub,8,32).Replace("-","").ToLowerInvariant();
                     string y=BitConverter.ToString(pub,40,32).Replace("-","").ToLowerInvariant();
-                    string name="VIA-LITE-TEST-PREP-SIGNED-"+Guid.NewGuid().ToString("N");
+                    string name=(endpoint?"VIA-LITE-TEST-PREP-ENDPOINT-":"VIA-LITE-TEST-PREP-SIGNED-")+Guid.NewGuid().ToString("N");
                     long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),revision;
                     string[] fields={"12345","42","43",session.ToString(CultureInfo.InvariantCulture),"134000000000000000",
                         H('1'),H('2'),H('a'),"1",now.ToString(CultureInfo.InvariantCulture),
-                        (now+5000).ToString(CultureInfo.InvariantCulture),"",hash,H('8'),H('9'),
+                        (now+5000).ToString(CultureInfo.InvariantCulture),"",hash,native,H('9'),
                         "54321","51","52","134000000000000100"};
                     fields=ViaLocalImmediateConsentStore.PrepareObservedFieldsFromStore(root,device,fields,nonce,out revision);
                     string[] request={ViaLocalImmediatePreparationRequestV2.Protocol,H('1'),H('a'),intent[0],intent[1],
-                        owner,deviceHash,hash,H('8'),H('9'),pid.ToString(CultureInfo.InvariantCulture),
+                        owner,deviceHash,hash,native,H('9'),pid.ToString(CultureInfo.InvariantCulture),
                         session.ToString(CultureInfo.InvariantCulture),creation.ToString(CultureInfo.InvariantCulture),"0"};
                     byte[] wire=Encoding.ASCII.GetBytes(String.Join("|",request)+"\n");
                     Exception clientError=null;
                     byte[] received=null;
-                    using(var server=ViaLocalStatusIpc.OpenProtectedPipe(name,sid)) {
+                    using(var server=endpoint?null:ViaLocalStatusIpc.OpenProtectedPipe(name,sid)) {
                         var worker=new Thread(()=>{
                             try {
                                 using(var client=new NamedPipeClientStream(".",name,PipeDirection.InOut,PipeOptions.None,TokenImpersonationLevel.Identification))
@@ -144,13 +145,19 @@ internal static class PreparationReaderKernelFixture
                         worker.IsBackground=true;worker.Start();
                         var clock=Stopwatch.StartNew();
                         try {
+                            if(endpoint) {
+                                ViaLocalStatusIpc.ServeRetainedPreparation(stop,()=>true,
+                                    sid,session,hash,native,H('9'),owner,deviceHash,0,revision,
+                                    lane,held,root,device,fields,nonce,x,y,H('7'),H('8'),H('9'),H('a'),key,keyName,name);
+                            } else {
                             var pending=server.BeginWaitForConnection(null,null);
                             ViaLocalStatusIpc.WaitPreviewIo(pending,clock);server.EndWaitForConnection(pending);
                             if(!written.WaitOne(2500))throw new Exception("client write missing");
                             ViaLocalStatusIpc.DeliverAuthenticatedPreparation(server,clock,stop,()=>true,
-                                sid,session,hash,H('8'),H('9'),owner,deviceHash,0,revision,
+                                sid,session,hash,native,H('9'),owner,deviceHash,0,revision,
                                 lane,held,root,device,fields,nonce,x,y,H('7'),H('8'),H('9'),H('a'),key,keyName);
-                        } finally {server.Dispose();if(!worker.Join(6500))throw new Exception("positive client did not terminate");}
+                            }
+                        } finally {if(server!=null)server.Dispose();if(!worker.Join(6500))throw new Exception("positive client did not terminate");}
                     }
                     if(clientError!=null||received==null||received.Length<=129||held.SafeFileHandle.IsClosed)
                         throw new Exception("signed delivery missing",clientError);
@@ -166,10 +173,10 @@ internal static class PreparationReaderKernelFixture
                         if(!verifier.VerifyHash(ViaLocalActionReceiptContract.Digest(canonical),signature))
                             throw new Exception("signed delivery signature");
                     long after;
-                    if(ViaLocalImmediateConsentStore.ReadCurrent(root,device,H('a'),intent[0],intent[1],1,hash,H('8'),H('9'),
+                    if(ViaLocalImmediateConsentStore.ReadCurrent(root,device,H('a'),intent[0],intent[1],1,hash,native,H('9'),
                         DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),out after)==null||after!=revision)
                         throw new Exception("delivery consumed consent");
-                    Console.WriteLine("PASS PREPARATION_SIGNED_PHYSICAL_DELIVERY");
+                    Console.WriteLine(endpoint?"PASS PREPARATION_RETAINED_ENDPOINT_SIGNED_DELIVERY":"PASS PREPARATION_SIGNED_PHYSICAL_DELIVERY");
                 } finally {key.Delete();}
             }
         } finally {Directory.Delete(root,true);}
@@ -286,6 +293,7 @@ internal static class PreparationReaderKernelFixture
                 CheckRetainedEndpointRefusals(sid,hash,session);
 #if LITE_PREPARATION_TEST
                 CheckSignedDelivery(sid,hash,session,self.Id,creation);
+                CheckSignedDelivery(sid,hash,session,self.Id,creation,true);
 #endif
             }
             Console.WriteLine("LITE_NATIVE_PREPARATION_READER_KERNEL_PASS=18");return 0;
