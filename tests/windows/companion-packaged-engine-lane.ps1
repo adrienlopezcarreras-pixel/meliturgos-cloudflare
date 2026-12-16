@@ -209,12 +209,31 @@ try {
   # Full marker-to-native adapter in an independent fixture, only in a
   # nonzero Windows session. No real input, peer, signing or owner grant.
   foreach ($name in @('New-ViaLocalPreflightNonce','Get-ViaLocalPreflightState','Seal-ViaLocalImmediatePreflight',
-      'Consume-ViaLocalImmediatePreflight','Enter-ViaLocalImmediatePreparedLane','Get-ViaLocalImmediatePreparedLane','Close-ViaLocalImmediatePreparedLane','New-ViaLocalPendingBinding','Start-ViaLocalImmediateProducerAdmission','Close-ViaLocalImmediateProducer','Get-ViaLocalImmediateTerminalEvidence','Complete-ViaLocalImmediateProducerObservation','Get-ViaLocalImmediateSignedReceipt','Get-ViaLocalImmediateAfterAttestation','Get-ViaLocalImmediateReadyAttestation','Invoke-ViaLocalImmediateProducerEffect',
+      'Consume-ViaLocalImmediatePreflight','Enter-ViaLocalImmediatePreparedLane','Get-ViaLocalImmediatePreparedLane','Close-ViaLocalImmediatePreparedLane','New-ViaLocalPendingBinding','Start-ViaLocalImmediateProducerAdmission','Close-ViaLocalImmediateProducer','Get-ViaLocalImmediateTerminalEvidence','Complete-ViaLocalImmediateProducerObservation','Get-ViaLocalImmediateSignedReceipt','Get-ViaLocalImmediateAfterAttestation','Get-ViaLocalImmediateReadyAttestation','Invoke-ViaLocalImmediateProducerEffect','Invoke-ViaLocalImmediatePreparedSequence','Test-ViaLocalImmediateBridgeScope',
       'Test-ViaLocalSlotQuarantined','Test-ViaExecutionIntentPending','Save-CommandResult')) {
     $def=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true))
     if ($def.Count -ne 1) { throw "PACKAGED_MARKER_FUNCTION_MISSING:$name" }
     . ([scriptblock]::Create($def[0].Extent.Text))
   }
+  # Local scope is checked without a real peer, grant or native effect.
+  $bridgeStop=[Threading.ManualResetEvent]::new($true)
+  try {
+    $script:bridgeScopeCalls=0
+    $bridgeScope=[Func[bool]]{ $script:bridgeScopeCalls++; return $true }
+    Assert-True (-not (Test-ViaLocalImmediateBridgeScope $bridgeStop $bridgeScope)) 'PACKAGED_BRIDGE_STOP_REFUSAL'
+    Assert-True ($script:bridgeScopeCalls -eq 0) 'PACKAGED_BRIDGE_STOP_NO_CALLBACK'
+    Assert-True (-not (Test-ViaLocalImmediateBridgeScope $null $bridgeScope)) 'PACKAGED_BRIDGE_MISSING_STOP'
+  } finally { $bridgeStop.Dispose() }
+  $script:ViaLocalPreflight=$null
+  $bridgeNonce=New-ViaLocalPreflightNonce
+  $bridgeContext='a'*64
+  $script:ViaLocalPreflight.binding=[pscustomobject]@{context_sha256=$bridgeContext}
+  # Wrong retained identity must not release another caller's original lane.
+  $bridgeRejected=$false
+  try { Invoke-ViaLocalImmediatePreparedSequence -RetainedLane $null -NativeNonce $bridgeNonce -ExpectedContextHash $bridgeContext }
+  catch { if ($_.Exception.Message -cne 'VIA_IMMEDIATE_RETAINED_LANE_STATE') { throw };$bridgeRejected=$true }
+  Assert-True ($bridgeRejected -and -not $lease.SafeFileHandle.IsClosed) 'PACKAGED_BRIDGE_REJECT_WITHOUT_LANE'
+  $script:ViaLocalPreflight=$null
   # Verify the effect entry point refuses absent admission/consent before
   # even evaluating a live host predicate; never call a real native action.
   $script:effectScopeCalls=0
