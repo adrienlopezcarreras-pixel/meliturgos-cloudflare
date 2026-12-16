@@ -292,6 +292,57 @@ def assess_runtime_boot_log(plan, backup, boot_log, expected_log_sha256, expecte
             "runtime_boot_log_authenticated_live_receipt": False}
 
 
+def assess_inactive_recovery_drill(plan, backup, drill_dir):
+    """Revalidate the captured physical readbacks, not a claimed success flag."""
+    raw = read_limited(backup, MAX_APP_BYTES)
+    if len(raw) != MAX_APP_BYTES or sha256(raw) != plan.get("full_flash_backup_sha256"):
+        raise ValueError("MINI_DRILL_BACKUP_MISMATCH")
+    if plan.get("remote_recovery_material_verified") is not True:
+        raise ValueError("MINI_DRILL_REMOTE_PREPARATION_REQUIRED")
+    parts = inspect_partitions(raw[0x8000:0x9000])["partitions"]
+    by_name = {part["name"]: part for part in parts}
+    active = by_name[plan["current_slot_from_metadata"]]
+    inactive = by_name[plan["inactive_slot_candidate"]]
+    metas = [p for p in parts if p["type"] == 1 and p["subtype"] == 0]
+    if len(metas) != 1 or active["size"] != plan["existing_backup_size_bytes"]:
+        raise ValueError("MINI_DRILL_LAYOUT_MISMATCH")
+    meta = metas[0]
+    recovery_image = inspect_backup(raw[0x8000:0x9000],
+        raw[meta["offset"]:meta["offset"]+meta["size"]],
+        raw[active["offset"]:active["offset"]+active["size"]], active["name"])
+    app_size = recovery_image["app_image_size_bytes"]
+    active_bytes = raw[active["offset"]:active["offset"]+app_size]
+    inactive_bytes = raw[inactive["offset"]:inactive["offset"]+inactive["size"]]
+    meta_bytes = raw[meta["offset"]:meta["offset"]+meta["size"]]
+    if any(v != 0xff for v in inactive_bytes):
+        raise ValueError("MINI_DRILL_INACTIVE_NOT_ORIGINALLY_ERASED")
+    expected = {"active": active_bytes, "inactive": inactive_bytes,
+                "meta": meta_bytes, "boot": raw[:0x9000]}
+    for region, value in expected.items():
+        for phase in ("before", "after"):
+            if read_limited(drill_dir / (phase+"-"+region+".bin"), MAX_APP_BYTES) != value:
+                raise ValueError("MINI_DRILL_READBACK_MISMATCH:"+phase+"-"+region)
+    if read_limited(drill_dir / "read-inactive-recovery.bin", MAX_APP_BYTES) != active_bytes:
+        raise ValueError("MINI_DRILL_WRITTEN_IMAGE_MISMATCH")
+    if read_limited(drill_dir / "meta-before-cleanup.bin", 8192) != meta_bytes:
+        raise ValueError("MINI_DRILL_META_CHANGED_BEFORE_CLEANUP")
+    state = json.loads(read_limited(drill_dir / "state.json", 131072).decode("utf-8"))
+    fields = ("remote_usb_write_readback_verified", "inactive_original_restored",
+              "active_app_unchanged", "ota_metadata_unchanged",
+              "bootloader_and_partitions_unchanged")
+    if (state.get("phase") != "INACTIVE_RECOVERY_DRILL_VERIFIED"
+            or any(state.get(k) is not True for k in fields)
+            or state.get("boot_slot_switch_performed") is not False
+            or state.get("full_boot_rollback_tested") is not False):
+        raise ValueError("MINI_DRILL_STATE_MISMATCH")
+    return {**plan, "inactive_recovery_drill_readbacks_verified": True,
+            "inactive_recovery_image_sha256": sha256(active_bytes),
+            "inactive_restored_sha256": sha256(inactive_bytes),
+            "inactive_recovery_drill_authenticated_live_receipt": False,
+            "ota_rollback_on_real_device_verified": False,
+            "flash_allowed": False, "flash_performed": False}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -307,8 +358,11 @@ def main() -> int:
     parser.add_argument("--runtime-boot-log", type=Path)
     parser.add_argument("--expected-boot-log-sha256")
     parser.add_argument("--expected-running-version")
+    parser.add_argument("--inactive-recovery-drill-dir", type=Path)
     args = parser.parse_args()
     try:
+        if args.inactive_recovery_drill_dir and (args.full_backup is None or not args.remote_preflight_dir):
+            raise ValueError("MINI_DRILL_REMOTE_PREPARATION_REQUIRED")
         if bool(args.candidate_installer) != bool(args.expected_installer_sha256):
             raise ValueError("MINI_INSTALLER_PAIR_REQUIRED")
         boot_args = (args.runtime_boot_log, args.expected_boot_log_sha256, args.expected_running_version)
@@ -336,6 +390,8 @@ def main() -> int:
         if args.runtime_boot_log:
             result = assess_runtime_boot_log(result, args.full_backup, args.runtime_boot_log,
                                              args.expected_boot_log_sha256, args.expected_running_version)
+        if args.inactive_recovery_drill_dir:
+            result = assess_inactive_recovery_drill(result, args.full_backup, args.inactive_recovery_drill_dir)
     except (ValueError, OSError, KeyError, TypeError, AttributeError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         print(json.dumps({"status": "FAIL_CLOSED", "reason": str(exc),
                           "flash_allowed": False, "flash_performed": False}), file=sys.stderr)

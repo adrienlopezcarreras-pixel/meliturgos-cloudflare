@@ -9,7 +9,8 @@ import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "tools" / "mini-updater"))
 from plan_ota_upgrade import (prepare_full_dump, assess_remote_recovery,
-                              assess_installer_compatibility, assess_runtime_boot_log)
+                              assess_installer_compatibility, assess_runtime_boot_log,
+                              assess_inactive_recovery_drill)
 from local_readonly_preflight import assess_security_and_identity
 
 def sha(b):
@@ -270,6 +271,58 @@ class FullBackupPlannerTests(unittest.TestCase):
         log.write_bytes(data)
         with self.assertRaisesRegex(ValueError, "MINI_BOOT_LOG_RUNTIME_NOT_PROVEN"):
             assess_runtime_boot_log(plan, self.backup, log, sha(data), "0.6.18-tts-reserved")
+
+
+
+    def inactive_drill_fixture(self):
+        plan = self.plan(dump())
+        plan["remote_recovery_material_verified"] = True
+        d = pathlib.Path(self.temp.name) / "drill"
+        d.mkdir()
+        raw = self.backup.read_bytes()
+        expected = {"active": image(), "inactive": raw[0x620000:0xc20000],
+                    "meta": raw[0xf000:0x11000], "boot": raw[:0x9000]}
+        for region, value in expected.items():
+            for phase in ("before", "after"):
+                (d / (phase+"-"+region+".bin")).write_bytes(value)
+        (d / "read-inactive-recovery.bin").write_bytes(image())
+        (d / "meta-before-cleanup.bin").write_bytes(expected["meta"])
+        state = dict(phase="INACTIVE_RECOVERY_DRILL_VERIFIED",
+                     remote_usb_write_readback_verified=True, inactive_original_restored=True,
+                     active_app_unchanged=True, ota_metadata_unchanged=True,
+                     bootloader_and_partitions_unchanged=True,
+                     boot_slot_switch_performed=False, full_boot_rollback_tested=False)
+        (d / "state.json").write_text(json.dumps(state))
+        return plan, d
+
+    def test_inactive_drill_validates_all_readbacks(self):
+        plan, d = self.inactive_drill_fixture()
+        result = assess_inactive_recovery_drill(plan, self.backup, d)
+        self.assertIs(result["inactive_recovery_drill_readbacks_verified"], True)
+        self.assertIs(result["inactive_recovery_drill_authenticated_live_receipt"], False)
+        self.assertIs(result["ota_rollback_on_real_device_verified"], False)
+        self.assertIs(result["flash_allowed"], False)
+
+    def test_inactive_drill_rejects_modified_metadata(self):
+        plan, d = self.inactive_drill_fixture()
+        (d / "after-meta.bin").write_bytes(b"\xff"*8192)
+        with self.assertRaisesRegex(ValueError, "MINI_DRILL_READBACK_MISMATCH:after-meta"):
+            assess_inactive_recovery_drill(plan, self.backup, d)
+
+    def test_inactive_drill_rejects_wrong_recovery_image(self):
+        plan, d = self.inactive_drill_fixture()
+        (d / "read-inactive-recovery.bin").write_bytes(b"wrong")
+        with self.assertRaisesRegex(ValueError, "MINI_DRILL_WRITTEN_IMAGE_MISMATCH"):
+            assess_inactive_recovery_drill(plan, self.backup, d)
+
+    def test_inactive_drill_rejects_claimed_boot_rollback(self):
+        plan, d = self.inactive_drill_fixture()
+        p = d / "state.json"
+        state = json.loads(p.read_text())
+        state["full_boot_rollback_tested"] = True
+        p.write_text(json.dumps(state))
+        with self.assertRaisesRegex(ValueError, "MINI_DRILL_STATE_MISMATCH"):
+            assess_inactive_recovery_drill(plan, self.backup, d)
 
 
 if __name__ == "__main__":
