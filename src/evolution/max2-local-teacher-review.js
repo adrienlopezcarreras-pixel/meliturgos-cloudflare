@@ -106,6 +106,34 @@ async function matchesExpiredHistoricalPending({row,record,identity,requestDiges
  }catch{return false;}
 }
 
+// A failed V1 generation is eligible for retirement only with exact terminal
+// command evidence. Never reclassify it as an unclaimed attempt or approval.
+async function matchesPinnedIncomplete({db,record,identity,requestDigest,proof,now}){
+ try{
+  const old=record?.identity;
+  if(record?.schema!=='mel.max2.local-teacher-receipt/v1'||record.requestId!==identity.requestId||
+     record.requestDigest!==requestDigest||!digest(requestDigest)||!id(record.commandId)||!id(record.sessionId)||
+     !digest(record.planDigest)||!exactSha(old?.workerSha)||!Number.isSafeInteger(old.ownerControlVersion)||old.ownerControlVersion<=0||
+     !['jobId','requestId','candidateSha','model','modelDigest','deviceId','inputDigest'].every(k=>old[k]===identity[k]))return false;
+  const row=await db.prepare('SELECT status,session_id,plan_json,result_json,created_at,claimed_at,finished_at,error_code FROM computer_commands WHERE id=? AND device_id=? LIMIT 1')
+   .bind(record.commandId,identity.deviceId).first();
+  if(row?.status!=='FAILED'||row.error_code!=='SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE'||
+     row.session_id!==record.sessionId||!Number.isSafeInteger(row.created_at)||row.created_at<=0||
+     !Number.isSafeInteger(row.claimed_at)||row.claimed_at<row.created_at||
+     !Number.isSafeInteger(row.finished_at)||row.finished_at<row.claimed_at||row.finished_at>now||
+     !Number.isSafeInteger(record.deadlineAt)||record.deadlineAt<=row.created_at||
+     record.deadlineAt>row.created_at+120000||row.finished_at>=record.deadlineAt||
+     typeof row.plan_json!=='string'||await planSha256(row.plan_json)!==record.planDigest)return false;
+  if(proof&&(proof.createdAt!==row.created_at||proof.claimedAt!==row.claimed_at||proof.finishedAt!==row.finished_at))return false;
+  const plan=JSON.parse(row.plan_json),step=plan.steps?.[0],p=step?.payload;
+  return plan.schema==='mel.sovereignty.local-command/v1'&&plan.owner_authorized===true&&plan.internal_executor===true&&
+     plan.steps?.length===1&&step.action==='sovereignty.ai.invoke'&&p?.local_only===true&&
+     p.required_compute_profile==='light'&&p.model===identity.model&&p.model_digest===identity.modelDigest&&
+     p.owner_inference_deadline_ms===record.deadlineAt&&
+     await planSha256(JSON.stringify({messages:p.messages,max_tokens:p.max_tokens}))===identity.inputDigest;
+ }catch{return false;}
+}
+
 export function localTeacherEnabled(env){return env?.MEL_AUTONOMY_ENGINE==='MAX2_ONLY'&&env?.MEL_MAX2_LOCAL_TEACHER_ENABLED==='true';}
 
 function usableTeacherPaths(inspection,repository,sha){
@@ -433,6 +461,39 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
      return wait('MAX2_LOCAL_TEACHER_ARCHIVE_UNVERIFIED');
    return {...wait('MAX2_LOCAL_TEACHER_RETRY_READY'),kind:'LOCAL_TEACHER_RETRY_ARCHIVED',advanced:true};
   }
+  // A corrected prompt is a new canonical inspection, not another attempt
+  // on the exhausted V1 request. Preserve every old receipt and its budget.
+  async function retireExhaustedV1(j,record,row){
+   const reason='TEACHER_V1_PINNED_INCOMPLETE_EXHAUSTED',b=j.result_json.teacher_bridge;
+   if(row?.status!=='FAILED'||row.error_code!=='SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE'||
+      j.requested_by!=='mel-autonomy'||request.version!==2||request.spec?.local_teacher_prompt_version!==undefined||
+      request.provenance?.source!=='MEL_RUNTIME_CRON'||b.evidence?.runtime_generated!==true)return null;
+   const fresh=await current(),history=j.result_json.teacher_bridge_history??[];
+   const prior=fresh.archive.filter(a=>a?.receipt?.requestId===identity.requestId);
+   if(fresh.j.updated_at!==j.updated_at||!same(fresh.record,record)||fresh.records.length>=8||
+      !Array.isArray(history)||history.length>=20||history.some(h=>h?.stale_reason===reason)||
+      prior.length!==maxRetriesPerRequest||new Set([...prior.map(a=>a.receipt.commandId),record.commandId]).size!==maxRetriesPerRequest+1||
+      prior.some(a=>a.schema!=='mel.max2.local-teacher-retry/v1'||a.reason!=='TERMINAL_FAILURE'||!a.proof))return null;
+   const now=Date.now();
+   if(!await matchesPinnedIncomplete({db,record,identity,requestDigest,now}))return null;
+   for(const a of prior)if(!await matchesPinnedIncomplete({db,record:a.receipt,identity,requestDigest,proof:a.proof,now}))return null;
+   const head=await readHead();
+   if(!head||!await authorized(j))return wait('MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED');
+   const latest=await current();
+   if(latest.j.updated_at!==j.updated_at||!same(latest.records,fresh.records)||!same(latest.archive,fresh.archive))
+     return wait('MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED');
+   const at=new Date().toISOString();
+   const archived={...b,status:'STALE',stale_at:at,stale_reason:reason,current_candidate_sha:head};
+   const result={...j.result_json,teacher_bridge:null,teacher_bridge_history:[...history,archived]};
+   const plan={...j.plan_json,revision:{requested_at:at,previous_request_id:identity.requestId,
+     previous_target_sha:identity.candidateSha,current_candidate_sha:head,reason,reuse_council_preflight:true}};
+   const saved=await repository.update(j.id,{status:'QUEUED',result_json:result,plan_json:plan,error:null},{expected:j});
+   if(saved?.status!=='QUEUED'||saved.result_json?.teacher_bridge!==null||
+      !same(saved.result_json?.teacher_bridge_history?.at(-1),archived)||
+      !same(saved.result_json?.[field],fresh.records)||!same(saved.result_json?.[archiveField],fresh.archive))
+     return wait('MAX2_LOCAL_TEACHER_STALE_WRITE_UNVERIFIED');
+   return {...wait('MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED'),kind:'LOCAL_TEACHER_STALE_ARCHIVED',advanced:true};
+  }
   async function observe(){
    const {j,record}=await current();
    if(!record)return wait('MAX2_LOCAL_TEACHER_RECEIPT_ABSENT');
@@ -441,6 +502,8 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
       !Number.isSafeInteger(record.deadlineAt))return wait('MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED');
    const row=await db.prepare('SELECT status,session_id,plan_json,result_json,created_at,claimed_at,finished_at,error_code FROM computer_commands WHERE id=? AND device_id=? LIMIT 1')
     .bind(record.commandId,spec.deviceId).first();
+   const retirement=await retireExhaustedV1(j,record,row);
+   if(retirement)return retirement;
    // An exact-SHA release revokes the previous grant. It cannot turn a
    // historical response into an approval under the new grant. Only a
    // proven never-claimed, terminal expiry may be retired under freshly

@@ -145,7 +145,7 @@ test('existing in-budget Teacher inputs stay identical and oversized mandatory e
  r.objective='"'.repeat(1500);
  assert.equal(buildLocalTeacherMessages(j),null);
 });
-async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer,terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null,receiptSlotBusy=false,missingLaunchSha=false}={}){
+async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer,terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null,receiptSlotBusy=false,missingLaunchSha=false,pinnedIncomplete=false,correctedPrompt=false}={}){
  const db=sqliteD1();
  try{
   const at=Date.now(),canonical=new D1DevJobRepository(db),j=waiting();
@@ -159,6 +159,11 @@ async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=an
    if(receipt)j.result_json.max2_local_teacher_receipts=[{requestId:b.request.request_id}];
    if(archivedRetry)j.result_json.max2_local_teacher_retry_archive=[{receipt:{requestId:b.request.request_id},reason:'TERMINAL_FAILURE'}];
    if(alreadyRequeued)j.result_json.teacher_bridge_history=[{request:{request_id:'older-review'},stale_reason:incompleteInspection?'TEACHER_CODE_EVIDENCE_INCOMPLETE':stripped?'TEACHER_SECURITY_FLAG_STRIPPED':'TEACHER_SECURITY_FLAG_REDACTED'}];
+  }
+  if(pinnedIncomplete){
+   const b=j.result_json.teacher_bridge;
+   b.request.version=2;b.request.provenance.source='MEL_RUNTIME_CRON';b.evidence.runtime_generated=true;
+   if(correctedPrompt)b.request.spec.local_teacher_prompt_version=2;
   }
   if(missingBridge)delete j.result_json.teacher_bridge;
   if(bridgeState!==null)j.result_json.teacher_bridge.status=bridgeState;
@@ -230,6 +235,8 @@ async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=an
      ollama_cloud_disabled:true,model,model_digest:modelDigest,text:JSON.stringify(response)}]};
     await db.prepare("UPDATE computer_commands SET status=?,result_json=?,finished_at=? WHERE id=?")
       .bind(firstFailure&&dispatches===1?'FAILED':terminalStatus,JSON.stringify(output),Date.now(),row.id).run();
+    if(pinnedIncomplete)await db.prepare("UPDATE computer_commands SET status='FAILED',claimed_at=created_at,result_json='null',error_code=? WHERE id=?")
+      .bind('SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE',row.id).run();
     if(driftAfterDispatch)head='f'.repeat(40);
    }
    return result;
@@ -760,3 +767,55 @@ test('compact local Teacher prompt is explicitly versioned; historical input and
  revised.result_json.teacher_bridge.request.spec.local_teacher_prompt_version=3;
  assert.equal(buildLocalTeacherMessages(revised),null);
 });
+
+test('three exact claimed V1 incomplete results retire only the old request and preserve all receipts',()=>fixture(async f=>{
+ for(let i=0;i<2;i++)assert.equal((await f.run()).kind,'LOCAL_TEACHER_RETRY_ARCHIVED');
+ const before=await f.canonical.get(f.job.id);
+ const out=await f.run();
+ assert.equal(out.kind,'LOCAL_TEACHER_STALE_ARCHIVED',JSON.stringify(out));
+ const after=await f.canonical.get(f.job.id);
+ assert.equal(after.status,'QUEUED');
+ assert.equal(after.result_json.teacher_bridge,null);
+ assert.equal(after.result_json.teacher_bridge_history.at(-1).stale_reason,'TEACHER_V1_PINNED_INCOMPLETE_EXHAUSTED');
+ assert.deepEqual(after.result_json.max2_local_teacher_retry_archive,before.result_json.max2_local_teacher_retry_archive);
+ assert.equal(after.result_json.max2_local_teacher_receipts.length,1);
+ assert.equal(f.dispatches(),3);
+ assert.equal(out.releaseAuthorized,false);
+ assert.equal(out.cloudFallbackAllowed,false);
+},{pinnedIncomplete:true}));
+test('an unrelated terminal error cannot reset the exhausted V1 review',()=>fixture(async f=>{
+ for(let i=0;i<2;i++)assert.equal((await f.run()).kind,'LOCAL_TEACHER_RETRY_ARCHIVED');
+ const j=await f.canonical.get(f.job.id);
+ const old=j.result_json.max2_local_teacher_retry_archive[0].receipt;
+ await f.db.prepare('UPDATE computer_commands SET error_code=? WHERE id=?').bind('OTHER_FAILURE',old.commandId).run();
+ assert.equal((await f.run()).code,'MAX2_LOCAL_TEACHER_RETRY_LIMIT');
+ assert.equal((await f.canonical.get(f.job.id)).status,'WAITING_TEACHER');
+ assert.equal(f.dispatches(),3);
+},{pinnedIncomplete:true}));
+test('corrected V2 review keeps the same exhausted attempt cap',()=>fixture(async f=>{
+ for(let i=0;i<2;i++)assert.equal((await f.run()).kind,'LOCAL_TEACHER_RETRY_ARCHIVED');
+ assert.equal((await f.run()).code,'MAX2_LOCAL_TEACHER_RETRY_LIMIT');
+ assert.equal(f.dispatches(),3);
+},{pinnedIncomplete:true,correctedPrompt:true}));
+
+ test('exhausted V1 retirement rejects tampered historical receipt and unresolved command',async()=>{
+ for(const field of ['planDigest','sessionId','requestDigest','duplicate'])await fixture(async f=>{
+  for(let i=0;i<2;i++)assert.equal((await f.run()).kind,'LOCAL_TEACHER_RETRY_ARCHIVED');
+  const j=await f.canonical.get(f.job.id),a=structuredClone(j.result_json.max2_local_teacher_retry_archive);
+  if(field==='duplicate')a[1]=structuredClone(a[0]);
+  else a[0].receipt[field]='e'.repeat(64);
+  await f.canonical.update(j.id,{result_json:{...j.result_json,max2_local_teacher_retry_archive:a}},{expected:j});
+  assert.notEqual((await f.run()).kind,'LOCAL_TEACHER_STALE_ARCHIVED');
+  const saved=await f.canonical.get(j.id);
+  assert.equal(saved.status,'WAITING_TEACHER');assert.equal(f.dispatches(),3);
+ },{pinnedIncomplete:true});
+ });
+ test('exhausted V1 retirement preserves a prior recovery and cannot repeat',()=>fixture(async f=>{
+ for(let i=0;i<2;i++)assert.equal((await f.run()).kind,'LOCAL_TEACHER_RETRY_ARCHIVED');
+ const j=await f.canonical.get(f.job.id);
+ const history=[{stale_reason:'TEACHER_V1_PINNED_INCOMPLETE_EXHAUSTED',request:{request_id:'older'}}];
+ await f.canonical.update(j.id,{result_json:{...j.result_json,teacher_bridge_history:history}},{expected:j});
+ assert.equal((await f.run()).code,'MAX2_LOCAL_TEACHER_RETRY_LIMIT');
+ const saved=await f.canonical.get(j.id);assert.equal(saved.status,'WAITING_TEACHER');
+ assert.deepEqual(saved.result_json.teacher_bridge_history,history);assert.equal(f.dispatches(),3);
+ },{pinnedIncomplete:true}));
