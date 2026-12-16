@@ -125,7 +125,6 @@ static bool media_wifi_previous_connected = false;
 static bool media_wifi_previous_auto_reconnect = false;
 static volatile int wifi_reconnect_attempt = 0;
 static TaskHandle_t wifi_reconnect_task_handle = nullptr;
-static TaskHandle_t wifi_fallback_task_handle = nullptr;
 static TaskHandle_t settings_audio_test_task_handle = nullptr;
 static TaskHandle_t settings_camera_test_task_handle = nullptr;
 static SemaphoreHandle_t camera_test_mutex = nullptr;
@@ -155,7 +154,6 @@ static void request_view(MiniView view);
 static void mini_apply_requested_view(void);
 static void wifi_start_scan(void);
 static void web_card_touch_cb(lv_event_t *e);
-static void wifi_fallback_after_ble_task(void *);
 static void ui_stress_task(void *);
 
 static void mini_memory_snapshot(const char *stage) {
@@ -819,34 +817,6 @@ static esp_err_t mini_wifi_sta_connect(const char *ssid, const char *password) {
     return esp_wifi_connect();
 }
 
-static bool wifi_load_credentials(char *ssid, size_t ssid_len, char *pwd, size_t pwd_len) {
-    nvs_handle_t h;
-    if (nvs_open("mini_wifi", NVS_READONLY, &h) == ESP_OK) {
-        size_t sl = ssid_len;
-        size_t pl = pwd_len;
-        esp_err_t a = nvs_get_str(h, "ssid", ssid, &sl);
-        esp_err_t b = nvs_get_str(h, "pwd", pwd, &pl);
-        nvs_close(h);
-        if (a == ESP_OK && b == ESP_OK && ssid[0] != '\0') return true;
-    }
-
-    // Compatibility with older MINI builds which persisted the same credentials
-    // in the "mel" namespace only. This lets safe-boot upgrades keep the user's
-    // network without forcing a fresh Wi-Fi setup.
-    ssid[0] = '\0';
-    pwd[0] = '\0';
-    if (nvs_open("mel", NVS_READONLY, &h) != ESP_OK) return false;
-    size_t sl = ssid_len;
-    size_t pl = pwd_len;
-    esp_err_t a = nvs_get_str(h, "ssid", ssid, &sl);
-    esp_err_t b = nvs_get_str(h, "wifi_pass", pwd, &pl);
-    nvs_close(h);
-    if (a == ESP_OK && b == ESP_OK && ssid[0] != '\0') {
-        ESP_LOGI(TAG, "Recovered saved Wi-Fi credentials from legacy MEL NVS");
-        return true;
-    }
-    return false;
-}
 
 static void wifi_save_credentials(const char *ssid, const char *pwd) {
     nvs_handle_t h;
@@ -2503,119 +2473,15 @@ static void mobile_bridge_watch_task(void *) {
                 mel_terminal_set_mobile_connected(false);
                 ESP_LOGW(TAG, "MEL MOBILE OFFLINE after reconnect grace");
 
-                // BLE can disappear long after the one-shot boot selector has exited.
-                // Start the saved-Wi-Fi recovery path again so MINI never remains
-                // stranded offline merely because the phone link dropped later.
-                if (wifi_stack_ready && !wifi_got_ip && !wifi_connect_task_handle && !wifi_fallback_task_handle) {
-                    ESP_LOGW(TAG, "MEL MOBILE lost; scheduling persistent Wi-Fi fallback");
-                    xTaskCreatePinnedToCore(
-                        wifi_fallback_after_ble_task,
-                        "mini_wifi_recovery",
-                        4096,
-                        nullptr,
-                        3,
-                        &wifi_fallback_task_handle,
-                        0
-                    );
-                }
+                // The phone is the normal Internet gateway. Stay on BLE discovery
+                // instead of auto-joining Wi-Fi or changing the user's screen.
+                ESP_LOGI(TAG, "MEL MOBILE waiting for Bluetooth reconnection");
             }
         }
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }
 
-static void wifi_fallback_after_ble_task(void *) {
-    // Give MEL Mobile first refusal. If we see an Android advertisement, extend
-    // the window to let GATT/MTU/service discovery complete before using Wi-Fi.
-    constexpr int first_window_ms = 8000;
-    constexpr int candidate_window_ms = 20000;
-    int elapsed_ms = 0;
-
-    ESP_LOGI(TAG, "TRANSPORT PRIORITY: MEL Mobile first, Wi-Fi fallback after %d ms", first_window_ms);
-    while (elapsed_ms < candidate_window_ms) {
-        if (mel_terminal_online()) {
-            ESP_LOGI(TAG, "TRANSPORT SELECTED: MEL Mobile + authenticated MEL session");
-            wifi_fallback_task_handle = nullptr;
-            vTaskDelete(nullptr);
-            return;
-        }
-        if (mel_mobile_bridge_ready()) {
-            // BLE/GATT alone is not Internet. Give the authenticated MEL session
-            // a short chance to validate before deciding whether Wi-Fi is needed.
-            mel_terminal_start_online();
-        }
-
-        if (elapsed_ms >= first_window_ms && !mel_mobile_bridge_candidate_seen()) break;
-        vTaskDelay(pdMS_TO_TICKS(250));
-        elapsed_ms += 250;
-    }
-
-    if (mel_terminal_online()) {
-        ESP_LOGI(TAG, "TRANSPORT SELECTED: MEL Mobile after authenticated validation");
-        wifi_fallback_task_handle = nullptr;
-        vTaskDelete(nullptr);
-        return;
-    }
-
-    if (mel_mobile_bridge_ready()) {
-        ESP_LOGW(TAG, "MEL Mobile BLE connected but MEL session is still offline; enabling Wi-Fi recovery");
-    }
-
-    if (wifi_got_ip || wifi_connect_task_handle) {
-        ESP_LOGI(TAG, "Wi-Fi fallback skipped: Wi-Fi already active/connecting");
-        wifi_fallback_task_handle = nullptr;
-        vTaskDelete(nullptr);
-        return;
-    }
-
-    char saved_ssid[33] = {};
-    char saved_pwd[65] = {};
-    if (!wifi_load_credentials(saved_ssid, sizeof(saved_ssid), saved_pwd, sizeof(saved_pwd))) {
-        if (mel_mobile_bridge_ready() || mel_mobile_bridge_candidate_seen()) {
-            // The phone is physically present. Do not throw the user into the Wi-Fi
-            // setup screen just because MEL authentication needs another retry.
-            // Keep BLE primary and retry online validation in place.
-            ESP_LOGW(TAG, "MEL Mobile present but session offline; keeping UI and retrying BLE auth (no saved Wi-Fi)");
-            for (int retry = 0; retry < 12 && !mel_terminal_online(); ++retry) {
-                if (mel_mobile_bridge_ready()) mel_terminal_start_online();
-                vTaskDelay(pdMS_TO_TICKS(2500));
-            }
-            wifi_fallback_task_handle = nullptr;
-            vTaskDelete(nullptr);
-            return;
-        }
-        ESP_LOGW(TAG, "No MEL Mobile candidate and no saved Wi-Fi; opening Wi-Fi setup");
-        wifi_scan_requested = true;
-        request_view(MINI_VIEW_WIFI_LIST);
-        wifi_fallback_task_handle = nullptr;
-        vTaskDelete(nullptr);
-        return;
-    }
-
-    char *payload = (char *)calloc(1, 33 + 65);
-    if (!payload) {
-        ESP_LOGE(TAG, "Wi-Fi fallback allocation failed");
-        wifi_fallback_task_handle = nullptr;
-        vTaskDelete(nullptr);
-        return;
-    }
-    snprintf(payload, 33, "%s", saved_ssid);
-    snprintf(payload + 33, 65, "%s", saved_pwd);
-
-    ESP_LOGW(TAG, "MEL Mobile unavailable; starting saved Wi-Fi fallback: %s", saved_ssid);
-    xTaskCreatePinnedToCore(
-        wifi_connect_task,
-        "mini_wifi_fallback",
-        6144,
-        payload,
-        3,
-        &wifi_connect_task_handle,
-        0
-    );
-
-    wifi_fallback_task_handle = nullptr;
-    vTaskDelete(nullptr);
-}
 
 extern "C" void app_main(void) {
     ESP_LOGI(TAG, "MINI ULTRA SAFE BOOT");
@@ -2719,19 +2585,9 @@ extern "C" void app_main(void) {
     }
 
 
-    // Do not create Wi-Fi fallback workers when Wi-Fi initialization failed.
-    // The authenticated BLE path remains available even with Wi-Fi disabled.
-    if (wifi_start_result == ESP_OK) {
-        xTaskCreatePinnedToCore(
-            wifi_fallback_after_ble_task,
-            "mini_transport_select",
-            4096,
-            nullptr,
-            3,
-            &wifi_fallback_task_handle,
-            0
-        );
-    }
+    // Optional Wi-Fi remains available through explicit user actions only.
+    // Boot and BLE recovery must not automatically join a network or open setup.
+    ESP_LOGI(TAG, "TRANSPORT SELECTED: Android Bluetooth; Wi-Fi manual only");
 
     ESP_LOGI(TAG, "MINI INTEGRATED RUNTIME READY");
     xTaskCreatePinnedToCore(microphone_boot_probe_task, "mini_micro_probe", 4096, nullptr, 2, nullptr, 0);
