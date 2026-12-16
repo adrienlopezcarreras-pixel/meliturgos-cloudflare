@@ -86,6 +86,10 @@ try {
   $codecMethod=Get-MethodExact $runspaceType 'VerifyDormantBindingCodec'
   $null=$codecMethod.Invoke($nativeRunspace.PSObject.BaseObject,$null)
   Assert-True ($ownerProperty.GetValue($nativeRunspace,$null) -eq $true) 'PACKAGED_NATIVE_RUNSPACE_REAL_CODEC'
+  $sequenceMethod=Get-MethodExact $runspaceType 'VerifyDormantSequenceRefusal'
+  $null=$sequenceMethod.Invoke($nativeRunspace.PSObject.BaseObject,$null)
+  Assert-True ($ownerProperty.GetValue($nativeRunspace,$null) -eq $true) 'PACKAGED_NATIVE_RUNSPACE_DORMANT_SEQUENCE_REFUSAL'
+
 } finally {
   if ($null -ne $nativeRunspace) { $nativeRunspace.Dispose() }
 }
