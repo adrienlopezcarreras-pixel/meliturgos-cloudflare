@@ -52,7 +52,7 @@ test('cutover diagnostic preserves owner stop and exact-SHA approval blockers',a
 });
 
  test('cutover workflow uses a dedicated read-only credential and checks both actors',()=>{
- const w=readFileSync(new URL('../.github/workflows/max2-cutover-readonly-evidence.yml',import.meta.url),'utf8');
+ const w=readFileSync(new URL('../.github/workflows/max2-cutover-readonly-evidence.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
  const s=readFileSync(new URL('../scripts/read-max2-cutover-evidence.mjs',import.meta.url),'utf8');
  assert.match(w,/permissions:\n  contents: read/);
  assert.equal((w.match(/github\.actor == github\.repository_owner && github\.triggering_actor == github\.repository_owner/g)||[]).length,2);
@@ -94,7 +94,7 @@ test('pending and unresolved receipts remain explicit blockers',async()=>{
 
 
 test('PR contract checks exact head without credentials or live observation',()=>{
- const w=readFileSync(new URL('../.github/workflows/max2-cutover-readonly-evidence.yml',import.meta.url),'utf8');
+ const w=readFileSync(new URL('../.github/workflows/max2-cutover-readonly-evidence.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
  assert.match(w,/^  pull_request:/m);
  const job=w.split('  pr-contract:\n')[1].split('  contract:\n')[0];
  assert.ok(job.includes("github.event_name == 'pull_request'"));
@@ -131,6 +131,35 @@ test('read-only report validates bridge handoff shape but never exposes the stor
  assert.match(p.active_mission.handoff_payload_digest,/^[a-f0-9]{64}$/);
  assert.equal(p.rows_written,0);assert.equal(p.activation_authorized,false);
  assert.doesNotMatch(JSON.stringify(p),/PRIVATE_GOAL|PRIVATE_PLAN_TEXT|PRIVATE_BRIDGE_TEXT|PRIVATE_SOURCE_TEXT|goal|result_json|files_json|tests_json/);
+ // The same verified handoff can be eligible for a LOCAL_ONLY preflight even
+ // with zero remaining Cloudflare budget; this is not a local execution proof.
+ for(const opts of [{budgetRow:{day:'2026-12-05',neurons:9000,calls:9,refused:5}},{budgetState:'SCHEMA_ABSENT'}]){
+  const q=await readMax2CutoverEvidence({...base,fetchImpl:transport({activeMissionRows,...opts})});
+  assert.equal(q.ok,true);
+  assert.equal(q.policy_views.cloud.cloud_budget_applicable,true);
+  assert.equal(q.policy_views.cloud.admission_preflight.kind,'WAIT');
+  assert.deepEqual(q.policy_views.cloud.blockers,q.blockers);
+  assert.equal(q.policy_views.local_only.cloud_budget_applicable,false);
+  assert.deepEqual(q.policy_views.local_only.blockers,[]);
+  assert.equal(q.policy_views.local_only.local_runtime_verified,false);
+  const local=q.policy_views.local_only.admission_preflight;
+  assert.equal(local.kind,'MAX2_ADMISSION_PREFLIGHT_VALIDATED');
+  assert.equal(local.budgetDay,null);
+  assert.equal(local.providerInvocationAllowed,false);
+  assert.equal(local.activationAuthorized,false);
+  assert.equal(local.productionReadiness,false);
+  assert.equal(q.rows_written,0);
+ }
+});
+test('LOCAL_ONLY diagnostic preserves non-cloud blockers even when the quota is exhausted',async()=>{
+ const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({paused:true,approvedSha:'b'.repeat(40),leaseState:'RELEASED',unresolvedCount:1,budgetRow:{day:'2026-12-05',neurons:9000,calls:9,refused:5}})});
+ assert.equal(p.ok,true);
+ assert.ok(p.policy_views.cloud.blockers.includes('BACKGROUND_NEURON_SHARE_EXHAUSTED'));
+ assert.ok(!p.policy_views.local_only.blockers.includes('BACKGROUND_NEURON_SHARE_EXHAUSTED'));
+ for(const code of ['OWNER_CONTROL_NOT_RUNNING','OWNER_EXACT_SHA_APPROVAL_UNPROVEN','AUTONOMY_RUNTIME_LEASE_NOT_ACTIVE','UNRESOLVED_TRACKED_CALLS'])assert.ok(p.policy_views.local_only.blockers.includes(code));
+ assert.equal(p.policy_views.local_only.admission_preflight.kind,'WAIT');
+ assert.equal(p.policy_views.local_only.admission_preflight.providerInvocationAllowed,false);
+ assert.equal(p.policy_views.local_only.admission_preflight.activationAuthorized,false);
 });
 test('read-only mission handoff diagnostic fails closed on malformed stored JSON without exposing it',async()=>{
  const activeMissionRows=[{id:'job-malformed',created_at:100,updated_at:120,status:'TEACHER_APPROVED',
@@ -237,6 +266,30 @@ test('secret or unreadable Worker cap binding fails closed without exposing bind
  assert.equal(p.code,'EFFECTIVE_BACKGROUND_CAP_UNVERIFIED');
  assert.doesNotMatch(JSON.stringify(p),/12000|MEL_AI_DAILY_NEURON_CAP/);
 });
+test('explicit LOCAL_ONLY observation never reads cloud cap or neuron tables',async()=>{
+ const fetchImpl=transport({workerCap:12000,workerCapType:'secret_text',budgetState:'SCHEMA_ABSENT'});
+ const p=await readMax2CutoverEvidence({...base,executionPolicy:'LOCAL_ONLY',fetchImpl:(url,init)=>{
+  if(url.endsWith('/versions/'+version))assert.fail('cloud quota binding read in LOCAL_ONLY');
+  if(url.endsWith('/query'))assert.doesNotMatch(JSON.parse(init.body).sql,/mel_ai_neuron_budget/);
+  return fetchImpl(url,init);
+ }});
+ assert.equal(p.ok,true);assert.equal(p.diagnostic_policy,'LOCAL_ONLY');
+ assert.deepEqual(p.runtime_state.budget,{state:'NOT_OBSERVED_LOCAL_ONLY'});
+ assert.equal(p.policy_views.cloud.admission_preflight.kind,'WAIT');
+ assert.ok(p.policy_views.cloud.blockers.includes('NEURON_BUDGET_NOT_OBSERVED'));
+ assert.ok(!p.policy_views.local_only.blockers.includes('NEURON_BUDGET_NOT_OBSERVED'));
+ assert.equal(p.policy_views.local_only.local_runtime_verified,false);
+ assert.equal(p.policy_views.local_only.admission_preflight.providerInvocationAllowed,false);
+ assert.equal(p.activation_authorized,false);assert.equal(p.rows_written,0);
+});
+test('explicit LOCAL_ONLY observation still rejects changed common state, writes and unknown policy',async()=>{
+ for(const opts of [{runtimeChanged:true},{ownerChanged:true},{changed:true},{writes:1}]){
+  const p=await readMax2CutoverEvidence({...base,executionPolicy:'LOCAL_ONLY',fetchImpl:transport(opts)});
+  assert.equal(p.ok,false);assert.equal(p.activation_authorized,false);
+ }
+ const invalid=await readMax2CutoverEvidence({...base,executionPolicy:'UNKNOWN',fetchImpl:()=>assert.fail('network on invalid policy')});
+ assert.equal(invalid.code,'CUTOVER_DIAGNOSTIC_POLICY_INVALID');
+});
 test('runtime report preserves measured fractional neurons and exposes exhausted background share',async()=>{
  const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({budgetRow:{day:'2026-12-05',neurons:5767.005075,calls:17,refused:130}})});
  assert.equal(p.ok,true);assert.equal(p.runtime_state.budget.neurons,5767.005075);
@@ -285,7 +338,7 @@ test('runbook defines checkpoint observation as diagnostic and never a resume co
 });
 
 test('missing dedicated credential retains an explicit failed observation without fallback',()=>{
- const w=readFileSync(new URL('../.github/workflows/max2-cutover-readonly-evidence.yml',import.meta.url),'utf8');
+ const w=readFileSync(new URL('../.github/workflows/max2-cutover-readonly-evidence.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
  const branch=w.split('if [ -z "$MAX2_CLOUDFLARE_READONLY_TOKEN" ]; then')[1].split('fi')[0];
  const payload=branch.match(/'({[^\n]+})' \| tee "\$RUNNER_TEMP\/max2-cutover-readonly-evidence\.json"/)?.[1];
  assert.ok(payload);

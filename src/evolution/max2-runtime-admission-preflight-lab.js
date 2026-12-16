@@ -11,6 +11,10 @@ const CLOUD_ONLY_BLOCKERS=new Set([
  'TRACKED_DRAIN_NOT_COMPLETE','NEURON_BUDGET_NOT_OBSERVED',
  'EFFECTIVE_BACKGROUND_CAP_UNVERIFIED','BACKGROUND_NEURON_SHARE_EXHAUSTED'
 ]);
+export function max2RuntimeBlockersForPolicy(blockers,{localOnly=false}={}){
+ if(!Array.isArray(blockers))return null;
+ return blockers.filter(code=>!localOnly||!CLOUD_ONLY_BLOCKERS.has(code));
+}
 export function evaluateMax2RuntimeAdmissionPreflight(evidence,{localOnly=false}={}){
  if(!evidence||typeof evidence!=='object'||Array.isArray(evidence))return wait('MAX2_PREFLIGHT_EVIDENCE_MISSING');
  if(evidence.ok!==true||evidence.schema!=='mel.max2.cutover-readonly.v1'
@@ -48,8 +52,9 @@ export function evaluateMax2RuntimeAdmissionPreflight(evidence,{localOnly=false}
   ||handoff.candidate_branch!=='candidate/mel-clean-autonomy'||!SHA.test(String(handoff.candidate_sha||''))
   ||!Number.isSafeInteger(handoff.file_count)||handoff.file_count<1
   ||!Number.isSafeInteger(handoff.test_count)||handoff.test_count<1)return wait('MAX2_PREFLIGHT_HANDOFF_BLOCKED');
- if(!Array.isArray(evidence.blockers))return wait('MAX2_PREFLIGHT_BLOCKER_PROOF_MISSING');
- if(evidence.blockers.some(code=>!localOnly||!CLOUD_ONLY_BLOCKERS.has(code)))return wait('MAX2_PREFLIGHT_EXISTING_BLOCKERS');
+ const applicableBlockers=max2RuntimeBlockersForPolicy(evidence.blockers,{localOnly});
+ if(!applicableBlockers)return wait('MAX2_PREFLIGHT_BLOCKER_PROOF_MISSING');
+ if(applicableBlockers.length)return wait('MAX2_PREFLIGHT_EXISTING_BLOCKERS');
  return {kind:'MAX2_ADMISSION_PREFLIGHT_VALIDATED',labOnly:true,preflightEligible:true,
   providerInvocationAllowed:false,activationAuthorized:false,productionReadiness:false,
   jobId:mission.id,deployedSha:evidence.deployed_sha,candidateBranch:handoff.candidate_branch,
