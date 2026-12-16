@@ -414,7 +414,7 @@ internal static class ViaLocalStatusIpcSmoke
             Func<string> digest=()=>{using(var sha=SHA256.Create())return Hex(sha.ComputeHash(File.ReadAllBytes(path)));};
             File.WriteAllText(path,source,new UTF8Encoding(true));
             string[] definitions=ViaImmediateNativeEngineSource.LoadApproved(path,digest());
-            Check(definitions.Length==29&&definitions.All(d=>d.StartsWith("function ")&&!d.Contains("STARTUP_MUST_NOT_EXECUTE")),
+            Check(definitions.Length==31&&definitions.All(d=>d.StartsWith("function ")&&!d.Contains("STARTUP_MUST_NOT_EXECUTE")),
                 "IMMEDIATE_ENGINE_SOURCE_EXACT_DEFINITIONS");
             Action<string,string> reject=(pin,expected)=>{
                 bool denied=false;

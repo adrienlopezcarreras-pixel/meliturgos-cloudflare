@@ -7319,6 +7319,75 @@ function New-ViaLocalImmediateObservedPreparation([IntPtr]$Window,[string]$Actio
 # approved pins, owner SID and live STOP/scope. Never exposed as an engine
 # command, never provisions a grant/key/store, never launches a client.
 # Ownership transfers only after the retained-lane identity check succeeds.
+# Open the already provisioned producer journal using the original retained
+# engine lane. No provisioning, fallback directory, new consent or new lock.
+# The directory is supplied by the local native host, never by a pipe request.
+function Open-ViaLocalImmediatePreparedJournal($RetainedLane,[type]$NativeConsentType,
+    [string]$NativeNonce,[string]$ExpectedContextHash,[string]$ProducerDirectory,
+    [Threading.WaitHandle]$Stop,[Func[bool]]$ScopeCurrent) {
+  $null=Get-ViaLocalImmediatePreparedLane $RetainedLane $NativeNonce $ExpectedContextHash
+  if ($null -eq $NativeConsentType -or $NativeConsentType.FullName -cne 'ViaLocalImmediateConsentStore' -or
+      -not (Test-ViaLocalImmediateBridgeScope $Stop $ScopeCurrent)) { throw 'VIA_IMMEDIATE_JOURNAL_SCOPE' }
+  $assembly=$NativeConsentType.Assembly
+  $journalType=$assembly.GetType('ViaLocalActionJournal',$true)
+  if ($null -eq $assembly.GetType('ViaImmediatePreparedListener',$false) -or
+      $null -eq $assembly.GetType('ViaLocalOnDemandActivation',$false)) { throw 'VIA_IMMEDIATE_JOURNAL_TYPE' }
+  $state=Get-ViaLocalPreflightState $NativeNonce
+  $bound=Get-ViaLocalImmediateActivationBinding $state.binding.fields $NativeNonce
+  if ($bound.context_sha256 -cne $ExpectedContextHash -or [string]::IsNullOrWhiteSpace($ComputerId) -or
+      [string]::IsNullOrWhiteSpace($ProducerDirectory) -or -not [IO.Path]::IsPathRooted($ProducerDirectory) -or
+      [string]::IsNullOrWhiteSpace($MelDir)) { throw 'VIA_IMMEDIATE_JOURNAL_BINDING' }
+  $directory=[IO.Path]::GetFullPath($ProducerDirectory)
+  $root=[IO.Path]::GetFullPath($MelDir).TrimEnd([char]92)
+  $lane=[IO.Path]::GetFullPath($script:ResultJournal+'.lane-lock')
+  if ([IO.Path]::GetDirectoryName($directory) -ine $root -or
+      [IO.Path]::GetDirectoryName($lane) -ine $root -or -not [IO.Directory]::Exists($directory)) {
+    throw 'VIA_IMMEDIATE_JOURNAL_DIRECTORY'
+  }
+  $open=$journalType.GetMethod('OpenExistingProducerStore',[Reflection.BindingFlags]'Static,NonPublic,Public')
+  if ($null -eq $open -or $open.GetParameters().Length -ne 6) { throw 'VIA_IMMEDIATE_JOURNAL_METHOD' }
+  $arguments=[object[]]@($directory,$lane,[string]$ComputerId,[string]$bound.fields.native_sha256,
+    [string]$bound.fields.engine_sha256,$RetainedLane.lease)
+  for ($i=0;$i -lt $arguments.Length;$i++) { $arguments[$i]=$arguments[$i].PSObject.BaseObject }
+  $journal=$open.Invoke($null,$arguments)
+  if ($null -eq $journal -or $journal.GetType() -ne $journalType) { throw 'VIA_IMMEDIATE_JOURNAL_RESULT' }
+  $null=Get-ViaLocalImmediatePreparedLane $RetainedLane $NativeNonce $ExpectedContextHash
+  if (-not (Test-ViaLocalImmediateBridgeScope $Stop $ScopeCurrent)) { throw 'VIA_IMMEDIATE_JOURNAL_SCOPE' }
+  return $journal
+}
+
+# Fixed attended host entry point. The native host supplies its approved
+# local target, pinned keys, existing store and live scope; no pipe request
+# may choose these values. The same retained lane spans all three phases.
+function Invoke-ViaLocalImmediateObservedSequence([IntPtr]$Window,[string]$ActionId,
+    [type]$NativeConsentType,[string]$ProducerDirectory,[Threading.WaitHandle]$Stop,
+    [Func[bool]]$ScopeCurrent,[string]$OwnerSid,[string]$ApprovedClientHash,
+    [string]$ApprovedNativeHash,[string]$ApprovedEngineHash,
+    [string]$AttestationX,[string]$AttestationY,[string]$ReceiptX,[string]$ReceiptY,
+    [string]$StatusX,[string]$StatusY,[long]$LastJournalRevision) {
+  if ($LastJournalRevision -lt 0 -or [string]::IsNullOrWhiteSpace($OwnerSid) -or
+      [string]::IsNullOrWhiteSpace($ProducerDirectory) -or
+      -not [IO.Path]::IsPathRooted($ProducerDirectory)) { throw 'VIA_IMMEDIATE_HOST_ARGUMENT' }
+  foreach ($value in @($AttestationX,$AttestationY,$ReceiptX,$ReceiptY,$StatusX,$StatusY)) {
+    if ($value -cnotmatch '\A[0-9a-f]{64}\z' -or $value -ceq ('0'*64)) { throw 'VIA_IMMEDIATE_HOST_PROOF_PIN' }
+  }
+  $pairs=@(($AttestationX+$AttestationY),($ReceiptX+$ReceiptY),($StatusX+$StatusY))
+  if (@($pairs | Select-Object -Unique).Count -ne 3) { throw 'VIA_IMMEDIATE_HOST_PROOF_PIN' }
+  if (-not (Test-ViaLocalImmediateBridgeScope $Stop $ScopeCurrent)) { throw 'VIA_IMMEDIATE_HOST_SCOPE' }
+  $prepared=$null
+  try {
+    $prepared=New-ViaLocalImmediateObservedPreparation $Window $ActionId $NativeConsentType $Stop $ScopeCurrent $ApprovedClientHash $ApprovedNativeHash $ApprovedEngineHash
+    $journal=Open-ViaLocalImmediatePreparedJournal $prepared.retained_lane $NativeConsentType $prepared.native_nonce $prepared.context_sha256 $ProducerDirectory $Stop $ScopeCurrent
+    $null=Invoke-ViaLocalImmediatePreparedSequence $prepared.retained_lane $journal $prepared.native_nonce $prepared.context_sha256 $prepared.consent_revision $Stop $ScopeCurrent $OwnerSid $ApprovedClientHash $ApprovedNativeHash $ApprovedEngineHash $AttestationX $AttestationY $ReceiptX $ReceiptY $StatusX $StatusY $LastJournalRevision
+  } finally {
+    # Idempotent for a lane already closed or transferred by the bridge.
+    # Never clear the durable marker or reset an uncertain admission.
+    if ($null -ne $prepared -and $null -ne $prepared.retained_lane) {
+      Close-ViaLocalImmediatePreparedLane $prepared.retained_lane
+    }
+  }
+}
+
 function Invoke-ViaLocalImmediatePreparedSequence($RetainedLane,$NativeJournal,
     [string]$NativeNonce,[string]$ExpectedContextHash,[long]$ConsentRevision,
     [Threading.WaitHandle]$Stop,[Func[bool]]$ScopeCurrent,[string]$OwnerSid,

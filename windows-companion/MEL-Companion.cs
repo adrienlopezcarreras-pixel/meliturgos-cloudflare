@@ -4328,7 +4328,8 @@ internal static class ViaImmediateNativeEngineSource
         "Get-ViaLocalImmediateTerminalEvidence","Complete-ViaLocalImmediateProducerObservation",
         "Get-ViaLocalImmediateSignedReceipt","Get-ViaLocalImmediateAfterAttestation",
         "Invoke-ViaLocalImmediateProducerEffect","Test-ViaLocalImmediateBridgeScope",
-        "New-ViaLocalImmediateObservedPreparation","Invoke-ViaLocalImmediatePreparedSequence"
+        "New-ViaLocalImmediateObservedPreparation","Open-ViaLocalImmediatePreparedJournal",
+        "Invoke-ViaLocalImmediateObservedSequence","Invoke-ViaLocalImmediatePreparedSequence"
     };
     internal static string[] LoadApproved(string path,string expectedHash)
     {
