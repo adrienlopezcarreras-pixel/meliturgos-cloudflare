@@ -43,23 +43,26 @@ internal static class PreparationReaderKernelFixture
                         });
                         thread.IsBackground=true;thread.Start();
                         var clock=Stopwatch.StartNew();
-                        Process peer=null;bool admitted=false;
+                        Process peer=null;bool readerReturned=false;bool admitted=false;
                         try {
                             var pending=server.BeginWaitForConnection(null,null);
                             ViaLocalStatusIpc.WaitPreviewIo(pending,clock);
                             server.EndWaitForConnection(pending);
                             if(mode=="stopped")stop.Set();
+                            try {
                             int scopes=0;
                             var q=ViaLocalStatusIpc.ReadAuthenticatedPreparationRequest(server,clock,stop,
                                 ()=>mode!="scopeLost"||++scopes<5,
                                 sid,session,hash,H('8'),H('9'),H('2'),H('3'),H('4'),H('5'),H('6'),9,out peer);
-                            admitted=q.PID==self.Id&&q.Creation==creation&&peer!=null&&peer.Id==self.Id;
-                        }catch(Exception e){
+                            readerReturned=true;
+                            admitted=q!=null&&q.PID==self.Id&&q.Creation==creation&&peer!=null&&peer.Id==self.Id;
+                            }catch(Exception e){
                             if(mode=="valid")throw;
                             if(!(e is InvalidOperationException||e is IOException||e is TimeoutException))throw;
+                            }
                         }finally{if(peer!=null)peer.Dispose();release.Set();server.Dispose();if(!thread.Join(6500))throw new Exception("client did not terminate");}
                         if(mode=="valid"&&(!admitted||clientError!=null))throw new Exception("valid kernel exchange failed",clientError);
-                        if(mode!="valid"&&admitted)throw new Exception("unsafe admission: "+mode);
+                        if(mode!="valid"&&(readerReturned||peer!=null))throw new Exception("unsafe admission: "+mode);
                         Console.WriteLine("PASS PREPARATION_READER_KERNEL_"+mode);
                     }
                 }
