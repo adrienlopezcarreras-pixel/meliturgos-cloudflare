@@ -7429,7 +7429,7 @@ function Invoke-ViaLocalImmediatePreparedSequence($RetainedLane,$NativeJournal,
     # consent before opening any pipe. TRY_ONCE must still consume it.
     $nextArgs=[object[]]@($RetainedLane.lease.PSObject.BaseObject,$true)
     $revision=[long]$next.Invoke($NativeJournal.PSObject.BaseObject,$nextArgs)
-    if ($revision -le $LastJournalRevision) { throw 'VIA_IMMEDIATE_BRIDGE_JOURNAL_REVISION' }
+    if ($LastJournalRevision -lt 0 -or ($LastJournalRevision % 2) -ne 0 -or $LastJournalRevision -gt ([long]::MaxValue-3) -or $revision -ne ($LastJournalRevision+1)) { throw 'VIA_IMMEDIATE_BRIDGE_JOURNAL_REVISION' }
     $directory=[IO.Path]::GetFullPath($MelDir)
     $readArgs=New-Object 'object[]' 11
     $readArgs[0]=$directory;$readArgs[1]=[string]$ComputerId;$readArgs[2]=[string]$bound.fields.action_id
