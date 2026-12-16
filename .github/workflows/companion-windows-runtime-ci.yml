@@ -27,6 +27,7 @@ on:
       - 'windows-companion/ViaLocalImmediateConsentStore.cs'
       - 'windows-companion/ViaLocalActionReceiptContract.cs'
       - 'tests/windows/companion-local-action-journal-smoke.cs'
+      - 'tests/windows/companion-preparation-reader-kernel-smoke.cs'
       - '.github/workflows/companion-local-action-journal.yml'
       - '.github/workflows/companion-local-action-receipt-codec.yml'
       - 'tests/windows/companion-local-action-receipt-contract-smoke.cs'
@@ -151,3 +152,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'LOCAL_ACTION_JOURNAL_COMPILE_FAILED' }
           & $test
           if ($LASTEXITCODE -ne 0) { throw 'LOCAL_ACTION_JOURNAL_CONTRACT_FAILED' }
+
+      - name: Verify isolated immediate producer journal head
+        if: steps.scope.outputs.journal == 'true'
+        shell: powershell
+        run: |
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $test = Join-Path $env:RUNNER_TEMP 'VIA-ProducerHeadJournalSmoke.exe'
+          $native = (Resolve-Path 'windows-companion\MEL-Companion.cs').Path
+          $codec = (Resolve-Path 'windows-companion\ViaLocalActionReceiptContract.cs').Path
+          $journal = (Resolve-Path 'windows-companion\ViaLocalActionJournal.cs').Path
+          $consent = (Resolve-Path 'windows-companion\ViaLocalImmediateConsentStore.cs').Path
+          $smoke = (Resolve-Path 'tests\windows\companion-preparation-reader-kernel-smoke.cs').Path
+          & $csc /nologo /target:exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll /main:PreparationReaderKernelFixture /out:$test $native $codec $journal $consent $smoke
+          if ($LASTEXITCODE -ne 0) { throw 'LITE_PRODUCER_HEAD_COMPILE_FAILED' }
+          & $test --journal-only
+          if ($LASTEXITCODE -ne 0) { throw 'LITE_PRODUCER_HEAD_CONTRACT_FAILED' }

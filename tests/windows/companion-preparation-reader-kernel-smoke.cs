@@ -253,9 +253,16 @@ internal static class PreparationReaderKernelFixture
         }finally{Directory.Delete(root,true);}
         Console.WriteLine("LITE_NATIVE_RETAINED_ENDPOINT_REFUSAL_PASS=4");
     }
-    static int Main()
+    static int Main(string[] args)
     {
         try {
+            // Hosted CI may run without an interactive desktop. Only exercise
+            // the disposable journal checks in this explicitly selected mode.
+            if(args.Length==1&&args[0]=="--journal-only") {
+                CheckProducerAdmissionHead();
+                return 0;
+            }
+            if(args.Length!=0)throw new ArgumentException("unknown fixture mode");
             using(var self=Process.GetCurrentProcess()) {
                 string sid=ViaLocalStatusIpc.ProcessSid(self);
                 string hash=ViaLocalStatusIpc.BinaryHash(self.MainModule.FileName);
