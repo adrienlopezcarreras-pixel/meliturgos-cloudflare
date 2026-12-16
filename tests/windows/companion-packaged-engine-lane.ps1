@@ -139,6 +139,29 @@ try {
         $state[1] -eq ($case -eq 'both')) ('PACKAGED_HOST_RUNSPACE_'+$case)
       Assert-True (-not [IO.File]::Exists($rj+'.lane-lock')) ('PACKAGED_HOST_RUNSPACE_NO_LANE_'+$case)
     }
+    $proof=Get-MethodExact $runspaceType 'VerifyDormantHostProofMaterial'
+    $receipt=Join-Path $cd 'via-local-action-receipt-public.json'
+    $attest=Join-Path $cd 'via-local-action-attestation-public.json'
+    foreach($case in @('zero-pin','shared-pin','missing-receipt','missing-attestation','attestation-directory','unapproved-document')) {
+      $argsProof=[object[]]@($context,('a'*64),('1'*64),('2'*64),('3'*64),('4'*64),('5'*64),('6'*64))
+      $expected='IMMEDIATE_HOST_PROOF_MISSING'
+      if($case -eq 'zero-pin'){$argsProof[1]='0'*64;$expected='IMMEDIATE_HOST_PROOF_PIN'}
+      if($case -eq 'shared-pin'){$argsProof[2]=$argsProof[4];$argsProof[3]=$argsProof[5];$expected='IMMEDIATE_HOST_PROOF_PIN'}
+      if($case -in @('missing-attestation','attestation-directory','unapproved-document')){[IO.File]::WriteAllText($receipt,'fixture')}
+      if($case -eq 'attestation-directory'){[void][IO.Directory]::CreateDirectory($attest);$expected='IMMEDIATE_HOST_PROOF_PATH'}
+      if($case -eq 'unapproved-document'){[IO.File]::WriteAllText($attest,'fixture');$expected='LOCAL_RECEIPT_PUBLIC_PIN_MISMATCH'}
+      $denied=$false
+      try {$null=$proof.Invoke($rh.PSObject.BaseObject,(Get-ClrArguments $argsProof))}
+      catch {if($_.Exception.GetBaseException().Message -cne $expected){throw};$denied=$true}
+      finally {
+        if([IO.File]::Exists($receipt)){[IO.File]::Delete($receipt)}
+        if([IO.File]::Exists($attest)){[IO.File]::Delete($attest)}
+        if([IO.Directory]::Exists($attest)){[IO.Directory]::Delete($attest)}
+      }
+      Assert-True $denied ('PACKAGED_HOST_PROOF_'+$case)
+      Assert-True (@([IO.Directory]::GetFileSystemEntries($cd)).Count -eq 2) ('PACKAGED_HOST_PROOF_NO_CREATION_'+$case)
+    }
+
   } finally { $rh.Dispose() }
 
 } finally { [IO.Directory]::Delete($cd,$true) }
