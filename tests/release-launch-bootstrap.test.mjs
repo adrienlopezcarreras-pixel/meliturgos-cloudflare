@@ -1205,7 +1205,15 @@ test('release identity phase returns exact deployed SHA without touching autonom
 test('connection proof promotes only connectors that pass real live probes and keeps account details private', async () => {
   const connectionHandler=async(request,_env,url)=>{
     if(url.pathname.endsWith('/google/test')) return Response.json({ok:true,live_probe:true});
-    if(url.pathname.endsWith('/pipedream/test')) return Response.json({ok:true,authenticated:true});
+    if(url.pathname.endsWith('/pipedream/test')) {
+      const probe=(await request.json()).probe;
+      if(probe==='microsoft_outlook_read') return Response.json({
+        ok:true,provider:'pipedream',app:'microsoft_outlook',live_probe:true,live_proxy:true,
+        read_only:true,private_content_returned:false,
+      });
+      // OneDrive linked but actual read not proven.
+      return Response.json({ok:true,authenticated:true});
+    }
     if(url.pathname.endsWith('/pipedream/accounts')) return Response.json({
       ok:true,
       connected_apps:['microsoft_outlook','microsoft_onedrive','imap'],
@@ -1225,14 +1233,17 @@ test('connection proof promotes only connectors that pass real live probes and k
   );
   assert.equal(response.status,200);
   const body=await response.json();
-  assert.deepEqual(body.verified_roadmap_ids,['GEN2-33','GEN2-34','MEL-CONN-03']);
-  assert.deepEqual(body.pending_roadmap_ids,['GEN2-35','GEN2-36']);
+  assert.deepEqual(body.verified_roadmap_ids,['GEN2-33','GEN2-34']);
+  assert.deepEqual(body.pending_roadmap_ids,['GEN2-35','GEN2-36','MEL-CONN-03']);
   assert.deepEqual(body.proof.excluded_by_owner_zero_cost_policy,{
     microsoft_sharepoint:{verified:false,status:'EXCLUDED_BY_OWNER_ZERO_COST_POLICY'},
     vercel:{verified:false,status:'EXCLUDED_BY_OWNER_ZERO_COST_POLICY'},
   });
-  assert.equal(body.proof.yahoo_ymail.verified,true);
-  assert.equal(body.proof.yahoo_ymail.via,'pipedream-imap');
+  assert.equal(body.proof.outlook.verified,true);
+  assert.equal(body.proof.onedrive.verified,false);
+  assert.equal(body.proof.yahoo_ymail.verified,false);
+  assert.equal(body.proof.yahoo_ymail.via,null);
+  assert.equal(body.proof.yahoo_ymail.imap_linked,true);
   assert.equal(body.private_content_returned,false);
   assert.equal(JSON.stringify(body).includes('private-id'),false);
   assert.equal(JSON.stringify(body).includes('private@example.test'),false);
