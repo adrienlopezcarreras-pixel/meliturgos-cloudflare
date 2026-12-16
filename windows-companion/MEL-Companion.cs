@@ -4294,6 +4294,93 @@ internal sealed class ViaImmediateDispatchScope : IDisposable
 // A retained, synchronous host session. The existing engine owns the lane,
 // current scope predicate and dispatch implementation. This class creates no
 // worker, execution grant, signing key or automatic production registration.
+// Read the independently approved engine bytes and extract only fixed
+// top-level LITE definitions. Never dot-source the main engine, execute
+// its startup statements, or accept a function name from IPC.
+internal static class ViaImmediateNativeEngineSource
+{
+    static readonly string[] Names={
+        "Assert-LocalRemoteAccess","Enter-ViaExecutionCycle",
+        "Test-ViaLocalSlotQuarantined","Test-ViaExecutionIntentPending",
+        "Get-ViaLocalObservedWindow","Get-ViaLocalActivationObservation",
+        "Get-ViaLocalActivationAfterObservation","Get-ViaLocalBindingDigest",
+        "New-ViaLocalPreflightNonce","Get-ViaLocalPreflightState",
+        "Get-ViaLocalImmediateActivationBinding","Seal-ViaLocalImmediatePreflight",
+        "Consume-ViaLocalImmediatePreflight","Enter-ViaLocalImmediatePreparedLane",
+        "Get-ViaLocalImmediatePreparedLane","Close-ViaLocalImmediatePreparedLane",
+        "Get-ViaLocalImmediateReadyAttestation","New-ViaLocalPendingBinding",
+        "Start-ViaLocalImmediateProducerAdmission","Close-ViaLocalImmediateProducer",
+        "Get-ViaLocalImmediateTerminalEvidence","Complete-ViaLocalImmediateProducerObservation",
+        "Get-ViaLocalImmediateSignedReceipt","Get-ViaLocalImmediateAfterAttestation",
+        "Invoke-ViaLocalImmediateProducerEffect","Test-ViaLocalImmediateBridgeScope",
+        "New-ViaLocalImmediateObservedPreparation","Invoke-ViaLocalImmediatePreparedSequence"
+    };
+    internal static string[] LoadApproved(string path,string expectedHash)
+    {
+        if(String.IsNullOrEmpty(expectedHash)||expectedHash.Length!=64||
+            !expectedHash.All(c=>(c>='0'&&c<='9')||(c>='a'&&c<='f'))||
+            expectedHash.All(c=>c=='0'))
+            throw new InvalidDataException("IMMEDIATE_ENGINE_SOURCE_PIN");
+        if(String.IsNullOrEmpty(path)||!Path.IsPathRooted(path))
+            throw new InvalidDataException("IMMEDIATE_ENGINE_SOURCE_PATH");
+        string full=Path.GetFullPath(path);
+        if(new DriveInfo(Path.GetPathRoot(full)).DriveType!=DriveType.Fixed)
+            throw new InvalidDataException("IMMEDIATE_ENGINE_SOURCE_PATH");
+        for(string part=full;!String.IsNullOrEmpty(part);part=Path.GetDirectoryName(part))
+            if((File.GetAttributes(part)&FileAttributes.ReparsePoint)!=0)
+                throw new InvalidDataException("IMMEDIATE_ENGINE_SOURCE_REPARSE");
+        using(var file=new FileStream(full,FileMode.Open,FileAccess.Read,FileShare.Read)) {
+            if(file.Length<=0||file.Length>2*1024*1024)
+                throw new InvalidDataException("IMMEDIATE_ENGINE_SOURCE_SIZE");
+            byte[] bytes=new byte[(int)file.Length];
+            int offset=0;
+            while(offset<bytes.Length) {
+                int n=file.Read(bytes,offset,bytes.Length-offset);
+                if(n<=0)throw new EndOfStreamException();
+                offset+=n;
+            }
+            if(file.ReadByte()!=-1)throw new InvalidDataException("IMMEDIATE_ENGINE_SOURCE_CHANGED");
+            using(var sha=SHA256.Create())
+                if(BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-","").ToLowerInvariant()!=expectedHash)
+                    throw new InvalidDataException("IMMEDIATE_ENGINE_SOURCE_PIN");
+            int bom=bytes.Length>=3&&bytes[0]==239&&bytes[1]==187&&bytes[2]==191?3:0;
+            string source=new UTF8Encoding(false,true).GetString(bytes,bom,bytes.Length-bom);
+            return Extract(source);
+        }
+    }
+    static string[] Extract(string source)
+    {
+        var automation=System.Reflection.Assembly.Load(
+            "System.Management.Automation, Version=3.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35");
+        var parser=automation.GetType("System.Management.Automation.Language.Parser",true);
+        var parse=parser.GetMethods(System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.Static)
+            .Single(m=>m.Name=="ParseInput"&&m.GetParameters().Length==3&&
+                m.GetParameters()[0].ParameterType==typeof(string));
+        object[] args={source,null,null};
+        object ast=parse.Invoke(null,args);
+        if(ast==null||!(args[2] is Array)||((Array)args[2]).Length!=0)
+            throw new InvalidDataException("IMMEDIATE_ENGINE_SOURCE_PARSE");
+        object end=ast.GetType().GetProperty("EndBlock").GetValue(ast,null);
+        if(end==null)throw new InvalidDataException("IMMEDIATE_ENGINE_SOURCE_AST");
+        var statements=(System.Collections.IEnumerable)end.GetType().GetProperty("Statements").GetValue(end,null);
+        var found=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        var expected=new HashSet<string>(Names,StringComparer.OrdinalIgnoreCase);
+        foreach(object node in statements) {
+            var type=node.GetType();
+            if(type.FullName!="System.Management.Automation.Language.FunctionDefinitionAst")continue;
+            string name=(string)type.GetProperty("Name").GetValue(node,null);
+            if(!expected.Contains(name))continue;
+            if(found.ContainsKey(name))throw new InvalidDataException("IMMEDIATE_ENGINE_SOURCE_DUPLICATE");
+            object extent=type.GetProperty("Extent").GetValue(node,null);
+            string text=(string)extent.GetType().GetProperty("Text").GetValue(extent,null);
+            if(String.IsNullOrEmpty(text))throw new InvalidDataException("IMMEDIATE_ENGINE_SOURCE_AST");
+            found.Add(name,text);
+        }
+        if(found.Count!=Names.Length)throw new InvalidDataException("IMMEDIATE_ENGINE_SOURCE_MISSING");
+        return Names.Select(n=>found[n]).ToArray();
+    }
+}
+
 internal sealed class ViaImmediatePreparedListener : IDisposable
 {
     readonly ViaLocalImmediateActionSequenceGuard sequence=new ViaLocalImmediateActionSequenceGuard();
