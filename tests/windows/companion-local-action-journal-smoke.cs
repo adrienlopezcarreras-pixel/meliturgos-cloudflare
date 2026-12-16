@@ -696,6 +696,7 @@ internal static class ViaLocalActionJournalSmoke
             string effectDir=Path.Combine(root,"immediate-v2-effect");
             var effectJournal=ProvisionProducerStoreFixture(effectDir,lane,"fixture-device",p.NativeHash,p.EngineHash,'6',held);
             var effect=ViaLocalActionJournal.ProducerAdmission.BeginPreparedFields(effectJournal,held,engineFields,p.Nonce,c,H('5'),H('6'),8,now,context);
+            Reject(()=>effect.BeginImmediateEffectAttempt(null,null,engineFields,p.Nonce),"V2_EFFECT_REQUIRES_REAL_CONSUMED_CONSENT");
             string[] after={"12345","42","43","1","134000000000000000",H('1'),H('2'),"1796820000400"};
             byte[] effectBytes=ViaLocalActivationEffect.Build(effect.Intent,engineFields,p.Nonce,1796820000200L,after);
             using(var effectSha=System.Security.Cryptography.SHA256.Create()) {
