@@ -209,12 +209,37 @@ try {
   # Full marker-to-native adapter in an independent fixture, only in a
   # nonzero Windows session. No real input, peer, signing or owner grant.
   foreach ($name in @('New-ViaLocalPreflightNonce','Get-ViaLocalPreflightState','Seal-ViaLocalImmediatePreflight',
-      'Consume-ViaLocalImmediatePreflight','Enter-ViaLocalImmediatePreparedLane','Get-ViaLocalImmediatePreparedLane','Close-ViaLocalImmediatePreparedLane','New-ViaLocalPendingBinding','Start-ViaLocalImmediateProducerAdmission','Close-ViaLocalImmediateProducer','Get-ViaLocalImmediateTerminalEvidence','Complete-ViaLocalImmediateProducerObservation','Get-ViaLocalImmediateSignedReceipt','Get-ViaLocalImmediateAfterAttestation','Get-ViaLocalImmediateReadyAttestation','Invoke-ViaLocalImmediateProducerEffect','Invoke-ViaLocalImmediatePreparedSequence','Test-ViaLocalImmediateBridgeScope',
+      'Consume-ViaLocalImmediatePreflight','Enter-ViaLocalImmediatePreparedLane','Get-ViaLocalImmediatePreparedLane','Close-ViaLocalImmediatePreparedLane','New-ViaLocalPendingBinding','Start-ViaLocalImmediateProducerAdmission','Close-ViaLocalImmediateProducer','Get-ViaLocalImmediateTerminalEvidence','Complete-ViaLocalImmediateProducerObservation','Get-ViaLocalImmediateSignedReceipt','Get-ViaLocalImmediateAfterAttestation','Get-ViaLocalImmediateReadyAttestation','Invoke-ViaLocalImmediateProducerEffect','Invoke-ViaLocalImmediatePreparedSequence','Test-ViaLocalImmediateBridgeScope','New-ViaLocalImmediateObservedPreparation',
       'Test-ViaLocalSlotQuarantined','Test-ViaExecutionIntentPending','Save-CommandResult')) {
     $def=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true))
     if ($def.Count -ne 1) { throw "PACKAGED_MARKER_FUNCTION_MISSING:$name" }
     . ([scriptblock]::Create($def[0].Extent.Text))
   }
+  # No native observation or consent-store access on invalid arguments,
+  # invalid pins, or active STOP; preserve the caller's existing lane.
+  $observedStop=[Threading.ManualResetEvent]::new($true)
+  try {
+    $observedType=$assembly.GetType('ViaLocalImmediateConsentStore',$true)
+    $script:observedCalls=0
+    $observedScope=[Func[bool]]{ $script:observedCalls++; return $true }
+    $priorPreflight=$script:ViaLocalPreflight
+    foreach ($case in @('zero-window','wrong-type','bad-pin','same-pin','stop')) {
+      $w=[IntPtr]::new(1);$nt=$observedType;$client='c'*64;$native='d'*64;$enginePin='e'*64
+      $expected='VIA_IMMEDIATE_OBSERVED_PREPARATION_ARGUMENT'
+      switch ($case) {
+        'zero-window' {$w=[IntPtr]::Zero}
+        'wrong-type' {$nt=[string]}
+        'bad-pin' {$client='0'*64;$expected='VIA_IMMEDIATE_OBSERVED_PREPARATION_PINS'}
+        'same-pin' {$enginePin=$native;$expected='VIA_IMMEDIATE_OBSERVED_PREPARATION_SCOPE'}
+        'stop' {$expected='VIA_IMMEDIATE_OBSERVED_PREPARATION_SCOPE'}
+      }
+      $denied=$false
+      try { New-ViaLocalImmediateObservedPreparation $w ('a'*64) $nt $observedStop $observedScope $client $native $enginePin | Out-Null }
+      catch {if ($_.Exception.Message -cne $expected) {throw};$denied=$true}
+      Assert-True ($denied -and $script:observedCalls -eq 0 -and
+        [object]::ReferenceEquals($priorPreflight,$script:ViaLocalPreflight) -and -not $lease.SafeFileHandle.IsClosed) ('PACKAGED_OBSERVED_PREPARATION_'+$case)
+    }
+  } finally { $observedStop.Dispose() }
   # Local scope is checked without a real peer, grant or native effect.
   $bridgeStop=[Threading.ManualResetEvent]::new($true)
   try {
