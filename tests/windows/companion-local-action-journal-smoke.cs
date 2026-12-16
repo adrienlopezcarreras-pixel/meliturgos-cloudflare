@@ -566,6 +566,27 @@ internal static class ViaLocalActionJournalSmoke
             string[] engineFields={"12345","42","43","1","134000000000000000",H('1'),H('2'),H('a'),"1",
                 "1796820000000","1796820005000",evidence[1],H('e'),H('f'),H('3'),"54321","51","52","134000000000000100"};
 
+            var unsealed=(string[])engineFields.Clone();unsealed[11]="";
+            var observation=ViaLocalOnDemandActivation.ParseUnsealedEngineFields(unsealed,p.Nonce);
+            Check(String.IsNullOrEmpty(observation.Item2.GrantEvidence)&&
+                ViaLocalOnDemandActivation.Intent(observation.Item1,observation.Item2.ActionId)[1]==i[1],
+                "V2_UNSEALED_OBSERVATION_EXACT_TARGET");
+            Reject(()=>ViaLocalOnDemandActivation.ParseUnsealedEngineFields(engineFields,p.Nonce),
+                "V2_UNSEALED_REJECT_SUPPLIED_GRANT");
+            Reject(()=>ViaLocalOnDemandActivation.ParseEngineFields(unsealed,p.Nonce),
+                "V2_SEALED_REJECT_MISSING_GRANT");
+            string missing=Path.Combine(root,"absent-consent-preparation");
+            long missingRevision=0;
+            Reject(()=>ViaLocalImmediateConsentStore.PrepareObservedFieldsFromStore(missing,"fixture-device",
+                unsealed,p.Nonce,out missingRevision),"V2_PREPARATION_STALE");
+            long preparationNow=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            unsealed[9]=preparationNow.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            unsealed[10]=(preparationNow+5000).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            Reject(()=>ViaLocalImmediateConsentStore.PrepareObservedFieldsFromStore(missing,"fixture-device",
+                unsealed,p.Nonce,out missingRevision),"V2_PREPARATION_MISSING_STORE");
+            Check(missingRevision==0&&!Directory.Exists(missing)&&unsealed[11]=="",
+                "V2_PREPARATION_REFUSAL_NO_PROVISIONING_OR_MUTATION");
+
             long postNow=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             Func<string,string,long,string,long,ViaLocalImmediateActionRequestV2> postRequest=(phase,nonce,rev,digest,issued)=>
                 new ViaLocalImmediateActionRequestV2(ViaLocalImmediateActionRequestV2.ProtocolName,phase,H('d'),

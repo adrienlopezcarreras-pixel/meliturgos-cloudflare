@@ -478,6 +478,38 @@ internal sealed class ViaLocalImmediateConsentStore : IDisposable
         finally{store.Dispose();}
     }
 
+    // The authenticated local host supplies an actual fresh observation,
+    // a native nonce and independently approved binary pins. Read only the
+    // existing protected approval; no provisioning, renewal or consumption.
+    // The resulting preparation is not admission or permission to act.
+    internal static string[] PrepareObservedFieldsFromStore(string directory,string deviceId,
+        string[] observedFields,string nonce,out long revision)
+    {
+        revision=0;
+        if(observedFields==null)throw new ArgumentNullException("observedFields");
+        string[] fields=(string[])observedFields.Clone();
+        var pair=ViaLocalOnDemandActivation.ParseUnsealedEngineFields(fields,nonce);
+        var target=pair.Item1;var preparation=pair.Item2;
+        long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        if(now<preparation.Observed||now>=preparation.ValidUntil)
+            throw new InvalidOperationException("LOCAL_CONSENT_PREPARATION_STALE");
+        var intent=ViaLocalOnDemandActivation.Intent(target,preparation.ActionId);
+        long current;
+        var consent=ReadCurrent(directory,deviceId,preparation.ActionId,intent[0],intent[1],1,
+            preparation.ClientHash,preparation.NativeHash,preparation.EngineHash,now,out current);
+        if(consent==null)
+            throw new InvalidOperationException("LOCAL_CONSENT_PREPARATION_NOT_CURRENT");
+        now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        preparation.GrantEvidence=ViaLocalOnDemandActivation.ConsentEvidence(target,preparation,consent,
+            consent.OwnerHash,consent.DeviceHash,current,now)[1];
+        fields[11]=preparation.GrantEvidence;
+        var bound=ViaLocalOnDemandActivation.Build(target,preparation);
+        ViaLocalOnDemandActivation.CheckPrepared(target,preparation,consent,consent.OwnerHash,
+            consent.DeviceHash,current,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),bound.ContextHash);
+        revision=current;
+        return fields;
+    }
+
     // The instance method consumes this exact opened store. It deliberately
     // retains the mutex and store inside ConsentLease on the calling thread.
     internal ConsentLease AcquireCurrentConsent(string melDirectory,string device,
