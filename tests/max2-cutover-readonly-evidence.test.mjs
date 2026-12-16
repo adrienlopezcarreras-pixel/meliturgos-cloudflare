@@ -399,8 +399,20 @@ test('expired AI receipt diagnostic verifies original command without exposing i
   assert.equal(p.ok,true);assert.equal(p.receipt_slot_observation.ai_receipt_diagnosis.reason,reason);
   assert.equal(p.receipt_slot_observation.ai_receipt_diagnosis.outcome,outcome);
   assert.equal(p.receipt_slot_observation.ai_receipt_diagnosis.replay_safe,false);
+  assert.match(p.receipt_slot_observation.ai_receipt_diagnosis.command_fingerprint,/^[a-f0-9]{64}$/);
+  assert.equal(p.receipt_slot_observation.ai_receipt_diagnosis.deadline_at,null);
   assert.doesNotMatch(JSON.stringify(p),/PRIVATE_/);
  }
  const p=await readMax2CutoverEvidence({...base,executionPolicy:'LOCAL_ONLY',fetchImpl:transport({receiptSlotRows:rows,aiReceiptRaw:JSON.stringify({...state,session_id:null})})});
  assert.equal(p.receipt_slot_observation.ai_receipt_diagnosis.reason,'RECEIPT_CORRELATION_MISSING');
+});
+
+test('receipt correlation handle is stable for the same device and command and changes for a different identity',async()=>{
+ const rows=[{id:'companion-ai-prevalidation:remote-receipt',state:'PREPARED',dispatch_phase:'DISPATCHING',deadline_state:'EXPIRED'}];
+ const state={schema:'mel.ai.remote-receipt/v1',status:'PREPARED',dispatch_phase:'DISPATCHING',session_id:'fixture-session',plan_sha256:'a'.repeat(64),receipt:{command_id:'fixture-command',device_id:'fixture-device',action:'sovereignty.ai.invoke',deadline_at:100000}};
+ const read=async s=>(await readMax2CutoverEvidence({...base,executionPolicy:'LOCAL_ONLY',fetchImpl:transport({receiptSlotRows:rows,aiReceiptRaw:JSON.stringify(s)})})).receipt_slot_observation.ai_receipt_diagnosis;
+ const a=await read(state),b=await read(state),c=await read({...state,receipt:{...state.receipt,command_id:'different-command'}});
+ assert.equal(a.command_fingerprint,b.command_fingerprint);assert.notEqual(a.command_fingerprint,c.command_fingerprint);
+ assert.equal(a.deadline_at,100000);assert.equal(a.replay_safe,false);
+ assert.doesNotMatch(JSON.stringify(a),/fixture-command|fixture-device|fixture-session/);
 });
