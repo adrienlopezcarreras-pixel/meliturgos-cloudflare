@@ -1080,6 +1080,14 @@ internal static class ViaLocalActionJournalSmoke
                 stop.Reset();
                 publisher=make();held.Dispose();
                 Reject(()=>sign(publisher,sealRevision),"PREPARATION_PUBLISHER_LOST_LANE_REFUSED");
+                using(var secondLane=OpenLane(Path.Combine(root,"publisher-thread.lane-lock"))) {
+                    var crossThreadPublisher=new ViaLocalImmediatePreparationPublisher(secondLane.Name,secondLane,stop,()=>true);
+                    Exception denied=null;
+                    var worker=new System.Threading.Thread(()=>{try{sign(crossThreadPublisher,sealRevision);}catch(Exception ex){denied=ex;}});
+                    worker.Start();
+                    Check(worker.Join(3000)&&denied is InvalidOperationException,"PREPARATION_PUBLISHER_CROSS_THREAD_DENIED");
+                    Reject(()=>sign(crossThreadPublisher,sealRevision),"PREPARATION_PUBLISHER_CROSS_THREAD_ATTEMPT_CONSUMED");
+                }
                 Check(consentBeforeRead==Snapshot(consentRoot),"PREPARATION_PUBLISHER_CONSENT_UNCHANGED");
             } finally {key.Delete();}
         }
