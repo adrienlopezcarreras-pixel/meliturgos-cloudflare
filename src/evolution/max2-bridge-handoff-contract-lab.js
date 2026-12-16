@@ -46,11 +46,12 @@ export function readMax2BridgeHandoffContractLab(job){
  if(!filesValid(job.files_json)||!testsValid(job.tests_json))return wait('MAX2_HANDOFF_PAYLOAD_INVALID');
  const payloadPaths=job.files_json.map(x=>x.path),sourcePaths=impl.inspected_files.map(x=>x.path);
  const testNames=job.tests_json.map(x=>x.name);
- if(new Set(payloadPaths).size!==payloadPaths.length||payloadPaths.length!==bridge.files.length
+ if(new Set(payloadPaths).size!==payloadPaths.length||new Set(bridge.files).size!==bridge.files.length||payloadPaths.length!==bridge.files.length
   ||bridge.files.some(p=>!payloadPaths.includes(p)))return wait('MAX2_HANDOFF_FILE_LIST_MISMATCH');
- if(new Set(sourcePaths).size!==sourcePaths.length||sourcePaths.length!==bridge.source_files.length
+ if(new Set(sourcePaths).size!==sourcePaths.length||new Set(bridge.source_files).size!==bridge.source_files.length||sourcePaths.length!==bridge.source_files.length
   ||bridge.source_files.some(p=>!sourcePaths.includes(p)))return wait('MAX2_HANDOFF_SOURCE_LIST_MISMATCH');
- if(new Set(testNames).size!==testNames.length||testNames.length!==bridge.tests.length
+ if(!Array.isArray(bridge.tests)||new Set(bridge.tests).size!==bridge.tests.length
+  ||new Set(testNames).size!==testNames.length||testNames.length!==bridge.tests.length
   ||bridge.tests.some(name=>!testNames.includes(name)))return wait('MAX2_HANDOFF_TEST_LIST_INVALID');
  if(result.max2_synthetic_only===true||bridge.synthetic_only===true||impl.synthetic_only===true)return wait('MAX2_SYNTHETIC_PACKAGE_CANNOT_BE_PUBLISHED');
  return {kind:'HANDOFF_CONTRACT_VALIDATED',labOnly:true,productionReadiness:false,

@@ -69,3 +69,18 @@ test('refuses path traversal, oversized payload, missing regression and mismatch
  const huge=job();huge.files_json[0].content='x'.repeat(200001);
  assert.equal(readMax2BridgeHandoffContractLab(huge).code,'MAX2_HANDOFF_PAYLOAD_INVALID');
 });
+
+test('malformed bridge test inventory returns WAIT rather than throwing',()=>{
+ for(const bad of [undefined,null,{},'unit',42]) {
+  const x=job();x.result_json.bridge_preparation.tests=bad;
+  assert.equal(readMax2BridgeHandoffContractLab(x).code,'MAX2_HANDOFF_TEST_LIST_INVALID');
+ }
+});
+test('duplicate bridge inventories cannot conceal missing payload, source or test entries',()=>{
+ const f=job();f.files_json.push({path:'src/second.js',content:'x'});f.result_json.bridge_preparation.files=[path,path];
+ assert.equal(readMax2BridgeHandoffContractLab(f).code,'MAX2_HANDOFF_FILE_LIST_MISMATCH');
+ const s=job();s.result_json.implementation_proposal.inspected_files.push({path:'src/second.js',sha:'b'.repeat(40)});s.result_json.bridge_preparation.source_files=['src/source.js','src/source.js'];
+ assert.equal(readMax2BridgeHandoffContractLab(s).code,'MAX2_HANDOFF_SOURCE_LIST_MISMATCH');
+ const t=job();t.tests_json.push({name:'second',command:'node --test tests/second.test.mjs'});t.result_json.bridge_preparation.tests=['unit','unit'];
+ assert.equal(readMax2BridgeHandoffContractLab(t).code,'MAX2_HANDOFF_TEST_LIST_INVALID');
+});
