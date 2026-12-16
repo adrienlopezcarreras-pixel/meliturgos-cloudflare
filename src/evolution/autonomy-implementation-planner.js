@@ -701,11 +701,25 @@ export function createMax2LocalPlanningMessages(job,bridge,code){
   'Teacher: '+String(bridge?.review?.feedback||''),
   ...(job.result_json?.max2_repair_revision?['Réparation: IMPLEMENT obligatoire. Échecs CI revus: '+JSON.stringify(bridge.request.tests)]:[]),
   'SHA: '+code.candidate_sha,
-  'Extraits inspectés (partiels, ne pas inventer le reste):',
-  ...code.files.map(f=>f.path+' @ '+String(f.sha||'')+(f.startLine?' L'+f.startLine+'-L'+f.endLine:'')+'\n'+f.excerpt)
+  'Extraits inspectes (partiels, ne pas inventer le reste):'
  ].join('\n');
- if(new TextEncoder().encode(prompt).length>1900)fail('MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE');
- return [{role:'user',content:prompt}];
+ const size=text=>new TextEncoder().encode(text).length;
+ const heading=f=>f.path+' @ '+String(f.sha||'')+(f.startLine?' L'+f.startLine+'-L'+f.endLine:'');
+ const complete=prompt+'\n'+code.files.map(f=>heading(f)+'\n'+f.excerpt).join('\n');
+ if(size(complete)<=1900)return [{role:'user',content:complete}];
+ if(code.local_focus||code.repair_scope||bridge?.request?.spec?.local_focus||job.result_json?.max2_repair_revision||code.files.some(f=>f.startLine||f.endLine))fail('MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE');
+ const marker='\n[Excerpt shortened; remainder omitted]';
+ const rows=code.files.map(f=>({header:heading(f),source:f.excerpt,visible:''}));
+ const render=()=>prompt+'\n'+rows.map(r=>r.header+'\n'+r.visible+(r.visible!==r.source?marker:'')).join('\n');
+ if(size(render())>1900)fail('MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE');
+ const chars=rows.map(r=>Array.from(r.source)),positions=rows.map(()=>0);
+ let advanced=true;while(advanced){advanced=false;for(let i=0;i<rows.length;i++){
+  const r=rows[i],next=chars[i][positions[i]];if(next===undefined)continue;
+  const previous=r.visible;r.visible+=next;
+  if(size(render())<=1900){positions[i]++;advanced=true;}else r.visible=previous;
+ }}
+ if(!rows.some(r=>r.visible.length>0))fail('MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE');
+ return [{role:'user',content:render()}];
 }
 
 export function validateMax2LocalModelSpecs(specs){
