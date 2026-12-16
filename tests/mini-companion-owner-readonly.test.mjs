@@ -71,3 +71,15 @@ test('audit fails closed on process inventory errors and truncated results',()=>
  assert.match(audit,/-not \$workerOverflow -and \$age -gt 240/);
  assert.match(audit,/inventory_limited=\$workerOverflow/);
 });
+
+test('individual backup status distinguishes stale RUNNING from observed active work without changing proof',()=>{
+ const {command,timeout_ms}=miniReadOnlyPcCommand('mini.readonly.backup.status','COM3','d129c55782f54df7b9f339defa6f2561');
+ assert.ok(timeout_ms<=20000);
+ assert.match(command,/STALE_CANDIDATE/);
+ assert.match(command,/RUNNING_PROCESS_MATCH/);
+ assert.match(command,/INDETERMINATE/);
+ assert.match(command,/Get-CimInstance Win32_Process -ErrorAction Stop/);
+ assert.match(command,/\$workers\.Count -le 30 -and \$age -gt 240/);
+ assert.match(command,/state=\$state;assessment=\$assessment/);
+ assert.doesNotMatch(command,/Set-Content|Remove-Item|Stop-Process|SerialPort|write_flash|erase_flash/);
+});

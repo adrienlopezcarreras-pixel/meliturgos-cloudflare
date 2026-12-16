@@ -13,7 +13,20 @@ $ErrorActionPreference='Stop'
 $status=Join-Path (Join-Path (Join-Path $env:LOCALAPPDATA 'MEL\\mini-backups') '__JOB_ID__') 'status.json'
 if(-not(Test-Path -LiteralPath $status -PathType Leaf)){throw 'MINI_BACKUP_STATUS_NOT_FOUND'}
 $proof=Get-Content -LiteralPath $status -Raw | ConvertFrom-Json
-[ordered]@{action='mini.readonly.backup.status';job_id='__JOB_ID__';state=$proof.state;backup_bytes=$proof.backup_bytes;backup_sha256=$proof.backup_sha256;flash_performed=$false;flash_allowed=$false}|ConvertTo-Json -Compress
+$state=[string]$proof.state
+$assessment='TERMINAL_OR_OTHER'
+$age=[int][Math]::Max(0,([DateTime]::UtcNow-(Get-Item -LiteralPath $status).LastWriteTimeUtc).TotalSeconds)
+if($state -eq 'RUNNING'){
+ $assessment='INDETERMINATE'
+ try{
+  $dir=Split-Path -Parent $status
+  $workers=@(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.Name -match '^(python|pythonw|esptool|powershell|pwsh)(\.exe)?$' -and ([string]$_.CommandLine) -match 'ota_backup_worker\.py|mini-backups' })
+  $matches=@($workers | Where-Object { ([string]$_.CommandLine).Contains($dir) })
+  if($matches.Count -gt 0){$assessment='RUNNING_PROCESS_MATCH'}
+  elseif($workers.Count -le 30 -and $age -gt 240){$assessment='STALE_CANDIDATE'}
+ }catch{$assessment='INDETERMINATE'}
+}
+[ordered]@{action='mini.readonly.backup.status';job_id='__JOB_ID__';state=$state;assessment=$assessment;age_seconds=$age;backup_bytes=$proof.backup_bytes;backup_sha256=$proof.backup_sha256;flash_performed=$false;flash_allowed=$false}|ConvertTo-Json -Compress
 `.replaceAll("__JOB_ID__",jobId);
    return {command,timeout_ms:15000};
   }
