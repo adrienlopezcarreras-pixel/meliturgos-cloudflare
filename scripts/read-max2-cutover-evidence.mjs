@@ -29,6 +29,26 @@ const MAINTENANCE_SQL=`SELECT status,metadata_json,
  (CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)) AS observed_now
  FROM dev_bridge_state WHERE bridge_id='${MAINTENANCE_FENCE_ID}' LIMIT 1`;
 const CHECKPOINT_SQL=`SELECT status,metadata_json,last_seen FROM dev_bridge_state WHERE bridge_id='${AUTONOMY_RUNTIME_CHECKPOINT_KEY}' LIMIT 1`;
+// Read only the three shared admission slots. Never export command IDs, plans,
+// payloads, device identities, or arbitrary state_json.
+const RECEIPT_TABLE_SQL="SELECT name FROM sqlite_master WHERE type='table' AND name='mel_sovereignty_runtime_state'";
+const RECEIPT_SLOTS=['source-control','infrastructure','ai'].map(x=>'companion-'+x+'-prevalidation:remote-receipt');
+const RECEIPT_SLOT_SQL=`SELECT id,
+ CASE WHEN json_valid(state_json) THEN CASE json_extract(state_json,'$.status') WHEN 'PREPARED' THEN 'PREPARED' WHEN 'SETTLED' THEN 'SETTLED' ELSE 'UNKNOWN' END ELSE 'INVALID' END AS state,
+ CASE WHEN json_valid(state_json) THEN CASE json_extract(state_json,'$.dispatch_phase') WHEN 'RESERVED' THEN 'RESERVED' WHEN 'DISPATCHING' THEN 'DISPATCHING' ELSE 'UNKNOWN' END ELSE 'UNKNOWN' END AS dispatch_phase,
+ CASE WHEN json_valid(state_json) THEN CASE WHEN json_type(state_json,'$.receipt.deadline_at')='integer' THEN CASE WHEN json_extract(state_json,'$.receipt.deadline_at')<=CAST(strftime('%s','now') AS INTEGER)*1000 THEN 'EXPIRED' ELSE 'LIVE' END ELSE 'UNKNOWN' END ELSE 'UNKNOWN' END AS deadline_state
+ FROM mel_sovereignty_runtime_state WHERE id IN ('companion-source-control-prevalidation:remote-receipt','companion-infrastructure-prevalidation:remote-receipt','companion-ai-prevalidation:remote-receipt') ORDER BY id`;
+async function receiptSlotSnapshot(select){
+ const tables=await select(RECEIPT_TABLE_SQL);
+ if(tables.length===0)return {state:'SCHEMA_ABSENT',slots:[]};
+ if(tables.length!==1||tables[0]?.name!=='mel_sovereignty_runtime_state')throw Error('MAX2_RECEIPT_SLOT_EVIDENCE_INVALID');
+ const rows=await select(RECEIPT_SLOT_SQL);
+ if(rows.length>3||new Set(rows.map(r=>r.id)).size!==rows.length||rows.some(r=>!RECEIPT_SLOTS.includes(r.id)||!['PREPARED','SETTLED','UNKNOWN','INVALID'].includes(r.state)||!['RESERVED','DISPATCHING','UNKNOWN'].includes(r.dispatch_phase)||!['EXPIRED','LIVE','UNKNOWN'].includes(r.deadline_state)))throw Error('MAX2_RECEIPT_SLOT_EVIDENCE_INVALID');
+ return {state:'OBSERVED',slots:RECEIPT_SLOTS.map(id=>{
+  const r=rows.find(x=>x.id===id);
+  return {authority:id.split(':')[0].replace('companion-','').replace('-prevalidation',''),state:r?.state??'ABSENT',dispatch_phase:r?.dispatch_phase??'UNKNOWN',deadline_state:r?.deadline_state??'UNKNOWN'};
+ })};
+}
 const BUDGET_TABLE_SQL="SELECT name FROM sqlite_master WHERE type='table' AND name='mel_ai_neuron_budget'";
 const BUDGET_SQL="SELECT day,neurons,calls,refused FROM mel_ai_neuron_budget WHERE day=strftime('%Y-%m-%d','now') LIMIT 1";
 function sanitizeLease(rows){
@@ -175,11 +195,13 @@ export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fet
   const first=await snapshot();
   const firstMission=await missionSnapshot();
   const firstRuntime=await runtimeSnapshot(effectiveCap);
+  const firstSlots=await receiptSlotSnapshot(select);
   const control=await readAutonomyD1Evidence({...access,databaseId});
   if(!control.ok)return wait('CUTOVER_OWNER_CONTROL_UNPROVEN');
   const second=await snapshot();
   const secondMission=await missionSnapshot();
   const secondRuntime=await runtimeSnapshot(effectiveCap);
+  const secondSlots=await receiptSlotSnapshot(select);
   const controlAfter=await readAutonomyD1Evidence({...access,databaseId});
   if(!controlAfter.ok)return wait('CUTOVER_OWNER_CONTROL_UNPROVEN');
   if(JSON.stringify(ownerSnapshot(control))!==JSON.stringify(ownerSnapshot(controlAfter)))return wait('CUTOVER_OWNER_CONTROL_CHANGED');
@@ -200,7 +222,8 @@ export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fet
   if(secondRuntime.checkpoint.state==='STARTED')blockers.push('AUTONOMY_CHECKPOINT_REQUIRES_RESUME_RECONCILIATION');
   if(secondRuntime.checkpoint.state==='INVALID')blockers.push('AUTONOMY_CHECKPOINT_INVALID');
   if(!uint(control.owner_control_version)||control.owner_control_version===0||control.launch_approved_sha!==after.deployed_sha)blockers.push('OWNER_EXACT_SHA_APPROVAL_UNPROVEN');
-  const report={ok:true,schema,diagnostic_policy:executionPolicy,proof_source:'live-cloudflare-and-d1-readonly',deployed_sha:after.deployed_sha,cloudflare_version_id:after.cloudflare_version_id,cutover:second,owner_control:ownerSnapshot(controlAfter),active_mission:secondMission,runtime_state:secondRuntime,rows_written:0,activation_authorized:false,blockers,observed_at:after.observed_at};
+  const receipt_slot_observation=JSON.stringify(firstSlots)===JSON.stringify(secondSlots)?secondSlots:{state:'CHANGED_DURING_OBSERVATION',slots:[]};
+  const report={ok:true,schema,receipt_slot_observation,diagnostic_policy:executionPolicy,proof_source:'live-cloudflare-and-d1-readonly',deployed_sha:after.deployed_sha,cloudflare_version_id:after.cloudflare_version_id,cutover:second,owner_control:ownerSnapshot(controlAfter),active_mission:secondMission,runtime_state:secondRuntime,rows_written:0,activation_authorized:false,blockers,observed_at:after.observed_at};
   // Preserve the v1 cloud view for existing consumers. Never infer the actual
   // selected PC policy or local hardware readiness from Cloudflare telemetry.
   report.admission_preflight=evaluateMax2RuntimeAdmissionPreflight(report);
@@ -211,7 +234,7 @@ export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fet
     admission_preflight:evaluateMax2RuntimeAdmissionPreflight(report,{localOnly:true})}
   };
   return report;
- }catch(e){return wait(String(e?.code||'').startsWith('MAX2_WORKER_')?'EFFECTIVE_BACKGROUND_CAP_UNVERIFIED':['CUTOVER_SCHEMA_INCOMPLETE','CUTOVER_STATE_INVALID','CUTOVER_ORPHAN_RECEIPTS','CUTOVER_QUERY_UNAVAILABLE','CUTOVER_READ_ONLY_UNPROVEN','MAX2_MISSION_INVALID','MAX2_MISSION_AMBIGUOUS','MAX2_LEASE_INVALID','MAX2_MAINTENANCE_INVALID','MAX2_BUDGET_SCHEMA_INVALID','MAX2_BUDGET_INVALID','MAX2_CHECKPOINT_INVALID'].includes(e?.message)?e.message:'CUTOVER_OBSERVATION_UNAVAILABLE');}
+ }catch(e){return wait(String(e?.code||'').startsWith('MAX2_WORKER_')?'EFFECTIVE_BACKGROUND_CAP_UNVERIFIED':['CUTOVER_SCHEMA_INCOMPLETE','CUTOVER_STATE_INVALID','CUTOVER_ORPHAN_RECEIPTS','CUTOVER_QUERY_UNAVAILABLE','CUTOVER_READ_ONLY_UNPROVEN','MAX2_MISSION_INVALID','MAX2_MISSION_AMBIGUOUS','MAX2_LEASE_INVALID','MAX2_MAINTENANCE_INVALID','MAX2_BUDGET_SCHEMA_INVALID','MAX2_BUDGET_INVALID','MAX2_CHECKPOINT_INVALID','MAX2_RECEIPT_SLOT_EVIDENCE_INVALID'].includes(e?.message)?e.message:'CUTOVER_OBSERVATION_UNAVAILABLE');}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  let proof;
