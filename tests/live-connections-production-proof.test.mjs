@@ -165,3 +165,32 @@ test('actual shell exit gate accepts optional degradation only in native core mo
     if(core==='true'&&failures===3)assert.match(result.stdout,/full certification NOT granted/);
   }
 });
+
+test('native live proof rejects wrong provider, connector and non-live success',async()=>{
+  const source=await readWorkflow();
+  const line=source.split('\n').find(row=>row.includes('NATIVE_LIVE_PROBE_IDENTITY_MISMATCH'));
+  assert.ok(line);
+  const script=line.split("node -e '")[1].split("' \"${out}\"")[0];
+  const {mkdtempSync,writeFileSync,rmSync}=await import('node:fs');
+  const {tmpdir}=await import('node:os');
+  const dir=mkdtempSync(join(tmpdir(),'mel-live-proof-'));
+  const file=join(dir,'probe.json');
+  try{
+    for(const [name,provider,connector] of [
+      ['google_gmail','google','gmail'],['google_calendar','google','google-calendar'],
+      ['google_tasks','google','google-tasks'],['google_drive','google','google-drive'],
+      ['microsoft_mail','microsoft','microsoft-mail'],['microsoft_onedrive','microsoft','microsoft-onedrive'],
+      ['yahoo_oauth','yahoo','yahoo-mail']
+    ]){
+      const valid={ok:true,provider,connector_id:connector,live_probe:true};
+      for(const [response,status] of [[valid,0],[{...valid,provider:'wrong'},3],
+        [{...valid,connector_id:'wrong'},3],[{...valid,live_probe:false},3],[{ok:true},3],
+        [{...valid,ok:false},2]]){
+        writeFileSync(file,JSON.stringify(response));
+        const result=spawnSync(process.execPath,['-e',script,file,name],{encoding:'utf8'});
+        assert.ifError(result.error);
+        assert.equal(result.status,status,JSON.stringify({name,response,stderr:result.stderr}));
+      }
+    }
+  }finally{rmSync(dir,{recursive:true,force:true})}
+});
