@@ -4396,6 +4396,95 @@ internal static class ViaImmediateNativeEngineSource
     }
 }
 
+// Isolated native runspace initialization only. No action dispatcher,
+// client-supplied script, startup invocation or consent is exposed.
+// Keep the original STA thread for all runspace state and disposal.
+internal sealed class ViaImmediateNativeEngineRunspace : IDisposable
+{
+    readonly int ownerThread=Thread.CurrentThread.ManagedThreadId;
+    readonly object runspace;
+    bool closed;
+    static object Call(object instance,string method,Type[] types,params object[] args)
+    {
+        return instance.GetType().GetMethod(method,types).Invoke(instance,args);
+    }
+    internal ViaImmediateNativeEngineRunspace(string enginePath,string approvedHash)
+    {
+        if(Thread.CurrentThread.GetApartmentState()!=ApartmentState.STA)
+            throw new InvalidOperationException("IMMEDIATE_ENGINE_RUNSPACE_STA");
+        string[] definitions=ViaImmediateNativeEngineSource.LoadApproved(enginePath,approvedHash);
+        var automation=System.Reflection.Assembly.Load(
+            "System.Management.Automation, Version=3.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35");
+        var factory=automation.GetType("System.Management.Automation.Runspaces.RunspaceFactory",true);
+        var threadOptions=automation.GetType("System.Management.Automation.Runspaces.PSThreadOptions",true);
+        var stateType=automation.GetType("System.Management.Automation.Runspaces.InitialSessionState",true);
+        var functionType=automation.GetType("System.Management.Automation.Runspaces.SessionStateFunctionEntry",true);
+        // InitialSessionState stores function bodies, not top-level scripts.
+        // Extract the body through the existing parser rather than invoking
+        // or concatenating arbitrary initialization statements.
+        object state=stateType.GetMethod("CreateDefault",Type.EmptyTypes).Invoke(null,null);
+        object commands=stateType.GetProperty("Commands").GetValue(state,null);
+        var parser=automation.GetType("System.Management.Automation.Language.Parser",true);
+        var parse=parser.GetMethods(System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.Static)
+            .Single(m=>m.Name=="ParseInput"&&m.GetParameters().Length==3&&
+                m.GetParameters()[0].ParameterType==typeof(string));
+        foreach(string definition in definitions) {
+            object[] args={definition,null,null};
+            object ast=parse.Invoke(null,args);
+            if(!(args[2] is Array)||((Array)args[2]).Length!=0)
+                throw new InvalidDataException("IMMEDIATE_ENGINE_RUNSPACE_PARSE");
+            object end=ast.GetType().GetProperty("EndBlock").GetValue(ast,null);
+            var nodes=((System.Collections.IEnumerable)end.GetType().GetProperty("Statements")
+                .GetValue(end,null)).Cast<object>().ToArray();
+            if(nodes.Length!=1||nodes[0].GetType().FullName!="System.Management.Automation.Language.FunctionDefinitionAst")
+                throw new InvalidDataException("IMMEDIATE_ENGINE_RUNSPACE_DEFINITION");
+            object node=nodes[0];var type=node.GetType();
+            string name=(string)type.GetProperty("Name").GetValue(node,null);
+            object body=type.GetProperty("Body").GetValue(node,null);
+            object extent=body.GetType().GetProperty("Extent").GetValue(body,null);
+            string text=(string)extent.GetType().GetProperty("Text").GetValue(extent,null);
+            if(String.IsNullOrEmpty(text)||text[0]!='{'||text[text.Length-1]!='}')
+                throw new InvalidDataException("IMMEDIATE_ENGINE_RUNSPACE_BODY");
+            // PowerShell function parameter declarations preceding the body
+            // are part of the definition. Use the complete parsed function
+            // body plus a param block synthesized from its exact AST extents.
+            var parameters=(System.Collections.IEnumerable)type.GetProperty("Parameters").GetValue(node,null);
+            string prefix="";
+            if(parameters!=null) {
+                var parts=parameters.Cast<object>().Select(p=>{
+                    object e=p.GetType().GetProperty("Extent").GetValue(p,null);
+                    return (string)e.GetType().GetProperty("Text").GetValue(e,null);
+                }).ToArray();
+                if(parts.Length>0)prefix="param("+String.Join(",",parts)+")\n";
+            }
+            object entry=Activator.CreateInstance(functionType,new object[]{name,prefix+text.Substring(1,text.Length-2)});
+            var add=commands.GetType().GetMethods().Single(m=>m.Name=="Add"&&m.GetParameters().Length==1&&
+                m.GetParameters()[0].ParameterType.IsAssignableFrom(functionType));
+            add.Invoke(commands,new[]{entry});
+        }
+        object created=factory.GetMethod("CreateRunspace",new[]{stateType}).Invoke(null,new[]{state});
+        try {
+            var t=created.GetType();
+            t.GetProperty("ApartmentState").SetValue(created,ApartmentState.STA,null);
+            t.GetProperty("ThreadOptions").SetValue(created,Enum.Parse(threadOptions,"UseCurrentThread"),null);
+            Call(created,"Open",Type.EmptyTypes);
+            runspace=created;
+        } catch {((IDisposable)created).Dispose();throw;}
+    }
+    internal bool IsInitializedOnOwnerThread
+    {
+        get {return !closed&&Thread.CurrentThread.ManagedThreadId==ownerThread&&runspace!=null;}
+    }
+    public void Dispose()
+    {
+        if(Thread.CurrentThread.ManagedThreadId!=ownerThread)
+            throw new InvalidOperationException("IMMEDIATE_ENGINE_RUNSPACE_THREAD");
+        if(closed)return;
+        closed=true;
+        ((IDisposable)runspace).Dispose();
+    }
+}
+
 internal sealed class ViaImmediatePreparedListener : IDisposable
 {
     readonly ViaLocalImmediateActionSequenceGuard sequence=new ViaLocalImmediateActionSequenceGuard();
