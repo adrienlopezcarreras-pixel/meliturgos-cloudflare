@@ -7015,6 +7015,67 @@ function Close-ViaLocalImmediateProducer($Prepared) {
   $Prepared.closed=$true
 }
 
+# Internal attended effect adapter. Only the authenticated host may supply
+# the live peer/scope predicate; it must not be a request-supplied script.
+# The native store-backed producer consumes its effect gate before the one
+# exact Notepad activation. No generic input, retry, restore or implicit grant.
+function Invoke-ViaLocalImmediateProducerEffect($Prepared,$NativeSequence,$NativeRequest,[Func[bool]]$ScopeCurrent) {
+  if ($null -eq $Prepared -or $Prepared.closed -isnot [bool] -or $Prepared.closed -or
+      $Prepared.owner_thread -isnot [int] -or
+      $Prepared.owner_thread -ne [Threading.Thread]::CurrentThread.ManagedThreadId -or
+      $null -eq $ScopeCurrent -or $null -eq $NativeSequence -or $null -eq $NativeRequest -or
+      $Prepared.producer_attempted -ne $true -or $Prepared.producer_terminal_attempted -ne $false -or
+      $null -eq $Prepared.producer_handle -or $null -eq $Prepared.consent_lease -or
+      $Prepared.lease -isnot [IO.FileStream]) { throw 'VIA_IMMEDIATE_EFFECT_ADMISSION_REQUIRED' }
+  if ($Headless -or -not [Environment]::UserInteractive -or
+      [Threading.Thread]::CurrentThread.ApartmentState -ne [Threading.ApartmentState]::STA -or
+      $script:MelExitRequested -or $script:LocalStatusRemoteHalted -ne $false -or -not $ScopeCurrent.Invoke()) {
+    throw 'VIA_IMMEDIATE_EFFECT_SCOPE'
+  }
+  Assert-LocalRemoteAccess
+  $record=$Prepared.binding
+  $bound=Get-ViaLocalImmediateActivationBinding $record.activation_fields ([string]$record.native_nonce)
+  if ($bound.context_sha256 -cne $record.context_sha256 -or $bound.target_sha256 -cne $record.target_sha256 -or
+      $bound.payload_sha256 -cne $record.payload_sha256) { throw 'VIA_IMMEDIATE_EFFECT_BINDING' }
+  $producer=$Prepared.producer_handle
+  $type=$producer.GetType()
+  if ($type.FullName -cne 'ViaLocalActionJournal+ProducerAdmission' -or
+      $NativeSequence.GetType() -ne $type.Assembly.GetType('ViaLocalImmediateActionSequenceGuard',$true) -or
+      $NativeRequest.GetType() -ne $type.Assembly.GetType('ViaLocalImmediateActionRequestV2',$true)) { throw 'VIA_IMMEDIATE_EFFECT_TYPE' }
+  $begin=$type.GetMethod('BeginImmediateEffectAttempt',[Reflection.BindingFlags]'Instance,NonPublic,Public')
+  if ($null -eq $begin) { throw 'VIA_IMMEDIATE_EFFECT_METHOD' }
+  $arguments=New-Object 'object[]' 4
+  $arguments[0]=$NativeSequence;$arguments[1]=$NativeRequest;$arguments[2]=[string[]]@($bound.fields.Values)
+  $arguments[3]=[string]$record.native_nonce
+  for ($i=0;$i -lt $arguments.Length;$i++) {
+    if ($null -ne $arguments[$i]) { $arguments[$i]=$arguments[$i].PSObject.BaseObject }
+  }
+  $started=[long]$begin.Invoke($producer.PSObject.BaseObject,$arguments)
+  # Reobserve the exact target and the original foreground after the journal
+  # and consent checks, not just before admission. Do not refresh preparation.
+  $window=[IntPtr]::new([long]$bound.fields.hwnd)
+  $actual=Get-ViaLocalActivationObservation $window
+  foreach ($name in @('hwnd','pid','thread','session','creation_filetime','image_sha256','title_sha256',
+      'foreground_hwnd','foreground_pid','foreground_thread','foreground_creation_filetime')) {
+    if ([string]$actual[$name] -cne [string]$bound.fields[$name]) { throw 'VIA_IMMEDIATE_EFFECT_TARGET_CHANGED' }
+  }
+  Assert-LocalRemoteAccess
+  $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  if ($script:MelExitRequested -or $script:LocalStatusRemoteHalted -ne $false -or -not $ScopeCurrent.Invoke() -or
+      $now -lt $started -or $now-$started -ge 1000 -or $now -ge [long]$bound.fields.valid_until_unix_ms -or
+      [MelNative]::GetForegroundWindow() -ne [IntPtr]::new([long]$bound.fields.foreground_hwnd) -or
+      [MelNative]::IsIconic($window)) { throw 'VIA_IMMEDIATE_EFFECT_SCOPE_CHANGED' }
+  # The scope predicate can take time or pump an owner STOP. Recheck
+  # the local stop, original foreground and deadline after it returns.
+  $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  if ($script:MelExitRequested -or $script:LocalStatusRemoteHalted -ne $false -or
+      $now -lt $started -or $now-$started -ge 1000 -or $now -ge [long]$bound.fields.valid_until_unix_ms -or
+      [MelNative]::GetForegroundWindow() -ne [IntPtr]::new([long]$bound.fields.foreground_hwnd) -or
+      [MelNative]::IsIconic($window)) { throw 'VIA_IMMEDIATE_EFFECT_TIME_OR_SCOPE' }
+  if (-not [MelNative]::SetForegroundWindow($window)) { throw 'VIA_IMMEDIATE_EFFECT_UNCONFIRMED' }
+  return (Complete-ViaLocalImmediateProducerObservation $Prepared $started)
+}
+
 # Called only by the authenticated original attended producer after its
 # single authorized native effect. Observe the real foreground twice using
 # the existing engine primitive; never execute or fabricate a postcondition.

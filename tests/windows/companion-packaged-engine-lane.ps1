@@ -209,11 +209,34 @@ try {
   # Full marker-to-native adapter in an independent fixture, only in a
   # nonzero Windows session. No real input, peer, signing or owner grant.
   foreach ($name in @('New-ViaLocalPreflightNonce','Get-ViaLocalPreflightState','Seal-ViaLocalImmediatePreflight',
-      'Consume-ViaLocalImmediatePreflight','Enter-ViaLocalImmediatePreparedLane','Get-ViaLocalImmediatePreparedLane','Close-ViaLocalImmediatePreparedLane','New-ViaLocalPendingBinding','Start-ViaLocalImmediateProducerAdmission','Close-ViaLocalImmediateProducer','Get-ViaLocalImmediateTerminalEvidence','Complete-ViaLocalImmediateProducerObservation','Get-ViaLocalImmediateSignedReceipt','Get-ViaLocalImmediateAfterAttestation','Get-ViaLocalImmediateReadyAttestation',
+      'Consume-ViaLocalImmediatePreflight','Enter-ViaLocalImmediatePreparedLane','Get-ViaLocalImmediatePreparedLane','Close-ViaLocalImmediatePreparedLane','New-ViaLocalPendingBinding','Start-ViaLocalImmediateProducerAdmission','Close-ViaLocalImmediateProducer','Get-ViaLocalImmediateTerminalEvidence','Complete-ViaLocalImmediateProducerObservation','Get-ViaLocalImmediateSignedReceipt','Get-ViaLocalImmediateAfterAttestation','Get-ViaLocalImmediateReadyAttestation','Invoke-ViaLocalImmediateProducerEffect',
       'Test-ViaLocalSlotQuarantined','Test-ViaExecutionIntentPending','Save-CommandResult')) {
     $def=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true))
     if ($def.Count -ne 1) { throw "PACKAGED_MARKER_FUNCTION_MISSING:$name" }
     . ([scriptblock]::Create($def[0].Extent.Text))
+  }
+  # Verify the effect entry point refuses absent admission/consent before
+  # even evaluating a live host predicate; never call a real native action.
+  $script:effectScopeCalls=0
+  $effectScope=[Func[bool]]{ $script:effectScopeCalls++; return $false }
+  $effectThread=[Threading.Thread]::CurrentThread.ManagedThreadId
+  $effectFixture=[pscustomobject]@{closed=$false;owner_thread=$effectThread;producer_attempted=$true;producer_terminal_attempted=$false;producer_handle=$v2producer;consent_lease=$null;lease=$lease}
+  foreach ($effectCase in @('no-consent','wrong-thread','closed','not-admitted','terminal-attempted','no-scope')) {
+    $effectFixture.owner_thread=$effectThread;$effectFixture.closed=$false
+    $effectFixture.producer_attempted=$true;$effectFixture.producer_terminal_attempted=$false
+    $effectFixture.consent_lease=$null;$callback=$effectScope
+    if ($effectCase -ne 'no-consent') { $effectFixture.consent_lease=[object]::new() }
+    switch ($effectCase) {
+      'wrong-thread' { $effectFixture.owner_thread=$effectThread+1 }
+      'closed' { $effectFixture.closed=$true }
+      'not-admitted' { $effectFixture.producer_attempted=$false }
+      'terminal-attempted' { $effectFixture.producer_terminal_attempted=$true }
+      'no-scope' { $callback=$null }
+    }
+    $effectDenied=$false
+    try { Invoke-ViaLocalImmediateProducerEffect $effectFixture 'fixture-sequence' 'fixture-request' $callback | Out-Null }
+    catch { if ($_.Exception.Message -cne 'VIA_IMMEDIATE_EFFECT_ADMISSION_REQUIRED') { throw };$effectDenied=$true }
+    Assert-True ($effectDenied -and $script:effectScopeCalls -eq 0 -and -not $lease.SafeFileHandle.IsClosed) ('PACKAGED_EFFECT_VETO_'+$effectCase)
   }
   # Exercise cleanup even when the CI runner has no interactive session.
   # The existing lane contains synthetic evidence only.

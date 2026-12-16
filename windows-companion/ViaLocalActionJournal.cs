@@ -669,6 +669,8 @@ internal sealed class ViaLocalActionJournal
         readonly int ownerThread;
         internal readonly Binding Intent;
         bool terminalAttempted,observedActivationCompleted;
+        bool immediateEffectAttempted;
+        long immediateEffectStarted;
         bool receiptSigningAttempted;
         ViaLocalImmediateActionSequenceGuard signedReceiptSequence;
         long preparedConsentRevision;
@@ -780,6 +782,36 @@ internal sealed class ViaLocalActionJournal
             }
         }
 
+        // Only a real store-backed admission can enter the attended effect.
+        // Consume this gate before any live verification that can fail.
+        // The trusted engine still owns target observation, live peer/STOP
+        // checks and the sole native effect; no action is performed here.
+        internal long BeginImmediateEffectAttempt(ViaLocalImmediateActionSequenceGuard sequence,
+            ViaLocalImmediateActionRequestV2 request,string[] originalFields,string originalNonce)
+        {
+            if(Thread.CurrentThread.ManagedThreadId!=ownerThread||immediateEffectAttempted||terminalAttempted||
+                admittedConsentLease==null||admittedSequence==null||admittedRequest==null||
+                !Object.ReferenceEquals(admittedSequence,sequence)||!Object.ReferenceEquals(admittedRequest,request))
+                throw new InvalidOperationException("IMMEDIATE_V2_EFFECT_ADMISSION_REQUIRED");
+            immediateEffectAttempted=true;
+            RequireAdmittedRequest(request);
+            journal.RequireExistingLane(held);
+            if(journal.NextProducerRevision(held,false)-1!=Intent.Revision)
+                throw new InvalidOperationException("IMMEDIATE_V2_EFFECT_ADMISSION_REVISION");
+            var pair=ViaLocalOnDemandActivation.ParseEngineFields(originalFields,originalNonce);
+            var consent=admittedConsentLease.Consent;
+            long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var bound=ViaLocalOnDemandActivation.CheckPrepared(pair.Item1,pair.Item2,consent,
+                consent.OwnerHash,consent.DeviceHash,admittedConsentLease.CurrentRevision,now,Intent.ContextHash);
+            if(bound.ActionId!=Intent.ActionId||bound.Attempt!=Intent.Attempt||
+                bound.PayloadHash!=Intent.PayloadHash||bound.TargetHash!=Intent.TargetHash||
+                bound.Nonce!=Intent.NativeRequestId||bound.NativeHash!=Intent.NativeHash||
+                bound.EngineHash!=Intent.EngineHash||request.ConsentRevision!=preparedConsentRevision||
+                now<request.IssuedUnixMs)
+                throw new InvalidOperationException("IMMEDIATE_V2_EFFECT_ADMISSION_BINDING");
+            immediateEffectStarted=now;
+            return now;
+        }
         void BeginTerminalAttempt()
         {
             if(System.Threading.Thread.CurrentThread.ManagedThreadId!=ownerThread)
@@ -800,6 +832,7 @@ internal sealed class ViaLocalActionJournal
         }
         internal long Complete(byte[] verifiedTerminalEvidence)
         {
+            if(admittedConsentLease!=null)throw new InvalidOperationException("IMMEDIATE_V2_TYPED_TERMINAL_REQUIRED");
             BeginTerminalAttempt();
             return CommitVerifiedTerminal(verifiedTerminalEvidence);
         }
@@ -815,6 +848,8 @@ internal sealed class ViaLocalActionJournal
             long startedUnixMs,string[] afterFields)
         {
             BeginTerminalAttempt();
+            if(admittedConsentLease!=null&&(!immediateEffectAttempted||immediateEffectStarted<=0||startedUnixMs!=immediateEffectStarted))
+                throw new InvalidOperationException("IMMEDIATE_V2_EFFECT_START_REQUIRED");
             journal.RequireExistingLane(held);
             byte[] evidence=ViaLocalActivationEffect.Build(Intent,originalFields,originalNonce,startedUnixMs,afterFields);
             long revision=CommitVerifiedTerminal(evidence);
