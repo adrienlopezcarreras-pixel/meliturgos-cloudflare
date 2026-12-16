@@ -259,6 +259,33 @@ try {
     } finally {[IO.File]::WriteAllText($config,$savedConfig)}
     Assert-True (@([IO.Directory]::GetFileSystemEntries($cd)).Count -eq 2) 'PACKAGED_HOST_REMOTE_ACCESS_NO_CREATION'
 
+    $appType=$assembly.GetType('MelApp',$true)
+    $stage=$appType.GetMethod('ReadLocalActionProofSetupStage',[Reflection.BindingFlags]'Static,NonPublic,Public')
+    $proofNames=@('via-local-status-public.json','via-local-action-receipt-public.json','via-local-action-attestation-public.json')
+    foreach($case in @('empty','status','receipt','all','orphan','invalid')){
+      try {
+        $count=switch($case){'status'{1};'receipt'{2};'all'{3};default{0}}
+        for($i=0;$i -lt $count;$i++){[IO.File]::WriteAllText((Join-Path $cd $proofNames[$i]),'untrusted-fixture')}
+        if($case -eq 'orphan'){[IO.File]::WriteAllText((Join-Path $cd $proofNames[2]),'untrusted-fixture')}
+        if($case -eq 'invalid'){[void][IO.Directory]::CreateDirectory((Join-Path $cd $proofNames[0]))}
+        $want=switch($case){'empty'{'STATUS_MISSING'};'status'{'RECEIPT_MISSING'};'receipt'{'ATTESTATION_MISSING'};'all'{'PRESENT_UNVERIFIED'};'orphan'{'INCONSISTENT'};'invalid'{'INVALID_PATH'}}
+        $got=$stage.Invoke($null,(Get-ClrArguments ([object[]]@($cd,$configData.computer_id))))
+        Assert-True ($got -ceq $want) ('PACKAGED_LOCAL_PROOF_SETUP_'+$case)
+      } finally {
+        foreach($name in $proofNames){
+          $file=Join-Path $cd $name
+          if([IO.File]::Exists($file)){[IO.File]::Delete($file)}
+          if([IO.Directory]::Exists($file)){[IO.Directory]::Delete($file)}
+        }
+      }
+    }
+    $proofMenu=$appType.GetMethod('BuildLocalActionProofSetupMenu',[Reflection.BindingFlags]'Static,NonPublic,Public').Invoke($null,$null)
+    try {
+      Assert-True ($proofMenu.DropDownItems.Count -eq 4) 'PACKAGED_LOCAL_PROOF_SETUP_MENU'
+      Assert-True (-not $proofMenu.DropDownItems[2].Enabled -and -not $proofMenu.DropDownItems[3].Enabled) 'PACKAGED_LOCAL_PROOF_SETUP_NO_STARTUP_PROVISION'
+    } finally {$proofMenu.Dispose()}
+    Assert-True (@([IO.Directory]::GetFileSystemEntries($cd)).Count -eq 2) 'PACKAGED_LOCAL_PROOF_SETUP_NO_CREATION'
+
   } finally { $rh.Dispose() }
 
 } finally { [IO.Directory]::Delete($cd,$true) }
