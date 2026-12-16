@@ -73,6 +73,23 @@ $assembly=[Reflection.Assembly]::Load([IO.File]::ReadAllBytes($exe))
 $journalType=$assembly.GetType('ViaLocalActionJournal',$true)
 $bindingType=$assembly.GetType('ViaLocalActionJournal+Binding',$true)
 $queryType=$assembly.GetType('ViaLocalActionReceiptContract+Query',$true)
+# Qualify initialization with the real packaged source, not a synthetic
+# function set. No script startup or body invocation is authorized here.
+$runspaceType=$assembly.GetType('ViaImmediateNativeEngineRunspace',$true)
+$engineDigest=(Get-FileHash -LiteralPath $engine -Algorithm SHA256).Hash.ToLowerInvariant()
+$nativeRunspace=$null
+try {
+  Assert-True ([Threading.Thread]::CurrentThread.ApartmentState -eq [Threading.ApartmentState]::STA) 'PACKAGED_NATIVE_RUNSPACE_STA'
+  $nativeRunspace=New-Internal $runspaceType ([object[]]@($engine,$engineDigest))
+  $ownerProperty=$runspaceType.GetProperty('IsInitializedOnOwnerThread',$flags)
+  Assert-True ($null -ne $ownerProperty -and $ownerProperty.GetValue($nativeRunspace,$null) -eq $true) 'PACKAGED_NATIVE_RUNSPACE_REAL_SOURCE'
+  $codecMethod=Get-MethodExact $runspaceType 'VerifyDormantBindingCodec'
+  $null=$codecMethod.Invoke($nativeRunspace.PSObject.BaseObject,$null)
+  Assert-True ($ownerProperty.GetValue($nativeRunspace,$null) -eq $true) 'PACKAGED_NATIVE_RUNSPACE_REAL_CODEC'
+} finally {
+  if ($null -ne $nativeRunspace) { $nativeRunspace.Dispose() }
+}
+Assert-True ($ownerProperty.GetValue($nativeRunspace,$null) -eq $false) 'PACKAGED_NATIVE_RUNSPACE_DISPOSED'
 # Extract only the existing lock-acquisition function from the staged engine.
 # Never dot-source or launch the complete production script or EXE.
 $tokens=$null
