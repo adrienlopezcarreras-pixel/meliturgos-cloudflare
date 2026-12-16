@@ -17,6 +17,7 @@ on:
       - 'tests/windows/companion-ollama-http-cancel-smoke.ps1'
       - 'tests/windows/companion-system-exec-liveness-smoke.ps1'
       - 'tests/windows/companion-execution-cycle-retry.ps1'
+      - 'tests/windows/companion-immediate-host-revision-smoke.ps1'
       - 'windows-companion/ViaLocalExecutionFence.cs'
       - 'tests/windows/companion-local-slot-quarantine.ps1'
       - 'tests/windows/companion-local-execution-fence-smoke.cs'
@@ -86,6 +87,13 @@ jobs:
               }
             }
           }
+
+      - name: Verify early immediate host revision refusal in both engine copies
+        if: steps.scope.outputs.runtime == 'true'
+        shell: powershell
+        run: |
+          & ./tests/windows/companion-immediate-host-revision-smoke.ps1 -Engine assets/MEL-Computer-Companion.ps1
+          & ./tests/windows/companion-immediate-host-revision-smoke.ps1 -Engine dist/MEL-Computer-Companion.ps1
 
       - name: Qualify native execution-cycle contention retry before queue admission
         if: steps.scope.outputs.runtime == 'true'
