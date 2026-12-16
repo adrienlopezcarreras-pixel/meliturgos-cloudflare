@@ -298,16 +298,26 @@ object MelVoicePlayer {
             else -> "fr-FR"
         }
         val startedAt = System.currentTimeMillis()
-        val tts = ensureSystemFrench(context.applicationContext)
+        // Reserve ownership before initialization can block. STOP or another
+        // reply may arrive while Android binds the persistent TTS service.
+        val myGeneration = synchronized(lock) {
+            stopLocked()
+            playbackGeneration += 1L
+            playbackGeneration
+        }
+        val tts = try {
+            ensureSystemFrench(context.applicationContext)
+        } catch (error: Throwable) {
+            if (playbackGeneration != myGeneration) throw MelPlaybackInterruptedException()
+            throw error
+        }
         val main = Handler(Looper.getMainLooper())
         val maxChunk = (TextToSpeech.getMaxSpeechInputLength() - 128).coerceIn(800, 2800)
         val chunks = splitForTts(text, maxChunk)
 
-        val myGeneration = synchronized(lock) {
-            stopLocked()
-            playbackGeneration += 1L
+        synchronized(lock) {
+            if (playbackGeneration != myGeneration) throw MelPlaybackInterruptedException()
             activeTts = tts
-            playbackGeneration
         }
 
         try {
