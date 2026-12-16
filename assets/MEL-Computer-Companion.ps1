@@ -6662,6 +6662,58 @@ function Seal-ViaLocalImmediatePreflight([System.Collections.IDictionary]$Fields
   $state.binding=$binding
   return [pscustomobject]@{native_nonce=$NativeNonce;payload_sha256=$binding.payload_sha256;target_sha256=$binding.target_sha256;context_sha256=$binding.context_sha256}
 }
+# Local attended host only: acquire the existing engine lane before BEFORE.
+# The same original FileStream is transferred to the pending producer at TRY_ONCE.
+# This is not a listener registration, grant, journal provisioning or action.
+function Enter-ViaLocalImmediatePreparedLane([string]$NativeNonce,[string]$ExpectedContextHash) {
+  $state=Get-ViaLocalPreflightState $NativeNonce
+  if ($null -eq $state.binding -or $state.binding.context_sha256 -cne $ExpectedContextHash -or
+      $state.ready_attempted -or $null -ne $state.retained_lane) { throw 'VIA_IMMEDIATE_RETAINED_LANE_STATE' }
+  if ((Test-ViaLocalSlotQuarantined) -or (Test-ViaExecutionIntentPending)) { throw 'VIA_IMMEDIATE_RETAINED_LANE_PENDING' }
+  $lease=Enter-ViaExecutionCycle
+  if ($null -eq $lease) { throw 'VIA_LOCAL_BINDING_LANE_BUSY' }
+  $handedOff=$false
+  try {
+    $current=Get-ViaLocalPreflightState $NativeNonce
+    if (-not [object]::ReferenceEquals($state,$current) -or (Test-ViaLocalSlotQuarantined) -or
+        (Test-ViaExecutionIntentPending)) { throw 'VIA_IMMEDIATE_RETAINED_LANE_PENDING' }
+    $retained=[pscustomobject]@{lease=$lease;owner_thread=[Threading.Thread]::CurrentThread.ManagedThreadId;nonce=$NativeNonce;context=$ExpectedContextHash;closed=$false;transferred=$false}
+    $state.retained_lane=$retained
+    $handedOff=$true
+    return $retained
+  } finally { if (-not $handedOff) { $lease.Dispose() } }
+}
+
+function Get-ViaLocalImmediatePreparedLane($Retained,[string]$NativeNonce,[string]$ExpectedContextHash) {
+  $state=Get-ViaLocalPreflightState $NativeNonce
+  if ($null -eq $Retained -or -not [object]::ReferenceEquals($state.retained_lane,$Retained) -or
+      $Retained.closed -isnot [bool] -or $Retained.closed -or $Retained.transferred -isnot [bool] -or $Retained.transferred -or
+      $Retained.owner_thread -isnot [int] -or $Retained.owner_thread -ne [Threading.Thread]::CurrentThread.ManagedThreadId -or
+      $Retained.nonce -cne $NativeNonce -or $Retained.context -cne $ExpectedContextHash -or
+      $null -eq $state.binding -or $state.binding.context_sha256 -cne $ExpectedContextHash -or
+      $Retained.lease -isnot [IO.FileStream]) { throw 'VIA_IMMEDIATE_RETAINED_LANE_STATE' }
+  $lease=$Retained.lease
+  if (-not $lease.CanRead -or -not $lease.CanWrite -or $lease.SafeFileHandle.IsClosed -or $lease.SafeFileHandle.IsInvalid -or
+      -not [string]::Equals([IO.Path]::GetFullPath($lease.Name),[IO.Path]::GetFullPath($script:ResultJournal+'.lane-lock'),[StringComparison]::OrdinalIgnoreCase)) { throw 'VIA_IMMEDIATE_RETAINED_LANE_HANDLE' }
+  return $Retained
+}
+
+# On failed BEFORE or pre-admission refusal, invalidate the preflight and
+# release only its original lane. A transferred handle belongs to Prepared.
+function Close-ViaLocalImmediatePreparedLane($Retained) {
+  if ($null -eq $Retained -or $Retained.owner_thread -isnot [int] -or
+      $Retained.owner_thread -ne [Threading.Thread]::CurrentThread.ManagedThreadId -or
+      $Retained.closed -isnot [bool] -or $Retained.transferred -isnot [bool]) { throw 'VIA_IMMEDIATE_RETAINED_LANE_CLOSE' }
+  if ($Retained.closed) { return }
+  if ($Retained.transferred -or $Retained.lease -isnot [IO.FileStream]) { throw 'VIA_IMMEDIATE_RETAINED_LANE_CLOSE' }
+  $Retained.lease.Dispose()
+  $Retained.lease=$null
+  $Retained.closed=$true
+  if ($null -ne $script:ViaLocalPreflight -and [object]::ReferenceEquals($script:ViaLocalPreflight.retained_lane,$Retained)) {
+    $script:ViaLocalPreflight=$null
+  }
+}
+
 # Internal BEFORE handoff: the existing sealed preflight, not request-supplied
 # fields, is the source of the signed READY. The authenticated host must
 # independently verify live peer, consent, target, binary pins and STOP.
@@ -6671,6 +6723,7 @@ function Get-ViaLocalImmediateReadyAttestation([string]$NativeNonce,$NativeSeque
     [string]$ReceiptX,[string]$ReceiptY,[string]$StatusX,[string]$StatusY) {
   $state=Get-ViaLocalPreflightState $NativeNonce
   if ($null -eq $state.binding -or $state.ready_attempted -isnot [bool] -or $state.ready_attempted) { throw 'VIA_IMMEDIATE_READY_STATE' }
+  if ($null -ne $state.retained_lane) { $null=Get-ViaLocalImmediatePreparedLane $state.retained_lane $NativeNonce $state.binding.context_sha256 }
   $state.ready_attempted=$true
   try {
     if ($null -eq $NativeSequence -or $null -eq $NativeRequest) { throw 'VIA_IMMEDIATE_READY_ARGUMENT' }
@@ -6696,16 +6749,22 @@ function Get-ViaLocalImmediateReadyAttestation([string]$NativeNonce,$NativeSeque
     }
     $frame=$sign.Invoke($NativeSequence.PSObject.BaseObject,$arguments)
     if ($frame -isnot [byte[]] -or $frame.Length -le 1 -or $frame.Length -gt 6144 -or $frame[$frame.Length-1] -ne 10) { throw 'VIA_IMMEDIATE_READY_FRAME' }
+    $state.ready_completed=$true
     return ,$frame
   } catch {
-    # Never reuse a preflight after an uncertain or rejected signing attempt.
-    $script:ViaLocalPreflight=$null
+    # Retain ownership until explicit cleanup; a failed READY cannot transfer.
+    $state.ready_completed=$false
+    if ($null -eq $state.retained_lane) { $script:ViaLocalPreflight=$null }
     throw
   }
 }
 
-function Consume-ViaLocalImmediatePreflight([System.Collections.IDictionary]$Fields,[string]$NativeNonce,[string]$ExpectedContextHash) {
+function Consume-ViaLocalImmediatePreflight([System.Collections.IDictionary]$Fields,[string]$NativeNonce,[string]$ExpectedContextHash,$RetainedLane=$null) {
   $state=Get-ViaLocalPreflightState $NativeNonce
+  if ($null -ne $state.retained_lane -or $null -ne $RetainedLane) {
+    $null=Get-ViaLocalImmediatePreparedLane $RetainedLane $NativeNonce $ExpectedContextHash
+    if ($state.ready_completed -ne $true) { throw 'VIA_IMMEDIATE_RETAINED_READY_REQUIRED' }
+  }
   if ($null -eq $state.binding) { throw 'VIA_LOCAL_PREFLIGHT_NOT_SEALED' }
   $binding=Get-ViaLocalImmediateActivationBinding $Fields $NativeNonce
   $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
@@ -6722,10 +6781,10 @@ function Consume-ViaLocalImmediatePreflight([System.Collections.IDictionary]$Fie
 $script:ViaLocalPreflight=$null
 function New-ViaLocalPreflightNonce {
   $prior=$script:ViaLocalPreflight
-  if ($null -ne $prior -and $prior.clock.ElapsedMilliseconds -lt 5000) { throw 'VIA_LOCAL_PREFLIGHT_BUSY' }
+  if ($null -ne $prior -and ($null -ne $prior.retained_lane -or $prior.clock.ElapsedMilliseconds -lt 5000)) { throw 'VIA_LOCAL_PREFLIGHT_BUSY' }
   $script:ViaLocalPreflight=$null
   $nonce=[Guid]::NewGuid().ToString('N')
-  $script:ViaLocalPreflight=[pscustomobject]@{nonce=$nonce;clock=[Diagnostics.Stopwatch]::StartNew();binding=$null;ready_attempted=$false}
+  $script:ViaLocalPreflight=[pscustomobject]@{nonce=$nonce;clock=[Diagnostics.Stopwatch]::StartNew();binding=$null;ready_attempted=$false;ready_completed=$false;retained_lane=$null}
   return $nonce
 }
 function Get-ViaLocalPreflightState([string]$NativeNonce) {
@@ -6768,14 +6827,22 @@ function Consume-ViaLocalPreflight([System.Collections.IDictionary]$Fields,[stri
 # the peer and recheck STOP/consent/slot/target before any native side effect.
 # This function owns the actual shared lane lock; caller owns the returned
 # live handle, and must dispose it on every exit. The marker survives disposal.
-function New-ViaLocalPendingBinding([System.Collections.IDictionary]$Fields,[string]$NativeNonce,[string]$ExpectedContextHash,[switch]$Immediate) {
+function New-ViaLocalPendingBinding([System.Collections.IDictionary]$Fields,[string]$NativeNonce,[string]$ExpectedContextHash,[switch]$Immediate,$RetainedLane=$null) {
   if ($null -eq $Fields -or [string]::IsNullOrWhiteSpace($ComputerId)) { throw 'VIA_LOCAL_BINDING_ARGUMENT' }
   # Use the same fixed local directory and file names as the existing engine.
   if (Test-ViaLocalSlotQuarantined) { throw 'VIA_LOCAL_BINDING_QUARANTINED' }
   $directory=[IO.Path]::GetFullPath($MelDir)
   if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($script:ResultJournal)) -ine $directory -or
       $script:SignedReceiptJournal -cne ($script:ResultJournal+'.signed')) { throw 'VIA_LOCAL_BINDING_JOURNAL_PATH' }
-  $lease=Enter-ViaExecutionCycle
+  if ($null -ne $RetainedLane) {
+    if (-not $Immediate) { throw 'VIA_IMMEDIATE_RETAINED_LANE_STATE' }
+    $null=Get-ViaLocalImmediatePreparedLane $RetainedLane $NativeNonce $ExpectedContextHash
+    if ((Get-ViaLocalPreflightState $NativeNonce).ready_completed -ne $true) { throw 'VIA_IMMEDIATE_RETAINED_READY_REQUIRED' }
+    $lease=$RetainedLane.lease
+  } else {
+    if ($Immediate -and $null -ne (Get-ViaLocalPreflightState $NativeNonce).retained_lane) { throw 'VIA_IMMEDIATE_RETAINED_LANE_STATE' }
+    $lease=Enter-ViaExecutionCycle
+  }
   if ($null -eq $lease) { throw 'VIA_LOCAL_BINDING_LANE_BUSY' }
   $handedOff=$false
   try {
@@ -6794,7 +6861,7 @@ function New-ViaLocalPendingBinding([System.Collections.IDictionary]$Fields,[str
     $session=[Diagnostics.Process]::GetCurrentProcess()
     try { $engineSession=$session.SessionId } finally { $session.Dispose() }
     if ($engineSession -le 0 -or [string]$Fields['session'] -cne $engineSession.ToString([Globalization.CultureInfo]::InvariantCulture)) { throw 'VIA_LOCAL_BINDING_SESSION' }
-    $binding=if ($Immediate) { Consume-ViaLocalImmediatePreflight $Fields $NativeNonce $ExpectedContextHash }
+    $binding=if ($Immediate) { Consume-ViaLocalImmediatePreflight $Fields $NativeNonce $ExpectedContextHash $RetainedLane }
       else { Consume-ViaLocalPreflight $Fields $NativeNonce $ExpectedContextHash }
     $nonce=$NativeNonce
     $record=[ordered]@{
@@ -6825,9 +6892,19 @@ function New-ViaLocalPendingBinding([System.Collections.IDictionary]$Fields,[str
       if ($stream.Length -ne $cipher.Length -or $saved -cne $expected) { throw 'VIA_LOCAL_BINDING_MARKER_MISMATCH' }
     } finally { $stream.Dispose() }
     $result=[pscustomobject]@{lease=$lease;binding=$record;producer_attempted=$false;producer_terminal_attempted=$false;producer_handle=$null;consent_lease=$null;owner_thread=[Threading.Thread]::CurrentThread.ManagedThreadId;closed=$false}
+    if ($null -ne $RetainedLane) {
+      $RetainedLane.transferred=$true
+      $RetainedLane.lease=$null
+      $RetainedLane.closed=$true
+    }
     $handedOff=$true
     return $result
-  } finally { if (-not $handedOff) { $lease.Dispose() } }
+  } finally {
+    if (-not $handedOff) {
+      if ($null -ne $RetainedLane) { Close-ViaLocalImmediatePreparedLane $RetainedLane }
+      else { $lease.Dispose() }
+    }
+  }
 }
 
 # Internal adapter only. The caller must be the authenticated local producer,
