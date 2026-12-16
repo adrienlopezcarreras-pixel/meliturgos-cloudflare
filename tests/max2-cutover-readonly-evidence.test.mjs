@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {readMax2CutoverEvidence,ACTIVE_MISSION_SQL} from '../scripts/read-max2-cutover-evidence.mjs';
 const sha='a'.repeat(40),version='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const base={accountId:'a'.repeat(32),apiToken:'fixture',databaseId:version};
-function transport({phase='SHARED_READY',writes=0,changed=false,absent=false,ownerChanged=false,paused=false,approvedSha=sha,uninitialized=false,receiptCount=0,partialSchema=false,stateChanged=false,openCount=0,unresolvedCount=0,activeMissionRows=[],missionChanged=false,missionPayloadChanged=false,leaseState='ACTIVE',leaseExpiry=200000,maintenanceState='CLEAR',maintenanceExpiry=300000,budgetState='OBSERVED',budgetRow={day:'2026-12-05',neurons:100,calls:2,refused:0},workerCap=null,workerCapType='plain_text',checkpointState='ABSENT',checkpointRow={status:'STARTED',metadata_json:JSON.stringify({job_id:'job-1',step:'IMPLEMENT',status:'STARTED',started_at:90000,attempts:2}),last_seen:90001},runtimeChanged=false}={}){
+function transport({phase='SHARED_READY',writes=0,changed=false,absent=false,ownerChanged=false,paused=false,approvedSha=sha,uninitialized=false,receiptCount=0,partialSchema=false,stateChanged=false,openCount=0,unresolvedCount=0,activeMissionRows=[],missionChanged=false,missionPayloadChanged=false,leaseState='ACTIVE',leaseExpiry=200000,maintenanceState='CLEAR',maintenanceRawStatus=null,maintenanceExpiry=300000,budgetState='OBSERVED',budgetRow={day:'2026-12-05',neurons:100,calls:2,refused:0},workerCap=null,workerCapType='plain_text',checkpointState='ABSENT',checkpointRow={status:'STARTED',metadata_json:JSON.stringify({job_id:'job-1',step:'IMPLEMENT',status:'STARTED',started_at:90000,attempts:2}),last_seen:90001},runtimeChanged=false}={}){
  let versionReads=0,stateReads=0,ownerReads=0,missionReads=0,leaseReads=0,maintenanceReads=0,budgetReads=0,checkpointReads=0;
  return async(url,init)=>{
   if(url.endsWith('/deployments')){assert.equal(init.method,'GET');versionReads++;return Response.json({success:true,result:{deployments:[{versions:[{version_id:changed&&versionReads>2?'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb':version,percentage:100}]}]}});}
@@ -17,7 +17,7 @@ function transport({phase='SHARED_READY',writes=0,changed=false,absent=false,own
   else if(sql.includes('WITH control')){ownerReads++;rows=[{pause_class:paused?'OWNER_CONTROL':'RUNNING',paused:paused?1:0,max_autonomy:paused?0:1,max_remembered:1,owner_control_version:ownerChanged&&ownerReads>1?2:1,control_version:1,launch_approved_sha:approvedSha}];}
   else if(sql.includes('FROM dev_jobs WHERE id=(')){missionReads++;rows=activeMissionRows.length&&missionReads>1&&missionChanged?[{...activeMissionRows[0],updated_at:activeMissionRows[0].updated_at+1}]:activeMissionRows.length&&missionReads>1&&missionPayloadChanged?[{...activeMissionRows[0],result_json:'{\"payload_changed\":true}'}]:activeMissionRows;}
   else if(sql.includes("bridge_id='runtime-lease:autonomy-heartbeat'")){leaseReads++;rows=leaseState==='ABSENT'?[]:[{status:leaseState==='RELEASED'?'RELEASED':'LEASED:fixture',last_seen:runtimeChanged&&leaseReads>1?leaseExpiry+1:leaseExpiry,observed_now:100000}];}
-  else if(sql.includes("bridge_id='mel-global-maintenance-fence'")){maintenanceReads++;const state=runtimeChanged&&maintenanceReads>1?'IN_PROGRESS':maintenanceState;rows=state==='CLEAR'? [{status:'RUNNING',metadata_json:'{}',observed_now:100000}]:state==='UNVERIFIED'?[{status:'PAUSED',metadata_json:'{}',observed_now:100000}]:[{status:'PAUSED',metadata_json:JSON.stringify({lease_id:'fixture',expires_at:maintenanceExpiry}),observed_now:100000}];}
+  else if(sql.includes("bridge_id='mel-global-maintenance-fence'")){maintenanceReads++;const state=runtimeChanged&&maintenanceReads>1?'IN_PROGRESS':maintenanceState;rows=maintenanceRawStatus!==null?[{status:maintenanceRawStatus,metadata_json:JSON.stringify({lease_id:'fixture',expires_at:maintenanceExpiry}),observed_now:100000}]:state==='CLEAR'? [{status:'RUNNING',metadata_json:'{}',observed_now:100000}]:state==='UNVERIFIED'?[{status:'PAUSED',metadata_json:'{}',observed_now:100000}]:[{status:'PAUSED',metadata_json:JSON.stringify({lease_id:'fixture',expires_at:maintenanceExpiry}),observed_now:100000}];}
   else if(sql.includes("name='mel_ai_neuron_budget'")){rows=budgetState==='SCHEMA_ABSENT'?[]:[{name:'mel_ai_neuron_budget'}];}
   else if(sql.includes("bridge_id='runtime-checkpoint:autonomy'")){checkpointReads++;rows=checkpointState==='ABSENT'?[]:[{...checkpointRow,...(runtimeChanged&&checkpointReads>1?{last_seen:checkpointRow.last_seen+1}:{})}];}
   else if(sql.includes('FROM mel_ai_neuron_budget WHERE day=')){budgetReads++;rows=budgetState==='NO_ROW'?[]:[{...budgetRow,...(runtimeChanged&&budgetReads>1?{neurons:budgetRow.neurons+1}:{})}];}
@@ -359,4 +359,13 @@ test('missing dedicated credential retains an explicit failed observation withou
  assert.match(branch,/exit 1/);
  assert.doesNotMatch(branch,/node scripts\/read-max2-cutover-evidence/);
  assert.match(w,/if: always\(\)/);
+});
+
+ test('MAX2 read-only maintenance evidence normalizes persisted case and rejects unknown states',async()=>{
+ for(const [status,expected] of [['paused','IN_PROGRESS'],['PaUsEd','IN_PROGRESS'],['running','CLEAR'],['UNKNOWN','UNVERIFIED'],['','UNVERIFIED']]){
+  const p=await readMax2CutoverEvidence({...base,executionPolicy:'LOCAL_ONLY',fetchImpl:transport({maintenanceRawStatus:status})});
+  assert.equal(p.ok,true,status);assert.equal(p.runtime_state.maintenance.state,expected,status);
+  assert.equal(p.policy_views.local_only.blockers.includes('MAINTENANCE_FENCE_NOT_CLEAR'),expected!=='CLEAR',status);
+  assert.equal(p.activation_authorized,false);
+ }
 });
