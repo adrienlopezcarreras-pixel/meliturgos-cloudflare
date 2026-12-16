@@ -4,15 +4,17 @@ import {readFileSync} from 'node:fs';
 import {readMax2CutoverEvidence,ACTIVE_MISSION_SQL} from '../scripts/read-max2-cutover-evidence.mjs';
 const sha='a'.repeat(40),version='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const base={accountId:'a'.repeat(32),apiToken:'fixture',databaseId:version};
-function transport({phase='SHARED_READY',writes=0,changed=false,absent=false,ownerChanged=false,paused=false,approvedSha=sha,uninitialized=false,receiptCount=0,partialSchema=false,stateChanged=false,openCount=0,unresolvedCount=0,activeMissionRows=[],missionChanged=false,missionPayloadChanged=false,leaseState='ACTIVE',leaseExpiry=200000,maintenanceState='CLEAR',maintenanceRawStatus=null,maintenanceExpiry=300000,budgetState='OBSERVED',budgetRow={day:'2026-12-05',neurons:100,calls:2,refused:0},workerCap=null,workerCapType='plain_text',checkpointState='ABSENT',checkpointRow={status:'STARTED',metadata_json:JSON.stringify({job_id:'job-1',step:'IMPLEMENT',status:'STARTED',started_at:90000,attempts:2}),last_seen:90001},runtimeChanged=false}={}){
- let versionReads=0,stateReads=0,ownerReads=0,missionReads=0,leaseReads=0,maintenanceReads=0,budgetReads=0,checkpointReads=0;
+function transport({phase='SHARED_READY',writes=0,changed=false,absent=false,ownerChanged=false,paused=false,approvedSha=sha,uninitialized=false,receiptCount=0,partialSchema=false,stateChanged=false,openCount=0,unresolvedCount=0,activeMissionRows=[],missionChanged=false,missionPayloadChanged=false,leaseState='ACTIVE',leaseExpiry=200000,maintenanceState='CLEAR',maintenanceRawStatus=null,maintenanceExpiry=300000,budgetState='OBSERVED',budgetRow={day:'2026-12-05',neurons:100,calls:2,refused:0},workerCap=null,workerCapType='plain_text',checkpointState='ABSENT',checkpointRow={status:'STARTED',metadata_json:JSON.stringify({job_id:'job-1',step:'IMPLEMENT',status:'STARTED',started_at:90000,attempts:2}),last_seen:90001},runtimeChanged=false,receiptSlotRows=[],receiptSlotTable=true,receiptSlotsChanged=false}={}){
+ let versionReads=0,stateReads=0,ownerReads=0,missionReads=0,leaseReads=0,maintenanceReads=0,budgetReads=0,checkpointReads=0,slotReads=0;
  return async(url,init)=>{
   if(url.endsWith('/deployments')){assert.equal(init.method,'GET');versionReads++;return Response.json({success:true,result:{deployments:[{versions:[{version_id:changed&&versionReads>2?'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb':version,percentage:100}]}]}});}
   if(url.endsWith('/launch-readiness')){assert.equal(init.method,'GET');return Response.json({ok:true,status:'NO_GO',candidate_sha:sha,proof_source:'internal-exact-sha-cache'});}
   if(url.endsWith('/versions/'+version)){assert.equal(init.method,'GET');return Response.json({success:true,result:{id:version,resources:{bindings:workerCap===null?[]:[{name:'MEL_AI_DAILY_NEURON_CAP',type:workerCapType,text:String(workerCap)}]}}});}
   assert.ok(url.endsWith('/query'));const {sql}=JSON.parse(init.body);assert.match(sql,/^(SELECT|WITH control)/);
   let rows;
-  if(sql.includes('sqlite_master')&&!sql.includes("name='mel_ai_neuron_budget'"))rows=absent?[]:partialSchema?[{name:'mel_neuron_meter_cutover'}]:[{name:'mel_neuron_legacy_inflight'},{name:'mel_neuron_meter_cutover'}];
+  if(sql.includes("name='mel_sovereignty_runtime_state'"))rows=receiptSlotTable?[{name:'mel_sovereignty_runtime_state'}]:[];
+  else if(sql.includes('FROM mel_sovereignty_runtime_state WHERE id IN')){slotReads++;rows=receiptSlotsChanged&&slotReads>1?[]:receiptSlotRows;}
+  else if(sql.includes('sqlite_master')&&!sql.includes("name='mel_ai_neuron_budget'"))rows=absent?[]:partialSchema?[{name:'mel_neuron_meter_cutover'}]:[{name:'mel_neuron_legacy_inflight'},{name:'mel_neuron_meter_cutover'}];
   else if(sql.includes('AS receipt_count'))rows=[{receipt_count:receiptCount}];
   else if(sql.includes('WITH control')){ownerReads++;rows=[{pause_class:paused?'OWNER_CONTROL':'RUNNING',paused:paused?1:0,max_autonomy:paused?0:1,max_remembered:1,owner_control_version:ownerChanged&&ownerReads>1?2:1,control_version:1,launch_approved_sha:approvedSha}];}
   else if(sql.includes('FROM dev_jobs WHERE id=(')){missionReads++;rows=activeMissionRows.length&&missionReads>1&&missionChanged?[{...activeMissionRows[0],updated_at:activeMissionRows[0].updated_at+1}]:activeMissionRows.length&&missionReads>1&&missionPayloadChanged?[{...activeMissionRows[0],result_json:'{\"payload_changed\":true}'}]:activeMissionRows;}
@@ -368,4 +370,18 @@ test('missing dedicated credential retains an explicit failed observation withou
   assert.equal(p.policy_views.local_only.blockers.includes('MAINTENANCE_FENCE_NOT_CLEAR'),expected!=='CLEAR',status);
   assert.equal(p.activation_authorized,false);
  }
+});
+
+test('MAX2 read-only receipt slots identify occupied authority without exporting raw data',async()=>{
+ const rows=[{id:'companion-ai-prevalidation:remote-receipt',state:'PREPARED',dispatch_phase:'DISPATCHING',deadline_state:'EXPIRED',private:'NEVER_EXPORT_ME'}];
+ const p=await readMax2CutoverEvidence({...base,executionPolicy:'LOCAL_ONLY',fetchImpl:transport({receiptSlotRows:rows})});
+ assert.equal(p.ok,true);assert.equal(p.rows_written,0);
+ assert.deepEqual(p.receipt_slot_observation.slots.find(x=>x.authority==='ai'),{authority:'ai',state:'PREPARED',dispatch_phase:'DISPATCHING',deadline_state:'EXPIRED'});
+ assert.doesNotMatch(JSON.stringify(p),/NEVER_EXPORT_ME/);
+ const changing=await readMax2CutoverEvidence({...base,executionPolicy:'LOCAL_ONLY',fetchImpl:transport({receiptSlotRows:rows,receiptSlotsChanged:true})});
+ assert.deepEqual(changing.receipt_slot_observation,{state:'CHANGED_DURING_OBSERVATION',slots:[]});
+ const absent=await readMax2CutoverEvidence({...base,fetchImpl:transport({receiptSlotTable:false})});
+ assert.deepEqual(absent.receipt_slot_observation,{state:'SCHEMA_ABSENT',slots:[]});
+ const invalid=await readMax2CutoverEvidence({...base,fetchImpl:transport({receiptSlotRows:[{...rows[0],state:'UNEXPECTED'}]})});
+ assert.equal(invalid.ok,false);assert.equal(invalid.code,'MAX2_RECEIPT_SLOT_EVIDENCE_INVALID');
 });
