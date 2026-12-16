@@ -5636,7 +5636,7 @@ internal sealed class ViaLocalStatusIpc : IDisposable
         var snapshot=(string[])fields.Clone();
         var pair=ViaLocalOnDemandActivation.ParseEngineFields(snapshot,nonce);
         var bound=ViaLocalOnDemandActivation.Build(pair.Item1,pair.Item2);
-        if(!retained()||stop.WaitOne(0)||journal.NextRevision(heldLane)-1<expectedLastRevision)
+        if(expectedLastRevision<0||!retained()||stop.WaitOne(0)||journal.NextRevision(heldLane)-1!=expectedLastRevision)
             throw new InvalidOperationException("IMMEDIATE_PREPARATION_ENDPOINT_JOURNAL");
         long revision;
         var consent=ViaLocalImmediateConsentStore.ReadCurrent(directory,device,bound.ActionId,bound.PayloadHash,
