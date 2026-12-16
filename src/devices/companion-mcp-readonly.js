@@ -488,7 +488,17 @@ export async function handleCompanionMcp(request, deps) {
             { type: "image", data: image_base64, mimeType: image_mime_type }
           ] }));
         } catch (error) {
-          return toolError(id, /^[A-Z0-9_]{1,100}$/.test(String(error?.code || "")) ? error.code : "COMPANION_OBSERVE_FAILED");
+          const code = /^[A-Z0-9_]{1,100}$/.test(String(error?.code || "")) ? error.code : "COMPANION_OBSERVE_FAILED";
+          if (code === "COMPANION_SCREENSHOT_SENSITIVE_CONTENT") {
+            return response(result(id, {
+              isError: true,
+              content: [
+                { type: "text", text: code },
+                { type: "text", text: "Protected content detected. No screenshot was returned. Complete any credential operation locally before resuming on an ordinary page." }
+              ]
+            }));
+          }
+          return toolError(id, code);
         }
       }
       if (name === ACT_TOOL.name) {
