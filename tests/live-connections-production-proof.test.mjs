@@ -22,11 +22,11 @@ function proofBash(){
 }
 
 
-test('live connection proof accepts a healthy Pipedream Google Calendar fallback without masking Tasks',async()=>{
+test('live connection proof requires a live Pipedream Google Calendar fallback without masking Tasks',async()=>{
   const source=await readWorkflow();
   assert.match(source,/GOOGLE_CALENDAR_OK=0/);
   assert.match(source,/has_pd_app google_calendar/);
-  assert.match(source,/google_calendar: \{"ok":true,"provider":"pipedream","app":"google_calendar","linked_account":true\}/);
+  assert.match(source,/google_calendar: \{"ok":true,"provider":"pipedream","app":"google_calendar","linked_account":true,"live_read_action":true\}/);
   assert.match(source,/GOOGLE_TASKS_OK=0/);
   assert.match(source,/has_pd_app google_tasks/);
   assert.match(source,/if \[ "\$\{GOOGLE_TASKS_OK\}" != "1" \]; then FAILURES=\$\(\(FAILURES\+1\)\); fi/);
@@ -85,7 +85,7 @@ test('live connection proof uses exact-SHA immutable proof auth and never mutate
   assert.match(source,/mutation_scope:'read_only_parallel_proof_auth'/);
 });
 
-test('Yahoo/Ymail production proof uses Pipedream account health without direct IMAP probing',async()=>{
+test('Yahoo/Ymail production proof does not certify mere IMAP account presence',async()=>{
   const source=await readWorkflow();
   assert.doesNotMatch(source,/probe yahoo_imap \/api\/gen2\/connections\/yahoo-imap\/test/);
   assert.match(source,/has_pd_app imap/);
@@ -230,5 +230,31 @@ test('artifact keeps linked fallback separate from actual native OAuth proof',as
       for(const [v,name] of names)assert.equal(proof.native_oauth[name],v!==missing);
       assert.equal(proof.complete,true);
     }
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+
+test('Pipedream production fallback requires live provider evidence and not account presence',async()=>{
+  const source=await readWorkflow();
+  const line=source.split('\n').find(row=>row.includes('PIPEDREAM_LIVE_READ_UNPROVEN'));
+  assert.ok(line);
+  const script=line.split("node -e '")[1].split("' \"\${out}\"")[0];
+  const {mkdtempSync,writeFileSync,rmSync}=await import('node:fs');
+  const {tmpdir}=await import('node:os');
+  const dir=mkdtempSync(join(tmpdir(),'mel-pd-live-proof-'));
+  const file=join(dir,'probe.json');
+  try{
+    for(const [name,app] of [['google_calendar_pipedream_read','google_calendar'],['microsoft_mail_pipedream_read','microsoft_outlook'],['microsoft_onedrive_pipedream_read','microsoft_onedrive']]){
+      const valid={ok:true,provider:'pipedream',app,live_probe:true,live_proxy:true,read_only:true,private_content_returned:false};
+      for(const [response,status] of [[valid,0],[{ok:true,provider:'pipedream',app},3],[{...valid,app:'wrong'},3],[{...valid,live_probe:false},3],[{...valid,private_content_returned:true},3]]){
+        writeFileSync(file,JSON.stringify(response));
+        const result=spawnSync(process.execPath,['-e',script,file,name],{encoding:'utf8'});
+        assert.ifError(result.error);
+        assert.equal(result.status,status,JSON.stringify({name,response,stderr:result.stderr}));
+      }
+    }
+    const yahoo=source.split('has_pd_app imap; then')[1].split('fi')[0];
+    assert.doesNotMatch(yahoo,/YAHOO_OK=1/);
+    assert.match(yahoo,/PIPEDREAM_IMAP_LIVE_READ_UNPROVEN/);
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
