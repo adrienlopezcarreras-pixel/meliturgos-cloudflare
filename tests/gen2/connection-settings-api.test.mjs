@@ -1060,3 +1060,40 @@ test('Pipedream accounts require explicit health evidence, not mere presence', a
   assert.deepEqual(result.connected_apps.sort(), ['imap', 'microsoft_onedrive']);
   assert.equal(result.accounts.find(row => row.id === 'apn_unknown').healthy, false);
 });
+
+
+test('Pipedream linked read requires a matching account and actual provider response', async () => {
+  const { testPipedreamLinkedRead } = await import('../../src/api/connection-settings-api.js');
+  const config = { project_id:'proj_demo123',client_id:'client-id',client_secret:'client-secret',environment:'development' };
+  const specs = [
+    ['microsoft_outlook_read','microsoft_outlook','https://graph.microsoft.com/v1.0/me/messages?$top=1&$select=id','value'],
+    ['microsoft_onedrive_read','microsoft_onedrive','https://graph.microsoft.com/v1.0/me/drive/root/children?$top=1&$select=id','value'],
+    ['google_calendar_read','google_calendar','https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=1&fields=items(id)','items'],
+  ];
+  for (const [probe,app,target,key] of specs) {
+    for (const mode of ['success','missing','unproven']) {
+      let proxyCalls=0;
+      const run=()=>testPipedreamLinkedRead(config,'adrien',probe,{fetcher:async(url,init)=>{
+        const u=new URL(String(url));
+        if(u.pathname.endsWith('/oauth/token'))return Response.json({access_token:'server-token'});
+        if(u.pathname.endsWith('/accounts'))return Response.json({data:mode==='missing'?[]:[{id:'apn_demo',healthy:true,app:{name_slug:app}}]});
+        assert.equal(u.hostname,'api.pipedream.com');
+        assert.equal(Buffer.from(u.pathname.split('/').pop(),'base64url').toString(),target);
+        assert.equal(u.searchParams.get('external_user_id'),'adrien');
+        assert.equal(u.searchParams.get('account_id'),'apn_demo');
+        assert.equal(init.method,'GET');
+        proxyCalls++;
+        return Response.json(mode==='unproven'?{ok:true}:{[key]:[{id:'private-id'}]});
+      }});
+      if(mode==='success'){
+        const result=await run();
+        assert.equal(result.app,app);
+        assert.equal(result.live_probe,true);
+        assert.equal(result.private_content_returned,false);
+        assert.equal(JSON.stringify(result).includes('private-id'),false);
+      }else await assert.rejects(run,e=>e.code===(mode==='missing'?'PIPEDREAM_READ_ACCOUNT_REQUIRED':'PIPEDREAM_READ_RESPONSE_UNPROVEN'));
+      assert.equal(proxyCalls,mode==='missing'?0:1);
+    }
+  }
+  await assert.rejects(()=>testPipedreamLinkedRead(config,'adrien','https://example.com',{fetcher:async()=>{throw Error('must not fetch')}}),e=>e.code==='PIPEDREAM_READ_PROBE_UNSUPPORTED');
+});
