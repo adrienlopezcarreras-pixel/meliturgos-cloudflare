@@ -4778,6 +4778,45 @@ internal sealed class ViaImmediateNativeEngineRunspace : IDisposable
     }
 
     // Attended setup only. No listener or action dispatch.
+    // Read the real engine access predicate without arming the dormant
+    // runspace. The config must contain an actual JSON boolean, never a
+    // truthy string or a stale grant snapshot.
+    internal bool ReadDormantRemoteAccess(ViaImmediateNativeHostPaths paths)
+    {
+        VerifyDormantBindingCodec();
+        if(paths==null)throw new ArgumentNullException("paths");
+        var local=ViaImmediateNativeHostPaths.ReadExisting(paths.MelDirectory,paths.ComputerId);
+        if(!String.Equals(local.EnginePath,approvedEnginePath,StringComparison.OrdinalIgnoreCase)||
+            ViaLocalStatusIpc.BinaryHash(local.EnginePath)!=approvedEngineHash)
+            throw new InvalidDataException("IMMEDIATE_HOST_ENGINE_BINDING");
+        using(var file=new FileStream(local.ConfigPath,FileMode.Open,FileAccess.Read,FileShare.Read))
+        using(var reader=new StreamReader(file,new UTF8Encoding(false,true),true)) {
+            if(file.Length<=0||file.Length>1024*1024)
+                throw new InvalidDataException("IMMEDIATE_HOST_CONFIG_SIZE");
+            var cfg=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(reader.ReadToEnd());
+            object device,enabled;
+            if(cfg==null||!cfg.TryGetValue("computer_id",out device)||!Object.Equals(device,local.ComputerId)||
+                !cfg.TryGetValue("remote_access_enabled",out enabled)||!(enabled is bool)||!(bool)enabled)
+                return false;
+            object proxy=runspace.GetType().GetProperty("SessionStateProxy").GetValue(runspace,null);
+            try {
+                Call(proxy,"SetVariable",new[]{typeof(string),typeof(object)},"ConfigPath",local.ConfigPath);
+                var psType=runspace.GetType().Assembly.GetType("System.Management.Automation.PowerShell",true);
+                using(var ps=(IDisposable)psType.GetMethod("Create",Type.EmptyTypes).Invoke(null,null)) {
+                    psType.GetProperty("Runspace").SetValue(ps,runspace,null);
+                    Call(ps,"AddCommand",new[]{typeof(string)},"Assert-LocalRemoteAccess");
+                    try {
+                        var output=((System.Collections.IEnumerable)Call(ps,"Invoke",Type.EmptyTypes)).Cast<object>().ToArray();
+                        return !(bool)psType.GetProperty("HadErrors").GetValue(ps,null)&&output.Length==0;
+                    } catch(System.Reflection.TargetInvocationException) { return false; }
+                }
+            } finally {
+                Call(proxy,"SetVariable",new[]{typeof(string),typeof(object)},"ConfigPath",null);
+                VerifyDormantBindingCodec();
+            }
+        }
+    }
+
     internal ViaLocalOnDemandActivation.Consent RequestAttendedTargetConsent(ViaImmediateNativeHostPaths paths,
         IntPtr window,string actionId,string clientHash,string nativeHash,
         string attestationX,string attestationY,string receiptX,string receiptY,
@@ -4794,13 +4833,13 @@ internal sealed class ViaImmediateNativeEngineRunspace : IDisposable
             paths.ComputerId!=MelApp.ComputerId||scopeCurrent==null)
             throw new InvalidOperationException("IMMEDIATE_HOST_ATTENDED_SCOPE");
         Func<ViaLocalOnDemandActivation.Target> observe=()=>{
-            if(MelApp.Exiting||!scopeCurrent())
+            if(MelApp.Exiting||!scopeCurrent()||!ReadDormantRemoteAccess(paths))
                 throw new InvalidOperationException("IMMEDIATE_HOST_ATTENDED_SCOPE");
             VerifyDormantHostProofMaterial(paths,clientHash,attestationX,attestationY,receiptX,receiptY,statusX,statusY);
             if(InspectDormantHostContext(paths).Any(v=>v))
                 throw new InvalidOperationException("IMMEDIATE_HOST_ATTENDED_JOURNAL_PENDING");
             var target=ReadDormantObservedTarget(paths,window);
-            if(MelApp.Exiting||!scopeCurrent())
+            if(MelApp.Exiting||!scopeCurrent()||!ReadDormantRemoteAccess(paths))
                 throw new InvalidOperationException("IMMEDIATE_HOST_ATTENDED_SCOPE");
             return target;
         };
