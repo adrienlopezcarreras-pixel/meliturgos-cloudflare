@@ -1996,6 +1996,33 @@ static class MelApp
         return menu;
     }
 
+    // Revocation is available independently of the remote-access grant.
+    // The existing protected store owns the attended dialog and ledger lock.
+    internal static ToolStripMenuItem BuildLocalActionConsentRevokeMenu()
+    {
+        var item=new ToolStripMenuItem("LITE - revoquer le consentement local d'action");
+        item.Click+=delegate {
+            try {
+                if(Exiting||!Environment.UserInteractive||Thread.CurrentThread.GetApartmentState()!=ApartmentState.STA)
+                    throw new InvalidOperationException("LOCAL_CONSENT_INTERACTIVE_REQUIRED");
+                using(var process=Process.GetCurrentProcess())
+                    if(process.SessionId<=0)throw new InvalidOperationException("LOCAL_CONSENT_INTERACTIVE_REQUIRED");
+                var local=ViaImmediateNativeHostPaths.ReadExisting(MelDir,ComputerId);
+                bool revoked=ViaLocalImmediateConsentStore.RevokeAttended(local.MelDirectory,local.ComputerId);
+                if(revoked)
+                    MessageBox.Show("Consentement local revoque. La prochaine admission est refusee.",
+                        "VIA LITE",MessageBoxButtons.OK,MessageBoxIcon.Information);
+                else
+                    MessageBox.Show("Aucune revocation enregistree (consentement absent, expire ou annulation).",
+                        "VIA LITE",MessageBoxButtons.OK,MessageBoxIcon.Information);
+            } catch(Exception ex) {
+                MessageBox.Show("Revocation non confirmee : "+ex.GetType().Name+
+                    ". Ne supprimez aucun fichier de preuve.","VIA LITE",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+            }
+        };
+        return item;
+    }
+
     public static void BuildTray()
     {
         Tray = new NotifyIcon(); Tray.Icon = MakeIcon(); Tray.Text = "MEL Companion"; Tray.Visible = true;
@@ -2005,6 +2032,7 @@ static class MelApp
         var localObservation = menu.Items.Add("LITE — configurer une session de lecture locale");
         var revokeObservation = menu.Items.Add("LITE — révoquer la session de lecture locale");
         menu.Items.Add(BuildLocalActionProofSetupMenu());
+        menu.Items.Add(BuildLocalActionConsentRevokeMenu());
         var centralPermissions = menu.Items.Add("Permission Center — droits centraux");
         var webPermissions = menu.Items.Add("Permission Center — interface web");
         menu.Items.Add("-"); var quit = menu.Items.Add("Quitter MEL Companion");
