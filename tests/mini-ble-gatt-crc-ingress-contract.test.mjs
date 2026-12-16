@@ -37,3 +37,14 @@ test('MINI queued BLE TX revalidates connection generation and MTU and reports h
   assert.match(tx, /ble_gatts_notify_custom\(conn, g_event_handle, om\)/);
   assert.match(tx, /GATT TX rejected rc=%d indicate=%d len=%u mtu=%u generation=%u/);
 });
+
+test('MINI GATT indication waits for peer confirmation rather than initial transmission', async () => {
+  const src = await readFile(new URL('../firmware/waveshare-terminal/main/mel_link_v2_server.cpp', import.meta.url), 'utf8');
+  const callback = src.slice(src.indexOf('case BLE_GAP_EVENT_NOTIFY_TX:'), src.indexOf('case BLE_GAP_EVENT_ADV_COMPLETE:'));
+  assert.ok(callback.indexOf('if (event->notify_tx.status == 0) return 0;') < callback.indexOf('xSemaphoreGive(g_tx_done)'));
+  assert.match(callback, /event->notify_tx.status == BLE_HS_EDONE/);
+  assert.match(callback, /g_tx_failed.store\(!indication_ack\)/);
+  assert.match(src, /rc == BLE_HS_ENOMEM \? ESP_ERR_NO_MEM : ESP_FAIL/);
+  assert.match(src, /if \(!completed && same_link\) \{[\s\S]*?g_ready.store\(false\);[\s\S]*?ble_gap_terminate\(conn,/);
+  assert.match(src, /if \(!same_link\) return ESP_ERR_INVALID_STATE;/);
+});
