@@ -10,7 +10,7 @@ import { AutonomySupervisor, isSupervisedAutonomyJob } from './autonomy-supervis
 import { runAutonomyRuntimeTick } from './autonomy-runtime.js';
 import { max2OnlyDisabledReason, max2OnlyRuntime } from './max2-runtime-handoff.js';
 import { readAutonomyControl } from './autonomy-control.js';
-import { canAuthorizeMax2Pilot } from './max2-owner-cutover.js';
+import { canAuthorizeMax2Pilot, max2CutoverClockExpiredOnly } from './max2-owner-cutover.js';
 import { isMax2CanonicalJobId } from './max2-canonical-mission.js';
 import {readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
 import { isMax2LocalTeacherApproval } from './max2-preteacher-admission.js';
@@ -267,7 +267,7 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
       const workerSha = readRuntimeConfiguration(env, control).deployed_sha;
       if (!workerSha || control.paused !== false || control.max_autonomy !== true ||
           control.owner_stopped === true || control.repair || control.repair_invalid ||
-          control.max2_cutover || control.max2_release_reauthorization_required ||
+          (control.max2_cutover && !max2CutoverClockExpiredOnly(control, control.status)) || control.max2_release_reauthorization_required ||
           control.launch_approved_sha !== workerSha || !control.launch_gate_digest ||
           !Number.isSafeInteger(control.owner_control_version) || control.owner_control_version <= 0)
         return reply('MAX2_OWNER_LAUNCH_REQUIRED');
@@ -584,7 +584,7 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
         return reviewRefusal('MAX2_REVIEW_BINDING_INVALID');
       const observed=await readAutonomyControl(env.DB).catch(()=>null);
       if(observed?.owner_control_version!==reviewed||observed.paused!==false||observed.max_autonomy!==true||
-        observed.owner_stopped===true||observed.max2_cutover||observed.max2_release_reauthorization_required)
+        observed.owner_stopped===true||(observed.max2_cutover&&!max2CutoverClockExpiredOnly(observed,observed.status))||observed.max2_release_reauthorization_required)
         return reviewRefusal('MAX2_REVIEW_CHANGED');
       const local=await readMax2LocalReadiness(env,{requirePinnedModel:true});
       if(!local.ok)return reviewRefusal(local.code,{reason_detail:local.detail??null});
@@ -598,7 +598,7 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
        current.updated_at!==body.max2_observed_control_revision))
       return reviewRefusal('MAX2_LAUNCH_CONTROL_CHANGED');
     if(reviewBound&&current.owner_control_version!==reviewed)return reviewRefusal('MAX2_REVIEW_CHANGED');
-    if(oneClickRequested&&current.max2_cutover&&current.paused!==true)
+    if(oneClickRequested&&current.max2_cutover&&current.paused!==true&&!max2CutoverClockExpiredOnly(current,current.status))
       return reviewRefusal('MAX2_EXISTING_MANDATE_RECONCILIATION_REQUIRED');
     if (enabled && current.max_autonomy === true && current.paused !== true && !max2Requested &&
       (!oneClickRequested||max2OneClickIntentMatches(current.max2_one_click_intent,current,oneClickPolicy))) {
