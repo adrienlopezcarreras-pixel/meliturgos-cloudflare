@@ -210,7 +210,7 @@ test('artifact keeps linked fallback separate from actual native OAuth proof',as
   for(const [v,name] of names){
     assert.ok(source.includes(v+'_NATIVE=0'));
     const block=source.split('if probe '+name+' ')[1].split('fi')[0];
-    assert.match(block,new RegExp('then\s+'+v+'_OK=1\s+'+v+'_NATIVE=1'));
+    assert.match(block,new RegExp('then\\s+'+v+'_OK=1\\s+'+v+'_NATIVE=1'));
     assert.equal(source.split(v+'_NATIVE=1').length,2);
   }
   const script=source.split("node - <<'NODE'\n").find(part=>part.includes("schema:'mel.live-connections-production-proof/v1'"));
