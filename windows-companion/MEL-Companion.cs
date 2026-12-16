@@ -4290,6 +4290,16 @@ internal sealed class ViaImmediatePreparedListener : IDisposable
         this.client=client;this.native=native;this.engine=engine;
         ownerThread=Thread.CurrentThread.ManagedThreadId;
     }
+    // Production host adapter: use the same lane acquired by the engine before
+    // READY. No worker, second lane, implicit permission or action is created.
+    internal static ViaImmediatePreparedListener CreateRetained(
+        string[] fields,string nonce,long revision,WaitHandle stop,Func<bool> scopeCurrent,
+        string sid,int session,string client,string native,string engine,string lanePath,FileStream heldLane)
+    {
+        var retainedScope=ViaLocalActionJournal.BindRetainedListenerScope(lanePath,heldLane,scopeCurrent);
+        return new ViaImmediatePreparedListener(fields,nonce,revision,stop,retainedScope,
+            sid,session,client,native,engine);
+    }
     void RequireOwner()
     {
         if(Thread.CurrentThread.ManagedThreadId!=ownerThread)
