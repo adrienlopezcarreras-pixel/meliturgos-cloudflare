@@ -8,7 +8,6 @@ export const definition = Object.freeze({
     "CLOUDFLARE_API_TOKEN"
   ],
   "capabilities": [
-    "cloudflare.resources.read",
     "cloudflare.workers.read",
     "cloudflare.deployments.read",
     "cloudflare.deployments.create"
