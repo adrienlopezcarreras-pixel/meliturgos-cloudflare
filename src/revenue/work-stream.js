@@ -423,6 +423,13 @@ export function streamDirectWork({ env, fetchImpl = fetch, now = () => Date.now(
             const disclosure = requiredDisclosure(mission.description);
             step('Rédaction du livrable pour « ' + title(mission) + ' »…');
             const output = await draft({ ...args, description: args.description + (research?.block ? '\n\n' + research.block : '') + (disclosure ? '\nMENTION EXIGÉE (mot pour mot) : ' + disclosure + '\n' : '') });
+            // Refuse the exact unfinished bibliography pattern observed in the
+            // real local rehearsal, before publication or persistence. Do not
+            // reject ordinary URLs or example placeholders in source code.
+            if (assessment?.deliverable === 'text' && !research?.sources?.length &&
+                /^(?:[ \t]*[#*]+[ \t]*)?(?:sources|references|bibliography|références|bibliographie)[ \t]*[:*#]*[ \t]*\r?\n[ \t]*(?:[-*][ \t]+)?\[\d+\][^\n]*\[(?:URL|LINK|LIEN)\]/im.test(output.content)) {
+              throw new Error('WORK_SOLVER_OUTPUT_INVALID');
+            }
             output.research = research;
             output.requiredDisclosure = disclosure;
             return publishDeliverable({ env, mission, assessment, output, channels, step });
