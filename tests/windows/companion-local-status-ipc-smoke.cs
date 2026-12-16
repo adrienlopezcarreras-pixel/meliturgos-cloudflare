@@ -158,6 +158,22 @@ internal static class ViaLocalStatusIpcSmoke
         Check(!matches(request("TRY_ONCE",new string('c',32),8,bound.TargetHash)),"IMMEDIATE_PREPARED_WRONG_NONCE");
         Check(!matches(request("BEFORE","",0,new string('d',64))),"IMMEDIATE_PREPARED_WRONG_TARGET");
         fields[7]=bound.ActionId;
+        // A live scope and syntactically valid preparation cannot substitute
+        // for the approved native executable/session/owner identity.
+        using(var hostStop=new ManualResetEvent(false))
+        using(var wrongHost=new ViaImmediatePreparedListener(fields,nonce,8,hostStop,()=>true,
+            "fixture",1,pair.Item2.ClientHash,bound.NativeHash,bound.EngineHash)) {
+            bool refused=false,called=false,terminal=false;
+            try {wrongHost.ServeNext((c,g)=>called=true);}
+            catch(InvalidOperationException ex) {
+                refused=ex.Message=="IMMEDIATE_V2_LISTENER_NATIVE_HOST_REQUIRED"||
+                    ex.Message=="IMMEDIATE_V2_LISTENER_NATIVE_HOST_BINDING";
+            }
+            Check(refused&&!called,"IMMEDIATE_NATIVE_HOST_PIN_BEFORE_PIPE");
+            try {wrongHost.ServeNext((c,g)=>called=true);}
+            catch(InvalidOperationException ex) {terminal=ex.Message=="IMMEDIATE_V2_LISTENER_HOST_STATE";}
+            Check(terminal&&!called,"IMMEDIATE_NATIVE_HOST_REFUSAL_TERMINAL");
+        }
         using(var phaseStop=new ManualResetEvent(false)) {
             bool live=true,peer=true,wrongThread=false;
             Func<bool> captured;
