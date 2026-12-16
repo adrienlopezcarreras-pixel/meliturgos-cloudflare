@@ -164,7 +164,7 @@ def capture_android(adb, serial):
     if run("device_state", "get-state").strip() != b"device":
         raise RuntimeError("ADB device not authorized or online")
     def focused(stage):
-        return mel_focused(run(stage, "shell", "dumpsys", "window", "windows").decode("utf-8", "replace"))
+        return mel_focused(run(stage, "shell", "dumpsys", "window").decode("utf-8", "replace"))
     if not focused("focus_before"):
         raise RuntimeError("MEL must be the foreground application")
     data = run("screencap", "exec-out", "screencap", "-p")
