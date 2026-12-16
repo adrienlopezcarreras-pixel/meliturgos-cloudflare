@@ -37,3 +37,20 @@ test('MINI queued BLE TX revalidates connection generation and MTU and reports h
   assert.match(tx, /ble_gatts_notify_custom\(conn, g_event_handle, om\)/);
   assert.match(tx, /GATT TX rejected rc=%d indicate=%d len=%u mtu=%u generation=%u/);
 });
+
+test('MINI GATT retries only synchronous resource exhaustion, with fresh mbufs and link guards', async () => {
+  const src = await readFile(new URL('../firmware/waveshare-terminal/main/mel_link_v2_server.cpp', import.meta.url), 'utf8');
+  const tx = src.slice(src.indexOf('static esp_err_t send_frame('), src.indexOf('esp_err_t mel_link_v2_server_notify('));
+  const loop = tx.slice(tx.indexOf('for (unsigned attempt'), tx.indexOf('    if (!indicate) {'));
+  assert.match(tx, /constexpr unsigned max_attempts = 4/);
+  assert.match(loop, /generation != g_link_generation\.load\(\) \|\| !mel_link_v2_server_ready\(\)/);
+  assert.match(loop, /conn != g_conn/);
+  assert.match(loop, /len > \(g_mtu > 3 \? g_mtu - 3 : 20\)/);
+  assert.ok(loop.indexOf('ble_hs_mbuf_from_flat') > loop.indexOf('conn != g_conn'));
+  assert.match(loop, /if \(rc == 0\) break;/);
+  assert.match(loop, /if \(rc != BLE_HS_ENOMEM \|\| attempt \+ 1 == max_attempts\) break;/);
+  assert.match(loop, /vTaskDelay\(pdMS_TO_TICKS\(40 \* \(attempt \+ 1\)\)\)/);
+  assert.doesNotMatch(loop, /os_mbuf_free_chain/);
+  assert.match(loop, /rc == BLE_HS_ENOMEM \? ESP_ERR_NO_MEM : ESP_FAIL/);
+  assert.match(tx.slice(tx.indexOf('    if (!indicate) {')), /if \(!completed\) return ESP_ERR_TIMEOUT;/);
+});
