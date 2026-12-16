@@ -7365,7 +7365,7 @@ function Invoke-ViaLocalImmediateObservedSequence([IntPtr]$Window,[string]$Actio
     [string]$ApprovedNativeHash,[string]$ApprovedEngineHash,
     [string]$AttestationX,[string]$AttestationY,[string]$ReceiptX,[string]$ReceiptY,
     [string]$StatusX,[string]$StatusY,[long]$LastJournalRevision) {
-  if ($LastJournalRevision -lt 0 -or [string]::IsNullOrWhiteSpace($OwnerSid) -or
+  if ($LastJournalRevision -lt 0 -or ($LastJournalRevision % 2) -ne 0 -or $LastJournalRevision -gt ([long]::MaxValue-3) -or [string]::IsNullOrWhiteSpace($OwnerSid) -or
       [string]::IsNullOrWhiteSpace($ProducerDirectory) -or
       -not [IO.Path]::IsPathRooted($ProducerDirectory)) { throw 'VIA_IMMEDIATE_HOST_ARGUMENT' }
   foreach ($value in @($AttestationX,$AttestationY,$ReceiptX,$ReceiptY,$StatusX,$StatusY)) {
