@@ -4459,6 +4459,7 @@ internal sealed class ViaImmediateNativeHostPaths
 internal sealed class ViaImmediateNativeEngineRunspace : IDisposable
 {
     readonly int ownerThread=Thread.CurrentThread.ManagedThreadId;
+    readonly string approvedEnginePath,approvedEngineHash;
     readonly object runspace;
     bool closed;
     static object Call(object instance,string method,Type[] types,params object[] args)
@@ -4471,6 +4472,7 @@ internal sealed class ViaImmediateNativeEngineRunspace : IDisposable
     {
         if(Thread.CurrentThread.GetApartmentState()!=ApartmentState.STA)
             throw new InvalidOperationException("IMMEDIATE_ENGINE_RUNSPACE_STA");
+        approvedEnginePath=Path.GetFullPath(enginePath);approvedEngineHash=approvedHash;
         string[] definitions=ViaImmediateNativeEngineSource.LoadApproved(enginePath,approvedHash);
         var automation=System.Reflection.Assembly.Load(
             "System.Management.Automation, Version=3.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35");
@@ -4634,6 +4636,47 @@ internal sealed class ViaImmediateNativeEngineRunspace : IDisposable
             }
         }
         VerifyDormantBindingCodec();
+    }
+
+    // Bind only the read-only local context, leaving STOP and HALT dormant.
+    // The real engine predicates must agree with the exact native host paths.
+    internal bool[] InspectDormantHostContext(ViaImmediateNativeHostPaths paths)
+    {
+        VerifyDormantBindingCodec();
+        if(paths==null)throw new ArgumentNullException("paths");
+        var local=ViaImmediateNativeHostPaths.ReadExisting(paths.MelDirectory,paths.ComputerId);
+        if(!String.Equals(local.EnginePath,approvedEnginePath,StringComparison.OrdinalIgnoreCase)||
+            ViaLocalStatusIpc.BinaryHash(local.EnginePath)!=approvedEngineHash)
+            throw new InvalidDataException("IMMEDIATE_HOST_ENGINE_BINDING");
+        object proxy=runspace.GetType().GetProperty("SessionStateProxy").GetValue(runspace,null);
+        var values=new Dictionary<string,string>{
+            {"ComputerId",local.ComputerId},{"MelDir",local.MelDirectory},{"ConfigPath",local.ConfigPath},
+            {"ResultJournal",local.ResultJournal},{"SignedReceiptJournal",local.SignedReceiptJournal}
+        };
+        bool[] result=new bool[2];
+        try {
+            foreach(var pair in values)
+                Call(proxy,"SetVariable",new[]{typeof(string),typeof(object)},pair.Key,pair.Value);
+            var psType=runspace.GetType().Assembly.GetType("System.Management.Automation.PowerShell",true);
+            string[] checks={"Test-ViaLocalSlotQuarantined","Test-ViaExecutionIntentPending"};
+            for(int i=0;i<checks.Length;i++) {
+                using(var ps=(IDisposable)psType.GetMethod("Create",Type.EmptyTypes).Invoke(null,null)) {
+                    psType.GetProperty("Runspace").SetValue(ps,runspace,null);
+                    Call(ps,"AddCommand",new[]{typeof(string)},checks[i]);
+                    var output=((System.Collections.IEnumerable)Call(ps,"Invoke",Type.EmptyTypes)).Cast<object>().ToArray();
+                    if((bool)psType.GetProperty("HadErrors").GetValue(ps,null)||output.Length!=1)
+                        throw new InvalidOperationException("IMMEDIATE_HOST_PREDICATE_RESULT");
+                    object value=output[0].GetType().GetProperty("BaseObject").GetValue(output[0],null);
+                    if(!(value is bool))throw new InvalidOperationException("IMMEDIATE_HOST_PREDICATE_TYPE");
+                    result[i]=(bool)value;
+                }
+            }
+        } finally {
+            foreach(var pair in values)
+                Call(proxy,"SetVariable",new[]{typeof(string),typeof(object)},pair.Key,null);
+        }
+        VerifyDormantSequenceRefusal();
+        return result;
     }
 
     public void Dispose()
