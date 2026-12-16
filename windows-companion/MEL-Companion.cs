@@ -5620,6 +5620,35 @@ internal sealed class ViaLocalStatusIpc : IDisposable
     // Fixed local-only endpoint, opened only by the attended native host
     // while it still owns the original engine lane. No background listener.
     internal const string ImmediatePreparationPipeName="VIA.Companion.ImmediatePreparation.v2";
+    // Typed bridge from the fixed PowerShell sequence. Read the original
+    // consent and journal under the retained lane; never trust IPC values.
+    internal static void ServeRetainedPreparationFromJournal(
+        ViaLocalActionJournal journal,WaitHandle stop,Func<bool> hostCurrent,
+        string approvedSid,int approvedSession,string approvedClient,string approvedNative,string approvedEngine,
+        long expectedLastRevision,long consentRevision,string lanePath,FileStream heldLane,
+        string directory,string device,string[] fields,string nonce,
+        string ax,string ay,string rx,string ry,string sx,string sy)
+    {
+        if(journal==null||stop==null||hostCurrent==null||fields==null||stop.WaitOne(0))
+            throw new InvalidOperationException("IMMEDIATE_PREPARATION_ENDPOINT_SCOPE");
+        ViaImmediatePreparedListener.RequireNativeListenerHost(approvedSid,approvedSession,approvedNative);
+        var retained=ViaLocalActionJournal.BindRetainedListenerScope(lanePath,heldLane,hostCurrent);
+        var snapshot=(string[])fields.Clone();
+        var pair=ViaLocalOnDemandActivation.ParseEngineFields(snapshot,nonce);
+        var bound=ViaLocalOnDemandActivation.Build(pair.Item1,pair.Item2);
+        if(!retained()||stop.WaitOne(0)||journal.NextRevision(heldLane)-1<expectedLastRevision)
+            throw new InvalidOperationException("IMMEDIATE_PREPARATION_ENDPOINT_JOURNAL");
+        long revision;
+        var consent=ViaLocalImmediateConsentStore.ReadCurrent(directory,device,bound.ActionId,bound.PayloadHash,
+            bound.TargetHash,bound.Attempt,approvedClient,approvedNative,approvedEngine,
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),out revision);
+        if(consent==null||revision!=consentRevision||!retained()||stop.WaitOne(0))
+            throw new InvalidOperationException("IMMEDIATE_PREPARATION_ENDPOINT_CONSENT");
+        ServeRetainedPreparation(stop,retained,approvedSid,approvedSession,approvedClient,approvedNative,
+            approvedEngine,consent.OwnerHash,consent.DeviceHash,expectedLastRevision,consentRevision,
+            lanePath,heldLane,directory,device,snapshot,nonce,ax,ay,rx,ry,sx,sy);
+    }
+
     internal static void ServeRetainedPreparation(
         WaitHandle stop,Func<bool> hostCurrent,string approvedSid,int approvedSession,
         string approvedClient,string approvedNative,string approvedEngine,
