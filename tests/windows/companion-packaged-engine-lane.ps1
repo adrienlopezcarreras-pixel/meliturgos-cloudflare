@@ -241,6 +241,24 @@ try {
       Assert-True ($ok -eq $case[4]) ('PACKAGED_HOST_APPROVAL_DEADLINE_'+$case[0])
     }
 
+    $remote=Get-MethodExact $runspaceType 'ReadDormantRemoteAccess'
+    $config=Join-Path $cd 'computer.json'
+    $savedConfig=[IO.File]::ReadAllText($config)
+    $configData=$savedConfig|ConvertFrom-Json
+    try {
+      foreach($case in @('enabled','revoked','string','number','missing','reenabled')){
+        $value=[ordered]@{computer_id=$configData.computer_id}
+        if($case -in @('enabled','reenabled')){$value.remote_access_enabled=$true}
+        if($case -eq 'revoked'){$value.remote_access_enabled=$false}
+        if($case -eq 'string'){$value.remote_access_enabled='true'}
+        if($case -eq 'number'){$value.remote_access_enabled=1}
+        [IO.File]::WriteAllText($config,($value|ConvertTo-Json -Compress))
+        $result=$remote.Invoke($rh.PSObject.BaseObject,(Get-ClrArguments ([object[]]@($context))))
+        Assert-True ($result -eq ($case -in @('enabled','reenabled'))) ('PACKAGED_HOST_REMOTE_ACCESS_'+$case)
+      }
+    } finally {[IO.File]::WriteAllText($config,$savedConfig)}
+    Assert-True (@([IO.Directory]::GetFileSystemEntries($cd)).Count -eq 2) 'PACKAGED_HOST_REMOTE_ACCESS_NO_CREATION'
+
   } finally { $rh.Dispose() }
 
 } finally { [IO.Directory]::Delete($cd,$true) }
