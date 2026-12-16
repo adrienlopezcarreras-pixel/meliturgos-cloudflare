@@ -37,6 +37,31 @@ object MelVoicePlayer {
     @Volatile private var ttsInitError: Throwable? = null
     @Volatile private var playbackGeneration: Long = 0L
 
+    // A reply owns every local/cloud fallback, not just one player instance.
+    private var voiceReplyGeneration = 0L
+
+    fun beginVoiceReply(): Long = synchronized(lock) {
+        voiceReplyGeneration += 1L
+        playbackGeneration += 1L
+        stopLocked()
+        voiceReplyGeneration
+    }
+
+    fun withVoiceReply(generation: Long, action: () -> Unit): Boolean = synchronized(lock) {
+        if (voiceReplyGeneration != generation) return@synchronized false
+        action()
+        true
+    }
+
+    fun stopForFallback(generation: Long): Boolean = withVoiceReply(generation) {
+        playbackGeneration += 1L
+        stopLocked()
+    }
+
+    private fun requireVoiceReplyLocked(generation: Long?) {
+        if (generation != null && voiceReplyGeneration != generation) throw MelPlaybackInterruptedException()
+    }
+
     fun initialize(context: Context) {
         Thread {
             runCatching { ensureSystemFrench(context.applicationContext) }
@@ -125,7 +150,7 @@ object MelVoicePlayer {
         throw ttsInitError ?: IllegalStateException("ANDROID_TTS_INIT_FAILED")
     }
 
-    fun playPcm48kMono(bytes: ByteArray): Long {
+    fun playPcm48kMono(bytes: ByteArray, replyGeneration: Long? = null): Long {
         require(bytes.isNotEmpty()) { "TTS_AUDIO_EMPTY" }
 
         val minBuffer = AudioTrack.getMinBufferSize(
@@ -165,6 +190,12 @@ object MelVoicePlayer {
         }
 
         val myGeneration = synchronized(lock) {
+            try {
+                requireVoiceReplyLocked(replyGeneration)
+            } catch (error: MelPlaybackInterruptedException) {
+                track.release()
+                throw error
+            }
             stopLocked()
             playbackGeneration += 1L
             activeTrack = track
@@ -210,7 +241,7 @@ object MelVoicePlayer {
         return false
     }
 
-    fun playMp3(context: Context, bytes: ByteArray): Long {
+    fun playMp3(context: Context, bytes: ByteArray, replyGeneration: Long? = null): Long {
         require(bytes.isNotEmpty()) { "TTS_AUDIO_EMPTY" }
         require(isLikelyMp3(bytes)) { "TTS_AUDIO_FORMAT_INVALID" }
         val startedAt = System.currentTimeMillis()
@@ -243,6 +274,7 @@ object MelVoicePlayer {
             player.prepare()
 
             val myGeneration = synchronized(lock) {
+                requireVoiceReplyLocked(replyGeneration)
                 stopLocked()
                 playbackGeneration += 1L
                 registered = true
@@ -289,7 +321,7 @@ object MelVoicePlayer {
     fun playSystemFrench(context: Context, text: String): Long =
         playSystemVoice(context, text, "fr-FR")
 
-    fun playSystemVoice(context: Context, text: String, requestedLanguage: String): Long {
+    fun playSystemVoice(context: Context, text: String, requestedLanguage: String, replyGeneration: Long? = null): Long {
         require(text.isNotBlank()) { "TTS_TEXT_EMPTY" }
         // AUTO recognition does not prove a detected output language; use
         // the documented French default rather than guessing from text.
@@ -301,6 +333,7 @@ object MelVoicePlayer {
         // Reserve ownership before initialization can block. STOP or another
         // reply may arrive while Android binds the persistent TTS service.
         val myGeneration = synchronized(lock) {
+            requireVoiceReplyLocked(replyGeneration)
             stopLocked()
             playbackGeneration += 1L
             playbackGeneration
@@ -494,6 +527,7 @@ object MelVoicePlayer {
 
     fun stop() {
         synchronized(lock) {
+            voiceReplyGeneration += 1L
             playbackGeneration += 1L
             stopLocked()
         }
