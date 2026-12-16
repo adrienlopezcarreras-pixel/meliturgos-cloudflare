@@ -54,7 +54,18 @@ static mel_link_v2_state_cb g_state_cb = nullptr;
 static void *g_state_ctx = nullptr;
 static SemaphoreHandle_t g_tx_mutex = nullptr;
 static SemaphoreHandle_t g_tx_done = nullptr;
-static std::atomic<bool> g_tx_failed{false};
+// A successful submission is not an ATT confirmation. Keep a timed-out
+// indication pending until NimBLE reports its terminal event or the link ends.
+static constexpr int TX_IDLE = -2;
+static constexpr int TX_PENDING = -1;
+static std::atomic<int> g_tx_status{TX_IDLE};
+
+static void finish_indication(int status) {
+    int pending = TX_PENDING;
+    if (g_tx_status.compare_exchange_strong(pending, status) && g_tx_done) {
+        xSemaphoreGive(g_tx_done);
+    }
+}
 
 // Keep decoding, JSON parsing and PCM writes off nimble_host.
 // The bounded queue preserves frame order without blocking a GATT callback.
@@ -230,6 +241,7 @@ static int gap_event(struct ble_gap_event *event, void *arg) {
             ESP_LOGW(TAG, "Android disconnected reason=%d", event->disconnect.reason);
             g_conn = BLE_HS_CONN_HANDLE_NONE;
             g_link_generation.fetch_add(1);
+            finish_indication(BLE_HS_ENOTCONN);
             g_mtu = 23;
             g_link_encrypted.store(false);
             g_pairing_passkey_visible.store(false);
@@ -326,9 +338,11 @@ static int gap_event(struct ble_gap_event *event, void *arg) {
         case BLE_GAP_EVENT_NOTIFY_TX:
             if (event->notify_tx.conn_handle == g_conn && event->notify_tx.attr_handle == g_event_handle) {
                 if (event->notify_tx.indication) {
-                    const bool indication_ack = event->notify_tx.status == BLE_HS_EDONE;
-                    g_tx_failed.store(event->notify_tx.status != 0 && !indication_ack);
-                    if (g_tx_done) xSemaphoreGive(g_tx_done);
+                    // status=0 reports transmission, not the peer's ATT CONFIRM.
+                    // EDONE is the only successful terminal indication event.
+                    if (event->notify_tx.status != 0) {
+                        finish_indication(event->notify_tx.status);
+                    }
                 } else if (event->notify_tx.status != 0) {
                     ESP_LOGW(TAG, "notification tx status=%d", event->notify_tx.status);
                 }
@@ -348,6 +362,7 @@ static void on_reset(int reason) {
     ESP_LOGW(TAG, "NimBLE reset reason=%d", reason);
     g_conn = BLE_HS_CONN_HANDLE_NONE;
     g_link_generation.fetch_add(1);
+    finish_indication(BLE_HS_ENOTCONN);
     g_mtu = 23;
     g_event_subscribed = false;
     g_link_encrypted.store(false);
@@ -505,6 +520,14 @@ static esp_err_t send_frame(const uint8_t *frame, size_t len, bool indicate) {
         xSemaphoreGive(g_tx_mutex);
         return ESP_ERR_INVALID_SIZE;
     }
+    // Never submit a second confirmed frame while an earlier accepted one
+    // remains unresolved, including after a caller timeout. Notifications
+    // still flow independently through their existing CREDIT mechanism.
+    if (indicate && g_tx_status.load() == TX_PENDING) {
+        xSemaphoreGive(g_tx_mutex);
+        return ESP_ERR_TIMEOUT;
+    }
+
     // NimBLE may temporarily exhaust an ATT mbuf or GATT procedure.
     // Retry only a synchronous resource refusal, never an accepted indication
     // whose acknowledgement could have been lost. The host consumes the mbuf
@@ -521,15 +544,24 @@ static esp_err_t send_frame(const uint8_t *frame, size_t len, bool indicate) {
             xSemaphoreGive(g_tx_mutex);
             return ESP_ERR_INVALID_SIZE;
         }
-        while (xSemaphoreTake(g_tx_done, 0) == pdTRUE) {}
-        g_tx_failed.store(false);
+        if (indicate) {
+            while (xSemaphoreTake(g_tx_done, 0) == pdTRUE) {}
+            g_tx_status.store(TX_PENDING);
+        }
 
         struct os_mbuf *om = ble_hs_mbuf_from_flat(frame, len);
+        const bool mbuf_allocated = om != nullptr;
         rc = om ? (indicate
             ? ble_gatts_indicate_custom(conn, g_event_handle, om)
             : ble_gatts_notify_custom(conn, g_event_handle, om))
             : BLE_HS_ENOMEM;
         if (rc == 0) break;
+        // A synchronous refusal did not accept the indication; no ACK is due.
+        if (indicate) g_tx_status.store(TX_IDLE);
+        if (rc == BLE_HS_ENOMEM) {
+            ESP_LOGW(TAG, "GATT TX ENOMEM source=%s attempt=%u",
+                     mbuf_allocated ? "host" : "mbuf", attempt + 1);
+        }
         if (rc != BLE_HS_ENOMEM || attempt + 1 == max_attempts) break;
         ESP_LOGW(TAG, "GATT TX resource retry attempt=%u generation=%u",
                  attempt + 1, (unsigned)generation);
@@ -551,11 +583,24 @@ static esp_err_t send_frame(const uint8_t *frame, size_t len, bool indicate) {
         return ESP_OK;
     }
 
-    const bool completed = xSemaphoreTake(g_tx_done, pdMS_TO_TICKS(5000)) == pdTRUE;
-    const bool failed = g_tx_failed.load();
+    // The semaphore is only a wake-up hint: a delayed signal from the
+    // previous indication must never be mistaken for this frame's ACK.
+    const TickType_t started = xTaskGetTickCount();
+    const TickType_t budget = pdMS_TO_TICKS(5000);
+    while (g_tx_status.load() == TX_PENDING &&
+           generation == g_link_generation.load()) {
+        const TickType_t elapsed = xTaskGetTickCount() - started;
+        if (elapsed >= budget) break;
+        xSemaphoreTake(g_tx_done, budget - elapsed);
+    }
+    const int status = g_tx_status.load();
+    const bool completed = status != TX_PENDING;
+    const bool same_link = generation == g_link_generation.load() &&
+                           conn == g_conn && mel_link_v2_server_ready();
     xSemaphoreGive(g_tx_mutex);
+    if (!same_link) return ESP_ERR_INVALID_STATE;
     if (!completed) return ESP_ERR_TIMEOUT;
-    return failed ? ESP_FAIL : ESP_OK;
+    return status == BLE_HS_EDONE ? ESP_OK : ESP_FAIL;
 }
 
 esp_err_t mel_link_v2_server_notify(const uint8_t *frame, size_t len) {

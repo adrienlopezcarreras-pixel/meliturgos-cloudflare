@@ -54,3 +54,19 @@ test('MINI GATT retries only synchronous resource exhaustion, with fresh mbufs a
   assert.match(loop, /rc == BLE_HS_ENOMEM \? ESP_ERR_NO_MEM : ESP_FAIL/);
   assert.match(tx.slice(tx.indexOf('    if (!indicate) {')), /if \(!completed\) return ESP_ERR_TIMEOUT;/);
 });
+
+test('MINI GATT waits for ATT confirmation, not the initial transmit event', async () => {
+  const src = await readFile(new URL('../firmware/waveshare-terminal/main/mel_link_v2_server.cpp', import.meta.url), 'utf8');
+  const ev = src.slice(src.indexOf('case BLE_GAP_EVENT_NOTIFY_TX:'), src.indexOf('case BLE_GAP_EVENT_ADV_COMPLETE:'));
+  assert.match(ev, /if \(event->notify_tx.status != 0\)\s*\{\s*finish_indication\(event->notify_tx.status\)/);
+  assert.doesNotMatch(ev, /xSemaphoreGive\(g_tx_done\)/);
+  const tx = src.slice(src.indexOf('static esp_err_t send_frame('), src.indexOf('esp_err_t mel_link_v2_server_notify('));
+  assert.match(tx, /if \(indicate && g_tx_status.load\(\) == TX_PENDING\)/);
+  assert.match(tx, /if \(indicate\) g_tx_status.store\(TX_IDLE\)/);
+  assert.match(tx, /while \(g_tx_status.load\(\) == TX_PENDING &&\s*generation == g_link_generation.load\(\)\)/);
+  assert.match(tx, /if \(!same_link\) return ESP_ERR_INVALID_STATE/);
+  assert.match(tx, /return status == BLE_HS_EDONE \? ESP_OK : ESP_FAIL/);
+  assert.match(src, /compare_exchange_strong\(pending, status\)/);
+  assert.equal((src.match(/finish_indication\(BLE_HS_ENOTCONN\)/g) || []).length, 2);
+  assert.match(tx, /GATT TX ENOMEM source=%s/);
+});
