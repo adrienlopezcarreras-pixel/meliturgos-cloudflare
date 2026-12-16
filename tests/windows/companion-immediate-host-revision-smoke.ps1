@@ -23,6 +23,17 @@ foreach($head in @(0L,2L,([long]::MaxValue-3))){
 }
 if($script:scopeCalls -ne 3 -or $script:prepareCalls -ne 0){throw 'scope invariant failed'}
 Write-Output 'VALID_HEAD_DORMANT_SCOPE_REFUSAL_PASS=3'
+# Path.IsPathRooted accepts C:relative and \relative on Windows.
+# Refuse ambiguous, UNC and device paths before scope or preparation.
+foreach($path in @('C:relative','\relative','/relative','\\server\share','\\?\C:\fixture','relative','')){
+ $bad=@{}+$arguments
+ $bad.ProducerDirectory=$path
+ $caught=$false
+ try{Invoke-ViaLocalImmediateObservedSequence -LastJournalRevision 0 @bad}catch{if($_.Exception.Message -ne 'VIA_IMMEDIATE_HOST_ARGUMENT'){throw};$caught=$true}
+ if(!$caught -or $script:scopeCalls -ne 3 -or $script:prepareCalls -ne 0){throw "early producer path refusal failed: $path"}
+}
+Write-Output 'EARLY_NONLOCAL_OR_AMBIGUOUS_PATH_REFUSAL_PASS=7'
+
 # Invalid proof pins must never reach scope checks or prepare a retained lane.
 foreach($kind in @('zero','uppercase','short','duplicate-pair')){
  $bad=@{}+$arguments

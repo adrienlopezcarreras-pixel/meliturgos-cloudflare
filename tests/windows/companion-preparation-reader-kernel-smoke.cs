@@ -253,11 +253,38 @@ internal static class PreparationReaderKernelFixture
         }finally{Directory.Delete(root,true);}
         Console.WriteLine("LITE_NATIVE_RETAINED_ENDPOINT_REFUSAL_PASS=4");
     }
+    // Native host admission must not resolve a path relative to the process
+    // working directory or a caller-selected network/device namespace.
+    static void CheckNativeHostPathBoundary()
+    {
+        foreach(string value in new[]{@"C:relative",@"\relative",@"/relative",@"\\server\share",@"\\?\C:\fixture","relative",""}) {
+            bool refused=false;
+            try { ViaImmediateNativeHostPaths.ReadExisting(value,"LITE-HOST-PATH-FIXTURE"); }
+            catch(InvalidDataException e) {
+                if(e.Message!="IMMEDIATE_HOST_CONTEXT_ARGUMENT")throw;
+                refused=true;
+            }
+            if(!refused)throw new Exception("ambiguous path admitted: "+value);
+        }
+        Console.WriteLine("LITE_NATIVE_HOST_PATH_REFUSAL_PASS=7");
+        string root=Path.Combine(Path.GetTempPath(),"via-lite-host-path-fixture-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try {
+            File.WriteAllText(Path.Combine(root,"computer.json"),"{\"computer_id\":\"LITE-HOST-PATH-FIXTURE\"}");
+            File.WriteAllText(Path.Combine(root,"MEL-Computer-Companion.ps1"),"# fixture only");
+            var paths=ViaImmediateNativeHostPaths.ReadExisting(root,"LITE-HOST-PATH-FIXTURE");
+            if(paths.MelDirectory!=Path.GetFullPath(root)||paths.ComputerId!="LITE-HOST-PATH-FIXTURE"||
+                paths.EnginePath!=Path.Combine(root,"MEL-Computer-Companion.ps1"))
+                throw new Exception("valid local host path changed");
+            Console.WriteLine("LITE_NATIVE_HOST_LOCAL_PATH_PASS=1");
+        } finally {Directory.Delete(root,true);}
+    }
     static int Main(string[] args)
     {
         try {
             // Hosted CI may run without an interactive desktop. Only exercise
             // the disposable journal checks in this explicitly selected mode.
+            CheckNativeHostPathBoundary();
             if(args.Length==1&&args[0]=="--journal-only") {
                 CheckProducerAdmissionHead();
                 return 0;
