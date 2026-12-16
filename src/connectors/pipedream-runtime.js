@@ -173,7 +173,9 @@ export async function listPipedreamRuntimeAccounts(config, owner, { fetcher = fe
       const accounts = rows.map(row => ({
         id: clean(row?.id, 300),
         app: clean(row?.app?.name_slug || row?.app?.nameSlug || row?.app, 160),
-        healthy: row?.healthy !== false && row?.dead !== true && !row?.error,
+        // Match connection-settings inventory: absence of health evidence is not proof.
+        healthy: (row?.healthy === true || (row?.healthy == null && row?.dead === false))
+          && row?.dead !== true && !row?.error,
       })).filter(row => row.id && row.app);
       return {
         token,
