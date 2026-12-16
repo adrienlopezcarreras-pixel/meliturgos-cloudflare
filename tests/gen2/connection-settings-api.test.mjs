@@ -1097,3 +1097,28 @@ test('Pipedream linked read requires a matching account and actual provider resp
   }
   await assert.rejects(()=>testPipedreamLinkedRead(config,'adrien','https://example.com',{fetcher:async()=>{throw Error('must not fetch')}}),e=>e.code==='PIPEDREAM_READ_PROBE_UNSUPPORTED');
 });
+
+
+test('Pipedream Tasks rejects generic HTTP 200 and verifies empty or nonempty task lists', async () => {
+  const config={project_id:'proj_demo123',client_id:'client-id',client_secret:'client-secret',environment:'development'};
+  for(const [action,proxy,expected] of [
+    [{exports:{taskLists:[]}},null,'action'],
+    [{ok:true},{items:[]},'proxy'],
+    [{ok:true},{kind:'tasks#taskLists'},'proxy'],
+    [{ok:true},{ok:true},null],
+    [{exports:{taskLists:'not-an-array'}},{items:'not-an-array'},null],
+  ]){
+    let proxyCalls=0;
+    const run=()=>testPipedreamGoogleTasksRead(config,'adrien',{fetcher:async(url)=>{
+      const u=String(url);
+      if(u.endsWith('/oauth/token'))return Response.json({access_token:'server-token'});
+      if(u.includes('/accounts?'))return Response.json({data:[{id:'apn_tasks',healthy:true,app:{name_slug:'google_tasks'}}]});
+      if(u.endsWith('/actions/run'))return Response.json(action);
+      if(u.includes('/proxy/')){proxyCalls++;return Response.json(proxy);}
+      throw Error('UNEXPECTED_TARGET');
+    }});
+    if(expected){const result=await run();assert.equal(result.transport,expected);assert.equal(result.private_content_returned,false);}
+    else await assert.rejects(run,e=>e.code==='PIPEDREAM_GOOGLE_TASKS_PROXY_UNPROVEN');
+    assert.equal(proxyCalls,expected==='action'?0:1);
+  }
+});
