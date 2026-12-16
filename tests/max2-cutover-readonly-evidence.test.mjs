@@ -52,7 +52,7 @@ test('cutover diagnostic preserves owner stop and exact-SHA approval blockers',a
 });
 
  test('cutover workflow uses a dedicated read-only credential and checks both actors',()=>{
- const w=readFileSync(new URL('../.github/workflows/max2-cutover-readonly-evidence.yml',import.meta.url),'utf8');
+ const w=readFileSync(new URL('../.github/workflows/max2-cutover-readonly-evidence.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
  const s=readFileSync(new URL('../scripts/read-max2-cutover-evidence.mjs',import.meta.url),'utf8');
  assert.match(w,/permissions:\n  contents: read/);
  assert.equal((w.match(/github\.actor == github\.repository_owner && github\.triggering_actor == github\.repository_owner/g)||[]).length,2);
@@ -94,7 +94,7 @@ test('pending and unresolved receipts remain explicit blockers',async()=>{
 
 
 test('PR contract checks exact head without credentials or live observation',()=>{
- const w=readFileSync(new URL('../.github/workflows/max2-cutover-readonly-evidence.yml',import.meta.url),'utf8');
+ const w=readFileSync(new URL('../.github/workflows/max2-cutover-readonly-evidence.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
  assert.match(w,/^  pull_request:/m);
  const job=w.split('  pr-contract:\n')[1].split('  contract:\n')[0];
  assert.ok(job.includes("github.event_name == 'pull_request'"));
@@ -285,7 +285,7 @@ test('runbook defines checkpoint observation as diagnostic and never a resume co
 });
 
 test('missing dedicated credential retains an explicit failed observation without fallback',()=>{
- const w=readFileSync(new URL('../.github/workflows/max2-cutover-readonly-evidence.yml',import.meta.url),'utf8');
+ const w=readFileSync(new URL('../.github/workflows/max2-cutover-readonly-evidence.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
  const branch=w.split('if [ -z "$MAX2_CLOUDFLARE_READONLY_TOKEN" ]; then')[1].split('fi')[0];
  const payload=branch.match(/'({[^\n]+})' \| tee "\$RUNNER_TEMP\/max2-cutover-readonly-evidence\.json"/)?.[1];
  assert.ok(payload);

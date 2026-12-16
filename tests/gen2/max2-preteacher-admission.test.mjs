@@ -151,10 +151,11 @@ test('canonical scheduler with real disposable SQLite queues exactly one local T
     MEL_GITHUB_BRANCH:'candidate/mel-clean-autonomy',MEL_CANONICAL_CANDIDATE_SHA:sha};
   Object.defineProperties(env,{AI:{get(){throw Error('UNEXPECTED_AI');}},
     MEL_CLOUD_AI:{get(){throw Error('UNEXPECTED_CLOUD');}}});
-  let reads=0,reply=null;
+  let reads=0,reply=null,missingHead=true;
   const fetchImpl=async url=>{
     const target=String(url);
     if(target.endsWith('/teacher-bridge/replies.jsonl'))return new Response(reply?JSON.stringify(reply):'',{status:200});
+    if(missingHead)return new Response('missing candidate',{status:404});
     if(target.includes('/commits/'))return Response.json({sha});
     if(target.includes('/git/ref/heads/'))return Response.json({object:{sha}});
     if(target.startsWith('https://raw.githubusercontent.com/')){
@@ -164,6 +165,16 @@ test('canonical scheduler with real disposable SQLite queues exactly one local T
   };
   const options={repository,epochMs:0,onlyJobId:job.id,runtimeLeaseOwner:owner,fetchImpl,
     roadmap:[{id:'TEST-MAX2-LOCAL',title:'Local review',status:'IN_PROGRESS',priority:'P0',next:'Inspect'}]};
+  const blocked=await runAutonomyRuntimeTick(env,options);
+  assert.equal(blocked.max2?.code,'MAX2_CANDIDATE_HEAD_UNAVAILABLE');
+  assert.equal(blocked.advanced,false);
+  assert.equal(blocked.max2?.releaseAuthorized,false);
+  assert.equal(blocked.max2?.cloudFallbackAllowed,false);
+  const waiting=await repository.get(job.id);
+  assert.equal(waiting.status,'COUNCIL_COMPLETE');
+  assert.ok(!waiting.result_json?.teacher_bridge);
+  assert.equal(reads,0);
+  missingHead=false;
   const first=await runAutonomyRuntimeTick(env,options);
   assert.equal(first.max2?.kind,'TEACHER_REQUEST_QUEUED');
   assert.equal(first.advanced,true);

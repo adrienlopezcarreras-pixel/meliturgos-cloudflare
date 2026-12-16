@@ -899,8 +899,19 @@ async function prepareMax2TeacherFromScheduler({env,job,runtimeLeaseOwner,signal
     if (!job) return wait('MAX2_PRETEACHER_QUEUE_CLAIM_REQUIRED');
   }
   await recheck(job);
-  const teacher = await prepareAutonomyTeacherRequestInternal({
-    env,repository,job,fetchImpl,signal,minimalInspection:true},recheck);
+  let teacher;
+  try {
+    teacher = await prepareAutonomyTeacherRequestInternal({
+      env,repository,job,fetchImpl,signal,minimalInspection:true},recheck);
+  } catch (error) {
+    // Unavailable candidate evidence is an external wait, never authority
+    // to select another branch, invoke inference or fabricate a review.
+    if (error?.code === 'CODE_HEAD_READ_FAILED') {
+      signal?.throwIfAborted();
+      return wait('MAX2_CANDIDATE_HEAD_UNAVAILABLE');
+    }
+    throw error;
+  }
   const persisted = await canonical.get(job.id);
   if (!isMax2LocalTeacherRequest(persisted) ||
       persisted.result_json.teacher_bridge.request.request_id !== teacher.request?.request_id)
