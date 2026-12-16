@@ -308,10 +308,11 @@ export async function observeCompanionForMcp(env, { computer_id = "", include_sc
   });
   // The native capture guard still refuses the PNG. Keep the snapshot that was
   // already taken so ordinary administration can continue without the image.
-  const recoverableSensitive = command?.ok !== true &&
-    command?.code === "COMPANION_SCREENSHOT_SENSITIVE_CONTENT";
+  const outputs = Array.isArray(command?.outputs) ? command.outputs : [];
+  const recoverableSensitive = include_screenshot && command?.ok !== true &&
+    command?.code === "COMPANION_SCREENSHOT_SENSITIVE_CONTENT" &&
+    outputs.length === 1 && outputs[0]?.action === "ui.snapshot";
   if (command?.ok !== true && !recoverableSensitive) throw fail(observationFailureCode(command));
-  const outputs = Array.isArray(command.outputs) ? command.outputs : [];
   if ((!recoverableSensitive && outputs.length !== steps.length) || outputs.length < 1 || outputs[0]?.action !== "ui.snapshot" ||
       (element_name !== undefined && outputs[0].element_name !== element_name) ||
       (observation_surface !== undefined && outputs[0].observation_surface !== observation_surface)) {
@@ -326,7 +327,9 @@ export async function observeCompanionForMcp(env, { computer_id = "", include_sc
          page.next_offset <= page.offset || page.next_offset > 10000)))) {
     throw fail("COMPANION_ELEMENT_PAGE_INVALID");
   }
-  const snapshot = safeSnapshot(outputs[0]);
+  const snapshot = safeSnapshot(recoverableSensitive
+    ? { ...outputs[0], sensitive_content_detected: true }
+    : outputs[0]);
   const observation = {
     computer_id: device.id,
     computer_name: device.name,
