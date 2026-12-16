@@ -22,6 +22,9 @@ jobs:
       - name: Checkout MEL
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
+      - name: Test device screen evidence codec and foreground guards
+        run: python3 -m unittest discover -s tests -p test_mel_device_screen_evidence.py
+
       - name: Prepare pinned Waveshare base
         shell: bash
         run: |
@@ -71,6 +74,7 @@ jobs:
           set_cfg_y CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG
           set_cfg_y CONFIG_LV_ATTRIBUTE_FAST_MEM_USE_IRAM
           set_cfg_y CONFIG_LV_MEMCPY_MEMSET_STD
+          set_cfg_y CONFIG_LV_USE_SNAPSHOT
 
           # ESP32-S3 Wi-Fi and BLE share one 2.4 GHz radio. Lock the
           # coexistence configuration recommended by Espressif instead of
@@ -151,6 +155,7 @@ jobs:
               "CONFIG_COMPILER_OPTIMIZATION_PERF=y",
               "CONFIG_LV_ATTRIBUTE_FAST_MEM_USE_IRAM=y",
               "CONFIG_LV_MEMCPY_MEMSET_STD=y",
+              "CONFIG_LV_USE_SNAPSHOT=y",
               "CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y",
               "CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=8192",
               "CONFIG_BT_NIMBLE_PINNED_TO_CORE_0=y",
