@@ -209,7 +209,7 @@ try {
   # Full marker-to-native adapter in an independent fixture, only in a
   # nonzero Windows session. No real input, peer, signing or owner grant.
   foreach ($name in @('New-ViaLocalPreflightNonce','Get-ViaLocalPreflightState','Seal-ViaLocalImmediatePreflight',
-      'Consume-ViaLocalImmediatePreflight','New-ViaLocalPendingBinding','Start-ViaLocalImmediateProducerAdmission','Close-ViaLocalImmediateProducer','Get-ViaLocalImmediateTerminalEvidence','Complete-ViaLocalImmediateProducerObservation','Get-ViaLocalImmediateSignedReceipt','Get-ViaLocalImmediateAfterAttestation','Get-ViaLocalImmediateReadyAttestation',
+      'Consume-ViaLocalImmediatePreflight','Enter-ViaLocalImmediatePreparedLane','Get-ViaLocalImmediatePreparedLane','Close-ViaLocalImmediatePreparedLane','New-ViaLocalPendingBinding','Start-ViaLocalImmediateProducerAdmission','Close-ViaLocalImmediateProducer','Get-ViaLocalImmediateTerminalEvidence','Complete-ViaLocalImmediateProducerObservation','Get-ViaLocalImmediateSignedReceipt','Get-ViaLocalImmediateAfterAttestation','Get-ViaLocalImmediateReadyAttestation',
       'Test-ViaLocalSlotQuarantined','Test-ViaExecutionIntentPending','Save-CommandResult')) {
     $def=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true))
     if ($def.Count -ne 1) { throw "PACKAGED_MARKER_FUNCTION_MISSING:$name" }
@@ -275,8 +275,31 @@ try {
     $consentType.GetField('Approved',$flags).SetValue($consent,$approved)
     $consentType.GetField('Expires',$flags).SetValue($consent,$expires)
     $sealed=Seal-ViaLocalImmediatePreflight $fields $nonce
-    $prepared=New-ViaLocalPendingBinding $fields $nonce $sealed.context_sha256 -Immediate
+    $retained=Enter-ViaLocalImmediatePreparedLane $nonce $sealed.context_sha256
+    $lease=$retained.lease
+    $original=$lease.SafeFileHandle
+    $second=Enter-ViaExecutionCycle
+    if ($null -ne $second) { $second.Dispose(); throw 'PACKAGED_RETAINED_SECOND_LANE' }
+    Assert-True (-not $original.IsClosed) 'PACKAGED_RETAINED_BEFORE_EXCLUSIVE'
+    $wrong=$false
+    try { Get-ViaLocalImmediatePreparedLane $retained $nonce ('9'*64) | Out-Null }
+    catch { if ($_.Exception.Message -cne 'VIA_IMMEDIATE_RETAINED_LANE_STATE') { throw };$wrong=$true }
+    Assert-True $wrong 'PACKAGED_RETAINED_WRONG_CONTEXT'
+    $missingReady=$false
+    try { New-ViaLocalPendingBinding $fields $nonce $sealed.context_sha256 -Immediate -RetainedLane $retained | Out-Null }
+    catch { if ($_.Exception.Message -cne 'VIA_IMMEDIATE_RETAINED_READY_REQUIRED') { throw };$missingReady=$true }
+    Assert-True ($missingReady -and -not [IO.File]::Exists($marker) -and -not $original.IsClosed) 'PACKAGED_RETAINED_NO_MARKER_BEFORE_READY'
+    # Synthetic lifecycle fixture only: the existing native sequence tests
+    # below independently reject admission without an authenticated READY.
+    # This flag exercises handle transfer; it does not sign or admit anything.
+    $script:ViaLocalPreflight.ready_attempted=$true
+    $script:ViaLocalPreflight.ready_completed=$true
+    $prepared=New-ViaLocalPendingBinding $fields $nonce $sealed.context_sha256 -Immediate -RetainedLane $retained
     $lease=$prepared.lease
+    Assert-True ([object]::ReferenceEquals($lease.SafeFileHandle,$original) -and
+      $retained.transferred -and $retained.closed -and $null -eq $retained.lease) 'PACKAGED_RETAINED_EXACT_HANDLE_TRANSFER'
+    Close-ViaLocalImmediatePreparedLane $retained
+    Assert-True (-not $original.IsClosed) 'PACKAGED_RETAINED_TRANSFER_CLEANUP_PRESERVES_PRODUCER'
     $before=[Convert]::ToBase64String([IO.File]::ReadAllBytes($marker))
     $admissionSequenceType=$assembly.GetType('ViaLocalImmediateActionSequenceGuard',$true)
     $admissionRequestType=$assembly.GetType('ViaLocalImmediateActionRequestV2',$true)
