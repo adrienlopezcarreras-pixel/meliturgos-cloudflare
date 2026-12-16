@@ -158,6 +158,39 @@ internal static class ViaLocalStatusIpcSmoke
         Check(!matches(request("TRY_ONCE",new string('c',32),8,bound.TargetHash)),"IMMEDIATE_PREPARED_WRONG_NONCE");
         Check(!matches(request("BEFORE","",0,new string('d',64))),"IMMEDIATE_PREPARED_WRONG_TARGET");
         fields[7]=bound.ActionId;
+        // Real isolated FileStream; no pipe or producer call is permitted
+        // after loss of the exact handle, even if live scope still says yes.
+        string laneDir=Path.Combine(Path.GetTempPath(),"via-retained-listener-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(laneDir);
+        try {
+            string lanePath=Path.Combine(laneDir,"result.bin.lane-lock");
+            using(var lane=new FileStream(lanePath,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None))
+            using(var stop=new ManualResetEvent(false)) {
+                bool live=true,called=false,wrongPath=false,wrongThread=false,closed=false,terminal=false;
+                try {ViaLocalActionJournal.BindRetainedListenerScope(lanePath+".other",lane,()=>true);}
+                catch(InvalidOperationException ex) {wrongPath=ex.Message=="LOCAL_JOURNAL_EXISTING_LANE_REQUIRED";}
+                Check(wrongPath,"IMMEDIATE_RETAINED_LISTENER_WRONG_PATH");
+                var scope=ViaLocalActionJournal.BindRetainedListenerScope(lanePath,lane,()=>live);
+                Check(scope(),"IMMEDIATE_RETAINED_LISTENER_LIVE");
+                live=false;Check(!scope(),"IMMEDIATE_RETAINED_LISTENER_REVOKED");live=true;
+                var worker=new Thread(()=>{wrongThread=!scope();});
+                worker.Start();Check(worker.Join(2000)&&wrongThread,"IMMEDIATE_RETAINED_LISTENER_WRONG_THREAD");
+                using(var host=ViaImmediatePreparedListener.CreateRetained(fields,nonce,8,stop,()=>live,
+                    "fixture",1,pair.Item2.ClientHash,bound.NativeHash,bound.EngineHash,lanePath,lane)) {
+                    lane.Dispose();
+                    Check(!scope(),"IMMEDIATE_RETAINED_LISTENER_CLOSED");
+                    using(var replacement=new FileStream(lanePath,FileMode.Open,FileAccess.ReadWrite,FileShare.None)) {
+                        Check(!scope(),"IMMEDIATE_RETAINED_LISTENER_NO_REPLACEMENT");
+                        try {host.ServeNext((c,g)=>called=true);}
+                        catch(InvalidOperationException ex){closed=ex.Message=="IMMEDIATE_V2_LISTENER_SCOPE";}
+                        Check(closed&&!called,"IMMEDIATE_RETAINED_LISTENER_NO_DISPATCH");
+                        try {host.ServeNext((c,g)=>called=true);}
+                        catch(InvalidOperationException ex){terminal=ex.Message=="IMMEDIATE_V2_LISTENER_HOST_STATE";}
+                        Check(terminal&&!called,"IMMEDIATE_RETAINED_LISTENER_TERMINAL");
+                    }
+                }
+            }
+        } finally {Directory.Delete(laneDir,true);}
         using(var stop=new ManualResetEvent(false)) {
             bool wrongHost=false;
             try {
