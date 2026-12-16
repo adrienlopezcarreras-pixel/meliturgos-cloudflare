@@ -1539,6 +1539,86 @@ internal static class ViaLocalImmediatePreparationV2
 }
 
 
+// Retain the original attended host lane and live peer predicate. This
+// publisher only reads existing consent and signs preparation; it never
+// provisions keys, starts a listener, consumes consent or runs an action.
+internal sealed class ViaLocalImmediatePreparationPublisher
+{
+    readonly Func<bool> scope;
+    readonly WaitHandle stop;
+    readonly int thread=Thread.CurrentThread.ManagedThreadId;
+    int attempted;
+    internal ViaLocalImmediatePreparationPublisher(string lanePath,FileStream heldLane,WaitHandle stop,Func<bool> peerAndHostCurrent)
+    {
+        if(stop==null||peerAndHostCurrent==null)throw new ArgumentNullException("preparation scope");
+        this.stop=stop;
+        scope=ViaLocalActionJournal.BindRetainedListenerScope(lanePath,heldLane,peerAndHostCurrent);
+        RequireCurrent();
+    }
+    void RequireCurrent()
+    {
+        if(Thread.CurrentThread.ManagedThreadId!=thread||stop.WaitOne(0)||!scope()||stop.WaitOne(0))
+            throw new InvalidOperationException("IMMEDIATE_PREPARATION_LIVE_SCOPE");
+    }
+    internal byte[] SignFromStore(string directory,string device,string[] fields,string nonce,
+        string expectedOwner,string expectedDevice,long expectedRevision,string challenge,int pid,int session,long creation,long lastRevision,
+        string approvedClient,string ax,string ay,string rx,string ry,string sx,string sy)
+    {
+        return SignCore(directory,device,fields,nonce,expectedOwner,expectedDevice,expectedRevision,challenge,pid,session,creation,lastRevision,
+            approvedClient,(copy,context,consent,now)=>{
+                using(var key=ViaLocalActionReceiptContract.OpenApprovedAttestationKey(directory,approvedClient,ax,ay,rx,ry,sx,sy))
+                    return ViaLocalImmediatePreparationV2.EncodeSignedWithKey(key,ViaLocalActionReceiptContract.AttestationKeyName,
+                        approvedClient,ax,ay,rx,ry,sx,sy,copy,nonce,context,consent,expectedOwner,expectedDevice,expectedRevision,now,
+                        challenge,pid,session,creation,lastRevision);
+            });
+    }
+    // Same isolated-key qualification seam as the existing codec.
+    internal byte[] SignFromStoreWithKey(CngKey key,string keyName,string directory,string device,string[] fields,string nonce,
+        string expectedOwner,string expectedDevice,long expectedRevision,string challenge,int pid,int session,long creation,long lastRevision,
+        string approvedClient,string ax,string ay,string rx,string ry,string sx,string sy)
+    {
+        return SignCore(directory,device,fields,nonce,expectedOwner,expectedDevice,expectedRevision,challenge,pid,session,creation,lastRevision,
+            approvedClient,(copy,context,consent,now)=>ViaLocalImmediatePreparationV2.EncodeSignedWithKey(key,keyName,
+                approvedClient,ax,ay,rx,ry,sx,sy,copy,nonce,context,consent,expectedOwner,expectedDevice,expectedRevision,now,
+                challenge,pid,session,creation,lastRevision));
+    }
+    byte[] SignCore(string directory,string device,string[] fields,string nonce,string owner,string deviceHash,long revision,
+        string challenge,int pid,int session,long creation,long lastRevision,string approvedClient,
+        Func<string[],string,ViaLocalOnDemandActivation.Consent,long,byte[]> sign)
+    {
+        if(Interlocked.Exchange(ref attempted,1)!=0)
+            throw new InvalidOperationException("IMMEDIATE_PREPARATION_ALREADY_ATTEMPTED");
+        RequireCurrent();
+        if(fields==null||fields.Length!=19||fields[12]!=approvedClient||revision<=0)
+            throw new InvalidOperationException("IMMEDIATE_PREPARATION_HOST_BINDING");
+        var copy=(string[])fields.Clone();
+        var pair=ViaLocalOnDemandActivation.ParseEngineFields(copy,nonce);
+        var bound=ViaLocalOnDemandActivation.Build(pair.Item1,pair.Item2);
+        Func<ViaLocalOnDemandActivation.Consent> read=()=>{
+            long actualRevision;
+            var c=ViaLocalImmediateConsentStore.ReadCurrent(directory,device,bound.ActionId,bound.PayloadHash,bound.TargetHash,
+                bound.Attempt,approvedClient,bound.NativeHash,bound.EngineHash,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),out actualRevision);
+            if(c==null||actualRevision!=revision||c.OwnerHash!=owner||c.DeviceHash!=deviceHash)
+                throw new InvalidOperationException("IMMEDIATE_PREPARATION_CONSENT_NOT_CURRENT");
+            return c;
+        };
+        var consent=read();
+        long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        byte[] expected=ViaLocalImmediatePreparationV2.Canonical(copy,nonce,bound.ContextHash,consent,owner,deviceHash,revision,now,
+            challenge,pid,session,creation,lastRevision);
+        RequireCurrent();
+        byte[] frame=sign(copy,bound.ContextHash,consent,now);
+        RequireCurrent();
+        var current=read();
+        byte[] rechecked=ViaLocalImmediatePreparationV2.Canonical(copy,nonce,bound.ContextHash,current,owner,deviceHash,revision,
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),challenge,pid,session,creation,lastRevision);
+        if(!System.Linq.Enumerable.SequenceEqual(expected,rechecked)||frame==null||frame.Length!=expected.Length+129||
+            !System.Linq.Enumerable.SequenceEqual(expected,System.Linq.Enumerable.Take(frame,expected.Length)))
+            throw new InvalidOperationException("IMMEDIATE_PREPARATION_CHANGED_DURING_SIGNING");
+        RequireCurrent();
+        return frame;
+    }
+}
 // Closed native-side state machine for the LITE ImmediateActivation.v2 request
 // envelope. This validates phase semantics only; it does not open a pipe,
 // authenticate a peer, grant consent, acquire a lane or execute an effect.

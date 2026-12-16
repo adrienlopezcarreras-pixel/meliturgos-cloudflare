@@ -1039,6 +1039,58 @@ internal static class ViaLocalActionJournalSmoke
             H('e'),H('f'),H('3'),consent.Expires,out readRevision)==null,"OWNER_CONSENT_READY_EXPIRED_BOUNDARY");
         Check(consentBeforeRead==Snapshot(consentRoot),"OWNER_CONSENT_READY_READS_NO_LEDGER_WRITE");
 
+        // Qualification-only key and retained lane; never open a production key.
+        long sealNow=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        string[] sealFields={"12345","42","43","1","134000000000000000",H('1'),H('2'),H('a'),"1",
+            sealNow.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            (sealNow+5000).ToString(System.Globalization.CultureInfo.InvariantCulture),"",H('e'),H('f'),H('3'),
+            "8888","44","45","134000000000000001"};
+        long sealRevision;
+        sealFields=ViaLocalImmediateConsentStore.PrepareObservedFieldsFromStore(mel,device,sealFields,prep.Nonce,out sealRevision);
+        string sealLane=Path.Combine(root,"preparation-publisher.lane-lock");
+        string keyName="VIA.Preparation.Publisher.Fixture."+Guid.NewGuid().ToString("N");
+        var parameters=new CngKeyCreationParameters{Provider=CngProvider.MicrosoftSoftwareKeyStorageProvider,
+            ExportPolicy=CngExportPolicies.None,KeyUsage=CngKeyUsages.Signing};
+        using(var key=CngKey.Create(CngAlgorithm.ECDsaP256,keyName,parameters))
+        using(var held=OpenLane(sealLane))
+        using(var stop=new ManualResetEvent(false)) {
+            try {
+                byte[] pub=key.Export(CngKeyBlobFormat.EccPublicBlob);
+                string x=BitConverter.ToString(pub,8,32).Replace("-","").ToLowerInvariant();
+                string y=BitConverter.ToString(pub,40,32).Replace("-","").ToLowerInvariant();
+                bool live=true;
+                Func<ViaLocalImmediatePreparationPublisher> make=()=>new ViaLocalImmediatePreparationPublisher(sealLane,held,stop,()=>live);
+                Func<ViaLocalImmediatePreparationPublisher,long,byte[]> sign=(instance,rev)=>instance.SignFromStoreWithKey(key,keyName,
+                    mel,device,sealFields,prep.Nonce,owner,deviceHash,rev,H('7'),71,1,134000000000000030L,9,
+                    H('e'),x,y,H('7'),H('8'),H('9'),H('a'));
+                var publisher=make();
+                byte[] sealedFrame=sign(publisher,sealRevision);
+                Check(sealedFrame.Length>129,"PREPARATION_PUBLISHER_EXISTING_CONSENT_SIGNED");
+                Reject(()=>sign(publisher,sealRevision),"PREPARATION_PUBLISHER_REPLAY_REFUSED");
+                Reject(()=>sign(make(),sealRevision+1),"PREPARATION_PUBLISHER_WRONG_REVISION_REFUSED");
+                publisher=make();live=false;
+                Reject(()=>sign(publisher,sealRevision),"PREPARATION_PUBLISHER_LOST_SCOPE_REFUSED");
+                live=true;
+                Reject(()=>sign(publisher,sealRevision),"PREPARATION_PUBLISHER_FAILED_ATTEMPT_CONSUMED");
+                int scopeChecks=0;
+                publisher=new ViaLocalImmediatePreparationPublisher(sealLane,held,stop,()=>++scopeChecks<4);
+                Reject(()=>sign(publisher,sealRevision),"PREPARATION_PUBLISHER_POST_SIGN_SCOPE_REFUSED");
+                publisher=make();stop.Set();
+                Reject(()=>sign(publisher,sealRevision),"PREPARATION_PUBLISHER_STOP_REFUSED");
+                stop.Reset();
+                publisher=make();held.Dispose();
+                Reject(()=>sign(publisher,sealRevision),"PREPARATION_PUBLISHER_LOST_LANE_REFUSED");
+                using(var secondLane=OpenLane(Path.Combine(root,"publisher-thread.lane-lock"))) {
+                    var crossThreadPublisher=new ViaLocalImmediatePreparationPublisher(secondLane.Name,secondLane,stop,()=>true);
+                    Exception denied=null;
+                    var worker=new System.Threading.Thread(()=>{try{sign(crossThreadPublisher,sealRevision);}catch(Exception ex){denied=ex;}});
+                    worker.Start();
+                    Check(worker.Join(3000)&&denied is InvalidOperationException,"PREPARATION_PUBLISHER_CROSS_THREAD_DENIED");
+                    Reject(()=>sign(crossThreadPublisher,sealRevision),"PREPARATION_PUBLISHER_CROSS_THREAD_ATTEMPT_CONSUMED");
+                }
+                Check(consentBeforeRead==Snapshot(consentRoot),"PREPARATION_PUBLISHER_CONSENT_UNCHANGED");
+            } finally {key.Delete();}
+        }
         // READY is read-only and cannot provision a missing owner store.
         long readyTime=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var readyRequest=new ViaLocalImmediateActionRequestV2(ViaLocalImmediateActionRequestV2.ProtocolName,
