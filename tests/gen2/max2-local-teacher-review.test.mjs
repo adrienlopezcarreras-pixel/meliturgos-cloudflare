@@ -8,7 +8,7 @@ import {D1DevJobRepository} from '../../src/dev/d1-dev-job-repository.js';
 import {ensureCompanionSovereigntyTables} from '../../src/portability/companion-sovereignty-executor.js';
 import {tryAcquireAutonomyRuntimeLease} from '../../src/evolution/autonomy-runtime-lease.js';
 import {readMax2OneClickPolicy,makeMax2OneClickIntent} from '../../src/evolution/max2-one-click-policy.js';
-import {hasUsableMax2TeacherInspection,buildLocalTeacherMessages,parseLocalTeacherVerdict,runMax2LocalTeacherReview,verifyMax2LocalTeacherApprovalReceipt,expireUnclaimedMax2TeacherReceipt} from '../../src/evolution/max2-local-teacher-review.js';
+import {hasUsableMax2TeacherInspection,buildLocalTeacherMessages,parseLocalTeacherVerdict,runMax2LocalTeacherReview,verifyMax2LocalTeacherApprovalReceipt,expireUnclaimedMax2TeacherReceipt,retireStaleMax2LocalTeacherApproval} from '../../src/evolution/max2-local-teacher-review.js';
 import {planSha256} from '../../src/portability/atomic-dispatch.mjs';
 import {max2LocalTeacherComputeClaimCode} from '../../src/evolution/max2-local-teacher-command-fence.js';
 import {isMax2TeacherPreExecutionFailure} from '../../src/evolution/max2-local-teacher-review.js';
@@ -145,7 +145,7 @@ test('existing in-budget Teacher inputs stay identical and oversized mandatory e
  r.objective='"'.repeat(1500);
  assert.equal(buildLocalTeacherMessages(j),null);
 });
-async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer,terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null,receiptSlotBusy=false,missingLaunchSha=false,pinnedIncomplete=false,correctedPrompt=false}={}){
+async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer,terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null,receiptSlotBusy=false,missingLaunchSha=false,pinnedIncomplete=false,correctedPrompt=false,runtimeGenerated=false}={}){
  const db=sqliteD1();
  try{
   const at=Date.now(),canonical=new D1DevJobRepository(db),j=waiting();
@@ -160,7 +160,7 @@ async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=an
    if(archivedRetry)j.result_json.max2_local_teacher_retry_archive=[{receipt:{requestId:b.request.request_id},reason:'TERMINAL_FAILURE'}];
    if(alreadyRequeued)j.result_json.teacher_bridge_history=[{request:{request_id:'older-review'},stale_reason:incompleteInspection?'TEACHER_CODE_EVIDENCE_INCOMPLETE':stripped?'TEACHER_SECURITY_FLAG_STRIPPED':'TEACHER_SECURITY_FLAG_REDACTED'}];
   }
-  if(pinnedIncomplete){
+  if(pinnedIncomplete||runtimeGenerated){
    const b=j.result_json.teacher_bridge;
    b.request.version=2;b.request.provenance.source='MEL_RUNTIME_CRON';b.evidence.runtime_generated=true;
    if(correctedPrompt)b.request.spec.local_teacher_prompt_version=2;
@@ -246,7 +246,7 @@ async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=an
    return Response.json({object:{sha:head}});
   };
   const run=async()=>runMax2LocalTeacherReview({env,job:await canonical.get(j.id),repository,runtimeLeaseOwner:lease,fetchImpl});
-  await fn({run,db,canonical,job,env,intent,policy,dispatches:()=>dispatches});
+  await fn({run,db,canonical,job,env,intent,policy,lease,control,repository,dispatches:()=>dispatches});
  }finally{db.close();}
 }
 test('local Teacher retries only pre-admission receipt contention and preserves the no-dispatch proof on exhaustion',()=>fixture(async f=>{
@@ -819,3 +819,47 @@ test('corrected V2 review keeps the same exhausted attempt cap',()=>fixture(asyn
  const saved=await f.canonical.get(j.id);assert.equal(saved.status,'WAITING_TEACHER');
  assert.deepEqual(saved.result_json.teacher_bridge_history,history);assert.equal(f.dispatches(),3);
  },{pinnedIncomplete:true}));
+async function rotatedApproval(f,{stop=false,mutate=null,rotate=true}={}){
+ const review=await f.run();
+ assert.equal(review.kind,'LOCAL_TEACHER_REVIEW_RECORDED',JSON.stringify(review));
+ let job=await f.canonical.get(f.job.id);
+ const old=structuredClone(job.result_json);
+ const at=f.control.owner_control_version+1;
+ const next={...f.control,updated_at:at,owner_control_version:at,launch_approved_sha:'f'.repeat(40)};
+ next.max2_one_click_intent=makeMax2OneClickIntent(f.policy,next);
+ if(rotate){
+  if(stop){next.paused=true;next.owner_stopped=true;}
+  await f.db.prepare("UPDATE dev_bridge_state SET last_seen=?,metadata_json=? WHERE bridge_id='mel-autonomy-control'").bind(at,JSON.stringify(next)).run();
+  f.env.MEL_DEPLOYED_GIT_SHA=next.launch_approved_sha;
+ }
+ if(mutate){await mutate(f,job);job=await f.canonical.get(f.job.id);}
+ const repository=rotate?f.canonical.scopeAutonomyRuntimeWrites({owner:f.lease,controlVersion:at}):f.repository;
+ const out=await retireStaleMax2LocalTeacherApproval({env:f.env,job,repository,runtimeLeaseOwner:f.lease});
+ return {out,old,job:await f.canonical.get(job.id),next};
+}
+test('rotated exact owner grant archives verified successful Teacher review without transferring its authority',()=>fixture(async f=>{
+ const {out,old,job,next}=await rotatedApproval(f);
+ assert.equal(out?.kind,'LOCAL_TEACHER_STALE_ARCHIVED',JSON.stringify(out));
+ assert.equal(job.status,'QUEUED');
+ assert.equal(job.result_json.teacher_bridge,null);
+ assert.equal(job.result_json.last_teacher_review,null);
+ assert.deepEqual(job.result_json.max2_local_teacher_receipts,old.max2_local_teacher_receipts);
+ assert.deepEqual(job.result_json.teacher_bridge_history.at(-1).review,old.teacher_bridge.review);
+ assert.equal(job.result_json.teacher_bridge_history.at(-1).stale_reason,'TEACHER_APPROVAL_OWNER_GRANT_ROTATED');
+ assert.equal(await verifyMax2LocalTeacherApprovalReceipt({env:f.env,job,intent:next.max2_one_click_intent,policy:f.policy}),false);
+ assert.equal(f.dispatches(),1);
+},{runtimeGenerated:true}));
+test('approval retirement fails closed on current grant, STOP, or corrupted stored receipt',async()=>{
+ for(const opts of [{rotate:false},{stop:true},{mutate:async f=>{await f.db.prepare("UPDATE computer_commands SET session_id='wrong-session'").run();}}])
+  await fixture(async f=>{
+   const {out,job}=await rotatedApproval(f,opts);
+   assert.equal(out,null,JSON.stringify(out));assert.equal(job.status,'TEACHER_APPROVED');assert.equal(f.dispatches(),1);
+  },{runtimeGenerated:true});
+});
+test('approval retirement cannot erase implementation evidence',()=>fixture(async f=>{
+ const {out,job}=await rotatedApproval(f,{mutate:async(f,j)=>{
+  await f.canonical.update(j.id,{result_json:{...j.result_json,implementation_proposal:{marker:'preserve'}}},{expected:j});
+ }});
+ assert.equal(out,null);assert.equal(job.status,'TEACHER_APPROVED');
+ assert.equal(job.result_json.implementation_proposal.marker,'preserve');
+},{runtimeGenerated:true}));

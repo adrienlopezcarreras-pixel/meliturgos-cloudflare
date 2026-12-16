@@ -21,7 +21,7 @@ import { boundedCouncilDeferral, activeAutonomyMission, singleFlightAutonomyMiss
 import { prepareDevelopmentRequest, prepareLocalDevelopmentRequest } from './development-preflight.js';
 import { isMax2LocalMission } from './max2-local-only-policy.js';
 import { inspectMax2PreTeacherAdmission, isMax2LocalTeacherRequest, isRetirableMax1TeacherReview } from './max2-preteacher-admission.js';
-import {hasUsableMax2TeacherInspection,localTeacherEnabled,runMax2LocalTeacherReview} from './max2-local-teacher-review.js';
+import {hasUsableMax2TeacherInspection,localTeacherEnabled,runMax2LocalTeacherReview,retireStaleMax2LocalTeacherApproval} from './max2-local-teacher-review.js';
 import { createGitHubCodeReader } from '../capabilities/github-code-capabilities.js';
 import { createTeacherReviewRequest } from '../teachers/teacher-request.js';
 import { queueRuntimeTeacherRequest } from '../teachers/runtime-teacher-bridge.js';
@@ -846,6 +846,15 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
 async function prepareMax2TeacherFromScheduler({env,job,runtimeLeaseOwner,signal,fetchImpl}) {
   const wait = code => ({handled:true,kind:'WAIT',code,advanced:false,
     releaseAuthorized:false,cloudFallbackAllowed:false});
+  if(job?.status==='TEACHER_APPROVED'&&localTeacherEnabled(env)){
+    const canonical=new D1DevJobRepository(env?.DB);
+    const admission=await inspectMax2PreTeacherAdmission({env,repository:canonical,job,runtimeLeaseOwner,signal,purpose:'retire-local-approval'});
+    if(admission.allowed){
+      const repository=canonical.scopeAutonomyRuntimeWrites({owner:runtimeLeaseOwner,controlVersion:admission.ownerControlVersion,signal});
+      const retired=await retireStaleMax2LocalTeacherApproval({env,job,repository,runtimeLeaseOwner,signal});
+      if(retired)return retired;
+    }
+  }
   const retire=isRetirableMax1TeacherReview(job);
   if (!retire && !['QUEUED','PLANNING','COUNCIL_COMPLETE','WAITING_TEACHER'].includes(job?.status)) return null;
   const canonical = new D1DevJobRepository(env?.DB);

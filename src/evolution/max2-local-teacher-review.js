@@ -2,7 +2,7 @@
 // review, not a cutover, implementation, publication, or production mutation.
 import {readAutonomyControl} from './autonomy-control.js';
 import {readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
-import {inspectMax2PreTeacherAdmission,isMax2LocalTeacherRequest} from './max2-preteacher-admission.js';
+import {inspectMax2PreTeacherAdmission,isMax2LocalTeacherRequest,isRetirableMax2LocalApproval} from './max2-preteacher-admission.js';
 import {readMax2LocalReadiness,MAX2_LOCAL_INFERENCE_TIMEOUT_MS} from './max2-local-only-policy.js';
 import {SINGLE_FLIGHT_AUTONOMY_JOB_SQL} from './provider-exhaustion-rotation.js';
 import {createGitHubCodeReader} from '../capabilities/github-code-capabilities.js';
@@ -278,6 +278,40 @@ export async function verifyMax2LocalTeacherApprovalReceipt({env,job,intent,poli
   const answer=parseLocalTeacherVerdict(result.outputs[0].text);
   return answer?.verdict==='APPROVE_PLAN'&&answer.feedback===review.feedback;
  }catch{return false;}
+}
+
+// Historical verification is used ONLY to archive an obsolete approval.
+// Never transfer a successful verdict to a new Worker or owner grant.
+export async function retireStaleMax2LocalTeacherApproval({env,job,repository,runtimeLeaseOwner,signal}={}){
+ try{
+  if(!localTeacherEnabled(env)||!isRetirableMax2LocalApproval(job))return null;
+  const db=env.DB,policy=readMax2OneClickPolicy(env),control=await readAutonomyControl(db),intent=control.max2_one_click_intent;
+  if(!max2OneClickIntentMatches(intent,control,policy))return null;
+  const result=job.result_json,b=result.teacher_bridge,r=b.request,records=result[field],history=result.teacher_bridge_history??[];
+  if(!Array.isArray(records)||records.length>8||!Array.isArray(history)||history.length>=20||
+     history.some(h=>h?.request?.request_id===r.request_id))return null;
+  const matches=records.filter(x=>x?.requestId===r.request_id),old=matches[0]?.identity;
+  if(matches.length!==1||!exactSha(old?.workerSha)||!Number.isSafeInteger(old.ownerControlVersion)||
+     old.ownerControlVersion<=0||old.ownerControlVersion>=intent.ownerControlVersion)return null;
+  const reason='TEACHER_APPROVAL_OWNER_GRANT_ROTATED';
+  if(!await verifyMax2LocalTeacherApprovalReceipt({env,job,intent:{workerSha:old.workerSha,ownerControlVersion:old.ownerControlVersion},policy}))return null;
+  const admission=await inspectMax2PreTeacherAdmission({env,repository,job,runtimeLeaseOwner,signal,purpose:'retire-local-approval'});
+  const holder=await db.prepare(SINGLE_FLIGHT_AUTONOMY_JOB_SQL).first();
+  const fresh=await readAutonomyControl(db);
+  if(!admission.allowed||admission.workerSha!==intent.workerSha||admission.ownerControlVersion!==intent.ownerControlVersion||
+     holder?.id!==job.id||!same(fresh.max2_one_click_intent,intent)||
+     !max2OneClickIntentMatches(fresh.max2_one_click_intent,fresh,readMax2OneClickPolicy(env))||signal?.aborted)return null;
+  const at=new Date().toISOString();
+  const archived={...b,status:'STALE',stale_at:at,stale_reason:reason,previous_last_teacher_review:result.last_teacher_review??null};
+  const next={...result,teacher_bridge:null,last_teacher_review:null,teacher_bridge_history:[...history,archived]};
+  const plan={...job.plan_json,revision:{requested_at:at,previous_request_id:r.request_id,
+   previous_target_sha:r.target_sha,reason,reuse_council_preflight:true}};
+  const saved=await repository.update(job.id,{status:'QUEUED',result_json:next,plan_json:plan,error:null},{expected:job});
+  if(saved?.status!=='QUEUED'||saved.result_json?.teacher_bridge!==null||
+     !same(saved.result_json[field],records)||!same(saved.result_json.teacher_bridge_history.at(-1),archived))
+    return wait('MAX2_LOCAL_TEACHER_STALE_WRITE_UNVERIFIED');
+  return {...wait('MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED'),kind:'LOCAL_TEACHER_STALE_ARCHIVED',advanced:true};
+ }catch{return wait('MAX2_LOCAL_TEACHER_RECONCILIATION_REQUIRED');}
 }
 
 // Recover only known invalid, untouched runtime requests by repeating canonical
