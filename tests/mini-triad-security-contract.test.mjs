@@ -299,3 +299,23 @@ test('Android delayed MINI request, transcription and TTS workers preserve their
   assert.match(sendError, /expectedGatt: BluetoothGatt\? = null/);
   assert.match(sendError, /code\.toByteArray\(\)\),[\s\n]*expectedGatt/);
 });
+
+test('MINI media config is bound to the outstanding request and revoked on session loss', async () => {
+  const source = await read('firmware/waveshare-terminal/main/mel_link_v2_transport.cpp');
+  const rx = source.slice(source.indexOf('if (header.type == MEL_LINK_V2_MEDIA_CONFIG)'), source.indexOf('const uint16_t active_stream'));
+  assert.match(rx, /header\.stream_id != 0 && header\.stream_id == g_media_config_stream/);
+  assert.match(rx, /header\.seq == 0 && !g_media_config_received/);
+  assert.match(rx, /if \(!expected\)/);
+  assert.match(rx, /const bool accepted = g_session_ready\.load\(\) &&\s*header\.stream_id == g_media_config_stream &&\s*!g_media_config_received/);
+  assert.match(rx, /if \(accepted\) \{\s*g_media_config = candidate;\s*g_media_config_received = true;/);
+  assert.doesNotMatch(rx, /ESP_LOGI\([^;]*g_media_config\.ssid/);
+  const request = source.slice(source.indexOf('bool mel_link_v2_transport_request_media_config('), source.indexOf('bool mel_link_v2_transport_keepalive('));
+  assert.ok(request.indexOf('g_media_config_stream = session_ready ? stream_id : 0') < request.indexOf('MEL_LINK_V2_MEDIA_CONFIG_REQUEST'));
+  assert.match(request, /g_media_config_stream == stream_id && g_media_config_received/);
+  assert.match(request, /if \(ready\) \*out = g_media_config;\s*g_media_config_stream = 0;\s*g_media_config_received = false;/);
+  const invalidate = source.slice(source.indexOf('static void invalidate_media_config()'), source.indexOf('static std::string json_string('));
+  assert.match(invalidate, /g_media_config_stream = 0;\s*g_media_config_received = false;/);
+  assert.match(invalidate, /if \(g_media_config_sem\) xSemaphoreGive\(g_media_config_sem\)/);
+  assert.match(source, /g_session_ready\.store\(false\);\s*invalidate_media_config\(\);\s*const bool clock_ok/);
+  assert.match(source, /g_session_ack_pending\.store\(false\);\s*invalidate_media_config\(\);\s*\}/);
+});
