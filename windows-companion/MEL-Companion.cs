@@ -1935,6 +1935,67 @@ static class MelApp
         }
     }
 
+    internal static string ReadLocalActionProofSetupStage(string directory,string device)
+    {
+        var local=ViaImmediateNativeHostPaths.ReadExisting(directory,device);
+        var present=new List<bool>();
+        foreach(string name in new[]{"via-local-status-public.json",
+            ViaLocalActionReceiptContract.ReceiptPublicFileName,ViaLocalActionReceiptContract.AttestationPublicFileName}) {
+            try {
+                var attributes=File.GetAttributes(Path.Combine(local.MelDirectory,name));
+                if((attributes&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0)
+                    return "INVALID_PATH";
+                present.Add(true);
+            } catch(FileNotFoundException) {present.Add(false);}
+        }
+        if((!present[0]&&(present[1]||present[2]))||(!present[1]&&present[2]))return "INCONSISTENT";
+        if(!present[0])return "STATUS_MISSING";
+        if(!present[1])return "RECEIPT_MISSING";
+        if(!present[2])return "ATTESTATION_MISSING";
+        return "PRESENT_UNVERIFIED";
+    }
+    static void RunLocalActionProofSetup(string stage,Action provision)
+    {
+        try {
+            if(Exiting||!Environment.UserInteractive||Thread.CurrentThread.GetApartmentState()!=ApartmentState.STA)
+                throw new InvalidOperationException("LITE_PROOF_SETUP_INTERACTIVE_REQUIRED");
+            using(var process=Process.GetCurrentProcess())
+                if(process.SessionId<=0)throw new InvalidOperationException("LITE_PROOF_SETUP_INTERACTIVE_REQUIRED");
+            if(ReadLocalActionProofSetupStage(MelDir,ComputerId)!=stage)
+                throw new InvalidOperationException("LITE_PROOF_SETUP_STAGE_CHANGED");
+            provision();
+        } catch(Exception ex) {
+            MessageBox.Show("Configuration LITE refusee : "+ex.GetType().Name+
+                ". Ne supprimez aucune cle existante.","VIA LITE",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+        }
+    }
+    internal static ToolStripMenuItem BuildLocalActionProofSetupMenu()
+    {
+        var menu=new ToolStripMenuItem("LITE - preuves locales d'action");
+        var state=new ToolStripMenuItem("Etat non verifie"){Enabled=false};
+        var receipt=new ToolStripMenuItem("Configurer la cle de recus"){Enabled=false};
+        var attestation=new ToolStripMenuItem("Configurer la cle d'attestation"){Enabled=false};
+        menu.DropDownItems.Add(state);
+        menu.DropDownItems.Add(new ToolStripSeparator());
+        menu.DropDownItems.Add(receipt);
+        menu.DropDownItems.Add(attestation);
+        menu.DropDownOpening+=delegate {
+            receipt.Enabled=false;attestation.Enabled=false;
+            try {
+                switch(ReadLocalActionProofSetupStage(MelDir,ComputerId)) {
+                    case "STATUS_MISSING":state.Text="Cle de statut prealable absente";break;
+                    case "RECEIPT_MISSING":state.Text="Cle de recus a configurer";receipt.Enabled=true;break;
+                    case "ATTESTATION_MISSING":state.Text="Cle d'attestation a configurer";attestation.Enabled=true;break;
+                    case "PRESENT_UNVERIFIED":state.Text="Fichiers presents - confiance a verifier";break;
+                    default:state.Text="Etat incoherent - ne rien remplacer";break;
+                }
+            } catch {state.Text="Contexte local indisponible";}
+        };
+        receipt.Click+=delegate {RunLocalActionProofSetup("RECEIPT_MISSING",ViaLocalStatusIpc.ProvisionActionReceipt);};
+        attestation.Click+=delegate {RunLocalActionProofSetup("ATTESTATION_MISSING",ViaLocalStatusIpc.ProvisionActionAttestation);};
+        return menu;
+    }
+
     public static void BuildTray()
     {
         Tray = new NotifyIcon(); Tray.Icon = MakeIcon(); Tray.Text = "MEL Companion"; Tray.Visible = true;
@@ -1943,6 +2004,7 @@ static class MelApp
         var permissions = menu.Items.Add("Autorisations");
         var localObservation = menu.Items.Add("LITE — configurer une session de lecture locale");
         var revokeObservation = menu.Items.Add("LITE — révoquer la session de lecture locale");
+        menu.Items.Add(BuildLocalActionProofSetupMenu());
         var centralPermissions = menu.Items.Add("Permission Center — droits centraux");
         var webPermissions = menu.Items.Add("Permission Center — interface web");
         menu.Items.Add("-"); var quit = menu.Items.Add("Quitter MEL Companion");
