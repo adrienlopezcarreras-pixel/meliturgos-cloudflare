@@ -961,9 +961,16 @@ test('Pipedream OAuth token exchange does not retry credential rejection', async
   }, {
     fetcher: async () => {
       calls += 1;
-      return Response.json({ error: 'invalid_client' }, { status: 401 });
+      return Response.json({ error: 'invalid_client', message: 'private upstream detail' }, { status: 401 });
     },
-  }), error => error.code === 'PIPEDREAM_AUTH_FAILED' && error.upstream_status === 401);
+  }), error => {
+    assert.equal(error.code, 'PIPEDREAM_AUTH_FAILED');
+    assert.equal(error.upstream_status, 401);
+    assert.equal(error.upstream_code, 'invalid_client');
+    assert.equal(error.action_required, 'RECONFIGURE_PIPEDREAM_CLIENT_CREDENTIALS');
+    assert.equal(error.upstream_message, undefined);
+    return true;
+  });
   assert.equal(calls, 1);
 });
 

@@ -669,6 +669,13 @@ async function pipedreamJson(fetcher, url, init, code) {
     const upstreamMessage = clean(body?.message || body?.error?.message, 240);
     if (upstreamCode) error.upstream_code = upstreamCode;
     if (upstreamMessage) error.upstream_message = upstreamMessage;
+    // Token endpoint credential rejection is not a linked-account consent or
+    // environment mismatch. Do not retry it or encourage reconnecting users.
+    if (code === 'PIPEDREAM_AUTH_FAILED' && response.status === 401 &&
+        String(upstreamCode || '').toLowerCase() === 'invalid_client') {
+      error.action_required = 'RECONFIGURE_PIPEDREAM_CLIENT_CREDENTIALS';
+      delete error.upstream_message;
+    }
     throw error;
   }
   return body;
