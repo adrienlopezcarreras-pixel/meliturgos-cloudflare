@@ -505,24 +505,42 @@ static esp_err_t send_frame(const uint8_t *frame, size_t len, bool indicate) {
         xSemaphoreGive(g_tx_mutex);
         return ESP_ERR_INVALID_SIZE;
     }
-    while (xSemaphoreTake(g_tx_done, 0) == pdTRUE) {}
-    g_tx_failed.store(false);
+    // NimBLE may temporarily exhaust an ATT mbuf or GATT procedure.
+    // Retry only a synchronous resource refusal, never an accepted indication
+    // whose acknowledgement could have been lost. The host consumes the mbuf
+    // on every call (including failure), so allocate a fresh one each attempt.
+    constexpr unsigned max_attempts = 4;
+    int rc = BLE_HS_ENOMEM;
+    for (unsigned attempt = 0; attempt < max_attempts; ++attempt) {
+        if (generation != g_link_generation.load() || !mel_link_v2_server_ready() ||
+            conn != g_conn) {
+            xSemaphoreGive(g_tx_mutex);
+            return ESP_ERR_INVALID_STATE;
+        }
+        if (len > (g_mtu > 3 ? g_mtu - 3 : 20)) {
+            xSemaphoreGive(g_tx_mutex);
+            return ESP_ERR_INVALID_SIZE;
+        }
+        while (xSemaphoreTake(g_tx_done, 0) == pdTRUE) {}
+        g_tx_failed.store(false);
 
-    struct os_mbuf *om = ble_hs_mbuf_from_flat(frame, len);
-    if (!om) {
-        xSemaphoreGive(g_tx_mutex);
-        return ESP_ERR_NO_MEM;
+        struct os_mbuf *om = ble_hs_mbuf_from_flat(frame, len);
+        rc = om ? (indicate
+            ? ble_gatts_indicate_custom(conn, g_event_handle, om)
+            : ble_gatts_notify_custom(conn, g_event_handle, om))
+            : BLE_HS_ENOMEM;
+        if (rc == 0) break;
+        if (rc != BLE_HS_ENOMEM || attempt + 1 == max_attempts) break;
+        ESP_LOGW(TAG, "GATT TX resource retry attempt=%u generation=%u",
+                 attempt + 1, (unsigned)generation);
+        vTaskDelay(pdMS_TO_TICKS(40 * (attempt + 1)));
     }
-
-    const int rc = indicate
-        ? ble_gatts_indicate_custom(conn, g_event_handle, om)
-        : ble_gatts_notify_custom(conn, g_event_handle, om);
     if (rc != 0) {
         ESP_LOGW(TAG, "GATT TX rejected rc=%d indicate=%d len=%u mtu=%u generation=%u",
                  rc, indicate ? 1 : 0, (unsigned)len, (unsigned)g_mtu,
                  (unsigned)generation);
         xSemaphoreGive(g_tx_mutex);
-        return ESP_FAIL;
+        return rc == BLE_HS_ENOMEM ? ESP_ERR_NO_MEM : ESP_FAIL;
     }
 
     if (!indicate) {
