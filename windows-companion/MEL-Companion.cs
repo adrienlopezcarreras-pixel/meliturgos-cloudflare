@@ -4297,6 +4297,21 @@ internal sealed class ViaImmediateDispatchScope : IDisposable
 // Read the independently approved engine bytes and extract only fixed
 // top-level LITE definitions. Never dot-source the main engine, execute
 // its startup statements, or accept a function name from IPC.
+// Narrow native surface for the in-process LITE engine. These signatures
+// match the existing approved PowerShell engine; no other UI primitive
+// is imported here. Calling an import does not itself confer consent.
+public static class MelNative
+{
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd,uint flags);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd,out uint processId);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetWindowTextLength(IntPtr hWnd);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd,StringBuilder text,int count);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+}
+
 internal static class ViaImmediateNativeEngineSource
 {
     static readonly string[] Names={
