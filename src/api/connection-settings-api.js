@@ -989,7 +989,7 @@ export async function testPipedreamGoogleTasksRead(config, contextOwner, options
   const actionId = 'google_tasks-list-task-lists';
   let transport = 'action';
   try {
-    await pipedreamJson(fetcher, 'https://api.pipedream.com/v1/connect/' + encodeURIComponent(projectId) + '/actions/run', {
+    const actionResult = await pipedreamJson(fetcher, 'https://api.pipedream.com/v1/connect/' + encodeURIComponent(projectId) + '/actions/run', {
       method: 'POST',
       headers: {
         authorization: 'Bearer ' + accessToken,
@@ -1007,6 +1007,9 @@ export async function testPipedreamGoogleTasksRead(config, contextOwner, options
       }),
       signal: options.signal,
     }, 'PIPEDREAM_GOOGLE_TASKS_READ_FAILED');
+    if (!Array.isArray(actionResult?.exports?.taskLists)) {
+      throw Object.assign(new Error('PIPEDREAM_GOOGLE_TASKS_ACTION_UNPROVEN'), { code: 'PIPEDREAM_GOOGLE_TASKS_ACTION_UNPROVEN', status: 502 });
+    }
   } catch {
     // The pre-built action can temporarily reject a healthy managed account
     // even though the Connect API proxy can still authenticate it. Prove a
@@ -1016,7 +1019,7 @@ export async function testPipedreamGoogleTasksRead(config, contextOwner, options
       external_user_id: contextOwner,
       account_id: account.id,
     });
-    await pipedreamJson(
+    const proxyResult = await pipedreamJson(
       fetcher,
       'https://api.pipedream.com/v1/connect/' + encodeURIComponent(projectId)
         + '/proxy/' + b64UrlUtf8(target) + '?' + params.toString(),
@@ -1031,6 +1034,9 @@ export async function testPipedreamGoogleTasksRead(config, contextOwner, options
       },
       'PIPEDREAM_GOOGLE_TASKS_PROXY_READ_FAILED',
     );
+    if (!Array.isArray(proxyResult?.items) && !(proxyResult?.kind === 'tasks#taskLists' && proxyResult?.items == null)) {
+      throw Object.assign(new Error('PIPEDREAM_GOOGLE_TASKS_PROXY_UNPROVEN'), { code: 'PIPEDREAM_GOOGLE_TASKS_PROXY_UNPROVEN', status: 502 });
+    }
     transport = 'proxy';
   }
 
