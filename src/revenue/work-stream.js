@@ -206,6 +206,7 @@ const DRAFT_SYSTEM = [
   'Si l’offre demande du code : code complet et fonctionnel dans des blocs de code, avec une courte explication d’utilisation.',
   'Si l’offre demande un lien public pour un texte : écris le texte en Markdown, il sera publié et le lien joint.',
   'Si des SOURCES CONSULTÉES sont fournies : n’affirme que ce qu’elles disent, cite chaque fait et chaque chiffre par [n], termine par une section « Sources » listant chaque [n] avec son URL. N’invente aucun chiffre, aucune date, aucun partenariat. Si une information demandée manque dans les sources, dis-le honnêtement.',
+  'Ne fabrique jamais de référence, de titre de publication, de lien documentaire ni de consultation de source. En l’absence de SOURCES CONSULTÉES effectivement fournies, ne crée aucune bibliographie et ne présente aucune référence comme consultée. Pour un livrable de connaissances générales, réponds directement sans citations inventées. Si une source est indispensable mais indisponible, indique cette limite. Les URL imposées par l’offre ou nécessaires à un exemple de code ne sont pas des preuves de consultation.',
   'Respecte la longueur, les sections et le public demandés par l’offre. Si l’offre exige une mention précise (disclosure), recopie-la mot pour mot à la fin.',
 ].join('\n');
 
