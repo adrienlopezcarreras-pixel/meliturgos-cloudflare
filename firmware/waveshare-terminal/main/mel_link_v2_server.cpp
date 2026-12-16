@@ -326,8 +326,11 @@ static int gap_event(struct ble_gap_event *event, void *arg) {
         case BLE_GAP_EVENT_NOTIFY_TX:
             if (event->notify_tx.conn_handle == g_conn && event->notify_tx.attr_handle == g_event_handle) {
                 if (event->notify_tx.indication) {
+                    // status=0 reports submission, not the peer's confirmation.
+                    // Keep the TX mutex until the terminal indication event.
+                    if (event->notify_tx.status == 0) return 0;
                     const bool indication_ack = event->notify_tx.status == BLE_HS_EDONE;
-                    g_tx_failed.store(event->notify_tx.status != 0 && !indication_ack);
+                    g_tx_failed.store(!indication_ack);
                     if (g_tx_done) xSemaphoreGive(g_tx_done);
                 } else if (event->notify_tx.status != 0) {
                     ESP_LOGW(TAG, "notification tx status=%d", event->notify_tx.status);
@@ -521,8 +524,13 @@ static esp_err_t send_frame(const uint8_t *frame, size_t len, bool indicate) {
         ESP_LOGW(TAG, "GATT TX rejected rc=%d indicate=%d len=%u mtu=%u generation=%u",
                  rc, indicate ? 1 : 0, (unsigned)len, (unsigned)g_mtu,
                  (unsigned)generation);
+        if (rc == BLE_HS_ENOMEM) {
+            ESP_LOGW(TAG, "GATT TX resource exhaustion internal_free=%u largest=%u",
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        }
         xSemaphoreGive(g_tx_mutex);
-        return ESP_FAIL;
+        return rc == BLE_HS_ENOMEM ? ESP_ERR_NO_MEM : ESP_FAIL;
     }
 
     if (!indicate) {
@@ -535,8 +543,18 @@ static esp_err_t send_frame(const uint8_t *frame, size_t len, bool indicate) {
 
     const bool completed = xSemaphoreTake(g_tx_done, pdMS_TO_TICKS(5000)) == pdTRUE;
     const bool failed = g_tx_failed.load();
+    const bool same_link = generation == g_link_generation.load() && mel_link_v2_server_ready();
+    if (!completed && same_link) {
+        // Do not allow an uncorrelated late indication ACK to satisfy the next
+        // send. Invalidate this link and let Android reconnect normally.
+        const bool was_ready = g_ready.exchange(false);
+        if (was_ready && g_state_cb) g_state_cb(false, g_state_ctx);
+        ESP_LOGW(TAG, "GATT indication confirmation timeout; reconnect required");
+        ble_gap_terminate(conn, BLE_ERR_REM_USER_CONN_TERM);
+    }
     xSemaphoreGive(g_tx_mutex);
     if (!completed) return ESP_ERR_TIMEOUT;
+    if (!same_link) return ESP_ERR_INVALID_STATE;
     return failed ? ESP_FAIL : ESP_OK;
 }
 
