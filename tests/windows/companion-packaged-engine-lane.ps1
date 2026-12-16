@@ -162,6 +162,35 @@ try {
       Assert-True (@([IO.Directory]::GetFileSystemEntries($cd)).Count -eq 2) ('PACKAGED_HOST_PROOF_NO_CREATION_'+$case)
     }
 
+    $observe=Get-MethodExact $runspaceType 'ReadDormantObservedTarget'
+    foreach($hwnd in @([IntPtr]::Zero,[IntPtr](-1))) {
+      $denied=$false
+      try {$null=$observe.Invoke($rh.PSObject.BaseObject,(Get-ClrArguments ([object[]]@($context,$hwnd))))}
+      catch {if($_.Exception.GetBaseException().Message -cne 'VIA_LOCAL_OBSERVATION_WINDOW'){throw};$denied=$true}
+      Assert-True $denied ('PACKAGED_HOST_OBSERVATION_INVALID_'+$hwnd.ToInt64())
+    }
+    $decode=$runspaceType.GetMethod('DecodeObservedTarget',[Reflection.BindingFlags]'Static,NonPublic,Public')
+    if($null -eq $decode){throw 'PACKAGED_HOST_TARGET_CODEC_MISSING'}
+    $fields=[ordered]@{hwnd='123';pid='456';thread='789';session='1';creation_filetime='123456';image_sha256=('a'*64);title_sha256=('b'*64)}
+    $target=$decode.Invoke($null,(Get-ClrArguments ([object[]]@($fields))))
+    $targetFlags=[Reflection.BindingFlags]'Instance,NonPublic,Public'
+    foreach($pair in @(@('Window',123L),@('PID',456),@('Thread',789),@('Session',1),@('CreationFiletime',123456L),@('Process','notepad'),@('ImageHash',('a'*64)),@('TitleHash',('b'*64)))) {
+      Assert-True ($target.GetType().GetField($pair[0],$targetFlags).GetValue($target) -ceq $pair[1]) ('PACKAGED_HOST_TARGET_'+$pair[0])
+    }
+    foreach($case in @('number','overflow','hash','extra')) {
+      $bad=[ordered]@{};foreach($k in $fields.Keys){$bad[$k]=$fields[$k]}
+      $expected='IMMEDIATE_HOST_TARGET_NUMBER'
+      if($case -eq 'number'){$bad.hwnd='0123'}
+      if($case -eq 'overflow'){$bad.pid='2147483648'}
+      if($case -eq 'hash'){$bad.image_sha256='0'*64;$expected='IMMEDIATE_HOST_TARGET_HASH'}
+      if($case -eq 'extra'){$bad.extra='fixture';$expected='IMMEDIATE_HOST_TARGET_FIELDS'}
+      $denied=$false
+      try {$null=$decode.Invoke($null,(Get-ClrArguments ([object[]]@($bad))))}
+      catch {if($_.Exception.GetBaseException().Message -cne $expected){throw};$denied=$true}
+      Assert-True $denied ('PACKAGED_HOST_TARGET_REJECT_'+$case)
+    }
+    Assert-True (@([IO.Directory]::GetFileSystemEntries($cd)).Count -eq 2) 'PACKAGED_HOST_OBSERVATION_NO_CREATION'
+
   } finally { $rh.Dispose() }
 
 } finally { [IO.Directory]::Delete($cd,$true) }

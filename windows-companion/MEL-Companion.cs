@@ -4714,6 +4714,69 @@ internal sealed class ViaImmediateNativeEngineRunspace : IDisposable
         VerifyDormantBindingCodec();
     }
 
+    // Translate only the exact engine-observed target. No client-supplied
+    // identity is accepted by the native observation entry point.
+    static long ObservedPositiveNumber(System.Collections.IDictionary fields,string name)
+    {
+        string value=fields[name] as string;
+        long number;
+        var inv=System.Globalization.CultureInfo.InvariantCulture;
+        if(!Int64.TryParse(value,System.Globalization.NumberStyles.None,inv,out number)||
+            number<=0||number.ToString(inv)!=value)
+            throw new InvalidDataException("IMMEDIATE_HOST_TARGET_NUMBER");
+        return number;
+    }
+    internal static ViaLocalOnDemandActivation.Target DecodeObservedTarget(System.Collections.IDictionary fields)
+    {
+        string[] names={"hwnd","pid","thread","session","creation_filetime","image_sha256","title_sha256"};
+        if(fields==null||fields.Count!=names.Length||names.Any(n=>!fields.Contains(n)))
+            throw new InvalidDataException("IMMEDIATE_HOST_TARGET_FIELDS");
+        long pid=ObservedPositiveNumber(fields,"pid"),thread=ObservedPositiveNumber(fields,"thread"),
+            session=ObservedPositiveNumber(fields,"session");
+        if(pid>Int32.MaxValue||thread>Int32.MaxValue||session>Int32.MaxValue)
+            throw new InvalidDataException("IMMEDIATE_HOST_TARGET_NUMBER");
+        string image=fields["image_sha256"] as string,title=fields["title_sha256"] as string;
+        foreach(string value in new[]{image,title})
+            if(String.IsNullOrEmpty(value)||value.Length!=64||value.All(c=>c=='0')||
+                !value.All(c=>(c>='0'&&c<='9')||(c>='a'&&c<='f')))
+                throw new InvalidDataException("IMMEDIATE_HOST_TARGET_HASH");
+        return new ViaLocalOnDemandActivation.Target {
+            Window=ObservedPositiveNumber(fields,"hwnd"),PID=(int)pid,Thread=(int)thread,
+            Session=(int)session,CreationFiletime=ObservedPositiveNumber(fields,"creation_filetime"),
+            Process="notepad",ImageHash=image,TitleHash=title
+        };
+    }
+
+    // Same native STA and pinned engine; observe only, never focus a window,
+    // grant consent, open an action pipe or change STOP/HALT.
+    internal ViaLocalOnDemandActivation.Target ReadDormantObservedTarget(ViaImmediateNativeHostPaths paths,IntPtr window)
+    {
+        VerifyDormantBindingCodec();
+        if(paths==null)throw new ArgumentNullException("paths");
+        var local=ViaImmediateNativeHostPaths.ReadExisting(paths.MelDirectory,paths.ComputerId);
+        if(!String.Equals(local.EnginePath,approvedEnginePath,StringComparison.OrdinalIgnoreCase)||
+            ViaLocalStatusIpc.BinaryHash(local.EnginePath)!=approvedEngineHash)
+            throw new InvalidDataException("IMMEDIATE_HOST_ENGINE_BINDING");
+        try {
+            var psType=runspace.GetType().Assembly.GetType("System.Management.Automation.PowerShell",true);
+            using(var ps=(IDisposable)psType.GetMethod("Create",Type.EmptyTypes).Invoke(null,null)) {
+                psType.GetProperty("Runspace").SetValue(ps,runspace,null);
+                Call(ps,"AddCommand",new[]{typeof(string)},"Get-ViaLocalObservedWindow");
+                Call(ps,"AddParameter",new[]{typeof(string),typeof(object)},"Window",window);
+                Call(ps,"AddParameter",new[]{typeof(string),typeof(object)},"NotepadTarget",true);
+                var output=((System.Collections.IEnumerable)Call(ps,"Invoke",Type.EmptyTypes)).Cast<object>().ToArray();
+                if((bool)psType.GetProperty("HadErrors").GetValue(ps,null)||output.Length!=1)
+                    throw new InvalidOperationException("IMMEDIATE_HOST_TARGET_RESULT");
+                var fields=output[0].GetType().GetProperty("BaseObject").GetValue(output[0],null) as System.Collections.IDictionary;
+                var target=DecodeObservedTarget(fields);
+                using(var current=Process.GetCurrentProcess())
+                    if(target.Window!=window.ToInt64()||target.Session!=current.SessionId)
+                        throw new InvalidDataException("IMMEDIATE_HOST_TARGET_BINDING");
+                return target;
+            }
+        } finally { VerifyDormantBindingCodec(); }
+    }
+
     public void Dispose()
     {
         if(Thread.CurrentThread.ManagedThreadId!=ownerThread)
