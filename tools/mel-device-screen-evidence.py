@@ -43,6 +43,9 @@ class MiniFrame:
             self.started = True
             return None
         if not self.started:
+            # Joining an active local session mid-frame: wait for a fresh header.
+            if re.fullmatch(rb"MELSCREEN (?:DATA [0-9]{1,5} [A-Za-z0-9+/=]{1,320}|END [0-9]{1,5} [0-9a-f]{8})", line):
+                return None
             raise ValueError("missing frame header")
         match = re.fullmatch(rb"MELSCREEN DATA ([0-9]{1,5}) ([A-Za-z0-9+/=]{1,320})", line)
         if match:
@@ -116,7 +119,7 @@ def capture_mini(port, timeout):
         link.rts = False
         link.port = port
         link.open()
-        print("Reader ready: press CAP USB on the MINI once.", flush=True)
+        print("Reader ready: press CAP USB once or hold to authorize a five-minute session.", flush=True)
         deadline = time.monotonic() + timeout
         pending = bytearray()
         while time.monotonic() < deadline:
