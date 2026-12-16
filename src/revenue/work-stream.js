@@ -65,6 +65,13 @@ export function rankMissions(tasks, { now = Date.now(), alreadyDrafted = new Set
 // alone. Video, identity checks and gift cards never reach the assessor.
 const NOT_PAYABLE = /\b(kyc|passport|permis|phone call|appel t[ée]l[ée]phonique|vid[ée]o|youtube|tiktok|podcast|film yourself|en personne|on[- ]site|gift ?card|carte cadeau|airdrop|seed phrase)\b/i;
 
+// Explicit prerequisites observed on live offers. Do not spend one of the
+// limited assessment slots on personal account access or a transfer of funds.
+// Keep these patterns narrow: reporting on wallets or documenting login is not
+// itself a request to use them.
+const OWNER_ACCOUNT_REQUIRED = /\b(?:sign\s+in|log\s+in)\b[^.\n]{0,180}\byou or your owner control\b/i;
+const OWN_WALLET_TRANSFER_REQUIRED = /\b(?:forward|transfer|send)\s+(?:at least\s+)?[\d,.]+\s+[A-Z][A-Z0-9_-]{1,15}\s+from your own wallet\b/i;
+
 export function knownGap(task) {
   const text = `${task?.title || ''} ${task?.description || ''}`;
   if (/\b(vid[ée]os?|youtube|tiktok)\b/i.test(text)) return 'video.generate';
@@ -79,7 +86,7 @@ export function worthAssessing(task) {
   try { reward = BigInt(task.reward); } catch { return false; }
   if (reward <= 0n) return false;
   const text = `${task.title || ''} ${task.description || ''}`;
-  return !NOT_PAYABLE.test(text);
+  return !NOT_PAYABLE.test(text) && !OWNER_ACCOUNT_REQUIRED.test(text) && !OWN_WALLET_TRANSFER_REQUIRED.test(text);
 }
 
 export async function loadOpenTasks(fetchImpl, now = Date.now()) {
