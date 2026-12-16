@@ -4468,6 +4468,19 @@ internal sealed class ViaImmediateNativeEngineRunspace : IDisposable
             t.GetProperty("ApartmentState").SetValue(created,ApartmentState.STA,null);
             t.GetProperty("ThreadOptions").SetValue(created,Enum.Parse(threadOptions,"UseCurrentThread"),null);
             Call(created,"Open",Type.EmptyTypes);
+            // No implicit live scope merely because the runspace exists.
+            // A future attended host must supply its real STOP/HALT state,
+            // exact local context and current protected approval.
+            object proxy=t.GetProperty("SessionStateProxy").GetValue(created,null);
+            foreach(string name in new[]{"Headless","MelExitRequested","LocalStatusRemoteHalted"})
+                Call(proxy,"SetVariable",new[]{typeof(string),typeof(object)},name,true);
+            foreach(string name in new[]{"ViaLocalPreflight","ResultJournal","SignedReceiptJournal","ComputerId","MelDir","ConfigPath"})
+                Call(proxy,"SetVariable",new[]{typeof(string),typeof(object)},name,null);
+            foreach(string name in new[]{"Headless","MelExitRequested","LocalStatusRemoteHalted"}) {
+                object value=Call(proxy,"GetVariable",new[]{typeof(string)},name);
+                if(!(value is bool)||!(bool)value)
+                    throw new InvalidOperationException("IMMEDIATE_ENGINE_RUNSPACE_DORMANT_STATE");
+            }
             runspace=created;
         } catch {((IDisposable)created).Dispose();throw;}
     }
