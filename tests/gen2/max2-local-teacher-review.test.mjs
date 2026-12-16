@@ -743,3 +743,20 @@ test('native Teacher claim preserves exact CPU/RAM/telemetry block and keeps bou
   createdAt:100,claimedAt:123,finishedAt:200,errorCode:'LOCAL_AI_PC_CPU_BUSY'
  }),false,'claimed commands are not pre-execution retries');
 });
+
+
+test('compact local Teacher prompt is explicitly versioned; historical input and full evidence stay unchanged',()=>{
+ const legacy=waiting(),original=buildLocalTeacherMessages(legacy);
+ assert.match(original[0].content,/20-400 characters/);
+ const revised=structuredClone(legacy);
+ revised.result_json.teacher_bridge.request.spec.local_teacher_prompt_version=2;
+ const messages=buildLocalTeacherMessages(revised);
+ assert.match(messages[0].content,/20-100 characters/);
+ assert.match(messages[0].content,/no markdown or extra text/);
+ assert.match(messages[0].content,/Never claim tests ran or authorize publication/);
+ assert.equal(messages[1].content,original[1].content);
+ assert.deepEqual(buildLocalTeacherMessages(legacy),original);
+ assert.deepEqual(buildLocalTeacherMessages(structuredClone(revised)),messages);
+ revised.result_json.teacher_bridge.request.spec.local_teacher_prompt_version=3;
+ assert.equal(buildLocalTeacherMessages(revised),null);
+});
