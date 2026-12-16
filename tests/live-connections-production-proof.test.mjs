@@ -202,3 +202,33 @@ test('candidate pull requests run contract tests without production proof',async
   assert.match(source,/\n  contract:\s*\n\s*if: github\.event_name == 'pull_request'/);
   assert.match(source,/\n  production-proof:\s*\n\s*if: github\.event_name != 'pull_request'/);
 });
+
+
+test('artifact keeps linked fallback separate from actual native OAuth proof',async()=>{
+  const source=await readWorkflow();
+  const names=[['GOOGLE_GMAIL','google_gmail'],['GOOGLE_CALENDAR','google_calendar'],['GOOGLE_TASKS','google_tasks'],['GOOGLE_DRIVE','google_drive'],['MICROSOFT_MAIL','microsoft_mail'],['MICROSOFT_ONEDRIVE','microsoft_onedrive'],['YAHOO','yahoo_oauth']];
+  for(const [v,name] of names){
+    assert.ok(source.includes(v+'_NATIVE=0'));
+    const block=source.split('if probe '+name+' ')[1].split('fi')[0];
+    assert.match(block,new RegExp('then\\s+'+v+'_OK=1\\s+'+v+'_NATIVE=1'));
+    assert.equal(source.split(v+'_NATIVE=1').length,2);
+  }
+  const script=source.split("node - <<'NODE'\n").find(part=>part.includes("schema:'mel.live-connections-production-proof/v1'"));
+  // Extract the actual artifact generator, not a duplicate implementation.
+  const code=script.split('\n          NODE')[0];
+  const {mkdtempSync,rmSync,readFileSync}=await import('node:fs');
+  const {tmpdir}=await import('node:os');
+  const dir=mkdtempSync(join(tmpdir(),'mel-native-artifact-'));
+  try{
+    for(const missing of [null,...names.map(([v])=>v)]){
+      const env={...process.env,FAILURES:'0',REQUIRED_FAILURES:'0',NATIVE_CORE_ONLY:'false'};
+      for(const [v] of names){env[v+'_OK']='1';env[v+'_NATIVE']=v===missing?'0':'1';}
+      const result=spawnSync(process.execPath,['-e',code],{cwd:dir,env,encoding:'utf8'});
+      assert.ifError(result.error);assert.equal(result.status,0,result.stderr);
+      const proof=JSON.parse(readFileSync(join(dir,'live-connections-proof.json'),'utf8'));
+      assert.equal(proof.native_oauth_complete,missing===null);
+      for(const [v,name] of names)assert.equal(proof.native_oauth[name],v!==missing);
+      assert.equal(proof.complete,true);
+    }
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});
