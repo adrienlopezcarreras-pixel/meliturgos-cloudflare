@@ -788,6 +788,10 @@ async function createPipedreamUserToken(stored, contextOwner, requestUrl, signal
         body: JSON.stringify({
           external_user_id: contextOwner,
           external_id: contextOwner,
+          // Post-restoration Connect tokens require an explicit frontend scope.
+          // Account linking needs account write; keep action/proxy/admin scopes server-side.
+          scope: 'connect:accounts:write',
+          expires_in: 3600,
           allowed_origins: [requestUrl.origin],
           success_redirect_uri: success.toString(),
           error_redirect_uri: failure.toString(),
