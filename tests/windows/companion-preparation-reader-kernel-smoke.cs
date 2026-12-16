@@ -175,6 +175,36 @@ internal static class PreparationReaderKernelFixture
         } finally {Directory.Delete(root,true);}
     }
 #endif
+    static void CheckRetainedEndpointRefusals(string sid,string hash,int session)
+    {
+        string root=Path.Combine(Path.GetTempPath(),"via-preparation-endpoint-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try {
+            string lane=Path.Combine(root,"fixture.lane-lock");
+            using(var held=new FileStream(lane,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None))
+            using(var stop=new ManualResetEvent(false)) {
+                foreach(string mode in new[]{"stopped","wrongNative","scopeLost","expired"}) {
+                    long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    long observed=mode=="expired"?now-6000:now;
+                    string[] fields={"12345","42","43",session.ToString(CultureInfo.InvariantCulture),"134000000000000000",
+                        H('1'),H('2'),H('a'),"1",observed.ToString(CultureInfo.InvariantCulture),
+                        (observed+5000).ToString(CultureInfo.InvariantCulture),H('b'),hash,hash,H('9'),
+                        "54321","51","52","134000000000000100"};
+                    if(mode=="stopped")stop.Set();else stop.Reset();
+                    bool refused=false;
+                    try {
+                        ViaLocalStatusIpc.ServeRetainedPreparation(stop,()=>mode!="scopeLost",sid,session,hash,
+                            mode=="wrongNative"?H('8'):hash,H('9'),H('5'),H('6'),0,1,lane,held,
+                            root,"fixture-device",fields,new string('d',32),H('1'),H('2'),H('3'),H('4'),H('5'),H('6'));
+                    } catch(InvalidOperationException) {refused=true;}
+                    if(!refused||held.SafeFileHandle.IsClosed||Directory.GetDirectories(root).Length!=0)
+                        throw new Exception("unsafe retained endpoint: "+mode);
+                    Console.WriteLine("PASS PREPARATION_RETAINED_ENDPOINT_"+mode);
+                }
+            }
+        }finally{Directory.Delete(root,true);}
+        Console.WriteLine("LITE_NATIVE_RETAINED_ENDPOINT_REFUSAL_PASS=4");
+    }
     static int Main()
     {
         try {
@@ -253,6 +283,7 @@ internal static class PreparationReaderKernelFixture
                     }
                 }
                 CheckDeliveryRefusals(sid,hash,session,self.Id,creation);
+                CheckRetainedEndpointRefusals(sid,hash,session);
 #if LITE_PREPARATION_TEST
                 CheckSignedDelivery(sid,hash,session,self.Id,creation);
 #endif
