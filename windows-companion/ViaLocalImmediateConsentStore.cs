@@ -342,16 +342,33 @@ internal sealed class ViaLocalImmediateConsentStore : IDisposable
     {
         AppendRecordBeforeDeadline(record,0);
     }
-    void AppendRecordBeforeDeadline(LedgerRecord record,long deadline)
+    // The approval lifetime begins at the attended decision, never after
+    // observation or journal I/O. Reject wall-clock rollback and expiry.
+    internal static void RequireApprovalWriteWindow(long approved,long expires,long now)
+    {
+        if(approved<=0||expires<=approved||expires-approved>60000||
+            now<approved||now>=expires)
+            throw new InvalidOperationException("LOCAL_CONSENT_APPROVAL_EXPIRED");
+    }
+
+    void AppendRecordBeforeDeadline(LedgerRecord record,long deadline,Action finalObservation=null)
     {
         LedgerRecord previous=CurrentRecord(ReadLedgerSnapshot());
         if(deadline!=0) {
-            if(record.Event!="CONSUME"||deadline>record.Expires)
-                throw new InvalidOperationException("LOCAL_CONSENT_DEADLINE_BINDING");
-            record.EventAt=Math.Max(record.EventAt,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-            if(record.EventAt>=deadline)
-                throw new InvalidOperationException("LOCAL_CONSENT_ADMISSION_EXPIRED");
-        }
+            if(record.Event=="APPROVE") {
+                if(deadline!=record.Expires||finalObservation==null)
+                    throw new InvalidOperationException("LOCAL_CONSENT_DEADLINE_BINDING");
+                finalObservation();
+                RequireApprovalWriteWindow(record.Approved,record.Expires,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            } else {
+                if(record.Event!="CONSUME"||deadline>record.Expires||finalObservation!=null)
+                    throw new InvalidOperationException("LOCAL_CONSENT_DEADLINE_BINDING");
+                record.EventAt=Math.Max(record.EventAt,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                if(record.EventAt>=deadline)
+                    throw new InvalidOperationException("LOCAL_CONSENT_ADMISSION_EXPIRED");
+            }
+        } else if(record.Event=="APPROVE"||finalObservation!=null)
+            throw new InvalidOperationException("LOCAL_CONSENT_DEADLINE_BINDING");
         record.StoreRevision=previous.StoreRevision+1;
         ValidateRecord(record,record.StoreRevision,previous);
         WriteNew(RecordPath(record.StoreRevision),Encoding.ASCII.GetBytes(record.Encode(storeId)));
@@ -417,8 +434,9 @@ internal sealed class ViaLocalImmediateConsentStore : IDisposable
             "\n\nValidite: 60 secondes. Usage unique. Aucun script ou clic generique.";
         if(MessageBox.Show(prompt,"VIA - consentement local LITE",MessageBoxButtons.YesNo,
             MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return null;
-        RequireUnchangedAttendedTarget(actionId,pair,observeCurrent);
         long approved=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),expires=approved+60000;
+        RequireUnchangedAttendedTarget(actionId,pair,observeCurrent);
+        RequireApprovalWriteWindow(approved,expires,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         string approval=Hex(RandomBytes(32));
         var store=OpenInternal(melDirectory,deviceId,true);
         try {
@@ -427,10 +445,10 @@ internal sealed class ViaLocalImmediateConsentStore : IDisposable
                 LedgerRecord last=CurrentRecord(store.ReadLedgerSnapshot());
                 if(last.Event=="APPROVE"&&last.Expires>DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
                     throw new InvalidOperationException("LOCAL_CONSENT_ALREADY_ACTIVE");
-                RequireUnchangedAttendedTarget(actionId,pair,observeCurrent);
-                if(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()>=expires)throw new InvalidOperationException("LOCAL_CONSENT_APPROVAL_EXPIRED");
-                store.AppendRecord(NewEvent("APPROVE",approval,owner,device,actionId,1,pair[0],pair[1],
-                    clientHash,nativeHash,engineHash,approved,expires,approved,last.ConsentRevision+1));
+                RequireApprovalWriteWindow(approved,expires,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                store.AppendRecordBeforeDeadline(NewEvent("APPROVE",approval,owner,device,actionId,1,pair[0],pair[1],
+                    clientHash,nativeHash,engineHash,approved,expires,approved,last.ConsentRevision+1),
+                    expires,()=>RequireUnchangedAttendedTarget(actionId,pair,observeCurrent));
                 LedgerRecord saved=CurrentRecord(store.ReadLedgerSnapshot());
                 Require(saved.Event=="APPROVE"&&saved.ApprovalId==approval,"LOCAL_CONSENT_APPROVAL_READBACK");
                 return store.ToConsent(saved);
