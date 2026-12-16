@@ -773,6 +773,14 @@ static esp_err_t mini_wifi_stack_init() {
     if (!sta) return ESP_FAIL;
 
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
+    // BLE remains primary. The physical 0.6.19 boot exhausted internal DMA
+    // memory at eight of ten static RX buffers. Bound the fallback budget.
+    init.static_rx_buf_num = 6;
+    init.dynamic_rx_buf_num = 16;
+    init.dynamic_tx_buf_num = 16;
+    init.rx_ba_win = 4;
+    ESP_LOGI(TAG, "WIFI FALLBACK BUFFER PROFILE static_rx=%d dynamic_rx=%d dynamic_tx=%d rx_ba=%d",
+             init.static_rx_buf_num, init.dynamic_rx_buf_num, init.dynamic_tx_buf_num, init.rx_ba_win);
     err = esp_wifi_init(&init);
     if (err != ESP_OK) return err;
 
@@ -2427,7 +2435,7 @@ static void mini_smoke_ui() {
 #endif
     lv_timer_create(clock_timer_cb, 1000, nullptr);
     clock_timer_cb(nullptr);
-    ESP_LOGI(TAG, "STEP 6 OK: MINI ANIMATED UI + WIFI READY");
+    ESP_LOGI(TAG, "MINI ANIMATED UI READY; WIFI STACK %s", wifi_stack_ready ? "READY" : "UNAVAILABLE");
 }
 
 static void mobile_bridge_watch_task(void *) {
