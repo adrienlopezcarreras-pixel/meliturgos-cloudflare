@@ -7221,6 +7221,134 @@ function Get-ViaLocalImmediateAfterAttestation($Prepared,$NativeSequence,$Native
   return ,$frame
 }
 
+# Fail closed on local STOP/HALT or revoked local access, including changes
+# while the independently authenticated host predicate is running.
+function Test-ViaLocalImmediateBridgeScope([Threading.WaitHandle]$Stop,[Func[bool]]$ScopeCurrent) {
+  try {
+    if ($null -eq $Stop -or $null -eq $ScopeCurrent -or $Headless -or -not [Environment]::UserInteractive -or
+        [Threading.Thread]::CurrentThread.ApartmentState -ne [Threading.ApartmentState]::STA -or
+        $script:MelExitRequested -or $script:LocalStatusRemoteHalted -ne $false -or $Stop.WaitOne(0)) { return $false }
+    Assert-LocalRemoteAccess
+    if (-not $ScopeCurrent.Invoke()) { return $false }
+    Assert-LocalRemoteAccess
+    return (-not $script:MelExitRequested -and $script:LocalStatusRemoteHalted -eq $false -and -not $Stop.WaitOne(0))
+  } catch { return $false }
+}
+
+# Internal same-thread bridge for the independently authenticated attended
+# host. Receives its already-open protected producer journal, retained lane,
+# approved pins, owner SID and live STOP/scope. Never exposed as an engine
+# command, never provisions a grant/key/store, never launches a client.
+# Ownership transfers only after the retained-lane identity check succeeds.
+function Invoke-ViaLocalImmediatePreparedSequence($RetainedLane,$NativeJournal,
+    [string]$NativeNonce,[string]$ExpectedContextHash,[long]$ConsentRevision,
+    [Threading.WaitHandle]$Stop,[Func[bool]]$ScopeCurrent,[string]$OwnerSid,
+    [string]$ApprovedClientHash,[string]$ApprovedNativeHash,[string]$ApprovedEngineHash,
+    [string]$AttestationX,[string]$AttestationY,[string]$ReceiptX,[string]$ReceiptY,
+    [string]$StatusX,[string]$StatusY,[long]$LastJournalRevision) {
+  $null=Get-ViaLocalImmediatePreparedLane $RetainedLane $NativeNonce $ExpectedContextHash
+  $bridge=[pscustomobject]@{prepared=$null;listener=$null;phase=0}
+  try {
+    if ($null -eq $NativeJournal -or $NativeJournal.GetType().FullName -cne 'ViaLocalActionJournal' -or
+        $null -eq $Stop -or $null -eq $ScopeCurrent -or $ConsentRevision -le 0 -or $LastJournalRevision -lt 0 -or
+        -not (Test-ViaLocalImmediateBridgeScope $Stop $ScopeCurrent)) { throw 'VIA_IMMEDIATE_BRIDGE_SCOPE' }
+    $retainedScope=[Func[bool]]{ Test-ViaLocalImmediateBridgeScope $Stop $ScopeCurrent }
+    $state=Get-ViaLocalPreflightState $NativeNonce
+    $bound=Get-ViaLocalImmediateActivationBinding $state.binding.fields $NativeNonce
+    if ($bound.context_sha256 -cne $ExpectedContextHash -or
+        $bound.fields.client_sha256 -cne $ApprovedClientHash -or
+        $bound.fields.native_sha256 -cne $ApprovedNativeHash -or
+        $bound.fields.engine_sha256 -cne $ApprovedEngineHash) { throw 'VIA_IMMEDIATE_BRIDGE_BINDING' }
+    $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+    try { if ($null -eq $identity.User -or $identity.User.Value -cne $OwnerSid) { throw 'VIA_IMMEDIATE_BRIDGE_OWNER' } }
+    finally { $identity.Dispose() }
+    $self=[Diagnostics.Process]::GetCurrentProcess()
+    try { if ($self.SessionId -le 0 -or $self.SessionId -ne [int]$bound.fields.session) { throw 'VIA_IMMEDIATE_BRIDGE_SESSION' } }
+    finally { $self.Dispose() }
+    $type=$NativeJournal.GetType()
+    $assembly=$type.Assembly
+    $flags=[Reflection.BindingFlags]'Static,Instance,NonPublic,Public'
+    $listenerType=$assembly.GetType('ViaImmediatePreparedListener',$true)
+    $create=$listenerType.GetMethod('CreateRetained',$flags)
+    $serve=$listenerType.GetMethod('ServeSequenceScoped',$flags)
+    $next=$type.GetMethod('NextProducerRevision',$flags)
+    $consentType=$assembly.GetType('ViaLocalImmediateConsentStore',$true)
+    $read=$consentType.GetMethod('ReadCurrent',$flags)
+    if ($null -eq $create -or $null -eq $serve -or $null -eq $next -or $null -eq $read) {
+      throw 'VIA_IMMEDIATE_BRIDGE_NATIVE_METHOD'
+    }
+    # Read-only validation of the existing protected store and current
+    # consent before opening any pipe. TRY_ONCE must still consume it.
+    $nextArgs=[object[]]@($RetainedLane.lease.PSObject.BaseObject,$true)
+    $revision=[long]$next.Invoke($NativeJournal.PSObject.BaseObject,$nextArgs)
+    if ($revision -le $LastJournalRevision) { throw 'VIA_IMMEDIATE_BRIDGE_JOURNAL_REVISION' }
+    $directory=[IO.Path]::GetFullPath($MelDir)
+    $readArgs=New-Object 'object[]' 11
+    $readArgs[0]=$directory;$readArgs[1]=[string]$ComputerId;$readArgs[2]=[string]$bound.fields.action_id
+    $readArgs[3]=$bound.payload_sha256;$readArgs[4]=$bound.target_sha256;$readArgs[5]=[int]1
+    $readArgs[6]=$ApprovedClientHash;$readArgs[7]=$ApprovedNativeHash;$readArgs[8]=$ApprovedEngineHash
+    $readArgs[9]=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();$readArgs[10]=[long]0
+    for ($i=0;$i -lt $readArgs.Length;$i++) { $readArgs[$i]=$readArgs[$i].PSObject.BaseObject }
+    $consent=$read.Invoke($null,$readArgs)
+    if ($null -eq $consent -or [long]$readArgs[10] -ne $ConsentRevision) { throw 'VIA_IMMEDIATE_BRIDGE_CONSENT' }
+    # Validate that the exact original preflight remains fresh; no renewal.
+    $null=Get-ViaLocalImmediatePreparedLane $RetainedLane $NativeNonce $ExpectedContextHash
+    $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    if ($now -lt [long]$bound.fields.observed_unix_ms -or $now -ge [long]$bound.fields.valid_until_unix_ms -or
+        -not $retainedScope.Invoke()) { throw 'VIA_IMMEDIATE_BRIDGE_EXPIRED' }
+    $createArgs=New-Object 'object[]' 12
+    $createArgs[0]=[string[]]@($bound.fields.Values);$createArgs[1]=$NativeNonce;$createArgs[2]=$ConsentRevision
+    $createArgs[3]=$Stop;$createArgs[4]=$retainedScope;$createArgs[5]=$OwnerSid;$createArgs[6]=[int]$bound.fields.session
+    $createArgs[7]=$ApprovedClientHash;$createArgs[8]=$ApprovedNativeHash;$createArgs[9]=$ApprovedEngineHash
+    $createArgs[10]=[IO.Path]::GetFullPath($script:ResultJournal+'.lane-lock');$createArgs[11]=$RetainedLane.lease
+    for ($i=0;$i -lt $createArgs.Length;$i++) { $createArgs[$i]=$createArgs[$i].PSObject.BaseObject }
+    $bridge.listener=$create.Invoke($null,$createArgs)
+    if ($null -eq $bridge.listener -or $bridge.listener.GetType() -ne $listenerType) { throw 'VIA_IMMEDIATE_BRIDGE_LISTENER' }
+    # Synchronous typed delegates execute in this original engine runspace.
+    # Shared state is retained here; no scriptblock or phase is client supplied.
+    $before={
+      param($sequence,$request,$live)
+      if ($bridge.phase -ne 0 -or -not $live.Invoke()) { throw 'VIA_IMMEDIATE_BRIDGE_BEFORE' }
+      $bridge.phase=1
+      return ,(Get-ViaLocalImmediateReadyAttestation $NativeNonce $sequence $request $ApprovedClientHash $AttestationX $AttestationY $ReceiptX $ReceiptY $StatusX $StatusY)
+    }
+    $once={
+      param($sequence,$request,$live)
+      if ($bridge.phase -ne 1 -or -not $live.Invoke()) { throw 'VIA_IMMEDIATE_BRIDGE_TRY' }
+      $bridge.phase=2
+      $bridge.prepared=New-ViaLocalPendingBinding $bound.fields $NativeNonce $ExpectedContextHash -Immediate -RetainedLane $RetainedLane
+      if (-not $live.Invoke()) { throw 'VIA_IMMEDIATE_BRIDGE_TRY_SCOPE' }
+      $null=Start-ViaLocalImmediateProducerAdmission $bridge.prepared $NativeJournal $sequence $request $ExpectedContextHash
+      $null=Invoke-ViaLocalImmediateProducerEffect $bridge.prepared $sequence $request $live
+      if (-not $live.Invoke()) { throw 'VIA_IMMEDIATE_BRIDGE_RECEIPT_SCOPE' }
+      return ,(Get-ViaLocalImmediateSignedReceipt $bridge.prepared $sequence $request $ApprovedClientHash $ReceiptX $ReceiptY $StatusX $StatusY $LastJournalRevision)
+    }
+    $after={
+      param($sequence,$request,$live)
+      if ($bridge.phase -ne 2 -or $null -eq $bridge.prepared -or -not $live.Invoke()) { throw 'VIA_IMMEDIATE_BRIDGE_AFTER' }
+      $bridge.phase=3
+      return ,(Get-ViaLocalImmediateAfterAttestation $bridge.prepared $sequence $request $ApprovedClientHash $AttestationX $AttestationY $ReceiptX $ReceiptY $StatusX $StatusY)
+    }
+    $parameters=$serve.GetParameters()
+    if ($parameters.Length -ne 8) { throw 'VIA_IMMEDIATE_BRIDGE_SIGNATURE' }
+    $serveArgs=New-Object 'object[]' 8
+    $serveArgs[0]=[Management.Automation.LanguagePrimitives]::ConvertTo($before,$parameters[0].ParameterType)
+    $serveArgs[1]=[Management.Automation.LanguagePrimitives]::ConvertTo($once,$parameters[1].ParameterType)
+    $serveArgs[2]=[Management.Automation.LanguagePrimitives]::ConvertTo($after,$parameters[2].ParameterType)
+    $serveArgs[3]=$ReceiptX;$serveArgs[4]=$ReceiptY;$serveArgs[5]=$AttestationX;$serveArgs[6]=$AttestationY
+    $serveArgs[7]=$LastJournalRevision
+    for ($i=0;$i -lt $serveArgs.Length;$i++) { $serveArgs[$i]=$serveArgs[$i].PSObject.BaseObject }
+    $null=$serve.Invoke($bridge.listener.PSObject.BaseObject,$serveArgs)
+  } finally {
+    # Never clear a durable marker or reset an uncertain action.
+    try { if ($null -ne $bridge.listener) { $bridge.listener.Dispose() } }
+    finally {
+      if ($null -ne $bridge.prepared) { Close-ViaLocalImmediateProducer $bridge.prepared }
+      else { Close-ViaLocalImmediatePreparedLane $RetainedLane }
+    }
+  }
+}
+
 # Historical V2 consultation only: original marker and terminal stay intact.
 # The trusted native host supplies an independently retained marker digest,
 # current binary pins, authenticated query and real terminal-evidence verifier.
