@@ -7444,6 +7444,27 @@ function Invoke-ViaLocalImmediatePreparedSequence($RetainedLane,$NativeJournal,
     $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     if ($now -lt [long]$bound.fields.observed_unix_ms -or $now -ge [long]$bound.fields.valid_until_unix_ms -or
         -not $retainedScope.Invoke()) { throw 'VIA_IMMEDIATE_BRIDGE_EXPIRED' }
+    # Deliver the signed preparation before entering BEFORE/TRY_ONCE/AFTER.
+    # This uses the same original lane and the already validated consent.
+    $preparationType=$assembly.GetType('ViaLocalStatusIpc',$true)
+    $publish=$preparationType.GetMethod('ServeRetainedPreparationFromJournal',$flags)
+    if ($null -eq $publish -or $publish.GetParameters().Length -ne 22) { throw 'VIA_IMMEDIATE_BRIDGE_PREPARATION_METHOD' }
+    $publishArgs=New-Object 'object[]' 22
+    $publishArgs[0]=$NativeJournal;$publishArgs[1]=$Stop;$publishArgs[2]=$retainedScope
+    $publishArgs[3]=$OwnerSid;$publishArgs[4]=[int]$bound.fields.session
+    $publishArgs[5]=$ApprovedClientHash;$publishArgs[6]=$ApprovedNativeHash;$publishArgs[7]=$ApprovedEngineHash
+    $publishArgs[8]=$LastJournalRevision;$publishArgs[9]=$ConsentRevision
+    $publishArgs[10]=[IO.Path]::GetFullPath($script:ResultJournal+'.lane-lock');$publishArgs[11]=$RetainedLane.lease
+    $publishArgs[12]=$directory;$publishArgs[13]=[string]$ComputerId
+    $publishArgs[14]=[string[]]@($bound.fields.Values);$publishArgs[15]=$NativeNonce
+    $publishArgs[16]=$AttestationX;$publishArgs[17]=$AttestationY;$publishArgs[18]=$ReceiptX;$publishArgs[19]=$ReceiptY
+    $publishArgs[20]=$StatusX;$publishArgs[21]=$StatusY
+    for ($i=0;$i -lt $publishArgs.Length;$i++) { $publishArgs[$i]=$publishArgs[$i].PSObject.BaseObject }
+    $null=$publish.Invoke($null,$publishArgs)
+    $null=Get-ViaLocalImmediatePreparedLane $RetainedLane $NativeNonce $ExpectedContextHash
+    if (-not $retainedScope.Invoke() -or [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge [long]$bound.fields.valid_until_unix_ms) {
+      throw 'VIA_IMMEDIATE_BRIDGE_EXPIRED'
+    }
     $createArgs=New-Object 'object[]' 12
     $createArgs[0]=[string[]]@($bound.fields.Values);$createArgs[1]=$NativeNonce;$createArgs[2]=$ConsentRevision
     $createArgs[3]=$Stop;$createArgs[4]=$retainedScope;$createArgs[5]=$OwnerSid;$createArgs[6]=[int]$bound.fields.session
