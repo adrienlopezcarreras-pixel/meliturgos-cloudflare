@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { definition as githubDefinition } from '../../src/connectors/github.js';
 import { CapabilityBus } from '../../src/capabilities/capability-bus.js';
 import { registerPlatformControlCapabilities } from '../../src/capabilities/platform-control-capabilities.js';
 
@@ -329,4 +330,22 @@ test('platform control healthchecks prove real provider access and keep missing 
   });
   assert.equal((await missing.refreshHealth('github.actions.workflow.dispatch')).health, 'UNAVAILABLE');
   assert.equal((await missing.refreshHealth('cloudflare.deployments.create')).health, 'UNAVAILABLE');
+});
+
+test('GitHub connector advertises read-only relay status separately from approval-gated dispatch', () => {
+  const bus = new CapabilityBus();
+  registerPlatformControlCapabilities(bus, {
+    env: configuredEnv(),
+    includeVercel: false,
+    fetchImpl: async () => { throw new Error('Unexpected network request'); },
+  });
+  const id = 'github.actions.workflow.dispatch.status';
+  assert.ok(githubDefinition.capabilities.includes(id));
+  const status = bus.describe(id);
+  assert.equal(status.risk, 'LOW');
+  assert.deepEqual(status.permissions, []);
+  assert.equal(status.approval, undefined);
+  const dispatch = bus.describe('github.actions.workflow.dispatch');
+  assert.equal(dispatch.risk, 'HIGH');
+  assert.equal(dispatch.approval.required, true);
 });
