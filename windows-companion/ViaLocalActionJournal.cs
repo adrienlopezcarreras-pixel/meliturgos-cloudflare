@@ -1306,6 +1306,17 @@ internal static class ViaLocalOnDemandActivation
     // No implicit coercion, slot fields, alternate attempt or legacy fallback.
     internal static Tuple<Target,Preparation> ParseEngineFields(string[] source,string nativeNonce)
     {
+        return ParseEngineFieldsCore(source,nativeNonce,true);
+    }
+    // Only the local host may provide a fresh observed preparation. Its
+    // grant-evidence slot must be empty until the protected store supplies
+    // the exact consent. No placeholder digest or client-supplied grant.
+    internal static Tuple<Target,Preparation> ParseUnsealedEngineFields(string[] source,string nativeNonce)
+    {
+        return ParseEngineFieldsCore(source,nativeNonce,false);
+    }
+    static Tuple<Target,Preparation> ParseEngineFieldsCore(string[] source,string nativeNonce,bool sealedFields)
+    {
         if(source==null||source.Length!=19)throw new ArgumentException("ACTIVATION_ON_DEMAND_ENGINE_FIELDS");
         string[] f=(string[])source.Clone();
         var t=new Target { Window=PositiveDecimal(f[0]),PID=PositiveInt(f[1]),Thread=PositiveInt(f[2]),
@@ -1315,7 +1326,11 @@ internal static class ViaLocalOnDemandActivation
             Observed=PositiveDecimal(f[9]),ValidUntil=PositiveDecimal(f[10]),GrantEvidence=f[11],
             ClientHash=f[12],NativeHash=f[13],EngineHash=f[14],ForegroundWindow=PositiveDecimal(f[15]),
             ForegroundPID=PositiveInt(f[16]),ForegroundThread=PositiveInt(f[17]),ForegroundCreation=PositiveDecimal(f[18]) };
-        Build(t,p);
+        if(sealedFields)Build(t,p);
+        else {
+            Require(String.IsNullOrEmpty(p.GrantEvidence));
+            Shape(t,p);
+        }
         return Tuple.Create(t,p);
     }
     static string N(long n) { return n.ToString(CultureInfo.InvariantCulture); }
