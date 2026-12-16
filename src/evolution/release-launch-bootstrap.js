@@ -234,7 +234,10 @@ async function runConnectionProof(env, connectionHandler = maybeHandleConnection
   const oneDriveVerified = livePipedream(oneDrive, 'microsoft_onedrive');
   // A generic IMAP inventory proves neither Yahoo identity nor a live read.
   const yahooVerified = yahoo.ok && yahoo.body?.ok === true && yahoo.body?.provider === 'yahoo-imap' &&
-    yahoo.body?.imap === true && yahoo.body?.smtp === true;
+    yahoo.body?.imap?.ok === true && yahoo.body?.imap?.protocol === 'IMAP' &&
+    yahoo.body?.imap?.host === 'imap.mail.yahoo.com' &&
+    yahoo.body?.smtp?.ok === true && yahoo.body?.smtp?.protocol === 'SMTP' &&
+    yahoo.body?.smtp?.host === 'smtp.mail.yahoo.com';
   const proof = {
     gmail: { verified: gmailVerified, status: gmail.status, code: gmail.code },
     outlook: { verified: outlookVerified, via: 'pipedream' },
