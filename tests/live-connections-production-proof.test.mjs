@@ -194,3 +194,11 @@ test('native live proof rejects wrong provider, connector and non-live success',
     }
   }finally{rmSync(dir,{recursive:true,force:true})}
 });
+
+
+test('candidate pull requests run contract tests without production proof',async()=>{
+  const source=await readWorkflow();
+  assert.match(source,/pull_request:\s*\n\s*branches: \[main, 'review\/candidate-hold'\]/);
+  assert.match(source,/\n  contract:\s*\n\s*if: github\.event_name == 'pull_request'/);
+  assert.match(source,/\n  production-proof:\s*\n\s*if: github\.event_name != 'pull_request'/);
+});
