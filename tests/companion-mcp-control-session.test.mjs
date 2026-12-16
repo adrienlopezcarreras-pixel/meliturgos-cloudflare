@@ -232,7 +232,41 @@ test('observation timeout preserves only consistent, safe queue diagnostics', ()
     assert.equal(observationFailureCode(command), expected);
     assert.ok(!observationFailureCode(command).includes(secret));
   }
-  assert.match(control, /if \(command\?\.ok !== true\) throw fail\(observationFailureCode\(command\)\)/);
+  assert.match(control, /if \(command\?\.ok !== true && !recoverableSensitive\) throw fail\(observationFailureCode\(command\)\)/);
+  assert.match(control, /const recoverableSensitive = include_screenshot && command\?\.ok !== true &&\s*command\?\.code === "COMPANION_SCREENSHOT_SENSITIVE_CONTENT" &&\s*outputs\.length === 1 && outputs\[0\]\?\.action === "ui\.snapshot"/);
+}); 
+
+test('native screenshot refusal preserves only a valid redacted partial snapshot', async () => {
+  const source = extract(control, 'export async function observeCompanionForMcp(', '\nasync function ensureIdempotencyTable').replace('export async function', 'async function');
+  const fail = code => Object.assign(new Error(code), { code });
+  const createObserver = command => new Function(
+    'getCompanionDevice', 'runCompanionCommand', 'safeSnapshot', 'observationFailureCode',
+    'fail', 'describeUniversalPilotage', 'readCommandScreenshot', 'signalCompanionWorkReady', 'crypto',
+    source + '; return observeCompanionForMcp;'
+  )(
+    async () => ({ id: 'pc-1' }), async () => command, safeSnapshot, observationFailureCode,
+    fail, snapshot => ({ screenshot: snapshot.sensitive_content_detected ? 'withheld' : 'available' }),
+    async () => { throw new Error('must never read a refused screenshot'); }, () => {}, { randomUUID: () => 'test-session' }
+  );
+  const code = 'COMPANION_SCREENSHOT_SENSITIVE_CONTENT';
+  const secret = 'ghp_' + 'Z'.repeat(36);
+  const partial = { action: 'ui.snapshot', input_context: 'a'.repeat(64), elements: [
+    { type: 'Button', name: 'Create token' }, { type: 'Text', name: secret }
+  ] };
+  const observe = createObserver({ ok: false, code, outputs: [partial] });
+  const result = await observe({}, { computer_id: 'pc-1' });
+  assert.equal(result.screenshot_withheld, true);
+  assert.equal(result.snapshot.sensitive_content_detected, true);
+  assert.equal(result.pilotage.screenshot, 'withheld');
+  assert.equal(result.snapshot.input_context, undefined);
+  assert.equal(result.snapshot.elements[0].name, 'Create token');
+  assert.equal(result.image_base64, undefined);
+  assert.ok(!JSON.stringify(result).includes(secret));
+  for (const outputs of [undefined, [], [{ action: 'screen.capture' }], [partial, { action: 'screen.capture' }]]) {
+    await assert.rejects(createObserver({ ok: false, code, outputs })({}, { computer_id: 'pc-1' }), { code });
+  }
+  await assert.rejects(observe({}, { computer_id: 'pc-1', include_screenshot: false }), { code });
+  await assert.rejects(createObserver({ ok: false, code: 'COMPUTER_AGENT_TIMEOUT', outputs: [partial] })({}, { computer_id: 'pc-1' }), { code: 'COMPUTER_AGENT_TIMEOUT' });
 });
 
 test('observation redacts credential-shaped text labels, values, identifiers and titles', () => {
