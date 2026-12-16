@@ -4679,6 +4679,41 @@ internal sealed class ViaImmediateNativeEngineRunspace : IDisposable
         return result;
     }
 
+    // Validate the already approved proof material before any attended host
+    // activation. The pins are supplied independently; files cannot approve
+    // themselves. No signing, provisioning, lane or pipe is opened.
+    internal void VerifyDormantHostProofMaterial(ViaImmediateNativeHostPaths paths,
+        string clientHash,string attestationX,string attestationY,string receiptX,string receiptY,
+        string statusX,string statusY)
+    {
+        VerifyDormantBindingCodec();
+        if(paths==null)throw new ArgumentNullException("paths");
+        var local=ViaImmediateNativeHostPaths.ReadExisting(paths.MelDirectory,paths.ComputerId);
+        if(!String.Equals(local.EnginePath,approvedEnginePath,StringComparison.OrdinalIgnoreCase)||
+            ViaLocalStatusIpc.BinaryHash(local.EnginePath)!=approvedEngineHash)
+            throw new InvalidDataException("IMMEDIATE_HOST_ENGINE_BINDING");
+        foreach(string value in new[]{clientHash,attestationX,attestationY,receiptX,receiptY,statusX,statusY})
+            if(String.IsNullOrEmpty(value)||value.Length!=64||value.All(c=>c=='0')||
+                !value.All(c=>(c>='0'&&c<='9')||(c>='a'&&c<='f')))
+                throw new InvalidDataException("IMMEDIATE_HOST_PROOF_PIN");
+        if(new[]{attestationX+attestationY,receiptX+receiptY,statusX+statusY}.Distinct().Count()!=3)
+            throw new InvalidDataException("IMMEDIATE_HOST_PROOF_PIN");
+        // Both existing public documents and all three existing CNG keys
+        // are checked by the established receipt/attestation contract.
+        foreach(string name in new[]{ViaLocalActionReceiptContract.ReceiptPublicFileName,
+            ViaLocalActionReceiptContract.AttestationPublicFileName}) {
+            string file=Path.Combine(local.MelDirectory,name);
+            FileAttributes attributes;
+            try {attributes=File.GetAttributes(file);}
+            catch(FileNotFoundException) {throw new InvalidDataException("IMMEDIATE_HOST_PROOF_MISSING");}
+            if((attributes&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0)
+                throw new InvalidDataException("IMMEDIATE_HOST_PROOF_PATH");
+        }
+        using(var key=ViaLocalActionReceiptContract.OpenApprovedAttestationKey(local.MelDirectory,
+            clientHash,attestationX,attestationY,receiptX,receiptY,statusX,statusY)) { }
+        VerifyDormantBindingCodec();
+    }
+
     public void Dispose()
     {
         if(Thread.CurrentThread.ManagedThreadId!=ownerThread)
