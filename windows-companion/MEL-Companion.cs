@@ -5622,7 +5622,11 @@ internal sealed class ViaLocalStatusIpc : IDisposable
         string approvedSid,int approvedSession,string approvedClient,string approvedNative,string approvedEngine,
         string expectedOwner,string expectedDevice,long expectedLastRevision,long consentRevision,
         string lanePath,FileStream heldLane,string directory,string device,string[] fields,string nonce,
-        string ax,string ay,string rx,string ry,string sx,string sy)
+        string ax,string ay,string rx,string ry,string sx,string sy
+#if LITE_PREPARATION_TEST
+        ,CngKey fixtureKey=null,string fixtureKeyName=null
+#endif
+        )
     {
         if(pipe==null)throw new ArgumentNullException("pipe");
         using(pipe) {
@@ -5645,7 +5649,18 @@ internal sealed class ViaLocalStatusIpc : IDisposable
                 Func<bool> live=()=>scope()&&ObservationClientStillMatches(pipe,peer,request.Creation,
                     approvedSid,approvedSession,approvedClient)&&scope();
                 var publisher=new ViaLocalImmediatePreparationPublisher(lanePath,heldLane,stop,live);
-                byte[] frame=publisher.SignFromStore(directory,device,snapshot,nonce,expectedOwner,expectedDevice,
+                byte[] frame;
+#if LITE_PREPARATION_TEST
+                // Compiled exclusively into the isolated physical fixture.
+                if(fixtureKey!=null) {
+                    if(String.IsNullOrEmpty(fixtureKeyName)||!fixtureKeyName.StartsWith("VIA.Preparation.Delivery.Fixture.",StringComparison.Ordinal))
+                        throw new InvalidOperationException("IMMEDIATE_PREPARATION_FIXTURE_KEY");
+                    frame=publisher.SignFromStoreWithKey(fixtureKey,fixtureKeyName,directory,device,snapshot,nonce,
+                        expectedOwner,expectedDevice,consentRevision,request.Challenge,request.PID,request.Session,
+                        request.Creation,expectedLastRevision,approvedClient,ax,ay,rx,ry,sx,sy);
+                } else
+#endif
+                frame=publisher.SignFromStore(directory,device,snapshot,nonce,expectedOwner,expectedDevice,
                     consentRevision,request.Challenge,request.PID,request.Session,request.Creation,expectedLastRevision,
                     approvedClient,ax,ay,rx,ry,sx,sy);
                 if(!live())throw new InvalidOperationException("IMMEDIATE_PREPARATION_DELIVERY_SCOPE");
