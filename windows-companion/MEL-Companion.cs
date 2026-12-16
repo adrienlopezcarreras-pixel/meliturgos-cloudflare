@@ -5654,7 +5654,11 @@ internal sealed class ViaLocalStatusIpc : IDisposable
         string approvedClient,string approvedNative,string approvedEngine,
         string expectedOwner,string expectedDevice,long expectedLastRevision,long consentRevision,
         string lanePath,FileStream heldLane,string directory,string device,string[] fields,string nonce,
-        string ax,string ay,string rx,string ry,string sx,string sy)
+        string ax,string ay,string rx,string ry,string sx,string sy
+#if LITE_PREPARATION_TEST
+        ,CngKey fixtureKey=null,string fixtureKeyName=null,string fixturePipeName=null
+#endif
+        )
     {
         if(stop==null||hostCurrent==null||fields==null||consentRevision<=0||stop.WaitOne(0))
             throw new InvalidOperationException("IMMEDIATE_PREPARATION_ENDPOINT_SCOPE");
@@ -5670,7 +5674,16 @@ internal sealed class ViaLocalStatusIpc : IDisposable
             DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()<pair.Item2.ValidUntil&&!stop.WaitOne(0);
         if(!scope())throw new InvalidOperationException("IMMEDIATE_PREPARATION_ENDPOINT_SCOPE");
         var clock=Stopwatch.StartNew();
-        using(var pipe=OpenProtectedPipe(ImmediatePreparationPipeName,approvedSid)) {
+        string pipeName=ImmediatePreparationPipeName;
+#if LITE_PREPARATION_TEST
+        // Isolated fixture name: never occupy the production endpoint.
+        if(fixturePipeName!=null) {
+            if(fixtureKey==null||!fixturePipeName.StartsWith("VIA-LITE-TEST-PREP-ENDPOINT-",StringComparison.Ordinal))
+                throw new InvalidOperationException("IMMEDIATE_PREPARATION_FIXTURE_PIPE");
+            pipeName=fixturePipeName;
+        }
+#endif
+        using(var pipe=OpenProtectedPipe(pipeName,approvedSid)) {
             var pending=pipe.BeginWaitForConnection(null,null);
             int remaining=(int)Math.Max(0,Math.Min(5000,pair.Item2.ValidUntil-DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
             if(WaitHandle.WaitAny(new WaitHandle[]{stop,pending.AsyncWaitHandle},remaining)!=1)
@@ -5679,7 +5692,11 @@ internal sealed class ViaLocalStatusIpc : IDisposable
             if(!scope())throw new InvalidOperationException("IMMEDIATE_PREPARATION_ENDPOINT_SCOPE");
             DeliverAuthenticatedPreparation(pipe,clock,stop,scope,approvedSid,approvedSession,
                 approvedClient,approvedNative,approvedEngine,expectedOwner,expectedDevice,expectedLastRevision,
-                consentRevision,lanePath,heldLane,directory,device,snapshot,nonce,ax,ay,rx,ry,sx,sy);
+                consentRevision,lanePath,heldLane,directory,device,snapshot,nonce,ax,ay,rx,ry,sx,sy
+#if LITE_PREPARATION_TEST
+                ,fixtureKey,fixtureKeyName
+#endif
+                );
         }
     }
 
