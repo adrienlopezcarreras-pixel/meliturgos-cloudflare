@@ -75,6 +75,14 @@ class EvidenceTests(unittest.TestCase):
         with patch.object(m, "adb_run", side_effect=[b"device", focused, png, focused]):
             self.assertEqual(m.capture_android("adb", "test"), png)
 
+    def test_ota_version_owns_manifest_string(self):
+        source = (ROOT / "firmware/waveshare-terminal/main/mel_terminal.cpp").read_text(encoding="utf-8")
+        ota = source.split("static void update_task(void *) {", 1)[1].split("static void heartbeat_task", 1)[0]
+        self.assertIn("const std::string ver =", ota)
+        self.assertIn("ver.empty() || ver == MEL_FW_VERSION", ota)
+        self.assertLess(ota.index("const std::string ver ="), ota.index("std::string update_key"))
+        self.assertLess(ota.index("if (root) cJSON_Delete(root);", ota.index("std::string update_key")), ota.index("Installation verifiee de MEL"))
+
     def test_save_no_overwrite(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = pathlib.Path(tmp) / "screen.png"
