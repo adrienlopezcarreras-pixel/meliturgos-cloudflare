@@ -4406,7 +4406,9 @@ internal sealed class ViaImmediateNativeEngineRunspace : IDisposable
     bool closed;
     static object Call(object instance,string method,Type[] types,params object[] args)
     {
-        return instance.GetType().GetMethod(method,types).Invoke(instance,args);
+        var exact=instance.GetType().GetMethods().Single(m=>m.Name==method&&!m.IsGenericMethod&&
+            m.GetParameters().Select(p=>p.ParameterType).SequenceEqual(types));
+        return exact.Invoke(instance,args);
     }
     internal ViaImmediateNativeEngineRunspace(string enginePath,string approvedHash)
     {
