@@ -1172,3 +1172,15 @@ for(const [runtimePilot,focused] of [[false,false],[true,false],[true,true]])tes
   }
  }finally{db.close();}
 });
+
+test('oversized ordinary local planning retains exact mission and marked Unicode prefixes',()=>{
+ const job={goal:'Fix canonical runtime with regression tests',optional_context:{roadmap_id:'MEL-WORK-01'},result_json:{}};
+ const bridge={review:{feedback:'Keep the exact scope and test the failure.'}};
+ const code={branch:'candidate/mel-clean-autonomy',candidate_sha:HEAD_SHA,files:Array.from({length:5},(_,i)=>({path:'src/file'+i+'.js',sha:String(i+1).repeat(40),excerpt:('file'+i+' r\u00e9sum\u00e9 \u{1f600} '+String(i)+'\n').repeat(180)}))};
+ const original=structuredClone(code);const msg=createMax2LocalPlanningMessages(job,bridge,code)[0].content;
+ assert.ok(new TextEncoder().encode(msg).length<=1900);assert.ok(msg.includes(job.goal)&&msg.includes(bridge.review.feedback)&&msg.includes(HEAD_SHA));
+ for(const f of code.files){assert.ok(msg.includes(f.path+' @ '+f.sha));assert.ok(msg.includes(f.excerpt.slice(0,10)));}
+ assert.equal(msg.split('[Excerpt shortened; remainder omitted]').length-1,5);assert.ok(!msg.includes('\uFFFD'));assert.deepEqual(code,original);
+ for(const scoped of [{...code,local_focus:{}},{...code,repair_scope:{}},{...code,files:code.files.map(f=>({...f,startLine:1,endLine:180}))}])assert.throws(()=>createMax2LocalPlanningMessages(job,bridge,scoped),{code:'MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE'});
+ assert.throws(()=>createMax2LocalPlanningMessages({...job,goal:'x'.repeat(2000)},bridge,code),{code:'MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE'});
+});
