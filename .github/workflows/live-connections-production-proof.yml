@@ -2,7 +2,7 @@ name: live-connections-production-proof
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, 'review/candidate-hold']
     paths:
       - '.github/workflows/live-connections-production-proof.yml'
       - 'tests/live-connections-production-proof.test.mjs'
