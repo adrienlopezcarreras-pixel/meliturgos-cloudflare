@@ -416,3 +416,34 @@ test('receipt correlation handle is stable for the same device and command and c
  assert.equal(a.deadline_at,100000);assert.equal(a.replay_safe,false);
  assert.doesNotMatch(JSON.stringify(a),/fixture-command|fixture-device|fixture-session/);
 });
+
+test('LOCAL_ONLY observes the exact last command without exposing plans or granting replay',async()=>{
+ const {planSha256}=await import('../src/portability/atomic-dispatch.mjs');
+ const deadlineAt=200000,plan_json=JSON.stringify({schema:'mel.sovereignty.local-command/v1',owner_authorized:true,internal_executor:true,steps:[{action:'sovereignty.ai.invoke',payload:{local_only:true,required_compute_profile:'light',owner_inference_deadline_ms:deadlineAt,messages:[{role:'user',content:'PRIVATE_PROMPT'}]}}]});
+ const record={schema:'mel.max2.local-receipt/v1',nodeId:'max2-plan-1',operationId:'local-'+'b'.repeat(64),deviceId:'PRIVATE_DEVICE',commandId:'PRIVATE_COMMAND',sessionId:'PRIVATE_SESSION',planDigest:await planSha256(plan_json),deadlineAt};
+ const row={id:'job-1',requested_by:'mel-autonomy',status:'TEACHER_APPROVED',created_at:100,updated_at:120,result_json:JSON.stringify({max2_local_journal:[record]}),files_json:'[]',tests_json:'[]'};
+ const command={status:'FAILED',session_id:record.sessionId,plan_json,error_code:'SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE',created_at:100,claimed_at:110,finished_at:120};
+ for(const [changes,expected] of [[{},'SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE'],[{error_code:'PRIVATE_UNRECOGNIZED'},'UNCLASSIFIED_LOCAL_FAILURE'],[{session_id:'other'},null]]){
+  const inner=transport({activeMissionRows:[row],aiCommandRow:{...command,...changes}});
+  let reads=0;
+  const fetchImpl=async(url,init)=>{
+   if(url.endsWith('/query')){
+    const {sql,params}=JSON.parse(init.body);
+    if(sql.includes('SELECT status,session_id,plan_json,error_code')){
+     assert.deepEqual(params,[record.commandId,record.deviceId]);reads++;
+    }
+   }
+   return inner(url,init);
+  };
+  const p=await readMax2CutoverEvidence({...base,executionPolicy:'LOCAL_ONLY',fetchImpl});
+  assert.equal(p.ok,true);assert.equal(reads,2);const d=p.active_mission.local_receipt_diagnosis;
+  assert.equal(d.replay_safe,false);assert.equal(p.rows_written,0);assert.equal(p.activation_authorized,false);
+  if(expected)assert.equal(d.failure_code,expected);else assert.equal(d.reason,'RECEIPT_CORRELATION_MISMATCH');
+  assert.doesNotMatch(JSON.stringify(p),/PRIVATE_/);
+ }
+ const cloud=await readMax2CutoverEvidence({...base,fetchImpl:transport({activeMissionRows:[row],aiCommandRow:command})});
+ assert.equal(cloud.active_mission.local_receipt_diagnosis,undefined);
+ const duplicate={...row,result_json:JSON.stringify({max2_local_journal:[record,record]})};
+ const p=await readMax2CutoverEvidence({...base,executionPolicy:'LOCAL_ONLY',fetchImpl:transport({activeMissionRows:[duplicate],aiCommandRow:command})});
+ assert.equal(p.active_mission.local_receipt_diagnosis.reason,'JOURNAL_INVALID');
+});

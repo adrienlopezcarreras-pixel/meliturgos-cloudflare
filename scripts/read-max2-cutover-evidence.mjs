@@ -1,5 +1,6 @@
 // Operator diagnostic only: no DDL, mutation, provider invocation or launch grant.
 import {pathToFileURL} from 'node:url';
+import {planSha256} from '../src/portability/atomic-dispatch.mjs';
 import {inspectCompanionSovereigntyReceipt} from '../src/portability/companion-sovereignty-executor.js';
 import {observeProductionProvenance} from './read-production-provenance.mjs';
 import {readAutonomyD1Evidence} from './read-autonomy-d1-evidence.mjs';
@@ -180,6 +181,51 @@ async function sanitizeActiveMission(rows){
   candidate_branch_is_canonical:row.candidate_branch==='candidate/mel-clean-autonomy',
   handoff_contract:handoff,handoff_payload_digest:payloadDigest};
 }
+
+const LOCAL_COMMAND_SQL="SELECT status,session_id,plan_json,error_code,created_at,claimed_at,finished_at FROM computer_commands WHERE id=? AND device_id=? LIMIT 1";
+const localId=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,180}$/.test(v);
+const localFailureCodes=new Set([
+ 'SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE','SOVEREIGNTY_AI_PINNED_MODEL_MISMATCH',
+ 'SOVEREIGNTY_AI_PINNED_MODEL_DIGEST_MISMATCH','SOVEREIGNTY_AI_TIMEOUT',
+ 'LOCAL_COMPUTE_INSUFFICIENT_FREE_RAM','LOCAL_COMPUTE_CPU_BUSY','LOCAL_COMPUTE_DISABLED',
+ 'LOCAL_COMPUTE_CPU_GUARD_BLOCKED','OWNER_HALT_ACTIVE','COMMAND_DEADLINE_EXCEEDED'
+]);
+async function localReceiptDiagnosis(select,row){
+ let result;
+ try{result=parseMissionColumn(row.result_json,{},'object');}catch{return null;}
+ const records=result.max2_local_journal;
+ if(records===undefined)return null;
+ const unknown=reason=>({state:'UNKNOWN',reason,replay_safe:false});
+ if(!Array.isArray(records)||records.length>32)return unknown('JOURNAL_INVALID');
+ const nodes=new Set(),commands=new Set();
+ for(const r of records){
+  if(r?.schema!=='mel.max2.local-receipt/v1'||!localId(r.nodeId)||!/^local-[a-f0-9]{64}$/.test(r.operationId??'')||
+    !localId(r.deviceId)||!localId(r.commandId)||!localId(r.sessionId)||!sha64(r.planDigest)||!uint(r.deadlineAt)||r.deadlineAt===0||
+    nodes.has(r.nodeId)||commands.has(r.commandId))return unknown('JOURNAL_INVALID');
+  nodes.add(r.nodeId);commands.add(r.commandId);
+ }
+ // Inspect only the latest bound command; the outer snapshot reads it twice.
+ const r=records.at(-1);
+ if(!r)return {state:'EMPTY',replay_safe:false};
+ const rows=await select(LOCAL_COMMAND_SQL,[r.commandId,r.deviceId]);
+ if(rows.length!==1)return unknown('COMMAND_NOT_UNIQUE');
+ const c=rows[0];
+ if(c.session_id!==r.sessionId||typeof c.plan_json!=='string'||await planSha256(c.plan_json)!==r.planDigest)return unknown('RECEIPT_CORRELATION_MISMATCH');
+ let p;try{p=JSON.parse(c.plan_json);}catch{return unknown('PLAN_INVALID');}
+ const step=p?.steps?.[0],payload=step?.payload;
+ if(p?.schema!=='mel.sovereignty.local-command/v1'||p.owner_authorized!==true||p.internal_executor!==true||
+   !Array.isArray(p.steps)||p.steps.length!==1||step?.action!=='sovereignty.ai.invoke'||payload?.local_only!==true||
+   payload.required_compute_profile!=='light'||payload.owner_inference_deadline_ms!==r.deadlineAt)return unknown('PLAN_INVALID');
+ if(!uint(c.created_at)||c.created_at===0||!['PENDING','CLAIMED','RUNNING','FAILED','SUCCEEDED'].includes(c.status))return unknown('COMMAND_STATE_INVALID');
+ const terminal=['FAILED','SUCCEEDED'].includes(c.status);
+ if(terminal?(!uint(c.finished_at)||c.finished_at<c.created_at):c.finished_at!==null)return unknown('COMMAND_STATE_INVALID');
+ if(c.claimed_at!==null&&(!uint(c.claimed_at)||c.claimed_at<c.created_at||(terminal&&c.claimed_at>c.finished_at)))return unknown('COMMAND_STATE_INVALID');
+ return {state:'OBSERVED',status:c.status,claimed:c.claimed_at!==null,
+  failure_code:c.status==='FAILED'?(localFailureCodes.has(c.error_code)?c.error_code:'UNCLASSIFIED_LOCAL_FAILURE'):null,
+  command_fingerprint:await sha256Json([r.deviceId,r.commandId]),created_at:c.created_at,
+  finished_at:terminal?c.finished_at:null,replay_safe:false};
+}
+
 export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fetchImpl=fetch,executionPolicy='METERED_CLOUD'}={}){
  if(!['METERED_CLOUD','LOCAL_ONLY'].includes(executionPolicy))return wait('CUTOVER_DIAGNOSTIC_POLICY_INVALID');
  const localOnly=executionPolicy==='LOCAL_ONLY';
@@ -210,7 +256,14 @@ export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fet
   if(rows.length!==1||!['TRACKED_LEGACY','DRAINING','SHARED_READY'].includes(r.phase)||!uint(r.revision)||r.revision<1||!sha(r.worker_sha)||!uint(r.open_count)||!uint(r.unresolved_count))throw Error('CUTOVER_STATE_INVALID');
   return {phase:r.phase,revision:r.revision,worker_sha:r.worker_sha,open_count:r.open_count,unresolved_count:r.unresolved_count};
  }
- async function missionSnapshot(){return await sanitizeActiveMission(await select(ACTIVE_MISSION_SQL));}
+ async function missionSnapshot(){
+  const rows=await select(ACTIVE_MISSION_SQL),mission=await sanitizeActiveMission(rows);
+  if(mission&&localOnly){
+   const diagnosis=await localReceiptDiagnosis(select,rows[0]);
+   if(diagnosis)mission.local_receipt_diagnosis=diagnosis;
+  }
+  return mission;
+ }
  async function runtimeSnapshot(effectiveCapEvidence){
   const lease=sanitizeLease(await select(LEASE_SQL));
   const maintenance=sanitizeMaintenance(await select(MAINTENANCE_SQL));
