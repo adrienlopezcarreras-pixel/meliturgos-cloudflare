@@ -234,6 +234,64 @@ def assess_remote_recovery(plan: dict, preflight_dir: Path, recovery_dir: Path) 
     }
 
 
+def assess_installer_compatibility(plan, backup, installer, expected_installer_sha256):
+    """Compare pinned installer bytes with the saved physical flash, without writing."""
+    if not HEX_SHA256.fullmatch(expected_installer_sha256):
+        raise ValueError("MINI_EXPECTED_INSTALLER_SHA256_REQUIRED")
+    raw = read_limited(backup, MAX_APP_BYTES)
+    merged = read_limited(installer, MAX_APP_BYTES)
+    if len(raw) != MAX_APP_BYTES or sha256(raw) != plan.get("full_flash_backup_sha256"):
+        raise ValueError("MINI_INSTALLER_BACKUP_MISMATCH")
+    if sha256(merged) != expected_installer_sha256.lower():
+        raise ValueError("MINI_INSTALLER_SHA256_MISMATCH")
+    table = raw[0x8000:0x9000]
+    slots = [p for p in inspect_partitions(table)["partitions"]
+             if p["type"] == 0 and p["name"] == plan["current_slot_from_metadata"]]
+    if len(slots) != 1:
+        raise ValueError("MINI_INSTALLER_SLOT_INVALID")
+    offset = slots[0]["offset"]
+    if (offset < 0x9000 or len(merged) != offset + plan["candidate_firmware_size_bytes"]
+            or merged[:0x8000] != raw[:0x8000]
+            or merged[0x8000:0x9000] != table
+            or sha256(merged[offset:]) != plan["candidate_firmware_sha256"]
+            or raw[0] != 0xe9):
+        raise ValueError("MINI_INSTALLER_BOOT_LAYOUT_OR_APP_MISMATCH")
+    return {**plan, "bootloader_compatibility_verified": True,
+            "installer_sha256": sha256(merged),
+            "bootloader_region_sha256": sha256(raw[:0x8000]),
+            "installer_partition_table_matches_backup": True,
+            "installer_app_matches_candidate": True}
+
+
+def assess_runtime_boot_log(plan, backup, boot_log, expected_log_sha256, expected_version):
+    """Validate a pinned capture. The file alone is not an authenticated live receipt."""
+    if not HEX_SHA256.fullmatch(expected_log_sha256) or not re.fullmatch(r"[A-Za-z0-9._+-]{1,80}", expected_version):
+        raise ValueError("MINI_EXPECTED_BOOT_LOG_IDENTITY_REQUIRED")
+    data = read_limited(boot_log, 262144)
+    if sha256(data) != expected_log_sha256.lower():
+        raise ValueError("MINI_BOOT_LOG_SHA256_MISMATCH")
+    raw = read_limited(backup, MAX_APP_BYTES)
+    if len(raw) != MAX_APP_BYTES or sha256(raw) != plan.get("full_flash_backup_sha256"):
+        raise ValueError("MINI_BOOT_LOG_BACKUP_MISMATCH")
+    table = inspect_partitions(raw[0x8000:0x9000])["partitions"]
+    slots = [p for p in table if p["type"] == 0 and p["name"] == plan["current_slot_from_metadata"]]
+    if len(slots) != 1:
+        raise ValueError("MINI_BOOT_LOG_SLOT_INVALID")
+    log = data.decode("utf-8", "replace")
+    offsets = re.findall(r"(?m)^I \(\d+\) boot: Loaded app from partition at offset (0x[0-9a-fA-F]+)\s*$", log)
+    versions = re.findall(r"(?m)^I \(\d+\) app_init: App version:\s*([^\s]+)\s*$", log)
+    if (len(offsets) != 1 or int(offsets[0], 16) != slots[0]["offset"]
+            or versions != [expected_version]
+            or not re.search(r"(?m)^I \(\d+\) main_task: Returned from app_main\(\)\s*$", log)
+            or not re.search(r"(?m)^rst:0x[0-9a-fA-F]+ .*boot:0x[0-9a-fA-F]+ \(SPI_FAST_FLASH_BOOT\)", log)):
+        raise ValueError("MINI_BOOT_LOG_RUNTIME_NOT_PROVEN")
+    return {**plan, "runtime_boot_log_matches_expected": True,
+            "runtime_boot_log_sha256": sha256(data),
+            "runtime_boot_log_slot": slots[0]["name"],
+            "runtime_boot_log_version": expected_version,
+            "runtime_boot_log_authenticated_live_receipt": False}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -244,8 +302,20 @@ def main() -> int:
     parser.add_argument("--expected-sha256", required=True)
     parser.add_argument("--remote-preflight-dir", type=Path)
     parser.add_argument("--remote-recovery-dir", type=Path)
+    parser.add_argument("--candidate-installer", type=Path)
+    parser.add_argument("--expected-installer-sha256")
+    parser.add_argument("--runtime-boot-log", type=Path)
+    parser.add_argument("--expected-boot-log-sha256")
+    parser.add_argument("--expected-running-version")
     args = parser.parse_args()
     try:
+        if bool(args.candidate_installer) != bool(args.expected_installer_sha256):
+            raise ValueError("MINI_INSTALLER_PAIR_REQUIRED")
+        boot_args = (args.runtime_boot_log, args.expected_boot_log_sha256, args.expected_running_version)
+        if any(boot_args) and not all(boot_args):
+            raise ValueError("MINI_BOOT_LOG_ARGUMENTS_REQUIRED")
+        if (args.candidate_installer or args.runtime_boot_log) and args.full_backup is None:
+            raise ValueError("MINI_BOOT_ARTIFACTS_FULL_BACKUP_REQUIRED")
         if bool(args.remote_preflight_dir) != bool(args.remote_recovery_dir):
             raise ValueError("MINI_REMOTE_RECOVERY_BOTH_DIRECTORIES_REQUIRED")
         if args.remote_preflight_dir and args.full_backup is None:
@@ -260,6 +330,12 @@ def main() -> int:
             result = prepare(args.backup_dir, args.firmware, args.expected_sha256)
         if args.remote_preflight_dir:
             result = assess_remote_recovery(result, args.remote_preflight_dir, args.remote_recovery_dir)
+        if args.candidate_installer:
+            result = assess_installer_compatibility(result, args.full_backup, args.candidate_installer,
+                                                   args.expected_installer_sha256)
+        if args.runtime_boot_log:
+            result = assess_runtime_boot_log(result, args.full_backup, args.runtime_boot_log,
+                                             args.expected_boot_log_sha256, args.expected_running_version)
     except (ValueError, OSError, KeyError, TypeError, AttributeError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         print(json.dumps({"status": "FAIL_CLOSED", "reason": str(exc),
                           "flash_allowed": False, "flash_performed": False}), file=sys.stderr)
