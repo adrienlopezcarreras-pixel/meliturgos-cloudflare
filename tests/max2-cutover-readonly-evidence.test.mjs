@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {readMax2CutoverEvidence,ACTIVE_MISSION_SQL} from '../scripts/read-max2-cutover-evidence.mjs';
 const sha='a'.repeat(40),version='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const base={accountId:'a'.repeat(32),apiToken:'fixture',databaseId:version};
-function transport({phase='SHARED_READY',writes=0,changed=false,absent=false,ownerChanged=false,paused=false,approvedSha=sha,uninitialized=false,receiptCount=0,partialSchema=false,stateChanged=false,openCount=0,unresolvedCount=0,activeMissionRows=[],missionChanged=false,missionPayloadChanged=false,leaseState='ACTIVE',leaseExpiry=200000,maintenanceState='CLEAR',maintenanceRawStatus=null,maintenanceExpiry=300000,budgetState='OBSERVED',budgetRow={day:'2026-12-05',neurons:100,calls:2,refused:0},workerCap=null,workerCapType='plain_text',checkpointState='ABSENT',checkpointRow={status:'STARTED',metadata_json:JSON.stringify({job_id:'job-1',step:'IMPLEMENT',status:'STARTED',started_at:90000,attempts:2}),last_seen:90001},runtimeChanged=false,receiptSlotRows=[],receiptSlotTable=true,receiptSlotsChanged=false}={}){
+function transport({phase='SHARED_READY',writes=0,changed=false,absent=false,ownerChanged=false,paused=false,approvedSha=sha,uninitialized=false,receiptCount=0,partialSchema=false,stateChanged=false,openCount=0,unresolvedCount=0,activeMissionRows=[],missionChanged=false,missionPayloadChanged=false,leaseState='ACTIVE',leaseExpiry=200000,maintenanceState='CLEAR',maintenanceRawStatus=null,maintenanceExpiry=300000,budgetState='OBSERVED',budgetRow={day:'2026-12-05',neurons:100,calls:2,refused:0},workerCap=null,workerCapType='plain_text',checkpointState='ABSENT',checkpointRow={status:'STARTED',metadata_json:JSON.stringify({job_id:'job-1',step:'IMPLEMENT',status:'STARTED',started_at:90000,attempts:2}),last_seen:90001},runtimeChanged=false,receiptSlotRows=[],receiptSlotTable=true,receiptSlotsChanged=false,aiReceiptRaw=null,aiCommandRow=null}={}){
  let versionReads=0,stateReads=0,ownerReads=0,missionReads=0,leaseReads=0,maintenanceReads=0,budgetReads=0,checkpointReads=0,slotReads=0;
  return async(url,init)=>{
   if(url.endsWith('/deployments')){assert.equal(init.method,'GET');versionReads++;return Response.json({success:true,result:{deployments:[{versions:[{version_id:changed&&versionReads>2?'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb':version,percentage:100}]}]}});}
@@ -13,6 +13,8 @@ function transport({phase='SHARED_READY',writes=0,changed=false,absent=false,own
   assert.ok(url.endsWith('/query'));const {sql}=JSON.parse(init.body);assert.match(sql,/^(SELECT|WITH control)/);
   let rows;
   if(sql.includes("name='mel_sovereignty_runtime_state'"))rows=receiptSlotTable?[{name:'mel_sovereignty_runtime_state'}]:[];
+  else if(sql.includes("WHERE id='companion-ai-prevalidation:remote-receipt'"))rows=aiReceiptRaw===null?[]:[{state_json:aiReceiptRaw}];
+  else if(sql.includes('FROM computer_commands WHERE id=? AND device_id=?'))rows=aiCommandRow===null?[]:[aiCommandRow];
   else if(sql.includes('FROM mel_sovereignty_runtime_state WHERE id IN')){slotReads++;rows=receiptSlotsChanged&&slotReads>1?[]:receiptSlotRows;}
   else if(sql.includes('sqlite_master')&&!sql.includes("name='mel_ai_neuron_budget'"))rows=absent?[]:partialSchema?[{name:'mel_neuron_meter_cutover'}]:[{name:'mel_neuron_legacy_inflight'},{name:'mel_neuron_meter_cutover'}];
   else if(sql.includes('AS receipt_count'))rows=[{receipt_count:receiptCount}];
@@ -384,4 +386,21 @@ test('MAX2 read-only receipt slots identify occupied authority without exporting
  assert.deepEqual(absent.receipt_slot_observation,{state:'SCHEMA_ABSENT',slots:[]});
  const invalid=await readMax2CutoverEvidence({...base,fetchImpl:transport({receiptSlotRows:[{...rows[0],state:'UNEXPECTED'}]})});
  assert.equal(invalid.ok,false);assert.equal(invalid.code,'MAX2_RECEIPT_SLOT_EVIDENCE_INVALID');
+});
+
+test('expired AI receipt diagnostic verifies original command without exposing identity or payload',async()=>{
+ const rows=[{id:'companion-ai-prevalidation:remote-receipt',state:'PREPARED',dispatch_phase:'DISPATCHING',deadline_state:'EXPIRED'}];
+ const plan=JSON.stringify({schema:'mel.sovereignty.local-command/v1',internal_executor:true,owner_authorized:true,steps:[{action:'sovereignty.ai.invoke',payload:{private:'PRIVATE_COMMAND_PAYLOAD'}}]});
+ const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(plan))),v=>v.toString(16).padStart(2,'0')).join('');
+ const state={schema:'mel.ai.remote-receipt/v1',status:'PREPARED',dispatch_phase:'DISPATCHING',session_id:'PRIVATE_SESSION',plan_sha256:digest,receipt:{command_id:'PRIVATE_COMMAND',device_id:'PRIVATE_DEVICE',action:'sovereignty.ai.invoke'}};
+ const row={status:'FAILED',session_id:'PRIVATE_SESSION',plan_json:plan,result_json:null,error_code:'PRIVATE_ERROR'};
+ for(const [patch,reason,outcome] of [[{},'TERMINAL_FAILURE_RECORDED','FAILED'],[{status:'RUNNING'},'COMMAND_NOT_TERMINAL','UNKNOWN'],[{session_id:'wrong'},'RECEIPT_CORRELATION_MISMATCH','UNKNOWN'],[null,'RECEIPT_NOT_FOUND','UNKNOWN']]){
+  const p=await readMax2CutoverEvidence({...base,executionPolicy:'LOCAL_ONLY',fetchImpl:transport({receiptSlotRows:rows,aiReceiptRaw:JSON.stringify(state),aiCommandRow:patch===null?null:{...row,...patch}})});
+  assert.equal(p.ok,true);assert.equal(p.receipt_slot_observation.ai_receipt_diagnosis.reason,reason);
+  assert.equal(p.receipt_slot_observation.ai_receipt_diagnosis.outcome,outcome);
+  assert.equal(p.receipt_slot_observation.ai_receipt_diagnosis.replay_safe,false);
+  assert.doesNotMatch(JSON.stringify(p),/PRIVATE_/);
+ }
+ const p=await readMax2CutoverEvidence({...base,executionPolicy:'LOCAL_ONLY',fetchImpl:transport({receiptSlotRows:rows,aiReceiptRaw:JSON.stringify({...state,session_id:null})})});
+ assert.equal(p.receipt_slot_observation.ai_receipt_diagnosis.reason,'RECEIPT_CORRELATION_MISSING');
 });

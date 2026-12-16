@@ -1,5 +1,6 @@
 // Operator diagnostic only: no DDL, mutation, provider invocation or launch grant.
 import {pathToFileURL} from 'node:url';
+import {inspectCompanionSovereigntyReceipt} from '../src/portability/companion-sovereignty-executor.js';
 import {observeProductionProvenance} from './read-production-provenance.mjs';
 import {readAutonomyD1Evidence} from './read-autonomy-d1-evidence.mjs';
 import {SINGLE_FLIGHT_AUTONOMY_JOB_SQL} from '../src/evolution/provider-exhaustion-rotation.js';
@@ -38,13 +39,38 @@ const RECEIPT_SLOT_SQL=`SELECT id,
  CASE WHEN json_valid(state_json) THEN CASE json_extract(state_json,'$.dispatch_phase') WHEN 'RESERVED' THEN 'RESERVED' WHEN 'DISPATCHING' THEN 'DISPATCHING' ELSE 'UNKNOWN' END ELSE 'UNKNOWN' END AS dispatch_phase,
  CASE WHEN json_valid(state_json) THEN CASE WHEN json_type(state_json,'$.receipt.deadline_at')='integer' THEN CASE WHEN json_extract(state_json,'$.receipt.deadline_at')<=CAST(strftime('%s','now') AS INTEGER)*1000 THEN 'EXPIRED' ELSE 'LIVE' END ELSE 'UNKNOWN' END ELSE 'UNKNOWN' END AS deadline_state
  FROM mel_sovereignty_runtime_state WHERE id IN ('companion-source-control-prevalidation:remote-receipt','companion-infrastructure-prevalidation:remote-receipt','companion-ai-prevalidation:remote-receipt') ORDER BY id`;
+// Reuse the production receipt verifier with a SELECT-only adapter. Raw
+// identity, session, plan and output are used only in memory and never logged.
+const AI_RECEIPT_SQL="SELECT state_json FROM mel_sovereignty_runtime_state WHERE id='companion-ai-prevalidation:remote-receipt' LIMIT 1";
+async function inspectExpiredAiSlot(select){
+ const unavailable=reason=>({status:'UNKNOWN',outcome:'UNKNOWN',reason,replay_safe:false});
+ const rows=await select(AI_RECEIPT_SQL);
+ if(rows.length!==1)return unavailable('RECEIPT_STATE_CHANGED');
+ let state;try{state=JSON.parse(rows[0].state_json);}catch{return unavailable('RECEIPT_STATE_INVALID');}
+ const r=state?.receipt;
+ if(state?.schema!=='mel.ai.remote-receipt/v1'||state.status!=='PREPARED'||state.dispatch_phase!=='DISPATCHING')return unavailable('RECEIPT_STATE_CHANGED');
+ const valid=v=>typeof v==='string'&&v.length>0&&v.length<=200&&v.trim()===v;
+ if(!valid(r?.command_id)||!valid(r?.device_id)||!valid(r?.action)||!r.action.startsWith('sovereignty.ai.'))return unavailable('RECEIPT_STATE_INVALID');
+ if(!valid(state.session_id)||!sha64(state.plan_sha256))return unavailable('RECEIPT_CORRELATION_MISSING');
+ const db={prepare(sql){
+  if(!/^SELECT status,plan_json,result_json,error_code,session_id\s+FROM computer_commands WHERE id=\? AND device_id=\? LIMIT 1$/.test(sql))throw Error('READONLY_RECEIPT_QUERY_REFUSED');
+  return {bind(...params){return {async first(){const result=await select(sql,params);if(result.length>1)throw Error('RECEIPT_AMBIGUOUS');return result[0]??null;}}}};
+ }};
+ const d=await inspectCompanionSovereigntyReceipt(db,{commandId:r.command_id,deviceId:r.device_id,expectedAction:r.action,expectedSessionId:state.session_id,expectedPlanSha256:state.plan_sha256});
+ const after=await select(AI_RECEIPT_SQL);
+ if(after.length!==1||after[0].state_json!==rows[0].state_json)return unavailable('RECEIPT_STATE_CHANGED');
+ return {status:d.status,outcome:d.outcome,reason:d.reason,replay_safe:false};
+}
+const sha64=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 async function receiptSlotSnapshot(select){
  const tables=await select(RECEIPT_TABLE_SQL);
  if(tables.length===0)return {state:'SCHEMA_ABSENT',slots:[]};
  if(tables.length!==1||tables[0]?.name!=='mel_sovereignty_runtime_state')throw Error('MAX2_RECEIPT_SLOT_EVIDENCE_INVALID');
  const rows=await select(RECEIPT_SLOT_SQL);
  if(rows.length>3||new Set(rows.map(r=>r.id)).size!==rows.length||rows.some(r=>!RECEIPT_SLOTS.includes(r.id)||!['PREPARED','SETTLED','UNKNOWN','INVALID'].includes(r.state)||!['RESERVED','DISPATCHING','UNKNOWN'].includes(r.dispatch_phase)||!['EXPIRED','LIVE','UNKNOWN'].includes(r.deadline_state)))throw Error('MAX2_RECEIPT_SLOT_EVIDENCE_INVALID');
- return {state:'OBSERVED',slots:RECEIPT_SLOTS.map(id=>{
+ const ai=rows.find(r=>r.id===RECEIPT_SLOTS[2]);
+ const ai_receipt_diagnosis=ai?.state==='PREPARED'&&ai.dispatch_phase==='DISPATCHING'&&ai.deadline_state==='EXPIRED'?await inspectExpiredAiSlot(select):null;
+ return {state:'OBSERVED',ai_receipt_diagnosis,slots:RECEIPT_SLOTS.map(id=>{
   const r=rows.find(x=>x.id===id);
   return {authority:id.split(':')[0].replace('companion-','').replace('-prevalidation',''),state:r?.state??'ABSENT',dispatch_phase:r?.dispatch_phase??'UNKNOWN',deadline_state:r?.deadline_state??'UNKNOWN'};
  })};
@@ -155,9 +181,9 @@ export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fet
  const localOnly=executionPolicy==='LOCAL_ONLY';
  if(!/^[a-f0-9]{32}$/i.test(accountId||'')||!apiToken||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(databaseId||''))return wait('CUTOVER_READ_ACCESS_UNAVAILABLE');
  const access={accountId,apiToken,fetchImpl};
- async function select(sql){
+ async function select(sql,params=[]){
   const res=await fetchImpl(`https://api.cloudflare.com/client/v4/accounts/${accountId}/d1/database/${databaseId}/query`,{
-   method:'POST',redirect:'error',signal:AbortSignal.timeout(30000),headers:{authorization:'Bearer '+apiToken,'content-type':'application/json'},body:JSON.stringify({sql,params:[]})
+   method:'POST',redirect:'error',signal:AbortSignal.timeout(30000),headers:{authorization:'Bearer '+apiToken,'content-type':'application/json'},body:JSON.stringify({sql,params})
   });
   if(!res.ok)throw Error('CUTOVER_QUERY_UNAVAILABLE');
   const body=await res.json(),r=body?.result?.[0];
