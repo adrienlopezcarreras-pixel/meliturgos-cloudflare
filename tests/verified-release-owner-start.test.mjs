@@ -136,7 +136,7 @@ test('already-active MAX is idempotent after proofs and does not churn owner int
 });
 
 test('canonical release owner-start opt-in defaults off and keeps the final callback read-only',async()=>{
- const source=await readFile(new URL('../.github/workflows/deploy-cloudflare-release.yml',import.meta.url),'utf8');
+ const source=(await readFile(new URL('../.github/workflows/deploy-cloudflare-release.yml',import.meta.url),'utf8')).replace(/\r\n/g,'\n');
  assert.match(source,/owner_start_after_verified_release:\n[\s\S]*?default: false\n\s+type: boolean/);
  assert.match(source,/expected_owner_control_version:\n[\s\S]*?type: string/);
  const start=source.indexOf('\n  resume-verified-repair:');
