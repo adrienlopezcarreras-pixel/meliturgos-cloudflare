@@ -64,6 +64,46 @@ def prepare(backup_dir: Path, firmware: Path, expected_sha256: str) -> dict:
     )):
         raise ValueError("MINI_BACKUP_APP_INTEGRITY_NOT_PROVEN")
 
+    return prepare_material(partitions, otadata, previous_image, firmware, expected_sha256,
+                            status.get("partition_offset"), status.get("partition_size_bytes"))
+
+
+def prepare_full_dump(backup: Path, expected_backup_sha256: str, firmware: Path, expected_sha256: str) -> dict:
+    """Accept an independently pinned complete physical readback, not a fabricated worker receipt."""
+    if not HEX_SHA256.fullmatch(expected_backup_sha256):
+        raise ValueError("MINI_EXPECTED_BACKUP_SHA256_REQUIRED")
+    raw = read_limited(backup, MAX_APP_BYTES)
+    if len(raw) != MAX_APP_BYTES or sha256(raw) != expected_backup_sha256.lower():
+        raise ValueError("MINI_FULL_BACKUP_SHA256_OR_SIZE_MISMATCH")
+    partitions = raw[0x8000:0x9000]
+    table = inspect_partitions(partitions)["partitions"]
+    meta = [p for p in table if p["type"] == 1 and p["subtype"] == 0]
+    slots = [p for p in table if p["type"] == 0 and p["name"] == "ota_0" and p["subtype"] == 0x10]
+    if len(meta) != 1 or meta[0]["size"] != 8192 or len(slots) != 1:
+        raise ValueError("MINI_FULL_BACKUP_PARTITION_LAYOUT_INVALID")
+    m, slot = meta[0], slots[0]
+    for part in table:
+        if part["offset"] < 0 or part["offset"] + part["size"] > len(raw):
+            raise ValueError("MINI_FULL_BACKUP_PARTITION_OUT_OF_BOUNDS")
+    otadata = raw[m["offset"]:m["offset"] + m["size"]]
+    previous_image = raw[slot["offset"]:slot["offset"] + slot["size"]]
+    parsed = inspect_backup(partitions, otadata, previous_image, "ota_0")
+    if not all(parsed.get(k) is True for k in (
+        "app_structure_valid", "app_checksum_valid", "app_embedded_sha256_valid", "trailing_bytes_all_ff",
+    )):
+        raise ValueError("MINI_BACKUP_APP_INTEGRITY_NOT_PROVEN")
+    plan = prepare_material(partitions, otadata, previous_image, firmware, expected_sha256,
+                            hex(slot["offset"]), slot["size"])
+    plan["backup_source"] = "sha256_pinned_full_flash_dump"
+    plan["full_flash_backup_sha256"] = sha256(raw)
+    return plan
+
+
+def prepare_material(partitions, otadata, previous_image, firmware, expected_sha256,
+                     partition_offset, partition_size):
+    if not HEX_SHA256.fullmatch(expected_sha256):
+        raise ValueError("MINI_EXPECTED_FIRMWARE_SHA256_REQUIRED")
+    original_sha = sha256(previous_image)
     ota_proof = inspect_ota(partitions, otadata)
     if ota_proof["selected_boot_slot_from_otadata"] != "ota_0":
         raise ValueError("MINI_OTA_SOURCE_NOT_PROVEN_SELECTED")
@@ -78,7 +118,7 @@ def prepare(backup_dir: Path, firmware: Path, expected_sha256: str) -> dict:
                      if p["type"] == 0 and p["name"] == "ota_0" and p["subtype"] == 0x10]
     if len(current_slots) != 1:
         raise ValueError("MINI_CURRENT_PARTITION_LAYOUT_INVALID")
-    if status.get("partition_offset") != hex(current_slots[0]["offset"]) or status.get("partition_size_bytes") != current_slots[0]["size"]:
+    if partition_offset != hex(current_slots[0]["offset"]) or partition_size != current_slots[0]["size"]:
         raise ValueError("MINI_BACKUP_PARTITION_METADATA_MISMATCH")
 
     fw = read_limited(firmware, MAX_APP_BYTES)
@@ -119,12 +159,22 @@ def prepare(backup_dir: Path, firmware: Path, expected_sha256: str) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--backup-dir", type=Path, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--backup-dir", type=Path)
+    source.add_argument("--full-backup", type=Path)
+    parser.add_argument("--expected-backup-sha256")
     parser.add_argument("--firmware", type=Path, required=True)
     parser.add_argument("--expected-sha256", required=True)
     args = parser.parse_args()
     try:
-        result = prepare(args.backup_dir, args.firmware, args.expected_sha256)
+        if args.full_backup is not None:
+            if not args.expected_backup_sha256:
+                raise ValueError("MINI_EXPECTED_BACKUP_SHA256_REQUIRED")
+            result = prepare_full_dump(args.full_backup, args.expected_backup_sha256, args.firmware, args.expected_sha256)
+        else:
+            if args.expected_backup_sha256 is not None:
+                raise ValueError("MINI_FULL_BACKUP_REQUIRED_FOR_SHA256")
+            result = prepare(args.backup_dir, args.firmware, args.expected_sha256)
     except (ValueError, OSError, KeyError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         print(json.dumps({"status": "FAIL_CLOSED", "reason": str(exc),
                           "flash_allowed": False, "flash_performed": False}), file=sys.stderr)
