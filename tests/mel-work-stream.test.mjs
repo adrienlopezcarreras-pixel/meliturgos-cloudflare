@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { rankMissions, worthAssessing, extractJsonObject, streamDirectWork, loadOpenTasks, createWorkAssessor } from '../src/revenue/work-stream.js';
+import { rankMissions, worthAssessing, extractJsonObject, streamDirectWork, loadOpenTasks, createWorkAssessor, createStreamingDrafter } from '../src/revenue/work-stream.js';
 import { handleRevenueApi } from '../src/api/revenue-worker-api.js';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
 
@@ -315,4 +315,16 @@ test('assessor explicitly distinguishes direct text hand-in from public publicat
   assert.equal(result.eligible,true);
   assert.equal(result.needsPublicUrl,false);
   assert.deepEqual(result.publishTargets,[]);
+});
+
+test('direct drafter forbids fabricated references when no consulted sources were supplied', async () => {
+  const draft=createStreamingDrafter({models:['local'],env:{AI:{async run(_model,input){
+    assert.match(input.messages[0].content,/Ne fabrique jamais de référence/);
+    assert.match(input.messages[0].content,/ne crée aucune bibliographie/);
+    assert.match(input.messages[0].content,/ne présente aucune référence comme consultée/);
+    assert.match(input.messages[0].content,/URL imposées par l’offre ou nécessaires à un exemple de code/);
+    return {response:'A short practical checklist.'};
+  }}}});
+  const result=await draft({description:'Write a short plain-text checklist.'});
+  assert.equal(result.content,'A short practical checklist.');
 });
