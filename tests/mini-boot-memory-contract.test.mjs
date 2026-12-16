@@ -27,3 +27,22 @@ test('MINI can boot its authenticated BLE transport if optional Wi-Fi lacks memo
   assert.match(src, /if \(wifi_stack_ready && !wifi_got_ip && !wifi_connect_task_handle && !wifi_fallback_task_handle\)/);
   assert.match(src, /if \(wifi_start_result == ESP_OK\)\s*\{[\s\S]*?wifi_fallback_after_ble_task/);
 });
+
+
+test('MINI Wi-Fi fallback uses bounded internal RX/TX buffers and truthful UI diagnostic', async () => {
+  const src = await read('../firmware/waveshare-terminal/main/main.cpp');
+  const fn = src.split('static esp_err_t mini_wifi_stack_init() {')[1].split('static esp_err_t mini_wifi_sta_connect')[0];
+  assert.match(fn, /init\.static_rx_buf_num = 6;/);
+  assert.match(fn, /init\.dynamic_rx_buf_num = 16;/);
+  assert.match(fn, /init\.dynamic_tx_buf_num = 16;/);
+  assert.match(fn, /init\.rx_ba_win = 4;/);
+  assert.ok(fn.indexOf('init.static_rx_buf_num = 6;') < fn.indexOf('esp_wifi_init(&init)'));
+  assert.match(src, /wifi_stack_ready \? "READY" : "UNAVAILABLE"/);
+  assert.doesNotMatch(src, /MINI ANIMATED UI \+ WIFI READY/);
+});
+
+test('MINI internal FAT storage self-test does not require long filename support', async () => {
+  const src = await read('../firmware/waveshare-terminal/main/mel_terminal.cpp');
+  assert.match(src, /probe_path = "\/melstore\/MELPROBE\.TMP"/);
+  assert.doesNotMatch(src, /\/melstore\/\.mini-storage-test/);
+});
