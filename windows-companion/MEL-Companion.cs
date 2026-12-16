@@ -4397,6 +4397,62 @@ internal static class ViaImmediateNativeEngineSource
     }
 }
 
+// Read-only context. No consent, scope or store is created here.
+internal sealed class ViaImmediateNativeHostPaths
+{
+    internal readonly string MelDirectory,ConfigPath,EnginePath,ComputerId,ResultJournal,SignedReceiptJournal,LanePath;
+    ViaImmediateNativeHostPaths(string directory,string device)
+    {
+        MelDirectory=directory;ComputerId=device;
+        ConfigPath=Path.Combine(directory,"computer.json");
+        EnginePath=Path.Combine(directory,"MEL-Computer-Companion.ps1");
+        string safe=System.Text.RegularExpressions.Regex.Replace(device,"[^a-zA-Z0-9_.-]","_");
+        ResultJournal=Path.Combine(directory,"result-"+safe+".bin");
+        SignedReceiptJournal=ResultJournal+".signed";
+        LanePath=ResultJournal+".lane-lock";
+    }
+    static void CheckFile(string path,bool required)
+    {
+        try {
+            if((File.GetAttributes(path)&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0)
+                throw new InvalidDataException("IMMEDIATE_HOST_FILE_PATH");
+        } catch(FileNotFoundException) {
+            if(required)throw new InvalidDataException("IMMEDIATE_HOST_FILE_MISSING");
+        }
+    }
+    internal static ViaImmediateNativeHostPaths ReadExisting(string directory,string expectedDevice)
+    {
+        if(String.IsNullOrEmpty(directory)||!Path.IsPathRooted(directory)||
+            String.IsNullOrEmpty(expectedDevice)||expectedDevice.Length>128||
+            !System.Text.RegularExpressions.Regex.IsMatch(expectedDevice,@"\A[A-Za-z0-9._:-]+\z"))
+            throw new InvalidDataException("IMMEDIATE_HOST_CONTEXT_ARGUMENT");
+        string full=Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar);
+        string root=Path.GetPathRoot(full);
+        if(String.IsNullOrEmpty(root)||root.Length!=3||new DriveInfo(root).DriveType!=DriveType.Fixed||
+            !Directory.Exists(full)||String.Equals(full,root.TrimEnd(Path.DirectorySeparatorChar),StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("IMMEDIATE_HOST_CONTEXT_DIRECTORY");
+        for(var part=new DirectoryInfo(full);part!=null;part=part.Parent)
+            if(!part.Exists||(part.Attributes&FileAttributes.ReparsePoint)!=0)
+                throw new InvalidDataException("IMMEDIATE_HOST_CONTEXT_DIRECTORY");
+        var paths=new ViaImmediateNativeHostPaths(full,expectedDevice);
+        CheckFile(paths.ConfigPath,true);CheckFile(paths.EnginePath,true);
+        using(var file=new FileStream(paths.ConfigPath,FileMode.Open,FileAccess.Read,FileShare.Read))
+        using(var reader=new StreamReader(file,new UTF8Encoding(false,true),true)) {
+            if(file.Length<=0||file.Length>1024*1024)
+                throw new InvalidDataException("IMMEDIATE_HOST_CONFIG_SIZE");
+            var config=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(reader.ReadToEnd());
+            object device;
+            if(config==null||!config.TryGetValue("computer_id",out device)||
+                !(device is string)||(string)device!=expectedDevice)
+                throw new InvalidDataException("IMMEDIATE_HOST_DEVICE_MISMATCH");
+        }
+        CheckFile(paths.ResultJournal,false);
+        CheckFile(paths.SignedReceiptJournal,false);
+        CheckFile(paths.LanePath,false);
+        return paths;
+    }
+}
+
 // Isolated native runspace initialization only. No action dispatcher,
 // client-supplied script, startup invocation or consent is exposed.
 // Keep the original STA thread for all runspace state and disposal.
@@ -4487,6 +4543,19 @@ internal sealed class ViaImmediateNativeEngineRunspace : IDisposable
             runspace=created;
         } catch {((IDisposable)created).Dispose();throw;}
     }
+    // Resolve from the native local host, never from IPC. Remain dormant.
+    internal static ViaImmediateNativeEngineRunspace CreateForLocalHost(string approvedEngineHash,
+        out ViaImmediateNativeHostPaths paths)
+    {
+        paths=null;
+        if(Thread.CurrentThread.GetApartmentState()!=ApartmentState.STA)
+            throw new InvalidOperationException("IMMEDIATE_ENGINE_RUNSPACE_STA");
+        var local=ViaImmediateNativeHostPaths.ReadExisting(MelApp.MelDir,MelApp.ComputerId);
+        var host=new ViaImmediateNativeEngineRunspace(local.EnginePath,approvedEngineHash);
+        paths=local;
+        return host;
+    }
+
     internal bool IsInitializedOnOwnerThread
     {
         get {return !closed&&Thread.CurrentThread.ManagedThreadId==ownerThread&&runspace!=null;}

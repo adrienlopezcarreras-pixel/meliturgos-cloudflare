@@ -94,6 +94,39 @@ try {
   if ($null -ne $nativeRunspace) { $nativeRunspace.Dispose() }
 }
 Assert-True ($ownerProperty.GetValue($nativeRunspace,$null) -eq $false) 'PACKAGED_NATIVE_RUNSPACE_DISPOSED'
+$ht=$assembly.GetType('ViaImmediateNativeHostPaths',$true)
+$resolveHost=$ht.GetMethod('ReadExisting',[Reflection.BindingFlags]'Static,NonPublic,Public')
+$cd=Join-Path $env:RUNNER_TEMP ('VIA-host-context-'+[Guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($cd)
+try {
+  $cfg=Join-Path $cd 'computer.json'; $ec=Join-Path $cd 'MEL-Computer-Companion.ps1'
+  [IO.File]::Copy($engine,$ec)
+  $device='fixture:device-01'
+  [IO.File]::WriteAllText($cfg,'{"computer_id":"fixture:device-01","remote_access_enabled":false}')
+  $context=$resolveHost.Invoke($null,(Get-ClrArguments ([object[]]@($cd,$device))))
+  $rj=Join-Path $cd 'result-fixture_device-01.bin'
+  foreach($pair in @(@('MelDirectory',$cd),@('ComputerId',$device),@('ConfigPath',$cfg),
+      @('EnginePath',$ec),@('ResultJournal',$rj),@('SignedReceiptJournal',($rj+'.signed')),@('LanePath',($rj+'.lane-lock')))) {
+    Assert-True ($ht.GetField($pair[0],$flags).GetValue($context) -ceq $pair[1]) ('PACKAGED_HOST_CONTEXT_'+$pair[0])
+  }
+  Assert-True (@([IO.Directory]::GetFileSystemEntries($cd)).Count -eq 2) 'PACKAGED_HOST_CONTEXT_NO_CREATION'
+  foreach($case in @('wrong-device','missing-config','lane-directory')) {
+    $expected='IMMEDIATE_HOST_DEVICE_MISMATCH'; $id=$device
+    if($case -eq 'wrong-device'){$id='other-device'}
+    if($case -eq 'missing-config'){[IO.File]::Move($cfg,$cfg+'.fixture');$expected='IMMEDIATE_HOST_FILE_MISSING'}
+    if($case -eq 'lane-directory'){[void][IO.Directory]::CreateDirectory($rj+'.lane-lock');$expected='IMMEDIATE_HOST_FILE_PATH'}
+    $denied=$false
+    try { $null=$resolveHost.Invoke($null,(Get-ClrArguments ([object[]]@($cd,$id)))) }
+    catch {if($_.Exception.GetBaseException().Message -cne $expected){throw};$denied=$true}
+    finally {
+      if($case -eq 'missing-config'){[IO.File]::Move($cfg+'.fixture',$cfg)}
+      if($case -eq 'lane-directory'){[IO.Directory]::Delete($rj+'.lane-lock')}
+    }
+    Assert-True $denied ('PACKAGED_HOST_CONTEXT_'+$case)
+  }
+  Assert-True (@([IO.Directory]::GetFileSystemEntries($cd)).Count -eq 2) 'PACKAGED_HOST_CONTEXT_REJECTIONS_NO_CREATION'
+} finally { [IO.Directory]::Delete($cd,$true) }
+
 # Extract only the existing lock-acquisition function from the staged engine.
 # Never dot-source or launch the complete production script or EXE.
 $tokens=$null
