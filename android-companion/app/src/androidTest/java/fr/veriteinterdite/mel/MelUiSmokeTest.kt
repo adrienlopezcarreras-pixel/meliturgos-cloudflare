@@ -27,6 +27,8 @@ class MelUiSmokeTest {
         compose.onNodeWithTag("mini-talk-button").assertIsDisplayed()
         compose.onNodeWithTag("voice-waveform").assertIsDisplayed()
         compose.onNodeWithTag("settings-button").assertIsDisplayed()
+        compose.onNodeWithTag("home-phone-session-status").assertIsDisplayed()
+        compose.onNodeWithText("Session MEL vérifiée").assertIsDisplayed()
     }
 
     @Test
