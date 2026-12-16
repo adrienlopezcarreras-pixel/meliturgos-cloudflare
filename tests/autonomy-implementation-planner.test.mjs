@@ -1218,3 +1218,21 @@ test('compact overflow marks omitted source rows and keeps mandatory restriction
  assert.ok(msg.includes(code.files[0].path+' @ '+code.files[0].sha));
  assert.throws(()=>createMax2LocalPlanningMessages({...job,goal:'x'.repeat(2000)},bridge,code),{code:'MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE'});
 });
+
+test('local planner V2 bounds the requested output without rebinding legacy receipts',()=>{
+ const job={goal:'Fix canonical runtime',optional_context:{roadmap_id:'TEST-PLAN-V2'},result_json:{}};
+ const legacy={review:{feedback:'Keep exact scope'}};
+ const bridge={...legacy,request:{spec:{local_planning_prompt_version:2}}};
+ const code={branch:'candidate/mel-clean-autonomy',candidate_sha:HEAD_SHA,files:[{path:'src/runtime.js',sha:'a'.repeat(40),excerpt:'return false;'}]};
+ const previous=createMax2LocalPlanningMessages(job,legacy,code)[0].content;
+ assert.match(previous,/Choisis DECISION:/);assert.doesNotMatch(previous,/max 120 words/);
+ for(const [j,k] of [[job,code],[{...job,goal:'Exact objective '+ 'a'.repeat(900)},{...code,files:Array.from({length:5},(_,i)=>({path:'src/'+i+'-'+('long-path-'.repeat(8))+'.js',sha:String(i+1).repeat(40),excerpt:'const actual = true;\n'.repeat(120)}))}]]){
+  const before=structuredClone(k);const msg=createMax2LocalPlanningMessages(j,bridge,k)[0].content;
+  assert.ok(new TextEncoder().encode(msg).length<=1900);
+  assert.match(msg,/max 120 words/);assert.match(msg,/No prose or code/);
+  for(const s of ['DECISION:','FICHIERS:','CHANGEMENTS:','REUTILISATION:','TESTS:','RISQUES:','ROLLBACK:','CRITERES_DE_FIN:','LIVE_CHECKS:',j.goal,legacy.review.feedback,HEAD_SHA,k.files[0].path])assert.ok(msg.includes(s),s);
+  assert.deepEqual(k,before);
+ }
+ assert.equal(createMax2LocalPlanningMessages(job,legacy,code)[0].content,previous);
+ assert.throws(()=>createMax2LocalPlanningMessages(job,{...legacy,request:{spec:{local_planning_prompt_version:3}}},code),{code:'MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID'});
+});
