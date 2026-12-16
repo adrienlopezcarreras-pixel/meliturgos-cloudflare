@@ -267,7 +267,9 @@ test('screenshot delivery guard detects sensitive pages even without a visible c
   const late = Array.from({length: 151}, () => ({type: 'Text', name: 'ordinary content'}));
   late[150].name = 'cfut_' + 'Q'.repeat(40);
   assert.equal(safeSnapshot({ elements: late }).sensitive_content_detected, true);
-  assert.match(control, /if \(snapshot\.sensitive_content_detected\) throw fail\("COMPANION_SCREENSHOT_SENSITIVE_CONTENT"\)/);
+  assert.match(control, /if \(recoverableSensitive \|\| snapshot\.sensitive_content_detected\)/);
+  assert.match(control, /screenshot_withheld: true/);
+  assert.doesNotMatch(control, /throw fail\("COMPANION_SCREENSHOT_SENSITIVE_CONTENT"\)/);
 });
 
 test('sensitive background window and native sensitivity flag deny screenshot delivery', () => {
