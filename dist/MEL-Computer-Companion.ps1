@@ -7319,6 +7319,43 @@ function New-ViaLocalImmediateObservedPreparation([IntPtr]$Window,[string]$Actio
 # approved pins, owner SID and live STOP/scope. Never exposed as an engine
 # command, never provisions a grant/key/store, never launches a client.
 # Ownership transfers only after the retained-lane identity check succeeds.
+# Open the already provisioned producer journal using the original retained
+# engine lane. No provisioning, fallback directory, new consent or new lock.
+# The directory is supplied by the local native host, never by a pipe request.
+function Open-ViaLocalImmediatePreparedJournal($RetainedLane,[type]$NativeConsentType,
+    [string]$NativeNonce,[string]$ExpectedContextHash,[string]$ProducerDirectory,
+    [Threading.WaitHandle]$Stop,[Func[bool]]$ScopeCurrent) {
+  $null=Get-ViaLocalImmediatePreparedLane $RetainedLane $NativeNonce $ExpectedContextHash
+  if ($null -eq $NativeConsentType -or $NativeConsentType.FullName -cne 'ViaLocalImmediateConsentStore' -or
+      -not (Test-ViaLocalImmediateBridgeScope $Stop $ScopeCurrent)) { throw 'VIA_IMMEDIATE_JOURNAL_SCOPE' }
+  $assembly=$NativeConsentType.Assembly
+  $journalType=$assembly.GetType('ViaLocalActionJournal',$true)
+  if ($null -eq $assembly.GetType('ViaImmediatePreparedListener',$false) -or
+      $null -eq $assembly.GetType('ViaLocalOnDemandActivation',$false)) { throw 'VIA_IMMEDIATE_JOURNAL_TYPE' }
+  $state=Get-ViaLocalPreflightState $NativeNonce
+  $bound=Get-ViaLocalImmediateActivationBinding $state.binding.fields $NativeNonce
+  if ($bound.context_sha256 -cne $ExpectedContextHash -or [string]::IsNullOrWhiteSpace($ComputerId) -or
+      [string]::IsNullOrWhiteSpace($ProducerDirectory) -or -not [IO.Path]::IsPathRooted($ProducerDirectory) -or
+      [string]::IsNullOrWhiteSpace($MelDir)) { throw 'VIA_IMMEDIATE_JOURNAL_BINDING' }
+  $directory=[IO.Path]::GetFullPath($ProducerDirectory)
+  $root=[IO.Path]::GetFullPath($MelDir).TrimEnd([char]92)
+  $lane=[IO.Path]::GetFullPath($script:ResultJournal+'.lane-lock')
+  if ([IO.Path]::GetDirectoryName($directory) -ine $root -or
+      [IO.Path]::GetDirectoryName($lane) -ine $root -or -not [IO.Directory]::Exists($directory)) {
+    throw 'VIA_IMMEDIATE_JOURNAL_DIRECTORY'
+  }
+  $open=$journalType.GetMethod('OpenExistingProducerStore',[Reflection.BindingFlags]'Static,NonPublic,Public')
+  if ($null -eq $open -or $open.GetParameters().Length -ne 6) { throw 'VIA_IMMEDIATE_JOURNAL_METHOD' }
+  $arguments=[object[]]@($directory,$lane,[string]$ComputerId,[string]$bound.fields.native_sha256,
+    [string]$bound.fields.engine_sha256,$RetainedLane.lease)
+  for ($i=0;$i -lt $arguments.Length;$i++) { $arguments[$i]=$arguments[$i].PSObject.BaseObject }
+  $journal=$open.Invoke($null,$arguments)
+  if ($null -eq $journal -or $journal.GetType() -ne $journalType) { throw 'VIA_IMMEDIATE_JOURNAL_RESULT' }
+  $null=Get-ViaLocalImmediatePreparedLane $RetainedLane $NativeNonce $ExpectedContextHash
+  if (-not (Test-ViaLocalImmediateBridgeScope $Stop $ScopeCurrent)) { throw 'VIA_IMMEDIATE_JOURNAL_SCOPE' }
+  return $journal
+}
+
 function Invoke-ViaLocalImmediatePreparedSequence($RetainedLane,$NativeJournal,
     [string]$NativeNonce,[string]$ExpectedContextHash,[long]$ConsentRevision,
     [Threading.WaitHandle]$Stop,[Func[bool]]$ScopeCurrent,[string]$OwnerSid,
