@@ -4488,6 +4488,41 @@ internal sealed class ViaImmediateNativeEngineRunspace : IDisposable
     {
         get {return !closed&&Thread.CurrentThread.ManagedThreadId==ownerThread&&runspace!=null;}
     }
+    // Exercise the real approved binding codec, without providing an
+    // action, opening a pipe or changing the dormant STOP/HALT state.
+    // The local host can call this before any attended setup.
+    internal void VerifyDormantBindingCodec()
+    {
+        if(!IsInitializedOnOwnerThread)
+            throw new InvalidOperationException("IMMEDIATE_ENGINE_RUNSPACE_THREAD");
+        object proxy=runspace.GetType().GetProperty("SessionStateProxy").GetValue(runspace,null);
+        foreach(string name in new[]{"Headless","MelExitRequested","LocalStatusRemoteHalted"}) {
+            object value=Call(proxy,"GetVariable",new[]{typeof(string)},name);
+            if(!(value is bool)||!(bool)value)
+                throw new InvalidOperationException("IMMEDIATE_ENGINE_RUNSPACE_DORMANT_STATE");
+        }
+        foreach(string name in new[]{"ViaLocalPreflight","ResultJournal","SignedReceiptJournal","ComputerId","MelDir","ConfigPath"})
+            if(Call(proxy,"GetVariable",new[]{typeof(string)},name)!=null)
+                throw new InvalidOperationException("IMMEDIATE_ENGINE_RUNSPACE_DORMANT_CONTEXT");
+        string[] lines={"via.local-action.activation-context.v2","codec-qualification","LOCAL_ONLY"};
+        string expected;
+        using(var sha=SHA256.Create())
+            expected=BitConverter.ToString(sha.ComputeHash(Encoding.ASCII.GetBytes(String.Join("\n",lines)+"\n")))
+                .Replace("-","").ToLowerInvariant();
+        var psType=runspace.GetType().Assembly.GetType("System.Management.Automation.PowerShell",true);
+        using(var ps=(IDisposable)psType.GetMethod("Create",Type.EmptyTypes).Invoke(null,null)) {
+            psType.GetProperty("Runspace").SetValue(ps,runspace,null);
+            Call(ps,"AddCommand",new[]{typeof(string)},"Get-ViaLocalBindingDigest");
+            Call(ps,"AddParameter",new[]{typeof(string),typeof(object)},"Lines",lines);
+            var results=((System.Collections.IEnumerable)Call(ps,"Invoke",Type.EmptyTypes)).Cast<object>().ToArray();
+            if((bool)psType.GetProperty("HadErrors").GetValue(ps,null)||results.Length!=1)
+                throw new InvalidOperationException("IMMEDIATE_ENGINE_RUNSPACE_CODEC_RESULT");
+            object value=results[0].GetType().GetProperty("BaseObject").GetValue(results[0],null);
+            if(!(value is string)||(string)value!=expected)
+                throw new InvalidDataException("IMMEDIATE_ENGINE_RUNSPACE_CODEC_DIGEST");
+        }
+    }
+
     public void Dispose()
     {
         if(Thread.CurrentThread.ManagedThreadId!=ownerThread)
