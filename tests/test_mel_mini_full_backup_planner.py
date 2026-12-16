@@ -9,6 +9,7 @@ import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "tools" / "mini-updater"))
 from plan_ota_upgrade import prepare_full_dump, assess_remote_recovery
+from local_readonly_preflight import assess_security_and_identity
 
 def sha(b):
     return hashlib.sha256(b).hexdigest()
@@ -114,6 +115,53 @@ class FullBackupPlannerTests(unittest.TestCase):
             manifest["files"][name] = {"bytes": len(data), "sha256": sha(data)}
         (recovery_dir / "recovery-manifest.json").write_text(json.dumps(manifest))
         return plan, live_dir, recovery_dir
+
+
+    def add_security(self, live):
+        p = live / "preflight.json"
+        e = json.loads(p.read_text())
+        common = "Chip type: ESP32-S3 (QFN56)\nMAC: 02:00:00:00:00:01\n"
+        for key in ("chip_id", "flash_id", "partition_readback", "ota_readback"):
+            e[key]["stdout"] = common
+        e["flash_id"]["stdout"] += "Detected flash size: 16MB\n"
+        e["security_info"] = {"exit_code": 0, "stdout": common +
+            "Chip ID: 9\nSecure Boot: Disabled\nFlash Encryption: Disabled\n"}
+        e["live_security"] = assess_security_and_identity(e)
+        p.write_text(json.dumps(e))
+        return p, e
+
+    def test_remote_security_bound_to_one_chip(self):
+        plan, live, recovery = self.remote_fixture()
+        self.add_security(live)
+        result = assess_remote_recovery(plan, live, recovery)
+        self.assertIs(result["flash_encryption_and_secure_boot_verified"], True)
+        self.assertIs(result["live_security"]["same_chip_across_usb_probes"], True)
+        self.assertIs(result["flash_allowed"], False)
+
+    def test_remote_rejects_changed_chip(self):
+        plan, live, recovery = self.remote_fixture()
+        p, e = self.add_security(live)
+        e["ota_readback"]["stdout"] = e["ota_readback"]["stdout"].replace("00:01", "00:02")
+        p.write_text(json.dumps(e))
+        with self.assertRaisesRegex(ValueError, "MINI_LIVE_CHIP_IDENTITY_CHANGED"):
+            assess_remote_recovery(plan, live, recovery)
+
+    def test_remote_rejects_protected_flash(self):
+        plan, live, recovery = self.remote_fixture()
+        p, e = self.add_security(live)
+        e["security_info"]["stdout"] = e["security_info"]["stdout"].replace("Flash Encryption: Disabled", "Flash Encryption: Enabled")
+        e["live_security"] = assess_security_and_identity(e)
+        p.write_text(json.dumps(e))
+        with self.assertRaisesRegex(ValueError, "MINI_REMOTE_LIVE_SECURITY_MISMATCH"):
+            assess_remote_recovery(plan, live, recovery)
+
+    def test_remote_rejects_forged_security_summary(self):
+        plan, live, recovery = self.remote_fixture()
+        p, e = self.add_security(live)
+        e["live_security"]["device_mac_sha256"] = "0"*64
+        p.write_text(json.dumps(e))
+        with self.assertRaisesRegex(ValueError, "MINI_REMOTE_LIVE_SECURITY_MISMATCH"):
+            assess_remote_recovery(plan, live, recovery)
 
     def test_remote_mode_does_not_require_physical_operator(self):
         plan = assess_remote_recovery(*self.remote_fixture())
