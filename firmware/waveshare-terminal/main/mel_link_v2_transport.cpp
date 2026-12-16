@@ -602,7 +602,11 @@ bool mel_link_v2_transport_keepalive(void) {
 
     const bool sent = send_v2(MEL_LINK_V2_PING, g_active.stream_id, 0, nullptr, 0, true);
     const bool done = sent && xSemaphoreTake(g_response_done, pdMS_TO_TICKS(5000)) == pdTRUE;
-    const bool ok = done && g_active.pong && !g_active.failed;
+    const bool ok = done && g_active.pong && !g_active.failed && !g_cancel_active.load();
+    // A completed or timed-out keepalive is not a cancellable stream.
+    // Unpublish its ID before clearing exchange state and releasing the lock.
+    g_active_stream_id.store(0);
+    g_cancel_active.store(false);
     g_active = {};
     xSemaphoreGive(g_exchange_mutex);
     return ok;
