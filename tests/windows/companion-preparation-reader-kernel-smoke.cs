@@ -132,10 +132,10 @@ internal static class PreparationReaderKernelFixture
                                 using(var client=new NamedPipeClientStream(".",name,PipeDirection.InOut,PipeOptions.None,TokenImpersonationLevel.Identification))
                                 using(var buffer=new MemoryStream()) {
                                     client.Connect(2500);client.Write(wire,0,wire.Length);written.Set();
-                                    int lines=0;
-                                    while(lines<34&&buffer.Length<4096) {
+                                    int lineCount=0;
+                                    while(lineCount<34&&buffer.Length<4096) {
                                         int b=client.ReadByte();if(b<0)break;
-                                        buffer.WriteByte((byte)b);if(b==10)lines++;
+                                        buffer.WriteByte((byte)b);if(b==10)lineCount++;
                                     }
                                     received=buffer.ToArray();
                                 }
