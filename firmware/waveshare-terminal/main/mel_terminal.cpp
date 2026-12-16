@@ -3255,8 +3255,10 @@ static void update_task(void *) {
                      cJSON_IsString(key) && key->valuestring &&
                      cJSON_IsString(sha256) && sha256->valuestring &&
                      valid_sha256_hex(sha256->valuestring);
-    const char *ver = cJSON_IsString(version) && version->valuestring ? version->valuestring : "";
-    if (!has || !strcmp(ver, MEL_FW_VERSION)) {
+    // Own the version string before destroying the manifest. The OTA status
+    // message below outlives the cJSON tree (as do the key and hash).
+    const std::string ver = cJSON_IsString(version) && version->valuestring ? version->valuestring : "";
+    if (!has || ver.empty() || ver == MEL_FW_VERSION) {
         if (root) cJSON_Delete(root);
         ui_status("A JOUR");
         char msg[180];
