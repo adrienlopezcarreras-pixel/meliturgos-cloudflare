@@ -644,6 +644,17 @@ internal sealed class ViaLocalActionJournal
         if(!Same(ReadProtected(RevisionPath(0)),RevisionClaim(0,"genesis",storeIdentity)))
             throw new InvalidDataException("LOCAL_JOURNAL_RAW_MODE_REQUIRED");
     }
+    // Immediate admission needs a complete producer head and room for both
+    // durable records. Raw stores and pending admissions cannot prepare.
+    internal static bool IsImmediateAdmissionHead(long head)
+    {
+        return head>=0&&head%2==0&&head<=Int64.MaxValue-3;
+    }
+    internal void RequireImmediateAdmissionHead(FileStream held,long expectedHead)
+    {
+        if(!IsImmediateAdmissionHead(expectedHead)||NextProducerRevision(held,true)!=expectedHead+1)
+            throw new InvalidOperationException("IMMEDIATE_PREPARATION_ENDPOINT_JOURNAL");
+    }
     long NextProducerRevision(FileStream held,bool admission)
     {
         RequireExistingLane(held);

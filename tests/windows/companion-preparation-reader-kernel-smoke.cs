@@ -289,6 +289,11 @@ internal static class PreparationReaderKernelFixture
                         Console.WriteLine("PASS PREPARATION_READER_KERNEL_"+mode);
                     }
                 }
+                foreach(long head in new[]{0L,2L,Int64.MaxValue-3})
+                    if(!ViaLocalActionJournal.IsImmediateAdmissionHead(head))throw new Exception("valid admission head rejected");
+                foreach(long head in new[]{-1L,1L,3L,Int64.MaxValue-2,Int64.MaxValue-1,Int64.MaxValue})
+                    if(ViaLocalActionJournal.IsImmediateAdmissionHead(head))throw new Exception("invalid admission head admitted");
+                Console.WriteLine("PASS IMMEDIATE_ADMISSION_HEAD_BOUNDARIES=9");
                 CheckDeliveryRefusals(sid,hash,session,self.Id,creation);
                 CheckRetainedEndpointRefusals(sid,hash,session);
 #if LITE_PREPARATION_TEST
