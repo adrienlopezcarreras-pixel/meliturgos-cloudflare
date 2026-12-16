@@ -145,14 +145,30 @@ def mel_focused(window_dump):
     return len(lines) == 1 and bool(re.search(r"\b" + re.escape(PACKAGE) + r"/", lines[0]))
 
 def capture_android(adb, serial):
-    if adb_run(adb, serial, "get-state").strip() != b"device":
+    # Bound the entire ADB transaction rather than allowing four independent
+    # 30-second waits. Never return raw shell output or capture on a focus error.
+    deadline = time.monotonic() + 12
+    def run(stage, *args):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError("ADB_CAPTURE_TIMEOUT:" + stage)
+        try:
+            return adb_run(adb, serial, *args, timeout=min(remaining, 5))
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("ADB_CAPTURE_TIMEOUT:" + stage) from None
+        except subprocess.CalledProcessError:
+            raise RuntimeError("ADB_CAPTURE_COMMAND_FAILED:" + stage) from None
+        except OSError:
+            raise RuntimeError("ADB_CAPTURE_EXECUTION_FAILED:" + stage) from None
+
+    if run("device_state", "get-state").strip() != b"device":
         raise RuntimeError("ADB device not authorized or online")
-    def focused():
-        return mel_focused(adb_run(adb, serial, "shell", "dumpsys", "window", "windows").decode("utf-8", "replace"))
-    if not focused():
+    def focused(stage):
+        return mel_focused(run(stage, "shell", "dumpsys", "window", "windows").decode("utf-8", "replace"))
+    if not focused("focus_before"):
         raise RuntimeError("MEL must be the foreground application")
-    data = adb_run(adb, serial, "exec-out", "screencap", "-p")
-    if not focused():
+    data = run("screencap", "exec-out", "screencap", "-p")
+    if not focused("focus_after"):
         raise RuntimeError("foreground changed during capture; discarded")
     validate_png(data)
     return data
