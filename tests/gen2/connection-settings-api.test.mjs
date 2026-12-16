@@ -1002,3 +1002,39 @@ test('native Microsoft and Yahoo missing-token probes expose recovery steps with
     } finally { globalThis.fetch = originalFetch; }
   }
 });
+
+
+test('Pipedream Connect link requests only account-linking scope and bounded token TTL', async () => {
+  const runtimeEnv = env();
+  const saved = await call('/api/gen2/connections/pipedream/save', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ project_id: 'proj_demo123', client_id: 'client-id',
+      client_secret: 'client-secret', environment: 'development' }),
+  }, runtimeEnv);
+  assert.equal(saved.status, 200);
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), body: JSON.parse(init.body) });
+    if (String(url).endsWith('/v1/oauth/token')) return Response.json({ access_token: 'server-token' });
+    if (String(url).endsWith('/proj_demo123/tokens')) return Response.json({
+      token: 'temporary-connect-token', connect_link_url: 'https://pipedream.com/_static/connect?token=temporary-connect-token',
+    });
+    throw new Error('UNEXPECTED_FETCH');
+  };
+  try {
+    const response = await call('/api/gen2/connections/pipedream/link', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ app: 'microsoft_outlook', scope: 'connect:*', expires_in: 14400 }),
+    }, runtimeEnv);
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.ok, true);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].body.scope, 'connect:accounts:write');
+    assert.equal(calls[1].body.expires_in, 3600);
+    assert.deepEqual(calls[1].body.allowed_origins, ['https://mel.example']);
+    assert.equal(calls[1].body.external_user_id, 'adrien');
+    assert.equal(JSON.stringify(result).includes('server-token'), false);
+  } finally { globalThis.fetch = originalFetch; }
+});
