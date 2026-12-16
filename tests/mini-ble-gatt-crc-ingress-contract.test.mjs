@@ -54,3 +54,19 @@ test('MINI GATT retries only synchronous resource exhaustion, with fresh mbufs a
   assert.match(loop, /rc == BLE_HS_ENOMEM \? ESP_ERR_NO_MEM : ESP_FAIL/);
   assert.match(tx.slice(tx.indexOf('    if (!indicate) {')), /if \(!completed\) return ESP_ERR_TIMEOUT;/);
 });
+
+test('MINI GATT indications wait for peer confirmation, not the initial TX event', async () => {
+  const src = await readFile(new URL('../firmware/waveshare-terminal/main/mel_link_v2_server.cpp', import.meta.url), 'utf8');
+  const event = src.slice(src.indexOf('case BLE_GAP_EVENT_NOTIFY_TX:'), src.indexOf('case BLE_GAP_EVENT_ADV_COMPLETE:'));
+  assert.ok(event.indexOf('if (event->notify_tx.status == 0) return 0;') < event.indexOf('g_tx_indication_pending.exchange(false)'));
+  assert.match(event, /g_tx_failed\.store\(event->notify_tx.status != BLE_HS_EDONE\)/);
+  assert.match(event, /if \(g_tx_done\) xSemaphoreGive\(g_tx_done\)/);
+  const tx = src.slice(src.indexOf('static esp_err_t send_frame('), src.indexOf('esp_err_t mel_link_v2_server_notify('));
+  assert.ok(tx.indexOf('g_tx_indication_pending.store(true)') < tx.indexOf('ble_gatts_indicate_custom('));
+  assert.match(tx, /rc == BLE_HS_ENOMEM \? ESP_ERR_NO_MEM : ESP_FAIL/);
+  assert.match(tx, /if \(indicate && g_tx_indication_blocked.load\(\)\)/);
+  assert.match(tx, /if \(!completed && same_link\) \{[\s\S]*?g_tx_indication_blocked.store\(true\);[\s\S]*?ble_gap_terminate\(conn,/);
+  assert.match(tx, /if \(!same_link\) return ESP_ERR_INVALID_STATE/);
+  assert.match(src, /case BLE_GAP_EVENT_DISCONNECT:[\s\S]*?abort_pending_indication\(\)/);
+  assert.match(src, /static void on_reset\(int reason\)[\s\S]*?abort_pending_indication\(\)/);
+});
