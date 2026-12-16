@@ -1038,3 +1038,25 @@ test('Pipedream Connect link requests only account-linking scope and bounded tok
     assert.equal(JSON.stringify(result).includes('server-token'), false);
   } finally { globalThis.fetch = originalFetch; }
 });
+
+
+test('Pipedream accounts require explicit health evidence, not mere presence', async () => {
+  const result = await pipedreamAccountStatus({
+    project_id: 'proj_demo123', client_id: 'client-id',
+    client_secret: 'client-secret', environment: 'development',
+  }, 'adrien', {
+    fetcher: async url => {
+      if (String(url).endsWith('/v1/oauth/token')) return Response.json({ access_token: 'server-token' });
+      return Response.json({ data: [
+        { id: 'apn_unknown', app: { name_slug: 'microsoft_outlook' } },
+        { id: 'apn_good', healthy: true, app: { name_slug: 'microsoft_onedrive' } },
+        { id: 'apn_alive', dead: false, app: { name_slug: 'imap' } },
+        { id: 'apn_dead', healthy: true, dead: true, app: { name_slug: 'gmail' } },
+        { id: 'apn_error', dead: false, error: 'revoked', app: { name_slug: 'google_tasks' } },
+        { id: 'apn_bad', healthy: false, dead: false, app: { name_slug: 'dropbox' } },
+      ] });
+    },
+  });
+  assert.deepEqual(result.connected_apps.sort(), ['imap', 'microsoft_onedrive']);
+  assert.equal(result.accounts.find(row => row.id === 'apn_unknown').healthy, false);
+});
