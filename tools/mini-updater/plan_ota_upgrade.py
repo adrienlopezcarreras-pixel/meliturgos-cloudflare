@@ -11,6 +11,7 @@ from inspect_partitions import inspect as inspect_partitions
 from inspect_ota_backup import inspect_backup
 from inspect_ota_state import analyze as inspect_ota
 from inspect_image import inspect_bytes as inspect_image_bytes
+from local_readonly_preflight import assess_security_and_identity
 
 MAX_APP_BYTES = 16 * 1024 * 1024
 HEX_SHA256 = re.compile(r"^[0-9a-fA-F]{64}$")
@@ -211,8 +212,15 @@ def assess_remote_recovery(plan: dict, preflight_dir: Path, recovery_dir: Path) 
             or image.get("checksum_valid") is not True
             or image.get("embedded_sha256_valid") is not True):
         raise ValueError("MINI_REMOTE_RECOVERY_APP_INVALID")
+    security = None
+    if live.get("live_security") is not None or "security_info" in live:
+        security = assess_security_and_identity(live)
+        if live.get("live_security") != security or not security["unprotected_flash_layout_compatible"]:
+            raise ValueError("MINI_REMOTE_LIVE_SECURITY_MISMATCH")
     return {
         **plan,
+        "flash_encryption_and_secure_boot_verified": security is not None,
+        "live_security": security,
         "recovery_mode": "remote_usb",
         "physical_operator_required": False,
         "remote_usb_readback_matches_backup": True,
