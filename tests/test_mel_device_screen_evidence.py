@@ -91,7 +91,8 @@ class EvidenceTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "^ADB_CAPTURE_TIMEOUT:screencap$"):
                 m.capture_android("adb", "test")
             self.assertEqual(run.call_count, 3)
-            self.assertTrue(all(0 < call.kwargs["timeout"] <= 5 for call in run.call_args_list))
+            self.assertTrue(all(0 < call.kwargs["timeout"] <= 5 for call in run.call_args_list[:2]))
+            self.assertTrue(5 < run.call_args_list[2].kwargs["timeout"] <= 20)
 
     def test_adb_foreground_failure_does_not_capture(self):
         with patch.object(m, "adb_run", side_effect=[b"device", b"mCurrentFocus=null"]) as run:
