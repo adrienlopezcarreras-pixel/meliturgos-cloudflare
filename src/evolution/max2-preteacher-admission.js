@@ -1,7 +1,7 @@
 // Read-only admission for preparation of a local Teacher request.
 // This is NOT a cutover grant, an inference permission, or a release gate.
 import { verifyMax2AutonomyLeaseFence } from './max2-runtime-lease-fence.js';
-import { isMax2ReceiptMission } from './max2-owner-cutover.js';
+import { canAuthorizeMax2Pilot, isMax2ReceiptMission } from './max2-owner-cutover.js';
 import { ROADMAP_RECERTIFICATION_PROFILES } from '../roadmap/runtime-recertification.js';
 
 const SHA = /^[a-f0-9]{40}$/;
@@ -78,6 +78,17 @@ export function isRetirableMax1TeacherReview(job) {
     !job.patch_json && Array.isArray(job.tests_json) && job.tests_json.length===0 &&
     (j.max2_legacy_teacher_archive==null || Array.isArray(j.max2_legacy_teacher_archive)));
 }
+// An old local approval may be retired only before any implementation work.
+export function isRetirableMax2LocalApproval(job){
+ const j=job?.result_json,b=j?.teacher_bridge,r=b?.request;
+ return Boolean(job?.status==='TEACHER_APPROVED'&&isMax2LocalTeacherApproval(job)&&
+   r?.version===2&&r.provenance?.source==='MEL_RUNTIME_CRON'&&b.evidence?.runtime_generated===true&&
+   canAuthorizeMax2Pilot(job,{jobId:job.id,teacherRequestId:r.request_id,candidateSha:r.target_sha})&&
+   !j.teacher_handoff&&!j.last_teacher_handoff&&!j.dev_bridge&&!j.bridge_package&&
+   !j.autonomy_completion&&!j.council_review&&!job.patch_json&&
+   Array.isArray(job.files_json)&&job.files_json.length===0&&
+   Array.isArray(job.tests_json)&&job.tests_json.length===0);
+}
 function preparable(job, purpose) {
   const verification = purpose === 'verify' || purpose === 'verify-claim';
   if (verification && (!Object.hasOwn(ROADMAP_RECERTIFICATION_PROFILES,job?.optional_context?.roadmap_id || '') ||
@@ -88,12 +99,13 @@ function preparable(job, purpose) {
     purpose === 'mirror' ? job?.status === 'WAITING_TEACHER' &&
       job.result_json?.teacher_bridge?.status === 'WAITING_TEACHER' &&
       isMax2LocalTeacherRequest(job) :
+    purpose === 'retire-local-approval' ? isRetirableMax2LocalApproval(job) :
     purpose === 'retire' ? isRetirableMax1TeacherReview(job) :
     purpose === 'prepare' && STAGES.has(job?.status);
   return typeof job?.id === 'string' && job.id.length > 0 &&
     job.requested_by === 'mel-autonomy' && stage &&
     (verification ? job.optional_context?.work_mode === 'VERIFY_RUNTIME' : job.optional_context?.work_mode !== 'VERIFY_RUNTIME') &&
-    (purpose === 'mirror' || purpose === 'retire' || !job.result_json?.teacher_bridge) && !isMax2ReceiptMission(job) &&
+    (purpose === 'mirror' || purpose === 'retire' || purpose === 'retire-local-approval' || !job.result_json?.teacher_bridge) && !isMax2ReceiptMission(job) &&
     !job.result_json?.work_dag && !job.result_json?.implementation_proposal &&
     !job.result_json?.bridge_preparation && !job.result_json?.repair_cycle &&
     !job.result_json?.runtime_retry;
