@@ -373,3 +373,33 @@ test('protected observation explains the refusal without returning screenshots o
   assert.ok(result.content.every(item => item.type === 'text'));
   assert.ok(!JSON.stringify(result).includes('synthetic-private-diagnostic'));
 });
+
+test('universal piloting returns the redacted tree without a screenshot or raw secrets', async () => {
+  const secret = 'ghp_' + 'Z'.repeat(36);
+  const res = await handleAuthenticatedCompanionMcp(
+    request('tools/call', { name: 'mel_observe', arguments: { computer_id: 'pc-1' } }),
+    env, owner(['companion:status', 'companion:control']),
+    { ...callbacks, observe: async () => ({
+      computer_id: 'pc-1',
+      screenshot_withheld: true,
+      image_base64: secret,
+      image_mime_type: 'image/png',
+      snapshot: {
+        window_title: 'API Tokens | Cloudflare',
+        sensitive_content_detected: true,
+        elements: [{ type: 'Button', name: 'Create token', value: '' }]
+      },
+      pilotage: { mode: 'universal', screenshot: 'withheld', guidance: 'No screenshot was returned. The redacted interface remains available.' }
+    }) }
+  );
+  assert.equal(res.status, 200);
+  const { result } = await res.json();
+  assert.equal(result.isError, undefined);
+  assert.equal(result.content.length, 1);
+  assert.equal(result.content[0].type, 'text');
+  const body = JSON.parse(result.content[0].text);
+  assert.equal(body.screenshot_withheld, true);
+  assert.equal(body.snapshot.elements[0].name, 'Create token');
+  assert.equal(body.pilotage.mode, 'universal');
+  assert.equal(JSON.stringify(result).includes(secret), false);
+});

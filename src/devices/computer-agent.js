@@ -88,7 +88,14 @@ export async function runCompanionCommand({ db, device, steps, sessionId, sleep,
         } } : {})
       };
     }
-    if (row?.status === 'FAILED') return { ok: false, id, code: row.error_code || 'COMPUTER_COMMAND_FAILED' };
+    if (row?.status === 'FAILED') {
+      const code = row.error_code || 'COMPUTER_COMMAND_FAILED';
+      if (code === 'COMPANION_SCREENSHOT_SENSITIVE_CONTENT') {
+        const outputs = parseJson(row.result_json, {})?.outputs;
+        return { ok: false, id, code, ...(Array.isArray(outputs) ? { outputs } : {}) };
+      }
+      return { ok: false, id, code };
+    }
   }
   const code = signal?.aborted ? 'COMPUTER_COMMAND_CANCELLED' : 'COMPUTER_AGENT_TIMEOUT';
   const finishedAt = now();

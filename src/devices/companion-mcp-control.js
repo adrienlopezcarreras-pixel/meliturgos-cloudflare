@@ -2,6 +2,7 @@ import { COMPANION_OBSERVATION_HEARTBEAT_MAX_AGE_MS } from "./companion-mcp-d1-s
 import { isCompanionReceiptReason, isCompanionObservationBlockedQueueState } from "./companion-receipt-diagnostics.js";
 import { runCompanionCommand } from "./computer-agent.js";
 import { proposeSignedCompanionActionForVerifiedOwner, signalCompanionWorkReady } from "./computer-companion-api.js";
+import { assessUniversalPilotage, describeUniversalPilotage } from "./companion-universal-pilotage.js";
 
 const HEARTBEAT_MAX_AGE_MS = 20_000;
 const DEVICE_ONLINE_MAX_AGE_MS = 35_000;
@@ -305,9 +306,14 @@ export async function observeCompanionForMcp(env, { computer_id = "", include_sc
     signal,
     notifyReady: () => signalCompanionWorkReady(env, device.id)
   });
-  if (command?.ok !== true) throw fail(observationFailureCode(command));
-  const outputs = Array.isArray(command.outputs) ? command.outputs : [];
-  if (outputs.length !== steps.length || outputs[0]?.action !== "ui.snapshot" ||
+  // The native capture guard still refuses the PNG. Keep the snapshot that was
+  // already taken so ordinary administration can continue without the image.
+  const outputs = Array.isArray(command?.outputs) ? command.outputs : [];
+  const recoverableSensitive = include_screenshot && command?.ok !== true &&
+    command?.code === "COMPANION_SCREENSHOT_SENSITIVE_CONTENT" &&
+    outputs.length === 1 && outputs[0]?.action === "ui.snapshot";
+  if (command?.ok !== true && !recoverableSensitive) throw fail(observationFailureCode(command));
+  if ((!recoverableSensitive && outputs.length !== steps.length) || outputs.length < 1 || outputs[0]?.action !== "ui.snapshot" ||
       (element_name !== undefined && outputs[0].element_name !== element_name) ||
       (observation_surface !== undefined && outputs[0].observation_surface !== observation_surface)) {
     throw fail("COMPANION_OBSERVE_OUTPUT_INVALID");
@@ -321,7 +327,9 @@ export async function observeCompanionForMcp(env, { computer_id = "", include_sc
          page.next_offset <= page.offset || page.next_offset > 10000)))) {
     throw fail("COMPANION_ELEMENT_PAGE_INVALID");
   }
-  const snapshot = safeSnapshot(outputs[0]);
+  const snapshot = safeSnapshot(recoverableSensitive
+    ? { ...outputs[0], sensitive_content_detected: true }
+    : outputs[0]);
   const observation = {
     computer_id: device.id,
     computer_name: device.name,
@@ -337,7 +345,9 @@ export async function observeCompanionForMcp(env, { computer_id = "", include_sc
     ...(wait_for_ui_change_ms > 0 && observation_surface !== "express" ? { ui_change: ["foreground", "focus", "timeout"].includes(outputs[0].ui_change) ? outputs[0].ui_change : "unavailable" } : {})
   };
   if (!include_screenshot) return observation;
-  if (snapshot.sensitive_content_detected) throw fail("COMPANION_SCREENSHOT_SENSITIVE_CONTENT");
+  if (recoverableSensitive || snapshot.sensitive_content_detected) {
+    return { ...observation, screenshot_withheld: true, pilotage: describeUniversalPilotage(snapshot) };
+  }
   if (screenshot_scope && outputs[1]?.screenshot_scope !== screenshot_scope) {
     throw fail("COMPANION_SCREENSHOT_SCOPE_UNAVAILABLE");
   }
@@ -369,6 +379,8 @@ function validateIdempotencyKey(value) {
  * create a second native action, even when the MCP caller retries its request.
  */
 export async function proposeCompanionActionForMcp(env, args) {
+  const verdict = assessUniversalPilotage({ action: args?.action, payload: args?.payload });
+  if (!verdict.allowed) throw fail(verdict.code);
   if (!env?.DB?.prepare) throw fail("COMPANION_DATABASE_UNAVAILABLE");
   const ownerId = safeText(env.MCP_OAUTH_OWNER_SUB, 200);
   const computerId = safeText(args?.computer_id, 128);

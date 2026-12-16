@@ -24,7 +24,7 @@ const UI_CHANGE_WAIT = {
 };
 const OBSERVE_TOOL = {
   name: "mel_observe",
-  description: "Observe the currently authorized Windows Companion session. Returns UI Automation metadata and, by default, a screenshot. Element x/y are already screen-space centers in the virtual desktop; do not add half the width or height. Window and monitor geometry x/y instead denote the upper-left corner. Set include_screenshot to false for a faster text-only observation. Observation only; does not interact.",
+  description: "Observe the currently authorized Windows Companion session. Returns UI Automation metadata and, by default, a screenshot. Element x/y are already screen-space centers in the virtual desktop; do not add half the width or height. Window and monitor geometry x/y instead denote the upper-left corner. Set include_screenshot to false for a faster text-only observation. When protected content is detected, no screenshot is returned, but the redacted UI tree is included so ordinary Cloudflare, GitHub and Windows navigation can continue. Observation only; does not interact.",
   inputSchema: {
     type: "object",
     properties: {
@@ -55,7 +55,7 @@ const KEYS = new Set(["ENTER","TAB","ESC","SPACE","BACKSPACE","DELETE","LEFT","R
 const ACTION_RECEIPT_WAIT_MS = 8000;
 const ACT_TOOL = {
   name: "mel_act",
-  description: "Request one signed Windows action. For a physical click on the primary taskbar, use windows.taskbar.click with the element's exact x/y from a fresh taskbar observation (already its center, never add half its width or height), plus both expected_process and expected_window from that same current foreground observation. For other visible UIA elements, use their exact x/y too. To switch to an open app, use windows.window.activate with payload.window_handle and top-level expected_process from mel_observe snapshot.open_windows. Leave expected_window unset for activation. Use observe_after to verify the selected window is foreground before sending input. Text entry requires a verified editable field and applicable local authorization. For guarded Firefox text entry pass expected_input_context from the latest snapshot.input_context; never reuse it after a tab or focus change. Queue acceptance and a device receipt do not verify a visible result.",
+  description: "Request one signed Windows action. For a physical click on the primary taskbar, use windows.taskbar.click with the element's exact x/y from a fresh taskbar observation (already its center, never add half its width or height), plus both expected_process and expected_window from that same current foreground observation. For other visible UIA elements, use their exact x/y too. To switch to an open app, use windows.window.activate with payload.window_handle and top-level expected_process from mel_observe snapshot.open_windows. Leave expected_window unset for activation. Use observe_after to verify the selected window is foreground before sending input. Text entry requires a verified editable field and applicable local authorization. For guarded Firefox text entry pass expected_input_context from the latest snapshot.input_context; never reuse it after a tab or focus change. Ordinary non-secret form entry on Cloudflare, GitHub and Windows stays allowed. Do not send secrets, tokens or private keys; complete those locally. Requests that disable security protections are refused. Queue acceptance and a device receipt do not verify a visible result.",
   inputSchema: {
     type: "object",
     required: ["computer_id", "idempotency_key", "action", "payload"],
@@ -480,7 +480,7 @@ export async function handleCompanionMcp(request, deps) {
           if (!observed?.snapshot || typeof observed.snapshot !== "object")
             throw new Error("INVALID_OBSERVATION");
           const { image_base64, image_mime_type, ...safeObservation } = observed;
-          if (args.include_screenshot === false) return textResult(id, safeObservation);
+          if (args.include_screenshot === false || observed.screenshot_withheld === true) return textResult(id, safeObservation);
           if (typeof image_base64 !== "string" || image_mime_type !== "image/png")
             throw new Error("INVALID_OBSERVATION");
           return response(result(id, { content: [
@@ -568,7 +568,19 @@ export async function handleCompanionMcp(request, deps) {
           }
           return textResult(id, queued);
         } catch (error) {
-          return toolError(id, /^[A-Z0-9_]{1,100}$/.test(String(error?.code || "")) ? error.code : "COMPANION_ACT_FAILED");
+          const code = /^[A-Z0-9_]{1,100}$/.test(String(error?.code || "")) ? error.code : "COMPANION_ACT_FAILED";
+          if (code === "COMPANION_CREDENTIAL_LOCAL_ONLY" || code === "COMPANION_SECURITY_CONTROL_PROTECTED") {
+            return response(result(id, {
+              isError: true,
+              content: [
+                { type: "text", text: code },
+                { type: "text", text: code === "COMPANION_CREDENTIAL_LOCAL_ONLY"
+                  ? "Credential material is not accepted on this channel. Finish the secret locally on the PC, then continue with ordinary fields."
+                  : "Security protections cannot be disabled from Companion. Ordinary administration can continue." }
+              ]
+            }));
+          }
+          return toolError(id, code);
         }
       }
       if (name === AWAIT_TOOL.name) {
