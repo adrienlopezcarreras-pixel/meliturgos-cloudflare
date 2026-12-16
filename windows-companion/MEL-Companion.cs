@@ -4526,6 +4526,47 @@ internal sealed class ViaImmediateNativeEngineRunspace : IDisposable
         }
     }
 
+    // Verify the typed host entry point is callable through the real native
+    // runspace, but cannot leave its dormant state. No action or pipe is opened.
+    internal void VerifyDormantSequenceRefusal()
+    {
+        VerifyDormantBindingCodec();
+        var psType=runspace.GetType().Assembly.GetType("System.Management.Automation.PowerShell",true);
+        foreach(bool signalled in new[]{true,false}) {
+            int scopeCalls=0;
+            using(var stop=new ManualResetEvent(signalled))
+            using(var ps=(IDisposable)psType.GetMethod("Create",Type.EmptyTypes).Invoke(null,null)) {
+                psType.GetProperty("Runspace").SetValue(ps,runspace,null);
+                Call(ps,"AddCommand",new[]{typeof(string)},"Invoke-ViaLocalImmediateObservedSequence");
+                var parameters=new Dictionary<string,object>{
+                    {"Window",IntPtr.Zero},{"ActionId",new string('a',64)},
+                    {"NativeConsentType",typeof(ViaLocalImmediateConsentStore)},
+                    {"ProducerDirectory",Path.GetTempPath()},{"Stop",stop},
+                    {"ScopeCurrent",new Func<bool>(()=>{scopeCalls++;return false;})},
+                    {"OwnerSid","S-1-5-21-1-2-3-1001"},
+                    {"ApprovedClientHash",new string('b',64)},{"ApprovedNativeHash",new string('c',64)},
+                    {"ApprovedEngineHash",new string('d',64)},{"AttestationX",new string('1',64)},
+                    {"AttestationY",new string('2',64)},{"ReceiptX",new string('3',64)},
+                    {"ReceiptY",new string('4',64)},{"StatusX",new string('5',64)},
+                    {"StatusY",new string('6',64)},{"LastJournalRevision",0L}
+                };
+                foreach(var pair in parameters)
+                    Call(ps,"AddParameter",new[]{typeof(string),typeof(object)},pair.Key,pair.Value);
+                bool denied=false;
+                try {Call(ps,"Invoke",Type.EmptyTypes);}
+                catch(System.Reflection.TargetInvocationException ex) {
+                    for(Exception cause=ex;cause!=null;cause=cause.InnerException)
+                        if(cause.Message=="VIA_IMMEDIATE_HOST_SCOPE")denied=true;
+                }
+                // A different exception (including a binding failure) is not
+                // evidence of the intended guard.
+                if(!denied||scopeCalls!=0||stop.WaitOne(0)!=signalled)
+                    throw new InvalidOperationException("IMMEDIATE_ENGINE_RUNSPACE_SEQUENCE_REFUSAL");
+            }
+        }
+        VerifyDormantBindingCodec();
+    }
+
     public void Dispose()
     {
         if(Thread.CurrentThread.ManagedThreadId!=ownerThread)
