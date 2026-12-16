@@ -10,6 +10,70 @@ using System.Threading;
 internal static class PreparationReaderKernelFixture
 {
     static string H(char c){return new string(c,64);}
+    static void CheckDeliveryRefusals(string sid,string hash,int session,int pid,long creation)
+    {
+        string root=Path.Combine(Path.GetTempPath(),"via-preparation-delivery-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try {
+            string lane=Path.Combine(root,"fixture.lane-lock"),missing=Path.Combine(root,"absent");
+            using(var held=new FileStream(lane,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None)) {
+                foreach(string mode in new[]{"wrongIntent","missingConsent","wrongPins","stopped"}) {
+                    string name="VIA-LITE-TEST-PREP-DELIVERY-"+Guid.NewGuid().ToString("N");
+                    long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    string[] fields={"12345","42","43",session.ToString(CultureInfo.InvariantCulture),"134000000000000000",
+                        H('1'),H('2'),H('a'),"1",now.ToString(CultureInfo.InvariantCulture),
+                        (now+5000).ToString(CultureInfo.InvariantCulture),H('b'),hash,H('8'),H('9'),
+                        "54321","51","52","134000000000000100"};
+                    string nonce=new string('d',32);
+                    var pair=ViaLocalOnDemandActivation.ParseEngineFields(fields,nonce);
+                    var bound=ViaLocalOnDemandActivation.Build(pair.Item1,pair.Item2);
+                    string[] request={ViaLocalImmediatePreparationRequestV2.Protocol,H('1'),bound.ActionId,
+                        mode=="wrongIntent"?H('c'):bound.PayloadHash,bound.TargetHash,H('5'),H('6'),hash,H('8'),H('9'),
+                        pid.ToString(CultureInfo.InvariantCulture),session.ToString(CultureInfo.InvariantCulture),
+                        creation.ToString(CultureInfo.InvariantCulture),"9"};
+                    byte[] wire=Encoding.ASCII.GetBytes(String.Join("|",request)+"\n");
+                    using(var stop=new ManualResetEvent(mode=="stopped"))
+                    using(var written=new ManualResetEvent(false))
+                    using(var server=ViaLocalStatusIpc.OpenProtectedPipe(name,sid)) {
+                        Exception clientError=null;
+                        int received=-2;
+                        var worker=new Thread(()=>{
+                            try {
+                                using(var client=new NamedPipeClientStream(".",name,PipeDirection.InOut,PipeOptions.None,TokenImpersonationLevel.Identification)) {
+                                    client.Connect(2500);client.Write(wire,0,wire.Length);written.Set();
+                                    received=client.ReadByte();
+                                }
+                            }catch(Exception e){clientError=e;}
+                        });
+                        worker.IsBackground=true;worker.Start();
+                        var clock=Stopwatch.StartNew();
+                        string expected=mode=="wrongIntent"?"IMMEDIATE_PREPARATION_REQUEST_INTENT":
+                            mode=="missingConsent"?"LOCAL_CONSENT_STORE_NOT_PROVISIONED":
+                            mode=="wrongPins"?"IMMEDIATE_PREPARATION_DELIVERY_BINDING":"IMMEDIATE_PREPARATION_DELIVERY_SCOPE";
+                        bool refused=false;
+                        try {
+                            var pending=server.BeginWaitForConnection(null,null);
+                            ViaLocalStatusIpc.WaitPreviewIo(pending,clock);server.EndWaitForConnection(pending);
+                            if(!written.WaitOne(2500))throw new Exception("client write missing");
+                            try {
+                                ViaLocalStatusIpc.DeliverAuthenticatedPreparation(server,clock,stop,()=>true,
+                                    sid,session,hash,mode=="wrongPins"?H('7'):H('8'),H('9'),H('5'),H('6'),9,1,
+                                    lane,held,missing,"fixture-device",fields,nonce,H('1'),H('2'),H('3'),H('4'),H('5'),H('6'));
+                            } catch(InvalidOperationException e) {
+                                if(e.Message!=expected)throw;refused=true;
+                            } catch(FileNotFoundException e) {
+                                if(e.Message!=expected)throw;refused=true;
+                            }
+                        } finally {server.Dispose();if(!worker.Join(6500))throw new Exception("delivery client did not terminate");}
+                        if(!refused||clientError!=null||received!=-1||held.SafeFileHandle.IsClosed||Directory.Exists(missing))
+                            throw new Exception("unsafe delivery refusal: "+mode,clientError);
+                        Console.WriteLine("PASS PREPARATION_DELIVERY_"+mode);
+                    }
+                }
+            }
+        } finally {Directory.Delete(root,true);}
+        Console.WriteLine("LITE_NATIVE_PREPARATION_DELIVERY_REFUSAL_PASS=4");
+    }
     static int Main()
     {
         try {
@@ -87,6 +151,7 @@ internal static class PreparationReaderKernelFixture
                         Console.WriteLine("PASS PREPARATION_READER_KERNEL_"+mode);
                     }
                 }
+                CheckDeliveryRefusals(sid,hash,session,self.Id,creation);
             }
             Console.WriteLine("LITE_NATIVE_PREPARATION_READER_KERNEL_PASS=18");return 0;
         }catch(Exception e){Console.Error.WriteLine(e);return 1;}
