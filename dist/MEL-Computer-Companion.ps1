@@ -7356,6 +7356,38 @@ function Open-ViaLocalImmediatePreparedJournal($RetainedLane,[type]$NativeConsen
   return $journal
 }
 
+# Fixed attended host entry point. The native host supplies its approved
+# local target, pinned keys, existing store and live scope; no pipe request
+# may choose these values. The same retained lane spans all three phases.
+function Invoke-ViaLocalImmediateObservedSequence([IntPtr]$Window,[string]$ActionId,
+    [type]$NativeConsentType,[string]$ProducerDirectory,[Threading.WaitHandle]$Stop,
+    [Func[bool]]$ScopeCurrent,[string]$OwnerSid,[string]$ApprovedClientHash,
+    [string]$ApprovedNativeHash,[string]$ApprovedEngineHash,
+    [string]$AttestationX,[string]$AttestationY,[string]$ReceiptX,[string]$ReceiptY,
+    [string]$StatusX,[string]$StatusY,[long]$LastJournalRevision) {
+  if ($LastJournalRevision -lt 0 -or [string]::IsNullOrWhiteSpace($OwnerSid) -or
+      [string]::IsNullOrWhiteSpace($ProducerDirectory) -or
+      -not [IO.Path]::IsPathRooted($ProducerDirectory)) { throw 'VIA_IMMEDIATE_HOST_ARGUMENT' }
+  foreach ($value in @($AttestationX,$AttestationY,$ReceiptX,$ReceiptY,$StatusX,$StatusY)) {
+    if ($value -cnotmatch '\A[0-9a-f]{64}\z' -or $value -ceq ('0'*64)) { throw 'VIA_IMMEDIATE_HOST_PROOF_PIN' }
+  }
+  $pairs=@(($AttestationX+$AttestationY),($ReceiptX+$ReceiptY),($StatusX+$StatusY))
+  if (@($pairs | Select-Object -Unique).Count -ne 3) { throw 'VIA_IMMEDIATE_HOST_PROOF_PIN' }
+  if (-not (Test-ViaLocalImmediateBridgeScope $Stop $ScopeCurrent)) { throw 'VIA_IMMEDIATE_HOST_SCOPE' }
+  $prepared=$null
+  try {
+    $prepared=New-ViaLocalImmediateObservedPreparation $Window $ActionId $NativeConsentType $Stop $ScopeCurrent $ApprovedClientHash $ApprovedNativeHash $ApprovedEngineHash
+    $journal=Open-ViaLocalImmediatePreparedJournal $prepared.retained_lane $NativeConsentType $prepared.native_nonce $prepared.context_sha256 $ProducerDirectory $Stop $ScopeCurrent
+    $null=Invoke-ViaLocalImmediatePreparedSequence $prepared.retained_lane $journal $prepared.native_nonce $prepared.context_sha256 $prepared.consent_revision $Stop $ScopeCurrent $OwnerSid $ApprovedClientHash $ApprovedNativeHash $ApprovedEngineHash $AttestationX $AttestationY $ReceiptX $ReceiptY $StatusX $StatusY $LastJournalRevision
+  } finally {
+    # Idempotent for a lane already closed or transferred by the bridge.
+    # Never clear the durable marker or reset an uncertain admission.
+    if ($null -ne $prepared -and $null -ne $prepared.retained_lane) {
+      Close-ViaLocalImmediatePreparedLane $prepared.retained_lane
+    }
+  }
+}
+
 function Invoke-ViaLocalImmediatePreparedSequence($RetainedLane,$NativeJournal,
     [string]$NativeNonce,[string]$ExpectedContextHash,[long]$ConsentRevision,
     [Threading.WaitHandle]$Stop,[Func[bool]]$ScopeCurrent,[string]$OwnerSid,
