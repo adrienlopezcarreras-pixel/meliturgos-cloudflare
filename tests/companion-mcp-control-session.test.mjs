@@ -395,3 +395,32 @@ test('fresh unresolved journal blocks active MCP observations without inserting 
   }
   assert.equal(inserts, 6);
 });
+
+test('ordinary administrative surfaces preserve nonsecret editable values and fresh input context', () => {
+  for (const window_title of [
+    'Workers & Pages | Cloudflare',
+    'Repository settings - GitHub',
+    'Windows Settings'
+  ]) {
+    const input_context = 'a'.repeat(64);
+    const out = safeSnapshot({
+      window_title, input_context,
+      elements: [{type:'Edit', name:'Display name', value:'Example'}]
+    });
+    assert.equal(out.sensitive_content_detected, undefined, window_title);
+    assert.equal(out.elements[0].value, 'Example', window_title);
+    assert.equal(out.input_context, input_context, window_title);
+  }
+});
+
+test('credential administration surfaces keep password values and input context protected', () => {
+  for (const window_title of ['API Tokens | Cloudflare', 'Actions secrets - owner/repo']) {
+    const out = safeSnapshot({
+      window_title, input_context:'a'.repeat(64),
+      elements:[{type:'Edit', name:'Password', is_password:true, value:'synthetic-fixture'}]
+    });
+    assert.equal(out.sensitive_content_detected, true, window_title);
+    assert.equal(out.elements[0].value, null, window_title);
+    assert.equal(out.input_context, undefined, window_title);
+  }
+});
