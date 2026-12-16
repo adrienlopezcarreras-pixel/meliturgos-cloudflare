@@ -266,6 +266,30 @@ test('secret or unreadable Worker cap binding fails closed without exposing bind
  assert.equal(p.code,'EFFECTIVE_BACKGROUND_CAP_UNVERIFIED');
  assert.doesNotMatch(JSON.stringify(p),/12000|MEL_AI_DAILY_NEURON_CAP/);
 });
+test('explicit LOCAL_ONLY observation never reads cloud cap or neuron tables',async()=>{
+ const fetchImpl=transport({workerCap:12000,workerCapType:'secret_text',budgetState:'SCHEMA_ABSENT'});
+ const p=await readMax2CutoverEvidence({...base,executionPolicy:'LOCAL_ONLY',fetchImpl:(url,init)=>{
+  if(url.endsWith('/versions/'+version))assert.fail('cloud quota binding read in LOCAL_ONLY');
+  if(url.endsWith('/query'))assert.doesNotMatch(JSON.parse(init.body).sql,/mel_ai_neuron_budget/);
+  return fetchImpl(url,init);
+ }});
+ assert.equal(p.ok,true);assert.equal(p.diagnostic_policy,'LOCAL_ONLY');
+ assert.deepEqual(p.runtime_state.budget,{state:'NOT_OBSERVED_LOCAL_ONLY'});
+ assert.equal(p.policy_views.cloud.admission_preflight.kind,'WAIT');
+ assert.ok(p.policy_views.cloud.blockers.includes('NEURON_BUDGET_NOT_OBSERVED'));
+ assert.ok(!p.policy_views.local_only.blockers.includes('NEURON_BUDGET_NOT_OBSERVED'));
+ assert.equal(p.policy_views.local_only.local_runtime_verified,false);
+ assert.equal(p.policy_views.local_only.admission_preflight.providerInvocationAllowed,false);
+ assert.equal(p.activation_authorized,false);assert.equal(p.rows_written,0);
+});
+test('explicit LOCAL_ONLY observation still rejects changed common state, writes and unknown policy',async()=>{
+ for(const opts of [{runtimeChanged:true},{ownerChanged:true},{changed:true},{writes:1}]){
+  const p=await readMax2CutoverEvidence({...base,executionPolicy:'LOCAL_ONLY',fetchImpl:transport(opts)});
+  assert.equal(p.ok,false);assert.equal(p.activation_authorized,false);
+ }
+ const invalid=await readMax2CutoverEvidence({...base,executionPolicy:'UNKNOWN',fetchImpl:()=>assert.fail('network on invalid policy')});
+ assert.equal(invalid.code,'CUTOVER_DIAGNOSTIC_POLICY_INVALID');
+});
 test('runtime report preserves measured fractional neurons and exposes exhausted background share',async()=>{
  const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({budgetRow:{day:'2026-12-05',neurons:5767.005075,calls:17,refused:130}})});
  assert.equal(p.ok,true);assert.equal(p.runtime_state.budget.neurons,5767.005075);
