@@ -10,6 +10,15 @@ on:
       - 'scripts/read-autonomy-d1-evidence.mjs'
       - 'tests/max2-cutover-readonly-evidence.test.mjs'
   workflow_dispatch:
+    inputs:
+      diagnostic_policy:
+        description: Read-only diagnostic scope (PC Green does not observe the cloud meter)
+        type: choice
+        required: true
+        default: METERED_CLOUD
+        options:
+          - METERED_CLOUD
+          - LOCAL_ONLY
 
 permissions:
   contents: read
@@ -66,6 +75,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           MAX2_CLOUDFLARE_READONLY_TOKEN: ${{ secrets.MAX2_CLOUDFLARE_READONLY_TOKEN }}
           WRANGLER_SEND_METRICS: 'false'
+          MAX2_DIAGNOSTIC_POLICY: ${{ inputs.diagnostic_policy }}
         run: |
           set -euo pipefail
           if [ -z "$MAX2_CLOUDFLARE_READONLY_TOKEN" ]; then
@@ -73,7 +83,15 @@ jobs:
             printf '%s\n' '{"ok":false,"code":"MAX2_READONLY_CREDENTIAL_REQUIRED","observation_attempted":false,"activation_authorized":false,"production_readiness":false}' | tee "$RUNNER_TEMP/max2-cutover-readonly-evidence.json"
             exit 1
           fi
-          node scripts/read-max2-cutover-evidence.mjs | tee "$RUNNER_TEMP/max2-cutover-readonly-evidence.json"
+          case "$MAX2_DIAGNOSTIC_POLICY" in
+            METERED_CLOUD) args=() ;;
+            LOCAL_ONLY) args=(--local-only) ;;
+            *)
+              printf '%s\n' '{"ok":false,"code":"CUTOVER_DIAGNOSTIC_POLICY_INVALID","observation_attempted":false,"activation_authorized":false,"production_readiness":false}' | tee "$RUNNER_TEMP/max2-cutover-readonly-evidence.json"
+              exit 1
+              ;;
+          esac
+          node scripts/read-max2-cutover-evidence.mjs "${args[@]}" | tee "$RUNNER_TEMP/max2-cutover-readonly-evidence.json"
       - name: Retain sanitized observation
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

@@ -69,6 +69,19 @@ test('cutover diagnostic preserves owner stop and exact-SHA approval blockers',a
  });
 
 
+test('workflow exposes explicit LOCAL_ONLY without weakening read-only authorization',()=>{
+ const w=readFileSync(new URL('../.github/workflows/max2-cutover-readonly-evidence.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
+ assert.match(w,/diagnostic_policy:\n[\s\S]*?type: choice\n[\s\S]*?default: METERED_CLOUD\n[\s\S]*?- LOCAL_ONLY/);
+ assert.ok(w.includes('MAX2_DIAGNOSTIC_POLICY: ${{ inputs.diagnostic_policy }}'));
+ assert.ok(w.includes('case "$MAX2_DIAGNOSTIC_POLICY" in'));
+ assert.ok(w.includes('METERED_CLOUD) args=() ;;'));
+ assert.ok(w.includes('LOCAL_ONLY) args=(--local-only) ;;'));
+ assert.ok(w.includes('"code":"CUTOVER_DIAGNOSTIC_POLICY_INVALID"'));
+ assert.ok(w.includes('node scripts/read-max2-cutover-evidence.mjs "${args[@]}"'));
+ assert.equal((w.match(/github\.actor == github\.repository_owner && github\.triggering_actor == github\.repository_owner/g)||[]).length,2);
+ assert.doesNotMatch(w,/contents: write|secrets\.CLOUDFLARE_API_TOKEN/);
+});
+
 test('uninitialized cutover requires an empty receipt registry',async()=>{
  const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({uninitialized:true})});
  assert.equal(p.ok,true);assert.equal(p.cutover.phase,'NOT_INITIALIZED');assert.equal(p.activation_authorized,false);
