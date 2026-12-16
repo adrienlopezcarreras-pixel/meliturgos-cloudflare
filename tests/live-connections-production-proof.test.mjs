@@ -258,3 +258,28 @@ test('Pipedream production fallback requires live provider evidence and not acco
     assert.match(yahoo,/PIPEDREAM_IMAP_LIVE_READ_UNPROVEN/);
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
+
+
+test('Pipedream Tasks workflow requires mutually exclusive proven read transports',async()=>{
+  const source=await readWorkflow();
+  const line=source.split('\n').find(row=>row.includes('PIPEDREAM_TASKS_LIVE_READ_UNPROVEN'));
+  assert.ok(line);
+  const script=line.split("node -e '")[1].split("' \"\${out}\"")[0];
+  const {mkdtempSync,writeFileSync,rmSync}=await import('node:fs');
+  const {tmpdir}=await import('node:os');
+  const dir=mkdtempSync(join(tmpdir(),'mel-pd-tasks-proof-'));
+  const file=join(dir,'probe.json');
+  try{
+    const base={ok:true,provider:'pipedream',app:'google_tasks',account_connected:true,read_only:true,private_content_returned:false};
+    for(const [response,status] of [[base,3],
+      [{...base,transport:'action',live_action:true,live_proxy:false},0],
+      [{...base,transport:'proxy',live_action:false,live_proxy:true},0],
+      [{...base,transport:'proxy',live_action:true,live_proxy:true},3],
+      [{...base,transport:'action',live_action:true,live_proxy:false,app:'wrong'},3]]){
+      writeFileSync(file,JSON.stringify(response));
+      const result=spawnSync(process.execPath,['-e',script,file,'google_tasks_pipedream_read'],{encoding:'utf8'});
+      assert.ifError(result.error);
+      assert.equal(result.status,status,result.stderr);
+    }
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});
