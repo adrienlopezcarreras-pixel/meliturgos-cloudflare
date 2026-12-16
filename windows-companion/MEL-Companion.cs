@@ -5614,6 +5614,60 @@ internal sealed class ViaLocalStatusIpc : IDisposable
             return request;
         } catch { peer.Dispose();throw; }
     }
+    // One connected, attended preparation exchange. All engine fields,
+    // paths, proof pins and scope originate from the retained native host.
+    // No listener registration, consent creation, or effect dispatch.
+    internal static void DeliverAuthenticatedPreparation(
+        System.IO.Pipes.NamedPipeServerStream pipe,Stopwatch clock,WaitHandle stop,Func<bool> hostCurrent,
+        string approvedSid,int approvedSession,string approvedClient,string approvedNative,string approvedEngine,
+        string expectedOwner,string expectedDevice,long expectedLastRevision,long consentRevision,
+        string lanePath,FileStream heldLane,string directory,string device,string[] fields,string nonce,
+        string ax,string ay,string rx,string ry,string sx,string sy)
+    {
+        if(pipe==null)throw new ArgumentNullException("pipe");
+        using(pipe) {
+            if(clock==null||stop==null||hostCurrent==null||fields==null||consentRevision<=0)
+                throw new InvalidOperationException("IMMEDIATE_PREPARATION_DELIVERY_SCOPE");
+            var snapshot=(string[])fields.Clone();
+            var pair=ViaLocalOnDemandActivation.ParseEngineFields(snapshot,nonce);
+            var bound=ViaLocalOnDemandActivation.Build(pair.Item1,pair.Item2);
+            if(pair.Item1.Session!=approvedSession||pair.Item2.ClientHash!=approvedClient||
+                bound.NativeHash!=approvedNative||bound.EngineHash!=approvedEngine)
+                throw new InvalidOperationException("IMMEDIATE_PREPARATION_DELIVERY_BINDING");
+            var retained=ViaLocalActionJournal.BindRetainedListenerScope(lanePath,heldLane,hostCurrent);
+            Func<bool> scope=()=>!stop.WaitOne(0)&&clock.ElapsedMilliseconds<5000&&retained()&&!stop.WaitOne(0);
+            if(!scope())throw new InvalidOperationException("IMMEDIATE_PREPARATION_DELIVERY_SCOPE");
+            Process peer;
+            var request=ReadAuthenticatedPreparationRequest(pipe,clock,stop,scope,approvedSid,approvedSession,
+                approvedClient,approvedNative,approvedEngine,bound.ActionId,bound.PayloadHash,bound.TargetHash,
+                expectedOwner,expectedDevice,expectedLastRevision,out peer);
+            using(peer) {
+                Func<bool> live=()=>scope()&&ObservationClientStillMatches(pipe,peer,request.Creation,
+                    approvedSid,approvedSession,approvedClient)&&scope();
+                var publisher=new ViaLocalImmediatePreparationPublisher(lanePath,heldLane,stop,live);
+                byte[] frame=publisher.SignFromStore(directory,device,snapshot,nonce,expectedOwner,expectedDevice,
+                    consentRevision,request.Challenge,request.PID,request.Session,request.Creation,expectedLastRevision,
+                    approvedClient,ax,ay,rx,ry,sx,sy);
+                if(!live())throw new InvalidOperationException("IMMEDIATE_PREPARATION_DELIVERY_SCOPE");
+                var write=pipe.BeginWrite(frame,0,frame.Length,null,null);
+                int remaining=Math.Max(0,5000-(int)Math.Min(5000,clock.ElapsedMilliseconds));
+                if(WaitHandle.WaitAny(new WaitHandle[]{stop,write.AsyncWaitHandle},remaining)!=1)
+                    throw new TimeoutException("IMMEDIATE_PREPARATION_DELIVERY_TIMEOUT");
+                pipe.EndWrite(write);
+                if(!live())throw new InvalidOperationException("IMMEDIATE_PREPARATION_DELIVERY_SCOPE");
+                // The client must retain the connection for its post-read
+                // kernel identity check. A second request is never accepted.
+                var extra=new byte[1];
+                var close=pipe.BeginRead(extra,0,1,null,null);
+                remaining=Math.Max(0,5000-(int)Math.Min(5000,clock.ElapsedMilliseconds));
+                if(WaitHandle.WaitAny(new WaitHandle[]{stop,close.AsyncWaitHandle},remaining)!=1)
+                    throw new TimeoutException("IMMEDIATE_PREPARATION_DELIVERY_CLOSE_TIMEOUT");
+                if(pipe.EndRead(close)!=0)throw new InvalidDataException("IMMEDIATE_PREPARATION_DELIVERY_EXTRA");
+                if(!scope())throw new InvalidOperationException("IMMEDIATE_PREPARATION_DELIVERY_SCOPE");
+            }
+        }
+    }
+
     internal static ViaLocalImmediateActionRequestV2 ReadAuthenticatedImmediateRequest(
         System.IO.Pipes.NamedPipeServerStream pipe,Stopwatch clock,string approvedSid,int approvedSession,
         string approvedClient,string approvedNative,string approvedEngine,out Process authenticatedPeer)
