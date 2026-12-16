@@ -83,6 +83,9 @@ try {
   $nativeRunspace=New-Internal $runspaceType ([object[]]@($engine,$engineDigest))
   $ownerProperty=$runspaceType.GetProperty('IsInitializedOnOwnerThread',$flags)
   Assert-True ($null -ne $ownerProperty -and $ownerProperty.GetValue($nativeRunspace,$null) -eq $true) 'PACKAGED_NATIVE_RUNSPACE_REAL_SOURCE'
+  $codecMethod=Get-MethodExact $runspaceType 'VerifyDormantBindingCodec'
+  $null=$codecMethod.Invoke($nativeRunspace.PSObject.BaseObject,$null)
+  Assert-True ($ownerProperty.GetValue($nativeRunspace,$null) -eq $true) 'PACKAGED_NATIVE_RUNSPACE_REAL_CODEC'
 } finally {
   if ($null -ne $nativeRunspace) { $nativeRunspace.Dispose() }
 }
