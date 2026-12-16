@@ -797,3 +797,25 @@ test('corrected V2 review keeps the same exhausted attempt cap',()=>fixture(asyn
  assert.equal((await f.run()).code,'MAX2_LOCAL_TEACHER_RETRY_LIMIT');
  assert.equal(f.dispatches(),3);
 },{pinnedIncomplete:true,correctedPrompt:true}));
+
+ test('exhausted V1 retirement rejects tampered historical receipt and unresolved command',async()=>{
+ for(const field of ['planDigest','sessionId','requestDigest','duplicate'])await fixture(async f=>{
+  for(let i=0;i<2;i++)assert.equal((await f.run()).kind,'LOCAL_TEACHER_RETRY_ARCHIVED');
+  const j=await f.canonical.get(f.job.id),a=structuredClone(j.result_json.max2_local_teacher_retry_archive);
+  if(field==='duplicate')a[1]=structuredClone(a[0]);
+  else a[0].receipt[field]='e'.repeat(64);
+  await f.canonical.update(j.id,{result_json:{...j.result_json,max2_local_teacher_retry_archive:a}},{expected:j});
+  assert.notEqual((await f.run()).kind,'LOCAL_TEACHER_STALE_ARCHIVED');
+  const saved=await f.canonical.get(j.id);
+  assert.equal(saved.status,'WAITING_TEACHER');assert.equal(f.dispatches(),3);
+ },{pinnedIncomplete:true});
+ });
+ test('exhausted V1 retirement preserves a prior recovery and cannot repeat',()=>fixture(async f=>{
+ for(let i=0;i<2;i++)assert.equal((await f.run()).kind,'LOCAL_TEACHER_RETRY_ARCHIVED');
+ const j=await f.canonical.get(f.job.id);
+ const history=[{stale_reason:'TEACHER_V1_PINNED_INCOMPLETE_EXHAUSTED',request:{request_id:'older'}}];
+ await f.canonical.update(j.id,{result_json:{...j.result_json,teacher_bridge_history:history}},{expected:j});
+ assert.equal((await f.run()).code,'MAX2_LOCAL_TEACHER_RETRY_LIMIT');
+ const saved=await f.canonical.get(j.id);assert.equal(saved.status,'WAITING_TEACHER');
+ assert.deepEqual(saved.result_json.teacher_bridge_history,history);assert.equal(f.dispatches(),3);
+ },{pinnedIncomplete:true}));
