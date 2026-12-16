@@ -7235,6 +7235,85 @@ function Test-ViaLocalImmediateBridgeScope([Threading.WaitHandle]$Stop,[Func[boo
   } catch { return $false }
 }
 
+# Local attended preparation: observe the exact approved Notepad window,
+# derive the consent evidence from the existing protected store, then retain
+# the original execution lane. No client-supplied digest, grant, listener
+# or native action. The authenticated host supplies the loaded native type,
+# approved pins, action ID, local window and live scope.
+function New-ViaLocalImmediateObservedPreparation([IntPtr]$Window,[string]$ActionId,
+    [type]$NativeConsentType,[Threading.WaitHandle]$Stop,[Func[bool]]$ScopeCurrent,
+    [string]$ApprovedClientHash,[string]$ApprovedNativeHash,[string]$ApprovedEngineHash) {
+  if ($Window -eq [IntPtr]::Zero -or $null -eq $NativeConsentType -or
+      $NativeConsentType.FullName -cne 'ViaLocalImmediateConsentStore' -or
+      $null -eq $NativeConsentType.Assembly.GetType('ViaLocalOnDemandActivation',$false) -or
+      $null -eq $NativeConsentType.Assembly.GetType('ViaLocalActionJournal',$false)) { throw 'VIA_IMMEDIATE_OBSERVED_PREPARATION_ARGUMENT' }
+  foreach ($value in @($ActionId,$ApprovedClientHash,$ApprovedNativeHash,$ApprovedEngineHash)) {
+    if ($value -cnotmatch '\A[0-9a-f]{64}\z' -or $value -ceq ('0'*64)) { throw 'VIA_IMMEDIATE_OBSERVED_PREPARATION_PINS' }
+  }
+  if ($ApprovedNativeHash -ceq $ApprovedEngineHash -or -not (Test-ViaLocalImmediateBridgeScope $Stop $ScopeCurrent)) {
+    throw 'VIA_IMMEDIATE_OBSERVED_PREPARATION_SCOPE'
+  }
+  if ((Test-ViaLocalSlotQuarantined) -or (Test-ViaExecutionIntentPending)) {
+    throw 'VIA_IMMEDIATE_OBSERVED_PREPARATION_PENDING'
+  }
+  $method=$NativeConsentType.GetMethod('PrepareObservedFieldsFromStore',[Reflection.BindingFlags]'Static,NonPublic,Public')
+  if ($null -eq $method) { throw 'VIA_IMMEDIATE_OBSERVED_PREPARATION_METHOD' }
+  $nonce=New-ViaLocalPreflightNonce
+  $retained=$null;$handedOff=$false
+  try {
+    $observed=Get-ViaLocalActivationObservation $Window
+    $inv=[Globalization.CultureInfo]::InvariantCulture
+    $fields=[ordered]@{}
+    foreach ($name in @('hwnd','pid','thread','session','creation_filetime','image_sha256','title_sha256')) {
+      if ($observed[$name] -isnot [string]) { throw 'VIA_IMMEDIATE_OBSERVED_PREPARATION_FIELD' }
+      $fields[$name]=$observed[$name]
+    }
+    $fields.action_id=$ActionId;$fields.attempt='1'
+    if ($observed.observed_unix_ms -isnot [string]) { throw 'VIA_IMMEDIATE_OBSERVED_PREPARATION_FIELD' }
+    $fields.observed_unix_ms=$observed.observed_unix_ms
+    $fields.valid_until_unix_ms=([long]$observed.observed_unix_ms+5000).ToString($inv)
+    $fields.grant_evidence_sha256=''
+    $fields.client_sha256=$ApprovedClientHash;$fields.native_sha256=$ApprovedNativeHash;$fields.engine_sha256=$ApprovedEngineHash
+    foreach ($name in @('foreground_hwnd','foreground_pid','foreground_thread','foreground_creation_filetime')) {
+      if ($observed[$name] -isnot [string]) { throw 'VIA_IMMEDIATE_OBSERVED_PREPARATION_FIELD' }
+      $fields[$name]=$observed[$name]
+    }
+    $directory=[IO.Path]::GetFullPath($MelDir)
+    if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($script:ResultJournal)) -ine $directory -or
+        [string]::IsNullOrWhiteSpace($ComputerId)) { throw 'VIA_IMMEDIATE_OBSERVED_PREPARATION_PATH' }
+    $argsNative=New-Object 'object[]' 5
+    $argsNative[0]=$directory;$argsNative[1]=[string]$ComputerId
+    $argsNative[2]=[string[]]@($fields.Values);$argsNative[3]=$nonce;$argsNative[4]=[long]0
+    for ($i=0;$i -lt $argsNative.Length;$i++) { $argsNative[$i]=$argsNative[$i].PSObject.BaseObject }
+    $sealed=$method.Invoke($null,$argsNative)
+    if ($sealed -isnot [string[]] -or $sealed.Length -ne 19 -or [long]$argsNative[4] -le 0) {
+      throw 'VIA_IMMEDIATE_OBSERVED_PREPARATION_RESULT'
+    }
+    $names=@($fields.Keys)
+    for ($i=0;$i -lt $names.Count;$i++) {
+      if ($names[$i] -cne 'grant_evidence_sha256' -and $sealed[$i] -cne $fields[$names[$i]]) {
+        throw 'VIA_IMMEDIATE_OBSERVED_PREPARATION_CHANGED'
+      }
+    }
+    $fields.grant_evidence_sha256=$sealed[11]
+    if (-not (Test-ViaLocalImmediateBridgeScope $Stop $ScopeCurrent)) { throw 'VIA_IMMEDIATE_OBSERVED_PREPARATION_SCOPE' }
+    $binding=Seal-ViaLocalImmediatePreflight $fields $nonce
+    $retained=Enter-ViaLocalImmediatePreparedLane $nonce $binding.context_sha256
+    if (-not (Test-ViaLocalImmediateBridgeScope $Stop $ScopeCurrent)) { throw 'VIA_IMMEDIATE_OBSERVED_PREPARATION_SCOPE' }
+    $null=Get-ViaLocalImmediatePreparedLane $retained $nonce $binding.context_sha256
+    $result=[pscustomobject]@{native_nonce=$nonce;context_sha256=$binding.context_sha256;
+      consent_revision=[long]$argsNative[4];fields=$fields;retained_lane=$retained}
+    $handedOff=$true
+    return $result
+  } finally {
+    if (-not $handedOff) {
+      if ($null -ne $retained) { Close-ViaLocalImmediatePreparedLane $retained }
+      elseif ($null -ne $script:ViaLocalPreflight -and $script:ViaLocalPreflight.nonce -ceq $nonce -and
+          $null -eq $script:ViaLocalPreflight.retained_lane) { $script:ViaLocalPreflight=$null }
+    }
+  }
+}
+
 # Internal same-thread bridge for the independently authenticated attended
 # host. Receives its already-open protected producer journal, retained lane,
 # approved pins, owner SID and live STOP/scope. Never exposed as an engine
