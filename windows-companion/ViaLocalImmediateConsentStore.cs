@@ -386,13 +386,25 @@ internal sealed class ViaLocalImmediateConsentStore : IDisposable
     void ReleaseGate(){gate.ReleaseMutex();}
     void CheckAlive(){if(disposed)throw new ObjectDisposedException("ViaLocalImmediateConsentStore");}
 
+    // Recheck the exact target after the attended decision and ledger wait.
+    internal static void RequireUnchangedAttendedTarget(string actionId,string[] original,
+        Func<ViaLocalOnDemandActivation.Target> observeCurrent)
+    {
+        if(original==null||original.Length!=2||observeCurrent==null)
+            throw new InvalidOperationException("LOCAL_CONSENT_OBSERVATION_REQUIRED");
+        var fresh=ViaLocalOnDemandActivation.Intent(observeCurrent(),actionId);
+        if(fresh[0]!=original[0]||fresh[1]!=original[1])
+            throw new InvalidOperationException("LOCAL_CONSENT_TARGET_CHANGED");
+    }
+
     internal static ViaLocalOnDemandActivation.Consent ApproveAttended(string melDirectory,string deviceId,
-        ViaLocalOnDemandActivation.Target target,string actionId,string clientHash,string nativeHash,string engineHash)
+        ViaLocalOnDemandActivation.Target target,string actionId,string clientHash,string nativeHash,string engineHash,Func<ViaLocalOnDemandActivation.Target> observeCurrent)
     {
         using(var process=System.Diagnostics.Process.GetCurrentProcess())
-            if(!Environment.UserInteractive||process.SessionId<=0)
+            if(!Environment.UserInteractive||process.SessionId<=0||Thread.CurrentThread.GetApartmentState()!=ApartmentState.STA)
                 throw new InvalidOperationException("LOCAL_CONSENT_INTERACTIVE_REQUIRED");
         string[] pair=ViaLocalOnDemandActivation.Intent(target,actionId);
+        RequireUnchangedAttendedTarget(actionId,pair,observeCurrent);
         if(!IsHex(clientHash,64)||!IsHex(nativeHash,64)||!IsHex(engineHash,64)||nativeHash==engineHash)
             throw new ArgumentException("LOCAL_CONSENT_BINARY_PINS");
         SecurityIdentifier sid=CurrentSid();
@@ -405,6 +417,7 @@ internal sealed class ViaLocalImmediateConsentStore : IDisposable
             "\n\nValidite: 60 secondes. Usage unique. Aucun script ou clic generique.";
         if(MessageBox.Show(prompt,"VIA - consentement local LITE",MessageBoxButtons.YesNo,
             MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return null;
+        RequireUnchangedAttendedTarget(actionId,pair,observeCurrent);
         long approved=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),expires=approved+60000;
         string approval=Hex(RandomBytes(32));
         var store=OpenInternal(melDirectory,deviceId,true);
@@ -414,6 +427,8 @@ internal sealed class ViaLocalImmediateConsentStore : IDisposable
                 LedgerRecord last=CurrentRecord(store.ReadLedgerSnapshot());
                 if(last.Event=="APPROVE"&&last.Expires>DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
                     throw new InvalidOperationException("LOCAL_CONSENT_ALREADY_ACTIVE");
+                RequireUnchangedAttendedTarget(actionId,pair,observeCurrent);
+                if(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()>=expires)throw new InvalidOperationException("LOCAL_CONSENT_APPROVAL_EXPIRED");
                 store.AppendRecord(NewEvent("APPROVE",approval,owner,device,actionId,1,pair[0],pair[1],
                     clientHash,nativeHash,engineHash,approved,expires,approved,last.ConsentRevision+1));
                 LedgerRecord saved=CurrentRecord(store.ReadLedgerSnapshot());
