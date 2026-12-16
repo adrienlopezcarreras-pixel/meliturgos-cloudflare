@@ -1794,3 +1794,29 @@ test('retired legacy engine cannot bypass the owner-gated release pause via surv
     assert.equal((await result.json()).autonomy_started,false);
   }
 });
+
+
+test('connection bootstrap recognizes only actual Yahoo IMAP and SMTP authentication evidence', async () => {
+  const valid = {ok:true,provider:'yahoo-imap',
+    imap:{ok:true,protocol:'IMAP',host:'imap.mail.yahoo.com',port:993},
+    smtp:{ok:true,protocol:'SMTP',host:'smtp.mail.yahoo.com',port:465}};
+  for (const [payload,verified] of [[valid,true],[{ok:true},false],
+    [{...valid,imap:{...valid.imap,host:'imap.example.test'}},false],
+    [{...valid,smtp:{...valid.smtp,ok:false}},false]]) {
+    const response=await maybeHandleReleaseLaunchBootstrap(
+      new Request('https://mel.test/api/internal/release-launch-bootstrap',{
+        method:'POST',
+        headers:{'x-mel-launch-bootstrap':TOKEN,'content-type':'application/json'},
+        body:JSON.stringify({phase:'connection-proof'}),
+      }),
+      {MEL_LAUNCH_BOOTSTRAP_TOKEN:TOKEN,MEL_DEPLOYED_GIT_SHA:'9'.repeat(40),DB:{}},
+      {connectionHandler:async(_request,_env,url)=>Response.json(
+        url.pathname.endsWith('/yahoo-imap/test')?payload:{ok:false}),
+        setControl:async()=>{throw new Error('must not touch autonomy control');}},
+    );
+    assert.equal(response.status,200);
+    const body=await response.json();
+    assert.equal(body.proof.yahoo_ymail.verified,verified);
+    assert.equal(body.verified_roadmap_ids.includes('MEL-CONN-03'),verified);
+  }
+});
