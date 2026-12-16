@@ -8,7 +8,8 @@ import unittest
 import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "tools" / "mini-updater"))
-from plan_ota_upgrade import prepare_full_dump, assess_remote_recovery
+from plan_ota_upgrade import (prepare_full_dump, assess_remote_recovery,
+                              assess_installer_compatibility, assess_runtime_boot_log)
 from local_readonly_preflight import assess_security_and_identity
 
 def sha(b):
@@ -205,6 +206,70 @@ class FullBackupPlannerTests(unittest.TestCase):
         p.write_text(json.dumps(evidence))
         with self.assertRaisesRegex(ValueError, "MINI_REMOTE_USB_PROBE_FAILED"):
             assess_remote_recovery(plan, live, recovery)
+
+
+
+    def boot_artifact_fixture(self):
+        raw = bytearray(dump())
+        raw[:len(image())] = image()
+        plan = self.plan(bytes(raw))
+        installer = pathlib.Path(self.temp.name) / "installer.bin"
+        installer.write_bytes(bytes(raw[:0x20000]) + image())
+        log = pathlib.Path(self.temp.name) / "boot.log"
+        log.write_bytes(b"rst:0x15 (USB_UART_CHIP_RESET),boot:0x9 (SPI_FAST_FLASH_BOOT)\r\n"
+                        b"I (423) boot: Loaded app from partition at offset 0x20000\r\n"
+                        b"I (912) app_init: App version: 0.6.18-tts-reserved\r\n"
+                        b"I (3129) main_task: Returned from app_main()\r\n")
+        return plan, installer, log
+
+    def test_installer_matches_bootloader_table_and_candidate(self):
+        plan, installer, log = self.boot_artifact_fixture()
+        result = assess_installer_compatibility(plan, self.backup, installer, sha(installer.read_bytes()))
+        self.assertIs(result["bootloader_compatibility_verified"], True)
+        self.assertIs(result["flash_allowed"], False)
+
+    def test_installer_rejects_changed_bootloader_even_with_matching_hash(self):
+        plan, installer, log = self.boot_artifact_fixture()
+        data = bytearray(installer.read_bytes())
+        data[5] ^= 1
+        installer.write_bytes(data)
+        with self.assertRaisesRegex(ValueError, "MINI_INSTALLER_BOOT_LAYOUT_OR_APP_MISMATCH"):
+            assess_installer_compatibility(plan, self.backup, installer, sha(data))
+
+    def test_installer_rejects_unpinned_digest(self):
+        plan, installer, log = self.boot_artifact_fixture()
+        with self.assertRaisesRegex(ValueError, "MINI_INSTALLER_SHA256_MISMATCH"):
+            assess_installer_compatibility(plan, self.backup, installer, "0"*64)
+
+    def test_boot_log_matches_without_claiming_authenticated_live_receipt(self):
+        plan, installer, log = self.boot_artifact_fixture()
+        result = assess_runtime_boot_log(plan, self.backup, log, sha(log.read_bytes()), "0.6.18-tts-reserved")
+        self.assertIs(result["runtime_boot_log_matches_expected"], True)
+        self.assertEqual(result["runtime_boot_log_slot"], "ota_0")
+        self.assertIs(result["runtime_boot_log_authenticated_live_receipt"], False)
+        self.assertIs(result["running_slot_verified_on_device"], False)
+        self.assertIs(result["flash_allowed"], False)
+
+    def test_boot_log_rejects_other_slot(self):
+        plan, installer, log = self.boot_artifact_fixture()
+        data = log.read_bytes().replace(b"0x20000", b"0x620000")
+        log.write_bytes(data)
+        with self.assertRaisesRegex(ValueError, "MINI_BOOT_LOG_RUNTIME_NOT_PROVEN"):
+            assess_runtime_boot_log(plan, self.backup, log, sha(data), "0.6.18-tts-reserved")
+
+    def test_boot_log_rejects_incomplete_boot(self):
+        plan, installer, log = self.boot_artifact_fixture()
+        data = log.read_bytes().replace(b"Returned from app_main()", b"Calling app_main()")
+        log.write_bytes(data)
+        with self.assertRaisesRegex(ValueError, "MINI_BOOT_LOG_RUNTIME_NOT_PROVEN"):
+            assess_runtime_boot_log(plan, self.backup, log, sha(data), "0.6.18-tts-reserved")
+
+    def test_boot_log_rejects_multiple_boots(self):
+        plan, installer, log = self.boot_artifact_fixture()
+        data = log.read_bytes() * 2
+        log.write_bytes(data)
+        with self.assertRaisesRegex(ValueError, "MINI_BOOT_LOG_RUNTIME_NOT_PROVEN"):
+            assess_runtime_boot_log(plan, self.backup, log, sha(data), "0.6.18-tts-reserved")
 
 
 if __name__ == "__main__":
