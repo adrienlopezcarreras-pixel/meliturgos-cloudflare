@@ -14,3 +14,15 @@ test('Compose avatar exposes current online/offline state to accessibility servi
   assert.match(avatar,/Avatar MEL, déconnecté/);
   assert.doesNotMatch(avatar,/\.semantics\s*\{\s*contentDescription\s*=\s*"Avatar MEL"\s*\}/);
 });
+
+test('voice home exposes last verified phone session without claiming MINI link readiness',()=>{
+  const start=src.indexOf('private fun MiniHomePanel(');
+  const end=src.indexOf('private fun ReferenceVoiceButton(',start);
+  assert.ok(start>=0 && end>start);
+  const home=src.slice(start,end);
+  assert.match(home,/val sessionVerified = state\.session == SessionStage\.CONNECTED && state\.error\.isNullOrBlank\(\)/);
+  assert.match(home,/val sessionAccent = if \(sessionVerified\) MelSuccess else MelMuted/);
+  assert.match(home,/testTag\("home-phone-session-status"\)/);
+  assert.match(home,/if \(sessionVerified\) "Session MEL vérifiée" else "Session MEL à vérifier"/);
+  assert.doesNotMatch(home,/MINI connectée|SESSION_OK/);
+});
