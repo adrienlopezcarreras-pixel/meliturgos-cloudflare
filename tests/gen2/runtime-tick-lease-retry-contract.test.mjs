@@ -168,9 +168,8 @@ test('GEN2-42 provider outage with no active job does not burn the remaining rec
   const path = await import('node:path');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mel-provider-outage-tick-'));
   try {
-    const bin = path.join(dir,'bin');
-    fs.mkdirSync(bin);
-    fs.writeFileSync(path.join(bin,'curl'), '#!/bin/sh\nprintf dispatched > curl-called\nprintf 204\n', {mode:0o755});
+    // Shell-local stub: never resolve the real curl through Windows/MSYS PATH.
+    const mockScript = 'curl() { printf dispatched > curl-called; printf 204; }\n' + script;
     const base = { advanced:false, paused:false, max_autonomy:true, bridge_preparation_ready:false,
       progress:{advanced:false,work_remaining:true,waiting_external:false,block_reason:'ALL_PROVIDERS_FAILED',
         active_jobs:0,job_id:'approved-mission',job_status:'TEACHER_APPROVED'},
@@ -180,12 +179,15 @@ test('GEN2-42 provider outage with no active job does not burn the remaining rec
       ['outage at cap', {}, {}, '20', 0, 'AUTONOMY_CHAIN_DEFERRED_PROVIDER_OUTAGE', false],
       ['real progress', {advanced:true}, {advanced:true}, '19', 0, 'AUTONOMY_CHAIN_CONTINUED', true],
       ['other block', {}, {block_reason:'OTHER_TRANSIENT_BLOCK'}, '19', 0, 'AUTONOMY_CHAIN_CONTINUED', true],
-      ...['MAX2_RUNTIME_DISABLED','MAX2_LOCAL_RUNTIME_DISABLED','MAX2_REPAIR_RUNTIME_DISABLED','MAX2_LOCAL_PUBLICATION_DISABLED','MAX2_REPAIR_REAUTHORIZATION_REQUIRED'].flatMap(block => [
+      ...['MAX2_RUNTIME_DISABLED','MAX2_LOCAL_RUNTIME_DISABLED','MAX2_REPAIR_RUNTIME_DISABLED','MAX2_LOCAL_PUBLICATION_DISABLED','MAX2_REPAIR_REAUTHORIZATION_REQUIRED','MAX2_CANDIDATE_HEAD_UNAVAILABLE'].flatMap(block => [
         [block+' MAX on', {}, {block_reason:block,waiting_external:true}, '19', 0, 'AUTONOMY_CHAIN_DEFERRED_MAX2_EXPLICIT_WAIT', false],
         [block+' MAX off', {max_autonomy:false}, {block_reason:block,waiting_external:true}, '19', 0, 'AUTONOMY_CHAIN_DEFERRED_MAX2_EXPLICIT_WAIT', false],
       ]),
       ['MAX2 transient authority wait', {max_autonomy:false}, {block_reason:'MAX2_RUNTIME_AUTHORITY_REQUIRED',waiting_external:true}, '19', 0, 'AUTONOMY_CHAIN_CONTINUED', true],
       ['MAX2 explicit wait without external evidence', {}, {block_reason:'MAX2_RUNTIME_DISABLED',waiting_external:false}, '19', 0, 'AUTONOMY_CHAIN_CONTINUED', true],
+      ['MAX2 missing candidate without external evidence', {}, {block_reason:'MAX2_CANDIDATE_HEAD_UNAVAILABLE',waiting_external:false}, '19', 0, 'AUTONOMY_CHAIN_CONTINUED', true],
+      ['MAX2 candidate available after progress', {advanced:true}, {block_reason:'MAX2_CANDIDATE_HEAD_UNAVAILABLE',waiting_external:false}, '19', 0, 'AUTONOMY_CHAIN_CONTINUED', true],
+      ['MAX2 genuine progress with another external wait', {advanced:true}, {block_reason:'MAX2_CANDIDATE_HEAD_UNAVAILABLE',waiting_external:true}, '19', 0, 'AUTONOMY_CHAIN_WAITING_EXTERNAL_CLOUD_PROOF', false],
       ['MAX2 progress remains eligible', {advanced:true}, {block_reason:'MAX2_RUNTIME_DISABLED',waiting_external:false}, '19', 0, 'AUTONOMY_CHAIN_CONTINUED', true],
       ['active jobs', {}, {active_jobs:1}, '19', 0, 'AUTONOMY_CHAIN_CONTINUED', true],
       ['unknown job count', {}, {active_jobs:null}, '19', 0, 'AUTONOMY_CHAIN_CONTINUED', true],
@@ -197,9 +199,9 @@ test('GEN2-42 provider outage with no active job does not burn the remaining rec
       for (const f of ['curl-called','autonomy-next-dispatch.json'])fs.rmSync(path.join(dir,f),{force:true});
       const proof={...base,...top,progress:{...base.progress,...progress}};
       fs.writeFileSync(path.join(dir,'gen2-42-runtime-tick-proof.json'), JSON.stringify(proof));
-      const result=spawnSync('bash',['-c',script],{
+      const result=spawnSync('bash',['-c',mockScript],{
         cwd:dir,encoding:'utf8',timeout:10000,
-        env:{...process.env,PATH:bin+path.delimiter+process.env.PATH,ONLY_JOB_ID:'',CHAIN_DEPTH:depth,GH_TOKEN:'mock-only',GITHUB_REPOSITORY:'test/repo'}
+        env:{...process.env,ONLY_JOB_ID:'',CHAIN_DEPTH:depth,GH_TOKEN:'mock-only',GITHUB_REPOSITORY:'test/repo'}
       });
       assert.equal(result.status,status,label+': '+(result.stderr||result.error||''));
       assert.ok(result.stdout.includes(marker),label+': '+result.stdout);
