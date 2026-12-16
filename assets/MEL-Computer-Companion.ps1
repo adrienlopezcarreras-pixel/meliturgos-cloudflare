@@ -7065,11 +7065,13 @@ function Invoke-ViaLocalImmediateProducerEffect($Prepared,$NativeSequence,$Nativ
       $now -lt $started -or $now-$started -ge 1000 -or $now -ge [long]$bound.fields.valid_until_unix_ms -or
       [MelNative]::GetForegroundWindow() -ne [IntPtr]::new([long]$bound.fields.foreground_hwnd) -or
       [MelNative]::IsIconic($window)) { throw 'VIA_IMMEDIATE_EFFECT_SCOPE_CHANGED' }
-  # The scope predicate can take time. Recheck the deadline immediately.
+  # The scope predicate can take time or pump an owner STOP. Recheck
+  # the local stop, original foreground and deadline after it returns.
   $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-  if ($now -lt $started -or $now-$started -ge 1000 -or $now -ge [long]$bound.fields.valid_until_unix_ms) {
-    throw 'VIA_IMMEDIATE_EFFECT_TIME'
-  }
+  if ($script:MelExitRequested -or $script:LocalStatusRemoteHalted -ne $false -or
+      $now -lt $started -or $now-$started -ge 1000 -or $now -ge [long]$bound.fields.valid_until_unix_ms -or
+      [MelNative]::GetForegroundWindow() -ne [IntPtr]::new([long]$bound.fields.foreground_hwnd) -or
+      [MelNative]::IsIconic($window)) { throw 'VIA_IMMEDIATE_EFFECT_TIME_OR_SCOPE' }
   if (-not [MelNative]::SetForegroundWindow($window)) { throw 'VIA_IMMEDIATE_EFFECT_UNCONFIRMED' }
   return (Complete-ViaLocalImmediateProducerObservation $Prepared $started)
 }
