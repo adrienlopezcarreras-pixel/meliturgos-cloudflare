@@ -158,6 +158,26 @@ internal static class ViaLocalStatusIpcSmoke
         Check(!matches(request("TRY_ONCE",new string('c',32),8,bound.TargetHash)),"IMMEDIATE_PREPARED_WRONG_NONCE");
         Check(!matches(request("BEFORE","",0,new string('d',64))),"IMMEDIATE_PREPARED_WRONG_TARGET");
         fields[7]=bound.ActionId;
+        using(var phaseStop=new ManualResetEvent(false)) {
+            bool live=true,peer=true,wrongThread=false;
+            Func<bool> captured;
+            using(var phaseScope=new ViaImmediateDispatchScope(phaseStop,()=>live,()=>peer)) {
+                captured=phaseScope.IsCurrent;
+                Check(captured(),"IMMEDIATE_PHASE_LIVE_SCOPE");
+                peer=false;Check(!captured(),"IMMEDIATE_PHASE_PEER_LOST");peer=true;
+                live=false;Check(!captured(),"IMMEDIATE_PHASE_SCOPE_REVOKED");live=true;
+                var worker=new Thread(()=>{wrongThread=!captured();});
+                worker.Start();Check(worker.Join(2000)&&wrongThread,"IMMEDIATE_PHASE_SCOPE_WRONG_THREAD");
+                phaseStop.Set();Check(!captured(),"IMMEDIATE_PHASE_SCOPE_STOP");phaseStop.Reset();
+            }
+            Check(!captured(),"IMMEDIATE_PHASE_SCOPE_CANNOT_ESCAPE");
+            using(var phaseScope=new ViaImmediateDispatchScope(phaseStop,()=>true,()=>{phaseStop.Set();return true;}))
+                Check(!phaseScope.IsCurrent(),"IMMEDIATE_PHASE_STOP_DURING_PEER_CHECK");
+            phaseStop.Reset();
+            int checks=0;
+            using(var phaseScope=new ViaImmediateDispatchScope(phaseStop,()=>++checks==1,()=>true))
+                Check(!phaseScope.IsCurrent(),"IMMEDIATE_PHASE_SCOPE_RECHECK");
+        }
         // Real isolated FileStream; no pipe or producer call is permitted
         // after loss of the exact handle, even if live scope still says yes.
         string laneDir=Path.Combine(Path.GetTempPath(),"via-retained-listener-"+Guid.NewGuid().ToString("N"));

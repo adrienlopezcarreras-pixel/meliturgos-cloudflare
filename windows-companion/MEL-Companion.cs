@@ -4263,6 +4263,34 @@ internal static class ViaImmediateListenerAdmission
     }
 }
 
+// A phase callback can use only its own live authenticated peer. The scope
+// expires before the callback returns to the host, cannot migrate threads,
+// and never grants authority independently of the retained host predicate.
+internal sealed class ViaImmediateDispatchScope : IDisposable
+{
+    readonly int ownerThread=Thread.CurrentThread.ManagedThreadId;
+    readonly WaitHandle stop;
+    readonly Func<bool> scopeCurrent,peerCurrent;
+    bool closed;
+    internal ViaImmediateDispatchScope(WaitHandle stop,Func<bool> scopeCurrent,Func<bool> peerCurrent)
+    {
+        if(stop==null||scopeCurrent==null||peerCurrent==null)throw new ArgumentNullException("dispatch scope");
+        this.stop=stop;this.scopeCurrent=scopeCurrent;this.peerCurrent=peerCurrent;
+    }
+    internal bool IsCurrent()
+    {
+        if(Thread.CurrentThread.ManagedThreadId!=ownerThread||closed||stop.WaitOne(0))return false;
+        return scopeCurrent()&&!closed&&!stop.WaitOne(0)&&peerCurrent()&&
+            !closed&&!stop.WaitOne(0)&&scopeCurrent()&&!closed&&!stop.WaitOne(0);
+    }
+    public void Dispose()
+    {
+        if(Thread.CurrentThread.ManagedThreadId!=ownerThread)
+            throw new InvalidOperationException("IMMEDIATE_V2_DISPATCH_SCOPE_THREAD");
+        closed=true;
+    }
+}
+
 // A retained, synchronous host session. The existing engine owns the lane,
 // current scope predicate and dispatch implementation. This class creates no
 // worker, execution grant, signing key or automatic production registration.
@@ -4315,6 +4343,20 @@ internal sealed class ViaImmediatePreparedListener : IDisposable
         string receiptX,string receiptY,string attestationX,string attestationY,long lastRevision)
     {
         RequireOwner();
+        if(before==null||tryOnce==null||after==null)
+            throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_HOST_STATE");
+        ServeSequenceScoped((g,r,live)=>before(g,r),(g,r,live)=>tryOnce(g,r),
+            (g,r,live)=>after(g,r),receiptX,receiptY,attestationX,attestationY,lastRevision);
+    }
+    // The effect adapter must recheck this exact peer predicate immediately
+    // before native dispatch, rather than a caller-supplied snapshot.
+    internal void ServeSequenceScoped(
+        Func<ViaLocalImmediateActionSequenceGuard,ViaLocalImmediateActionRequestV2,Func<bool>,byte[]> before,
+        Func<ViaLocalImmediateActionSequenceGuard,ViaLocalImmediateActionRequestV2,Func<bool>,byte[]> tryOnce,
+        Func<ViaLocalImmediateActionSequenceGuard,ViaLocalImmediateActionRequestV2,Func<bool>,byte[]> after,
+        string receiptX,string receiptY,string attestationX,string attestationY,long lastRevision)
+    {
+        RequireOwner();
         if(closed||serving||sequence.CurrentPhase!=""||before==null||tryOnce==null||after==null)
             throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_HOST_STATE");
         try {
@@ -4325,11 +4367,14 @@ internal sealed class ViaImmediatePreparedListener : IDisposable
                 string expected=phase==0?"BEFORE":phase==1?"TRY_ONCE":"AFTER";
                 ServeNext((connection,guard)=>{
                     var request=connection.Request;
-                    if(request.Phase!=expected||stop.WaitOne(0)||!scopeCurrent()||!connection.PeerStillMatches())
-                        throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_DISPATCH_SCOPE");
-                    byte[] frame=(phase==0?before:phase==1?tryOnce:after)(guard,request);
-                    if(frame==null||stop.WaitOne(0)||!scopeCurrent()||!connection.PeerStillMatches())
-                        throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_DISPATCH_SCOPE");
+                    byte[] frame;
+                    using(var live=new ViaImmediateDispatchScope(stop,()=>!closed&&scopeCurrent(),connection.PeerStillMatches)) {
+                        if(request.Phase!=expected||!live.IsCurrent())
+                            throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_DISPATCH_SCOPE");
+                        frame=(phase==0?before:phase==1?tryOnce:after)(guard,request,live.IsCurrent);
+                        if(frame==null||!live.IsCurrent())
+                            throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_DISPATCH_SCOPE");
+                    }
                     connection.Deliver(frame,receiptX,receiptY,attestationX,attestationY,lastRevision);
                 });
             }
