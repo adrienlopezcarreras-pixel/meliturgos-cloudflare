@@ -1184,3 +1184,37 @@ test('oversized ordinary local planning retains exact mission and marked Unicode
  for(const scoped of [{...code,local_focus:{}},{...code,repair_scope:{}},{...code,files:code.files.map(f=>({...f,startLine:1,endLine:180}))}])assert.throws(()=>createMax2LocalPlanningMessages(job,bridge,scoped),{code:'MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE'});
  assert.throws(()=>createMax2LocalPlanningMessages({...job,goal:'x'.repeat(2000)},bridge,code),{code:'MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE'});
 });
+
+
+test('local proof-recipe overflow retains exact objective and explicit partial source evidence',async()=>{
+ const {proofRecipeRoadmapItem}=await import('../src/roadmap/proof-recipe-contracts.js');
+ const {roadmapCodeMissionGoal}=await import('../src/evolution/roadmap-code-missions.js');
+ const item=proofRecipeRoadmapItem({id:'MEL-AUG-01',title:'.augmentio fan-out parallel',priority:'P0'});
+ assert.ok(item);
+ const job={goal:roadmapCodeMissionGoal(item),optional_context:{roadmap_id:item.id},result_json:{}};
+ const bridge={review:{feedback:'Exercise the real behavior and negative cases.'}};
+ const files=[...item.code_paths,...item.test_paths,'src/evolution/autonomy-runtime.js'].map((path,i)=>({path,sha:String(i+1).repeat(40),excerpt:('source'+i+' exact code prefix \u{1f600}\n').repeat(170)}));
+ const code={branch:'candidate/mel-clean-autonomy',candidate_sha:HEAD_SHA,files};
+ const original=structuredClone(code);
+ const msg=createMax2LocalPlanningMessages(job,bridge,code)[0].content;
+ assert.ok(new TextEncoder().encode(msg).length<=1900);
+ assert.ok(msg.includes(job.goal)&&msg.includes(bridge.review.feedback)&&msg.includes(HEAD_SHA)&&msg.includes(item.id));
+ assert.ok(msg.includes(files[0].path+' @ '+files[0].sha));
+ assert.ok(msg.includes(files[0].excerpt.slice(0,6)));
+ for(const section of ['FICHIERS:','CHANGEMENTS:','REUTILISATION:','TESTS:','RISQUES:','ROLLBACK:','CRITERES_DE_FIN:','LIVE_CHECKS:'])assert.ok(msg.includes(section),section);
+ assert.deepEqual(code,original);
+ assert.ok(!msg.includes('\uFFFD'));
+ for(const scoped of [{...code,local_focus:{}},{...code,repair_scope:{}},{...code,files:files.map(f=>({...f,startLine:1,endLine:170}))}])assert.throws(()=>createMax2LocalPlanningMessages(job,bridge,scoped),{code:'MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE'});
+});
+test('compact overflow marks omitted source rows and keeps mandatory restrictions',()=>{
+ const job={goal:'Exact objective '+ 'a'.repeat(1000),optional_context:{roadmap_id:'TEST-LONG'},result_json:{verify_existing_rejection:{repair_required:true}}};
+ const bridge={review:{feedback:'Retain the complete objective and tests.'}};
+ const code={branch:'candidate/mel-clean-autonomy',candidate_sha:HEAD_SHA,files:Array.from({length:5},(_,i)=>({path:'src/'+String(i)+'-'+('long-path-'.repeat(8))+'.js',sha:String(i+1).repeat(40),excerpt:'const actual = true;\n'.repeat(120)}))};
+ const msg=createMax2LocalPlanningMessages(job,bridge,code)[0].content;
+ assert.ok(new TextEncoder().encode(msg).length<=1900);
+ assert.ok(msg.includes(job.goal)&&msg.includes(bridge.review.feedback)&&msg.includes(HEAD_SHA));
+ assert.match(msg,/other inspected files omitted from prompt/);
+ assert.match(msg,/VERIFY_EXISTING forbidden: previous proof rejected/);
+ assert.ok(msg.includes(code.files[0].path+' @ '+code.files[0].sha));
+ assert.throws(()=>createMax2LocalPlanningMessages({...job,goal:'x'.repeat(2000)},bridge,code),{code:'MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE'});
+});
