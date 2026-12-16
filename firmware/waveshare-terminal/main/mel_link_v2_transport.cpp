@@ -60,7 +60,21 @@ static SemaphoreHandle_t g_response_done = nullptr;
 static SemaphoreHandle_t g_credit_sem = nullptr;
 static SemaphoreHandle_t g_media_config_sem = nullptr;
 static SemaphoreHandle_t g_media_config_mutex = nullptr;
+// The request mutex serializes callers; the critical section protects the
+// small response snapshot shared by the GATT callback and request task.
+static portMUX_TYPE g_media_config_lock = portMUX_INITIALIZER_UNLOCKED;
+static uint16_t g_media_config_stream = 0;
+static bool g_media_config_received = false;
 static MelLinkV2MediaConfig g_media_config = {};
+
+static void invalidate_media_config() {
+    portENTER_CRITICAL(&g_media_config_lock);
+    g_media_config_stream = 0;
+    g_media_config_received = false;
+    memset(&g_media_config, 0, sizeof(g_media_config));
+    portEXIT_CRITICAL(&g_media_config_lock);
+    if (g_media_config_sem) xSemaphoreGive(g_media_config_sem);
+}
 static ActiveExchange g_active;
 
 static std::string json_string(cJSON *root) {
@@ -191,6 +205,8 @@ static void rx_frame(const uint8_t *frame, size_t len, void *ctx) {
     if (header.type == MEL_LINK_V2_SESSION && header.stream_id == 0) {
         // Every SESSION attempt revokes the prior phase opt-in and replay state.
         revoke_phase_session();
+        g_session_ready.store(false);
+        invalidate_media_config();
         const bool clock_ok = apply_android_session_clock(payload, header.payload_len);
         if (!clock_ok || !mel_link_v2_server_ready()) {
             g_session_ready.store(false);
@@ -251,6 +267,15 @@ static void rx_frame(const uint8_t *frame, size_t len, void *ctx) {
             ESP_LOGW(TAG, "MEDIA_CONFIG rejected: Android V2 session not verified");
             return;
         }
+        // A response must belong to the current request, never a delayed or unsolicited frame.
+        portENTER_CRITICAL(&g_media_config_lock);
+        const bool expected = header.stream_id != 0 && header.stream_id == g_media_config_stream &&
+                              header.seq == 0 && !g_media_config_received;
+        portEXIT_CRITICAL(&g_media_config_lock);
+        if (!expected) {
+            ESP_LOGW(TAG, "MEDIA_CONFIG rejected: no matching request");
+            return;
+        }
         // MEDIA_CONFIG is session-scoped: bound input, reject embedded NULs
         // and trailing JSON before parsing credentials into persistent state.
         if (!payload || header.payload_len == 0 || header.payload_len > 512 ||
@@ -276,14 +301,24 @@ static void rx_frame(const uint8_t *frame, size_t len, void *ctx) {
             cJSON_IsString(token) && token->valuestring &&
             strlen(token->valuestring) >= 16 && strlen(token->valuestring) <= 96;
         if (valid) {
-            memset(&g_media_config, 0, sizeof(g_media_config));
-            strlcpy(g_media_config.ssid, ssid->valuestring, sizeof(g_media_config.ssid));
-            strlcpy(g_media_config.password, pass->valuestring, sizeof(g_media_config.password));
-            strlcpy(g_media_config.token, token->valuestring, sizeof(g_media_config.token));
-            g_media_config.port = (uint16_t)port->valueint;
-            if (g_media_config_sem) xSemaphoreGive(g_media_config_sem);
-            ESP_LOGI(TAG, "Android media channel config received ssid=%s port=%u",
-                     g_media_config.ssid, (unsigned)g_media_config.port);
+            MelLinkV2MediaConfig candidate = {};
+            strlcpy(candidate.ssid, ssid->valuestring, sizeof(candidate.ssid));
+            strlcpy(candidate.password, pass->valuestring, sizeof(candidate.password));
+            strlcpy(candidate.token, token->valuestring, sizeof(candidate.token));
+            candidate.port = (uint16_t)port->valueint;
+            portENTER_CRITICAL(&g_media_config_lock);
+            const bool accepted = g_session_ready.load() &&
+                                  header.stream_id == g_media_config_stream &&
+                                  !g_media_config_received;
+            if (accepted) {
+                g_media_config = candidate;
+                g_media_config_received = true;
+            }
+            portEXIT_CRITICAL(&g_media_config_lock);
+            if (accepted) {
+                if (g_media_config_sem) xSemaphoreGive(g_media_config_sem);
+                ESP_LOGI(TAG, "Android media channel config received");
+            }
         } else {
             ESP_LOGW(TAG, "Android media channel config rejected");
         }
@@ -472,6 +507,7 @@ static void state_changed(bool ready, void *ctx) {
         revoke_phase_session();
         g_session_ready.store(false);
         g_session_ack_pending.store(false);
+        invalidate_media_config();
     }
 }
 
@@ -561,11 +597,16 @@ bool mel_link_v2_transport_request_media_config(
     }
 
     drain_semaphore(g_media_config_sem);
-    memset(&g_media_config, 0, sizeof(g_media_config));
     uint16_t stream_id = g_next_stream.fetch_add(1);
     if (stream_id == 0) stream_id = g_next_stream.fetch_add(1);
+    portENTER_CRITICAL(&g_media_config_lock);
+    const bool session_ready = g_session_ready.load() && g_server_ready.load();
+    g_media_config_stream = session_ready ? stream_id : 0;
+    g_media_config_received = false;
+    memset(&g_media_config, 0, sizeof(g_media_config));
+    portEXIT_CRITICAL(&g_media_config_lock);
 
-    const bool sent = send_v2(
+    const bool sent = session_ready && send_v2(
         MEL_LINK_V2_MEDIA_CONFIG_REQUEST,
         stream_id,
         0,
@@ -573,18 +614,21 @@ bool mel_link_v2_transport_request_media_config(
         0,
         true
     );
-    const bool ready =
-        sent &&
+    const bool signaled = sent &&
         xSemaphoreTake(
             g_media_config_sem,
             pdMS_TO_TICKS(timeout_ms ? timeout_ms : 15000)
-        ) == pdTRUE &&
-        g_media_config.ssid[0] &&
-        g_media_config.password[0] &&
-        g_media_config.token[0] &&
-        g_media_config.port > 0;
-
+        ) == pdTRUE;
+    portENTER_CRITICAL(&g_media_config_lock);
+    const bool ready = signaled && g_session_ready.load() && g_server_ready.load() &&
+        g_media_config_stream == stream_id && g_media_config_received &&
+        g_media_config.ssid[0] && g_media_config.password[0] &&
+        g_media_config.token[0] && g_media_config.port > 0;
     if (ready) *out = g_media_config;
+    g_media_config_stream = 0;
+    g_media_config_received = false;
+    memset(&g_media_config, 0, sizeof(g_media_config));
+    portEXIT_CRITICAL(&g_media_config_lock);
     xSemaphoreGive(g_media_config_mutex);
     return ready;
 }
