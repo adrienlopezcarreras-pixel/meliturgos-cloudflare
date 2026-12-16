@@ -1238,11 +1238,39 @@ internal static class ViaLocalActionJournalSmoke
         Console.WriteLine("PASS OWNER_CONSENT_REVOKE_AND_CORRUPTION_FAIL_CLOSED");
         Console.WriteLine("PASS OWNER_CONSENT_DURABLE_REOPEN_AND_SINGLE_USE");
     }
+    static void RunPreparationRequestCodec()
+    {
+        string proto=ViaLocalImmediatePreparationRequestV2.Protocol;
+        string wire=String.Join("|",new[]{proto,H('1'),H('2'),H('3'),H('4'),H('5'),H('6'),H('7'),H('8'),H('9'),"71","1","134000000000000030","9"})+"\n";
+        Func<string,ViaLocalImmediatePreparationRequestV2> parse=w=>ViaLocalImmediatePreparationRequestV2.ParseFrame(Encoding.ASCII.GetBytes(w));
+        var request=parse(wire);
+        Check(request.Challenge==H('1')&&request.PID==71&&request.Session==1&&request.Creation==134000000000000030L&&request.LastRevision==9,"PREP_REQUEST_GO_VECTOR");
+        request.RequireAuthenticatedPeer(71,1,134000000000000030L,H('7'),H('8'),H('9'));
+        request.RequireIntent(H('2'),H('3'),H('4'),H('5'),H('6'),9);
+        Check(true,"PREP_REQUEST_EXACT_BINDING");
+        string[] invalid={wire.Replace(proto,ViaLocalImmediatePreparationV2.Protocol),wire.Replace(H('1'),H('0')),wire.Replace(H('1'),H('A')),
+            wire.Replace("|71|","|071|"),wire.Replace("|1|134","|0|134"),wire.Replace("|71|","|4294967296|"),
+            wire.Replace("|9\n","|-1\n"),wire.TrimEnd((char)10)+new string(new[]{(char)13,(char)10}),wire.TrimEnd('\n')+"|x\n",wire+wire,
+            wire.TrimEnd('\n'),wire.Replace(H('9'),H('8')),wire.Replace(H('1'),H('1')+"\0")};
+        for(int i=0;i<invalid.Length;i++){string bad=invalid[i];Reject(()=>parse(bad),"PREP_REQUEST_INVALID_"+i);}
+        Reject(()=>request.RequireAuthenticatedPeer(72,1,134000000000000030L,H('7'),H('8'),H('9')),"PREP_REQUEST_WRONG_PID");
+        Reject(()=>request.RequireAuthenticatedPeer(71,2,134000000000000030L,H('7'),H('8'),H('9')),"PREP_REQUEST_WRONG_SESSION");
+        Reject(()=>request.RequireAuthenticatedPeer(71,1,134000000000000031L,H('7'),H('8'),H('9')),"PREP_REQUEST_WRONG_CREATION");
+        Reject(()=>request.RequireAuthenticatedPeer(71,1,134000000000000030L,H('a'),H('8'),H('9')),"PREP_REQUEST_WRONG_CLIENT");
+        Reject(()=>request.RequireAuthenticatedPeer(71,1,134000000000000030L,H('7'),H('a'),H('9')),"PREP_REQUEST_WRONG_NATIVE");
+        Reject(()=>request.RequireAuthenticatedPeer(71,1,134000000000000030L,H('7'),H('8'),H('a')),"PREP_REQUEST_WRONG_ENGINE");
+        Reject(()=>request.RequireIntent(H('2'),H('3'),H('a'),H('5'),H('6'),9),"PREP_REQUEST_WRONG_TARGET");
+        Reject(()=>request.RequireIntent(H('2'),H('3'),H('4'),H('a'),H('6'),9),"PREP_REQUEST_WRONG_OWNER");
+        Reject(()=>request.RequireIntent(H('2'),H('3'),H('4'),H('5'),H('a'),9),"PREP_REQUEST_WRONG_DEVICE");
+        Reject(()=>request.RequireIntent(H('2'),H('3'),H('4'),H('5'),H('6'),8),"PREP_REQUEST_WRONG_REVISION");
+        Check(parse(wire.Replace("|9\n","|0\n")).LastRevision==0,"PREP_REQUEST_ZERO_BASELINE");
+    }
     public static int Main()
     {
         string root=Path.Combine(Path.GetTempPath(),"VIA-journal-fixture-"+Guid.NewGuid().ToString("N"));
         try {
             Directory.CreateDirectory(root);
+            RunPreparationRequestCodec();
             RunImmediateActionSequenceGuard();
             RunImmediateActionReceiptEncoder();
             RunImmediateActionAttestationV2();

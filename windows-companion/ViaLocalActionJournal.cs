@@ -1475,6 +1475,57 @@ internal static class ViaLocalOnDemandActivation
 // Canonical preparation handoff, distinct from READY and terminal evidence.
 // This codec neither authorizes an action nor opens an endpoint. Only an
 // authenticated local host with the original retained lane may call it.
+// Request codec only; parsing never establishes identity or permission.
+internal sealed class ViaLocalImmediatePreparationRequestV2
+{
+    internal const string Protocol="via.companion.local-action.immediate-preparation-request.v2";
+    internal const int MaxFrame=1024;
+    internal readonly string Challenge,Action,Payload,Target,Owner,Device,Client,Native,Engine;
+    internal readonly int PID,Session;
+    internal readonly long Creation,LastRevision;
+    static bool H(string s)
+    {
+        if(s==null||s.Length!=64)return false;
+        bool nonzero=false;
+        foreach(char ch in s){if(!((ch>='0'&&ch<='9')||(ch>='a'&&ch<='f')))return false;nonzero|=ch!='0';}
+        return nonzero;
+    }
+    static long N(string s,long min,long max)
+    {
+        long n;
+        if(!Int64.TryParse(s,NumberStyles.None,CultureInfo.InvariantCulture,out n)||n<min||n>max||
+           s!=n.ToString(CultureInfo.InvariantCulture))throw new InvalidDataException("IMMEDIATE_PREPARATION_REQUEST_NUMBER");
+        return n;
+    }
+    ViaLocalImmediatePreparationRequestV2(string[] f)
+    {
+        Challenge=f[1];Action=f[2];Payload=f[3];Target=f[4];Owner=f[5];Device=f[6];Client=f[7];Native=f[8];Engine=f[9];
+        PID=(int)N(f[10],1,Int32.MaxValue);Session=(int)N(f[11],1,Int32.MaxValue);
+        Creation=N(f[12],1,Int64.MaxValue);LastRevision=N(f[13],0,Int64.MaxValue-1);
+    }
+    internal static ViaLocalImmediatePreparationRequestV2 ParseFrame(byte[] frame)
+    {
+        if(frame==null||frame.Length==0||frame.Length>MaxFrame||frame[frame.Length-1]!=10)
+            throw new InvalidDataException("IMMEDIATE_PREPARATION_REQUEST_FRAME");
+        for(int i=0;i<frame.Length-1;i++)if(frame[i]<33||frame[i]>126)
+            throw new InvalidDataException("IMMEDIATE_PREPARATION_REQUEST_ASCII");
+        var f=Encoding.ASCII.GetString(frame,0,frame.Length-1).Split('|');
+        if(f.Length!=14||f[0]!=Protocol||f[8]==f[9])throw new InvalidDataException("IMMEDIATE_PREPARATION_REQUEST_SHAPE");
+        for(int i=1;i<=9;i++)if(!H(f[i]))throw new InvalidDataException("IMMEDIATE_PREPARATION_REQUEST_HASH");
+        return new ViaLocalImmediatePreparationRequestV2(f);
+    }
+    // Only the native host's independently established values may be used.
+    internal void RequireAuthenticatedPeer(int pid,int session,long creation,string client,string native,string engine)
+    {
+        if(PID!=pid||Session!=session||Creation!=creation||Client!=client||Native!=native||Engine!=engine)
+            throw new InvalidOperationException("IMMEDIATE_PREPARATION_REQUEST_PEER");
+    }
+    internal void RequireIntent(string action,string payload,string target,string owner,string device,long lastRevision)
+    {
+        if(Action!=action||Payload!=payload||Target!=target||Owner!=owner||Device!=device||LastRevision!=lastRevision)
+            throw new InvalidOperationException("IMMEDIATE_PREPARATION_REQUEST_INTENT");
+    }
+}
 internal static class ViaLocalImmediatePreparationV2
 {
     internal const string Protocol="via.companion.local-action.immediate-preparation.v2";
