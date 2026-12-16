@@ -4380,6 +4380,22 @@ internal sealed class ViaImmediatePreparedListener : IDisposable
             }
         } finally {closed=true;}
     }
+    // The Go client pins the real native EXE, not a PowerShell process
+    // that happens to load the Companion assembly. Fail before opening
+    // the public action pipe if the runtime host is not that EXE.
+    internal static void RequireNativeListenerHost(string expectedSid,int expectedSession,string expectedHash)
+    {
+        if(!Object.ReferenceEquals(System.Reflection.Assembly.GetEntryAssembly(),
+            typeof(ViaImmediatePreparedListener).Assembly))
+            throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_NATIVE_HOST_REQUIRED");
+        using(var current=Process.GetCurrentProcess()) {
+            if(!Environment.UserInteractive||current.SessionId<=0||
+                current.SessionId!=expectedSession||
+                ViaLocalStatusIpc.ProcessSid(current)!=expectedSid||
+                ViaLocalStatusIpc.BinaryHash(current.MainModule.FileName)!=expectedHash)
+                throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_NATIVE_HOST_BINDING");
+        }
+    }
     internal void ServeNext(Action<ViaImmediateAuthenticatedConnection,ViaLocalImmediateActionSequenceGuard> dispatch)
     {
         RequireOwner();
@@ -4389,6 +4405,7 @@ internal sealed class ViaImmediatePreparedListener : IDisposable
         try {
             if(stop.WaitOne(0)||!scopeCurrent())
                 throw new InvalidOperationException("IMMEDIATE_V2_LISTENER_SCOPE");
+            RequireNativeListenerHost(sid,session,native);
             string prefix=@"\\.\pipe\";
             string fullName=ViaLocalImmediateActionRequestV2.PipeName;
             if(!fullName.StartsWith(prefix,StringComparison.Ordinal))
