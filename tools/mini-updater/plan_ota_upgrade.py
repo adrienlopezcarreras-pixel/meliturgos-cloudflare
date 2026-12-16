@@ -157,6 +157,75 @@ def prepare_material(partitions, otadata, previous_image, firmware, expected_sha
     }
 
 
+def assess_remote_recovery(plan: dict, preflight_dir: Path, recovery_dir: Path) -> dict:
+    """Check remote recovery preparation against actual readback and pinned backup bytes.
+
+    This is not a trusted execution receipt or permission to write. A working USB
+    bootloader read does not prove that the previous application can be restored.
+    """
+    live = json.loads(read_limited(preflight_dir / "preflight.json", 131072).decode("utf-8"))
+    manifest = json.loads(read_limited(recovery_dir / "recovery-manifest.json", 131072).decode("utf-8"))
+    if (live.get("schema") != "mel-mini-live-readonly-preflight/v2"
+            or live.get("read_only") is not True or live.get("flash_performed") is not False
+            or live.get("flash_allowed") is not False or live.get("error")
+            or live.get("partition_valid") is not True or live.get("ota_metadata_unambiguous") is not True):
+        raise ValueError("MINI_REMOTE_PREFLIGHT_INVALID")
+    if manifest.get("schema") != "mel.mini.recovery-preparation/v1":
+        raise ValueError("MINI_REMOTE_RECOVERY_MANIFEST_INVALID")
+    if (not plan.get("full_flash_backup_sha256")
+            or manifest.get("backup_sha256") != plan["full_flash_backup_sha256"]
+            or manifest.get("candidate_sha256") != plan["candidate_firmware_sha256"]
+            or live.get("candidate", {}).get("sha256") != plan["candidate_firmware_sha256"]):
+        raise ValueError("MINI_REMOTE_RECOVERY_DIGEST_MISMATCH")
+    parts = read_limited(preflight_dir / "partitions-0x8000.bin", 4096)
+    ota = read_limited(preflight_dir / "otadata.bin", 8192)
+    if (len(parts) != 4096 or len(ota) != 8192
+            or sha256(parts) != plan["partition_table_sha256"]
+            or sha256(ota) != plan["otadata_sha256"]):
+        raise ValueError("MINI_REMOTE_LIVE_READBACK_CHANGED")
+    for key in ("chip_id", "flash_id", "partition_readback", "ota_readback"):
+        if live.get(key, {}).get("exit_code") != 0:
+            raise ValueError("MINI_REMOTE_USB_PROBE_FAILED:" + key)
+    if (live["partition_readback"].get("sha256") != sha256(parts)
+            or live["ota_readback"].get("sha256") != sha256(ota)
+            or live.get("ota_slot_from_metadata") != plan["current_slot_from_metadata"]
+            or inspect_ota(parts, ota)["selected_boot_slot_from_otadata"] != plan["current_slot_from_metadata"]):
+        raise ValueError("MINI_REMOTE_LIVE_READBACK_CHANGED")
+    material = {}
+    for name in ("partitions.bin", "otadata.bin", "ota_0.bin", "ota0-recovery-app.bin"):
+        data = read_limited(recovery_dir / name, MAX_APP_BYTES)
+        claim = manifest.get("files", {}).get(name, {})
+        if claim.get("bytes") != len(data) or claim.get("sha256") != sha256(data):
+            raise ValueError("MINI_REMOTE_RECOVERY_FILE_MISMATCH:" + name)
+        material[name] = data
+    previous = material["ota_0.bin"]
+    app = material["ota0-recovery-app.bin"]
+    if (material["partitions.bin"] != parts or material["otadata.bin"] != ota
+            or len(previous) != plan["existing_backup_size_bytes"]
+            or sha256(previous) != plan["existing_backup_sha256"]
+            or not previous.startswith(app)
+            or any(byte != 0xff for byte in previous[len(app):])):
+        raise ValueError("MINI_REMOTE_RECOVERY_NOT_BOUND_TO_BACKUP")
+    image = inspect_image_bytes(app, filename="ota0-recovery-app.bin")
+    if (image.get("chip_id") != 9 or image.get("size_bytes") != len(app)
+            or image.get("checksum_valid") is not True
+            or image.get("embedded_sha256_valid") is not True):
+        raise ValueError("MINI_REMOTE_RECOVERY_APP_INVALID")
+    return {
+        **plan,
+        "recovery_mode": "remote_usb",
+        "physical_operator_required": False,
+        "remote_usb_readback_matches_backup": True,
+        "remote_recovery_material_verified": True,
+        "remote_restore_exercised": False,
+        "remote_write_authorization_verified": False,
+        "remote_power_and_reconnect_verified": False,
+        "flash_allowed": False,
+        "flash_performed": False,
+        "next_required_proof": "LIVE_SECURITY_RUNNING_SLOT_REMOTE_POWER_AUTHORIZATION_AND_RESTORE",
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -165,8 +234,14 @@ def main() -> int:
     parser.add_argument("--expected-backup-sha256")
     parser.add_argument("--firmware", type=Path, required=True)
     parser.add_argument("--expected-sha256", required=True)
+    parser.add_argument("--remote-preflight-dir", type=Path)
+    parser.add_argument("--remote-recovery-dir", type=Path)
     args = parser.parse_args()
     try:
+        if bool(args.remote_preflight_dir) != bool(args.remote_recovery_dir):
+            raise ValueError("MINI_REMOTE_RECOVERY_BOTH_DIRECTORIES_REQUIRED")
+        if args.remote_preflight_dir and args.full_backup is None:
+            raise ValueError("MINI_REMOTE_RECOVERY_FULL_BACKUP_REQUIRED")
         if args.full_backup is not None:
             if not args.expected_backup_sha256:
                 raise ValueError("MINI_EXPECTED_BACKUP_SHA256_REQUIRED")
@@ -175,7 +250,9 @@ def main() -> int:
             if args.expected_backup_sha256 is not None:
                 raise ValueError("MINI_FULL_BACKUP_REQUIRED_FOR_SHA256")
             result = prepare(args.backup_dir, args.firmware, args.expected_sha256)
-    except (ValueError, OSError, KeyError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        if args.remote_preflight_dir:
+            result = assess_remote_recovery(result, args.remote_preflight_dir, args.remote_recovery_dir)
+    except (ValueError, OSError, KeyError, TypeError, AttributeError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         print(json.dumps({"status": "FAIL_CLOSED", "reason": str(exc),
                           "flash_allowed": False, "flash_performed": False}), file=sys.stderr)
         return 2
