@@ -7221,6 +7221,20 @@ function Get-ViaLocalImmediateAfterAttestation($Prepared,$NativeSequence,$Native
   return ,$frame
 }
 
+# Fail closed on local STOP/HALT or revoked local access, including changes
+# while the independently authenticated host predicate is running.
+function Test-ViaLocalImmediateBridgeScope([Threading.WaitHandle]$Stop,[Func[bool]]$ScopeCurrent) {
+  try {
+    if ($null -eq $Stop -or $null -eq $ScopeCurrent -or $Headless -or -not [Environment]::UserInteractive -or
+        [Threading.Thread]::CurrentThread.ApartmentState -ne [Threading.ApartmentState]::STA -or
+        $script:MelExitRequested -or $script:LocalStatusRemoteHalted -ne $false -or $Stop.WaitOne(0)) { return $false }
+    Assert-LocalRemoteAccess
+    if (-not $ScopeCurrent.Invoke()) { return $false }
+    Assert-LocalRemoteAccess
+    return (-not $script:MelExitRequested -and $script:LocalStatusRemoteHalted -eq $false -and -not $Stop.WaitOne(0))
+  } catch { return $false }
+}
+
 # Internal same-thread bridge for the independently authenticated attended
 # host. Receives its already-open protected producer journal, retained lane,
 # approved pins, owner SID and live STOP/scope. Never exposed as an engine
@@ -7237,11 +7251,8 @@ function Invoke-ViaLocalImmediatePreparedSequence($RetainedLane,$NativeJournal,
   try {
     if ($null -eq $NativeJournal -or $NativeJournal.GetType().FullName -cne 'ViaLocalActionJournal' -or
         $null -eq $Stop -or $null -eq $ScopeCurrent -or $ConsentRevision -le 0 -or $LastJournalRevision -lt 0 -or
-        $Headless -or -not [Environment]::UserInteractive -or
-        [Threading.Thread]::CurrentThread.ApartmentState -ne [Threading.ApartmentState]::STA -or
-        $script:MelExitRequested -or $script:LocalStatusRemoteHalted -ne $false -or
-        $Stop.WaitOne(0) -or -not $ScopeCurrent.Invoke()) { throw 'VIA_IMMEDIATE_BRIDGE_SCOPE' }
-    Assert-LocalRemoteAccess
+        -not (Test-ViaLocalImmediateBridgeScope $Stop $ScopeCurrent)) { throw 'VIA_IMMEDIATE_BRIDGE_SCOPE' }
+    $retainedScope=[Func[bool]]{ Test-ViaLocalImmediateBridgeScope $Stop $ScopeCurrent }
     $state=Get-ViaLocalPreflightState $NativeNonce
     $bound=Get-ViaLocalImmediateActivationBinding $state.binding.fields $NativeNonce
     if ($bound.context_sha256 -cne $ExpectedContextHash -or
@@ -7284,10 +7295,10 @@ function Invoke-ViaLocalImmediatePreparedSequence($RetainedLane,$NativeJournal,
     $null=Get-ViaLocalImmediatePreparedLane $RetainedLane $NativeNonce $ExpectedContextHash
     $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     if ($now -lt [long]$bound.fields.observed_unix_ms -or $now -ge [long]$bound.fields.valid_until_unix_ms -or
-        $Stop.WaitOne(0) -or -not $ScopeCurrent.Invoke()) { throw 'VIA_IMMEDIATE_BRIDGE_EXPIRED' }
+        -not $retainedScope.Invoke()) { throw 'VIA_IMMEDIATE_BRIDGE_EXPIRED' }
     $createArgs=New-Object 'object[]' 12
     $createArgs[0]=[string[]]@($bound.fields.Values);$createArgs[1]=$NativeNonce;$createArgs[2]=$ConsentRevision
-    $createArgs[3]=$Stop;$createArgs[4]=$ScopeCurrent;$createArgs[5]=$OwnerSid;$createArgs[6]=[int]$bound.fields.session
+    $createArgs[3]=$Stop;$createArgs[4]=$retainedScope;$createArgs[5]=$OwnerSid;$createArgs[6]=[int]$bound.fields.session
     $createArgs[7]=$ApprovedClientHash;$createArgs[8]=$ApprovedNativeHash;$createArgs[9]=$ApprovedEngineHash
     $createArgs[10]=[IO.Path]::GetFullPath($script:ResultJournal+'.lane-lock');$createArgs[11]=$RetainedLane.lease
     for ($i=0;$i -lt $createArgs.Length;$i++) { $createArgs[$i]=$createArgs[$i].PSObject.BaseObject }
