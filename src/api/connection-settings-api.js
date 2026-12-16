@@ -382,6 +382,12 @@ async function testOAuthConnector(env, provider, connectorId, contextOwner, sign
     const error = new Error('CONNECTION_TOKEN_NOT_AVAILABLE');
     error.code = 'CONNECTION_TOKEN_NOT_AVAILABLE';
     error.status = 409;
+    // Do not guess which account or token is present. A missing usable token
+    // needs either application configuration or owner-scoped OAuth consent.
+    const cfg = appKey(provider);
+    const configured = Boolean(clean(resolved[cfg.clientIdEnv], 1000) && clean(resolved[cfg.clientSecretEnv], 2000));
+    const label = provider.toUpperCase();
+    error.action_required = configured ? 'RECONNECT_' + label : 'CONFIGURE_' + label + '_OAUTH_APP';
     throw error;
   }
   const response = await fetch(url, {
