@@ -429,6 +429,45 @@ internal static class ViaLocalStatusIpcSmoke
             reject(digest(),"IMMEDIATE_ENGINE_SOURCE_MISSING");
             File.WriteAllText(path,source+"\nfunction Broken {");
             reject(digest(),"IMMEDIATE_ENGINE_SOURCE_PARSE");
+            // The runspace must retain the native STA thread and never run
+            // either the script startup or the individual function bodies.
+            string inert="throw 'STARTUP_MUST_NOT_EXECUTE'\n"+
+                String.Join("\n",names.Select(n=>"function "+n+"([string]$x='fixture') { throw 'BODY_MUST_NOT_EXECUTE' }"));
+            File.WriteAllText(path,inert,new UTF8Encoding(true));
+            string approved=digest();
+            Exception staFailure=null;
+            var sta=new Thread(()=>{
+                try {
+                    var host=new ViaImmediateNativeEngineRunspace(path,approved);
+                    try {
+                        Check(host.IsInitializedOnOwnerThread,"IMMEDIATE_ENGINE_RUNSPACE_OWNER");
+                        bool refused=false,wrongThread=false;
+                        var other=new Thread(()=>{
+                            wrongThread=!host.IsInitializedOnOwnerThread;
+                            try {host.Dispose();}
+                            catch(InvalidOperationException ex) {refused=ex.Message=="IMMEDIATE_ENGINE_RUNSPACE_THREAD";}
+                        });
+                        other.Start();
+                        Check(other.Join(5000)&&refused&&wrongThread&&host.IsInitializedOnOwnerThread,
+                            "IMMEDIATE_ENGINE_RUNSPACE_FOREIGN_THREAD");
+                    } finally {host.Dispose();}
+                    host.Dispose();
+                    Check(!host.IsInitializedOnOwnerThread,"IMMEDIATE_ENGINE_RUNSPACE_CLOSED");
+                } catch(Exception ex) {staFailure=ex;}
+            });
+            sta.SetApartmentState(ApartmentState.STA);
+            sta.Start();
+            Check(sta.Join(30000),"IMMEDIATE_ENGINE_RUNSPACE_TIMEOUT");
+            if(staFailure!=null)throw new Exception("IMMEDIATE_ENGINE_RUNSPACE_INIT",staFailure);
+            bool mtaRefused=false;
+            var mta=new Thread(()=>{
+                try {using(var ignored=new ViaImmediateNativeEngineRunspace(path,approved)){}}
+                catch(InvalidOperationException ex) {mtaRefused=ex.Message=="IMMEDIATE_ENGINE_RUNSPACE_STA";}
+            });
+            mta.SetApartmentState(ApartmentState.MTA);
+            mta.Start();
+            Check(mta.Join(5000)&&mtaRefused,"IMMEDIATE_ENGINE_RUNSPACE_MTA_REFUSED");
+            Console.WriteLine("PASS IMMEDIATE_NATIVE_RUNSPACE_INIT");
             Console.WriteLine("PASS IMMEDIATE_PINNED_ENGINE_SOURCE");
         } finally {Directory.Delete(root,true);}
     }
