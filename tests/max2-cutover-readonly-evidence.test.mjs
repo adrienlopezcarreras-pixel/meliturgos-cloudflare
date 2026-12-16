@@ -131,6 +131,35 @@ test('read-only report validates bridge handoff shape but never exposes the stor
  assert.match(p.active_mission.handoff_payload_digest,/^[a-f0-9]{64}$/);
  assert.equal(p.rows_written,0);assert.equal(p.activation_authorized,false);
  assert.doesNotMatch(JSON.stringify(p),/PRIVATE_GOAL|PRIVATE_PLAN_TEXT|PRIVATE_BRIDGE_TEXT|PRIVATE_SOURCE_TEXT|goal|result_json|files_json|tests_json/);
+ // The same verified handoff can be eligible for a LOCAL_ONLY preflight even
+ // with zero remaining Cloudflare budget; this is not a local execution proof.
+ for(const opts of [{budgetRow:{day:'2026-12-05',neurons:9000,calls:9,refused:5}},{budgetState:'SCHEMA_ABSENT'}]){
+  const q=await readMax2CutoverEvidence({...base,fetchImpl:transport({activeMissionRows,...opts})});
+  assert.equal(q.ok,true);
+  assert.equal(q.policy_views.cloud.cloud_budget_applicable,true);
+  assert.equal(q.policy_views.cloud.admission_preflight.kind,'WAIT');
+  assert.deepEqual(q.policy_views.cloud.blockers,q.blockers);
+  assert.equal(q.policy_views.local_only.cloud_budget_applicable,false);
+  assert.deepEqual(q.policy_views.local_only.blockers,[]);
+  assert.equal(q.policy_views.local_only.local_runtime_verified,false);
+  const local=q.policy_views.local_only.admission_preflight;
+  assert.equal(local.kind,'MAX2_ADMISSION_PREFLIGHT_VALIDATED');
+  assert.equal(local.budgetDay,null);
+  assert.equal(local.providerInvocationAllowed,false);
+  assert.equal(local.activationAuthorized,false);
+  assert.equal(local.productionReadiness,false);
+  assert.equal(q.rows_written,0);
+ }
+});
+test('LOCAL_ONLY diagnostic preserves non-cloud blockers even when the quota is exhausted',async()=>{
+ const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({paused:true,approvedSha:'b'.repeat(40),leaseState:'RELEASED',unresolvedCount:1,budgetRow:{day:'2026-12-05',neurons:9000,calls:9,refused:5}})});
+ assert.equal(p.ok,true);
+ assert.ok(p.policy_views.cloud.blockers.includes('BACKGROUND_NEURON_SHARE_EXHAUSTED'));
+ assert.ok(!p.policy_views.local_only.blockers.includes('BACKGROUND_NEURON_SHARE_EXHAUSTED'));
+ for(const code of ['OWNER_CONTROL_NOT_RUNNING','OWNER_EXACT_SHA_APPROVAL_UNPROVEN','AUTONOMY_RUNTIME_LEASE_NOT_ACTIVE','UNRESOLVED_TRACKED_CALLS'])assert.ok(p.policy_views.local_only.blockers.includes(code));
+ assert.equal(p.policy_views.local_only.admission_preflight.kind,'WAIT');
+ assert.equal(p.policy_views.local_only.admission_preflight.providerInvocationAllowed,false);
+ assert.equal(p.policy_views.local_only.admission_preflight.activationAuthorized,false);
 });
 test('read-only mission handoff diagnostic fails closed on malformed stored JSON without exposing it',async()=>{
  const activeMissionRows=[{id:'job-malformed',created_at:100,updated_at:120,status:'TEACHER_APPROVED',
