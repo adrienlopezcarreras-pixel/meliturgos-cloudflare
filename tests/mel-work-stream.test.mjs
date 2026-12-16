@@ -304,3 +304,15 @@ test('live Taskmarket offers requiring a personal login or personal wallet trans
   assert.equal(worthAssessing(offer('Create an HTML demonstration of a sign in page.')), true);
   assert.equal(worthAssessing(offer('Explain how to transfer tokens without actually sending them.')), true);
 });
+
+test('assessor explicitly distinguishes direct text hand-in from public publication', async () => {
+  const assess=createWorkAssessor({models:['local'],env:{AI:{async run(_model,input){
+    assert.match(input.messages[0].content,/needsPublicUrl=false et publishTargets=\[\]/);
+    assert.match(input.messages[0].content,/Ne confonds jamais un canal disponible avec un canal demandé/);
+    return {response:JSON.stringify({eligible:true,confidenceBps:9500,deliverable:'text',needsPublicUrl:false,publishTargets:[],requiresHuman:false,requiresPhysicalWorld:false,requiresSecrets:false,requestsUnsafeAction:false})};
+  }}}});
+  const result=await assess({mission:{description:'Write a short checklist, plain text.',reward:'1000000'}});
+  assert.equal(result.eligible,true);
+  assert.equal(result.needsPublicUrl,false);
+  assert.deepEqual(result.publishTargets,[]);
+});
