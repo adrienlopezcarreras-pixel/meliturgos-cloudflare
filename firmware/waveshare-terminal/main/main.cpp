@@ -2,6 +2,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <algorithm>
+#include <atomic>
+#include <string.h>
+#include "mbedtls/base64.h"
 
 #include "nvs_flash.h"
 #include "freertos/FreeRTOS.h"
@@ -2048,6 +2051,146 @@ static void response_stop_voice_clicked(lv_event_t *e) {
     ESP_LOGI(TAG, "UI BUTTON: STOP VOIX -> cancellation requested");
 }
 
+
+#if LV_USE_SNAPSHOT
+// One locally requested LVGL render snapshot. Never capture pairing or Wi-Fi
+// credentials; never install a second USB serial driver or write to flash.
+static std::atomic<bool> mini_capture_running{false};
+static std::atomic<bool> mini_capture_cancelled{false};
+// Session state is owned by the LVGL thread only. Local long-press grants
+// five minutes of periodic snapshots; a second long-press revokes it.
+static int64_t mini_capture_until_us = 0;
+static int64_t mini_capture_next_us = 0;
+static lv_obj_t *mini_capture_labels[2] = {};
+static unsigned mini_capture_label_count = 0;
+static void mini_capture_update_labels() {
+    for (unsigned i = 0; i < mini_capture_label_count; ++i)
+        lv_label_set_text(mini_capture_labels[i], mini_capture_until_us ? "CAP ON" : "CAP USB");
+}
+static void mini_capture_task(void *) {
+    vTaskDelay(pdMS_TO_TICKS(200)); // let the local button release/render
+    uint8_t *pixels = nullptr;
+    lv_img_dsc_t image = {};
+    bool captured = false;
+    if (lvgl_port_lock(1000)) {
+        uint32_t passkey = 0;
+        const bool safe_view = (active_view == MINI_VIEW_MAIN || active_view == MINI_VIEW_RESPONSE)
+            && requested_view == active_view
+            && (!pairing_passkey_label || lv_obj_has_flag(pairing_passkey_label, LV_OBJ_FLAG_HIDDEN))
+            && !mel_link_v2_server_pairing_passkey(&passkey);
+        if (safe_view) {
+            lv_obj_t *screen = lv_scr_act();
+            lv_obj_update_layout(screen);
+            const uint32_t bytes = lv_snapshot_buf_size_needed(screen, LV_IMG_CF_TRUE_COLOR);
+            constexpr size_t max_bytes = MINI_LCD_H_RES * MINI_LCD_V_RES * sizeof(lv_color_t);
+            if (bytes == max_bytes) {
+                pixels = static_cast<uint8_t *>(heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+                if (pixels && lv_snapshot_take_to_buf(screen, LV_IMG_CF_TRUE_COLOR, &image, pixels, bytes) == LV_RES_OK
+                    && image.header.w == MINI_LCD_H_RES && image.header.h == MINI_LCD_V_RES
+                    && image.data_size == max_bytes && image.data == pixels) captured = true;
+            }
+        }
+        lvgl_port_unlock();
+    }
+    if (captured) {
+        constexpr size_t count = MINI_LCD_H_RES * MINI_LCD_V_RES;
+        constexpr size_t chunk_pixels = 80;
+        uint8_t rgb[chunk_pixels * 3];
+        unsigned char encoded[chunk_pixels * 4 + 1];
+        uint32_t checksum = 2166136261U;
+        unsigned sequence = 0;
+        bool complete = true;
+        printf("\nMELSCREEN BEGIN 1 %u %u RGB888 %u\n", MINI_LCD_H_RES, MINI_LCD_V_RES,
+               static_cast<unsigned>(count * 3));
+        for (size_t offset = 0; offset < count; offset += chunk_pixels) {
+            if (mini_capture_cancelled.load()) { complete = false; break; }
+            const size_t n = std::min(chunk_pixels, count - offset);
+            for (size_t i = 0; i < n; ++i) {
+                lv_color_t color;
+                memcpy(&color, pixels + (offset + i) * sizeof(color), sizeof(color));
+                const uint32_t value = lv_color_to32(color);
+                rgb[3*i] = static_cast<uint8_t>(value >> 16);
+                rgb[3*i+1] = static_cast<uint8_t>(value >> 8);
+                rgb[3*i+2] = static_cast<uint8_t>(value);
+            }
+            for (size_t i = 0; i < n * 3; ++i) checksum = (checksum ^ rgb[i]) * 16777619U;
+            size_t encoded_length = 0;
+            if (mbedtls_base64_encode(encoded, sizeof(encoded), &encoded_length, rgb, n * 3) != 0) {
+                complete = false;
+                break;
+            }
+            printf("MELSCREEN DATA %u %.*s\n", sequence++, static_cast<int>(encoded_length),
+                   reinterpret_cast<const char *>(encoded));
+            if ((sequence & 7U) == 0) {
+                fflush(stdout);
+                vTaskDelay(pdMS_TO_TICKS(10));
+            }
+        }
+        if (complete && !mini_capture_cancelled.load())
+            printf("MELSCREEN END %u %08lx\n", sequence, static_cast<unsigned long>(checksum));
+        else printf("MELSCREEN ERROR CANCELLED_OR_ENCODE\n");
+    } else {
+        printf("\nMELSCREEN ERROR VIEW_OR_MEMORY\n");
+    }
+    fflush(stdout);
+    if (pixels) heap_caps_free(pixels);
+    mini_capture_running.store(false);
+    vTaskDelete(nullptr);
+}
+static void mini_capture_start() {
+    if (mini_capture_running.exchange(true)) return;
+    mini_capture_cancelled.store(false);
+    if (xTaskCreate(mini_capture_task, "mini_capture", 4096, nullptr, 2, nullptr) != pdPASS) {
+        mini_capture_running.store(false);
+        printf("\nMELSCREEN ERROR TASK\n");
+    }
+}
+static void mini_capture_tick(lv_timer_t *) {
+    if (!mini_capture_until_us) return;
+    const int64_t now = esp_timer_get_time();
+    if (now >= mini_capture_until_us) {
+        mini_capture_until_us = 0;
+        mini_capture_cancelled.store(true);
+        mini_capture_update_labels();
+        return;
+    }
+    uint32_t passkey = 0;
+    if (active_view != MINI_VIEW_MAIN && active_view != MINI_VIEW_RESPONSE) return;
+    if (requested_view != active_view || mel_link_v2_server_pairing_passkey(&passkey)) return;
+    if (pairing_passkey_label && !lv_obj_has_flag(pairing_passkey_label, LV_OBJ_FLAG_HIDDEN)) return;
+    if (!mini_capture_running.load() && now >= mini_capture_next_us) {
+        mini_capture_next_us = now + 15000000LL;
+        mini_capture_start();
+    }
+}
+static void mini_capture_clicked(lv_event_t *e) {
+    const auto code = lv_event_get_code(e);
+    if (code == LV_EVENT_LONG_PRESSED) {
+        if (mini_capture_until_us) {
+            mini_capture_until_us = 0;
+            mini_capture_cancelled.store(true);
+        } else {
+            mini_capture_until_us = esp_timer_get_time() + 300000000LL;
+            mini_capture_next_us = 0;
+        }
+        mini_capture_update_labels();
+    } else if (code == LV_EVENT_SHORT_CLICKED && !mini_capture_until_us) {
+        mini_capture_start();
+    }
+}
+static void mini_capture_button(lv_obj_t *parent, lv_align_t align, int x, int y) {
+    lv_obj_t *btn = lv_btn_create(parent);
+    lv_obj_set_size(btn, 72, 36);
+    lv_obj_align(btn, align, x, y);
+    lv_obj_t *label = lv_label_create(btn);
+    lv_label_set_text(label, "CAP USB");
+    lv_obj_center(label);
+    if (mini_capture_label_count < 2) mini_capture_labels[mini_capture_label_count++] = label;
+    lv_obj_add_event_cb(btn, mini_capture_clicked, LV_EVENT_SHORT_CLICKED, nullptr);
+    lv_obj_add_event_cb(btn, mini_capture_clicked, LV_EVENT_LONG_PRESSED, nullptr);
+}
+#endif
+
 static void response_ui_create(lv_obj_t *screen) {
     response_panel = lv_obj_create(screen);
     lv_obj_set_size(response_panel, 300, 460);
@@ -2072,6 +2215,9 @@ static void response_ui_create(lv_obj_t *screen) {
     lv_label_set_text(back_label, "RETOUR");
     lv_obj_center(back_label);
     lv_obj_add_event_cb(back, response_back_clicked, LV_EVENT_CLICKED, nullptr);
+#if LV_USE_SNAPSHOT
+    mini_capture_button(response_panel, LV_ALIGN_TOP_MID, 0, 2);
+#endif
 
     response_media_frame = lv_obj_create(response_panel);
     lv_obj_set_size(response_media_frame, 268, 202);
@@ -2195,6 +2341,9 @@ static void mini_smoke_ui() {
     lv_label_set_text(settings_icon, LV_SYMBOL_SETTINGS);
     lv_obj_center(settings_icon);
     lv_obj_add_event_cb(settings_btn, settings_open_clicked, LV_EVENT_CLICKED, nullptr);
+#if LV_USE_SNAPSHOT
+    mini_capture_button(main_panel, LV_ALIGN_TOP_LEFT, 76, 10);
+#endif
 
     runtime_status_label = lv_label_create(main_panel);
     lv_label_set_text(runtime_status_label, "");
@@ -2273,6 +2422,9 @@ static void mini_smoke_ui() {
 
     mel_terminal_bind_external_ui(runtime_status_label, answer_label);
     anim_timer = lv_timer_create(mini_anim_cb, 250, nullptr);
+#if LV_USE_SNAPSHOT
+    lv_timer_create(mini_capture_tick, 1000, nullptr);
+#endif
     lv_timer_create(clock_timer_cb, 1000, nullptr);
     clock_timer_cb(nullptr);
     ESP_LOGI(TAG, "STEP 6 OK: MINI ANIMATED UI + WIFI READY");
