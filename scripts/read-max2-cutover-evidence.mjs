@@ -127,7 +127,9 @@ async function sanitizeActiveMission(rows){
   candidate_branch_is_canonical:row.candidate_branch==='candidate/mel-clean-autonomy',
   handoff_contract:handoff,handoff_payload_digest:payloadDigest};
 }
-export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fetchImpl=fetch}={}){
+export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fetchImpl=fetch,executionPolicy='METERED_CLOUD'}={}){
+ if(!['METERED_CLOUD','LOCAL_ONLY'].includes(executionPolicy))return wait('CUTOVER_DIAGNOSTIC_POLICY_INVALID');
+ const localOnly=executionPolicy==='LOCAL_ONLY';
  if(!/^[a-f0-9]{32}$/i.test(accountId||'')||!apiToken||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(databaseId||''))return wait('CUTOVER_READ_ACCESS_UNAVAILABLE');
  const access={accountId,apiToken,fetchImpl};
  async function select(sql){
@@ -160,12 +162,12 @@ export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fet
   const lease=sanitizeLease(await select(LEASE_SQL));
   const maintenance=sanitizeMaintenance(await select(MAINTENANCE_SQL));
   const checkpoint=sanitizeCheckpoint(await select(CHECKPOINT_SQL));
-  const budget=await budgetSnapshot(select,effectiveCapEvidence);
+  const budget=localOnly?{state:'NOT_OBSERVED_LOCAL_ONLY'}:await budgetSnapshot(select,effectiveCapEvidence);
   return {lease,maintenance,checkpoint,budget};
  }
  try{
   const before=await observeProductionProvenance(access);
-  const effectiveCap=await readEffectiveBackgroundCapFromWorkerVersion({accountId,apiToken,versionId:before.cloudflare_version_id,fetchImpl,
+  const effectiveCap=localOnly?null:await readEffectiveBackgroundCapFromWorkerVersion({accountId,apiToken,versionId:before.cloudflare_version_id,fetchImpl,
    defaultDailyCap:DEFAULT_DAILY_NEURON_CAP,backgroundShare:BACKGROUND_NEURON_SHARE});
   const first=await snapshot();
   const firstMission=await missionSnapshot();
@@ -195,7 +197,7 @@ export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fet
   if(secondRuntime.checkpoint.state==='STARTED')blockers.push('AUTONOMY_CHECKPOINT_REQUIRES_RESUME_RECONCILIATION');
   if(secondRuntime.checkpoint.state==='INVALID')blockers.push('AUTONOMY_CHECKPOINT_INVALID');
   if(!uint(control.owner_control_version)||control.owner_control_version===0||control.launch_approved_sha!==after.deployed_sha)blockers.push('OWNER_EXACT_SHA_APPROVAL_UNPROVEN');
-  const report={ok:true,schema,proof_source:'live-cloudflare-and-d1-readonly',deployed_sha:after.deployed_sha,cloudflare_version_id:after.cloudflare_version_id,cutover:second,owner_control:ownerSnapshot(controlAfter),active_mission:secondMission,runtime_state:secondRuntime,rows_written:0,activation_authorized:false,blockers,observed_at:after.observed_at};
+  const report={ok:true,schema,diagnostic_policy:executionPolicy,proof_source:'live-cloudflare-and-d1-readonly',deployed_sha:after.deployed_sha,cloudflare_version_id:after.cloudflare_version_id,cutover:second,owner_control:ownerSnapshot(controlAfter),active_mission:secondMission,runtime_state:secondRuntime,rows_written:0,activation_authorized:false,blockers,observed_at:after.observed_at};
   // Preserve the v1 cloud view for existing consumers. Never infer the actual
   // selected PC policy or local hardware readiness from Cloudflare telemetry.
   report.admission_preflight=evaluateMax2RuntimeAdmissionPreflight(report);
@@ -213,7 +215,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  try{
   const {unstable_readConfig}=await import('wrangler');
   const config=unstable_readConfig({config:'wrangler.jsonc'});
-  proof=await readMax2CutoverEvidence({accountId:process.env.CLOUDFLARE_ACCOUNT_ID,apiToken:process.env.MAX2_CLOUDFLARE_READONLY_TOKEN,databaseId:config.d1_databases?.find(x=>x.binding==='DB')?.database_id});
+  proof=await readMax2CutoverEvidence({accountId:process.env.CLOUDFLARE_ACCOUNT_ID,apiToken:process.env.MAX2_CLOUDFLARE_READONLY_TOKEN,databaseId:config.d1_databases?.find(x=>x.binding==='DB')?.database_id,executionPolicy:process.argv.includes('--local-only')?'LOCAL_ONLY':'METERED_CLOUD'});
  }catch{proof=wait('CUTOVER_CONFIGURATION_UNAVAILABLE');}
  console.log(JSON.stringify(proof,null,2));
  if(!proof.ok)process.exitCode=1;
