@@ -6836,6 +6836,9 @@ function New-ViaLocalPendingBinding([System.Collections.IDictionary]$Fields,[str
 # No execution, journal provisioning, marker removal, retry or signing here.
 function Start-ViaLocalImmediateProducerAdmission($Prepared,$NativeJournal,$NativeSequence,$NativeRequest,
     [string]$ExpectedContextHash) {
+  if ($null -eq $Prepared -or $Prepared.closed -isnot [bool] -or $Prepared.closed -or
+      $Prepared.owner_thread -isnot [int] -or
+      $Prepared.owner_thread -ne [Threading.Thread]::CurrentThread.ManagedThreadId) { throw 'VIA_IMMEDIATE_PRODUCER_THREAD_OR_STATE' }
   if ($null -eq $Prepared -or $null -eq $NativeJournal -or $null -eq $NativeSequence -or $null -eq $NativeRequest -or
       $Prepared.lease -isnot [IO.FileStream] -or $null -eq $Prepared.binding) { throw 'VIA_IMMEDIATE_PRODUCER_ARGUMENT' }
   if ($Prepared.producer_attempted -isnot [bool] -or $Prepared.producer_attempted) { throw 'VIA_IMMEDIATE_PRODUCER_ALREADY_ATTEMPTED' }
@@ -6940,6 +6943,9 @@ function Close-ViaLocalImmediateProducer($Prepared) {
 # the existing engine primitive; never execute or fabricate a postcondition.
 # The trusted producer must supply the actual effect-start timestamp.
 function Complete-ViaLocalImmediateProducerObservation($Prepared,[long]$StartedUnixMs) {
+  if ($null -eq $Prepared -or $Prepared.closed -isnot [bool] -or $Prepared.closed -or
+      $Prepared.owner_thread -isnot [int] -or
+      $Prepared.owner_thread -ne [Threading.Thread]::CurrentThread.ManagedThreadId) { throw 'VIA_IMMEDIATE_PRODUCER_THREAD_OR_STATE' }
   if ($null -eq $Prepared -or $Prepared.producer_attempted -ne $true -or
       $Prepared.producer_terminal_attempted -isnot [bool] -or $Prepared.producer_terminal_attempted -or
       $null -eq $Prepared.producer_handle -or $Prepared.lease -isnot [IO.FileStream]) { throw 'VIA_IMMEDIATE_EFFECT_STATE' }
@@ -6985,6 +6991,9 @@ function Complete-ViaLocalImmediateProducerObservation($Prepared,[long]$StartedU
 function Get-ViaLocalImmediateSignedReceipt($Prepared,$NativeSequence,$NativeRequest,
     [string]$ApprovedClientHash,[string]$ReceiptX,[string]$ReceiptY,
     [string]$StatusX,[string]$StatusY,[long]$LastJournalRevision) {
+  if ($null -eq $Prepared -or $Prepared.closed -isnot [bool] -or $Prepared.closed -or
+      $Prepared.owner_thread -isnot [int] -or
+      $Prepared.owner_thread -ne [Threading.Thread]::CurrentThread.ManagedThreadId) { throw 'VIA_IMMEDIATE_PRODUCER_THREAD_OR_STATE' }
   if ($null -eq $Prepared -or $null -eq $NativeSequence -or $null -eq $NativeRequest -or
       $Prepared.producer_attempted -ne $true -or $Prepared.producer_terminal_attempted -ne $true -or
       $null -eq $Prepared.producer_handle -or $Prepared.lease -isnot [IO.FileStream]) { throw 'VIA_IMMEDIATE_SIGN_STATE' }
@@ -7027,6 +7036,9 @@ function Get-ViaLocalImmediateSignedReceipt($Prepared,$NativeSequence,$NativeReq
 function Get-ViaLocalImmediateAfterAttestation($Prepared,$NativeSequence,$NativeRequest,
     [string]$ApprovedClientHash,[string]$AttestationX,[string]$AttestationY,
     [string]$ReceiptX,[string]$ReceiptY,[string]$StatusX,[string]$StatusY) {
+  if ($null -eq $Prepared -or $Prepared.closed -isnot [bool] -or $Prepared.closed -or
+      $Prepared.owner_thread -isnot [int] -or
+      $Prepared.owner_thread -ne [Threading.Thread]::CurrentThread.ManagedThreadId) { throw 'VIA_IMMEDIATE_PRODUCER_THREAD_OR_STATE' }
   if ($null -eq $Prepared -or $null -eq $NativeSequence -or $null -eq $NativeRequest -or
       $Prepared.producer_terminal_attempted -ne $true -or $null -eq $Prepared.producer_handle -or
       $Prepared.lease -isnot [IO.FileStream]) { throw 'VIA_IMMEDIATE_AFTER_STATE' }
