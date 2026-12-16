@@ -142,3 +142,17 @@ test('MINI keeps retrying MEL validation while BLE stays physically ready', asyn
   assert.match(runtime, /MEL session transient failure attempt=/);
   assert.match(runtime, /for \(int attempt = 1; attempt <= 6; \+\+attempt\)/);
 });
+
+
+test('MINI keepalive retires its stream on success, failed send and timeout before releasing the exchange', async () => {
+  const src = await readFile(new URL('firmware/waveshare-terminal/main/mel_link_v2_transport.cpp', root), 'utf8');
+  const body = src.slice(src.indexOf('bool mel_link_v2_transport_keepalive(void)'), src.indexOf('static esp_err_t request_common('));
+  const result = body.indexOf('const bool ok = done && g_active.pong && !g_active.failed && !g_cancel_active.load();');
+  const retire = body.indexOf('g_active_stream_id.store(0);', result);
+  const reset = body.indexOf('g_cancel_active.store(false);', retire);
+  const clear = body.indexOf('g_active = {};', reset);
+  const unlock = body.indexOf('xSemaphoreGive(g_exchange_mutex);', clear);
+  assert.ok(result >= 0 && retire > result && reset > retire && clear > reset && unlock > clear);
+  assert.doesNotMatch(body.slice(body.indexOf('const bool sent'), retire), /return\s/);
+  assert.match(body.slice(unlock), /return ok;/);
+});
