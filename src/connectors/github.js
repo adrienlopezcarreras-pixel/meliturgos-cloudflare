@@ -10,7 +10,8 @@ export const definition = Object.freeze({
   "capabilities": [
     "github.repository.read",
     "github.actions.runs.read",
-    "github.actions.workflow.dispatch"
+    "github.actions.workflow.dispatch",
+    "github.actions.workflow.dispatch.status"
   ]
 });
 // Runtime read/control adapters are registered through CapabilityBus; write control requires exact owner approval and an allowlisted workflow.
