@@ -1472,6 +1472,73 @@ internal static class ViaLocalOnDemandActivation
  }
 
 
+// Canonical preparation handoff, distinct from READY and terminal evidence.
+// This codec neither authorizes an action nor opens an endpoint. Only an
+// authenticated local host with the original retained lane may call it.
+internal static class ViaLocalImmediatePreparationV2
+{
+    internal const string Protocol="via.companion.local-action.immediate-preparation.v2";
+    internal const int MaxFrame=4096;
+    static string N(long n) { return n.ToString(CultureInfo.InvariantCulture); }
+    static bool H(string value,int length)
+    {
+        if(value==null||value.Length!=length)return false;
+        bool nonzero=false;
+        foreach(char ch in value) {
+            if(!((ch>='0'&&ch<='9')||(ch>='a'&&ch<='f')))return false;
+            if(ch!='0')nonzero=true;
+        }
+        return nonzero;
+    }
+    internal static byte[] Canonical(string[] fields,string nonce,string context,
+        ViaLocalOnDemandActivation.Consent consent,string ownerHash,string deviceHash,long revision,long now,
+        string challenge,int clientPid,int clientSession,long clientCreation,long lastRevision)
+    {
+        if(fields==null||fields.Length!=19||!H(challenge,64)||clientPid<=0||clientSession<=0||
+            clientCreation<=0||lastRevision<0||lastRevision==Int64.MaxValue)
+            throw new ArgumentException("IMMEDIATE_PREPARATION_TRUST_INVALID");
+        var copy=(string[])fields.Clone();
+        var pair=ViaLocalOnDemandActivation.ParseEngineFields(copy,nonce);
+        var target=pair.Item1;var prep=pair.Item2;
+        if(target.Session!=clientSession||prep.NativeHash==prep.EngineHash)
+            throw new ArgumentException("IMMEDIATE_PREPARATION_PEER_BINDING");
+        ViaLocalOnDemandActivation.CheckPrepared(target,prep,consent,ownerHash,deviceHash,revision,now,context);
+        var result=new string[33];
+        result[0]=Protocol;result[1]=challenge;result[2]=nonce;result[3]=context;
+        Array.Copy(copy,0,result,4,19);
+        result[23]=consent.ApprovalId;result[24]=ownerHash;result[25]=deviceHash;
+        result[26]=N(consent.Approved);result[27]=N(consent.Expires);result[28]=N(revision);
+        result[29]=N(clientPid);result[30]=N(clientSession);result[31]=N(clientCreation);result[32]=N(lastRevision);
+        byte[] canonical=Encoding.ASCII.GetBytes(String.Join("\n",result)+"\n");
+        if(canonical.Length+129>MaxFrame)throw new ArgumentException("IMMEDIATE_PREPARATION_OVERSIZE");
+        return canonical;
+    }
+    // A caller must separately authenticate peer, consent store, STOP and lane.
+    // The test seam accepts an isolated attestation key, never a status/receipt key.
+    internal static byte[] EncodeSignedWithKey(CngKey key,string expectedKeyName,
+        string approvedClient,string ax,string ay,string rx,string ry,string sx,string sy,
+        string[] fields,string nonce,string context,ViaLocalOnDemandActivation.Consent consent,
+        string ownerHash,string deviceHash,long revision,long now,string challenge,
+        int clientPid,int clientSession,long clientCreation,long lastRevision)
+    {
+        if(fields==null||fields.Length!=19||fields[12]!=approvedClient)
+            throw new ArgumentException("IMMEDIATE_PREPARATION_CLIENT_PIN");
+        ViaLocalActionReceiptContract.ValidateAttestationKey(key,expectedKeyName,ax,ay,rx,ry,sx,sy);
+        byte[] canonical=Canonical(fields,nonce,context,consent,ownerHash,deviceHash,revision,now,
+            challenge,clientPid,clientSession,clientCreation,lastRevision);
+        byte[] signature;
+        using(var signer=new ECDsaCng(key))
+            signature=signer.SignHash(ViaLocalActionReceiptContract.Digest(canonical));
+        if(signature==null||signature.Length!=64)throw new CryptographicException("IMMEDIATE_PREPARATION_SIGNATURE");
+        byte[] suffix=Encoding.ASCII.GetBytes(BitConverter.ToString(signature).Replace("-","").ToLowerInvariant()+"\n");
+        var frame=new byte[canonical.Length+suffix.Length];
+        Buffer.BlockCopy(canonical,0,frame,0,canonical.Length);
+        Buffer.BlockCopy(suffix,0,frame,canonical.Length,suffix.Length);
+        return frame;
+    }
+}
+
+
 // Closed native-side state machine for the LITE ImmediateActivation.v2 request
 // envelope. This validates phase semantics only; it does not open a pipe,
 // authenticate a peer, grant consent, acquire a lane or execute an effect.
