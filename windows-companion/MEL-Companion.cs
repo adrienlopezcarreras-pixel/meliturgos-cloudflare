@@ -4294,6 +4294,247 @@ internal sealed class ViaImmediateDispatchScope : IDisposable
 // A retained, synchronous host session. The existing engine owns the lane,
 // current scope predicate and dispatch implementation. This class creates no
 // worker, execution grant, signing key or automatic production registration.
+// Read the independently approved engine bytes and extract only fixed
+// top-level LITE definitions. Never dot-source the main engine, execute
+// its startup statements, or accept a function name from IPC.
+// Narrow native surface for the in-process LITE engine. These signatures
+// match the existing approved PowerShell engine; no other UI primitive
+// is imported here. Calling an import does not itself confer consent.
+public static class MelNative
+{
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd,uint flags);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd,out uint processId);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetWindowTextLength(IntPtr hWnd);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd,StringBuilder text,int count);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+}
+
+internal static class ViaImmediateNativeEngineSource
+{
+    static readonly string[] Names={
+        "Assert-LocalRemoteAccess","Enter-ViaExecutionCycle",
+        "Test-ViaLocalSlotQuarantined","Test-ViaExecutionIntentPending",
+        "Get-ViaLocalObservedWindow","Get-ViaLocalActivationObservation",
+        "Get-ViaLocalActivationAfterObservation","Get-ViaLocalBindingDigest",
+        "New-ViaLocalPreflightNonce","Get-ViaLocalPreflightState",
+        "Get-ViaLocalImmediateActivationBinding","Seal-ViaLocalImmediatePreflight",
+        "Consume-ViaLocalImmediatePreflight","Enter-ViaLocalImmediatePreparedLane",
+        "Get-ViaLocalImmediatePreparedLane","Close-ViaLocalImmediatePreparedLane",
+        "Get-ViaLocalImmediateReadyAttestation","Save-CommandResult","New-ViaLocalPendingBinding",
+        "Start-ViaLocalImmediateProducerAdmission","Close-ViaLocalImmediateProducer",
+        "Get-ViaLocalImmediateTerminalEvidence","Complete-ViaLocalImmediateProducerObservation",
+        "Get-ViaLocalImmediateSignedReceipt","Get-ViaLocalImmediateAfterAttestation",
+        "Invoke-ViaLocalImmediateProducerEffect","Test-ViaLocalImmediateBridgeScope",
+        "New-ViaLocalImmediateObservedPreparation","Invoke-ViaLocalImmediatePreparedSequence"
+    };
+    internal static string[] LoadApproved(string path,string expectedHash)
+    {
+        if(String.IsNullOrEmpty(expectedHash)||expectedHash.Length!=64||
+            !expectedHash.All(c=>(c>='0'&&c<='9')||(c>='a'&&c<='f'))||
+            expectedHash.All(c=>c=='0'))
+            throw new InvalidDataException("IMMEDIATE_ENGINE_SOURCE_PIN");
+        if(String.IsNullOrEmpty(path)||!Path.IsPathRooted(path))
+            throw new InvalidDataException("IMMEDIATE_ENGINE_SOURCE_PATH");
+        string full=Path.GetFullPath(path);
+        if(new DriveInfo(Path.GetPathRoot(full)).DriveType!=DriveType.Fixed)
+            throw new InvalidDataException("IMMEDIATE_ENGINE_SOURCE_PATH");
+        for(string part=full;!String.IsNullOrEmpty(part);part=Path.GetDirectoryName(part))
+            if((File.GetAttributes(part)&FileAttributes.ReparsePoint)!=0)
+                throw new InvalidDataException("IMMEDIATE_ENGINE_SOURCE_REPARSE");
+        using(var file=new FileStream(full,FileMode.Open,FileAccess.Read,FileShare.Read)) {
+            if(file.Length<=0||file.Length>2*1024*1024)
+                throw new InvalidDataException("IMMEDIATE_ENGINE_SOURCE_SIZE");
+            byte[] bytes=new byte[(int)file.Length];
+            int offset=0;
+            while(offset<bytes.Length) {
+                int n=file.Read(bytes,offset,bytes.Length-offset);
+                if(n<=0)throw new EndOfStreamException();
+                offset+=n;
+            }
+            if(file.ReadByte()!=-1)throw new InvalidDataException("IMMEDIATE_ENGINE_SOURCE_CHANGED");
+            using(var sha=SHA256.Create())
+                if(BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-","").ToLowerInvariant()!=expectedHash)
+                    throw new InvalidDataException("IMMEDIATE_ENGINE_SOURCE_PIN");
+            int bom=bytes.Length>=3&&bytes[0]==239&&bytes[1]==187&&bytes[2]==191?3:0;
+            string source=new UTF8Encoding(false,true).GetString(bytes,bom,bytes.Length-bom);
+            return Extract(source);
+        }
+    }
+    static string[] Extract(string source)
+    {
+        var automation=System.Reflection.Assembly.Load(
+            "System.Management.Automation, Version=3.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35");
+        var parser=automation.GetType("System.Management.Automation.Language.Parser",true);
+        var parse=parser.GetMethods(System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.Static)
+            .Single(m=>m.Name=="ParseInput"&&m.GetParameters().Length==3&&
+                m.GetParameters()[0].ParameterType==typeof(string));
+        object[] args={source,null,null};
+        object ast=parse.Invoke(null,args);
+        if(ast==null||!(args[2] is Array)||((Array)args[2]).Length!=0)
+            throw new InvalidDataException("IMMEDIATE_ENGINE_SOURCE_PARSE");
+        object end=ast.GetType().GetProperty("EndBlock").GetValue(ast,null);
+        if(end==null)throw new InvalidDataException("IMMEDIATE_ENGINE_SOURCE_AST");
+        var statements=(System.Collections.IEnumerable)end.GetType().GetProperty("Statements").GetValue(end,null);
+        var found=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        var expected=new HashSet<string>(Names,StringComparer.OrdinalIgnoreCase);
+        foreach(object node in statements) {
+            var type=node.GetType();
+            if(type.FullName!="System.Management.Automation.Language.FunctionDefinitionAst")continue;
+            string name=(string)type.GetProperty("Name").GetValue(node,null);
+            if(!expected.Contains(name))continue;
+            if(found.ContainsKey(name))throw new InvalidDataException("IMMEDIATE_ENGINE_SOURCE_DUPLICATE");
+            object extent=type.GetProperty("Extent").GetValue(node,null);
+            string text=(string)extent.GetType().GetProperty("Text").GetValue(extent,null);
+            if(String.IsNullOrEmpty(text))throw new InvalidDataException("IMMEDIATE_ENGINE_SOURCE_AST");
+            found.Add(name,text);
+        }
+        if(found.Count!=Names.Length)throw new InvalidDataException("IMMEDIATE_ENGINE_SOURCE_MISSING");
+        return Names.Select(n=>found[n]).ToArray();
+    }
+}
+
+// Isolated native runspace initialization only. No action dispatcher,
+// client-supplied script, startup invocation or consent is exposed.
+// Keep the original STA thread for all runspace state and disposal.
+internal sealed class ViaImmediateNativeEngineRunspace : IDisposable
+{
+    readonly int ownerThread=Thread.CurrentThread.ManagedThreadId;
+    readonly object runspace;
+    bool closed;
+    static object Call(object instance,string method,Type[] types,params object[] args)
+    {
+        var exact=instance.GetType().GetMethods().Single(m=>m.Name==method&&!m.IsGenericMethod&&
+            m.GetParameters().Select(p=>p.ParameterType).SequenceEqual(types));
+        return exact.Invoke(instance,args);
+    }
+    internal ViaImmediateNativeEngineRunspace(string enginePath,string approvedHash)
+    {
+        if(Thread.CurrentThread.GetApartmentState()!=ApartmentState.STA)
+            throw new InvalidOperationException("IMMEDIATE_ENGINE_RUNSPACE_STA");
+        string[] definitions=ViaImmediateNativeEngineSource.LoadApproved(enginePath,approvedHash);
+        var automation=System.Reflection.Assembly.Load(
+            "System.Management.Automation, Version=3.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35");
+        var factory=automation.GetType("System.Management.Automation.Runspaces.RunspaceFactory",true);
+        var threadOptions=automation.GetType("System.Management.Automation.Runspaces.PSThreadOptions",true);
+        var stateType=automation.GetType("System.Management.Automation.Runspaces.InitialSessionState",true);
+        var functionType=automation.GetType("System.Management.Automation.Runspaces.SessionStateFunctionEntry",true);
+        // InitialSessionState stores function bodies, not top-level scripts.
+        // Extract the body through the existing parser rather than invoking
+        // or concatenating arbitrary initialization statements.
+        object state=stateType.GetMethod("CreateDefault",Type.EmptyTypes).Invoke(null,null);
+        object commands=stateType.GetProperty("Commands").GetValue(state,null);
+        var parser=automation.GetType("System.Management.Automation.Language.Parser",true);
+        var parse=parser.GetMethods(System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.Static)
+            .Single(m=>m.Name=="ParseInput"&&m.GetParameters().Length==3&&
+                m.GetParameters()[0].ParameterType==typeof(string));
+        foreach(string definition in definitions) {
+            object[] args={definition,null,null};
+            object ast=parse.Invoke(null,args);
+            if(!(args[2] is Array)||((Array)args[2]).Length!=0)
+                throw new InvalidDataException("IMMEDIATE_ENGINE_RUNSPACE_PARSE");
+            object end=ast.GetType().GetProperty("EndBlock").GetValue(ast,null);
+            var nodes=((System.Collections.IEnumerable)end.GetType().GetProperty("Statements")
+                .GetValue(end,null)).Cast<object>().ToArray();
+            if(nodes.Length!=1||nodes[0].GetType().FullName!="System.Management.Automation.Language.FunctionDefinitionAst")
+                throw new InvalidDataException("IMMEDIATE_ENGINE_RUNSPACE_DEFINITION");
+            object node=nodes[0];var type=node.GetType();
+            string name=(string)type.GetProperty("Name").GetValue(node,null);
+            object body=type.GetProperty("Body").GetValue(node,null);
+            object extent=body.GetType().GetProperty("Extent").GetValue(body,null);
+            string text=(string)extent.GetType().GetProperty("Text").GetValue(extent,null);
+            if(String.IsNullOrEmpty(text)||text[0]!='{'||text[text.Length-1]!='}')
+                throw new InvalidDataException("IMMEDIATE_ENGINE_RUNSPACE_BODY");
+            // PowerShell function parameter declarations preceding the body
+            // are part of the definition. Use the complete parsed function
+            // body plus a param block synthesized from its exact AST extents.
+            var parameters=(System.Collections.IEnumerable)type.GetProperty("Parameters").GetValue(node,null);
+            string prefix="";
+            if(parameters!=null) {
+                var parts=parameters.Cast<object>().Select(p=>{
+                    object e=p.GetType().GetProperty("Extent").GetValue(p,null);
+                    return (string)e.GetType().GetProperty("Text").GetValue(e,null);
+                }).ToArray();
+                if(parts.Length>0)prefix="param("+String.Join(",",parts)+")\n";
+            }
+            object entry=Activator.CreateInstance(functionType,new object[]{name,prefix+text.Substring(1,text.Length-2)});
+            var add=commands.GetType().GetMethods().Single(m=>m.Name=="Add"&&m.GetParameters().Length==1&&
+                m.GetParameters()[0].ParameterType.IsAssignableFrom(functionType));
+            add.Invoke(commands,new[]{entry});
+        }
+        object created=factory.GetMethod("CreateRunspace",new[]{stateType}).Invoke(null,new[]{state});
+        try {
+            var t=created.GetType();
+            t.GetProperty("ApartmentState").SetValue(created,ApartmentState.STA,null);
+            t.GetProperty("ThreadOptions").SetValue(created,Enum.Parse(threadOptions,"UseCurrentThread"),null);
+            Call(created,"Open",Type.EmptyTypes);
+            // No implicit live scope merely because the runspace exists.
+            // A future attended host must supply its real STOP/HALT state,
+            // exact local context and current protected approval.
+            object proxy=t.GetProperty("SessionStateProxy").GetValue(created,null);
+            foreach(string name in new[]{"Headless","MelExitRequested","LocalStatusRemoteHalted"})
+                Call(proxy,"SetVariable",new[]{typeof(string),typeof(object)},name,true);
+            foreach(string name in new[]{"ViaLocalPreflight","ResultJournal","SignedReceiptJournal","ComputerId","MelDir","ConfigPath"})
+                Call(proxy,"SetVariable",new[]{typeof(string),typeof(object)},name,null);
+            foreach(string name in new[]{"Headless","MelExitRequested","LocalStatusRemoteHalted"}) {
+                object value=Call(proxy,"GetVariable",new[]{typeof(string)},name);
+                if(!(value is bool)||!(bool)value)
+                    throw new InvalidOperationException("IMMEDIATE_ENGINE_RUNSPACE_DORMANT_STATE");
+            }
+            runspace=created;
+        } catch {((IDisposable)created).Dispose();throw;}
+    }
+    internal bool IsInitializedOnOwnerThread
+    {
+        get {return !closed&&Thread.CurrentThread.ManagedThreadId==ownerThread&&runspace!=null;}
+    }
+    // Exercise the real approved binding codec, without providing an
+    // action, opening a pipe or changing the dormant STOP/HALT state.
+    // The local host can call this before any attended setup.
+    internal void VerifyDormantBindingCodec()
+    {
+        if(!IsInitializedOnOwnerThread)
+            throw new InvalidOperationException("IMMEDIATE_ENGINE_RUNSPACE_THREAD");
+        object proxy=runspace.GetType().GetProperty("SessionStateProxy").GetValue(runspace,null);
+        foreach(string name in new[]{"Headless","MelExitRequested","LocalStatusRemoteHalted"}) {
+            object value=Call(proxy,"GetVariable",new[]{typeof(string)},name);
+            if(!(value is bool)||!(bool)value)
+                throw new InvalidOperationException("IMMEDIATE_ENGINE_RUNSPACE_DORMANT_STATE");
+        }
+        foreach(string name in new[]{"ViaLocalPreflight","ResultJournal","SignedReceiptJournal","ComputerId","MelDir","ConfigPath"})
+            if(Call(proxy,"GetVariable",new[]{typeof(string)},name)!=null)
+                throw new InvalidOperationException("IMMEDIATE_ENGINE_RUNSPACE_DORMANT_CONTEXT");
+        string[] lines={"via.local-action.activation-context.v2","codec-qualification","LOCAL_ONLY"};
+        string expected;
+        using(var sha=SHA256.Create())
+            expected=BitConverter.ToString(sha.ComputeHash(Encoding.ASCII.GetBytes(String.Join("\n",lines)+"\n")))
+                .Replace("-","").ToLowerInvariant();
+        var psType=runspace.GetType().Assembly.GetType("System.Management.Automation.PowerShell",true);
+        using(var ps=(IDisposable)psType.GetMethod("Create",Type.EmptyTypes).Invoke(null,null)) {
+            psType.GetProperty("Runspace").SetValue(ps,runspace,null);
+            Call(ps,"AddCommand",new[]{typeof(string)},"Get-ViaLocalBindingDigest");
+            Call(ps,"AddParameter",new[]{typeof(string),typeof(object)},"Lines",lines);
+            var results=((System.Collections.IEnumerable)Call(ps,"Invoke",Type.EmptyTypes)).Cast<object>().ToArray();
+            if((bool)psType.GetProperty("HadErrors").GetValue(ps,null)||results.Length!=1)
+                throw new InvalidOperationException("IMMEDIATE_ENGINE_RUNSPACE_CODEC_RESULT");
+            object value=results[0].GetType().GetProperty("BaseObject").GetValue(results[0],null);
+            if(!(value is string)||(string)value!=expected)
+                throw new InvalidDataException("IMMEDIATE_ENGINE_RUNSPACE_CODEC_DIGEST");
+        }
+    }
+
+    public void Dispose()
+    {
+        if(Thread.CurrentThread.ManagedThreadId!=ownerThread)
+            throw new InvalidOperationException("IMMEDIATE_ENGINE_RUNSPACE_THREAD");
+        if(closed)return;
+        closed=true;
+        ((IDisposable)runspace).Dispose();
+    }
+}
+
 internal sealed class ViaImmediatePreparedListener : IDisposable
 {
     readonly ViaLocalImmediateActionSequenceGuard sequence=new ViaLocalImmediateActionSequenceGuard();

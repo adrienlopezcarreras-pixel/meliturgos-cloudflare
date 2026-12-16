@@ -398,11 +398,86 @@ internal static class ViaLocalStatusIpcSmoke
         Console.WriteLine("PASS IMMEDIATE_PIPE_KERNEL_AUTHENTICATED_SIGNED_DELIVERY");
     }
 
+    static void ExercisePinnedEngineSource()
+    {
+        string root=Path.Combine(Path.GetTempPath(),"via-pinned-source-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try {
+            string path=Path.Combine(root,"fixture.ps1");
+            // Fixture contains only inert definitions; no actual engine startup,
+            // consent or action. Check the real parser from a native smoke EXE.
+            var names=(string[])typeof(ViaImmediateNativeEngineSource)
+                .GetField("Names",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)
+                .GetValue(null);
+            string source="throw 'STARTUP_MUST_NOT_EXECUTE'\n"+
+                String.Join("\n",names.Select(n=>"function "+n+" { return 'fixture' }"));
+            Func<string> digest=()=>{using(var sha=SHA256.Create())return Hex(sha.ComputeHash(File.ReadAllBytes(path)));};
+            File.WriteAllText(path,source,new UTF8Encoding(true));
+            string[] definitions=ViaImmediateNativeEngineSource.LoadApproved(path,digest());
+            Check(definitions.Length==29&&definitions.All(d=>d.StartsWith("function ")&&!d.Contains("STARTUP_MUST_NOT_EXECUTE")),
+                "IMMEDIATE_ENGINE_SOURCE_EXACT_DEFINITIONS");
+            Action<string,string> reject=(pin,expected)=>{
+                bool denied=false;
+                try {ViaImmediateNativeEngineSource.LoadApproved(path,pin);}
+                catch(InvalidDataException ex){denied=ex.Message==expected;}
+                Check(denied,expected);
+            };
+            reject(new string('1',64),"IMMEDIATE_ENGINE_SOURCE_PIN");
+            File.WriteAllText(path,source+"\nfunction "+names[0].ToUpperInvariant()+" { return 1 }");
+            reject(digest(),"IMMEDIATE_ENGINE_SOURCE_DUPLICATE");
+            File.WriteAllText(path,"if($true){"+source+"}");
+            reject(digest(),"IMMEDIATE_ENGINE_SOURCE_MISSING");
+            File.WriteAllText(path,source+"\nfunction Broken {");
+            reject(digest(),"IMMEDIATE_ENGINE_SOURCE_PARSE");
+            // The runspace must retain the native STA thread and never run
+            // either the script startup or the individual function bodies.
+            string inert="throw 'STARTUP_MUST_NOT_EXECUTE'\n"+
+                String.Join("\n",names.Select(n=>"function "+n+"([string]$x='fixture') { throw 'BODY_MUST_NOT_EXECUTE' }"));
+            File.WriteAllText(path,inert,new UTF8Encoding(true));
+            string approved=digest();
+            Exception staFailure=null;
+            var sta=new Thread(()=>{
+                try {
+                    var host=new ViaImmediateNativeEngineRunspace(path,approved);
+                    try {
+                        Check(host.IsInitializedOnOwnerThread,"IMMEDIATE_ENGINE_RUNSPACE_OWNER");
+                        bool refused=false,wrongThread=false;
+                        var other=new Thread(()=>{
+                            wrongThread=!host.IsInitializedOnOwnerThread;
+                            try {host.Dispose();}
+                            catch(InvalidOperationException ex) {refused=ex.Message=="IMMEDIATE_ENGINE_RUNSPACE_THREAD";}
+                        });
+                        other.Start();
+                        Check(other.Join(5000)&&refused&&wrongThread&&host.IsInitializedOnOwnerThread,
+                            "IMMEDIATE_ENGINE_RUNSPACE_FOREIGN_THREAD");
+                    } finally {host.Dispose();}
+                    host.Dispose();
+                    Check(!host.IsInitializedOnOwnerThread,"IMMEDIATE_ENGINE_RUNSPACE_CLOSED");
+                } catch(Exception ex) {staFailure=ex;}
+            });
+            sta.SetApartmentState(ApartmentState.STA);
+            sta.Start();
+            Check(sta.Join(30000),"IMMEDIATE_ENGINE_RUNSPACE_TIMEOUT");
+            if(staFailure!=null)throw new Exception("IMMEDIATE_ENGINE_RUNSPACE_INIT",staFailure);
+            bool mtaRefused=false;
+            var mta=new Thread(()=>{
+                try {using(var ignored=new ViaImmediateNativeEngineRunspace(path,approved)){}}
+                catch(InvalidOperationException ex) {mtaRefused=ex.Message=="IMMEDIATE_ENGINE_RUNSPACE_STA";}
+            });
+            mta.SetApartmentState(ApartmentState.MTA);
+            mta.Start();
+            Check(mta.Join(5000)&&mtaRefused,"IMMEDIATE_ENGINE_RUNSPACE_MTA_REFUSED");
+            Console.WriteLine("PASS IMMEDIATE_NATIVE_RUNSPACE_INIT");
+            Console.WriteLine("PASS IMMEDIATE_PINNED_ENGINE_SOURCE");
+        } finally {Directory.Delete(root,true);}
+    }
+
     public static int Main(string[] args)
     {
         try{
             string hash;using(var sha=SHA256.Create())using(var file=File.OpenRead(Process.GetCurrentProcess().MainModule.FileName))hash=Hex(sha.ComputeHash(file));
             string name="VIA.Companion.LocalStatus.test."+Guid.NewGuid().ToString("N");
+            ExercisePinnedEngineSource();
             ExercisePreparedAdmissionBinding();
             ExerciseImmediateDelivery(hash);
             // Existing smoke, no new workflow. In-memory scope is not a live
