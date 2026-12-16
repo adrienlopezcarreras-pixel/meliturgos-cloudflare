@@ -75,6 +75,21 @@ class EvidenceTests(unittest.TestCase):
         with patch.object(m, "adb_run", side_effect=[b"device", focused, png, focused]):
             self.assertEqual(m.capture_android("adb", "test"), png)
 
+    def test_adb_stage_timeout_is_bounded_and_redacted(self):
+        focused = b"mCurrentFocus=Window{abc u0 fr.veriteinterdite.mel/.MainActivity}"
+        error = m.subprocess.TimeoutExpired(["adb", "private-serial"], 5, output=b"private-screen")
+        with patch.object(m, "adb_run", side_effect=[b"device", focused, error]) as run:
+            with self.assertRaisesRegex(RuntimeError, "^ADB_CAPTURE_TIMEOUT:screencap$"):
+                m.capture_android("adb", "test")
+            self.assertEqual(run.call_count, 3)
+            self.assertTrue(all(0 < call.kwargs["timeout"] <= 5 for call in run.call_args_list))
+
+    def test_adb_foreground_failure_does_not_capture(self):
+        with patch.object(m, "adb_run", side_effect=[b"device", b"mCurrentFocus=null"]) as run:
+            with self.assertRaisesRegex(RuntimeError, "foreground application"):
+                m.capture_android("adb", "test")
+            self.assertEqual(run.call_count, 2)
+
     def test_ota_version_owns_manifest_string(self):
         source = (ROOT / "firmware/waveshare-terminal/main/mel_terminal.cpp").read_text(encoding="utf-8")
         ota = source.split("static void update_task(void *) {", 1)[1].split("static void heartbeat_task", 1)[0]
