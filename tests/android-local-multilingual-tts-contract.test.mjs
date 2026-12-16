@@ -10,7 +10,7 @@ test('voice answers honor same persisted manual FR/ES/PT language as Android rec
  assert.match(vm,/getString\("recognition_language", "fr-FR"\)/);
  for(const lang of ['es-ES','pt-PT','pt-BR'])
   assert.ok(vm.includes('"'+lang+'" -> "'+lang+'"'),lang+' selection not routed');
- assert.match(vm,/MelVoicePlayer\.playSystemVoice\(appContext, answer, spokenLanguage\)/);
+ assert.match(vm,/MelVoicePlayer\.playSystemVoice\(appContext, answer, spokenLanguage, replyGeneration\)/);
  assert.match(vm,/else -> "fr-FR" \/\/ AUTO cannot assert a detected response language/);
 });
 test('TTS selects exact language before playback and fails closed without installed language',()=>{
@@ -56,4 +56,28 @@ test('STOP during lazy Android TTS initialization cancels playback before regist
 test('failed initialization after STOP is an interruption, not a request for cloud TTS fallback',()=>{
  const system=tts.slice(tts.indexOf('fun playSystemVoice('),tts.indexOf('private fun selectSystemVoice('));
  assert.match(system,/val tts = try \{\s*ensureSystemFrench\(context\.applicationContext\)\s*\} catch \(error: Throwable\) \{\s*if \(playbackGeneration != myGeneration\) throw MelPlaybackInterruptedException\(\)\s*throw error/);
+});
+
+
+test('a stopped reply cannot start a late network PCM or MP3 fallback',()=>{
+ const speak=vm.slice(vm.indexOf('private fun speakAnswer('),vm.indexOf('fun sendFile(',vm.indexOf('private fun speakAnswer(')));
+ assert.match(speak,/val replyGeneration = MelVoicePlayer\.beginVoiceReply\(\)/);
+ for(const format of ['pcm','mp3']) {
+  const fetch=speak.indexOf('format = "'+format+'"');
+  assert.ok(fetch>=0);
+  assert.match(speak.slice(fetch),/if \(!MelVoicePlayer\.withVoiceReply\(replyGeneration\)/);
+ }
+ assert.match(speak,/playPcm48kMono\(pcm, replyGeneration\)/);
+ assert.match(speak,/playMp3\(appContext, audio, replyGeneration\)/);
+ assert.match(speak,/if \(!MelVoicePlayer\.stopForFallback\(replyGeneration\)\) return/);
+ assert.doesNotMatch(speak,/MelVoicePlayer\.stop\(\)/);
+ const pcm=tts.slice(tts.indexOf('fun playPcm48kMono('),tts.indexOf('private fun isLikelyMp3('));
+ const mp3=tts.slice(tts.indexOf('fun playMp3('),tts.indexOf('fun playSystemFrench('));
+ for(const section of [pcm,mp3]) {
+  const reserve=section.indexOf('val myGeneration = synchronized(lock)');
+  const guard=section.indexOf('requireVoiceReplyLocked(replyGeneration)',reserve);
+  const play=section.search(/(?:track\.play|player\.start)\(\)/);
+  assert.ok(reserve>=0 && guard>reserve && play>guard);
+ }
+ assert.match(tts,/fun stop\(\) \{\s*synchronized\(lock\) \{\s*voiceReplyGeneration \+= 1L/);
 });
