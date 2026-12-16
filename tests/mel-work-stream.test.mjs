@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { rankMissions, extractJsonObject, streamDirectWork, loadOpenTasks, createWorkAssessor } from '../src/revenue/work-stream.js';
+import { rankMissions, worthAssessing, extractJsonObject, streamDirectWork, loadOpenTasks, createWorkAssessor } from '../src/revenue/work-stream.js';
 import { handleRevenueApi } from '../src/api/revenue-worker-api.js';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
 
@@ -293,4 +293,14 @@ test('assessment fallback repairs malformed results but never overrides an expli
     if(label==='valid low confidence')assert.equal(result.confidenceBps,8000);
     if(label==='explicit risk despite malformed confidence')assert.equal(result.requiresSecrets,true);
   });
+});
+
+test('live Taskmarket offers requiring a personal login or personal wallet transfer do not consume assessment slots', () => {
+  const offer = description => ({ mode: 'bounty', reward: '1000000', description });
+  assert.equal(worthAssessing(offer('Go to the game, press "Play free" and sign in with Discord, Google, X or an email code you or your owner control.')), false);
+  assert.equal(worthAssessing(offer('Forward at least 5,000 FLAPJAX from your own wallet to a named first-timer.')), false);
+  assert.equal(worthAssessing(offer('Transfer 10 USDC from your own wallet.')), false);
+  assert.equal(worthAssessing(offer('Write a report comparing wallet transfer fees and login methods.')), true);
+  assert.equal(worthAssessing(offer('Create an HTML demonstration of a sign in page.')), true);
+  assert.equal(worthAssessing(offer('Explain how to transfer tokens without actually sending them.')), true);
 });
