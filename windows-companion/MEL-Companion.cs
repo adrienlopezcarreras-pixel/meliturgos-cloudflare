@@ -4777,6 +4777,38 @@ internal sealed class ViaImmediateNativeEngineRunspace : IDisposable
         } finally { VerifyDormantBindingCodec(); }
     }
 
+    // Attended setup only. No listener or action dispatch.
+    internal ViaLocalOnDemandActivation.Consent RequestAttendedTargetConsent(ViaImmediateNativeHostPaths paths,
+        IntPtr window,string actionId,string clientHash,string nativeHash,
+        string attestationX,string attestationY,string receiptX,string receiptY,
+        string statusX,string statusY,Func<bool> scopeCurrent)
+    {
+        VerifyDormantBindingCodec();
+        using(var current=Process.GetCurrentProcess()) {
+            if(!Environment.UserInteractive||current.SessionId<=0||
+                System.Reflection.Assembly.GetEntryAssembly()!=typeof(ViaImmediateNativeEngineRunspace).Assembly||
+                ViaLocalStatusIpc.BinaryHash(current.MainModule.FileName)!=nativeHash)
+                throw new InvalidOperationException("IMMEDIATE_HOST_ATTENDED_NATIVE_REQUIRED");
+        }
+        if(paths==null||!String.Equals(paths.MelDirectory,MelApp.MelDir,StringComparison.OrdinalIgnoreCase)||
+            paths.ComputerId!=MelApp.ComputerId||scopeCurrent==null)
+            throw new InvalidOperationException("IMMEDIATE_HOST_ATTENDED_SCOPE");
+        Func<ViaLocalOnDemandActivation.Target> observe=()=>{
+            if(MelApp.Exiting||!scopeCurrent())
+                throw new InvalidOperationException("IMMEDIATE_HOST_ATTENDED_SCOPE");
+            VerifyDormantHostProofMaterial(paths,clientHash,attestationX,attestationY,receiptX,receiptY,statusX,statusY);
+            if(InspectDormantHostContext(paths).Any(v=>v))
+                throw new InvalidOperationException("IMMEDIATE_HOST_ATTENDED_JOURNAL_PENDING");
+            var target=ReadDormantObservedTarget(paths,window);
+            if(MelApp.Exiting||!scopeCurrent())
+                throw new InvalidOperationException("IMMEDIATE_HOST_ATTENDED_SCOPE");
+            return target;
+        };
+        var first=observe();
+        return ViaLocalImmediateConsentStore.ApproveAttended(paths.MelDirectory,paths.ComputerId,
+            first,actionId,clientHash,nativeHash,approvedEngineHash,observe);
+    }
+
     public void Dispose()
     {
         if(Thread.CurrentThread.ManagedThreadId!=ownerThread)

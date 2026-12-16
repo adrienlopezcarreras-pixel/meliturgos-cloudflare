@@ -191,6 +191,39 @@ try {
     }
     Assert-True (@([IO.Directory]::GetFileSystemEntries($cd)).Count -eq 2) 'PACKAGED_HOST_OBSERVATION_NO_CREATION'
 
+    # No dialog, consent file or live grant is created by these checks.
+    $ct=$assembly.GetType('ViaLocalImmediateConsentStore',$true)
+    $guard=$ct.GetMethod('RequireUnchangedAttendedTarget',[Reflection.BindingFlags]'Static,NonPublic,Public')
+    $activation=$assembly.GetType('ViaLocalOnDemandActivation',$true)
+    $intentMethod=$activation.GetMethod('Intent',[Reflection.BindingFlags]'Static,NonPublic,Public')
+    $action='c'*64
+    $binding=$intentMethod.Invoke($null,(Get-ClrArguments ([object[]]@($target,$action))))
+    $targetType=$target.GetType()
+    $factory=[System.Linq.Expressions.Expression]::Lambda(
+        $guard.GetParameters()[2].ParameterType,
+        [System.Linq.Expressions.Expression]::Constant($target.PSObject.BaseObject,$targetType),
+        [System.Linq.Expressions.ParameterExpression[]]@()).Compile()
+    $null=$guard.Invoke($null,(Get-ClrArguments ([object[]]@($action,$binding,$factory))))
+    Assert-True $true 'PACKAGED_HOST_ATTENDED_TARGET_EXACT'
+    foreach($field in @('Window','PID','Thread','Session','CreationFiletime','ImageHash','TitleHash')){
+      $f=$targetType.GetField($field,$targetFlags)
+      $saved=$f.GetValue($target)
+      if($saved -is [string]){$changed='d'*64}
+      elseif($saved -is [long]){$changed=[long]($saved+1)}
+      else{$changed=[int]($saved+1)}
+      $f.SetValue($target,$changed.PSObject.BaseObject)
+      $denied=$false
+      try {$null=$guard.Invoke($null,(Get-ClrArguments ([object[]]@($action,$binding,$factory))))}
+      catch {if($_.Exception.GetBaseException().Message -cne 'LOCAL_CONSENT_TARGET_CHANGED'){throw};$denied=$true}
+      finally {$f.SetValue($target,$saved.PSObject.BaseObject)}
+      Assert-True $denied ('PACKAGED_HOST_ATTENDED_TARGET_CHANGED_'+$field)
+    }
+    $denied=$false
+    try {$null=$guard.Invoke($null,(Get-ClrArguments ([object[]]@($action,$binding,$null))))}
+    catch {if($_.Exception.GetBaseException().Message -cne 'LOCAL_CONSENT_OBSERVATION_REQUIRED'){throw};$denied=$true}
+    Assert-True $denied 'PACKAGED_HOST_ATTENDED_NO_OBSERVATION'
+    Assert-True (@([IO.Directory]::GetFileSystemEntries($cd)).Count -eq 2) 'PACKAGED_HOST_ATTENDED_NO_CREATION'
+
   } finally { $rh.Dispose() }
 
 } finally { [IO.Directory]::Delete($cd,$true) }
