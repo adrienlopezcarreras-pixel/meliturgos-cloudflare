@@ -1051,6 +1051,34 @@ export async function testPipedreamGoogleTasksRead(config, contextOwner, options
   };
 }
 
+// Fixed, read-only targets; a caller cannot supply a URL or broaden the query.
+const PIPEDREAM_READ_PROBES = Object.freeze({
+  microsoft_outlook_read: { app: 'microsoft_outlook', target: 'https://graph.microsoft.com/v1.0/me/messages?$top=1&$select=id', resultKey: 'value' },
+  microsoft_onedrive_read: { app: 'microsoft_onedrive', target: 'https://graph.microsoft.com/v1.0/me/drive/root/children?$top=1&$select=id', resultKey: 'value' },
+  google_calendar_read: { app: 'google_calendar', target: 'https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=1&fields=items(id)', resultKey: 'items' },
+});
+
+export async function testPipedreamLinkedRead(config, contextOwner, probe, options = {}) {
+  const spec = Object.hasOwn(PIPEDREAM_READ_PROBES, probe) ? PIPEDREAM_READ_PROBES[probe] : null;
+  if (!spec) throw Object.assign(new Error('PIPEDREAM_READ_PROBE_UNSUPPORTED'), { code: 'PIPEDREAM_READ_PROBE_UNSUPPORTED', status: 400 });
+  const fetcher = options.fetcher || fetch;
+  const token = await pipedreamAccessToken(config, { fetcher, signal: options.signal });
+  const inventory = await pipedreamAccountStatus(config, contextOwner, { fetcher, accessToken: token, signal: options.signal });
+  const account = inventory.accounts.find(row => row.app === spec.app && row.healthy === true);
+  if (!account?.id) throw Object.assign(new Error('PIPEDREAM_READ_ACCOUNT_REQUIRED'), { code: 'PIPEDREAM_READ_ACCOUNT_REQUIRED', status: 409 });
+  const params = new URLSearchParams({ external_user_id: contextOwner, account_id: account.id });
+  const result = await pipedreamJson(fetcher, 'https://api.pipedream.com/v1/connect/' + encodeURIComponent(config.project_id)
+    + '/proxy/' + b64UrlUtf8(spec.target) + '?' + params.toString(), {
+      method: 'GET',
+      headers: { authorization: 'Bearer ' + token, accept: 'application/json', 'x-pd-environment': inventory.environment },
+      signal: options.signal,
+    }, 'PIPEDREAM_LINKED_READ_FAILED');
+  if (!Array.isArray(result?.[spec.resultKey])) throw Object.assign(new Error('PIPEDREAM_READ_RESPONSE_UNPROVEN'), { code: 'PIPEDREAM_READ_RESPONSE_UNPROVEN', status: 502 });
+  return { ok: true, provider: 'pipedream', app: spec.app, live_probe: true, live_proxy: true,
+    read_only: true, private_content_returned: false, environment: inventory.environment,
+    configured_environment: inventory.configured_environment, environment_fallback_used: inventory.environment_fallback_used === true };
+}
+
 async function saveOAuthApp(env, provider, contextOwner, body) {
   const clientId = clean(body.client_id, 1000);
   const clientSecret = clean(body.client_secret, 2000);
@@ -1155,6 +1183,11 @@ export async function maybeHandleConnectionSettingsApi(request, env = {}, url = 
         const body = await bodyObject(request);
         if (clean(body?.probe, 120) === 'google_tasks_read') {
           const result = await testPipedreamGoogleTasksRead(stored, contextOwner, { signal: request.signal });
+          if (result.environment_fallback_used) await persistPipedreamEnvironment(env, contextOwner, stored, result.environment);
+          return json(result);
+        }
+        if (Object.hasOwn(PIPEDREAM_READ_PROBES, clean(body?.probe, 120))) {
+          const result = await testPipedreamLinkedRead(stored, contextOwner, clean(body.probe, 120), { signal: request.signal });
           if (result.environment_fallback_used) await persistPipedreamEnvironment(env, contextOwner, stored, result.environment);
           return json(result);
         }
