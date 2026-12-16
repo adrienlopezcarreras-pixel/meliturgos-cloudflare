@@ -328,3 +328,16 @@ test('direct drafter forbids fabricated references when no consulted sources wer
   const result=await draft({description:'Write a short plain-text checklist.'});
   assert.equal(result.content,'A short practical checklist.');
 });
+
+test('direct text with a fabricated bibliography placeholder never publishes or queues', async () => {
+  const db=sqliteD1({maintenanceFence:true});
+  let submissions=0;
+  const env={DB:db,AI:{async run(_model,input){
+    if(input.messages[0].content.startsWith('Tu es MEL WORK')) return sseStream(['Checklist.\n\nSources:\n[1] "Care Guide", City Farm Nursery, [URL]']);
+    return {response:JSON.stringify({eligible:true,confidenceBps:9500,deliverable:'text',needsPublicUrl:false,publishTargets:[],needsResearch:false,requiresHuman:false,requiresPhysicalWorld:false,requiresSecrets:false,requestsUnsafeAction:false})};
+  }}};
+  const events=await readEvents(streamDirectWork({env,now:()=>NOW,fetchImpl:async()=>Response.json({tasks:[task('placeholder',1000000,0)]}),queueSubmission:async()=>{submissions++;return {status:'QUEUED'}}}));
+  assert.equal(events.at(-1)?.result?.status,'NO_ELIGIBLE_MISSION',JSON.stringify(events));
+  assert.equal(submissions,0);
+  db.close();
+});
