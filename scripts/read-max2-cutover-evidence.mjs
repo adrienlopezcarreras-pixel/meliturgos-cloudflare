@@ -59,7 +59,11 @@ async function inspectExpiredAiSlot(select){
  const d=await inspectCompanionSovereigntyReceipt(db,{commandId:r.command_id,deviceId:r.device_id,expectedAction:r.action,expectedSessionId:state.session_id,expectedPlanSha256:state.plan_sha256});
  const after=await select(AI_RECEIPT_SQL);
  if(after.length!==1||after[0].state_json!==rows[0].state_json)return unavailable('RECEIPT_STATE_CHANGED');
- return {status:d.status,outcome:d.outcome,reason:d.reason,replay_safe:false};
+ // The digest is an opaque correlation handle for an owner-local journal
+ // inspection. It is not a replay token or a terminal execution proof.
+ const command_fingerprint=await sha256Json([r.device_id,r.command_id]);
+ return {status:['UNKNOWN','PENDING','CLAIMED','RUNNING','FAILED','SUCCEEDED'].includes(d.status)?d.status:'UNKNOWN',outcome:d.outcome,reason:d.reason,replay_safe:false,
+  command_fingerprint,deadline_at:uint(r.deadline_at)?r.deadline_at:null};
 }
 const sha64=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 async function receiptSlotSnapshot(select){
