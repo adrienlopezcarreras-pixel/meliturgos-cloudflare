@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { definition as githubDefinition } from '../../src/connectors/github.js';
+import { definition as cloudflareDefinition } from '../../src/connectors/cloudflare.js';
 import { CapabilityBus } from '../../src/capabilities/capability-bus.js';
 import { registerPlatformReadCapabilities } from '../../src/capabilities/platform-read-capabilities.js';
 
@@ -336,4 +337,20 @@ test('GitHub connector advertises the exact registered repository read capabilit
     assert.equal(bus.describe(id).risk, 'LOW');
     assert.deepEqual(bus.describe(id).permissions, []);
   }
+});
+
+test('Cloudflare connector advertises only registered read capabilities', () => {
+  const bus = new CapabilityBus();
+  const ids = registerPlatformReadCapabilities(bus, {
+    env: { CLOUDFLARE_ACCOUNT_ID: 'account123' },
+    fetchImpl: async () => { throw new Error('Unexpected network request'); },
+    includeVercel: false,
+  });
+  const advertised = cloudflareDefinition.capabilities.filter(id => id.endsWith('.read'));
+  assert.deepEqual(advertised, ids.filter(id => id.startsWith('cloudflare.')));
+  for (const id of advertised) {
+    assert.equal(bus.describe(id).risk, 'LOW');
+    assert.deepEqual(bus.describe(id).permissions, []);
+  }
+  assert.ok(cloudflareDefinition.capabilities.includes('cloudflare.deployments.create'));
 });
