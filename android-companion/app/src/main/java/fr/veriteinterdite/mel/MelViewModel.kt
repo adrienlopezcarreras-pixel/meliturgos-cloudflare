@@ -731,14 +731,17 @@ class MelViewModel(
     }
 
     private fun speakAnswer(answer: String, mode: MelMode) {
+        val replyGeneration = MelVoicePlayer.beginVoiceReply()
         var frenchFailure: Throwable? = null
         try {
-            _state.value = _state.value.copy(
-                busy = true,
-                speaking = true,
-                status = "MEL parle…",
-                error = null
-            )
+            if (!MelVoicePlayer.withVoiceReply(replyGeneration) {
+                _state.value = _state.value.copy(
+                    busy = true,
+                    speaking = true,
+                    status = "MEL parle…",
+                    error = null
+                )
+            }) return
             val storedVoiceLanguage = appContext.getSharedPreferences("mel_voice", Context.MODE_PRIVATE)
                 .getString("recognition_language", "fr-FR")
             val spokenLanguage = when (storedVoiceLanguage) {
@@ -747,98 +750,116 @@ class MelViewModel(
                 "pt-BR" -> "pt-BR"
                 else -> "fr-FR" // AUTO cannot assert a detected response language.
             }
-            MelVoicePlayer.playSystemVoice(appContext, answer, spokenLanguage)
-            _state.value = _state.value.copy(
-                busy = false,
-                speaking = false,
-                status = "MEL connectée · mode ${mode.label}",
-                error = null
-            )
+            MelVoicePlayer.playSystemVoice(appContext, answer, spokenLanguage, replyGeneration)
+            if (!MelVoicePlayer.withVoiceReply(replyGeneration) {
+                _state.value = _state.value.copy(
+                    busy = false,
+                    speaking = false,
+                    status = "MEL connectée · mode ${mode.label}",
+                    error = null
+                )
+            }) return
             appendDiagnosticLine("Audio MEL: voix Android " + spokenLanguage)
             return
         } catch (error: MelPlaybackInterruptedException) {
-            _state.value = _state.value.copy(
-                busy = false,
-                speaking = false,
-                status = "Je t’écoute…",
-                error = null
-            )
+            if (!MelVoicePlayer.withVoiceReply(replyGeneration) {
+                _state.value = _state.value.copy(
+                    busy = false,
+                    speaking = false,
+                    status = "Je t’écoute…",
+                    error = null
+                )
+            }) return
             appendDiagnosticLine("Audio MEL: interruption volontaire")
             return
         } catch (error: Throwable) {
             frenchFailure = error
-            MelVoicePlayer.stop()
+            if (!MelVoicePlayer.stopForFallback(replyGeneration)) return
         }
 
         var pcmFailure: Throwable? = null
         try {
             val pcm = client.tts(answer, speaker = "luna", format = "pcm")
             if (pcm.isEmpty() || (pcm.size and 1) != 0) throw MelApiException("TTS_PCM_INVALID", 502)
-            _state.value = _state.value.copy(
-                busy = true,
-                speaking = true,
-                status = "MEL parle · PCM…",
-                error = null
-            )
-            MelVoicePlayer.playPcm48kMono(pcm)
-            _state.value = _state.value.copy(
-                busy = false,
-                speaking = false,
-                status = "MEL connectée · mode ${mode.label}",
-                error = null
-            )
+            if (!MelVoicePlayer.withVoiceReply(replyGeneration) {
+                _state.value = _state.value.copy(
+                    busy = true,
+                    speaking = true,
+                    status = "MEL parle · PCM…",
+                    error = null
+                )
+            }) return
+            MelVoicePlayer.playPcm48kMono(pcm, replyGeneration)
+            if (!MelVoicePlayer.withVoiceReply(replyGeneration) {
+                _state.value = _state.value.copy(
+                    busy = false,
+                    speaking = false,
+                    status = "MEL connectée · mode ${mode.label}",
+                    error = null
+                )
+            }) return
             appendDiagnosticLine("Audio MEL: secours PCM 48 kHz")
             return
         } catch (error: MelPlaybackInterruptedException) {
-            _state.value = _state.value.copy(
-                busy = false,
-                speaking = false,
-                status = "Je t’écoute…",
-                error = null
-            )
+            if (!MelVoicePlayer.withVoiceReply(replyGeneration) {
+                _state.value = _state.value.copy(
+                    busy = false,
+                    speaking = false,
+                    status = "Je t’écoute…",
+                    error = null
+                )
+            }) return
             appendDiagnosticLine("Audio MEL: interruption volontaire pendant PCM")
             return
         } catch (error: Throwable) {
             pcmFailure = error
-            MelVoicePlayer.stop()
+            if (!MelVoicePlayer.stopForFallback(replyGeneration)) return
         }
 
         // Final compatibility path for devices where raw PCM playback is unavailable.
         try {
             val audio = client.tts(answer, speaker = "luna", format = "mp3")
             if (audio.isEmpty()) throw MelApiException("TTS_AUDIO_EMPTY", 502)
-            _state.value = _state.value.copy(
-                busy = true,
-                speaking = true,
-                status = "MEL parle · secours MP3…",
-                error = null
-            )
-            MelVoicePlayer.playMp3(appContext, audio)
-            _state.value = _state.value.copy(
-                busy = false,
-                speaking = false,
-                status = "MEL connectée · mode ${mode.label}",
-                error = null
-            )
+            if (!MelVoicePlayer.withVoiceReply(replyGeneration) {
+                _state.value = _state.value.copy(
+                    busy = true,
+                    speaking = true,
+                    status = "MEL parle · secours MP3…",
+                    error = null
+                )
+            }) return
+            MelVoicePlayer.playMp3(appContext, audio, replyGeneration)
+            if (!MelVoicePlayer.withVoiceReply(replyGeneration) {
+                _state.value = _state.value.copy(
+                    busy = false,
+                    speaking = false,
+                    status = "MEL connectée · mode ${mode.label}",
+                    error = null
+                )
+            }) return
             appendDiagnosticLine("Audio MEL: secours MP3")
         } catch (fallbackError: MelPlaybackInterruptedException) {
-            _state.value = _state.value.copy(
-                busy = false,
-                speaking = false,
-                status = "Je t’écoute…",
-                error = null
-            )
+            if (!MelVoicePlayer.withVoiceReply(replyGeneration) {
+                _state.value = _state.value.copy(
+                    busy = false,
+                    speaking = false,
+                    status = "Je t’écoute…",
+                    error = null
+                )
+            }) return
             appendDiagnosticLine("Audio MEL: interruption volontaire pendant secours MP3")
             return
         } catch (fallbackError: Throwable) {
-            MelVoicePlayer.stop()
-            _state.value = _state.value.copy(
-                busy = false,
-                speaking = false,
-                status = "MEL connectée · audio indisponible",
-                error = "Réponse reçue · audio indisponible · " +
-                    explain(pcmFailure ?: frenchFailure ?: fallbackError)
-            )
+            if (!MelVoicePlayer.stopForFallback(replyGeneration)) return
+            if (!MelVoicePlayer.withVoiceReply(replyGeneration) {
+                _state.value = _state.value.copy(
+                    busy = false,
+                    speaking = false,
+                    status = "MEL connectée · audio indisponible",
+                    error = "Réponse reçue · audio indisponible · " +
+                        explain(pcmFailure ?: frenchFailure ?: fallbackError)
+                )
+            }) return
         }
     }
 
