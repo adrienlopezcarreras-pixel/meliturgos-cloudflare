@@ -22,3 +22,18 @@ test('MINI GATT refuses corrupt Link V2 CRC before acknowledging writes', async 
   assert.match(stress,/bad\[MEL_LINK_V2_HEADER_SIZE\] \^= 0x80; \/\/ CRC integrity/);
   assert.match(stress,/assert\(!mel_link_v2_decode\(bad, written, nullptr, nullptr\)\)/);
 });
+
+
+test('MINI queued BLE TX revalidates connection generation and MTU and reports host rejection', async () => {
+  const src = await readFile(new URL('../firmware/waveshare-terminal/main/mel_link_v2_server.cpp', import.meta.url), 'utf8');
+  const tx = src.slice(src.indexOf('static esp_err_t send_frame('), src.indexOf('esp_err_t mel_link_v2_server_notify('));
+  const lock = tx.indexOf('xSemaphoreTake(g_tx_mutex,');
+  const guard = tx.indexOf('generation != g_link_generation.load()');
+  const allocation = tx.indexOf('ble_hs_mbuf_from_flat(');
+  assert.ok(tx.indexOf('const uint32_t generation = g_link_generation.load()') < lock);
+  assert.ok(lock >= 0 && guard > lock && allocation > guard);
+  assert.match(tx, /generation != g_link_generation\.load\(\) \|\| !mel_link_v2_server_ready\(\)/);
+  assert.match(tx.slice(guard, allocation), /len > \(g_mtu > 3 \? g_mtu - 3 : 20\)/);
+  assert.match(tx, /ble_gatts_notify_custom\(conn, g_event_handle, om\)/);
+  assert.match(tx, /GATT TX rejected rc=%d indicate=%d len=%u mtu=%u generation=%u/);
+});

@@ -487,12 +487,24 @@ static esp_err_t send_frame(const uint8_t *frame, size_t len, bool indicate) {
     if (!mel_link_v2_server_ready() || !frame || !frame_header_valid(frame, len)) {
         return ESP_ERR_INVALID_STATE;
     }
+    const uint32_t generation = g_link_generation.load();
     const size_t max_value = g_mtu > 3 ? g_mtu - 3 : 20;
     if (len > max_value) return ESP_ERR_INVALID_SIZE;
 
     if (!g_tx_mutex || !g_tx_done) return ESP_ERR_INVALID_STATE;
     if (xSemaphoreTake(g_tx_mutex, pdMS_TO_TICKS(5000)) != pdTRUE) return ESP_ERR_TIMEOUT;
 
+    // A queued send must not cross a disconnect/reconnect while waiting
+    // for the previous TX. Revalidate the authenticated link and MTU.
+    if (generation != g_link_generation.load() || !mel_link_v2_server_ready()) {
+        xSemaphoreGive(g_tx_mutex);
+        return ESP_ERR_INVALID_STATE;
+    }
+    const uint16_t conn = g_conn;
+    if (len > (g_mtu > 3 ? g_mtu - 3 : 20)) {
+        xSemaphoreGive(g_tx_mutex);
+        return ESP_ERR_INVALID_SIZE;
+    }
     while (xSemaphoreTake(g_tx_done, 0) == pdTRUE) {}
     g_tx_failed.store(false);
 
@@ -503,9 +515,12 @@ static esp_err_t send_frame(const uint8_t *frame, size_t len, bool indicate) {
     }
 
     const int rc = indicate
-        ? ble_gatts_indicate_custom(g_conn, g_event_handle, om)
-        : ble_gatts_notify_custom(g_conn, g_event_handle, om);
+        ? ble_gatts_indicate_custom(conn, g_event_handle, om)
+        : ble_gatts_notify_custom(conn, g_event_handle, om);
     if (rc != 0) {
+        ESP_LOGW(TAG, "GATT TX rejected rc=%d indicate=%d len=%u mtu=%u generation=%u",
+                 rc, indicate ? 1 : 0, (unsigned)len, (unsigned)g_mtu,
+                 (unsigned)generation);
         xSemaphoreGive(g_tx_mutex);
         return ESP_FAIL;
     }
