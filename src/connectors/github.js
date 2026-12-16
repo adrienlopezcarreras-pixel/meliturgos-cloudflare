@@ -8,7 +8,7 @@ export const definition = Object.freeze({
     "GITHUB_TOKEN"
   ],
   "capabilities": [
-    "github.repositories.read",
+    "github.repository.read",
     "github.actions.runs.read",
     "github.actions.workflow.dispatch"
   ]
