@@ -147,13 +147,13 @@ def mel_focused(window_dump):
 def capture_android(adb, serial):
     # Bound the entire ADB transaction rather than allowing four independent
     # 30-second waits. Never return raw shell output or capture on a focus error.
-    deadline = time.monotonic() + 12
+    deadline = time.monotonic() + 30
     def run(stage, *args):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise RuntimeError("ADB_CAPTURE_TIMEOUT:" + stage)
         try:
-            return adb_run(adb, serial, *args, timeout=min(remaining, 5))
+            return adb_run(adb, serial, *args, timeout=min(remaining, 20 if stage == "screencap" else 5))
         except subprocess.TimeoutExpired:
             raise RuntimeError("ADB_CAPTURE_TIMEOUT:" + stage) from None
         except subprocess.CalledProcessError:
