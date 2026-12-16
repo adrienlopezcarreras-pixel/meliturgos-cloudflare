@@ -75,6 +75,15 @@ class EvidenceTests(unittest.TestCase):
         with patch.object(m, "adb_run", side_effect=[b"device", focused, png, focused]):
             self.assertEqual(m.capture_android("adb", "test"), png)
 
+    def test_android_focus_uses_full_window_dump(self):
+        png = m.rgb_png(bytes(m.SIZE))
+        focus = b"mCurrentFocus=Window{abc u0 fr.veriteinterdite.mel/.MainActivity}"
+        with patch.object(m, "adb_run", side_effect=[b"device", focus, png, focus]) as run:
+            self.assertEqual(m.capture_android("adb", "test"), png)
+            for index in (1, 3):
+                self.assertEqual(run.call_args_list[index].args[2:], ("shell", "dumpsys", "window"))
+        self.assertFalse(m.mel_focused("mCurrentFocus=null\nmCurrentFocus=Window{abc u0 fr.veriteinterdite.mel/.MainActivity}"))
+
     def test_adb_stage_timeout_is_bounded_and_redacted(self):
         focused = b"mCurrentFocus=Window{abc u0 fr.veriteinterdite.mel/.MainActivity}"
         error = m.subprocess.TimeoutExpired(["adb", "private-serial"], 5, output=b"private-screen")
