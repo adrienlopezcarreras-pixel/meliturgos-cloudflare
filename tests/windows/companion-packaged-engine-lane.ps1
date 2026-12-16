@@ -286,6 +286,14 @@ try {
     } finally {$proofMenu.Dispose()}
     Assert-True (@([IO.Directory]::GetFileSystemEntries($cd)).Count -eq 2) 'PACKAGED_LOCAL_PROOF_SETUP_NO_CREATION'
 
+    $revokeMenu=$appType.GetMethod('BuildLocalActionConsentRevokeMenu',[Reflection.BindingFlags]'Static,NonPublic,Public').Invoke($null,$null)
+    try {
+      Assert-True ($revokeMenu.Text -ceq "LITE - revoquer le consentement local d'action") 'PACKAGED_LOCAL_CONSENT_REVOKE_MENU'
+      Assert-True ($revokeMenu.Enabled -and $revokeMenu.DropDownItems.Count -eq 0) 'PACKAGED_LOCAL_CONSENT_REVOKE_INDEPENDENT_MENU'
+      Assert-True (@([IO.Directory]::GetFileSystemEntries($cd)).Count -eq 2) 'PACKAGED_LOCAL_CONSENT_REVOKE_NO_STARTUP_WRITE'
+    } finally {$revokeMenu.Dispose()}
+
+
   } finally { $rh.Dispose() }
 
 } finally { [IO.Directory]::Delete($cd,$true) }
