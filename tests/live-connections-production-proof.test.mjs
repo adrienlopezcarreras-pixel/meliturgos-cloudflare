@@ -2,11 +2,28 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 
 const workflowUrl=new URL('../.github/workflows/live-connections-production-proof.yml',import.meta.url);
 
+// Git on Windows may check out YAML with CRLF. Normalize only line endings,
+// preserving the actual shell gate and all certification assertions.
+const readWorkflow=async()=> (await readFile(workflowUrl,'utf8')).replace(/\r\n/g,'\n');
+function proofBash(){
+  if(process.env.MEL_TEST_BASH)return process.env.MEL_TEST_BASH;
+  if(process.platform==='win32'){
+    const roots=[process.env.ProgramFiles,process.env['ProgramFiles(x86)'],
+      process.env.LOCALAPPDATA&&join(process.env.LOCALAPPDATA,'Programs')];
+    const installed=roots.filter(Boolean).map(root=>join(root,'Git','bin','bash.exe')).find(existsSync);
+    if(installed)return installed;
+  }
+  return 'bash';
+}
+
+
 test('live connection proof accepts a healthy Pipedream Google Calendar fallback without masking Tasks',async()=>{
-  const source=await readFile(workflowUrl,'utf8');
+  const source=await readWorkflow();
   assert.match(source,/GOOGLE_CALENDAR_OK=0/);
   assert.match(source,/has_pd_app google_calendar/);
   assert.match(source,/google_calendar: \{"ok":true,"provider":"pipedream","app":"google_calendar","linked_account":true\}/);
@@ -16,13 +33,13 @@ test('live connection proof accepts a healthy Pipedream Google Calendar fallback
 });
 
 test('live connection proof logs only sanitized actionable connector diagnostics',async()=>{
-  const source=await readFile(new URL('../.github/workflows/live-connections-production-proof.yml',import.meta.url),'utf8');
+  const source=await readWorkflow();
   assert.match(source,/upstream_status:Number\(d\?\.upstream_status\|\|0\)\|\|null/);
   assert.match(source,/action_required:d\?\.action_required\|\|null/);
 });
 
 test('live connection proof separates immutable proof auth readiness from connector health',async()=>{
-  const source=await readFile(workflowUrl,'utf8');
+  const source=await readWorkflow();
   assert.match(source,/connections-self-check\.json/);
   assert.match(source,/GOOGLE_GMAIL_OK=0/);
   assert.match(source,/if probe google_gmail/);
@@ -31,7 +48,7 @@ test('live connection proof separates immutable proof auth readiness from connec
 });
 
 test('live connection proof persists precise partial evidence even when a connector remains unavailable',async()=>{
-  const source=await readFile(workflowUrl,'utf8');
+  const source=await readWorkflow();
   assert.match(source,/complete:Number\(process\.env\.FAILURES\|\|0\)===0/);
   assert.match(source,/failure_count:Number\(process\.env\.FAILURES\|\|0\)/);
   assert.match(source,/gmail:process\.env\.GOOGLE_GMAIL_OK==='1'/);
@@ -49,7 +66,7 @@ test('live connection proof persists precise partial evidence even when a connec
 
 
 test('live connection proof bounds proof authorization propagation and OAuth gateway retries',async()=>{
-  const source=await readFile(workflowUrl,'utf8');
+  const source=await readWorkflow();
   assert.match(source,/for attempt in \$\(seq 1 12\); do[\s\S]*pipedream\/accounts/);
   assert.match(source,/PD_ERROR_CODE=.*AUTH_REQUIRED|PD_ERROR_CODE=.*UNKNOWN/);
   assert.match(source,/\[ "\$\{PD_ACCOUNTS_CODE\}" = "401" \].*\[ "\$\{PD_ERROR_CODE\}" = "AUTH_REQUIRED" \]/);
@@ -58,7 +75,7 @@ test('live connection proof bounds proof authorization propagation and OAuth gat
 
 
 test('live connection proof uses exact-SHA immutable proof auth and never mutates Worker secrets',async()=>{
-  const source=await readFile(workflowUrl,'utf8');
+  const source=await readWorkflow();
   assert.match(source,/MEL_BACKUP_ENCRYPTION_KEY_B64/);
   assert.match(source,/MEL_PARALLEL_PROOF_V1:/);
   assert.match(source,/x-mel-parallel-proof/);
@@ -69,7 +86,7 @@ test('live connection proof uses exact-SHA immutable proof auth and never mutate
 });
 
 test('Yahoo/Ymail production proof uses Pipedream account health without direct IMAP probing',async()=>{
-  const source=await readFile(new URL('../.github/workflows/live-connections-production-proof.yml',import.meta.url),'utf8');
+  const source=await readWorkflow();
   assert.doesNotMatch(source,/probe yahoo_imap \/api\/gen2\/connections\/yahoo-imap\/test/);
   assert.match(source,/has_pd_app imap/);
   assert.match(source,/direct_imap_probe\":false/);
@@ -85,7 +102,7 @@ test('Google Tasks Pipedream fallback uses the documented proxy host',async()=>{
 
 
 test('live connection proof reports sanitized Pipedream environment and upstream diagnostics', async()=>{
-  const source=await readFile(workflowUrl,'utf8');
+  const source=await readWorkflow();
   assert.match(source,/connections\/pipedream\/status/);
   assert.match(source,/pipedream_status:/);
   assert.match(source,/client_id_present/);
@@ -99,7 +116,7 @@ test('live connection proof reports sanitized Pipedream environment and upstream
 });
 
 test('paid SharePoint and Vercel are excluded from zero-cost production probes', async()=>{
-  const source=await readFile(workflowUrl,'utf8');
+  const source=await readWorkflow();
   assert.doesNotMatch(source,/\/api\/gen2\/connections\/vercel\/test/);
   assert.doesNotMatch(source,/microsoft-sharepoint|sharepoint_sites_read/);
   assert.doesNotMatch(source,/VERCEL_OK|MICROSOFT_SHAREPOINT_OK/);
@@ -108,7 +125,7 @@ test('paid SharePoint and Vercel are excluded from zero-cost production probes',
 
 
 test('Pipedream gateway retry remains bounded and preserves strict connector evidence',async()=>{
-  const source=await readFile(workflowUrl,'utf8');
+  const source=await readWorkflow();
   assert.ok(source.includes('PD_GATEWAY_RETRIES=0'));
   assert.ok(source.includes('[ "${PD_ACCOUNTS_CODE}" = "502" ] && [ "${PD_GATEWAY_RETRIES}" -lt 2 ] && [ "${attempt}" -lt 12 ]'));
   const rule=source.split('case "${PD_ERROR_CODE}:${PD_UPSTREAM_STATUS}" in')[1].split(')')[0].trim().split('|');
@@ -120,7 +137,7 @@ test('Pipedream gateway retry remains bounded and preserves strict connector evi
 
 
 test('native core proof never calls the Pipedream inventory or catalogue and retains strict default',async()=>{
-  const source=await readFile(workflowUrl,'utf8');
+  const source=await readWorkflow();
   assert.match(source,/native_core_only:[\s\S]*?default: false/);
   const block=source.split('if [ "${NATIVE_CORE_ONLY}" = "false" ]; then')[1].split('else\n            echo \'::notice title=Native core publication')[0];
   assert.ok(block.includes('/connections/pipedream/accounts'));
@@ -131,7 +148,7 @@ test('native core proof never calls the Pipedream inventory or catalogue and ret
 });
 
 test('actual shell exit gate accepts optional degradation only in native core mode',async()=>{
-  const source=await readFile(workflowUrl,'utf8');
+  const source=await readWorkflow();
   const gate=source.split('# Required Google checks and exact-SHA authentication remain hard gates.')[1].split('      - name: Upload sanitized live proof')[0];
   const count=source.split('          REQUIRED_FAILURES=$((4-GOOGLE_GMAIL_OK-GOOGLE_CALENDAR_OK-GOOGLE_TASKS_OK-GOOGLE_DRIVE_OK))')[0];
   assert.ok(count.length<source.length);
@@ -142,7 +159,8 @@ test('actual shell exit gate accepts optional degradation only in native core mo
     ['false',1,1,1,1,0,0],['true',1,1,1,1,0,0],
   ]){
     const env={...process.env,NATIVE_CORE_ONLY:core,GOOGLE_GMAIL_OK:String(gmail),GOOGLE_CALENDAR_OK:String(calendar),GOOGLE_TASKS_OK:String(tasks),GOOGLE_DRIVE_OK:String(drive),FAILURES:String(failures)};
-    const result=spawnSync('bash',['-euc','REQUIRED_FAILURES=$((4-GOOGLE_GMAIL_OK-GOOGLE_CALENDAR_OK-GOOGLE_TASKS_OK-GOOGLE_DRIVE_OK))\n'+gate],{env,encoding:'utf8'});
+    const result=spawnSync(proofBash(),['-euc','REQUIRED_FAILURES=$((4-GOOGLE_GMAIL_OK-GOOGLE_CALENDAR_OK-GOOGLE_TASKS_OK-GOOGLE_DRIVE_OK))\n'+gate],{env,encoding:'utf8'});
+    assert.ifError(result.error);
     assert.equal(result.status,expected,JSON.stringify({core,gmail,calendar,tasks,drive,failures,stderr:result.stderr}));
     if(core==='true'&&failures===3)assert.match(result.stdout,/full certification NOT granted/);
   }

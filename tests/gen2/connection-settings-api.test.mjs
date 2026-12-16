@@ -966,3 +966,32 @@ test('Pipedream OAuth token exchange does not retry credential rejection', async
   }), error => error.code === 'PIPEDREAM_AUTH_FAILED' && error.upstream_status === 401);
   assert.equal(calls, 1);
 });
+
+test('native Microsoft and Yahoo missing-token probes expose recovery steps without accessing accounts', async () => {
+  for (const [provider, connector] of [['microsoft','microsoft-mail'], ['microsoft','microsoft-onedrive'], ['yahoo','yahoo-mail']]) {
+    const runtimeEnv = env();
+    const prefix = '/api/gen2/connections/' + provider;
+    const label = provider.toUpperCase();
+    const probe = () => call(prefix + '/test', {
+      method: 'POST', headers: {'content-type':'application/json'},
+      body: JSON.stringify({connector_id:connector}),
+    }, runtimeEnv);
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => { throw new Error('UNEXPECTED_UPSTREAM_WITHOUT_TOKEN'); };
+    try {
+      const first = await probe();
+      assert.equal(first.status, 409);
+      const missing = await first.json();
+      assert.equal(missing.code, 'CONNECTION_TOKEN_NOT_AVAILABLE');
+      assert.equal(missing.action_required, 'CONFIGURE_' + label + '_OAUTH_APP');
+      runtimeEnv[label + '_OAUTH_CLIENT_ID'] = 'test-client-id';
+      runtimeEnv[label + '_OAUTH_CLIENT_SECRET'] = 'test-client-secret';
+      const second = await probe();
+      assert.equal(second.status, 409);
+      const unlinked = await second.json();
+      assert.equal(unlinked.code, 'CONNECTION_TOKEN_NOT_AVAILABLE');
+      assert.equal(unlinked.action_required, 'RECONNECT_' + label);
+      assert.equal(JSON.stringify(unlinked).includes('test-client-secret'), false);
+    } finally { globalThis.fetch = originalFetch; }
+  }
+});
