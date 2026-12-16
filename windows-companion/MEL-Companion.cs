@@ -4308,7 +4308,7 @@ internal static class ViaImmediateNativeEngineSource
         "Get-ViaLocalImmediateActivationBinding","Seal-ViaLocalImmediatePreflight",
         "Consume-ViaLocalImmediatePreflight","Enter-ViaLocalImmediatePreparedLane",
         "Get-ViaLocalImmediatePreparedLane","Close-ViaLocalImmediatePreparedLane",
-        "Get-ViaLocalImmediateReadyAttestation","New-ViaLocalPendingBinding",
+        "Get-ViaLocalImmediateReadyAttestation","Save-CommandResult","New-ViaLocalPendingBinding",
         "Start-ViaLocalImmediateProducerAdmission","Close-ViaLocalImmediateProducer",
         "Get-ViaLocalImmediateTerminalEvidence","Complete-ViaLocalImmediateProducerObservation",
         "Get-ViaLocalImmediateSignedReceipt","Get-ViaLocalImmediateAfterAttestation",
