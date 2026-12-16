@@ -169,6 +169,28 @@ internal sealed class ViaLocalActionJournal
         if((File.GetAttributes(lanePath)&(FileAttributes.ReparsePoint|FileAttributes.Directory))!=0)
             throw new IOException("LOCAL_JOURNAL_UNTRUSTED_LANE");
     }
+    // Bind the attended listener to the original engine handle, not a path
+    // reopened later. The host remains responsible for authorization and
+    // exclusive acquisition; this predicate cannot grant or acquire a lane.
+    internal static Func<bool> BindRetainedListenerScope(string lanePath,FileStream held,Func<bool> scopeCurrent)
+    {
+        if(scopeCurrent==null)throw new ArgumentNullException("scopeCurrent");
+        string path=Path.GetFullPath(lanePath);
+        RequireExistingLaneHandle(path,held);
+        var original=held.SafeFileHandle;
+        int thread=Thread.CurrentThread.ManagedThreadId;
+        Func<bool> laneCurrent=()=>{
+            if(Thread.CurrentThread.ManagedThreadId!=thread||original.IsClosed||original.IsInvalid)return false;
+            try {
+                RequireExistingLaneHandle(path,held);
+                return Object.ReferenceEquals(held.SafeFileHandle,original);
+            } catch(IOException) {return false;}
+              catch(UnauthorizedAccessException) {return false;}
+              catch(InvalidOperationException) {return false;}
+        };
+        return ()=>laneCurrent()&&scopeCurrent()&&laneCurrent();
+    }
+
     static void RequireProducerIdentityPathAbsent(string directory)
     {
         try { File.GetAttributes(IdentityFilePath(directory));throw new IOException("LOCAL_JOURNAL_IDENTITY_ALREADY_PRESENT"); }
