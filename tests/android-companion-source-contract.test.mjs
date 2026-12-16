@@ -634,10 +634,10 @@ test('Android voice keeps system FR/ES/PT TTS primary with PCM48 then MP3 server
   assert.match(player,/AudioFormat\.CHANNEL_OUT_MONO/);
   assert.match(player,/SAMPLE_RATE = 48_000/);
   assert.match(vm,/client\.tts\(answer, speaker = "luna", format = "pcm"\)/);
-  assert.match(vm,/MelVoicePlayer\.playPcm48kMono\(pcm\)/);
+  assert.match(vm,/MelVoicePlayer\.playPcm48kMono\(pcm, replyGeneration\)/);
   assert.match(vm,/client\.tts\(answer, speaker = "luna", format = "mp3"\)/);
-  assert.match(vm,/MelVoicePlayer\.playMp3\(appContext, audio\)/);
-  assert.match(vm,/MelVoicePlayer\.playSystemVoice\(appContext, answer, spokenLanguage\)/);
+  assert.match(vm,/MelVoicePlayer\.playMp3\(appContext, audio, replyGeneration\)/);
+  assert.match(vm,/MelVoicePlayer\.playSystemVoice\(appContext, answer, spokenLanguage, replyGeneration\)/);
   assert.match(vm,/status = "MEL parle…"/);
   assert.match(vm,/Audio MEL: voix Android/);
   assert.match(vm,/Audio MEL: secours PCM 48 kHz/);
