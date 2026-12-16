@@ -224,6 +224,23 @@ try {
     Assert-True $denied 'PACKAGED_HOST_ATTENDED_NO_OBSERVATION'
     Assert-True (@([IO.Directory]::GetFileSystemEntries($cd)).Count -eq 2) 'PACKAGED_HOST_ATTENDED_NO_CREATION'
 
+    $deadlineGuard=$ct.GetMethod('RequireApprovalWriteWindow',[Reflection.BindingFlags]'Static,NonPublic,Public')
+    foreach($case in @(
+        @('at-approval',1000L,61000L,1000L,$true),
+        @('last-ms',1000L,61000L,60999L,$true),
+        @('expired',1000L,61000L,61000L,$false),
+        @('after-expiry',1000L,61000L,61001L,$false),
+        @('rollback',1000L,61000L,999L,$false),
+        @('too-long',1000L,61001L,2000L,$false),
+        @('empty',1000L,1000L,1000L,$false),
+        @('invalid-clock',0L,60000L,1L,$false)
+    )){
+      $ok=$true
+      try {$null=$deadlineGuard.Invoke($null,(Get-ClrArguments ([object[]]@([long]$case[1],[long]$case[2],[long]$case[3]))))}
+      catch {if($_.Exception.GetBaseException().Message -cne 'LOCAL_CONSENT_APPROVAL_EXPIRED'){throw};$ok=$false}
+      Assert-True ($ok -eq $case[4]) ('PACKAGED_HOST_APPROVAL_DEADLINE_'+$case[0])
+    }
+
   } finally { $rh.Dispose() }
 
 } finally { [IO.Directory]::Delete($cd,$true) }

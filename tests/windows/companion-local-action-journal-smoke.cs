@@ -956,7 +956,17 @@ internal static class ViaLocalActionJournalSmoke
         string context=ViaLocalOnDemandActivation.Build(target,prep).ContextHash;
         object approval=InvokePrivate(st,null,"NewEvent",new object[]{"APPROVE",consent.ApprovalId,owner,deviceHash,
             consent.ActionId,1,pair[0],pair[1],H('e'),H('f'),H('3'),approved,consent.Expires,approved,1L});
-        InvokePrivate(st,store,"AppendRecord",new object[]{approval});
+        string beforeApproval=Snapshot(Path.Combine(mel,"via-local-action-consent-v2"));
+        Reject(()=>InvokePrivate(st,store,"AppendRecord",new object[]{approval}),
+            "OWNER_CONSENT_APPROVAL_RAW_APPEND_REFUSED");
+        Reject(()=>InvokePrivate(st,store,"AppendRecordBeforeDeadline",new object[]{approval,consent.Expires,null}),
+            "OWNER_CONSENT_APPROVAL_WITHOUT_OBSERVATION_REFUSED");
+        Check(beforeApproval==Snapshot(Path.Combine(mel,"via-local-action-consent-v2")),
+            "OWNER_CONSENT_APPROVAL_REFUSALS_NO_WRITE");
+        int observedBeforeAppend=0;
+        InvokePrivate(st,store,"AppendRecordBeforeDeadline",new object[]{approval,consent.Expires,
+            (Action)(()=>{ViaLocalImmediateConsentStore.RequireUnchangedAttendedTarget(consent.ActionId,pair,()=>target);observedBeforeAppend++;})});
+        Check(observedBeforeAppend==1,"OWNER_CONSENT_APPROVAL_FINAL_OBSERVATION_CALLED");
         ((IDisposable)store).Dispose();
         Reject(()=>InvokePrivate(st,null,"AcquireCurrent",new object[]{mel,device,target,prep,H('9')}),
             "OWNER_CONSENT_WRONG_CONTEXT_NO_CONSUME");
@@ -1053,7 +1063,8 @@ internal static class ViaLocalActionJournalSmoke
         string expiredMel=Path.Combine(root,"consent-expired-mel");Directory.CreateDirectory(expiredMel);
         object expiredStore=InvokePrivate(st,null,"OpenInternal",new object[]{expiredMel,device,true});
         string expiredOwner=PrivateString(expiredStore,"ownerHash"),expiredDevice=PrivateString(expiredStore,"deviceHash");
-        long expiredApproved=now-20,expiredUntil=now+180,expiredObserved=now-10,expiredValidUntil=now+120;
+        long expiredNow=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        long expiredApproved=expiredNow-20,expiredUntil=expiredNow+1800,expiredObserved=expiredNow-10,expiredValidUntil=expiredNow+1200;
         var expiredTarget=new ViaLocalOnDemandActivation.Target{Window=12347,PID=62,Thread=63,Session=1,
             CreationFiletime=134000000000000020L,Process="notepad",ImageHash=H('1'),TitleHash=H('2')};
         string[] expiredPair=ViaLocalOnDemandActivation.Intent(expiredTarget,H('e'));
@@ -1066,16 +1077,17 @@ internal static class ViaLocalActionJournalSmoke
             NativeHash=H('f'),EngineHash=H('3'),ForegroundWindow=8890,ForegroundPID=64,
             ForegroundThread=65,ForegroundCreation=134000000000000021L};
         expiredPreparation.GrantEvidence=ViaLocalOnDemandActivation.ConsentEvidence(expiredTarget,
-            expiredPreparation,expiredConsent,expiredOwner,expiredDevice,1,now)[1];
+            expiredPreparation,expiredConsent,expiredOwner,expiredDevice,1,expiredNow)[1];
         string expiredContext=ViaLocalOnDemandActivation.Build(expiredTarget,expiredPreparation).ContextHash;
         object expiredApproval=InvokePrivate(st,null,"NewEvent",new object[]{"APPROVE",H('6'),expiredOwner,
             expiredDevice,H('e'),1,expiredPair[0],expiredPair[1],H('e'),H('f'),H('3'),expiredApproved,
             expiredUntil,expiredApproved,1L});
-        InvokePrivate(st,expiredStore,"AppendRecord",new object[]{expiredApproval});
+        InvokePrivate(st,expiredStore,"AppendRecordBeforeDeadline",new object[]{expiredApproval,expiredUntil,
+            (Action)(()=>ViaLocalImmediateConsentStore.RequireUnchangedAttendedTarget(H('e'),expiredPair,()=>expiredTarget))});
         ((IDisposable)expiredStore).Dispose();
         string expiredRoot=Path.Combine(expiredMel,"via-local-action-consent-v2");
         string expiredBefore=Snapshot(expiredRoot);
-        System.Threading.Thread.Sleep(260);
+        System.Threading.Thread.Sleep((int)Math.Max(0,expiredUntil-DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+100));
         long expiredReadRevision;
         Check(ViaLocalImmediateConsentStore.ReadCurrent(expiredMel,device,H('e'),expiredPair[0],expiredPair[1],1,
             H('e'),H('f'),H('3'),now,out expiredReadRevision)==null,
@@ -1092,7 +1104,7 @@ internal static class ViaLocalActionJournalSmoke
                 expiredDevice,H('e'),1,expiredPair[0],expiredPair[1],H('e'),H('f'),H('3'),expiredApproved,
                 expiredUntil,expiredObserved,1L});
             Reject(()=>InvokePrivate(st,staleStore,"AppendRecordBeforeDeadline",
-                new object[]{staleConsume,expiredValidUntil}),"OWNER_CONSENT_APPEND_EXPIRED_REJECTED");
+                new object[]{staleConsume,expiredValidUntil,null}),"OWNER_CONSENT_APPEND_EXPIRED_REJECTED");
             Check(expiredBefore==Snapshot(expiredRoot),"OWNER_CONSENT_APPEND_EXPIRED_NO_WRITE");
         } finally { ((IDisposable)staleStore).Dispose(); }
 
@@ -1114,7 +1126,8 @@ internal static class ViaLocalActionJournalSmoke
         string context2=ViaLocalOnDemandActivation.Build(target2,prep2).ContextHash;
         object approval2=InvokePrivate(st,null,"NewEvent",new object[]{"APPROVE",H('5'),revokeOwner,revokeDevice,
             H('c'),1,pair2[0],pair2[1],H('e'),H('f'),H('3'),approved2,expires2,approved2,1L});
-        InvokePrivate(st,revokeStore,"AppendRecord",new object[]{approval2});
+        InvokePrivate(st,revokeStore,"AppendRecordBeforeDeadline",new object[]{approval2,expires2,
+            (Action)(()=>ViaLocalImmediateConsentStore.RequireUnchangedAttendedTarget(H('c'),pair2,()=>target2))});
         object revoked=InvokePrivate(st,null,"NewEvent",new object[]{"REVOKE",H('5'),revokeOwner,revokeDevice,
             H('c'),1,pair2[0],pair2[1],H('e'),H('f'),H('3'),approved2,expires2,now,2L});
         InvokePrivate(st,revokeStore,"AppendRecord",new object[]{revoked});
