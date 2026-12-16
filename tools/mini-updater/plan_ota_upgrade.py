@@ -65,7 +65,7 @@ def prepare(backup_dir: Path, firmware: Path, expected_sha256: str) -> dict:
         raise ValueError("MINI_BACKUP_APP_INTEGRITY_NOT_PROVEN")
 
     return prepare_material(partitions, otadata, previous_image, firmware, expected_sha256,
-                            status["partition_offset"], status["partition_size_bytes"])
+                            status.get("partition_offset"), status.get("partition_size_bytes"))
 
 
 def prepare_full_dump(backup: Path, expected_backup_sha256: str, firmware: Path, expected_sha256: str) -> dict:
@@ -82,7 +82,7 @@ def prepare_full_dump(backup: Path, expected_backup_sha256: str, firmware: Path,
     if len(meta) != 1 or meta[0]["size"] != 8192 or len(slots) != 1:
         raise ValueError("MINI_FULL_BACKUP_PARTITION_LAYOUT_INVALID")
     m, slot = meta[0], slots[0]
-    for part in (m, slot):
+    for part in table:
         if part["offset"] < 0 or part["offset"] + part["size"] > len(raw):
             raise ValueError("MINI_FULL_BACKUP_PARTITION_OUT_OF_BOUNDS")
     otadata = raw[m["offset"]:m["offset"] + m["size"]]
