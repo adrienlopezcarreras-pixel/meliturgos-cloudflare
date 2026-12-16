@@ -55,6 +55,15 @@ static void *g_state_ctx = nullptr;
 static SemaphoreHandle_t g_tx_mutex = nullptr;
 static SemaphoreHandle_t g_tx_done = nullptr;
 static std::atomic<bool> g_tx_failed{false};
+static std::atomic<bool> g_indication_pending{false};
+static constexpr unsigned TX_MEMORY_ATTEMPTS = 3;
+
+static void revoke_pending_indication() {
+    if (g_indication_pending.exchange(false)) {
+        g_tx_failed.store(true);
+        if (g_tx_done) xSemaphoreGive(g_tx_done);
+    }
+}
 
 // Keep decoding, JSON parsing and PCM writes off nimble_host.
 // The bounded queue preserves frame order without blocking a GATT callback.
@@ -235,6 +244,7 @@ static int gap_event(struct ble_gap_event *event, void *arg) {
             g_pairing_passkey_visible.store(false);
             g_pairing_passkey.store(0);
             g_event_subscribed = false;
+            revoke_pending_indication();
             const bool was_ready = g_ready.exchange(false);
             if (g_state_cb && was_ready) g_state_cb(false, g_state_ctx);
             start_advertising();
@@ -326,9 +336,11 @@ static int gap_event(struct ble_gap_event *event, void *arg) {
         case BLE_GAP_EVENT_NOTIFY_TX:
             if (event->notify_tx.conn_handle == g_conn && event->notify_tx.attr_handle == g_event_handle) {
                 if (event->notify_tx.indication) {
-                    const bool indication_ack = event->notify_tx.status == BLE_HS_EDONE;
-                    g_tx_failed.store(event->notify_tx.status != 0 && !indication_ack);
-                    if (g_tx_done) xSemaphoreGive(g_tx_done);
+                    // Status zero reports submission, not the peer's confirmation.
+                    if (event->notify_tx.status != 0 && g_indication_pending.exchange(false)) {
+                        g_tx_failed.store(event->notify_tx.status != BLE_HS_EDONE);
+                        if (g_tx_done) xSemaphoreGive(g_tx_done);
+                    }
                 } else if (event->notify_tx.status != 0) {
                     ESP_LOGW(TAG, "notification tx status=%d", event->notify_tx.status);
                 }
@@ -352,6 +364,7 @@ static void on_reset(int reason) {
     g_event_subscribed = false;
     g_link_encrypted.store(false);
     g_ready.store(false);
+    revoke_pending_indication();
     if (g_state_cb) g_state_cb(false, g_state_ctx);
 }
 
@@ -505,24 +518,47 @@ static esp_err_t send_frame(const uint8_t *frame, size_t len, bool indicate) {
         xSemaphoreGive(g_tx_mutex);
         return ESP_ERR_INVALID_SIZE;
     }
-    while (xSemaphoreTake(g_tx_done, 0) == pdTRUE) {}
-    g_tx_failed.store(false);
-
-    struct os_mbuf *om = ble_hs_mbuf_from_flat(frame, len);
-    if (!om) {
+    if (indicate && g_indication_pending.load()) {
+        // A timed-out indication may still complete. Never let its late
+        // confirmation acknowledge the next frame.
         xSemaphoreGive(g_tx_mutex);
-        return ESP_ERR_NO_MEM;
+        return ESP_ERR_TIMEOUT;
     }
 
-    const int rc = indicate
-        ? ble_gatts_indicate_custom(conn, g_event_handle, om)
-        : ble_gatts_notify_custom(conn, g_event_handle, om);
-    if (rc != 0) {
+    int rc = BLE_HS_ENOMEM;
+    for (unsigned attempt = 0; attempt < TX_MEMORY_ATTEMPTS; ++attempt) {
+        if (generation != g_link_generation.load() || conn != g_conn || !mel_link_v2_server_ready()) {
+            xSemaphoreGive(g_tx_mutex);
+            return ESP_ERR_INVALID_STATE;
+        }
+        if (len > (g_mtu > 3 ? g_mtu - 3 : 20)) {
+            xSemaphoreGive(g_tx_mutex);
+            return ESP_ERR_INVALID_SIZE;
+        }
+        while (xSemaphoreTake(g_tx_done, 0) == pdTRUE) {}
+        g_tx_failed.store(false);
+        struct os_mbuf *om = ble_hs_mbuf_from_flat(frame, len);
+        if (om) {
+            if (indicate) g_indication_pending.store(true);
+            // NimBLE owns the mbuf on both success and failure.
+            rc = indicate
+                ? ble_gatts_indicate_custom(conn, g_event_handle, om)
+                : ble_gatts_notify_custom(conn, g_event_handle, om);
+            if (rc == 0) break;
+            if (indicate) g_indication_pending.store(false);
+        } else {
+            rc = BLE_HS_ENOMEM;
+        }
         ESP_LOGW(TAG, "GATT TX rejected rc=%d indicate=%d len=%u mtu=%u generation=%u",
                  rc, indicate ? 1 : 0, (unsigned)len, (unsigned)g_mtu,
                  (unsigned)generation);
-        xSemaphoreGive(g_tx_mutex);
-        return ESP_FAIL;
+        // Retry only an immediately rejected allocation, never a submitted
+        // frame or a missing peer confirmation. Keep the retry window bounded.
+        if (rc != BLE_HS_ENOMEM || attempt + 1 == TX_MEMORY_ATTEMPTS) {
+            xSemaphoreGive(g_tx_mutex);
+            return rc == BLE_HS_ENOMEM ? ESP_ERR_NO_MEM : ESP_FAIL;
+        }
+        vTaskDelay(pdMS_TO_TICKS(40));
     }
 
     if (!indicate) {
@@ -535,7 +571,9 @@ static esp_err_t send_frame(const uint8_t *frame, size_t len, bool indicate) {
 
     const bool completed = xSemaphoreTake(g_tx_done, pdMS_TO_TICKS(5000)) == pdTRUE;
     const bool failed = g_tx_failed.load();
+    const bool same_link = generation == g_link_generation.load() && conn == g_conn && mel_link_v2_server_ready();
     xSemaphoreGive(g_tx_mutex);
+    if (!same_link) return ESP_ERR_INVALID_STATE;
     if (!completed) return ESP_ERR_TIMEOUT;
     return failed ? ESP_FAIL : ESP_OK;
 }
