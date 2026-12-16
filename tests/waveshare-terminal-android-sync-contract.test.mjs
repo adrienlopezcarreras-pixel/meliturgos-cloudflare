@@ -110,7 +110,7 @@ test('MINI BLE TTS playback is reserved once at boot in PSRAM, never per utteran
   assert.match(runtime, /xQueueCreateWithCaps\(MOBILE_TTS_QUEUE_DEPTH, sizeof\(MobileTtsPacket\), MALLOC_CAP_SPIRAM/);
   assert.match(runtime, /xTaskCreatePinnedToCoreWithCaps\(\s*mobile_tts_playback_task/);
   assert.match(runtime, /xSemaphoreCreateBinaryStatic\(&g_tts_drained_buf\)/);
-  assert.match(runtime, /mel_terminal_prepare_tts_playback\(\);\n    return true;/);
+  assert.match(runtime, /mel_terminal_prepare_tts_playback\(\);\r?\n    return true;/);
   assert.match(runtime, /TTS PLAYBACK %s queue=%d semaphore=%d task=%d/);
   assert.match(runtime, /xQueueSend\(ctx->queue, &packet, pdMS_TO_TICKS\(1000\)\)/);
   const finish = runtime.slice(runtime.indexOf('static bool mobile_tts_finish'), runtime.indexOf('static bool mobile_tts_chunk'));
