@@ -10,6 +10,47 @@ using System.Threading;
 internal static class PreparationReaderKernelFixture
 {
     static string H(char c){return new string(c,64);}
+    // Disposable journal regression: no installed store, real consent or action.
+    static void RefuseProducerHead(Action check,string expected)
+    {
+        try {check();}
+        catch(InvalidOperationException e) {
+            if(e.Message!=expected)throw;
+            return;
+        }
+        throw new Exception("producer head unexpectedly accepted");
+    }
+    static void CheckProducerAdmissionHead()
+    {
+        string root=Path.Combine(Path.GetTempPath(),"via-lite-head-guard-fixture-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try {
+            string lane=Path.Combine(root,"fixture.lane"),raw=Path.Combine(root,"raw"),producer=Path.Combine(root,"producer");
+            Directory.CreateDirectory(raw);
+            using(var held=new FileStream(lane,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None))
+            using(var identity=WindowsIdentity.GetCurrent()) {
+                var rawJournal=new ViaLocalActionJournal(raw,lane,H('1'));
+                rawJournal.ProvisionRevisionLedger(held);
+                RefuseProducerHead(()=>rawJournal.RequireImmediateAdmissionHead(held,0),"LOCAL_PRODUCER_STORE_BINDING_NOT_OPENED");
+                Console.WriteLine("PASS PRODUCER_HEAD_RAW_REFUSED");
+                var approval=ViaLocalActionJournal.OwnerProvisioningApproval.Create(producer,lane,"LITE-HEAD-GUARD-FIXTURE",H('8'),H('9'),H('2'),identity.User.Value,held,Thread.CurrentThread.ManagedThreadId,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+30000);
+                var journal=ViaLocalActionJournal.ProvisionProducerStore(approval);
+                journal.RequireImmediateAdmissionHead(held,0);
+                Console.WriteLine("PASS PRODUCER_HEAD_GENESIS");
+                RefuseProducerHead(()=>journal.RequireImmediateAdmissionHead(held,2),"IMMEDIATE_PREPARATION_ENDPOINT_JOURNAL");
+                Console.WriteLine("PASS PRODUCER_HEAD_DIVERGENT_REFUSED");
+                ViaLocalActionJournal.ProducerAdmission.Begin(journal,held,H('a'),1,H('b'),H('c'),H('d'),new string('e',32),H('8'),H('9'));
+                RefuseProducerHead(()=>journal.RequireImmediateAdmissionHead(held,0),"LOCAL_PRODUCER_UNRESOLVED_ADMISSION");
+                Console.WriteLine("PASS PRODUCER_HEAD_PENDING_REFUSED");
+                RefuseProducerHead(()=>journal.RequireImmediateAdmissionHead(held,1),"IMMEDIATE_PREPARATION_ENDPOINT_JOURNAL");
+                Console.WriteLine("PASS PRODUCER_HEAD_ODD_REFUSED");
+                if(journal.NextRevision(held)!=2||held.SafeFileHandle.IsClosed)
+                    throw new Exception("journal or lane changed");
+                Console.WriteLine("PASS PRODUCER_HEAD_LANE_PRESERVED");
+            }
+        } finally {Directory.Delete(root,true);}
+        Console.WriteLine("LITE_NATIVE_PRODUCER_HEAD_JOURNAL_PASS=6");
+    }
     static void CheckDeliveryRefusals(string sid,string hash,int session,int pid,long creation)
     {
         string root=Path.Combine(Path.GetTempPath(),"via-preparation-delivery-"+Guid.NewGuid().ToString("N"));
@@ -212,9 +253,16 @@ internal static class PreparationReaderKernelFixture
         }finally{Directory.Delete(root,true);}
         Console.WriteLine("LITE_NATIVE_RETAINED_ENDPOINT_REFUSAL_PASS=4");
     }
-    static int Main()
+    static int Main(string[] args)
     {
         try {
+            // Hosted CI may run without an interactive desktop. Only exercise
+            // the disposable journal checks in this explicitly selected mode.
+            if(args.Length==1&&args[0]=="--journal-only") {
+                CheckProducerAdmissionHead();
+                return 0;
+            }
+            if(args.Length!=0)throw new ArgumentException("unknown fixture mode");
             using(var self=Process.GetCurrentProcess()) {
                 string sid=ViaLocalStatusIpc.ProcessSid(self);
                 string hash=ViaLocalStatusIpc.BinaryHash(self.MainModule.FileName);
@@ -294,6 +342,7 @@ internal static class PreparationReaderKernelFixture
                 foreach(long head in new[]{-1L,1L,3L,Int64.MaxValue-2,Int64.MaxValue-1,Int64.MaxValue})
                     if(ViaLocalActionJournal.IsImmediateAdmissionHead(head))throw new Exception("invalid admission head admitted");
                 Console.WriteLine("PASS IMMEDIATE_ADMISSION_HEAD_BOUNDARIES=9");
+                CheckProducerAdmissionHead();
                 CheckDeliveryRefusals(sid,hash,session,self.Id,creation);
                 CheckRetainedEndpointRefusals(sid,hash,session);
 #if LITE_PREPARATION_TEST
