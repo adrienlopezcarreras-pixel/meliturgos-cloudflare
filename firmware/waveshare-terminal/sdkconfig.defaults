@@ -63,3 +63,5 @@ CONFIG_ESP_WIFI_TASK_PINNED_TO_CORE_1=y
 CONFIG_APP_REPRODUCIBLE_BUILD=y
 # USB console (secondary) carries the screenless pairing passkey.
 CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG=y
+# Local owner-triggered MINI UI capture (LVGL 8).
+CONFIG_LV_USE_SNAPSHOT=y
