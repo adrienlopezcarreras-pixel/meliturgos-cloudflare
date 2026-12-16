@@ -43,3 +43,17 @@ test('TTS start, selection and playback timeouts cancel only the owning generati
  assert.match(tts,/if \(!completed\) \{\s*cancelSystemVoiceGeneration\(tts, generation\)\s*throw IllegalStateException\("ANDROID_TTS_TIMEOUT"\)/);
  assert.match(tts,/private fun cancelSystemVoiceGeneration[\s\S]*?synchronized\(lock\)\s*\{\s*if \(playbackGeneration == generation && activeTts === tts\) \{\s*playbackGeneration \+= 1L\s*stopLocked\(\)/);
 });
+
+test('STOP during lazy Android TTS initialization cancels playback before registration',()=>{
+ const system=tts.slice(tts.indexOf('fun playSystemVoice('),tts.indexOf('private fun selectSystemVoice('));
+ const reserve=system.indexOf('val myGeneration = synchronized(lock)');
+ const init=system.indexOf('ensureSystemFrench(context.applicationContext)');
+ const register=system.indexOf('activeTts = tts');
+ assert.ok(reserve>=0 && reserve<init && init<register);
+ assert.match(system.slice(reserve,init),/playbackGeneration \+= 1L/);
+ assert.match(system.slice(init,register),/synchronized\(lock\)\s*\{\s*if \(playbackGeneration != myGeneration\) throw MelPlaybackInterruptedException\(\)/);
+});
+test('failed initialization after STOP is an interruption, not a request for cloud TTS fallback',()=>{
+ const system=tts.slice(tts.indexOf('fun playSystemVoice('),tts.indexOf('private fun selectSystemVoice('));
+ assert.match(system,/val tts = try \{\s*ensureSystemFrench\(context\.applicationContext\)\s*\} catch \(error: Throwable\) \{\s*if \(playbackGeneration != myGeneration\) throw MelPlaybackInterruptedException\(\)\s*throw error/);
+});
