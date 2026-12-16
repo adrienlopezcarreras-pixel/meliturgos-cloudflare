@@ -354,3 +354,22 @@ test('only an explicit denied PowerShell call on a configured resource challenge
     }
   }
 });
+
+test('protected observation explains the refusal without returning screenshots or raw error data', async () => {
+  const res = await handleAuthenticatedCompanionMcp(
+    request('tools/call', { name: 'mel_observe', arguments: { computer_id: 'pc-1' } }),
+    env, owner(['companion:status', 'companion:control']),
+    { ...callbacks, observe: async () => {
+      throw Object.assign(new Error('synthetic-private-diagnostic'), { code: 'COMPANION_SCREENSHOT_SENSITIVE_CONTENT' });
+    } }
+  );
+  assert.equal(res.status, 200);
+  const { result } = await res.json();
+  assert.equal(result.isError, true);
+  assert.equal(result.content[0].text, 'COMPANION_SCREENSHOT_SENSITIVE_CONTENT');
+  assert.equal(result.content[1].type, 'text');
+  assert.match(result.content[1].text, /No screenshot was returned/);
+  assert.match(result.content[1].text, /locally/);
+  assert.ok(result.content.every(item => item.type === 'text'));
+  assert.ok(!JSON.stringify(result).includes('synthetic-private-diagnostic'));
+});
