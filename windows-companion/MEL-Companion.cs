@@ -5553,6 +5553,67 @@ internal sealed class ViaLocalStatusIpc : IDisposable
     // dispatch, signing, or admission. The caller owns the connected pipe
     // and retains the returned peer through its independently authorized
     // exchange. Pins must originate from the trusted native scope.
+    // Separate preparation channel; authenticate the kernel peer before
+    // accepting any caller-supplied identity. The retained host supplies
+    // independent intent, pins and scope. No consent or action is created.
+    internal static ViaLocalImmediatePreparationRequestV2 ReadAuthenticatedPreparationRequest(
+        System.IO.Pipes.NamedPipeServerStream pipe,Stopwatch clock,WaitHandle stop,Func<bool> scopeCurrent,
+        string approvedSid,int approvedSession,string approvedClient,string approvedNative,string approvedEngine,
+        string expectedAction,string expectedPayload,string expectedTarget,string expectedOwner,string expectedDevice,
+        long expectedLastRevision,out Process authenticatedPeer)
+    {
+        authenticatedPeer=null;
+        if(pipe==null||clock==null||stop==null||scopeCurrent==null||!pipe.IsConnected||
+            approvedSession<=0||String.IsNullOrEmpty(approvedSid))
+            throw new InvalidOperationException("IMMEDIATE_PREPARATION_PEER_SCOPE");
+        Action require=()=>{
+            if(stop.WaitOne(0)||clock.ElapsedMilliseconds>=5000||!scopeCurrent()||stop.WaitOne(0))
+                throw new InvalidOperationException("IMMEDIATE_PREPARATION_PEER_SCOPE");
+        };
+        require();
+        uint id,session;
+        if(!GetNamedPipeClientProcessId(pipe.SafePipeHandle,out id)||id==0||id>Int32.MaxValue||
+            !ProcessIdToSessionId(id,out session)||session!=(uint)approvedSession)
+            throw new InvalidOperationException("IMMEDIATE_PREPARATION_PEER_SESSION");
+        byte[] frame;
+        using(var bytes=new MemoryStream()) {
+            var one=new byte[1];
+            bool complete=false;
+            for(int i=0;i<ViaLocalImmediatePreparationRequestV2.MaxFrame;i++) {
+                require();
+                var read=pipe.BeginRead(one,0,1,null,null);
+                int remaining=Math.Max(0,5000-(int)Math.Min(5000,clock.ElapsedMilliseconds));
+                if(WaitHandle.WaitAny(new WaitHandle[]{stop,read.AsyncWaitHandle},remaining)!=1)
+                    throw new TimeoutException("IMMEDIATE_PREPARATION_FRAME_TIMEOUT");
+                if(pipe.EndRead(read)!=1)throw new EndOfStreamException("IMMEDIATE_PREPARATION_FRAME_EOF");
+                require();
+                bytes.WriteByte(one[0]);
+                if(one[0]==10){complete=true;break;}
+                if(one[0]<33||one[0]>126)throw new InvalidDataException("IMMEDIATE_PREPARATION_FRAME_ASCII");
+            }
+            if(!complete)throw new InvalidDataException("IMMEDIATE_PREPARATION_FRAME_OVERSIZE");
+            frame=bytes.ToArray();
+        }
+        var request=ViaLocalImmediatePreparationRequestV2.ParseFrame(frame);
+        require();
+        // Impersonation requires the client to have written first.
+        var peer=OpenObservationClientPeer(pipe,approvedSid,approvedSession);
+        if(peer==null)throw new InvalidOperationException("IMMEDIATE_PREPARATION_PEER_AUTHENTICATION");
+        try {
+            long created=peer.StartTime.ToUniversalTime().ToFileTimeUtc();
+            if(peer.Id!=(int)id||
+                !ObservationClientStillMatches(pipe,peer,created,approvedSid,approvedSession,approvedClient))
+                throw new InvalidOperationException("IMMEDIATE_PREPARATION_PEER_CHANGED");
+            request.RequireAuthenticatedPeer(peer.Id,approvedSession,created,approvedClient,approvedNative,approvedEngine);
+            request.RequireIntent(expectedAction,expectedPayload,expectedTarget,expectedOwner,expectedDevice,expectedLastRevision);
+            require();
+            if(!ObservationClientStillMatches(pipe,peer,created,approvedSid,approvedSession,approvedClient))
+                throw new InvalidOperationException("IMMEDIATE_PREPARATION_PEER_CHANGED");
+            require();
+            authenticatedPeer=peer;
+            return request;
+        } catch { peer.Dispose();throw; }
+    }
     internal static ViaLocalImmediateActionRequestV2 ReadAuthenticatedImmediateRequest(
         System.IO.Pipes.NamedPipeServerStream pipe,Stopwatch clock,string approvedSid,int approvedSession,
         string approvedClient,string approvedNative,string approvedEngine,out Process authenticatedPeer)
