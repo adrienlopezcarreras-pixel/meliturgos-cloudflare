@@ -1,4 +1,5 @@
 import hashlib
+import json
 import pathlib
 import struct
 import sys
@@ -7,7 +8,7 @@ import unittest
 import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "tools" / "mini-updater"))
-from plan_ota_upgrade import prepare_full_dump
+from plan_ota_upgrade import prepare_full_dump, assess_remote_recovery
 
 def sha(b):
     return hashlib.sha256(b).hexdigest()
@@ -78,6 +79,85 @@ class FullBackupPlannerTests(unittest.TestCase):
         data[0x20020] ^= 1
         with self.assertRaises(ValueError):
             self.plan(bytes(data))
+
+
+    def remote_fixture(self):
+        raw = dump()
+        plan = self.plan(raw)
+        live_dir = pathlib.Path(self.temp.name) / "live"
+        recovery_dir = pathlib.Path(self.temp.name) / "recovery"
+        live_dir.mkdir()
+        recovery_dir.mkdir()
+        parts, ota = raw[0x8000:0x9000], raw[0xf000:0x11000]
+        previous = raw[0x20000:0x620000]
+        live = {
+            "schema": "mel-mini-live-readonly-preflight/v2",
+            "read_only": True, "flash_performed": False, "flash_allowed": False,
+            "partition_valid": True, "ota_metadata_unambiguous": True,
+            "ota_slot_from_metadata": "ota_0",
+            "candidate": {"sha256": plan["candidate_firmware_sha256"]},
+            "chip_id": {"exit_code": 0}, "flash_id": {"exit_code": 0},
+            "partition_readback": {"exit_code": 0, "sha256": sha(parts)},
+            "ota_readback": {"exit_code": 0, "sha256": sha(ota)},
+        }
+        (live_dir / "preflight.json").write_text(json.dumps(live))
+        (live_dir / "partitions-0x8000.bin").write_bytes(parts)
+        (live_dir / "otadata.bin").write_bytes(ota)
+        material = {"partitions.bin": parts, "otadata.bin": ota,
+                    "ota_0.bin": previous, "ota0-recovery-app.bin": image()}
+        manifest = {"schema": "mel.mini.recovery-preparation/v1",
+                    "backup_sha256": plan["full_flash_backup_sha256"],
+                    "candidate_sha256": plan["candidate_firmware_sha256"],
+                    "files": {}}
+        for name, data in material.items():
+            (recovery_dir / name).write_bytes(data)
+            manifest["files"][name] = {"bytes": len(data), "sha256": sha(data)}
+        (recovery_dir / "recovery-manifest.json").write_text(json.dumps(manifest))
+        return plan, live_dir, recovery_dir
+
+    def test_remote_mode_does_not_require_physical_operator(self):
+        plan = assess_remote_recovery(*self.remote_fixture())
+        self.assertIs(plan["physical_operator_required"], False)
+        self.assertIs(plan["remote_recovery_material_verified"], True)
+        self.assertIs(plan["remote_usb_readback_matches_backup"], True)
+        for key in ("flash_allowed", "flash_performed", "remote_restore_exercised",
+                    "running_slot_verified_on_device", "remote_write_authorization_verified"):
+            self.assertIs(plan[key], False)
+
+    def test_remote_rejects_changed_live_bytes(self):
+        plan, live, recovery = self.remote_fixture()
+        p = live / "otadata.bin"
+        data = bytearray(p.read_bytes())
+        data[-1] ^= 1
+        p.write_bytes(data)
+        with self.assertRaisesRegex(ValueError, "MINI_REMOTE_LIVE_READBACK_CHANGED"):
+            assess_remote_recovery(plan, live, recovery)
+
+    def test_remote_rejects_corrupted_recovery_app(self):
+        plan, live, recovery = self.remote_fixture()
+        p = recovery / "ota0-recovery-app.bin"
+        p.write_bytes(b"bad")
+        with self.assertRaisesRegex(ValueError, "MINI_REMOTE_RECOVERY_FILE_MISMATCH"):
+            assess_remote_recovery(plan, live, recovery)
+
+    def test_remote_rejects_wrong_candidate(self):
+        plan, live, recovery = self.remote_fixture()
+        p = live / "preflight.json"
+        evidence = json.loads(p.read_text())
+        evidence["candidate"]["sha256"] = "0"*64
+        p.write_text(json.dumps(evidence))
+        with self.assertRaisesRegex(ValueError, "MINI_REMOTE_RECOVERY_DIGEST_MISMATCH"):
+            assess_remote_recovery(plan, live, recovery)
+
+    def test_remote_rejects_failed_usb_probe(self):
+        plan, live, recovery = self.remote_fixture()
+        p = live / "preflight.json"
+        evidence = json.loads(p.read_text())
+        evidence["chip_id"]["exit_code"] = 1
+        p.write_text(json.dumps(evidence))
+        with self.assertRaisesRegex(ValueError, "MINI_REMOTE_USB_PROBE_FAILED"):
+            assess_remote_recovery(plan, live, recovery)
+
 
 if __name__ == "__main__":
     unittest.main()
