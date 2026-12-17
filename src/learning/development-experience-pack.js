@@ -1323,6 +1323,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792857600000
   },
   {
+    "id": "codex-work-evidence-before-hand-in-20261217",
+    "source": "codex",
+    "domain": "autonomous-work",
+    "task": "Vérifier la faisabilité et les conditions de remise avant de livrer une mission.",
+    "input": "Une offre peut être incomplète. Les canaux disponibles et le contenu généré ne prouvent ni le mandat de publier ni la disponibilité des sources.",
+    "before": "Confondre une donnée absente avec une autorisation, reprendre une évaluation refusée ou envoyer un document HTML sans demande de publication.",
+    "after": "Exiger les états connus, conserver les refus explicites et contrôler les canaux requis. Suspendre la rédaction si les sources nécessaires manquent. En mode strictement local, une panne du PC arrête le cycle sur le premier essai.",
+    "rationale": "Un autre nom de modèle peut viser le même PC. Une nouvelle tentative ne constitue ni une vérification indépendante ni une preuve de réussite.",
+    "tests": [
+      "tests/mel-work-stream.test.mjs",
+      "tests/work-channels.test.mjs"
+    ],
+    "tags": [
+      "work",
+      "eligibility",
+      "local-only",
+      "receipts"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797515912346
+  },
+  {
     "id": "claude-heartbeat-list-must-stay-light-20261025",
     "source": "claude",
     "domain": "autonomy-runtime",

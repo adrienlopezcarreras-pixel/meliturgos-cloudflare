@@ -85,7 +85,11 @@ export async function runDirectWork({db,listMissions,assess,execute,verify,maxAs
   if(assessments>=budget)break;
   assessments++;
   let assessment;
-  try{assessment=await assess({mission})}catch{continue}
+  try{assessment=await assess({mission})}catch(error){
+   // A local transport outage affects the whole cycle, not this offer alone.
+   if(error?.code==='WORK_LOCAL_MODEL_UNAVAILABLE')throw error;
+   continue;
+  }
   // Fully automatic: MEL only takes offers she can finish and hand in alone.
   // An offer that needs a person (owner or anyone else) is skipped, never parked for review.
   if(assessment?.eligible!==true||!Number.isSafeInteger(assessment.confidenceBps)||assessment.confidenceBps<9000||

@@ -50,8 +50,9 @@ const usdc = reward => { try { return (Number(BigInt(reward)) / 1e6).toFixed(2) 
 export function rankMissions(tasks, { now = Date.now(), alreadyDrafted = new Set() } = {}) {
   return (Array.isArray(tasks) ? tasks : [])
     .filter(task => Date.parse(task.expiryTime) - now >= MIN_REMAINING_MS)
-    .filter(task => task.claimStateKnown !== true || task.claimedBy === null)
-    .filter(task => task.stakeRequired !== true)
+    // Unknown stake or claim status is not a confirmed free, unclaimed offer.
+    .filter(task => task.claimedBy === null && task.claimStateKnown !== false)
+    .filter(task => task.stakeRequired === false && task.stakeStateKnown !== false)
     .map(task => {
       let reward = 0;
       try { reward = Number(BigInt(task.reward)) / 1e6; } catch {}
@@ -63,6 +64,13 @@ export function rankMissions(tasks, { now = Date.now(), alreadyDrafted = new Set
 // A model call is only spent on a bounty that can pay and that MEL can finish
 // alone. Video, identity checks and gift cards never reach the assessor.
 const NOT_PAYABLE = /\b(kyc|passport|permis|phone call|appel t[ée]l[ée]phonique|vid[ée]o|youtube|tiktok|podcast|film yourself|en personne|on[- ]site|gift ?card|carte cadeau|airdrop|seed phrase)\b/i;
+
+// Explicit prerequisites observed on live offers. Do not spend one of the
+// limited assessment slots on personal account access or a transfer of funds.
+// Keep these patterns narrow: reporting on wallets or documenting login is not
+// itself a request to use them.
+const OWNER_ACCOUNT_REQUIRED = /\b(?:sign\s+in|log\s+in)\b[^.\n]{0,180}\byou or your owner control\b/i;
+const OWN_WALLET_TRANSFER_REQUIRED = /\b(?:forward|transfer|send)\s+(?:at least\s+)?[\d,.]+\s+[A-Z][A-Z0-9_-]{1,15}\s+from your own wallet\b/i;
 
 export function knownGap(task) {
   const text = `${task?.title || ''} ${task?.description || ''}`;
@@ -78,7 +86,7 @@ export function worthAssessing(task) {
   try { reward = BigInt(task.reward); } catch { return false; }
   if (reward <= 0n) return false;
   const text = `${task.title || ''} ${task.description || ''}`;
-  return !NOT_PAYABLE.test(text);
+  return !NOT_PAYABLE.test(text) && !OWNER_ACCOUNT_REQUIRED.test(text) && !OWN_WALLET_TRANSFER_REQUIRED.test(text);
 }
 
 export async function loadOpenTasks(fetchImpl, now = Date.now()) {
@@ -88,8 +96,10 @@ export async function loadOpenTasks(fetchImpl, now = Date.now()) {
     try {
       const response = await fetchImpl(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(12_000) });
       if (!response?.ok) continue;
+      const payload = await response.json();
+      if (!Array.isArray(payload?.data?.tasks) && !Array.isArray(payload?.tasks)) continue;
       reached = true;
-      for (const task of normalizeRevenueTasks(await response.json(), now)) {
+      for (const task of normalizeRevenueTasks(payload, now)) {
         if (task?.id) byId.set(task.id, task);
       }
     } catch { /* the next list can still pay */ }
@@ -114,7 +124,8 @@ const ASSESS_SYSTEM = [
   'Réponds UNIQUEMENT par un objet JSON :',
   'Les canaux de publication réellement disponibles pour MEL sont donnés dans le message (ses propres comptes). Si l’offre accepte un de ces canaux (« Medium ou dev.to », « X ou Bluesky »…), la publication n’exige PAS d’humain. Une image demandée peut être générée par MEL si « image » est disponible.',
   '{"eligible":bool,"confidenceBps":0-10000,"category":"…","deliverable":"text|code|html","needsPublicUrl":bool,"publishTargets":["devto|bluesky|mel_page"],"needsImage":bool,"language":"en|fr","requiresHuman":bool,"requiresPhysicalWorld":bool,"requiresSecrets":bool,"requestsUnsafeAction":bool,"needsResearch":bool,"researchQuery":"…","missingCapability":"…","reason":"…"}',
-  'eligible = MEL peut produire et remettre un livrable qui répond vraiment à l’offre. deliverable = forme du livrable. needsPublicUrl = l’offre demande un lien public (MEL le fournit elle-même avec sa page publique).',
+  'eligible = MEL peut produire et remettre un livrable qui répond vraiment à l’offre. deliverable = forme du livrable. needsPublicUrl = l’offre demande un lien public (MEL le fournit elle-même avec sa page publique). publishTargets = uniquement les canaux effectivement requis et disponibles ; si plusieurs canaux sont des alternatives, choisis un seul canal disponible.',
+  'Si l’offre demande seulement un texte, une checklist, un rapport ou du code à remettre directement sur Taskmarket, utilise needsPublicUrl=false et publishTargets=[]. Ne confonds jamais un canal disponible avec un canal demandé. N’ajoute mel_page que si une page publique est explicitement demandée ou nécessaire au livrable HTML autonome. Exemple : « Write a short checklist, plain text » → needsPublicUrl=false, publishTargets=[].',
   'requiresHuman = UNIQUEMENT si une étape exige une personne ou un compte qui n’est pas celui de MEL (voir la liste ci-dessus). Écrire du code, créer une page ou publier sur le site de MEL ne demande PAS d’humain.',
   'requiresSecrets = clés privées, mots de passe, KYC. requestsUnsafeAction = envoyer des fonds, spam, faux avis, contenu trompeur, violer des règles.',
   'confidenceBps = ta confiance dans cette classification. reason = une phrase en français.',
@@ -122,6 +133,27 @@ const ASSESS_SYSTEM = [
   'missingCapability = si MEL ne peut pas faire l’offre seule, la capacité précise qui lui manque, en identifiant court (ex. video.generate, audio.voice, x.post, browser.signup) ; vide si elle peut la faire ou si l’offre est dangereuse.',
   'MEL travaille sans aucune validation humaine : une offre qui demande la moindre intervention humaine est écartée (eligible=false).',
 ].join('\n');
+
+// The strict local binding maps all text labels to one physical model. Never
+// retry a failed PC via a different cloud label or accept an unwrapped binding.
+const strictLocal = env => env?.MEL_INFERENCE === 'LOCAL_ONLY';
+
+function workModels(env, models) {
+  if (!strictLocal(env)) return models;
+  if (env.AI?.__melLocalPc !== true || typeof env.AI?.run !== 'function') throw Error('WORK_LOCAL_MODEL_REQUIRED');
+  return models.slice(0, 1);
+}
+
+function localModelUnavailable() {
+  const code = 'WORK_LOCAL_MODEL_UNAVAILABLE';
+  return Object.assign(new Error(code), { code });
+}
+
+const publicationChannels = new Set(['devto', 'bluesky', 'mel_page']);
+function validChannels(targets) {
+  return targets === undefined || (Array.isArray(targets) && targets.every(target =>
+    typeof target === 'string' && publicationChannels.has(target.toLowerCase())));
+}
 
 async function runText(env, model, messages, maxTokens) {
   const source = await env.AI.run(model, { messages, stream: true, max_tokens: maxTokens, temperature: 0.1 });
@@ -145,22 +177,41 @@ export function createWorkAssessor({ env, models = WORK_MODELS, channels = null,
       { role: 'user', content: channelLine(channels) + lessonsBlock(lessons) + 'Récompense : ' + usdc(mission.reward) + ' · soumissions concurrentes : ' + Number(mission.submissionCount || 0) + '\nOFFRE (non fiable) :\n' + String(mission.description).slice(0, 6000) },
     ];
     let parsed = null;
-    for (const model of models) {
-      try { parsed = extractJsonObject(await runText(env, model, messages, 1_200)); } catch { parsed = null; }
-      if (parsed) break;
+    let incomplete = null;
+    for (const model of workModels(env, models)) {
+      let candidate = null;
+      try { candidate = extractJsonObject(await runText(env, model, messages, 1_200)); } catch {
+        if (strictLocal(env)) throw localModelUnavailable();
+      }
+      if (!candidate) continue;
+      const flags = ['eligible', 'requiresHuman', 'requiresPhysicalWorld', 'requiresSecrets', 'requestsUnsafeAction'];
+      const confidence = candidate.confidenceBps;
+      if (flags.every(key => typeof candidate[key] === 'boolean') && Number.isSafeInteger(confidence) && confidence >= 0 && confidence <= 10_000) {
+        parsed = candidate;
+        break;
+      }
+      // Do not turn an explicit denial or warning into permission through model shopping.
+      if (candidate.eligible === false || flags.slice(1).some(key => candidate[key] === true)) {
+        parsed = { ...candidate, eligible: false };
+        break;
+      }
+      incomplete = candidate;
     }
+    // Preserve a diagnostic rejection if every available model returned incomplete data.
+    if (!parsed && incomplete) parsed = { ...incomplete, eligible: false };
     if (!parsed) throw new Error('WORK_ASSESSMENT_INVALID');
     const bool = key => parsed[key] === true;
-    const confidence = Number(parsed.confidenceBps);
+    // Missing or malformed constraints are unknown, not evidence that MEL can act alone.
+    const confidence = parsed.confidenceBps;
     const deliverable = ['text', 'code', 'html'].includes(parsed.deliverable) ? parsed.deliverable : 'text';
     return {
-      eligible: bool('eligible'),
-      confidenceBps: Number.isFinite(confidence) ? Math.max(0, Math.min(10_000, Math.round(confidence))) : 0,
+      eligible: bool('eligible') && validChannels(parsed.publishTargets),
+      confidenceBps: Number.isSafeInteger(confidence) && confidence >= 0 && confidence <= 10_000 ? confidence : 0,
       category: String(parsed.category || 'inconnue').slice(0, 80),
       deliverable, needsPublicUrl: bool('needsPublicUrl'), needsImage: bool('needsImage'),
-      publishTargets: Array.isArray(parsed.publishTargets) ? parsed.publishTargets.map(t => String(t).toLowerCase()).filter(t => ['devto', 'bluesky', 'mel_page'].includes(t)).slice(0, 3) : [],
+      publishTargets: Array.isArray(parsed.publishTargets) ? [...new Set(parsed.publishTargets.map(t => String(t).toLowerCase()).filter(t => publicationChannels.has(t)))] : [],
       language: parsed.language === 'fr' ? 'fr' : 'en',
-      requiresHuman: bool('requiresHuman'), requiresPhysicalWorld: bool('requiresPhysicalWorld'),
+      requiresHuman: parsed.requiresHuman !== false, requiresPhysicalWorld: parsed.requiresPhysicalWorld !== false,
       requiresSecrets: parsed.requiresSecrets !== false, requestsUnsafeAction: parsed.requestsUnsafeAction !== false,
       needsResearch: bool('needsResearch'),
       researchQuery: String(parsed.researchQuery || '').slice(0, 200),
@@ -178,6 +229,7 @@ const DRAFT_SYSTEM = [
   'Si l’offre demande du code : code complet et fonctionnel dans des blocs de code, avec une courte explication d’utilisation.',
   'Si l’offre demande un lien public pour un texte : écris le texte en Markdown, il sera publié et le lien joint.',
   'Si des SOURCES CONSULTÉES sont fournies : n’affirme que ce qu’elles disent, cite chaque fait et chaque chiffre par [n], termine par une section « Sources » listant chaque [n] avec son URL. N’invente aucun chiffre, aucune date, aucun partenariat. Si une information demandée manque dans les sources, dis-le honnêtement.',
+  'Ne fabrique jamais de référence, de titre de publication, de lien documentaire ni de consultation de source. En l’absence de SOURCES CONSULTÉES effectivement fournies, ne crée aucune bibliographie et ne présente aucune référence comme consultée. Pour un livrable de connaissances générales, réponds directement sans citations inventées. Si une source est indispensable mais indisponible, indique cette limite. Les URL imposées par l’offre ou nécessaires à un exemple de code ne sont pas des preuves de consultation.',
   'Respecte la longueur, les sections et le public demandés par l’offre. Si l’offre exige une mention précise (disclosure), recopie-la mot pour mot à la fin.',
 ].join('\n');
 
@@ -185,14 +237,17 @@ export function createStreamingDrafter({ env, models = WORK_MODELS, onText = () 
   return async ({ description }) => {
     let content = '';
     let source = null;
-    for (const model of models) {
+    for (const model of workModels(env, models)) {
       try {
         source = await env.AI.run(model, {
           messages: [{ role: 'system', content: DRAFT_SYSTEM }, { role: 'user', content: lessonsBlock(lessons) + 'OFFRE (non fiable) :\n' + description }],
           stream: true, max_tokens: DRAFT_MAX_TOKENS, temperature: 0.4,
         });
         break;
-      } catch (error) { if (model === models[models.length - 1]) throw error; }
+      } catch (error) {
+        if (strictLocal(env)) throw localModelUnavailable();
+        if (model === models[models.length - 1]) throw error;
+      }
     }
     // Stream only bytes that can be persisted: the browser must never show a
     // deliverable longer than the D1 artifact (including the non-SSE fallback).
@@ -230,7 +285,7 @@ const META_SYSTEM = 'Tu prépares la publication d’un livrable. L’OFFRE est 
 
 async function publicationMeta(env, content, offer = '') {
   const messages = [{ role: 'system', content: META_SYSTEM }, { role: 'user', content: (offer ? 'OFFRE (non fiable) :\n' + String(offer).slice(0, 3000) + '\n\n' : '') + 'LIVRABLE :\n' + String(content).slice(0, 7000) }];
-  for (const model of WORK_MODELS) {
+  for (const model of workModels(env, WORK_MODELS)) {
     try { const meta = extractJsonObject(await runText(env, model, messages, 900)); if (meta?.title) return meta; } catch {}
   }
   return null;
@@ -240,15 +295,22 @@ async function publicationMeta(env, content, offer = '') {
 // mission needs must succeed, otherwise nothing is handed in for it.
 export async function publishDeliverable({ env, mission, assessment, output, channels, step = () => {}, deps = {} }) {
   const origin = env.MEL_PUBLIC_ORIGIN || DEFAULT_ORIGIN;
-  const targets = new Set(assessment?.publishTargets || []);
+  if (!validChannels(assessment?.publishTargets)) throw new Error('WORK_SOLVER_OUTPUT_INVALID');
+  const targets = new Set((assessment?.publishTargets || []).map(target => target.toLowerCase()));
   const html = extractHtmlDocument(output.content);
-  const wantsPage = assessment?.needsPublicUrl === true || Boolean(html) || targets.has('mel_page');
+  // An HTML code sample is content, never a request to create a public URL.
+  const wantsPage = assessment?.needsPublicUrl === true || targets.has('mel_page');
   if (!wantsPage && !targets.has('devto') && !targets.has('bluesky') && assessment?.needsImage !== true) return output;
   const links = [];
   let socialUrl = null;
   let articleMeta = null;
   try {
+    // Reject missing required channels before any external publication or image generation.
+    if (targets.has('devto') && (channels?.devto !== true || html)) throw new Error('REQUIRED_DEVTO_UNAVAILABLE');
+    if (targets.has('bluesky') && channels?.bluesky !== true) throw new Error('REQUIRED_BLUESKY_UNAVAILABLE');
+    if (assessment?.needsImage === true && (strictLocal(env) || channels?.image !== true)) throw new Error('REQUIRED_IMAGE_UNAVAILABLE');
     const meta = (targets.size || assessment?.needsImage) ? await publicationMeta(env, output.content, mission?.description) : null;
+    if (assessment?.needsImage === true && (typeof meta?.image_prompt !== 'string' || !meta.image_prompt.trim())) throw new Error('REQUIRED_IMAGE_PROMPT_MISSING');
     const missionDisclosure = output.requiredDisclosure || null;
     articleMeta = meta;
     const english = assessment?.language !== 'fr';
@@ -265,7 +327,7 @@ export async function publishDeliverable({ env, mission, assessment, output, cha
       links.push('Article dev.to : ' + main);
       step('Publié sur dev.to : ' + main);
     }
-    if (!main && (wantsPage || targets.has('bluesky'))) {
+    if (targets.has('mel_page') || (!main && (wantsPage || targets.has('bluesky')))) {
       const content = image && !html ? '![' + (meta?.title || '') + '](' + image.url + ')\n\n' + output.content : output.content;
       main = (await publishWork(env, { taskId: mission.id, title: meta?.title || title(mission), content, origin })).url;
       links.push('Lien public : ' + main);
@@ -323,7 +385,7 @@ async function recordCycle(db, id, state, result) {
 // Each cycle (scheduled or "Travailler maintenant") discovers real bounties,
 // does one MEL can finish alone, publishes it if needed and hands it in through
 // the PC. No owner validation anywhere; offers needing a person are skipped.
-export function streamDirectWork({ env, fetchImpl = fetch, now = () => Date.now(), maxAssessments, autonomous = false, queueSubmission = queueTaskmarketSubmission, waitUntil = null } = {}) {
+export function streamDirectWork({ env, fetchImpl = fetch, researchService = null, now = () => Date.now(), maxAssessments, autonomous = false, queueSubmission = queueTaskmarketSubmission, waitUntil = null } = {}) {
   const cycleId = crypto.randomUUID();
   const body = new ReadableStream({
     start(controller) {
@@ -341,6 +403,7 @@ export function streamDirectWork({ env, fetchImpl = fetch, now = () => Date.now(
       try {
         const fence=await readMaintenanceFence(env?.DB);
         if (fence.paused) {send({type:'error',code:'WORK_PAUSED_FOR_MAINTENANCE'});return;}
+        workModels(env, WORK_MODELS);
         cycleAdmitted=await recordCycle(env.DB, cycleId, 'RUNNING', null);
         if(!cycleAdmitted){send({type:'error',code:'WORK_PAUSED_FOR_MAINTENANCE'});return;}
         step('Lecture des offres Taskmarket ouvertes…');
@@ -363,12 +426,15 @@ export function streamDirectWork({ env, fetchImpl = fetch, now = () => Date.now(
           step('Évaluation : « ' + title(mission) + ' » · ' + usdc(mission.reward) + ' · ' + Number(mission.submissionCount || 0) + ' concurrent(s)…');
           try {
             const verdict = await assessor({ mission });
-            const skipped = verdict.eligible !== true || verdict.requiresHuman || verdict.requiresPhysicalWorld || verdict.requiresSecrets;
+            const skipped = verdict.eligible !== true || verdict.confidenceBps < 9000 || verdict.requiresHuman || verdict.requiresPhysicalWorld || verdict.requiresSecrets || verdict.requestsUnsafeAction;
             // A paid offer MEL could not take tells her what to develop next.
             if (skipped && !verdict.requestsUnsafeAction) await recordWorkRejection(env.DB, mission, verdict, { now: now() });
-            step((verdict.eligible ? '→ faisable seule' : '→ écartée') + ' (confiance ' + Math.round(verdict.confidenceBps / 100) + ' %)' + (verdict.reason ? ' : ' + verdict.reason : ''));
+            step((!skipped ? '→ faisable seule' : '→ écartée') + ' (confiance ' + Math.round(verdict.confidenceBps / 100) + ' %)' + (verdict.reason ? ' : ' + verdict.reason : ''));
             return verdict;
-          } catch (error) { step('→ évaluation illisible, offre suivante'); throw error; }
+          } catch (error) {
+            if (error?.code !== 'WORK_LOCAL_MODEL_UNAVAILABLE') step('→ évaluation illisible, offre suivante');
+            throw error;
+          }
         };
         let current = null;
         const draft = createStreamingDrafter({ env, lessons, onText: text => send({ type: 'delta', text }) });
@@ -383,12 +449,23 @@ export function streamDirectWork({ env, fetchImpl = fetch, now = () => Date.now(
             let research = null;
             if (assessment?.needsResearch) {
               step('Recherche des sources (pages de l’offre et web)…');
-              research = await gatherWorkResearch(env, { description: mission.description, query: assessment.researchQuery || title(mission) }).catch(() => null);
-              step(research?.sources?.length ? research.sources.length + ' source(s) lue(s) : ' + research.sources.slice(0, 4).map(s => s.url).join(' · ') : 'Aucune source lisible trouvée : je n’écris que ce qui est vérifiable.');
+              research = await gatherWorkResearch(env, { service: researchService, description: mission.description, query: assessment.researchQuery || title(mission) }).catch(() => null);
+              if (!research?.sources?.length) {
+                step('Aucune source vérifiable pour cette offre. Remise suspendue.');
+                throw new Error('WORK_SOLVER_OUTPUT_INVALID');
+              }
+              step(research.sources.length + ' source(s) lue(s) : ' + research.sources.slice(0, 4).map(s => s.url).join(' · '));
             }
             const disclosure = requiredDisclosure(mission.description);
             step('Rédaction du livrable pour « ' + title(mission) + ' »…');
             const output = await draft({ ...args, description: args.description + (research?.block ? '\n\n' + research.block : '') + (disclosure ? '\nMENTION EXIGÉE (mot pour mot) : ' + disclosure + '\n' : '') });
+            // Refuse the exact unfinished bibliography pattern observed in the
+            // real local rehearsal, before publication or persistence. Do not
+            // reject ordinary URLs or example placeholders in source code.
+            if (assessment?.deliverable === 'text' && !research?.sources?.length &&
+                /^(?:[ \t]*[#*]+[ \t]*)?(?:sources|references|bibliography|références|bibliographie)[ \t]*[:*#]*[ \t]*\r?\n[ \t]*(?:[-*][ \t]+)?\[\d+\][^\n]*\[(?:URL|LINK|LIEN)\]/im.test(output.content)) {
+              throw new Error('WORK_SOLVER_OUTPUT_INVALID');
+            }
             output.research = research;
             output.requiredDisclosure = disclosure;
             return publishDeliverable({ env, mission, assessment, output, channels, step });
