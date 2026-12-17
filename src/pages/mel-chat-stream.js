@@ -43,6 +43,9 @@ export function melReceiptNotice(data) {
 // Le délai initial couvre le contexte et le premier texte. Seul un fragment
 // utile ou une étape PC confirmée réarme ensuite le délai d’inactivité.
 async function melChatFetch(payload, { firstByteMs = 120000, idleMs = 105000, signal = null, onProgress = null, view = null } = {}) {
+  function serverCode(value) {
+    return typeof value==='string' && /^[A-Z][A-Z0-9_]{0,89}$/.test(value) ? value : 'STREAM_FAILED';
+  }
   function chatErrorText(code) {
     const messages = {
       COMPANION_OFFLINE_OR_NOT_AUTHORIZED:'Le PC est hors ligne ou non autorisé. Vérifie la connexion et les autorisations de Companion.',
@@ -63,8 +66,21 @@ async function melChatFetch(payload, { firstByteMs = 120000, idleMs = 105000, si
       STREAM_IDLE_TIMEOUT:'Réponse interrompue avant sa validation. Aucun résultat complet n’a été reçu.',
       STREAM_START_TIMEOUT:'Aucun modèle n’a répondu à temps.',
       CHAT_DEADLINE_EXCEEDED:'Le délai de réponse de MEL est dépassé.',
-      WORKERS_AI_DAILY_NEURON_BUDGET_EXHAUSTED:'Le quota IA du jour estimé par MEL est épuisé.',
+      WORKERS_AI_DAILY_NEURON_BUDGET_EXHAUSTED:'Le quota cloud du jour est épuisé. Le mode « IA sur PC uniquement » reste disponible si ton PC est connecté et autorisé.',
+      MODEL_UNAVAILABLE:'Le modèle est indisponible. Vérifie le moteur sélectionné.',
+      STREAM_FAILED:'La réponse n’a pas abouti. Vérifie la connexion au moteur.',
+      SCHEDULER_ABORTED:'La comparaison a été annulée.',
+      LOCAL_MODEL_ADMISSION_CHANGED:'Le PC ou ses autorisations ont changé avant l’envoi.',
+      LOCAL_MODEL_ADMISSION_UNAVAILABLE:'MEL ne peut pas vérifier l’accès au modèle local.',
+      LOCAL_MODEL_INVALID_RECEIPT:'Le PC n’a pas transmis de réponse vérifiable.',
+      LOCAL_MODEL_PROCESS_FAILED:'Le moteur du PC a signalé un échec.',
+      LOCAL_MODEL_OUTPUT_TRUNCATED:'La réponse du PC est incomplète. Essaie une demande plus courte.',
+      LOCAL_DB_UNAVAILABLE:'La base de coordination du moteur local est indisponible.',
+      LOCAL_MODEL_INCOMPLETE:'Le modèle local a interrompu sa réponse.',
+      AI_BINDING_MISSING:'Aucun moteur disponible. Vérifie le PC et les réglages du chat.',
     };
+    if (/^(?:[A-Z0-9]+_)*(?:429|RATE_LIMITED|TOO_MANY_REQUESTS)$/.test(String(code)) && serverCode(code)===code)
+      return 'Le moteur est occupé. Attends un instant avant de réessayer. ('+code+')';
     return Object.hasOwn(messages, code) ? messages[code] + ' (' + code + ')' : '';
   }
   const startedAt = Date.now();
@@ -92,8 +108,11 @@ async function melChatFetch(payload, { firstByteMs = 120000, idleMs = 105000, si
     try {
       const raw = await response.text();
       let data;
-      try { data = raw ? JSON.parse(raw) : {}; } catch { throw Error('Réponse serveur invalide'); }
-      if (!response.ok && !melIsFailedCapabilityReceipt(data, response.status)) throw Error(chatErrorText(data?.code || data?.error) || (typeof apiErrorMessage === 'function' ? apiErrorMessage(data, response.status) : 'HTTP ' + response.status));
+      try { data = raw ? JSON.parse(raw) : {}; } catch {
+        if (response.status===429) throw Error(chatErrorText('HTTP_429'));
+        throw Error('Réponse serveur invalide');
+      }
+      if (!response.ok && !melIsFailedCapabilityReceipt(data, response.status)) throw Error(chatErrorText(data?.code || data?.error) || (response.status===429 && chatErrorText('HTTP_429')) || (typeof apiErrorMessage === 'function' ? apiErrorMessage(data, response.status) : 'HTTP ' + response.status));
       if (data && typeof data === 'object') {
         data.elapsed_ms = Date.now() - startedAt;
         data.streamed = false;
@@ -199,13 +218,13 @@ async function melChatFetch(payload, { firstByteMs = 120000, idleMs = 105000, si
           terminal = true;
           break;
         }
-        else if (event.type === 'error'){ terminal = true; failure = event; try{if(typeof onProgress==='function')onProgress({id:'server-error',label:'Erreur du serveur : '+String(event.code||'UNKNOWN').slice(0,70),status:'failed',source:'server'})}catch{} break; }
+        else if (event.type === 'error'){ terminal = true; failure = {code:serverCode(event.code)}; try{if(typeof onProgress==='function')onProgress({id:'server-error',label:chatErrorText(failure.code) || failure.code,status:'failed',source:'server'})}catch{} break; }
       }
       if (terminal) break;
       if (done) { failure = { code:'STREAM_INTERRUPTED' }; break; }
     }
   } catch (error) {
-    failure = { code: error?.name === 'AbortError' ? (signal?.aborted ? 'Interrompu par le propriétaire' : (text.trim() ? 'Délai dépassé pendant la réponse' : 'Réponse interrompue (aucun texte reçu)')) : String(error?.message || error) };
+    failure = { code: error?.name === 'AbortError' ? (signal?.aborted ? 'Interrompu par le propriétaire' : (text.trim() ? 'Délai dépassé pendant la réponse' : 'Réponse interrompue (aucun texte reçu)')) : 'STREAM_INTERRUPTED' };
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', abortFromOwner);
@@ -218,12 +237,13 @@ async function melChatFetch(payload, { firstByteMs = 120000, idleMs = 105000, si
   if (failure && !text.trim()) {
     if (bubble) bubble.remove();
     const code = String(failure.code || 'STREAM_FAILED');
-    throw Error(chatErrorText(code) || code);
+    throw Error(chatErrorText(code) || (serverCode(code)===code ? 'Réponse indisponible. ('+code+')' : code));
   }
   if (failure && bubble) {
     const note = document.createElement('div');
     note.className = 'muted';
-    note.textContent = 'Réponse interrompue : ' + String(failure.code || 'STREAM_FAILED') + (meta.archived ? '' : ' · partie reçue affichée');
+    note.setAttribute('role','alert');
+    note.textContent = 'Réponse interrompue. ' + (chatErrorText(failure.code) || failure.code) + (meta.archived ? '' : ' · partie reçue affichée');
     bubble.appendChild(note);
   }
   const result = meta.result && typeof meta.result === 'object' ? meta.result : {};

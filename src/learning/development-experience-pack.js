@@ -1250,6 +1250,28 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792800000000
   },
   {
+    "id": "codex-visible-chat-retry-before-followups-20261217",
+    "source": "codex",
+    "domain": "chat",
+    "task": "Préserver le sens de la conversation après un échec ou une interruption.",
+    "input": "Une question échoue alors que plusieurs demandes ont déjà été mises en attente.",
+    "before": "Laisser une erreur technique en bas de page, ajouter la relance derrière les demandes suivantes ou conserver des attentes après un arrêt.",
+    "after": "Rattacher la cause à la question, réutiliser son identifiant sur relance manuelle, conserver l’ordre des demandes dépendantes et marquer les envois annulés. Garder le brouillon en cours.",
+    "rationale": "Un message en attente peut dépendre de la réponse précédente. Une confirmation incertaine exige un reçu distinct et ne doit pas être rejouée.",
+    "tests": [
+      "tests/chat-browser-lifecycle.test.mjs"
+    ],
+    "tags": [
+      "chat",
+      "browser",
+      "queue",
+      "accessibility"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797521382315
+  },
+  {
     "id": "claude-main-equal-is-not-candidate-applied-20261023",
     "source": "claude",
     "domain": "bridge-reconciliation",

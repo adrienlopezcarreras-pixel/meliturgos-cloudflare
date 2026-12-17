@@ -299,3 +299,65 @@ test('Professor shows the actual acknowledgement, keeps HTTP errors scoped to ch
     if(data.text)assert.equal(writes.at(-1),data.text);
   }
 });
+
+test('Normal explains a busy model at the failed question, retries it first and reuses the turn without duplicates',async t=>{
+  const w=browser(t,await (await onRequestGet()).text());
+  const sent=[];
+  let release;
+  w.fetch=async (url,options)=>{
+    if(url!=='/api/chat')return Response.json({});
+    sent.push(JSON.parse(options.body));
+    if(sent.length===1)return new Promise(resolve=>{release=resolve});
+    return Response.json({text:'réponse '+sent.length,archive_saved:true});
+  };
+  w.eval(NORMAL_RUNTIME_SOURCE);
+  const el=id=>w.document.getElementById(id);
+  const send=text=>{el('promptInput').value=text;el('send').click()};
+  send('Première question');
+  send('Et la suite ?');
+  release(response(chunk({type:'error',code:'PROVIDER_HTTP_429'})));
+  await next();
+  assert.equal(sent.length,1);
+  assert.match(el('messages').querySelector('.failed [role="alert"]')?.textContent||'',/occupé.*429.*en attente/i);
+  assert.equal(el('promptInput').value,'Première question');
+  el('send').click();
+  await next();
+  assert.deepEqual(sent.map(x=>x.text),['Première question','Première question','Et la suite ?']);
+  assert.equal(sent[0].client_message_id,sent[1].client_message_id);
+  assert.equal(el('messages').querySelectorAll('.user').length,2);
+  assert.equal(el('messages').querySelectorAll('.pending,.failed,[role="alert"]').length,0);
+});
+
+test('Normal cancels queued rows visibly and keeps an unrelated draft',async t=>{
+  const w=browser(t,await (await onRequestGet()).text());
+  let sent=0;
+  w.fetch=async(url,options)=>{
+    if(url!=='/api/chat')return Response.json({});
+    sent++;
+    return new Promise((_,reject)=>options.signal.addEventListener('abort',()=>reject(new DOMException('interrupted','AbortError')),{once:true}));
+  };
+  w.eval(NORMAL_RUNTIME_SOURCE);
+  const el=id=>w.document.getElementById(id);
+  for(const text of ['A','B','C']){el('promptInput').value=text;el('send').click()}
+  el('promptInput').value='Brouillon privé';
+  el('interrupt').click();
+  await next();
+  assert.equal(sent,1);
+  assert.equal(el('messages').querySelectorAll('.pending').length,0);
+  assert.equal(el('messages').querySelectorAll('[data-outcome="CANCELLED"]').length,3);
+  assert.equal(el('promptInput').value,'Brouillon privé');
+});
+
+test('server text is not an error code and a cloud limit never suggests that the PC used cloud quota',async t=>{
+  const w=browser(t);
+  w.eval(MEL_CHAT_STREAM_SOURCE);
+  let progress=[];
+  w.fetch=async()=>response(chunk({type:'error',code:'server diagnostic <private details>'}));
+  await assert.rejects(w.melChatFetch({text:'A'},{onProgress:step=>progress.push(step)}),e=>
+    !e.message.includes('private details')&&e.message.includes('STREAM_FAILED'));
+  assert.ok(!JSON.stringify(progress).includes('private details'));
+  w.fetch=async()=>Response.json({code:'WORKERS_AI_DAILY_NEURON_BUDGET_EXHAUSTED'},{status:429});
+  await assert.rejects(w.melChatFetch({text:'B'}),/cloud.*PC.*WORKERS_AI_DAILY_NEURON_BUDGET_EXHAUSTED/i);
+  w.fetch=async()=>new Response('Service unavailable',{status:429});
+  await assert.rejects(w.melChatFetch({text:'C'}),/occupé.*429/i);
+});
