@@ -265,6 +265,7 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 
 - `codex-batch-safety-facts-before-recovery-effects-20261106` — évaluer les signaux de sécurité du lot avant tout exécuteur de reprise; préserver les contre-mesures indépendantes et distinguer refus de reprise et activation. Paquet testé localement, livraison de mission encore requise.
 
+- `codex-verify-compiled-chat-transport-20261217` — analyser la requête de chat dans le JavaScript compilé et refuser les appels absents ou déconnectés.
 - `codex-domain-findings-keep-durable-row-references-20261106` — conserver des références bornées aux lignes SQL qui justifient les constats, avec omissions explicites et sans contenu privé; valider sur de vraies tables. Preuves locales, livraison de mission encore requise.
 
 - `codex-mini-offline-recovery-proof-20261217` — contrôler le contenu des sauvegardes MINI et la chronologie du démarrage, conserver les protections physiques après validation hors ligne.

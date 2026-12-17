@@ -306,7 +306,8 @@ test('MEL-REL-03 release token verifies Professor and canonical browser runtime 
   const runtime = await worker.fetch(smokeRequest('/normal-runtime.js'), env(), {});
   assert.equal(runtime.status, 200);
   const js = await runtime.text();
-  assert.match(js, /fetch\('\/api\/chat'/);
+  const {hasNormalChatTransport}=await import('../scripts/verify-normal-chat-wiring.mjs');
+  assert.equal(hasNormalChatTransport(js),true);
   assert.match(js, /toggleVoice/);
 });
 

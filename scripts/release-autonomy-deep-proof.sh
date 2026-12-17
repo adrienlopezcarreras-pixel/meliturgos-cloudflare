@@ -1373,7 +1373,8 @@ if(memory?.portable!==true || memory?.provenance!==true) throw new Error('PRODUC
 
 if(!professor.includes('Centre de contrôle')) throw new Error('PRODUCTION_PROFESSOR_MARKER_MISSING');
 if(!professor.includes('data-panel="memory"') || !professor.includes('data-panel="roadmap"')) throw new Error('PRODUCTION_PROFESSOR_PANEL_MISSING');
-if(!runtime.includes("fetch('/api/chat'")) throw new Error('PRODUCTION_NORMAL_RUNTIME_CHAT_WIRING_MISSING');
+const {hasNormalChatTransport}=require('./scripts/verify-normal-chat-wiring.mjs');
+if(!hasNormalChatTransport(runtime)) throw new Error('PRODUCTION_NORMAL_RUNTIME_CHAT_WIRING_MISSING');
 if(!runtime.includes('toggleVoice')) throw new Error('PRODUCTION_NORMAL_RUNTIME_VOICE_WIRING_MISSING');
 
 console.log('Production code self-check + memory + UI smoke passed.');
