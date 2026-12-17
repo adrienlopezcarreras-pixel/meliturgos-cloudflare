@@ -1686,6 +1686,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792800000000
   },
   {
+    "id": "codex-max2-contract-feedback-20261217",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Conserver l’interface publique quand un petit modèle local tente de la renommer.",
+    "input": "Une proposition retire un export ou une méthode publique. La prochaine mission du même contrat doit rester liée à ses propres extraits approuvés.",
+    "before": "Le refus ne produisait aucune observation exploitable pour la prochaine revue.",
+    "after": "Transmettre seulement la catégorie API. Si le corps est complet et sans ambiguïté, cibler son unique retour. Pour un scénario temporel explicite, suggérer seulement une entrée distincte cohérente avec le plan. Garder le contrôle des exports et le budget de contexte.",
+    "rationale": "Reprendre le texte rejeté réintroduirait la faute. Une suggestion ne constitue ni un résultat attendu ni une preuve de réussite.",
+    "tests": [
+      "node --test tests/gen2/max2-roadmap-coder.test.mjs",
+      "Exercice local isolé sur une minute UTC, test en échec avant correction puis comparaison des 86400 secondes de la journée"
+    ],
+    "tags": [
+      "max2",
+      "local-only",
+      "api",
+      "regression"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797538258174
+  },
+  {
     "id": "codex-rollback-initial-propagation-20261217",
     "source": "codex",
     "domain": "release",

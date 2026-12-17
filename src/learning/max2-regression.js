@@ -56,6 +56,67 @@ export function regressionAnchors(source,{all=false}={}){
  return rows.sort((a,b)=>a.startLine-b.startLine);
 }
 
+// Only a complete, unambiguous implementation body can supply a target.
+// Never source an identifier or a proposed edit from an earlier model reply.
+export function reviewedReturn(visible,plan){
+ if(!Array.isArray(visible)||visible.length!==2)return null;
+ const source=visible[0]?.content;
+ if(typeof source!=='string'||source.length>1900)return null;
+ let tree;
+ const comments=[];
+ try{tree=parse(source,{...options,onComment:comments});}catch{return null;}
+ if(tree.body.length!==1||comments.length)return null;
+ const statement=tree.body[0];
+ const decl=['ExportNamedDeclaration','ExportDefaultDeclaration'].includes(statement.type)?statement.declaration:statement;
+ let body;
+ if(decl?.type==='FunctionDeclaration')body=decl.body;
+ else if(decl?.type==='ClassDeclaration'){
+  const methods=decl.body.body.filter(m=>m.type==='MethodDefinition'&&m.kind==='method');
+  if(methods.length!==1)return null;
+  body=methods[0].value.body;
+ }else return null;
+ const candidate=body.body[0];
+ if(body.body.length!==1||candidate.type!=='ReturnStatement'||!candidate.argument)return null;
+ const text=source.slice(candidate.start,candidate.end);
+ if(text.length>180||!/^return[ \t]+[^\r\n]+;$/.test(text)||source.indexOf(text)!==source.lastIndexOf(text))return null;
+ const input=decl?.type==='FunctionDeclaration'&&decl.params.length===1?
+  midMinuteInput(visible[1]?.content,decl.id?.name,plan):null;
+ return {find:text,input};
+}
+
+// For an explicit mid-minute check, vary only the seconds of a positive
+// example already shown by Teacher. No date, expected value or test code is
+// imported from a previous response. Unsupported examples get no suggestion.
+function midMinuteInput(test,name,plan){
+ if(!name||typeof test!=='string'||test.length>1900||typeof plan!=='string')return null;
+ const scenario=plan.match(/^TESTS:[^\r\n]*/im)?.[0];
+ if(!scenario||!/\b(?:milieu (?:de la |d['’]une )?minute|mid-minute|middle of (?:the |a )?minute)\b/i.test(scenario))return null;
+ const hours=[...scenario.matchAll(/\b(\d{1,2})h\b/gi)],minutes=[...scenario.matchAll(/\bminute[ \t]+(\d{1,2})\b/gi)];
+ if(hours.length>1||minutes.length>1)return null;
+ const candidates=new Set();
+ let checks;
+ try{checks=parse(test,options).body.filter(assertion);}catch{return null;}
+ for(const {expression} of checks){
+  if(!['equal','strictEqual'].includes(expression.callee.property?.name))continue;
+  const [actual,expected]=expression.arguments;
+  if(expected?.type!=='Literal'||expected.value!==true||actual?.type!=='CallExpression'||
+     actual.callee.type!=='Identifier'||actual.callee.name!==name||actual.optional||actual.arguments.length!==1)continue;
+  const stamp=actual.arguments[0];
+  if(stamp.type!=='NewExpression'||stamp.callee.type!=='Identifier'||stamp.callee.name!=='Date'||
+     stamp.arguments.length!==1||stamp.arguments[0].type!=='Literal')continue;
+  const value=stamp.arguments[0].value;
+  if(typeof value!=='string'||!/^\d{4}-\d\d-\d\dT\d\d:\d\d:00Z$/.test(value)||
+     !Number.isFinite(Date.parse(value))||new Date(value).toISOString()!==value.slice(0,-1)+'.000Z')continue;
+  if((hours.length&&Number(hours[0][1])!==Number(value.slice(11,13)))||
+     (minutes.length&&Number(minutes[0][1])!==Number(value.slice(14,16))))continue;
+  candidates.add(name+"(new Date('"+value.slice(0,-3)+"30Z'))");
+ }
+ if(candidates.size!==1)return null;
+ const [input]=candidates;
+ const key=canonical(parse(input,options).body[0].expression);
+ return checks.some(s=>comparisonInput(s.expression)===key)?null:input;
+}
+
 // A hint, never a generated assertion or a replacement for the validator.
 // Use only a complete, small named function and an adjacent, literal example
 // in the reviewed text. Guessing identifiers from partial lines is unsafe.
