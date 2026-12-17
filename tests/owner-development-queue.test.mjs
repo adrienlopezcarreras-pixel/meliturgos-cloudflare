@@ -461,3 +461,40 @@ test('a queued ecosystem replay leaves preflight recovery to reconciliation and 
   assert.equal(advanced, 0);
   assert.equal(f.aiCalls.length, 0);
 });
+
+test('MAX2 discovery keeps the durable receipt without invoking a direct Teacher preflight', async () => {
+  const f = fixture();
+  const env = {...f.env, MEL_AUTONOMY_ENGINE:'MAX2_ONLY'};
+  let attempts = 0;
+  const repository = {
+    createIfAbsent: async input => ({ created: ++attempts === 1, job: {...input, status:'QUEUED'} }),
+    get: async () => { throw Error('unexpected direct preflight'); },
+  };
+  const input = {env, requestedBy:'mel-autonomy', requestKey:'sourced', source:'ecosystem-watch',
+    goal:'Verify an existing sourced discovery', repository};
+  const first = await enqueueSupervisedDevelopmentRequest(input);
+  const replay = await enqueueSupervisedDevelopmentRequest(input);
+  assert.ok(first.job_id);
+  assert.equal(first.status,'QUEUED');
+  assert.equal(first.created,true);
+  assert.equal(replay.created,false);
+  assert.equal(replay.job_id,first.job_id);
+  assert.equal(f.aiCalls.length,0);
+});
+
+test('only an unlinked MAX2 local preflight refusal can recover its admission key', async () => {
+  const {reconcileEcosystemDiscoveryHandoffs: reconcile} = await import('../src/evaluation/ecosystem-discovery-planner.js');
+  const handoff = {status:'FAILED',code:'MAX2_LOCAL_PRETEACHER_REQUIRED',closed:false};
+  const item = {fingerprint:'key',handoff};
+  const ledger = {items:[item]};
+  const result = reconcile(ledger,[],42);
+  assert.equal(result.ledger.items[0].handoff.retryable,true);
+  assert.equal(result.ledger.items[0].handoff.status,'FAILED');
+  assert.equal(result.ledger.items[0].handoff.code,handoff.code);
+  assert.equal(reconcile(result.ledger,[],43).changed,false);
+  assert.equal(reconcile({items:[{handoff}]},[],42).changed,false);
+  for (const override of [{closed:true},{job_id:'linked'},{teacher_request_id:'pending'},
+    {code:'MAX2_PRETEACHER_AUTHORITY_CHANGED'},{terminal_reason:'TEACHER_REJECT'},{status:'QUEUED'}]) {
+    assert.equal(reconcile({items:[{...item,handoff:{...handoff,...override}}]},[],42).changed,false);
+  }
+});

@@ -1,3 +1,4 @@
+import { max2OnlyRuntime } from './max2-runtime-handoff.js';
 import { deriveDevelopmentJobId } from './development-request-identity.js';
 import { D1DevJobRepository } from '../dev/d1-dev-job-repository.js';
 import { prepareAutonomyTeacherRequest, validateCandidateBranches } from './autonomy-runtime.js';
@@ -308,6 +309,12 @@ export async function enqueueSupervisedDevelopmentRequest({
     : { created: true, job: await repo.create(input) };
   let job = createdResult.job;
   let teacher = null;
+
+  // MAX2 preflight requires the scheduler's private admission and lease.
+  // Return the durable receipt before either inline or waitUntil preflight.
+  if (origin === 'ecosystem-watch' && requester === 'mel-autonomy' && max2OnlyRuntime(env)) {
+    return publicJob(job, { created: createdResult.created });
+  }
 
   const advance = async () => {
     const latest = await repo.get(job.id);
