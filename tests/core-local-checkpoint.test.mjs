@@ -1,0 +1,10 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {createLocalCheckpointStore} from '../scripts/core-local-checkpoint.mjs';
+import {createWorkDag} from '../src/work/work-dag.js';
+test('local checkpoint survives new store instance and rejects corrupt data',async()=>{const root=await fs.mkdtemp(path.join(os.tmpdir(),'core-checkpoint-'));try{const s=createLocalCheckpointStore(root,'job');assert.equal(await s.load(),null);await s.save(createWorkDag({jobId:'job',goal:'local',nodes:[{id:'one',kind:'TASK',idempotent:true}]}));assert.equal((await createLocalCheckpointStore(root,'job').load()).job_id,'job');await fs.writeFile(path.join(root,'job.json'),'broken');await assert.rejects(s.load());assert.throws(()=>createLocalCheckpointStore(root,'../bad'));}finally{await fs.rm(root,{recursive:true,force:true})}});import {createLocalWorkRuntime} from '../src/work/local-work-runtime.js';
+import {InMemoryTeacherChannel} from '../src/work/autonomous-work-loop.js';
+test('local runtime resumes completed mission from disk without replay',async()=>{const root=await fs.mkdtemp(path.join(os.tmpdir(),'core-resume-'));try{let calls=0;const store=createLocalCheckpointStore(root,'resume');await store.save(createWorkDag({jobId:'resume',goal:'local resume',nodes:[{id:'one',kind:'TASK',idempotent:true}]}));const make=()=>createLocalWorkRuntime({store:createLocalCheckpointStore(root,'resume'),executors:{TASK:async()=>{calls++;return {ok:true}}},teacherChannel:new InMemoryTeacherChannel(),assertActive(){}});assert.equal((await make().run()).status,'COMPLETED');assert.equal((await make().run()).status,'COMPLETED');assert.equal(calls,1)}finally{await fs.rm(root,{recursive:true,force:true})}});

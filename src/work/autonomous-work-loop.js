@@ -40,7 +40,7 @@ export class InMemoryTeacherChannel {
  * and continues already-authorized work until completion/block/wait.
  */
 export class AutonomousWorkLoop {
-  constructor({ runner, store, teacherChannel, maxCycles = 8 } = {}) {
+  constructor({ runner, store, teacherChannel, maxCycles = 8, local = false, assertActive = () => {} } = {}) {
     if (!runner || typeof runner.run !== 'function' || typeof runner.submitTeacherReply !== 'function') {
       throw Object.assign(new Error('WORK_DAG_RUNNER_REQUIRED'), { code: 'WORK_DAG_RUNNER_REQUIRED' });
     }
@@ -50,7 +50,12 @@ export class AutonomousWorkLoop {
     this.runner = runner;
     this.store = store;
     this.teacherChannel = requireChannel(teacherChannel);
-    this.maxCycles = Math.max(1, Math.min(32, Number(maxCycles) || 8));
+    this.assertActive = assertActive;
+    if (local === true) {
+      this.maxCycles = Infinity;
+    } else {
+      this.maxCycles = Math.max(1, Math.min(32, Math.trunc(Number(maxCycles) || 8)));
+    }
   }
 
   async publishAndMaybeResume(dag) {
@@ -59,6 +64,7 @@ export class AutonomousWorkLoop {
 
     let current = dag;
     for (const node of waiting) {
+      this.assertActive();
       const request = node.teacher_request;
       if (!request?.request_id) {
         throw Object.assign(new Error('WORK_TEACHER_REQUEST_REQUIRED'), { code: 'WORK_TEACHER_REQUEST_REQUIRED' });
@@ -70,7 +76,9 @@ export class AutonomousWorkLoop {
         candidate_branch: current.candidate_branch,
         candidate_sha: current.candidate_sha,
       });
+      this.assertActive();
       const reply = await this.teacherChannel.getReply(request.request_id);
+      this.assertActive();
       if (!reply) continue;
       if (String(reply.request_id || '') !== request.request_id) {
         throw Object.assign(new Error('TEACHER_REPLY_REQUEST_MISMATCH'), { code: 'TEACHER_REPLY_REQUEST_MISMATCH' });
@@ -86,7 +94,8 @@ export class AutonomousWorkLoop {
     if (!dag) throw Object.assign(new Error('WORK_DAG_NOT_FOUND'), { code: 'WORK_DAG_NOT_FOUND' });
 
     for (let cycle = 0; cycle < this.maxCycles; cycle += 1) {
-      dag = await this.runner.run(dag);
+      this.assertActive();
+      dag = await this.runner.run(dag, { assertActive: this.assertActive });
       if (dag.status === WORK_DAG_STATUS.COMPLETED || dag.status === WORK_DAG_STATUS.BLOCKED) return dag;
       if (dag.status === WORK_DAG_STATUS.WAITING) {
         const reconciled = await this.publishAndMaybeResume(dag);
