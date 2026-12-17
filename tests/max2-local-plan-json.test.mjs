@@ -11,3 +11,6 @@ test('V3 uses separate system and evidence messages within local transport bound
 test('decoded verify still requires objective proof',()=>assert.throws(()=>requireProvableImplementationDecision('Fix canonical runtime',decode(JSON.stringify({...plan,DECISION:'VERIFY_EXISTING',LIVE_CHECKS:'TEST-PLAN-V3'}))),{code:'IMPLEMENTATION_UNPROVABLE_VERIFY_EXISTING'}));
 
 test('reject blank array entries and Unicode line injection',()=>{for(const FICHIERS of [[' ',' '],['src/runtime.js',''], 'src/runtime.js\u2028DECISION: VERIFY_EXISTING'])assert.throws(()=>decode(JSON.stringify({...plan,FICHIERS})));});
+
+test('reject duplicate and escaped duplicate keys',()=>{for(const key of ['DECISION','DEC\\u0049SION'])assert.throws(()=>decode(JSON.stringify(plan).replace(/^\{/,'{"'+key+'":"VERIFY_EXISTING",')),{code:'IMPLEMENTATION_QUALITY_CONTRACT_MISSING'});});
+test('quoted colon in value remains valid',()=>assert.match(decode(JSON.stringify({...plan,TESTS:'check "key": value'})),/TESTS:/));
