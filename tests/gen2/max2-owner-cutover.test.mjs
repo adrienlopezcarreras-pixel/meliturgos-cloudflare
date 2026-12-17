@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeMax2CutoverRequest, sealMax2OwnerCutover, readMax2OwnerCutover, canAuthorizeMax2Pilot, verifyMax2BridgeAuthorization } from '../../src/evolution/max2-owner-cutover.js';
+import { normalizeMax2CutoverRequest, sealMax2OwnerCutover, readMax2OwnerCutover, canAuthorizeMax2Pilot, verifyMax2BridgeAuthorization, max2CutoverClockExpiredOnly, refreshExpiredMax2OwnerCutover } from '../../src/evolution/max2-owner-cutover.js';
 import { runMax2RuntimeHandoff } from '../../src/evolution/max2-runtime-handoff.js';
 
 const workerSha='a'.repeat(40), candidateSha='b'.repeat(40), digest='c'.repeat(64);
@@ -395,4 +395,82 @@ test('canonical production configuration enables LOCAL_ONLY runtime without auth
  assert.equal(result.cloudFallbackAllowed,false);
  assert.deepEqual(job,before);
  assert.equal(calls,0);
+});
+
+test('an unchanged local grant refreshes after its clock expires and a stopped grant does not', async () => {
+  const device = 'pc-1';
+  const spec = (model, digest) => ({ model, modelDigest: digest, deviceId: device, outputLimit: 256 });
+  const request = normalizeMax2CutoverRequest({
+    schema: 'mel.max2.cutover-request/v1', confirm: true, jobId: 'job-1', workerSha, candidateSha,
+    teacherRequestId: 'teacher-1', safetyReviewDigest: digest, executionPolicy: 'LOCAL_ONLY', localPublication: false,
+    modelSpecs: [spec('qwen3:8b', 'd'.repeat(64)), spec('qwen2.5-coder:7b', 'e'.repeat(64))],
+    implementationSpec: spec('qwen2.5-coder:7b', 'e'.repeat(64)), ttlMinutes: 15,
+  });
+  assert.ok(request);
+  const approvedAt = Date.now() - 20 * 60_000;
+  const control = {
+    paused: false, max_autonomy: true, owner_stopped: false, repair: null, repair_invalid: false,
+    owner_control_version: 7, launch_approved_sha: workerSha, launch_gate_digest: digest, updated_at: approvedAt,
+    status: 'MAX_AUTONOMY',
+  };
+  control.max2_cutover = sealMax2OwnerCutover(request, control, { approvedAt });
+  const job = { id: 'job-1', requested_by: 'mel-autonomy', status: 'TEACHER_APPROVED', result_json: {
+    teacher_bridge: { status: 'ANSWERED', request: { request_id: 'teacher-1', candidate: { branch: 'candidate/mel-clean-autonomy', sha: candidateSha } },
+      review: { request_id: 'teacher-1', verdict: 'APPROVE_PLAN', development_allowed: true } } } };
+  job.updated_at = approvedAt;
+  const policy = { modelSpecs: request.modelSpecs, implementationSpec: request.implementationSpec };
+  const review = { schema: 'mel.max2.one-click-review/v1', policy, workerSha, launchGateDigest: digest,
+    ownerControlVersion: 7, jobId: job.id, candidateSha, teacherRequestId: request.teacherRequestId };
+  control.max2_one_click_review = review;
+  control.max2_cutover.safetyReviewDigest = (await import('node:crypto')).createHash('sha256').update(JSON.stringify(review)).digest('hex');
+  const now = control.max2_cutover.expiresAt;
+  assert.equal(max2CutoverClockExpiredOnly(control, control.status, now), true);
+  const seen = await readMax2OwnerCutover({ prepare(){ return { bind(){ return { first: async () => ({ status: 'MAX_AUTONOMY', last_seen: now, metadata_json: JSON.stringify(control) }) }; } }; } }, job, { now });
+  assert.equal(seen.allowed, false);
+  assert.equal(seen.expiredOnly, true);
+  control.owner_stopped = true;
+  assert.equal(max2CutoverClockExpiredOnly(control, control.status, now), false);
+  control.owner_stopped = false;
+  const leaseSeen = now + 10_000;
+  let stored = JSON.stringify(control);
+  const db = {
+    prepare(sql) {
+      return {
+        bind(...args) {
+          if (sql.startsWith('UPDATE')) {
+            assert.equal(args[4], 'MAX_AUTONOMY');
+            stored = args[1];
+            return { run: async () => ({ meta: { changes: 1 } }) };
+          }
+          return {
+            first: async () => {
+              if (args[0] === 'runtime-lease:autonomy-heartbeat') return { status: 'LEASED:lease-1', last_seen: leaseSeen, metadata_json: JSON.stringify({ kind: 'AUTONOMY_RUNTIME_LEASE', expires_at: leaseSeen }) };
+              if (args[0] === 'mel-global-maintenance-fence') return { status: 'CLEAR' };
+              return { status: 'MAX_AUTONOMY', last_seen: now, metadata_json: stored };
+            },
+          };
+        },
+      };
+    },
+  };
+  const options = { now, leaseOwner: 'lease-1', deviceId: device, workerSha, policy };
+  for (const patch of [{workerSha:candidateSha}, {deviceId:'other-pc'}, {signal:{aborted:true}}, {policy:null}, {leaseOwner:'other'}]) {
+    assert.equal((await refreshExpiredMax2OwnerCutover(db, job, {...options, ...patch})).ok, false);
+    assert.deepEqual(JSON.parse(stored), control);
+  }
+  for (const patch of [{owner_stopped:true}, {paused:true}, {repair:{}}, {max2_release_reauthorization_required:true},
+    {max2_one_click_review:null}, {max2_cutover:{...control.max2_cutover,localPublication:true}}]) {
+    const before = stored = JSON.stringify({...control, ...patch});
+    assert.equal((await refreshExpiredMax2OwnerCutover(db, job, options)).ok, false);
+    assert.equal(stored, before);
+  }
+  stored = JSON.stringify(control);
+  const refreshed = await refreshExpiredMax2OwnerCutover(db, job, options);
+  assert.equal(refreshed.ok, true);
+  assert.equal(refreshed.grant.approvedAt, now);
+  assert.equal(refreshed.grant.expiresAt, now + 15 * 60_000);
+  assert.equal(refreshed.grant.jobId, 'job-1');
+  assert.equal(refreshed.grant.workerSha, workerSha);
+  const again = await refreshExpiredMax2OwnerCutover(db, job, options);
+  assert.equal(again.ok, false);
 });

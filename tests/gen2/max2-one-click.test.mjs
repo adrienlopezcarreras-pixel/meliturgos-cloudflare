@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {normalizeMax2OneClickPolicy,readMax2OneClickPolicy,makeMax2OneClickIntent,max2OneClickIntentMatches,normalizeMax2OneClickIntent} from '../../src/evolution/max2-one-click-policy.js';
 import {consumeMax2OneClickIntent} from '../../src/evolution/max2-one-click-consumer.js';
-import {readMax2OwnerCutover} from '../../src/evolution/max2-owner-cutover.js';
+import {readMax2OwnerCutover,refreshExpiredMax2OwnerCutover} from '../../src/evolution/max2-owner-cutover.js';
 import {AUTONOMY_RUNTIME_LEASE_KEY} from '../../src/evolution/autonomy-runtime-lease.js';
 import {MAINTENANCE_FENCE_ID} from '../../src/maintenance/maintenance-gate.js';
 import {sqliteD1} from '../helpers/sqlite-d1.mjs';
@@ -117,6 +117,33 @@ test('one-click grants use Companion v2 resource boundaries while preserving leg
     assert.equal((await f.run()).ok,false);
     assert.deepEqual(await f.snapshot(),after);
    }else assert.deepEqual(after,before);
+  }finally{f.db.close();}
+ }
+});
+
+test('expired one-click renewal rechecks the owner, lease, maintenance and mission revision at write time',async()=>{
+ for(const race of ['none','lease','maintenance','job','stop']){
+  const f=await fixture();try{
+   assert.ok((await f.run()).ok);
+   const saved=await f.snapshot(), g=saved.max2_cutover, now=Date.now();
+   g.approvedAt=now-120*60000;g.expiresAt=now;
+   const store=c=>f.db.prepare('UPDATE dev_bridge_state SET metadata_json=? WHERE bridge_id=?').bind(JSON.stringify(c),'mel-autonomy-control').run();
+   await store(saved);
+   const db={prepare(sql){
+    if(!sql.startsWith('UPDATE'))return f.db.prepare(sql);
+    return {bind(...args){return {async run(){
+     if(race==='lease')await f.db.prepare('UPDATE dev_bridge_state SET status=? WHERE bridge_id=?').bind('LEASED:other',AUTONOMY_RUNTIME_LEASE_KEY).run();
+     if(race==='maintenance')await f.db.prepare('UPDATE dev_bridge_state SET status=? WHERE bridge_id=?').bind('PAUSED',MAINTENANCE_FENCE_ID).run();
+     if(race==='job')await f.db.prepare('UPDATE dev_jobs SET updated_at=updated_at+1 WHERE id=?').bind(f.job.id).run();
+     if(race==='stop')await store({...saved,owner_stopped:true});
+     return f.db.prepare(sql).bind(...args).run();
+    }}}};
+   }};
+   const result=await refreshExpiredMax2OwnerCutover(db,f.job,{now,workerSha:sha,policy:readMax2OneClickPolicy(f.env),leaseOwner:'lease-1',deviceId:'pc'});
+   assert.equal(result.ok,race==='none',race+' '+JSON.stringify(result));
+   const after=await f.snapshot();
+   if(race==='none')assert.deepEqual(after.max2_cutover,{...g,approvedAt:now,expiresAt:now+120*60000});
+   else assert.deepEqual(after,race==='stop'?{...saved,owner_stopped:true}:saved);
   }finally{f.db.close();}
  }
 });

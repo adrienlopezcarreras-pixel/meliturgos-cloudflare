@@ -1132,6 +1132,12 @@ qs('#chatgptImport').onclick=async()=>{
 ${isReleaseAutonomyPause.toString()}
 let autonomyControl={paused:true,max_autonomy:false,status:'UNKNOWN'};
 let autonomyRuntimeConfiguration=null;
+function max2CutoverLive(control,now=Date.now()){
+  const grant=control?.max2_cutover;
+  if(!grant)return false;
+  if(!Number.isSafeInteger(grant.expiresAt)||!Number.isSafeInteger(grant.approvedAt)||grant.executionPolicy!=='LOCAL_ONLY')return true;
+  return grant.expiresAt<=grant.approvedAt||now<grant.expiresAt;
+}
 function renderAutonomy(state){
   if(state?.control)autonomyRuntimeConfiguration=state.runtime_configuration||null;
   const control=state?.control||state||{};
@@ -1176,7 +1182,7 @@ function renderAutonomy(state){
   const next=state?.next;
   qs('#autonomyNext').textContent=next?.id?(next.id+' · '+next.title):'Aucune nouvelle étape sélectionnée';
   const max2Mode=autonomyRuntimeConfiguration?.engine==='MAX2_ONLY';
-  const delegated=Boolean(autonomyControl.max2_one_click_intent||autonomyControl.max2_cutover);
+  const delegated=Boolean(autonomyControl.max2_one_click_intent)||max2CutoverLive(autonomyControl);
   const maxLabel=maxEnabled&&delegated?(runtimeBlock?'MAX2 bloqué · Arrêter':!tripped&&wdStatus==='ADVANCING'?'MAX2 actif · Arrêter':'MAX2 en attente · Arrêter'):'Lancer MAX2';
   const max=qs('#melFullMax');if(max){
     const previousTitle=max.title;
@@ -1404,7 +1410,7 @@ const topMax=qs('#melFullMax'),topCycle=qs('#melFullCycle'),topPause=qs('#melFul
 let max2LaunchInFlight=false;
 if(topMax)topMax.onclick=async()=>{
   if(max2LaunchInFlight||topMax.disabled||autonomyRuntimeConfiguration?.engine!=='MAX2_ONLY')return;
-  const active=c=>c?.paused===false&&c.max_autonomy===true&&Boolean(c.max2_one_click_intent||c.max2_cutover);
+  const active=c=>c?.paused===false&&c.max_autonomy===true&&(Boolean(c.max2_one_click_intent)||max2CutoverLive(c));
   const stopping=active(autonomyControl);
   max2LaunchInFlight=true;topMax.disabled=true;
   const feedback=qs('#max2LaunchFeedback');

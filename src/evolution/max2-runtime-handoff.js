@@ -1,9 +1,10 @@
 // Existing runtime calls this only for its selected canonical job. No new
 // scheduler, endpoint, lease, provider meter or production deployment.
-import { readMax2OwnerCutover,isMax2ReceiptMission } from './max2-owner-cutover.js';
+import { readMax2OwnerCutover,isMax2ReceiptMission,refreshExpiredMax2OwnerCutover } from './max2-owner-cutover.js';
 import {inspectMax2RepairEvidence} from './max2-repair-evidence.js';
 import { verifyMax2AutonomyLeaseFence } from './max2-runtime-lease-fence.js';
-import { isMax2LocalMission } from './max2-local-only-policy.js';
+import { readMax2OneClickPolicy } from './max2-one-click-policy.js';
+import { isMax2LocalMission, readMax2LocalReadiness } from './max2-local-only-policy.js';
 import {isMax2LocalTeacherApproval} from './max2-preteacher-admission.js';
 import { localPcModelReady } from '../models/local-pc-model.js';
 import { runApprovedMax2MissionTick } from './autonomy-bridge-preparer.js';
@@ -33,11 +34,20 @@ export async function runMax2RuntimeHandoff({env,job,runtimeLeaseOwner,signal,fe
  // a missing flag or grant as permission for the old cloud Council.
  const only=max2OnlyRuntime(env);
  const localRequired=isMax2LocalMission(env,job);
- const selection=await readMax2OwnerCutover(env?.DB,job,{required:(enabled||localRequired||only)&&Boolean(job?.id)});
+ let selection=await readMax2OwnerCutover(env?.DB,job,{required:(enabled||localRequired||only)&&Boolean(job?.id)});
  if(!selection.selected&&!only)return {handled:false};
  const wait=code=>({handled:true,kind:'WAIT',code,advanced:false,releaseAuthorized:false,cloudFallbackAllowed:false});
  if(max2OnlyDisabledReason(env))return wait(max2OnlyDisabledReason(env));
  if(!enabled)return wait('MAX2_RUNTIME_DISABLED');
+ if(!selection.allowed&&selection.expiredOnly&&runtimeLeaseOwner&&!signal?.aborted&&
+    job?.status==='TEACHER_APPROVED'&&isMax2LocalTeacherApproval(job)&&readMax2OneClickPolicy(env)){
+  const pc=await readMax2LocalReadiness(env,{requirePinnedModel:true}).catch(()=>null);
+  if(pc?.ok&&!signal?.aborted){
+   const refreshed=await refreshExpiredMax2OwnerCutover(env.DB,job,{leaseOwner:runtimeLeaseOwner,deviceId:pc.device_id,
+    workerSha:buildSha(env),policy:readMax2OneClickPolicy(env),signal});
+   if(refreshed.ok)selection=await readMax2OwnerCutover(env.DB,job,{required:true});
+  }
+ }
  if(!selection.allowed)return wait(localRequired&&env.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true'?'MAX2_LOCAL_RUNTIME_DISABLED':selection.code);
  if(isMax2ReceiptMission(job)&&(job.status==='REPAIR_REQUIRED'||
     (job.status==='READY_FOR_REVIEW'&&job.result_json?.dev_bridge?.needs_repair===true)||

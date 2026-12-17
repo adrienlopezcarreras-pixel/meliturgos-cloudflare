@@ -1,5 +1,8 @@
 // Single-mission MAX2 pilot authorization. The owner-facing API must pass the
 // existing authenticated launch gate; this record is not a second control table.
+import { verifyMax2AutonomyLeaseFence } from './max2-runtime-lease-fence.js';
+import { AUTONOMY_RUNTIME_LEASE_KEY } from './autonomy-runtime-lease.js';
+import { MAINTENANCE_FENCE_ID } from '../maintenance/maintenance-gate.js';
 const SHA=/^[a-f0-9]{40}$/;
 const DIGEST=/^[a-f0-9]{64}$/;
 const ID=/^[A-Za-z0-9_.:-]{1,180}$/;
@@ -105,6 +108,18 @@ async function verifyMax2RepairGrantBinding(job,grant){
    requestId:m.teacherRequestId,targetSha:m.candidateSha,verdict:b.review.verdict,feedback:b.review.feedback})===m.reviewAnswerDigest;
  }catch{return false;}
 }
+// A local grant whose owner, SHA and launch gate are unchanged is not a
+// revocation when only its wall clock has elapsed. Malformed, stopped,
+// paused, repaired or cloud grants still occupy the mandate.
+export function max2CutoverClockExpiredOnly(raw,rowStatus,now=Date.now()){
+ const grant=normalizeMax2OwnerCutover(raw?.max2_cutover);
+ if(!grant||grant.executionPolicy!=='LOCAL_ONLY'||grant.repairRevisionDigest!==undefined||!Number.isSafeInteger(now))return false;
+ const authority=['RUNNING','MAX_AUTONOMY'].includes(String(rowStatus||''))&&raw.paused===false&&raw.max_autonomy===true&&
+  (raw.owner_stopped===undefined||raw.owner_stopped===false)&&raw.repair==null&&raw.repair_invalid!==true&&
+  raw.owner_control_version===grant.ownerControlVersion&&raw.launch_approved_sha===grant.workerSha&&
+  raw.launch_gate_digest===grant.launchGateDigest&&now>=grant.approvedAt;
+ return authority&&!raw.max2_release_reauthorization_required&&now>=grant.expiresAt;
+}
 export async function readMax2OwnerCutover(db,job,{now=Date.now(),required=false}={}){
  const marked=isMax2ReceiptMission(job);
  const wait=(code,selected=marked||required)=>({selected,allowed:false,code});
@@ -121,9 +136,48 @@ export async function readMax2OwnerCutover(db,job,{now=Date.now(),required=false
     (raw.owner_stopped!==undefined&&raw.owner_stopped!==false)||raw.repair!=null||raw.repair_invalid===true||
     raw.owner_control_version!==grant.ownerControlVersion||raw.launch_approved_sha!==grant.workerSha||
     raw.launch_gate_digest!==grant.launchGateDigest||now<grant.approvedAt||now>=grant.expiresAt)
-    return wait('MAX2_OWNER_CUTOVER_EXPIRED_OR_REVOKED',true);
+    return {...wait('MAX2_OWNER_CUTOVER_EXPIRED_OR_REVOKED',true),...(max2CutoverClockExpiredOnly(raw,row?.status,now)?{expiredOnly:true}:{})};
   return {selected:true,allowed:true,grant,controlRow:row};
  }catch{return wait('MAX2_CONTROL_UNAVAILABLE');}
+}
+// Same job, same owner authority, new 120-minute window at most. Never a new
+// mission, model, SHA or publication right. The PC must still be the paired device.
+export async function refreshExpiredMax2OwnerCutover(db,job,{now=Date.now(),leaseOwner,deviceId,workerSha,policy,signal}={}){
+ const fail=code=>({ok:false,code});
+ if(signal?.aborted||job?.status!=='TEACHER_APPROVED'||!Number.isSafeInteger(job.updated_at)||!policy||!workerSha)return fail('MAX2_RUNTIME_AUTHORITY_REQUIRED');
+ if(!db?.prepare||!job?.id||typeof leaseOwner!=='string'||!leaseOwner.trim()||typeof deviceId!=='string'||!deviceId)return fail('MAX2_OWNER_CUTOVER_EXPIRED_OR_REVOKED');
+ if(!await verifyMax2AutonomyLeaseFence({db,owner:leaseOwner,now}))return fail('MAX2_RUNTIME_AUTHORITY_REQUIRED');
+ let row;
+ try{row=await db.prepare('SELECT status,last_seen,metadata_json FROM dev_bridge_state WHERE bridge_id=?').bind('mel-autonomy-control').first();}
+ catch{return fail('MAX2_CONTROL_UNAVAILABLE');}
+ let raw;
+ try{raw=JSON.parse(row?.metadata_json||'{}');}catch{return fail('MAX2_OWNER_CUTOVER_EXPIRED_OR_REVOKED');}
+ const grant=normalizeMax2OwnerCutover(raw?.max2_cutover);
+ if(!grant||!max2CutoverClockExpiredOnly(raw,row?.status,now)||!jobMatches(job,grant)||!await verifyMax2RepairGrantBinding(job,grant))return fail('MAX2_OWNER_CUTOVER_EXPIRED_OR_REVOKED');
+ if([...(grant.modelSpecs||[]),grant.implementationSpec].some(spec=>spec?.deviceId!==deviceId))return fail('MAX2_REVIEW_DEVICE_CHANGED');
+ // Only an existing one-click delegation can resume automatically. A manual
+ // approval keeps the explicit time limit chosen by its owner.
+ const review=raw.max2_one_click_review;
+ if(review?.schema!=='mel.max2.one-click-review/v1'||grant.localPublication||grant.workerSha!==workerSha||
+    review.workerSha!==workerSha||review.jobId!==job.id||review.ownerControlVersion!==grant.ownerControlVersion||
+    review.launchGateDigest!==grant.launchGateDigest||review.candidateSha!==grant.candidateSha||
+    review.teacherRequestId!==grant.teacherRequestId||await hash(review)!==grant.safetyReviewDigest||
+    JSON.stringify(review.policy)!==JSON.stringify(policy)||JSON.stringify(policy.modelSpecs)!==JSON.stringify(grant.modelSpecs)||
+    JSON.stringify(policy.implementationSpec)!==JSON.stringify(grant.implementationSpec)||signal?.aborted)
+    return fail('MAX2_RUNTIME_AUTHORITY_REQUIRED');
+ const span=grant.expiresAt-grant.approvedAt;
+ const nextGrant=normalizeMax2OwnerCutover({...grant,approvedAt:now,expiresAt:now+span});
+ if(!nextGrant)return fail('MAX2_OWNER_CUTOVER_EXPIRED_OR_REVOKED');
+ const updatedAt=Math.max(now,Number(raw.updated_at||0)+1);
+ const next={...raw,updated_at:updatedAt,max2_cutover:nextGrant};
+ const result=await db.prepare('UPDATE dev_bridge_state SET last_seen=?,metadata_json=? WHERE bridge_id=? AND last_seen=? AND status=? AND metadata_json=?'+
+  ' AND EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=? AND last_seen>?)'+
+  " AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND COALESCE(upper(status),'') NOT IN ('CLEAR','RUNNING'))"+
+  " AND EXISTS (SELECT 1 FROM dev_jobs WHERE id=? AND status='TEACHER_APPROVED' AND updated_at=? AND requested_by='mel-autonomy')")
+  .bind(updatedAt,JSON.stringify(next),'mel-autonomy-control',row.last_seen,row.status,row.metadata_json,
+    AUTONOMY_RUNTIME_LEASE_KEY,'LEASED:'+leaseOwner,now,MAINTENANCE_FENCE_ID,job.id,job.updated_at).run();
+ if(Number(result?.meta?.changes??result?.changes??0)!==1)return fail('MAX2_OWNER_CUTOVER_EXPIRED_OR_REVOKED');
+ return {ok:true,grant:nextGrant};
 }
 async function hash(value){return [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value))))].map(b=>b.toString(16).padStart(2,'0')).join('');}
 // Bridge publication is not permission to apply code. Check the same
