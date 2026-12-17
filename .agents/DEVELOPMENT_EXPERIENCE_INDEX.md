@@ -192,6 +192,7 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 
 - `stream-without-tools-leaks-fake-calls-20261018` — un modèle diffusé sans outils écrit de faux appels JSON et s’invente des actions : le dire explicitement et filtrer avant affichage.
 
+- `codex-max2-current-activity-20261217` — corréler l’activité à la mission active et signaler les lectures périmées de MAX2.
 - `codex-mini-peer-confirmation-20261217` — attendre la confirmation distante d’une indication BLE, isoler les délais ambigus et limiter les reprises aux refus sans envoi.
 - `self-knowledge-of-autonomy-modes-20261018` — chaque mode d’autonomie (MAX) a une description factuelle unique dans les capacités réelles ; les questions à son sujet sont ancrées sur autonomy.status.
 
