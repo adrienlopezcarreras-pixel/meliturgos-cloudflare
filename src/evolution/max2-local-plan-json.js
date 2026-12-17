@@ -3,7 +3,7 @@ const fields=['DECISION','FICHIERS','CHANGEMENTS','REUTILISATION','TESTS','RISQU
 // Only the selected plan is converted. Receipts and digests always use the raw output.
 export function localPlanText(raw, version, files){
  if(version===undefined||version===2)return raw;
- if(![3,4,5].includes(version))throw new Error('MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID');
+ if(![3,4,5,6].includes(version)||(version===6&&(!Array.isArray(files)||files.length!==2)))throw new Error('MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID');
  return decodeMax2LocalPlanJson(raw,version,files);
 }
 
@@ -16,13 +16,14 @@ export function decodeMax2LocalPlanJson(raw,version,files){
  // JSON.parse collapses duplicate keys; count decoded top-level keys before accepting.
  const keys=[...source.matchAll(/"(?:[^"\\]|\\.)*"\s*:/g)].map(m=>JSON.parse(m[0].replace(/\s*:$/,'')));
  if(keys.length!==fields.length||new Set(keys).size!==fields.length)fail();
- // Only V5 commits to string-only fields. Historical arrays remain readable.
- if(version===5){
+ // V5 and V6 commit to string-only fields. Historical arrays remain readable.
+ if(version===5||version===6){
   const schema=createMax2LocalPlanSchema();
   if(schema.required.some(k=>typeof value[k]!==schema.properties[k].type))fail();
   if(value.DECISION==='IMPLEMENT'&&value.LIVE_CHECKS!=='')fail();
   const paths=new Set(value.FICHIERS.split(/[\s,;]+/));
   if(!Array.isArray(files)||!files.some(f=>f?.path&&paths.has(f.path)))fail();
+  if(version===6&&(files.length!==2||[...paths].some(path=>path&&!files.some(f=>f?.path===path))))fail();
   const placeholder=/^(?:yes|no|none|null|true|false|n[/]?a|oui|non|aucune?|néant|sans objet|tbd|todo|[-.]+)[.!]?$/iu;
   if(schema.required.some(k=>k!=='LIVE_CHECKS'&&placeholder.test(value[k].trim())))fail();
  }
@@ -47,6 +48,14 @@ export function createMax2LocalPlanInstruction(){
   'FICHIERS must be one exact inspected path. For IMPLEMENT leave LIVE_CHECKS empty. '+
   'VERIFY_EXISTING requires objective-bound checks. No markdown, arrays or invented proof.\n'+
   JSON.stringify(shape);
+}
+
+// The local planner tends to copy the last inspected SHA into a trailing
+// LIVE_CHECKS field. Keep the decision and evidence requirement adjacent.
+// This fixed example never incorporates untrusted source or previous output.
+export function createMax2FocusedPlanInstruction(){
+ return "Plan in strict JSON. For a bug start with {\"DECISION\":\"IMPLEMENT\",\"LIVE_CHECKS\":\"\" and keep LIVE_CHECKS empty. Never put a SHA or None. VERIFY_EXISTING requires actual allowed checks. Use short French phrases like:\n"+
+  "{\"DECISION\":\"IMPLEMENT\",\"LIVE_CHECKS\":\"\",\"FICHIERS\":\"src/sample.js\",\"CHANGEMENTS\":\"corriger le calcul\",\"REUTILISATION\":\"fonction existante\",\"TESTS\":\"cas limite\",\"RISQUES\":\"résultat incorrect\",\"ROLLBACK\":\"annuler le patch\",\"CRITERES_DE_FIN\":\"tests verts\"}";
 }
 
 // Fixed schema for implementation-only requests; never used for verification.

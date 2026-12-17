@@ -1926,6 +1926,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792838400000
   },
   {
+    "id": "codex-max2-decouple-plan-live-proof-20261217",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Éviter qu’un petit planificateur local confonde une référence de code avec une preuve d’exécution.",
+    "input": "Le modèle remplit le champ des contrôles avec un identifiant Git ou des valeurs factices.",
+    "before": "Les refus répétés de plans bloquaient la production de code.",
+    "after": "Pour une nouvelle paire relue, présenter ensemble la décision et son champ de preuve. Écrire explicitement la chaîne vide en l’absence de contrôle autorisé avant les métadonnées. Terminer par l’objectif, préserver les deux extraits, refuser les fichiers hors périmètre et conserver la vérification du comportement.",
+    "rationale": "Le format contraint réduit une erreur fréquente. Une référence de code ne prouve aucune exécution et une réponse bien formée peut être incorrecte.",
+    "tests": [
+      "node --test tests/gen2/max2-focused-planning.test.mjs tests/max2-local-plan-json.test.mjs",
+      "Cinq essais avec un modèle local, cinq plans structurellement recevables. Résultats fonctionnels contrôlés séparément."
+    ],
+    "tags": [
+      "max2",
+      "local-only",
+      "planner",
+      "evidence"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797539470962
+  },
+  {
     "id": "codex-max2-evolution-proof-20261217",
     "source": "codex",
     "domain": "autonomous-development",
