@@ -126,3 +126,20 @@ test('two activity panels share a bounded poll and recover after an outage witho
  shell.hidden=mobile.hidden=true;
  poll();assert.equal(timers.size,0);assert.equal(requests.length,5);
 });
+
+test('the PC indicator needs both a connected executor and a ready local coder',async()=>{
+ const {onRequestGet}=await import('../../src/pages/full-interface-v2.js');
+ const {runInNewContext}=await import('node:vm');
+ const page=await (await onRequestGet()).text();
+ const start=page.indexOf('function renderPcMode(');
+ const button={classList:{toggle(){}},setAttribute(k,v){this[k]=v;}};
+ const render=runInNewContext('('+page.slice(start,page.indexOf('async function refreshPcMode',start))+')',
+   {qs:k=>k==='#pcMode'?button:null});
+ for(const online of [true,false])for(const local_coder of [true,false]){
+  render({online,local_coder,role:'local_inference'});
+  assert.equal(button['aria-pressed'],String(online&&local_coder));
+  if(!online&&local_coder)assert.match(button.title,/pont d’exécution à confirmer/);
+ }
+ render(null);
+ assert.equal(button['aria-pressed'],'false');
+});

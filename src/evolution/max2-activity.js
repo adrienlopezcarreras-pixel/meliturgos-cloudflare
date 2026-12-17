@@ -83,7 +83,7 @@ export async function buildExecutionActivity(env,options={}){
  activity.execution_policy={required_path:'LOCAL_ONLY',companion:'required',companion_tasks:ready?'active':'waiting',
   companion_proofs:ready?'available':'unconfirmed',blocks_progress:!ready};
  activity.pc_executor={...activity.pc_executor,required:true,role:'local_inference',
-  local_coder:ready,local_coder_reason:ready?null:pc.code};
+  local_coder:ready,local_coder_reason:ready?null:pc.code,proofs:ready?'available':'unconfirmed'};
  activity.max2={local_ready:ready,package_enabled:env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED==='true',
   runtime_enabled:env.MEL_MAX2_RUNTIME_ENABLED==='true'&&env.MEL_MAX2_LOCAL_RUNTIME_ENABLED==='true'};
  const detail=localMissionStage({activity,job,raw,access,now});

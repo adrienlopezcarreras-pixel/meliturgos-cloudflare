@@ -1465,12 +1465,13 @@ async function autonomyAction(button,url,body,label,feedback=qs('#mobileAutonomy
 function renderPcMode(pc){
   const button=qs('#pcMode');
   if(!button)return;
-  const on=(pc?.role==='local_inference'||pc?.online===true)&&pc?.local_coder===true;
+  const on=pc?.online===true&&pc?.local_coder===true;
   button.classList.toggle('pc-on',on);
   button.setAttribute('aria-pressed',on?'true':'false');
   const dot=qs('#pcModeDot');if(dot)dot.className='dot '+(on?'good':'bad');
   const label=qs('#pcModeLabel');if(label)label.textContent=on?'Mode PC : vert':'Mode PC : rouge';
-  button.title=on?'PC disponible, exécution IPC et Ollama à confirmer par une preuve de travail.':('Mode PC arrêté'+(pc?.local_coder_reason?' : '+pc.local_coder_reason:pc?.online===false?' : Companion hors ligne':''));
+  button.title=on?'PC disponible, exécution IPC et Ollama à confirmer par une preuve de travail.':
+    pc?.role==='local_inference'&&pc.local_coder===true?'Modèle local disponible. Connexion du pont d’exécution à confirmer.':('Mode PC arrêté'+(pc?.local_coder_reason?' : '+pc.local_coder_reason:pc?.online===false?' : Companion hors ligne':''));
 }
 async function refreshPcMode(){
   try{const d=await jfetch('/api/gen2/autonomy/activity');renderPcMode(d?.pc_executor)}catch{renderPcMode(null)}
@@ -1492,7 +1493,7 @@ function activityMarkup(a){
         :'<div class="act-kv">Le bail est pris, mais aucune étape n’a été écrite. Les travaux en file ne sont pas encore partis.</div>')
       :(wd.last_block_reason?'<div class="act-kv">Raison du blocage : '+esc(wd.last_block_reason)+'</div>':''))
     +'<div class="act-kv">Compteurs MAX : '+esc(wc.jobs_created??'—')+' créés · '+esc(wc.jobs_completed??'—')+' terminés · '+esc(wc.blocked_ticks??'—')+' cycles bloqués</div>'
-    +(a.max2?'<div class="act-kv">'+(a.max2.local_ready?'PC disponible pour une demande locale.':'PC indisponible pour le modèle local. '+esc(pc?.local_coder_reason||'Vérification en attente.'))+'</div>':
+    +(a.max2?'<div class="act-kv">'+(a.max2.local_ready?(pc?.online===true?'PC disponible pour une demande locale.':'Modèle local disponible. Connexion du pont d’exécution à confirmer.'):'PC indisponible pour le modèle local. '+esc(pc?.local_coder_reason||'Vérification en attente.'))+'</div>':
       '<div class="act-kv">PC exécuteur : '+(pc?(pc.online?'en ligne':'hors ligne'):'—')
       +(pc?.local_coder?' · codeur local prêt':(pc?.local_coder_reason?' · codeur local arrêté ('+esc(pc.local_coder_reason)+')':''))+'</div>')
     +(c.launch_approved_sha?'<div class="act-kv">Version autorisée : '+esc(String(c.launch_approved_sha).slice(0,12))+'</div>':''));
