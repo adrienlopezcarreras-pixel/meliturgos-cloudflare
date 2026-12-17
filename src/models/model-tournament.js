@@ -49,7 +49,12 @@ export async function runModelTournament(env, { now = () => Date.now(), models =
       let text = '';
       let error = null;
       try {
-        const result = await env.AI.run(model, { messages: test.messages, max_tokens: 600 });
+        // Compare the named candidates, never multiple aliases of the PC.
+        const result = await env.AI.run(model, {
+          messages: test.messages, max_tokens: 600,
+          ...(env.AI.__melNeuronBudget ? { neuron_reserve:true } : {}),
+        });
+        if (result?.local === true || result?.provider === 'local-pc' || String(result?.model || '').startsWith('pc:')) error = 'UNEXPECTED_LOCAL_MODEL';
         text = extractModelText(result)?.trim() || '';
         if (result?.truncated || result?.status === 'incomplete' || isTruncationFinishReason(extractFinishReason(result))) error = 'TRUNCATED';
       }

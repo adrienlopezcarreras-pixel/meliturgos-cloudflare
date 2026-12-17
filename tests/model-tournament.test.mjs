@@ -58,3 +58,18 @@ test('debugging requires the correct fix and result, with fresh rankings isolate
   assert.equal((await rankedStreamModels(env))[0], models[0]);
   assert.deepEqual(await rankedStreamModels(other), initial);
 });
+
+test('the metered tournament scores the named model and refuses substituted PC output', async t => {
+  const { withNeuronBudget, readNeuronBudget } = await import('../src/augmentio/neuron-budget.js');
+  const DB = sqliteD1();
+  t.after(() => DB.close());
+  let local = 0;
+  const env = withNeuronBudget({ DB, AI:{ async run(model, input) {
+    assert.equal(input.neuron_reserve, undefined);
+    return { response:answers.good(input.messages[0].content), local:model.endsWith('/substituted') };
+  } } }, {localRun:async () => { local++; return null; }});
+  const result = await runModelTournament(env,{models:['@cf/test/first','@cf/test/substituted']});
+  assert.equal(local,0);
+  assert.deepEqual(result.ranking.map(r => r.passed),[3,0]);
+  assert.equal((await readNeuronBudget(DB)).calls,6);
+});

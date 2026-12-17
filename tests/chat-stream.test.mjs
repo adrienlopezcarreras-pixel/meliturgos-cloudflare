@@ -539,3 +539,21 @@ test('the stream deadline rule is loaded exactly once in the learning corpus', a
   assert.equal(rows.length, 1);
   assert.equal(validateAgentExperience(rows[0]).ok, true);
 });
+
+test('the real meter cannot requeue the same PC behind a cloud fallback', async t => {
+  const { withNeuronBudget, readNeuronBudget } = await import('../src/augmentio/neuron-budget.js');
+  const { withChatAiDefaults } = await import('../src/index.js');
+  const DB = sqliteD1();
+  t.after(() => DB.close());
+  let local = 0, hiddenLocal = 0, cloud = 0;
+  const env = withChatAiDefaults(withNeuronBudget({ DB, AI:{ async run(_model,input) {
+    cloud++;
+    assert.equal(input.neuron_reserve, undefined);
+    return {output_text:'Paris.'};
+  } } }, {localRun:async () => { hiddenLocal++; return {response:'wrong provider'}; }}));
+  const rows = await readNdjson(streamChatResponse({ env, messages:[{role:'user',content:'Capitale ?'}],
+    preferLocalBrain:true,localFallback: async () => { local++; return {ok:false,code:'LOCAL_QUEUE_TIMEOUT'}; } }));
+  assert.deepEqual([local,hiddenLocal,cloud],[1,0,1]);
+  assert.equal(rows.at(-1).type,'done');
+  assert.equal((await readNeuronBudget(DB)).calls,1);
+});

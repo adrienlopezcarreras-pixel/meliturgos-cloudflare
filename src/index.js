@@ -171,8 +171,12 @@ export function withChatAiDefaults(env) {
     ...env,
     AI: {
       async run(model, input = {}, ...rest) {
+        // Native chat owns local consent, selection and timeout. A cloud
+        // attempt must not enqueue another hidden 210s PC job in the meter.
+        // The meter strips this flag and still enforces admission and cost.
         const payload = input && typeof input === 'object' && !Array.isArray(input)
-          ? { ...input, max_tokens: Number(input.max_tokens) > 0 ? input.max_tokens : maxTokens }
+          ? { ...input, ...(base.__melNeuronBudget && Array.isArray(input.messages) ? { neuron_reserve:true } : {}),
+              max_tokens: Number(input.max_tokens) > 0 ? input.max_tokens : maxTokens }
           : input;
         const first = await base.run.call(base, model, payload, ...rest);
         if (!payload || typeof payload !== 'object' || !Array.isArray(payload.messages) || !aiWasTruncated(first) || maxSegments <= 1) return first;
