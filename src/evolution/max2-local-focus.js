@@ -1,7 +1,7 @@
 // Optional, explicitly Teacher-approved exact source ranges for the light
 // LOCAL_ONLY context. Candidate SHA and excerpt hashes bind what the model
 // sees. This is not permission to edit outside the range or skip regression.
-import {suggestRegressionInput} from '../learning/max2-regression.js';
+import {reviewedReturn,suggestRegressionInput} from '../learning/max2-regression.js';
 import {planSha256} from '../portability/atomic-dispatch.mjs';
 const fail=code=>{throw Object.assign(Error(code),{code});};
 // The only non-src implementations in the roadmap are these two audit
@@ -21,6 +21,7 @@ function editInstruction(visible,feedback){
   }
  }
  const hints={
+  API:'Preserve the public API and class methods. Edit only inside the implementation. Add one new assertion.',
   SYNTAX:'Preserve declarations. Replace only the broken expression. Add one distinct assertion.',
   SEARCH:'Copy a unique exact expression from code. No guesses. Add one new assertion.',
   FORMAT:'Exactly 3 JSON strings. No Markdown or comments. Single new test assertion.',
@@ -42,6 +43,16 @@ export function localEditPrompt(goal,plan,visible,feedback){
  ].join('\n')+'\n';
  // During focus selection there is no plan yet. A later hint is optional
  // and must never evict any reviewed text or exceed the light profile.
+ if(feedback==='API'&&plan){
+  const target=reviewedReturn(visible,plan);
+  if(target){
+   const prompt=prefix+(target.input?
+    'Keep the public API. JSON only. Keys: find, replace, add. Remove the bug in: '+target.find+'\nUse this assertion for add: '+target.input:
+    'JSON only. Keep function signatures unchanged. Complete this exact replacement. Use DIFFERENT arguments in add. Never repeat original test inputs.\n'+
+     JSON.stringify({find:target.find,replace:'...',add:'...'}));
+   if(new TextEncoder().encode(prompt).length<=1900)return prompt;
+  }
+ }
  if(feedback===undefined||feedback==='REGRESSION'){
   const hint=suggestRegressionInput(visible,plan);
   if(hint){

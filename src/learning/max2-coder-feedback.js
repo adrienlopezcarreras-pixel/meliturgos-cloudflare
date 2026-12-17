@@ -10,6 +10,8 @@ const schema='mel.max2.coder-observation/v1';
 const digest=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const category=new Map([
  ['MENTOR_CODE_SYNTAX_INVALID','SYNTAX'],
+ ['MENTOR_EXPORT_CONTRACT_REMOVED','API'],
+ ['MENTOR_CLASS_CONTRACT_REMOVED','API'],
  ['MENTOR_UNINSPECTED_EDIT','SEARCH'],
  ['MENTOR_ADDITIVE_TEST_REQUIRED','REGRESSION'],
  ['MENTOR_IMPLEMENTATION_REQUIRED','NO_CHANGE'],

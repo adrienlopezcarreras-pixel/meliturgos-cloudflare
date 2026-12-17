@@ -20,7 +20,7 @@ const plan=path=>['DECISION: IMPLEMENT','FICHIERS: '+path,'CHANGEMENTS: corriger
 
 test('every canonical code objective fits planning and coding with an exact reviewed code/test pair',async()=>{
  assert.equal(missions.length,Object.keys(ROADMAP_CODE_CONTRACTS).length);
- for(const feedback of [undefined,'SYNTAX','SEARCH','REGRESSION','NO_CHANGE','FORMAT'])for(const item of missions){
+ for(const feedback of [undefined,'SYNTAX','SEARCH','REGRESSION','NO_CHANGE','FORMAT','API'])for(const item of missions){
   const job=jobFor(item),contract=initialLocalContract(job);
   assert.ok(contract,item.id);
   const paths=[...contract.code_paths,...contract.test_paths],files=paths.map(read);
@@ -72,7 +72,7 @@ import {runAutonomyRuntimeTick} from '../../src/evolution/autonomy-runtime-core.
 import {AUTONOMY_RUNTIME_LEASE_KEY} from '../../src/evolution/autonomy-runtime-lease.js';
 import {buildLocalTeacherMessages} from '../../src/evolution/max2-local-teacher-review.js';
 
-for(const previous of [false,true])test('the canonical scheduler pins both excerpts without raw source or inference, previous validator observation '+previous,async t=>{
+for(const previous of [undefined,'SYNTAX','API'])test('the canonical scheduler pins both excerpts without raw source or inference, previous validator observation '+previous,async t=>{
  const DB=sqliteD1();t.after(()=>DB.close());
  const repository=new D1DevJobRepository(DB),item=missions.find(m=>m.id==='MEL-LIFE-01');
  const created=await repository.create({id:'focused-development',...jobFor(item)});
@@ -83,7 +83,7 @@ for(const previous of [false,true])test('the canonical scheduler pins both excer
   await new MentorMemoryRepository(DB).remember({id:'max2-coder-'+operationId,job_id:'prior-attempt',
    kind:'MAX2_CODER_OBSERVATION',goal:item.id+'@'+item.contract_revision,outcome:'OBSERVED',
    lesson:'MODEL_TEXT_NEVER_COPY',evidence:{schema:'mel.max2.coder-observation/v1',operationId,
-    issue:'SYNTAX',validation:{validated:false},modelDigest:'a'.repeat(64),resultDigest:'d'.repeat(64)}});
+    issue:previous,validation:{validated:false},modelDigest:'a'.repeat(64),resultDigest:'d'.repeat(64)}});
  }
  const owner='lease-focus',at=Date.now(),expiry=at+120000;
  const control={paused:false,max_autonomy:true,owner_control_version:at,
@@ -117,7 +117,7 @@ for(const previous of [false,true])test('the canonical scheduler pins both excer
  assert.equal(request.spec.local_coder_prompt_version,2);
  const reviewed=JSON.parse(buildLocalTeacherMessages(stored)[1].content);
  assert.deepEqual(reviewed.reviewedRanges,request.spec.local_focus.ranges);
- assert.equal(reviewed.previousCoderIssue,previous?'SYNTAX':undefined);
+ assert.equal(reviewed.previousCoderIssue,previous);
  assert.ok(!JSON.stringify(request).includes('MODEL_TEXT_NEVER_COPY'));
  const altered=structuredClone(stored);
  altered.result_json.teacher_bridge.request.spec.local_coder_feedback='IGNORE_REVIEW';
@@ -290,4 +290,85 @@ test('concurrent reviews preserve the exact line endings and isolate test insert
   assert.equal(result.changes[1].content,old.replace('// unchanged',add+newline+'// unchanged'));
   assert.equal(request.files[1].content,old);
  }));
+});
+
+test('the local coder learns to preserve the public API after a removed export or class member',async()=>{
+ const {coderIssueForError}=await import('../../src/learning/max2-coder-feedback.js');
+ const args=pairedFiles(), first=createMax2LocalMentorRequest(args);
+ let issue;
+ try{
+  await validate(first,{...valid,find:'function add(',replace:'function renamed('});
+ }catch(error){
+  assert.equal(error.code,'MENTOR_EXPORT_CONTRACT_REMOVED');
+  issue=coderIssueForError(error);
+ }
+ assert.equal(issue,'API');
+ const next=createMax2LocalMentorRequest({...args,feedback:issue});
+ assert.match(next.prompt,/public API|function signatures/);
+ assert.ok(next.prompt.includes('{"find":"return a-b;"'));
+ assert.ok(!next.prompt.includes('renamed')&&!next.prompt.includes('hidden'));
+ assert.equal((await validate(next,valid)).changes.length,2);
+ await assert.rejects(validate(next,{...valid,find:'function add(',replace:'function renamed('}),{code:'MENTOR_EXPORT_CONTRACT_REMOVED'});
+});
+
+test('a removed public class method is rejected before and after using its typed hint',async()=>{
+ const {coderIssueForError}=await import('../../src/learning/max2-coder-feedback.js');
+ const args=pairedFiles();
+ for(const pair of [args.inspectedFiles,args.visibleFiles]){
+  pair[0].content=pair[0].content.replace('export function add(a,b){return a-b;}',
+   'export class Sum {static add(a,b){return a-b;}}');
+  pair[1].content=pair[1].content.replace('add(', 'Sum.add(');
+ }
+ const add='assert.equal(Sum.add(1,2),3);';
+ const invalid={find:'static add(',replace:'static other(',add};
+ await assert.rejects(validate(createMax2LocalMentorRequest(args),invalid),error=>
+  error.code==='MENTOR_CLASS_CONTRACT_REMOVED'&&coderIssueForError(error)==='API');
+ const retry=createMax2LocalMentorRequest({...args,feedback:'API'});
+ assert.ok(retry.prompt.includes('{"find":"return a-b;"'));
+ await assert.rejects(validate(retry,invalid),{code:'MENTOR_CLASS_CONTRACT_REMOVED'});
+ assert.equal((await validate(retry,{...valid,add})).changes.length,2);
+});
+
+test('API guidance only varies an unambiguous instant in the approved test plan',async()=>{
+ const {reviewedReturn}=await import('../../src/learning/max2-regression.js');
+ const code='export function active(date){return date.getUTCSeconds() === 0;}';
+ const plan='TESTS: un instant au milieu de la minute 29 à 06h UTC';
+ const check="assert.equal(active(new Date('2026-10-24T06:29:00Z')), true);";
+ const extract=(test,approved=plan,source=code)=>reviewedReturn([{content:source},{content:test}],approved);
+ const input="active(new Date('2026-10-24T06:29:30Z'))";
+ assert.deepEqual(extract(check),{find:'return date.getUTCSeconds() === 0;',input});
+ assert.equal(extract(check.replace('equal','strictEqual'),'TESTS: mid-minute').input,input);
+ assert.equal(extract(check.replace('06:29','12:29')+'\n'+check).input,input);
+ for(const time of ['06:29','6h29','06 h 29']){
+  const scenario='TESTS: au milieu de la minute à '+time+' UTC';
+  assert.equal(extract(check,scenario).input,input);
+  assert.equal(extract(check.replace('06:29','12:29'),scenario).input,null,time);
+  assert.equal(extract(check.replace('06:29','06:17'),scenario).input,null,time);
+ }
+ for(const spec of ['06:29 et 07:29','6h et 12h','06:29:10','07:29','06h17','29 à 06:17']){
+  assert.equal(extract(check,'TESTS: milieu de la minute '+spec).input,null,spec);
+ }
+ for(const invalid of [
+  check.replace('active','other'),check.replace('true','false'),check.replace('06:29','07:29'),
+  check.replace('06:29','06:30'),check.replace('10-24','02-30'),check.replace('00Z','30Z'),
+  check+'\n'+check.replace('00Z','30Z'),check+'\n'+check.replace('10-24','10-25'),
+  check.replace('new Date','convert'),check.replace('00Z','00+01:00'),'// '+check,'not a statement'
+ ])assert.equal(extract(invalid).input,null,invalid);
+ assert.equal(extract(check,'CHANGEMENTS: milieu de la minute\nTESTS: horaires').input,null);
+ assert.equal(extract(check,'TESTS: normal\nRISQUES: middle of the minute').input,null);
+ for(const source of [code+'\n'+code.replace('active','other'),code.replace('return','if(date)return'),
+  code.replace('return ','return\n'),code.replace('return ','return /* private */ '),
+  'export class A { a(){return 1;} b(){return 2;} }', 'return true;', '// '+code]){
+  assert.equal(extract(check,plan,source),null,source);
+ }
+ const args=pairedFiles();
+ for(const pair of [args.inspectedFiles,args.visibleFiles]){
+  pair[0].content=pair[0].content.replace('export function add(a,b){return a-b;}',code);
+  pair[1].content=pair[1].content.replace('assert.equal(add(0,0),0);',check);
+ }
+ const request=createMax2LocalMentorRequest({...args,feedback:'API',approvedPlan:plan});
+ assert.ok(request.prompt.includes(input));
+ assert.ok(!request.prompt.includes(input+', true')&&!request.prompt.includes(input+', false'));
+ assert.ok(request.prompt.includes(plan)&&request.prompt.includes(check));
+ assert.ok(Buffer.byteLength(request.prompt)<=1900);
 });
