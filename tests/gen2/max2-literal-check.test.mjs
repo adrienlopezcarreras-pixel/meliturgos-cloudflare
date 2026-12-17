@@ -1,0 +1,41 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createMax2LocalMentorRequest,validateMax2MentorResponse} from '../../src/learning/mentor-engine.js';
+import {coderIssueForError} from '../../src/learning/max2-coder-feedback.js';
+
+async function attempt(from,to,example,extra,{module='../src/calc.js',params='a,b',setup=''}={}){
+ const line='assert.equal(calc('+example+');';
+ const code='export function calc('+params+'){return '+from+';}';
+ const suite="import assert from 'node:assert/strict';\nimport {calc} from '"+module+"';\n"+line;
+ const inspectedFiles=[{path:'src/calc.js',content:setup+code},{path:'tests/calc.test.mjs',content:suite}];
+ const visibleFiles=[{...inspectedFiles[0],content:code,startLine:setup?2:1,endLine:setup?2:1},
+  {...inspectedFiles[1],content:line,startLine:3,endLine:3}];
+ const request=createMax2LocalMentorRequest({goal:'Corriger le calcul.',approvedPlan:'TESTS: cas limite',planningVersion:6,
+  promptVersion:2,inspectedFiles,visibleFiles,allowedPaths:inspectedFiles.map(f=>f.path)});
+ return validateMax2MentorResponse({request,pathExists:async()=>true,raw:JSON.stringify({
+  find:'return '+from+';',replace:'return '+to+';',add:'assert.equal(calc('+extra+');'
+ })});
+}
+const refused=e=>e.code==='MENTOR_ADDITIVE_TEST_REQUIRED'&&coderIssueForError(e)==='REGRESSION';
+
+test('a plausible implementation with an impossible expectation cannot enter review',async()=>{
+ await assert.rejects(attempt('a-b','Math.max(0,a-b)','10,3),7','3,10),7'),refused);
+ await assert.rejects(attempt('a/60','Math.floor(a/60)','120),2','59),1',{params:'a'}),refused);
+ await assert.rejects(attempt('a.length>0','a.trim().length>0',"'Ab'),true","'  '),true",{params:'a'}),refused);
+ await assert.rejects(attempt('a>10?0:5','a>=10?0:5','12),0','10),5',{params:'a'}),refused);
+});
+
+test('a new literal example must separate the two implementations',async()=>{
+ await assert.rejects(attempt('a-b','Math.max(0,a-b)','10,3),7','5,2),3'),refused);
+ await assert.rejects(attempt('a-b','0','10,3),7','3,10),0'),refused);
+ const result=await attempt('a-b','Math.max(0,a-b)','10,3),7','3,10),0');
+ assert.equal(result.changes.length,2);
+ await attempt('a','a*b','7,1),7','7,2),14');
+});
+
+test('unknown bindings or expressions stay with the execution checks and are never evaluated here',async()=>{
+ await attempt('a-b','Math.max(0,a-b)','10,3),7','3,10),7',{module:'../src/other.js'});
+ await attempt('a-b','Math.max(0,a-b)','10,3),7','3,10),7',{setup:'const Math={max:(x,y)=>y};\n'});
+ await attempt('a-b','Math.max(0,a-b)','10,3),7','3,10),7',{params:'a,b',setup:'export const other=1;\n'});
+ await attempt('a-b','unsupported(a,b)','10,3),7','3,10),7');
+});

@@ -1618,6 +1618,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792800000000
   },
   {
+    "id": "codex-max2-literal-contradiction-check-20261217",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Écarter une assertion dont la valeur est incompatible avec le changement proposé.",
+    "input": "Le modèle corrige le calcul mais recopie le résultat du cas précédent ou produit un test qui passe déjà.",
+    "before": "Une nouvelle entrée et une modification syntaxiquement correctes suffisaient pour soumettre un cas contradictoire à la revue.",
+    "after": "Lorsque les deux fonctions et le test reposent sur des opérations littérales connues, comparer les valeurs avant et après sans charger le module proposé. Refuser une nouvelle assertion déjà vraie, un résultat attendu faux ou la perte d’un exemple vérifié. Traiter le reste comme inconnu et exiger les tests isolés.",
+    "rationale": "Une contradiction démontrable justifie un refus précoce. Les cas que le contrôle statique ne couvre pas restent à vérifier indépendamment.",
+    "tests": [
+      "node --test tests/gen2/max2-literal-boundaries.test.mjs tests/gen2/max2-literal-check.test.mjs",
+      "Régressions pour un calcul corrigé avec une valeur fausse, un test déjà passant et la rupture du cas initial."
+    ],
+    "tags": [
+      "max2",
+      "local-only",
+      "regression",
+      "verification"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797542878359
+  },
+  {
     "id": "codex-max2-reviewed-goal-boundary-20261217",
     "source": "codex",
     "domain": "autonomous-development",

@@ -74,6 +74,9 @@ export function localEditPrompt(goal,plan,visible,feedback,planningVersion){
     guide='JSON only. Fix: '+change+'. Add assert.equal testing '+hint.input+'.';
    else
     guide='JSON only. Fix return. Trace '+hint.input+' with your NEW implementation (not the old one), add the correct assert.equal.';
+   if(hint.tip)guide=hint.tip+(feedback==='REGRESSION'?
+    ' JSON only. Recompute the result of '+hint.input+' with the fixed return. Add one assert.equal.':
+    ' JSON only. Fix this return. Add one assert.equal testing '+hint.input+'.');
    if(hint.divisor)guide='Check only the denominator before division. Keep all other behavior. '+guide;
    const prompt=prefix+guide+'\n'+JSON.stringify({find:hint.find,replace:'...',add:'...'});
    if(new TextEncoder().encode(prompt).length<=1900)return prompt;
