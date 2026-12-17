@@ -264,6 +264,7 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 - `codex-separate-answer-quality-from-coverage-20261217` — distinguer qualité des réponses et couverture du corpus avant de mettre à jour le routage.
 - `codex-council-uses-shared-visible-answer-adapter-20261106` — utiliser l’adaptateur canonique pour la revue aussi; options visibles documentées, canal final obligatoire et substitut local refusé, quorum inchangé. Preuves locales, validation runtime à obtenir.
 
+- `codex-recovery-requires-current-state-and-receipt-20261217` — lier la restauration à son reçu et au droit de poursuivre encore valide après chaque attente.
 - `codex-batch-safety-facts-before-recovery-effects-20261106` — évaluer les signaux de sécurité du lot avant tout exécuteur de reprise; préserver les contre-mesures indépendantes et distinguer refus de reprise et activation. Paquet testé localement, livraison de mission encore requise.
 
 - `codex-verify-compiled-chat-transport-20261217` — analyser la requête de chat dans le JavaScript compilé et refuser les appels absents ou déconnectés.

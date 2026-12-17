@@ -1,5 +1,6 @@
 import { runSurvivalMode } from '../legacy/survival-mode.js';
-import { setOwnerMaxAutonomy } from '../evolution/autonomy-control.js';
+import { setOwnerMaxAutonomy, readAutonomyControl } from '../evolution/autonomy-control.js';
+import { max2OnlyRuntime } from '../evolution/max2-runtime-handoff.js';
 import { applyEcosystemProposalDecision, getEcosystemCapabilityWatchStatus } from '../evaluation/capability-watch-runtime.js';
 import { installAllRevenueSources } from '../revenue/revenue-watch.js';
 import { queueErrorRepairs, recordError } from './error-ledger.js';
@@ -882,7 +883,13 @@ async function runSelfAuditCycle(env = {}, {
     results.push(await capture('owner-requests', async () => (deps.raiseOwnerRequestsForFailedJobs || raiseOwnerRequestsForFailedJobs)(env.DB, { now: current })));
     // Survival mode: one year without the owner, MEL decides everything herself.
     results.push(await capture('survival-mode', async () => (deps.runSurvivalMode || runSurvivalMode)(env, {
-      setMaxAutonomy: db => setOwnerMaxAutonomy(db, { enabled: true, paused: false, source: 'survival-mode', reason: 'owner-silent-one-year' }),
+      assertLease,
+      readControl: deps.getAutonomyControl || readAutonomyControl,
+      max2Only: max2OnlyRuntime(env),
+      setMaxAutonomy: (db, version) => setOwnerMaxAutonomy(db, {
+        enabled: true, paused: false, source: 'survival-mode', reason: 'owner-silent-one-year',
+        expected_updated_at: version,
+      }),
       getWatchStatus: getEcosystemCapabilityWatchStatus,
       approveProposal: (e, fingerprint) => applyEcosystemProposalDecision(e, { fingerprint, action: 'APPROVE', now: current }),
       installRevenue: installAllRevenueSources,

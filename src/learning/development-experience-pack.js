@@ -2717,6 +2717,30 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1793925149327
   },
   {
+    "id": "codex-recovery-requires-current-state-and-receipt-20261217",
+    "source": "codex",
+    "domain": "resilience",
+    "task": "Préserver un arrêt reçu pendant une restauration ou une série de décisions.",
+    "input": "Une vérification peut finir après un incident plus récent, une perte de bail ou le retour du propriétaire.",
+    "before": "La réussite du dernier contrôle suffisait à rouvrir les écritures et les actions suivantes pouvaient partir après un refus.",
+    "after": "Exiger un reçu de restauration réussi, puis une intégrité confirmée. Relire le droit de poursuivre après les attentes et avant tout nouvel effet. Conserver un arrêt et une lecture seule décidés entre-temps.",
+    "rationale": "Un résultat ancien peut être correct pour la sauvegarde et invalide pour la décision actuelle.",
+    "tests": [
+      "tests/survival-owner-interrupt.test.mjs",
+      "tests/survival-mode.test.mjs",
+      "tests/resilience-survival.test.mjs"
+    ],
+    "tags": [
+      "survival",
+      "recovery",
+      "stop",
+      "lease"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797529438884
+  },
+  {
     "id": "codex-batch-safety-facts-before-recovery-effects-20261106",
     "source": "codex",
     "domain": "continuity-safety",

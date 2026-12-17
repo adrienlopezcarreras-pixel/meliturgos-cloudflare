@@ -59,11 +59,15 @@ test('in survival MEL seals the rule, runs MAX, approves every pending watch pro
   const calls = [];
   const deps = {
     readSurvivalState: async () => ({ active: true, status: 'SURVIVAL' }),
-    ensureSurvivalSeal: async () => calls.push('seal'),
-    setMaxAutonomy: async () => calls.push('max'),
+    readControl: async () => ({ paused: !calls.includes('max'), max_autonomy: calls.includes('max') }),
+    ensureSurvivalSeal: async () => {
+      calls.push('seal');
+      return { ok: true, seal: { exit_rule: SURVIVAL_EXIT_RULE, memory_sha256: 'a'.repeat(64) } };
+    },
+    setMaxAutonomy: async () => { calls.push('max'); return { paused: false, max_autonomy: true }; },
     getWatchStatus: async () => ({ discoveries: { items: [{ fingerprint: 'a' }, { fingerprint: 'b', owner_decision: { status: 'APPROVED' } }, { fingerprint: 'c' }] } }),
-    approveProposal: async (env, fp) => calls.push('approve:' + fp),
-    installRevenue: async () => calls.push('revenue'),
+    approveProposal: async (env, fp) => { calls.push('approve:' + fp); return { ok: true }; },
+    installRevenue: async () => { calls.push('revenue'); return { ok: true }; },
   };
   const result = await runSurvivalMode({ DB: {} }, deps);
   assert.equal(result.ok, true);

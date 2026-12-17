@@ -27,18 +27,21 @@ export class SurvivalMode {
   }
 
   enterDegraded(reason = 'unknown') {
+    if (this.state !== SURVIVAL_STATES.NORMAL) return this.state;
     this.state = SURVIVAL_STATES.DEGRADED;
     this.incidents.push({ at: this.now(), state: this.state, reason });
     return this.state;
   }
 
   enterReadOnly(reason = 'integrity_uncertain') {
+    if (this.state === SURVIVAL_STATES.HALTED) return this.state;
     this.state = SURVIVAL_STATES.READ_ONLY;
     this.incidents.push({ at: this.now(), state: this.state, reason });
     return this.state;
   }
 
   enterRecovery(reason = 'restore_requested') {
+    if (this.state === SURVIVAL_STATES.HALTED) return this.state;
     this.state = SURVIVAL_STATES.RECOVERY;
     this.incidents.push({ at: this.now(), state: this.state, reason });
     return this.state;
