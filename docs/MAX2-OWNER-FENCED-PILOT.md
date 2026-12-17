@@ -85,6 +85,8 @@ For paired local edits, MAX2 compares the parsed implementations to reject forma
 
 New local roadmap requests can record `local_coder_prompt_version: 2`. Before Teacher review the runtime selects one existing code excerpt and one existing test excerpt on the same candidate. Both paths must belong to the current contract. The request binds the reviewed line ranges and their SHA-256 hashes. Historical and signed repair requests keep their original input. The planner and coder enforce the UTF-8 budget separately and retain the complete goal and selected plan. A stored receipt never authorizes another command.
 
+For JavaScript, the selector prefers complete statements in a single block. It favors named functions and direct calls in assertions, including multiline calls. A small declaration can fit in full. A larger one may yield only statements from its body. Line selection remains available when no complete unique pair fits. Recheck the current contracts with `node --test tests/gen2/max2-structural-focus.test.mjs`. A parseable pair does not prove that the requested behavior was implemented.
+
 The coder returns one exact replacement and one new assertion. The validator preserves the original tests, checks JavaScript syntax and rejects repeated assertions, including message-only differences. These checks establish proposal structure. Regression execution, independent review, exact-commit CI, live qualification and owner authorization remain separate requirements.
 
 ## Learning from a rejected local proposal
