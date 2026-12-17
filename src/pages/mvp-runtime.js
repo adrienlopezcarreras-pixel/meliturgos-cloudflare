@@ -43,7 +43,7 @@ async function pumpQueue() {
         if (!d.streamed) add('mel',d.text,true,d);
         melSetAvatarState('speaking','reply');
         speakUntil=Date.now()+Math.min(8000,Math.max(1200,String(d.text||'').length*24));
-        status.textContent=d.development_job?'Développement enregistré.':d.long_input?'Prompt long traité.':d.archive_saved===false?'Réponse reçue, historique non sauvegardé.':'';
+        status.textContent=melReceiptNotice(d)||(d.development_job?'Développement enregistré.':d.long_input?'Prompt long traité.':d.archive_saved===false?'Réponse reçue, historique non sauvegardé.':'');
       } catch(e) {
         if (stopRequested) { status.textContent='Réponse interrompue.'; break; }
         retryTurnId=item.client_message_id||'';

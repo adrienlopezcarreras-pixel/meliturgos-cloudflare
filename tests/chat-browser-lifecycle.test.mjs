@@ -233,3 +233,69 @@ test('the verified queue routing rule is available exactly once in the learning 
   assert.equal(entries.length,1);
   assert.equal(validateAgentExperience(entries[0]).ok,true);
 });
+
+const failedReceipt = {
+  ok:false, response_mode:'capability-receipt', model:'deterministic-capability-receipt', provider:'mel',
+  text:'Écriture incertaine. Vérifier la référence de test avant toute nouvelle tentative.',
+  tool_results:[{capability:'drive.files.create',status:'FAILED',action_may_have_run:true}],
+};
+
+test('normal UI displays an uncertain write without filling the input for a second submission',async t=>{
+  const w=browser(t,await (await onRequestGet()).text());
+  let sent=0;
+  w.fetch=async url=>{
+    if(url!=='/api/chat')return Response.json({});
+    sent++;
+    return Response.json(failedReceipt,{status:502});
+  };
+  w.eval(NORMAL_RUNTIME_SOURCE);
+  const el=id=>w.document.getElementById(id);
+  el('promptInput').value='Test';
+  el('send').click();
+  await next();
+  assert.ok(el('messages').textContent.includes(failedReceipt.text));
+  assert.equal(el('messages').querySelector('.failed'),null);
+  assert.match(el('status').textContent,/non confirmée/);
+  assert.equal(el('promptInput').value,'');
+  assert.equal(sent,1);
+});
+
+test('Professor shows the actual acknowledgement, keeps HTTP errors scoped to chat and never repeats a confirmation',async t=>{
+  const {onRequestGet:full}=await import('../src/pages/full-interface-v2.js');
+  const html=await (await full()).text();
+  const w=browser(t,html);
+  const slice=(start,end)=>{
+    const from=html.indexOf(start),to=html.indexOf(end,from);
+    assert.ok(from>=0&&to>from);
+    return html.slice(from,to);
+  };
+  const writes=[];
+  const qs=s=>w.document.querySelector(s);
+  Object.assign(w,{qs,conversationId:'fixture',deviceId:'fixture',
+    requestTimeoutMs:()=>2500,apiErrorMessage:(_,code)=>'HTTP '+code,
+    addMsg:(_role,text)=>writes.push(text)});
+  w.eval([MEL_CHAT_STREAM_SOURCE,slice('function rawFetch(', 'return fetchActionWithReceipt(url,opts,timeout);')+'return fetchActionWithReceipt(url,opts,timeout);}',
+    slice('function renderChatApproval(', 'function filesFromTransfer(')].join('\n'));
+  const opts={method:'POST'};
+  w.fetch=async()=>Response.json(failedReceipt,{status:502});
+  await assert.rejects(w.jfetch('/api/other',opts),/HTTP 502/);
+  const row=failedReceipt.tool_results[0];
+  for(const [status,data,notice] of [
+    [502,failedReceipt,/non confirmée/],
+    [202,{...failedReceipt,text:'En file',tool_results:[{...row,status:'QUEUED'}]},/en attente/],
+    [207,{...failedReceipt,text:'Résultat mixte',tool_results:[row,{capability:'echo',status:'SUCCEEDED'}]},/non confirmée/],
+    [200,{},/non confirmée/],
+    [200,{...failedReceipt,ok:true,text:'Écriture réussie.',tool_results:[{capability:row.capability,status:'SUCCEEDED'}]},/Action exécutée/],
+  ]){
+    let sent=0;
+    w.fetch=async()=>{sent++;return Response.json(data,{status});};
+    w.renderChatApproval({capability:row.capability,input:{}},'Test');
+    const btn=qs('.chat-approval button');
+    btn.click();btn.click();
+    await next();
+    assert.equal(sent,1);
+    assert.equal(qs('.chat-approval'),null);
+    assert.match(qs('#chatStatus').textContent,notice);
+    if(data.text)assert.equal(writes.at(-1),data.text);
+  }
+});

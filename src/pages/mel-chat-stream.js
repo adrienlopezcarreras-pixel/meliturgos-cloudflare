@@ -17,6 +17,29 @@ export function melParseNdjsonLines(buffer) {
   return { events, rest };
 }
 
+// Only an explicit, structured execution receipt may survive a failed HTTP
+// status. Ordinary API/network errors still use the existing error path.
+export function melIsFailedCapabilityReceipt(data, status) {
+  return status === 502 && data?.ok === false
+    && data.response_mode === 'capability-receipt'
+    && data.model === 'deterministic-capability-receipt'
+    && data.provider === 'mel'
+    && typeof data.text === 'string' && data.text.trim().length > 0
+    && Array.isArray(data.tool_results) && data.tool_results.length > 0
+    && data.tool_results.every(row => row?.status === 'FAILED'
+      && typeof row.capability === 'string' && row.capability.trim().length > 0);
+}
+
+export function melReceiptNotice(data) {
+  if (data?.response_mode !== 'capability-receipt') return '';
+  const rows = Array.isArray(data.tool_results) ? data.tool_results : [];
+  if (data.ok === true && rows.length && rows.every(row => row?.status === 'SUCCEEDED')) return 'Action exécutée.';
+  if (rows.some(row => row?.status === 'QUEUED') && rows.every(row => ['QUEUED', 'SUCCEEDED'].includes(row?.status))) {
+    return 'Action en attente. Consulter le reçu.';
+  }
+  return 'Action non confirmée. Consulter le reçu.';
+}
+
 // Le délai initial couvre le contexte et le premier texte. Seul un fragment
 // utile ou une étape PC confirmée réarme ensuite le délai d’inactivité.
 async function melChatFetch(payload, { firstByteMs = 120000, idleMs = 105000, signal = null, onProgress = null, view = null } = {}) {
@@ -70,7 +93,7 @@ async function melChatFetch(payload, { firstByteMs = 120000, idleMs = 105000, si
       const raw = await response.text();
       let data;
       try { data = raw ? JSON.parse(raw) : {}; } catch { throw Error('Réponse serveur invalide'); }
-      if (!response.ok) throw Error(chatErrorText(data?.code || data?.error) || (typeof apiErrorMessage === 'function' ? apiErrorMessage(data, response.status) : 'HTTP ' + response.status));
+      if (!response.ok && !melIsFailedCapabilityReceipt(data, response.status)) throw Error(chatErrorText(data?.code || data?.error) || (typeof apiErrorMessage === 'function' ? apiErrorMessage(data, response.status) : 'HTTP ' + response.status));
       if (data && typeof data === 'object') {
         data.elapsed_ms = Date.now() - startedAt;
         data.streamed = false;
@@ -211,4 +234,4 @@ async function melChatFetch(payload, { firstByteMs = 120000, idleMs = 105000, si
   return { ...result, outcome, mode: payload?.mode ?? result.mode ?? null, references: Array.isArray(result.references) ? result.references : [], ok: !failure && result.ok !== false, text, model: meta.model || result.model || null, streamed: true, progress: [...progress.values()], agent_steps: meta.steps || 0, proof_url: meta.proof_url || null, archive_saved: meta.archived === true, response_truncated: meta.truncated === true, elapsed_ms: Date.now() - startedAt, stream_error: failure ? String(failure.code || 'STREAM_FAILED') : null };
 }
 
-export const MEL_CHAT_STREAM_SOURCE = [melParseNdjsonLines, melChatFetch].map(fn => fn.toString()).join('\n') + '\n';
+export const MEL_CHAT_STREAM_SOURCE = [melParseNdjsonLines, melIsFailedCapabilityReceipt, melReceiptNotice, melChatFetch].map(fn => fn.toString()).join('\n') + '\n';
