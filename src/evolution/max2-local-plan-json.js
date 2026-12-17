@@ -1,6 +1,13 @@
 // Strict adapter for local structured planning; never invent missing evidence.
 const fields=['DECISION','FICHIERS','CHANGEMENTS','REUTILISATION','TESTS','RISQUES','ROLLBACK','CRITERES_DE_FIN','LIVE_CHECKS'];
-export function decodeMax2LocalPlanJson(raw){
+// Only the selected plan is converted. Receipts and digests always use the raw output.
+export function localPlanText(raw, version, files){
+ if(version===undefined||version===2)return raw;
+ if(![3,4,5].includes(version))throw new Error('MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID');
+ return decodeMax2LocalPlanJson(raw,version,files);
+}
+
+export function decodeMax2LocalPlanJson(raw,version,files){
  const fail=()=>{throw Object.assign(Error('IMPLEMENTATION_QUALITY_CONTRACT_MISSING'),{code:'IMPLEMENTATION_QUALITY_CONTRACT_MISSING'});};
  if(typeof raw!=='string'||raw.length>4000)fail();
  const source=raw.trim().replace(/^```json\s*([\s\S]*?)\s*```$/i,'$1');
@@ -9,6 +16,35 @@ export function decodeMax2LocalPlanJson(raw){
  // JSON.parse collapses duplicate keys; count decoded top-level keys before accepting.
  const keys=[...source.matchAll(/"(?:[^"\\]|\\.)*"\s*:/g)].map(m=>JSON.parse(m[0].replace(/\s*:$/,'')));
  if(keys.length!==fields.length||new Set(keys).size!==fields.length)fail();
+ // Only V5 commits to string-only fields. Historical arrays remain readable.
+ if(version===5){
+  const schema=createMax2LocalPlanSchema();
+  if(schema.required.some(k=>typeof value[k]!==schema.properties[k].type))fail();
+  if(value.DECISION==='IMPLEMENT'&&value.LIVE_CHECKS!=='')fail();
+  const paths=new Set(value.FICHIERS.split(/[\s,;]+/));
+  if(!Array.isArray(files)||!files.some(f=>f?.path&&paths.has(f.path)))fail();
+  const placeholder=/^(?:yes|no|none|null|true|false|n[/]?a|oui|non|aucune?|néant|sans objet|tbd|todo|[-.]+)[.!]?$/iu;
+  if(schema.required.some(k=>k!=='LIVE_CHECKS'&&placeholder.test(value[k].trim())))fail();
+ }
  const lines=[];for(const k of fields){const v=value[k];const parts=Array.isArray(v)&&k!=='DECISION'?v:[v];if(!parts.length||parts.some(s=>typeof s!=='string'||/[\r\n\u0000-\u001f]/.test(s)))fail();if(parts.some(s=>!s.trim())&&!(k==='LIVE_CHECKS'&&value.DECISION==='IMPLEMENT'&&v===''))fail();if(parts.some(s=>/[\u007f-\u009f\u2028\u2029]/.test(s)))fail();const text=parts.map(s=>s.trim()).join('; ');if(!text&&!(k==='LIVE_CHECKS'&&value.DECISION==='IMPLEMENT'))fail();if(k==='LIVE_CHECKS'&&value.DECISION==='IMPLEMENT')continue;lines.push(k+': '+text);}
  return lines.join('\n');
+}
+
+// New copies prevent one request from changing the next one.
+export function createMax2LocalPlanSchema(){
+ const properties=Object.fromEntries(fields.map(key=>[key,{type:'string'}]));
+ properties.DECISION.enum=['IMPLEMENT','VERIFY_EXISTING'];
+ return {type:'object',properties,required:[...fields],additionalProperties:false};
+}
+
+// The signed light transport allows only messages and max_tokens. Send the
+// field contract in the system message and enforce it on the receipt.
+export function createMax2LocalPlanInstruction(){
+ const schema=createMax2LocalPlanSchema();
+ const shape=Object.fromEntries(schema.required.map(key=>[key,'']));
+ return 'Return JSON only. Fill each string with 2-4 words, concrete actions. '+
+  'DECISION must be '+schema.properties.DECISION.enum.join(' or ')+'. '+
+  'FICHIERS must be one exact inspected path. For IMPLEMENT leave LIVE_CHECKS empty. '+
+  'VERIFY_EXISTING requires objective-bound checks. No markdown, arrays or invented proof.\n'+
+  JSON.stringify(shape);
 }
