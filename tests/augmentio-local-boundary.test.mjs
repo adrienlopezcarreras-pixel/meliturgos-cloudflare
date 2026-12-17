@@ -187,3 +187,22 @@ test('the Lab script loads, blocks duplicate submits, times out and can submit a
   assert.equal(elements.best.textContent, 'A');
   assert.equal(elements.alts.child.textContent, 'other\nB');
 });
+
+test('the authenticated Worker actually serves the Lab on both registered paths and rejects strict POSTs', async t => {
+  const { default:worker } = await import('../src/index.js');
+  const DB = sqliteD1();
+  t.after(() => DB.close());
+  const env = { DB, MELITURGOS_USER:'test', MELITURGOS_PASSWORD:'test-only', MEL_INFERENCE:'LOCAL_ONLY' };
+  const headers = { authorization:'Basic ' + Buffer.from('test:test-only').toString('base64') };
+  for (const prefix of ['gen2', 'v1']) {
+    const url = 'http://localhost/api/' + prefix + '/augmentio/fanout';
+    assert.equal((await worker.fetch(new Request(url),env)).status,401);
+    const page = await worker.fetch(new Request(url,{ headers }),env);
+    assert.equal(page.status,200);
+    assert.match(await page.text(),/MEL Lab/);
+    const deniedPost = await worker.fetch(new Request(url,{ method:'POST', headers, body:JSON.stringify({input}) }),env);
+    assert.equal(deniedPost.status,409);
+    assert.equal((await deniedPost.json()).code,denied.code);
+    assert.equal((await worker.fetch(new Request(url,{ method:'PUT', headers }),env)).status,405);
+  }
+});

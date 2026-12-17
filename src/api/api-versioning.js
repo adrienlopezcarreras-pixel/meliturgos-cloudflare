@@ -29,7 +29,7 @@ const ROUTES = Object.freeze([
   { id:'migration.chatgpt-memory-status', handler:'router', canonical:'/api/v1/migration/chatgpt-memory-status', legacy:['/api/gen2/migration/chatgpt-memory-status'], methods:['GET'] },
   { id:'migration.chatgpt-memory-backfill', handler:'router', canonical:'/api/v1/migration/chatgpt-memory-backfill', legacy:['/api/gen2/migration/chatgpt-memory-backfill'], methods:['POST'] },
   { id:'web.research', handler:'router', canonical:'/api/v1/web/research', legacy:['/api/gen2/web/research'], methods:['GET','POST'] },
-  { id:'augmentio.fanout', handler:'router', canonical:'/api/v1/augmentio/fanout', legacy:['/api/gen2/augmentio/fanout'], methods:['POST'] },
+  { id:'augmentio.fanout', handler:'router', canonical:'/api/v1/augmentio/fanout', legacy:['/api/gen2/augmentio/fanout'], methods:['GET','POST'] },
   { id:'rag.search', handler:'router', canonical:'/api/v1/rag/search', legacy:['/api/gen2/rag/search'], methods:['POST'] },
   { id:'modules.run', handler:'router', canonical:'/api/v1/modules/run', legacy:['/api/gen2/modules/run'], methods:['POST'] },
   { id:'sync.read', handler:'router', canonical:'/api/v1/sync', legacy:['/api/gen2/sync'], methods:['GET'] },
