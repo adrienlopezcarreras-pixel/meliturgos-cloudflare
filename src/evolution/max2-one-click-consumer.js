@@ -18,8 +18,8 @@ export async function consumeMax2OneClickIntent({env,job,runtimeLeaseOwner,signa
   const workerSha=String(env.MEL_DEPLOYED_GIT_SHA||(typeof MEL_DEPLOYED_GIT_SHA!=='undefined'?MEL_DEPLOYED_GIT_SHA:'')).toLowerCase();
   if(!max2OneClickIntentMatches(intent,control,policy,now())||workerSha!==intent.workerSha)return wait('MAX2_ONE_CLICK_INTENT_REQUIRED');
   if(!await verifyMax2AutonomyLeaseFence({db,owner:runtimeLeaseOwner,now:now()}))return wait('MAX2_ONE_CLICK_LEASE_REQUIRED');
-  const row=await db.prepare('SELECT id,status,requested_by,updated_at,plan_json,result_json FROM dev_jobs WHERE id=?').bind(job.id).first();
-  const current=row&&{...row,plan_json:JSON.parse(row.plan_json||'null'),result_json:JSON.parse(row.result_json||'{}')};
+  const row=await db.prepare('SELECT id,status,requested_by,updated_at,optional_context,plan_json,result_json FROM dev_jobs WHERE id=?').bind(job.id).first();
+  const current=row&&{...row,optional_context:JSON.parse(row.optional_context||'null'),plan_json:JSON.parse(row.plan_json||'null'),result_json:JSON.parse(row.result_json||'{}')};
   if(!current||current.updated_at!==job.updated_at||!isMax2LocalTeacherApproval(current))return wait('MAX2_LOCAL_TEACHER_REVIEW_REQUIRED');
   if(env.MEL_MAX2_LOCAL_TEACHER_ENABLED==='true'){
    const {verifyMax2LocalTeacherApprovalReceipt}=await import('./max2-local-teacher-review.js');
@@ -51,9 +51,9 @@ export async function consumeMax2OneClickIntent({env,job,runtimeLeaseOwner,signa
   const sql='UPDATE dev_bridge_state SET last_seen=?,status=?,metadata_json=? WHERE '+AUTONOMY_CONTROL_CAS_PREDICATE+
     " AND EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=? AND last_seen>?)"+
     " AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND upper(status) NOT IN ('CLEAR','RUNNING'))"+
-    " AND EXISTS (SELECT 1 FROM dev_jobs WHERE id=? AND status='TEACHER_APPROVED' AND updated_at=? AND result_json=? AND plan_json IS ?)";
+    " AND EXISTS (SELECT 1 FROM dev_jobs WHERE id=? AND status='TEACHER_APPROVED' AND updated_at=? AND result_json=? AND plan_json IS ? AND optional_context IS ?)";
   const result=await db.prepare(sql).bind(updatedAt,next.status,JSON.stringify(next),...autonomyControlCasValues(control),
-    AUTONOMY_RUNTIME_LEASE_KEY,'LEASED:'+runtimeLeaseOwner,at,MAINTENANCE_FENCE_ID,current.id,row.updated_at,row.result_json,row.plan_json).run();
+    AUTONOMY_RUNTIME_LEASE_KEY,'LEASED:'+runtimeLeaseOwner,at,MAINTENANCE_FENCE_ID,current.id,row.updated_at,row.result_json,row.plan_json,row.optional_context??null).run();
   if(Number(result?.meta?.changes??result?.changes??0)!==1)return wait('MAX2_ONE_CLICK_FENCE_CHANGED');
   return {ok:true,code:'MAX2_ONE_CLICK_GRANT_RECORDED'};
  }catch{return wait('MAX2_ONE_CLICK_RECONCILIATION_REQUIRED');}

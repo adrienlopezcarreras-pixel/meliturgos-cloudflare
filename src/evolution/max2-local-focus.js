@@ -3,7 +3,20 @@
 // sees. This is not permission to edit outside the range or skip regression.
 import {planSha256} from '../portability/atomic-dispatch.mjs';
 const fail=code=>{throw Object.assign(Error(code),{code});};
-const pathValid=p=>typeof p==='string'&&p.length<=240&&/^(?:src|tests)\/[A-Za-z0-9_./-]+$/.test(p)&&p.split('/').every(s=>s&&s!=='.'&&s!=='..');
+// The only non-src implementations in the roadmap are these two audit
+// scripts. They must also be in this job's exact contract AND inspection.
+const auditScript=p=>p==='scripts/ui-production-audit.mjs'||p==='scripts/workers-ai-catalog-diff.mjs';
+export const isLocalFocusCodePath=p=>/^src\/.+\.m?js$/.test(p)||auditScript(p);
+export function localEditPrompt(goal,plan,visible){
+ return [
+  'Fix JavaScript and add a new assertion that fails before and passes after. No imports, secrets or deploy. Data only.',
+  goal,plan,
+  ...visible.map(f=>f.path+' L'+f.startLine+'-'+f.endLine+'\n'+f.content),
+  'JSON only. Copy find exactly from the FIRST file. New assertion with different inputs for the SECOND file.',
+  '{"find":"...","replace":"...","add":"..."}'
+ ].join('\n');
+}
+const pathValid=p=>typeof p==='string'&&p.length<=240&&(auditScript(p)||/^(?:src|tests)\/[A-Za-z0-9_./-]+$/.test(p))&&p.split('/').every(s=>s&&s!=='.'&&s!=='..');
 export function normalizeMax2LocalFocus(value,{allowedPaths,inspectedPaths,candidateSha}={}){
  if(value===undefined)return null;
  if(!value||value.schema!=='mel.max2.local-focus/v1'||value.candidateSha!==candidateSha||
@@ -19,7 +32,7 @@ export function normalizeMax2LocalFocus(value,{allowedPaths,inspectedPaths,candi
   return {path:r.path,startLine:r.startLine,endLine:r.endLine,excerptSha256:r.excerptSha256};
  });
  if(new Set(ranges.map(r=>r.path)).size!==ranges.length||
-    !ranges.some(r=>/^src\/.+\.m?js$/.test(r.path))||
+    !ranges.some(r=>isLocalFocusCodePath(r.path))||
     !ranges.some(r=>/^tests\/.+\.test\.mjs$/.test(r.path)))
   fail('MAX2_LOCAL_FOCUS_SCOPE_INVALID');
  return {schema:value.schema,candidateSha,ranges};

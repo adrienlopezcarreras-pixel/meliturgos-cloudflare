@@ -1,0 +1,156 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {currentRoadmap} from '../../src/evolution/autonomy-supervisor.js';
+import {roadmapCodeMissionGoal,roadmapCodeMissionContext} from '../../src/evolution/roadmap-code-missions.js';
+import {ROADMAP_CODE_CONTRACTS} from '../../src/roadmap/roadmap-code-contracts.js';
+import {initialLocalContract,selectLocalCodeFocus} from '../../src/evolution/max2-roadmap-focus.js';
+import {normalizeMax2LocalFocus,inspectMax2LocalFocus} from '../../src/evolution/max2-local-focus.js';
+import {createMax2LocalPlanningMessages} from '../../src/evolution/autonomy-implementation-planner.js';
+import {createMax2LocalMentorRequest,validateMax2MentorResponse} from '../../src/learning/mentor-engine.js';
+
+const candidateSha='a'.repeat(40);
+const missions=currentRoadmap().filter(item=>Object.hasOwn(ROADMAP_CODE_CONTRACTS,item.id));
+const jobFor=item=>({requested_by:'mel-autonomy',goal:roadmapCodeMissionGoal(item),result_json:{},
+ optional_context:{roadmap_id:item.id,...roadmapCodeMissionContext(item)}});
+const read=path=>({path,content:readFileSync(path,'utf8')});
+const plan=path=>['DECISION: IMPLEMENT','FICHIERS: '+path,'CHANGEMENTS: corriger le comportement observé',
+ 'REUTILISATION: fonction existante','TESTS: reproduire le défaut','RISQUES: régression du contrat',
+ 'ROLLBACK: annuler ce changement','CRITERES_DE_FIN: tests de régression verts'].join('\n');
+
+test('every canonical code objective fits planning and coding with an exact reviewed code/test pair',async()=>{
+ assert.equal(missions.length,Object.keys(ROADMAP_CODE_CONTRACTS).length);
+ for(const item of missions){
+  const job=jobFor(item),contract=initialLocalContract(job);
+  assert.ok(contract,item.id);
+  const paths=[...contract.code_paths,...contract.test_paths],files=paths.map(read);
+  const selected=await selectLocalCodeFocus({job,candidateSha,files});
+  const focus=normalizeMax2LocalFocus(selected,{allowedPaths:paths,inspectedPaths:paths,candidateSha});
+  assert.ok(focus,item.id);
+  const visible=await inspectMax2LocalFocus(focus,files);
+  assert.equal(visible.length,2,item.id);
+  assert.ok(contract.code_paths.includes(visible[0].path)&&contract.test_paths.includes(visible[1].path),item.id);
+  const spec={local_focus:focus,local_coder_prompt_version:2,local_planning_prompt_version:5};
+  const code={branch:'candidate/mel-clean-autonomy',candidate_sha:candidateSha,local_focus:focus,
+   files:visible.map(v=>({...v,excerpt:v.content,sha:'f'.repeat(40)}))};
+  const messages=createMax2LocalPlanningMessages(job,{request:{spec},review:{feedback:'A'.repeat(100)}},code);
+  assert.ok(messages.reduce((n,m)=>n+m.content.length,0)<=2400,item.id);
+  const approvedPlan=plan(visible[0].path);
+  const request=createMax2LocalMentorRequest({goal:job.goal,approvedPlan,allowedPaths:paths,
+   inspectedFiles:files.filter(f=>visible.some(v=>v.path===f.path)),visibleFiles:visible,promptVersion:2});
+  for(const prompt of [messages.at(-1).content,request.prompt]){
+   assert.ok(prompt.includes(job.goal),item.id);
+   assert.ok(Buffer.byteLength(prompt)<=1900,item.id);
+   for(const v of visible)assert.ok(prompt.includes(v.content)||prompt.includes(JSON.stringify(v.content)),item.id);
+  }
+  assert.ok(request.prompt.includes(approvedPlan),item.id);
+  assert.deepEqual(request.allowedPaths,visible.map(v=>v.path));
+ }
+});
+
+test('automatic selection cannot adopt stale contracts, unsigned files, repair scopes or a changed excerpt',async()=>{
+ const job=jobFor(missions[0]),contract=initialLocalContract(job),paths=[...contract.code_paths,...contract.test_paths];
+ assert.equal(initialLocalContract({...job,requested_by:'somebody-else'}),null);
+ assert.equal(initialLocalContract({...job,optional_context:{...job.optional_context,roadmap_contract_revision:'old'}}),null);
+ assert.equal(initialLocalContract({...job,result_json:{max2_repair_revision:{}}}),null);
+ const files=paths.map(read);
+ const args={job,candidateSha,files};
+ assert.equal(await selectLocalCodeFocus({...args,files:[files[0],{path:'tests/unknown.test.mjs',content:'assert.ok(false)'}]}),null);
+ const selected=await selectLocalCodeFocus(args);
+ assert.deepEqual(selected,await selectLocalCodeFocus({...args,files:[...files].reverse()}));
+ const changed=structuredClone(files);
+ changed[0].content='// shifted\n'+changed[0].content;
+ await assert.rejects(inspectMax2LocalFocus(selected,changed),{code:'MAX2_LOCAL_FOCUS_EXCERPT_MISMATCH'});
+ assert.throws(()=>normalizeMax2LocalFocus(selected,{allowedPaths:paths,inspectedPaths:paths,candidateSha:'b'.repeat(40)}),{code:'MAX2_LOCAL_FOCUS_CONTRACT_INVALID'});
+ assert.throws(()=>createMax2LocalMentorRequest({goal:job.goal,approvedPlan:plan(paths[0]),allowedPaths:paths,
+  inspectedFiles:files,promptVersion:2}),{code:'MAX2_LOCAL_FOCUS_RANGE_INVALID'});
+});
+
+import {sqliteD1} from '../helpers/sqlite-d1.mjs';
+import {D1DevJobRepository} from '../../src/dev/d1-dev-job-repository.js';
+import {runAutonomyRuntimeTick} from '../../src/evolution/autonomy-runtime-core.js';
+import {AUTONOMY_RUNTIME_LEASE_KEY} from '../../src/evolution/autonomy-runtime-lease.js';
+import {buildLocalTeacherMessages} from '../../src/evolution/max2-local-teacher-review.js';
+
+test('the canonical scheduler pins both excerpts to the Teacher request without persisting source or invoking a model',async t=>{
+ const DB=sqliteD1();t.after(()=>DB.close());
+ const repository=new D1DevJobRepository(DB),item=missions.find(m=>m.id==='MEL-LIFE-01');
+ const created=await repository.create({id:'focused-development',...jobFor(item)});
+ const job=await repository.update(created.id,{status:'PLANNING'},{expected:created});
+ const owner='lease-focus',at=Date.now(),expiry=at+120000;
+ const control={paused:false,max_autonomy:true,owner_control_version:at,
+  launch_approved_sha:candidateSha,launch_gate_digest:'b'.repeat(64),source:'owner-ui',updated_at:at};
+ const insert='INSERT OR REPLACE INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,?,?)';
+ await DB.prepare(insert).bind('mel-autonomy-control',at,'MAX_AUTONOMY',JSON.stringify(control)).run();
+ await DB.prepare(insert).bind(AUTONOMY_RUNTIME_LEASE_KEY,expiry,'LEASED:'+owner,
+  JSON.stringify({kind:'AUTONOMY_RUNTIME_LEASE',expires_at:expiry})).run();
+ const env={DB,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_MAX2_RUNTIME_ENABLED:'true',
+  MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true',MEL_DEPLOYED_GIT_SHA:candidateSha,MEL_GITHUB_REPOSITORY:'owner/repo',
+  MEL_GITHUB_BRANCH:'candidate/mel-clean-autonomy',MEL_CANONICAL_CANDIDATE_SHA:candidateSha};
+ const paths=[...item.code_paths,...item.test_paths],reads=[];
+ const fetchImpl=async input=>{
+  const url=String(input);
+  if(url.includes('/commits/'))return Response.json({sha:candidateSha});
+  if(url.includes('/git/ref/heads/'))return Response.json({object:{sha:candidateSha}});
+  const path=paths.find(p=>url.endsWith('/contents/'+p+'?ref='+candidateSha));
+  if(path){
+   reads.push(path);
+   return Response.json({type:'file',sha:'f'.repeat(40),content:Buffer.from(read(path).content).toString('base64')});
+  }
+  return new Response('',{status:404});
+ };
+ const options={repository,epochMs:0,onlyJobId:job.id,runtimeLeaseOwner:owner,fetchImpl,roadmap:[item]};
+ const first=await runAutonomyRuntimeTick(env,options);
+ assert.equal(first.max2?.kind,'TEACHER_REQUEST_QUEUED',first.max2?.code);
+ const stored=await repository.get(job.id),request=stored.result_json.teacher_bridge.request;
+ assert.equal(stored.status,'WAITING_TEACHER');
+ assert.deepEqual(reads,paths);
+ assert.equal(request.spec.code_generation_allowed,false);
+ assert.equal(request.spec.local_coder_prompt_version,2);
+ const reviewed=JSON.parse(buildLocalTeacherMessages(stored)[1].content);
+ assert.deepEqual(reviewed.reviewedRanges,request.spec.local_focus.ranges);
+ const visible=await inspectMax2LocalFocus(request.spec.local_focus,paths.map(read));
+ for(const v of visible)assert.ok(!JSON.stringify(request).includes(JSON.stringify(v.content)));
+ const changed=structuredClone(stored);
+ changed.result_json.teacher_bridge.request.spec.local_focus.ranges[0].path='src/unknown.js';
+ assert.equal(buildLocalTeacherMessages(changed),null);
+ assert.equal(stored.result_json.max2_implementation_intent,undefined);
+ assert.equal(stored.result_json.max2_local_journal,undefined);
+});
+
+function pairedFiles(code='src/fixture.js'){
+ const files=[{path:code,content:'// hidden\nexport function add(a,b){return a-b;}\nexport const safe = 1;'},
+  {path:'tests/fixture.test.mjs',content:"import assert from 'node:assert/strict';\nassert.equal(add(0,0),0);\n// unchanged"}];
+ const visibleFiles=files.map(f=>({...f,content:f.content.split('\n')[1],startLine:2,endLine:2}));
+ return {goal:'Add two integers',approvedPlan:plan(code),promptVersion:2,inspectedFiles:files,
+  allowedPaths:files.map(f=>f.path),visibleFiles};
+}
+const valid={find:'return a-b;',replace:'return a+b;',add:'assert.equal(add(1,2),3);'};
+const validate=(request,edits)=>validateMax2MentorResponse({request,raw:typeof edits==='string'?edits:JSON.stringify(edits),
+ pathExists:async p=>request.allowedPaths.includes(p)});
+
+test('paired edits preserve unseen bytes and append an executable assertion without replacing any previous test',async()=>{
+ for(const path of ['src/fixture.js','scripts/ui-production-audit.mjs','scripts/workers-ai-catalog-diff.mjs']){
+  const request=createMax2LocalMentorRequest(pairedFiles(path));
+  const proposal=await validate(request,valid);
+  assert.deepEqual(proposal.changes.map(f=>f.path),request.allowedPaths);
+  assert.equal(proposal.changes[0].content,request.files[0].content.replace(valid.find,valid.replace));
+  assert.equal(proposal.changes[1].content,request.files[1].content.replace('// unchanged',valid.add+'\n// unchanged'));
+  assert.deepEqual(proposal.tests,['test']);
+ }
+ assert.throws(()=>createMax2LocalMentorRequest(pairedFiles('scripts/deploy.mjs')),{code:'MAX2_LOCAL_FOCUS_RANGE_INVALID'});
+});
+
+test('paired editor rejects rewriting old assertions, invalid syntax, duplicated keys and unseen anchors',async()=>{
+ const request=createMax2LocalMentorRequest(pairedFiles());
+ for(const add of ['// coverage','assert.equal(add(0, 0), 0);','assert.equal(add(0,0),0,"same");','assert.ok(true);','"assert.fail()";',
+  'assert.equal(add(1,2),3); assert.ok(true);','test.skip("skip",()=>{});']){
+  await assert.rejects(validate(request,{...valid,add}),{code:'MENTOR_ADDITIVE_TEST_REQUIRED'});
+ }
+ await assert.rejects(validate(request,{...valid,find:'safe = 1'}),{code:'MENTOR_UNINSPECTED_EDIT'});
+ await assert.rejects(validate(request,{...valid,replace:valid.find}),{code:'MENTOR_IMPLEMENTATION_REQUIRED'});
+ await assert.rejects(validate(request,{...valid,replace:'return a + ;'}),{code:'MENTOR_CODE_SYNTAX_INVALID'});
+ await assert.rejects(validate(request,{...valid,path:'src/other.js'}),{code:'MAX2_MENTOR_EXACT_EDITS_REQUIRED'});
+ await assert.rejects(validate(request,'{"find":"x",'+JSON.stringify(valid).slice(1)),{code:'MAX2_MENTOR_EXACT_EDITS_REQUIRED'});
+ await assert.rejects(validate(request,'{"find":"incomplete"'),{code:'MENTOR_JSON_INVALID'});
+});

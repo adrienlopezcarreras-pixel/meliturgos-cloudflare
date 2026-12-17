@@ -575,7 +575,9 @@ function requestedInspectionQueries(job) {
   return [...new Set(values.map(value => String(value || '').trim().slice(0, 240)).filter(Boolean))].slice(0, 10);
 }
 
-async function inspectCandidateCode(env, job, { fetchImpl = fetch, minimal = false } = {}) {
+import {initialLocalContract,selectLocalCodeFocus} from './max2-roadmap-focus.js';
+
+async function inspectCandidateCode(env, job, { fetchImpl = fetch, minimal = false, localContract = null } = {}) {
   const configured=Number(env?.MEL_AUTONOMY_INSPECTION_BUDGET_MS ?? 45_000);
   const budget=Number.isFinite(configured)&&configured>0?Math.min(configured,45_000):45_000;
   const controller=new AbortController();
@@ -586,13 +588,13 @@ async function inspectCandidateCode(env, job, { fetchImpl = fetch, minimal = fal
   let timer;
   try {
     return await Promise.race([
-      inspectCandidateCodeUnbounded(env,job,{fetchImpl:scopedFetch,minimal}),
+      inspectCandidateCodeUnbounded(env,job,{fetchImpl:scopedFetch,minimal,localContract}),
       new Promise((_,reject)=>{timer=setTimeout(()=>{controller.abort(error);reject(error);},budget);}),
     ]);
   } finally {clearTimeout(timer);}
 }
 
-async function inspectCandidateCodeUnbounded(env, job, { fetchImpl = fetch, minimal = false } = {}) {
+async function inspectCandidateCodeUnbounded(env, job, { fetchImpl = fetch, minimal = false, localContract = null } = {}) {
   const { repository, branch } = codeConfig(env);
   const deployedSha = deployedInspectionSha(env);
   const inspectionRef = resolveAutonomyInspectionRef(env, branch);
@@ -644,6 +646,8 @@ async function inspectCandidateCodeUnbounded(env, job, { fetchImpl = fetch, mini
   }
 
   const requestedPaths = requestedInspectionPaths(job);
+  const contractPaths=localContract?[...localContract.code_paths,...localContract.test_paths]:[];
+  const contractFiles=[];
   const inspectionFiles = minimal
     ? [...new Set([
         ...requestedPaths,
@@ -651,9 +655,12 @@ async function inspectCandidateCodeUnbounded(env, job, { fetchImpl = fetch, mini
         'src/roadmap/master-roadmap.js',
       ])].slice(0, 3)
     : [...new Set([...INSPECTION_FILES, ...requestedPaths])];
-  for (const path of inspectionFiles) {
+  for (const path of new Set([...contractPaths,...inspectionFiles])) {
     try {
       const file = await snapshotReader.read(path);
+      if(contractPaths.includes(path)&&file.path===path&&file.branch===snapshotSha&&file.repository===repository){
+        contractFiles.push({path,content:file.content});
+      }
       evidence.push({
         kind: 'CODE_READ',
         path: file.path,
@@ -681,7 +688,9 @@ async function inspectCandidateCodeUnbounded(env, job, { fetchImpl = fetch, mini
   const headAfterSha = /^[0-9a-f]{40}$/i.test(String(headAfter?.sha || ''))
     ? String(headAfter.sha).toLowerCase()
     : null;
+  const localFocus=localContract?await selectLocalCodeFocus({job,candidateSha:snapshotSha,files:contractFiles}):null;
   return {
+    localFocus,
     status: 'COMPLETE',
     candidate_sha: snapshotSha,
     candidate_sha_source: headBefore.source || null,
@@ -778,7 +787,8 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
 
   signal?.throwIfAborted();
   globalThis.__melTickStage = 'code-inspection';
-  const inspection = await inspectCandidateCode(env, current, { fetchImpl, minimal: minimalInspection });
+  const {localFocus,...inspection} = await inspectCandidateCode(env, current, { fetchImpl, minimal: minimalInspection,
+    localContract: productionLocalOnly ? initialLocalContract(current) : null });
   signal?.throwIfAborted();
   const { repository: repoName, branch } = codeConfig(env);
   // A search hit or an empty read is not sufficient for a local Teacher.
@@ -802,6 +812,7 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
         feedback: priorReview.feedback || '',
       } : null,
       ...(productionLocalOnly ? {execution_policy:'LOCAL_ONLY',code_generation_allowed:false,local_teacher_prompt_version:2,local_planning_prompt_version:5} : {}),
+      ...(localFocus ? {local_focus:localFocus,local_coder_prompt_version:2} : {}),
       next: productionLocalOnly ? 'Review only; implementation requires a separate exact owner cutover.' : 'ChatGPT Teacher reviews repository evidence and may implement the smallest tested candidate change.',
     },
     candidate: { repository: repoName, branch, sha: inspection.candidate_sha },
