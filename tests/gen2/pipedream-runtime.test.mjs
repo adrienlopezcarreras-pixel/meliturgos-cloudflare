@@ -152,3 +152,28 @@ test('OAuth retries transient gateway responses and recovers within three attemp
 test('OAuth does not retry rejected credentials', async () => { let calls=0; await assert.rejects(()=>pipedreamRuntimeAccessToken(config,{fetcher:async()=>{calls++;return json({error:'invalid_client'},401);}})); assert.equal(calls,1); });
 test('OAuth stops after three transient gateway failures', async () => { let calls=0; await assert.rejects(()=>pipedreamRuntimeAccessToken(config,{fetcher:async()=>{calls++;return new Response('gateway',{status:503});}}),error=>error.upstream_status===503&&error.code==='PIPEDREAM_AUTH_FAILED_INVALID_RESPONSE'); assert.equal(calls,3); });
 test('OAuth does not retry after cancellation', async () => { const controller=new AbortController(); let calls=0; await assert.rejects(()=>pipedreamRuntimeAccessToken(config,{signal:controller.signal,fetcher:async()=>{calls++;controller.abort();return new Response('gateway',{status:503});}})); assert.equal(calls,1); });
+
+
+test('Pipedream runtime refuses unknown account health before dispatching a proxy request', async () => {
+  let proxyCalls = 0;
+  const runtime = createPipedreamRuntime({
+    env: { MELITURGOS_USER: 'fixture-owner' },
+    configResolver: async () => ({ ...config, environment: 'development' }),
+    fetcher: async url => {
+      if (String(url).endsWith('/v1/oauth/token')) return json({ access_token: 'server-token' });
+      if (String(url).includes('/accounts?')) return json({ data: [
+        { id: 'apn_unknown', app: { name_slug: 'microsoft_outlook' } },
+        { id: 'apn_dead', healthy: true, dead: true, app: { name_slug: 'microsoft_outlook' } },
+        { id: 'apn_alive', dead: false, app: { name_slug: 'microsoft_onedrive' } },
+      ] });
+      proxyCalls++;
+      return json({});
+    },
+  });
+  const status = await runtime.status();
+  assert.deepEqual(status.connected_apps, ['microsoft_onedrive']);
+  await assert.rejects(() => runtime.proxy({ app: 'microsoft_outlook',
+    url: 'https://graph.microsoft.com/v1.0/me/messages?$top=1' }),
+    /PIPEDREAM_MICROSOFT_OUTLOOK_ACCOUNT_REQUIRED/);
+  assert.equal(proxyCalls, 0);
+});
