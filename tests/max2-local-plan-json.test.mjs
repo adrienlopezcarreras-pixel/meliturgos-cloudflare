@@ -76,3 +76,15 @@ test('V5 uses the signed message envelope and enforces a string-only plan',()=>{
  assert.ok(Buffer.byteLength(messages[1].content)<=1900);
  assert.deepEqual(Object.keys(JSON.parse(system.slice(system.indexOf('{')))),Object.keys(plan));
 });
+
+import {createMax2BoundedImplementSchema} from '../src/evolution/max2-local-plan-json.js';
+test('bounded implementation schema isolates implementation from verification',()=>{
+ const s=createMax2BoundedImplementSchema();
+ assert.deepEqual(s.properties.DECISION.enum,['IMPLEMENT']);
+ assert.deepEqual(s.properties.LIVE_CHECKS.enum,['']);
+ assert.equal(s.properties.TESTS.maxLength,48);
+ assert.equal(s.required.length,9);
+ s.properties.TESTS.maxLength=1;
+ assert.equal(createMax2BoundedImplementSchema().properties.TESTS.maxLength,48);
+ assert.equal(createMax2LocalPlanSchema().properties.TESTS.maxLength,undefined);
+});

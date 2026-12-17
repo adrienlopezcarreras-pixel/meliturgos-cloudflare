@@ -48,3 +48,12 @@ export function createMax2LocalPlanInstruction(){
   'VERIFY_EXISTING requires objective-bound checks. No markdown, arrays or invented proof.\n'+
   JSON.stringify(shape);
 }
+
+// Fixed schema for implementation-only requests; never used for verification.
+export function createMax2BoundedImplementSchema(){
+ const schema=createMax2LocalPlanSchema();
+ schema.properties.DECISION.enum=['IMPLEMENT'];
+ schema.properties.LIVE_CHECKS.enum=[''];
+ for(const key of schema.required){if(!['DECISION','FICHIERS','LIVE_CHECKS'].includes(key))schema.properties[key].maxLength=48;}
+ return schema;
+}
