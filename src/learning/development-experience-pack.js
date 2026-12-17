@@ -2319,6 +2319,30 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1793901044600
   },
   {
+    "id": "codex-work-stop-and-long-graph-receipt-20261217",
+    "source": "codex",
+    "domain": "work",
+    "task": "Préserver l’arrêt propriétaire et la preuve d’une mission WORK au passage Teacher.",
+    "input": "Une réponse peut arriver pendant une interruption. Une longue mission peut aussi dépasser la taille d’une liste de diagnostic.",
+    "before": "La reprise relançait les actions sans la garde initiale et le stockage pouvait omettre des étapes après la centième.",
+    "after": "Propager la garde lors du rechargement et de la reprise, refuser les écritures concurrentes, couvrir toutes les étapes et dépendances par la même empreinte. Conserver la création, les preuves par étape et vérifier le rattachement de chaque livrable.",
+    "rationale": "Un accord Teacher ne lève pas un arrêt. Une empreinte valide ne prouve pas qu’un livrable provient de la mission annoncée.",
+    "tests": [
+      "tests/work-dag-resume.test.mjs",
+      "tests/autonomous-work-loop.test.mjs"
+    ],
+    "tags": [
+      "work",
+      "teacher",
+      "local",
+      "restart",
+      "evidence"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797518474079
+  },
+  {
     "id": "codex-temporal-audit-normalizes-serialized-milliseconds-20261105",
     "source": "codex",
     "domain": "temporal-input-contract",

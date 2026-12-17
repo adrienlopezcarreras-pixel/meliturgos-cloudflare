@@ -1,46 +1,9 @@
-import { validateWorkDag, verifyWorkDag } from './work-dag.js';
+import { signWorkDagCheckpoint, validateWorkDag, verifyWorkDag } from './work-dag.js';
 
-const SECRET_KEY = /(secret|token|password|authorization|cookie|api[_-]?key|otp|private[_-]?key|credential)/i;
-const SECRET_VALUE = /(bearer\s+[a-z0-9._~+/=-]{8,}|\bsk-[a-z0-9_-]{8,}|\bgh[pousr]_[a-z0-9]{12,})/i;
 const MAX_RECORD_BYTES = 900_000;
 
 function workError(code) {
   return Object.assign(new Error(code), { code });
-}
-
-function clean(value, depth = 0) {
-  if (depth > 6) return '[TRUNCATED]';
-  if (value == null || typeof value === 'boolean' || typeof value === 'number') return value;
-  if (typeof value === 'string') return SECRET_VALUE.test(value) ? '[REDACTED]' : value.slice(0, 12000);
-  if (Array.isArray(value)) return value.slice(0, 100).map((item) => clean(item, depth + 1));
-  if (typeof value === 'object') {
-    const out = {};
-    for (const [key, item] of Object.entries(value).slice(0, 120)) {
-      if (SECRET_KEY.test(key)) continue;
-      out[key] = clean(item, depth + 1);
-    }
-    return out;
-  }
-  return String(value).slice(0, 12000);
-}
-
-function stable(value) {
-  if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`;
-  if (value && typeof value === 'object') {
-    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stable(value[key])}`).join(',')}}`;
-  }
-  return JSON.stringify(value);
-}
-
-async function sha256(value) {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-async function signForStorage(dag) {
-  const unsigned = clean({ ...dag, updated_at: Date.now() });
-  delete unsigned.integrity_sha256;
-  return { ...unsigned, integrity_sha256: await sha256(stable(unsigned)) };
 }
 
 /**
@@ -109,7 +72,7 @@ export class D1WorkDagStore {
     await this.init();
     validateWorkDag(dag);
     if (dag.id !== this.dagId) throw workError('WORK_DAG_STORE_ID_MISMATCH');
-    const signed = await signForStorage(dag);
+    const signed = await signWorkDagCheckpoint(dag);
     const serialized = JSON.stringify(signed);
     if (new TextEncoder().encode(serialized).length > MAX_RECORD_BYTES) {
       throw workError('WORK_DAG_STORE_RECORD_TOO_LARGE');
@@ -128,7 +91,7 @@ export class D1WorkDagStore {
     await this.init();
     validateWorkDag(dag);
     if (dag.id !== this.dagId) throw workError('WORK_DAG_STORE_ID_MISMATCH');
-    const signed = await signForStorage(dag);
+    const signed = await signWorkDagCheckpoint(dag);
     const serialized = JSON.stringify(signed);
     if (new TextEncoder().encode(serialized).length > MAX_RECORD_BYTES) {
       throw workError('WORK_DAG_STORE_RECORD_TOO_LARGE');
