@@ -210,6 +210,7 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 
 - `codex-owner-intent-version-release-cas-20261023` — distinguer la révision du choix propriétaire des écritures techniques et conserver le CAS final avant reprise.
 - `claude-github-token-no-workflow-chaining-20261023` — un run lancé par github.token ne déclenche ni workflow_run ni push-trigger ; lancer l’étape suivante par workflow_dispatch.
+- `codex-max2-literal-contradiction-check-20261217` — refuser une assertion contredite par un calcul littéral ou déjà vraie avant correction, puis exécuter les régressions en isolation.
 - `codex-max2-reviewed-goal-boundary-20261217` — chercher une entrée de régression dans l’objectif et l’expression relue quand le plan demande seulement un cas limite.
 - `codex-max2-teacher-contract-cas-20261217` — conserver le contrat du chantier depuis la prise en charge de Teacher jusqu’au mandat local.
 - `codex-durable-development-audit-20261217` — vérifier la version du rapport et la cohérence de tous les tarifs avant une proposition de mesure.

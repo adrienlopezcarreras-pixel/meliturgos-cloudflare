@@ -14,8 +14,11 @@ function assertion(node){
 // point adds no input coverage and can contradict a passing assertion.
 const comparisons=new Set(['equal','strictEqual','deepEqual','deepStrictEqual','notEqual','notStrictEqual','notDeepEqual','notDeepStrictEqual']);
 function comparisonInput(call){
- if(!comparisons.has(call.callee.property?.name))return null;
  const [actual]=call.arguments;
+ if(call.callee.property?.name==='ok'&&actual?.type==='BinaryExpression'&&
+    ['>','>=','<','<='].includes(actual.operator)&&actual.left.type==='CallExpression')
+  return canonical(actual.left);
+ if(!comparisons.has(call.callee.property?.name))return null;
  if(actual?.type!=='CallExpression')return null;
  return canonical(actual);
 }
@@ -150,6 +153,37 @@ function midMinuteInput(test,name,plan,boundary){
  return checks.some(s=>comparisonInput(s.expression)===key)?null:input;
 }
 
+// Only suggest literal inputs for an operation visible in full. The objective
+// selects a boundary, but cannot supply identifiers or text for the assertion.
+function operationCase(fn,expr,[a,b],integer,goal){
+ const [left,right]=fn.params;
+ const direct=n=>n?.type==='Identifier'&&n.name===left.name;
+ if(integer(a)&&integer(b)){
+  if(expr.type==='BinaryExpression'&&expr.operator==='-'&&direct(expr.left)&&expr.right.name===right.name&&
+     a.value>b.value&&b.value>=0&&/\b(?:jamais(?: être| devenir)? négatif|never negative|non-negative)\b/i.test(goal))
+   return {args:'0,1',nonnegative:true,tip:'Clamp the difference at zero with Math.max.'};
+  if(direct(expr)&&a.value>0&&b.value===1&&/\b(?:multiplié(?:e)? par|multiplied by|multiply)\b/i.test(goal))
+   return {args:a.value+',2',tip:'Use both parameters in the product.'};
+ }
+ if(b)return null;
+ if(integer(a)&&a.value>=0&&expr.type==='BinaryExpression'&&expr.operator==='/'&&direct(expr.left)&&
+    integer(expr.right)&&expr.right.value>1&&a.value%expr.right.value===0&&
+    /\b(?:compl[eè]tes?|whole|full units)\b/i.test(goal)&&!/\b(?:fraction|décim|ceil|arrondi)/i.test(goal))
+  return {args:'1',tip:'Count only complete units with Math.floor.'};
+ const cmp=expr.type==='ConditionalExpression'?expr.test:expr;
+ if(cmp.type!=='BinaryExpression'||cmp.operator!=='>'||!integer(cmp.right))return null;
+ if(integer(a)&&direct(cmp.left)){
+  const limits=[...goal.matchAll(/(?:à partir de|at least)\s+(\d{1,6})\b(?![.,]\d)/gi)];
+  if(limits.length===1&&Number(limits[0][1])===cmp.right.value)
+   return {args:String(cmp.right.value),tip:'The threshold is inclusive. Check equality at the threshold.'};
+ }
+ if(a.type==='Literal'&&typeof a.value==='string'&&cmp.right.value===0&&cmp.left.type==='MemberExpression'&&
+    !cmp.left.computed&&direct(cmp.left.object)&&cmp.left.property.name==='length'&&
+    /uniquement d['’]espaces|whitespace[ -]only|only spaces/i.test(goal))
+  return {args:"'   '",tip:'Trim whitespace before checking length.'};
+ return null;
+}
+
 // A hint, never a generated assertion or a replacement for the validator.
 // Use only a complete, small named function and an adjacent, literal example
 // in the reviewed text. Guessing identifiers from partial lines is unsafe.
@@ -234,13 +268,15 @@ export function suggestRegressionInput(visible,plan,boundary){
   else if(/égal|equal/i.test(spec))args=b.value+','+b.value;
   else if(/positi/i.test(spec)&&!/(?:négati|negati|zéro|zero|\b0\b)/i.test(spec))args=Math.max(1,a.value)+','+(b.value+1);
  }
+ const probe=!args&&boundary?operationCase(fn,ret.argument,[a,b],integer,boundary):null;
+ if(probe)args=probe.args;
  if(!args)return null;
  const input=fn.id.name+'('+args+')';
  // Never propose a case already visible, regardless of spaces or quote style.
  let suggested;
  try{suggested=canonical(parse(input,options).body[0].expression);}catch{return null;}
  if(checks.some(s=>comparisonInput(s.expression)===suggested))return null;
- return {find,input,...(edge?{edge:true}:{}),...(lastPart?{lastPart:true}:{}),...(divisor?{divisor:true}:{})};
+ return {find,input,...(edge?{edge:true}:{}),...(lastPart?{lastPart:true}:{}),...(divisor?{divisor:true}:{}),...(probe?{tip:probe.tip}:{}),...(probe?.nonnegative?{nonnegative:true}:{})};
 }
 
 // A message, a function object or an expression made only of constants

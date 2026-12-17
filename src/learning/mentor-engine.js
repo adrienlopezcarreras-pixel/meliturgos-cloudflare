@@ -1100,6 +1100,7 @@ export function createMax2MentorRequest({goal,approvedPlan,inspectedFiles,allowe
  return {prompt,files,visible,allowedPaths:[...scope]};
 }
 import {pairedLocalEdits} from './max2-regression.js';
+import {contradictsLiteralRegression} from './max2-literal-check.js';
 import {isLocalFocusCodePath,localEditPrompt} from '../evolution/max2-local-focus.js';
 // Small LOCAL_ONLY coding tasks use the same exact-edit validator as MAX2.
 // Do not truncate goal, approval, scope, or source to make a task appear to
@@ -1164,6 +1165,7 @@ export async function validateMax2MentorResponse({raw,request,provenance,pathExi
  if(request.promptVersion===2){
   if(!proposal.changes.some(f=>isLocalFocusCodePath(f.path)))fail('MENTOR_IMPLEMENTATION_REQUIRED');
   if(!proposal.changes.some(f=>/^tests\/.+\.test\.mjs$/.test(f.path)))fail('MENTOR_TEST_REQUIRED');
+  if(contradictsLiteralRegression(request,proposal,parsed.edits[1]))fail('MENTOR_ADDITIVE_TEST_REQUIRED');
  }
  return assertTestIncluded(proposal,'implement',true,scope);
 }
