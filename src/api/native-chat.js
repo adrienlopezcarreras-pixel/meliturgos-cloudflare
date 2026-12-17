@@ -367,12 +367,24 @@ function extractNativeSearchQuery(value) {
   return String(codeLike || filtered.at(-1) || tail || 'MELITURGOS').slice(0, 300);
 }
 
+// Public search keywords are common identifiers in source code. Decide
+// before running an inferred tool, not after sending its query off-device.
+function suppliedProgrammingExample(text) {
+  const value = String(text || '');
+  return /\x60{3}[\s\S]*?\x60{3}|\x60[^\x60\n]*(?:[=(){};]|\?\?|\|\|)[^\x60\n]*\x60/.test(value)
+    || /\b(?:function\s+[\w$]+|def\s+\w+|fn\s+\w+)\s*\(|\b(?:const|let|var)\s+[\w$]+\s*=|(?:\)|\w)\s*=>/.test(value)
+    || (/\b(?:javascript|typescript|python|java|php|rust|sql|code|expression|fonction)\b/i.test(value)
+      && /\?\?|\|\||&&|===|!==|\breturn\s+\S/.test(value));
+}
+
 export function inferNativeCodeCapability(text, recent = []) {
   const value = String(text || '').trim();
   if (!value || (isToolProtocolExampleRequest(value) && /\bcode\.(?:read|search|integrity)\b/i.test(value))) return null;
   const history = recentText(recent);
   const contextual = `${history}\n${value}`;
   const pathNow = extractCodePath(value);
+  if (!pathNow && suppliedProgrammingExample(value)
+      && !/\b(?:repo|repository|github|d[ée]p[ôo]t)\b/i.test(value)) return null;
   const talksCodeNow = /\b(code|source|repo|repository|d[ée]p[ôo]t|github|fichier|fonction|classe|module|branche|branch)\b/i.test(value);
   const talksCodeRecently = /\b(code|source|repo|repository|d[ée]p[ôo]t|github|fichier|fonction|classe|module|branche|branch)\b/i.test(history);
   const asksRead = /\b(lis|lire|ouvre|ouvrir|affiche|montre|read|open|contenu)\b/i.test(value);
@@ -401,10 +413,6 @@ export function inferNativeCodeCapability(text, recent = []) {
   // resolvable repository path are answered from capability truth, not by
   // silently reading a default file such as src/router.js.
   if (asksAccess || asksRead || followUpAccess) return null;
-  // A supplied snippet is its own source. Explicit lookups take precedence.
-  if (!pathNow && /\b(?:ce code|cet extrait|cette fonction|le code suivant)\b/i.test(value)
-      && /\x60{3}|\bfunction\s+[\w$]+\s*\(|=>/.test(value)
-      && !/\b(?:repo|repository|github|d[ée]p[ôo]t)\b/i.test(value)) return null;
   return { id: 'code.search', input: { query: extractNativeSearchQuery(value) } };
 }
 
@@ -1934,7 +1942,8 @@ export async function handleNativeChat(request, env, options = {}) {
 
   const negativeFeedbackRecovery = releaseSmoke ? null : inferNegativeFeedbackCouncilRecovery(text, recent);
   const activeTaskText = negativeFeedbackRecovery?.original_request || text;
-  const currentFactVerification = releaseSmoke ? null : inferCurrentFactVerificationPolicy(activeTaskText);
+  const suppliedSource = suppliedProgrammingExample(activeTaskText);
+  const currentFactVerification = releaseSmoke || suppliedSource ? null : inferCurrentFactVerificationPolicy(activeTaskText);
   const personalProfileIntent = isPersonalProfileRecall(activeTaskText);
   const melWorkReadiness = !releaseSmoke && isMelWorkReadinessQuestion(activeTaskText);
   const inferredExecutionCapability = releaseSmoke ? null : inferNativeExecutionCapability(activeTaskText, recent);
@@ -1951,15 +1960,15 @@ export async function handleNativeChat(request, env, options = {}) {
       })()
     : (melWorkReadiness ? { id: 'self.state', input: {} } : null)
       || inferExplicitRegisteredCapability(activeTaskText, runtime)
-      || inferChatMediaCapability(activeTaskText)
+      || (!suppliedSource && inferChatMediaCapability(activeTaskText))
       || inferredExecutionCapability
       || inferredSelfActivityCapability
       || inferNativeComputerCapability(activeTaskText)
       || inferConnectedDataCapability(activeTaskText)
       || (!personalProfileIntent ? inferChatGPTHistoryCapability(activeTaskText) : null)
-      || inferPublicImageLookup(activeTaskText)
-      || inferDirectCurrentWebCapability(activeTaskText, body.intent_context || {})
-      || inferKnowledgeCapability(activeTaskText)
+      || (!suppliedSource && (inferPublicImageLookup(activeTaskText)
+        || inferDirectCurrentWebCapability(activeTaskText, body.intent_context || {})
+        || inferKnowledgeCapability(activeTaskText)))
       || inferNativeCodeCapability(activeTaskText, recent);
   const inferredCapability = negativeFeedbackRecovery
     ? {
@@ -2111,7 +2120,11 @@ export async function handleNativeChat(request, env, options = {}) {
   // deterministic code investigation seeded with its actual result.
   const codeInvestigation = ['code.read','code.search'].includes(capability?.id)
     && /\b(?:diagnostique|diagnostic|analyse|analyser|explique|expliquer|comprends|comprendre|pourquoi)\b/i.test(activeTaskText);
-  if (!releaseSmoke && (!capability?.id || codeInvestigation) && (!isSelfCapabilityQuestion(activeTaskText) || codeInvestigation) && !connectedReadPlan.length && !voiceReply && runtime?.bus) {
+  // A review of supplied source is answerable in one turn. Keep explicit
+  // tool, repository, and execution requests on their authorized paths.
+  const sourceOnly = suppliedSource && !capability?.id && !connectedReadPlan.length
+    && !/(?:^|\b(?:et|puis|peux[- ]tu|please)\s+)(?:ex[ée]cute|lance|d[ée]ploie|publie|commit|applique|run|deploy|push)\s+/i.test(activeTaskText.trim());
+  if (!sourceOnly && !releaseSmoke && (!capability?.id || codeInvestigation) && (!isSelfCapabilityQuestion(activeTaskText) || codeInvestigation) && !connectedReadPlan.length && !voiceReply && runtime?.bus) {
     const agentResults = await runAgentToolLoop({
       env, bus: runtime.bus, text: activeTaskText, recent,
       context: nativeCapabilityContext(env, request, options),
@@ -2659,7 +2672,7 @@ export async function handleNativeChat(request, env, options = {}) {
     parallel,
     personalProfile: personalProfileIntent,
     toolCount: toolResults.length,
-    actionRequest: wantsAgentTools(activeTaskText),
+    actionRequest: !sourceOnly && wantsAgentTools(activeTaskText),
     adapter: activeAdapter,
     uncensored: requireLora === true,
     ai: hasBinding || pcWithoutBinding,
@@ -2980,7 +2993,7 @@ export async function handleNativeChat(request, env, options = {}) {
 
   const toolExampleRequest=isToolProtocolExampleRequest(activeTaskText);
   const rawModelText = stripInternalCounters(ai.text);
-  if (runtime?.bus && !toolExampleRequest) {
+  if (runtime?.bus && !toolExampleRequest && !sourceOnly) {
     const leaked = await executeLeakedReads({ bus: runtime.bus, text: rawModelText, already: toolResults, deadlineAt: chatDeadlineAt, context: nativeCapabilityContext(env, request, options) });
     for (const row of leaked) toolResults.push(row);
   }
