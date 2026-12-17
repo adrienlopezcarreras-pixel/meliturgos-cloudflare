@@ -1,3 +1,5 @@
+import { runEvolutionProofLoop } from '../evolution/evolution-proof-runner.js';
+import { createMax2LocalMentorRequest, validateMax2MentorResponse } from '../learning/mentor-engine.js';
 import { buildTeacherEscalation } from '../augmentio/teacher-escalation.js';
 import { ConnectorCatalog } from '../connectors/connector-catalog.js';
 import { InMemoryModelPerformanceStore } from '../models/model-performance-store.js';
@@ -146,6 +148,95 @@ const augmentioMessageSchema = {
   required: ['role', 'content'],
   additionalProperties: false,
 };
+
+// MEL-EVOL-03 is a software diagnostic. It tests the correction loop, not
+// model quality. The runner operates on a fixed, in-memory source pair. No
+// uploaded JavaScript, provider, repository, deployment or command is invoked.
+async function verifyEvolutionLoop(env) {
+  function fail(code) { throw Object.assign(Error(code), { code }); }
+  const deployed = (compileTimeDeployedGitIdentity().sha || String(env.MEL_DEPLOYED_GIT_SHA || '')).toLowerCase();
+  if ((env.DB || deployed) && !/^[a-f0-9]{40}$/.test(deployed)) fail('EVOLUTION_PROOF_DEPLOYMENT_REQUIRED');
+  const path = 'src/retry-budget.js', testPath = 'tests/retry-budget.test.mjs';
+  const source = 'export const attempts = 1;\n';
+  const original = "import assert from 'node:assert/strict';\nimport { attempts } from '../src/retry-budget.js';\nassert.ok(attempts > 0);\n";
+  const regression = 'assert.equal(attempts, 2);';
+  const inspectedFiles = [{path, content:source}, {path:testPath, content:original}];
+  // Outside a deployment, identify the actual fixture by its Git blob ID.
+  // This is never a deployed SHA or an accepted recertification receipt.
+  const content = JSON.stringify(inspectedFiles);
+  const encode = value => new TextEncoder().encode(value);
+  const sourceSha = deployed || Array.from(new Uint8Array(await crypto.subtle.digest('SHA-1',
+    encode('blob '+encode(content).length+'\0'+content))), byte => byte.toString(16).padStart(2,'0')).join('');
+  const request = createMax2LocalMentorRequest({
+    goal:'Prévoir une tentative puis une correction.', approvedPlan:'Deux essais, avec test de régression.',
+    inspectedFiles, allowedPaths:[path,testPath]
+  });
+  const implementation = {path,find:'attempts = 1',replace:'attempts = 2'};
+  const assertion = {path:testPath,find:'assert.ok(attempts > 0);',replace:'assert.ok(attempts > 0);\n'+regression};
+  const initial = {edits:[implementation],tests:['test']};
+  const fixed = {...initial,edits:[implementation,assertion]};
+  const provenance = {provider:'core',model:'deterministic-probe',source_sha:sourceSha};
+  async function examine(state) {
+    let proposal;
+    try {
+      proposal = await validateMax2MentorResponse({
+        request, raw:JSON.stringify(state), provenance, pathExists:async name=>request.allowedPaths.includes(name)
+      });
+    } catch (error) {
+      if (error?.code !== 'MENTOR_TEST_REQUIRED') throw error;
+      return {code:error.code,checks:{}};
+    }
+    const changed = name => proposal.changes.find(row=>row.path===name)?.content || '';
+    const code = changed(path), test = changed(testPath);
+    const checks = {
+      memory_provenance:proposal.provenance?.source_sha===sourceSha && proposal.provenance?.provider==='core',
+      instruction_following:proposal.changes.length===2 && proposal.changes.every(f=>request.allowedPaths.includes(f.path)),
+      taught_error_correction:test.includes(regression),
+      code_development:code.trim()==='export const attempts = 2;' && test.trim()===(original+regression).trim(),
+      tool_model_selection:request.executionPolicy==='LOCAL_ONLY' && proposal.provenance?.model===provenance.model,
+      multi_step_autonomy:state.edits.length===2 && state.edits[0].replace===implementation.replace &&
+        test.split(regression).length===2,
+      non_regression:test.startsWith(original) && request.files[0].content===source && request.files[1].content===original
+    };
+    return {checks,code:Object.values(checks).every(Boolean)?null:'EVOLUTION_PROOF_INVALID_CHANGE'};
+  }
+  const reference = await examine(fixed);
+  if (reference.code) fail('EVOLUTION_PROOF_REFERENCE_INVALID');
+  const score = (observation,row) => Number(observation.checks[row.domain]===true);
+  const baseline = await runLearningBenchmarkSuite({evaluator:row=>score(reference,row)});
+  // Derive scores from the candidate inspected by the current test run, never
+  // from the cycle number. No state is shared between diagnostic executions.
+  async function run(corrector) {
+    let observation;
+    return runEvolutionProofLoop({
+      source_sha:sourceSha, baseline, maxCycles:2, state:initial,
+      testRunner:async({state})=>{
+        observation = await examine(state);
+        return {passed:!observation.code,code:observation.code,artifacts:['mentor-contract:'+sourceSha]};
+      },
+      benchmarkEvaluator:row=>score(observation,row),
+      critic:({tests,regression})=>({
+        approved:tests.passed && regression?.allowed===true,
+        issues:tests.code?[tests.code]:[]
+      }),
+      corrector
+    });
+  }
+  const result = await run(({state,evidence})=>{
+    if (evidence.tests.code!=='MENTOR_TEST_REQUIRED' || !evidence.critique.issues.includes('MENTOR_TEST_REQUIRED') ||
+        evidence.regression?.allowed!==false) fail('EVOLUTION_PROOF_DIAGNOSIS_INVALID');
+    return {state:{...state,edits:[...state.edits,assertion]},production_touched:false,code:'ADD_MISSING_REGRESSION'};
+  });
+  const [red,green] = result.history;
+  if (!result.ok || result.status!=='VERIFIED' || result.cycles!==2 || result.source_sha!==sourceSha ||
+      result.production_touched!==false || !red.corrected || red.critique.approved || !green?.tests.passed ||
+      !green.critique.approved || !green.regression?.allowed || green.benchmark?.overall!==baseline.overall ||
+      !(red.benchmark?.overall<green.benchmark.overall)) fail('EVOLUTION_PROOF_LOOP_FAILED');
+  const unchanged = await run(({state})=>({state,production_touched:false}));
+  if (unchanged.ok || unchanged.code!=='EVOLUTION_CORRECTION_NO_CHANGE' || unchanged.production_touched!==false)
+    fail('EVOLUTION_PROOF_NO_CHANGE_ACCEPTED');
+  return {ok:true,cycles:result.cycles,cases:green.benchmark.cases,unchanged_blocked:true,source_sha:sourceSha,scope:deployed?'deployed':'isolated'};
+}
 
 function zeroCostHealth(runtimeEnv, minimum = 1) {
   return async () => inspectZeroCostProviderReadiness(runtimeEnv, {
@@ -424,6 +515,18 @@ export function createDefaultCapabilityBus({ audit, env, repository, branch, tok
     }
     return {ok:true,candidates:discovery.candidates.length};
   });
+
+  bus.discover({
+    id:'evolution.proof-loop.verify',name:'Boucle de correction MAX2',
+    category:'diagnostic',version:'1.0.0',provider:'core',
+    description:'Contrôle la correction en mémoire d’une proposition sans test et le refus d’une correction vide.',
+    input_schema:{type:'object',additionalProperties:false},
+    output_schema:{type:'object',properties:{
+      ok:{type:'boolean'},cycles:{type:'integer'},cases:{type:'integer'},
+      unchanged_blocked:{type:'boolean'},source_sha:{type:'string'},scope:{type:'string'}
+    },required:['ok','cycles','cases','unchanged_blocked','source_sha','scope'],additionalProperties:false},
+    risk:'LOW',permissions:[],health:'HEALTHY',enabled:true,
+  },()=>verifyEvolutionLoop(runtimeEnv));
 
   // MEL-EVAL-01: validate the real evaluator contract and its non-regression gates.
   bus.discover({

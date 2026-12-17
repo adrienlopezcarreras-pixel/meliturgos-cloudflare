@@ -1770,6 +1770,27 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792838400000
   },
   {
+    "id": "codex-max2-evolution-proof-20261217",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Vérifier la boucle de correction de MAX2 sans modèle externe ni exécution du code reçu.",
+    "input": "Une proposition modifie la source mais oublie la régression. Un appel direct au diagnostic peut produire un succès sans mission acceptée.",
+    "before": "Un appel à Mentor et la lecture d’un historique ne garantissent ni correction ni seconde vérification.",
+    "after": "Rejouer le refus, corriger uniquement la pièce manquante puis comparer avec une référence validée. Refuser une correction inchangée. Relier le résultat au SHA déployé, à la mission et à l’événement d’audit exact.",
+    "rationale": "Les essais isolés mesurent le fonctionnement logiciel de la boucle. La preuve de terrain exige en plus le contrôle du déploiement et une trace durable.",
+    "tests": [
+      "tests/roadmap-recertification-mel-evol-03.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "evolution",
+      "verification"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797535631167
+  },
+  {
     "id": "codex-atomic-measured-evolution-20261217",
     "source": "codex",
     "domain": "evolution",
