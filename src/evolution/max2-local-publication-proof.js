@@ -61,7 +61,7 @@ export async function verifyMax2LocalPublicationReceipts(db,job,grant){
       !evaluateOptionalAiResultProof({plan,result}).ok||result.outputs[0].ok===false||
       result.outputs[0].network_scope!=='localhost-only')return null;
    const op=await createMax2LocalOperation({...authority,nodeId,phase,deviceId:spec.deviceId,model:spec.model,
-     modelDigest:spec.modelDigest,inputs:{messages:payload.messages,max_tokens:payload.max_tokens}});
+     modelDigest:spec.modelDigest,inputs:{messages:payload.messages,max_tokens:payload.max_tokens,...(payload.schema_mode!==undefined?{schema_mode:payload.schema_mode}:{})}});
    if(op.operationId!==rec.operationId||op.requestDigest!==requestDigest)return null;
    return result.outputs[0].text;
   }

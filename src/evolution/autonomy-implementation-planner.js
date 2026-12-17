@@ -793,7 +793,7 @@ export async function inspectApprovedMax2PlanningEvidence({env,job,authority,fet
   const messages=local?createMax2LocalPlanningMessages(current,bridge,code):[{role:'user',content:planningPrompt(current,bridge,code)}];
   const dag=current.result_json?.work_dag;
   if(!Array.isArray(dag?.nodes)||dag.nodes.length>16)return fail('MAX2_PLANNING_DAG_REQUIRED');
-  const inputsByNode=Object.fromEntries(dag.nodes.map(n=>[n.id,{messages,max_tokens:n.payload?.outputLimit}]));
+  const inputsByNode=Object.fromEntries(dag.nodes.map(n=>[n.id,{messages,max_tokens:n.payload?.outputLimit,...(local&&max2PlanningSchemaMode(current,bridge.request.spec?.local_planning_prompt_version)?{schema_mode:max2PlanningSchemaMode(current,bridge.request.spec?.local_planning_prompt_version)}:{})}]));
   const evidence=await runMax2CandidateDag({...authority,env,inputsByNode,planningEvidenceOnly:true,expectedPlanningMessages:messages});
   if(evidence.kind!==(local?'MAX2_LOCAL_PLANNING_EVIDENCE_OBSERVED':'MAX2_PLANNING_EVIDENCE_OBSERVED'))return evidence;
   if(local&&authority.localPublication===true&&(!validateMax2LocalModelSpecs(authority.modelSpecs)||
@@ -897,7 +897,7 @@ export async function runApprovedMax2PlanningTick({env,job,authority,modelSpecs,
    return fail('MAX2_PLANNING_CONTEXT_MISMATCH');
   const messages=local?createMax2LocalPlanningMessages(current,bridge,code):[{role:'user',content:planningPrompt(current,bridge,code)}];
   const steps=modelSpecs.map((s,i)=>({nodeId:'max2-plan-'+(i+1),phase:'PLAN',model:s.model,
-    ...(local?{deviceId:s.deviceId,modelDigest:s.modelDigest}:{reservedNeurons:s.reservedNeurons}),inputs:{messages,max_tokens:s.outputLimit}}));
+    ...(local?{deviceId:s.deviceId,modelDigest:s.modelDigest}:{reservedNeurons:s.reservedNeurons}),inputs:{messages,max_tokens:s.outputLimit,...(local&&max2PlanningSchemaMode(current,bridge.request.spec?.local_planning_prompt_version)?{schema_mode:max2PlanningSchemaMode(current,bridge.request.spec?.local_planning_prompt_version)}:{})}}));
   const options={...authority,env};
   const prepared=await prepareMax2ReceiptDag({...options,steps});
   if(prepared.kind!=='MAX2_DAG_ALREADY_PREPARED')return prepared;
