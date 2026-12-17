@@ -110,3 +110,10 @@ test('mobile layout keeps desktop position and lets touch gestures scroll', () =
   assert.equal(saved.collapsed, true);
   dom.window.close();
 });
+
+test('Normal keeps the theme switch in page coordinates when the 1080px shell has no safe side gutter',async()=>{
+  const html=await (await normalPage()).text();
+  assert.match(html,/@media\(max-width:1360px\)\s*\{\s*\.theme-switch\s*\{\s*position:absolute/);
+  assert.match(html,/\.theme-trigger\s*\{\s*min-height:44px/);
+  assert.equal((html.match(/id="themeTrigger"/g)||[]).length,1);
+});
