@@ -88,3 +88,10 @@ test('bounded implementation schema isolates implementation from verification',(
  assert.equal(createMax2BoundedImplementSchema().properties.TESTS.maxLength,48);
  assert.equal(createMax2LocalPlanSchema().properties.TESTS.maxLength,undefined);
 });
+import {max2PlanningSchemaMode} from '../src/evolution/max2-local-plan-json.js';
+test('repair schema mode uses trusted state',()=>{
+ assert.equal(max2PlanningSchemaMode({result_json:{verify_existing_rejection:{repair_required:true}}},5),'implement-v1');
+ assert.equal(max2PlanningSchemaMode({result_json:{max2_repair_revision:{}}},5),'implement-v1');
+ assert.equal(max2PlanningSchemaMode({},5),undefined);
+ assert.equal(max2PlanningSchemaMode({result_json:{max2_repair_revision:{}}},4),undefined);
+});

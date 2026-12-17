@@ -57,3 +57,8 @@ export function createMax2BoundedImplementSchema(){
  for(const key of schema.required){if(!['DECISION','FICHIERS','LIVE_CHECKS'].includes(key))schema.properties[key].maxLength=48;}
  return schema;
 }
+// Derive the mode from trusted job state, never from model-generated text.
+export function max2PlanningSchemaMode(job,version){
+ if(version!==5)return undefined;
+ return job?.result_json?.verify_existing_rejection?.repair_required===true||job?.result_json?.max2_repair_revision ? 'implement-v1' : undefined;
+}
