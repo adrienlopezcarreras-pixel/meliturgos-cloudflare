@@ -17,6 +17,7 @@ on:
     paths:
       - '.github/workflows/activate-platform-capabilities.yml'
       - 'tests/platform-auth-diagnostics-contract.test.mjs'
+      - 'tests/platform-preflight-transport.test.mjs'
 
 permissions:
   contents: read
@@ -37,7 +38,7 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: '22'
-      - run: node --test tests/platform-auth-diagnostics-contract.test.mjs
+      - run: node --test tests/platform-auth-diagnostics-contract.test.mjs tests/platform-preflight-transport.test.mjs
 
   activate-and-prove:
     if: github.event_name != 'pull_request'
@@ -225,6 +226,7 @@ jobs:
 
           # Wait only for the temporary bootstrap secret to propagate. This is
           # transport/auth readiness, not a capability-health verdict.
+          PLATFORM_PROOF_STAGE="capability access readiness"
           BOOTSTRAP_READY=0
           for attempt in $(seq 1 15); do
             if api_get "/api/gen2/capabilities" capabilities-bootstrap.json 2>/tmp/platform-bootstrap.err; then
@@ -237,24 +239,42 @@ jobs:
 
           # Capability health is diagnostic here, not the proof gate. The live
           # operations below are stronger evidence and fail closed individually.
-          api_get "/api/gen2/capabilities?refresh=1" capabilities-before.json || true
-          if [ -f capabilities-before.json ]; then
-            node - <<'NODE'
-          const d=require('./capabilities-before.json');
+          PLATFORM_PROOF_STAGE="capability health diagnostic"
+          HEALTH_READ=0
+          for health_attempt in 1 2; do
+            if api_get "/api/gen2/capabilities?refresh=1" capabilities-before.json; then
+              if node - <<'NODE'
+          let d;
+          try { d=JSON.parse(require('node:fs').readFileSync('capabilities-before.json','utf8')); }
+          catch { process.exit(1); }
+          if(d?.ok===false || !Array.isArray(d?.capabilities) || !d.capabilities.length
+            || d.capabilities.some(row=>typeof row?.id!=='string')) process.exit(1);
+          const known=new Set(['HEALTHY','PROTECTED','UNKNOWN','DEGRADED','BLOCKED','UNAVAILABLE']);
           const wanted=[
             'cloudflare.workers.read',
             'cloudflare.deployments.read',
             'cloudflare.deployments.create',
             'github.actions.workflow.dispatch',
           ];
-          const rows=new Map((d.capabilities||[]).map(x=>[x.id,x]));
+          const rows=new Map(d.capabilities.map(x=>[x.id,x.health]));
           console.log(JSON.stringify({
             preflight_health:Object.fromEntries(wanted.map(id=>[id,{
-              health:rows.get(id)?.health||null,
-              detail:rows.get(id)?.health_detail||null,
+              health:known.has(rows.get(id)) ? rows.get(id) : null,
             }])),
           },null,2));
           NODE
+              then
+                HEALTH_READ=1
+                break
+              fi
+            else
+              # Only retry transport failures. Never replay HTTP rejections.
+              case "$?" in 18|28|52|55|56) ;; *) break ;; esac
+            fi
+            if [ "$health_attempt" = 1 ]; then sleep 1; fi
+          done
+          if [ "$HEALTH_READ" != 1 ]; then
+            echo "::warning::Capability health diagnostic unavailable. Mandatory live proofs still required."
           fi
 
           # Queue both independent read-only proofs before waking the same relay.

@@ -898,6 +898,28 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     created_at: 1790082240000,
   }),
   {
+    "id": "codex-capability-preflight-truncated-get-20261217",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Distinguer une lecture de santé interrompue des preuves de production.",
+    "input": "Une coupure pendant le GET laisse un fichier vide, tronqué ou apparemment complet.",
+    "before": "Le diagnostic facultatif analysait ce fichier après échec du transport et interrompait les preuves obligatoires.",
+    "after": "Valider le transport puis le JSON et sa structure, borner la reprise à une seule lecture supplémentaire, exclure les refus HTTP et afficher uniquement les états connus. Les preuves réelles conservent leur arrêt sur erreur.",
+    "rationale": "La redirection crée le fichier avant la réponse. Son existence ne garantit ni une réponse complète ni une authentification valide.",
+    "tests": [
+      "node --test tests/platform-preflight-transport.test.mjs tests/platform-auth-diagnostics-contract.test.mjs",
+      "node --test tests/gen2/post-release-proof-suite.test.mjs tests/release-predeploy-backup-reuse.test.mjs"
+    ],
+    "tags": [
+      "release",
+      "transport",
+      "diagnostic"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797538044050
+  },
+  {
     "id": "codex-tool-receipt-after-inference-loss-20261217",
     "source": "codex",
     "domain": "chat-evidence",
