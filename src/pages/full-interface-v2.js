@@ -56,7 +56,7 @@ html body{background-image:radial-gradient(circle at 82% 12%,rgba(34,211,238,.13
 #objectiveState{padding:0 12px 5px}
 #objectivePanel.is-collapsed #objectiveState{display:none}
 #objectiveActivity,#melCodeLiveStatus,#objectiveMax{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
-#objectiveMax{-webkit-line-clamp:1}
+#objectiveMax{-webkit-line-clamp:3}
 #melCodePlanDetail{padding-bottom:10px}
 #melCodeLivePanel:has(#melCodePlan details[open]) #melCodeLiveTop{position:static}
 #melCodeLivePanel.is-collapsed #melCodeLiveTop{padding-bottom:0}
