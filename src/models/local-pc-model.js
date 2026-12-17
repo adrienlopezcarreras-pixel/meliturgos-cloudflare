@@ -38,7 +38,35 @@ function toBase64Utf8(text) {
 
 function fromBase64Utf8(b64) {
   const binary = atob(String(b64 || ''));
-  return new TextDecoder().decode(Uint8Array.from(binary, c => c.charCodeAt(0)));
+  return new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(binary, c => c.charCodeAt(0)));
+}
+
+// Allocating 32K on an 8 GB GPU can spill the KV cache and model onto
+// the CPU. Count serialized UTF-8 bytes conservatively for Qwen, allowing
+// room for the chat template and all 4096 generated tokens. The transport
+// itself bounds the entire base64-encoded body to less than 8192 chars.
+function interactiveContext(messages) {
+  const promptBytes = new TextEncoder().encode(JSON.stringify(messages)).length;
+  return promptBytes + 512 + 4096 <= 8192 ? 8192 : 12288;
+}
+
+function decodeLocalAnswer(receipt, model) {
+  // Success of the Companion step does not imply a successful child process.
+  // Keep raw diagnostics (possibly containing user data) off the chat stream.
+  const invalid = { ok: false, code: 'LOCAL_MODEL_INVALID_RECEIPT' };
+  try {
+    const outputs = JSON.parse(receipt)?.outputs;
+    if (!Array.isArray(outputs) || outputs.length !== 1) return invalid;
+    const [output] = outputs;
+    if (output.exit_code !== undefined && output.exit_code !== 0)
+      return { ok:false, code:'LOCAL_MODEL_PROCESS_FAILED' };
+    if (output.stdout_truncated === true) return { ok:false, code:'LOCAL_MODEL_OUTPUT_TRUNCATED' };
+    const out = JSON.parse(output.stdout.trim());
+    if (typeof out?.text_b64 !== 'string') return invalid;
+    const text = fromBase64Utf8(out.text_b64).replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+    if (!text) return { ok:false, code:'LOCAL_MODEL_EMPTY' };
+    return { ok:true, text, model:'pc:' + (out.model || model), ...(out.done_reason === 'length' ? {truncated:true} : {}) };
+  } catch { return invalid; }
 }
 
 // Keeps the system prompt head and the latest turns so the command stays small.
@@ -83,7 +111,7 @@ export function localPcCommand({ model = LOCAL_PC_MODEL, messages, interactive =
       messages: compact,
       stream: false,
       think: false,
-      options: { num_ctx: 32768, num_predict: 4096, ...(interactive ? { temperature: 0.2 } : {}) },
+      options: { num_ctx: interactive ? interactiveContext(compact) : 32768, num_predict: 4096, ...(interactive ? { temperature: 0.2 } : {}) },
     }));
     command = [
       "$ErrorActionPreference='Stop'",
@@ -164,10 +192,7 @@ export async function runLocalPcModel({ env, messages, interactive = false, loca
     }
     if (!row || row.status === 'PENDING' || row.status === 'RUNNING') continue;
     if (row.status !== 'SUCCEEDED') return { ok: false, code: row.error_code || 'LOCAL_MODEL_FAILED' };
-    let out = null;
-    try { out = JSON.parse(String(JSON.parse(row.result_json || '{}')?.outputs?.[0]?.stdout || '').trim()); } catch {}
-    const text = out?.text_b64 ? fromBase64Utf8(out.text_b64).replace(/<think>[\s\S]*?<\/think>/g, '').trim() : '';
-    return text ? { ok: true, text, model: 'pc:' + (out.model || model), ...(out.done_reason === 'length' ? {truncated:true} : {}) } : { ok: false, code: 'LOCAL_MODEL_EMPTY' };
+    return decodeLocalAnswer(row.result_json, model);
   }
   await db.prepare("UPDATE computer_commands SET status='FAILED',finished_at=?,error_code=? WHERE id=? AND status IN ('PENDING','RUNNING')").bind(now(), 'LOCAL_MODEL_TIMEOUT', id).run().catch(() => {});
   return { ok: false, code: 'LOCAL_MODEL_TIMEOUT' };

@@ -175,3 +175,46 @@ test('cold starts get more time only in strict local mode and never beyond the r
   assert.equal(now()-start,75000);
   assert.equal(row.status,'FAILED');
 });
+
+test('interactive Qwen context fits the encoded prompt and output without changing background work', () => {
+  for (const [content, interactive, expected] of [['Établis un plan en cinq étapes.',true,8192], ['Été'.repeat(780),true,12288], ['bonjour',false,32768]]) {
+    const messages = [{ role:'system',content:'MEL' },{ role:'user',content }];
+    const { command } = localPcCommand({ messages, interactive, localOnly:true });
+    const body = JSON.parse(Buffer.from(command.match(/FromBase64String\('([A-Za-z0-9+/=]+)'\)/)[1], 'base64'));
+    assert.equal(body.options.num_ctx, expected);
+    assert.equal(body.options.num_predict, 4096);
+    assert.ok(body.options.num_ctx >= 512 + 4096 + Buffer.byteLength(JSON.stringify(messages)));
+    assert.deepEqual(body.messages, messages);
+    assert.ok(command.length <= 8192);
+  }
+});
+
+test('a completed Companion job distinguishes failed processes, malformed and empty model replies', async t => {
+  const valid = JSON.stringify({ text_b64:Buffer.from('résultat').toString('base64') });
+  const fixtures = [
+    [{stdout:valid,exit_code:1,stderr:'private'},'LOCAL_MODEL_PROCESS_FAILED'],
+    [{stdout:valid,stdout_truncated:true},'LOCAL_MODEL_OUTPUT_TRUNCATED'],
+    [{stdout:'{malformed'},'LOCAL_MODEL_INVALID_RECEIPT'],
+    [{stdout:JSON.stringify({text_b64:'%??'})},'LOCAL_MODEL_INVALID_RECEIPT'],
+    [{stdout:JSON.stringify({text_b64:'/w=='})},'LOCAL_MODEL_INVALID_RECEIPT'],
+    [{stdout:JSON.stringify({text_b64:''})},'LOCAL_MODEL_EMPTY'],
+  ];
+  for (const [output,code] of fixtures) {
+    const {db,env,now} = await timeoutFixture(t);
+    const result = await runLocalPcModel({ env, interactive:true, now, messages:[{role:'user',content:'Q'}],
+      sleep: async () => {
+        await db.prepare("UPDATE computer_commands SET status='SUCCEEDED', result_json=? WHERE status='PENDING'")
+          .bind(JSON.stringify({ outputs:[output] })).run();
+      },
+    });
+    assert.deepEqual(result, {ok:false,code});
+  }
+});
+
+test('the local context rule is admitted once into development learning', async () => {
+  const { BOOTSTRAP_CORRECTIONS } = await import('../src/learning/bootstrap-corrections.js');
+  const { validateAgentExperience } = await import('../src/learning/agent-xp-protocol.js');
+  const rows = BOOTSTRAP_CORRECTIONS.filter(c => c.id === 'codex-pc-context-vram-20261217');
+  assert.equal(rows.length, 1);
+  assert.equal(validateAgentExperience(rows[0]).ok, true);
+});

@@ -2174,4 +2174,27 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "quality": 1,
     "created_at": 1797506714873
   }),
+  Object.freeze({
+    "id": "codex-pc-context-vram-20261217",
+    "source": "codex",
+    "domain": "chat",
+    "task": "Dimensionner la fenêtre de contexte du modèle local selon la mémoire graphique disponible.",
+    "input": "Sur un PC contraint, une petite demande peut devenir très lente si le contexte réservé force un calcul partiel sur le processeur.",
+    "before": "Réserver systématiquement le contexte maximal pour une conversation courte.",
+    "after": "Conserver les instructions, la demande et une réserve de sortie. Adapter le contexte à la taille encodée. Mesurer la mémoire graphique, le temps de chargement et la durée de génération à froid puis à chaud.",
+    "rationale": "Une réponse dans les temps dépend aussi du placement du modèle. Distinguer une erreur du processus, une sortie tronquée et une réponse réellement vide avant de changer de modèle.",
+    "tests": [
+      "tests/local-pc-model.test.mjs — choix du contexte sur texte multioctet, réserve de sortie et erreurs de transport",
+      "Companion Qwen3 8B — plan en cinq étapes à 8192 jetons, 27157 ms puis 6583 ms, modèle entièrement en mémoire graphique"
+    ],
+    "tags": [
+      "ollama",
+      "performance",
+      "context",
+      "companion"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797507192790
+  }),
 ]);
