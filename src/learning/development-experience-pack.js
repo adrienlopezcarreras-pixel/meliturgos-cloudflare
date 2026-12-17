@@ -1667,6 +1667,27 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1797531004850
   },
   {
+    "id": "codex-max2-work-confirmed-result-20261217",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Reprendre un plan de travail et remettre un résultat vérifié à MAX2.",
+    "input": "Une commande acceptée ou en attente a déjà un identifiant. La sauvegarde signée peut contenir un état de fin contradictoire.",
+    "before": "Un accusé de mise en file pouvait libérer la tâche suivante et compter comme preuve d’exécution.",
+    "after": "Vérifier le résultat brut et le résultat conservé, puis relire les statuts lors de la reprise et de la remise du reçu. Suspendre la chaîne sans réexécuter la commande ambiguë.",
+    "rationale": "L’intégrité de la sauvegarde ne garantit pas l’achèvement de la tâche. Une relecture doit préserver l’original et éviter les doublons.",
+    "tests": [
+      "tests/work-result-guard.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "work",
+      "resume"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797535631423
+  },
+  {
     "id": "codex-coalesce-overlapping-recovery-20261217",
     "source": "codex",
     "domain": "resilience",
