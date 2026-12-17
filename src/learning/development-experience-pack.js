@@ -2197,6 +2197,30 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "quality": 1,
     "created_at": 1797506714873
   }),
+  {
+    "id": "codex-local-whole-turn-visible-output-20261217",
+    "source": "codex",
+    "domain": "local-inference",
+    "task": "Préserver une demande lors du transport local et séparer un fragment visible d’un livrable exécutable.",
+    "input": "La taille encodée augmente avec les accents, les caractères échappés et les anciens tours. Un modèle peut terminer en limite de jetons.",
+    "before": "Compacter selon un nombre de caractères, puis accepter le texte du processus comme une réponse complète.",
+    "after": "Mesurer la commande complète avec ses consignes et le dernier tour. Réduire uniquement l’historique, valider la provenance et la fin du reçu, filtrer les canaux internes et refuser le code incomplet.",
+    "rationale": "Le transport peut tronquer la demande ou le résultat indépendamment de la santé du processus. Chaque limite doit être vérifiée au point de passage.",
+    "tests": [
+      "tests/local-pc-model.test.mjs",
+      "tests/chat-turn-budget.test.mjs",
+      "tests/chat-local-memory.test.mjs"
+    ],
+    "tags": [
+      "chat",
+      "local-only",
+      "context",
+      "receipts"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797525282363
+  },
   Object.freeze({
     "id": "codex-pc-context-vram-20261217",
     "source": "codex",
