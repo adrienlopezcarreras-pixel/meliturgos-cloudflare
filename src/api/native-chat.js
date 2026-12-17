@@ -401,6 +401,10 @@ export function inferNativeCodeCapability(text, recent = []) {
   // resolvable repository path are answered from capability truth, not by
   // silently reading a default file such as src/router.js.
   if (asksAccess || asksRead || followUpAccess) return null;
+  // A supplied snippet is its own source. Explicit lookups take precedence.
+  if (!pathNow && /\b(?:ce code|cet extrait|cette fonction|le code suivant)\b/i.test(value)
+      && /\x60{3}|\bfunction\s+[\w$]+\s*\(|=>/.test(value)
+      && !/\b(?:repo|repository|github|d[ée]p[ôo]t)\b/i.test(value)) return null;
   return { id: 'code.search', input: { query: extractNativeSearchQuery(value) } };
 }
 
@@ -2485,7 +2489,11 @@ export async function handleNativeChat(request, env, options = {}) {
   // Execution belongs to CapabilityBus, not to the text-generation provider.
   // If Workers AI is offline, an already authorized tool still returns its
   // actual receipt; ordinary conversation still requires inference.
-  if (!env?.AI || typeof env.AI.run !== 'function') {
+  const hasBinding = typeof env?.AI?.run === 'function';
+  const allowLocalBrain = body.use_companion_compute !== false && requireLora !== true;
+  const pcWithoutBinding = !hasBinding && body.stream === true && allowLocalBrain
+    && typeof env?.DB?.prepare === 'function' && toolResults.length === 0;
+  if (!hasBinding && !pcWithoutBinding) {
     const receipt = deterministicToolReceipts(toolResults);
     if (!receipt) {
       return Response.json({ ok:false, error:'AI_BINDING_MISSING', code:'AI_BINDING_MISSING' },
@@ -2654,10 +2662,12 @@ export async function handleNativeChat(request, env, options = {}) {
     actionRequest: wantsAgentTools(activeTaskText),
     adapter: activeAdapter,
     uncensored: requireLora === true,
-    ai: typeof env?.AI?.run === 'function',
+    ai: hasBinding || pcWithoutBinding,
   })) {
-    const allowLocalBrain = body.use_companion_compute !== false && requireLora !== true;
-    const pcBrain = allowLocalBrain ? await localPcModelReady(env).catch(() => ({ ok: false })) : { ok: false };
+    const localOnly = env.MEL_INFERENCE === 'local-pc' || env.MEL_INFERENCE === 'LOCAL_ONLY'
+      || env.AI?.__melLocalPc === true || pcWithoutBinding
+      || (allowLocalBrain && (body.use_companion_compute === true || body.prefer_companion_compute === true
+        || (await localPcModelReady(env).catch(() => null))?.ok === true));
     return streamChatResponse({
       env,
       messages,
@@ -2666,16 +2676,16 @@ export async function handleNativeChat(request, env, options = {}) {
         text:raw, userText:activeTaskText, codeAccess, toolResults, developmentQueued,
         requireD1ExecutionReceipts:true,
       }) : null,
-      preferLocalBrain: pcBrain?.ok === true,
+      localOnly,
       localFallback: allowLocalBrain ? msgs => runLocalPcModel({
         env, interactive: true,
         messages: msgs,
-        model: chooseLocalModel([{ role: 'user', content: activeTaskText }]),
+        model: chooseLocalModel([{ role: 'user', content: activeTaskText }], professorCodeChat ? 'coder' : ''),
       }) : null,
       // Professor roles pin distinct primaries in BOTH stream and ordinary inference.
       // Code fallback candidates remain CODE-capable; Normal keeps tournament ranking.
       preferredModel: professorRoute?.model || null,
-      modelOrder: professorRoute?.task === 'CODE'
+      modelOrder: localOnly ? null : professorRoute?.task === 'CODE'
         ? ['@cf/nvidia/nemotron-3-120b-a12b', '@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/google/gemma-4-26b-a4b-it']
         : await rankedStreamModels(env).catch(() => null),
       archive: async (fullText, meta = {}) => {
@@ -2686,6 +2696,8 @@ export async function handleNativeChat(request, env, options = {}) {
       },
     });
   }
+  if (pcWithoutBinding) return Response.json({ ok:false, error:'AI_BINDING_MISSING', code:'AI_BINDING_MISSING' },
+    { status:503, headers:{'cache-control':'no-store'} });
   try { options?.onProgress?.({ id: 'write', kind: 'step', label: 'Rédaction de la réponse', status: 'running' }); } catch {}
   let ai;
   try {
