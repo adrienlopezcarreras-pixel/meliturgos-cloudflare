@@ -91,6 +91,14 @@ export function sseEventText(payload) {
 export async function readWorkersAiSse(stream, { onText, onFinish, firstMs, idleMs, finishBy } = {}) {
   const reader = stream.getReader();
   const decoder = new TextDecoder();
+  // Some streamed HTTP bodies never settle a pending read when cancelled.
+  // Expire the one read in flight first, then release the transport in finally.
+  // Reusing one timeout promise across deltas would retain a handler per chunk.
+  let rejectRead;
+  const read = () => new Promise((resolve, reject) => {
+    rejectRead = reject;
+    reader.read().then(resolve, reject);
+  });
   let buffer = '';
   let finishReason = null;
   let received = false;
@@ -103,7 +111,7 @@ export async function readWorkersAiSse(stream, { onText, onFinish, firstMs, idle
     timer = setTimeout(() => {
       timeout = remaining <= ms ? chatDeadlineError()
         : new Error(progressed ? 'STREAM_IDLE_TIMEOUT' : 'STREAM_START_TIMEOUT');
-      void reader.cancel(timeout).catch(() => {});
+      rejectRead?.(timeout);
     }, Math.min(ms, remaining));
   };
   const handleLine = line => {
@@ -129,7 +137,7 @@ export async function readWorkersAiSse(stream, { onText, onFinish, firstMs, idle
   arm(firstMs);
   try {
     for (;;) {
-      const { value, done } = await reader.read();
+      const { value, done } = await read();
       if (timeout) throw timeout;
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
@@ -144,8 +152,9 @@ export async function readWorkersAiSse(stream, { onText, onFinish, firstMs, idle
     onFinish?.(finishReason);
   } finally {
     clearTimeout(timer);
-    void reader.cancel().catch(() => {});
-    reader.releaseLock();
+    rejectRead = null;
+    try { void reader.cancel(timeout).catch(() => {}); } catch { /* detached transport */ }
+    try { reader.releaseLock(); } catch { /* cancelled native read still pending */ }
   }
 }
 

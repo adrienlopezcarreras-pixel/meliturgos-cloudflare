@@ -4,7 +4,7 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "source": "codex",
     "domain": "chat",
     "task": "Éviter le blocage du chat quand le fournisseur ouvre un flux sans réponse.",
-    "input": "Le flux peut rester ouvert et ne transmettre que des événements techniques.",
+    "input": "Le flux peut rester ouvert et ne transmettre que des événements techniques. Même après l’annulation du transport, la lecture en cours peut rester suspendue. La minuterie doit donc interrompre cette lecture directement.",
     "before": "Arrêter le délai de démarrage dès que le fournisseur renvoie un flux.",
     "after": "Borner le délai jusqu’au premier contenu de réponse puis chaque silence. Annuler la lecture bloquée et ne changer de modèle qu’avant le premier texte affiché.",
     "rationale": "Un flux ouvert ou un événement de raisonnement ne prouve aucune progression de la réponse.",
