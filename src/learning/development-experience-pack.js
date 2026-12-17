@@ -1351,6 +1351,27 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   }),
 
   {
+    "id": "codex-max2-current-activity-20261217",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Décrire la progression réelle d’une mission de code locale dans le chat et les panneaux.",
+    "input": "Une commande du codeur est inscrite, puis la lecture suivante échoue ou le watchdog décrit une ancienne mission.",
+    "before": "La file passive et un diagnostic ancien peuvent masquer la phase en cours. Plusieurs relances réseau laissent une vue figée.",
+    "after": "Lier la lecture à l’identifiant, au statut et à la révision de la mission. Vérifier la fraîcheur du diagnostic et le mandat, borner chaque lecture et signaler le dernier état connu tant que la lecture échoue.",
+    "rationale": "Une intention, un reçu en attente et un paquet préparé correspondent à des étapes différentes de la livraison. Une lecture en erreur ne confirme aucune de ces étapes.",
+    "tests": [
+      "tests/gen2/max2-activity.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "activity",
+      "local-only"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797535188779
+  },
+  {
     "id": "codex-mini-peer-confirmation-20261217",
     "source": "codex",
     "domain": "embedded-transport",

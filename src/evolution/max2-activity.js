@@ -1,0 +1,96 @@
+// Shared owner API and chat projection. Reads cannot grant, claim or retry
+// work. A queued command, saved plan or prepared package is not delivery.
+import {buildAutonomyActivity} from './autonomy-activity.js';
+import {D1DevJobRepository} from '../dev/d1-dev-job-repository.js';
+import {readMax2OwnerCutover} from './max2-owner-cutover.js';
+import {readMax2LocalReadiness} from './max2-local-only-policy.js';
+
+const diagnostics=new Map([
+ ['MENTOR_CODE_SYNTAX_INVALID','Le code proposé est invalide. Une correction de syntaxe est nécessaire.'],
+ ['MENTOR_UNINSPECTED_EDIT','Le texte à remplacer ne correspond pas aux lignes approuvées.'],
+ ['MENTOR_ADDITIVE_TEST_REQUIRED','La proposition ne contient aucune nouvelle assertion recevable.'],
+ ['MENTOR_IMPLEMENTATION_REQUIRED','La proposition ne modifie pas le code.'],
+ ['MENTOR_TEST_REQUIRED','Le test de régression manque.'],
+ ['MENTOR_JSON_INVALID','Le codeur a renvoyé une réponse incomplète ou illisible.'],
+ ['MAX2_MENTOR_EXACT_EDITS_REQUIRED','Le codeur doit fournir une modification précise et un test.'],
+ ['MAX2_LOCAL_MENTOR_CONTEXT_TOO_LARGE','Le contexte du codeur est trop long. Une mission plus petite doit être revue.'],
+ ['MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE','La planification dépasse la capacité locale. Réduire le périmètre à revoir.'],
+ ['MAX2_LOCAL_FOCUS_EXCERPT_MISMATCH','Le fichier a changé depuis sa revue. Une nouvelle inspection est nécessaire.'],
+ ['MAX2_REPAIR_REAUTHORIZATION_REQUIRED','La réparation nécessite une nouvelle revue et une autorisation du propriétaire.'],
+ ['MAX2_LOCAL_PUBLICATION_DISABLED','La préparation locale du paquet est désactivée sur cette version.'],
+ ['MAX2_LOCAL_BRIDGE_LIVE_QUALIFICATION_REQUIRED','Le paquet attend une qualification indépendante sur le poste réel.'],
+ ['MAX2_LOCAL_TEACHER_COMPUTE_WAIT','Teacher attend des ressources sur le PC.'],
+ ['MAX2_LOCAL_COMMAND_COMPUTE_WAIT','Le modèle local attend des ressources sur le PC.']
+]);
+const stage=(phase,message,blocked=false)=>({phase,message,blocked});
+
+export function localMissionStage({activity,job,raw,access,now}){
+ if(!job||job.queue_state!=='ACTIVE'||job.requested_by!=='mel-autonomy'||
+    activity.control?.paused!==false||!['TEACHER_APPROVED','PLANNING','COUNCIL_COMPLETE','WAITING_TEACHER','REPAIR_REQUIRED'].includes(job.status))return null;
+ if(!raw||raw.id!==job.id||raw.updated_at!==job.updated_at||raw.status!==job.status)
+  return stage('REFRESH','État en cours de vérification. Attente de la prochaine lecture.');
+ if(raw.optional_context?.work_mode==='VERIFY_RUNTIME')return null;
+ const r=raw.result_json||{},w=activity.watchdog||{};
+ const tick=Date.parse(w.last_tick_at);
+ if(w.last_job_id===job.id&&w.last_job_status===job.status&&Number.isFinite(tick)&&
+    tick>=job.updated_at&&tick>=Number(activity.control.updated_at||0)&&tick<=now&&now-tick<=900000&&
+    diagnostics.has(w.last_block_reason))
+  return stage('BLOCKED',diagnostics.get(w.last_block_reason),true);
+ if(job.status==='REPAIR_REQUIRED')return stage('REPAIR',diagnostics.get('MAX2_REPAIR_REAUTHORIZATION_REQUIRED'),true);
+ if(job.status==='WAITING_TEACHER')return stage('TEACHER','En attente de la revue Teacher du plan local.');
+ if(job.status!=='TEACHER_APPROVED')return stage('INSPECTION','Préparation des fichiers et des critères à examiner par Teacher.');
+ if(r.implementation_proposal?.status==='VERIFY_EXISTING'||r.verify_existing?.status)return null;
+ if(job.pipeline?.some(s=>s.key==='package'&&s.done===true)){
+  if(r.bridge_preparation?.max2_receipt_proof&&r.implementation_proposal?.max2_receipt_proof?.executionPolicy==='LOCAL_ONLY')
+   return stage('PACKAGE','Paquet préparé. Son application reste soumise à la qualification indépendante du poste et à l’autorisation du propriétaire.',true);
+  return null;
+ }
+ if(!access?.allowed){
+  if(access?.code==='MAX2_OWNER_CUTOVER_EXPIRED_OR_REVOKED')return stage('GRANT','Le mandat a expiré ou a été retiré. La mission attend une nouvelle autorisation.',true);
+  if(access?.code==='MAX2_OWNER_CUTOVER_REQUIRED')return stage('GRANT','Teacher a validé le plan. Le mandat local de cette mission reste à confirmer.',true);
+  return stage('REFRESH','Impossible de vérifier le mandat de cette mission.');
+ }
+ const grant=access.grant;
+ if(grant?.executionPolicy!=='LOCAL_ONLY')return null;
+ if(!grant.localPublication)return stage('EVIDENCE','Le mandat se limite à la planification locale. La création du paquet de code nécessite une autorisation distincte.');
+ if(!activity.max2.package_enabled)return stage('CONFIGURATION',diagnostics.get('MAX2_LOCAL_PUBLICATION_DISABLED'),true);
+ const plan=r.implementation_proposal;
+ if(plan?.status!=='READY'||plan.teacher_request_id!==grant.teacherRequestId||
+    plan.candidate_sha!==grant.candidateSha||plan.max2_receipt_proof?.executionPolicy!=='LOCAL_ONLY')
+  return stage('PLANNING','Planification locale. Les deux réponses indépendantes doivent être contrôlées.');
+ const intent=r.max2_implementation_intent;
+ if(intent?.executionPolicy!=='LOCAL_ONLY'||intent.nodeId!=='max2-implement-1')
+  return stage('PLAN','Plan enregistré. Vérification du paquet existant ou préparation du travail du codeur.');
+ const logged=Array.isArray(r.max2_local_journal)&&r.max2_local_journal.some(row=>
+   row?.nodeId===intent.nodeId&&row.operationId===intent.receiptId&&typeof row.commandId==='string'&&row.commandId);
+ return logged?stage('RECEIPT','Commande du codeur enregistrée. La réponse et la régression restent à vérifier.'):
+  stage('INTENT','Demande de code préparée. Son envoi reste à confirmer.');
+}
+
+export async function buildExecutionActivity(env,options={}){
+ const now=options.now??Date.now();
+ const activity=await buildAutonomyActivity(env,{...options,now});
+ if(env?.MEL_AUTONOMY_ENGINE!=='MAX2_ONLY')return activity;
+ const job=activity.jobs.find(j=>j.queue_state==='ACTIVE'&&j.requested_by==='mel-autonomy');
+ const repo=options.repository||new D1DevJobRepository(env.DB);
+ const [pc,raw]=await Promise.all([
+  readMax2LocalReadiness(env,{requirePinnedModel:true}),
+  job&&typeof repo.get==='function'?Promise.resolve().then(()=>repo.get(job.id)).catch(()=>null):null
+ ]);
+ const access=raw?.status==='TEACHER_APPROVED'&&!activity.control?.paused?
+  await readMax2OwnerCutover(env.DB,raw,{now,required:true}):null;
+ const ready=pc.ok===true;
+ activity.execution_policy={required_path:'LOCAL_ONLY',companion:'required',companion_tasks:ready?'active':'waiting',
+  companion_proofs:ready?'available':'unconfirmed',blocks_progress:!ready};
+ activity.pc_executor={...activity.pc_executor,required:true,role:'local_inference',
+  local_coder:ready,local_coder_reason:ready?null:pc.code};
+ activity.max2={local_ready:ready,package_enabled:env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED==='true',
+  runtime_enabled:env.MEL_MAX2_RUNTIME_ENABLED==='true'&&env.MEL_MAX2_LOCAL_RUNTIME_ENABLED==='true'};
+ const detail=localMissionStage({activity,job,raw,access,now});
+ if(detail){
+  job.max2_stage=detail.phase;
+  job.status_text=detail.message;
+  if(detail.blocked)job.pipeline=job.pipeline.map(s=>s.state==='current'?{...s,state:'blocked'}:s);
+ }
+ return activity;
+}

@@ -1,0 +1,128 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {sqliteD1} from '../helpers/sqlite-d1.mjs';
+import {D1DevJobRepository} from '../../src/dev/d1-dev-job-repository.js';
+import {buildExecutionActivity,localMissionStage} from '../../src/evolution/max2-activity.js';
+import {createGen2Runtime} from '../../src/core/orchestrator/gen2-runtime.js';
+import {maybeHandleAutonomyApi} from '../../src/evolution/autonomy-api.js';
+
+function state(){
+ const now=Date.now(),job={id:'active',requested_by:'mel-autonomy',queue_state:'ACTIVE',updated_at:now-5000,
+  status:'TEACHER_APPROVED',pipeline:[]};
+ return {job,raw:{...job,result_json:{}},activity:{control:{paused:false},watchdog:{},max2:{package_enabled:true}},
+  access:{allowed:true,grant:{executionPolicy:'LOCAL_ONLY',localPublication:true,
+    teacherRequestId:'review',candidateSha:'a'.repeat(40)}},now};
+}
+
+test('MAX2 distinguishes mandate, plan, intent, command and qualification without counting a delivery',()=>{
+ const f=state(),stage=()=>localMissionStage(f)?.phase;
+ f.access.allowed=false;f.access.code='MAX2_OWNER_CUTOVER_REQUIRED';assert.equal(stage(),'GRANT');
+ f.access.allowed=true;f.access.grant.localPublication=false;assert.equal(stage(),'EVIDENCE');
+ f.access.grant.localPublication=true;f.activity.max2.package_enabled=false;assert.equal(stage(),'CONFIGURATION');
+ f.activity.max2.package_enabled=true;assert.equal(stage(),'PLANNING');
+ const r=f.raw.result_json;
+ r.implementation_proposal={status:'READY',teacher_request_id:'old',candidate_sha:'a'.repeat(40),max2_receipt_proof:{executionPolicy:'LOCAL_ONLY'}};
+ assert.equal(stage(),'PLANNING');
+ r.implementation_proposal.teacher_request_id='review';assert.equal(stage(),'PLAN');
+ r.max2_implementation_intent={executionPolicy:'LOCAL_ONLY',nodeId:'max2-implement-1',receiptId:'operation'};
+ assert.equal(stage(),'INTENT');
+ r.max2_local_journal=[{nodeId:'max2-implement-1',operationId:'another',commandId:'private-command'}];
+ assert.equal(stage(),'INTENT');
+ r.max2_local_journal[0].operationId='operation';assert.equal(stage(),'RECEIPT');
+ assert.doesNotMatch(JSON.stringify(localMissionStage(f)),/private-command/);
+ f.job.pipeline.push({key:'package',done:true});
+ r.bridge_preparation={max2_receipt_proof:{}};assert.equal(stage(),'PACKAGE');
+ assert.equal(localMissionStage(f).blocked,true);
+ f.activity.control.paused=true;assert.equal(stage(),undefined);
+});
+
+test('an old or unrelated watchdog does not pin the next mission to an error',()=>{
+ const f=state();
+ const watch={last_tick_at:new Date(f.now).toISOString(),last_job_id:f.job.id,
+  last_job_status:f.job.status,last_block_reason:'MENTOR_CODE_SYNTAX_INVALID'};
+ f.activity.watchdog=watch;
+ assert.equal(localMissionStage(f).phase,'BLOCKED');
+ for(const patch of [{last_job_id:'previous'},{last_job_status:'PLANNING'},{last_tick_at:new Date(f.now-6000).toISOString()},
+  {last_tick_at:new Date(f.now+1000).toISOString()},{last_block_reason:'unknown private message'}]){
+  f.activity.watchdog={...watch,...patch};assert.equal(localMissionStage(f).phase,'PLANNING');
+ }
+ f.raw.updated_at++;assert.equal(localMissionStage(f).phase,'REFRESH');
+ f.job.queue_state='WAITING';assert.equal(localMissionStage(f),null);
+});
+
+test('activity API and the chat status capability describe the same local mission and exclude the passive queue',async t=>{
+ const DB=sqliteD1();t.after(()=>DB.close());
+ const repository=new D1DevJobRepository(DB);
+ const secret=crypto.randomUUID();
+ const env={DB,MELITURGOS_USER:'fixture',MELITURGOS_PASSWORD:secret,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',
+  MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true'};
+ const make=async id=>repository.create({id,requested_by:'mel-autonomy',goal:'Test local receipt',optional_context:{roadmap_id:id}});
+ const current=await make('active-mission');
+ await repository.update(current.id,{status:'WAITING_TEACHER'},{expected:current});
+ await repository.create({id:'next-mission',requested_by:'owner-chat',goal:'A different future mission'});
+ const now=Date.now();
+ await DB.prepare('INSERT OR REPLACE INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,?,?)')
+  .bind('mel-autonomy-control',now,'MAX_AUTONOMY',JSON.stringify({paused:false,max_autonomy:true,updated_at:now})).run();
+ const url='http://mel/api/gen2/autonomy/activity';
+ const unauth=await maybeHandleAutonomyApi(new Request(url),env,{repository});
+ assert.equal(unauth.status,401);
+ const res=await maybeHandleAutonomyApi(new Request(url,{headers:{authorization:'Basic '+btoa('fixture:'+secret)}}),env,{repository});
+ assert.equal(res.status,200);
+ const view=await res.json();
+ assert.equal(view.execution_policy.required_path,'LOCAL_ONLY');
+ assert.equal(view.max2.package_enabled,false);
+ assert.equal(view.pc_executor.required,true);
+ assert.equal(view.pc_executor.local_coder,false);
+ const active=view.jobs.find(j=>j.queue_state==='ACTIVE');
+ assert.equal(active?.max2_stage,'TEACHER');
+ const runtime=createGen2Runtime({env});
+ const status=await runtime.bus.execute('autonomy.status',{}, {owner:'test',permissions:[],requestId:'max2-read-activity'});
+ assert.equal(status.work.active_jobs.length,1);
+ assert.equal(status.work.active_jobs[0].current_step,active.status_text);
+ assert.deepEqual(status.work.max2,view.max2);
+ const old=await buildExecutionActivity({DB},{repository});
+ assert.equal(old.max2,undefined);
+ assert.equal(old.execution_policy.required_path,'cloud');
+ assert.equal((await repository.get(current.id)).status,'WAITING_TEACHER');
+});
+
+test('two activity panels share a bounded poll and recover after an outage without stale overwrites',async()=>{
+ const {onRequestGet}=await import('../../src/pages/full-interface-v2.js');
+ const {runInNewContext}=await import('node:vm');
+ const page=await (await onRequestGet()).text();
+ const start=page.indexOf('let activityTimer=');
+ const code=page.slice(start,page.indexOf('const mobilePause=',start));
+ const timers=new Set(),requests=[];
+ function panel(){
+  return {hidden:false,innerHTML:'',stale:0,
+   querySelector(s){return s==='.act-sec'?this.innerHTML:s==='.act-stale'?this.stale:null;},
+   insertAdjacentHTML(position,html){assert.equal(position,'afterbegin');assert.match(html,/Dernier état connu/);this.stale++}};
+ }
+ const desktop=panel(),mobile=panel(),shell={hidden:false};
+ const doc={hidden:false};
+ const context={document:doc,qs:s=>({'#desktopActivityPanel':shell,'#desktopActivityBody':desktop,'#mobileActivityPanel':mobile})[s],
+  renderPcMode(){},activityMarkup(d){desktop.stale=mobile.stale=0;return d.step;},
+  fetchJsonWithTimeout:(url,options,ms)=>new Promise((resolve,reject)=>requests.push({url,ms,resolve,reject})),
+  setInterval:(fn,ms)=>{assert.equal(ms,15000);timers.add(fn);return fn},clearInterval:fn=>timers.delete(fn)};
+ const show=runInNewContext(code+'\nshowActivity',context);
+ const open=show(desktop),newer=show(mobile);
+ assert.equal(requests[1].url,'/api/gen2/autonomy/activity');
+ assert.equal(requests[1].ms,12000);
+ requests[1].resolve({ok:true,step:'identified'});await newer;
+ requests[0].resolve({ok:true,step:'obsolete'});await open;
+ assert.equal(timers.size,1);
+ const poll=[...timers][0];
+ const flush=()=>new Promise(resolve=>setImmediate(resolve));
+ doc.hidden=true;poll();assert.equal(requests.length,2);
+ doc.hidden=false;poll();poll();assert.equal(requests.length,3);
+ requests[2].reject(Error('HTTP 503'));await flush();
+ poll();requests[3].resolve({ok:false});await flush();
+ for(const p of [desktop,mobile]){
+  assert.equal(p.stale,1);
+  assert.equal(p.innerHTML,'identified');
+ }
+ poll();requests[4].resolve({ok:true,step:'receipt'});await flush();
+ for(const p of [desktop,mobile])assert.equal(p.innerHTML,'receipt');
+ shell.hidden=mobile.hidden=true;
+ poll();assert.equal(timers.size,0);assert.equal(requests.length,5);
+});

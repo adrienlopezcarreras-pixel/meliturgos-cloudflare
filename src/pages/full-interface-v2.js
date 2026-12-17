@@ -1465,12 +1465,12 @@ async function autonomyAction(button,url,body,label,feedback=qs('#mobileAutonomy
 function renderPcMode(pc){
   const button=qs('#pcMode');
   if(!button)return;
-  const on=pc?.online===true&&pc?.local_coder===true;
+  const on=(pc?.role==='local_inference'||pc?.online===true)&&pc?.local_coder===true;
   button.classList.toggle('pc-on',on);
   button.setAttribute('aria-pressed',on?'true':'false');
   const dot=qs('#pcModeDot');if(dot)dot.className='dot '+(on?'good':'bad');
   const label=qs('#pcModeLabel');if(label)label.textContent=on?'Mode PC : vert':'Mode PC : rouge';
-  button.title=on?'Connexion PC et autorisation locale détectées ; exécution IPC et Ollama à confirmer par une preuve de travail.':('Mode PC arrêté'+(pc?.local_coder_reason?' : '+pc.local_coder_reason:pc?.online===false?' : Companion hors ligne':''));
+  button.title=on?'PC disponible, exécution IPC et Ollama à confirmer par une preuve de travail.':('Mode PC arrêté'+(pc?.local_coder_reason?' : '+pc.local_coder_reason:pc?.online===false?' : Companion hors ligne':''));
 }
 async function refreshPcMode(){
   try{const d=await jfetch('/api/gen2/autonomy/activity');renderPcMode(d?.pc_executor)}catch{renderPcMode(null)}
@@ -1483,6 +1483,7 @@ function activityMarkup(a){
   const mode=a.survival?.active===true?'⚡ Mode survie : elle décide tout. Un message de vous dans le chat la ramène.':c.reason==='NEW_RELEASE_AWAITING_OWNER_LAUNCH'&&c.paused?'⏸ Release terminée : cliquer sur Lancer MAX2':c.paused&&(c.reason==='predeploy-release-safety'||/^release-/.test(String(c.source||'')))?'⏸ Pause de mise en production : levée automatiquement après les vérifications'+(c.max_remembered?', puis MAX reprend':''):c.paused?'⏸ En pause'+(c.reason?' ('+c.reason+')':''):c.max_autonomy?'⚡ MAX2 local (progression et autorisation à vérifier)':'Autonomie supervisée (chaque plan attend ta validation)';
   let h=activitySection('Mode',
     '<div><b>'+esc(mode)+'</b></div>'
+    +(a.max2?'<div class="act-kv"><strong>Modèles locaux uniquement</strong> · '+(a.max2.runtime_enabled?'moteur configuré':'moteur désactivé')+' · '+(a.max2.package_enabled?'préparation du code soumise au mandat':'préparation du code désactivée')+'</div>':'')
     +'<div class="act-kv">Garde-fou de progression : <b>'+esc(wd.status||'—')+'</b>'+(wd.tripped?' · <span class="act-bad">bloqué après '+esc(wd.consecutive_stalls??'?')+' cycles sans progrès</span>':'')+'</div>'
     +'<div class="act-kv">Dernier cycle : '+esc(wd.last_tick_at?activityTime(Date.parse(wd.last_tick_at)):'—')+' · dernière étape : '+esc(wd.last_advanced_at?activityTime(Date.parse(wd.last_advanced_at)):'aucune mesurée')+' · dernière livraison : '+esc(wd.last_delivered_at?activityTime(Date.parse(wd.last_delivered_at)):'aucune')+'</div>'
     +(wd.status==='LEASE_BUSY'
@@ -1491,8 +1492,9 @@ function activityMarkup(a){
         :'<div class="act-kv">Le bail est pris, mais aucune étape n’a été écrite. Les travaux en file ne sont pas encore partis.</div>')
       :(wd.last_block_reason?'<div class="act-kv">Raison du blocage : '+esc(wd.last_block_reason)+'</div>':''))
     +'<div class="act-kv">Compteurs MAX : '+esc(wc.jobs_created??'—')+' créés · '+esc(wc.jobs_completed??'—')+' terminés · '+esc(wc.blocked_ticks??'—')+' cycles bloqués</div>'
-    +'<div class="act-kv">PC exécuteur : '+(pc?(pc.online?'en ligne':'hors ligne'):'—')
-      +(pc?.local_coder?' · codeur local prêt':(pc?.local_coder_reason?' · codeur local arrêté ('+esc(pc.local_coder_reason)+')':''))+'</div>'
+    +(a.max2?'<div class="act-kv">'+(a.max2.local_ready?'PC disponible pour une demande locale.':'PC indisponible pour le modèle local. '+esc(pc?.local_coder_reason||'Vérification en attente.'))+'</div>':
+      '<div class="act-kv">PC exécuteur : '+(pc?(pc.online?'en ligne':'hors ligne'):'—')
+      +(pc?.local_coder?' · codeur local prêt':(pc?.local_coder_reason?' · codeur local arrêté ('+esc(pc.local_coder_reason)+')':''))+'</div>')
     +(c.launch_approved_sha?'<div class="act-kv">Version autorisée : '+esc(String(c.launch_approved_sha).slice(0,12))+'</div>':''));
   const by=a.counts?.by_status||{};
   const jobsKnown=Array.isArray(a.jobs),fmtN=v=>{const n=finiteMetric(v);return n===null?'—':String(n)};
@@ -1517,9 +1519,10 @@ function activityMarkup(a){
   const queuedSlot=(a.scheduler_slot?.reserved===true&&a.scheduler_slot.status==='QUEUED')
     ?'<div class="act-kv">Créneau MAX réservé par <strong>'+esc(a.scheduler_slot.roadmap_id||a.scheduler_slot.mission_id)
       +'</strong> (QUEUED), mais aucune exécution n’a commencé. La prochaine mission attend la reprise de ce cycle ; ne pas créer une deuxième exécution.</div>':'';
+  if(executing[0]?.max2_stage)h+=activitySection('Étape de MAX2','<div class="act-kv" role="status">'+esc(executing[0].status_text)+'</div>');
   h+=activitySection('Missions — En cours ('+executing.length+'/1) · À venir ('+fmtN(a.counts?.waiting)+')',
     '<div class="act-kv">'+Object.entries(by).map(([k,v])=>esc(k)+' : '+esc(v)).join(' · ')+'</div>'+queuedSlot
-    +'<div class="act-queue-columns" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px"><div><strong>En cours ('+executing.length+'/1)</strong>'+(executing.length?'': '<div class="muted">Aucune mission en exécution</div>')+executing.map(j=>'<div class="act-kv">'+esc(j.roadmap_id||j.id)+' · '+esc(j.status)+'</div>').join('')+'</div><div><details class="act-waiting-passive"><summary><strong>À venir ('+fmtN(a.counts?.waiting)+')</strong></summary><div class="muted">File passive : aucun appel IA, aucun jeton, aucun retry.</div>'+awaiting.map(j=>'<div class="act-kv">'+esc(j.roadmap_id||j.id)+' · '+esc(j.status)+'</div>').join('')+'</details>'+passiveRoadmapPanel+'</div></div>'
+    +'<div class="act-queue-columns" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:12px"><div><strong>En cours ('+executing.length+'/1)</strong>'+(executing.length?'': '<div class="muted">Aucune mission en exécution</div>')+executing.map(j=>'<div class="act-kv">'+esc(j.roadmap_id||j.id)+' · '+esc(j.status)+'</div>').join('')+'</div><div><details class="act-waiting-passive"><summary><strong>À venir ('+fmtN(a.counts?.waiting)+')</strong></summary><div class="muted">File passive : aucun appel IA, aucun jeton, aucun retry.</div>'+awaiting.map(j=>'<div class="act-kv">'+esc(j.roadmap_id||j.id)+' · '+esc(j.status)+'</div>').join('')+'</details>'+passiveRoadmapPanel+'</div></div>'
     +(!jobsKnown?'<div class="muted">Historique d’activité non chargé.</div>':!a.jobs.length?'<div class="muted">Aucune activité récente observée.</div>':'')+(a.jobs||[]).filter(j=>j.queue_state!=='WAITING').slice(0,12).map(j=>{
       const steps=(j.pipeline||[]).map(s=>'<span class="act-step act-'+esc(s.state)+'" title="'+esc(s.label)+'">'+(s.state==='done'?'✓':s.state==='current'?'▶':s.state==='blocked'?'✕':'·')+' '+esc(s.label)+'</span>').join('');
       return '<details class="act-job"'+(['TEACHER_APPROVED','CLAIMED','APPLIED','TESTING','WAITING_TEACHER','PLANNING'].includes(j.status)?' open':'')+'><summary><b>'+esc(j.roadmap_id||j.id)+'</b> · '+esc(j.queue_state==='WAITING'?'EN ATTENTE'+(j.priority_penalty>0?' · priorité réduite':''):j.status)+' · <span class="muted">'+esc(j.origin)+' · màj '+esc(activityTime(j.updated_at))+'</span></summary>'
@@ -1543,7 +1546,7 @@ function activityMarkup(a){
   h+=activitySection('MEL WORK (missions payées)',(a.work_cycles||[]).map(w=>'<div class="act-ev"><span class="muted">'+esc(String(w.at||'').slice(0,16).replace('T',' '))+' UTC</span> <b>'+esc(w.status||w.state)+'</b>'+(w.mission?' · '+esc(w.mission):'')+(w.submission?' · remise : '+esc(w.submission):'')+'</div>').join('')||'<div class="muted">Aucun cycle enregistré.</div>');
   return h+'<div class="muted act-foot">Lu dans la D1 de production à '+esc(activityTime(Date.parse(a.observed_at)))+' · actualisation automatique toutes les 15 s.</div>';
 }
-let activityTimer=null;
+let activityTimer=null,activityRequest=0;
 function renderActivityPanel(panel,activity){
   // Start collapsed on a fresh panel, but preserve a deliberate user expansion
   // across 15-second polling. This affects presentation only, never D1/QUEUED.
@@ -1561,8 +1564,35 @@ function renderActivityPanel(panel,activity){
 }
 async function showActivity(panel){
   if(!panel)return;if(!panel.innerHTML.trim()||/Chargement/.test(panel.textContent))panel.textContent='Chargement de l’activité…';
-  try{const d=await jfetch('/api/gen2/autonomy/activity');renderPcMode(d?.pc_executor);renderActivityPanel(panel,d)}catch(e){panel.textContent='Activité indisponible : '+e.message}
-  clearInterval(activityTimer);activityTimer=setInterval(()=>{const open=[qs('#desktopActivityPanel'),qs('#mobileActivityPanel')].some(x=>x&&!x.hidden);if(!open){clearInterval(activityTimer);return}if(!document.hidden)jfetch('/api/gen2/autonomy/activity').then(d=>{renderPcMode(d?.pc_executor);renderActivityPanel(panel,d)}).catch(()=>{})},15000);
+  const generation=++activityRequest;
+  clearInterval(activityTimer);
+  const panels=()=>[!qs('#desktopActivityPanel')?.hidden&&qs('#desktopActivityBody'),qs('#mobileActivityPanel')].filter(p=>p&&!p.hidden);
+  // This panel retries on its own cadence. Stacking the generic GET retries
+  // can show several minutes of stale progress and re-order late responses.
+  let busy=false;
+  async function refreshActivity(){
+    if(busy)return;
+    busy=true;
+    try{
+      const d=await fetchJsonWithTimeout('/api/gen2/autonomy/activity',{},12000);
+      if(generation!==activityRequest)return;
+      if(!d?.ok)throw Error('ACTIVITY_UNAVAILABLE');
+      for(const panel of panels()){renderPcMode(d?.pc_executor);renderActivityPanel(panel,d)}
+    }catch{
+      if(generation!==activityRequest)return;
+      renderPcMode(null);
+      for(const target of panels()){
+        if(!target.querySelector('.act-sec'))target.textContent='Activité indisponible. Nouvelle tentative dans 15 secondes.';
+        else if(!target.querySelector('.act-stale'))target.insertAdjacentHTML('afterbegin','<div class="act-stale act-bad" role="status">Actualisation impossible. Dernier état connu affiché.</div>');
+      }
+    }finally{busy=false}
+  }
+  await refreshActivity();
+  if(generation!==activityRequest)return;
+  activityTimer=setInterval(()=>{
+    if(!panels().length){clearInterval(activityTimer);return;}
+    if(!document.hidden)void refreshActivity();
+  },15000);
 }
 const mobilePause=qs('#mobilePauseAutonomy'),mobileStart=qs('#mobileStartCycle'),mobileActivity=qs('#mobileActivityAutonomy');
 
