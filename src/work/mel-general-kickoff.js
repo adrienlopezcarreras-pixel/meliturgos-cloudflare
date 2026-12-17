@@ -20,7 +20,8 @@ export function isSubstantialMelTask(text) {
 // text-only writing DAG that can never invoke the requested tools.
 export function requiresOperationalMelWork(text) {
   const source = String(text || '').trim();
-  if (source.length < 120 || source.length > MAX_PROMPT) return false;
+  if (!source || source.length > MAX_PROMPT) return false;
+  if (source.length < 120 && !/\b(?:powershell|pwsh)\b/i.test(source)) return false;
   const normalized = normalize(source);
   if (!START_VERBS.test(normalized.slice(0, 400))
       && !/^(?:utilise|lance|cherche|inspecte|controle|modifie|deploie|teste|verifie|telecharge)\b/.test(normalized)) return false;
