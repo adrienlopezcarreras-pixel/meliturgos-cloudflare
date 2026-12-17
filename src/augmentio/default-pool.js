@@ -1,4 +1,5 @@
 import { withStoredZeroCostProofs } from './zero-cost-proof-store.js';
+import { requiresLocalInference } from './inference-policy.js';
 import { ProviderPool } from './provider-pool.js';
 import { createWorkersAIAdapter } from './workers-ai-adapter.js';
 import { ZERO_EURO_POLICY } from './zero-euro-governor.js';
@@ -46,7 +47,7 @@ class RuntimeProviderPool extends ProviderPool {
 
   async refreshHealth() {
     const generation = ++this.#generation;
-    if (this.#env?.DB?.prepare && this.#bindings.length) {
+    if (!requiresLocalInference(this.#env) && this.#env?.DB?.prepare && this.#bindings.length) {
       const current = await withStoredZeroCostProofs(this.#env);
       if (generation !== this.#generation) return this;
       for (const { adapter, adapterId, modelId } of this.#bindings) {
@@ -58,6 +59,7 @@ class RuntimeProviderPool extends ProviderPool {
 }
 
 export function createDefaultAugmentioPool(env, { registry = standardRegistry } = {}) {
+  if (requiresLocalInference(env)) return new ProviderPool();
   const bindings = [];
   const adapters = registry.list()
     .filter((model) => model.enabled !== false)

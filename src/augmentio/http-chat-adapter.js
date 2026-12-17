@@ -1,4 +1,5 @@
 import { ProviderAdapter } from './provider-adapter.js';
+import { requiresLocalInference, assertRemoteInferenceAllowed } from './inference-policy.js';
 
 function cleanUrl(value, { credentialsConfigured = false } = {}) {
   const url = new URL(String(value || ''));
@@ -84,10 +85,11 @@ export function createGeminiChatAdapter({
     concurrency,
     authRequired:true,
     terms:'Google Gemini Developer API adapter using generateContent. Free-tier use remains quota-limited.',
-    healthCheck:async()=>secret?'UNKNOWN':'UNAVAILABLE',
+    healthCheck:async()=>!requiresLocalInference(env)&&secret?'UNKNOWN':'UNAVAILABLE',
     quotaSnapshot:async()=>({known:false,source:'google-gemini-free-tier'}),
     invoke:async({input,context={},signal}={})=>{
       if(signal?.aborted) throw Object.assign(new Error('PROVIDER_ABORTED'),{code:'PROVIDER_ABORTED'});
+      assertRemoteInferenceAllowed(env,context);
       if(!secret) throw Object.assign(new Error('GEMINI_API_KEY_REQUIRED'),{code:'GEMINI_API_KEY_REQUIRED',status:503});
       const target='https://generativelanguage.googleapis.com/v1beta/models/'
         +encodeURIComponent(model)+':generateContent';
@@ -108,6 +110,7 @@ export function createGeminiChatAdapter({
       });
       if(!response.ok) throw Object.assign(new Error('GEMINI_PROVIDER_ERROR'),{code:'GEMINI_PROVIDER_ERROR',status:response.status});
       const body=await response.json();
+      assertRemoteInferenceAllowed(env,context);
       const text=extractGeminiText(body);
       if(!text) throw Object.assign(new Error('GEMINI_EMPTY_RESPONSE'),{code:'GEMINI_EMPTY_RESPONSE',status:502});
       return {
@@ -152,12 +155,13 @@ export function createHttpChatAdapter({
     authRequired:Boolean(secretEnv),
     terms:'Provider-neutral HTTP chat adapter. No provider-specific behavior is assumed.',
     healthCheck:async()=>{
-      if(secretEnv && !secret) return 'UNAVAILABLE';
+      if(requiresLocalInference(env) || (secretEnv && !secret)) return 'UNAVAILABLE';
       return 'UNKNOWN';
     },
     quotaSnapshot:async()=>({known:false,source:'provider-neutral-http'}),
     invoke:async({input,context={},signal}={})=>{
       if(signal?.aborted) throw Object.assign(new Error('PROVIDER_ABORTED'),{code:'PROVIDER_ABORTED'});
+      assertRemoteInferenceAllowed(env,context);
       if(secretEnv && !secret) throw Object.assign(new Error('HTTP_CHAT_SECRET_REQUIRED'),{code:'HTTP_CHAT_SECRET_REQUIRED',status:503});
       const response=await fetchImpl(target,{
         method:'POST',
@@ -177,6 +181,7 @@ export function createHttpChatAdapter({
       });
       if(!response.ok) throw Object.assign(new Error('HTTP_CHAT_PROVIDER_ERROR'),{code:'HTTP_CHAT_PROVIDER_ERROR',status:response.status});
       const body=await response.json();
+      assertRemoteInferenceAllowed(env,context);
       const text=extractText(body);
       if(typeof text!=='string'||!text.trim()) throw Object.assign(new Error('HTTP_CHAT_EMPTY_RESPONSE'),{code:'HTTP_CHAT_EMPTY_RESPONSE',status:502});
       return {

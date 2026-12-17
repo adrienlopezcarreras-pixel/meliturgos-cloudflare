@@ -1,4 +1,5 @@
 import { preferTopModels } from '../models/ModelRegistry.js';
+import { assertRemoteInferenceAllowed } from '../augmentio/inference-policy.js';
 import { COUNCIL_CRITIQUE_MAX_TOKENS, COUNCIL_SYNTHESIS_MAX_TOKENS } from './council-inference-policy.js';
 import { createDefaultAugmentioPool } from '../augmentio/default-pool.js';
 import { ZeroEuroGovernor } from '../augmentio/zero-euro-governor.js';
@@ -332,6 +333,7 @@ async function synthesizeWithFallback({ eligible, goal, context, report, governo
 
 export async function runAugmentioStateOfPlay({ env, goal, context = {}, minResponses = 2, capability = 'GENERAL', pool, signal } = {}) {
   signal?.throwIfAborted();
+  assertRemoteInferenceAllowed(env, context);
   // One shared deadline includes fallback attempts and MEL synthesis. A timeout
   // stops scheduling new calls; it does not claim to cancel provider compute.
   const configuredBudget = Number(env?.MEL_COUNCIL_REVIEW_BUDGET_MS ?? COUNCIL_REVIEW_MAX_MS);

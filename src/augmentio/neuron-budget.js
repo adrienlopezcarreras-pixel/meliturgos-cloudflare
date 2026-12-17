@@ -6,6 +6,7 @@
 // Text the owner's PC can answer is not metered. The PC does not replace MEL.
 
 import { pcCanHandle } from '../models/pc-neuron-policy.js';
+import { requiresLocalInference, denyRemoteInference } from './inference-policy.js';
 import {admitTrackedLegacyCall,closeTrackedLegacyCall} from './neuron-cutover.js';
 import {workersAiRuntimeZeroCostProvenance} from './workers-ai-zero-cost-proof.js';
 import {ZeroEuroGovernor} from './zero-euro-governor.js';
@@ -158,6 +159,25 @@ async function answerOnPc(env, inputs) {
 
 export function withNeuronBudget(env, { now = () => Date.now(), background = false, localRun = answerOnPc, trackedCutoverSha = null, untrackedAdmission = null } = {}) {
   const ai = env?.AI;
+  if (requiresLocalInference(env)) {
+    // Drop both cloud handles before consulting the local queue. A missing
+    // database, pre-existing meter or failed PC must never restore a raw AI.
+    const localEnv = { ...env, AI:undefined, MEL_CLOUD_AI:undefined };
+    if (!ai) return localEnv;
+    const run = async (model, inputs = {}, options) => {
+      options?.signal?.throwIfAborted();
+      if (!pcCanHandle(model, inputs)) denyRemoteInference();
+      const result = await localRun(localEnv, inputs);
+      options?.signal?.throwIfAborted();
+      if (result?.local === false || (result?.provider && result.provider !== 'local-pc')
+        || typeof result?.response !== 'string' || !result.response.trim()) {
+        const code = 'LOCAL_MODEL_UNAVAILABLE';
+        throw Object.assign(new Error(code), { code, status:503 });
+      }
+      return { ...result, local:true, provider:'local-pc' };
+    };
+    return { ...localEnv, AI:{ __melLocalPc:true, run } };
+  }
   if (!ai || ai.__melNeuronBudget || !env?.DB) return env;
   const db = env.DB;
   const dayCap = Number(env.MEL_AI_DAILY_NEURON_CAP) > 0 ? Number(env.MEL_AI_DAILY_NEURON_CAP) : DEFAULT_DAILY_NEURON_CAP;
