@@ -169,7 +169,7 @@ export function buildLocalTeacherMessages(job){
   // Preserve the original job contract when re-verifying a stored receipt
   // after publication of its plan. Approval never grants a new scope.
   const contract=reviewedLocalContract(job);
-  if(!contract)return null;
+  if(!contract||r.spec.roadmap_id!==job.optional_context.roadmap_id)return null;
   try{
    reviewed=normalizeMax2LocalFocus(r.spec.local_focus,{allowedPaths:[...contract.code_paths,...contract.test_paths],
     inspectedPaths:files,candidateSha:r.target_sha}).ranges;
