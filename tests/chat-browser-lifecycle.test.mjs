@@ -102,3 +102,26 @@ test('three tabs keep their own thread on reload and when one tab resumes a diff
   assert.throws(()=>select(pages[0],'untrusted/id'),/INVALID_CONVERSATION_ID/);
   assert.equal(select(pages[0]),threads[0]);
 });
+
+test('only starting the next turn invalidates a saved-view read, adding to the queue leaves the active turn alone', async () => {
+  const { onRequestGet:fullPage } = await import('../src/pages/full-interface-v2.js');
+  const vm = await import('node:vm');
+  const html = await (await fullPage()).text();
+  const start = html.indexOf('async function sendChat(');
+  const end = html.indexOf('async function executeChatTurn(',start);
+  assert.ok(start>0 && end>start);
+  const active = {};
+  const context = vm.createContext({
+    chatActiveController:active, chatPendingTurns:[], pendingChatFiles:[], chatViewVersion:17,
+    qs:()=>({}),renderPendingChatFiles(){},chatQueueStatus(){},melChatRole:'code',
+    AbortController,executeChatTurn:async()=>{},melCodeLastRequest:'',melCodeContinue:null,
+  });
+  vm.runInContext(html.slice(start,end),context);
+  await vm.runInContext("sendChat('queued')",context);
+  assert.equal(context.chatViewVersion,17);
+  assert.equal(context.chatActiveController,active);
+  const item=context.chatPendingTurns.shift();
+  context.chatActiveController=null;
+  await context.sendChat(item.text,item.source,item.role);
+  assert.equal(context.chatViewVersion,18);
+});

@@ -57,8 +57,11 @@ test('normal MEL surface remains available and loads the external canonical cont
   assert.match(NORMAL_RUNTIME_SOURCE, /full\.addEventListener\('click'/);
   assert.match(NORMAL_RUNTIME_SOURCE, /themeTrigger\.addEventListener\('click'/);
   assert.match(NORMAL_RUNTIME_SOURCE, /send\.addEventListener\('click'/);
-  assert.match(NORMAL_RUNTIME_SOURCE, /let conversationId=stableId\('mel\.conversation'\)/);
-  assert.match(NORMAL_RUNTIME_SOURCE, /conversationId=String\(d\.conversation\.id\);localStorage\.setItem\('mel\.conversation',conversationId\)/);
+  assert.match(NORMAL_RUNTIME_SOURCE, /let conversationId=melTabConversation\(\)\.id/);
+  assert.match(NORMAL_RUNTIME_SOURCE, /conversationId=melTabConversation\(String\(d\.conversation\.id\)\)\.id/);
+  assert.match(NORMAL_RUNTIME_SOURCE, /sessionStorage\.setItem\(key, id\)/);
+  assert.doesNotMatch(NORMAL_RUNTIME_SOURCE, /localStorage\.setItem\('mel\.conversation'/);
+  assert.match(NORMAL_RUNTIME_SOURCE, /const deviceId=stableId\('mel\.device'\)/);
 });
 
 test('Professor uses one canonical functional owner without response-time patch stacking', async () => {

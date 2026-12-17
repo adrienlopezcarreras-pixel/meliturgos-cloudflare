@@ -681,7 +681,6 @@ let chatActiveController=null;
 const chatPendingTurns=[];
 function chatQueueStatus(){const el=qs('#chatPendingCount');if(el)el.textContent=chatPendingTurns.length?chatPendingTurns.length+' message(s) en attente.':'';const after=qs('#chatSendAfter');if(after)after.disabled=!chatActiveController}
 async function sendChat(overrideText=null,source='text',queuedRole=null){
-  chatViewVersion++;
   if(chatActiveController){
     const input=qs('#chatInput');
     const value=String(overrideText??input.value??'').trim();
@@ -691,6 +690,7 @@ async function sendChat(overrideText=null,source='text',queuedRole=null){
     qs('#chatStatus').textContent='Message ajouté à la file ; envoyé à la fin de la réponse en cours.';
     return null;
   }
+  chatViewVersion++;
   const controller=new AbortController();chatActiveController=controller;chatQueueStatus();
   if(qs('#melCodeContinue'))qs('#melCodeContinue').disabled=true;
   qs('#chatInterrupt').disabled=false;
