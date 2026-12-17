@@ -42,7 +42,7 @@ export function melReceiptNotice(data) {
 
 // Le délai initial couvre le contexte et le premier texte. Seul un fragment
 // utile ou une étape PC confirmée réarme ensuite le délai d’inactivité.
-async function melChatFetch(payload, { firstByteMs = 120000, idleMs = 105000, signal = null, onProgress = null, view = null } = {}) {
+async function melChatFetch(payload, { firstByteMs = 120000, idleMs = 105000, signal = null, onProgress = null, inlineProgress = false, view = null } = {}) {
   function serverCode(value) {
     return typeof value==='string' && /^[A-Z][A-Z0-9_]{0,89}$/.test(value) ? value : 'STREAM_FAILED';
   }
@@ -143,10 +143,11 @@ async function melChatFetch(payload, { firstByteMs = 120000, idleMs = 105000, si
   };
   // Live panel: what MEL is doing right now (steps and tools), like an agent's progress view.
   const progress = new Map();
+  let firstTextSeen = false;
   let liveBox = null;
   const renderLive = () => {
     // [GPT] Code-mode window owns live progress; keep the chat bubble light.
-    if (typeof onProgress === 'function') return;
+    if (typeof onProgress === 'function' && !inlineProgress) return;
     if (!bubble) return;
     if (!liveBox) { liveBox = document.createElement('div'); liveBox.className = 'mel-live'; bubble.insertBefore(liveBox, bubble.firstChild); }
     liveBox.textContent = '';
@@ -203,7 +204,13 @@ async function melChatFetch(payload, { firstByteMs = 120000, idleMs = 105000, si
           }
         } else if (event.type === 'delta') {
           if (typeof event.text !== 'string') continue;
-          if (event.text.trim()) bump();
+          if (event.text.trim()) {
+            bump();
+            if (!firstTextSeen && typeof onProgress === 'function') {
+              firstTextSeen = true;
+              try { onProgress({id:'response-start',label:'Réponse en cours de rédaction',status:'running',source:'server'}); } catch {}
+            }
+          }
           text += event.text;
           textBox.textContent = text;
           if (log) log.scrollTop = log.scrollHeight;

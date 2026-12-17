@@ -45,6 +45,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1797509578471
   },
   {
+    "id": "codex-chat-work-live-panels-20261217",
+    "source": "codex",
+    "domain": "browser-runtime",
+    "task": "Suivre la réponse, le travail durable et l’objectif de chaque fil.",
+    "input": "Deux onglets travaillent sur des plans différents. Un cycle se termine avec plusieurs pages de livrables et des lectures antérieures peuvent encore aboutir.",
+    "before": "La fenêtre cachait les états reçus et le plan pouvait être celui d’un autre fil. Un cycle déclaré terminé interrompait la lecture dès la première page.",
+    "after": "Identifier le fil et la révision du plan côté serveur, ignorer les retours périmés et lire toutes les pages avant de clore le suivi. Distinguer réponse, bilan des outils, mission MAX et plan manuel.",
+    "rationale": "Une réponse reçue ne prouve ni la réussite de chaque outil, ni la livraison de toutes les sections. La reprise en lecture ne doit relancer aucune action.",
+    "tests": [
+      "tests/professor-live-activity.test.mjs",
+      "tests/professor-objective-isolation.test.mjs"
+    ],
+    "tags": [
+      "work",
+      "professor",
+      "chat",
+      "concurrency"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797530789132
+  },
+  {
     "id": "codex-stream-first-answer-idle-20261217",
     "source": "codex",
     "domain": "chat",
