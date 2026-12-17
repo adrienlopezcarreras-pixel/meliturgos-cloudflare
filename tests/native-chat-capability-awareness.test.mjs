@@ -304,3 +304,160 @@ test('deterministic receipts distinguish queued, failed, successful and absent e
   assert.equal(deterministicToolReceipts([{capability:'echo',status:'SUCCEEDED',result:{value:1}}]).status,200);
   assert.equal(deterministicToolReceipts([]),null);
 });
+
+test('native chat preserves completed receipts when all configured inference attempts fail', async () => {
+  const {handleNativeChat} = await import('../src/api/native-chat.js');
+  const env = {AI:{async run() {
+    throw Object.assign(new Error('FIXTURE_PROVIDER_DOWN'),{code:'FIXTURE_PROVIDER_DOWN'});
+  }}};
+  const request = new Request('https://mel.test/api/chat',{
+    method:'POST', headers:{'content-type':'application/json'},
+    body:JSON.stringify({text:'Utilise la compétence echo', capability:{id:'echo',input:{value:'RECEIPT_AFTER_AI_FAILURE'}},
+      use_companion_compute:false, conversation_id:'failed-inference-receipt'}),
+  });
+  const response = await handleNativeChat(request,env,{authorized:true});
+  const payload = await response.json();
+  assert.equal(response.status,200,JSON.stringify(payload));
+  assert.equal(payload.response_mode,'capability-receipt');
+  assert.equal(payload.ok,true);
+  assert.equal(payload.analysis_available,false);
+  assert.equal(payload.analysis_error,'CHAT_INFERENCE_FAILED');
+  assert.equal(payload.tool_results.length,1);
+  assert.equal(payload.tool_results[0].status,'SUCCEEDED');
+  assert.match(payload.text,/RECEIPT_AFTER_AI_FAILURE/);
+  assert.match(payload.text,/synthèse IA est indisponible/);
+});
+
+test('voice inference failure preserves both success and failure receipts without disguising ordinary chat errors', async () => {
+  const {handleNativeChat} = await import('../src/api/native-chat.js');
+  const env = {AI:{async run() {
+    throw Object.assign(new Error('FIXTURE_PROVIDER_DOWN'),{code:'FIXTURE_PROVIDER_DOWN'});
+  }}};
+  const voice = {input_source:'voice-browser-recognition',voice_reply:true};
+  const send = async (body) => {
+    const response = await handleNativeChat(new Request('https://mel.test/api/chat',{
+      method:'POST', headers:{'content-type':'application/json'},
+      body:JSON.stringify({...body,use_companion_compute:false}),
+    }),env,{authorized:true});
+    return {status:response.status,payload:await response.json()};
+  };
+  const success = await send({...voice,text:'Utilise la compétence echo',
+    capability:{id:'echo',input:{value:'VOICE_RECEIPT_FIXTURE'}}});
+  assert.equal(success.status,200,JSON.stringify(success.payload));
+  assert.equal(success.payload.analysis_error,'VOICE_CHAT_TIMEOUT');
+  assert.equal(success.payload.analysis_available,false);
+  assert.equal(success.payload.tool_results[0].status,'SUCCEEDED');
+  assert.match(success.payload.text,/VOICE_RECEIPT_FIXTURE/);
+  const failure = await send({...voice,text:'Test de validation',
+    capability:{id:'echo',input:{wrong:'bad'}}});
+  assert.equal(failure.status,502,JSON.stringify(failure.payload));
+  assert.equal(failure.payload.ok,false);
+  assert.equal(failure.payload.tool_results[0].status,'FAILED');
+  assert.equal(failure.payload.analysis_available,false);
+  const ordinaryVoice = await send({...voice,text:'Bonjour'});
+  assert.equal(ordinaryVoice.status,504);
+  assert.equal(ordinaryVoice.payload.code,'VOICE_CHAT_TIMEOUT');
+  const ordinaryText = await send({text:'Bonjour'});
+  assert.equal(ordinaryText.status,503);
+  assert.equal(ordinaryText.payload.code,'CHAT_INFERENCE_FAILED');
+});
+
+test('a bus acknowledgement does not certify completion or copy private records into the transcript', () => {
+  for (const status of ['PENDING','ACCEPTED','QUEUED','RUNNING','PROCESSING','IN_PROGRESS']) {
+    const receipt = deterministicToolReceipts([{ capability:'tasks.create', status:'SUCCEEDED', result:{ status } }]);
+    assert.equal(receipt.status,202);
+    assert.equal(receipt.ok,false);
+    assert.doesNotMatch(receipt.text,/exécutée et vérifiée/);
+  }
+  for (const result of [{ok:false},{status:'REJECTED'},{status:'FAILED'},{status:'CANCELLED'}]) {
+    const receipt = deterministicToolReceipts([{ capability:'echo', status:'SUCCEEDED', result }]);
+    assert.equal(receipt.status,502);
+    assert.equal(receipt.ok,false);
+  }
+  for (const capability of ['gmail.messages.search','drive.files.create','media.video.generate','web.images.search','memory.read']) {
+    const receipt = deterministicToolReceipts([{ capability, status:'SUCCEEDED', result:{ text:'SECRET_FIXTURE',has_more:true } }]);
+    assert.doesNotMatch(receipt.text,/SECRET_FIXTURE/);
+    assert.match(receipt.text,/Résultats partiels/);
+  }
+  const failure = deterministicToolReceipts([{ capability:'drive.files.create', status:'FAILED',
+    error:'https://test.invalid/SECRET_FIXTURE', action_may_have_run:true }]);
+  assert.match(failure.text,/ne pas relancer sans vérifier/);
+  assert.doesNotMatch(failure.text,/SECRET_FIXTURE/);
+});
+
+test('one executed tool and one archived result survive inference loss through the streamed API', async t => {
+  const { handleNativeChat } = await import('../src/api/native-chat.js');
+  const { withChatProgress } = await import('../src/api/chat-progress.js');
+  const { sqliteD1 } = await import('./helpers/sqlite-d1.mjs');
+  const { migrate } = await import('../src/persistence/migrations.js');
+  const { createConversationService } = await import('../src/conversations/conversation-service.js');
+  const DB = sqliteD1();
+  t.after(() => DB.close());
+  await migrate(DB);
+  const env = { DB, MELITURGOS_USER:'owner', AI:{ run:async () => { throw Object.assign(Error('offline'),{code:'MODEL_OFFLINE'}); } } };
+  const id = 'receipt-test';
+  const ask = async capability => {
+    const request = new Request('https://mel.test/api/chat',{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({ text:'Utilise la compétence echo', stream:true, conversation_id:id, capability, use_companion_compute:false })});
+    const response = await withChatProgress(request,env,{authorized:true},handleNativeChat);
+    return (await response.text()).trim().split('\n').map(line=>JSON.parse(line));
+  };
+  const events = await ask({id:'echo',input:{value:'RESULT_FIXTURE'}});
+  assert.equal(events.filter(e=>e.type==='progress' && e.tool==='echo' && e.status==='running').length,1);
+  assert.equal(events.filter(e=>e.type==='done').length,1);
+  const end = events.find(e=>e.type==='done');
+  assert.equal(end.archived,true);
+  assert.equal(end.result.analysis_available,false);
+  assert.equal(end.result.tool_results[0].status,'SUCCEEDED');
+  const messages = await createConversationService(env).getMessages(id);
+  assert.deepEqual(messages.map(m=>m.role),['user','assistant']);
+  assert.match(messages[1].content,/RESULT_FIXTURE/);
+  assert.equal(messages[1].provenance,'native-chat:capability-receipt');
+  const failure = await ask({id:'echo',input:{invalid:true}});
+  assert.equal(failure.some(e=>e.type==='done'),false);
+  assert.equal(failure.find(e=>e.type==='error')?.code,'CAPABILITY_EXECUTION_FAILED');
+  assert.match(failure.find(e=>e.type==='delta')?.text,/pas été exécutée/);
+});
+
+test('approval replay uses the observed result even with a healthy text model, and cannot authorize itself', async t=>{
+  const {handleNativeChat}=await import('../src/api/native-chat.js');
+  const {withChatProgress}=await import('../src/api/chat-progress.js');
+  let calls=0;
+  const env={AI:{async run(){calls++;return {response:'Unverified prose.'};}}};
+  const outgoing=t.mock.method(globalThis,'fetch',async()=>{throw Error('UNEXPECTED_NETWORK');});
+  const send=(capability,scope,stream=false,text='Test de validation')=>{
+    const headers={'content-type':'application/json'};
+    if(scope) headers['x-mel-approve-capability']=scope;
+    const req=new Request('https://mel.test/api/chat',{method:'POST',headers,
+      body:JSON.stringify({text,capability,stream,use_companion_compute:false,intent_context:{surface:'mel-full',approval_replay:true}})});
+    return stream ? withChatProgress(req,env,{authorized:true},handleNativeChat) : handleNativeChat(req,env,{authorized:true});
+  };
+  const failed={id:'echo',input:{wrong:'invalid'}};
+  const response=await send(failed,'echo');
+  const payload=await response.json();
+  assert.equal(response.status,502);
+  assert.equal(payload.response_mode,'capability-receipt');
+  assert.equal(payload.tool_results[0].status,'FAILED');
+  assert.equal(payload.analysis_error,undefined);
+  assert.doesNotMatch(payload.text,/Unverified prose|synthèse IA est indisponible/);
+  const successful=await send({id:'echo',input:{value:'CONFIRMED_FIXTURE'}},'echo');
+  assert.equal(successful.status,200);
+  assert.match((await successful.json()).text,/CONFIRMED_FIXTURE/);
+  const stream=await send(failed,'echo',true);
+  const events=(await stream.text()).trim().split('\n').map(line=>JSON.parse(line));
+  assert.equal(events.filter(e=>e.type==='progress'&&e.tool==='echo'&&e.status==='running').length,1);
+  assert.equal(events.filter(e=>e.type==='done').length,0);
+  assert.equal(events.at(-1).code,'CAPABILITY_EXECUTION_FAILED');
+  const protectedInput={id:'drive.files.create',input:{name:'example.txt',content:'test'}};
+  const denied=await send(protectedInput,protectedInput.id);
+  assert.equal((await denied.json()).tool_results[0].error,'PERMISSION_DENIED');
+  env.CAPABILITY_PERMISSIONS='google.drive.write';
+  for (const scope of [undefined,'echo']) {
+    const unapproved=await send(protectedInput,scope);
+    const gate=await unapproved.json();
+    assert.equal(gate.response_mode,'approval-required');
+    assert.equal(gate.approval_required.capability,protectedInput.id);
+  }
+  assert.equal(calls,0);
+  assert.equal(outgoing.mock.callCount(),0);
+});

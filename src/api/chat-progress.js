@@ -146,6 +146,19 @@ export async function withChatProgress(request, env, options, handler) {
         let data = {};
         try { data = await response.json(); } catch { data = {}; }
         if (!response.ok) {
+          // A verified failure is still a receipt. Preserve its visible
+          // warning before the terminal error so the browser cannot silently
+          // discard an uncertain write or offer an unqualified retry.
+          if (response.status === 502 && data?.ok === false && data.provider === 'mel'
+              && data.response_mode === 'capability-receipt' && data.model === 'deterministic-capability-receipt'
+              && Array.isArray(data.tool_results) && data.tool_results.length
+              && data.tool_results.every(row => row?.status === 'FAILED')
+              && typeof data.text === 'string' && data.text.trim()) {
+            send({ type:'start', model:data.model });
+            send({ type:'delta', text:data.text });
+            send({ type:'error', code:'CAPABILITY_EXECUTION_FAILED', status:response.status });
+            return;
+          }
           send({ type: 'error', code: String(data?.code || data?.error || ('HTTP ' + response.status)), status: response.status });
           return;
         }
