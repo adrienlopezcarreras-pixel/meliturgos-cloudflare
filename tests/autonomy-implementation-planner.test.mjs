@@ -797,7 +797,7 @@ test('local planning requires two distinct pinned local artifacts without reserv
  }
 });
 
-for(const [runtimePilot,focused] of [[false,false],[true,false],[true,true]])test('MAX2 LOCAL_ONLY '+(runtimePilot?'owner-fenced runtime':'candidate')+(focused?' exact focus':'')+' generates and publishes a bounded Bridge package using three durable local receipts, never cloud',async()=>{
+for(const [runtimePilot,focused,version] of [[false,false],[true,false],[true,true],[true,false,3],[true,false,4],[true,false,5]])test('MAX2 LOCAL_ONLY '+(version?'V'+version+' ':'')+(runtimePilot?'owner-fenced runtime':'candidate')+(focused?' exact focus':'')+' generates and publishes a bounded Bridge package using three durable local receipts, never cloud',async()=>{
  const db=sqliteD1();
  try{
   const {roadmapCodeContract,roadmapContractRevision}=await import('../src/roadmap/roadmap-code-contracts.js');
@@ -817,10 +817,11 @@ for(const [runtimePilot,focused] of [[false,false],[true,false],[true,true]])tes
     {path:codePath,startLine:101,endLine:101,excerptSha256:await planSha256(sourceLine)},
     {path:testPath,startLine:101,endLine:101,excerptSha256:await planSha256(testLine)}]}:null;
   const teacher=structuredClone(initial.result_json.teacher_bridge);
+  if(version)teacher.request.spec={...teacher.request.spec,local_planning_prompt_version:version};
   if(focused){teacher.request.spec={local_focus:localFocus};teacher.evidence.inspection_files=[codePath,testPath];}
   const job=await f.repository.update(initial.id,{goal:'[MEL-AUDIT-07] fix boolean and regression',
    optional_context:{roadmap_id:roadmap,roadmap_contract_revision:roadmapContractRevision(roadmap),priority:'P0'},
-   ...(focused?{result_json:{...initial.result_json,teacher_bridge:teacher}}:{})});
+   ...(focused||version?{result_json:{...initial.result_json,teacher_bridge:teacher}}:{})});
   const a={model:'local-a:1b',modelDigest:'d'.repeat(64),deviceId:'pc-1',outputLimit:512};
   const b={...a,model:'local-b:1b',modelDigest:'e'.repeat(64)};
   const modelSpecs=[a,b],implementationSpec=a;
@@ -863,6 +864,11 @@ for(const [runtimePilot,focused] of [[false,false],[true,false],[true,true]])tes
     assert.equal((await f.repository.get(job.id)).result_json.max2_local_journal.filter(x=>x.commandId===row.id).length,1);
     calls.push(payload.model);
     const isCoder=payload.messages[0].content.includes('PLAN APPROUVÉ:');
+    if(version&&!isCoder){
+     assert.deepEqual(payload.messages.map(m=>m.role),['system','user']);
+     assert.match(payload.messages[0].content,/CRITERES_DE_FIN/);
+     assert.equal(payload.temperature,0);
+    }
     if(focused){
      assert.ok(!payload.messages[0].content.includes('untouched padding')&&!payload.messages[0].content.includes('preserve hidden tail'));
      assert.ok(payload.messages[0].content.includes(isCoder?'EXTRAITS PARTIELS AUTORISÉS':'L101-L101'));
@@ -872,6 +878,11 @@ for(const [runtimePilot,focused] of [[false,false],[true,false],[true,true]])tes
       ...(focused?[{path:testPath,find:'actual(),true',replace:'actual(),false'}]:
        [{path:testPath,find:'',replace:'import test from "node:test"; import assert from "node:assert/strict"; import { candidateRuntime as actual } from "../'+codePath+'"; test("fixture regression",()=>assert.equal(actual(),false));'}])
      ],tests:['test']}):
+     version?(payload.model===a.model?'{}':JSON.stringify({
+      DECISION:'IMPLEMENT',FICHIERS:codePath+', '+testPath,CHANGEMENTS:'Correct boolean return',
+      REUTILISATION:'Keep candidateRuntime',TESTS:'Check false return',RISQUES:'Caller assumes true',
+      ROLLBACK:'Restore previous return value',CRITERES_DE_FIN:'Boolean regression passes',LIVE_CHECKS:''
+     })):
      'DECISION: IMPLEMENT\nFICHIERS: '+codePath+', '+testPath+'\nCHANGEMENTS: correction minimale\nREUTILISATION: conserver le runtime\nTESTS: node --test\nRISQUES: régression\nROLLBACK: revert\nCRITERES_DE_FIN: CI verte';
     const result={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',ollama_cloud_disabled:true,
      model:payload.model,model_digest:payload.model_digest,text}]};
@@ -912,6 +923,19 @@ for(const [runtimePilot,focused] of [[false,false],[true,false],[true,true]])tes
   const terminal=await f.repository.get(job.id),p=terminal.result_json.implementation_proposal;
   assert.deepEqual(p.providers_attempted,[]);assert.equal(p.models_attempted.length,2);
   assert.equal(p.max2_receipt_proof.executionPolicy,'LOCAL_ONLY');
+  if(version){
+   assert.equal(p.selected.model,b.model);
+   assert.match(p.selected.text,/^DECISION: IMPLEMENT\n/);
+   const id=p.max2_receipt_proof.receipts[1].commandId;
+   const raw=await db.prepare('SELECT result_json FROM computer_commands WHERE id=?').bind(id).first();
+   assert.equal(await planSha256(raw.result_json),p.max2_receipt_proof.receipts[1].resultDigest);
+   assert.equal(JSON.parse(JSON.parse(raw.result_json).outputs[0].text).ROLLBACK,'Restore previous return value');
+   // Even harmless whitespace is a change to the original receipt.
+   const update='UPDATE computer_commands SET result_json=? WHERE id=?';
+   await db.prepare(update).bind(raw.result_json+' ',id).run();
+   assert.equal((await verifyMax2BridgeAuthorization(db,terminal)).code,'MAX2_LOCAL_PLANNING_RECEIPT_INVALID');
+   await db.prepare(update).bind(raw.result_json,id).run();
+  }
   if(focused){
    assert.deepEqual(p.max2_local_focus,localFocus);
    assert.equal(terminal.files_json.find(x=>x.path===codePath).content,sourceFiles[codePath].replace('return true;','return false;'));
@@ -1234,5 +1258,5 @@ test('local planner V2 bounds the requested output without rebinding legacy rece
   assert.deepEqual(k,before);
  }
  assert.equal(createMax2LocalPlanningMessages(job,legacy,code)[0].content,previous);
- assert.throws(()=>createMax2LocalPlanningMessages(job,{...legacy,request:{spec:{local_planning_prompt_version:5}}},code),{code:'MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID'});
+ assert.throws(()=>createMax2LocalPlanningMessages(job,{...legacy,request:{spec:{local_planning_prompt_version:6}}},code),{code:'MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID'});
 });

@@ -183,6 +183,7 @@ test('canonical scheduler with real disposable SQLite queues exactly one local T
   assert.equal(stored.plan_json.max2_execution_policy,'LOCAL_ONLY');
   assert.equal(stored.result_json.teacher_bridge.request.target_sha,sha);
   assert.equal(stored.result_json.teacher_bridge.request.spec.code_generation_allowed,false);
+  assert.equal(stored.result_json.teacher_bridge.request.spec.local_planning_prompt_version,5);
   assert.equal(stored.result_json.implementation_proposal,undefined);
   assert.ok(reads>0);
   const previousReads=reads;

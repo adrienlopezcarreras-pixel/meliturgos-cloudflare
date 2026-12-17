@@ -96,7 +96,7 @@ export async function readMax2LocalCommandClaimFence({env,row,plan,now=Date.now(
   const op=await createMax2LocalOperation({jobId:g.jobId,nodeId:record.nodeId,candidateSha:g.candidateSha,
    ownerControlVersion:g.ownerControlVersion,phase,policy:'LOCAL_ONLY',jobRevision:raw.updated_at,
    workerSha:g.workerSha,teacherRequestId:g.teacherRequestId,deviceId:spec.deviceId,model:spec.model,
-   modelDigest:spec.modelDigest,inputs:{messages:p.messages,max_tokens:p.max_tokens}});
+   modelDigest:spec.modelDigest,inputs:{messages:p.messages,max_tokens:p.max_tokens,...(p.schema_mode!==undefined?{schema_mode:p.schema_mode}:{})}});
   if(op.operationId!==record.operationId||op.requestDigest!==requestDigest)return reject();
   if((await db.prepare(SINGLE_FLIGHT_AUTONOMY_JOB_SQL).first())?.id!==g.jobId||
      !await verifyMax2AutonomyLeaseFence({db,owner:record.leaseOwner,now}))return reject();

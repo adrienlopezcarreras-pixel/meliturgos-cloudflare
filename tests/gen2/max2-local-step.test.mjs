@@ -402,3 +402,20 @@ test('v2 claim accepts ordinary PC load but retains Companion overload and resou
  const check=(patch={})=>evaluateQueuedOptionalComputeClaim({plan,device:{halted:0,metadata:{...metadata,local_compute_telemetry:{...metadata.local_compute_telemetry,...patch}}},now});
  assert.equal(check().ok,true);assert.equal(check({cpu_percent:69.9}).ok,true);assert.equal(check({cpu_percent:70}).code,'LOCAL_AI_PC_CPU_BUSY');assert.equal(check({free_ram_mb:1024}).ok,false);assert.equal(check({active_jobs:1}).ok,false);
 });
+
+test('schema mode binds operation identity and rejects tampering',()=>fixture(async({args,run,dispatches,operation})=>{
+ const scoped={...inputs,schema_mode:'implement-v1'};
+ const op=await createMax2LocalOperation({...args,inputs:scoped});
+ assert.notEqual(op.requestDigest,operation.requestDigest);
+ assert.notEqual(op.operationId,operation.operationId);
+ await assert.rejects(createMax2LocalOperation({...args,inputs:{...inputs,schema_mode:'unknown'}}));
+ await assert.rejects(createMax2LocalOperation({...args,phase:'IMPLEMENT',inputs:scoped}));
+ assert.equal((await run({operation:op,inputs})).code,'MAX2_LOCAL_OPERATION_MISMATCH');
+ assert.equal(dispatches(),0);
+}));
+test('structured planning refuses older engine before dispatch',()=>fixture(async({args,run,dispatches})=>{
+ const scoped={...inputs,schema_mode:'implement-v1'};
+ const operation=await createMax2LocalOperation({...args,inputs:scoped});
+ assert.equal((await run({operation,inputs:scoped})).code,'MAX2_LOCAL_COMPUTE_WAIT');
+ assert.equal(dispatches(),0);
+}));

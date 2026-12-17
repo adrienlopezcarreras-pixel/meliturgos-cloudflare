@@ -2383,6 +2383,7 @@ function Send-Heartbeat {
     local_only_ollama_contract = 'v1'
     local_only_model_digest_contract = 'v1'
     max2_observed_cpu_guard_contract = 'v2'
+    max2_structured_plan_contract = 'v1'
     engine_heartbeat_at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     windows_session_id = [int][System.Diagnostics.Process]::GetCurrentProcess().SessionId
     windows_interactive = (-not $Headless -and [Environment]::UserInteractive)
@@ -4576,13 +4577,24 @@ function Perform-SovereigntyAi([string]$operation,$payload,[string]$commandId=""
       $contextTokens = switch ($profile) { "light" { 1024 } "balanced" { 2048 } default { 4096 } }
       $idleRetention = switch ($profile) { "light" { "0s" } "balanced" { "20s" } default { "60s" } }
       $timeout = switch ($profile) { "light" { 35 } "balanced" { 60 } default { 80 } }
+      $max2Format = @{}
+      if ($null -ne $payload.PSObject.Properties['schema_mode']) {
+        if ([string]$payload.schema_mode -cne 'implement-v1' -or -not $pinnedDigest -or -not $strictLocal -or $profile -cne 'light') { throw 'MAX2_STRUCTURED_PLAN_MODE_INVALID' }
+        $keys = @('DECISION','FICHIERS','CHANGEMENTS','REUTILISATION','TESTS','RISQUES','ROLLBACK','CRITERES_DE_FIN','LIVE_CHECKS')
+        $props = @{}
+        foreach ($key in $keys) { $props[$key] = @{type='string'}; if ($key -notin @('DECISION','FICHIERS','LIVE_CHECKS')) { $props[$key].maxLength=48 } }
+        $props.DECISION.enum=@('IMPLEMENT'); $props.LIVE_CHECKS.enum=@('')
+        $max2Format = @{type='object';properties=$props;required=$keys;additionalProperties=$false}
+      }
       $body = @{
         model=[string]$state.model
         messages=$messages
         stream=$false
         keep_alive=$idleRetention
         options=@{ temperature=$temperature; num_predict=$maxTokens; num_thread=$threads; num_ctx=$contextTokens; num_gpu=$gpuLayers }
-      } | ConvertTo-Json -Depth 10 -Compress
+      }
+      if ($max2Format.Count -gt 0) { $body.format=$max2Format }
+      $body=$body | ConvertTo-Json -Depth 10 -Compress
       # The owner may have revoked consent while we prepared the request.
       if ((Get-LocalComputeProfile) -ne $profile) { throw "LOCAL_COMPUTE_PROFILE_CHANGED" }
       if ((Get-LocalGpuConsent) -ne $gpuConsent) { throw "LOCAL_GPU_CONSENT_CHANGED" }
