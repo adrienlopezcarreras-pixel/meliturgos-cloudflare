@@ -225,6 +225,7 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 
 - `codex-council-review-needs-unchanged-file-context-20261105` — fournir les petits fichiers complets au SHA exact pour vérifier le code inchangé autour du diff; contexte borné, omissions explicites et lectures parallèles; étiqueter POST_CHANGE_HEAD pour ne pas réappliquer le diff au snapshot ni déduire un conflit de la présence au HEAD, sans modifier le quorum; fournir les faits syntaxiques du module exact et les imports inchangés aux synthèses multi-lots, sans les confondre avec des résultats de tests.
 
+- `codex-work-stop-and-long-graph-receipt-20261217` — propager l’arrêt après Teacher et conserver les preuves des missions longues, y compris au-delà de cent étapes.
 - `codex-temporal-audit-normalizes-serialized-milliseconds-20261105` — préserver la valeur temporelle des millisecondes numériques sérialisées, les seuils et les frontières; paquet préparé testé localement, livraison de mission encore requise.
 
 - `codex-prepared-missions-isolate-full-file-regressions-20261106` — isoler les régressions des paquets indépendants; refuser les snapshots concurrents incompatibles et pré-tester leur application successive, sans perdre les tests existants; un snapshot dont les octets cibles sont déjà dans HEAD suit le nouveau contenu sans rejouer les anciens octets. Preuve locale, publication et missions suivantes encore requises.

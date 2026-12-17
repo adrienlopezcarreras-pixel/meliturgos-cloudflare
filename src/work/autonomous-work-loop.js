@@ -1,4 +1,4 @@
-import { WORK_DAG_STATUS, WORK_NODE_STATUS } from './work-dag.js';
+import { appendWorkAudit, WORK_DAG_STATUS, WORK_NODE_STATUS } from './work-dag.js';
 
 function requireChannel(channel) {
   if (!channel || typeof channel.publishRequest !== 'function' || typeof channel.getReply !== 'function') {
@@ -64,7 +64,7 @@ export class AutonomousWorkLoop {
 
     let current = dag;
     for (const node of waiting) {
-      this.assertActive();
+      await this.assertActive();
       const request = node.teacher_request;
       if (!request?.request_id) {
         throw Object.assign(new Error('WORK_TEACHER_REQUEST_REQUIRED'), { code: 'WORK_TEACHER_REQUEST_REQUIRED' });
@@ -76,14 +76,14 @@ export class AutonomousWorkLoop {
         candidate_branch: current.candidate_branch,
         candidate_sha: current.candidate_sha,
       });
-      this.assertActive();
+      await this.assertActive();
       const reply = await this.teacherChannel.getReply(request.request_id);
-      this.assertActive();
+      await this.assertActive();
       if (!reply) continue;
       if (String(reply.request_id || '') !== request.request_id) {
         throw Object.assign(new Error('TEACHER_REPLY_REQUEST_MISMATCH'), { code: 'TEACHER_REPLY_REQUEST_MISMATCH' });
       }
-      current = await this.runner.submitTeacherReply(node.id, reply);
+      current = await this.runner.submitTeacherReply(node.id, reply, { assertActive: this.assertActive });
       return { dag: current, progressed: true };
     }
     return { dag: current, progressed: false };
@@ -94,7 +94,7 @@ export class AutonomousWorkLoop {
     if (!dag) throw Object.assign(new Error('WORK_DAG_NOT_FOUND'), { code: 'WORK_DAG_NOT_FOUND' });
 
     for (let cycle = 0; cycle < this.maxCycles; cycle += 1) {
-      this.assertActive();
+      await this.assertActive();
       dag = await this.runner.run(dag, { assertActive: this.assertActive });
       if (dag.status === WORK_DAG_STATUS.COMPLETED || dag.status === WORK_DAG_STATUS.BLOCKED) return dag;
       if (dag.status === WORK_DAG_STATUS.WAITING) {
@@ -106,15 +106,13 @@ export class AutonomousWorkLoop {
       }
     }
 
+    await this.assertActive();
     const latest = await this.store.load();
+    await this.assertActive();
     if (latest) {
-      // Work DAG persistence sanitizes arrays to at most 100 entries. Keep the
-      // newest audit evidence so the cycle-limit marker itself cannot be
-      // truncated away on long Teacher chains.
-      latest.audit = [
-        ...(latest.audit || []).slice(-99),
-        { event: 'AUTONOMOUS_WORK_LOOP_CYCLE_LIMIT', at: Date.now(), max_cycles: this.maxCycles },
-      ];
+      latest.audit = appendWorkAudit(latest, {
+        event: 'AUTONOMOUS_WORK_LOOP_CYCLE_LIMIT', at: Date.now(), max_cycles: this.maxCycles,
+      });
       return this.store.save(latest);
     }
     return dag;
