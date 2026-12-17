@@ -75,6 +75,7 @@
     "tests/mini-ota-select-preflight.test.mjs",
     "tests/mini-ota-upgrade-plan.test.mjs",
     "tests/mini-partition-python-fixtures.test.mjs",
+    "tests/test_mel_mini_full_backup_planner.py",
     "tests/mini-triad-protocol-contract.test.mjs",
     "tests/mini-triad-protocol-stress.cpp",
     "tests/write-android-maintenance-scripts.mjs",

@@ -18,6 +18,8 @@ def inspect(data: bytes):
     for pos in range(0, len(data), ENTRY_SIZE):
         entry = data[pos:pos + ENTRY_SIZE]
         if entry == b"\xff" * ENTRY_SIZE:
+            if any(byte != 0xff for byte in data[pos + ENTRY_SIZE:]):
+                raise ValueError("PARTITION_TABLE_TRAILING_DATA")
             break
         if entry[:2] == MD5_MAGIC:
             if entry[2:16] not in (bytes(14), b"\xff" * 14) or entry[16:32] != hashlib.md5(data[:pos]).digest():

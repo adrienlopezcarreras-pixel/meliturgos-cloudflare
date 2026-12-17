@@ -1950,6 +1950,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1793366400000
   },
   {
+    "id": "codex-mini-offline-recovery-proof-20261217",
+    "source": "codex",
+    "domain": "embedded-recovery",
+    "task": "Contrôler les archives et les preuves de restauration d’une carte ESP32-S3 avant installation.",
+    "input": "Des images, une table de partitions, des journaux de démarrage et des rapports de lecture USB peuvent provenir de sessions différentes.",
+    "before": "Valider un démarrage en mélangeant les événements de plusieurs sessions ou accepter un rapport de récupération sans relire ses données.",
+    "after": "Contrôler chaque empreinte, les bornes et les terminateurs de partitions, la puce, la succession des événements de démarrage et les relectures des zones protégées. Maintenir les verrous physiques et les autorisations séparés.",
+    "rationale": "Un exercice hors ligne ou une vérification de la partition inactive ne démontre ni le démarrage effectif ni la capacité de restaurer la carte sur place.",
+    "tests": [
+      "tests/test_mel_mini_full_backup_planner.py",
+      "tests/mini-partition-python-fixtures.test.mjs"
+    ],
+    "tags": [
+      "mini",
+      "ota",
+      "rollback",
+      "evidence"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797516613438
+  },
+  {
     "id": "claude-roadmap-contract-must-allow-verified-existing-20261030",
     "domain": "roadmap",
     "task": "Clore une mission de feuille de route dont l'objectif est déjà atteint.",
