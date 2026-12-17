@@ -56,9 +56,38 @@ export function regressionAnchors(source,{all=false}={}){
  return rows.sort((a,b)=>a.startLine-b.startLine);
 }
 
+// V6 only. The objective may refine a generic boundary, never replace a
+// concrete test requested in the approved plan. Do not put free text into
+// generated code. The only candidates below come from the reviewed syntax.
+export function boundaryObjective(goal,plan){
+ if(typeof goal!=='string'||goal.length>1000||/[\r\n]/.test(goal)||
+    !/^TESTS:[ \t]*(?:cas limite|edge case|boundary case)[.!]?[ \t]*$/im.test(plan))return null;
+ return goal;
+}
+function secondsRestriction(fn,expr,goal){
+ if(!goal||!/(?:toutes les secondes (?:sont (?:admises|autorisées|acceptées)|doivent)|(?:all|every) seconds? (?:must|are allowed))/i.test(goal)||
+    /\b(?:sauf|except|hors|unless|pas|not|jamais)\b/i.test(goal)||fn.async||fn.generator||
+    fn.params[0]?.type!=='Identifier'||expr.type!=='LogicalExpression'||expr.operator!=='&&')return false;
+ const terms=[expr];
+ let matches=0;
+ while(terms.length){
+  const node=terms.pop();
+  if(node.type==='LogicalExpression'){
+   if(node.operator!=='&&')return false;
+   terms.push(node.left,node.right);
+   continue;
+  }
+  const call=node.left,member=call?.callee;
+  if(node.type==='BinaryExpression'&&node.operator==='==='&&node.right.value===0&&
+     call?.type==='CallExpression'&&!call.arguments.length&&member.type==='MemberExpression'&&!member.computed&&
+     member.object.type==='Identifier'&&member.object.name===fn.params[0].name&&member.property.name==='getUTCSeconds')matches++;
+ }
+ return matches===1;
+}
+
 // Only a complete, unambiguous implementation body can supply a target.
 // Never source an identifier or a proposed edit from an earlier model reply.
-export function reviewedReturn(visible,plan){
+export function reviewedReturn(visible,plan,boundary){
  if(!Array.isArray(visible)||visible.length!==2)return null;
  const source=visible[0]?.content;
  if(typeof source!=='string'||source.length>1900)return null;
@@ -79,18 +108,19 @@ export function reviewedReturn(visible,plan){
  if(body.body.length!==1||candidate.type!=='ReturnStatement'||!candidate.argument)return null;
  const text=source.slice(candidate.start,candidate.end);
  if(text.length>180||!/^return[ \t]+[^\r\n]+;$/.test(text)||source.indexOf(text)!==source.lastIndexOf(text))return null;
- const input=decl?.type==='FunctionDeclaration'&&decl.params.length===1?
-  midMinuteInput(visible[1]?.content,decl.id?.name,plan):null;
- return {find:text,input};
+ const single=decl?.type==='FunctionDeclaration'&&decl.params.length===1;
+ const allSeconds=single&&secondsRestriction(decl,candidate.argument,boundary);
+ const input=single?midMinuteInput(visible[1]?.content,decl.id?.name,plan,allSeconds?boundary:null):null;
+ return {find:text,input,...(allSeconds&&input?{allSeconds:true}:{})};
 }
 
 // For an explicit mid-minute check, vary only the seconds of a positive
 // example already shown by Teacher. No date, expected value or test code is
 // imported from a previous response. Unsupported examples get no suggestion.
-function midMinuteInput(test,name,plan){
+function midMinuteInput(test,name,plan,boundary){
  if(!name||typeof test!=='string'||test.length>1900||typeof plan!=='string')return null;
- const scenario=plan.match(/^TESTS:[^\r\n]*/im)?.[0];
- if(!scenario||!/\b(?:milieu (?:de la |d['’]une )?minute|mid-minute|middle of (?:the |a )?minute)\b/i.test(scenario))return null;
+ const scenario=boundary||plan.match(/^TESTS:[^\r\n]*/im)?.[0];
+ if(!scenario||(!boundary&&!/\b(?:milieu (?:de la |d['’]une )?minute|mid-minute|middle of (?:the |a )?minute)\b/i.test(scenario)))return null;
  const clocks=[...scenario.matchAll(/\b(\d{1,2})[ \t]*(?:h[ \t]*(\d{2})?|:(\d{2}))\b/gi)];
  const minutes=[...scenario.matchAll(/\bminute[ \t]+(\d{1,2})\b/gi)];
  if(clocks.length>1||minutes.length>1||/\d:\d{2}:\d/.test(scenario))return null;
@@ -123,7 +153,7 @@ function midMinuteInput(test,name,plan){
 // A hint, never a generated assertion or a replacement for the validator.
 // Use only a complete, small named function and an adjacent, literal example
 // in the reviewed text. Guessing identifiers from partial lines is unsafe.
-export function suggestRegressionInput(visible,plan){
+export function suggestRegressionInput(visible,plan,boundary){
  if(visible.length!==2||!plan||visible.some(f=>f.content.length>1900))return null;
  const [source,test]=visible.map(f=>f.content);
  let statements,checks;
@@ -150,7 +180,7 @@ export function suggestRegressionInput(visible,plan){
  if(!spec)return null;
  const [a,b]=call.arguments;
  const integer=n=>n?.type==='Literal'&&Number.isSafeInteger(n.value)&&Math.abs(n.value)<1000000;
- let args,edge=false,lastPart=false;
+ let args,edge=false,lastPart=false,divisor=false;
  if(!b){
   const split=ret.argument.type==='MemberExpression'?ret.argument.object:null;
   const separator=split?.arguments?.[0]?.value;
@@ -158,7 +188,8 @@ export function suggestRegressionInput(visible,plan){
   if(a.type==='Literal'&&typeof a.value==='string'&&split?.type==='CallExpression'&&
     split.callee.type==='MemberExpression'&&split.callee.object.name===fn.params[0].name&&
     !split.callee.computed&&split.callee.property.name==='split'&&split.arguments.length===1&&
-    typeof separator==='string'&&/^[.:,/_-]$/.test(separator)&&/\b(?:derni(?:er|ère)|last)\b/i.test(plan)){
+    typeof separator==='string'&&/^[.:,/_-]$/.test(separator)&&
+    /\b(?:derni(?:er|ère)|last)\b/i.test(boundary||plan)){
    // Two delimiters distinguish the second part from the last one.
    args="'"+['a','b','c'].join(separator)+"'";
    lastPart=true;
@@ -170,7 +201,12 @@ export function suggestRegressionInput(visible,plan){
    edge=true;
   }
   else if(a.type==='Literal'&&typeof a.value==='string'&&/^[a-zA-Z]{1,16}$/.test(a.value)&&
-      /majuscule|uppercase/i.test(spec))args="' "+a.value.toUpperCase()+" '";
+      (/majuscule|uppercase/i.test(spec)||(boundary&&/\b(?:minuscules?|lowercase)\b/i.test(boundary)&&
+       !/majuscule|uppercase|conserver la casse|case.sensitive/i.test(boundary)&&
+       ret.argument.type==='CallExpression'&&!ret.argument.arguments.length&&
+       ret.argument.callee.type==='MemberExpression'&&!ret.argument.callee.computed&&
+       ret.argument.callee.object.name===fn.params[0].name&&ret.argument.callee.property.name==='trim')))
+   args="' "+a.value.toUpperCase()+" '";
  }else if(a.type==='Literal'&&a.value===null&&integer(b)&&/\b(?:zéro|zero|0)\b/i.test(spec)){
   args='0,'+b.value;
  }else if(a.type==='ArrayExpression'&&a.elements.length<=6&&a.elements.every(integer)&&integer(b)&&
@@ -179,6 +215,17 @@ export function suggestRegressionInput(visible,plan){
  }else if(a.type==='Literal'&&b.type==='Literal'&&typeof a.value==='boolean'&&typeof b.value==='boolean'){
   args=a.value+','+!b.value;
  }else if(integer(a)&&integer(b)){
+  const expr=ret.argument;
+  if(boundary&&expr.type==='BinaryExpression'&&expr.left.name===fn.params[0].name&&expr.right.name===fn.params[1].name){
+   if(['>','<','>=','<='].includes(expr.operator)&&
+      /(?:supérieur|inférieur|greater|less) (?:ou égal|or equal)/i.test(boundary))args=b.value+','+b.value;
+   if(expr.operator==='/'&&/\bdivis/i.test(boundary)&&
+      [...boundary.matchAll(/\b([A-Za-z_]\w*)\s+(?:vaut|est|is)\s+(?:0|z[eé]ro)\b/gi)].some(m=>m[1]===expr.right.name)){
+    args=a.value+',0';
+    divisor=true;
+    edge=true;
+   }
+  }
   // A requested boundary wins over a broad adjective like "positive".
   if(/\b(?:par|by)\s+(?:zéro|zero|0)\b/i.test(spec)){
    args=a.value+',0';
@@ -193,7 +240,7 @@ export function suggestRegressionInput(visible,plan){
  let suggested;
  try{suggested=canonical(parse(input,options).body[0].expression);}catch{return null;}
  if(checks.some(s=>comparisonInput(s.expression)===suggested))return null;
- return {find,input,...(edge?{edge:true}:{}),...(lastPart?{lastPart:true}:{})};
+ return {find,input,...(edge?{edge:true}:{}),...(lastPart?{lastPart:true}:{}),...(divisor?{divisor:true}:{})};
 }
 
 // A message, a function object or an expression made only of constants

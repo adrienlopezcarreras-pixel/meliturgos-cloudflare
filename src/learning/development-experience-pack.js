@@ -1595,6 +1595,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792800000000
   },
   {
+    "id": "codex-max2-reviewed-goal-boundary-20261217",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Aider le modèle à choisir une entrée qui expose le défaut lorsque le test proposé reste générique.",
+    "input": "Le plan indique seulement un cas limite. La demande précise une borne inclusive, un dénominateur nul ou une contrainte temporelle.",
+    "before": "Une proposition pouvait réutiliser une entrée existante ou conserver le défaut dans la fonction modifiée.",
+    "after": "Vérifier la structure du calcul, les noms des paramètres et les exemples relus avant de suggérer une entrée. Conserver les scénarios explicites, les limites du contexte et les contrôles des signatures et des assertions.",
+    "rationale": "La sortie attendue doit être déterminée et testée indépendamment. Comparer le programme initial et le correctif, y compris hors des exemples montrés.",
+    "tests": [
+      "node --test tests/gen2/max2-reviewed-boundaries.test.mjs tests/gen2/max2-roadmap-coder.test.mjs",
+      "Régressions locales sur la borne inclusive, la division par zéro et la minute UTC"
+    ],
+    "tags": [
+      "max2",
+      "local-only",
+      "regression",
+      "planning"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797539951798
+  },
+  {
     "id": "codex-max2-teacher-contract-cas-20261217",
     "source": "codex",
     "domain": "autonomous-development",
