@@ -389,6 +389,26 @@ const COST_SENSITIVE_CAPABILITIES = new Set([
   'drive.files.read',
 ]);
 
+// Some bounded inputs discover a real ID via a second capability. Approval
+// for the final read cannot authorize that discovery, or the reverse.
+const SAMPLE_COST_DEPENDENCIES = new Map([
+  ['conversation.get', 'conversation.list'],
+  ['conversation.messages.list', 'conversation.list'],
+  ['gmail.messages.read', 'gmail.messages.search'],
+  ['mail.messages.read', 'mail.messages.search'],
+  ['tasks.tasks.read', 'tasks.tasklists.read'],
+  ['files.read', 'files.list'],
+  ['drive.files.read', 'drive.files.list'],
+]);
+
+function costAllowed(id, sample, provenZeroCost) {
+  if (COST_SENSITIVE_CAPABILITIES.has(id) && !provenZeroCost.has(id)) return false;
+  // The self-state handler always invokes both reads, even with static input.
+  if (id === 'self.state') return provenZeroCost.has('code.integrity') && provenZeroCost.has('autonomy.status');
+  const dependency = SAMPLE_COST_DEPENDENCIES.get(id);
+  return !dependency || typeof sample !== 'function' || provenZeroCost.has(dependency);
+}
+
 // Recovery drills and standby preparation explicitly require owner approval in
 // their own input contracts. An unattended audit must not try to forge this.
 const OWNER_APPROVAL_SENSITIVE_CAPABILITIES = new Set([
@@ -443,25 +463,25 @@ const EXPLICIT_ONLY_AUDIT_CAPABILITIES = new Set([
 
 const STRICT_MUTATION = /(?:^|\.)(?:send|delete|write|create|dispatch|deploy|enqueue|pause|resume|tick|capture|update|drop|purge|reset)$/i;
 
-function autoExecutionBlockReason({ deep, record, sample, declared, costSensitive, costApproved, strict = false }) {
+function autoExecutionBlockReason({ deep, record, sample, declared, costApproved }) {
   if (!deep) return null;
   if (declared === 'STUB' || declared === 'NOT_IMPLEMENTED') return 'DECLARED_NON_EXECUTABLE';
   if (record?.enabled === false) return 'DISABLED';
   if (record?.risk !== 'LOW') return 'RISK_NOT_LOW';
   if (EXPLICIT_ONLY_AUDIT_CAPABILITIES.has(record?.id)) return 'REQUIRES_EXPLICIT_INVOCATION';
   if (record?.approval?.required === true || OWNER_APPROVAL_SENSITIVE_CAPABILITIES.has(record?.id)) return 'OWNER_APPROVAL_REQUIRED';
-  if ((strict || deep) && STRICT_MUTATION.test(String(record?.id || ''))) return 'STRICT_MUTATION_REFUSED';
+  if (STRICT_MUTATION.test(String(record?.id || ''))) return 'STRICT_MUTATION_REFUSED';
   const health = String(record?.health || '').toUpperCase();
   if (['UNAVAILABLE','OFFLINE','DISABLED','BLOCKED','DOWN','BROKEN','ERROR','FAILED','FAIL','UNHEALTHY'].includes(health)) return 'HEALTH_UNAVAILABLE';
   if (record?.health_refresh_verified === false) return 'HEALTH_REFRESH_UNVERIFIED';
-  if (costSensitive && !costApproved && !strict) return 'UNKNOWN_OR_EXTERNAL_COST';
+  if (!costApproved) return 'UNKNOWN_OR_EXTERNAL_COST';
   // Missing input is not a runnable smoke sample. Fabricating {} produced
   // IMAGE_INPUT_REQUIRED / VIDEO_INPUT_REQUIRED false runtime failures.
   if (sample === undefined) return 'NO_BOUNDED_SAMPLE';
   return null;
 }
 
-function strictVerdict(rows) {
+export function strictVerdict(rows) {
   const failed = rows.filter(row => row.truth_status === 'EXISTANT_MAIS_ECHEC_RUNTIME').map(row => row.id);
   const untested = rows.filter(row => row.truth_status === 'EXISTANT_NON_TESTE').map(row => row.id);
   return {
@@ -512,12 +532,12 @@ export async function auditRuntimeCapabilities(runtime, {
   // A durable caller supplies the canonical job-specific order. Filtering
   // the current registry would silently shift its numeric checkpoint whenever
   // capabilities are added/reordered between Worker deployments.
-  const orderedIds = Array.isArray(recordIds) && recordIds.length
+  const orderedIds = Array.isArray(recordIds)
     ? [...new Set(recordIds.map(value => String(value)))]
     : null;
   const byId = orderedIds ? new Map(allRecords.map(record => [String(record.id), record])) : null;
   const recordUniverse = orderedIds
-    ? orderedIds.map(id => byId.get(id)).filter(Boolean)
+    ? orderedIds.map(id => byId.get(id))
     : allRecords;
   const totalRecords = recordUniverse.length;
   const rangeStart = Math.max(0, Math.min(totalRecords, Number(startIndex) || 0));
@@ -525,7 +545,13 @@ export async function auditRuntimeCapabilities(runtime, {
   const rangeEnd = requestedMax == null
     ? totalRecords
     : Math.min(totalRecords, rangeStart + requestedMax);
+  // Old receipts retain their original positions even after a deployment
+  // removes an ID. A missing target in this batch invalidates the run.
   let records = recordUniverse.slice(rangeStart, rangeEnd);
+  if (records.some(record => !record)) {
+    const code = 'CAPABILITY_STRESS_REGISTRY_CHANGED';
+    throw Object.assign(new Error(code), { code });
+  }
   if (typeof runtime.bus.refreshHealth === 'function') {
     const healthDeadlineMs = Math.max(20, Math.min(60_000, Number(healthTimeoutMs) || 4_000));
     const healthConcurrency = 8;
@@ -533,8 +559,7 @@ export async function auditRuntimeCapabilities(runtime, {
     for (let offset = 0; offset < records.length; offset += healthConcurrency) {
       await Promise.all(records.slice(offset, offset + healthConcurrency).map(async (record, localIndex) => {
         const index = offset + localIndex;
-        const costSensitive = COST_SENSITIVE_CAPABILITIES.has(record.id);
-        if (costSensitive && !provenZeroCost.has(record.id)) {
+        if (!costAllowed(record.id, samples?.[record.id], provenZeroCost)) {
           refreshed[index] = { ...record, health_refresh_verified: null };
           return;
         }
@@ -595,16 +620,13 @@ export async function auditRuntimeCapabilities(runtime, {
     let sample = samples?.[record.id];
     const declared = declaredImplementationStatus(record);
     const declaredNonExecutable = declared === 'STUB' || declared === 'NOT_IMPLEMENTED';
-    const costSensitive = COST_SENSITIVE_CAPABILITIES.has(record.id);
-    const costApproved = !costSensitive || provenZeroCost.has(record.id);
+    const costApproved = costAllowed(record.id, sample, provenZeroCost);
     let blockedReason = autoExecutionBlockReason({
       deep,
       record,
       sample,
       declared,
-      costSensitive,
       costApproved,
-      strict,
     });
     if (deep && blockedReason == null && typeof sample === 'function') {
       try {
@@ -631,7 +653,7 @@ export async function auditRuntimeCapabilities(runtime, {
       && blockedReason == null
       && record.risk === 'LOW'
       && sample !== undefined
-      && (costApproved || strict);
+      && costApproved;
     if (executable) {
       const executionStartedAt = Date.now();
       try {

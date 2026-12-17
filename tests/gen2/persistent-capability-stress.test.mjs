@@ -681,3 +681,99 @@ test('scheduled continuation completes the existing job across bounded chunks wi
     db.close();
   }
 });
+
+test('removing a completed record never shifts the next six targets after restart', async t => {
+  const db = sqliteD1();
+  t.after(() => db.close());
+  const original = Array.from({ length:14 }, (_,i) => ({ ...echoRecord(), id:'finished-' + i }));
+  let current = original;
+  const bus = { list:() => current, contract:() => ({ valid:true }) };
+  const first = await startPersistentCapabilityStress({ bus, db });
+  assert.equal(first.progress.done, 6);
+  current = original.slice(2).reverse();
+  const next = await resumeActivePersistentCapabilityStress({ bus, db });
+  assert.deepEqual(next.report.capabilities.map(row => row.id), original.slice(0,12).map(row => row.id));
+  const result = await resumeActivePersistentCapabilityStress({ bus, db });
+  assert.equal(result.status, 'COMPLETE');
+  assert.equal(result.progress.total, 14);
+  assert.equal(result.report.contracts.inspected, 14);
+  assert.deepEqual(result.report.capabilities.map(row => row.id), original.map(row => row.id));
+});
+
+test('retrying a transient failure recalculates the strict verdict', async t => {
+  const db = sqliteD1();
+  t.after(() => db.close());
+  let n = 0;
+  const bus = { list:() => [echoRecord()], contract:() => ({ valid:true }), execute:async () => ({ ok:++n > 1 }) };
+  const first = await startPersistentCapabilityStress({ bus, db, strict:true });
+  assert.equal(first.progress.pass, 2);
+  assert.equal(first.report.ok, false);
+  const retry = await resumeActivePersistentCapabilityStress({ bus, db });
+  assert.equal(n, 2);
+  assert.equal(retry.status, 'COMPLETE');
+  assert.equal(retry.summary.strict_passed, true);
+  assert.equal(retry.report.ok, true);
+  assert.equal(retry.report.capabilities[0].retry_attempted, true);
+  assert.equal(retry.report.counts.EXISTANT_ET_TESTE, 1);
+});
+
+test('retry cannot certify a missing identity and keeps the failed first-pass receipt', async t => {
+  const db = sqliteD1();
+  t.after(() => db.close());
+  let visible = [echoRecord()];
+  const bus = { list:() => visible, contract:() => ({ valid:true }), execute:async () => ({ ok:false }) };
+  const start = await startPersistentCapabilityStress({ bus, db });
+  assert.equal(start.progress.pass, 2);
+  visible = [];
+  const result = await resumeActivePersistentCapabilityStress({ bus, db });
+  assert.equal(result.status, 'FAILED');
+  assert.equal(result.error, 'CAPABILITY_STRESS_REGISTRY_CHANGED');
+  assert.equal(result.report.capabilities[0].execution.ok, false);
+  assert.equal(result.progress.done, 0);
+});
+
+test('failure of a second target stays visible after one successful strict retry and a restart', async t => {
+  const db = sqliteD1();
+  t.after(() => db.close());
+  let records = [echoRecord(), { ...echoRecord(), id:'system.bindings' }];
+  const calls = [];
+  const bus = {
+    list: () => records, contract: () => ({ valid:true }),
+    execute: async id => { calls.push(id); return { ok:id === 'echo' && calls.length > 2 }; },
+  };
+  const start = await startPersistentCapabilityStress({ bus, db, strict:true });
+  assert.equal(start.progress.total, 2);
+  const retry = await resumeActivePersistentCapabilityStress({ bus, db });
+  assert.equal(retry.progress.done, 1);
+  records = records.slice(1);
+  const result = await resumeActivePersistentCapabilityStress({ bus, db });
+  assert.deepEqual(calls, ['echo', 'system.bindings', 'echo', 'system.bindings']);
+  assert.equal(result.status, 'COMPLETE_WITH_FAILURES');
+  assert.equal(result.summary.strict_passed, false);
+  assert.deepEqual(result.report.strict_verdict.failed, ['system.bindings']);
+});
+
+test('retry rejects altered identities, incomplete receipts and invalid cursors before execution', async t => {
+  for (const change of [
+    job => { job.summary.retry_ids = ['system.bindings']; },
+    job => { job.summary.retry_ids = []; },
+    job => { job.report.capabilities = []; },
+    job => { job.report.strict = false; },
+    job => { job.progress.done = job.progress.total; },
+    job => { job.progress.total++; },
+  ]) {
+    const db = sqliteD1();
+    t.after(() => db.close());
+    let calls = 0;
+    const bus = { list:() => [echoRecord(),{...echoRecord(),id:'system.bindings'}],
+      contract:() => ({valid:true}), execute:async id => { calls++; return {ok:id !== 'echo'}; } };
+    const job = await startPersistentCapabilityStress({ bus, db, strict:true });
+    assert.equal(job.progress.pass, 2);
+    change(job);
+    await new D1CapabilityStressStore(db).update(job.id, job);
+    const result = await resumeActivePersistentCapabilityStress({ bus, db });
+    assert.equal(result.status, 'FAILED');
+    assert.equal(result.error, 'CAPABILITY_STRESS_CHECKPOINT_IDENTITY_MISMATCH');
+    assert.equal(calls, 2);
+  }
+});

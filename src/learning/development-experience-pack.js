@@ -259,7 +259,32 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     validated: true,
     quality: 1,
     created_at: 1789580700000,
-  },  {
+  },
+  {
+    "id": "codex-stress-resume-frozen-targets-20261217",
+    "source": "codex",
+    "domain": "diagnostics",
+    "task": "Reprendre fidèlement un contrôle long après modification du registre.",
+    "input": "Une reprise peut rencontrer un ordre différent, des entrées retirées et des dépendances coûteuses derrière un échantillon de lecture.",
+    "before": "Compacter la liste avant de reprendre au curseur numérique et conserver le verdict initial après une nouvelle tentative.",
+    "after": "Figer les identifiants avant pagination, vérifier les reçus à la reprise puis recalculer le verdict sur les résultats réunis. Exiger une preuve de coût nul pour chaque dépendance facturable, même en mode strict.",
+    "rationale": "Un décalage d’indice peut omettre une cible. Ni la rigueur du test ni le succès d’une autre cible ne prouvent son exécution ou son coût.",
+    "tests": [
+      "tests/gen2/persistent-capability-stress.test.mjs",
+      "tests/gen2/offline-capability-stress.test.mjs",
+      "tests/capability-truth-audit.test.mjs"
+    ],
+    "tags": [
+      "audit",
+      "stress",
+      "checkpoint",
+      "budget"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797511571000
+  },
+  {
     id: 'bootstrap-detached-head-release-test-context-20260918',
     source: 'chatgpt-teacher',
     domain: 'deployment-governance',
