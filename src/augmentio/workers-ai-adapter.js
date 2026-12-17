@@ -1,3 +1,5 @@
+import { harmonyFinal, responsesText } from '../models/visible-output.js';
+export { harmonyFinal };
 import { ProviderAdapter } from './provider-adapter.js';
 
 function normalizeMessages(input, context = {}) {
@@ -10,15 +12,10 @@ function normalizeMessages(input, context = {}) {
 
 function extractText(result) {
   if (typeof result === 'string') return harmonyFinal(result);
-  // gpt-oss-120b answers in the Responses format (output_text / output[]).
-  const responses = Array.isArray(result?.output)
-    ? result.output.flatMap(item => (Array.isArray(item?.content) ? item.content : []))
-      .filter(part => part?.type === 'output_text' && typeof part.text === 'string').map(part => part.text).join('') || null
-    : null;
   // Some Workers AI models (llama-3.3-70b) return a JSON answer already
   // parsed; String(object) gave "[object Object]" and lost every proposal.
   // Prefer explicit visible output. An empty legacy response must not hide it.
-  for (const value of [result?.output_text, responses, result?.response, result?.text,
+  for (const value of [responsesText(result), result?.response, result?.text,
     result?.result?.response, result?.choices?.[0]?.message?.content]) {
     const text = value && typeof value === 'object' ? JSON.stringify(value) : value;
     if (typeof text !== 'string') continue;
@@ -26,31 +23,6 @@ function extractText(result) {
     if (final.trim()) return final;
   }
   return null;
-}
-
-// gpt-oss can leak its raw harmony channels ("<|channel|>analysis ...") into
-// the answer; the Mentor then rejected it as MENTOR_JSON_REQUIRED (25/10).
-// Keep only the final channel; an answer with no final channel is empty.
-export function harmonyFinal(text) {
-  if (!text.includes('<|channel|>')) return text;
-  // Protocol examples inside a complete JSON answer are data, not channels.
-  const jsonAnswer = text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1');
-  try { JSON.parse(jsonAnswer); return text; } catch { /* inspect transport framing */ }
-  // A final JSON answer may itself quote channel/termination markers. Try
-  // complete JSON bodies before the legacy plain-text extraction below.
-  const finals = [...text.matchAll(/<\|channel\|>final/g)];
-  for (const match of finals.reverse()) {
-    const start = text.indexOf('<|message|>', match.index);
-    const body = (start < 0 ? text.slice(match.index + match[0].length)
-      : text.slice(start + '<|message|>'.length))
-      .replace(/(?:<\|(end|return|call)\|>\s*)+$/, '').trim();
-    try { JSON.parse(body); return body; } catch { /* another marker may be quoted */ }
-  }
-  const marker = text.lastIndexOf('<|channel|>final');
-  if (marker < 0) return '';
-  const start = text.indexOf('<|message|>', marker);
-  const body = start < 0 ? text.slice(marker + '<|channel|>final'.length) : text.slice(start + '<|message|>'.length);
-  return body.replace(/<\|(end|return|call)\|>[\s\S]*$/, '').trim();
 }
 
 function boundedNumber(value, min, max) {

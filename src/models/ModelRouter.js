@@ -1,3 +1,4 @@
+import { responsesText } from './visible-output.js';
 import { ModelRegistry, standardRegistry } from './ModelRegistry.js';
 import { categorize, retryable } from './fallback.js';
 import { DomainError } from '../core/contracts.js';
@@ -18,7 +19,9 @@ export function classifyTask(text) {
 export function extractModelText(result) {
   if (typeof result === 'string') return result;
   const candidates = [
+    responsesText(result),
     result?.response,
+    result?.result?.response,
     result?.text,
     result?.message?.content,
     result?.choices?.[0]?.message?.content,
@@ -30,6 +33,7 @@ export function extractModelText(result) {
 export function extractFinishReason(result) {
   if (!result || typeof result === 'string') return null;
   const value = result.finish_reason
+    ?? result.incomplete_details?.reason
     ?? result.finishReason
     ?? result.stop_reason
     ?? result.stopReason

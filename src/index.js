@@ -1,3 +1,4 @@
+import { extractModelText as aiResultText, extractFinishReason as aiFinishReason, isTruncationFinishReason } from './models/ModelRouter.js';
 // Canonical core Worker handler. The retired root worker.js stays inert;
 // deployment/auth/UI wrappers delegate here without owning a second runtime.
 import { withChatProgress } from './api/chat-progress.js';
@@ -135,36 +136,8 @@ function apiError(error, fallback = 'INTERNAL_ERROR') {
   );
 }
 
-function aiResultText(result) {
-  if (typeof result === 'string') return result;
-  return result?.response
-    ?? result?.text
-    ?? result?.message?.content
-    ?? result?.choices?.[0]?.message?.content
-    ?? result?.choices?.[0]?.text
-    ?? '';
-}
-
-function aiFinishReason(result) {
-  if (!result || typeof result === 'string') return null;
-  const value = result.finish_reason
-    ?? result.finishReason
-    ?? result.stop_reason
-    ?? result.stopReason
-    ?? result.message?.finish_reason
-    ?? result.message?.finishReason
-    ?? result.choices?.[0]?.finish_reason
-    ?? result.choices?.[0]?.stop_reason
-    ?? null;
-  return value == null ? null : String(value).trim().toLowerCase();
-}
-
 function aiWasTruncated(result) {
-  if (result && typeof result === 'object' && (result.truncated === true || result.mel_response_incomplete === true)) return true;
-  const reason = aiFinishReason(result);
-  if (!reason) return false;
-  return ['length','max_tokens','max_token','max_output_tokens','token_limit','context_length','max_length'].includes(reason)
-    || /(?:max|token|length).*(?:limit|length|tokens?)/i.test(reason);
+  return result?.truncated === true || result?.mel_response_incomplete === true || isTruncationFinishReason(aiFinishReason(result));
 }
 
 function mergeContinuationResult(first, last, text, segments, incomplete) {
@@ -175,6 +148,8 @@ function mergeContinuationResult(first, last, text, segments, incomplete) {
     ...base,
     ...tail,
     response: text,
+    ...(base.output || tail.output || base.output_text || tail.output_text ? { output_text: text } : {}),
+    ...(base.incomplete_details ? { incomplete_details: tail.incomplete_details ?? null } : {}),
     finish_reason: aiFinishReason(last),
     mel_auto_continued: segments > 1,
     mel_continuation_segments: segments,

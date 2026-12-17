@@ -455,3 +455,87 @@ test('a question about seeing future development targets stays conversational in
  assert.equal(calls,1,'no action planner or development preclassification');assert.equal(events.at(-1).type,'done');
  assert.match(events.filter(e=>e.type==='delta').map(e=>e.text).join(''),/fichiers du dépôt/);
 });
+
+test('a silent open stream or private events cannot keep a question pending forever', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const calls = [];
+  let cancelled = false;
+  const env = { MEL_STREAM_START_TIMEOUT_MS: 5000, AI: { async run(model) {
+    calls.push(model);
+    if (calls.length > 1) return { output_text: 'Paris.' };
+    return new ReadableStream({
+      start(c) {
+        c.enqueue(new TextEncoder().encode('data: {"response":"  "}\n\ndata: {"type":"response.reasoning.delta","delta":"draft"}\n\n'));
+      },
+      cancel() { cancelled = true; },
+    });
+  } } };
+  const events = readNdjson(streamChatResponse({ env, messages: [{ role:'user', content:'Quelle est la capitale de la France ?' }] }));
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(5001);
+  const rows = await events;
+  assert.equal(cancelled, true);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(rows.filter(e => e.type === 'delta').map(e => e.text), ['Paris.']);
+  assert.equal(rows.at(-1).fallbacks[0].reason, 'STREAM_START_TIMEOUT');
+});
+
+test('idle timeout preserves partial text without splicing a second answer', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  let calls = 0;
+  const env = { MEL_STREAM_START_TIMEOUT_MS: 5000, AI: { run() {
+    calls++;
+    return new ReadableStream({ start(c) {
+      c.enqueue(new TextEncoder().encode('data: {"response":"La capitale est Paris."}\n\n'));
+    } });
+  } } };
+  const saved = [];
+  const events = readNdjson(streamChatResponse({ env, messages: [], archive: async (...args) => saved.push(args) }));
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(5001);
+  assert.equal((await events).at(-1).code, 'STREAM_IDLE_TIMEOUT');
+  assert.equal(calls, 1);
+  assert.equal(saved[0][0], 'La capitale est Paris.');
+  assert.equal(saved[0][1].truncated, true);
+});
+
+test('Responses snapshots, deltas and final messages show one answer without private text', async () => {
+  const snapshot = { output: [
+    { type:'reasoning', content:[{ type:'output_text', text:'draft' }] },
+    { type:'message', role:'assistant', content:[{ type:'output_text', text:'Paris.' }] },
+  ] };
+  const completed = { type:'response.completed', response:snapshot };
+  for (const payloads of [[completed], [
+    { type:'response.reasoning.delta', delta:'draft' },
+    { type:'response.output_text.delta', delta:'Par' },
+    { type:'response.output_text.delta', delta:'is.' },
+    { type:'response.output_text.done', text:'Paris.' }, completed,
+  ], null]) {
+    const env = { AI: { run: async () => payloads ? new ReadableStream({ start(c) {
+      for (const payload of payloads) c.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(payload) + '\n\n'));
+    } }) : snapshot } };
+    const rows = await readNdjson(streamChatResponse({ env, messages: [] }));
+    assert.equal(rows.at(-1).type, 'done');
+    assert.equal(rows.filter(e => e.type === 'delta').map(e => e.text).join(''), 'Paris.');
+  }
+});
+
+test('native chat forwards a Responses answer on a simple question with no second inference', async () => {
+  let calls = 0;
+  const response = await handleNativeChat(new Request('https://mel.example/api/chat', {
+    method:'POST', headers:{ 'content-type':'application/json' },
+    body:JSON.stringify({ text:'Quelle est la capitale de la France ?', stream:true, use_companion_compute:false }),
+  }), { AI:{ async run() { calls++; return { output_text:'Paris.' }; } } }, { authorized:true });
+  const events = await readNdjson(response);
+  assert.equal(calls, 1);
+  assert.equal(events.at(-1).type, 'done');
+  assert.equal(events.filter(e => e.type === 'delta').map(e => e.text).join(''), 'Paris.');
+});
+
+test('the stream deadline rule is loaded exactly once in the learning corpus', async () => {
+  const { BOOTSTRAP_CORRECTIONS } = await import('../src/learning/bootstrap-corrections.js');
+  const { validateAgentExperience } = await import('../src/learning/agent-xp-protocol.js');
+  const rows = BOOTSTRAP_CORRECTIONS.filter(row => row.id === 'codex-stream-first-answer-idle-20261217');
+  assert.equal(rows.length, 1);
+  assert.equal(validateAgentExperience(rows[0]).ok, true);
+});
