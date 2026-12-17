@@ -1,3 +1,4 @@
+import { isRetiredWorkersAIModel } from '../models/workers-ai-retirements.js';
 import { objectiveVerificationProfile, isFounderVerificationGoal } from './objective-verification-profiles.js';
 import { validateObjectiveTestEvidence } from './roadmap-test-evidence.js';
 import { resolveCouncilReviewContext } from './council-file-context.js';
@@ -130,7 +131,7 @@ export function freeCouncilCatalog(env = {}) {
   const extra = String(env?.MEL_MODEL_CANDIDATES || '').split(',')
     .map(item => item.trim())
     .filter(id => /^@cf\/[a-z0-9_.-]+\/[a-z0-9_.:-]+$/i.test(id));
-  return [...new Set([...ids, ...extra])].slice(0, 8);
+  return [...new Set([...ids, ...extra])].filter(id => !isRetiredWorkersAIModel(id)).slice(0, 8);
 }
 
 // A model that failed recently is refreshed last, not forgotten and not asked first.

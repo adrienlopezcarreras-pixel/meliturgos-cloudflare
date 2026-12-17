@@ -36,7 +36,7 @@ test('standard registry keeps current zero-cost model catalog',()=>{
   const ids=new Set(standardRegistry.getAll().map(model=>model.id));
   assert.ok(ids.has('@cf/meta/llama-3.3-70b-instruct-fp8-fast'));
   assert.ok(ids.has('@cf/google/gemma-4-26b-a4b-it'));
-  assert.ok(ids.has('@cf/nvidia/nemotron-3-120b-a12b'));
+  assert.equal(ids.has('@cf/nvidia/nemotron-3-120b-a12b'), false);
   assert.ok(ids.has('@cf/zai-org/glm-4.7-flash'));
   assert.equal(ids.has('@cf/moonshotai/kimi-k2.7-code'),false);
   assert.ok(ids.has('ninjachat-default'));

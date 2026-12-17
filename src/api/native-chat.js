@@ -1474,7 +1474,7 @@ export async function runBoundedChatFallback(invoke, model, payload, { timeoutMs
 export function resolveProfessorChatInferenceRoute(intentContext = {}) {
   if (intentContext?.surface !== 'mel-full') return null;
   if (intentContext.role === 'developer' && intentContext.requested_mode === 'code') {
-    return { task: 'CODE', model: '@cf/nvidia/nemotron-3-120b-a12b' };
+    return { task: 'CODE', model: '@cf/google/gemma-4-26b-a4b-it' };
   }
   if (intentContext.role === 'assistant' && intentContext.requested_mode === 'conversation') {
     return { task: 'GENERAL', model: '@cf/openai/gpt-oss-120b' };
@@ -2686,7 +2686,7 @@ export async function handleNativeChat(request, env, options = {}) {
       // Code fallback candidates remain CODE-capable; Normal keeps tournament ranking.
       preferredModel: professorRoute?.model || null,
       modelOrder: localOnly ? null : professorRoute?.task === 'CODE'
-        ? ['@cf/nvidia/nemotron-3-120b-a12b', '@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/google/gemma-4-26b-a4b-it']
+        ? [professorRoute.model, '@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/openai/gpt-oss-120b']
         : await rankedStreamModels(env).catch(() => null),
       archive: async (fullText, meta = {}) => {
         if (!service) return false;

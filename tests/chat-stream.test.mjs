@@ -44,8 +44,8 @@ test('SSE parser handles Workers AI and OpenAI-style chunks', async () => {
 test('model selection keeps long prompts on a model whose context fits', () => {
   // gpt-oss-120b (128k context) leads; llama only fits short prompts; gemma is the last resort.
   assert.equal(selectStreamModel([{ content: 'x'.repeat(10_000) }]), '@cf/openai/gpt-oss-120b');
-  assert.deepEqual(streamModelCandidates([{ content: 'x'.repeat(10_000) }]), ['@cf/openai/gpt-oss-120b', '@cf/nvidia/nemotron-3-120b-a12b', '@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/google/gemma-4-26b-a4b-it']);
-  assert.deepEqual(streamModelCandidates([{ content: 'x'.repeat(120_000) }]), ['@cf/openai/gpt-oss-120b', '@cf/nvidia/nemotron-3-120b-a12b', '@cf/google/gemma-4-26b-a4b-it']);
+  assert.deepEqual(streamModelCandidates([{ content: 'x'.repeat(10_000) }]), ['@cf/openai/gpt-oss-120b', '@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/google/gemma-4-26b-a4b-it']);
+  assert.deepEqual(streamModelCandidates([{ content: 'x'.repeat(120_000) }]), ['@cf/openai/gpt-oss-120b', '@cf/google/gemma-4-26b-a4b-it']);
   assert.deepEqual(streamModelCandidates([{ content: 'x'.repeat(500_000) }]), ['@cf/google/gemma-4-26b-a4b-it']);
   assert.equal(selectStreamModel([{ content: 'x' }], { MEL_STREAM_MODEL: '@cf/test/forced' }), '@cf/test/forced');
 });
@@ -196,9 +196,9 @@ test('a model failing before writing anything is replaced silently by the next o
   } } };
   const text = await streamChatResponse({ env, messages: [{ role: 'user', content: 'salut' }] }).text();
   const events = text.trim().split('\n').map(line => JSON.parse(line));
-  assert.deepEqual(tried, ['@cf/openai/gpt-oss-120b', '@cf/nvidia/nemotron-3-120b-a12b']);
+  assert.deepEqual(tried, ['@cf/openai/gpt-oss-120b', '@cf/meta/llama-3.3-70b-instruct-fp8-fast']);
   assert.equal(events.find(e => e.type === 'model').fallback_from, '@cf/openai/gpt-oss-120b');
-  assert.equal(events.find(e => e.type === 'done').model, '@cf/nvidia/nemotron-3-120b-a12b');
+  assert.equal(events.find(e => e.type === 'done').model, '@cf/meta/llama-3.3-70b-instruct-fp8-fast');
   assert.equal(events.some(e => e.type === 'error'), false);
 });
 
@@ -358,7 +358,7 @@ test('stream suppresses fake name/arguments tool calls across chunk boundaries',
 
 test('Professor streaming keeps Code and Conversation on distinct primaries without changing Normal', async () => {
   const normalModel = '@cf/test/normal-configured';
-  const codeModel = '@cf/nvidia/nemotron-3-120b-a12b';
+  const codeModel = '@cf/google/gemma-4-26b-a4b-it';
   const chatModel = '@cf/openai/gpt-oss-120b';
   const codeBackup = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
   const calls = [];
@@ -394,7 +394,7 @@ test('Professor streaming keeps Code and Conversation on distinct primaries with
 test('native Professor streams Conversation and returns verified Code NDJSON without changing Normal', async () => {
   const DB = sqliteD1();
   const normalModel = '@cf/test/normal-configured';
-  const codeModel = '@cf/nvidia/nemotron-3-120b-a12b';
+  const codeModel = '@cf/google/gemma-4-26b-a4b-it';
   const chatModel = '@cf/openai/gpt-oss-120b';
   const called = [];
   const env = { DB, MEL_STREAM_MODEL: normalModel, AI: {

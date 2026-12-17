@@ -9,9 +9,6 @@ export const MIN_LORA_VALIDATED_EXAMPLES = 50;
 
 export const CLOUDFLARE_LORA_MODEL_PAIRS = Object.freeze({
   'mistralai/Mistral-7B-Instruct-v0.2':'@cf/mistral/mistral-7b-instruct-v0.2-lora',
-  'google/gemma-7b-it':'@cf/google/gemma-7b-it-lora',
-  'google/gemma-2b-it':'@cf/google/gemma-2b-it-lora',
-  'meta-llama/Llama-2-7b-chat-hf':'@cf/meta-llama/llama-2-7b-chat-hf-lora',
 });
 export const CLOUDFLARE_LORA_RUNTIME_MODELS = Object.freeze(Object.values(CLOUDFLARE_LORA_MODEL_PAIRS));
 export const DEFAULT_LORA_BASE_MODEL='mistralai/Mistral-7B-Instruct-v0.2';
@@ -136,10 +133,10 @@ export function assertAdapterArtifactForPlan({plan,artifact}={}){
   if(!plan?.readiness?.cloudflare_inference_compatible||!isSupportedCloudflareLoraPair(plan?.base_model,plan?.runtime_model))throw Object.assign(new Error('LORA_RUNTIME_INCOMPATIBLE'),{code:'LORA_RUNTIME_INCOMPATIBLE'});
   const planManifestDigest=String(plan?.training_manifest_digest||'').trim().toLowerCase();
   if(!SHA256_DIGEST.test(planManifestDigest))throw Object.assign(new Error('LORA_TRAINING_MANIFEST_REQUIRED'),{code:'LORA_TRAINING_MANIFEST_REQUIRED'});
+  if(safeId(artifact?.base_model,'BASE_MODEL')!==plan.base_model)throw Object.assign(new Error('LORA_BASE_MODEL_MISMATCH'),{code:'LORA_BASE_MODEL_MISMATCH'});
   const checked=assertAdapterArtifact(artifact);
   if(!checked.dataset_digest||!checked.training_manifest_digest)throw Object.assign(new Error('LORA_ARTIFACT_PROVENANCE_REQUIRED'),{code:'LORA_ARTIFACT_PROVENANCE_REQUIRED'});
   if(!checked.finetune_id)throw Object.assign(new Error('LORA_FINETUNE_ID_REQUIRED'),{code:'LORA_FINETUNE_ID_REQUIRED'});
-  if(checked.base_model!==plan.base_model)throw Object.assign(new Error('LORA_BASE_MODEL_MISMATCH'),{code:'LORA_BASE_MODEL_MISMATCH'});
   if(checked.runtime_model!==plan.runtime_model||checked.runtime!==plan.runtime)throw Object.assign(new Error('LORA_RUNTIME_INCOMPATIBLE'),{code:'LORA_RUNTIME_INCOMPATIBLE'});
   if(checked.rank!==plan.rank)throw Object.assign(new Error('LORA_RANK_MISMATCH'),{code:'LORA_RANK_MISMATCH'});
   if(checked.dataset_digest!==plan.dataset_digest)throw Object.assign(new Error('LORA_DATASET_MISMATCH'),{code:'LORA_DATASET_MISMATCH'});

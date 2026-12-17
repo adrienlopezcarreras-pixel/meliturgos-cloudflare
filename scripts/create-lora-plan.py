@@ -21,9 +21,6 @@ MANIFEST_VERSION = "mel-lora-training-manifest-v1"
 TARGET_MODULES = ["q_proj", "v_proj"]
 SUPPORTED_RUNTIME_MODELS = [
     "@cf/mistral/mistral-7b-instruct-v0.2-lora",
-    "@cf/google/gemma-7b-it-lora",
-    "@cf/google/gemma-2b-it-lora",
-    "@cf/meta-llama/llama-2-7b-chat-hf-lora",
 ]
 
 def sha256_file(path: Path) -> str:
