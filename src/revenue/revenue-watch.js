@@ -215,11 +215,25 @@ export async function installRevenueSource(env, url, { enqueue = defaultEnqueue,
   return { ok: true, status: 'INSTALL_QUEUED', url: row.url, job_id: jobId };
 }
 
-export async function installAllRevenueSources(env, { limit = 20, enqueue, waitUntil = null } = {}) {
+export async function installAllRevenueSources(env, { limit = 20, enqueue = defaultEnqueue, waitUntil = null, assertActive } = {}) {
   await ensureTable(env.DB);
   const rows = (await env.DB.prepare("SELECT url FROM revenue_watch WHERE status IN ('NEW','DISCOVERY_ONLY') ORDER BY last_seen DESC LIMIT ?").bind(limit).all())?.results || [];
   const results = [];
-  for (const row of rows) results.push(await installRevenueSource(env, row.url, { enqueue, waitUntil }).catch(error => ({ ok: false, status: 'INSTALL_FAILED', url: row.url, error: String(error?.code || error?.message || '').slice(0, 120) })));
+  for (const row of rows) {
+    await assertActive?.();
+    // Check once more after database reads and just before a job can be queued.
+    let interrupted = false;
+    const enqueueCurrent = async options => {
+      try { await assertActive?.(); } catch (error) { interrupted = true; throw error; }
+      return enqueue(options);
+    };
+    try {
+      results.push(await installRevenueSource(env, row.url, { enqueue: enqueueCurrent, waitUntil }));
+    } catch (error) {
+      if (interrupted) throw error;
+      results.push({ ok: false, status: 'INSTALL_FAILED', url: row.url, error: String(error?.code || error?.message || '').slice(0, 120) });
+    }
+  }
   // The owner sees why nothing was handed to MAX: a full queue is not a failure.
   return { ok: true, installed: results.filter(r => r.status === 'INSTALL_QUEUED').length, rejected: results.filter(r => r.status === 'REJECTED_UNSAFE').length, queue_full: results.filter(r => r.status === 'QUEUE_FULL').length, unverified: results.filter(r => r.status === 'FUNDING_UNVERIFIED').length, max_active: MAX_ACTIVE_REVENUE_JOBS, results };
 }

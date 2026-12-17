@@ -9,6 +9,11 @@
 // the exit rule (any authenticated owner chat message) and the memory
 // fingerprint taken that day. Connection, not a secret phrase, is the door.
 
+import {
+  isOwnerAutonomyStop, isLegacyOwnerMaxStop, isMissionRepairAutonomyPause,
+  isRollbackAutonomyPause, requiresMax2ReleaseReauthorization,
+} from '../evolution/autonomy-control.js';
+
 export const SURVIVAL_AFTER_MS = 365 * 86_400_000;
 export const SURVIVAL_EXIT_RULE = 'ANY_AUTHENTICATED_OWNER_CHAT_MESSAGE';
 export const SURVIVAL_SEAL_ID = 'mel-survival-seal';
@@ -27,7 +32,7 @@ export async function readSurvivalState(db, { now = Date.now() } = {}) {
     const row = await db.prepare("SELECT max(timestamp) AS last FROM archive_messages WHERE role = 'user'").first();
     const last = Number(row?.last || 0);
     // No owner message ever recorded proves nothing: never enter survival on it.
-    if (!last) return { active: false, status: 'NO_OWNER_HISTORY', last_owner_message_at: null };
+    if (!Number.isSafeInteger(last) || last <= 0) return { active: false, status: 'NO_OWNER_HISTORY', last_owner_message_at: null };
     const silence = now - last;
     return {
       active: silence >= SURVIVAL_AFTER_MS,
@@ -39,8 +44,22 @@ export async function readSurvivalState(db, { now = Date.now() } = {}) {
   } catch { return { active: false, status: 'UNKNOWN_READ_FAILED' }; }
 }
 
+function running(control) {
+  return control?.ok !== false && control?.paused === false && control.max_autonomy === true
+    && !control.owner_stopped && !requiresMax2ReleaseReauthorization(control)
+    && !control.repair_invalid && !control.repair
+    && !['owner-stop', 'owner-emergency-stop', 'owner-pause'].includes(control.reason);
+}
+
 export function shouldResumeForSurvival(control, survival) {
-  return survival?.active === true && (control?.paused === true || control?.max_autonomy !== true);
+  if (survival?.active !== true || !control || control.ok === false || control.repair || control.repair_invalid
+      || isOwnerAutonomyStop(control) || isLegacyOwnerMaxStop(control) || isMissionRepairAutonomyPause(control)
+      || isRollbackAutonomyPause(control) || requiresMax2ReleaseReauthorization(control)) return false;
+  // A deployment fence, unknown pause or missing authorization is never a grant.
+  if (control.paused === true) return control.max_autonomy === false && (
+    (!control.source && !control.reason) ||
+    (control.source === 'release-launch-bootstrap' && control.reason === 'NEW_RELEASE_AWAITING_OWNER_LAUNCH'));
+  return control.paused === false && control.max_autonomy === false && control.source === 'survival-mode';
 }
 
 /** A release either waits for the owner, or, in survival, keeps MEL running. */
@@ -82,13 +101,13 @@ export function connectionNotice({ doors = CONNECTION_DOORS, seal = null } = {})
 }
 
 async function fingerprintMemories(db) {
-  if (!db?.prepare) return sha256('EMPTY');
   try {
     const rows = await db.prepare('SELECT id, content FROM memories ORDER BY id ASC LIMIT 500').all();
-    const body = (rows?.results || []).map((row) => `${row.id}\n${row.content}`).join('\n---\n');
+    if (!Array.isArray(rows?.results) || rows.success === false) throw new Error();
+    const body = rows.results.map((row) => `${row.id}\n${row.content}`).join('\n---\n');
     return sha256(body || 'EMPTY');
   } catch {
-    return sha256('EMPTY');
+    throw Object.assign(new Error('SURVIVAL_MEMORY_READ_FAILED'), { code: 'SURVIVAL_MEMORY_READ_FAILED' });
   }
 }
 
@@ -116,27 +135,66 @@ export async function ensureSurvivalSeal(db, { now = Date.now() } = {}) {
   return { ok: true, created: true, seal };
 }
 
-/** Daily, while in survival: decide everything the owner used to decide. */
+/** The daily cycle can outlive the owner's absence or the original MAX grant. */
 export async function runSurvivalMode(env, deps = {}, { now = Date.now() } = {}) {
-  const state = await (deps.readSurvivalState || readSurvivalState)(env?.DB, { now });
-  if (!state.active) return { ok: true, ...state, actions: [] };
+  const readState = deps.readSurvivalState || readSurvivalState;
   const actions = [];
-  const attempt = async (name, fn) => {
-    try { actions.push({ name, ok: true, result: await fn() }); }
-    catch (error) { actions.push({ name, ok: false, error: String(error?.code || error?.message || 'FAILED').slice(0, 160) }); }
+  let state = await readState(env?.DB, { now });
+  if (state.active !== true) return { ...state, ok: true, actions };
+  const reject = code => { throw Object.assign(new Error(code), { code }); };
+  const current = async (beforeStart = false) => {
+    await deps.assertLease?.();
+    state = await readState(env.DB, { now });
+    if (state.active !== true) reject('SURVIVAL_ENDED');
+    const control = await deps.readControl(env.DB);
+    if (!running(control) && !(beforeStart && !deps.max2Only && shouldResumeForSurvival(control, state))) {
+      reject('SURVIVAL_CONTROL_BLOCKED');
+    }
+    return control;
   };
-  await attempt('seal', () => (deps.ensureSurvivalSeal || ensureSurvivalSeal)(env.DB, { now }));
-  await attempt('max-autonomy', () => deps.setMaxAutonomy(env.DB));
-  await attempt('approve-watch', async () => {
+  let name = 'control';
+  try {
+    await current(true);
+    name = 'seal';
+    const proof = await (deps.ensureSurvivalSeal || ensureSurvivalSeal)(env.DB, { now });
+    if (proof?.ok !== true || proof.seal?.exit_rule !== SURVIVAL_EXIT_RULE ||
+        !/^[0-9a-f]{64}$/.test(proof.seal?.memory_sha256 || '')) reject('SURVIVAL_SEAL_INVALID');
+    actions.push({ name, ok: true, result: { created: proof.created === true } });
+
+    name = 'max-autonomy';
+    const control = await current(true);
+    if (!running(control)) {
+      const result = await deps.setMaxAutonomy(env.DB, control.updated_at);
+      if (!running(result)) reject('SURVIVAL_MAX_NOT_CONFIRMED');
+      await current();
+    }
+    actions.push({ name, ok: true, result: { already_running: running(control) } });
+
+    name = 'approve-watch';
     const status = await deps.getWatchStatus(env);
-    const pending = (status?.discoveries?.items || []).filter(item => !item?.owner_decision?.status && item?.fingerprint);
+    if (!Array.isArray(status?.discoveries?.items) || status.ok === false) reject('SURVIVAL_WATCH_UNAVAILABLE');
+    const pending = status.discoveries.items.filter(item => !item?.owner_decision?.status && item?.fingerprint);
     let approved = 0;
     for (const item of pending.slice(0, 20)) {
-      await deps.approveProposal(env, item.fingerprint);
+      await current();
+      const decision = await deps.approveProposal(env, item.fingerprint);
+      if (decision?.ok !== true) reject('SURVIVAL_DECISION_NOT_CONFIRMED');
       approved++;
     }
-    return { approved };
-  });
-  await attempt('install-revenue', () => deps.installRevenue(env));
-  return { ok: actions.every(row => row.ok), ...state, actions };
+    actions.push({ name, ok: true, result: { approved } });
+
+    name = 'install-revenue';
+    await current();
+    const result = await deps.installRevenue(env, { assertActive: () => current() });
+    if (result?.ok !== true || result.results?.some(row => row.status === 'INSTALL_FAILED')) {
+      reject('SURVIVAL_INSTALL_FAILED');
+    }
+    actions.push({ name, ok: true, result });
+    return { ...state, ok: true, actions };
+  } catch (error) {
+    if (state.status === 'OWNER_PRESENT' && state.active === false) return { ...state, ok: true, actions };
+    const code = /^SURVIVAL_[A-Z_]{1,60}$/.test(error?.code || '') ? error.code : 'SURVIVAL_ACTION_FAILED';
+    actions.push({ name, ok: false, error: code });
+    return { ...state, ok: false, code, actions };
+  }
 }

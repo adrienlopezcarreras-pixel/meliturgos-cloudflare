@@ -43,29 +43,57 @@ export class ResilienceManager {
       survival: this.survival.snapshot(),
       checkpoint: checkpoint ? sanitizeCheckpoint(checkpoint) : null,
       integrity: integrity ?? 'UNKNOWN',
-      autoRestoreEligible: integrity === false && event.allowAuthorizedRollback === true,
+      autoRestoreEligible: this.survival.state !== SURVIVAL_STATES.HALTED
+        && integrity === false && event.allowAuthorizedRollback === true,
     };
 
     await this.notify?.(report);
     return report;
   }
 
+  #recovering = false;
+
   async recover({ approved = false, reason = 'recovery' } = {}) {
-    if (!approved) {
-      return { ok: false, code: 'RECOVERY_APPROVAL_REQUIRED', state: this.survival.state };
-    }
-    if (this.survival.state === SURVIVAL_STATES.HALTED) {
-      return { ok: false, code: 'OWNER_HALT_ACTIVE', state: this.survival.state };
-    }
-    this.survival.enterRecovery(reason);
-    const result = await this.restoreLastKnownGood?.({ reason });
-    const integrity = await this.verifyIntegrity?.({ reason: 'post_restore', result });
-    if (integrity === true) {
+    const reject = code => ({ ok: false, code, state: this.survival.state });
+    const halted = () => this.survival.state === SURVIVAL_STATES.HALTED;
+    if (approved !== true) return reject('RECOVERY_APPROVAL_REQUIRED');
+    if (halted()) return reject('OWNER_HALT_ACTIVE');
+    if (this.#recovering) return reject('RECOVERY_IN_PROGRESS');
+
+    // An adapter may finish after a stop or after a new integrity incident.
+    // Only the operation still owning RECOVERY can commit the return to NORMAL.
+    const interrupted = () => halted() ? reject('OWNER_HALT_ACTIVE')
+      : this.survival.state !== SURVIVAL_STATES.RECOVERY ? reject('RECOVERY_INTERRUPTED') : null;
+    const fail = code => {
+      const stop = interrupted();
+      if (stop) return stop;
+      this.survival.enterReadOnly(code.toLowerCase());
+      return reject(code);
+    };
+    this.#recovering = true;
+    let verifying = false;
+    try {
+      this.survival.enterRecovery(reason);
+      if (typeof this.restoreLastKnownGood !== 'function' || typeof this.verifyIntegrity !== 'function') {
+        return fail('RECOVERY_ADAPTER_REQUIRED');
+      }
+      const result = await this.restoreLastKnownGood({ reason });
+      const stop = interrupted();
+      if (stop) return stop;
+      if (result?.ok === false || result?.restored === false ||
+          (result?.ok !== true && result?.restored !== true)) return fail('RESTORE_UNCONFIRMED');
+      verifying = true;
+      const integrity = await this.verifyIntegrity({ reason: 'post_restore', result });
+      const changed = interrupted();
+      if (changed) return changed;
+      if (integrity !== true) return fail('POST_RESTORE_INTEGRITY_FAILED');
       this.survival.state = SURVIVAL_STATES.NORMAL;
       return { ok: true, state: this.survival.state, restored: true };
+    } catch {
+      return fail(verifying ? 'POST_RESTORE_INTEGRITY_FAILED' : 'RESTORE_FAILED');
+    } finally {
+      this.#recovering = false;
     }
-    this.survival.enterReadOnly('post_restore_integrity_failed');
-    return { ok: false, code: 'POST_RESTORE_INTEGRITY_FAILED', state: this.survival.state };
   }
 
   ownerHalt(reason = 'owner_requested_shutdown') {
