@@ -45,9 +45,18 @@ export function localEditPrompt(goal,plan,visible,feedback){
  if(feedback===undefined||feedback==='REGRESSION'){
   const hint=suggestRegressionInput(visible,plan);
   if(hint){
-   const guide=feedback==='REGRESSION'?
-    'JSON only. Complete this exact replacement. Add one assert.equal testing '+hint.input+'.':
-    'JSON only. Fix return. Trace '+hint.input+' with your NEW implementation (not the old one), add the correct assert.equal.';
+   // At an exceptional input, retain the approved behavior next to the
+   // sample. Never copy an old completion or a result into the test.
+   const change=hint.edge&&plan.match(/^CHANGEMENTS:[ \t]*([\p{L}\p{N} ,.'’()-]{1,96})$/mu)?.[1];
+   let guide;
+   if(feedback==='REGRESSION')
+    guide='JSON only. Complete this exact replacement. Add one assert.equal testing '+hint.input+'.';
+   else if(hint.lastPart)
+    guide='JSON only. Complete this exact replacement. Tip: arrays support .at(-1) for last. Add one assert.equal testing '+hint.input+'.';
+   else if(change)
+    guide='JSON only. Fix: '+change+'. Add assert.equal testing '+hint.input+'.';
+   else
+    guide='JSON only. Fix return. Trace '+hint.input+' with your NEW implementation (not the old one), add the correct assert.equal.';
    const prompt=prefix+guide+'\n'+JSON.stringify({find:hint.find,replace:'...',add:'...'});
    if(new TextEncoder().encode(prompt).length<=1900)return prompt;
   }

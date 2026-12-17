@@ -193,6 +193,7 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 
 - `stream-without-tools-leaks-fake-calls-20261018` — un modèle diffusé sans outils écrit de faux appels JSON et s’invente des actions : le dire explicitement et filtrer avant affichage.
 
+- `codex-max2-current-activity-20261217` — corréler l’activité à la mission active et signaler les lectures périmées de MAX2.
 - `codex-mini-peer-confirmation-20261217` — attendre la confirmation distante d’une indication BLE, isoler les délais ambigus et limiter les reprises aux refus sans envoi.
 - `self-knowledge-of-autonomy-modes-20261018` — chaque mode d’autonomie (MAX) a une description factuelle unique dans les capacités réelles ; les questions à son sujet sont ancrées sur autonomy.status.
 
@@ -214,10 +215,12 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 - `codex-visible-chat-retry-before-followups-20261217` — lier l’erreur à sa question, réessayer manuellement avant les demandes dépendantes et afficher les annulations.
 - `claude-main-equal-is-not-candidate-applied-20261023` — un paquet n’est « déjà appliqué » que s’il égale main et la candidate exacte.
 - `codex-rollback-initial-propagation-20261217` — borner la propagation avant le premier accès à la base et exiger les trois preuves du retour arrière.
+- `codex-max2-work-confirmed-result-20261217` — distinguer un reçu de file du résultat exécuté avant la reprise de Work par MAX2.
 - `codex-coalesce-overlapping-recovery-20261217` — regrouper les alertes qui demandent la même restauration et conserver la preuve de tout effet partiel.
 - `claude-council-rejection-resets-candidate-20261024` — un refus du Council remet le contenu de main sur la candidate, sans bloquer la chaîne.
 - `codex-retired-model-stale-routing-20261217` — protéger la sélection et l’invocation des modèles contre les anciens classements, configurations et adaptateurs.
 - `claude-zero-cost-proof-lists-every-model-20261024` — tout modèle du mentor doit figurer dans la preuve zéro coût, sinon il est écarté en silence.
+- `codex-max2-evolution-proof-20261217` — exiger la correction mesurée, le refus de la correction vide et le reçu de la mission sur le déploiement.
 - `codex-atomic-measured-evolution-20261217` — lier les mesures à la proposition dès son insertion et distinguer version suggérée, approuvée et vérifiée.
 - `claude-batch-must-not-abort-on-one-source-20261024` — une source en panne est notée, le passage continue ; sinon la tâche ne tourne plus jamais.
 - `codex-watch-admission-with-owner-priority-20261217` — respecter les décisions récentes du propriétaire et la priorité de la roadmap à chaque admission issue de la veille.

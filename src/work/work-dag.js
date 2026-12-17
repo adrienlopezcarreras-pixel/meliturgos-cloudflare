@@ -239,6 +239,30 @@ export function createAugmentioWorkExecutor(augmentio) {
   });
 }
 
+// Classify the action envelope, never the state of an unrelated object inside it.
+// A reply acknowledging dispatch is not evidence of completion. Never replay an
+// unconfirmed side effect just because its node claimed to be idempotent.
+const UNFINISHED = new Set(['ACCEPTED','QUEUED','PENDING','RUNNING','PROCESSING','IN_PROGRESS',
+  'WAITING','PENDING_APPROVAL','AWAITING_APPROVAL','SCHEDULED','DEFERRED','SUBMITTED','DISPATCHED']);
+const UNSUCCESSFUL = new Set(['FAILED','BLOCKED','REJECTED','DENIED','CANCELED','CANCELLED',
+  'EXPIRED','ERROR','TIMEOUT','TIMED_OUT','ABORTED']);
+function executionProblem(result) {
+  const status = typeof result?.status === 'string' ? result.status.trim().toUpperCase() : '';
+  if (result?.ok === false || result?.success === false || UNSUCCESSFUL.has(status)) return 'WORK_EXECUTOR_FAILED';
+  if (result == null || result === false || (typeof result === 'string' && !result.trim()) ||
+      (typeof result === 'object' && !Array.isArray(result) && !Object.keys(result).length) ||
+      result.queued === true || result.completed === false || result.approval_required ||
+      result.execution_started === false || UNFINISHED.has(status)) return 'WORK_EXECUTION_UNCONFIRMED';
+  return null;
+}
+
+// A checkpoint hash establishes integrity, not the meaning of a prior result.
+// Older signed checkpoints remain available to inspect, never silently rewritten.
+export function unconfirmedWorkCheckpoint(dag) {
+  return Boolean(dag.integrity_sha256) && dag.nodes.some(node =>
+    node.status === WORK_NODE_STATUS.COMPLETED && node.kind !== 'TEACHER' && executionProblem(node.result));
+}
+
 export class WorkDagRunner {
   constructor({ store, executors = {}, expectedCandidateSha = null } = {}) {
     if (!store) throw new Error('WORK_DAG_STORE_REQUIRED');
@@ -270,6 +294,11 @@ export class WorkDagRunner {
       await verifyWorkDag(initialDag);
     }
     await assertActive();
+
+    if (unconfirmedWorkCheckpoint(dag)) {
+      await verifyWorkDag(dag);
+      throw Object.assign(new Error('WORK_CHECKPOINT_RESULT_UNCONFIRMED'), { code: 'WORK_CHECKPOINT_RESULT_UNCONFIRMED' });
+    }
 
     // A verified terminal checkpoint is a read, not another completion.
     if (dag.status === WORK_DAG_STATUS.COMPLETED &&
@@ -358,10 +387,13 @@ export class WorkDagRunner {
 
         const executor = this.executors[node.kind] || this.executors[node.kind.toLowerCase()];
         if (!executor) throw Object.assign(new Error(`WORK_EXECUTOR_REQUIRED:${node.kind}`), { code: 'WORK_EXECUTOR_REQUIRED' });
-        result = clean(await executor(node, dag));
-        if (result?.ok === false || result?.success === false) {
-          throw Object.assign(new Error('WORK_EXECUTOR_FAILED'), { code: 'WORK_EXECUTOR_FAILED' });
-        }
+        const raw = await executor(node, dag);
+        // A long object can lose the final status field during sanitization.
+        const problem = executionProblem(raw);
+        if (problem) throw Object.assign(new Error(problem), { code: problem });
+        result = clean(raw);
+        const invalid = executionProblem(result);
+        if (invalid) throw Object.assign(new Error(invalid), { code: invalid });
       } catch (error) {
         // Lost ownership is not a task failure; preserve the last durable
         // RUNNING checkpoint for the next legitimate owner.
@@ -371,6 +403,12 @@ export class WorkDagRunner {
         // Keep the durable RUNNING checkpoint, never invent completion or
         // mark failure. Its next invocation must reconcile the same identity.
         if (deferIdempotent === true && node.idempotent === true && error?.code === 'WORK_DAG_DEFERRED') throw error;
+        if (error?.code === 'WORK_EXECUTION_UNCONFIRMED') {
+          node.status = WORK_NODE_STATUS.BLOCKED;
+          node.error = error.code;
+          dag.status = WORK_DAG_STATUS.BLOCKED;
+          return this.persist(dag, 'WORK_NODE_UNCONFIRMED', { node_id: node.id, code: node.error });
+        }
         node.status = WORK_NODE_STATUS.FAILED;
         node.error = String(error?.code || error?.message || error).slice(0, 1000);
         dag.status = WORK_DAG_STATUS.BLOCKED;
@@ -436,6 +474,7 @@ export async function workMissionReceipt(dag) {
   for (const event of audit) {
     const node = byId.get(event?.node_id);
     if (!node) continue;
+    if (node.kind !== 'TEACHER' && executionProblem(node.result)) continue;
     if (node.result?.ok === false || node.result?.success === false) continue;
     if (node.kind === 'TEACHER') {
       const review = node.teacher_review;

@@ -1372,6 +1372,27 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   }),
 
   {
+    "id": "codex-max2-current-activity-20261217",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Décrire la progression réelle d’une mission de code locale dans le chat et les panneaux.",
+    "input": "Une commande du codeur est inscrite, puis la lecture suivante échoue ou le watchdog décrit une ancienne mission.",
+    "before": "La file passive et un diagnostic ancien peuvent masquer la phase en cours. Plusieurs relances réseau laissent une vue figée.",
+    "after": "Lier la lecture à l’identifiant, au statut et à la révision de la mission. Vérifier la fraîcheur du diagnostic et le mandat, borner chaque lecture et signaler le dernier état connu tant que la lecture échoue.",
+    "rationale": "Une intention, un reçu en attente et un paquet préparé correspondent à des étapes différentes de la livraison. Une lecture en erreur ne confirme aucune de ces étapes.",
+    "tests": [
+      "tests/gen2/max2-activity.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "activity",
+      "local-only"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797535188779
+  },
+  {
     "id": "codex-mini-peer-confirmation-20261217",
     "source": "codex",
     "domain": "embedded-transport",
@@ -1688,6 +1709,27 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1797531004850
   },
   {
+    "id": "codex-max2-work-confirmed-result-20261217",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Reprendre un plan de travail et remettre un résultat vérifié à MAX2.",
+    "input": "Une commande acceptée ou en attente a déjà un identifiant. La sauvegarde signée peut contenir un état de fin contradictoire.",
+    "before": "Un accusé de mise en file pouvait libérer la tâche suivante et compter comme preuve d’exécution.",
+    "after": "Vérifier le résultat brut et le résultat conservé, puis relire les statuts lors de la reprise et de la remise du reçu. Suspendre la chaîne sans réexécuter la commande ambiguë.",
+    "rationale": "L’intégrité de la sauvegarde ne garantit pas l’achèvement de la tâche. Une relecture doit préserver l’original et éviter les doublons.",
+    "tests": [
+      "tests/work-result-guard.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "work",
+      "resume"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797535631423
+  },
+  {
     "id": "codex-coalesce-overlapping-recovery-20261217",
     "source": "codex",
     "domain": "resilience",
@@ -1768,6 +1810,27 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "validated": true,
     "quality": 1,
     "created_at": 1792838400000
+  },
+  {
+    "id": "codex-max2-evolution-proof-20261217",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Vérifier la boucle de correction de MAX2 sans modèle externe ni exécution du code reçu.",
+    "input": "Une proposition modifie la source mais oublie la régression. Un appel direct au diagnostic peut produire un succès sans mission acceptée.",
+    "before": "Un appel à Mentor et la lecture d’un historique ne garantissent ni correction ni seconde vérification.",
+    "after": "Rejouer le refus, corriger uniquement la pièce manquante puis comparer avec une référence validée. Refuser une correction inchangée. Relier le résultat au SHA déployé, à la mission et à l’événement d’audit exact.",
+    "rationale": "Les essais isolés mesurent le fonctionnement logiciel de la boucle. La preuve de terrain exige en plus le contrôle du déploiement et une trace durable.",
+    "tests": [
+      "tests/roadmap-recertification-mel-evol-03.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "evolution",
+      "verification"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797535631167
   },
   {
     "id": "codex-atomic-measured-evolution-20261217",

@@ -75,7 +75,7 @@ export function suggestRegressionInput(visible,plan){
  const ret=fn.body.body[0];
  if(ret.type!=='ReturnStatement'||!ret.argument)return null;
  const find=source.slice(ret.start,ret.end);
- if(!/^return[ \t]+[\w$+*/().?:<>=!&|%, \t-]{1,64};$/.test(find)||
+ if(!/^return[ \t]+[\w$+*/().?:<>=!&|%, \t'"\[\]-]{1,64};$/.test(find)||
     source.indexOf(find)!==source.lastIndexOf(find))return null;
  const check=checks.at(-1)?.expression;
  if(!['equal','strictEqual'].includes(check?.callee.property?.name))return null;
@@ -86,11 +86,25 @@ export function suggestRegressionInput(visible,plan){
  if(!spec)return null;
  const [a,b]=call.arguments;
  const integer=n=>n?.type==='Literal'&&Number.isSafeInteger(n.value)&&Math.abs(n.value)<1000000;
- let args;
+ let args,edge=false,lastPart=false;
  if(!b){
+  const split=ret.argument.type==='MemberExpression'?ret.argument.object:null;
+  const separator=split?.arguments?.[0]?.value;
   const upper=spec.match(/(?:supérieur(?:e)? à|au-delà de|above|greater than|>\s*)\s*(\d{1,6})\b/i);
-  if(upper&&(integer(a)||(a.type==='UnaryExpression'&&a.operator==='-'&&integer(a.argument))))
+  if(a.type==='Literal'&&typeof a.value==='string'&&split?.type==='CallExpression'&&
+    split.callee.type==='MemberExpression'&&split.callee.object.name===fn.params[0].name&&
+    !split.callee.computed&&split.callee.property.name==='split'&&split.arguments.length===1&&
+    typeof separator==='string'&&/^[.:,/_-]$/.test(separator)&&/\b(?:derni(?:er|ère)|last)\b/i.test(plan)){
+   // Two delimiters distinguish the second part from the last one.
+   args="'"+['a','b','c'].join(separator)+"'";
+   lastPart=true;
+  }else if(upper&&(integer(a)||(a.type==='UnaryExpression'&&a.operator==='-'&&integer(a.argument))))
    args=String(Number(upper[1])+1);
+  else if(a.type==='Literal'&&typeof a.value==='string'&&/^\d{1,12}$/.test(a.value)&&
+    /invalid|non numéri|non.?numeric/i.test(spec)){
+   args="'abc'";
+   edge=true;
+  }
   else if(a.type==='Literal'&&typeof a.value==='string'&&/^[a-zA-Z]{1,16}$/.test(a.value)&&
       /majuscule|uppercase/i.test(spec))args="' "+a.value.toUpperCase()+" '";
  }else if(a.type==='Literal'&&a.value===null&&integer(b)&&/\b(?:zéro|zero|0)\b/i.test(spec)){
@@ -101,8 +115,13 @@ export function suggestRegressionInput(visible,plan){
  }else if(a.type==='Literal'&&b.type==='Literal'&&typeof a.value==='boolean'&&typeof b.value==='boolean'){
   args=a.value+','+!b.value;
  }else if(integer(a)&&integer(b)){
-  if(/égal|equal/i.test(spec))args=b.value+','+b.value;
-  else if(/positi/i.test(spec))args=Math.max(1,a.value)+','+(b.value+1);
+  // A requested boundary wins over a broad adjective like "positive".
+  if(/\b(?:par|by)\s+(?:zéro|zero|0)\b/i.test(spec)){
+   args=a.value+',0';
+   edge=true;
+  }
+  else if(/égal|equal/i.test(spec))args=b.value+','+b.value;
+  else if(/positi/i.test(spec)&&!/(?:négati|negati|zéro|zero|\b0\b)/i.test(spec))args=Math.max(1,a.value)+','+(b.value+1);
  }
  if(!args)return null;
  const input=fn.id.name+'('+args+')';
@@ -110,7 +129,7 @@ export function suggestRegressionInput(visible,plan){
  let suggested;
  try{suggested=canonical(parse(input,options).body[0].expression);}catch{return null;}
  if(checks.some(s=>comparisonInput(s.expression)===suggested))return null;
- return {find,input};
+ return {find,input,...(edge?{edge:true}:{}),...(lastPart?{lastPart:true}:{})};
 }
 
 export function pairedLocalEdits(raw,request){

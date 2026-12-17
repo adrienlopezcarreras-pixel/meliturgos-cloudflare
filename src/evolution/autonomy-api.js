@@ -27,7 +27,8 @@ import { SovereigntyCandidateStore } from '../portability/sovereignty-candidate-
 import { parseHttpChatProviderDescriptors } from '../augmentio/http-chat-adapter.js';
 import { evaluateCandidateReadiness, readinessRequirementsForDescriptor } from '../portability/sovereignty-candidate-readiness.js';
 import { localSovereigntyProfile } from '../portability/local-sovereignty-profile.js';
-import { buildAutonomyActivity, resetAutonomyActivityList } from './autonomy-activity.js';
+import { resetAutonomyActivityList } from './autonomy-activity.js';
+import { buildExecutionActivity } from './max2-activity.js';
 import { readAutonomyProgressWatchdog, resetAutonomyProgressWatchdog } from './autonomy-progress-watchdog.js';
 
 // Only explicit authenticated launch preparation refreshes the public diagnostic.
@@ -326,7 +327,7 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
 
   if (isActivity) {
     if (request.method !== 'GET') return Response.json({ ok: false, code: 'METHOD_NOT_ALLOWED' }, { status: 405, headers: { allow: 'GET' } });
-    return Response.json(await buildAutonomyActivity(env, { repository }), { headers: { 'cache-control': 'no-store' } });
+    return Response.json(await buildExecutionActivity(env, { repository }), { headers: { 'cache-control': 'no-store' } });
   }
 
   if (isMaintenanceInspect) {
@@ -360,7 +361,7 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
   if (isActivityReset) {
     if (request.method !== 'POST') return Response.json({ ok: false, code: 'METHOD_NOT_ALLOWED' }, { status: 405, headers: { allow: 'POST' } });
     const reset = await resetAutonomyActivityList(env.DB);
-    return Response.json({ ok: true, reset, activity: await buildAutonomyActivity(env, { repository }) }, { headers: { 'cache-control': 'no-store' } });
+    return Response.json({ ok: true, reset, activity: await buildExecutionActivity(env, { repository }) }, { headers: { 'cache-control': 'no-store' } });
   }
 
   // A PC-only Council approval waits for the owner (owner rule 21/10/2026).

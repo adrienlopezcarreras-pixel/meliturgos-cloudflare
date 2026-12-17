@@ -3,7 +3,8 @@ import { getAutonomyReadiness } from '../evolution/autonomy-readiness.js';
 import { runAutonomyRuntimeTick } from '../evolution/autonomy-runtime.js';
 import { getAutonomyControl, setAutonomyControl, isOwnerAutonomyStop } from '../evolution/autonomy-control.js';
 import { D1EvolutionLedger } from '../evolution/evolution-ledger.js';
-import { buildAutonomyActivity, readActivityListEpoch } from '../evolution/autonomy-activity.js';
+import { readActivityListEpoch } from '../evolution/autonomy-activity.js';
+import { buildExecutionActivity } from '../evolution/max2-activity.js';
 
 function capabilityError(message, code = message) {
   const error = new Error(message);
@@ -32,11 +33,12 @@ export function registerAutonomyCapabilities(bus, env = {}) {
     const [readiness, control, activity] = await Promise.all([
       getAutonomyReadiness({ repository: new D1DevJobRepository(env.DB) }),
       getAutonomyControl(env.DB),
-      buildAutonomyActivity(env, { limit: 10 }).catch(() => null),
+      buildExecutionActivity(env, { limit: 10 }).catch(() => null),
     ]);
     // What MAX is doing right now, so answers come from facts, not imagination.
     const terminal = new Set(['COMPLETED', 'COMMITTED', 'FAILED', 'CANCELLED']);
     const work = activity ? {
+      ...(activity.max2 ? { max2: activity.max2, execution_policy: activity.execution_policy } : {}),
       watchdog: activity.watchdog ? {
         status: activity.watchdog.status || null,
         tripped: activity.watchdog.tripped === true,
@@ -44,10 +46,10 @@ export function registerAutonomyCapabilities(bus, env = {}) {
         last_block_reason: activity.watchdog.last_block_reason || null,
         last_tick_at: activity.watchdog.last_tick_at || null,
       } : null,
-      active_jobs: activity.jobs.filter(job => !terminal.has(job.status)).slice(0, 3).map(job => ({
+      active_jobs: activity.jobs.filter(job => activity.max2 ? job.queue_state === 'ACTIVE' : !terminal.has(job.status)).slice(0, 3).map(job => ({
         id: job.id, status: job.status, status_text: job.status_text, origin: job.origin,
         goal: String(job.goal || '').slice(0, 200), idle_minutes: job.idle_minutes,
-        current_step: (job.pipeline.find(step => step.state !== 'done') || {}).label || null,
+        current_step: job.max2_stage ? job.status_text : (job.pipeline.find(step => step.state !== 'done') || {}).label || null,
         done_steps: job.pipeline.filter(step => step.state === 'done').map(step => step.label),
         diagnostics: job.diagnostics, error: job.error,
       })),

@@ -214,15 +214,21 @@ test('reviewed literal examples give a distinct input, never an expected result,
  for(const [args,need,want] of [
   ['3,9','tester les entrées égales','9,9'],
   ['7,8','deux valeurs positives','7,9'],
+  ['8,2','diviser un entier positif par zéro','8,0'],
+  ['15,5','positive integer divided by zero','15,0'],
   ['false,true','valeurs booléennes','false,false'],
   ['[2,1],1','le premier élément','[2,1],2'],
   ['null,6','conserver zéro','0,6']
  ]){
   const sample=pair(args);
-  assert.deepEqual(suggest(sample,'TESTS: '+need),{find:'return x + y;',input:'pick('+want+')'});
+  const hint=suggest(sample,'TESTS: '+need);
+  assert.equal(hint.find,'return x + y;');
+  assert.equal(hint.input,'pick('+want+')');
+  assert.equal(hint.edge===true,want.endsWith(',0'));
   sample[1].content='assert.equal(pick('+want+'),2);\n'+sample[1].content;
   assert.equal(suggest(sample,'TESTS: '+need),null);
  }
+ assert.equal(suggest(pair('7,8'),'TESTS: un montant positif et un montant négatif'),null);
  for(const args of ['3,3','next(),4','"untrusted",5','...values','obj.x,7']){
   assert.equal(suggest(pair(args),'TESTS: cas égal'),null);
  }
@@ -246,4 +252,42 @@ test('reviewed literal examples give a distinct input, never an expected result,
  assert.ok(Buffer.byteLength(fallback.prompt)<=1900);
  assert.ok(fallback.prompt.includes(near.goal)&&fallback.prompt.includes(near.approvedPlan));
  assert.ok(near.visibleFiles.every(f=>fallback.prompt.includes(f.content)));
+});
+
+test('edge cases are scoped to the reviewed operation and do not supply an expected result',async()=>{
+ const {suggestRegressionInput:suggest}=await import('../../src/learning/max2-regression.js');
+ const example=expr=>[{content:'export function parsePart(text){return '+expr+';}'},
+  {content:"assert.equal(parsePart('start'),'start');"}];
+ const plan='CHANGEMENTS: prendre le dernier élément\nTESTS: plusieurs éléments';
+ for(const separator of ['.',':','-','/']){
+  const code="text.split('"+separator+"')[0]";
+  const sample=example(code);
+  const hint=suggest(sample,plan);
+  assert.equal(hint.input,"parsePart('a"+separator+"b"+separator+"c')");
+  assert.equal(hint.lastPart,true);
+  assert.equal(hint.find,'return '+code+';');
+  assert.equal(suggest(sample,'TESTS: vérifier le premier élément'),null);
+ }
+ for(const expr of ["text.slice(1)[0]","other.split('.')[0]","text.split(delimiter)[0]","text.split('unsafe')[0]"])
+  assert.equal(suggest(example(expr),plan),null);
+ const invalid=[{content:'export function parseIndex(s){return Number.parseInt(s,10);}'},
+  {content:"assert.equal(parseIndex('75'),75);"}];
+ assert.deepEqual(suggest(invalid,'TESTS: entrée invalide'),{find:'return Number.parseInt(s,10);',input:"parseIndex('abc')",edge:true});
+});
+
+test('concurrent reviews preserve the exact line endings and isolate test insertions',async()=>{
+ await Promise.all(Array.from({length:24},async(_,index)=>{
+  const args=pairedFiles();
+  const newline=index%2?'\n':'\r\n';
+  for(const [i,file] of args.inspectedFiles.entries()){
+   file.content=file.content.replaceAll('\n',newline);
+   args.visibleFiles[i].content=file.content.split('\n')[1];
+  }
+  const request=createMax2LocalMentorRequest(args);
+  const add='assert.equal(add('+index+',2),'+(index+2)+');';
+  const result=await validate(request,{...valid,add});
+  const old=args.inspectedFiles[1].content;
+  assert.equal(result.changes[1].content,old.replace('// unchanged',add+newline+'// unchanged'));
+  assert.equal(request.files[1].content,old);
+ }));
 });
