@@ -194,3 +194,19 @@ test('a long-lived bus uses renewed D1 evidence at health check and fan-out, nev
   assert.equal((await bus.refreshHealth('augmentio.fanout')).health, 'PROTECTED');
   assert.deepEqual(calls, [MODEL]);
 });
+
+test('late D1 renewal cannot restore a proof after a newer refresh saw no valid proof', async t => {
+  const fixture = process.env.MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS;
+  delete process.env.MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS;
+  t.after(() => { if (fixture !== undefined) process.env.MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS = fixture; });
+  let resolveFirst, reads = 0;
+  const first = new Promise(resolve => { resolveFirst = resolve; });
+  const DB = { prepare:() => ({ bind:() => ({ first:() => ++reads === 1 ? first : null }) }) };
+  const pool = createDefaultAugmentioPool({ DB, AI:{ run:async () => { throw Error('unexpected inference'); } } });
+  const stale = pool.refreshHealth();
+  await pool.refreshHealth();
+  resolveFirst({metadata_json:JSON.stringify(proofs(Date.now()))});
+  await stale;
+  assert.equal(reads,2);
+  assert.equal(new ZeroEuroGovernor().allows(pool.get('workers-ai:'+MODEL)),false);
+});
