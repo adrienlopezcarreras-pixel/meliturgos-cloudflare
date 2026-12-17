@@ -1,3 +1,4 @@
+import { isRetiredWorkersAIModel } from './workers-ai-retirements.js';
 import { requireValue } from '../core/contracts.js';
 
 export class ModelRegistry {
@@ -25,6 +26,10 @@ export class ModelRegistry {
       ...model,
       capabilities: [...model.capabilities],
     };
+    if (isRetiredWorkersAIModel(record.id) || isRetiredWorkersAIModel(record.model_id)) {
+      record.enabled = false;
+      record.health = 'UNAVAILABLE';
+    }
     this.models.set(model.id, structuredClone(record));
     return this.get(model.id);
   }
@@ -57,7 +62,6 @@ export const standardRegistry = new ModelRegistry([
   { id: '@cf/openai/gpt-oss-120b', capabilities: ['GENERAL', 'REASONING', 'CODE', 'CODE_SPECIALIST', 'CODE_LARGE', 'FALLBACK'], priority: 50, cost: 0 },
   { id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', capabilities: ['GENERAL', 'REASONING', 'CODE', 'FALLBACK'], priority: 40, cost: 0 },
   { id: '@cf/google/gemma-4-26b-a4b-it', capabilities: ['GENERAL', 'REASONING', 'VISION', 'CODE', 'FALLBACK'], priority: 35, cost: 0 },
-  { id: '@cf/nvidia/nemotron-3-120b-a12b', capabilities: ['GENERAL', 'REASONING', 'CODE', 'FALLBACK'], priority: 32, cost: 0 },
   { id: '@cf/zai-org/glm-4.7-flash', capabilities: ['GENERAL', 'FAST', 'STEERABLE', 'CODE', 'FALLBACK'], priority: 25, cost: 0 },
   { id: 'ninjachat-default', provider: 'ninjachat', model_id: 'ninjachat-default', capabilities: ['GENERAL', 'REASONING', 'STEERABLE', 'FALLBACK'], priority: -100, cost: null, health: 'UNKNOWN', enabled: true, role_general: true, role_reasoning: true, role_steerable: true, fallback_final: true },
 ]);
@@ -69,11 +73,12 @@ export const standardRegistry = new ModelRegistry([
 export const TOP_MODELS = Object.freeze(['@cf/openai/gpt-oss-120b', '@cf/meta/llama-3.3-70b-instruct-fp8-fast']);
 export function topModelIds(env = {}) {
   const configured = String(env?.MEL_TOP_MODELS || '').split(',').map(value => value.trim()).filter(Boolean);
-  return configured.length ? configured : [...TOP_MODELS];
+  return configured.length ? configured.filter(id => !isRetiredWorkersAIModel(id)) : [...TOP_MODELS];
 }
 /** Keep only top models, in top order; fall back to all when fewer than `min` remain. */
 export function preferTopModels(providers = [], env = {}, { min = 1, idOf = provider => provider?.modelId || provider?.id } = {}) {
   const top = topModelIds(env);
-  const chosen = top.map(id => providers.find(provider => idOf(provider) === id || provider?.id === id)).filter(Boolean);
-  return chosen.length >= min ? chosen : providers;
+  const available = providers.filter(provider => !isRetiredWorkersAIModel(idOf(provider)));
+  const chosen = top.map(id => available.find(provider => idOf(provider) === id || provider?.id === id)).filter(Boolean);
+  return chosen.length >= min ? chosen : available;
 }

@@ -1,3 +1,4 @@
+import { assertActiveWorkersAIModel } from '../models/workers-ai-retirements.js';
 // Hard daily Workers AI budget. The account is on Workers Paid, where neurons
 // beyond the 10,000/day free allocation are billed instead of refused
 // (≈ $70 in October 2026). Every env.AI.run() goes through this meter: once the
@@ -228,6 +229,7 @@ export function withNeuronBudget(env, { now = () => Date.now(), background = fal
   const dayCap = Number(env.MEL_AI_DAILY_NEURON_CAP) > 0 ? Number(env.MEL_AI_DAILY_NEURON_CAP) : DEFAULT_DAILY_NEURON_CAP;
   const cap = background ? Math.floor(dayCap * BACKGROUND_NEURON_SHARE) : dayCap;
   const run = async (model, inputs, options) => {
+    assertActiveWorkersAIModel(model);
     const signal = options?.signal;
     signal?.throwIfAborted();
     // neuron_reserve is MEL-internal: realtime voice requests must not start
@@ -301,6 +303,7 @@ export function withNeuronBudget(env, { now = () => Date.now(), background = fal
   // bonus, second meter or public API. Only a fenced caller may supply the
   // durable result journal. An ambiguous call leaves OPEN and blocks replay.
   const runMax2Tracked = async (model, inputs, contract = {}) => {
+    assertActiveWorkersAIModel(model);
     const {receiptId, reservedNeurons, verifyFence, journalResult, signal} = contract;
     if (!background || !trackedCutoverSha ||
         typeof receiptId !== 'string' || !/^max2-[a-f0-9]{64}$/.test(receiptId) ||

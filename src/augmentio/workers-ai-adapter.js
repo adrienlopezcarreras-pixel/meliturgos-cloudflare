@@ -1,3 +1,4 @@
+import { assertActiveWorkersAIModel } from '../models/workers-ai-retirements.js';
 import { harmonyFinal, responsesText } from '../models/visible-output.js';
 export { harmonyFinal };
 import { ProviderAdapter } from './provider-adapter.js';
@@ -32,7 +33,6 @@ function boundedNumber(value, min, max) {
 
 const COUNCIL_NON_REASONING_MODELS = new Set([
   '@cf/google/gemma-4-26b-a4b-it',
-  '@cf/nvidia/nemotron-3-120b-a12b',
   '@cf/zai-org/glm-4.7-flash',
 ]);
 
@@ -71,7 +71,7 @@ function inferenceOptions(context = {}, modelId = '') {
     if (topP != null) out.top_p = topP;
     if (maxTokens != null) out.max_tokens = Math.round(maxTokens);
   }
-  // Cloudflare documents enable_thinking=false for Gemma 4, Nemotron 3 and GLM 4.7.
+  // Cloudflare documents enable_thinking=false for Gemma 4 and GLM 4.7.
   // Council probes and Mentor code proposals need the visible answer, not a
   // reasoning trace that leaves response empty. Ordinary chat is unchanged.
   if (
@@ -98,6 +98,7 @@ export function createWorkersAIAdapter({
   concurrency = 2,
 } = {}) {
   if (!modelId) throw new TypeError('WORKERS_AI_MODEL_REQUIRED');
+  assertActiveWorkersAIModel(modelId);
   if (!env?.AI || typeof env.AI.run !== 'function') throw new TypeError('WORKERS_AI_BINDING_UNAVAILABLE');
 
   return new ProviderAdapter({

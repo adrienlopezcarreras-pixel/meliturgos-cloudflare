@@ -1,3 +1,4 @@
+import { isRetiredWorkersAIModel } from './workers-ai-retirements.js';
 // MEL model evolution: each Monday the free models compete on MEL's own tasks
 // (JavaScript debugging, numbered plan, reading a long text), and the chat uses the
 // winner first. New candidates can be added without code through
@@ -30,7 +31,7 @@ function longText() {
 
 export function tournamentCandidates(env = {}) {
   const extra = String(env.MEL_MODEL_CANDIDATES || '').split(',').map(s => s.trim()).filter(id => /^@cf\/[a-z0-9_.-]+\/[a-z0-9_.:-]+$/i.test(id));
-  return [...new Set([...STREAM_MODELS.map(m => m.id), ...extra])].slice(0, 8);
+  return [...new Set([...STREAM_MODELS.map(m => m.id), ...extra])].filter(id => !isRetiredWorkersAIModel(id)).slice(0, 8);
 }
 
 async function ensureTable(db) {
@@ -43,6 +44,7 @@ export async function runModelTournament(env, { now = () => Date.now(), models =
   const runAt = now();
   const results = [];
   for (const model of models) {
+    if (isRetiredWorkersAIModel(model)) continue;
     const details = [];
     for (const test of TESTS) {
       const started = now();
@@ -86,7 +88,7 @@ export async function rankedStreamModels(env, { now = () => Date.now() } = {}) {
     const last = await env.DB.prepare('SELECT MAX(run_at) AS r FROM model_tournament').first();
     if (last?.r) {
       const rows = (await env.DB.prepare('SELECT model, score, passed FROM model_tournament WHERE run_at=? ORDER BY score DESC').bind(last.r).all())?.results || [];
-      const ranked = rows.filter(r => r.passed > 0).map(r => r.model);
+      const ranked = rows.filter(r => r.passed > 0 && !isRetiredWorkersAIModel(r.model)).map(r => r.model);
       const failed = new Set(rows.filter(r => r.passed === 0).map(r => r.model));
       order = [...ranked, ...fallback.filter(id => !ranked.includes(id) && !failed.has(id))];
       if (!order.length) order = fallback;

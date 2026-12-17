@@ -1313,6 +1313,28 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792838400000
   },
   {
+    "id": "codex-retired-model-stale-routing-20261217",
+    "source": "codex",
+    "domain": "model-routing",
+    "task": "Éviter le retour d’un modèle retiré après une migration.",
+    "input": "Un classement ancien, un paramètre forcé ou un plan d’adaptation peut référencer un modèle retiré du catalogue.",
+    "before": "La suppression d’une entrée du registre laisse les appels directs et les choix persistés intacts.",
+    "after": "Exclure les modèles retirés à la sélection et à l’invocation. Tester les anciennes configurations et les classements enregistrés. Conserver les historiques sans transférer les votes ni les poids.",
+    "rationale": "Une preuve de prix, de performance ou de compatibilité passée ne rétablit pas un modèle retiré.",
+    "tests": [
+      "tests/workers-ai-retirements.test.mjs — 24 identifiants, classement SQLite ancien, refus avant appel et voix absente"
+    ],
+    "tags": [
+      "models",
+      "routing",
+      "deprecation",
+      "council"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797505476076
+  },
+  {
     "id": "claude-zero-cost-proof-lists-every-model-20261024",
     "source": "claude",
     "domain": "model-governance",

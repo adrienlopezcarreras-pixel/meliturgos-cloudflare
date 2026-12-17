@@ -534,13 +534,13 @@ test('production Council registry exposes the current four-model Workers AI pool
   const ids = new Set(models.map(row => row.id));
   assert.ok(ids.has('@cf/meta/llama-3.3-70b-instruct-fp8-fast'));
   assert.ok(ids.has('@cf/google/gemma-4-26b-a4b-it'));
-  assert.ok(ids.has('@cf/nvidia/nemotron-3-120b-a12b'));
+  assert.equal(ids.has('@cf/nvidia/nemotron-3-120b-a12b'), false);
   assert.ok(ids.has('@cf/zai-org/glm-4.7-flash'));
   assert.equal(ids.has('@cf/moonshotai/kimi-k2.7-code'), false);
   for (const id of [
     '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
     '@cf/google/gemma-4-26b-a4b-it',
-    '@cf/nvidia/nemotron-3-120b-a12b',
+    '@cf/openai/gpt-oss-120b',
     '@cf/zai-org/glm-4.7-flash',
   ]) {
     const model = models.find(row => row.id === id);

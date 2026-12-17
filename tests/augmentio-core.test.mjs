@@ -170,7 +170,7 @@ test('Council CODE registry prefers GPT-OSS-120B and exposes the current free fa
   assert.equal(codeModels[0]?.id, '@cf/openai/gpt-oss-120b');
   assert.ok(codeModels.some((model) => model.id === '@cf/meta/llama-3.3-70b-instruct-fp8-fast'));
   assert.ok(codeModels.some((model) => model.id === '@cf/google/gemma-4-26b-a4b-it'));
-  assert.ok(codeModels.some((model) => model.id === '@cf/nvidia/nemotron-3-120b-a12b'));
+  assert.equal(codeModels.some((model) => model.id === '@cf/nvidia/nemotron-3-120b-a12b'), false);
   assert.ok(codeModels.some((model) => model.id === '@cf/zai-org/glm-4.7-flash'));
   assert.equal(codeModels.some((model) => model.id === '@cf/moonshotai/kimi-k2.7-code'), false);
 });

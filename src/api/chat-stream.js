@@ -1,5 +1,6 @@
 import { chatDeadlineError, chatRemainingMs, createChatDeadline, raceChatDeadline } from './chat-deadline.js';
 import { hasLeakedToolProtocol } from './agent-tools.js';
+import { assertActiveWorkersAIModel, isRetiredWorkersAIModel } from '../models/workers-ai-retirements.js';
 // Réponses longues en flux continu pour MEL Chat.
 //
 // Sans flux, le navigateur attend la réponse complète d'un seul bloc : une
@@ -24,8 +25,6 @@ const encoder = new TextEncoder();
 // chère en neurones que llama-3.3-70b. Les suivants servent de secours.
 export const STREAM_MODELS = Object.freeze([
   { id: '@cf/openai/gpt-oss-120b', maxInputChars: 360_000 },
-  // Nemotron 3 Super (NVIDIA, 120B MoE, long context) : second choix gratuit.
-  { id: '@cf/nvidia/nemotron-3-120b-a12b', maxInputChars: 360_000 },
   { id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', maxInputChars: 48_000 },
   { id: '@cf/google/gemma-4-26b-a4b-it', maxInputChars: 360_000 },
 ]);
@@ -38,13 +37,13 @@ export function messagesChars(messages) {
 // contexte suffit (le dernier reste toujours en secours).
 export function streamModelCandidates(messages, env = {}, order = null, { ignoreConfiguredModel = false } = {}) {
   const forced = ignoreConfiguredModel ? '' : String(env?.MEL_STREAM_MODEL || '').trim();
-  if (forced) return [forced];
+  if (forced && !isRetiredWorkersAIModel(forced)) return [forced];
   const size = messagesChars(messages);
   // `order` = latest nightly tournament ranking (src/models/model-tournament.js);
   // without it, the static order above applies.
   const known = new Map(STREAM_MODELS.map(model => [model.id, model.maxInputChars]));
   const ids = Array.isArray(order) && order.length ? order : STREAM_MODELS.map(model => model.id);
-  const fit = ids.filter(id => size <= (known.get(id) ?? 100_000));
+  const fit = ids.filter(id => !isRetiredWorkersAIModel(id) && size <= (known.get(id) ?? 100_000));
   return fit.length ? fit : [STREAM_MODELS[STREAM_MODELS.length - 1].id];
 }
 
@@ -364,6 +363,7 @@ export function streamChatResponse({ env, messages, archive = async () => false,
           if (candidate !== usedModel) { fallbacks.push({ model: usedModel, reason: lastError }); send({ type: 'model', model: candidate, fallback_from: usedModel, reason: lastError }); }
           usedModel = candidate;
           try {
+            assertActiveWorkersAIModel(candidate);
             const filter = createToolLeakFilter({preserveToolExamples});
             const emit = text => {
               if (!text || (!fullText && !text.trim())) return false;

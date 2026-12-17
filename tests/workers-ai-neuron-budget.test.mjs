@@ -141,7 +141,7 @@ test('text the PC can answer does not spend neurons, and a reserved vote still d
   assert.equal(calls.length, 0);
   assert.equal((await readNeuronBudget(db, { now: Date.parse('2026-10-26T10:00:00Z') })).neurons, 0);
   await env.AI.run(model, { neuron_reserve: true, messages: [{ role: 'user', content: 'vote' }] });
-  await env.AI.run('@cf/bytedance/stable-diffusion-xl-lightning', { prompt: 'cercle' });
+  await env.AI.run('@cf/black-forest-labs/flux-2-klein-9b', { prompt: 'cercle' });
   assert.equal(calls.length, 2);
 });
 
