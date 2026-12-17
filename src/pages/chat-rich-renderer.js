@@ -1,5 +1,8 @@
+import { CHAT_PRIVATE_READ_SOURCE } from './chat-private-read-renderer.js';
+
 export const CHAT_RICH_RENDERER_SOURCE = String.raw`
 (function(){
+${CHAT_PRIVATE_READ_SOURCE}
   const BT=String.fromCharCode(96),FENCE=BT.repeat(3);
   const SAFE_PROTOCOLS=new Set(['http:','https:']);
 
@@ -161,6 +164,7 @@ export const CHAT_RICH_RENDERER_SOURCE = String.raw`
   }
 
   function renderRichText(target,value,metadata={}){
+    const live=typeof metadata!=='string';
     if(typeof metadata==='string'){try{metadata=JSON.parse(metadata)}catch{metadata={}}}
     if(!metadata||typeof metadata!=='object')metadata={};
     if(!target||typeof target.replaceChildren!=='function')return false;
@@ -263,6 +267,7 @@ export const CHAT_RICH_RENDERER_SOURCE = String.raw`
       const href=safeUrl(reference?.url);if(!href||[...root.querySelectorAll('a[href]')].some(link=>link.href===href))continue;
       const p=document.createElement('p'),link=document.createElement('a');link.href=href;link.textContent=String(reference.title||href);link.target='_blank';link.rel='noopener noreferrer';p.appendChild(link);root.appendChild(p);
     }
+    if(live)appendReadDetails(root,metadata);
     target.replaceChildren(root);
     target.dataset.richRendered='true';
     return true;
@@ -288,6 +293,10 @@ export const CHAT_RICH_RENDERER_CSS = String.raw`
 .mel-rich code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.92em;padding:.12em .3em;border-radius:5px;background:rgba(127,127,127,.14)}
 .mel-rich pre{margin:.7em 0;padding:.8em .9em;border-radius:10px;overflow:auto;background:rgba(2,6,23,.88);color:#e5eef9;white-space:pre}
 .mel-rich pre code{padding:0;background:transparent;color:inherit;font-size:.88em}
+.mel-read-page{margin:.65em 0;overflow-wrap:anywhere;border-top:1px solid rgba(127,127,127,.35);padding-top:.6em}
+.mel-read-page summary{cursor:pointer;font-weight:600;min-height:32px}
+.mel-read-page ol{max-height:38vh;overflow:auto;padding-inline-start:1.75em}
+.mel-read-page li{margin-block:.45em;unicode-bidi:plaintext}
 .mel-rich a{color:inherit;text-decoration:underline;text-underline-offset:2px;overflow-wrap:anywhere}
 .mel-rich hr{border:0;border-top:1px solid currentColor;opacity:.22;margin:.9em 0}
 .mel-rich-table-wrap{max-width:100%;overflow-x:auto;margin:.75em 0;border:1px solid rgba(127,127,127,.24);border-radius:9px}

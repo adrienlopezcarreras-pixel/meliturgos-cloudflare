@@ -515,6 +515,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     created_at: 1790010060000
   },
   {
+    "id": "codex-private-read-archive-boundary-20261217",
+    "source": "codex",
+    "domain": "chat",
+    "task": "Répondre à une demande d’agenda ou de messagerie sans exposer de données privées.",
+    "input": "La question personnelle peut omettre le mot agenda. Les montants, quantités et dates locales ne sont pas interchangeables.",
+    "before": "La recherche publique pouvait être sélectionnée pour un agenda privé. La réponse hors modèle annonçait seulement la réussite d’un outil.",
+    "after": "Tester le routage, la requête GET réellement produite, la réponse lisible, le repli sans modèle et la relecture. Afficher les champs autorisés à la demande en texte brut. Archiver uniquement le bilan vérifié du reçu déterministe.",
+    "rationale": "Le nombre d’éléments d’une page ne prouve pas le total. La réussite du transport ne prouve ni l’affichage ni la disponibilité de tous les éléments.",
+    "tests": [
+      "tests/assistant-private-reads.test.mjs",
+      "tests/chat-private-read-renderer.test.mjs"
+    ],
+    "tags": [
+      "privacy",
+      "founder",
+      "chat",
+      "calendar"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797531850637
+  },
+  {
     "id": "codex-connector-proof-identity-20261217",
     "source": "codex",
     "domain": "connection-proof",
