@@ -92,3 +92,28 @@ test('stored location is clamped inside the viewport and controls stay functiona
   assert.ok(Number.parseFloat(panel.style.height)<=784);
   dom.window.close();
 });
+
+test('mobile layout keeps desktop position and lets touch gestures scroll', () => {
+  const { win, panel, drag, dom } = fixture({left:655,top:98,width:350,height:235});
+  win.matchMedia = query => ({ matches:query.includes('1200px') });
+  panel.getBoundingClientRect = () => ({ left:10, top:900, width:301, height:180 });
+  win.dispatchEvent(new win.Event('resize'));
+  pointer(win,drag,'pointerdown',100,100);
+  pointer(win,drag,'pointermove',40,150);
+  pointer(win,drag,'pointerup',40,150);
+  win.document.getElementById('objectiveCollapse').click();
+  const saved = JSON.parse(win.localStorage.getItem('mel-professor-objective-float-v1'));
+  assert.equal(saved.left, 655);
+  assert.equal(saved.top, 98);
+  assert.equal(saved.width, 350);
+  assert.equal(saved.height, 235);
+  assert.equal(saved.collapsed, true);
+  dom.window.close();
+});
+
+test('Normal keeps the theme switch in page coordinates when the 1080px shell has no safe side gutter',async()=>{
+  const html=await (await normalPage()).text();
+  assert.match(html,/@media\(max-width:1360px\)\s*\{\s*\.theme-switch\s*\{\s*position:absolute/);
+  assert.match(html,/\.theme-trigger\s*\{\s*min-height:44px/);
+  assert.equal((html.match(/id="themeTrigger"/g)||[]).length,1);
+});

@@ -63,3 +63,17 @@ test('the Workshop route requires the same authentication as Professor', async (
   assert.equal(response.status, 401);
   assert.doesNotMatch(await response.text(), /<h1>Mode Workshop<\/h1>/);
 });
+
+test('Workshop offers internal MEL tools and never launches an unverified engine', async () => {
+  const html = await (await openProfessor('?mode=workshop')).text();
+  const paths = [...html.matchAll(/href="(\/professor\?view=([a-z]+))"/g)];
+  assert.deepEqual(paths.map(m => m[2]), ['chat','memory','skills','diagnostics']);
+  for (const [,path,view] of paths) {
+    const suffix = path.slice('/professor'.length);
+    assert.equal((await openProfessor(suffix, {})).status, 401);
+    const response = await openProfessor(suffix);
+    assert.equal(response.status, 200);
+    assert.ok((await response.text()).includes('data-panel="' + view + '"'));
+  }
+  assert.doesNotMatch(html, /<form|<script|<iframe|window\.open/i);
+});

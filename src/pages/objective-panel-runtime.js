@@ -2,7 +2,9 @@ export const OBJECTIVE_PANEL_SOURCE = `
 const objectivePanel=document.getElementById('objectivePanel');
 const objectiveTitle=document.getElementById('objectiveTitle');
 const objectiveSteps=document.getElementById('objectiveSteps');
-// The objective is an owner-controlled floating window, never a chat layout row.
+// On narrow displays both tool panels follow the chat. Never persist their
+// in-flow coordinates over the owner's desktop placement.
+function objectiveIsDocked(){return window.matchMedia?.('(max-width: 1200px)')?.matches===true}
 // Store only geometry/presentation here; objective content remains server-backed.
 const objectiveDrag=document.getElementById('objectiveDrag');
 const objectiveCollapse=document.getElementById('objectiveCollapse');
@@ -17,11 +19,11 @@ try{
 function objectiveSaveLayout(){
   if(!objectivePanel)return;
   const bounds=objectivePanel.getBoundingClientRect();
-  if(bounds.width>0&&bounds.height>0&&!objectivePanel.classList.contains('is-collapsed')&&!objectivePanel.hidden){
+  if(!objectiveIsDocked()&&bounds.width>0&&bounds.height>0&&!objectivePanel.classList.contains('is-collapsed')&&!objectivePanel.hidden){
     objectiveLayout.width=bounds.width;
     objectiveLayout.height=bounds.height;
   }
-  if(bounds.width>0&&bounds.height>0&&!objectivePanel.hidden){
+  if(!objectiveIsDocked()&&bounds.width>0&&bounds.height>0&&!objectivePanel.hidden){
     objectiveLayout.left=bounds.left;
     objectiveLayout.top=bounds.top;
   }
@@ -30,7 +32,7 @@ function objectiveSaveLayout(){
   try{localStorage.setItem(objectiveLayoutKey,JSON.stringify(objectiveLayout))}catch{}
 }
 function objectiveKeepInViewport(){
-  if(!objectivePanel||objectivePanel.hidden)return;
+  if(!objectivePanel||objectivePanel.hidden||objectiveIsDocked())return;
   const rect=objectivePanel.getBoundingClientRect();
   if(!rect.width||!rect.height)return;
   const left=Math.min(Math.max(8,rect.left),Math.max(8,window.innerWidth-rect.width-8));
@@ -60,7 +62,14 @@ if(objectivePanel){
   objectivePanel.hidden=objectiveLayout.hidden===true;
   objectiveUpdateControls();
   requestAnimationFrame(objectiveKeepInViewport);
-  window.addEventListener('resize',objectiveKeepInViewport);
+  window.addEventListener('resize',()=>{
+    if(!objectiveIsDocked()&&!Number.isFinite(objectiveLayout.left)){
+      objectivePanel.style.removeProperty('left');
+      objectivePanel.style.removeProperty('right');
+      objectivePanel.style.removeProperty('top');
+    }
+    objectiveKeepInViewport();
+  });
   // Native CSS resize has no reliable event on all browsers; commit size on release.
   objectivePanel.addEventListener('pointerup',objectiveSaveLayout);
 }
@@ -89,7 +98,7 @@ if(objectiveShow)objectiveShow.addEventListener('click',()=>{
 if(objectiveDrag){
   let dragging=null;
   objectiveDrag.addEventListener('pointerdown',event=>{
-    if(event.button!==0||event.target.closest('button, input, a'))return;
+    if(objectiveIsDocked()||event.button!==0||event.target.closest('button, input, a'))return;
     const rect=objectivePanel.getBoundingClientRect();
     dragging={id:event.pointerId,x:event.clientX,y:event.clientY,left:rect.left,top:rect.top};
     objectiveDrag.setPointerCapture?.(event.pointerId);
@@ -112,7 +121,7 @@ if(objectiveDrag){
   objectiveDrag.addEventListener('pointerup',stopDrag);
   objectiveDrag.addEventListener('pointercancel',stopDrag);
   objectiveDrag.addEventListener('keydown',event=>{
-    if(event.target!==objectiveDrag)return;
+    if(objectiveIsDocked()||event.target!==objectiveDrag)return;
     const delta={ArrowLeft:[-20,0],ArrowRight:[20,0],ArrowUp:[0,-20],ArrowDown:[0,20]}[event.key];
     if(!delta)return;
     event.preventDefault();

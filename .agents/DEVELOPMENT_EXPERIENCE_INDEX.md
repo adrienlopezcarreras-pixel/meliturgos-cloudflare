@@ -119,6 +119,7 @@ Cette leçon est matérialisée dans `src/learning/runtime-operating-experience.
 
 ## Expériences 2026-09-21–22 — mémoire, release, gouvernance et Council
 
+- `codex-chat-reachable-viewport-20261217` — contrôler les points de clic du chat, les superpositions et la conservation des positions bureau lors du passage sur mobile. Voir `tests/professor-floating-objective.test.mjs`.
 - `bootstrap-memory-completeness-proof-20260922` — complétude d’archive sans plafond arbitraire, reçus par conversation et inventaire bidirectionnel fail-closed.
 - `bootstrap-memory-attachment-backfill-20260922` — métadonnées/pièces jointes historiques idempotentes; contenu binaire seulement si les octets réels sont récupérés.
 - `bootstrap-memory-unified-retrieval-provenance-20260922` — retrieval mémoire+archives unifié, provenance conservée, fallback sûr et reconstruction vérifiable.
