@@ -1,3 +1,4 @@
+import {setTimeout as delay} from 'node:timers/promises';
 import {readFile} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
 import {observeProductionProvenance} from './read-production-provenance.mjs';
@@ -15,6 +16,34 @@ const revision=v=>Number.isSafeInteger(v)&&v>0;
 const SELECT='SELECT status,last_seen,metadata_json FROM dev_bridge_state WHERE bridge_id=?';
 const UPDATE="UPDATE dev_bridge_state SET last_seen=?,metadata_json=? WHERE bridge_id=? AND status='PAUSED' AND last_seen=? AND metadata_json=?";
 
+// The control row is shared. Seeing PAUSED is not evidence that the restored
+// code is serving traffic. Only the initial read may wait for edge propagation.
+// Each attempt restarts both independent pairs of read-only observations.
+const SETTLE_DELAYS=[2000,4000,8000];
+const TRANSIENT=new Set(['PRODUCTION_OBSERVATION_CHANGED','PRODUCTION_IDENTITY_UNAVAILABLE',
+ 'PRODUCTION_IDENTITY_TIMEOUT','PRODUCTION_CLOUDFLARE_TIMEOUT']);
+function observationFailure(error){
+ const code=error?.code;
+ const known=typeof code==='string'&&/^PRODUCTION_(?:OBSERVATION_CHANGED|IDENTITY_UNAVAILABLE|VERSION_(?:READ_FAILED|NOT_STABLE)|(?:IDENTITY|CLOUDFLARE)_(?:ACCESS_DENIED|RATE_LIMITED|TIMEOUT|CONNECTION_FAILED|DNS_FAILED|NOT_FOUND|RESPONSE_NOT_JSON|HTTP_STATUS_UNEXPECTED|TRANSPORT_FAILED))$/.test(code);
+ return fail(known?code.replace('PRODUCTION_','PAUSED_ROLLBACK_'):'PAUSED_ROLLBACK_OBSERVATION_FAILED');
+}
+async function liveRollbackObservation({settle,wait,...inputs}){
+ const deadline=AbortSignal.timeout(60000);
+ const fetchImpl=(url,init)=>inputs.fetchImpl(url,{...init,signal:AbortSignal.any([deadline,init.signal])});
+ for(let attempt=0;;attempt++){
+   const delay=SETTLE_DELAYS[attempt];
+   const mayWait=()=>settle&&delay!==undefined&&!deadline.aborted;
+   try{
+     const proof=await observeProductionProvenance({...inputs,fetchImpl});
+     if(!mayWait()||proof.cloudflare_version_id!==settle.restoredVersion||
+        proof.deployed_sha!==settle.failedSha)return proof;
+   }catch(error){
+     if(!mayWait()||!TRANSIENT.has(error?.code))throw observationFailure(error);
+   }
+   await wait(delay);
+ }
+}
+
 // Completes only the technical marker of a proven rollback. It never grants
 // launch authority, enables MAX, clears a repair hold or changes owner intent.
 // Runs after the previous Worker is restored; that Worker need not contain
@@ -22,7 +51,7 @@ const UPDATE="UPDATE dev_bridge_state SET last_seen=?,metadata_json=? WHERE brid
 // production-release concurrency group.
 export async function finalizePausedReleaseRollback({
  accountId,databaseId,d1Token,readOnlyToken,restoredSha,restoredVersion,failedSha,
- previousMax,requiresReauth,fetchImpl=fetch,observe=observeProductionProvenance,now=Date.now
+ previousMax,requiresReauth,fetchImpl=fetch,observe=liveRollbackObservation,now=Date.now,wait=delay
 }={}){
  if(!/^[a-f0-9]{32}$/.test(accountId||'')||!UUID.test(databaseId||'')||
     !SHA.test(restoredSha||'')||!SHA.test(failedSha||'')||restoredSha===failedSha||
@@ -31,8 +60,8 @@ export async function finalizePausedReleaseRollback({
    throw fail('PAUSED_ROLLBACK_INPUT_INVALID');
  if(d1Token===readOnlyToken)throw fail('PAUSED_ROLLBACK_DISTINCT_CREDENTIALS_REQUIRED');
  const endpoint='https://api.cloudflare.com/client/v4/accounts/'+accountId+'/d1/database/'+databaseId+'/query';
- async function proveIdentity(){
-   const p=await observe({accountId,apiToken:readOnlyToken,fetchImpl});
+ async function proveIdentity(settle=null){
+   const p=await observe({accountId,apiToken:readOnlyToken,fetchImpl,settle,wait});
    if(p?.proof_source!=='live-worker-and-cloudflare-deployment'||p.deployed_sha!==restoredSha||
       p.cloudflare_version_id!==restoredVersion||p.launch_approval_granted!==false)
      throw fail('PAUSED_ROLLBACK_IDENTITY_MISMATCH');
@@ -67,7 +96,7 @@ export async function finalizePausedReleaseRollback({
      throw fail('PAUSED_ROLLBACK_CONTROL_UNSAFE');
    return {row,meta};
  }
- await proveIdentity();
+ await proveIdentity({restoredVersion,failedSha});
  const {row,meta}=await readRow();
  const staged=meta.source===STAGE_SOURCE&&meta.reason===STAGE_REASON;
  const finalized=meta.source===DONE_SOURCE&&meta.reason===DONE_REASON;

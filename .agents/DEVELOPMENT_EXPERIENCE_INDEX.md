@@ -209,6 +209,7 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 - `claude-bot-token-cannot-write-workflows-20261023` — le mentor n’écrit jamais .github/workflows/ ; pas d’élargissement du jeton du pont.
 - `codex-visible-chat-retry-before-followups-20261217` — lier l’erreur à sa question, réessayer manuellement avant les demandes dépendantes et afficher les annulations.
 - `claude-main-equal-is-not-candidate-applied-20261023` — un paquet n’est « déjà appliqué » que s’il égale main et la candidate exacte.
+- `codex-rollback-initial-propagation-20261217` — borner la propagation avant le premier accès à la base et exiger les trois preuves du retour arrière.
 - `codex-coalesce-overlapping-recovery-20261217` — regrouper les alertes qui demandent la même restauration et conserver la preuve de tout effet partiel.
 - `claude-council-rejection-resets-candidate-20261024` — un refus du Council remet le contenu de main sur la candidate, sans bloquer la chaîne.
 - `codex-retired-model-stale-routing-20261217` — protéger la sélection et l’invocation des modèles contre les anciens classements, configurations et adaptateurs.
