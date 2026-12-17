@@ -18,6 +18,7 @@ export const ROADMAP_RECERTIFICATION_PROFILES = Object.freeze({
   "GEN2-10": "memory.contradiction.provenance.verify",
   "GEN2-50": "mcp.compatibility.verify",
   "MEL-SEC-01": "security.prompt-injection-firewall.verify",
+  "MEL-EVOL-03": "evolution.proof-loop.verify",
   "MEL-EVAL-01": "evaluation.benchmark-contract.verify",
   "GEN2-43": "evaluation.model-watch.verify",
   "GEN2-03": "models.registry.verify",
@@ -107,6 +108,10 @@ export async function executeRuntimeRecertification(env, repository, job, { crea
       throw Object.assign(new Error('ROADMAP_RECERTIFICATION_UNSAFE_RECIPE'), { code: 'ROADMAP_RECERTIFICATION_UNSAFE_RECIPE' });
     const result = await bus.executeDetailed(capability, {}, { owner: 'mel-autonomy', permissions: [], requestId: job.id });
     if (result.output?.ok !== true) throw Object.assign(new Error('ROADMAP_RECERTIFICATION_RESULT_NOT_VERIFIED'), { code: 'ROADMAP_RECERTIFICATION_RESULT_NOT_VERIFIED' });
+    if (id === 'MEL-EVOL-03' && (result.output.scope !== 'deployed' || result.output.source_sha !== sha ||
+        result.output.cycles !== 2 || result.output.unchanged_blocked !== true ||
+        !Number.isSafeInteger(result.output.cases) || result.output.cases < 7))
+      throw Object.assign(new Error('EVOLUTION_PROOF_UNBOUND'), {code:'EVOLUTION_PROOF_UNBOUND'});
     // Audit logging is best-effort elsewhere: this acceptance must prove its
     // own exact execution persisted, not reuse any old success for this tool.
     const audit = await env.DB.prepare(`SELECT id FROM audit_logs WHERE action='capability_bus'
