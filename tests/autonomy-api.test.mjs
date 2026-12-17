@@ -507,6 +507,8 @@ test('MAX2 current admission status explains CPU without confusing metadata with
  assert.doesNotMatch(format({...base,reason:'SECRET_PAYLOAD'}),/SECRET_PAYLOAD/);
  assert.match(format({...base,reason:'toString'}),/motif non classifié/);
  for(const [reason,expected] of [
+  ['MAX2_REVIEW_DEVICE_CHANGED',/PC connecté ne correspond pas au PC autorisé/],
+  ['MAX2_ONE_CLICK_POLICY_UNAVAILABLE',/vérifier le PC et les modèles locaux/],
   ['PC_CPU_BUSY',/CPU à 70 % ou plus selon le seuil de priorité Companion/],['COMPUTE_BUSY',/créneau de calcul occupé/],
   ['MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED',/journal COMPANION à réconcilier/],
   ['COMPUTE_TELEMETRY_INVALID',/télémétrie invalide/],['COMPUTE_TELEMETRY_MISSING',/télémétrie absente/],

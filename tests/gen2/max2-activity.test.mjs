@@ -40,6 +40,10 @@ test('an old or unrelated watchdog does not pin the next mission to an error',()
  const f=state();
  const watch={last_tick_at:new Date(f.now).toISOString(),last_job_id:f.job.id,
   last_job_status:f.job.status,last_block_reason:'MENTOR_CODE_SYNTAX_INVALID'};
+ for(const code of ['MAX2_REVIEW_DEVICE_CHANGED','MAX2_ONE_CLICK_POLICY_UNAVAILABLE']){
+  f.activity.watchdog={...watch,last_block_reason:code};
+  assert.equal(localMissionStage(f).phase,'BLOCKED');assert.match(localMissionStage(f).message,/PC/);
+ }
  f.activity.watchdog=watch;
  assert.equal(localMissionStage(f).phase,'BLOCKED');
  for(const patch of [{last_job_id:'previous'},{last_job_status:'PLANNING'},{last_tick_at:new Date(f.now-6000).toISOString()},

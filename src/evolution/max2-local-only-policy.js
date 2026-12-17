@@ -1,5 +1,6 @@
 // Internal candidate-only policy. No provider, schema installation, or write.
 // Reuses the existing MEL green PC marker and canonical Companion consent.
+import { readMax2OneClickPolicy } from './max2-one-click-policy.js';
 import { localPcModelReady } from '../models/local-pc-model.js';
 import { getOwnerCompanionComputeReadiness,supportsMax2ObservedCpuGuard } from '../devices/companion-compute-admission.js';
 
@@ -92,10 +93,22 @@ export async function readMax2LocalReadiness(env, { requirePinnedModel = false }
   }
 }
 
+// Read-only status for the owner and release evidence. A healthy machine
+// alone cannot satisfy an explicit one-click policy for a different PC.
+export async function readMax2LocalAdmission(env) {
+  const ready = await readMax2LocalReadiness(env, { requirePinnedModel: true });
+  if (!ready.ok || !Object.hasOwn(env, 'MEL_MAX2_ONE_CLICK_LOCAL_MODELS')) return ready;
+  const policy = readMax2OneClickPolicy(env);
+  if (!policy) return { ok: false, code: 'MAX2_ONE_CLICK_POLICY_UNAVAILABLE' };
+  if (policy.implementationSpec.deviceId !== ready.device_id)
+    return { ok: false, code: 'MAX2_REVIEW_DEVICE_CHANGED' };
+  return ready;
+}
+
 // Release observation is deliberately separate from cloud Council proof.
 // This is admission metadata only, not a local model invocation or usage proof.
 export async function readMax2LocalReleasePreflight(env) {
-  const ready = await readMax2LocalReadiness(env, { requirePinnedModel: true });
+  const ready = await readMax2LocalAdmission(env);
   return {
     schema: 'mel.max2.local-release-preflight/v1',
     // Preserve the request-marker semantics of the existing release proof.

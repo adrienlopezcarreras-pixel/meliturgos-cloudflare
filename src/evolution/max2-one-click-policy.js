@@ -26,7 +26,12 @@ export function readMax2OneClickPolicy(env){
  try{
   const c=JSON.parse(env.MEL_MAX2_ONE_CLICK_LOCAL_MODELS||'null');
   if(!c||!Array.isArray(c.models)||c.models.length!==2)return null;
-  const specs=c.models.map(m=>({model:m?.model,modelDigest:m?.modelDigest,deviceId:c.deviceId,outputLimit:256}));
+  // A private binding is explicit and fixed. Never resolve arbitrary env keys,
+  // use a browser value, or silently supersede an existing inline pin.
+  const bound=Object.hasOwn(c,'deviceBinding');
+  if(bound&&(c.deviceBinding!=='MEL_MAX2_ONE_CLICK_DEVICE_ID'||Object.hasOwn(c,'deviceId')))return null;
+  const deviceId=bound?env.MEL_MAX2_ONE_CLICK_DEVICE_ID:c.deviceId;
+  const specs=c.models.map(m=>({model:m?.model,modelDigest:m?.modelDigest,deviceId,outputLimit:256}));
   return normalizeMax2OneClickPolicy({schema:policySchema,executionPolicy:'LOCAL_ONLY',localPublication:false,
    reviewPolicy:'CANONICAL_LAUNCH_GATE_AND_LOCAL_TEACHER_V1',ttlMinutes:120,modelSpecs:specs,implementationSpec:specs[1]});
  }catch{return null;}

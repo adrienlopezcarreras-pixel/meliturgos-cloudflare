@@ -1618,6 +1618,30 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792800000000
   },
   {
+    "id": "codex-max2-private-device-binding-20261217",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Vérifier l’identité du poste avant de déclarer une mission locale prête.",
+    "input": "Le PC répond et dispose des bons modèles, mais son inscription diffère de celle du mandat.",
+    "before": "Le diagnostic de disponibilité ne comparait pas le poste avec celui de la délégation.",
+    "after": "Séparer les empreintes des modèles de la liaison privée au poste. Comparer les inscriptions par égalité stricte au diagnostic puis à l’exécution. En cas de changement, demander une nouvelle autorisation sans divulguer l’identifiant.",
+    "rationale": "La disponibilité d’un poste et la ressemblance de son nom ne lui transmettent pas le mandat d’un autre.",
+    "tests": [
+      "tests/gen2/max2-one-click.test.mjs",
+      "tests/contingency-heartbeat-release.test.mjs",
+      "tests/autonomy-api.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "local-only",
+      "admission",
+      "identity"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797549659142
+  },
+  {
     "id": "codex-heartbeat-signed-delivery-20261217",
     "source": "codex",
     "domain": "reliability",

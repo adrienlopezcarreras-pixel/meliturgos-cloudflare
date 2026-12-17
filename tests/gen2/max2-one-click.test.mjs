@@ -147,3 +147,65 @@ test('expired one-click renewal rechecks the owner, lease, maintenance and missi
   }finally{f.db.close();}
  }
 });
+
+test('production one-click policy requires the private device binding and never accepts a replacement from request input',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const {vars}=JSON.parse(await readFile(new URL('../../wrangler.jsonc',import.meta.url),'utf8'));
+ const manifest=JSON.parse(vars.MEL_MAX2_ONE_CLICK_LOCAL_MODELS);
+ const name='MEL_MAX2_ONE_CLICK_DEVICE_ID';
+ assert.equal(Object.hasOwn(manifest,'deviceId'),false);
+ assert.equal(manifest.deviceBinding,name);
+ assert.equal(readMax2OneClickPolicy(vars),null);
+ const policy=readMax2OneClickPolicy({...vars,[name]:'pc-test-1'});
+ assert.equal(policy.implementationSpec.deviceId,'pc-test-1');
+ assert.equal(policy.executionPolicy,'LOCAL_ONLY');
+ assert.equal(policy.localPublication,false);
+ for(const [i,m] of policy.modelSpecs.entries()){
+  assert.equal(m.deviceId,'pc-test-1');
+  assert.equal(m.model,manifest.models[i].model);
+  assert.equal(m.modelDigest,manifest.models[i].modelDigest);
+ }
+ for(const device of [null,'','pc new','pc\n','../pc',true,'x'.repeat(181)]) {
+  assert.equal(readMax2OneClickPolicy({...vars,[name]:device}),null);
+ }
+ for(const patch of [{deviceBinding:'OTHER'},{deviceBinding:null},{deviceId:'pc-old'}]){
+  const mixed={...vars,[name]:'pc-test-1',OTHER:'pc-untrusted',MEL_MAX2_ONE_CLICK_LOCAL_MODELS:JSON.stringify({...manifest,...patch})};
+  assert.equal(readMax2OneClickPolicy(mixed),null);
+ }
+ // Older explicit policies stay pinned. The private binding is not a generic override.
+ assert.equal(readMax2OneClickPolicy(envFor({[name]:'pc-new'})).implementationSpec.deviceId,'pc');
+});
+
+test('a new device requires new owner consent and never inherits an old delegation',async t=>{
+ const {readMax2LocalReleasePreflight}=await import('../../src/evolution/max2-local-only-policy.js');
+ const f=await fixture();t.after(()=>f.db.close());
+ const original=await f.snapshot();
+ const privateEnv=envFor({DB:f.db,MEL_MAX2_ONE_CLICK_LOCAL_MODELS:JSON.stringify({deviceBinding:'MEL_MAX2_ONE_CLICK_DEVICE_ID',models})});
+ const config=device=>({...privateEnv,MEL_MAX2_ONE_CLICK_DEVICE_ID:device});
+ const old=await readMax2LocalReleasePreflight(config('previous'));
+ assert.equal(old.local_readiness,'WAIT');assert.equal(old.reason,'MAX2_REVIEW_DEVICE_CHANGED');
+ assert.equal(old.activation_authorized,false);assert.equal(old.provider_invocation_attempted,false);
+ assert.ok(!JSON.stringify(old).includes('previous'));
+ const blank=await readMax2LocalReleasePreflight(privateEnv);
+ assert.equal(blank.local_readiness,'WAIT');assert.equal(blank.reason,'MAX2_ONE_CLICK_POLICY_UNAVAILABLE');
+ const current=await readMax2LocalReleasePreflight(config('pc'));
+ assert.equal(current.local_readiness,'READY');assert.equal(current.activation_authorized,false);
+ const now=Date.now(),ownerRecord=owner(now);
+ const retired=makeMax2OneClickIntent(readMax2OneClickPolicy(config('previous')),ownerRecord,now);
+ assert.equal(max2OneClickIntentMatches(retired,ownerRecord,readMax2OneClickPolicy(config('pc')),now),false);
+ Object.assign(f.env,config('previous'));
+ assert.equal((await f.run()).ok,false);assert.deepEqual(await f.snapshot(),original);
+});
+
+test('prior device goes offline between consent and execution without authorizing a new one',async t=>{
+ const f=await fixture();t.after(()=>f.db.close());
+ const before=await f.snapshot();
+ Object.assign(f.env,{MEL_MAX2_ONE_CLICK_LOCAL_MODELS:JSON.stringify({deviceBinding:'MEL_MAX2_ONE_CLICK_DEVICE_ID',models}),
+   MEL_MAX2_ONE_CLICK_DEVICE_ID:'pc'});
+ await f.db.prepare("UPDATE computer_devices SET id='replacement' WHERE id='pc'").run();
+ assert.equal((await f.run()).code,'MAX2_REVIEW_DEVICE_CHANGED');
+ assert.deepEqual(await f.snapshot(),before);
+ f.env.MEL_MAX2_ONE_CLICK_DEVICE_ID='replacement';
+ assert.equal((await f.run()).code,'MAX2_ONE_CLICK_INTENT_REQUIRED');
+ assert.deepEqual(await f.snapshot(),before);
+});

@@ -943,9 +943,10 @@ jobs:
           set -euo pipefail
           npx wrangler secret list --name meliturgos --format json > production-secret-names.json
 
-      - name: Verify persistent bindings and stage the missing heartbeat key
+      - name: Verify persistent bindings and stage missing heartbeat and MAX2 settings
         shell: bash
         env:
+          MEL_MAX2_ONE_CLICK_DEVICE_ID: ${{ secrets.MEL_MAX2_ONE_CLICK_DEVICE_ID }}
           MEL_CONTINGENCY_PROBE_HMAC_KEY: ${{ secrets.MEL_CONTINGENCY_PROBE_HMAC_KEY }}
         run: |
           set -euo pipefail
@@ -976,6 +977,17 @@ jobs:
           if(key && !names.has(binding)) {
             if(key.length<32 || key.trim()!==key || /[\r\n]/.test(key)) throw new Error('HEARTBEAT_BINDING_INVALID');
             staged[binding]=key;
+          }
+          // Install only the approved private PC binding. Keep existing pins
+          // until an owner explicitly changes them outside a routine release.
+          const pin='MEL_MAX2_ONE_CLICK_DEVICE_ID';
+          const device=process.env[pin];
+          if(Object.hasOwn(staged,pin)) throw new Error('MAX2_DEVICE_BINDING_ALREADY_STAGED');
+          if(device && !names.has(pin)) {
+            if(!/^[A-Za-z0-9_.:-]{1,180}$/.test(device)) throw new Error('MAX2_DEVICE_BINDING_INVALID');
+            staged[pin]=device;
+          }
+          if(Object.hasOwn(staged,binding) || Object.hasOwn(staged,pin)) {
             fs.writeFileSync('media-vault-release-secrets.json',JSON.stringify(staged),{mode:0o600});
           }
           console.log('Persistent production secret contract verified: '+required.length+' required bindings available remotely or staged for the exact deployment; omitted remote secrets are preserved.');
