@@ -91,8 +91,10 @@ function midMinuteInput(test,name,plan){
  if(!name||typeof test!=='string'||test.length>1900||typeof plan!=='string')return null;
  const scenario=plan.match(/^TESTS:[^\r\n]*/im)?.[0];
  if(!scenario||!/\b(?:milieu (?:de la |d['’]une )?minute|mid-minute|middle of (?:the |a )?minute)\b/i.test(scenario))return null;
- const hours=[...scenario.matchAll(/\b(\d{1,2})h\b/gi)],minutes=[...scenario.matchAll(/\bminute[ \t]+(\d{1,2})\b/gi)];
- if(hours.length>1||minutes.length>1)return null;
+ const clocks=[...scenario.matchAll(/\b(\d{1,2})[ \t]*(?:h[ \t]*(\d{2})?|:(\d{2}))\b/gi)];
+ const minutes=[...scenario.matchAll(/\bminute[ \t]+(\d{1,2})\b/gi)];
+ if(clocks.length>1||minutes.length>1||/\d:\d{2}:\d/.test(scenario))return null;
+ const clock=clocks[0],hour=clock?.[1],minute=clock?.[2]??clock?.[3];
  const candidates=new Set();
  let checks;
  try{checks=parse(test,options).body.filter(assertion);}catch{return null;}
@@ -107,7 +109,8 @@ function midMinuteInput(test,name,plan){
   const value=stamp.arguments[0].value;
   if(typeof value!=='string'||!/^\d{4}-\d\d-\d\dT\d\d:\d\d:00Z$/.test(value)||
      !Number.isFinite(Date.parse(value))||new Date(value).toISOString()!==value.slice(0,-1)+'.000Z')continue;
-  if((hours.length&&Number(hours[0][1])!==Number(value.slice(11,13)))||
+  if((hour!==undefined&&Number(hour)!==Number(value.slice(11,13)))||
+     (minute!==undefined&&Number(minute)!==Number(value.slice(14,16)))||
      (minutes.length&&Number(minutes[0][1])!==Number(value.slice(14,16))))continue;
   candidates.add(name+"(new Date('"+value.slice(0,-3)+"30Z'))");
  }

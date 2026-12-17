@@ -339,6 +339,15 @@ test('API guidance only varies an unambiguous instant in the approved test plan'
  assert.deepEqual(extract(check),{find:'return date.getUTCSeconds() === 0;',input});
  assert.equal(extract(check.replace('equal','strictEqual'),'TESTS: mid-minute').input,input);
  assert.equal(extract(check.replace('06:29','12:29')+'\n'+check).input,input);
+ for(const time of ['06:29','6h29','06 h 29']){
+  const scenario='TESTS: au milieu de la minute à '+time+' UTC';
+  assert.equal(extract(check,scenario).input,input);
+  assert.equal(extract(check.replace('06:29','12:29'),scenario).input,null,time);
+  assert.equal(extract(check.replace('06:29','06:17'),scenario).input,null,time);
+ }
+ for(const spec of ['06:29 et 07:29','6h et 12h','06:29:10','07:29','06h17','29 à 06:17']){
+  assert.equal(extract(check,'TESTS: milieu de la minute '+spec).input,null,spec);
+ }
  for(const invalid of [
   check.replace('active','other'),check.replace('true','false'),check.replace('06:29','07:29'),
   check.replace('06:29','06:30'),check.replace('10-24','02-30'),check.replace('00Z','30Z'),
