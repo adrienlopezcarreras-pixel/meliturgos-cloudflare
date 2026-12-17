@@ -1,6 +1,8 @@
 # MEL — Index d’expérience développement
 
-- `codex-stream-first-answer-idle-20261217` — borner le délai avant le premier contenu puis les silences du flux. Une réponse partielle interdit de basculer vers un autre modèle. Tests locaux avec horloge simulée.
+- `codex-snapshot-local-chat-queue-20261217` — figer le choix du modèle à l’envoi dans chaque onglet et interrompre les continuations automatiques au changement de moteur. La disponibilité du PC et les droits restent à vérifier à l’exécution.
+
+- `codex-stream-first-answer-idle-20261217` — borner le délai avant le premier contenu puis les silences du flux. Une réponse partielle interdit de basculer vers un autre modèle. Dans les deux interfaces, les battements et la fermeture du réseau ne prouvent jamais un succès. Tests de flux et de file avec horloge simulée et navigateur.
 
 - `codex-roadmap-expiry-recertification-not-reimplementation-20261106` — recertifier tous les points sans preuve récente dans le créneau MAX; une recette absente ouvre un lot de code/test séparé, qui ne valide pas le point parent; compteurs alignés sur les preuves et le registre courant; preuves SQLite, pas une certification production.
 
@@ -194,6 +196,7 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 - `codex-owner-intent-version-release-cas-20261023` — distinguer la révision du choix propriétaire des écritures techniques et conserver le CAS final avant reprise.
 - `claude-github-token-no-workflow-chaining-20261023` — un run lancé par github.token ne déclenche ni workflow_run ni push-trigger ; lancer l’étape suivante par workflow_dispatch.
 - `claude-bot-token-cannot-write-workflows-20261023` — le mentor n’écrit jamais .github/workflows/ ; pas d’élargissement du jeton du pont.
+- `codex-visible-chat-retry-before-followups-20261217` — lier l’erreur à sa question, réessayer manuellement avant les demandes dépendantes et afficher les annulations.
 - `claude-main-equal-is-not-candidate-applied-20261023` — un paquet n’est « déjà appliqué » que s’il égale main et la candidate exacte.
 - `claude-council-rejection-resets-candidate-20261024` — un refus du Council remet le contenu de main sur la candidate, sans bloquer la chaîne.
 - `claude-zero-cost-proof-lists-every-model-20261024` — tout modèle du mentor doit figurer dans la preuve zéro coût, sinon il est écarté en silence.
@@ -206,6 +209,7 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 - `claude-origin-is-not-target-roadmap-20261025` — l'item d'origine d'une mission n'est pas l'item qu'elle réalise.
 - `claude-zero-cost-proof-checked-against-invoice-20261025` — une preuve de gratuité se confronte à la facture ; seule une limite mesurée garantit zéro dépense.
 - `claude-new-test-where-imports-resolve-20261025` — un test généré doit être placé là où ses imports relatifs résolvent.
+- `codex-tab-owned-archive-recovery-20261217` — isoler le fil de chaque onglet et récupérer uniquement sa réponse enregistrée pour le propriétaire authentifié.
 - `claude-reasoning-model-token-budget-20261025` — un modèle à raisonnement a besoin d'un budget de tokens qui couvre le raisonnement, sinon la réponse est vide.
 - `claude-limited-budget-proof-runs-weekly-20261025` — une preuve de release qui consomme un quota limité tourne une fois par semaine.
 - `claude-clone-test-sees-committed-files-20261025` — un test fondé sur un clone ne voit que les fichiers commités.

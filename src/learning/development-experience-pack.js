@@ -1,14 +1,36 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   {
+    "id": "codex-snapshot-local-chat-queue-20261217",
+    "source": "codex",
+    "domain": "chat",
+    "task": "Préserver le choix du moteur d’un message en attente.",
+    "input": "Le propriétaire change de moteur avant que la file traite son prochain message.",
+    "before": "Relire le réglage de la page à la sortie de la file ou confondre connexion du PC et choix du moteur.",
+    "after": "Enregistrer le choix du moteur dans le message lors de son envoi. Isoler la préférence par onglet, arrêter les continuations automatiques au changement de moteur et vérifier les droits sur le serveur à chaque exécution.",
+    "rationale": "Le passage du mode local au mode automatique pendant une attente ne doit jamais transférer une demande locale au modèle distant.",
+    "tests": [
+      "tests/chat-browser-lifecycle.test.mjs — choix du moteur pendant deux files, changement de rôle, rechargement, stockage refusé et indisponibilité du PC"
+    ],
+    "tags": [
+      "chat",
+      "local",
+      "queue",
+      "browser"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797509578471
+  },
+  {
     "id": "codex-stream-first-answer-idle-20261217",
     "source": "codex",
     "domain": "chat",
     "task": "Éviter le blocage du chat quand le fournisseur ouvre un flux sans réponse.",
     "input": "Le flux peut rester ouvert et ne transmettre que des événements techniques.",
     "before": "Arrêter le délai de démarrage dès que le fournisseur renvoie un flux.",
-    "after": "Borner le délai jusqu’au premier contenu de réponse puis chaque silence. Annuler la lecture bloquée et ne changer de modèle qu’avant le premier texte affiché.",
+    "after": "Borner le délai jusqu’au premier contenu de réponse puis chaque silence. Annuler la lecture bloquée et ne changer de modèle qu’avant le premier texte affiché. Dans chaque interface, exiger un événement final explicite pour conclure à un succès. Sur une fermeture prématurée, distinguer la réponse partielle du silence et ne jamais renvoyer automatiquement le message.",
     "rationale": "Un flux ouvert ou un événement de raisonnement ne prouve aucune progression de la réponse.",
-    "tests": ["tests/chat-stream.test.mjs — flux muet, événements privés, reprise et texte partiel sous horloge simulée"],
+    "tests": ["tests/chat-stream.test.mjs — flux muet, événements privés, reprise et texte partiel sous horloge simulée", "tests/chat-browser-lifecycle.test.mjs — file, battements sans texte, fermeture prématurée et réponse finale"],
     "tags": ["chat", "stream", "timeout", "fallback"],
     "validated": true,
     "quality": 1,
@@ -1228,6 +1250,28 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792800000000
   },
   {
+    "id": "codex-visible-chat-retry-before-followups-20261217",
+    "source": "codex",
+    "domain": "chat",
+    "task": "Préserver le sens de la conversation après un échec ou une interruption.",
+    "input": "Une question échoue alors que plusieurs demandes ont déjà été mises en attente.",
+    "before": "Laisser une erreur technique en bas de page, ajouter la relance derrière les demandes suivantes ou conserver des attentes après un arrêt.",
+    "after": "Rattacher la cause à la question, réutiliser son identifiant sur relance manuelle, conserver l’ordre des demandes dépendantes et marquer les envois annulés. Garder le brouillon en cours.",
+    "rationale": "Un message en attente peut dépendre de la réponse précédente. Une confirmation incertaine exige un reçu distinct et ne doit pas être rejouée.",
+    "tests": [
+      "tests/chat-browser-lifecycle.test.mjs"
+    ],
+    "tags": [
+      "chat",
+      "browser",
+      "queue",
+      "accessibility"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797521382315
+  },
+  {
     "id": "claude-main-equal-is-not-candidate-applied-20261023",
     "source": "claude",
     "domain": "bridge-reconciliation",
@@ -1472,6 +1516,30 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "validated": true,
     "quality": 1,
     "created_at": 1792944000000
+  },
+  {
+    "id": "codex-tab-owned-archive-recovery-20261217",
+    "source": "codex",
+    "domain": "chat",
+    "task": "Conserver le bon contexte quand plusieurs pages travaillent en même temps.",
+    "input": "Trois pages répondent correctement puis deux retrouvent le mauvais fil au rechargement.",
+    "before": "Un identifiant de conversation partagé entre onglets et la dernière réponse globale mélangent des tâches indépendantes.",
+    "after": "Conserver le fil dans la session de chaque onglet et attribuer les nouvelles archives au propriétaire authentifié. Relire le fil exact après interruption, écarter toute réponse tardive après changement de conversation et ne pas renvoyer automatiquement une commande.",
+    "rationale": "Le stockage local est commun à toutes les pages du site. Une récupération par identifiant exige une archive dont le propriétaire est vérifié.",
+    "tests": [
+      "tests/chat-browser-lifecycle.test.mjs — trois onglets distincts",
+      "tests/chat-archive-owner.test.mjs — archives et isolation du propriétaire",
+      "tests/mel-auto-relaunch.test.mjs — changement de fil pendant une lecture"
+    ],
+    "tags": [
+      "chat",
+      "recovery",
+      "session",
+      "archive"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797506012561
   },
   {
     "id": "claude-reasoning-model-token-budget-20261025",

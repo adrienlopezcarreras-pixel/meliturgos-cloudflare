@@ -118,27 +118,36 @@ function melInstallAutoRelaunch() {
   if (typeof addMsg === 'function') {
     const baseAddMsg = addMsg;
     let lastUserText = '';
-    let recovering = false;
+    let lastTurn = 0;
+    let recovering = null;
     addMsg = function (role, text) {
       const returned = baseAddMsg(role, text);
       const node = document.getElementById('chatlog')?.lastElementChild || null;
-      if (role === 'user') lastUserText = String(text || '');
+      if (role === 'user') { lastUserText = String(text || ''); lastTurn++; }
       const value = String(text || '');
-      if (role === 'mel' && /^Erreur\s*:/.test(value) && melIsTransientFailure(value) && lastUserText && !recovering) {
+      if (role === 'mel' && /^Erreur\s*:/.test(value) && melIsTransientFailure(value) && lastUserText && recovering !== lastTurn) {
         recoverChat(lastUserText, node);
       }
       return returned;
     };
     async function recoverChat(sentText, errorNode) {
-      recovering = true;
+      const turn = lastTurn;
+      recovering = turn;
       const expectedConversation = typeof conversationId === 'string' ? conversationId : null;
+      const isCurrent = () => (!expectedConversation || conversationId === expectedConversation)
+        && lastTurn === turn && lastUserText === sentText && (!errorNode || !!errorNode.parentNode);
       try {
         const delays = melRelaunchDelays('chat');
         for (let i = 0; i < delays.length; i += 1) {
+          if (!isCurrent()) return;
           setStatus('Relance automatique ' + (i + 1) + '/' + delays.length + ' : recherche de la réponse de MEL…');
           await sleep(delays[i]);
           try {
-            const d = await jfetch('/api/mel/conversations/latest');
+            if (!isCurrent()) return;
+            const d = await jfetch(expectedConversation
+              ? '/api/mel/conversations/by-id?id=' + encodeURIComponent(expectedConversation)
+              : '/api/mel/conversations/latest');
+            if (!isCurrent()) return;
             if (expectedConversation && String(d?.conversation?.id || '') !== expectedConversation) continue;
             const reply = melFindRecoveredReply(d?.messages, sentText);
             if (reply) {
@@ -149,6 +158,7 @@ function melInstallAutoRelaunch() {
             }
           } catch {}
         }
+        if (!isCurrent()) return;
         setStatus('Aucune réponse enregistrée pour ce message.');
         const log = document.getElementById('chatlog');
         if (log && typeof sendChat === 'function') {
@@ -156,12 +166,12 @@ function melInstallAutoRelaunch() {
           button.type = 'button';
           button.className = 'ghost';
           button.textContent = 'Renvoyer le message';
-          button.onclick = () => { button.remove(); sendChat(sentText); };
+          button.onclick = () => { button.remove(); if (isCurrent()) sendChat(sentText); };
           log.appendChild(button);
           log.scrollTop = log.scrollHeight;
         }
       } finally {
-        recovering = false;
+        if (recovering === turn) recovering = null;
       }
     }
   }

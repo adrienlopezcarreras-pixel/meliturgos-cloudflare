@@ -1710,7 +1710,15 @@ export async function handleNativeChat(request, env, options = {}) {
   let service = null;
   if (env.DB && !releaseSmoke) {
     try {
-      service = createConversationService(env);
+      const archiveOwner = String(env.MELITURGOS_USER || '');
+      const archive = createConversationService(env, { archiveOwner });
+      if (archiveOwner) {
+        const existing = await archive.get({ id: conversationId });
+        if (existing?.owner && existing.owner !== archiveOwner) {
+          return Response.json({ ok:false, code:'CONVERSATION_NOT_FOUND' }, {status:404,headers:{'cache-control':'no-store'}});
+        }
+      }
+      service = archive;
       recent = (await service.getMessages(conversationId, { limit: 40, latest: true })).slice(-40).map(m => ({
         role: m.role,
         content: m.content,
