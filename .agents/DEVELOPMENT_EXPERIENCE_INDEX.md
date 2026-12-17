@@ -45,6 +45,7 @@ Cet index permet à une IA de savoir immédiatement ce que MEL a déjà appris a
 - `bootstrap-dreamina-provider-runner-20260916` — multimodal provider-neutral, zéro-dépense par défaut, quota/fallback et récupération d’artefacts.
 - `bootstrap-mandatory-xp-checkpoint-20260916` — checkpoint XP obligatoire après chaque opération, avec `XP MEL : OUI/NON` explicite.
 - `bootstrap-stale-regression-test-policy-20260916` — un ancien test peut être obsolète face à une politique plus récente déjà prouvée; corriger l’attente sans restaurer l’ancien bug.
+- `codex-stress-resume-frozen-targets-20261217` — reprendre sur les identifiants figés, contrôler les dépendances facturables et recalculer le verdict après chaque nouvelle tentative. Tests de reprise et de stress hors ligne dans `tests/gen2`.
 - `bootstrap-detached-head-release-test-context-20260918` — préserver le SHA exact; si des tests dépendent du contexte de branche, utiliser un ref `candidate/*` figé, vérifier identité + ascendance, ne jamais ignorer les tests, puis nettoyer le ref temporaire.
 
 ## Réconciliation 2026-09-17
