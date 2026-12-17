@@ -92,6 +92,26 @@ function melUpdateWorkActivity(id,text){
   if(melActivity.work.size>5)melActivity.work.delete(melActivity.work.keys().next().value);
   melPaintActivity();
 }
+// The scheduler reserves a single slot while Teacher, local receipts or an
+// owner mandate are pending. Use only the stage projected for this exact job.
+function melMax2Stage(data){
+  const slot=data.scheduler_slot;
+  const active=Array.isArray(data.jobs)?data.jobs.filter(job=>job?.queue_state==='ACTIVE'):[];
+  const job=active.length===1?active[0]:null;
+  const labels={
+    BLOCKED:'bloqué',REPAIR:'bloqué',CONFIGURATION:'bloqué',REFRESH:'état à confirmer',
+    TEACHER:'en attente',GRANT:'en attente',RECEIPT:'en attente',
+    INSPECTION:'inspection',PLANNING:'planification',EVIDENCE:'planification',
+    PLAN:'plan enregistré',INTENT:'préparation',PACKAGE:'paquet préparé'
+  };
+  if(!slot?.reserved||!slot.mission_id||job?.id!==slot.mission_id||job.requested_by!=='mel-autonomy'||
+     job.status!==slot.status||(job.roadmap_id||null)!==(slot.roadmap_id||null)||
+     !Object.hasOwn(labels,job.max2_stage)||typeof job.status_text!=='string'||!job.status_text.trim())
+    return 'MAX2 · état de la mission à confirmer';
+  const detail=melCodeSafeDetail(job.status_text.trim()).slice(0,240);
+  const mission=melCodeSafeDetail(String(slot.roadmap_id||'')).slice(0,60);
+  return ['MAX2 '+labels[job.max2_stage],detail,mission].filter(Boolean).join(' · ');
+}
 function melDisplayMax(data){
   const control=data?.control,slot=data?.scheduler_slot;
   const current=data?.plan?.current;
@@ -99,7 +119,7 @@ function melDisplayMax(data){
   const title=mission&&mission===current?.roadmap_id?melCodeSafeDetail(String(current.goal||'')).slice(0,90):'';
   melActivity.max=!control?'État de MAX indisponible':control.paused?'MAX en pause':
     control.max_autonomy!==true?'MAX désactivé':slot?.executing===true?
-    ['MAX en cours',mission,title].filter(Boolean).join(' · '):slot?.reserved?'MAX en attente · '+mission:'MAX disponible · aucune exécution';
+    (data.max2?melMax2Stage(data):['MAX en cours',mission,title].filter(Boolean).join(' · ')):slot?.reserved?'MAX en attente · '+mission:'MAX disponible · aucune exécution';
   melPaintActivity();
 }
 function melGoalStorageKey(){return 'mel.follow.work.'+conversationId}
