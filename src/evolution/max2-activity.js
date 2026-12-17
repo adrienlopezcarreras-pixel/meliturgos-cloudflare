@@ -6,6 +6,7 @@ import {readMax2OwnerCutover} from './max2-owner-cutover.js';
 import {readMax2LocalAdmission} from './max2-local-only-policy.js';
 
 const diagnostics=new Map([
+ ['MAX2_LOCAL_TEACHER_DEVICE_MISMATCH','Teacher attend le PC autorisé. Vérifie son association.'],
  ['MAX2_REVIEW_DEVICE_CHANGED','Le PC connecté ne correspond pas au PC autorisé. Vérifie son association.'],
  ['MAX2_ONE_CLICK_POLICY_UNAVAILABLE','Vérifie le PC et les modèles locaux configurés pour MAX2.'],
  ['MENTOR_CODE_SYNTAX_INVALID','Le code proposé est invalide. Une correction de syntaxe est nécessaire.'],

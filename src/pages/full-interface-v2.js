@@ -1317,16 +1317,20 @@ function max2ProgressWait(state,control,runtime,watchdog,now=Date.now()){
      !Number.isSafeInteger(control.owner_control_version)||control.owner_control_version<=0||authority.ownerControlVersion!==control.owner_control_version||
      !/^[a-f0-9]{40}$/.test(runtime.deployed_sha)||runtime.sha_match!==true||authority.workerSha!==runtime.deployed_sha||authority.workerSha!==control.launch_approved_sha)
     return 'Autorisation locale à vérifier pour cette version.';
+  const active=Array.isArray(state.active_jobs)&&state.active_jobs.length===1?state.active_jobs[0]:null;
+  const tick=Date.parse(watchdog.last_tick_at);
+  const current=active?.id&&active.requested_by==='mel-autonomy'&&(!grant||grant.jobId===active.id)&&
+    watchdog.last_job_id===active.id&&active.status&&watchdog.last_job_status===active.status&&
+    Number.isSafeInteger(active.updated_at)&&active.updated_at>0&&tick>=active.updated_at&&
+    tick>=from&&tick<=now&&now-tick<=900000;
+  const status=String(watchdog.status||'').toUpperCase();
+  if(current&&status==='WAITING_EXTERNAL'&&active.status==='WAITING_TEACHER'&&
+     watchdog.last_block_reason==='MAX2_LOCAL_TEACHER_DEVICE_MISMATCH')
+    return 'Teacher attend le PC autorisé. Vérifie son association.';
   const admission=state?.max2_local_admission;
   if(admission?.local_readiness==='WAIT'&&['MAX2_REVIEW_DEVICE_CHANGED','MAX2_ONE_CLICK_POLICY_UNAVAILABLE'].includes(admission.reason))
     return 'Association du PC à vérifier.';
-  if(String(watchdog.status||'').toUpperCase()!=='ADVANCING')return '';
-  const active=Array.isArray(state.active_jobs)&&state.active_jobs.length===1?state.active_jobs[0]:null;
-  const advanced=Date.parse(watchdog.last_advanced_at),tick=Date.parse(watchdog.last_tick_at);
-  if(!active?.id||active.requested_by!=='mel-autonomy'||(grant&&grant.jobId!==active.id)||
-     watchdog.last_job_id!==active.id||!active.status||watchdog.last_job_status!==active.status||
-     !Number.isSafeInteger(active.updated_at)||active.updated_at<=0||advanced<active.updated_at||
-     !Number.isFinite(advanced)||advanced!==tick||advanced<from||advanced>now||now-advanced>900000)
+  if(status==='ADVANCING'&&(!current||Date.parse(watchdog.last_advanced_at)!==tick))
     return 'En attente d’une étape récente de la mission en cours.';
   return '';
 }

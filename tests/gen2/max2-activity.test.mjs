@@ -147,3 +147,14 @@ test('the PC indicator needs both a connected executor and a ready local coder',
  render(null);
  assert.equal(button['aria-pressed'],'false');
 });
+
+test('a current Teacher device mismatch is readable in activity and never follows the next job',()=>{
+ const f=state();
+ f.job.status=f.raw.status='WAITING_TEACHER';
+ f.activity.watchdog={last_tick_at:new Date(f.now).toISOString(),last_job_id:f.job.id,last_job_status:f.job.status,
+   last_block_reason:'MAX2_LOCAL_TEACHER_DEVICE_MISMATCH'};
+ assert.equal(localMissionStage(f).phase,'BLOCKED');
+ assert.match(localMissionStage(f).message,/Teacher.*PC/);
+ f.activity.watchdog.last_job_id='unrelated';
+ assert.equal(localMissionStage(f).phase,'TEACHER');
+});

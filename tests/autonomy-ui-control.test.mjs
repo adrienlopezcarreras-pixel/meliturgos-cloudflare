@@ -218,3 +218,25 @@ test('MAX2 distinguishes a selected mode, expiring intent, PC mismatch, pause an
   assert.doesNotMatch(stopped.autonomyNote,/MAX actif|Boucle prête/);
   assert.equal((await show({})).autonomyBadge,'MAX AVANCE');
 });
+
+test('Teacher device mismatch is shown only for a current waiting job and disappears on recovery',async()=>{
+  const {base,show,now,qs}=await progressScreen();
+  const active_jobs=[{...base.active_jobs[0],status:'WAITING_TEACHER'}];
+  const progress_watchdog=await recordAutonomyProgressWatchdog(null,{progress:{
+    advanced:false,job_id:'mission-1',job_status:'WAITING_TEACHER',work_remaining:true,
+    waiting_external:true,block_reason:'MAX2_LOCAL_TEACHER_DEVICE_MISMATCH'
+  }},{maxAutonomy:true,now:now-500});
+  const screen=await show({active_jobs,progress_watchdog});
+  assert.match(screen.autonomyMode,/Teacher.*PC/);
+  assert.match(screen.autonomyNote,/Teacher.*PC/);
+  assert.match(qs('#max2LaunchFeedback').textContent,/Teacher.*PC/);
+  assert.match(screen.melFullMax,/Arrêter/);
+  for(const delta of [{last_job_id:'previous'},{last_job_status:'PLANNING'},
+    {last_tick_at:new Date(now-3600000).toISOString()},{last_tick_at:new Date(now+60000).toISOString()},
+    {last_block_reason:'sensitive details'}]){
+    const current=await show({active_jobs,progress_watchdog:{...progress_watchdog,...delta}});
+    assert.doesNotMatch(JSON.stringify(current),/Teacher.*PC|sensitive details/);
+    assert.equal(qs('#max2LaunchFeedback').textContent,'');
+  }
+  assert.equal((await show({})).autonomyBadge,'MAX AVANCE');
+});
