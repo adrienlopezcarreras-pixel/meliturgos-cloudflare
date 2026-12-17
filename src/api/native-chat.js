@@ -44,7 +44,7 @@ import { runComputerAgent, streamComputerAgent } from '../devices/computer-agent
 import { inferComputerAgentGoal } from '../devices/computer-agent-intent.js';
 import { parisTimeWindow } from './assistant-time.js';
 import { privateConnectedDataRequest } from './connected-data-intent.js';
-import { createChatDeadline, hasChatBudget, raceChatDeadline, chatDeadlineError, COUNCIL_RECOVERY_MIN_REMAINING_MS, CONTINUATION_MIN_REMAINING_MS, FALLBACK_ATTEMPT_MIN_REMAINING_MS } from './chat-deadline.js';
+import { createChatDeadline, hasChatBudget, runChatComparison, comparisonFailure, chatDeadlineError, COUNCIL_RECOVERY_MIN_REMAINING_MS, CONTINUATION_MIN_REMAINING_MS, FALLBACK_ATTEMPT_MIN_REMAINING_MS } from './chat-deadline.js';
 import { inferCurrentFactVerificationPolicy, hasAuthoritativeCurrentFactEvidence, currentFactReliabilityInstruction } from './current-fact-reliability.js';
 import { buildPresentationInstruction } from '../presentation/presentation-skill.js';
 import { executeLeakedReads, isToolProtocolExampleRequest, missingCapabilityShouldBeLearned, parseAgentAction, responseIsBareToolCall, runAgentToolLoop, stripLeakedToolCalls, toolFailureDetails, wantsAgentTools } from './agent-tools.js';
@@ -1505,7 +1505,7 @@ export async function runNativeInference(options = {}) {
   return runVeniceInference({ env, messages, deadlineAt });
 }
 
-async function runNativeInferenceCore({ env, messages, text, parallel = false, maxCandidates = 4, inferenceSettings = null, activeAdapter = null, qwenAdapter = null, runtime = null, taskOverride = null, preferredModel = null, timeoutMs = null, maxCalls = null, deadlineAt = null, requireLora = false } = {}) {
+async function runNativeInferenceCore({ env, messages, text, signal, parallel = false, maxCandidates = 4, inferenceSettings = null, activeAdapter = null, qwenAdapter = null, runtime = null, taskOverride = null, preferredModel = null, timeoutMs = null, maxCalls = null, deadlineAt = null, requireLora = false } = {}) {
   if (deadlineAt != null && !hasChatBudget(deadlineAt, 1)) throw chatDeadlineError();
   let secondaryReady = false;
   if (requireLora) {
@@ -1536,13 +1536,13 @@ async function runNativeInferenceCore({ env, messages, text, parallel = false, m
     const boundedMessages = Array.isArray(messages)
       ? messages.map(message => ({ role: String(message?.role || 'user'), content: String(message?.content || '') }))
       : [];
-    const result = await raceChatDeadline(activeRuntime.bus.execute('augmentio.fanout', {
+    const result = await runChatComparison(comparisonSignal => activeRuntime.bus.execute('augmentio.fanout', {
       capability: router.normalizeTask(task),
       input: String(text || 'native-chat'),
       messages: boundedMessages,
       context: { source: 'native-chat', inference_settings: inferenceSettings || null },
       maxCandidates: boundedCandidates,
-    }, nativeCapabilityContext(env)), deadlineAt);
+    }, { ...nativeCapabilityContext(env), signal:comparisonSignal }), { signal, deadlineAt });
     const best = result?.best || {};
     const finishReason = extractFinishReason(best);
     return {
@@ -2720,7 +2720,7 @@ export async function handleNativeChat(request, env, options = {}) {
       asPrimary:true,timeoutMs:4000
     }) : null;
     if(!ai) ai = await runNativeInference({
-      env,
+      env, signal:request.signal,
       messages,
       text,
       parallel,
@@ -2739,6 +2739,12 @@ export async function handleNativeChat(request, env, options = {}) {
       deadlineAt: chatDeadlineAt,
     });
   } catch (error) {
+    // An explicit stop or elapsed comparison budget must not dispatch
+    // a substitute call after the caller has already left.
+    if (parallel) {
+      const stopped = comparisonFailure(error);
+      if (stopped) return stopped;
+    }
     if (requireLora) {
       // Expose the actual routing failure instead of hiding Venice HTTP/auth errors.
       // Do not expose credentials, response bodies or the request messages.

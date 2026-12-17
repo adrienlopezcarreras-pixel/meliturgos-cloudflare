@@ -58,3 +58,45 @@ export function raceChatDeadline(promise, deadlineAt, now = Date.now()) {
     new Promise((_, reject) => { timer = setTimeout(() => reject(chatDeadlineError()), remaining); }),
   ]).finally(() => { if (timer) clearTimeout(timer); });
 }
+
+// Fan-out owns a cancellable scheduler. Stop admission, retries and late
+// candidates on the same boundary that releases the HTTP caller. Racing an
+// already started promise alone would let the remaining jobs keep running.
+export async function runChatComparison(operation, { signal, deadlineAt } = {}) {
+  const remaining = chatRemainingMs(deadlineAt);
+  const cancelled = () => Object.assign(new Error('SCHEDULER_ABORTED'), { code:'SCHEDULER_ABORTED', status:499 });
+  if (signal?.aborted) throw cancelled();
+  if (remaining <= 0) throw chatDeadlineError();
+  const controller = new AbortController();
+  let timer;
+  let stop;
+  const stopped = new Promise((_, reject) => {
+    stop = error => {
+      if (controller.signal.aborted) return;
+      reject(error);
+      controller.abort(error);
+    };
+  });
+  const cancel = () => stop(cancelled());
+  signal?.addEventListener('abort',cancel,{once:true});
+  if (Number.isFinite(remaining)) timer = setTimeout(()=>stop(chatDeadlineError()),remaining);
+  try {
+    const task = Promise.resolve().then(() => {
+      if (signal?.aborted) cancel();
+      controller.signal.throwIfAborted();
+      return operation(controller.signal);
+    });
+    return await Promise.race([stopped,task]);
+  } finally {
+    if (timer != null) clearTimeout(timer);
+    signal?.removeEventListener('abort',cancel);
+  }
+}
+
+export function comparisonFailure(error) {
+  const timedOut = error?.code === 'CHAT_DEADLINE_EXCEEDED';
+  if (!timedOut && error?.code !== 'SCHEDULER_ABORTED') return null;
+  return Response.json({
+    ok:false, code:error.code, error:timedOut ? 'Délai de comparaison dépassé.' : 'Comparaison annulée.',
+  },{status:timedOut ? 504 : 499,headers:{'cache-control':'no-store'}});
+}

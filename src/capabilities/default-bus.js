@@ -931,7 +931,7 @@ export function createDefaultCapabilityBus({ audit, env, repository, branch, tok
     },
     output_schema: { type: 'object', additionalProperties: true },
     risk: 'LOW', permissions: [], health: 'DEGRADED', healthcheck: zeroCostHealth(runtimeEnv, 1), enabled: true
-  }, async input => {
+  }, async (input, execution = {}) => {
     if (!runtimeEnv.AI) throw capabilityError('AI_BINDING_MISSING');
     const purpose = String(input.context?.purpose || '');
     // Work-plan generation has a shared 105s HTTP/proof deadline and may
@@ -955,6 +955,7 @@ export function createDefaultCapabilityBus({ audit, env, repository, branch, tok
       ...(scheduler ? { scheduler } : {}),
     });
     return augmentio.fanOut({
+      signal: execution.signal,
       capability: String(input.capability || 'GENERAL'),
       input: Array.isArray(input.messages) && input.messages.length ? input.messages : input.input,
       context: input.context || {},

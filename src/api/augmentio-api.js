@@ -1,4 +1,5 @@
 import { createGen2Runtime } from '../core/orchestrator/gen2-runtime.js';
+import { runChatComparison, comparisonFailure } from './chat-deadline.js';
 import { buildTeacherEscalation } from '../augmentio/teacher-escalation.js';
 
 function labPage() {
@@ -40,12 +41,20 @@ export default async function handleAugmentio(request, env) {
   const capability = String(body.capability || 'GENERAL').toUpperCase();
   const maxCandidates = Math.min(12, Math.max(1, Number(body.maxCandidates || 4)));
   const runtime = createGen2Runtime({ env });
-  const result = await runtime.bus.execute('augmentio.fanout', {
-    capability,
-    input,
-    context: body.context || {},
-    maxCandidates,
-  }, busContext(env));
+  let result;
+  try {
+    result = await runChatComparison(signal => runtime.bus.execute('augmentio.fanout', {
+      capability, input, context: body.context || {}, maxCandidates,
+    }, { ...busContext(env), signal }), {
+      signal:request.signal,
+      // Leave time for the Lab to render an error before its 45 s deadline.
+      deadlineAt:Date.now()+42000,
+    });
+  } catch (error) {
+    const stopped = comparisonFailure(error);
+    if (stopped) return stopped;
+    throw error;
+  }
 
   const response = {
     ok: true,
