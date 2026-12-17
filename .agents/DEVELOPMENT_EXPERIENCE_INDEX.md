@@ -213,6 +213,7 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 - `claude-reasoning-model-token-budget-20261025` — un modèle à raisonnement a besoin d'un budget de tokens qui couvre le raisonnement, sinon la réponse est vide.
 - `claude-limited-budget-proof-runs-weekly-20261025` — une preuve de release qui consomme un quota limité tourne une fois par semaine.
 - `claude-clone-test-sees-committed-files-20261025` — un test fondé sur un clone ne voit que les fichiers commités.
+- `codex-local-memory-through-serialized-turn-20261217` — vérifier le rappel après sérialisation locale et rendre les écritures concurrentes de souvenirs idempotentes.
 - `claude-budget-meter-needs-every-model-rate-20261026` — un compteur de dépense estimé doit connaître le tarif réel de chaque modèle utilisé.
 - `claude-reduced-identity-audit-validated-before-missions-20261026` — un audit qui crée des missions est validé en production avant branchement ; l'inobservable est BLOCKED.
 
@@ -249,3 +250,10 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 ## Experience 2026-12-14 - CapabilityBus fresh consent
 
 - `bootstrap-companion-capability-oauth-fresh-consent-20261214` - exclude every CapabilityBus scope from remembered consent, enforce independent flags at every OAuth boundary, and keep production and Preview manifests fail-closed until dedicated resources are provisioned. Exact-HEAD CI passed: 127 OAuth/contract tests, 8 release-scope tests and 3 Workerd tests.
+
+## Expérience du 17 décembre 2026
+
+- `codex-chat-stream-output-reservation-20261217` — Adapter la longueur demandée au besoin et interrompre les essais qui partagent un quota épuisé. Le compteur interne reste une estimation.
+- `codex-inline-code-web-intent-20261217` — Traiter le code fourni dès le routage initial et vérifier les appels sortants sur le chemin complet de la page.
+- `codex-local-whole-turn-visible-output-20261217` — vérifier le dernier tour sur les octets transmis et séparer la réponse visible du code complet.
+- `codex-pc-context-vram-20261217` — Adapter le contexte local à la taille encodée et mesurer séparément le chargement et la génération.

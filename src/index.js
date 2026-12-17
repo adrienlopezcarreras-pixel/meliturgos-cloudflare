@@ -53,6 +53,15 @@ import { acceptContingencyProbe } from './continuity/contingency-probe-inbox.js'
 import { runShardVaultCycle, searchAutonomousShardVaultRepositories } from "./continuity/shardvault-runtime.js";
 import { resolveApiVersionRequest, decorateApiVersionResponse, unsupportedApiVersionResponse, apiMethodNotAllowedResponse } from "./api/api-versioning.js";
 
+// The production self-test must exercise the same intent router and
+// streaming transport as a signed-in browser request.
+export async function handleChatRequest(request, env, chatOptions = {}) {
+  const preparedRequest = request.method === 'POST' && !isReleaseSmokeRequest(request, env)
+    ? await injectEvolutionPreflightCapability(request, env)
+    : request;
+  return withChatProgress(preparedRequest, withChatAiDefaults(env), chatOptions, handleNativeChat);
+}
+
 function deployedWatchSourceSha() {
   return typeof MEL_DEPLOYED_GIT_SHA !== 'undefined' ? String(MEL_DEPLOYED_GIT_SHA || '') || null : null;
 }
@@ -602,21 +611,18 @@ async function fetchResolvedRequest(request, env, ctx) {
         if (!isReleaseSmokeRequest(request, env)) return Response.json({ ok: false, code: 'SELFTEST_PROOF_KEY_REQUIRED' }, { status: 401 });
         const body = await request.json().catch(() => ({}));
         const chatOptions = typeof ctx?.waitUntil === 'function' ? { waitUntil: promise => ctx.waitUntil(promise) } : {};
-        return runChatSelftest({ request, env: withChatAiDefaults(env), handleChat: handleNativeChat, chatOptions, cases: Array.isArray(body?.cases) ? body.cases.map(String) : undefined });
+        return runChatSelftest({ request, env, handleChat: handleChatRequest, chatOptions, cases: Array.isArray(body?.cases) ? body.cases.map(String) : undefined });
       }
 
-      const preparedRequest = path === '/api/chat' && request.method === 'POST' && !isReleaseSmokeRequest(request, env)
-        ? await injectEvolutionPreflightCapability(request, env)
-        : request;
       if (path === '/api/chat') {
         const chatOptions = typeof ctx?.waitUntil === 'function'
           ? { waitUntil: promise => ctx.waitUntil(promise) }
           : {};
         // Streamed progress (steps, tools used, outputs) while MEL works, then her answer.
-        return await withChatProgress(preparedRequest, withChatAiDefaults(env), chatOptions, handleNativeChat);
+        return await handleChatRequest(request, env, chatOptions);
       }
 
-      const response = await router.fetch(preparedRequest, env, ctx);
+      const response = await router.fetch(request, env, ctx);
       if (response) return response;
       throw new Error("Router returned null");
     } catch (error) {

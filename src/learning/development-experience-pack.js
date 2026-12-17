@@ -26,7 +26,7 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "source": "codex",
     "domain": "chat",
     "task": "Éviter le blocage du chat quand le fournisseur ouvre un flux sans réponse.",
-    "input": "Le flux peut rester ouvert et ne transmettre que des événements techniques.",
+    "input": "Le flux peut rester ouvert et ne transmettre que des événements techniques. Même après l’annulation du transport, la lecture en cours peut rester suspendue. La minuterie doit donc interrompre cette lecture directement.",
     "before": "Arrêter le délai de démarrage dès que le fournisseur renvoie un flux.",
     "after": "Borner le délai jusqu’au premier contenu de réponse puis chaque silence. Annuler la lecture bloquée et ne changer de modèle qu’avant le premier texte affiché. Dans chaque interface, exiger un événement final explicite pour conclure à un succès. Sur une fermeture prématurée, distinguer la réponse partielle du silence et ne jamais renvoyer automatiquement le message.",
     "rationale": "Un flux ouvert ou un événement de raisonnement ne prouve aucune progression de la réponse.",
@@ -1608,6 +1608,27 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792944000000
   },
   {
+    "id": "codex-local-memory-through-serialized-turn-20261217",
+    "source": "codex",
+    "domain": "memory",
+    "task": "Préserver le rappel en conversation locale après une interruption ou un changement de fil.",
+    "input": "Une mémoire peut exister en base et disparaître du contexte après la réduction de la requête locale.",
+    "before": "Contrôler la présence en base ou la taille du prompt en amont et rejouer une écriture dont on ignore le résultat.",
+    "after": "Sélectionner et borner les faits explicites pertinents, les encadrer comme données sans autorité et vérifier le contenu réellement sérialisé. Insérer en une seule opération conditionnelle, sans seconde écriture après un accusé incertain.",
+    "rationale": "La persistance et la transmission sont deux preuves distinctes. Les écritures concurrentes et les données expirées ne doivent pas fausser le rappel.",
+    "tests": [
+      "tests/chat-local-memory.test.mjs"
+    ],
+    "tags": [
+      "memory",
+      "local",
+      "concurrency"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797520618736
+  },
+  {
     "id": "claude-budget-meter-needs-every-model-rate-20261026",
     "domain": "budget",
     "task": "Plafonner la dépense IA par un compteur estimé.",
@@ -2197,4 +2218,98 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "validated": true,
     "quality": 1,
     "created_at": 1797279400000
-  }),]);
+  }),
+  Object.freeze({
+    "id": "codex-chat-stream-output-reservation-20261217",
+    "source": "codex",
+    "domain": "chat",
+    "task": "Limiter la consommation estimée des réponses en flux sans réduire les travaux longs.",
+    "input": "Un flux sans mesure de consommation peut être comptabilisé au plafond demandé, même pour une phrase.",
+    "before": "Demander la même longueur maximale pour un salut et une tâche de programmation. Recommencer sur un autre modèle utilisant le même quota épuisé.",
+    "after": "Adapter les réponses courtes à la demande courante, y compris les inventaires déterministes. Dimensionner le plafond du modèle en conséquence. Préserver la capacité des travaux longs. Après un refus explicite du quota commun, arrêter les essais partageant ce quota et respecter le routage local autorisé.",
+    "rationale": "Les réservations internes permettent de comparer des réglages. Seul un relevé du fournisseur permet de confirmer la facturation.",
+    "tests": [
+      "tests/chat-turn-budget.test.mjs — estimation comparée avec le compteur réel, protection du code et refus du quota commun",
+      "tests/chat-inline-source.test.mjs — présentation brève à partir des capacités enregistrées et inventaire détaillé sur demande"
+    ],
+    "tags": [
+      "budget",
+      "inference",
+      "stream",
+      "fallback"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797504251203
+  }),
+  Object.freeze({
+    "id": "codex-inline-code-web-intent-20261217",
+    "source": "codex",
+    "domain": "chat",
+    "task": "Séparer les exemples de code des recherches publiques.",
+    "input": "Un identifiant comme prix ou score peut ressembler à une demande de données récentes.",
+    "before": "La recherche automatique utilise la question entière et risque de transmettre un extrait à un moteur de recherche.",
+    "after": "Reconnaître le code fourni avant toute recherche implicite. Tester le chemin complet de la page, y compris le routage préliminaire et les reprises. Traiter les questions autonomes en une seule inférence. Vérifier les appels sortants et préserver les demandes de lecture explicite du dépôt.",
+    "rationale": "Les identifiants du programme font partie des données de la question. Ils ne constituent pas une demande de recherche publique.",
+    "tests": [
+      "tests/chat-inline-source.test.mjs — douze tours simulés, aucun appel de recherche et une inférence par tour, lecture et recherche de dépôt explicites",
+      "tests/chat-selftest.test.mjs — exclure les reçus de recherche et les réponses incomplètes de la validation"
+    ],
+    "tags": [
+      "code",
+      "privacy",
+      "routing",
+      "chat"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797506714873
+  }),
+  {
+    "id": "codex-local-whole-turn-visible-output-20261217",
+    "source": "codex",
+    "domain": "local-inference",
+    "task": "Préserver une demande lors du transport local et séparer un fragment visible d’un livrable exécutable.",
+    "input": "La taille encodée augmente avec les accents, les caractères échappés et les anciens tours. Un modèle peut terminer en limite de jetons.",
+    "before": "Compacter selon un nombre de caractères, puis accepter le texte du processus comme une réponse complète.",
+    "after": "Mesurer la commande complète avec ses consignes et le dernier tour. Réduire uniquement l’historique, valider la provenance et la fin du reçu, filtrer les canaux internes et refuser le code incomplet.",
+    "rationale": "Le transport peut tronquer la demande ou le résultat indépendamment de la santé du processus. Chaque limite doit être vérifiée au point de passage.",
+    "tests": [
+      "tests/local-pc-model.test.mjs",
+      "tests/chat-turn-budget.test.mjs",
+      "tests/chat-local-memory.test.mjs"
+    ],
+    "tags": [
+      "chat",
+      "local-only",
+      "context",
+      "receipts"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797525282363
+  },
+  Object.freeze({
+    "id": "codex-pc-context-vram-20261217",
+    "source": "codex",
+    "domain": "chat",
+    "task": "Dimensionner la fenêtre de contexte du modèle local selon la mémoire graphique disponible.",
+    "input": "Sur un PC contraint, une petite demande peut devenir très lente si le contexte réservé force un calcul partiel sur le processeur.",
+    "before": "Réserver systématiquement le contexte maximal pour une conversation courte.",
+    "after": "Conserver les instructions, la demande et une réserve de sortie. Adapter le contexte à la taille encodée. Mesurer la mémoire graphique, le temps de chargement et la durée de génération à froid puis à chaud.",
+    "rationale": "Une réponse dans les temps dépend aussi du placement du modèle. Distinguer une erreur du processus, une sortie tronquée et une réponse réellement vide avant de changer de modèle.",
+    "tests": [
+      "tests/local-pc-model.test.mjs — choix du contexte sur texte multioctet, réserve de sortie et erreurs de transport",
+      "Companion Qwen3 8B — plan en cinq étapes à 8192 jetons, 27157 ms puis 6583 ms, modèle entièrement en mémoire graphique"
+    ],
+    "tags": [
+      "ollama",
+      "performance",
+      "context",
+      "companion"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797507192790
+  }),
+]);
