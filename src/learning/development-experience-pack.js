@@ -1540,6 +1540,27 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792944000000
   },
   {
+    "id": "codex-local-memory-through-serialized-turn-20261217",
+    "source": "codex",
+    "domain": "memory",
+    "task": "Préserver le rappel en conversation locale après une interruption ou un changement de fil.",
+    "input": "Une mémoire peut exister en base et disparaître du contexte après la réduction de la requête locale.",
+    "before": "Contrôler la présence en base ou la taille du prompt en amont et rejouer une écriture dont on ignore le résultat.",
+    "after": "Sélectionner et borner les faits explicites pertinents, les encadrer comme données sans autorité et vérifier le contenu réellement sérialisé. Insérer en une seule opération conditionnelle, sans seconde écriture après un accusé incertain.",
+    "rationale": "La persistance et la transmission sont deux preuves distinctes. Les écritures concurrentes et les données expirées ne doivent pas fausser le rappel.",
+    "tests": [
+      "tests/chat-local-memory.test.mjs"
+    ],
+    "tags": [
+      "memory",
+      "local",
+      "concurrency"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797520618736
+  },
+  {
     "id": "claude-budget-meter-needs-every-model-rate-20261026",
     "domain": "budget",
     "task": "Plafonner la dépense IA par un compteur estimé.",
