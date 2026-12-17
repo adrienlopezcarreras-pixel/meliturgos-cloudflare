@@ -228,7 +228,7 @@ export function createToolLeakFilter({ holdLimit = 4000, preserveToolExamples = 
  * `archive(fullText, meta)` est appelé une fois la réponse terminée (ou
  * interrompue avec du texte partiel) ; il doit renvoyer true si l'archivage a réussi.
  */
-export function streamChatResponse({ env, messages, archive = async () => false, model = null, localFallback = null, modelOrder = null, preferredModel = null, verifyCompletedText = null, preserveToolExamples = false } = {}) {
+export function streamChatResponse({ env, messages, archive = async () => false, model = null, localFallback = null, modelOrder = null, preferredModel = null, verifyCompletedText = null, preserveToolExamples = false, preferLocalBrain = false } = {}) {
   // A Professor-only preference must take precedence over the global chat model
   // without affecting ordinary Normal chat or disabling bounded fallbacks.
   const preferred = String(preferredModel || '').trim();
@@ -249,13 +249,35 @@ export function streamChatResponse({ env, messages, archive = async () => false,
   const body = new ReadableStream({
     async start(controller) {
       const send = event => controller.enqueue(encoder.encode(JSON.stringify(event) + '\n'));
-      send({ type: 'start', model: usedModel });
+      send({ type: 'start', model: preferLocalBrain === true ? 'pc-local' : usedModel });
       let finishReason = null;
       let lastError = null;
       // Why each skipped model failed, kept with the reply so a slow answer
       // can be explained afterwards (three silent models on "bonjour", 25/10).
       const fallbacks = [];
+      let localAsked = false;
+      const takeLocal = async reason => {
+        if (localAsked || typeof localFallback !== 'function' || fullText.trim()) return;
+        localAsked = true;
+        send({ type: 'model', model: 'pc-local', fallback_from: usedModel, reason });
+        const local = await localFallback(messages).catch(error => ({ ok: false, code: String(error?.message || 'LOCAL_FAILED') }));
+        if (local?.ok && String(local.text || '').trim()) {
+          usedModel = local.model || 'pc-local';
+          fullText = String(local.text);
+          if (!gated) send({ type: 'delta', text: fullText });
+        } else lastError = lastError || local?.code || 'LOCAL_FAILED';
+      };
       try {
+        // The PC model is the brain when the Companion is ready. Asking the
+        // cloud list first spent the 20s start budget on gpt-oss and abandoned
+        // the local answer before it could be shown.
+        if (preferLocalBrain === true) {
+          await takeLocal('LOCAL_BRAIN');
+          if (!fullText.trim()) {
+            fallbacks.push({ model: 'pc-local', reason: lastError || 'LOCAL_FAILED' });
+            send({ type: 'model', model: usedModel, fallback_from: 'pc-local', reason: lastError || 'LOCAL_FAILED' });
+          }
+        }
         // Un modèle qui échoue AVANT d'avoir écrit quoi que ce soit est remplacé par le
         // suivant, sans que l'utilisateur ne voie d'erreur. Une fois du texte envoyé,
         // on ne change plus de modèle.
@@ -289,12 +311,8 @@ export function streamChatResponse({ env, messages, archive = async () => false,
         }
         // Aucun modèle cloud n'a pu répondre (quota, panne, délai) : le modèle local
         // du PC d'Adrien prend le relais si le Companion est en ligne et autorisé.
-        if (!fullText.trim() && typeof localFallback === 'function') {
-          send({ type: 'model', model: 'pc-local', fallback_from: usedModel, reason: lastError });
-          const local = await localFallback(messages).catch(error => ({ ok: false, code: String(error?.message || 'LOCAL_FAILED') }));
-          if (local?.ok && local.text) { usedModel = local.model || 'pc-local'; fullText = local.text; if (!gated) send({ type: 'delta', text: local.text }); }
-          else lastError = lastError || local?.code || 'LOCAL_FAILED';
-        }
+        // Une tentative déjà faite (cerveau local d'abord) n'est pas rejouée.
+        if (!fullText.trim()) await takeLocal(lastError || 'CLOUD_UNAVAILABLE');
         if (!fullText.trim()) throw Object.assign(new Error(lastError || 'EMPTY_MODEL_RESPONSE'), { code: lastError || 'EMPTY_MODEL_RESPONSE' });
         if (gated) {
           const safeText = String(await verifyCompletedText(fullText) || '').trim();

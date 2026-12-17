@@ -36,7 +36,7 @@ import { assessResponseQuality, enforceResponseQuality, persistResponseQualityEv
 import { inferKnowledgeCapability } from './knowledge-intent.js';
 import { plainChatMayStream, streamChatResponse, createToolLeakFilter } from './chat-stream.js';
 import { instrumentBus } from './chat-progress.js';
-import { runLocalPcModel } from '../models/local-pc-model.js';
+import { runLocalPcModel, localPcModelReady, chooseLocalModel } from '../models/local-pc-model.js';
 import { veniceConfigured, runVeniceInference } from '../models/venice-uncensored.js';
 import { rankedStreamModels } from '../models/model-tournament.js';
 import { runComputerAgent, streamComputerAgent } from '../devices/computer-agent.js';
@@ -2613,6 +2613,8 @@ export async function handleNativeChat(request, env, options = {}) {
     uncensored: requireLora === true,
     ai: typeof env?.AI?.run === 'function',
   })) {
+    const allowLocalBrain = body.use_companion_compute !== false && requireLora !== true;
+    const pcBrain = allowLocalBrain ? await localPcModelReady(env).catch(() => ({ ok: false })) : { ok: false };
     return streamChatResponse({
       env,
       messages,
@@ -2621,7 +2623,12 @@ export async function handleNativeChat(request, env, options = {}) {
         text:raw, userText:activeTaskText, codeAccess, toolResults, developmentQueued,
         requireD1ExecutionReceipts:true,
       }) : null,
-      localFallback: msgs => runLocalPcModel({ env, messages: msgs }),
+      preferLocalBrain: pcBrain?.ok === true,
+      localFallback: allowLocalBrain ? msgs => runLocalPcModel({
+        env,
+        messages: msgs,
+        model: chooseLocalModel([{ role: 'user', content: activeTaskText }]),
+      }) : null,
       // Professor roles pin distinct primaries in BOTH stream and ordinary inference.
       // Code fallback candidates remain CODE-capable; Normal keeps tournament ranking.
       preferredModel: professorRoute?.model || null,
