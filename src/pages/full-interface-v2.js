@@ -1301,6 +1301,36 @@ function max2CutoverLive(control,now=Date.now()){
   if(!Number.isSafeInteger(grant.expiresAt)||!Number.isSafeInteger(grant.approvedAt)||grant.executionPolicy!=='LOCAL_ONLY')return true;
   return grant.expiresAt<=grant.approvedAt||now<grant.expiresAt;
 }
+// Presentation only. The owner control remains stoppable even when the
+// evidence needed to display progress is incomplete or out of date.
+function max2ProgressWait(state,control,runtime,watchdog,now=Date.now()){
+  if(runtime?.engine!=='MAX2_ONLY'||runtime.disabled_reason||control.paused!==false||
+     control.max_autonomy!==true||control.repairing||watchdog.tripped===true)return '';
+  const grant=control.max2_cutover,authority=grant||control.max2_one_click_intent;
+  if(!authority||control.max2_release_reauthorization_required===true)
+    return 'Autorisation locale à confirmer pour cette version.';
+  const from=grant?grant.approvedAt:authority.issuedAt;
+  if(Number.isSafeInteger(authority.expiresAt)&&now>=authority.expiresAt)
+    return 'Autorisation locale expirée. Vérifie le mandat de la mission.';
+  if(!Number.isSafeInteger(from)||from<=0||from>now||!Number.isSafeInteger(authority.expiresAt)||
+     (grant?grant.executionPolicy:authority.policy?.executionPolicy)!=='LOCAL_ONLY'||
+     !Number.isSafeInteger(control.owner_control_version)||control.owner_control_version<=0||authority.ownerControlVersion!==control.owner_control_version||
+     !/^[a-f0-9]{40}$/.test(runtime.deployed_sha)||runtime.sha_match!==true||authority.workerSha!==runtime.deployed_sha||authority.workerSha!==control.launch_approved_sha)
+    return 'Autorisation locale à vérifier pour cette version.';
+  const admission=state?.max2_local_admission;
+  if(admission?.local_readiness==='WAIT'&&['MAX2_REVIEW_DEVICE_CHANGED','MAX2_ONE_CLICK_POLICY_UNAVAILABLE'].includes(admission.reason))
+    return 'Association du PC à vérifier.';
+  if(String(watchdog.status||'').toUpperCase()!=='ADVANCING')return '';
+  const active=Array.isArray(state.active_jobs)&&state.active_jobs.length===1?state.active_jobs[0]:null;
+  const advanced=Date.parse(watchdog.last_advanced_at),tick=Date.parse(watchdog.last_tick_at);
+  if(!active?.id||active.requested_by!=='mel-autonomy'||(grant&&grant.jobId!==active.id)||
+     watchdog.last_job_id!==active.id||!active.status||watchdog.last_job_status!==active.status||
+     !Number.isSafeInteger(active.updated_at)||active.updated_at<=0||advanced<active.updated_at||
+     !Number.isFinite(advanced)||advanced!==tick||advanced<from||advanced>now||now-advanced>900000)
+    return 'En attente d’une étape récente de la mission en cours.';
+  return '';
+}
+let max2StatusNotice='';
 function renderAutonomy(state){
   if(state?.control)autonomyRuntimeConfiguration=state.runtime_configuration||null;
   const control=state?.control||state||{};
@@ -1310,6 +1340,7 @@ function renderAutonomy(state){
   const runtimeBlock=autonomyRuntimeConfiguration?.disabled_reason||null;
   const wdStatus=String(watchdog?.status||'UNKNOWN').toUpperCase();
   const tripped=watchdog?.tripped===true;
+  const waiting=max2ProgressWait(state,control,autonomyRuntimeConfiguration,watchdog);
   const badge=qs('#autonomyBadge');
   let badgeText='SUPERVISÉE',badgeKind='warn',modeText='Autonomie supervisée';
   const awaitingOwnerLaunch=autonomyControl.paused===true&&autonomyControl.reason==='NEW_RELEASE_AWAITING_OWNER_LAUNCH';
@@ -1320,10 +1351,11 @@ function renderAutonomy(state){
   else if(maxEnabled&&runtimeBlock){badgeText='MAX BLOQUÉ';badgeKind='bad';modeText='Moteur désactivé · '+runtimeBlock}
   else if(maxEnabled&&autonomyControl.repairing){badgeText='MAX RÉPARE';modeText='Réparation automatique · autres missions en pause'}
   else if(maxEnabled&&tripped){badgeText='MAX BLOQUÉ';badgeKind='bad';modeText='MAX2 bloqué'}
-  else if(maxEnabled&&wdStatus==='ADVANCING'){badgeText='MAX AVANCE';badgeKind='good';modeText='MAX 100 % · progression mesurée'}
-  else if(maxEnabled&&wdStatus==='WAITING_EXTERNAL'){badgeText='MAX ATTENTE';modeText='MAX 100 % · attente externe'}
-  else if(maxEnabled&&wdStatus==='IDLE'){badgeText='MAX IDLE';badgeKind='neutral';modeText='MAX 100 % · aucun travail restant'}
-  else if(maxEnabled){badgeText='MAX ARMÉ';modeText='MAX 100 % · preuve de progrès en attente'}
+  else if(waiting){badgeText='MAX ATTENTE';modeText=waiting}
+  else if(maxEnabled&&wdStatus==='ADVANCING'){badgeText='MAX AVANCE';badgeKind='good';modeText='Progression mesurée sur la mission en cours'}
+  else if(maxEnabled&&wdStatus==='WAITING_EXTERNAL'){badgeText='MAX ATTENTE';modeText='En attente d’une réponse externe'}
+  else if(maxEnabled&&wdStatus==='IDLE'){badgeText='MAX IDLE';badgeKind='neutral';modeText='Aucun travail en cours'}
+  else if(maxEnabled){badgeText='MAX ARMÉ';modeText='Progression à confirmer'}
   badge.textContent=badgeText;
   badge.className='tag '+badgeKind;
   qs('#autonomyMode').textContent=modeText;
@@ -1332,7 +1364,7 @@ function renderAutonomy(state){
   if(progress){
     progress.textContent=!maxEnabled?'—':runtimeBlock?'BLOQUÉ · '+runtimeBlock:tripped
       ?'BLOQUÉ · '+String(watchdog.last_block_reason||'aucun progrès mesurable')
-      :wdStatus==='ADVANCING'
+      :waiting?'EN ATTENTE':wdStatus==='ADVANCING'
         ?'AVANCE · dernier progrès '+String(watchdog.last_advanced_at||'mesuré')
         :wdStatus==='WAITING_EXTERNAL'
           ?'ATTENTE EXTERNE'
@@ -1346,7 +1378,7 @@ function renderAutonomy(state){
   qs('#autonomyNext').textContent=next?.id?(next.id+' · '+next.title):'Aucune nouvelle étape sélectionnée';
   const max2Mode=autonomyRuntimeConfiguration?.engine==='MAX2_ONLY';
   const delegated=Boolean(autonomyControl.max2_one_click_intent)||max2CutoverLive(autonomyControl);
-  const maxLabel=maxEnabled&&delegated?(runtimeBlock?'MAX2 bloqué · Arrêter':!tripped&&wdStatus==='ADVANCING'?'MAX2 actif · Arrêter':'MAX2 en attente · Arrêter'):'Lancer MAX2';
+  const maxLabel=maxEnabled&&delegated?(runtimeBlock?'MAX2 bloqué · Arrêter':!waiting&&!tripped&&wdStatus==='ADVANCING'?'MAX2 actif · Arrêter':'MAX2 en attente · Arrêter'):'Lancer MAX2';
   const max=qs('#melFullMax');if(max){
     const previousTitle=max.title;
     max.disabled=releasePause||!max2Mode||Boolean(runtimeBlock&&!delegated);
@@ -1357,12 +1389,22 @@ function renderAutonomy(state){
       runtimeBlock&&!delegated?'MAX2 indisponible : '+runtimeBlock:null;
     max.title=blocked||(maxEnabled&&delegated?'Autorisation locale enregistrée ; aucune exécution supposée. Cliquer pour arrêter.':'Lancer MAX2 local uniquement, sans saisie de mandat.');
     const feedback=qs('#max2LaunchFeedback');
-    if(feedback){if(blocked)feedback.textContent=blocked;else if(feedback.textContent===previousTitle)feedback.textContent='';}
+    if(feedback){
+      if(blocked)feedback.textContent=blocked;
+      else if(state?.control){
+        // Do not replace an in-flight action result or a network error.
+        if(!feedback.textContent||feedback.textContent===previousTitle||feedback.textContent===max2StatusNotice){
+          if(feedback.textContent!==waiting)feedback.textContent=waiting;
+        }
+        max2StatusNotice=waiting;
+      }else if(feedback.textContent===previousTitle)feedback.textContent='';
+    }
   }
   const pause=qs('#melFullStop');if(pause){pause.textContent=releasePause?'Pause de mise en prod…':autonomyControl.paused===true?'Reprendre MEL':'Mettre MEL en pause';pause.disabled=releasePause;pause.title=releasePause?'Une release interrompue reste en pause jusqu’à une nouvelle validation complète.':autonomyControl.paused===true?'Relancer l’autonomie (avec MAX si choisi).':'Arrêter tout développement autonome jusqu’à reprise.';}
   for(const id of ['#melFullCycle','#mobileStartCycle']){const b=qs(id);if(b){b.disabled=autonomyControl.paused===true;b.title=autonomyControl.paused===true?'MEL est en pause : aucun cycle ne peut s’exécuter.':'Lance tout de suite un cycle (sinon il tourne seul chaque minute).'}}
   const act=qs('#melFullActivity');if(act)act.title='Tout ce que MEL fait : travaux, étapes, journal, pont cloud, MEL WORK.';const watch=document.querySelector('.canonical-watch-link');if(watch)watch.title='Ce que la veille a trouvé et ce qu’elle propose de développer.';
   const mobilePause=qs('#mobilePauseAutonomy');if(mobilePause){mobilePause.textContent=releasePause?'Pause de mise en prod…':autonomyControl.paused===true?'Reprendre MEL':'Mettre MEL en pause';mobilePause.disabled=releasePause}
+  return waiting;
 }
 function runtimeConfigurationText(runtime){
   if(!runtime)return 'Configuration effective du moteur : inconnue.';
@@ -1408,10 +1450,11 @@ async function loadAutonomy(){
   autonomyRefreshFlight=(async()=>{
   try{
     const d=await jfetch('/api/gen2/autonomy/state');
-    renderAutonomy(d);
+    const waiting=renderAutonomy(d);
     const wd=d?.progress_watchdog||{};
     const blockers=Array.isArray(d?.readiness?.blockers)?d.readiness.blockers:[];
-    qs('#autonomyNote').textContent=wd?.tripped===true
+    qs('#autonomyNote').textContent=d?.control?.paused===true?'Autonomie en pause.':waiting||(
+      wd?.tripped===true
       ?'MAX bloqué : '+String(wd.last_block_reason||'aucun progrès mesurable')+'. Aucun succès ne doit être accepté dans cet état.'
       :d?.control?.max_autonomy===true&&String(wd?.status||'').toUpperCase()==='ADVANCING'
         ?'MAX actif avec progression mesurée · candidate uniquement · production verrouillée.'
@@ -1419,7 +1462,7 @@ async function loadAutonomy(){
           ?'MAX attend une exécution externe identifiable ; cet état n’est pas présenté comme une progression.'
           :blockers.length
             ?'Readiness : '+blockers.length+' blocage(s) explicite(s) · '+blockers.slice(0,3).join(' · ')
-            :'Boucle prête · candidate uniquement · production verrouillée.';
+            :'Boucle prête · candidate uniquement · production verrouillée.');
     qs('#autonomyNote').textContent=runtimeConfigurationText(d?.runtime_configuration)+' · '+(d?.runtime_configuration?.disabled_reason?'Moteur bloqué.':qs('#autonomyNote').textContent);
     if(d?.runtime_configuration?.engine==='MAX2_ONLY')qs('#autonomyNote').textContent+=' · '+max2LocalAdmissionText(d.max2_local_admission);
     refreshPcMode();

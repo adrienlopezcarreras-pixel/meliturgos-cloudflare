@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { recordAutonomyProgressWatchdog } from '../src/evolution/autonomy-progress-watchdog.js';
 import assert from 'node:assert/strict';
 import { onRequestGet } from '../src/pages/full-interface-v2.js';
 
@@ -122,4 +123,98 @@ test('MAX2 launch recovers from dashboard failure but fails closed when authenti
  mode='lost';await refresh();
  assert.equal(qs('#melFullMax').disabled,true);
  assert.match(qs('#max2LaunchFeedback').textContent,/état authentifié du moteur non reçu/);
+});
+
+async function progressScreen() {
+  const { runInNewContext } = await import('node:vm');
+  const html = await (await onRequestGet()).text();
+  const start = html.indexOf('let autonomyControl={paused:true,max_autonomy:false');
+  const end = html.indexOf('function autonomyCycleFeedback(', start);
+  assert.ok(start > 0 && end > start);
+  const nodes = new Map(), now = Date.now();
+  const qs = id => {
+    if (!nodes.has(id)) nodes.set(id,{classList:{toggle(){}},textContent:''});
+    return nodes.get(id);
+  };
+  let snapshot;
+  const refresh = runInNewContext(html.slice(start,end)+';loadAutonomy',{
+    qs, document:{querySelector:qs}, isReleaseAutonomyPause:()=>false, refreshPcMode(){},
+    jfetch:async (path,options)=>{
+      assert.equal(path,'/api/gen2/autonomy/state');
+      assert.equal(options?.method || 'GET','GET');
+      return snapshot;
+    },
+  });
+  const sha='a'.repeat(40);
+  const grant={schema:'mel.max2.owner-cutover/v1',jobId:'mission-1',workerSha:sha,
+    executionPolicy:'LOCAL_ONLY',ownerControlVersion:17,approvedAt:now-60000,expiresAt:now+60000};
+  const intent={schema:'mel.max2.one-click-intent/v1',workerSha:sha,
+    ownerControlVersion:17,issuedAt:now-60000,expiresAt:now-60000+86400000,policy:{executionPolicy:'LOCAL_ONLY'}};
+  const base={ok:true,runtime_configuration:{engine:'MAX2_ONLY',deployed_sha:sha,launch_approved_sha:sha,sha_match:true,
+      runtime_enabled:true,local_runtime_enabled:true,local_execution_proven:false},
+    control:{paused:false,max_autonomy:true,owner_control_version:17,launch_approved_sha:sha,max2_cutover:grant},
+    active_jobs:[{id:'mission-1',requested_by:'mel-autonomy',status:'TEACHER_APPROVED',updated_at:now-2000}],
+    max2_local_admission:{schema:'mel.max2.local-release-preflight/v1',production_readiness:false,
+      provider_invocation_attempted:false,activation_authorized:false,cloud_invocation_allowed:false,
+      local_readiness:'READY',reason:'LOCAL_ADMISSION_METADATA_READY'},
+    progress_watchdog:await recordAutonomyProgressWatchdog(null,{
+      progress:{advanced:true,job_id:'mission-1',job_status:'TEACHER_APPROVED',work_remaining:true},
+    },{maxAutonomy:true,now:now-1000})};
+  const show = async patch => {
+    snapshot={...base,...patch};
+    assert.equal(await refresh(),snapshot);
+    return Object.fromEntries(['autonomyBadge','autonomyMode','autonomyNote','autonomyProgress','melFullMax'].map(id=>[id,qs('#'+id).textContent]));
+  };
+  return {base,show,grant,intent,now,qs};
+}
+
+test('MAX2 never presents an unrelated or stale step as progress for the selected mission',async()=>{
+  const {base,show,grant,now,qs}=await progressScreen();
+  const healthy=await show({});
+  assert.equal(healthy.autonomyBadge,'MAX AVANCE');
+  assert.match(healthy.melFullMax,/actif · Arrêter/);
+  assert.doesNotMatch(healthy.autonomyMode,/100\s*%/);
+  for(const patch of [
+    {active_jobs:[]},{active_jobs:[...base.active_jobs,...base.active_jobs]},
+    {active_jobs:[{...base.active_jobs[0],id:'mission-2'}]},
+    {control:{...base.control,max2_cutover:{...grant,jobId:'another'}}},
+    {active_jobs:[{...base.active_jobs[0],updated_at:now}]},
+    {control:{...base.control,owner_control_version:18}},
+    {runtime_configuration:{...base.runtime_configuration,sha_match:false}},
+    ...[{last_job_id:'older'},{last_job_status:'PLANNING'},{last_advanced_at:null},
+      ...[now-9000000,now-70000,now+120000].map(t=>({last_advanced_at:new Date(t).toISOString(),last_tick_at:new Date(t).toISOString()}))
+    ].map(delta=>({progress_watchdog:{...base.progress_watchdog,...delta}}))
+  ]){
+    const screen=await show(patch);
+    assert.doesNotMatch(JSON.stringify(screen),/MAX AVANCE|MAX2 actif|MAX actif|100\s*%|AVANCE ·|Boucle prête/);
+    assert.match(screen.melFullMax,/Arrêter/);
+    assert.equal(qs('#melFullMax').disabled,false);
+  }
+  assert.deepEqual(await show({}),healthy);
+});
+
+test('MAX2 distinguishes a selected mode, expiring intent, PC mismatch, pause and genuine progress',async()=>{
+  const {base,show,intent,now,qs}=await progressScreen();
+  const control={...base.control,max2_cutover:null};
+  const unbound=await show({control});
+  assert.match(unbound.autonomyMode,/autorisation locale/i);
+  assert.equal(unbound.melFullMax,'Lancer MAX2');
+  assert.doesNotMatch(unbound.autonomyNote,/MAX actif|Boucle prête/);
+  const signed={...control,max2_one_click_intent:intent};
+  assert.equal((await show({control:signed})).autonomyBadge,'MAX AVANCE');
+  const expired=await show({control:{...signed,max2_one_click_intent:{...intent,issuedAt:now-86401000,expiresAt:now-1000}}});
+  assert.match(expired.autonomyMode,/expirée/);
+  assert.match(expired.melFullMax,/Arrêter/);
+  const mismatch=await show({max2_local_admission:{...base.max2_local_admission,
+    local_readiness:'WAIT',reason:'MAX2_REVIEW_DEVICE_CHANGED'}});
+  assert.match(mismatch.autonomyNote,/PC connecté ne correspond pas/);
+  assert.doesNotMatch(JSON.stringify(mismatch),/MAX AVANCE|MAX actif|MAX2 actif|100\s*%/);
+  assert.match(mismatch.melFullMax,/Arrêter/);
+  assert.match(qs('#max2LaunchFeedback').textContent,/Association du PC/);
+  assert.equal(qs('#melFullMax').disabled,false);
+  const stopped=await show({control:{...control,paused:true,max_autonomy:false}});
+  assert.equal(stopped.autonomyBadge,'PAUSE');
+  assert.equal(qs('#max2LaunchFeedback').textContent,'');
+  assert.doesNotMatch(stopped.autonomyNote,/MAX actif|Boucle prête/);
+  assert.equal((await show({})).autonomyBadge,'MAX AVANCE');
 });
