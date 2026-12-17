@@ -108,6 +108,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1793997536049
   },
   {
+    "id": "codex-standalone-mandate-dependencies-20261217",
+    "source": "codex",
+    "domain": "browser-runtime",
+    "task": "Contrôler la découverte d’une mission par le navigateur dans la page compilée.",
+    "input": "Le Worker sérialise des fonctions qui dépendent de constantes et de prédicats importés.",
+    "before": "Le test injectait les dépendances manquantes alors que le navigateur ne les recevait jamais. Le dialogue signalait une panne réseau.",
+    "after": "Émettre les dépendances de la source canonique avec le code du navigateur. Tester ce code seul, sans importer ses dépendances dans la fonction de test. Vérifier la détection et le refus sans nouvelle autorisation.",
+    "rationale": "Une fonction sérialisée perd les liaisons lexicales de son module. Une réussite côté serveur ne suffit pas à valider le formulaire.",
+    "tests": [
+      "tests/max2-owner-mandate-ui.test.mjs",
+      "tests/ui-control-contract-exhaustive.test.mjs"
+    ],
+    "tags": [
+      "browser",
+      "max2",
+      "mandate",
+      "standalone"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797530293640
+  },
+  {
     "id": "codex-verify-compiled-chat-transport-20261217",
     "source": "codex",
     "domain": "release-validation",

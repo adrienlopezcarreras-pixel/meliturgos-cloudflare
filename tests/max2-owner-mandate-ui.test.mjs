@@ -578,11 +578,44 @@ test('waiting canonical mission is not selected behind a different active single
 });
 
 test('standalone browser mandate discovery preserves an existing grant without server imports',()=>{
-  const discover=new Function('MAX2_CANONICAL_JOB_ID','isMax2CanonicalMission','isMax2CanonicalJobId',
-    MAX2_MANDATE_SOURCE+'\nreturn discoverMax2MandateMission;')(MAX2_CANONICAL_JOB_ID,isMax2CanonicalMission,isMax2CanonicalJobId);
+  const discover=new Function(MAX2_MANDATE_SOURCE+'\nreturn discoverMax2MandateMission;')();
   const state=readyState();
   state.control.max2_cutover={jobId:MAX2_CANONICAL_JOB_ID};
   const result=discover(state);
   assert.equal(result.jobId,null);
   assert.match(result.note,/Mandat MAX2/);
+});
+
+test('standalone browser source discovers an eligible mission and validates its exact draft without any injected imports',()=>{
+  const browser=new Function(MAX2_MANDATE_SOURCE+'\nreturn {discoverMax2MandateMission,max2DraftIdentity,buildMax2LocalMandate};')();
+  assert.equal(browser.discoverMax2MandateMission(readyState()).jobId,MAX2_CANONICAL_JOB_ID);
+  assert.deepEqual(browser.max2DraftIdentity(d()),max2DraftIdentity(d()));
+  assert.deepEqual(browser.buildMax2LocalMandate(d(),e()),buildMax2LocalMandate(d(),e()));
+  assert.equal(browser.max2DraftIdentity({...d(),draft:{...d().draft,jobId:'another-mission'}}),null);
+});
+
+test('read-only refresh recovers after a release hold without launching MAX or confirming evidence',async()=>{
+  const state=readyState();
+  state.control.max2_release_reauthorization_required=true;
+  const f=uiFixture({state});
+  await f.el('melFullMax2Mandate').onclick();
+  assert.match(f.el('max2MandateNote').textContent,/Lancer MAX2/);
+  assert.equal(f.el('max2MandateSend').disabled,true);
+  state.control.max2_release_reauthorization_required=false;
+  await f.el('max2MandateRefresh').onclick();
+  assert.equal(f.stateCalls.length,2);
+  assert.deepEqual(f.calls.map(x=>x.opts.method),['GET']);
+  assert.equal(f.el('max2MandateConfirm').checked,false);
+  assert.equal(f.el('max2MandateEvidence').hidden,false);
+  assert.equal(f.el('max2MandateRefresh').hidden,true);
+});
+
+test('only the expert disclosure shows the manual mandate button, with one-click launch still distinct',async()=>{
+  const {onRequestGet}=await import('../src/pages/full-interface-v2.js');
+  const html=await (await onRequestGet()).text();
+  const expert=html.match(/<details class="max2-expert">([\s\S]*?)<\/details>/);
+  assert.ok(expert);
+  assert.match(expert[1],/id="melFullMax2Mandate"/);
+  assert.doesNotMatch(expert[1],/id="melFullMax"/);
+  assert.match(html,/id="max2MandateRefresh"/);
 });
