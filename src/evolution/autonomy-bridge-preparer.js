@@ -648,7 +648,8 @@ async function generateMax2Implementation({env,repository,current,authority,impl
   }
  }
  const request=(local?createMax2LocalMentorRequest:createMax2MentorRequest)({goal:current.goal,approvedPlan:current.result_json.implementation_proposal.selected.text,
-   inspectedFiles,allowedPaths,...(visibleFiles?{visibleFiles}:{})});
+   inspectedFiles,allowedPaths,...(visibleFiles?{visibleFiles}:{}),
+   ...(local?{promptVersion:current.result_json.teacher_bridge.request?.spec?.local_coder_prompt_version}:{})});
  const inputs={messages:[{role:'user',content:request.prompt}],max_tokens:spec.outputLimit};
  const args={...authority,nodeId:'max2-implement-1',jobRevision:current.updated_at,model:spec.model,inputs};
  let operation,runStep;

@@ -797,7 +797,7 @@ test('local planning requires two distinct pinned local artifacts without reserv
  }
 });
 
-for(const [runtimePilot,focused,version] of [[false,false],[true,false],[true,true],[true,false,3],[true,false,4],[true,false,5]])test('MAX2 LOCAL_ONLY '+(version?'V'+version+' ':'')+(runtimePilot?'owner-fenced runtime':'candidate')+(focused?' exact focus':'')+' generates and publishes a bounded Bridge package using three durable local receipts, never cloud',async()=>{
+for(const [runtimePilot,focused,version,paired] of [[false,false],[true,false],[true,true],[true,false,3],[true,false,4],[true,false,5],[true,true,5,true]])test('MAX2 LOCAL_ONLY '+(version?'V'+version+' ':'')+(runtimePilot?'owner-fenced runtime':'candidate')+(focused?' exact focus':'')+' generates and publishes a bounded Bridge package using three durable local receipts, never cloud',async()=>{
  const db=sqliteD1();
  try{
   const {roadmapCodeContract,roadmapContractRevision}=await import('../src/roadmap/roadmap-code-contracts.js');
@@ -809,7 +809,7 @@ for(const [runtimePilot,focused,version] of [[false,false],[true,false],[true,tr
   const initial=await approvedJob(f.repository,{candidateBranch:branch});
   const {planSha256}=await import('../src/portability/atomic-dispatch.mjs');
   const sourceLine='export function candidateRuntime(){ return true; }';
-  const testLine='import test from "node:test"; import assert from "node:assert/strict"; import { candidateRuntime as actual } from "../'+codePath+'"; test("fixture regression",()=>assert.equal(actual(),true));';
+  const testLine=paired?'import assert from "node:assert/strict"; import { candidateRuntime as actual } from "../'+codePath+'"; assert.equal(typeof actual,"function");':'import test from "node:test"; import assert from "node:assert/strict"; import { candidateRuntime as actual } from "../'+codePath+'"; test("fixture regression",()=>assert.equal(actual(),true));';
   const padding=Array.from({length:100},(_,i)=>'// untouched padding '+i).join('\n');
   const sourceFiles={[codePath]:padding+'\n'+sourceLine+'\n// preserve hidden tail\n',
     [testPath]:padding+'\n'+testLine+'\n'};
@@ -818,7 +818,7 @@ for(const [runtimePilot,focused,version] of [[false,false],[true,false],[true,tr
     {path:testPath,startLine:101,endLine:101,excerptSha256:await planSha256(testLine)}]}:null;
   const teacher=structuredClone(initial.result_json.teacher_bridge);
   if(version)teacher.request.spec={...teacher.request.spec,local_planning_prompt_version:version};
-  if(focused){teacher.request.spec={local_focus:localFocus};teacher.evidence.inspection_files=[codePath,testPath];}
+  if(focused){teacher.request.spec={local_focus:localFocus,...(paired?{local_coder_prompt_version:2,local_planning_prompt_version:5}:{})};teacher.evidence.inspection_files=[codePath,testPath];}
   const job=await f.repository.update(initial.id,{goal:'[MEL-AUDIT-07] fix boolean and regression',
    optional_context:{roadmap_id:roadmap,roadmap_contract_revision:roadmapContractRevision(roadmap),priority:'P0'},
    ...(focused||version?{result_json:{...initial.result_json,teacher_bridge:teacher}}:{})});
@@ -863,7 +863,7 @@ for(const [runtimePilot,focused,version] of [[false,false],[true,false],[true,tr
     assert.equal(payload.local_only,true);assert.equal(payload.required_compute_profile,'light');
     assert.equal((await f.repository.get(job.id)).result_json.max2_local_journal.filter(x=>x.commandId===row.id).length,1);
     calls.push(payload.model);
-    const isCoder=payload.messages[0].content.includes('PLAN APPROUVÉ:');
+    const isCoder=paired?payload.messages.length===1:payload.messages[0].content.includes('PLAN APPROUVÉ:');
     if(version&&!isCoder){
      assert.deepEqual(payload.messages.map(m=>m.role),['system','user']);
      assert.match(payload.messages[0].content,/CRITERES_DE_FIN/);
@@ -871,9 +871,11 @@ for(const [runtimePilot,focused,version] of [[false,false],[true,false],[true,tr
     }
     if(focused){
      assert.ok(!payload.messages[0].content.includes('untouched padding')&&!payload.messages[0].content.includes('preserve hidden tail'));
-     assert.ok(payload.messages[0].content.includes(isCoder?'EXTRAITS PARTIELS AUTORISÉS':'L101-L101'));
+     if(paired)assert.ok(payload.messages.at(-1).content.includes(sourceLine)&&payload.messages.at(-1).content.includes(testLine));
+     else assert.ok(payload.messages[0].content.includes(isCoder?'EXTRAITS PARTIELS AUTORISÉS':'L101-L101'));
     }
-    const text=isCoder?JSON.stringify({summary:'Fix boolean',edits:[
+    const text=(isCoder&&paired)?JSON.stringify({find:'return true;',replace:'return false;',add:'assert.equal(actual(),false);'}):
+     isCoder?JSON.stringify({summary:'Fix boolean',edits:[
       {path:codePath,find:'return true;',replace:'return false;'},
       ...(focused?[{path:testPath,find:'actual(),true',replace:'actual(),false'}]:
        [{path:testPath,find:'',replace:'import test from "node:test"; import assert from "node:assert/strict"; import { candidateRuntime as actual } from "../'+codePath+'"; test("fixture regression",()=>assert.equal(actual(),false));'}])
@@ -939,7 +941,8 @@ for(const [runtimePilot,focused,version] of [[false,false],[true,false],[true,tr
   if(focused){
    assert.deepEqual(p.max2_local_focus,localFocus);
    assert.equal(terminal.files_json.find(x=>x.path===codePath).content,sourceFiles[codePath].replace('return true;','return false;'));
-   assert.equal(terminal.files_json.find(x=>x.path===testPath).content,sourceFiles[testPath].replace('actual(),true','actual(),false'));
+   const expectedTest=paired?sourceFiles[testPath].replace(testLine,testLine+'\nassert.equal(actual(),false);'):sourceFiles[testPath].replace('actual(),true','actual(),false');
+   assert.equal(terminal.files_json.find(x=>x.path===testPath).content,expectedTest);
   }
   assert.equal(terminal.result_json.max2_provider_journal,undefined);
   assert.equal(terminal.result_json.max2_local_journal.length,3);

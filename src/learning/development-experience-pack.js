@@ -1809,6 +1809,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792857600000
   },
   {
+    "id": "codex-max2-reviewed-code-regression-20261217",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Préparer une modification locale de MAX2 avec une régression vérifiable dans un contexte borné.",
+    "input": "Comparer la taille des objectifs, plans et fichiers réels des contrats à la limite du codeur. Une réponse peut réécrire le test existant ou en répéter les arguments.",
+    "before": "Transmettre tous les fichiers au codeur dépassait son budget avant la première inférence. Un commentaire pouvait être confondu avec une nouvelle régression.",
+    "after": "Choisir avant Teacher un extrait de code et une assertion existante du contrat. Lier leurs empreintes au commit, contrôler les deux budgets, valider le JavaScript et ajouter une assertion distincte sans remplacer les anciennes.",
+    "rationale": "Une paire de lignes tient dans le contexte local tout en gardant les fichiers complets pour la validation. Une modification proposée exige ensuite de vraies preuves de test et de CI.",
+    "tests": [
+      "tests/gen2/max2-roadmap-coder.test.mjs",
+      "tests/autonomy-implementation-planner.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "local-only",
+      "mentor",
+      "regression"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797533486182
+  },
+  {
     "id": "codex-work-evidence-before-hand-in-20261217",
     "source": "codex",
     "domain": "autonomous-work",

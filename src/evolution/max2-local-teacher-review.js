@@ -11,6 +11,8 @@ import {planSha256} from '../portability/atomic-dispatch.mjs';
 import {verifyWorkDag} from '../work/work-dag.js';
 import {createMax2LocalOperation} from './max2-local-step.js';
 import {evaluateOptionalAiResultProof} from '../devices/companion-compute-admission.js';
+import {normalizeMax2LocalFocus} from './max2-local-focus.js';
+import {reviewedLocalContract} from './max2-roadmap-focus.js';
 import {applyRuntimeTeacherReply} from '../teachers/runtime-teacher-bridge.js';
 
 const wait=code=>({handled:true,kind:'WAIT',code,advanced:false,releaseAuthorized:false,cloudFallbackAllowed:false});
@@ -159,8 +161,22 @@ export function buildLocalTeacherMessages(job){
     s?.candidate_only!==true||s.no_secret_exposure!==true||s.no_destructive_d1!==true||
     s.zero_added_cost!==true||s.production_deploy_allowed!==false||
     typeof r.objective!=='string'||!r.objective.trim())return null;
- const files=usableTeacherPaths(i,r.candidate.repository,r.target_sha);
+ let files=usableTeacherPaths(i,r.candidate.repository,r.target_sha);
  if(!files.length)return null;
+ let reviewed;
+ if(r.spec.local_coder_prompt_version!==undefined){
+  if(r.spec.local_coder_prompt_version!==2||!r.spec.local_focus)return null;
+  // Preserve the original job contract when re-verifying a stored receipt
+  // after publication of its plan. Approval never grants a new scope.
+  const contract=reviewedLocalContract(job);
+  if(!contract)return null;
+  try{
+   reviewed=normalizeMax2LocalFocus(r.spec.local_focus,{allowedPaths:[...contract.code_paths,...contract.test_paths],
+    inspectedPaths:files,candidateSha:r.target_sha}).ranges;
+  }catch{return null;}
+  if(reviewed.length!==2||!contract.code_paths.includes(reviewed[0].path)||!contract.test_paths.includes(reviewed[1].path))return null;
+  files=reviewed.map(v=>v.path);
+ }
  const revision=r.spec?.teacher_revision;
  const previous=revision&&typeof revision.feedback==='string'&&revision.feedback.trim()?
    {verdict:revision.verdict,feedback:revision.feedback.slice(0,400)}:null;
@@ -171,9 +187,10 @@ export function buildLocalTeacherMessages(job){
  // characters while its entire objective still fits this existing bound.
  // Only compact optional inspected paths; preserve the full objective, exact
  // candidate SHA and prior review. Never silently trim the goal.
- const encodeEvidence=paths=>JSON.stringify({objective:r.objective,sha:r.target_sha,inspectedFiles:paths,...(previous?{previousReview:previous}:{})});
+ const encodeEvidence=paths=>JSON.stringify({objective:r.objective,sha:r.target_sha,inspectedFiles:paths,...(reviewed?{reviewedRanges:reviewed}:{}),...(previous?{previousReview:previous}:{})});
  let evidence=encodeEvidence(files.slice(0,6));
  if(evidence.length>2000){
+  if(reviewed)return null;
   const selected=[];
   for(const path of files){
    if(selected.length===6)break;
