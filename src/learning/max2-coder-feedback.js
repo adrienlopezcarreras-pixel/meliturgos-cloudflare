@@ -1,0 +1,63 @@
+// MAX2 learns only a validator category. Neither free text nor source or
+// credentials from prior jobs may enter the next prompt. A parsed proposal
+// is still an observation, never a verified solution or execution grant.
+import {MentorMemoryRepository} from './mentor-memory.js';
+import {roadmapContractRevision,codeContractForRoadmapJob} from '../roadmap/roadmap-code-contracts.js';
+import {planSha256} from '../portability/atomic-dispatch.mjs';
+
+const kind='MAX2_CODER_OBSERVATION';
+const schema='mel.max2.coder-observation/v1';
+const digest=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+const category=new Map([
+ ['MENTOR_CODE_SYNTAX_INVALID','SYNTAX'],
+ ['MENTOR_UNINSPECTED_EDIT','SEARCH'],
+ ['MENTOR_ADDITIVE_TEST_REQUIRED','REGRESSION'],
+ ['MENTOR_IMPLEMENTATION_REQUIRED','NO_CHANGE'],
+ ['MENTOR_JSON_INVALID','FORMAT'],
+ ['MAX2_MENTOR_EXACT_EDITS_REQUIRED','FORMAT']
+]);
+export const coderIssueForError=error=>category.get(error?.code)??null;
+export const isCoderFeedback=v=>[...category.values()].includes(v);
+function contractKey(job){
+ const {roadmap_id:id,roadmap_contract_revision:revision}=job?.optional_context||{};
+ return codeContractForRoadmapJob(job)&&revision===roadmapContractRevision(id)?id+'@'+revision:null;
+}
+
+export async function rememberCoderResult({db,job,operation,result,error,verify}){
+ const key=contractKey(job),issue=error?coderIssueForError(error):'PARSED';
+ if(!db?.prepare||!key||!issue||operation?.phase!=='IMPLEMENT'||operation.policy!=='LOCAL_ONLY'||
+    operation.jobId!==job.id||operation.nodeId!=='max2-implement-1'||
+    job.result_json?.teacher_bridge?.request?.spec?.local_coder_prompt_version!==2||
+    result?.kind!=='MAX2_LOCAL_RESULT_OBSERVED'||result.replayAllowed!==false||
+    result.operationId!==operation.operationId||!/^local-[a-f0-9]{64}$/.test(result.operationId)||
+    !digest(result.resultDigest)||!digest(result.modelDigest)||result.modelDigest!==operation.modelDigest||
+    result.cloudFallbackAllowed!==false||typeof verify!=='function')return false;
+ const id='max2-coder-'+result.operationId;
+ const existing=await db.prepare('SELECT id FROM mentor_lessons WHERE id=? LIMIT 1').bind(id).first();
+ if(existing)return false;
+ // Recheck the exact immutable result immediately before the runtime fence.
+ const command=await db.prepare('SELECT status,result_json FROM computer_commands WHERE id=? AND device_id=? LIMIT 1')
+  .bind(result.commandId,operation.deviceId).first();
+ if(command?.status!=='SUCCEEDED'||typeof command.result_json!=='string'||
+    await planSha256(command.result_json)!==result.resultDigest||await verify()!==true)return false;
+ const memory=new MentorMemoryRepository(db);
+ await memory.remember({id,job_id:job.id,kind,goal:key,lesson:issue,outcome:'OBSERVED',tags:['max2','local-only'],
+  evidence:{schema,operationId:result.operationId,resultDigest:result.resultDigest,modelDigest:result.modelDigest,
+   issue,validation:{validated:false}}});
+ return true;
+}
+
+// Read once, before Teacher review. Later ticks use ONLY the frozen enum
+// in the approved request, even if the memory changes between two ticks.
+export async function previousCoderFeedback(db,job){
+ const key=contractKey(job);
+ if(!key||!db?.prepare)return null;
+ const row=await db.prepare('SELECT id,job_id,evidence_json FROM mentor_lessons WHERE kind=? AND goal=? AND outcome=? ORDER BY created_at DESC,id DESC LIMIT 1')
+  .bind(kind,key,'OBSERVED').first();
+ if(!row||!row.job_id||row.job_id===job.id)return null;
+ let e;
+ try{e=JSON.parse(row.evidence_json);}catch{return null;}
+ if(e?.schema!==schema||e.validation?.validated!==false||!digest(e.modelDigest)||!digest(e.resultDigest)||
+    !/^local-[a-f0-9]{64}$/.test(e.operationId)||row.id!=='max2-coder-'+e.operationId||!isCoderFeedback(e.issue))return null;
+ return e.issue;
+}

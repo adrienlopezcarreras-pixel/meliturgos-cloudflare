@@ -575,6 +575,7 @@ function requestedInspectionQueries(job) {
   return [...new Set(values.map(value => String(value || '').trim().slice(0, 240)).filter(Boolean))].slice(0, 10);
 }
 
+import {previousCoderFeedback} from '../learning/max2-coder-feedback.js';
 import {initialLocalContract,selectLocalCodeFocus} from './max2-roadmap-focus.js';
 
 async function inspectCandidateCode(env, job, { fetchImpl = fetch, minimal = false, localContract = null } = {}) {
@@ -688,9 +689,10 @@ async function inspectCandidateCodeUnbounded(env, job, { fetchImpl = fetch, mini
   const headAfterSha = /^[0-9a-f]{40}$/i.test(String(headAfter?.sha || ''))
     ? String(headAfter.sha).toLowerCase()
     : null;
-  const localFocus=localContract?await selectLocalCodeFocus({job,candidateSha:snapshotSha,files:contractFiles}):null;
+  const feedback=localContract?await previousCoderFeedback(env.DB,job).catch(()=>null):null;
+  const localFocus=localContract?await selectLocalCodeFocus({job,candidateSha:snapshotSha,files:contractFiles,feedback:feedback||undefined}):null;
   return {
-    localFocus,
+    localFocus,feedback,
     status: 'COMPLETE',
     candidate_sha: snapshotSha,
     candidate_sha_source: headBefore.source || null,
@@ -787,7 +789,7 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
 
   signal?.throwIfAborted();
   globalThis.__melTickStage = 'code-inspection';
-  const {localFocus,...inspection} = await inspectCandidateCode(env, current, { fetchImpl, minimal: minimalInspection,
+  const {localFocus,feedback,...inspection} = await inspectCandidateCode(env, current, { fetchImpl, minimal: minimalInspection,
     localContract: productionLocalOnly ? initialLocalContract(current) : null });
   signal?.throwIfAborted();
   const { repository: repoName, branch } = codeConfig(env);
@@ -813,6 +815,7 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
       } : null,
       ...(productionLocalOnly ? {execution_policy:'LOCAL_ONLY',code_generation_allowed:false,local_teacher_prompt_version:2,local_planning_prompt_version:5} : {}),
       ...(localFocus ? {local_focus:localFocus,local_coder_prompt_version:2} : {}),
+      ...(localFocus&&feedback ? {local_coder_feedback:feedback} : {}),
       next: productionLocalOnly ? 'Review only; implementation requires a separate exact owner cutover.' : 'ChatGPT Teacher reviews repository evidence and may implement the smallest tested candidate change.',
     },
     candidate: { repository: repoName, branch, sha: inspection.candidate_sha },

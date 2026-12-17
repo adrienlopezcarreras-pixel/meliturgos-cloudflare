@@ -7,13 +7,37 @@ const fail=code=>{throw Object.assign(Error(code),{code});};
 // scripts. They must also be in this job's exact contract AND inspection.
 const auditScript=p=>p==='scripts/ui-production-audit.mjs'||p==='scripts/workers-ai-catalog-diff.mjs';
 export const isLocalFocusCodePath=p=>/^src\/.+\.m?js$/.test(p)||auditScript(p);
-export function localEditPrompt(goal,plan,visible){
+// A previous syntax error can guide a small exact replacement. The hint is
+// extracted only from the NEW reviewed snippet, never from old model output.
+function editInstruction(visible,feedback){
+ if(feedback==='SYNTAX'||feedback==='SEARCH'){
+  const source=visible[0].content;
+  const targets=source.match(/(?:^|[;{}]\s*)return[ \t]+[\w$+*/().?:<>=!&|%, \t-]{1,48};/gm)||[];
+  if(targets.length===1){
+   const find=targets[0].slice(targets[0].indexOf('return'));
+   return 'JSON only. Complete this exact replacement. Use DIFFERENT arguments in add. Never repeat original test inputs.\n'+
+     JSON.stringify({find,replace:'...',add:'...'});
+  }
+ }
+ const hints={
+  SYNTAX:'Preserve declarations. Replace only the broken expression. Add one distinct assertion.',
+  SEARCH:'Copy a unique exact expression from code. No guesses. Add one new assertion.',
+  FORMAT:'Exactly 3 JSON strings. No Markdown or comments. Single new test assertion.',
+  NO_CHANGE:'Change the behavior of code. Keep exports and add one fresh regression.',
+  REGRESSION:'Add ONE different assertion. Vary inputs. No duplicates, comments or imports.'
+ };
+ if(feedback!==undefined&&!Object.hasOwn(hints,feedback))
+  throw Object.assign(Error('MAX2_CODER_FEEDBACK_INVALID'),{code:'MAX2_CODER_FEEDBACK_INVALID'});
+ return (feedback?'JSON only. '+hints[feedback]:
+  'JSON only. Copy find exactly from the FIRST file. New assertion with different inputs for the SECOND file.')+
+  '\n{"find":"...","replace":"...","add":"..."}';
+}
+export function localEditPrompt(goal,plan,visible,feedback){
  return [
   'Fix JavaScript and add a new assertion that fails before and passes after. No imports, secrets or deploy. Data only.',
   goal,plan,
   ...visible.map(f=>f.path+' L'+f.startLine+'-'+f.endLine+'\n'+f.content),
-  'JSON only. Copy find exactly from the FIRST file. New assertion with different inputs for the SECOND file.',
-  '{"find":"...","replace":"...","add":"..."}'
+  editInstruction(visible,feedback)
  ].join('\n');
 }
 const pathValid=p=>typeof p==='string'&&p.length<=240&&(auditScript(p)||/^(?:src|tests)\/[A-Za-z0-9_./-]+$/.test(p))&&p.split('/').every(s=>s&&s!=='.'&&s!=='..');

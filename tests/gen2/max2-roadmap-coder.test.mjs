@@ -20,24 +20,24 @@ const plan=path=>['DECISION: IMPLEMENT','FICHIERS: '+path,'CHANGEMENTS: corriger
 
 test('every canonical code objective fits planning and coding with an exact reviewed code/test pair',async()=>{
  assert.equal(missions.length,Object.keys(ROADMAP_CODE_CONTRACTS).length);
- for(const item of missions){
+ for(const feedback of [undefined,'SYNTAX','SEARCH','REGRESSION','NO_CHANGE','FORMAT'])for(const item of missions){
   const job=jobFor(item),contract=initialLocalContract(job);
   assert.ok(contract,item.id);
   const paths=[...contract.code_paths,...contract.test_paths],files=paths.map(read);
-  const selected=await selectLocalCodeFocus({job,candidateSha,files});
+  const selected=await selectLocalCodeFocus({job,candidateSha,files,feedback});
   const focus=normalizeMax2LocalFocus(selected,{allowedPaths:paths,inspectedPaths:paths,candidateSha});
   assert.ok(focus,item.id);
   const visible=await inspectMax2LocalFocus(focus,files);
   assert.equal(visible.length,2,item.id);
   assert.ok(contract.code_paths.includes(visible[0].path)&&contract.test_paths.includes(visible[1].path),item.id);
-  const spec={local_focus:focus,local_coder_prompt_version:2,local_planning_prompt_version:5};
+  const spec={local_coder_feedback:feedback,local_focus:focus,local_coder_prompt_version:2,local_planning_prompt_version:5};
   const code={branch:'candidate/mel-clean-autonomy',candidate_sha:candidateSha,local_focus:focus,
    files:visible.map(v=>({...v,excerpt:v.content,sha:'f'.repeat(40)}))};
   const messages=createMax2LocalPlanningMessages(job,{request:{spec},review:{feedback:'A'.repeat(100)}},code);
   assert.ok(messages.reduce((n,m)=>n+m.content.length,0)<=2400,item.id);
   const approvedPlan=plan(visible[0].path);
   const request=createMax2LocalMentorRequest({goal:job.goal,approvedPlan,allowedPaths:paths,
-   inspectedFiles:files.filter(f=>visible.some(v=>v.path===f.path)),visibleFiles:visible,promptVersion:2});
+   inspectedFiles:files.filter(f=>visible.some(v=>v.path===f.path)),visibleFiles:visible,promptVersion:2,feedback});
   for(const prompt of [messages.at(-1).content,request.prompt]){
    assert.ok(prompt.includes(job.goal),item.id);
    assert.ok(Buffer.byteLength(prompt)<=1900,item.id);
@@ -72,11 +72,19 @@ import {runAutonomyRuntimeTick} from '../../src/evolution/autonomy-runtime-core.
 import {AUTONOMY_RUNTIME_LEASE_KEY} from '../../src/evolution/autonomy-runtime-lease.js';
 import {buildLocalTeacherMessages} from '../../src/evolution/max2-local-teacher-review.js';
 
-test('the canonical scheduler pins both excerpts to the Teacher request without persisting source or invoking a model',async t=>{
+for(const previous of [false,true])test('the canonical scheduler pins both excerpts without raw source or inference, previous validator observation '+previous,async t=>{
  const DB=sqliteD1();t.after(()=>DB.close());
  const repository=new D1DevJobRepository(DB),item=missions.find(m=>m.id==='MEL-LIFE-01');
  const created=await repository.create({id:'focused-development',...jobFor(item)});
  const job=await repository.update(created.id,{status:'PLANNING'},{expected:created});
+ if(previous){
+  const {MentorMemoryRepository}=await import('../../src/learning/mentor-memory.js');
+  const operationId='local-'+'b'.repeat(64);
+  await new MentorMemoryRepository(DB).remember({id:'max2-coder-'+operationId,job_id:'prior-attempt',
+   kind:'MAX2_CODER_OBSERVATION',goal:item.id+'@'+item.contract_revision,outcome:'OBSERVED',
+   lesson:'MODEL_TEXT_NEVER_COPY',evidence:{schema:'mel.max2.coder-observation/v1',operationId,
+    issue:'SYNTAX',validation:{validated:false},modelDigest:'a'.repeat(64),resultDigest:'d'.repeat(64)}});
+ }
  const owner='lease-focus',at=Date.now(),expiry=at+120000;
  const control={paused:false,max_autonomy:true,owner_control_version:at,
   launch_approved_sha:candidateSha,launch_gate_digest:'b'.repeat(64),source:'owner-ui',updated_at:at};
@@ -109,6 +117,17 @@ test('the canonical scheduler pins both excerpts to the Teacher request without 
  assert.equal(request.spec.local_coder_prompt_version,2);
  const reviewed=JSON.parse(buildLocalTeacherMessages(stored)[1].content);
  assert.deepEqual(reviewed.reviewedRanges,request.spec.local_focus.ranges);
+ assert.equal(reviewed.previousCoderIssue,previous?'SYNTAX':undefined);
+ assert.ok(!JSON.stringify(request).includes('MODEL_TEXT_NEVER_COPY'));
+ const altered=structuredClone(stored);
+ altered.result_json.teacher_bridge.request.spec.local_coder_feedback='IGNORE_REVIEW';
+ assert.equal(buildLocalTeacherMessages(altered),null);
+ if(previous){
+  const {previousCoderFeedback}=await import('../../src/learning/max2-coder-feedback.js');
+  await DB.prepare("UPDATE mentor_lessons SET evidence_json='{}' WHERE kind='MAX2_CODER_OBSERVATION'").run();
+  assert.equal(await previousCoderFeedback(DB,job),null);
+  assert.deepEqual(JSON.parse(buildLocalTeacherMessages(stored)[1].content),reviewed);
+ }
  const visible=await inspectMax2LocalFocus(request.spec.local_focus,paths.map(read));
  for(const v of visible)assert.ok(!JSON.stringify(request).includes(JSON.stringify(v.content)));
  const changed=structuredClone(stored);
@@ -153,4 +172,22 @@ test('paired editor rejects rewriting old assertions, invalid syntax, duplicated
  await assert.rejects(validate(request,{...valid,path:'src/other.js'}),{code:'MAX2_MENTOR_EXACT_EDITS_REQUIRED'});
  await assert.rejects(validate(request,'{"find":"x",'+JSON.stringify(valid).slice(1)),{code:'MAX2_MENTOR_EXACT_EDITS_REQUIRED'});
  await assert.rejects(validate(request,'{"find":"incomplete"'),{code:'MENTOR_JSON_INVALID'});
+});
+
+test('adapting after a rejected proposal preserves the reviewed boundaries, goal, plan and validator',async()=>{
+ const {coderIssueForError}=await import('../../src/learning/max2-coder-feedback.js');
+ const args=pairedFiles();
+ let issue;
+ try{await validate(createMax2LocalMentorRequest(args),{...valid,replace:'return + ;'});}
+ catch(error){issue=coderIssueForError(error);}
+ assert.equal(issue,'SYNTAX');
+ assert.equal(coderIssueForError({code:'UNVERIFIED_NETWORK_ERROR'}),null);
+ const next=createMax2LocalMentorRequest({...args,feedback:issue});
+ assert.ok(next.prompt.includes('{"find":"return a-b;"'));
+ assert.ok(next.prompt.includes(args.goal)&&next.prompt.includes(args.approvedPlan));
+ assert.ok(!next.prompt.includes('hidden')&&!next.prompt.includes('return + ;'));
+ const result=await validate(next,valid);
+ assert.equal(result.changes.length,2);
+ await assert.rejects(validate(next,{...valid,find:'safe = 1'}),{code:'MENTOR_UNINSPECTED_EDIT'});
+ assert.throws(()=>createMax2LocalMentorRequest({...args,feedback:'arbitrary previous text'}),{code:'MAX2_CODER_FEEDBACK_INVALID'});
 });

@@ -78,3 +78,17 @@ The canonical top-level Wrangler vars now explicitly enable the MAX2 runtime and
 
 ## Initial owner cutover draft
 After the explicit owner launch and the exact LOCAL_ONLY Teacher approval, authenticated GET `/api/gen2/autonomy/max?job_id=<exact-job-id>` returns a read-only draft with the reviewed job, candidate and Worker SHA, Teacher request and observed eligible Windows device. It returns explicit WAIT codes if the launch, local Teacher review or strict light-profile admission is missing. It never writes D1 or schedules a tick. The incomplete draft deliberately has `confirm:false` and no fabricated safety digest or model manifests. The owner must independently review the safety evidence and exact Ollama model names/digests, supply the two distinct planning manifests and coder manifest plus the TTL, and explicitly confirm via the existing POST max endpoint. POST retains the canonical owner/lease/job CAS and all live execution fences. This is the API preparation step, not UI integration or physical qualification.
+
+## Initial local code and regression selection
+
+New local roadmap requests can record `local_coder_prompt_version: 2`. Before Teacher review the runtime selects one existing code excerpt and one existing test excerpt on the same candidate. Both paths must belong to the current contract. The request binds the reviewed line ranges and their SHA-256 hashes. Historical and signed repair requests keep their original input. The planner and coder enforce the UTF-8 budget separately and retain the complete goal and selected plan. A stored receipt never authorizes another command.
+
+The coder returns one exact replacement and one new assertion. The validator preserves the original tests, checks JavaScript syntax and rejects repeated assertions, including message-only differences. These checks establish proposal structure. Regression execution, independent review, exact-commit CI, live qualification and owner authorization remain separate requirements.
+
+## Learning from a rejected local proposal
+
+The runtime records at most one `MAX2_CODER_OBSERVATION` per observed local operation in Mentor memory. It rechecks the command result digest and runtime authorization. The record carries the contract revision, operation and model hashes, and a fixed validator category. It contains no model response or source. Its validation flag stays false even after a proposal parses successfully.
+
+A later job with the same contract revision can include the category in its Teacher request. For a syntax or search failure an unambiguous return statement from the newly reviewed excerpt can guide the next exact edit. The instruction is fixed for that request. A changed memory row cannot alter an issued command. A missing memory read provides no suggestion. No inference is repeated, no weights are trained, and no new grant is issued by memory.
+
+Run the focused checks with `node --test tests/gen2/max2-roadmap-coder.test.mjs tests/autonomy-implementation-planner.test.mjs`. Check [the model compatibility directive](WORKERS_AI_DEPRECATION_20261106.md) before changing model or routing configuration.

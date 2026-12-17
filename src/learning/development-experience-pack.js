@@ -1809,6 +1809,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792857600000
   },
   {
+    "id": "codex-max2-coder-validator-memory-20261217",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Réutiliser le diagnostic d’un échec de génération locale sans répéter une commande déjà observée.",
+    "input": "Un résultat local associé à un reçu a produit une erreur de syntaxe. Reprendre le texte rejeté dans la consigne suivante risque de propager l’erreur ou une instruction non fiable.",
+    "before": "Le codeur abordait la mission suivante sans le diagnostic précis de la précédente. Un test au seul message différent pouvait masquer un doublon.",
+    "after": "Mémoriser une catégorie du validateur par opération après relecture de son empreinte et de son autorisation. Reprendre uniquement cette catégorie pour une nouvelle demande du même contrat. Rechercher la substitution dans les nouveaux extraits revus.",
+    "rationale": "L’observation reste distincte du savoir validé. Une modification de la mémoire après approbation doit laisser les données signées intactes et une nouvelle exécution exige ses propres autorisations.",
+    "tests": [
+      "tests/gen2/max2-roadmap-coder.test.mjs",
+      "tests/autonomy-implementation-planner.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "local-only",
+      "feedback",
+      "mentor"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797533951546
+  },
+  {
     "id": "codex-max2-reviewed-code-regression-20261217",
     "source": "codex",
     "domain": "autonomous-development",

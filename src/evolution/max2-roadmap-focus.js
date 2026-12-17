@@ -59,7 +59,7 @@ function unique(file,text){
  const at=file.indexOf(text);
  return at>=0&&file.indexOf(text,at+1)<0;
 }
-export async function selectLocalCodeFocus({job,candidateSha,files}){
+export async function selectLocalCodeFocus({job,candidateSha,files,feedback}){
  const c=initialLocalContract(job);
  if(!c||!Array.isArray(files)||!job.goal)return null;
  const terms=words([c.title,...c.acceptance,...(c.focus_symbols||[]),job.goal].join(' '));
@@ -69,7 +69,7 @@ export async function selectLocalCodeFocus({job,candidateSha,files}){
  if(room<=0)return null;
  const code=anchors(c.code_paths.filter(isLocalFocusCodePath),files,terms,room,false);
  const tests=anchors(c.test_paths.filter(p=>/^tests\/.+\.test\.mjs$/.test(p)),files,terms,room,true);
- const fits=pair=>bytes(localEditPrompt('','',pair))<=room;
+ const fits=pair=>bytes(localEditPrompt('','',pair,feedback))<=room;
  let best=null;
  for(const a of code)for(const b of tests){
   let score=a.score+b.score;
