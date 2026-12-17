@@ -210,6 +210,7 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 
 - `codex-owner-intent-version-release-cas-20261023` — distinguer la révision du choix propriétaire des écritures techniques et conserver le CAS final avant reprise.
 - `claude-github-token-no-workflow-chaining-20261023` — un run lancé par github.token ne déclenche ni workflow_run ni push-trigger ; lancer l’étape suivante par workflow_dispatch.
+- `codex-max2-private-device-binding-20261217` — comparer l’inscription privée du PC à celle du mandat local et refuser tout transfert implicite.
 - `codex-heartbeat-signed-delivery-20261217` — vérifier la réception des sondes signées, installer uniquement une clé manquante et préserver les liaisons existantes.
 - `codex-max2-literal-contradiction-check-20261217` — refuser une assertion contredite par un calcul littéral ou déjà vraie avant correction, puis exécuter les régressions en isolation.
 - `codex-max2-reviewed-goal-boundary-20261217` — chercher une entrée de régression dans l’objectif et l’expression relue quand le plan demande seulement un cas limite.

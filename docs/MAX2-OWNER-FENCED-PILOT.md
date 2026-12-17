@@ -106,3 +106,11 @@ A later job with the same contract revision can include the category in its Teac
 If a search or regression was rejected and the task concerns a missing key, a later review can suggest an empty table and a new key. The declaration, lookup and direct assertion must agree. The example comes from the current excerpts. It supplies neither the replacement nor the expected value. If the hint does not fit, the normal request retains the reviewed text. Reusing a rejected assertion still fails validation. Run `node --test tests/gen2/max2-retry-return.test.mjs`.
 
 Run the focused checks with `node --test tests/gen2/max2-roadmap-coder.test.mjs tests/autonomy-implementation-planner.test.mjs`. Check [the model compatibility directive](WORKERS_AI_DEPRECATION_20261106.md) before changing model or routing configuration.
+
+## Local one-click admission
+
+Production uses the two exact local model names and digests from `MEL_MAX2_ONE_CLICK_LOCAL_MODELS` and the private Worker binding `MEL_MAX2_ONE_CLICK_DEVICE_ID`. The registered device must match exactly. A hostname, the first available PC, a browser field or an arbitrary environment key cannot change that selection. Older deployments with an explicit inline pin keep their own pin. Mixing both formats is invalid.
+
+For initial provisioning the owner verifies the active registration and both local model digests, then supplies the exact registration through the dedicated Actions secret. The protected release installs the value only if the Worker has no such binding. An existing Worker pin survives a routine publication. Replacing it requires a separate owner-approved operation. Never paste device IDs into issues, scripts, commits or diagnostics.
+
+A missing or invalid binding returns `MAX2_ONE_CLICK_POLICY_UNAVAILABLE` on a healthy PC. A different registration returns `MAX2_REVIEW_DEVICE_CHANGED`. Check the association and repeat the owner review. A previous delegation cannot authorize a new registration. Readiness proves metadata only. Deployment grants no mandate, inference, publication permission or MAX restart. Keep the owner stop in place if qualification fails and use the protected release rollback if necessary.

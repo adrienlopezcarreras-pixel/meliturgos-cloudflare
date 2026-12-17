@@ -12,12 +12,12 @@ import { signContingencyProbeReport } from '../src/continuity/contingency-probe-
 const source = readFileSync('.github/workflows/deploy-cloudflare-release.yml', 'utf8');
 const monitor = readFileSync('.github/workflows/contingency-external-monitor.yml', 'utf8');
 const binding = 'MEL_CONTINGENCY_PROBE_HMAC_KEY';
-const step = '      - name: Verify persistent bindings and stage the missing heartbeat key';
+const step = '      - name: Verify persistent bindings and stage missing heartbeat and MAX2 settings';
 const original = { EXISTING_STAGE:'retained' };
 const remote = [{ name:'REQUIRED_REMOTE', type:'secret_text' }];
 const fixture = () => randomBytes(32).toString('hex');
 
-function validateRelease(t, { key, names=remote, staged=original } = {}) {
+function validateRelease(t, { key, device, names=remote, staged=original } = {}) {
   const start = source.indexOf(step);
   assert.ok(start > source.indexOf('wrangler secret list --name meliturgos --format json'));
   const block = source.slice(start, source.indexOf('\n      - name:', start + 1));
@@ -30,6 +30,7 @@ function validateRelease(t, { key, names=remote, staged=original } = {}) {
   writeFileSync(join(cwd,'production-secret-names.json'), JSON.stringify(names));
   writeFileSync(path, JSON.stringify(staged), {mode:0o600});
   const env = key===undefined ? {} : { [binding]:key };
+  if(device!==undefined) env.MEL_MAX2_ONE_CLICK_DEVICE_ID=device;
   const run = spawnSync(process.execPath, ['-'], { cwd, env, input:script[1], encoding:'utf8',timeout:10000 });
   const output = run.stdout + run.stderr;
   if (key?.trim()) assert.equal(output.includes(key.trim()),false);
@@ -84,4 +85,28 @@ test('invalid input, ambiguous inventory, missing required bindings and staging 
     assert.equal(run.status,1);
     assert.deepEqual(run.data,opts.staged||original);
   }
+});
+
+test('only a dedicated deployment input can pin the private MAX2 device, independently from heartbeat', t => {
+  const name='MEL_MAX2_ONE_CLICK_DEVICE_ID';
+  assert.equal(source.split(name + ': ${{ secrets.' + name + ' }}').length,2);
+  const device='PC-'+fixture().slice(0,16);
+  const run=validateRelease(t,{device});
+  assert.equal(run.status,0);
+  assert.equal(run.data[name],device);
+  assert.equal(run.data[binding],undefined);
+  assert.equal(run.output.includes(device),false);
+  assert.deepEqual(validateRelease(t,{names:[...remote,{name}]}).data,original);
+  assert.deepEqual(validateRelease(t,{device,names:[...remote,{name}]}).data,original);
+  for(const invalid of ['unexpected host','./file','pc\n', 'a'.repeat(181)]) {
+    const result=validateRelease(t,{device:invalid});
+    assert.equal(result.status,1);
+    assert.deepEqual(result.data,original);
+  }
+  const collision=validateRelease(t,{device,staged:{...original,[name]:'pre-existing'}});
+  assert.equal(collision.status,1);
+  const both=validateRelease(t,{device,key:fixture()});
+  assert.equal(both.status,0);
+  assert.equal(both.data[name],device);
+  assert.ok(both.data[binding]);
 });

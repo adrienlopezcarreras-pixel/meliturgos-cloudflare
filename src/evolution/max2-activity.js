@@ -3,9 +3,11 @@
 import {buildAutonomyActivity} from './autonomy-activity.js';
 import {D1DevJobRepository} from '../dev/d1-dev-job-repository.js';
 import {readMax2OwnerCutover} from './max2-owner-cutover.js';
-import {readMax2LocalReadiness} from './max2-local-only-policy.js';
+import {readMax2LocalAdmission} from './max2-local-only-policy.js';
 
 const diagnostics=new Map([
+ ['MAX2_REVIEW_DEVICE_CHANGED','Le PC connecté ne correspond pas au PC autorisé. Vérifie son association.'],
+ ['MAX2_ONE_CLICK_POLICY_UNAVAILABLE','Vérifie le PC et les modèles locaux configurés pour MAX2.'],
  ['MENTOR_CODE_SYNTAX_INVALID','Le code proposé est invalide. Une correction de syntaxe est nécessaire.'],
  ['MENTOR_UNINSPECTED_EDIT','Le texte à remplacer ne correspond pas aux lignes approuvées.'],
  ['MENTOR_ADDITIVE_TEST_REQUIRED','La proposition ne contient aucune nouvelle assertion recevable.'],
@@ -74,7 +76,7 @@ export async function buildExecutionActivity(env,options={}){
  const job=activity.jobs.find(j=>j.queue_state==='ACTIVE'&&j.requested_by==='mel-autonomy');
  const repo=options.repository||new D1DevJobRepository(env.DB);
  const [pc,raw]=await Promise.all([
-  readMax2LocalReadiness(env,{requirePinnedModel:true}),
+  readMax2LocalAdmission(env),
   job&&typeof repo.get==='function'?Promise.resolve().then(()=>repo.get(job.id)).catch(()=>null):null
  ]);
  const access=raw?.status==='TEACHER_APPROVED'&&!activity.control?.paused?
