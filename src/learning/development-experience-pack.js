@@ -1642,6 +1642,27 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792915200000
   },
   {
+    "id": "codex-cancel-concurrent-model-work-20261217",
+    "source": "codex",
+    "domain": "orchestration",
+    "task": "Annuler une comparaison de modèles au départ du demandeur ou à l’expiration de sa requête.",
+    "input": "Le navigateur et le serveur cessent d’attendre, tandis que le répartiteur peut encore démarrer d’autres modèles.",
+    "before": "Limiter uniquement la promesse attendue ou lire un signal de contrôle dans le corps du message.",
+    "after": "Propager le signal réel du client et le délai serveur via le contexte du bus jusqu’au répartiteur. Libérer l’appel même si le fournisseur ne coopère pas. Interdire les relances après annulation.",
+    "rationale": "Une attente bornée et un arrêt du travail sont deux propriétés à tester séparément, sans attribuer à un fournisseur une annulation qu’il n’a pas confirmée.",
+    "tests": [
+      "tests/augmentio-request-abort.test.mjs"
+    ],
+    "tags": [
+      "augmentio",
+      "abort",
+      "deadline"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797521028993
+  },
+  {
     "id": "claude-hidden-cap-must-not-override-setting-20261025",
     "source": "claude",
     "domain": "mentor",
