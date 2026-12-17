@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { handleNativeChat, inferNativeCodeCapability } from '../src/api/native-chat.js';
+import { handleChatRequest } from '../src/index.js';
+import { inferSafeCouncilRecoveryRetry, inferNativeCodeCapability } from '../src/api/native-chat.js';
 
 const fixture = [
   'Corrige ce code JavaScript : const lignes = []; lignes.push({ prix: 0 }); Donne le résultat.',
@@ -17,13 +18,14 @@ test('supplied source is not an implicit web search or default repository query'
     for (const code of [true,false]) {
       const models = [];
       const env = {AI:{async run(model) { models.push(model);return {response:'Résultat du calcul local.'}; }}};
-      const response = await handleNativeChat(new Request('https://mel.test/api/chat',{
+      const response = await handleChatRequest(new Request('https://mel.test/api/chat',{
         method:'POST', headers:{'content-type':'application/json'},
         body:JSON.stringify({text,stream:true,use_companion_compute:false,...(code ? {intent_context:{surface:'mel-full',role:'developer',requested_mode:'code'}} : {})}),
       }),env,{authorized:true});
       const result = await response.text();
       assert.equal(outbound.length,0,text);
       assert.equal(inferNativeCodeCapability(text),null,text);
+      assert.equal(inferSafeCouncilRecoveryRetry({original_request:text}),null,text);
       assert.equal(models.length,1,text);
       assert.match(result,/Résultat du calcul local/,text);
     }
@@ -43,4 +45,38 @@ test('the inline source rule is loaded once in the development corpus', async ()
   const rows = BOOTSTRAP_CORRECTIONS.filter(row => row.id === 'codex-inline-code-web-intent-20261217');
   assert.equal(rows.length, 1);
   assert.equal(validateAgentExperience(rows[0]).ok, true);
+});
+
+test('the browser path and the live self-test read MEL WORK readiness without a public search',async t=>{
+  const {runChatSelftest}=await import('../src/diagnostics/chat-selftest.js');
+  const {sqliteD1}=await import('./helpers/sqlite-d1.mjs');
+  const {migrate}=await import('../src/persistence/migrations.js');
+  const DB=sqliteD1();
+  t.after(()=>DB.close());
+  await migrate(DB);
+  const external=[];
+  t.mock.method(globalThis,'fetch',async url=>{external.push(new URL(url));return new Response('unavailable',{status:503});});
+  const env={DB,MELITURGOS_USER:'owner',MELITURGOS_PASSWORD:'fixture-password'};
+  const response=await runChatSelftest({request:new Request('https://mel.test/'),env,handleChat:handleChatRequest,cases:['capabilities']});
+  const {results:[result]}=await response.json();
+  assert.equal(result.model,'deterministic-mel-work-readiness');
+  assert.equal(result.ok,true);
+  assert.equal(result.archived,true);
+  // The self-state check may read delivery metadata on GitHub.
+  for (const url of external) {
+    assert.ok(['api.github.com','github.com','raw.githubusercontent.com'].includes(url.hostname));
+    assert.equal(url.searchParams.has('q'),false);
+    assert.doesNotMatch(decodeURIComponent(url.href),/liste pr[ée]cis[ée]ment/i);
+  }
+});
+
+test('the preflight preserves owner-directed repository edits and explicit tools',async()=>{
+  const {injectEvolutionPreflightCapability}=await import('../src/evolution/chat-intent.js');
+  const probe=async body=>{
+    const req=new Request('https://mel.test/api/chat',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+    return (await injectEvolutionPreflightCapability(req)).json();
+  };
+  assert.equal((await probe({text:'Modifie le module JavaScript dans le dépôt avec ce code : function prix(n) {return n;}'})).capability.id,'evolution.enqueue');
+  const capability={id:'code.read',input:{path:'src/index.js'}};
+  assert.deepEqual((await probe({text:fixture[0],capability})).capability,capability);
 });

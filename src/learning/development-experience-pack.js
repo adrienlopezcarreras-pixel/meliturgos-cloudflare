@@ -2159,10 +2159,11 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "task": "Séparer les exemples de code des recherches publiques.",
     "input": "Un identifiant comme prix ou score peut ressembler à une demande de données récentes.",
     "before": "La recherche automatique utilise la question entière et risque de transmettre un extrait à un moteur de recherche.",
-    "after": "Reconnaître le code fourni avant toute recherche implicite. Traiter les questions autonomes en une seule inférence. Vérifier les appels sortants et préserver les demandes de lecture explicite du dépôt.",
+    "after": "Reconnaître le code fourni avant toute recherche implicite. Tester le chemin complet de la page, y compris le routage préliminaire et les reprises. Traiter les questions autonomes en une seule inférence. Vérifier les appels sortants et préserver les demandes de lecture explicite du dépôt.",
     "rationale": "Les identifiants du programme font partie des données de la question. Ils ne constituent pas une demande de recherche publique.",
     "tests": [
-      "tests/chat-inline-source.test.mjs — douze tours simulés, aucun appel de recherche et une inférence par tour, lecture et recherche de dépôt explicites"
+      "tests/chat-inline-source.test.mjs — douze tours simulés, aucun appel de recherche et une inférence par tour, lecture et recherche de dépôt explicites",
+      "tests/chat-selftest.test.mjs — exclure les reçus de recherche et les réponses incomplètes de la validation"
     ],
     "tags": [
       "code",

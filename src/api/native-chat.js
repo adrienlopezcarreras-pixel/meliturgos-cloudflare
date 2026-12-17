@@ -27,6 +27,8 @@ import { stripInternalCounters } from './chat-sanitization.js';
 import { formatPersonalProfileRecall, retrieveContext, retrievePersonalProfileContext } from '../core/orchestrator/conversation-context.js';
 import { isMelWorkKickoff, startMelWorkKickoff } from '../work/mel-work-kickoff.js';
 import { isSubstantialMelTask, requiresOperationalMelWork, findMelWorkReference, launchSubstantialMelTask, getSubstantialMelStatus } from '../work/mel-general-kickoff.js';
+import { isMelWorkReadinessQuestion, suppliedProgrammingExample } from './chat-routing-context.js';
+export { isMelWorkReadinessQuestion };
 import { isMaxModeMention } from '../evolution/chat-intent.js';
 import { enqueueOwnerDevelopmentRequest } from '../evolution/owner-development-queue.js';
 import { formatVerifiedSelfStateResponse, formatVerifiedCapabilityAuditResponse, formatCommunicationAuditResponse, formatVerifiedAutonomyActivityResponse, formatVerifiedDevBridgeStatusResponse, formatVerifiedAutonomyRuntimeResponse, MAX_MODE_EXPLANATION } from './response-grounding.js';
@@ -104,24 +106,6 @@ function requestedCapabilityDetails(text, runtime, manifest) {
       enabled:record.enabled, risk:record.risk, status:truth?.status || 'UNKNOWN', tested_now:truth?.tested_now === true,
       ...input, output_fields:Object.keys(record.output_schema?.properties || {}).slice(0,30)};
   });
-}
-
-/**
- * A MEL WORK readiness question needs actual runtime observations, not a
- * model-generated prerequisite checklist. This applies to long prompts too.
- * It does not intercept an ordinary request to perform work.
- */
-export function isMelWorkReadinessQuestion(input) {
-  const value = String(input || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-  // "MEL WORK", or plain "work"/"travailler"/"bosser" as the owner says it in chat.
-  const named = /\bmel\s*work\b/.test(value);
-  if (!named && !/\b(?:work|travaill\w*|bosse\w*)\b/.test(value)) return false;
-  const asks = /\b(?:verifi\w*|controle\w*|diagnostic|pret\w*|readiness|connexion\w*|connect\w*|acces|disponib\w*|capacite\w*|outil\w*|permission\w*|configuration\w*|secret\w*|token\w*|jeton\w*|cle\w*|manqu\w*|besoin\w*|bloqu\w*|pourquoi|statut|etat|ou en)\b/.test(value);
-  if (named) return asks;
-  // Without the product name, only a question about what is missing/blocked;
-  // "travailler"/"bosser" must be about MEL herself ("te manque", "tu es prête").
-  if (!/\b(?:manqu\w*|besoin\w*|bloqu\w*|pourquoi|pret\w*|statut|ou en)\b/.test(value)) return false;
-  return /\bwork\b/.test(value) || /(?:^|[^a-z])(?:te|tu|t')\s*(?:\w+\s+)?(?:manqu|besoin|bloqu|es|est|faut|travaill|bosse)/.test(value);
 }
 
 /** What MEL WORK really did and what it really lacks, read from D1 and the vault. */
@@ -322,6 +306,8 @@ export function inferNegativeFeedbackCouncilRecovery(text, recent = []) {
 function inferCapabilityForRecovery(text, recent = [], intentContext = {}) {
   const value = String(text || '').trim();
   if (!value) return null;
+  if (suppliedProgrammingExample(value)) return inferNativeCodeCapability(value, recent);
+  if (isMelWorkReadinessQuestion(value)) return {id:'self.state',input:{}};
   const personalProfileIntent = isPersonalProfileRecall(value);
   return inferNativeExecutionCapability(value, recent)
     || inferNativeSelfActivityCapability(value)
@@ -365,16 +351,6 @@ function extractNativeSearchQuery(value) {
   const filtered = symbols.filter(symbol => !ignored.test(symbol));
   const codeLike = filtered.filter(symbol => /[A-Z_$]/.test(symbol.slice(1)) || /[_.$-]/.test(symbol)).at(-1);
   return String(codeLike || filtered.at(-1) || tail || 'MELITURGOS').slice(0, 300);
-}
-
-// Public search keywords are common identifiers in source code. Decide
-// before running an inferred tool, not after sending its query off-device.
-function suppliedProgrammingExample(text) {
-  const value = String(text || '');
-  return /\x60{3}[\s\S]*?\x60{3}|\x60[^\x60\n]*(?:[=(){};]|\?\?|\|\|)[^\x60\n]*\x60/.test(value)
-    || /\b(?:function\s+[\w$]+|def\s+\w+|fn\s+\w+)\s*\(|\b(?:const|let|var)\s+[\w$]+\s*=|(?:\)|\w)\s*=>/.test(value)
-    || (/\b(?:javascript|typescript|python|java|php|rust|sql|code|expression|fonction)\b/i.test(value)
-      && /\?\?|\|\||&&|===|!==|\breturn\s+\S/.test(value));
 }
 
 export function inferNativeCodeCapability(text, recent = []) {

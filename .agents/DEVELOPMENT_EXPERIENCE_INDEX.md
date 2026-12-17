@@ -249,5 +249,5 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 ## Expérience du 17 décembre 2026
 
 - `codex-chat-stream-output-reservation-20261217` — Adapter la longueur demandée au besoin et interrompre les essais qui partagent un quota épuisé. Le compteur interne reste une estimation.
-- `codex-inline-code-web-intent-20261217` — Traiter le code fourni avant une recherche publique implicite et mesurer les appels sortants.
+- `codex-inline-code-web-intent-20261217` — Traiter le code fourni dès le routage initial et vérifier les appels sortants sur le chemin complet de la page.
 - `codex-pc-context-vram-20261217` — Adapter le contexte local à la taille encodée et mesurer séparément le chargement et la génération.
