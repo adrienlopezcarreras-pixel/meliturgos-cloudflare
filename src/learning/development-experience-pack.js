@@ -85,6 +85,30 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1793997536049
   },
   {
+    "id": "codex-verify-compiled-chat-transport-20261217",
+    "source": "codex",
+    "domain": "release-validation",
+    "task": "Vérifier le transport du chat Normal dans le JavaScript servi en production.",
+    "input": "Le compilateur peut changer les guillemets, les espaces et les noms locaux à la construction du Worker.",
+    "before": "La vérification cherchait une chaîne de caractères et provoquait un retour arrière alors que le POST vers le chat était présent.",
+    "after": "Analyser la syntaxe du script téléchargé sans l’exécuter. Vérifier la file de messages, son appel au transport et la requête POST en flux vers le chemin exact. Refuser les commentaires, les destinations différentes et les options remplacées.",
+    "rationale": "Une différence de présentation du code ne modifie pas le protocole. Les contrôles HTTP authentifiés restent indispensables en complément.",
+    "tests": [
+      "tests/release-normal-chat-wiring.test.mjs",
+      "tests/release-production-smoke-routes.test.mjs",
+      "tests/deployment-path-unicity.test.mjs"
+    ],
+    "tags": [
+      "release",
+      "chat",
+      "acorn",
+      "rollback"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797528347509
+  },
+  {
     "id": "codex-domain-findings-keep-durable-row-references-20261106",
     "source": "codex",
     "domain": "diagnostic-provenance",
