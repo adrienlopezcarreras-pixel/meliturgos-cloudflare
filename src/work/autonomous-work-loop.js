@@ -51,7 +51,11 @@ export class AutonomousWorkLoop {
     this.store = store;
     this.teacherChannel = requireChannel(teacherChannel);
     this.assertActive = assertActive;
-    this.maxCycles = local === true ? Infinity : Math.max(1, Math.min(32, Math.trunc(Number(maxCycles) || 8)));
+    if (local === true) {
+      this.maxCycles = Infinity;
+    } else {
+      this.maxCycles = Math.max(1, Math.min(32, Math.trunc(Number(maxCycles) || 8)));
+    }
   }
 
   async publishAndMaybeResume(dag) {
