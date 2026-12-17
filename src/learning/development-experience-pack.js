@@ -848,6 +848,53 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     created_at: 1790493480000,
   }),
 
+  {
+    "id": "codex-isolate-guests-from-owner-pc-20261217",
+    "source": "codex",
+    "domain": "inference-policy",
+    "task": "Séparer les demandes publiques des inférences privées et vérifier la provenance des votes.",
+    "input": "Une route de chat invité partage le compteur de modèles avec les missions du propriétaire. Le compteur peut proposer le texte au PC avant de mesurer le coût distant.",
+    "before": "Considérer qu’une étiquette de modèle distant garantit à elle seule le lieu de traitement et l’indépendance d’une réponse.",
+    "after": "Refuser la comparaison distante en LOCAL_ONLY avant toute sonde. Exclure les invités de la file privée dès le routage, appliquer le plafond du service public et écarter des votes toute substitution par le PC.",
+    "rationale": "L’identité du demandeur et le moteur ayant réellement répondu déterminent les autorisations et la valeur d’une preuve multi-modèle.",
+    "tests": [
+      "tests/augmentio-local-boundary.test.mjs",
+      "tests/council-reserved-cloud-routing.test.mjs"
+    ],
+    "tags": [
+      "fides",
+      "guest",
+      "local-only",
+      "provenance",
+      "council"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797513638787
+  },
+  {
+    "id": "codex-check-prepared-diff-before-council-20261217",
+    "source": "codex",
+    "domain": "review-governance",
+    "task": "Préparer une revue indépendante complète des paquets comportant du code sérialisé.",
+    "input": "Une petite modification de code renouvelle une copie complète sur une ligne JSON. Le diff du fichier dépasse alors la capacité de lecture par lot.",
+    "before": "Déduire la taille du diff de la taille des nouvelles lignes de code ou attendre une erreur de revue distante.",
+    "after": "Construire le diff exact depuis la base de revue et le soumettre à prepare-council-review-batches avant publication. Au besoin, séparer les responsabilités du code, resynchroniser le paquet et revérifier tous les fichiers sans exclusion supplémentaire.",
+    "rationale": "Un manifeste intégral confirme que les lots sont lisibles. Seuls les avis indépendants réels peuvent valider la revue.",
+    "tests": [
+      "tests/prepared-mission-packages.test.mjs",
+      "tests/augmentio-council.test.mjs"
+    ],
+    "tags": [
+      "council",
+      "prepared",
+      "diff",
+      "evidence"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797513935657
+  },
   Object.freeze({
     id: 'bootstrap-preserve-newer-main-hardening-20260927',
     source: 'chatgpt-teacher',

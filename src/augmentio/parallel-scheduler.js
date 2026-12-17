@@ -31,6 +31,11 @@ function isNonRetryableProviderError(error) {
   // Repeating an authorization or deterministic validation failure cannot
   // repair it; give other independent AI models their chance instead.
   return code.startsWith('ZERO_EURO_')
+    || code === 'LOCAL_ONLY_CLOUD_INFERENCE_DENIED'
+    || code === 'AUGMENTIO_LOCAL_SUBSTITUTE_REFUSED'
+    || code === 'COUNCIL_LOCAL_SUBSTITUTE_REFUSED'
+    || code === 'PLANNER_LOCAL_SUBSTITUTE_REFUSED'
+    || code === 'FIDES_LOCAL_SUBSTITUTE_REFUSED'
     || code === 'AUGMENTIO_PROVIDER_DISABLED'
     || code === 'AUGMENTIO_PROVIDER_IDENTITY_CHANGED'
     || code === 'COUNCIL_PROVIDER_IDENTITY_CHANGED'

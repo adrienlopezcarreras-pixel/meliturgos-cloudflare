@@ -1,4 +1,5 @@
 import { workersAiRuntimeZeroCostProvenance } from './workers-ai-zero-cost-proof.js';
+import { requiresLocalInference } from './inference-policy.js';
 import { browserRunZeroCostProvenance } from '../media/browser-run-zero-cost-proof.js';
 import { D1GitHubActionRelayStore } from '../platform/github-action-relay.js';
 
@@ -29,7 +30,7 @@ function validBrowserProof(proof, now) {
 // whether each provider/model may run. A read failure retains the env proof,
 // whose own expiry remains mandatory at invocation time.
 export async function withStoredZeroCostProofs(env = {}, { now = Date.now() } = {}) {
-  if (!env?.DB?.prepare) return env;
+  if (requiresLocalInference(env) || !env?.DB?.prepare) return env;
   let stored;
   try {
     const row = await env.DB.prepare('SELECT metadata_json FROM dev_bridge_state WHERE bridge_id=?')
@@ -55,6 +56,7 @@ export async function withStoredZeroCostProofs(env = {}, { now = Date.now() } = 
 // it does not wait for GitHub's delayed schedule and cannot deploy a Worker.
 // The deterministic primary key makes concurrent ticks admit one request.
 export async function requestZeroCostProofRefresh(env = {}, { now = Date.now() } = {}) {
+  if (requiresLocalInference(env)) return { status:'SKIPPED_LOCAL_ONLY' };
   if (!env?.DB?.prepare) return { status: 'SKIPPED_NO_DB' };
   const workers = object(env.MEL_WORKERS_AI_ZERO_COST_PROOF_JSON);
   const browser = object(env.MEL_BROWSER_RUN_ZERO_COST_PROOF_JSON);
