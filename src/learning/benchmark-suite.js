@@ -45,7 +45,10 @@ function norm(value) {
 }
 
 function jsonEqual(a, b) {
-  return JSON.stringify(a, Object.keys(a || {}).sort()) === JSON.stringify(b, Object.keys(b || {}).sort());
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && jsonEqual(a[key], b[key]));
 }
 
 function normalizeProvenance(provenance = {}) {
@@ -103,43 +106,99 @@ async function mapWithConcurrency(items, concurrency, worker) {
   return results;
 }
 
-export async function runLearningBenchmark({ respond, cases = DEFAULT_CASES, metadata = {}, provenance = {}, concurrency = 1 } = {}) {
-  if (typeof respond !== 'function') throw Object.assign(new Error('LEARNING_BENCHMARK_RESPONDER_REQUIRED'), { code: 'LEARNING_BENCHMARK_RESPONDER_REQUIRED' });
-  const results = await mapWithConcurrency(cases, concurrency, async (item) => {
-    const started = Date.now();
-    try {
-      const response = await respond(item.prompt, item);
-      const scored = scoreBenchmarkResponse(response, item.rubric);
-      return {
-        id: item.id,
-        domain: item.domain,
-        score: scored.score,
-        weight: Number(item.weight) || 1,
-        latency_ms: Date.now() - started,
-        checks: scored.checks,
-        error: null,
-      };
-    } catch (error) {
-      return {
-        id: item.id,
-        domain: item.domain,
-        score: 0,
-        weight: Number(item.weight) || 1,
-        latency_ms: Date.now() - started,
-        checks: [],
-        error: String(error?.code || error?.message || 'BENCHMARK_CASE_FAILED').slice(0, 300),
-        // Metadata is an allowlisted envelope class, never the model output.
-        error_shape: ['absent', 'blank-string', 'array', 'scalar', 'response-empty-or-invalid', 'choices-empty-or-invalid', 'text-empty-or-invalid', 'unknown-object'].includes(error?.benchmark_response_shape) ? error.benchmark_response_shape : null,
-      };
+// MEL-CHAT-06. These records are distinct from the fixed-denominator release
+// gate. A lost provider still fails its gate, but never becomes model feedback.
+const BENCHMARK_SOURCES = new Set(['MODEL', 'FIXTURE', 'UNAVAILABLE']);
+const validScore = value => Number.isFinite(value) && value >= 0 && value <= 1;
+const hasText = value => typeof value === 'string' && Boolean(value.trim());
+const invalid = code => Object.assign(new Error(code), { code });
+
+export function benchmarkCaseRecord({ caseId, input, version, source, tools = [], result = null, metrics = {} } = {}) {
+  const kind = String(source || '').toUpperCase();
+  if (!BENCHMARK_SOURCES.has(kind)) throw invalid('BENCHMARK_CASE_SOURCE_INVALID');
+  if (!hasText(caseId) || !hasText(version) || !hasText(input)) throw invalid('BENCHMARK_CASE_IDENTITY_REQUIRED');
+  const observed = hasText(result) && !metrics?.error && kind !== 'UNAVAILABLE' ? kind : 'UNAVAILABLE';
+  const score = observed === 'MODEL' && validScore(metrics?.score) ? metrics.score : null;
+  return Object.freeze({ case_id: caseId.trim(), input: input.slice(0, 4000), version: version.trim(), source: observed,
+    tools: Object.freeze((Array.isArray(tools) ? tools : []).filter(hasText).slice(0, 20)),
+    result: observed === 'UNAVAILABLE' ? null : result.slice(0, 4000),
+    metrics: Object.freeze({ ...metrics, score }) });
+}
+
+export function aggregateBenchmarkScore(records = []) {
+  const ids = new Set();
+  let version = null;
+  let scored = 0, fixtures = 0, unavailable = 0, sum = 0;
+  for (const row of records) {
+    if (!hasText(row?.case_id) || !hasText(row.version) || !hasText(row.input)) { unavailable++; continue; }
+    version ??= row.version;
+    if (row.version !== version) throw invalid('BENCHMARK_MIXED_VERSION');
+    if (ids.has(row.case_id)) throw invalid('BENCHMARK_DUPLICATE_CASE');
+    ids.add(row.case_id);
+    if (row.source === 'FIXTURE') { fixtures++; continue; }
+    if (row.source !== 'MODEL' || !hasText(row.result) || row.metrics?.error || !validScore(row.metrics?.score)) {
+      unavailable++;
+      continue;
     }
+    scored++;
+    sum += row.metrics.score;
+  }
+  return Object.freeze({ overall: scored ? sum / scored : null,
+    scored_cases: scored, fixture_cases: fixtures, unavailable_cases: unavailable });
+}
+
+async function textFingerprint(text) {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return 'sha256:' + [...new Uint8Array(bytes)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export async function runLearningBenchmark({ respond, measurementSource = null, cases = DEFAULT_CASES, metadata = {}, provenance = {}, concurrency = 1 } = {}) {
+  if (typeof respond !== 'function') throw Object.assign(new Error('LEARNING_BENCHMARK_RESPONDER_REQUIRED'), { code: 'LEARNING_BENCHMARK_RESPONDER_REQUIRED' });
+  if (measurementSource !== null && !['MODEL', 'FIXTURE'].includes(measurementSource)) {
+    throw invalid('BENCHMARK_CASE_SOURCE_INVALID');
+  }
+  const version = 'v1';
+  const measured = await mapWithConcurrency(cases, concurrency, async (item) => {
+    const started = Date.now();
+    let response, scored, error = null, shape = null;
+    try {
+      response = await respond(item.prompt, item);
+      if (!hasText(response)) throw invalid('EMPTY_BENCHMARK_RESPONSE');
+      scored = scoreBenchmarkResponse(response, item.rubric);
+      if (!scored.valid) throw invalid('BENCHMARK_RUBRIC_INVALID');
+    } catch (failure) {
+      // Never retain raw provider errors, prompts or output in long-lived evidence.
+      error = typeof failure?.code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(failure.code)
+        ? failure.code : 'BENCHMARK_CASE_FAILED';
+      const allowed = ['absent', 'blank-string', 'array', 'scalar', 'response-empty-or-invalid', 'choices-empty-or-invalid', 'text-empty-or-invalid', 'unknown-object'];
+      if (allowed.includes(failure?.benchmark_response_shape)) shape = failure.benchmark_response_shape;
+    }
+    const latency = Math.max(0, Date.now() - started);
+    const outcome = {
+      id: item.id, domain: item.domain, score: error ? 0 : scored.score, weight: Number(item.weight) || 1,
+      latency_ms: latency, checks: error ? [] : scored.checks, error, ...(error ? { error_shape: shape } : {}),
+    };
+    if (!measurementSource) return { outcome };
+    // This text-only evaluator runs no tools. Only the trusted caller selects
+    // the source. Text claiming a tool invocation is never an execution trace.
+    const record = benchmarkCaseRecord({
+      caseId: item.id, input: await textFingerprint(item.prompt), version, source: error ? 'UNAVAILABLE' : measurementSource,
+      tools: [], result: error ? null : await textFingerprint(response),
+      metrics: { score: error ? null : scored.score, latency_ms: latency, error },
+    });
+    return { outcome, record };
   });
+  const results = measured.map(item => item.outcome);
+  const records = measured.map(item => item.record);
+  const measurement = measurementSource ? { records, summary: aggregateBenchmarkScore(records) } : null;
   const scored = scoreBenchmarkResults(results);
   const completedAt = Date.now();
   const boundProvenance = normalizeProvenance(provenance);
   return {
     benchmark_id: `mel-learning-canonical-v1:${metadata?.source_sha || 'unknown'}:${completedAt}`,
     suite: 'mel-learning-canonical-v1',
-    version: 'v1',
+    version,
+    ...(measurement ? { chat_measurement: measurement } : {}),
     suite_digest: String(metadata?.suite_digest || '').trim() || null,
     cases: results,
     case_count: scored.cases,

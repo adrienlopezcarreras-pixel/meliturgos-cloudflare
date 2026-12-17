@@ -100,7 +100,13 @@ export class LearningEngine {
       tags: ['learning', 'benchmark', kind, model_id, adapter_id].filter(Boolean),
     });
     let modelPerformanceRecorded = false;
-    if (model_id && !adapter_id && this.performanceStore?.recordBenchmark) {
+    // Partial evaluations remain visible as failed cases in the fixed suite.
+    // Avoid training the router on fixtures, outages or incomplete samples.
+    const measurement = metadata?.chat_measurement;
+    const completeSample = !measurement || (score.cases > 0 && measurement.summary?.scored_cases === score.cases
+      && measurement.records?.length === score.cases && measurement.records.every((row, i) =>
+        row.source === 'MODEL' && row.case_id === cases[i].id && row.metrics?.score === cases[i].score && !cases[i].error));
+    if (completeSample && model_id && !adapter_id && this.performanceStore?.recordBenchmark) {
       const taskScores = modelTaskQualityFromBenchmark(score);
       try {
         const writes = await Promise.all(taskScores.map(({ task, quality }) => this.performanceStore.recordBenchmark({

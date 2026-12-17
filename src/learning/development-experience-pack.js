@@ -1981,6 +1981,30 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1793924505196
   },
   {
+    "id": "codex-separate-answer-quality-from-coverage-20261217",
+    "source": "codex",
+    "domain": "evaluation",
+    "task": "Mesurer les réponses du chat sans attribuer les pannes de service au modèle.",
+    "input": "Une suite peut contenir des exemples de test, des réponses réelles et des indisponibilités. Une réponse vide ou un score nul converti implicitement faussent la moyenne.",
+    "before": "Confondre le résultat global de la recette et la qualité des réponses mesurées modifie le routage sur un échantillon incomplet.",
+    "after": "Conserver le barème de validation complet. Séparer la qualité des réponses et la couverture par source, version et identifiant. Enregistrer des empreintes des entrées et sorties. Réserver la mise à jour du routage aux observations complètes.",
+    "rationale": "La distinction permet de diagnostiquer une indisponibilité sans masquer une régression de la suite ni stocker les sorties brutes.",
+    "tests": [
+      "tests/operator-chat-measurement.test.mjs",
+      "tests/benchmark-suite-summary.test.mjs",
+      "tests/operator-learning-actions.test.mjs"
+    ],
+    "tags": [
+      "chat",
+      "learning",
+      "metrics",
+      "benchmark"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797519013931
+  },
+  {
     "id": "codex-council-uses-shared-visible-answer-adapter-20261106",
     "source": "codex",
     "domain": "council-provider-protocol",
