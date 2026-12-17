@@ -1,8 +1,9 @@
 # MEL MINI — Waveshare ESP32-S3 Touch LCD 3.5-C
 
-Firmware de base `0.6.15-secure-passkey`, ESP-IDF 5.4.2, base officielle
+Firmware candidat `0.6.20-link-recovery`, ESP-IDF 5.4.2, base officielle
 Waveshare commit `283ec84c566c096f8c30493b93dcd4b0bb608de7`.
 Caméra OV5640, écran/tactile, AXP2101, ES8311 et stockage interne FAT.
+Le candidat conserve les exigences d’appairage de la base `0.6.15-secure-passkey`.
 
 ## Protocole
 
@@ -37,7 +38,36 @@ Le passkey et le parcours de migration restent **candidats** jusqu'à validation
 sur l'ESP32-S3 physique et le téléphone Android réel. Les CI ne prouvent ni
 l'affichage réel du code, ni la fenêtre Android de saisie, ni la résistance MITM.
 
+## Reprise du lien et protection des données
+
+La MINI attend une confirmation ATT pour les indications. Une pénurie
+de mémoire avant acceptation autorise au plus quatre tentatives. Chaque
+tentative vérifie à nouveau la connexion et la MTU. En cas de confirmation
+manquante, la MINI exige une nouvelle connexion avant la prochaine indication.
+Une notification reste soumise aux crédits du protocole.
+
+Au démarrage et après une coupure, la MINI recherche le téléphone en
+Bluetooth. La connexion à un réseau Wi-Fi se lance depuis les réglages.
+Une configuration média n’est acceptée que pour la demande en cours et
+la session authentifiée. Les paramètres sont effacés à la fin de l’échange.
+Un appui court ouvre les réglages. Un appui long demande une seule capture
+USB au format MELCAP. Le diagnostic reste bloqué pendant l’appairage,
+hors de la vue principale ou au cours d’un changement de vue.
+
+La partition FAT ne peut être initialisée automatiquement que si elle est
+entièrement lisible et effacée. En cas d’échec de montage avec des données
+existantes, conserver la partition pour récupération. Le contrôle 8.3 crée
+un fichier exclusif et ne tronque aucun fichier existant.
+
 ## Validation
+
+Avec Node et g++ depuis la racine, `node --test tests/mini-link-recovery.test.mjs`
+compile les fonctions d’émission et de confirmation du firmware avec des
+interfaces radio et système de test. Chaque série couvre neuf situations
+d’indication et une notification. Les 1 000 séries vérifient les erreurs,
+la reconnexion, les confirmations tardives et la pression mémoire.
+Le test de stockage vérifie aussi la dernière page partielle de la partition.
+
 
 Les suites C++ sur GitHub Actions testent 10 000 trames aléatoires,
 près de 50 000 corruptions/troncatures et 1 000 blocs ADPCM.

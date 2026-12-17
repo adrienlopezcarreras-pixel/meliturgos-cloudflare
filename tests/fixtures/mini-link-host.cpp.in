@@ -1,0 +1,115 @@
+#include "mel_storage_guard.h"
+#include <atomic>
+#include <cassert>
+#include <cstring>
+#include <initializer_list>
+
+using esp_err_t = int;
+enum { ESP_OK, ESP_FAIL, ESP_ERR_INVALID_STATE, ESP_ERR_INVALID_SIZE, ESP_ERR_TIMEOUT,
+       ESP_ERR_NO_MEM, BLE_HS_ENOMEM, BLE_HS_EDONE, BLE_GAP_EVENT_NOTIFY_TX, BLE_ERR_REM_USER_CONN_TERM };
+constexpr int pdTRUE = 1, g_tx_mutex = 1, g_tx_done = 2, g_event_handle = 3;
+#define ESP_LOGW(...) ((void)0)
+#define pdMS_TO_TICKS(t) (t)
+static std::atomic<uint16_t> g_mtu{23}, g_conn{9};
+static std::atomic<uint32_t> g_link_generation{1};
+static std::atomic<bool> g_tx_indication_pending{false}, g_tx_indication_blocked{false}, g_tx_failed{false};
+static bool locked, done, connected = true;
+static int attempts, accepted, elapsed, terminated;
+enum Scenario { OK, NO_ACK, OTHER_PEER, PEER_ERROR, LOW_MEMORY, NO_MEMORY, RECONNECT, DISCONNECT, SMALL_MTU };
+static Scenario mode;
+bool mel_link_v2_server_ready() { return connected; }
+bool frame_header_valid(const uint8_t *, size_t) { return true; }
+void xSemaphoreGive(int sem) {
+    if (sem == g_tx_mutex) { assert(locked); locked = false; }
+    else done = true;
+}
+// @abort
+struct Event { struct { int conn_handle, attr_handle, indication, status; } notify_tx; };
+int notify(int status, int conn = 9) {
+    Event input{{conn, g_event_handle, 1, status}};
+    const auto *event = &input;
+    switch (BLE_GAP_EVENT_NOTIFY_TX) {
+        // @event
+        default: return -1;
+    }
+}
+int xSemaphoreTake(int sem, int timeout) {
+    if (sem == g_tx_mutex) { assert(!locked); locked = true; return pdTRUE; }
+    if (timeout) {
+        assert(!done); // the initial TX event must not complete an indication
+        if (mode == OK || mode == LOW_MEMORY) notify(BLE_HS_EDONE);
+        if (mode == PEER_ERROR) notify(19);
+        if (mode == OTHER_PEER) notify(BLE_HS_EDONE, 45);
+        if (mode == DISCONNECT) { ++g_link_generation; abort_pending_indication(); }
+    }
+    const bool result = done;
+    done = false;
+    return result;
+}
+struct os_mbuf { int attempt; };
+os_mbuf packets[4];
+os_mbuf *ble_hs_mbuf_from_flat(const uint8_t *, size_t) {
+    assert(attempts < 4);
+    packets[attempts].attempt = attempts + 1;
+    return &packets[attempts++];
+}
+int ble_gatts_indicate_custom(int, int, os_mbuf *p) {
+    assert(p->attempt == attempts);
+    if ((mode == LOW_MEMORY && attempts < 4) || mode == NO_MEMORY || mode == RECONNECT || mode == SMALL_MTU) return BLE_HS_ENOMEM;
+    ++accepted;
+    notify(0);
+    return 0;
+}
+int ble_gatts_notify_custom(int, int, os_mbuf *) { ++accepted; return 0; }
+void ble_gap_terminate(int conn, int) { assert(conn == g_conn); ++terminated; }
+void vTaskDelay(int ms) {
+    elapsed += ms;
+    if (mode == RECONNECT) ++g_link_generation;
+    if (mode == SMALL_MTU) g_mtu = 12;
+}
+// @tx
+int main() {
+    uint8_t frame[20]{};
+    for (int iteration = 0; iteration < 1000; ++iteration) {
+        for (auto scenario : {OK, NO_ACK, OTHER_PEER, PEER_ERROR, LOW_MEMORY, NO_MEMORY, RECONNECT, DISCONNECT, SMALL_MTU}) {
+            mode = scenario;
+            g_mtu = 23;
+            g_tx_indication_blocked = false;
+            attempts = accepted = elapsed = terminated = 0;
+            const auto result = send_frame(frame, sizeof(frame), true);
+            assert(!locked && !done && !g_tx_indication_pending && accepted <= 1);
+            switch (mode) {
+                case LOW_MEMORY: assert(attempts == 4 && elapsed == 240 && result == ESP_OK); break;
+                case NO_MEMORY: assert(attempts == 4 && elapsed == 240 && result == ESP_ERR_NO_MEM); break;
+                case NO_ACK: case OTHER_PEER:
+                    assert(result == ESP_ERR_TIMEOUT && terminated == 1 && accepted == 1);
+                    notify(BLE_HS_EDONE);
+                    assert(!done && send_frame(frame, sizeof(frame), true) == ESP_ERR_INVALID_STATE);
+                    break;
+                case DISCONNECT: case RECONNECT: assert(result == ESP_ERR_INVALID_STATE && attempts == 1); break;
+                case SMALL_MTU: assert(result == ESP_ERR_INVALID_SIZE && attempts == 1); break;
+                case PEER_ERROR: assert(result == ESP_FAIL && accepted == 1); break;
+                case OK: assert(result == ESP_OK && accepted == 1); break;
+            }
+        }
+        attempts = 0; g_mtu = 23;
+        assert(send_frame(frame, sizeof(frame), false) == ESP_OK && !locked);
+    }
+    uint8_t memory[1031];
+    std::memset(memory, 0xff, sizeof(memory));
+    auto read = [&](size_t offset, uint8_t *buf, size_t n) {
+        assert(offset + n <= sizeof(memory));
+        std::memcpy(buf, memory + offset, n);
+        return true;
+    };
+    assert(!mel_storage_erased(0, read));
+    assert(mel_storage_erased(sizeof(memory), read));
+    for (auto i : {0, 511, 512, 1024, 1030}) {
+        memory[i] = 0;
+        assert(!mel_storage_erased(sizeof(memory), read));
+        memory[i] = 0xff;
+    }
+    assert(!mel_storage_erased(sizeof(memory), [&](size_t off, uint8_t *buf, size_t n) {
+        return off != 512 && read(off, buf, n);
+    }));
+}

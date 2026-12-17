@@ -1047,6 +1047,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     created_at: 1792325100000,
   }),
 
+  {
+    "id": "codex-mini-peer-confirmation-20261217",
+    "source": "codex",
+    "domain": "embedded-transport",
+    "task": "Préserver le sens des confirmations pendant la reprise des envois BLE.",
+    "input": "La pile locale signale un départ, puis une confirmation distante. Une coupure, un délai ou un manque de mémoire peuvent survenir entre deux événements.",
+    "before": "Valider un envoi dès son acceptation par la pile ou le répéter après un délai ambigu.",
+    "after": "Réserver les reprises bornées aux refus synchrones sans envoi. Attendre la confirmation du destinataire, revalider la session et la MTU à chaque tentative et isoler la connexion après un délai de confirmation.",
+    "rationale": "Une confirmation tardive peut sinon valider le message suivant ou provoquer un double envoi. Les scénarios sur ordinateur précèdent la qualification radio sur matériel.",
+    "tests": [
+      "tests/mini-link-recovery.test.mjs",
+      "tests/mini-ble-gatt-crc-ingress-contract.test.mjs"
+    ],
+    "tags": [
+      "mini",
+      "ble",
+      "gatt",
+      "recovery"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797514511910
+  },
   Object.freeze({
     id: 'self-knowledge-of-autonomy-modes-20261018',
     source: 'claude-code',
