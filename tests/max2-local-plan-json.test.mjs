@@ -95,3 +95,15 @@ test('repair schema mode uses trusted state',()=>{
  assert.equal(max2PlanningSchemaMode({},5),undefined);
  assert.equal(max2PlanningSchemaMode({result_json:{max2_repair_revision:{}}},4),undefined);
 });
+import {readFileSync} from 'node:fs';
+test('both Windows engines declare the same bounded schema fields',()=>{
+ const schema=createMax2BoundedImplementSchema();
+ for(const path of ['assets/MEL-Computer-Companion.ps1','dist/MEL-Computer-Companion.ps1']){
+  const source=readFileSync(path,'utf8');
+  const keys=source.match(/\$keys = @\('DECISION'[^\r\n]+/)[0];
+  assert.deepEqual([...keys.matchAll(/'([^']+)'/g)].map(m=>m[1]),schema.required);
+  assert.ok(source.includes('$props[$key].maxLength=48'));
+  assert.ok(source.includes("$props.DECISION.enum=@('IMPLEMENT'); $props.LIVE_CHECKS.enum=@('')"));
+  assert.ok(source.includes('additionalProperties=$false'));
+ }
+});
