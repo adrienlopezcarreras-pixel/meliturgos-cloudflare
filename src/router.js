@@ -1,3 +1,4 @@
+import { requiresLocalInference } from './augmentio/inference-policy.js';
 import { councilHttpFailureDetails } from './models/model-council-evidence.js';
 import { conversationRoutes } from "./api/routes/conversations.js";
 import { requireAuth, isReleaseSmokeRequest } from "./core/security.js";
@@ -239,6 +240,12 @@ async function handleConversationApi(request, env, url = new URL(request.url), c
       state,
       generated_at: new Date().toISOString(),
       health_refreshed: refresh,
+      automatic_health_refresh: !requiresLocalInference(env),
+      // Share this refresh with the chat panel. Avoid a second provider sweep
+      // and expose only the display fields needed by that authenticated view.
+      ...(refresh && url.searchParams.get('chat_health') === '1' ? {
+        chat_health: capabilities.map(({id,name,description,enabled,health})=>({id,name,description,enabled,health})),
+      } : {}),
       // Backward-compatible `functional` / `usable` fields are a health
       // estimate only, not evidence that the registered operation ran. No
       // per-capability execution trace is gathered by this fast dashboard.

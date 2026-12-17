@@ -1,5 +1,28 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   {
+    "id": "codex-professor-local-health-on-demand-20261217",
+    "source": "codex",
+    "domain": "interface-reliability",
+    "task": "Ouvrir le chat Professeur avec la politique de calcul locale et préserver le diagnostic volontaire.",
+    "input": "Le panneau et le tableau de bord pouvaient chacun sonder tous les services dès l’ouverture. Le bouton d’actualisation restait masqué.",
+    "before": "La consultation d’une conversation lançait deux séries de vérifications, y compris lorsque le calcul local avait été choisi.",
+    "after": "Lire le registre au démarrage. N’actualiser automatiquement que si le serveur le permet et que l’onglet accepte le calcul distant. Partager le résultat avec la fiche repliable et conserver la priorité d’une demande manuelle.",
+    "rationale": "Afficher les déclarations séparément de la disponibilité contrôlée et des exécutions prouvées. Le choix du moteur du chat ne donne aucune autorisation supplémentaire.",
+    "tests": [
+      "tests/professor-chat-health.test.mjs",
+      "tests/full-interface-client-runtime.test.mjs"
+    ],
+    "tags": [
+      "local-only",
+      "professor",
+      "chat",
+      "capability-health"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797527884254
+  },
+  {
     "id": "codex-snapshot-local-chat-queue-20261217",
     "source": "codex",
     "domain": "chat",

@@ -115,7 +115,9 @@ test('capability health UI uses real refreshes instead of presenting startup def
   const runtime = match[1];
   assert.match(html, /Une santé OK n’est pas une exécution de chaque compétence/);
   assert.match(runtime, /skills:\(\)=>loadSkills\(true\)/);
-  assert.match(runtime, /chat:\(\)=>loadChatCapabilities\(true\)/);
+  assert.match(runtime, /chat:\(\)=>loadChatCapabilities\(force\)/);
+  assert.match(runtime, /await loadChatCapabilities\(true\)/, 'manual request still refreshes real health');
+  assert.match(runtime, /renderChatCapabilities\(d\.chat_health,true\)/, 'use the dashboard refresh on normal startup');
   assert.match(runtime, /\/api\/gen2\/capabilities\?refresh=1/);
   assert.match(runtime, /loadDashboardSummary\(true\)/);
 });
