@@ -1,4 +1,4 @@
-import { WORK_DAG_STATUS, WORK_NODE_STATUS, validateWorkDag } from './work-dag.js';
+import { WORK_DAG_STATUS, WORK_NODE_STATUS, unconfirmedWorkCheckpoint, validateWorkDag } from './work-dag.js';
 
 const TERMINAL_NODE_STATUSES = new Set([
   WORK_NODE_STATUS.COMPLETED,
@@ -14,14 +14,18 @@ export function summarizeWorkDag(dag) {
     if (Object.hasOwn(counts, node.status)) counts[node.status] += 1;
   }
 
-  const completed = dag.status === WORK_DAG_STATUS.COMPLETED &&
+  const conflict = unconfirmedWorkCheckpoint(dag);
+  const blockCode = conflict ? 'WORK_CHECKPOINT_RESULT_UNCONFIRMED' : dag.nodes.find(node =>
+    [WORK_NODE_STATUS.BLOCKED, WORK_NODE_STATUS.FAILED].includes(node.status) &&
+    ['WORK_EXECUTION_UNCONFIRMED', 'WORK_EXECUTOR_FAILED'].includes(node.error))?.error;
+  const completed = !conflict && dag.status === WORK_DAG_STATUS.COMPLETED &&
     dag.nodes.every((node) => node.status === WORK_NODE_STATUS.COMPLETED);
-  const blocked = dag.status === WORK_DAG_STATUS.BLOCKED ||
+  const blocked = conflict || dag.status === WORK_DAG_STATUS.BLOCKED ||
     dag.nodes.some((node) => [WORK_NODE_STATUS.FAILED, WORK_NODE_STATUS.BLOCKED].includes(node.status));
   const waitingTeacherNodeIds = dag.nodes
     .filter((node) => node.status === WORK_NODE_STATUS.WAITING_TEACHER)
     .map((node) => node.id);
-  const runnableNodeIds = dag.nodes
+  const runnableNodeIds = blocked ? [] : dag.nodes
     .filter((node) => node.status === WORK_NODE_STATUS.PENDING)
     .filter((node) => (node.depends_on || []).every((dep) =>
       dag.nodes.find((candidate) => candidate.id === dep)?.status === WORK_NODE_STATUS.COMPLETED))
@@ -32,7 +36,8 @@ export function summarizeWorkDag(dag) {
     job_id: dag.job_id,
     candidate_branch: dag.candidate_branch || null,
     candidate_sha: dag.candidate_sha || null,
-    status: dag.status,
+    status: conflict ? WORK_DAG_STATUS.BLOCKED : dag.status,
+    ...(blockCode ? {block_code:blockCode} : {}),
     completed,
     blocked,
     terminal: completed || blocked || dag.nodes.every((node) => TERMINAL_NODE_STATUSES.has(node.status)),
