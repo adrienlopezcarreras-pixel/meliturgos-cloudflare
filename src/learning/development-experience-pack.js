@@ -131,6 +131,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1793997536049
   },
   {
+    "id": "codex-max2-retry-return-case-20261217",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Reprendre une correction rejetée quand le modèle reproduit un exemple de recherche par clé.",
+    "input": "La consigne traite une clé manquante et le modèle réutilise les mêmes arguments que le test consulté.",
+    "before": "Même après avoir localisé le bon retour, le modèle peut réécrire une assertion déjà présente. La correction reste sans nouveau cas de régression.",
+    "after": "Après le refus, vérifier la forme du retour et de l’appel relus. Pour une recherche directe, proposer une table vide et une clé absente avec un appel distinct. Conserver les contrôles d’origine et laisser le modèle écrire le résultat attendu et le changement.",
+    "rationale": "Donner une entrée inédite réduit les répétitions. Le test doit encore échouer avant la correction et réussir après elle. Un exemple de réussite ne vaut pas autorisation de relance.",
+    "tests": [
+      "node --test tests/gen2/max2-retry-return.test.mjs",
+      "Panne isolée sur la recherche de réparation. Exécution du test ajouté avant et après correction, neuf tests du module et 5 000 dossiers indépendants."
+    ],
+    "tags": [
+      "max2",
+      "local-only",
+      "regression",
+      "feedback"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797541568235
+  },
+  {
     "id": "codex-standalone-mandate-dependencies-20261217",
     "source": "codex",
     "domain": "browser-runtime",

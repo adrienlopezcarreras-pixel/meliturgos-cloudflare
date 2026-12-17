@@ -95,4 +95,6 @@ The runtime records at most one `MAX2_CODER_OBSERVATION` per observed local oper
 
 A later job with the same contract revision can include the category in its Teacher request. For a syntax or search failure an unambiguous return statement from the newly reviewed excerpt can guide the next exact edit. The instruction is fixed for that request. A changed memory row cannot alter an issued command. A missing memory read provides no suggestion. No inference is repeated, no weights are trained, and no new grant is issued by memory.
 
+If a search or regression was rejected and the task concerns a missing key, a later review can suggest an empty table and a new key. The declaration, lookup and direct assertion must agree. The example comes from the current excerpts. It supplies neither the replacement nor the expected value. If the hint does not fit, the normal request retains the reviewed text. Reusing a rejected assertion still fails validation. Run `node --test tests/gen2/max2-retry-return.test.mjs`.
+
 Run the focused checks with `node --test tests/gen2/max2-roadmap-coder.test.mjs tests/autonomy-implementation-planner.test.mjs`. Check [the model compatibility directive](WORKERS_AI_DEPRECATION_20261106.md) before changing model or routing configuration.
