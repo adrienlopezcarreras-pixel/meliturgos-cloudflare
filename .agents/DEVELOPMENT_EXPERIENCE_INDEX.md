@@ -236,6 +236,7 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 - `codex-council-goals-follow-surviving-diff-20261105` — attribuer les objectifs aux fichiers encore présents dans le diff, conserver le plein objectif des missions partielles et les provenances inconnues ; ne jamais certifier un ancien paquet annulé.
 
 - `codex-ready-packet-waits-for-external-dispatch-20261105` — un paquet READY cohérent attend le Bridge sans constituer une livraison; ne pas laisser le watchdog bloquer son dispatch.
+- `codex-mini-screen-protocol-guards-20261217` — contrôler le protocole USB, les couleurs de la MINI et la fenêtre Android avant et après une capture autorisée.
 - `codex-long-json-proof-preserves-live-transport-20261105` — heartbeat JSON opt-in contre les timeouts d’inactivité; exiger le vrai résultat final, nettoyer les timers et ne pas rejouer aveuglément les POST. Preuve locale, validation Cloudflare encore requise.
 
 - `codex-council-revert-uses-published-package-paths-20261105` — annuler source et tests à partir du paquet publié figé, pas de la proposition mutable; une restauration ne valide pas la mission.
