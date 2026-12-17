@@ -245,3 +245,7 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 ## Experience 2026-12-14 - CapabilityBus fresh consent
 
 - `bootstrap-companion-capability-oauth-fresh-consent-20261214` - exclude every CapabilityBus scope from remembered consent, enforce independent flags at every OAuth boundary, and keep production and Preview manifests fail-closed until dedicated resources are provisioned. Exact-HEAD CI passed: 127 OAuth/contract tests, 8 release-scope tests and 3 Workerd tests.
+
+## Expérience du 17 décembre 2026
+
+- `codex-chat-stream-output-reservation-20261217` — Adapter la longueur demandée au besoin et interrompre les essais qui partagent un quota épuisé. Le compteur interne reste une estimation.

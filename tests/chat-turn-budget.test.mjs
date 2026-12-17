@@ -105,3 +105,37 @@ test('bounded short requests use fewer estimated neurons, while detailed tasks a
 test('the interactive transport cannot silently drop the beginning of a long current request',()=>{
   assert.throws(()=>localPcCommand({messages:[{role:'user',content:'Document '+ 'é'.repeat(24000)}],interactive:true}),/LOCAL_PROMPT_TOO_LARGE/);
 });
+
+test('archive stalls cannot hide a delivered answer or report a successful save',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout']});
+  let saves=0;
+  const result=rows({env:{AI:{run:()=>({response:'Paris.'})}},messages,archive:()=>{saves++;return never();}});
+  await next();
+  t.mock.timers.tick(8001);
+  const events=await result;
+  assert.equal(events.at(-1).type,'done');
+  assert.equal(events.at(-1).archived,false);
+  assert.equal(saves,1);
+});
+
+test('interactive compaction keeps the no-tool boundary and exposes a local output limit',async()=>{
+  const events=await rows({env:{},messages:[{role:'system',content:'MEL '.repeat(4000)},...messages],localOnly:true,
+    localFallback:async input=>{
+      const step=localPcCommand({messages:input,interactive:true,localOnly:true});
+      const encoded=step.command.match(/FromBase64String\('([A-Za-z0-9+/=]+)'\)/)[1];
+      const body=JSON.parse(Buffer.from(encoded,'base64').toString('utf8'));
+      assert.match(body.messages[0].content,/AUCUN OUTIL/);
+      assert.equal(body.messages.at(-1).content,messages[0].content);
+      return {ok:true,text:'Début.',truncated:true};
+    }});
+  assert.equal(events.at(-1).type,'done');
+  assert.equal(events.at(-1).truncated,true);
+});
+
+test('the chat budget rule is unique and available to learning',async()=>{
+  const { BOOTSTRAP_CORRECTIONS }=await import('../src/learning/bootstrap-corrections.js');
+  const { validateAgentExperience }=await import('../src/learning/agent-xp-protocol.js');
+  const items=BOOTSTRAP_CORRECTIONS.filter(c=>c.id==='codex-chat-stream-output-reservation-20261217');
+  assert.equal(items.length,1);
+  assert.equal(validateAgentExperience(items[0]).ok,true);
+});

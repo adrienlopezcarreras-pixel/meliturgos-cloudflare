@@ -73,6 +73,8 @@ export function localPcCommand({ model = LOCAL_PC_MODEL, messages, interactive =
   let command = '';
   while (budget > 300) {
     const compact = compactMessages(messages, budget);
+    if (interactive && compact[0]?.role === 'system' && compact[0].content !== messages.find(m=>m?.role==='system')?.content)
+      throw new Error('LOCAL_PROMPT_TOO_LARGE');
     // Never answer a document question from the tail of a clipped document.
     if (interactive && messages?.at(-1)?.role === 'user'
         && compact.at(-1)?.content !== messages.at(-1).content) throw new Error('LOCAL_PROMPT_TOO_LARGE');
@@ -81,7 +83,7 @@ export function localPcCommand({ model = LOCAL_PC_MODEL, messages, interactive =
       messages: compact,
       stream: false,
       think: false,
-      options: { num_ctx: 32768, num_predict: 4096 },
+      options: { num_ctx: 32768, num_predict: 4096, ...(interactive ? { temperature: 0.2 } : {}) },
     }));
     command = [
       "$ErrorActionPreference='Stop'",
@@ -90,7 +92,7 @@ export function localPcCommand({ model = LOCAL_PC_MODEL, messages, interactive =
       "if(Test-Path -LiteralPath $pref){$n=(Get-Content -LiteralPath $pref -Raw).Trim();if($n -match '^[A-Za-z0-9_.:/-]{1,80}$'){$o=[Text.Encoding]::UTF8.GetString($body)|ConvertFrom-Json;$o.model=$n;$body=[Text.Encoding]::UTF8.GetBytes(($o|ConvertTo-Json -Compress -Depth 8))}}",
       "$r=Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/chat' -Method Post -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec " + (timeoutMs / 1000 - 10),
       "$t=[string]$r.message.content",
-      "[ordered]@{action='local.model.chat';model=[string]$r.model;text_b64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($t));eval_count=$r.eval_count}|ConvertTo-Json -Compress",
+      "[ordered]@{action='local.model.chat';model=[string]$r.model;text_b64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($t));eval_count=$r.eval_count" + (interactive ? ";done_reason=[string]$r.done_reason" : "") + "}|ConvertTo-Json -Compress",
     ].join('\n');
     if (command.length <= COMMAND_LIMIT) break;
     budget = Math.floor(budget * 0.65);
@@ -165,7 +167,7 @@ export async function runLocalPcModel({ env, messages, interactive = false, loca
     let out = null;
     try { out = JSON.parse(String(JSON.parse(row.result_json || '{}')?.outputs?.[0]?.stdout || '').trim()); } catch {}
     const text = out?.text_b64 ? fromBase64Utf8(out.text_b64).replace(/<think>[\s\S]*?<\/think>/g, '').trim() : '';
-    return text ? { ok: true, text, model: 'pc:' + (out.model || model) } : { ok: false, code: 'LOCAL_MODEL_EMPTY' };
+    return text ? { ok: true, text, model: 'pc:' + (out.model || model), ...(out.done_reason === 'length' ? {truncated:true} : {}) } : { ok: false, code: 'LOCAL_MODEL_EMPTY' };
   }
   await db.prepare("UPDATE computer_commands SET status='FAILED',finished_at=?,error_code=? WHERE id=? AND status IN ('PENDING','RUNNING')").bind(now(), 'LOCAL_MODEL_TIMEOUT', id).run().catch(() => {});
   return { ok: false, code: 'LOCAL_MODEL_TIMEOUT' };

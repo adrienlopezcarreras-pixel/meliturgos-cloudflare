@@ -154,3 +154,24 @@ test('legacy model transport refuses revoked grants, opt-out, and mission lease 
     assert.equal((await db.prepare('SELECT COUNT(*) n FROM computer_commands').first()).n,0);
   } finally { db.close(); }
 });
+
+test('cold starts get more time only in strict local mode and never beyond the remaining turn',async t=>{
+  const {db,env,now,advance}=await timeoutFixture(t);
+  const run=remaining=>runLocalPcModel({env,now,interactive:true,localOnly:true,
+    deadlineAt:now()+remaining,messages:[{role:'user',content:'Donne un plan court.'}],
+    sleep:async ms=>{
+      advance(ms);
+      await db.prepare("UPDATE computer_commands SET status='RUNNING' WHERE status='PENDING'").run();
+    }});
+  const start=now();
+  assert.equal((await run(5000)).code,'LOCAL_WINDOW_TOO_SHORT');
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n,0);
+  assert.equal((await run(90000)).code,'LOCAL_MODEL_TIMEOUT');
+  const row=await db.prepare('SELECT * FROM computer_commands').first();
+  const plan=JSON.parse(row.plan_json);
+  assert.equal(plan.expires_at-start,75000);
+  assert.equal(plan.steps[0].payload.timeout_ms,75000);
+  assert.match(plan.steps[0].payload.command,/-TimeoutSec 65\b/);
+  assert.equal(now()-start,75000);
+  assert.equal(row.status,'FAILED');
+});

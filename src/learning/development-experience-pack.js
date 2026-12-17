@@ -2129,4 +2129,27 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "validated": true,
     "quality": 1,
     "created_at": 1797279400000
-  }),]);
+  }),
+  Object.freeze({
+    "id": "codex-chat-stream-output-reservation-20261217",
+    "source": "codex",
+    "domain": "chat",
+    "task": "Limiter la consommation estimée des réponses en flux sans réduire les travaux longs.",
+    "input": "Un flux sans mesure de consommation peut être comptabilisé au plafond demandé, même pour une phrase.",
+    "before": "Demander la même longueur maximale pour un salut et une tâche de programmation. Recommencer sur un autre modèle utilisant le même quota épuisé.",
+    "after": "Dimensionner le plafond des réponses courtes en fonction de la demande courante. Préserver la capacité des travaux longs. Après un refus explicite du quota commun, arrêter les essais partageant ce quota et respecter le routage local autorisé.",
+    "rationale": "Les réservations internes permettent de comparer des réglages. Seul un relevé du fournisseur permet de confirmer la facturation.",
+    "tests": [
+      "tests/chat-turn-budget.test.mjs — estimation comparée avec le compteur réel, protection du code et refus du quota commun"
+    ],
+    "tags": [
+      "budget",
+      "inference",
+      "stream",
+      "fallback"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797504251203
+  }),
+]);
