@@ -1531,6 +1531,28 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792800000000
   },
   {
+    "id": "codex-max2-teacher-contract-cas-20261217",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Relire le même contrat de code au contrôle Teacher et lors du mandat MAX2.",
+    "input": "Une demande locale conserve les plages de code dans la revue et la révision du contrat dans le contexte de mission. Les lectures SQL interviennent avant la prise en charge et avant le mandat.",
+    "before": "Reconstituer un reçu avec une projection incomplète de la mission peut refuser une revue valide. Une modification concurrente après lecture peut aussi laisser une version obsolète.",
+    "after": "Relire le contexte du contrat dans les deux opérations et vérifier sa valeur au moment de chaque écriture conditionnelle. Rejeter un contexte modifié même si la date de mise à jour est restée identique.",
+    "rationale": "Une preuve ne reste reproductible que si les lecteurs disposent des mêmes données que le producteur. Le test doit aller de la création de la demande à la relecture du reçu.",
+    "tests": [
+      "tests/gen2/max2-local-teacher-review.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "teacher",
+      "sqlite",
+      "receipts"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797534596581
+  },
+  {
     "id": "codex-durable-development-audit-20261217",
     "source": "codex",
     "domain": "audit",

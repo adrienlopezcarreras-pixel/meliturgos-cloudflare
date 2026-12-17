@@ -38,7 +38,7 @@ export async function readMax2LocalTeacherCommandClaimFence({env,row,plan,now=Da
  try{
   const holder=await db.prepare(SINGLE_FLIGHT_AUTONOMY_JOB_SQL).first();
   if(!id(holder?.id))return unbound();
-  const raw=await db.prepare('SELECT id,status,requested_by,updated_at,plan_json,result_json FROM dev_jobs WHERE id=? LIMIT 1')
+  const raw=await db.prepare('SELECT id,status,requested_by,updated_at,optional_context,plan_json,result_json FROM dev_jobs WHERE id=? LIMIT 1')
    .bind(holder.id).first();
   if(!raw||typeof raw.result_json!=='string')return unbound();
   const result=JSON.parse(raw.result_json),records=result?.max2_local_teacher_receipts;
@@ -51,7 +51,7 @@ export async function readMax2LocalTeacherCommandClaimFence({env,row,plan,now=Da
      raw.status!=='WAITING_TEACHER'||raw.requested_by!=='mel-autonomy'||
      typeof raw.plan_json!=='string'||!Number.isSafeInteger(raw.updated_at))
    return denied('MAX2_LOCAL_TEACHER_AUTHORITY_REQUIRED');
-  const job={...raw,plan_json:JSON.parse(raw.plan_json),result_json:result},bridge=result.teacher_bridge;
+  const job={...raw,optional_context:JSON.parse(raw.optional_context||'null'),plan_json:JSON.parse(raw.plan_json),result_json:result},bridge=result.teacher_bridge;
   if(!isMax2LocalTeacherRequest(job)||bridge?.status!=='WAITING_TEACHER'||bridge.review!=null)
    return denied('MAX2_LOCAL_TEACHER_REQUEST_INVALID');
   const request=bridge.request,rec=records.find(r=>r.commandId===row.id),messages=buildLocalTeacherMessages(job);
@@ -128,13 +128,13 @@ export async function readMax2LocalTeacherCommandClaimFence({env,row,plan,now=Da
    ' AND ?>'+NOW_SQL+' AND ?>'+NOW_SQL+
    ' AND EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=? AND last_seen=? AND metadata_json=? AND last_seen>'+NOW_SQL+')'+
    " AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND COALESCE(UPPER(status),'') NOT IN ('CLEAR','RUNNING'))"+
-   " AND EXISTS (SELECT 1 FROM dev_jobs WHERE id=? AND status='WAITING_TEACHER' AND updated_at=? AND result_json=? AND plan_json=?)"+
+   " AND EXISTS (SELECT 1 FROM dev_jobs WHERE id=? AND status='WAITING_TEACHER' AND updated_at=? AND result_json=? AND plan_json=? AND optional_context IS ?)"+
    ' AND ?=('+SINGLE_FLIGHT_AUTONOMY_JOB_SQL+')';
   return {matched:true,ok:true,required:true,sql,bindings:[
    row.plan_json,row.session_id,row.device_id,device.metadata,
    'mel-autonomy-control',controlRow.status,controlRow.last_seen,controlRow.metadata_json,
    intent.expiresAt,rec.deadlineAt,
    AUTONOMY_RUNTIME_LEASE_KEY,lease.status,lease.last_seen,lease.metadata_json,MAINTENANCE_FENCE_ID,
-   raw.id,raw.updated_at,raw.result_json,raw.plan_json,raw.id]};
+   raw.id,raw.updated_at,raw.result_json,raw.plan_json,raw.optional_context??null,raw.id]};
  }catch{return denied('MAX2_LOCAL_TEACHER_CLAIM_UNVERIFIED');}
 }

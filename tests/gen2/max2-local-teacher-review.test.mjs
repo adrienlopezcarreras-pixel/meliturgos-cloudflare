@@ -145,7 +145,7 @@ test('existing in-budget Teacher inputs stay identical and oversized mandatory e
  r.objective='"'.repeat(1500);
  assert.equal(buildLocalTeacherMessages(j),null);
 });
-async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer,terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null,receiptSlotBusy=false,missingLaunchSha=false,pinnedIncomplete=false,correctedPrompt=false,runtimeGenerated=false}={}){
+async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer,terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null,receiptSlotBusy=false,missingLaunchSha=false,pinnedIncomplete=false,correctedPrompt=false,runtimeGenerated=false,paired=false}={}){
  const db=sqliteD1();
  try{
   const at=Date.now(),canonical=new D1DevJobRepository(db),j=waiting();
@@ -170,7 +170,18 @@ async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=an
   if(existingReview)j.result_json.teacher_bridge.review={verdict:'REJECT',request_id:'review-1'};
   if(missingRequest)delete j.result_json.teacher_bridge.request;
   if(missingCandidate)delete j.result_json.teacher_bridge.request.candidate;
-  const created=await canonical.create({id:j.id,requested_by:'mel-autonomy',goal:objective,optional_context:{roadmap_id:'TEST-LOCAL-TEACHER'}});
+  let context={roadmap_id:'TEST-LOCAL-TEACHER'};
+  if(paired){
+   const {roadmapCodeContract,roadmapContractRevision}=await import('../../src/roadmap/roadmap-code-contracts.js');
+   const id='MEL-LIFE-01',contract=roadmapCodeContract(id),request=j.result_json.teacher_bridge.request;
+   context={roadmap_id:id,roadmap_contract_revision:roadmapContractRevision(id)};
+   const paths=[contract.code_paths[0],contract.test_paths[0]];
+   request.inspection.evidence=paths.map(path=>({kind:'CODE_READ',path,repository:'owner/repo',branch:candidate,bytes:48}));
+   request.spec={...request.spec,roadmap_id:id,local_coder_prompt_version:2,local_planning_prompt_version:5,
+    local_focus:{schema:'mel.max2.local-focus/v1',candidateSha:candidate,
+     ranges:paths.map(path=>({path,startLine:1,endLine:1,excerptSha256:'f'.repeat(64)}))}};
+  }
+  const created=await canonical.create({id:j.id,requested_by:'mel-autonomy',goal:objective,optional_context:context});
   const job=await canonical.update(j.id,{status:j.status,plan_json:j.plan_json,result_json:j.result_json},{expected:created});
   const env={DB:db,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true',
    MEL_MAX2_LOCAL_TEACHER_ENABLED:'true',MEL_DEPLOYED_GIT_SHA:sha,MEL_GITHUB_REPOSITORY:'owner/repo',
@@ -916,3 +927,33 @@ test('failed planning archival rejects unknown, altered, completed and duplicate
   },{runtimeGenerated:true});
  }
 });
+
+test('reviewed roadmap pair survives native claim and the subsequent one-click receipt reread',()=>fixture(async f=>{
+ const {consumeMax2OneClickIntent}=await import('../../src/evolution/max2-one-click-consumer.js');
+ const out=await f.run();
+ assert.equal(out.kind,'LOCAL_TEACHER_REVIEW_RECORDED',JSON.stringify(out));
+ const job=await f.canonical.get(f.job.id);
+ assert.equal(job.status,'TEACHER_APPROVED');
+ const result=await consumeMax2OneClickIntent({env:f.env,job,runtimeLeaseOwner:f.lease});
+ assert.equal(result.ok,true,JSON.stringify(result));
+ const row=await f.db.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first();
+ const grant=JSON.parse(row.metadata_json).max2_cutover;
+ assert.equal(grant.localPublication,false);
+ assert.equal(grant.executionPolicy,'LOCAL_ONLY');
+ assert.equal(f.dispatches(),1);
+},{paired:true,runtimeGenerated:true,correctedPrompt:true}));
+
+test('a concurrent change to the reviewed contract invalidates the native claim even without a timestamp change',()=>fixture(async f=>{
+ const out=await f.run();
+ assert.equal(out.kind,'LOCAL_TEACHER_RETRY_ARCHIVED',JSON.stringify(out));
+ assert.equal(out.releaseAuthorized,false);
+ const row=await f.db.prepare('SELECT status,error_code FROM computer_commands LIMIT 1').first();
+ assert.equal(row.status,'FAILED');
+ assert.equal(row.error_code,'MAX2_LOCAL_TEACHER_CLAIM_REVOKED');
+ assert.equal((await f.canonical.get(f.job.id)).status,'WAITING_TEACHER');
+ assert.equal((await f.run()).advanced,false);
+ assert.equal(f.dispatches(),1);
+},{paired:true,claimAudit:async({db,matches})=>{
+ await db.prepare("UPDATE dev_jobs SET optional_context='{}' WHERE status='WAITING_TEACHER'").run();
+ assert.equal(await matches(),null);
+}}));
