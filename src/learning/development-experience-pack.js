@@ -568,6 +568,30 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     quality: 1,
     created_at: 1790010540000
   },
+  {
+    "id": "codex-chat-reachable-viewport-20261217",
+    "source": "codex",
+    "domain": "interface",
+    "task": "Préserver l’accès au chat du téléphone au bureau.",
+    "input": "Un panneau déplaçable, une barre fixe ou une action longue peuvent masquer une commande sans provoquer de défilement horizontal.",
+    "before": "Valider le rendu par la présence du bouton et la largeur du document.",
+    "after": "Vérifier la cible du clic au centre de chaque commande dans un vrai navigateur, y compris après redimensionnement. Sur écran étroit, replacer les panneaux dans le flux et conserver la position choisie pour le bureau.",
+    "rationale": "Une commande présente dans le DOM peut être inaccessible sous une autre couche. Une position mesurée sur téléphone ne décrit pas la disposition du bureau.",
+    "tests": [
+      "tests/professor-floating-objective.test.mjs",
+      "tests/fides-recovery.test.mjs",
+      "docs/audits/MEL_CHAT_SURFACES_20261217.md"
+    ],
+    "tags": [
+      "chat",
+      "mobile",
+      "layout",
+      "accessibility"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797512967957
+  },
   Object.freeze({
     id: 'bootstrap-memory-completeness-proof-20260922',
     source: 'chatgpt-teacher',

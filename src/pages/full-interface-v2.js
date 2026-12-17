@@ -73,6 +73,77 @@ ${CHAT_RICH_RENDERER_CSS}
 .professor-objective-panel .objective-add input{min-width:0;flex:1;background:rgba(3,9,18,.72);color:var(--text);border:1px solid var(--line);border-radius:9px;padding:9px}
 .professor-objective-panel .objective-add button{border:1px solid var(--blue);border-radius:9px;background:#1d4ed8;color:#fff;font-weight:700;cursor:pointer;padding:8px 12px}
 @media(max-width:520px){.professor-objective-panel .objective-add{flex-wrap:wrap}.professor-objective-panel .objective-add button{min-height:40px}}
+/* Leave the input and both side panels reachable on one, shared chat surface. */
+#chatForm{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px}
+#chatForm #chatInput{grid-column:1/3;min-width:0;width:100%;font-size:1rem}
+#chatForm #chatAttach{grid-area:2/1}
+#chatForm #chatSend{grid-area:1/3;min-width:92px}
+#chatForm #chatSendAfter{grid-area:2/2}
+#chatForm #chatInterrupt{grid-area:2/3}
+#chatForm #melCodeContinue{grid-area:3/1}
+#chatForm #melCodeAutoLabel{grid-area:3/2/4/4;align-self:center}
+#chatForm button,#chatForm label{min-width:0;min-height:42px;padding:8px 11px;white-space:normal;overflow-wrap:anywhere}
+#chatForm #chatSend{background:linear-gradient(135deg,#2563eb,#1d4ed8);font-weight:700}
+#chatForm :focus-visible,#nav :focus-visible{outline:2px solid #93c5fd;outline-offset:2px}
+#chatForm [hidden]{display:none!important}
+#chatlog,.objective-content,.mel-code-live-events{overflow-wrap:anywhere}
+#chatForm,#chatlog,#chatStatus,#chatSend{scroll-margin-bottom:calc(118px + env(safe-area-inset-bottom))}
+@media(min-width:1201px){
+  .main:has([data-panel="chat"].active){padding-right:392px}
+  .main:has([data-panel="chat"].active) .top{flex-wrap:wrap;gap:12px}
+  #melCodeLivePanel{top:26px}
+  #objectivePanel,#objectiveShow{top:214px}
+  [data-panel="chat"] #chatlog{height:clamp(200px,calc(100dvh - 452px),680px)}
+}
+@media(max-width:1200px){
+  #objectivePanel,#objectiveShow,#melCodeLivePanel{
+    position:relative!important;inset:auto!important;z-index:auto;width:100%!important;
+    min-width:0!important;max-width:none;min-height:0;resize:none;margin:12px 0 0;
+    height:auto!important;max-height:46dvh;box-shadow:none
+  }
+  #melCodeLiveDrag,#objectiveDrag{cursor:default;touch-action:pan-y;flex-wrap:wrap}
+  #objectiveDrag h2{margin:0}
+  #melCodeLiveDrag button,#objectiveDrag button{min-height:36px}
+  .main .advanced-controls[open] .canonical-autonomy-controls{display:flex!important}
+  .main .advanced-controls[open]{width:100%;grid-column:1/-1}
+  .main .advanced-controls[open] .canonical-autonomy-controls>*{min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+  .main:has([data-panel="chat"].active) .top{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px;margin-bottom:10px}
+  .main:has([data-panel="chat"].active) .top h1{font-size:1.42rem;margin:0}
+  .top .status-stack{grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;width:100%}
+  .top .status-stack .pill{min-width:0;white-space:normal;overflow-wrap:anywhere;padding:6px;font-size:.76rem}
+  .top #melFullMax{min-height:40px;width:100%}
+  .top #max2LaunchFeedback:empty{display:none}
+  .top #max2LaunchFeedback:not(:empty){grid-column:1/-1;overflow-wrap:anywhere}
+  .main:has([data-panel="chat"].active) .top .advanced-controls:not([open]){grid-column:2;grid-row:1;margin:0}
+  .top .advanced-controls summary{padding:8px;font-size:.92rem}
+  [data-panel="chat"] #chatlog{height:clamp(120px,calc(100dvh - 572px),460px);min-height:110px}
+  #chatForm{display:grid!important;grid-template-columns:auto minmax(0,1fr) auto!important}
+  .sidebar .nav .nav-entry{min-width:0!important;max-width:100%;white-space:normal;overflow-wrap:anywhere;line-height:1.15}
+  #mobileMoreMenu:not([hidden]){max-height:68dvh;overflow-y:auto;overscroll-behavior:contain}
+}
+@media(max-width:680px){
+  .sidebar #nav{display:grid!important;grid-template-columns:minmax(0,1.23fr) minmax(0,.82fr) minmax(0,1.15fr) minmax(0,1fr);gap:3px!important;overflow:visible!important}
+  .sidebar #nav .nav-entry{font-size:.73rem!important;min-height:42px;padding:4px 1px!important;gap:1px}
+  .sidebar #nav .ico{font-size:.85rem;line-height:1}
+  #mobileMoreNav{grid-column:span 2}
+  #mobileMoreMenu:not([hidden]){bottom:calc(112px + env(safe-area-inset-bottom));max-height:calc(100dvh - 130px - env(safe-area-inset-bottom))}
+  .shell .main{padding:10px 10px calc(135px + env(safe-area-inset-bottom))!important}
+  .main:has([data-panel="chat"].active) .top #melFullMax{grid-column:1/-1}
+  #melCodeChatLayout .card.wide{padding:10px}
+  [data-panel="chat"] .chat-resize-hint{display:none}
+  [data-panel="chat"] #chatlog{height:clamp(110px,calc(100dvh - 610px),250px)}
+  [data-panel="chat"] .actions[role="group"]{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:6px}
+  [data-panel="chat"] .actions[role="group"]>*{min-width:0;min-height:38px;justify-content:center;align-items:center;font-size:.82rem;padding:6px 3px;white-space:normal;overflow-wrap:anywhere}
+  #chatForm{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:6px}
+  #chatForm #chatInput{grid-area:1/1/2/-1}
+  #chatForm #chatAttach{grid-area:2/1}
+  #chatForm #chatSend{grid-area:2/2}
+  #chatForm #chatSendAfter{grid-area:3/1}
+  #chatForm #chatInterrupt{grid-area:3/2}
+  #chatForm #melCodeContinue{grid-area:4/1}
+  #chatForm #melCodeAutoLabel{grid-area:4/2}
+  #chatForm button,#chatForm label{font-size:.85rem;padding:7px 4px;width:100%}
+}
 ${WORKSHOP_MODE_SWITCH_CSS}
 </style></head><body><div class="shell"><aside class="sidebar"><div class="brand"><details class="mel-mode-switch"><summary id="melModeSwitcher" aria-label="Changer de mode MEL"><img src="/assets/avatars/mel-full.webp" alt=""><span><strong>Mode complet</strong><small>Centre de contrôle</small></span><span class="mel-mode-chevron" aria-hidden="true">⌄</span></summary><div class="mel-mode-menu" aria-label="Modes MEL"><a href="/">Mode normal</a><a href="/professor?mode=workshop">Mode Workshop</a></div></details></div><nav class="nav" id="nav"><button class="nav-entry" data-view="overview" type="button"><span class="ico">⌂</span>Vue d’ensemble</button><button class="nav-entry" data-view="chat" type="button"><span class="ico">◌</span>Conversation</button><a class="nav-entry" href="/revenus"><span class="ico">¤</span>Travail<span class="nav-hint">MEL WORK</span></a><a class="nav-entry" href="/test/contingence"><span class="ico">↯</span>Contingence</a><button class="nav-entry" data-view="lora" type="button"><span class="ico">◈</span>Entraînement</button><button class="nav-entry" data-view="computer" type="button"><span class="ico">▤</span>Ordinateur</button><button class="nav-entry" data-view="terminal" type="button"><span class="ico">▥</span>MINI & téléphone</button><button class="nav-entry" data-view="memory" type="button"><span class="ico">◎</span>Mémoire</button><button id="mobileMoreNav" class="nav-entry mobile-more-nav" aria-expanded="false" type="button"><span class="ico">•••</span>Plus</button></nav><div id="mobileMoreMenu" class="mobile-more-menu" hidden aria-label="Autres pages"><a class="nav-link mobile-mode-link" href="/">Mode normal</a><a class="nav-link mobile-mode-link" href="/professor?mode=workshop">Mode Workshop</a><button data-view="multi" data-jump="multi" data-open-mode="meeting" type="button">Réunion des modèles</button><button data-view="multi" data-jump="multi" data-open-mode="development" type="button">Développement</button><button data-view="connections" data-jump="connections" type="button">Connexions</button><button data-view="skills" data-jump="skills" type="button">Compétences</button><button data-view="diagnostics" data-jump="diagnostics" type="button">Diagnostic</button><button data-view="roadmap" data-jump="roadmap" type="button">Feuille de route</button><button data-view="lora" data-jump="lora" type="button">Entraînement</button></div><a class="home" href="/">Retour à l’accueil</a></aside><main class="main"><header class="top"><div><h1 id="viewTitle">Vue d’ensemble</h1><p id="viewSubtitle">État réel des briques principales.</p></div><div class="status-stack"><div class="pill"><span id="globalDot" class="dot"></span><span id="globalState" role="status" aria-live="polite">Vérification…</span></div><button id="pcMode" type="button" class="pill pc-mode" aria-pressed="false" title="Le codeur du PC n’est pas prêt."><span id="pcModeDot" class="dot bad"></span><span id="pcModeLabel">Mode PC : rouge</span></button></div><button id="melFullMax" class="primary" type="button" disabled title="Lecture authentifiée de MAX2 en attente.">Lancer MAX2</button><span id="max2LaunchFeedback" role="status" aria-live="polite"></span><details class="advanced-controls"><summary>Avancé</summary><div class="canonical-autonomy-controls" aria-label="Pilotage de MEL"><span id="neuronBudget" role="status" class="tag" style="align-self:center" title="Quota des IA cloud Workers AI uniquement, distinct du moteur local">IA cloud : …</span><button id="neuronAddDay" type="button" hidden title="Autorise un jour supplémentaire de neurones cloud, valable 7 jours ; inutile pour le moteur local">+1 jour cloud</button><button id="melFullCycle" class="primary" type="button">▶ Démarrer cycle MEL</button><a class="button canonical-watch-link" href="/veille">Veille des capacités</a><button id="melFullStop" type="button">Mettre MEL en pause</button><button id="melFullActivity" type="button">Activité</button><button id="melFullMax2Mandate" type="button">Mandat local Teacher MAX2</button><span id="melFullFeedback" role="status" aria-live="polite"></span></div></details></header><aside id="desktopActivityPanel" class="autonomy-activity-panel" hidden aria-label="Activité réelle de MEL"><div class="autonomy-activity-head"><strong>Activité réelle de MEL</strong><button id="melClearActivity" type="button">Vider la liste</button><button id="desktopActivityClose" aria-label="Fermer le panneau d’activité" type="button">×</button></div><div id="desktopActivityBody" class="autonomy-activity-body" role="status" aria-live="polite">Chargement…</div></aside>
 ${MAX2_MANDATE_MARKUP}
@@ -642,7 +713,7 @@ function melCodeSetupWindow(){
   };
   let start=null;
   header.addEventListener('pointerdown',event=>{
-    if(event.button!==0||event.target.closest('button'))return;
+    if(window.matchMedia?.('(max-width: 1200px)')?.matches||event.button!==0||event.target.closest('button'))return;
     const rect=panel.getBoundingClientRect();
     start={x:event.clientX,y:event.clientY,left:rect.left,top:rect.top};
     header.setPointerCapture(event.pointerId);
