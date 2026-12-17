@@ -1,3 +1,5 @@
+import { toolFailureDetails } from './tool-failure-details.js';
+export { toolFailureDetails, missingCapabilityShouldBeLearned } from './tool-failure-details.js';
 import { extractWorkersAIText } from '../augmentio/workers-ai-adapter.js';
 import { raceChatDeadline, hasChatBudget, chatDeadlineError } from './chat-deadline.js';
 import { stableStringify } from '../resilience/recovery-bundle.js';
@@ -152,25 +154,6 @@ const LEAKED_READ_TOOLS = new Set([
   'code.read', 'code.search', 'web.research', 'web.images.search', 'web.media.search', 'computer.status',
 ]);
 
-/** Preserve actionable fallback diagnostics without copying upstream bodies. */
-export function toolFailureDetails(error) {
-  const result = { error:String(error?.code || error?.message || 'CAPABILITY_FAILED').slice(0, 180) };
-  for (const field of ['native_code', 'fallback_code']) {
-    const code = String(error?.[field] || '');
-    if (/^[A-Z][A-Z0-9_]{0,159}$/.test(code)) result[field] = code;
-  }
-  for (const field of ['retryable', 'action_may_have_run', 'partial_creation']) {
-    if (typeof error?.[field] === 'boolean') result[field] = error[field];
-  }
-  // An opaque resource ID is useful to recover a partially created file.
-  // Never copy arbitrary provider error bodies or URLs into the receipt.
-  if (result.partial_creation === true && typeof error?.created_file_id === 'string'
-      && /^[A-Za-z0-9_-]{1,500}$/.test(error.created_file_id)) {
-    result.created_file_id = error.created_file_id;
-  }
-  return result;
-}
-
 function eachJsonObject(text, visit) {
   const source = String(text || '');
   for (let start = 0; start < source.length; start += 1) {
@@ -282,20 +265,6 @@ function agentSystem(catalog) {
   ].join('\n');
 }
 
-/** Runs the tool loop. Returns rows in the native-chat toolResults format. */
-const LEARNABLE_MISS = new Set(['AGENT_TOOL_NOT_ALLOWED', 'CAPABILITY_NOT_FOUND']);
-
-// A missing tool is a skill to learn. An existing tool that failed for auth,
-// approval or an absent account is not: that must not become a new module.
-export function missingCapabilityShouldBeLearned(toolResults = []) {
-  const rows = Array.isArray(toolResults) ? toolResults : [];
-  if (rows.some(row => row?.capability === 'evolution.enqueue')) return false;
-  if (rows.some(row => row?.status === 'SUCCEEDED')) return false;
-  const failed = rows.filter(row => row?.status === 'FAILED');
-  if (!failed.length || failed.some(row => !LEARNABLE_MISS.has(String(row?.error || '')))) return false;
-  return true;
-}
-
 // Keep a valid, explicit observation envelope even when the payload is large.
 // The transport uses MEL's existing text protocol, not provider-specific roles.
 function agentObservation(row) {
@@ -318,6 +287,7 @@ function agentObservation(row) {
   return JSON.stringify(observation);
 }
 
+/** Runs the tool loop. Returns rows in the native-chat toolResults format. */
 export async function runAgentToolLoop({ env, bus, text, recent = [], context = {}, summarize = x => x, now = () => Date.now(), deadlineAt = null, initialResults = [], allowedTools = null }) {
   if (isToolProtocolExampleRequest(text)) return [];
   const initial = Array.isArray(initialResults) ? initialResults : [];

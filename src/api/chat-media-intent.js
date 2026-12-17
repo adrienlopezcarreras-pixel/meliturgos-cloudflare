@@ -1,3 +1,5 @@
+import { privateConnectedDataRequest } from './connected-data-intent.js';
+
 // Retrieval, creation and discussion are distinct. Uploaded/private assets
 // and contextual media references require the existing attachment/context path.
 const CREATE_MEDIA = /^(?:(?:peux|pourrais)[- ]tu\s+(?:me\s+)?)?(?:genere(?:r)?|cree(?:r)?|compose(?:r)?|dessine(?:r)?|fabrique(?:r)?)(?:[- ](?:moi|nous))?\s+(?:(?:un|une|des|du|de la)\s+)?(?:(?:petit|petite|court|courte|nouveau|nouvelle)\s+)?(musique|melodie|composition musicale|jingle|videos?|clips?|animation|sons?|audio|bruitage|enregistrement|images?|photos?|dessin|illustration)\b/;
@@ -37,7 +39,7 @@ export function inferChatMediaCapability(text) {
   const create=normalized.match(CREATE_MEDIA);
   if(create)return {id:'media.'+mediaKind(create[1])+'.generate',input:{prompt:value}};
   const find=normalized.match(FIND_MEDIA);
-  if(!find)return null;
+  if(!find||privateConnectedDataRequest(value))return null;
   const kind=mediaKind(find[2]);
   const count=Math.max(1,Math.min(6,COUNTS[find[1]]||Number(find[1])||1));
   // Pass the subject, not polite instructions, to the retrieval provider.

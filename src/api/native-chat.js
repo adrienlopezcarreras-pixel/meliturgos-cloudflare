@@ -45,12 +45,14 @@ import { veniceConfigured, runVeniceInference } from '../models/venice-uncensore
 import { rankedStreamModels } from '../models/model-tournament.js';
 import { runComputerAgent, streamComputerAgent } from '../devices/computer-agent.js';
 import { inferComputerAgentGoal } from '../devices/computer-agent-intent.js';
-import { parisTimeWindow } from './assistant-time.js';
+import { calendarReadRequested, parisTimeWindow } from './assistant-time.js';
+import { CONNECTED_READ_PAGES, describeReadPage } from '../chat/connected-read-summary.js';
 import { privateConnectedDataRequest } from './connected-data-intent.js';
 import { comparisonContext } from '../augmentio/request-signal.js';
 import { createChatDeadline, hasChatBudget, runChatComparison, comparisonFailure, chatDeadlineError, COUNCIL_RECOVERY_MIN_REMAINING_MS, CONTINUATION_MIN_REMAINING_MS, FALLBACK_ATTEMPT_MIN_REMAINING_MS } from './chat-deadline.js';
 import { inferCurrentFactVerificationPolicy, hasAuthoritativeCurrentFactEvidence, currentFactReliabilityInstruction } from './current-fact-reliability.js';
 import { buildPresentationInstruction, inferPresentationProfile } from '../presentation/presentation-skill.js';
+import { connectorHealthCode } from './tool-failure-details.js';
 import { executeLeakedReads, isToolProtocolExampleRequest, missingCapabilityShouldBeLearned, parseAgentAction, responseIsBareToolCall, runAgentToolLoop, stripLeakedToolCalls, toolFailureDetails, wantsAgentTools } from './agent-tools.js';
 
 // Beyond this length a chat message is treated as an instruction (see handleNativeChat).
@@ -772,9 +774,24 @@ function actionLikeRequest(value) {
 }
 
 
+// Extract quantities only immediately before the mail noun. Dates, references
+// and invoice numbers in the search term must remain searchable.
+const MAIL_QUANTITY = /\b([1-9]\d{0,2}|deux|trois|quatre|cinq|six|sept|huit|neuf|dix)(?=\s+(?:(?:derniers?|nouveaux|r[ée]cents?)\s+)?(?:mails?|e-?mails?|courriels?|messages?)\b)/i;
+const MAIL_COUNTS = { deux:2, trois:3, quatre:4, cinq:5, six:6, sept:7, huit:8, neuf:9, dix:10 };
+function mailReadLimit(text, maximum) {
+  const quantity = text.match(MAIL_QUANTITY)?.[1]?.toLowerCase();
+  return quantity ? Math.min(maximum, MAIL_COUNTS[quantity] || Number(quantity)) : maximum;
+}
+
+function mailSendRequested(text) {
+  return /\b(?:envoie|envoyer|send)\b[\s\S]*\b(?:mails?|e-?mails?|messages?|courriels?)\b/i.test(text);
+}
+
 function connectedSearchQuery(value, providerPattern) {
   const raw = String(value || '').trim();
   const stripped = raw
+    .replace(MAIL_QUANTITY, ' ')
+    .replace(/\b(cherche|recherche|trouve|montre|liste|lis|regarde|affiche)[- ]moi\b/gi, ' ')
     .replace(providerPattern, ' ')
     .replace(/\b(?:cherche|recherche|trouve|montre|liste|lis|regarde|affiche|donne[- ]moi|dans|sur|de|des|du|la|le|les|un|une|mes|mon|ma|contacts?|google|mails?|e-?mails?|courriels?|messages?|fichiers?|documents?|sites?|bo[iî]te|r[ée]ception|stp|s['’]il\s+te\s+pla[iî]t)\b/gi, ' ')
     .replace(/[?!.,;:]+/g, ' ')
@@ -802,6 +819,7 @@ export function inferConnectedDataCapability(value) {
   if (!raw || !privateConnectedDataRequest(raw)) return null;
 
   const emailSend = /\b(?:envoie|envoyer|send)\b[\s\S]*\b(?:mail|email|message)\b/i.test(raw);
+  if (!emailSend && mailSendRequested(raw)) return null;
   if (emailSend) {
     const address = raw.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0] || '';
     const subject = raw.match(/\b(?:objet|sujet)\s*[:=-]\s*([^\n]+?)(?=\s+\b(?:message|corps)\s*[:=-]|$)/i)?.[1]?.trim() || '';
@@ -823,13 +841,13 @@ export function inferConnectedDataCapability(value) {
     const unreadOnly = connectedUnreadRequested(raw);
     const query = connectedSearchQuery(withoutConnectedUnread(raw),
       /\b(?:outlook|msn|hotmail|live\.com)\b/gi);
-    return { id: 'outlook.messages.search', input: { ...(query ? { query } : {}), ...(unreadOnly ? { unread_only: true } : {}), limit: 20 } };
+    return { id: 'outlook.messages.search', input: { ...(query ? { query } : {}), ...(unreadOnly ? { unread_only: true } : {}), limit: mailReadLimit(raw, 20) } };
   }
   if (/\bgmail\b/i.test(raw)) {
     const query = connectedSearchQuery(withoutConnectedUnread(raw), /\bgmail\b/gi);
-    return { id: 'gmail.messages.search', input: { query: gmailConnectedQuery(query, connectedUnreadRequested(raw), 'newer_than:30d'), limit: 20 } };
+    return { id: 'gmail.messages.search', input: { query: gmailConnectedQuery(query, connectedUnreadRequested(raw), 'newer_than:30d'), limit: mailReadLimit(raw, 20) } };
   }
-  if (/\b(?:agenda|calendrier|calendar|rendez[- ]?vous|rdv|r[ée]unions?|[ée]v[ée]nements?|planning|de\s+pr[ée]vu|au\s+programme)\b/i.test(raw)) {
+  if (calendarReadRequested(raw)) {
     return { id: 'calendar.events.read', input: { ...parisTimeWindow(raw), limit: 20 } };
   }
   if (/\b(?:contacts?|carnet\s+d['’]adresses|r[ée]pertoire)\b/i.test(raw)
@@ -851,7 +869,7 @@ export function inferConnectedDataCapability(value) {
   }
   if (/\b(?:google\s+drive|mon\s+drive|drive)\b/i.test(raw)) {
     const wantsSearch = /\b(?:cherche|recherche|trouve)\b/i.test(raw);
-    const query = connectedSearchQuery(raw, /\bgoogle\s+drive\b/gi);
+    const query = connectedSearchQuery(raw, /\b(?:google\s+|mon\s+)?drive\b/gi);
     return wantsSearch && query
       ? { id: 'drive.files.search', input: { query, limit: 20 } }
       : { id: 'drive.files.list', input: { limit: 20 } };
@@ -859,7 +877,7 @@ export function inferConnectedDataCapability(value) {
   // Mail without a named provider: Gmail is the connected Google account.
   if (/\b(?:mails?|e-?mails?|courriels?|messages?|bo[iî]te\s+(?:mail|de\s+r[ée]ception)|messagerie)\b/i.test(raw)) {
     const query = connectedSearchQuery(withoutConnectedUnread(raw), /\b(?:gmail|derniers?|derni[eè]res?|r[ée]cents?|nouveaux)\b/gi);
-    return { id: 'gmail.messages.search', input: { query: gmailConnectedQuery(query, connectedUnreadRequested(raw), 'newer_than:7d'), limit: 15 } };
+    return { id: 'gmail.messages.search', input: { query: gmailConnectedQuery(query, connectedUnreadRequested(raw), 'newer_than:7d'), limit: mailReadLimit(raw, 15) } };
   }
   return null;
 }
@@ -867,7 +885,7 @@ export function inferConnectedDataCapability(value) {
 
 export function inferConnectedReadPlan(value) {
   const raw = String(value || '').trim();
-  if (!privateConnectedDataRequest(raw)) return [];
+  if (!privateConnectedDataRequest(raw) || mailSendRequested(raw)) return [];
   const single = inferConnectedDataCapability(raw);
   if (single?.execution_intent === 'CONNECTED_DATA_MUTATION') return [];
   const plan = [];
@@ -875,7 +893,7 @@ export function inferConnectedReadPlan(value) {
   const onedriveRequested = /\bonedrive\b/i.test(raw);
   const commonProviderQuery = connectedSearchQuery(
     withoutConnectedUnread(raw),
-    /\b(?:gmail|outlook|msn|hotmail|live\.com|onedrive|google\s+drive)\b/gi,
+    /\b(?:gmail|outlook|msn|hotmail|live\.com|onedrive|(?:google\s+|mon\s+)?drive)\b/gi,
   ).replace(/\b(?:et|puis)\b/gi, ' ').replace(/\s+/g, ' ').trim();
   const genericMailRequest = /\b(?:mails?|e-?mails?|courriels?|messages?|bo[iî]te\s+(?:mail|de\s+r[ée]ception))\b/i.test(raw)
     && !outlookRequested;
@@ -888,14 +906,14 @@ export function inferConnectedReadPlan(value) {
       || /\b(?:agenda|calendrier|calendar|drive|pipedream|outlook|onedrive|[ée]v[ée]nements?|fichiers?)\b/i.test(carried);
     plan.push({
       id: 'gmail.messages.search',
-      input: { query: gmailConnectedQuery(leftoverInstruction ? '' : carried, unread, 'in:inbox'), limit: 5 },
+      input: { query: gmailConnectedQuery(leftoverInstruction ? '' : carried, unread, 'in:inbox'), limit: mailReadLimit(raw, 5) },
     });
   }
   if (outlookRequested) {
     const unreadOnly = connectedUnreadRequested(raw);
     plan.push({
       id: 'outlook.messages.search',
-      input: { ...(commonProviderQuery ? { query: commonProviderQuery } : {}), ...(unreadOnly ? { unread_only: true } : {}), limit: 5 },
+      input: { ...(commonProviderQuery ? { query: commonProviderQuery } : {}), ...(unreadOnly ? { unread_only: true } : {}), limit: mailReadLimit(raw, 5) },
     });
   }
   if (/\b(?:google\s+agenda|google\s+calendar|agenda|calendrier|calendar)\b/i.test(raw)) {
@@ -907,8 +925,8 @@ export function inferConnectedReadPlan(value) {
       ? { id: 'contacts.search', input: { query, limit: 5 } }
       : { id: 'contacts.list', input: { limit: 5 } });
   }
-  if (/\bgoogle\s+drive\b/i.test(raw)) {
-    const explicitJointSearch = onedriveRequested && /\b(?:cherche|recherche|trouve)\b/i.test(raw) && commonProviderQuery;
+  if (/\b(?:google|mon)\s+drive\b/i.test(raw)) {
+    const explicitJointSearch = /\b(?:cherche|recherche|trouve)\b/i.test(raw) && commonProviderQuery;
     plan.push(explicitJointSearch
       ? { id: 'drive.files.search', input: { query: commonProviderQuery, limit: 5 } }
       : { id: 'drive.files.list', input: { limit: 5 } });
@@ -978,11 +996,17 @@ export function deterministicToolReceipts(toolResults = []) {
       if (rows.length > 1 || row.status_only || mediaReceipt(row)
         || /^(?:gmail|calendar|contacts|drive|outlook|onedrive|mail|files|tasks|computer|memory|secrets)\./i.test(id)) {
         const partial = row.result?.has_more === true || row.result?.incomplete_search === true || row.result?.content_truncated === true;
-        return 'Compétence ' + id + ' exécutée et vérifiée par le bus.' + (partial ? ' Résultats partiels.' : '');
+        const message = (rows.length === 1 && describeReadPage(row)) || 'Compétence ' + id + ' exécutée et vérifiée par le bus.';
+        return message + (partial ? ' Résultats partiels.' : '');
       }
       const data = JSON.stringify(row.result ?? null);
       return 'Compétence ' + id + ' exécutée et vérifiée par le bus. Résultat :\n'
         + data.slice(0, 7000) + (data.length > 7000 ? '\n[Résultat abrégé, données structurées dans tool_results]' : '');
+    }
+    const health = row.error === 'CAPABILITY_UNAVAILABLE' && connectorHealthCode(row.health_code);
+    if (health) {
+      const cause = health.endsWith('_REQUIRED') ? 'Vérifie la connexion du compte.' : 'Vérifie la disponibilité du service.';
+      return 'Lecture impossible pour ' + id + '. ' + cause + ' (' + health + ')' + uncertainWriteReceipt(row);
     }
     return 'La compétence ' + id + ' n’a pas été exécutée avec succès : '
       + String(row.error || 'CAPABILITY_FAILED') + '.' + uncertainWriteReceipt(row);
@@ -996,10 +1020,12 @@ export function connectorReadsFactualAnswer(toolResults = []) {
   if (!rows.length) return '';
   const lines = rows.map(row => {
     const state = row.status === 'SUCCEEDED' ? 'exécuté' : 'échec';
-    const diagnostics = [row.error || 'erreur', row.native_code, row.fallback_code].filter(Boolean);
+    const diagnostics = [row.error || 'erreur', connectorHealthCode(row.health_code), row.native_code, row.fallback_code].filter(Boolean);
     const why = row.status === 'FAILED' ? ' — ' + diagnostics.map(code => String(code).slice(0, 160)).join(' ; ') : '';
     const partial = row.status === 'SUCCEEDED' && (row.result?.has_more === true ||
       row.result?.incomplete_search === true || row.result?.content_truncated === true);
+    const page = describeReadPage(row);
+    if (page) return page + (partial ? ' — résultats partiels' : '');
     return row.capability + ' : ' + state + why + (partial ? ' — résultats partiels' : '') + uncertainWriteReceipt(row);
   });
   return 'Lectures connectées, sans recopier le contenu privé :\n' + lines.join('\n');
@@ -1628,7 +1654,7 @@ async function runNativeInferenceCore({ env, messages, text, signal, parallel = 
 
 function inferDirectCurrentWebCapability(text, intentContext = {}) {
   const value = String(text || '').trim();
-  if (!value) return null;
+  if (!value || privateConnectedDataRequest(value)) return null;
   if (/\b(?:mes\s+(?:mails?|emails?|fichiers?|documents?|photos?|messages?|contacts?|calendriers?|agendas?)|gmail|outlook|onedrive|google\s+drive|agenda|calendrier)\b/i.test(value)) return null;
 
   const verificationPolicy = inferCurrentFactVerificationPolicy(value);
@@ -1792,7 +1818,7 @@ export async function handleNativeChat(request, env, options = {}) {
     // Completed connected reads replay their durable answer. This uses the
     // existing archive, without claiming at-most-once execution before commit.
     const connected = body.capability?.id ? body.capability : inferConnectedDataCapability(text);
-    if (/^(?:gmail\.messages\.(?:search|read)|calendar\.events\.read|drive\.files\.(?:list|search))$/.test(String(connected?.id || ''))) {
+    if (connected?.id === 'gmail.messages.read' || Object.hasOwn(CONNECTED_READ_PAGES, connected?.id)) {
       let archivedTurn;
       try { archivedTurn = await service.getArchivedTurn(conversationId, clientMessageId); }
       catch { return Response.json({ ok:false, code:'CHAT_REPLAY_LOOKUP_FAILED' }, { status:503, headers:{ 'cache-control':'no-store' } }); }
