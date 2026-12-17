@@ -69,3 +69,19 @@ test('GEN2-42 dependency diagnostic rejects disguised source values',()=>{
  assert.equal(groups[1].source_class,'OTHER');
  assert.doesNotMatch(JSON.stringify(groups),/SECRET_ORIGIN/);
 });
+
+test('GEN2-42 separates failed admissions without printing errors or job references',async t=>{
+ const db=sqliteD1(); t.after(()=>db.close());
+ await db.prepare('CREATE TABLE capability_watch_state(id TEXT PRIMARY KEY,state_json TEXT)').run();
+ const items=[{status:'FAILED',code:'PRIVATE_TIMEOUT',job_id:'SECRET'},
+  {status:'FAILED',code:'PRIVATE_TIMEOUT',retryable:true},
+  {status:'FAILED',code:'PRIVATE',closed:true}].map(handoff=>({handoff}));
+ await db.prepare('INSERT INTO capability_watch_state VALUES(?,?)').bind('ecosystem-discoveries-canonical',JSON.stringify({items})).run();
+ const result=sanitizeGen242Handoffs((await db.prepare(GEN2_42_HANDOFF_DIAGNOSTIC_SQL).all()).results);
+ assert.equal(result.groups.length,2);
+ const failed=result.groups.find(g=>g.failure_group==='TIMEOUT');
+ assert.equal(failed.linked_jobs,1);
+ assert.equal(failed.entries,1);
+ assert.doesNotMatch(JSON.stringify(result),/SECRET|PRIVATE/);
+ assert.equal(sanitizeGen242Handoffs([{handoff_class:'FAILED',failure_group:'PRIVATE'}]).groups[0].failure_group,undefined);
+});

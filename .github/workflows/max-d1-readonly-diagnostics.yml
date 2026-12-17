@@ -10,6 +10,7 @@ on:
   push:
     branches: [main]
     paths:
+      - 'scripts/read-gen2-42-handoff-diagnostics.mjs'
       - '.github/workflows/max-d1-readonly-diagnostics.yml'
 
 permissions:
