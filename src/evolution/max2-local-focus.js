@@ -65,6 +65,8 @@ export function localEditPrompt(goal,plan,visible,feedback,planningVersion){
    let guide;
    if(feedback==='REGRESSION')
     guide='JSON only. Complete this exact replacement. Add one assert.equal testing '+hint.input+'.';
+   else if(hint.lastPart&&boundary)
+    guide='JSON only. Complete this exact replacement. Use split then .pop() to get only the last part. Remember to compute the expected value for the NEW function. Add one assert.equal testing '+hint.input+'.';
    else if(hint.lastPart)
     guide='JSON only. Complete this exact replacement. Tip: arrays support .at(-1) for last. Add one assert.equal testing '+hint.input+'.';
    else if(change)

@@ -77,7 +77,11 @@ test('a vague plan uses an explicit string objective only for matching operation
  const split="export function end(s){return s.split('/')[0];}";
  const check="assert.equal(end('home'),'home');";
  const last='Extraire le dernier segment du chemin.';
- assert.ok(sample(split,check,last).v6.includes("end('a/b/c')"));
+ const {v6,legacy}=sample(split,check,last);
+ assert.ok(v6.includes("end('a/b/c')"));
+ assert.match(v6,/split then \.pop\(\)/);
+ assert.ok(!v6.includes("end('a/b/c'),'c'"));
+ assert.doesNotMatch(legacy,/split then \.pop\(\)/);
  for(const value of [sample(trim,example,'Respecter les minuscules et les majuscules.'),
   sample(trim.replace('trim','repeat'),example,goal),sample(trim,example,goal,'une chaîne vide'),
   sample(split,check,'Extraire le premier segment du chemin.'),sample(split,check,last,'le premier segment')]){
