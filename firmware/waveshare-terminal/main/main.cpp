@@ -995,6 +995,10 @@ static void settings_refresh_status(void) {
                           mel_terminal_voice_output_enabled() ? "ON" : "OFF");
 }
 
+static void mini_capture_usb_task(void *);
+static void mini_capture_local_clicked(lv_event_t *) {
+    xTaskCreate(mini_capture_usb_task, "mini_capture", 6144, nullptr, 2, nullptr);
+}
 static void settings_open_clicked(lv_event_t *e) {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
     ESP_LOGI(TAG, "UI BUTTON: SETTINGS");
@@ -1935,6 +1939,27 @@ lv_img_dsc_t *mini_capture_screen_rgb565() {
     lvgl_port_unlock();
     return image;
 }
+// Explicit local diagnostic only; no automatic capture or new USB driver.
+static void mini_capture_usb_task(void *) {
+    lv_img_dsc_t *img = mini_capture_screen_rgb565();
+    if (img) {
+        const unsigned n = img->data_size;
+        if (n == unsigned(img->header.w) * unsigned(img->header.h) * 2U) {
+            printf("\nMELCAP BEGIN %u %u %u\n", unsigned(img->header.w), unsigned(img->header.h), n);
+            for (unsigned i = 0; i < n; i += 32) {
+                char line[65] = {};
+                const unsigned count = std::min(32U, n - i);
+                for (unsigned j = 0; j < count; ++j) snprintf(line + 2*j, 3, "%02x", unsigned(img->data[i+j]));
+                printf("MELCAP DATA %u %s\n", i, line);
+                if ((i & 511U) == 0) vTaskDelay(1);
+            }
+            printf("MELCAP END %u\n", n);
+            fflush(stdout);
+        }
+        lv_snapshot_free(img);
+    }
+    vTaskDelete(nullptr);
+}
 static void lv_port_init() {
     ESP_LOGI(TAG, "STEP 5: LVGL");
     lvgl_port_cfg_t port_cfg = ESP_LVGL_PORT_INIT_CONFIG();
@@ -2203,6 +2228,7 @@ static void mini_smoke_ui() {
     lv_label_set_text(settings_icon, LV_SYMBOL_SETTINGS);
     lv_obj_center(settings_icon);
     lv_obj_add_event_cb(settings_btn, settings_open_clicked, LV_EVENT_CLICKED, nullptr);
+    lv_obj_add_event_cb(settings_btn, mini_capture_local_clicked, LV_EVENT_LONG_PRESSED, nullptr);
 
     runtime_status_label = lv_label_create(main_panel);
     lv_label_set_text(runtime_status_label, "");
