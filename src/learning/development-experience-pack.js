@@ -1341,6 +1341,28 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792886400000
   },
   {
+    "id": "codex-connection-ui-evidence-20261217",
+    "source": "codex",
+    "domain": "connectors",
+    "task": "Afficher les états de compte, de test et de suivi d’entraînement dans Professeur.",
+    "input": "Un retour OAuth peut être rejoué. Deux rafraîchissements ou une erreur du coffre peuvent laisser un voyant périmé.",
+    "before": "Une URL de retour, un statut HTTP ou la présence d’un compte pouvaient afficher une opération comme vérifiée.",
+    "after": "Contrôler le fournisseur, le service et la sonde, ignorer les réponses dépassées et distinguer un coffre indisponible d’un consentement manquant. Une liaison seule ne vérifie aucune lecture de messages.",
+    "rationale": "Un diagnostic fiable évite de redemander les identifiants ou de confondre une configuration avec une permission effective.",
+    "tests": [
+      "tests/professor-service-feedback.test.mjs",
+      "tests/full-interface-client-runtime.test.mjs"
+    ],
+    "tags": [
+      "oauth",
+      "availability",
+      "evidence"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797523614764
+  },
+  {
     "id": "claude-lease-must-outlive-the-work-20261025",
     "source": "claude",
     "domain": "autonomy-runtime",

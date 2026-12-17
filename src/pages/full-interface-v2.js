@@ -108,12 +108,17 @@ function setLoraLink(selector,url){const link=document.querySelector(selector);i
 // The training glance copies the detailed badges after each load: one source.
 // The Qwen3 badge reads its real GitHub/Kaggle launches instead of a static text.
 async function syncQwenTrainingState(){const el=document.getElementById('qwenTrainingState');if(!el)return;
- try{const data=await jfetch('/api/learning/lora/qwen-gpu/status');const run=data?.runs?.[0];
+ el.className='tag warn';
+ try{const data=await jfetch('/api/learning/lora/qwen-gpu/status');
+  if(data?.ok!==true||data.track!=='qwen3'||data.mode!=='gpu'||!Array.isArray(data.runs))throw Error('INVALID_STATUS');
+  const run=data.runs[0];
   if(!run){el.textContent='Non lancé';return;}
   const when=new Date(run.created_at).toLocaleString('fr-FR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
   el.textContent=run.status!=='completed'?'Envoi vers Kaggle en cours ('+when+')':run.conclusion==='success'?'Envoyé sur Kaggle le '+when+' · résultat GPU à vérifier':'Dernier envoi échoué ('+when+')';
   el.className='tag '+(run.conclusion==='success'?'good':'warn');
- }catch{el.textContent='État Qwen3 indisponible';}}
+ }catch(e){el.textContent=e?.message==='GITHUB_DISPATCH_TOKEN_NOT_CONFIGURED'
+   ?'Suivi Qwen3 indisponible, accès GitHub non configuré sur le serveur.'
+   :'État Qwen3 indisponible';}}
 function syncTrainingGlance(){qsa('#trainingGlance [data-mirror]').forEach(el=>{const src=document.getElementById(el.dataset.mirror);if(src)el.textContent=src.textContent.trim()||'…';});}
 const titles={overview:['Vue d’ensemble','Ce qui fonctionne maintenant.'],chat:['Conversation','Parler avec MEL.'],skills:['Compétences','Ce que MEL sait faire. Un voyant vert ne prouve pas que l’action a été faite.'],roadmap:['Feuille de route','Ce qui est terminé, en cours, et encore à faire.'],multi:['IA & Développement','Réunion multi-IA et travaux persistants dans une seule surface.'],memory:['Mémoire','Ce que MEL retient, et comment l’emporter ailleurs.'],computer:['Ordinateur','L’écran et les actions autorisées sur cet ordinateur.'],terminal:['MINI & téléphone','Le boîtier MEL et le téléphone.'],lora:['Entraînement','Le style de MEL, entraîné sans payer de carte graphique.'],connections:['Connexions','Le mail, l’agenda et les fichiers que MEL peut lire.'],diagnostics:['Diagnostic','Vérifier les pièces essentielles avant une mise à jour.']};
 const legacyPanelAliases={work:{panel:'multi',mode:'development'}};
@@ -2066,42 +2071,63 @@ function connectionApi(provider,action){return '/api/gen2/connections/'+encodeUR
 function connectorStatus(data,id){return data?.connectors?.[id]||null}
 function renderOAuthConnection(provider,data){
   const app=qs('#connAppGoogle');if(app)app.textContent='Application Google : '+(data?.app_configured?'configurée':'à configurer');
-  const providerButtons=[];
-  providerButtons.filter(Boolean).forEach(btn=>{btn.disabled=!data?.app_configured;btn.title=data?.app_configured?'Ouvrir le consentement OAuth':'Configurer d’abord l’application OAuth ci-dessous'});
   for(const [id,ui] of Object.entries(connectionUiMap)){
     if(ui.provider!==provider)continue;
     const st=connectorStatus(data,id);
     if(st?.authorized&&st?.refreshable){
       setConnectionBadge(ui.state,'CONNECTÉ DURABLEMENT','good');
-    const note=id==='gmail'?null:qs(ui.note);if(note)note.textContent='Refresh token chiffré présent : MEL peut renouveler la session automatiquement.';
+    const note=qs(ui.note);if(note)note.textContent='Refresh token chiffré présent : MEL peut renouveler la session automatiquement.';
     }else if(st?.reconnect_required){
       setConnectionBadge(ui.state,'RECONNEXION REQUISE','warn');
-      const note=id==='gmail'?null:qs(ui.note);if(note)note.textContent='Ancien jeton OAuth illisible : enregistre l’application Google si nécessaire puis clique sur Se connecter pour créer un nouveau consentement.';
+      const note=qs(ui.note);if(note)note.textContent='Ancien jeton OAuth illisible : enregistre l’application Google si nécessaire puis clique sur Se connecter pour créer un nouveau consentement.';
     }else if(st?.authorized){
       setConnectionBadge(ui.state,'CONNECTÉ','warn');
-      const note=id==='gmail'?null:qs(ui.note);if(note)note.textContent='Token présent mais pas de refresh token : une reconnexion pourra être nécessaire.';
+      const note=qs(ui.note);if(note)note.textContent='Token présent mais pas de refresh token : une reconnexion pourra être nécessaire.';
     }else if(!data?.app_configured){
       setConnectionBadge(ui.state,'APP À CONFIGURER','warn');
       const details=qs('#googleAppConfig');if(details)details.open=true;
-      const note=id==='gmail'?null:qs(ui.note);if(note)note.textContent='Renseigne le Client ID et le Client Secret Google ci-dessous, enregistre-les, puis lance la connexion.';
+      const note=qs(ui.note);if(note)note.textContent='Google doit être reconfiguré, mais les autres connexions restent indépendantes. Renseigne les paramètres de l’application ci-dessous.';
     }else{
       setConnectionBadge(ui.state,'NON CONNECTÉ','neutral');
+      const note=qs(ui.note);if(note)note.textContent='Ouvre le consentement Google pour relier ce compte.';
     }
   }
 }
+let connectionRefresh=0;
 async function loadConnections(){
+  const generation=++connectionRefresh;
   const providers=['google','pipedream'];
   const results=await Promise.allSettled(providers.map(p=>jfetch(connectionApi(p,'status'))));
-  const data={};providers.forEach((p,i)=>{if(results[i].status==='fulfilled')data[p]=results[i].value});
+  const data={};
+  providers.forEach((p,i)=>{
+    const row=results[i].value;
+    if(row?.ok===true&&row.provider===p&&typeof row[p==='google'?'app_configured':'configured']==='boolean')data[p]=row;
+  });
+  if(generation!==connectionRefresh)return data;
   if(data.google)renderOAuthConnection('google',data.google);
   else{
-    setConnectionBadge('#connStateGmail','À RECONFIGURER','warn');
-    const app=qs('#connAppGoogle');if(app)app.textContent='Application Google : configuration requise';
-    const note=qs('#connNoteGmail');if(note)note.textContent='Google doit être reconfiguré, mais les autres connexions restent indépendantes. La lecture Gmail passe par le compte Pipedream gmail.';
-    const details=qs('#googleAppConfig');if(details)details.open=true;
+    const vault=String(results[0].reason?.message||'').startsWith('OAUTH_VAULT_');
+    setConnectionBadge('#connStateGmail',vault?'COFFRE INDISPONIBLE':'ÉTAT INDISPONIBLE','warn');
+    const app=qs('#connAppGoogle');if(app)app.textContent=vault?'Accès Google suspendu, coffre du serveur indisponible.':'Vérification de Google indisponible.';
+    const note=qs('#connNoteGmail');if(note)note.textContent=vault
+      ?'La configuration du coffre doit être rétablie sur le serveur. Conserve les identifiants existants.'
+      :'Réessaie la vérification plus tard. Les autres connexions restent indépendantes.';
   }
   setConnectionBadge('#connStateYahoo','PIPEDREAM À VÉRIFIER','warn');
   const pd=data.pipedream;
+  const yahooNote=qs('#connNoteYahoo');if(yahooNote)yahooNote.textContent='État de la liaison IMAP à vérifier.';
+  const primaryState=qs('#pipedreamPrimaryState');
+  if(primaryState)primaryState.textContent=pd?.configured?'Vérification des comptes Microsoft…':pd?'Projet à configurer.':'Statut Microsoft indisponible.';
+  const pdNote=qs('#connNotePipedream');if(pdNote&&!pd?.configured)pdNote.textContent=pd?'Configure le projet pour relier les comptes.':'État du projet indisponible. Réessaie plus tard.';
+  qsa('[data-pd-connect]').forEach(button=>{
+    if(!button.dataset.initialLabel)button.dataset.initialLabel=button.textContent;
+    if(button.dataset.pdConnected==='1'){
+      button.textContent=button.dataset.initialLabel;
+      button.classList.remove('primary');
+    }
+    button.dataset.pdConnected='0';
+  });
+  let confirmedApps=new Set();
   if(pd?.configured){
     setConnectionBadge('#connStatePipedream','CONFIGURÉ · NON TESTÉ','warn');
     if(qs('#pipedreamProjectId'))qs('#pipedreamProjectId').value=pd.project_id||'';
@@ -2109,12 +2135,15 @@ async function loadConnections(){
     if(qs('#pipedreamClientSecret'))qs('#pipedreamClientSecret').value='';
     if(qs('#pipedreamEnvironment'))qs('#pipedreamEnvironment').value=pd.environment||'development';
     const note=qs('#connNotePipedream');if(note)note.textContent='Projet '+(pd.project_id||'Pipedream')+' enregistré. Client ID et secret restent uniquement dans le vault chiffré.';
-  }else setConnectionBadge('#connStatePipedream','NON CONFIGURÉ','neutral');
+  }else setConnectionBadge('#connStatePipedream',pd?'NON CONFIGURÉ':'ÉTAT INDISPONIBLE',pd?'neutral':'warn');
   if(pd?.configured){
     try{
       const accountState=await jfetch(connectionApi('pipedream','accounts'));
-      const connected=new Set(accountState.connected_apps||[]);
-      if(accountState.environment_fallback_used===true){
+      if(generation!==connectionRefresh)return data;
+      if(accountState?.ok!==true||accountState.provider!=='pipedream'||!Array.isArray(accountState.connected_apps))throw Error('Statut des comptes non confirmé');
+      const connected=new Set(accountState.account_status_degraded===true?[]:accountState.connected_apps);
+      confirmedApps=connected;
+      if(accountState.environment_fallback_used===true&&accountState.account_status_degraded!==true){
         setConnectionBadge('#connStatePipedream','CONNECTÉ · DEVELOPMENT','good');
         const note=qs('#connNotePipedream');if(note)note.textContent='Pipedream est opérationnel en Development. Production n’est pas disponible pour ce projet/plan.';
         const envSelect=qs('#pipedreamEnvironment');if(envSelect)envSelect.value='development';
@@ -2143,29 +2172,29 @@ async function loadConnections(){
       const primary=['microsoft_outlook','microsoft_onedrive'];
       const count=primary.filter(app=>connected.has(app)).length;
       const state=qs('#pipedreamPrimaryState');
-      if(state)state.textContent='Microsoft : '+count+'/'+primary.length+' connecté'+(count>1?'s':'')+'.';
-      if(connected.has('gmail')){
+      if(state&&!accountState.account_status_degraded)state.textContent='Microsoft : '+count+'/'+primary.length+' connecté'+(count>1?'s':'')+'.';
+      if(connected.has('gmail')&&data.google?.connectors?.gmail?.authorized!==true){
         setConnectionBadge('#connStateGmail','CONNECTÉ · PIPEDREAM','good');
         const gmailNote=qs('#connNoteGmail');if(gmailNote)gmailNote.textContent='Le compte Pipedream gmail est relié. Ce n’est pas encore une lecture de la boîte.';
       }
       if(connected.has('imap')){
-        setConnectionBadge('#connStateYahoo','DONE_VERIFIED · PIPEDREAM IMAP','good');
-        const yn=qs('#connNoteYahoo');if(yn)yn.textContent='Yahoo/Ymail est connecté via le pont IMAP géré par Pipedream.';
+        setConnectionBadge('#connStateYahoo','COMPTE RELIÉ · IMAP','neutral');
+        const yn=qs('#connNoteYahoo');if(yn)yn.textContent='Le compte IMAP est relié. La lecture des messages reste à vérifier.';
       }
     }catch(e){
-      const state=qs('#pipedreamPrimaryState');if(state)state.textContent='Statut Microsoft indisponible : '+e.message;
+      if(generation!==connectionRefresh)return data;
+      const state=qs('#pipedreamPrimaryState');if(state)state.textContent='Statut Microsoft indisponible. Réessaie la vérification.';
     }
   }
   const params=new URLSearchParams(location.search),oauth=params.get('oauth'),connector=params.get('connector'),pdReturn=params.get('pd'),pdApp=params.get('app'),banner=qs('#connectionBanner');
-  if(banner&&oauth){
+  if(banner&&(oauth||pdReturn)){
+    // Redirect parameters describe a return, never proof of a connection.
+    const confirmed=oauth
+      ?oauth==='connected'&&connector==='gmail'&&data.google?.connectors?.gmail?.authorized===true
+      :pdReturn==='connected'&&confirmedApps.has(pdApp);
     banner.hidden=false;
-    banner.className='connection-banner '+(oauth==='connected'?'good':'bad');
-    banner.textContent=oauth==='connected'?'Connexion réussie : '+(connector||'service')+'. Vérification du statut en cours.':'Connexion refusée ou interrompue : '+(connector||'service')+'.';
-  }else if(banner&&pdReturn){
-    banner.hidden=false;
-    banner.className='connection-banner '+(pdReturn==='connected'?'good':'bad');
-    const labels={microsoft_outlook:'Outlook / MSN',microsoft_onedrive:'OneDrive',imap:'Yahoo/Ymail via IMAP',lemlist:'Lemlist',gmail:'Gmail',google_drive:'Google Drive',google_calendar:'Google Calendar',google_tasks:'Google Tasks',dropbox:'Dropbox'};
-    banner.textContent=pdReturn==='connected'?'Connexion Pipedream réussie : '+(labels[pdApp]||pdApp||'service')+'.':'Connexion Pipedream interrompue : '+(labels[pdApp]||pdApp||'service')+'.';
+    banner.className='connection-banner '+(confirmed?'good':'warn');
+    banner.textContent=confirmed?'Compte relié. Utilise le test pour vérifier l’accès.':'Connexion non confirmée. Vérifie le statut du service.';
   }
   return data;
 }
@@ -2183,7 +2212,8 @@ async function beginConnection(provider,connector,button){
 async function testConnection(provider,connector,button){
   const original=button.textContent;button.disabled=true;button.textContent='Test…';
   try{
-    await jfetch(connectionApi(provider,'test'),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({connector_id:connector})});
+    const receipt=await jfetch(connectionApi(provider,'test'),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({connector_id:connector})});
+    if(receipt?.ok!==true||receipt.provider!==provider||receipt.connector_id!==connector||receipt.live_probe!==true)throw Error('Le service n’a pas confirmé le test');
     const ui=connectionUiMap[connector];if(ui)setConnectionBadge(ui.state,'TEST RÉEL OK','good');
     // The Gmail test reads the mailbox profile through the Gmail API: access is
     // proven, message reading is not; the note must not contradict the badge.
@@ -2226,6 +2256,7 @@ async function testPipedream(){
   const btn=qs('#pipedreamTest');if(!btn)return;const original=btn.textContent;btn.disabled=true;btn.textContent='Test…';
   try{
     const d=await jfetch(connectionApi('pipedream','test'),{method:'POST',headers:{'content-type':'application/json'},body:'{}'});
+    if(d?.ok!==true||d.provider!=='pipedream'||d.authenticated!==true||!['microsoft_outlook','microsoft_onedrive'].every(app=>d.apps?.[app]?.reachable===true))throw Error('Le projet n’a pas confirmé le test');
     setConnectionBadge('#connStatePipedream',d.environment_fallback_used?'TEST OK · DEVELOPMENT':'TEST RÉEL OK','good');
     const apps=Object.entries(d.apps||{}).map(([name,row])=>name+' ('+(row.component_count??0)+' outils)').join(' · ');
     if(qs('#pipedreamAppsState'))qs('#pipedreamAppsState').textContent='Projet Pipedream authentifié en '+String(d.environment||'development')+(d.environment_fallback_used?' (bascule automatique depuis Production)':'')+(apps?' · '+apps:'')+'.';

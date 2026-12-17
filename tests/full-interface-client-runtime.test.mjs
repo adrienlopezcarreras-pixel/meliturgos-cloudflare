@@ -145,7 +145,9 @@ test('full interface exposes encrypted Pipedream Connect bridge and roadmap app 
   assert.match(html, /connectionApi\('pipedream','link'\)/);
   assert.match(html, /window\.location\.href=d\.connect_link_url/);
   assert.match(html, /Microsoft : /);
-  assert.match(html, /DONE_VERIFIED · PIPEDREAM IMAP/);
+  assert.match(html, /COMPTE RELIÉ · IMAP/);
+  assert.match(html, /La lecture des messages reste à vérifier/);
+  assert.doesNotMatch(html, /DONE_VERIFIED · PIPEDREAM IMAP/);
 });
 
 test('LoRA interface no longer exposes the retired Collector workflow and keeps live training/checkpoint state only', async () => {
