@@ -60,6 +60,12 @@ test('only a receipt bound to the deployed revision and its own durable event ce
   assert.equal(proof.external_acceptance_verified,false);
   const observed=await f.truth();
   assert.equal(observed.truth,'VERIFIED_LIVE');assert.equal(observed.proofs[0].deployed_sha,sha);
+  assert.equal(observed.proofs[0].job_id,'evolution-check');
+  assert.notEqual(observed.proofs[0].job_id,'mel-autonomy-roadmap-proof-mel-evol-03-e1796999434456-14');
+  assert.equal(observed.proofs[0].proof_scope,'SOFTWARE_RUNTIME_RECERTIFICATION');
+  assert.equal(observed.proofs[0].external_acceptance_verified,false);
+  assert.equal((await f.truth({deployedSha:''})).truth,'UNPROVEN');
+  assert.equal((await f.truth({deployedSha:'invalid'})).truth,'UNPROVEN');
   assert.equal((await f.truth({deployedSha:other})).truth,'UNPROVEN');
   assert.notEqual((await f.truth({now:Date.now()+ROADMAP_TRUTH_WINDOW_MS+1})).truth,'VERIFIED_LIVE');
   await f.DB.prepare("UPDATE audit_logs SET details_json=json_set(details_json,'$.event_id',?) WHERE id=?").bind(crypto.randomUUID(),proof.audit_id).run();
