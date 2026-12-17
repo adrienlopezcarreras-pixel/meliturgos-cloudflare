@@ -54,6 +54,14 @@ async function operationalWorkNodes(bus, text, id, context) {
       throw Object.assign(new Error('MEL_OPERATIONAL_PLAN_REQUIRES_REAL_SAFE_TOOL'), { code:'MEL_OPERATIONAL_PLAN_REQUIRES_REAL_SAFE_TOOL' });
     }
   }
+  // Validate executable nodes too: a safe plan must not conceal a different tool.
+  for (const node of generated.nodes) {
+    if (node.kind !== 'TASK') continue;
+    const capability = String(node.payload?.capability || '');
+    if (!generated.plan.steps.some(step => step.capability === capability)) {
+      throw Object.assign(new Error('MEL_OPERATIONAL_PLAN_NODE_MISMATCH'), { code:'MEL_OPERATIONAL_PLAN_NODE_MISMATCH' });
+    }
+  }
   return generated.nodes;
 }
 
