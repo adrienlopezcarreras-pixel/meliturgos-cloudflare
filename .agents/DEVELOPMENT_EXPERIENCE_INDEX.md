@@ -202,6 +202,7 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 - `claude-heartbeat-list-must-stay-light-20261025` — une liste lue à chaque tick ne charge pas les gros JSON des missions terminées.
 - `claude-lease-must-outlive-the-work-20261025` — un bail court est renouvelé tant que son tick vit ; l'écriture finale se réapplique si l'approbation tient.
 - `claude-hidden-cap-must-not-override-setting-20261025` — aucun plafond interne ne contredit un réglage affiché.
+- `codex-verify-visible-panel-navigation-20261217` — vérifier le panneau affiché au clavier, les observations appariées et la stabilité de la révision pendant la recette.
 - `claude-shared-candidate-follows-main-20261025` — la candidate partagée suit main en fast-forward.
 - `claude-origin-is-not-target-roadmap-20261025` — l'item d'origine d'une mission n'est pas l'item qu'elle réalise.
 - `claude-zero-cost-proof-checked-against-invoice-20261025` — une preuve de gratuité se confronte à la facture ; seule une limite mesurée garantit zéro dépense.

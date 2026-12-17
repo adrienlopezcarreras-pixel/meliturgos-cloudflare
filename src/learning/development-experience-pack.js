@@ -1387,6 +1387,28 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792915200000
   },
   {
+    "id": "codex-verify-visible-panel-navigation-20261217",
+    "source": "codex",
+    "domain": "accessibility",
+    "task": "Contrôler la navigation clavier en mode complet sur bureau et sur téléphone.",
+    "input": "Le panneau demandé peut se trouver dans un menu secondaire et une page déjà active peut rester visible.",
+    "before": "Un sélecteur facultatif absent laissait le contrôle examiner le panneau précédent. La synthèse pouvait citer deux tailles sans les mêmes parcours.",
+    "after": "Ouvrir au clavier, vérifier la cible active, le retour du focus, les onglets et la géométrie. Exiger les mêmes parcours sur les deux écrans et une identité déployée constante. Conserver les actions sensibles au statut bloqué.",
+    "rationale": "Seul le panneau atteint fournit une observation pertinente. Une réponse de la page ou une inspection sans action ne suffit pas à valider une opération.",
+    "tests": [
+      "tests/ui-release-browser.test.mjs",
+      "tests/ui-audit-controls.test.mjs"
+    ],
+    "tags": [
+      "accessibility",
+      "keyboard",
+      "release"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797523199744
+  },
+  {
     "id": "claude-shared-candidate-follows-main-20261025",
     "source": "claude",
     "domain": "release",
