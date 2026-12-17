@@ -250,14 +250,14 @@ export function createToolLeakFilter({ holdLimit = 4000, preserveToolExamples = 
  * `archive(fullText, meta)` est appelé une fois la réponse terminée (ou
  * interrompue avec du texte partiel) ; il doit renvoyer true si l'archivage a réussi.
  */
-export function streamChatResponse({ env, messages, archive = async () => false, model = null, localFallback = null, modelOrder = null, preferredModel = null, verifyCompletedText = null, preserveToolExamples = false, preferLocalBrain = false } = {}) {
+export function streamChatResponse({ env, messages, archive = async () => false, model = null, localFallback = null, modelOrder = null, preferredModel = null, verifyCompletedText = null, preserveToolExamples = false, preferLocalBrain = false, localOnly = false } = {}) {
   // A Professor-only preference must take precedence over the global chat model
   // without affecting ordinary Normal chat or disabling bounded fallbacks.
   const preferred = String(preferredModel || '').trim();
   const roleCandidates = preferred
     ? streamModelCandidates(messages, env, modelOrder, { ignoreConfiguredModel: true })
     : null;
-  const candidates = model ? [model] : preferred
+  const candidates = localOnly ? [] : model ? [model] : preferred
     ? (roleCandidates.includes(preferred)
       ? [preferred, ...roleCandidates.filter(id => id !== preferred)]
       : roleCandidates)
@@ -267,11 +267,12 @@ export function streamChatResponse({ env, messages, archive = async () => false,
   const gated = typeof verifyCompletedText === 'function';
   const maxTokens = streamOutputTokens(env);
   let fullText = '';
-  let usedModel = candidates[0];
+  const initialModel = localOnly || preferLocalBrain === true ? 'pc-local' : candidates[0];
+  let usedModel = localOnly ? initialModel : candidates[0];
   const body = new ReadableStream({
     async start(controller) {
       const send = event => controller.enqueue(encoder.encode(JSON.stringify(event) + '\n'));
-      send({ type: 'start', model: preferLocalBrain === true ? 'pc-local' : usedModel });
+      send({ type: 'start', model: initialModel });
       let finishReason = null;
       let lastError = null;
       // Why each skipped model failed, kept with the reply so a slow answer
@@ -282,19 +283,30 @@ export function streamChatResponse({ env, messages, archive = async () => false,
         if (localAsked || typeof localFallback !== 'function' || fullText.trim()) return;
         localAsked = true;
         finishReason = null;
-        send({ type: 'model', model: 'pc-local', fallback_from: usedModel, reason });
-        const local = await localFallback(messages).catch(error => ({ ok: false, code: String(error?.message || 'LOCAL_FAILED') }));
-        if (local?.ok && String(local.text || '').trim()) {
+        if (!localOnly) send({ type: 'model', model: 'pc-local', fallback_from: usedModel, reason });
+        let local;
+        try {
+          local = await localFallback(withNoToolsNote(messages, { preserveToolExamples }));
+        } catch (error) {
+          lastError ||= String(error?.code || error?.message || 'LOCAL_FAILED').slice(0,120);
+          return;
+        }
+        const filter = createToolLeakFilter({ preserveToolExamples });
+        const safe = local?.ok && typeof local.text === 'string' ? filter.push(local.text) + filter.flush() : '';
+        if (safe.trim()) {
           usedModel = local.model || 'pc-local';
-          fullText = String(local.text);
+          fullText = safe;
           if (!gated) send({ type: 'delta', text: fullText });
-        } else lastError = lastError || local?.code || 'LOCAL_FAILED';
+        } else lastError ||= local?.code || (local?.ok ? 'LOCAL_MODEL_EMPTY' : 'LOCAL_FAILED');
       };
       try {
         // The PC model is the brain when the Companion is ready. Asking the
         // cloud list first spent the 20s start budget on gpt-oss and abandoned
         // the local answer before it could be shown.
-        if (preferLocalBrain === true) {
+        if (localOnly) {
+          if (typeof localFallback !== 'function') throw new Error('LOCAL_COMPUTE_DISABLED');
+          await takeLocal('LOCAL_BRAIN');
+        } else if (preferLocalBrain === true) {
           await takeLocal('LOCAL_BRAIN');
           if (!fullText.trim()) {
             fallbacks.push({ model: 'pc-local', reason: lastError || 'LOCAL_FAILED' });
@@ -349,7 +361,7 @@ export function streamChatResponse({ env, messages, archive = async () => false,
         // Aucun modèle cloud n'a pu répondre (quota, panne, délai) : le modèle local
         // du PC d'Adrien prend le relais si le Companion est en ligne et autorisé.
         // Une tentative déjà faite (cerveau local d'abord) n'est pas rejouée.
-        if (!fullText.trim()) await takeLocal(lastError || 'CLOUD_UNAVAILABLE');
+        if (!localOnly && !fullText.trim()) await takeLocal(lastError || 'CLOUD_UNAVAILABLE');
         if (!fullText.trim()) throw Object.assign(new Error(lastError || 'EMPTY_MODEL_RESPONSE'), { code: lastError || 'EMPTY_MODEL_RESPONSE' });
         if (gated) {
           const safeText = String(await verifyCompletedText(fullText) || '').trim();
@@ -376,7 +388,7 @@ export function streamChatResponse({ env, messages, archive = async () => false,
     headers: {
       'content-type': 'application/x-ndjson; charset=utf-8',
       'cache-control': 'no-store',
-      'x-mel-stream-model': candidates[0],
+      'x-mel-stream-model': initialModel,
     },
   });
 }
