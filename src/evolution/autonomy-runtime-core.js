@@ -321,7 +321,7 @@ export async function persistImplementationDiagnostic(repository, jobId, diagnos
 async function requeueStaleTeacherApproval(repository, jobId, diagnosticCode, staleError = null, { attemptId } = {}) {
   const latest = await repository.get(jobId);
   if (!latest) return null;
-  if (attemptId !== undefined && latest.result_json?.bridge_preparation_attempt?.attempt_id !== attemptId) return latest;
+  if (latest.result_json?.bridge_preparation_attempt?.attempt_id !== attemptId) return latest;
   const bridge = latest?.result_json?.teacher_bridge;
   if (String(latest.status || '').toUpperCase() !== 'TEACHER_APPROVED' || bridge?.status !== 'ANSWERED') {
     return latest;
@@ -450,7 +450,7 @@ export async function persistBridgePreparationDiagnostic(repository, jobId, diag
   // A late Mentor result must not release a newer claim, alter its failure
   // budget, or invalidate the newly approved context. CAS alone is insufficient
   // when this routine first reads the row after another worker has taken over.
-  if (attemptId !== undefined && latest.result_json?.bridge_preparation_attempt?.attempt_id !== attemptId) return latest;
+  if (latest.result_json?.bridge_preparation_attempt?.attempt_id !== attemptId) return latest;
   const result = latest.result_json && typeof latest.result_json === 'object' ? { ...latest.result_json } : {};
   const failures = Array.isArray(diagnostic?.failures)
     ? diagnostic.failures.slice(0, 8).map((row) => ({
@@ -1527,7 +1527,10 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
         code: safeDiagnosticCode(error),
       };
       if (STALE_TEACHER_APPROVAL_CODES.has(implementation.code)) {
-        job = await requeueStaleTeacherApproval(jobRepository, job.id, implementation.code, error);
+        // Invalidate only the attempt that was present at inspection time.
+        job = await requeueStaleTeacherApproval(jobRepository, job.id, implementation.code, error, {
+          attemptId: job.result_json?.bridge_preparation_attempt?.attempt_id,
+        });
       } else {
         await persistImplementationDiagnostic(jobRepository, job.id, implementation);
         job = await jobRepository.get(job.id);
@@ -1610,7 +1613,8 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
         }
       }
     }
-    const hold = attempt && !attempt.claimed ? bridgePreparationHold(attempt) : null;
+    const hold = implementation?.status === 'READY' && job?.status === 'TEACHER_APPROVED'
+      ? bridgePreparationHold(attempt) : null;
     if (hold?.code === 'BRIDGE_PREPARATION_KILLED') {
       bridgePreparation = { status: 'NOT_READY', code: 'BRIDGE_PREPARATION_KILLED', failures: [] };
     } else if (hold?.code === 'BRIDGE_PREPARATION_IN_PROGRESS') {

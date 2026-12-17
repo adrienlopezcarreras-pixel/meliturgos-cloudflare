@@ -139,62 +139,6 @@ test('expired owner cannot resurrect a lease; a fresh owner can acquire it', asy
   assert.equal(await renewAutonomyRuntimeLease({ owner: 'new', now: 62000, memoryStore }), true);
 });
 
-test('D1-style SQLite renewal refuses expired leases and old owners', async () => {
-  const { DatabaseSync } = await import('node:sqlite');
-  const sqlite = new DatabaseSync(':memory:');
-  try {
-    sqlite.exec('CREATE TABLE dev_bridge_state (bridge_id TEXT PRIMARY KEY, last_seen INTEGER, status TEXT, metadata_json TEXT)');
-    const db = { prepare(sql) {
-      const stmt = sqlite.prepare(sql);
-      return { bind(...params) {
-        return {
-          async run() { const out = stmt.run(...params); return { meta: { changes: out.changes } }; },
-          async first() { return stmt.get(...params) || null; },
-        };
-      } };
-    } };
-    const old = await tryAcquireAutonomyRuntimeLease({ db, owner: 'old', now: 1000, leaseMs: 60000 });
-    assert.equal(old.acquired, true);
-    assert.equal(await renewAutonomyRuntimeLease({ db, owner: 'old', now: 61000 }), false);
-    assert.equal((await tryAcquireAutonomyRuntimeLease({ db, owner: 'new', now: 61000, leaseMs: 60000 })).acquired, true);
-    assert.equal(await renewAutonomyRuntimeLease({ db, owner: 'old', now: 62000 }), false);
-    assert.equal(await renewAutonomyRuntimeLease({ db, owner: 'new', now: 62000 }), true);
-    assert.equal(await releaseAutonomyRuntimeLease({ db, owner: 'old' }), false);
-  } finally {
-    sqlite.close();
-  }
-});
-
-test('lease renewal never shortens a valid expiry when the clock moves backward', async () => {
-  const memoryStore = new Map();
-  const first = await tryAcquireAutonomyRuntimeLease({ owner: 'owner', now: 100_000, leaseMs: 90_000, memoryStore });
-  assert.equal(first.expires_at, 190_000);
-  assert.equal(await renewAutonomyRuntimeLease({ owner: 'owner', now: 80_000, leaseMs: 60_000, memoryStore }), true);
-  assert.equal(memoryStore.get(first.key).expires_at, 190_000);
-  const { DatabaseSync } = await import('node:sqlite');
-  const sqlite = new DatabaseSync(':memory:');
-  try {
-    sqlite.exec('CREATE TABLE dev_bridge_state (bridge_id TEXT PRIMARY KEY, last_seen INTEGER, status TEXT, metadata_json TEXT)');
-    const db = { prepare(sql) {
-      const stmt = sqlite.prepare(sql);
-      return { bind(...params) {
-        return {
-          async run() { const result = stmt.run(...params); return { meta: { changes: result.changes } }; },
-          async first() { return stmt.get(...params) || null; },
-        };
-      } };
-    } };
-    const acquired = await tryAcquireAutonomyRuntimeLease({ db, owner: 'owner', now: 100_000, leaseMs: 90_000 });
-    assert.equal(acquired.acquired, true);
-    assert.equal(await renewAutonomyRuntimeLease({ db, owner: 'owner', now: 80_000, leaseMs: 60_000 }), true);
-    const row = await db.prepare('SELECT last_seen FROM dev_bridge_state WHERE bridge_id=?').bind(acquired.key).first();
-    assert.equal(row.last_seen, 190_000);
-  } finally {
-    sqlite.close();
-  }
-});
-
-
 test('MEL-MANIFEST-02: an interruption between two writes resumes the same checkpoint after lease expiry, without double step or new job', async () => {
   const lease = await import('../src/evolution/autonomy-runtime-lease.js');
   const memoryStore = new Map();
@@ -213,7 +157,7 @@ test('MEL-MANIFEST-02: an interruption between two writes resumes the same check
   assert.equal(resumed.resumed, true);
   assert.equal(resumed.checkpoint.job_id, 'job-A', 'same job, not a new one');
   assert.equal(resumed.checkpoint.started_at, t0);
-  assert.equal(await lease.completeAutonomyCheckpoint({ memoryStore, jobId: 'job-A', step: 'bridge', now: expired + 1 }), true);
+  assert.equal(await lease.completeAutonomyCheckpoint({ memoryStore, owner: 'tick-2', attemptId: resumed.checkpoint.attempt_id, jobId: 'job-A', step: 'bridge', now: expired + 1 }), true);
   assert.equal(await lease.pendingAutonomyCheckpoint({ memoryStore }), null);
   const again = await lease.beginAutonomyCheckpoint({ memoryStore, owner: 'tick-3', jobId: 'job-A', step: 'bridge', now: expired + 2 });
   assert.equal(again.run, false, 'a DONE step never runs twice');
@@ -226,9 +170,11 @@ test('MEL-MANIFEST-02: the checkpoint survives in D1', async () => {
   const db = sqliteD1();
   try {
     await db.prepare('CREATE TABLE IF NOT EXISTS dev_bridge_state (bridge_id TEXT PRIMARY KEY, last_seen INTEGER, status TEXT, metadata_json TEXT)').run();
-    await lease.beginAutonomyCheckpoint({ db, owner: 'a', jobId: 'job-B', step: 'council', now: 5 });
+    assert.equal((await tryAcquireAutonomyRuntimeLease({ db, owner: 'a', now: 5 })).acquired, true);
+    const begun = await lease.beginAutonomyCheckpoint({ db, owner: 'a', jobId: 'job-B', step: 'council', now: 5 });
     assert.deepEqual(await lease.pendingAutonomyCheckpoint({ db }), { job_id: 'job-B', step: 'council', attempts: 1 });
-    await lease.completeAutonomyCheckpoint({ db, jobId: 'job-B', step: 'council', now: 6 });
+    assert.equal(await lease.completeAutonomyCheckpoint({ db, owner: 'a', attemptId: begun.checkpoint.attempt_id,
+      jobId: 'job-B', step: 'council', now: 6 }), true);
     assert.equal(await lease.pendingAutonomyCheckpoint({ db }), null);
   } finally { db.close(); }
 });

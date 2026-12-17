@@ -38,8 +38,11 @@ test('an attempt that finishes clears its marker, even with an unchanged diagnos
   const diagnostic = { status: 'NOT_READY', code: 'MENTOR_NO_VALID_CODE_PROPOSAL', failures: [] };
   const r = repo({ id: 'j', status: 'TEACHER_APPROVED', result_json: {} });
   await persistBridgePreparationDiagnostic(r, 'j', diagnostic);
-  await markBridgePreparationAttempt(r, 'j', { now: 5 });
+  const claimed = await markBridgePreparationAttempt(r, 'j', { now: 5 });
+  const attemptId = claimed.job.result_json.bridge_preparation_attempt.attempt_id;
   await persistBridgePreparationDiagnostic(r, 'j', diagnostic);
+  assert.equal(r.row.result_json.bridge_preparation_attempt?.attempt_id, attemptId, 'missing claim cannot finish a live attempt');
+  await persistBridgePreparationDiagnostic(r, 'j', diagnostic, { attemptId });
   assert.equal(r.row.result_json.bridge_preparation_attempt, undefined);
   const again = await markBridgePreparationAttempt(r, 'j', { now: 5 + 10 * BRIDGE_ATTEMPT_KILLED_AFTER_MS });
   assert.equal(again.killed, 0);
