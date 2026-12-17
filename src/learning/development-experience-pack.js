@@ -1599,6 +1599,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792800000000
   },
   {
+    "id": "codex-rollback-initial-propagation-20261217",
+    "source": "codex",
+    "domain": "release",
+    "task": "Confirmer la restauration d’un Worker avant de finaliser le marqueur de pause.",
+    "input": "Le contrôle partagé est déjà en pause alors que le code servi et la version de déploiement peuvent transitoirement diverger.",
+    "before": "La finalisation pouvait échouer dès la première observation et masquer la famille de l’erreur.",
+    "after": "Borner l’attente aux lectures initiales avant tout accès à la base. Vérifier la version restaurée et le code servi avant lecture, avant mise à jour et après relecture. Ne rejouer ni mutation ni conflit.",
+    "rationale": "La pause partagée ne prouve pas l’identité du code. Une perte de preuve après confirmation doit arrêter la procédure.",
+    "tests": [
+      "tests/finalize-paused-release-rollback.test.mjs",
+      "tests/production-sha-provenance.test.mjs"
+    ],
+    "tags": [
+      "release",
+      "rollback",
+      "proof",
+      "owner-stop"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797531004850
+  },
+  {
     "id": "codex-coalesce-overlapping-recovery-20261217",
     "source": "codex",
     "domain": "resilience",

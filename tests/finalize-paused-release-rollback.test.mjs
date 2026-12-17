@@ -65,3 +65,87 @@ test('CAS conflict, readback conflict, or post-write identity drift never return
   const f=fixture(opts);await assert.rejects(()=>finalizePausedReleaseRollback(f.args),/CAS_REFUSED|READBACK_CHANGED|IDENTITY_MISMATCH/);assert.equal(f.counts().writes,1);
  }
 });
+
+function propagation(responseAt){
+ const f=fixture();
+ let versions=0,identities=0;
+ const waits=[],access=[];
+ const args={...base,wait:async ms=>{waits.push(ms);access.push('wait');},fetchImpl:async(url,init)=>{
+   if(init.method==='POST'){
+     access.push(JSON.parse(init.body).sql.split(' ')[0]);
+     return f.args.fetchImpl(url,init);
+   }
+   assert.equal(init.method,'GET');
+   assert.equal(init.redirect,'error');
+   if(url.endsWith('/deployments')){
+     access.push('version');
+     assert.equal(init.headers.authorization,'Bearer '+base.readOnlyToken);
+     const override=responseAt('version',++versions);
+     return override instanceof Response?override:Response.json({success:true,result:{deployments:[{versions:[
+       {version_id:override??restoredVersion,percentage:100}
+     ]}]}});
+   }
+   access.push('sha');
+   assert.ok(url.endsWith('/api/teacher/launch-readiness'));
+   assert.equal(init.headers.authorization,undefined);
+   const answer=responseAt('sha',++identities);
+   return answer instanceof Response?answer:Response.json({proof_source:'internal-exact-sha-cache',ok:true,
+     status:'NO_GO',candidate_sha:answer??restoredSha});
+ }};
+ return {...f,args,access,waits};
+}
+test('first live observation can settle before any D1 read without relaxing the three independent proofs',async()=>{
+ const f=propagation((type,i)=>type==='sha'&&i<=2?failedSha:undefined);
+ const result=await finalizePausedReleaseRollback(f.args);
+ assert.equal(result.status,'PAUSED_ROLLBACK_FINALIZED');
+ const proof=['version','sha','sha','version'];
+ assert.deepEqual(f.access,[...proof,'wait',...proof,'SELECT',...proof,'UPDATE','SELECT',...proof]);
+ assert.deepEqual(f.waits,[2000]);
+ assert.equal(f.state().owner_stopped,true);
+ assert.equal(f.state().max_autonomy,false);
+ assert.equal(f.state().max2_release_reauthorization_required,true);
+});
+test('unavailable cache and changing observations recover only before a confirmed identity',async()=>{
+ const unavailable=propagation((type,i)=>type==='sha'&&i===1?Response.json({ok:false},{status:503}):undefined);
+ const changing=propagation((type,i)=>type==='sha'&&i===1?failedSha:undefined);
+ for(const f of [unavailable,changing]){
+  assert.equal((await finalizePausedReleaseRollback(f.args)).ok,true);
+  assert.deepEqual(f.waits,[2000]);
+  assert.equal(f.counts().writes,1);
+ }
+});
+test('a stale Worker cannot exhaust more than the propagation window or touch D1',async()=>{
+ const stale=propagation(type=>type==='sha'?failedSha:undefined);
+ await assert.rejects(finalizePausedReleaseRollback(stale.args),/PAUSED_ROLLBACK_IDENTITY_MISMATCH/);
+ assert.deepEqual(stale.waits,[2000,4000,8000]);
+ assert.equal(stale.counts().reads,0);assert.equal(stale.counts().writes,0);
+ const missing=propagation(type=>type==='sha'?Response.json({ok:false},{status:503}):undefined);
+ await assert.rejects(finalizePausedReleaseRollback(missing.args),/PAUSED_ROLLBACK_IDENTITY_UNAVAILABLE/);
+ assert.deepEqual(missing.waits,stale.waits);
+ assert.equal(missing.counts().reads,0);
+});
+test('reject unrecognized releases, versions and access failures immediately, without exposing a response body',async()=>{
+ for(const [type,answer,code] of [
+  ['sha','d'.repeat(40),'IDENTITY_MISMATCH'],
+  ['version',base.databaseId,'IDENTITY_MISMATCH'],
+  ['version',new Response('private failure',{status:403}),'CLOUDFLARE_ACCESS_DENIED'],
+  ['sha',new Response('private failure',{status:429}),'IDENTITY_RATE_LIMITED'],
+  ['version',Response.json({result:[]}), 'VERSION_NOT_STABLE'],
+ ]){
+  const f=propagation(t=>t===type?answer:undefined);
+  await assert.rejects(finalizePausedReleaseRollback(f.args),error=>{
+    assert.equal(error.message,'PAUSED_ROLLBACK_'+code);
+    return true;
+  });
+  assert.deepEqual(f.waits,[]);
+  assert.equal(f.counts().reads,0);assert.equal(f.counts().writes,0);
+ }
+});
+test('no retry after the first stable proof, including after a write',async()=>{
+ for(const driftAt of [3,5]){
+  const f=propagation((t,i)=>t==='sha'&&i>=driftAt?failedSha:undefined);
+  await assert.rejects(finalizePausedReleaseRollback(f.args),/PAUSED_ROLLBACK_IDENTITY_MISMATCH/);
+  assert.deepEqual(f.waits,[]);
+  assert.equal(f.counts().writes,driftAt===3?0:1);
+ }
+});
