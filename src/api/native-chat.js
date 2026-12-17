@@ -1,6 +1,7 @@
 import { isRoadmapStatusQuestion, roadmapChatStatus } from '../diagnostics/roadmap-chat.js';
 import { requireChatLora, chatLoraReceipt, isCensorshipRefusal } from '../learning/chat-lora-binding.js';
 import { requireActiveQwen3Lora, runQwen3LoraInference, qwen3LoraReceipt } from '../learning/qwen3-lora-inference.js';
+import { localChatRequired, localChatError, localChatJson } from './chat-local-policy.js';
 import { collectChatMedia } from './chat-media.js';
 import { inferChatMediaCapability } from './chat-media-intent.js';
 import {
@@ -1619,6 +1620,14 @@ export async function handleNativeChat(request, env, options = {}) {
   if (!text) return Response.json({ error: 'MESSAGE_REQUIRED', code: 'MESSAGE_REQUIRED' }, { status: 400 });
   if (text.length > 100000) return Response.json({ error: 'MESSAGE_TOO_LONG', code: 'MESSAGE_TOO_LONG', max_input_chars: 100000 }, { status: 413 });
 
+  const localRequired = !releaseSmoke && localChatRequired(env, body);
+  if (localRequired) {
+    // Drop both cloud bindings on the request copy before tools, memory,
+    // agent planning or model selection. Keep the shared worker untouched.
+    env = { ...env, AI:undefined, MEL_CLOUD_AI:undefined, MEL_INFERENCE:'LOCAL_ONLY' };
+    if (body.lora_mode === 'uncensored') return localChatError('LOCAL_ONLY_ADAPTER_UNAVAILABLE',409);
+    if (body.parallel === true) return localChatError('LOCAL_ONLY_PARALLEL_UNAVAILABLE',409);
+  }
   let requireLora = body.lora_mode === 'uncensored';
   const [requestedLora, requestedQwen3] = requireLora
     ? await Promise.all([activePromotedAdapter(env), activePromotedQwen3Adapter(env)])
@@ -2491,11 +2500,13 @@ export async function handleNativeChat(request, env, options = {}) {
   // actual receipt; ordinary conversation still requires inference.
   const hasBinding = typeof env?.AI?.run === 'function';
   const allowLocalBrain = body.use_companion_compute !== false && requireLora !== true;
-  const pcWithoutBinding = !hasBinding && body.stream === true && allowLocalBrain
+  const pcWithoutBinding = !hasBinding && (localRequired || body.stream === true) && allowLocalBrain
     && typeof env?.DB?.prepare === 'function' && toolResults.length === 0;
   if (!hasBinding && !pcWithoutBinding) {
     const receipt = deterministicToolReceipts(toolResults);
     if (!receipt) {
+      if (localRequired) return localChatError(!allowLocalBrain ? 'LOCAL_COMPUTE_DISABLED'
+        : !env?.DB?.prepare ? 'LOCAL_DB_UNAVAILABLE' : 'LOCAL_ONLY_TOOL_UNAVAILABLE');
       return Response.json({ ok:false, error:'AI_BINDING_MISSING', code:'AI_BINDING_MISSING' },
         { status:503, headers:{'cache-control':'no-store'} });
     }
@@ -2522,7 +2533,7 @@ export async function handleNativeChat(request, env, options = {}) {
     : await rememberExplicit(env, text);
   const [activeInferenceSettings, activeAdapter] = await Promise.all([
     activePromotedInferenceSettings(env),
-    requireLora ? Promise.resolve(requestedLora) : activePromotedAdapter(env),
+    localRequired ? null : requireLora ? Promise.resolve(requestedLora) : activePromotedAdapter(env),
   ]);
   const archiveRecallQuery = negativeFeedbackRecovery?.original_request || (conversationFocus.elliptical && conversationFocus.anchor ? conversationFocus.anchor : text);
   const shouldRecallArchive = String(capability?.id || '') !== 'autonomy.activity'
@@ -2653,7 +2664,7 @@ export async function handleNativeChat(request, env, options = {}) {
   // Professor Code uses the same NDJSON transport as Conversation, but its
   // model deltas are withheld until the completed response is evidence-checked.
   if (plainChatMayStream({
-    stream: body.stream === true,
+    stream: localRequired || body.stream === true,
     voice: voiceReply,
     releaseSmoke,
     parallel,
@@ -2664,11 +2675,9 @@ export async function handleNativeChat(request, env, options = {}) {
     uncensored: requireLora === true,
     ai: hasBinding || pcWithoutBinding,
   })) {
-    const localOnly = env.MEL_INFERENCE === 'local-pc' || env.MEL_INFERENCE === 'LOCAL_ONLY'
-      || env.AI?.__melLocalPc === true || pcWithoutBinding
-      || (allowLocalBrain && (body.use_companion_compute === true || body.prefer_companion_compute === true
-        || (await localPcModelReady(env).catch(() => null))?.ok === true));
-    return streamChatResponse({
+    const localOnly = localRequired || pcWithoutBinding
+      || (allowLocalBrain && (await localPcModelReady(env).catch(() => null))?.ok === true);
+    const response = streamChatResponse({
       env,
       messages,
       preserveToolExamples: isToolProtocolExampleRequest(activeTaskText),
@@ -2695,7 +2704,9 @@ export async function handleNativeChat(request, env, options = {}) {
         return true;
       },
     });
+    return body.stream === true ? response : localChatJson(response, conversationId);
   }
+  if (localRequired) return localChatError('LOCAL_ONLY_ACTION_UNAVAILABLE',409);
   if (pcWithoutBinding) return Response.json({ ok:false, error:'AI_BINDING_MISSING', code:'AI_BINDING_MISSING' },
     { status:503, headers:{'cache-control':'no-store'} });
   try { options?.onProgress?.({ id: 'write', kind: 'step', label: 'Rédaction de la réponse', status: 'running' }); } catch {}

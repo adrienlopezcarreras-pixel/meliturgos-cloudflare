@@ -175,7 +175,10 @@ export async function localPcModelReady(env, now = Date.now()) {
 // The PC answers first. If it cannot, the original cloud model is asked.
 // A coding request that the PC misses goes to the online coder, not to a chat model.
 export function bindLocalPcWorkersAi(env, run = runLocalPcModel) {
-  const cloud = env.AI;
+  // The legacy hybrid adapter may use its metered fallback. A strict
+  // request must preserve its policy across repeated binding and failure.
+  const strict = env.MEL_INFERENCE === 'LOCAL_ONLY';
+  const cloud = strict ? undefined : env.AI;
   const dbEnv = env;
   // The Council keeps the cloud models: the PC answers one long prompt in
   // minutes and the review's 5-7 parallel calls never finished (27/10).
@@ -185,6 +188,8 @@ export function bindLocalPcWorkersAi(env, run = runLocalPcModel) {
     run: async (model, inputs = {}, options) => {
       options?.signal?.throwIfAborted();
       if (inputs.neuron_reserve === true) {
+        if (strict) throw Object.assign(new Error('LOCAL_ONLY_CLOUD_INFERENCE_DENIED'),
+          {code:'LOCAL_ONLY_CLOUD_INFERENCE_DENIED'});
         const reservedCloud = env.MEL_CLOUD_AI || cloud;
         if (typeof reservedCloud?.run !== 'function' || reservedCloud.__melLocalPc) {
           throw Object.assign(new Error('RESERVED_CLOUD_BINDING_UNAVAILABLE'), {code:'RESERVED_CLOUD_BINDING_UNAVAILABLE'});
@@ -209,7 +214,7 @@ export function bindLocalPcWorkersAi(env, run = runLocalPcModel) {
       return { ...(answer && typeof answer === 'object' ? answer : { response: String(answer || '') }), local: false, local_fallback: local?.code || 'LOCAL_MODEL_FAILED' };
     },
   };
-  env.MEL_INFERENCE = 'local-pc';
+  if (!strict) env.MEL_INFERENCE = 'local-pc';
   return env;
 }
 

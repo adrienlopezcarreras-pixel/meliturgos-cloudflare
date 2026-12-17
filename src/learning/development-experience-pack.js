@@ -14,6 +14,28 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "quality": 1,
     "created_at": 1797500309753
   },
+  Object.freeze({
+    "id": "codex-isolate-local-requests-from-cloud-quota-20261217",
+    "source": "codex",
+    "domain": "chat",
+    "task": "Rendre un tour de calcul local indépendant du budget des fournisseurs distants.",
+    "input": "Le premier appel payant peut survenir avant la réponse, dans un classifieur ou un outil de préparation.",
+    "before": "Choisir le PC au dernier moment, uniquement pour le flux final. En cas d’échec, afficher le refus du dernier fournisseur distant.",
+    "after": "Appliquer le mode local strict avant la classification et les tentatives de secours. Conserver la cause locale et le contrôle des autorisations. Vérifier les compteurs d’appels, de refus et de réserve sur les chemins avec et sans flux. Garder les validations indépendantes séparées.",
+    "rationale": "Une réponse locale ne suffit pas à démontrer que la demande entière a évité la facturation distante.",
+    "tests": [
+      "tests/local-only-cloud-isolation.test.mjs — contrôle avec quota épuisé, crédit disponible, PC indisponible, file autorisée, réponse archivée et retour au mode cloud"
+    ],
+    "tags": [
+      "local",
+      "quota",
+      "routing",
+      "companion"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797509045875
+  }),
   {
     "id": "codex-roadmap-expiry-recertification-not-reimplementation-20261106",
     "source": "codex",
