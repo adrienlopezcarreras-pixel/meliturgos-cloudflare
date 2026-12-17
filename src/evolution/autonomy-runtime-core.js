@@ -801,7 +801,7 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
         verdict: priorReview.verdict || null,
         feedback: priorReview.feedback || '',
       } : null,
-      ...(productionLocalOnly ? {execution_policy:'LOCAL_ONLY',code_generation_allowed:false,local_teacher_prompt_version:2,local_planning_prompt_version:2} : {}),
+      ...(productionLocalOnly ? {execution_policy:'LOCAL_ONLY',code_generation_allowed:false,local_teacher_prompt_version:2,local_planning_prompt_version:3} : {}),
       next: productionLocalOnly ? 'Review only; implementation requires a separate exact owner cutover.' : 'ChatGPT Teacher reviews repository evidence and may implement the smallest tested candidate change.',
     },
     candidate: { repository: repoName, branch, sha: inspection.candidate_sha },
