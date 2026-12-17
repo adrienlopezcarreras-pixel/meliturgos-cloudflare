@@ -363,13 +363,13 @@ function stillImports(content, specifier) {
   return new RegExp(`(?:from\\s+|import\\s*\\()['"]${escaped}['"]|require\\(\\s*['"]${escaped}['"]\\s*\\)`).test(String(content || ''));
 }
 
-function assertAcceptedChange(change, inspectedFiles, forbidden, appliedEdit = false) {
+function assertAcceptedChange(change, inspectedFiles, forbidden, { appliedEdit, localImplementation }) {
   const inspected = (Array.isArray(inspectedFiles) ? inspectedFiles : []).find((file) => file.path === change.path);
   if (!inspected) throw Object.assign(new Error('MENTOR_UNINSPECTED_PATH'), { code: 'MENTOR_UNINSPECTED_PATH' });
   if ((inspected.content || '').length > LONG_FILE_CHARS && !appliedEdit) {
     throw Object.assign(new Error(`MENTOR_LONG_FILE_REQUIRES_EDIT:${change.path}`), { code: 'MENTOR_LONG_FILE_REQUIRES_EDIT' });
   }
-  assertMentorCodeContract(change.path, inspected.content, change.content);
+  assertMentorCodeContract(change.path, inspected.content, change.content, { localImplementation });
   for (const specifier of forbidden) {
     if (stillImports(change.content, specifier)) {
       throw Object.assign(new Error(`MENTOR_REPEATED_BROKEN_IMPORT:${specifier}`), { code: 'MENTOR_REPEATED_BROKEN_IMPORT' });
@@ -377,7 +377,7 @@ function assertAcceptedChange(change, inspectedFiles, forbidden, appliedEdit = f
   }
 }
 
-function normalizeProposal(value, provenance = {}, inspectedFiles = [], previousAttempts = [], repairReferences = [], visibleFiles = inspectedFiles) {
+function normalizeProposal(value, provenance = {}, inspectedFiles = [], previousAttempts = [], repairReferences = [], visibleFiles = inspectedFiles, localCodePath) {
   const forbidden = forbiddenImportSpecifiers(previousAttempts);
   const parsed = parseJsonCandidate(value);
   const rawChanges = Array.isArray(parsed.changes)
@@ -418,7 +418,9 @@ function normalizeProposal(value, provenance = {}, inspectedFiles = [], previous
   for (const change of changes) {
     if (change.created) { assertMentorCodeContract(change.path, '', change.content); continue; }
     if (!visibleFiles.some(file => file.path === change.path)) throw Object.assign(new Error('MENTOR_UNINSPECTED_PATH'), { code: 'MENTOR_UNINSPECTED_PATH' });
-    assertAcceptedChange(change, inspectedFiles, forbidden, !rawChanges.length);
+    assertAcceptedChange(change, inspectedFiles, forbidden, {
+      appliedEdit: !rawChanges.length, localImplementation: change.path === localCodePath,
+    });
     const inspected = inspectedFiles.find(file => file.path === change.path);
     if (rawChanges.length && inspected && !visibleFiles.some(file => file.path === change.path && file.content.includes(inspected.content))) {
       throw Object.assign(new Error('MENTOR_UNINSPECTED_EDIT'), { code: 'MENTOR_UNINSPECTED_EDIT' });
@@ -1157,7 +1159,8 @@ export async function validateMax2MentorResponse({raw,request,provenance,pathExi
     if(at<0||original.indexOf(find,at+1)>=0)fail('MENTOR_UNINSPECTED_EDIT');
    }
  }
- const proposal=await assertImportsResolve(normalizeProposal(parsed,provenance,request.files,[],[],request.visible),pathExists,request.files);
+ const localCodePath=request.promptVersion===2?request.visible[0].path:undefined;
+ const proposal=await assertImportsResolve(normalizeProposal(parsed,provenance,request.files,[],[],request.visible,localCodePath),pathExists,request.files);
  if(request.promptVersion===2){
   if(!proposal.changes.some(f=>isLocalFocusCodePath(f.path)))fail('MENTOR_IMPLEMENTATION_REQUIRED');
   if(!proposal.changes.some(f=>/^tests\/.+\.test\.mjs$/.test(f.path)))fail('MENTOR_TEST_REQUIRED');

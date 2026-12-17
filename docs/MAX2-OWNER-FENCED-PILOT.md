@@ -81,6 +81,8 @@ After the explicit owner launch and the exact LOCAL_ONLY Teacher approval, authe
 
 ## Initial local code and regression selection
 
+For paired local edits, MAX2 compares the parsed implementations to reject formatting, comment and empty-statement changes. It checks statically declared callable exports, aliases, defaults and class methods for altered calling conventions. The new assertion must exercise a value. Self-comparisons, constant examples and a call visible only in a message are rejected. Run `node --test tests/gen2/max2-substantive-edits.test.mjs`. These checks cannot establish the behavior of dynamic exports or prove that an assertion detects the bug. Run the regression on the faulty and corrected revisions before claiming a fix.
+
 New local roadmap requests can record `local_coder_prompt_version: 2`. Before Teacher review the runtime selects one existing code excerpt and one existing test excerpt on the same candidate. Both paths must belong to the current contract. The request binds the reviewed line ranges and their SHA-256 hashes. Historical and signed repair requests keep their original input. The planner and coder enforce the UTF-8 budget separately and retain the complete goal and selected plan. A stored receipt never authorizes another command.
 
 The coder returns one exact replacement and one new assertion. The validator preserves the original tests, checks JavaScript syntax and rejects repeated assertions, including message-only differences. These checks establish proposal structure. Regression execution, independent review, exact-commit CI, live qualification and owner authorization remain separate requirements.
