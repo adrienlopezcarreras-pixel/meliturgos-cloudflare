@@ -79,6 +79,12 @@ The canonical top-level Wrangler vars now explicitly enable the MAX2 runtime and
 ## Initial owner cutover draft
 After the explicit owner launch and the exact LOCAL_ONLY Teacher approval, authenticated GET `/api/gen2/autonomy/max?job_id=<exact-job-id>` returns a read-only draft with the reviewed job, candidate and Worker SHA, Teacher request and observed eligible Windows device. It returns explicit WAIT codes if the launch, local Teacher review or strict light-profile admission is missing. It never writes D1 or schedules a tick. The incomplete draft deliberately has `confirm:false` and no fabricated safety digest or model manifests. The owner must independently review the safety evidence and exact Ollama model names/digests, supply the two distinct planning manifests and coder manifest plus the TTL, and explicitly confirm via the existing POST max endpoint. POST retains the canonical owner/lease/job CAS and all live execution fences. This is the API preparation step, not UI integration or physical qualification.
 
+## Planning from a reviewed pair
+
+Only new initial local requests with a reviewed code and test pair use planning version 6. It keeps the objective after the two inspected excerpts and groups the decision with the live checks in the instruction. The validator still requires all nine fields. An implementation must leave live checks empty and every listed file must be inspected. A decision to verify existing behavior still needs evidence specific to the objective. The original version stays on previously issued requests and the repair format remains separate.
+
+Run `node --test tests/gen2/max2-focused-planning.test.mjs tests/max2-local-plan-json.test.mjs`. A plan can satisfy its format and still be wrong. Compare the behavior against the original goal and run the regression against both versions.
+
 ## Initial local code and regression selection
 
 New local roadmap requests can record `local_coder_prompt_version: 2`. Before Teacher review the runtime selects one existing code excerpt and one existing test excerpt on the same candidate. Both paths must belong to the current contract. The request binds the reviewed line ranges and their SHA-256 hashes. Historical and signed repair requests keep their original input. The planner and coder enforce the UTF-8 budget separately and retain the complete goal and selected plan. A stored receipt never authorizes another command.

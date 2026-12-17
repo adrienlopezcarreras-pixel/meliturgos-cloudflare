@@ -115,6 +115,7 @@ for(const previous of [false,true])test('the canonical scheduler pins both excer
  assert.deepEqual(reads,paths);
  assert.equal(request.spec.code_generation_allowed,false);
  assert.equal(request.spec.local_coder_prompt_version,2);
+ assert.equal(request.spec.local_planning_prompt_version,6);
  const reviewed=JSON.parse(buildLocalTeacherMessages(stored)[1].content);
  assert.deepEqual(reviewed.reviewedRanges,request.spec.local_focus.ranges);
  assert.equal(reviewed.previousCoderIssue,previous?'SYNTAX':undefined);
