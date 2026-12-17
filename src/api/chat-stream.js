@@ -1,5 +1,5 @@
-import { assertActiveWorkersAIModel, isRetiredWorkersAIModel } from '../models/workers-ai-retirements.js';
 import { hasLeakedToolProtocol } from './agent-tools.js';
+import { assertActiveWorkersAIModel, isRetiredWorkersAIModel } from '../models/workers-ai-retirements.js';
 // Réponses longues en flux continu pour MEL Chat.
 //
 // Sans flux, le navigateur attend la réponse complète d'un seul bloc : une
