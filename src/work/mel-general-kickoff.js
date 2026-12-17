@@ -20,12 +20,13 @@ export function isSubstantialMelTask(text) {
 // text-only writing DAG that can never invoke the requested tools.
 export function requiresOperationalMelWork(text) {
   const source = String(text || '').trim();
-  if (source.length < 120 || source.length > MAX_PROMPT) return false;
+  if (!source || source.length > MAX_PROMPT) return false;
+  if (source.length < 120 && !/\b(?:powershell|pwsh)\b/i.test(source)) return false;
   const normalized = normalize(source);
   if (!START_VERBS.test(normalized.slice(0, 400))
       && !/^(?:utilise|lance|cherche|inspecte|controle|modifie|deploie|teste|verifie|telecharge)\b/.test(normalized)) return false;
   const operation = /\b(?:utilise|utiliser|execute|executer|effectue|effectuer|lance|lancer|cherche|chercher|inspecte|inspecter|controle|controler|corrige|corriger|developpe|developper|modifie|modifier|deploie|deployer|teste|tester|verifie|verifier|telecharge|telecharger)\b/.test(normalized);
-  const target = /\b(?:github|depot|repository|repo|code\s+source|fichiers?\s+(?:prives?|google|drive)|google\s+drive|onedrive|gmail|outlook|cloudflare|d1|companion|ordinateur|pc|api|base\s+de\s+donnees|connecteurs?|competences?|outils?|workflow|ci|pull\s+request)\b/.test(normalized);
+  const target = /\b(?:github|depot|repository|repo|code\s+source|fichiers?\s+(?:prives?|google|drive)|google\s+drive|onedrive|gmail|outlook|cloudflare|d1|companion|ordinateur|pc|powershell|pwsh|api|base\s+de\s+donnees|connecteurs?|competences?|outils?|workflow|ci|pull\s+request)\b/.test(normalized);
   return operation && target;
 }
 
@@ -51,6 +52,14 @@ async function operationalWorkNodes(bus, text, id, context) {
         || String(descriptor.risk).toUpperCase() !== 'LOW' || descriptor.approval?.required === true
         || ['echo','augmentio.fanout'].includes(String(step.capability || ''))) {
       throw Object.assign(new Error('MEL_OPERATIONAL_PLAN_REQUIRES_REAL_SAFE_TOOL'), { code:'MEL_OPERATIONAL_PLAN_REQUIRES_REAL_SAFE_TOOL' });
+    }
+  }
+  // Validate executable nodes too: a safe plan must not conceal a different tool.
+  for (const node of generated.nodes) {
+    if (node.kind !== 'TASK') continue;
+    const capability = String(node.payload?.capability || '');
+    if (!generated.plan.steps.some(step => step.capability === capability)) {
+      throw Object.assign(new Error('MEL_OPERATIONAL_PLAN_NODE_MISMATCH'), { code:'MEL_OPERATIONAL_PLAN_NODE_MISMATCH' });
     }
   }
   return generated.nodes;

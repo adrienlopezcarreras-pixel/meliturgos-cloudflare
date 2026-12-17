@@ -16,8 +16,9 @@ export class InMemoryTeacherChannel {
   async publishRequest(request, metadata = {}) {
     const id = String(request?.request_id || '');
     if (!id) throw Object.assign(new Error('TEACHER_REQUEST_ID_REQUIRED'), { code: 'TEACHER_REQUEST_ID_REQUIRED' });
-    if (!this.requests.has(id)) this.requests.set(id, { request: structuredClone(request), metadata: structuredClone(metadata) });
-    return { request_id: id, published: true, duplicate: this.requests.has(id) && this.requests.size > 0 };
+    const duplicate = this.requests.has(id);
+    if (!duplicate) this.requests.set(id, { request: structuredClone(request), metadata: structuredClone(metadata) });
+    return { request_id: id, published: true, duplicate };
   }
 
   async getReply(requestId) {
