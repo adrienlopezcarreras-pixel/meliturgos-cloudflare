@@ -50,6 +50,7 @@ import { createProceduralAudioCapabilities } from '../media/procedural-audio-cap
 import { createLocalPcMediaCapabilities } from '../models/local-pc-media.js';
 import { createDefaultAugmentioPool } from '../augmentio/default-pool.js';
 import { verifyZeroEuroPolicy } from '../augmentio/zero-euro-policy-proof.js';
+import { withStoredZeroCostProofs } from '../augmentio/zero-cost-proof-store.js';
 import { verifyOwnerStopPolicy } from '../evolution/owner-stop-policy-proof.js';
 import { Augmentio } from '../augmentio/augmentio.js';
 import { ParallelScheduler } from '../augmentio/parallel-scheduler.js';
@@ -148,7 +149,7 @@ const augmentioMessageSchema = {
 };
 
 function zeroCostHealth(runtimeEnv, minimum = 1) {
-  return async () => inspectZeroCostProviderReadiness(runtimeEnv, {
+  return async () => inspectZeroCostProviderReadiness(await withStoredZeroCostProofs(runtimeEnv), {
     capability: 'GENERAL',
     minimum,
     refreshHealth: true,
@@ -951,7 +952,7 @@ export function createDefaultCapabilityBus({ audit, env, repository, branch, tok
       })
       : undefined;
     const augmentio = new Augmentio({
-      pool: createDefaultAugmentioPool(runtimeEnv),
+      pool: createDefaultAugmentioPool(await withStoredZeroCostProofs(runtimeEnv)),
       ...(scheduler ? { scheduler } : {}),
     });
     return augmentio.fanOut({
@@ -971,7 +972,7 @@ export function createDefaultCapabilityBus({ audit, env, repository, branch, tok
   }, async (input, context = {}) => {
     if (!runtimeEnv.AI) throw capabilityError('AI_BINDING_MISSING');
     return runModelCouncil({
-      env: runtimeEnv,
+      env: await withStoredZeroCostProofs(runtimeEnv),
       request: input.request,
       operationalCatalog:councilOperationalCatalog(bus,runtimeEnv),
       capability: String(input.capability || 'GENERAL'),
@@ -991,7 +992,7 @@ export function createDefaultCapabilityBus({ audit, env, repository, branch, tok
     if (!String(input.goal || '').trim()) throw capabilityError('COUNCIL_GOAL_REQUIRED', 'COUNCIL_GOAL_REQUIRED', 400);
     if (!runtimeEnv.AI) throw capabilityError('AI_BINDING_MISSING');
     return runAugmentioStateOfPlay({
-      env: runtimeEnv,
+      env: await withStoredZeroCostProofs(runtimeEnv),
       goal: input.goal,
       context: { ...(input.context || {}), operational_catalog:councilOperationalCatalog(bus,runtimeEnv) },
       minResponses: Math.max(2, Number(input.minResponses) || 2)
@@ -1008,7 +1009,7 @@ export function createDefaultCapabilityBus({ audit, env, repository, branch, tok
     if (!String(input.goal || '').trim()) throw capabilityError('DEVELOPMENT_GOAL_REQUIRED', 'DEVELOPMENT_GOAL_REQUIRED', 400);
     if (!runtimeEnv.AI) throw capabilityError('AI_BINDING_MISSING');
     return prepareDevelopmentRequest({
-      env: runtimeEnv,
+      env: await withStoredZeroCostProofs(runtimeEnv),
       goal: input.goal,
       context: input.context || {},
       minResponses: Math.max(2, Number(input.minResponses) || 2)

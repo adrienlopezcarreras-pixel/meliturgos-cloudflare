@@ -2625,7 +2625,7 @@ export async function handleNativeChat(request, env, options = {}) {
       }) : null,
       preferLocalBrain: pcBrain?.ok === true,
       localFallback: allowLocalBrain ? msgs => runLocalPcModel({
-        env,
+        env, interactive: true,
         messages: msgs,
         model: chooseLocalModel([{ role: 'user', content: activeTaskText }]),
       }) : null,
