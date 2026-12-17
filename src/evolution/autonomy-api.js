@@ -267,7 +267,7 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
       const workerSha = readRuntimeConfiguration(env, control).deployed_sha;
       if (!workerSha || control.paused !== false || control.max_autonomy !== true ||
           control.owner_stopped === true || control.repair || control.repair_invalid ||
-          (control.max2_cutover && !max2CutoverClockExpiredOnly(control, control.status)) || control.max2_release_reauthorization_required ||
+          control.max2_cutover || control.max2_release_reauthorization_required ||
           control.launch_approved_sha !== workerSha || !control.launch_gate_digest ||
           !Number.isSafeInteger(control.owner_control_version) || control.owner_control_version <= 0)
         return reply('MAX2_OWNER_LAUNCH_REQUIRED');
@@ -584,7 +584,7 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
         return reviewRefusal('MAX2_REVIEW_BINDING_INVALID');
       const observed=await readAutonomyControl(env.DB).catch(()=>null);
       if(observed?.owner_control_version!==reviewed||observed.paused!==false||observed.max_autonomy!==true||
-        observed.owner_stopped===true||(observed.max2_cutover&&!max2CutoverClockExpiredOnly(observed,observed.status))||observed.max2_release_reauthorization_required)
+        observed.owner_stopped===true||observed.max2_cutover||observed.max2_release_reauthorization_required)
         return reviewRefusal('MAX2_REVIEW_CHANGED');
       const local=await readMax2LocalReadiness(env,{requirePinnedModel:true});
       if(!local.ok)return reviewRefusal(local.code,{reason_detail:local.detail??null});

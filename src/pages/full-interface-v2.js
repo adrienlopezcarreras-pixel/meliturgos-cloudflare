@@ -993,7 +993,7 @@ function max2CutoverLive(control,now=Date.now()){
   const grant=control?.max2_cutover;
   if(!grant)return false;
   if(!Number.isSafeInteger(grant.expiresAt)||!Number.isSafeInteger(grant.approvedAt)||grant.executionPolicy!=='LOCAL_ONLY')return true;
-  return now>=grant.approvedAt&&now<grant.expiresAt;
+  return grant.expiresAt<=grant.approvedAt||now<grant.expiresAt;
 }
 function renderAutonomy(state){
   if(state?.control)autonomyRuntimeConfiguration=state.runtime_configuration||null;

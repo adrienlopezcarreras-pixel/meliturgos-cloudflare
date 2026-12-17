@@ -1,5 +1,4 @@
 import { MAX2_CANONICAL_JOB_ID, isMax2CanonicalJobId, isMax2CanonicalMission } from '../evolution/max2-canonical-mission.js';
-import { max2CutoverClockExpiredOnly } from '../evolution/max2-owner-cutover.js';
 // Browser-side owner review only. The server remains the sole grant authority.
 export function max2DraftIdentity(response) {
   const d=response?.draft;
@@ -60,7 +59,7 @@ export function discoverMax2MandateMission(state) {
   const wait=(note,retry=false)=>({jobId:null,canonicalJobId,note,retry});
   if(control?.repair||control?.repair_invalid)
     return wait('Réparation MAX2 en cours ou état de réparation invalide. Vérifier la réconciliation avant toute nouvelle autorisation.');
-  if(control?.max2_cutover&&!max2CutoverClockExpiredOnly(control,control.status))
+  if(control?.max2_cutover)
     return wait('Mandat MAX2 déjà présent. Vérifier son état ; ne pas créer un second mandat.');
   if(control?.max2_release_reauthorization_required)
     return wait('Réautorisation du commit de production requise. Fermer puis vérifier « Activer MAX 100 % » dans Avancé.');

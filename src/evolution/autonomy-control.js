@@ -357,7 +357,7 @@ export async function setAutonomyControl(db, {
       " AND EXISTS (SELECT 1 FROM dev_jobs WHERE id=? AND status='TEACHER_APPROVED' AND updated_at=? AND result_json=?)";
     pilotBindings=[Date.now(),job.id,row.updated_at,row.result_json];
     if(localInitial){pilotFence+=' AND EXISTS (SELECT 1 FROM dev_jobs WHERE id=? AND plan_json IS ?)';pilotBindings.push(job.id,row.plan_json);}
-  }else if(current.max2_cutover&&!max2CutoverClockExpiredOnly(current,current.status)&&next.paused===false&&next.max_autonomy===true&&next.repair==null&&
+  }else if(current.max2_cutover&&next.paused===false&&next.max_autonomy===true&&next.repair==null&&
       next.owner_control_version===current.max2_cutover.ownerControlVersion&&next.launch_approved_sha===current.max2_cutover.workerSha&&
       next.launch_gate_digest===current.max2_cutover.launchGateDigest){
     next.max2_cutover=current.max2_cutover;

@@ -417,6 +417,12 @@ test('an unchanged local grant refreshes after its clock expires and a stopped g
   const job = { id: 'job-1', requested_by: 'mel-autonomy', status: 'TEACHER_APPROVED', result_json: {
     teacher_bridge: { status: 'ANSWERED', request: { request_id: 'teacher-1', candidate: { branch: 'candidate/mel-clean-autonomy', sha: candidateSha } },
       review: { request_id: 'teacher-1', verdict: 'APPROVE_PLAN', development_allowed: true } } } };
+  job.updated_at = approvedAt;
+  const policy = { modelSpecs: request.modelSpecs, implementationSpec: request.implementationSpec };
+  const review = { schema: 'mel.max2.one-click-review/v1', policy, workerSha, launchGateDigest: digest,
+    ownerControlVersion: 7, jobId: job.id, candidateSha, teacherRequestId: request.teacherRequestId };
+  control.max2_one_click_review = review;
+  control.max2_cutover.safetyReviewDigest = (await import('node:crypto')).createHash('sha256').update(JSON.stringify(review)).digest('hex');
   const now = control.max2_cutover.expiresAt;
   assert.equal(max2CutoverClockExpiredOnly(control, control.status, now), true);
   const seen = await readMax2OwnerCutover({ prepare(){ return { bind(){ return { first: async () => ({ status: 'MAX_AUTONOMY', last_seen: now, metadata_json: JSON.stringify(control) }) }; } }; } }, job, { now });
@@ -447,12 +453,24 @@ test('an unchanged local grant refreshes after its clock expires and a stopped g
       };
     },
   };
-  const refreshed = await refreshExpiredMax2OwnerCutover(db, job, { now, leaseOwner: 'lease-1', deviceId: device });
+  const options = { now, leaseOwner: 'lease-1', deviceId: device, workerSha, policy };
+  for (const patch of [{workerSha:candidateSha}, {deviceId:'other-pc'}, {signal:{aborted:true}}, {policy:null}, {leaseOwner:'other'}]) {
+    assert.equal((await refreshExpiredMax2OwnerCutover(db, job, {...options, ...patch})).ok, false);
+    assert.deepEqual(JSON.parse(stored), control);
+  }
+  for (const patch of [{owner_stopped:true}, {paused:true}, {repair:{}}, {max2_release_reauthorization_required:true},
+    {max2_one_click_review:null}, {max2_cutover:{...control.max2_cutover,localPublication:true}}]) {
+    const before = stored = JSON.stringify({...control, ...patch});
+    assert.equal((await refreshExpiredMax2OwnerCutover(db, job, options)).ok, false);
+    assert.equal(stored, before);
+  }
+  stored = JSON.stringify(control);
+  const refreshed = await refreshExpiredMax2OwnerCutover(db, job, options);
   assert.equal(refreshed.ok, true);
   assert.equal(refreshed.grant.approvedAt, now);
   assert.equal(refreshed.grant.expiresAt, now + 15 * 60_000);
   assert.equal(refreshed.grant.jobId, 'job-1');
   assert.equal(refreshed.grant.workerSha, workerSha);
-  const again = await refreshExpiredMax2OwnerCutover(db, job, { now, leaseOwner: 'lease-1', deviceId: 'other-pc' });
+  const again = await refreshExpiredMax2OwnerCutover(db, job, options);
   assert.equal(again.ok, false);
 });
