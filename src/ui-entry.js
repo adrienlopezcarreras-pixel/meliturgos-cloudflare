@@ -116,13 +116,15 @@ async function capabilityWatchTestAllResponse(request, env, ctx) {
     });
     if (typeof ctx?.waitUntil === 'function') {
       ctx.waitUntil(run.catch(() => null));
-      return json({ ok: true, handoff: true, production_activation_allowed: false, started: true }, 202);
+      return json({ ok: true, handoff: false, handoff_pending: true, production_activation_allowed: false, started: true }, 202);
     }
+    const result = await run;
     return json({
       ok: true,
-      handoff: true,
+      handoff: Boolean(result?.discoveries?.handoff?.job_id),
+      handoff_deferred: result?.discoveries?.handoff_deferred || null,
       production_activation_allowed: false,
-      result: await run,
+      result,
     });
   } catch (error) {
     return json({
