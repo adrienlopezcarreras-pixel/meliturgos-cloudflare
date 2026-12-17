@@ -14,3 +14,11 @@ test('supervisor cycle budget is an integer and never exceeds requested fraction
  const stopped=new AutonomousWorkLoop({runner,store,teacherChannel:new InMemoryTeacherChannel(),local:true,assertActive(){throw new Error('STOP')}});
  await assert.rejects(stopped.run(),/STOP/); assert.equal(count,40);
 });
+test('local stop during teacher polling prevents applying reply',async()=>{
+ let stopped=false; let applied=0;
+ const dag={status:'WAITING',nodes:[{id:'n',status:'WAITING_TEACHER',teacher_request:{request_id:'r'}}]};
+ const runner={async run(){return dag},async submitTeacherReply(){applied++}};
+ const channel={async publishRequest(){},async getReply(){stopped=true;return {request_id:'r'}}};
+ const loop=new AutonomousWorkLoop({runner,store:{async load(){return dag}},teacherChannel:channel,local:true,assertActive(){if(stopped)throw new Error('STOP')}});
+ await assert.rejects(loop.run(),/STOP/); assert.equal(applied,0);
+});

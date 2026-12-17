@@ -60,6 +60,7 @@ export class AutonomousWorkLoop {
 
     let current = dag;
     for (const node of waiting) {
+      this.assertActive();
       const request = node.teacher_request;
       if (!request?.request_id) {
         throw Object.assign(new Error('WORK_TEACHER_REQUEST_REQUIRED'), { code: 'WORK_TEACHER_REQUEST_REQUIRED' });
@@ -71,7 +72,9 @@ export class AutonomousWorkLoop {
         candidate_branch: current.candidate_branch,
         candidate_sha: current.candidate_sha,
       });
+      this.assertActive();
       const reply = await this.teacherChannel.getReply(request.request_id);
+      this.assertActive();
       if (!reply) continue;
       if (String(reply.request_id || '') !== request.request_id) {
         throw Object.assign(new Error('TEACHER_REPLY_REQUEST_MISMATCH'), { code: 'TEACHER_REPLY_REQUEST_MISMATCH' });
