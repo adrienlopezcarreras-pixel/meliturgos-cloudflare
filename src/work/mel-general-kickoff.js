@@ -87,12 +87,15 @@ export function findMelWorkReference(text, recent = []) {
   }
   if (!/^(?:ou en es[- ]?tu|ou en est|avancement|statut|etat|progression|resultat|reprends?|continue|poursuis|montre|affiche|voir)/.test(normalized)
       || !/\b(?:travail|tache|job|demande|projet|mel|en es[- ]?tu|resultat|progression|avancement)\b/.test(normalized)) return null;
-  const rows = [String(text || ''), ...(Array.isArray(recent) ? recent : []).slice(-20).reverse().map(row => String(row?.content || ''))];
-  for (const row of rows) {
-    const found = row.match(/\bmel-goal-[0-9a-f]{32}\b/i);
-    if (found) return found[0].toLowerCase();
-  }
-  return null;
+  // Never pick a job from a pasted user message or silently revive an older
+  // project after a topic change. Explicit references must be unambiguous.
+  const references = value => [...new Set((value.match(/\bmel-goal-[0-9a-f]{32}\b/gi) || []).map(id => id.toLowerCase()))];
+  const explicit = references(normalized);
+  if (explicit.length) return explicit.length === 1 ? explicit[0] : null;
+  const latest = Array.isArray(recent) ? recent.at(-1) : null;
+  if (latest?.role !== 'assistant') return null;
+  const ids = references(String(latest.content || ''));
+  return ids.length === 1 ? ids[0] : null;
 }
 
 export function buildSubstantialMelNodes(text) {

@@ -1,3 +1,4 @@
+import { isRoadmapStatusQuestion, roadmapChatStatus } from '../diagnostics/roadmap-chat.js';
 import { requireChatLora, chatLoraReceipt, isCensorshipRefusal } from '../learning/chat-lora-binding.js';
 import { requireActiveQwen3Lora, runQwen3LoraInference, qwen3LoraReceipt } from '../learning/qwen3-lora-inference.js';
 import { collectChatMedia } from './chat-media.js';
@@ -1740,6 +1741,23 @@ export async function handleNativeChat(request, env, options = {}) {
         }, { headers:{ 'cache-control':'no-store' } });
       }
     }
+  }
+
+  if (!releaseSmoke && !body.capability?.id && inputSource === 'text' && isRoadmapStatusQuestion(text)) {
+    const status = await roadmapChatStatus(runtime.bus, nativeCapabilityContext(env, request, options));
+    let saved = false;
+    if (service) {
+      try {
+        await service.archiveMessage({ conversationId, deviceId, role:'user', content:text, timestamp:Date.now(), provenance:userProvenance, metadata:userMetadata });
+        await service.archiveMessage({ conversationId, deviceId, role:'assistant', content:status.text, timestamp:Date.now()+1, provenance:'native-chat:roadmap-evidence' });
+        saved = true;
+      } catch {}
+    }
+    return Response.json({
+      ok:true, text:status.text, model:'roadmap-evidence', provider:'mel', response_mode:'roadmap-evidence',
+      archive_saved:saved, capability_used:status.executed ? ['roadmap.evidence.read'] : [],
+      roadmap:{ available:status.available, counts:status.counts, total:status.total },
+    }, { headers:{'cache-control':'no-store'} });
   }
 
   // General large-work path: archive a durable job and return before a
