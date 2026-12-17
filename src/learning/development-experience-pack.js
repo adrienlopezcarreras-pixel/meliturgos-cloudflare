@@ -1562,6 +1562,27 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1793000000000
   },
   {
+    "id": "codex-focused-context-before-repository-20261217",
+    "source": "codex",
+    "domain": "chat",
+    "task": "Répondre à une question courte ou donner un exemple de code autonome.",
+    "input": "Le nom d’une fonction peut apparaître dans une demande sans aucune référence à un dépôt.",
+    "before": "Déclencher une recherche de code et charger un manuel opérationnel volumineux avant de répondre.",
+    "after": "Distinguer la génération autonome des demandes de lecture et de recherche. Garder la mémoire, les contraintes de preuve, le pare-feu, la consigne de sortie et la priorité du tour courant.",
+    "rationale": "Le temps avant le premier mot dépend aussi du contexte à traiter. Les référentiels complets restent utiles pour les opérations réelles.",
+    "tests": [
+      "tests/chat-focused-context.test.mjs"
+    ],
+    "tags": [
+      "chat",
+      "code",
+      "context"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797519880373
+  },
+  {
     "id": "claude-reduced-identity-audit-validated-before-missions-20261026",
     "domain": "audit",
     "task": "Auditer la production avec une identité réduite.",
