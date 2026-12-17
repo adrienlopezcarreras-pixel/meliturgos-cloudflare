@@ -1825,6 +1825,28 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1793898889714
   },
   {
+    "id": "codex-mini-screen-protocol-guards-20261217",
+    "source": "codex",
+    "domain": "device-evidence",
+    "task": "Qualifier les rendus MINI et Android avec l’accord du propriétaire.",
+    "input": "Plusieurs générations de firmware utilisent des tailles, un ordre des couleurs et des formats de trames incompatibles. Le téléphone peut changer d’application pendant une capture.",
+    "before": "Confondre le format historique avec celui du firmware actuel ou conserver un écran sans identifier précisément l’application.",
+    "after": "Attendre une trame complète, contrôler format, dimensions, positions et couleurs. Sur Android, contrôler la fenêtre MEL avant et après. Conserver uniquement un fichier local neuf et son empreinte.",
+    "rationale": "Le rendu logiciel et le contenu réel de la dalle demandent deux vérifications distinctes. Les essais hors appareil ne certifient pas le matériel.",
+    "tests": [
+      "tests/test_mel_device_screen_evidence.py"
+    ],
+    "tags": [
+      "mini",
+      "android",
+      "usb",
+      "privacy"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797516840360
+  },
+  {
     "id": "codex-long-json-proof-preserves-live-transport-20261105",
     "source": "codex",
     "domain": "http-proof-transport",
