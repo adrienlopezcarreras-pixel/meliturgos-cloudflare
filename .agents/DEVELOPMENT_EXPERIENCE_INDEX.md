@@ -285,6 +285,7 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 - `codex-verify-compiled-chat-transport-20261217` — analyser la requête de chat dans le JavaScript compilé et refuser les appels absents ou déconnectés.
 - `codex-domain-findings-keep-durable-row-references-20261106` — conserver des références bornées aux lignes SQL qui justifient les constats, avec omissions explicites et sans contenu privé; valider sur de vraies tables. Preuves locales, livraison de mission encore requise.
 
+- `codex-max2-complete-statement-focus-20261217` — sélectionner des instructions complètes et l’assertion liée dans un contexte borné, puis vérifier l’effet par exécution.
 - `codex-mini-offline-recovery-proof-20261217` — contrôler le contenu des sauvegardes MINI et la chronologie du démarrage, conserver les protections physiques après validation hors ligne.
 - `claude-roadmap-contract-must-allow-verified-existing-20261030` — clôturer l’existant seulement avec reçus fonctionnels et cas CI réels au SHA exact, distincts du plan du modèle ; toute correction de preuve après veto reste bornée et repasse les gates. Extension validée localement le 07/11/2026.
 

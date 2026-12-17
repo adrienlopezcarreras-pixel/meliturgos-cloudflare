@@ -1,5 +1,6 @@
 // Build the smallest reviewable pair *before* Teacher approval. Source bytes
 // stay in memory. Only line numbers, paths and hashes enter the request.
+import {parse} from 'acorn';
 import {regressionAnchors} from '../learning/max2-regression.js';
 import {codeContractForRoadmapJob,roadmapContractRevision} from '../roadmap/roadmap-code-contracts.js';
 import {planSha256} from '../portability/atomic-dispatch.mjs';
@@ -52,7 +53,85 @@ function anchors(paths,files,terms,maxBytes,test){
  return candidates.sort((a,b)=>b.score-a.score).slice(0,24);
 }
 
+// Only expand into complete siblings of the selected statement. Crossing
+// into the next block can give the model a header without an implementation,
+// or move an assertion into a different test. All locations remain original.
+function statementAnchors(paths,files,terms,maxBytes,test,focusSymbols){
+ const candidates=[];
+ for(const path of paths){
+  const matches=files.filter(f=>f.path===path);
+  if(matches.length!==1||typeof matches[0].content!=='string'||matches[0].content.length>200_000)continue;
+  const {content}=matches[0],lines=content.split('\n');
+  let root;
+  try{root=parse(content,{ecmaVersion:'latest',sourceType:'module',locations:true});}catch{continue;}
+  const checks=test?new Set(regressionAnchors(content).map(r=>r.text)):null;
+  const stack=[root];
+  while(stack.length){
+   const node=stack.pop();
+   if(node.type==='Program'||node.type==='BlockStatement'){
+    const siblings=node.body.map(part=>{
+     const {start,end}=part.loc;
+     if(end.line-start.line>=80||part.end-part.start>maxBytes||
+        /^(?:ImportDeclaration|ExportAllDeclaration|EmptyStatement|DebuggerStatement|BreakStatement|ContinueStatement)$/.test(part.type)||
+        part.directive||part.type==='ExportNamedDeclaration'&&!part.declaration||
+        lines[start.line-1].slice(0,start.column).trim()||lines[end.line-1].slice(end.column).trim())return null;
+     const text=lines.slice(start.line-1,end.line).join('\n');
+     if(bytes(text)>maxBytes)return null;
+     // A block containing a loop exit, private name, etc. can be valid only
+     // inside its enclosing construct. Do not present it as standalone code.
+     if(/\b(?:continue|break|yield)\b|#|new\.target/.test(text)){
+      try{parse(text,{ecmaVersion:'latest',sourceType:'module',allowReturnOutsideFunction:true,allowSuperOutsideMethod:true});}
+      catch{return null;}
+     }
+     const declaration=part.declaration||part;
+     let actual=part.expression?.arguments?.[0];
+     while(actual?.type==='MemberExpression'||actual?.type==='AwaitExpression')
+      actual=actual.object||actual.argument;
+     const called=actual?.type==='CallExpression'&&actual.callee.type==='Identifier'?actual.callee.name:null;
+     return {startLine:start.line,endLine:end.line,text,called,declared:declaration.id?.name,
+      ownScope:declaration.type==='FunctionDeclaration'||declaration.type==='ClassDeclaration',
+      check:checks?.has(content.slice(part.start,part.end))};
+    });
+    for(const [index,unit] of siblings.entries()){
+     if(!unit||test&&!unit.check||unit.text.trim().length<8)continue;
+     const symbols=words(unit.text);
+     let score=unit.ownScope?6:4;
+     for(const word of symbols)if(terms.has(word))score+=3;
+     const names=new Set(unit.text.match(/\b(?:[a-z]+[A-Z][\w$]*|[A-Z_]{6,}|[a-z]+_[a-z_]+)\b/g)||[]);
+     for(const name of focusSymbols)if(names.has(name))score+=8;
+     candidates.push({path,lines,index,siblings,score,symbols,names,called:unit.called,declared:unit.declared});
+    }
+   }
+   for(const value of Object.values(node)){
+    if(Array.isArray(value)){for(const part of value)if(part?.type)stack.push(part);}
+    else if(value?.type)stack.push(value);
+   }
+  }
+ }
+ return candidates.sort((a,b)=>b.score-a.score||paths.indexOf(a.path)-paths.indexOf(b.path)||a.siblings[a.index].startLine-b.siblings[b.index].startLine).slice(0,24);
+}
+
+function extend(a,v,direction,test){
+ const {lines,siblings}=a;
+ let startLine=v.startLine+(direction<0?-1:0),endLine=v.endLine+(direction>0?1:0);
+ if(siblings){
+  const current=siblings[a.index];
+  if(current.ownScope||test&&direction>0)return null;
+  const index=siblings.findIndex(s=>direction<0?s?.startLine===v.startLine:s?.endLine===v.endLine);
+  if(index<0)return null;
+  const other=siblings[index+direction];
+  if(!other||other.ownScope||test&&other.check)return null;
+  if(direction<0)startLine=other.startLine;else endLine=other.endLine;
+ }
+ if(startLine<1||endLine>lines.length||endLine-startLine>=80)return null;
+ return {path:v.path,startLine,endLine,content:lines.slice(startLine-1,endLine).join('\n')};
+}
+
 function view(a){
+ if(a.siblings){
+  const {startLine,endLine,text}=a.siblings[a.index];
+  return {path:a.path,startLine,endLine,content:text};
+ }
  return {path:a.path,startLine:a.index+1,endLine:a.index+1,content:a.lines[a.index]};
 }
 function unique(file,text){
@@ -67,17 +146,26 @@ export async function selectLocalCodeFocus({job,candidateSha,files,feedback}){
  // after Teacher feedback and after planning. No signed input is shortened.
  const room=1900-bytes(job.goal)-340;
  if(room<=0)return null;
- const code=anchors(c.code_paths.filter(isLocalFocusCodePath),files,terms,room,false);
- const tests=anchors(c.test_paths.filter(p=>/^tests\/.+\.test\.mjs$/.test(p)),files,terms,room,true);
+ const named=new Set(job.goal.match(/[A-Za-z_$][\w$]{3,}/g)||[]);
  const fits=pair=>bytes(localEditPrompt('','',pair,feedback))<=room;
  let best=null;
- for(const a of code)for(const b of tests){
-  let score=a.score+b.score;
-  for(const word of b.symbols)if(a.symbols.has(word))score+=2;
-  if(best&&score<=best.score)continue;
-  const pair=[view(a),view(b)];
-  if(!fits(pair)||!pair.every(v=>unique(files.find(f=>f.path===v.path).content,v.content)))continue;
-  best={score,pair,anchors:[a,b]};
+ // Retain the line-based fallback for an incomplete module or a contract
+ // whose smallest complete statement exceeds the transport budget.
+ for(const select of [statementAnchors,anchors]){
+  const code=select(c.code_paths.filter(isLocalFocusCodePath),files,terms,room,false,c.focus_symbols||[]);
+  const tests=select(c.test_paths.filter(p=>/^tests\/.+\.test\.mjs$/.test(p)),files,terms,room,true,c.focus_symbols||[]);
+  for(const a of code)for(const b of tests){
+   let score=a.score+b.score;
+   if(a.declared&&named.has(a.declared))score+=32;
+   if(a.declared&&a.declared===b.called)score+=24;
+   if(a.names)for(const name of b.names)if(a.names.has(name))score+=8;
+   for(const word of b.symbols)if(a.symbols.has(word))score+=2;
+   if(best&&score<=best.score)continue;
+   const pair=[view(a),view(b)];
+   if(!fits(pair)||!pair.every(v=>unique(files.find(f=>f.path===v.path).content,v.content)))continue;
+   best={score,pair,anchors:[a,b]};
+  }
+  if(best)break;
  }
  if(!best)return null;
  const {pair}=best;
@@ -87,12 +175,8 @@ export async function selectLocalCodeFocus({job,candidateSha,files,feedback}){
  while(advanced){
   advanced=false;
   for(const direction of [1,-1])for(const [i,v] of pair.entries()){
-   const {lines}=best.anchors[i];
-   const startLine=v.startLine+(direction<0?-1:0),endLine=v.endLine+(direction>0?1:0);
-   if(startLine<1||endLine>lines.length||endLine-startLine>=80)continue;
-   const content=lines.slice(startLine-1,endLine).join('\n');
-   if(content.length>room)continue;
-   const next={path:v.path,startLine,endLine,content};
+   const next=extend(best.anchors[i],v,direction,i===1);
+   if(!next||next.content.length>room)continue;
    if(fits(pair.map((p,j)=>i===j?next:p))){pair[i]=next;advanced=true;}
   }
  }

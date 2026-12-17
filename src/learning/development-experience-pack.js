@@ -2559,6 +2559,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1793366400000
   },
   {
+    "id": "codex-max2-complete-statement-focus-20261217",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Cibler le code et la régression dans un contexte local de taille limitée.",
+    "input": "Une mission cible plusieurs fichiers et ne peut transmettre que deux extraits au modèle.",
+    "before": "Une fenêtre autour de mots communs peut couper un bloc, isoler une accolade ou associer une autre fonction à la vérification.",
+    "after": "Classer les instructions complètes selon les symboles et les appels observés. Privilégier la déclaration nommée dans la consigne et son assertion. Agrandir dans le même bloc, contrôler les octets transmis et signer les tranches originales.",
+    "rationale": "Deux extraits syntaxiquement exploitables facilitent la correction. Seule l’exécution du nouveau cas avant et après permet de prouver son effet.",
+    "tests": [
+      "node --test tests/gen2/max2-structural-focus.test.mjs tests/gen2/max2-roadmap-coder.test.mjs",
+      "Relecture des 40 paires sous contrat avec analyse syntaxique, test multiligne en CRLF et ordre de lecture inversé."
+    ],
+    "tags": [
+      "max2",
+      "local-only",
+      "focus",
+      "regression"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797541079043
+  },
+  {
     "id": "codex-mini-offline-recovery-proof-20261217",
     "source": "codex",
     "domain": "embedded-recovery",
