@@ -1280,6 +1280,7 @@ async function heartbeat(request,env,a){
   patch.engine_version=b.engine_version.trim();
   patch.local_only_ollama_contract=b.local_only_ollama_contract==="v1"?"v1":null;
   patch.local_only_model_digest_contract=versionAtLeast(patch.engine_version,"1.5.44")&&patch.local_only_ollama_contract==="v1"&&b.local_only_model_digest_contract==="v1"?"v1":null;
+  patch.max2_structured_plan_contract=patch.local_only_model_digest_contract==="v1"&&b.max2_structured_plan_contract==="v1"?"v1":null;
   patch.max2_observed_cpu_guard_contract=supportsMax2ObservedCpuGuard({engine_version:patch.engine_version,max2_observed_cpu_guard_contract:b.max2_observed_cpu_guard_contract})?b.max2_observed_cpu_guard_contract:null;
  }
  if(engineBeat||b.remote_access_enabled===false){
