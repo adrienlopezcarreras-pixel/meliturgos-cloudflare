@@ -32,6 +32,44 @@ def probe(common, name, operation, evidence):
     return row["exit_code"] == 0
 
 
+def assess_security_and_identity(evidence):
+    """Interpret live ESP32-S3 security output without authorizing any write."""
+    names = ("chip_id", "flash_id", "partition_readback", "ota_readback", "security_info")
+    ids = set()
+    for name in names:
+        row = evidence.get(name, {})
+        if type(row.get("exit_code")) is not int or row["exit_code"] != 0:
+            raise ValueError("MINI_LIVE_PROBE_FAILED:" + name)
+        out = row.get("stdout", "")
+        found = set(re.findall(r"(?im)^\s*MAC:\s*([0-9a-f]{2}(?::[0-9a-f]{2}){5})\s*$", out))
+        found = {value.lower() for value in found}
+        if len(found) != 1 or not re.search(r"(?im)^Chip type:\s*ESP32-S3\b", out):
+            raise ValueError("MINI_LIVE_CHIP_IDENTITY_UNPROVEN:" + name)
+        ids.update(found)
+    if len(ids) != 1:
+        raise ValueError("MINI_LIVE_CHIP_IDENTITY_CHANGED")
+    sizes = re.findall(r"(?im)^Detected flash size:[ \t]*([^\r\n]+)", evidence["flash_id"]["stdout"])
+    if len(sizes) != 1 or not re.fullmatch(r"16\s*MB", sizes[0].strip(), re.I):
+        raise ValueError("MINI_LIVE_FLASH_SIZE_UNEXPECTED")
+    security = evidence["security_info"]["stdout"]
+    if re.findall(r"(?im)^Chip ID:[ \t]*(\S+)[ \t]*\r?$", security) != ["9"]:
+        raise ValueError("MINI_LIVE_SECURITY_CHIP_UNEXPECTED")
+    states = {}
+    for key, label in (("secure_boot", "Secure Boot"), ("flash_encryption", "Flash Encryption")):
+        values = re.findall(r"(?im)^" + label + r":\s*(Enabled|Disabled)\s*$", security)
+        if len(values) != 1:
+            raise ValueError("MINI_LIVE_SECURITY_STATE_UNPROVEN:" + key)
+        states[key] = values[0].lower()
+    return {
+        "same_chip_across_usb_probes": True,
+        "device_mac_sha256": digest(next(iter(ids)).encode("ascii")),
+        "flash_size_bytes": 16 * 1024 * 1024,
+        "flash_encryption_and_secure_boot_verified": True,
+        **states,
+        "unprotected_flash_layout_compatible": all(value == "disabled" for value in states.values()),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", required=True, help="Operator-confirmed ESP32-S3 COM port")
@@ -39,6 +77,8 @@ def main():
     parser.add_argument("--firmware", type=Path, help="Candidate image SHA-256 only (not flashed)")
     parser.add_argument("--ack-bootloader", action="store_true",
                         help="Explicit approval to connect to bootloader; may reset USB board")
+    parser.add_argument("--verify-security", action="store_true",
+                        help="Read security state and bind all USB probes to one chip")
     args = parser.parse_args()
     port = args.port.upper()
     if not re.fullmatch(r"COM[0-9]{1,3}", port):
@@ -106,7 +146,17 @@ def main():
                              and selection["selected_boot_slot_from_otadata"] != selection["alternative_slot"])
                     if not ready:
                         evidence["error"] = "MINI_OTA_SLOT_AMBIGUOUS"
+        if ready and args.verify_security:
+            if not probe(common, "security_info", ["get_security_info"], evidence):
+                evidence["error"] = "MINI_SECURITY_PROBE_FAILED"
+                ready = False
+            else:
+                evidence["live_security"] = assess_security_and_identity(evidence)
+                if not evidence["live_security"]["unprotected_flash_layout_compatible"]:
+                    evidence["error"] = "MINI_SECURITY_CONFIGURATION_REQUIRES_SEPARATE_RECOVERY_PATH"
+                    ready = False
     except (ValueError, UnicodeError, OSError, KeyError, TypeError) as exc:
+        ready = False
         evidence["error"] = "MINI_PREFLIGHT_INVALID:" + type(exc).__name__ + ":" + str(exc)[:160]
     # Metadata is not proof of the currently executing slot or rollback ability.
     evidence["partition_valid"] = bool(evidence.get("partition_table", {}).get("valid"))
@@ -119,6 +169,7 @@ def main():
                       "ota_metadata_unambiguous": ready,
                       "ota_slot_from_metadata": evidence["ota_slot_from_metadata"],
                       "running_slot_verified_on_device": False,
+                      "live_security": evidence.get("live_security"),
                       "flash_allowed": False, "flash_performed": False}))
     return 0 if ready else 2
 

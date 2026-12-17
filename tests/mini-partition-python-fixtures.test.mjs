@@ -79,3 +79,13 @@ test('ESP-IDF 16MB MINI layout: six partitions, FF-reserved MD5 and erased tail'
   const invalidTail=Buffer.from(full);invalidTail[300]=0x42;
   assert.match(check([invalidTail]).stderr,/PARTITION_TABLE_TRAILING_DATA/);
 });
+
+test('erased partition terminator rejects hidden trailing records',()=>{
+  const part=entry('ota_0',0x20000,0x600000);
+  const erased=Buffer.alloc(32,0xff);
+  assert.equal(check([part,erased,erased]).status,0);
+  const hidden=entry('ota_1',0x620000,0x600000,0,0x11);
+  const result=check([part,erased,hidden,erased]);
+  assert.notEqual(result.status,0);
+  assert.match(result.stderr,/PARTITION_TABLE_TRAILING_DATA/);
+});
