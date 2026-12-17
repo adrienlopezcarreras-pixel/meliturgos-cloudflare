@@ -1,0 +1,150 @@
+// The read-only audit may navigate local panels. It never submits forms or
+// clicks operational controls to find out what they do.
+export const PANELS = ['overview', 'chat', 'skills', 'roadmap', 'multi', 'memory', 'lora', 'connections', 'computer', 'diagnostics', 'terminal'];
+const shaPattern = /^[a-f0-9]{40}$/i;
+export async function readDeployment(baseUrl, headers, request = fetch) {
+  try {
+    const url = new URL('/api/gen2/code/self-check', baseUrl);
+    if (url.protocol !== 'https:' || url.username || url.password) return null;
+    const r = await request(url, { headers, redirect: 'error', signal: AbortSignal.timeout(10000) });
+    if (r.status !== 200) return null;
+    const data = await r.json();
+    return data?.ok === true && data.exact_deployment_identity_known === true && shaPattern.test(data.deployed_sha)
+      ? data.deployed_sha.toLowerCase() : null;
+  } catch { return null; }
+}
+
+export function pairedObservations(rows, viewports) {
+  if (!rows.length || rows.some(r => !r || typeof r !== 'object')) return false;
+  const key = row => JSON.stringify([row.path, row.panel || '']);
+  const sets = viewports.map(v => new Set(rows.filter(r => r.viewport === v.name).map(key)));
+  return sets[0].size > 0 && rows.length === sets[0].size * sets.length &&
+    sets.every(s => s.size === sets[0].size && [...sets[0]].every(id => s.has(id))) &&
+    rows.every(r => viewports.some(v => v.name === r.viewport) && ['/', '/professor'].includes(r.path)
+      && r.loaded !== false && r.navigation_ok !== false && r.keyboard_complete !== false
+      && typeof r.focus_restored === 'boolean' && typeof r.horizontal_scroll === 'boolean'
+      && Array.isArray(r.controls) && r.controls.length > 0
+      && r.controls.every(c => c?.id && typeof c.focusable === 'boolean' && typeof c.disabled === 'boolean'));
+}
+
+async function pressNavigation(page, selector) {
+  const button = page.locator(selector).first();
+  if (!await button.isVisible() || !await button.isEnabled()) return false;
+  await button.press('Enter', { timeout: 2500 });
+  return true;
+}
+
+export async function openPanel(page, panel) {
+  if (!panel) return page.locator('#promptInput').isVisible();
+  if (!PANELS.includes(panel)) return false;
+  const direct = '#nav button[data-view="' + panel + '"]';
+  if (!await pressNavigation(page, direct)) {
+    if (!await pressNavigation(page, '#mobileMoreNav')) return false;
+    const menu = page.locator('#mobileMoreMenu');
+    if (!await menu.isVisible()) return false;
+    await menu.locator('a:visible,button:visible').first().press('Escape', { timeout: 2500 });
+    if (await menu.isVisible() || !await page.locator('#mobileMoreNav').evaluate(el => el === document.activeElement)) return false;
+    if (!await pressNavigation(page, '#mobileMoreNav')) return false;
+    if (!await pressNavigation(page, '#mobileMoreMenu button[data-jump="' + panel + '"]')) return false;
+    if (await menu.isVisible() || !await page.locator('#mobileMoreNav').evaluate(el => el === document.activeElement)) return false;
+  }
+  return page.locator('section.view.active[data-panel="' + panel + '"]').isVisible();
+}
+
+const interactive = 'button,input:not([type=hidden]),textarea,select,summary,a[href],[role=button],[role=tab],[contenteditable=true]';
+export async function measureControls(page, inventory) {
+  // Obtain names from the browser accessibility tree. Keep only a boolean,
+  // never user content, field values, or text labels in the report.
+  const handles = await page.locator(interactive).elementHandles();
+  const visible = [];
+  for (const handle of handles) {
+    if (!await handle.isVisible()) continue;
+    const row = await handle.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      if (box.right <= 0 || box.left >= innerWidth || el.closest('[hidden],[inert]')) return null;
+      const native = el.matches(':disabled');
+      return {
+        id: /^[a-zA-Z][\w-]{0,62}$/.test(el.id) ? el.id : null,
+        tag: el.localName, disabled: native || el.getAttribute('aria-disabled') === 'true',
+        navigation: el.closest('#nav') ? el.dataset.view || null : null,
+        mode_tab: el.matches('#melUnifiedTabs [role=tab][data-mode]'),
+        handler: typeof el.onclick === 'function', focusable: false,
+      };
+    });
+    if (!row) continue;
+    const node = await page.accessibility.snapshot({ root: handle, interestingOnly: false });
+    row.accessible_name = Boolean(node?.name?.trim());
+    if (!row.id) row.id = row.tag + '-' + visible.length;
+    visible.push({ handle, row });
+  }
+  // Exercise actual Tab navigation. A positive tabindex by itself would miss
+  // hidden, inert and trapped controls. Do not send Enter on arbitrary inputs.
+  const nodes = await page.evaluateHandle(nodes => nodes, visible.map(v => v.handle));
+  const active = () => nodes.evaluate(nodes => nodes.indexOf(document.activeElement));
+  let restored = null, complete = false;
+  const visited = new Set();
+  for (let i = 0; i < Math.min(220, handles.length + 12); i++) {
+    await page.keyboard.press('Tab');
+    const index = await active();
+    if (index < 0) continue;
+    if (visited.has(index)) { complete = true; break; }
+    visited.add(index);
+    visible[index].row.focusable = true;
+    if (visible[index].row.mode_tab) {
+      // A roving tablist intentionally has only one Tab stop. Exercise the
+      // actual arrow handler and verify that the initial mode is restored.
+      await page.keyboard.press('ArrowRight');
+      const other = await active();
+      if (other >= 0 && other !== index && visible[other].row.mode_tab &&
+        await visible[other].handle.getAttribute('aria-selected') === 'true') visible[other].row.focusable = true;
+      await page.keyboard.press('ArrowLeft');
+      if (await active() !== index || await visible[index].handle.getAttribute('aria-selected') !== 'true') {
+        restored = false;
+        break;
+      }
+    }
+    if (restored === null) {
+      await page.keyboard.press('Tab');
+      await page.keyboard.press('Shift+Tab');
+      restored = (await active()) === index;
+      if (!restored) break;
+    }
+  }
+  await nodes.dispose();
+  const controls = visible.map(({ row }) => {
+    const match = inventory.find(item => item.id === row.id);
+    return { ...row, via: match?.via || (row.handler ? 'onclick' : null), api: match?.api || [],
+      duplicate_id: Boolean(match?.duplicate_id), mutating: Boolean(match?.mutating) };
+  });
+  return { controls, focus_restored: restored, keyboard_complete: complete,
+    horizontal_scroll: await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1) };
+}
+
+export function liveReceipts(observation) {
+  const controls = observation.controls.map(row => {
+    const defect = row.duplicate_id || !row.accessible_name || row.disabled === row.focusable || observation.errors.length;
+    const tested = row.tag === 'button' && row.navigation && row.navigation === observation.panel && observation.navigation_ok;
+    return { id: row.id, via: row.via, api: row.api,
+      status: defect ? 'FAIL' : row.disabled || row.mutating || !tested ? 'BLOCKED' : 'PASS' };
+  });
+  if (observation.panel && !observation.controls.some(row => row.navigation === observation.panel)) {
+    controls.push({ id: 'menu-' + observation.panel, via: 'menu', api: [],
+      status: !observation.loaded ? 'BLOCKED' : observation.navigation_ok && !observation.errors.length ? 'PASS' : 'FAIL' });
+  }
+  const count = status => controls.filter(row => row.status === status).length;
+  return { path: observation.path, panel: observation.panel, viewport: observation.viewport, controls,
+    pass: count('PASS'), fail: count('FAIL'), blocked: count('BLOCKED'), mutations_performed: 0 };
+}
+
+export function finalizeUiAudit(observations, summary, releaseAuditReport, { before, after, baseUrl }) {
+  const sha = before && before === after ? before : null;
+  const release = releaseAuditReport(observations, { sha, baseUrl });
+  const controls = observations.map(liveReceipts);
+  const findings = [...summary.findings, ...release.findings].slice(0, 40);
+  // A complete read-only run does not qualify blocked actions or hardware.
+  release.blocked_controls = controls.reduce((sum, r) => sum + r.blocked, 0);
+  release.failed_controls = controls.reduce((sum, r) => sum + r.fail, 0);
+  release.read_only_checks_passed = release.conclusive && !findings.length && !release.failed_controls
+    && !summary.blocked_calls && !summary.blocked_stuck && !observations.some(o => o.aborted.length);
+  return { ...summary, release, controls, findings };
+}

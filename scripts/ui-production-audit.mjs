@@ -10,7 +10,7 @@
 import { classifyCompanionHardwareControl } from '../src/api/native-companion-fallback.js';
 
 export const PAGES = ['/', '/professor'];
-const PANELS = ['overview', 'chat', 'skills', 'roadmap', 'multi', 'memory', 'lora', 'connections', 'computer', 'diagnostics', 'terminal'];
+import { PANELS, readDeployment, pairedObservations, openPanel, measureControls, finalizeUiAudit } from './ui-browser-checks.mjs';
 const LOADING_RE = /^(chargement…?|chargement\.\.\.|lecture de l’état…|vérification…|état à charger…)$/i;
 const SETTLE_MS = 6000;
 // Requested by every panel; never evidence that a given panel loaded its data.
@@ -119,41 +119,118 @@ export function chatJourneyReceipt(steps = []) {
   return { schema: 'mel.ui-chat-journey/v1', steps: rows, pass: count('PASS'), fail: count('FAIL'), blocked: count('BLOCKED') };
 }
 
-export async function observe(browser, baseUrl, headers, path, panel) {
-  const context = await browser.newContext({ extraHTTPHeaders: headers });
-  const page = await context.newPage();
-  const errors = [];
-  const responses = [];
-  const aborted = [];
-  // Requests this audit aborts (non-GET) reject as "Failed to fetch"; they
-  // are the audit's own read-only guard, not a defect of the page.
-  page.on('pageerror', error => { if (!/failed to fetch/i.test(error.message)) errors.push(error.message); });
-  page.on('response', response => {
-    const url = new URL(response.url());
-    if (url.origin === new URL(baseUrl).origin && url.pathname.startsWith('/api/')) {
-      responses.push({ method: response.request().method(), path: url.pathname, status: response.status() });
-    }
+// MEL-UI-AUDIT-07: accessibility and release-path regression. Keyboard,
+// focus, navigation, disabled states and restoration are checked on desktop
+// and mobile, and the report names the exact SHA it was run against — a
+// report with no SHA proves nothing about what is deployed.
+export const AUDIT_VIEWPORTS = Object.freeze([
+  Object.freeze({ name: 'desktop', width: 1440, height: 900 }),
+  Object.freeze({ name: 'mobile', width: 390, height: 844 }),
+]);
+
+export function accessibilityFindings(observation = {}) {
+  const findings = [];
+  const where = `${observation.path || '/'}#${observation.panel || '-'} (${observation.viewport || 'desktop'})`;
+  for (const control of Array.isArray(observation.controls) ? observation.controls : []) {
+    const id = String(control?.id || '?');
+    if (!control?.accessible_name) findings.push({ code: 'UI_CONTROL_WITHOUT_ACCESSIBLE_NAME', detail: `${where} : #${id}` });
+    if (control?.focusable === false && control?.disabled !== true) findings.push({ code: 'UI_CONTROL_NOT_KEYBOARD_REACHABLE', detail: `${where} : #${id}` });
+    // A disabled control must be inert: reachable by reading, never by tabbing.
+    if (control?.disabled === true && control?.focusable === true) findings.push({ code: 'UI_DISABLED_CONTROL_STILL_FOCUSABLE', detail: `${where} : #${id}` });
+  }
+  if (observation.focus_restored === false) findings.push({ code: 'UI_FOCUS_NOT_RESTORED', detail: where });
+  if (observation.horizontal_scroll === true) findings.push({ code: 'UI_HORIZONTAL_SCROLL', detail: where });
+  return findings;
+}
+
+export function releaseAuditReport(observations = [], { sha = '', baseUrl = '' } = {}) {
+  const rows = Array.isArray(observations) ? observations.map(r => r ?? {}) : [];
+  const findings = rows.flatMap(row => {
+    const issues = accessibilityFindings(row);
+    const detail = [row.path, row.panel, row.viewport].filter(Boolean).join(' ');
+    if (row.loaded && row.navigation_ok === false) issues.push({ code: 'UI_NAVIGATION_FAILED', detail });
+    if (row.loaded && row.keyboard_complete === false) issues.push({ code: 'UI_KEYBOARD_INCOMPLETE', detail });
+    return issues;
   });
-  // Read-only: block any non-GET request the page might start on its own.
-  await page.route('**/*', route => {
-    if (route.request().method() === 'GET') return route.continue();
-    aborted.push(route.request().method() + ' ' + new URL(route.request().url()).pathname);
+  const unique = [...new Map(findings.map(row => [row.code + row.detail, row])).values()];
+  const viewports = [...new Set(rows.map(row => row.viewport).filter(Boolean))];
+  const complete = pairedObservations(rows, AUDIT_VIEWPORTS);
+  const pinned = /^[a-f0-9]{40}$/i.test(String(sha || ''))
+    && rows.every(r => !('tested_sha' in r) || r.tested_sha === sha.toLowerCase());
+  return {
+    schema: 'mel.ui-release-audit/v1',
+    // Never present an unpinned run as proof about a deployed revision.
+    tested_sha: pinned ? String(sha).toLowerCase() : null,
+    sha_pinned: pinned,
+    base_url: URL.canParse(baseUrl) ? new URL(baseUrl).origin : null,
+    viewports,
+    viewports_complete: complete,
+    findings: unique.slice(0, 40),
+    conclusive: pinned && complete && rows.length > 0,
+  };
+}
+
+// Never put credential headers on a browser context. A redirect or external
+// resource must not be able to carry them away from the audited origin.
+export async function readOnlyRoute(route, origin, headers, aborted) {
+  const request = route.request();
+  const url = new URL(request.url());
+  if (url.origin !== origin || request.method() !== 'GET' || url.username || url.password) {
+    aborted.push(url.origin === origin ? request.method() + ' ' + url.pathname : 'FOREIGN_ORIGIN');
     return route.abort();
-  });
-  await page.goto(baseUrl + path, { waitUntil: 'domcontentloaded', timeout: 45_000 });
-  if (panel) await page.evaluate(view => document.querySelector(`#nav button[data-view="${view}"]`)?.click(), panel);
-  await page.waitForTimeout(SETTLE_MS);
-  const stuck = await page.evaluate(source => {
-    const re = new RegExp(source, 'i');
-    const visible = el => el.offsetParent !== null;
-    // Only the open panel: header elements depend on loaders this panel never ran.
-    const scope = document.querySelector('section.view.active') || document;
-    return [...scope.querySelectorAll('[id]')]
-      .filter(el => el.children.length === 0 && visible(el) && re.test(el.textContent.trim()))
-      .map(el => el.id).slice(0, 20);
-  }, LOADING_RE.source);
-  await context.close();
-  return { path, panel, errors, responses, stuck, aborted };
+  }
+  if (!Object.keys(headers).length) {
+    if (route.request().method() === 'GET') return route.continue();
+  }
+  try {
+    const response = await route.fetch({ headers: { ...request.headers(), ...headers }, maxRedirects: 0, timeout: 15000 });
+    if (response.status() >= 300 && response.status() < 400) {
+      aborted.push('REDIRECT');
+      return route.abort();
+    }
+    await route.fulfill({ response });
+  } catch {
+    aborted.push('NETWORK_ERROR');
+    await route.abort().catch(() => {});
+  }
+}
+
+export async function observe(browser, baseUrl, headers, path, panel, viewport = AUDIT_VIEWPORTS[0], settleMs = SETTLE_MS) {
+  const { width, height, name } = viewport;
+  const context = await browser.newContext({ viewport: { width, height }, serviceWorkers: 'block' });
+  try {
+    const page = await context.newPage();
+    const errors = [];
+    const responses = [];
+    const aborted = [];
+    // Requests this audit aborts (non-GET) reject as "Failed to fetch"; they
+    // are the audit's own read-only guard, not a defect of the page.
+    page.on('pageerror', error => { if (!/failed to fetch/i.test(error.message)) errors.push(error.message); });
+    page.on('response', response => {
+      const url = new URL(response.url());
+      if (url.origin === new URL(baseUrl).origin && url.pathname.startsWith('/api/')) {
+        responses.push({ method: response.request().method(), path: url.pathname, status: response.status() });
+      }
+    });
+    const origin = new URL(baseUrl).origin;
+    await context.route('**/*', route => readOnlyRoute(route, origin, headers, aborted));
+    await context.routeWebSocket('**/*', socket => socket.close());
+    const response = await page.goto(baseUrl + path, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    const loaded = response?.status() === 200 && new URL(page.url()).origin === origin;
+    const navigation_ok = loaded && await openPanel(page, panel);
+    await page.waitForTimeout(settleMs);
+    const measured = navigation_ok ? await measureControls(page, inventoryControls(await page.content())) : { controls: [] };
+    const stuck = await page.evaluate(source => {
+      const re = new RegExp(source, 'i');
+      const visible = el => el.offsetParent !== null;
+      // Only the open panel: header elements depend on loaders this panel never ran.
+      const scope = document.querySelector('section.view.active') || document;
+      return [...scope.querySelectorAll('[id]')]
+        .filter(el => el.children.length === 0 && visible(el) && re.test(el.textContent.trim()))
+        .map(el => el.id).slice(0, 20);
+    }, LOADING_RE.source);
+    return { path, panel, viewport: name, loaded, navigation_ok, errors, responses, stuck: navigation_ok ? stuck : [], aborted, ...measured };
+  } finally { await context.close(); }
 }
 
 async function main() {
@@ -164,14 +241,19 @@ async function main() {
   const browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {});
   const headers = { 'x-mel-release-smoke': '1', 'x-mel-parallel-proof': proof };
   const observations = [];
+  const before = await readDeployment(baseUrl, headers);
   try {
-    observations.push(await observe(browser, baseUrl, headers, '/', null));
-    for (const panel of PANELS) observations.push(await observe(browser, baseUrl, headers, '/professor', panel));
+    for (const viewport of AUDIT_VIEWPORTS) {
+      observations.push(await observe(browser, baseUrl, headers, '/', null, viewport));
+      for (const panel of PANELS) observations.push(await observe(browser, baseUrl, headers, '/professor', panel, viewport));
+    }
   } finally {
     await browser.close();
   }
+  const after = await readDeployment(baseUrl, headers);
+  const report = finalizeUiAudit(observations, summarizeUiAudit(observations), releaseAuditReport, { before, after, baseUrl });
   if (process.env.UI_AUDIT_TRACE) console.error(JSON.stringify(observations.map(o => ({ panel: o.panel, responses: o.responses, aborted: o.aborted })), null, 1));
-  process.stdout.write(JSON.stringify(summarizeUiAudit(observations), null, 2) + '\n');
+  process.stdout.write(JSON.stringify(report, null, 2) + '\n');
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
