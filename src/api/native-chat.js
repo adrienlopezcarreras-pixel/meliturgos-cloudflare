@@ -2624,11 +2624,11 @@ export async function handleNativeChat(request, env, options = {}) {
         requireD1ExecutionReceipts:true,
       }) : null,
       preferLocalBrain: pcBrain?.ok === true,
-      localFallback: msgs => runLocalPcModel({
+      localFallback: allowLocalBrain ? msgs => runLocalPcModel({
         env,
         messages: msgs,
         model: chooseLocalModel([{ role: 'user', content: activeTaskText }]),
-      }),
+      }) : null,
       // Professor roles pin distinct primaries in BOTH stream and ordinary inference.
       // Code fallback candidates remain CODE-capable; Normal keeps tournament ranking.
       preferredModel: professorRoute?.model || null,

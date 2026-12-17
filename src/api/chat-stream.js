@@ -265,7 +265,7 @@ export function streamChatResponse({ env, messages, archive = async () => false,
           usedModel = local.model || 'pc-local';
           fullText = String(local.text);
           if (!gated) send({ type: 'delta', text: fullText });
-        } else lastError = local?.code || lastError || 'LOCAL_FAILED';
+        } else lastError = lastError || local?.code || 'LOCAL_FAILED';
       };
       try {
         // The PC model is the brain when the Companion is ready. Asking the

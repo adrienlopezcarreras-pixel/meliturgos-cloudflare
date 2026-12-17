@@ -228,7 +228,7 @@ test('a ready local brain answers before any cloud model and is not asked twice'
   const events = (await streamChatResponse({ env, messages: [{ role: 'user', content: 'salut' }], localFallback, preferLocalBrain: true }).text()).trim().split('\n').map(l => JSON.parse(l));
   assert.equal(localCalls, 1);
   assert.equal(cloud, 0);
-  assert.equal(events[0], { type: 'start', model: 'pc-local' });
+  assert.deepEqual(events[0], { type: 'start', model: 'pc-local' });
   assert.equal(events.find(e => e.type === 'model').reason, 'LOCAL_BRAIN');
   assert.equal(events.find(e => e.type === 'done').model, 'pc:qwen3:8b');
   assert.equal(events.filter(e => e.type === 'delta').map(e => e.text).join(''), 'Je suis là.');
