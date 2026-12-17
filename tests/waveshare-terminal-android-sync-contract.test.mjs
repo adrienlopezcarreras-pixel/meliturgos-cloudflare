@@ -75,7 +75,7 @@ test('MINI recovery keeps 48 kHz ES8311 playback and 16 kHz STT decimation', asy
   assert.doesNotMatch(worker, /sample_rate: 16000/);
 });
 
-test('MINI recovery keeps hardware diagnostics, camera bring-up and Wi-Fi fallback', async () => {
+test('MINI recovery keeps hardware diagnostics, camera bring-up and Bluetooth-first transport', async () => {
   const [main, workflow] = await Promise.all([
     readFile(new URL('../firmware/waveshare-terminal/main/main.cpp', import.meta.url), 'utf8'),
     readFile(new URL('../.github/workflows/waveshare-terminal-firmware.yml', import.meta.url), 'utf8'),
@@ -90,7 +90,10 @@ test('MINI recovery keeps hardware diagnostics, camera bring-up and Wi-Fi fallba
   assert.match(main, /mel_terminal_voice_output_enabled\(\)\s*\?\s*"VOIX : ON"\s*:\s*"VOIX : OFF",\s*406,\s*settings_voice_output_clicked/);
   assert.match(main, /mel_terminal_set_voice_output_enabled\(enabled\)/);
   assert.match(main, /if \(enabled\)\s*\{[\s\S]*?mel_terminal_test_voice_output\(\);/);
-  assert.match(main, /TRANSPORT PRIORITY: MEL Mobile first/);
+  assert.match(main, /TRANSPORT SELECTED: Android Bluetooth; Wi-Fi manual only/);
+  assert.match(main, /MEL MOBILE waiting for Bluetooth reconnection/);
+  assert.doesNotMatch(main, /wifi_fallback_after_ble_task|mini_transport_select|mini_wifi_recovery/);
+  assert.match(main, /xTaskCreatePinnedToCore\(wifi_connect_task, "mini_wifi_connect"/);
   assert.match(workflow, /set_cfg_y CONFIG_OV5640_SUPPORT/);
   assert.match(workflow, /set_cfg_y CONFIG_OV2640_SUPPORT/);
   assert.match(workflow, /set_cfg_y CONFIG_SCCB_HARDWARE_I2C_PORT0/);
@@ -107,7 +110,7 @@ test('MINI BLE TTS playback is reserved once at boot in PSRAM, never per utteran
   assert.match(runtime, /xQueueCreateWithCaps\(MOBILE_TTS_QUEUE_DEPTH, sizeof\(MobileTtsPacket\), MALLOC_CAP_SPIRAM/);
   assert.match(runtime, /xTaskCreatePinnedToCoreWithCaps\(\s*mobile_tts_playback_task/);
   assert.match(runtime, /xSemaphoreCreateBinaryStatic\(&g_tts_drained_buf\)/);
-  assert.match(runtime, /mel_terminal_prepare_tts_playback\(\);\n    return true;/);
+  assert.match(runtime, /mel_terminal_prepare_tts_playback\(\);\r?\n    return true;/);
   assert.match(runtime, /TTS PLAYBACK %s queue=%d semaphore=%d task=%d/);
   assert.match(runtime, /xQueueSend\(ctx->queue, &packet, pdMS_TO_TICKS\(1000\)\)/);
   const finish = runtime.slice(runtime.indexOf('static bool mobile_tts_finish'), runtime.indexOf('static bool mobile_tts_chunk'));
