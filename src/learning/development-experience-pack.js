@@ -1430,6 +1430,28 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792915200000
   },
   {
+    "id": "codex-atomic-cloud-reservation-20261217",
+    "source": "codex",
+    "domain": "cost-governance",
+    "task": "Protéger un quota partagé entre plusieurs appels simultanés.",
+    "input": "Les tâches de fond, le chat et les votes lisent le même solde avant de lancer leurs inférences.",
+    "before": "Lire le solde avant chaque appel et débiter après la réponse autorise plusieurs dépenses du même solde.",
+    "after": "Réserver le coût estimé par écriture conditionnelle avant tout envoi. Réconcilier la réservation sur le jour initial avec les mesures valides. En cas de doute sur l’envoi ou sur le débit, conserver la réservation sans relancer.",
+    "rationale": "Une vérification séparée du débit ne protège pas contre deux requêtes concurrentes. Le compteur estime la consommation et ne prouve pas la facture.",
+    "tests": [
+      "tests/neuron-concurrent-admission.test.mjs — 60 requêtes, 3 admises, bonus unique, annulation et changement de jour sur SQLite"
+    ],
+    "tags": [
+      "budget",
+      "concurrency",
+      "workers-ai",
+      "d1"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797505018294
+  },
+  {
     "id": "claude-zero-cost-proof-checked-against-invoice-20261025",
     "source": "claude",
     "domain": "cost-governance",

@@ -34,8 +34,10 @@ const TEXT_RATES = {
 };
 const UNKNOWN_TEXT_RATE = [60000, 204805];
 // Per call, for models not priced per token (images, speech, embeddings).
+const IMAGE_RESERVE = 2000;
+const VISION_MODEL = '@cf/moondream/moondream3.1-9B-A2B';
 const FLAT_RATES = [
-  [/flux|stable-diffusion|dreamshaper|lucid|phoenix|image/i, 2000],
+  [/flux|stable-diffusion|dreamshaper|lucid|phoenix|image/i, IMAGE_RESERVE],
   [/whisper|melotts|aura|tts|speech|deepgram/i, 500],
   [/bge|embed|reranker/i, 50],
 ];
@@ -58,17 +60,21 @@ export function measureTextNeurons(model, usage) {
   return Number.isFinite(spent) && spent > 0 && spent <= Number.MAX_SAFE_INTEGER ? spent : null;
 }
 
+function measureVisionNeurons(output) {
+  const metrics = output?.metrics ?? output?.result?.metrics;
+  if (!Number.isSafeInteger(metrics?.input_tokens) || metrics.input_tokens <= 0 ||
+      !Number.isSafeInteger(metrics.output_tokens) || metrics.output_tokens < 0) return null;
+  return (metrics.input_tokens * 27273 + metrics.output_tokens * 90909) / 1e6;
+}
+
 export function estimateNeurons(model, inputs = {}, output) {
   const id = String(model || '');
   const flat = FLAT_RATES.find(([pattern]) => pattern.test(id));
   if (flat && !TEXT_RATES[id]) return flat[1];
-  if (id === '@cf/moondream/moondream3.1-9B-A2B') {
-    // The vision API reports metered tokens in metrics, not chat usage.
-    const metrics = output?.metrics ?? output?.result?.metrics;
-    if (Number.isSafeInteger(metrics?.input_tokens) && metrics.input_tokens > 0 &&
-        Number.isSafeInteger(metrics?.output_tokens) && metrics.output_tokens >= 0) {
-      return (metrics.input_tokens * 27273 + metrics.output_tokens * 90909) / 1e6;
-    }
+  if (id === VISION_MODEL) {
+    // Reuse the image allowance until the adapter reports usage. Encoded
+    // image bytes are not prompt tokens and can dwarf an entire day's quota.
+    return measureVisionNeurons(output) ?? IMAGE_RESERVE;
   }
   const [rateIn, rateOut] = TEXT_RATES[id] || UNKNOWN_TEXT_RATE;
   const usage = output && typeof output === 'object' && !(output instanceof ReadableStream) ? output.usage : null;
@@ -156,6 +162,65 @@ async function answerOnPc(env, inputs) {
   return { response: local.text, model: local.model || 'pc:qwen3:8b', local: true, provider: 'local-pc' };
 }
 
+// Production LEGACY mode. The admission decision and the provisional debit
+// must be one D1 transaction, even when several Workers observed the same
+// balance. This limit is on estimated usage, not a Cloudflare invoice.
+async function refuseBudget(db, budget) {
+  await db.prepare(`INSERT INTO mel_ai_neuron_budget(day, refused) VALUES(?, 1)
+    ON CONFLICT(day) DO UPDATE SET refused = refused + 1`).bind(budget.day).run().catch(() => null);
+  throw budgetError('WORKERS_AI_DAILY_NEURON_BUDGET_EXHAUSTED', `${Math.round(budget.neurons)}/${budget.cap}`);
+}
+
+async function reserveLegacyEstimate(db, budget, bonus, amount, time) {
+  const { day, cap } = budget;
+  const unavailable = () => budgetError('WORKERS_AI_NEURON_BUDGET_UNAVAILABLE');
+  if (!Number.isFinite(amount) || amount <= 0 || !Number.isFinite(cap) || utcDay(time) !== day) throw unavailable();
+  let writes;
+  try {
+    if (!bonus) {
+      writes = [await db.prepare(`INSERT INTO mel_ai_neuron_budget(day, neurons, calls)
+        SELECT ?, ?, 1 WHERE ? <= ?
+        ON CONFLICT(day) DO UPDATE SET neurons = neurons + excluded.neurons, calls = calls + 1
+        WHERE neurons >= 0 AND neurons + excluded.neurons <= ?`).bind(day, amount, amount, cap, cap).run()];
+    } else {
+      // Both predicates are evaluated inside a single D1 batch. Matching
+      // the grant and the exhausted day again prevents a stale grant read
+      // or a concurrent refund from authorizing use of the owner's reserve.
+      writes = await db.batch([
+        db.prepare(`UPDATE mel_ai_neuron_budget SET neurons = neurons + ?, calls = calls + 1
+          WHERE day = ? AND neurons >= ? AND EXISTS (SELECT 1 FROM mel_ai_neuron_bonus
+          WHERE id = ? AND expires_at > ? AND remaining >= ?)`).bind(amount, day, cap, bonus.id, time, amount),
+        db.prepare(`UPDATE mel_ai_neuron_bonus SET remaining = remaining - ?
+          WHERE id = ? AND expires_at > ? AND remaining >= ? AND EXISTS (SELECT 1 FROM mel_ai_neuron_budget
+          WHERE day = ? AND neurons >= ?)`).bind(amount, bonus.id, time, amount, day, cap),
+      ]);
+    }
+  } catch { throw unavailable(); }
+  if (!Array.isArray(writes) || writes.length !== (bonus ? 2 : 1)
+      || writes.some(r => r?.success !== true || ![0, 1].includes(r?.meta?.changes))) throw unavailable();
+  if (writes.every(r => r.meta.changes === 0)) return refuseBudget(db, budget);
+  if (!writes.every(r => r.meta.changes === 1)) throw unavailable();
+}
+
+async function settleLegacyEstimate(db, day, bonus, reserved, spent, notSent = false) {
+  if (!notSent && spent === reserved) return;
+  // No retry on an ambiguous acknowledgement. A failed transaction leaves
+  // the original estimate in place. Never overwrite another request's usage.
+  try {
+    if (!Number.isFinite(spent) || spent < 0) throw Error('INVALID_USAGE');
+    const daily = db.prepare(`UPDATE mel_ai_neuron_budget
+      SET neurons = max(0, neurons - ?) + ?, calls = calls - ? WHERE day = ?`)
+      .bind(reserved, spent, notSent ? 1 : 0, day);
+    const writes = bonus ? await db.batch([
+      daily,
+      db.prepare(`UPDATE mel_ai_neuron_bonus SET remaining = min(granted, max(0, remaining + ? - ?))
+        WHERE id = ?`).bind(reserved, spent, bonus.id)
+    ]) : [await daily.run()];
+    if (writes.length !== (bonus ? 2 : 1) || writes.some(r => r?.success !== true || r?.meta?.changes !== 1))
+      throw Error('UNCONFIRMED');
+  } catch { throw budgetError('WORKERS_AI_METER_SETTLEMENT_UNCONFIRMED'); }
+}
+
 export function withNeuronBudget(env, { now = () => Date.now(), background = false, localRun = answerOnPc, trackedCutoverSha = null, untrackedAdmission = null } = {}) {
   const ai = env?.AI;
   if (!ai || ai.__melNeuronBudget || !env?.DB) return env;
@@ -181,10 +246,7 @@ export function withNeuronBudget(env, { now = () => Date.now(), background = fal
     signal?.throwIfAborted();
     const bonus = budget.neurons >= cap ? await readNeuronBonus(db, { now: now() }) : null;
     signal?.throwIfAborted();
-    if (budget.neurons >= cap && !bonus) {
-      await db.prepare('UPDATE mel_ai_neuron_budget SET refused = refused + 1 WHERE day = ?').bind(budget.day).run().catch(() => null);
-      throw budgetError('WORKERS_AI_DAILY_NEURON_BUDGET_EXHAUSTED', `${Math.round(budget.neurons)}/${cap}`);
-    }
+    if (budget.neurons >= cap && !bonus) return refuseBudget(db, budget);
     signal?.throwIfAborted();
     // Staged deployment option, not enabled by current production entrypoint.
     // A durable OPEN receipt precedes every tracked cloud invocation.
@@ -207,6 +269,16 @@ export function withNeuronBudget(env, { now = () => Date.now(), background = fal
       if (proof?.kind !== 'OBSERVED_LEGACY_ALLOWED') throw budgetError(proof?.code || 'METER_UNTRACKED_STATE_UNAVAILABLE');
       signal?.throwIfAborted();
     }
+    let reserved = 0;
+    if (!trackedId) {
+      reserved = estimateNeurons(model, requestInputs);
+      await reserveLegacyEstimate(db, budget, bonus, reserved, now());
+      if (signal?.aborted || utcDay(now()) !== budget.day) {
+        await settleLegacyEstimate(db, budget.day, bonus, reserved, 0, true);
+        signal?.throwIfAborted();
+        throw budgetError('WORKERS_AI_NEURON_BUDGET_UNAVAILABLE');
+      }
+    }
     let output;
     try { output = await ai.run(model, requestInputs, options); }
     finally {
@@ -217,9 +289,9 @@ export function withNeuronBudget(env, { now = () => Date.now(), background = fal
         const settled = await closeTrackedLegacyCall(db, { workerSha: trackedCutoverSha, id: trackedId, now: now(), state, spent });
         if (output && !['COMMITTED','OBSERVED'].includes(settled.kind)) throw budgetError('WORKERS_AI_METER_SETTLEMENT_UNCONFIRMED');
       } else {
-        if (bonus) await db.prepare('UPDATE mel_ai_neuron_bonus SET remaining = max(0, remaining - ?) WHERE id = ?').bind(spent, bonus.id).run().catch(() => null);
-        await db.prepare('INSERT INTO mel_ai_neuron_budget (day, neurons, calls) VALUES (?, ?, 1) ON CONFLICT(day) DO UPDATE SET neurons = neurons + excluded.neurons, calls = calls + 1')
-          .bind(budget.day, spent).run().catch(() => null);
+        // Only well-formed reported usage can credit a provisional debit.
+        const measured = model === VISION_MODEL ? measureVisionNeurons(output) : measureTextNeurons(model, output?.usage);
+        await settleLegacyEstimate(db, budget.day, bonus, reserved, measured ?? Math.max(reserved, spent));
       }
     }
     return output;
