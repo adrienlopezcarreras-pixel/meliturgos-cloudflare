@@ -1,4 +1,4 @@
-import { evolutionKey, proposeEvolution, transitionEvolution, evolutionSnapshot } from './evolution-inbox.js';
+import { evolutionKey, proposeEvolution, transitionEvolution, evolutionSnapshot, hasEvolutionDeliveryProof } from './evolution-inbox.js';
 
 // Schema is applied by the release migration; never created as a side effect of a read.
 const CREATE = `CREATE TABLE IF NOT EXISTS mel_evolution_items (
@@ -61,7 +61,7 @@ export async function listEvolutionItems(db, owner) {
  return result.results.map(row => {
   const item=JSON.parse(row.payload);
   if (!Number.isSafeInteger(row.revision) || row.revision<1) throw new Error('EVOLUTION_STORAGE_REVISION_INVALID');
-  return {...item,revision:row.revision};
+  return {...item,revision:row.revision,...(item.gap?{active_version:activeCompetenceVersion(item)}:{})};
  });
 }
 export async function saveEvolutionProposal(db, owner, proposal) {
@@ -69,14 +69,22 @@ export async function saveEvolutionProposal(db, owner, proposal) {
  database(db);
  if (!proposal || !String(proposal.id||'').trim() || !evolutionKey(proposal.title)) throw new Error('EVOLUTION_INVALID_PROPOSAL');
  const candidate=proposeEvolution([],proposal).item;
+ return insertProposal(db,scope,candidate);
+}
+async function insertProposal(db,scope,candidate) {
  const key=evolutionKey(candidate.title);
  const existing=await db.prepare('SELECT id FROM mel_evolution_items WHERE owner_scope = ? AND canonical_title = ?').bind(scope,key).first();
  if (existing) return {created:false,duplicate_of:existing.id};
  const idExisting=await db.prepare('SELECT id FROM mel_evolution_items WHERE owner_scope = ? AND lower(id) = lower(?)').bind(scope,candidate.id).first();
- if (idExisting) throw new Error('EVOLUTION_DUPLICATE_ID');
+ if (idExisting) {
+  // A concurrent insert may have committed between the two lookups.
+  const collision=await db.prepare('SELECT id FROM mel_evolution_items WHERE owner_scope = ? AND canonical_title = ?').bind(scope,key).first();
+  if (collision) return {created:false,duplicate_of:collision.id};
+  throw new Error('EVOLUTION_DUPLICATE_ID');
+ }
  try {
   const inserted=await db.prepare('INSERT INTO mel_evolution_items (owner_scope,id,canonical_title,payload) VALUES (?,?,?,?)').bind(scope,candidate.id,key,JSON.stringify(candidate)).run();
-  if (!inserted?.success) throw new Error('EVOLUTION_STORAGE_WRITE_FAILED');
+  if (!inserted?.success || inserted.meta?.changes!==1) throw new Error('EVOLUTION_STORAGE_WRITE_FAILED');
   return {created:true,item:candidate};
  } catch(error) {
   const collision=await db.prepare('SELECT id FROM mel_evolution_items WHERE owner_scope = ? AND canonical_title = ?').bind(scope,key).first();
@@ -116,4 +124,47 @@ export async function getEvolutionDashboard(db, owner, initial, incidents=null) 
  const verifiedInitial=archive?{total:archive.total,verified:archive.verified}:initial;
  const snapshot=evolutionSnapshot({initial:verifiedInitial,items,incidents});
  return Object.freeze({...snapshot,initial_scope:archive?'ARCHIVED_VERIFIED':'CURRENT_REGISTRY_NOT_ARCHIVED',archive:archive??null});
+}
+
+// MEL-MANIFEST-09. Measurements describe a proposed improvement. They are
+// separate from the independent CI and delivery evidence of the finished work.
+function versionLabel(value) {
+ if (value==null || value==='') return null;
+ if (typeof value!=='string' || !/^[a-z0-9][a-z0-9._+-]{0,47}$/i.test(value)) throw new Error('EVOLUTION_GAP_VERSION_INVALID');
+ return value;
+}
+
+export async function openEvolutionFromMeasuredGap(db, owner, gap = {}) {
+ const scope=ownerScope(owner);
+ database(db);
+ const evidence=[];
+ if (Array.isArray(gap?.evidence)) for (const row of gap.evidence.slice(0,10)) {
+  const metric=typeof row?.metric==='string'?row.metric.trim():'';
+  if (!/^[a-z0-9][a-z0-9._:-]{0,79}$/i.test(metric) || !Number.isFinite(row.measured)) continue;
+  if (row.expected!==undefined && (!Number.isFinite(row.expected) || row.measured===row.expected)) continue;
+  evidence.push({metric,measured:row.measured,...(row.expected===undefined?{}:{expected:row.expected})});
+ }
+ if (!evidence.length) throw new Error('EVOLUTION_GAP_EVIDENCE_REQUIRED');
+ const capability=typeof gap.capability==='string'?gap.capability.trim():'';
+ if (!/^[a-z0-9][a-z0-9._:-]{0,159}$/i.test(capability)) throw new Error('EVOLUTION_GAP_CAPABILITY_REQUIRED');
+ const previous=versionLabel(gap.current_version), next=versionLabel(gap.next_version);
+ if (next && previous===next) throw new Error('EVOLUTION_GAP_VERSION_INVALID');
+ const title=`Combler l'écart mesuré de ${capability}`+(next?` vers ${next}`:'');
+ const key=evolutionKey(title);
+ const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(key));
+ const suffix=Array.from(new Uint8Array(bytes).slice(0,10),b=>b.toString(16).padStart(2,'0')).join('');
+ const slug=evolutionKey(capability).replace(/ /g,'-').slice(0,40);
+ const priority=typeof gap.priority==='string' && /^P[0-3]$/.test(gap.priority)?gap.priority:'P2';
+ const proposal=proposeEvolution([],{id:`GAP-${slug}-${suffix}`.toUpperCase(),title,origin:'audit',priority}).item;
+ const goal=typeof gap.goal==='string'?gap.goal.trim().slice(0,240):'';
+ const item={...proposal,gap:{capability,evidence,...(goal?{goal}:{})},previous_version:previous,next_version:next};
+ // No second update: a competing review must never lose its status, and a
+ // process interruption cannot leave an empty proposal awaiting evidence.
+ return insertProposal(db,scope,item);
+}
+
+export function activeCompetenceVersion(item) {
+ const previous=item?.previous_version || null;
+ if (item?.status!=='DONE_VERIFIED' || !item.next_version || !Array.isArray(item.evidence)) return previous;
+ return hasEvolutionDeliveryProof(item.evidence.at(-1)) ? item.next_version : previous;
 }

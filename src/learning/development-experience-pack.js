@@ -1541,6 +1541,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792838400000
   },
   {
+    "id": "codex-atomic-measured-evolution-20261217",
+    "source": "codex",
+    "domain": "evolution",
+    "task": "Convertir un écart mesuré en proposition persistante, suivie par version.",
+    "input": "Une mesure peut être absente, invalide ou répétée pendant qu’un autre traitement examine la même demande.",
+    "before": "Convertir une valeur vide en zéro ou enrichir le dossier par une deuxième écriture sans révision.",
+    "after": "Valider les nombres et la cible, insérer la proposition complète en une écriture, dédupliquer par propriétaire et libellé canonique. Attendre la validation explicite et conserver la version antérieure jusqu’à la preuve de livraison.",
+    "rationale": "Un écart déclaré ne prouve ni l’autorisation d’exécuter ni la réussite de la correction. Une reprise ne doit jamais écraser une revue concurrente.",
+    "tests": [
+      "tests/roadmap/evolution-measured.test.mjs",
+      "tests/autonomy-runtime-evolution-queue-progress.test.mjs"
+    ],
+    "tags": [
+      "founder",
+      "approval",
+      "evidence",
+      "concurrency"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797522036685
+  },
+  {
     "id": "claude-batch-must-not-abort-on-one-source-20261024",
     "source": "claude",
     "domain": "resilience",
