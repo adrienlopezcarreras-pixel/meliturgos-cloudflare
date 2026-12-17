@@ -76,6 +76,7 @@ if(objectivePanel){
 if(objectiveCollapse)objectiveCollapse.addEventListener('click',()=>{
   const collapsed=objectivePanel.classList.toggle('is-collapsed');
   if(!collapsed){
+    void readObjective();
     if(Number.isFinite(objectiveLayout.width))objectivePanel.style.width=Math.max(260,Math.min(objectiveLayout.width,window.innerWidth-16))+'px';
     if(Number.isFinite(objectiveLayout.height))objectivePanel.style.height=Math.max(82,Math.min(objectiveLayout.height,window.innerHeight-16))+'px';
   }
@@ -91,6 +92,7 @@ if(objectiveHide)objectiveHide.addEventListener('click',()=>{
 });
 if(objectiveShow)objectiveShow.addEventListener('click',()=>{
   objectivePanel.hidden=false;
+  void readObjective();
   objectiveUpdateControls();
   objectiveKeepInViewport();
   objectiveSaveLayout();
@@ -133,37 +135,131 @@ if(objectiveDrag){
     objectiveSaveLayout();
   });
 }
+let objectivePlan=null,objectiveReadVersion=0,objectiveEpoch=0,objectiveWriting=0;
+let objectiveTail=Promise.resolve();
+const objectiveNotice=document.getElementById('objectiveNotice');
+const objectiveField=document.getElementById('objectiveNewStep');
+const objectiveSubmit=objectiveField?.form?.querySelector('button[type=submit]');
+function objectiveChat(){return typeof conversationId==='string'?conversationId:''}
+function objectiveMessage(message){
+  if(objectiveNotice){objectiveNotice.textContent=message;objectiveNotice.hidden=!message}
+}
 function renderObjective(plan){
   if(!objectiveTitle||!objectiveSteps)return;
-  objectivePanel?.classList.toggle('has-plan',Boolean(plan?.steps?.length));
-  if(!plan?.steps?.length){objectiveTitle.textContent='Donne un objectif dans le chat. La liste s’ouvre ici.';objectiveSteps.replaceChildren();return}
-  objectiveTitle.textContent=plan.title||'Objectif';
+  if(plan&&plan.id===objectivePlan?.id&&plan.updated_at===objectivePlan?.updated_at)return;
+  objectivePlan=plan||null;
+  const hasPlan=Boolean(plan?.steps?.length);
+  objectivePanel?.classList.toggle('has-plan',hasPlan);
+  if(objectiveField){
+    objectiveField.placeholder=hasPlan?'Ajouter une étape':'Définir un objectif';
+    objectiveField.setAttribute('aria-label',objectiveField.placeholder);
+  }
+  if(objectiveSubmit)objectiveSubmit.textContent=hasPlan?'Ajouter':'Créer';
+  const focused=document.activeElement?.dataset?.step;
   objectiveSteps.replaceChildren();
+  if(!hasPlan){objectiveTitle.textContent='Donne une mission dans ce chat ou crée ton plan ici.';return}
+  objectiveTitle.textContent=plan.title||'Objectif';
   for(const step of plan.steps){
     const li=document.createElement('li');
     const button=document.createElement('button');
     button.type='button';
+    button.dataset.step=step.id;
     button.className='objective-step objective-'+step.state;
+    const label=step.state==='done'?'Terminée':step.state==='doing'?'En cours':'À faire';
+    const action=step.state==='todo'?'Commencer':step.state==='doing'?'Terminer':'Remettre à faire';
     button.textContent=(step.state==='done'?'✓ ':step.state==='doing'?'▶ ':'· ')+step.label;
+    button.setAttribute('aria-label',label+' · '+step.label+' · '+action);
+    button.title=action;
     button.addEventListener('click',()=>advanceObjective(plan,step));
     li.appendChild(button);
     objectiveSteps.appendChild(li);
+    if(focused===step.id)button.focus({preventScroll:true});
   }
 }
-async function readObjective(){
-  try{const r=await fetch('/api/chat/objective',{cache:'no-store',credentials:'same-origin'});const d=await r.json();if(r.ok)renderObjective(d.plan)}catch{}
+async function objectiveRequest(chat, path, body){
+  const controller=new AbortController();
+  const timeout=setTimeout(()=>controller.abort(),10000);
+  try{
+    const options={cache:'no-store',credentials:'same-origin',signal:controller.signal};
+    if(body)Object.assign(options,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...body,conversation_id:chat})});
+    const url=path==='/step'?'/api/chat/objective/step':'/api/chat/objective';
+    const r=await fetch(url+(body?'':'?conversation_id='+encodeURIComponent(chat)),options);
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok||d.ok===false||!('plan' in d)||body&&!d.plan)throw Error(d.code||'OBJECTIVE_FAILED');
+    if(d.plan&&(d.plan.conversation_id!==chat||!d.plan.id||!Array.isArray(d.plan.steps)))throw Error('OBJECTIVE_FAILED');
+    return d.plan;
+  }finally{clearTimeout(timeout)}
 }
-async function saveObjective(text){
-  const r=await fetch('/api/chat/objective',{method:'POST',headers:{'content-type':'application/json'},credentials:'same-origin',body:JSON.stringify({text,conversation_id:typeof conversationId==='string'?conversationId:''})});
-  const d=await r.json().catch(()=>({}));
-  if(!r.ok)throw new Error(d.code||'OBJECTIVE_FAILED');
-  renderObjective(d.plan);
+async function readObjective(keepNotice=false){
+  if(objectiveWriting)return;
+  const chat=objectiveChat(),ticket=++objectiveReadVersion;
+  try{
+    const plan=await objectiveRequest(chat,'');
+    if(ticket!==objectiveReadVersion||chat!==objectiveChat())return;
+    renderObjective(plan);
+    if(!keepNotice&&objectiveNotice?.dataset.readError==='1'){objectiveMessage('');objectiveNotice.dataset.readError=''}
+  }catch{
+    if(ticket===objectiveReadVersion&&chat===objectiveChat()){
+      if(objectiveNotice)objectiveNotice.dataset.readError='1';
+      objectiveMessage('Actualisation impossible. Nouvelle tentative automatique.');
+    }
+  }
 }
-async function advanceObjective(plan,step){
+function writeObjective(path,body){
+  const chat=objectiveChat(),epoch=objectiveEpoch;
+  const current=()=>epoch===objectiveEpoch&&chat===objectiveChat();
+  objectiveReadVersion++;
+  objectiveWriting++;
+  if(objectiveSubmit)objectiveSubmit.disabled=true;
+  if(objectiveNotice)objectiveNotice.dataset.readError='';
+  objectiveMessage('Enregistrement…');
+  const run=async()=>{
+    let refresh=false;
+    try{
+      if(!current())return false;
+      const plan=await objectiveRequest(chat,path,body);
+      if(!current())return false;
+      renderObjective(plan);
+      objectiveMessage('');
+      return true;
+    }catch(error){
+      if(!current())return false;
+      refresh=['OBJECTIVE_CHANGED','OBJECTIVE_NOT_FOUND'].includes(error.message);
+      objectiveMessage(refresh?'Le plan a changé. Vérifie les étapes avant de réessayer.':
+        error.message==='OBJECTIVE_FULL'?'Ce plan contient déjà huit étapes.':
+        error.message==='OBJECTIVE_TEXT_REQUIRED'?'Décris ton objectif en huit caractères au moins.':
+        'Enregistrement impossible. Vérifie la connexion puis réessaie.');
+      return false;
+    }finally{
+      if(current()){
+        objectiveWriting--;
+        if(objectiveSubmit)objectiveSubmit.disabled=objectiveWriting>0;
+        if(refresh&&!objectiveWriting)void readObjective(true);
+      }
+    }
+  };
+  objectiveTail=objectiveTail.then(run,run);
+  return objectiveTail;
+}
+function saveObjective(text){return writeObjective('',{text})}
+function editObjective(plan,update){
+  return writeObjective('/step',{...update,plan_id:plan.id,expected_updated_at:plan.updated_at});
+}
+function advanceObjective(plan,step){
+  if(objectiveWriting)return;
   const state=step.state==='todo'?'doing':step.state==='doing'?'done':'todo';
-  const r=await fetch('/api/chat/objective/step',{method:'POST',headers:{'content-type':'application/json'},credentials:'same-origin',body:JSON.stringify({step_id:step.id,state})});
-  const d=await r.json().catch(()=>({}));
-  if(r.ok)renderObjective(d.plan);
+  return editObjective(plan,{step_id:step.id,state});
+}
+function switchObjectiveChat(){
+  objectiveEpoch++;
+  objectiveWriting=0;
+  objectiveTail=Promise.resolve();
+  if(objectiveField)objectiveField.value='';
+  if(objectiveSubmit)objectiveSubmit.disabled=false;
+  renderObjective(null);
+  objectiveMessage('');
+  if(typeof melResetActivity==='function')melResetActivity();
+  void readObjective();
 }
 function maybeTrackObjective(text){
   const value=String(text||'').trim().replace(/^(?:ok\\s+)?mel[,:]?\\s+/i,'');
@@ -171,12 +267,20 @@ function maybeTrackObjective(text){
   if(!/^(?:objectif|but|mission)\\s*[:\\-–]|^(?:je veux|j'aimerais|fais(?:-moi)?|fait|crée|cree|construis|développe|developpe|prépare|prepare|mets en place)\\b/i.test(value))return;
   saveObjective(value).catch(()=>{});
 }
-document.getElementById('objectiveAdd').addEventListener('submit',event=>{
+document.getElementById('objectiveAdd').addEventListener('submit',async event=>{
   event.preventDefault();
-  const field=document.getElementById('objectiveNewStep');
-  const label=String(field?.value||'').trim();
-  if(!label)return;
-  fetch('/api/chat/objective/step',{method:'POST',headers:{'content-type':'application/json'},credentials:'same-origin',body:JSON.stringify({label})}).then(r=>r.json()).then(d=>{if(d.plan)renderObjective(d.plan);if(field)field.value=''}).catch(()=>{});
+  const label=String(objectiveField?.value||'').trim();
+  if(!label||objectiveWriting)return;
+  const saved=await (objectivePlan?editObjective(objectivePlan,{label}):saveObjective(label));
+  if(saved&&objectiveField?.value.trim()===label)objectiveField.value='';
 });
+function objectiveVisible(){
+  const view=objectivePanel?.closest('[data-panel]');
+  return !document.hidden&&objectivePanel&&!objectivePanel.hidden&&!objectivePanel.classList.contains('is-collapsed')&&(!view||view.classList.contains('active'));
+}
+if(document.getElementById('objectiveActivity')){
+  setInterval(()=>{if(objectiveVisible())void readObjective()},15000);
+  document.addEventListener('visibilitychange',()=>{if(objectiveVisible())void readObjective()});
+}
 readObjective();
 `;

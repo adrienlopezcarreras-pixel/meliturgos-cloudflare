@@ -8,6 +8,7 @@ import { CHAT_SESSION_SOURCE } from './chat-session.js';
 import { MEL_PAGE_NAME_SHIM } from './page-name-shim.js';
 import { MEL_CHAT_TRACE_SOURCE } from './mel-chat-trace.js';
 import { LOCAL_PHOTO_PREVIEW_SOURCE } from './local-photo-preview.js';
+import { PROFESSOR_ACTIVITY_SOURCE } from './professor-activity-runtime.js';
 import { OBJECTIVE_PANEL_SOURCE } from './objective-panel-runtime.js';
 import { MEL_DUAL_LORA_TRAINING_MARKUP } from './dual-lora-training-plan.js';
 
@@ -45,7 +46,37 @@ html body{background-image:radial-gradient(circle at 82% 12%,rgba(34,211,238,.13
 .mel-live-explanation{margin-top:7px;color:#dbeafe;line-height:1.45;font-size:.92rem}.mel-live-narrative{margin:0 0 12px;padding:12px 14px;border:1px solid rgba(96,165,250,.20);border-radius:14px;background:rgba(4,15,30,.62);color:#e0f2fe;line-height:1.45}.mel-live-narrative strong{color:#7dd3fc}
 @media(max-width:1200px){html body{background-attachment:scroll!important}.shell{display:block!important}.sidebar{position:fixed!important;z-index:100!important;left:0!important;right:0!important;top:auto!important;bottom:0!important;width:100%!important;height:auto!important;border-right:0!important;border-top:1px solid var(--line)!important;padding:7px 7px calc(7px + env(safe-area-inset-bottom))!important}.main{margin-left:0!important;width:100%!important;padding:18px 11px calc(104px + env(safe-area-inset-bottom))!important}.brand,.home{display:none!important}.nav{display:flex!important;overflow-x:auto!important;gap:4px!important}.nav .nav-entry{min-width:84px!important;flex:0 0 auto!important;flex-direction:column!important;text-align:center!important;font-size:.78rem!important;padding:7px!important}.top{width:100%!important}.card,.card.third,.card.wide{grid-column:1/-1!important}.hero{grid-template-columns:94px minmax(0,1fr)!important}.hero img{width:90px!important;height:90px!important;min-width:90px!important;min-height:90px!important;max-width:90px!important;max-height:90px!important}}
 
-.mel-code-chat-layout{display:block}.mel-code-chat-layout .card.wide{grid-column:auto}.mel-code-live-panel{position:fixed;top:92px;right:22px;z-index:80;width:350px;height:170px;min-width:255px;min-height:110px;max-width:calc(100vw - 16px);max-height:calc(100vh - 25px);resize:both;overflow:auto;border:1px solid rgba(34,211,238,.35);border-radius:16px;background:rgba(9,20,35,.96);box-shadow:0 16px 45px rgba(0,0,0,.38);padding:12px;backdrop-filter:blur(10px)}.mel-code-live-panel[hidden]{display:none!important}.mel-code-live-header{position:sticky;top:0;z-index:2;background:#101b2e;display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:move;touch-action:none;user-select:none}.mel-code-live-header strong{font-size:.88rem}.mel-code-live-controls{display:flex;align-items:center;gap:5px}.mel-code-live-controls button{min-height:28px;padding:4px 7px;font-size:.72rem}.mel-code-live-panel.is-collapsed{width:230px!important;height:auto!important;min-width:0!important;min-height:0!important;resize:none;overflow:hidden}.mel-code-live-panel.is-collapsed #melCodePlan,.mel-code-live-panel.is-collapsed #melCodeLiveStatus,.mel-code-live-panel.is-collapsed #melCodeLiveEvents,.mel-code-live-panel.is-collapsed .mel-code-live-foot{display:none!important}.mel-code-live-panel:not(.is-collapsed) #melCodePlan,.mel-code-live-panel:not(.is-collapsed) #melCodeLiveStatus,.mel-code-live-panel:not(.is-collapsed) .mel-code-live-foot{display:none!important}.mel-code-live-events{margin-top:10px;display:grid;gap:7px;overflow:visible;max-height:none}.mel-code-live-event{border-left:3px solid #60a5fa;padding:7px 9px;background:rgba(255,255,255,.045);border-radius:6px;font-size:.8rem;overflow-wrap:anywhere;white-space:pre-wrap}.mel-code-live-done{border-left-color:#34d399}.mel-code-live-failed,.mel-code-live-blocked{border-left-color:#fb7185}.mel-code-live-detail{margin-top:7px}.mel-code-live-detail summary{cursor:pointer;color:#93c5fd}.mel-code-live-detail pre{white-space:pre-wrap;overflow:auto;max-height:380px;font-size:.72rem;user-select:text}.mel-code-live-meta{font-size:.71rem;color:var(--muted);margin-top:3px}.mel-code-autocheck{display:inline-flex;align-items:center;gap:6px;padding:0 4px;font-size:.78rem;white-space:nowrap}.mel-code-autocheck input{width:17px;height:17px;accent-color:var(--cyan)}#melCodeContinue[hidden],.mel-code-autocheck[hidden]{display:none!important}@media(max-width:700px){.mel-code-live-panel{width:min(315px,calc(100vw - 20px));right:10px;top:65px;max-height:55vh}.mel-code-live-header strong{font-size:.78rem}}</style><style id="mel-control-center-style">
+.mel-code-chat-layout{display:block}.mel-code-chat-layout .card.wide{grid-column:auto}.mel-code-live-panel{position:fixed;top:92px;right:22px;z-index:80;width:350px;height:170px;min-width:255px;min-height:110px;max-width:calc(100vw - 16px);max-height:calc(100vh - 25px);resize:both;overflow:auto;border:1px solid rgba(34,211,238,.35);border-radius:16px;background:rgba(9,20,35,.96);box-shadow:0 16px 45px rgba(0,0,0,.38);padding:12px;backdrop-filter:blur(10px)}.mel-code-live-panel[hidden]{display:none!important}.mel-code-live-header{position:sticky;top:0;z-index:2;background:#101b2e;display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:move;touch-action:none;user-select:none}.mel-code-live-header strong{font-size:.88rem}.mel-code-live-controls{display:flex;align-items:center;gap:5px}.mel-code-live-controls button{min-height:28px;padding:4px 7px;font-size:.72rem}.mel-code-live-panel.is-collapsed{width:230px!important;height:auto!important;min-width:0!important;min-height:0!important;resize:none;overflow:hidden}.mel-code-live-panel.is-collapsed #melCodePlan,.mel-code-live-panel.is-collapsed #melCodeLiveStatus,.mel-code-live-panel.is-collapsed #melCodeLiveEvents,.mel-code-live-panel.is-collapsed .mel-code-live-foot{display:none!important}
+.mel-code-live-panel:not(.is-collapsed) #melCodePlan,.mel-code-live-panel:not(.is-collapsed) #melCodeLiveStatus{display:block;overflow-wrap:anywhere}
+.mel-code-live-panel .mel-code-live-foot{display:none}
+#melCodeLivePanel{padding:0 10px 8px;scroll-padding-top:82px;scroll-margin-bottom:130px}
+#melCodeLiveTop,#objectiveSticky{position:sticky;top:0;background:#101b2e;z-index:3}
+#melCodeLiveTop{padding:8px 0 3px}
+#objectivePanel{scroll-padding-top:115px;scroll-margin-bottom:130px}
+#objectiveState{padding:0 12px 5px}
+#objectivePanel.is-collapsed #objectiveState{display:none}
+#objectiveActivity,#melCodeLiveStatus,#objectiveMax{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
+#objectiveMax{-webkit-line-clamp:1}
+#melCodePlanDetail{padding-bottom:10px}
+#melCodeLivePanel:has(#melCodePlan details[open]) #melCodeLiveTop{position:static}
+#melCodeLivePanel.is-collapsed #melCodeLiveTop{padding-bottom:0}
+#melCodeLiveEvents:empty{margin-top:0}
+#melCodeLivePanel summary{scroll-margin-top:82px}
+#melCodeLiveEvents .mel-code-live-meta{color:#bbcadc}
+#melCodeLivePanel .mel-code-live-event{min-width:0}
+@media(min-width:1201px){#objectivePanel:not(.is-collapsed){height:min(370px,calc(100dvh - 230px))}}
+@media(max-height:520px){#objectiveSticky,#melCodeLiveTop{position:static}}
+
+#melCodeLiveStatus,#objectiveActivity{padding:5px 0;font-size:.86rem;color:#c3e9ff;line-height:1.4;margin:0}
+#melCodeMax,#objectiveMax{font-size:.8rem;color:#add2e6;overflow-wrap:anywhere}
+#objectiveMax:not(:empty){margin-bottom:2px}
+#objectiveNotice{color:#ffe0a6;font-size:.87rem;margin:6px 0}
+#melCodePlan{font-size:.82rem;margin-top:5px}
+#melCodePlan summary{cursor:pointer;min-height:28px}
+#melCodePlan summary:focus-visible,.objective-step:focus-visible{outline:2px solid #60a5fa;outline-offset:1px}
+.mel-code-live-detail pre{white-space:pre-wrap;overflow-wrap:anywhere;max-width:100%}
+.mel-code-live-panel.is-collapsed #melCodeLiveClear{display:none}
+.mel-code-live-events{margin-top:10px;display:grid;gap:7px;overflow:visible;max-height:none}.mel-code-live-event{border-left:3px solid #60a5fa;padding:7px 9px;background:rgba(255,255,255,.045);border-radius:6px;font-size:.8rem;overflow-wrap:anywhere;white-space:pre-wrap}.mel-code-live-done{border-left-color:#34d399}.mel-code-live-failed,.mel-code-live-blocked{border-left-color:#fb7185}.mel-code-live-detail{margin-top:7px}.mel-code-live-detail summary{cursor:pointer;color:#93c5fd}.mel-code-live-detail pre{white-space:pre-wrap;overflow:auto;max-height:380px;font-size:.72rem;user-select:text}.mel-code-live-meta{font-size:.71rem;color:var(--muted);margin-top:3px}.mel-code-autocheck{display:inline-flex;align-items:center;gap:6px;padding:0 4px;font-size:.78rem;white-space:nowrap}.mel-code-autocheck input{width:17px;height:17px;accent-color:var(--cyan)}#melCodeContinue[hidden],.mel-code-autocheck[hidden]{display:none!important}@media(max-width:700px){.mel-code-live-panel{width:min(315px,calc(100vw - 20px));right:10px;top:65px;max-height:55vh}.mel-code-live-header strong{font-size:.78rem}}</style><style id="mel-control-center-style">
 .mel-unified-tabs{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 14px}.mel-unified-tabs button.active{background:linear-gradient(135deg,#2563eb,#1d4ed8)}[data-mode-panel][hidden]{display:none!important}
 .connection-card .skill-head{align-items:center}.connection-status{margin-top:10px}.connection-note{margin-top:8px;font-size:.82rem;color:var(--muted);line-height:1.45}.connection-app-config{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}.connection-app-config .wide-field{grid-column:1/-1}.connection-form-grid{display:grid;grid-template-columns:2fr .7fr 1fr;gap:9px;margin-top:10px}.connection-form-grid.smtp{margin-top:9px}.connection-provider-state{font-size:.8rem;color:#cbd5e1;margin-top:7px}.connection-banner{margin:0 0 14px;padding:12px 14px;border:1px solid rgba(96,165,250,.24);border-radius:14px;background:rgba(37,99,235,.08);color:#dbeafe}.connection-banner.good{border-color:rgba(52,211,153,.28);background:rgba(16,185,129,.08);color:#a7f3d0}.connection-banner.bad{border-color:rgba(251,113,133,.3);background:rgba(190,24,93,.08);color:#fecdd3}@media(max-width:760px){.connection-app-config,.connection-form-grid{grid-template-columns:1fr}.connection-app-config .wide-field{grid-column:auto}}
 .canonical-autonomy-controls{display:flex;gap:7px;align-items:center;flex-wrap:wrap;grid-column:1/-1}.canonical-autonomy-controls .button,.canonical-autonomy-controls button{min-height:42px;font-weight:800}.canonical-autonomy-controls .max-active{background:#b91c1c}.canonical-watch-link{background:linear-gradient(135deg,#0f766e,#155e75)}
@@ -181,8 +212,11 @@ ${MAX2_MANDATE_MARKUP}
   </div>
 </details>
 </article><aside id="objectivePanel" class="professor-objective-panel" aria-label="Objectif flottant de MEL Professeur">
-<div id="objectiveDrag" class="objective-drag" tabindex="0" role="toolbar" aria-label="Déplacer Objectif en cours avec les flèches"><h2>Objectif en cours</h2><span class="objective-controls"><button id="objectiveCollapse" type="button" class="ghost" aria-expanded="true" aria-controls="objectiveContent">Réduire</button><button id="objectiveHide" type="button" class="ghost" aria-label="Masquer l’objectif">Fermer</button></span></div>
-<div id="objectiveContent" class="objective-content">
+<div id="objectiveSticky"><div id="objectiveDrag" class="objective-drag" tabindex="0" role="toolbar" aria-label="Déplacer Objectif en cours avec les flèches"><h2>Objectif en cours</h2><span class="objective-controls"><button id="objectiveCollapse" type="button" class="ghost" aria-expanded="true" aria-controls="objectiveState objectiveContent">Réduire</button><button id="objectiveHide" type="button" class="ghost" aria-label="Masquer l’objectif">Fermer</button></span></div>
+<div id="objectiveState"><p id="objectiveActivity" role="status" aria-live="polite">Aucune demande en cours dans ce fil.</p>
+<div id="objectiveMax"></div>
+<p id="objectiveNotice" role="alert" hidden></p>
+</div></div><div id="objectiveContent" class="objective-content">
 <p id="objectiveTitle" class="objective-title">Donne un objectif dans le chat Professeur. La liste s'ouvre ici.</p>
 <ol id="objectiveSteps" class="objective-steps"></ol>
 <form id="objectiveAdd" class="objective-add"><input id="objectiveNewStep" aria-label="Ajouter une étape" maxlength="180" placeholder="Ajouter une étape"><button id="objectiveAddSubmit" type="submit">Ajouter</button></form>
@@ -582,15 +616,24 @@ async function followChatComputerScreenshot(command){
  state.textContent='Capture toujours en attente du Companion';
  addMsg('mel','La capture n’a pas été confirmée en 30 secondes. Ne pas la considérer comme exécutée.');
 }
+${PROFESSOR_ACTIVITY_SOURCE}
 const melGoalPolls=new Set();
 async function followDurableMelGoal(id,autoTaskVersion=null){
-  if(!/^mel-goal-[0-9a-f]{32}$/.test(String(id||''))||melGoalPolls.has(id))return;
-  melGoalPolls.add(id);
-  let offset=0,failed=0;
+  const epoch=melActivity.epoch,key=epoch+'-'+id;
+  if(!/^mel-goal-[0-9a-f]{32}$/.test(String(id||''))||melGoalPolls.has(key))return;
+  melGoalPolls.add(key);
+  melRememberGoal(id,true);
+  melUpdateWorkActivity(id,'WORK · lecture de la mission…');
+  let offset=0,failed=0,finished=false;
   try{
     for(let attempt=0;attempt<180;attempt++){
+      if(melActivity.epoch!==epoch)return;
       try{
         const result=await jfetch('/api/work/goal?id='+encodeURIComponent(id)+'&offset='+offset+'&limit=5');
+        if(melActivity.epoch!==epoch)return;
+        if(!result?.ok||result.id!==id||result.offset!==offset||!Array.isArray(result.sections))throw Error('État WORK non confirmé.');
+        const nextOffset=result.next_offset;
+        if(nextOffset!=null&&(!Number.isSafeInteger(nextOffset)||nextOffset<=offset||nextOffset!==offset+result.sections.length))throw Error('Pagination WORK incohérente.');
         failed=0;
         for(const section of Array.isArray(result.sections)?result.sections:[]){
           melCodeLiveRecord({id:'workstep-'+id+'-'+offset,label:'Étape vérifiée : '+String(section.step||'étape'),status:'done',source:'server'});
@@ -599,8 +642,13 @@ async function followDurableMelGoal(id,autoTaskVersion=null){
         }
         const done=Number(result?.node_counts?.COMPLETED||0);
         const total=Object.values(result?.node_counts||{}).reduce((sum,n)=>sum+(Number(n)||0),0);
-        qs('#chatStatus').textContent='Travail MEL '+id+' : '+done+'/'+total+' étape(s) vérifiée(s) · '+String(result.status||'INCONNU');
+        const more=nextOffset!=null;
+        const progress=result.blocked?'bloqué':more?'lecture des livrables':result.complete_cycle?'cycle terminé':String(result.status||'en attente');
+        melUpdateWorkActivity(id,'WORK · '+done+'/'+total+' étapes · '+progress);
+        if(more)continue;
+        if(!chatActiveController)qs('#chatStatus').textContent='Travail MEL '+id+' : '+done+'/'+total+' étape(s) vérifiée(s) · '+String(result.status||'INCONNU');
         melCodeLiveRecord({id:'workstatus-'+id,label:'Travail '+id+' · '+done+'/'+total+' étape(s) · '+String(result.status||'INCONNU'),status:result.blocked?'blocked':result.complete_cycle?'done':'running',source:'server'});
+        if(result.blocked===true||result.complete_cycle===true){finished=true;melRememberGoal(id,false)}
         if(result.blocked===true){addMsg('mel','Le travail '+id+' est bloqué. Les parties déjà produites sont conservées ; aucun résultat supplémentaire n’est inventé.');if(autoTaskVersion!==null&&autoTaskVersion===melCodeAutoTaskVersion)melCodeCancelAuto('Auto-continuer arrêté : travail persistant bloqué.');break}
         if(result.complete_cycle===true){addMsg('mel','Cycle de travail '+id+' terminé : '+done+' étape(s) enregistrée(s). Vérifie les livrables ; le projet global peut nécessiter une suite.');
           if(autoTaskVersion!==null&&autoTaskVersion===melCodeAutoTaskVersion&&qs('#melCodeAutoContinue')?.checked&&!melCodeInterrupted&&melChatRole==='code'){
@@ -609,12 +657,19 @@ async function followDurableMelGoal(id,autoTaskVersion=null){
           }
           break}
       }catch(error){
+        if(melActivity.epoch!==epoch)return;
         failed++;
-        if(failed>=4){qs('#chatStatus').textContent='Suivi interrompu pour '+id+' : '+String(error?.message||error)+'. Les étapes restent enregistrées.';if(autoTaskVersion!==null&&autoTaskVersion===melCodeAutoTaskVersion)melCodeCancelAuto('Auto-continuer arrêté : suivi du travail inaccessible.');break}
+        melUpdateWorkActivity(id,failed>=4?'WORK · suivi interrompu, recharge pour réessayer':'WORK · nouvelle tentative '+failed+'/4');
+        if(failed>=4){if(!chatActiveController)qs('#chatStatus').textContent='Suivi interrompu pour '+id+' : '+String(error?.message||error)+'. Les étapes restent enregistrées.';if(autoTaskVersion!==null&&autoTaskVersion===melCodeAutoTaskVersion)melCodeCancelAuto('Auto-continuer arrêté : suivi du travail inaccessible.');break}
       }
+      if(attempt===179)break;
       await new Promise(resolve=>setTimeout(resolve,document.hidden?30000:10000));
     }
-  }finally{melGoalPolls.delete(id)}
+    if(melActivity.epoch===epoch&&!finished&&failed<4){
+      melUpdateWorkActivity(id,'WORK · suivi suspendu, recharge pour reprendre');
+      if(autoTaskVersion!==null&&autoTaskVersion===melCodeAutoTaskVersion)melCodeCancelAuto('Suivi WORK suspendu.');
+    }
+  }finally{melGoalPolls.delete(key)}
 }
 // [GPT] Only Code-mode events shown in a floating owner-controlled window.
 let melCodeLastRequest='';
@@ -625,23 +680,33 @@ let melCodeAutoTimer=null;
 let melCodeInterrupted=false;
 // Show only recorded server evidence. Redact credentials before rendering any nested details.
 function melCodeSafeDetail(value){
-  let raw=typeof value==='string'?value:JSON.stringify(value,null,2);
+  const privateKey=/token|secret|password|authorization|api[_-]?key|cookie|credential/i;
+  let raw=typeof value==='string'?value:JSON.stringify(value,(name,item)=>privateKey.test(name)?'[MASQUÉ]':item,2);
   raw=String(raw||'');
-  raw=raw.replace(/(Bearer\\s+)[A-Za-z0-9._~+\\/-]+/gi,'$1[MASQUÉ]')
+  raw=raw.replace(/(["'](?:[\\w-]*(?:token|secret|password|authorization|api[_-]?key|cookie|credential)[\\w-]*)["']\\s*:\\s*)"(?:\\\\.|[^"\\\\])*"/gi,'$1"[MASQUÉ]"')
+    .replace(/(Bearer\\s+)[A-Za-z0-9._~+\\/-]+/gi,'$1[MASQUÉ]')
     .replace(/((?:token|secret|password|authorization|api[_-]?key|cookie|credential)\\s*[:=]\\s*["']?)[^\\s,"'}]+/gi,'$1[MASQUÉ]')
     .replace(/(gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,})/g,'[MASQUÉ]');
   return raw.slice(0,18000);
 }
-let melCodeActivitySeen=new Map(),melCodeActivityPolling=false,melCodeActivityTimer=null;
+let melCodeActivitySeen=new Map(),melCodeActivityPolling=false,melCodeActivityTimer=null,melLastActivityRead=0;
 function melCodeActivityTime(value){
   const n=Number(value);return Number.isFinite(n)&&n>0?new Date(n).toLocaleTimeString('fr-FR'):String(value||'');
 }
 async function melCodeRefreshActivity(){
-  if(melCodeActivityPolling||melChatRole!=='code'||document.hidden||qs('#melCodeLivePanel')?.hidden||qs('#melCodeLivePanel')?.classList.contains('is-collapsed'))return;
+  if(melCodeActivityPolling||document.hidden||!qs('[data-panel="chat"].active'))return;
+  const expanded=()=>melChatRole==='code'&&!qs('#melCodeLivePanel')?.hidden&&!qs('#melCodeLivePanel')?.classList.contains('is-collapsed');
+  if(!expanded()&&(!objectiveVisible()||Date.now()-melLastActivityRead<15000))return;
   melCodeActivityPolling=true;
+  melLastActivityRead=Date.now();
   try{
     const data=await jfetch('/api/gen2/autonomy/activity');
-    if(!data?.ok)return;
+    if(!data?.ok)throw Error('ACTIVITY_UNAVAILABLE');
+    melDisplayMax(data);
+    const plan=qs('#melCodePlanDetail');
+    const markup=melCodePlanMarkup(data.plan);
+    if(plan&&plan.innerHTML!==markup)plan.innerHTML=markup;
+    if(!expanded())return;
     const events=[];
     for(const row of Array.isArray(data.timeline)?data.timeline:[]){
       events.push({id:'ledger-'+String(row.evolution_id||row.job_id||'')+'-'+String(row.stage||'')+'-'+String(row.occurred_at||''),label:'MEL · '+String(row.stage_text||row.stage||'Transition enregistrée')+' · '+String(row.evolution_id||row.job_id||''),status:/FAIL|BLOCK|ERROR/i.test(String(row.status||''))?'failed':/DONE|COMPLETE|SUCCESS/i.test(String(row.status||''))?'done':'running',source:'server',detail:row});
@@ -669,12 +734,16 @@ async function melCodeRefreshActivity(){
       events.push({id:'work-'+String(row.at)+'-'+String(row.state),label:'MEL WORK · '+String(row.mission||row.status||row.state),status:/FAIL|ERROR/.test(String(row.state||''))?'failed':/DONE|SUCCESS/.test(String(row.state||''))?'done':'running',source:'server',detail:row});
     }
     for(const event of events.reverse()){
-      if(melCodeActivitySeen.has(event.id))continue;
-      melCodeActivitySeen.set(event.id,true);
+      const signature=melCodeSafeDetail([event.label,event.status,event.detail]);
+      if(melCodeActivitySeen.has(event.id)&&melCodeActivitySeen.get(event.id)===signature)continue;
+      melCodeActivitySeen.set(event.id,signature);
       if(melCodeActivitySeen.size>400)melCodeActivitySeen.delete(melCodeActivitySeen.keys().next().value);
-      melCodeLiveRecord(event);
+      melCodeLiveRecord({...event,snapshot:true});
     }
-  }catch(error){const status=qs('#melCodeLiveStatus');if(status)status.textContent='Flux d’activité indisponible : '+String(error?.message||error).slice(0,140)}
+  }catch{
+    melDisplayMax(null);
+    melActivityText('#melCodePlanDetail','Actualisation impossible. Nouvelle tentative automatique.');
+  }
   finally{melCodeActivityPolling=false}
 }
 function melCodeLiveRecord(event){
@@ -683,34 +752,42 @@ function melCodeLiveRecord(event){
   if(!host||(!trace&&(!panel||melChatRole!=='code'||panel.hidden)))return;
   const key=String(event?.id||'row-'+Date.now()+'-'+host.children.length).slice(0,120);
   let node=[...host.children].find(row=>row.dataset.eventKey===key);
-  if(!node){node=document.createElement('div');node.dataset.eventKey=key;host.appendChild(node)}
+  if(!node){node=document.createElement('div');node.dataset.eventKey=key}
+  const opened=node.querySelector('details')?.open===true;
+  if(!opened)host.appendChild(node);
   const status=['done','failed','running','blocked','queued'].includes(event?.status)?event.status:'running';
   node.className='mel-code-live-event mel-code-live-'+status;
   const icon=status==='done'?'✓':status==='failed'?'✗':status==='blocked'?'⛔':status==='queued'?'◷':'⏳';
-  node.textContent=icon+' '+String(event?.label||'Activité reçue').slice(0,200);
+  node.textContent=icon+' '+melCodeSafeDetail(String(event?.label||'Activité reçue')).slice(0,200);
   if(event?.detail!==undefined&&event?.detail!==null){
-    const details=document.createElement('details');details.className='mel-code-live-detail';
-    const summary=document.createElement('summary');summary.textContent='Détails de l’événement';details.appendChild(summary);
+    const details=document.createElement('details');details.className='mel-code-live-detail';details.open=opened;
+    const summary=document.createElement('summary');summary.textContent=event?.code?'Afficher le code reçu':'Détails de l’événement';details.appendChild(summary);
     const pre=document.createElement('pre');pre.textContent=melCodeSafeDetail(event.detail);details.appendChild(pre);node.appendChild(details);
   }
   const stamp=document.createElement('div');stamp.className='mel-code-live-meta';
-  stamp.textContent=new Date().toLocaleTimeString('fr-FR')+' · '+(event?.source==='server'?'Serveur MEL':'Interface')+' · '+status;
+  const stateLabel={done:'confirmé',running:'en cours',queued:'en attente',blocked:'bloqué',failed:'échec'}[status];
+  stamp.textContent=new Date().toLocaleTimeString('fr-FR')+' · '+(event?.snapshot?'Historique de MAX':event?.source==='server'?'Serveur MEL':'Interface')+' · '+stateLabel;
   node.appendChild(stamp);
   while(host.children.length>200)host.firstElementChild.remove();
   // The panel is the single scroll viewport; the event list must not scroll independently.
-  if(!panel.classList.contains('is-collapsed'))requestAnimationFrame(()=>{if(!panel.hidden&&!panel.classList.contains('is-collapsed'))panel.scrollTop=panel.scrollHeight;});
-  const target=qs('#melCodeLiveStatus');
-  if(target)target.textContent='Dernier événement : '+String(event?.label||'activité').slice(0,110);
+  if(!panel.classList.contains('is-collapsed'))requestAnimationFrame(()=>{if(!opened&&!panel.querySelector('details[open]')&&!panel.hidden&&!panel.classList.contains('is-collapsed'))panel.scrollTop=panel.scrollHeight;});
+  if(!melActivity.started&&!melActivity.work.size&&event?.source!=='server'&&!trace){
+    melActivityText('#melCodeLiveStatus',melCodeSafeDetail(String(event?.label||'')).slice(0,110));
+  }
 }
 function melCodeLiveReceipt(d){
   if(melChatRole!=='code')return;
   for(const t of Array.isArray(d?.tool_results)?d.tool_results:[]){
     const status=String(t?.status||'').toUpperCase();
-    melCodeLiveRecord({id:'tool-'+String(t.capability||'unknown'),label:'Outil '+String(t.capability||'inconnu'),status:status==='SUCCEEDED'?'done':status==='FAILED'?'failed':status==='BLOCKED'?'blocked':'queued',source:'server'});
+    melCodeLiveRecord({id:'tool-'+melActivity.turnId+'-'+String(t.capability||'unknown'),label:'Outil '+String(t.capability||'inconnu'),status:status==='SUCCEEDED'?'done':status==='FAILED'?'failed':status==='BLOCKED'?'blocked':'queued',source:'server'});
   }
   if(d?.work?.id)melCodeLiveRecord({id:'work-'+String(d.work.id),label:'Travail persistant '+String(d.work.id),status:'queued',source:'server'});
   if(d?.development_job?.id)melCodeLiveRecord({id:'dev-'+String(d.development_job.id),label:'Tâche de développement '+String(d.development_job.id),status:'queued',source:'server'});
-  melCodeLiveRecord({id:'response-'+Date.now(),label:d?.stream_error?'Réponse interrompue':'Réponse du serveur reçue',status:d?.stream_error||d?.ok===false?'failed':'done',source:'server'});
+  const failed=d?.stream_error||d?.ok===false||d?.response_truncated||
+    (Array.isArray(d?.tool_results)&&d.tool_results.some(t=>['BLOCKED','FAILED','CANCELLED'].includes(t?.status)));
+  const text=String(d?.text||d?.response||'');
+  const blocks=Array.from(text.matchAll(/\`{3}[^\\n]*\\n([\\s\\S]*?)\`{3}/g),m=>m[1]).join('\\n');
+  melCodeLiveRecord({id:melActivity.turnId+'-response-start',label:melActivity.turn,code:Boolean(blocks),status:d?.approval_required?'blocked':failed?'failed':'done',source:'server',detail:blocks||null});
 }
 function melCodeCancelAuto(reason){
   const checkbox=qs('#melCodeAutoContinue');
@@ -759,6 +836,7 @@ function melCodeScheduleAuto(d,answer,source){
 function melCodeSetupWindow(){
   const panel=qs('#melCodeLivePanel'),header=qs('#melCodeLiveDrag');
   if(!panel||!header)return;
+  melMountCodeActivity(panel,header);
   // Keep the outer activity viewport on its newest visible entry, including plan updates.
   // A single observer per panel avoids duplicate listeners when setup is called again.
   if(!panel.dataset.activityAutoScroll){
@@ -769,7 +847,7 @@ function melCodeSetupWindow(){
       scrollQueued=true;
       requestAnimationFrame(()=>{
         scrollQueued=false;
-        if(!panel.classList.contains('is-collapsed')&&!panel.hidden)
+        if(!panel.classList.contains('is-collapsed')&&!panel.hidden&&!panel.querySelector('details[open]'))
           panel.scrollTop=panel.scrollHeight;
       });
     };
@@ -779,13 +857,16 @@ function melCodeSetupWindow(){
     setInterval(()=>{if(document.hidden||panel.hidden||panel.classList.contains('is-collapsed'))return;if(panel.scrollHeight!==lastHeight){lastHeight=panel.scrollHeight;scrollToLatest()}},800);
     scrollToLatest();
   }
-  if(melCodeActivityTimer===null){melCodeRefreshActivity();melCodeActivityTimer=setInterval(melCodeRefreshActivity,5000)}
-  qs('#melCodeLiveClear').onclick=()=>{melCodeActivitySeen.clear();qs('#melCodeLiveEvents').textContent='';qs('#melCodeLiveStatus').textContent='Historique affiché effacé.'};
+  if(melCodeActivityTimer===null){
+    melCodeActivityTimer=setInterval(melCodeRefreshActivity,5000);
+    document.addEventListener('visibilitychange',()=>{if(!document.hidden){melLastActivityRead=0;melCodeRefreshActivity()}});
+  }
+  qs('#melCodeLiveClear').onclick=()=>{qs('#melCodeLiveEvents').textContent='';qs('#melCodeLiveStatus').textContent='Historique affiché effacé.'};
   const applyCollapsed=collapsed=>{
     panel.classList.toggle('is-collapsed',collapsed);
     const open=!collapsed;
     const btn=qs('#melCodeLiveCollapse');btn.textContent=open?'Réduire':'Afficher';btn.setAttribute('aria-expanded',String(open));
-    if(open){requestAnimationFrame(()=>{panel.scrollTop=panel.scrollHeight;});melCodeRefreshActivity()}
+    if(open){melPaintActivity();requestAnimationFrame(()=>{panel.scrollTop=panel.scrollHeight;});melCodeRefreshActivity()}
   };
   // Start compact on each page load; expand only upon explicit user action.
   applyCollapsed(true)
@@ -819,9 +900,7 @@ function melCodeSetupWindow(){
 }
 let melChatRole='code';
 function melCodePlanMarkup(p){if(!p)return'';const t=v=>{const d=new Date(Number(v||0)),m=Math.max(0,Math.round((Number(v||0)-Date.now())/60000));return esc(d.toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'})+(m<1?' (imminent)':m<60?' (dans '+m+' min)':''))};const icon=s=>s==='done'?'✓':s==='current'?'▶':s==='blocked'?'✕':'·';let h='<strong>Plan</strong>';h+=p.current?'<div class="act-kv"><b>'+esc(p.current.roadmap_id)+'</b> · '+esc(p.current.status)+'<div class="muted">'+esc(p.current.goal||'')+'</div></div><div>'+(p.current.steps||[]).map(s=>'<div class="act-step act-'+esc(s.state)+'">'+icon(s.state)+' '+esc(s.label)+'</div>').join('')+'</div>':'<div class="muted">Aucune mission en cours.</div>';if(p.queued?.length)h+='<div class="act-kv">En file : '+p.queued.map(q=>esc(q.roadmap_id)+' ('+esc(q.status)+')').join(' · ')+'</div>';if(p.next?.length)h+='<div class="act-kv">Ensuite : '+p.next.map(n=>'<span title="'+esc(n.title)+'">'+esc(n.id)+'</span>').join(' → ')+'</div>';if(p.schedule?.length)h+='<div class="act-kv">Programmé : '+p.schedule.map(c=>esc(c.label)+' '+t(c.next_at)).join(' · ')+'</div>';return h}
-let melCodePlanTimer=null;
-function refreshMelCodePlan(){const box=qs('#melCodePlan');if(!box||melChatRole!=='code')return;jfetch('/api/gen2/autonomy/activity').then(d=>{box.innerHTML=melCodePlanMarkup(d.plan)}).catch(()=>{})}
-function setMelChatRole(role){melChatRole=role==='code'?'code':'assistant';if(melChatRole!=='code')melCodeCancelAuto();const panel=qs('#melCodeLivePanel');if(panel)panel.hidden=melChatRole!=='code';const continueBtn=qs('#melCodeContinue');if(continueBtn)continueBtn.hidden=melChatRole!=='code';const autoLabel=qs('#melCodeAutoLabel');if(autoLabel)autoLabel.hidden=melChatRole!=='code';for(const [id,on] of [['#melRoleAssistant',melChatRole==='assistant'],['#melRoleCode',melChatRole==='code']]){const b=qs(id);if(b){b.className=on?'primary':'ghost';b.setAttribute('aria-pressed',String(on));if(id==='#melRoleCode')b.style.cssText=on?'border:1px solid var(--cyan);box-shadow:0 0 12px rgba(34,211,238,.35);letter-spacing:.04em;transition:all .2s':'transition:all .2s';}}clearInterval(melCodePlanTimer);if(melChatRole==='code'){refreshMelCodePlan();melCodePlanTimer=setInterval(()=>{if(!document.hidden)refreshMelCodePlan()},15000)}const label=qs('#melRoleStatus');if(label)label.textContent=melChatRole==='code'?'MEL développe : code, tests et preuves.':'MEL répond comme assistante.';}
+function setMelChatRole(role){melChatRole=role==='code'?'code':'assistant';if(melChatRole!=='code')melCodeCancelAuto();const panel=qs('#melCodeLivePanel');if(panel)panel.hidden=melChatRole!=='code';const continueBtn=qs('#melCodeContinue');if(continueBtn)continueBtn.hidden=melChatRole!=='code';const autoLabel=qs('#melCodeAutoLabel');if(autoLabel)autoLabel.hidden=melChatRole!=='code';for(const [id,on] of [['#melRoleAssistant',melChatRole==='assistant'],['#melRoleCode',melChatRole==='code']]){const b=qs(id);if(b){b.className=on?'primary':'ghost';b.setAttribute('aria-pressed',String(on));if(id==='#melRoleCode')b.style.cssText=on?'border:1px solid var(--cyan);box-shadow:0 0 12px rgba(34,211,238,.35);letter-spacing:.04em;transition:all .2s':'transition:all .2s';}}if(melChatRole==='code'&&melCodeActivityTimer!==null)void melCodeRefreshActivity();const label=qs('#melRoleStatus');if(label)label.textContent=melChatRole==='code'?'MEL développe : code, tests et preuves.':'MEL répond comme assistante.';}
 qs('#melRoleAssistant').addEventListener('click',()=>setMelChatRole('assistant'));
 qs('#melRoleCode').addEventListener('click',()=>setMelChatRole('code'));
 setMelChatRole('code');
@@ -859,7 +938,10 @@ async function sendChat(overrideText=null,source='text',queuedRole=null,queuedCo
 async function executeChatTurn(overrideText=null,source='text',controller,role='assistant',compute={}){const input=qs('#chatInput');const originalText=String(overrideText??input.value??'').trim();let text=originalText;const staged=pendingChatFiles.splice(0);if(!text&&!staged.length)return;
 if(originalText&&source!=='code-auto'&&source!=='code-manual')maybeTrackObjective(originalText);
 if(role==='code'&&source!=='code-auto'&&source!=='code-manual'){melCodeInterrupted=false;if(originalText&&!/^continu(?:e|er)$/i.test(originalText))melCodeLastRequest=originalText;if(qs('#melCodeContinue'))qs('#melCodeContinue').disabled=!melCodeLastRequest;if(qs('#melCodeAutoContinue')?.checked){melCodeAutoTaskVersion++;melCodeAutoLastReply='';melCodeAutoRepeatCount=0;if(melCodeAutoTimer!==null){clearTimeout(melCodeAutoTimer);melCodeAutoTimer=null}}}
-renderPendingChatFiles();for(const item of staged){const attachment=melAttachmentContext(item);text+=(text?'\\n\\n':'Analyse ce fichier en tenant compte de son contenu.\\n\\n')+attachment}input.value='';const userLine=(originalText||'Pièce jointe')+(staged.length?' · '+staged.map(x=>'📎 '+x.name).join(', '):'');const logEl=qs('#chatlog');const lastEl=logEl&&logEl.lastElementChild;const prevEl=lastEl&&lastEl.previousElementSibling;const sameTurn=prevEl&&prevEl.classList.contains('user')&&prevEl.textContent===userLine&&lastEl.classList.contains('mel')&&/^Erreur/.test(lastEl.textContent||'');const turnId=sameTurn&&prevEl.dataset.turnId?prevEl.dataset.turnId:(crypto.randomUUID?crypto.randomUUID():String(Date.now()));if(sameTurn)lastEl.remove();else{const node=addMsg('user',userLine);if(node){node.dataset.turnId=turnId;showSentPhotos(node,staged)}}qs('#chatStatus').textContent='Réflexion…';try{const d=await melChatFetch({text,...compute,conversation_id:conversationId,device_id:deviceId,client_message_id:turnId,input_source:staged[0]?.source||source,intent_context:{surface:'mel-full',role:role==='code'?'developer':'assistant',requested_mode:role==='code'?'code':'conversation'}},{signal:controller.signal,onProgress:role==='code'?melCodeLiveRecord:null});const answer=String(d.text||d.response||'Réponse vide.');if(role==='code')melCodeLiveReceipt(d);if(!d.streamed)addMsg('mel',d.text||d.response||'Réponse vide.',d);if(typeof melRenderTrace==='function')melRenderTrace(d);if(d?.response_mode==='durable-work'&&d?.work?.id)void followDurableMelGoal(String(d.work.id),role==='code'&&qs('#melCodeAutoContinue')?.checked?melCodeAutoTaskVersion:null);{const actualModel=String(d?.model||'').trim();const provider=String(d?.provider||'').trim();const requestedUncensored=compute.lora_mode==='uncensored';const providerLabel=provider?' · '+provider:'';const mismatch=requestedUncensored&&actualModel!=='cognitivecomputations/dolphin-mistral-24b-venice-edition';qs('#chatStatus').textContent=melReceiptNotice(d)||(d?.computer_command?.command_id?'Capture en cours…':(actualModel?'Modèle réel : '+actualModel+providerLabel+(mismatch?' · ATTENTION : pas Venice':''):'Modèle non communiqué'+(requestedUncensored?' · Venice non confirmé':'')));}if(d?.computer_command?.command_id)void followChatComputerScreenshot(d.computer_command);if(d?.approval_required){renderChatApproval(d.approval_required,originalText,staged[0]?.source||source);qs('#chatStatus').textContent='Confirmation requise.'}if(role==='code'&&!!compute.use_companion_compute===!!qs('#melLocalChat')?.checked)melCodeScheduleAuto(d,answer,source);return answer}catch(e){if(role==='code'){melCodeCancelAuto('Auto-continuer arrêté après une erreur.');melCodeLiveRecord({id:'error-'+Date.now(),label:'Chat : '+String(e.message||'erreur').slice(0,110),status:'failed'})}pendingChatFiles.unshift(...staged);renderPendingChatFiles();addMsg('mel','Erreur : '+e.message);qs('#chatStatus').textContent=e.message;return null}finally{qs('#chatSend').disabled=false;input.focus()}}
+renderPendingChatFiles();for(const item of staged){const attachment=melAttachmentContext(item);text+=(text?'\\n\\n':'Analyse ce fichier en tenant compte de son contenu.\\n\\n')+attachment}input.value='';const userLine=(originalText||'Pièce jointe')+(staged.length?' · '+staged.map(x=>'📎 '+x.name).join(', '):'');const logEl=qs('#chatlog');const lastEl=logEl&&logEl.lastElementChild;const prevEl=lastEl&&lastEl.previousElementSibling;const sameTurn=prevEl&&prevEl.classList.contains('user')&&prevEl.textContent===userLine&&lastEl.classList.contains('mel')&&/^Erreur/.test(lastEl.textContent||'');const turnId=sameTurn&&prevEl.dataset.turnId?prevEl.dataset.turnId:(crypto.randomUUID?crypto.randomUUID():String(Date.now()));if(sameTurn)lastEl.remove();else{const node=addMsg('user',userLine);if(node){node.dataset.turnId=turnId;showSentPhotos(node,staged)}}qs('#chatStatus').textContent='Réflexion…';const activity=typeof melBeginActivity==='function'?melBeginActivity(turnId,role):null;
+try{const d=await melChatFetch({text,...compute,conversation_id:conversationId,device_id:deviceId,client_message_id:turnId,input_source:staged[0]?.source||source,intent_context:{surface:'mel-full',role:role==='code'?'developer':'assistant',requested_mode:role==='code'?'code':'conversation'}},{signal:controller.signal,onProgress:activity?.progress,inlineProgress:role!=='code'});
+activity?.finish(d,controller.signal.aborted);
+const answer=String(d.text||d.response||'Réponse vide.');if(!d.streamed)addMsg('mel',d.text||d.response||'Réponse vide.',d);if(typeof melRenderTrace==='function')melRenderTrace(d);if(role==='code')melCodeLiveReceipt(d);if(d?.response_mode==='durable-work'&&d?.work?.id)void followDurableMelGoal(String(d.work.id),role==='code'&&qs('#melCodeAutoContinue')?.checked?melCodeAutoTaskVersion:null);{const actualModel=String(d?.model||'').trim();const provider=String(d?.provider||'').trim();const requestedUncensored=compute.lora_mode==='uncensored';const providerLabel=provider?' · '+provider:'';const mismatch=requestedUncensored&&actualModel!=='cognitivecomputations/dolphin-mistral-24b-venice-edition';qs('#chatStatus').textContent=melReceiptNotice(d)||(d?.computer_command?.command_id?'Capture en cours…':(actualModel?'Modèle réel : '+actualModel+providerLabel+(mismatch?' · ATTENTION : pas Venice':''):'Modèle non communiqué'+(requestedUncensored?' · Venice non confirmé':'')));}if(d?.computer_command?.command_id)void followChatComputerScreenshot(d.computer_command);if(d?.approval_required){renderChatApproval(d.approval_required,originalText,staged[0]?.source||source);qs('#chatStatus').textContent='Confirmation requise.'}if(role==='code'&&!!compute.use_companion_compute===!!qs('#melLocalChat')?.checked)melCodeScheduleAuto(d,answer,source);return answer}catch(e){activity?.finish(null,controller.signal.aborted);if(role==='code'){melCodeCancelAuto('Auto-continuer arrêté après une erreur.');melCodeLiveRecord({id:turnId+'-response-start',label:'Chat : '+String(e.message||'erreur').slice(0,110),status:'failed'})}pendingChatFiles.unshift(...staged);renderPendingChatFiles();addMsg('mel','Erreur : '+e.message);qs('#chatStatus').textContent=e.message;return null}finally{qs('#chatSend').disabled=false;input.focus()}}
 const pendingChatFiles=[];const localMediaObjectUrls=new Set();
 function localPlayableMedia(file){
   const type=String(file.type||'').toLowerCase(),name=String(file.name||'').toLowerCase();
@@ -894,14 +976,17 @@ async function loadChatConversation(id){
     const target=String(d?.conversation?.id||'');
     if(!target||id&&id!==target)throw Error('Conversation indisponible.');
     conversationId=melTabConversation(target).id;
+    switchObjectiveChat();
     if(!id)melCodeCancelAuto();
     qs('#chatlog').innerHTML='';
     for(const row of (Array.isArray(d.messages)?d.messages:[]).slice(-60)){
       const role=String(row?.role||'').toLowerCase();
       if(role==='user'||role==='assistant'||role==='mel')addMsg(role==='user'?'user':'mel',row?.content||row?.text||'',row.metadata||{});
     }
+    melResumeGoalReads();
     status.textContent=id?'Conversation de cet onglet restaurée.':'Dernier échange repris.';
   }catch(e){
+    if(version===chatViewVersion&&id)melResumeGoalReads();
     if(version===chatViewVersion)status.textContent=id?previous:'Reprise impossible · '+e.message;
   }finally{if(button)button.disabled=false}
 }
@@ -911,6 +996,7 @@ function startNewCleanConversation(){
   chatViewVersion++;
   melCodeCancelAuto();
   conversationId=melTabConversation(crypto.randomUUID()).id;
+  switchObjectiveChat();
   chatPendingTurns.length=0;chatQueueStatus();
   qs('#chatlog').innerHTML='';addMsg('mel','Nouvelle conversation. Historique de cette discussion réinitialisé.');
   qs('#chatStatus').textContent='Nouvelle conversation prête · anciens échanges et mémoires conservés.';
@@ -2654,6 +2740,8 @@ ${CHAT_COMPUTE_SOURCE}
 ${MEL_CHAT_TRACE_SOURCE}
 ${MEL_AUTO_RELAUNCH_SOURCE}
 ${OBJECTIVE_PANEL_SOURCE}
+melPaintActivity();
+void melCodeRefreshActivity();
 </script></body></html>`;
   return new Response(body,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}});
 }

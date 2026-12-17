@@ -1,4 +1,4 @@
-import { applyObjectiveStep, objectiveFromMessage, stepsForObjective } from '../chat/objective-plan.js';
+import { MAX_STEPS, applyObjectiveStep, objectiveFromMessage, stepsForObjective } from '../chat/objective-plan.js';
 
 const schemaReady = new WeakMap();
 
@@ -40,49 +40,82 @@ function planFromRow(row) {
   };
 }
 
-export async function readActiveObjective(env) {
+function scopeOf(id = '') {
+  if (typeof id !== 'string' || (id && !/^[a-zA-Z0-9_.:-]{1,128}$/.test(id))) {
+    throw fail('OBJECTIVE_CONVERSATION_INVALID');
+  }
+  return id;
+}
+
+export async function readActiveObjective(env, conversationId = '') {
   const db = env?.DB;
-  if (!db) return null;
+  if (!db) throw fail('OBJECTIVE_DB_REQUIRED', 503);
+  const scope = scopeOf(conversationId);
   await ensureSchema(db);
   const row = await db.prepare(`SELECT id, title, conversation_id, steps, status, updated_at
-    FROM mel_chat_objectives WHERE owner = ? AND status = 'ACTIVE' ORDER BY updated_at DESC LIMIT 1`)
-    .bind(ownerOf(env)).first();
+    FROM mel_chat_objectives WHERE owner = ? AND COALESCE(conversation_id, '') = ?
+    AND status = 'ACTIVE' ORDER BY updated_at DESC LIMIT 1`)
+    .bind(ownerOf(env), scope).first();
   return planFromRow(row);
 }
 
 export async function saveObjective(env, { text = '', conversationId = '', now = Date.now() } = {}) {
   const db = env?.DB;
   if (!db) throw fail('OBJECTIVE_DB_REQUIRED', 503);
-  const title = objectiveFromMessage(text) || String(text || '').trim().slice(0, 400);
+  const scope = scopeOf(conversationId);
+  if (typeof text !== 'string') throw fail('OBJECTIVE_TEXT_REQUIRED');
+  const title = objectiveFromMessage(text) || text.trim().slice(0, 400);
   if (title.length < 8) throw fail('OBJECTIVE_TEXT_REQUIRED');
   const steps = stepsForObjective(title);
   await ensureSchema(db);
   const owner = ownerOf(env);
-  await db.prepare(`UPDATE mel_chat_objectives SET status = 'REPLACED', updated_at = ? WHERE owner = ? AND status = 'ACTIVE'`)
-    .bind(now, owner).run();
-  const id = 'obj-' + now.toString(36);
-  await db.prepare(`INSERT INTO mel_chat_objectives (id, owner, conversation_id, title, steps, status, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, ?)`)
-    .bind(id, owner, String(conversationId || '').slice(0, 120), title, JSON.stringify(steps), now, now).run();
-  return { id, title, conversation_id: String(conversationId || ''), status: 'ACTIVE', steps, updated_at: now };
+  const id = 'obj-' + crypto.randomUUID();
+  // D1 executes a batch as one transaction. If the insert fails the old plan
+  // is still active, and two conversations can replace plans independently.
+  await db.batch([
+    db.prepare(`UPDATE mel_chat_objectives SET status = 'REPLACED', updated_at = ?
+      WHERE owner = ? AND COALESCE(conversation_id, '') = ? AND status = 'ACTIVE'`)
+      .bind(now, owner, scope),
+    db.prepare(`INSERT INTO mel_chat_objectives (id, owner, conversation_id, title, steps, status, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, ?)`)
+      .bind(id, owner, scope, title, JSON.stringify(steps), now, now),
+  ]);
+  return { id, title, conversation_id: scope, status: 'ACTIVE', steps, updated_at: now };
 }
 
-export async function updateObjectiveStep(env, { stepId = '', state = '', label = '', now = Date.now() } = {}) {
+export async function updateObjectiveStep(env, {
+  conversationId = '', planId, expectedUpdatedAt, stepId = '', state = '', label = '', now = Date.now(),
+} = {}) {
   const db = env?.DB;
-  if (!db) throw fail('OBJECTIVE_DB_REQUIRED', 503);
-  const current = await readActiveObjective(env);
+  const scope = scopeOf(conversationId);
+  const current = await readActiveObjective(env, scope);
   if (!current) throw fail('OBJECTIVE_NOT_FOUND', 404);
+  if ((planId !== undefined && planId !== current.id) ||
+      (expectedUpdatedAt !== undefined && expectedUpdatedAt !== current.updated_at)) {
+    throw fail('OBJECTIVE_CHANGED', 409);
+  }
+  if (stepId) {
+    if (!current.steps.some(step => step.id === stepId) || !['todo','doing','done'].includes(state)) {
+      throw fail('OBJECTIVE_STEP_INVALID');
+    }
+  } else {
+    if (typeof label !== 'string' || !label.trim() || label.trim().length > 180) throw fail('OBJECTIVE_LABEL_REQUIRED');
+    if (current.steps.length >= MAX_STEPS) throw fail('OBJECTIVE_FULL', 409);
+  }
   const steps = applyObjectiveStep(current.steps, { stepId, state, label });
-  await db.prepare(`UPDATE mel_chat_objectives SET steps = ?, updated_at = ? WHERE id = ? AND status = 'ACTIVE'`)
-    .bind(JSON.stringify(steps), now, current.id).run();
-  return { ...current, steps, updated_at: now };
+  const updated = Math.max(now, current.updated_at + 1);
+  const result = await db.prepare(`UPDATE mel_chat_objectives SET steps = ?, updated_at = ?
+    WHERE id = ? AND owner = ? AND COALESCE(conversation_id, '') = ? AND status = 'ACTIVE' AND updated_at = ?`)
+    .bind(JSON.stringify(steps), updated, current.id, ownerOf(env), scope, current.updated_at).run();
+  if (result?.meta?.changes !== 1) throw fail('OBJECTIVE_CHANGED', 409);
+  return { ...current, steps, updated_at: updated };
 }
 
 export async function handleChatObjective(request, env) {
   const url = new URL(request.url);
   try {
     if (request.method === 'GET' && url.pathname === '/api/chat/objective') {
-      return Response.json({ ok: true, plan: await readActiveObjective(env) }, { headers: { 'cache-control': 'no-store' } });
+      return Response.json({ ok: true, plan: await readActiveObjective(env, url.searchParams.get('conversation_id') ?? '') }, { headers: { 'cache-control': 'no-store' } });
     }
     if (request.method !== 'POST') return Response.json({ ok: false, code: 'METHOD_NOT_ALLOWED' }, { status: 405 });
     const body = await request.json().catch(() => ({}));
@@ -91,7 +124,7 @@ export async function handleChatObjective(request, env) {
       return Response.json({ ok: true, plan });
     }
     if (url.pathname === '/api/chat/objective/step') {
-      const plan = await updateObjectiveStep(env, { stepId: body.step_id, state: body.state, label: body.label });
+      const plan = await updateObjectiveStep(env, { conversationId: body.conversation_id, planId: body.plan_id, expectedUpdatedAt: body.expected_updated_at, stepId: body.step_id, state: body.state, label: body.label });
       return Response.json({ ok: true, plan });
     }
     return null;

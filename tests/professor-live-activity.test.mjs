@@ -1,0 +1,139 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
+import { onRequestGet } from '../src/pages/full-interface-v2.js';
+import { OBJECTIVE_PANEL_SOURCE } from '../src/pages/objective-panel-runtime.js';
+import { PROFESSOR_ACTIVITY_SOURCE } from '../src/pages/professor-activity-runtime.js';
+
+const html=await (await onRequestGet()).text();
+const next=()=>new Promise(resolve=>setImmediate(resolve));
+const goal='mel-goal-'+'a'.repeat(32);
+const makePlan=(chat,version=1)=>({id:'obj-'+chat,conversation_id:chat,title:'Plan '+chat,updated_at:version,
+  steps:[{id:'s1',state:'doing',label:'Étape initiale'}]});
+const response=(plan,status=200,code)=>({ok:status===200,json:async()=>({ok:status===200,plan,code})});
+
+function browser(t,fetch=async()=>response(null)) {
+  const dom=new JSDOM(html,{url:'https://mel.example/professor?view=chat',runScripts:'outside-only',pretendToBeVisual:true});
+  t.after(()=>dom.window.close());
+  const w=dom.window;
+  const messages=[];
+  Object.assign(w,{fetch,conversationId:'alpha',qs:s=>w.document.querySelector(s),melChatRole:'code',
+    chatActiveController:null,addMsg:(_,text)=>messages.push(text),esc:s=>String(s??'').replaceAll('<','&lt;')});
+  w.qs('[data-panel="chat"]').classList.add('active');
+  w.qs('#melCodeLivePanel').hidden=false;
+  w.qs('#melCodeLivePanel').classList.remove('is-collapsed');
+  const code=html.slice(html.indexOf('const melGoalPolls=new Set();'),html.indexOf('function melCodeCancelAuto('));
+  const plan=html.slice(html.indexOf('function melCodePlanMarkup('),html.indexOf('function setMelChatRole(role)'));
+  w.eval(PROFESSOR_ACTIVITY_SOURCE+'\n'+code+'\n'+plan+'\n'+OBJECTIVE_PANEL_SOURCE+'\nObject.assign(window,{activity:melActivity});');
+  w.melMountCodeActivity(w.qs('#melCodeLivePanel'),w.qs('#melCodeLiveDrag'));
+  return {w,messages};
+}
+
+test('late read from another tab does not replace the new plan and failed edits keep typed input',async t=>{
+  const late=Promise.withResolvers(), requests=[];
+  const {w}=browser(t,async (url,options)=>{
+    requests.push({url,options});
+    if(requests.length===1)return late.promise;
+    if(options.method==='POST')return response(null,409,'OBJECTIVE_CHANGED');
+    return response(makePlan('beta'));
+  });
+  w.conversationId='beta';
+  w.switchObjectiveChat();
+  await next();
+  late.resolve(response(makePlan('alpha')));
+  await next();
+  assert.equal(w.qs('#objectiveTitle').textContent,'Plan beta');
+  assert.match(requests[0].url,/conversation_id=alpha/);
+  const input=w.qs('#objectiveNewStep');
+  input.value='Livrer le dossier';
+  w.qs('#objectiveAddSubmit').click();
+  await next();
+  assert.deepEqual(JSON.parse(requests[2].options.body),{label:input.value,plan_id:'obj-beta',expected_updated_at:1,conversation_id:'beta'});
+  assert.equal(input.value,'Livrer le dossier');
+  assert.match(w.qs('#objectiveNotice').textContent,/plan a changé/i);
+  assert.equal(w.qs('#objectiveAddSubmit').disabled,false);
+  assert.equal(requests.filter(r=>r.options.method==='POST').length,1);
+});
+
+test('both panels track events, approval and interrupted answers independently of steps and MAX',async t=>{
+  const {w}=browser(t,async()=>response(makePlan('alpha')));
+  await next();
+  const turn=w.melBeginActivity('first','code');
+  turn.progress({id:'tool',status:'running',label:'Vérification du fichier'});
+  w.melDisplayMax({control:{paused:true},scheduler_slot:{executing:true},plan:{current:{goal:'old'}}});
+  for(const id of ['#objectiveActivity','#melCodeLiveStatus'])assert.match(w.qs(id).textContent,/Vérification du fichier/);
+  assert.equal(w.qs('#objectiveMax').textContent,'MAX en pause');
+  assert.ok(w.qs('.objective-doing'));
+  turn.finish({approval_required:true});
+  assert.equal(w.qs('#objectiveActivity').textContent,'Confirmation requise');
+  const second=w.melBeginActivity('next','assistant');
+  turn.progress({id:'tool',label:'obsolete'});
+  second.finish(null,true);
+  assert.equal(w.qs('#objectiveActivity').textContent,'Réponse interrompue');
+  w.melBeginActivity('third','code').finish({text:'ok',ok:true,tool_results:[{status:'FAILED',capability:'reader'}]});
+  assert.match(w.qs('#melCodeLiveStatus').textContent,/non aboutie.*reader/);
+  assert.ok(w.qs('.objective-doing'));
+  assert.equal(w.activity.started,0);
+});
+
+test('a changing server receipt updates one event, conceals credentials, and cannot overwrite a chat response',async t=>{
+  const {w}=browser(t);
+  let title='Premier';
+  w.jfetch=async()=>({ok:true,plan:{},control:{paused:false,max_autonomy:true},
+    scheduler_slot:{executing:true,roadmap_id:'ROW-1'},
+    jobs:[{id:'same',updated_at:123,status:'QUEUED',goal:title,extra:{token:'fixture-value'}}]});
+  const turn=w.melBeginActivity('chat-id','code');
+  await w.melCodeRefreshActivity();
+  title='Dernier';
+  await w.melCodeRefreshActivity();
+  assert.equal(w.qs('#melCodeLiveEvents').children.length,1);
+  assert.match(w.qs('#melCodeLiveEvents').textContent,/Dernier/);
+  assert.doesNotMatch(w.qs('#melCodeLiveEvents').textContent,/fixture-value/);
+  assert.match(w.qs('#melCodeMax').textContent,/MAX en cours.*ROW-1/);
+  assert.match(w.qs('#melCodeLiveStatus').textContent,/attente du serveur/);
+  const reply={text:'\x60\x60\x60js\nconst demo = "<img>";\n\x60\x60\x60'};
+  turn.finish(reply); w.melCodeLiveReceipt(reply);
+  assert.match(w.qs('#melCodeLiveEvents').textContent,/Afficher le code reçu/);
+  assert.match(w.qs('#melCodeLiveEvents').textContent,/const demo/);
+  assert.equal(w.qs('#melCodeLiveEvents img'),null);
+  w.jfetch=async()=>{throw Error('private data')};
+  await w.melCodeRefreshActivity();
+  assert.match(w.qs('#melCodeMax').textContent,/indisponible/);
+  assert.doesNotMatch(w.qs('#melCodePlan').textContent,/private data/);
+});
+
+test('WORK restores by GET, drains all pages before announcing the cycle, never resubmits the mission',async t=>{
+  const {w,messages}=browser(t);
+  const reads=[];
+  w.jfetch=async (url,options)=>{
+    assert.equal(options,undefined);
+    assert.ok(url.startsWith('/api/work/goal?id='+goal));
+    const offset=Number(new URL(url,w.location).searchParams.get('offset'));
+    reads.push(offset);
+    return {ok:true,id:goal,offset,complete_cycle:true,blocked:false,node_counts:{COMPLETED:12},status:'DONE_VERIFIED',
+      sections:Array.from({length:Math.min(5,12-offset)},(_,i)=>({step:'étape '+(i+offset),text:'partie '+(i+offset)})),
+      next_offset:offset<10?offset+5:null};
+  };
+  w.sessionStorage.setItem(w.melGoalStorageKey(),JSON.stringify(['invalid',goal,goal]));
+  w.melResumeGoalReads();await next();
+  assert.deepEqual(reads,[0,5,10]);
+  assert.equal(messages.length,13);
+  assert.match(messages[11],/partie 11/);
+  assert.match(messages[12],/Cycle de travail/);
+  assert.match(w.qs('#objectiveActivity').textContent,/12\/12.*cycle terminé/);
+  assert.equal(w.melSavedGoals().length,0);
+});
+
+test('a pending WORK read never injects content into a different conversation',async t=>{
+  const {w,messages}=browser(t);
+  const gate=Promise.withResolvers();
+  w.jfetch=()=>gate.promise;
+  const pending=w.followDurableMelGoal(goal);
+  w.conversationId='beta';w.switchObjectiveChat();
+  gate.resolve({ok:true,id:goal,offset:0,complete_cycle:true,sections:[{step:'old',text:'foreign'}]});
+  await pending;
+  assert.equal(messages.length,0);
+  assert.doesNotMatch(w.qs('#objectiveActivity').textContent,/WORK/);
+  assert.equal(w.melSavedGoals().length,0);
+  assert.ok(w.sessionStorage.getItem('mel.follow.work.alpha').includes(goal));
+});

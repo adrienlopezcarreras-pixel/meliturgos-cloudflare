@@ -1,4 +1,4 @@
-const MAX_STEPS = 8;
+export const MAX_STEPS = 8;
 
 export function objectiveFromMessage(text) {
   const raw = String(text ?? '').replace(/\s+/g, ' ').trim();
