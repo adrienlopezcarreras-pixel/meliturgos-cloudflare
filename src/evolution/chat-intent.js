@@ -1,6 +1,7 @@
 import { isMelWorkReadinessQuestion, suppliedProgrammingExample } from '../api/chat-routing-context.js';
 import { classifySemanticOwnerIntent, shouldSemanticIntentCheck, isReadOnlyAdviceRequest } from './semantic-intent.js';
 import { createConversationService } from '../conversations/conversation-service.js';
+import { skipCloudClassifier } from '../api/chat-local-policy.js';
 import { inferKnowledgeCapability } from '../api/knowledge-intent.js';
 import { inferChatMediaCapability } from '../api/chat-media-intent.js';
 
@@ -310,7 +311,7 @@ export async function injectEvolutionPreflightCapability(request, env = {}) {
       // No semantic fanout for plain chat. The classifier is reserved for
       // explicit unresolved action/research turns that passed the cheap gate.
       const semanticContext = contextualRoutingContext || inlineContext;
-      if (!shouldSemanticIntentCheck(text, semanticContext)) return request;
+      if (!shouldSemanticIntentCheck(text, semanticContext) || await skipCloudClassifier(env, body)) return request;
       const semantic = await classifySemanticOwnerIntent({
         text,
         context: semanticContext,

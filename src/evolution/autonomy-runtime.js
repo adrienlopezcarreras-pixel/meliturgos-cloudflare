@@ -1120,6 +1120,14 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
   const local = typeof options.localPcReady === 'function'
     ? await options.localPcReady(env)
     : await localPcModelReady(env).catch(() => ({ ok: false, code: 'LOCAL_CHECK_FAILED' }));
+  // A local-only request cannot be fixed by the daily reset or an owner
+  // bonus. Keep the existing MAX2 lease/approval path separate.
+  if (!only && env.MEL_INFERENCE === 'LOCAL_ONLY' && !local?.ok) {
+    const reason = local?.code || 'LOCAL_UNAVAILABLE';
+    return { status:'WAITING_LOCAL_PC', paused:false, advanced:false, control,
+      local_pc:reason, local_pc_reason:local?.reason || null,
+      progress:{advanced:false,events:[],work_remaining:null,waiting_external:true,block_reason:reason} };
+  }
   let budgetWait = null;
   if (!only&&options.ignoreNeuronBudget !== true && !local?.ok && await backgroundNeuronBudgetExhausted(env)) {
     // Respect existing owner-granted neuron reserves; never mint a new grant.
