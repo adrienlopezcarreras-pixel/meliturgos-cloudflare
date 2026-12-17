@@ -1305,6 +1305,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792838400000
   },
   {
+    "id": "codex-watch-admission-with-owner-priority-20261217",
+    "source": "codex",
+    "domain": "autonomy",
+    "task": "Autoriser la transmission d’une découverte de la veille au développement supervisé.",
+    "input": "Une même découverte arrive par deux exécutions. Entre-temps le propriétaire peut mettre en pause ou reporter.",
+    "before": "Le chemin réel contournait la protection contre les doublons. Une lecture du statut pouvait lancer une revue. Une erreur mémorisée bloquait les tentatives suivantes.",
+    "after": "Lire la sélection du superviseur et le contrôle propriétaire avant admission. Partager uniquement les admissions simultanées du même propriétaire dans la même base. Préserver la décision la plus récente, garder la déduplication D1 et réserver les reprises au chemin de réconciliation.",
+    "rationale": "Une consultation ou une double soumission ne doit pas démarrer de nouvelles opérations quand une mission prioritaire attend.",
+    "tests": [
+      "tests/capability-watch-runtime.test.mjs",
+      "tests/owner-development-queue.test.mjs",
+      "tests/work-improvement-watch.test.mjs"
+    ],
+    "tags": [
+      "watch",
+      "admission",
+      "roadmap"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797524078412
+  },
+  {
     "id": "claude-paged-export-must-shrink-on-memory-20261024",
     "source": "claude",
     "domain": "release-backup",

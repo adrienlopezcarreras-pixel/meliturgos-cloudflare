@@ -103,7 +103,16 @@ test('a skipped paid offer reaches development within the hour, without waiting 
   await db.prepare('INSERT INTO capability_watch_state(id,state_json,updated_at) VALUES(?,?,?)').bind('ecosystem-canonical', JSON.stringify(state), previous).run();
   for (const [id, reward] of [['c', '6000000'], ['d', '2000000']]) await recordWorkRejection(db, { id: '0x' + id.repeat(64), reward, description: '# Promo video' }, { missingCapability: 'video.generate', reason: 'Vidéo requise' }, { now });
   const queued = [];
-  const r = await runEcosystemCapabilityWatch(env, { now, fetchImpl: async () => new Response('', { status: 503 }), developmentEnqueue: async args => { queued.push(args); return { status: 'QUEUED', job_id: 'job-1', created: true }; } });
+  const { setAutonomyControl } = await import('../src/evolution/autonomy-control.js');
+  const options = { now, fetchImpl: async () => new Response('', { status: 503 }), developmentEnqueue: async args => { queued.push(args); return { status: 'QUEUED', job_id: 'job-1', created: true }; } };
+  const stopped = await runEcosystemCapabilityWatch(env, options);
+  assert.equal(stopped.discoveries.handoff_deferred, 'AUTONOMY_PAUSED');
+  assert.equal(queued.length, 0);
+  await setAutonomyControl(db, { paused: false, max_autonomy: true, reason: 'owner-max-autonomy' });
+  const busy = await runEcosystemCapabilityWatch(env, options);
+  assert.equal(busy.discoveries.handoff_deferred, 'ROADMAP_MISSION_AVAILABLE');
+  assert.equal(queued.length, 0);
+  const r = await runEcosystemCapabilityWatch(env, { ...options, roadmap: [] });
   assert.equal(r.status, 'NOT_DUE');
   assert.equal(r.reason, 'ALREADY_RAN_WINDOW');
   assert.equal(r.state.run_count, 1);
