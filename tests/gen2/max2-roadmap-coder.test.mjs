@@ -191,3 +191,59 @@ test('adapting after a rejected proposal preserves the reviewed boundaries, goal
  await assert.rejects(validate(next,{...valid,find:'safe = 1'}),{code:'MENTOR_UNINSPECTED_EDIT'});
  assert.throws(()=>createMax2LocalMentorRequest({...args,feedback:'arbitrary previous text'}),{code:'MAX2_CODER_FEEDBACK_INVALID'});
 });
+
+test('a different expected value for the same call next to the anchor is not a new input',async()=>{
+ const request=createMax2LocalMentorRequest(pairedFiles());
+ for(const add of ['assert.equal(add(0,0),1);','assert.strictEqual(add(0, 0), 1, "other");',
+  'assert.deepEqual(add(0,0),[0]);','assert.equal(add(0,0));','assert.equal(add(2,3),5,"case",true);']){
+  await assert.rejects(validate(request,{...valid,add}),{code:'MENTOR_ADDITIVE_TEST_REQUIRED'});
+ }
+ for(const add of ['assert.equal(add(2,3),5);','assert.strictEqual(add(0,4),4);','assert.equal(add(0,-1),-1);']){
+  const result=await validate(request,{...valid,add});
+  assert.match(result.changes[1].content,/assert.equal\(add\(0,0\),0\);/);
+  assert.ok(result.changes[1].content.includes(add));
+ }
+});
+
+test('reviewed literal examples give a distinct input, never an expected result, within the same prompt budget',async()=>{
+ const {suggestRegressionInput:suggest}=await import('../../src/learning/max2-regression.js');
+ const pair=(args,body='x + y')=>[
+  {content:'export function pick(x,y){return '+body+';}'},
+  {content:'assert.equal(pick('+args+'),1);'}
+ ];
+ for(const [args,need,want] of [
+  ['3,9','tester les entrées égales','9,9'],
+  ['7,8','deux valeurs positives','7,9'],
+  ['false,true','valeurs booléennes','false,false'],
+  ['[2,1],1','le premier élément','[2,1],2'],
+  ['null,6','conserver zéro','0,6']
+ ]){
+  const sample=pair(args);
+  assert.deepEqual(suggest(sample,'TESTS: '+need),{find:'return x + y;',input:'pick('+want+')'});
+  sample[1].content='assert.equal(pick('+want+'),2);\n'+sample[1].content;
+  assert.equal(suggest(sample,'TESTS: '+need),null);
+ }
+ for(const args of ['3,3','next(),4','"untrusted",5','...values','obj.x,7']){
+  assert.equal(suggest(pair(args),'TESTS: cas égal'),null);
+ }
+ for(const partial of ['return x + y;','/* return x; */','function pick(x,y){if(x)return x;return y;}',
+   'export function other(x,y){return x + y;}','export async function pick(x,y){return x + y;}']){
+  const visible=pair('3,9');
+  visible[0].content=partial;
+  assert.equal(suggest(visible,'TESTS: cas égal'),null);
+ }
+ const args=pairedFiles();
+ args.approvedPlan='TESTS: deux nombres positifs';
+ const first=createMax2LocalMentorRequest(args);
+ assert.match(first.prompt,/Trace add\(1,1\)/);
+ assert.doesNotMatch(first.prompt,/add\(1,1\),/);
+ assert.ok(first.prompt.includes(args.approvedPlan));
+ const second=createMax2LocalMentorRequest({...args,feedback:'REGRESSION'});
+ assert.notEqual(first.prompt,second.prompt);
+ assert.ok(second.prompt.includes('add(1,1)'));
+ const near={...args,goal:'x'.repeat(1901-Buffer.byteLength(first.prompt)+Buffer.byteLength(args.goal))};
+ const fallback=createMax2LocalMentorRequest(near);
+ assert.ok(Buffer.byteLength(fallback.prompt)<=1900);
+ assert.ok(fallback.prompt.includes(near.goal)&&fallback.prompt.includes(near.approvedPlan));
+ assert.ok(near.visibleFiles.every(f=>fallback.prompt.includes(f.content)));
+});

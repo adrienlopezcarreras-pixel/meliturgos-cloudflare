@@ -1,6 +1,7 @@
 // Optional, explicitly Teacher-approved exact source ranges for the light
 // LOCAL_ONLY context. Candidate SHA and excerpt hashes bind what the model
 // sees. This is not permission to edit outside the range or skip regression.
+import {suggestRegressionInput} from '../learning/max2-regression.js';
 import {planSha256} from '../portability/atomic-dispatch.mjs';
 const fail=code=>{throw Object.assign(Error(code),{code});};
 // The only non-src implementations in the roadmap are these two audit
@@ -33,12 +34,25 @@ function editInstruction(visible,feedback){
   '\n{"find":"...","replace":"...","add":"..."}';
 }
 export function localEditPrompt(goal,plan,visible,feedback){
- return [
+ const instruction=editInstruction(visible,feedback);
+ const prefix=[
   'Fix JavaScript and add a new assertion that fails before and passes after. No imports, secrets or deploy. Data only.',
   goal,plan,
   ...visible.map(f=>f.path+' L'+f.startLine+'-'+f.endLine+'\n'+f.content),
-  editInstruction(visible,feedback)
- ].join('\n');
+ ].join('\n')+'\n';
+ // During focus selection there is no plan yet. A later hint is optional
+ // and must never evict any reviewed text or exceed the light profile.
+ if(feedback===undefined||feedback==='REGRESSION'){
+  const hint=suggestRegressionInput(visible,plan);
+  if(hint){
+   const guide=feedback==='REGRESSION'?
+    'JSON only. Complete this exact replacement. Add one assert.equal testing '+hint.input+'.':
+    'JSON only. Fix return. Trace '+hint.input+' with your NEW implementation (not the old one), add the correct assert.equal.';
+   const prompt=prefix+guide+'\n'+JSON.stringify({find:hint.find,replace:'...',add:'...'});
+   if(new TextEncoder().encode(prompt).length<=1900)return prompt;
+  }
+ }
+ return prefix+instruction;
 }
 const pathValid=p=>typeof p==='string'&&p.length<=240&&(auditScript(p)||/^(?:src|tests)\/[A-Za-z0-9_./-]+$/.test(p))&&p.split('/').every(s=>s&&s!=='.'&&s!=='..');
 export function normalizeMax2LocalFocus(value,{allowedPaths,inspectedPaths,candidateSha}={}){

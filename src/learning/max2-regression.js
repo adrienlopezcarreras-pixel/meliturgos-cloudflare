@@ -10,11 +10,23 @@ function assertion(node){
  return (callee.name==='assert'||(callee.type==='MemberExpression'&&!callee.computed&&callee.object.name==='assert'&&
   /^(?:ok|equal|notEqual|strictEqual|notStrictEqual|deepEqual|notDeepEqual|deepStrictEqual|notDeepStrictEqual|match|doesNotMatch|throws|doesNotThrow)$/.test(callee.property.name)))&&args.length>0;
 }
+// A new expectation for the exact call immediately above the insertion
+// point adds no input coverage and can contradict a passing assertion.
+const comparisons=new Set(['equal','strictEqual','deepEqual','deepStrictEqual','notEqual','notStrictEqual','notDeepEqual','notDeepStrictEqual']);
+function comparisonInput(call){
+ if(!comparisons.has(call.callee.property?.name))return null;
+ const [actual]=call.arguments;
+ if(actual?.type!=='CallExpression')return null;
+ return canonical(actual);
+}
 // Error messages and cosmetic formatting do not create a new scenario.
 function signature(call){
  const name=call.callee.property?.name||'ok';
  const arity=name==='ok'||name==='doesNotThrow'?1:2;
- return JSON.stringify([name,call.arguments.slice(0,arity)],(key,v)=>
+ return canonical([name,call.arguments.slice(0,arity)]);
+}
+function canonical(value){
+ return JSON.stringify(value,(key,v)=>
   ['loc','start','end','raw'].includes(key)?undefined:typeof v==='bigint'?String(v)+'n':v);
 }
 
@@ -33,7 +45,7 @@ export function regressionAnchors(source,{all=false}={}){
     const text=source.slice(s.start,s.end);
     const unique=text.length<=1900&&source.indexOf(text)===s.start&&source.indexOf(text,s.start+1)<0;
     if(!unique&&!all)continue;
-    rows.push({text,unique,startLine:s.loc.start.line,endLine:s.loc.end.line,signature:signature(s.expression)});
+    rows.push({text,unique,startLine:s.loc.start.line,endLine:s.loc.end.line,signature:signature(s.expression),input:comparisonInput(s.expression)});
    }
   }
   for(const value of Object.values(node)){
@@ -42,6 +54,63 @@ export function regressionAnchors(source,{all=false}={}){
   }
  }
  return rows.sort((a,b)=>a.startLine-b.startLine);
+}
+
+// A hint, never a generated assertion or a replacement for the validator.
+// Use only a complete, small named function and an adjacent, literal example
+// in the reviewed text. Guessing identifiers from partial lines is unsafe.
+export function suggestRegressionInput(visible,plan){
+ if(visible.length!==2||!plan||visible.some(f=>f.content.length>1900))return null;
+ const [source,test]=visible.map(f=>f.content);
+ let statements,checks;
+ try{
+  statements=parse(source,options).body;
+  checks=parse(test,options).body.filter(assertion);
+ }catch{return null;}
+ const declaration=statements[0];
+ const fn=declaration?.type==='ExportNamedDeclaration'?declaration.declaration:declaration;
+ if(statements.length!==1||fn?.type!=='FunctionDeclaration'||fn.async||fn.generator||
+    fn.body.body.length!==1||fn.params.length<1||fn.params.length>2||
+    fn.params.some(p=>p.type!=='Identifier'))return null;
+ const ret=fn.body.body[0];
+ if(ret.type!=='ReturnStatement'||!ret.argument)return null;
+ const find=source.slice(ret.start,ret.end);
+ if(!/^return[ \t]+[\w$+*/().?:<>=!&|%, \t-]{1,64};$/.test(find)||
+    source.indexOf(find)!==source.lastIndexOf(find))return null;
+ const check=checks.at(-1)?.expression;
+ if(!['equal','strictEqual'].includes(check?.callee.property?.name))return null;
+ const call=check.arguments[0];
+ if(call.type!=='CallExpression'||call.callee.type!=='Identifier'||call.callee.name!==fn.id.name||
+    call.arguments.length!==fn.params.length||call.optional)return null;
+ const spec=String(plan).match(/^TESTS:\s*([^\r\n]{1,180})$/m)?.[1];
+ if(!spec)return null;
+ const [a,b]=call.arguments;
+ const integer=n=>n?.type==='Literal'&&Number.isSafeInteger(n.value)&&Math.abs(n.value)<1000000;
+ let args;
+ if(!b){
+  const upper=spec.match(/(?:supérieur(?:e)? à|au-delà de|above|greater than|>\s*)\s*(\d{1,6})\b/i);
+  if(upper&&(integer(a)||(a.type==='UnaryExpression'&&a.operator==='-'&&integer(a.argument))))
+   args=String(Number(upper[1])+1);
+  else if(a.type==='Literal'&&typeof a.value==='string'&&/^[a-zA-Z]{1,16}$/.test(a.value)&&
+      /majuscule|uppercase/i.test(spec))args="' "+a.value.toUpperCase()+" '";
+ }else if(a.type==='Literal'&&a.value===null&&integer(b)&&/\b(?:zéro|zero|0)\b/i.test(spec)){
+  args='0,'+b.value;
+ }else if(a.type==='ArrayExpression'&&a.elements.length<=6&&a.elements.every(integer)&&integer(b)&&
+    a.elements.length&&a.elements[0].value!==b.value&&/premi[eè]r|first/i.test(spec)){
+  args=JSON.stringify(a.elements.map(v=>v.value))+','+a.elements[0].value;
+ }else if(a.type==='Literal'&&b.type==='Literal'&&typeof a.value==='boolean'&&typeof b.value==='boolean'){
+  args=a.value+','+!b.value;
+ }else if(integer(a)&&integer(b)){
+  if(/égal|equal/i.test(spec))args=b.value+','+b.value;
+  else if(/positi/i.test(spec))args=Math.max(1,a.value)+','+(b.value+1);
+ }
+ if(!args)return null;
+ const input=fn.id.name+'('+args+')';
+ // Never propose a case already visible, regardless of spaces or quote style.
+ let suggested;
+ try{suggested=canonical(parse(input,options).body[0].expression);}catch{return null;}
+ if(checks.some(s=>comparisonInput(s.expression)===suggested))return null;
+ return {find,input};
 }
 
 export function pairedLocalEdits(raw,request){
@@ -62,6 +131,10 @@ export function pairedLocalEdits(raw,request){
  if(body.length!==1||!assertion(body[0])||body[0].expression.arguments.every(a=>a.type==='Literal')||
     body[0].start!==0||body[0].end!==data.add.length||
     rows.some(r=>r.signature===signature(body[0].expression)))fail('MENTOR_ADDITIVE_TEST_REQUIRED');
+ const extra=body[0].expression;
+ if(comparisons.has(extra.callee.property?.name) &&
+    (extra.arguments.length<2||extra.arguments.length>3||extra.arguments.some(a=>a.type==='SpreadElement')||
+     (target.input!==null&&target.input===comparisonInput(extra))))fail('MENTOR_ADDITIVE_TEST_REQUIRED');
  const newline=original.includes('\r\n')?'\r\n':'\n';
  const indent=original.split('\n')[target.startLine-1].match(/^\s*/)[0];
  return {edits:[
