@@ -1234,5 +1234,5 @@ test('local planner V2 bounds the requested output without rebinding legacy rece
   assert.deepEqual(k,before);
  }
  assert.equal(createMax2LocalPlanningMessages(job,legacy,code)[0].content,previous);
- assert.throws(()=>createMax2LocalPlanningMessages(job,{...legacy,request:{spec:{local_planning_prompt_version:3}}},code),{code:'MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID'});
+ assert.throws(()=>createMax2LocalPlanningMessages(job,{...legacy,request:{spec:{local_planning_prompt_version:4}}},code),{code:'MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID'});
 });
