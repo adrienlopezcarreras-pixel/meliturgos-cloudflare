@@ -1506,6 +1506,30 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792800000000
   },
   {
+    "id": "codex-coalesce-overlapping-recovery-20261217",
+    "source": "codex",
+    "domain": "resilience",
+    "task": "Décider d’une intervention unique quand plusieurs alarmes se chevauchent.",
+    "input": "Une panne de déploiement, un contrôle en échec et une divergence de versions ciblent le même retour arrière.",
+    "before": "Appeler le même exécuteur pour chaque alarme ou annoncer le succès dès réception de la demande.",
+    "after": "Vérifier la pause et l’autorisation avant l’action. Mutualiser la tentative, conserver un reçu par cause et distinguer un effet externe de sa validation durable, y compris après perte de réponse.",
+    "rationale": "Une action peut avoir déjà eu lieu malgré un échec du journal. Un rejeu au sein du même cycle pourrait écraser le résultat précédent.",
+    "tests": [
+      "tests/contingency-life-matrix.test.mjs",
+      "tests/contingency-cycle.test.mjs",
+      "tests/countermeasure-actions.test.mjs"
+    ],
+    "tags": [
+      "recovery",
+      "rollback",
+      "safety",
+      "evidence"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797524847206
+  },
+  {
     "id": "claude-council-rejection-resets-candidate-20261024",
     "source": "claude",
     "domain": "candidate-promotion",
