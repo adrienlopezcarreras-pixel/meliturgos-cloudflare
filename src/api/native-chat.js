@@ -2010,7 +2010,7 @@ export async function handleNativeChat(request, env, options = {}) {
       health: String(row.health || 'UNKNOWN'),
       enabled: row.enabled !== false,
     }));
-    const responseText = formatRegisteredCapabilityInventory(rows);
+    const responseText = formatRegisteredCapabilityInventory(rows, { question: activeTaskText });
     let archiveSaved = false;
     if (service) {
       try {

@@ -97,3 +97,10 @@ test('echoed search receipts, unfinished streams and truncated answers never cou
     assert.equal((await response.json()).ok,false);
   }
 });
+
+test('the short case rejects a catalogue that happens to contain the name MEL',async()=>{
+  for (const text of ['Je suis MEL. Voici mes capacités.', 'MEL '+ 'outil '.repeat(400)]) {
+    const response=await runChatSelftest({request,env:{MELITURGOS_PASSWORD:'pw'},cases:['short'],handleChat:async()=>Response.json({ok:true,text})});
+    assert.equal((await response.json()).ok,false);
+  }
+});

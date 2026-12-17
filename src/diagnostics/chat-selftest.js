@@ -152,7 +152,8 @@ export async function runChatSelftest({ request, env, handleChat, chatOptions = 
     // A generic tool receipt can echo "PC Windows" from the original question.
     // It establishes neither self-knowledge nor a substantive answer.
     const receiptOnly = name === 'capabilities' && outcome.model === 'deterministic-capability-receipt';
-    const understood = !receiptOnly && expect.test(outcome.text) && !(reject && reject.test(outcome.text));
+    const violatesShortForm = name === 'short' && (outcome.text.length > 420 || /[.!?]\s+\p{Lu}/u.test(outcome.text));
+    const understood = !receiptOnly && !violatesShortForm && expect.test(outcome.text) && !(reject && reject.test(outcome.text));
     results.push({
       case: name,
       prompt_chars: text.length,

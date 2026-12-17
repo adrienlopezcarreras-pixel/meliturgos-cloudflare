@@ -2137,10 +2137,11 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "task": "Limiter la consommation estimée des réponses en flux sans réduire les travaux longs.",
     "input": "Un flux sans mesure de consommation peut être comptabilisé au plafond demandé, même pour une phrase.",
     "before": "Demander la même longueur maximale pour un salut et une tâche de programmation. Recommencer sur un autre modèle utilisant le même quota épuisé.",
-    "after": "Dimensionner le plafond des réponses courtes en fonction de la demande courante. Préserver la capacité des travaux longs. Après un refus explicite du quota commun, arrêter les essais partageant ce quota et respecter le routage local autorisé.",
+    "after": "Adapter les réponses courtes à la demande courante, y compris les inventaires déterministes. Dimensionner le plafond du modèle en conséquence. Préserver la capacité des travaux longs. Après un refus explicite du quota commun, arrêter les essais partageant ce quota et respecter le routage local autorisé.",
     "rationale": "Les réservations internes permettent de comparer des réglages. Seul un relevé du fournisseur permet de confirmer la facturation.",
     "tests": [
-      "tests/chat-turn-budget.test.mjs — estimation comparée avec le compteur réel, protection du code et refus du quota commun"
+      "tests/chat-turn-budget.test.mjs — estimation comparée avec le compteur réel, protection du code et refus du quota commun",
+      "tests/chat-inline-source.test.mjs — présentation brève à partir des capacités enregistrées et inventaire détaillé sur demande"
     ],
     "tags": [
       "budget",

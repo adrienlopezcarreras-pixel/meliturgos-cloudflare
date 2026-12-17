@@ -80,3 +80,25 @@ test('the preflight preserves owner-directed repository edits and explicit tools
   const capability={id:'code.read',input:{path:'src/index.js'}};
   assert.deepEqual((await probe({text:fixture[0],capability})).capability,capability);
 });
+
+test('a brief introduction uses the enabled registry and does not dump the full inventory',async()=>{
+  const {formatRegisteredCapabilityInventory:format}=await import('../src/identity/mel-operating-manual.js');
+  const rows=[
+    {id:'web.research',enabled:false,status:'EXISTANT_ET_TESTE'},
+    {id:'code.read',enabled:true,status:'BLOCKED_EXTERNAL'},
+    {id:'evolution.enqueue',enabled:true,status:'EXISTANT_NON_TESTE'},
+  ];
+  const brief=format(rows,{question:'En quelques mots, que sais-tu faire ?'});
+  assert.match(brief,/MEL.*préparer des tâches de développement/);
+  assert.doesNotMatch(brief,/rechercher|analyser ton code|\n/);
+  assert.match(format(rows,{question:'Qui es-tu et liste toutes tes capacités'}),/web\.research/);
+  const {runChatSelftest}=await import('../src/diagnostics/chat-selftest.js');
+  const request=new Request('https://mel.test/');
+  const env={MELITURGOS_USER:'owner',MELITURGOS_PASSWORD:'fixture-password'};
+  const response=await runChatSelftest({request,env,handleChat:handleChatRequest,cases:['short']});
+  const {results:[result]}=await response.json();
+  assert.equal(result.ok,true);
+  assert.ok(result.reply_chars<260);
+  assert.match(result.excerpt,/^Je suis MEL/);
+  assert.equal(result.model,'capability-inventory');
+});
