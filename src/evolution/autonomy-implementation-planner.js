@@ -813,7 +813,7 @@ export async function inspectApprovedMax2PlanningEvidence({env,job,authority,fet
     // planner. Prefer the next independently receipted plan over truncation.
     if(local&&bridge.request.spec?.local_coder_prompt_version===2&&classifyImplementationDecision(text)==='IMPLEMENT'){
      const visible=code.files.map(f=>({...f,content:f.excerpt}));
-     if(new TextEncoder().encode(localEditPrompt(current.goal,text,visible,bridge.request.spec.local_coder_feedback)).length>1900)continue;
+     if(new TextEncoder().encode(localEditPrompt(current.goal,text,visible,bridge.request.spec.local_coder_feedback,bridge.request.spec.local_planning_prompt_version)).length>1900)continue;
     }
     const provider=n=>local?'ollama-localhost':'workers-ai:'+n.model;
     const selected={provider:provider(candidate),model:candidate.model,text,receiptId:candidate.receiptId,resultDigest:candidate.resultDigest,

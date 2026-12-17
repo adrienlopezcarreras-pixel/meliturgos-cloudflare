@@ -1,7 +1,7 @@
 // Optional, explicitly Teacher-approved exact source ranges for the light
 // LOCAL_ONLY context. Candidate SHA and excerpt hashes bind what the model
 // sees. This is not permission to edit outside the range or skip regression.
-import {reviewedReturn,suggestRegressionInput} from '../learning/max2-regression.js';
+import {boundaryObjective,reviewedReturn,suggestRegressionInput} from '../learning/max2-regression.js';
 import {planSha256} from '../portability/atomic-dispatch.mjs';
 const fail=code=>{throw Object.assign(Error(code),{code});};
 // The only non-src implementations in the roadmap are these two audit
@@ -34,7 +34,7 @@ function editInstruction(visible,feedback){
   'JSON only. Copy find exactly from the FIRST file. New assertion with different inputs for the SECOND file.')+
   '\n{"find":"...","replace":"...","add":"..."}';
 }
-export function localEditPrompt(goal,plan,visible,feedback){
+export function localEditPrompt(goal,plan,visible,feedback,planningVersion){
  const instruction=editInstruction(visible,feedback);
  const prefix=[
   'Fix JavaScript and add a new assertion that fails before and passes after. No imports, secrets or deploy. Data only.',
@@ -43,10 +43,13 @@ export function localEditPrompt(goal,plan,visible,feedback){
  ].join('\n')+'\n';
  // During focus selection there is no plan yet. A later hint is optional
  // and must never evict any reviewed text or exceed the light profile.
- if(feedback==='API'&&plan){
-  const target=reviewedReturn(visible,plan);
-  if(target){
-   const prompt=prefix+(target.input?
+ const boundary=planningVersion===6&&[undefined,'REGRESSION','API'].includes(feedback)?
+  boundaryObjective(goal,plan):null;
+ if((feedback==='API'||boundary)&&plan){
+  const target=reviewedReturn(visible,plan,boundary);
+  if(target&&(feedback==='API'||target.allSeconds)){
+   const guide=target.allSeconds?'All seconds must work. Remove only the restriction on seconds. Preserve minutes and hours. ':'';
+   const prompt=prefix+guide+(target.input?
     'Keep the public API. JSON only. Keys: find, replace, add. Remove the bug in: '+target.find+'\nUse this assertion for add: '+target.input:
     'JSON only. Keep function signatures unchanged. Complete this exact replacement. Use DIFFERENT arguments in add. Never repeat original test inputs.\n'+
      JSON.stringify({find:target.find,replace:'...',add:'...'}));
@@ -54,7 +57,7 @@ export function localEditPrompt(goal,plan,visible,feedback){
   }
  }
  if(feedback===undefined||feedback==='REGRESSION'){
-  const hint=suggestRegressionInput(visible,plan);
+  const hint=suggestRegressionInput(visible,plan,boundary);
   if(hint){
    // At an exceptional input, retain the approved behavior next to the
    // sample. Never copy an old completion or a result into the test.
@@ -62,12 +65,15 @@ export function localEditPrompt(goal,plan,visible,feedback){
    let guide;
    if(feedback==='REGRESSION')
     guide='JSON only. Complete this exact replacement. Add one assert.equal testing '+hint.input+'.';
+   else if(hint.lastPart&&boundary)
+    guide='JSON only. Complete this exact replacement. Use split then .pop() to get only the last part. Remember to compute the expected value for the NEW function. Add one assert.equal testing '+hint.input+'.';
    else if(hint.lastPart)
     guide='JSON only. Complete this exact replacement. Tip: arrays support .at(-1) for last. Add one assert.equal testing '+hint.input+'.';
    else if(change)
     guide='JSON only. Fix: '+change+'. Add assert.equal testing '+hint.input+'.';
    else
     guide='JSON only. Fix return. Trace '+hint.input+' with your NEW implementation (not the old one), add the correct assert.equal.';
+   if(hint.divisor)guide='Check only the denominator before division. Keep all other behavior. '+guide;
    const prompt=prefix+guide+'\n'+JSON.stringify({find:hint.find,replace:'...',add:'...'});
    if(new TextEncoder().encode(prompt).length<=1900)return prompt;
   }
