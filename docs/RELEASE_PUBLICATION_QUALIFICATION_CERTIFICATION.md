@@ -23,3 +23,9 @@ Routine production publication is not certification of every capability.
 - Measure actual run times after merge and serving-SHA publication. No promised speedup for an exact candidate without reusable CI.
 - Review other roadmap drills (SDK, long context, agents, legacy migrations, research) for explicit dependency/activation gates before moving them. Do not remove integrity, recovery or safety checks.
 - Do not claim production or Windows acceptance from contract tests.
+
+## Signed external heartbeat
+
+The external monitor uses the dedicated GitHub Actions secret `MEL_CONTINGENCY_PROBE_HMAC_KEY`. Provision a random key of at least 32 characters with no surrounding whitespace or line breaks. Keep the value in the secret stores. During the approved release, the preflight validates the inventory and adds this binding to the existing protected deployment file only when the Worker has no binding by that name. Existing Worker keys are preserved. A mismatch requires a coordinated owner rotation. No extra Worker deployment is performed.
+
+A missing signer raises a warning and does not disable unrelated releases. A reachable public endpoint alone cannot certify delivery. Check the monitor's `probe-delivery.json` for `PROBE_PERSISTED` and HTTP 202. Unsigned reports, a rejected signature or a replay do not qualify. This check grants no permission to fail over or restart MAX. Run `node --test tests/contingency-heartbeat-release.test.mjs tests/contingency-probe-inbox.test.mjs` for the isolated contract.

@@ -1618,6 +1618,30 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792800000000
   },
   {
+    "id": "codex-heartbeat-signed-delivery-20261217",
+    "source": "codex",
+    "domain": "reliability",
+    "task": "Vérifier la remise d’une observation de disponibilité authentifiée.",
+    "input": "Un service répond aux sondes alors que le moniteur indépendant ne remet aucune preuve signée.",
+    "before": "La disponibilité HTTP et la réception du rapport étaient vérifiées séparément sans installation initiale de la clé du destinataire.",
+    "after": "Valider les noms des liaisons distantes, installer la clé dédiée uniquement si elle manque au destinataire lors de la publication autorisée et préserver toute clé existante. Mesurer ensuite la remise par un accusé authentifié, tester le refus des altérations et des répétitions et garder le basculement indépendant.",
+    "rationale": "Un service joignable peut rester invisible à la reprise après incident. Le contrôle de réception doit couvrir la chaîne de signature sans divulguer ni remplacer une clé active.",
+    "tests": [
+      "tests/contingency-heartbeat-release.test.mjs",
+      "tests/contingency-probe-inbox.test.mjs",
+      "tests/contingency-probe-auth.test.mjs"
+    ],
+    "tags": [
+      "heartbeat",
+      "continuity",
+      "release",
+      "receipt"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797548731387
+  },
+  {
     "id": "codex-max2-literal-contradiction-check-20261217",
     "source": "codex",
     "domain": "autonomous-development",
