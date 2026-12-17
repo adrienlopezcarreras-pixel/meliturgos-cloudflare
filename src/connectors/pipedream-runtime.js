@@ -1,3 +1,4 @@
+import { pipedreamAccountHealthy } from './pipedream-account-health.js';
 import { createD1OAuthVaults } from './d1-oauth-vault.js';
 
 const CONFIG_ID = 'pipedream-connect-config';
@@ -173,7 +174,7 @@ export async function listPipedreamRuntimeAccounts(config, owner, { fetcher = fe
       const accounts = rows.map(row => ({
         id: clean(row?.id, 300),
         app: clean(row?.app?.name_slug || row?.app?.nameSlug || row?.app, 160),
-        healthy: row?.healthy !== false && row?.dead !== true && !row?.error,
+        healthy: pipedreamAccountHealthy(row),
       })).filter(row => row.id && row.app);
       return {
         token,

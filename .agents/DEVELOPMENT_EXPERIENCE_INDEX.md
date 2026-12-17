@@ -107,6 +107,7 @@ Cette leçon est matérialisée dans `src/learning/runtime-operating-experience.
 
 - `shardvault-representative-payload-proof-20260920` — un probe minuscule ne prouve pas la capacité à répliquer un vrai fragment.
 - `shardvault-semantic-rate-limit-20260920` — parser les erreurs sémantiques de rate-limit même sous HTTP 200.
+- `codex-connector-proof-identity-20261217` — exiger la lecture effective du bon service et séparer accès délégué et autorisation directe dans les preuves.
 - `shardvault-independent-exact-sha-restore-gate-20260920` — reconstruction externe indépendante + SHA exact + perte de trois fragments avant readiness.
 - `knowledge-routing-specificity-precedence-20260920` — la connaissance durable ne doit pas voler code.integrity ou web.research.
 - `knowledge-artifact-integrity-provenance-20260920` — niveau de vérification, fichier réel et SHA-256 doivent rester cohérents.

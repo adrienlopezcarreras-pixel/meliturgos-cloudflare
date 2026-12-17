@@ -961,8 +961,226 @@ test('Pipedream OAuth token exchange does not retry credential rejection', async
   }, {
     fetcher: async () => {
       calls += 1;
-      return Response.json({ error: 'invalid_client' }, { status: 401 });
+      return Response.json({ error: 'invalid_client', message: 'private upstream detail' }, { status: 401 });
     },
-  }), error => error.code === 'PIPEDREAM_AUTH_FAILED' && error.upstream_status === 401);
+  }), error => {
+    assert.equal(error.code, 'PIPEDREAM_AUTH_FAILED');
+    assert.equal(error.upstream_status, 401);
+    assert.equal(error.upstream_code, 'invalid_client');
+    assert.equal(error.action_required, 'RECONFIGURE_PIPEDREAM_CLIENT_CREDENTIALS');
+    assert.equal(error.upstream_message, undefined);
+    return true;
+  });
   assert.equal(calls, 1);
+});
+
+test('native Microsoft and Yahoo missing-token probes expose recovery steps without accessing accounts', async () => {
+  for (const [provider, connector] of [['microsoft','microsoft-mail'], ['microsoft','microsoft-onedrive'], ['yahoo','yahoo-mail']]) {
+    const runtimeEnv = env();
+    const prefix = '/api/gen2/connections/' + provider;
+    const label = provider.toUpperCase();
+    const probe = () => call(prefix + '/test', {
+      method: 'POST', headers: {'content-type':'application/json'},
+      body: JSON.stringify({connector_id:connector}),
+    }, runtimeEnv);
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => { throw new Error('UNEXPECTED_UPSTREAM_WITHOUT_TOKEN'); };
+    try {
+      const first = await probe();
+      assert.equal(first.status, 409);
+      const missing = await first.json();
+      assert.equal(missing.code, 'CONNECTION_TOKEN_NOT_AVAILABLE');
+      assert.equal(missing.action_required, 'CONFIGURE_' + label + '_OAUTH_APP');
+      runtimeEnv[label + '_OAUTH_CLIENT_ID'] = 'test-client-id';
+      runtimeEnv[label + '_OAUTH_CLIENT_SECRET'] = 'test-client-secret';
+      const second = await probe();
+      assert.equal(second.status, 409);
+      const unlinked = await second.json();
+      assert.equal(unlinked.code, 'CONNECTION_TOKEN_NOT_AVAILABLE');
+      assert.equal(unlinked.action_required, 'RECONNECT_' + label);
+      assert.equal(JSON.stringify(unlinked).includes('test-client-secret'), false);
+    } finally { globalThis.fetch = originalFetch; }
+  }
+});
+
+
+test('Pipedream Connect link requests only account-linking scope and bounded token TTL', async () => {
+  const runtimeEnv = env();
+  const saved = await call('/api/gen2/connections/pipedream/save', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ project_id: 'proj_demo123', client_id: 'client-id',
+      client_secret: 'client-secret', environment: 'development' }),
+  }, runtimeEnv);
+  assert.equal(saved.status, 200);
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), body: JSON.parse(init.body) });
+    if (String(url).endsWith('/v1/oauth/token')) return Response.json({ access_token: 'server-token' });
+    if (String(url).endsWith('/proj_demo123/tokens')) return Response.json({
+      token: 'temporary-connect-token', connect_link_url: 'https://pipedream.com/_static/connect?token=temporary-connect-token',
+    });
+    throw new Error('UNEXPECTED_FETCH');
+  };
+  try {
+    const response = await call('/api/gen2/connections/pipedream/link', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ app: 'microsoft_outlook', scope: 'connect:*', expires_in: 14400 }),
+    }, runtimeEnv);
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.ok, true);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].body.scope, 'connect:accounts:write');
+    assert.equal(calls[1].body.expires_in, 3600);
+    assert.deepEqual(calls[1].body.allowed_origins, ['https://mel.example']);
+    assert.equal(calls[1].body.external_user_id, runtimeEnv.MELITURGOS_USER);
+    assert.equal(JSON.stringify(result).includes('server-token'), false);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+
+test('Pipedream accounts require explicit health evidence, not mere presence', async () => {
+  const result = await pipedreamAccountStatus({
+    project_id: 'proj_demo123', client_id: 'client-id',
+    client_secret: 'client-secret', environment: 'development',
+  }, 'fixture-owner', {
+    fetcher: async url => {
+      if (String(url).endsWith('/v1/oauth/token')) return Response.json({ access_token: 'server-token' });
+      return Response.json({ data: [
+        { id: 'apn_unknown', app: { name_slug: 'microsoft_outlook' } },
+        { id: 'apn_good', healthy: true, app: { name_slug: 'microsoft_onedrive' } },
+        { id: 'apn_alive', dead: false, app: { name_slug: 'imap' } },
+        { id: 'apn_dead', healthy: true, dead: true, app: { name_slug: 'gmail' } },
+        { id: 'apn_error', dead: false, error: 'revoked', app: { name_slug: 'google_tasks' } },
+        { id: 'apn_bad', healthy: false, dead: false, app: { name_slug: 'dropbox' } },
+      ] });
+    },
+  });
+  assert.deepEqual(result.connected_apps.sort(), ['imap', 'microsoft_onedrive']);
+  assert.equal(result.accounts.find(row => row.id === 'apn_unknown').healthy, false);
+});
+
+
+test('Pipedream linked read requires a matching account and actual provider response', async () => {
+  const { testPipedreamLinkedRead } = await import('../../src/api/connection-settings-api.js');
+  const config = { project_id:'proj_demo123',client_id:'client-id',client_secret:'client-secret',environment:'development' };
+  const specs = [
+    ['microsoft_outlook_read','microsoft_outlook','https://graph.microsoft.com/v1.0/me/messages?$top=1&$select=id','value'],
+    ['microsoft_onedrive_read','microsoft_onedrive','https://graph.microsoft.com/v1.0/me/drive/root/children?$top=1&$select=id','value'],
+    ['google_calendar_read','google_calendar','https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=1&fields=items(id)','items'],
+  ];
+  for (const [probe,app,target,key] of specs) {
+    for (const mode of ['success','missing','unproven']) {
+      let proxyCalls=0;
+      const run=()=>testPipedreamLinkedRead(config,'fixture-owner',probe,{fetcher:async(url,init)=>{
+        const u=new URL(String(url));
+        if(u.pathname.endsWith('/oauth/token'))return Response.json({access_token:'server-token'});
+        if(u.pathname.endsWith('/accounts'))return Response.json({data:mode==='missing'?[]:[{id:'apn_demo',healthy:true,app:{name_slug:app}}]});
+        assert.equal(u.hostname,'api.pipedream.com');
+        assert.equal(Buffer.from(u.pathname.split('/').pop(),'base64url').toString(),target);
+        assert.equal(u.searchParams.get('external_user_id'),'fixture-owner');
+        assert.equal(u.searchParams.get('account_id'),'apn_demo');
+        assert.equal(init.method,'GET');
+        proxyCalls++;
+        return Response.json(mode==='unproven'?{ok:true}:{[key]:[{id:'private-id'}]});
+      }});
+      if(mode==='success'){
+        const result=await run();
+        assert.equal(result.app,app);
+        assert.equal(result.live_probe,true);
+        assert.equal(result.private_content_returned,false);
+        assert.equal(JSON.stringify(result).includes('private-id'),false);
+      }else await assert.rejects(run,e=>e.code===(mode==='missing'?'PIPEDREAM_READ_ACCOUNT_REQUIRED':'PIPEDREAM_READ_RESPONSE_UNPROVEN'));
+      assert.equal(proxyCalls,mode==='missing'?0:1);
+    }
+  }
+  await assert.rejects(()=>testPipedreamLinkedRead(config,'fixture-owner','https://example.com',{fetcher:async()=>{throw Error('must not fetch')}}),e=>e.code==='PIPEDREAM_READ_PROBE_UNSUPPORTED');
+});
+
+
+test('Pipedream Tasks rejects generic HTTP 200 and verifies empty or nonempty task lists', async () => {
+  const config={project_id:'proj_demo123',client_id:'client-id',client_secret:'client-secret',environment:'development'};
+  for(const [action,proxy,expected] of [
+    [{exports:{taskLists:[]}},null,'action'],
+    [{ok:true},{items:[]},'proxy'],
+    [{ok:true},{kind:'tasks#taskLists'},'proxy'],
+    [{ok:true},{ok:true},null],
+    [{exports:{taskLists:'not-an-array'}},{items:'not-an-array'},null],
+  ]){
+    let proxyCalls=0;
+    const run=()=>testPipedreamGoogleTasksRead(config,'fixture-owner',{fetcher:async(url)=>{
+      const u=String(url);
+      if(u.endsWith('/oauth/token'))return Response.json({access_token:'server-token'});
+      if(u.includes('/accounts?'))return Response.json({data:[{id:'apn_tasks',healthy:true,app:{name_slug:'google_tasks'}}]});
+      if(u.endsWith('/actions/run'))return Response.json(action);
+      if(u.includes('/proxy/')){proxyCalls++;return Response.json(proxy);}
+      throw Error('UNEXPECTED_TARGET');
+    }});
+    if(expected){const result=await run();assert.equal(result.transport,expected);assert.equal(result.private_content_returned,false);}
+    else await assert.rejects(run,e=>e.code==='PIPEDREAM_GOOGLE_TASKS_PROXY_UNPROVEN');
+    assert.equal(proxyCalls,expected==='action'?0:1);
+  }
+});
+
+test('native read proof requires a provider-shaped response and never exports its contents', async t => {
+  const runtimeEnv = { ...env(), MELITURGOS_USER:'fixture-owner' };
+  const runtime = createGoogleOAuthRuntime({ env:runtimeEnv });
+  await runtime.vaults.tokenVault.put({
+    owner:runtimeEnv.MELITURGOS_USER, connector_id:'google-contacts',
+    token_set:{ access_token:'fixture-token', refresh_token:null, token_type:'Bearer',
+      scopes:['https://www.googleapis.com/auth/contacts.readonly'], expires_at:Date.now()+300000 },
+  });
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  for (const [result, ok] of [[{},false],[{ok:true},false],[{connections:[],error:'denied'},false],
+    [{connections:[{resourceName:'people/fixture-private'}]},true],[{totalPeople:0},true]]) {
+    globalThis.fetch = async () => Response.json(result);
+    const response = await call('/api/gen2/connections/google/test',{
+      method:'POST', headers:{'content-type':'application/json'},
+      body:JSON.stringify({connector_id:'google-contacts'}),
+    },runtimeEnv);
+    const data = await response.json();
+    assert.equal(response.status,ok?200:502);
+    assert.equal(data.ok,ok);
+    if (!ok) assert.equal(data.code,'CONNECTION_READ_UNPROVEN');
+    assert.doesNotMatch(JSON.stringify(data), /fixture-private|fixture-token/);
+  }
+});
+
+test('a cancelled Tasks read makes no proxy request and exchanges only one token', async () => {
+  const ac = new AbortController();
+  const calls = [];
+  const config = { project_id:'proj_demo123',client_id:'client-id',client_secret:'client-secret',environment:'development' };
+  const fetcher = async url => {
+    const path = new URL(url).pathname;
+    calls.push(path);
+    if (path.endsWith('/oauth/token')) return Response.json({access_token:'fixture-token'});
+    if (path.endsWith('/accounts')) return Response.json({data:[{id:'acct',app:'google_tasks',healthy:true}]});
+    if (path.endsWith('/actions/run')) { ac.abort(); throw ac.signal.reason; }
+    throw Error('UNEXPECTED_PROXY_CALL');
+  };
+  await assert.rejects(testPipedreamGoogleTasksRead(config,'fixture-owner',{fetcher,signal:ac.signal}),{name:'AbortError'});
+  assert.equal(calls.filter(p=>p.endsWith('/oauth/token')).length,1);
+  assert.equal(calls.length,3);
+});
+
+test('linked proof refuses a paid environment without its opt-in and rejects unknown probes before token exchange',async t=>{
+  const runtimeEnv = { ...env(), MELITURGOS_USER:'fixture-owner', MEL_ALLOW_PAID_PROVIDERS:'true' };
+  const post = (action,body) => call('/api/gen2/connections/pipedream/'+action,{
+    method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body),
+  },runtimeEnv);
+  assert.equal((await post('save',{project_id:'proj_demo123',client_id:'client-id',client_secret:'fixture-secret',environment:'production'})).status,200);
+  delete runtimeEnv.MEL_ALLOW_PAID_PROVIDERS;
+  const originalFetch = globalThis.fetch;
+  t.after(()=>{globalThis.fetch=originalFetch;});
+  let calls = 0;
+  globalThis.fetch = async()=>{calls++; throw Error('NO_EXTERNAL_CALL');};
+  const paid=await post('test',{probe:'microsoft_outlook_read'});
+  assert.equal(paid.status,409);
+  assert.equal((await paid.json()).code,'PAID_PROVIDER_DISABLED_FREE_ONLY');
+  const unknown=await post('test',{probe:'unknown_service'});
+  assert.equal(unknown.status,400);
+  assert.equal((await unknown.json()).code,'PIPEDREAM_READ_PROBE_UNSUPPORTED');
+  assert.equal(calls,0);
 });

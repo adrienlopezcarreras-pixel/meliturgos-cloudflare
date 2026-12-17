@@ -445,6 +445,30 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     created_at: 1790010060000
   },
   {
+    "id": "codex-connector-proof-identity-20261217",
+    "source": "codex",
+    "domain": "connection-proof",
+    "task": "Qualifier chaque connexion à partir de sa propre lecture authentifiée.",
+    "input": "Un compte apparaît dans un inventaire, un service renvoie HTTP 200 ou un autre connecteur a réussi sa lecture.",
+    "before": "Confondre la présence du compte, un marqueur générique de succès ou un accès délégué avec la preuve de lecture du fournisseur demandé.",
+    "after": "Vérifier le fournisseur et le service, lire une réponse de forme attendue, distinguer accès direct et délégué et ne conserver que des indicateurs de preuve sans contenu privé.",
+    "rationale": "Un compte lié peut avoir perdu son autorisation de lecture. Une lecture valide sur un service ne prouve rien pour les autres services.",
+    "tests": [
+      "tests/gen2/connection-settings-api.test.mjs",
+      "tests/live-connections-production-proof.test.mjs",
+      "tests/release-launch-bootstrap.test.mjs"
+    ],
+    "tags": [
+      "oauth",
+      "connector",
+      "evidence",
+      "privacy"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797515226764
+  },
+  {
     id: "shardvault-independent-exact-sha-restore-gate-20260920",
     source: "chatgpt-teacher",
     domain: "shardvault-recovery",

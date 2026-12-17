@@ -1204,8 +1204,16 @@ test('release identity phase returns exact deployed SHA without touching autonom
 
 test('connection proof promotes only connectors that pass real live probes and keeps account details private', async () => {
   const connectionHandler=async(request,_env,url)=>{
-    if(url.pathname.endsWith('/google/test')) return Response.json({ok:true,live_probe:true});
-    if(url.pathname.endsWith('/pipedream/test')) return Response.json({ok:true,authenticated:true});
+    if(url.pathname.endsWith('/google/test')) return Response.json({ok:true,provider:'google',connector_id:'gmail',live_probe:true});
+    if(url.pathname.endsWith('/pipedream/test')) {
+      const probe=(await request.json()).probe;
+      if(probe==='microsoft_outlook_read') return Response.json({
+        ok:true,provider:'pipedream',app:'microsoft_outlook',live_probe:true,live_proxy:true,
+        read_only:true,private_content_returned:false,
+      });
+      // OneDrive linked but actual read not proven.
+      return Response.json({ok:true,authenticated:true});
+    }
     if(url.pathname.endsWith('/pipedream/accounts')) return Response.json({
       ok:true,
       connected_apps:['microsoft_outlook','microsoft_onedrive','imap'],
@@ -1225,14 +1233,17 @@ test('connection proof promotes only connectors that pass real live probes and k
   );
   assert.equal(response.status,200);
   const body=await response.json();
-  assert.deepEqual(body.verified_roadmap_ids,['GEN2-33','GEN2-34','MEL-CONN-03']);
-  assert.deepEqual(body.pending_roadmap_ids,['GEN2-35','GEN2-36']);
+  assert.deepEqual(body.verified_roadmap_ids,['GEN2-33','GEN2-34']);
+  assert.deepEqual(body.pending_roadmap_ids,['GEN2-35','GEN2-36','MEL-CONN-03']);
   assert.deepEqual(body.proof.excluded_by_owner_zero_cost_policy,{
     microsoft_sharepoint:{verified:false,status:'EXCLUDED_BY_OWNER_ZERO_COST_POLICY'},
     vercel:{verified:false,status:'EXCLUDED_BY_OWNER_ZERO_COST_POLICY'},
   });
-  assert.equal(body.proof.yahoo_ymail.verified,true);
-  assert.equal(body.proof.yahoo_ymail.via,'pipedream-imap');
+  assert.equal(body.proof.outlook.verified,true);
+  assert.equal(body.proof.onedrive.verified,false);
+  assert.equal(body.proof.yahoo_ymail.verified,false);
+  assert.equal(body.proof.yahoo_ymail.via,null);
+  assert.equal(body.proof.yahoo_ymail.imap_linked,true);
   assert.equal(body.private_content_returned,false);
   assert.equal(JSON.stringify(body).includes('private-id'),false);
   assert.equal(JSON.stringify(body).includes('private@example.test'),false);
@@ -1781,5 +1792,46 @@ test('retired legacy engine cannot bypass the owner-gated release pause via surv
     assert.equal(result.status,status);assert.equal(seen.length,1);
     assert.equal(seen[0].paused,paused);assert.equal(seen[0].max_autonomy,!paused);
     assert.equal((await result.json()).autonomy_started,false);
+  }
+});
+
+
+test('connection bootstrap recognizes only actual Yahoo IMAP and SMTP authentication evidence', async () => {
+  const valid = {ok:true,provider:'yahoo-imap',
+    imap:{ok:true,protocol:'IMAP',host:'imap.mail.yahoo.com',port:993},
+    smtp:{ok:true,protocol:'SMTP',host:'smtp.mail.yahoo.com',port:465}};
+  for (const [payload,verified] of [[valid,true],[{ok:true},false],
+    [{...valid,imap:{...valid.imap,host:'imap.example.test'}},false],
+    [{...valid,smtp:{...valid.smtp,ok:false}},false]]) {
+    const response=await maybeHandleReleaseLaunchBootstrap(
+      new Request('https://mel.test/api/internal/release-launch-bootstrap',{
+        method:'POST',
+        headers:{'x-mel-launch-bootstrap':TOKEN,'content-type':'application/json'},
+        body:JSON.stringify({phase:'connection-proof'}),
+      }),
+      {MEL_LAUNCH_BOOTSTRAP_TOKEN:TOKEN,MEL_DEPLOYED_GIT_SHA:'9'.repeat(40),DB:{}},
+      {connectionHandler:async(_request,_env,url)=>Response.json(
+        url.pathname.endsWith('/yahoo-imap/test')?payload:{ok:false}),
+        setControl:async()=>{throw new Error('must not touch autonomy control');}},
+    );
+    assert.equal(response.status,200);
+    const body=await response.json();
+    assert.equal(body.proof.yahoo_ymail.verified,verified);
+    assert.equal(body.verified_roadmap_ids.includes('MEL-CONN-03'),verified);
+  }
+});
+
+test('an unrelated live marker cannot certify Gmail during bootstrap',async()=>{
+  for (const payload of [{ok:true,live_probe:true},{ok:true,live_probe:true,provider:'google',connector_id:'google-drive'},
+    {ok:true,live_probe:true,provider:'microsoft',connector_id:'gmail'}]) {
+    const response=await maybeHandleReleaseLaunchBootstrap(
+      new Request('https://mel.test/api/internal/release-launch-bootstrap',{method:'POST',
+        headers:{'x-mel-launch-bootstrap':TOKEN,'content-type':'application/json'},
+        body:JSON.stringify({phase:'connection-proof'})}),
+      {MEL_LAUNCH_BOOTSTRAP_TOKEN:TOKEN,MEL_DEPLOYED_GIT_SHA:'9'.repeat(40),DB:{}},
+      {connectionHandler:async(_req,_env,url)=>Response.json(url.pathname.endsWith('/google/test')?payload:{ok:false})});
+    const result = await response.json();
+    assert.equal(result.proof.gmail.verified,false);
+    assert.equal(result.pending_roadmap_ids.includes('GEN2-33'),true);
   }
 });

@@ -217,17 +217,28 @@ async function internalConnectionCall(connectionHandler, env, provider, action, 
 }
 
 async function runConnectionProof(env, connectionHandler = maybeHandleConnectionSettingsApi) {
-  const [gmail, pipedream, accounts, yahoo] = await Promise.all([
+  const [gmail, outlook, oneDrive, accounts, yahoo] = await Promise.all([
     internalConnectionCall(connectionHandler, env, 'google', 'test', { method: 'POST', body: { connector_id: 'gmail' } }),
-    internalConnectionCall(connectionHandler, env, 'pipedream', 'test', { method: 'POST', body: {} }),
+    internalConnectionCall(connectionHandler, env, 'pipedream', 'test', { method: 'POST', body: { probe: 'microsoft_outlook_read' } }),
+    internalConnectionCall(connectionHandler, env, 'pipedream', 'test', { method: 'POST', body: { probe: 'microsoft_onedrive_read' } }),
     internalConnectionCall(connectionHandler, env, 'pipedream', 'accounts'),
     internalConnectionCall(connectionHandler, env, 'yahoo-imap', 'test', { method: 'POST', body: {} }),
   ]);
   const connectedApps = new Set(Array.isArray(accounts?.body?.connected_apps) ? accounts.body.connected_apps : []);
-  const gmailVerified = gmail.ok && gmail.body?.live_probe === true;
-  const outlookVerified = pipedream.ok && accounts.ok && connectedApps.has('microsoft_outlook');
-  const oneDriveVerified = pipedream.ok && accounts.ok && connectedApps.has('microsoft_onedrive');
-  const yahooViaPipedream = pipedream.ok && accounts.ok && connectedApps.has('imap');
+  const gmailVerified = gmail.ok && gmail.body?.ok === true && gmail.body?.live_probe === true
+    && gmail.body?.provider === 'google' && gmail.body?.connector_id === 'gmail';
+  const livePipedream = (result, app) => result.ok && result.body?.ok === true &&
+    result.body?.provider === 'pipedream' && result.body?.app === app &&
+    result.body?.live_probe === true && result.body?.live_proxy === true &&
+    result.body?.read_only === true && result.body?.private_content_returned === false;
+  const outlookVerified = livePipedream(outlook, 'microsoft_outlook');
+  const oneDriveVerified = livePipedream(oneDrive, 'microsoft_onedrive');
+  // A generic IMAP inventory proves neither Yahoo identity nor a live read.
+  const yahooVerified = yahoo.ok && yahoo.body?.ok === true && yahoo.body?.provider === 'yahoo-imap' &&
+    yahoo.body?.imap?.ok === true && yahoo.body?.imap?.protocol === 'IMAP' &&
+    yahoo.body?.imap?.host === 'imap.mail.yahoo.com' &&
+    yahoo.body?.smtp?.ok === true && yahoo.body?.smtp?.protocol === 'SMTP' &&
+    yahoo.body?.smtp?.host === 'smtp.mail.yahoo.com';
   const proof = {
     gmail: { verified: gmailVerified, status: gmail.status, code: gmail.code },
     outlook: { verified: outlookVerified, via: 'pipedream' },
@@ -236,7 +247,7 @@ async function runConnectionProof(env, connectionHandler = maybeHandleConnection
       microsoft_sharepoint: { verified: false, status: 'EXCLUDED_BY_OWNER_ZERO_COST_POLICY' },
       vercel: { verified: false, status: 'EXCLUDED_BY_OWNER_ZERO_COST_POLICY' },
     },
-    yahoo_ymail: { verified: yahoo.ok || yahooViaPipedream, via: yahoo.ok ? 'direct-imap-smtp' : yahooViaPipedream ? 'pipedream-imap' : null, status: yahoo.status, code: yahoo.code },
+    yahoo_ymail: { verified: yahooVerified, via: yahooVerified ? 'direct-imap-smtp' : null, imap_linked: accounts.ok && connectedApps.has('imap'), status: yahoo.status, code: yahoo.code },
   };
   const verifiedRoadmapIds = [];
   const pendingRoadmapIds = [];

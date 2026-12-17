@@ -1,3 +1,4 @@
+import { pipedreamAccountHealthy } from '../connectors/pipedream-account-health.js';
 import { createD1OAuthVaults } from '../connectors/d1-oauth-vault.js';
 import { createGoogleOAuthRuntime } from '../connectors/google-oauth-runtime.js';
 import { createMailOAuthRuntime } from '../connectors/mail-oauth-runtime.js';
@@ -358,6 +359,22 @@ export function classifyOAuthProbeFailure({ provider, connectorId, status, body 
   });
 }
 
+function nativeProbeMatches(connectorId, body) {
+  if (!body || body.error || body.ok === false || Array.isArray(body)) return false;
+  const hasId = value => typeof value === 'string' && value.trim().length > 0;
+  switch (connectorId) {
+    case 'gmail': return hasId(body.emailAddress);
+    case 'google-calendar': return Array.isArray(body.items) || (body.kind === 'calendar#events' && body.items == null);
+    case 'google-tasks': return Array.isArray(body.items) || (body.kind === 'tasks#taskLists' && body.items == null);
+    case 'google-drive': return Array.isArray(body.files);
+    case 'google-contacts': return Array.isArray(body.connections) || body.totalPeople === 0;
+    case 'microsoft-mail': return Array.isArray(body.value);
+    case 'microsoft-onedrive': return hasId(body.id);
+    case 'yahoo-mail': return hasId(body.sub);
+    default: return false;
+  }
+}
+
 async function testOAuthConnector(env, provider, connectorId, contextOwner, signal) {
   const resolved = await resolveConnectionOAuthEnv(env, provider, contextOwner);
   const context = { owner: contextOwner, signal };
@@ -382,6 +399,12 @@ async function testOAuthConnector(env, provider, connectorId, contextOwner, sign
     const error = new Error('CONNECTION_TOKEN_NOT_AVAILABLE');
     error.code = 'CONNECTION_TOKEN_NOT_AVAILABLE';
     error.status = 409;
+    // Do not guess which account or token is present. A missing usable token
+    // needs either application configuration or owner-scoped OAuth consent.
+    const cfg = appKey(provider);
+    const configured = Boolean(clean(resolved[cfg.clientIdEnv], 1000) && clean(resolved[cfg.clientSecretEnv], 2000));
+    const label = provider.toUpperCase();
+    error.action_required = configured ? 'RECONNECT_' + label : 'CONFIGURE_' + label + '_OAUTH_APP';
     throw error;
   }
   const response = await fetch(url, {
@@ -409,7 +432,12 @@ async function testOAuthConnector(env, provider, connectorId, contextOwner, sign
     error.action_required = failure.action_required;
     throw error;
   }
-  await response.body?.cancel?.();
+  // A captive page, empty 200 or generic success cannot prove account access.
+  const evidence = await response.json().catch(() => null);
+  if (!nativeProbeMatches(connectorId, evidence)) {
+    const code = 'CONNECTION_READ_UNPROVEN';
+    throw Object.assign(new Error(code), { code, status:502 });
+  }
   return { ok: true, provider, connector_id: connectorId, live_probe: true };
 }
 
@@ -663,6 +691,13 @@ async function pipedreamJson(fetcher, url, init, code) {
     const upstreamMessage = clean(body?.message || body?.error?.message, 240);
     if (upstreamCode) error.upstream_code = upstreamCode;
     if (upstreamMessage) error.upstream_message = upstreamMessage;
+    // Token endpoint credential rejection is not a linked-account consent or
+    // environment mismatch. Do not retry it or encourage reconnecting users.
+    if (code === 'PIPEDREAM_AUTH_FAILED' && response.status === 401 &&
+        String(upstreamCode || '').toLowerCase() === 'invalid_client') {
+      error.action_required = 'RECONFIGURE_PIPEDREAM_CLIENT_CREDENTIALS';
+      delete error.upstream_message;
+    }
     throw error;
   }
   return body;
@@ -775,6 +810,10 @@ async function createPipedreamUserToken(stored, contextOwner, requestUrl, signal
         body: JSON.stringify({
           external_user_id: contextOwner,
           external_id: contextOwner,
+          // Post-restoration Connect tokens require an explicit frontend scope.
+          // Account linking needs account write; keep action/proxy/admin scopes server-side.
+          scope: 'connect:accounts:write',
+          expires_in: 3600,
           allowed_origins: [requestUrl.origin],
           success_redirect_uri: success.toString(),
           error_redirect_uri: failure.toString(),
@@ -881,7 +920,7 @@ export async function pipedreamAccountStatus(config, contextOwner, options = {})
         id: clean(row?.id, 300),
         app: clean(row?.app?.name_slug || row?.app?.nameSlug || row?.app, 160),
         name: clean(row?.name || row?.external_id, 300),
-        healthy: row?.healthy !== false && row?.dead !== true && !row?.error,
+        healthy: pipedreamAccountHealthy(row),
       })).filter(row => row.id && row.app);
       return {
         ok: true,
@@ -953,8 +992,9 @@ async function pipedreamAccounts(env, contextOwner, requestUrl, signal) {
 export async function testPipedreamGoogleTasksRead(config, contextOwner, options = {}) {
   const fetcher = options.fetcher || fetch;
   const projectId = clean(config?.project_id, 300);
+  const accessToken = await pipedreamAccessToken(config, { fetcher, signal: options.signal });
   const accounts = await pipedreamAccountStatus(config, contextOwner, {
-    fetcher,
+    fetcher, accessToken,
     signal: options.signal,
   });
   const environment = accounts.environment || configuredPipedreamEnvironment(config);
@@ -966,11 +1006,10 @@ export async function testPipedreamGoogleTasksRead(config, contextOwner, options
     throw error;
   }
 
-  const accessToken = await pipedreamAccessToken(config, { fetcher, signal: options.signal });
   const actionId = 'google_tasks-list-task-lists';
   let transport = 'action';
   try {
-    await pipedreamJson(fetcher, 'https://api.pipedream.com/v1/connect/' + encodeURIComponent(projectId) + '/actions/run', {
+    const actionResult = await pipedreamJson(fetcher, 'https://api.pipedream.com/v1/connect/' + encodeURIComponent(projectId) + '/actions/run', {
       method: 'POST',
       headers: {
         authorization: 'Bearer ' + accessToken,
@@ -988,7 +1027,11 @@ export async function testPipedreamGoogleTasksRead(config, contextOwner, options
       }),
       signal: options.signal,
     }, 'PIPEDREAM_GOOGLE_TASKS_READ_FAILED');
+    if (actionResult?.ok === false || actionResult?.error || !Array.isArray(actionResult?.exports?.taskLists)) {
+      throw Object.assign(new Error('PIPEDREAM_GOOGLE_TASKS_ACTION_UNPROVEN'), { code: 'PIPEDREAM_GOOGLE_TASKS_ACTION_UNPROVEN', status: 502 });
+    }
   } catch {
+    options.signal?.throwIfAborted();
     // The pre-built action can temporarily reject a healthy managed account
     // even though the Connect API proxy can still authenticate it. Prove a
     // real read-only Google Tasks request through the same linked account.
@@ -997,7 +1040,7 @@ export async function testPipedreamGoogleTasksRead(config, contextOwner, options
       external_user_id: contextOwner,
       account_id: account.id,
     });
-    await pipedreamJson(
+    const proxyResult = await pipedreamJson(
       fetcher,
       'https://api.pipedream.com/v1/connect/' + encodeURIComponent(projectId)
         + '/proxy/' + b64UrlUtf8(target) + '?' + params.toString(),
@@ -1012,6 +1055,10 @@ export async function testPipedreamGoogleTasksRead(config, contextOwner, options
       },
       'PIPEDREAM_GOOGLE_TASKS_PROXY_READ_FAILED',
     );
+    if (proxyResult?.ok === false || proxyResult?.error || (!Array.isArray(proxyResult?.items)
+        && !(proxyResult?.kind === 'tasks#taskLists' && proxyResult?.items == null))) {
+      throw Object.assign(new Error('PIPEDREAM_GOOGLE_TASKS_PROXY_UNPROVEN'), { code: 'PIPEDREAM_GOOGLE_TASKS_PROXY_UNPROVEN', status: 502 });
+    }
     transport = 'proxy';
   }
 
@@ -1030,6 +1077,34 @@ export async function testPipedreamGoogleTasksRead(config, contextOwner, options
     environment_fallback_used: accounts.environment_fallback_used === true,
     private_content_returned: false,
   };
+}
+
+// Fixed, read-only targets; a caller cannot supply a URL or broaden the query.
+const PIPEDREAM_READ_PROBES = Object.freeze({
+  microsoft_outlook_read: { app: 'microsoft_outlook', target: 'https://graph.microsoft.com/v1.0/me/messages?$top=1&$select=id', resultKey: 'value' },
+  microsoft_onedrive_read: { app: 'microsoft_onedrive', target: 'https://graph.microsoft.com/v1.0/me/drive/root/children?$top=1&$select=id', resultKey: 'value' },
+  google_calendar_read: { app: 'google_calendar', target: 'https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=1&fields=items(id)', resultKey: 'items' },
+});
+
+export async function testPipedreamLinkedRead(config, contextOwner, probe, options = {}) {
+  const spec = Object.hasOwn(PIPEDREAM_READ_PROBES, probe) ? PIPEDREAM_READ_PROBES[probe] : null;
+  if (!spec) throw Object.assign(new Error('PIPEDREAM_READ_PROBE_UNSUPPORTED'), { code: 'PIPEDREAM_READ_PROBE_UNSUPPORTED', status: 400 });
+  const fetcher = options.fetcher || fetch;
+  const token = await pipedreamAccessToken(config, { fetcher, signal: options.signal });
+  const inventory = await pipedreamAccountStatus(config, contextOwner, { fetcher, accessToken: token, signal: options.signal });
+  const account = inventory.accounts.find(row => row.app === spec.app && row.healthy === true);
+  if (!account?.id) throw Object.assign(new Error('PIPEDREAM_READ_ACCOUNT_REQUIRED'), { code: 'PIPEDREAM_READ_ACCOUNT_REQUIRED', status: 409 });
+  const params = new URLSearchParams({ external_user_id: contextOwner, account_id: account.id });
+  const result = await pipedreamJson(fetcher, 'https://api.pipedream.com/v1/connect/' + encodeURIComponent(config.project_id)
+    + '/proxy/' + b64UrlUtf8(spec.target) + '?' + params.toString(), {
+      method: 'GET',
+      headers: { authorization: 'Bearer ' + token, accept: 'application/json', 'x-pd-environment': inventory.environment },
+      signal: options.signal,
+    }, 'PIPEDREAM_LINKED_READ_FAILED');
+  if (result?.ok === false || result?.error || !Array.isArray(result?.[spec.resultKey])) throw Object.assign(new Error('PIPEDREAM_READ_RESPONSE_UNPROVEN'), { code: 'PIPEDREAM_READ_RESPONSE_UNPROVEN', status: 502 });
+  return { ok: true, provider: 'pipedream', app: spec.app, live_probe: true, live_proxy: true,
+    read_only: true, private_content_returned: false, environment: inventory.environment,
+    configured_environment: inventory.configured_environment, environment_fallback_used: inventory.environment_fallback_used === true };
 }
 
 async function saveOAuthApp(env, provider, contextOwner, body) {
@@ -1138,6 +1213,18 @@ export async function maybeHandleConnectionSettingsApi(request, env = {}, url = 
           const result = await testPipedreamGoogleTasksRead(stored, contextOwner, { signal: request.signal });
           if (result.environment_fallback_used) await persistPipedreamEnvironment(env, contextOwner, stored, result.environment);
           return json(result);
+        }
+        if (Object.hasOwn(PIPEDREAM_READ_PROBES, clean(body?.probe, 120))) {
+          if (configuredPipedreamEnvironment(stored) === 'production' &&
+              String(env?.MEL_ALLOW_PAID_PROVIDERS || '').toLowerCase() !== 'true') {
+            return json({ ok:false, code:'PAID_PROVIDER_DISABLED_FREE_ONLY' }, 409);
+          }
+          const result = await testPipedreamLinkedRead(stored, contextOwner, clean(body.probe, 120), { signal: request.signal });
+          if (result.environment_fallback_used) await persistPipedreamEnvironment(env, contextOwner, stored, result.environment);
+          return json(result);
+        }
+        if (body?.probe != null && body.probe !== '') {
+          return json({ ok:false, code:'PIPEDREAM_READ_PROBE_UNSUPPORTED' }, 400);
         }
         const result = await testPipedreamCredentials(stored, { signal: request.signal });
         if (result.environment_fallback_used) await persistPipedreamEnvironment(env, contextOwner, stored, result.environment);
