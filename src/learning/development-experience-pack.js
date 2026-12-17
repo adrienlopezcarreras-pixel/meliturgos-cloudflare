@@ -1205,6 +1205,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792800000000
   },
   {
+    "id": "codex-durable-development-audit-20261217",
+    "source": "codex",
+    "domain": "audit",
+    "task": "Actualiser le rapport hebdomadaire après une réparation et identifier les modèles candidats.",
+    "input": "Deux analyses d’une semaine arrivent dans le désordre. Des lignes du catalogue se contredisent.",
+    "before": "Un ancien constat peut réapparaître. Un tarif manquant peut être interprété comme un prix nul.",
+    "after": "Protéger toutes les écritures par la même version, vérifier la relecture transactionnelle et écarter un modèle dès qu’un tarif est inconnu ou contradictoire. Une proposition de mesure ne déclenche aucune inférence.",
+    "rationale": "Seule la dernière observation durable doit guider le diagnostic. Un tarif explicite reste distinct d’une autorisation de dépense.",
+    "tests": [
+      "tests/development-audit.test.mjs",
+      "tests/development-audit-persistence.test.mjs",
+      "tests/workers-ai-catalog-proposals.test.mjs"
+    ],
+    "tags": [
+      "audit",
+      "d1",
+      "zero-cost"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797522522613
+  },
+  {
     "id": "claude-bot-token-cannot-write-workflows-20261023",
     "source": "claude",
     "domain": "github-actions-permissions",
