@@ -50,7 +50,7 @@ export class AutonomousWorkLoop {
     this.runner = runner;
     this.store = store;
     this.teacherChannel = requireChannel(teacherChannel);
-    this.maxCycles = Math.max(1, Math.min(32, Number(maxCycles) || 8));
+    this.maxCycles = Math.max(1, Math.min(32, Math.trunc(Number(maxCycles) || 8)));
   }
 
   async publishAndMaybeResume(dag) {
