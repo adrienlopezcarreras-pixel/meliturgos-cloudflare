@@ -14,7 +14,7 @@ test('full test runner recognizes success only when every declared TAP test pass
 });
 
 test('test child enables the Node test-runner force-exit behavior for leaked handles', () => {
-  assert.ok(runner.includes('spawn(process.execPath, ["--test-force-exit", file]'));
+  assert.ok(runner.includes('spawn(process.execPath, ["--test-force-exit", "--test-reporter=tap", file]'));
   assert.ok(runner.includes('exceeded 180 seconds'));
   assert.ok(runner.includes('(closed.code ?? 1)'));
 });

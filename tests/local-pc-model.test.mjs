@@ -69,19 +69,24 @@ test('online authorized Companion: the queued command result is decoded (accents
   assert.deepEqual(result, { ok: true, text: 'Été à Paris', model: 'pc:qwen3:8b' });
 });
 
-test('local model requests expire below the MAX tick and record a terminal failure', async () => {
+async function timeoutFixture(t) {
   const db = sqliteD1();
   let clock = 1_800_000_000_000;
-  try {
-    await db.prepare("CREATE TABLE computer_devices(id TEXT PRIMARY KEY,token_hash TEXT,name TEXT,platform TEXT,capabilities TEXT,allowed_apps TEXT,halted INTEGER DEFAULT 0,created_at INTEGER,last_seen_at INTEGER,metadata TEXT)").run();
-    await db.prepare("CREATE TABLE computer_commands(id TEXT PRIMARY KEY,device_id TEXT,session_id TEXT,plan_json TEXT,status TEXT,created_at INTEGER,claimed_at INTEGER,finished_at INTEGER,result_json TEXT,error_code TEXT)").run();
-    await db.prepare("INSERT INTO computer_devices VALUES('pc','h','PC','windows','[]','[\"powershell\"]',0,0,?,?)")
+  t.after(() => db.close());
+  await db.prepare("CREATE TABLE computer_devices(id TEXT PRIMARY KEY,token_hash TEXT,name TEXT,platform TEXT,capabilities TEXT,allowed_apps TEXT,halted INTEGER DEFAULT 0,created_at INTEGER,last_seen_at INTEGER,metadata TEXT)").run();
+  await db.prepare("CREATE TABLE computer_commands(id TEXT PRIMARY KEY,device_id TEXT,session_id TEXT,plan_json TEXT,status TEXT,created_at INTEGER,claimed_at INTEGER,finished_at INTEGER,result_json TEXT,error_code TEXT)").run();
+  await db.prepare("INSERT INTO computer_devices VALUES('pc','h','PC','windows','[]','[\"powershell\"]',0,0,?,?)")
       .bind(clock, JSON.stringify({ remote_access_enabled: true, local_compute_enabled: true, engine_heartbeat_at: clock })).run();
-    const env = await grantFixture(db, clock);
+  const env = await grantFixture(db, clock);
+  return { db, env, now: () => clock, advance: ms => { clock += ms; } };
+}
+
+test('local model requests expire below the MAX tick and record a terminal failure', async t => {
+    const { db, env, now, advance } = await timeoutFixture(t);
     const answer = await runLocalPcModel({
       env, messages: [{ role: 'user', content: 'Write code' }],
-      now: () => clock,
-      sleep: async () => { clock += 211_000; },
+      now,
+      sleep: async () => { advance(211_000); },
     });
     assert.equal(answer.code, 'LOCAL_MODEL_TIMEOUT');
     const command = await db.prepare('SELECT * FROM computer_commands').first();
@@ -90,8 +95,30 @@ test('local model requests expire below the MAX tick and record a terminal failu
     const plan = JSON.parse(command.plan_json);
     assert.equal(plan.expires_at - command.created_at, 210_000);
     assert.equal(plan.steps[0].payload.timeout_ms, 210_000);
-  } finally { db.close(); }
+
 });
+
+for (const claimed of [false, true]) {
+  test('interactive model bounds ' + (claimed ? 'running inference' : 'an unclaimed queue'), async t => {
+    const { db, env, now, advance } = await timeoutFixture(t);
+    const start = now();
+    const result = await runLocalPcModel({ env, messages: [{ role:'user', content:'Bonjour' }], interactive:true, now,
+      sleep: async ms => {
+        advance(ms);
+        if (claimed) await db.prepare("UPDATE computer_commands SET status='RUNNING' WHERE status='PENDING'").run();
+      },
+    });
+    const row = await db.prepare('SELECT * FROM computer_commands').first();
+    const plan = JSON.parse(row.plan_json);
+    assert.equal(result.code, claimed ? 'LOCAL_MODEL_TIMEOUT' : 'LOCAL_QUEUE_TIMEOUT');
+    assert.equal(row.status, 'FAILED');
+    assert.equal(row.error_code, result.code);
+    assert.equal(plan.expires_at - start, 45000);
+    assert.equal(plan.steps[0].payload.timeout_ms, 45000);
+    assert.match(plan.steps[0].payload.command, /-TimeoutSec 35\b/);
+    assert.ok(now() - start <= (claimed ? 45000 : 12700));
+  });
+}
 
 test('legacy model transport refuses revoked grants, opt-out, and mission lease enforcement', async () => {
   const db = sqliteD1();

@@ -165,3 +165,48 @@ test('refresh publishes data only, keeps authoritative plan checks, and the exis
 test('the reusable renewal and single-deployer rule is loaded by the canonical XP corpus', () => {
   assert.equal(BOOTSTRAP_CORRECTIONS.find(row => row.id === 'zero-cost-evidence-renewal-without-redeploy-20261019')?.validated, true);
 });
+
+test('a long-lived bus uses renewed D1 evidence at health check and fan-out, never after expiry', async t => {
+  const { createDefaultCapabilityBus } = await import('../src/capabilities/default-bus.js');
+  const db = sqliteD1();
+  t.after(() => db.close());
+  const fixture = process.env.MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS;
+  delete process.env.MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS;
+  t.after(() => { if (fixture !== undefined) process.env.MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS = fixture; });
+  const calls = [];
+  const now = Date.now();
+  const env = { DB:db, ...envProofs(proofs(now, now - 7200000)), AI:{ async run(model) {
+    calls.push(model);
+    return { output_text:'Paris.' };
+  } } };
+  const bus = createDefaultCapabilityBus({ env });
+  await publish(db, proofs(now), now);
+  const verify = () => bus.execute('policy.zero-euro-governor.verify', {}, { owner:'proof' });
+  assert.equal((await verify()).authorized_providers, 1);
+  assert.equal((await bus.refreshHealth('augmentio.fanout')).health, 'HEALTHY');
+  const ask = () => bus.execute('augmentio.fanout', { input:'capitale de la France ?', maxCandidates:1 }, { owner:'proof' });
+  const result = await ask();
+  assert.equal(result.best.text, 'Paris.');
+  assert.deepEqual(calls, [MODEL]);
+  await db.prepare('DELETE FROM dev_bridge_state WHERE bridge_id=?').bind(ZERO_COST_PROOF_STORE_KEY).run();
+  await assert.rejects(verify(), { code:'ZERO_EURO_RUNTIME_PROOF_REQUIRED' });
+  await assert.rejects(ask(), { code:'NO_ZERO_COST_PROVIDER_AVAILABLE' });
+  assert.equal((await bus.refreshHealth('augmentio.fanout')).health, 'PROTECTED');
+  assert.deepEqual(calls, [MODEL]);
+});
+
+test('late D1 renewal cannot restore a proof after a newer refresh saw no valid proof', async t => {
+  const fixture = process.env.MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS;
+  delete process.env.MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS;
+  t.after(() => { if (fixture !== undefined) process.env.MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS = fixture; });
+  let resolveFirst, reads = 0;
+  const first = new Promise(resolve => { resolveFirst = resolve; });
+  const DB = { prepare:() => ({ bind:() => ({ first:() => ++reads === 1 ? first : null }) }) };
+  const pool = createDefaultAugmentioPool({ DB, AI:{ run:async () => { throw Error('unexpected inference'); } } });
+  const stale = pool.refreshHealth();
+  await pool.refreshHealth();
+  resolveFirst({metadata_json:JSON.stringify(proofs(Date.now()))});
+  await stale;
+  assert.equal(reads,2);
+  assert.equal(new ZeroEuroGovernor().allows(pool.get('workers-ai:'+MODEL)),false);
+});

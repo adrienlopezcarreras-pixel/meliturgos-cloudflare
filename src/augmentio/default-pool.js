@@ -1,3 +1,4 @@
+import { withStoredZeroCostProofs } from './zero-cost-proof-store.js';
 import { ProviderPool } from './provider-pool.js';
 import { createWorkersAIAdapter } from './workers-ai-adapter.js';
 import { ZERO_EURO_POLICY } from './zero-euro-governor.js';
@@ -25,14 +26,46 @@ function testOnlyVerifiedFreeProvenance({ adapterId, modelId }) {
   };
 }
 
+function runtimeProof(env, adapterId, modelId) {
+  return workersAiRuntimeZeroCostProvenance(env, { adapterId, modelId })
+    ?? testOnlyVerifiedFreeProvenance({ adapterId, modelId });
+}
+
+// One D1 read per pool refresh. Only the original runtime-backed Workers AI
+// adapters participate. Explicit registry grants and external adapters retain
+// their own independent authorization. A late read cannot undo a newer one.
+class RuntimeProviderPool extends ProviderPool {
+  #generation = 0;
+  #env;
+  #bindings;
+  constructor(adapters, env, bindings) {
+    super(adapters);
+    this.#env = env;
+    this.#bindings = bindings;
+  }
+
+  async refreshHealth() {
+    const generation = ++this.#generation;
+    if (this.#env?.DB?.prepare && this.#bindings.length) {
+      const current = await withStoredZeroCostProofs(this.#env);
+      if (generation !== this.#generation) return this;
+      for (const { adapter, adapterId, modelId } of this.#bindings) {
+        adapter.costProvenance = runtimeProof(current, adapterId, modelId);
+      }
+    }
+    return super.refreshHealth();
+  }
+}
+
 export function createDefaultAugmentioPool(env, { registry = standardRegistry } = {}) {
+  const bindings = [];
   const adapters = registry.list()
     .filter((model) => model.enabled !== false)
     .filter((model) => model.provider === 'workers-ai')
     .map((model) => {
       const adapterId = `workers-ai:${model.id}`;
       const modelId = model.model_id || model.id;
-      return createWorkersAIAdapter({
+      const adapter = createWorkersAIAdapter({
         env,
         id: adapterId,
         modelId,
@@ -44,10 +77,13 @@ export function createDefaultAugmentioPool(env, { registry = standardRegistry } 
         estimatedCost: model.cost ?? null,
         costProvenance: model.costProvenance
           ?? model.cost_provenance
-          ?? workersAiRuntimeZeroCostProvenance(env, { adapterId, modelId })
-          ?? testOnlyVerifiedFreeProvenance({ adapterId, modelId }),
+          ?? runtimeProof(env, adapterId, modelId),
         concurrency: model.concurrency || 2,
       });
+      if (model.costProvenance == null && model.cost_provenance == null) {
+        bindings.push({ adapter, adapterId, modelId });
+      }
+      return adapter;
     });
 
   const externalDescriptors = parseHttpChatProviderDescriptors(env);
@@ -67,5 +103,5 @@ export function createDefaultAugmentioPool(env, { registry = standardRegistry } 
     }
   }
 
-  return new ProviderPool(adapters);
+  return new RuntimeProviderPool(adapters, env, bindings);
 }

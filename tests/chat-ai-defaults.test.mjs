@@ -82,3 +82,16 @@ test('chat AI wrapper continues when provider explicitly flags truncation withou
   assert.match(result.response, /Première partie[\s\S]*deuxième partie complète/);
   assert.equal(result.mel_response_incomplete, false);
 });
+
+test('Responses continuation keeps both segments visible to the chat router', async () => {
+  const { extractModelText, extractFinishReason } = await import('../src/models/ModelRouter.js');
+  const replies = [
+    { output_text: 'La capitale', incomplete_details: { reason:'max_output_tokens' } },
+    { output_text: 'est Paris.', status:'completed' },
+  ];
+  const result = await withChatAiDefaults({ AI: { run: async () => replies.shift() } })
+    .AI.run('model', { messages: [{ role:'user', content:'Question' }] });
+  assert.match(extractModelText(result), /La capitale\s+est Paris\./);
+  assert.equal(extractFinishReason(result), null);
+  assert.equal(result.mel_response_incomplete, false);
+});

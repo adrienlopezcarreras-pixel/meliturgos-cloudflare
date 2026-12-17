@@ -20,6 +20,10 @@ export const ONLINE_CODER_MODEL = '@cf/qwen/qwen2.5-coder-32b-instruct';
 const POLL_MS = 700;
 // Bound PC inference below MAX's 240s tick, leaving time for an online fallback.
 const TIMEOUT_MS = 210_000;
+// Interactive turns must leave time for cloud recovery. Background code jobs
+// retain their full budget. The queued plan, script and poller share a bound.
+const CHAT_TIMEOUT_MS = 45_000;
+const CHAT_QUEUE_MS = 12_000;
 const COMMAND_LIMIT = 8_000;
 
 function toBase64Utf8(text) {
@@ -59,7 +63,8 @@ export function chooseLocalModel(messages, requested = '') {
     : LOCAL_PC_MODEL;
 }
 
-export function localPcCommand({ model = LOCAL_PC_MODEL, messages }) {
+export function localPcCommand({ model = LOCAL_PC_MODEL, messages, interactive = false }) {
+  const timeoutMs = interactive ? CHAT_TIMEOUT_MS : TIMEOUT_MS;
   if (!/^[A-Za-z0-9_.:/-]{1,120}$/.test(model)) throw new Error('LOCAL_MODEL_INVALID');
   let budget = 16_000;
   let command = '';
@@ -76,7 +81,7 @@ export function localPcCommand({ model = LOCAL_PC_MODEL, messages }) {
       "$body=[Convert]::FromBase64String('" + payload + "')",
       "$pref=Join-Path $env:LOCALAPPDATA 'MEL\\" + (String(model).includes('coder') ? 'local-coder.txt' : 'local-model.txt') + "'",
       "if(Test-Path -LiteralPath $pref){$n=(Get-Content -LiteralPath $pref -Raw).Trim();if($n -match '^[A-Za-z0-9_.:/-]{1,80}$'){$o=[Text.Encoding]::UTF8.GetString($body)|ConvertFrom-Json;$o.model=$n;$body=[Text.Encoding]::UTF8.GetBytes(($o|ConvertTo-Json -Compress -Depth 8))}}",
-      "$r=Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/chat' -Method Post -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec 200",
+      "$r=Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/chat' -Method Post -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec " + (timeoutMs / 1000 - 10),
       "$t=[string]$r.message.content",
       "[ordered]@{action='local.model.chat';model=[string]$r.model;text_b64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($t));eval_count=$r.eval_count}|ConvertTo-Json -Compress",
     ].join('\n');
@@ -84,10 +89,10 @@ export function localPcCommand({ model = LOCAL_PC_MODEL, messages }) {
     budget = Math.floor(budget * 0.65);
   }
   if (command.length > 8192) throw new Error('LOCAL_PAYLOAD_TOO_LARGE');
-  return { command, timeout_ms: TIMEOUT_MS };
+  return { command, timeout_ms: timeoutMs };
 }
 
-export async function runLocalPcModel({ env, messages, model = env?.MEL_LOCAL_PC_MODEL || LOCAL_PC_MODEL, sleep = ms => new Promise(r => setTimeout(r, ms)), now = () => Date.now() }) {
+export async function runLocalPcModel({ env, messages, interactive = false, model = env?.MEL_LOCAL_PC_MODEL || LOCAL_PC_MODEL, sleep = ms => new Promise(r => setTimeout(r, ms)), now = () => Date.now() }) {
   const db = env?.DB;
   if (!db?.prepare) return { ok: false, code: 'LOCAL_DB_UNAVAILABLE' };
   const selection = await diagnoseAgentDevice(db, now()).catch(() => ({ device: null, code: 'COMPANION_DEVICE_LOOKUP_FAILED' }));
@@ -106,10 +111,10 @@ export async function runLocalPcModel({ env, messages, model = env?.MEL_LOCAL_PC
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(grant.grant_id || ''))
     return { ok: false, code: 'PERMISSION_GRANT_ID_INVALID' };
   let step;
-  try { step = localPcCommand({ model, messages }); } catch (error) { return { ok: false, code: error.message }; }
+  try { step = localPcCommand({ model, messages, interactive }); } catch (error) { return { ok: false, code: error.message }; }
   const id = crypto.randomUUID();
   const issuedAt = now();
-  const deadline = issuedAt + TIMEOUT_MS;
+  const deadline = issuedAt + step.timeout_ms;
   const plan = { schema: 'mel.devices.pc-control.v1', owner_authorized: true, expires_at: deadline,
     permission_owner_id: owner, permission_grant_id: grant.grant_id,
     steps: [{ id: 'pc-control-1', action: 'system.exec', payload: { ...step, require_local_powershell_permission: true } }] };
@@ -133,8 +138,15 @@ export async function runLocalPcModel({ env, messages, model = env?.MEL_LOCAL_PC
       return { ok: false, code: 'LOCAL_MODEL_ADMISSION_CHANGED' };
   } catch { return { ok: false, code: 'LOCAL_MODEL_ADMISSION_UNAVAILABLE' }; }
   while (now() < deadline) {
-    await sleep(POLL_MS);
+    await sleep(Math.min(POLL_MS, Math.max(0, deadline - now())));
     const row = await db.prepare('SELECT status,result_json,error_code FROM computer_commands WHERE id=?').bind(id).first();
+    if (interactive && row?.status === 'PENDING' && now() >= issuedAt + CHAT_QUEUE_MS) {
+      // A claim racing the timeout wins. Never cancel an already running job
+      // merely because its previous observation still said PENDING.
+      const expired = await db.prepare("UPDATE computer_commands SET status='FAILED',finished_at=?,error_code=? WHERE id=? AND status='PENDING'")
+        .bind(now(), 'LOCAL_QUEUE_TIMEOUT', id).run();
+      if (expired?.meta?.changes === 1) return { ok:false, code:'LOCAL_QUEUE_TIMEOUT' };
+    }
     if (!row || row.status === 'PENDING' || row.status === 'RUNNING') continue;
     if (row.status !== 'SUCCEEDED') return { ok: false, code: row.error_code || 'LOCAL_MODEL_FAILED' };
     let out = null;

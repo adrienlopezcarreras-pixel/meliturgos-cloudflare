@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   {
+    "id": "codex-stream-first-answer-idle-20261217",
+    "source": "codex",
+    "domain": "chat",
+    "task": "Éviter le blocage du chat quand le fournisseur ouvre un flux sans réponse.",
+    "input": "Le flux peut rester ouvert et ne transmettre que des événements techniques.",
+    "before": "Arrêter le délai de démarrage dès que le fournisseur renvoie un flux.",
+    "after": "Borner le délai jusqu’au premier contenu de réponse puis chaque silence. Annuler la lecture bloquée et ne changer de modèle qu’avant le premier texte affiché.",
+    "rationale": "Un flux ouvert ou un événement de raisonnement ne prouve aucune progression de la réponse.",
+    "tests": ["tests/chat-stream.test.mjs — flux muet, événements privés, reprise et texte partiel sous horloge simulée"],
+    "tags": ["chat", "stream", "timeout", "fallback"],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797500309753
+  },
+  {
     "id": "codex-roadmap-expiry-recertification-not-reimplementation-20261106",
     "source": "codex",
     "domain": "roadmap-proof-lifecycle",

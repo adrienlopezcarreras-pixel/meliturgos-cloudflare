@@ -13,7 +13,7 @@ import { hasLeakedToolProtocol } from './agent-tools.js';
 //   {"type":"done","model":"…","chars":N,"archived":true,"truncated":false}
 //   {"type":"error","code":"…","partial_chars":N}
 
-import { extractModelText } from '../models/ModelRouter.js';
+import { extractModelText, extractFinishReason, isTruncationFinishReason } from '../models/ModelRouter.js';
 
 const encoder = new TextEncoder();
 
@@ -64,6 +64,10 @@ export function streamOutputTokens(env = {}) {
 // Extrait le texte d'un événement SSE Workers AI, quel que soit le format du modèle.
 export function sseEventText(payload) {
   if (!payload || typeof payload !== 'object') return '';
+  // Responses emits both deltas and complete snapshots. Never replay a
+  // snapshot after the deltas, or turn a reasoning/tool event into chat text.
+  if (payload.type === 'response.output_text.delta') return typeof payload.delta === 'string' ? payload.delta : '';
+  if (payload.type?.startsWith?.('response.')) return '';
   const choice = Array.isArray(payload.choices) ? payload.choices[0] : null;
   // Streaming deltas take precedence; full-provider fields use the same
   // nonempty text contract as sequential and parallel MEL Core inference.
@@ -71,44 +75,62 @@ export function sseEventText(payload) {
   return extractModelText(payload) || '';
 }
 
-function sseFinishReason(payload) {
-  const choice = Array.isArray(payload?.choices) ? payload.choices[0] : null;
-  return choice?.finish_reason || payload?.finish_reason || null;
-}
-
-// Parcourt un flux SSE (octets) et appelle onText pour chaque morceau de texte.
-export async function readWorkersAiSse(stream, { onText, onFinish } = {}) {
+// A resolved AI.run() can still be an open, silent stream. Only answer
+// content renews the deadline, never keepalives or reasoning events.
+export async function readWorkersAiSse(stream, { onText, onFinish, firstMs, idleMs } = {}) {
   const reader = stream.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
   let finishReason = null;
+  let received = false;
+  let timer, timeout;
+  const arm = ms => {
+    clearTimeout(timer);
+    if (ms == null) return;
+    timer = setTimeout(() => {
+      timeout = new Error(received ? 'STREAM_IDLE_TIMEOUT' : 'STREAM_START_TIMEOUT');
+      void reader.cancel(timeout).catch(() => {});
+    }, ms);
+  };
   const handleLine = line => {
     const trimmed = line.trim();
     if (!trimmed.startsWith('data:')) return false;
     const data = trimmed.slice(5).trim();
-    if (!data) return false;
     if (data === '[DONE]') return true;
-    try {
-      const payload = JSON.parse(data);
-      const text = sseEventText(payload);
-      if (text) onText?.(text);
-      finishReason = sseFinishReason(payload) || finishReason;
-    } catch {}
-    return false;
-  };
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let index;
-    while ((index = buffer.indexOf('\n')) >= 0) {
-      const line = buffer.slice(0, index);
-      buffer = buffer.slice(index + 1);
-      if (handleLine(line)) { onFinish?.(finishReason); return; }
+    let payload;
+    try { payload = JSON.parse(data); } catch { return false; }
+    const terminal = ['response.completed', 'response.incomplete'].includes(payload?.type);
+    if (payload?.type === 'response.failed' || payload?.type === 'error' || payload?.error) throw new Error('STREAM_PROVIDER_ERROR');
+    const text = terminal && !received ? extractModelText(payload.response) : sseEventText(payload);
+    if (text?.trim()) {
+      received = true;
+      arm(idleMs);
     }
+    if (text && received) onText?.(text);
+    finishReason = extractFinishReason(terminal ? payload.response : payload) || finishReason;
+    return terminal;
+  };
+  arm(firstMs);
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (timeout) throw timeout;
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let index;
+      while ((index = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, index);
+        buffer = buffer.slice(index + 1);
+        if (handleLine(line)) { onFinish?.(finishReason); return; }
+      }
+    }
+    if (buffer) handleLine(buffer);
+    onFinish?.(finishReason);
+  } finally {
+    clearTimeout(timer);
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
   }
-  if (buffer) handleLine(buffer);
-  onFinish?.(finishReason);
 }
 
 // The stream path offers the model no tools. gpt-oss still sometimes "calls"
@@ -259,6 +281,7 @@ export function streamChatResponse({ env, messages, archive = async () => false,
       const takeLocal = async reason => {
         if (localAsked || typeof localFallback !== 'function' || fullText.trim()) return;
         localAsked = true;
+        finishReason = null;
         send({ type: 'model', model: 'pc-local', fallback_from: usedModel, reason });
         const local = await localFallback(messages).catch(error => ({ ok: false, code: String(error?.message || 'LOCAL_FAILED') }));
         if (local?.ok && String(local.text || '').trim()) {
@@ -287,17 +310,31 @@ export function streamChatResponse({ env, messages, archive = async () => false,
           usedModel = candidate;
           try {
             const filter = createToolLeakFilter({preserveToolExamples});
-            const emit = text => { if (text) { fullText += text; if (!gated) send({ type: 'delta', text }); } };
+            const emit = text => { if (text && (fullText || text.trim())) { fullText += text; if (!gated) send({ type: 'delta', text }); } };
             // A model that has not started streaming within the bound is skipped:
             // three silent models made "bonjour" take 76 s (25/10).
+            finishReason = null;
+            const budget = streamStartTimeoutMs(env);
+            const deadline = Date.now() + budget;
             const started = env.AI.run(candidate, { messages: withNoToolsNote(messages,{preserveToolExamples}), stream: true, max_tokens: maxTokens });
             let timer;
-            const source = await Promise.race([started, new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('STREAM_START_TIMEOUT'), { code: 'STREAM_START_TIMEOUT' })), streamStartTimeoutMs(env)); })])
-              .finally(() => clearTimeout(timer));
+            let expired = false;
+            const source = await Promise.race([
+              Promise.resolve(started).then(stream => {
+                if (expired && typeof stream?.cancel === 'function') void stream.cancel().catch(() => {});
+                return stream;
+              }),
+              new Promise((_, reject) => {
+                timer = setTimeout(() => { expired = true; reject(new Error('STREAM_START_TIMEOUT')); }, budget);
+              }),
+            ]).finally(() => clearTimeout(timer));
             if (!source || typeof source.getReader !== 'function') {
-              emit(filter.push(sseEventText(source) || String(source?.result?.response || '')));
+              finishReason = extractFinishReason(source);
+              emit(filter.push(typeof source === 'string' ? source : sseEventText(source)));
             } else {
               await readWorkersAiSse(source, {
+                firstMs: Math.max(0, deadline - Date.now()),
+                idleMs: budget,
                 onText: text => emit(filter.push(text)),
                 onFinish: reason => { finishReason = reason; },
               });
@@ -320,7 +357,7 @@ export function streamChatResponse({ env, messages, archive = async () => false,
           fullText = safeText;
           send({ type: 'delta', text: fullText });
         }
-        const truncated = finishReason === 'length';
+        const truncated = isTruncationFinishReason(finishReason);
         let archived = false;
         try { archived = await archive(fullText, { model: usedModel, truncated, fallbacks }); } catch {}
         send({ type: 'done', model: usedModel, chars: fullText.length, archived: archived === true, truncated, fallbacks });

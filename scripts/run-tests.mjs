@@ -64,7 +64,7 @@ async function runFile(file, writeLog = null) {
   // private binary IPC protocol when invoked by a nested regression fixture.
   delete env.NODE_TEST_CONTEXT;
   delete env.MEL_CI_TEST_PARALLEL; // Nested fixture runners retain their original serial semantics.
-  const cp = spawn(process.execPath, ["--test-force-exit", file], {
+  const cp = spawn(process.execPath, ["--test-force-exit", "--test-reporter=tap", file], {
     stdio: ["inherit", "pipe", "pipe"],
     env
   });

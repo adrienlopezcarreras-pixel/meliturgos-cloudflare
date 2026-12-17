@@ -301,3 +301,33 @@ test('a duplicate Work create cannot overwrite a completed persistent DAG', asyn
   const after = await new D1WorkDagStore(db,id).load();
   assert.deepEqual(after, original);
 });
+
+test('three independent work pages retain distinct checkpoints and artifacts across fresh runtime instances on SQLite', async t => {
+  const { sqliteD1 } = await import('./helpers/sqlite-d1.mjs');
+  const DB = sqliteD1({maintenanceFence:true});
+  t.after(() => DB.close());
+  function page() {
+    const bus = createDefaultCapabilityBus({env:{DB}});
+    addArtifactCapability(bus);
+    return bus;
+  }
+  const ids = ['page-a','page-b','page-c'];
+  await Promise.all(ids.map(async id => {
+    const bus = page();
+    await bus.execute('work.create', { id, conversationId:id, goal:'Isolate '+id, nodes:[
+      {id:'one',kind:'TASK',idempotent:true,payload:{capability:'fixture.artifact',input:{value:id}}},
+      {id:'two',kind:'TASK',idempotent:true,depends_on:['one'],payload:{capability:'echo',input:{value:id}}},
+    ]},context);
+    await bus.execute('work.run',{id,maxSteps:1},context);
+  }));
+  for (const id of ids.reverse()) {
+    const bus = page();
+    const before = await bus.execute('work.status',{id},context);
+    assert.equal(before.completed,false);
+    assert.equal(before.artifact_count,1);
+    const after = await bus.execute('work.run',{id},context);
+    assert.equal(after.completed,true);
+    const saved = await bus.execute('work.artifacts',{id},context);
+    assert.deepEqual(saved.artifacts.map(row => row.artifact.value),[id]);
+  }
+});

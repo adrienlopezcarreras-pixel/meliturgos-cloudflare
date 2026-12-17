@@ -1,3 +1,4 @@
+import { extractModelText as aiResultText, extractFinishReason as aiFinishReason, isTruncationFinishReason } from './models/ModelRouter.js';
 // Canonical core Worker handler. The retired root worker.js stays inert;
 // deployment/auth/UI wrappers delegate here without owning a second runtime.
 import { withChatProgress } from './api/chat-progress.js';
@@ -135,36 +136,8 @@ function apiError(error, fallback = 'INTERNAL_ERROR') {
   );
 }
 
-function aiResultText(result) {
-  if (typeof result === 'string') return result;
-  return result?.response
-    ?? result?.text
-    ?? result?.message?.content
-    ?? result?.choices?.[0]?.message?.content
-    ?? result?.choices?.[0]?.text
-    ?? '';
-}
-
-function aiFinishReason(result) {
-  if (!result || typeof result === 'string') return null;
-  const value = result.finish_reason
-    ?? result.finishReason
-    ?? result.stop_reason
-    ?? result.stopReason
-    ?? result.message?.finish_reason
-    ?? result.message?.finishReason
-    ?? result.choices?.[0]?.finish_reason
-    ?? result.choices?.[0]?.stop_reason
-    ?? null;
-  return value == null ? null : String(value).trim().toLowerCase();
-}
-
 function aiWasTruncated(result) {
-  if (result && typeof result === 'object' && (result.truncated === true || result.mel_response_incomplete === true)) return true;
-  const reason = aiFinishReason(result);
-  if (!reason) return false;
-  return ['length','max_tokens','max_token','max_output_tokens','token_limit','context_length','max_length'].includes(reason)
-    || /(?:max|token|length).*(?:limit|length|tokens?)/i.test(reason);
+  return result?.truncated === true || result?.mel_response_incomplete === true || isTruncationFinishReason(aiFinishReason(result));
 }
 
 function mergeContinuationResult(first, last, text, segments, incomplete) {
@@ -175,6 +148,8 @@ function mergeContinuationResult(first, last, text, segments, incomplete) {
     ...base,
     ...tail,
     response: text,
+    ...(base.output || tail.output || base.output_text || tail.output_text ? { output_text: text } : {}),
+    ...(base.incomplete_details ? { incomplete_details: tail.incomplete_details ?? null } : {}),
     finish_reason: aiFinishReason(last),
     mel_auto_continued: segments > 1,
     mel_continuation_segments: segments,
@@ -196,8 +171,12 @@ export function withChatAiDefaults(env) {
     ...env,
     AI: {
       async run(model, input = {}, ...rest) {
+        // Native chat owns local consent, selection and timeout. A cloud
+        // attempt must not enqueue another hidden 210s PC job in the meter.
+        // The meter strips this flag and still enforces admission and cost.
         const payload = input && typeof input === 'object' && !Array.isArray(input)
-          ? { ...input, max_tokens: Number(input.max_tokens) > 0 ? input.max_tokens : maxTokens }
+          ? { ...input, ...(base.__melNeuronBudget && Array.isArray(input.messages) ? { neuron_reserve:true } : {}),
+              max_tokens: Number(input.max_tokens) > 0 ? input.max_tokens : maxTokens }
           : input;
         const first = await base.run.call(base, model, payload, ...rest);
         if (!payload || typeof payload !== 'object' || !Array.isArray(payload.messages) || !aiWasTruncated(first) || maxSegments <= 1) return first;
