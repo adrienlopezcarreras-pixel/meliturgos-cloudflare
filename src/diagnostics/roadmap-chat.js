@@ -22,8 +22,8 @@ export async function roadmapChatStatus(bus, context) {
       counts[row.production_verification]++;
     }
     const lines = [
-      'Sur les 7 derniers jours, MEL a des preuves pour ' + counts.VERIFIED_LIVE + ' objectifs sur ' + rows.length + '.',
-      counts.BROKEN + ' en échec, ' + counts.PARTIAL_LIVE + ' partiellement vérifiés, ' + counts.UNPROVEN + ' sans preuve récente et ' + counts.DECLARED + ' déclarés sans validation.',
+      'Sur les 7 derniers jours, MEL a des preuves pour ' + counts.VERIFIED_LIVE + (counts.VERIFIED_LIVE === 1 ? ' objectif sur ' : ' objectifs sur ') + rows.length + '.',
+      counts.BROKEN + ' en échec, ' + counts.PARTIAL_LIVE + (counts.PARTIAL_LIVE === 1 ? ' partiellement vérifié, ' : ' partiellement vérifiés, ') + counts.UNPROVEN + ' sans preuve récente et ' + counts.DECLARED + (counts.DECLARED === 1 ? ' déclaré sans validation.' : ' déclarés sans validation.'),
     ];
     for (const [status, label] of [['BROKEN','En échec'],['PARTIAL_LIVE','À vérifier']]) {
       for (const row of rows.filter(r => r.production_verification === status).slice(0, 6)) {

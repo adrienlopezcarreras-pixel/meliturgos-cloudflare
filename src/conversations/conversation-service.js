@@ -125,6 +125,20 @@ export class ConversationService {
       .run();
   }
 
+  async countExchanges(owner = '') {
+    await this.migrate();
+    // Same visibility as list(), without its pagination limit. An empty
+    // conversation or an unanswered message is not a two-way exchange.
+    const row = await this.db.prepare(`SELECT COUNT(*) AS total FROM (
+      SELECT c.id FROM conversations c JOIN archive_messages m ON m.conversation_id=c.id
+      WHERE (c.owner=? OR c.owner='') AND m.role IN ('user','assistant')
+        AND c.id NOT LIKE 'selftest-%'
+      GROUP BY c.id HAVING COUNT(DISTINCT m.role)=2
+    )`).bind(owner).first();
+    if (!Number.isSafeInteger(row?.total) || row.total < 0) throw new Error('CONVERSATION_COUNT_UNAVAILABLE');
+    return row.total;
+  }
+
   async getMessages(conversationId, { since = 0, limit = 1000, latest = false } = {}) {
     await this.migrate();
     const boundedLimit = Math.max(1, Math.min(10000, Number(limit) || 1000));

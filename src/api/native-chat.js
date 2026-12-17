@@ -1743,6 +1743,31 @@ export async function handleNativeChat(request, env, options = {}) {
     }
   }
 
+  if (!releaseSmoke && !body.capability?.id && inputSource === 'text'
+      && /^combien de conversations(?: (?:avons[- ]nous|a[- ]t[- ]on|on a)(?: (?:[ée]chang[ée]es?|eues?))?)?\s*[?!.]*$/iu.test(text)) {
+    const reply = (answer, saved) => Response.json({
+      ok:true, text:answer, model:'d1-statistics', provider:'mel', response_mode:'conversation-count',
+      model_attempts:0, archive_saved:saved,
+    }, { headers:{'cache-control':'no-store'} });
+    let count;
+    try {
+      if (clientMessageId) {
+        const previous = await service.getArchivedTurn(conversationId, clientMessageId);
+        if (previous?.assistant?.model === 'd1-statistics' && previous.user?.content === text) return reply(previous.assistant.content, true);
+      }
+      count = await service.countExchanges(env.MELITURGOS_USER || '');
+    } catch {
+      return reply('Je ne peux pas consulter le nombre de conversations pour le moment.', false);
+    }
+    const answer = 'Avant cette question, notre historique contient ' + count +
+      (count === 1 ? ' conversation avec un échange.' : ' conversations avec un échange.');
+    try {
+      await service.archiveMessage({conversationId, deviceId, role:'user', content:text, timestamp:Date.now(), provenance:userProvenance, metadata:userMetadata});
+      await service.archiveMessage({conversationId, deviceId, role:'assistant', content:answer, model:'d1-statistics', timestamp:Date.now()+1, provenance:'native-chat:conversation-count'});
+      return reply(answer, true);
+    } catch { return reply(answer, false); }
+  }
+
   if (!releaseSmoke && !body.capability?.id && inputSource === 'text' && isRoadmapStatusQuestion(text)) {
     const status = await roadmapChatStatus(runtime.bus, nativeCapabilityContext(env, request, options));
     let saved = false;
