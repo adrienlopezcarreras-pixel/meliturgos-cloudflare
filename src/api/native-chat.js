@@ -2671,14 +2671,15 @@ export async function handleNativeChat(request, env, options = {}) {
     return streamChatResponse({
       env,
       messages,
+      deadlineAt: chatDeadlineAt,
       preserveToolExamples: isToolProtocolExampleRequest(activeTaskText),
       verifyCompletedText: professorCodeChat ? (raw) => finalizeEvidenceAlignedResponse({
         text:raw, userText:activeTaskText, codeAccess, toolResults, developmentQueued,
         requireD1ExecutionReceipts:true,
       }) : null,
       localOnly,
-      localFallback: allowLocalBrain ? msgs => runLocalPcModel({
-        env, interactive: true,
+      localFallback: allowLocalBrain ? (msgs, deadlineAt) => runLocalPcModel({
+        env, interactive: true, localOnly, deadlineAt,
         messages: msgs,
         model: chooseLocalModel([{ role: 'user', content: activeTaskText }], professorCodeChat ? 'coder' : ''),
       }) : null,

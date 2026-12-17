@@ -23,6 +23,9 @@ const TIMEOUT_MS = 210_000;
 // Interactive turns must leave time for cloud recovery. Background code jobs
 // retain their full budget. The queued plan, script and poller share a bound.
 const CHAT_TIMEOUT_MS = 45_000;
+// On a cold PC, model loading alone can take over 25 s. A local-only
+// request has no cloud attempt to reserve time for.
+const LOCAL_ONLY_CHAT_MS = 75_000;
 const CHAT_QUEUE_MS = 12_000;
 const COMMAND_LIMIT = 8_000;
 
@@ -63,15 +66,19 @@ export function chooseLocalModel(messages, requested = '') {
     : LOCAL_PC_MODEL;
 }
 
-export function localPcCommand({ model = LOCAL_PC_MODEL, messages, interactive = false }) {
-  const timeoutMs = interactive ? CHAT_TIMEOUT_MS : TIMEOUT_MS;
+export function localPcCommand({ model = LOCAL_PC_MODEL, messages, interactive = false, localOnly = false }) {
+  const timeoutMs = !interactive ? TIMEOUT_MS : localOnly ? LOCAL_ONLY_CHAT_MS : CHAT_TIMEOUT_MS;
   if (!/^[A-Za-z0-9_.:/-]{1,120}$/.test(model)) throw new Error('LOCAL_MODEL_INVALID');
   let budget = 16_000;
   let command = '';
   while (budget > 300) {
+    const compact = compactMessages(messages, budget);
+    // Never answer a document question from the tail of a clipped document.
+    if (interactive && messages?.at(-1)?.role === 'user'
+        && compact.at(-1)?.content !== messages.at(-1).content) throw new Error('LOCAL_PROMPT_TOO_LARGE');
     const payload = toBase64Utf8(JSON.stringify({
       model,
-      messages: compactMessages(messages, budget),
+      messages: compact,
       stream: false,
       think: false,
       options: { num_ctx: 32768, num_predict: 4096 },
@@ -92,7 +99,7 @@ export function localPcCommand({ model = LOCAL_PC_MODEL, messages, interactive =
   return { command, timeout_ms: timeoutMs };
 }
 
-export async function runLocalPcModel({ env, messages, interactive = false, model = env?.MEL_LOCAL_PC_MODEL || LOCAL_PC_MODEL, sleep = ms => new Promise(r => setTimeout(r, ms)), now = () => Date.now() }) {
+export async function runLocalPcModel({ env, messages, interactive = false, localOnly = false, deadlineAt = Infinity, model = env?.MEL_LOCAL_PC_MODEL || LOCAL_PC_MODEL, sleep = ms => new Promise(r => setTimeout(r, ms)), now = () => Date.now() }) {
   const db = env?.DB;
   if (!db?.prepare) return { ok: false, code: 'LOCAL_DB_UNAVAILABLE' };
   const selection = await diagnoseAgentDevice(db, now()).catch(() => ({ device: null, code: 'COMPANION_DEVICE_LOOKUP_FAILED' }));
@@ -111,10 +118,16 @@ export async function runLocalPcModel({ env, messages, interactive = false, mode
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(grant.grant_id || ''))
     return { ok: false, code: 'PERMISSION_GRANT_ID_INVALID' };
   let step;
-  try { step = localPcCommand({ model, messages, interactive }); } catch (error) { return { ok: false, code: error.message }; }
+  try {
+    step = localPcCommand({ model, messages, interactive,
+      localOnly: localOnly && now() + LOCAL_ONLY_CHAT_MS < deadlineAt,
+    });
+  } catch (error) { return { ok:false, code:error.message }; }
   const id = crypto.randomUUID();
   const issuedAt = now();
   const deadline = issuedAt + step.timeout_ms;
+  // Do not enqueue a PowerShell command that would outlive the chat budget.
+  if (interactive && deadline > deadlineAt) return { ok:false, code:'LOCAL_WINDOW_TOO_SHORT' };
   const plan = { schema: 'mel.devices.pc-control.v1', owner_authorized: true, expires_at: deadline,
     permission_owner_id: owner, permission_grant_id: grant.grant_id,
     steps: [{ id: 'pc-control-1', action: 'system.exec', payload: { ...step, require_local_powershell_permission: true } }] };
