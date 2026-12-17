@@ -538,6 +538,27 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     created_at: 1790010060000
   },
   {
+    "id": "codex-max2-regression-new-input-20261217",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Aider un petit modèle local à ajouter un cas de régression utile sans réécrire les tests existants.",
+    "input": "La nouvelle assertion répète le même appel que la précédente et change seulement le résultat attendu ou le message.",
+    "before": "La détection du doublon sur l’assertion complète laisse passer une attente contradictoire pour les mêmes arguments.",
+    "after": "Comparer aussi la structure de l’appel voisin. Si la fonction et le cas sont complets, proposer une autre entrée issue des lignes revues et du plan. Conserver tout le contenu approuvé et contrôler ensuite le vrai résultat des tests.",
+    "rationale": "Une assertion syntaxiquement valide peut échouer sur le correctif. Vérifier son échec initial, sa réussite après correction et des cas indépendants avant d’accepter le travail.",
+    "tests": [
+      "tests/gen2/max2-roadmap-coder.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "local-only",
+      "regression"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797536366246
+  },
+  {
     "id": "codex-private-read-archive-boundary-20261217",
     "source": "codex",
     "domain": "chat",

@@ -109,6 +109,7 @@ Cette leçon est matérialisée dans `src/learning/runtime-operating-experience.
 
 - `shardvault-representative-payload-proof-20260920` — un probe minuscule ne prouve pas la capacité à répliquer un vrai fragment.
 - `shardvault-semantic-rate-limit-20260920` — parser les erreurs sémantiques de rate-limit même sous HTTP 200.
+- `codex-max2-regression-new-input-20261217` — vérifier la nouveauté des entrées avant d’accepter une assertion proposée par le codeur local.
 - `codex-private-read-archive-boundary-20261217` — vérifier le connecteur, la période civile et les champs affichables lors d’une lecture privée.
 - `codex-connector-proof-identity-20261217` — exiger la lecture effective du bon service et séparer accès délégué et autorisation directe dans les preuves.
 - `shardvault-independent-exact-sha-restore-gate-20260920` — reconstruction externe indépendante + SHA exact + perte de trois fragments avant readiness.
