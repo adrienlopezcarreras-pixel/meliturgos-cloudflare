@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <algorithm>
+#include <atomic>
 
 #include "nvs_flash.h"
 #include "freertos/FreeRTOS.h"
@@ -995,9 +996,11 @@ static void settings_refresh_status(void) {
                           mel_terminal_voice_output_enabled() ? "ON" : "OFF");
 }
 
+static std::atomic<bool> mini_capture_busy{false};
 static void mini_capture_usb_task(void *);
 static void mini_capture_local_clicked(lv_event_t *) {
-    xTaskCreate(mini_capture_usb_task, "mini_capture", 6144, nullptr, 2, nullptr);
+    if (mini_capture_busy.exchange(true)) return;
+    if (xTaskCreate(mini_capture_usb_task, "mini_capture", 6144, nullptr, 2, nullptr) != pdPASS) mini_capture_busy.store(false);
 }
 static void settings_open_clicked(lv_event_t *e) {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
@@ -1958,8 +1961,11 @@ static void mini_capture_usb_task(void *) {
         }
         lv_snapshot_free(img);
     }
+    mini_capture_busy.store(false);
     vTaskDelete(nullptr);
 }
+
+
 static void lv_port_init() {
     ESP_LOGI(TAG, "STEP 5: LVGL");
     lvgl_port_cfg_t port_cfg = ESP_LVGL_PORT_INIT_CONFIG();
