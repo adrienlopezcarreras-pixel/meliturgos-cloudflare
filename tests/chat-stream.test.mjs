@@ -220,6 +220,32 @@ test('when no cloud model can answer, the local PC model takes over; never other
   assert.equal(localCalls, 1, 'local model untouched while the cloud answers');
 });
 
+test('a ready local brain answers before any cloud model and is not asked twice', async () => {
+  let cloud = 0;
+  const env = { AI: { async run() { cloud += 1; throw Object.assign(new Error('quota'), { code: 'QUOTA_EXCEEDED' }); } } };
+  let localCalls = 0;
+  const localFallback = async () => { localCalls += 1; return { ok: true, text: 'Je suis là.', model: 'pc:qwen3:8b' }; };
+  const events = (await streamChatResponse({ env, messages: [{ role: 'user', content: 'salut' }], localFallback, preferLocalBrain: true }).text()).trim().split('\n').map(l => JSON.parse(l));
+  assert.equal(localCalls, 1);
+  assert.equal(cloud, 0);
+  assert.equal(events[0], { type: 'start', model: 'pc-local' });
+  assert.equal(events.find(e => e.type === 'model').reason, 'LOCAL_BRAIN');
+  assert.equal(events.find(e => e.type === 'done').model, 'pc:qwen3:8b');
+  assert.equal(events.filter(e => e.type === 'delta').map(e => e.text).join(''), 'Je suis là.');
+});
+
+test('a local brain that cannot answer still tries the cloud, once', async () => {
+  const tried = [];
+  const env = { AI: { async run(model) { tried.push(model); return { response: 'Réponse cloud' }; } } };
+  let localCalls = 0;
+  const localFallback = async () => { localCalls += 1; return { ok: false, code: 'LOCAL_MODEL_FAILED' }; };
+  const events = (await streamChatResponse({ env, messages: [{ role: 'user', content: 'salut' }], localFallback, preferLocalBrain: true }).text()).trim().split('\n').map(l => JSON.parse(l));
+  assert.equal(localCalls, 1);
+  assert.deepEqual(tried, ['@cf/openai/gpt-oss-120b']);
+  assert.equal(events.find(e => e.type === 'done').model, '@cf/openai/gpt-oss-120b');
+  assert.equal(events.filter(e => e.type === 'delta').map(e => e.text).join(''), 'Réponse cloud');
+});
+
 test('stream drops fake tool calls and English agent narration, keeps the French answer', async () => {
   const { createToolLeakFilter, withNoToolsNote, STREAM_NO_TOOLS_NOTE, plainChatMayStream } = await import('../src/api/chat-stream.js');
   const leaked = 'Search code for "refactor".{\n  "tool": "code.search",\n  "parameters": {"query": "refactor"}\n}We need to see TOOL_RESULT.{"tool":"code.read","parameters":{"path":"x"}}Given constraints, respond that actions are being executed.J’ai regardé : voici ma proposition. Le JSON {"a":1} reste.';
