@@ -95,10 +95,20 @@ async function pumpQueue() {
         notice.dataset.chatError='true';
         notice.setAttribute('role','alert');
         notice.style.cssText='margin-top:.65rem;line-height:1.45;overflow-wrap:anywhere';
-        notice.textContent=why+(messageQueue.length?' Messages en attente · '+messageQueue.length+'.':'');
+        const count=messageQueue.length;
+        notice.textContent=why+(count?' '+count+(count===1?' message en attente.':' messages en attente.'):'');
         item.node?.appendChild(notice);
-        messages.scrollTop=messages.scrollHeight;
         status.textContent=why;
+        // Scroll the failed question, not the last dependent turn. Keep the
+        // notice clear of the fixed theme button even in landscape.
+        const area=messages.getBoundingClientRect();
+        const rect=notice.getBoundingClientRect();
+        if (rect.height && area.height) {
+          messages.scrollTop+=rect.top-area.top-Math.max(8,(area.height-rect.height)/2);
+          const visible=notice.getBoundingClientRect();
+          if (visible.top<56) window.scrollBy(0,visible.top-56);
+          else if (visible.bottom>window.innerHeight) window.scrollBy(0,visible.bottom-window.innerHeight+8);
+        }
         break;
       } finally { chatAbort=null; }
     }
@@ -108,7 +118,7 @@ async function pumpQueue() {
     const wait=Math.max(0,speakUntil-Date.now());
     if(wait>0)setTimeout(()=>{if(melAvatarMotionState==='speaking')melSetAvatarState('idle','speech-complete')},wait);
     else melSetAvatarState('idle','chat-complete');
-    input.focus();
+    input.focus({preventScroll:Boolean(failedChatTurn)});
   }
 }
 `;
