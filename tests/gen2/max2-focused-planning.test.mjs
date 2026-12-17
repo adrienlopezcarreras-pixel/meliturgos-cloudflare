@@ -41,6 +41,19 @@ test('the paired planning format keeps every reviewed byte and separates live pr
  }
 });
 
+test('a blank list cannot be mistaken for the metadata that follows it',()=>{
+ const context={local_focus:{},local_coder_prompt_version:2};
+ const code={branch:'candidate/mel-clean-autonomy',candidate_sha:candidateSha,local_focus:{},
+  files:[{path:'src/task.js',excerpt:'export function get(map,key){return map[key] ?? 0;}'},
+   {path:'tests/task.test.mjs',excerpt:'assert.equal(get({a:1},"a"),1);'}]};
+ const prompt=(goal,version)=>planning({goal,result_json:{},optional_context:{roadmap_id:'MEL-AUDIT-07'}},
+  {request:{spec:{...context,local_planning_prompt_version:version}},review:{feedback:''}},code)[1].content;
+ const task='Renvoyer null quand la clé est absente.';
+ assert.ok(prompt(task,6).includes('LIVE_CHECKS: ""\nRoadmap: MEL-AUDIT-07\nTeacher: \nSHA: '+candidateSha));
+ assert.ok(prompt(task,5).includes('LIVE_CHECKS autorisés: \nObjectif: '+task+'\nRoadmap: MEL-AUDIT-07'));
+ assert.ok(prompt('Vérifier les messages Gmail.',6).includes('LIVE_CHECKS autorisés: gmail.messages.search\n'));
+});
+
 test('strict plans refuse false live checks, placeholders, invented paths and unproved verification',()=>{
  const files=[{path:'src/fixture.js'},{path:'tests/fixture.test.mjs'}];
  const good={DECISION:'IMPLEMENT',LIVE_CHECKS:'',FICHIERS:files.map(f=>f.path).join(', '),

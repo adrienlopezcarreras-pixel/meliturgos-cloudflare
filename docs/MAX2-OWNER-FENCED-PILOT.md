@@ -81,7 +81,7 @@ After the explicit owner launch and the exact LOCAL_ONLY Teacher approval, authe
 
 ## Planning from a reviewed pair
 
-Only new initial local requests with a reviewed code and test pair use planning version 6. It keeps the objective after the two inspected excerpts and groups the decision with the live checks in the instruction. The validator still requires all nine fields. An implementation must leave live checks empty and every listed file must be inspected. A decision to verify existing behavior still needs evidence specific to the objective. The original version stays on previously issued requests and the repair format remains separate.
+Only new initial local requests with a reviewed code and test pair use planning version 6. It keeps the objective after the two inspected excerpts and groups the decision with the live checks in the instruction. When no check is available, it shows an explicit empty string before the roadmap and revision metadata. The validator still requires all nine fields. An implementation must leave live checks empty and every listed file must be inspected. A decision to verify existing behavior still needs evidence specific to the objective. The original version stays on previously issued requests and the repair format remains separate.
 
 Run `node --test tests/gen2/max2-focused-planning.test.mjs tests/max2-local-plan-json.test.mjs`. A plan can satisfy its format and still be wrong. Compare the behavior against the original goal and run the regression against both versions.
 

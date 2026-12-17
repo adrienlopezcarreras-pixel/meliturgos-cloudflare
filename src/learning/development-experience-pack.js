@@ -1840,7 +1840,7 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "task": "Éviter qu’un petit planificateur local confonde une référence de code avec une preuve d’exécution.",
     "input": "Le modèle remplit le champ des contrôles avec un identifiant Git ou des valeurs factices.",
     "before": "Les refus répétés de plans bloquaient la production de code.",
-    "after": "Pour une nouvelle paire relue, présenter ensemble la décision et son champ de preuve. Terminer par l’objectif, préserver les deux extraits, refuser les fichiers hors périmètre et conserver la vérification du comportement.",
+    "after": "Pour une nouvelle paire relue, présenter ensemble la décision et son champ de preuve. Écrire explicitement la chaîne vide en l’absence de contrôle autorisé avant les métadonnées. Terminer par l’objectif, préserver les deux extraits, refuser les fichiers hors périmètre et conserver la vérification du comportement.",
     "rationale": "Le format contraint réduit une erreur fréquente. Une référence de code ne prouve aucune exécution et une réponse bien formée peut être incorrecte.",
     "tests": [
       "node --test tests/gen2/max2-focused-planning.test.mjs tests/max2-local-plan-json.test.mjs",
