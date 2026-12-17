@@ -1731,6 +1731,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1797531004850
   },
   {
+    "id": "codex-max2-substantive-paired-edits-20261217",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Écarter les corrections de façade avant la vérification du code local.",
+    "input": "Une proposition contient du JavaScript valide et un test ajouté, mais peut laisser le programme identique, changer un contrat public ou se comparer à elle-même.",
+    "before": "L’existence d’un changement textuel, d’un export de même nom et d’une assertion distincte ne suffisait pas à détecter ces erreurs.",
+    "after": "Comparer les arbres syntaxiques, les signatures publiques statiquement identifiables et les opérandes observées. Conserver le test sur les versions fautive et corrigée comme preuve distincte.",
+    "rationale": "Une assertion constante ou une fonction remplacée par une valeur ne peut pas prouver la correction visée.",
+    "tests": [
+      "node --test tests/gen2/max2-substantive-edits.test.mjs",
+      "Validation locale de 1200 éditions et refus de 7200 propositions invalides par groupes de 20"
+    ],
+    "tags": [
+      "max2",
+      "local-only",
+      "regression",
+      "validation"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797538772366
+  },
+  {
     "id": "codex-max2-work-confirmed-result-20261217",
     "source": "codex",
     "domain": "autonomous-development",

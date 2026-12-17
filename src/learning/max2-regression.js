@@ -132,6 +132,51 @@ export function suggestRegressionInput(visible,plan){
  return {find,input,...(edge?{edge:true}:{}),...(lastPart?{lastPart:true}:{})};
 }
 
+// A message, a function object or an expression made only of constants
+// cannot establish a regression. This filter does not replace running the test.
+const globals=new Set(['undefined','Infinity','NaN','Math','String','Number','Boolean','BigInt','Array','JSON',
+ 'Object','Set','Map','RegExp','Date','Error','TypeError','parseInt','parseFloat','isNaN','isFinite','assert']);
+function observesValue(node){
+ if(!node)return false;
+ switch(node.type){
+ case 'Identifier':return !globals.has(node.name);
+ case 'ThisExpression':return true;
+ case 'Literal':case 'FunctionExpression':case 'ArrowFunctionExpression':case 'FunctionDeclaration':
+ case 'ClassExpression':case 'ClassDeclaration':return false;
+ case 'MemberExpression':return observesValue(node.object)||(node.computed&&observesValue(node.property));
+ case 'Property':return observesValue(node.value)||(node.computed&&observesValue(node.key));
+ case 'BinaryExpression':
+  if(['==','===','!=','!=='].includes(node.operator)&&canonical(node.left)===canonical(node.right))return false;
+  break;
+ case 'LogicalExpression':
+  if(node.left.type==='Literal'){
+   const {value}=node.left;
+   if((node.operator==='||'&&value)||(node.operator==='&&'&&!value)||(node.operator==='??'&&value!=null))return false;
+  }
+  break;
+ }
+ return Object.values(node).some(child=>Array.isArray(child)?
+  child.some(part=>part?.type&&observesValue(part)):child?.type&&observesValue(child));
+}
+
+function meaningfulAssertion(call){
+ const name=call.callee.property?.name||'ok';
+ const args=call.arguments,[actual,expected]=args;
+ if(args.some(a=>a.type==='SpreadElement'))return false;
+ if(name==='throws'||name==='doesNotThrow'){
+  if(args.length>3)return false;
+  if(actual.type==='Identifier'||actual.type==='MemberExpression')return observesValue(actual);
+  return ['ArrowFunctionExpression','FunctionExpression'].includes(actual.type)&&
+   !actual.async&&!actual.generator&&observesValue(actual.body);
+ }
+ if(name==='ok'){
+  if(args.length>2||['ObjectExpression','ArrayExpression','NewExpression'].includes(actual.type))return false;
+  if(actual.type==='LogicalExpression'&&actual.right.type==='Literal'&&
+     ((actual.operator==='||'&&actual.right.value)||(actual.operator==='&&'&&!actual.right.value)))return false;
+ }else if(args.length<2||args.length>3||canonical(actual)===canonical(expected))return false;
+ return observesValue(actual);
+}
+
 export function pairedLocalEdits(raw,request){
  const json=raw.trim().replace(/^\x60{3}(?:json)?\s*([\s\S]*?)\s*\x60{3}$/i,'$1');
  let data;
@@ -147,13 +192,11 @@ export function pairedLocalEdits(raw,request){
  if(!target)fail('MENTOR_TEST_ANCHOR_REQUIRED');
  let body;
  try{body=parse(data.add,options).body;}catch{fail('MENTOR_CODE_SYNTAX_INVALID');}
- if(body.length!==1||!assertion(body[0])||body[0].expression.arguments.every(a=>a.type==='Literal')||
+ if(body.length!==1||!assertion(body[0])||!meaningfulAssertion(body[0].expression)||
     body[0].start!==0||body[0].end!==data.add.length||
     rows.some(r=>r.signature===signature(body[0].expression)))fail('MENTOR_ADDITIVE_TEST_REQUIRED');
  const extra=body[0].expression;
- if(comparisons.has(extra.callee.property?.name) &&
-    (extra.arguments.length<2||extra.arguments.length>3||extra.arguments.some(a=>a.type==='SpreadElement')||
-     (target.input!==null&&target.input===comparisonInput(extra))))fail('MENTOR_ADDITIVE_TEST_REQUIRED');
+ if(target.input!==null&&target.input===comparisonInput(extra))fail('MENTOR_ADDITIVE_TEST_REQUIRED');
  const newline=original.includes('\r\n')?'\r\n':'\n';
  const indent=original.split('\n')[target.startLine-1].match(/^\s*/)[0];
  return {edits:[
