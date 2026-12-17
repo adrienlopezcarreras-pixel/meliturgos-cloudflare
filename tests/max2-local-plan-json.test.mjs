@@ -14,3 +14,21 @@ test('reject blank array entries and Unicode line injection',()=>{for(const FICH
 
 test('reject duplicate and escaped duplicate keys',()=>{for(const key of ['DECISION','DEC\\u0049SION'])assert.throws(()=>decode(JSON.stringify(plan).replace(/^\{/,'{"'+key+'":"VERIFY_EXISTING",')),{code:'IMPLEMENTATION_QUALITY_CONTRACT_MISSING'});});
 test('quoted colon in value remains valid',()=>assert.match(decode(JSON.stringify({...plan,TESTS:'check "key": value'})),/TESTS:/));
+
+test('V4 compact prompt preserves V3 protocol, evidence and strict decoder',()=>{
+ const job={goal:'Fix canonical runtime',result_json:{verify_existing_rejection:{repair_required:true}}};
+ const code={branch:'candidate/mel-clean-autonomy',candidate_sha:'a'.repeat(40),files:[{path:'src/runtime.js',excerpt:'return false;'}]};
+ const msg=v=>createMax2LocalPlanningMessages(job,{request:{spec:{local_planning_prompt_version:v}}},code);
+ const old=msg(3),current=msg(4);
+ assert.deepEqual(current.map(x=>x.role),['system','user']);
+ assert.equal(current[1].content,old[1].content);
+ assert.notEqual(current[0].content,old[0].content);
+ assert.match(current[0].content,/under 65 words/);
+ assert.match(current[0].content,/Never invent evidence/);
+ for(const key of Object.keys(plan))assert.ok(current[0].content.includes(key));
+ assert.ok(current.reduce((n,x)=>n+x.content.length,0)<=2400);
+ assert.match(current[1].content,/VERIFY_EXISTING interdit/);
+ assert.match(current[1].content,/return false/);
+ assert.match(requireProvableImplementationDecision(job.goal,decode(JSON.stringify(plan))),/^DECISION: IMPLEMENT/);
+ assert.throws(()=>decode(JSON.stringify({...plan,TESTS:undefined})));
+});
