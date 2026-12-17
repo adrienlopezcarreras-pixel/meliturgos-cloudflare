@@ -33,3 +33,11 @@ test('new native chats are retrievable by their owner independently, without ado
   assert.equal((await send(env,'someone-else')).status,404);
   assert.deepEqual(await store.getMessages('someone-else'),[]);
 });
+
+test('the per-tab archive rule is loaded exactly once', async () => {
+  const { BOOTSTRAP_CORRECTIONS } = await import('../src/learning/bootstrap-corrections.js');
+  const { validateAgentExperience } = await import('../src/learning/agent-xp-protocol.js');
+  const rows = BOOTSTRAP_CORRECTIONS.filter(row => row.id === 'codex-tab-owned-archive-recovery-20261217');
+  assert.equal(rows.length, 1);
+  assert.equal(validateAgentExperience(rows[0]).ok, true);
+});

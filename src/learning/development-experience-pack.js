@@ -1474,6 +1474,30 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792944000000
   },
   {
+    "id": "codex-tab-owned-archive-recovery-20261217",
+    "source": "codex",
+    "domain": "chat",
+    "task": "Conserver le bon contexte quand plusieurs pages travaillent en même temps.",
+    "input": "Trois pages répondent correctement puis deux retrouvent le mauvais fil au rechargement.",
+    "before": "Un identifiant de conversation partagé entre onglets et la dernière réponse globale mélangent des tâches indépendantes.",
+    "after": "Conserver le fil dans la session de chaque onglet et attribuer les nouvelles archives au propriétaire authentifié. Relire le fil exact après interruption, écarter toute réponse tardive après changement de conversation et ne pas renvoyer automatiquement une commande.",
+    "rationale": "Le stockage local est commun à toutes les pages du site. Une récupération par identifiant exige une archive dont le propriétaire est vérifié.",
+    "tests": [
+      "tests/chat-browser-lifecycle.test.mjs — trois onglets distincts",
+      "tests/chat-archive-owner.test.mjs — archives et isolation du propriétaire",
+      "tests/mel-auto-relaunch.test.mjs — changement de fil pendant une lecture"
+    ],
+    "tags": [
+      "chat",
+      "recovery",
+      "session",
+      "archive"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797506012561
+  },
+  {
     "id": "claude-reasoning-model-token-budget-20261025",
     "domain": "evaluation",
     "task": "Mesurer MEL avec un modèle qui raisonne avant de répondre.",
