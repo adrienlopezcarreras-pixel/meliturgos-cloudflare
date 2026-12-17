@@ -933,8 +933,35 @@ export function uncertainWriteReceipt(row) {
     + (id ? ' Identifiant de la ressource : ' + id + '.' : '');
 }
 
+// The bus can complete a call that only *requested* work. Preserve the
+// observed result without upgrading an acknowledgement to a completed job.
+function receiptRows(toolResults) {
+  return (Array.isArray(toolResults) ? toolResults : []).filter(Boolean).map(row => {
+    const capability = /^[a-zA-Z0-9._:-]{1,160}$/.test(String(row.capability || ''))
+      ? String(row.capability) : 'unknown';
+    const state = String(row.result?.status || '').toUpperCase();
+    let status = row.status;
+    if (status === 'SUCCEEDED') {
+      if (row.result?.ok === false || ['FAILED','REJECTED','BLOCKED','CANCELLED','CANCELED','EXPIRED'].includes(state)) {
+        status = 'FAILED';
+      } else if (['QUEUED','ACCEPTED','PENDING','RUNNING','PROCESSING','IN_PROGRESS'].includes(state)) {
+        status = 'QUEUED';
+      }
+    }
+    const normalized = { ...row, capability, status };
+    if (status === 'FAILED') {
+      const error = String(row.error || row.result?.code || 'CAPABILITY_FAILED');
+      normalized.error = /^[A-Z][A-Z0-9_]{0,159}$/.test(error) ? error : 'CAPABILITY_FAILED';
+    }
+    return normalized;
+  });
+}
+
+const mediaReceipt = row => /^(?:media\.|web\.(?:images|media)\.|image\.|video\.|audio\.)/i.test(row.capability)
+  || ['media','images','attachments','artifacts'].some(key => Array.isArray(row.result?.[key]) && row.result[key].length > 0);
+
 export function deterministicToolReceipts(toolResults = []) {
-  const rows = Array.isArray(toolResults) ? toolResults : [];
+  const rows = receiptRows(toolResults);
   if (!rows.length) return null;
   const succeeded = rows.every(row => row.status === 'SUCCEEDED');
   const failed = rows.every(row => row.status === 'FAILED');
@@ -944,7 +971,8 @@ export function deterministicToolReceipts(toolResults = []) {
     if (row.status === 'QUEUED') return 'Compétence ' + id + ' mise en attente : exécution non confirmée.';
     if (row.status === 'SUCCEEDED') {
       // Multi-connector receipts preserve status without copying private records into the transcript.
-      if (rows.length > 1) {
+      if (rows.length > 1 || row.status_only || mediaReceipt(row)
+        || /^(?:gmail|calendar|contacts|drive|outlook|onedrive|mail|files|tasks|computer|memory|secrets)\./i.test(id)) {
         const partial = row.result?.has_more === true || row.result?.incomplete_search === true || row.result?.content_truncated === true;
         return 'Compétence ' + id + ' exécutée et vérifiée par le bus.' + (partial ? ' Résultats partiels.' : '');
       }
@@ -2489,6 +2517,54 @@ export async function handleNativeChat(request, env, options = {}) {
   // Execution belongs to CapabilityBus, not to the text-generation provider.
   // If Workers AI is offline, an already authorized tool still returns its
   // actual receipt; ordinary conversation still requires inference.
+  const sendReceipt = async (receipt, rows, analysisError = null) => {
+    const analysis = analysisError ? { analysis_available:false, analysis_error:analysisError } : {};
+    const responseText = receipt.text + (analysisError
+      ? '\n\nLa synthèse IA est indisponible. Les états ci-dessus viennent directement des outils.'
+      : '');
+    let archiveSaved = false;
+    if (service) {
+      try {
+        await service.archiveMessage({ conversationId, deviceId, role:'user', content:text, timestamp:Date.now(), provenance:userProvenance, metadata:userMetadata });
+        await service.archiveMessage({
+          conversationId, deviceId, role:'assistant', content:responseText, timestamp:Date.now()+1,
+          provenance:'native-chat:capability-receipt', metadata:{
+            ...analysis, receipts:rows.map(row => ({ capability:row.capability, status:row.status, error_code:row.error || null })),
+          },
+        });
+        archiveSaved = true;
+      } catch { /* the observed receipt remains available in this response */ }
+    }
+    const completed = rows.filter(row => row.status === 'SUCCEEDED').map(row => row.capability);
+    return Response.json({
+      ok:receipt.ok, text:responseText, conversation_id:conversationId,
+      model:'deterministic-capability-receipt', provider:'mel',
+      response_mode:'capability-receipt', capability_used:completed,
+      tool_results:rows, archive_saved:archiveSaved, ...analysis,
+    }, { status:receipt.status, headers:{'cache-control':'no-store'} });
+  };
+  const recoverReceipt = analysisError => {
+    const rows = receiptRows(toolResults);
+    // Keep media on the existing verified rendering path. Do not copy raw
+    // action inputs, private connector records or vendor errors into a
+    // newly introduced failure response.
+    if (!rows.length || rows.some(mediaReceipt)) return null;
+    const safe = rows.map(row => {
+      const { capability, status, result } = row;
+      const item = { capability, status };
+      if (status === 'FAILED') Object.assign(item, toolFailureDetails({ ...row, code:row.error }));
+      if (status === 'SUCCEEDED') {
+        if (capability !== 'echo') item.status_only = true;
+        item.result = capability === 'echo' ? result : {
+          has_more:result?.has_more === true, incomplete_search:result?.incomplete_search === true,
+          content_truncated:result?.content_truncated === true,
+        };
+      }
+      return item;
+    });
+    return sendReceipt(deterministicToolReceipts(safe), safe, analysisError);
+  };
+
   const hasBinding = typeof env?.AI?.run === 'function';
   const allowLocalBrain = body.use_companion_compute !== false && requireLora !== true;
   const pcWithoutBinding = !hasBinding && body.stream === true && allowLocalBrain
@@ -2499,21 +2575,7 @@ export async function handleNativeChat(request, env, options = {}) {
       return Response.json({ ok:false, error:'AI_BINDING_MISSING', code:'AI_BINDING_MISSING' },
         { status:503, headers:{'cache-control':'no-store'} });
     }
-    const responseText = receipt.text;
-    let archiveSaved = false;
-    if (service) {
-      try {
-        await service.archiveMessage({ conversationId, deviceId, role:'user', content:text, timestamp:Date.now(), provenance:userProvenance, metadata:userMetadata });
-        await service.archiveMessage({ conversationId, deviceId, role:'assistant', content:responseText, timestamp:Date.now()+1, provenance:'native-chat:capability-receipt', metadata:{ receipts:toolResults.map(row => ({capability:row.capability,status:row.status,error_code:row.error || null})) } });
-        archiveSaved = true;
-      } catch {}
-    }
-    return Response.json({
-      ok:receipt.ok, text:responseText,
-      model:'deterministic-capability-receipt', provider:'mel',
-      response_mode:'capability-receipt', capability_used:capabilitiesUsed,
-      tool_results:toolResults, archive_saved:archiveSaved,
-    }, { status:receipt.status, headers:{'cache-control':'no-store'} });
+    return sendReceipt(receipt, receiptRows(toolResults));
   }
 
   const knowledgeMemory = toolResults.find(row => row.capability === 'knowledge.research' && row.status === 'SUCCEEDED')?.result?.memory || null;
@@ -2804,6 +2866,8 @@ export async function handleNativeChat(request, env, options = {}) {
           primary: error?.code || error?.message || String(error),
           fallback: voiceError?.code || voiceError?.message || String(voiceError),
         });
+        const receipt = recoverReceipt('VOICE_CHAT_TIMEOUT');
+        if (receipt) return receipt;
         return Response.json({
           ok: false,
           error: 'VOICE_CHAT_TIMEOUT',
@@ -2924,6 +2988,8 @@ export async function handleNativeChat(request, env, options = {}) {
           primary: error?.code || error?.message || String(error),
           fallback: fallbackError?.code || fallbackError?.message || String(fallbackError),
         });
+        const receipt = recoverReceipt('CHAT_INFERENCE_FAILED');
+        if (receipt) return receipt;
         return Response.json({
           ok: false,
           error: 'CHAT_INFERENCE_FAILED',

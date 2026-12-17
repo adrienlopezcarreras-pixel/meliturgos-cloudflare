@@ -119,6 +119,7 @@ Cette leçon est matérialisée dans `src/learning/runtime-operating-experience.
 - `bootstrap-memory-unified-retrieval-provenance-20260922` — retrieval mémoire+archives unifié, provenance conservée, fallback sûr et reconstruction vérifiable.
 - `bootstrap-explicit-approval-context-20260922` — une action sensible requiert une approbation propriétaire exacte et scoped; jamais un simple `confirm:true` agentique.
 - `bootstrap-live-user-path-capability-proof-20260922` — DONE_VERIFIED seulement après smoke exact-SHA sur le chemin utilisateur réellement déployé.
+- `codex-tool-receipt-after-inference-loss-20261217` — préserver le reçu vérifié après une panne de synthèse sans rejouer l’action ni confondre attente et réussite.
 - `bootstrap-observability-terminal-event-bounded-20260922` — un événement terminal corrélé et borné par exécution, sans entrée brute sensible.
 - `bootstrap-model-council-live-zero-cost-proof-20260922` — Council live multi-modèle + synthèse MEL + preuve zéro-coût runtime fail-closed. Distinguer recette de politique sans inférence et preuve de modèles réels ; vérifier les refus du gouverneur, une autorisation fraîche et l’audit durable adapté au point.
 
