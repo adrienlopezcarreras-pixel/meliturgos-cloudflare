@@ -1927,6 +1927,14 @@ static void io_expander_init() {
     ESP_LOGI(TAG, "STEP 2 OK: TCA9554 reset + PA_CTRL(P2)=HIGH");
 }
 
+// On-demand logical screen capture; caller owns the returned LVGL image.
+// Never perform USB writes while holding the display lock.
+lv_img_dsc_t *mini_capture_screen_rgb565() {
+    if (!lvgl_port_lock(1000)) return nullptr;
+    lv_img_dsc_t *image = lv_snapshot_take(lv_scr_act(), LV_IMG_CF_TRUE_COLOR);
+    lvgl_port_unlock();
+    return image;
+}
 static void lv_port_init() {
     ESP_LOGI(TAG, "STEP 5: LVGL");
     lvgl_port_cfg_t port_cfg = ESP_LVGL_PORT_INIT_CONFIG();
