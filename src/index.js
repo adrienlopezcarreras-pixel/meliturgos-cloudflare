@@ -170,6 +170,7 @@ export function withChatAiDefaults(env) {
   return {
     ...env,
     AI: {
+      __melLocalPc: base.__melLocalPc === true,
       async run(model, input = {}, ...rest) {
         // Native chat owns local consent, selection and timeout. A cloud
         // attempt must not enqueue another hidden 210s PC job in the meter.

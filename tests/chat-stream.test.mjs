@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import { handleNativeChat } from '../src/api/native-chat.js';
+import { handleNativeChat, inferNativeCodeCapability } from '../src/api/native-chat.js';
 import { selectStreamModel, streamModelCandidates, streamChatResponse, readWorkersAiSse, sseEventText } from '../src/api/chat-stream.js';
 import { melParseNdjsonLines } from '../src/pages/mel-chat-stream.js';
 import { onRequestGet as fullMode } from '../src/pages/full-interface-v2.js';
@@ -218,6 +218,71 @@ test('when no cloud model can answer, the local PC model takes over; never other
   const up = { AI: { async run() { return { response: 'Réponse cloud' }; } } };
   await streamChatResponse({ env: up, messages: [{ role: 'user', content: 'salut' }], localFallback }).text();
   assert.equal(localCalls, 1, 'local model untouched while the cloud answers');
+});
+
+test('inline JavaScript stays conversational, explicit repository lookups still win', () => {
+  const prompt = 'Donne seulement le nombre renvoye par ce code JavaScript : function somme(){ return 19 + 23; } somme();';
+  assert.equal(inferNativeCodeCapability(prompt), null);
+  assert.equal(inferNativeCodeCapability('Cherche dans le repo ce code : function somme() {}').id, 'code.search');
+  assert.equal(inferNativeCodeCapability('Lis src/index.js et explique ce code : function somme() {}').id, 'code.read');
+});
+
+test('strict PC turns stop on local failure without replay, archive or provider calls', async () => {
+  for (const result of [{ok:false,code:'LOCAL_QUEUE_TIMEOUT'}, {ok:true,text:'  '}, new Error('OFFLINE')]) {
+    let calls=0, cloud=0, archived=0;
+    const res = streamChatResponse({
+      env:{ AI:{ run() { cloud++; return {response:'wrong'}; } } },
+      messages:[], localOnly:true,
+      localFallback() { calls++; if (result instanceof Error) throw result; return result; },
+      archive() { archived++; },
+    });
+    assert.equal(res.headers.get('x-mel-stream-model'),'pc-local');
+    const events = await readNdjson(res);
+    assert.deepEqual(events.at(-1),{type:'error',code:result.code || result.message || 'LOCAL_MODEL_EMPTY',partial_chars:0});
+    assert.deepEqual([calls,cloud,archived],[1,0,0]);
+  }
+});
+
+test('slow PC replies retain one identity and pass the tool and evidence filters before archive', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  let finish;
+  const calls=[], saved=[];
+  const res=streamChatResponse({
+    env:{AI:{run(){calls.push('cloud');}}}, messages:[], localOnly:true,
+    localFallback(messages) {
+      calls.push('PC');
+      assert.match(messages[0].content,/AUCUN OUTIL/);
+      return new Promise(resolve=>{finish=resolve;});
+    },
+    verifyCompletedText:text=>text==='Bonjour.'?'Verified.':'Unsafe.',
+    archive(text,meta){saved.push([text,meta.model]);return true;},
+  });
+  t.mock.timers.tick(25000);
+  finish({ok:true,text:'{"tool":"code.read","parameters":{"path":"x"}}Bonjour.',model:'pc:qwen3:8b'});
+  const events=await readNdjson(res);
+  assert.deepEqual(calls,['PC']);
+  assert.deepEqual(events.map(e=>e.type),['start','delta','done']);
+  assert.equal(events[1].text,'Verified.');
+  assert.deepEqual(saved,[['Verified.','pc:qwen3:8b']]);
+  assert.deepEqual(events.at(-1).fallbacks,[]);
+});
+
+test('native local-only keeps errors local with or without a provider binding', async () => {
+  const {withChatAiDefaults}=await import('../src/index.js');
+  const DB=sqliteD1();
+  let called=0;
+  try {
+    const run=async()=>{called++;throw Error('wrong');};
+    for (const env of [{DB},{DB,AI:{run},MEL_INFERENCE:'LOCAL_ONLY'},withChatAiDefaults({DB,AI:{__melLocalPc:true,run}})]) {
+      const res=await handleNativeChat(new Request('https://mel.example/api/chat',{
+        method:'POST',headers:{'content-type':'application/json'},
+        body:JSON.stringify({text:'Bonjour !',stream:true}),
+      }),env,{authorized:true});
+      const events=await readNdjson(res);
+      assert.equal(events.at(-1).code,'COMPANION_OFFLINE_OR_NOT_AUTHORIZED');
+      assert.equal(called,0);
+    }
+  } finally {DB.close();}
 });
 
 test('a ready local brain answers before any cloud model and is not asked twice', async () => {
