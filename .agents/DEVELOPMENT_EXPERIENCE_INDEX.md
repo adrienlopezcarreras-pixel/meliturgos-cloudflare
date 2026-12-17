@@ -216,6 +216,7 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 - `claude-paged-export-must-shrink-on-memory-20261024` — une page trop lourde est relue en plus petit, jamais réessayée à l’identique.
 - `codex-work-evidence-before-hand-in-20261217` — vérifier les conditions et les sources de la mission avant sa remise, conserver les refus et limiter les tentatives sur un même PC.
 - `claude-heartbeat-list-must-stay-light-20261025` — une liste lue à chaque tick ne charge pas les gros JSON des missions terminées.
+- `codex-connection-ui-evidence-20261217` — vérifier le reçu du service et l’actualité de la réponse avant d’afficher un succès dans Professeur.
 - `claude-lease-must-outlive-the-work-20261025` — un bail court est renouvelé tant que son tick vit ; l'écriture finale se réapplique si l'approbation tient.
 - `codex-cancel-concurrent-model-work-20261217` — transmettre l’annulation du client au répartiteur et contrôler les relances après expiration.
 - `claude-hidden-cap-must-not-override-setting-20261025` — aucun plafond interne ne contredit un réglage affiché.
