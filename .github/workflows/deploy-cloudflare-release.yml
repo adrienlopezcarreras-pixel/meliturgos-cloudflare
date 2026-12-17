@@ -942,10 +942,20 @@ jobs:
         run: |
           set -euo pipefail
           npx wrangler secret list --name meliturgos --format json > production-secret-names.json
+
+      - name: Verify persistent bindings and stage the missing heartbeat key
+        shell: bash
+        env:
+          MEL_CONTINGENCY_PROBE_HMAC_KEY: ${{ secrets.MEL_CONTINGENCY_PROBE_HMAC_KEY }}
+        run: |
+          set -euo pipefail
           node - <<'NODE'
           const fs=require('fs');
           const rows=JSON.parse(fs.readFileSync('production-secret-names.json','utf8'));
-          const names=new Set((Array.isArray(rows)?rows:[]).map(row=>String(row?.name||'')).filter(Boolean));
+          if(!Array.isArray(rows) || rows.some(row=>typeof row?.name!=='string' || !row.name.trim() || row.name!==row.name.trim())) {
+            throw new Error('PRODUCTION_SECRET_INVENTORY_INVALID');
+          }
+          const names=new Set(rows.map(row=>row.name));
           const staged=JSON.parse(fs.readFileSync('media-vault-release-secrets.json','utf8'));
           for(const name of Object.keys(staged||{})) names.add(String(name));
           const source=fs.readFileSync('wrangler.jsonc','utf8');
@@ -957,6 +967,17 @@ jobs:
           }
           const missing=required.filter(name=>!names.has(name));
           if(missing.length) throw new Error('PRODUCTION_REQUIRED_SECRETS_MISSING:'+missing.join(','));
+          // First installation only. A production key can also authenticate other
+          // observers, so a routine release must never rotate it.
+          const binding='MEL_CONTINGENCY_PROBE_HMAC_KEY';
+          const key=process.env[binding];
+          if(Object.hasOwn(staged,binding)) throw new Error('HEARTBEAT_BINDING_ALREADY_STAGED');
+          if(!key) console.warn('::warning::HEARTBEAT_SIGNER_NOT_CONFIGURED');
+          if(key && !names.has(binding)) {
+            if(key.length<32 || key.trim()!==key || /[\r\n]/.test(key)) throw new Error('HEARTBEAT_BINDING_INVALID');
+            staged[binding]=key;
+            fs.writeFileSync('media-vault-release-secrets.json',JSON.stringify(staged),{mode:0o600});
+          }
           console.log('Persistent production secret contract verified: '+required.length+' required bindings available remotely or staged for the exact deployment; omitted remote secrets are preserved.');
           NODE
           rm -f production-secret-names.json
