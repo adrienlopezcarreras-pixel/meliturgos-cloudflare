@@ -875,3 +875,37 @@ test('local Teacher preparation never uses legacy Council and retains prior clou
   assert.equal(isMax2LocalMission({},{...stored,plan_json:{...stored.plan_json,preflight:null}}),true);
   assert.equal(stored.status,'WAITING_TEACHER');
 });
+
+test('FOUNDER-02 a stale planning result cannot discard a Bridge claim taken during inspection', async () => {
+  const fixture = runtimeFixture();
+  const { repository, env, fetchImpl } = fixture;
+  const first = await runAutonomyRuntimeTick(env, { repository, fetchImpl });
+  fixture.setReplies(JSON.stringify({
+    kind: 'TEACHER_REPLY', request_id: first.teacher.request_id, target_sha: CANDIDATE_HEAD_SHA,
+    verdict: 'APPROVE_PLAN', feedback: 'Exact reviewed snapshot only.',
+  }));
+  fixture.setCandidateHead(NEW_CANDIDATE_HEAD_SHA);
+  let interrupted = false;
+  const attempt = { attempt_id: 'successor', started_at: Date.now(), killed: 0 };
+  const stale = await runAutonomyRuntimeTick(env, { repository, fetchImpl: async url => {
+    if (!interrupted && String(url).includes('/commits/candidate%2Fmel-clean-autonomy')) {
+      const row = await repository.get(first.job.id);
+      if (row.status === 'TEACHER_APPROVED') {
+        await repository.update(row.id, { result_json: { ...row.result_json, bridge_preparation_attempt: attempt } }, { expected: row });
+        interrupted = true;
+      }
+    }
+    return fetchImpl(url);
+  } });
+  assert.equal(interrupted, true);
+  assert.equal(stale.implementation.code, 'TEACHER_APPROVAL_CANDIDATE_SHA_STALE');
+  const current = await repository.get(first.job.id);
+  assert.equal(current.status, 'TEACHER_APPROVED');
+  assert.deepEqual(current.result_json.bridge_preparation_attempt, attempt);
+  // A fresh inspection may invalidate that exact snapshot, preserving the job.
+  const next = await runAutonomyRuntimeTick(env, { repository, fetchImpl });
+  assert.equal(next.job.id, first.job.id);
+  assert.equal(next.job.status, 'QUEUED');
+  assert.equal((await repository.get(first.job.id)).result_json.bridge_preparation_attempt, undefined);
+  assert.equal((await repository.list()).length, 1);
+});

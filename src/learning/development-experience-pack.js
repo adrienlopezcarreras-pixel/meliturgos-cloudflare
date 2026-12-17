@@ -1821,6 +1821,31 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792944000000
   },
   {
+    "id": "codex-fence-checkpoint-on-takeover-20261217",
+    "source": "codex",
+    "domain": "autonomy",
+    "task": "Reprendre une étape de mission après interruption du cycle en conservant son identité.",
+    "input": "Deux cycles peuvent observer le même état avant une écriture et un ancien résultat peut arriver après reprise.",
+    "before": "Écrire sans comparer la tentative courante permettait de clore le travail de son successeur.",
+    "after": "Comparer dans la même écriture le point de reprise, le propriétaire, la génération du verrou et son expiration. N’accepter la fin que pour la tentative active. Conserver un état illisible pour diagnostic.",
+    "rationale": "Le nom du propriétaire peut être réutilisé. Un constat effectué avant une attente asynchrone ne garantit plus le droit d’écriture au retour.",
+    "tests": [
+      "tests/autonomy-runtime-lease.test.mjs",
+      "tests/autonomy-runtime-lease-races.test.mjs",
+      "tests/autonomy-runtime.test.mjs",
+      "tests/bridge-attempt-killed.test.mjs"
+    ],
+    "tags": [
+      "max",
+      "resilience",
+      "checkpoint",
+      "mentor"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797517982482
+  },
+  {
     "id": "claude-limited-budget-proof-runs-weekly-20261025",
     "domain": "release",
     "task": "Choisir la fréquence des preuves de release.",
