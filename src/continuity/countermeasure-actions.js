@@ -1,11 +1,18 @@
+import { completedLifeAction } from './life-contingency.js';
 import { recoverPassiveRuntimeStates } from '../evolution/passive-state-recovery.js';
 
 /** Confirm persisted MAX state after any control mutation. Never infer success
  * merely because setOwnerMaxAutonomy returned without throwing. */
 export function maxControlProof(control) {
-  const active = control?.max_autonomy === true && control?.paused !== true;
+  const active = control?.max_autonomy === true && control?.paused === false;
   return Object.freeze({ ok: active, max_active: active, active,
     ...(active ? {} : { code: 'MAX_CONTROL_NOT_ACTIVE' }) });
+}
+
+function confirmedActive(result) {
+  return completedLifeAction(result) && result.paused !== true
+    && result.active !== false && result.max_active !== false
+    && (result.max_active === true || result.active === true);
 }
 
 async function markJob(repository, status, code, expectedJobId = null) {
@@ -34,7 +41,8 @@ async function markJob(repository, status, code, expectedJobId = null) {
   }, { expected: job });
   // The persistent repository can refuse an update when an owner cancelled
   // the job concurrently. Returning a valid job is not proof of a new write.
-  if (String(updated?.status || '').toUpperCase() === 'CANCELLED'
+  if (updated?.id !== job.id || String(updated?.status || '').toUpperCase() === 'CANCELLED'
+      || (status && updated?.status !== status)
       || updated?.result_json?.countermeasure?.code !== code
       || updated?.result_json?.countermeasure?.at !== entry.at) {
     return { ok: false, code: 'COUNTERMEASURE_AUDIT_NOT_PERSISTED' };
@@ -72,8 +80,10 @@ export function bindCountermeasureActions({
     if (!previousVersionId) return { ok: false, code: 'PREVIOUS_VERSION_REQUIRED' };
     if (typeof rollbackWorker !== 'function') return { ok: false, code: 'ROLLBACK_NOT_CONFIGURED' };
     const result = await rollbackWorker(previousVersionId);
-    if (result?.ok === true) {
-      const audit = await markJob(repository, null, 'ROLLBACK_WORKER', jobId);
+    if (completedLifeAction(result) && result.rollback_performed !== false
+        && (result.version_id === undefined || result.version_id === previousVersionId)) {
+      const audit = await markJob(repository, null, 'ROLLBACK_WORKER', jobId)
+        .catch(() => ({ ok: false, code: 'ROLLBACK_AUDIT_NOT_PERSISTED' }));
       if (audit.ok !== true) return { ok: false, code: audit.code || 'ROLLBACK_AUDIT_NOT_PERSISTED', rollback_performed: true };
       return { ok: true };
     }
@@ -82,13 +92,13 @@ export function bindCountermeasureActions({
   const openKit = async () => {
     if (typeof openPrivateCopy !== 'function') return { ok: false, code: 'PRIVATE_KIT_REQUIRED' };
     const result = await openPrivateCopy();
-    return result?.ok === true ? { ok: true } : { ok: false, code: result?.code || 'KIT_UNAVAILABLE' };
+    return completedLifeAction(result, false) ? { ok: true } : { ok: false, code: result?.code || 'KIT_UNAVAILABLE' };
   };
   return {
     restoreMax: async () => {
       if (typeof setMax !== 'function') return { ok: false, code: 'CONTROL_REQUIRED' };
       const result = await setMax();
-      return result?.ok === true && (result?.max_active === true || result?.active === true)
+      return confirmedActive(result)
         ? { ok: true }
         : { ok: false, code: result?.code || 'MAX_REACTIVATION_NOT_PROVEN' };
     },
@@ -96,7 +106,7 @@ export function bindCountermeasureActions({
       const fn = keepMax || setMax;
       if (typeof fn !== 'function') return { ok: false, code: 'CONTROL_REQUIRED' };
       const result = await fn();
-      return result?.ok === true && (result?.max_active === true || result?.active === true)
+      return confirmedActive(result)
         ? { ok: true }
         : { ok: false, code: result?.code || 'MAX_RUNNING_NOT_PROVEN' };
     },
@@ -110,7 +120,7 @@ export function bindCountermeasureActions({
       if (typeof supervisor?.ensureNextJob !== 'function') return { ok: false, code: 'SUPERVISOR_REQUIRED' };
       const result = await supervisor.ensureNextJob();
       // Scheduler invocation is not the same as actual admission of one job.
-      if (result?.created === true && result?.job?.id) return { ok: true, code: 'NEXT_JOB_CREATED' };
+      if (result?.ok !== false && result?.created === true && result?.job?.id && result.dry_run !== true) return { ok: true, code: 'NEXT_JOB_CREATED' };
       return { ok: false, code: String(result?.external_progress?.status || (result?.complete === true ? 'ROADMAP_COMPLETE' : 'NO_NEW_JOB_CREATED')) };
 
     },
@@ -126,7 +136,7 @@ export function bindCountermeasureActions({
       // explicit full-reconstruction executor with an integrity result.
       if (typeof rebuildFromPrivateKit !== 'function') return { ok: false, code: 'FULL_REBUILD_EXECUTOR_REQUIRED' };
       const result = await rebuildFromPrivateKit();
-      return result?.ok === true && result?.restored === true && result?.integrity_verified === true
+      return completedLifeAction(result) && result?.restored === true && result?.integrity_verified === true
         ? { ok: true, code: 'FULL_REBUILD_VERIFIED', restored: true, integrity_verified: true }
         : { ok: false, code: result?.code || 'FULL_REBUILD_NOT_VERIFIED' };
     },
@@ -136,7 +146,7 @@ export function bindCountermeasureActions({
       if (ownerApprovedRecovery !== true) return { ok: false, code: 'OWNER_APPROVAL_REQUIRED' };
       if (typeof restoreBackupBytes !== 'function') return { ok: false, code: 'BACKUP_REQUIRED' };
       const result = await restoreBackupBytes();
-      return result?.ok === true && result?.restored === true && result?.integrity_verified === true
+      return completedLifeAction(result) && result?.restored === true && result?.integrity_verified === true
         ? { ok: true, code: 'BACKUP_RESTORE_VERIFIED', restored: true, integrity_verified: true }
         : { ok: false, code: result?.code || 'BACKUP_RESTORE_NOT_VERIFIED' };
     },

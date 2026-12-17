@@ -30,29 +30,57 @@ function fail(code) {
   throw error;
 }
 
+const STARTS_AUTONOMY = new Set([
+  'RESTORE_MAX', 'KEEP_MAX_RUNNING', 'ENSURE_NEXT_JOB', 'REQUEUE_ONE_JOB',
+  'REQUEUE_STALE_REVIEW', 'REBUILD_ON_CURRENT_HEAD',
+]);
+
+// Preserve the synchronous executor contract, but never let an acknowledgement
+// contradict a negative observation or masquerade as a completed side effect.
+const INCOMPLETE = new Set([
+  'PENDING', 'ACCEPTED', 'QUEUED', 'RUNNING', 'IN_PROGRESS', 'DEFERRED', 'SKIPPED',
+  'BLOCKED', 'PAUSED', 'FAILED', 'ERROR', 'CANCELLED', 'CANCELED', 'DRY_RUN',
+]);
+
+export function completedLifeAction(result, activating = true) {
+  return result?.ok === true && !INCOMPLETE.has(String(result.status || '').trim().toUpperCase())
+    && result.applied !== false && result.performed !== false && result.verified !== false
+    && result.integrity_verified !== false && result.smoke_ok !== false
+    && result.pending !== true && result.skipped !== true && result.deferred !== true
+    && result.dry_run !== true && result.queued !== true
+    && (!activating || result.activation_performed !== false);
+}
+
 export async function applyDueLifeCountermeasures(facts = {}, actions = {}) {
   const applied = [];
   const due = dueLifeEvents(facts);
   const safetyPaused = due.includes('MAX_PAUSED_BY_SAFETY');
+  let rollback;
   for (const id of due) {
-    try {
-      const plan = respondToLifeEvent(id);
-      // Evaluate the whole batch before any executor: a later safety signal
-      // must prevent an earlier, contradictory recovery from resuming MAX.
-      if (safetyPaused && ['RESTORE_MAX', 'KEEP_MAX_RUNNING'].includes(plan.countermeasure)) {
-        applied.push(Object.freeze({ ...plan, applied: false, activation_performed: false,
-          reason: 'SAFETY_PAUSE_PRESERVED' }));
-        continue;
-      }
-      applied.push(await applyLifeCountermeasure(id, actions));
-    } catch (error) {
-      applied.push(Object.freeze({
-        id,
-        applied: false,
-        activation_performed: false,
-        reason: String(error?.code || error?.message || 'EXECUTOR_FAILED'),
-      }));
+    const plan = respondToLifeEvent(id);
+    // Evaluate the whole batch before any executor, including new work.
+    if (safetyPaused && STARTS_AUTONOMY.has(plan.countermeasure)) {
+      applied.push(Object.freeze({ ...plan, applied: false, activation_performed: false,
+        reason: 'SAFETY_PAUSE_PRESERVED' }));
+      continue;
     }
+    // Deployment, smoke and version alarms target the same worker version.
+    // Even a lost response may follow a completed rollback. Do not retry it
+    // inside this observation or count one action as several activations.
+    if (plan.countermeasure === 'ROLLBACK_WORKER' && rollback) {
+      applied.push(Object.freeze({ ...plan, applied: rollback.applied, activation_performed: false,
+        shared_with: rollback.id, reason: rollback.reason || 'ROLLBACK_SHARED' }));
+      continue;
+    }
+    let outcome;
+    try {
+      outcome = await applyLifeCountermeasure(id, actions);
+    } catch (error) {
+      outcome = Object.freeze({ ...plan, applied: false, activation_performed: false,
+        reason: String(error?.code || 'EXECUTOR_FAILED') });
+    }
+    if (plan.countermeasure === 'ROLLBACK_WORKER') rollback = outcome;
+    applied.push(outcome);
   }
   return Object.freeze(applied);
 }
@@ -198,10 +226,13 @@ export async function applyLifeCountermeasure(id, actions = {}) {
     return Object.freeze({ ...plan, applied: false, activation_performed: false, reason: 'NO_EXECUTOR' });
   }
   const result = await fn(plan);
-  if (result?.ok !== true) {
-    return Object.freeze({ ...plan, applied: false, activation_performed: false, reason: String(result?.code || 'EXECUTOR_FAILED') });
+  const activating = !NON_ACTIVATING_COUNTERMEASURES.has(plan.countermeasure);
+  if (!completedLifeAction(result, activating)) {
+    return Object.freeze({ ...plan, applied: false, activation_performed: false,
+      ...(plan.countermeasure === 'ROLLBACK_WORKER' && result?.rollback_performed === true ? { rollback_performed: true } : {}),
+      reason: String(result?.code || 'EXECUTOR_FAILED') });
   }
-  return Object.freeze({ ...plan, applied: true, activation_performed: !NON_ACTIVATING_COUNTERMEASURES.has(plan.countermeasure) });
+  return Object.freeze({ ...plan, applied: true, activation_performed: activating });
 }
 
 export function actionsRelayDecision({ workerUp = true, companionOnline = false } = {}) {
@@ -223,8 +254,9 @@ export const CORE_BRICKS = Object.freeze({
 });
 
 export function planCoreMigration({ part, replacementReady = false } = {}) {
-  const brick = CORE_BRICKS[String(part || '').trim().toLowerCase()];
-  if (!brick) fail('CORE_BRICK_UNKNOWN');
+  const key = String(part || '').trim().toLowerCase();
+  if (!Object.hasOwn(CORE_BRICKS, key)) fail('CORE_BRICK_UNKNOWN');
+  const brick = CORE_BRICKS[key];
   if (replacementReady !== true) {
     return Object.freeze({
       part: String(part).trim().toLowerCase(),
@@ -261,7 +293,7 @@ export async function applyCoreMigration({ part, replacementReady = false, owner
     return Object.freeze({ ...plan, applied: false, activation_performed: false, reason: 'NO_EXECUTOR' });
   }
   const result = await migrate(plan);
-  if (result?.ok !== true) {
+  if (!completedLifeAction(result)) {
     return Object.freeze({ ...plan, applied: false, activation_performed: false, reason: String(result?.code || 'EXECUTOR_FAILED') });
   }
   return Object.freeze({ ...plan, applied: true, activation_performed: true });

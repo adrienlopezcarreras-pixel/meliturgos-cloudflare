@@ -295,3 +295,60 @@ test('countermeasure requeues a stale exhausted Teacher approval only with deplo
   assert.equal(job.result_json.teacher_bridge, null);
   assert.equal(job.result_json.last_teacher_stale.current_candidate_sha, newSha);
 });
+
+test('bound executors cannot turn a deferred receipt into a completed operation',async()=>{
+  for (const field of [{pending:true},{applied:false},{status:'SKIPPED'},{dry_run:true},{activation_performed:false}]) {
+    const store=repository();
+    const deferred=async()=>({ok:true,active:true,restored:true,integrity_verified:true,...field});
+    const actions=bindCountermeasureActions({repository:store,ownerApprovedRecovery:true,
+      previousVersionId:'old',rollbackWorker:deferred,restoreBackupBytes:deferred,rebuildFromPrivateKit:deferred,
+      setMax:deferred,keepMax:deferred});
+    for (const name of ['rollback','restoreBackup','rebuild','restoreMax','keepMax']) {
+      assert.equal((await actions[name]()).ok,false,name);
+    }
+    assert.equal(store.jobs[0].result_json.countermeasure,undefined);
+  }
+});
+
+test('contradictory MAX state, rejected admission and wrong rollback target are not proof',async()=>{
+  for (const control of [{max_autonomy:true},{max_autonomy:true,paused:'false'}])
+    assert.equal(maxControlProof(control).ok,false);
+  const actions=bindCountermeasureActions({
+    repository:repository(),previousVersionId:'stable',
+    rollbackWorker:async()=>({ok:true,version_id:'unrelated'}),
+    supervisor:{ensureNextJob:async()=>({ok:false,created:true,job:{id:'not-admitted'}})},
+    setMax:async()=>({ok:true,active:true,max_active:false}),
+    keepMax:async()=>({ok:true,max_active:true,paused:true}),
+  });
+  for (const name of ['rollback','ensureNextJob','restoreMax','keepMax']) assert.equal((await actions[name]()).ok,false,name);
+});
+
+test('partial rollback keeps evidence of the external action if its audit write fails',async()=>{
+  for (const interrupted of [false,true]) {
+    const store=repository();
+    store.update=async()=>{if(interrupted)throw Error('storage error');return null;};
+    const actions=bindCountermeasureActions({repository:store,previousVersionId:'stable',rollbackWorker:async()=>({ok:true})});
+    const result=await applyLifeCountermeasure('UPDATE_PARTIAL',actions);
+    assert.equal(result.applied,false);
+    assert.equal(result.rollback_performed,true);
+    assert.equal(result.activation_performed,false);
+  }
+});
+
+test('three failure signals persist one rollback record in the SQL mission, including after re-opening the repository',async t=>{
+  const {sqliteD1}=await import('./helpers/sqlite-d1.mjs');
+  const {D1DevJobRepository}=await import('../src/dev/d1-dev-job-repository.js');
+  const {applyDueLifeCountermeasures}=await import('../src/continuity/life-contingency.js');
+  const db=sqliteD1();
+  t.after(()=>db.close());
+  const repository=new D1DevJobRepository(db);
+  const job=await repository.create({id:'upgrade',goal:'isolated version recovery',requested_by:'mel-autonomy'});
+  const calls=[];
+  const actions=bindCountermeasureActions({repository,jobId:job.id,previousVersionId:'previous',
+    rollbackWorker:async id=>{calls.push(id);return {ok:true,version_id:id};}});
+  const rows=await applyDueLifeCountermeasures({deployFailed:true,smokeFailed:true,versionSplit:true},actions);
+  assert.deepEqual(calls,['previous']);
+  assert.ok(rows.every(row=>row.applied));
+  const durable=await new D1DevJobRepository(db).get(job.id);
+  assert.deepEqual(durable.result_json.countermeasure_history.map(entry=>entry.code),['ROLLBACK_WORKER']);
+});

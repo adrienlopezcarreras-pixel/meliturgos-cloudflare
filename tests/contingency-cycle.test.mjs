@@ -273,3 +273,82 @@ test('signed independent model evidence is visible but never triggers model swit
   const forged = await runContingencyCycle({...base,replacementAttestations:reports.map(row=>({...row,passed:true,observer:'untrusted'}))});
   assert.equal(forged.replacement_certifications[0].ready,false);
 });
+
+test('a life signal cannot grant itself approval to rebuild or overwrite live memory',async()=>{
+  let calls=0;
+  const recovery=async()=>{calls++;return {ok:true,restored:true,integrity_verified:true};};
+  const cycle=await runContingencyCycle({
+    life:{ownerApprovedRecovery:true,migrationSourceDied:true,memoryCorrupt:true},
+    actions:{rebuild:recovery,restoreBackup:recovery},
+  });
+  assert.equal(calls,0);
+  assert.equal(cycle.life.length,2);
+  assert.ok(cycle.life.every(row=>!row.applied && row.reason==='OWNER_APPROVAL_REQUIRED'));
+  const unknown=await runContingencyCycle({
+    life:{migrationSourceDied:true},ownerApprovedRecovery:true,actions:{rebuild:recovery},
+  });
+  assert.equal(unknown.life[0].applied,false);
+  assert.equal(calls,0);
+});
+
+test('outage plan and simultaneous migration failure share one verified recovery, including interrupted rebuilds',async()=>{
+  const observed={cloudflareUp:false,githubUp:false,pcUp:false,gmailUp:true,gmailKitVerified:true};
+  for (const mode of ['complete','pending','missing-integrity','interrupted']) {
+    let calls=0;
+    const cycle=await runContingencyCycle({
+      observed,ownerApprovedRecovery:true,life:{migrationSourceDied:true,memoryCorrupt:true},
+      actions:{
+        rebuild:async()=>{
+          calls++;
+          if (mode==='interrupted') throw Error('interrupted');
+          return {ok:true,pending:mode==='pending',restored:true,integrity_verified:mode!=='missing-integrity'};
+        },
+        restoreBackup:async()=>{calls++;return {ok:true,restored:true,integrity_verified:true};},
+      },
+    });
+    assert.equal(calls,1);
+    assert.equal(cycle.activation_performed,mode==='complete');
+    assert.equal([...cycle.ran,...cycle.life].filter(row=>row.activation_performed).length,Number(mode==='complete'));
+    assert.equal(cycle.life.find(row=>row.id==='MEMORY_CORRUPT').applied,false);
+  }
+});
+
+test('standalone recovery still verifies actual restored bytes and preserves separate owner control',async()=>{
+  for (const [flag,action] of [['migrationSourceDied','rebuild'],['memoryCorrupt','restoreBackup']]) {
+    for(const verified of [false,true]) {
+      let calls=0;
+      const cycle=await runContingencyCycle({
+        observed:{onedriveUp:true,onedriveKitVerified:true},ownerApprovedRecovery:true,life:{[flag]:true},
+        actions:{[action]:async()=>{calls++;return {ok:true,restored:true,integrity_verified:verified};}},
+      });
+      assert.equal(calls,1);
+      assert.equal(cycle.life[0].applied,verified);
+      assert.equal(cycle.activation_performed,verified);
+    }
+  }
+});
+
+test('127 outage combinations crossed with 21 life events preserve safety pause and recovery authority',async()=>{
+  const flags={cloudflare:'cloudflareUp',pc:'pcUp',github:'githubUp',model:'modelUp',
+    gmail:'gmailUp',onedrive:'onedriveUp',shards:'shardsUp'};
+  const calls=[];
+  const guarded=['ensureNextJob','requeue','requeueReview','rebuildHead','restoreMax','keepMax','restoreBackup','rebuild'];
+  const actions=Object.fromEntries(guarded.map(name=>[name,async()=>{calls.push(name);return {ok:true};}]));
+  actions.note=async()=>({ok:true});
+  let checked=0;
+  for (const scenario of allScenarios()) {
+    const observed=Object.fromEntries(Object.entries(flags).map(([part,key])=>[key,!scenario.down.includes(part)]));
+    for (const event of allLifeEvents()) {
+      const row=await runContingencyCycle({
+        observed:{...observed,gmailKitVerified:true,onedriveKitVerified:true},
+        life:{detected:[event.id,'MAX_PAUSED_BY_SAFETY'],ownerApprovedRecovery:true},actions,
+      });
+      assert.equal(row.activation_performed,false);
+      assert.equal(row.life.find(item=>item.id==='MAX_PAUSED_BY_SAFETY').applied,true);
+      assert.ok(row.life.some(item=>item.id===event.id));
+      assert.equal(calls.length,0);
+      checked++;
+    }
+  }
+  assert.equal(checked,2667);
+});

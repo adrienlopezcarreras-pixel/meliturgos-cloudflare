@@ -1,5 +1,5 @@
 import { currentContingency } from './contingency-plan.js';
-import { applyDueLifeCountermeasures, trialReplacement } from './life-contingency.js';
+import { applyDueLifeCountermeasures, completedLifeAction, trialReplacement } from './life-contingency.js';
 import { attestedReplacementReadiness, REPLACEMENT_CATALOG } from './replacement-catalog.js';
 
 // Every scenario countermeasure has one handler. A handler may record the
@@ -29,7 +29,7 @@ async function note(actions, code) {
     return { applied: false, activation_performed: false, code, reason: 'NOTE_EXECUTOR_REQUIRED' };
   }
   const result = await actions.note(code);
-  return { applied: result?.ok === true, activation_performed: false, code, reason: result?.code || null };
+  return { applied: completedLifeAction(result, false), activation_performed: false, code, reason: result?.code || null };
 }
 
 export async function runContingencyCycle({
@@ -40,6 +40,23 @@ export async function runContingencyCycle({
 } = {}) {
   const scenario = currentContingency(observed);
   const ran = [];
+  // One owner-authorized recovery per observation, whether requested by an
+  // outage or the migration/memory signals. Never repeat an ambiguous write.
+  let attemptedRecovery = null;
+  const recover = async (name, plan) => {
+    if (ownerApprovedRecovery !== true) return { ok:false, code:'OWNER_APPROVAL_REQUIRED' };
+    if (attemptedRecovery) return { ok:false, code:'RECOVERY_ALREADY_ATTEMPTED' };
+    if (name === 'rebuild' && !['gmail','onedrive'].some(part =>
+        observed[part + 'Up'] === true && observed[part + 'KitVerified'] === true))
+      return { ok:false, code:'PRIVATE_KIT_UNVERIFIED' };
+    if (typeof actions[name] !== 'function')
+      return { ok:false, code:name === 'rebuild' ? 'PRIVATE_KIT_REQUIRED' : 'BACKUP_REQUIRED' };
+    attemptedRecovery = name;
+    const result = await actions[name](plan);
+    if (!completedLifeAction(result) || result.restored !== true || result.integrity_verified !== true)
+      return { ok:false, code:name === 'rebuild' ? 'FULL_REBUILD_NOT_VERIFIED' : 'BACKUP_RESTORE_NOT_VERIFIED' };
+    return result;
+  };
   // Mission-supplied measurements are untrusted until the external signer,
   // deployed SHA, observer and complete probe set all verify.
   const reports = Array.isArray(replacementAttestations) ? replacementAttestations.slice(0, 100) : [];
@@ -85,28 +102,21 @@ export async function runContingencyCycle({
         continue;
       }
       if (kind === 'rebuild') {
-        // Availability of a private kit is NOT permission to deploy or rebuild.
-        if (ownerApprovedRecovery !== true) {
-          ran.push({ code, applied: false, activation_performed: false, reason: 'OWNER_APPROVAL_REQUIRED' });
-          continue;
-        }
-        if (typeof actions.rebuild !== 'function') {
-          ran.push({ code, applied: false, activation_performed: false, reason: 'PRIVATE_KIT_REQUIRED' });
-          continue;
-        }
         try {
-          const result = await actions.rebuild();
-          const verified = result?.ok === true && result?.restored === true
-            && result?.integrity_verified === true;
-          ran.push({ code, applied: verified, activation_performed: verified,
-            reason: verified ? 'FULL_REBUILD_VERIFIED' : result?.code || 'FULL_REBUILD_NOT_VERIFIED' });
+          const result = await recover('rebuild');
+          ran.push({ code, applied: result.ok, activation_performed: result.ok,
+            reason: result.ok ? 'FULL_REBUILD_VERIFIED' : result.code });
         } catch (error) {
           ran.push({ code, applied: false, activation_performed: false, reason: String(error?.code || 'REBUILD_FAILED') });
         }
       }
     }
   }
-  const lifeResults = await applyDueLifeCountermeasures(life, actions);
+  const lifeResults = await applyDueLifeCountermeasures(life, {
+    ...actions,
+    rebuild: plan => recover('rebuild', plan),
+    restoreBackup: plan => recover('restoreBackup', plan),
+  });
   const trials = (Array.isArray(replacements) ? replacements : []).map(row => trialReplacement(row));
   return Object.freeze({
     schema: 'mel.contingency-cycle/v1',
