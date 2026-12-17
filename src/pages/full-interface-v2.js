@@ -3,6 +3,7 @@ import { isReleaseAutonomyPause } from '../evolution/autonomy-control.js';
 import { CHAT_RICH_RENDERER_CSS, CHAT_RICH_RENDERER_SOURCE } from './chat-rich-renderer.js';
 import { MEL_AUTO_RELAUNCH_SOURCE } from './mel-auto-relaunch.js';
 import { MEL_CHAT_STREAM_SOURCE } from './mel-chat-stream.js';
+import { CHAT_SESSION_SOURCE } from './chat-session.js';
 import { MEL_PAGE_NAME_SHIM } from './page-name-shim.js';
 import { MEL_CHAT_TRACE_SOURCE } from './mel-chat-trace.js';
 import { LOCAL_PHOTO_PREVIEW_SOURCE } from './local-photo-preview.js';
@@ -362,7 +363,11 @@ modeTabs.forEach((tab,index)=>{
 });
 const mobileMoreNav=qs('#mobileMoreNav');if(mobileMoreNav)mobileMoreNav.onclick=()=>{const menu=qs('#mobileMoreMenu');if(!menu)return;menu.hidden=!menu.hidden;mobileMoreNav.setAttribute('aria-expanded',String(!menu.hidden));};
 function stableId(key){try{let v=localStorage.getItem(key);if(!v){v=crypto.randomUUID();localStorage.setItem(key,v)}return v}catch{return crypto.randomUUID()}}
-let conversationId=stableId('mel.conversation');const deviceId=stableId('mel.device');
+${CHAT_SESSION_SOURCE}
+const initialConversation=melTabConversation();
+let conversationId=initialConversation.id;
+const deviceId=stableId('mel.device');
+let chatViewVersion=0;
 function addMsg(role,text,metadata={}){const d=document.createElement('div');d.className='msg '+(role==='user'?'user':'mel');if(role==='mel'&&typeof melRenderRichText==='function')melRenderRichText(d,String(text??''),metadata);else d.textContent=String(text??'');qs('#chatlog').appendChild(d);qs('#chatlog').scrollTop=qs('#chatlog').scrollHeight;return d}
 function renderChatApproval(approval,originalText,source='text'){if(!approval||!approval.capability||!approval.input)return;const host=document.createElement('div');host.className='actions chat-approval';host.setAttribute('role','group');host.setAttribute('aria-label','Confirmation requise');const info=document.createElement('span');info.className='muted';info.textContent='Action protégée : '+String(approval.capability);host.appendChild(info);const confirmBtn=document.createElement('button');confirmBtn.type='button';confirmBtn.className='primary';confirmBtn.textContent='Confirmer';const cancelBtn=document.createElement('button');cancelBtn.type='button';cancelBtn.className='ghost';cancelBtn.textContent='Annuler';const freeze=()=>{confirmBtn.disabled=true;cancelBtn.disabled=true};cancelBtn.onclick=()=>{freeze();host.remove();addMsg('mel','Action annulée.');qs('#chatStatus').textContent='Action annulée.'};confirmBtn.onclick=async()=>{freeze();qs('#chatStatus').textContent='Exécution confirmée…';try{const d=await jfetch('/api/chat',{method:'POST',headers:{'content-type':'application/json','x-mel-approve-capability':String(approval.scope||approval.capability)},body:JSON.stringify({text:String(originalText||'Action confirmée'),conversation_id:conversationId,device_id:deviceId,input_source:source,intent_context:{surface:'mel-full',approval_replay:true},capability:{id:String(approval.capability),input:approval.input}})});host.remove();addMsg('mel',d.text||d.response||'Action exécutée.');qs('#chatStatus').textContent=d?.approval_required?'Confirmation encore requise.':'Action exécutée.';if(d?.approval_required)renderChatApproval(d.approval_required,originalText,source)}catch(e){confirmBtn.disabled=false;cancelBtn.disabled=false;qs('#chatStatus').textContent='Échec : '+e.message;addMsg('mel','Erreur : '+e.message)}};host.append(confirmBtn,cancelBtn);qs('#chatlog').appendChild(host);qs('#chatlog').scrollTop=qs('#chatlog').scrollHeight}
 function filesFromTransfer(dt){const out=[],seen=new Set();const push=file=>{if(!file)return;const key=[file.name,file.size,file.type,file.lastModified].join('|');if(seen.has(key))return;seen.add(key);out.push(file)};for(const file of [...(dt?.files||[])])push(file);for(const item of [...(dt?.items||[])]){if(item?.kind==='file')push(item.getAsFile?.())}return out}
@@ -676,6 +681,7 @@ let chatActiveController=null;
 const chatPendingTurns=[];
 function chatQueueStatus(){const el=qs('#chatPendingCount');if(el)el.textContent=chatPendingTurns.length?chatPendingTurns.length+' message(s) en attente.':'';const after=qs('#chatSendAfter');if(after)after.disabled=!chatActiveController}
 async function sendChat(overrideText=null,source='text',queuedRole=null){
+  chatViewVersion++;
   if(chatActiveController){
     const input=qs('#chatInput');
     const value=String(overrideText??input.value??'').trim();
@@ -723,11 +729,37 @@ function appendLocalMedia(host,item,small=false){
 }
 window.addEventListener('pagehide',()=>{for(const url of localMediaObjectUrls)URL.revokeObjectURL(url);localMediaObjectUrls.clear()},{once:true});
 function showSentPhotos(node,items){if(!node)return;for(const item of items)appendLocalMedia(node,item)}function renderPendingChatFiles(){const host=qs('#chatAttachments');host.innerHTML='';pendingChatFiles.forEach((item,index)=>{const group=document.createElement('div');group.style.cssText='display:flex;align-items:center;gap:7px;flex-wrap:wrap;max-width:100%';if(item.localUrl||item.mediaUrl)appendLocalMedia(group,item,true);const b=document.createElement('button');b.type='button';b.className='ghost';b.textContent=(item.isImage?'🖼️ ':item.isVideo?'🎞️ ':item.isAudio?'🎵 ':'📎 ')+item.name+(item.isImage&&item.analysis_status!=='IMAGE_DESCRIBED'?' · vision indisponible':'')+' · retirer';b.setAttribute('aria-label','Retirer '+item.name);b.onclick=()=>{pendingChatFiles.splice(index,1);if(item.mediaUrl){URL.revokeObjectURL(item.mediaUrl);localMediaObjectUrls.delete(item.mediaUrl)}renderPendingChatFiles()};group.appendChild(b);host.appendChild(group)})}async function uploadChatFiles(files,source='file-picker'){const added=[];for(const file of files){qs('#chatStatus').textContent='Envoi de '+file.name+'…';const fd=new FormData();fd.append('file',file);try{const r=await fetch('/api/files/upload',{method:'POST',body:fd,credentials:'same-origin'});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.code||d.error||'FILE_UPLOAD_FAILED');if(d?.ok!==true||typeof d?.id!=='string'||!d.id.trim())throw Error('FILE_UPLOAD_NOT_ACKNOWLEDGED');const localUrl=await melLocalPhotoPreview(file);const localMedia=localPlayableMedia(file);const item={...localMedia,name:file.name,source,stored:Boolean(d.stored),stored_encrypted:Boolean(d.stored_encrypted),id:d.id||null,preview:String(d.preview_text||'').slice(0,80000),analysis_status:String(d.analysis_status||''),analysis_provider:String(d.analysis_provider||''),expires_at:String(d.expires_at||''),isImage:/^image\\//i.test(file.type),localUrl};pendingChatFiles.push(item);added.push(item);renderPendingChatFiles();qs('#chatStatus').textContent=(source==='clipboard'?'Collé · ':'')+(item.isVideo?'Vidéo jointe (non analysée) : ':item.isAudio&&!item.preview?'Audio joint (non transcrit) : ':item.isImage&&item.analysis_status!=='IMAGE_DESCRIBED'?'Photo reçue mais non analysée ('+item.analysis_status+') : ':'Pièce jointe prête : ')+file.name}catch(e){qs('#chatStatus').textContent='Échec du fichier : '+file.name+' · '+e.message}}return added}
-async function resumeLatestConversation(){const button=qs('#resumeLatestChat');if(button)button.disabled=true;qs('#chatStatus').textContent='Chargement du dernier échange…';try{const d=await jfetch('/api/mel/conversations/latest');if(!d?.conversation?.id)throw Error('Aucune conversation précédente.');conversationId=String(d.conversation.id);localStorage.setItem('mel.conversation',conversationId);qs('#chatlog').innerHTML='';for(const row of (Array.isArray(d.messages)?d.messages:[]).slice(-60)){const role=String(row?.role||'').toLowerCase();if(role==='user'||role==='assistant'||role==='mel')addMsg(role==='user'?'user':'mel',row?.content||row?.text||'',row.metadata||{})}qs('#chatStatus').textContent='Dernier échange repris.'}catch(e){qs('#chatStatus').textContent='Reprise impossible : '+e.message}finally{if(button)button.disabled=false}}
+async function resumeLatestConversation(){return loadChatConversation(null)}
+async function loadChatConversation(id){
+  const button=qs('#resumeLatestChat'),status=qs('#chatStatus');
+  if(chatActiveController||chatPendingTurns.length){status.textContent='Attends la fin de la réponse avant de changer de conversation.';return}
+  const version=++chatViewVersion;
+  if(button)button.disabled=true;
+  const previous=status.textContent;
+  status.textContent=id?'Récupération de cette conversation…':'Chargement du dernier échange…';
+  try{
+    const d=await jfetch(id?'/api/mel/conversations/by-id?id='+encodeURIComponent(id):'/api/mel/conversations/latest');
+    if(version!==chatViewVersion)return;
+    const target=String(d?.conversation?.id||'');
+    if(!target||id&&id!==target)throw Error('Conversation indisponible.');
+    conversationId=melTabConversation(target).id;
+    if(!id)melCodeCancelAuto();
+    qs('#chatlog').innerHTML='';
+    for(const row of (Array.isArray(d.messages)?d.messages:[]).slice(-60)){
+      const role=String(row?.role||'').toLowerCase();
+      if(role==='user'||role==='assistant'||role==='mel')addMsg(role==='user'?'user':'mel',row?.content||row?.text||'',row.metadata||{});
+    }
+    status.textContent=id?'Conversation de cet onglet restaurée.':'Dernier échange repris.';
+  }catch(e){
+    if(version===chatViewVersion)status.textContent=id?previous:'Reprise impossible · '+e.message;
+  }finally{if(button)button.disabled=false}
+}
+if(initialConversation.restored)void loadChatConversation(initialConversation.id);
 function startNewCleanConversation(){
   if(chatActiveController){qs('#chatStatus').textContent='Interromps la réponse en cours avant de créer une nouvelle conversation.';return;}
-  conversationId=crypto.randomUUID();
-  try{localStorage.setItem('mel.conversation',conversationId)}catch{}
+  chatViewVersion++;
+  melCodeCancelAuto();
+  conversationId=melTabConversation(crypto.randomUUID()).id;
   chatPendingTurns.length=0;chatQueueStatus();
   qs('#chatlog').innerHTML='';addMsg('mel','Nouvelle conversation. Historique de cette discussion réinitialisé.');
   qs('#chatStatus').textContent='Nouvelle conversation prête · anciens échanges et mémoires conservés.';

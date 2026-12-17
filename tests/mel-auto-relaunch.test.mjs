@@ -72,7 +72,7 @@ function sandbox({ conversationRows }) {
   vm.runInContext(`
     var jfetch = async function (url, opts = {}) {
       __calls.push([String(opts.method || 'GET'), url]);
-      if (url === '/api/mel/conversations/latest') return { conversation: { id: 'conv-1' }, messages: __rows() };
+      if (url === '/api/mel/conversations/by-id?id=conv-1') return { conversation: { id: 'conv-1' }, messages: __rows() };
       if (String(opts.method || 'GET') === 'POST') throw new Error('Réponse serveur trop lente');
       return {};
     };
@@ -122,4 +122,15 @@ test('full mode page ships the relaunch module inside a script that parses', asy
   const main = scripts.find(source => source.includes('melInstallAutoRelaunch'));
   assert.ok(main);
   assert.doesNotThrow(() => new vm.Script(main));
+});
+
+test('recovery pins the originating conversation and drops a late reply after switching tabs or threads', async () => {
+  const box = sandbox({ conversationRows: () => [{ role:'user', content:'Bonjour' }, { role:'assistant', content:'Old answer' }] });
+  vm.runInContext("addMsg('user','Bonjour'); addMsg('mel','Erreur : Failed to fetch');",box.context);
+  await Promise.resolve();
+  box.context.conversationId = 'conv-2';
+  for(let i=0;i<5;i++) await new Promise(resolve=>setImmediate(resolve));
+  assert.ok(!box.calls.some(([,url])=>url.endsWith('/latest')));
+  assert.equal(box.sent.length,0);
+  assert.ok(!box.chatlog.children.some(row=>row.textContent==='Old answer'||row.textContent==='Renvoyer le message'));
 });

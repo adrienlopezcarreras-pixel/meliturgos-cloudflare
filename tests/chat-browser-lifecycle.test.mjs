@@ -87,3 +87,18 @@ test('silent EOF and empty terminal records fail, interrupted visible text stays
   assert.equal(result.text,'Il était');
   assert.equal(result.archive_saved,false);
 });
+
+test('three tabs keep their own thread on reload and when one tab resumes a different conversation', async t => {
+  const { CHAT_SESSION_SOURCE } = await import('../src/pages/chat-session.js');
+  const pages = Array.from({length:3}, () => browser(t));
+  const select = (page,id) => page.eval('('+CHAT_SESSION_SOURCE+')('+(id===undefined?'':JSON.stringify(id))+')').id;
+  for (const page of pages) page.localStorage.setItem('mel.conversation','legacy-global');
+  const threads = pages.map(page=>select(page));
+  assert.equal(new Set(threads).size,3);
+  assert.ok(!threads.includes('legacy-global'));
+  for (const [i,page] of pages.entries()) assert.equal(select(page),threads[i]);
+  assert.equal(select(pages[1],'owner-selected'),'owner-selected');
+  assert.deepEqual(pages.map(page=>select(page)),[threads[0],'owner-selected',threads[2]]);
+  assert.throws(()=>select(pages[0],'untrusted/id'),/INVALID_CONVERSATION_ID/);
+  assert.equal(select(pages[0]),threads[0]);
+});
