@@ -341,6 +341,9 @@ export async function enqueueSupervisedDevelopmentRequest({
     return { ...publicJob(job, { created:createdResult.created, teacher:null }), preflight_scheduled: scheduled };
   }
 
+  // A concurrent watch may have just won the D1 insert and started Council.
+  // Recovery of that job belongs to the guarded reconciliation path only.
+  if (origin === 'ecosystem-watch' && !createdResult.created) return publicJob(job);
   job = await advance();
   teacher = job?.result_json?.teacher_bridge || null;
   return publicJob(job, { created: createdResult.created, teacher });

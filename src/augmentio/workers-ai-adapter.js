@@ -1,4 +1,6 @@
+import { assertActiveWorkersAIModel } from '../models/workers-ai-retirements.js';
 import { harmonyFinal, responsesText } from '../models/visible-output.js';
+import { requiresLocalInference, assertRemoteInferenceAllowed } from './inference-policy.js';
 export { harmonyFinal };
 import { ProviderAdapter } from './provider-adapter.js';
 
@@ -32,7 +34,6 @@ function boundedNumber(value, min, max) {
 
 const COUNCIL_NON_REASONING_MODELS = new Set([
   '@cf/google/gemma-4-26b-a4b-it',
-  '@cf/nvidia/nemotron-3-120b-a12b',
   '@cf/zai-org/glm-4.7-flash',
 ]);
 
@@ -62,7 +63,10 @@ function inferenceOptions(context = {}, modelId = '') {
     : null;
   const out = {};
   const purpose = String(context?.purpose || '').trim();
-  if (RESERVED_COUNCIL_PURPOSES.has(purpose) || RESERVED_PLANNER_PURPOSES.has(purpose)) out.neuron_reserve = true;
+  // A visitor must never be routed to the owner's private PC. The meter
+  // consumes this marker before any provider call and still applies its cap.
+  if (RESERVED_COUNCIL_PURPOSES.has(purpose) || RESERVED_PLANNER_PURPOSES.has(purpose)
+      || purpose === 'fides-public-chat') out.neuron_reserve = true;
   if (settings) {
     const temperature = boundedNumber(settings.temperature, 0, 5);
     const topP = boundedNumber(settings.top_p, 0.001, 1);
@@ -71,7 +75,7 @@ function inferenceOptions(context = {}, modelId = '') {
     if (topP != null) out.top_p = topP;
     if (maxTokens != null) out.max_tokens = Math.round(maxTokens);
   }
-  // Cloudflare documents enable_thinking=false for Gemma 4, Nemotron 3 and GLM 4.7.
+  // Cloudflare documents enable_thinking=false for Gemma 4 and GLM 4.7.
   // Council probes and Mentor code proposals need the visible answer, not a
   // reasoning trace that leaves response empty. Ordinary chat is unchanged.
   if (
@@ -98,6 +102,7 @@ export function createWorkersAIAdapter({
   concurrency = 2,
 } = {}) {
   if (!modelId) throw new TypeError('WORKERS_AI_MODEL_REQUIRED');
+  assertActiveWorkersAIModel(modelId);
   if (!env?.AI || typeof env.AI.run !== 'function') throw new TypeError('WORKERS_AI_BINDING_UNAVAILABLE');
 
   return new ProviderAdapter({
@@ -111,18 +116,27 @@ export function createWorkersAIAdapter({
     concurrency,
     authRequired: false,
     terms: 'Cloudflare Workers AI binding; availability and quota depend on configured account/binding.',
-    healthCheck: async () => (env?.AI && typeof env.AI.run === 'function' ? 'HEALTHY' : 'UNAVAILABLE'),
+    healthCheck: async () => (!requiresLocalInference(env) && typeof env?.AI?.run === 'function' ? 'HEALTHY' : 'UNAVAILABLE'),
     quotaSnapshot: async () => ({ known: false, source: 'workers-ai-binding', note: 'Runtime binding does not expose an authoritative remaining quota snapshot here.' }),
     invoke: async ({ input, context = {}, signal } = {}) => {
       if (signal?.aborted) throw Object.assign(new Error('PROVIDER_ABORTED'), { code: 'PROVIDER_ABORTED' });
+      assertRemoteInferenceAllowed(env, context);
+      const guest = String(context?.purpose || '').trim() === 'fides-public-chat';
+      if (guest && (env.AI.__melLocalPc === true || env.MEL_INFERENCE === 'local-pc')) {
+        const code = 'FIDES_LOCAL_SUBSTITUTE_REFUSED';
+        throw Object.assign(new Error(code), { code });
+      }
       const messages = normalizeMessages(input, context);
       const options = inferenceOptions(context, modelId);
       signal?.throwIfAborted();
       const result = await env.AI.run(modelId, { messages, ...options }, signal ? { signal } : undefined);
       signal?.throwIfAborted();
-      if (options.neuron_reserve === true && (result?.local === true || result?.provider === 'local-pc' || String(result?.model || '').startsWith('pc:'))) {
-        const code = RESERVED_PLANNER_PURPOSES.has(String(context?.purpose || '').trim())
-          ? 'PLANNER_LOCAL_SUBSTITUTE_REFUSED' : 'COUNCIL_LOCAL_SUBSTITUTE_REFUSED';
+      assertRemoteInferenceAllowed(env, context);
+      const local = result?.local === true || result?.provider === 'local-pc' || String(result?.model || '').startsWith('pc:');
+      if (options.neuron_reserve === true && local) {
+        const code = guest ? 'FIDES_LOCAL_SUBSTITUTE_REFUSED'
+          : RESERVED_PLANNER_PURPOSES.has(String(context?.purpose || '').trim())
+            ? 'PLANNER_LOCAL_SUBSTITUTE_REFUSED' : 'COUNCIL_LOCAL_SUBSTITUTE_REFUSED';
         throw Object.assign(new Error(code), { code });
       }
       const text = extractText(result);
@@ -134,8 +148,8 @@ export function createWorkersAIAdapter({
       return {
         text: String(text).trim(),
         provenance: {
-          provider: 'workers-ai',
-          model: modelId,
+          provider: local ? 'local-pc' : 'workers-ai',
+          model: local ? String(result?.model || 'local-pc') : modelId,
           inference_settings_applied: Object.keys(options).filter((key) => key !== 'lora'),
           lora_applied: Boolean(options.lora),
           lora: options.lora || null,

@@ -84,3 +84,23 @@ test('self-test reads the actual completion envelope used by tool responses',asy
  const response=await runChatSelftest({request,env:{MELITURGOS_PASSWORD:'pw'},cases:['photo'],handleChat:async()=>ndjson([{type:'done',result:{ok:true,text:'Voici la photo.',tool_results:[{capability:'web.images.search',status:'SUCCEEDED',result:{subject_resolution:{entity:'Q146'}}}],model:'evidence',archive_saved:true,media:[{type:'image',url:'https://upload.wikimedia.org/fixture.jpg'}],analysis_available:false}}])});
  const result=(await response.json()).results[0];assert.equal(result.ok,true);assert.equal(result.model,'evidence');assert.equal(result.archived,true);assert.equal(result.media_counts.image,1);
 });
+
+test('echoed search receipts, unfinished streams and truncated answers never count as a working turn',async()=>{
+  for (const events of [
+    [{type:'delta',text:'Question sur PC Windows'}, {type:'done',model:'deterministic-capability-receipt',archived:true}],
+    [{type:'delta',text:'Je peux utiliser ton PC Windows'}],
+    [{type:'delta',text:'Je peux utiliser ton PC Windows'}, {type:'done',truncated:true,archived:true}],
+    [{type:'delta',text:'Companion et ton PC Windows'}, {type:'done',truncated:true,result:{ok:true}}],
+    [{type:'delta',text:'Companion et ton PC Windows'}, {type:'error'}, {type:'done',result:{ok:true}}],
+  ]) {
+    const response=await runChatSelftest({request,env:{MELITURGOS_PASSWORD:'pw'},cases:['capabilities'],handleChat:async()=>ndjson(events)});
+    assert.equal((await response.json()).ok,false);
+  }
+});
+
+test('the short case rejects a catalogue that happens to contain the name MEL',async()=>{
+  for (const text of ['Je suis MEL. Voici mes capacités.', 'MEL '+ 'outil '.repeat(400)]) {
+    const response=await runChatSelftest({request,env:{MELITURGOS_PASSWORD:'pw'},cases:['short'],handleChat:async()=>Response.json({ok:true,text})});
+    assert.equal((await response.json()).ok,false);
+  }
+});

@@ -2,6 +2,8 @@
 
 > Source de vérité de progression. Statuts : NOT_STARTED | IN_PROGRESS | PARTIAL | BLOCKED_EXTERNAL | BLOCKED_HUMAN | DONE | DONE_VERIFIED.
 
+[Contrôles hors ligne et état déclaré des 19 phases au 17 décembre 2026](audits/MEL_STRESS_20261217.md)
+
 | ID | OBJECTIVE | STATUS | DEPENDENCIES | FILES | TESTS | PRODUCTION_STATUS | BLOCKER | NEXT_ACTION |
 |---|---|---|---|---|---|---|---|---|
 | GEN2-01 | Core minimal (config, errors, http, security, audit) | DONE | — | `src/core/*` | `conversation-service.test.mjs`, `chatgpt-context-import.test.mjs` | NON_PROD | — | Stabiliser imports circulaires |

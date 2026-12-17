@@ -65,3 +65,14 @@ test('the preview watch proof waits for the full result with transport heartbeat
   assert.match(entry, /if \(wait && body\?\.heartbeat === true\)/);
   assert.match(workflow, /if payload\.get\('ok'\) is not True:/);
 });
+
+test('watch distinguishes a background start, a deferred decision, and a real Teacher receipt', async () => {
+  const html = await (await watchPage()).text();
+  const body = html.slice(html.indexOf('function handoffMessage('), html.indexOf('async function testAll('));
+  const message = new Function(body + '\nreturn handoffMessage;')();
+  assert.match(message({ handoff_deferred: 'ROADMAP_MISSION_AVAILABLE' }), /prioritaire/);
+  assert.match(message({ handoff_deferred: 'AUTONOMY_PAUSED' }), /pause/);
+  assert.doesNotMatch(message({ handoff: { job_id: 'waiting' } }), /transmise/);
+  assert.match(message({ handoff: { job_id: 'active', teacher_request_id: 'receipt' } }), /transmise/);
+  assert.doesNotMatch(html, /découvertes (?:sont )?transmises au mentor/);
+});

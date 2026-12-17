@@ -11,7 +11,7 @@ import { architectureFindings, storeArchitectureReport } from '../diagnostics/ar
 import { auditDevelopment } from '../diagnostics/development-audit.js';
 import { auditChat, auditCore, auditWatch, auditWork } from '../diagnostics/domain-audit.js';
 import { measureOutcomeRepairs, recordRepairs } from '../diagnostics/outcome-loop.js';
-import { beginAutonomyCheckpoint, pendingAutonomyCheckpoint, tryAcquireAutonomyRuntimeLease } from '../evolution/autonomy-runtime-lease.js';
+import { beginAutonomyCheckpoint, completeAutonomyCheckpoint, pendingAutonomyCheckpoint, releaseAutonomyRuntimeLease, tryAcquireAutonomyRuntimeLease } from '../evolution/autonomy-runtime-lease.js';
 import { imageAnalysisCoverage } from '../media/image-vision-runtime.js';
 import { manifest01FoundationPrerequisites } from './manifest-01-acceptance.js';
 
@@ -178,11 +178,22 @@ async function proveRuntimeLease() {
   const now = 1_000_000;
   const first = await tryAcquireAutonomyRuntimeLease({ memoryStore: store, owner: 'owner-a', now });
   const busy = await tryAcquireAutonomyRuntimeLease({ memoryStore: store, owner: 'owner-b', now: now + 1_000 });
-  await beginAutonomyCheckpoint({ memoryStore: store, owner: 'owner-a', jobId: 'job-7', step: 'write', now });
-  const pending = await pendingAutonomyCheckpoint({ memoryStore: store });
-  const resumedOwner = await tryAcquireAutonomyRuntimeLease({ memoryStore: store, owner: 'owner-c', now: now + 120_000 });
-  const resumed = await beginAutonomyCheckpoint({ memoryStore: store, owner: 'owner-c', jobId: 'job-7', step: 'write', now: now + 120_000 });
-  if (!first.acquired || busy.acquired || pending?.job_id !== 'job-7' || pending.step !== 'write' || !resumedOwner.acquired || !resumed.resumed || resumed.checkpoint.attempts !== 2) {
+  const job = { memoryStore: store, jobId: 'job-7', step: 'write' };
+  const initial = await beginAutonomyCheckpoint({ ...job, owner: 'owner-a', now });
+  const pending = await pendingAutonomyCheckpoint(job);
+  const retry = { ...job, owner: 'owner-c', now: now + 120_000 };
+  const resumedOwner = await tryAcquireAutonomyRuntimeLease(retry);
+  const resumed = await beginAutonomyCheckpoint(retry);
+  const late = await completeAutonomyCheckpoint({ ...retry, owner: 'owner-a', attemptId: initial.checkpoint?.attempt_id });
+  const done = await completeAutonomyCheckpoint({ ...retry, attemptId: resumed.checkpoint?.attempt_id });
+  const released = await releaseAutonomyRuntimeLease(retry);
+  const last = { ...job, owner: 'owner-d', now: retry.now + 1 };
+  const finalLease = await tryAcquireAutonomyRuntimeLease(last);
+  const replay = await beginAutonomyCheckpoint(last);
+  const finalRelease = await releaseAutonomyRuntimeLease(last);
+  if (!first.acquired || busy.acquired || !initial.run || pending?.job_id !== job.jobId || pending.step !== job.step
+      || !resumedOwner.acquired || !resumed.resumed || resumed.checkpoint.attempts !== 2 || late || !done
+      || !released || !finalLease.acquired || replay.run || replay.reason !== 'STEP_ALREADY_DONE' || !finalRelease) {
     fail('RUNTIME_LEASE_PROOF_FAILED');
   }
   return { ok: true };

@@ -85,3 +85,17 @@ réaliste n'est possible.
 `python tools/mini-updater/local_readonly_preflight.py --port COM4 --output <dossier-neuf> --ack-bootloader` lit depuis **la MINI branchée** la puce, la mémoire flash, la table de partitions à `0x8000`, puis l'`otadata` à l'adresse tirée de la table (jamais un offset OTA supposé). Cette commande peut provoquer une entrée en bootloader ou un reset USB : ne l'utiliser qu'en présence de l'opérateur et après son accord explicite.
 
 La preuve `preflight.json` conserve les empreintes SHA-256 des deux dumps et la sélection **déduite des métadonnées**, ainsi que les anomalies de lecture. Une sélection ambiguë, une table invalide ou un dump tronqué donnent un échec. Le résultat conserve systématiquement `flash_allowed=false` et `running_slot_verified_on_device=false` : une métadonnée OTA valide ne certifie pas le slot réellement exécuté. Ne jamais utiliser ce précontrôle pour autoriser l'écriture sans sauvegarde et preuve physique complémentaires.
+
+## Vérifier hors ligne une sauvegarde intégrale
+
+Le planificateur peut comparer un dump intégral de 16 Mio, une application ESP32-S3 et les empreintes obtenues indépendamment. Il n’ouvre aucun port série. Les obligations de présence, de consentement et de restauration de la procédure ci-dessus restent applicables à toute intervention.
+
+```sh
+python3 tools/mini-updater/plan_ota_upgrade.py --full-backup sauvegarde.bin --expected-backup-sha256 "$SHA_SAUVEGARDE" --firmware application.bin --expected-sha256 "$SHA_APPLICATION"
+```
+
+- Les options `--remote-preflight-dir` et `--remote-recovery-dir` désignent deux dossiers de mesures déjà collectées. Le contrôle compare les partitions, les métadonnées OTA, l’image précédente et les fichiers de récupération. L’option `--verify-security` du précontrôle USB exige des lectures cohérentes d’une même puce. Le précontrôle peut réinitialiser la carte et exige toujours l’autorisation explicite prévue plus haut.
+- Pour la compatibilité du chargeur, fournir `--candidate-installer` et `--expected-installer-sha256`. Pour le journal de démarrage, fournir `--runtime-boot-log`, `--expected-boot-log-sha256` et `--expected-running-version`. Un journal doit décrire un seul démarrage complet dans l’ordre attendu.
+- L’option `--inactive-recovery-drill-dir` vérifie les relectures d’un exercice antérieur sur la partition inactive. Elle ne lance aucun exercice et ne certifie aucun retour arrière sur un appareil en fonctionnement.
+
+Ces fichiers peuvent contenir des données privées. Les conserver localement. Un résultat hors ligne conserve `flash_allowed=false`, `flash_performed=false` et `running_slot_verified_on_device=false`. Aucune mesure importée n’autorise une écriture.

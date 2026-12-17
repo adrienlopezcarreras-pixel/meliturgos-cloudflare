@@ -81,3 +81,34 @@ test('a changing group of findings cannot re-admit a finding inside its grace pe
   assert.equal(admitted[0].reopened, true);
   assert.equal(early.ledger.FIRST.job_id, 'original-job');
 });
+
+test('only a strictly later, trustworthy observation can close a repair', () => {
+  const ledger = recordRepairs({}, [finding('CHAT')], { now:T0, jobId:'job-1' });
+  for (const now of [T0 - 1, T0, NaN, Infinity, String(T0 + 1)]) {
+    const after = measureOutcomeRepairs(ledger, [], { measured:true, now });
+    assert.deepEqual(after.resolved, []);
+    assert.deepEqual(after.ledger, ledger);
+  }
+  for (const rows of [[{}], [null], ['CHAT'], null]) {
+    const after = measureOutcomeRepairs(ledger, rows, { measured:true, now:T0+DAY });
+    assert.deepEqual(after.ledger, ledger);
+  }
+  for (const repaired_at of [undefined, 'yesterday', 0, -1, null]) {
+    const bad = {CHAT:{...ledger.CHAT, repaired_at}};
+    assert.deepEqual(measureOutcomeRepairs(bad, [], { measured:true, now:T0+DAY }).ledger, bad);
+    assert.deepEqual(measureOutcomeRepairs(bad, [finding('CHAT')], { measured:true, now:T0+DAY }).persisting, []);
+  }
+});
+
+test('a replayed job never consumes another attempt or resets the grace period', () => {
+  const rows = [finding('WATCH')];
+  let ledger = recordRepairs({}, rows, {now:T0, jobId:'repair-1'});
+  for (let i=1; i<=MAX_ATTEMPTS; i++) {
+    const now = T0 + 7*i*DAY;
+    assert.deepEqual(recordRepairs(ledger, rows, {now, jobId:'repair-'+i}), ledger);
+    const retried = recordRepairs(ledger, rows, {now, jobId:'repair-'+(i+1)});
+    if (i===MAX_ATTEMPTS) assert.deepEqual(retried, ledger);
+    else assert.equal(retried.WATCH.attempts,i+1);
+    ledger = retried;
+  }
+});

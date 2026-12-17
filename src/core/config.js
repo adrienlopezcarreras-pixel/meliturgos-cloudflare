@@ -9,12 +9,12 @@ export const DEFAULTS = {
 };
 
 export const ALLOWED_MODELS = [
-  "@cf/moonshotai/kimi-k2.7-code",
+  "@cf/openai/gpt-oss-120b",
   "@cf/meta/llama-3.1-70b-instruct",
   "@cf/mistral/mistral-7b-instruct-v0.2",
   "@cf/openai/whisper-large-v3-turbo",
 ];
 
-export const DEFAULT_CONVERSATION_MODEL = "@cf/moonshotai/kimi-k2.7-code";
+export const DEFAULT_CONVERSATION_MODEL = "@cf/openai/gpt-oss-120b";
 
 export const DB_SCHEMA_VERSION = 20;

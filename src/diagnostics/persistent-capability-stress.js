@@ -1,4 +1,4 @@
-import { auditRuntimeCapabilities, SAFE_SAMPLES } from './capability-truth-audit.js';
+import { auditRuntimeCapabilities, SAFE_SAMPLES, strictVerdict } from './capability-truth-audit.js';
 
 const STALE_RUN_MS = 45000;
 // A capability row can legitimately consume ~14 s across bounded health,
@@ -51,6 +51,18 @@ function contractsFor(rows = []) {
   };
 }
 
+function reportVerdict(rows, strict) {
+  const verdict = strict ? strictVerdict(rows) : null;
+  return { ok: verdict?.passed ?? true, strict, strict_verdict: verdict };
+}
+
+function isRetryable(row) {
+  return row?.truth_status === 'EXISTANT_MAIS_ECHEC_RUNTIME'
+    && row.auto_execution_blocked == null
+    && row.risk === 'LOW'
+    && Object.hasOwn(SAFE_SAMPLES, row.id);
+}
+
 function mergeRetryReport(first, retry) {
   const byId = new Map((first?.capabilities || []).map(row => [String(row.id), row]));
   for (const row of retry?.capabilities || []) {
@@ -62,6 +74,7 @@ function mergeRetryReport(first, retry) {
   const capabilities = [...byId.values()];
   return {
     ...first,
+    ...reportVerdict(capabilities, first.strict === true),
     counts: countsFor(capabilities),
     contracts: contractsFor(capabilities),
     capabilities,
@@ -254,10 +267,9 @@ function mergeFirstPassChunk(previousReport, chunk) {
   const dense = capabilities.filter(Boolean);
   const strict = chunk?.strict === true || previousReport?.strict === true;
   return {
-    ok: strict ? dense.every(row => row?.truth_status !== 'EXISTANT_MAIS_ECHEC_RUNTIME' && row?.truth_status !== 'EXISTANT_NON_TESTE') : true,
+    ...reportVerdict(dense, strict),
     total: Number(chunk?.total || previousReport?.total || dense.length || 0),
     deep: true,
-    strict,
     counts: countsFor(dense),
     contracts: contractsFor(dense),
     capabilities: dense,
@@ -305,19 +317,30 @@ async function finalizePersistentStress({ store, id, finalReport, retryIds = [] 
 
 async function executeRetryPass({ bus, store, job, context = {} }) {
   const id = job.job_id;
-  const retryIds = Array.isArray(job?.summary?.retry_ids)
-    ? job.summary.retry_ids.map(value => String(value)).filter(Boolean)
-    : [];
-  if (!retryIds.length) {
-    return finalizePersistentStress({
-      store,
-      id,
-      finalReport: job.report || { ok: true, total: bus.list().length, deep: true, capabilities: [] },
-      retryIds: [],
-    });
+  const retryIds = job.summary?.retry_ids;
+  const retryStart = job.progress?.done;
+  const rows = job.report?.capabilities;
+  const snapshot = job.summary?.registry_ids;
+  // Reconstruct the retry queue from real receipts. Past successes must stay
+  // in the prefix so they cannot move the cursor or authorize a new target.
+  if (!Array.isArray(rows) || !rows.length || rows.length !== job.report.total ||
+      (job.summary?.strict === true) !== (job.report.strict === true) ||
+      rows.some(row => !row?.id) || new Set(rows.map(row => row.id)).size !== rows.length ||
+      (snapshot && (!Array.isArray(snapshot) || snapshot.length !== rows.length ||
+        rows.some((row, i) => row.id !== snapshot[i]))) ||
+      !Array.isArray(retryIds) || !retryIds.length || retryIds.length !== job.progress.total ||
+      !Number.isInteger(retryStart) || retryStart < 0 || retryStart >= retryIds.length) {
+    throw stressError('CAPABILITY_STRESS_CHECKPOINT_IDENTITY_MISMATCH');
   }
-
-  const retryStart = Math.max(0, Math.min(retryIds.length, Number(job?.progress?.done || 0)));
+  const expected = rows.filter(row => row.retry_attempted || isRetryable(row));
+  if (expected.length !== retryIds.length || expected.some((row, i) =>
+    row.id !== retryIds[i] || (i >= retryStart && (row.retry_attempted || !isRetryable(row))))) {
+    throw stressError('CAPABILITY_STRESS_CHECKPOINT_IDENTITY_MISMATCH');
+  }
+  const live = new Set(bus.list().map(row => row.id));
+  if (retryIds.slice(retryStart).some(target => !live.has(target))) {
+    throw stressError('CAPABILITY_STRESS_REGISTRY_CHANGED');
+  }
   await store.update(id, {
     status: 'RETRYING',
     progress: {
@@ -330,7 +353,7 @@ async function executeRetryPass({ bus, store, job, context = {} }) {
       ...(job.summary || {}),
       phase: 'RETRYING',
       retryable_failures: retryIds.length,
-      retry_ids: retryIds.slice(0, 100),
+      retry_ids: retryIds,
       chunk_start: retryStart,
     },
     error: null,
@@ -369,7 +392,7 @@ async function executeRetryPass({ bus, store, job, context = {} }) {
           ...(job.summary || {}),
           phase: 'RETRYING',
           retryable_failures: retryIds.length,
-          retry_ids: retryIds.slice(0, 100),
+          retry_ids: retryIds,
           chunk_start: retryStart,
           chunk_progress: index,
           last_capability: compactProgressRow(row),
@@ -378,7 +401,7 @@ async function executeRetryPass({ bus, store, job, context = {} }) {
     },
   });
 
-  const merged = mergeRetryReport(job.report || { capabilities: [] }, retry);
+  const merged = mergeRetryReport(job.report, retry);
   if (retry?.range?.complete !== true) {
     return store.update(id, {
       status: 'QUEUED',
@@ -392,7 +415,7 @@ async function executeRetryPass({ bus, store, job, context = {} }) {
         ...(job.summary || {}),
         phase: 'RETRY_QUEUED',
         retryable_failures: retryIds.length,
-        retry_ids: retryIds.slice(0, 100),
+        retry_ids: retryIds,
         next_index: Number(retry?.range?.next_index || retryStart),
       },
       report: merged,
@@ -412,7 +435,7 @@ async function executePersistentStress({ bus, store, job, context = {} }) {
   const id = job.job_id;
   try {
     if (Number(job?.progress?.pass || 1) === 2) {
-      return executeRetryPass({ bus, store, job, context });
+      return await executeRetryPass({ bus, store, job, context });
     }
 
     const previousRows = Array.isArray(job?.report?.capabilities)
@@ -534,12 +557,7 @@ async function executePersistentStress({ bus, store, job, context = {} }) {
       ...mergedFirst,
       partial: false,
     };
-    const retryIds = first.capabilities
-      .filter(row => row?.truth_status === 'EXISTANT_MAIS_ECHEC_RUNTIME')
-      .filter(row => row?.auto_execution_blocked == null)
-      .filter(row => row?.risk === 'LOW')
-      .filter(row => Object.hasOwn(SAFE_SAMPLES, row.id))
-      .map(row => row.id);
+    const retryIds = first.capabilities.filter(isRetryable).map(row => row.id);
 
     if (retryIds.length) {
       return store.update(id, {
@@ -553,7 +571,7 @@ async function executePersistentStress({ bus, store, job, context = {} }) {
         summary: {
           phase: 'RETRY_QUEUED',
           retryable_failures: retryIds.length,
-          retry_ids: retryIds.slice(0, 100),
+          retry_ids: retryIds,
           next_index: 0,
         },
         report: first,

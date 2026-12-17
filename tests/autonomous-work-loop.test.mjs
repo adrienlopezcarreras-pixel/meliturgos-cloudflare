@@ -188,3 +188,59 @@ test('repeated heartbeat invocations complete a long Teacher chain without dupli
     true,
   );
 });
+
+test('owner stop while persisting Teacher approval prevents follow-up work until a fresh local restart', async t => {
+  const { createLocalCheckpointStore } = await import('../scripts/core-local-checkpoint.mjs');
+  const { createLocalWorkRuntime } = await import('../src/work/local-work-runtime.js');
+  const { workMissionReceipt } = await import('../src/work/work-dag.js');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mel-stop-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const jobId = 'local-stop';
+  const disk = () => createLocalCheckpointStore(root, jobId);
+  const channel = new InMemoryTeacherChannel();
+  const request = makeTeacherRequest();
+  await disk().save(createWorkDag({
+    jobId, candidateSha: TEST_CANDIDATE_SHA, nodes: [
+      { id: 'check', kind: 'TEACHER', payload: { request } },
+      { id: 'deliver', kind: 'TASK', depends_on: ['check'] },
+    ],
+  }));
+  await channel.submitReply(teacherReply(request.request_id));
+  let stopped = false;
+  let calls = 0;
+  const make = store => createLocalWorkRuntime({
+    store, teacherChannel: channel, expectedCandidateSha: TEST_CANDIDATE_SHA,
+    assertActive() { if (stopped) throw new Error('OWNER_STOP'); },
+    executors: { TASK: async () => { calls++; return { artifacts: [{ name: 'result.txt' }] }; } },
+  });
+  const guarded = { load: () => disk().load(), async save(dag) {
+    const saved = await disk().save(dag);
+    if (saved.nodes[0].status === 'COMPLETED') stopped = true;
+    return saved;
+  } };
+  await assert.rejects(() => make(guarded).run(), /OWNER_STOP/);
+  assert.equal(calls, 0);
+  assert.equal((await disk().load()).nodes[1].status, 'PENDING');
+  stopped = false;
+  const done = await make(disk()).run();
+  assert.equal((await workMissionReceipt(done)).status, 'COMPLETED');
+  assert.deepEqual(await make(disk()).run(), done);
+  assert.equal(calls, 1);
+  assert.equal(channel.requests.size, 1);
+});
+
+test('owner stop detected inside Teacher reload cannot consume the response', async () => {
+  const { job, store } = await setup('stop-on-reload');
+  const request = makeTeacherRequest();
+  await store.save(createWorkDag({ jobId: job.id, candidateSha: TEST_CANDIDATE_SHA,
+    nodes: [{ id: 'check', kind: 'TEACHER', payload: { request } }] }));
+  let stopped = false;
+  const runner = new WorkDagRunner({ store });
+  await runner.run();
+  const load = store.load.bind(store);
+  store.load = async () => { const row = await load(); stopped = true; return row; };
+  await assert.rejects(() => runner.submitTeacherReply('check', teacherReply(request.request_id), {
+    assertActive: async () => { if (stopped) throw new Error('OWNER_STOP'); },
+  }), /OWNER_STOP/);
+  assert.equal((await load()).nodes[0].status, 'WAITING_TEACHER');
+});

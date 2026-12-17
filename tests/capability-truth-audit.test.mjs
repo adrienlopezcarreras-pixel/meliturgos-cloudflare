@@ -1001,7 +1001,7 @@ test('one-entry corrupted ledger cannot be hidden by dynamic sample selection', 
   assert.equal(report.capabilities[0].auto_execution_blocked,null);
 });
 
-test('strict audit attempts explicit cost-sensitive samples, but refuses missing LOW-read fixtures and high risk', async () => {
+test('strict audit attempts cost-sensitive samples with explicit zero-cost proof, but refuses missing LOW-read fixtures and high risk', async () => {
   const calls = [];
   const records = [
     { id:'web.research', name:'Web', category:'research', provider:'external', risk:'LOW', enabled:true, health:'HEALTHY' },
@@ -1019,7 +1019,7 @@ test('strict audit attempts explicit cost-sensitive samples, but refuses missing
       },
     },
   };
-  const report = await auditRuntimeCapabilities(fake, { deep: true, strict: true, samples: { 'web.research': { query: 'doc' } } });
+  const report = await auditRuntimeCapabilities(fake, { deep: true, strict: true, zeroCostCapabilityIds: ['web.research'], samples: { 'web.research': { query: 'doc' } } });
   assert.deepEqual(calls, ['web.research']);
   assert.equal(report.ok, false);
   assert.equal(report.strict, true);
@@ -1029,4 +1029,57 @@ test('strict audit attempts explicit cost-sensitive samples, but refuses missing
   assert.equal(report.capabilities.find(row => row.id === 'local.diagnostic').truth_status, 'REFUSEE');
   assert.equal(report.capabilities.find(row => row.id === 'local.diagnostic').auto_execution_blocked, 'NO_BOUNDED_SAMPLE');
   assert.equal(report.capabilities.find(row => row.id === 'web.research').execution.code, 'NO_ZERO_COST_PROVIDER_AVAILABLE');
+});
+
+test('a strict audit never supplies evidence of zero cost by itself', async () => {
+  const rows = ['web.research','augmentio.fanout','gmail.messages.read','conversation.list'].map(id => ({
+    id, category:'test', name:id, provider:'external', risk:'LOW', health:'HEALTHY', enabled:true,
+  }));
+  const calls = [];
+  const bus = {
+    list: () => rows,
+    execute: async id => calls.push(id),
+    refreshHealth: async id => { calls.push(id); return { id, health:'HEALTHY' }; },
+  };
+  const samples = Object.fromEntries(rows.map(({ id }) => [id, () => { calls.push(id); return {}; }]));
+  const report = await auditRuntimeCapabilities({ bus }, { samples, deep:true, strict:true });
+  assert.deepEqual(calls, []);
+  for (const row of report.capabilities) {
+    assert.equal(row.tested_now, false);
+    assert.equal(row.auto_execution_blocked, 'UNKNOWN_OR_EXTERNAL_COST');
+  }
+});
+
+test('audit checks indirect costs before refreshing health or building dynamic samples', async () => {
+  const calls = [];
+  const ids = ['self.state', 'conversation.get', 'conversation.messages.list', 'gmail.messages.read',
+    'tasks.tasks.read', 'files.read', 'drive.files.read', 'mail.messages.read'];
+  const records = ids.map(id => ({ id, risk:'LOW', enabled:true, health:'HEALTHY' }));
+  const bus = {
+    list: () => records,
+    refreshHealth: async id => { calls.push('health:' + id); return records.find(r => r.id === id); },
+    execute: async id => { calls.push(id); return id === 'conversation.list' ? [{ id:'known' }] : { ok:true }; },
+  };
+  const denied = await auditRuntimeCapabilities({ bus }, { deep:true, strict:true, zeroCostCapabilityIds:ids });
+  assert.deepEqual(calls, []);
+  assert.ok(denied.capabilities.every(row => row.auto_execution_blocked === 'UNKNOWN_OR_EXTERNAL_COST'));
+  const approved = await auditRuntimeCapabilities({ bus }, {
+    deep:true, strict:true, zeroCostCapabilityIds:['conversation.list', 'code.integrity'],
+  });
+  assert.deepEqual(calls, ['health:conversation.get', 'health:conversation.messages.list',
+    'conversation.list', 'conversation.get', 'conversation.list', 'conversation.messages.list']);
+  assert.equal(approved.capabilities[0].tested_now, false, 'self.state also needs autonomy.status');
+});
+
+test('an explicitly empty target selection cannot silently become the full registry', async () => {
+  const calls = [];
+  const bus = {
+    list: () => [{ id:'echo', risk:'LOW', enabled:true, health:'HEALTHY' }],
+    refreshHealth: async id => calls.push(id),
+    execute: async id => calls.push(id),
+  };
+  const report = await auditRuntimeCapabilities({ bus }, { recordIds:[], deep:true, strict:true });
+  assert.equal(report.total, 0);
+  assert.deepEqual(report.capabilities, []);
+  assert.deepEqual(calls, []);
 });

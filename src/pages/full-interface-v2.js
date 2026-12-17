@@ -3,6 +3,8 @@ import { isReleaseAutonomyPause } from '../evolution/autonomy-control.js';
 import { CHAT_RICH_RENDERER_CSS, CHAT_RICH_RENDERER_SOURCE } from './chat-rich-renderer.js';
 import { MEL_AUTO_RELAUNCH_SOURCE } from './mel-auto-relaunch.js';
 import { MEL_CHAT_STREAM_SOURCE } from './mel-chat-stream.js';
+import { CHAT_COMPUTE_CHOICE, CHAT_COMPUTE_SOURCE } from './chat-compute-choice.js';
+import { CHAT_SESSION_SOURCE } from './chat-session.js';
 import { MEL_PAGE_NAME_SHIM } from './page-name-shim.js';
 import { MEL_CHAT_TRACE_SOURCE } from './mel-chat-trace.js';
 import { LOCAL_PHOTO_PREVIEW_SOURCE } from './local-photo-preview.js';
@@ -73,11 +75,82 @@ ${CHAT_RICH_RENDERER_CSS}
 .professor-objective-panel .objective-add input{min-width:0;flex:1;background:rgba(3,9,18,.72);color:var(--text);border:1px solid var(--line);border-radius:9px;padding:9px}
 .professor-objective-panel .objective-add button{border:1px solid var(--blue);border-radius:9px;background:#1d4ed8;color:#fff;font-weight:700;cursor:pointer;padding:8px 12px}
 @media(max-width:520px){.professor-objective-panel .objective-add{flex-wrap:wrap}.professor-objective-panel .objective-add button{min-height:40px}}
+/* Leave the input and both side panels reachable on one, shared chat surface. */
+#chatForm{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px}
+#chatForm #chatInput{grid-column:1/3;min-width:0;width:100%;font-size:1rem}
+#chatForm #chatAttach{grid-area:2/1}
+#chatForm #chatSend{grid-area:1/3;min-width:92px}
+#chatForm #chatSendAfter{grid-area:2/2}
+#chatForm #chatInterrupt{grid-area:2/3}
+#chatForm #melCodeContinue{grid-area:3/1}
+#chatForm #melCodeAutoLabel{grid-area:3/2/4/4;align-self:center}
+#chatForm button,#chatForm label{min-width:0;min-height:42px;padding:8px 11px;white-space:normal;overflow-wrap:anywhere}
+#chatForm #chatSend{background:linear-gradient(135deg,#2563eb,#1d4ed8);font-weight:700}
+#chatForm :focus-visible,#nav :focus-visible{outline:2px solid #93c5fd;outline-offset:2px}
+#chatForm [hidden]{display:none!important}
+#chatlog,.objective-content,.mel-code-live-events{overflow-wrap:anywhere}
+#chatForm,#chatlog,#chatStatus,#chatSend{scroll-margin-bottom:calc(118px + env(safe-area-inset-bottom))}
+@media(min-width:1201px){
+  .main:has([data-panel="chat"].active){padding-right:392px}
+  .main:has([data-panel="chat"].active) .top{flex-wrap:wrap;gap:12px}
+  #melCodeLivePanel{top:26px}
+  #objectivePanel,#objectiveShow{top:214px}
+  [data-panel="chat"] #chatlog{height:clamp(200px,calc(100dvh - 452px),680px)}
+}
+@media(max-width:1200px){
+  #objectivePanel,#objectiveShow,#melCodeLivePanel{
+    position:relative!important;inset:auto!important;z-index:auto;width:100%!important;
+    min-width:0!important;max-width:none;min-height:0;resize:none;margin:12px 0 0;
+    height:auto!important;max-height:46dvh;box-shadow:none
+  }
+  #melCodeLiveDrag,#objectiveDrag{cursor:default;touch-action:pan-y;flex-wrap:wrap}
+  #objectiveDrag h2{margin:0}
+  #melCodeLiveDrag button,#objectiveDrag button{min-height:36px}
+  .main .advanced-controls[open] .canonical-autonomy-controls{display:flex!important}
+  .main .advanced-controls[open]{width:100%;grid-column:1/-1}
+  .main .advanced-controls[open] .canonical-autonomy-controls>*{min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+  .main:has([data-panel="chat"].active) .top{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px;margin-bottom:10px}
+  .main:has([data-panel="chat"].active) .top h1{font-size:1.42rem;margin:0}
+  .top .status-stack{grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;width:100%}
+  .top .status-stack .pill{min-width:0;white-space:normal;overflow-wrap:anywhere;padding:6px;font-size:.76rem}
+  .top #melFullMax{min-height:40px;width:100%}
+  .top #max2LaunchFeedback:empty{display:none}
+  .top #max2LaunchFeedback:not(:empty){grid-column:1/-1;overflow-wrap:anywhere}
+  .main:has([data-panel="chat"].active) .top .advanced-controls:not([open]){grid-column:2;grid-row:1;margin:0}
+  .top .advanced-controls summary{padding:8px;font-size:.92rem}
+  [data-panel="chat"] #chatlog{height:clamp(120px,calc(100dvh - 572px),460px);min-height:110px}
+  #chatForm{display:grid!important;grid-template-columns:auto minmax(0,1fr) auto!important}
+  .sidebar .nav .nav-entry{min-width:0!important;max-width:100%;white-space:normal;overflow-wrap:anywhere;line-height:1.15}
+  #mobileMoreMenu:not([hidden]){max-height:68dvh;overflow-y:auto;overscroll-behavior:contain}
+}
+@media(max-width:680px){
+  .sidebar #nav{display:grid!important;grid-template-columns:minmax(0,1.23fr) minmax(0,.82fr) minmax(0,1.15fr) minmax(0,1fr);gap:3px!important;overflow:visible!important}
+  .sidebar #nav .nav-entry{font-size:.73rem!important;min-height:42px;padding:4px 1px!important;gap:1px}
+  .sidebar #nav .ico{font-size:.85rem;line-height:1}
+  #mobileMoreNav{grid-column:span 2}
+  #mobileMoreMenu:not([hidden]){bottom:calc(112px + env(safe-area-inset-bottom));max-height:calc(100dvh - 130px - env(safe-area-inset-bottom))}
+  .shell .main{padding:10px 10px calc(135px + env(safe-area-inset-bottom))!important}
+  .main:has([data-panel="chat"].active) .top #melFullMax{grid-column:1/-1}
+  #melCodeChatLayout .card.wide{padding:10px}
+  [data-panel="chat"] .chat-resize-hint{display:none}
+  [data-panel="chat"] #chatlog{height:clamp(110px,calc(100dvh - 610px),250px)}
+  [data-panel="chat"] .actions[role="group"]{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:6px}
+  [data-panel="chat"] .actions[role="group"]>*{min-width:0;min-height:38px;justify-content:center;align-items:center;font-size:.82rem;padding:6px 3px;white-space:normal;overflow-wrap:anywhere}
+  #chatForm{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:6px}
+  #chatForm #chatInput{grid-area:1/1/2/-1}
+  #chatForm #chatAttach{grid-area:2/1}
+  #chatForm #chatSend{grid-area:2/2}
+  #chatForm #chatSendAfter{grid-area:3/1}
+  #chatForm #chatInterrupt{grid-area:3/2}
+  #chatForm #melCodeContinue{grid-area:4/1}
+  #chatForm #melCodeAutoLabel{grid-area:4/2}
+  #chatForm button,#chatForm label{font-size:.85rem;padding:7px 4px;width:100%}
+}
 ${WORKSHOP_MODE_SWITCH_CSS}
-</style></head><body><div class="shell"><aside class="sidebar"><div class="brand"><details class="mel-mode-switch"><summary id="melModeSwitcher" aria-label="Changer de mode MEL"><img src="/assets/avatars/mel-full.webp" alt=""><span><strong>Mode complet</strong><small>Centre de contrôle</small></span><span class="mel-mode-chevron" aria-hidden="true">⌄</span></summary><div class="mel-mode-menu" aria-label="Modes MEL"><a href="/">Mode normal</a><a href="/professor?mode=workshop">Mode Workshop</a></div></details></div><nav class="nav" id="nav"><button class="nav-entry" data-view="overview" type="button"><span class="ico">⌂</span>Vue d’ensemble</button><button class="nav-entry" data-view="chat" type="button"><span class="ico">◌</span>Conversation</button><a class="nav-entry" href="/revenus"><span class="ico">¤</span>Travail<span class="nav-hint">MEL WORK</span></a><a class="nav-entry" href="/test/contingence"><span class="ico">↯</span>Contingence</a><button class="nav-entry" data-view="lora" type="button"><span class="ico">◈</span>Entraînement</button><button class="nav-entry" data-view="computer" type="button"><span class="ico">▤</span>Ordinateur</button><button class="nav-entry" data-view="terminal" type="button"><span class="ico">▥</span>MINI & téléphone</button><button class="nav-entry" data-view="memory" type="button"><span class="ico">◎</span>Mémoire</button><button id="mobileMoreNav" class="nav-entry mobile-more-nav" aria-expanded="false" type="button"><span class="ico">•••</span>Plus</button></nav><div id="mobileMoreMenu" class="mobile-more-menu" hidden aria-label="Autres pages"><a class="nav-link mobile-mode-link" href="/">Mode normal</a><a class="nav-link mobile-mode-link" href="/professor?mode=workshop">Mode Workshop</a><button data-view="multi" data-jump="multi" data-open-mode="meeting" type="button">Réunion des modèles</button><button data-view="multi" data-jump="multi" data-open-mode="development" type="button">Développement</button><button data-view="connections" data-jump="connections" type="button">Connexions</button><button data-view="skills" data-jump="skills" type="button">Compétences</button><button data-view="diagnostics" data-jump="diagnostics" type="button">Diagnostic</button><button data-view="roadmap" data-jump="roadmap" type="button">Feuille de route</button><button data-view="lora" data-jump="lora" type="button">Entraînement</button></div><a class="home" href="/">Retour à l’accueil</a></aside><main class="main"><header class="top"><div><h1 id="viewTitle">Vue d’ensemble</h1><p id="viewSubtitle">État réel des briques principales.</p></div><div class="status-stack"><div class="pill"><span id="globalDot" class="dot"></span><span id="globalState" role="status" aria-live="polite">Vérification…</span></div><button id="pcMode" type="button" class="pill pc-mode" aria-pressed="false" title="Le codeur du PC n’est pas prêt."><span id="pcModeDot" class="dot bad"></span><span id="pcModeLabel">Mode PC : rouge</span></button></div><button id="melFullMax" class="primary" type="button" disabled title="Lecture authentifiée de MAX2 en attente.">Lancer MAX2</button><span id="max2LaunchFeedback" role="status" aria-live="polite"></span><details class="advanced-controls"><summary>Avancé</summary><div class="canonical-autonomy-controls" aria-label="Pilotage de MEL"><span id="neuronBudget" role="status" class="tag" style="align-self:center" title="Quota des IA cloud Workers AI uniquement, distinct du moteur local">IA cloud : …</span><button id="neuronAddDay" type="button" hidden title="Autorise un jour supplémentaire de neurones cloud, valable 7 jours ; inutile pour le moteur local">+1 jour cloud</button><button id="melFullCycle" class="primary" type="button">▶ Démarrer cycle MEL</button><a class="button canonical-watch-link" href="/veille">Veille des capacités</a><button id="melFullStop" type="button">Mettre MEL en pause</button><button id="melFullActivity" type="button">Activité</button><button id="melFullMax2Mandate" type="button">Mandat local Teacher MAX2</button><span id="melFullFeedback" role="status" aria-live="polite"></span></div></details></header><aside id="desktopActivityPanel" class="autonomy-activity-panel" hidden aria-label="Activité réelle de MEL"><div class="autonomy-activity-head"><strong>Activité réelle de MEL</strong><button id="melClearActivity" type="button">Vider la liste</button><button id="desktopActivityClose" aria-label="Fermer le panneau d’activité" type="button">×</button></div><div id="desktopActivityBody" class="autonomy-activity-body" role="status" aria-live="polite">Chargement…</div></aside>
+</style></head><body><div class="shell"><aside class="sidebar"><div class="brand"><details class="mel-mode-switch"><summary id="melModeSwitcher" aria-label="Changer de mode MEL"><img src="/assets/avatars/mel-full.webp" alt=""><span><strong>Mode complet</strong><small>Centre de contrôle</small></span><span class="mel-mode-chevron" aria-hidden="true">⌄</span></summary><div class="mel-mode-menu" aria-label="Modes MEL"><a href="/">Mode normal</a><a href="/professor?mode=workshop">Mode Workshop</a></div></details></div><nav class="nav" id="nav"><button class="nav-entry" data-view="overview" type="button"><span class="ico">⌂</span>Vue d’ensemble</button><button class="nav-entry" data-view="chat" type="button"><span class="ico">◌</span>Conversation</button><a class="nav-entry" href="/revenus"><span class="ico">¤</span>Travail<span class="nav-hint">MEL WORK</span></a><a class="nav-entry" href="/test/contingence"><span class="ico">↯</span>Contingence</a><button class="nav-entry" data-view="lora" type="button"><span class="ico">◈</span>Entraînement</button><button class="nav-entry" data-view="computer" type="button"><span class="ico">▤</span>Ordinateur</button><button class="nav-entry" data-view="terminal" type="button"><span class="ico">▥</span>MINI & téléphone</button><button class="nav-entry" data-view="memory" type="button"><span class="ico">◎</span>Mémoire</button><button id="mobileMoreNav" class="nav-entry mobile-more-nav" aria-expanded="false" aria-controls="mobileMoreMenu" type="button"><span class="ico">•••</span>Plus</button></nav><div id="mobileMoreMenu" class="mobile-more-menu" hidden aria-label="Autres pages"><a class="nav-link mobile-mode-link" href="/">Mode normal</a><a class="nav-link mobile-mode-link" href="/professor?mode=workshop">Mode Workshop</a><button data-view="multi" data-jump="multi" data-open-mode="meeting" type="button">Réunion des modèles</button><button data-view="multi" data-jump="multi" data-open-mode="development" type="button">Développement</button><button data-view="connections" data-jump="connections" type="button">Connexions</button><button data-view="skills" data-jump="skills" type="button">Compétences</button><button data-view="diagnostics" data-jump="diagnostics" type="button">Diagnostic</button><button data-view="roadmap" data-jump="roadmap" type="button">Feuille de route</button><button data-view="lora" data-jump="lora" type="button">Entraînement</button></div><a class="home" href="/">Retour à l’accueil</a></aside><main class="main"><header class="top"><div><h1 id="viewTitle">Vue d’ensemble</h1><p id="viewSubtitle">État réel des briques principales.</p></div><div class="status-stack"><div class="pill"><span id="globalDot" class="dot"></span><span id="globalState" role="status" aria-live="polite">Vérification…</span></div><button id="pcMode" type="button" class="pill pc-mode" aria-pressed="false" title="Le codeur du PC n’est pas prêt."><span id="pcModeDot" class="dot bad"></span><span id="pcModeLabel">Mode PC : rouge</span></button></div><button id="melFullMax" class="primary" type="button" disabled title="Lecture authentifiée de MAX2 en attente.">Lancer MAX2</button><span id="max2LaunchFeedback" role="status" aria-live="polite"></span><details class="advanced-controls"><summary>Avancé</summary><div class="canonical-autonomy-controls" aria-label="Pilotage de MEL"><span id="neuronBudget" role="status" class="tag" style="align-self:center" title="Quota des IA cloud Workers AI uniquement, distinct du moteur local">IA cloud : …</span><button id="neuronAddDay" type="button" hidden title="Autorise un jour supplémentaire de neurones cloud, valable 7 jours ; inutile pour le moteur local">+1 jour cloud</button><button id="melFullCycle" class="primary" type="button">▶ Démarrer cycle MEL</button><a class="button canonical-watch-link" href="/veille">Veille des capacités</a><button id="melFullStop" type="button">Mettre MEL en pause</button><button id="melFullActivity" type="button">Activité</button><button id="melFullMax2Mandate" type="button">Mandat local Teacher MAX2</button><span id="melFullFeedback" role="status" aria-live="polite"></span></div></details></header><aside id="desktopActivityPanel" class="autonomy-activity-panel" hidden aria-label="Activité réelle de MEL"><div class="autonomy-activity-head"><strong>Activité réelle de MEL</strong><button id="melClearActivity" type="button">Vider la liste</button><button id="desktopActivityClose" aria-label="Fermer le panneau d’activité" type="button">×</button></div><div id="desktopActivityBody" class="autonomy-activity-body" role="status" aria-live="polite">Chargement…</div></aside>
 ${MAX2_MANDATE_MARKUP}
 <section class="view active" data-panel="overview"><div class="mobile-home-controls" aria-label="Commandes rapides MEL"><button id="mobilePauseAutonomy" type="button">Mettre MEL en pause</button><button id="mobileStartCycle" class="primary mobile-cycle" type="button">▶ Démarrer cycle MEL</button><button id="mobileActivityAutonomy" type="button">Activité</button><button id="mobileClearActivity" type="button">Vider la liste</button><a class="button mobile-watch-link" href="/veille">Veille des capacités</a><div id="mobileAutonomyFeedback" class="mobile-home-feedback" role="status" aria-live="polite">Commandes MEL prêtes.</div><div id="mobileActivityPanel" class="mobile-activity-panel" hidden role="status" aria-live="polite"></div></div><div class="grid"><article class="card wide hero"><img src="/assets/avatars/mel-full.webp" alt="MEL"><div><div class="learning-summary-row" style="display:flex;align-items:flex-start;justify-content:space-between;gap:18px;flex-wrap:wrap"><h2 style="margin:6px 0 0">Système personnel</h2><div id="learningMeter" style="min-width:320px;max-width:440px"><span id="learningChip" role="button" tabindex="0" aria-expanded="false" title="Cliquer pour afficher les détails" style="display:flex;cursor:pointer;user-select:none;padding:13px 16px;border:1px solid rgba(125,211,252,.30);border-radius:999px;background:linear-gradient(120deg,rgba(34,211,238,.18),rgba(59,130,246,.14),rgba(167,139,250,.18));box-shadow:inset 0 1px 0 rgba(255,255,255,.15),0 10px 30px rgba(37,99,235,.17);transition:transform .18s ease,box-shadow .18s ease"><span style="display:flex;flex-direction:column;min-width:0;flex:1"><span style="display:flex;align-items:baseline;gap:10px;white-space:nowrap"><strong style="font-size:1.28rem;line-height:1.1">Niv. <span id="learnLevel">—</span></strong><span id="learnRank" style="font-size:.94rem;color:#bae6fd;font-weight:600">mesure…</span><span id="learnXp" style="margin-left:auto;font-size:1.02rem;font-weight:800;color:#e0f2fe">— XP</span><span id="learnArrow" style="font-size:1rem;color:#c4b5fd">⌄</span></span><span style="display:block;height:8px;margin-top:8px;border-radius:999px;background:rgba(255,255,255,.09);overflow:hidden"><span id="learnBar" style="display:block;height:100%;width:0%;border-radius:999px;background:linear-gradient(90deg,#22d3ee,#60a5fa 55%,#a78bfa);box-shadow:0 0 14px rgba(34,211,238,.55);transition:width .35s ease"></span></span><span id="learnMeta" style="margin-top:6px;font-size:.84rem;line-height:1.2;color:#dbeafe;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">apprentissage réel · roadmap exclue</span></span></span><div id="learningDetails" style="display:none;margin-top:10px;padding:15px 17px;border:1px solid rgba(125,211,252,.18);border-radius:18px;background:linear-gradient(145deg,rgba(7,18,34,.88),rgba(27,30,54,.78));box-shadow:inset 0 1px 0 rgba(255,255,255,.08),0 16px 38px rgba(0,0,0,.20);font-size:.98rem;line-height:1.35"><div style="display:grid;grid-template-columns:1fr auto;gap:10px 16px"><span style="color:#b6c2d2">XP avant niveau suivant</span><strong id="learnNext">—</strong><span style="color:#b6c2d2">Corrections</span><strong id="learnCorrections">—</strong><span style="color:#b6c2d2">Prêtes entraînement</span><strong id="learnTraining">—</strong><span style="color:#b6c2d2">Benchmark</span><strong id="learnBenchmark">—</strong><span style="color:#b6c2d2">Essais réglages</span><strong id="learnTrials">—</strong><span style="color:#b6c2d2">Erreurs répétées</span><strong id="learnErrors">—</strong><span style="color:#b6c2d2">Poids runtime</span><strong id="learnWeights">—</strong></div><div style="margin-top:12px;color:#7dd3fc;font-size:.84rem;line-height:1.3">Mesure d’apprentissage uniquement — la feuille de route ne donne aucun XP.</div><div class="learning-actions"><button id="melRunBenchmark" type="button">Lancer benchmark</button><button id="melPrepareLora" type="button">Préparer LoRA</button><span id="melLearningActionState" class="muted" role="status" aria-live="polite">Actions opérateur prêtes.</span></div></div></div></div><p class="muted">Conversation, mémoire, code, outils, multi-IA, Work et évolution réunis dans un même centre de contrôle.</p><div class="actions"><button class="primary" data-jump="chat" type="button">Parler à MEL</button><button data-jump="roadmap" type="button">Voir la feuille de route</button><button data-jump="diagnostics" type="button">Tester le système</button></div></div></article><article class="card third"><h2>Compétences</h2><div class="metric"><span id="capCount">—</span> <small>enregistrées</small></div><p class="muted" id="capSummary">Chargement…</p></article><article class="card third"><h2>Feuille de route</h2><div class="metric"><span id="roadPercent">—</span><small>% terminé</small></div><div class="progress"><span id="roadBar" style="width:0%"></span></div></article><article class="card third"><h2>Accès au code</h2><div class="metric" id="codeMetric">—</div><p class="muted" id="codeSummary">Test non lancé.</p></article><article class="card wide"><div class="skill-head"><div><h2>Boucle MEL</h2><p class="muted" style="margin:6px 0 0">Avance automatiquement sur la roadmap canonique, uniquement sur la candidate.</p></div><span class="tag warn" id="autonomyBadge">Vérification…</span></div><div class="status-row"><span>Mode</span><strong id="autonomyMode">—</strong></div><div class="status-row"><span>Progression MAX</span><strong id="autonomyProgress">—</strong></div><div class="status-row"><span>Jobs créés / terminés / bloqués</span><strong id="autonomyCounters">—</strong></div><div class="status-row"><span>Prochaine étape</span><span id="autonomyNext" class="muted">—</span></div><div class="footer-note" id="autonomyNote">La production reste verrouillée et nécessite une validation humaine.</div></article><article class="card wide"><h2>Santé du système</h2><div id="healthRows"><div class="status-row"><span>Chargement</span><span class="muted">…</span></div></div></article></div></section>
-<section class="view" data-panel="chat"><div class="section-title"><h2>Conversation</h2><p>Le chat utilise mes capacités réelles quand ta demande les nécessite.</p></div><div id="ownerRequests" class="card wide" hidden style="border:1px solid rgba(250,204,21,.45);margin-bottom:12px"></div><div class="cap-help" id="chatCapabilityHelp"><div class="cap-help-head"><div><strong>Ce que je sais faire</strong><div class="cap-help-intro">Cette fiche vient directement de mon CapabilityBus : elle décrit mes capacités enregistrées, pas une promesse théorique.</div><div class="cap-help-summary" id="chatCapSummary">Lecture de mes capacités…</div></div><button id="chatCapRefresh" type="button">Actualiser</button></div><div class="cap-help-groups" id="chatCapGroups"></div><details><summary>Voir toutes mes capacités</summary><div class="cap-help-list" id="chatCapList">Chargement…</div></details></div><div id="melCodeChatLayout" class="mel-code-chat-layout is-code"><div class="mel-code-main"><article class="card wide"><div class="chatlog" id="chatlog"><div class="msg mel">Prête.</div></div><small class="chat-resize-hint">↘ Glisse le coin inférieur droit pour agrandir ou réduire le chat.</small><div class="actions" role="group" aria-label="Rôle du chat MEL" style="margin:8px 0"><button id="newCleanChat" class="ghost" type="button">Nouvelle conversation</button><button id="resumeLatestChat" class="ghost" type="button">Reprendre</button><button id="melRoleAssistant" type="button" class="ghost" aria-pressed="false">Conversation</button><button id="melRoleCode" type="button" class="primary" aria-pressed="true">Code</button><button id="chatLoraMode" type="button" class="ghost" value="automatic" aria-pressed="false">UNCENSORED</button></div><form class="composer" id="chatForm"><input id="chatInput" aria-label="Message à MEL" type="text" maxlength="100000" autocomplete="off" enterkeyhint="send" placeholder="Écris, colle du texte ou Ctrl+V une image/un document…"><input id="chatFileInput" type="file" multiple hidden aria-label="Joindre des fichiers au chat"><button id="chatAttach" class="ghost" type="button">Joindre</button><button class="primary" id="chatSend" type="submit">Envoyer</button><button class="ghost" id="chatSendAfter" type="button" disabled title="Mettre le message en attente jusqu’à la fin de la réponse">Envoyer quand terminé</button><button id="melCodeContinue" class="ghost" type="button">Continuer</button><label class="mel-code-autocheck" id="melCodeAutoLabel"><input id="melCodeAutoContinue" type="checkbox"> Auto-continuer</label><button id="chatInterrupt" class="ghost" type="button" title="Interrompt seulement la réponse du chat en cours ; les cycles de MEL continuent">Interrompre</button></form><div class="muted" id="chatPendingCount" role="status" aria-live="polite"></div><div id="chatAttachments" class="actions" aria-live="polite"></div><div class="muted" id="chatStatus" role="status" aria-live="polite" style="margin-top:8px"></div></article><aside id="objectivePanel" class="professor-objective-panel" aria-label="Objectif flottant de MEL Professeur">
+<section class="view" data-panel="chat"><div class="section-title"><h2>Conversation</h2><p>Le chat utilise mes capacités réelles quand ta demande les nécessite.</p></div><div id="ownerRequests" class="card wide" hidden style="border:1px solid rgba(250,204,21,.45);margin-bottom:12px"></div><div class="cap-help" id="chatCapabilityHelp"><div class="cap-help-head"><div><strong>Ce que je sais faire</strong><div class="cap-help-intro">Cette fiche vient directement de mon CapabilityBus : elle décrit mes capacités enregistrées, pas une promesse théorique.</div><div class="cap-help-summary" id="chatCapSummary">Lecture de mes capacités…</div></div><button id="chatCapRefresh" type="button">Actualiser</button></div><div class="cap-help-groups" id="chatCapGroups"></div><details><summary>Voir toutes mes capacités</summary><div class="cap-help-list" id="chatCapList">Chargement…</div></details></div><div id="melCodeChatLayout" class="mel-code-chat-layout is-code"><div class="mel-code-main"><article class="card wide"><div class="chatlog" id="chatlog"><div class="msg mel">Prête.</div></div><small class="chat-resize-hint">↘ Glisse le coin inférieur droit pour agrandir ou réduire le chat.</small><div class="actions" role="group" aria-label="Rôle du chat MEL" style="margin:8px 0"><button id="newCleanChat" class="ghost" type="button">Nouvelle conversation</button><button id="resumeLatestChat" class="ghost" type="button">Reprendre</button><button id="melRoleAssistant" type="button" class="ghost" aria-pressed="false">Conversation</button><button id="melRoleCode" type="button" class="primary" aria-pressed="true">Code</button><button id="chatLoraMode" type="button" class="ghost" value="automatic" aria-pressed="false">UNCENSORED</button>${CHAT_COMPUTE_CHOICE}</div><form class="composer" id="chatForm"><input id="chatInput" aria-label="Message à MEL" type="text" maxlength="100000" autocomplete="off" enterkeyhint="send" placeholder="Écris, colle du texte ou Ctrl+V une image/un document…"><input id="chatFileInput" type="file" multiple hidden aria-label="Joindre des fichiers au chat"><button id="chatAttach" class="ghost" type="button">Joindre</button><button class="primary" id="chatSend" type="submit">Envoyer</button><button class="ghost" id="chatSendAfter" type="button" disabled title="Mettre le message en attente jusqu’à la fin de la réponse">Envoyer quand terminé</button><button id="melCodeContinue" class="ghost" type="button">Continuer</button><label class="mel-code-autocheck" id="melCodeAutoLabel"><input id="melCodeAutoContinue" type="checkbox"> Auto-continuer</label><button id="chatInterrupt" class="ghost" type="button" title="Interrompt seulement la réponse du chat en cours ; les cycles de MEL continuent">Interrompre</button></form><div class="muted" id="chatPendingCount" role="status" aria-live="polite"></div><div id="chatAttachments" class="actions" aria-live="polite"></div><div class="muted" id="chatStatus" role="status" aria-live="polite" style="margin-top:8px"></div></article><aside id="objectivePanel" class="professor-objective-panel" aria-label="Objectif flottant de MEL Professeur">
 <div id="objectiveDrag" class="objective-drag" tabindex="0" role="toolbar" aria-label="Déplacer Objectif en cours avec les flèches"><h2>Objectif en cours</h2><span class="objective-controls"><button id="objectiveCollapse" type="button" class="ghost" aria-expanded="true" aria-controls="objectiveContent">Réduire</button><button id="objectiveHide" type="button" class="ghost" aria-label="Masquer l’objectif">Fermer</button></span></div>
 <div id="objectiveContent" class="objective-content">
 <p id="objectiveTitle" class="objective-title">Donne un objectif dans le chat Professeur. La liste s'ouvre ici.</p>
@@ -108,12 +181,17 @@ function setLoraLink(selector,url){const link=document.querySelector(selector);i
 // The training glance copies the detailed badges after each load: one source.
 // The Qwen3 badge reads its real GitHub/Kaggle launches instead of a static text.
 async function syncQwenTrainingState(){const el=document.getElementById('qwenTrainingState');if(!el)return;
- try{const data=await jfetch('/api/learning/lora/qwen-gpu/status');const run=data?.runs?.[0];
+ el.className='tag warn';
+ try{const data=await jfetch('/api/learning/lora/qwen-gpu/status');
+  if(data?.ok!==true||data.track!=='qwen3'||data.mode!=='gpu'||!Array.isArray(data.runs))throw Error('INVALID_STATUS');
+  const run=data.runs[0];
   if(!run){el.textContent='Non lancé';return;}
   const when=new Date(run.created_at).toLocaleString('fr-FR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
   el.textContent=run.status!=='completed'?'Envoi vers Kaggle en cours ('+when+')':run.conclusion==='success'?'Envoyé sur Kaggle le '+when+' · résultat GPU à vérifier':'Dernier envoi échoué ('+when+')';
   el.className='tag '+(run.conclusion==='success'?'good':'warn');
- }catch{el.textContent='État Qwen3 indisponible';}}
+ }catch(e){el.textContent=e?.message==='GITHUB_DISPATCH_TOKEN_NOT_CONFIGURED'
+   ?'Suivi Qwen3 indisponible, accès GitHub non configuré sur le serveur.'
+   :'État Qwen3 indisponible';}}
 function syncTrainingGlance(){qsa('#trainingGlance [data-mirror]').forEach(el=>{const src=document.getElementById(el.dataset.mirror);if(src)el.textContent=src.textContent.trim()||'…';});}
 const titles={overview:['Vue d’ensemble','Ce qui fonctionne maintenant.'],chat:['Conversation','Parler avec MEL.'],skills:['Compétences','Ce que MEL sait faire. Un voyant vert ne prouve pas que l’action a été faite.'],roadmap:['Feuille de route','Ce qui est terminé, en cours, et encore à faire.'],multi:['IA & Développement','Réunion multi-IA et travaux persistants dans une seule surface.'],memory:['Mémoire','Ce que MEL retient, et comment l’emporter ailleurs.'],computer:['Ordinateur','L’écran et les actions autorisées sur cet ordinateur.'],terminal:['MINI & téléphone','Le boîtier MEL et le téléphone.'],lora:['Entraînement','Le style de MEL, entraîné sans payer de carte graphique.'],connections:['Connexions','Le mail, l’agenda et les fichiers que MEL peut lire.'],diagnostics:['Diagnostic','Vérifier les pièces essentielles avant une mise à jour.']};
 const legacyPanelAliases={work:{panel:'multi',mode:'development'}};
@@ -171,7 +249,7 @@ async function fetchJsonWithTimeout(url,opts={},timeoutMs=45000,onResponse=null)
     const r=await rawFetch(url,{...opts,signal:controller.signal}),t=await r.text();let d;
     try{d=t?JSON.parse(t):{}}catch{throw Error('Réponse serveur invalide')}
     if(onResponse){try{onResponse({status:r.status,data:d});}catch{ /* Rendering cannot undo an API acknowledgement. */ }}
-    if(!r.ok)throw Error(apiErrorMessage(d,r.status));
+    if(!r.ok&&!(url==='/api/chat'&&melIsFailedCapabilityReceipt(d,r.status)))throw Error(apiErrorMessage(d,r.status));
     return d;
   }catch(e){
     if(e?.name==='AbortError')throw Error('Réponse serveur trop lente');
@@ -323,7 +401,7 @@ async function setUnifiedMode(mode){
   qsa('#nav button[data-view]').forEach(b=>b.classList.toggle('active',b.dataset.view===normalized));
   qsa('#mobileMoreMenu [data-open-mode]').forEach(b=>b.classList.toggle('active',b.dataset.openMode===normalized));
   const modeTabs=qsa('#melUnifiedTabs [data-mode]');
-  modeTabs.forEach(x=>{const active=x.dataset.mode===normalized;x.classList.toggle('active',active);x.setAttribute('aria-selected',String(active));});
+  modeTabs.forEach(x=>{const active=x.dataset.mode===normalized;x.classList.toggle('active',active);x.setAttribute('aria-selected',String(active));x.tabIndex=active?0:-1;});
   const meeting=qs('[data-mode-panel="meeting"]'),dev=qs('[data-mode-panel="development"]');
   if(meeting)meeting.hidden=development;if(dev)dev.hidden=!development;
   if(development){await loadWork().catch(()=>{});panelLoadedAt.set('multi:development',Date.now());}
@@ -338,7 +416,9 @@ function show(name){
   qs('#viewTitle').textContent=titles[target][0];
   qs('#viewSubtitle').textContent=titles[target][1];
   const menu=qs('#mobileMoreMenu'),more=qs('#mobileMoreNav');
+  const fromMore=menu?.contains(document.activeElement);
   if(menu)menu.hidden=true;if(more)more.setAttribute('aria-expanded','false');
+  if(fromMore)more?.focus({preventScroll:true});
   loadPanel(target).catch(()=>{});
   if(alias?.mode)setUnifiedMode(alias.mode).catch(()=>{});
 }
@@ -361,10 +441,44 @@ modeTabs.forEach((tab,index)=>{
   });
 });
 const mobileMoreNav=qs('#mobileMoreNav');if(mobileMoreNav)mobileMoreNav.onclick=()=>{const menu=qs('#mobileMoreMenu');if(!menu)return;menu.hidden=!menu.hidden;mobileMoreNav.setAttribute('aria-expanded',String(!menu.hidden));};
+// Keep one Overview control and its existing keyboard/click bindings.
+function bindOverviewNavigation(doc, narrow){
+  const nav=doc.getElementById('nav'),menu=doc.getElementById('mobileMoreMenu');
+  const overview=nav?.querySelector('button[data-view="overview"]');
+  if(!menu||!overview||!narrow)return;
+  function placeOverview(){
+    overview.classList.toggle('more-overview',narrow.matches);
+    if(narrow.matches){
+      overview.dataset.jump='overview';
+      menu.prepend(overview);
+    }else{
+      delete overview.dataset.jump;
+      nav.prepend(overview);
+    }
+  }
+  placeOverview();
+  narrow.addEventListener?.('change',placeOverview);
+}
+bindOverviewNavigation(document,window.matchMedia?.('(max-width:1200px)'));
+qs('#mobileMoreMenu')?.addEventListener('keydown',event=>{
+  if(event.key!=='Escape')return;
+  event.preventDefault();
+  event.currentTarget.hidden=true;
+  mobileMoreNav?.setAttribute('aria-expanded','false');
+  mobileMoreNav?.focus({preventScroll:true});
+});
 function stableId(key){try{let v=localStorage.getItem(key);if(!v){v=crypto.randomUUID();localStorage.setItem(key,v)}return v}catch{return crypto.randomUUID()}}
-let conversationId=stableId('mel.conversation');const deviceId=stableId('mel.device');
+${CHAT_SESSION_SOURCE}
+const initialConversation=melTabConversation();
+let conversationId=initialConversation.id;
+const deviceId=stableId('mel.device');
+let chatViewVersion=0;
 function addMsg(role,text,metadata={}){const d=document.createElement('div');d.className='msg '+(role==='user'?'user':'mel');if(role==='mel'&&typeof melRenderRichText==='function')melRenderRichText(d,String(text??''),metadata);else d.textContent=String(text??'');qs('#chatlog').appendChild(d);qs('#chatlog').scrollTop=qs('#chatlog').scrollHeight;return d}
-function renderChatApproval(approval,originalText,source='text'){if(!approval||!approval.capability||!approval.input)return;const host=document.createElement('div');host.className='actions chat-approval';host.setAttribute('role','group');host.setAttribute('aria-label','Confirmation requise');const info=document.createElement('span');info.className='muted';info.textContent='Action protégée : '+String(approval.capability);host.appendChild(info);const confirmBtn=document.createElement('button');confirmBtn.type='button';confirmBtn.className='primary';confirmBtn.textContent='Confirmer';const cancelBtn=document.createElement('button');cancelBtn.type='button';cancelBtn.className='ghost';cancelBtn.textContent='Annuler';const freeze=()=>{confirmBtn.disabled=true;cancelBtn.disabled=true};cancelBtn.onclick=()=>{freeze();host.remove();addMsg('mel','Action annulée.');qs('#chatStatus').textContent='Action annulée.'};confirmBtn.onclick=async()=>{freeze();qs('#chatStatus').textContent='Exécution confirmée…';try{const d=await jfetch('/api/chat',{method:'POST',headers:{'content-type':'application/json','x-mel-approve-capability':String(approval.scope||approval.capability)},body:JSON.stringify({text:String(originalText||'Action confirmée'),conversation_id:conversationId,device_id:deviceId,input_source:source,intent_context:{surface:'mel-full',approval_replay:true},capability:{id:String(approval.capability),input:approval.input}})});host.remove();addMsg('mel',d.text||d.response||'Action exécutée.');qs('#chatStatus').textContent=d?.approval_required?'Confirmation encore requise.':'Action exécutée.';if(d?.approval_required)renderChatApproval(d.approval_required,originalText,source)}catch(e){confirmBtn.disabled=false;cancelBtn.disabled=false;qs('#chatStatus').textContent='Échec : '+e.message;addMsg('mel','Erreur : '+e.message)}};host.append(confirmBtn,cancelBtn);qs('#chatlog').appendChild(host);qs('#chatlog').scrollTop=qs('#chatlog').scrollHeight}
+function renderChatApproval(approval,originalText,source='text'){if(!approval||!approval.capability||!approval.input)return;const host=document.createElement('div');host.className='actions chat-approval';host.setAttribute('role','group');host.setAttribute('aria-label','Confirmation requise');const info=document.createElement('span');info.className='muted';info.textContent='Action protégée : '+String(approval.capability);host.appendChild(info);const confirmBtn=document.createElement('button');confirmBtn.type='button';confirmBtn.className='primary';confirmBtn.textContent='Confirmer';const cancelBtn=document.createElement('button');cancelBtn.type='button';cancelBtn.className='ghost';cancelBtn.textContent='Annuler';const freeze=()=>{confirmBtn.disabled=true;cancelBtn.disabled=true};cancelBtn.onclick=()=>{freeze();host.remove();addMsg('mel','Action annulée.');qs('#chatStatus').textContent='Action annulée.'};confirmBtn.onclick=async()=>{freeze();qs('#chatStatus').textContent='Exécution confirmée…';try{const d=await jfetch('/api/chat',{method:'POST',headers:{'content-type':'application/json','x-mel-approve-capability':String(approval.scope||approval.capability)},body:JSON.stringify({text:String(originalText||'Action confirmée'),conversation_id:conversationId,device_id:deviceId,input_source:source,intent_context:{surface:'mel-full',approval_replay:true},capability:{id:String(approval.capability),input:approval.input}})});host.remove();
+const notice=d?.approval_required?'Confirmation encore requise.':melReceiptNotice(d)||'Action non confirmée.';
+addMsg('mel',d?.text||d?.response||notice,d);
+qs('#chatStatus').textContent=notice;
+if(d?.approval_required)renderChatApproval(d.approval_required,originalText,source)}catch(e){confirmBtn.disabled=false;cancelBtn.disabled=false;qs('#chatStatus').textContent='Échec : '+e.message;addMsg('mel','Erreur : '+e.message)}};host.append(confirmBtn,cancelBtn);qs('#chatlog').appendChild(host);qs('#chatlog').scrollTop=qs('#chatlog').scrollHeight}
 function filesFromTransfer(dt){const out=[],seen=new Set();const push=file=>{if(!file)return;const key=[file.name,file.size,file.type,file.lastModified].join('|');if(seen.has(key))return;seen.add(key);out.push(file)};for(const file of [...(dt?.files||[])])push(file);for(const item of [...(dt?.items||[])]){if(item?.kind==='file')push(item.getAsFile?.())}return out}
 async function followChatComputerScreenshot(command){
  const commandId=String(command?.command_id||''),computerId=String(command?.computer_id||'');
@@ -642,7 +756,7 @@ function melCodeSetupWindow(){
   };
   let start=null;
   header.addEventListener('pointerdown',event=>{
-    if(event.button!==0||event.target.closest('button'))return;
+    if(window.matchMedia?.('(max-width: 1200px)')?.matches||event.button!==0||event.target.closest('button'))return;
     const rect=panel.getBoundingClientRect();
     start={x:event.clientX,y:event.clientY,left:rect.left,top:rect.top};
     header.setPointerCapture(event.pointerId);
@@ -675,34 +789,37 @@ melCodeSetupWindow();
 let chatActiveController=null;
 const chatPendingTurns=[];
 function chatQueueStatus(){const el=qs('#chatPendingCount');if(el)el.textContent=chatPendingTurns.length?chatPendingTurns.length+' message(s) en attente.':'';const after=qs('#chatSendAfter');if(after)after.disabled=!chatActiveController}
-async function sendChat(overrideText=null,source='text',queuedRole=null){
+async function sendChat(overrideText=null,source='text',queuedRole=null,queuedCompute=null){
+  const compute=queuedCompute || (qs('#melLocalChat')?.checked===true
+    ? {use_companion_compute:true,lora_mode:'automatic'} : {lora_mode:qs('#chatLoraMode')?.value||'automatic'});
   if(chatActiveController){
     const input=qs('#chatInput');
     const value=String(overrideText??input.value??'').trim();
     if(!value&&!pendingChatFiles.length)return null;
-    chatPendingTurns.push({text:value,source,role:queuedRole||melChatRole,files:pendingChatFiles.splice(0)});
+    chatPendingTurns.push({text:value,source,compute,role:queuedRole||melChatRole,files:pendingChatFiles.splice(0)});
     input.value='';renderPendingChatFiles();chatQueueStatus();
     qs('#chatStatus').textContent='Message ajouté à la file ; envoyé à la fin de la réponse en cours.';
     return null;
   }
+  chatViewVersion++;
   const controller=new AbortController();chatActiveController=controller;chatQueueStatus();
   if(qs('#melCodeContinue'))qs('#melCodeContinue').disabled=true;
   qs('#chatInterrupt').disabled=false;
-  try{return await executeChatTurn(overrideText,source,controller,queuedRole||melChatRole)}
+  try{return await executeChatTurn(overrideText,source,controller,queuedRole||melChatRole,compute)}
   finally{
     chatActiveController=null;chatQueueStatus();qs('#chatInterrupt').disabled=false;
     if(qs('#melCodeContinue'))qs('#melCodeContinue').disabled=!melCodeLastRequest||melChatRole!=='code';
     if(chatPendingTurns.length){
       const next=chatPendingTurns.shift();chatQueueStatus();
       pendingChatFiles.push(...next.files);
-      void Promise.resolve().then(()=>sendChat(next.text,next.source,next.role));
+      void Promise.resolve().then(()=>sendChat(next.text,next.source,next.role,next.compute));
     }
   }
 }
-async function executeChatTurn(overrideText=null,source='text',controller,role='assistant'){const input=qs('#chatInput');const originalText=String(overrideText??input.value??'').trim();let text=originalText;const staged=pendingChatFiles.splice(0);if(!text&&!staged.length)return;
+async function executeChatTurn(overrideText=null,source='text',controller,role='assistant',compute={}){const input=qs('#chatInput');const originalText=String(overrideText??input.value??'').trim();let text=originalText;const staged=pendingChatFiles.splice(0);if(!text&&!staged.length)return;
 if(originalText&&source!=='code-auto'&&source!=='code-manual')maybeTrackObjective(originalText);
 if(role==='code'&&source!=='code-auto'&&source!=='code-manual'){melCodeInterrupted=false;if(originalText&&!/^continu(?:e|er)$/i.test(originalText))melCodeLastRequest=originalText;if(qs('#melCodeContinue'))qs('#melCodeContinue').disabled=!melCodeLastRequest;if(qs('#melCodeAutoContinue')?.checked){melCodeAutoTaskVersion++;melCodeAutoLastReply='';melCodeAutoRepeatCount=0;if(melCodeAutoTimer!==null){clearTimeout(melCodeAutoTimer);melCodeAutoTimer=null}}}
-renderPendingChatFiles();for(const item of staged){const attachment=melAttachmentContext(item);text+=(text?'\\n\\n':'Analyse ce fichier en tenant compte de son contenu.\\n\\n')+attachment}input.value='';const userLine=(originalText||'Pièce jointe')+(staged.length?' · '+staged.map(x=>'📎 '+x.name).join(', '):'');const logEl=qs('#chatlog');const lastEl=logEl&&logEl.lastElementChild;const prevEl=lastEl&&lastEl.previousElementSibling;const sameTurn=prevEl&&prevEl.classList.contains('user')&&prevEl.textContent===userLine&&lastEl.classList.contains('mel')&&/^Erreur/.test(lastEl.textContent||'');const turnId=sameTurn&&prevEl.dataset.turnId?prevEl.dataset.turnId:(crypto.randomUUID?crypto.randomUUID():String(Date.now()));if(sameTurn)lastEl.remove();else{const node=addMsg('user',userLine);if(node){node.dataset.turnId=turnId;showSentPhotos(node,staged)}}qs('#chatStatus').textContent='Réflexion…';try{const d=await melChatFetch({text,lora_mode:qs('#chatLoraMode')?.value||'automatic',conversation_id:conversationId,device_id:deviceId,client_message_id:turnId,input_source:staged[0]?.source||source,intent_context:{surface:'mel-full',role:role==='code'?'developer':'assistant',requested_mode:role==='code'?'code':'conversation'}},{signal:controller.signal,onProgress:role==='code'?melCodeLiveRecord:null});const answer=String(d.text||d.response||'Réponse vide.');if(role==='code')melCodeLiveReceipt(d);if(!d.streamed)addMsg('mel',d.text||d.response||'Réponse vide.',d);if(typeof melRenderTrace==='function')melRenderTrace(d);if(d?.response_mode==='durable-work'&&d?.work?.id)void followDurableMelGoal(String(d.work.id),role==='code'&&qs('#melCodeAutoContinue')?.checked?melCodeAutoTaskVersion:null);{const actualModel=String(d?.model||'').trim();const provider=String(d?.provider||'').trim();const requestedUncensored=qs('#chatLoraMode')?.value==='uncensored';const providerLabel=provider?' · '+provider:'';const mismatch=requestedUncensored&&actualModel!=='cognitivecomputations/dolphin-mistral-24b-venice-edition';qs('#chatStatus').textContent=d?.computer_command?.command_id?'Capture en cours…':(actualModel?'Modèle réel : '+actualModel+providerLabel+(mismatch?' · ATTENTION : pas Venice':''):'Modèle non communiqué'+(requestedUncensored?' · Venice non confirmé':''));}if(d?.computer_command?.command_id)void followChatComputerScreenshot(d.computer_command);if(d?.approval_required){renderChatApproval(d.approval_required,originalText,staged[0]?.source||source);qs('#chatStatus').textContent='Confirmation requise.'}if(role==='code')melCodeScheduleAuto(d,answer,source);return answer}catch(e){if(role==='code'){melCodeCancelAuto('Auto-continuer arrêté après une erreur.');melCodeLiveRecord({id:'error-'+Date.now(),label:'Chat : '+String(e.message||'erreur').slice(0,110),status:'failed'})}pendingChatFiles.unshift(...staged);renderPendingChatFiles();addMsg('mel','Erreur : '+e.message);qs('#chatStatus').textContent=e.message;return null}finally{qs('#chatSend').disabled=false;input.focus()}}
+renderPendingChatFiles();for(const item of staged){const attachment=melAttachmentContext(item);text+=(text?'\\n\\n':'Analyse ce fichier en tenant compte de son contenu.\\n\\n')+attachment}input.value='';const userLine=(originalText||'Pièce jointe')+(staged.length?' · '+staged.map(x=>'📎 '+x.name).join(', '):'');const logEl=qs('#chatlog');const lastEl=logEl&&logEl.lastElementChild;const prevEl=lastEl&&lastEl.previousElementSibling;const sameTurn=prevEl&&prevEl.classList.contains('user')&&prevEl.textContent===userLine&&lastEl.classList.contains('mel')&&/^Erreur/.test(lastEl.textContent||'');const turnId=sameTurn&&prevEl.dataset.turnId?prevEl.dataset.turnId:(crypto.randomUUID?crypto.randomUUID():String(Date.now()));if(sameTurn)lastEl.remove();else{const node=addMsg('user',userLine);if(node){node.dataset.turnId=turnId;showSentPhotos(node,staged)}}qs('#chatStatus').textContent='Réflexion…';try{const d=await melChatFetch({text,...compute,conversation_id:conversationId,device_id:deviceId,client_message_id:turnId,input_source:staged[0]?.source||source,intent_context:{surface:'mel-full',role:role==='code'?'developer':'assistant',requested_mode:role==='code'?'code':'conversation'}},{signal:controller.signal,onProgress:role==='code'?melCodeLiveRecord:null});const answer=String(d.text||d.response||'Réponse vide.');if(role==='code')melCodeLiveReceipt(d);if(!d.streamed)addMsg('mel',d.text||d.response||'Réponse vide.',d);if(typeof melRenderTrace==='function')melRenderTrace(d);if(d?.response_mode==='durable-work'&&d?.work?.id)void followDurableMelGoal(String(d.work.id),role==='code'&&qs('#melCodeAutoContinue')?.checked?melCodeAutoTaskVersion:null);{const actualModel=String(d?.model||'').trim();const provider=String(d?.provider||'').trim();const requestedUncensored=compute.lora_mode==='uncensored';const providerLabel=provider?' · '+provider:'';const mismatch=requestedUncensored&&actualModel!=='cognitivecomputations/dolphin-mistral-24b-venice-edition';qs('#chatStatus').textContent=melReceiptNotice(d)||(d?.computer_command?.command_id?'Capture en cours…':(actualModel?'Modèle réel : '+actualModel+providerLabel+(mismatch?' · ATTENTION : pas Venice':''):'Modèle non communiqué'+(requestedUncensored?' · Venice non confirmé':'')));}if(d?.computer_command?.command_id)void followChatComputerScreenshot(d.computer_command);if(d?.approval_required){renderChatApproval(d.approval_required,originalText,staged[0]?.source||source);qs('#chatStatus').textContent='Confirmation requise.'}if(role==='code'&&!!compute.use_companion_compute===!!qs('#melLocalChat')?.checked)melCodeScheduleAuto(d,answer,source);return answer}catch(e){if(role==='code'){melCodeCancelAuto('Auto-continuer arrêté après une erreur.');melCodeLiveRecord({id:'error-'+Date.now(),label:'Chat : '+String(e.message||'erreur').slice(0,110),status:'failed'})}pendingChatFiles.unshift(...staged);renderPendingChatFiles();addMsg('mel','Erreur : '+e.message);qs('#chatStatus').textContent=e.message;return null}finally{qs('#chatSend').disabled=false;input.focus()}}
 const pendingChatFiles=[];const localMediaObjectUrls=new Set();
 function localPlayableMedia(file){
   const type=String(file.type||'').toLowerCase(),name=String(file.name||'').toLowerCase();
@@ -723,11 +840,37 @@ function appendLocalMedia(host,item,small=false){
 }
 window.addEventListener('pagehide',()=>{for(const url of localMediaObjectUrls)URL.revokeObjectURL(url);localMediaObjectUrls.clear()},{once:true});
 function showSentPhotos(node,items){if(!node)return;for(const item of items)appendLocalMedia(node,item)}function renderPendingChatFiles(){const host=qs('#chatAttachments');host.innerHTML='';pendingChatFiles.forEach((item,index)=>{const group=document.createElement('div');group.style.cssText='display:flex;align-items:center;gap:7px;flex-wrap:wrap;max-width:100%';if(item.localUrl||item.mediaUrl)appendLocalMedia(group,item,true);const b=document.createElement('button');b.type='button';b.className='ghost';b.textContent=(item.isImage?'🖼️ ':item.isVideo?'🎞️ ':item.isAudio?'🎵 ':'📎 ')+item.name+(item.isImage&&item.analysis_status!=='IMAGE_DESCRIBED'?' · vision indisponible':'')+' · retirer';b.setAttribute('aria-label','Retirer '+item.name);b.onclick=()=>{pendingChatFiles.splice(index,1);if(item.mediaUrl){URL.revokeObjectURL(item.mediaUrl);localMediaObjectUrls.delete(item.mediaUrl)}renderPendingChatFiles()};group.appendChild(b);host.appendChild(group)})}async function uploadChatFiles(files,source='file-picker'){const added=[];for(const file of files){qs('#chatStatus').textContent='Envoi de '+file.name+'…';const fd=new FormData();fd.append('file',file);try{const r=await fetch('/api/files/upload',{method:'POST',body:fd,credentials:'same-origin'});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.code||d.error||'FILE_UPLOAD_FAILED');if(d?.ok!==true||typeof d?.id!=='string'||!d.id.trim())throw Error('FILE_UPLOAD_NOT_ACKNOWLEDGED');const localUrl=await melLocalPhotoPreview(file);const localMedia=localPlayableMedia(file);const item={...localMedia,name:file.name,source,stored:Boolean(d.stored),stored_encrypted:Boolean(d.stored_encrypted),id:d.id||null,preview:String(d.preview_text||'').slice(0,80000),analysis_status:String(d.analysis_status||''),analysis_provider:String(d.analysis_provider||''),expires_at:String(d.expires_at||''),isImage:/^image\\//i.test(file.type),localUrl};pendingChatFiles.push(item);added.push(item);renderPendingChatFiles();qs('#chatStatus').textContent=(source==='clipboard'?'Collé · ':'')+(item.isVideo?'Vidéo jointe (non analysée) : ':item.isAudio&&!item.preview?'Audio joint (non transcrit) : ':item.isImage&&item.analysis_status!=='IMAGE_DESCRIBED'?'Photo reçue mais non analysée ('+item.analysis_status+') : ':'Pièce jointe prête : ')+file.name}catch(e){qs('#chatStatus').textContent='Échec du fichier : '+file.name+' · '+e.message}}return added}
-async function resumeLatestConversation(){const button=qs('#resumeLatestChat');if(button)button.disabled=true;qs('#chatStatus').textContent='Chargement du dernier échange…';try{const d=await jfetch('/api/mel/conversations/latest');if(!d?.conversation?.id)throw Error('Aucune conversation précédente.');conversationId=String(d.conversation.id);localStorage.setItem('mel.conversation',conversationId);qs('#chatlog').innerHTML='';for(const row of (Array.isArray(d.messages)?d.messages:[]).slice(-60)){const role=String(row?.role||'').toLowerCase();if(role==='user'||role==='assistant'||role==='mel')addMsg(role==='user'?'user':'mel',row?.content||row?.text||'',row.metadata||{})}qs('#chatStatus').textContent='Dernier échange repris.'}catch(e){qs('#chatStatus').textContent='Reprise impossible : '+e.message}finally{if(button)button.disabled=false}}
+async function resumeLatestConversation(){return loadChatConversation(null)}
+async function loadChatConversation(id){
+  const button=qs('#resumeLatestChat'),status=qs('#chatStatus');
+  if(chatActiveController||chatPendingTurns.length){status.textContent='Attends la fin de la réponse avant de changer de conversation.';return}
+  const version=++chatViewVersion;
+  if(button)button.disabled=true;
+  const previous=status.textContent;
+  status.textContent=id?'Récupération de cette conversation…':'Chargement du dernier échange…';
+  try{
+    const d=await jfetch(id?'/api/mel/conversations/by-id?id='+encodeURIComponent(id):'/api/mel/conversations/latest');
+    if(version!==chatViewVersion)return;
+    const target=String(d?.conversation?.id||'');
+    if(!target||id&&id!==target)throw Error('Conversation indisponible.');
+    conversationId=melTabConversation(target).id;
+    if(!id)melCodeCancelAuto();
+    qs('#chatlog').innerHTML='';
+    for(const row of (Array.isArray(d.messages)?d.messages:[]).slice(-60)){
+      const role=String(row?.role||'').toLowerCase();
+      if(role==='user'||role==='assistant'||role==='mel')addMsg(role==='user'?'user':'mel',row?.content||row?.text||'',row.metadata||{});
+    }
+    status.textContent=id?'Conversation de cet onglet restaurée.':'Dernier échange repris.';
+  }catch(e){
+    if(version===chatViewVersion)status.textContent=id?previous:'Reprise impossible · '+e.message;
+  }finally{if(button)button.disabled=false}
+}
+if(initialConversation.restored)void loadChatConversation(initialConversation.id);
 function startNewCleanConversation(){
   if(chatActiveController){qs('#chatStatus').textContent='Interromps la réponse en cours avant de créer une nouvelle conversation.';return;}
-  conversationId=crypto.randomUUID();
-  try{localStorage.setItem('mel.conversation',conversationId)}catch{}
+  chatViewVersion++;
+  melCodeCancelAuto();
+  conversationId=melTabConversation(crypto.randomUUID()).id;
   chatPendingTurns.length=0;chatQueueStatus();
   qs('#chatlog').innerHTML='';addMsg('mel','Nouvelle conversation. Historique de cette discussion réinitialisé.');
   qs('#chatStatus').textContent='Nouvelle conversation prête · anciens échanges et mémoires conservés.';
@@ -989,6 +1132,12 @@ qs('#chatgptImport').onclick=async()=>{
 ${isReleaseAutonomyPause.toString()}
 let autonomyControl={paused:true,max_autonomy:false,status:'UNKNOWN'};
 let autonomyRuntimeConfiguration=null;
+function max2CutoverLive(control,now=Date.now()){
+  const grant=control?.max2_cutover;
+  if(!grant)return false;
+  if(!Number.isSafeInteger(grant.expiresAt)||!Number.isSafeInteger(grant.approvedAt)||grant.executionPolicy!=='LOCAL_ONLY')return true;
+  return grant.expiresAt<=grant.approvedAt||now<grant.expiresAt;
+}
 function renderAutonomy(state){
   if(state?.control)autonomyRuntimeConfiguration=state.runtime_configuration||null;
   const control=state?.control||state||{};
@@ -1033,7 +1182,7 @@ function renderAutonomy(state){
   const next=state?.next;
   qs('#autonomyNext').textContent=next?.id?(next.id+' · '+next.title):'Aucune nouvelle étape sélectionnée';
   const max2Mode=autonomyRuntimeConfiguration?.engine==='MAX2_ONLY';
-  const delegated=Boolean(autonomyControl.max2_one_click_intent||autonomyControl.max2_cutover);
+  const delegated=Boolean(autonomyControl.max2_one_click_intent)||max2CutoverLive(autonomyControl);
   const maxLabel=maxEnabled&&delegated?(runtimeBlock?'MAX2 bloqué · Arrêter':!tripped&&wdStatus==='ADVANCING'?'MAX2 actif · Arrêter':'MAX2 en attente · Arrêter'):'Lancer MAX2';
   const max=qs('#melFullMax');if(max){
     const previousTitle=max.title;
@@ -1261,7 +1410,7 @@ const topMax=qs('#melFullMax'),topCycle=qs('#melFullCycle'),topPause=qs('#melFul
 let max2LaunchInFlight=false;
 if(topMax)topMax.onclick=async()=>{
   if(max2LaunchInFlight||topMax.disabled||autonomyRuntimeConfiguration?.engine!=='MAX2_ONLY')return;
-  const active=c=>c?.paused===false&&c.max_autonomy===true&&Boolean(c.max2_one_click_intent||c.max2_cutover);
+  const active=c=>c?.paused===false&&c.max_autonomy===true&&(Boolean(c.max2_one_click_intent)||max2CutoverLive(c));
   const stopping=active(autonomyControl);
   max2LaunchInFlight=true;topMax.disabled=true;
   const feedback=qs('#max2LaunchFeedback');
@@ -2066,42 +2215,63 @@ function connectionApi(provider,action){return '/api/gen2/connections/'+encodeUR
 function connectorStatus(data,id){return data?.connectors?.[id]||null}
 function renderOAuthConnection(provider,data){
   const app=qs('#connAppGoogle');if(app)app.textContent='Application Google : '+(data?.app_configured?'configurée':'à configurer');
-  const providerButtons=[];
-  providerButtons.filter(Boolean).forEach(btn=>{btn.disabled=!data?.app_configured;btn.title=data?.app_configured?'Ouvrir le consentement OAuth':'Configurer d’abord l’application OAuth ci-dessous'});
   for(const [id,ui] of Object.entries(connectionUiMap)){
     if(ui.provider!==provider)continue;
     const st=connectorStatus(data,id);
     if(st?.authorized&&st?.refreshable){
       setConnectionBadge(ui.state,'CONNECTÉ DURABLEMENT','good');
-    const note=id==='gmail'?null:qs(ui.note);if(note)note.textContent='Refresh token chiffré présent : MEL peut renouveler la session automatiquement.';
+    const note=qs(ui.note);if(note)note.textContent='Refresh token chiffré présent : MEL peut renouveler la session automatiquement.';
     }else if(st?.reconnect_required){
       setConnectionBadge(ui.state,'RECONNEXION REQUISE','warn');
-      const note=id==='gmail'?null:qs(ui.note);if(note)note.textContent='Ancien jeton OAuth illisible : enregistre l’application Google si nécessaire puis clique sur Se connecter pour créer un nouveau consentement.';
+      const note=qs(ui.note);if(note)note.textContent='Ancien jeton OAuth illisible : enregistre l’application Google si nécessaire puis clique sur Se connecter pour créer un nouveau consentement.';
     }else if(st?.authorized){
       setConnectionBadge(ui.state,'CONNECTÉ','warn');
-      const note=id==='gmail'?null:qs(ui.note);if(note)note.textContent='Token présent mais pas de refresh token : une reconnexion pourra être nécessaire.';
+      const note=qs(ui.note);if(note)note.textContent='Token présent mais pas de refresh token : une reconnexion pourra être nécessaire.';
     }else if(!data?.app_configured){
       setConnectionBadge(ui.state,'APP À CONFIGURER','warn');
       const details=qs('#googleAppConfig');if(details)details.open=true;
-      const note=id==='gmail'?null:qs(ui.note);if(note)note.textContent='Renseigne le Client ID et le Client Secret Google ci-dessous, enregistre-les, puis lance la connexion.';
+      const note=qs(ui.note);if(note)note.textContent='Google doit être reconfiguré, mais les autres connexions restent indépendantes. Renseigne les paramètres de l’application ci-dessous.';
     }else{
       setConnectionBadge(ui.state,'NON CONNECTÉ','neutral');
+      const note=qs(ui.note);if(note)note.textContent='Ouvre le consentement Google pour relier ce compte.';
     }
   }
 }
+let connectionRefresh=0;
 async function loadConnections(){
+  const generation=++connectionRefresh;
   const providers=['google','pipedream'];
   const results=await Promise.allSettled(providers.map(p=>jfetch(connectionApi(p,'status'))));
-  const data={};providers.forEach((p,i)=>{if(results[i].status==='fulfilled')data[p]=results[i].value});
+  const data={};
+  providers.forEach((p,i)=>{
+    const row=results[i].value;
+    if(row?.ok===true&&row.provider===p&&typeof row[p==='google'?'app_configured':'configured']==='boolean')data[p]=row;
+  });
+  if(generation!==connectionRefresh)return data;
   if(data.google)renderOAuthConnection('google',data.google);
   else{
-    setConnectionBadge('#connStateGmail','À RECONFIGURER','warn');
-    const app=qs('#connAppGoogle');if(app)app.textContent='Application Google : configuration requise';
-    const note=qs('#connNoteGmail');if(note)note.textContent='Google doit être reconfiguré, mais les autres connexions restent indépendantes. La lecture Gmail passe par le compte Pipedream gmail.';
-    const details=qs('#googleAppConfig');if(details)details.open=true;
+    const vault=String(results[0].reason?.message||'').startsWith('OAUTH_VAULT_');
+    setConnectionBadge('#connStateGmail',vault?'COFFRE INDISPONIBLE':'ÉTAT INDISPONIBLE','warn');
+    const app=qs('#connAppGoogle');if(app)app.textContent=vault?'Accès Google suspendu, coffre du serveur indisponible.':'Vérification de Google indisponible.';
+    const note=qs('#connNoteGmail');if(note)note.textContent=vault
+      ?'La configuration du coffre doit être rétablie sur le serveur. Conserve les identifiants existants.'
+      :'Réessaie la vérification plus tard. Les autres connexions restent indépendantes.';
   }
   setConnectionBadge('#connStateYahoo','PIPEDREAM À VÉRIFIER','warn');
   const pd=data.pipedream;
+  const yahooNote=qs('#connNoteYahoo');if(yahooNote)yahooNote.textContent='État de la liaison IMAP à vérifier.';
+  const primaryState=qs('#pipedreamPrimaryState');
+  if(primaryState)primaryState.textContent=pd?.configured?'Vérification des comptes Microsoft…':pd?'Projet à configurer.':'Statut Microsoft indisponible.';
+  const pdNote=qs('#connNotePipedream');if(pdNote&&!pd?.configured)pdNote.textContent=pd?'Configure le projet pour relier les comptes.':'État du projet indisponible. Réessaie plus tard.';
+  qsa('[data-pd-connect]').forEach(button=>{
+    if(!button.dataset.initialLabel)button.dataset.initialLabel=button.textContent;
+    if(button.dataset.pdConnected==='1'){
+      button.textContent=button.dataset.initialLabel;
+      button.classList.remove('primary');
+    }
+    button.dataset.pdConnected='0';
+  });
+  let confirmedApps=new Set();
   if(pd?.configured){
     setConnectionBadge('#connStatePipedream','CONFIGURÉ · NON TESTÉ','warn');
     if(qs('#pipedreamProjectId'))qs('#pipedreamProjectId').value=pd.project_id||'';
@@ -2109,12 +2279,15 @@ async function loadConnections(){
     if(qs('#pipedreamClientSecret'))qs('#pipedreamClientSecret').value='';
     if(qs('#pipedreamEnvironment'))qs('#pipedreamEnvironment').value=pd.environment||'development';
     const note=qs('#connNotePipedream');if(note)note.textContent='Projet '+(pd.project_id||'Pipedream')+' enregistré. Client ID et secret restent uniquement dans le vault chiffré.';
-  }else setConnectionBadge('#connStatePipedream','NON CONFIGURÉ','neutral');
+  }else setConnectionBadge('#connStatePipedream',pd?'NON CONFIGURÉ':'ÉTAT INDISPONIBLE',pd?'neutral':'warn');
   if(pd?.configured){
     try{
       const accountState=await jfetch(connectionApi('pipedream','accounts'));
-      const connected=new Set(accountState.connected_apps||[]);
-      if(accountState.environment_fallback_used===true){
+      if(generation!==connectionRefresh)return data;
+      if(accountState?.ok!==true||accountState.provider!=='pipedream'||!Array.isArray(accountState.connected_apps))throw Error('Statut des comptes non confirmé');
+      const connected=new Set(accountState.account_status_degraded===true?[]:accountState.connected_apps);
+      confirmedApps=connected;
+      if(accountState.environment_fallback_used===true&&accountState.account_status_degraded!==true){
         setConnectionBadge('#connStatePipedream','CONNECTÉ · DEVELOPMENT','good');
         const note=qs('#connNotePipedream');if(note)note.textContent='Pipedream est opérationnel en Development. Production n’est pas disponible pour ce projet/plan.';
         const envSelect=qs('#pipedreamEnvironment');if(envSelect)envSelect.value='development';
@@ -2143,29 +2316,29 @@ async function loadConnections(){
       const primary=['microsoft_outlook','microsoft_onedrive'];
       const count=primary.filter(app=>connected.has(app)).length;
       const state=qs('#pipedreamPrimaryState');
-      if(state)state.textContent='Microsoft : '+count+'/'+primary.length+' connecté'+(count>1?'s':'')+'.';
-      if(connected.has('gmail')){
+      if(state&&!accountState.account_status_degraded)state.textContent='Microsoft : '+count+'/'+primary.length+' connecté'+(count>1?'s':'')+'.';
+      if(connected.has('gmail')&&data.google?.connectors?.gmail?.authorized!==true){
         setConnectionBadge('#connStateGmail','CONNECTÉ · PIPEDREAM','good');
         const gmailNote=qs('#connNoteGmail');if(gmailNote)gmailNote.textContent='Le compte Pipedream gmail est relié. Ce n’est pas encore une lecture de la boîte.';
       }
       if(connected.has('imap')){
-        setConnectionBadge('#connStateYahoo','DONE_VERIFIED · PIPEDREAM IMAP','good');
-        const yn=qs('#connNoteYahoo');if(yn)yn.textContent='Yahoo/Ymail est connecté via le pont IMAP géré par Pipedream.';
+        setConnectionBadge('#connStateYahoo','COMPTE RELIÉ · IMAP','neutral');
+        const yn=qs('#connNoteYahoo');if(yn)yn.textContent='Le compte IMAP est relié. La lecture des messages reste à vérifier.';
       }
     }catch(e){
-      const state=qs('#pipedreamPrimaryState');if(state)state.textContent='Statut Microsoft indisponible : '+e.message;
+      if(generation!==connectionRefresh)return data;
+      const state=qs('#pipedreamPrimaryState');if(state)state.textContent='Statut Microsoft indisponible. Réessaie la vérification.';
     }
   }
   const params=new URLSearchParams(location.search),oauth=params.get('oauth'),connector=params.get('connector'),pdReturn=params.get('pd'),pdApp=params.get('app'),banner=qs('#connectionBanner');
-  if(banner&&oauth){
+  if(banner&&(oauth||pdReturn)){
+    // Redirect parameters describe a return, never proof of a connection.
+    const confirmed=oauth
+      ?oauth==='connected'&&connector==='gmail'&&data.google?.connectors?.gmail?.authorized===true
+      :pdReturn==='connected'&&confirmedApps.has(pdApp);
     banner.hidden=false;
-    banner.className='connection-banner '+(oauth==='connected'?'good':'bad');
-    banner.textContent=oauth==='connected'?'Connexion réussie : '+(connector||'service')+'. Vérification du statut en cours.':'Connexion refusée ou interrompue : '+(connector||'service')+'.';
-  }else if(banner&&pdReturn){
-    banner.hidden=false;
-    banner.className='connection-banner '+(pdReturn==='connected'?'good':'bad');
-    const labels={microsoft_outlook:'Outlook / MSN',microsoft_onedrive:'OneDrive',imap:'Yahoo/Ymail via IMAP',lemlist:'Lemlist',gmail:'Gmail',google_drive:'Google Drive',google_calendar:'Google Calendar',google_tasks:'Google Tasks',dropbox:'Dropbox'};
-    banner.textContent=pdReturn==='connected'?'Connexion Pipedream réussie : '+(labels[pdApp]||pdApp||'service')+'.':'Connexion Pipedream interrompue : '+(labels[pdApp]||pdApp||'service')+'.';
+    banner.className='connection-banner '+(confirmed?'good':'warn');
+    banner.textContent=confirmed?'Compte relié. Utilise le test pour vérifier l’accès.':'Connexion non confirmée. Vérifie le statut du service.';
   }
   return data;
 }
@@ -2183,7 +2356,8 @@ async function beginConnection(provider,connector,button){
 async function testConnection(provider,connector,button){
   const original=button.textContent;button.disabled=true;button.textContent='Test…';
   try{
-    await jfetch(connectionApi(provider,'test'),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({connector_id:connector})});
+    const receipt=await jfetch(connectionApi(provider,'test'),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({connector_id:connector})});
+    if(receipt?.ok!==true||receipt.provider!==provider||receipt.connector_id!==connector||receipt.live_probe!==true)throw Error('Le service n’a pas confirmé le test');
     const ui=connectionUiMap[connector];if(ui)setConnectionBadge(ui.state,'TEST RÉEL OK','good');
     // The Gmail test reads the mailbox profile through the Gmail API: access is
     // proven, message reading is not; the note must not contradict the badge.
@@ -2226,6 +2400,7 @@ async function testPipedream(){
   const btn=qs('#pipedreamTest');if(!btn)return;const original=btn.textContent;btn.disabled=true;btn.textContent='Test…';
   try{
     const d=await jfetch(connectionApi('pipedream','test'),{method:'POST',headers:{'content-type':'application/json'},body:'{}'});
+    if(d?.ok!==true||d.provider!=='pipedream'||d.authenticated!==true||!['microsoft_outlook','microsoft_onedrive'].every(app=>d.apps?.[app]?.reachable===true))throw Error('Le projet n’a pas confirmé le test');
     setConnectionBadge('#connStatePipedream',d.environment_fallback_used?'TEST OK · DEVELOPMENT':'TEST RÉEL OK','good');
     const apps=Object.entries(d.apps||{}).map(([name,row])=>name+' ('+(row.component_count??0)+' outils)').join(' · ');
     if(qs('#pipedreamAppsState'))qs('#pipedreamAppsState').textContent='Projet Pipedream authentifié en '+String(d.environment||'development')+(d.environment_fallback_used?' (bascule automatique depuis Production)':'')+(apps?' · '+apps:'')+'.';
@@ -2376,6 +2551,7 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&document.
 window.addEventListener('beforeunload',()=>{if(canonicalRefreshTimer)clearInterval(canonicalRefreshTimer)},{once:true});
 ${LOCAL_PHOTO_PREVIEW_SOURCE}
 ${MEL_CHAT_STREAM_SOURCE}
+${CHAT_COMPUTE_SOURCE}
 ${MEL_CHAT_TRACE_SOURCE}
 ${MEL_AUTO_RELAUNCH_SOURCE}
 ${OBJECTIVE_PANEL_SOURCE}

@@ -14,7 +14,8 @@ import { mirrorRuntimeTeacherRequestToGitHub } from '../teachers/github-request-
 import { D1DevJobRepository } from '../dev/d1-dev-job-repository.js';
 import { isAcceptedRoadmapCodeJob } from '../roadmap/roadmap-code-acceptance.js';
 import { flattenRoadmap } from '../roadmap/master-roadmap.js';
-import { getAutonomyControl, isOwnerAutonomyStop, isMissionRepairAutonomyPause } from '../evolution/autonomy-control.js';
+import { AutonomySupervisor } from '../evolution/autonomy-supervisor.js';
+import { readAutonomyControl, isLegacyOwnerMaxStop, getAutonomyControl, isOwnerAutonomyStop, isMissionRepairAutonomyPause } from '../evolution/autonomy-control.js';
 
 const WATCH_ID = 'ecosystem-canonical';
 const DISCOVERY_ID = 'ecosystem-discoveries-canonical';
@@ -100,15 +101,35 @@ async function ensureStore(env, id = WATCH_ID) {
     throw Object.assign(new Error('CAPABILITY_WATCH_DB_REQUIRED'), { code: 'CAPABILITY_WATCH_DB_REQUIRED' });
   }
   await migrate(env.DB);
+  let original = null;
   return {
     async load() {
       const row = await env.DB.prepare(
         'SELECT state_json FROM capability_watch_state WHERE id = ?'
       ).bind(id).first();
-      if (!row?.state_json) return {};
-      try { return JSON.parse(row.state_json); } catch { return {}; }
+      original = row?.state_json ?? null;
+      if (original === null) return {};
+      try { return JSON.parse(original); } catch {
+        if (id === DISCOVERY_ID) throw new Error('DISCOVERY_LEDGER_INVALID');
+        return {};
+      }
     },
     async save(state) {
+      if (id === DISCOVERY_ID) {
+        // A slow observer must not erase a newer owner decision or handoff.
+        const next = JSON.stringify(state);
+        const result = await env.DB.prepare(
+          `INSERT INTO capability_watch_state(id,state_json,updated_at)
+           SELECT ?,?,? WHERE ? IS NULL OR EXISTS (SELECT 1 FROM capability_watch_state WHERE id=?)
+           ON CONFLICT(id) DO UPDATE SET state_json=excluded.state_json,updated_at=excluded.updated_at
+           WHERE capability_watch_state.state_json=? OR capability_watch_state.state_json=excluded.state_json`
+        ).bind(id, next, Date.now(), original === null ? null : 1, id, original).run();
+        if (result?.meta?.changes !== 1) {
+          throw Object.assign(new Error('DISCOVERY_LEDGER_CHANGED'), { code: 'DISCOVERY_LEDGER_CHANGED', status: 409 });
+        }
+        original = next;
+        return;
+      }
       await env.DB.prepare(
         `INSERT INTO capability_watch_state(id,state_json,updated_at) VALUES(?,?,?)
          ON CONFLICT(id) DO UPDATE SET state_json=excluded.state_json,updated_at=excluded.updated_at`
@@ -378,10 +399,13 @@ async function queueDiscoveryCandidate(env, candidate, {
     inspectionPaths: candidate.inspection_paths,
     inspectionQueries: candidate.inspection_queries,
   });
+  if (!queued?.status || queued.ok === false || (!queued.job_id && !['REUSE_EXISTING', 'REVIEW_EXISTING'].includes(queued.status))) {
+    throw Object.assign(new Error('DISCOVERY_ADMISSION_UNCONFIRMED'), { code: 'DISCOVERY_ADMISSION_UNCONFIRMED' });
+  }
   return {
     fingerprint: candidate.fingerprint,
     action: candidate.action,
-    status: queued?.status || 'QUEUED',
+    status: queued.status,
     job_id: queued?.job_id || null,
     teacher_request_id: queued?.teacher?.request_id || null,
     created: queued?.created === true,
@@ -596,6 +620,7 @@ export async function runEcosystemCapabilityWatch(
     fetchImpl = fetch,
     force = false,
     allowHandoff = true,
+    roadmap,
   } = {},
 ) {
   const store = await ensureStore(env, WATCH_ID);
@@ -616,7 +641,10 @@ export async function runEcosystemCapabilityWatch(
 
   const discoveryStore = await ensureStore(env, DISCOVERY_ID);
   let discoveryLedger = await discoveryStore.load();
+  const gate = () => discoveryBlock(env, { allowHandoff, developmentRepository, roadmap });
+  let deferred = discoveryLedger?.items?.some(item => item.handoff?.job_id) ? await gate() : null;
   const reconciled = await reconcileDiscoveryJobs(env, discoveryLedger, {
+    resumeQueued: !deferred && allowHandoff === true,
     repository: developmentRepository,
     now,
     fetchImpl,
@@ -654,9 +682,10 @@ export async function runEcosystemCapabilityWatch(
   let handoff = null;
   if (allowHandoff && (result.status === 'RAN' || workItems.length > 0) && discoveryLedger?.items?.length) {
     const candidate = selectEcosystemDiscoveryCandidate(discoveryLedger);
-    if (candidate) {
+    if (candidate) deferred = await gate();
+    if (candidate && !deferred) {
       try {
-        handoff = await queueDiscoveryCandidate(env, candidate, {
+        handoff = await admitDiscoveryCandidate(env, candidate, {
           developmentEnqueue,
           developmentRepository,
           fetchImpl,
@@ -685,23 +714,45 @@ export async function runEcosystemCapabilityWatch(
       plan: discoveryPlan,
       ledger: discoveryLedger,
       handoff,
+      handoff_deferred: deferred,
     },
   };
 }
 
-const _pendingAdmissions = new Map();
+// Use the canonical supervisor's read-only selection. Do not start a tick,
+// update attempts, or treat a discovery's GEN2-42 origin as an open mission.
+async function discoveryBlock(env, { allowHandoff = true, developmentRepository, roadmap } = {}) {
+  if (allowHandoff !== true) return 'HANDOFF_DISABLED';
+  try {
+    const control = await readAutonomyControl(env.DB);
+    if (control.paused !== false || isLegacyOwnerMaxStop(control)) return 'AUTONOMY_PAUSED';
+    const repository = developmentRepository || new D1DevJobRepository(env.DB);
+    const state = await new AutonomySupervisor({ repository, roadmap }).state();
+    if (!discoveryHandoffAllowed({ allowHandoff, roadmapMissionAvailable: Boolean(state.next || state.activeIds.length) })) {
+      return 'ROADMAP_MISSION_AVAILABLE';
+    }
+    const current = await readAutonomyControl(env.DB);
+    if (current.paused !== false || isLegacyOwnerMaxStop(current) || current.updated_at !== control.updated_at) return 'AUTONOMY_PAUSED';
+    return null;
+  } catch { return 'DISCOVERY_SCHEDULER_UNAVAILABLE'; }
+}
 
-export async function admitDiscoveryCandidate(env, candidate, options = {}, queueFn) {
-  const key = candidate?.fingerprint;
-  if (!key) throw new Error('DISCOVERY_CANDIDATE_FINGERPRINT_REQUIRED');
-  if (_pendingAdmissions.has(key)) return _pendingAdmissions.get(key);
-  const promise = (async () => {
-    const result = await queueFn(env, candidate);
-    _pendingAdmissions.delete(key);
-    return result;
-  })();
-  _pendingAdmissions.set(key, promise);
-  return promise;
+const pendingAdmissions = new WeakMap();
+
+// Coalesce only concurrent calls against the same DB and owner. D1's durable
+// createIfAbsent remains the cross-worker admission fence after a restart.
+export async function admitDiscoveryCandidate(env, candidate, options = {}, queueFn = queueDiscoveryCandidate) {
+  const fingerprint = String(candidate?.fingerprint || '').trim();
+  if (!fingerprint) throw new Error('DISCOVERY_CANDIDATE_FINGERPRINT_REQUIRED');
+  const scope = env?.DB || options.developmentRepository || queueFn;
+  const key = JSON.stringify([env?.MELITURGOS_USER || '', fingerprint]);
+  let pending = pendingAdmissions.get(scope);
+  if (!pending) pendingAdmissions.set(scope, pending = new Map());
+  if (pending.has(key)) return pending.get(key);
+  const task = Promise.resolve().then(() => queueFn(env, candidate, options))
+    .finally(() => pending.delete(key));
+  pending.set(key, task);
+  return task;
 }
 
 export function discoveryHandoffAllowed({ roadmapMissionAvailable = false, allowHandoff = true } = {}) {
@@ -715,6 +766,7 @@ export async function applyEcosystemProposalDecision(
   {
     fingerprint,
     action,
+    roadmap,
     now = Date.now(),
     developmentEnqueue = enqueueSupervisedDevelopmentRequest,
     developmentRepository = null,
@@ -737,9 +789,7 @@ export async function applyEcosystemProposalDecision(
   const discoveryStore = await ensureStore(env, DISCOVERY_ID);
   let ledger = await discoveryStore.load();
   const reconciled = await reconcileDiscoveryJobs(env, ledger, {
-    repository: developmentRepository,
-    now,
-    fetchImpl,
+    repository: developmentRepository, resumeQueued: false, now, fetchImpl,
   });
   if (reconciled.changed) ledger = reconciled.ledger;
 
@@ -757,20 +807,22 @@ export async function applyEcosystemProposalDecision(
   }, now);
 
   let handoff = before.handoff || null;
+  let deferred = null;
   if (requested === 'TEST' || requested === 'APPROVE') {
     const currentStatus = String(handoff?.status || '').toUpperCase();
     const active = Boolean(handoff?.job_id)
       && handoff?.closed !== true
       && currentStatus !== 'FAILED'
       && currentStatus !== 'REJECTED';
-    if (!active) {
+    if (!active) deferred = await discoveryBlock(env, { developmentRepository, roadmap });
+    if (!active && !deferred) {
       const latest = ledger.items.find(item => item?.fingerprint === target);
       const candidate = buildEcosystemDiscoveryCandidate(latest);
       if (!candidate) {
         throw Object.assign(new Error('ECOSYSTEM_PROPOSAL_NOT_ACTIONABLE'), { code: 'ECOSYSTEM_PROPOSAL_NOT_ACTIONABLE', status: 409 });
       }
       try {
-        handoff = await queueDiscoveryCandidate(env, candidate, {
+        handoff = await admitDiscoveryCandidate(env, candidate, {
           developmentEnqueue,
           developmentRepository,
           fetchImpl,
@@ -799,6 +851,7 @@ export async function applyEcosystemProposalDecision(
     fingerprint: target,
     action: requested,
     owner_decision: item?.owner_decision || null,
+    handoff_deferred: deferred,
     handoff: item?.handoff || handoff || null,
     item,
     production_activation_allowed: false,
@@ -810,11 +863,8 @@ export async function getEcosystemCapabilityWatchStatus(env) {
   const discoveryStore = await ensureStore(env, DISCOVERY_ID);
   const state = normalizeCapabilityWatchState(await store.load());
   let discoveries = await discoveryStore.load();
-  const reconciled = await reconcileDiscoveryJobs(env, discoveries, { now: Date.now() });
-  if (reconciled.changed) {
-    discoveries = reconciled.ledger;
-    await discoveryStore.save(discoveries);
-  }
+  const reconciled = await reconcileDiscoveryJobs(env, discoveries, { now: Date.now(), resumeQueued: false });
+  if (reconciled.changed) discoveries = reconciled.ledger;
   // Each proposal carries its justification and its comparison with what exists.
   const explained = discoveries && Array.isArray(discoveries.items)
     ? { ...discoveries, items: discoveries.items.map(item => ({ ...item, rationale: explainDiscovery(item) })) }

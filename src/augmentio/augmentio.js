@@ -1,4 +1,6 @@
+import { assertRemoteInferenceAllowed } from './inference-policy.js';
 import { ZeroEuroGovernor } from './zero-euro-governor.js';
+import { comparisonSignalFor } from './request-signal.js';
 import { ParallelScheduler } from './parallel-scheduler.js';
 import { ResultTournament } from './result-tournament.js';
 import { ComputeCache } from './compute-cache.js';
@@ -102,8 +104,9 @@ export class Augmentio {
       : 5000;
   }
 
-  async fanOut({ capability = 'GENERAL', input, context = {}, maxCandidates = 4, signal } = {}) {
+  async fanOut({ capability = 'GENERAL', input, context = {}, maxCandidates = 4, signal = comparisonSignalFor(context) } = {}) {
     assertNotCancelled(signal);
+    assertRemoteInferenceAllowed(null, context);
     const limit = boundedAugmentioCandidates(maxCandidates);
     // A cached answer is not an authorization grant. Re-evaluate live model
     // availability and the zero-added-cost policy before considering cache.
@@ -146,6 +149,7 @@ export class Augmentio {
       error.code = 'AUGMENTIO_PROVIDER_ROSTER_CHANGED';
       throw error;
     }
+    assertRemoteInferenceAllowed(null, context);
     if (cached) {
       assertNotCancelled(signal);
       return { ...cached, cacheHit: true };
@@ -179,8 +183,17 @@ export class Augmentio {
           throw error;
         }
         this.governor.assertAllowed(provider);
+        assertRemoteInferenceAllowed(null, context);
         invokedProviderIds.add(identity.id);
         const response = await provider.invoke({ input, context, capability, signal: meta.signal });
+        assertRemoteInferenceAllowed(null, context);
+        // A PC-first meter may have serviced several routes with the same
+        // engine. Never count that substitution as an independent vote.
+        if (identity.provider === 'workers-ai' && (response?.raw?.local === true
+          || response?.raw?.provider === 'local-pc' || String(response?.raw?.model || '').startsWith('pc:'))) {
+          const code = 'AUGMENTIO_LOCAL_SUBSTITUTE_REFUSED';
+          throw Object.assign(new Error(code), { code });
+        }
         if ((provider.providerId ?? provider.provider_id ?? provider.id) !== identity.provider
           || (provider.modelId ?? provider.model_id ?? provider.id) !== identity.model) {
           const error = new Error('AUGMENTIO_PROVIDER_IDENTITY_CHANGED');

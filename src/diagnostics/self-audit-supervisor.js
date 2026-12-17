@@ -21,7 +21,10 @@ import { readPersistentCapabilityStress } from './persistent-capability-stress.j
 import { getAutonomyControl } from '../evolution/autonomy-control.js';
 import { auditDevelopment, probeCodeModels, persistWeeklyDevelopmentAudit } from './development-audit.js';
 import { runDomainAudit } from './domain-audit.js';
-import { appendResolved, findingsForRepair, measureOutcomeRepairs, recordRepairs } from './outcome-loop.js';
+import {
+  appendResolved, completeOutcomeAudit, findingsForRepair, measureOutcomeRepairs,
+  recordRepairs, validOutcomeFinding, weeklyRepairEpisodes,
+} from './outcome-loop.js';
 import { D1DevJobRepository } from '../dev/d1-dev-job-repository.js';
 import { enqueueSupervisedDevelopmentRequest } from '../evolution/owner-development-queue.js';
 import { evaluateCouncilReleaseProof } from '../models/model-council-evidence.js';
@@ -44,6 +47,7 @@ export const MEL_SELF_AUDIT_CADENCE_MS = Object.freeze({
 const LEVEL_RANK = new Map(MEL_SELF_AUDIT_LEVELS.map((level, index) => [level, index]));
 const MAX_FAILURE_STREAK = 100;
 const MAX_REPAIR_HISTORY = 100;
+const MAX_FINDINGS_PER_REPAIR = 4;
 
 function clean(value, max = 240) {
   return String(value ?? '').trim().slice(0, max);
@@ -599,11 +603,12 @@ async function maybeQueueRepair({
       },
       inspectionQueries: failures.map(row => row.id).slice(0, 8),
     });
+    const admitted = result?.ok !== false && typeof result?.job_id === 'string' && Boolean(result.job_id.trim());
     return {
-      queued: Boolean(result?.job_id),
-      job_id: result?.job_id || null,
+      queued: admitted,
+      job_id: admitted ? result.job_id : null,
       status: result?.status || null,
-      reason: result?.job_id ? null : 'NO_DEVELOPMENT_JOB_CREATED',
+      reason: admitted ? null : 'NO_DEVELOPMENT_JOB_CREATED',
     };
   } catch (error) {
     return { queued: false, reason: safeError(error) };
@@ -959,7 +964,7 @@ async function runSelfAuditCycle(env = {}, {
   const outcomeAudits = new Set(['development-audit', 'domain-audit']);
   const currentFindings = results
     .filter(row => outcomeAudits.has(row.name) && row.ok !== true)
-    .flatMap(row => (Array.isArray(row.value?.findings) ? row.value.findings : []));
+    .flatMap(row => (Array.isArray(row.value?.findings) ? row.value.findings.filter(validOutcomeFinding) : []));
   // MEL-AUDIT-07: a repaired finding must be gone from a later audit; one
   // still present after its grace week reopens the repair with that proof.
   // A deferred initial finding must survive the weekly -> hourly transition.
@@ -981,11 +986,11 @@ async function runSelfAuditCycle(env = {}, {
       continue;
     }
     const measured = Array.isArray(row?.value?.findings);
-    const complete = measured && row.value.measurement_complete !== false;
+    const complete = completeOutcomeAudit(row?.value) && row.ok === row.value.ok;
     // Deduplicate before bounding storage, without losing the overflow
     // marker. Only a subsequent complete measurement may clear that marker.
     const fresh = measured && row.ok !== true
-      ? [...new Map(row.value.findings.filter(f => typeof f?.code === 'string' && f.code && !Object.hasOwn(state.outcome_repairs || {},f.code))
+      ? [...new Map(row.value.findings.filter(f => validOutcomeFinding(f) && !Object.hasOwn(state.outcome_repairs || {},f.code))
         .map(f=>[f.code,{code:f.code,detail:clean(f.detail,1000)}])).values()]
       : [];
     if (complete) {
@@ -1031,7 +1036,7 @@ async function runSelfAuditCycle(env = {}, {
   const outcomeLoop = measureOutcomeRepairs(selectLedger(code=>!coordinationCodes.has(code)), currentFindings, {
     // Without both audit reports, absence of a code is not proof of repair.
     measured: [...outcomeAudits].every(name => results.some(row =>
-      row.name === name && Array.isArray(row.value?.findings) && row.value.measurement_complete !== false)),
+      row.name === name && completeOutcomeAudit(row.value) && row.ok === row.value.ok)),
     now: current,
   });
   const coordinationFindings = [];
@@ -1068,6 +1073,7 @@ async function runSelfAuditCycle(env = {}, {
           const job = deps.getDevJob ? await deps.getDevJob(jobId)
             : env?.DB ? await new D1DevJobRepository(env.DB).get(jobId) : null;
           observed = job ? clean(job.status, 80).toUpperCase() || 'REPAIR_STATUS_UNKNOWN' : 'REPAIR_JOB_NOT_FOUND';
+          if (job?.id != null && job.id !== jobId) observed = 'REPAIR_JOB_ID_MISMATCH';
           finishedAt = job?.updated_at ?? null;
           // Successful delivery needs a subsequent observation; an audit that
           // began before the terminal update cannot prove an ineffective fix.
@@ -1081,6 +1087,10 @@ async function runSelfAuditCycle(env = {}, {
       }
       const observed = checkedJobs.get(jobId);
       status = observed.status;
+      // Compare per finding, even when several share one canonical job lookup.
+      if (terminalStatuses.has(status) && Number.isSafeInteger(observed.finishedAt)
+          && observed.finishedAt < previousRepairs[row.code].repaired_at)
+        status = 'REPAIR_COMPLETION_BEFORE_ADMISSION';
       if (resolving && terminalStatuses.has(status)) {
         if (!Number.isSafeInteger(observed.finishedAt) || observed.finishedAt <= 0)
           status = 'REPAIR_COMPLETION_TIME_UNAVAILABLE';
@@ -1101,12 +1111,14 @@ async function runSelfAuditCycle(env = {}, {
       resolution_basis:'complete_audit_after_terminal_job'}));
   // A confirmed resolution ends an episode. A later recurrence must not
   // replay the old completed mission, even after bounded history is pruned.
-  // Persist only the three known coordination codes; seed older states from
-  // their retained resolution history when upgrading.
+  // Keep the existing coordination state and seed weekly episodes separately.
+  const history = [...(Array.isArray(state.resolved_findings) ? state.resolved_findings : []), ...outcomeLoop.resolved];
+  const weeklyEpisodes = weeklyRepairEpisodes(state.weekly_repair_episodes, history, coordinationCodes,
+    current, MAX_REPAIR_HISTORY * MAX_FINDINGS_PER_REPAIR);
   const coordinationEpisodes = {};
   for (const code of coordinationCodes) {
     const saved = state.coordination_repair_episodes?.[code];
-    const latest = [...(Array.isArray(state.resolved_findings)?state.resolved_findings:[]), ...outcomeLoop.resolved]
+    const latest = history
       .filter(row=>row?.code===code && Number.isSafeInteger(row.resolved_at) && row.resolved_at>0 && row.resolved_at<=current)
       .reduce((max,row)=>Math.max(max,row.resolved_at),0);
     const previous = Number.isSafeInteger(saved)&&saved>0&&saved<=current?saved:0;
@@ -1118,7 +1130,7 @@ async function runSelfAuditCycle(env = {}, {
   // Bound one repair's payload before Council and before durable admission.
   // Leave the remaining initial findings in the existing pending registry.
   const eligibleFindings = findingsForRepair(uniqueFindings.filter(row => !deferredCodes.has(row.code)), outcomeLoop);
-  const developmentFindings = eligibleFindings.slice(0,4).map(row=>({...row,detail:clean(row.detail,400)}));
+  const developmentFindings = eligibleFindings.slice(0,MAX_FINDINGS_PER_REPAIR).map(row=>({...row,detail:clean(row.detail,400)}));
   const admittedCodes = new Set(developmentFindings.map(row=>row.code));
   const selectedReopens = outcomeLoop.persisting.filter(row=>admittedCodes.has(row.code));
   const reopenTag = selectedReopens.length
@@ -1142,8 +1154,9 @@ async function runSelfAuditCycle(env = {}, {
         recurring.filter(row=>!row.findings).map(row=>row.name).sort(),
         developmentFindings.map(row=>{
           const identity=[row.code,selectedReopens.find(entry=>entry.code===row.code)?.attempts || 0];
-          // Preserve existing fingerprints for first episodes and all weekly findings.
-          if (coordinationEpisodes[row.code]>0) identity.push(coordinationEpisodes[row.code]);
+          // Preserve the request key of a first episode and of each retry.
+          const episode = coordinationEpisodes[row.code] || weeklyEpisodes[row.code];
+          if (episode > 0) identity.push(episode);
           return identity;
         }).sort((a,b)=>a[0].localeCompare(b[0])),
       ]))))].map(byte=>byte.toString(16).padStart(2,'0')).join('')
@@ -1195,6 +1208,10 @@ async function runSelfAuditCycle(env = {}, {
           })
         : { queued: false, reason: 'COUNCIL_INDEPENDENCE_NOT_PROVEN' };
     }
+    // A durable replay after a crash may be valid. A retry pointing back
+    // to the very job it should replace cannot count as a new admission.
+    if (repair?.queued === true && selectedReopens.some(row=>previousRepairs[row.code]?.job_id===repair.job_id))
+      repair = {...repair, queued:false, reason:'REPAIR_JOB_REPLAYED'};
     // A paused or unapproved handoff is not repaired. Preserve the fingerprint
     // for a future audit after release unpauses, rather than losing the retry.
     if (repair?.queued === true) {
@@ -1330,6 +1347,7 @@ async function runSelfAuditCycle(env = {}, {
     repair_fingerprints: repairFingerprints,
     outcome_repairs: outcomeRepairs,
     coordination_repair_episodes: coordinationEpisodes,
+    weekly_repair_episodes: weeklyEpisodes,
     pending_outcome_findings: pending,
     resolved_findings: appendResolved(state.resolved_findings, outcomeLoop.resolved),
     capability_ledger: capabilityLedger,

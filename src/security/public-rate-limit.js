@@ -1,5 +1,6 @@
 const memoryBuckets = new Map();
-let schemaReady = null;
+// Every binding needs its own initialization, including a new DB after a restore.
+const schemaReady = new WeakMap();
 
 function clean(value, max = 240) {
   return String(value ?? '').trim().slice(0, max);
@@ -21,18 +22,19 @@ function clientIdentity(request) {
 
 async function ensureSchema(db) {
   if (!db?.prepare) return false;
-  if (!schemaReady) {
-    schemaReady = db.prepare(`CREATE TABLE IF NOT EXISTS public_rate_limits (
+  if (!schemaReady.has(db)) {
+    const ready = db.prepare(`CREATE TABLE IF NOT EXISTS public_rate_limits (
       key TEXT PRIMARY KEY,
       window_started INTEGER NOT NULL,
       count INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
     )`).run().catch((error) => {
-      schemaReady = null;
+      schemaReady.delete(db);
       throw error;
     });
+    schemaReady.set(db, ready);
   }
-  await schemaReady;
+  await schemaReady.get(db);
   return true;
 }
 
@@ -74,6 +76,11 @@ export async function enforcePublicRateLimit(request, env = {}, {
         .run();
       row = await env.DB.prepare('SELECT window_started,count FROM public_rate_limits WHERE key=? LIMIT 1')
         .bind(key).first();
+      // A missing or malformed receipt cannot confirm capacity for an AI call.
+      if (failClosed && (!Number.isSafeInteger(row?.count) || row.count < 1 ||
+          !Number.isSafeInteger(row.window_started) || row.window_started < 0)) {
+        return { ok:false, code:'PUBLIC_RATE_LIMIT_UNAVAILABLE', status:503, retry_after_seconds:60 };
+      }
     } catch {
       if (failClosed) return { ok: false, code: 'PUBLIC_RATE_LIMIT_UNAVAILABLE', status: 503, retry_after_seconds: 60 };
       row = memoryLimit(key, now, boundedLimit, boundedWindow);

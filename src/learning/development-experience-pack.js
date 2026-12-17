@@ -1,19 +1,63 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   {
+    "id": "codex-snapshot-local-chat-queue-20261217",
+    "source": "codex",
+    "domain": "chat",
+    "task": "Préserver le choix du moteur d’un message en attente.",
+    "input": "Le propriétaire change de moteur avant que la file traite son prochain message.",
+    "before": "Relire le réglage de la page à la sortie de la file ou confondre connexion du PC et choix du moteur.",
+    "after": "Enregistrer le choix du moteur dans le message lors de son envoi. Isoler la préférence par onglet, arrêter les continuations automatiques au changement de moteur et vérifier les droits sur le serveur à chaque exécution.",
+    "rationale": "Le passage du mode local au mode automatique pendant une attente ne doit jamais transférer une demande locale au modèle distant.",
+    "tests": [
+      "tests/chat-browser-lifecycle.test.mjs — choix du moteur pendant deux files, changement de rôle, rechargement, stockage refusé et indisponibilité du PC"
+    ],
+    "tags": [
+      "chat",
+      "local",
+      "queue",
+      "browser"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797509578471
+  },
+  {
     "id": "codex-stream-first-answer-idle-20261217",
     "source": "codex",
     "domain": "chat",
     "task": "Éviter le blocage du chat quand le fournisseur ouvre un flux sans réponse.",
-    "input": "Le flux peut rester ouvert et ne transmettre que des événements techniques.",
+    "input": "Le flux peut rester ouvert et ne transmettre que des événements techniques. Même après l’annulation du transport, la lecture en cours peut rester suspendue. La minuterie doit donc interrompre cette lecture directement.",
     "before": "Arrêter le délai de démarrage dès que le fournisseur renvoie un flux.",
-    "after": "Borner le délai jusqu’au premier contenu de réponse puis chaque silence. Annuler la lecture bloquée et ne changer de modèle qu’avant le premier texte affiché.",
+    "after": "Borner le délai jusqu’au premier contenu de réponse puis chaque silence. Annuler la lecture bloquée et ne changer de modèle qu’avant le premier texte affiché. Dans chaque interface, exiger un événement final explicite pour conclure à un succès. Sur une fermeture prématurée, distinguer la réponse partielle du silence et ne jamais renvoyer automatiquement le message.",
     "rationale": "Un flux ouvert ou un événement de raisonnement ne prouve aucune progression de la réponse.",
-    "tests": ["tests/chat-stream.test.mjs — flux muet, événements privés, reprise et texte partiel sous horloge simulée"],
+    "tests": ["tests/chat-stream.test.mjs — flux muet, événements privés, reprise et texte partiel sous horloge simulée", "tests/chat-browser-lifecycle.test.mjs — file, battements sans texte, fermeture prématurée et réponse finale"],
     "tags": ["chat", "stream", "timeout", "fallback"],
     "validated": true,
     "quality": 1,
     "created_at": 1797500309753
   },
+  Object.freeze({
+    "id": "codex-isolate-local-requests-from-cloud-quota-20261217",
+    "source": "codex",
+    "domain": "chat",
+    "task": "Rendre un tour de calcul local indépendant du budget des fournisseurs distants.",
+    "input": "Le premier appel payant peut survenir avant la réponse, dans un classifieur ou un outil de préparation.",
+    "before": "Choisir le PC au dernier moment, uniquement pour le flux final. En cas d’échec, afficher le refus du dernier fournisseur distant.",
+    "after": "Appliquer le mode local strict avant la classification et les tentatives de secours. Conserver la cause locale et le contrôle des autorisations. Vérifier les compteurs d’appels, de refus et de réserve sur les chemins avec et sans flux. Garder les validations indépendantes séparées.",
+    "rationale": "Une réponse locale ne suffit pas à démontrer que la demande entière a évité la facturation distante.",
+    "tests": [
+      "tests/local-only-cloud-isolation.test.mjs — contrôle avec quota épuisé, crédit disponible, PC indisponible, file autorisée, réponse archivée et retour au mode cloud"
+    ],
+    "tags": [
+      "local",
+      "quota",
+      "routing",
+      "companion"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797509045875
+  }),
   {
     "id": "codex-roadmap-expiry-recertification-not-reimplementation-20261106",
     "source": "codex",
@@ -259,7 +303,32 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     validated: true,
     quality: 1,
     created_at: 1789580700000,
-  },  {
+  },
+  {
+    "id": "codex-stress-resume-frozen-targets-20261217",
+    "source": "codex",
+    "domain": "diagnostics",
+    "task": "Reprendre fidèlement un contrôle long après modification du registre.",
+    "input": "Une reprise peut rencontrer un ordre différent, des entrées retirées et des dépendances coûteuses derrière un échantillon de lecture.",
+    "before": "Compacter la liste avant de reprendre au curseur numérique et conserver le verdict initial après une nouvelle tentative.",
+    "after": "Figer les identifiants avant pagination, vérifier les reçus à la reprise puis recalculer le verdict sur les résultats réunis. Exiger une preuve de coût nul pour chaque dépendance facturable, même en mode strict.",
+    "rationale": "Un décalage d’indice peut omettre une cible. Ni la rigueur du test ni le succès d’une autre cible ne prouvent son exécution ou son coût.",
+    "tests": [
+      "tests/gen2/persistent-capability-stress.test.mjs",
+      "tests/gen2/offline-capability-stress.test.mjs",
+      "tests/capability-truth-audit.test.mjs"
+    ],
+    "tags": [
+      "audit",
+      "stress",
+      "checkpoint",
+      "budget"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797511571000
+  },
+  {
     id: 'bootstrap-detached-head-release-test-context-20260918',
     source: 'chatgpt-teacher',
     domain: 'deployment-governance',
@@ -374,6 +443,30 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     validated: true,
     quality: 1,
     created_at: 1790010060000
+  },
+  {
+    "id": "codex-connector-proof-identity-20261217",
+    "source": "codex",
+    "domain": "connection-proof",
+    "task": "Qualifier chaque connexion à partir de sa propre lecture authentifiée.",
+    "input": "Un compte apparaît dans un inventaire, un service renvoie HTTP 200 ou un autre connecteur a réussi sa lecture.",
+    "before": "Confondre la présence du compte, un marqueur générique de succès ou un accès délégué avec la preuve de lecture du fournisseur demandé.",
+    "after": "Vérifier le fournisseur et le service, lire une réponse de forme attendue, distinguer accès direct et délégué et ne conserver que des indicateurs de preuve sans contenu privé.",
+    "rationale": "Un compte lié peut avoir perdu son autorisation de lecture. Une lecture valide sur un service ne prouve rien pour les autres services.",
+    "tests": [
+      "tests/gen2/connection-settings-api.test.mjs",
+      "tests/live-connections-production-proof.test.mjs",
+      "tests/release-launch-bootstrap.test.mjs"
+    ],
+    "tags": [
+      "oauth",
+      "connector",
+      "evidence",
+      "privacy"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797515226764
   },
   {
     id: "shardvault-independent-exact-sha-restore-gate-20260920",
@@ -568,6 +661,30 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     quality: 1,
     created_at: 1790010540000
   },
+  {
+    "id": "codex-chat-reachable-viewport-20261217",
+    "source": "codex",
+    "domain": "interface",
+    "task": "Préserver l’accès au chat du téléphone au bureau.",
+    "input": "Un panneau déplaçable, une barre fixe ou une action longue peuvent masquer une commande sans provoquer de défilement horizontal.",
+    "before": "Valider le rendu par la présence du bouton et la largeur du document.",
+    "after": "Vérifier la cible du clic au centre de chaque commande dans un vrai navigateur, y compris après redimensionnement. Sur écran étroit, replacer les panneaux dans le flux et conserver la position choisie pour le bureau.",
+    "rationale": "Une commande présente dans le DOM peut être inaccessible sous une autre couche. Une position mesurée sur téléphone ne décrit pas la disposition du bureau.",
+    "tests": [
+      "tests/professor-floating-objective.test.mjs",
+      "tests/fides-recovery.test.mjs",
+      "docs/audits/MEL_CHAT_SURFACES_20261217.md"
+    ],
+    "tags": [
+      "chat",
+      "mobile",
+      "layout",
+      "accessibility"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797512967957
+  },
   Object.freeze({
     id: 'bootstrap-memory-completeness-proof-20260922',
     source: 'chatgpt-teacher',
@@ -643,6 +760,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     quality: 1,
     created_at: 1790082240000,
   }),
+  {
+    "id": "codex-tool-receipt-after-inference-loss-20261217",
+    "source": "codex",
+    "domain": "chat-evidence",
+    "task": "Préserver le résultat d’un outil lorsque la synthèse de la réponse échoue.",
+    "input": "Le bus a réellement traité une demande puis le modèle de texte ou de voix devient indisponible.",
+    "before": "Transformer la panne de rédaction en erreur générale, perdre le reçu et laisser croire qu’il faut rejouer l’action.",
+    "after": "Après confirmation, restituer le reçu du bus sans demander au modèle de réinterpréter le verdict. Sur panne de synthèse, préserver ce reçu et distinguer attente, refus et succès. Conserver les précautions sur les écritures incertaines, exclure les données privées de la synthèse de secours et maintenir la chaîne de validation des médias.",
+    "rationale": "La panne du modèle ne change pas l’effet d’une action déjà lancée. Le flux et l’archive doivent conserver son état sans créer de doublon.",
+    "tests": [
+      "tests/native-chat-capability-awareness.test.mjs",
+      "tests/chat-progress.test.mjs"
+    ],
+    "tags": [
+      "chat",
+      "receipt",
+      "failure",
+      "continuity"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797514897779
+  },
   Object.freeze({
     id: 'bootstrap-observability-terminal-event-bounded-20260922',
     source: 'chatgpt-teacher',
@@ -755,6 +895,53 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     created_at: 1790493480000,
   }),
 
+  {
+    "id": "codex-isolate-guests-from-owner-pc-20261217",
+    "source": "codex",
+    "domain": "inference-policy",
+    "task": "Séparer les demandes publiques des inférences privées et vérifier la provenance des votes.",
+    "input": "Une route de chat invité partage le compteur de modèles avec les missions du propriétaire. Le compteur peut proposer le texte au PC avant de mesurer le coût distant.",
+    "before": "Considérer qu’une étiquette de modèle distant garantit à elle seule le lieu de traitement et l’indépendance d’une réponse.",
+    "after": "Refuser la comparaison distante en LOCAL_ONLY avant toute sonde. Exclure les invités de la file privée dès le routage, appliquer le plafond du service public et écarter des votes toute substitution par le PC.",
+    "rationale": "L’identité du demandeur et le moteur ayant réellement répondu déterminent les autorisations et la valeur d’une preuve multi-modèle.",
+    "tests": [
+      "tests/augmentio-local-boundary.test.mjs",
+      "tests/council-reserved-cloud-routing.test.mjs"
+    ],
+    "tags": [
+      "fides",
+      "guest",
+      "local-only",
+      "provenance",
+      "council"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797513638787
+  },
+  {
+    "id": "codex-check-prepared-diff-before-council-20261217",
+    "source": "codex",
+    "domain": "review-governance",
+    "task": "Préparer une revue indépendante complète des paquets comportant du code sérialisé.",
+    "input": "Une petite modification de code renouvelle une copie complète sur une ligne JSON. Le diff du fichier dépasse alors la capacité de lecture par lot.",
+    "before": "Déduire la taille du diff de la taille des nouvelles lignes de code ou attendre une erreur de revue distante.",
+    "after": "Construire le diff exact depuis la base de revue et le soumettre à prepare-council-review-batches avant publication. Au besoin, séparer les responsabilités du code, resynchroniser le paquet et revérifier tous les fichiers sans exclusion supplémentaire.",
+    "rationale": "Un manifeste intégral confirme que les lots sont lisibles. Seuls les avis indépendants réels peuvent valider la revue.",
+    "tests": [
+      "tests/prepared-mission-packages.test.mjs",
+      "tests/augmentio-council.test.mjs"
+    ],
+    "tags": [
+      "council",
+      "prepared",
+      "diff",
+      "evidence"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797513935657
+  },
   Object.freeze({
     id: 'bootstrap-preserve-newer-main-hardening-20260927',
     source: 'chatgpt-teacher',
@@ -1047,6 +1234,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     created_at: 1792325100000,
   }),
 
+  {
+    "id": "codex-mini-peer-confirmation-20261217",
+    "source": "codex",
+    "domain": "embedded-transport",
+    "task": "Préserver le sens des confirmations pendant la reprise des envois BLE.",
+    "input": "La pile locale signale un départ, puis une confirmation distante. Une coupure, un délai ou un manque de mémoire peuvent survenir entre deux événements.",
+    "before": "Valider un envoi dès son acceptation par la pile ou le répéter après un délai ambigu.",
+    "after": "Réserver les reprises bornées aux refus synchrones sans envoi. Attendre la confirmation du destinataire, revalider la session et la MTU à chaque tentative et isoler la connexion après un délai de confirmation.",
+    "rationale": "Une confirmation tardive peut sinon valider le message suivant ou provoquer un double envoi. Les scénarios sur ordinateur précèdent la qualification radio sur matériel.",
+    "tests": [
+      "tests/mini-link-recovery.test.mjs",
+      "tests/mini-ble-gatt-crc-ingress-contract.test.mjs"
+    ],
+    "tags": [
+      "mini",
+      "ble",
+      "gatt",
+      "recovery"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797514511910
+  },
   Object.freeze({
     id: 'self-knowledge-of-autonomy-modes-20261018',
     source: 'claude-code',
@@ -1205,6 +1415,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792800000000
   },
   {
+    "id": "codex-durable-development-audit-20261217",
+    "source": "codex",
+    "domain": "audit",
+    "task": "Actualiser le rapport hebdomadaire après une réparation et identifier les modèles candidats.",
+    "input": "Deux analyses d’une semaine arrivent dans le désordre. Des lignes du catalogue se contredisent.",
+    "before": "Un ancien constat peut réapparaître. Un tarif manquant peut être interprété comme un prix nul.",
+    "after": "Protéger toutes les écritures par la même version, vérifier la relecture transactionnelle et écarter un modèle dès qu’un tarif est inconnu ou contradictoire. Une proposition de mesure ne déclenche aucune inférence.",
+    "rationale": "Seule la dernière observation durable doit guider le diagnostic. Un tarif explicite reste distinct d’une autorisation de dépense.",
+    "tests": [
+      "tests/development-audit.test.mjs",
+      "tests/development-audit-persistence.test.mjs",
+      "tests/workers-ai-catalog-proposals.test.mjs"
+    ],
+    "tags": [
+      "audit",
+      "d1",
+      "zero-cost"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797522522613
+  },
+  {
     "id": "claude-bot-token-cannot-write-workflows-20261023",
     "source": "claude",
     "domain": "github-actions-permissions",
@@ -1226,6 +1459,28 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "validated": true,
     "quality": 1,
     "created_at": 1792800000000
+  },
+  {
+    "id": "codex-visible-chat-retry-before-followups-20261217",
+    "source": "codex",
+    "domain": "chat",
+    "task": "Préserver le sens de la conversation après un échec ou une interruption.",
+    "input": "Une question échoue alors que plusieurs demandes ont déjà été mises en attente.",
+    "before": "Laisser une erreur technique en bas de page, ajouter la relance derrière les demandes suivantes ou conserver des attentes après un arrêt.",
+    "after": "Rattacher la cause à la question, réutiliser son identifiant sur relance manuelle, conserver l’ordre des demandes dépendantes et marquer les envois annulés. Garder le brouillon en cours.",
+    "rationale": "Un message en attente peut dépendre de la réponse précédente. Une confirmation incertaine exige un reçu distinct et ne doit pas être rejouée.",
+    "tests": [
+      "tests/chat-browser-lifecycle.test.mjs"
+    ],
+    "tags": [
+      "chat",
+      "browser",
+      "queue",
+      "accessibility"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797521382315
   },
   {
     "id": "claude-main-equal-is-not-candidate-applied-20261023",
@@ -1251,6 +1506,30 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792800000000
   },
   {
+    "id": "codex-coalesce-overlapping-recovery-20261217",
+    "source": "codex",
+    "domain": "resilience",
+    "task": "Décider d’une intervention unique quand plusieurs alarmes se chevauchent.",
+    "input": "Une panne de déploiement, un contrôle en échec et une divergence de versions ciblent le même retour arrière.",
+    "before": "Appeler le même exécuteur pour chaque alarme ou annoncer le succès dès réception de la demande.",
+    "after": "Vérifier la pause et l’autorisation avant l’action. Mutualiser la tentative, conserver un reçu par cause et distinguer un effet externe de sa validation durable, y compris après perte de réponse.",
+    "rationale": "Une action peut avoir déjà eu lieu malgré un échec du journal. Un rejeu au sein du même cycle pourrait écraser le résultat précédent.",
+    "tests": [
+      "tests/contingency-life-matrix.test.mjs",
+      "tests/contingency-cycle.test.mjs",
+      "tests/countermeasure-actions.test.mjs"
+    ],
+    "tags": [
+      "recovery",
+      "rollback",
+      "safety",
+      "evidence"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797524847206
+  },
+  {
     "id": "claude-council-rejection-resets-candidate-20261024",
     "source": "claude",
     "domain": "candidate-promotion",
@@ -1267,6 +1546,28 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "validated": true,
     "quality": 1,
     "created_at": 1792838400000
+  },
+  {
+    "id": "codex-retired-model-stale-routing-20261217",
+    "source": "codex",
+    "domain": "model-routing",
+    "task": "Éviter le retour d’un modèle retiré après une migration.",
+    "input": "Un classement ancien, un paramètre forcé ou un plan d’adaptation peut référencer un modèle retiré du catalogue.",
+    "before": "La suppression d’une entrée du registre laisse les appels directs et les choix persistés intacts.",
+    "after": "Exclure les modèles retirés à la sélection et à l’invocation. Tester les anciennes configurations et les classements enregistrés. Conserver les historiques sans transférer les votes ni les poids.",
+    "rationale": "Une preuve de prix, de performance ou de compatibilité passée ne rétablit pas un modèle retiré.",
+    "tests": [
+      "tests/workers-ai-retirements.test.mjs — 24 identifiants, classement SQLite ancien, refus avant appel et voix absente"
+    ],
+    "tags": [
+      "models",
+      "routing",
+      "deprecation",
+      "council"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797505476076
   },
   {
     "id": "claude-zero-cost-proof-lists-every-model-20261024",
@@ -1287,6 +1588,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792838400000
   },
   {
+    "id": "codex-atomic-measured-evolution-20261217",
+    "source": "codex",
+    "domain": "evolution",
+    "task": "Convertir un écart mesuré en proposition persistante, suivie par version.",
+    "input": "Une mesure peut être absente, invalide ou répétée pendant qu’un autre traitement examine la même demande.",
+    "before": "Convertir une valeur vide en zéro ou enrichir le dossier par une deuxième écriture sans révision.",
+    "after": "Valider les nombres et la cible, insérer la proposition complète en une écriture, dédupliquer par propriétaire et libellé canonique. Attendre la validation explicite et conserver la version antérieure jusqu’à la preuve de livraison.",
+    "rationale": "Un écart déclaré ne prouve ni l’autorisation d’exécuter ni la réussite de la correction. Une reprise ne doit jamais écraser une revue concurrente.",
+    "tests": [
+      "tests/roadmap/evolution-measured.test.mjs",
+      "tests/autonomy-runtime-evolution-queue-progress.test.mjs"
+    ],
+    "tags": [
+      "founder",
+      "approval",
+      "evidence",
+      "concurrency"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797522036685
+  },
+  {
     "id": "claude-batch-must-not-abort-on-one-source-20261024",
     "source": "claude",
     "domain": "resilience",
@@ -1303,6 +1627,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "validated": true,
     "quality": 1,
     "created_at": 1792838400000
+  },
+  {
+    "id": "codex-watch-admission-with-owner-priority-20261217",
+    "source": "codex",
+    "domain": "autonomy",
+    "task": "Autoriser la transmission d’une découverte de la veille au développement supervisé.",
+    "input": "Une même découverte arrive par deux exécutions. Entre-temps le propriétaire peut mettre en pause ou reporter.",
+    "before": "Le chemin réel contournait la protection contre les doublons. Une lecture du statut pouvait lancer une revue. Une erreur mémorisée bloquait les tentatives suivantes.",
+    "after": "Lire la sélection du superviseur et le contrôle propriétaire avant admission. Partager uniquement les admissions simultanées du même propriétaire dans la même base. Préserver la décision la plus récente, garder la déduplication D1 et réserver les reprises au chemin de réconciliation.",
+    "rationale": "Une consultation ou une double soumission ne doit pas démarrer de nouvelles opérations quand une mission prioritaire attend.",
+    "tests": [
+      "tests/capability-watch-runtime.test.mjs",
+      "tests/owner-development-queue.test.mjs",
+      "tests/work-improvement-watch.test.mjs"
+    ],
+    "tags": [
+      "watch",
+      "admission",
+      "roadmap"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797524078412
   },
   {
     "id": "claude-paged-export-must-shrink-on-memory-20261024",
@@ -1323,6 +1670,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792857600000
   },
   {
+    "id": "codex-work-evidence-before-hand-in-20261217",
+    "source": "codex",
+    "domain": "autonomous-work",
+    "task": "Vérifier la faisabilité et les conditions de remise avant de livrer une mission.",
+    "input": "Une offre peut être incomplète. Les canaux disponibles et le contenu généré ne prouvent ni le mandat de publier ni la disponibilité des sources.",
+    "before": "Confondre une donnée absente avec une autorisation, reprendre une évaluation refusée ou envoyer un document HTML sans demande de publication.",
+    "after": "Exiger les états connus, conserver les refus explicites et contrôler les canaux requis. Suspendre la rédaction si les sources nécessaires manquent. En mode strictement local, une panne du PC arrête le cycle sur le premier essai.",
+    "rationale": "Un autre nom de modèle peut viser le même PC. Une nouvelle tentative ne constitue ni une vérification indépendante ni une preuve de réussite.",
+    "tests": [
+      "tests/mel-work-stream.test.mjs",
+      "tests/work-channels.test.mjs"
+    ],
+    "tags": [
+      "work",
+      "eligibility",
+      "local-only",
+      "receipts"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797515912346
+  },
+  {
     "id": "claude-heartbeat-list-must-stay-light-20261025",
     "source": "claude",
     "domain": "autonomy-runtime",
@@ -1339,6 +1709,28 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "validated": true,
     "quality": 1,
     "created_at": 1792886400000
+  },
+  {
+    "id": "codex-connection-ui-evidence-20261217",
+    "source": "codex",
+    "domain": "connectors",
+    "task": "Afficher les états de compte, de test et de suivi d’entraînement dans Professeur.",
+    "input": "Un retour OAuth peut être rejoué. Deux rafraîchissements ou une erreur du coffre peuvent laisser un voyant périmé.",
+    "before": "Une URL de retour, un statut HTTP ou la présence d’un compte pouvaient afficher une opération comme vérifiée.",
+    "after": "Contrôler le fournisseur, le service et la sonde, ignorer les réponses dépassées et distinguer un coffre indisponible d’un consentement manquant. Une liaison seule ne vérifie aucune lecture de messages.",
+    "rationale": "Un diagnostic fiable évite de redemander les identifiants ou de confondre une configuration avec une permission effective.",
+    "tests": [
+      "tests/professor-service-feedback.test.mjs",
+      "tests/full-interface-client-runtime.test.mjs"
+    ],
+    "tags": [
+      "oauth",
+      "availability",
+      "evidence"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797523614764
   },
   {
     "id": "claude-lease-must-outlive-the-work-20261025",
@@ -1365,6 +1757,27 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792915200000
   },
   {
+    "id": "codex-cancel-concurrent-model-work-20261217",
+    "source": "codex",
+    "domain": "orchestration",
+    "task": "Annuler une comparaison de modèles au départ du demandeur ou à l’expiration de sa requête.",
+    "input": "Le navigateur et le serveur cessent d’attendre, tandis que le répartiteur peut encore démarrer d’autres modèles.",
+    "before": "Limiter uniquement la promesse attendue ou lire un signal de contrôle dans le corps du message.",
+    "after": "Propager le signal réel du client et le délai serveur via le contexte du bus jusqu’au répartiteur. Libérer l’appel même si le fournisseur ne coopère pas. Interdire les relances après annulation.",
+    "rationale": "Une attente bornée et un arrêt du travail sont deux propriétés à tester séparément, sans attribuer à un fournisseur une annulation qu’il n’a pas confirmée.",
+    "tests": [
+      "tests/augmentio-request-abort.test.mjs"
+    ],
+    "tags": [
+      "augmentio",
+      "abort",
+      "deadline"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797521028993
+  },
+  {
     "id": "claude-hidden-cap-must-not-override-setting-20261025",
     "source": "claude",
     "domain": "mentor",
@@ -1385,6 +1798,28 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "validated": true,
     "quality": 1,
     "created_at": 1792915200000
+  },
+  {
+    "id": "codex-verify-visible-panel-navigation-20261217",
+    "source": "codex",
+    "domain": "accessibility",
+    "task": "Contrôler la navigation clavier en mode complet sur bureau et sur téléphone.",
+    "input": "Le panneau demandé peut se trouver dans un menu secondaire et une page déjà active peut rester visible.",
+    "before": "Un sélecteur facultatif absent laissait le contrôle examiner le panneau précédent. La synthèse pouvait citer deux tailles sans les mêmes parcours.",
+    "after": "Ouvrir au clavier, vérifier la cible active, le retour du focus, les onglets et la géométrie. Exiger les mêmes parcours sur les deux écrans et une identité déployée constante. Conserver les actions sensibles au statut bloqué.",
+    "rationale": "Seul le panneau atteint fournit une observation pertinente. Une réponse de la page ou une inspection sans action ne suffit pas à valider une opération.",
+    "tests": [
+      "tests/ui-release-browser.test.mjs",
+      "tests/ui-audit-controls.test.mjs"
+    ],
+    "tags": [
+      "accessibility",
+      "keyboard",
+      "release"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797523199744
   },
   {
     "id": "claude-shared-candidate-follows-main-20261025",
@@ -1428,6 +1863,28 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "validated": true,
     "quality": 1,
     "created_at": 1792915200000
+  },
+  {
+    "id": "codex-atomic-cloud-reservation-20261217",
+    "source": "codex",
+    "domain": "cost-governance",
+    "task": "Protéger un quota partagé entre plusieurs appels simultanés.",
+    "input": "Les tâches de fond, le chat et les votes lisent le même solde avant de lancer leurs inférences.",
+    "before": "Lire le solde avant chaque appel et débiter après la réponse autorise plusieurs dépenses du même solde.",
+    "after": "Réserver le coût estimé par écriture conditionnelle avant tout envoi. Réconcilier la réservation sur le jour initial avec les mesures valides. En cas de doute sur l’envoi ou sur le débit, conserver la réservation sans relancer.",
+    "rationale": "Une vérification séparée du débit ne protège pas contre deux requêtes concurrentes. Le compteur estime la consommation et ne prouve pas la facture.",
+    "tests": [
+      "tests/neuron-concurrent-admission.test.mjs — 60 requêtes, 3 admises, bonus unique, annulation et changement de jour sur SQLite"
+    ],
+    "tags": [
+      "budget",
+      "concurrency",
+      "workers-ai",
+      "d1"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797505018294
   },
   {
     "id": "claude-zero-cost-proof-checked-against-invoice-20261025",
@@ -1474,6 +1931,30 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792944000000
   },
   {
+    "id": "codex-tab-owned-archive-recovery-20261217",
+    "source": "codex",
+    "domain": "chat",
+    "task": "Conserver le bon contexte quand plusieurs pages travaillent en même temps.",
+    "input": "Trois pages répondent correctement puis deux retrouvent le mauvais fil au rechargement.",
+    "before": "Un identifiant de conversation partagé entre onglets et la dernière réponse globale mélangent des tâches indépendantes.",
+    "after": "Conserver le fil dans la session de chaque onglet et attribuer les nouvelles archives au propriétaire authentifié. Relire le fil exact après interruption, écarter toute réponse tardive après changement de conversation et ne pas renvoyer automatiquement une commande.",
+    "rationale": "Le stockage local est commun à toutes les pages du site. Une récupération par identifiant exige une archive dont le propriétaire est vérifié.",
+    "tests": [
+      "tests/chat-browser-lifecycle.test.mjs — trois onglets distincts",
+      "tests/chat-archive-owner.test.mjs — archives et isolation du propriétaire",
+      "tests/mel-auto-relaunch.test.mjs — changement de fil pendant une lecture"
+    ],
+    "tags": [
+      "chat",
+      "recovery",
+      "session",
+      "archive"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797506012561
+  },
+  {
     "id": "claude-reasoning-model-token-budget-20261025",
     "domain": "evaluation",
     "task": "Mesurer MEL avec un modèle qui raisonne avant de répondre.",
@@ -1498,6 +1979,31 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792944000000
   },
   {
+    "id": "codex-fence-checkpoint-on-takeover-20261217",
+    "source": "codex",
+    "domain": "autonomy",
+    "task": "Reprendre une étape de mission après interruption du cycle en conservant son identité.",
+    "input": "Deux cycles peuvent observer le même état avant une écriture et un ancien résultat peut arriver après reprise.",
+    "before": "Écrire sans comparer la tentative courante permettait de clore le travail de son successeur.",
+    "after": "Comparer dans la même écriture le point de reprise, le propriétaire, la génération du verrou et son expiration. N’accepter la fin que pour la tentative active. Conserver un état illisible pour diagnostic.",
+    "rationale": "Le nom du propriétaire peut être réutilisé. Un constat effectué avant une attente asynchrone ne garantit plus le droit d’écriture au retour.",
+    "tests": [
+      "tests/autonomy-runtime-lease.test.mjs",
+      "tests/autonomy-runtime-lease-races.test.mjs",
+      "tests/autonomy-runtime.test.mjs",
+      "tests/bridge-attempt-killed.test.mjs"
+    ],
+    "tags": [
+      "max",
+      "resilience",
+      "checkpoint",
+      "mentor"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797517982482
+  },
+  {
     "id": "claude-limited-budget-proof-runs-weekly-20261025",
     "domain": "release",
     "task": "Choisir la fréquence des preuves de release.",
@@ -1520,6 +2026,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792944000000
   },
   {
+    "id": "codex-repair-episode-after-confirmation-20261217",
+    "source": "codex",
+    "domain": "audit",
+    "task": "Suivre une réparation entre plusieurs audits et après un redémarrage.",
+    "input": "Un défaut peut disparaître puis revenir alors que la file conserve encore les clés de sa première occurrence.",
+    "before": "Dédupliquer pour toujours sur le code du défaut ou compter une relecture du même reçu comme un nouvel essai.",
+    "after": "Conserver une clé stable durant chaque épisode. Changer cette clé après une mesure complète postérieure à la mission correspondante, puis contrôler l’identité et les dates du reçu avant de conclure.",
+    "rationale": "La déduplication doit protéger une mission en cours sans bloquer une récidive ni consommer artificiellement les tentatives restantes.",
+    "tests": [
+      "tests/outcome-loop.test.mjs",
+      "tests/gen2/self-audit-supervisor.test.mjs"
+    ],
+    "tags": [
+      "audit",
+      "recovery",
+      "idempotency",
+      "evidence"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797524554608
+  },
+  {
     "id": "claude-clone-test-sees-committed-files-20261025",
     "domain": "tests",
     "task": "Lancer un test qui clone le dépôt.",
@@ -1538,6 +2067,27 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "validated": true,
     "quality": 1,
     "created_at": 1792944000000
+  },
+  {
+    "id": "codex-local-memory-through-serialized-turn-20261217",
+    "source": "codex",
+    "domain": "memory",
+    "task": "Préserver le rappel en conversation locale après une interruption ou un changement de fil.",
+    "input": "Une mémoire peut exister en base et disparaître du contexte après la réduction de la requête locale.",
+    "before": "Contrôler la présence en base ou la taille du prompt en amont et rejouer une écriture dont on ignore le résultat.",
+    "after": "Sélectionner et borner les faits explicites pertinents, les encadrer comme données sans autorité et vérifier le contenu réellement sérialisé. Insérer en une seule opération conditionnelle, sans seconde écriture après un accusé incertain.",
+    "rationale": "La persistance et la transmission sont deux preuves distinctes. Les écritures concurrentes et les données expirées ne doivent pas fausser le rappel.",
+    "tests": [
+      "tests/chat-local-memory.test.mjs"
+    ],
+    "tags": [
+      "memory",
+      "local",
+      "concurrency"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797520618736
   },
   {
     "id": "claude-budget-meter-needs-every-model-rate-20261026",
@@ -1560,6 +2110,27 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "validated": true,
     "quality": 1,
     "created_at": 1793000000000
+  },
+  {
+    "id": "codex-focused-context-before-repository-20261217",
+    "source": "codex",
+    "domain": "chat",
+    "task": "Répondre à une question courte ou donner un exemple de code autonome.",
+    "input": "Le nom d’une fonction peut apparaître dans une demande sans aucune référence à un dépôt.",
+    "before": "Déclencher une recherche de code et charger un manuel opérationnel volumineux avant de répondre.",
+    "after": "Distinguer la génération autonome des demandes de lecture et de recherche. Garder la mémoire, les contraintes de preuve, le pare-feu, la consigne de sortie et la priorité du tour courant.",
+    "rationale": "Le temps avant le premier mot dépend aussi du contexte à traiter. Les référentiels complets restent utiles pour les opérations réelles.",
+    "tests": [
+      "tests/chat-focused-context.test.mjs"
+    ],
+    "tags": [
+      "chat",
+      "code",
+      "context"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797519880373
   },
   {
     "id": "claude-reduced-identity-audit-validated-before-missions-20261026",
@@ -1604,6 +2175,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "validated": true,
     "quality": 1,
     "created_at": 1793366400000
+  },
+  {
+    "id": "codex-mini-offline-recovery-proof-20261217",
+    "source": "codex",
+    "domain": "embedded-recovery",
+    "task": "Contrôler les archives et les preuves de restauration d’une carte ESP32-S3 avant installation.",
+    "input": "Des images, une table de partitions, des journaux de démarrage et des rapports de lecture USB peuvent provenir de sessions différentes.",
+    "before": "Valider un démarrage en mélangeant les événements de plusieurs sessions ou accepter un rapport de récupération sans relire ses données.",
+    "after": "Contrôler chaque empreinte, les bornes et les terminateurs de partitions, la puce, la succession des événements de démarrage et les relectures des zones protégées. Maintenir les verrous physiques et les autorisations séparés.",
+    "rationale": "Un exercice hors ligne ou une vérification de la partition inactive ne démontre ni le démarrage effectif ni la capacité de restaurer la carte sur place.",
+    "tests": [
+      "tests/test_mel_mini_full_backup_planner.py",
+      "tests/mini-partition-python-fixtures.test.mjs"
+    ],
+    "tags": [
+      "mini",
+      "ota",
+      "rollback",
+      "evidence"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797516613438
   },
   {
     "id": "claude-roadmap-contract-must-allow-verified-existing-20261030",
@@ -1825,6 +2419,28 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1793898889714
   },
   {
+    "id": "codex-mini-screen-protocol-guards-20261217",
+    "source": "codex",
+    "domain": "device-evidence",
+    "task": "Qualifier les rendus MINI et Android avec l’accord du propriétaire.",
+    "input": "Plusieurs générations de firmware utilisent des tailles, un ordre des couleurs et des formats de trames incompatibles. Le téléphone peut changer d’application pendant une capture.",
+    "before": "Confondre le format historique avec celui du firmware actuel ou conserver un écran sans identifier précisément l’application.",
+    "after": "Attendre une trame complète, contrôler format, dimensions, positions et couleurs. Sur Android, contrôler la fenêtre MEL avant et après. Conserver uniquement un fichier local neuf et son empreinte.",
+    "rationale": "Le rendu logiciel et le contenu réel de la dalle demandent deux vérifications distinctes. Les essais hors appareil ne certifient pas le matériel.",
+    "tests": [
+      "tests/test_mel_device_screen_evidence.py"
+    ],
+    "tags": [
+      "mini",
+      "android",
+      "usb",
+      "privacy"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797516840360
+  },
+  {
     "id": "codex-long-json-proof-preserves-live-transport-20261105",
     "source": "codex",
     "domain": "http-proof-transport",
@@ -1905,6 +2521,30 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1793901044600
   },
   {
+    "id": "codex-work-stop-and-long-graph-receipt-20261217",
+    "source": "codex",
+    "domain": "work",
+    "task": "Préserver l’arrêt propriétaire et la preuve d’une mission WORK au passage Teacher.",
+    "input": "Une réponse peut arriver pendant une interruption. Une longue mission peut aussi dépasser la taille d’une liste de diagnostic.",
+    "before": "La reprise relançait les actions sans la garde initiale et le stockage pouvait omettre des étapes après la centième.",
+    "after": "Propager la garde lors du rechargement et de la reprise, refuser les écritures concurrentes, couvrir toutes les étapes et dépendances par la même empreinte. Conserver la création, les preuves par étape et vérifier le rattachement de chaque livrable.",
+    "rationale": "Un accord Teacher ne lève pas un arrêt. Une empreinte valide ne prouve pas qu’un livrable provient de la mission annoncée.",
+    "tests": [
+      "tests/work-dag-resume.test.mjs",
+      "tests/autonomous-work-loop.test.mjs"
+    ],
+    "tags": [
+      "work",
+      "teacher",
+      "local",
+      "restart",
+      "evidence"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797518474079
+  },
+  {
     "id": "codex-temporal-audit-normalizes-serialized-milliseconds-20261105",
     "source": "codex",
     "domain": "temporal-input-contract",
@@ -1979,6 +2619,30 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "validated": true,
     "quality": 1,
     "created_at": 1793924505196
+  },
+  {
+    "id": "codex-separate-answer-quality-from-coverage-20261217",
+    "source": "codex",
+    "domain": "evaluation",
+    "task": "Mesurer les réponses du chat sans attribuer les pannes de service au modèle.",
+    "input": "Une suite peut contenir des exemples de test, des réponses réelles et des indisponibilités. Une réponse vide ou un score nul converti implicitement faussent la moyenne.",
+    "before": "Confondre le résultat global de la recette et la qualité des réponses mesurées modifie le routage sur un échantillon incomplet.",
+    "after": "Conserver le barème de validation complet. Séparer la qualité des réponses et la couverture par source, version et identifiant. Enregistrer des empreintes des entrées et sorties. Réserver la mise à jour du routage aux observations complètes.",
+    "rationale": "La distinction permet de diagnostiquer une indisponibilité sans masquer une régression de la suite ni stocker les sorties brutes.",
+    "tests": [
+      "tests/operator-chat-measurement.test.mjs",
+      "tests/benchmark-suite-summary.test.mjs",
+      "tests/operator-learning-actions.test.mjs"
+    ],
+    "tags": [
+      "chat",
+      "learning",
+      "metrics",
+      "benchmark"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797519013931
   },
   {
     "id": "codex-council-uses-shared-visible-answer-adapter-20261106",
@@ -2129,4 +2793,98 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "validated": true,
     "quality": 1,
     "created_at": 1797279400000
-  }),]);
+  }),
+  Object.freeze({
+    "id": "codex-chat-stream-output-reservation-20261217",
+    "source": "codex",
+    "domain": "chat",
+    "task": "Limiter la consommation estimée des réponses en flux sans réduire les travaux longs.",
+    "input": "Un flux sans mesure de consommation peut être comptabilisé au plafond demandé, même pour une phrase.",
+    "before": "Demander la même longueur maximale pour un salut et une tâche de programmation. Recommencer sur un autre modèle utilisant le même quota épuisé.",
+    "after": "Adapter les réponses courtes à la demande courante, y compris les inventaires déterministes. Dimensionner le plafond du modèle en conséquence. Préserver la capacité des travaux longs. Après un refus explicite du quota commun, arrêter les essais partageant ce quota et respecter le routage local autorisé.",
+    "rationale": "Les réservations internes permettent de comparer des réglages. Seul un relevé du fournisseur permet de confirmer la facturation.",
+    "tests": [
+      "tests/chat-turn-budget.test.mjs — estimation comparée avec le compteur réel, protection du code et refus du quota commun",
+      "tests/chat-inline-source.test.mjs — présentation brève à partir des capacités enregistrées et inventaire détaillé sur demande"
+    ],
+    "tags": [
+      "budget",
+      "inference",
+      "stream",
+      "fallback"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797504251203
+  }),
+  Object.freeze({
+    "id": "codex-inline-code-web-intent-20261217",
+    "source": "codex",
+    "domain": "chat",
+    "task": "Séparer les exemples de code des recherches publiques.",
+    "input": "Un identifiant comme prix ou score peut ressembler à une demande de données récentes.",
+    "before": "La recherche automatique utilise la question entière et risque de transmettre un extrait à un moteur de recherche.",
+    "after": "Reconnaître le code fourni avant toute recherche implicite. Tester le chemin complet de la page, y compris le routage préliminaire et les reprises. Traiter les questions autonomes en une seule inférence. Vérifier les appels sortants et préserver les demandes de lecture explicite du dépôt.",
+    "rationale": "Les identifiants du programme font partie des données de la question. Ils ne constituent pas une demande de recherche publique.",
+    "tests": [
+      "tests/chat-inline-source.test.mjs — douze tours simulés, aucun appel de recherche et une inférence par tour, lecture et recherche de dépôt explicites",
+      "tests/chat-selftest.test.mjs — exclure les reçus de recherche et les réponses incomplètes de la validation"
+    ],
+    "tags": [
+      "code",
+      "privacy",
+      "routing",
+      "chat"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797506714873
+  }),
+  {
+    "id": "codex-local-whole-turn-visible-output-20261217",
+    "source": "codex",
+    "domain": "local-inference",
+    "task": "Préserver une demande lors du transport local et séparer un fragment visible d’un livrable exécutable.",
+    "input": "La taille encodée augmente avec les accents, les caractères échappés et les anciens tours. Un modèle peut terminer en limite de jetons.",
+    "before": "Compacter selon un nombre de caractères, puis accepter le texte du processus comme une réponse complète.",
+    "after": "Mesurer la commande complète avec ses consignes et le dernier tour. Réduire uniquement l’historique, valider la provenance et la fin du reçu, filtrer les canaux internes et refuser le code incomplet.",
+    "rationale": "Le transport peut tronquer la demande ou le résultat indépendamment de la santé du processus. Chaque limite doit être vérifiée au point de passage.",
+    "tests": [
+      "tests/local-pc-model.test.mjs",
+      "tests/chat-turn-budget.test.mjs",
+      "tests/chat-local-memory.test.mjs"
+    ],
+    "tags": [
+      "chat",
+      "local-only",
+      "context",
+      "receipts"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797525282363
+  },
+  Object.freeze({
+    "id": "codex-pc-context-vram-20261217",
+    "source": "codex",
+    "domain": "chat",
+    "task": "Dimensionner la fenêtre de contexte du modèle local selon la mémoire graphique disponible.",
+    "input": "Sur un PC contraint, une petite demande peut devenir très lente si le contexte réservé force un calcul partiel sur le processeur.",
+    "before": "Réserver systématiquement le contexte maximal pour une conversation courte.",
+    "after": "Conserver les instructions, la demande et une réserve de sortie. Adapter le contexte à la taille encodée. Mesurer la mémoire graphique, le temps de chargement et la durée de génération à froid puis à chaud.",
+    "rationale": "Une réponse dans les temps dépend aussi du placement du modèle. Distinguer une erreur du processus, une sortie tronquée et une réponse réellement vide avant de changer de modèle.",
+    "tests": [
+      "tests/local-pc-model.test.mjs — choix du contexte sur texte multioctet, réserve de sortie et erreurs de transport",
+      "Companion Qwen3 8B — plan en cinq étapes à 8192 jetons, 27157 ms puis 6583 ms, modèle entièrement en mémoire graphique"
+    ],
+    "tags": [
+      "ollama",
+      "performance",
+      "context",
+      "companion"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797507192790
+  }),
+]);

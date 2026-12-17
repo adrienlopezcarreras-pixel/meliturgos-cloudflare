@@ -445,3 +445,19 @@ test('ecosystem-watch admission never aliases a foreign single-flight repair in 
     } finally { DB?.close(); }
   }
 });
+
+test('a queued ecosystem replay leaves preflight recovery to reconciliation and never starts a second Council', async () => {
+  const f = fixture();
+  const queued = { id: 'known', requested_by: 'mel-autonomy', status: 'QUEUED', optional_context: { source: 'ecosystem-watch' } };
+  let advanced = 0;
+  const repository = {
+    createIfAbsent: async () => ({ created: false, job: queued }),
+    get: async () => { advanced++; throw Error('unexpected replay advancement'); },
+  };
+  const receipt = await enqueueSupervisedDevelopmentRequest({ env: f.env, requestedBy: 'mel-autonomy', requestKey: 'sourced',
+    source: 'ecosystem-watch', goal: 'Verify an existing sourced discovery', repository });
+  assert.equal(receipt.created, false);
+  assert.equal(receipt.status, 'QUEUED');
+  assert.equal(advanced, 0);
+  assert.equal(f.aiCalls.length, 0);
+});

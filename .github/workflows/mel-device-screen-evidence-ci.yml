@@ -1,0 +1,21 @@
+name: MEL device screen evidence contracts
+on:
+  pull_request:
+    paths:
+      - 'tools/mel-device-screen-evidence.py'
+      - 'tests/test_mel_device_screen_evidence.py'
+      - 'firmware/waveshare-terminal/main/main.cpp'
+      - 'firmware/waveshare-terminal/sdkconfig.defaults'
+      - '.github/workflows/mel-device-screen-evidence-ci.yml'
+permissions:
+  contents: read
+jobs:
+  screen-evidence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Run isolated capture contracts
+        run: python3 -m unittest discover -s tests -p test_mel_device_screen_evidence.py -v

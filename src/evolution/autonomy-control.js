@@ -1,4 +1,4 @@
-import { normalizeMax2CutoverRequest,normalizeMax2OwnerCutover,sealMax2OwnerCutover,canAuthorizeMax2Pilot,canAuthorizeMax2RepairPilot } from './max2-owner-cutover.js';
+import { normalizeMax2CutoverRequest,normalizeMax2OwnerCutover,sealMax2OwnerCutover,canAuthorizeMax2Pilot,canAuthorizeMax2RepairPilot,max2CutoverClockExpiredOnly } from './max2-owner-cutover.js';
 import { migrate } from '../persistence/migrations.js';
 import {isMax2LocalTeacherApproval} from './max2-preteacher-admission.js';
 import {makeMax2OneClickIntent,normalizeMax2OneClickIntent,max2OneClickIntentMatches} from './max2-one-click-policy.js';
@@ -368,7 +368,7 @@ export async function setAutonomyControl(db, {
   if(max2_one_click_policy!==undefined){
     const intent=makeMax2OneClickIntent(max2_one_click_policy,next);
     if(!db||source!=='owner-ui-launch-gate'||expected_updated_at===undefined||
-       max2_cutover_request!==undefined||!intent||(current.max2_cutover&&current.paused!==true))
+       max2_cutover_request!==undefined||!intent||(current.max2_cutover&&current.paused!==true&&!max2CutoverClockExpiredOnly(current,current.status)))
       throw Object.assign(Error('MAX2_ONE_CLICK_AUTHORITY_REQUIRED'),{code:'MAX2_ONE_CLICK_AUTHORITY_REQUIRED',status:409});
     next.max2_one_click_intent=intent;
   }else if(max2OneClickIntentMatches(current.max2_one_click_intent,next,current.max2_one_click_intent?.policy)){

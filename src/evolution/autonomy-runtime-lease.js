@@ -165,42 +165,108 @@ export function keepAutonomyRuntimeLeaseAlive(args, { everyMs = 30_000, maxHoldM
 // job — and a step already DONE is skipped, so nothing runs twice.
 const CHECKPOINT_KEY = 'runtime-checkpoint:autonomy';
 
+const validId = value => typeof value === 'string' && value.length <= 512 && value.trim().length > 0;
+const validTime = value => Number.isSafeInteger(value) && value >= 0;
+
 async function readCheckpointRow(db, memoryStore) {
-  if (!db) return memoryStore?.get(CHECKPOINT_KEY) || null;
-  const row = await db.prepare('SELECT metadata_json FROM dev_bridge_state WHERE bridge_id=?').bind(CHECKPOINT_KEY).first();
-  try { return row ? JSON.parse(row.metadata_json || 'null') : null; } catch { return null; }
-}
-
-async function writeCheckpointRow(db, memoryStore, value, now) {
-  if (!db) { memoryStore.set(CHECKPOINT_KEY, value); return; }
-  await db.prepare(`INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,?,?)
-    ON CONFLICT(bridge_id) DO UPDATE SET last_seen=excluded.last_seen,status=excluded.status,metadata_json=excluded.metadata_json`)
-    .bind(CHECKPOINT_KEY, Number(now), value.status, JSON.stringify(value)).run();
-}
-
-export async function beginAutonomyCheckpoint({ db = null, memoryStore = null, owner, jobId, step, now = Date.now() } = {}) {
-  const current = await readCheckpointRow(db, memoryStore);
-  if (current && current.job_id === String(jobId) && current.step === String(step) && current.status === 'DONE') {
-    return { run: false, reason: 'STEP_ALREADY_DONE', checkpoint: current };
+  const row = db
+    ? await db.prepare('SELECT status,metadata_json FROM dev_bridge_state WHERE bridge_id=?').bind(CHECKPOINT_KEY).first()
+    : memoryStore?.get(CHECKPOINT_KEY);
+  if (!row) return null;
+  let value;
+  try { value = db ? JSON.parse(row.metadata_json) : row; } catch { /* fail closed below */ }
+  // Old checkpoints have neither acquisition time nor attempt ID. They may
+  // be resumed under a new claim, never completed with an unbound result.
+  if (!value || !['STARTED', 'DONE'].includes(value.status) || value.status !== row.status
+      || !validId(value.job_id) || !validId(value.step) || !validId(value.owner)
+      || !validTime(value.started_at) || !Number.isSafeInteger(value.attempts) || value.attempts < 1
+      || (value.status === 'DONE' && !validTime(value.done_at))
+      || (('attempt_id' in value || 'lease_acquired_at' in value)
+        && (!validId(value.attempt_id) || !validTime(value.lease_acquired_at)))) {
+    throw new Error('AUTONOMY_CHECKPOINT_CORRUPT');
   }
-  const resumed = current?.status === 'STARTED' && current.job_id === String(jobId) && current.step === String(step);
-  const next = { job_id: String(jobId), step: String(step), status: 'STARTED', owner: String(owner || ''),
-    started_at: resumed ? current.started_at : Number(now), attempts: resumed ? Number(current.attempts || 1) + 1 : 1 };
-  await writeCheckpointRow(db, memoryStore, next, now);
+  return { value, raw: db ? row.metadata_json : row };
+}
+
+async function currentLease({ db, memoryStore, owner, now }) {
+  if (!validId(owner) || !validTime(now)) return null;
+  if (!db) {
+    const lease = memoryStore?.get(LEASE_KEY);
+    return lease?.owner === owner && lease.expires_at > now && validTime(lease.acquired_at)
+      && lease.acquired_at <= now ? lease : null;
+  }
+  const row = await db.prepare('SELECT metadata_json FROM dev_bridge_state WHERE bridge_id=? AND status=? AND last_seen>?')
+    .bind(LEASE_KEY, ownerStatus(owner), now).first();
+  if (!row) return null;
+  const lease = JSON.parse(row.metadata_json);
+  return validTime(lease?.acquired_at) && lease.acquired_at <= now
+    ? { acquired_at: lease.acquired_at, raw: row.metadata_json } : null;
+}
+
+// Read checks alone cannot stop a takeover between await and write. Compare
+// both the previous checkpoint and the lease generation in the write itself.
+// Renewal only extends last_seen and keeps the original lease metadata.
+async function writeCheckpointRow({ db, memoryStore, owner, now }, previous, lease, next) {
+  const json = JSON.stringify(next);
+  if (!db) {
+    const live = memoryStore.get(LEASE_KEY);
+    if (memoryStore.get(CHECKPOINT_KEY) !== previous?.raw || memoryStore.get(MAINTENANCE_FENCE_ID)?.status === 'PAUSED'
+        || live?.owner !== owner || live.acquired_at !== lease.acquired_at || !(live.expires_at > now)) return false;
+    memoryStore.set(CHECKPOINT_KEY, Object.freeze({ ...next }));
+    return true;
+  }
+  const guard = `EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=? AND last_seen>? AND metadata_json=?)
+    AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='PAUSED')`;
+  const args = [LEASE_KEY, ownerStatus(owner), now, lease.raw, MAINTENANCE_FENCE_ID];
+  const result = previous
+    ? await db.prepare(`UPDATE dev_bridge_state SET last_seen=?,status=?,metadata_json=?
+        WHERE bridge_id=? AND status=? AND metadata_json=? AND ${guard}`)
+      .bind(now, next.status, json, CHECKPOINT_KEY, previous.value.status, previous.raw, ...args).run()
+    : await db.prepare(`INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json)
+        SELECT ?,?,?,? WHERE ${guard} ON CONFLICT(bridge_id) DO NOTHING`)
+      .bind(CHECKPOINT_KEY, now, next.status, json, ...args).run();
+  return changedRows(result) === 1;
+}
+
+export async function beginAutonomyCheckpoint({ db, memoryStore, owner, jobId, step, now = Date.now() } = {}) {
+  if (!validId(jobId) || !validId(step)) return { run: false, reason: 'CHECKPOINT_ID_REQUIRED' };
+  const previous = await readCheckpointRow(db, memoryStore);
+  const current = previous?.value;
+  const same = current?.job_id === jobId && current.step === step;
+  if (same && current.status === 'DONE') return { run: false, reason: 'STEP_ALREADY_DONE', checkpoint: current };
+  const resumed = current?.status === 'STARTED';
+  if (resumed && !same) return { run: false, reason: 'OTHER_STEP_PENDING' };
+  const scope = { db, memoryStore, owner, now };
+  const lease = await currentLease(scope);
+  if (!lease) return { run: false, reason: 'LEASE_REQUIRED' };
+  if (resumed && current.owner === owner && current.lease_acquired_at === lease.acquired_at) {
+    return { run: false, reason: 'STEP_IN_PROGRESS' };
+  }
+  const next = { job_id: jobId, step, status: 'STARTED', owner,
+    lease_acquired_at: lease.acquired_at, attempt_id: crypto.randomUUID(),
+    started_at: resumed ? current.started_at : now, attempts: resumed ? current.attempts + 1 : 1 };
+  if (!Number.isSafeInteger(next.attempts) || !await writeCheckpointRow(scope, previous, lease, next)) {
+    return { run: false, reason: 'CHECKPOINT_WRITE_REFUSED' };
+  }
   return { run: true, resumed, checkpoint: next };
 }
 
-export async function completeAutonomyCheckpoint({ db = null, memoryStore = null, jobId, step, now = Date.now() } = {}) {
-  const current = await readCheckpointRow(db, memoryStore);
-  if (!current || current.job_id !== String(jobId) || current.step !== String(step)) return false;
-  await writeCheckpointRow(db, memoryStore, { ...current, status: 'DONE', done_at: Number(now) }, now);
-  return true;
+export async function completeAutonomyCheckpoint({ db, memoryStore, owner, jobId, step, attemptId, now = Date.now() } = {}) {
+  if (!validId(attemptId)) return false;
+  const previous = await readCheckpointRow(db, memoryStore);
+  const current = previous?.value;
+  if (current?.status !== 'STARTED' || current.job_id !== jobId || current.step !== step
+      || current.owner !== owner || current.attempt_id !== attemptId) return false;
+  const scope = { db, memoryStore, owner, now };
+  const lease = await currentLease(scope);
+  if (!lease || lease.acquired_at !== current.lease_acquired_at) return false;
+  return writeCheckpointRow(scope, previous, lease, { ...current, status: 'DONE', done_at: now });
 }
 
 // What the next lease owner must do first: the interrupted job/step, if any.
-export async function pendingAutonomyCheckpoint({ db = null, memoryStore = null } = {}) {
-  const current = await readCheckpointRow(db, memoryStore);
-  return current?.status === 'STARTED' ? { job_id: current.job_id, step: current.step, attempts: Number(current.attempts || 1) } : null;
+export async function pendingAutonomyCheckpoint({ db, memoryStore } = {}) {
+  const current = (await readCheckpointRow(db, memoryStore))?.value;
+  return current?.status === 'STARTED' ? { job_id: current.job_id, step: current.step, attempts: current.attempts } : null;
 }
 
 export const AUTONOMY_RUNTIME_CHECKPOINT_KEY = CHECKPOINT_KEY;

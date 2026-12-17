@@ -24,6 +24,36 @@ test('MINI can boot its authenticated BLE transport if optional Wi-Fi lacks memo
   assert.doesNotMatch(src, /ESP_ERROR_CHECK\(mini_wifi_stack_init\(\)\)/);
   assert.match(src, /wifi_stack_ready = wifi_start_result == ESP_OK/);
   assert.match(src, /WIFI FALLBACK UNAVAILABLE/);
-  assert.match(src, /if \(wifi_stack_ready && !wifi_got_ip && !wifi_connect_task_handle && !wifi_fallback_task_handle\)/);
-  assert.match(src, /if \(wifi_start_result == ESP_OK\)\s*\{[\s\S]*?wifi_fallback_after_ble_task/);
+  assert.doesNotMatch(src, /wifi_fallback_after_ble_task|wifi_fallback_task_handle/);
+  assert.match(src, /TRANSPORT SELECTED: Android Bluetooth; Wi-Fi manual only/);
+});
+
+
+test('MINI Wi-Fi fallback uses bounded internal RX/TX buffers and truthful UI diagnostic', async () => {
+  const src = await read('../firmware/waveshare-terminal/main/main.cpp');
+  const fn = src.split('static esp_err_t mini_wifi_stack_init() {')[1].split('static esp_err_t mini_wifi_sta_connect')[0];
+  assert.match(fn, /init\.static_rx_buf_num = 6;/);
+  assert.match(fn, /init\.dynamic_rx_buf_num = 16;/);
+  assert.match(fn, /init\.dynamic_tx_buf_num = 16;/);
+  assert.match(fn, /init\.rx_ba_win = 4;/);
+  assert.ok(fn.indexOf('init.static_rx_buf_num = 6;') < fn.indexOf('esp_wifi_init(&init)'));
+  assert.match(src, /wifi_stack_ready \? "READY" : "UNAVAILABLE"/);
+  assert.doesNotMatch(src, /MINI ANIMATED UI \+ WIFI READY/);
+});
+
+test('MINI internal FAT storage self-test does not require long filename support', async () => {
+  const src = await read('../firmware/waveshare-terminal/main/mel_terminal.cpp');
+  assert.match(src, /probe_path = "\/melstore\/MELPROBE\.TMP"/);
+  assert.doesNotMatch(src, /\/melstore\/\.mini-storage-test/);
+});
+
+test('MINI boot and Bluetooth reconnect never automatically connect Wi-Fi or open Wi-Fi setup', async () => {
+  const src = await read('../firmware/waveshare-terminal/main/main.cpp');
+  const watch = src.slice(src.indexOf('static void mobile_bridge_watch_task(void *) {'), src.indexOf('MEL MOBILE waiting for Bluetooth reconnection') + 50);
+  assert.match(watch, /mel_mobile_bridge_start\(\)/);
+  assert.match(watch, /mel_terminal_start_online\(\)/);
+  assert.match(watch, /mel_terminal_set_mobile_connected\(false\)/);
+  assert.doesNotMatch(watch, /wifi_connect_task|wifi_scan_requested|MINI_VIEW_WIFI_LIST|wifi_load_credentials/);
+  assert.doesNotMatch(src, /mini_wifi_fallback|mini_wifi_recovery|mini_transport_select|wifi_load_credentials/);
+  assert.match(src, /xTaskCreatePinnedToCore\(wifi_connect_task, "mini_wifi_connect"/, 'explicit Wi-Fi action is retained');
 });

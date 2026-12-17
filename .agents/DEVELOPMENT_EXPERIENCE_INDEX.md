@@ -1,10 +1,14 @@
 # MEL — Index d’expérience développement
 
-- `codex-stream-first-answer-idle-20261217` — borner le délai avant le premier contenu puis les silences du flux. Une réponse partielle interdit de basculer vers un autre modèle. Tests locaux avec horloge simulée.
+- `codex-snapshot-local-chat-queue-20261217` — figer le choix du modèle à l’envoi dans chaque onglet et interrompre les continuations automatiques au changement de moteur. La disponibilité du PC et les droits restent à vérifier à l’exécution.
+
+- `codex-stream-first-answer-idle-20261217` — borner le délai avant le premier contenu puis les silences du flux. Une réponse partielle interdit de basculer vers un autre modèle. Dans les deux interfaces, les battements et la fermeture du réseau ne prouvent jamais un succès. Tests de flux et de file avec horloge simulée et navigateur.
 
 - `codex-roadmap-expiry-recertification-not-reimplementation-20261106` — recertifier tous les points sans preuve récente dans le créneau MAX; une recette absente ouvre un lot de code/test séparé, qui ne valide pas le point parent; compteurs alignés sur les preuves et le registre courant; preuves SQLite, pas une certification production.
 
 - `codex-single-flight-lifecycle-all-entrypoints-20261028` — une sélection de mission unique doit couvrir admission, Teacher, reprise PC, claims atomiques Bridge et UI ; les lectures actives respectent aussi l’époque propriétaire. Une évolution du périmètre exige une révision ciblée : la CI compare la vraie base PR, le runtime archive les anciens essais une seule fois sans relancer les autres objectifs. Preuves locales mémoire/SQLite, production à vérifier.
+
+- `codex-isolate-local-requests-from-cloud-quota-20261217` — Isoler les demandes locales dès le routage et vérifier les compteurs cloud avant et après le tour complet.
 
 - `codex-powershell-typed-null-atomic-config-20261021` — utiliser une vraie chaîne .NET nulle pour File.Replace sous Windows PowerShell ; conserver l’atomicité et tester le clic avec processus/configuration réels.
 
@@ -41,6 +45,7 @@ Cet index permet à une IA de savoir immédiatement ce que MEL a déjà appris a
 - `bootstrap-dreamina-provider-runner-20260916` — multimodal provider-neutral, zéro-dépense par défaut, quota/fallback et récupération d’artefacts.
 - `bootstrap-mandatory-xp-checkpoint-20260916` — checkpoint XP obligatoire après chaque opération, avec `XP MEL : OUI/NON` explicite.
 - `bootstrap-stale-regression-test-policy-20260916` — un ancien test peut être obsolète face à une politique plus récente déjà prouvée; corriger l’attente sans restaurer l’ancien bug.
+- `codex-stress-resume-frozen-targets-20261217` — reprendre sur les identifiants figés, contrôler les dépendances facturables et recalculer le verdict après chaque nouvelle tentative. Tests de reprise et de stress hors ligne dans `tests/gen2`.
 - `bootstrap-detached-head-release-test-context-20260918` — préserver le SHA exact; si des tests dépendent du contexte de branche, utiliser un ref `candidate/*` figé, vérifier identité + ascendance, ne jamais ignorer les tests, puis nettoyer le ref temporaire.
 
 ## Réconciliation 2026-09-17
@@ -102,6 +107,7 @@ Cette leçon est matérialisée dans `src/learning/runtime-operating-experience.
 
 - `shardvault-representative-payload-proof-20260920` — un probe minuscule ne prouve pas la capacité à répliquer un vrai fragment.
 - `shardvault-semantic-rate-limit-20260920` — parser les erreurs sémantiques de rate-limit même sous HTTP 200.
+- `codex-connector-proof-identity-20261217` — exiger la lecture effective du bon service et séparer accès délégué et autorisation directe dans les preuves.
 - `shardvault-independent-exact-sha-restore-gate-20260920` — reconstruction externe indépendante + SHA exact + perte de trois fragments avant readiness.
 - `knowledge-routing-specificity-precedence-20260920` — la connaissance durable ne doit pas voler code.integrity ou web.research.
 - `knowledge-artifact-integrity-provenance-20260920` — niveau de vérification, fichier réel et SHA-256 doivent rester cohérents.
@@ -114,11 +120,13 @@ Cette leçon est matérialisée dans `src/learning/runtime-operating-experience.
 
 ## Expériences 2026-09-21–22 — mémoire, release, gouvernance et Council
 
+- `codex-chat-reachable-viewport-20261217` — contrôler les points de clic du chat, les superpositions et la conservation des positions bureau lors du passage sur mobile. Voir `tests/professor-floating-objective.test.mjs`.
 - `bootstrap-memory-completeness-proof-20260922` — complétude d’archive sans plafond arbitraire, reçus par conversation et inventaire bidirectionnel fail-closed.
 - `bootstrap-memory-attachment-backfill-20260922` — métadonnées/pièces jointes historiques idempotentes; contenu binaire seulement si les octets réels sont récupérés.
 - `bootstrap-memory-unified-retrieval-provenance-20260922` — retrieval mémoire+archives unifié, provenance conservée, fallback sûr et reconstruction vérifiable.
 - `bootstrap-explicit-approval-context-20260922` — une action sensible requiert une approbation propriétaire exacte et scoped; jamais un simple `confirm:true` agentique.
 - `bootstrap-live-user-path-capability-proof-20260922` — DONE_VERIFIED seulement après smoke exact-SHA sur le chemin utilisateur réellement déployé.
+- `codex-tool-receipt-after-inference-loss-20261217` — préserver le reçu vérifié après confirmation ou panne de synthèse sans rejouer l’action ni confondre attente et réussite.
 - `bootstrap-observability-terminal-event-bounded-20260922` — un événement terminal corrélé et borné par exécution, sans entrée brute sensible.
 - `bootstrap-model-council-live-zero-cost-proof-20260922` — Council live multi-modèle + synthèse MEL + preuve zéro-coût runtime fail-closed. Distinguer recette de politique sans inférence et preuve de modèles réels ; vérifier les refus du gouverneur, une autorisation fraîche et l’audit durable adapté au point.
 
@@ -134,6 +142,8 @@ Preuves principales : commits `04f6f5b`, `162914d`, `f464c50`, `01937da`, `4c213
 ## Expériences 2026-09-27 — promotion, branches et release
 
 - `bootstrap-divergent-candidate-targeted-promotion-20260927` — quand une candidate historique est fortement divergente, reconstruire le lot validé sur une branche fraîche depuis le `main` courant au lieu de fusionner/forcer tout l’historique.
+- `codex-isolate-guests-from-owner-pc-20261217` — isoler le chat invité de la file du PC privé et vérifier le moteur réel avant de compter un vote indépendant.
+- `codex-check-prepared-diff-before-council-20261217` — mesurer le diff complet des paquets sérialisés avant la revue indépendante et conserver chaque fichier dans son périmètre.
 - `bootstrap-preserve-newer-main-hardening-20260927` — sur les fichiers partagés, préserver les durcissements plus récents de `main` et ne réappliquer que le delta réellement manquant du lot.
 - `bootstrap-active-pr-branch-unicity-20260927` — définir les branches actives par les PR réellement ouvertes, fermer les branches/PR supersédées et conserver des exceptions de lab strictement bornées.
 - `bootstrap-deploy-success-vs-postproof-failure-20260927` — distinguer l’étape de mutation production réussie d’une preuve post-déploiement incomplète ; annoncer séparément ces deux vérités.
@@ -179,6 +189,7 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 
 - `stream-without-tools-leaks-fake-calls-20261018` — un modèle diffusé sans outils écrit de faux appels JSON et s’invente des actions : le dire explicitement et filtrer avant affichage.
 
+- `codex-mini-peer-confirmation-20261217` — attendre la confirmation distante d’une indication BLE, isoler les délais ambigus et limiter les reprises aux refus sans envoi.
 - `self-knowledge-of-autonomy-modes-20261018` — chaque mode d’autonomie (MAX) a une description factuelle unique dans les capacités réelles ; les questions à son sujet sont ancrées sur autonomy.status.
 
 - `mentor-complete-proposal-validation-20261019` — valider toute l’enveloppe multi-fichier, ses chemins uniques et ses limites avant de préparer le paquet Teacher ; réparation bornée recevant réellement le diagnostic typé du validateur (syntaxe/SEARCH), sans payload non inspecté ni persistance partielle ; test complémentaire validé séparément puis composé, aussi après réparation, sous les mêmes limites et budget. Preuves locales du vrai MentorEngine et de son paquet SQLite, sans certification production.
@@ -193,23 +204,39 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 
 - `codex-owner-intent-version-release-cas-20261023` — distinguer la révision du choix propriétaire des écritures techniques et conserver le CAS final avant reprise.
 - `claude-github-token-no-workflow-chaining-20261023` — un run lancé par github.token ne déclenche ni workflow_run ni push-trigger ; lancer l’étape suivante par workflow_dispatch.
+- `codex-durable-development-audit-20261217` — vérifier la version du rapport et la cohérence de tous les tarifs avant une proposition de mesure.
 - `claude-bot-token-cannot-write-workflows-20261023` — le mentor n’écrit jamais .github/workflows/ ; pas d’élargissement du jeton du pont.
+- `codex-visible-chat-retry-before-followups-20261217` — lier l’erreur à sa question, réessayer manuellement avant les demandes dépendantes et afficher les annulations.
 - `claude-main-equal-is-not-candidate-applied-20261023` — un paquet n’est « déjà appliqué » que s’il égale main et la candidate exacte.
+- `codex-coalesce-overlapping-recovery-20261217` — regrouper les alertes qui demandent la même restauration et conserver la preuve de tout effet partiel.
 - `claude-council-rejection-resets-candidate-20261024` — un refus du Council remet le contenu de main sur la candidate, sans bloquer la chaîne.
+- `codex-retired-model-stale-routing-20261217` — protéger la sélection et l’invocation des modèles contre les anciens classements, configurations et adaptateurs.
 - `claude-zero-cost-proof-lists-every-model-20261024` — tout modèle du mentor doit figurer dans la preuve zéro coût, sinon il est écarté en silence.
+- `codex-atomic-measured-evolution-20261217` — lier les mesures à la proposition dès son insertion et distinguer version suggérée, approuvée et vérifiée.
 - `claude-batch-must-not-abort-on-one-source-20261024` — une source en panne est notée, le passage continue ; sinon la tâche ne tourne plus jamais.
+- `codex-watch-admission-with-owner-priority-20261217` — respecter les décisions récentes du propriétaire et la priorité de la roadmap à chaque admission issue de la veille.
 - `claude-paged-export-must-shrink-on-memory-20261024` — une page trop lourde est relue en plus petit, jamais réessayée à l’identique.
+- `codex-work-evidence-before-hand-in-20261217` — vérifier les conditions et les sources de la mission avant sa remise, conserver les refus et limiter les tentatives sur un même PC.
 - `claude-heartbeat-list-must-stay-light-20261025` — une liste lue à chaque tick ne charge pas les gros JSON des missions terminées.
+- `codex-connection-ui-evidence-20261217` — vérifier le reçu du service et l’actualité de la réponse avant d’afficher un succès dans Professeur.
 - `claude-lease-must-outlive-the-work-20261025` — un bail court est renouvelé tant que son tick vit ; l'écriture finale se réapplique si l'approbation tient.
+- `codex-cancel-concurrent-model-work-20261217` — transmettre l’annulation du client au répartiteur et contrôler les relances après expiration.
 - `claude-hidden-cap-must-not-override-setting-20261025` — aucun plafond interne ne contredit un réglage affiché.
+- `codex-verify-visible-panel-navigation-20261217` — vérifier le panneau affiché au clavier, les observations appariées et la stabilité de la révision pendant la recette.
 - `claude-shared-candidate-follows-main-20261025` — la candidate partagée suit main en fast-forward.
 - `claude-origin-is-not-target-roadmap-20261025` — l'item d'origine d'une mission n'est pas l'item qu'elle réalise.
+- `codex-atomic-cloud-reservation-20261217` — réserver le coût estimé en une opération conditionnelle avant envoi et rapprocher la mesure du jour initial.
 - `claude-zero-cost-proof-checked-against-invoice-20261025` — une preuve de gratuité se confronte à la facture ; seule une limite mesurée garantit zéro dépense.
 - `claude-new-test-where-imports-resolve-20261025` — un test généré doit être placé là où ses imports relatifs résolvent.
+- `codex-tab-owned-archive-recovery-20261217` — isoler le fil de chaque onglet et récupérer uniquement sa réponse enregistrée pour le propriétaire authentifié.
 - `claude-reasoning-model-token-budget-20261025` — un modèle à raisonnement a besoin d'un budget de tokens qui couvre le raisonnement, sinon la réponse est vide.
+- `codex-fence-checkpoint-on-takeover-20261217` — lier les écritures de reprise au verrou actif et rejeter tout résultat tardif de l’ancienne tentative.
 - `claude-limited-budget-proof-runs-weekly-20261025` — une preuve de release qui consomme un quota limité tourne une fois par semaine.
+- `codex-repair-episode-after-confirmation-20261217` — distinguer la récidive du rejeu après une mesure complète et postérieure à la réparation.
 - `claude-clone-test-sees-committed-files-20261025` — un test fondé sur un clone ne voit que les fichiers commités.
+- `codex-local-memory-through-serialized-turn-20261217` — vérifier le rappel après sérialisation locale et rendre les écritures concurrentes de souvenirs idempotentes.
 - `claude-budget-meter-needs-every-model-rate-20261026` — un compteur de dépense estimé doit connaître le tarif réel de chaque modèle utilisé.
+- `codex-focused-context-before-repository-20261217` — distinguer les exemples de code des consultations du dépôt et mesurer la taille du contexte en gardant les protections.
 - `claude-reduced-identity-audit-validated-before-missions-20261026` — un audit qui crée des missions est validé en production avant branchement ; l'inobservable est BLOCKED.
 
 - `codex-workers-fetch-option-runtime-parity-20261105` — centraliser les lectures critiques RUN/JOBS/COMPARE et tester chaque consommateur sous workerd ; mode supporté, refus des 3xx, timeout et URL fixe conservés. Preuve locale réelle, sans certification production.
@@ -219,24 +246,28 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 - `codex-council-goals-follow-surviving-diff-20261105` — attribuer les objectifs aux fichiers encore présents dans le diff, conserver le plein objectif des missions partielles et les provenances inconnues ; ne jamais certifier un ancien paquet annulé.
 
 - `codex-ready-packet-waits-for-external-dispatch-20261105` — un paquet READY cohérent attend le Bridge sans constituer une livraison; ne pas laisser le watchdog bloquer son dispatch.
+- `codex-mini-screen-protocol-guards-20261217` — contrôler le protocole USB, les couleurs de la MINI et la fenêtre Android avant et après une capture autorisée.
 - `codex-long-json-proof-preserves-live-transport-20261105` — heartbeat JSON opt-in contre les timeouts d’inactivité; exiger le vrai résultat final, nettoyer les timers et ne pas rejouer aveuglément les POST. Preuve locale, validation Cloudflare encore requise.
 
 - `codex-council-revert-uses-published-package-paths-20261105` — annuler source et tests à partir du paquet publié figé, pas de la proposition mutable; une restauration ne valide pas la mission.
 
 - `codex-council-review-needs-unchanged-file-context-20261105` — fournir les petits fichiers complets au SHA exact pour vérifier le code inchangé autour du diff; contexte borné, omissions explicites et lectures parallèles; étiqueter POST_CHANGE_HEAD pour ne pas réappliquer le diff au snapshot ni déduire un conflit de la présence au HEAD, sans modifier le quorum; fournir les faits syntaxiques du module exact et les imports inchangés aux synthèses multi-lots, sans les confondre avec des résultats de tests.
 
+- `codex-work-stop-and-long-graph-receipt-20261217` — propager l’arrêt après Teacher et conserver les preuves des missions longues, y compris au-delà de cent étapes.
 - `codex-temporal-audit-normalizes-serialized-milliseconds-20261105` — préserver la valeur temporelle des millisecondes numériques sérialisées, les seuils et les frontières; paquet préparé testé localement, livraison de mission encore requise.
 
 - `codex-prepared-missions-isolate-full-file-regressions-20261106` — isoler les régressions des paquets indépendants; refuser les snapshots concurrents incompatibles et pré-tester leur application successive, sans perdre les tests existants; un snapshot dont les octets cibles sont déjà dans HEAD suit le nouveau contenu sans rejouer les anciens octets. Preuve locale, publication et missions suivantes encore requises.
 
 - `codex-prepared-cache-binds-authoritative-revision-20261106` — la disponibilité et la révision du paquet autorisé participent à la validité du cache, même à Teacher/SHA constants; un nouveau paquet remplace le cache de modèle; une source illisible ne justifie pas le rejeu de la copie précédente. Preuves locales, livraison runtime encore requise.
 
+- `codex-separate-answer-quality-from-coverage-20261217` — distinguer qualité des réponses et couverture du corpus avant de mettre à jour le routage.
 - `codex-council-uses-shared-visible-answer-adapter-20261106` — utiliser l’adaptateur canonique pour la revue aussi; options visibles documentées, canal final obligatoire et substitut local refusé, quorum inchangé. Preuves locales, validation runtime à obtenir.
 
 - `codex-batch-safety-facts-before-recovery-effects-20261106` — évaluer les signaux de sécurité du lot avant tout exécuteur de reprise; préserver les contre-mesures indépendantes et distinguer refus de reprise et activation. Paquet testé localement, livraison de mission encore requise.
 
 - `codex-domain-findings-keep-durable-row-references-20261106` — conserver des références bornées aux lignes SQL qui justifient les constats, avec omissions explicites et sans contenu privé; valider sur de vraies tables. Preuves locales, livraison de mission encore requise.
 
+- `codex-mini-offline-recovery-proof-20261217` — contrôler le contenu des sauvegardes MINI et la chronologie du démarrage, conserver les protections physiques après validation hors ligne.
 - `claude-roadmap-contract-must-allow-verified-existing-20261030` — clôturer l’existant seulement avec reçus fonctionnels et cas CI réels au SHA exact, distincts du plan du modèle ; toute correction de preuve après veto reste bornée et repasse les gates. Extension validée localement le 07/11/2026.
 
 - `mentor-top-code-fallback-without-specialist-label-20261108` — conserver les modèles prioritaires CODE réellement autorisés même sans étiquette spécialiste ; secours séquentiel après refus, premier succès seul et Council difficile inchangé. Preuves locales du vrai pool/adapter avec AI mock, sans certification production.
@@ -245,3 +276,10 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 ## Experience 2026-12-14 - CapabilityBus fresh consent
 
 - `bootstrap-companion-capability-oauth-fresh-consent-20261214` - exclude every CapabilityBus scope from remembered consent, enforce independent flags at every OAuth boundary, and keep production and Preview manifests fail-closed until dedicated resources are provisioned. Exact-HEAD CI passed: 127 OAuth/contract tests, 8 release-scope tests and 3 Workerd tests.
+
+## Expérience du 17 décembre 2026
+
+- `codex-chat-stream-output-reservation-20261217` — Adapter la longueur demandée au besoin et interrompre les essais qui partagent un quota épuisé. Le compteur interne reste une estimation.
+- `codex-inline-code-web-intent-20261217` — Traiter le code fourni dès le routage initial et vérifier les appels sortants sur le chemin complet de la page.
+- `codex-local-whole-turn-visible-output-20261217` — vérifier le dernier tour sur les octets transmis et séparer la réponse visible du code complet.
+- `codex-pc-context-vram-20261217` — Adapter le contexte local à la taille encodée et mesurer séparément le chargement et la génération.

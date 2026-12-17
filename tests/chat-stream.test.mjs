@@ -44,8 +44,8 @@ test('SSE parser handles Workers AI and OpenAI-style chunks', async () => {
 test('model selection keeps long prompts on a model whose context fits', () => {
   // gpt-oss-120b (128k context) leads; llama only fits short prompts; gemma is the last resort.
   assert.equal(selectStreamModel([{ content: 'x'.repeat(10_000) }]), '@cf/openai/gpt-oss-120b');
-  assert.deepEqual(streamModelCandidates([{ content: 'x'.repeat(10_000) }]), ['@cf/openai/gpt-oss-120b', '@cf/nvidia/nemotron-3-120b-a12b', '@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/google/gemma-4-26b-a4b-it']);
-  assert.deepEqual(streamModelCandidates([{ content: 'x'.repeat(120_000) }]), ['@cf/openai/gpt-oss-120b', '@cf/nvidia/nemotron-3-120b-a12b', '@cf/google/gemma-4-26b-a4b-it']);
+  assert.deepEqual(streamModelCandidates([{ content: 'x'.repeat(10_000) }]), ['@cf/openai/gpt-oss-120b', '@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/google/gemma-4-26b-a4b-it']);
+  assert.deepEqual(streamModelCandidates([{ content: 'x'.repeat(120_000) }]), ['@cf/openai/gpt-oss-120b', '@cf/google/gemma-4-26b-a4b-it']);
   assert.deepEqual(streamModelCandidates([{ content: 'x'.repeat(500_000) }]), ['@cf/google/gemma-4-26b-a4b-it']);
   assert.equal(selectStreamModel([{ content: 'x' }], { MEL_STREAM_MODEL: '@cf/test/forced' }), '@cf/test/forced');
 });
@@ -196,9 +196,9 @@ test('a model failing before writing anything is replaced silently by the next o
   } } };
   const text = await streamChatResponse({ env, messages: [{ role: 'user', content: 'salut' }] }).text();
   const events = text.trim().split('\n').map(line => JSON.parse(line));
-  assert.deepEqual(tried, ['@cf/openai/gpt-oss-120b', '@cf/nvidia/nemotron-3-120b-a12b']);
+  assert.deepEqual(tried, ['@cf/openai/gpt-oss-120b', '@cf/meta/llama-3.3-70b-instruct-fp8-fast']);
   assert.equal(events.find(e => e.type === 'model').fallback_from, '@cf/openai/gpt-oss-120b');
-  assert.equal(events.find(e => e.type === 'done').model, '@cf/nvidia/nemotron-3-120b-a12b');
+  assert.equal(events.find(e => e.type === 'done').model, '@cf/meta/llama-3.3-70b-instruct-fp8-fast');
   assert.equal(events.some(e => e.type === 'error'), false);
 });
 
@@ -358,7 +358,7 @@ test('stream suppresses fake name/arguments tool calls across chunk boundaries',
 
 test('Professor streaming keeps Code and Conversation on distinct primaries without changing Normal', async () => {
   const normalModel = '@cf/test/normal-configured';
-  const codeModel = '@cf/nvidia/nemotron-3-120b-a12b';
+  const codeModel = '@cf/google/gemma-4-26b-a4b-it';
   const chatModel = '@cf/openai/gpt-oss-120b';
   const codeBackup = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
   const calls = [];
@@ -394,7 +394,7 @@ test('Professor streaming keeps Code and Conversation on distinct primaries with
 test('native Professor streams Conversation and returns verified Code NDJSON without changing Normal', async () => {
   const DB = sqliteD1();
   const normalModel = '@cf/test/normal-configured';
-  const codeModel = '@cf/nvidia/nemotron-3-120b-a12b';
+  const codeModel = '@cf/google/gemma-4-26b-a4b-it';
   const chatModel = '@cf/openai/gpt-oss-120b';
   const called = [];
   const env = { DB, MEL_STREAM_MODEL: normalModel, AI: {
@@ -621,4 +621,49 @@ test('the real meter cannot requeue the same PC behind a cloud fallback', async 
   assert.deepEqual([local,hiddenLocal,cloud],[1,0,1]);
   assert.equal(rows.at(-1).type,'done');
   assert.equal((await readNeuronBudget(DB)).calls,1);
+});
+test('browser chat preserves a failed execution receipt instead of replacing it with a generic HTTP error', async () => {
+  const { MEL_CHAT_STREAM_SOURCE, melIsFailedCapabilityReceipt } = await import('../src/pages/mel-chat-stream.js');
+  const data = {
+    ok:false, response_mode:'capability-receipt', model:'deterministic-capability-receipt', provider:'mel',
+    text:'Écriture potentiellement exécutée : ne pas relancer sans vérifier. Identifiant : partial-fixture.',
+    tool_results:[{capability:'drive.files.create',status:'FAILED',error:'UPLOAD_FAILED',action_may_have_run:true,partial_creation:true,created_file_id:'partial-fixture'}],
+  };
+  assert.equal(melIsFailedCapabilityReceipt(data,502),true);
+  assert.equal(melIsFailedCapabilityReceipt(data,503),false);
+  assert.equal(melIsFailedCapabilityReceipt({...data,tool_results:[]},502),false);
+  assert.equal(melIsFailedCapabilityReceipt({...data,tool_results:[{capability:'echo',status:'SUCCEEDED'}]},502),false);
+  assert.equal(melIsFailedCapabilityReceipt({...data,model:'other'},502),false);
+  let calls=0;
+  const request = (body,status) => vm.runInNewContext(MEL_CHAT_STREAM_SOURCE+'\nmelChatFetch({text:"fixture"})',{
+    AbortController, setTimeout, clearTimeout, fetch:async()=>{calls++;return Response.json(body,{status});},
+  });
+  const result=await request(data,502);
+  assert.equal(result.ok,false);
+  assert.equal(result.text,data.text);
+  assert.equal(result.tool_results[0].created_file_id,'partial-fixture');
+  assert.equal(result.tool_results[0].action_may_have_run,true);
+  assert.equal(calls,1);
+  await assert.rejects(request({ok:false,code:'GATEWAY_FAILED'},502),/HTTP 502/);
+  assert.equal(calls,2);
+});
+
+test('native failed capability receipt survives the actual browser JSON handling contract', async () => {
+  const { MEL_CHAT_STREAM_SOURCE, melIsFailedCapabilityReceipt } = await import('../src/pages/mel-chat-stream.js');
+  const response = await handleNativeChat(new Request('https://mel.test/api/chat',{
+    method:'POST', headers:{'content-type':'application/json'},
+    body:JSON.stringify({text:'Test de validation',capability:{id:'echo',input:{wrong:'bad'}}}),
+  }),{}, {authorized:true});
+  const status=response.status;
+  const payload=await response.json();
+  assert.equal(status,502);
+  assert.equal(melIsFailedCapabilityReceipt(payload,status),true);
+  let calls=0;
+  const actual=await vm.runInNewContext(MEL_CHAT_STREAM_SOURCE+'\nmelChatFetch({text:"fixture"})',{
+    AbortController,setTimeout,clearTimeout,fetch:async()=>{calls++;return Response.json(payload,{status});},
+  });
+  assert.equal(actual.ok,false);
+  assert.equal(actual.text,payload.text);
+  assert.equal(actual.tool_results[0].status,'FAILED');
+  assert.equal(calls,1);
 });

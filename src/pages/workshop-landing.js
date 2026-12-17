@@ -59,6 +59,10 @@ a:hover,a:focus-visible{background:#203c55;outline:2px solid #91d7ff}
 .card h2{margin:0 0 8px;font-size:19px}
 .card p{margin:0;font-size:14px}
 .card .status{font-size:13px;color:#facc7e}
+.available{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.available a{flex:1 1 152px;display:flex;align-items:center;justify-content:center;text-align:center;min-height:44px;background:#102840}
+.available a:first-child{background:#1d4ed8;color:#fff;border-color:#60a5fa}
+h2{font-size:1.04rem}
 .notice{background:#18283c;border-left:3px solid #60a5fa;padding:16px;border-radius:8px;margin:22px 0}
 </style>
 </head>
@@ -73,9 +77,18 @@ a:hover,a:focus-visible{background:#203c55;outline:2px solid #91d7ff}
   <a href="/">Mode normal</a>
   <a href="/professor">Mode complet</a>
 </nav>
+<section aria-labelledby="melTools">
+  <h2 id="melTools">Travailler avec MEL</h2>
+  <div class="available">
+    <a href="/professor?view=chat">Ouvrir la conversation</a>
+    <a href="/professor?view=memory">Consulter la mémoire</a>
+    <a href="/professor?view=skills">Voir les capacités</a>
+    <a href="/professor?view=diagnostics">Vérifier le système</a>
+  </div>
+</section>
 <div class="notice" role="status">
   <strong>Intégration en cours.</strong>
-  <p>Les commandes seront disponibles ici après le raccordement des moteurs et la validation des permissions.</p>
+  <p>Les commandes des ateliers ci-dessous exigent une connexion vérifiée et les permissions correspondantes. Elles sont indisponibles pour le moment.</p>
 </div>
 <div class="grid">${cards}</div>
 </main>

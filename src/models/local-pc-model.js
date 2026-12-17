@@ -10,6 +10,8 @@
 // UTF-8 pour garder les accents intacts.
 
 import { selectAgentDevice, diagnoseAgentDevice } from '../devices/computer-agent.js';
+import { harmonyFinal } from './visible-output.js';
+import { isTruncationFinishReason } from './ModelRouter.js';
 import { ProviderAdapter } from '../augmentio/provider-adapter.js';
 import { assertPermissionGrant } from '../security/permission-broker.js';
 
@@ -23,8 +25,13 @@ const TIMEOUT_MS = 210_000;
 // Interactive turns must leave time for cloud recovery. Background code jobs
 // retain their full budget. The queued plan, script and poller share a bound.
 const CHAT_TIMEOUT_MS = 45_000;
+// On a cold PC, model loading alone can take over 25 s. A local-only
+// request has no cloud attempt to reserve time for.
+const LOCAL_ONLY_CHAT_MS = 75_000;
 const CHAT_QUEUE_MS = 12_000;
 const COMMAND_LIMIT = 8_000;
+const LOCAL_PREDICT = 4096;
+const MODEL_NAME = /^[A-Za-z0-9_.:/-]{1,120}$/;
 
 function toBase64Utf8(text) {
   const bytes = new TextEncoder().encode(text);
@@ -35,7 +42,70 @@ function toBase64Utf8(text) {
 
 function fromBase64Utf8(b64) {
   const binary = atob(String(b64 || ''));
-  return new TextDecoder().decode(Uint8Array.from(binary, c => c.charCodeAt(0)));
+  return new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(binary, c => c.charCodeAt(0)));
+}
+
+// Allocating 32K on an 8 GB GPU can spill the KV cache and model onto
+// the CPU. Count serialized UTF-8 bytes conservatively for Qwen, allowing
+// room for the chat template and all 4096 generated tokens. The transport
+// itself bounds the entire base64-encoded body to less than 8192 chars.
+function interactiveContext(messages) {
+  const promptBytes = new TextEncoder().encode(JSON.stringify(messages)).length;
+  return promptBytes + 512 + LOCAL_PREDICT <= 8192 ? 8192 : 12288;
+}
+
+// Only visible text may be archived, learned or handed to a coding task.
+// A partial thought can arrive without its opening or closing marker. Keep
+// literal protocol examples in complete code spans and valid JSON outputs.
+function visibleLocalAnswer(raw) {
+  const value = raw.trim();
+  if (!/<\/?think\b/i.test(value)) return harmonyFinal(value).trim();
+  if (value.startsWith('{') || value.startsWith('[')) {
+    try { JSON.parse(value); return value; } catch { /* mixed transport and text */ }
+  }
+  let depth = 0, cursor = 0, visible = '';
+  const tokens = /```[\s\S]*?```|`[^`\n]*`|<(\/?)think\b[^<>]*>/gi;
+  for (const token of value.matchAll(tokens)) {
+    if (token[1] === undefined) continue;
+    if (!depth) visible += value.slice(cursor, token.index);
+    if (!token[1]) depth++;
+    else if (depth) depth--;
+    else visible = ''; // orphan close: preceding text belongs to the hidden channel
+    cursor = token.index + token[0].length;
+  }
+  if (!depth) visible += value.slice(cursor);
+  return harmonyFinal(visible).trim();
+}
+
+function decodeLocalAnswer(receipt, model, interactive) {
+  // Success of the Companion step does not imply a successful child process.
+  // Keep raw diagnostics (possibly containing user data) off the chat stream.
+  const invalid = { ok: false, code: 'LOCAL_MODEL_INVALID_RECEIPT' };
+  try {
+    const outputs = JSON.parse(receipt)?.outputs;
+    if (!Array.isArray(outputs) || outputs.length !== 1) return invalid;
+    const [output] = outputs;
+    if (output.exit_code !== undefined && output.exit_code !== 0)
+      return { ok:false, code:'LOCAL_MODEL_PROCESS_FAILED' };
+    if (output.stdout_truncated === true) return { ok:false, code:'LOCAL_MODEL_OUTPUT_TRUNCATED' };
+    const out = JSON.parse(output.stdout.trim());
+    if (typeof out?.text_b64 !== 'string'
+        || (out.action !== undefined && out.action !== 'local.model.chat')
+        || (out.model !== undefined && (typeof out.model !== 'string' || !MODEL_NAME.test(out.model)))
+        || (out.eval_count != null && (!Number.isSafeInteger(out.eval_count) || out.eval_count < 0))
+        || (out.done !== undefined && out.done !== true)
+        || (out.done_reason != null && typeof out.done_reason !== 'string')
+        || out.error) return invalid;
+    const reason = String(out.done_reason || '').trim().toLowerCase();
+    // Older background receipts supply only eval_count. A hit on num_predict
+    // without an explicit stop must not certify an unfinished patch.
+    const truncated = isTruncationFinishReason(reason) || (!reason && out.eval_count >= LOCAL_PREDICT);
+    if (reason && reason !== 'stop' && !truncated) return invalid;
+    const text = visibleLocalAnswer(fromBase64Utf8(out.text_b64));
+    if (!text) return { ok:false, code:'LOCAL_MODEL_EMPTY' };
+    if (truncated && !interactive) return { ok:false, code:'LOCAL_MODEL_OUTPUT_TRUNCATED' };
+    return { ok:true, text, model:'pc:' + (out.model || model), ...(truncated ? {truncated:true} : {}) };
+  } catch { return invalid; }
 }
 
 // Keeps the system prompt head and the latest turns so the command stays small.
@@ -63,36 +133,66 @@ export function chooseLocalModel(messages, requested = '') {
     : LOCAL_PC_MODEL;
 }
 
-export function localPcCommand({ model = LOCAL_PC_MODEL, messages, interactive = false }) {
-  const timeoutMs = interactive ? CHAT_TIMEOUT_MS : TIMEOUT_MS;
-  if (!/^[A-Za-z0-9_.:/-]{1,120}$/.test(model)) throw new Error('LOCAL_MODEL_INVALID');
-  let budget = 16_000;
-  let command = '';
-  while (budget > 300) {
+export function localPcCommand({ model = LOCAL_PC_MODEL, messages, interactive = false, localOnly = false, preserveTask = interactive }) {
+  const timeoutMs = !interactive ? TIMEOUT_MS : localOnly ? LOCAL_ONLY_CHAT_MS : CHAT_TIMEOUT_MS;
+  if (typeof model !== 'string' || !MODEL_NAME.test(model)) throw new Error('LOCAL_MODEL_INVALID');
+  const encode = compact => {
     const payload = toBase64Utf8(JSON.stringify({
       model,
-      messages: compactMessages(messages, budget),
+      messages: compact,
       stream: false,
       think: false,
-      options: { num_ctx: 32768, num_predict: 4096 },
+      options: { num_ctx: interactive ? interactiveContext(compact) : 32768, num_predict: LOCAL_PREDICT, ...(interactive ? { temperature: 0.2 } : {}) },
     }));
-    command = [
+    return [
       "$ErrorActionPreference='Stop'",
       "$body=[Convert]::FromBase64String('" + payload + "')",
       "$pref=Join-Path $env:LOCALAPPDATA 'MEL\\" + (String(model).includes('coder') ? 'local-coder.txt' : 'local-model.txt') + "'",
       "if(Test-Path -LiteralPath $pref){$n=(Get-Content -LiteralPath $pref -Raw).Trim();if($n -match '^[A-Za-z0-9_.:/-]{1,80}$'){$o=[Text.Encoding]::UTF8.GetString($body)|ConvertFrom-Json;$o.model=$n;$body=[Text.Encoding]::UTF8.GetBytes(($o|ConvertTo-Json -Compress -Depth 8))}}",
       "$r=Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/chat' -Method Post -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec " + (timeoutMs / 1000 - 10),
       "$t=[string]$r.message.content",
-      "[ordered]@{action='local.model.chat';model=[string]$r.model;text_b64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($t));eval_count=$r.eval_count}|ConvertTo-Json -Compress",
+      "[ordered]@{action='local.model.chat';model=[string]$r.model;text_b64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($t));eval_count=$r.eval_count" + (interactive ? ";done_reason=[string]$r.done_reason" : "") + "}|ConvertTo-Json -Compress",
     ].join('\n');
-    if (command.length <= COMMAND_LIMIT) break;
-    budget = Math.floor(budget * 0.65);
+  };
+  let command = '';
+  if (preserveTask) {
+    // Bound the *serialized* command. Character budgets cannot distinguish
+    // ASCII, emoji, escaped code or base64 overhead. Drop whole old turns
+    // before ever rejecting a request that fits with its instructions.
+    const turns = [], instructions = [];
+    for (const message of Array.isArray(messages) ? messages : []) {
+      if (typeof message?.content !== 'string') throw new Error('LOCAL_MODEL_TEXT_ONLY');
+      if (message.role === 'system') instructions.push({role:'system',content:message.content});
+      else turns.push({role:message.role === 'assistant' ? 'assistant' : 'user',content:message.content});
+    }
+    const lastUser = turns.findLastIndex(row=>row.role === 'user');
+    if (lastUser < 0) throw new Error('LOCAL_PROMPT_REQUIRED');
+    // Find the longest fitting suffix without encoding a huge document.
+    let low = Math.max(0, turns.length - 24), high = lastUser;
+    while (low <= high) {
+      const start = Math.floor((low + high) / 2);
+      const rows = [...instructions, ...turns.slice(start)];
+      const size = rows.reduce((total,row)=>total+row.content.length,0);
+      const attempt = size > COMMAND_LIMIT ? null : encode(rows);
+      if (attempt && attempt.length <= COMMAND_LIMIT) {
+        command = attempt;
+        high = start - 1;
+      } else low = start + 1;
+    }
+    if (!command) throw new Error('LOCAL_PROMPT_TOO_LARGE');
+  } else {
+    // Legacy callers may explicitly request a compact sample. Real inference
+    // always uses the complete-task path, including non-interactive coding.
+    for (let budget = 16_000; budget > 300; budget = Math.floor(budget * 0.65)) {
+      command = encode(compactMessages(messages, budget));
+      if (command.length <= COMMAND_LIMIT) break;
+    }
   }
   if (command.length > 8192) throw new Error('LOCAL_PAYLOAD_TOO_LARGE');
   return { command, timeout_ms: timeoutMs };
 }
 
-export async function runLocalPcModel({ env, messages, interactive = false, model = env?.MEL_LOCAL_PC_MODEL || LOCAL_PC_MODEL, sleep = ms => new Promise(r => setTimeout(r, ms)), now = () => Date.now() }) {
+export async function runLocalPcModel({ env, messages, interactive = false, localOnly = false, deadlineAt = Infinity, model = env?.MEL_LOCAL_PC_MODEL || LOCAL_PC_MODEL, sleep = ms => new Promise(r => setTimeout(r, ms)), now = () => Date.now() }) {
   const db = env?.DB;
   if (!db?.prepare) return { ok: false, code: 'LOCAL_DB_UNAVAILABLE' };
   const selection = await diagnoseAgentDevice(db, now()).catch(() => ({ device: null, code: 'COMPANION_DEVICE_LOOKUP_FAILED' }));
@@ -111,10 +211,16 @@ export async function runLocalPcModel({ env, messages, interactive = false, mode
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(grant.grant_id || ''))
     return { ok: false, code: 'PERMISSION_GRANT_ID_INVALID' };
   let step;
-  try { step = localPcCommand({ model, messages, interactive }); } catch (error) { return { ok: false, code: error.message }; }
+  try {
+    step = localPcCommand({ model, messages, interactive, preserveTask: true,
+      localOnly: localOnly && now() + LOCAL_ONLY_CHAT_MS < deadlineAt,
+    });
+  } catch (error) { return { ok:false, code:error.message }; }
   const id = crypto.randomUUID();
   const issuedAt = now();
   const deadline = issuedAt + step.timeout_ms;
+  // Do not enqueue a PowerShell command that would outlive the chat budget.
+  if (interactive && deadline > deadlineAt) return { ok:false, code:'LOCAL_WINDOW_TOO_SHORT' };
   const plan = { schema: 'mel.devices.pc-control.v1', owner_authorized: true, expires_at: deadline,
     permission_owner_id: owner, permission_grant_id: grant.grant_id,
     steps: [{ id: 'pc-control-1', action: 'system.exec', payload: { ...step, require_local_powershell_permission: true } }] };
@@ -149,10 +255,7 @@ export async function runLocalPcModel({ env, messages, interactive = false, mode
     }
     if (!row || row.status === 'PENDING' || row.status === 'RUNNING') continue;
     if (row.status !== 'SUCCEEDED') return { ok: false, code: row.error_code || 'LOCAL_MODEL_FAILED' };
-    let out = null;
-    try { out = JSON.parse(String(JSON.parse(row.result_json || '{}')?.outputs?.[0]?.stdout || '').trim()); } catch {}
-    const text = out?.text_b64 ? fromBase64Utf8(out.text_b64).replace(/<think>[\s\S]*?<\/think>/g, '').trim() : '';
-    return text ? { ok: true, text, model: 'pc:' + (out.model || model) } : { ok: false, code: 'LOCAL_MODEL_EMPTY' };
+    return decodeLocalAnswer(row.result_json, model, interactive);
   }
   await db.prepare("UPDATE computer_commands SET status='FAILED',finished_at=?,error_code=? WHERE id=? AND status IN ('PENDING','RUNNING')").bind(now(), 'LOCAL_MODEL_TIMEOUT', id).run().catch(() => {});
   return { ok: false, code: 'LOCAL_MODEL_TIMEOUT' };
@@ -175,7 +278,10 @@ export async function localPcModelReady(env, now = Date.now()) {
 // The PC answers first. If it cannot, the original cloud model is asked.
 // A coding request that the PC misses goes to the online coder, not to a chat model.
 export function bindLocalPcWorkersAi(env, run = runLocalPcModel) {
-  const cloud = env.AI;
+  // The legacy hybrid adapter may use its metered fallback. A strict
+  // request must preserve its policy across repeated binding and failure.
+  const strict = env.MEL_INFERENCE === 'LOCAL_ONLY';
+  const cloud = strict ? undefined : env.AI;
   const dbEnv = env;
   // The Council keeps the cloud models: the PC answers one long prompt in
   // minutes and the review's 5-7 parallel calls never finished (27/10).
@@ -185,6 +291,8 @@ export function bindLocalPcWorkersAi(env, run = runLocalPcModel) {
     run: async (model, inputs = {}, options) => {
       options?.signal?.throwIfAborted();
       if (inputs.neuron_reserve === true) {
+        if (strict) throw Object.assign(new Error('LOCAL_ONLY_CLOUD_INFERENCE_DENIED'),
+          {code:'LOCAL_ONLY_CLOUD_INFERENCE_DENIED'});
         const reservedCloud = env.MEL_CLOUD_AI || cloud;
         if (typeof reservedCloud?.run !== 'function' || reservedCloud.__melLocalPc) {
           throw Object.assign(new Error('RESERVED_CLOUD_BINDING_UNAVAILABLE'), {code:'RESERVED_CLOUD_BINDING_UNAVAILABLE'});
@@ -199,7 +307,8 @@ export function bindLocalPcWorkersAi(env, run = runLocalPcModel) {
       const local = await run({ env: dbEnv, messages, model: wanted });
       options?.signal?.throwIfAborted();
       if (local?.ok && String(local.text || '').trim()) {
-        return { response: local.text, model: local.model, local: true };
+        return { response: local.text, model: local.model, local: true,
+          ...(local.truncated === true ? {truncated:true, finish_reason:'length'} : {}) };
       }
       if (typeof cloud?.run !== 'function' || cloud.__melLocalPc) {
         throw Object.assign(new Error(local?.code || 'LOCAL_MODEL_FAILED'), { code: local?.code || 'LOCAL_MODEL_FAILED' });
@@ -209,7 +318,7 @@ export function bindLocalPcWorkersAi(env, run = runLocalPcModel) {
       return { ...(answer && typeof answer === 'object' ? answer : { response: String(answer || '') }), local: false, local_fallback: local?.code || 'LOCAL_MODEL_FAILED' };
     },
   };
-  env.MEL_INFERENCE = 'local-pc';
+  if (!strict) env.MEL_INFERENCE = 'local-pc';
   return env;
 }
 
@@ -234,10 +343,15 @@ export async function createLocalPcCoderProvider(env, run = runLocalPcModel) {
     invoke: async ({ input }) => {
       const text = typeof input === 'string' ? input : String(input?.input || input?.prompt || '');
       const local = await run({ env, messages: [{ role: 'user', content: text }], model: LOCAL_PC_CODER_MODEL });
+      if (local?.truncated === true) {
+        throw Object.assign(new Error('LOCAL_MODEL_OUTPUT_TRUNCATED'), {code:'LOCAL_MODEL_OUTPUT_TRUNCATED'});
+      }
       if (!local?.ok || !String(local.text || '').trim()) {
         throw Object.assign(new Error(local?.code || 'LOCAL_CODER_FAILED'), { code: local?.code || 'LOCAL_CODER_FAILED' });
       }
-      return { text: local.text, provenance: { provider: 'local-pc-coder', model: LOCAL_PC_CODER_MODEL } };
+      const observed = typeof local.model === 'string' ? local.model.replace(/^pc:/, '') : '';
+      return { text: local.text, provenance: { provider: 'local-pc-coder',
+        model: MODEL_NAME.test(observed) ? observed : LOCAL_PC_CODER_MODEL } };
     },
   });
   adapter.maxInputChars = 7000;

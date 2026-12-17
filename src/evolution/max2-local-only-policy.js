@@ -12,7 +12,8 @@ export function hasFreshMax2CompanionReceiptVeto(metadata,now=Date.now()){
   return Number.isSafeInteger(at)&&at>0&&at<=now&&now-at<=20000&&receiptVetoStates.has(queue.state);
 }
 
-const requestLocalMarker = env => env?.MEL_INFERENCE === 'local-pc' || env?.AI?.__melLocalPc === true;
+const requestLocalMarker = env => env?.MEL_INFERENCE === 'LOCAL_ONLY'
+  || env?.MEL_INFERENCE === 'local-pc' || env?.AI?.__melLocalPc === true;
 
 export function isMax2LocalOnly(env, dag = null) {
   // The canonical production engine selector is also a local-only veto,

@@ -101,6 +101,7 @@ export const suites = [
     "pr": [
       "tools/mini-updater/inspect_partitions.py",
       "tests/mini-partition-python-fixtures.test.mjs",
+      "tests/test_mel_mini_full_backup_planner.py",
       "tests/mini-local-readonly-preflight.test.mjs",
       "tools/mini-updater/local_readonly_preflight.py",
       "tools/mini-updater/inspect_image.py",
@@ -128,6 +129,7 @@ export const suites = [
     "push": [
       "tools/mini-updater/inspect_partitions.py",
       "tests/mini-partition-python-fixtures.test.mjs",
+      "tests/test_mel_mini_full_backup_planner.py",
       "tests/mini-local-readonly-preflight.test.mjs",
       "tools/mini-updater/local_readonly_preflight.py",
       "tools/mini-updater/inspect_image.py",

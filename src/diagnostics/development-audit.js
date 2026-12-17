@@ -159,20 +159,34 @@ export async function persistWeeklyDevelopmentAudit(db, report, { now = Date.now
   // The weekly report is a snapshot, not an append-only finding ledger.
   // A resolved finding must disappear from this week's durable snapshot;
   // otherwise retries report an obsolete failure even after MAX fixes it.
+  if (typeof db.batch !== 'function') throw new Error('DEVELOPMENT_AUDIT_TRANSACTION_REQUIRED');
+  const snapshot = JSON.stringify(report);
+  const matches = 'EXISTS (SELECT 1 FROM mel_development_audit_reports WHERE week_start=? AND updated_at=? AND report_json=?)';
+  // A slow run can finish after a later, healthy run. Guard every mutation
+  // with the winning snapshot, including when clocks have the same resolution.
+  // json_each keeps the D1 request count constant even for large reports.
   const writes = [
     db.prepare(`INSERT INTO mel_development_audit_reports(week_start,report_json,updated_at)
       VALUES(?,?,?) ON CONFLICT(week_start) DO UPDATE SET
-        report_json=excluded.report_json, updated_at=excluded.updated_at`)
-      .bind(weekStart, JSON.stringify(report), at),
-    db.prepare('DELETE FROM mel_development_audit_findings WHERE week_start=?').bind(weekStart),
-    ...[...distinct.values()].map(({ code, detail }) =>
-      db.prepare(`INSERT INTO mel_development_audit_findings(week_start,code,detail)
-        VALUES(?,?,?) ON CONFLICT(week_start,code,detail) DO NOTHING`)
-        .bind(weekStart, code, detail)),
+        report_json=excluded.report_json, updated_at=excluded.updated_at
+      WHERE excluded.updated_at > mel_development_audit_reports.updated_at`)
+      .bind(weekStart, snapshot, at),
+    db.prepare(`DELETE FROM mel_development_audit_findings WHERE week_start=? AND ${matches}`)
+      .bind(weekStart, weekStart, at, snapshot),
+    db.prepare(`INSERT INTO mel_development_audit_findings(week_start,code,detail)
+      SELECT ?,json_extract(value,'$.code'),json_extract(value,'$.detail') FROM json_each(?) WHERE ${matches}`)
+      .bind(weekStart, JSON.stringify([...distinct.values()]), weekStart, at, snapshot),
+    db.prepare(`SELECT updated_at, report_json=? AS same_snapshot,
+      (SELECT COUNT(*) FROM mel_development_audit_findings WHERE week_start=?) AS recorded
+      FROM mel_development_audit_reports WHERE week_start=?`).bind(snapshot, weekStart, weekStart),
   ];
-  // D1 batches are transactional: publish the replacement snapshot together,
-  // never expose a new report with stale findings if a write fails.
-  if (typeof db.batch === 'function') await db.batch(writes);
-  else for (const statement of writes) await statement.run();
-  return { persisted: true, week_start: weekStart, findings_recorded: distinct.size };
+  const receipts = await db.batch(writes);
+  const saved = receipts?.[3]?.results?.[0];
+  const unconfirmed = () => new Error('DEVELOPMENT_AUDIT_WRITE_UNCONFIRMED');
+  if (!saved || receipts.length !== writes.length || receipts.slice(0, 3).some(row => row?.success !== true) || receipts[3].success === false) throw unconfirmed();
+  if (saved.updated_at > at || (saved.updated_at === at && !saved.same_snapshot)) {
+    return { persisted: false, reason: 'STALE_SNAPSHOT', week_start: weekStart, findings_recorded: 0 };
+  }
+  if (saved.updated_at !== at || !saved.same_snapshot || saved.recorded !== distinct.size) throw unconfirmed();
+  return { persisted: true, week_start: weekStart, findings_recorded: saved.recorded };
 }

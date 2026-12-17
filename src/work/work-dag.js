@@ -51,9 +51,47 @@ async function sha256(value) {
 }
 
 function unsignedDag(dag) {
-  const value = clean(dag);
-  delete value.integrity_sha256;
+  // Payloads remain bounded. Structural lists must be covered in full by the
+  // digest, including dependencies beyond the first hundred local steps.
+  const { nodes, audit, artifacts, integrity_sha256, ...fields } = dag;
+  const value = clean(fields);
+  value.nodes = nodes.map(({ depends_on, ...node }) => {
+    const safe = clean(node, 2);
+    if (depends_on !== undefined) safe.depends_on = depends_on.map(id => clean(id, 4));
+    return safe;
+  });
+  for (const [key, list] of Object.entries({ audit, artifacts })) {
+    if (Array.isArray(list)) value[key] = list.map(item => clean(item, 2));
+    else if (list !== undefined) value[key] = clean(list, 1);
+  }
   return value;
+}
+
+// Retain the request, one execution event per node and a bounded tail of
+// diagnostic events. Repeated polls must not evict proof of earlier work.
+export function appendWorkAudit(dag, entry) {
+  const events = [...(dag.audit || []), clean(entry)];
+  if (events.length <= 100) return events;
+  const creation = events.findIndex(item => item?.event === 'WORK_DAG_CREATED');
+  const completions = new Map();
+  for (const [i, event] of events.entries()) {
+    if (event?.event === 'WORK_NODE_COMPLETED' || event?.event === 'WORK_TEACHER_REVIEW_APPLIED') {
+      completions.set(event.node_id, i);
+    }
+  }
+  const keep = new Set([creation, ...dag.nodes.map(node => completions.get(node.id))]);
+  return events.filter((_, i) => keep.has(i) || i >= events.length - 64);
+}
+
+function checkTeacherBinding(dag, request) {
+  if (dag.candidate_sha && request?.target_sha !== dag.candidate_sha) {
+    throw Object.assign(new Error('WORK_TEACHER_CANDIDATE_MISMATCH'), { code: 'WORK_TEACHER_CANDIDATE_MISMATCH' });
+  }
+}
+
+function checkActiveJob(job) {
+  if (!job) throw Object.assign(new Error('JOB_NOT_FOUND'), { code: 'JOB_NOT_FOUND' });
+  if (job.status === 'CANCELLED') throw Object.assign(new Error('WORK_JOB_CANCELLED'), { code: 'WORK_JOB_CANCELLED' });
 }
 
 async function signDag(dag) {
@@ -108,6 +146,9 @@ export function validateWorkDag(dag) {
     if (!NODE_KINDS.has(node.kind)) throw Object.assign(new Error('WORK_DAG_NODE_KIND_INVALID'), { code: 'WORK_DAG_NODE_KIND_INVALID' });
   }
   for (const node of dag.nodes) {
+    if (node.depends_on != null && !Array.isArray(node.depends_on)) {
+      throw Object.assign(new Error('WORK_DAG_DEPENDENCY_INVALID'), { code: 'WORK_DAG_DEPENDENCY_INVALID' });
+    }
     for (const dep of node.depends_on || []) {
       if (!ids.has(dep) || dep === node.id) throw Object.assign(new Error('WORK_DAG_DEPENDENCY_INVALID'), { code: 'WORK_DAG_DEPENDENCY_INVALID' });
     }
@@ -159,7 +200,7 @@ export class DevJobWorkDagStore {
 
   async load() {
     const job = await this.repository.get(this.jobId);
-    if (!job) throw Object.assign(new Error('JOB_NOT_FOUND'), { code: 'JOB_NOT_FOUND' });
+    checkActiveJob(job);
     const dag = job.result_json?.work_dag || null;
     if (!dag) return null;
     await verifyWorkDag(dag);
@@ -167,19 +208,24 @@ export class DevJobWorkDagStore {
     if (dag.candidate_branch && job.candidate_branch && dag.candidate_branch !== job.candidate_branch) {
       throw Object.assign(new Error('WORK_DAG_BRANCH_MISMATCH'), { code: 'WORK_DAG_BRANCH_MISMATCH' });
     }
-    return dag;
+    return structuredClone(dag);
   }
 
   async save(dag) {
-    validateWorkDag(dag);
-    if (dag.job_id !== this.jobId) throw Object.assign(new Error('WORK_DAG_JOB_MISMATCH'), { code: 'WORK_DAG_JOB_MISMATCH' });
-    const signed = await signDag({ ...dag, updated_at: Date.now() });
+    if (dag?.job_id !== this.jobId) throw Object.assign(new Error('WORK_DAG_JOB_MISMATCH'), { code: 'WORK_DAG_JOB_MISMATCH' });
+    const signed = await signWorkDagCheckpoint(dag);
     const job = await this.repository.get(this.jobId);
-    if (!job) throw Object.assign(new Error('JOB_NOT_FOUND'), { code: 'JOB_NOT_FOUND' });
+    checkActiveJob(job);
     const result = job.result_json && typeof job.result_json === 'object' ? { ...job.result_json } : {};
+    if (result.work_dag && (result.work_dag.id !== dag.id || result.work_dag.integrity_sha256 !== dag.integrity_sha256)) {
+      throw Object.assign(new Error('WORK_DAG_CHECKPOINT_CONFLICT'), { code: 'WORK_DAG_CHECKPOINT_CONFLICT' });
+    }
     result.work_dag = signed;
-    await this.repository.update(this.jobId, { result_json: result });
-    return signed;
+    const updated = await this.repository.update(this.jobId, { result_json: result }, { expected: job });
+    // The D1 job repository leaves a cancelled row unchanged, even if the
+    // cancellation landed between the read and update. Never return a fake save.
+    if (updated) checkActiveJob(updated);
+    return structuredClone(signed);
   }
 }
 
@@ -208,7 +254,7 @@ export class WorkDagRunner {
   }
 
   async persist(dag, event, detail = {}) {
-    dag.audit = [...(dag.audit || []), clean({ event, at: Date.now(), ...detail })];
+    dag.audit = appendWorkAudit(dag, { event, at: Date.now(), ...detail });
     return this.store.save(dag);
   }
 
@@ -220,7 +266,10 @@ export class WorkDagRunner {
     let dag = initialDag || await this.store.load();
     if (!dag) throw Object.assign(new Error('WORK_DAG_NOT_FOUND'), { code: 'WORK_DAG_NOT_FOUND' });
     this.assertBinding(dag);
-    assertActive();
+    if (initialDag?.integrity_sha256 && ![WORK_DAG_STATUS.BLOCKED, WORK_DAG_STATUS.COMPLETED].includes(dag.status)) {
+      await verifyWorkDag(initialDag);
+    }
+    await assertActive();
 
     // A verified terminal checkpoint is a read, not another completion.
     if (dag.status === WORK_DAG_STATUS.COMPLETED &&
@@ -249,7 +298,7 @@ export class WorkDagRunner {
     }
     const interruptedIds = deferIdempotent === true ? [] : dag.nodes.filter(node => node.status === WORK_NODE_STATUS.RUNNING).map(node => node.id);
     for (const id of interruptedIds) {
-      assertActive();
+      await assertActive();
       const node = dag.nodes.find(candidate => candidate.id === id);
       node.status = WORK_NODE_STATUS.PENDING;
       node.result = null;
@@ -260,12 +309,13 @@ export class WorkDagRunner {
     }
 
     while (true) {
-      assertActive();
+      await assertActive();
       if (dag.nodes.every((node) => node.status === WORK_NODE_STATUS.COMPLETED)) {
         dag.status = WORK_DAG_STATUS.COMPLETED;
         return this.persist(dag, 'WORK_DAG_COMPLETED');
       }
       if (dag.nodes.some((node) => node.status === WORK_NODE_STATUS.WAITING_TEACHER)) {
+        if (dag.status === WORK_DAG_STATUS.WAITING) return dag;
         dag.status = WORK_DAG_STATUS.WAITING;
         return this.store.save(dag);
       }
@@ -291,13 +341,15 @@ export class WorkDagRunner {
       }
       const node = dag.nodes.find((candidate) => candidate.id === ready.id);
 
+      await assertActive();
+      let result;
       try {
-        assertActive();
         if (node.kind === 'TEACHER') {
           const request = node.payload?.request;
           if (!request || request.type !== 'MEL_TEACHER_REVIEW_REQUEST' || !request.request_id) {
             throw Object.assign(new Error('WORK_TEACHER_REQUEST_REQUIRED'), { code: 'WORK_TEACHER_REQUEST_REQUIRED' });
           }
+          checkTeacherBinding(dag, request);
           node.teacher_request = clean(request);
           node.status = WORK_NODE_STATUS.WAITING_TEACHER;
           dag.status = WORK_DAG_STATUS.WAITING;
@@ -306,26 +358,14 @@ export class WorkDagRunner {
 
         const executor = this.executors[node.kind] || this.executors[node.kind.toLowerCase()];
         if (!executor) throw Object.assign(new Error(`WORK_EXECUTOR_REQUIRED:${node.kind}`), { code: 'WORK_EXECUTOR_REQUIRED' });
-        const result = clean(await executor(node, dag));
-        assertActive();
-        const artifacts = Array.isArray(result?.artifacts) ? clean(result.artifacts) : [];
-        node.result = result;
-        node.artifacts = artifacts;
-        dag.artifacts = [
-          ...(dag.artifacts || []).filter((item) => item?.node_id !== node.id),
-          ...artifacts.map((artifact) => clean({ node_id: node.id, artifact })),
-        ].slice(0, 100);
-        node.status = WORK_NODE_STATUS.COMPLETED;
-        node.error = null;
-        dag = await this.persist(dag, 'WORK_NODE_COMPLETED', { node_id: node.id, kind: node.kind, artifact_count: artifacts.length });
-        completedNow += 1;
-        if (completedNow >= budget && dag.nodes.some(item => item.status !== WORK_NODE_STATUS.COMPLETED)) {
-          return this.persist(dag, 'WORK_DAG_YIELDED_FOR_RESUME', { completed_now: completedNow, budget });
+        result = clean(await executor(node, dag));
+        if (result?.ok === false || result?.success === false) {
+          throw Object.assign(new Error('WORK_EXECUTOR_FAILED'), { code: 'WORK_EXECUTOR_FAILED' });
         }
       } catch (error) {
         // Lost ownership is not a task failure; preserve the last durable
         // RUNNING checkpoint for the next legitimate owner.
-        assertActive();
+        await assertActive();
         if (error?.code === 'WORK_DAG_LEASE_LOST') throw error;
         // Opt-in only: a receipt-backed idempotent executor may report WAIT.
         // Keep the durable RUNNING checkpoint, never invent completion or
@@ -336,17 +376,36 @@ export class WorkDagRunner {
         dag.status = WORK_DAG_STATUS.BLOCKED;
         return this.persist(dag, 'WORK_NODE_FAILED', { node_id: node.id, code: node.error });
       }
+      await assertActive();
+      const artifacts = Array.isArray(result?.artifacts) ? clean(result.artifacts) : [];
+      node.result = result;
+      node.artifacts = artifacts;
+      dag.artifacts = [
+        ...(dag.artifacts || []).filter((item) => item?.node_id !== node.id),
+        ...artifacts.map((artifact) => clean({ node_id: node.id, artifact })),
+      ];
+      node.status = WORK_NODE_STATUS.COMPLETED;
+      node.error = null;
+      dag = await this.persist(dag, 'WORK_NODE_COMPLETED', { node_id: node.id, kind: node.kind, artifact_count: artifacts.length });
+      completedNow += 1;
+      if (completedNow >= budget && dag.nodes.some(item => item.status !== WORK_NODE_STATUS.COMPLETED)) {
+        await assertActive();
+        return this.persist(dag, 'WORK_DAG_YIELDED_FOR_RESUME', { completed_now: completedNow, budget });
+      }
     }
   }
 
-  async submitTeacherReply(nodeId, review) {
+  async submitTeacherReply(nodeId, review, { assertActive = () => {} } = {}) {
+    await assertActive();
     let dag = await this.store.load();
+    await assertActive();
     if (!dag) throw Object.assign(new Error('WORK_DAG_NOT_FOUND'), { code: 'WORK_DAG_NOT_FOUND' });
     this.assertBinding(dag);
     const node = dag.nodes.find((candidate) => candidate.id === nodeId);
     if (!node || node.status !== WORK_NODE_STATUS.WAITING_TEACHER || !node.teacher_request) {
       throw Object.assign(new Error('WORK_TEACHER_NODE_NOT_WAITING'), { code: 'WORK_TEACHER_NODE_NOT_WAITING' });
     }
+    checkTeacherBinding(dag, node.teacher_request);
     const applied = applyTeacherReview(node.teacher_request, review);
     node.teacher_review = clean(applied);
     if (!applied.development_allowed) {
@@ -359,7 +418,7 @@ export class WorkDagRunner {
     node.result = clean(applied);
     node.error = null;
     dag = await this.persist(dag, 'WORK_TEACHER_REVIEW_APPLIED', { node_id: node.id, request_id: applied.request_id, verdict: applied.verdict });
-    return this.run(dag);
+    return this.run(dag, { assertActive });
   }
 }
 
@@ -372,10 +431,32 @@ export async function workMissionReceipt(dag) {
   const nodes = Array.isArray(dag?.nodes) ? dag.nodes : [];
   if (!audit.some(row => row?.event === 'WORK_DAG_CREATED')) reasons.push('WORK_REQUEST_NOT_PERSISTED');
   if (!nodes.length || nodes.every(node => node.status === WORK_NODE_STATUS.PENDING)) reasons.push('WORK_ENQUEUED_ONLY');
-  const executed = new Set(audit.filter(row => row?.event === 'WORK_NODE_COMPLETED' || row?.event === 'WORK_TEACHER_REVIEW_APPLIED').map(row => row.node_id));
-  if (dag?.status !== WORK_DAG_STATUS.COMPLETED || nodes.some(node => node.status !== WORK_NODE_STATUS.COMPLETED)) reasons.push('WORK_NOT_COMPLETED');
-  else if (nodes.some(node => node.kind !== 'TEACHER' && !executed.has(node.id))) reasons.push('WORK_EXECUTION_NOT_RECORDED');
+  const byId = new Map(nodes.map(node => [node?.id, node]));
+  const executed = new Set();
+  for (const event of audit) {
+    const node = byId.get(event?.node_id);
+    if (!node) continue;
+    if (node.result?.ok === false || node.result?.success === false) continue;
+    if (node.kind === 'TEACHER') {
+      const review = node.teacher_review;
+      const request = node.teacher_request;
+      if (event.event === 'WORK_TEACHER_REVIEW_APPLIED' && event.verdict === 'APPROVE_PLAN'
+          && review?.development_allowed === true && review.verdict === event.verdict
+          && request?.request_id && event.request_id === request.request_id && review.request_id === request.request_id
+          && request.target_sha && (!dag.candidate_sha || dag.candidate_sha === request.target_sha)
+          && review.target_sha === request.target_sha) executed.add(node.id);
+    } else if (event.event === 'WORK_NODE_COMPLETED' && event.kind === node.kind) executed.add(node.id);
+  }
+  if (dag?.status !== WORK_DAG_STATUS.COMPLETED || nodes.some(node => node?.status !== WORK_NODE_STATUS.COMPLETED)) reasons.push('WORK_NOT_COMPLETED');
+  else if (nodes.some(node => !executed.has(node.id))) reasons.push('WORK_EXECUTION_NOT_RECORDED');
   if (!(Array.isArray(dag?.artifacts) && dag.artifacts.length)) reasons.push('WORK_ARTIFACT_REQUIRED');
+  else if (!dag.artifacts.every(item => {
+    const node = byId.get(item?.node_id);
+    const artifact = item?.artifact;
+    return artifact && typeof artifact === 'object' && !Array.isArray(artifact) && Object.keys(artifact).length > 0
+      && node?.kind !== 'TEACHER' && executed.has(node?.id) && Array.isArray(node.artifacts)
+      && node.artifacts.some(saved => stable(saved) === stable(artifact));
+  })) reasons.push('WORK_ARTIFACT_UNBOUND');
   let intact = false;
   try { intact = Boolean(dag) && await verifyWorkDag(dag) === true; } catch { intact = false; }
   if (!intact) reasons.push('WORK_INTEGRITY_INVALID');

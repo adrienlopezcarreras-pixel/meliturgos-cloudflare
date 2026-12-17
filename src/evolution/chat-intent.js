@@ -1,5 +1,7 @@
+import { isMelWorkReadinessQuestion, suppliedProgrammingExample } from '../api/chat-routing-context.js';
 import { classifySemanticOwnerIntent, shouldSemanticIntentCheck, isReadOnlyAdviceRequest } from './semantic-intent.js';
 import { createConversationService } from '../conversations/conversation-service.js';
+import { skipCloudClassifier } from '../api/chat-local-policy.js';
 import { inferKnowledgeCapability } from '../api/knowledge-intent.js';
 import { inferChatMediaCapability } from '../api/chat-media-intent.js';
 
@@ -221,6 +223,16 @@ export async function injectEvolutionPreflightCapability(request, env = {}) {
   if (!body || typeof body !== 'object' || body.capability?.id) return request;
   const text = String(body.text ?? body.message ?? body.prompt ?? '').trim();
   if (!text) return request;
+  // The text of a programming example is data. Do not pre-empt the
+  // native handler with a development job, web lookup or semantic model.
+  // An explicitly addressed change to the project retains its queue.
+  if (suppliedProgrammingExample(text)) {
+    const target = /\b(?:repo|repository|github|d[ée]p[ôo]t|projet|src\/|tests\/|dans MEL|de MEL)\b/i.test(text);
+    if (!target || !isEvolutionDevelopmentIntent(text)) return request;
+  }
+  // The owner asking about web access is not asking for a public search.
+  if (isMelWorkReadinessQuestion(text) && !isEvolutionDevelopmentIntent(text)
+      && !inferApprovedAutonomyExecutionIntent(text)) return request;
   // A concrete media request is executed by native chat, even when its
   // subject mentions tests, code or UI. It is not a development order.
   if (inferChatMediaCapability(text)) return request;
@@ -299,7 +311,7 @@ export async function injectEvolutionPreflightCapability(request, env = {}) {
       // No semantic fanout for plain chat. The classifier is reserved for
       // explicit unresolved action/research turns that passed the cheap gate.
       const semanticContext = contextualRoutingContext || inlineContext;
-      if (!shouldSemanticIntentCheck(text, semanticContext)) return request;
+      if (!shouldSemanticIntentCheck(text, semanticContext) || await skipCloudClassifier(env, body)) return request;
       const semantic = await classifySemanticOwnerIntent({
         text,
         context: semanticContext,

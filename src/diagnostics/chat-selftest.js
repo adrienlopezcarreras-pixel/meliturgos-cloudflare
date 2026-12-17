@@ -86,7 +86,9 @@ async function readChatResponse(response, startedAt) {
   if (!type.includes('application/x-ndjson') || !response.body) {
     const data = await response.json().catch(() => ({}));
     const text = String(data?.reply || data?.response || data?.text || data?.message || '');
-    return { streamed: false, status: response.status, text, firstTextMs: text ? Date.now() - startedAt : null, model: data?.model || null, archived: data?.archive_saved === true, error: data?.code || data?.error || null,
+    return { streamed: false, status: response.status, text, firstTextMs: text ? Date.now() - startedAt : null, model: data?.model || null, archived: data?.archive_saved === true,
+      truncated:data?.truncated===true||data?.response_truncated===true,
+      error:data?.code||data?.error||(data?.ok===false?'CHAT_RESPONSE_FAILED':null),
       providerError:PROVIDER_DIAGNOSTIC_CODES.find(code=>String(data?.detail||'').includes(code))||null,
       subjectEntity:imageSubjectEntity(data),mediaCounts:mediaCounts(data?.media),analysisAvailable:data?.analysis_available??null };
   }
@@ -119,9 +121,12 @@ async function readChatResponse(response, startedAt) {
   }
   const completed=done?.result||done;
   if(!text&&typeof completed?.text==='string'){text=completed.text;firstTextMs??=Date.now()-startedAt;}
-  return { streamed: true, status: response.status, text, firstTextMs, deltas, model: completed?.model || null,
-    archived:completed?.archived===true||completed?.archive_saved===true,truncated:completed?.truncated===true,
-    error:failure?.code||(completed?.ok===false?completed?.code||'CHAT_RESPONSE_FAILED':null),
+  return { streamed: true, status: response.status, text, firstTextMs, deltas, model: completed?.model || done?.model || null,
+    archived:done?.archived===true||completed?.archived===true||completed?.archive_saved===true,
+    truncated:done?.truncated===true||completed?.truncated===true||completed?.response_truncated===true,
+    error:failure ? failure.code || 'CHAT_RESPONSE_FAILED'
+      : !done ? 'CHAT_INCOMPLETE_STREAM'
+      : completed?.ok===false ? completed?.code || 'CHAT_RESPONSE_FAILED' : null,
     subjectEntity:imageSubjectEntity(completed),mediaCounts:mediaCounts(completed?.media),analysisAvailable:completed?.analysis_available??null };
 }
 
@@ -144,11 +149,16 @@ export async function runChatSelftest({ request, env, handleChat, chatOptions = 
     } catch (error) {
       outcome = { streamed: false, status: 0, text: '', error: String(error?.code || error?.message || 'SELFTEST_CALL_FAILED').slice(0, 120) };
     }
+    // A generic tool receipt can echo "PC Windows" from the original question.
+    // It establishes neither self-knowledge nor a substantive answer.
+    const receiptOnly = name === 'capabilities' && outcome.model === 'deterministic-capability-receipt';
+    const violatesShortForm = name === 'short' && (outcome.text.length > 420 || /[.!?]\s+\p{Lu}/u.test(outcome.text));
+    const understood = !receiptOnly && !violatesShortForm && expect.test(outcome.text) && !(reject && reject.test(outcome.text));
     results.push({
       case: name,
       prompt_chars: text.length,
-      ok: outcome.status === 200 && !outcome.error && outcome.text.trim().length > 0 && expect.test(outcome.text) && !(reject && reject.test(outcome.text)) && (!mediaType||outcome.mediaCounts?.[mediaType]>0) && (!expectedEntity||outcome.subjectEntity===expectedEntity),
-      understood: expect.test(outcome.text) && !(reject && reject.test(outcome.text)),
+      ok: outcome.status === 200 && !outcome.error && !outcome.truncated && outcome.text.trim().length > 0 && understood && (!mediaType||outcome.mediaCounts?.[mediaType]>0) && (!expectedEntity||outcome.subjectEntity===expectedEntity),
+      understood,
       wrong_claim: reject ? (outcome.text.match(reject)?.[0] || null) : null,
       streamed: outcome.streamed,
       status: outcome.status,

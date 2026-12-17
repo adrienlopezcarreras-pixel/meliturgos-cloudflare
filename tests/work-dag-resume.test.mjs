@@ -328,3 +328,114 @@ test('verified terminal mission resumes without modifying its completion receipt
   assert.equal(writes,0);
   assert.deepEqual(await store.load(),completed);
 });
+
+test('FOUNDER-05 local graph preserves all 101 steps and their proof across repeated bounded restarts', async () => {
+  const { workMissionReceipt } = await import('../src/work/work-dag.js');
+  const { store, job, repo } = await setup('long-work-steps');
+  const nodes = Array.from({ length: 101 }, (_, index) => ({
+    id: 'step-' + index, kind: 'TASK', idempotent: true, depends_on: index ? ['step-' + (index - 1)] : [],
+  }));
+  await store.save(createWorkDag({ jobId: job.id, nodes }));
+  const calls = [];
+  let latest;
+  for (let tick = 0; tick < 14; tick++) {
+    const runner = new WorkDagRunner({ store: new DevJobWorkDagStore(repo, job.id), executors: {
+      TASK: async node => {
+        calls.push(node.id);
+        return { artifacts: [{ name: node.id + '.txt' }] };
+      },
+    } });
+    latest = await runner.run(null, { maxSteps: 8 });
+    if (latest.status === 'COMPLETED') break;
+  }
+  assert.deepEqual(calls, nodes.map(node => node.id));
+  const durable = await store.load();
+  assert.equal(durable.audit.at(-1).event, 'WORK_DAG_COMPLETED');
+  const receipt = await workMissionReceipt(durable);
+  assert.equal(receipt.status, 'COMPLETED', JSON.stringify(receipt.reasons));
+  assert.equal(receipt.artifacts, 101);
+  assert.equal(durable.artifacts.at(-1).artifact.name, 'step-100.txt');
+  durable.artifacts.at(-1).artifact.name = 'replaced';
+  await assert.rejects(() => verifyWorkDag(durable), { code: 'WORK_DAG_INTEGRITY_MISMATCH' });
+});
+
+test('FOUNDER-05 signed but unbound artifacts and false execution events never certify a mission', async () => {
+  const { workMissionReceipt, signWorkDagCheckpoint } = await import('../src/work/work-dag.js');
+  const { store, job } = await setup('receipt-artifact-evidence');
+  await store.save(createWorkDag({ jobId: job.id, nodes: [{ id: 'write', kind: 'TASK' }] }));
+  const completed = await new WorkDagRunner({ store, executors: {
+    TASK: async () => ({ artifacts: [{ name: 'real.txt' }] }),
+  } }).run();
+  for (const change of [
+    dag => { dag.artifacts[0].node_id = 'missing'; },
+    dag => { dag.artifacts[0].artifact.name = 'unrelated.txt'; },
+    dag => { dag.artifacts[0].artifact = null; },
+    dag => { dag.nodes[0].artifacts = []; },
+    dag => { dag.nodes[0].kind = 'TEACHER'; },
+    dag => { dag.audit.find(a => a.event === 'WORK_NODE_COMPLETED').event = 'WORK_TEACHER_REVIEW_APPLIED'; },
+  ]) {
+    const copy = structuredClone(completed);
+    change(copy);
+    assert.equal((await workMissionReceipt(await signWorkDagCheckpoint(copy))).status, 'NOT_COMPLETED');
+  }
+});
+
+test('WORK rejects a cancelled mission and a stale writer before they start an action', async () => {
+  const { store, job, repo } = await setup('stop-and-stale');
+  await store.save(createWorkDag({ jobId: job.id, nodes: [{ id: 'write', kind: 'TASK' }] }));
+  let calls = 0;
+  const runner = new WorkDagRunner({ store, executors: { TASK: async () => { calls++; return {}; } } });
+  const stale = await store.load();
+  const next = await store.load();
+  next.goal = 'changed by another cycle';
+  await store.save(next);
+  await assert.rejects(() => runner.run(stale), { code: 'WORK_DAG_CHECKPOINT_CONFLICT' });
+  assert.equal((await store.load()).goal, next.goal);
+  await repo.update(job.id, { status: 'CANCELLED' });
+  await assert.rejects(() => runner.run(), { code: 'WORK_JOB_CANCELLED' });
+  assert.equal(calls, 0);
+});
+
+test('WORK blocks explicit executor failure even when a partial artifact was returned', async () => {
+  const { workMissionReceipt } = await import('../src/work/work-dag.js');
+  const { store, job } = await setup('work-failed-result');
+  await store.save(createWorkDag({ jobId: job.id, nodes: [
+    { id: 'check' }, { id: 'deliver', depends_on: ['check'] },
+  ] }));
+  const calls = [];
+  const result = await new WorkDagRunner({ store, executors: { TASK: async node => {
+    calls.push(node.id);
+    return { ok: false, artifacts: [{ name: 'unfinished.txt' }] };
+  } } }).run();
+  assert.equal(result.status, 'BLOCKED');
+  assert.equal(result.nodes[0].error, 'WORK_EXECUTOR_FAILED');
+  assert.deepEqual(calls, ['check']);
+  assert.equal((await workMissionReceipt(result)).status, 'NOT_COMPLETED');
+});
+
+test('WORK refuses a Teacher request for a different candidate snapshot', async () => {
+  const { store, job } = await setup('work-teacher-stale');
+  const request = teacherRequest();
+  await store.save(createWorkDag({ jobId: job.id, candidateSha: 'f'.repeat(40),
+    nodes: [{ id: 'teacher', kind: 'TEACHER', payload: { request } }] }));
+  const result = await new WorkDagRunner({ store }).run();
+  assert.equal(result.status, 'BLOCKED');
+  assert.equal(result.nodes[0].error, 'WORK_TEACHER_CANDIDATE_MISMATCH');
+});
+
+test('WORK D1 signs the full graph, including late steps and dependencies, while filtering sensitive payload fields', async t => {
+  const { D1WorkDagStore } = await import('../src/work/d1-work-dag-store.js');
+  const { sqliteD1 } = await import('./helpers/sqlite-d1.mjs');
+  const db = sqliteD1({ maintenanceFence: true });
+  t.after(() => db.close());
+  const store = new D1WorkDagStore(db, 'full');
+  const nodes = Array.from({ length: 101 }, (_, i) => ({ id: 'stage-' + i }));
+  nodes.push({ id: 'finish', depends_on: nodes.map(node => node.id), payload: { authorization: 'omit' } });
+  await store.createNew(createWorkDag({ jobId: 'full', id: 'full', nodes }));
+  const actual = await store.load();
+  assert.equal(actual.nodes.length, 102);
+  assert.equal(actual.nodes.at(-1).depends_on.length, 101);
+  assert.deepEqual(actual.nodes.at(-1).payload, {});
+  actual.nodes.at(-1).depends_on.pop();
+  await assert.rejects(() => verifyWorkDag(actual), { code: 'WORK_DAG_INTEGRITY_MISMATCH' });
+});

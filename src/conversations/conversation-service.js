@@ -2,7 +2,8 @@ import { migrate } from "../persistence/migrations.js";
 import { createD1MemoryCandidateSink, createExchangeMemorySync } from "../memory/exchange-sync.js";
 
 export class ConversationService {
-  constructor(db) {
+  constructor(db, { archiveOwner = '' } = {}) {
+    this.archiveOwner = archiveOwner;
     this.db = db;
     this.memorySync = createExchangeMemorySync({ candidateSink: createD1MemoryCandidateSink(db) });
   }
@@ -42,7 +43,7 @@ export class ConversationService {
     if (!conversationId) throw new Error("conversationId required");
     if (!role) throw new Error("role required");
 
-    await this.ensureConversation(conversationId);
+    await this.ensureConversation(conversationId, this.archiveOwner);
 
     const turnKey = String(metadata?.client_message_id || '').replace(/[^a-zA-Z0-9_.:-]/g, '').slice(0, 80);
     const messageId = turnKey
@@ -237,6 +238,6 @@ export class ConversationService {
   }
 }
 
-export function createConversationService(env) {
-  return new ConversationService(env.DB);
+export function createConversationService(env, options) {
+  return new ConversationService(env.DB, options);
 }

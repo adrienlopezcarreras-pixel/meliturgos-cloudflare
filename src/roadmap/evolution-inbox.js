@@ -39,12 +39,16 @@ export function proposeEvolution(items, proposal) {
  const candidate=Object.freeze({id:proposal.id,title:String(proposal.title).trim(),origin:proposal.origin,status:'PROPOSED',priority:proposal.priority||'P2',evidence:[],related_initial_id:proposal.related_initial_id||null});
  return {created:true,item:candidate,items:Object.freeze([...items,candidate])};
 }
+export function hasEvolutionDeliveryProof(proof) {
+ return Boolean(proof && typeof proof.sha==='string' && /^[a-f0-9]{40}$/.test(proof.sha)
+  && proof.ci_passed===true && proof.real_test_passed===true
+  && typeof proof.environment==='string' && proof.environment.trim()
+  && typeof proof.reference==='string' && proof.reference.trim());
+}
 export function transitionEvolution(item,next,{proof=null}={}) {
  requireItem(item);
  if (!allowed[item.status].includes(next)) throw new Error('EVOLUTION_INVALID_TRANSITION');
- if (next==='DONE_VERIFIED') {
-  if (!proof || typeof proof.sha !== 'string' || !/^[a-f0-9]{40}$/.test(proof.sha) || proof.ci_passed !== true || proof.real_test_passed !== true || typeof proof.environment !== 'string' || !proof.environment.trim() || typeof proof.reference !== 'string' || !proof.reference.trim()) throw new Error('EVOLUTION_MISSING_VERIFICATION');
- }
+ if (next==='DONE_VERIFIED' && !hasEvolutionDeliveryProof(proof)) throw new Error('EVOLUTION_MISSING_VERIFICATION');
  return Object.freeze({...item,status:next,evidence: next==='DONE_VERIFIED'?[...(item.evidence||[]),Object.freeze({...proof})]:(item.evidence||[])});
 }
 export function evolutionSnapshot({initial,items=[],incidents=null}) {

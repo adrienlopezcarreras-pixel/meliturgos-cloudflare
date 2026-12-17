@@ -244,22 +244,30 @@ test('Council provenance records fallback critics without pretending the assigne
 });
 
 
-test('shared Council deadline stops hung provider fallbacks without approving incomplete evidence', async () => {
+test('shared Council deadline stops hung provider fallbacks without approving incomplete evidence', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
   const calls = [];
   const members = ['a', 'b', 'c', 'd'].map(id => ({ ...provider(id, 0, []), invoke: async () => {
     calls.push(id);
     return new Promise(() => {});
   } }));
   const started = Date.now();
-  await assert.rejects(runAugmentioStateOfPlay({
+  const rejection = assert.rejects(runAugmentioStateOfPlay({
     env: { MEL_COUNCIL_REVIEW_BUDGET_MS: 30 }, goal: 'bounded review', pool: new ProviderPool(members),
   }), { code: 'COUNCIL_INSUFFICIENT_RESPONSES' });
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(29);
+  assert.deepEqual([...calls].sort(), ['a', 'b', 'c', 'd']);
+  t.mock.timers.tick(1);
+  await rejection;
+  assert.equal(Date.now() - started, 30);
   assert.equal(calls.length, 4, 'each role starts once; deadline prohibits new fallback calls');
-  assert.ok(Date.now() - started < 1500, 'shared deadline must bound the full fallback sequence');
+
 });
 
 
-test('MEL synthesis shares the role review deadline and cannot restart the provider budget', async () => {
+test('MEL synthesis shares the role review deadline and cannot restart the provider budget', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
   const calls = [];
   const members = ['a', 'b', 'c', 'd'].map(id => {
     const base = provider(id, 0, []);
@@ -269,12 +277,44 @@ test('MEL synthesis shares the role review deadline and cannot restart the provi
       return new Promise(() => {});
     } };
   });
-  await assert.rejects(runAugmentioStateOfPlay({
+  const rejection = assert.rejects(runAugmentioStateOfPlay({
     env: { MEL_COUNCIL_REVIEW_BUDGET_MS: 30 }, goal: 'bounded synthesis', pool: new ProviderPool(members),
   }), { code: 'COUNCIL_MEL_SYNTHESIS_REQUIRED' });
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(29);
+  assert.deepEqual(calls, ['a']);
+  t.mock.timers.tick(1);
+  await rejection;
   assert.deepEqual(calls, ['a'], 'expired synthesis must not start another provider');
 });
 
+
+test('a live Council deadline bounds the whole review even if the host pauses during admission', async () => {
+  const calls = [];
+  const members = ['a', 'b', 'c', 'd'].map(id => ({ ...provider(id, 0, []), invoke: async () => {
+    calls.push(id);
+    return new Promise(() => {});
+  } }));
+  const started = Date.now();
+  await assert.rejects(runAugmentioStateOfPlay({
+    env: { MEL_COUNCIL_REVIEW_BUDGET_MS: 30 }, goal: 'bounded review', pool: new ProviderPool(members),
+  }), { code: 'COUNCIL_INSUFFICIENT_RESPONSES' });
+  assert.equal(new Set(calls).size, calls.length, 'no repeat after expiry');
+  assert.ok(Date.now() - started >= 29, 'the real deadline must elapse');
+  assert.ok(Date.now() - started < 1500, 'shared deadline must bound the full fallback sequence');
+});
+
+test('if the shared deadline expires during health checks, no role is started', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
+  const calls = [];
+  const pool = new ProviderPool(['a', 'b', 'c', 'd'].map(id => provider(id, 0, calls)));
+  const refresh = pool.refreshHealth.bind(pool);
+  pool.refreshHealth = async () => { await refresh(); t.mock.timers.tick(30); };
+  await assert.rejects(runAugmentioStateOfPlay({
+    env: { MEL_COUNCIL_REVIEW_BUDGET_MS: 30 }, goal: 'slow health', pool,
+  }), { code: 'COUNCIL_INSUFFICIENT_RESPONSES' });
+  assert.deepEqual(calls, []);
+});
 
 test('Council records every model outcome, drops a silent adapter, and proves two independent model responses under 60 seconds', async () => {
   const calls = [];

@@ -110,12 +110,13 @@ test('an owner-granted bonus lets calls through past the cap until spent or expi
   const db = sqliteD1();
   const t = Date.parse('2026-10-26T10:00:00Z');
   let calls = 0;
-  const env = withNeuronBudget({ DB: db, MEL_AI_DAILY_NEURON_CAP: '10', AI: { run: async () => { calls++; return { response: 'ok', usage: { prompt_tokens: 1000, completion_tokens: 1000 } }; } } }, { now: () => t });
+  // The initial balance covers one invocation, the grant covers two. Partial grants must never admit a full call.
+  const env = withNeuronBudget({ DB: db, MEL_AI_DAILY_NEURON_CAP: '41.9', AI: { run: async () => { calls++; return { response: 'ok', usage: { prompt_tokens: 1000, completion_tokens: 1000 } }; } } }, { now: () => t });
   await env.AI.run('@cf/zai-org/glm-4.7-flash', {});
   await assert.rejects(env.AI.run('@cf/zai-org/glm-4.7-flash', {}), { code: 'WORKERS_AI_DAILY_NEURON_BUDGET_EXHAUSTED' });
-  await grantNeuronBonus(db, { id: 'owner-2-days', neurons: 50, expiresAt: t + 7 * 86_400_000, reason: 'test' });
+  await grantNeuronBonus(db, { id: 'owner-2-days', neurons: 83.8, expiresAt: t + 7 * 86_400_000, reason: 'test' });
   await env.AI.run('@cf/zai-org/glm-4.7-flash', {});
-  assert.ok((await readNeuronBonus(db, { now: t })).remaining < 50, 'the bonus is consumed');
+  assert.ok(Math.abs((await readNeuronBonus(db, { now: t })).remaining - 41.9) < 1e-8, 'one measured charge remains');
   await env.AI.run('@cf/zai-org/glm-4.7-flash', {});
   assert.equal(await readNeuronBonus(db, { now: t }), null, 'a spent bonus is gone');
   await assert.rejects(env.AI.run('@cf/zai-org/glm-4.7-flash', {}), { code: 'WORKERS_AI_DAILY_NEURON_BUDGET_EXHAUSTED' });
@@ -140,7 +141,7 @@ test('text the PC can answer does not spend neurons, and a reserved vote still d
   assert.equal(calls.length, 0);
   assert.equal((await readNeuronBudget(db, { now: Date.parse('2026-10-26T10:00:00Z') })).neurons, 0);
   await env.AI.run(model, { neuron_reserve: true, messages: [{ role: 'user', content: 'vote' }] });
-  await env.AI.run('@cf/bytedance/stable-diffusion-xl-lightning', { prompt: 'cercle' });
+  await env.AI.run('@cf/black-forest-labs/flux-2-klein-9b', { prompt: 'cercle' });
   assert.equal(calls.length, 2);
 });
 

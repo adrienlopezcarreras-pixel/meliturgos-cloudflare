@@ -576,3 +576,13 @@ test('waiting canonical mission is not selected behind a different active single
   assert.equal(found.canonicalJobId,null);
   assert.match(found.note,/Mission active hors périmètre/);
 });
+
+test('standalone browser mandate discovery preserves an existing grant without server imports',()=>{
+  const discover=new Function('MAX2_CANONICAL_JOB_ID','isMax2CanonicalMission','isMax2CanonicalJobId',
+    MAX2_MANDATE_SOURCE+'\nreturn discoverMax2MandateMission;')(MAX2_CANONICAL_JOB_ID,isMax2CanonicalMission,isMax2CanonicalJobId);
+  const state=readyState();
+  state.control.max2_cutover={jobId:MAX2_CANONICAL_JOB_ID};
+  const result=discover(state);
+  assert.equal(result.jobId,null);
+  assert.match(result.note,/Mandat MAX2/);
+});

@@ -1,6 +1,19 @@
 import { prepareGapProposal } from '../roadmap/evolution-gap-capture.js';
-import { saveEvolutionProposal, getEvolutionDashboard, changeEvolutionStatus } from '../roadmap/evolution-storage.js';
+import { openEvolutionFromMeasuredGap, saveEvolutionProposal, getEvolutionDashboard, changeEvolutionStatus } from '../roadmap/evolution-storage.js';
 import { roadmapSummary } from '../roadmap/master-roadmap.js';
+
+const measuredGapSchema={
+ type:'object',additionalProperties:false,required:['capability','evidence'],
+ properties:{
+  capability:{type:'string',minLength:1,maxLength:160},
+  current_version:{type:'string',minLength:1,maxLength:48},
+  next_version:{type:'string',minLength:1,maxLength:48},
+  evidence:{type:'array',minItems:1,maxItems:10,items:{
+   type:'object',additionalProperties:false,required:['metric','measured'],
+   properties:{metric:{type:'string',minLength:1,maxLength:80},measured:{type:'number'},expected:{type:'number'}}
+  }}
+ }
+};
 
 // All operations use the existing CapabilityBus permission and validation gates.
 // Schema creation is an explicit deployment migration, never a read side effect.
@@ -24,11 +37,19 @@ export function registerEvolutionCapabilities(bus,{db}={}) {
    confirmation_required:true,auto_approval:false
   }};
  });
- bus.discover({...common,id:'evolution.gap.capture',name:'Signaler une compétence absente',description:'Safely assess a capability gap and capture a deduplicated PROPOSED-only evolution',risk:'MEDIUM',permissions:['roadmap.write'],input_schema:{type:'object',properties:{goal:{type:'string',minLength:5,maxLength:240},threshold:{type:'integer',minimum:1,maximum:6}},required:['goal'],additionalProperties:false}},async(input,context={})=>{
+ bus.discover({...common,id:'evolution.gap.capture',name:'Signaler une compétence absente',description:'Safely assess a capability gap and capture a deduplicated PROPOSED-only evolution',risk:'MEDIUM',permissions:['roadmap.write'],input_schema:{type:'object',properties:{goal:{type:'string',minLength:5,maxLength:240},threshold:{type:'integer',minimum:1,maximum:6},measured_gap:measuredGapSchema},required:['goal'],additionalProperties:false}},async(input,context={})=>{
   if(!db)throw new Error('EVOLUTION_D1_REQUIRED');
-  const prepared=prepareGapProposal({goal:input.goal,threshold:input.threshold,capabilities:bus.list()});
+  const capabilities=bus.list();
+  const prepared=prepareGapProposal({goal:input.goal,threshold:input.threshold,capabilities});
   if(!prepared.proposable)return {created:false,classification:prepared.assessment.classification,reason:'EXISTING_OR_AMBIGUOUS_CAPABILITY',candidates:prepared.assessment.candidates};
-  const persisted=await saveEvolutionProposal(db,context.owner,prepared.proposal);
+  // A measurement supplied by the caller is a reason for review, never a
+  // delivery receipt. It cannot turn a registered capability into a gap.
+  if (input.measured_gap && capabilities.some(row=>row.id.toLowerCase()===input.measured_gap.capability.trim().toLowerCase())) {
+   return {created:false,classification:'REGISTERED',reason:'EXISTING_OR_AMBIGUOUS_CAPABILITY'};
+  }
+  const persisted=input.measured_gap
+   ? await openEvolutionFromMeasuredGap(db,context.owner,{...input.measured_gap,goal:prepared.proposal.title})
+   : await saveEvolutionProposal(db,context.owner,prepared.proposal);
   return {created:persisted.created,classification:prepared.assessment.classification,duplicate_of:persisted.duplicate_of||null,item:persisted.item||null,status:'PROPOSED_ONLY_NOT_APPROVED'};
  });
  bus.discover({...common,

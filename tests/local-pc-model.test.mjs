@@ -154,3 +154,158 @@ test('legacy model transport refuses revoked grants, opt-out, and mission lease 
     assert.equal((await db.prepare('SELECT COUNT(*) n FROM computer_commands').first()).n,0);
   } finally { db.close(); }
 });
+
+test('cold starts get more time only in strict local mode and never beyond the remaining turn',async t=>{
+  const {db,env,now,advance}=await timeoutFixture(t);
+  const run=remaining=>runLocalPcModel({env,now,interactive:true,localOnly:true,
+    deadlineAt:now()+remaining,messages:[{role:'user',content:'Donne un plan court.'}],
+    sleep:async ms=>{
+      advance(ms);
+      await db.prepare("UPDATE computer_commands SET status='RUNNING' WHERE status='PENDING'").run();
+    }});
+  const start=now();
+  assert.equal((await run(5000)).code,'LOCAL_WINDOW_TOO_SHORT');
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n,0);
+  assert.equal((await run(90000)).code,'LOCAL_MODEL_TIMEOUT');
+  const row=await db.prepare('SELECT * FROM computer_commands').first();
+  const plan=JSON.parse(row.plan_json);
+  assert.equal(plan.expires_at-start,75000);
+  assert.equal(plan.steps[0].payload.timeout_ms,75000);
+  assert.match(plan.steps[0].payload.command,/-TimeoutSec 65\b/);
+  assert.equal(now()-start,75000);
+  assert.equal(row.status,'FAILED');
+});
+
+test('interactive Qwen context fits the encoded prompt and output without changing background work', () => {
+  for (const [content, interactive, expected] of [['Établis un plan en cinq étapes.',true,8192], ['Été'.repeat(780),true,12288], ['bonjour',false,32768]]) {
+    const messages = [{ role:'system',content:'MEL' },{ role:'user',content }];
+    const { command } = localPcCommand({ messages, interactive, localOnly:true });
+    const body = JSON.parse(Buffer.from(command.match(/FromBase64String\('([A-Za-z0-9+/=]+)'\)/)[1], 'base64'));
+    assert.equal(body.options.num_ctx, expected);
+    assert.equal(body.options.num_predict, 4096);
+    assert.ok(body.options.num_ctx >= 512 + 4096 + Buffer.byteLength(JSON.stringify(messages)));
+    assert.deepEqual(body.messages, messages);
+    assert.ok(command.length <= 8192);
+  }
+});
+
+test('a completed Companion job distinguishes failed processes, malformed and empty model replies', async t => {
+  const valid = JSON.stringify({ text_b64:Buffer.from('résultat').toString('base64') });
+  const fixtures = [
+    [{stdout:valid,exit_code:1,stderr:'private'},'LOCAL_MODEL_PROCESS_FAILED'],
+    [{stdout:valid,stdout_truncated:true},'LOCAL_MODEL_OUTPUT_TRUNCATED'],
+    [{stdout:'{malformed'},'LOCAL_MODEL_INVALID_RECEIPT'],
+    [{stdout:JSON.stringify({text_b64:'%??'})},'LOCAL_MODEL_INVALID_RECEIPT'],
+    [{stdout:JSON.stringify({text_b64:'/w=='})},'LOCAL_MODEL_INVALID_RECEIPT'],
+    [{stdout:JSON.stringify({text_b64:''})},'LOCAL_MODEL_EMPTY'],
+  ];
+  for (const [output,code] of fixtures) {
+    const {db,env,now} = await timeoutFixture(t);
+    const result = await runLocalPcModel({ env, interactive:true, now, messages:[{role:'user',content:'Q'}],
+      sleep: async () => {
+        await db.prepare("UPDATE computer_commands SET status='SUCCEEDED', result_json=? WHERE status='PENDING'")
+          .bind(JSON.stringify({ outputs:[output] })).run();
+      },
+    });
+    assert.deepEqual(result, {ok:false,code});
+  }
+});
+
+test('the local context rule is admitted once into development learning', async () => {
+  const { BOOTSTRAP_CORRECTIONS } = await import('../src/learning/bootstrap-corrections.js');
+  const { validateAgentExperience } = await import('../src/learning/agent-xp-protocol.js');
+  const rows = BOOTSTRAP_CORRECTIONS.filter(c => c.id === 'codex-pc-context-vram-20261217');
+  assert.equal(rows.length, 1);
+  assert.equal(validateAgentExperience(rows[0]).ok, true);
+});
+
+async function localReceipt(t, text, fields={}, interactive=true) {
+  const {db,env,now}=await timeoutFixture(t);
+  const stdout=JSON.stringify({action:'local.model.chat',model:'qwen3:8b',
+    text_b64:Buffer.from(text,'utf8').toString('base64'),...fields});
+  return runLocalPcModel({env,interactive,now,messages:[{role:'user',content:'Question'}],
+    sleep:()=>db.prepare("UPDATE computer_commands SET status='SUCCEEDED', result_json=? WHERE status='PENDING'")
+      .bind(JSON.stringify({outputs:[{exit_code:0,stdout}]})).run()});
+}
+
+test('an unfinished private channel cannot become the local answer or leak through an error',async t=>{
+  for (const raw of ['<think>internal-only','<THINK>internal-only','<think>internal-only<think>inner</think>',
+    '<|channel|>analysis<|message|>internal-only<|end|>']) {
+    assert.deepEqual(await localReceipt(t,raw),{ok:false,code:'LOCAL_MODEL_EMPTY'});
+  }
+  for(const raw of ['<THINK>internal-only</THINK> Écrit.', 'internal-only</think>Écrit.',
+    '<think>outer<think>inner</think>internal-only</think>Écrit.',
+    '<|channel|>analysis<|message|>internal-only<|end|><|channel|>final<|message|>Écrit.<|return|>']) {
+    assert.equal((await localReceipt(t,raw)).text,'Écrit.');
+  }
+});
+
+test('literal markup in programming examples survives local answer filtering',async t=>{
+  const ticks=String.fromCharCode(96);
+  for (const example of [ticks+'<think>balise</think>'+ticks,
+    ticks.repeat(3)+'html\n<think>texte</think>\n'+ticks.repeat(3),
+    JSON.stringify({html:'<think>exemple</think>'})]) {
+    assert.equal((await localReceipt(t,example)).text,example);
+  }
+});
+
+test('wrong actions and malformed model metadata cannot supply a trusted receipt',async t=>{
+  for (const fields of [{action:'local.media'},{model:{}},{model:'bad\nname'},{model:'x'.repeat(512)},
+      {eval_count:-1},{done_reason:'error'},{done:false}]) {
+    assert.deepEqual(await localReceipt(t,'private response',fields),{ok:false,code:'LOCAL_MODEL_INVALID_RECEIPT'});
+  }
+  assert.equal((await localReceipt(t,'Réponse.',{model:'custom/team:v1'})).model,'pc:custom/team:v1');
+});
+
+test('a length-limited response stays visible and marked in chat but cannot certify a coding result',async t=>{
+  for (const fields of [{done_reason:'length'},{eval_count:4096},{done_reason:'max_tokens'}]) {
+    const chat=await localReceipt(t,'Début…',fields);
+    assert.equal(chat.text,'Début…');
+    assert.equal(chat.truncated,true);
+    assert.deepEqual(await localReceipt(t,'partial patch',fields,false),{ok:false,code:'LOCAL_MODEL_OUTPUT_TRUNCATED'});
+  }
+  assert.equal((await localReceipt(t,'Fin.',{done_reason:'stop',eval_count:4096})).truncated,undefined);
+});
+
+test('long history gives way to the complete current question and instructions at the serialized UTF-8 boundary',()=>{
+  const system={role:'system',content:'MEL · aucune action. '.repeat(46)};
+  const request={role:'user',content:'question 🍏 '+ 'éa'.repeat(1234)};
+  const history=Array.from({length:14},(_,i)=>({role:i%2?'assistant':'user',content:'ancien 🍏'.repeat(270)}));
+  for (const previous of [history,history.slice(-1),[]]) {
+    const step=localPcCommand({messages:[system,...previous,request],interactive:true,localOnly:true});
+    const body=JSON.parse(Buffer.from(step.command.match(/FromBase64String\('([A-Za-z0-9+/=]+)'\)/)[1],'base64'));
+    assert.equal(step.command.length<=8192,true);
+    assert.deepEqual(body.messages,[system,request]);
+  }
+});
+
+test('a local coding task too large to send intact is not admitted from its tail',async t=>{
+  const {db,env,now}=await timeoutFixture(t);
+  const result=await runLocalPcModel({env,now,model:'qwen2.5-coder:7b',
+    messages:[{role:'user',content:'Conserver cette interface. '+'x'.repeat(8000)}],
+    sleep:async()=>{throw Error('PARTIAL_TASK_ENQUEUED');}});
+  assert.equal(result.code,'LOCAL_PROMPT_TOO_LARGE');
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n,0);
+});
+
+test('the local coding adapter rejects a partial result and reports the observed model on success',async t=>{
+  const {createLocalPcCoderProvider,bindLocalPcWorkersAi}=await import('../src/models/local-pc-model.js');
+  const {db,env}=await timeoutFixture(t);
+  const now=Date.now();
+  await db.prepare('UPDATE computer_devices SET metadata=?,last_seen_at=?')
+    .bind(JSON.stringify({remote_access_enabled:true,local_compute_enabled:true,engine_heartbeat_at:now}),now).run();
+  let truncated=true;
+  const invoke=async()=>({ok:true,truncated,text:'code',model:'pc:local/team-coder:v2'});
+  const provider=await createLocalPcCoderProvider(env,invoke);
+  assert.ok(provider);
+  await assert.rejects(provider.invoke({input:'programme'}),{code:'LOCAL_MODEL_OUTPUT_TRUNCATED'});
+  assert.equal(provider.stats.successes,0);
+  bindLocalPcWorkersAi(env,invoke);
+  const reply=await env.AI.run('test',{prompt:'Question'});
+  assert.equal(reply.finish_reason,'length');
+  assert.equal(reply.truncated,true);
+  truncated=false;
+  const result=await provider.invoke({input:'programme'});
+  assert.equal(result.provenance.model,'local/team-coder:v2');
+  assert.equal(provider.stats.successes,1);
+});

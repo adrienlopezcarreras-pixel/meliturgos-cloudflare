@@ -1,44 +1,62 @@
 #!/usr/bin/env node
-// MEL-AUDIT-06: Workers AI text models offered by Cloudflare that MEL's
-// ModelRegistry does not use yet. Each becomes a discovery for the mentor.
-// Usage: node scripts/workers-ai-catalog-diff.mjs catalog.json > new-models.json
+// MEL-AUDIT-06. Offline catalog comparison only. A proposal never authorizes inference.
+// Usage: node scripts/workers-ai-catalog-diff.mjs catalog.json [measured.json] [--proposals]
 import { readFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
 import { standardRegistry } from '../src/models/ModelRegistry.js';
+import { isRetiredWorkersAIModel } from '../src/models/workers-ai-retirements.js';
 
-export function newCatalogModels(catalog, registered) {
-  const known = new Set(registered);
-  const rows = Array.isArray(catalog?.result) ? catalog.result : [];
-  const deprecated = row => (row?.properties || []).some(p => /deprecat/i.test(String(p?.property_id || '')));
-  return rows
-    .filter(row => /text generation/i.test(String(row?.task?.name || '')) && !deprecated(row))
-    .map(row => String(row.name || ''))
-    .filter(name => name.startsWith('@cf/') && !known.has(name))
-    .sort();
+function explicitZero(value) {
+  const price = value?.price ?? value;
+  return price === 0 || (typeof price === 'string' && /^0(?:\.0+)?$/.test(price.trim()));
 }
 
-// A model is paid when the catalog prices it above zero; MEL stays at 0 €.
-function isPaid(row) {
-  return (row?.properties || []).some(p => /^price$/i.test(String(p?.property_id || ''))
-    && (Array.isArray(p?.value) ? p.value : [p?.value]).some(v => Number(v?.price ?? v) > 0));
+function catalogCandidates(catalog, registered, requireZeroPrice) {
+  const excluded = new Set(registered);
+  const candidates = new Set();
+  if (catalog?.success === false || !Array.isArray(catalog?.result)) return [];
+  for (const row of catalog.result) {
+    const name = row?.name;
+    if (typeof name !== 'string' || !/^@cf\/[\w.-]+\/[\w.-]+$/.test(name) || isRetiredWorkersAIModel(name)) continue;
+    const props = row.properties === undefined ? [] : row.properties;
+    if (!Array.isArray(props) || props.some(p => typeof p?.property_id !== 'string' || /deprecat|removed|retired/i.test(p.property_id))
+      || row.deprecated || row.removed || row.disabled || row.active === false || /removed|deprecated|retired|disabled/i.test(row.status)) {
+      excluded.add(name);
+      continue;
+    }
+    const prices = props.filter(p => /^price$/i.test(p.property_id.trim()));
+    if ((requireZeroPrice && !prices.length) || !prices.every(p => {
+      const values = Array.isArray(p.value) ? p.value : [p.value];
+      return values.length && values.every(explicitZero);
+    })) {
+      excluded.add(name);
+      continue;
+    }
+    if (/^text generation$/i.test(row.task?.name)) candidates.add(name);
+  }
+  // An unsafe duplicate vetoes the whole model, regardless of record order.
+  return [...candidates].filter(name => !excluded.has(name)).sort();
 }
 
-// MEL-AUDIT-06: one idempotent benchmark proposal per new, free, live model.
-// `registered` (the ModelRegistry ids) and `measured` (models already
-// benchmarked) are explicit inputs: the registry is never an implicit global.
+// A descriptive inventory may include an unpriced model. The scheduled
+// architecture audit and benchmark proposals below require explicit pricing.
+export function newCatalogModels(catalog, registered = []) {
+  return catalogCandidates(catalog, registered, false);
+}
+
 export function benchmarkProposals(catalog, { registered = [], measured = [] } = {}) {
-  const rows = Array.isArray(catalog?.result) ? catalog.result : [];
-  const paid = new Set(rows.filter(isPaid).map(row => String(row.name || '')));
-  const excluded = [...registered, ...measured];
-  return [...new Set(newCatalogModels(catalog, excluded))]
-    .filter(name => !paid.has(name))
+  return catalogCandidates(catalog, [...registered, ...measured], true)
     .map(model => ({ id: `benchmark:${model}`, kind: 'BENCHMARK_PROPOSAL', model, status: 'PROPOSED' }));
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
-  const catalog = JSON.parse(await readFile(process.argv[2], 'utf8'));
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const args = process.argv.slice(2);
+  const files = args.filter(arg => arg !== '--proposals');
+  if (files.length < 1 || files.length > 2) throw new Error('CATALOG_ARGUMENTS_INVALID');
+  const catalog = JSON.parse(await readFile(files[0], 'utf8'));
   const registered = standardRegistry.list().map(m => m.id);
-  const measured = process.argv[3] ? JSON.parse(await readFile(process.argv[3], 'utf8')) : [];
-  process.stdout.write(JSON.stringify(process.argv.includes('--proposals')
-    ? benchmarkProposals(catalog, { registered, measured })
-    : newCatalogModels(catalog, registered)) + '\n');
+  const measured = files[1] ? JSON.parse(await readFile(files[1], 'utf8')) : [];
+  if (!Array.isArray(measured) || measured.some(id => typeof id !== 'string')) throw new Error('MEASURED_MODEL_IDS_REQUIRED');
+  const proposals = benchmarkProposals(catalog, { registered, measured });
+  process.stdout.write(JSON.stringify(args.includes('--proposals') ? proposals : proposals.map(p => p.model)) + '\n');
 }

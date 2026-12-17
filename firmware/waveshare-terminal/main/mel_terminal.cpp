@@ -1,4 +1,8 @@
 #include "mel_terminal.h"
+#include "mel_storage_guard.h"
+#include "esp_partition.h"
+#include <fcntl.h>
+#include <unistd.h>
 #include "mel_mobile_bridge.h"
 #include "mel_link_v2_transport.h"
 #include "mel_link_v2_server.h"
@@ -2817,8 +2821,14 @@ static void storage_reset_after_failure() {
 bool mel_terminal_init_storage(void) {
     if (g_storage_ok) return true;
 
+    const esp_partition_t *storage = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_FAT, "storage");
+    const bool blank = storage && mel_storage_erased(storage->size,
+        [storage](size_t offset, uint8_t *bytes, size_t count) {
+            return esp_partition_read(storage, offset, bytes, count) == ESP_OK;
+        });
     const esp_vfs_fat_mount_config_t mount_config = {
-        .format_if_mount_failed = true,
+        .format_if_mount_failed = blank,
         .max_files = 8,
         .allocation_unit_size = 4096,
     };
@@ -2837,10 +2847,21 @@ bool mel_terminal_init_storage(void) {
     }
 
     mkdir("/melstore/mel", 0775);
-    const char *probe_path = "/melstore/.mini-storage-test";
+    // FATFS may be built without long filename support. Use a reserved 8.3 probe.
+    const char *probe_path = "/melstore/MELPROBE.TMP";
     errno = 0;
-    FILE *probe = fopen(probe_path, "wb");
-    if (!probe) {
+    // Never truncate an existing file, even after an interrupted self-test.
+    char alternate[32] = {};
+    int fd = -1;
+    for (unsigned i = 0; i < 8; ++i) {
+        if (i) {
+            snprintf(alternate, sizeof(alternate), "/melstore/MEL%05u.TMP", i);
+            probe_path = alternate;
+        }
+        fd = open(probe_path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+        if (fd >= 0 || errno != EEXIST) break;
+    }
+    if (fd < 0) {
         const int open_errno = errno;
         ESP_LOGE(TAG, "INTERNAL STORAGE self-test open failed errno=%d (%s)", open_errno, strerror(open_errno));
         storage_reset_after_failure();
@@ -2848,17 +2869,17 @@ bool mel_terminal_init_storage(void) {
     }
 
     static const char kProbe[] = "MEL-MINI-STORAGE-OK";
-    const bool wrote = fwrite(kProbe, 1, sizeof(kProbe) - 1, probe) == sizeof(kProbe) - 1;
-    fclose(probe);
+    const bool wrote = write(fd, kProbe, sizeof(kProbe) - 1) == static_cast<ssize_t>(sizeof(kProbe) - 1);
+    const bool closed = close(fd) == 0;
 
     char verify[sizeof(kProbe)] = {};
-    probe = fopen(probe_path, "rb");
+    FILE *probe = fopen(probe_path, "rb");
     const bool read_ok = probe &&
         fread(verify, 1, sizeof(kProbe) - 1, probe) == sizeof(kProbe) - 1;
     if (probe) fclose(probe);
     remove(probe_path);
 
-    if (!wrote || !read_ok || memcmp(verify, kProbe, sizeof(kProbe) - 1) != 0) {
+    if (!wrote || !closed || !read_ok || memcmp(verify, kProbe, sizeof(kProbe) - 1) != 0) {
         ESP_LOGE(TAG, "INTERNAL STORAGE self-test failed");
         storage_reset_after_failure();
         return false;
@@ -3255,8 +3276,10 @@ static void update_task(void *) {
                      cJSON_IsString(key) && key->valuestring &&
                      cJSON_IsString(sha256) && sha256->valuestring &&
                      valid_sha256_hex(sha256->valuestring);
-    const char *ver = cJSON_IsString(version) && version->valuestring ? version->valuestring : "";
-    if (!has || !strcmp(ver, MEL_FW_VERSION)) {
+    // Own the version string before destroying the manifest. The OTA status
+    // message below outlives the cJSON tree (as do the key and hash).
+    const std::string ver = cJSON_IsString(version) && version->valuestring ? version->valuestring : "";
+    if (!has || ver.empty() || ver == MEL_FW_VERSION) {
         if (root) cJSON_Delete(root);
         ui_status("A JOUR");
         char msg[180];

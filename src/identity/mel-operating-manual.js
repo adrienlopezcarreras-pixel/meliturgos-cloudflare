@@ -90,7 +90,25 @@ export function summarizeCapabilityManifest(capabilityManifest = []) {
   ].join('\n');
 }
 
-export function formatRegisteredCapabilityInventory(rows = []) {
+export function formatRegisteredCapabilityInventory(rows = [], { question = '' } = {}) {
+  const request = String(question).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const brief = /\b(?:(?:une|1) (?:seule )?phrase|en bref|en quelques mots|brievement|tres court|one sentence)\b/.test(request);
+  const introduction = /\b(?:qui es[- ]tu|presente[- ]toi|tu es qui|who are you)\b/.test(request);
+  if (brief || (introduction && !/\b(?:liste|inventaire|detaille|toutes? tes)\b/.test(request))) {
+    // A registered skill can be described conditionally. No invocation
+    // or live verification is implied by this short introduction.
+    const available = new Set(rows.filter(row => row?.enabled !== false
+      && ['EXISTANT_ET_TESTE','EXISTANT_NON_TESTE'].includes(row?.status)).map(row => row.id));
+    const actions = [
+      ['code.read', 'analyser ton code'],
+      ['web.research', 'rechercher des informations'],
+      ['evolution.enqueue', 'préparer des tâches de développement'],
+      ['self.state', 'faire le point sur mon état'],
+    ].filter(([id]) => available.has(id)).slice(0,3).map(([,label]) => label);
+    if (!actions.length) return 'Je suis MEL, ton assistante personnelle, et je peux répondre à tes questions et t’aider à organiser ton travail.';
+    const list = actions.length === 1 ? actions[0] : actions.slice(0,-1).join(', ') + ' et ' + actions.at(-1);
+    return 'Je suis MEL, ton assistante personnelle, et je peux t’aider à ' + list + ' selon les accès disponibles.';
+  }
   return 'Voici les capacités enregistrées. Aucune n’a été exécutée pour cette réponse.\n\n' + summarizeCapabilityManifest(rows);
 }
 
