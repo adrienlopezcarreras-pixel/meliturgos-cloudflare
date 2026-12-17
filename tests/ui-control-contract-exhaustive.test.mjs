@@ -227,7 +227,7 @@ test('capabilities view never promotes healthy registration to verified executio
 });
 
 test('MAX2 mandate buttons have explicit wired handlers, not mere DOM lookups',()=>{
-  const ids=['melFullMax2Mandate','mobileMax2Mandate','max2MandateRead','max2MandateSend','max2MandateClose'];
+  const ids=['melFullMax2Mandate','mobileMax2Mandate','max2MandateRefresh','max2MandateRead','max2MandateSend','max2MandateClose'];
   const html=ids.map(id=>'<button id="'+id+'" type="button">Action</button>').join('');
   assert.deepEqual(assertIdButtonsWired(html,MAX2_MANDATE_SOURCE,'MAX2 runtime'),ids);
   assert.throws(()=>assertIdButtonsWired('<button id="max2MandateSend">Action</button>',"document.getElementById('max2MandateSend');",'MAX2 runtime'),/missing handler/);
