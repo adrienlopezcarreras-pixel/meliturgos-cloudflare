@@ -418,3 +418,46 @@ test('one executed tool and one archived result survive inference loss through t
   assert.equal(failure.find(e=>e.type==='error')?.code,'CAPABILITY_EXECUTION_FAILED');
   assert.match(failure.find(e=>e.type==='delta')?.text,/pas été exécutée/);
 });
+
+test('approval replay uses the observed result even with a healthy text model, and cannot authorize itself', async t=>{
+  const {handleNativeChat}=await import('../src/api/native-chat.js');
+  const {withChatProgress}=await import('../src/api/chat-progress.js');
+  let calls=0;
+  const env={AI:{async run(){calls++;return {response:'Unverified prose.'};}}};
+  const outgoing=t.mock.method(globalThis,'fetch',async()=>{throw Error('UNEXPECTED_NETWORK');});
+  const send=(capability,scope,stream=false,text='Test de validation')=>{
+    const headers={'content-type':'application/json'};
+    if(scope) headers['x-mel-approve-capability']=scope;
+    const req=new Request('https://mel.test/api/chat',{method:'POST',headers,
+      body:JSON.stringify({text,capability,stream,use_companion_compute:false,intent_context:{surface:'mel-full',approval_replay:true}})});
+    return stream ? withChatProgress(req,env,{authorized:true},handleNativeChat) : handleNativeChat(req,env,{authorized:true});
+  };
+  const failed={id:'echo',input:{wrong:'invalid'}};
+  const response=await send(failed,'echo');
+  const payload=await response.json();
+  assert.equal(response.status,502);
+  assert.equal(payload.response_mode,'capability-receipt');
+  assert.equal(payload.tool_results[0].status,'FAILED');
+  assert.equal(payload.analysis_error,undefined);
+  assert.doesNotMatch(payload.text,/Unverified prose|synthèse IA est indisponible/);
+  const successful=await send({id:'echo',input:{value:'CONFIRMED_FIXTURE'}},'echo');
+  assert.equal(successful.status,200);
+  assert.match((await successful.json()).text,/CONFIRMED_FIXTURE/);
+  const stream=await send(failed,'echo',true);
+  const events=(await stream.text()).trim().split('\n').map(line=>JSON.parse(line));
+  assert.equal(events.filter(e=>e.type==='progress'&&e.tool==='echo'&&e.status==='running').length,1);
+  assert.equal(events.filter(e=>e.type==='done').length,0);
+  assert.equal(events.at(-1).code,'CAPABILITY_EXECUTION_FAILED');
+  const protectedInput={id:'drive.files.create',input:{name:'example.txt',content:'test'}};
+  const denied=await send(protectedInput,protectedInput.id);
+  assert.equal((await denied.json()).tool_results[0].error,'PERMISSION_DENIED');
+  env.CAPABILITY_PERMISSIONS='google.drive.write';
+  for (const scope of [undefined,'echo']) {
+    const unapproved=await send(protectedInput,scope);
+    const gate=await unapproved.json();
+    assert.equal(gate.response_mode,'approval-required');
+    assert.equal(gate.approval_required.capability,protectedInput.id);
+  }
+  assert.equal(calls,0);
+  assert.equal(outgoing.mock.callCount(),0);
+});

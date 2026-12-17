@@ -2071,7 +2071,10 @@ export async function handleNativeChat(request, env, options = {}) {
       archive_saved: archiveSaved,
     }, { headers: { 'cache-control': 'no-store' } });
   }
-  const connectedReadPlan = releaseSmoke || capability?.execution_intent === 'CONNECTED_DATA_MUTATION'
+  // The UI can request a receipt but can never confer approval. The bus
+  // checks the scope from the trusted header on the same invocation.
+  const approvalReplay = !releaseSmoke && Boolean(body.capability?.id) && body.intent_context?.approval_replay === true;
+  const connectedReadPlan = releaseSmoke || approvalReplay || capability?.execution_intent === 'CONNECTED_DATA_MUTATION'
     ? []
     : inferConnectedReadPlan(activeTaskText);
   const toolResults = [];
@@ -2137,7 +2140,7 @@ export async function handleNativeChat(request, env, options = {}) {
 
   // One tool loop: generic action planning, or a read-only continuation of a
   // deterministic code investigation seeded with its actual result.
-  const codeInvestigation = ['code.read','code.search'].includes(capability?.id)
+  const codeInvestigation = !approvalReplay && ['code.read','code.search'].includes(capability?.id)
     && /\b(?:diagnostique|diagnostic|analyse|analyser|explique|expliquer|comprends|comprendre|pourquoi)\b/i.test(activeTaskText);
   if (!releaseSmoke && (!capability?.id || codeInvestigation) && (!isSelfCapabilityQuestion(activeTaskText) || codeInvestigation) && !connectedReadPlan.length && !voiceReply && runtime?.bus) {
     const agentResults = await runAgentToolLoop({
@@ -2156,7 +2159,7 @@ export async function handleNativeChat(request, env, options = {}) {
     }
   }
 
-  if (!releaseSmoke && missingCapabilityShouldBeLearned(toolResults) && runtime?.bus) {
+  if (!releaseSmoke && !approvalReplay && missingCapabilityShouldBeLearned(toolResults) && runtime?.bus) {
     try {
       const learned = await enqueueOwnerDevelopmentRequest({
         env,
@@ -2564,6 +2567,14 @@ export async function handleNativeChat(request, env, options = {}) {
     });
     return sendReceipt(deterministicToolReceipts(safe), safe, analysisError);
   };
+
+  // A confirmation answers whether the exact operation completed. A
+  // successful text generation must not overwrite a refusal or a queue.
+  // Leave media on its verified rendering path.
+  if (approvalReplay) {
+    const confirmed = recoverReceipt(null);
+    if (confirmed) return confirmed;
+  }
 
   const hasBinding = typeof env?.AI?.run === 'function';
   const allowLocalBrain = body.use_companion_compute !== false && requireLora !== true;

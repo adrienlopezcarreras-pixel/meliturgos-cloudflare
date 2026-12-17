@@ -650,7 +650,7 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "task": "Préserver le résultat d’un outil lorsque la synthèse de la réponse échoue.",
     "input": "Le bus a réellement traité une demande puis le modèle de texte ou de voix devient indisponible.",
     "before": "Transformer la panne de rédaction en erreur générale, perdre le reçu et laisser croire qu’il faut rejouer l’action.",
-    "after": "Réutiliser le reçu constaté, indiquer l’absence de synthèse et distinguer attente, refus et succès. Conserver les précautions sur les écritures incertaines, exclure les données privées de la synthèse de secours et maintenir la chaîne de validation des médias.",
+    "after": "Après confirmation, restituer le reçu du bus sans demander au modèle de réinterpréter le verdict. Sur panne de synthèse, préserver ce reçu et distinguer attente, refus et succès. Conserver les précautions sur les écritures incertaines, exclure les données privées de la synthèse de secours et maintenir la chaîne de validation des médias.",
     "rationale": "La panne du modèle ne change pas l’effet d’une action déjà lancée. Le flux et l’archive doivent conserver son état sans créer de doublon.",
     "tests": [
       "tests/native-chat-capability-awareness.test.mjs",
