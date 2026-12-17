@@ -32,6 +32,14 @@ test('V6 derives a new input from the reviewed expression without dictating the 
  }
 });
 
+test('after a rejected numeric expectation use the requested nonnegative property on a new input',()=>{
+ const retry=prompt(cases[0],{feedback:'REGRESSION'});
+ assert.match(retry,/use assert\.ok to check that valueOfCase\(0,1\) is nonnegative/);
+ assert.doesNotMatch(prompt(cases[0]),/use assert\.ok/);
+ assert.doesNotMatch(prompt(cases[0],{feedback:'REGRESSION',extra:'assert.ok(valueOfCase(0,1) >= 0);\n'}),/use assert\.ok/);
+ assert.doesNotMatch(prompt(cases[1],{feedback:'REGRESSION'}),/use assert\.ok/);
+});
+
 test('guidance stays off for a different operation, conflicting scope, or unsafe interpolation',()=>{
  for(const [index,expr,goal] of [
   [0,'used-max'],[0,'max-used','Le solde peut être négatif.'],[0,'other(max)-used'],

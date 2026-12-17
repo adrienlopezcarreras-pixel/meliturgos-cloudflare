@@ -59,11 +59,21 @@ function result(statements,call){
  return value(fn.body.body[0].argument,new Map(fn.params.map((p,i)=>[p.name,args[i]])));
 }
 
-function exactCheck(check){
+function literalCheck(check){
  if(check?.type!=='CallExpression'||check.optional||check.callee.type!=='MemberExpression'||
-    check.callee.object.name!=='assert'||check.callee.computed||!['equal','strictEqual'].includes(check.callee.property.name))return false;
- const [call,expected]=check.arguments;
- return call?.type==='CallExpression'&&call.callee.type==='Identifier'&&!call.optional&&literal(expected)!==undefined;
+    check.callee.object.name!=='assert'||check.callee.computed)return null;
+ const method=check.callee.property.name;
+ const [actual,expected]=check.arguments;
+ const comparison=method==='ok'&&actual?.type==='BinaryExpression'&&
+  ['>','>=','<','<='].includes(actual.operator)&&numeric(literal(actual.right));
+ const call=comparison?actual.left:actual;
+ if(call?.type!=='CallExpression'||call.callee.type!=='Identifier'||call.optional)return null;
+ if(comparison){
+  // Reuse the same primitive comparison rules without invoking the function.
+  return {call,passes:n=>numeric(n)?value({...actual,left:{type:'Literal',value:n}},new Map()):undefined};
+ }
+ if(!['equal','strictEqual'].includes(method)||literal(expected)===undefined)return null;
+ return {call,passes:n=>n===undefined?undefined:Object.is(n,literal(expected))};
 }
 
 export function contradictsLiteralRegression(request,proposal,edit){
@@ -74,8 +84,9 @@ export function contradictsLiteralRegression(request,proposal,edit){
  if(!source||!suite||!change||[source,suite,change,edit.replace].some(s=>s.length>1900))return false;
  try{
   const extra=body(edit.replace.slice(edit.find.length))[0]?.expression;
-  if(!exactCheck(extra))return false;
-  const [call,expected]=extra.arguments;
+  const check=literalCheck(extra);
+  if(!check)return false;
+  const {call,passes}=check;
   const tests=body(suite);
   if(tests.some(t=>!['ImportDeclaration','ExpressionStatement'].includes(t.type)))return false;
   const imports=tests.filter(t=>t.type==='ImportDeclaration');
@@ -86,16 +97,15 @@ export function contradictsLiteralRegression(request,proposal,edit){
      !imports.some(t=>t.source.value===relative&&t.specifiers.length===1&&t.specifiers[0].type==='ImportSpecifier'&&
       t.specifiers[0].imported.name===call.callee.name&&t.specifiers[0].local.name===call.callee.name))return false;
   const original=body(source),proposed=body(change);
-  const before=result(original,call),after=result(proposed,call);
+  const before=passes(result(original,call)),after=passes(result(proposed,call));
   if(before===undefined||after===undefined)return false;
-  if(Object.is(before,literal(expected))||!Object.is(after,literal(expected)))return true;
+  if(before||!after)return true;
   // A constant can satisfy the new example while breaking the original.
   for(const {expression} of tests){
-   if(!exactCheck(expression))continue;
-   const [existing,want]=expression.arguments;
-   if(existing.callee.name!==call.callee.name)continue;
-   const was=result(original,existing),now=result(proposed,existing);
-   if(now!==undefined&&Object.is(was,literal(want))&&!Object.is(now,literal(want)))return true;
+   const existing=literalCheck(expression);
+   if(existing?.call.callee.name!==call.callee.name)continue;
+   if(existing.passes(result(original,existing.call))===true&&
+      existing.passes(result(proposed,existing.call))===false)return true;
   }
   return false;
  }catch{return false;}

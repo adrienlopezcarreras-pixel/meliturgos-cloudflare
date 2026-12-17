@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createMax2LocalMentorRequest,validateMax2MentorResponse} from '../../src/learning/mentor-engine.js';
 import {coderIssueForError} from '../../src/learning/max2-coder-feedback.js';
 
-async function attempt(from,to,example,extra,{module='../src/calc.js',params='a,b',setup=''}={}){
+async function attempt(from,to,example,extra,{module='../src/calc.js',params='a,b',setup='',property=false}={}){
  const line='assert.equal(calc('+example+');';
  const code='export function calc('+params+'){return '+from+';}';
  const suite="import assert from 'node:assert/strict';\nimport {calc} from '"+module+"';\n"+line;
@@ -13,7 +13,7 @@ async function attempt(from,to,example,extra,{module='../src/calc.js',params='a,
  const request=createMax2LocalMentorRequest({goal:'Corriger le calcul.',approvedPlan:'TESTS: cas limite',planningVersion:6,
   promptVersion:2,inspectedFiles,visibleFiles,allowedPaths:inspectedFiles.map(f=>f.path)});
  return validateMax2MentorResponse({request,pathExists:async()=>true,raw:JSON.stringify({
-  find:'return '+from+';',replace:'return '+to+';',add:'assert.equal(calc('+extra+');'
+  find:'return '+from+';',replace:'return '+to+';',add:(property?'assert.ok':'assert.equal')+'(calc('+extra+');'
  })});
 }
 const refused=e=>e.code==='MENTOR_ADDITIVE_TEST_REQUIRED'&&coderIssueForError(e)==='REGRESSION';
@@ -31,6 +31,14 @@ test('a new literal example must separate the two implementations',async()=>{
  const result=await attempt('a-b','Math.max(0,a-b)','10,3),7','3,10),0');
  assert.equal(result.changes.length,2);
  await attempt('a','a*b','7,1),7','7,2),14');
+});
+
+test('a sign check must distinguish the bug without contradicting the fixed function',async()=>{
+ const property={property:true};
+ await attempt('a-b','Math.max(0,a-b)','10,3),7','0,1) >= 0',property);
+ await assert.rejects(attempt('a-b','Math.max(0,a-b)','10,3),7','0,1) > 0',property),refused);
+ await assert.rejects(attempt('a-b','Math.max(0,a-b)','10,3),7','7,3) >= 0',property),refused);
+ await assert.rejects(attempt('a-b','0','10,3),7','0,1) >= 0',property),refused);
 });
 
 test('unknown bindings or expressions stay with the execution checks and are never evaluated here',async()=>{

@@ -14,8 +14,11 @@ function assertion(node){
 // point adds no input coverage and can contradict a passing assertion.
 const comparisons=new Set(['equal','strictEqual','deepEqual','deepStrictEqual','notEqual','notStrictEqual','notDeepEqual','notDeepStrictEqual']);
 function comparisonInput(call){
- if(!comparisons.has(call.callee.property?.name))return null;
  const [actual]=call.arguments;
+ if(call.callee.property?.name==='ok'&&actual?.type==='BinaryExpression'&&
+    ['>','>=','<','<='].includes(actual.operator)&&actual.left.type==='CallExpression')
+  return canonical(actual.left);
+ if(!comparisons.has(call.callee.property?.name))return null;
  if(actual?.type!=='CallExpression')return null;
  return canonical(actual);
 }
@@ -158,7 +161,7 @@ function operationCase(fn,expr,[a,b],integer,goal){
  if(integer(a)&&integer(b)){
   if(expr.type==='BinaryExpression'&&expr.operator==='-'&&direct(expr.left)&&expr.right.name===right.name&&
      a.value>b.value&&b.value>=0&&/\b(?:jamais(?: être| devenir)? négatif|never negative|non-negative)\b/i.test(goal))
-   return {args:'0,1',tip:'Clamp the difference at zero with Math.max.'};
+   return {args:'0,1',nonnegative:true,tip:'Clamp the difference at zero with Math.max.'};
   if(direct(expr)&&a.value>0&&b.value===1&&/\b(?:multiplié(?:e)? par|multiplied by|multiply)\b/i.test(goal))
    return {args:a.value+',2',tip:'Use both parameters in the product.'};
  }
@@ -273,7 +276,7 @@ export function suggestRegressionInput(visible,plan,boundary){
  let suggested;
  try{suggested=canonical(parse(input,options).body[0].expression);}catch{return null;}
  if(checks.some(s=>comparisonInput(s.expression)===suggested))return null;
- return {find,input,...(edge?{edge:true}:{}),...(lastPart?{lastPart:true}:{}),...(divisor?{divisor:true}:{}),...(probe?{tip:probe.tip}:{})};
+ return {find,input,...(edge?{edge:true}:{}),...(lastPart?{lastPart:true}:{}),...(divisor?{divisor:true}:{}),...(probe?{tip:probe.tip}:{}),...(probe?.nonnegative?{nonnegative:true}:{})};
 }
 
 // A message, a function object or an expression made only of constants
