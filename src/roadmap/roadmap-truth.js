@@ -279,9 +279,10 @@ async function bindEvolutionReceipt(db, capabilities, now, deployedSha) {
   const raw = capabilities.get(capability);
   if (!raw?.ok) return;
   capabilities.set(capability, {...raw,ok:0,last_ok:null});
+  if (!/^[a-f0-9]{40}$/.test(deployedSha)) return;
   try {
     const row = await db.prepare(
-      "SELECT j.status,j.requested_by,j.optional_context,j.result_json,a.created_at FROM dev_jobs j " +
+      "SELECT j.id,j.status,j.requested_by,j.optional_context,j.result_json,a.created_at FROM dev_jobs j " +
       "JOIN audit_logs a ON a.id=json_extract(j.result_json,'$.runtime_recertification.audit_id') " +
       "WHERE j.status='COMPLETED' AND j.requested_by='mel-autonomy' AND j.updated_at>=? " +
       "AND json_valid(j.optional_context) AND json_extract(j.optional_context,'$.roadmap_id')='MEL-EVOL-03' " +
@@ -296,8 +297,9 @@ async function bindEvolutionReceipt(db, capabilities, now, deployedSha) {
     const {isAcceptedRuntimeRecertificationJob} = await import('./runtime-recertification.js');
     if (!isAcceptedRuntimeRecertificationJob(job,{now})) return;
     const sha = job.result_json.runtime_recertification.deployed_sha;
-    if (deployedSha && deployedSha!==sha) return;
-    capabilities.set(capability, {...raw,ok:1,last_ok:Number(row.created_at),deployed_sha:sha});
+    if (deployedSha!==sha) return;
+    capabilities.set(capability, {...raw,ok:1,last_ok:Number(row.created_at),deployed_sha:sha,
+      job_id:job.id,proof_scope:'SOFTWARE_RUNTIME_RECERTIFICATION',external_acceptance_verified:false});
   } catch { /* Missing tables or invalid evidence leave the objective unproven. */ }
 }
 
