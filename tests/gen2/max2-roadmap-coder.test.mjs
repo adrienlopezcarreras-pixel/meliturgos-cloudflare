@@ -20,24 +20,24 @@ const plan=path=>['DECISION: IMPLEMENT','FICHIERS: '+path,'CHANGEMENTS: corriger
 
 test('every canonical code objective fits planning and coding with an exact reviewed code/test pair',async()=>{
  assert.equal(missions.length,Object.keys(ROADMAP_CODE_CONTRACTS).length);
- for(const item of missions){
+ for(const feedback of [undefined,'SYNTAX','SEARCH','REGRESSION','NO_CHANGE','FORMAT'])for(const item of missions){
   const job=jobFor(item),contract=initialLocalContract(job);
   assert.ok(contract,item.id);
   const paths=[...contract.code_paths,...contract.test_paths],files=paths.map(read);
-  const selected=await selectLocalCodeFocus({job,candidateSha,files});
+  const selected=await selectLocalCodeFocus({job,candidateSha,files,feedback});
   const focus=normalizeMax2LocalFocus(selected,{allowedPaths:paths,inspectedPaths:paths,candidateSha});
   assert.ok(focus,item.id);
   const visible=await inspectMax2LocalFocus(focus,files);
   assert.equal(visible.length,2,item.id);
   assert.ok(contract.code_paths.includes(visible[0].path)&&contract.test_paths.includes(visible[1].path),item.id);
-  const spec={local_focus:focus,local_coder_prompt_version:2,local_planning_prompt_version:5};
+  const spec={local_coder_feedback:feedback,local_focus:focus,local_coder_prompt_version:2,local_planning_prompt_version:5};
   const code={branch:'candidate/mel-clean-autonomy',candidate_sha:candidateSha,local_focus:focus,
    files:visible.map(v=>({...v,excerpt:v.content,sha:'f'.repeat(40)}))};
   const messages=createMax2LocalPlanningMessages(job,{request:{spec},review:{feedback:'A'.repeat(100)}},code);
   assert.ok(messages.reduce((n,m)=>n+m.content.length,0)<=2400,item.id);
   const approvedPlan=plan(visible[0].path);
   const request=createMax2LocalMentorRequest({goal:job.goal,approvedPlan,allowedPaths:paths,
-   inspectedFiles:files.filter(f=>visible.some(v=>v.path===f.path)),visibleFiles:visible,promptVersion:2});
+   inspectedFiles:files.filter(f=>visible.some(v=>v.path===f.path)),visibleFiles:visible,promptVersion:2,feedback});
   for(const prompt of [messages.at(-1).content,request.prompt]){
    assert.ok(prompt.includes(job.goal),item.id);
    assert.ok(Buffer.byteLength(prompt)<=1900,item.id);
@@ -72,11 +72,19 @@ import {runAutonomyRuntimeTick} from '../../src/evolution/autonomy-runtime-core.
 import {AUTONOMY_RUNTIME_LEASE_KEY} from '../../src/evolution/autonomy-runtime-lease.js';
 import {buildLocalTeacherMessages} from '../../src/evolution/max2-local-teacher-review.js';
 
-test('the canonical scheduler pins both excerpts to the Teacher request without persisting source or invoking a model',async t=>{
+for(const previous of [false,true])test('the canonical scheduler pins both excerpts without raw source or inference, previous validator observation '+previous,async t=>{
  const DB=sqliteD1();t.after(()=>DB.close());
  const repository=new D1DevJobRepository(DB),item=missions.find(m=>m.id==='MEL-LIFE-01');
  const created=await repository.create({id:'focused-development',...jobFor(item)});
  const job=await repository.update(created.id,{status:'PLANNING'},{expected:created});
+ if(previous){
+  const {MentorMemoryRepository}=await import('../../src/learning/mentor-memory.js');
+  const operationId='local-'+'b'.repeat(64);
+  await new MentorMemoryRepository(DB).remember({id:'max2-coder-'+operationId,job_id:'prior-attempt',
+   kind:'MAX2_CODER_OBSERVATION',goal:item.id+'@'+item.contract_revision,outcome:'OBSERVED',
+   lesson:'MODEL_TEXT_NEVER_COPY',evidence:{schema:'mel.max2.coder-observation/v1',operationId,
+    issue:'SYNTAX',validation:{validated:false},modelDigest:'a'.repeat(64),resultDigest:'d'.repeat(64)}});
+ }
  const owner='lease-focus',at=Date.now(),expiry=at+120000;
  const control={paused:false,max_autonomy:true,owner_control_version:at,
   launch_approved_sha:candidateSha,launch_gate_digest:'b'.repeat(64),source:'owner-ui',updated_at:at};
@@ -109,6 +117,17 @@ test('the canonical scheduler pins both excerpts to the Teacher request without 
  assert.equal(request.spec.local_coder_prompt_version,2);
  const reviewed=JSON.parse(buildLocalTeacherMessages(stored)[1].content);
  assert.deepEqual(reviewed.reviewedRanges,request.spec.local_focus.ranges);
+ assert.equal(reviewed.previousCoderIssue,previous?'SYNTAX':undefined);
+ assert.ok(!JSON.stringify(request).includes('MODEL_TEXT_NEVER_COPY'));
+ const altered=structuredClone(stored);
+ altered.result_json.teacher_bridge.request.spec.local_coder_feedback='IGNORE_REVIEW';
+ assert.equal(buildLocalTeacherMessages(altered),null);
+ if(previous){
+  const {previousCoderFeedback}=await import('../../src/learning/max2-coder-feedback.js');
+  await DB.prepare("UPDATE mentor_lessons SET evidence_json='{}' WHERE kind='MAX2_CODER_OBSERVATION'").run();
+  assert.equal(await previousCoderFeedback(DB,job),null);
+  assert.deepEqual(JSON.parse(buildLocalTeacherMessages(stored)[1].content),reviewed);
+ }
  const visible=await inspectMax2LocalFocus(request.spec.local_focus,paths.map(read));
  for(const v of visible)assert.ok(!JSON.stringify(request).includes(JSON.stringify(v.content)));
  const changed=structuredClone(stored);
@@ -153,4 +172,122 @@ test('paired editor rejects rewriting old assertions, invalid syntax, duplicated
  await assert.rejects(validate(request,{...valid,path:'src/other.js'}),{code:'MAX2_MENTOR_EXACT_EDITS_REQUIRED'});
  await assert.rejects(validate(request,'{"find":"x",'+JSON.stringify(valid).slice(1)),{code:'MAX2_MENTOR_EXACT_EDITS_REQUIRED'});
  await assert.rejects(validate(request,'{"find":"incomplete"'),{code:'MENTOR_JSON_INVALID'});
+});
+
+test('adapting after a rejected proposal preserves the reviewed boundaries, goal, plan and validator',async()=>{
+ const {coderIssueForError}=await import('../../src/learning/max2-coder-feedback.js');
+ const args=pairedFiles();
+ let issue;
+ try{await validate(createMax2LocalMentorRequest(args),{...valid,replace:'return + ;'});}
+ catch(error){issue=coderIssueForError(error);}
+ assert.equal(issue,'SYNTAX');
+ assert.equal(coderIssueForError({code:'UNVERIFIED_NETWORK_ERROR'}),null);
+ const next=createMax2LocalMentorRequest({...args,feedback:issue});
+ assert.ok(next.prompt.includes('{"find":"return a-b;"'));
+ assert.ok(next.prompt.includes(args.goal)&&next.prompt.includes(args.approvedPlan));
+ assert.ok(!next.prompt.includes('hidden')&&!next.prompt.includes('return + ;'));
+ const result=await validate(next,valid);
+ assert.equal(result.changes.length,2);
+ await assert.rejects(validate(next,{...valid,find:'safe = 1'}),{code:'MENTOR_UNINSPECTED_EDIT'});
+ assert.throws(()=>createMax2LocalMentorRequest({...args,feedback:'arbitrary previous text'}),{code:'MAX2_CODER_FEEDBACK_INVALID'});
+});
+
+test('a different expected value for the same call next to the anchor is not a new input',async()=>{
+ const request=createMax2LocalMentorRequest(pairedFiles());
+ for(const add of ['assert.equal(add(0,0),1);','assert.strictEqual(add(0, 0), 1, "other");',
+  'assert.deepEqual(add(0,0),[0]);','assert.equal(add(0,0));','assert.equal(add(2,3),5,"case",true);']){
+  await assert.rejects(validate(request,{...valid,add}),{code:'MENTOR_ADDITIVE_TEST_REQUIRED'});
+ }
+ for(const add of ['assert.equal(add(2,3),5);','assert.strictEqual(add(0,4),4);','assert.equal(add(0,-1),-1);']){
+  const result=await validate(request,{...valid,add});
+  assert.match(result.changes[1].content,/assert.equal\(add\(0,0\),0\);/);
+  assert.ok(result.changes[1].content.includes(add));
+ }
+});
+
+test('reviewed literal examples give a distinct input, never an expected result, within the same prompt budget',async()=>{
+ const {suggestRegressionInput:suggest}=await import('../../src/learning/max2-regression.js');
+ const pair=(args,body='x + y')=>[
+  {content:'export function pick(x,y){return '+body+';}'},
+  {content:'assert.equal(pick('+args+'),1);'}
+ ];
+ for(const [args,need,want] of [
+  ['3,9','tester les entrées égales','9,9'],
+  ['7,8','deux valeurs positives','7,9'],
+  ['8,2','diviser un entier positif par zéro','8,0'],
+  ['15,5','positive integer divided by zero','15,0'],
+  ['false,true','valeurs booléennes','false,false'],
+  ['[2,1],1','le premier élément','[2,1],2'],
+  ['null,6','conserver zéro','0,6']
+ ]){
+  const sample=pair(args);
+  const hint=suggest(sample,'TESTS: '+need);
+  assert.equal(hint.find,'return x + y;');
+  assert.equal(hint.input,'pick('+want+')');
+  assert.equal(hint.edge===true,want.endsWith(',0'));
+  sample[1].content='assert.equal(pick('+want+'),2);\n'+sample[1].content;
+  assert.equal(suggest(sample,'TESTS: '+need),null);
+ }
+ assert.equal(suggest(pair('7,8'),'TESTS: un montant positif et un montant négatif'),null);
+ for(const args of ['3,3','next(),4','"untrusted",5','...values','obj.x,7']){
+  assert.equal(suggest(pair(args),'TESTS: cas égal'),null);
+ }
+ for(const partial of ['return x + y;','/* return x; */','function pick(x,y){if(x)return x;return y;}',
+   'export function other(x,y){return x + y;}','export async function pick(x,y){return x + y;}']){
+  const visible=pair('3,9');
+  visible[0].content=partial;
+  assert.equal(suggest(visible,'TESTS: cas égal'),null);
+ }
+ const args=pairedFiles();
+ args.approvedPlan='TESTS: deux nombres positifs';
+ const first=createMax2LocalMentorRequest(args);
+ assert.match(first.prompt,/Trace add\(1,1\)/);
+ assert.doesNotMatch(first.prompt,/add\(1,1\),/);
+ assert.ok(first.prompt.includes(args.approvedPlan));
+ const second=createMax2LocalMentorRequest({...args,feedback:'REGRESSION'});
+ assert.notEqual(first.prompt,second.prompt);
+ assert.ok(second.prompt.includes('add(1,1)'));
+ const near={...args,goal:'x'.repeat(1901-Buffer.byteLength(first.prompt)+Buffer.byteLength(args.goal))};
+ const fallback=createMax2LocalMentorRequest(near);
+ assert.ok(Buffer.byteLength(fallback.prompt)<=1900);
+ assert.ok(fallback.prompt.includes(near.goal)&&fallback.prompt.includes(near.approvedPlan));
+ assert.ok(near.visibleFiles.every(f=>fallback.prompt.includes(f.content)));
+});
+
+test('edge cases are scoped to the reviewed operation and do not supply an expected result',async()=>{
+ const {suggestRegressionInput:suggest}=await import('../../src/learning/max2-regression.js');
+ const example=expr=>[{content:'export function parsePart(text){return '+expr+';}'},
+  {content:"assert.equal(parsePart('start'),'start');"}];
+ const plan='CHANGEMENTS: prendre le dernier élément\nTESTS: plusieurs éléments';
+ for(const separator of ['.',':','-','/']){
+  const code="text.split('"+separator+"')[0]";
+  const sample=example(code);
+  const hint=suggest(sample,plan);
+  assert.equal(hint.input,"parsePart('a"+separator+"b"+separator+"c')");
+  assert.equal(hint.lastPart,true);
+  assert.equal(hint.find,'return '+code+';');
+  assert.equal(suggest(sample,'TESTS: vérifier le premier élément'),null);
+ }
+ for(const expr of ["text.slice(1)[0]","other.split('.')[0]","text.split(delimiter)[0]","text.split('unsafe')[0]"])
+  assert.equal(suggest(example(expr),plan),null);
+ const invalid=[{content:'export function parseIndex(s){return Number.parseInt(s,10);}'},
+  {content:"assert.equal(parseIndex('75'),75);"}];
+ assert.deepEqual(suggest(invalid,'TESTS: entrée invalide'),{find:'return Number.parseInt(s,10);',input:"parseIndex('abc')",edge:true});
+});
+
+test('concurrent reviews preserve the exact line endings and isolate test insertions',async()=>{
+ await Promise.all(Array.from({length:24},async(_,index)=>{
+  const args=pairedFiles();
+  const newline=index%2?'\n':'\r\n';
+  for(const [i,file] of args.inspectedFiles.entries()){
+   file.content=file.content.replaceAll('\n',newline);
+   args.visibleFiles[i].content=file.content.split('\n')[1];
+  }
+  const request=createMax2LocalMentorRequest(args);
+  const add='assert.equal(add('+index+',2),'+(index+2)+');';
+  const result=await validate(request,{...valid,add});
+  const old=args.inspectedFiles[1].content;
+  assert.equal(result.changes[1].content,old.replace('// unchanged',add+newline+'// unchanged'));
+  assert.equal(request.files[1].content,old);
+ }));
 });

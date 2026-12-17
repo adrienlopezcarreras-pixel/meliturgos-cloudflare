@@ -12,6 +12,7 @@ import {verifyWorkDag} from '../work/work-dag.js';
 import {createMax2LocalOperation} from './max2-local-step.js';
 import {evaluateOptionalAiResultProof} from '../devices/companion-compute-admission.js';
 import {normalizeMax2LocalFocus} from './max2-local-focus.js';
+import {isCoderFeedback} from '../learning/max2-coder-feedback.js';
 import {reviewedLocalContract} from './max2-roadmap-focus.js';
 import {applyRuntimeTeacherReply} from '../teachers/runtime-teacher-bridge.js';
 
@@ -163,6 +164,8 @@ export function buildLocalTeacherMessages(job){
     typeof r.objective!=='string'||!r.objective.trim())return null;
  let files=usableTeacherPaths(i,r.candidate.repository,r.target_sha);
  if(!files.length)return null;
+ const feedback=r.spec.local_coder_feedback;
+ if(feedback!==undefined&&(!isCoderFeedback(feedback)||r.spec.local_coder_prompt_version!==2))return null;
  let reviewed;
  if(r.spec.local_coder_prompt_version!==undefined){
   if(r.spec.local_coder_prompt_version!==2||!r.spec.local_focus)return null;
@@ -187,7 +190,7 @@ export function buildLocalTeacherMessages(job){
  // characters while its entire objective still fits this existing bound.
  // Only compact optional inspected paths; preserve the full objective, exact
  // candidate SHA and prior review. Never silently trim the goal.
- const encodeEvidence=paths=>JSON.stringify({objective:r.objective,sha:r.target_sha,inspectedFiles:paths,...(reviewed?{reviewedRanges:reviewed}:{}),...(previous?{previousReview:previous}:{})});
+ const encodeEvidence=paths=>JSON.stringify({objective:r.objective,sha:r.target_sha,inspectedFiles:paths,...(reviewed?{reviewedRanges:reviewed}:{}),...(feedback?{previousCoderIssue:feedback}:{}),...(previous?{previousReview:previous}:{})});
  let evidence=encodeEvidence(files.slice(0,6));
  if(evidence.length>2000){
   if(reviewed)return null;

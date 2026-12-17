@@ -538,6 +538,27 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     created_at: 1790010060000
   },
   {
+    "id": "codex-max2-regression-new-input-20261217",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Aider un petit modèle local à ajouter un cas de régression utile sans réécrire les tests existants.",
+    "input": "La nouvelle assertion répète le même appel que la précédente et change seulement le résultat attendu ou le message.",
+    "before": "La détection du doublon sur l’assertion complète laisse passer une attente contradictoire pour les mêmes arguments.",
+    "after": "Comparer aussi la structure de l’appel voisin. Si la fonction et le cas sont complets, proposer une autre entrée issue des lignes revues et du plan. Conserver tout le contenu approuvé et contrôler ensuite le vrai résultat des tests.",
+    "rationale": "Une assertion syntaxiquement valide peut échouer sur le correctif. Vérifier son échec initial, sa réussite après correction et des cas indépendants avant d’accepter le travail.",
+    "tests": [
+      "tests/gen2/max2-roadmap-coder.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "local-only",
+      "regression"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797536366246
+  },
+  {
     "id": "codex-private-read-archive-boundary-20261217",
     "source": "codex",
     "domain": "chat",
@@ -1892,6 +1913,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "validated": true,
     "quality": 1,
     "created_at": 1792857600000
+  },
+  {
+    "id": "codex-max2-coder-validator-memory-20261217",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Réutiliser le diagnostic d’un échec de génération locale sans répéter une commande déjà observée.",
+    "input": "Un résultat local associé à un reçu a produit une erreur de syntaxe. Reprendre le texte rejeté dans la consigne suivante risque de propager l’erreur ou une instruction non fiable.",
+    "before": "Le codeur abordait la mission suivante sans le diagnostic précis de la précédente. Un test au seul message différent pouvait masquer un doublon.",
+    "after": "Mémoriser une catégorie du validateur par opération après relecture de son empreinte et de son autorisation. Reprendre uniquement cette catégorie pour une nouvelle demande du même contrat. Rechercher la substitution dans les nouveaux extraits revus.",
+    "rationale": "L’observation reste distincte du savoir validé. Une modification de la mémoire après approbation doit laisser les données signées intactes et une nouvelle exécution exige ses propres autorisations.",
+    "tests": [
+      "tests/gen2/max2-roadmap-coder.test.mjs",
+      "tests/autonomy-implementation-planner.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "local-only",
+      "feedback",
+      "mentor"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797533951546
   },
   {
     "id": "codex-max2-reviewed-code-regression-20261217",

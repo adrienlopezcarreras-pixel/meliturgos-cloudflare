@@ -797,7 +797,7 @@ test('local planning requires two distinct pinned local artifacts without reserv
  }
 });
 
-for(const [runtimePilot,focused,version,paired] of [[false,false],[true,false],[true,true],[true,false,3],[true,false,4],[true,false,5],[true,true,5,true]])test('MAX2 LOCAL_ONLY '+(version?'V'+version+' ':'')+(runtimePilot?'owner-fenced runtime':'candidate')+(focused?' exact focus':'')+' generates and publishes a bounded Bridge package using three durable local receipts, never cloud',async()=>{
+for(const [runtimePilot,focused,version,paired,invalidCode] of [[false,false],[true,false],[true,true],[true,false,3],[true,false,4],[true,false,5],[true,true,5,true],[true,true,5,true,true]])test(invalidCode?'MAX2 local validation failure teaches once, never retries the same command or builds a package':'MAX2 LOCAL_ONLY '+(version?'V'+version+' ':'')+(runtimePilot?'owner-fenced runtime':'candidate')+(focused?' exact focus':'')+' generates and publishes a bounded Bridge package using three durable local receipts, never cloud',async()=>{
  const db=sqliteD1();
  try{
   const {roadmapCodeContract,roadmapContractRevision}=await import('../src/roadmap/roadmap-code-contracts.js');
@@ -874,7 +874,7 @@ for(const [runtimePilot,focused,version,paired] of [[false,false],[true,false],[
      if(paired)assert.ok(payload.messages.at(-1).content.includes(sourceLine)&&payload.messages.at(-1).content.includes(testLine));
      else assert.ok(payload.messages[0].content.includes(isCoder?'EXTRAITS PARTIELS AUTORISÉS':'L101-L101'));
     }
-    const text=(isCoder&&paired)?JSON.stringify({find:'return true;',replace:'return false;',add:'assert.equal(actual(),false);'}):
+    const text=(isCoder&&paired)?JSON.stringify({find:'return true;',replace:invalidCode?'return + ;':'return false;',add:'assert.equal(actual(),false);'}):
      isCoder?JSON.stringify({summary:'Fix boolean',edits:[
       {path:codePath,find:'return true;',replace:'return false;'},
       ...(focused?[{path:testPath,find:'actual(),true',replace:'actual(),false'}]:
@@ -919,7 +919,32 @@ for(const [runtimePilot,focused,version,paired] of [[false,false],[true,false],[
   }
   let done;
   for(let i=0;i<8;i++){done=await run();if(done.kind==='MAX2_BRIDGE_PACKAGE_PREPARED')break;
+   if(invalidCode&&done.code==='MENTOR_CODE_SYNTAX_INVALID')break;
    assert.ok(done.kind!=='WAIT'||done.code==='MAX2_PREPARED_BRIDGE_PACKAGE_REQUIRED',JSON.stringify(done));}
+  if(paired){
+   const {previousCoderFeedback}=await import('../src/learning/max2-coder-feedback.js');
+   const nextJob={...job,id:'next-independent-job'};
+   const issue=await previousCoderFeedback(db,nextJob);
+   const rows=()=>db.prepare("SELECT * FROM mentor_lessons WHERE kind='MAX2_CODER_OBSERVATION'").all();
+   const lessons=(await rows()).results;
+   assert.equal(lessons.length,1);
+   const data=JSON.parse(lessons[0].evidence_json);
+   assert.equal(data.validation.validated,false);
+   assert.ok(!JSON.stringify(lessons).includes('candidateRuntime'));
+   assert.equal(await previousCoderFeedback(db,job),null);
+   if(invalidCode){
+    assert.equal(done.kind,'WAIT');
+    assert.equal(done.code,'MENTOR_CODE_SYNTAX_INVALID');
+    assert.equal(issue,'SYNTAX');
+    assert.equal((await run()).code,done.code);
+    assert.equal((await rows()).results.length,1);
+    assert.equal((await f.repository.get(job.id)).result_json.bridge_preparation,undefined);
+    assert.deepEqual(calls,[a.model,b.model,a.model]);assert.equal(cloudCalls,0);
+    return;
+   }
+   assert.equal(issue,null);
+   assert.equal(data.issue,'PARSED');
+  }
   assert.equal(done.kind,'MAX2_BRIDGE_PACKAGE_PREPARED',JSON.stringify(done));
   assert.deepEqual(calls,[a.model,b.model,a.model]);assert.equal(cloudCalls,0);
   const terminal=await f.repository.get(job.id),p=terminal.result_json.implementation_proposal;

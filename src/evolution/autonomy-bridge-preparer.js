@@ -1,3 +1,4 @@
+import {rememberCoderResult} from '../learning/max2-coder-feedback.js';
 import {isMax2ReceiptMission} from './max2-owner-cutover.js';
 import {assertMax2RepairPackageNovelty} from './max2-repair-package-guard.js';
 import { isCouncilRejectedPackage } from './council-rejected-package.js';
@@ -649,7 +650,8 @@ async function generateMax2Implementation({env,repository,current,authority,impl
  }
  const request=(local?createMax2LocalMentorRequest:createMax2MentorRequest)({goal:current.goal,approvedPlan:current.result_json.implementation_proposal.selected.text,
    inspectedFiles,allowedPaths,...(visibleFiles?{visibleFiles}:{}),
-   ...(local?{promptVersion:current.result_json.teacher_bridge.request?.spec?.local_coder_prompt_version}:{})});
+   ...(local?{promptVersion:current.result_json.teacher_bridge.request?.spec?.local_coder_prompt_version,
+    feedback:current.result_json.teacher_bridge.request?.spec?.local_coder_feedback}:{})});
  const inputs={messages:[{role:'user',content:request.prompt}],max_tokens:spec.outputLimit};
  const args={...authority,nodeId:'max2-implement-1',jobRevision:current.updated_at,model:spec.model,inputs};
  let operation,runStep;
@@ -688,10 +690,23 @@ async function generateMax2Implementation({env,repository,current,authority,impl
  if(local&&(result.modelDigest!==spec.modelDigest||result.operationId!==intent.receiptId))return wait('MAX2_CODE_LOCAL_PROOF_REQUIRED');
  const reader=createGitHubCodeReader({...code,token:String(env?.MEL_GITHUB_TOKEN||''),pinnedSha:code.candidate_sha,fetchImpl});
  const pathExists=async path=>{try{await reader.read(path);return true;}catch{return false;}};
- const proposal=await validateMax2MentorResponse({raw:result.text,request,pathExists,provenance:{
+ const observe=async error=>{
+  if(!local||request.promptVersion!==2||current.result_json.bridge_preparation)return;
+  // Learning is best-effort. Losing the observation must never turn an
+  // invalid proposal into a package or replay a local command.
+  await rememberCoderResult({db:env.DB,job:current,operation,result,error,verify:verifyRuntimeFence}).catch(()=>false);
+ };
+ let proposal;
+ try{
+  proposal=await validateMax2MentorResponse({raw:result.text,request,pathExists,provenance:{
    source:'max2-receipt-code',model:operation.model,receiptId:local?result.operationId:result.receiptId,resultDigest:result.resultDigest,
    ...(local?{executionPolicy:'LOCAL_ONLY',modelDigest:result.modelDigest,commandId:result.commandId}:{})}});
- assertRoadmapCodeChanges(current,proposal.changes);
+  assertRoadmapCodeChanges(current,proposal.changes);
+ }catch(error){
+  await observe(error);
+  throw error;
+ }
+ await observe();
  proposal.provenance.package_sha256=await sha256Hex(JSON.stringify({changes:proposal.changes,tests:proposal.tests}));
  if(!await verifyRuntimeFence())return wait('MAX2_BRIDGE_FENCE_LOST');
  return {kind:'MAX2_IMPLEMENTATION_RESULT_VALIDATED',intent,mentor:{mode:'implement',council:null,proposal}};

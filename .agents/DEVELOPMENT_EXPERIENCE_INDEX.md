@@ -109,6 +109,7 @@ Cette leçon est matérialisée dans `src/learning/runtime-operating-experience.
 
 - `shardvault-representative-payload-proof-20260920` — un probe minuscule ne prouve pas la capacité à répliquer un vrai fragment.
 - `shardvault-semantic-rate-limit-20260920` — parser les erreurs sémantiques de rate-limit même sous HTTP 200.
+- `codex-max2-regression-new-input-20261217` — vérifier la nouveauté des entrées avant d’accepter une assertion proposée par le codeur local.
 - `codex-private-read-archive-boundary-20261217` — vérifier le connecteur, la période civile et les champs affichables lors d’une lecture privée.
 - `codex-connector-proof-identity-20261217` — exiger la lecture effective du bon service et séparer accès délégué et autorisation directe dans les preuves.
 - `shardvault-independent-exact-sha-restore-gate-20260920` — reconstruction externe indépendante + SHA exact + perte de trois fragments avant readiness.
@@ -224,6 +225,7 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 - `claude-batch-must-not-abort-on-one-source-20261024` — une source en panne est notée, le passage continue ; sinon la tâche ne tourne plus jamais.
 - `codex-watch-admission-with-owner-priority-20261217` — respecter les décisions récentes du propriétaire et la priorité de la roadmap à chaque admission issue de la veille.
 - `claude-paged-export-must-shrink-on-memory-20261024` — une page trop lourde est relue en plus petit, jamais réessayée à l’identique.
+- `codex-max2-coder-validator-memory-20261217` — mémoriser les refus du validateur et adapter la prochaine demande sans rejouer une commande.
 - `codex-max2-reviewed-code-regression-20261217` — borner les extraits approuvés de MAX2 et ajouter une régression distincte avant vérification.
 - `codex-work-evidence-before-hand-in-20261217` — vérifier les conditions et les sources de la mission avant sa remise, conserver les refus et limiter les tentatives sur un même PC.
 - `claude-heartbeat-list-must-stay-light-20261025` — une liste lue à chaque tick ne charge pas les gros JSON des missions terminées.

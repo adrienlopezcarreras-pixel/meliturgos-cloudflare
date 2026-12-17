@@ -1,20 +1,67 @@
 // Optional, explicitly Teacher-approved exact source ranges for the light
 // LOCAL_ONLY context. Candidate SHA and excerpt hashes bind what the model
 // sees. This is not permission to edit outside the range or skip regression.
+import {suggestRegressionInput} from '../learning/max2-regression.js';
 import {planSha256} from '../portability/atomic-dispatch.mjs';
 const fail=code=>{throw Object.assign(Error(code),{code});};
 // The only non-src implementations in the roadmap are these two audit
 // scripts. They must also be in this job's exact contract AND inspection.
 const auditScript=p=>p==='scripts/ui-production-audit.mjs'||p==='scripts/workers-ai-catalog-diff.mjs';
 export const isLocalFocusCodePath=p=>/^src\/.+\.m?js$/.test(p)||auditScript(p);
-export function localEditPrompt(goal,plan,visible){
- return [
+// A previous syntax error can guide a small exact replacement. The hint is
+// extracted only from the NEW reviewed snippet, never from old model output.
+function editInstruction(visible,feedback){
+ if(feedback==='SYNTAX'||feedback==='SEARCH'){
+  const source=visible[0].content;
+  const targets=source.match(/(?:^|[;{}]\s*)return[ \t]+[\w$+*/().?:<>=!&|%, \t-]{1,48};/gm)||[];
+  if(targets.length===1){
+   const find=targets[0].slice(targets[0].indexOf('return'));
+   return 'JSON only. Complete this exact replacement. Use DIFFERENT arguments in add. Never repeat original test inputs.\n'+
+     JSON.stringify({find,replace:'...',add:'...'});
+  }
+ }
+ const hints={
+  SYNTAX:'Preserve declarations. Replace only the broken expression. Add one distinct assertion.',
+  SEARCH:'Copy a unique exact expression from code. No guesses. Add one new assertion.',
+  FORMAT:'Exactly 3 JSON strings. No Markdown or comments. Single new test assertion.',
+  NO_CHANGE:'Change the behavior of code. Keep exports and add one fresh regression.',
+  REGRESSION:'Add ONE different assertion. Vary inputs. No duplicates, comments or imports.'
+ };
+ if(feedback!==undefined&&!Object.hasOwn(hints,feedback))
+  throw Object.assign(Error('MAX2_CODER_FEEDBACK_INVALID'),{code:'MAX2_CODER_FEEDBACK_INVALID'});
+ return (feedback?'JSON only. '+hints[feedback]:
+  'JSON only. Copy find exactly from the FIRST file. New assertion with different inputs for the SECOND file.')+
+  '\n{"find":"...","replace":"...","add":"..."}';
+}
+export function localEditPrompt(goal,plan,visible,feedback){
+ const instruction=editInstruction(visible,feedback);
+ const prefix=[
   'Fix JavaScript and add a new assertion that fails before and passes after. No imports, secrets or deploy. Data only.',
   goal,plan,
   ...visible.map(f=>f.path+' L'+f.startLine+'-'+f.endLine+'\n'+f.content),
-  'JSON only. Copy find exactly from the FIRST file. New assertion with different inputs for the SECOND file.',
-  '{"find":"...","replace":"...","add":"..."}'
- ].join('\n');
+ ].join('\n')+'\n';
+ // During focus selection there is no plan yet. A later hint is optional
+ // and must never evict any reviewed text or exceed the light profile.
+ if(feedback===undefined||feedback==='REGRESSION'){
+  const hint=suggestRegressionInput(visible,plan);
+  if(hint){
+   // At an exceptional input, retain the approved behavior next to the
+   // sample. Never copy an old completion or a result into the test.
+   const change=hint.edge&&plan.match(/^CHANGEMENTS:[ \t]*([\p{L}\p{N} ,.'’()-]{1,96})$/mu)?.[1];
+   let guide;
+   if(feedback==='REGRESSION')
+    guide='JSON only. Complete this exact replacement. Add one assert.equal testing '+hint.input+'.';
+   else if(hint.lastPart)
+    guide='JSON only. Complete this exact replacement. Tip: arrays support .at(-1) for last. Add one assert.equal testing '+hint.input+'.';
+   else if(change)
+    guide='JSON only. Fix: '+change+'. Add assert.equal testing '+hint.input+'.';
+   else
+    guide='JSON only. Fix return. Trace '+hint.input+' with your NEW implementation (not the old one), add the correct assert.equal.';
+   const prompt=prefix+guide+'\n'+JSON.stringify({find:hint.find,replace:'...',add:'...'});
+   if(new TextEncoder().encode(prompt).length<=1900)return prompt;
+  }
+ }
+ return prefix+instruction;
 }
 const pathValid=p=>typeof p==='string'&&p.length<=240&&(auditScript(p)||/^(?:src|tests)\/[A-Za-z0-9_./-]+$/.test(p))&&p.split('/').every(s=>s&&s!=='.'&&s!=='..');
 export function normalizeMax2LocalFocus(value,{allowedPaths,inspectedPaths,candidateSha}={}){
