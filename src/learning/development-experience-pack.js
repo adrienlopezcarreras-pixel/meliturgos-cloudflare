@@ -1,5 +1,27 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   {
+    "id": "codex-snapshot-local-chat-queue-20261217",
+    "source": "codex",
+    "domain": "chat",
+    "task": "Préserver le choix du moteur d’un message en attente.",
+    "input": "Le propriétaire change de moteur avant que la file traite son prochain message.",
+    "before": "Relire le réglage de la page à la sortie de la file ou confondre connexion du PC et choix du moteur.",
+    "after": "Enregistrer le choix du moteur dans le message lors de son envoi. Isoler la préférence par onglet, arrêter les continuations automatiques au changement de moteur et vérifier les droits sur le serveur à chaque exécution.",
+    "rationale": "Le passage du mode local au mode automatique pendant une attente ne doit jamais transférer une demande locale au modèle distant.",
+    "tests": [
+      "tests/chat-browser-lifecycle.test.mjs — choix du moteur pendant deux files, changement de rôle, rechargement, stockage refusé et indisponibilité du PC"
+    ],
+    "tags": [
+      "chat",
+      "local",
+      "queue",
+      "browser"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797509578471
+  },
+  {
     "id": "codex-stream-first-answer-idle-20261217",
     "source": "codex",
     "domain": "chat",

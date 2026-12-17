@@ -20,6 +20,30 @@ export function melParseNdjsonLines(buffer) {
 // Le délai initial couvre le contexte et le premier texte. Seul un fragment
 // utile ou une étape PC confirmée réarme ensuite le délai d’inactivité.
 async function melChatFetch(payload, { firstByteMs = 120000, idleMs = 105000, signal = null, onProgress = null, view = null } = {}) {
+  function chatErrorText(code) {
+    const messages = {
+      COMPANION_OFFLINE_OR_NOT_AUTHORIZED:'Le PC est hors ligne ou non autorisé. Vérifie la connexion et les autorisations de Companion.',
+      LOCAL_COMPUTE_DISABLED:'Le calcul sur PC est désactivé dans Companion.',
+      POWERSHELL_LOCAL_OPT_IN_REQUIRED:'Companion ne dispose pas de l’autorisation requise pour lancer le modèle.',
+      LOCAL_MODEL_EMPTY:'Le modèle du PC a terminé sans renvoyer de texte.',
+      LOCAL_MODEL_FAILED:'Le modèle du PC a échoué. Vérifie le moteur local dans Companion.',
+      LOCAL_ONLY_TOOL_UNAVAILABLE:'Cet outil ne peut pas répondre avec le seul modèle du PC.',
+      LOCAL_ONLY_ACTION_UNAVAILABLE:'Cette action ne prend pas en charge le mode local.',
+      LOCAL_ONLY_ADAPTER_UNAVAILABLE:'Ce modèle distant ne peut pas fonctionner en mode local.',
+      LOCAL_ONLY_PARALLEL_UNAVAILABLE:'Le mode local ne prend pas en charge la comparaison de modèles.',
+      STREAM_INTERRUPTED:'La connexion a été interrompue avant la réponse.',
+      STREAM_EMPTY_RESPONSE:'Le modèle a terminé sans fournir de texte.',
+      LOCAL_MODEL_TIMEOUT:'Le modèle du PC n’a pas terminé dans le délai prévu.',
+      LOCAL_QUEUE_TIMEOUT:'Le Companion n’a pas pris la demande à temps.',
+      LOCAL_PROMPT_TOO_LARGE:'La demande complète dépasse la capacité de lecture du modèle local.',
+      LOCAL_WINDOW_TOO_SHORT:'Le temps restant ne permet plus de lancer le modèle local.',
+      STREAM_IDLE_TIMEOUT:'Réponse interrompue avant sa validation. Aucun résultat complet n’a été reçu.',
+      STREAM_START_TIMEOUT:'Aucun modèle n’a répondu à temps.',
+      CHAT_DEADLINE_EXCEEDED:'Le délai de réponse de MEL est dépassé.',
+      WORKERS_AI_DAILY_NEURON_BUDGET_EXHAUSTED:'Le quota IA du jour estimé par MEL est épuisé.',
+    };
+    return Object.hasOwn(messages, code) ? messages[code] + ' (' + code + ')' : '';
+  }
   const startedAt = Date.now();
   const controller = new AbortController();
   const abortFromOwner = () => controller.abort();
@@ -46,7 +70,7 @@ async function melChatFetch(payload, { firstByteMs = 120000, idleMs = 105000, si
       const raw = await response.text();
       let data;
       try { data = raw ? JSON.parse(raw) : {}; } catch { throw Error('Réponse serveur invalide'); }
-      if (!response.ok) throw Error(typeof apiErrorMessage === 'function' ? apiErrorMessage(data, response.status) : 'HTTP ' + response.status);
+      if (!response.ok) throw Error(chatErrorText(data?.code || data?.error) || (typeof apiErrorMessage === 'function' ? apiErrorMessage(data, response.status) : 'HTTP ' + response.status));
       if (data && typeof data === 'object') {
         data.elapsed_ms = Date.now() - startedAt;
         data.streamed = false;
@@ -171,19 +195,7 @@ async function melChatFetch(payload, { firstByteMs = 120000, idleMs = 105000, si
   if (failure && !text.trim()) {
     if (bubble) bubble.remove();
     const code = String(failure.code || 'STREAM_FAILED');
-    const messages = {
-      STREAM_INTERRUPTED:'La connexion a été interrompue avant la réponse.',
-      STREAM_EMPTY_RESPONSE:'Le modèle a terminé sans fournir de texte.',
-      LOCAL_MODEL_TIMEOUT:'Le modèle du PC n’a pas terminé dans le délai prévu.',
-      LOCAL_QUEUE_TIMEOUT:'Le Companion n’a pas pris la demande à temps.',
-      LOCAL_PROMPT_TOO_LARGE:'La demande complète dépasse la capacité de lecture du modèle local.',
-      LOCAL_WINDOW_TOO_SHORT:'Le temps restant ne permet plus de lancer le modèle local.',
-      STREAM_IDLE_TIMEOUT:'Réponse interrompue avant sa validation. Aucun résultat complet n’a été reçu.',
-      STREAM_START_TIMEOUT:'Aucun modèle n’a répondu à temps.',
-      CHAT_DEADLINE_EXCEEDED:'Le délai de réponse de MEL est dépassé.',
-      WORKERS_AI_DAILY_NEURON_BUDGET_EXHAUSTED:'Le quota IA du jour estimé par MEL est épuisé.',
-    };
-    throw Error(Object.hasOwn(messages, code) ? messages[code] + ' (' + code + ')' : code);
+    throw Error(chatErrorText(code) || code);
   }
   if (failure && bubble) {
     const note = document.createElement('div');

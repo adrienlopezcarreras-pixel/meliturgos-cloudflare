@@ -125,3 +125,111 @@ test('only starting the next turn invalidates a saved-view read, adding to the q
   await context.sendChat(item.text,item.source,item.role);
   assert.equal(context.chatViewVersion,18);
 });
+
+test('normal queue binds the selected text model at submit and restores it only for the current tab',async t=>{
+  const html=await (await onRequestGet()).text();
+  const w=browser(t,html);
+  const el=id=>w.document.getElementById(id);
+  const calls=[];
+  let release;
+  w.fetch=async (url,options)=>{
+    if(url!=='/api/chat') return Response.json({});
+    calls.push(JSON.parse(options.body));
+    if(calls.length===1)await new Promise(resolve=>{release=resolve;});
+    return Response.json({text:'Réponse.',archive_saved:true});
+  };
+  w.eval(NORMAL_RUNTIME_SOURCE);
+  const box=el('melLocalChat');
+  assert.equal(box.disabled,false);
+  assert.equal(box.checked,false);
+  const send=text=>{el('promptInput').value=text;el('send').click();};
+  send('Premier');
+  el('uncensored').click();
+  box.click();
+  assert.equal(el('uncensored').getAttribute('aria-pressed'),'false');
+  assert.equal(el('uncensored').disabled,true);
+  assert.equal(el('melLocalChatHint').hidden,false);
+  send('Deuxième');
+  const stored=w.sessionStorage.getItem('mel.tab.localChat');
+  box.click();
+  assert.equal(el('uncensored').disabled,false);
+  el('uncensored').click();
+  send('Troisième');
+  assert.equal(calls.length,1);
+  release();
+  await next();
+  assert.deepEqual(calls.map(c=>[c.text,c.use_companion_compute,c.lora_mode]),[
+    ['Premier',undefined,'automatic'],['Deuxième',true,'automatic'],['Troisième',undefined,'uncensored'],
+  ]);
+  assert.equal(stored,'1');
+  const {CHAT_COMPUTE_SOURCE}=await import('../src/pages/chat-compute-choice.js');
+  const {onRequestGet:full}=await import('../src/pages/full-interface-v2.js');
+  const other=browser(t,await (await full()).text());
+  other.sessionStorage.setItem('mel.tab.localChat',stored);
+  other.eval(CHAT_COMPUTE_SOURCE);
+  assert.equal(other.document.querySelectorAll('#melLocalChat').length,1);
+  assert.equal(other.document.getElementById('melLocalChat').checked,true);
+  assert.equal(other.document.getElementById('chatLoraMode').disabled,true);
+  assert.equal(w.document.getElementById('melLocalChat').checked,false);
+});
+
+test('Professor holds Code on the PC across queue drain and cancels automatic continuation on engine change',async t=>{
+  const {onRequestGet:full}=await import('../src/pages/full-interface-v2.js');
+  const {CHAT_COMPUTE_SOURCE}=await import('../src/pages/chat-compute-choice.js');
+  const html=await (await full()).text();
+  const w=browser(t,html);
+  const calls=[];
+  let release,stopped=0;
+  Object.assign(w,{
+    chatActiveController:null,chatPendingTurns:[],pendingChatFiles:[],chatViewVersion:17,
+    qs:s=>w.document.querySelector(s),renderPendingChatFiles(){},chatQueueStatus(){},melChatRole:'code',
+    melCodeLastRequest:'',melCodeCancelAuto(){stopped++;},
+    async executeChatTurn(text,_source,_controller,role,compute){
+      calls.push([text,role,compute.use_companion_compute,compute.lora_mode]);
+      if(calls.length===1)await new Promise(resolve=>{release=resolve;});
+    },
+  });
+  w.eval(CHAT_COMPUTE_SOURCE);
+  w.eval(html.slice(html.indexOf('async function sendChat('),html.indexOf('async function executeChatTurn(')));
+  const active=w.sendChat('First');
+  w.qs('#melLocalChat').click();
+  await w.sendChat('On the PC');
+  w.qs('#melCodeAutoContinue').checked=true;
+  w.qs('#melLocalChat').click();
+  w.melChatRole='assistant';
+  assert.equal(stopped,1);
+  release();
+  await active;
+  await next();
+  assert.deepEqual(calls,[['First','code',undefined,'automatic'],['On the PC','code',true,'automatic']]);
+});
+
+test('blocked session storage does not prevent deliberate local selection',async t=>{
+  const {CHAT_COMPUTE_SOURCE,CHAT_COMPUTE_CHOICE}=await import('../src/pages/chat-compute-choice.js');
+  const w=browser(t,CHAT_COMPUTE_CHOICE);
+  Object.defineProperty(w,'sessionStorage',{get(){throw Error('disabled')}});
+  w.eval(CHAT_COMPUTE_SOURCE);
+  const box=w.document.getElementById('melLocalChat');
+  box.click();
+  assert.equal(box.checked,true);
+  assert.equal(w.document.getElementById('melLocalChatHint').hidden,false);
+});
+
+test('local failures are explained in French for JSON and streamed replies without another submission',async t=>{
+  const w=browser(t);
+  w.eval(MEL_CHAT_STREAM_SOURCE);
+  let count=0;
+  w.fetch=async()=> ++count===1 ? response(chunk({type:'error',code:'COMPANION_OFFLINE_OR_NOT_AUTHORIZED'}))
+    : Response.json({code:'LOCAL_ONLY_TOOL_UNAVAILABLE'},{status:503});
+  await assert.rejects(w.melChatFetch({text:'A',use_companion_compute:true}),/hors ligne.*COMPANION_OFFLINE_OR_NOT_AUTHORIZED/);
+  await assert.rejects(w.melChatFetch({text:'B',use_companion_compute:true}),/Cet outil.*LOCAL_ONLY_TOOL_UNAVAILABLE/);
+  assert.equal(count,2);
+});
+
+test('the verified queue routing rule is available exactly once in the learning engine',async()=>{
+  const { BOOTSTRAP_CORRECTIONS }=await import('../src/learning/bootstrap-corrections.js');
+  const { validateAgentExperience }=await import('../src/learning/agent-xp-protocol.js');
+  const entries=BOOTSTRAP_CORRECTIONS.filter(c=>c.id==='codex-snapshot-local-chat-queue-20261217');
+  assert.equal(entries.length,1);
+  assert.equal(validateAgentExperience(entries[0]).ok,true);
+});
