@@ -546,14 +546,13 @@ static esp_err_t send_frame(const uint8_t *frame, size_t len, bool indicate) {
         g_tx_failed.store(false);
 
         struct os_mbuf *om = ble_hs_mbuf_from_flat(frame, len);
-        // Set before calling NimBLE: the first TX event can be synchronous.
-        if (indicate) g_tx_indication_pending.store(true);
+        if (om && indicate) g_tx_indication_pending.store(true);
         rc = om ? (indicate
             ? ble_gatts_indicate_custom(conn, g_event_handle, om)
             : ble_gatts_notify_custom(conn, g_event_handle, om))
             : BLE_HS_ENOMEM;
-        if (rc != 0 && indicate) g_tx_indication_pending.store(false);
         if (rc == 0) break;
+        if (indicate) g_tx_indication_pending.store(false);
         if (rc != BLE_HS_ENOMEM || attempt + 1 == max_attempts) break;
         ESP_LOGW(TAG, "GATT TX resource retry attempt=%u generation=%u",
                  attempt + 1, (unsigned)generation);

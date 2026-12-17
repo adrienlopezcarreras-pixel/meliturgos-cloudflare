@@ -4512,7 +4512,7 @@ internal sealed class ViaImmediateNativeHostPaths
     }
     internal static ViaImmediateNativeHostPaths ReadExisting(string directory,string expectedDevice)
     {
-        if(String.IsNullOrEmpty(directory)||!Path.IsPathRooted(directory)||
+        if(String.IsNullOrEmpty(directory)||!System.Text.RegularExpressions.Regex.IsMatch(directory,@"\A[A-Za-z]:[\\/]")||
             String.IsNullOrEmpty(expectedDevice)||expectedDevice.Length>128||
             !System.Text.RegularExpressions.Regex.IsMatch(expectedDevice,@"\A[A-Za-z0-9._:-]+\z"))
             throw new InvalidDataException("IMMEDIATE_HOST_CONTEXT_ARGUMENT");

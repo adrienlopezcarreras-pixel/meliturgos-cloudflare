@@ -7335,7 +7335,7 @@ function Open-ViaLocalImmediatePreparedJournal($RetainedLane,[type]$NativeConsen
   $state=Get-ViaLocalPreflightState $NativeNonce
   $bound=Get-ViaLocalImmediateActivationBinding $state.binding.fields $NativeNonce
   if ($bound.context_sha256 -cne $ExpectedContextHash -or [string]::IsNullOrWhiteSpace($ComputerId) -or
-      [string]::IsNullOrWhiteSpace($ProducerDirectory) -or -not [IO.Path]::IsPathRooted($ProducerDirectory) -or
+      [string]::IsNullOrWhiteSpace($ProducerDirectory) -or $ProducerDirectory -cnotmatch '\A[A-Za-z]:[\\/]' -or
       [string]::IsNullOrWhiteSpace($MelDir)) { throw 'VIA_IMMEDIATE_JOURNAL_BINDING' }
   $directory=[IO.Path]::GetFullPath($ProducerDirectory)
   $root=[IO.Path]::GetFullPath($MelDir).TrimEnd([char]92)
@@ -7365,9 +7365,9 @@ function Invoke-ViaLocalImmediateObservedSequence([IntPtr]$Window,[string]$Actio
     [string]$ApprovedNativeHash,[string]$ApprovedEngineHash,
     [string]$AttestationX,[string]$AttestationY,[string]$ReceiptX,[string]$ReceiptY,
     [string]$StatusX,[string]$StatusY,[long]$LastJournalRevision) {
-  if ($LastJournalRevision -lt 0 -or [string]::IsNullOrWhiteSpace($OwnerSid) -or
+  if ($LastJournalRevision -lt 0 -or ($LastJournalRevision % 2) -ne 0 -or $LastJournalRevision -gt ([long]::MaxValue-3) -or [string]::IsNullOrWhiteSpace($OwnerSid) -or
       [string]::IsNullOrWhiteSpace($ProducerDirectory) -or
-      -not [IO.Path]::IsPathRooted($ProducerDirectory)) { throw 'VIA_IMMEDIATE_HOST_ARGUMENT' }
+      $ProducerDirectory -cnotmatch '\A[A-Za-z]:[\\/]') { throw 'VIA_IMMEDIATE_HOST_ARGUMENT' }
   foreach ($value in @($AttestationX,$AttestationY,$ReceiptX,$ReceiptY,$StatusX,$StatusY)) {
     if ($value -cnotmatch '\A[0-9a-f]{64}\z' -or $value -ceq ('0'*64)) { throw 'VIA_IMMEDIATE_HOST_PROOF_PIN' }
   }

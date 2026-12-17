@@ -30,7 +30,8 @@ test('MINI queued BLE TX revalidates connection generation and MTU and reports h
   const lock = tx.indexOf('xSemaphoreTake(g_tx_mutex,');
   const guard = tx.indexOf('generation != g_link_generation.load()');
   const allocation = tx.indexOf('ble_hs_mbuf_from_flat(');
-  assert.ok(tx.indexOf('const uint32_t generation = g_link_generation.load()') < lock);
+  assert.match(tx, /if \(om && indicate\) g_tx_indication_pending\.store\(true\);\s*rc = om \? \(indicate\s*\? ble_gatts_indicate_custom\(/);
+  assert.match(tx, /if \(rc == 0\) break;\s*if \(indicate\) g_tx_indication_pending\.store\(false\);\s*if \(rc != BLE_HS_ENOMEM/);
   assert.ok(lock >= 0 && guard > lock && allocation > guard);
   assert.match(tx, /generation != g_link_generation\.load\(\) \|\| !mel_link_v2_server_ready\(\)/);
   assert.match(tx.slice(guard, allocation), /len > \(g_mtu > 3 \? g_mtu - 3 : 20\)/);
@@ -58,7 +59,7 @@ test('MINI GATT retries only synchronous resource exhaustion, with fresh mbufs a
 test('MINI GATT indications wait for peer confirmation, not the initial TX event', async () => {
   const src = await readFile(new URL('../firmware/waveshare-terminal/main/mel_link_v2_server.cpp', import.meta.url), 'utf8');
   const event = src.slice(src.indexOf('case BLE_GAP_EVENT_NOTIFY_TX:'), src.indexOf('case BLE_GAP_EVENT_ADV_COMPLETE:'));
-  assert.ok(event.indexOf('if (event->notify_tx.status == 0) return 0;') < event.indexOf('g_tx_indication_pending.exchange(false)'));
+  assert.match(event, /if \(event->notify_tx\.status == 0\) return 0;\s*if \(g_tx_indication_pending\.exchange\(false\)\)/);
   assert.match(event, /g_tx_failed\.store\(event->notify_tx.status != BLE_HS_EDONE\)/);
   assert.match(event, /if \(g_tx_done\) xSemaphoreGive\(g_tx_done\)/);
   const tx = src.slice(src.indexOf('static esp_err_t send_frame('), src.indexOf('esp_err_t mel_link_v2_server_notify('));
