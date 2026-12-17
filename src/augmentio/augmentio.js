@@ -1,4 +1,5 @@
 import { ZeroEuroGovernor } from './zero-euro-governor.js';
+import { comparisonSignalFor } from './request-signal.js';
 import { ParallelScheduler } from './parallel-scheduler.js';
 import { ResultTournament } from './result-tournament.js';
 import { ComputeCache } from './compute-cache.js';
@@ -102,7 +103,7 @@ export class Augmentio {
       : 5000;
   }
 
-  async fanOut({ capability = 'GENERAL', input, context = {}, maxCandidates = 4, signal } = {}) {
+  async fanOut({ capability = 'GENERAL', input, context = {}, maxCandidates = 4, signal = comparisonSignalFor(context) } = {}) {
     assertNotCancelled(signal);
     const limit = boundedAugmentioCandidates(maxCandidates);
     // A cached answer is not an authorization grant. Re-evaluate live model

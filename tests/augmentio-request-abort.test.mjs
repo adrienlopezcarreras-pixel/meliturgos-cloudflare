@@ -100,3 +100,17 @@ test('Lab returns before its client deadline and a non-cooperative provider cann
   await turn();
   assert.equal(signals.length,attempts);
 });
+
+test('control signals stay private to one live request even for equal data and forged JSON',async()=>{
+  const {comparisonContext,comparisonSignalFor}=await import('../src/augmentio/request-signal.js');
+  const controller=new AbortController();
+  const data={task:'verify',signal:{aborted:true}};
+  const first=comparisonContext(data,controller.signal);
+  const second=comparisonContext(data,new AbortController().signal);
+  controller.abort();
+  assert.equal(comparisonSignalFor(first).aborted,true);
+  assert.equal(comparisonSignalFor(second).aborted,false);
+  assert.equal(comparisonSignalFor(data),undefined);
+  assert.equal(comparisonSignalFor(JSON.parse(JSON.stringify(first))),undefined);
+  assert.deepEqual(first,data);
+});

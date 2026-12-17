@@ -44,6 +44,7 @@ import { runComputerAgent, streamComputerAgent } from '../devices/computer-agent
 import { inferComputerAgentGoal } from '../devices/computer-agent-intent.js';
 import { parisTimeWindow } from './assistant-time.js';
 import { privateConnectedDataRequest } from './connected-data-intent.js';
+import { comparisonContext } from '../augmentio/request-signal.js';
 import { createChatDeadline, hasChatBudget, runChatComparison, comparisonFailure, chatDeadlineError, COUNCIL_RECOVERY_MIN_REMAINING_MS, CONTINUATION_MIN_REMAINING_MS, FALLBACK_ATTEMPT_MIN_REMAINING_MS } from './chat-deadline.js';
 import { inferCurrentFactVerificationPolicy, hasAuthoritativeCurrentFactEvidence, currentFactReliabilityInstruction } from './current-fact-reliability.js';
 import { buildPresentationInstruction } from '../presentation/presentation-skill.js';
@@ -1540,7 +1541,7 @@ async function runNativeInferenceCore({ env, messages, text, signal, parallel = 
       capability: router.normalizeTask(task),
       input: String(text || 'native-chat'),
       messages: boundedMessages,
-      context: { source: 'native-chat', inference_settings: inferenceSettings || null },
+      context: comparisonContext({ source: 'native-chat', inference_settings: inferenceSettings || null }, comparisonSignal),
       maxCandidates: boundedCandidates,
     }, { ...nativeCapabilityContext(env), signal:comparisonSignal }), { signal, deadlineAt });
     const best = result?.best || {};
