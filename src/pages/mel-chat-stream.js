@@ -17,10 +17,9 @@ export function melParseNdjsonLines(buffer) {
   return { events, rest };
 }
 
-// Le serveur peut travailler 90 s sans nouveau fragment si un appel de modèle
-// bloque les battements. Le silence autorisé reste sous le délai client de
-// 120 s, et au-dessus de ce budget, pour ne pas couper une réponse encore en cours.
-async function melChatFetch(payload, { firstByteMs = 90000, idleMs = 105000, signal = null, onProgress = null } = {}) {
+// Le délai initial couvre le contexte et le premier texte. Seul un fragment
+// utile ou une étape PC confirmée réarme ensuite le délai d’inactivité.
+async function melChatFetch(payload, { firstByteMs = 120000, idleMs = 105000, signal = null, onProgress = null, view = null } = {}) {
   const startedAt = Date.now();
   const controller = new AbortController();
   const abortFromOwner = () => controller.abort();
@@ -48,7 +47,10 @@ async function melChatFetch(payload, { firstByteMs = 90000, idleMs = 105000, sig
       let data;
       try { data = raw ? JSON.parse(raw) : {}; } catch { throw Error('Réponse serveur invalide'); }
       if (!response.ok) throw Error(typeof apiErrorMessage === 'function' ? apiErrorMessage(data, response.status) : 'HTTP ' + response.status);
-      if (data && typeof data === 'object') data.elapsed_ms = Date.now() - startedAt;
+      if (data && typeof data === 'object') {
+        data.elapsed_ms = Date.now() - startedAt;
+        data.streamed = false;
+      }
       return data;
     } catch (error) {
       throw error?.name === 'AbortError' ? Error('Réponse serveur trop lente') : error;
@@ -58,17 +60,19 @@ async function melChatFetch(payload, { firstByteMs = 90000, idleMs = 105000, sig
     }
   }
 
-  const status = document.getElementById('chatStatus');
-  const log = document.getElementById('chatlog');
-  addMsg('mel', '');
-  const bubble = log ? log.lastElementChild : null;
+  const status = view?.status || document.getElementById('chatStatus');
+  const log = view?.log || document.getElementById('chatlog');
+  // Normal keeps the author label. Professor owns its whole bubble.
+  if (!view) addMsg('mel', '');
+  const bubble = view ? view.createBubble() : log?.lastElementChild;
+  const host = view ? bubble.lastElementChild : bubble;
   if (bubble) bubble.classList.add('streaming');
   // Live agent steps and proof image live in their own boxes; text goes in textBox.
   let stepsBox = null;
   const textBox = document.createElement('div');
-  if (bubble) { bubble.textContent = ''; bubble.appendChild(textBox); }
+  if (host) { host.replaceChildren(textBox); }
   const ensureSteps = () => {
-    if (!stepsBox && bubble) { stepsBox = document.createElement('div'); stepsBox.className = 'mel-agent-steps'; bubble.insertBefore(stepsBox, textBox); }
+    if (!stepsBox && bubble) { stepsBox = document.createElement('div'); stepsBox.className = 'mel-agent-steps'; host.insertBefore(stepsBox, textBox); }
     return stepsBox;
   };
   // Live panel: what MEL is doing right now (steps and tools), like an agent's progress view.
@@ -94,15 +98,17 @@ async function melChatFetch(payload, { firstByteMs = 90000, idleMs = 105000, sig
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
+  let terminal = false;
   try {
     for (;;) {
       const { value, done } = await reader.read();
-      if (!done) bump();
+      // Network traffic and heartbeat events are not answer progress.
       buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
       if (done && buffer.trim()) buffer += '\n';
       const parsed = melParseNdjsonLines(buffer);
       buffer = parsed.rest;
       for (const event of parsed.events) {
+        if (!event || typeof event !== 'object') continue;
         if (event.type === 'progress') {
           progress.set(String(event.id || progress.size), { label: String(event.label || ''), status: String(event.status || 'running'), detail: String(event.detail || ''), ms: Number(event.ms) || 0, kind: String(event.kind || 'step'), tool: event.tool ? String(event.tool) : '' });
           renderLive();
@@ -114,6 +120,7 @@ async function melChatFetch(payload, { firstByteMs = 90000, idleMs = 105000, sig
         else if (event.type === 'start') { if (status) status.textContent = 'MEL écrit…'; try{if(typeof onProgress==='function')onProgress({id:'response-start',label:'Réponse démarrée par MEL',status:'running',source:'server'})}catch{} }
         else if (event.type === 'step') {
           try{if(typeof onProgress==='function')onProgress({id:'pc-step-'+String(event.n||''),label:'PC : '+String(event.text||'étape confirmée').slice(0,115),status:'done',source:'server'})}catch{}
+          if (event.text) bump();
           const box = ensureSteps();
           if (box) { const line = document.createElement('div'); line.textContent = String(event.text || ''); box.appendChild(line); }
           if (status) status.textContent = 'MEL agit sur ton PC… étape ' + String(event.n || '');
@@ -129,31 +136,59 @@ async function melChatFetch(payload, { firstByteMs = 90000, idleMs = 105000, sig
             bubble.appendChild(img);
           }
         } else if (event.type === 'delta') {
-          text += String(event.text || '');
+          if (typeof event.text !== 'string') continue;
+          if (event.text.trim()) bump();
+          text += event.text;
           textBox.textContent = text;
           if (log) log.scrollTop = log.scrollHeight;
-        } else if (event.type === 'done') meta = event;
-        else if (event.type === 'error'){ failure = event; try{if(typeof onProgress==='function')onProgress({id:'server-error',label:'Erreur du serveur : '+String(event.code||'UNKNOWN').slice(0,70),status:'failed',source:'server'})}catch{} }
+        } else if (event.type === 'done') {
+          meta = event;
+          if (!text.trim() && typeof meta.result?.text === 'string') {
+            text = meta.result.text;
+            textBox.textContent = text;
+          }
+          if (!text.trim() && !meta.proof_url && !meta.steps && !meta.result?.media?.length)
+            failure = { code:'STREAM_EMPTY_RESPONSE' };
+          terminal = true;
+          break;
+        }
+        else if (event.type === 'error'){ terminal = true; failure = event; try{if(typeof onProgress==='function')onProgress({id:'server-error',label:'Erreur du serveur : '+String(event.code||'UNKNOWN').slice(0,70),status:'failed',source:'server'})}catch{} break; }
       }
-      if (done) break;
+      if (terminal) break;
+      if (done) { failure = { code:'STREAM_INTERRUPTED' }; break; }
     }
   } catch (error) {
-    failure = { code: error?.name === 'AbortError' ? (signal?.aborted ? 'Interrompu par le propriétaire' : 'Réponse interrompue (aucun texte reçu)') : String(error?.message || error) };
+    failure = { code: error?.name === 'AbortError' ? (signal?.aborted ? 'Interrompu par le propriétaire' : (text.trim() ? 'Délai dépassé pendant la réponse' : 'Réponse interrompue (aucun texte reçu)')) : String(error?.message || error) };
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', abortFromOwner);
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
     if (bubble) bubble.classList.remove('streaming');
   }
   if (liveBox) liveBox.remove();
-  if (text && typeof melRenderRichText === 'function') { textBox.textContent = ''; melRenderRichText(textBox, text, meta.result || {}); }
-  if (failure && !text) {
+  if ((text || meta.result?.media?.length) && typeof melRenderRichText === 'function') { textBox.textContent = ''; melRenderRichText(textBox, text, meta.result || {}); }
+  if (failure && !text.trim()) {
     if (bubble) bubble.remove();
-    throw Error(String(failure.code || 'STREAM_FAILED'));
+    const code = String(failure.code || 'STREAM_FAILED');
+    const messages = {
+      STREAM_INTERRUPTED:'La connexion a été interrompue avant la réponse.',
+      STREAM_EMPTY_RESPONSE:'Le modèle a terminé sans fournir de texte.',
+      LOCAL_MODEL_TIMEOUT:'Le modèle du PC n’a pas terminé dans le délai prévu.',
+      LOCAL_QUEUE_TIMEOUT:'Le Companion n’a pas pris la demande à temps.',
+      LOCAL_PROMPT_TOO_LARGE:'La demande complète dépasse la capacité de lecture du modèle local.',
+      LOCAL_WINDOW_TOO_SHORT:'Le temps restant ne permet plus de lancer le modèle local.',
+      STREAM_IDLE_TIMEOUT:'Réponse interrompue avant sa validation. Aucun résultat complet n’a été reçu.',
+      STREAM_START_TIMEOUT:'Aucun modèle n’a répondu à temps.',
+      CHAT_DEADLINE_EXCEEDED:'Le délai de réponse de MEL est dépassé.',
+      WORKERS_AI_DAILY_NEURON_BUDGET_EXHAUSTED:'Le quota IA du jour estimé par MEL est épuisé.',
+    };
+    throw Error(Object.hasOwn(messages, code) ? messages[code] + ' (' + code + ')' : code);
   }
   if (failure && bubble) {
     const note = document.createElement('div');
     note.className = 'muted';
-    note.textContent = 'Réponse interrompue : ' + String(failure.code || 'STREAM_FAILED') + (meta.archived ? '' : ' · partie reçue conservée');
+    note.textContent = 'Réponse interrompue : ' + String(failure.code || 'STREAM_FAILED') + (meta.archived ? '' : ' · partie reçue affichée');
     bubble.appendChild(note);
   }
   const result = meta.result && typeof meta.result === 'object' ? meta.result : {};
