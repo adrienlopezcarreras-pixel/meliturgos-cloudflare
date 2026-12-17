@@ -231,6 +231,7 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 - `claude-reasoning-model-token-budget-20261025` — un modèle à raisonnement a besoin d'un budget de tokens qui couvre le raisonnement, sinon la réponse est vide.
 - `codex-fence-checkpoint-on-takeover-20261217` — lier les écritures de reprise au verrou actif et rejeter tout résultat tardif de l’ancienne tentative.
 - `claude-limited-budget-proof-runs-weekly-20261025` — une preuve de release qui consomme un quota limité tourne une fois par semaine.
+- `codex-repair-episode-after-confirmation-20261217` — distinguer la récidive du rejeu après une mesure complète et postérieure à la réparation.
 - `claude-clone-test-sees-committed-files-20261025` — un test fondé sur un clone ne voit que les fichiers commités.
 - `codex-local-memory-through-serialized-turn-20261217` — vérifier le rappel après sérialisation locale et rendre les écritures concurrentes de souvenirs idempotentes.
 - `claude-budget-meter-needs-every-model-rate-20261026` — un compteur de dépense estimé doit connaître le tarif réel de chaque modèle utilisé.

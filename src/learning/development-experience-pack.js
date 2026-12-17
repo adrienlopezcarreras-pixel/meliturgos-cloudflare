@@ -2002,6 +2002,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792944000000
   },
   {
+    "id": "codex-repair-episode-after-confirmation-20261217",
+    "source": "codex",
+    "domain": "audit",
+    "task": "Suivre une réparation entre plusieurs audits et après un redémarrage.",
+    "input": "Un défaut peut disparaître puis revenir alors que la file conserve encore les clés de sa première occurrence.",
+    "before": "Dédupliquer pour toujours sur le code du défaut ou compter une relecture du même reçu comme un nouvel essai.",
+    "after": "Conserver une clé stable durant chaque épisode. Changer cette clé après une mesure complète postérieure à la mission correspondante, puis contrôler l’identité et les dates du reçu avant de conclure.",
+    "rationale": "La déduplication doit protéger une mission en cours sans bloquer une récidive ni consommer artificiellement les tentatives restantes.",
+    "tests": [
+      "tests/outcome-loop.test.mjs",
+      "tests/gen2/self-audit-supervisor.test.mjs"
+    ],
+    "tags": [
+      "audit",
+      "recovery",
+      "idempotency",
+      "evidence"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797524554608
+  },
+  {
     "id": "claude-clone-test-sees-committed-files-20261025",
     "domain": "tests",
     "task": "Lancer un test qui clone le dépôt.",

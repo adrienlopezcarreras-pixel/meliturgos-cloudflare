@@ -1417,3 +1417,100 @@ test('delegated work lease observations persist independently without reassignin
   assert.deepEqual(store.state.coordination_observation,clear);
   assert.equal(admissions,0);
 });
+
+function weeklyRepairFixture(t) {
+  const key='MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS', previous=process.env[key];
+  process.env[key]='1';
+  t.after(()=>{if(previous===undefined)delete process.env[key];else process.env[key]=previous;});
+  const now=Date.UTC(2026,9,15,12);
+  const store=new MemoryStateStore();
+  const keys=[];
+  const anomaly={ok:false,findings:[{code:'CHAT_OFF_TOPIC_ANSWERS',detail:'domain anomaly'}],measurement_complete:true};
+  const healthy={ok:true,findings:[],measurement_complete:true};
+  const deps=baseDeps({
+    getAutonomyControl:async()=>({max_autonomy:true,paused:false}),
+    queueErrorRepairs:async()=>({ok:true,status:'ERROR_REPAIRS_QUEUED'}),
+    listDevJobs:async()=>[],probeCodeModels:async()=>[],runD1Retention:async()=>({ok:true}),
+    getDevJob:async id=>({id,status:'DONE_VERIFIED',updated_at:now+50}),
+    enqueueDevelopment:async({requestKey})=>{keys.push(requestKey);return {job_id:'repair-'+keys.length};},
+  });
+  const run=async (offset,result)=>{
+    deps.runDomainAudit=async()=>result;
+    return (await runMelSelfAuditSupervisor({}, {bus:fakeBus(),stateStore:store,
+      forceLevel:'WEEKLY',maxLevel:'WEEKLY',deps,now:now+offset})).report;
+  };
+  return {deps,keys,store,now,run,anomaly,healthy};
+}
+
+test('recurring weekly defect gets a new identity after resolution, even after history rotation and a restart', async t=>{
+  const {keys,store,run,anomaly,healthy}=weeklyRepairFixture(t);
+  await run(0,anomaly);
+  assert.equal(keys.length,1);
+  const resolved=await run(100,healthy);
+  assert.equal(resolved.outcome_loop.resolved.find(r=>r.code==='CHAT_OFF_TOPIC_ANSWERS').job_id,'repair-1');
+  store.state=JSON.parse(JSON.stringify({...store.state,resolved_findings:[]}));
+  await run(200,anomaly);
+  assert.equal(keys.length,2);
+  assert.notEqual(keys[0],keys[1]);
+  await run(300,anomaly);
+  assert.equal(keys.length,2);
+  assert.equal(store.state.outcome_repairs.CHAT_OFF_TOPIC_ANSWERS.job_id,'repair-2');
+});
+
+test('missing, malformed or contradictory measurements do not clear a weekly repair',async t=>{
+  const {store,run,anomaly,healthy}=weeklyRepairFixture(t);
+  await run(0,anomaly);
+  for(const [index,result] of [
+    {ok:false,findings:[]}, {...healthy,unmeasured_sources:['chat']}, {...healthy,findings:anomaly.findings},
+    {...healthy,findings:[null]}, {...healthy,measurement_complete:'false'}, {findings:[]},
+  ].entries()){
+    const report=await run(200+index,result);
+    assert.deepEqual(report.outcome_loop.resolved,[]);
+    assert.equal(store.state.outcome_repairs.CHAT_OFF_TOPIC_ANSWERS.job_id,'repair-1');
+  }
+  const done=await run(300,healthy);
+  assert.equal(done.outcome_loop.resolved[0].job_id,'repair-1');
+});
+
+test('a foreign or pre-admission receipt cannot complete a repair or consume a retry',async t=>{
+  const {deps,keys,store,now,run,anomaly,healthy}=weeklyRepairFixture(t);
+  await run(0,anomaly);
+  deps.getDevJob=async()=>({id:'another-job',status:'DONE',updated_at:now+30});
+  const foreign=await run(100,healthy);
+  assert.deepEqual(foreign.outcome_loop.resolved,[]);
+  assert.equal(foreign.outcome_loop.deferred[0].status,'REPAIR_JOB_ID_MISMATCH');
+  deps.getDevJob=async id=>({id,status:'DONE',updated_at:now-1});
+  const stale=await run(7*86400000,anomaly);
+  assert.equal(stale.outcome_loop.deferred[0].status,'REPAIR_COMPLETION_BEFORE_ADMISSION');
+  assert.equal(keys.length,1);
+  deps.getDevJob=async id=>({id,status:'DONE',updated_at:now+50});
+  deps.enqueueDevelopment=async()=>({created:false,job_id:'repair-1'});
+  const replay=await run(8*86400000,anomaly);
+  assert.equal(replay.repair.queued,false);
+  assert.equal(store.state.outcome_repairs.CHAT_OFF_TOPIC_ANSWERS.attempts,1);
+  assert.equal(store.state.repair_fingerprints.length,1);
+  deps.enqueueDevelopment=async()=>({ok:false,job_id:'not-admitted'});
+  assert.equal((await run(9*86400000,anomaly)).repair.queued,false);
+  deps.enqueueDevelopment=async()=>({ok:true,job_id:'repair-2'});
+  assert.equal((await run(10*86400000,anomaly)).repair.queued,true);
+  assert.equal(store.state.outcome_repairs.CHAT_OFF_TOPIC_ANSWERS.attempts,2);
+});
+
+test('125 weekly recurrences survive two bounded histories, duplicate observations and serialized restarts',async t=>{
+  const {keys,deps,store,now,run,anomaly,healthy}=weeklyRepairFixture(t);
+  for (let i=0; i<125; i++) {
+    const start=i*7*86400000;
+    await run(start,anomaly);
+    deps.getDevJob=async id=>({id,status:'DONE_VERIFIED',updated_at:now+start+1});
+    await run(start+2,anomaly);
+    assert.equal(keys.length,i+1);
+    assert.equal(store.state.outcome_repairs.CHAT_OFF_TOPIC_ANSWERS.attempts,1);
+    assert.equal((await run(start+3,healthy)).outcome_loop.resolved.length,1);
+    store.state=JSON.parse(JSON.stringify(store.state));
+  }
+  assert.equal(new Set(keys).size,125);
+  assert.equal(store.state.repair_fingerprints.length,100);
+  assert.equal(store.state.resolved_findings.length,50);
+  assert.deepEqual(Object.keys(store.state.weekly_repair_episodes),['CHAT_OFF_TOPIC_ANSWERS']);
+  assert.deepEqual(store.state.outcome_repairs,{});
+});
