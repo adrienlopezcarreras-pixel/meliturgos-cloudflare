@@ -600,6 +600,17 @@ export function reconcileEcosystemDiscoveryHandoffs(ledger = {}, jobs = [], now 
   const items = (Array.isArray(ledger?.items) ? ledger.items : []).map(item => {
     const jobId = String(item?.handoff?.job_id || '');
     if (!jobId) {
+      // Older watch calls lost the receipt when the scheduler-only guard
+      // refused inline preflight. Preserve the refusal and the fingerprint.
+      // A later watch uses the same deterministic key and createIfAbsent.
+      const h = item.handoff;
+      if (h?.status === 'FAILED' && h.code === 'MAX2_LOCAL_PRETEACHER_REQUIRED'
+          && h.closed !== true && h.retryable !== true && !h.teacher_request_id
+          && !h.terminal_reason && typeof item.fingerprint === 'string' && item.fingerprint.trim()) {
+        changed = true;
+        return { ...item, handoff: { ...h, retryable: true,
+          terminal_reason: 'MAX2_LOCAL_ADMISSION_PENDING', reconciled_at: now } };
+      }
       if (retryableAdmissionConflict(item.handoff) && item.handoff.retryable !== true) {
         changed = true;
         return { ...item, handoff: { ...item.handoff, retryable: true,
