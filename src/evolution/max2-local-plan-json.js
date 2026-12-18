@@ -91,8 +91,40 @@ export function createMax2BoundedImplementSchema(){
  for(const key of schema.required){if(!['DECISION','FICHIERS','LIVE_CHECKS'].includes(key))schema.properties[key].maxLength=48;}
  return schema;
 }
+// New requests explicitly bind this constraint. A previously reviewed V6
+// request without the marker must retain its exact messages and digest.
+export function isBoundedIncidentPlan(job){
+ const spec=job?.result_json?.teacher_bridge?.request?.spec,ctx=job?.optional_context;
+ return spec?.local_incident_plan==='implement-v1'&&spec.local_planning_prompt_version===6&&
+  spec.local_coder_prompt_version===2&&spec.local_focus?.ranges?.length===2&&
+  spec.roadmap_id===null&&job?.requested_by==='mel-autonomy'&&ctx?.source==='error-ledger'&&
+  ctx.roadmap_id===null&&ctx.candidate_branch_only===true&&ctx.zero_added_cost===true&&
+  /^error-ledger-[a-f0-9]{32}$/.test(job.id);
+}
+
+export function incidentPlanInstruction(){
+ return 'Return JSON only. Plan the repair, never execute it. DECISION=IMPLEMENT. LIVE_CHECKS must be the empty string. '+
+  'FICHIERS must copy the exact first source path. In each remaining field use 2 to 4 words, at most 48 characters. '+
+  'CHANGEMENTS must fix a specific cause. TESTS must name a new input and expected result. Keep existing tests. '+
+  'No invented evidence. Required keys in order: '+fields.join(', ')+'.';
+}
+
+// Classify only after normal validation has failed. The original output
+// stays in its receipt. No exception text or model data enters the UI.
+export function incidentPlanIssue(raw,files){
+ let plan;
+ try{plan=JSON.parse(raw.trim().replace(/^`{3}json\s*([\s\S]*?)\s*`{3}$/i,'$1'));}
+ catch{return 'MAX2_INCIDENT_PLAN_FORMAT';}
+ if(!plan||typeof plan!=='object'||Object.keys(plan).length!==fields.length||
+  fields.some(k=>typeof plan[k]!=='string'))return 'MAX2_INCIDENT_PLAN_FORMAT';
+ if(plan.FICHIERS!==files[0]?.path)return 'MAX2_INCIDENT_PLAN_PATH';
+ if(plan.DECISION!=='IMPLEMENT'||plan.LIVE_CHECKS!=='')return 'MAX2_INCIDENT_PLAN_DECISION';
+ return 'MAX2_INCIDENT_PLAN_CONTENT';
+}
+
 // Derive the mode from trusted job state, never from model-generated text.
 export function max2PlanningSchemaMode(job,version){
+ if(version===6&&isBoundedIncidentPlan(job))return 'implement-v1';
  if(version===7)return 'implement-v1';
  if(version!==5)return undefined;
  return job?.result_json?.verify_existing_rejection?.repair_required===true||job?.result_json?.max2_repair_revision ? 'implement-v1' : undefined;

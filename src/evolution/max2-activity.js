@@ -9,6 +9,11 @@ import {readMax2OwnerCutover} from './max2-owner-cutover.js';
 import {readMax2LocalAdmission} from './max2-local-only-policy.js';
 
 const diagnostics=new Map([
+ ['MAX2_INCIDENT_PLAN_FORMAT',max2Decision('MAX2_INCIDENT_PLAN_FORMAT').message],
+ ['MAX2_INCIDENT_PLAN_PATH',max2Decision('MAX2_INCIDENT_PLAN_PATH').message],
+ ['MAX2_INCIDENT_PLAN_DECISION',max2Decision('MAX2_INCIDENT_PLAN_DECISION').message],
+ ['MAX2_INCIDENT_PLAN_CONTENT',max2Decision('MAX2_INCIDENT_PLAN_CONTENT').message],
+ ['MAX2_INCIDENT_PLAN_CONTEXT',max2Decision('MAX2_INCIDENT_PLAN_CONTEXT').message],
  ['MAX2_PLANNING_QUALITY_NOT_PROVEN','Aucun plan local ne satisfait les critères de la mission. Les réponses sont conservées pour vérification.'],
  ['MAX2_LOCAL_RECEIPT_SLOT_PENDING',max2Decision('MAX2_LOCAL_RECEIPT_SLOT_PENDING').message],
  ['MAX2_LOCAL_RECEIPT_SLOT_RECONCILED',max2Decision('MAX2_LOCAL_RECEIPT_SLOT_RECONCILED').message],

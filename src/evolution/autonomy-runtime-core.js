@@ -820,6 +820,9 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
        local_planning_prompt_version:!localFocus&&isMax2ProofPlan(current)?7:
         localFocus&&!current.result_json?.verify_existing_rejection?.repair_required&&!current.result_json?.max2_repair_revision?6:5} : {}),
       ...(localFocus ? {local_focus:localFocus,local_coder_prompt_version:2} : {}),
+      ...(productionLocalOnly&&localFocus&&current.optional_context?.source==='error-ledger'&&
+        !current.result_json?.verify_existing_rejection?.repair_required&&!current.result_json?.max2_repair_revision?
+        {local_incident_plan:'implement-v1'}:{}),
       ...(localFocus&&feedback ? {local_coder_feedback:feedback} : {}),
       next: productionLocalOnly ? 'Review only; implementation requires a separate exact owner cutover.' : 'ChatGPT Teacher reviews repository evidence and may implement the smallest tested candidate change.',
     },
