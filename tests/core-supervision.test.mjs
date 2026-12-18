@@ -352,3 +352,37 @@ test('refused Teacher receipt switches to a single investigation, then CORE obse
  assert.match(msg.text,/inspection/);
  assert.equal((await tick(now+130,'MAX2_RECEIPT_STEP_PERSISTED','different')).incident,undefined);
 });
+
+test('Professor asks for the next mission while MAX2 is stopped, including a misspelling. No model, skip or launch',async t=>{
+ const DB=await setup(t),at=Date.now()-15000;
+ const {D1DevJobRepository}=await import('../src/dev/d1-dev-job-repository.js');
+ const repo=new D1DevJobRepository(DB);
+ const metadata=JSON.stringify({paused:true,max_autonomy:false,source:'owner-ui',owner_stopped:true,
+  owner_control_version:at,reason:'owner-stop'});
+ await DB.prepare('INSERT INTO dev_bridge_state VALUES(?,?,?,?)').bind('mel-autonomy-control',at,'PAUSED',metadata).run();
+ const task=await repo.create({id:'paused-demo',requested_by:'mel-autonomy',goal:'PRIVATE_CONTENT',
+   optional_context:{roadmap_id:'ROADMAP-PROOF-GEN2-30'}});
+ await repo.update(task.id,{status:'TEACHER_APPROVED'},{expected:task});
+ const before=await repo.get(task.id);
+ let calls=0;
+ const env={DB,MELITURGOS_USER:'fixture',MELITURGOS_PASSWORD:'test-only',MEL_AUTONOMY_ENGINE:'MAX2_ONLY',
+  MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true',
+  AI:{async run(){calls++;throw Error('NO_INFERENCE')}}};
+ const chat=text=>new Request('https://mel.example/api/chat',{method:'POST',headers:{authorization:'Basic '+btoa('fixture:test-only'),'content-type':'application/json'},
+  body:JSON.stringify({text,stream:true,intent_context:{surface:'mel-full',role:'developer',requested_mode:'code'}})});
+ for(const text of ['passs à la suivante ?', 'passe à la mission suivante','Quelle est la prochaine tâche ?']){
+  const r=await worker.fetch(chat(text),env);
+  assert.match(r.headers.get('content-type'),/ndjson/);
+  const frames=(await r.text()).trim().split('\n').map(s=>JSON.parse(s));
+  const d={...frames.at(-1).result,text:frames.filter(f=>f.type==='delta').map(f=>f.text).join('')};
+  assert.equal(frames.at(-1).type,'done',JSON.stringify(frames).slice(-290));
+  assert.equal(r.status,200,JSON.stringify(d).slice(0,180));
+  assert.equal(d.tool_results?.[0]?.capability,'autonomy.status');
+  assert.match(d.text,/MAX2 est en pause/);assert.match(d.text,/GEN2-30/);
+  assert.match(d.text,/aucune mission/i);assert.doesNotMatch(d.text,/PRIVATE_CONTENT|je suis prête/i);
+ }
+ assert.deepEqual(await repo.get(task.id),before);
+ assert.equal((await DB.prepare("SELECT COUNT(*) n FROM dev_jobs").first()).n,1);
+ assert.equal((await DB.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first()).metadata_json,metadata);
+ assert.equal(calls,0);
+});

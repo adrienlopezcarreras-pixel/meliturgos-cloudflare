@@ -269,7 +269,7 @@ export const MAX_MODE_EXPLANATION = 'Le mode MAX, c’est mon auto-développemen
   + 'les garde-fous restent : tests obligatoires, pause du propriétaire respectée, aucun mouvement de fonds, secrets uniquement dans le coffre chiffré. '
   + 'Sans MAX, chaque changement attend la validation du propriétaire.';
 
-export function formatVerifiedAutonomyRuntimeResponse(result, { fallback = '', operation = 'tick', explainMax = false } = {}) {
+export function formatVerifiedAutonomyRuntimeResponse(result, { fallback = '', operation = 'tick', explainMax = false, nextMission = false } = {}) {
   if (!result || typeof result !== 'object') return String(fallback || '').trim();
 
   const status = String(result.status || result.readiness?.status || 'UNKNOWN').toUpperCase();
@@ -291,6 +291,24 @@ export function formatVerifiedAutonomyRuntimeResponse(result, { fallback = '', o
     : 'le contrôle d’autonomie n’est pas en pause';
   const lines = [];
 
+  if(operation==='status'&&nextMission){
+    const work=result.work;
+    const labels=Array.isArray(work?.pending_labels)?work.pending_labels.filter(row=>
+      /^(?:ROADMAP-PROOF-)?(?:GEN2|MEL)-[A-Z0-9-]{1,44}$/.test(row?.roadmap_id||'')).slice(0,3):[];
+    const answer=[control.paused===true?'MAX2 est en pause. Je n’ai lancé aucune mission.':
+      control.max_autonomy!==true?'MAX2 est désactivé. Je n’ai lancé aucune mission.':
+      work?.active_jobs?.length?'Une mission est en cours. Je n’ai ni interrompu son traitement ni sauté sa vérification.':
+      'Je n’ai lancé aucune mission en lisant la file.'];
+    if(!Number.isSafeInteger(work?.waiting))answer.push('La file est indisponible. Je ne peux pas confirmer la suite.');
+    else if(!work.waiting)answer.push('Aucune mission en attente.');
+    else{
+      answer.push(work.waiting===1?'Une mission en attente.':work.waiting+' missions en attente.');
+      if(labels.length)answer.push('Dans la file · '+labels.map(r=>r.roadmap_id+(r.reviewed?' (avis Teacher enregistré, à revérifier)':'')).join(', ')+'.');
+    }
+    if(control.paused===true&&control.owner_stopped===true)answer.push('L’arrêt du propriétaire reste actif. Le bouton « Lancer MAX2 » permet de demander la reprise.');
+    if(work?.max2?.local_ready===false)answer.push('La disponibilité du PC reste à confirmer.');
+    return answer.join(' ');
+  }
   if (operation==='status' && result.work?.max2) {
     const {max2,coordination,supervision,active_jobs:jobs,waiting}=result.work;
     const job=jobs?.length===1?jobs[0]:null;

@@ -3085,8 +3085,8 @@ document.addEventListener('visibilitychange',()=>{
   if(!document.hidden){if(typeof showCoreMessages==='function')showCoreMessages();loadAutonomy().catch(()=>{});}
 });
 setInterval(()=>{if(!document.hidden)loadAutonomy().catch(()=>{})},30000);
+qs('#chatlog')?.addEventListener('scroll',syncCoreJump,{passive:true});
 async function boot(){
-  qs('#chatlog')?.addEventListener('scroll',syncCoreJump,{passive:true});
   qs('#pcMode')?.addEventListener('click',()=>document.querySelector('.nav button[data-view="computer"]')?.click());
   refreshPcMode();
   qs('#codeMetric').textContent='MANUEL';

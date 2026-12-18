@@ -32,7 +32,7 @@ import { isMelWorkKickoff, startMelWorkKickoff } from '../work/mel-work-kickoff.
 import { isSubstantialMelTask, requiresOperationalMelWork, findMelWorkReference, launchSubstantialMelTask, getSubstantialMelStatus } from '../work/mel-general-kickoff.js';
 import { isMelWorkReadinessQuestion, suppliedProgrammingExample } from './chat-routing-context.js';
 export { isMelWorkReadinessQuestion };
-import { isMaxModeMention, directMelSupervisionRead } from '../evolution/chat-intent.js';
+import { isMaxModeMention, directMelSupervisionRead, asksNextMission } from '../evolution/chat-intent.js';
 import { enqueueOwnerDevelopmentRequest } from '../evolution/owner-development-queue.js';
 import { formatVerifiedSelfStateResponse, formatVerifiedCapabilityAuditResponse, formatCommunicationAuditResponse, formatVerifiedAutonomyActivityResponse, formatVerifiedDevBridgeStatusResponse, formatVerifiedAutonomyRuntimeResponse, MAX_MODE_EXPLANATION } from './response-grounding.js';
 import { buildResponseQualityInstruction, extractSubRequests, formatIntegerAnswer, requestedIntegerResult, finalizeEvidenceAlignedResponse, inferResponseMode, latestUserCorrection } from './response-quality.js';
@@ -2399,7 +2399,7 @@ export async function handleNativeChat(request, env, options = {}) {
   // question in the turn. Keep commands and simple status queries deterministic.
   const explanatoryAutonomyRead = autonomyRuntimeObservedRow?.capability === 'autonomy.status'
     && autonomyRuntimeObservedRow.status === 'SUCCEEDED'
-    && !directMelSupervisionRead(text)
+    && !directMelSupervisionRead(text)&&!asksNextMission(text,body.intent_context)
     && classifyTask(activeTaskText) !== 'conversation';
   const respondWithAutonomyEvidence = async ({ analysisUnavailable = false } = {}) => {
     const queued = autonomyRuntimeObservedRow.status === 'QUEUED';
@@ -2424,6 +2424,7 @@ export async function handleNativeChat(request, env, options = {}) {
       ? formatVerifiedAutonomyRuntimeResponse(runtimeResult, {
           operation: autonomyRuntimeObservedRow.capability === 'autonomy.status' ? 'status' : 'tick',
           explainMax: isMaxModeMention(text),
+          nextMission:asksNextMission(text,body.intent_context),
         })
       : autonomyRuntimeObservedRow.error === 'AUTONOMY_BACKGROUND_UNAVAILABLE'
       ? 'Je n’ai lancé aucun cycle. L’exécution en arrière-plan est indisponible pour cette demande.'

@@ -40,6 +40,15 @@ function normalizedControlText(text) {
     .toLowerCase().trim().replace(/\s+/g,' ');
 }
 
+// An elliptical request in the developer chat reads the queue. It is
+// never permission to cancel, skip a receipt, resume after STOP or launch.
+export function asksNextMission(text,context){
+ const v=normalizedControlText(text).replace(/^(?:mel|stp)[ ,]+/,'').replace(/[\s?!\.]+$/,'');
+ if(/^(?:(?:quelle est |montre[- ]moi )?la (?:prochaine (?:mission|tache)|(?:mission|tache) suivante)|pas{1,3}e? a la (?:mission|tache) suivante)(?: de max2?)?$/.test(v))return true;
+ return context?.surface==='mel-full'&&(context.role==='developer'||context.requested_mode==='code')&&
+   /^(?:pas{1,3}e? a la suivante|la suivante|poursuis avec la suivante)$/.test(v);
+}
+
 // Only direct observations short-circuit conversation. A compound explanation
 // or a development request keeps its ordinary answer path.
 export function directMelSupervisionRead(text) {
@@ -282,7 +291,7 @@ export async function injectEvolutionPreflightCapability(request, env = {}) {
     || knowledgeFirst.input?.save_file === true
     || knowledgeFirst.input?.remember === true
   );
-  if (directMelSupervisionRead(text)) {
+  if (directMelSupervisionRead(text)||asksNextMission(text,body.intent_context)) {
     routeDeterministic(body, {id:'autonomy.status',input:{}}, 'AUTONOMY_CONTROL');
   } else if (selfStateFirst) {
     routeDeterministic(body, selfStateFirst, 'SELF_STATE');

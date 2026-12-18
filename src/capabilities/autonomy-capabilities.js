@@ -43,6 +43,9 @@ export function registerAutonomyCapabilities(bus, env = {}) {
     const work = activity ? {
       supervision:activity.supervision || null,
       waiting:activity.counts?.waiting ?? null,
+      pending_labels:activity.jobs.filter(job=>job.queue_state==='WAITING'&&job.requested_by==='mel-autonomy'&&
+        /^(?:ROADMAP-PROOF-)?(?:GEN2|MEL)-[A-Z0-9-]{1,44}$/.test(job.roadmap_id||'')).slice(0,3)
+        .map(job=>({roadmap_id:job.roadmap_id,reviewed:job.status==='TEACHER_APPROVED'})),
       coordination:activity.coordination || null,
       ...(activity.max2 ? { access:max2Access(env,control),council:await readCouncilStatus(env),max2: activity.max2, execution_policy: activity.execution_policy } : {}),
       watchdog: activity.watchdog ? {

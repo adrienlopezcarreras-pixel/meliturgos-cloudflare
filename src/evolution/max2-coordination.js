@@ -164,6 +164,11 @@ export function coreMessages({control,access,council,watchdog,active,jobs=[],sup
   const messages=[];
   const decision=currentMax2Decision(active,control,watchdog,now);
   const lesson=activeLesson(active);
+  if(control?.paused===true&&control.owner_stopped===true&&control.reason==='owner-stop'&&
+      Number.isSafeInteger(control.owner_control_version)&&control.owner_control_version>0&&control.owner_control_version<=now){
+    messages.push({at:control.owner_control_version,key:'owner-stop-'+control.owner_control_version,
+      title:'MAX2 en pause',text:'L’arrêt du propriétaire est actif. Je continue de surveiller les incidents. Je conserve les missions et je ne lance aucune commande de développement.'});
+  }
   const incident=watchdog?.incident;
   const observed=incident?.at;
   const outcomes={
@@ -230,7 +235,7 @@ export function coreMessages({control,access,council,watchdog,active,jobs=[],sup
       text:'Le cycle a signalé un échec. Je propose de contrôler le prochain résultat et de traiter la cause dans la file de correction.'});
     const tools=cycle.tools;
     if(tools?.failed)messages.push({key:'tools-'+tools.affected.join('-')+'-'+Math.floor(cycle.at/3600000),at:cycle.at,title:'Échec d’outil',
-      text:tools.failed+' appels en échec'+(tools.affected.length?' dans '+tools.affected.join(', '):'')+'. Je propose de vérifier les reçus avant tout nouvel envoi.'});
+      text:tools.failed+(tools.failed===1?' appel en échec':' appels en échec')+(tools.affected.length?' dans '+tools.affected.join(', '):'')+'. Je propose de vérifier les reçus avant tout nouvel envoi.'});
   }
   return messages.slice(0,6);
 }
