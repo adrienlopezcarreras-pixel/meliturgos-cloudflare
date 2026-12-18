@@ -104,8 +104,10 @@ export function hasResumedMax2TeacherSlot(job){
 export function hasRetainedIncidentSlot(job){
  const j=job?.result_json,prior=j?.max2_local_planning_archive;
  return job?.status==='TEACHER_APPROVED'&&j?.autonomy_queue_pass==null&&isBoundedIncidentPlan(job)&&
-  Array.isArray(prior)&&prior.length===1&&prior[0]?.schema==='mel.max2.completed-planning-archive/v1'&&
-  prior[0].jobId===job.id;
+  Array.isArray(prior)&&(prior.length===1||prior.length===2)&&
+  prior[0]?.schema==='mel.max2.completed-planning-archive/v1'&&
+  (prior.length===1||prior[1]?.schema==='mel.max2.unsubmitted-planning-archive/v1')&&
+  prior.every(a=>a.jobId===job.id);
 }
 // A signed checkpoint may precede beforeDispatch. Neither STARTED nor
 // the absence of a receipt proves execution. Recheck the slot and D1 below
@@ -135,9 +137,14 @@ function retirablePlanShape(job,completed,unsubmitted=false){
   if(version===6&&(!paired||j.verify_existing_rejection?.repair_required))return false;
  }
  const prior=j?.max2_local_planning_archive??[];
- if(!j||!Array.isArray(prior)||prior.length>1||
-    (prior.length===1&&(!(completed&&hasResumedMax2TeacherSlot(job)||unsubmitted&&hasRetainedIncidentSlot(job))||
-      !['mel.max2.completed-planning-archive/v1','mel.max2.failed-planning-archive/v1','mel.max2.unsubmitted-planning-archive/v1'].includes(prior[0]?.schema)||prior[0].jobId!==job.id))||
+ const retained=hasRetainedIncidentSlot(job);
+ // At most one extra completed incident pair after an archived, never
+ // submitted transport replacement. Other missions retain their old budget.
+ const priorAllowed=Array.isArray(prior)&&(prior.length===0||
+   (prior.length===1&&(completed&&hasResumedMax2TeacherSlot(job)||unsubmitted&&retained))||
+   (prior.length===2&&completed&&retained));
+ if(!j||!priorAllowed||
+    prior.some(a=>!['mel.max2.completed-planning-archive/v1','mel.max2.failed-planning-archive/v1','mel.max2.unsubmitted-planning-archive/v1'].includes(a?.schema)||a.jobId!==job.id)||
     !d||d.status!==(completed?'COMPLETED':'RUNNING')||d.job_id!==job.id||d.candidate_branch!=='candidate/mel-clean-autonomy'||
     d.candidate_sha!==b?.request?.target_sha||d.max2_execution_policy!=='LOCAL_ONLY'||
     d.max2_authority?.schema!=='mel.max2.dag-authority/v1'||d.max2_authority?.executionPolicy!=='LOCAL_ONLY'||
@@ -247,3 +254,4 @@ export async function inspectMax2PreTeacherAdmission({
       inferenceAllowed: false, developmentAllowed: false, releaseAuthorized: false };
   } catch { return wait('MAX2_PRETEACHER_AUTHORITY_UNAVAILABLE'); }
 }
+

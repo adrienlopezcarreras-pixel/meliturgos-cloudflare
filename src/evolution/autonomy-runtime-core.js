@@ -824,7 +824,9 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
        local_planning_prompt_version:proofPlan?7:
         localFocus&&!current.result_json?.verify_existing_rejection?.repair_required&&!current.result_json?.max2_repair_revision?6:5} : {}),
       ...(localFocus ? {local_focus:localFocus,local_coder_prompt_version:2} : {}),
-      ...(incidentPlan?{local_incident_plan:transport}:{}),
+      ...(incidentPlan?{local_incident_plan:transport,
+       ...(current.result_json?.max2_local_planning_archive?.some(a=>a.schema==='mel.max2.completed-planning-archive/v1')?
+        {local_incident_lesson:'cause-change-regression-v1'}:{})}:{}),
       ...(proofPlan&&transport==='bounded-text-v1'?{local_proof_transport:transport}:{}),
       ...(localFocus&&feedback ? {local_coder_feedback:feedback} : {}),
       next: productionLocalOnly ? 'Review only; implementation requires a separate exact owner cutover.' : 'ChatGPT Teacher reviews repository evidence and may implement the smallest tested candidate change.',
@@ -1825,3 +1827,4 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
 }
 
 export { requeueStaleTeacherApproval };
+
