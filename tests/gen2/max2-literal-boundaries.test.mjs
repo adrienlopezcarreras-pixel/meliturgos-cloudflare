@@ -38,6 +38,7 @@ test('a reviewed division with partial units needs a nonmultiple to exercise rou
   for(const feedback of [undefined,'REGRESSION']){
    const text=prompt([...row.slice(0,4),goal],{feedback});
    assert.match(text,/Math\.ceil/);
+   assert.match(text,/whole number of units/);
    assert.match(text,/valueOfCase\(1\)/);
    assert.doesNotMatch(text,/Math\.floor|assert\.equal\(valueOfCase\(1\)/);
    assert.deepEqual(JSON.parse(text.split('\n').at(-1)),{find:'return n / 7;',replace:'...',add:'...'});
