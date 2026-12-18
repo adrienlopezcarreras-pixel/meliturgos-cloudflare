@@ -2442,7 +2442,7 @@ export async function handleNativeChat(request, env, options = {}) {
         : 'Le cycle d’autonomie n’a pas pu s’exécuter : ')
         + String(autonomyRuntimeObservedRow.error || 'AUTONOMY_RUNTIME_FAILED').slice(0, 180) + '.';
     if (autonomyRuntimeObservedRow.capability==='autonomy.status'&&isMelOperationalIdentityQuestion(text))
-      responseText = MEL_OPERATIONAL_IDENTITY+'\\n\\n'+responseText;
+      responseText = MEL_OPERATIONAL_IDENTITY+'\n\n'+responseText;
     if (analysisUnavailable) responseText = 'Je n’ai pas pu produire l’explication avec le modèle pour ce tour. Voici uniquement l’état effectivement lu, sans lancer de cycle.\n\n' + responseText;
     let archiveSaved = false;
     if (service) {
