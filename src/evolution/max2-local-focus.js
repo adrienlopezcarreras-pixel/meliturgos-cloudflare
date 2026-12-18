@@ -49,11 +49,21 @@ export function localEditPrompt(goal,plan,visible,feedback,planningVersion){
  if((feedback==='API'||boundary)&&plan){
   const target=reviewedReturn(visible,plan,boundary);
   if(target&&(feedback==='API'||target.allSeconds)){
+   // A rejected API change may have dropped the return statement.
+   // Use only a fresh hint for the same inspected return and generic plan.
+   const hint=feedback==='API'&&boundary&&!target.input?suggestRegressionInput(visible,plan,boundary):null;
+   const retry=hint&&hint.find===target.find?
+    (hint.tip?hint.tip+' ':'')+'Keep the return keyword in replace. Add one assert.equal testing '+hint.input+'. ':'';
    const guide=target.allSeconds?'All seconds must work. Remove only the restriction on seconds. Preserve minutes and hours. ':'';
-   const prompt=prefix+guide+(target.input?
+   const format='JSON only. Keep function signatures unchanged. Complete this exact replacement. Use DIFFERENT arguments in add. Never repeat original test inputs.\n';
+   if(retry){
+    const guided=prefix+guide+retry+format+JSON.stringify({find:target.find,replace:'return ...;',add:'...'});
+    if(new TextEncoder().encode(guided).length<=1900)return guided;
+   }
+   const instructionForReturn=target.input?
     'Keep the public API. JSON only. Keys: find, replace, add. Remove the bug in: '+target.find+'\nUse this assertion for add: '+target.input:
-    'JSON only. Keep function signatures unchanged. Complete this exact replacement. Use DIFFERENT arguments in add. Never repeat original test inputs.\n'+
-     JSON.stringify({find:target.find,replace:'...',add:'...'}));
+    format+JSON.stringify({find:target.find,replace:'...',add:'...'});
+   const prompt=prefix+guide+instructionForReturn;
    if(new TextEncoder().encode(prompt).length<=1900)return prompt;
   }
  }

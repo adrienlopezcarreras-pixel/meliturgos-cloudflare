@@ -74,3 +74,46 @@ test('the assertion must observe a value, independently of messages and formatti
   assert.equal(r.changes[1].content,'assert.equal(add(0,0),0);\n'+add);
  }
 });
+
+test('the paired coder keeps the returned value in the public function, not just a nested scope',async()=>{
+ for(const replace of ['a+b;', 'return;', 'return\n(a+b);', '/* return a+b */ a+b;', 'void (a+b);',
+  'function inner(){return a+b;} inner();', 'const cb=()=>{return a+b;}; cb();',
+  'class Sum{value(){return a+b;}} new Sum().value();', 'if(a) return; b++;']){
+  await assert.rejects(check({replace}),e=>e.code==='MENTOR_EXPORT_CONTRACT_REMOVED'&&coderIssueForError(e)==='API',replace);
+ }
+ const grouped='export function count(n){return n / 5;}';
+ await assert.rejects(check({find:'return n / 5;',replace:'Math.floor(n / 5);',
+  add:'assert.equal(count(1),0);'},review(grouped)),{code:'MENTOR_EXPORT_CONTRACT_REMOVED'});
+ for(const replace of ['return a+b;', 'if(a)return a+b; return b;', 'try {return a+b;} catch(e){throw e;}',
+  'switch(a){default:return a+b;}', 'for(;;){return a+b;}', 'const cb=()=>a+b; return cb();']){
+  assert.equal((await check({replace})).changes[0].content,source.replace(valid.find,replace));
+ }
+});
+
+test('value checks cover public aliases, arrows, async functions and class members without requiring void functions to return',()=>{
+ const paired={localImplementation:true};
+ const guard=(before,after)=>assertMentorCodeContract('src/fixture.js',before,after,paired);
+ for(const code of ['const f=()=>3; export {f as add};','export default async function(){return 3;}',
+  'export const add=function(){return 3;};','export class A {get total(){return 3;}}','export class A {static sum=()=>3;}']){
+  const after=code.replace('=>3','=>{3;}').replace('return 3;','3;');
+  assert.throws(()=>guard(code,after),{code:code.includes('class A')?'MENTOR_CLASS_CONTRACT_REMOVED':'MENTOR_EXPORT_CONTRACT_REMOVED'});
+  assert.doesNotThrow(()=>guard(code,code.replace('=>3','=>{return 4;}').replace('return 3;','return 4;')));
+ }
+ assert.doesNotThrow(()=>guard('export function log(x){if(!x)return; logLine(x);}','export function log(x){print(x);}'));
+ assert.doesNotThrow(()=>guard('export function* values(){yield 1;}','export function* values(){yield 2;}'));
+ assert.doesNotThrow(()=>assertMentorCodeContract('src/fixture.js',source,source.replace('return ','')));
+});
+
+test('API retries preserve the return and can reuse a reviewed boundary without quoting the rejected code',()=>{
+ const files=[{path:'src/fixture.js',content:'export function count(n){return n / 60;}'},
+  {path:'tests/fixture.test.mjs',content:'assert.equal(count(120),2);'}];
+ const {prompt}=createMax2LocalMentorRequest({
+  goal:'Compter les minutes complètes.',approvedPlan:'TESTS: cas limite',feedback:'API',promptVersion:2,planningVersion:6,
+  inspectedFiles:files,allowedPaths:files.map(f=>f.path),visibleFiles:files.map(f=>({...f,startLine:1,endLine:1}))
+ });
+ assert.match(prompt,/keep the return/i);
+ assert.deepEqual(JSON.parse(prompt.split('\n').at(-1)),{find:'return n / 60;',replace:'return ...;',add:'...'});
+ assert.match(prompt,/count\(1\)/);
+ assert.doesNotMatch(prompt,/assert\.equal\(count\(1\)/);
+ assert.ok(Buffer.byteLength(prompt)<=1900);
+});
