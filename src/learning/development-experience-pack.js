@@ -650,6 +650,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1797531850637
   },
   {
+    "source": "codex",
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797569639522,
+    "tests": [
+      "tests/work-persistent-capabilities.test.mjs",
+      "tests/professor-live-activity.test.mjs"
+    ],
+    "tags": [
+      "work",
+      "pagination",
+      "checkpoint",
+      "api"
+    ],
+    "id": "codex-work-page-signed-drafts-20261218",
+    "domain": "coding",
+    "task": "Afficher les livrables d’une mission WORK avec des pages bornées.",
+    "input": "Les artefacts enregistrés comprennent aussi des éléments internes. Une limite générique appliquée avant le filtre masquait la fin des livrables.",
+    "before": "Lire séparément la progression et les cent premiers artefacts, puis filtrer les sections et les paginer.",
+    "after": "Lire un seul instantané vérifié. Filtrer les sections des étapes terminées sur toute la collection, appliquer le curseur à ces seules sections et borner uniquement la réponse. Vérifier la dernière page au-delà de la limite historique.",
+    "rationale": "Le statut et la page doivent correspondre à la même version de la mission. Une réponse courte doit conserver un curseur et un total exacts."
+  },
+  {
     "id": "codex-connector-proof-identity-20261217",
     "source": "codex",
     "domain": "connection-proof",

@@ -331,3 +331,119 @@ test('three independent work pages retain distinct checkpoints and artifacts acr
     assert.deepEqual(saved.artifacts.map(row => row.artifact.value),[id]);
   }
 });
+
+async function goalPages(t) {
+  const { sqliteD1 } = await import('./helpers/sqlite-d1.mjs');
+  const { createWorkDag, WorkDagRunner } = await import('../src/work/work-dag.js');
+  const { default: worker } = await import('../src/index.js');
+  const DB = sqliteD1({ maintenanceFence:true });
+  t.after(() => DB.close());
+  const id = 'mel-goal-' + '3'.repeat(32);
+  const env = { DB, MELITURGOS_USER:'fixture', MELITURGOS_PASSWORD:crypto.randomUUID() };
+  const authorization = 'Basic ' + Buffer.from('fixture:' + env.MELITURGOS_PASSWORD).toString('base64');
+  const read = (page, auth = true) => worker.fetch(new Request(
+    'http://localhost/api/work/goal?id=' + id + '&' + page,
+    { headers: auth ? { authorization } : {} },
+  ), env);
+  const store = new D1WorkDagStore(DB, id);
+  await store.createNew(createWorkDag({ id, jobId:id, goal:'Lire toutes les sections', nodes:[
+    {id:'first'}, {id:'second',depends_on:['first']}, {id:'last',depends_on:['second']},
+  ] }));
+  const calls = [];
+  const execute = async node => {
+    calls.push(node.id);
+    const articles = Array.from({length:37}, (_, i) => ({
+      kind:'work_draft_section', text:node.id + '-' + i,
+    }));
+    return {ok:true, artifacts:[{kind:'internal', text:'not-for-sections'}, ...articles], private_note:'not-for-sections'};
+  };
+  const run = maxSteps => new WorkDagRunner({store,executors:{TASK:execute}}).run(null,{maxSteps});
+  return { id, env, read, store, run, calls };
+}
+
+test('the authenticated goal API pages all drafts beyond 100 stored artifacts without replay', async t => {
+  const {id, env, read, store, run, calls} = await goalPages(t);
+  assert.equal((await read('offset=0', false)).status,401);
+  await run(1);
+  const pending = await (await read('offset=35&limit=5')).json();
+  assert.equal(pending.complete_cycle,false);
+  assert.equal(pending.total_sections,37);
+  assert.deepEqual(pending.sections.map(x => x.text), ['first-35','first-36']);
+  await run(2);
+  const snapshot = await store.load();
+  const bus = createDefaultCapabilityBus({env});
+  const bounded = await bus.execute('work.artifacts',{id},context);
+  assert.equal(bounded.artifacts.length,100);
+  const all = [];
+  for(let offset=0;offset!==null;){
+    const response = await read('offset='+offset+'&limit=5');
+    assert.equal(response.status,200);
+    assert.equal(response.headers.get('cache-control'),'no-store');
+    const page = await response.json();
+    assert.equal(page.complete_cycle,true);
+    assert.equal(page.total_sections,111);
+    assert.equal(page.node_counts.COMPLETED,3);
+    assert.equal(page.offset,offset);
+    assert.ok(page.sections.length>0 && page.sections.length<=5);
+    assert.equal(JSON.stringify(page).includes('not-for-sections'),false);
+    all.push(...page.sections);
+    assert.equal(page.next_offset,all.length<111?all.length:null);
+    offset=page.next_offset;
+  }
+  assert.deepEqual(all, ['first','second','last'].flatMap(step=>Array.from({length:37},(_,i)=>({step,text:step+'-'+i}))));
+  assert.deepEqual(await store.load(),snapshot);
+  assert.deepEqual(calls,['first','second','last']);
+});
+
+test('the goal API never acknowledges a fractional cursor or a malformed page size', async t => {
+  const {read,run,calls} = await goalPages(t);
+  await run(1);
+  for(const page of ['offset=0.5','offset=1e2','offset=-1','offset=no','limit=2.5','limit=0','limit=NaN','limit=1&limit=2']){
+    const response = await read(page);
+    assert.equal(response.status,400,page);
+    assert.equal((await response.json()).code,'MEL_GOAL_PAGE_INVALID');
+  }
+  const last = await (await read('offset=500&limit=10')).json();
+  assert.equal(last.offset,37);
+  assert.deepEqual(last.sections,[]);
+  assert.equal(last.next_offset,null);
+  assert.deepEqual(calls,['first']);
+});
+
+test('a WORK draft page cannot certify a previous queued result, even when the snapshot is intact', async t => {
+  const {read, store, run, calls} = await goalPages(t);
+  await run(3);
+  const before = await store.load();
+  before.nodes[0].result.status = 'QUEUED';
+  const queued = await store.save(before);
+  const response = await read('offset=0&limit=5');
+  assert.equal(response.status,200);
+  const page = await response.json();
+  assert.equal(page.complete_cycle,false);
+  assert.equal(page.blocked,true);
+  assert.equal(page.status,'BLOCKED');
+  assert.deepEqual(page.sections,[]);
+  assert.equal(page.next_offset,null);
+  assert.deepEqual(await store.load(),queued);
+  assert.equal(calls.length,3);
+});
+
+test('WORK draft pages come from a single checkpoint and preserve the response size cap',async t=>{
+  const {env,read,run} = await goalPages(t);
+  await run(1);
+  let loads = 0;
+  const prepare = env.DB.prepare.bind(env.DB);
+  env.DB.prepare = sql => {
+    if (/SELECT record_json FROM work_dags WHERE id=/i.test(sql)) loads++;
+    return prepare(sql);
+  };
+  const response = await read('offset=7&limit=1000');
+  const page = await response.json();
+  assert.equal(response.status,200);
+  assert.equal(loads,1);
+  assert.equal(page.sections.length,10);
+  assert.equal(page.sections.at(-1).text,'first-16');
+  assert.equal(page.next_offset,17);
+  assert.equal(page.total_sections,37);
+  assert.equal(page.node_counts.COMPLETED,1);
+});

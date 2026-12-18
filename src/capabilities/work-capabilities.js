@@ -823,13 +823,43 @@ export function registerWorkCapabilities(bus, { db } = {}) {
   bus.discover({
     id: 'work.artifacts', name: 'Artefacts d’un travail persistant', category: 'work', version: '1.0.0', provider: 'mel',
     description: 'Reads the bounded sanitized artifacts already persisted by completed Work nodes without re-executing them.',
-    input_schema: { type: 'object', properties: { id: DAG_ID }, required: ['id'], additionalProperties: false },
+    input_schema: { type: 'object', properties: {
+      id: DAG_ID,
+      section_offset: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+      section_limit: { type: 'integer', minimum: 1, maximum: 10 },
+    }, required: ['id'], additionalProperties: false },
     output_schema: { type: 'object', additionalProperties: true },
     risk: 'LOW', permissions: [], health, enabled: true,
   }, async (input) => {
     assertDb(db);
     const dag = await new D1WorkDagStore(db, input.id).load();
     if (!dag) throw workError('WORK_DAG_NOT_FOUND');
+    if (input.section_offset !== undefined || input.section_limit !== undefined) {
+      // Page the complete collection of persisted drafts, never a page of
+      // generic artifacts. Progress and drafts refer to one signed snapshot.
+      const summary = summarizeWorkDag(dag);
+      const completed = new Set(dag.nodes.filter(node => node.status === 'COMPLETED').map(node => node.id));
+      const sections = [];
+      const from = input.section_offset ?? 0;
+      const limit = input.section_limit ?? 5;
+      let total = 0;
+      if (summary.block_code !== 'WORK_CHECKPOINT_RESULT_UNCONFIRMED') {
+        for (const row of dag.artifacts || []) {
+          if (row?.artifact?.kind !== 'work_draft_section' || !completed.has(row.node_id)) continue;
+          if (total >= from && sections.length < limit) {
+            sections.push({ step:row.node_id, text:String(row.artifact.text || '').slice(0,12000) });
+          }
+          total++;
+        }
+      }
+      const offset = Math.min(from, total);
+      const end = offset + sections.length;
+      return {
+        id: dag.id, status: summary.status, complete_cycle: summary.completed, blocked: summary.blocked,
+        node_counts: summary.node_counts, total_sections: total, offset, sections,
+        next_offset: end < total ? end : null,
+      };
+    }
     return {
       id: dag.id,
       status: dag.status,
