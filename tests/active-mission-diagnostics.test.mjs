@@ -6,12 +6,12 @@ import { ACTIVE_MISSION_DIAGNOSTIC_SQL, sanitizeActiveMissions } from '../script
 
 test('bounded active diagnostic explains real SQL admission without returning private context or changing jobs', async t => {
   const db = sqliteD1(); t.after(() => db.close());
-  await db.prepare('CREATE TABLE dev_jobs (id TEXT,status TEXT,requested_by TEXT,candidate_branch TEXT,optional_context TEXT,result_json TEXT,created_at INTEGER)').run();
+  await missionTables(db);
   for (const [id, requested_by, status] of [['current','mel-autonomy','TEACHER_APPROVED'], ['owner','owner-chat','TEACHER_APPROVED'], ['terminal','mel-autonomy','COMPLETED']]) {
     const result = { autonomy_deferral: { phase: 'bridge', code: 'MENTOR_NO_VALID_CODE_PROPOSAL', attempts: 3, max_attempts: 3, exhausted: true },
       teacher_bridge: { status: 'ANSWERED', review: { target_sha: 'PRIVATE_SHA', request_id: 'PRIVATE_REQUEST' } }, private_prompt: 'PRIVATE_PROMPT' };
     result.autonomy_deferral.context = providerRetryContext({ candidate_branch: 'PRIVATE_BRANCH', result_json: result });
-    await db.prepare('INSERT INTO dev_jobs VALUES(?,?,?,?,?,?,?)').bind(id,status,requested_by,'PRIVATE_BRANCH',JSON.stringify({roadmap_id:'ROADMAP-PROOF-GEN2-28',private:'PRIVATE_GOAL'}),JSON.stringify(result),1).run();
+    await db.prepare('INSERT INTO dev_jobs(id,status,requested_by,candidate_branch,optional_context,result_json,created_at) VALUES(?,?,?,?,?,?,?)').bind(id,status,requested_by,'PRIVATE_BRANCH',JSON.stringify({roadmap_id:'ROADMAP-PROOF-GEN2-28',private:'PRIVATE_GOAL'}),JSON.stringify(result),1).run();
   }
   const before = (await db.prepare('SELECT * FROM dev_jobs ORDER BY id').all()).results;
   const safe = sanitizeActiveMissions((await db.prepare(ACTIVE_MISSION_DIAGNOSTIC_SQL).all()).results);
@@ -40,12 +40,12 @@ test('active diagnostics cap rows and discard raw strings, identifiers and unexp
 
 test('Mentor diagnostics expose bounded validator codes and stages, never replies or rejection detail', async t => {
   const db = sqliteD1(); t.after(() => db.close());
-  await db.prepare('CREATE TABLE dev_jobs (id TEXT,status TEXT,requested_by TEXT,candidate_branch TEXT,optional_context TEXT,result_json TEXT,created_at INTEGER)').run();
+  await missionTables(db);
   const result = { bridge_preparation_diagnostic: {mentor_failure_codes: Array.from({length:12}, (_,i) => ({
     code: i === 0 ? 'MENTOR_UNINSPECTED_EDIT' : 'PRIVATE_UNTRUSTED_VALUE', stage: i === 0 ? 'repair' : 'PRIVATE_STAGE',
     detail: 'PRIVATE_SOURCE_OR_REPLY', provider: 'PRIVATE_PROVIDER',
   }))} };
-  await db.prepare('INSERT INTO dev_jobs VALUES(?,?,?,?,?,?,?)')
+  await db.prepare('INSERT INTO dev_jobs(id,status,requested_by,candidate_branch,optional_context,result_json,created_at) VALUES(?,?,?,?,?,?,?)')
     .bind('job','TEACHER_APPROVED','mel-autonomy',null,JSON.stringify({roadmap_id:'GEN2-16'}),JSON.stringify(result),1).run();
   const rows = (await db.prepare(ACTIVE_MISSION_DIAGNOSTIC_SQL).all()).results;
   assert.equal(JSON.stringify(rows).includes('PRIVATE_SOURCE_OR_REPLY'), false);
@@ -60,11 +60,11 @@ test('Mentor diagnostics expose bounded validator codes and stages, never replie
 
 test('inspect an interrupted local plan as counts and labels without exposing its target, receipts or audit',async t=>{
  const db=sqliteD1(); t.after(()=>db.close());
- await db.prepare('CREATE TABLE dev_jobs (id TEXT,status TEXT,requested_by TEXT,candidate_branch TEXT,optional_context TEXT,result_json TEXT,created_at INTEGER)').run();
+ await missionTables(db);
  const snapshot={teacher_bridge:{request:{spec:{local_planning_prompt_version:7},target_sha:'PRIVATE'}},
   max2_local_teacher_receipts:[{commandId:'PRIVATE'}],
   work_dag:{status:'RUNNING',candidate_sha:'PRIVATE',nodes:[{status:'RUNNING'},{status:'PENDING'}],audit:['PRIVATE','PRIVATE']}};
- await db.prepare('INSERT INTO dev_jobs VALUES(?,?,?,?,?,?,?)').bind('private','TEACHER_APPROVED','mel-autonomy','main','{}',JSON.stringify(snapshot),1).run();
+ await db.prepare('INSERT INTO dev_jobs(id,status,requested_by,candidate_branch,optional_context,result_json,created_at) VALUES(?,?,?,?,?,?,?)').bind('private','TEACHER_APPROVED','mel-autonomy','main','{}',JSON.stringify(snapshot),1).run();
  const [row]=(await db.prepare(ACTIVE_MISSION_DIAGNOSTIC_SQL).all()).results;
  const project=r=>sanitizeActiveMissions([r]).jobs[0];
  const safe=project(row);
@@ -73,4 +73,36 @@ test('inspect an interrupted local plan as counts and labels without exposing it
  assert.doesNotMatch(JSON.stringify(safe),/PRIVATE/);
  const bad=project({...row,plan_status:'PRIVATE',plan_first:'TOKEN',plan_second:'CREDENTIAL',plan_events:10000,plan_version:88,plan_receipts:-1});
  for(const k of ['plan_status','plan_first','plan_second','plan_events','plan_version','plan_receipts'])assert.equal(bad[k],null);
+});
+
+async function missionTables(db) {
+  await db.prepare('CREATE TABLE dev_jobs(id TEXT,status TEXT,requested_by TEXT,candidate_branch TEXT,optional_context TEXT,result_json TEXT,created_at INTEGER,updated_at INTEGER)').run();
+  await db.prepare('CREATE TABLE computer_commands(id TEXT,device_id TEXT,status TEXT,created_at INTEGER,finished_at INTEGER,plan_json TEXT)').run();
+  await db.prepare('CREATE TABLE mel_sovereignty_runtime_state(id TEXT,state_json TEXT)').run();
+}
+
+test('the interrupted plan projection only returns fixed checks and keeps uncertain receipts unknown',async t=>{
+ const db=sqliteD1();t.after(()=>db.close());await missionTables(db);
+ const deviceId='PRIVATE_DEVICE',modelDigest='PRIVATE_DIGEST';
+ const job={teacher_bridge:{request:{request_id:'PRIVATE_REQUEST'}},
+  work_dag:{status:'RUNNING',created_at:1,nodes:[{payload:{deviceId,modelDigest}},{payload:{deviceId}}],
+    max2_authority:{workerSha:'PRIVATE_HASH',ownerControlVersion:3}},
+  max2_local_teacher_receipts:[{requestId:'PRIVATE_REQUEST',commandId:'PRIVATE_COMMAND',deadlineAt:10,
+    identity:{deviceId,workerSha:'PRIVATE_HASH',ownerControlVersion:2,modelDigest}}]};
+ await db.prepare('INSERT INTO dev_jobs VALUES(?,?,?,?,?,?,?,?)').bind('PRIVATE_ID','TEACHER_APPROVED','mel-autonomy',null,'{}',JSON.stringify(job),1,6).run();
+ await db.prepare('INSERT INTO computer_commands VALUES(?,?,?,?,?,?)').bind('PRIVATE_COMMAND',deviceId,'SUCCEEDED',0,1,'{}').run();
+ const load=async()=>{
+  const [row]=(await db.prepare(ACTIVE_MISSION_DIAGNOSTIC_SQL).all()).results;
+  assert.equal(JSON.stringify(row).includes('PRIVATE'),false);
+  const out=sanitizeActiveMissions([{...row,check_untrusted:'PRIVATE',check_authority:'PRIVATE'}]).jobs[0];
+  assert.equal(JSON.stringify(out).includes('PRIVATE'),false);
+  assert.equal(out.checkpoint_checks.authority,null);
+  return out.checkpoint_checks;
+ };
+ const first=await load();
+ assert.equal(first.worker,true);assert.equal(first.owner,false);assert.equal(first.teacher,true);
+ assert.equal(first.device,true);assert.equal(first.command,true);assert.equal(first.slot,false);
+ assert.equal(first.idle,true);assert.equal(first.clear,true);assert.equal(first.started,null);
+ await db.prepare('INSERT INTO computer_commands VALUES(?,?,?,?,?,?)').bind('PRIVATE_NEW',deviceId,'CLAIMED',3,null,'{"steps":[{"payload":{"model_digest":"PRIVATE"}}]}').run();
+ const bad=await load();assert.equal(bad.idle,false);assert.equal(bad.clear,false);
 });
