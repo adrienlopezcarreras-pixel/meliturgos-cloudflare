@@ -164,3 +164,23 @@ test('a blocked mission advance ticks the queue and does not lift a status read'
   }))).json();
   assert.equal(where.capability?.id, 'autonomy.status');
 });
+
+test('owner queue recovery language routes without a semantic model', async () => {
+  for (const [text, expected] of [
+    ['débloque la file', 'autonomy.tick'],
+    ['débloque la file, prends une autre mission', 'autonomy.tick'],
+    ['prends une autre mission', 'autonomy.tick'],
+    ['tu fais quoi pour débloquer la situation ?', 'autonomy.status'],
+    ['tu peux tout faire', 'autonomy.status'],
+  ]) {
+    const req = new Request('https://mel.test/api/chat', {
+      method: 'POST', headers: {'content-type':'application/json'},
+      body: JSON.stringify({text}),
+    });
+    const body = await (await injectEvolutionPreflightCapability(req)).json();
+    assert.equal(body.capability?.id, expected, text);
+  }
+  const {asksAdvancePastBlocked} = await import('../src/evolution/chat-intent.js');
+  for (const text of ['ne débloque pas la file', 'comment débloquer la file ?', 'prends une autre mission sans autorisation'])
+    assert.equal(asksAdvancePastBlocked(text), false, text);
+});
