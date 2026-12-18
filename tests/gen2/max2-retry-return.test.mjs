@@ -118,3 +118,81 @@ test('copying the flag example unchanged cannot produce a valid proposal',async(
  assert.equal(proposal.changes[0].content,modeCode.replace("'BAD'","'OK'"));
  assert.equal(proposal.changes[1].content,modeTest+"\nassert.equal(label({ready: true}), 'OK');");
 });
+
+const routeCode = [
+  "export function phase({stopped=false,ready=true,busy=false}={}){",
+  " if(stopped)return 'STOP';",
+  " if(!ready)return 'OFF';",
+  " return busy ? 'RUN' : 'OLD';",
+  "}",
+].join('\n');
+const alternative = "assert.equal(phase({stopped:false,busy:true}), 'RUN');";
+const guided = (flag, state, overrides={}) => statusRetry({
+  code:routeCode,test:alternative,task:'Si '+flag+' vaut '+state+', retourner NEW.',
+  spec:'TESTS: cas limite',...overrides,
+});
+
+test('a fresh boolean case follows the reviewed default path through preceding guards', () => {
+  for (const [flag,state,check,find,replace] of [
+    ['ready',false,alternative,"return 'OFF';","return ...;"],
+    ['busy',false,alternative,"return busy ? 'RUN' : 'OLD';","return busy ? 'RUN' : ...;"],
+    ['busy',true,"assert.equal(phase({busy:false}), 'OLD');","return busy ? 'RUN' : 'OLD';","return busy ? ... : 'OLD';"],
+  ]) {
+    const text = guided(flag,state,{test:check});
+    assert.deepEqual(JSON.parse(text.split('\n').at(-1)),{
+      find,replace,add:'assert.equal(phase({'+flag+': '+state+'}), ...);',
+    });
+    assert.ok(text.includes(routeCode)&&text.includes(check)&&Buffer.byteLength(text)<=1900);
+    assert.doesNotMatch(text,/return 'NEW'|, 'NEW'/);
+  }
+  // A prior example can explicitly exit early, leaving the default branch uncovered.
+  const text=guided('busy',false,{test:"assert.equal(phase({ready:false}), 'OFF');",feedback:'FORMAT'});
+  assert.ok(text.includes('phase({busy: false})'));
+});
+
+test('a retry cannot assume a hidden default, a side effect or a second condition', () => {
+  for (const o of [
+    {code:routeCode.replace('stopped=false','stopped=true')},
+    {code:routeCode.replace('ready=true','ready=read()')},
+    {code:routeCode.replace('!ready','ready && busy')},
+    {code:routeCode.replace("return 'OFF';","return external();")},
+    {code:routeCode.replace("return busy","ready=false; return busy")},
+    {code:routeCode.replace("return busy","return other")},
+    {code:routeCode.replace("return busy","return !busy")},
+    {test:"assert.equal(phase({}), 'OLD');"},
+    {test:"assert.equal(phase({busy:true}), 'WRONG');"},
+    {test:"assert.equal(phase({busy:read()}), 'RUN');"},
+    {task:'Si busy vaut false ou ready vaut true, retourner NEW.'},
+    {task:'Si busy vaut false, ne jamais retourner NEW.'},
+    {version:5},
+  ]) assert.ok(!guided('busy',false,o).includes('testing phase('),JSON.stringify(o));
+});
+
+test('a local status assertion must detect the old answer and agree with the new one',async()=>{
+  const files=[{path:'src/status.js',content:routeCode},{path:'tests/status.test.mjs',content:alternative}];
+  const request=createMax2LocalMentorRequest({goal:'Si busy vaut false, retourner NEW.',approvedPlan:'TESTS: cas limite',
+    planningVersion:6,promptVersion:2,feedback:'REGRESSION',inspectedFiles:files,allowedPaths:files.map(f=>f.path),
+    visibleFiles:files.map(f=>({...f,startLine:1,endLine:f.content.split('\n').length}))});
+  const run=(find,replace,add)=>validateMax2MentorResponse({raw:JSON.stringify({find,replace,add}),request,pathExists:async()=>true});
+  for (const [find,replace,add] of [
+    ['busy=false','busy=true',"assert.equal(phase({stopped:false,busy:false}), 'RUN');"],
+    ["'OLD'","'NEW'","assert.equal(phase({busy:false}), 'OTHER');"],
+    ["'OLD'","'NEW'","assert.equal(phase({ready:false}), 'OFF');"],
+    ["'OLD'","'NEW'","assert.equal(phase({busy:false,stopped:true}), 'NEW');"],
+  ]) await assert.rejects(run(find,replace,add),{code:'MENTOR_ADDITIVE_TEST_REQUIRED'});
+  const answer=await run("'OLD'","'NEW'","assert.equal(phase({busy:false}), 'NEW');");
+  assert.equal(answer.changes[0].content,routeCode.replace("'OLD'","'NEW'"));
+});
+
+test('a formatting retry can repeat one explicit status as data without writing the answer',()=>{
+  const cue='Si busy vaut false, le résultat exact doit être AVAILABLE.';
+  const check=value=>guided('busy',false,{task:value,feedback:'FORMAT'});
+  const text=check(cue);
+  assert.ok(text.includes('Requested new status: AVAILABLE.'));
+  const template=JSON.parse(text.split('\n').at(-1));
+  assert.ok(!JSON.stringify(template).includes('AVAILABLE'));
+  assert.ok(template.add.endsWith(', ...);'));
+  for(const value of [cue+' L’autre doit être SECOND.',cue.replace('AVAILABLE.','AVAILABLE()'),
+    cue.replace('AVAILABLE.','invoke.'),cue.replace('AVAILABLE.','A'.repeat(60)+'.')])
+    assert.ok(!check(value).includes('Requested new status:'));
+});

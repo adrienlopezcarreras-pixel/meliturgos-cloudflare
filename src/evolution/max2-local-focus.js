@@ -84,14 +84,18 @@ export function localEditPrompt(goal,plan,visible,feedback,planningVersion){
    if(new TextEncoder().encode(prompt).length<=1900)return prompt;
   }
  }
- if(feedback==='REGRESSION'||feedback==='SEARCH'){
+ if(feedback==='REGRESSION'||feedback==='SEARCH'||feedback==='FORMAT'){
   const flag=planningVersion===6?directFlagCase(visible,plan,goal):null;
-  if(flag){
-   const prompt=prefix+'JSON only. Replace each ... with the requested quoted string. Fix this return and add ONE assertion testing '+flag.input+'.\n'+
-    JSON.stringify({find:flag.find,replace:'return ...;',add:'assert.equal('+flag.input+', ...);'});
+  if(flag&&(feedback!=='FORMAT'||flag.template)){
+   // A malformed answer often copies the previous label. Repeat only one
+   // explicit status from the goal as data, never the proposed edit or test.
+   const labels=feedback==='FORMAT'?[...goal.matchAll(/\b(?:doit être|must be) +([A-Z][A-Z0-9_-]{0,47})(?=[.,]|$)/g)]:[];
+   const cue=labels.length===1?'Requested new status: '+labels[0][1]+'. ':'';
+   const prompt=prefix+cue+'JSON only. Replace each ... with the requested quoted string. Fix this return and add ONE assertion testing '+flag.input+'.\n'+
+    JSON.stringify({find:flag.find,replace:flag.template||'return ...;',add:'assert.equal('+flag.input+', ...);'});
    if(new TextEncoder().encode(prompt).length<=1900)return prompt;
   }
-  const hint=missingKeyCase(visible,plan,goal);
+  const hint=feedback==='FORMAT'?null:missingKeyCase(visible,plan,goal);
   if(hint){
    const prompt=prefix+'JSON only. Fix this return. Add one assert.equal testing '+hint.input+'.\n'+
     JSON.stringify({find:hint.find,replace:'...',add:'...'});
