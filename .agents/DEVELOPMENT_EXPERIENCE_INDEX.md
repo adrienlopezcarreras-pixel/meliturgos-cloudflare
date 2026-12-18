@@ -111,6 +111,7 @@ Cette leçon est matérialisée dans `src/learning/runtime-operating-experience.
 - `shardvault-semantic-rate-limit-20260920` — parser les erreurs sémantiques de rate-limit même sous HTTP 200.
 - `codex-max2-regression-new-input-20261217` — vérifier la nouveauté des entrées avant d’accepter une assertion proposée par le codeur local.
 - `codex-private-read-archive-boundary-20261217` — vérifier le connecteur, la période civile et les champs affichables lors d’une lecture privée.
+- `codex-work-page-signed-drafts-20261218` — Paginer les livrables WORK sur toutes les sections d’un seul instantané vérifié, avant de limiter la réponse.
 - `codex-connector-proof-identity-20261217` — exiger la lecture effective du bon service et séparer accès délégué et autorisation directe dans les preuves.
 - `shardvault-independent-exact-sha-restore-gate-20260920` — reconstruction externe indépendante + SHA exact + perte de trois fragments avant readiness.
 - `knowledge-routing-specificity-precedence-20260920` — la connaissance durable ne doit pas voler code.integrity ou web.research.
