@@ -91,7 +91,7 @@ export async function readToolsInRepair(db,now,checks={}){
   const diagnostic=check==='READABLE'?' La lecture de contrôle a réussi. La cause reste à vérifier.':
    check==='EMPTY'?' Aucun stockage initialisé lors du contrôle.':
    check==='UNAVAILABLE'?' La lecture de contrôle a aussi échoué.':'';
-  notices.push({key,at,title:codes.get(r.code),text:r.count+(r.count===1?' échec. ':' échecs. ')+
+  notices.push({key,at,stage,title:codes.get(r.code),text:r.count+(r.count===1?' échec. ':' échecs. ')+
     phases[stage]+diagnostic+' '+remedy(r.code,check)+' Je n’ai pas rejoué la commande.'});
  }
  return notices;

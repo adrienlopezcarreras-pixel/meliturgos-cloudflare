@@ -39,11 +39,11 @@ test('CORE observes actual scheduled work without resubmitting it, rejects stale
  assert.equal((await readCoreSupervision(db,now+180001)).cycles.minute.status,'STALE');
  assert.equal((await readCoreSupervision(db,now-1)).cycles.minute.status,'UNKNOWN');
 });
-test('the telemetry cursor drains a burst of terminal tool events once with bounded reads and no payload',async t=>{
+for(const empty of [true,false])test('the telemetry cursor drains a burst exactly once, initially empty = '+empty,async t=>{
  const db=await setup(t);
  const insert=(id,status,capability)=>db.prepare("INSERT INTO audit_logs VALUES(?,'capability_bus',?,?,?)")
   .bind(id,now,JSON.stringify({status,capability,request_id:'SECRET'}),now).run();
- await insert(1,'SUCCEEDED','test');
+ if(!empty)await insert(1,'SUCCEEDED','test');
  const write=async at=>{const c=cycle(db,at);await c.observe('autonomy',{paused:true});
   assert.equal(await c.persist(),true);return (await readCoreSupervision(db,at)).cycles.minute.tools;};
  await write(now);
@@ -57,6 +57,8 @@ test('the telemetry cursor drains a burst of terminal tool events once with boun
   for(const k of Object.keys(totals))totals[k]+=tools[k];
  }
  assert.deepEqual(totals,{succeeded:451,failed:149,denied:1});
+ const total=await db.prepare("SELECT SUM(count) AS n FROM mel_error_ledger WHERE source='core/tool'").first();
+ assert.equal(total.n,totals.failed);
 });
 test('failed audio evidence and a newer stale Teacher approval are distinct owner notices',()=>{
  const active={id:'active',requested_by:'mel-autonomy',status:'TEACHER_APPROVED',updated_at:now-50};

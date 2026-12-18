@@ -35,13 +35,16 @@ const classify = result => {
 const limit=256;
 async function toolPage(db, previous, incidents,at) {
   const last=valid(previous?.cursor) ? previous.cursor : 0;
-  const order=last?'ASC':'DESC';
+  // Zero is a valid high-water mark after an empty scan. Treating it as
+  // a cold start would skip everything before the newest 256 events.
+  const initialized=last>0||(previous?.cursor===0&&(previous.observed===true||previous.initialized===true));
+  const order=initialized?'ASC':'DESC';
   const {results}=await db.prepare("SELECT id, timestamp AS occurred, CASE WHEN json_valid(details_json) THEN json_extract(details_json,'$.status') END AS status, "+
     "CASE WHEN json_valid(details_json) THEN json_extract(details_json,'$.capability') END AS capability "+
     "FROM audit_logs WHERE action='capability_bus' AND id>? ORDER BY id "+order+" LIMIT ?").bind(last,limit+1).all();
   if (!Array.isArray(results)) throw Error('AUDIT_UNAVAILABLE');
   const page=results.slice(0,limit);
-  if (!last) page.reverse();
+  if (!initialized) page.reverse();
   let cursor=last;
   const counts={SUCCEEDED:0,FAILED:0,DENIED:0,UNKNOWN:0};
   const failures=new Set();
@@ -57,14 +60,14 @@ async function toolPage(db, previous, incidents,at) {
       failures.add(toolAreas.includes(area)?area:'other');
       // On the first scan, old history is useful for counts but must never
       // manufacture new incidents on deployment.
-      if(last||(valid(row.occurred)&&row.occurred<=at+60000&&at-row.occurred<=180000)){
+      if(initialized||(valid(row.occurred)&&row.occurred<=at+60000&&at-row.occurred<=180000)){
         const code=toolIncident(row.capability);
         incidents.set(code,(incidents.get(code)||0)+1);
       }
     }
   }
-  return {cursor,counts,failures:[...failures],backlog:Boolean(last&&results.length>limit),
-    partial:previous?.partial===true || (!last&&results.length>limit),observed:true};
+  return {cursor,counts,failures:[...failures],backlog:initialized&&results.length>limit,
+    partial:previous?.partial===true || (!initialized&&results.length>limit),observed:true};
 }
 
 async function previousRow(db,key) {
@@ -93,7 +96,7 @@ export function createCoreObserver(env={},controller={},now=Date.now) {
     if(lane==='minute') {
       snapshot.development=await observeDevelopment(env,previous?.development,at).catch(()=>null);
       try { snapshot.tools=await toolPage(db,previous?.tools,incidents,at); }
-      catch {incidents.clear();snapshot.tools={observed:false,cursor:valid(previous?.tools?.cursor)?previous.tools.cursor:0,partial:true};}
+      catch {incidents.clear();snapshot.tools={observed:false,initialized:previous?.tools?.observed===true||previous?.tools?.initialized===true,cursor:valid(previous?.tools?.cursor)?previous.tools.cursor:0,partial:true};}
     }
     if(lane==='minute'){
       const checks=await probeWork(db,incidents);

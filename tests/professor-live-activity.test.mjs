@@ -264,3 +264,22 @@ test('MAX2 code command, plan and package show distinct stages without claiming 
     assert.equal(w.qs('#objectiveMax img'),null);
   }
 });
+
+test('both panels track an incident through review, recurrence and loss of evidence without reusing a stale goal',t=>{
+ const {w}=browser(t);
+ const row={key:'repair-TOOL_WORK_RUN_FAILED-123-0-OPEN',title:'Work',stage:'OPEN'};
+ const receipt={ok:true,response_mode:'autonomy-status',core_followup:row.key,text:'diagnostic',
+  tool_results:[{capability:'autonomy.status',status:'SUCCEEDED',result:{work:{waiting:3,supervision:{followup:[row]}}}}]};
+ const both=expected=>{
+  for(const id of ['#objectiveActivity','#melCodeLiveStatus'])assert.match(w.qs(id).textContent,expected);
+ };
+ w.melBeginActivity('incident','code').finish(receipt);
+ both(/Work · incident enregistré/);
+ for(const [stage,expected] of [['REVIEW',/plan examiné/],['COMPLETED',/résultat à vérifier/],['RETURNED',/récidive/]]){
+  w.melUpdateRepairStatus([{...row,key:'repair-TOOL_WORK_RUN_FAILED-123-1-'+stage,stage}]);both(expected);
+ }
+ w.melUpdateRepairStatus([{...row,key:'repair-TOOL_WORK_RUN_FAILED-1234-0-OPEN'}]);both(/à revérifier/);
+ w.melBeginActivity('queue','code').finish({...receipt,core_followup:null,queue_observed:true});
+ w.melUpdateRepairStatus([row]);both(/3 missions en attente/);
+ w.melResetActivity();w.melUpdateRepairStatus([row]);both(/Aucune demande|En attente/);
+});

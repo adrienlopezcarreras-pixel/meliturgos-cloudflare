@@ -2426,7 +2426,7 @@ export async function handleNativeChat(request, env, options = {}) {
       ? formatVerifiedAutonomyRuntimeResponse(runtimeResult, {
           operation: autonomyRuntimeObservedRow.capability === 'autonomy.status' ? 'status' : 'tick',
           explainMax: isMaxModeMention(text),
-          nextMission:asksNextMission(text,body.intent_context),incidentKey,
+          nextMission:asksNextMission(text,body.intent_context),incidentKey,repeatRead:body.intent_context?.core_recheck===true,
         })
       : autonomyRuntimeObservedRow.error === 'AUTONOMY_BACKGROUND_UNAVAILABLE'
       ? 'Je n’ai lancé aucun cycle. L’exécution en arrière-plan est indisponible pour cette demande.'
@@ -2463,6 +2463,9 @@ export async function handleNativeChat(request, env, options = {}) {
       model:'deterministic-autonomy-runtime',
       provider:'mel',
       response_mode: autonomyRuntimeObservedRow.capability === 'autonomy.status' ? 'autonomy-status' : 'autonomy-execution',
+      ...(capabilitySucceeded&&autonomyRuntimeObservedRow.capability==='autonomy.status'?
+        (incidentKey&&runtimeResult.work?.supervision?.followup?.some(n=>n.key===incidentKey)?
+          {core_followup:incidentKey}:asksNextMission(text,body.intent_context)?{queue_observed:true}:{}):{}),
       ...(analysisUnavailable ? { analysis_available:false, analysis_error:'CHAT_INFERENCE_FAILED' } : {}),
       operation_ok: runtimeResult.ok !== false,
       advanced: runtimeResult.advanced === true || runtimeResult.progress?.advanced === true,

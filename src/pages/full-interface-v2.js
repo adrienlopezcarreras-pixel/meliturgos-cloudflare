@@ -1021,7 +1021,7 @@ renderPendingChatFiles();for(const item of staged){const attachment=melAttachmen
   lastEl.melRetryFiles?.length===staged.length&&staged.every((f,i)=>lastEl.melRetryFiles[i]===f);
 const coreNotice=lastEl?.dataset?.coreKey||lastEl?.dataset?.replyToCore;
 const turnId=sameTurn&&prevEl.dataset.turnId?prevEl.dataset.turnId:(crypto.randomUUID?crypto.randomUUID():String(Date.now()));if(sameTurn)lastEl.remove();else{const node=addMsg('user',userLine);if(node){node.dataset.turnId=turnId;showSentPhotos(node,staged)}}qs('#chatStatus').textContent='Réflexion…';const activity=typeof melBeginActivity==='function'?melBeginActivity(turnId,role):null;
-try{const d=await melChatFetch({text,...compute,conversation_id:conversationId,device_id:deviceId,client_message_id:turnId,input_source:staged[0]?.source||source,intent_context:{surface:'mel-full',role:role==='code'?'developer':'assistant',requested_mode:role==='code'?'code':'conversation',...(coreNotice?{core_notice:coreNotice}:{})}},{signal:controller.signal,onProgress:activity?.progress,inlineProgress:role!=='code'});
+try{const d=await melChatFetch({text,...compute,conversation_id:conversationId,device_id:deviceId,client_message_id:turnId,input_source:staged[0]?.source||source,intent_context:{surface:'mel-full',role:role==='code'?'developer':'assistant',requested_mode:role==='code'?'code':'conversation',...(coreNotice?{core_notice:coreNotice,core_recheck:Boolean(lastEl?.dataset?.replyToCore)}:{})}},{signal:controller.signal,onProgress:activity?.progress,inlineProgress:role!=='code'});
 activity?.finish(d,controller.signal.aborted);
 const answer=String(d.text||d.response||'Réponse vide.');if(!d.streamed)addMsg('mel',d.text||d.response||'Réponse vide.',d);if(coreNotice&&d.tool_results?.[0]?.capability==='autonomy.status'&&logEl?.lastElementChild?.dataset)logEl.lastElementChild.dataset.replyToCore=coreNotice;if(typeof melRenderTrace==='function')melRenderTrace(d);if(role==='code')melCodeLiveReceipt(d);if(d?.response_mode==='durable-work'&&d?.work?.id)void followDurableMelGoal(String(d.work.id),role==='code'&&qs('#melCodeAutoContinue')?.checked?melCodeAutoTaskVersion:null);{const actualModel=String(d?.model||'').trim();const provider=String(d?.provider||'').trim();const requestedUncensored=compute.lora_mode==='uncensored';const providerLabel=provider?' · '+provider:'';const mismatch=requestedUncensored&&actualModel!=='cognitivecomputations/dolphin-mistral-24b-venice-edition';qs('#chatStatus').textContent=melReceiptNotice(d)||(d?.computer_command?.command_id?'Capture en cours…':(actualModel?'Modèle réel : '+actualModel+providerLabel+(mismatch?' · ATTENTION : pas Venice':''):'Modèle non communiqué'+(requestedUncensored?' · Venice non confirmé':'')));}if(d?.computer_command?.command_id)void followChatComputerScreenshot(d.computer_command);if(d?.approval_required){renderChatApproval(d.approval_required,originalText,staged[0]?.source||source);qs('#chatStatus').textContent='Confirmation requise.'}
 if(controller.signal.aborted)return null;
@@ -1751,6 +1751,7 @@ async function loadAutonomy(){
     if(!current())return null;
     if(qs('#coreAccess'))qs('#coreAccess').textContent=d?.max2_access?.message||'Mandat MAX2 à vérifier.';
     showCoreMessages(d?.core_messages,d?.core_observed_at);
+    if(typeof melUpdateRepairStatus==='function')melUpdateRepairStatus(d?.supervision?.followup);
     const waiting=renderAutonomy(d);
     const wd=d?.progress_watchdog||{};
     const blockers=Array.isArray(d?.readiness?.blockers)?d.readiness.blockers:[];
@@ -3086,7 +3087,21 @@ document.addEventListener('visibilitychange',()=>{
   if(!document.hidden){if(typeof showCoreMessages==='function')showCoreMessages();loadAutonomy().catch(()=>{});}
 });
 setInterval(()=>{if(!document.hidden)loadAutonomy().catch(()=>{})},30000);
-qs('#chatlog')?.addEventListener('scroll',syncCoreJump,{passive:true});
+{
+  const chatLog=qs('#chatlog');
+  let following=true;
+  chatLog?.addEventListener('scroll',()=>{
+    following=chatLog.scrollHeight-chatLog.scrollTop-chatLog.clientHeight<54;
+    syncCoreJump();
+  },{passive:true});
+  if(chatLog&&typeof ResizeObserver==='function'){
+    const observer=new ResizeObserver(()=>{
+      if(following&&chatLog.clientHeight)chatLog.scrollTop=chatLog.scrollHeight;
+      syncCoreJump();
+    });
+    observer.observe(chatLog);
+  }
+}
 async function boot(){
   qs('#pcMode')?.addEventListener('click',()=>document.querySelector('.nav button[data-view="computer"]')?.click());
   refreshPcMode();

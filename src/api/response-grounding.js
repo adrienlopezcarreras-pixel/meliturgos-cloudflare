@@ -269,7 +269,7 @@ export const MAX_MODE_EXPLANATION = 'Le mode MAX, c’est mon auto-développemen
   + 'les garde-fous restent : tests obligatoires, pause du propriétaire respectée, aucun mouvement de fonds, secrets uniquement dans le coffre chiffré. '
   + 'Sans MAX, chaque changement attend la validation du propriétaire.';
 
-export function formatVerifiedAutonomyRuntimeResponse(result, { fallback = '', operation = 'tick', explainMax = false, nextMission = false, incidentKey = null } = {}) {
+export function formatVerifiedAutonomyRuntimeResponse(result, { fallback = '', operation = 'tick', explainMax = false, nextMission = false, incidentKey = null, repeatRead = false } = {}) {
   if (!result || typeof result !== 'object') return String(fallback || '').trim();
 
   const status = String(result.status || result.readiness?.status || 'UNKNOWN').toUpperCase();
@@ -295,7 +295,10 @@ export function formatVerifiedAutonomyRuntimeResponse(result, { fallback = '', o
     const work=result.work, report=work?.supervision, entries=report?.followup;
     const notice=Array.isArray(entries)?entries.find(n=>n.key===incidentKey):null;
     const lines=[];
-    if(notice)lines.push(notice.title+' · '+notice.text);
+    if(notice&&repeatRead){
+      lines.push('J’ai revérifié le registre. '+notice.title+' · '+notice.text.split('. ').slice(0,2).join('. ')+'.');
+      lines.push('Je garde le même suivi sans créer de doublon.');
+    }else if(notice)lines.push(notice.title+' · '+notice.text);
     else if(incidentKey.startsWith('repair-')){
       lines.push('Cette alerte a changé ou son état est indisponible. Je n’ai pas relancé de commande.');
     }
