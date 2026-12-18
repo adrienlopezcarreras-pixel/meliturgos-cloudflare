@@ -148,6 +148,7 @@ Preuves principales : commits `04f6f5b`, `162914d`, `f464c50`, `01937da`, `4c213
 
 - `bootstrap-divergent-candidate-targeted-promotion-20260927` — quand une candidate historique est fortement divergente, reconstruire le lot validé sur une branche fraîche depuis le `main` courant au lieu de fusionner/forcer tout l’historique.
 - `codex-isolate-guests-from-owner-pc-20261217` — isoler le chat invité de la file du PC privé et vérifier le moteur réel avant de compter un vote indépendant.
+- `codex-max2-check-generation-completion-20261218` — Vérifier la fin de la génération locale au retour, à la reprise et à la relecture de la preuve, même si le texte est analysable.
 - `codex-check-prepared-diff-before-council-20261217` — mesurer le diff complet des paquets sérialisés avant la revue indépendante et conserver chaque fichier dans son périmètre.
 - `bootstrap-preserve-newer-main-hardening-20260927` — sur les fichiers partagés, préserver les durcissements plus récents de `main` et ne réappliquer que le delta réellement manquant du lot.
 - `bootstrap-active-pr-branch-unicity-20260927` — définir les branches actives par les PR réellement ouvertes, fermer les branches/PR supersédées et conserver des exceptions de lab strictement bornées.

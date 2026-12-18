@@ -6,7 +6,7 @@ import { bindLocalPcWorkersAi } from '../../src/models/local-pc-model.js';
 import { AUTONOMY_RUNTIME_LEASE_KEY } from '../../src/evolution/autonomy-runtime-lease.js';
 import { MAINTENANCE_FENCE_ID } from '../../src/maintenance/maintenance-gate.js';
 const sha='a'.repeat(40),model='qwen2.5:1.5b';
-async function fixture({enabled=true,backend='ollama-localhost',owner=true,kind='AUGMENTIO',maintenance='CLEAR',loseLeaseAfterDispatch=false,cloudModel=false,strict=true,engineVersion='1.5.45',cpuGuard=true,profile='light',cpu=10}={}){
+async function fixture({enabled=true,backend='ollama-localhost',owner=true,kind='AUGMENTIO',maintenance='CLEAR',loseLeaseAfterDispatch=false,cloudModel=false,strict=true,engineVersion='1.5.45',cpuGuard=true,profile='light',cpu=10,outputFields={}}={}){
  let cloud=0,commands=0,neuronAccess=0,plan,cmd,session,planJson,finishedAt;
  // Keep the synthetic Companion observation recent but strictly before every
  // asynchronous readiness read. Date.now()-1 inside device() can be in the
@@ -31,7 +31,7 @@ async function fixture({enabled=true,backend='ollama-localhost',owner=true,kind=
    if(args[0]===AUTONOMY_RUNTIME_LEASE_KEY)return {status:'LEASED:owner',last_seen:Date.now()+60000,metadata_json:JSON.stringify({kind:'AUTONOMY_RUNTIME_LEASE',expires_at:Date.now()+59000})};
    if(args[0]===MAINTENANCE_FENCE_ID)return {status:maintenance};
    if(sql.includes('FROM computer_devices'))return device();
-   if(sql.includes('FROM computer_commands')&&args[0]===cmd)return {status:'SUCCEEDED',session_id:session,plan_json:planJson,finished_at:finishedAt,result_json:JSON.stringify({outputs:[{ok:true,action:'sovereignty.ai.invoke',backend,model:cloudModel?'qwen:cloud':model,network_scope:'localhost-only',ollama_cloud_disabled:true,text:'Réponse locale'}]})};
+   if(sql.includes('FROM computer_commands')&&args[0]===cmd)return {status:'SUCCEEDED',session_id:session,plan_json:planJson,finished_at:finishedAt,result_json:JSON.stringify({outputs:[{ok:true,action:'sovereignty.ai.invoke',backend,model:cloudModel?'qwen:cloud':model,network_scope:'localhost-only',ollama_cloud_disabled:true,text:'Réponse locale',...outputFields}]})};
    return null;
   },
   async run(){
@@ -110,5 +110,21 @@ test('unprotected engines never queue or block a new MAX2 node permanently',asyn
   await assert.rejects(runMax2BoundedWorkDag(f.opts),{code:'MAX2_LOCAL_PC_NOT_READY'});
   assert.equal(f.commands,0);assert.equal(f.cloud,0);assert.equal(f.neuronAccess,0);
   assert.equal(f.dag.nodes[0].status,'PENDING');
+ }
+});
+
+test('local MAX2 never completes the DAG with a partial generation, including after lease loss',async()=>{
+ for(const outputFields of [{truncated:true},{done:false},{done_reason:'length'},{finish_reason:'max_tokens'},{eval_count:512}]){
+  const active=await fixture({outputFields});
+  const result=await runMax2BoundedWorkDag(active.opts);
+  assert.equal(result.status,'BLOCKED');
+  assert.notEqual(result.nodes[0].status,'COMPLETED');
+  assert.equal(active.commands,1);assert.equal(active.cloud,0);
+  const interrupted=await fixture({loseLeaseAfterDispatch:true,outputFields});
+  await assert.rejects(runMax2BoundedWorkDag(interrupted.opts),{code:'WORK_DAG_LEASE_LOST'});
+  interrupted.opts.verifyFence=async()=>true;
+  await assert.rejects(runMax2BoundedWorkDag(interrupted.opts),{code:'MAX2_LOCAL_RESULT_UNVERIFIED'});
+  assert.equal(interrupted.dag.nodes[0].status,'RUNNING');
+  assert.equal(interrupted.commands,1);assert.equal(interrupted.cloud,0);
  }
 });

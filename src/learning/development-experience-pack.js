@@ -1102,6 +1102,30 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1797513638787
   },
   {
+    "source": "codex",
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797569167786,
+    "tests": [
+      "tests/gen2/max2-local-only-workdag.test.mjs",
+      "tests/gen2/max2-local-step.test.mjs",
+      "tests/gen2/max2-local-teacher-review.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "teacher",
+      "ollama",
+      "recovery"
+    ],
+    "id": "codex-max2-check-generation-completion-20261218",
+    "domain": "coding",
+    "task": "Valider la fin d’une génération locale dans MAX2, y compris lors de la reprise.",
+    "input": "Un reçu de commande réussie peut contenir du JSON lisible alors que le modèle signale une sortie interrompue ou tronquée.",
+    "before": "Accepter une réponse parce que la commande a réussi et que le texte est analysable.",
+    "after": "Conserver les reçus anciens sans champs facultatifs. Si un signal de fin ou de troncature est fourni, vérifier son type, sa cohérence et la limite de génération. Faire les mêmes contrôles au retour, à la reprise et avant de réutiliser un avis ou une preuve de publication.",
+    "rationale": "La fin du transport ne garantit pas la fin du contenu. Une sortie ambiguë doit rester non vérifiée, sans double exécution ni recours distant."
+  },
+  {
     "id": "codex-check-prepared-diff-before-council-20261217",
     "source": "codex",
     "domain": "review-governance",

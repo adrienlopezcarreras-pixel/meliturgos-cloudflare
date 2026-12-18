@@ -6,7 +6,7 @@ import { planSha256 } from '../portability/atomic-dispatch.mjs';
 import { evaluateOptionalAiResultProof,getOwnerCompanionComputeReadiness,supportsMax2ObservedCpuGuard } from '../devices/companion-compute-admission.js';
 import { createMax2CanonicalFence } from './max2-canonical-fence.js';
 import { MAX2_LOCAL_INFERENCE_TIMEOUT_MS } from './max2-local-only-policy.js';
-import { validateMax2LocalOperation,evaluateMax2LocalAdmission } from './max2-local-only-contract.js';
+import { validateMax2LocalOperation,evaluateMax2LocalAdmission,isMax2LocalOutputComplete } from './max2-local-only-contract.js';
 const wait=code=>({kind:'WAIT',code,replayAllowed:false,cloudFallbackAllowed:false,activationAuthorized:false});
 const sha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,180}$/.test(v);
@@ -99,7 +99,7 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
       plan.steps[0].payload?.schema_mode!==payload.schema_mode||plan.steps[0].payload?.max_tokens!==payload.max_tokens||plan.steps[0].payload?.owner_inference_deadline_ms!==record.deadlineAt||
       !Number.isSafeInteger(row.created_at)||row.created_at<=0||
       !Number.isSafeInteger(row.finished_at)||row.finished_at<row.created_at||row.finished_at>=record.deadlineAt||
-      evaluateOptionalAiResultProof({plan,result}).ok!==true||result.outputs[0].ok===false||
+      evaluateOptionalAiResultProof({plan,result}).ok!==true||!isMax2LocalOutputComplete(result.outputs[0],payload.max_tokens)||
       result.outputs[0].network_scope!=='localhost-only'||
       (op.modelDigest!==undefined&&result.outputs[0].model_digest!==op.modelDigest))return wait('MAX2_LOCAL_RESULT_UNVERIFIED');
    const resultDigest=await planSha256(row.result_json);

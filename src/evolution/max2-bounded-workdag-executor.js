@@ -2,6 +2,7 @@
 // receipts. The caller must own the existing autonomy lease and provide a
 // fresh, authoritative async fence check; never infer permission from a lab
 // preflight, or create a parallel dispatcher.
+import { isMax2LocalOutputComplete } from './max2-local-only-contract.js';
 import { isMax2LocalOnly, readMax2LocalReadiness } from './max2-local-only-policy.js';
 import { WorkDagRunner, verifyWorkDag } from '../work/work-dag.js';
 import { assertMax2MeteredRuntimeBindings } from './max2-runtime-binding-guard.js';
@@ -11,11 +12,13 @@ import { planSha256 } from '../portability/atomic-dispatch.mjs';
 import { createMax2AutonomyLeaseFence } from './max2-runtime-lease-fence.js';
 
 const fail = code => { throw Object.assign(new Error(code), { code }); };
+const localTokenLimit = 512;
 function localResult(result, commandId) {
   // Localhost alone is not a guarantee of local inference for cloud-backed
   // Ollama tags. Never accept a cloud-labelled model as local evidence.
   if (result.network_scope !== 'localhost-only' || result.ollama_cloud_disabled !== true || /cloud/i.test(result.model) ||
-      typeof result.text !== 'string' || result.text.length > 12000)
+      typeof result.text !== 'string' || result.text.length > 12000 ||
+      !isMax2LocalOutputComplete(result, localTokenLimit))
     fail('MAX2_LOCAL_RESULT_UNVERIFIED');
   return { text: result.text, provider: 'local-companion-ai', backend: result.backend,
     model: result.model, command_id: commandId, added_cost: 0,
@@ -120,7 +123,7 @@ export async function runMax2BoundedWorkDag({
           plan.owner_authorized !== true || plan.steps?.length !== 1 ||
           step.action !== 'sovereignty.ai.invoke' || step.payload?.local_only !== true || step.payload?.owner_inference_deadline_ms !== receipt.deadline_at ||
           JSON.stringify(step.payload?.messages) !== JSON.stringify([{role:'user',content:node.payload?.input}]) ||
-          !evaluateOptionalAiResultProof({plan,result:output}).ok || output.outputs[0]?.ok === false)
+          step.payload.max_tokens !== localTokenLimit || !evaluateOptionalAiResultProof({plan,result:output}).ok)
         fail('MAX2_LOCAL_RESULT_UNVERIFIED');
       const result = localResult(output.outputs[0], receipt.command_id);
       node.result = result;
@@ -166,7 +169,7 @@ export async function runMax2BoundedWorkDag({
     });
     // Let the owner-configured Companion select an installed, profile-compatible model.
     const payload = { local_only: true, required_compute_profile: 'light', messages: [{ role: 'user', content: input }],
-      temperature: 0, max_tokens: 512 };
+      temperature: 0, max_tokens: localTokenLimit };
     const result = await execute({ capability: 'sovereignty.ai', action: 'invoke', payload, signal });
     if (result?.ok !== true) fail(result?.code || 'MAX2_LOCAL_INFERENCE_FAILED');
     const proof = evaluateOptionalAiResultProof({
