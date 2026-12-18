@@ -1,4 +1,4 @@
-import { createR2D1BackupStorage } from '../backup/system-backup-runtime.js';
+import { backupStorageForEnv } from '../backup/system-backup-runtime.js';
 import { requireValue } from '../core/contracts.js';
 import {
   COLD_STANDBY_STATE,
@@ -8,7 +8,7 @@ import {
 import { runRecoveryDrillAgainstSnapshot } from './recovery-drill-capability.js';
 
 function text(value, max = 240) {
-  return String(value ?? '').trim().slice(0, max);
+  return typeof value === 'string' && value.trim().length <= max ? value.trim() : '';
 }
 
 function hasPassedCheck(report, id) {
@@ -40,6 +40,7 @@ export async function prepareColdStandbyAgainstSnapshot(snapshot, {
   requireValue(owner === true, 'COLD_STANDBY_OWNER_REQUIRED', 403);
   requireValue(approved === true, 'COLD_STANDBY_EXPLICIT_APPROVAL_REQUIRED', 403);
   const target = normalizeDestination(destination);
+  requireValue(typeof snapshot?.id === 'string' && /^[A-Za-z0-9._-]{1,160}$/.test(snapshot.id), 'BACKUP_ID_INVALID', 400);
 
   const drill = await runRecoveryDrillAgainstSnapshot(snapshot, {
     owner: true,
@@ -57,7 +58,7 @@ export async function prepareColdStandbyAgainstSnapshot(snapshot, {
     && hasPassedCheck(drill, 'd1-logical-state');
 
   const standby = {
-    standby_id: `cold-${snapshot.id}`.slice(0, 240),
+    standby_id: `cold-${snapshot.id}`,
     recovery: {
       bundle_id: snapshot.id,
       source_commit: drill.deployed_sha,
@@ -147,16 +148,16 @@ export function registerColdStandbyCapability(bus, env = {}) {
     requireValue(env?.DB?.prepare, 'BACKUP_DB_UNAVAILABLE', 503);
     requireValue(env?.MEDIA_BUCKET?.get, 'BACKUP_R2_UNAVAILABLE', 503);
 
-    const storage = createR2D1BackupStorage({ db: env.DB, bucket: env.MEDIA_BUCKET });
-    let snapshotId = text(input.snapshot_id, 160);
-    if (!snapshotId) {
-      const latest = (await storage.list({ limit: 1 }))[0] || null;
-      snapshotId = text(latest?.id, 160);
-    }
-    requireValue(snapshotId, 'COLD_STANDBY_BACKUP_NOT_FOUND', 404);
+    // Use the same authenticated reader as the backup service without granting
+    // write access. Only an omitted selection means "latest".
+    const storage = backupStorageForEnv(env, { readOnly: true });
+    const snapshotId = input.snapshot_id ?? (await storage.list({ limit: 1 }))[0]?.id;
+    requireValue(snapshotId != null, 'COLD_STANDBY_BACKUP_NOT_FOUND', 404);
+    requireValue(typeof snapshotId === 'string' && /^[A-Za-z0-9._-]{1,160}$/.test(snapshotId), 'BACKUP_ID_INVALID', 400);
 
     const snapshot = await storage.get(snapshotId);
     requireValue(snapshot, 'COLD_STANDBY_BACKUP_NOT_FOUND', 404);
+    requireValue(snapshot.id === snapshotId, 'COLD_STANDBY_BACKUP_ID_MISMATCH', 409);
     return prepareColdStandbyAgainstSnapshot(snapshot, {
       owner: true,
       approved: true,

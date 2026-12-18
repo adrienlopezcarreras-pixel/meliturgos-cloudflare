@@ -11,7 +11,7 @@ const HASH_RE = /^[a-f0-9]{64}$/i;
 const MAX_TEXT = 240;
 
 function text(value, max = MAX_TEXT) {
-  return typeof value === 'string' ? value.trim().slice(0, max) : '';
+  return typeof value === 'string' && value.trim().length <= max ? value.trim() : '';
 }
 
 function normalizeApproval(value = {}) {
@@ -27,7 +27,7 @@ export function normalizeColdStandby(input = {}) {
   return {
     schema: COLD_STANDBY_SCHEMA,
     standby_id: text(input.standby_id),
-    owner_halt: input.owner_halt === true,
+    owner_halt: halted(input),
     recovery: {
       bundle_id: text(input.recovery?.bundle_id),
       source_commit: text(input.recovery?.source_commit, 120),
@@ -51,7 +51,7 @@ export function normalizeColdStandby(input = {}) {
     },
     activation: {
       requested: input.activation?.requested === true,
-      mode: text(input.activation?.mode, 40).toUpperCase() || 'MANUAL',
+      mode: input.activation?.mode === undefined ? 'MANUAL' : text(input.activation.mode, 40).toUpperCase() || 'INVALID',
       approval: normalizeApproval(input.activation?.approval),
       max_autonomy: input.activation?.max_autonomy === true,
       emergency: input.activation?.emergency === true,
@@ -164,6 +164,31 @@ export function createColdStandbyPlan(input = {}) {
   });
 }
 
+function halted(source) {
+  return source?.owner_halt !== undefined && source.owner_halt !== false;
+}
+
+function receiptStatus(action, receipt) {
+  if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt) ||
+      (Object.hasOwn(receipt,'ok') && receipt.ok !== true) ||
+      (Object.hasOwn(receipt,'success') && receipt.success !== true) ||
+      (Object.hasOwn(receipt,'queued') && receipt.queued !== false) ||
+      (Object.hasOwn(receipt,'completed') && receipt.completed !== true)) return null;
+  const agrees = (key, value) => !Object.hasOwn(receipt, key) || receipt[key] === value;
+  if (action === 'prepare') {
+    return agrees('status', 'PREPARED') && agrees('activation_performed', false) &&
+      agrees('copied', true) && agrees('readback_verified', true) && agrees('traffic_switched', false) &&
+      (receipt.copied === true || (receipt.ok === true && receipt.readback_verified === true)) ? 'PREPARED' : null;
+  }
+  if (receipt.activation_performed === false) {
+    return agrees('status', 'RESTORE_MATERIAL_READY') && agrees('restored', false) &&
+      receipt.ok === true && receipt.restore_material_ready === true && receipt.traffic_switched === false
+      ? 'RESTORE_MATERIAL_READY' : null;
+  }
+  return agrees('status', 'ACTIVATED') && agrees('restored', true) && agrees('activation_performed', true)
+    && (receipt.activation_performed === true || receipt.restored === true) ? 'ACTIVATED' : null;
+}
+
 export function createColdStandbyController({
   adapter,
   authorize = async () => false,
@@ -175,47 +200,46 @@ export function createColdStandbyController({
   if (typeof authorize !== 'function') throw standbyError('COLD_STANDBY_AUTHORIZER_REQUIRED');
   if (typeof audit !== 'function') throw standbyError('COLD_STANDBY_AUDIT_REQUIRED');
 
+  async function execute(action, input, context) {
+    const preparing = action === 'prepare';
+    const label = preparing ? 'PREPARE' : 'ACTIVATION';
+    const inspect = () => evaluateColdStandby(preparing
+      ? { ...input, activation: { ...input.activation, requested: false } } : input);
+    const evaluation = inspect();
+    const deny = async code => {
+      await audit(auditRow(evaluation, label + '_DENIED', code));
+      throw standbyError(code);
+    };
+    if (halted(context) || context.signal?.aborted) return deny('OWNER_HALT_ACTIVE');
+    if (preparing ? !evaluation.ready : !evaluation.activation_allowed)
+      return deny(evaluation.failures[0] || 'COLD_STANDBY_ACTIVATION_NOT_AUTHORIZED');
+    const plan = createColdStandbyPlan(evaluation.request);
+    const authorized = await authorize('resilience:standby:' + action, scope(evaluation, context));
+    if (authorized !== true) return deny('GLOBAL_PERMISSION_DENIED');
+    // Permission checks may have yielded to a halt or a changed approval.
+    if (halted(input) || halted(context) || context.signal?.aborted) return deny('OWNER_HALT_ACTIVE');
+    if (JSON.stringify(inspect().request) !== JSON.stringify(evaluation.request))
+      return deny('COLD_STANDBY_REQUEST_CHANGED');
+
+    let receipt;
+    try {
+      receipt = await adapter[action](plan, context);
+    } catch (error) {
+      await audit(auditRow(evaluation, label + '_UNCONFIRMED', 'COLD_STANDBY_ADAPTER_ERROR'));
+      throw error;
+    }
+    const status = receiptStatus(action, receipt);
+    if (!status) {
+      await audit(auditRow(evaluation, label + '_UNCONFIRMED', 'COLD_STANDBY_RECEIPT_UNCONFIRMED'));
+      throw standbyError('COLD_STANDBY_RECEIPT_UNCONFIRMED');
+    }
+    await audit(auditRow(evaluation, status));
+    return { ok: true, status, activation_performed: status === 'ACTIVATED', plan, adapter_result: receipt };
+  }
+
   return Object.freeze({
-    async prepare(input = {}, context = {}) {
-      const evaluation = evaluateColdStandby({
-        ...input,
-        activation: { ...(input.activation || {}), requested: false },
-      });
-      if (evaluation.state === COLD_STANDBY_STATE.DENIED || evaluation.state === COLD_STANDBY_STATE.NOT_READY) {
-        await audit(auditRow(evaluation, 'PREPARE_DENIED'));
-        throw standbyError(evaluation.failures[0] || 'COLD_STANDBY_NOT_READY');
-      }
-
-      const authorized = await authorize('resilience:standby:prepare', scope(evaluation, context));
-      if (!authorized) {
-        await audit(auditRow(evaluation, 'PREPARE_DENIED', 'GLOBAL_PERMISSION_DENIED'));
-        throw standbyError('GLOBAL_PERMISSION_DENIED');
-      }
-
-      const plan = createColdStandbyPlan(evaluation.request);
-      const adapterResult = await adapter.prepare(plan, context);
-      await audit(auditRow(evaluation, 'PREPARED'));
-      return { ok: true, plan, adapter_result: adapterResult ?? null };
-    },
-
-    async activate(input = {}, context = {}) {
-      const evaluation = evaluateColdStandby(input);
-      if (evaluation.state !== COLD_STANDBY_STATE.ACTIVATION_AUTHORIZED) {
-        await audit(auditRow(evaluation, 'ACTIVATION_DENIED'));
-        throw standbyError(evaluation.failures[0] || 'COLD_STANDBY_ACTIVATION_NOT_AUTHORIZED');
-      }
-
-      const authorized = await authorize('resilience:standby:activate', scope(evaluation, context));
-      if (!authorized) {
-        await audit(auditRow(evaluation, 'ACTIVATION_DENIED', 'GLOBAL_PERMISSION_DENIED'));
-        throw standbyError('GLOBAL_PERMISSION_DENIED');
-      }
-
-      const plan = createColdStandbyPlan(evaluation.request);
-      const adapterResult = await adapter.activate(plan, context);
-      await audit(auditRow(evaluation, 'ACTIVATED'));
-      return { ok: true, plan, adapter_result: adapterResult ?? null };
-    },
+    prepare: (input = {}, context = {}) => execute('prepare', input, context),
+    activate: (input = {}, context = {}) => execute('activate', input, context),
   });
 }
 

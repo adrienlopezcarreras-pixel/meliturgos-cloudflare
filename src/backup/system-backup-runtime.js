@@ -153,11 +153,11 @@ function backupMetadataRow(row) {
   };
 }
 
-export function createR2D1BackupStorage({ db, bucket, encryptionCodec = null }) {
+export function createR2D1BackupStorage({ db, bucket, encryptionCodec = null, readOnly = false }) {
   requireValue(db?.prepare, 'BACKUP_DB_UNAVAILABLE', 503);
-  requireValue(bucket?.put && bucket?.get && bucket?.delete, 'BACKUP_R2_UNAVAILABLE', 503);
+  requireValue(bucket?.get && (readOnly === true || (bucket?.put && bucket?.delete)), 'BACKUP_R2_UNAVAILABLE', 503);
 
-  return {
+  const storage = {
     async put(snapshot, context = {}) {
       const id = String(snapshot?.id || '');
       const cryptographicVerification = context?.verification?.ok === true ? context.verification : null;
@@ -202,6 +202,7 @@ export function createR2D1BackupStorage({ db, bucket, encryptionCodec = null }) 
     async get(id) {
       const row = await db.prepare('SELECT object_key FROM backup_objects WHERE id=?').bind(String(id || '')).first();
       if (!row?.object_key) return null;
+      if (readOnly === true && !String(row.object_key).startsWith(SYSTEM_BACKUP_PREFIX)) return null;
       const object = await bucket.get(row.object_key);
       if (!object) return null;
       let parsed;
@@ -211,7 +212,7 @@ export function createR2D1BackupStorage({ db, bucket, encryptionCodec = null }) 
         requireValue(encryptionCodec?.open, 'BACKUP_ENCRYPTION_CODEC_REQUIRED', 503);
         return encryptionCodec.open(parsed);
       }
-      if (encryptionCodec) {
+      if (encryptionCodec || String(row.object_key).endsWith('.enc.json')) {
         throw Object.assign(new Error('BACKUP_ENCRYPTION_EXPECTED'), { code: 'BACKUP_ENCRYPTION_EXPECTED', status: 409 });
       }
       return parsed;
@@ -232,6 +233,8 @@ export function createR2D1BackupStorage({ db, bucket, encryptionCodec = null }) 
       return rows(result).map(backupMetadataRow).filter(Boolean);
     },
   };
+  if (readOnly === true) return Object.freeze({ get: storage.get, list: storage.list, metadata: storage.metadata });
+  return storage;
 }
 
 function releaseBackupMaxAgeMs(env, override) {
@@ -270,13 +273,13 @@ function verifiedRestoreMetadata(row) {
     && /^[a-f0-9]{40}$/.test(restoreSha);
 }
 
-function backupStorageForEnv(env) {
+export function backupStorageForEnv(env, { readOnly = false } = {}) {
   const keyId = String(env?.MEL_BACKUP_ENCRYPTION_KEY_ID || '').trim();
   const key = String(env?.MEL_BACKUP_ENCRYPTION_KEY_B64 || '').trim();
   const requested = Boolean(keyId || key);
   requireValue(!requested || Boolean(keyId && key), 'BACKUP_ENCRYPTION_CONFIG_INCOMPLETE', 503);
   const codec = requested ? createEnvBackupEncryptionCodec(env) : null;
-  return createR2D1BackupStorage({ db: env.DB, bucket: env.MEDIA_BUCKET, encryptionCodec: codec });
+  return createR2D1BackupStorage({ db: env.DB, bucket: env.MEDIA_BUCKET, encryptionCodec: codec, readOnly });
 }
 
 export async function createReleaseBackupBinding(env, {

@@ -111,13 +111,15 @@ export function createColdObjectStoreAdapter({
       // human/operator. It deliberately does NOT deploy or redirect anything.
       if (plan?.activation_allowed !== true) fail('COLD_STANDBY_ACTIVATION_NOT_AUTHORIZED', 403);
       const key = objectKey(plan);
+      const expected = typeof context.expected_content_sha256 === 'string'
+        ? context.expected_content_sha256.trim().toLowerCase() : '';
+      if (!/^[a-f0-9]{64}$/.test(expected)) fail('COLD_STANDBY_CONTENT_HASH_REQUIRED');
       const object = await objectStore.get(key);
       const bytes = await readBytes(object);
       if (!bytes) fail('COLD_STANDBY_OBJECT_NOT_FOUND', 404);
 
       const contentSha256 = await sha256(bytes);
-      const expected = String(context.expected_content_sha256 || '').trim().toLowerCase();
-      if (expected && contentSha256 !== expected) fail('COLD_STANDBY_OBJECT_INTEGRITY_MISMATCH', 409);
+      if (bytes.byteLength < 32 || contentSha256 !== expected) fail('COLD_STANDBY_OBJECT_INTEGRITY_MISMATCH', 409);
 
       return Object.freeze({
         ok: true,
