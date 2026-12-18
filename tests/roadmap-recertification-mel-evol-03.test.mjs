@@ -153,7 +153,9 @@ test('a lost audit event cannot keep the correction loop off the schedule or gre
   assert.equal(state.verifiedDependencyIds.includes(id),false);
 });
 
-test('MAX2 renews an obsolete receipt once through the guarded local tick and updates activity',async t=>{
+for (const loseFreshAudit of [false,true]) test(loseFreshAudit
+  ? 'MAX2 does not report completion when the fresh audit join fails after receipt persistence'
+  : 'MAX2 renews an obsolete receipt once through the guarded local tick and updates activity',async t=>{
   const f=await fixture(t);
   const previous=await f.run();
   const env={...f.env,MEL_DEPLOYED_GIT_SHA:other,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',
@@ -176,8 +178,45 @@ test('MAX2 renews an obsolete receipt once through the guarded local tick and up
   env.MEL_TEACHER_COMPLETIONS_URL='https://metadata.invalid/completions.jsonl';
   const fetchImpl=async (url,options={})=>url===env.MEL_TEACHER_COMPLETIONS_URL && (options.method||'GET')==='GET'
     ? new Response('',{status:200}) : reject();
-  const result=await runAutonomyRuntimeTick({...env,AI:{run:reject},MEL_CLOUD_AI:{run:reject}},
-    {repository:f.repository,epochMs:0,runtimeLeaseOwner:owner,roadmap,fetchImpl});
+  // Fault injection is restricted to the disposable SQLite fixture. The
+  // initial audit and the receipt write must succeed before the join fails.
+  const prepare=f.DB.prepare.bind(f.DB);
+  let failedReads=0;
+  if (loseFreshAudit) f.DB.prepare=sql=>{
+    if (sql.includes("JOIN audit_logs a ON a.id=json_extract(j.result_json,'$.runtime_recertification.audit_id')") &&
+        prepare("SELECT COUNT(*) AS n FROM dev_jobs WHERE status='COMPLETED' AND json_valid(result_json) AND json_extract(result_json,'$.runtime_recertification.deployed_sha')=?").bind(other).allSync().results[0].n>0) {
+      failedReads++;
+      throw Error('TEST_FRESH_AUDIT_JOIN_UNAVAILABLE');
+    }
+    return prepare(sql);
+  };
+  let result;
+  try {
+    result=await runAutonomyRuntimeTick({...env,AI:{run:reject},MEL_CLOUD_AI:{run:reject}},
+      {repository:f.repository,epochMs:0,runtimeLeaseOwner:owner,roadmap,fetchImpl});
+  } finally { f.DB.prepare=prepare; }
+  if (loseFreshAudit) {
+    assert.ok(failedReads>0,'fault must occur after the new receipt is durable');
+    assert.equal(result.advanced,false);
+    assert.equal(result.progress.advanced,false);
+    assert.deepEqual(result.progress.events,[]);
+    assert.equal(result.progress.waiting_external,true);
+    assert.equal(result.progress.block_reason,'ROADMAP_RECERTIFICATION_PROOF_RECHECK_REQUIRED');
+    assert.equal(result.runtime_recertification.status,'BLOCKED');
+    assert.equal(result.progress.active_jobs,0);
+    assert.equal(result.max2.cloudFallbackAllowed,false);
+    assert.equal(result.max2.releaseAuthorized,false);
+    const durable=await f.repository.get(result.job.id);
+    assert.equal(durable.status,'COMPLETED');
+    assert.equal(durable.result_json.runtime_recertification.deployed_sha,other);
+    assert.equal(durable.result_json.runtime_recertification.external_acceptance_verified,false);
+    assert.equal((await f.repository.list()).length,2);
+    assert.deepEqual(calls,[]);
+    const restored=await computeRoadmapTruth(f.DB,[{items:[item]}],{deployedSha:other});
+    assert.equal(restored.items[id].truth,'VERIFIED_LIVE');
+    assert.equal(restored.items[id].proofs[0].job_id,durable.id);
+    return;
+  }
   assert.equal(result.runtime_recertification?.status,'VERIFIED',result.runtime_recertification?.code);
   assert.equal(result.job.result_json.runtime_recertification.deployed_sha,other);
   assert.equal(result.progress.next_roadmap_id,null);
