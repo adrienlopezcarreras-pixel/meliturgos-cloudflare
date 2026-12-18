@@ -183,7 +183,8 @@ test('manual owner launch requires a signed exact release, respects STOP and can
  const sign=async(extra={})=>{
   const iat=Math.floor(Date.now()/1000);
   const claims={iss:issuer,aud:['mel-max2-owner-local',sha,input.owner_version,input.revision].join('.'),
-   actor:'fixture',ref:'refs/heads/main',sha,sub:'repo:'+repo+':ref:refs/heads/main',
+   actor:'fixture',actor_id:'101',repository_owner:'fixture',repository_owner_id:'101',repository_id:'202',
+   ref:'refs/heads/main',sha,workflow_sha:sha,run_attempt:'1',sub:'repo:fixture@101/mel@202:ref:refs/heads/main',
    repository:repo,workflow_ref:repo+'/.github/workflows/max2-owner-local-launch.yml@refs/heads/main',
    event_name:'workflow_dispatch',run_id:'123',iat,exp:iat+90,...extra};
   const parts=header({alg:'RS256',kid:'test-key'})+'.'+header(claims);
@@ -193,13 +194,30 @@ test('manual owner launch requires a signed exact release, respects STOP and can
    JSON.stringify({paused:true,max_autonomy:false,owner_stopped:true,max2_release_reauthorization_required:true,
     source:'release-launch-bootstrap',reason:'NEW_RELEASE_AWAITING_OWNER_LAUNCH',owner_control_version:now-1,...patch})).run();
  const token=await sign();
+ // Exercise the deployed entrypoint as well as the isolated gate below.
+ const {default:app}=await import('../src/visual-final-entry.js');
+ const root='https://mel.example/api/gen2/autonomy/';
+ const entry=(jwt,route='owner-local-launch',method='POST')=>app.fetch(new Request(root+route,{
+  method,headers:{'content-type':'application/json',...(jwt?{'x-mel-github-oidc':jwt}:{})},
+  body:method==='POST'?JSON.stringify(input):undefined}),{...env,MELITURGOS_PASSWORD:'fixture-only'},{waitUntil:p=>p.catch(()=>{})});
+ await set({source:'owner-ui',reason:'owner-stop'});
+ assert.equal((await entry(null)).status,401);
+ assert.equal((await entry('invalid')).status,403);
+ assert.equal((await entry(token,'max')).status,401);
+ assert.equal((await entry(token,'owner-local-launch','GET')).status,401);
+ assert.equal((await entry(token,'owner-local-launch/other')).status,401);
+ assert.equal((await entry(await sign({sub:'repo:fixture/mel:ref:refs/heads/main'}))).status,409);
+ const stopped=await entry(token);
+ assert.equal(stopped.status,409);
+ assert.equal((await stopped.json()).code,'MAX2_POST_RELEASE_PAUSE_REQUIRED');
  let calls=0;
  const call=(jwt=token,body=input,candidate=sha)=>maybeHandleAutonomyApi(new Request('https://mel.example/api/gen2/autonomy/owner-local-launch',{
   method:'POST',headers:{'content-type':'application/json','x-mel-github-oidc':jwt},body:JSON.stringify(body)}),env,{
    prepareLaunch:async()=>{calls++;return {ok:true,readiness:{ok:true,candidate_sha:candidate,launch_ready:true,gate_digest:'c'.repeat(64),evaluated_at:new Date().toISOString()}}}
  });
  await set({});
- for(const other of [{actor:'guest'},{event_name:'push'},{sha:'e'.repeat(40)},{aud:'meliturgos-worker'},{ref:'refs/heads/topic'},{workflow_ref:repo+'/.github/workflows/unrelated.yml@refs/heads/main'}])
+ for(const other of [{actor:'guest'},{actor_id:'999'},{run_attempt:'2'},{workflow_sha:'e'.repeat(40)},
+   {sub:'repo:fixture@101/mel@888:ref:refs/heads/main'},{event_name:'push'},{sha:'e'.repeat(40)},{aud:'meliturgos-worker'},{ref:'refs/heads/topic'},{workflow_ref:repo+'/.github/workflows/unrelated.yml@refs/heads/main'}])
   assert.equal((await call(await sign(other))).status,403);
  assert.equal((await call('')).status,403);
  assert.equal((await call(token,{...input,revision:now+1})).status,403);
