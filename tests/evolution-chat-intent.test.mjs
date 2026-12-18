@@ -164,3 +164,15 @@ test('a blocked mission advance ticks the queue and does not lift a status read'
   }))).json();
   assert.equal(where.capability?.id, 'autonomy.status');
 });
+
+test('elliptical incident repair without notice key reads the authenticated register',async()=>{
+ const {incidentFollowup}=await import('../src/evolution/chat-intent.js');
+ for(const context of [{surface:'mel-full'},{surface:'mel-full',core_notice:'invalid'}]){
+  assert.equal(incidentFollowup('corrige',context),'report');
+  const req=new Request('https://mel.test/api/chat',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({text:'corrige',intent_context:context})});
+  assert.equal((await(await injectEvolutionPreflightCapability(req)).json()).capability?.id,'autonomy.status');
+ }
+ assert.equal(incidentFollowup('corrige',{}),null);
+ assert.equal(incidentFollowup('corrige mon texte',{surface:'mel-full'}),null);
+ assert.equal(incidentFollowup('corrige',{surface:'mel-full',core_notice:'tools-example'}),'tools-example');
+});
