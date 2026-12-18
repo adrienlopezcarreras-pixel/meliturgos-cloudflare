@@ -1,3 +1,4 @@
+import { activeMemoryWindow } from '../memory/active-memory-window.js';
 import { requireValue } from '../core/contracts.js';
 
 const ARCHIVE_SCAN_LIMIT = 4000;
@@ -208,7 +209,13 @@ function exactMatchScore(row, query) {
 }
 
 
-async function exactCandidateRows(db, owner, query, sources, limit = 80) {
+// The same time and installed columns govern every lane of one search.
+// Missing schema evidence excludes this source, without disabling archives.
+async function searchWindow(db, sources) {
+  return sources.includes('memories') ? activeMemoryWindow(db).catch(() => null) : null;
+}
+
+async function exactCandidateRows(db, owner, query, sources, memory, limit = 80) {
   const phrase = String(query || '').trim();
   if (!phrase) return [];
   const bounded = Math.max(8, Math.min(200, Number(limit) || 80));
@@ -241,15 +248,15 @@ async function exactCandidateRows(db, owner, query, sources, limit = 80) {
       `).bind(owner,pattern,bounded).all()).results || []));
     } catch {}
   }
-  if (sources.includes('memories')) {
+  if (memory) {
     try {
       rows.push(...((await db.prepare(`
         SELECT id,content,created_at timestamp,provenance,metadata,'memories' source
         FROM memories
-        WHERE (valid_until IS NULL OR valid_until>?) AND content LIKE ? COLLATE NOCASE
+        WHERE ${memory.active} AND content LIKE ? COLLATE NOCASE
         ORDER BY created_at DESC
         LIMIT ?
-      `).bind(Date.now(),pattern,bounded).all()).results || []));
+      `).bind(...memory.values,pattern,bounded).all()).results || []));
     } catch {}
   }
   if (sources.includes('knowledge_artifacts')) {
@@ -266,7 +273,7 @@ async function exactCandidateRows(db, owner, query, sources, limit = 80) {
   return rows;
 }
 
-async function semanticCandidateRows(db, owner, sources, filters = {}, limit = 24) {
+async function semanticCandidateRows(db, owner, sources, memory, filters = {}, limit = 24) {
   const bounded = Math.max(8, Math.min(64, Number(limit) || 24));
   const perSource = Math.max(4, Math.ceil(bounded / Math.max(1, sources.length)));
   const rows = [];
@@ -285,15 +292,15 @@ async function semanticCandidateRows(db, owner, sources, filters = {}, limit = 2
       `).bind(owner,perSource).all()).results || []));
     } catch {}
   }
-  if (sources.includes('memories')) {
+  if (memory) {
     try {
       rows.push(...((await db.prepare(`
         SELECT id,content,created_at timestamp,provenance,metadata,'memories' source
         FROM memories
-        WHERE valid_until IS NULL OR valid_until>?
+        WHERE ${memory.active}
         ORDER BY created_at DESC
         LIMIT ?
-      `).bind(Date.now(),perSource).all()).results || []));
+      `).bind(...memory.values,perSource).all()).results || []));
     } catch {}
   }
   if (sources.includes('conversations')) {
@@ -396,7 +403,11 @@ function decorateHybridRow(row) {
 }
 
 export class RAGService {
-  static async search(db, owner, query, {sources = ['archive_messages','conversations','memories','knowledge_artifacts'], limit = 10, minSimilarity = 0} = {}) {
+  static async search(db, owner, query, options = {}) {
+    return RAGService.#lexical(db, owner, query, undefined, options);
+  }
+
+  static async #lexical(db, owner, query, memory, {sources = ['archive_messages','conversations','memories','knowledge_artifacts'], limit = 10, minSimilarity = 0} = {}) {
     requireValue(typeof owner === 'string' && owner.length > 0, 'AUTH_REQUIRED',401);
     requireValue(typeof query === 'string' && query.trim().length > 0 && query.length <= 12000, 'INVALID_QUERY');
     requireValue(Array.isArray(sources) && sources.every(s => ['archive_messages','conversations','memories','knowledge_artifacts'].includes(s)), 'INVALID_SOURCES');
@@ -423,15 +434,16 @@ export class RAGService {
       `).bind(owner, ...patterns, CONVERSATION_SCAN_LIMIT).all()).results);
     }
 
-    if (sources.includes('memories')) {
+    if (memory === undefined) memory = await searchWindow(db, sources);
+    if (memory) {
       const where = lexicalSql('content', tokens);
       rows.push(...(await db.prepare(`
         SELECT id,content,created_at timestamp,provenance,'memories' source
         FROM memories
-        WHERE (valid_until IS NULL OR valid_until>?) AND (${where})
+        WHERE ${memory.active} AND (${where})
         ORDER BY created_at DESC
         LIMIT ?
-      `).bind(Date.now(), ...patterns, MEMORY_SCAN_LIMIT).all()).results);
+      `).bind(...memory.values, ...patterns, MEMORY_SCAN_LIMIT).all()).results);
     }
 
     if (sources.includes('knowledge_artifacts')) {
@@ -551,17 +563,18 @@ export class RAGService {
       requireValue(normalizedFilterSet.from <= normalizedFilterSet.to, 'INVALID_DATE_RANGE');
     }
 
+    const memory = await searchWindow(db, sources);
     const [lexical, exactRows] = await Promise.all([
-      this.search(db, owner, query, {
+      RAGService.#lexical(db, owner, query, memory, {
         sources,
         limit: Math.min(100, Math.max(limit * 5, 30)),
         minSimilarity: 0,
       }),
-      exactCandidateRows(db, owner, query, sources, Math.min(100, Math.max(limit * 4, 24))),
+      exactCandidateRows(db, owner, query, sources, memory, Math.min(100, Math.max(limit * 4, 24))),
     ]);
 
     const broad = semanticProvider
-      ? await semanticCandidateRows(db, owner, sources, filters, semanticCandidateLimit)
+      ? await semanticCandidateRows(db, owner, sources, memory, filters, semanticCandidateLimit)
       : [];
 
     const merged = [];
