@@ -457,6 +457,10 @@ test('Work incident survives a restart, tracks one repair, no false closure, no 
  assert.equal(n,1);
  const read=async()=> (await readCoreSupervision(DB,Date.now()+1000)).followup[0];
  assert.match((await read()).text,/mission de correction/);
+ const answer=await chat('corrige-le',notice.key);
+ assert.match(answer,/mission de correction est en attente/);
+ assert.doesNotMatch(answer,/alerte a changé/);
+ assert.equal(calls,0);
  const job=await repo.get('repair-test');
  await repo.update(job.id,{status:'COMPLETED'},{expected:job});
  assert.match((await read()).text,/pas encore de preuve/);
@@ -479,4 +483,83 @@ test('D1 failure leaves tool cursor resumable and no replay even on concurrent h
  const row=await db.prepare("SELECT * FROM mel_error_ledger WHERE source='core/tool'").first();
  assert.equal(row.code,'TOOL_WORK_RUN_FAILED');assert.equal(row.count,1);
  assert.equal((await db.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE type='table' AND name='dev_jobs'").first()).n,0);
+});
+
+test('CORE rechecks a completed Work read without traffic and retires the observation on recurrence',async t=>{
+ const DB=await setup(t), at=Date.now()-300000;
+ const {D1DevJobRepository}=await import('../src/dev/d1-dev-job-repository.js');
+ const repo=new D1DevJobRepository(DB);await repo.init();
+ const audit=(id,time)=>DB.prepare("INSERT INTO audit_logs VALUES(?,'capability_bus',?,?,?)")
+   .bind(id,time,JSON.stringify({status:'FAILED',capability:'work.list'}),time).run();
+ await audit(1,at);await cycle(DB,at).persist();
+ const enqueue=async req=>({job_id:(await repo.create({id:'repair-reader',requested_by:'mel-autonomy',goal:req.goal})).id});
+ assert.equal((await queueErrorRepairs(DB,{now:at+1000,enqueue,coreOnly:true})).queued,1);
+ const job=await repo.get('repair-reader');
+ await repo.update(job.id,{status:'COMPLETED'},{expected:job});
+ const done=(await repo.get(job.id)).updated_at;
+ const step=async time=>{
+  const beat=cycle(DB,time);await beat.observe("work",{ok:true});assert.ok(await beat.persist());
+  return (await readCoreSupervision(DB,time)).followup[0];
+ };
+ assert.equal((await step(done+1)).stage,'COMPLETED','missing table is not a proof');
+ await DB.prepare('CREATE TABLE work_dags(broken TEXT)').run();
+ assert.equal((await step(done+300002)).stage,'UNAVAILABLE');
+ await DB.prepare('ALTER TABLE work_dags RENAME TO incompatible').run();
+ await DB.prepare('CREATE TABLE work_dags(id TEXT,job_id TEXT,status TEXT,created_at INTEGER,updated_at INTEGER)').run();
+ const recovered=await step(done+600003);
+ assert.equal(recovered.stage,'CHECKED');assert.match(recovered.text,/lecture de contrôle a réussi après/);
+ assert.equal((await step(done+660001)).key,recovered.key);
+ assert.equal((await readCoreSupervision(DB,done+900000)).followup[0].stage,'COMPLETED','stale observer');
+ await audit(2,done+960000);
+ assert.equal((await step(done+960001)).stage,'RETURNED');
+ assert.equal((await DB.prepare('SELECT count(*) n FROM dev_jobs').first()).n,1);
+ assert.equal((await DB.prepare('SELECT count(*) n FROM audit_logs').first()).n,2);
+});
+
+test('successful Work calls count only after completion for the very same operation and never trigger another run',async t=>{
+ const DB=await setup(t), at=Date.now()-300000;
+ const {D1DevJobRepository}=await import('../src/dev/d1-dev-job-repository.js');
+ const repo=new D1DevJobRepository(DB);await repo.init();
+ const audit=(id,time,status,capability)=>DB.prepare("INSERT INTO audit_logs VALUES(?,'capability_bus',?,?,?)")
+   .bind(id,time,JSON.stringify({status,capability,request_id:'PRIVATE'}),time).run();
+ await audit(1,at,'FAILED','work.run');await cycle(DB,at).persist();
+ const enqueue=async req=>({job_id:(await repo.create({id:'repair-run',requested_by:'mel-autonomy',goal:req.goal})).id});
+ assert.equal((await queueErrorRepairs(DB,{now:at+1000,enqueue,coreOnly:true})).queued,1);
+ const job=await repo.get('repair-run');
+ await repo.update(job.id,{status:'COMPLETED'},{expected:job});
+ const done=(await repo.get(job.id)).updated_at;
+ const step=async time=>{
+  const beat=cycle(DB,time);await beat.observe("work",{ok:true});assert.ok(await beat.persist());
+  return (await readCoreSupervision(DB,time)).followup[0];
+ };
+ await audit(2,done,'SUCCEEDED','work.run');await audit(3,done+1,'SUCCEEDED','work.create');
+ await audit(4,done+2,'DENIED','work.run');await audit(5,done+60000,'SUCCEEDED','work.run');
+ assert.equal((await step(done+3)).stage,'COMPLETED');
+ await audit(6,done+4,'SUCCEEDED','work.run');
+ const result=await step(done+5);
+ assert.equal(result.stage,'OBSERVED');assert.match(result.text,/même opération/);
+ assert.doesNotMatch(JSON.stringify(result),/PRIVATE/);
+ assert.equal((await step(done+65000)).key,result.key);
+ await audit(7,done+66000,'FAILED','work.run');
+ assert.equal((await step(done+67000)).stage,'RETURNED');
+ await audit(8,done+67500,'SUCCEEDED','work.run');
+ assert.equal((await step(done+68000)).stage,'RETURNED','an intervening failure cannot be cleared by one success');
+ assert.equal((await DB.prepare('SELECT count(*) n FROM audit_logs').first()).n,8);
+});
+
+test('CORE separates nested Work operations and retains no free-form identifiers in observations',async()=>{
+ const {toolIncident,trackWork,workEvidence}=await import('../src/diagnostics/core-tool-incidents.js');
+ const evidence={};
+ const names=['plan','plan.save','plan.get','plan.sync','plan.materialize','plan.history','plan.list','plan.generate','task.update','status','list','open','artifacts','run','create'];
+ for(const name of names.concat(['plan.save.extra','PRIVATE','plan.save.','list.PRIVATE']))
+  trackWork(evidence,{capability:'work.'+name,status:'SUCCEEDED',occurred:now},now);
+ assert.equal(Object.keys(evidence).length,names.length);
+ assert.equal(toolIncident('work.plan.save'),'TOOL_WORK_PLAN_SAVE_FAILED');
+ assert.equal(toolIncident('work.plan.save.extra'),'TOOL_WORK_FAILED');
+ const clean=workEvidence({...evidence,PRIVATE:{success:now},TOOL_WORK_LIST_FAILED:{success:now+1,private:'PRIVATE'}},now);
+ assert.equal(Object.keys(clean).length,names.length-1);
+ assert.doesNotMatch(JSON.stringify(clean),/PRIVATE/);
+ trackWork(clean,{capability:'work.plan.save',status:'FAILED',occurred:now},now);
+ assert.equal(clean.TOOL_WORK_PLAN_SAVE_FAILED,undefined);
+ assert.equal(clean.TOOL_WORK_PLAN_GET_FAILED.success,now);
 });

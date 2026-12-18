@@ -2226,6 +2226,28 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792838400000
   },
   {
+    "id": "codex-core-check-after-repair-20261218",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Vérifier la disponibilité de Work après une correction.",
+    "input": "La mission liée est terminée et son incident reste visible dans le chat.",
+    "before": "Attendre une nouvelle erreur sans rechercher de preuve de reprise.",
+    "after": "Contrôler les lectures autorisées et vérifier les succès de la même opération après la mission. Conserver la récidive et distinguer la disponibilité du résultat de la commande initiale.",
+    "rationale": "Un changement de phase et la réussite d’un autre outil ne prouvent pas que le problème est réglé.",
+    "tests": [
+      "node --test tests/core-supervision.test.mjs tests/professor-live-activity.test.mjs"
+    ],
+    "tags": [
+      "core",
+      "work",
+      "recovery",
+      "audit"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797601477960
+  },
+  {
     "id": "codex-max2-separate-command-history-20261218",
     "source": "codex",
     "domain": "autonomous-development",

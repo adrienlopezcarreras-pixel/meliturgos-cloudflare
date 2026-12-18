@@ -2420,13 +2420,20 @@ export async function handleNativeChat(request, env, options = {}) {
             block_reason: String(autonomyRuntimeObservedRow.error || 'AUTONOMY_RUNTIME_FAILED').slice(0, 180),
           },
         };
+    // Resolve an earlier notice only against the same incident in this
+    // authenticated snapshot. Its stage and repair generation may have moved.
+    const repair=typeof incidentKey==='string'&&/^(repair-TOOL_[A-Z_]+-\d+-)\d+-[A-Z]+$/.exec(incidentKey);
+    const tracking=runtimeResult?.work?.supervision?.followup;
+    const currentKey=repair&&Array.isArray(tracking)?
+      tracking.find(row=>typeof row?.key==='string'&&row.key.startsWith(repair[1]))?.key:undefined;
+    const noticeKey=currentKey||incidentKey;
     let responseText = queued
       ? 'J’ai transmis la demande au moteur persistant pour un cycle. Son exécution reste à vérifier dans Activité.'
       : capabilitySucceeded
       ? formatVerifiedAutonomyRuntimeResponse(runtimeResult, {
           operation: autonomyRuntimeObservedRow.capability === 'autonomy.status' ? 'status' : 'tick',
           explainMax: isMaxModeMention(text),
-          nextMission:asksNextMission(text,body.intent_context),incidentKey,repeatRead:body.intent_context?.core_recheck===true,
+          nextMission:asksNextMission(text,body.intent_context),incidentKey:noticeKey,repeatRead:body.intent_context?.core_recheck===true,
         })
       : autonomyRuntimeObservedRow.error === 'AUTONOMY_BACKGROUND_UNAVAILABLE'
       ? 'Je n’ai lancé aucun cycle. L’exécution en arrière-plan est indisponible pour cette demande.'
@@ -2464,8 +2471,8 @@ export async function handleNativeChat(request, env, options = {}) {
       provider:'mel',
       response_mode: autonomyRuntimeObservedRow.capability === 'autonomy.status' ? 'autonomy-status' : 'autonomy-execution',
       ...(capabilitySucceeded&&autonomyRuntimeObservedRow.capability==='autonomy.status'?
-        (incidentKey&&runtimeResult.work?.supervision?.followup?.some(n=>n.key===incidentKey)?
-          {core_followup:incidentKey}:asksNextMission(text,body.intent_context)?{queue_observed:true}:{}):{}),
+        (noticeKey&&Array.isArray(tracking)&&tracking.some(n=>n.key===noticeKey)?
+          {core_followup:noticeKey}:asksNextMission(text,body.intent_context)?{queue_observed:true}:{}):{}),
       ...(analysisUnavailable ? { analysis_available:false, analysis_error:'CHAT_INFERENCE_FAILED' } : {}),
       operation_ok: runtimeResult.ok !== false,
       advanced: runtimeResult.advanced === true || runtimeResult.progress?.advanced === true,

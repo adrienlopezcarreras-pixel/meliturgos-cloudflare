@@ -275,7 +275,7 @@ test('both panels track an incident through review, recurrence and loss of evide
  };
  w.melBeginActivity('incident','code').finish(receipt);
  both(/Work · incident enregistré/);
- for(const [stage,expected] of [['REVIEW',/plan examiné/],['COMPLETED',/résultat à vérifier/],['RETURNED',/récidive/]]){
+ for(const [stage,expected] of [['REVIEW',/plan examiné/],['COMPLETED',/résultat à vérifier/],['UNAVAILABLE',/toujours indisponible/],['CHECKED',/lecture vérifiée/],['OBSERVED',/nouvel appel réussi/],['RETURNED',/récidive/]]){
   w.melUpdateRepairStatus([{...row,key:'repair-TOOL_WORK_RUN_FAILED-123-1-'+stage,stage}]);both(expected);
  }
  w.melUpdateRepairStatus([{...row,key:'repair-TOOL_WORK_RUN_FAILED-1234-0-OPEN'}]);both(/à revérifier/);

@@ -187,6 +187,7 @@ for(const id of ['codex-max2-preserve-tests-during-planning-20261218',
   'codex-max2-bound-instrumentation-plan-20261218',
   'codex-work-probe-before-insert-20261218',
   'codex-core-verify-incident-before-claim-20261218',
+  'codex-core-check-after-repair-20261218',
   'codex-max2-separate-command-history-20261218',
   'codex-max2-recover-before-submission-20261218'])test('MAX2 keeps one validated learning record for '+id,async()=>{
   const records=DEVELOPMENT_EXPERIENCE_PACK.filter(item=>item.id===id);

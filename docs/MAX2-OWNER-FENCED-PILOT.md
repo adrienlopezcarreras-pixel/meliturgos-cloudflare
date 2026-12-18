@@ -188,3 +188,11 @@ Pour archiver un plan obsolète sans soumission, le moteur distingue le début d
 Une commande récente, ambiguë, en attente, prise en charge ou liée au modèle maintient le blocage. La présence d’une opération non résolue donne le motif MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED. Le contrôle se répète avant l’écriture conditionnelle. Une nouvelle revue Teacher et les protections du poste, du propriétaire et du Council restent nécessaires.
 
 Le diagnostic des missions expose des indicateurs booléens ou inconnus. Ils décrivent la file et le plan sans exporter leurs contenus. Ces indicateurs sont insuffisants pour valider une signature ou autoriser une exécution.
+
+### Suivi des corrections Work dans CORE
+
+Le cycle minute suit séparément les quinze opérations Work enregistrées. Il mémorise les heures des succès pendant sept jours au maximum. Le signal publié exige un observateur récent, un journal rattrapé et une réussite de la même opération strictement postérieure à la fin de la mission liée. Un nouvel échec après la mission reste visible même si un autre appel réussit.
+
+Sans nouveau trafic, CORE peut contrôler les deux lectures de listes pendant les 24 heures suivant la fin de la mission. Le contrôle lit au plus une ligne par liste, sans passer par le bus de commandes. Il espace les lectures d’une heure après un succès et de cinq minutes si le stockage manque ou ne répond pas. Un stockage absent ne confirme aucune réparation.
+
+Les deux panneaux et le chat distinguent le résultat de la mission, la lecture vérifiée, le nouvel appel réussi et la récidive. Un avis ouvert avant le changement de phase retrouve le même incident grâce au type et à l’heure de première observation. Ces vérifications ne réexécutent aucune action initiale et ne ferment pas le dossier sans preuve du résultat demandé.

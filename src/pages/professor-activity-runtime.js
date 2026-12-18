@@ -53,7 +53,8 @@ function melResetActivity(){
 const melRepairStates={
  OPEN:'incident enregistré',QUEUED:'correction en file',REVIEW:'plan examiné',RUNNING:'correction en cours',
  FAILED:'correction en échec',CANCELLED:'annulée',MISSING:'mission à retrouver',
- COMPLETED:'résultat à vérifier',RETURNED:'récidive détectée'
+ COMPLETED:'résultat à vérifier',CHECKED:'lecture vérifiée',OBSERVED:'nouvel appel réussi',
+ UNAVAILABLE:'lecture toujours indisponible',RETURNED:'récidive détectée'
 };
 function melUpdateRepairStatus(rows){
  const key=melActivity.followRepair;
