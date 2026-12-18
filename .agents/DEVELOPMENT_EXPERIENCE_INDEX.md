@@ -253,6 +253,7 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 - `claude-limited-budget-proof-runs-weekly-20261025` — une preuve de release qui consomme un quota limité tourne une fois par semaine.
 - `codex-repair-episode-after-confirmation-20261217` — distinguer la récidive du rejeu après une mesure complète et postérieure à la réparation.
 - `claude-clone-test-sees-committed-files-20261025` — un test fondé sur un clone ne voit que les fichiers commités.
+- `codex-chat-memory-installed-layout-20261218` — Vérifier les tables livrées et les tables créées à la demande. Choisir une seule écriture compatible avant de confirmer un enregistrement.
 - `codex-local-memory-through-serialized-turn-20261217` — vérifier le rappel après sérialisation locale et rendre les écritures concurrentes de souvenirs idempotentes.
 - `claude-budget-meter-needs-every-model-rate-20261026` — un compteur de dépense estimé doit connaître le tarif réel de chaque modèle utilisé.
 - `codex-focused-context-before-repository-20261217` — distinguer les exemples de code des consultations du dépôt et mesurer la taille du contexte en gardant les protections.

@@ -2568,6 +2568,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792944000000
   },
   {
+    "source": "codex",
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797567449110,
+    "tests": [
+      "tests/chat-local-memory.test.mjs",
+      "tests/native-chat-memory.test.mjs"
+    ],
+    "tags": [
+      "memory",
+      "migrations",
+      "sqlite",
+      "chat"
+    ],
+    "id": "codex-chat-memory-installed-layout-20261218",
+    "domain": "memory",
+    "task": "Assurer la même écriture de mémoire explicite après installation ou création à la demande.",
+    "input": "La table livrée par les migrations exige une date de création et utilise un intervalle de validité. La table initialisée par le chat possède une colonne de révocation.",
+    "before": "Tester seulement une base vide puis déduire le schéma en tentant plusieurs écritures de formes différentes.",
+    "after": "Tester chaque définition de table réellement livrée. Identifier ses colonnes avant toute insertion et réutiliser les mêmes critères de validité pour le dédoublonnage et la lecture. Signaler au chat les confirmations manquantes.",
+    "rationale": "Créer une table si elle manque ne modifie jamais une installation existante. Un acquittement perdu laisse le résultat de l’écriture incertain."
+  },
+  {
     "id": "codex-local-memory-through-serialized-turn-20261217",
     "source": "codex",
     "domain": "memory",
