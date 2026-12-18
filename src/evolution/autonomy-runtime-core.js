@@ -1,3 +1,4 @@
+import {collectIncidentLearningQuestions} from './max2-incident-learning.js';
 import { runMax2RuntimeHandoff, max2OnlyRuntime, max2OnlyDisabledReason } from './max2-runtime-handoff.js';
 import {isMax2ReceiptMission} from './max2-owner-cutover.js';
 import {inspectMax2RepairEvidence} from './max2-repair-evidence.js';
@@ -804,6 +805,7 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
   const incidentPlan=productionLocalOnly&&localFocus&&current.optional_context?.source==='error-ledger'&&
     !current.result_json?.verify_existing_rejection?.repair_required&&!current.result_json?.max2_repair_revision;
   const proofPlan=productionLocalOnly&&!localFocus&&isMax2ProofPlan(current);
+  const learningQuestions=incidentPlan?await collectIncidentLearningQuestions(env.DB,current):null;
   const transport=incidentPlan||proofPlan?await (await import('./max2-local-plan-json.js')).localPlanTransport(env):null;
   const request = createTeacherReviewRequest({
     goal: current.goal,
@@ -825,6 +827,7 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
         localFocus&&!current.result_json?.verify_existing_rejection?.repair_required&&!current.result_json?.max2_repair_revision?6:5} : {}),
       ...(localFocus ? {local_focus:localFocus,local_coder_prompt_version:2} : {}),
       ...(incidentPlan?{local_incident_plan:transport}:{}),
+      ...(learningQuestions?{local_incident_questions:learningQuestions}:{}),
       ...(incidentPlan&&transport==='bounded-text-v1'?{local_incident_format:'compact-v2'}:{}),
       ...(proofPlan&&transport==='bounded-text-v1'?{local_proof_transport:transport}:{}),
       ...(localFocus&&feedback ? {local_coder_feedback:feedback} : {}),
@@ -1826,3 +1829,4 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
 }
 
 export { requeueStaleTeacherApproval };
+

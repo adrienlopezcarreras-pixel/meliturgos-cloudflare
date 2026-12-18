@@ -1415,6 +1415,8 @@ test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its 
   assert.deepEqual(archived.result_json.max2_local_teacher_receipts,held.result_json.max2_local_teacher_receipts);
   await expect('TEACHER_REQUEST_QUEUED');
   assert.equal((await read()).result_json.teacher_bridge.request.spec.local_incident_plan,'bounded-text-v1');
+  assert.deepEqual((await read()).result_json.teacher_bridge.request.spec.local_incident_questions,['PATH']);
+  assert.match(buildLocalTeacherMessages(await read())[0].content,/Which inspected source path must be copied exactly/);
   await expect('LOCAL_TEACHER_REVIEW_RECORDED');
   await expect('MAX2_DAG_PREPARED');
   await expect('MAX2_DAG_STEP_PERSISTED');
@@ -1448,6 +1450,8 @@ test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its 
    assert.deepEqual(next.max2_local_teacher_receipts,original.result_json.max2_local_teacher_receipts);
    await expect('TEACHER_REQUEST_QUEUED');
    assert.equal((await read()).result_json.teacher_bridge.request.spec.local_incident_format,'compact-v2');
+   assert.deepEqual((await read()).result_json.teacher_bridge.request.spec.local_incident_questions,['LENGTH','EMPTY']);
+   assert.match(buildLocalTeacherMessages(await read())[0].content,/48-character field limit/);
    await expect('LOCAL_TEACHER_REVIEW_RECORDED');
    await expect('MAX2_DAG_PREPARED');
    await expect('MAX2_DAG_STEP_PERSISTED');
@@ -1719,3 +1723,4 @@ test('only a live paired local device can select text before Teacher',()=>fixtur
  assert.equal(await localPlanTransport(env,now),'implement-v1');
  assert.equal(f.dispatches(),0);
 }));
+
