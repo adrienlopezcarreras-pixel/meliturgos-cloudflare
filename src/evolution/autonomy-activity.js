@@ -1,4 +1,4 @@
-import { isAcceptedRuntimeRecertificationJob, withRuntimeRecertification } from '../roadmap/runtime-recertification.js';
+import { isCurrentRuntimeRecertificationJob, withRuntimeRecertification } from '../roadmap/runtime-recertification.js';
 import { computeRoadmapTruth } from '../roadmap/roadmap-truth.js';
 import { isAcceptedRoadmapCodeJob } from '../roadmap/roadmap-code-acceptance.js';
 import { singleFlightAutonomyMission } from './provider-exhaustion-rotation.js';
@@ -126,20 +126,19 @@ function diagnostic(value) {
 function roadmapObjectiveProven(job) {
   const id = job?.optional_context?.roadmap_id;
   if (!id) return false;
-  if (job?.optional_context?.work_mode === 'VERIFY_RUNTIME') return isAcceptedRuntimeRecertificationJob(job);
   return isAcceptedRoadmapCodeJob({ ...job, files_json: Array.isArray(job?.files_json) ? job.files_json : [], optional_context: job.optional_context, result_json: obj(job?.result_json) })
     || isClosedRoadmapStatus(flattenRoadmap().find(item => item.id === id)?.status);
 }
 
-export function jobPipeline(job) {
+export function jobPipeline(job, truth = null, now = Date.now()) {
   const status = String(job?.status || '').toUpperCase();
   const r = obj(job?.result_json);
   if (job?.optional_context?.work_mode === 'VERIFY_RUNTIME') {
-    const verified = isAcceptedRuntimeRecertificationJob({ ...job, result_json: r });
+    const verified = isCurrentRuntimeRecertificationJob({ ...job, result_json: r }, truth, { now });
     return [
       { key: 'chosen', label: 'Recette logicielle sélectionnée', done: true, state: 'done' },
       { key: 'runtime-proof', label: 'Exécution et reçu runtime audité', done: verified,
-        state: verified ? 'done' : status === 'FAILED' ? 'blocked' : 'current' },
+        state: verified ? 'done' : ['FAILED','COMPLETED'].includes(status) ? 'blocked' : 'current' },
     ];
   }
   const review = currentTeacherReview(job) || {};
@@ -246,7 +245,7 @@ export function jobTrace(result) {
   ].filter(Boolean);
 }
 
-export function describeJob(job, now = Date.now()) {
+export function describeJob(job, now = Date.now(), truth = null) {
   const r = obj(job?.result_json);
   const status = String(job?.status || 'UNKNOWN').toUpperCase();
   const review = currentTeacherReview(job) || {};
@@ -262,7 +261,8 @@ export function describeJob(job, now = Date.now()) {
     goal: clip(job?.goal, 600),
     status,
     status_text: job?.optional_context?.work_mode === 'VERIFY_RUNTIME'
-      ? (isAcceptedRuntimeRecertificationJob({ ...job, result_json: r }) ? 'Recette logicielle validée avec reçu runtime récent.'
+      ? (isCurrentRuntimeRecertificationJob({ ...job, result_json: r }, truth, { now }) ? 'Recette logicielle validée avec reçu runtime récent.'
+        : status === 'COMPLETED' ? 'Reçu historique. Vérification du déploiement actuel requise.'
         : status === 'FAILED' ? 'Recette non validée : voir le diagnostic.' : 'Recertification logicielle en attente ou en cours.')
       : r.council_review?.decision === 'REJECTED' && r.council_review?.mode === 'VERIFY_EXISTING'
         ? 'Vérification refusée par le Council : preuves ou comportement à corriger.'
@@ -270,7 +270,7 @@ export function describeJob(job, now = Date.now()) {
     created_at: num(job?.created_at),
     updated_at: updated || null,
     idle_minutes: updated ? Math.max(0, Math.round((now - updated) / 60000)) : null,
-    pipeline: jobPipeline(job),
+    pipeline: jobPipeline(job, truth, now),
     teacher: review.verdict ? { verdict: review.verdict, by_max: review.owner_override === true || Boolean(r.owner_max_autonomy), summary: clip(review.summary || review.reason, 300) } : null,
     files: Array.isArray(job?.files_json) ? job.files_json.slice(0, 10).map(f => clip(typeof f === 'string' ? f : f?.path, 160)) : [],
     tests: Array.isArray(job?.tests_json) ? job.tests_json.slice(0, 4).map(t => clip(typeof t === 'string' ? t : t?.path || t?.command, 160)) : [],
@@ -501,7 +501,7 @@ export async function buildAutonomyActivity(env, { now = Date.now(), limit = 30,
     rows(db, 'SELECT id,state,result,updated_at FROM mel_work_cycles ORDER BY updated_at DESC LIMIT 6'),
     db.prepare("SELECT last_seen,status FROM dev_bridge_state WHERE bridge_id='primary' LIMIT 1").first().catch(() => null),
     localPcModelReady(env, now).catch(() => ({ ok: false, code: 'LOCAL_CHECK_FAILED' })),
-    computeRoadmapTruth(db, [{items:roadmap}], {now}).catch(() => ({ available: false })),
+    computeRoadmapTruth(db, [{items:roadmap}], {now, deployedSha: env.MEL_DEPLOYED_GIT_SHA}).catch(() => ({ available: false })),
   ]);
   const epoch = await readActivityListEpoch(db);
   const supervised = (Array.isArray(allJobs) ? allJobs : []).filter(job => {
@@ -525,11 +525,11 @@ export async function buildAutonomyActivity(env, { now = Date.now(), limit = 30,
   const activeMission = visibleActiveAutonomyMission(holder, control);
   const pending = unique.filter(job => !terminal.has(String(job?.status || '').toUpperCase()) && job.id !== activeMission?.id);
   const reportJobs = unique.slice().sort((a,b)=>Number(b.id===activeMission?.id)-Number(a.id===activeMission?.id));
-  const jobs = reportJobs.filter(job => !terminal.has(String(job.status || '').toUpperCase())).concat(reportJobs.filter(job => terminal.has(String(job.status || '').toUpperCase())).slice(0, Math.max(1, Math.min(60, limit)))).map(job => ({ ...describeJob(job, now), queue_state: terminal.has(String(job.status).toUpperCase()) ? 'TERMINAL' : job.id === activeMission?.id ? 'ACTIVE' : 'WAITING', priority_penalty: Number(job.result_json?.autonomy_deferral?.priority_penalty || (job.result_json?.autonomy_deferral?.exhausted ? 1 : 0)) }));
+  const jobs = reportJobs.filter(job => !terminal.has(String(job.status || '').toUpperCase())).concat(reportJobs.filter(job => terminal.has(String(job.status || '').toUpperCase())).slice(0, Math.max(1, Math.min(60, limit)))).map(job => ({ ...describeJob(job, now, truth), queue_state: terminal.has(String(job.status).toUpperCase()) ? 'TERMINAL' : job.id === activeMission?.id ? 'ACTIVE' : 'WAITING', priority_penalty: Number(job.result_json?.autonomy_deferral?.priority_penalty || (job.result_json?.autonomy_deferral?.exhausted ? 1 : 0)) }));
   const mentor = mentorMetrics(supervised);
   const executorAge = executor ? now - Number(executor.last_seen || 0) : null;
   const acceptedCodeIds = allJobs.filter(isAcceptedRoadmapCodeJob).map(job => job.optional_context.roadmap_id);
-  const verifiedRuntimeIds = allJobs.filter(job => isAcceptedRuntimeRecertificationJob(job, {now})).map(job => job.optional_context.roadmap_id);
+  const verifiedRuntimeIds = allJobs.filter(job => isCurrentRuntimeRecertificationJob(job, truth, {now})).map(job => job.optional_context.roadmap_id);
   const executionRoadmap = withRuntimeRecertification(roadmap, truth, {acceptedCodeIds});
   return {
     ok: true,
