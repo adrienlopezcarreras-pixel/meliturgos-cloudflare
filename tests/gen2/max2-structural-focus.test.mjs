@@ -127,3 +127,45 @@ test('only the exact contract label on a runnable test can guide the reviewed se
   assert.deepEqual(await selectLocalCodeFocus({job,candidateSha,files:[...files].reverse()}),selected);
  }
 });
+
+test('a labeled assertion using a local import alias stays with the exported implementation it exercises',async()=>{
+ const [source,check]=await actualFocus('MEL-UI-AUDIT-03');
+ assert.equal(source.path,'scripts/ui-production-audit.mjs');
+ assert.match(source.content,/^\s*if \(blocked === true\) return result\('BLOCKED'\)/);
+ assert.match(check.content,/receipt\(\{blocked:true\}\)\.status/);
+});
+
+test('select the imported function only from the literal relative module of this active test',async()=>{
+ const job=jobFor(items.find(i=>i.id==='MEL-UI-AUDIT-03'));
+ const {code_paths:[audit,,other],test_paths:[suite]}=initialLocalContract(job);
+ const actual='export function summarize(x){return !x;}';
+ const otherImpl='export function summarize(x){return x;}';
+ const unrelated=Array.from({length:29},(_,i)=>'export function unrelated'+i+'(activity,events,mission){return activity+events+mission+'+i+';}');
+ const regression='  assert.equal(read(false),true);';
+ const relative='../scripts/ui-production-audit.mjs';
+ const binding="  const {summarize:read}=await import('"+relative+"');";
+ async function pick(line=binding,assertion=regression){
+  const text=["test('MEL-UI-AUDIT-03 case',async()=>{",line,assertion,'});'].join('\r\n');
+  const files=[{path:audit,content:[...unrelated,actual].join('\r\n')},{path:other,content:otherImpl},{path:suite,content:text}];
+  const focus=await selectLocalCodeFocus({job,candidateSha,files});
+  assert.deepEqual(focus,await selectLocalCodeFocus({job,candidateSha,files:[...files].reverse()}));
+  return inspectMax2LocalFocus(focus,files);
+ }
+ const [code,check]=await pick();
+ assert.equal(code.path,audit);
+ assert.equal(code.content,actual);
+ assert.ok(check.content.endsWith(regression+'\r'));
+ const [second]=await pick(binding.replace(relative,'../'+other));
+ assert.equal(second.path,other);
+ assert.equal(second.content,otherImpl);
+ for(const line of [
+  binding.replace(relative,'../other.js'),binding.replace(relative,'https://example.invalid/example.mjs'),
+  binding.replace("'"+relative+"'",'path'),binding.replace('const','let'),
+  binding.replace('summarize:read','[key]:read'),binding.replace('summarize:read','other:read'),
+  binding.replace('summarize:read','summarize:read = fallback'),binding.replace('await import','await loader')
+ ]){
+  const [choice]=await pick(line);
+  assert.notEqual(choice.content,actual,line);
+ }
+ assert.notEqual((await pick(binding,regression.replace('read(', 'obj.read(')))[0].content,actual);
+});
