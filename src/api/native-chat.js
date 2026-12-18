@@ -18,7 +18,7 @@ import { runtimeCapabilityPermissions } from '../security/runtime-permissions.js
 import { ModelRouter, classifyTask, extractFinishReason, isTruncationFinishReason } from '../models/ModelRouter.js';
 import { ModelRegistry, standardRegistry } from '../models/ModelRegistry.js';
 import { D1ModelPerformanceStore } from '../models/model-performance-store.js';
-import { buildMelIdentityPrompt } from '../identity/mel-persona.js';
+import { buildMelIdentityPrompt, MEL_OPERATIONAL_IDENTITY } from '../identity/mel-persona.js';
 import { getMelThemeContract } from '../identity/mel-theme-persona.js';
 import { buildMelOperatingManualPrompt, formatRegisteredCapabilityInventory } from '../identity/mel-operating-manual.js';
 import { classifyCapabilityTruth, declaredImplementationStatus } from '../diagnostics/capability-truth-audit.js';
@@ -32,7 +32,7 @@ import { isMelWorkKickoff, startMelWorkKickoff } from '../work/mel-work-kickoff.
 import { isSubstantialMelTask, requiresOperationalMelWork, findMelWorkReference, launchSubstantialMelTask, getSubstantialMelStatus } from '../work/mel-general-kickoff.js';
 import { isMelWorkReadinessQuestion, suppliedProgrammingExample } from './chat-routing-context.js';
 export { isMelWorkReadinessQuestion };
-import { isMaxModeMention, directMelSupervisionRead, asksNextMission, incidentFollowup } from '../evolution/chat-intent.js';
+import { isMaxModeMention, directMelSupervisionRead, isMelOperationalIdentityQuestion, asksNextMission, incidentFollowup } from '../evolution/chat-intent.js';
 import { enqueueOwnerDevelopmentRequest } from '../evolution/owner-development-queue.js';
 import { formatVerifiedSelfStateResponse, formatVerifiedCapabilityAuditResponse, formatCommunicationAuditResponse, formatVerifiedAutonomyActivityResponse, formatVerifiedDevBridgeStatusResponse, formatVerifiedAutonomyRuntimeResponse, MAX_MODE_EXPLANATION } from './response-grounding.js';
 import { buildResponseQualityInstruction, extractSubRequests, formatIntegerAnswer, requestedIntegerResult, finalizeEvidenceAlignedResponse, inferResponseMode, latestUserCorrection } from './response-quality.js';
@@ -2441,6 +2441,8 @@ export async function handleNativeChat(request, env, options = {}) {
         ? 'Je n’ai pas pu lire l’état d’autonomie : '
         : 'Le cycle d’autonomie n’a pas pu s’exécuter : ')
         + String(autonomyRuntimeObservedRow.error || 'AUTONOMY_RUNTIME_FAILED').slice(0, 180) + '.';
+    if (autonomyRuntimeObservedRow.capability==='autonomy.status'&&isMelOperationalIdentityQuestion(text))
+      responseText = MEL_OPERATIONAL_IDENTITY+'\\n\\n'+responseText;
     if (analysisUnavailable) responseText = 'Je n’ai pas pu produire l’explication avec le modèle pour ce tour. Voici uniquement l’état effectivement lu, sans lancer de cycle.\n\n' + responseText;
     let archiveSaved = false;
     if (service) {
