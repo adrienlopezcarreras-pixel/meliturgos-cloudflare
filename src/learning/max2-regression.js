@@ -176,7 +176,7 @@ function operationCase(fn,expr,[a,b],integer,goal){
   if(partial){
    if(/\b(?:pas|jamais|sans|not|never|avoid|round down|floor|plus proche|compl[eè]tes?|full units|only whole|whole units only)\b/i.test(goal)||
       /\b(?:fraction|décim|inférieur)/i.test(goal))return null;
-   return {args:'1',tip:'Count a partial unit with Math.ceil.'};
+   return {args:'1',tip:'Use Math.ceil. The new assertion must expect a whole number of units.'};
   }
   if(/\b(?:compl[eè]tes?|whole|full units)\b/i.test(goal)&&!/\b(?:fraction|décim|ceil|arrondi)/i.test(goal))
    return {args:'1',tip:'Count only complete units with Math.floor.'};
