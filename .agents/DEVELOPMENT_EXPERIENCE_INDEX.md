@@ -3,6 +3,7 @@
 - `codex-professor-local-health-on-demand-20261217` — ouvrir le chat local sans sondage automatique, mutualiser le diagnostic du tableau de bord et garder le contrôle manuel accessible.
 - `codex-snapshot-local-chat-queue-20261217` — figer le choix du modèle à l’envoi dans chaque onglet et interrompre les continuations automatiques au changement de moteur. La disponibilité du PC et les droits restent à vérifier à l’exécution.
 
+- `codex-ui-async-regression-verdict-20261218` — attendre le verdict du contrôle de la page servie et vérifier le code de sortie avec une panne isolée.
 - `codex-chat-work-live-panels-20261217` — isoler les plans par fil, ignorer les retours périmés et finir la lecture paginée de WORK.
 - `codex-stream-first-answer-idle-20261217` — borner le délai avant le premier contenu puis les silences du flux. Une réponse partielle interdit de basculer vers un autre modèle. Dans les deux interfaces, les battements et la fermeture du réseau ne prouvent jamais un succès. Tests de flux et de file avec horloge simulée et navigateur.
 

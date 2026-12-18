@@ -1,156 +1,94 @@
 #!/usr/bin/env node
+// Exercise the same authenticated entry point and script URL as the browser.
+import assert from 'node:assert/strict';
+import {fileURLToPath} from 'node:url';
+import {resolve} from 'node:path';
+import {Script} from 'node:vm';
+import test from 'node:test';
+import {JSDOM} from 'jsdom';
+import worker from '../src/visual-final-entry.js';
+import compatibilityWorker from '../worker.js';
+import {APP_VERSION} from '../src/core/config.js';
 
-/**
- * Test anti-régression UI - Section HOME "/"
- *
- * Cette suite de tests garantit que l'interface MELITURGOS principale
- * (ROOT_PAGE_V5_CLASSIC) répond correctement sur GET / après auth.
- *
- * Vérifie:
- * - Réponse HTTP 200
- * - Contenu HTML
- * - Branding MELITURGOS
- * - Éléments UI de base
- * - Pas de régression récente
- */
+const entry=fileURLToPath(new URL('../src/visual-final-entry.js',import.meta.url));
+const legacy=fileURLToPath(new URL('../worker.js',import.meta.url));
+const origin='https://mel.example';
 
-import { dirname, join } from 'path';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'url';
-
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const WORKER_PATH = join(__dirname, '..', 'worker.js');
-
-async function testUIRegression(workerPath) {
-  console.log('\n🔬 UI REGRESSION TEST - SCENE 1: HOME PAGE "/"\n');
-  
-  const workerSource = readFileSync(workerPath, 'utf-8');
-  
-  // TEST 1: Version APP
-  console.log('📋 TEST 1: Vérification de APP_VERSION');
-  const appVersionMatch = workerSource.match(/const APP_VERSION="([^"]+)"/);
-  if (!appVersionMatch) {
-    console.error('❌ APP_VERSION non trouvé');
-    return false;
-  }
-  const appVersion = appVersionMatch[1];
-  console.log(`✅ APP_VERSION: ${appVersion}`);
-  
-  // TEST 2: Activation de ROOT_PAGE_V5_CLASSIC sur /
-  console.log('\n📋 TEST 2: Vérification routing "/" → ROOT_PAGE_V5_CLASSIC');
-  const rootPageResponsePattern = /return html\(ROOT_PAGE_V5_CLASSIC\);/;
-  const hasRootPageResponse = rootPageResponsePattern.test(workerSource);
-  
-  if (!hasRootPageResponse) {
-    console.error('❌ Réponse ROOT_PAGE_V5_CLASSIC manquante sur /');
-    return false;
-  }
-  console.log('✅ Réponse ROOT_PAGE_V5_CLASSIC configurée sur /');
-  
-  // TEST 3: Présence de éléments UI
-  console.log('\n📋 TEST 3: Présence des éléments UI essentiels');
-  
-  const essentialUI = [
-    { name: 'MELITURGOS title', pattern: /MELITURGOS/ },
-    { name: 'Mémoire', pattern: /souvenirs|mémoire/i },
-    { name: 'Diagnostic', pattern: /Diagnostic/ },
-    { name: 'Sauvegarde', pattern: /Sauvegarder|backup/ },
-    { name: 'Chat', pattern: /chat/ },
-    { name: 'Formulaire émission', pattern: /textarea|<form/ },
-    { name: 'Avatar central MEL', pattern: /mel-avatar|meliturgos-avatar/ },
-    { name: 'Mode complet', pattern: /Passer en mode complet|professeur/ },
-    { name: 'Style futuriste', pattern: /:root|color-scheme\s*:\s*dark/ },
-  ];
-  
-  let allCheckPassed = true;
-  for (const { name, pattern } of essentialUI) {
-    if (pattern.test(workerSource)) {
-      console.log(`  ✅ ${name}`);
-    } else {
-      console.error(`  ❌ ${name} manquant`);
-      allCheckPassed = false;
-    }
-  }
-  
-  // TEST 4: Protection contre régression (pas de version obsolète)
-  console.log('\n📋 TEST 4: Protection contre régression');
-  
-  // Check que la version Cloud "v0.2.2" n'est pas celle active
-  const cloudVersionPattern = /MELITURGOS Cloud v0\.2\.2/;
-  if (!cloudVersionPattern.test(workerSource)) {
-    console.log('✅ Version obsolète Cloud v0.2.2 non présente');
-  } else {
-    console.warn('⚠️  Version obsolète Cloud v0.2.2 présente (ronge probablement le clone de PAGE)');
-    // Ce n'est pas une erreur bloquante mais un warning
-  }
-  
-  // TEST 5: Structure polyvalente (mobile + desktop)
-  console.log('\n📋 TEST 5: Structure mobile responsive');
-  
-  const responsiveTests = [
-    { name: 'Viewport meta tag', pattern: /viewport-fit=cover/ },
-    { name: 'CSS media query mobile', pattern: /@media\([^)]*max-width:\s*(440|600|640)px[^)]*\)/ },
-  ];
-  
-  for (const { name, pattern } of responsiveTests) {
-    if (pattern.test(workerSource)) {
-      console.log(`  ✅ ${name}`);
-    } else {
-      console.warn(`  ⚠️  ${name} non vérifié`);
-    }
-  }
-  
-  // TEST 6: Constante V5 Classic utilisée
-  console.log('\n📋 TEST 6: ROOT_PAGE_V5_CLASSIC est la page active');
-  if (workerSource.includes('const ROOT_PAGE_V5_CLASSIC=`')) {
-    console.log('✅ ROOT_PAGE_V5_CLASSIC est défini');
-  } else {
-    console.warn('⚠️  ROOT_PAGE_V5_CLASSIC non trouvé');
-  }
-  
-  // TEST 7: Protection CSRF + Auth
-  console.log('\n📋 TEST 7: Sécurité basique');
-  
-  if (workerSource.includes('authorized(') || workerSource.includes('requireAuth(')) {
-    console.log('✅ Authentification vérifiée sur routes');
-  } else {
-    console.warn('⚠️  Authentification non vérifiée sur routes');
-  }
-  
-  // TEST 8: Structure de JS interne
-  console.log('\n📋 TEST 8: Structure JavaScript moderne');
-  
-  const jsTests = [
-    { name: 'Variables modernes (const/let)', pattern: /\b(const|let)\s+\w+\s*=/ },
-  ];
-  
-  for (const { name, pattern } of jsTests) {
-    if (pattern.test(workerSource)) {
-      console.log(`  ✅ ${name}`);
-    } else {
-      console.warn(`  ⚠️  ${name} non vérifié`);
-    }
-  }
-  
-  // RÉSUMÉ
-  console.log('\n' + '='.repeat(60));
-  if (allCheckPassed) {
-    console.log('✅ UI REGRESSION TEST - SUCCESS');
-    console.log(`   Version approuvée: ${appVersion}`);
-    return true;
-  } else {
-    console.log('⚠️  UI REGRESSION TEST - ISSUES DETECTED');
-    console.log(`   Version détectée: ${appVersion}`);
-    return false;
-  }
-  console.log('='.repeat(60) + '\n');
+async function verifyInterface(app){
+ const env={MELITURGOS_USER:'ui-check',MELITURGOS_PASSWORD:crypto.randomUUID()};
+ const authorization='Basic '+Buffer.from(env.MELITURGOS_USER+':'+env.MELITURGOS_PASSWORD).toString('base64');
+ const read=(path,authenticated)=>app.fetch(new Request(new URL(path,origin),
+  {headers:authenticated?{authorization}:{}}),env,{});
+ async function protectedResource(path,type){
+  const anonymous=await read(path,false);
+  assert.equal(anonymous.status,401,'anonymous access to '+path);
+  const response=await read(path,true);
+  assert.equal(response.status,200,path);
+  assert.match(response.headers.get('content-type')||'',type);
+  assert.match(response.headers.get('cache-control')||'',/no-store/);
+  return response.text();
+ }
+ async function page(path,selectors,check){
+  const html=await protectedResource(path,/^text\/html\b/);
+  const dom=new JSDOM(html,{url:origin+path});
+  try{
+   const doc=dom.window.document;
+   assert.doesNotMatch(doc.body.textContent,/MELITURGOS Cloud v0\.2\.2/);
+   assert.match(doc.querySelector('meta[name="viewport"]')?.content||'',/width=device-width/);
+   for(const selector of selectors)assert.equal(doc.querySelectorAll(selector).length,1,path+' '+selector);
+   await check(doc);
+  }finally{dom.window.close();}
+ }
+ assert.match(APP_VERSION,/^\d+\.\d+\.\d+/);
+ await page('/',[
+  '[data-visual-owner="mel-normal-v3"]','#melAvatarImage','#messages','textarea#promptInput',
+  'input#fileInput[type="file"]','button#send','button#interrupt','button#full','script[src]'
+ ],async doc=>{
+  assert.equal(doc.title,'MEL');
+  assert.match(doc.querySelector('#mel-normal-v3-style')?.textContent||'',/@media\s*\(max-width:/);
+  const url=new URL(doc.querySelector('script[src]').src);
+  assert.equal(url.origin,origin);
+  assert.equal(url.pathname,'/normal-runtime.js');
+  assert.match(url.searchParams.get('v')||'',/^\d+$/);
+  const runtime=await protectedResource(url,/^application\/javascript\b/);
+  new Script(runtime);
+  assert.match(runtime,/queueMessage\(\)/);
+  assert.match(runtime,/stopQueuedTurns/);
+  assert.match(runtime,/\/professor/);
+ });
+ await page('/professor',[
+  'button#melFullMax:disabled','button#melFullActivity',
+  '#objectivePanel #objectiveActivity[role="status"][aria-live="polite"]','#objectiveMax',
+  '#melCodeLivePanel #melCodeLiveStatus[role="status"][aria-live="polite"]','#melCodeLiveEvents',
+  '[data-panel="diagnostics"]','[data-panel="memory"] #memoryRefresh','button#shardVaultSnapshot'
+ ],doc=>{
+  assert.ok(doc.scripts.length);
+  for(const script of doc.scripts)if(!script.src)new Script(script.textContent);
+ });
 }
 
-// CLI usage
-if (import.meta.url === `file://${process.argv[1]}`) {
-  const success = testUIRegression(WORKER_PATH);
-  process.exit(success ? 0 : 1);
+// Keep the historical boolean entry point for callers passing worker.js.
+// Resolve only the two known local entry points, never an arbitrary import.
+export async function testUIRegression(workerPath=entry){
+ const path=resolve(workerPath);
+ const app=path===entry?worker:path===legacy?compatibilityWorker:null;
+ if(!app)return false;
+ try{await verifyInterface(app);return true;}
+ catch(error){console.error(error.message);return false;}
 }
 
-// Export pour utilisation dans d'autres tests
-export { testUIRegression };
+test('the deployed entry serves the authenticated chat, its runtime and the MAX2 panels',async()=>{
+ assert.equal(await testUIRegression(),true);
+});
+
+test('the check rejects an asynchronously missing action and an unavailable chat script',async()=>{
+ for(const [path,expected] of [['/',/button#send/],['/normal-runtime.js',/normal-runtime\.js/]]){
+  const broken={async fetch(request,env,ctx){
+   const response=await worker.fetch(request,env,ctx);
+   if(response.status!==200||new URL(request.url).pathname!==path)return response;
+   if(path!=='/')return new Response('',{status:503});
+   return new Response((await response.text()).replace('id="send"','id="unavailable"'),response);
+  }};
+  await assert.rejects(verifyInterface(broken),expected);
+ }
+});

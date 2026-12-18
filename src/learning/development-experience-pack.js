@@ -45,6 +45,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1797509578471
   },
   {
+    "id": "codex-ui-async-regression-verdict-20261218",
+    "source": "codex",
+    "domain": "browser-runtime",
+    "task": "Rendre fiable la vérification asynchrone d’une interface publiée par un Worker.",
+    "input": "Le contrôle écrit une erreur dans le journal et son processus se termine quand même avec un succès.",
+    "before": "Interroger un ancien fichier statique et utiliser la promesse du test comme condition de réussite immédiate.",
+    "after": "Appeler le point d’entrée canonique avec et sans authentification, vérifier le document renvoyé et charger le script à l’adresse déclarée. Attendre le verdict dans le lanceur de tests. Introduire une panne asynchrone dans une réponse locale isolée et vérifier aussi le code de sortie du processus.",
+    "rationale": "Une promesse est vraie en contexte booléen même si sa valeur finale est fausse. Le résultat du processus doit refléter la panne observée par l’utilisateur.",
+    "tests": [
+      "node --test tests/ui-regression.test.mjs",
+      "Bouton absent et script indisponible sur deux réponses locales altérées séparément. Chaque processus termine avec le code 1."
+    ],
+    "tags": [
+      "ui",
+      "worker",
+      "regression",
+      "async"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797553856836
+  },
+  {
     "id": "codex-chat-work-live-panels-20261217",
     "source": "codex",
     "domain": "browser-runtime",
