@@ -1863,11 +1863,18 @@ export async function handleNativeChat(request, env, options = {}) {
       ok:true, text:answer, model:'d1-statistics', provider:'mel', response_mode:'conversation-count',
       model_attempts:0, archive_saved:saved,
     }, { headers:{'cache-control':'no-store'} });
+    const conflict = () => Response.json({ ok:false, code:'CLIENT_MESSAGE_ID_CONFLICT' },
+      { status:409, headers:{ 'cache-control':'no-store' } });
+    const archivedReply = turn => {
+      if (!turn) return null;
+      if (turn.user?.content !== text || (turn.assistant && turn.assistant.model !== 'd1-statistics')) return conflict();
+      return turn.assistant ? reply(turn.assistant.content, true) : null;
+    };
     let count;
     try {
       if (clientMessageId) {
-        const previous = await service.getArchivedTurn(conversationId, clientMessageId);
-        if (previous?.assistant?.model === 'd1-statistics' && previous.user?.content === text) return reply(previous.assistant.content, true);
+        const prior = archivedReply(await service.getArchivedTurn(conversationId, clientMessageId, { includePartial:true }));
+        if (prior) return prior;
       }
       count = await service.countExchanges(env.MELITURGOS_USER || '');
     } catch {
@@ -1876,8 +1883,15 @@ export async function handleNativeChat(request, env, options = {}) {
     const answer = 'Avant cette question, notre historique contient ' + count +
       (count === 1 ? ' conversation avec un échange.' : ' conversations avec un échange.');
     try {
-      await service.archiveMessage({conversationId, deviceId, role:'user', content:text, timestamp:Date.now(), provenance:userProvenance, metadata:userMetadata});
+      const userWrite = await service.archiveMessage({conversationId, deviceId, role:'user', content:text, timestamp:Date.now(), provenance:userProvenance, metadata:userMetadata});
+      if (userWrite?.conflict) return conflict();
       await service.archiveMessage({conversationId, deviceId, role:'assistant', content:answer, model:'d1-statistics', timestamp:Date.now()+1, provenance:'native-chat:conversation-count'});
+      // A concurrent retry may have observed a different count. Report only
+      // the answer that actually won the immutable archive key.
+      if (clientMessageId) {
+        const stored = await service.getArchivedTurn(conversationId, clientMessageId);
+        return archivedReply(stored) || reply(answer, false);
+      }
       return reply(answer, true);
     } catch { return reply(answer, false); }
   }

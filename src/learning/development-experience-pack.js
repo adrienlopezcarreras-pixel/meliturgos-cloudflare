@@ -2430,6 +2430,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792944000000
   },
   {
+    "id": "codex-chat-archive-winning-exchange-20261218",
+    "source": "codex",
+    "domain": "chat",
+    "task": "Conserver une réponse cohérente entre le chat, la mémoire et la synchronisation après plusieurs envois.",
+    "input": "Un client réutilise une clé de message après interruption ou deux tentatives enregistrent des contenus différents en parallèle.",
+    "before": "Une insertion ignorée peut laisser l’archive intacte tout en affichant une réponse différente ou en avançant le curseur de synchronisation.",
+    "after": "Relire le tour archivé avant de confirmer la sauvegarde. Refuser une autre question pour la même clé. Lors de la reprise de la mémoire, conserver le texte, la provenance et la date de la ligne réellement écrite.",
+    "rationale": "Un identifiant stable limite les doublons. Seul le contenu enregistré permet de confirmer ce que l’utilisateur pourra relire.",
+    "tests": [
+      "tests/chat-conversation-count.test.mjs",
+      "tests/memory-live-exchange-sync.test.mjs"
+    ],
+    "tags": [
+      "chat",
+      "archive",
+      "memory",
+      "idempotency"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797559822665
+  },
+  {
     "id": "codex-tab-owned-archive-recovery-20261217",
     "source": "codex",
     "domain": "chat",
