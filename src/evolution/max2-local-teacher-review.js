@@ -11,6 +11,7 @@ import {createPeriodicCompanionReceiptStore} from '../portability/periodic-compa
 import {planSha256} from '../portability/atomic-dispatch.mjs';
 import {verifyWorkDag} from '../work/work-dag.js';
 import {createMax2LocalOperation} from './max2-local-step.js';
+import {max2PlanningSchemaMode} from './max2-local-plan-json.js';
 import {evaluateOptionalAiResultProof} from '../devices/companion-compute-admission.js';
 import {normalizeMax2LocalFocus} from './max2-local-focus.js';
 import {isCoderFeedback} from '../learning/max2-coder-feedback.js';
@@ -327,9 +328,20 @@ export async function inspectRetirableMax2FailedPlanning({db,job,policy,old,now=
      plan.steps?.length!==1||step.action!=='sovereignty.ai.invoke'||p?.local_only!==true||
      p.required_compute_profile!=='light'||p.model!==n.payload.model||p.model_digest!==n.payload.modelDigest||
      p.max_tokens!==n.payload.outputLimit||p.owner_inference_deadline_ms!==r.deadlineAt)return null;
-  const op=await createMax2LocalOperation({...a,nodeId:n.id,jobRevision:job.updated_at,phase:'PLAN',policy:'LOCAL_ONLY',
-   model:p.model,modelDigest:p.model_digest,deviceId:r.deviceId,inputs:{messages:p.messages,max_tokens:p.max_tokens}});
-  if(op.operationId!==r.operationId||op.requestDigest!==n.payload.requestDigest)return null;
+  const version=j.teacher_bridge.request.spec.local_planning_prompt_version;
+  const mode=max2PlanningSchemaMode(job,version);
+  if(p.schema_mode!==mode)return null;
+  if(version!==undefined&&(p.temperature!==0||!Array.isArray(p.messages)||p.messages.length!==2||
+     p.messages[0]?.role!=='system'||p.messages[1]?.role!=='user'))return null;
+  // Both models were bound to the same input before the first dispatch.
+  // Verify the untouched sibling too. No command is sent by this check.
+  for(const node of d.nodes){
+   const s=node.payload;
+   const op=await createMax2LocalOperation({...a,nodeId:node.id,jobRevision:job.updated_at,phase:'PLAN',policy:'LOCAL_ONLY',
+    model:s.model,modelDigest:s.modelDigest,deviceId:s.deviceId,
+    inputs:{messages:p.messages,max_tokens:s.outputLimit,...(mode?{schema_mode:mode}:{})}});
+   if(op.requestDigest!==s.requestDigest||(node.id===r.nodeId&&op.operationId!==r.operationId))return null;
+  }
   return {schema:'mel.max2.failed-planning-archive/v1',jobId:job.id,sourceRevision:job.updated_at,
    workDag:d,localJournal:j.max2_local_journal,proof:{status:row.status,errorCode:row.error_code,
     createdAt:row.created_at,claimedAt:row.claimed_at,finishedAt:row.finished_at,
@@ -351,7 +363,7 @@ export async function retireStaleMax2LocalTeacherApproval({env,job,repository,ru
   const matches=records.filter(x=>x?.requestId===r.request_id),old=matches[0]?.identity;
   if(matches.length!==1||!exactSha(old?.workerSha)||!Number.isSafeInteger(old.ownerControlVersion)||
      old.ownerControlVersion<=0||old.ownerControlVersion>=intent.ownerControlVersion)return null;
-  const reason=failedPlanning?'PLANNING_V1_PINNED_INCOMPLETE_OWNER_GRANT_ROTATED':'TEACHER_APPROVAL_OWNER_GRANT_ROTATED';
+  const reason=failedPlanning?'PLANNING_V'+(r.spec.local_planning_prompt_version??1)+'_PINNED_INCOMPLETE_OWNER_GRANT_ROTATED':'TEACHER_APPROVAL_OWNER_GRANT_ROTATED';
   const planningArchive=failedPlanning?await inspectRetirableMax2FailedPlanning({db,job,policy,old}):null;
   if(failedPlanning&&!planningArchive)return null;
   if(!await verifyMax2LocalTeacherApprovalReceipt({env,job,intent:{workerSha:old.workerSha,ownerControlVersion:old.ownerControlVersion},policy}))return null;

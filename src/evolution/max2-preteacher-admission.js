@@ -94,7 +94,16 @@ export function isRetirableMax2LocalApproval(job){
 // separately before archiving. Never infer failure from the DAG alone.
 export function isRetirableMax2FailedPlanning(job){
  const j=job?.result_json,b=j?.teacher_bridge,d=j?.work_dag,r=j?.max2_local_journal;
- if(!j||b?.request?.spec?.local_planning_prompt_version!==undefined||
+ const spec=b?.request?.spec,version=spec?.local_planning_prompt_version;
+ // Historical V1 has no explicit version. Only the two current runtime
+ // contracts can be archived alongside it. Never infer a version from text.
+ if(version!==undefined){
+  if(![5,6].includes(version)||spec.local_teacher_prompt_version!==2)return false;
+  const paired=spec.local_coder_prompt_version===2&&spec.local_focus?.schema==='mel.max2.local-focus/v1';
+  if((spec.local_focus!==undefined||spec.local_coder_prompt_version!==undefined)&&!paired)return false;
+  if(version===6&&(!paired||j.verify_existing_rejection?.repair_required))return false;
+ }
+ if(!j||
     (j.max2_local_planning_archive!=null&&(!Array.isArray(j.max2_local_planning_archive)||j.max2_local_planning_archive.length))||
     !d||d.status!=='RUNNING'||d.job_id!==job.id||d.candidate_branch!=='candidate/mel-clean-autonomy'||
     d.candidate_sha!==b?.request?.target_sha||d.max2_execution_policy!=='LOCAL_ONLY'||

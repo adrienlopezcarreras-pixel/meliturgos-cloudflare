@@ -145,7 +145,7 @@ test('existing in-budget Teacher inputs stay identical and oversized mandatory e
  r.objective='"'.repeat(1500);
  assert.equal(buildLocalTeacherMessages(j),null);
 });
-async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer,outputFields={},terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null,receiptSlotBusy=false,missingLaunchSha=false,pinnedIncomplete=false,correctedPrompt=false,runtimeGenerated=false,paired=false}={}){
+async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer,outputFields={},terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null,receiptSlotBusy=false,missingLaunchSha=false,pinnedIncomplete=false,correctedPrompt=false,runtimeGenerated=false,paired=false,planningVersion=undefined,repairRequired=false}={}){
  const db=sqliteD1();
  try{
   const at=Date.now(),canonical=new D1DevJobRepository(db),j=waiting();
@@ -181,6 +181,8 @@ async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=an
     local_focus:{schema:'mel.max2.local-focus/v1',candidateSha:candidate,
      ranges:paths.map(path=>({path,startLine:1,endLine:1,excerptSha256:'f'.repeat(64)}))}};
   }
+  if(planningVersion!==undefined)j.result_json.teacher_bridge.request.spec.local_planning_prompt_version=planningVersion;
+  if(repairRequired)j.result_json.verify_existing_rejection={repair_required:true};
   const created=await canonical.create({id:j.id,requested_by:'mel-autonomy',goal:objective,optional_context:context});
   const job=await canonical.update(j.id,{status:j.status,plan_json:j.plan_json,result_json:j.result_json},{expected:created});
   const env={DB:db,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true',
@@ -880,21 +882,29 @@ import {createMax2LocalOperation} from '../../src/evolution/max2-local-step.js';
 async function failedPlan(f,j,variant){
  const b=j.result_json.teacher_bridge,r=b.request,owner=f.control.owner_control_version,deviceId=f.policy.modelSpecs[0].deviceId;
  const authority={jobId:j.id,candidateSha:r.target_sha,workerSha:sha,ownerControlVersion:owner,teacherRequestId:r.request_id,executionPolicy:'LOCAL_ONLY'};
- const messages=[{role:'user',content:'synthetic old planning prompt'}];
+ const {createMax2FocusedPlanInstruction,createMax2LocalPlanInstruction,max2PlanningSchemaMode}=await import('../../src/evolution/max2-local-plan-json.js');
+ const version=r.spec.local_planning_prompt_version,mode=max2PlanningSchemaMode(j,version);
+ const instruction=version===6?createMax2FocusedPlanInstruction():createMax2LocalPlanInstruction()+
+   (mode?'\nRepair required: IMPLEMENT only. Empty LIVE_CHECKS. Short concrete phrases under 48 characters.':'');
+ const messages=version===undefined?[{role:'user',content:'synthetic old planning prompt'}]:
+  [{role:'system',content:instruction},{role:variant==='role'?'assistant':'user',content:'synthetic planning data'}];
+ const shape=variant==='wrongMode'?{schema_mode:'implement-v1'}:mode?{schema_mode:mode}:{};
  const ops=await Promise.all(f.policy.modelSpecs.map((s,i)=>createMax2LocalOperation({...authority,nodeId:'max2-plan-'+(i+1),jobRevision:j.updated_at,phase:'PLAN',policy:'LOCAL_ONLY',
-  model:s.model,deviceId:s.deviceId,modelDigest:s.modelDigest,inputs:{messages,max_tokens:s.outputLimit}})));
+  model:s.model,deviceId:s.deviceId,modelDigest:s.modelDigest,inputs:{messages,max_tokens:s.outputLimit,...shape}})));
  let dag=createWorkDag({jobId:j.id,goal:j.goal,candidateBranch:'candidate/mel-clean-autonomy',candidateSha:r.target_sha,
   nodes:f.policy.modelSpecs.map((s,i)=>({id:ops[i].nodeId,kind:'TASK',idempotent:true,payload:{schema:'mel.max2.receipt-step/v1',phase:'PLAN',policy:'LOCAL_ONLY',...s,requestDigest:ops[i].requestDigest}}))});
  dag.max2_execution_policy='LOCAL_ONLY';dag.max2_authority={schema:'mel.max2.dag-authority/v1',...authority};dag.nodes[0].status='RUNNING';dag.nodes[0].attempts=1;
  if(variant==='completed')dag.nodes[0].status='COMPLETED';
+ if(variant==='sibling')dag.nodes[1].payload.requestDigest='0'.repeat(64);
+ if(variant==='started')dag.nodes[1].attempts=1;
  dag=await signWorkDagCheckpoint(dag);
  if(variant==='dagTamper')dag.goal='tamper';
  const created=Date.now()-4000,deadline=created+110000,op=ops[0],commandId='failed-plan-1',sessionId='failed-plan-session';
  const plan=JSON.stringify({schema:'mel.sovereignty.local-command/v1',owner_authorized:true,internal_executor:true,
   steps:[{action:'sovereignty.ai.invoke',payload:{model:op.model,model_digest:op.modelDigest,local_only:true,required_compute_profile:'light',
-   owner_inference_deadline_ms:deadline,messages,max_tokens:f.policy.modelSpecs[0].outputLimit}}]});
+   owner_inference_deadline_ms:deadline,messages,temperature:variant==='warm'?1:0,max_tokens:f.policy.modelSpecs[0].outputLimit,...shape}}]});
  await f.db.prepare('INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at,claimed_at,finished_at,error_code) VALUES(?,?,?,?,?,?,?,?,?)')
-  .bind(commandId,deviceId,sessionId,plan,variant==='running'?'RUNNING':'FAILED',created,created+100,variant==='running'?null:created+1000,variant==='otherError'?'OTHER_FAILURE':'SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE').run();
+  .bind(commandId,deviceId,variant==='session'?'another-session':sessionId,plan,variant==='running'?'RUNNING':variant==='succeeded'?'SUCCEEDED':'FAILED',created,created+100,variant==='running'?null:created+1000,variant==='otherError'?'OTHER_FAILURE':'SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE').run();
  const journal=[{schema:'mel.max2.local-receipt/v1',operationId:op.operationId,nodeId:op.nodeId,deviceId,commandId,sessionId,
    deadlineAt:deadline,planDigest:variant==='planTamper'?'e'.repeat(64):await planSha256(plan),leaseOwner:f.lease}];
  if(variant==='duplicate')journal.push(structuredClone(journal[0]));
@@ -925,6 +935,42 @@ test('failed planning archival rejects unknown, altered, completed and duplicate
    assert.ok(job.result_json.work_dag);if(variant==='priorArchive')assert.equal(job.result_json.max2_local_planning_archive.length,1);else assert.equal(job.result_json.max2_local_planning_archive,undefined);
    assert.equal(f.dispatches(),1);
   },{runtimeGenerated:true});
+ }
+});
+
+for(const [version,paired,repairRequired] of [[5,false,false],[5,true,true],[6,true,false]]){
+ test('new owner grant archives only the failed first local PLAN V'+version+' (repair required '+repairRequired+')',()=>fixture(async f=>{
+  let evidence;
+  const {out,job,old}=await rotatedApproval(f,{mutate:async(f,j)=>{evidence=await failedPlan(f,j);}});
+  assert.equal(out?.kind,'LOCAL_TEACHER_STALE_ARCHIVED',JSON.stringify(out));
+  assert.equal(out.code,'MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED');
+  assert.equal(out.cloudFallbackAllowed,false);assert.equal(out.releaseAuthorized,false);
+  assert.equal(job.status,'QUEUED');assert.equal(job.result_json.teacher_bridge,null);
+  assert.equal(job.result_json.work_dag,null);assert.deepEqual(job.result_json.max2_local_journal,[]);
+  assert.deepEqual(job.result_json.max2_local_teacher_receipts,old.max2_local_teacher_receipts);
+  const history=job.result_json.teacher_bridge_history.at(-1);
+  assert.deepEqual(history.request,old.teacher_bridge.request);
+  assert.equal(history.stale_reason,'PLANNING_V'+version+'_PINNED_INCOMPLETE_OWNER_GRANT_ROTATED');
+  const archive=job.result_json.max2_local_planning_archive[0];
+  assert.deepEqual(archive.workDag,evidence.dag);assert.deepEqual(archive.localJournal,evidence.journal);
+  assert.equal(archive.proof.errorCode,'SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE');
+  assert.equal((await f.db.prepare("SELECT status FROM computer_commands WHERE id='failed-plan-1'").first()).status,'FAILED');
+  assert.equal((await f.db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n,2);
+  assert.equal(f.dispatches(),1);
+ },{runtimeGenerated:true,correctedPrompt:true,paired,planningVersion:version,repairRequired}));
+}
+test('current failing PLAN never grants replay, crosses STOP or discards unverifiable work',async()=>{
+ for(const [variant,rotation={},options={}] of [
+  ['ok',{stop:true}],['ok',{rotate:false}],['running'],['succeeded'],['otherError'],['planTamper'],['dagTamper'],
+  ['wrongMode'],['warm'],['role'],['session'],['sibling'],['started'],['priorArchive'],['duplicate'],['completed'],
+  ['ok',{}, {planningVersion:7}],['ok',{}, {planningVersion:'6'}],['ok',{}, {paired:false}],['ok',{}, {correctedPrompt:false}]
+ ]){
+  await fixture(async f=>{
+   const {out,job}=await rotatedApproval(f,{...rotation,mutate:async(f,j)=>failedPlan(f,j,variant)});
+   assert.equal(out,null,variant+JSON.stringify(options));assert.equal(job.status,'TEACHER_APPROVED');
+   assert.ok(job.result_json.work_dag);assert.ok(job.result_json.max2_local_journal.length);
+   assert.equal(f.dispatches(),1);
+  },{runtimeGenerated:true,correctedPrompt:true,paired:true,planningVersion:6,...options});
  }
 });
 

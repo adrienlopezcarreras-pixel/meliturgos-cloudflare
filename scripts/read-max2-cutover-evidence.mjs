@@ -220,7 +220,13 @@ async function localReceiptDiagnosis(select,row){
  const terminal=['FAILED','SUCCEEDED'].includes(c.status);
  if(terminal?(!uint(c.finished_at)||c.finished_at<c.created_at):c.finished_at!==null)return unknown('COMMAND_STATE_INVALID');
  if(c.claimed_at!==null&&(!uint(c.claimed_at)||c.claimed_at<c.created_at||(terminal&&c.claimed_at>c.finished_at)))return unknown('COMMAND_STATE_INVALID');
- return {state:'OBSERVED',status:c.status,claimed:c.claimed_at!==null,
+ // Project only fixed labels after correlation. A journal entry cannot
+ // establish that a command is reusable or that a grant is current.
+ const stage=r.nodeId==='max2-plan-1'?'FIRST_PLAN':r.nodeId==='max2-plan-2'?'SECOND_PLAN':
+  r.nodeId==='max2-implement-1'?'IMPLEMENTATION':'OTHER';
+ const spec=result.teacher_bridge?.request?.spec,v=spec?.local_planning_prompt_version;
+ const version=[5,6].includes(v)?v:spec&&typeof spec==='object'&&!Array.isArray(spec)&&v===undefined?'LEGACY':'UNKNOWN';
+ return {state:'OBSERVED',step:stage,planning_version:version,status:c.status,claimed:c.claimed_at!==null,
   failure_code:c.status==='FAILED'?(localFailureCodes.has(c.error_code)?c.error_code:'UNCLASSIFIED_LOCAL_FAILURE'):null,
   command_fingerprint:await sha256Json([r.deviceId,r.commandId]),created_at:c.created_at,
   finished_at:terminal?c.finished_at:null,replay_safe:false};

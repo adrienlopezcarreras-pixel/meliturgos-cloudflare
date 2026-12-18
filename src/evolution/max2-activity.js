@@ -6,6 +6,8 @@ import {readMax2OwnerCutover} from './max2-owner-cutover.js';
 import {readMax2LocalAdmission} from './max2-local-only-policy.js';
 
 const diagnostics=new Map([
+ ['MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','Le reçu Teacher ne permet pas de poursuivre avec le mandat actuel. Une nouvelle inspection ou la vérification du reçu est nécessaire.'],
+ ['MAX2_LOCAL_TERMINAL_FAILURE','La commande locale a échoué. MAX2 conserve le reçu et bloque toute répétition automatique de la commande.'],
  ['MAX2_LOCAL_TEACHER_DEVICE_MISMATCH','Teacher attend le PC autorisé. Vérifie son association.'],
  ['MAX2_REVIEW_DEVICE_CHANGED','Le PC connecté ne correspond pas au PC autorisé. Vérifie son association.'],
  ['MAX2_ONE_CLICK_POLICY_UNAVAILABLE','Vérifie le PC et les modèles locaux configurés pour MAX2.'],

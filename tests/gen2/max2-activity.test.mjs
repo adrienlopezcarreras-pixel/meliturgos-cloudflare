@@ -158,3 +158,18 @@ test('a current Teacher device mismatch is readable in activity and never follow
  f.activity.watchdog.last_job_id='unrelated';
  assert.equal(localMissionStage(f).phase,'TEACHER');
 });
+
+test('a matching Teacher receipt block takes precedence over the generic grant message',()=>{
+ const f=state();
+ f.access={allowed:false,code:'MAX2_OWNER_CUTOVER_REQUIRED'};
+ const w=f.activity.watchdog={last_job_id:f.job.id,last_job_status:f.job.status,
+  last_tick_at:new Date(f.now).toISOString(),last_block_reason:'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED'};
+ const block=localMissionStage(f);
+ assert.equal(block.phase,'BLOCKED');assert.equal(block.blocked,true);
+ assert.match(block.message,/reçu Teacher/i);assert.match(block.message,/inspection/i);
+ w.last_block_reason='MAX2_LOCAL_TERMINAL_FAILURE';
+ assert.match(localMissionStage(f).message,/échoué/);
+ w.last_job_id='other';assert.equal(localMissionStage(f).phase,'GRANT');
+ w.last_job_id=f.job.id;f.activity.control.updated_at=f.now+1;
+ assert.equal(localMissionStage(f).phase,'GRANT');
+});
