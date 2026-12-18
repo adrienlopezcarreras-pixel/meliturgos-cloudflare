@@ -4,6 +4,27 @@
 
 Audit du code `cc05a5d7e4fa8bf39927da699a213adce3abcf0e` et du Worker `3df439f02d8b8baa26f491766a8a8b3b3a20598b`. La [roadmap maître](../../src/roadmap/master-roadmap.js) garde l’ordre et les identifiants officiels. Les tableaux décrivent un instant précis. Ils ne modifient aucune priorité ni aucun statut de MEL.
 
+## Contrôle complémentaire du 18 décembre
+
+Les tableaux du 17 décembre restent datés de leur exécution. Au [contrôle de production sur `96ec9e0c`](https://github.com/adrienlopezcarreras-pixel/meliturgos-cloudflare/actions/runs/50254689087), les 173 identifiants et leurs statuts concordaient encore avec le tableau des exigences. Les 112 preuves récentes du registre ne certifient ni les parcours matériels ni une livraison autonome.
+
+Sur le code de la [PR #4261](https://github.com/adrienlopezcarreras-pixel/meliturgos-cloudflare/pull/4261), 247 capacités entrent dans le périmètre MEL de cet audit. Le registre en expose 250, dont trois vérifications liées à un pilote externe exclu de l’essai. Deux contrôles complètent le tableau historique des 245 capacités MEL.
+
+| Contrôle supplémentaire | Ce qu’il vérifie | Limite |
+| --- | --- | --- |
+| `evolution.proof-loop.verify` | Contrat de correction et de régression de MAX2 | Demande une identité de déploiement en présence d’une base |
+| `media.local-voice-roundtrip.verify` | Concordance des reçus locaux de synthèse et de transcription | Demande un déploiement identifié et une vraie paire de reçus |
+
+Dix passages isolés avec SQLite, les migrations D1, `LOCAL_ONLY` et le réseau coupé donnent les mêmes résultats. Les 247 contrats sont valides. Chaque passage compte 67 succès d’exécution, 109 refus de la sonde, 41 résultats partiels et 30 dépendances externes bloquantes. Pour les contrôles logiciels ciblés à faible risque, 40 sur 48 réussissent lors des trois passages. Les huit autres nécessitent une identité de déploiement, des preuves réelles ou des données absentes de la base isolée. Aucun de ces résultats locaux ne change les statuts en production.
+
+## Régression du codeur local MAX2
+
+Le [correctif du codeur](../../src/learning/max2-regression.js) donne au modèle une entrée distincte tirée du calcul relu quand Teacher demande un test générique. Il conserve le scénario précis de Teacher lorsqu’il existe. Une réponse hors format ne fournit aucun fragment de code à l’essai suivant.
+
+Pour reproduire les contrôles déterministes, exécuter `node --test tests/gen2/max2-reviewed-boundaries.test.mjs tests/gen2/max2-literal-boundaries.test.mjs tests/gen2/max2-roadmap-coder.test.mjs`. Pour qualifier un modèle local, comparer la même version du modèle avant et après avec le même échantillon. Vérifier que chaque nouvelle assertion échoue sur la version initiale, passe après correction et préserve les tests antérieurs. Tester aussi des entrées absentes du contexte.
+
+Sur huit fonctions JavaScript courtes avec Qwen2.5-Coder 1.5B, le banc CPU est passé de 1 réussite sur 8 à 8 sur 8. Les huit exercices passent également sous Ollama. Quarante entrées supplémentaires sont vérifiées par environnement. Les essais portent sur le code proposé, en dehors de la file de production. Ils ne valident ni le mandat propriétaire ni une publication par MAX2. Les contrôles Teacher, Council, CI et arrêt propriétaire restent applicables aux futures propositions de MEL.
+
 ## Ce que les preuves permettent de dire
 
 - 19 phases et 173 exigences. Sur les 133 déclarées terminées, 102 ont aussi une preuve complète du registre en production. Le rapport en lecture seule 50112966899 compte 112 preuves complètes au total, 4 partielles, 2 en échec, 25 absentes et 30 déclarations sans preuve automatique. **64,7 % mesure la présence des preuves du registre**. La réussite de toutes les tâches d’un utilisateur reste à établir.
