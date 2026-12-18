@@ -180,3 +180,11 @@ Une lecture interne peut constater qu’une tâche n’existe pas encore avant s
 Les tests de reprise et de concurrence s’exécutent avec la commande suivante.
 
     node --test tests/mel-general-durable-work.test.mjs tests/gen2/guarded-agent-work-runner.test.mjs
+
+## Commande antérieure et archivage du plan
+
+Pour archiver un plan obsolète sans soumission, le moteur distingue le début du plan de l’envoi au modèle. Une commande RUNNING doit précéder strictement le plan signé, avoir au moins dix minutes et comporter uniquement des étapes lisibles sans appel local au modèle, empreinte de modèle ni échéance d’inférence. Le moteur conserve cette commande telle quelle. Il ne libère aucun bail.
+
+Une commande récente, ambiguë, en attente, prise en charge ou liée au modèle maintient le blocage. La présence d’une opération non résolue donne le motif MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED. Le contrôle se répète avant l’écriture conditionnelle. Une nouvelle revue Teacher et les protections du poste, du propriétaire et du Council restent nécessaires.
+
+Le diagnostic des missions expose des indicateurs booléens ou inconnus. Ils décrivent la file et le plan sans exporter leurs contenus. Ces indicateurs sont insuffisants pour valider une signature ou autoriser une exécution.

@@ -42,6 +42,8 @@ function rule(decision, blocked, message, ...codes) {
 }
 rule('KEEP_RECEIPT', true, 'La commande a échoué. Je conserve son reçu et je bloque le renvoi. Une nouvelle tentative exige une revue et un mandat valides.',
   'MAX2_LOCAL_TERMINAL_FAILURE');
+rule('KEEP_RECEIPT', true, 'Une commande du poste reste à rapprocher du plan. Je vérifierai son état au prochain cycle. Aucune commande ne sera renvoyée pendant ce contrôle.',
+  'MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED');
 rule('CHECK_TEACHER', true, 'Le plan a reçu un avis favorable, mais le reçu Teacher ne permet pas de poursuivre avec la version et le mandat actuels. Au prochain cycle, je vérifierai si je peux reprendre l’inspection sans renvoyer de commande.',
   'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED');
 rule('PLAN_ONLY', true, 'Le mandat se termine au plan. La préparation de code reste désactivée.',

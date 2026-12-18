@@ -236,6 +236,7 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 - `claude-council-rejection-resets-candidate-20261024` — un refus du Council remet le contenu de main sur la candidate, sans bloquer la chaîne.
 - `codex-retired-model-stale-routing-20261217` — protéger la sélection et l’invocation des modèles contre les anciens classements, configurations et adaptateurs.
 - `claude-zero-cost-proof-lists-every-model-20261024` — tout modèle du mentor doit figurer dans la preuve zéro coût, sinon il est écarté en silence.
+- `codex-max2-separate-command-history-20261218` — isoler les commandes historiques indépendantes des preuves de soumission du plan actif, sans libérer le poste.
 - `codex-max2-recover-before-submission-20261218` — vérifier la frontière entre démarrage et soumission locale avant de relancer une inspection et suivre la même mission.
 - `codex-work-probe-before-insert-20261218` — distinguer une absence prévue avant création Work, une reprise vérifiée et une erreur de lecture.
 - `codex-core-verify-incident-before-claim-20261218` — lier la correction au reçu canonique et distinguer le blocage du simple délai.
