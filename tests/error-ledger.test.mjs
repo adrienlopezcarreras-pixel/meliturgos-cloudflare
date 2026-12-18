@@ -278,3 +278,25 @@ test('orphan reconciliation advances beyond an irrecoverable first page and wrap
     assert.equal(calls,21);
   } finally { db.close(); }
 });
+
+test('incident plan refusals guide CORE and use only the planner and its regression',async()=>{
+ const {incidentPlanIssue}=await import('../src/evolution/max2-local-plan-json.js');
+ const {max2Decision,max2RepairDetail,expertQuestion}=await import('../src/evolution/max2-coordination.js');
+ const files=[{path:'src/x.js'},{path:'tests/x.test.mjs'}];
+ const plan={DECISION:'IMPLEMENT',FICHIERS:'src/x.js',CHANGEMENTS:'',REUTILISATION:'',TESTS:'',RISQUES:'',ROLLBACK:'',CRITERES_DE_FIN:'',LIVE_CHECKS:''};
+ assert.equal(incidentPlanIssue('{"invalid":',files),'MAX2_INCIDENT_PLAN_FORMAT');
+ for(const [change,suffix] of [[{},'CONTENT'],[{FICHIERS:'tests/x.test.mjs'},'PATH'],[{DECISION:'VERIFY_EXISTING'},'DECISION']])
+  assert.equal(incidentPlanIssue(JSON.stringify({...plan,...change}),files),'MAX2_INCIDENT_PLAN_'+suffix);
+ for(const suffix of ['PATH','CONTENT','FORMAT','CONTEXT','DECISION']){
+  const db=sqliteD1(),code='MAX2_INCIDENT_PLAN_'+suffix;
+  const detail=max2RepairDetail(code);
+  assert.ok(detail&&expertQuestion(code).includes(detail));
+  assert.equal(max2Decision(code).replay,false);
+  await recordError(db,{source:'max2/local',code,detail,now:T});
+  const tasks=[];
+  const enqueue=async options=>{tasks.push(options);return {job_id:'job-1'};};
+  for(let i=0;i<3;i++)await queueErrorRepairs(db,{enqueue,now:T+i,coreOnly:true});
+  assert.equal(tasks.length,1);
+  assert.deepEqual(tasks[0].inspectionPaths,['src/evolution/max2-local-plan-json.js','src/evolution/autonomy-implementation-planner.js','tests/autonomy-implementation-planner.test.mjs']);
+ }
+});

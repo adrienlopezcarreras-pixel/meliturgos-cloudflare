@@ -2226,6 +2226,28 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792838400000
   },
   {
+    "id": "codex-max2-incident-plan-quality-20261218",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Rendre le plan de réparation admissible pour le codeur local.",
+    "input": "Les deux commandes de planification ont réussi mais aucun plan ne satisfait les critères.",
+    "before": "Signaler une erreur générique après les deux calculs.",
+    "after": "Lier le format structuré au nouvel avis de Teacher, tester chaque réponse et orienter le refus vers le planificateur et sa régression.",
+    "rationale": "Le succès du transport ne prouve ni la qualité du plan ni sa compatibilité avec le codeur.",
+    "tests": [
+      "node --test tests/gen2/max2-local-teacher-review.test.mjs tests/error-ledger.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "core",
+      "local-only",
+      "planning"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797609221521
+  },
+  {
     "id": "codex-core-verified-incident-plan-20261218",
     "source": "codex",
     "domain": "autonomous-development",

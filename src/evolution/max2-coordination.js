@@ -62,6 +62,16 @@ rule('WAIT_FOR_PC', false, 'J’attends les ressources du PC. Le prochain cycle 
   'MAX2_LOCAL_TEACHER_COMPUTE_WAIT', 'MAX2_LOCAL_COMMAND_COMPUTE_WAIT');
 rule('FOLLOW_COMMAND', false, 'Commande enregistrée. Je vérifie son état au prochain cycle sans la renvoyer.',
   'MAX2_LOCAL_PENDING_CLAIM','MAX2_LOCAL_COMMAND_IN_PROGRESS');
+rule('REVIEW_FORMAT',true,'Le plan reçu est illisible ou incomplet. La prochaine revue doit imposer les neuf champs JSON et une réponse plus courte. Je conserve les reçus sans renvoi.',
+  'MAX2_INCIDENT_PLAN_FORMAT');
+rule('REVIEW_PATH',true,'Le plan cite un autre fichier. Il faut reprendre le chemin exact de la source examinée par Teacher et conserver le test associé. Je conserve les reçus sans renvoi.',
+  'MAX2_INCIDENT_PLAN_PATH');
+rule('REVIEW_DECISION',true,'La correction exige une modification vérifiable. Une affirmation que le problème est déjà résolu ne suffit pas. Il faut un changement et un test. Je conserve les reçus sans renvoi.',
+  'MAX2_INCIDENT_PLAN_DECISION');
+rule('REVIEW_CONTENT',true,'Le plan ne respecte pas les critères de correction. Il faut décrire la cause, le changement et un nouveau test sans supprimer les tests existants. Je conserve les reçus sans renvoi.',
+  'MAX2_INCIDENT_PLAN_CONTENT');
+rule('REVIEW_CONTEXT',true,'Le plan et les extraits dépassent la capacité du codeur local. Il faut réduire le périmètre avec Teacher sans couper les preuves. Je conserve les reçus sans renvoi.',
+  'MAX2_INCIDENT_PLAN_CONTEXT');
 rule('REVIEW', true, 'La proposition nécessite une nouvelle revue. Aucun paquet ne peut être livré sur cette réponse.',
   'MAX2_PLANNING_QUALITY_NOT_PROVEN', 'MAX2_REPAIR_REAUTHORIZATION_REQUIRED',
   'MENTOR_CODE_SYNTAX_INVALID','MENTOR_UNINSPECTED_EDIT','MENTOR_TEST_REQUIRED','MENTOR_JSON_INVALID');
@@ -79,6 +89,11 @@ rule('REQUIRE_EVIDENCE', true, 'La preuve audio est incomplète. Il faut associe
 // Neither is a reason to write source code or replay a local command.
 export function max2RepairDetail(code) {
   switch (code) {
+    case 'MAX2_INCIDENT_PLAN_FORMAT':return 'Contrôler la fin de réponse, les neuf champs et les types imposés. Tester une réponse tronquée.';
+    case 'MAX2_INCIDENT_PLAN_PATH':return 'Vérifier la copie du chemin source approuvé et le rejet du fichier de test comme cible de code.';
+    case 'MAX2_INCIDENT_PLAN_DECISION':return 'Vérifier que le plan de correction demande un changement et ne déclare pas un résultat sans preuve.';
+    case 'MAX2_INCIDENT_PLAN_CONTEXT':return 'Calculer la place du plan et des extraits pour le codeur. Revoir le périmètre avant Teacher sans tronquer les preuves.';
+    case 'MAX2_INCIDENT_PLAN_CONTENT':return 'Tester les bornes de chaque champ, les instructions contradictoires et la présence d’un nouveau cas de régression.';
     case 'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED':
       return 'Après deux contrôles infructueux, reproduire la rotation du mandat avant envoi local. Inspecter le journal et les bornes de reprise. Conserver les reçus et demander une nouvelle revue sans transférer un avis.';
     case 'MAX2_LOCAL_TERMINAL_FAILURE':
@@ -94,6 +109,11 @@ export function max2RepairDetail(code) {
 // A question is a local draft, never a grant to call an external model.
 // Only fixed, reviewable diagnostics may cross into this draft.
 const expertQuestions = new Map([
+  ['MAX2_INCIDENT_PLAN_FORMAT','Comment résoudre ce défaut de planification locale ? Contrôler la fin de réponse, les neuf champs et les types imposés. Tester une réponse tronquée.'],
+  ['MAX2_INCIDENT_PLAN_PATH','Comment résoudre ce défaut de planification locale ? Vérifier la copie du chemin source approuvé et le rejet du fichier de test comme cible de code.'],
+  ['MAX2_INCIDENT_PLAN_DECISION','Comment résoudre ce défaut de planification locale ? Vérifier que le plan de correction demande un changement et ne déclare pas un résultat sans preuve.'],
+  ['MAX2_INCIDENT_PLAN_CONTEXT','Comment résoudre ce défaut de planification locale ? Calculer la place du plan et des extraits pour le codeur. Revoir le périmètre avant Teacher sans tronquer les preuves.'],
+  ['MAX2_INCIDENT_PLAN_CONTENT','Comment résoudre ce défaut de planification locale ? Tester les bornes de chaque champ, les instructions contradictoires et la présence d’un nouveau cas de régression.'],
   ['MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','Comment vérifier un reçu local lié à une version antérieure, archiver un plan sans commande et recommencer la revue sans double exécution ?'],
   ['MAX2_LOCAL_TERMINAL_FAILURE','Un modèle local a échoué après la prise en charge de sa commande. Comment distinguer une réponse tronquée d’un contrat JSON invalide sans renvoyer la commande ?'],
   ['MAX2_PLANNING_QUALITY_NOT_PROVEN','Deux modèles locaux doivent produire un plan JSON court et vérifiable. Comment traiter des plans insuffisants en respectant un budget de 256 jetons ?'],

@@ -210,3 +210,9 @@ Une correction du registre possède sa propre identité. MAX2 vérifie le lien d
 La demande de code exige la sélection signée du plan local et ne couvre que des sources et des tests connus. Une proposition hors de cette sélection ou sans régression est rejetée. La demande préparée ne prouve ni la présence d’une réponse du modèle ni l’application d’un correctif. La revue, le contrôle du pont, les tests et la vérification après réparation restent nécessaires.
 
 Lors d’une rotation de version et de mandat, une réparation prioritaire déjà active conserve son seul créneau de planification après l’archivage vérifié de l’ancien avis. Elle doit repasser par l’inspection et Teacher. Une autre mission en attente ne peut pas occuper ce créneau, et une étiquette de priorité ne suffit pas à le conserver.
+
+### Réponses de planification d’un incident
+
+Quand le registre exige une correction, les nouvelles demandes locales appariées portent la contrainte `local_incident_plan=implement-v1` dans le dossier de Teacher. Les deux modèles reçoivent le format structuré du moteur local. Le validateur vérifie aussi le chemin source revu et les bornes des champs. Il conserve les règles de qualité, le budget du codeur et les reçus d’origine. Les anciennes demandes restent relisibles avec leur format initial.
+
+Si le premier plan est irrecevable, MAX2 examine le second. Si aucun ne convient, CORE distingue le format, le fichier, la décision, le contenu ou la taille du contexte. Le chat donne une piste et le registre rattache l’investigation au planificateur et à son test. Une demande de revue est distincte d’une résolution prouvée. Aucun texte libre du modèle ne rejoint le diagnostic et aucun modèle externe ne reçoit le dossier.

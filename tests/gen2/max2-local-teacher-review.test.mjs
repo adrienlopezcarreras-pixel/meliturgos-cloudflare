@@ -145,7 +145,7 @@ test('existing in-budget Teacher inputs stay identical and oversized mandatory e
  r.objective='"'.repeat(1500);
  assert.equal(buildLocalTeacherMessages(j),null);
 });
-async function fixture(fn,{planningFixture=false,stop=false,head=candidate,withIntent=true,response=answer,outputFields={},terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null,receiptSlotBusy=false,missingLaunchSha=false,pinnedIncomplete=false,correctedPrompt=false,runtimeGenerated=false,paired=false,pairedId='MEL-LIFE-01',proofTask=false,planningVersion=undefined,repairRequired=false}={}){
+async function fixture(fn,{badPlan=null,planningFixture=false,stop=false,head=candidate,withIntent=true,response=answer,outputFields={},terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null,receiptSlotBusy=false,missingLaunchSha=false,pinnedIncomplete=false,correctedPrompt=false,runtimeGenerated=false,paired=false,pairedId='MEL-LIFE-01',proofTask=false,planningVersion=undefined,repairRequired=false}={}){
  const db=sqliteD1();
  try{
   const at=Date.now(),canonical=new D1DevJobRepository(db),j=waiting();
@@ -219,6 +219,7 @@ async function fixture(fn,{planningFixture=false,stop=false,head=candidate,withI
   }
   const metadata={engine_heartbeat_at:at,engine_version:'1.5.46',max2_observed_cpu_guard_contract:'v2',
    remote_access_enabled:true,local_only_ollama_contract:'v1',local_only_model_digest_contract:'v1',
+   ...(planningFixture?{max2_structured_plan_contract:'v1'}:{}),
    local_compute_enabled:true,local_compute_profile:'light',local_compute_gpu_enabled:false,
    local_compute_telemetry:{observed_at:at,cpu_percent:35,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:false,active_jobs:0}};
   await db.prepare('INSERT INTO computer_devices(id,token_hash,name,platform,capabilities,allowed_apps,halted,created_at,last_seen_at,metadata) VALUES(?,?,?,?,?,?,?,?,?,?)')
@@ -243,7 +244,10 @@ async function fixture(fn,{planningFixture=false,stop=false,head=candidate,withI
       .bind(row.id,row.device_id,...fence.bindings).first();
      assert.equal(claim?.id,row.id);
      assert.equal(payload.local_only,true);
-     const text=JSON.stringify({DECISION:'IMPLEMENT',FICHIERS:ranges[0].path,CHANGEMENTS:'Detect stale receipts',
+     assert.equal(payload.schema_mode,'implement-v1');
+     assert.match(payload.messages[0].content,/DECISION=IMPLEMENT/);
+     assert.ok(payload.messages[1].content.includes('FICHIERS: '+ranges[0].path));
+     const text=JSON.stringify({DECISION:'IMPLEMENT',FICHIERS:badPlan==='PATH'||badPlan==='FIRST'&&dispatches===2?ranges[1].path:ranges[0].path,CHANGEMENTS:'Detect stale receipts',
       REUTILISATION:'Reuse admission checks',TESTS:'Verify stale receipts',RISQUES:'Stale plan',
       ROLLBACK:'Revert change',CRITERES_DE_FIN:'Regression passes',LIVE_CHECKS:''});
      const result={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',
@@ -1214,9 +1218,11 @@ for(const [planningVersion,variant] of [[5,'ok'],[7,'ok'],[7,'missingMode']])
   assert.equal(f.dispatches(),1);
  },{proofTask:true,runtimeGenerated:true,correctedPrompt:true,planningVersion}));
 
-for(const rotate of [true,false])
-for(const code of ['MAX2_LOCAL_TERMINAL_FAILURE','MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED'])
-test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its slot through a release ':'and prepares local code ')+code,()=>fixture(async f=>{
+for(const [rotate,code,badPlan] of [
+ [true,'MAX2_LOCAL_TERMINAL_FAILURE'],[true,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED'],
+ [false,'MAX2_LOCAL_TERMINAL_FAILURE'],[false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED'],
+ [false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','PATH'],[false,'MAX2_LOCAL_TERMINAL_FAILURE','FIRST']])
+test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its slot through a release ':'and prepares local code ')+code+(badPlan?' '+badPlan:''),()=>fixture(async f=>{
  const {admitCoreRepair,verifiedCoreRepair}=await import('../../src/evolution/core-repair.js');
  const {recordAutonomyProgressWatchdog}=await import('../../src/evolution/autonomy-progress-watchdog.js');
  const {AutonomySupervisor}=await import('../../src/evolution/autonomy-supervisor.js');
@@ -1301,6 +1307,12 @@ test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its 
   return;
  }
  const {incidentPlanningScope}=await import('../../src/evolution/core-repair.js');
+ const {max2PlanningSchemaMode,isBoundedIncidentPlan}=await import('../../src/evolution/max2-local-plan-json.js');
+ assert.equal(max2PlanningSchemaMode(approved,6),'implement-v1');
+ const old=structuredClone(approved);
+ delete old.result_json.teacher_bridge.request.spec.local_incident_plan;
+ assert.equal(max2PlanningSchemaMode(old,6),undefined);
+ assert.equal(isBoundedIncidentPlan({...approved,optional_context:{...approved.optional_context,source:'owner-chat'}}),false);
  const scope=value=>incidentPlanningScope(f.db,value);
  const original=approved.optional_context;
  assert.deepEqual(await scope(approved),{query:code,paths:original.inspection_paths});
@@ -1329,6 +1341,17 @@ test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its 
  assert.ok(updated.result_json.work_dag.nodes.every(n=>n.payload.modelDigest&&n.payload.deviceId));
  assert.equal(f.dispatches(),1);
  assert.equal((await tick()).max2.kind,'MAX2_DAG_STEP_PERSISTED');
+ if(badPlan==='PATH'){
+  const {max2Decision}=await import('../../src/evolution/max2-coordination.js');
+  for(let cycle=0;cycle<3;cycle++){
+   const rejected=await tick();
+   assert.equal(rejected.max2.code,'MAX2_INCIDENT_PLAN_PATH');
+   assert.equal(max2Decision(rejected.max2.code).replay,false);
+   assert.equal(f.dispatches(),3);
+   assert.equal((await f.canonical.get(link.job_id)).result_json.implementation_proposal??null,null);
+  }
+  return;
+ }
  assert.equal((await tick()).max2.code,'MAX2_PREPARED_BRIDGE_PACKAGE_REQUIRED');
  const coding=await tick();
  assert.equal(coding.max2.kind,'MAX2_IMPLEMENTATION_PREPARED',JSON.stringify(coding.max2));
@@ -1338,7 +1361,9 @@ test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its 
  assert.equal(proposed.result_json.implementation_proposal.consolidation.reuse_search.query,code);
  assert.equal(f.dispatches(),3);
  assert.equal(proposed.result_json.bridge_preparation??null,null);
-},{runtimeGenerated:true,planningFixture:true}));
+ if(badPlan==='FIRST')assert.equal(proposed.result_json.implementation_proposal.selected.model,
+   proposed.result_json.work_dag.nodes[1].payload.model);
+},{runtimeGenerated:true,planningFixture:true,badPlan}));
 
 async function checkpointBeforeDispatch(f,j,variant){
  const {dag}=await planInputs(f,j);

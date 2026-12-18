@@ -188,6 +188,8 @@ export async function queueErrorRepairs(db, { enqueue, now = Date.now(), limit =
         'src/core/orchestrator/gen2-runtime.js','src/capabilities/default-bus.js','tests/core-supervision.test.mjs',
       ]}:row.source==='core/chat'&&row.code==='CHAT_FAILED'?{inspectionPaths:[
         'src/api/native-chat.js','src/api/chat-stream.js','tests/core-supervision.test.mjs',
+      ]}:row.source==='max2/local'&&/^(?:MAX2_PLANNING_QUALITY_NOT_PROVEN|MAX2_INCIDENT_PLAN_(?:FORMAT|PATH|CONTEXT|CONTENT|DECISION))$/.test(row.code)?{inspectionPaths:[
+        'src/evolution/max2-local-plan-json.js','src/evolution/autonomy-implementation-planner.js','tests/autonomy-implementation-planner.test.mjs',
       ]}:row.source==='max2/local'&&row.code==='MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED'?{inspectionPaths:[
         'src/evolution/max2-local-teacher-review.js','src/evolution/max2-preteacher-admission.js','tests/gen2/max2-local-teacher-review.test.mjs',
       ]}:row.source==='max2/local' ? {inspectionPaths:[
