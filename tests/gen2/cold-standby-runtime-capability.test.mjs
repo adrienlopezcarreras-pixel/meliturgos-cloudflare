@@ -131,3 +131,79 @@ test('MEL-RES-04 exposes prepare capability but no activation capability', () =>
   assert.equal(prepare.health, 'UNAVAILABLE');
   assert.equal(runtime.bus.list().some(row => row.id === 'resilience.cold-standby.activate'), false);
 });
+
+async function standbyStorage(t) {
+  const {sqliteD1} = await import('../helpers/sqlite-d1.mjs');
+  const {createEnvBackupEncryptionCodec}=await import('../../src/backup/encrypted-backup-storage.js');
+  const {registerColdStandbyCapability}=await import('../../src/capabilities/cold-standby-capability.js');
+  const DB=sqliteD1();
+  t.after(()=>DB.close());
+  await DB.prepare('CREATE TABLE backup_objects(id TEXT PRIMARY KEY, object_key TEXT, metadata_json TEXT, created_at INTEGER)').run();
+  const snapshot=await snapshotFixture();
+  const key='backups/system/'+snapshot.id+'.enc.json';
+  const settings={MEL_BACKUP_ENCRYPTION_KEY_ID:'synthetic',MEL_BACKUP_ENCRYPTION_KEY_B64:Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64')};
+  const envelope=await createEnvBackupEncryptionCodec(settings).seal(snapshot);
+  await DB.prepare('INSERT INTO backup_objects VALUES(?,?,?,?)').bind(snapshot.id,key,JSON.stringify({encrypted:true}),1).run();
+  let gets=0;
+  function run({config=settings,body=envelope,snapshot_id=snapshot.id,owner=true,approved=true,expectedKey=key}={}){
+    let handle;
+    const env={DB,...config,MEDIA_BUCKET:{async get(path){
+      gets++;assert.equal(path,expectedKey);
+      return {text:async()=>JSON.stringify(body)};
+    }}};
+    registerColdStandbyCapability({discover(_meta,fn){handle=fn;}},env);
+    return handle({snapshot_id,approved,destination},{owner});
+  }
+  return {run,DB,snapshot,envelope,settings,gets:()=>gets};
+}
+
+test('cold standby reads the selected encrypted snapshot and latest snapshot without write access',async t=>{
+  const {run,snapshot,gets}=await standbyStorage(t);
+  for(const snapshot_id of [snapshot.id,null]){
+    const result=await run({snapshot_id});
+    assert.equal(result.snapshot_id,snapshot.id);
+    assert.equal(result.activation_performed,false);
+    assert.equal(result.recovery_drill.restore_candidate_verified,true);
+    assert.equal(result.recovery_drill.production_access_used,false);
+    assert.equal(result.plan.activation_allowed,false);
+    assert.equal(result.manual_activation_required,true);
+  }
+  assert.equal(gets(),2);
+});
+
+test('cold standby never falls back to plaintext or another snapshot after a failed check',async t=>{
+  const {run,DB,envelope,settings,snapshot,gets}=await standbyStorage(t);
+  await assert.rejects(run({owner:false}),{code:'COLD_STANDBY_OWNER_REQUIRED'});
+  await assert.rejects(run({approved:false}),{code:'COLD_STANDBY_EXPLICIT_APPROVAL_REQUIRED'});
+  await assert.rejects(run({config:{MEL_BACKUP_ENCRYPTION_KEY_ID:'partial'}}),{code:'BACKUP_ENCRYPTION_CONFIG_INCOMPLETE'});
+  await assert.rejects(run({snapshot_id:'x'.repeat(161)}),{code:'BACKUP_ID_INVALID'});
+  assert.equal(gets(),0);
+  await assert.rejects(run({config:{}}),{code:'BACKUP_ENCRYPTION_CODEC_REQUIRED'});
+  await assert.rejects(run({body:snapshot}),{code:'BACKUP_ENCRYPTION_EXPECTED'});
+  await assert.rejects(run({config:{},body:snapshot}),{code:'BACKUP_ENCRYPTION_EXPECTED'});
+  await assert.rejects(run({config:{...settings,MEL_BACKUP_ENCRYPTION_KEY_B64:Buffer.alloc(32,9).toString('base64')}}),
+    error=>/^BACKUP_/.test(error.code));
+  const corrupted=structuredClone(envelope);
+  const data=corrupted.ciphertext_b64;
+  corrupted.ciphertext_b64=(data.startsWith('A')?'B':'A')+data.slice(1);
+  await assert.rejects(run({body:corrupted}),error=>/^BACKUP_/.test(error.code));
+  await DB.prepare('UPDATE backup_objects SET id=?').bind('wrong').run();
+  await assert.rejects(run({snapshot_id:'wrong'}),{code:'COLD_STANDBY_BACKUP_ID_MISMATCH'});
+  assert.equal(gets(),6);
+});
+
+test('the encrypted archive reader cannot write backups and legacy plaintext needs a plaintext index',async t=>{
+  const {DB,run,snapshot,gets}=await standbyStorage(t);
+  const {backupStorageForEnv}=await import('../../src/backup/system-backup-runtime.js');
+  const reader=backupStorageForEnv({DB,MEDIA_BUCKET:{get:async()=>null}},{readOnly:true});
+  assert.equal(reader.put,undefined);
+  assert.equal(reader.delete,undefined);
+  assert.throws(()=>backupStorageForEnv({DB,MEDIA_BUCKET:{get:async()=>null}}),{code:'BACKUP_R2_UNAVAILABLE'});
+  await DB.prepare('UPDATE backup_objects SET object_key=?').bind('other/'+snapshot.id+'.json').run();
+  await assert.rejects(run(),{code:'COLD_STANDBY_BACKUP_NOT_FOUND'});
+  assert.equal(gets(),0);
+  await DB.prepare('UPDATE backup_objects SET object_key=?,metadata_json=?').bind('backups/system/'+snapshot.id+'.json','{}').run();
+  const result=await run({body:snapshot,config:{},expectedKey:'backups/system/'+snapshot.id+'.json'});
+  assert.equal(result.recovery_drill.state,'PASSED');
+  assert.equal(result.activation_performed,false);
+});

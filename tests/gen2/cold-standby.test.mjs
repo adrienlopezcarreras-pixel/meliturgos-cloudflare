@@ -245,3 +245,72 @@ test('MEL-RES-04 emergency plan advertises automatic activation only for EMERGEN
   assert.equal(plan.policy.emergency_autonomous_activation_only,true);
   assert.equal(plan.policy.owner_halt_always_wins,true);
 });
+
+test('standby approvals and destinations are compared without clipping identities',()=>{
+  const approval=approvedActivation.activation.approval;
+  for(const input of [
+    {...approvedActivation,activation:{...approvedActivation.activation,approval:{...approval,manifest_sha256:manifest+'a'}}},
+    {...approvedActivation,recovery:{...ready.recovery,manifest_sha256:manifest+'a'}},
+    {...approvedActivation,standby_id:'x'.repeat(241),activation:{...approvedActivation.activation,approval:{...approval,standby_id:'x'.repeat(240)+'y'}}},
+    {...approvedActivation,destination:{...ready.destination,id:'x'.repeat(241)}},
+    {...approvedActivation,owner_halt:'true'},
+  ])assert.equal(evaluateColdStandby(input).activation_allowed,false);
+});
+
+test('standby checks actual permission and a halt arriving while permission is pending',async()=>{
+  for(const action of ['prepare','activate']){
+    for(const permission of [{approved:false},'false',1,true]){
+      let calls=0;
+      const request=structuredClone(approvedActivation);
+      const effect=async()=>{calls++;return {ok:true};};
+      const controller=createColdStandbyController({
+        adapter:{prepare:effect,activate:effect},
+        authorize:async()=>{if(permission===true)request.owner_halt=true;return permission;},
+      });
+      await assert.rejects(controller[action](request),{code:permission===true?'OWNER_HALT_ACTIVE':'GLOBAL_PERMISSION_DENIED'});
+      assert.equal(calls,0);
+    }
+  }
+});
+
+test('standby audit never upgrades an unconfirmed adapter result or a failed transport',async()=>{
+  for(const action of ['prepare','activate'])for(const receipt of [
+    undefined,null,{},false,{ok:true},{ok:false,copied:true,restored:true},
+    {ok:true,queued:true,copied:true,restored:true},{ok:true,status:'PENDING',copied:true,restored:true},
+    {ok:true,activation_performed:false,restored:true},new Error('storage unavailable'),
+  ]){
+    const rows=[];
+    const effect=async()=>{if(receipt instanceof Error)throw receipt;return receipt;};
+    const controller=createColdStandbyController({adapter:{prepare:effect,activate:effect},authorize:async()=>true,audit:async row=>rows.push(row)});
+    await assert.rejects(controller[action](approvedActivation),error=>error===receipt||error.code==='COLD_STANDBY_RECEIPT_UNCONFIRMED');
+    assert.deepEqual(rows.map(r=>r.status),[action==='prepare'?'PREPARE_UNCONFIRMED':'ACTIVATION_UNCONFIRMED']);
+    assert.equal(JSON.stringify(rows).includes('storage unavailable'),false);
+  }
+});
+
+test('a change of destination during authorization cannot redirect the verified plan',async()=>{
+  for(const action of ['prepare','activate']){
+    const request=structuredClone(approvedActivation),logs=[];
+    const refuse=async()=>assert.fail('changed request must not reach the adapter');
+    const controller=createColdStandbyController({
+      adapter:{prepare:refuse,activate:refuse},audit:async row=>logs.push(row),
+      authorize:async()=>{request.destination.id='other';return true;},
+    });
+    await assert.rejects(controller[action](request),{code:'COLD_STANDBY_REQUEST_CHANGED'});
+    assert.equal(logs.at(-1).destination_id,ready.destination.id);
+  }
+});
+
+test('contradictory standby receipts cannot assert preparation or activation',async()=>{
+  for(const [action,receipt] of [
+    ['prepare',{copied:true,readback_verified:false}],
+    ['prepare',{ok:true,readback_verified:true,copied:false}],
+    ['prepare',{copied:true,activation_performed:'false'}],
+    ['activate',{ok:true,activation_performed:true,restored:false}],
+    ['activate',{ok:true,activation_performed:false,restore_material_ready:true,traffic_switched:false,restored:true}],
+  ]){
+    const effect=async()=>receipt;
+    const controller=createColdStandbyController({adapter:{prepare:effect,activate:effect},authorize:async()=>true});
+    await assert.rejects(controller[action](approvedActivation),{code:'COLD_STANDBY_RECEIPT_UNCONFIRMED'});
+  }
+});
