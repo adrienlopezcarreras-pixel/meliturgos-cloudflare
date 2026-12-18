@@ -124,7 +124,9 @@ async function inspectSources(env, proposal, { fetchImpl = fetch } = {}) {
       // A new contract test is a known, empty creation target only after an
       // immutable 404. A timeout/503 never authorizes overwriting unknown code.
       if (contract?.test_paths.includes(path)) {
-        if (Number(error?.status) === 404) files.push({ path, content: '', absent_at_candidate: true });
+        if (Number(error?.status) === 404 &&
+            (!String(proposal.roadmap_id||'').startsWith('ROADMAP-PROOF-')||!await reader.approvedPathExists(path)))
+          files.push({ path, content: '', absent_at_candidate: true });
         else throw Object.assign(new Error('BRIDGE_PREPARATION_TEST_CONTEXT_UNAVAILABLE'), {code:'BRIDGE_PREPARATION_TEST_CONTEXT_UNAVAILABLE'});
       }
     }
@@ -698,7 +700,9 @@ async function generateMax2Implementation({env,repository,current,authority,impl
  if(result.kind!==(local?'MAX2_LOCAL_RESULT_OBSERVED':'MAX2_PROVIDER_RESULT_OBSERVED'))return result;
  if(local&&(result.modelDigest!==spec.modelDigest||result.operationId!==intent.receiptId))return wait('MAX2_CODE_LOCAL_PROOF_REQUIRED');
  const reader=createGitHubCodeReader({...code,token:String(env?.MEL_GITHUB_TOKEN||''),pinnedSha:code.candidate_sha,fetchImpl});
- const pathExists=async path=>{try{await reader.read(path);return true;}catch{return false;}};
+ // Only the authoritative, pinned contents endpoint may prove absence.
+ // Transient failures leave the existing receipt intact and fail closed.
+ const pathExists=path=>reader.approvedPathExists(path);
  const observe=async error=>{
   if(!local||request.promptVersion!==2||current.result_json.bridge_preparation)return;
   // Learning is best-effort. Losing the observation must never turn an
@@ -726,3 +730,4 @@ async function generateMax2Implementation({env,repository,current,authority,impl
  if(!await verifyRuntimeFence())return wait('MAX2_BRIDGE_FENCE_LOST');
  return {kind:'MAX2_IMPLEMENTATION_RESULT_VALIDATED',intent,mentor:{mode:'implement',council:null,proposal}};
 }
+
