@@ -908,15 +908,19 @@ melCodeSetupWindow();
 let chatActiveController=null;
 const chatPendingTurns=[];
 function chatQueueStatus(){const el=qs('#chatPendingCount');if(el)el.textContent=chatPendingTurns.length?chatPendingTurns.length+' message(s) en attente.':'';const after=qs('#chatSendAfter');if(after)after.disabled=!chatActiveController}
-async function sendChat(overrideText=null,source='text',queuedRole=null,queuedCompute=null){
+async function sendChat(overrideText=null,source='text',queuedRole=null,queuedCompute=null,submittedFiles=null){
+  // Only an explicit submission owns the composer. A Code continuation or
+  // a queued turn must not borrow attachments from a new, unsent draft.
+  if(source==='code-auto'||source==='code-manual')submittedFiles=[];
   const compute=queuedCompute || (qs('#melLocalChat')?.checked===true
     ? {use_companion_compute:true,lora_mode:'automatic'} : {lora_mode:qs('#chatLoraMode')?.value||'automatic'});
   if(chatActiveController){
     const input=qs('#chatInput');
     const value=String(overrideText??input.value??'').trim();
-    if(!value&&!pendingChatFiles.length)return null;
-    chatPendingTurns.push({text:value,source,compute,role:queuedRole||melChatRole,files:pendingChatFiles.splice(0)});
-    input.value='';renderPendingChatFiles();chatQueueStatus();
+    if(!value&&!(submittedFiles??pendingChatFiles).length)return null;
+    chatPendingTurns.push({text:value,source,compute,role:queuedRole||melChatRole,files:submittedFiles??pendingChatFiles.splice(0)});
+    if(!submittedFiles){input.value='';renderPendingChatFiles()}
+    chatQueueStatus();
     qs('#chatStatus').textContent='Message ajouté à la file ; envoyé à la fin de la réponse en cours.';
     return null;
   }
@@ -924,24 +928,69 @@ async function sendChat(overrideText=null,source='text',queuedRole=null,queuedCo
   const controller=new AbortController();chatActiveController=controller;chatQueueStatus();
   if(qs('#melCodeContinue'))qs('#melCodeContinue').disabled=true;
   qs('#chatInterrupt').disabled=false;
-  try{return await executeChatTurn(overrideText,source,controller,queuedRole||melChatRole,compute)}
+  let completed=false;
+  try{
+    const result=await executeChatTurn(overrideText,source,controller,queuedRole||melChatRole,compute,submittedFiles);
+    completed=result!==null&&!controller.signal.aborted;
+    return result;
+  }
   finally{
     chatActiveController=null;chatQueueStatus();qs('#chatInterrupt').disabled=false;
     if(qs('#melCodeContinue'))qs('#melCodeContinue').disabled=!melCodeLastRequest||melChatRole!=='code';
-    if(chatPendingTurns.length){
+    if(chatPendingTurns.length&&completed){
       const next=chatPendingTurns.shift();chatQueueStatus();
-      pendingChatFiles.push(...next.files);
-      void Promise.resolve().then(()=>sendChat(next.text,next.source,next.role,next.compute));
+      void sendChat(next.text,next.source,next.role,next.compute,next.files);
+    }else if(chatPendingTurns.length){
+      const count=qs('#chatPendingCount');
+      if(count)count.textContent=chatPendingTurns.length+' message(s) en attente. Envoyer reprend la file. Interrompre l’annule.';
     }
   }
 }
-async function executeChatTurn(overrideText=null,source='text',controller,role='assistant',compute={}){const input=qs('#chatInput');const originalText=String(overrideText??input.value??'').trim();let text=originalText;const staged=pendingChatFiles.splice(0);if(!text&&!staged.length)return;
+async function executeChatTurn(overrideText=null,source='text',controller,role='assistant',compute={},submittedFiles=null){
+const input=qs('#chatInput'),draftText=String(overrideText??input.value??''),thread=conversationId;
+const originalText=draftText.trim();let text=originalText;
+const staged=submittedFiles??pendingChatFiles.splice(0);
+if(!text&&!staged.length)return null;
 if(originalText&&source!=='code-auto'&&source!=='code-manual')maybeTrackObjective(originalText);
 if(role==='code'&&source!=='code-auto'&&source!=='code-manual'){melCodeInterrupted=false;if(originalText&&!/^continu(?:e|er)$/i.test(originalText))melCodeLastRequest=originalText;if(qs('#melCodeContinue'))qs('#melCodeContinue').disabled=!melCodeLastRequest;if(qs('#melCodeAutoContinue')?.checked){melCodeAutoTaskVersion++;melCodeAutoLastReply='';melCodeAutoRepeatCount=0;if(melCodeAutoTimer!==null){clearTimeout(melCodeAutoTimer);melCodeAutoTimer=null}}}
-renderPendingChatFiles();for(const item of staged){const attachment=melAttachmentContext(item);text+=(text?'\\n\\n':'Analyse ce fichier en tenant compte de son contenu.\\n\\n')+attachment}input.value='';const userLine=(originalText||'Pièce jointe')+(staged.length?' · '+staged.map(x=>'📎 '+x.name).join(', '):'');const logEl=qs('#chatlog');const lastEl=logEl&&logEl.lastElementChild;const prevEl=lastEl&&lastEl.previousElementSibling;const sameTurn=prevEl&&prevEl.classList.contains('user')&&prevEl.textContent===userLine&&lastEl.classList.contains('mel')&&/^Erreur/.test(lastEl.textContent||'');const turnId=sameTurn&&prevEl.dataset.turnId?prevEl.dataset.turnId:(crypto.randomUUID?crypto.randomUUID():String(Date.now()));if(sameTurn)lastEl.remove();else{const node=addMsg('user',userLine);if(node){node.dataset.turnId=turnId;showSentPhotos(node,staged)}}qs('#chatStatus').textContent='Réflexion…';const activity=typeof melBeginActivity==='function'?melBeginActivity(turnId,role):null;
+renderPendingChatFiles();for(const item of staged){const attachment=melAttachmentContext(item);text+=(text?'\\n\\n':'Analyse ce fichier en tenant compte de son contenu.\\n\\n')+attachment}if(!submittedFiles)input.value='';const userLine=(originalText||'Pièce jointe')+(staged.length?' · '+staged.map(x=>'📎 '+x.name).join(', '):'');const logEl=qs('#chatlog');const lastEl=logEl&&logEl.lastElementChild;const prevEl=lastEl&&lastEl.previousElementSibling;const sameTurn=prevEl&&prevEl.classList.contains('user')&&prevEl.textContent===userLine&&lastEl.classList.contains('mel')&&/^Erreur/.test(lastEl.textContent||'')&&
+  lastEl.melRetryFiles?.length===staged.length&&staged.every((f,i)=>lastEl.melRetryFiles[i]===f);
+const turnId=sameTurn&&prevEl.dataset.turnId?prevEl.dataset.turnId:(crypto.randomUUID?crypto.randomUUID():String(Date.now()));if(sameTurn)lastEl.remove();else{const node=addMsg('user',userLine);if(node){node.dataset.turnId=turnId;showSentPhotos(node,staged)}}qs('#chatStatus').textContent='Réflexion…';const activity=typeof melBeginActivity==='function'?melBeginActivity(turnId,role):null;
 try{const d=await melChatFetch({text,...compute,conversation_id:conversationId,device_id:deviceId,client_message_id:turnId,input_source:staged[0]?.source||source,intent_context:{surface:'mel-full',role:role==='code'?'developer':'assistant',requested_mode:role==='code'?'code':'conversation'}},{signal:controller.signal,onProgress:activity?.progress,inlineProgress:role!=='code'});
 activity?.finish(d,controller.signal.aborted);
-const answer=String(d.text||d.response||'Réponse vide.');if(!d.streamed)addMsg('mel',d.text||d.response||'Réponse vide.',d);if(typeof melRenderTrace==='function')melRenderTrace(d);if(role==='code')melCodeLiveReceipt(d);if(d?.response_mode==='durable-work'&&d?.work?.id)void followDurableMelGoal(String(d.work.id),role==='code'&&qs('#melCodeAutoContinue')?.checked?melCodeAutoTaskVersion:null);{const actualModel=String(d?.model||'').trim();const provider=String(d?.provider||'').trim();const requestedUncensored=compute.lora_mode==='uncensored';const providerLabel=provider?' · '+provider:'';const mismatch=requestedUncensored&&actualModel!=='cognitivecomputations/dolphin-mistral-24b-venice-edition';qs('#chatStatus').textContent=melReceiptNotice(d)||(d?.computer_command?.command_id?'Capture en cours…':(actualModel?'Modèle réel : '+actualModel+providerLabel+(mismatch?' · ATTENTION : pas Venice':''):'Modèle non communiqué'+(requestedUncensored?' · Venice non confirmé':'')));}if(d?.computer_command?.command_id)void followChatComputerScreenshot(d.computer_command);if(d?.approval_required){renderChatApproval(d.approval_required,originalText,staged[0]?.source||source);qs('#chatStatus').textContent='Confirmation requise.'}if(role==='code'&&!!compute.use_companion_compute===!!qs('#melLocalChat')?.checked)melCodeScheduleAuto(d,answer,source);return answer}catch(e){activity?.finish(null,controller.signal.aborted);if(role==='code'){melCodeCancelAuto('Auto-continuer arrêté après une erreur.');melCodeLiveRecord({id:turnId+'-response-start',label:'Chat : '+String(e.message||'erreur').slice(0,110),status:'failed'})}pendingChatFiles.unshift(...staged);renderPendingChatFiles();addMsg('mel','Erreur : '+e.message);qs('#chatStatus').textContent=e.message;return null}finally{qs('#chatSend').disabled=false;input.focus()}}
+const answer=String(d.text||d.response||'Réponse vide.');if(!d.streamed)addMsg('mel',d.text||d.response||'Réponse vide.',d);if(typeof melRenderTrace==='function')melRenderTrace(d);if(role==='code')melCodeLiveReceipt(d);if(d?.response_mode==='durable-work'&&d?.work?.id)void followDurableMelGoal(String(d.work.id),role==='code'&&qs('#melCodeAutoContinue')?.checked?melCodeAutoTaskVersion:null);{const actualModel=String(d?.model||'').trim();const provider=String(d?.provider||'').trim();const requestedUncensored=compute.lora_mode==='uncensored';const providerLabel=provider?' · '+provider:'';const mismatch=requestedUncensored&&actualModel!=='cognitivecomputations/dolphin-mistral-24b-venice-edition';qs('#chatStatus').textContent=melReceiptNotice(d)||(d?.computer_command?.command_id?'Capture en cours…':(actualModel?'Modèle réel : '+actualModel+providerLabel+(mismatch?' · ATTENTION : pas Venice':''):'Modèle non communiqué'+(requestedUncensored?' · Venice non confirmé':'')));}if(d?.computer_command?.command_id)void followChatComputerScreenshot(d.computer_command);if(d?.approval_required){renderChatApproval(d.approval_required,originalText,staged[0]?.source||source);qs('#chatStatus').textContent='Confirmation requise.'}
+if(controller.signal.aborted)return null;
+if(role==='code'&&!!compute.use_companion_compute===!!qs('#melLocalChat')?.checked)melCodeScheduleAuto(d,answer,source);
+// Keep the visible receipt or partial answer. Never replay a potentially
+// executed action just because the end of its stream was lost.
+if(d.stream_error||d.outcome==='PARTIAL_ERROR'||d.response_truncated){
+  qs('#chatStatus').textContent='Réponse incomplète. Vérifie ce qui a été reçu avant de continuer.';
+  return null;
+}
+if(d.ok===false||d.outcome==='ERROR'||d.approval_required)return null;
+return answer;
+}catch(e){activity?.finish(null,controller.signal.aborted);if(role==='code'){melCodeCancelAuto('Auto-continuer arrêté après une erreur.');melCodeLiveRecord({id:turnId+'-response-start',label:'Chat : '+String(e.message||'erreur').slice(0,110),status:'failed'})}
+const errorLine=addMsg('mel','Erreur : '+e.message);
+qs('#chatStatus').textContent=e.message;
+if(source!=='code-auto'&&source!=='code-manual'&&conversationId===thread){
+  if(errorLine)errorLine.melRetryFiles=staged;
+  const restore=()=>{
+    if(conversationId!==thread||input.value||pendingChatFiles.length)return false;
+    input.value=draftText;pendingChatFiles.push(...staged);renderPendingChatFiles();
+    return true;
+  };
+  if(!restore()&&errorLine){
+    const button=document.createElement('button');
+    button.type='button';button.className='ghost';button.dataset.restoreDraft='';
+    button.textContent='Reprendre le brouillon';
+    button.addEventListener('click',()=>{
+      if(!restore()){qs('#chatStatus').textContent='Le brouillon en cours est conservé. Libère le champ et les pièces jointes pour reprendre cette demande.';return}
+      button.remove();input.focus();qs('#chatStatus').textContent='Brouillon restauré. Vérifie-le avant de l’envoyer.';
+    });
+    errorLine.appendChild(button);
+  }
+}
+return null}finally{qs('#chatSend').disabled=false;input.focus()}}
 const pendingChatFiles=[];const localMediaObjectUrls=new Set();
 function localPlayableMedia(file){
   const type=String(file.type||'').toLowerCase(),name=String(file.name||'').toLowerCase();
