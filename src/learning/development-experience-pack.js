@@ -2226,6 +2226,28 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792838400000
   },
   {
+    "id": "codex-max2-incident-plan-reinspection-20261218",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Reprendre la correction locale quand les deux plans sont irrecevables.",
+    "input": "Une réponse dépasse la limite de champ et une autre laisse un champ vide.",
+    "before": "Conserver les réponses derrière une erreur de contenu générique.",
+    "after": "Projeter les deux motifs sans texte, préciser chaque champ avant Teacher et revalider toute la chaîne des anciens reçus sous le nouveau mandat.",
+    "rationale": "Une reprise doit prouver la continuité de la mission et exiger une réponse complète du même modèle.",
+    "tests": [
+      "node --test tests/gen2/max2-local-teacher-review.test.mjs tests/active-mission-diagnostics.test.mjs tests/error-ledger.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "core",
+      "local-only",
+      "planning"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797617581231
+  },
+  {
     "id": "codex-max2-incident-transport-20261218",
     "source": "codex",
     "domain": "autonomous-development",
