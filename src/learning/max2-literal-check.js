@@ -4,13 +4,22 @@ import {parse} from 'acorn';
 const body=source=>parse(source,{ecmaVersion:'latest',sourceType:'module'}).body;
 const numeric=n=>typeof n==='number'&&Number.isFinite(n);
 function literal(n){
- if(n?.type==='Literal'&&(numeric(n.value)||['boolean','string'].includes(typeof n.value)))return n.value;
+ if(n?.type==='Literal'&&(n.value===null||numeric(n.value)||['boolean','string'].includes(typeof n.value)))return n.value;
  if(n?.type==='UnaryExpression'&&n.operator==='-'&&n.argument.type==='Literal'&&numeric(n.argument.value))return -n.argument.value;
 }
 function value(n,params,depth=0){
  if(!n||depth>12)return;
  const next=child=>value(child,params,depth+1);
  if(n.type==='Identifier')return params.get(n.name);
+ if(n.type==='LogicalExpression'){
+  const left=next(n.left);
+  // undefined denotes an unknown expression. Only a literal null is
+  // known to select the fallback of a nullish coalescing expression.
+  if(left===undefined)return;
+  if(n.operator==='??')return left===null?next(n.right):left;
+  if(n.operator==='||')return left||next(n.right);
+  if(n.operator==='&&')return left&&next(n.right);
+ }
  if(n.type==='BinaryExpression'){
   const a=next(n.left),b=next(n.right);
   if(!numeric(a)||!numeric(b))return;
@@ -98,8 +107,9 @@ export function contradictsLiteralRegression(request,proposal,edit){
       t.specifiers[0].imported.name===call.callee.name&&t.specifiers[0].local.name===call.callee.name))return false;
   const original=body(source),proposed=body(change);
   const before=passes(result(original,call)),after=passes(result(proposed,call));
-  if(before===undefined||after===undefined)return false;
-  if(before||!after)return true;
+  // Either proof stands on its own. If one result is unknown, still
+  // check the other and preserve all provably passing examples.
+  if(before===true||after===false)return true;
   // A constant can satisfy the new example while breaking the original.
   for(const {expression} of tests){
    const existing=literalCheck(expression);

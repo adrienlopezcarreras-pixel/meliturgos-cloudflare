@@ -51,3 +51,35 @@ test('guidance stays off for a different operation, conflicting scope, or unsafe
   assert.ok(!prompt(row).includes('valueOfCase('+row[5]+')'),expr);
  }
 });
+
+test('a fallback limited to missing inputs calls for a distinct falsy value',()=>{
+ const settings=[
+  ['value,other','value || other','null,8','8','Conserver 0. Utiliser le repli uniquement quand la valeur est nulle ou indéfinie.','0,1'],
+  ['flag,backup','flag||backup','true,false','true','Préserver false. Défaut seulement pour null ou undefined.','false,true'],
+  ['label,alt','label||alt',"'abc','x'","'abc'",'Keep empty strings. Fall back only for null or undefined.',"'','x'"]
+ ];
+ for(const row of settings){
+  const input='valueOfCase('+row[5]+')';
+  for(const feedback of [undefined,'REGRESSION']){
+   const text=prompt(row,{feedback});
+   assert.ok(text.includes(input),row[4]);
+   assert.match(text,/\?\?/);
+   assert.ok(!text.includes('assert.equal('+input));
+   assert.ok(Buffer.byteLength(text)<=1900);
+  }
+  assert.ok(!prompt(row,{version:5}).includes(input));
+  assert.ok(!prompt(row,{plan:'TESTS: vérifier le comportement standard'}).includes(input));
+  assert.ok(!prompt(row,{extra:'assert.equal('+input+',1);\n'}).includes('??'));
+ }
+ const base=settings[0];
+ for(const [expr,goal,example] of [
+  ['other||value'],['value&&other'],['value||1'],['value||use(other)'],
+  [base[1],'Ne pas conserver 0. Repli uniquement pour null ou undefined.'],
+  [base[1],'Conserver 0 même avec une autre valeur par défaut.'],
+  [base[1],'Repli uniquement pour null ou undefined.'],
+  [base[1],base[4],'getValue(),7']
+ ]){
+  const row=[...base];row[1]=expr;row[4]=goal??base[4];row[2]=example??base[2];
+  assert.ok(!prompt(row).includes('??'),expr);
+ }
+});

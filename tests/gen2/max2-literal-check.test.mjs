@@ -47,3 +47,34 @@ test('unknown bindings or expressions stay with the execution checks and are nev
  await attempt('a-b','Math.max(0,a-b)','10,3),7','3,10),7',{params:'a,b',setup:'export const other=1;\n'});
  await attempt('a-b','unsupported(a,b)','10,3),7','3,10),7');
 });
+
+// Only one side has to establish a contradiction. An opaque expression
+// is neither evidence that a test failed nor evidence that it passed.
+test('an opaque replacement cannot rescue a test that was already green',async()=>{
+ await assert.rejects(attempt('a-b','opaque(a,b)','10,3),7','5,2),3'),refused);
+ await assert.rejects(attempt('a-b','opaque(a,b)','10,3),7','5,2) >= 0',{property:true}),refused);
+ await attempt('a-b','opaque(a,b)','10,3),7','3,10),0');
+});
+test('a known wrong result still contradicts a new test when the original is opaque',async()=>{
+ await assert.rejects(attempt('opaque(a,b)','Math.max(0,a-b)','10,3),7','3,10),7'),refused);
+ await attempt('opaque(a,b)','Math.max(0,a-b)','10,3),7','3,10),0');
+ await attempt('opaque(a,b)','other(a,b)','10,3),7','3,10),0');
+});
+test('an indeterminate new example does not hide a broken, previously green example',async()=>{
+ await assert.rejects(attempt('a-b','0','10,3),7',"'3','10'),0"),refused);
+ await attempt('a-b','Math.max(0,a-b)','10,3),7',"'3','10'),0");
+ await attempt('a-b','0','10,3),8',"'3','10'),0");
+});
+test('a missing value is distinct from a falsy value and an unknown result',async()=>{
+ for(const input of ['false','0','-0',"''"]){
+  await attempt('a||b','a??b','null,9),9',input+',9),'+input);
+  await assert.rejects(attempt('a||b','a??b','null,9),9',input+',9),9'),refused);
+  await assert.rejects(attempt('a||b','a??b','null,9),9',input+',9),null'),refused);
+ }
+ await assert.rejects(attempt('a||b','a','null,9),9','0,9),0'),refused);
+ await attempt('a||b','a??b','null,9),9','false,null),false');
+ await attempt('opaque(a)??b','opaque(a)||b','null,9),9','false,9),9');
+ await attempt('a&&opaque(b)','a??opaque(b)','null,9),9','null,7),7');
+ await assert.rejects(attempt('a&&opaque(b)','a??opaque(b)','null,9),9','null,7),null'),refused);
+ await assert.rejects(attempt('a??opaque(b)','a||opaque(b)','null,9),9','false,7),false'),refused);
+});
