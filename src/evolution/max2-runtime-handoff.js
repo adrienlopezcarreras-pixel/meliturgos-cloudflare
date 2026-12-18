@@ -9,6 +9,17 @@ import {isMax2LocalTeacherApproval} from './max2-preteacher-admission.js';
 import { localPcModelReady } from '../models/local-pc-model.js';
 import { runApprovedMax2MissionTick } from './autonomy-bridge-preparer.js';
 import { D1DevJobRepository } from '../dev/d1-dev-job-repository.js';
+// A review at the end of a planning-only grant has no external response
+// pending. Expose only a reason code. Never forward the model output.
+export function max2RuntimeWaitCode(result,grant){
+ if(result?.code)return result.code;
+ const reviewed=result?.kind==='MAX2_LOCAL_PLANNING_QUALITY_VALIDATED'&&
+  grant?.executionPolicy==='LOCAL_ONLY'&&grant.localPublication===false&&
+  result.jobId===grant.jobId&&result.candidateSha===grant.candidateSha&&
+  result.proposalPersisted===false&&result.activationAuthorized===false&&
+  result.releaseAuthorized===false&&result.cloudFallbackAllowed===false;
+ return reviewed?'MAX2_LOCAL_PLANNING_ONLY_COMPLETE':null;
+}
 function buildSha(env){
  try{const sha=String(env?.MEL_DEPLOYED_GIT_SHA||(typeof MEL_DEPLOYED_GIT_SHA!=='undefined'?MEL_DEPLOYED_GIT_SHA:'')).toLowerCase();
  return /^[a-f0-9]{40}$/.test(sha)?sha:'';}catch{return '';}
@@ -93,7 +104,7 @@ export async function runMax2RuntimeHandoff({env,job,runtimeLeaseOwner,signal,fe
  const progress=j=>JSON.stringify([j?.result_json?.work_dag?.integrity_sha256,
    j?.result_json?.implementation_proposal?.max2_receipt_proof,j?.result_json?.max2_implementation_intent,
    j?.result_json?.max2_provider_journal?.map(r=>r.resultDigest),j?.result_json?.max2_local_journal?.map(r=>r.operationId),j?.result_json?.bridge_preparation?.max2_receipt_proof]);
- return {handled:true,kind:result.kind,code:result.code||null,advanced:progress(before)!==progress(after),
+ return {handled:true,kind:result.kind,code:max2RuntimeWaitCode(result,grant),advanced:progress(before)!==progress(after),
   implementation:after?.result_json?.implementation_proposal||null,
   bridgePreparation:result.kind==='MAX2_BRIDGE_PACKAGE_PREPARED'?result.package:null,
   releaseAuthorized:false,cloudFallbackAllowed:false};

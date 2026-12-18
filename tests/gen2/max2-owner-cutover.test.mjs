@@ -474,3 +474,19 @@ test('an unchanged local grant refreshes after its clock expires and a stopped g
   const again = await refreshExpiredMax2OwnerCutover(db, job, options);
   assert.equal(again.ok, false);
 });
+
+test('MAX2 hands a terminal planning-only review to the watchdog without publishing the chosen text',async()=>{
+ const {max2RuntimeWaitCode}=await import('../../src/evolution/max2-runtime-handoff.js');
+ const grant={jobId:'local',candidateSha:'a'.repeat(40),executionPolicy:'LOCAL_ONLY',localPublication:false};
+ const plan={kind:'MAX2_LOCAL_PLANNING_QUALITY_VALIDATED',jobId:grant.jobId,candidateSha:grant.candidateSha,
+  selected:{provider:'ollama-localhost',text:'private source'},proposalPersisted:false,activationAuthorized:false,
+  releaseAuthorized:false,cloudFallbackAllowed:false};
+ assert.equal(max2RuntimeWaitCode(plan,grant),'MAX2_LOCAL_PLANNING_ONLY_COMPLETE');
+ for(const delta of [{jobId:'other'},{candidateSha:'b'.repeat(40)},{localPublication:true},{executionPolicy:'METERED_CLOUD'}]){
+  assert.equal(max2RuntimeWaitCode(plan,{...grant,...delta}),null);
+ }
+ for(const delta of [{kind:'WAIT'},{proposalPersisted:true},{activationAuthorized:true},{releaseAuthorized:true},{cloudFallbackAllowed:true}]){
+  assert.equal(max2RuntimeWaitCode({...plan,...delta},grant),null);
+ }
+ assert.equal(max2RuntimeWaitCode({kind:'WAIT',code:'MAX2_LOCAL_TERMINAL_FAILURE'},grant),'MAX2_LOCAL_TERMINAL_FAILURE');
+});

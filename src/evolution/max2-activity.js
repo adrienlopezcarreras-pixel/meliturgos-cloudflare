@@ -38,9 +38,9 @@ export function localMissionStage({activity,job,raw,access,now}){
  if(raw.optional_context?.work_mode==='VERIFY_RUNTIME')return null;
  const r=raw.result_json||{},w=activity.watchdog||{};
  const tick=Date.parse(w.last_tick_at);
- if(w.last_job_id===job.id&&w.last_job_status===job.status&&Number.isFinite(tick)&&
-    tick>=job.updated_at&&tick>=Number(activity.control.updated_at||0)&&tick<=now&&now-tick<=900000&&
-    diagnostics.has(w.last_block_reason))
+ const current=w.last_job_id===job.id&&w.last_job_status===job.status&&Number.isFinite(tick)&&
+    tick>=job.updated_at&&tick>=Number(activity.control.updated_at||0)&&tick<=now&&now-tick<=900000;
+ if(current&&diagnostics.has(w.last_block_reason))
   return stage('BLOCKED',diagnostics.get(w.last_block_reason),true);
  if(job.status==='REPAIR_REQUIRED')return stage('REPAIR',diagnostics.get('MAX2_REPAIR_REAUTHORIZATION_REQUIRED'),true);
  if(job.status==='WAITING_TEACHER')return stage('TEACHER','En attente de la revue Teacher du plan local.');
@@ -72,6 +72,8 @@ export function localMissionStage({activity,job,raw,access,now}){
     /^[a-f0-9]{64}$/.test(n.result?.resultDigest||'')&&n.result.resultDigest===n.artifacts[0]?.resultDigest&&
     n.artifacts[0]?.type==='MAX2_RECEIPT'&&n.artifacts[0].lane==='LOCAL_ONLY'&&
     records.some(v=>v?.nodeId===n.id&&v.operationId&&v.operationId===n.artifacts[0].receiptId)).length;
+   if(count===2&&current&&w.last_block_reason==='MAX2_LOCAL_PLANNING_ONLY_COMPLETE')
+    return stage('EVIDENCE','Planification terminée · 2/2 réponses vérifiées. Le mandat se limite au plan. Aucun code préparé.',true);
    return stage('EVIDENCE','Planification locale · '+count+'/2 réponses enregistrées. '+
     (count===2?'Le mandat ne permet pas de préparer le code.':'Le mandat couvre uniquement le plan.'),count===2);
   }
@@ -113,6 +115,7 @@ export async function buildExecutionActivity(env,options={}){
  const detail=localMissionStage({activity,job,raw,access,now});
  if(detail){
   job.max2_stage=detail.phase;
+  job.max2_blocked=detail.blocked;
   job.status_text=detail.message;
   if(detail.blocked)job.pipeline=job.pipeline.map(s=>s.state==='current'?{...s,state:'blocked'}:s);
  }

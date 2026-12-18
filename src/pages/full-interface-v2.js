@@ -768,7 +768,8 @@ async function melCodeRefreshActivity(){
       const reason=job.max2_stage&&typeof job.status_text==='string'?job.status_text.trim():'';
       const label=['Tâche '+String(job.roadmap_id||job.id),reason||status,job.goal].filter(Boolean).join(' · ');
       events.push({id:'job-'+String(job.id)+'-'+String(job.updated_at||status),label,
-        status:melCodeSnapshotStatus(status,job.max2_stage),at:job.updated_at,source:'server',detail:job});
+        status:melCodeSnapshotStatus(status,job.max2_stage==='EVIDENCE'&&job.max2_blocked===true&&
+          job.status==='TEACHER_APPROVED'&&job.queue_state==='ACTIVE'?'BLOCKED':job.max2_stage),at:job.updated_at,source:'server',detail:job});
     }
     for(const row of Array.isArray(data.execution_evidence)?data.execution_evidence:[]){
       for(const [i,step] of (Array.isArray(row.steps)?row.steps:[]).entries()){
@@ -1433,6 +1434,20 @@ function max2ProgressWait(state,control,runtime,watchdog,now=Date.now()){
   if(current&&status==='WAITING_EXTERNAL'&&active.status==='WAITING_TEACHER'&&
      watchdog.last_block_reason==='MAX2_LOCAL_TEACHER_DEVICE_MISMATCH')
     return 'Teacher attend le PC autorisé. Vérifie son association.';
+  if(current&&status==='WAITING_EXTERNAL'&&active.status==='TEACHER_APPROVED'&&
+     tick>=Number(control.updated_at||0)){
+    switch(watchdog.last_block_reason){
+      case 'MAX2_LOCAL_PLANNING_ONLY_COMPLETE':
+        if(grant?.localPublication===false)return 'Planification terminée. Le mandat se limite au plan. Aucun code préparé.';
+        break;
+      case 'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED':
+        return 'Le reçu Teacher ne correspond pas au mandat actuel. Une vérification ou une nouvelle inspection est nécessaire.';
+      case 'MAX2_PLANNING_QUALITY_NOT_PROVEN':
+        return 'Aucun plan local ne satisfait les critères de la mission. Les réponses sont conservées pour vérification.';
+      case 'MAX2_LOCAL_TERMINAL_FAILURE':
+        return 'La commande locale a échoué. Son reçu est conservé pour éviter un double envoi.';
+    }
+  }
   const admission=state?.max2_local_admission;
   if(admission?.local_readiness==='WAIT'&&['MAX2_REVIEW_DEVICE_CHANGED','MAX2_ONE_CLICK_POLICY_UNAVAILABLE'].includes(admission.reason))
     return 'Association du PC à vérifier.';
@@ -1673,7 +1688,26 @@ function activitySection(title,body){return '<div class="act-sec"><div class="ac
 function activityMarkup(a){
   if(!a||a.ok!==true)return 'Activité indisponible.';
   const c=a.control||{},wd=a.watchdog||{},wc=wd.counters||{},pc=a.pc_executor,fmtW=v=>{const n=finiteMetric(v);return n===null?'—':String(n)};
-  const mode=a.survival?.active===true?'⚡ Mode survie : elle décide tout. Un message de vous dans le chat la ramène.':c.reason==='NEW_RELEASE_AWAITING_OWNER_LAUNCH'&&c.paused?'⏸ Release terminée : cliquer sur Lancer MAX2':c.paused&&(c.reason==='predeploy-release-safety'||/^release-/.test(String(c.source||'')))?'⏸ Pause de mise en production : levée automatiquement après les vérifications'+(c.max_remembered?', puis MAX reprend':''):c.paused?'⏸ En pause'+(c.reason?' ('+c.reason+')':''):c.max_autonomy?'⚡ MAX2 local (progression et autorisation à vérifier)':'Autonomie supervisée (chaque plan attend ta validation)';
+  const active=Array.isArray(a.jobs)?a.jobs.filter(job=>job.queue_state==='ACTIVE'):[];
+  const selected=active.length===1?active[0]:null;
+  const at=Date.parse(wd.last_tick_at),now=Date.now();
+  const current=selected?.id&&selected.requested_by==='mel-autonomy'&&wd.last_job_id===selected.id&&
+    wd.last_job_status===selected.status&&Number.isSafeInteger(selected.updated_at)&&
+    at>=selected.updated_at&&at>=Number(c.updated_at||0)&&at<=now&&now-at<=900000;
+  const showReason=!c.paused&&(!a.max2||current);
+  let mode='Autonomie supervisée (chaque plan attend ta validation)';
+  if(c.paused){
+    if(c.reason==='NEW_RELEASE_AWAITING_OWNER_LAUNCH')mode='⏸ Nouvelle version en attente de ton autorisation. Utilise « Lancer MAX2 ».';
+    else if(c.reason==='predeploy-release-safety'||/^release-/.test(String(c.source||'')))
+      mode='⏸ Mise en production en cours. MAX reste en pause pendant les vérifications.'+(c.max_remembered?' Choix MAX mémorisé.':'');
+    else mode='⏸ En pause'+(c.reason==='OWNER_STOP'?' à ta demande':c.reason?' ('+c.reason+')':'');
+  }else if(a.survival?.active===true)mode='⚡ Mode survie. Un message dans le chat permet de revenir au mode normal.';
+  else if(c.max_autonomy){
+    if(wd.tripped)mode='⚡ MAX2 local · bloqué';
+    else if(current&&wd.status==='WAITING_EXTERNAL')mode='⚡ MAX2 local · en attente';
+    else if(current&&wd.status==='ADVANCING'&&Date.parse(wd.last_advanced_at)===at)mode='⚡ MAX2 local · progression mesurée';
+    else mode='⚡ MAX2 local · progression à confirmer';
+  }
   let h=activitySection('Mode',
     '<div><b>'+esc(mode)+'</b></div>'
     +(a.max2?'<div class="act-kv"><strong>Modèles locaux uniquement</strong> · '+(a.max2.runtime_enabled?'moteur configuré':'moteur désactivé')+' · '+(a.max2.package_enabled?'préparation du code soumise au mandat':'préparation du code désactivée')+'</div>':'')
@@ -1683,7 +1717,7 @@ function activityMarkup(a){
       ?(wd.last_advanced_at
         ?'<div class="act-kv">Le cycle précédent n’a pas encore rendu le bail. Les travaux suivants attendent.</div>'
         :'<div class="act-kv">Le bail est pris, mais aucune étape n’a été écrite. Les travaux en file ne sont pas encore partis.</div>')
-      :(wd.last_block_reason?'<div class="act-kv">Raison du blocage : '+esc(wd.last_block_reason)+'</div>':''))
+      :(showReason&&wd.last_block_reason?'<div class="act-kv">Raison du blocage : '+esc(wd.last_block_reason)+'</div>':''))
     +'<div class="act-kv">Compteurs MAX : '+esc(wc.jobs_created??'—')+' créés · '+esc(wc.jobs_completed??'—')+' terminés · '+esc(wc.blocked_ticks??'—')+' cycles bloqués</div>'
     +(a.max2?'<div class="act-kv">'+(a.max2.local_ready?(pc?.online===true?'PC disponible pour une demande locale.':'Modèle local disponible. Connexion du pont d’exécution à confirmer.'):'PC indisponible pour le modèle local. '+esc(pc?.local_coder_reason||'Vérification en attente.'))+'</div>':
       '<div class="act-kv">PC exécuteur : '+(pc?(pc.online?'en ligne':'hors ligne'):'—')
@@ -1691,7 +1725,7 @@ function activityMarkup(a){
     +(c.launch_approved_sha?'<div class="act-kv">Version autorisée : '+esc(String(c.launch_approved_sha).slice(0,12))+'</div>':''));
   const by=a.counts?.by_status||{};
   const jobsKnown=Array.isArray(a.jobs),fmtN=v=>{const n=finiteMetric(v);return n===null?'—':String(n)};
-  const executing=(a.jobs||[]).filter(j=>j.queue_state==='ACTIVE').slice(0,1);
+  const executing=active.slice(0,1);
   const awaiting=(a.jobs||[]).filter(j=>j.queue_state==='WAITING');
   // Canonical roadmap definitions are informational, not QUEUED D1 jobs.
   const passiveRoadmap=Array.isArray(a.passive_roadmap?.items)?a.passive_roadmap.items:null;
@@ -1712,7 +1746,7 @@ function activityMarkup(a){
   const queuedSlot=(a.scheduler_slot?.reserved===true&&a.scheduler_slot.status==='QUEUED')
     ?'<div class="act-kv">Créneau MAX réservé par <strong>'+esc(a.scheduler_slot.roadmap_id||a.scheduler_slot.mission_id)
       +'</strong> (QUEUED), mais aucune exécution n’a commencé. La prochaine mission attend la reprise de ce cycle ; ne pas créer une deuxième exécution.</div>':'';
-  if(executing[0]?.max2_stage)h+=activitySection('Étape de MAX2','<div class="act-kv" role="status">'+esc(executing[0].status_text)+'</div>');
+  if(!c.paused&&selected?.max2_stage)h+=activitySection('Étape de MAX2','<div class="act-kv" role="status">'+esc(executing[0].status_text)+'</div>');
   h+=activitySection('Missions — En cours ('+executing.length+'/1) · À venir ('+fmtN(a.counts?.waiting)+')',
     '<div class="act-kv">'+Object.entries(by).map(([k,v])=>esc(k)+' : '+esc(v)).join(' · ')+'</div>'+queuedSlot
     +'<div class="act-queue-columns" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:12px"><div><strong>En cours ('+executing.length+'/1)</strong>'+(executing.length?'': '<div class="muted">Aucune mission en exécution</div>')+executing.map(j=>'<div class="act-kv">'+esc(j.roadmap_id||j.id)+' · '+esc(j.status)+'</div>').join('')+'</div><div><details class="act-waiting-passive"><summary><strong>À venir ('+fmtN(a.counts?.waiting)+')</strong></summary><div class="muted">File passive : aucun appel IA, aucun jeton, aucun retry.</div>'+awaiting.map(j=>'<div class="act-kv">'+esc(j.roadmap_id||j.id)+' · '+esc(j.status)+'</div>').join('')+'</details>'+passiveRoadmapPanel+'</div></div>'
