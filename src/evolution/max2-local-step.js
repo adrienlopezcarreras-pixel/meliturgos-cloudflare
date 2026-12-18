@@ -40,6 +40,7 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
   if(op.operationId!==operation.operationId)return wait('MAX2_LOCAL_OPERATION_MISMATCH');
   const db=env.DB;
   const fence=createMax2CanonicalFence({db,repository,leaseOwner,operation:op,verifyOwnerCutover,verifyRuntimeFence,signal,now});
+  let localBlock='MAX2_LOCAL_COMPUTE_WAIT';
   async function localReady(){
    if(!await fence())return false;
    const d=await db.prepare('SELECT id,platform,halted,last_seen_at,metadata FROM computer_devices WHERE id=? LIMIT 1').bind(op.deviceId).first();
@@ -47,7 +48,10 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
    const m=JSON.parse(d.metadata);
    if(m.local_only_ollama_contract!=='v1'||m.remote_access_enabled!==true||!supportsMax2ObservedCpuGuard(m))return false;
    if(op.modelDigest!==undefined&&m.local_only_model_digest_contract!=='v1')return false;
-   if(payload.schema_mode!==undefined&&m.max2_structured_plan_contract!=='v1')return false;
+   if(payload.schema_mode!==undefined&&m.max2_structured_plan_contract!=='v1'){
+    localBlock='MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE';
+    return false;
+   }
    const readiness=getOwnerCompanionComputeReadiness({...d,metadata:m},{now:now()});
    if(!readiness.allowed||readiness.profile!=='light'||readiness.effective_profile!=='light')return false;
    return evaluateMax2LocalAdmission(op,{ownerPaused:false,safetyStop:false,ownerControlVersion:op.ownerControlVersion,
@@ -114,7 +118,7 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
   const initial=await current();
   if(initial.record)return observe();
   if(initial.job.updated_at!==op.jobRevision)return wait('MAX2_LOCAL_REVISION_CHANGED');
-  if(!await localReady())return wait('MAX2_LOCAL_COMPUTE_WAIT');
+  if(!await localReady())return wait(localBlock);
   const store=createPeriodicCompanionReceiptStore(db,'ai');
   const execute=store.createExecutor({DB:db},{sourceSha:op.workerSha,deviceId:op.deviceId,timeoutMs:MAX2_LOCAL_INFERENCE_TIMEOUT_MS,
    retryPreAdmissionContention:true,
