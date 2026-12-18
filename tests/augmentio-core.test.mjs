@@ -397,6 +397,7 @@ test('a cancelled request cannot reuse an already cached Augmentio answer', asyn
 });
 
 test('Augmentio never caches an in-flight multi-model batch cancelled after partial success', async () => {
+  const controller = new AbortController();
   let fastCalls = 0;
   let slowCalls = 0;
   const pool = new ProviderPool([
@@ -408,21 +409,26 @@ test('Augmentio never caches an in-flight multi-model batch cancelled after part
     {
       id: 'slow', capabilities: ['GENERAL'], priority: 1,
       estimatedCost: 0, costProvenance: verifiedFree('slow'),
-      invoke: async () => { slowCalls += 1; return new Promise(() => {}); },
+      invoke: async () => {
+        slowCalls += 1;
+        // A wall clock delay could expire before even the initial cache
+        // lookup completed. Cancel with both calls started and one settled.
+        setImmediate(() => controller.abort('owner-cancelled'));
+        return new Promise(() => {});
+      },
     },
   ]);
   const ai = new Augmentio({
     pool,
     scheduler: new ParallelScheduler({ globalConcurrency: 2, retries: 0, timeoutMs: 60_000 }),
   });
-  const controller = new AbortController();
   const started = Date.now();
   const result = ai.fanOut({ input: 'cancel an incomplete batch', maxCandidates: 2,
     signal: controller.signal });
-  setTimeout(() => controller.abort('owner-cancelled'), 20);
   await assert.rejects(result, error => error?.code === 'SCHEDULER_ABORTED');
   assert.ok(Date.now() - started < 3000);
   assert.equal(fastCalls, 1);
+  assert.equal(ai.quota.get('fast').calls, 1, 'one answer had actually completed');
   assert.equal(slowCalls, 1);
   assert.equal(ai.cache.entries.size, 0, 'partial results must not become cache entries');
 });
@@ -1268,4 +1274,59 @@ test('custom provider concurrency callbacks cannot bypass per-provider ceiling',
   assert.ok(results.every(result => result.status === 'fulfilled'));
   assert.ok(peak > 1, 'allow useful bounded concurrency');
   assert.ok(peak <= 16, 'custom metadata cannot exceed configured safety maximum');
+});
+
+test('owner cancellation while hashing a response prevents full and partial cache writes', async () => {
+  for (const partial of [false,true]) {
+    const pool = new ProviderPool([{
+      id:'first', capabilities:['GENERAL'], estimatedCost:0, costProvenance:verifiedFree('first'),
+      invoke:async () => 'first answer',
+    }, ...(partial ? [{
+      id:'second', capabilities:['GENERAL'], estimatedCost:0, costProvenance:verifiedFree('second'),
+      invoke:async () => { throw new Error('unavailable'); },
+    }] : [])]);
+    const ai = new Augmentio({pool, scheduler:new ParallelScheduler({retries:0})});
+    const controller = new AbortController();
+    const key = ai.cache.key.bind(ai.cache);
+    let hashes = 0;
+    ai.cache.key = async input => {
+      const hash = await key(input);
+      if (++hashes === 2) controller.abort('owner-cancelled');
+      return hash;
+    };
+    await assert.rejects(ai.fanOut({input:'isolated', signal:controller.signal}), {code:'SCHEDULER_ABORTED'});
+    assert.equal(hashes, 2);
+    assert.equal(ai.cache.entries.size, 0);
+    assert.equal(ai.cache.totalBytes, 0);
+    assert.equal((await ai.fanOut({input:'isolated'})).cacheHit, false);
+  }
+});
+
+test('cancelled work cannot overwrite or evict a concurrent answer to the same request', async () => {
+  let calls = 0;
+  const pool = new ProviderPool([{
+    id:'one', capabilities:['GENERAL'], estimatedCost:0, costProvenance:verifiedFree('one'),
+    invoke:async () => ++calls === 1 ? 'old' : 'current',
+  }]);
+  const ai = new Augmentio({pool, scheduler:new ParallelScheduler({retries:0})});
+  const controller = new AbortController();
+  const key = ai.cache.key.bind(ai.cache);
+  let hashes = 0;
+  let currentBytes;
+  ai.cache.key = async input => {
+    const hash = await key(input);
+    if (++hashes === 2) {
+      const current = await ai.fanOut({input:'same'});
+      assert.equal(current.best.text, 'current');
+      currentBytes = ai.cache.totalBytes;
+      controller.abort('owner-cancelled');
+    }
+    return hash;
+  };
+  await assert.rejects(ai.fanOut({input:'same', signal:controller.signal}), {code:'SCHEDULER_ABORTED'});
+  const hit = await ai.fanOut({input:'same'});
+  assert.equal(hit.cacheHit, true);
+  assert.equal(hit.best.text, 'current');
+  assert.equal(ai.cache.totalBytes, currentBytes);
+  assert.equal(calls, 2);
 });
