@@ -73,3 +73,48 @@ test('a hint cannot displace a single reviewed byte from a full UTF-8 request',(
  assert.ok(!prompt.includes(input));
  assert.ok(Buffer.byteLength(prompt)<=1900);
 });
+
+const modeCode="export function label({ready=false,empty=false}={}){\n if(ready)return 'BAD';\n if(empty)return 'IDLE';\n return 'WAIT';\n}";
+const modeTest="assert.equal(label({ready:false,empty:true}), 'IDLE');";
+function statusRetry({code=modeCode,test=modeTest,task='Si ready vaut true, renvoyer OK.',version=6,
+ spec='TESTS: cas direct pour ready',feedback='REGRESSION'}={}){
+ return localEditPrompt(task,spec,[{path:'src/status.js',content:code,startLine:1,endLine:5},
+  {path:'tests/status.test.mjs',content:test,startLine:1,endLine:1}],feedback,version);
+}
+test('a direct flag retry uses the first reviewed guard and a single new input',()=>{
+ for(const args of [{},{feedback:'SEARCH'},{spec:'TESTS: cas limite'},
+  {task:'When ready is true, return OK.',spec:'TESTS: test ready'}]){
+  const text=statusRetry(args);
+  assert.match(text,/testing label\(\{ready: true\}\)/);
+  assert.deepEqual(JSON.parse(text.split('\n').at(-1)),{find:"return 'BAD';",replace:'return ...;',add:'assert.equal(label({ready: true}), ...);'});
+  assert.doesNotMatch(text,/return 'OK'|, 'OK'/);
+  assert.ok(Buffer.byteLength(text)<=1900);
+ }
+});
+test('an unrelated, ambiguous, negated or previously covered branch cannot seed an edit',()=>{
+ for(const args of [{version:5},{feedback:'FORMAT'},{spec:'TESTS: conserver le cas de empty'},
+  {task:'Si ready vaut false, répondre OK.'},{task:'Si ready vaut true, ne pas renvoyer OK.'},
+  {task:'Si ready vaut true et empty vaut false.'},{task:'Si ready vaut true et empty est absent.'},{task:'If other is true, return OK.'},
+  {test:modeTest.replace('label','other')},{test:modeTest.replace('false','true')},
+  {test:modeTest.replace('false','get()')},{test:modeTest.replace('ready:false','...args')},
+  {test:"assert.equal(label({ready:true}), 'OK');\n"+modeTest},
+  {code:modeCode.replace('if(ready)','if(empty)')},{code:modeCode.replace('ready=false','ready:alias=false')},
+  {code:modeCode.replace("'BAD'",'read()')},{code:modeCode.replace("'WAIT'","'BAD'")},
+  {code:modeCode.replace('if(ready)','if(!ready)')},{code:modeCode.replace('if(ready)','if(ready && empty)')},
+  {code:modeCode.replace('function','async function')},{code:modeCode.slice(0,-1)},{code:modeCode+'// ignored'}]){
+  assert.ok(!statusRetry(args).includes('testing label('),JSON.stringify(args));
+ }
+});
+
+test('copying the flag example unchanged cannot produce a valid proposal',async()=>{
+ const files=[{path:'src/status.js',content:modeCode},{path:'tests/status.test.mjs',content:modeTest}];
+ const request=createMax2LocalMentorRequest({goal:'Si ready vaut true, renvoyer OK.',approvedPlan:'TESTS: cas direct pour ready',
+  planningVersion:6,promptVersion:2,feedback:'REGRESSION',inspectedFiles:files,allowedPaths:files.map(f=>f.path),
+  visibleFiles:files.map(f=>({...f,startLine:1,endLine:f.content.split('\n').length}))});
+ const raw=request.prompt.split('\n').at(-1);
+ const run=raw=>validateMax2MentorResponse({raw,request,pathExists:async()=>true});
+ await assert.rejects(run(raw),{code:'MENTOR_CODE_SYNTAX_INVALID'});
+ const proposal=await run(raw.replaceAll('...',"'OK'"));
+ assert.equal(proposal.changes[0].content,modeCode.replace("'BAD'","'OK'"));
+ assert.equal(proposal.changes[1].content,modeTest+"\nassert.equal(label({ready: true}), 'OK');");
+});
