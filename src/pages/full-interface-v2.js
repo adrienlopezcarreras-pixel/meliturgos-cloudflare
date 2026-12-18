@@ -336,6 +336,15 @@ async function jfetch(url,opts={}){
   const method=String(opts?.method||'GET').toUpperCase();
   const timeout=requestTimeoutMs(url,method);
   if(method==='GET'){
+    // A launch check, mandate or post-action readback cannot reuse an older
+    // snapshot. The dashboard already coalesces reads within one generation.
+    if(url==='/api/gen2/autonomy/state'||url==='/api/gen2/autonomy/state?view=launch'||url==='/api/gen2/autonomy/control'){
+      const generation=autonomyReadGeneration;
+      const snapshot=await fetchJsonWithTimeout(url,{...opts,cache:'no-store'},timeout);
+      if(generation!==autonomyReadGeneration)throw Error('AUTONOMY_READ_SUPERSEDED');
+      return snapshot;
+    }
+    if(url==='/api/gen2/autonomy/activity'&&opts.cache==='no-store')return fetchJsonWithTimeout(url,opts,timeout);
     const existing=getInflight.get(url);
     if(existing)return existing;
     const task=fetchJsonWithTimeout(url,opts,timeout).finally(()=>getInflight.delete(url));
@@ -713,14 +722,31 @@ function melCodeSnapshotStatus(value,stage){
   if(['RUNNING','IN_PROGRESS','TESTING','EXECUTING','PLANNING'].includes(status))return 'running';
   return 'unknown';
 }
+let melActivityReadGeneration=0;
+function melSyncMaxActivity(control){
+  // A prior poll belongs to the previous owner state. Keep chat and WORK
+  // progress untouched while replacing only the shared MAX summary.
+  melActivityReadGeneration++;
+  melCodeActivityPolling=false;
+  melLastActivityRead=0;
+  if(control?.paused===true||control?.max_autonomy===false){
+    melDisplayMax({control});
+  }else if(control?.paused===false&&control?.max_autonomy===true){
+    melActivity.max='Actualisation de la mission MAX…';
+    melPaintActivity();
+    void melCodeRefreshActivity();
+  }else melDisplayMax(null);
+}
 async function melCodeRefreshActivity(){
   if(melCodeActivityPolling||document.hidden||!qs('[data-panel="chat"].active'))return;
   const expanded=()=>melChatRole==='code'&&!qs('#melCodeLivePanel')?.hidden&&!qs('#melCodeLivePanel')?.classList.contains('is-collapsed');
   if(!expanded()&&(!objectiveVisible()||Date.now()-melLastActivityRead<15000))return;
+  const generation=melActivityReadGeneration;
   melCodeActivityPolling=true;
   melLastActivityRead=Date.now();
   try{
-    const data=await jfetch('/api/gen2/autonomy/activity');
+    const data=await jfetch('/api/gen2/autonomy/activity',{cache:'no-store'});
+    if(generation!==melActivityReadGeneration)return;
     if(!data?.ok)throw Error('ACTIVITY_UNAVAILABLE');
     melDisplayMax(data);
     const plan=qs('#melCodePlanDetail');
@@ -764,10 +790,11 @@ async function melCodeRefreshActivity(){
       melCodeLiveRecord({...event,snapshot:true});
     }
   }catch{
+    if(generation!==melActivityReadGeneration)return;
     melDisplayMax(null);
     melActivityText('#melCodePlanDetail','Actualisation impossible. Nouvelle tentative automatique.');
   }
-  finally{melCodeActivityPolling=false}
+  finally{if(generation===melActivityReadGeneration)melCodeActivityPolling=false}
 }
 function melCodeLiveRecord(event){
   const panel=qs('#melCodeLivePanel'),host=qs('#melCodeLiveEvents');
@@ -1473,8 +1500,18 @@ function max2LocalAdmissionText(admission){
   return 'Admission locale en attente : '+detail+' · aucun repli distant.';
 }
 let autonomyRefreshFlight=null;
+let autonomyReadGeneration=0;
+async function reloadAutonomyAfterAction(){
+  const generation=++autonomyReadGeneration;
+  autonomyRefreshFlight=null;
+  const snapshot=await loadAutonomy();
+  if(generation===autonomyReadGeneration)melSyncMaxActivity(snapshot?.control||snapshot);
+  return snapshot;
+}
 async function loadAutonomy(){
   if(autonomyRefreshFlight)return autonomyRefreshFlight;
+  const generation=autonomyReadGeneration;
+  const current=()=>generation===autonomyReadGeneration;
   autonomyRefreshFlight=(async()=>{
   try{
     const d=await jfetch('/api/gen2/autonomy/state');
@@ -1496,18 +1533,29 @@ async function loadAutonomy(){
     refreshPcMode();
     return d;
   }catch(e){
+    if(!current())return null;
     // A public control summary cannot authorize a launch: recover the
     // authenticated control/configuration independently of the heavy dashboard.
     autonomyRuntimeConfiguration=null;renderAutonomy(autonomyControl);
     try{
       const d=await jfetch('/api/gen2/autonomy/state?view=launch',{cache:'no-store'});
+      if(!current())return null;
       if(d?.ok!==true||!d.control||!d.runtime_configuration)throw new Error('MAX2_LAUNCH_STATE_UNAVAILABLE');
       renderAutonomy(d);qs('#autonomyNote').textContent=runtimeConfigurationText(d.runtime_configuration)+' · Tableau complet indisponible.';return d;
     }catch{
-      try{const d=await jfetch('/api/gen2/autonomy/control');renderAutonomy({control:d});qs('#autonomyNote').textContent=runtimeConfigurationText(null);return d}
-      catch{qs('#autonomyNote').textContent='État autonomie indisponible : '+e.message;return null}
+      if(!current())return null;
+      try{
+        const d=await jfetch('/api/gen2/autonomy/control',{cache:'no-store'});
+        if(!current())return null;
+        renderAutonomy({control:d});
+        qs('#autonomyNote').textContent=runtimeConfigurationText(null);
+        return d;
+      }catch{
+        if(current())qs('#autonomyNote').textContent='État autonomie indisponible : '+e.message;
+        return null;
+      }
     }
-  }finally{autonomyRefreshFlight=null}
+  }finally{if(current())autonomyRefreshFlight=null}
   })();
   return autonomyRefreshFlight;
 }
@@ -1520,20 +1568,36 @@ function autonomyCycleFeedback(label,tick){
   if(waiting)return label+' : bloqué / en attente'+(detail?' ('+detail+')':'');
   return label+' : aucune progression confirmée'+(detail?' ('+detail+')':'');
 }
+// A layout change can expose another button for the same operation.
+const pendingAutonomyActions=new Set();
 async function autonomyAction(button,url,body,label,feedback=qs('#mobileAutonomyFeedback')){
-  if(!button)return null;
+  if(!button||pendingAutonomyActions.has(url))return null;
+  pendingAutonomyActions.add(url);
   const previous=button.textContent;
   button.disabled=true;button.textContent='…';if(feedback)feedback.textContent=String(url).includes('/api/gen2/autonomy/max')&&body?.enabled!==false?label+' : préparation du lancement (sauvegarde et synchronisation, jusqu’à 4 min)…':label+'…';
   try{
     const d=await jfetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body||{})});
-    renderAutonomy(d?.state||d);await loadAutonomy();
+    renderAutonomy(d?.state||d);
+    const observed=await reloadAutonomyAfterAction();
     if(String(url).includes('/api/gen2/autonomy/max')){
-      const on=d?.control?.max_autonomy===true;
-      const text=!d?.control?'État inconnu, relecture nécessaire':on?'MAX2 autorisé : attente des preuves locales et Teacher.':'MAX2 arrêté';
+      const on=observed?.control?.max_autonomy;
+      const text=typeof on!=='boolean'?'État inconnu, relecture nécessaire':on?'MAX2 autorisé : attente des preuves locales et Teacher.':'MAX2 arrêté';
       if(feedback)feedback.textContent=text;
     }else if(String(url).includes('/api/gen2/autonomy/tick')){if(feedback)feedback.textContent=autonomyCycleFeedback(label,d?.tick)}else{const st=d?.tick?.status||d?.tick?.job?.status||d?.control?.status||'';if(feedback)feedback.textContent=label+' : OK'+(st?' ('+st+')':'')}if(qs('#desktopActivityPanel')&&!qs('#desktopActivityPanel').hidden)showActivity(qs('#desktopActivityBody'));return d;
-  }catch(e){if(feedback){feedback.textContent=label+' : '+e.message;feedback.title=feedback.textContent}throw e}
-  finally{button.disabled=false;if(!['melFullMax','melFullStop','mobilePauseAutonomy'].includes(button.id))button.textContent=previous;renderAutonomy(autonomyControl)}
+  }catch(e){
+    // MAX has its own recovery below. Re-read other interrupted actions once.
+    if(button.id!=='melFullMax')await reloadAutonomyAfterAction();
+    if(feedback){feedback.textContent=label+' : '+e.message;feedback.title=feedback.textContent}
+    throw e;
+  }finally{
+    pendingAutonomyActions.delete(url);
+    // Managed controls already reflect the complete snapshot, including its
+    // watchdog and pause restrictions. A bare control would erase those.
+    if(!['melFullMax','melFullStop','mobilePauseAutonomy'].includes(button.id)){
+      button.textContent=previous;
+      if(!['melFullCycle','mobileStartCycle'].includes(button.id))button.disabled=false;
+    }
+  }
 }
 function renderPcMode(pc){
   const button=qs('#pcMode');
@@ -1680,11 +1744,12 @@ if(topMax)topMax.onclick=async()=>{
   const active=c=>c?.paused===false&&c.max_autonomy===true&&(Boolean(c.max2_one_click_intent)||max2CutoverLive(c));
   const stopping=active(autonomyControl);
   max2LaunchInFlight=true;topMax.disabled=true;
+  let refreshed=false;
   const feedback=qs('#max2LaunchFeedback');
   try{
     const fresh=await jfetch('/api/gen2/autonomy/state?view=launch',{method:'GET',cache:'no-store'});
     if(fresh?.ok!==true||!fresh.control||fresh.runtime_configuration?.engine!=='MAX2_ONLY'||active(fresh.control)!==stopping){
-      if(fresh?.ok===true)renderAutonomy(fresh);
+      if(fresh?.ok===true){renderAutonomy(fresh);refreshed=true;}
       if(feedback)feedback.textContent='État modifié : vérifier le bouton MAX2.';
       return;
     }
@@ -1695,11 +1760,13 @@ if(topMax)topMax.onclick=async()=>{
     }
     await autonomyAction(topMax,'/api/gen2/autonomy/max',stopping?{enabled:false}:{enabled:true,max2_one_click:true,
       max2_observed_control_version:fresh.control.owner_control_version,max2_observed_control_revision:fresh.control.updated_at},'MAX2',feedback);
+    refreshed=true;
   }catch{
     // Do not resend a mutation when the network outcome is unknown.
-    await loadAutonomy();
-    if(feedback)feedback.textContent='État MAX2 relu après interruption ; aucun renvoi automatique.';
-  }finally{max2LaunchInFlight=false;renderAutonomy(autonomyControl);}
+    const state=await reloadAutonomyAfterAction();
+    refreshed=true;
+    if(feedback)feedback.textContent=state?.control?'État MAX2 relu après interruption. Aucun renvoi automatique.':'État MAX2 non confirmé. Aucun renvoi automatique.';
+  }finally{max2LaunchInFlight=false;if(!refreshed)renderAutonomy(autonomyControl);}
 };
 if(topCycle)topCycle.onclick=()=>autonomyAction(topCycle,'/api/gen2/autonomy/tick',{},'Cycle MEL',qs('#melFullFeedback')).catch(()=>{});
 if(topPause)topPause.onclick=()=>autonomyAction(topPause,autonomyControl.paused===true?'/api/gen2/autonomy/resume':'/api/gen2/autonomy/pause',autonomyControl.paused===true?{}:{reason:'owner-control-center-pause'},autonomyControl.paused===true?'Reprise de MEL':'Mise en pause',qs('#melFullFeedback')).catch(()=>{});
@@ -2718,7 +2785,7 @@ qs('#pipedreamTest').onclick=testPipedream;
 qs('#yahooPipedream').onclick=()=>connectViaPipedream('imap',qs('#yahooPipedream'));
 qsa('[data-pd-connect]').forEach(button=>{if(button.id==='yahooPipedream')return;button.onclick=()=>connectViaPipedream(button.dataset.pdConnect,button)});
 
-mountMax2Mandate(document,jfetch,loadAutonomy);
+mountMax2Mandate(document,jfetch,reloadAutonomyAfterAction);
 setInterval(()=>{if(!document.hidden)loadAutonomy().catch(()=>{})},30000);
 async function boot(){
   qs('#pcMode')?.addEventListener('click',()=>document.querySelector('.nav button[data-view="computer"]')?.click());

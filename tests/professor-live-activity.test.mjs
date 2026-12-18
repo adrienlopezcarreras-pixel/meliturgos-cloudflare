@@ -102,6 +102,42 @@ test('a changing server receipt updates one event, conceals credentials, and can
   assert.doesNotMatch(w.qs('#melCodePlan').textContent,/private data/);
 });
 
+test('a confirmed stop reaches both panels and late activity cannot reverse it',async t=>{
+ const {w}=browser(t);
+ const late=Promise.withResolvers();
+ w.jfetch=()=>late.promise;
+ const pending=w.melCodeRefreshActivity();
+ w.melSyncMaxActivity({paused:true,max_autonomy:false});
+ const check=label=>{
+  for(const id of ['#objectiveMax','#melCodeMax'])assert.equal(w.qs(id).textContent,label);
+ };
+ check('MAX en pause');
+ late.resolve({ok:true,control:{paused:false,max_autonomy:true},scheduler_slot:{executing:true}});
+ await pending;
+ check('MAX en pause');
+ w.melSyncMaxActivity({paused:false,max_autonomy:false});
+ check('MAX désactivé');
+ w.melSyncMaxActivity(null);
+ check('État de MAX indisponible');
+});
+
+test('a late error cannot erase a newer MAX observation or release its pending read',async t=>{
+ const {w}=browser(t);
+ const first=Promise.withResolvers(),second=Promise.withResolvers();
+ let reads=0;
+ w.jfetch=()=>++reads===1?first.promise:second.promise;
+ const pending=w.melCodeRefreshActivity();
+ w.melSyncMaxActivity({paused:false,max_autonomy:true});
+ first.reject(Error('late'));
+ await pending;
+ await w.melCodeRefreshActivity();
+ assert.equal(reads,2);
+ assert.doesNotMatch(w.qs('#objectiveMax').textContent,/indisponible/);
+ second.resolve({ok:true,control:{paused:false,max_autonomy:true},scheduler_slot:{executing:false,reserved:false}});
+ await next();
+ for(const id of ['#objectiveMax','#melCodeMax'])assert.match(w.qs(id).textContent,/disponible/);
+});
+
 test('WORK restores by GET, drains all pages before announcing the cycle, never resubmits the mission',async t=>{
   const {w,messages}=browser(t);
   const reads=[];
