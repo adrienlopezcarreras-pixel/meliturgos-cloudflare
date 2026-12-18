@@ -50,7 +50,7 @@ export class ConversationService {
       ? `${role}:${conversationId}:${turnKey}`.slice(0, 180)
       : id;
 
-    await this.db
+    const write = await this.db
       .prepare(
         `INSERT OR IGNORE INTO archive_messages(
           id, conversation_id, device_id, role, content, attachments_json,
@@ -73,6 +73,19 @@ export class ConversationService {
         JSON.stringify(metadata)
       )
       .run();
+
+    // A competing request can win between the initial lookup and the insert.
+    // Only the immutable row may feed memory or move a device checkpoint.
+    if (turnKey && write?.meta?.changes === 0) {
+      const existing = await this.db.prepare(
+        'SELECT content, timestamp, provenance FROM archive_messages WHERE id=? AND conversation_id=? AND role=?'
+      ).bind(messageId, conversationId, role).first();
+      if (!existing) throw new Error('ARCHIVE_WRITE_UNCONFIRMED');
+      if (role === 'user' && existing.content !== content) {
+        return { id:messageId, conversationId, conflict:true };
+      }
+      ({ content, timestamp, provenance } = existing);
+    }
 
     // The archive row is the durable source event. Memory synchronization is
     // deliberately replay-safe: retries keep the immutable message id and the
@@ -157,7 +170,7 @@ export class ConversationService {
     return latest ? messages.reverse() : messages;
   }
 
-  async getArchivedTurn(conversationId, clientMessageId) {
+  async getArchivedTurn(conversationId, clientMessageId, { includePartial = false } = {}) {
     const turnKey = String(clientMessageId || '').replace(/[^a-zA-Z0-9_.:-]/g, '').slice(0, 80);
     if (!conversationId || !turnKey) return null;
     await this.migrate();
@@ -167,6 +180,7 @@ export class ConversationService {
     const messages = (rows.results || []).map(this._rowToMessage);
     const user = messages.find(row => row.role === 'user');
     const assistant = messages.find(row => row.role === 'assistant');
+    if (includePartial && (user || assistant)) return { user, assistant };
     return user && assistant ? { user, assistant } : null;
   }
 
