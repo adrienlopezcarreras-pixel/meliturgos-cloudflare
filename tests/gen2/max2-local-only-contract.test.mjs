@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {validateMax2LocalOperation,evaluateMax2LocalAdmission,classifyMax2LocalReceipt} from '../../src/evolution/max2-local-only-contract.js';
+import {validateMax2LocalOperation,evaluateMax2LocalAdmission,classifyMax2LocalReceipt,isMax2LocalOutputComplete} from '../../src/evolution/max2-local-only-contract.js';
 const now=1800000000000;
 const op={policy:'LOCAL_ONLY',jobId:'job-1',nodeId:'plan',candidateSha:'a'.repeat(40),ownerControlVersion:12,phase:'PLAN'};
 const proof={ownerPaused:false,safetyStop:false,ownerControlVersion:12,jobId:op.jobId,candidateSha:op.candidateSha,canonicalHolder:true,leaseValid:true,maintenanceClear:true,localComputeEnabled:true,profile:'light',backend:'ollama-localhost',authenticated:true,activeJobs:0,cpuPercent:8,observedAt:now-100,gpuAuthorized:false};
@@ -55,4 +55,16 @@ test('identity and receipt fields must be strings, never coerced arrays or numbe
  }
  for(const [cpuPercent,observedCpuGuard] of [[15,'v1'],[15,undefined],[70,'v2'],[100,'v2']])
   assert.equal(evaluateMax2LocalAdmission(op,{...proof,cpuPercent,observedCpuGuard},now).kind,'WAIT');
+});
+
+test('completion metadata preserves older receipts and rejects contradictory local generation fields',()=>{
+ const ok=fields=>isMax2LocalOutputComplete(fields,64);
+ for(const fields of [{},{ok:true},{eval_count:63},{eval_count:64,done_reason:'stop'},
+    {done:true,finish_reason:'STOP',truncated:false,success:true}])assert.equal(ok(fields),true);
+ for(const key of ['ok','done','success','truncated','eval_count','done_reason','finish_reason','stop_reason']){
+  for(const value of [null,[],{},'false',0,'',NaN])assert.equal(ok({[key]:value}),false,key);
+ }
+ for(const fields of [{done_reason:'length',finish_reason:'stop'},{success:false,ok:true},
+    {done:true,eval_count:64},{truncated:true,done_reason:'stop'},{stop_reason:'error'},
+    {eval_count:1.5},{eval_count:'63'},{eval_count:65,finish_reason:'stop'}])assert.equal(ok(fields),false);
 });

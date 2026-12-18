@@ -419,3 +419,26 @@ test('structured planning refuses older engine before dispatch',()=>fixture(asyn
  assert.equal((await run({operation,inputs:scoped})).code,'MAX2_LOCAL_COMPUTE_WAIT');
  assert.equal(dispatches(),0);
 }));
+test('stored partial MAX2 results are not candidate proof and do not dispatch again',()=>fixture(async({run,db,dispatches})=>{
+ const valid=await run();
+ assert.equal(valid.kind,'MAX2_LOCAL_RESULT_OBSERVED');
+ const row=await db.prepare('SELECT result_json FROM computer_commands WHERE id=?').bind(valid.commandId).first();
+ const update=async change=>{
+  const result=JSON.parse(row.result_json);
+  Object.assign(result.outputs[0],change);
+  await db.prepare('UPDATE computer_commands SET result_json=? WHERE id=?').bind(JSON.stringify(result),valid.commandId).run();
+  return run({observeOnly:true});
+ };
+ for(const bad of [{truncated:true},{done:false},{ok:'true'},{eval_count:64},{done_reason:'length'},
+     {finish_reason:'max_tokens'},{done_reason:'stop',truncated:true},{eval_count:65,done_reason:'stop'}]){
+  const observed=await update(bad);
+  assert.equal(observed.code,'MAX2_LOCAL_RESULT_UNVERIFIED');
+  assert.equal(observed.replayAllowed,false);
+  assert.equal(observed.cloudFallbackAllowed,false);
+  assert.equal(observed.text,undefined);
+ }
+ const complete=await update({ok:true,done:true,done_reason:'stop',eval_count:64,truncated:false});
+ assert.equal(complete.kind,'MAX2_LOCAL_RESULT_OBSERVED');
+ assert.equal(complete.text,valid.text);
+ assert.equal(dispatches(),1);
+}));

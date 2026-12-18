@@ -145,7 +145,7 @@ test('existing in-budget Teacher inputs stay identical and oversized mandatory e
  r.objective='"'.repeat(1500);
  assert.equal(buildLocalTeacherMessages(j),null);
 });
-async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer,terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null,receiptSlotBusy=false,missingLaunchSha=false,pinnedIncomplete=false,correctedPrompt=false,runtimeGenerated=false,paired=false}={}){
+async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer,outputFields={},terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null,receiptSlotBusy=false,missingLaunchSha=false,pinnedIncomplete=false,correctedPrompt=false,runtimeGenerated=false,paired=false}={}){
  const db=sqliteD1();
  try{
   const at=Date.now(),canonical=new D1DevJobRepository(db),j=waiting();
@@ -243,7 +243,7 @@ async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=an
      continue;
     }
     const output={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',
-     ollama_cloud_disabled:true,model,model_digest:modelDigest,text:JSON.stringify(response)}]};
+     ollama_cloud_disabled:true,model,model_digest:modelDigest,text:JSON.stringify(response),...outputFields}]};
     await db.prepare("UPDATE computer_commands SET status=?,result_json=?,finished_at=? WHERE id=?")
       .bind(firstFailure&&dispatches===1?'FAILED':terminalStatus,JSON.stringify(output),Date.now(),row.id).run();
     if(pinnedIncomplete)await db.prepare("UPDATE computer_commands SET status='FAILED',claimed_at=created_at,result_json='null',error_code=? WHERE id=?")
@@ -957,3 +957,19 @@ test('a concurrent change to the reviewed contract invalidates the native claim 
  await db.prepare("UPDATE dev_jobs SET optional_context='{}' WHERE status='WAITING_TEACHER'").run();
  assert.equal(await matches(),null);
 }}));
+
+test('a parseable local approval cannot override an incomplete Teacher generation',async()=>{
+ for(const outputFields of [{done_reason:'length'},{truncated:true},{ok:'false'},{finish_reason:'max_tokens'}]){
+  await fixture(async f=>{
+   for(let read=0;read<2;read++){
+    const outcome=await f.run();
+    assert.equal(outcome.code,'MAX2_LOCAL_TEACHER_RESULT_UNVERIFIED');
+    assert.equal(outcome.advanced,false);
+    assert.equal(outcome.releaseAuthorized,false);
+    assert.equal(outcome.cloudFallbackAllowed,false);
+   }
+   assert.equal((await f.canonical.get(f.job.id)).status,'WAITING_TEACHER');
+   assert.equal(f.dispatches(),1);
+  },{outputFields});
+ }
+});
