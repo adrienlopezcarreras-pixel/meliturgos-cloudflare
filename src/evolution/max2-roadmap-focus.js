@@ -6,7 +6,23 @@ import {codeContractForRoadmapJob,roadmapContractRevision} from '../roadmap/road
 import {planSha256} from '../portability/atomic-dispatch.mjs';
 import {isLocalFocusCodePath,localEditPrompt,normalizeMax2LocalFocus} from './max2-local-focus.js';
 
+// Reconstruct the scope in an already reviewed request. This declaration
+// cannot authorize any action. The queue, planner and coder independently
+// bind it to the persisted incident generation before using its paths.
+export function incidentContract(job){
+ const ctx=job?.optional_context,paths=ctx?.inspection_paths;
+ if(job?.requested_by!=='mel-autonomy'||ctx?.source!=='error-ledger'||ctx.roadmap_id||
+    ctx.priority!=='P0'||ctx.candidate_branch_only!==true||ctx.zero_added_cost!==true||ctx.rule!=='AI_COUNCIL_BEFORE_CODE'||
+    !/^error-ledger-[a-f0-9]{32}$/.test(job.id)||!Array.isArray(paths)||paths.length>5||
+    new Set(paths).size!==paths.length||paths.some(p=>typeof p!=='string'||p.split('/').includes('..')))return null;
+ const code_paths=paths.filter(p=>/^src\/[a-zA-Z0-9_./-]+\.m?js$/.test(p));
+ const test_paths=paths.filter(p=>/^tests\/[a-zA-Z0-9_./-]+\.test\.mjs$/.test(p));
+ if(!code_paths.length||!test_paths.length||paths.length!==code_paths.length+test_paths.length)return null;
+ return {title:'Correction locale',acceptance:[],code_paths,test_paths};
+}
+
 export function reviewedLocalContract(job){
+ if(job?.optional_context?.source==='error-ledger')return incidentContract(job);
  const context=job?.optional_context;
  const contract=codeContractForRoadmapJob(job);
  if(!contract||context.roadmap_contract_revision!==roadmapContractRevision(context.roadmap_id)||
@@ -246,7 +262,7 @@ export async function selectLocalCodeFocus({job,candidateSha,files,feedback}){
  const terms=words([c.title,...c.acceptance,...(c.focus_symbols||[]),job.goal].join(' '));
  // Reserve space for a concrete model plan. Actual messages are checked again
  // after Teacher feedback and after planning. No signed input is shortened.
- const room=1900-bytes(job.goal)-340;
+ const room=1900-bytes(job.goal)-(job.optional_context.source==='error-ledger'?630:340);
  if(room<=0)return null;
  const named=new Set(job.goal.match(/[A-Za-z_$][\w$]{3,}/g)||[]);
  const fits=pair=>bytes(localEditPrompt('','',pair,feedback))<=room;

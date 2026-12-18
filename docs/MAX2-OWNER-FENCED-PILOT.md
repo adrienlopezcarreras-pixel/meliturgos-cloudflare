@@ -202,3 +202,9 @@ Les deux panneaux et le chat distinguent le résultat de la mission, la lecture 
 Lors du réexamen d’un ancien plan jamais envoyé au modèle, MAX2 distingue le reçu du registre local et celui de Teacher. Le cycle autorisé peut rapprocher un envoi IA déjà terminé si le poste, la commande, la session et l’empreinte du plan correspondent. La mise à jour conditionnelle échoue si le registre change entre la lecture et l’écriture.
 
 Cette observation ne lance aucune requête d’inférence. Elle laisse les commandes actives, les réservations et les expirations à la procédure existante. Un échec reste un échec. Le cycle suivant revérifie le contrôle propriétaire, le bail, l’historique, le plan et les autorisations avant tout archivage. Le cycle général de rapprochement reste prévu chaque quart d’heure.
+
+### Du diagnostic CORE à la demande de code locale
+
+Une correction du registre possède sa propre identité. MAX2 vérifie le lien durable entre le signalement, sa génération, le but et la mission. Le plan peut chercher une solution existante dans les fichiers examinés sur la révision approuvée sans emprunter l’identifiant d’un objectif de la feuille de route. La priorité reste réservée aux incidents reconnus par CORE.
+
+La demande de code exige la sélection signée du plan local et ne couvre que des sources et des tests connus. Une proposition hors de cette sélection ou sans régression est rejetée. La demande préparée ne prouve ni la présence d’une réponse du modèle ni l’application d’un correctif. La revue, le contrôle du pont, les tests et la vérification après réparation restent nécessaires.
