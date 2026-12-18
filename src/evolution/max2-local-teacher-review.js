@@ -329,6 +329,9 @@ async function inspectPlanningArchive({db,job,policy,old,now=Date.now()}){
    // on the selected device. A late write also changes the job CAS.
    const slot=await db.prepare("SELECT state_json FROM mel_sovereignty_runtime_state WHERE id='companion-ai-prevalidation:remote-receipt' LIMIT 1").first();
    const savedSlot=slot&&JSON.parse(slot.state_json);
+   if(savedSlot?.schema==='mel.ai.remote-receipt/v1'&&savedSlot.status==='PREPARED'){
+    return {kind:'SHARED_AI_PENDING',commandId:savedSlot.receipt?.command_id};
+   }
    if(savedSlot?.schema!=='mel.ai.remote-receipt/v1'||savedSlot.status!=='SETTLED'||
       !['SUCCEEDED','FAILED','NOT_SUBMITTED'].includes(savedSlot.diagnosis?.outcome)||
       !id(savedSlot.receipt?.command_id)||savedSlot.diagnosis.command_id!==savedSlot.receipt.command_id||
@@ -458,6 +461,14 @@ export async function retireStaleMax2LocalTeacherApproval({env,job,repository,ru
   if(!admission.allowed||admission.workerSha!==intent.workerSha||admission.ownerControlVersion!==intent.ownerControlVersion||
      holder?.id!==job.id||!same(fresh.max2_one_click_intent,intent)||
      !max2OneClickIntentMatches(fresh.max2_one_click_intent,fresh,readMax2OneClickPolicy(env))||signal?.aborted)return null;
+  if(unsubmitted&&planningArchive?.kind==='SHARED_AI_PENDING'){
+   const settled=await createPeriodicCompanionReceiptStore(db,'ai').observeTerminalAi({
+    deviceId:policy.modelSpecs[0].deviceId,commandId:planningArchive.commandId
+   }).catch(()=>false);
+   // Do not archive from a snapshot that preceded reconciliation. The next
+   // tick must recheck the owner, lease, slot, command history and full DAG.
+   return wait(settled?'MAX2_LOCAL_RECEIPT_SLOT_RECONCILED':'MAX2_LOCAL_RECEIPT_SLOT_PENDING');
+  }
   const at=new Date().toISOString();
   if(planningArchive){
    const checked=await inspectPlanningArchive({db,job,policy,old});

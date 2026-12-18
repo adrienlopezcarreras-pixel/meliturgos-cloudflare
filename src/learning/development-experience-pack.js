@@ -2226,6 +2226,28 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792838400000
   },
   {
+    "id": "codex-max2-terminal-receipt-before-reinspection-20261218",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Reprendre un plan devenu obsolète pendant une inférence locale.",
+    "input": "La commande est terminée mais son reçu partagé apparaît encore en attente après une interruption.",
+    "before": "Redemander la vérification de Teacher en attendant le prochain cycle de maintenance.",
+    "after": "Sous mandat et bail valides, rapprocher le reçu de la commande terminée avec vérification de la session, du poste et du plan. Laisser le contrôle de la mission au cycle suivant.",
+    "rationale": "La fin d’une commande distincte ne prouve ni une autorisation de renvoi ni la validité du plan.",
+    "tests": [
+      "node --test tests/gen2/max2-local-teacher-review.test.mjs tests/gen2/periodic-atomic-dispatch-d1.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "local-only",
+      "recovery",
+      "audit"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797604220784
+  },
+  {
     "id": "codex-core-check-after-repair-20261218",
     "source": "codex",
     "domain": "autonomous-development",

@@ -144,11 +144,18 @@ export function createPeriodicCompanionReceiptStore(db,authority){
       return {...diagnosis,reason:'RECEIPT_EXPIRY_WRITE_UNVERIFIED'};
     }
   }
-  async function reconcile(expectedCommandId=null,{repairExpired=false,cfg=config}={}){
+  async function reconcile(expectedCommandId=null,{repairExpired=false,cfg=config,terminalAiDevice=null}={}){
     const current=await read(cfg);
     if(!current)return {status:'ABSENT'};
     const {state,raw}=current;
     const receipt=state.receipt;
+    // The minute lane can only observe an already dispatched inference
+    // with a complete binding. Reservation expiry and all other slots
+    // remain the responsibility of periodic maintenance.
+    if(terminalAiDevice!==null&&(cfg!==AUTHORITIES.ai||repairExpired||state.status!=='PREPARED'||
+       state.dispatch_phase!=='DISPATCHING'||!validId(state.session_id)||!state.plan_sha256||
+       receipt.device_id!==terminalAiDevice||receipt.action!=='sovereignty.ai.invoke'))
+      return {status:'PENDING'};
     if(expectedCommandId&&receipt.command_id!==expectedCommandId)return {status:'SUPERSEDED'};
     if(state.status==='SETTLED')return {status:'SETTLED',diagnosis:state.diagnosis};
     // A dispatching receipt without the durable binding cannot prove provenance.
@@ -287,7 +294,12 @@ export function createPeriodicCompanionReceiptStore(db,authority){
       return result;
     };
   }
-  return Object.freeze({recoverOutstanding,recoverAllOutstanding,createExecutor});
+  async function observeTerminalAi({deviceId,commandId}={}){
+    if(config!==AUTHORITIES.ai||!validId(deviceId)||!validId(commandId))return false;
+    const result=await reconcile(commandId,{terminalAiDevice:deviceId});
+    return result.status==='SETTLED';
+  }
+  return Object.freeze({recoverOutstanding,recoverAllOutstanding,createExecutor,observeTerminalAi});
 }
 
 // Scheduled recovery is independent of candidate validation, device liveness

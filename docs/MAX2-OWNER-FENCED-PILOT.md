@@ -196,3 +196,9 @@ Le cycle minute suit séparément les quinze opérations Work enregistrées. Il 
 Sans nouveau trafic, CORE peut contrôler les deux lectures de listes pendant les 24 heures suivant la fin de la mission. Le contrôle lit au plus une ligne par liste, sans passer par le bus de commandes. Il espace les lectures d’une heure après un succès et de cinq minutes si le stockage manque ou ne répond pas. Un stockage absent ne confirme aucune réparation.
 
 Les deux panneaux et le chat distinguent le résultat de la mission, la lecture vérifiée, le nouvel appel réussi et la récidive. Un avis ouvert avant le changement de phase retrouve le même incident grâce au type et à l’heure de première observation. Ces vérifications ne réexécutent aucune action initiale et ne ferment pas le dossier sans preuve du résultat demandé.
+
+### Reçu partagé resté en attente après une commande terminée
+
+Lors du réexamen d’un ancien plan jamais envoyé au modèle, MAX2 distingue le reçu du registre local et celui de Teacher. Le cycle autorisé peut rapprocher un envoi IA déjà terminé si le poste, la commande, la session et l’empreinte du plan correspondent. La mise à jour conditionnelle échoue si le registre change entre la lecture et l’écriture.
+
+Cette observation ne lance aucune requête d’inférence. Elle laisse les commandes actives, les réservations et les expirations à la procédure existante. Un échec reste un échec. Le cycle suivant revérifie le contrôle propriétaire, le bail, l’historique, le plan et les autorisations avant tout archivage. Le cycle général de rapprochement reste prévu chaque quart d’heure.

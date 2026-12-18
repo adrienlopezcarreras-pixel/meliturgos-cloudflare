@@ -1379,3 +1379,83 @@ test('live, ambiguous or model activity still holds the plan without replay or a
   },proofSetup);
  }
 });
+
+const sharedSlot='companion-ai-prevalidation:remote-receipt';
+const sharedState=async db=>JSON.parse((await db.prepare('SELECT state_json FROM mel_sovereignty_runtime_state WHERE id=?').bind(sharedSlot).first()).state_json);
+async function interruptedClose(f,j,variant){
+ await checkpointBeforeDispatch(f,j,'started');
+ const slot=await sharedState(f.db);
+ assert.equal(slot.status,'SETTLED');
+ const saved=await f.db.prepare('SELECT * FROM computer_commands WHERE id=?').bind(slot.receipt.command_id).first();
+ const now=Date.now(),command=crypto.randomUUID(),session=crypto.randomUUID();
+ const failed=!['running','unclaimed','reservation'].includes(variant);
+ if(variant!=='reservation')await f.db.prepare('INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at,claimed_at,finished_at,error_code) VALUES(?,?,?,?,?,?,?,?,?)')
+  .bind(command,saved.device_id,session,saved.plan_json,failed?'FAILED':variant==='running'?'RUNNING':'PENDING',
+   now-130000,variant==='unclaimed'?null:now-127000,failed?now-120000:null,failed?'COMPANION_SOVEREIGNTY_TIMEOUT':null).run();
+ Object.assign(slot,{status:'PREPARED',session_id:session});
+ delete slot.acquisition;delete slot.diagnosis;delete slot.settled_at;
+ Object.assign(slot.receipt,{command_id:command,prepared_at:now-130000,deadline_at:now-20000});
+ if(variant==='session')slot.session_id=crypto.randomUUID();
+ if(variant==='digest')slot.plan_sha256='1'.repeat(64);
+ if(variant==='device')slot.receipt.device_id='another-pc';
+ if(variant==='reservation'){
+  slot.dispatch_phase='RESERVED';delete slot.session_id;delete slot.plan_sha256;
+ }
+ await f.db.prepare('UPDATE mel_sovereignty_runtime_state SET state_json=? WHERE id=?').bind(JSON.stringify(slot),sharedSlot).run();
+ return slot;
+}
+test('MAX2 reconciles the exact terminal inference without replay, then checks the old plan on the following tick',()=>fixture(async f=>{
+ const {out,job,next}=await rotatedApproval(f,{mutate:(f,j)=>interruptedClose(f,j,'terminal')});
+ assert.equal(out?.code,'MAX2_LOCAL_RECEIPT_SLOT_RECONCILED');
+ const after=await sharedState(f.db);
+ assert.equal(after.status,'SETTLED');assert.equal(after.diagnosis.outcome,'FAILED');
+ assert.equal(after.diagnosis.replay_safe,false);
+ assert.equal(job.status,'TEACHER_APPROVED');assert.ok(job.result_json.work_dag);
+ const repository=f.canonical.scopeAutonomyRuntimeWrites({owner:f.lease,controlVersion:next.owner_control_version});
+ const archived=await retireStaleMax2LocalTeacherApproval({env:f.env,job,repository,runtimeLeaseOwner:f.lease});
+ assert.equal(archived?.kind,'LOCAL_TEACHER_STALE_ARCHIVED');
+ assert.equal(f.dispatches(),1);
+ assert.equal((await f.db.prepare('SELECT count(*) n FROM computer_commands').first()).n,2);
+},proofSetup));
+test('MAX2 cannot settle a reservation, expire a pending command, accept a different binding or ignore STOP',async()=>{
+ for(const variant of ['running','unclaimed','reservation','session','digest','device','stop']){
+  await fixture(async f=>{
+   let before;
+   const {out,job}=await rotatedApproval(f,{stop:variant==='stop',mutate:async(f,j)=>{before=await interruptedClose(f,j,variant);}});
+   if(variant==='stop')assert.equal(out,null);
+   else assert.equal(out?.code,'MAX2_LOCAL_RECEIPT_SLOT_PENDING',variant);
+   assert.deepEqual(await sharedState(f.db),before);
+   assert.equal(job.status,'TEACHER_APPROVED');assert.equal(f.dispatches(),1);
+   if(variant==='unclaimed')assert.equal((await f.db.prepare("SELECT count(*) n FROM computer_commands WHERE status='PENDING'").first()).n,1);
+  },proofSetup);
+ }
+});
+test('terminal observation honors a concurrent slot replacement, fresh owner state and the two notification phases',()=>fixture(async f=>{
+ const {max2Decision}=await import('../../src/evolution/max2-coordination.js');
+ for(const code of ['MAX2_LOCAL_RECEIPT_SLOT_PENDING','MAX2_LOCAL_RECEIPT_SLOT_RECONCILED']){
+  const info=max2Decision(code);assert.equal(info.replay,false);assert.match(info.message,/reçu/);
+ }
+ const prepare=f.db.prepare.bind(f.db);
+ let changed=0,snapshot;
+ const {out,job}=await rotatedApproval(f,{mutate:async(f,j)=>{
+  snapshot=await interruptedClose(f,j,'terminal');
+  f.db.prepare=sql=>{
+   const stmt=prepare(sql);
+   if(!/UPDATE mel_sovereignty_runtime_state SET state_json=\?,updated_at=\?/i.test(sql))return stmt;
+   return {bind(...args){
+    const bound=stmt.bind(...args);
+    return {run:async()=>{
+     ++changed;
+     const next={...snapshot,receipt:{...snapshot.receipt,command_id:crypto.randomUUID()}};
+     await prepare('UPDATE mel_sovereignty_runtime_state SET state_json=? WHERE id=?').bind(JSON.stringify(next),sharedSlot).run();
+     return bound.run();
+    }};
+   }};
+  };
+ }});
+ assert.equal(changed,1);
+ assert.equal(out?.code,'MAX2_LOCAL_RECEIPT_SLOT_PENDING');
+ const slot=await sharedState(f.db);
+ assert.equal(slot.status,'PREPARED');assert.notEqual(slot.receipt.command_id,snapshot.receipt.command_id);
+ assert.equal(job.status,'TEACHER_APPROVED');assert.equal(f.dispatches(),1);
+},proofSetup));
