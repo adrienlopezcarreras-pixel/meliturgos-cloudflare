@@ -1,3 +1,4 @@
+import {isMax2ProofPlan} from './max2-local-plan-json.js';
 // Read-only admission for preparation of a local Teacher request.
 // This is NOT a cutover grant, an inference permission, or a release gate.
 import { verifyMax2AutonomyLeaseFence } from './max2-runtime-lease-fence.js';
@@ -103,13 +104,14 @@ export function hasResumedMax2TeacherSlot(job){
 function retirablePlanShape(job,completed){
  const j=job?.result_json,b=j?.teacher_bridge,d=j?.work_dag,r=j?.max2_local_journal;
  const spec=b?.request?.spec,version=spec?.local_planning_prompt_version;
- // Historical V1 has no explicit version. Only the two current runtime
+ // Historical V1 has no explicit version. Only the known runtime
  // contracts can be archived alongside it. Never infer a version from text.
  if(completed&&version===undefined)return false;
  if(version!==undefined){
-  if(![5,6].includes(version)||spec.local_teacher_prompt_version!==2)return false;
+  if(![5,6,7].includes(version)||spec.local_teacher_prompt_version!==2)return false;
   const paired=spec.local_coder_prompt_version===2&&spec.local_focus?.schema==='mel.max2.local-focus/v1';
   if((spec.local_focus!==undefined||spec.local_coder_prompt_version!==undefined)&&!paired)return false;
+  if(version===7&&(paired||!isMax2ProofPlan(job)||spec.roadmap_id!==job.optional_context.roadmap_id))return false;
   if(version===6&&(!paired||j.verify_existing_rejection?.repair_required))return false;
  }
  const prior=j?.max2_local_planning_archive??[];

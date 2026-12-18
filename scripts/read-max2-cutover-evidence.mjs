@@ -225,7 +225,7 @@ async function localReceiptDiagnosis(select,row){
  const stage=r.nodeId==='max2-plan-1'?'FIRST_PLAN':r.nodeId==='max2-plan-2'?'SECOND_PLAN':
   r.nodeId==='max2-implement-1'?'IMPLEMENTATION':'OTHER';
  const spec=result.teacher_bridge?.request?.spec,v=spec?.local_planning_prompt_version;
- const version=[5,6].includes(v)?v:spec&&typeof spec==='object'&&!Array.isArray(spec)&&v===undefined?'LEGACY':'UNKNOWN';
+ const version=[5,6,7].includes(v)?v:spec&&typeof spec==='object'&&!Array.isArray(spec)&&v===undefined?'LEGACY':'UNKNOWN';
  return {state:'OBSERVED',step:stage,planning_version:version,status:c.status,claimed:c.claimed_at!==null,
   failure_code:c.status==='FAILED'?(localFailureCodes.has(c.error_code)?c.error_code:'UNCLASSIFIED_LOCAL_FAILURE'):null,
   command_fingerprint:await sha256Json([r.deviceId,r.commandId]),created_at:c.created_at,

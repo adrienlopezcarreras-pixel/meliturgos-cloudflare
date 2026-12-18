@@ -2226,6 +2226,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792838400000
   },
   {
+    "id": "codex-max2-bound-instrumentation-plan-20261218",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Planifier le développement d’une recette de vérification sur un petit modèle local.",
+    "input": "La mission impose une modification et une régression. La première réponse du modèle se termine à la limite des jetons au milieu d’un objet imbriqué.",
+    "before": "Proposer deux décisions au modèle puis attendre des réponses longues que la limite locale interrompt.",
+    "after": "Vérifier le contrat et sa révision avant de choisir un format limité à la mise en œuvre. Conserver l’objectif, la revue, la version et une source inspectée. Contrôler la fin de la réponse, les champs, leur longueur et le chemin. Préserver les requêtes déjà signées.",
+    "rationale": "Une demande de preuve logicielle ne constitue pas une autorisation de déclarer le comportement réel vérifié. Une réponse tronquée doit rester refusée.",
+    "tests": [
+      "node --test tests/max2-local-plan-json.test.mjs tests/gen2/max2-preteacher-admission.test.mjs tests/gen2/max2-local-teacher-review.test.mjs",
+      "Contrôler les entrées des objectifs de la feuille de route avec plusieurs tailles de revue."
+    ],
+    "tags": [
+      "max2",
+      "planner",
+      "local-only",
+      "proof"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797587613199
+  },
+  {
     "id": "codex-max2-reinspect-in-held-second-pass-20261218",
     "source": "codex",
     "domain": "autonomous-development",

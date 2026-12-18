@@ -129,14 +129,20 @@ test('only a persisted local degraded Teacher request can be mirrored; queuing i
   assert.equal(autonomyTickAdvanced(['MAX2_WAITING_TEACHER']),false);
 });
 
-test('canonical scheduler with real disposable SQLite queues exactly one local Teacher request and never calls AI',async t=>{
+for(const proof of [false,true])test('canonical scheduler with real disposable SQLite queues exactly one local Teacher request and never calls AI, proof='+proof,async t=>{
   const {sqliteD1}=await import('../helpers/sqlite-d1.mjs');
   const {D1DevJobRepository}=await import('../../src/dev/d1-dev-job-repository.js');
   const {runAutonomyRuntimeTick}=await import('../../src/evolution/autonomy-runtime-core.js');
   const DB=sqliteD1();t.after(()=>DB.close());
   const repository=new D1DevJobRepository(DB);
+  const {proofRecipeRoadmapItem}=await import('../../src/roadmap/proof-recipe-contracts.js');
+  const {roadmapCodeMissionContext,roadmapCodeMissionGoal}=await import('../../src/evolution/roadmap-code-missions.js');
+  const item=proof?proofRecipeRoadmapItem({id:'GEN2-16',title:'Module Lab',priority:'P0'}):
+    {id:'TEST-MAX2-LOCAL',title:'Local review',status:'IN_PROGRESS',priority:'P0',next:'Inspect'};
   const created=await repository.create({id:'local-scheduler-integration',requested_by:'mel-autonomy',
-    goal:'Inspect the candidate without inference',optional_context:{roadmap_id:'TEST-MAX2-LOCAL'}});
+    goal:proof?roadmapCodeMissionGoal(item):'Inspect the candidate without inference',
+    optional_context:{roadmap_id:item.id,...(proof?{...roadmapCodeMissionContext(item),
+      work_mode:item.mode,required_proof:item.required_proof}:{})}});
   const job=await repository.update(created.id,{status:'PLANNING'},{expected:created});
   const at=Date.now(),expiry=at+120000,owner='local-scheduler-lease';
   const control={paused:false,max_autonomy:true,owner_control_version:at,
@@ -164,7 +170,7 @@ test('canonical scheduler with real disposable SQLite queues exactly one local T
     return new Response('fixture fallback',{status:403});
   };
   const options={repository,epochMs:0,onlyJobId:job.id,runtimeLeaseOwner:owner,fetchImpl,
-    roadmap:[{id:'TEST-MAX2-LOCAL',title:'Local review',status:'IN_PROGRESS',priority:'P0',next:'Inspect'}]};
+    roadmap:[item]};
   const blocked=await runAutonomyRuntimeTick(env,options);
   assert.equal(blocked.max2?.code,'MAX2_CANDIDATE_HEAD_UNAVAILABLE');
   assert.equal(blocked.advanced,false);
@@ -183,7 +189,7 @@ test('canonical scheduler with real disposable SQLite queues exactly one local T
   assert.equal(stored.plan_json.max2_execution_policy,'LOCAL_ONLY');
   assert.equal(stored.result_json.teacher_bridge.request.target_sha,sha);
   assert.equal(stored.result_json.teacher_bridge.request.spec.code_generation_allowed,false);
-  assert.equal(stored.result_json.teacher_bridge.request.spec.local_planning_prompt_version,5);
+  assert.equal(stored.result_json.teacher_bridge.request.spec.local_planning_prompt_version,proof?7:5);
   assert.equal(stored.result_json.implementation_proposal,undefined);
   assert.ok(reads>0);
   const previousReads=reads;
