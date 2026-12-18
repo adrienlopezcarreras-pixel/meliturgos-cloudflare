@@ -1,3 +1,4 @@
+import {mountChatChannelFilter} from '../src/pages/chat-channel-filter.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
@@ -109,6 +110,7 @@ test('chat restores one unread owner update after history, stream and clock drif
  try{
   const js=html.slice(html.indexOf('const coreReadKey='),html.indexOf('let autonomyRefreshFlight='));
   const window=dom.window;
+  window.chatChannel=mountChatChannelFilter({log:window.document.querySelector('#chatlog'),controls:window.document.querySelector('#chatChannelFilter'),storage:window.localStorage});
   window.eval("const qs=s=>document.querySelector(s);let chatActiveController=null;"+js+
    ";window.paint=showCoreMessages;window.hold=x=>chatActiveController=x;");
   const doc=window.document,log=doc.querySelector('#chatlog');
@@ -124,3 +126,4 @@ test('chat restores one unread owner update after history, stream and clock drif
   window.paint();assert.equal(log.querySelectorAll('.core-notice').length,0);
  }finally{dom.window.close();}
 });
+
