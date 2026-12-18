@@ -161,21 +161,47 @@ export function max2PlanningSchemaMode(job,version){
 // An instrumentation contract requires a code diff and a regression. Only
 // use the bounded transport for a new, unpaired implementation request.
 export function isMax2ProofPlan(job){
+ const r=job?.result_json;
+ return !r?.max2_implementation_intent&&!r?.implementation_proposal&&matchesProofPlanContract(job);
+}
+
+function matchesProofPlanContract(job){
  const c=job?.optional_context,r=job?.result_json;
  if(c?.proof_recipe_only!==true||c.work_mode!=='IMPLEMENT'||c.required_proof!=='DIFF_TESTS_EXACT_SHA_CI'||
     typeof c.verification_target_id!=='string'||c.roadmap_id!=='ROADMAP-PROOF-'+c.verification_target_id||
     r?.max2_repair_revision||r?.verify_existing_rejection?.repair_required||r?.candidate_ci_failure||
-    r?.dev_bridge?.needs_repair||r?.max2_implementation_intent||r?.implementation_proposal)return false;
+    r?.dev_bridge?.needs_repair)return false;
  const contract=codeContractForRoadmapJob(job);
  return contract?.verify_existing===false&&contract.verification_target_id===c.verification_target_id&&
    c.roadmap_contract_revision===roadmapContractRevision(c.roadmap_id);
+}
+
+// Reconstructing the existing signed prompt is not new-plan admission.
+ // After publication the planner must still observe the original DAG receipts
+ // to prepare and revalidate the code package. Never use an existing proposal
+ // as authorization: the caller still runs its canonical fence and compares
+ // the receipt-derived proposal byte for byte before allowing preparation.
+function canReconstructProofPlan(job,bridge,code){
+ if(!matchesProofPlanContract(job))return false;
+ const r=job.result_json,p=r?.implementation_proposal;
+ if(!p)return !r?.max2_implementation_intent;
+ const saved=r.teacher_bridge?.request,request=bridge?.request;
+ const proof=p.max2_receipt_proof,dag=r.work_dag;
+ return typeof request?.request_id==='string'&&request.request_id.length>0&&
+  saved?.request_id===request.request_id&&JSON.stringify(saved.spec)===JSON.stringify(request.spec)&&
+  p.schema==='mel.approved-implementation-proposal'&&p.version===2&&p.status==='READY'&&p.decision==='IMPLEMENT'&&
+  p.teacher_request_id===request.request_id&&p.roadmap_id===job.optional_context.roadmap_id&&
+  p.candidate_branch===code.branch&&p.candidate_sha===code.candidate_sha&&
+  proof?.schema==='mel.max2.planning-publication/v1'&&proof.executionPolicy==='LOCAL_ONLY'&&
+  typeof dag?.id==='string'&&dag.id.length>0&&proof.dagId===dag.id&&
+  /^[a-f0-9]{64}$/.test(dag.integrity_sha256||'')&&proof.dagDigest===dag.integrity_sha256;
 }
 
 export function createMax2ProofPlanMessages(job,bridge,code){
  const fail=code=>{throw Object.assign(Error(code),{code});};
  const spec=bridge?.request?.spec;
  const text=spec?.local_proof_transport==='bounded-text-v1';
- if((spec?.local_proof_transport!==undefined&&!text)||!isMax2ProofPlan(job)||spec?.roadmap_id!==job.optional_context.roadmap_id||spec.local_focus!==undefined||
+ if((spec?.local_proof_transport!==undefined&&!text)||!canReconstructProofPlan(job,bridge,code)||spec?.roadmap_id!==job.optional_context.roadmap_id||spec.local_focus!==undefined||
     spec.local_coder_prompt_version!==undefined||code.local_focus||code.repair_scope||
     code.files.some(f=>f.startLine||f.endLine))fail('MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID');
  const paths=codeContractForRoadmapJob(job).code_paths;
@@ -194,3 +220,4 @@ export function createMax2ProofPlanMessages(job,bridge,code){
  if(room<1||!excerpt||size(content)>1900)fail('MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE');
  return [{role:'system',content:instruction},{role:'user',content}];
 }
+

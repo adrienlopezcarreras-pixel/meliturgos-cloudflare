@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { OBJECTIVE_PANEL_SOURCE } from '../src/pages/objective-panel-runtime.js';
+import { CHAT_CHANNEL_SOURCE } from '../src/pages/chat-channel-filter.js';
 import { MAX2_MANDATE_SOURCE } from '../src/pages/max2-owner-mandate-ui.js';
 import { onRequestGet as renderNormal } from '../src/pages/mvp-interface-v3.js';
 import { NORMAL_RUNTIME_SOURCE } from '../src/pages/mvp-runtime.js';
@@ -22,7 +23,7 @@ function delegatedButtonAttrs(html) {
     .map(match => match[1])
     .filter(attrs => !/\bid=["']/.test(attrs))
     .map(attrs => {
-      const match = attrs.match(/\b(data-(?:jump|pc-app|pc-key|view|mode|pd-connect))=["'][^"']+["']/);
+      const match = attrs.match(/\b(data-(?:jump|pc-app|pc-key|view|mode|pd-connect|chat-channel))=["'][^"']+["']/);
       return match?.[1] || null;
     });
 }
@@ -207,6 +208,10 @@ test('all anonymous canonical buttons use a declared delegated control family', 
   assert.ok(families.has('data-pc-key'));
   assert.ok(families.has('data-mode'));
   assert.ok(families.has('data-pd-connect'));
+  assert.ok(families.has('data-chat-channel'));
+  assert.match(CHAT_CHANNEL_SOURCE, /querySelectorAll\('\[data-chat-channel\]'\)/);
+  assert.match(CHAT_CHANNEL_SOURCE, /button\.addEventListener\('click',\(\)=>select\(button\.dataset\.chatChannel\)\)/);
+  assert.match(source, /mountChatChannelFilter\(\{log:qs\('#chatlog'\),controls:qs\('#chatChannelFilter'\)/);
   assert.match(source, /qsa\('#nav button\[data-view\]'\)\.forEach\(b=>b\.onclick=/);
   assert.match(source, /qsa\('\[data-jump\]'\)\.forEach\(b=>b\.onclick=/);
   assert.match(source, /qsa\('\[data-pc-app\]'\)\.forEach\(b=>b\.onclick=/);

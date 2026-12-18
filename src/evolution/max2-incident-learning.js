@@ -8,6 +8,8 @@ const questions=Object.freeze({
  FORMAT:'How should the plan encode all required fields as valid JSON?',
  PATH:'Which inspected source path must be copied exactly?',
  DECISION:'Why is implementation required, without invented live checks?',
+ EMPTY:'Which specific repair details must replace empty required fields?',
+ LENGTH:'How can the same concrete action fit the 48-character field limit?',
  CONTENT:'Which observed cause, concrete fix and regression input/expected result are missing?',
  CONTEXT:'How can the proposed repair fit the approved edit scope and prompt budget?'
 });
@@ -18,7 +20,18 @@ const keyFor=Object.freeze({
 export function incidentLearningQuestionIds(raw,sourcePath){
  const files=[{path:sourcePath}];
  try{decodeMax2LocalPlanJson(raw,7,files);return ['CONTEXT'];}
- catch{return [keyFor[incidentPlanIssue(typeof raw==='string'?raw:'',files)]||'CONTENT'];}
+ catch{
+  const reason=keyFor[incidentPlanIssue(typeof raw==='string'?raw:'',files)]||'CONTENT';
+  if(reason==='CONTENT'){
+   try{
+    const plan=JSON.parse(raw.trim().replace(/^`{3}json\s*([\s\S]*?)\s*`{3}$/i,'$1'));
+    const values=['CHANGEMENTS','REUTILISATION','TESTS','RISQUES','ROLLBACK','CRITERES_DE_FIN'].map(k=>plan[k]);
+    if(values.some(v=>typeof v==='string'&&!v.trim()))return ['EMPTY'];
+    if(values.some(v=>typeof v==='string'&&Array.from(v).length>48))return ['LENGTH'];
+   }catch{}
+  }
+  return [reason];
+ }
 }
 export function validIncidentLearningQuestions(ids){
  return Array.isArray(ids)&&ids.length>0&&ids.length<=2&&new Set(ids).size===ids.length&&

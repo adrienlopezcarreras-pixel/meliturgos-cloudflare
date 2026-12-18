@@ -1,6 +1,8 @@
+import {mountChatChannelFilter, CHAT_CHANNEL_MARKUP} from '../src/pages/chat-channel-filter.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
+import {JSDOM} from 'jsdom';
 import { onRequestGet } from '../src/pages/full-interface-v2.js';
 import { NORMAL_RUNTIME_SOURCE } from '../src/pages/mvp-runtime.js';
 import { melAttachmentContext, LOCAL_PHOTO_PREVIEW_SOURCE } from '../src/pages/local-photo-preview.js';
@@ -42,13 +44,15 @@ test('normal-page camelCase metadata follows the same extraction contract', () =
   assert.equal(melAttachmentContext(input), vm.runInNewContext(LOCAL_PHOTO_PREVIEW_SOURCE + '\nmelAttachmentContext(input)', { input }));
 });
 
-test('emitted Professor handler sends analyzed content and retains the actual Code mode', async () => {
+test('emitted Professor handler sends analyzed content and retains the actual Code mode', async t => {
   const runtime = await professorRuntime();
   const code = runtime.slice(runtime.indexOf('async function executeChatTurn('), runtime.indexOf('const pendingChatFiles=[]'));
   const requests = [];
   const elements = new Map();
+  const dom=new JSDOM(CHAT_CHANNEL_MARKUP+'<div id="chatlog"></div>');t.after(()=>dom.window.close());
+  const chatChannel=mountChatChannelFilter({log:dom.window.document.querySelector('#chatlog'),controls:dom.window.document.querySelector('#chatChannelFilter')});
   const context = vm.createContext({
-    ...{ console, AbortController },
+    ...{ console, AbortController, chatChannel },
     pendingChatFiles: [{ name: 'photo.png', isImage: true, preview: 'Verified visual fixture', analysis_status: 'IMAGE_DESCRIBED' }],
     conversationId: 'conversation', deviceId: 'device', crypto: { randomUUID: () => 'turn-id' },
     qs: selector => { if (!elements.has(selector)) elements.set(selector, { value: '', checked: false, focus() {} }); return elements.get(selector); },
@@ -90,3 +94,4 @@ test('a thumbnail or URL never counts as a complete image or video analysis; a m
   const partial = videoAnalysisCoverage({ input_kind: 'bytes', bytes_read: true });
   assert.deepEqual([partial.scope, partial.error], ['PARTIAL', 'VIDEO_TRANSCRIPT_MISSING']);
 });
+

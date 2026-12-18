@@ -70,6 +70,9 @@ rule('REVIEW_PATH',true,'Le plan cite un autre fichier. Il faut reprendre le che
   'MAX2_INCIDENT_PLAN_PATH');
 rule('REVIEW_DECISION',true,'La correction exige une modification vérifiable. Une affirmation que le problème est déjà résolu ne suffit pas. Il faut un changement et un test. Je conserve les reçus sans renvoi.',
   'MAX2_INCIDENT_PLAN_DECISION');
+rule('REVIEW_CONTENT',true,'Un champ du plan dépasse 48 caractères. Je garde la réponse et demande des expressions courtes pour la prochaine revue.','MAX2_INCIDENT_PLAN_LENGTH');
+rule('REVIEW_CONTENT',true,'Une réponse laisse un champ obligatoire vide. Je garde le reçu. La prochaine revue doit préciser les six éléments de la correction.','MAX2_INCIDENT_PLAN_EMPTY');
+rule('REVIEW_CONTENT',true,'Les plans contiennent un champ trop long et un champ vide. Je conserve les deux reçus. La prochaine revue demandera six expressions de deux mots.','MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY');
 rule('REVIEW_CONTENT',true,'Le plan ne respecte pas les critères de correction. Il faut décrire la cause, le changement et un nouveau test sans supprimer les tests existants. Je conserve les reçus sans renvoi.',
   'MAX2_INCIDENT_PLAN_CONTENT');
 rule('REVIEW_CONTEXT',true,'Le plan et les extraits dépassent la capacité du codeur local. Il faut réduire le périmètre avec Teacher sans couper les preuves. Je conserve les reçus sans renvoi.',
@@ -95,6 +98,9 @@ export function max2RepairDetail(code) {
     case 'MAX2_INCIDENT_PLAN_PATH':return 'Vérifier la copie du chemin source approuvé et le rejet du fichier de test comme cible de code.';
     case 'MAX2_INCIDENT_PLAN_DECISION':return 'Vérifier que le plan de correction demande un changement et ne déclare pas un résultat sans preuve.';
     case 'MAX2_INCIDENT_PLAN_CONTEXT':return 'Calculer la place du plan et des extraits pour le codeur. Revoir le périmètre avant Teacher sans tronquer les preuves.';
+    case 'MAX2_INCIDENT_PLAN_LENGTH':return 'Exiger deux mots par champ sans tronquer la réponse. Vérifier les limites de 48 et 49 caractères.';
+    case 'MAX2_INCIDENT_PLAN_EMPTY':return 'Remplacer les cases vides du gabarit par des indications et refuser toute indication recopiée.';
+    case 'MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY':return 'Vérifier les six champs du plan et leur longueur. Refaire la revue avec des consignes courtes, sans combiner les réponses.';
     case 'MAX2_INCIDENT_PLAN_CONTENT':return 'Tester les bornes de chaque champ, les instructions contradictoires et la présence d’un nouveau cas de régression.';
     case 'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED':
       return 'Après deux contrôles infructueux, reproduire la rotation du mandat avant envoi local. Inspecter le journal et les bornes de reprise. Conserver les reçus et demander une nouvelle revue sans transférer un avis.';
@@ -115,6 +121,9 @@ const expertQuestions = new Map([
   ['MAX2_INCIDENT_PLAN_PATH','Comment résoudre ce défaut de planification locale ? Vérifier la copie du chemin source approuvé et le rejet du fichier de test comme cible de code.'],
   ['MAX2_INCIDENT_PLAN_DECISION','Comment résoudre ce défaut de planification locale ? Vérifier que le plan de correction demande un changement et ne déclare pas un résultat sans preuve.'],
   ['MAX2_INCIDENT_PLAN_CONTEXT','Comment résoudre ce défaut de planification locale ? Calculer la place du plan et des extraits pour le codeur. Revoir le périmètre avant Teacher sans tronquer les preuves.'],
+  ['MAX2_INCIDENT_PLAN_LENGTH','Comment résoudre ce défaut de planification locale ? Exiger deux mots par champ sans tronquer la réponse. Vérifier les limites de 48 et 49 caractères.'],
+  ['MAX2_INCIDENT_PLAN_EMPTY','Comment résoudre ce défaut de planification locale ? Remplacer les cases vides du gabarit par des indications et refuser toute indication recopiée.'],
+  ['MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY','Comment résoudre ce défaut de planification locale ? Vérifier les six champs du plan et leur longueur. Refaire la revue avec des consignes courtes, sans combiner les réponses.'],
   ['MAX2_INCIDENT_PLAN_CONTENT','Comment résoudre ce défaut de planification locale ? Tester les bornes de chaque champ, les instructions contradictoires et la présence d’un nouveau cas de régression.'],
   ['MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','Comment vérifier un reçu local lié à une version antérieure, archiver un plan sans commande et recommencer la revue sans double exécution ?'],
   ['MAX2_LOCAL_TERMINAL_FAILURE','Un modèle local a échoué après la prise en charge de sa commande. Comment distinguer une réponse tronquée d’un contrat JSON invalide sans renvoyer la commande ?'],

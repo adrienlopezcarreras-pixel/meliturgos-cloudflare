@@ -1,3 +1,4 @@
+import {mountChatChannelFilter, CHAT_CHANNEL_MARKUP} from '../src/pages/chat-channel-filter.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
@@ -10,8 +11,9 @@ import {collectChatMedia} from '../src/api/chat-media.js';
 import {normalizeImageResults} from '../src/search/image-search.js';
 
 function browser(t,text,metadata={}){
- const dom=new JSDOM('<div id="host"></div>',{url:'https://mel.example/',runScripts:'outside-only'});t.after(()=>dom.window.close());
+ const dom=new JSDOM(CHAT_CHANNEL_MARKUP+'<div id="host"></div>',{url:'https://mel.example/',runScripts:'outside-only'});t.after(()=>dom.window.close());
  dom.window.eval(CHAT_RICH_RENDERER_SOURCE);dom.window.qs=selector=>dom.window.document.querySelector(selector);dom.window.eval(addMsgSource);const host=dom.window.document.getElementById('host');
+ dom.window.chatChannel=mountChatChannelFilter({log:host,controls:dom.window.document.querySelector('#chatChannelFilter'),storage:dom.window.localStorage});
  assert.equal(dom.window.melRenderRichText(host,text,metadata),true);return {dom,host};
 }
 function env(fetcher){return {MELITURGOS_USER:'test',MELITURGOS_PASSWORD:'test-only',MEL_WEB_MIN_INTERVAL_MS:0,MEL_WEB_FETCH:(url,...args)=>new URL(url).hostname==='fr.wikipedia.org'?Promise.resolve(Response.json({query:{pages:{missing:{missing:''}}}})):fetcher(url,...args),AI:{async run(){return {response:JSON.stringify({capability:'web.research',args:{query:'photo du pape François',max_results:5,pages:1}})};}}};}
@@ -245,3 +247,4 @@ test('image, sound, video and document keep source and private reference after r
   assert.equal(missing.status, 400);
   assert.equal((await missing.json()).code, 'MEDIA_ARTIFACT_KEY_INVALID');
 });
+
