@@ -1666,6 +1666,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1797548731387
   },
   {
+    "id": "codex-max2-independent-regression-verdicts-20261218",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Conserver les preuves indépendantes lors de la vérification partielle d’un correctif.",
+    "input": "Une expression du test ajouté est inconnue, mais une autre comparaison permet de trancher.",
+    "before": "Abandonner tout le contrôle dès qu’une des deux versions est impossible à évaluer.",
+    "after": "Examiner séparément chaque motif de refus. Si le test passait déjà ou si le correctif échoue, refuser. Vérifier aussi chaque ancien exemple réussi, même si le nouveau reste indécidable. Distinguer une expression inconnue de null et des valeurs valides comme zéro. Soumettre les cas restants aux tests isolés.",
+    "rationale": "Une valeur inconnue limite seulement la conclusion qui dépend d’elle. Elle ne peut effacer une contradiction établie ailleurs.",
+    "tests": [
+      "node --test tests/gen2/max2-literal-check.test.mjs",
+      "Refus indépendant avant ou après correction, exemple existant cassé et repli sur valeur nulle."
+    ],
+    "tags": [
+      "max2",
+      "local-only",
+      "regression",
+      "verification"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797552791502
+  },
+  {
     "id": "codex-max2-literal-contradiction-check-20261217",
     "source": "codex",
     "domain": "autonomous-development",
