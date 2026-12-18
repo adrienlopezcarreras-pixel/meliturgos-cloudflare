@@ -1153,3 +1153,44 @@ test('a long file excerpt is centered on the functions the inspected tests impor
   assert.ok(calls.length);
   assert.match(calls[0], /export function comparePatrimonyExports/);
 });
+
+for (const target of ['sqlite', 'memory']) {
+  test('MAX2 observations stay in history without crowding trusted mentor context on ' + target, async t => {
+    const db = target === 'sqlite' ? sqliteD1() : null;
+    if (db) t.after(() => db.close());
+    const memory = new MentorMemoryRepository(db);
+    const goal = 'session expiry boundary';
+    const kind = 'MAX2_CODER_OBSERVATION';
+    const learned = await memory.remember({ goal, lesson: 'Check exact equality', outcome: 'SUCCEEDED', created_at: 1 });
+    for (let i = 0; i < 64; i++) {
+      await memory.remember({ goal, kind, lesson: 'REGRESSION', outcome: 'OBSERVED',
+        evidence: { validation: { validated: false } }, created_at: i + 2 });
+    }
+    assert.equal((await memory.recent({limit: 10})).every(r => r.kind === kind), true);
+    assert.equal((await memory.recent({kind, outcome:'OBSERVED', limit: 64})).length, 64);
+    const context = await memory.context(goal, { limit: 1 });
+    assert.deepEqual(context.map(r => r.id), [learned.id]);
+  });
+}
+
+test('MAX2 validator observations cannot become trusted lessons via missing or altered evidence', async t => {
+  const db = sqliteD1();
+  t.after(() => db.close());
+  const memory = new MentorMemoryRepository(db);
+  const goal = 'session expiry boundary';
+  const kind = 'MAX2_CODER_OBSERVATION';
+  for (const evidence of [null, '{', {}, {validation: {validated: true}}]) {
+    await memory.remember({goal, kind, lesson:'UNREVIEWED_MODEL_TEXT', outcome:'OBSERVED', evidence});
+  }
+  assert.equal((await memory.all({kind})).length, 4);
+  assert.deepEqual(await memory.context(goal), []);
+});
+
+test('Mentor loads the validated MAX2 observation filtering rule once', async () => {
+  const { BOOTSTRAP_CORRECTIONS } = await import('../src/learning/bootstrap-corrections.js');
+  const { validateAgentExperience } = await import('../src/learning/agent-xp-protocol.js');
+  const rows = BOOTSTRAP_CORRECTIONS.filter(row => row.id === 'codex-max2-observations-before-limit-20261218');
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].validated, true);
+  assert.deepEqual(validateAgentExperience(rows[0]), {ok: true, issues: []});
+});

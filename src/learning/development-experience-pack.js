@@ -2123,6 +2123,30 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792857600000
   },
   {
+    "id": "codex-max2-observations-before-limit-20261218",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Préserver les leçons utiles de Mentor quand un codeur accumule des diagnostics.",
+    "input": "Une mémoire paginée contient des essais récents réservés à un contrat et des leçons plus anciennes.",
+    "before": "La lecture limitait la liste avant de filtrer les essais. Une succession de refus suffisait à masquer les leçons. Une preuve abîmée pouvait faire passer un diagnostic pour une leçon.",
+    "after": "Écarter les catégories réservées avant de limiter les résultats, en base et en mémoire. Contrôler aussi la catégorie lors du classement. Garder les observations disponibles dans leur historique et pour le retour du validateur lié au contrat.",
+    "rationale": "Le volume des tentatives et la perte des métadonnées ne doivent modifier ni le niveau de confiance ni la disponibilité des leçons.",
+    "tests": [
+      "tests/mentor-engine.test.mjs",
+      "tests/gen2/max2-roadmap-coder.test.mjs",
+      "tests/autonomy-implementation-planner.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "mentor",
+      "memory",
+      "pagination"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797561365514
+  },
+  {
     "id": "codex-max2-coder-validator-memory-20261217",
     "source": "codex",
     "domain": "autonomous-development",
