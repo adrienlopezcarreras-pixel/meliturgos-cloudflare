@@ -32,6 +32,7 @@ test('every recorded error becomes one MAX task, reopened if it comes back after
   const again = await queueErrorRepairs(db, { enqueue, now: T + 2 * 86_400_000 });
   assert.equal(again.queued, 1);
   assert.match(tasks[1].goal, /Déjà réparée 1 fois sans effet/);
+  assert.match(tasks[1].goal, /Changer de méthode pour la génération 2 \(ne pas rejouer job-1\)/);
   assert.notEqual(tasks[1].requestKey, tasks[0].requestKey);
 });
 

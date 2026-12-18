@@ -170,7 +170,10 @@ export async function queueErrorRepairs(db, { enqueue, now = Date.now(), limit =
   const rows = admissionLimit ? (await db.prepare(selection).bind(admissionLimit).all())?.results || [] : [];
   const queued = [];
   for (const row of rows) {
-    const again = Number(row.repairs) > 0 ? ` Déjà réparée ${row.repairs} fois sans effet : la correction précédente n’a pas suffi.` : '';
+    const previousJob = typeof row.job_id === 'string' && /^[A-Za-z0-9._:-]{1,80}$/.test(row.job_id) ? row.job_id : '';
+    const again = Number(row.repairs) > 0
+      ? ` Déjà réparée ${row.repairs} fois sans effet : la correction précédente n’a pas suffi. Changer de méthode pour la génération ${Number(row.repairs) + 1}${previousJob ? ` (ne pas rejouer ${previousJob})` : ''}.`
+      : '';
     const request = await repairSnapshot(db, row, {
       goal: `Corriger l’erreur ${row.code} sur ${row.source} (${row.count} occurrence(s), dernière : ${new Date(Number(row.last_seen)).toISOString()}). Détail : ${row.detail || '—'}.${again} Trouver la cause, corriger, ajouter un test qui reproduit l’erreur, prouver qu’elle ne revient pas.`,
       requestKey: 'error-ledger:' + row.fingerprint + ':' + (Number(row.repairs) + 1),

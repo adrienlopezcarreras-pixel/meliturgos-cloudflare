@@ -64,6 +64,33 @@ test('critical operating experience remains in scope even when the current reque
   assert.ok(ids.includes('bootstrap-post-pass-reconcile-adapt-20260918'));
 });
 
+test('a matching validated repair stays visible beside unrelated operating rules', () => {
+  const rules = Array.from({ length: 8 }, (_, i) => ({
+    id: 'bootstrap-unrelated-' + i,
+    after: 'Corriger le chat et l’inference failed en général.',
+    validated: true,
+    tags: ['bootstrap'],
+  }));
+  const learned = {
+    id: 'repair:job-1:chat',
+    domain: 'autonomous-development',
+    task: 'Fix the learning loop',
+    after: 'Réutiliser le garde-fou déjà validé avant un nouvel appel.',
+    validated: true,
+    tests: ['CHAT_INFERENCE_FAILED:failed-before-repair'],
+    tags: ['verified-repair'],
+  };
+  const selected = selectRelevantOperationalExperience('Corriger CHAT_INFERENCE_FAILED', [learned, ...rules], [], 3);
+  assert.ok(selected.some(row => row.id === learned.id));
+  const critical = [
+    'bootstrap-canonical-cleanup-handoff-20260916',
+    'bootstrap-mandatory-xp-checkpoint-20260916',
+    'bootstrap-runtime-path-authority-20260918',
+  ].map(id => ({ id, after: 'Règle permanente.', validated: true }));
+  const kept = selectRelevantOperationalExperience('Corriger CHAT_INFERENCE_FAILED', [learned, ...critical], [], 3);
+  assert.deepEqual(kept.map(row => row.id), critical.map(row => row.id));
+});
+
 test('runtime operating experience keeps the four critical rules available without entering the training bundle', () => {
   const ids = MEL_RUNTIME_OPERATING_EXPERIENCE.map(row => row.id);
   for (const id of [
