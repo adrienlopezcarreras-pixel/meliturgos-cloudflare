@@ -1,3 +1,4 @@
+import {candidateLaunch} from './max2-candidate-qualification.js';
 // CORE's interpretation of MAX2 receipts. No decision here can authorize a
 // model, a second submission, a publication or a change to the owner latch.
 import {readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
@@ -25,8 +26,13 @@ export function max2Access(env,control,now=Date.now()) {
     cut.executionPolicy==='LOCAL_ONLY' && !control.repair_invalid;
   if(!planning&&!mission)return wait('Je dois vérifier ou renouveler le mandat local avant une nouvelle commande.');
   const expires=planning?intent.expiresAt:cut.expiresAt;
-  const scope=mission&&cut.localPublication===true&&env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED==='true'?'CANDIDATE':'PLAN';
-  const message=scope==='PLAN'?'Mon mandat local couvre la planification.':'Mon mandat local couvre la préparation de la candidate sous contrôle Teacher.';
+  const signed=candidateLaunch(env,control);
+  const candidate=mission&&cut.localPublication===true&&
+    (env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED==='true'||(signed&&cut.candidateSha===deployed&&
+      JSON.stringify(control.max2_one_click_review?.candidateScope)===JSON.stringify(signed)));
+  const scope=candidate?'CANDIDATE':planning&&signed?'CANDIDATE_PENDING':'PLAN';
+  const message=scope==='CANDIDATE_PENDING'?'Une proposition locale est autorisée sous réserve de vérifier Teacher et la version du code.':
+    scope==='PLAN'?'Mon mandat local couvre la planification.':'Mon mandat couvre la préparation locale de code sous contrôle Teacher. Le pont de publication reste à qualifier.';
   return {scope,expires,message:observation+' '+message+' Je ne peux pas autoriser seule une mise en production.'};
 }
 
@@ -139,7 +145,7 @@ const stages=new Map([
 ]);
 function missionNotice({access,active,control,watchdog,now}){
  if(!access||!watchdog||!control?.max_autonomy||control.paused!==false||control.owner_stopped||
-    !['PLAN','CANDIDATE'].includes(access.scope))return null;
+    !['PLAN','CANDIDATE','CANDIDATE_PENDING'].includes(access.scope))return null;
  const version=control.owner_control_version;
  if(!Number.isSafeInteger(version)||version<=0||version>now)return null;
  if(!active){
@@ -150,7 +156,9 @@ function missionNotice({access,active,control,watchdog,now}){
  const tick=currentCycle(active,control,watchdog,now);
  const stage=stages.has(active.status)?active.status:'PENDING';
  const phase=tick===null?'VERIFY':watchdog.status==='ADVANCING'?'STEP':'WAIT';
- const scope=access.scope==='PLAN'?' Mon mandat actuel couvre le plan. La production reste verrouillée.':'';
+ const scope=access.scope==='PLAN'?' Mon mandat actuel couvre le plan. La production reste verrouillée.':
+   access.scope==='CANDIDATE_PENDING'?' Je peux ensuite préparer une proposition locale après vérification du mandat.':
+   ' Mon mandat permet une proposition locale. Les tests et la publication restent à vérifier.';
  const text=phase==='VERIFY'?'La mission est enregistrée. Je n’ai pas de cycle récent qui confirme son état actuel.':
   phase==='WAIT'?'La mission reste en attente. Je vérifierai le blocage au prochain cycle.':
   (stages.get(stage)||'Un changement a été enregistré. Je vérifie la prochaine étape.');

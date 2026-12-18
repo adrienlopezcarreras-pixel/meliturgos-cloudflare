@@ -154,3 +154,9 @@ Le chat authentifié présente les changements d’étape, les incidents et les 
 Le cycle minute vérifie au plus toutes les dix minutes la référence principale et les cinq dernières PR modifiées sur le dépôt GitHub public canonique. Deux lectures publiques bornées ne transmettent aucun contenu de conversation. Le relevé retient au plus trois propositions du même dépôt et une éventuelle fusion correspondant exactement au Worker. Une lecture impossible laisse la version du dépôt inconnue. La limite de fraîcheur du heartbeat s’applique aussi à cette projection. Aucun fichier non publié n’est observable.
 
 Directive applicable aux agents et aux déploiements dans [WORKERS_AI_DEPRECATION_20261106.md](WORKERS_AI_DEPRECATION_20261106.md). Aucun nouveau modèle ni fournisseur payant.
+
+## Plan et proposition locale
+
+Le lancement habituel et la commande signée `START_LOCAL_MAX2` restent limités au plan. La valeur de configuration `OWNER_SIGNED_CANDIDATE` autorise le traitement d’une demande distincte `PREPARE_LOCAL_MAX2_CANDIDATE` du propriétaire via le workflow de lancement après publication. Elle ne donne aucun mandat par elle-même. Les deux audiences OIDC sont distinctes. L’arrêt manuel reste prioritaire.
+
+La proposition porte sur une mission locale, dans la durée du mandat initial, avec vérification de la révision du Worker, de la candidate, du plan, de Teacher et des modèles. Un changement d’autorité ou une échéance dépassée interrompt le traitement. Aucun déploiement ni application sur la branche ne découle de cette proposition. Les reçus, la qualification du pont, les tests et le Council restent nécessaires pour les changements produits par MEL.

@@ -20,7 +20,7 @@ on:
         required: true
         type: string
       confirm:
-        description: Authorize one LOCAL_ONLY planning mandate by entering START_LOCAL_MAX2
+        description: START_LOCAL_MAX2 for planning, PREPARE_LOCAL_MAX2_CANDIDATE for one locally verified draft. No application or release.
         required: true
         type: string
 permissions:
@@ -32,7 +32,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   launch:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.run_attempt == 1 && inputs.confirm == 'START_LOCAL_MAX2' && inputs.sha == github.sha
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.run_attempt == 1 && (inputs.confirm == 'START_LOCAL_MAX2' || inputs.confirm == 'PREPARE_LOCAL_MAX2_CANDIDATE') && inputs.sha == github.sha
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     steps:
@@ -40,6 +40,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          OWNER_CHOICE: ${{ inputs.confirm }}
           TARGET_SHA: ${{ inputs.sha }}
           REVISION: ${{ inputs.revision }}
           OWNER_VERSION: ${{ inputs.owner_version }}
@@ -56,10 +57,15 @@ jobs:
           base=https://meliturgos.adrien-lopezcarreras.workers.dev/api/gen2/autonomy
           curl -fsS --max-time 15 "$base/control" |
             jq -e --argjson v "$OWNER_VERSION" --argjson r "$REVISION" '.paused==true and .max_autonomy==false and .source=="release-launch-bootstrap" and .reason=="NEW_RELEASE_AWAITING_OWNER_LAUNCH" and .owner_control_version==$v and .updated_at==$r' >/dev/null
-          aud="mel-max2-owner-local.$TARGET_SHA.$OWNER_VERSION.$REVISION"
+          case "$OWNER_CHOICE" in
+            START_LOCAL_MAX2) scope=mel-max2-owner-local; prepare=false ;;
+            PREPARE_LOCAL_MAX2_CANDIDATE) scope=mel-max2-owner-package; prepare=true ;;
+            *) exit 1 ;;
+          esac
+          aud="$scope.$TARGET_SHA.$OWNER_VERSION.$REVISION"
           token="$(curl -fsS --max-time 20 -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$aud" | jq -er '.value | select(type=="string" and length>100)')"
           echo "::add-mask::$token"
-          payload="$(jq -cn --arg s "$TARGET_SHA" --argjson v "$OWNER_VERSION" --argjson r "$REVISION" '{sha:$s,owner_version:$v,revision:$r,confirm:"START_LOCAL_MAX2"}')"
+          payload="$(jq -cn --arg s "$TARGET_SHA" --arg choice "$OWNER_CHOICE" --argjson v "$OWNER_VERSION" --argjson r "$REVISION" '{sha:$s,owner_version:$v,revision:$r,confirm:$choice}')"
           # One POST only. Read back control even after a lost response.
           out="$RUNNER_TEMP/max2-local-launch.json"
           http=$(curl -sS --max-time 120 -o "$out" -w '%{http_code}' -H "x-mel-github-oidc: $token" -H 'content-type: application/json' --data "$payload" "$base/owner-local-launch") || http=000
@@ -71,4 +77,4 @@ jobs:
           curl -fsS --max-time 15 "$base/control" |
             jq -e --arg sha "$TARGET_SHA" '.max_autonomy==true and .paused==false and .owner_stopped==false and .launch_approved_sha==$sha'
           test "$http" = 200
-          jq -e --arg sha "$TARGET_SHA" '.ok==true and .sha==$sha and .scope=="LOCAL_ONLY" and .local_publication==false and .advanced==false' "$out"
+          jq -e --arg sha "$TARGET_SHA" --argjson prepare "$prepare" '.ok==true and .sha==$sha and .scope=="LOCAL_ONLY" and .local_publication==false and ((.candidate_preparation//false)==$prepare) and .advanced==false' "$out"

@@ -1,3 +1,4 @@
+import {authorizedPackage} from './max2-candidate-qualification.js';
 // Existing runtime calls this only for its selected canonical job. No new
 // scheduler, endpoint, lease, provider meter or production deployment.
 import { readMax2OwnerCutover,isMax2ReceiptMission,refreshExpiredMax2OwnerCutover } from './max2-owner-cutover.js';
@@ -77,17 +78,17 @@ export async function runMax2RuntimeHandoff({env,job,runtimeLeaseOwner,signal,fe
  if(localGrant&&env.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true')return wait('MAX2_LOCAL_RUNTIME_DISABLED');
  const localPublication=localGrant&&grant.localPublication===true;
  if(grant.repairRevisionDigest!==undefined&&env.MEL_MAX2_REPAIR_RUNTIME_ENABLED!=='true')return wait('MAX2_REPAIR_RUNTIME_DISABLED');
- if(localPublication&&env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED!=='true')return wait('MAX2_LOCAL_PUBLICATION_DISABLED');
+ if(localPublication&&!await authorizedPackage(env,selection,job))return wait('MAX2_LOCAL_PUBLICATION_DISABLED');
  if(!localGrant&&await local())return wait('MAX2_LOCAL_INDEPENDENT_ADAPTER_PROOF_REQUIRED');
  const repository=new D1DevJobRepository(env.DB);
  const same=JSON.stringify(grant);
  const verify=async()=>{
-  if(signal?.aborted||env.MEL_MAX2_RUNTIME_ENABLED!=='true'||buildSha(env)!==grant.workerSha||!await verifyMax2AutonomyLeaseFence({db:env.DB,owner:leaseOwner})||(localGrant&&env.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true')||(localPublication&&env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED!=='true')||(grant.repairRevisionDigest!==undefined&&env.MEL_MAX2_REPAIR_RUNTIME_ENABLED!=='true'))return false;
+  if(signal?.aborted||env.MEL_MAX2_RUNTIME_ENABLED!=='true'||buildSha(env)!==grant.workerSha||!await verifyMax2AutonomyLeaseFence({db:env.DB,owner:leaseOwner})||(localGrant&&env.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true')||(grant.repairRevisionDigest!==undefined&&env.MEL_MAX2_REPAIR_RUNTIME_ENABLED!=='true'))return false;
   const current=await repository.get(job.id);
   if(!localGrant&&await local(current))return false;
   if(only&&grant.repairRevisionDigest===undefined&&!isMax2LocalTeacherApproval(current))return false;
   const live=await readMax2OwnerCutover(env.DB,current);
-  return live.allowed&&JSON.stringify(live.grant)===same;
+  return live.allowed&&JSON.stringify(live.grant)===same&&(!localPublication||await authorizedPackage(env,live,current));
  };
  if(!await verify())return wait('MAX2_RUNTIME_AUTHORITY_REQUIRED');
  const authority={jobId:grant.jobId,candidateSha:grant.candidateSha,workerSha,ownerControlVersion:grant.ownerControlVersion,

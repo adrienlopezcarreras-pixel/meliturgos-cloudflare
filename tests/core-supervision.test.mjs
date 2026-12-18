@@ -238,6 +238,25 @@ test('manual owner launch requires a signed exact release, respects STOP and can
  assert.equal(saved.max2_one_click_intent.policy.localPublication,false);
  assert.equal((await call()).status,409);
  assert.equal(calls,2);
+ const prepare={...input,confirm:'PREPARE_LOCAL_MAX2_CANDIDATE'};
+ const special=await sign({aud:['mel-max2-owner-package',sha,input.owner_version,input.revision].join('.')});
+ await set({});
+ assert.equal((await call(special,prepare)).status,403);
+ Object.assign(env,{MEL_MAX2_LOCAL_PUBLICATION_ENABLED:'OWNER_SIGNED_CANDIDATE',MEL_MAX2_LOCAL_TEACHER_ENABLED:'true'});
+ assert.equal((await call(token,prepare)).status,403,'plan token cannot authorize code');
+ assert.equal((await call(special,input)).status,403,'cross-scope replay');
+ await set({source:'owner-ui',reason:'owner-stop'});
+ assert.equal((await call(special,prepare)).status,409);
+ await set({});
+ const accepted=await call(special,prepare);
+ assert.equal(accepted.status,200);
+ assert.deepEqual(await accepted.json(),{ok:true,sha,paused:false,max_autonomy:true,scope:'LOCAL_ONLY',candidate_preparation:true,local_publication:false,advanced:false});
+ const grant=JSON.parse((await DB.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first()).metadata_json);
+ assert.equal(grant.max2_candidate_authorization.run,123);
+ assert.equal(grant.max2_candidate_authorization.ownerControlVersion,grant.owner_control_version);
+ assert.equal(grant.max2_one_click_intent.policy.localPublication,false);
+ assert.equal(grant.max2_cutover,undefined);
+ assert.equal((await call(special,prepare)).status,409);
 });
 
 test('a knowledge gap produces a local redacted question and only recognized Mentor categories',()=>{

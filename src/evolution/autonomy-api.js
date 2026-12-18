@@ -1,3 +1,4 @@
+import {candidateLaunch} from './max2-candidate-qualification.js';
 import {signedLocalLaunch} from './max2-owner-local-launch.js';
 import {readCoreSupervision} from '../diagnostics/core-supervision.js';
 import {coreMessages,max2Access} from './max2-coordination.js';
@@ -658,7 +659,7 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
       // regular runtime ticks can otherwise keep advancing pending jobs.
       paused: enabled ? false : true,
       source: signed ? 'owner-release-command' : enabled ? 'owner-ui-launch-gate' : 'owner-ui',
-      reason: signed ? 'owner-local-launch-'+signed.run : enabled ? 'owner-max-autonomy' : 'owner-stop',
+      reason: signed ? (signed.prepare?'owner-candidate-package-':'owner-local-launch-')+signed.run : enabled ? 'owner-max-autonomy' : 'owner-stop',
       launch_approved_sha: prepared?.readiness?.candidate_sha,
       launch_approved_at: prepared?.readiness?.evaluated_at,
       launch_gate_digest: prepared?.readiness?.gate_digest,
@@ -680,10 +681,11 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
       // another workflow, a model, or an extra execution slot here.
       const persisted=await readAutonomyControl(env.DB);
       if(persisted.updated_at!==control.updated_at||persisted.launch_approved_sha!==signed.sha||
+        Boolean(candidateLaunch(env,persisted))!==signed.prepare||
         !max2OneClickIntentMatches(persisted.max2_one_click_intent,persisted,oneClickPolicy))
         return reviewRefusal('MAX2_CONTROL_READBACK_CHANGED');
       return Response.json({ok:true,sha:signed.sha,paused:false,max_autonomy:true,scope:'LOCAL_ONLY',
-        local_publication:false,advanced:false},{headers:{'cache-control':'no-store'}});
+        ...(signed.prepare?{candidate_preparation:true}:{}),local_publication:false,advanced:false},{headers:{'cache-control':'no-store'}});
     }
     const tick = enabled
       ? scheduleAcceptedMaxTick({ env, fetchImpl, waitUntil })

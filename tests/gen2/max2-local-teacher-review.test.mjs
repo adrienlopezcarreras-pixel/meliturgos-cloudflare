@@ -1288,3 +1288,49 @@ test('deny ambiguous pre-dispatch recovery, active grant, non-empty evidence or 
   },proofSetup);
  }
 });
+
+import {consumeMax2OneClickIntent as consumeLocalScope} from '../../src/evolution/max2-one-click-consumer.js';
+import {readMax2OwnerCutover as readLocalScope, verifyMax2BridgeAuthorization as readBridgeScope} from '../../src/evolution/max2-owner-cutover.js';
+import {authorizedPackage,candidateLaunch} from '../../src/evolution/max2-candidate-qualification.js';
+
+test('independent owner scope binds one local package after verified Teacher only, without a bridge or release grant',()=>fixture(async f=>{
+ const {env,db,control,policy}=f;
+ env.MEL_DEPLOYED_GIT_SHA=candidate;
+ env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED='OWNER_SIGNED_CANDIDATE';
+ control.launch_approved_sha=candidate;
+ control.max2_one_click_intent=makeMax2OneClickIntent(policy,control);
+ control.source='owner-release-command';control.reason='owner-candidate-package-17';
+ assert.equal(candidateLaunch(env,control),null);
+ control.max2_candidate_authorization={schema:'mel.max2.owner-candidate-package/v1',run:17,workerSha:candidate,
+  ownerControlVersion:control.owner_control_version,launchGateDigest:control.launch_gate_digest};
+ assert.equal(candidateLaunch(env,control).run,17);
+ const {max2Access}=await import('../../src/evolution/max2-coordination.js');
+ assert.equal(max2Access(env,control).scope,'CANDIDATE_PENDING');
+ const save=c=>db.prepare("UPDATE dev_bridge_state SET metadata_json=? WHERE bridge_id='mel-autonomy-control'").bind(JSON.stringify(c)).run();
+ await save(control);
+ const result=await f.run();
+ assert.equal(result.kind,'LOCAL_TEACHER_REVIEW_RECORDED',JSON.stringify(result));
+ const job=await f.canonical.get(f.job.id);
+ const run=()=>consumeLocalScope({env,job,runtimeLeaseOwner:f.lease});
+ const approved=await run();
+ assert.equal(approved.ok,true,JSON.stringify(approved));
+ const selected=await readLocalScope(db,job);
+ assert.equal(selected.allowed,true);assert.equal(selected.grant.localPublication,true);
+ assert.equal(await authorizedPackage(env,selected,job),true);
+ assert.equal((await run()).ok,false,'cannot select another mission');
+ const bridge=await readBridgeScope(db,job,{requireLocal:true});
+ assert.equal(bridge.allowed,false);
+ const raw=JSON.parse(selected.controlRow.metadata_json);
+ assert.equal(max2Access(env,raw).scope,'CANDIDATE');
+ for(const patch of [{paused:true},{owner_stopped:true},{repair_invalid:true},{reason:'owner-local-launch-17'},
+  {source:'owner-ui'},{max2_candidate_authorization:null},{launch_approved_sha:sha},
+  {max2_one_click_review:{...raw.max2_one_click_review,teacherReviewDigest:'e'.repeat(64)}}]){
+  const altered={...selected,controlRow:{...selected.controlRow,metadata_json:JSON.stringify({...raw,...patch})}};
+  assert.equal(await authorizedPackage(env,altered,job),false,JSON.stringify(patch));
+ }
+ assert.equal(await authorizedPackage(env,selected,job,selected.grant.expiresAt),false);
+ const changed=structuredClone(job);changed.result_json.teacher_bridge.review.feedback='stale';
+ assert.equal(await authorizedPackage(env,selected,changed),false);
+ env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED='false';assert.equal(await authorizedPackage(env,selected,job),false);
+ assert.equal(f.dispatches(),1);
+},proofSetup));

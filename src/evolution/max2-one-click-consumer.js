@@ -1,5 +1,7 @@
+import {candidateLaunch} from './max2-candidate-qualification.js';
 // Consume only an already persisted owner delegation, under the canonical
-// scheduler lease. This cannot enable MAX, extend intent, repair or publish.
+// scheduler lease. A separately signed scope can prepare local bytes only.
+// This cannot enable MAX, extend intent, repair, apply a patch or release.
 import {readAutonomyControl,autonomyControlCasValues,AUTONOMY_CONTROL_CAS_PREDICATE} from './autonomy-control.js';
 import {readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
 import {isMax2LocalTeacherApproval} from './max2-preteacher-admission.js';
@@ -26,15 +28,21 @@ export async function consumeMax2OneClickIntent({env,job,runtimeLeaseOwner,signa
    if(!await verifyMax2LocalTeacherApprovalReceipt({env,job:current,intent,policy}))return wait('MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED');
   }
   const bridge=current.result_json.teacher_bridge;
+  const candidateScope=candidateLaunch(env,control);
+  if((control.max2_candidate_authorization||control.reason?.startsWith('owner-candidate-package-'))&&!candidateScope)
+    return wait('MAX2_LOCAL_PUBLICATION_DISABLED');
+  if(candidateScope&&(bridge.request.target_sha!==workerSha||bridge.request.candidate.sha!==workerSha))
+    return wait('TEACHER_APPROVAL_CANDIDATE_SHA_STALE');
   // This is a digest of a real machine-checked review, not a human signature.
   const review={schema:'mel.max2.one-click-review/v1',policy,workerSha,launchGateDigest:intent.launchGateDigest,
     ownerControlVersion:intent.ownerControlVersion,jobId:current.id,jobRevision:current.updated_at,
     candidateSha:bridge.request.candidate.sha,teacherRequestId:bridge.request.request_id,
+    ...(candidateScope?{candidateScope}:{}),
     teacherReviewDigest:await hash({request:bridge.request,review:bridge.review,evidence:bridge.evidence})};
   const safetyReviewDigest=await hash(review);
   const request=normalizeMax2CutoverRequest({schema:'mel.max2.cutover-request/v1',confirm:true,
     jobId:review.jobId,workerSha,candidateSha:review.candidateSha,teacherRequestId:review.teacherRequestId,
-    safetyReviewDigest,executionPolicy:'LOCAL_ONLY',localPublication:false,modelSpecs:policy.modelSpecs,
+    safetyReviewDigest,executionPolicy:'LOCAL_ONLY',localPublication:Boolean(candidateScope),modelSpecs:policy.modelSpecs,
     implementationSpec:policy.implementationSpec,ttlMinutes:policy.ttlMinutes});
   if(!request||!canAuthorizeMax2Pilot(current,request))return wait('MAX2_ONE_CLICK_EXACT_REVIEW_REQUIRED');
   const local=await readMax2LocalReadiness(env,{requirePinnedModel:true});
@@ -43,6 +51,7 @@ export async function consumeMax2OneClickIntent({env,job,runtimeLeaseOwner,signa
   const at=now();
   if(signal?.aborted||!max2OneClickIntentMatches(intent,control,readMax2OneClickPolicy(env),at)||
      !await verifyMax2AutonomyLeaseFence({db,owner:runtimeLeaseOwner,now:at}))return wait('MAX2_ONE_CLICK_FENCE_CHANGED');
+  if(candidateScope&&JSON.stringify(candidateLaunch(env,control))!==JSON.stringify(candidateScope))return wait('MAX2_ONE_CLICK_FENCE_CHANGED');
   const grant=sealMax2OwnerCutover(request,control,{approvedAt:at});
   if(!grant)return wait('MAX2_ONE_CLICK_INVALID_GRANT');
   const updatedAt=Math.max(at,Number(control.updated_at)+1);
