@@ -59,6 +59,48 @@ test('a reviewed division with partial units needs a nonmultiple to exercise rou
  }
 });
 
+test('complete groups and explicit downward rounding need a fresh nonmultiple, never an invented answer',()=>{
+ const row=['qty','qty / 8','16','2','Compter les plateaux complets en arrondissant à l’entier inférieur.'];
+ for(const goal of [row[4],'Compter uniquement les groupes complets.','Arrondir vers le bas.',
+  "Arrondir à l'entier inférieur.",'Round down to a whole number.','Count only full units.','Count whole units.']){
+  for(const feedback of [undefined,'REGRESSION']){
+   const text=prompt([...row.slice(0,4),goal],{feedback});
+   assert.match(text,/Math\.floor/,goal);
+   assert.match(text,/valueOfCase\(1\)/);
+   assert.doesNotMatch(text,/Math\.ceil|assert\.equal\(valueOfCase\(1\)/);
+   assert.ok(Buffer.byteLength(text)<=1900);
+  }
+ }
+ for(const options of [{version:5},{different:'elsewhere'},{plan:'TESTS: multiple de huit'},
+  {extra:'assert.equal(valueOfCase(1),0);\n'}])assert.doesNotMatch(prompt(row,options),/Math\.floor/);
+ for(const goal of ['Ne pas compter les groupes complets.','Do not round down.','Never count full units.',
+  'Arrondir au plus proche des groupes complets.','Arrondir vers le bas ou vers le haut.',
+  'Compter les groupes complets. Toute unité entamée compte.','Count whole fractions.',
+  'Round down unless the group is full.','Round to the nearest whole number.','The whole total is needed.']){
+  assert.doesNotMatch(prompt([...row.slice(0,4),goal]),/Math\.(ceil|floor)/,goal);
+ }
+ for(const [params,expr,input] of [['qty','qty / 8','15'],['Math','Math / 8','16'],['qty','qty / 1','16']])
+  assert.doesNotMatch(prompt([params,expr,input,'2',row[4]]),/Math\.floor/);
+});
+
+test('a zero lower bound on a difference exercises an actual underflow',()=>{
+ const row=['limit,taken','limit - taken','20,7','13','Le solde doit rester à zéro si la demande dépasse la capacité. Sinon retourner la différence.'];
+ for(const goal of [row[4],'Retourner zéro si la différence est négative.','Return zero if the difference is negative.']){
+  const text=prompt([...row.slice(0,4),goal]);
+  assert.match(text,/Math\.max/,goal);
+  assert.match(text,/valueOfCase\(0,1\)/);
+  assert.doesNotMatch(text,/assert.equal\(valueOfCase\(0,1\)/);
+ }
+ for(const goal of ['Ne pas retourner zéro si la différence est négative.',
+  'It need not be non-negative.','Return zero if the difference is positive.', 'Retourner zéro si la demande dépasse la capacité.',
+  'Retourner la différence si le solde dépasse zéro.', 'Conserver le résultat négatif.']){
+  assert.doesNotMatch(prompt([...row.slice(0,4),goal]),/Math\.max/,goal);
+ }
+ for(const [params,expr] of [['limit,taken','taken - limit'],['limit,taken','limit + taken'],
+  ['Math,taken','Math - taken'],['limit,Math','limit - Math']])
+  assert.doesNotMatch(prompt([params,expr,'20,7','13',row[4]]),/Math\.max/);
+});
+
 test('after a rejected numeric expectation use the requested nonnegative property on a new input',()=>{
  const retry=prompt(cases[0],{feedback:'REGRESSION'});
  assert.match(retry,/use assert\.ok to check that valueOfCase\(0,1\) is nonnegative/);
