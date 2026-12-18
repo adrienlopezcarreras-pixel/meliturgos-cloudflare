@@ -67,6 +67,18 @@ export function localEditPrompt(goal,plan,visible,feedback,planningVersion){
    if(new TextEncoder().encode(prompt).length<=1900)return prompt;
   }
  }
+ // After a non-JSON answer, retain the reviewed return and the distinct
+ // input, never the text of the malformed answer or a guessed expectation.
+ if(feedback==='FORMAT'&&planningVersion===6){
+  const reviewed=boundaryObjective(goal,plan);
+  const hint=reviewed&&suggestRegressionInput(visible,plan,reviewed);
+  if(hint){
+   const guide='JSON object only. No Markdown or explanation. '+(hint.tip?hint.tip+' ':'')+
+    'Complete both strings. Compute the expected result using the new implementation.';
+   const prompt=prefix+guide+'\n'+JSON.stringify({find:hint.find,replace:'return ...;',add:'assert.equal('+hint.input+', ...);'});
+   if(new TextEncoder().encode(prompt).length<=1900)return prompt;
+  }
+ }
  if(feedback===undefined||feedback==='REGRESSION'){
   const hint=suggestRegressionInput(visible,plan,boundary);
   if(hint){
