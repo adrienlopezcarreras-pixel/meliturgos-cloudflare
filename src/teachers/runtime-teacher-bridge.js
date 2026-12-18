@@ -107,7 +107,7 @@ export async function listPendingRuntimeTeacherRequests(repository, { limit = 20
   return pending;
 }
 
-export async function applyRuntimeTeacherReply(repository, reply, {localOnly=false,beforeWrite=null}={}) {
+export async function applyRuntimeTeacherReply(repository, reply, {localOnly=false,beforeWrite=null,retainLocalRevisionSlot=false}={}) {
   const requestId = String(reply?.request_id || '');
   if (!requestId) throw Object.assign(new Error('TEACHER_REPLY_ID_REQUIRED'), { code: 'TEACHER_REPLY_ID_REQUIRED', status: 422 });
 
@@ -148,8 +148,9 @@ export async function applyRuntimeTeacherReply(repository, reply, {localOnly=fal
 
   if (review.verdict === 'NEEDS_CHANGES') {
     const history = Array.isArray(result.teacher_bridge_history) ? [...result.teacher_bridge_history] : [];
+    if(localOnly&&history.length>=20)throw Object.assign(new Error('MAX2_LOCAL_TEACHER_HISTORY_FULL'),{code:'MAX2_LOCAL_TEACHER_HISTORY_FULL',status:409});
     history.push(clean(answeredState));
-    result.teacher_bridge_history = history.slice(-20);
+    result.teacher_bridge_history = localOnly?history:history.slice(-20);
     result.last_teacher_review = clean({
       request_id: requestId,
       target_sha: review.target_sha,
@@ -169,7 +170,8 @@ export async function applyRuntimeTeacherReply(repository, reply, {localOnly=fal
       reason: 'TEACHER_NEEDS_CHANGES',
     };
     const updated = await repository.update(job.id, {
-      status: 'QUEUED',
+      // Only the canonical local runtime can keep an already verified holder.
+      status: localOnly&&retainLocalRevisionSlot&&typeof beforeWrite==='function'?'PLANNING':'QUEUED',
       plan_json: plan,
       result_json: result,
       error: null,

@@ -233,7 +233,7 @@ async function fixture(fn,{badPlan=null,planningFixture=false,stop=false,head=ca
     dispatches++;const plan=JSON.parse(row.plan_json);
     // The incident journey stops at the durable code request. Simulate
     // two local planners only after their native SQL claims can succeed.
-    if(planningFixture&&[2,3,6,7,9,10].includes(dispatches)){
+    if(planningFixture&&badPlan!=='ASK'&&[2,3,6,7,9,10].includes(dispatches)){
      const repeated=['REVISE','ALTER','ORDER'].includes(badPlan);
      assert.ok(dispatches<=3||badPlan==='MIGRATE'||repeated);
      const payload=plan.steps[0].payload;
@@ -294,7 +294,7 @@ async function fixture(fn,{badPlan=null,planningFixture=false,stop=false,head=ca
      continue;
     }
     const output={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',
-     ollama_cloud_disabled:true,model,model_digest:modelDigest,text:JSON.stringify(response),...outputFields}]};
+     ollama_cloud_disabled:true,model,model_digest:modelDigest,text:JSON.stringify(badPlan==='ASK'&&dispatches===1?{verdict:'NEEDS_CHANGES',feedback:'Explain the cause and specify the regression input and expected result.'}:response),...outputFields}]};
     await db.prepare("UPDATE computer_commands SET status=?,result_json=?,finished_at=? WHERE id=?")
       .bind(firstFailure&&dispatches===1?'FAILED':terminalStatus,JSON.stringify(output),Date.now(),row.id).run();
     if(pinnedIncomplete)await db.prepare("UPDATE computer_commands SET status='FAILED',claimed_at=created_at,result_json='null',error_code=? WHERE id=?")
@@ -1239,7 +1239,7 @@ for(const [rotate,code,badPlan] of [
  [false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','PATH'],[false,'MAX2_LOCAL_TERMINAL_FAILURE','FIRST'],
  [false,'MAX2_LOCAL_TERMINAL_FAILURE','TEXT'],[false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','TEXT'],
  [false,'MAX2_LOCAL_TERMINAL_FAILURE','MIGRATE'],[false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','TAMPER'],
- [false,'MAX2_LOCAL_TERMINAL_FAILURE','REVISE'],[false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','REVISE'],
+ [false,'MAX2_LOCAL_TERMINAL_FAILURE','ASK'],[false,'MAX2_LOCAL_TERMINAL_FAILURE','REVISE'],[false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','REVISE'],
  [false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','ORDER'],[false,'MAX2_LOCAL_TERMINAL_FAILURE','ALTER']])
 test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its slot through a release ':'and prepares local code ')+code+(badPlan?' '+badPlan:''),()=>fixture(async f=>{
  const {admitCoreRepair,verifiedCoreRepair}=await import('../../src/evolution/core-repair.js');
@@ -1298,6 +1298,24 @@ test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its 
  assert.equal(review.max2?.kind,'LOCAL_TEACHER_REVIEW_RECORDED',JSON.stringify(review.max2||review.progress));
  assert.equal(f.dispatches(),1);
  const approved=await f.canonical.get(link.job_id);
+ if(badPlan==='ASK'){
+  assert.equal(approved.status,'PLANNING');
+  assert.equal(approved.result_json.teacher_bridge,null);
+  assert.equal(approved.result_json.last_teacher_review.verdict,'NEEDS_CHANGES');
+  const stored=approved.result_json.max2_local_teacher_receipts;
+  assert.equal(stored.length,1);
+  assert.equal((await tick()).max2?.kind,'TEACHER_REQUEST_QUEUED');
+  const revised=await f.canonical.get(link.job_id);
+  assert.equal(revised.status,'WAITING_TEACHER');
+  assert.equal(revised.result_json.teacher_bridge.request.spec.teacher_revision.feedback,approved.result_json.last_teacher_review.feedback);
+  assert.notEqual(revised.result_json.teacher_bridge.request.request_id,stored[0].requestId);
+  assert.equal((await tick()).max2?.kind,'LOCAL_TEACHER_REVIEW_RECORDED');
+  const learned=await f.canonical.get(link.job_id);
+  assert.equal(learned.status,'TEACHER_APPROVED');
+  assert.deepEqual(learned.result_json.max2_local_teacher_receipts.slice(0,1),stored);
+  assert.equal(f.dispatches(),2);
+  return;
+ }
  assert.equal(approved.status,'TEACHER_APPROVED');
  if(rotate){
   const now=Date.now(),head='7'.repeat(40);
