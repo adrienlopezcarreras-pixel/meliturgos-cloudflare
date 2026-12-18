@@ -57,3 +57,20 @@ test('Mentor diagnostics expose bounded validator codes and stages, never replie
   assert.equal(JSON.stringify(safe).includes('PRIVATE'),false);
   assert.deepEqual(sanitizeActiveMissions([{mentor_failures:'malformed'}]).jobs[0].mentor_failures,[]);
 });
+
+test('inspect an interrupted local plan as counts and labels without exposing its target, receipts or audit',async t=>{
+ const db=sqliteD1(); t.after(()=>db.close());
+ await db.prepare('CREATE TABLE dev_jobs (id TEXT,status TEXT,requested_by TEXT,candidate_branch TEXT,optional_context TEXT,result_json TEXT,created_at INTEGER)').run();
+ const snapshot={teacher_bridge:{request:{spec:{local_planning_prompt_version:7},target_sha:'PRIVATE'}},
+  max2_local_teacher_receipts:[{commandId:'PRIVATE'}],
+  work_dag:{status:'RUNNING',candidate_sha:'PRIVATE',nodes:[{status:'RUNNING'},{status:'PENDING'}],audit:['PRIVATE','PRIVATE']}};
+ await db.prepare('INSERT INTO dev_jobs VALUES(?,?,?,?,?,?,?)').bind('private','TEACHER_APPROVED','mel-autonomy','main','{}',JSON.stringify(snapshot),1).run();
+ const [row]=(await db.prepare(ACTIVE_MISSION_DIAGNOSTIC_SQL).all()).results;
+ const project=r=>sanitizeActiveMissions([r]).jobs[0];
+ const safe=project(row);
+ assert.deepEqual([safe.plan_version,safe.plan_status,safe.plan_first,safe.plan_second,safe.plan_events,safe.teacher_receipts,
+  safe.plan_receipts,safe.journal_present,safe.plan_matches_target],[7,'RUNNING','RUNNING','PENDING',2,1,null,false,true]);
+ assert.doesNotMatch(JSON.stringify(safe),/PRIVATE/);
+ const bad=project({...row,plan_status:'PRIVATE',plan_first:'TOKEN',plan_second:'CREDENTIAL',plan_events:10000,plan_version:88,plan_receipts:-1});
+ for(const k of ['plan_status','plan_first','plan_second','plan_events','plan_version','plan_receipts'])assert.equal(bad[k],null);
+});

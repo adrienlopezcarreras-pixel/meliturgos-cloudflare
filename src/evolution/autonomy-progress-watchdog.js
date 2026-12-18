@@ -34,6 +34,8 @@ function baseState() {
   };
 }
 
+import {rememberLesson} from '../diagnostics/core-learning.js';
+
 function safeCount(value) {
   const count = Number(value);
   return Number.isFinite(count) ? Math.min(Number.MAX_SAFE_INTEGER - 1, Math.max(0, Math.floor(count))) : 0;
@@ -116,13 +118,36 @@ export async function recordAutonomyProgressWatchdog(db = null, tick = {}, {
   const coordination = waitingExternal && !advanced && workRemaining && !leaseBusy &&
     tick.max2?.code === explicitBlock && progress.job_id ? max2Decision(explicitBlock) : null;
   const blocked = coordination?.blocked === true;
-  const detail = blocked && max2RepairDetail(explicitBlock);
+  const sameMission=Boolean(progress.job_id&&progress.job_id===previous.last_job_id);
+  const repeated=sameMission&&explicitBlock===previous.last_block_reason&&previous.last_job_status===progress.job_status;
+  // On the first mismatch the scheduler tries the receipt-specific recovery.
+  // A second identical refusal switches to an isolated regression investigation.
+  const detail = blocked && (explicitBlock!=='MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED'||repeated) &&
+    max2RepairDetail(explicitBlock);
+  if(!advanced&&workRemaining&&progress.job_id&&!leaseBusy&&
+     (previous.last_job_id!==progress.job_id||previous.last_block_reason!==explicitBlock)){
+    const kind=detail?'COMMAND_FAILED':coordination?.decision==='WAIT_FOR_PC'?'LOCAL_WAIT':
+      ['CHECK_TEACHER','REINSPECT','REVIEW'].includes(coordination?.decision)?'PLAN_REVIEW':
+      blocked||!waitingExternal?'BLOCKED':null;
+    if(kind)await rememberLesson(db,kind,{now});
+  }
   if (detail && progress.job_status === 'TEACHER_APPROVED') {
     const seen = previous.last_job_id===progress.job_id && previous.last_block_reason===explicitBlock &&
       previous.coordination?.repair_recorded===true;
     coordination.repair_recorded = seen || Boolean(await recordError(db, {
       source:'max2/local',code:explicitBlock,detail,now,
     }).catch(()=>null));
+  }
+  const incident=blocked&&progress.job_id?{state:'BLOCKED',at:now}:
+    sameMission&&previous.incident&&!leaseBusy?previous.incident:null;
+  let feedback=incident;
+  if(incident&&advanced&&sameMission&&now>=incident.at){
+    const step=events.includes('JOB_COMPLETED')?'COMPLETED':
+      events.includes('BRIDGE_PACKAGE_PREPARED')?'PACKAGE':
+      events.includes('MAX2_LOCAL_TEACHER_REVIEW_RECORDED')?'REVIEWED':
+      events.includes('MAX2_LOCAL_TEACHER_STALE_ARCHIVED')?'REINSPECTING':
+      events.includes('MAX2_RECEIPT_STEP_PERSISTED')?'CHECKPOINT':null;
+    if(step)feedback={state:step,at:now};
   }
   const shouldStall = workRemaining && !advanced && !leaseBusy && !waitingExternal;
 
@@ -164,6 +189,7 @@ export async function recordAutonomyProgressWatchdog(db = null, tick = {}, {
     work_remaining: workRemaining,
     waiting_external: waitingExternal && !blocked,
     ...(coordination ? {coordination} : {}),
+    ...(feedback ? {incident:feedback} : {}),
     counters,
   };
 

@@ -98,15 +98,26 @@ export function hasResumedMax2TeacherSlot(job){
    p?.round===2&&p.passive===false&&['TEACHER_APPROVED','WAITING_TEACHER'].includes(p.previous_status)&&
    Number.isSafeInteger(p.deferred_at)&&p.deferred_at>0&&Number.isSafeInteger(p.resumed_at)&&p.resumed_at>0;
 }
-// Two disjoint shapes: one failed first plan with an untouched sibling,
-// or a completed pair without implementation. Both require a subsequent
-// read of every terminal row. Shape alone never establishes an outcome.
-function retirablePlanShape(job,completed){
+// A signed checkpoint may precede beforeDispatch. Neither STARTED nor
+// the absence of a receipt proves execution. Recheck the slot and D1 below
+// the lease before replacing any of these three disjoint shapes.
+function retirablePlanShape(job,completed,unsubmitted=false){
  const j=job?.result_json,b=j?.teacher_bridge,d=j?.work_dag,r=j?.max2_local_journal;
  const spec=b?.request?.spec,version=spec?.local_planning_prompt_version;
  // Historical V1 has no explicit version. Only the known runtime
  // contracts can be archived alongside it. Never infer a version from text.
- if(completed&&version===undefined)return false;
+ if((completed||unsubmitted)&&version===undefined)return false;
+ const started=unsubmitted&&d?.nodes?.[0]?.status==='RUNNING';
+ if(unsubmitted){
+  const audit=d?.audit;
+  if((r!==undefined&&(!Array.isArray(r)||r.length!==0))||
+     !Array.isArray(audit)||audit.length!==(started?2:1)||audit[0]?.event!=='WORK_DAG_CREATED'||
+     (started&&(audit[1]?.event!=='WORK_NODE_STARTED'||audit[1].node_id!=='max2-plan-1'||
+       audit[1].kind!=='TASK'||audit[1].attempt!==1))||
+     !Number.isSafeInteger(d.created_at)||d.created_at<=0||d.created_at>job.updated_at||
+     !audit.every(e=>Number.isSafeInteger(e.at)&&e.at>0&&e.at<=job.updated_at)||
+     !Array.isArray(d.nodes)||!d.nodes.every(n=>typeof n?.payload?.requestDigest==='string'&&/^[a-f0-9]{64}$/.test(n.payload.requestDigest)))return false;
+ }
  if(version!==undefined){
   if(![5,6,7].includes(version)||spec.local_teacher_prompt_version!==2)return false;
   const paired=spec.local_coder_prompt_version===2&&spec.local_focus?.schema==='mel.max2.local-focus/v1';
@@ -117,18 +128,18 @@ function retirablePlanShape(job,completed){
  const prior=j?.max2_local_planning_archive??[];
  if(!j||!Array.isArray(prior)||prior.length>1||
     (prior.length===1&&(!completed||!hasResumedMax2TeacherSlot(job)||
-      !['mel.max2.completed-planning-archive/v1','mel.max2.failed-planning-archive/v1'].includes(prior[0]?.schema)||prior[0].jobId!==job.id))||
+      !['mel.max2.completed-planning-archive/v1','mel.max2.failed-planning-archive/v1','mel.max2.unsubmitted-planning-archive/v1'].includes(prior[0]?.schema)||prior[0].jobId!==job.id))||
     !d||d.status!==(completed?'COMPLETED':'RUNNING')||d.job_id!==job.id||d.candidate_branch!=='candidate/mel-clean-autonomy'||
     d.candidate_sha!==b?.request?.target_sha||d.max2_execution_policy!=='LOCAL_ONLY'||
     d.max2_authority?.schema!=='mel.max2.dag-authority/v1'||d.max2_authority?.executionPolicy!=='LOCAL_ONLY'||
     d.max2_authority?.jobId!==job.id||d.max2_authority?.candidateSha!==d.candidate_sha||
     d.max2_authority?.teacherRequestId!==b?.request?.request_id||
-    !Array.isArray(r)||r.length!==(completed?2:1)||r.some((item,i)=>item?.nodeId!=='max2-plan-'+(i+1))||
+    (!unsubmitted&&(!Array.isArray(r)||r.length!==(completed?2:1)||r.some((item,i)=>item?.nodeId!=='max2-plan-'+(i+1))))||
     !Array.isArray(d.nodes)||d.nodes.length!==2||!Array.isArray(d.artifacts)||d.artifacts.length!==(completed?2:0))return false;
  if(completed&&['commandId','operationId','sessionId'].some(key=>r[0][key]===r[1][key]))return false;
  if(!d.nodes.every((n,i)=>n?.id==='max2-plan-'+(i+1)&&n.kind==='TASK'&&n.idempotent===true&&
     (completed?n.status==='COMPLETED'&&n.attempts===1&&n.result!=null:
-     n.status===(i===0?'RUNNING':'PENDING')&&n.attempts===(i===0?1:0)&&n.result==null)&&
+     n.status===(i===0&&(!unsubmitted||started)?'RUNNING':'PENDING')&&n.attempts===(i===0&&(!unsubmitted||started)?1:0)&&n.result==null)&&
     n.error==null&&n.teacher_request==null&&n.teacher_review==null&&!n.local_receipt&&
     Array.isArray(n.depends_on)&&n.depends_on.length===0&&Array.isArray(n.artifacts)&&n.artifacts.length===(completed?1:0)&&
     n.payload?.schema==='mel.max2.receipt-step/v1'&&n.payload.phase==='PLAN'&&n.payload.policy==='LOCAL_ONLY'))return false;
@@ -138,11 +149,13 @@ function retirablePlanShape(job,completed){
 }
 export function isRetirableMax2FailedPlanning(job){ return retirablePlanShape(job,false); }
 export function max2RetirementPurpose(job){
+ if(retirablePlanShape(job,false,true))return 'retire-unsubmitted-planning';
  if(isRetirableMax2FailedPlanning(job))return 'retire-failed-planning';
  if(retirablePlanShape(job,true))return 'retire-completed-planning';
  return 'retire-local-approval';
 }
 function preparable(job, purpose) {
+  if(purpose==='retire-unsubmitted-planning')return retirablePlanShape(job,false,true)&&job.optional_context?.work_mode!=='VERIFY_RUNTIME';
   if(purpose==='retire-completed-planning')return retirablePlanShape(job,true)&&job.optional_context?.work_mode!=='VERIFY_RUNTIME';
   if(purpose==='retire-failed-planning')return isRetirableMax2FailedPlanning(job)&&job.optional_context?.work_mode!=='VERIFY_RUNTIME';
   const verification = purpose === 'verify' || purpose === 'verify-claim';

@@ -159,6 +159,7 @@ export async function getAutonomyState(env, { repository = null, autonomyControl
     progress_watchdog: progressWatchdog,
     supervision,
     max2_access:access,
+    core_observed_at:Date.now(),
     core_messages: coreMessages({access,council:council?.[0],control,watchdog:progressWatchdog,active:slot,jobs:autonomyJobs,supervision}),
     counts: {
       total_autonomy_jobs: autonomyJobs.length,

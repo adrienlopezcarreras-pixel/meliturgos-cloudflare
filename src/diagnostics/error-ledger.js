@@ -150,7 +150,7 @@ export async function queueErrorRepairs(db, { enqueue, now = Date.now(), limit =
   // This is not an execution lock: the supervised D1 single-flight fence remains authoritative.
   const admissionLimit = Math.min(MAX_REPAIRS_PER_RUN, Math.max(0, Number(limit) || 0));
   const selection = coreOnly
-    ? "SELECT * FROM mel_error_ledger WHERE status = 'OPEN' AND (source='max2/local' OR source LIKE 'scheduled %') ORDER BY (source='max2/local') DESC,count DESC,last_seen DESC LIMIT ?"
+    ? "SELECT * FROM mel_error_ledger WHERE status = 'OPEN' AND (source='max2/local' OR (source='core/chat' AND code='CHAT_FAILED') OR source LIKE 'scheduled %') ORDER BY (source='max2/local') DESC,count DESC,last_seen DESC LIMIT ?"
     : "SELECT * FROM mel_error_ledger WHERE status = 'OPEN' ORDER BY count DESC, last_seen DESC LIMIT ?";
   const rows = admissionLimit ? (await db.prepare(selection).bind(admissionLimit).all())?.results || [] : [];
   const queued = [];
@@ -164,7 +164,11 @@ export async function queueErrorRepairs(db, { enqueue, now = Date.now(), limit =
       priority: 'P0',
       // Pin the first inspection to the affected code and its regression,
       // never a path or a command derived from an exception's text.
-      ...(row.source==='max2/local' ? {inspectionPaths:[
+      ...(row.source==='core/chat'&&row.code==='CHAT_FAILED'?{inspectionPaths:[
+        'src/api/native-chat.js','src/api/chat-stream.js','tests/core-supervision.test.mjs',
+      ]}:row.source==='max2/local'&&row.code==='MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED'?{inspectionPaths:[
+        'src/evolution/max2-local-teacher-review.js','src/evolution/max2-preteacher-admission.js','tests/gen2/max2-local-teacher-review.test.mjs',
+      ]}:row.source==='max2/local' ? {inspectionPaths:[
         'src/evolution/max2-local-step.js','src/evolution/max2-local-plan-json.js','tests/gen2/max2-local-step.test.mjs',
       ]} : row.source.startsWith('scheduled ') ? {inspectionPaths:[
         'src/index.js','src/diagnostics/core-supervision.js','tests/core-supervision.test.mjs',

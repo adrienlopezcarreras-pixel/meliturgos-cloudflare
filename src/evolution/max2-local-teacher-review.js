@@ -313,7 +313,8 @@ export async function inspectRetirableMax2FailedPlanning(options={}){
 async function inspectPlanningArchive({db,job,policy,old,now=Date.now()}){
  try{
   const purpose=max2RetirementPurpose(job),completed=purpose==='retire-completed-planning';
-  if((!completed&&purpose!=='retire-failed-planning')||!old||!Number.isSafeInteger(now))return null;
+  const unsubmitted=purpose==='retire-unsubmitted-planning';
+  if((!completed&&!unsubmitted&&purpose!=='retire-failed-planning')||!old||!Number.isSafeInteger(now))return null;
   const j=job.result_json,d=j.work_dag,a=d.max2_authority;
   if(completed&&(await workMissionReceipt(d)).status!=='COMPLETED')return null;
   if(a.workerSha!==old.workerSha||a.ownerControlVersion!==old.ownerControlVersion||
@@ -321,6 +322,24 @@ async function inspectPlanningArchive({db,job,policy,old,now=Date.now()}){
      !Array.isArray(policy?.modelSpecs)||policy.modelSpecs.length!==2||
      !d.nodes.every((node,i)=>['model','modelDigest','deviceId','outputLimit'].every(k=>node.payload[k]===policy.modelSpecs[i][k]))||
      !await verifyWorkDag(d))return null;
+  if(unsubmitted){
+   // The pinned executor persists the receipt before dispatch. Independently
+   // require the absence of an outstanding reservation and ambiguous commands
+   // on the selected device. A late write also changes the job CAS.
+   const slot=await db.prepare("SELECT state_json FROM mel_sovereignty_runtime_state WHERE id='companion-ai-prevalidation:remote-receipt' LIMIT 1").first();
+   const savedSlot=slot&&JSON.parse(slot.state_json);
+   if(savedSlot?.schema!=='mel.ai.remote-receipt/v1'||savedSlot.status!=='SETTLED'||
+      !['SUCCEEDED','FAILED','NOT_SUBMITTED'].includes(savedSlot.diagnosis?.outcome)||
+      !id(savedSlot.receipt?.command_id)||savedSlot.diagnosis.command_id!==savedSlot.receipt.command_id||
+      !id(savedSlot.receipt.device_id)||savedSlot.diagnosis.device_id!==savedSlot.receipt.device_id)return null;
+   const device=d.nodes[0].payload.deviceId;
+   if(!device||d.nodes[1].payload.deviceId!==device)return null;
+   const command=await db.prepare("SELECT 1 AS found FROM computer_commands WHERE device_id=? AND (status IN ('PENDING','CLAIMED','RUNNING') OR (created_at>=? AND created_at<=? AND (NOT json_valid(plan_json) OR json_extract(plan_json,'$.steps[0].payload.model_digest') IS NOT NULL))) LIMIT 1")
+    .bind(device,d.created_at,job.updated_at).first();
+   if(command)return null;
+   return {schema:'mel.max2.unsubmitted-planning-archive/v1',jobId:job.id,
+    sourceRevision:job.updated_at,workDag:d,localJournal:[]};
+  }
   const proofs=[];
   for(const [i,r] of j.max2_local_journal.entries()){
    const n=d.nodes[i];
@@ -383,17 +402,18 @@ async function verifyPriorPlanning({env,job,policy,old}){
  if(!prior.length)return true;
  const a=prior[0],auth=a?.workDag?.max2_authority;
  const failed=a?.schema==='mel.max2.failed-planning-archive/v1';
- if(!hasResumedMax2TeacherSlot(job)||(!failed&&a?.schema!=='mel.max2.completed-planning-archive/v1')||
+ const unsubmitted=a?.schema==='mel.max2.unsubmitted-planning-archive/v1';
+ if(!hasResumedMax2TeacherSlot(job)||(!failed&&!unsubmitted&&a?.schema!=='mel.max2.completed-planning-archive/v1')||
     a.jobId!==job.id||!Number.isSafeInteger(a.sourceRevision)||a.sourceRevision<=0||a.sourceRevision>=job.updated_at||
     !auth||auth.ownerControlVersion>=old.ownerControlVersion||auth.workerSha===old.workerSha||
     auth.teacherRequestId===j.teacher_bridge.request.request_id)return false;
  const entries=j.teacher_bridge_history?.filter(h=>h?.request?.request_id===auth.teacherRequestId);
  const version=entries?.[0]?.request?.spec?.local_planning_prompt_version??1;
- const reason=failed?'PLANNING_V'+version+'_PINNED_INCOMPLETE_OWNER_GRANT_ROTATED':'PLANNING_PAIR_WORKER_AND_OWNER_ROTATED';
+ const reason=unsubmitted?'PLANNING_UNSUBMITTED_WORKER_AND_OWNER_ROTATED':failed?'PLANNING_V'+version+'_PINNED_INCOMPLETE_OWNER_GRANT_ROTATED':'PLANNING_PAIR_WORKER_AND_OWNER_ROTATED';
  if(entries?.length!==1||entries[0].status!=='STALE'||entries[0].stale_reason!==reason)return false;
  const past={...job,updated_at:a.sourceRevision,result_json:{...j,teacher_bridge:{...entries[0],status:'ANSWERED'},
   work_dag:a.workDag,max2_local_journal:a.localJournal,max2_local_planning_archive:[]}};
- if(max2RetirementPurpose(past)!==(failed?'retire-failed-planning':'retire-completed-planning')||
+ if(max2RetirementPurpose(past)!==(unsubmitted?'retire-unsubmitted-planning':failed?'retire-failed-planning':'retire-completed-planning')||
     !await verifyMax2LocalTeacherApprovalReceipt({env,job:past,intent:auth,policy}))return false;
  for(const key of ['commandId','operationId','sessionId'])
   if(j.max2_local_journal?.some(r=>a.localJournal.some(previous=>previous[key]===r[key])))return false;
@@ -423,8 +443,9 @@ export async function retireStaleMax2LocalTeacherApproval({env,job,repository,ru
   if(matches.length!==1||!exactSha(old?.workerSha)||!Number.isSafeInteger(old.ownerControlVersion)||
      old.ownerControlVersion<=0||old.ownerControlVersion>=intent.ownerControlVersion)return null;
   // A current completed pair stays intact even on a renewed owner grant.
-  if(completed&&old.workerSha===intent.workerSha)return null;
-  const reason=completed?'PLANNING_PAIR_WORKER_AND_OWNER_ROTATED':planning?'PLANNING_V'+(r.spec.local_planning_prompt_version??1)+'_PINNED_INCOMPLETE_OWNER_GRANT_ROTATED':'TEACHER_APPROVAL_OWNER_GRANT_ROTATED';
+  const unsubmitted=purpose==='retire-unsubmitted-planning';
+  if((completed||unsubmitted)&&old.workerSha===intent.workerSha)return null;
+  const reason=unsubmitted?'PLANNING_UNSUBMITTED_WORKER_AND_OWNER_ROTATED':completed?'PLANNING_PAIR_WORKER_AND_OWNER_ROTATED':planning?'PLANNING_V'+(r.spec.local_planning_prompt_version??1)+'_PINNED_INCOMPLETE_OWNER_GRANT_ROTATED':'TEACHER_APPROVAL_OWNER_GRANT_ROTATED';
   const planningArchive=planning?await inspectPlanningArchive({db,job,policy,old}):null;
   if(planning&&!planningArchive)return null;
   if(!await verifyPriorPlanning({env,job,policy,old}))return null;

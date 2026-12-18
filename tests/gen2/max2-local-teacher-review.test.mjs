@@ -1068,7 +1068,7 @@ async function completedPlans(f,j,variant){
  await f.canonical.update(j.id,{result_json:{...j.result_json,...extra,work_dag:work,max2_local_journal:journal}},{expected:j});
  return {work,journal};
 }
-for(const v of [5,6])test('a new Worker and owner can archive a completed planning pair V'+v+' without publishing, replaying or changing commands',()=>fixture(async f=>{
+for(const v of [5,6,7])test('a new Worker and owner can archive a completed planning pair V'+v+' without publishing, replaying or changing commands',()=>fixture(async f=>{
  let prior;
  const {out,job,old}=await rotatedApproval(f,{mutate:async(f,j)=>{prior=await completedPlans(f,j);}});
  assert.equal(out?.kind,'LOCAL_TEACHER_STALE_ARCHIVED',JSON.stringify(out));
@@ -1082,7 +1082,7 @@ for(const v of [5,6])test('a new Worker and owner can archive a completed planni
  assert.equal(job.result_json.implementation_proposal,undefined);assert.equal(job.result_json.work_dag,null);
  assert.equal(f.dispatches(),1);
  assert.equal((await f.db.prepare("SELECT COUNT(*) AS n FROM computer_commands WHERE status='SUCCEEDED'").first()).n,3);
-},{runtimeGenerated:true,correctedPrompt:true,paired:v===6,planningVersion:v}));
+},{runtimeGenerated:true,correctedPrompt:true,paired:v===6,proofTask:v===7,planningVersion:v}));
 test('no change to a completed plan on STOP, current version, unbound evidence, partial work or implementation',async()=>{
  for(const [variant,options={}] of [['ok',{stop:true}],['ok',{rotate:false}],['ok',{sameWorker:true}],['running'],
    ['tamper'],['truncated'],['modified'],['duplicate'],['partial'],['implementation'],['proposal']]){
@@ -1245,3 +1245,46 @@ test('heartbeat admits a single verified CORE incident only with authority and a
  assert.equal(f.dispatches(),1);
  assert.equal((await f.canonical.get(link.job_id)).status,'TEACHER_APPROVED');
 },{runtimeGenerated:true}));
+
+async function checkpointBeforeDispatch(f,j,variant){
+ const {dag}=await planInputs(f,j);
+ if(variant!=='prepared'){
+  dag.nodes[0].attempts=1;dag.nodes[0].status='RUNNING';
+  dag.audit.push({event:'WORK_NODE_STARTED',node_id:'max2-plan-1',kind:'TASK',attempt:1,at:Date.now()});
+ }
+ if(variant==='advanced')dag.nodes[1].attempts=1;
+ if(variant==='history')dag.audit.push({event:'WORK_NODE_COMPLETED',at:Date.now()});
+ if(variant==='wrongGrant')dag.max2_authority.ownerControlVersion++;
+ if(variant==='model')dag.nodes[0].payload.modelDigest='1'.repeat(64);
+ if(variant==='command')await f.db.prepare('INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at) VALUES(?,?,?,?,?,?)')
+  .bind('ambiguous',f.policy.modelSpecs[0].deviceId,'opaque','{}','CLAIMED',Date.now()).run();
+ const work=await signWorkDagCheckpoint(dag);
+ if(variant==='tamper')work.goal+='X';
+ const extra=variant==='journal'?{max2_local_journal:[{}]}:variant==='malformed'?{max2_local_journal:null}:
+  variant==='intent'?{max2_implementation_intent:{}}:variant==='patch'?{bridge_preparation_attempt:{}}:{};
+ await f.canonical.update(j.id,{result_json:{...j.result_json,work_dag:work,...extra}},{expected:j});
+ return work;
+}
+const proofSetup={runtimeGenerated:true,correctedPrompt:true,proofTask:true,planningVersion:7};
+for(const variant of ['prepared','started'])test('rotate an obsolete V7 '+variant+' checkpoint before local submission, preserving Teacher and never replaying',()=>fixture(async f=>{
+ let dag;
+ const {out,job,old}=await rotatedApproval(f,{mutate:async(f,j)=>{dag=await checkpointBeforeDispatch(f,j,variant);}});
+ assert.equal(out?.kind,'LOCAL_TEACHER_STALE_ARCHIVED',JSON.stringify(out));
+ assert.equal(job.status,'QUEUED');assert.equal(job.result_json.work_dag,null);
+ const [a]=job.result_json.max2_local_planning_archive;
+ assert.equal(a.schema,'mel.max2.unsubmitted-planning-archive/v1');
+ assert.deepEqual(a.workDag,dag);assert.deepEqual(a.localJournal,[]);
+ assert.deepEqual(job.result_json.max2_local_teacher_receipts,old.max2_local_teacher_receipts);
+ assert.equal(job.result_json.teacher_bridge,null);assert.equal(f.dispatches(),1);
+ assert.equal((await f.db.prepare('SELECT count(*) AS n FROM computer_commands').first()).n,1);
+},proofSetup));
+test('deny ambiguous pre-dispatch recovery, active grant, non-empty evidence or STOP',async()=>{
+ for(const variant of ['history','advanced','wrongGrant','model','journal','malformed','command','intent','patch','tamper','stop','active','sameWorker']){
+  await fixture(async f=>{
+   const {out,job}=await rotatedApproval(f,{mutate:(f,j)=>checkpointBeforeDispatch(f,j,variant),stop:variant==='stop',
+    rotate:variant!=='active',sameWorker:variant==='sameWorker'});
+   assert.equal(out,null,variant);assert.equal(job.status,'TEACHER_APPROVED');assert.ok(job.result_json.work_dag);
+   assert.equal(job.result_json.max2_local_planning_archive,undefined);assert.equal(f.dispatches(),1);
+  },proofSetup);
+ }
+});

@@ -286,7 +286,7 @@ export function createToolLeakFilter({ holdLimit = 4000, preserveToolExamples = 
  * `archive(fullText, meta)` est appelé une fois la réponse terminée (ou
  * interrompue avec du texte partiel) ; il doit renvoyer true si l'archivage a réussi.
  */
-export function streamChatResponse({ env, messages, archive = async () => false, model = null, localFallback = null, localMemory = '', modelOrder = null, preferredModel = null, verifyCompletedText = null, preserveToolExamples = false, preferLocalBrain = false, localOnly = false, deadlineAt = createChatDeadline(env) } = {}) {
+export function streamChatResponse({ env, messages, onOutcome=null, archive = async () => false, model = null, localFallback = null, localMemory = '', modelOrder = null, preferredModel = null, verifyCompletedText = null, preserveToolExamples = false, preferLocalBrain = false, localOnly = false, deadlineAt = createChatDeadline(env) } = {}) {
   // A Professor-only preference must take precedence over the global chat model
   // without affecting ordinary Normal chat or disabling bounded fallbacks.
   const preferred = String(preferredModel || '').trim();
@@ -436,11 +436,13 @@ export function streamChatResponse({ env, messages, archive = async () => false,
           fullText = truncated ? safeText : formatIntegerAnswer(safeText, integer);
           send({ type: 'delta', text: fullText });
         }
+        try { onOutcome?.({text:fullText,truncated}); } catch {}
         let archived = false;
         try { archived = await save({ model: usedModel, truncated, fallbacks }); } catch {}
         send({ type: 'done', model: usedModel, chars: fullText.length, archived: archived === true, truncated, fallbacks });
       } catch (error) {
         const code = String(error?.code || error?.message || 'STREAM_FAILED').slice(0, 120);
+        try { onOutcome?.({failed:true,code,truncated:Boolean(fullText.trim())}); } catch {}
         if (fullText.trim() && !gated) {
           try { await save({ model: usedModel, truncated: true, error: code }); } catch {}
         }

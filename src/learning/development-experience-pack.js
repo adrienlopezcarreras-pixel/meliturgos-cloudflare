@@ -2226,6 +2226,28 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792838400000
   },
   {
+    "id": "codex-max2-recover-before-submission-20261218",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Reprendre une planification locale après un changement de version et vérifier son effet.",
+    "input": "Le graphe a démarré. La commande locale peut ne jamais avoir été envoyée. Le mandat a changé.",
+    "before": "Assimiler une étape commencée à une exécution et répéter indéfiniment la demande de reçu.",
+    "after": "Comparer le graphe signé, son historique, le reçu de revue, la réservation et les commandes du poste. Si aucune soumission ne peut avoir eu lieu, archiver sans transférer le mandat puis réinspecter. En cas de refus répété, isoler la cause dans une régression et contrôler le prochain résultat sur la même mission.",
+    "rationale": "La réservation, le départ du modèle et une correction vérifiée sont trois faits distincts. Une reprise ne doit ni ignorer un travail déjà envoyé ni valider un résultat absent.",
+    "tests": [
+      "node --test tests/core-supervision.test.mjs tests/gen2/max2-local-teacher-review.test.mjs tests/active-mission-diagnostics.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "heartbeat",
+      "local-only",
+      "recovery"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797595292725
+  },
+  {
     "id": "codex-core-verify-incident-before-claim-20261218",
     "source": "codex",
     "domain": "autonomous-development",

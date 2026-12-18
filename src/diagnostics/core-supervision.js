@@ -1,5 +1,7 @@
 // Summarize the existing cron, audit and repair lanes. Nothing in this
 // observer invokes a capability, changes owner control or approves a repair.
+import {deploymentObservation,observeDevelopment,developmentMessage} from './core-development.js';
+import {readCoreLesson} from './core-learning.js';
 import {recordError} from './error-ledger.js';
 
 const prefix = 'runtime-watchdog:core:';
@@ -80,6 +82,7 @@ export function createCoreObserver(env={},controller={},now=Date.now) {
     const previous=parse(row?.metadata_json);
     const snapshot={schema:1,modules,elapsed_ms:Math.max(0,now()-started)};
     if(lane==='minute') {
+      snapshot.development=await observeDevelopment(env,previous?.development,at).catch(()=>null);
       try { snapshot.tools=await toolPage(db,previous?.tools); }
       catch {snapshot.tools={observed:false,cursor:valid(previous?.tools?.cursor)?previous.tools.cursor:0,partial:true};}
     }
@@ -136,6 +139,10 @@ async function readCycles(db,now){
       if ([at,total,tested,failed].every(valid)&&at<=now&&now-at<=cadence.hourly&&tested<=total&&failed<=total)
         cycles.hourly.coverage={at,total,tested,failed};
     }
+    if(lane==='minute'&&fresh) {
+      const projection=deploymentObservation(raw.development,now);
+      if(projection)cycles.minute.development=developmentMessage(projection);
+    }
     if (lane==='minute' && fresh && raw.tools?.observed===true) {
       const {counts,failures}=raw.tools;
       if (counts && ['SUCCEEDED','FAILED','DENIED','UNKNOWN'].every(k=>valid(counts[k])&&counts[k]<=limit)) {
@@ -155,7 +162,7 @@ async function readRepairs(db){
 }
 export async function readCoreSupervision(db,now=Date.now()) {
   if(!db?.prepare) return null;
-  const [cycles,repairs]=await Promise.all([readCycles(db,now).catch(()=>null),readRepairs(db).catch(()=>null)]);
+  const [cycles,repairs,lesson]=await Promise.all([readCycles(db,now).catch(()=>null),readRepairs(db).catch(()=>null),readCoreLesson(db,now).catch(()=>null)]);
   if(!cycles) return null;
   const report={cycles,repairs};
   const minute=cycles.minute, tools=minute.tools;
@@ -176,5 +183,10 @@ export async function readCoreSupervision(db,now=Date.now()) {
     lines.push('Dernier audit · '+a.tested+' outils testés récemment sur '+a.total+' · '+a.failed+' derniers tests en échec.');
   } else lines.push('Couverture des tests non vérifiée.');
   if(repairs) lines.push('Registre des corrections · '+repairs.pending+' à examiner · '+repairs.linked+' associées à une mission.');
-  return {...report,lines};
+  if(minute.development){
+    lines.push(minute.development.text);
+    lines.push('Mon objectif permanent est de détecter les incidents, préparer une correction locale et en vérifier le résultat. Je distingue les travaux du dépôt des avancées mesurées par MAX2.');
+  }
+  if(lesson)lines.push(lesson.text);
+  return {...report,lesson,lines};
 }
