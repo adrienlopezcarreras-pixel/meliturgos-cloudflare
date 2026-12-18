@@ -62,6 +62,10 @@ rule('WAIT_FOR_PC', false, 'J’attends les ressources du PC. Le prochain cycle 
   'MAX2_LOCAL_TEACHER_COMPUTE_WAIT', 'MAX2_LOCAL_COMMAND_COMPUTE_WAIT','MAX2_LOCAL_COMPUTE_WAIT');
 rule('REINSPECT', true, 'Le PC ne déclare pas le format de plan demandé. Il faut faire valider par Teacher un nouveau plan JSON compatible avant tout envoi.',
   'MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE');
+rule('REINSPECT', true, 'Le plan obsolète a été archivé. Je dois vérifier la nouvelle inspection Teacher et son mandat avant tout envoi, sans réutiliser l’ancien avis.',
+  'MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED');
+rule('RECONCILE', true, 'La preuve de sauvegarde du plan archivé manque. Je dois rapprocher le journal et la tâche avant toute reprise.',
+  'MAX2_LOCAL_TEACHER_STALE_WRITE_UNVERIFIED','MAX2_LOCAL_TEACHER_RECONCILIATION_REQUIRED');
 rule('FOLLOW_COMMAND', false, 'Commande enregistrée. Je vérifie son état au prochain cycle sans la renvoyer.',
   'MAX2_LOCAL_PENDING_CLAIM','MAX2_LOCAL_COMMAND_IN_PROGRESS');
 rule('REVIEW_FORMAT',true,'Le plan reçu est illisible ou incomplet. La prochaine revue doit imposer les neuf champs JSON et une réponse plus courte. Je conserve les reçus sans renvoi.',
@@ -117,6 +121,8 @@ export function max2RepairDetail(code) {
 // A question is a local draft, never a grant to call an external model.
 // Only fixed, reviewable diagnostics may cross into this draft.
 const expertQuestions = new Map([
+  ['MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE','Comment sélectionner un transport JSON compatible avec les capacités déclarées du poste et obtenir une nouvelle validation Teacher sans réutiliser un ancien mandat ?'],
+  ['MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED','Comment vérifier la reprise d’une inspection Teacher après archivage du plan obsolète sans double exécution ?'],
   ['MAX2_INCIDENT_PLAN_FORMAT','Comment résoudre ce défaut de planification locale ? Contrôler la fin de réponse, les neuf champs et les types imposés. Tester une réponse tronquée.'],
   ['MAX2_INCIDENT_PLAN_PATH','Comment résoudre ce défaut de planification locale ? Vérifier la copie du chemin source approuvé et le rejet du fichier de test comme cible de code.'],
   ['MAX2_INCIDENT_PLAN_DECISION','Comment résoudre ce défaut de planification locale ? Vérifier que le plan de correction demande un changement et ne déclare pas un résultat sans preuve.'],
