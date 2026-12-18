@@ -236,6 +236,7 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 - `claude-council-rejection-resets-candidate-20261024` — un refus du Council remet le contenu de main sur la candidate, sans bloquer la chaîne.
 - `codex-retired-model-stale-routing-20261217` — protéger la sélection et l’invocation des modèles contre les anciens classements, configurations et adaptateurs.
 - `claude-zero-cost-proof-lists-every-model-20261024` — tout modèle du mentor doit figurer dans la preuve zéro coût, sinon il est écarté en silence.
+- `codex-max2-preserve-tests-during-planning-20261218` — écarter les plans locaux qui demandent de supprimer les tests avant la rédaction du correctif.
 - `codex-max2-decouple-plan-live-proof-20261217` — séparer les fichiers inspectés des preuves d’exécution et vérifier les résultats du programme même lorsque le plan est accepté.
 - `codex-max2-evolution-proof-20261217` — exiger la correction mesurée, le refus de la correction vide et le reçu de la mission sur le déploiement.
 - `codex-atomic-measured-evolution-20261217` — lier les mesures à la proposition dès son insertion et distinguer version suggérée, approuvée et vérifiée.

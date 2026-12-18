@@ -2226,13 +2226,36 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792838400000
   },
   {
+    "id": "codex-max2-preserve-tests-during-planning-20261218",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Évaluer un plan local destiné à une modification de code et un ajout de test.",
+    "input": "Le plan emploie les bonnes clés mais propose de supprimer les tests existants dans une de ses consignes.",
+    "before": "Choisir le premier plan bien formé puis attendre la rédaction du correctif pour détecter la suppression des tests.",
+    "after": "Avant de choisir un plan, refuser les consignes explicites de suppression ou de désactivation des tests. Distinguer ces actions d’une interdiction ou d’un risque décrit. Si un autre plan possède déjà son propre reçu, le vérifier sans relancer la commande. Maintenir aussi les contrôles du code et de la régression.",
+    "rationale": "La validité du format ne garantit pas la compatibilité avec un éditeur limité à l’ajout de tests. Les exemples de chemins peuvent être recopiés par un modèle local.",
+    "tests": [
+      "node --test tests/gen2/max2-focused-planning.test.mjs tests/multi-ai-xp-protocol.test.mjs",
+      "Relecture de plans locaux sur deux modèles avec le même extrait de code et de test."
+    ],
+    "tags": [
+      "max2",
+      "local-only",
+      "planner",
+      "regression"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797585337804
+  },
+  {
     "id": "codex-max2-decouple-plan-live-proof-20261217",
     "source": "codex",
     "domain": "autonomous-development",
     "task": "Éviter qu’un petit planificateur local confonde une référence de code avec une preuve d’exécution.",
     "input": "Le modèle remplit le champ des contrôles avec un identifiant Git ou des valeurs factices.",
     "before": "Les refus répétés de plans bloquaient la production de code.",
-    "after": "Pour une nouvelle paire relue, présenter ensemble la décision et son champ de preuve. Écrire explicitement la chaîne vide en l’absence de contrôle autorisé avant les métadonnées. Terminer par l’objectif, préserver les deux extraits, refuser les fichiers hors périmètre et conserver la vérification du comportement.",
+    "after": "Pour une nouvelle paire relue, présenter ensemble la décision et son champ de preuve. Écrire explicitement la chaîne vide en l’absence de contrôle autorisé avant les métadonnées. Conserver l’objectif et les deux extraits complets. Quand il reste de la place sans contrôle externe, rappeler le chemin inspecté et le champ de preuve vide après l’objectif. Refuser les fichiers hors périmètre et vérifier le comportement.",
     "rationale": "Le format contraint réduit une erreur fréquente. Une référence de code ne prouve aucune exécution et une réponse bien formée peut être incorrecte.",
     "tests": [
       "node --test tests/gen2/max2-focused-planning.test.mjs tests/max2-local-plan-json.test.mjs",

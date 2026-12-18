@@ -723,6 +723,13 @@ export function createMax2LocalPlanningMessages(job,bridge,code){
  const size=text=>new TextEncoder().encode(text).length;
  const heading=f=>f.path+' @ '+String(f.sha||'')+(f.startLine?' L'+f.startLine+'-L'+f.endLine:'');
  const complete=prompt+'\n'+code.files.map(f=>heading(f)+'\n'+f.excerpt).join('\n')+(focused?'\nObjectif: '+job.goal:'');
+ // Restate the reviewed target after the broader objective. Never evict a
+ // byte of inspected context, inject paths into the system message or replace
+ // real verification instructions with a fabricated empty evidence field.
+ if(focused&&!liveChecks&&/^(?:src|scripts)\/(?:[\w-]+\/)*[\w.-]+\.m?js$/.test(code.files[0].path)){
+  const scoped=complete+'\nFICHIERS: '+code.files[0].path+'\nLIVE_CHECKS: ""';
+  if(size(scoped)<=1900)return messages(scoped);
+ }
  if(size(complete)<=1900)return messages(complete);
  if(code.local_focus||code.repair_scope||bridge?.request?.spec?.local_focus||job.result_json?.max2_repair_revision||code.files.some(f=>f.startLine||f.endLine))fail('MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE');
  const marker='\n[Excerpt shortened; remainder omitted]';
