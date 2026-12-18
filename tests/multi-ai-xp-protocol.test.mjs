@@ -181,3 +181,16 @@ test('public FIDES meter and answer-ceiling lessons are validated for MEL', asyn
     assert.equal(pair.rejected, row.before);
   }
 });
+
+test('MAX2 preserves existing tests when selecting a local plan and keeps one learning record',async()=>{
+  const id='codex-max2-preserve-tests-during-planning-20261218';
+  const records=DEVELOPMENT_EXPERIENCE_PACK.filter(item=>item.id===id);
+  assert.equal(records.length,1);
+  assert.equal(validateAgentExperience(records[0]).ok,true);
+  assert.equal(BOOTSTRAP_CORRECTIONS.filter(item=>item.id===id).length,1);
+  const engine=new LearningEngine({memory:new MemoryStub()});
+  const bundle=await engine.trainingBundle({minQuality:0.95,limit:500});
+  const pair=bundle.preference.find(item=>item.id===id);
+  assert.equal(pair.chosen,records[0].after);
+  assert.equal(pair.rejected,records[0].before);
+});

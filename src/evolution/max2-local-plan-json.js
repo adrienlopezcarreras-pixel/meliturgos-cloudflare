@@ -7,6 +7,19 @@ export function localPlanText(raw, version, files){
  return decodeMax2LocalPlanJson(raw,version,files);
 }
 
+// The paired editor can only append tests. Reject explicit removal or
+// disabling instructions before ranking a plan. This conservative check
+// complements the code validator, it does not authorize any edit.
+function weakensExistingTests(text){
+ const normalized=text.normalize('NFKD').replace(/[\p{M}\p{Cf}]/gu,'').toLowerCase().replace(/\s+/g,' ');
+ const action=/\b(?:supprimer|supprimez?|effacer|desactiver|desactivez?|retirer|retirez?|omettre|ignorer|neutraliser|delete|drop|remove|skip|disable|ignore)\s+(?:(?:tous|toutes|les|la|le|des|anciens|anciennes|all|the|current|existing|previous|old|unit|automated)\s+){0,4}(?:tests?|assertions?|suites? de tests?)\b/g;
+ for(const match of normalized.matchAll(action)){
+  const before=normalized.slice(0,match.index);
+  if(!/\b(?:pas|jamais|sans|eviter de|interdit de|not|never|without|avoid|don't)\s+$/.test(before))return true;
+ }
+ return false;
+}
+
 export function decodeMax2LocalPlanJson(raw,version,files){
  const fail=()=>{throw Object.assign(Error('IMPLEMENTATION_QUALITY_CONTRACT_MISSING'),{code:'IMPLEMENTATION_QUALITY_CONTRACT_MISSING'});};
  if(typeof raw!=='string'||raw.length>4000)fail();
@@ -24,6 +37,11 @@ export function decodeMax2LocalPlanJson(raw,version,files){
   const paths=new Set(value.FICHIERS.split(/[\s,;]+/));
   if(!Array.isArray(files)||!files.some(f=>f?.path&&paths.has(f.path)))fail();
   if(version===6&&(files.length!==2||[...paths].some(path=>path&&!files.some(f=>f?.path===path))))fail();
+  if(version===6){
+   const actions=[value.CHANGEMENTS,value.REUTILISATION,value.TESTS,value.CRITERES_DE_FIN];
+   if(actions.some(weakensExistingTests)||actions.some(t=>/^(?:\.{2,}|…)$/.test(t.trim())))fail();
+   if(files.some(f=>f?.path===value.TESTS.trim()))fail();
+  }
   const placeholder=/^(?:yes|no|none|null|true|false|n[/]?a|oui|non|aucune?|néant|sans objet|tbd|todo|[-.]+)[.!]?$/iu;
   if(schema.required.some(k=>k!=='LIVE_CHECKS'&&placeholder.test(value[k].trim())))fail();
  }
@@ -52,10 +70,11 @@ export function createMax2LocalPlanInstruction(){
 
 // The local planner tends to copy the last inspected SHA into a trailing
 // LIVE_CHECKS field. Keep the decision and evidence requirement adjacent.
-// This fixed example never incorporates untrusted source or previous output.
+// Keep untrusted text, sample paths and example fixes out of the system
+// message. A small planner can copy an entire sample as its own proposal.
 export function createMax2FocusedPlanInstruction(){
- return "Plan in strict JSON. For a bug start with {\"DECISION\":\"IMPLEMENT\",\"LIVE_CHECKS\":\"\" and keep LIVE_CHECKS empty. Never put a SHA or None. VERIFY_EXISTING requires actual allowed checks. Use short French phrases like:\n"+
-  "{\"DECISION\":\"IMPLEMENT\",\"LIVE_CHECKS\":\"\",\"FICHIERS\":\"src/sample.js\",\"CHANGEMENTS\":\"corriger le calcul\",\"REUTILISATION\":\"fonction existante\",\"TESTS\":\"cas limite\",\"RISQUES\":\"résultat incorrect\",\"ROLLBACK\":\"annuler le patch\",\"CRITERES_DE_FIN\":\"tests verts\"}";
+ return "Plan in strict JSON. For a bug use \"DECISION\":\"IMPLEMENT\",\"LIVE_CHECKS\":\"\". Never put SHA or None. VERIFY_EXISTING needs allowed checks. FICHIERS: copy the first inspected path only. CHANGEMENTS: fix the specific fault from Teacher in the first excerpt. TESTS: give a new input with expected result. Keep all tests. Max 5 words per field, e.g.\n"+
+  "{\"REUTILISATION\":\"keep the API\",\"RISQUES\":\"regression\",\"ROLLBACK\":\"revert patch\",\"CRITERES_DE_FIN\":\"tests pass\"}";
 }
 
 // Fixed schema for implementation-only requests; never used for verification.
