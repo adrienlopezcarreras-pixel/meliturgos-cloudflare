@@ -1,5 +1,6 @@
 // A review-only local Teacher lane. A one-click intent permits this bounded
 // review, not a cutover, implementation, publication, or production mutation.
+import { isMax2LocalOutputComplete } from './max2-local-only-contract.js';
 import {readAutonomyControl} from './autonomy-control.js';
 import {readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
 import {inspectMax2PreTeacherAdmission,isMax2LocalTeacherRequest,isRetirableMax2LocalApproval,isRetirableMax2FailedPlanning} from './max2-preteacher-admission.js';
@@ -296,7 +297,7 @@ export async function verifyMax2LocalTeacherApprovalReceipt({env,job,intent,poli
      plan.steps?.length!==1||plan.steps[0].action!=='sovereignty.ai.invoke'||p?.model!==spec.model||
      p.model_digest!==spec.modelDigest||p.local_only!==true||p.required_compute_profile!=='light'||
      !same(p.messages,messages)||p.max_tokens!==spec.outputLimit||p.owner_inference_deadline_ms!==record.deadlineAt||
-     evaluateOptionalAiResultProof({plan,result}).ok!==true||result.outputs[0].ok===false)return false;
+     evaluateOptionalAiResultProof({plan,result}).ok!==true||!isMax2LocalOutputComplete(result.outputs[0],spec.outputLimit))return false;
   const answer=parseLocalTeacherVerdict(result.outputs[0].text);
   return answer?.verdict==='APPROVE_PLAN'&&answer.feedback===review.feedback;
  }catch{return false;}
@@ -678,7 +679,7 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
    }
    if(row.finished_at>=record.deadlineAt)return wait('MAX2_LOCAL_TEACHER_RESULT_UNVERIFIED');
    let result;try{result=JSON.parse(row.result_json);}catch{return wait('MAX2_LOCAL_TEACHER_RESULT_UNVERIFIED');}
-   if(evaluateOptionalAiResultProof({plan,result}).ok!==true||result.outputs[0].ok===false)
+   if(evaluateOptionalAiResultProof({plan,result}).ok!==true||!isMax2LocalOutputComplete(result.outputs[0],spec.outputLimit))
     return wait('MAX2_LOCAL_TEACHER_RESULT_UNVERIFIED');
    const answer=parseLocalTeacherVerdict(result.outputs[0].text);
    if(!answer)return archiveRetry(j,record,'INVALID_VERDICT',{finishedAt:row.finished_at,resultDigest:await planSha256(row.result_json)});

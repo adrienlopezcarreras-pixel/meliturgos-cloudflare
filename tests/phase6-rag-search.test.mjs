@@ -5,6 +5,9 @@ import { sqliteD1 } from './helpers/sqlite-d1.mjs';
 
 const db = {
   prepare(sql) {
+    if (sql === 'PRAGMA table_info(memories)') return {
+      async all() { return {results:[{name:'content'},{name:'valid_until'}]}; },
+    };
     return {
       bind() {
         return {

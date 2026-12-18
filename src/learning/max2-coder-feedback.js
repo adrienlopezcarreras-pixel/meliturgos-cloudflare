@@ -1,11 +1,10 @@
 // MAX2 learns only a validator category. Neither free text nor source or
 // credentials from prior jobs may enter the next prompt. A parsed proposal
 // is still an observation, never a verified solution or execution grant.
-import {MentorMemoryRepository} from './mentor-memory.js';
+import {MentorMemoryRepository,MAX2_CODER_OBSERVATION as kind} from './mentor-memory.js';
 import {roadmapContractRevision,codeContractForRoadmapJob} from '../roadmap/roadmap-code-contracts.js';
 import {planSha256} from '../portability/atomic-dispatch.mjs';
 
-const kind='MAX2_CODER_OBSERVATION';
 const schema='mel.max2.coder-observation/v1';
 const digest=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const category=new Map([

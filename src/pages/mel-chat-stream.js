@@ -48,6 +48,7 @@ async function melChatFetch(payload, { firstByteMs = 120000, idleMs = 105000, si
   }
   function chatErrorText(code) {
     const messages = {
+      CLIENT_MESSAGE_ID_CONFLICT:'Ce numéro de message est déjà utilisé. L’échange précédent est conservé. Reformule la question avant de la renvoyer.',
       COMPANION_OFFLINE_OR_NOT_AUTHORIZED:'Le PC est hors ligne ou non autorisé. Vérifie la connexion et les autorisations de Companion.',
       LOCAL_COMPUTE_DISABLED:'Le calcul sur PC est désactivé dans Companion.',
       POWERSHELL_LOCAL_OPT_IN_REQUIRED:'Companion ne dispose pas de l’autorisation requise pour lancer le modèle.',
@@ -75,6 +76,8 @@ async function melChatFetch(payload, { firstByteMs = 120000, idleMs = 105000, si
       LOCAL_MODEL_INVALID_RECEIPT:'Le PC n’a pas transmis de réponse vérifiable.',
       LOCAL_MODEL_PROCESS_FAILED:'Le moteur du PC a signalé un échec.',
       LOCAL_MODEL_OUTPUT_TRUNCATED:'La réponse du PC est incomplète. Essaie une demande plus courte.',
+      MEMORY_WRITE_UNCONFIRMED:'MEL n’a pas pu confirmer l’enregistrement en mémoire. Tu peux réessayer avec la même demande.',
+      MEMORY_CONTENT_REFUSED:'MEL a refusé la mise en mémoire. Retire les données sensibles avant de réessayer.',
       LOCAL_DB_UNAVAILABLE:'La base de coordination du moteur local est indisponible.',
       LOCAL_MODEL_INCOMPLETE:'Le modèle local a interrompu sa réponse.',
       AI_BINDING_MISSING:'Aucun moteur disponible. Vérifie le PC et les réglages du chat.',

@@ -6,6 +6,7 @@ import {mkdtemp,readFile,writeFile,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import worker from '../src/visual-final-entry.js';
+import { navigateAuditDocument, objectivePositionRestored } from './ui-browser-checks.mjs';
 
 const output=process.env.MEL_UI_AUDIT_OUTPUT || '/tmp/mel-interface-browser-proof';
 await mkdir(output,{recursive:true});
@@ -67,8 +68,7 @@ try{
  await send('Runtime.enable');await send('Page.enable');await send('Fetch.enable',{handleAuthRequests:true});
  for(const path of ['/','/professor','/revenus','/veille','/shardvault','/about','/privacy','/fides','/public/wordpress-chat']){
   currentPage=path;await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
-  await send('Page.navigate',{url:'http://127.0.0.1:'+server.address().port+path});
-  for(let i=0;i<100;i++){if(await evaluate('document.readyState==="complete"'))break;await pause(50);}
+  await navigateAuditDocument({send,evaluate,pause},'http://127.0.0.1:'+server.address().port+path);
   await pause(350);
   const snapshot=await evaluate(`(()=>({title:document.title,bodyLength:document.body.textContent.trim().length,heading:document.querySelector('h1,h2')?.textContent,controls:[...document.querySelectorAll('button,a[href],input,textarea,select,[role="button"]')].map((e,i)=>({index:i,id:e.id,tag:e.tagName,label:(e.getAttribute('aria-label')||e.textContent||e.getAttribute('placeholder')||e.name||'').trim().slice(0,160),type:e.type||null,href:e.getAttribute('href'),view:e.dataset.view||null,panel:e.closest('[data-panel]')?.dataset.panel||null,disabled:e.disabled===true,visible:!!e.getClientRects().length,accessibleName:!!(e.getAttribute('aria-label')||e.getAttribute('aria-labelledby')||e.textContent?.trim()||e.labels?.length||e.title)}))}))()`);
   if(path==='/revenus'){
@@ -116,9 +116,14 @@ try{
    const restoredClick=await pointerClick('#objectiveShow');
    const reopened=await evaluate("!document.querySelector('#objectivePanel').hidden");
    record(path,'objective:restore','real pointer click','Objective shown again',reopened,restoredClick&&reopened?'PASS':'FAIL','browser-results.json');
-   await send('Page.reload');
-   for(let i=0;i<100;i++){if(await evaluate('document.readyState===\"complete\"'))break;await pause(50);}await pause(100);
-   const persisted=await evaluate("(()=>{const p=document.querySelector('#objectivePanel');const r=p.getBoundingClientRect();return !p.hidden&&Math.abs(r.left-parseFloat(localStorage.getItem('mel-professor-objective-float-v1')?JSON.parse(localStorage.getItem('mel-professor-objective-float-v1')).left:-100))<3})()");
+   await navigateAuditDocument({send,evaluate,pause});
+   await pause(100);
+   const persisted=objectivePositionRestored(moved,await evaluate(`(()=>{
+    const p=document.querySelector('#objectivePanel'),r=p?.getBoundingClientRect();
+    let stored;
+    try{stored=JSON.parse(localStorage.getItem('mel-professor-objective-float-v1'));}catch{}
+    return {visible:!!r?.width&&!!r?.height&&!p.hidden&&getComputedStyle(p).visibility==='visible',left:r?.left,top:r?.top,stored};
+   })()`));
    record(path,'objective:persistence','reload after drag','Stored position restored',persisted,persisted?'PASS':'FAIL','browser-results.json');
   }
   if(path==='/professor'){
@@ -149,6 +154,34 @@ try{
    record(path,'activity:compact-default','open approved Code surface','Starts compact until explicit expansion',compact,compact?'PASS':'FAIL','browser-results.json');
    await pointerClick('#melCodeLiveCollapse');
    for(const action of ['collapse','reopen']){const result=await evaluate(`(()=>{document.querySelector('#melCodeLiveCollapse').click();return {collapsed:document.querySelector('#melCodeLivePanel').classList.contains('is-collapsed'),expanded:document.querySelector('#melCodeLiveCollapse').getAttribute('aria-expanded')}})()`);const closed=action==='collapse';record(path,'activity:'+action,'click','Collapsed state and aria-expanded agree',JSON.stringify(result),result.collapsed===closed&&result.expanded===String(!closed)?'PASS':'FAIL','browser-results.json');}
+   // Use a labelled local row and a two-line summary at the default desktop
+   // size. Reaching scrollBottom alone can leave the row behind the header.
+   const geometry=await evaluate(`(async()=>{
+    const panel=document.querySelector('#melCodeLivePanel');
+    const summary=document.querySelector('#melCodeMax');
+    const status=document.querySelector('#melCodeLiveStatus');
+    const original=[summary.textContent,status.textContent];
+    const id='local-layout-check';
+    let row;
+    try{
+     melCodeLiveRecord({id,label:'Exemple local · mise à jour de la mission',source:'local-fixture',
+       status:'queued',detail:{example:true}});
+     row=document.querySelector('[data-event-key="'+id+'"]');
+     summary.textContent='Exemple local · En attente de la confirmation du poste autorisé pour cette mission.';
+     status.textContent='En attente d’une demande Code.';
+     await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+     const top=document.querySelector('#melCodeLiveTop').getBoundingClientRect();
+     const event=row.getBoundingClientRect(),box=panel.getBoundingClientRect();
+     const end=summary.getBoundingClientRect();
+     return {height:box.height,covered:Math.max(0,top.bottom-event.top),overflow:Math.max(0,end.bottom-box.bottom),
+       visible:event.height>0&&end.height>0&&event.bottom<=box.bottom+1&&end.top>=top.bottom-1};
+    }finally{
+     row?.remove();summary.textContent=original[0];status.textContent=original[1];
+    }
+   })()`);
+   record(path,'activity:unobscured-event','measure a local receipt with two lines of MAX context',
+    'Newest receipt and summary visible below the sticky header',JSON.stringify(geometry),
+    geometry.visible&&geometry.covered<=1&&geometry.overflow<=1?'PASS':'FAIL','browser-results.json');
    const priorActivityCount=await evaluate("document.querySelector('#melCodeLiveEvents').children.length");
    await evaluate(`for(let i=0;i<40;i++)melCodeLiveRecord({id:'local-browser-'+i,label:'Local fixture event '+i+': '+'Local fixture stress details '.repeat(80),status:'done',source:'local-fixture'})`);await pause(1000);
    const scroll=await evaluate(`(()=>{const p=document.querySelector('#melCodeLivePanel');return {bottom:Math.abs(p.scrollHeight-p.clientHeight-p.scrollTop)<3,overflow:p.scrollHeight>p.clientHeight}})()`);
@@ -162,8 +195,8 @@ try{
     await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',text:'\r',unmodifiedText:'\r',windowsVirtualKeyCode:13});await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
     const reopened=await evaluate("!document.querySelector('#melCodeLivePanel').classList.contains('is-collapsed')");
     record(path,'activity:keyboard-reopen','Enter on focused button','Panel reopened',reopened,reopened?'PASS':'FAIL','browser-results.json');
-    await send('Page.reload');
-    for(let i=0;i<100;i++){if(await evaluate('document.readyState==="complete"'))break;await pause(50);}await pause(100);
+    await navigateAuditDocument({send,evaluate,pause});
+    await pause(100);
     const restored=await evaluate("document.querySelector('#melCodeLivePanel').classList.contains('is-collapsed')&&document.querySelector('#melCodeLiveCollapse').getAttribute('aria-expanded')==='false'");
     record(path,'activity:reload-collapse','reload after explicit expansion','Approved compact default restored',restored,restored?'PASS':'FAIL','browser-results.json');
     if(restored)await evaluate("document.querySelector('#melCodeLiveCollapse').click()");

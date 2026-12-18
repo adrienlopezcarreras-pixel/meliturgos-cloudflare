@@ -5,6 +5,9 @@ import { RAGService } from '../src/search/rag-service.js';
 function memoryDb(){
   return {
     prepare(sql){
+      if(sql==='PRAGMA table_info(memories)')return {
+        async all(){return {results:[{name:'content'},{name:'valid_until'}]};}
+      };
       return {
         bind(){
           return {

@@ -1,3 +1,4 @@
+import {flagFunction,flagExample} from './max2-boolean-branches.js';
 import {parse} from 'acorn';
 import {reviewedReturn} from './max2-regression.js';
 
@@ -51,4 +52,32 @@ export function missingKeyCase(visible,plan,goal){
     !['Identifier','MemberExpression','ObjectExpression'].includes(args[0].type))return null;
  if(calls.some(([table,key])=>emptyObject(table)&&key.value==='missing'))return null;
  return {find:target.find,input:name+"({}, 'missing')"};
+}
+
+// Identify only the selected branch, never a replacement or expected
+// value. A previous guard must be inactive under the reviewed defaults.
+export function directFlagCase(visible,plan,goal){
+ if(!Array.isArray(visible)||visible.length!==2||visible.some(v=>typeof v?.content!=='string'||v.content.length>1900)||
+    typeof goal!=='string'||goal.length>1000||/[\r\n]|\b(?:not|pas|never|jamais|sauf|unless|except)\b/i.test(goal))return null;
+ const match=goal.match(/\b(?:si|if|when) +([A-Za-z_]\w{0,63}) +(?:vaut|est|is) +(true|false)(?= *[,.:]| *$)/i);
+ if(!match||(goal.match(/\b(?:true|false)\b/gi)||[]).length!==1)return null;
+ const flag=match[1],value=match[2].toLowerCase()==='true';
+ const testGoal=String(plan).match(/^TESTS: *([^\r\n]{1,120})$/m)?.[1];
+ if(!['cas limite','edge case','cas direct pour '+flag,'test '+flag].includes(testGoal))return null;
+ const source=visible[0].content,fn=flagFunction(source);
+ const target=fn?.select(new Map([[flag,value]]));
+ if(target?.key!==flag||target.when!==value)return null;
+ let tests;
+ try{tests=parse(visible[1].content,options).body;}catch{return null;}
+ if(!tests.length||!tests.every(t=>{
+  const sample=flagExample(fn,t.expression);
+  return sample&&sample.selected!==target&&sample.selected.value.value===sample.expected;
+ }))return null;
+ const {statement,value:literal}=target;
+ const find=source.slice(statement.start,statement.end);
+ if(!find.endsWith(';')||/[\r\n]/.test(find)||source.indexOf(find)!==source.lastIndexOf(find)||
+    source.indexOf(literal.raw)!==source.lastIndexOf(literal.raw))return null;
+ const input=fn.id+'({'+flag+': '+value+'})';
+ if(statement.argument===literal)return {find,input};
+ return {find,input,template:source.slice(statement.start,literal.start)+'...'+source.slice(literal.end,statement.end)};
 }

@@ -3,7 +3,9 @@
 - `codex-professor-local-health-on-demand-20261217` — ouvrir le chat local sans sondage automatique, mutualiser le diagnostic du tableau de bord et garder le contrôle manuel accessible.
 - `codex-snapshot-local-chat-queue-20261217` — figer le choix du modèle à l’envoi dans chaque onglet et interrompre les continuations automatiques au changement de moteur. La disponibilité du PC et les droits restent à vérifier à l’exécution.
 
+- `codex-ui-async-regression-verdict-20261218` — attendre le verdict du contrôle de la page servie et vérifier le code de sortie avec une panne isolée.
 - `codex-chat-work-live-panels-20261217` — isoler les plans par fil, ignorer les retours périmés et finir la lecture paginée de WORK.
+- `codex-chat-verify-integer-output-20261218` — vérifier le calcul entier explicitement demandé avant le premier fragment et conserver une réponse identique dans l’historique.
 - `codex-stream-first-answer-idle-20261217` — borner le délai avant le premier contenu puis les silences du flux. Une réponse partielle interdit de basculer vers un autre modèle. Dans les deux interfaces, les battements et la fermeture du réseau ne prouvent jamais un succès. Tests de flux et de file avec horloge simulée et navigateur.
 
 - `codex-roadmap-expiry-recertification-not-reimplementation-20261106` — recertifier tous les points sans preuve récente dans le créneau MAX; une recette absente ouvre un lot de code/test séparé, qui ne valide pas le point parent; compteurs alignés sur les preuves et le registre courant; preuves SQLite, pas une certification production.
@@ -111,6 +113,7 @@ Cette leçon est matérialisée dans `src/learning/runtime-operating-experience.
 - `shardvault-semantic-rate-limit-20260920` — parser les erreurs sémantiques de rate-limit même sous HTTP 200.
 - `codex-max2-regression-new-input-20261217` — vérifier la nouveauté des entrées avant d’accepter une assertion proposée par le codeur local.
 - `codex-private-read-archive-boundary-20261217` — vérifier le connecteur, la période civile et les champs affichables lors d’une lecture privée.
+- `codex-work-page-signed-drafts-20261218` — Paginer les livrables WORK sur toutes les sections d’un seul instantané vérifié, avant de limiter la réponse.
 - `codex-connector-proof-identity-20261217` — exiger la lecture effective du bon service et séparer accès délégué et autorisation directe dans les preuves.
 - `shardvault-independent-exact-sha-restore-gate-20260920` — reconstruction externe indépendante + SHA exact + perte de trois fragments avant readiness.
 - `knowledge-routing-specificity-precedence-20260920` — la connaissance durable ne doit pas voler code.integrity ou web.research.
@@ -124,12 +127,14 @@ Cette leçon est matérialisée dans `src/learning/runtime-operating-experience.
 
 ## Expériences 2026-09-21–22 — mémoire, release, gouvernance et Council
 
+- `codex-max2-mandate-read-isolation-20261218` — Isoler et annuler chaque lecture du mandat Teacher. Protéger le suivi d’une écriture déjà lancée jusqu’au reçu.
 - `codex-chat-reachable-viewport-20261217` — contrôler les points de clic du chat, les superpositions et la conservation des positions bureau lors du passage sur mobile. Voir `tests/professor-floating-objective.test.mjs`.
 - `bootstrap-memory-completeness-proof-20260922` — complétude d’archive sans plafond arbitraire, reçus par conversation et inventaire bidirectionnel fail-closed.
 - `bootstrap-memory-attachment-backfill-20260922` — métadonnées/pièces jointes historiques idempotentes; contenu binaire seulement si les octets réels sont récupérés.
 - `bootstrap-memory-unified-retrieval-provenance-20260922` — retrieval mémoire+archives unifié, provenance conservée, fallback sûr et reconstruction vérifiable.
 - `bootstrap-explicit-approval-context-20260922` — une action sensible requiert une approbation propriétaire exacte et scoped; jamais un simple `confirm:true` agentique.
 - `bootstrap-live-user-path-capability-proof-20260922` — DONE_VERIFIED seulement après smoke exact-SHA sur le chemin utilisateur réellement déployé.
+- `codex-lora-proposal-activation-evidence-20261218` — Comparer les mêmes mesures et domaines dès la proposition LoRA. Partager le verdict avec l’évaluation et l’activation.
 - `codex-capability-preflight-truncated-get-20261217` — ne lire le diagnostic de santé qu’après un GET complet et garder chaque preuve réelle obligatoire.
 - `codex-tool-receipt-after-inference-loss-20261217` — préserver le reçu vérifié après confirmation ou panne de synthèse sans rejouer l’action ni confondre attente et réussite.
 - `bootstrap-observability-terminal-event-bounded-20260922` — un événement terminal corrélé et borné par exécution, sans entrée brute sensible.
@@ -148,6 +153,7 @@ Preuves principales : commits `04f6f5b`, `162914d`, `f464c50`, `01937da`, `4c213
 
 - `bootstrap-divergent-candidate-targeted-promotion-20260927` — quand une candidate historique est fortement divergente, reconstruire le lot validé sur une branche fraîche depuis le `main` courant au lieu de fusionner/forcer tout l’historique.
 - `codex-isolate-guests-from-owner-pc-20261217` — isoler le chat invité de la file du PC privé et vérifier le moteur réel avant de compter un vote indépendant.
+- `codex-max2-check-generation-completion-20261218` — Vérifier la fin de la génération locale au retour, à la reprise et à la relecture de la preuve, même si le texte est analysable.
 - `codex-check-prepared-diff-before-council-20261217` — mesurer le diff complet des paquets sérialisés avant la revue indépendante et conserver chaque fichier dans son périmètre.
 - `bootstrap-preserve-newer-main-hardening-20260927` — sur les fichiers partagés, préserver les durcissements plus récents de `main` et ne réappliquer que le delta réellement manquant du lot.
 - `bootstrap-active-pr-branch-unicity-20260927` — définir les branches actives par les PR réellement ouvertes, fermer les branches/PR supersédées et conserver des exceptions de lab strictement bornées.
@@ -198,6 +204,7 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 - `codex-mini-peer-confirmation-20261217` — attendre la confirmation distante d’une indication BLE, isoler les délais ambigus et limiter les reprises aux refus sans envoi.
 - `self-knowledge-of-autonomy-modes-20261018` — chaque mode d’autonomie (MAX) a une description factuelle unique dans les capacités réelles ; les questions à son sujet sont ancrées sur autonomy.status.
 
+- `codex-mentor-retry-inference-boundary-20261218` — Réappliquer les contraintes de calcul et de coût avant une reprise. Conserver la séparation entre correction et revue indépendante.
 - `mentor-complete-proposal-validation-20261019` — valider toute l’enveloppe multi-fichier, ses chemins uniques et ses limites avant de préparer le paquet Teacher ; réparation bornée recevant réellement le diagnostic typé du validateur (syntaxe/SEARCH), sans payload non inspecté ni persistance partielle ; test complémentaire validé séparément puis composé, aussi après réparation, sous les mêmes limites et budget. Preuves locales du vrai MentorEngine et de son paquet SQLite, sans certification production.
 
 - `zero-cost-evidence-renewal-without-redeploy-20261019` — renouveler les preuves zéro coût dans D1 avec le validateur et l’expiration stricts inchangés; heartbeat et relay existants demandent une preuve neuve dédupliquée; aucune promotion de version depuis le workflow secondaire.
@@ -212,6 +219,7 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 - `claude-github-token-no-workflow-chaining-20261023` — un run lancé par github.token ne déclenche ni workflow_run ni push-trigger ; lancer l’étape suivante par workflow_dispatch.
 - `codex-max2-private-device-binding-20261217` — comparer l’inscription privée du PC à celle du mandat local et refuser tout transfert implicite.
 - `codex-heartbeat-signed-delivery-20261217` — vérifier la réception des sondes signées, installer uniquement une clé manquante et préserver les liaisons existantes.
+- `codex-max2-independent-regression-verdicts-20261218` — conserver chaque preuve de régression lorsqu’une autre comparaison est indécidable.
 - `codex-max2-literal-contradiction-check-20261217` — refuser une assertion contredite par un calcul littéral ou déjà vraie avant correction, puis exécuter les régressions en isolation.
 - `codex-max2-reviewed-goal-boundary-20261217` — chercher une entrée de régression dans l’objectif et l’expression relue quand le plan demande seulement un cas limite.
 - `codex-max2-teacher-contract-cas-20261217` — conserver le contrat du chantier depuis la prise en charge de Teacher jusqu’au mandat local.
@@ -221,6 +229,7 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 - `claude-main-equal-is-not-candidate-applied-20261023` — un paquet n’est « déjà appliqué » que s’il égale main et la candidate exacte.
 - `codex-max2-contract-feedback-20261217` — après un refus pour rupture d’API, guider la correction vers le corps de la déclaration relue et garder les tests indépendants du résultat proposé.
 - `codex-rollback-initial-propagation-20261217` — borner la propagation avant le premier accès à la base et exiger les trois preuves du retour arrière.
+- `codex-max2-strict-comparison-semantics-20261218` — distinguer la comparaison stricte de Node et les opérateurs JavaScript en validant aussi le zéro signé.
 - `codex-max2-substantive-paired-edits-20261217` — rejeter une modification purement typographique, une rupture de signature et une assertion qui ne vérifie rien avant d’exécuter la régression locale.
 - `codex-max2-work-confirmed-result-20261217` — distinguer un reçu de file du résultat exécuté avant la reprise de Work par MAX2.
 - `codex-coalesce-overlapping-recovery-20261217` — regrouper les alertes qui demandent la même restauration et conserver la preuve de tout effet partiel.
@@ -241,18 +250,21 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 - `claude-lease-must-outlive-the-work-20261025` — un bail court est renouvelé tant que son tick vit ; l'écriture finale se réapplique si l'approbation tient.
 - `codex-cancel-concurrent-model-work-20261217` — transmettre l’annulation du client au répartiteur et contrôler les relances après expiration.
 - `claude-hidden-cap-must-not-override-setting-20261025` — aucun plafond interne ne contredit un réglage affiché.
+- `codex-ui-reload-document-20261218` — attendre un nouveau document stable avant de vérifier les deux coordonnées restaurées après rechargement.
 - `codex-verify-visible-panel-navigation-20261217` — vérifier le panneau affiché au clavier, les observations appariées et la stabilité de la révision pendant la recette.
 - `claude-shared-candidate-follows-main-20261025` — la candidate partagée suit main en fast-forward.
 - `claude-origin-is-not-target-roadmap-20261025` — l'item d'origine d'une mission n'est pas l'item qu'elle réalise.
 - `codex-atomic-cloud-reservation-20261217` — réserver le coût estimé en une opération conditionnelle avant envoi et rapprocher la mesure du jour initial.
 - `claude-zero-cost-proof-checked-against-invoice-20261025` — une preuve de gratuité se confronte à la facture ; seule une limite mesurée garantit zéro dépense.
 - `claude-new-test-where-imports-resolve-20261025` — un test généré doit être placé là où ses imports relatifs résolvent.
+- `codex-chat-archive-winning-exchange-20261218` — relire le tour conservé avant de confirmer la sauvegarde et synchroniser la mémoire depuis la ligne effectivement écrite.
 - `codex-tab-owned-archive-recovery-20261217` — isoler le fil de chaque onglet et récupérer uniquement sa réponse enregistrée pour le propriétaire authentifié.
 - `claude-reasoning-model-token-budget-20261025` — un modèle à raisonnement a besoin d'un budget de tokens qui couvre le raisonnement, sinon la réponse est vide.
 - `codex-fence-checkpoint-on-takeover-20261217` — lier les écritures de reprise au verrou actif et rejeter tout résultat tardif de l’ancienne tentative.
 - `claude-limited-budget-proof-runs-weekly-20261025` — une preuve de release qui consomme un quota limité tourne une fois par semaine.
 - `codex-repair-episode-after-confirmation-20261217` — distinguer la récidive du rejeu après une mesure complète et postérieure à la réparation.
 - `claude-clone-test-sees-committed-files-20261025` — un test fondé sur un clone ne voit que les fichiers commités.
+- `codex-chat-memory-installed-layout-20261218` — Vérifier les tables livrées et les tables créées à la demande. Choisir une seule écriture compatible avant de confirmer un enregistrement.
 - `codex-local-memory-through-serialized-turn-20261217` — vérifier le rappel après sérialisation locale et rendre les écritures concurrentes de souvenirs idempotentes.
 - `claude-budget-meter-needs-every-model-rate-20261026` — un compteur de dépense estimé doit connaître le tarif réel de chaque modèle utilisé.
 - `codex-focused-context-before-repository-20261217` — distinguer les exemples de code des consultations du dépôt et mesurer la taille du contexte en gardant les protections.
@@ -286,6 +298,7 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 - `codex-batch-safety-facts-before-recovery-effects-20261106` — évaluer les signaux de sécurité du lot avant tout exécuteur de reprise; préserver les contre-mesures indépendantes et distinguer refus de reprise et activation. Paquet testé localement, livraison de mission encore requise.
 
 - `codex-max2-retry-return-case-20261217` — pour une clé absente, dériver une nouvelle entrée du code relu après refus sans fournir la correction ou le résultat.
+- `codex-max2-post-action-readback-20261218` — relire le contrôle après chaque action sans réutiliser une réponse antérieure ni doubler la commande.
 - `codex-standalone-mandate-dependencies-20261217` — vérifier le script de mandat émis sans injecter les imports absents du navigateur.
 - `codex-verify-compiled-chat-transport-20261217` — analyser la requête de chat dans le JavaScript compilé et refuser les appels absents ou déconnectés.
 - `codex-domain-findings-keep-durable-row-references-20261106` — conserver des références bornées aux lignes SQL qui justifient les constats, avec omissions explicites et sans contenu privé; valider sur de vraies tables. Preuves locales, livraison de mission encore requise.
@@ -307,3 +320,5 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 - `codex-inline-code-web-intent-20261217` — Traiter le code fourni dès le routage initial et vérifier les appels sortants sur le chemin complet de la page.
 - `codex-local-whole-turn-visible-output-20261217` — vérifier le dernier tour sur les octets transmis et séparer la réponse visible du code complet.
 - `codex-pc-context-vram-20261217` — Adapter le contexte local à la taille encodée et mesurer séparément le chargement et la génération.
+
+- `codex-max2-zero-euro-exact-amounts-20261218` — Conserver le montant exact et l’identité du modèle de la configuration jusqu’à la requête. Tests dans `tests/augmentio-http-chat-adapter.test.mjs`.

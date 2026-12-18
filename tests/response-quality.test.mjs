@@ -232,3 +232,34 @@ test('MEL-CHAT-07: every sub-request and the latest correction reach the quality
   for (const part of ['FAITS', 'HYPOTHÈSES', 'REFUS', 'SOURCES CONSULTÉES']) assert.match(instruction, new RegExp(part));
   assert.doesNotMatch(q.buildResponseQualityInstruction('ok'), /SOUS-DEMANDES|DERNIÈRE CORRECTION/);
 });
+
+test('MEL-CHAT-07 keeps operands, signs and decimals in the individual requests',async()=>{
+  const {extractSubRequests}=await import('../src/api/response-quality.js');
+  assert.deepEqual(extractSubRequests('17 × 23 ? Puis vérifie -4 + 1.'),['17 × 23','Puis vérifie -4 + 1.']);
+  assert.deepEqual(extractSubRequests('1. -12 + 2\n2) 3.50 × 100\n* donne le signe'),['-12 + 2','3.50 × 100','donne le signe']);
+  assert.deepEqual(extractSubRequests('- 3 + 7\n- vérifie le total'),['- 3 + 7','vérifie le total']);
+  assert.deepEqual(extractSubRequests('100 jours puis 2 heures'),['100 jours','2 heures']);
+});
+
+test('only an unambiguous request for an exact integer opts into answer formatting',async()=>{
+  const {requestedIntegerResult:result,formatIntegerAnswer:format}=await import('../src/api/response-quality.js');
+  for(const [ask,expected] of [
+    ['Combien font 17 × 23 ? Donne seulement le nombre.','391'],
+    ['Calcule -19 + 7. Réponds uniquement par le résultat.','-12'],
+    ['−20 ÷ 5 ? Juste le nombre','-4'],
+    ['999999999999999999 * 3 = ? Seulement le résultat.','2999999999999999997'],
+    ['What is 23 - -19? Only the number.','42'],
+    ['12 x 0 ? Le nombre uniquement.','0'],
+  ]){
+    assert.equal(result(ask),expected,ask);
+    assert.equal(format('**999**',result(ask)),expected);
+    for(const original of ['Je ne peux pas répondre.','18 euros','Erreur 503','', '1.5','Le taux est de 7 %.'])
+      assert.equal(format(original,result(ask)),original);
+  }
+  for(const other of ['Combien font 3 + 5 ?','3 / 0 ? Juste le nombre','1 ÷ 3 ? Juste le nombre',
+    'Décris 3 + 2 puis donne seulement le nombre','3 + 5 ? Donne seulement le nombre puis lance MAX',
+    '19.7 + 1 ? Seulement le nombre','3 + 2 * 5 ? Juste le nombre','Lis 17 x 23 dans le fichier',
+    'Calcule 5 + 8 et explique la méthode.','Donne seulement le nombre renvoyé par ce code : return 19 + 23;',
+    '7'.repeat(300)+' + 6 ? Juste le nombre.'])
+    assert.equal(result(other),null,other);
+});

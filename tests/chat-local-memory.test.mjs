@@ -168,3 +168,100 @@ test('native local chat gives the device only selected facts on a fresh conversa
   assert.doesNotMatch(body.messages[0].content,/parapluie/);
   assert.equal(body.messages.at(-1).content,query);
 });
+
+async function gen2MemoryDB(t) {
+  const {GEN2_SCHEMA}=await import('../src/persistence/gen2-schema.js');
+  const DB=sqliteD1();
+  t.after(()=>DB.close());
+  const ddl=GEN2_SCHEMA.find(sql=>sql.startsWith('CREATE TABLE IF NOT EXISTS memories ('));
+  assert.ok(ddl);
+  await DB.prepare(ddl).run();
+  return DB;
+}
+
+test('explicit requests persist once on the Gen2 foundation schema and reach a fresh local turn',async t=>{
+  const DB=await gen2MemoryDB(t);
+  const columns=()=>DB.prepare('PRAGMA table_info(memories)').all();
+  const before=await columns();
+  const replies=await Promise.all(Array.from({length:6},()=>remember(DB)));
+  assert.equal(replies.filter(x=>x.memory_stored).length,1);
+  assert.equal(replies.filter(x=>x.memory_reason==='DUPLICATE').length,5);
+  const row=await DB.prepare('SELECT * FROM memories').first();
+  assert.equal(row.content,fact);
+  assert.equal(row.source,'explicit_user');
+  assert.equal(row.provenance,'native-chat:explicit-memory');
+  assert.equal(JSON.parse(row.metadata).learning_class,'confirmed_fact');
+  assert.ok(row.created_at>0);
+  assert.match((await loadCognitiveMemory({DB},12,query)).localNote,/Érable-857/);
+  await DB.prepare('UPDATE memories SET valid_until=1').run();
+  assert.equal(await loadCognitiveMemory({DB},12,query),null);
+  assert.equal((await remember(DB)).memory_stored,true);
+  assert.equal((await DB.prepare('SELECT COUNT(*) n FROM memories').first()).n,2);
+  assert.deepEqual(await columns(),before);
+});
+
+test('Gen2 filters expired and future rows before limiting recall to live facts',async t=>{
+  const DB=await gen2MemoryDB(t);
+  const write=DB.prepare('INSERT INTO memories(content,created_at,valid_from,valid_until,source) VALUES(?,?,?,?,?)');
+  await write.bind(fact,1,1,null,'explicit_user').run();
+  for(let i=0;i<115;i++){
+    await write.bind('maquette solaire expirée',i+2,null,1,'explicit_user').run();
+    await write.bind('maquette solaire future',i+2,Date.now()+600000,null,'explicit_user').run();
+  }
+  const memory=await loadCognitiveMemory({DB},1,query);
+  assert.match(memory?.localNote||'',/Érable-857/);
+  assert.doesNotMatch(memory.prompt,/expirée|future/);
+});
+
+test('Gen2 lost acknowledgement does not repeat a write or let a stream claim success',async t=>{
+  const DB=await gen2MemoryDB(t);
+  let attempts=0,calls=0;
+  const wrapped={prepare(sql){
+    const operation=DB.prepare(sql);
+    if(!/INSERT INTO memories\b/i.test(sql))return operation;
+    return {bind(...v){operation.bind(...v);return this},async run(){
+      attempts++;
+      await operation.run();
+      throw Error('D1 response interrupted');
+    }};
+  }};
+  const request=new Request('https://mel.test/api/chat',{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({text:'Mémorise que '+fact,stream:true,use_companion_compute:false})});
+  const res=await handleNativeChat(request,{DB:wrapped,AI:{async run(){calls++;return {response:'stored'}}}},{authorized:true});
+  assert.equal(attempts,1);
+  assert.equal(res.status,503);
+  const body=await res.json();
+  assert.equal(body.code,'MEMORY_WRITE_UNCONFIRMED');
+  assert.equal(body.memory_stored,false);
+  assert.equal(calls,0);
+  assert.equal((await DB.prepare('SELECT COUNT(*) n FROM memories').first()).n,1);
+  assert.equal((await remember(DB)).memory_reason,'DUPLICATE');
+});
+
+test('rank matching explicit local facts before applying the configured result count',async t=>{
+  const DB=await gen2MemoryDB(t);
+  const save=DB.prepare('INSERT INTO memories(content,created_at,source) VALUES(?,?,?)');
+  await save.bind(fact,2,'explicit_user').run();
+  await save.bind('Le nom de la maquette solaire est Orme-731.',1,'explicit_user').run();
+  for(let i=0;i<28;i++)await save.bind('Note de réunion '+i,i+3,'explicit_user').run();
+  const result=await loadCognitiveMemory({DB},1,query);
+  assert.equal(result.count,1);
+  assert.match(result.localNote,/Érable-857/);
+  assert.doesNotMatch(result.localNote,/Orme|réunion/);
+  assert.match((await loadCognitiveMemory({DB},12,query)).localNote,/Orme/);
+});
+
+test('the streaming chat never lets the model claim it stored a sensitive memory',async t=>{
+  const DB=await gen2MemoryDB(t);
+  let calls=0;
+  const request=new Request('https://mel.test/api/chat',{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({text:'Mémorise que mon mot de passe est une donnée confidentielle.',stream:true,use_companion_compute:false})});
+  const res=await handleNativeChat(request,{DB,AI:{async run(){calls++;return {response:'stored'}}}},{authorized:true});
+  assert.equal(res.status,422);
+  const body=await res.json();
+  assert.equal(body.code,'MEMORY_CONTENT_REFUSED');
+  assert.equal(body.memory_stored,false);
+  assert.doesNotMatch(JSON.stringify(body),/confidentielle/);
+  assert.equal(calls,0);
+  assert.equal((await DB.prepare('SELECT COUNT(*) n FROM memories').first()).n,0);
+});

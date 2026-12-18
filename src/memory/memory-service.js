@@ -1,5 +1,6 @@
 import { port, requireValue } from '../core/contracts.js';
 import { canonicalMemoryKey, compileMemoryCandidates } from './compiler.js';
+import { activeMemoryWindow } from './active-memory-window.js';
 import { RAGService } from '../search/rag-service.js';
 
 export const methods = ['create','confirm','search','retrieve','update','supersede','findConflicts','consolidate','getProvenance'];
@@ -144,7 +145,9 @@ export function createMemoryService(db, { semanticProvider = null } = {}) {
 
     async search({query,limit=12}) {
       requireValue(typeof query === 'string' && Number.isInteger(limit) && limit>0 && limit<=100);
-      return (await db.prepare("SELECT * FROM memories WHERE content LIKE ? AND (valid_until IS NULL OR valid_until>?) ORDER BY importance DESC LIMIT ?").bind('%'+query+'%',Date.now(),limit).all()).results;
+      const { active, values } = await activeMemoryWindow(db);
+      return (await db.prepare(`SELECT * FROM memories WHERE content LIKE ? AND ${active}
+        ORDER BY importance DESC, created_at DESC, id DESC LIMIT ?`).bind('%'+query+'%',...values,limit).all()).results;
     },
 
     async retrieve({

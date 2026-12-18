@@ -361,3 +361,134 @@ test('server text is not an error code and a cloud limit never suggests that the
   w.fetch=async()=>new Response('Service unavailable',{status:429});
   await assert.rejects(w.melChatFetch({text:'C'}),/occupé.*429/i);
 });
+
+async function professorDrafts(t, reply) {
+  const {onRequestGet} = await import('../src/pages/full-interface-v2.js');
+  const html = await (await onRequestGet()).text();
+  const w = browser(t,html);
+  const calls=[];
+  Object.assign(w,{
+    chatViewVersion:0,chatActiveController:null,chatPendingTurns:[],pendingChatFiles:[],
+    conversationId:'draft-test',deviceId:'browser',melChatRole:'assistant',melCodeLastRequest:'',
+    qs:s=>w.document.querySelector(s),renderPendingChatFiles(){},maybeTrackObjective(){},
+    melAttachmentContext:item=>'File '+item.name+' '+item.preview,showSentPhotos(){},
+    melReceiptNotice:()=>'',melCodeLiveReceipt(){},melCodeScheduleAuto(){},melCodeCancelAuto(){},melCodeLiveRecord(){},
+    addMsg(role,text){
+      const el=w.document.createElement('div');el.className='msg '+role;el.textContent=text;
+      w.qs('#chatlog').append(el);return el;
+    },
+    async melChatFetch(turn,{signal}){
+      calls.push(turn);
+      return reply(calls.length,signal);
+    },
+  });
+  w.eval(html.slice(html.indexOf('function chatQueueStatus('),html.indexOf('const pendingChatFiles=[]')));
+  return {w,calls,input:w.qs('#chatInput'),files:w.pendingChatFiles};
+}
+
+test('Professor preserves the failed text and attachments and resumes dependent turns only after manual retry',async t=>{
+  const first=Promise.withResolvers();
+  const {w,calls,input,files}=await professorDrafts(t,n=>n===1?first.promise:{text:'ok'});
+  const a={name:'first.txt',preview:'A-only'},b={name:'second.txt',preview:'B-only'};
+  input.value='First request';files.push(a);
+  const active=w.sendChat();
+  input.value='Follow up';files.push(b);w.qs('#melLocalChat').checked=true;
+  await w.sendChat();
+  first.reject(new Error('Local model unavailable'));
+  await active;await next();
+  assert.equal(calls.length,1);
+  assert.equal(input.value,'First request');
+  assert.deepEqual(files,[a]);
+  assert.equal(w.chatPendingTurns.length,1);
+  assert.match(w.qs('#chatPendingCount').textContent,/attente/);
+  await w.sendChat();await next();
+  assert.equal(calls.length,3);
+  assert.equal(calls[1].client_message_id,calls[0].client_message_id);
+  assert.equal(calls[1].text,calls[0].text);
+  assert.equal(calls[2].text,'Follow up\n\nFile second.txt B-only');
+  assert.equal(calls[2].use_companion_compute,true);
+  assert.equal(w.chatPendingTurns.length,0);
+  assert.equal(files.length,0);
+});
+
+test('Professor cannot add unsent files or overwrite the next draft while draining a successful queue',async t=>{
+  const first=Promise.withResolvers();
+  const {w,calls,input,files}=await professorDrafts(t,n=>n===1?first.promise:{text:'ok'});
+  input.value='One';const active=w.sendChat();
+  input.value='Two';files.push({name:'2.txt',preview:'queued'});await w.sendChat();
+  const draft={name:'3.txt',preview:'private draft'};
+  files.push(draft);input.value='Not submitted';
+  first.resolve({text:'ok'});await active;await next();
+  assert.equal(calls.length,2);
+  assert.equal(calls[1].text,'Two\n\nFile 2.txt queued');
+  assert.equal(input.value,'Not submitted');
+  assert.deepEqual(files,[draft]);
+  await w.sendChat('Continue','code-auto','code');
+  assert.equal(calls[2].text,'Continue');
+  assert.equal(input.value,'Not submitted');
+  assert.deepEqual(files,[draft]);
+});
+
+test('Professor keeps a newer draft separate and only restores the failed one on request',async t=>{
+  const first=Promise.withResolvers();
+  const {w,calls,input,files}=await professorDrafts(t,()=>first.promise);
+  const attachment={name:'named.txt',preview:'first'};
+  input.value='Initial';files.push(attachment);
+  const active=w.sendChat();
+  input.value='New';const newer={name:'named.txt',preview:'second'};files.push(newer);
+  first.reject(new Error('Unavailable'));await active;
+  assert.equal(input.value,'New');assert.deepEqual(files,[newer]);
+  const restore=w.qs('#chatlog button[data-restore-draft]');
+  assert.ok(restore);restore.click();assert.equal(input.value,'New');assert.deepEqual(files,[newer]);
+  input.value='';files.length=0;restore.click();
+  assert.equal(input.value,'Initial');assert.deepEqual(files,[attachment]);
+  assert.equal(calls.length,1);assert.equal(w.qs('#chatlog button[data-restore-draft]'),null);
+});
+
+test('Professor suspends the queue after a partial stream or failed receipt even on an empty submit',async t=>{
+  for(const result of [
+    {ok:false,text:'partial',streamed:true,outcome:'PARTIAL_ERROR',stream_error:'STREAM_INTERRUPTED'},
+    {ok:false,text:'failed',response_mode:'capability-receipt'},
+    {ok:true,text:'cut off',response_truncated:true},
+  ]){
+    const first=Promise.withResolvers();
+    const {w,calls,input}=await professorDrafts(t,n=>n===1?first.promise:{text:'done'});
+    input.value='First';const active=w.sendChat();
+    input.value='Next';await w.sendChat();
+    first.resolve(result);await active;await next();
+    assert.equal(calls.length,1);
+    assert.equal(w.chatPendingTurns.length,1);
+    assert.equal(input.value,'');
+    await w.sendChat();await next();
+    assert.equal(calls.length,1);
+    assert.equal(w.chatPendingTurns.length,1);
+    assert.match(w.qs('#chatPendingCount').textContent,/Interrompre/);
+    input.value='Resume';await w.sendChat();await next();
+    assert.deepEqual(calls.map(c=>c.text),['First','Resume','Next']);
+  }
+});
+
+test('Professor does not reuse the failed request id for a replacement file of the same name',async t=>{
+  const {w,calls,input,files}=await professorDrafts(t,n=>{
+    if(n===1)throw new Error('Unavailable');
+    return {text:'ok'};
+  });
+  input.value='Check';files.push({name:'file.txt',preview:'first'});
+  await w.sendChat();
+  files.splice(0,1,{name:'file.txt',preview:'changed'});
+  await w.sendChat();
+  assert.equal(calls.length,2);
+  assert.notEqual(calls[0].client_message_id,calls[1].client_message_id);
+  assert.equal(calls[1].text,'Check\n\nFile file.txt changed');
+});
+
+test('Professor cannot dispatch queued work on a late reply after abort',async t=>{
+  const first=Promise.withResolvers();
+  const {w,calls,input}=await professorDrafts(t,n=>n===1?first.promise:{text:'done'});
+  input.value='One';const active=w.sendChat();
+  input.value='Two';await w.sendChat();
+  w.chatActiveController.abort();
+  first.resolve({text:'late'});await active;await next();
+  assert.equal(calls.length,1);
+  assert.equal(w.chatActiveController,null);
+});

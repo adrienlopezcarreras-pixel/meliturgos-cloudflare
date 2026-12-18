@@ -31,8 +31,8 @@ test('the reviewed pair contains complete JavaScript statements on every current
    }catch{broken.push(item.id+' '+f.path);}
   }
   if(item.id==='MEL-CHAT-07'){
-   assert.match(code.content,/function inferPresentationMode\(/);
-   assert.match(checks.content,/assert\.equal\(inferPresentationMode\(/);
+   assert.match(code.content,/function latestUserCorrection\(/);
+   assert.match(checks.content,/assert\.equal\(q\.latestUserCorrection\(/);
   }
   const full=files.find(f=>f.path===checks.path);
   assert.ok(regressionAnchors(full.content).some(row=>row.startLine>=checks.startLine&&row.endLine<=checks.endLine),item.id);
@@ -65,4 +65,65 @@ test('a named goal links the matching helper and its assertion without unrelated
  assert.match(code.content,/function repairJobFor\(/);
  assert.match(checks.content,/assert\.equal\(repairJobFor\(/);
  assert.equal(regressionAnchors(checks.content).length,1);
+});
+
+async function actualFocus(id,goal){
+ const job=jobFor(items.find(i=>i.id===id));
+ if(goal)job.goal=goal;
+ const contract=initialLocalContract(job);
+ const files=[...contract.code_paths,...contract.test_paths].map(path=>({path,content:readFileSync(path,'utf8')}));
+ const selected=await selectLocalCodeFocus({job,candidateSha,files});
+ return inspectMax2LocalFocus(selected,files);
+}
+
+test('missions sharing a suite prefer their own regression over incidental vocabulary',async()=>{
+ const [source,domain]=await actualFocus('MEL-AUDIT-03');
+ const [,core]=await actualFocus('MEL-AUDIT-05');
+ assert.match(domain.content,/CHAT_OFF_TOPIC_ANSWERS.*WATCH_STALLED.*WORK_CYCLES_INTERRUPTED/);
+ assert.match(source.content,/auditChat\(/);
+ assert.match(source.content,/auditWork\(/);
+ assert.equal(core.path,domain.path);
+ assert.notEqual(core.excerptSha256,domain.excerptSha256);
+ assert.match(core.content,/auditCore\(/);
+ assert.match(core.content,/MEMORY_UNCONSOLIDATED.*BACKUP_STALE/);
+ const [search,query]=await actualFocus('MEL-CHAT-05');
+ assert.match(query.content,/await reader\.search\(/);
+ assert.match(query.content,/result\.symbol_query/);
+ assert.match(search.content,/sourceRelevance\(/);
+ const [recommendation,linked]=await actualFocus('MEL-COUNCIL-OPS-02');
+ assert.match(linked.content,/councilRecommendationRequest\(/);
+ assert.match(recommendation.content,/recommendation|parent_id/);
+});
+
+test('a specific presentation goal still links the named helper and its own regression',async()=>{
+ const [code,checks]=await actualFocus('MEL-CHAT-07','Corriger inferPresentationMode pour la présentation structurée.');
+ assert.match(code.content,/function inferPresentationMode\(/);
+ assert.match(checks.content,/assert\.equal\(inferPresentationMode\(/);
+});
+
+test('only the exact contract label on a runnable test can guide the reviewed selection',async()=>{
+ const job=jobFor(items.find(i=>i.id==='MEL-LIFE-01'));
+ const {code_paths:[source],test_paths:[test]}=initialLocalContract(job);
+ const code='export function actionsRelayDecision(x){return !x;}\nexport function selectedRoute(x){return x;}';
+ const check='  assert.equal(selectedRoute(1),1);';
+ for(const label of ["test('MEL-LIFE-01: route',()=>{","// MEL-LIFE-01: route\r\n// more detail\r\ntest('route',()=>{"]){
+  const suite=[
+   "test('MEL-LIFE-010 unrelated',()=>{","  assert.equal(actionsRelayDecision(true),false);","});",
+   "test.skip('MEL-LIFE-01',()=>{","  assert.equal(actionsRelayDecision(1),false);","});",
+   "test('other',()=>{","  const example = 'MEL-LIFE-01';","  assert.equal(actionsRelayDecision(2),false);","});",
+   label,check,"});",
+   "test('adjacent',()=>{","  assert.equal(actionsRelayDecision(3),false);","});"
+  ].join('\r\n');
+  const files=[{path:source,content:code},{path:test,content:suite}];
+  const selected=await selectLocalCodeFocus({job,candidateSha,files});
+  const [helper,assertion]=await inspectMax2LocalFocus(selected,files);
+  assert.match(helper.content,/function selectedRoute\(/);
+  assert.equal(assertion.content,check+'\r');
+  const targeted={...job,goal:'Corriger actionsRelayDecision pour le relais.'};
+  const explicit=await selectLocalCodeFocus({job:targeted,candidateSha,files});
+  const [requested,regression]=await inspectMax2LocalFocus(explicit,files);
+  assert.match(requested.content,/function actionsRelayDecision\(/);
+  assert.match(regression.content,/assert\.equal\(actionsRelayDecision\(/);
+  assert.deepEqual(await selectLocalCodeFocus({job,candidateSha,files:[...files].reverse()}),selected);
+ }
 });

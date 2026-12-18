@@ -1,4 +1,4 @@
-import { ROADMAP_TRUTH_WINDOW_MS } from './roadmap-truth.js';
+import { ROADMAP_TRUTH_WINDOW_MS, computeRoadmapTruth } from './roadmap-truth.js';
 import { getAutonomyControl } from '../evolution/autonomy-control.js';
 import { proofRecipeRoadmapItem } from './proof-recipe-contracts.js';
 
@@ -85,6 +85,27 @@ export function isAcceptedRuntimeRecertificationJob(job, { now = Date.now() } = 
     && (typeof proof.audit_id === 'number' ? Number.isSafeInteger(proof.audit_id) && proof.audit_id > 0 : /^[A-Za-z0-9_-]{1,128}$/.test(String(proof.audit_id || '')))
     && Number.isSafeInteger(proof.at) && proof.at <= now && proof.at >= now-ROADMAP_TRUTH_WINDOW_MS
     && proof.external_acceptance_verified === false;
+}
+
+// A retained verification plan can outlive both its release and its last
+// successful run. Re-read only when this plan can reserve the repair loop.
+export async function readPlannedEvolutionTruth(env, roadmap) {
+  const item = roadmap?.find(row => row?.id === 'MEL-EVOL-03' && row.mode === 'VERIFY_RUNTIME');
+  if (!item || !env?.DB) return null;
+  return computeRoadmapTruth(env.DB, [{ items: [item] }], { deployedSha: env.MEL_DEPLOYED_GIT_SHA });
+}
+
+// A valid historical receipt can still belong to an earlier deployment.
+// The repair loop additionally needs the exact job joined to its live audit.
+// Only computeRoadmapTruth binds these two records to the running revision.
+export function isCurrentRuntimeRecertificationJob(job, truth, { now = Date.now() } = {}) {
+  if (!isAcceptedRuntimeRecertificationJob(job, { now })) return false;
+  const receipt = job.result_json.runtime_recertification;
+  if (receipt.roadmap_id !== 'MEL-EVOL-03') return true;
+  const item = truth?.items?.[receipt.roadmap_id];
+  return Boolean(job.id) && truth?.available === true && item?.truth === 'VERIFIED_LIVE'
+    && Array.isArray(item.proofs) && item.proofs.some(p => p?.proof_scope === 'SOFTWARE_RUNTIME_RECERTIFICATION'
+      && p.id === receipt.capability && p.job_id === job.id && p.deployed_sha === receipt.deployed_sha);
 }
 
 export async function executeRuntimeRecertification(env, repository, job, { createRuntime = null, now = Date.now() } = {}) {

@@ -242,7 +242,8 @@ function wrapUntrustedData(kind, payload, index = 1) {
 
 // Use typed memory rows before the PC prompt is compacted. Never parse a
 // serialized prompt for delimiters supplied by an archive or a conversation.
-export function localMemoryNote(rows, query) {
+export function localMemoryNote(rows, query, limit = 2) {
+  const maxFacts = Math.min(2, Math.max(1, Math.trunc(Number(limit)) || 1));
   const tokens = significantTokens(query).filter(t =>
     !/^(?:choisi|nom|donne|seulement|reponds|uniquement|souviens|memoire|rappelle|projet|moi|toi)$/.test(t));
   if (!tokens.length) return '';
@@ -270,7 +271,7 @@ export function localMemoryNote(rows, query) {
     if (new TextEncoder().encode(candidate).length > 1200) continue;
     note = candidate;
     selected.push(entry);
-    if (selected.length >= 2) break;
+    if (selected.length >= maxFacts) break;
   }
   return note;
 }

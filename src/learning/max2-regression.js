@@ -1,6 +1,7 @@
 // LOCAL_ONLY paired editor. The model never supplies a path, a command,
 // test file contents or a replacement for an existing assertion.
 import {parse} from 'acorn';
+import {contradictsFlagChange} from './max2-boolean-branches.js';
 
 const options={ecmaVersion:'latest',sourceType:'module',locations:true};
 const fail=code=>{throw Object.assign(Error(code),{code});};
@@ -57,6 +58,30 @@ export function regressionAnchors(source,{all=false}={}){
   }
  }
  return rows.sort((a,b)=>a.startLine-b.startLine);
+}
+
+// Hints select an input. The model still supplies the change and the
+// expectation, both checked independently against the inspected code.
+function roundingTip(goal){
+ if(/\b(?:pas|jamais|sans|sauf|not|never|avoid|unless|except|nearest|plus proche)\b/i.test(goal)||
+    /\b(?:fraction|décim|decimal)/i.test(goal))return null;
+ const up=/\b(?:toute?|chaque) [\p{L}-]{1,36} entamée? compte\b/iu.test(goal)||
+  /\b(?:round up|(?:each|every) partial unit counts|arrondir (?:à l['’]entier supérieur|vers le haut))\b/i.test(goal);
+ const down=/\b(?:round down|arrondi(?:r|ssant) (?:à l['’]entier inférieur|vers le bas))\b/i.test(goal);
+ const full=/\b(?:compl(?:ets?|[eè]tes?)|full units|only whole|whole units only|count whole units)\b/i.test(goal);
+ if(up&&!down&&!full&&!/\b(?:floor|inférieur|vers le bas)\b/i.test(goal))
+  return 'Use Math.ceil. The new assertion must expect a whole number of units.';
+ if(!up&&(down||(full&&!/\barrondi/i.test(goal)))&&!/\b(?:ceil|supérieur|vers le haut)\b/i.test(goal))
+  return 'Use Math.floor. A partial group alone is less than one full group. The result must be an integer.';
+ return null;
+}
+
+function zeroLowerBound(goal){
+ if(/\b(?:pas|sauf|not|avoid|unless|except)\b/i.test(goal))return false;
+ if(/\b(?:jamais(?: être| devenir)? négatif|never negative|non-negative)\b/i.test(goal))return true;
+ if(/\b(?:jamais|never)\b/i.test(goal))return false;
+ return /\b(?:retourner zéro si la différence est négative|return zero if the difference is negative)\b/i.test(goal)||
+  /\brester à zéro si [\p{L} ’'-]{1,60} dépasse la capacité[.,] sinon retourner la différence\b/iu.test(goal);
 }
 
 // V6 only. The objective may refine a generic boundary, never replace a
@@ -153,23 +178,43 @@ function midMinuteInput(test,name,plan,boundary){
  return checks.some(s=>comparisonInput(s.expression)===key)?null:input;
 }
 
+// Only fixed values can enter the prompt. Require a matching primitive
+// example and an explicit rule about both missing and valid inputs.
+function fallbackCase(a,b,integer,goal){
+ if(a.type!=='Literal'||b.type!=='Literal'||(a.value!==null&&typeof a.value!==typeof b.value)||
+    /\b(?:pas|not|sauf|except|jamais|never|unless|invalid\w*)\b/i.test(goal)||
+    !/\b(?:uniquement|seulement|only)\b[^.!?\n]{0,56}\bnulle? (?:ou|or) (?:undefined|indéfinie?)\b/i.test(goal)||
+    !/\b(?:conserver|conservée?|préserver|préservée?|keep|preserve|valide?)(?!\p{L})/iu.test(goal))return null;
+ if(typeof b.value==='boolean'&&/\bfalse\b/i.test(goal))return {args:'false,true',preserve:'false'};
+ if(integer(b)&&/(?:\b(?:zero|zéro)\b|(?:^|[ \t])0\b(?![.,]\d))/i.test(goal))return {args:'0,1',preserve:'zero'};
+ if(typeof b.value==='string'&&/(?:texte vide|chaîne vide|empty strings?)/i.test(goal))return {args:"'','x'",preserve:'the empty string'};
+ return null;
+}
+
 // Only suggest literal inputs for an operation visible in full. The objective
 // selects a boundary, but cannot supply identifiers or text for the assertion.
 function operationCase(fn,expr,[a,b],integer,goal){
  const [left,right]=fn.params;
  const direct=n=>n?.type==='Identifier'&&n.name===left.name;
+ if(b&&expr.type==='LogicalExpression'&&expr.operator==='||'&&direct(expr.left)&&
+    expr.right.type==='Identifier'&&expr.right.name===right.name)return fallbackCase(a,b,integer,goal);
  if(integer(a)&&integer(b)){
   if(expr.type==='BinaryExpression'&&expr.operator==='-'&&direct(expr.left)&&expr.right.name===right.name&&
-     a.value>b.value&&b.value>=0&&/\b(?:jamais(?: être| devenir)? négatif|never negative|non-negative)\b/i.test(goal))
+     a.value>b.value&&b.value>=0&&fn.id.name!=='Math'&&left.name!=='Math'&&right.name!=='Math'&&
+     zeroLowerBound(goal))
    return {args:'0,1',nonnegative:true,tip:'Clamp the difference at zero with Math.max.'};
   if(direct(expr)&&a.value>0&&b.value===1&&/\b(?:multiplié(?:e)? par|multiplied by|multiply)\b/i.test(goal))
    return {args:a.value+',2',tip:'Use both parameters in the product.'};
  }
  if(b)return null;
  if(integer(a)&&a.value>=0&&expr.type==='BinaryExpression'&&expr.operator==='/'&&direct(expr.left)&&
-    integer(expr.right)&&expr.right.value>1&&a.value%expr.right.value===0&&
-    /\b(?:compl[eè]tes?|whole|full units)\b/i.test(goal)&&!/\b(?:fraction|décim|ceil|arrondi)/i.test(goal))
-  return {args:'1',tip:'Count only complete units with Math.floor.'};
+    integer(expr.right)&&expr.right.value>1&&a.value%expr.right.value===0){
+  // Zero and exact multiples cannot distinguish either rounding direction
+  // from the original division. One is a nonmultiple of every such divisor.
+  if(fn.id.name==='Math'||left.name==='Math')return null;
+  const tip=roundingTip(goal);
+  if(tip)return {args:'1',tip};
+ }
  const cmp=expr.type==='ConditionalExpression'?expr.test:expr;
  if(cmp.type!=='BinaryExpression'||cmp.operator!=='>'||!integer(cmp.right))return null;
  if(integer(a)&&direct(cmp.left)){
@@ -268,7 +313,10 @@ export function suggestRegressionInput(visible,plan,boundary){
   else if(/égal|equal/i.test(spec))args=b.value+','+b.value;
   else if(/positi/i.test(spec)&&!/(?:négati|negati|zéro|zero|\b0\b)/i.test(spec))args=Math.max(1,a.value)+','+(b.value+1);
  }
- const probe=!args&&boundary?operationCase(fn,ret.argument,[a,b],integer,boundary):null;
+ // A reviewed fallback rule takes priority over merely flipping the
+ // second boolean, which leaves a truthy first argument unchanged.
+ const probe=boundary&&(!args||ret.argument.type==='LogicalExpression')?
+  operationCase(fn,ret.argument,[a,b],integer,boundary):null;
  if(probe)args=probe.args;
  if(!args)return null;
  const input=fn.id.name+'('+args+')';
@@ -276,6 +324,7 @@ export function suggestRegressionInput(visible,plan,boundary){
  let suggested;
  try{suggested=canonical(parse(input,options).body[0].expression);}catch{return null;}
  if(checks.some(s=>comparisonInput(s.expression)===suggested))return null;
+ if(probe?.preserve)return {find,input,preserve:probe.preserve};
  return {find,input,...(edge?{edge:true}:{}),...(lastPart?{lastPart:true}:{}),...(divisor?{divisor:true}:{}),...(probe?{tip:probe.tip}:{}),...(probe?.nonnegative?{nonnegative:true}:{})};
 }
 
@@ -343,6 +392,7 @@ export function pairedLocalEdits(raw,request){
     body[0].start!==0||body[0].end!==data.add.length||
     rows.some(r=>r.signature===signature(body[0].expression)))fail('MENTOR_ADDITIVE_TEST_REQUIRED');
  const extra=body[0].expression;
+ if(contradictsFlagChange(code.content,data,extra))fail('MENTOR_ADDITIVE_TEST_REQUIRED');
  if(target.input!==null&&target.input===comparisonInput(extra))fail('MENTOR_ADDITIVE_TEST_REQUIRED');
  const newline=original.includes('\r\n')?'\r\n':'\n';
  const indent=original.split('\n')[target.startLine-1].match(/^\s*/)[0];

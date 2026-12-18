@@ -667,3 +667,57 @@ test('native failed capability receipt survives the actual browser JSON handling
   assert.equal(actual.tool_results[0].status,'FAILED');
   assert.equal(calls,1);
 });
+
+test('strict integer requests publish and archive one checked result in both transports',async()=>{
+  const prompt='Combien font 17 × 23 ? Donne seulement le nombre.';
+  for(const localOnly of [true,false]){
+    let local=0,remote=0;
+    const archived=[];
+    const response=streamChatResponse({
+      messages:[{role:'user',content:prompt}],localOnly,
+      env:{AI:{async run(){remote++;return sse(['17 × ','23 = ','392.']);}}},
+      localFallback:async()=>{local++;return {ok:true,text:'17 × 23 = 391.',model:'fixture'};},
+      archive:async value=>{archived.push(value);return true;},
+    });
+    const events=await readNdjson(response);
+    assert.deepEqual(events.filter(row=>row.type==='delta').map(row=>row.text),['391']);
+    assert.deepEqual(archived,['391']);
+    assert.deepEqual([events.at(-1).type,events.at(-1).chars,events.at(-1).archived],['done',3,true]);
+    assert.deepEqual([local,remote],localOnly?[1,0]:[0,1]);
+  }
+});
+
+test('arithmetic formatting cannot override the current turn, an incomplete answer or an evidence guard',async()=>{
+  const prompt='Combien font 17 × 23 ? Donne seulement le nombre.';
+  for(const [last,truncated,guard,expected] of [
+    ['Explique-moi le calcul',false,null,'17 × 23 = 391.'],
+    [prompt,true,null,'17 × 23 = 391.'],
+    [prompt,false,()=>'Action non confirmée.','Action non confirmée.'],
+    [prompt,false,()=>{throw Object.assign(Error('guard'),{code:'VERIFICATION_FAILED'});},null],
+  ]){
+    const saved=[];
+    const rows=await readNdjson(streamChatResponse({
+      env:{},localOnly:true,messages:[{role:'user',content:prompt},{role:'user',content:last}],
+      verifyCompletedText:guard,archive:async value=>{saved.push(value);return true;},
+      localFallback:async()=>({ok:true,text:'17 × 23 = 391.',truncated}),
+    }));
+    assert.deepEqual(rows.filter(row=>row.type==='delta').map(row=>row.text),expected?[expected]:[]);
+    assert.deepEqual(saved,expected?[expected]:[]);
+    if(expected) assert.equal(rows.at(-1).truncated,truncated);
+    else assert.equal(rows.at(-1).type,'error');
+  }
+});
+
+test('native chat checks a number before delivering JSON and streamed answers',async t=>{
+  let network=0,calls=0;
+  t.mock.method(globalThis,'fetch',async()=>{network++;throw Error('Unexpected outbound request');});
+  for(const stream of [true,false]){
+    const req=new Request('https://mel.test/api/chat',{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({text:'Combien font 13 × 11 ? Donne seulement le nombre.',stream,use_companion_compute:false})});
+    const res=await handleNativeChat(req,{AI:{async run(){calls++;return {response:'13 × 11 = 140.'};}}},{authorized:true});
+    assert.equal(res.status,200);
+    const output=stream?(await readNdjson(res)).filter(r=>r.type==='delta').map(r=>r.text).join(''):(await res.json()).text;
+    assert.equal(output,'143');
+  }
+  assert.deepEqual([calls,network],[2,0]);
+});

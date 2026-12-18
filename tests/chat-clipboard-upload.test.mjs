@@ -32,7 +32,7 @@ test('full chat stages uploaded attachments and allows removal before explicit s
   assert.match(html, /pendingChatFiles\.push/);
   assert.match(html, /pendingChatFiles\.splice\(index,1\)/);
   assert.match(html, /Retirer /);
-  assert.match(html, /const staged=pendingChatFiles\.splice\(0\)/);
+  assert.match(html, /const staged=submittedFiles\?\?pendingChatFiles\.splice\(0\)/);
   assert.match(html, /if\(!text&&!staged\.length\)return/);
 });
 

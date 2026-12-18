@@ -619,3 +619,93 @@ test('only the expert disclosure shows the manual mandate button, with one-click
   assert.doesNotMatch(expert[1],/id="melFullMax"/);
   assert.match(html,/id="max2MandateRefresh"/);
 });
+
+test('mandate draft reads are cancellable and an old reply cannot fill a reopened dialog',async()=>{
+  const first=Promise.withResolvers(),second=Promise.withResolvers();
+  const f=uiFixture({draftRead:i=>i===0?first.promise:second.promise});
+  const read=async()=>{
+    await f.el('melFullMax2Mandate').onclick();
+    f.el('max2MandateJob').value=MAX2_CANONICAL_JOB_ID;
+    return f.el('max2MandateRead').onclick();
+  };
+  const old=read();
+  await new Promise(resolve=>setImmediate(resolve));
+  const dialog=f.el('max2MandateDialog');
+  let prevented=false;
+  dialog.events.cancel({preventDefault(){prevented=true;}});
+  assert.equal(prevented,false);
+  f.el('max2MandateClose').onclick();
+  assert.equal(dialog.open,false);
+  assert.equal(f.calls[0].opts.signal.aborted,true);
+  const fresh=read();
+  await new Promise(resolve=>setImmediate(resolve));
+  dialog.events.close(); // delayed close event from the previous opening
+  first.resolve(d());await old;
+  assert.equal(dialog.open,true);
+  assert.equal(f.el('max2MandateEvidence').hidden,true);
+  assert.equal(f.el('max2MandateRead').disabled,true);
+  assert.equal(f.calls[1].opts.signal.aborted,false);
+  second.resolve(d());await fresh;
+  assert.equal(f.el('max2MandateEvidence').hidden,false);
+  assert.equal(f.el('max2MandateConfirm').checked,false);
+  assert.deepEqual(f.calls.map(x=>x.opts.method),['GET','GET']);
+});
+
+test('closing during the final read cancels the mandate before any post',async()=>{
+  const delayed=Promise.withResolvers(),replacement=Promise.withResolvers();
+  const f=uiFixture({draftRead:i=>i===0?d():i===1?delayed.promise:replacement.promise});
+  await f.prepare();
+  const submitting=f.el('max2MandateSend').onclick();
+  assert.equal(f.calls.length,2);
+  f.el('max2MandateClose').onclick();
+  assert.equal(f.el('max2MandateDialog').open,false);
+  assert.equal(f.calls[1].opts.signal.aborted,true);
+  await f.el('melFullMax2Mandate').onclick();
+  f.el('max2MandateJob').value=MAX2_CANONICAL_JOB_ID;
+  const reload=f.el('max2MandateRead').onclick();
+  delayed.resolve(d());await submitting;
+  assert.equal(f.el('max2MandateRead').disabled,true);
+  assert.equal(f.el('max2MandateJob').disabled,true);
+  replacement.resolve(d());await reload;
+  assert.equal(f.el('max2MandateConfirm').checked,false);
+  assert.deepEqual(f.calls.map(x=>x.opts.method),['GET','GET','GET']);
+});
+
+test('an already dispatched mandate stays locked until receipt verification',async()=>{
+  const reply=Promise.withResolvers();
+  const f=uiFixture({postReply:async request=>{await reply.promise;return sealedReply(request);}});
+  await f.prepare();
+  const pending=f.el('max2MandateSend').onclick();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.el('max2MandateClose').disabled,true);
+  f.el('max2MandateClose').onclick();
+  assert.equal(f.el('max2MandateDialog').open,true);
+  let prevented=false;
+  f.el('max2MandateDialog').events.cancel({preventDefault(){prevented=true;}});
+  assert.equal(prevented,true);
+  await f.el('max2MandateSend').onclick();
+  reply.resolve();await pending;
+  assert.equal(f.el('max2MandateClose').disabled,false);
+  assert.match(f.el('max2MandateNote').textContent,/Mandat enregistré/);
+  assert.deepEqual(f.calls.map(x=>x.opts.method),['GET','GET','POST']);
+});
+
+test('the compiled Professor transport isolates mandate reads and preserves the MAX launch deadline',async()=>{
+  const {onRequestGet}=await import('../src/pages/full-interface-v2.js');
+  const html=await(await onRequestGet()).text();
+  const timeout=html.slice(html.indexOf('function requestTimeoutMs('),html.indexOf('function apiErrorMessage('));
+  const transport=html.slice(html.indexOf('async function jfetch('),html.indexOf('async function loadCapabilitiesData('));
+  const reads=[];
+  const fetch=(url,opts,ms)=>{const gate=Promise.withResolvers();reads.push({url,opts,ms,gate});return gate.promise;};
+  const make=new Function('fetchJsonWithTimeout','const getInflight=new Map();let autonomyReadGeneration=0;'+timeout+transport+';return {jfetch,requestTimeoutMs};');
+  const api=make(fetch);
+  const url='/api/gen2/autonomy/max?job_id='+MAX2_CANONICAL_JOB_ID;
+  const one=api.jfetch(url,{cache:'no-store'});
+  const two=api.jfetch(url,{cache:'no-store'});
+  assert.equal(reads.length,2);
+  assert.equal(reads[1].ms,20000);
+  assert.equal(reads[1].opts.cache,'no-store');
+  assert.equal(api.requestTimeoutMs('/api/gen2/autonomy/max','POST'),240000);
+  reads[1].gate.resolve('new');reads[0].gate.resolve('old');
+  assert.deepEqual(await Promise.all([one,two]),['old','new']);
+});

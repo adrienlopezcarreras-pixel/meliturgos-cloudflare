@@ -56,7 +56,7 @@ html body{background-image:radial-gradient(circle at 82% 12%,rgba(34,211,238,.13
 #objectiveState{padding:0 12px 5px}
 #objectivePanel.is-collapsed #objectiveState{display:none}
 #objectiveActivity,#melCodeLiveStatus,#objectiveMax{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
-#objectiveMax{-webkit-line-clamp:1}
+#objectiveMax{-webkit-line-clamp:3}
 #melCodePlanDetail{padding-bottom:10px}
 #melCodeLivePanel:has(#melCodePlan details[open]) #melCodeLiveTop{position:static}
 #melCodeLivePanel.is-collapsed #melCodeLiveTop{padding-bottom:0}
@@ -137,6 +137,12 @@ ${CHAT_RICH_RENDERER_CSS}
   .main:has([data-panel="chat"].active){padding-right:392px}
   .main:has([data-panel="chat"].active) .top{flex-wrap:wrap;gap:12px}
   #melCodeLivePanel{top:26px}
+  /* Keep a receipt and a two-line MAX summary below the pinned controls. */
+  #melCodeLivePanel:not(.is-collapsed){padding-bottom:4px}
+  #melCodeLivePanel:not(.is-collapsed) #melCodeLiveTop{padding:4px 0 0}
+  #melCodeLiveStatus{padding:2px 0}
+  #melCodeLiveEvents .mel-code-live-event{padding:4px 8px}
+  #melCodeLiveEvents .mel-code-live-detail{margin-top:2px}
   #objectivePanel,#objectiveShow{top:214px}
   [data-panel="chat"] #chatlog{height:clamp(200px,calc(100dvh - 452px),680px)}
 }
@@ -266,6 +272,7 @@ const PANEL_TTL_MS=30000,panelLoadedAt=new Map(),getInflight=new Map();
 if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/sw.js',{scope:'/'}).catch(()=>{}),{once:true});}
 function requestTimeoutMs(url,method){
   const value=String(url);
+  if(method==='GET'&&value.startsWith('/api/gen2/autonomy/max?job_id='))return 20000;
   if(value.includes('/api/chat'))return 120000;
   if(['/api/files/upload','/api/gen2/augmentio/fanout','/api/learning/benchmark','/api/learning/lora','/api/work/jobs','/api/work/screen-interpretation','/api/gen2/shardvault/snapshot'].some(part=>value.includes(part)))return 120000;
   if(value.includes('/api/gen2/connections/'))return 30000;
@@ -329,7 +336,21 @@ ${MAX2_MANDATE_SOURCE}
 async function jfetch(url,opts={}){
   const method=String(opts?.method||'GET').toUpperCase();
   const timeout=requestTimeoutMs(url,method);
+  // Each mandate read owns its cancellation signal and must see its own
+  // snapshot, even if the same dialog was just closed and reopened.
+  if(method==='GET'&&String(url).startsWith('/api/gen2/autonomy/max?job_id=')){
+    return fetchJsonWithTimeout(url,{...opts,cache:'no-store'},timeout);
+  }
   if(method==='GET'){
+    // A launch check, mandate or post-action readback cannot reuse an older
+    // snapshot. The dashboard already coalesces reads within one generation.
+    if(url==='/api/gen2/autonomy/state'||url==='/api/gen2/autonomy/state?view=launch'||url==='/api/gen2/autonomy/control'){
+      const generation=autonomyReadGeneration;
+      const snapshot=await fetchJsonWithTimeout(url,{...opts,cache:'no-store'},timeout);
+      if(generation!==autonomyReadGeneration)throw Error('AUTONOMY_READ_SUPERSEDED');
+      return snapshot;
+    }
+    if(url==='/api/gen2/autonomy/activity'&&opts.cache==='no-store')return fetchJsonWithTimeout(url,opts,timeout);
     const existing=getInflight.get(url);
     if(existing)return existing;
     const task=fetchJsonWithTimeout(url,opts,timeout).finally(()=>getInflight.delete(url));
@@ -691,16 +712,47 @@ function melCodeSafeDetail(value){
 }
 let melCodeActivitySeen=new Map(),melCodeActivityPolling=false,melCodeActivityTimer=null,melLastActivityRead=0;
 function melCodeActivityTime(value){
-  const n=Number(value);return Number.isFinite(n)&&n>0?new Date(n).toLocaleTimeString('fr-FR'):String(value||'');
+  const n=Number(value);
+  const date=Number.isFinite(n)?new Date(n>0?n:NaN):new Date(typeof value==='string'?value:NaN);
+  return Number.isFinite(date.getTime())?date.toLocaleString('fr-FR'):'heure inconnue';
+}
+function melCodeSnapshotStatus(value,stage){
+  const status=String(value||'').trim().toUpperCase();
+  if(['BLOCKED','CONFIGURATION','REPAIR'].includes(stage)||/^(BLOCKED(?:_.*)?|REPAIR_REQUIRED)$/.test(status))return 'blocked';
+  if(stage==='REFRESH')return 'unknown';
+  if(['TEACHER','GRANT','RECEIPT','INTENT'].includes(stage))return 'queued';
+  if(['FAILED','FAILURE','ERROR','TIMEOUT','TIMED_OUT','REJECTED'].includes(status))return 'failed';
+  if(['CANCELLED','CANCELED','STOPPED','INTERRUPTED','ABORTED'].includes(status))return 'interrupted';
+  if(['DONE','DONE_VERIFIED','VERIFIED','COMPLETED','COMPLETE','SUCCESS','SUCCEEDED'].includes(status))return 'done';
+  if(/^(WAITING(?:_.*)?|QUEUED|PENDING|READY_FOR_REVIEW|TEACHER_APPROVED|PAUSED)$/.test(status))return 'queued';
+  if(['RUNNING','IN_PROGRESS','TESTING','EXECUTING','PLANNING'].includes(status))return 'running';
+  return 'unknown';
+}
+let melActivityReadGeneration=0;
+function melSyncMaxActivity(control){
+  // A prior poll belongs to the previous owner state. Keep chat and WORK
+  // progress untouched while replacing only the shared MAX summary.
+  melActivityReadGeneration++;
+  melCodeActivityPolling=false;
+  melLastActivityRead=0;
+  if(control?.paused===true||control?.max_autonomy===false){
+    melDisplayMax({control});
+  }else if(control?.paused===false&&control?.max_autonomy===true){
+    melActivity.max='Actualisation de la mission MAX…';
+    melPaintActivity();
+    void melCodeRefreshActivity();
+  }else melDisplayMax(null);
 }
 async function melCodeRefreshActivity(){
   if(melCodeActivityPolling||document.hidden||!qs('[data-panel="chat"].active'))return;
   const expanded=()=>melChatRole==='code'&&!qs('#melCodeLivePanel')?.hidden&&!qs('#melCodeLivePanel')?.classList.contains('is-collapsed');
   if(!expanded()&&(!objectiveVisible()||Date.now()-melLastActivityRead<15000))return;
+  const generation=melActivityReadGeneration;
   melCodeActivityPolling=true;
   melLastActivityRead=Date.now();
   try{
-    const data=await jfetch('/api/gen2/autonomy/activity');
+    const data=await jfetch('/api/gen2/autonomy/activity',{cache:'no-store'});
+    if(generation!==melActivityReadGeneration)return;
     if(!data?.ok)throw Error('ACTIVITY_UNAVAILABLE');
     melDisplayMax(data);
     const plan=qs('#melCodePlanDetail');
@@ -709,55 +761,59 @@ async function melCodeRefreshActivity(){
     if(!expanded())return;
     const events=[];
     for(const row of Array.isArray(data.timeline)?data.timeline:[]){
-      events.push({id:'ledger-'+String(row.evolution_id||row.job_id||'')+'-'+String(row.stage||'')+'-'+String(row.occurred_at||''),label:'MEL · '+String(row.stage_text||row.stage||'Transition enregistrée')+' · '+String(row.evolution_id||row.job_id||''),status:/FAIL|BLOCK|ERROR/i.test(String(row.status||''))?'failed':/DONE|COMPLETE|SUCCESS/i.test(String(row.status||''))?'done':'running',source:'server',detail:row});
+      events.push({id:'ledger-'+String(row.evolution_id||row.job_id||'')+'-'+String(row.stage||'')+'-'+String(row.at??row.occurred_at??''),label:'MEL · '+String(row.stage_text||row.stage||'Transition enregistrée')+' · '+String(row.evolution_id||row.job_id||''),status:melCodeSnapshotStatus(row.status),at:row.at??row.occurred_at,source:'server',detail:row});
     }
     for(const job of Array.isArray(data.jobs)?data.jobs:[]){
       const status=String(job.status||'');
-      events.push({id:'job-'+String(job.id)+'-'+String(job.updated_at||status),label:'Tâche '+String(job.id)+' · '+status+' · '+String(job.goal||''),status:/FAIL|ERROR/.test(status)?'failed':/COMPLETE|VERIFIED/.test(status)?'done':'running',source:'server',detail:job});
+      const reason=job.max2_stage&&typeof job.status_text==='string'?job.status_text.trim():'';
+      const label=['Tâche '+String(job.roadmap_id||job.id),reason||status,job.goal].filter(Boolean).join(' · ');
+      events.push({id:'job-'+String(job.id)+'-'+String(job.updated_at||status),label,
+        status:melCodeSnapshotStatus(status,job.max2_stage),at:job.updated_at,source:'server',detail:job});
     }
     for(const row of Array.isArray(data.execution_evidence)?data.execution_evidence:[]){
       for(const [i,step] of (Array.isArray(row.steps)?row.steps:[]).entries()){
-        events.push({id:'exec-step-'+row.job_id+'-'+row.updated_at+'-'+i,label:'Exécution · '+String(step.capability||'action')+(step.path?' · '+step.path:''),status:step.passed?'done':'running',source:'server',detail:step});
+        events.push({id:'exec-step-'+row.job_id+'-'+row.updated_at+'-'+i,label:'Exécution · '+String(step.capability||'action')+(step.path?' · '+step.path:''),status:step.passed===true?'done':'unknown',at:row.updated_at,source:'server',detail:step});
       }
       for(const [i,result] of (Array.isArray(row.tests)?row.tests:[]).entries()){
-        events.push({id:'exec-test-'+row.job_id+'-'+row.updated_at+'-'+i,label:'Commande test · '+String(result.command||'')+' · '+(result.passed?'réussie':'échec ou résultat non confirmé'),status:result.passed?'done':'failed',source:'server',detail:result});
+        events.push({id:'exec-test-'+row.job_id+'-'+row.updated_at+'-'+i,label:'Commande test · '+String(result.command||'')+' · '+(result.passed===true?'réussie':'échec ou résultat non confirmé'),status:result.passed===true?'done':Number.isInteger(result.exit_code)&&result.exit_code!==0?'failed':'unknown',at:row.updated_at,source:'server',detail:result});
       }
-      if(row.diff)events.push({id:'exec-diff-'+row.job_id+'-'+row.updated_at,label:'Diff de code enregistré · '+row.job_id,status:'done',source:'server',detail:row.diff});
+      if(row.diff)events.push({id:'exec-diff-'+row.job_id+'-'+row.updated_at,label:'Diff de code enregistré · '+row.job_id,status:'done',at:row.updated_at,source:'server',detail:row.diff});
     }
     for(const row of Array.isArray(data.workflow_dispatches)?data.workflow_dispatches:[]){
-      events.push({id:'workflow-'+String(row.id)+'-'+String(row.status),label:'GitHub Actions · '+String(row.workflow||row.id)+' · '+String(row.status||''),status:/FAIL|ERROR/.test(String(row.status||''))?'failed':/SUCCESS|COMPLETE/.test(String(row.status||''))?'done':'running',source:'server',detail:row});
+      events.push({id:'workflow-'+String(row.id)+'-'+String(row.status),label:'GitHub Actions · '+String(row.workflow||row.id)+' · '+String(row.status||''),status:melCodeSnapshotStatus(row.status),at:row.created_at,source:'server',detail:row});
     }
     for(const row of Array.isArray(data.cloud_bridge_dispatches)?data.cloud_bridge_dispatches:[]){
-      events.push({id:'bridge-'+String(row.job_id)+'-'+String(row.status),label:'Passerelle cloud · '+String(row.job_id)+' · '+String(row.status||''),status:/FAIL|ERROR/.test(String(row.status||''))?'failed':'running',source:'server',detail:row});
+      events.push({id:'bridge-'+String(row.job_id)+'-'+String(row.status),label:'Passerelle cloud · '+String(row.job_id)+' · '+String(row.status||''),status:melCodeSnapshotStatus(row.status),at:row.at,source:'server',detail:row});
     }
     for(const row of Array.isArray(data.work_cycles)?data.work_cycles:[]){
-      events.push({id:'work-'+String(row.at)+'-'+String(row.state),label:'MEL WORK · '+String(row.mission||row.status||row.state),status:/FAIL|ERROR/.test(String(row.state||''))?'failed':/DONE|SUCCESS/.test(String(row.state||''))?'done':'running',source:'server',detail:row});
+      events.push({id:'work-'+String(row.at)+'-'+String(row.state),label:'MEL WORK · '+String(row.mission||row.status||row.state),status:melCodeSnapshotStatus(row.state||row.status),at:row.at,source:'server',detail:row});
     }
     for(const event of events.reverse()){
-      const signature=melCodeSafeDetail([event.label,event.status,event.detail]);
+      const signature=melCodeSafeDetail([event.label,event.status,event.at,event.detail]);
       if(melCodeActivitySeen.has(event.id)&&melCodeActivitySeen.get(event.id)===signature)continue;
       melCodeActivitySeen.set(event.id,signature);
       if(melCodeActivitySeen.size>400)melCodeActivitySeen.delete(melCodeActivitySeen.keys().next().value);
       melCodeLiveRecord({...event,snapshot:true});
     }
   }catch{
+    if(generation!==melActivityReadGeneration)return;
     melDisplayMax(null);
     melActivityText('#melCodePlanDetail','Actualisation impossible. Nouvelle tentative automatique.');
   }
-  finally{melCodeActivityPolling=false}
+  finally{if(generation===melActivityReadGeneration)melCodeActivityPolling=false}
 }
 function melCodeLiveRecord(event){
   const panel=qs('#melCodeLivePanel'),host=qs('#melCodeLiveEvents');
   const trace=event?.kind==='trace';
   if(!host||(!trace&&(!panel||melChatRole!=='code'||panel.hidden)))return;
-  const key=String(event?.id||'row-'+Date.now()+'-'+host.children.length).slice(0,120);
+  const key=String(event?.id||'row-'+Date.now()+'-'+host.children.length).slice(0,event?.snapshot?512:120);
   let node=[...host.children].find(row=>row.dataset.eventKey===key);
   if(!node){node=document.createElement('div');node.dataset.eventKey=key}
   const opened=node.querySelector('details')?.open===true;
   if(!opened)host.appendChild(node);
-  const status=['done','failed','running','blocked','queued'].includes(event?.status)?event.status:'running';
+  const status=['done','failed','running','blocked','queued','unknown','interrupted'].includes(event?.status)?event.status:'running';
   node.className='mel-code-live-event mel-code-live-'+status;
-  const icon=status==='done'?'✓':status==='failed'?'✗':status==='blocked'?'⛔':status==='queued'?'◷':'⏳';
+  const icon=status==='done'?'✓':status==='failed'?'✗':status==='blocked'?'⛔':status==='queued'?'◷':status==='unknown'?'?':status==='interrupted'?'■':'⏳';
   node.textContent=icon+' '+melCodeSafeDetail(String(event?.label||'Activité reçue')).slice(0,200);
   if(event?.detail!==undefined&&event?.detail!==null){
     const details=document.createElement('details');details.className='mel-code-live-detail';details.open=opened;
@@ -765,8 +821,9 @@ function melCodeLiveRecord(event){
     const pre=document.createElement('pre');pre.textContent=melCodeSafeDetail(event.detail);details.appendChild(pre);node.appendChild(details);
   }
   const stamp=document.createElement('div');stamp.className='mel-code-live-meta';
-  const stateLabel={done:'confirmé',running:'en cours',queued:'en attente',blocked:'bloqué',failed:'échec'}[status];
-  stamp.textContent=new Date().toLocaleTimeString('fr-FR')+' · '+(event?.snapshot?'Historique de MAX':event?.source==='server'?'Serveur MEL':'Interface')+' · '+stateLabel;
+  const stateLabel={done:'confirmé',running:'en cours',queued:'en attente',blocked:'bloqué',failed:'échec',unknown:'à confirmer',interrupted:'interrompu'}[status];
+  const time=event?.snapshot?melCodeActivityTime(event.at):new Date().toLocaleTimeString('fr-FR');
+  stamp.textContent=time+' · '+(event?.snapshot?'Historique de MAX':event?.source==='server'?'Serveur MEL':'Interface')+' · '+stateLabel;
   node.appendChild(stamp);
   while(host.children.length>200)host.firstElementChild.remove();
   // The panel is the single scroll viewport; the event list must not scroll independently.
@@ -908,15 +965,19 @@ melCodeSetupWindow();
 let chatActiveController=null;
 const chatPendingTurns=[];
 function chatQueueStatus(){const el=qs('#chatPendingCount');if(el)el.textContent=chatPendingTurns.length?chatPendingTurns.length+' message(s) en attente.':'';const after=qs('#chatSendAfter');if(after)after.disabled=!chatActiveController}
-async function sendChat(overrideText=null,source='text',queuedRole=null,queuedCompute=null){
+async function sendChat(overrideText=null,source='text',queuedRole=null,queuedCompute=null,submittedFiles=null){
+  // Only an explicit submission owns the composer. A Code continuation or
+  // a queued turn must not borrow attachments from a new, unsent draft.
+  if(source==='code-auto'||source==='code-manual')submittedFiles=[];
   const compute=queuedCompute || (qs('#melLocalChat')?.checked===true
     ? {use_companion_compute:true,lora_mode:'automatic'} : {lora_mode:qs('#chatLoraMode')?.value||'automatic'});
   if(chatActiveController){
     const input=qs('#chatInput');
     const value=String(overrideText??input.value??'').trim();
-    if(!value&&!pendingChatFiles.length)return null;
-    chatPendingTurns.push({text:value,source,compute,role:queuedRole||melChatRole,files:pendingChatFiles.splice(0)});
-    input.value='';renderPendingChatFiles();chatQueueStatus();
+    if(!value&&!(submittedFiles??pendingChatFiles).length)return null;
+    chatPendingTurns.push({text:value,source,compute,role:queuedRole||melChatRole,files:submittedFiles??pendingChatFiles.splice(0)});
+    if(!submittedFiles){input.value='';renderPendingChatFiles()}
+    chatQueueStatus();
     qs('#chatStatus').textContent='Message ajouté à la file ; envoyé à la fin de la réponse en cours.';
     return null;
   }
@@ -924,24 +985,69 @@ async function sendChat(overrideText=null,source='text',queuedRole=null,queuedCo
   const controller=new AbortController();chatActiveController=controller;chatQueueStatus();
   if(qs('#melCodeContinue'))qs('#melCodeContinue').disabled=true;
   qs('#chatInterrupt').disabled=false;
-  try{return await executeChatTurn(overrideText,source,controller,queuedRole||melChatRole,compute)}
+  let completed=false;
+  try{
+    const result=await executeChatTurn(overrideText,source,controller,queuedRole||melChatRole,compute,submittedFiles);
+    completed=result!==null&&!controller.signal.aborted;
+    return result;
+  }
   finally{
     chatActiveController=null;chatQueueStatus();qs('#chatInterrupt').disabled=false;
     if(qs('#melCodeContinue'))qs('#melCodeContinue').disabled=!melCodeLastRequest||melChatRole!=='code';
-    if(chatPendingTurns.length){
+    if(chatPendingTurns.length&&completed){
       const next=chatPendingTurns.shift();chatQueueStatus();
-      pendingChatFiles.push(...next.files);
-      void Promise.resolve().then(()=>sendChat(next.text,next.source,next.role,next.compute));
+      void sendChat(next.text,next.source,next.role,next.compute,next.files);
+    }else if(chatPendingTurns.length){
+      const count=qs('#chatPendingCount');
+      if(count)count.textContent=chatPendingTurns.length+' message(s) en attente. Envoyer reprend la file. Interrompre l’annule.';
     }
   }
 }
-async function executeChatTurn(overrideText=null,source='text',controller,role='assistant',compute={}){const input=qs('#chatInput');const originalText=String(overrideText??input.value??'').trim();let text=originalText;const staged=pendingChatFiles.splice(0);if(!text&&!staged.length)return;
+async function executeChatTurn(overrideText=null,source='text',controller,role='assistant',compute={},submittedFiles=null){
+const input=qs('#chatInput'),draftText=String(overrideText??input.value??''),thread=conversationId;
+const originalText=draftText.trim();let text=originalText;
+const staged=submittedFiles??pendingChatFiles.splice(0);
+if(!text&&!staged.length)return null;
 if(originalText&&source!=='code-auto'&&source!=='code-manual')maybeTrackObjective(originalText);
 if(role==='code'&&source!=='code-auto'&&source!=='code-manual'){melCodeInterrupted=false;if(originalText&&!/^continu(?:e|er)$/i.test(originalText))melCodeLastRequest=originalText;if(qs('#melCodeContinue'))qs('#melCodeContinue').disabled=!melCodeLastRequest;if(qs('#melCodeAutoContinue')?.checked){melCodeAutoTaskVersion++;melCodeAutoLastReply='';melCodeAutoRepeatCount=0;if(melCodeAutoTimer!==null){clearTimeout(melCodeAutoTimer);melCodeAutoTimer=null}}}
-renderPendingChatFiles();for(const item of staged){const attachment=melAttachmentContext(item);text+=(text?'\\n\\n':'Analyse ce fichier en tenant compte de son contenu.\\n\\n')+attachment}input.value='';const userLine=(originalText||'Pièce jointe')+(staged.length?' · '+staged.map(x=>'📎 '+x.name).join(', '):'');const logEl=qs('#chatlog');const lastEl=logEl&&logEl.lastElementChild;const prevEl=lastEl&&lastEl.previousElementSibling;const sameTurn=prevEl&&prevEl.classList.contains('user')&&prevEl.textContent===userLine&&lastEl.classList.contains('mel')&&/^Erreur/.test(lastEl.textContent||'');const turnId=sameTurn&&prevEl.dataset.turnId?prevEl.dataset.turnId:(crypto.randomUUID?crypto.randomUUID():String(Date.now()));if(sameTurn)lastEl.remove();else{const node=addMsg('user',userLine);if(node){node.dataset.turnId=turnId;showSentPhotos(node,staged)}}qs('#chatStatus').textContent='Réflexion…';const activity=typeof melBeginActivity==='function'?melBeginActivity(turnId,role):null;
+renderPendingChatFiles();for(const item of staged){const attachment=melAttachmentContext(item);text+=(text?'\\n\\n':'Analyse ce fichier en tenant compte de son contenu.\\n\\n')+attachment}if(!submittedFiles)input.value='';const userLine=(originalText||'Pièce jointe')+(staged.length?' · '+staged.map(x=>'📎 '+x.name).join(', '):'');const logEl=qs('#chatlog');const lastEl=logEl&&logEl.lastElementChild;const prevEl=lastEl&&lastEl.previousElementSibling;const sameTurn=prevEl&&prevEl.classList.contains('user')&&prevEl.textContent===userLine&&lastEl.classList.contains('mel')&&/^Erreur/.test(lastEl.textContent||'')&&
+  lastEl.melRetryFiles?.length===staged.length&&staged.every((f,i)=>lastEl.melRetryFiles[i]===f);
+const turnId=sameTurn&&prevEl.dataset.turnId?prevEl.dataset.turnId:(crypto.randomUUID?crypto.randomUUID():String(Date.now()));if(sameTurn)lastEl.remove();else{const node=addMsg('user',userLine);if(node){node.dataset.turnId=turnId;showSentPhotos(node,staged)}}qs('#chatStatus').textContent='Réflexion…';const activity=typeof melBeginActivity==='function'?melBeginActivity(turnId,role):null;
 try{const d=await melChatFetch({text,...compute,conversation_id:conversationId,device_id:deviceId,client_message_id:turnId,input_source:staged[0]?.source||source,intent_context:{surface:'mel-full',role:role==='code'?'developer':'assistant',requested_mode:role==='code'?'code':'conversation'}},{signal:controller.signal,onProgress:activity?.progress,inlineProgress:role!=='code'});
 activity?.finish(d,controller.signal.aborted);
-const answer=String(d.text||d.response||'Réponse vide.');if(!d.streamed)addMsg('mel',d.text||d.response||'Réponse vide.',d);if(typeof melRenderTrace==='function')melRenderTrace(d);if(role==='code')melCodeLiveReceipt(d);if(d?.response_mode==='durable-work'&&d?.work?.id)void followDurableMelGoal(String(d.work.id),role==='code'&&qs('#melCodeAutoContinue')?.checked?melCodeAutoTaskVersion:null);{const actualModel=String(d?.model||'').trim();const provider=String(d?.provider||'').trim();const requestedUncensored=compute.lora_mode==='uncensored';const providerLabel=provider?' · '+provider:'';const mismatch=requestedUncensored&&actualModel!=='cognitivecomputations/dolphin-mistral-24b-venice-edition';qs('#chatStatus').textContent=melReceiptNotice(d)||(d?.computer_command?.command_id?'Capture en cours…':(actualModel?'Modèle réel : '+actualModel+providerLabel+(mismatch?' · ATTENTION : pas Venice':''):'Modèle non communiqué'+(requestedUncensored?' · Venice non confirmé':'')));}if(d?.computer_command?.command_id)void followChatComputerScreenshot(d.computer_command);if(d?.approval_required){renderChatApproval(d.approval_required,originalText,staged[0]?.source||source);qs('#chatStatus').textContent='Confirmation requise.'}if(role==='code'&&!!compute.use_companion_compute===!!qs('#melLocalChat')?.checked)melCodeScheduleAuto(d,answer,source);return answer}catch(e){activity?.finish(null,controller.signal.aborted);if(role==='code'){melCodeCancelAuto('Auto-continuer arrêté après une erreur.');melCodeLiveRecord({id:turnId+'-response-start',label:'Chat : '+String(e.message||'erreur').slice(0,110),status:'failed'})}pendingChatFiles.unshift(...staged);renderPendingChatFiles();addMsg('mel','Erreur : '+e.message);qs('#chatStatus').textContent=e.message;return null}finally{qs('#chatSend').disabled=false;input.focus()}}
+const answer=String(d.text||d.response||'Réponse vide.');if(!d.streamed)addMsg('mel',d.text||d.response||'Réponse vide.',d);if(typeof melRenderTrace==='function')melRenderTrace(d);if(role==='code')melCodeLiveReceipt(d);if(d?.response_mode==='durable-work'&&d?.work?.id)void followDurableMelGoal(String(d.work.id),role==='code'&&qs('#melCodeAutoContinue')?.checked?melCodeAutoTaskVersion:null);{const actualModel=String(d?.model||'').trim();const provider=String(d?.provider||'').trim();const requestedUncensored=compute.lora_mode==='uncensored';const providerLabel=provider?' · '+provider:'';const mismatch=requestedUncensored&&actualModel!=='cognitivecomputations/dolphin-mistral-24b-venice-edition';qs('#chatStatus').textContent=melReceiptNotice(d)||(d?.computer_command?.command_id?'Capture en cours…':(actualModel?'Modèle réel : '+actualModel+providerLabel+(mismatch?' · ATTENTION : pas Venice':''):'Modèle non communiqué'+(requestedUncensored?' · Venice non confirmé':'')));}if(d?.computer_command?.command_id)void followChatComputerScreenshot(d.computer_command);if(d?.approval_required){renderChatApproval(d.approval_required,originalText,staged[0]?.source||source);qs('#chatStatus').textContent='Confirmation requise.'}
+if(controller.signal.aborted)return null;
+if(role==='code'&&!!compute.use_companion_compute===!!qs('#melLocalChat')?.checked)melCodeScheduleAuto(d,answer,source);
+// Keep the visible receipt or partial answer. Never replay a potentially
+// executed action just because the end of its stream was lost.
+if(d.stream_error||d.outcome==='PARTIAL_ERROR'||d.response_truncated){
+  qs('#chatStatus').textContent='Réponse incomplète. Vérifie ce qui a été reçu avant de continuer.';
+  return null;
+}
+if(d.ok===false||d.outcome==='ERROR'||d.approval_required)return null;
+return answer;
+}catch(e){activity?.finish(null,controller.signal.aborted);if(role==='code'){melCodeCancelAuto('Auto-continuer arrêté après une erreur.');melCodeLiveRecord({id:turnId+'-response-start',label:'Chat : '+String(e.message||'erreur').slice(0,110),status:'failed'})}
+const errorLine=addMsg('mel','Erreur : '+e.message);
+qs('#chatStatus').textContent=e.message;
+if(source!=='code-auto'&&source!=='code-manual'&&conversationId===thread){
+  if(errorLine)errorLine.melRetryFiles=staged;
+  const restore=()=>{
+    if(conversationId!==thread||input.value||pendingChatFiles.length)return false;
+    input.value=draftText;pendingChatFiles.push(...staged);renderPendingChatFiles();
+    return true;
+  };
+  if(!restore()&&errorLine){
+    const button=document.createElement('button');
+    button.type='button';button.className='ghost';button.dataset.restoreDraft='';
+    button.textContent='Reprendre le brouillon';
+    button.addEventListener('click',()=>{
+      if(!restore()){qs('#chatStatus').textContent='Le brouillon en cours est conservé. Libère le champ et les pièces jointes pour reprendre cette demande.';return}
+      button.remove();input.focus();qs('#chatStatus').textContent='Brouillon restauré. Vérifie-le avant de l’envoyer.';
+    });
+    errorLine.appendChild(button);
+  }
+}
+return null}finally{qs('#chatSend').disabled=false;input.focus()}}
 const pendingChatFiles=[];const localMediaObjectUrls=new Set();
 function localPlayableMedia(file){
   const type=String(file.type||'').toLowerCase(),name=String(file.name||'').toLowerCase();
@@ -1301,6 +1407,40 @@ function max2CutoverLive(control,now=Date.now()){
   if(!Number.isSafeInteger(grant.expiresAt)||!Number.isSafeInteger(grant.approvedAt)||grant.executionPolicy!=='LOCAL_ONLY')return true;
   return grant.expiresAt<=grant.approvedAt||now<grant.expiresAt;
 }
+// Presentation only. The owner control remains stoppable even when the
+// evidence needed to display progress is incomplete or out of date.
+function max2ProgressWait(state,control,runtime,watchdog,now=Date.now()){
+  if(runtime?.engine!=='MAX2_ONLY'||runtime.disabled_reason||control.paused!==false||
+     control.max_autonomy!==true||control.repairing||watchdog.tripped===true)return '';
+  const grant=control.max2_cutover,authority=grant||control.max2_one_click_intent;
+  if(!authority||control.max2_release_reauthorization_required===true)
+    return 'Autorisation locale à confirmer pour cette version.';
+  const from=grant?grant.approvedAt:authority.issuedAt;
+  if(Number.isSafeInteger(authority.expiresAt)&&now>=authority.expiresAt)
+    return 'Autorisation locale expirée. Vérifie le mandat de la mission.';
+  if(!Number.isSafeInteger(from)||from<=0||from>now||!Number.isSafeInteger(authority.expiresAt)||
+     (grant?grant.executionPolicy:authority.policy?.executionPolicy)!=='LOCAL_ONLY'||
+     !Number.isSafeInteger(control.owner_control_version)||control.owner_control_version<=0||authority.ownerControlVersion!==control.owner_control_version||
+     !/^[a-f0-9]{40}$/.test(runtime.deployed_sha)||runtime.sha_match!==true||authority.workerSha!==runtime.deployed_sha||authority.workerSha!==control.launch_approved_sha)
+    return 'Autorisation locale à vérifier pour cette version.';
+  const active=Array.isArray(state.active_jobs)&&state.active_jobs.length===1?state.active_jobs[0]:null;
+  const tick=Date.parse(watchdog.last_tick_at);
+  const current=active?.id&&active.requested_by==='mel-autonomy'&&(!grant||grant.jobId===active.id)&&
+    watchdog.last_job_id===active.id&&active.status&&watchdog.last_job_status===active.status&&
+    Number.isSafeInteger(active.updated_at)&&active.updated_at>0&&tick>=active.updated_at&&
+    tick>=from&&tick<=now&&now-tick<=900000;
+  const status=String(watchdog.status||'').toUpperCase();
+  if(current&&status==='WAITING_EXTERNAL'&&active.status==='WAITING_TEACHER'&&
+     watchdog.last_block_reason==='MAX2_LOCAL_TEACHER_DEVICE_MISMATCH')
+    return 'Teacher attend le PC autorisé. Vérifie son association.';
+  const admission=state?.max2_local_admission;
+  if(admission?.local_readiness==='WAIT'&&['MAX2_REVIEW_DEVICE_CHANGED','MAX2_ONE_CLICK_POLICY_UNAVAILABLE'].includes(admission.reason))
+    return 'Association du PC à vérifier.';
+  if(status==='ADVANCING'&&(!current||Date.parse(watchdog.last_advanced_at)!==tick))
+    return 'En attente d’une étape récente de la mission en cours.';
+  return '';
+}
+let max2StatusNotice='';
 function renderAutonomy(state){
   if(state?.control)autonomyRuntimeConfiguration=state.runtime_configuration||null;
   const control=state?.control||state||{};
@@ -1310,6 +1450,7 @@ function renderAutonomy(state){
   const runtimeBlock=autonomyRuntimeConfiguration?.disabled_reason||null;
   const wdStatus=String(watchdog?.status||'UNKNOWN').toUpperCase();
   const tripped=watchdog?.tripped===true;
+  const waiting=max2ProgressWait(state,control,autonomyRuntimeConfiguration,watchdog);
   const badge=qs('#autonomyBadge');
   let badgeText='SUPERVISÉE',badgeKind='warn',modeText='Autonomie supervisée';
   const awaitingOwnerLaunch=autonomyControl.paused===true&&autonomyControl.reason==='NEW_RELEASE_AWAITING_OWNER_LAUNCH';
@@ -1320,10 +1461,11 @@ function renderAutonomy(state){
   else if(maxEnabled&&runtimeBlock){badgeText='MAX BLOQUÉ';badgeKind='bad';modeText='Moteur désactivé · '+runtimeBlock}
   else if(maxEnabled&&autonomyControl.repairing){badgeText='MAX RÉPARE';modeText='Réparation automatique · autres missions en pause'}
   else if(maxEnabled&&tripped){badgeText='MAX BLOQUÉ';badgeKind='bad';modeText='MAX2 bloqué'}
-  else if(maxEnabled&&wdStatus==='ADVANCING'){badgeText='MAX AVANCE';badgeKind='good';modeText='MAX 100 % · progression mesurée'}
-  else if(maxEnabled&&wdStatus==='WAITING_EXTERNAL'){badgeText='MAX ATTENTE';modeText='MAX 100 % · attente externe'}
-  else if(maxEnabled&&wdStatus==='IDLE'){badgeText='MAX IDLE';badgeKind='neutral';modeText='MAX 100 % · aucun travail restant'}
-  else if(maxEnabled){badgeText='MAX ARMÉ';modeText='MAX 100 % · preuve de progrès en attente'}
+  else if(waiting){badgeText='MAX ATTENTE';modeText=waiting}
+  else if(maxEnabled&&wdStatus==='ADVANCING'){badgeText='MAX AVANCE';badgeKind='good';modeText='Progression mesurée sur la mission en cours'}
+  else if(maxEnabled&&wdStatus==='WAITING_EXTERNAL'){badgeText='MAX ATTENTE';modeText='En attente d’une réponse externe'}
+  else if(maxEnabled&&wdStatus==='IDLE'){badgeText='MAX IDLE';badgeKind='neutral';modeText='Aucun travail en cours'}
+  else if(maxEnabled){badgeText='MAX ARMÉ';modeText='Progression à confirmer'}
   badge.textContent=badgeText;
   badge.className='tag '+badgeKind;
   qs('#autonomyMode').textContent=modeText;
@@ -1332,7 +1474,7 @@ function renderAutonomy(state){
   if(progress){
     progress.textContent=!maxEnabled?'—':runtimeBlock?'BLOQUÉ · '+runtimeBlock:tripped
       ?'BLOQUÉ · '+String(watchdog.last_block_reason||'aucun progrès mesurable')
-      :wdStatus==='ADVANCING'
+      :waiting?'EN ATTENTE':wdStatus==='ADVANCING'
         ?'AVANCE · dernier progrès '+String(watchdog.last_advanced_at||'mesuré')
         :wdStatus==='WAITING_EXTERNAL'
           ?'ATTENTE EXTERNE'
@@ -1346,7 +1488,7 @@ function renderAutonomy(state){
   qs('#autonomyNext').textContent=next?.id?(next.id+' · '+next.title):'Aucune nouvelle étape sélectionnée';
   const max2Mode=autonomyRuntimeConfiguration?.engine==='MAX2_ONLY';
   const delegated=Boolean(autonomyControl.max2_one_click_intent)||max2CutoverLive(autonomyControl);
-  const maxLabel=maxEnabled&&delegated?(runtimeBlock?'MAX2 bloqué · Arrêter':!tripped&&wdStatus==='ADVANCING'?'MAX2 actif · Arrêter':'MAX2 en attente · Arrêter'):'Lancer MAX2';
+  const maxLabel=maxEnabled&&delegated?(runtimeBlock?'MAX2 bloqué · Arrêter':!waiting&&!tripped&&wdStatus==='ADVANCING'?'MAX2 actif · Arrêter':'MAX2 en attente · Arrêter'):'Lancer MAX2';
   const max=qs('#melFullMax');if(max){
     const previousTitle=max.title;
     max.disabled=releasePause||!max2Mode||Boolean(runtimeBlock&&!delegated);
@@ -1357,12 +1499,22 @@ function renderAutonomy(state){
       runtimeBlock&&!delegated?'MAX2 indisponible : '+runtimeBlock:null;
     max.title=blocked||(maxEnabled&&delegated?'Autorisation locale enregistrée ; aucune exécution supposée. Cliquer pour arrêter.':'Lancer MAX2 local uniquement, sans saisie de mandat.');
     const feedback=qs('#max2LaunchFeedback');
-    if(feedback){if(blocked)feedback.textContent=blocked;else if(feedback.textContent===previousTitle)feedback.textContent='';}
+    if(feedback){
+      if(blocked)feedback.textContent=blocked;
+      else if(state?.control){
+        // Do not replace an in-flight action result or a network error.
+        if(!feedback.textContent||feedback.textContent===previousTitle||feedback.textContent===max2StatusNotice){
+          if(feedback.textContent!==waiting)feedback.textContent=waiting;
+        }
+        max2StatusNotice=waiting;
+      }else if(feedback.textContent===previousTitle)feedback.textContent='';
+    }
   }
   const pause=qs('#melFullStop');if(pause){pause.textContent=releasePause?'Pause de mise en prod…':autonomyControl.paused===true?'Reprendre MEL':'Mettre MEL en pause';pause.disabled=releasePause;pause.title=releasePause?'Une release interrompue reste en pause jusqu’à une nouvelle validation complète.':autonomyControl.paused===true?'Relancer l’autonomie (avec MAX si choisi).':'Arrêter tout développement autonome jusqu’à reprise.';}
   for(const id of ['#melFullCycle','#mobileStartCycle']){const b=qs(id);if(b){b.disabled=autonomyControl.paused===true;b.title=autonomyControl.paused===true?'MEL est en pause : aucun cycle ne peut s’exécuter.':'Lance tout de suite un cycle (sinon il tourne seul chaque minute).'}}
   const act=qs('#melFullActivity');if(act)act.title='Tout ce que MEL fait : travaux, étapes, journal, pont cloud, MEL WORK.';const watch=document.querySelector('.canonical-watch-link');if(watch)watch.title='Ce que la veille a trouvé et ce qu’elle propose de développer.';
   const mobilePause=qs('#mobilePauseAutonomy');if(mobilePause){mobilePause.textContent=releasePause?'Pause de mise en prod…':autonomyControl.paused===true?'Reprendre MEL':'Mettre MEL en pause';mobilePause.disabled=releasePause}
+  return waiting;
 }
 function runtimeConfigurationText(runtime){
   if(!runtime)return 'Configuration effective du moteur : inconnue.';
@@ -1403,15 +1555,26 @@ function max2LocalAdmissionText(admission){
   return 'Admission locale en attente : '+detail+' · aucun repli distant.';
 }
 let autonomyRefreshFlight=null;
+let autonomyReadGeneration=0;
+async function reloadAutonomyAfterAction(){
+  const generation=++autonomyReadGeneration;
+  autonomyRefreshFlight=null;
+  const snapshot=await loadAutonomy();
+  if(generation===autonomyReadGeneration)melSyncMaxActivity(snapshot?.control||snapshot);
+  return snapshot;
+}
 async function loadAutonomy(){
   if(autonomyRefreshFlight)return autonomyRefreshFlight;
+  const generation=autonomyReadGeneration;
+  const current=()=>generation===autonomyReadGeneration;
   autonomyRefreshFlight=(async()=>{
   try{
     const d=await jfetch('/api/gen2/autonomy/state');
-    renderAutonomy(d);
+    const waiting=renderAutonomy(d);
     const wd=d?.progress_watchdog||{};
     const blockers=Array.isArray(d?.readiness?.blockers)?d.readiness.blockers:[];
-    qs('#autonomyNote').textContent=wd?.tripped===true
+    qs('#autonomyNote').textContent=d?.control?.paused===true?'Autonomie en pause.':waiting||(
+      wd?.tripped===true
       ?'MAX bloqué : '+String(wd.last_block_reason||'aucun progrès mesurable')+'. Aucun succès ne doit être accepté dans cet état.'
       :d?.control?.max_autonomy===true&&String(wd?.status||'').toUpperCase()==='ADVANCING'
         ?'MAX actif avec progression mesurée · candidate uniquement · production verrouillée.'
@@ -1419,24 +1582,35 @@ async function loadAutonomy(){
           ?'MAX attend une exécution externe identifiable ; cet état n’est pas présenté comme une progression.'
           :blockers.length
             ?'Readiness : '+blockers.length+' blocage(s) explicite(s) · '+blockers.slice(0,3).join(' · ')
-            :'Boucle prête · candidate uniquement · production verrouillée.';
+            :'Boucle prête · candidate uniquement · production verrouillée.');
     qs('#autonomyNote').textContent=runtimeConfigurationText(d?.runtime_configuration)+' · '+(d?.runtime_configuration?.disabled_reason?'Moteur bloqué.':qs('#autonomyNote').textContent);
     if(d?.runtime_configuration?.engine==='MAX2_ONLY')qs('#autonomyNote').textContent+=' · '+max2LocalAdmissionText(d.max2_local_admission);
     refreshPcMode();
     return d;
   }catch(e){
+    if(!current())return null;
     // A public control summary cannot authorize a launch: recover the
     // authenticated control/configuration independently of the heavy dashboard.
     autonomyRuntimeConfiguration=null;renderAutonomy(autonomyControl);
     try{
       const d=await jfetch('/api/gen2/autonomy/state?view=launch',{cache:'no-store'});
+      if(!current())return null;
       if(d?.ok!==true||!d.control||!d.runtime_configuration)throw new Error('MAX2_LAUNCH_STATE_UNAVAILABLE');
       renderAutonomy(d);qs('#autonomyNote').textContent=runtimeConfigurationText(d.runtime_configuration)+' · Tableau complet indisponible.';return d;
     }catch{
-      try{const d=await jfetch('/api/gen2/autonomy/control');renderAutonomy({control:d});qs('#autonomyNote').textContent=runtimeConfigurationText(null);return d}
-      catch{qs('#autonomyNote').textContent='État autonomie indisponible : '+e.message;return null}
+      if(!current())return null;
+      try{
+        const d=await jfetch('/api/gen2/autonomy/control',{cache:'no-store'});
+        if(!current())return null;
+        renderAutonomy({control:d});
+        qs('#autonomyNote').textContent=runtimeConfigurationText(null);
+        return d;
+      }catch{
+        if(current())qs('#autonomyNote').textContent='État autonomie indisponible : '+e.message;
+        return null;
+      }
     }
-  }finally{autonomyRefreshFlight=null}
+  }finally{if(current())autonomyRefreshFlight=null}
   })();
   return autonomyRefreshFlight;
 }
@@ -1449,20 +1623,36 @@ function autonomyCycleFeedback(label,tick){
   if(waiting)return label+' : bloqué / en attente'+(detail?' ('+detail+')':'');
   return label+' : aucune progression confirmée'+(detail?' ('+detail+')':'');
 }
+// A layout change can expose another button for the same operation.
+const pendingAutonomyActions=new Set();
 async function autonomyAction(button,url,body,label,feedback=qs('#mobileAutonomyFeedback')){
-  if(!button)return null;
+  if(!button||pendingAutonomyActions.has(url))return null;
+  pendingAutonomyActions.add(url);
   const previous=button.textContent;
   button.disabled=true;button.textContent='…';if(feedback)feedback.textContent=String(url).includes('/api/gen2/autonomy/max')&&body?.enabled!==false?label+' : préparation du lancement (sauvegarde et synchronisation, jusqu’à 4 min)…':label+'…';
   try{
     const d=await jfetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body||{})});
-    renderAutonomy(d?.state||d);await loadAutonomy();
+    renderAutonomy(d?.state||d);
+    const observed=await reloadAutonomyAfterAction();
     if(String(url).includes('/api/gen2/autonomy/max')){
-      const on=d?.control?.max_autonomy===true;
-      const text=!d?.control?'État inconnu, relecture nécessaire':on?'MAX2 autorisé : attente des preuves locales et Teacher.':'MAX2 arrêté';
+      const on=observed?.control?.max_autonomy;
+      const text=typeof on!=='boolean'?'État inconnu, relecture nécessaire':on?'MAX2 autorisé : attente des preuves locales et Teacher.':'MAX2 arrêté';
       if(feedback)feedback.textContent=text;
     }else if(String(url).includes('/api/gen2/autonomy/tick')){if(feedback)feedback.textContent=autonomyCycleFeedback(label,d?.tick)}else{const st=d?.tick?.status||d?.tick?.job?.status||d?.control?.status||'';if(feedback)feedback.textContent=label+' : OK'+(st?' ('+st+')':'')}if(qs('#desktopActivityPanel')&&!qs('#desktopActivityPanel').hidden)showActivity(qs('#desktopActivityBody'));return d;
-  }catch(e){if(feedback){feedback.textContent=label+' : '+e.message;feedback.title=feedback.textContent}throw e}
-  finally{button.disabled=false;if(!['melFullMax','melFullStop','mobilePauseAutonomy'].includes(button.id))button.textContent=previous;renderAutonomy(autonomyControl)}
+  }catch(e){
+    // MAX has its own recovery below. Re-read other interrupted actions once.
+    if(button.id!=='melFullMax')await reloadAutonomyAfterAction();
+    if(feedback){feedback.textContent=label+' : '+e.message;feedback.title=feedback.textContent}
+    throw e;
+  }finally{
+    pendingAutonomyActions.delete(url);
+    // Managed controls already reflect the complete snapshot, including its
+    // watchdog and pause restrictions. A bare control would erase those.
+    if(!['melFullMax','melFullStop','mobilePauseAutonomy'].includes(button.id)){
+      button.textContent=previous;
+      if(!['melFullCycle','mobileStartCycle'].includes(button.id))button.disabled=false;
+    }
+  }
 }
 function renderPcMode(pc){
   const button=qs('#pcMode');
@@ -1609,11 +1799,12 @@ if(topMax)topMax.onclick=async()=>{
   const active=c=>c?.paused===false&&c.max_autonomy===true&&(Boolean(c.max2_one_click_intent)||max2CutoverLive(c));
   const stopping=active(autonomyControl);
   max2LaunchInFlight=true;topMax.disabled=true;
+  let refreshed=false;
   const feedback=qs('#max2LaunchFeedback');
   try{
     const fresh=await jfetch('/api/gen2/autonomy/state?view=launch',{method:'GET',cache:'no-store'});
     if(fresh?.ok!==true||!fresh.control||fresh.runtime_configuration?.engine!=='MAX2_ONLY'||active(fresh.control)!==stopping){
-      if(fresh?.ok===true)renderAutonomy(fresh);
+      if(fresh?.ok===true){renderAutonomy(fresh);refreshed=true;}
       if(feedback)feedback.textContent='État modifié : vérifier le bouton MAX2.';
       return;
     }
@@ -1624,11 +1815,13 @@ if(topMax)topMax.onclick=async()=>{
     }
     await autonomyAction(topMax,'/api/gen2/autonomy/max',stopping?{enabled:false}:{enabled:true,max2_one_click:true,
       max2_observed_control_version:fresh.control.owner_control_version,max2_observed_control_revision:fresh.control.updated_at},'MAX2',feedback);
+    refreshed=true;
   }catch{
     // Do not resend a mutation when the network outcome is unknown.
-    await loadAutonomy();
-    if(feedback)feedback.textContent='État MAX2 relu après interruption ; aucun renvoi automatique.';
-  }finally{max2LaunchInFlight=false;renderAutonomy(autonomyControl);}
+    const state=await reloadAutonomyAfterAction();
+    refreshed=true;
+    if(feedback)feedback.textContent=state?.control?'État MAX2 relu après interruption. Aucun renvoi automatique.':'État MAX2 non confirmé. Aucun renvoi automatique.';
+  }finally{max2LaunchInFlight=false;if(!refreshed)renderAutonomy(autonomyControl);}
 };
 if(topCycle)topCycle.onclick=()=>autonomyAction(topCycle,'/api/gen2/autonomy/tick',{},'Cycle MEL',qs('#melFullFeedback')).catch(()=>{});
 if(topPause)topPause.onclick=()=>autonomyAction(topPause,autonomyControl.paused===true?'/api/gen2/autonomy/resume':'/api/gen2/autonomy/pause',autonomyControl.paused===true?{}:{reason:'owner-control-center-pause'},autonomyControl.paused===true?'Reprise de MEL':'Mise en pause',qs('#melFullFeedback')).catch(()=>{});
@@ -2647,7 +2840,7 @@ qs('#pipedreamTest').onclick=testPipedream;
 qs('#yahooPipedream').onclick=()=>connectViaPipedream('imap',qs('#yahooPipedream'));
 qsa('[data-pd-connect]').forEach(button=>{if(button.id==='yahooPipedream')return;button.onclick=()=>connectViaPipedream(button.dataset.pdConnect,button)});
 
-mountMax2Mandate(document,jfetch,loadAutonomy);
+mountMax2Mandate(document,jfetch,reloadAutonomyAfterAction);
 setInterval(()=>{if(!document.hidden)loadAutonomy().catch(()=>{})},30000);
 async function boot(){
   qs('#pcMode')?.addEventListener('click',()=>document.querySelector('.nav button[data-view="computer"]')?.click());

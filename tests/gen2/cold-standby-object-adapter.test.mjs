@@ -87,3 +87,27 @@ test('MEL-RES-04 activation fails closed on integrity mismatch', async () => {
     { code: 'COLD_STANDBY_OBJECT_INTEGRITY_MISMATCH' },
   );
 });
+
+test('readiness requires a pinned content digest and never records a traffic switch', async()=>{
+  const {createColdStandbyController}=await import('../../src/resilience/cold-standby.js');
+  const store=memoryStore(),adapter=createColdObjectStoreAdapter({store}),logs=[];
+  const controller=createColdStandbyController({adapter,authorize:async()=>true,audit:async row=>logs.push(row)});
+  const request={
+    standby_id:'standby-a',
+    destination:{id:'cold',authorized:true,encrypted:true},
+    recovery:{bundle_id:'bundle-a',source_commit:'abc123',manifest_sha256:'a'.repeat(64),verified:true},
+    readiness:{snapshot_present:true,config_present:true,identity_present:true,restore_tested:true,integrity_verified:true,checked_at:'2026-12-01T00:00:00Z'},
+    activation:{requested:true,mode:'MANUAL',approval:{approved:true,action:'ACTIVATE_COLD_STANDBY',standby_id:'standby-a',manifest_sha256:'a'.repeat(64)}},
+  };
+  const prepared=await controller.prepare(request,{encrypted_bundle:crypto.getRandomValues(new Uint8Array(64))});
+  await assert.rejects(controller.activate(request),{code:'COLD_STANDBY_CONTENT_HASH_REQUIRED'});
+  const context={expected_content_sha256:prepared.adapter_result.content_sha256};
+  const restore=await controller.activate(request,context);
+  assert.equal(restore.ok,true);
+  assert.equal(restore.activation_performed,false);
+  assert.equal(restore.status,'RESTORE_MATERIAL_READY');
+  assert.equal(restore.adapter_result.traffic_switched,false);
+  store.data.get(prepared.adapter_result.object_key).bytes[0]^=1;
+  await assert.rejects(controller.activate(request,context),{code:'COLD_STANDBY_OBJECT_INTEGRITY_MISMATCH'});
+  assert.deepEqual(logs.map(r=>r.status),['PREPARED','ACTIVATION_UNCONFIRMED','RESTORE_MATERIAL_READY','ACTIVATION_UNCONFIRMED']);
+});

@@ -6,7 +6,7 @@ import { isAcceptedRoadmapCodeJob } from '../roadmap/roadmap-code-acceptance.js'
 import { fetchObjectiveMissionTestEvidence } from './roadmap-test-evidence.js';
 import { recoverNoopReview } from './noop-review-recovery.js';
 import { computeRoadmapTruth } from '../roadmap/roadmap-truth.js';
-import { withRuntimeRecertification, executeRuntimeRecertification } from '../roadmap/runtime-recertification.js';
+import { withRuntimeRecertification, executeRuntimeRecertification, readPlannedEvolutionTruth, isCurrentRuntimeRecertificationJob } from '../roadmap/runtime-recertification.js';
 import { rememberCouncilRejectedPackage } from './council-rejected-package.js';
 import {beginAutomaticRepair} from './autonomy-repair.js';
 import {getAutonomyControl} from './autonomy-control.js';
@@ -1033,12 +1033,17 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
     }
   }
 
-  const recertificationRoadmap = !roadmap && maxAutonomy && !repairOnly && env?.DB
-    ? withRuntimeRecertification(currentRoadmap(), await computeRoadmapTruth(env.DB, [{ items: currentRoadmap() }]), {
+  const registry = !roadmap && maxAutonomy && !repairOnly && env?.DB ? currentRoadmap() : null;
+  const runtimeTruth = registry
+    ? await computeRoadmapTruth(env.DB, [{ items: registry }], { deployedSha: env.MEL_DEPLOYED_GIT_SHA })
+    : await readPlannedEvolutionTruth(env, roadmap);
+  const recertificationRoadmap = registry
+    ? withRuntimeRecertification(registry, runtimeTruth, {
       acceptedCodeIds: (await listAutonomySchedulerJobs(jobRepository)).filter(isAcceptedRoadmapCodeJob).map(job => job.optional_context.roadmap_id),
     }) : null;
   const evolutionLoader = !roadmap ? createRuntimeEvolutionLoader(env) : null;
   const supervisor = new AutonomySupervisor({
+    runtimeTruth,
     singleFlight: true,
     repository: jobRepository,
     epochMs: activityEpoch,
@@ -1046,6 +1051,21 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
     evolutionLoader,
     onlyJobId,
   });
+  // Only a freshly audited correction needs a second read. Reconcile it
+  // before reporting the next objective, including on the local-only path.
+  const stateAfterVerification = async verification => {
+    const id = verification.job?.optional_context?.roadmap_id;
+    if (verification.status !== 'VERIFIED' || id !== 'MEL-EVOL-03')
+      return { verification, after: await supervisor.state() };
+    const refreshed = await readPlannedEvolutionTruth(env, [{ id, mode: 'VERIFY_RUNTIME' }]).catch(() => null);
+    const after = await supervisor.state({ runtimeTruth: refreshed });
+    // The durable receipt is not a fresh certification by itself. Do not
+    // rewrite or replay it when the live audit join cannot be confirmed.
+    const confirmed = isCurrentRuntimeRecertificationJob(verification.job, refreshed);
+    return { after, verification: confirmed ? verification : {
+      ...verification, status: 'BLOCKED', code: 'ROADMAP_RECERTIFICATION_PROOF_RECHECK_REQUIRED',
+    } };
+  };
   let reopenedUnansweredRepair = false;
   if (!focused&&!only) {
   const existing = await listAutonomySchedulerJobs(jobRepository);
@@ -1122,7 +1142,7 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
         current.ownerControlVersion !== admission.ownerControlVersion)
       return blocked(current.allowed?'MAX2_PRETEACHER_AUTHORITY_CHANGED':current.code);
     runtimeSignal?.throwIfAborted();
-    const verification = await executeRuntimeRecertification(env,scoped,job,{
+    const persistedVerification = await executeRuntimeRecertification(env,scoped,job,{
       // Diagnostic recipes must not construct or call Workers AI. A throwing
       // AI binding is absence, not a failed software receipt.
       createRuntime: async ({env:runtimeEnv}) => {
@@ -1136,13 +1156,13 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
         return createGen2Runtime({env:isolated});
       },
     });
+    const { verification, after }=await stateAfterVerification(persistedVerification);
     const verified=verification.status==='VERIFIED';
-    const after=await supervisor.state();
     const verificationReturn = {ok:true,advanced:verified,job:verification.job,
       runtime_recertification:{status:verification.status,code:verification.code},
       progress:{advanced:verified,events:verified?['JOB_COMPLETED','ROADMAP_RUNTIME_RECERTIFIED']:[],
         work_remaining:true,waiting_external:!verified,block_reason:verification.code,
-        active_jobs:verification.status==='BLOCKED'?1:0,job_id:verification.job.id,job_status:verification.job.status,
+        active_jobs:verification.status==='BLOCKED'&&verification.job.status!=='COMPLETED'?1:0,job_id:verification.job.id,job_status:verification.job.status,
         completed_roadmap_items:after.completedIds.filter(id=>!id.startsWith('ROADMAP-PROOF-')).length,
         next_roadmap_id:after.next?.id||null},
       max2:{kind:'RUNTIME_VERIFICATION',code:verification.code,releaseAuthorized:false,cloudFallbackAllowed:false}};
@@ -1210,14 +1230,14 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
       : null;
   }
   if (job?.optional_context?.work_mode === 'VERIFY_RUNTIME') {
-    const verification = await executeRuntimeRecertification(env, jobRepository, job);
+    const persistedVerification = await executeRuntimeRecertification(env, jobRepository, job);
+    const { verification, after } = await stateAfterVerification(persistedVerification);
     const verified = verification.status === 'VERIFIED';
-    const after = await supervisor.state();
     return { ok: true, advanced: verified, job: verification.job,
       runtime_recertification: { status: verification.status, code: verification.code },
       progress: { advanced: verified, events: verified ? ['JOB_COMPLETED','ROADMAP_RUNTIME_RECERTIFIED'] : [],
         work_remaining: true, waiting_external: !verified, block_reason: verification.code,
-        active_jobs: verification.status === 'BLOCKED' ? 1 : 0,
+        active_jobs: verification.status === 'BLOCKED' && verification.job.status !== 'COMPLETED' ? 1 : 0,
         completed_roadmap_items: after.completedIds.filter(id => !id.startsWith('ROADMAP-PROOF-')).length, next_roadmap_id: after.next?.id || null,
         job_id: verification.job.id, job_status: verification.job.status } };
   }

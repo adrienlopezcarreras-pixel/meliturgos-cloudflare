@@ -53,10 +53,52 @@ function anchors(paths,files,terms,maxBytes,test){
  return candidates.sort((a,b)=>b.score-a.score).slice(0,24);
 }
 
+// The label only ranks assertions in an already reviewed file. Accept
+// literal test names and adjacent line comments, never assertion values
+// or text from the body. A marker does not extend to the next test.
+function labeledTestBody(node,lines,id){
+ if(node.type!=='CallExpression'||node.optional||node.callee.type!=='Identifier'||
+    !['test','it'].includes(node.callee.name)||node.arguments.length!==2)return null;
+ const [title,fn]=node.arguments;
+ if(title.type!=='Literal'||typeof title.value!=='string'||
+    !['ArrowFunctionExpression','FunctionExpression'].includes(fn.type)||fn.body.type!=='BlockStatement')return null;
+ if(title.value.match(/[\w-]+/g)?.includes(id))return fn.body;
+ const start=node.loc.start.line-1;
+ if(lines[start].slice(0,node.loc.start.column).trim())return null;
+ for(let i=start-1;i>=0&&i>=start-4;i--){
+  const comment=lines[i].trimStart();
+  if(!comment.startsWith('//'))break;
+  if(comment.slice(2).trimStart().startsWith(id+':'))return fn.body;
+ }
+ return null;
+}
+
+function helperName(call,member){
+ if(call?.type!=='CallExpression'||call.optional)return null;
+ const target=call.callee;
+ if(target.type==='Identifier')return target.name;
+ if(member&&target.type==='MemberExpression'&&!target.computed&&target.object.type==='Identifier')
+  return target.property.name;
+ return null;
+}
+
+// Follow only a direct, adjacent const assignment in this test block.
+// For example, an assertion on report.items.map(...) may observe the
+// return value of the preceding const report = await readReport(...).
+function previousResult(actual,previous){
+ if(previous?.type!=='VariableDeclaration'||previous.kind!=='const'||previous.declarations.length!==1)return null;
+ const [{id,init}]=previous.declarations;
+ const call=init?.type==='AwaitExpression'?init.argument:init;
+ if(id.type!=='Identifier')return null;
+ let root=actual;
+ while(root?.type==='MemberExpression'||root?.type==='CallExpression')root=root.object||root.callee;
+ return root?.type==='Identifier'&&root.name===id.name?helperName(call,true):null;
+}
+
 // Only expand into complete siblings of the selected statement. Crossing
 // into the next block can give the model a header without an implementation,
 // or move an assertion into a different test. All locations remain original.
-function statementAnchors(paths,files,terms,maxBytes,test,focusSymbols){
+function statementAnchors(paths,files,terms,maxBytes,test,focusSymbols,missionId){
  const candidates=[];
  for(const path of paths){
   const matches=files.filter(f=>f.path===path);
@@ -65,11 +107,17 @@ function statementAnchors(paths,files,terms,maxBytes,test,focusSymbols){
   let root;
   try{root=parse(content,{ecmaVersion:'latest',sourceType:'module',locations:true});}catch{continue;}
   const checks=test?new Set(regressionAnchors(content).map(r=>r.text)):null;
+  const labeled=new WeakSet(),enclosing=new WeakMap();
   const stack=[root];
   while(stack.length){
    const node=stack.pop();
+   if(!test&&node.type==='FunctionDeclaration')enclosing.set(node.body,node.id?.name);
+   if(test&&missionId){
+    const body=labeledTestBody(node,lines,missionId);
+    if(body)labeled.add(body);
+   }
    if(node.type==='Program'||node.type==='BlockStatement'){
-    const siblings=node.body.map(part=>{
+    const siblings=node.body.map((part,index)=>{
      const {start,end}=part.loc;
      if(end.line-start.line>=80||part.end-part.start>maxBytes||
         /^(?:ImportDeclaration|ExportAllDeclaration|EmptyStatement|DebuggerStatement|BreakStatement|ContinueStatement)$/.test(part.type)||
@@ -87,7 +135,8 @@ function statementAnchors(paths,files,terms,maxBytes,test,focusSymbols){
      let actual=part.expression?.arguments?.[0];
      while(actual?.type==='MemberExpression'||actual?.type==='AwaitExpression')
       actual=actual.object||actual.argument;
-     const called=actual?.type==='CallExpression'&&actual.callee.type==='Identifier'?actual.callee.name:null;
+     const assigned=labeled.has(node)?previousResult(actual,node.body[index-1]):null;
+     const called=assigned||helperName(actual,labeled.has(node));
      return {startLine:start.line,endLine:end.line,text,called,declared:declaration.id?.name,
       ownScope:declaration.type==='FunctionDeclaration'||declaration.type==='ClassDeclaration',
       check:checks?.has(content.slice(part.start,part.end))};
@@ -96,10 +145,12 @@ function statementAnchors(paths,files,terms,maxBytes,test,focusSymbols){
      if(!unit||test&&!unit.check||unit.text.trim().length<8)continue;
      const symbols=words(unit.text);
      let score=unit.ownScope?6:4;
+     if(labeled.has(node))score+=64;
      for(const word of symbols)if(terms.has(word))score+=3;
      const names=new Set(unit.text.match(/\b(?:[a-z]+[A-Z][\w$]*|[A-Z_]{6,}|[a-z]+_[a-z_]+)\b/g)||[]);
      for(const name of focusSymbols)if(names.has(name))score+=8;
-     candidates.push({path,lines,index,siblings,score,symbols,names,called:unit.called,declared:unit.declared});
+     candidates.push({path,lines,index,siblings,score,symbols,names,
+      called:unit.called,declared:unit.declared,enclosing:enclosing.get(node)});
     }
    }
    for(const value of Object.values(node)){
@@ -141,6 +192,8 @@ function unique(file,text){
 export async function selectLocalCodeFocus({job,candidateSha,files,feedback}){
  const c=initialLocalContract(job);
  if(!c||!Array.isArray(files)||!job.goal)return null;
+ const id=job.optional_context.roadmap_id;
+ const missionId=job.goal.startsWith('['+id+'] ')?id:null;
  const terms=words([c.title,...c.acceptance,...(c.focus_symbols||[]),job.goal].join(' '));
  // Reserve space for a concrete model plan. Actual messages are checked again
  // after Teacher feedback and after planning. No signed input is shortened.
@@ -153,11 +206,12 @@ export async function selectLocalCodeFocus({job,candidateSha,files,feedback}){
  // whose smallest complete statement exceeds the transport budget.
  for(const select of [statementAnchors,anchors]){
   const code=select(c.code_paths.filter(isLocalFocusCodePath),files,terms,room,false,c.focus_symbols||[]);
-  const tests=select(c.test_paths.filter(p=>/^tests\/.+\.test\.mjs$/.test(p)),files,terms,room,true,c.focus_symbols||[]);
+  const tests=select(c.test_paths.filter(p=>/^tests\/.+\.test\.mjs$/.test(p)),files,terms,room,true,c.focus_symbols||[],missionId);
   for(const a of code)for(const b of tests){
    let score=a.score+b.score;
    if(a.declared&&named.has(a.declared))score+=32;
    if(a.declared&&a.declared===b.called)score+=24;
+   else if(b.called&&a.enclosing===b.called)score+=16;
    if(a.names)for(const name of b.names)if(a.names.has(name))score+=8;
    for(const word of b.symbols)if(a.symbols.has(word))score+=2;
    if(best&&score<=best.score)continue;

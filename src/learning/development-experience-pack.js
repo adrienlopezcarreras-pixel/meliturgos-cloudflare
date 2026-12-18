@@ -45,6 +45,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1797509578471
   },
   {
+    "id": "codex-ui-async-regression-verdict-20261218",
+    "source": "codex",
+    "domain": "browser-runtime",
+    "task": "Rendre fiable la vérification asynchrone d’une interface publiée par un Worker.",
+    "input": "Le contrôle écrit une erreur dans le journal et son processus se termine quand même avec un succès.",
+    "before": "Interroger un ancien fichier statique et utiliser la promesse du test comme condition de réussite immédiate.",
+    "after": "Appeler le point d’entrée canonique avec et sans authentification, vérifier le document renvoyé et charger le script à l’adresse déclarée. Attendre le verdict dans le lanceur de tests. Introduire une panne asynchrone dans une réponse locale isolée et vérifier aussi le code de sortie du processus.",
+    "rationale": "Une promesse est vraie en contexte booléen même si sa valeur finale est fausse. Le résultat du processus doit refléter la panne observée par l’utilisateur.",
+    "tests": [
+      "node --test tests/ui-regression.test.mjs",
+      "Bouton absent et script indisponible sur deux réponses locales altérées séparément. Chaque processus termine avec le code 1."
+    ],
+    "tags": [
+      "ui",
+      "worker",
+      "regression",
+      "async"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797553856836
+  },
+  {
     "id": "codex-chat-work-live-panels-20261217",
     "source": "codex",
     "domain": "browser-runtime",
@@ -66,6 +89,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "validated": true,
     "quality": 1,
     "created_at": 1797530789132
+  },
+  {
+    "source": "codex",
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797571667341,
+    "tests": [
+      "tests/response-quality.test.mjs",
+      "tests/chat-stream.test.mjs"
+    ],
+    "tags": [
+      "chat",
+      "stream",
+      "format",
+      "verification"
+    ],
+    "id": "codex-chat-verify-integer-output-20261218",
+    "domain": "chat",
+    "task": "Respecter un format numérique strict du chat en flux et en réponse unique.",
+    "input": "La question courante demande uniquement un nombre pour une opération entière. Le modèle peut détailler le calcul ou se tromper sur le résultat.",
+    "before": "Couper les chiffres en tête de ligne comme des puces ou publier les premiers fragments avant de pouvoir vérifier le calcul.",
+    "after": "Préserver les signes et opérandes. Pour une seule opération entière reconnue et un format explicite, contrôler la réponse numérique complète par calcul exact après les garde-fous. Afficher et archiver la même valeur. Conserver les refus, les unités, les réponses tronquées et les autres demandes.",
+    "rationale": "Le premier fragment visible ne peut plus être corrigé de façon fiable après coup. Un format demandé ne dispense jamais de vérifier le sens de la réponse et son état de fin."
   },
   {
     "id": "codex-stream-first-answer-idle-20261217",
@@ -152,6 +198,28 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "validated": true,
     "quality": 1,
     "created_at": 1797541568235
+  },
+  {
+    "id": "codex-max2-post-action-readback-20261218",
+    "source": "codex",
+    "domain": "interface-reliability",
+    "task": "Afficher l’état réel de MAX2 après une action du propriétaire malgré des réponses concurrentes.",
+    "input": "Une actualisation lancée avant un arrêt peut revenir après la mutation. Deux boutons peuvent aussi envoyer le même cycle en changeant de disposition.",
+    "before": "Le tableau de bord réutilisait une lecture antérieure. La fin du clic effaçait les mesures de progression en réaffichant le contrôle seul.",
+    "after": "Invalider les lectures antérieures à la commande, relire le serveur indépendamment et conserver le dernier état complet. Partager chaque action en cours entre les boutons équivalents tout en maintenant la pause indépendante. Après une interruption, relire sans renvoyer la commande.",
+    "rationale": "Une réponse tardive, un échec de lecture ou un bouton réactivé ne prouvent aucun changement d’état. Vérifier séparément la lecture, les mesures visibles et le nombre de commandes.",
+    "tests": [
+      "tests/autonomy-ui-control.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "readback",
+      "owner-control",
+      "concurrency"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797556910935
   },
   {
     "id": "codex-standalone-mandate-dependencies-20261217",
@@ -605,6 +673,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1797531850637
   },
   {
+    "source": "codex",
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797569639522,
+    "tests": [
+      "tests/work-persistent-capabilities.test.mjs",
+      "tests/professor-live-activity.test.mjs"
+    ],
+    "tags": [
+      "work",
+      "pagination",
+      "checkpoint",
+      "api"
+    ],
+    "id": "codex-work-page-signed-drafts-20261218",
+    "domain": "coding",
+    "task": "Afficher les livrables d’une mission WORK avec des pages bornées.",
+    "input": "Les artefacts enregistrés comprennent aussi des éléments internes. Une limite générique appliquée avant le filtre masquait la fin des livrables.",
+    "before": "Lire séparément la progression et les cent premiers artefacts, puis filtrer les sections et les paginer.",
+    "after": "Lire un seul instantané vérifié. Filtrer les sections des étapes terminées sur toute la collection, appliquer le curseur à ces seules sections et borner uniquement la réponse. Vérifier la dernière page au-delà de la limite historique.",
+    "rationale": "Le statut et la page doivent correspondre à la même version de la mission. Une réponse courte doit conserver un curseur et un total exacts."
+  },
+  {
     "id": "codex-connector-proof-identity-20261217",
     "source": "codex",
     "domain": "connection-proof",
@@ -822,6 +913,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     created_at: 1790010540000
   },
   {
+    "source": "codex",
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797570371461,
+    "tests": [
+      "tests/max2-owner-mandate-ui.test.mjs",
+      "tests/full-interface-client-runtime.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "teacher",
+      "ui",
+      "cancellation"
+    ],
+    "id": "codex-max2-mandate-read-isolation-20261218",
+    "domain": "coding",
+    "task": "Permettre de fermer et rouvrir le mandat Teacher de MAX2 sans réutiliser une lecture périmée.",
+    "input": "Une lecture de préparation et une autorisation partagent une route. La lecture pouvait immobiliser la boîte de dialogue aussi longtemps que l’écriture.",
+    "before": "Dédupliquer les lectures par URL et appliquer aux deux opérations le même délai et le même verrou de fermeture.",
+    "after": "Isoler chaque lecture de mandat, la borner et l’annuler à la fermeture. Vérifier la génération avant envoi et isoler la remise à zéro du formulaire par ouverture. Verrouiller une écriture déjà lancée jusqu’à la vérification du reçu.",
+    "rationale": "Une réponse ancienne et une fermeture tardive ne doivent ni confirmer la nouvelle mission ni modifier ses champs. Annuler une lecture ne garantit jamais l’annulation d’une écriture."
+  },
+  {
     "id": "codex-chat-reachable-viewport-20261217",
     "source": "codex",
     "domain": "interface",
@@ -920,6 +1034,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     quality: 1,
     created_at: 1790082240000,
   }),
+  {
+    "source": "codex",
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797568703361,
+    "tests": [
+      "tests/lora-provenance.test.mjs",
+      "tests/lora-runtime-pipeline.test.mjs"
+    ],
+    "tags": [
+      "learning",
+      "lora",
+      "benchmark",
+      "evidence"
+    ],
+    "id": "codex-lora-proposal-activation-evidence-20261218",
+    "domain": "learning",
+    "task": "Comparer un adaptateur LoRA à son modèle de départ avant de proposer son activation.",
+    "input": "Une moyenne en hausse peut masquer la disparition ou la régression d’un domaine. Des réponses de test peuvent aussi ressembler à des mesures de modèle.",
+    "before": "Valider la moyenne dans la proposition et découvrir une régression uniquement à l’activation. Ignorer les mesures manquantes.",
+    "after": "Utiliser la même décision pour la proposition, l’évaluation et l’activation. Comparer sur les mêmes domaines et les mêmes cas, contrôler les mesures fournies et refuser les valeurs converties implicitement. Tester le seuil inclusif et ses deux voisins.",
+    "rationale": "Un gain ne vaut que pour une couverture comparable. Une proposition positive ne doit jamais reposer sur un domaine perdu ou une mesure fictive."
+  },
   {
     "id": "codex-capability-preflight-truncated-get-20261217",
     "source": "codex",
@@ -1100,6 +1237,30 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "validated": true,
     "quality": 1,
     "created_at": 1797513638787
+  },
+  {
+    "source": "codex",
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797569167786,
+    "tests": [
+      "tests/gen2/max2-local-only-workdag.test.mjs",
+      "tests/gen2/max2-local-step.test.mjs",
+      "tests/gen2/max2-local-teacher-review.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "teacher",
+      "ollama",
+      "recovery"
+    ],
+    "id": "codex-max2-check-generation-completion-20261218",
+    "domain": "coding",
+    "task": "Valider la fin d’une génération locale dans MAX2, y compris lors de la reprise.",
+    "input": "Un reçu de commande réussie peut contenir du JSON lisible alors que le modèle signale une sortie interrompue ou tronquée.",
+    "before": "Accepter une réponse parce que la commande a réussi et que le texte est analysable.",
+    "after": "Conserver les reçus anciens sans champs facultatifs. Si un signal de fin ou de troncature est fourni, vérifier son type, sa cohérence et la limite de génération. Faire les mêmes contrôles au retour, à la reprise et avant de réutiliser un avis ou une preuve de publication.",
+    "rationale": "La fin du transport ne garantit pas la fin du contenu. Une sortie ambiguë doit rester non vérifiée, sans double exécution ni recours distant."
   },
   {
     "id": "codex-check-prepared-diff-before-council-20261217",
@@ -1476,6 +1637,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     created_at: 1792325200000,
   }),
 
+  {
+    "source": "codex",
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797566453874,
+    "tests": [
+      "tests/local-pc-model.test.mjs",
+      "tests/mentor-engine.test.mjs"
+    ],
+    "tags": [
+      "mentor",
+      "local-only",
+      "retry",
+      "zero-euro"
+    ],
+    "id": "codex-mentor-retry-inference-boundary-20261218",
+    "domain": "inference-policy",
+    "task": "Choisir un codeur pour reprendre une proposition refusée.",
+    "input": "Le modèle du poste a reçu un premier retour de validation et la stratégie habituelle recommande une escalade distante.",
+    "before": "Exclure le poste dès la première erreur et chercher un modèle en ligne, même quand ce trajet est interdit.",
+    "after": "Appliquer la politique de calcul aux nouvelles tentatives. En LOCAL_ONLY, conserver le codeur autorisé tant que la correction locale est permise. Lier le coût au modèle et au fournisseur. Refuser une revue indépendante indisponible.",
+    "rationale": "Un retour de validation change le contenu de la demande. Il ne donne ni permission de transmission ni voix indépendante au codeur."
+  },
   Object.freeze({
     id: 'mentor-complete-proposal-validation-20261019',
     source: 'codex',
@@ -1664,6 +1848,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "validated": true,
     "quality": 1,
     "created_at": 1797548731387
+  },
+  {
+    "id": "codex-max2-independent-regression-verdicts-20261218",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Conserver les preuves indépendantes lors de la vérification partielle d’un correctif.",
+    "input": "Une expression du test ajouté est inconnue, mais une autre comparaison permet de trancher.",
+    "before": "Abandonner tout le contrôle dès qu’une des deux versions est impossible à évaluer.",
+    "after": "Examiner séparément chaque motif de refus. Si le test passait déjà ou si le correctif échoue, refuser. Vérifier aussi chaque ancien exemple réussi, même si le nouveau reste indécidable. Distinguer une expression inconnue de null et des valeurs valides comme zéro. Soumettre les cas restants aux tests isolés.",
+    "rationale": "Une valeur inconnue limite seulement la conclusion qui dépend d’elle. Elle ne peut effacer une contradiction établie ailleurs.",
+    "tests": [
+      "node --test tests/gen2/max2-literal-check.test.mjs",
+      "Refus indépendant avant ou après correction, exemple existant cassé et repli sur valeur nulle."
+    ],
+    "tags": [
+      "max2",
+      "local-only",
+      "regression",
+      "verification"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797552791502
   },
   {
     "id": "codex-max2-literal-contradiction-check-20261217",
@@ -1869,6 +2076,28 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "validated": true,
     "quality": 1,
     "created_at": 1797531004850
+  },
+  {
+    "id": "codex-max2-strict-comparison-semantics-20261218",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Vérifier que le filtre de régression de MAX2 applique la comparaison réellement demandée par un test.",
+    "input": "Une même valeur primitive peut être vérifiée par une assertion stricte, une inégalité, une comparaison dans assert.ok ou un test de valeur logique.",
+    "before": "Changer la forme du test pouvait laisser passer une régression déjà verte. Assimiler toutes les égalités produirait aussi de faux refus sur le zéro signé.",
+    "after": "Identifier le module importé et la méthode. Pour les primitives de node:assert/strict, appliquer Object.is ou sa négation. Pour les opérateurs === et !==, garder leur sémantique JavaScript. Vérifier les variantes avec le vrai moteur sur des exemples maîtrisés, y compris 0 et -0.",
+    "rationale": "La comparaison choisie change le verdict. Réserver les expressions indécidables à une vérification isolée et ne jamais évaluer le code proposé dans le filtre.",
+    "tests": [
+      "tests/gen2/max2-literal-check.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "regression",
+      "node-assert",
+      "signed-zero"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797555527592
   },
   {
     "id": "codex-max2-substantive-paired-edits-20261217",
@@ -2123,6 +2352,30 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792857600000
   },
   {
+    "id": "codex-max2-observations-before-limit-20261218",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Préserver les leçons utiles de Mentor quand un codeur accumule des diagnostics.",
+    "input": "Une mémoire paginée contient des essais récents réservés à un contrat et des leçons plus anciennes.",
+    "before": "La lecture limitait la liste avant de filtrer les essais. Une succession de refus suffisait à masquer les leçons. Une preuve abîmée pouvait faire passer un diagnostic pour une leçon.",
+    "after": "Écarter les catégories réservées avant de limiter les résultats, en base et en mémoire. Contrôler aussi la catégorie lors du classement. Garder les observations disponibles dans leur historique et pour le retour du validateur lié au contrat.",
+    "rationale": "Le volume des tentatives et la perte des métadonnées ne doivent modifier ni le niveau de confiance ni la disponibilité des leçons.",
+    "tests": [
+      "tests/mentor-engine.test.mjs",
+      "tests/gen2/max2-roadmap-coder.test.mjs",
+      "tests/autonomy-implementation-planner.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "mentor",
+      "memory",
+      "pagination"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797561365514
+  },
+  {
     "id": "codex-max2-coder-validator-memory-20261217",
     "source": "codex",
     "domain": "autonomous-development",
@@ -2299,6 +2552,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792915200000
   },
   {
+    "id": "codex-ui-reload-document-20261218",
+    "source": "codex",
+    "domain": "interface-reliability",
+    "task": "Vérifier la restauration d’une fenêtre après rechargement du navigateur.",
+    "input": "Le navigateur accepte la demande de rechargement pendant que le document précédent signale encore un chargement terminé.",
+    "before": "Le contrôle lisait parfois l’ancien document ou un nouveau document incomplet et comparait seulement l’abscisse à une valeur susceptible d’avoir été réécrite.",
+    "after": "Relever l’identifiant du chargement principal avant la navigation. Attendre un nouvel identifiant stable de part et d’autre du contrôle de fin de chargement. Vérifier la visibilité et comparer les deux coordonnées au déplacement initial et au stockage.",
+    "rationale": "Un document déjà prêt ne prouve aucun rechargement. Si la navigation échoue ou dépasse le délai, interrompre la vérification au lieu de valider la fenêtre précédente.",
+    "tests": [
+      "tests/verify-interface-browser-startup.test.mjs",
+      "scripts/verify-interface-browser.mjs"
+    ],
+    "tags": [
+      "chromium",
+      "navigation",
+      "reload",
+      "persistence"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797555219315
+  },
+  {
     "id": "codex-verify-visible-panel-navigation-20261217",
     "source": "codex",
     "domain": "accessibility",
@@ -2430,6 +2706,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792944000000
   },
   {
+    "id": "codex-chat-archive-winning-exchange-20261218",
+    "source": "codex",
+    "domain": "chat",
+    "task": "Conserver une réponse cohérente entre le chat, la mémoire et la synchronisation après plusieurs envois.",
+    "input": "Un client réutilise une clé de message après interruption ou deux tentatives enregistrent des contenus différents en parallèle.",
+    "before": "Une insertion ignorée peut laisser l’archive intacte tout en affichant une réponse différente ou en avançant le curseur de synchronisation.",
+    "after": "Relire le tour archivé avant de confirmer la sauvegarde. Refuser une autre question pour la même clé. Lors de la reprise de la mémoire, conserver le texte, la provenance et la date de la ligne réellement écrite.",
+    "rationale": "Un identifiant stable limite les doublons. Seul le contenu enregistré permet de confirmer ce que l’utilisateur pourra relire.",
+    "tests": [
+      "tests/chat-conversation-count.test.mjs",
+      "tests/memory-live-exchange-sync.test.mjs"
+    ],
+    "tags": [
+      "chat",
+      "archive",
+      "memory",
+      "idempotency"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797559822665
+  },
+  {
     "id": "codex-tab-owned-archive-recovery-20261217",
     "source": "codex",
     "domain": "chat",
@@ -2525,6 +2824,28 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792944000000
   },
   {
+    "source": "codex",
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797563684242,
+    "tests": [
+      "tests/augmentio-http-chat-adapter.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "zero-euro",
+      "augmentio",
+      "configuration"
+    ],
+    "id": "codex-max2-zero-euro-exact-amounts-20261218",
+    "domain": "zero-euro",
+    "task": "Préserver le coût et le modèle autorisés lors de la préparation d’une requête.",
+    "input": "Un tarif mal typé dans la configuration vaut zéro après conversion numérique. Les réglages de génération peuvent aussi changer le modèle envoyé.",
+    "before": "Convertir le tarif avec Number avant de contrôler le type et ajouter les réglages après le modèle et les messages.",
+    "after": "Valider le montant décimal dès sa lecture et à la décision de dépense. Refuser une valeur non nulle arrondie à zéro et les montants contradictoires. Fixer le modèle autorisé et les messages après les options de génération, puis tester la requête assemblée sans envoi externe.",
+    "rationale": "Le contrôle du budget perd sa valeur quand la conversion efface une information ou quand la requête vise un autre modèle."
+  },
+  {
     "id": "codex-repair-episode-after-confirmation-20261217",
     "source": "codex",
     "domain": "audit",
@@ -2566,6 +2887,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "validated": true,
     "quality": 1,
     "created_at": 1792944000000
+  },
+  {
+    "source": "codex",
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797567449110,
+    "tests": [
+      "tests/chat-local-memory.test.mjs",
+      "tests/native-chat-memory.test.mjs"
+    ],
+    "tags": [
+      "memory",
+      "migrations",
+      "sqlite",
+      "chat"
+    ],
+    "id": "codex-chat-memory-installed-layout-20261218",
+    "domain": "memory",
+    "task": "Assurer la même écriture de mémoire explicite après installation ou création à la demande.",
+    "input": "La table livrée par les migrations exige une date de création et utilise un intervalle de validité. La table initialisée par le chat possède une colonne de révocation.",
+    "before": "Tester seulement une base vide puis déduire le schéma en tentant plusieurs écritures de formes différentes.",
+    "after": "Tester chaque définition de table réellement livrée. Identifier ses colonnes avant toute insertion et réutiliser les mêmes critères de validité pour le dédoublonnage et la lecture. Signaler au chat les confirmations manquantes.",
+    "rationale": "Créer une table si elle manque ne modifie jamais une installation existante. Un acquittement perdu laisse le résultat de l’écriture incertain."
   },
   {
     "id": "codex-local-memory-through-serialized-turn-20261217",

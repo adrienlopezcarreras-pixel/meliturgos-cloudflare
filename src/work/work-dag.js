@@ -242,17 +242,50 @@ export function createAugmentioWorkExecutor(augmentio) {
 // Classify the action envelope, never the state of an unrelated object inside it.
 // A reply acknowledging dispatch is not evidence of completion. Never replay an
 // unconfirmed side effect just because its node claimed to be idempotent.
-const UNFINISHED = new Set(['ACCEPTED','QUEUED','PENDING','RUNNING','PROCESSING','IN_PROGRESS',
-  'WAITING','PENDING_APPROVAL','AWAITING_APPROVAL','SCHEDULED','DEFERRED','SUBMITTED','DISPATCHED']);
+const UNFINISHED = new Set(['ACCEPTED','ENQUEUED','QUEUED','RUNNING','PROCESSING','IN_PROGRESS',
+  'SCHEDULED','DEFERRED','SUBMITTED','DISPATCHED','ACKNOWLEDGED','NOT_STARTED','NOT_COMPLETED',
+  'INCOMPLETE','PARTIAL','UNCONFIRMED','UNKNOWN']);
 const UNSUCCESSFUL = new Set(['FAILED','BLOCKED','REJECTED','DENIED','CANCELED','CANCELLED',
-  'EXPIRED','ERROR','TIMEOUT','TIMED_OUT','ABORTED']);
-function executionProblem(result) {
-  const status = typeof result?.status === 'string' ? result.status.trim().toUpperCase() : '';
-  if (result?.ok === false || result?.success === false || UNSUCCESSFUL.has(status)) return 'WORK_EXECUTOR_FAILED';
+  'EXPIRED','ERROR','TIMEOUT','TIMED_OUT','ABORTED','INTERRUPTED']);
+const FINISHED = new Set(['COMPLETED','COMPLETE','DONE','SUCCEEDED','SUCCESS','EXECUTED']);
+const POSITIVE_FLAGS = ['ok','success','completed','execution_started','execution_completed'];
+
+function executionProblem(result, node) {
+  const unconfirmed = 'WORK_EXECUTION_UNCONFIRMED';
   if (result == null || result === false || (typeof result === 'string' && !result.trim()) ||
-      (typeof result === 'object' && !Array.isArray(result) && !Object.keys(result).length) ||
-      result.queued === true || result.completed === false || result.approval_required ||
-      result.execution_started === false || UNFINISHED.has(status)) return 'WORK_EXECUTION_UNCONFIRMED';
+      (typeof result === 'object' && !Object.keys(result).length)) return unconfirmed;
+
+  const status = typeof result.status === 'string' ? result.status.trim().toUpperCase().replace(/[\s-]+/g,'_')
+    : Number.isInteger(result.status) ? String(result.status) : '';
+  if (result.ok === false || result.success === false || UNSUCCESSFUL.has(status) || /^[45]\d\d$/.test(status))
+    return 'WORK_EXECUTOR_FAILED';
+  if ((Object.hasOwn(result,'status') && !status) || UNFINISHED.has(status) ||
+      /^(?:PENDING|WAITING|AWAITING)(?:_|$)/.test(status) ||
+      (/^\d+$/.test(status) && (!/^2\d\d$/.test(status) || status === '202'))) return unconfirmed;
+  // Legacy TASK executors return {completed: node.id} as their entire result.
+  // Only the exact node may supply that receipt, never a stringified flag.
+  if (node.kind === 'TASK' && Object.keys(result).length === 1 && Object.hasOwn(result,'completed') &&
+      typeof result.completed === 'string' && result.completed === node.id &&
+      !/^(?:false|true|null|undefined|[01])$/i.test(result.completed.trim())) return null;
+  if (POSITIVE_FLAGS.some(key => Object.hasOwn(result,key) && result[key] !== true) ||
+      (Object.hasOwn(result,'queued') && result.queued !== false) || result.approval_required) return unconfirmed;
+
+  // A bounded list read can legitimately be truncated. A generated answer cannot.
+  const command = Object.hasOwn(result,'command_id');
+  if ((node.kind === 'AUGMENTIO' || command) && Object.hasOwn(result,'truncated') && result.truncated !== false)
+    return unconfirmed;
+  if (command && (typeof result.command_id !== 'string' || !result.command_id.trim())) return unconfirmed;
+  if (command && result.completed !== true && result.execution_completed !== true && !FINISHED.has(status)) {
+    // The local MAX2 adapter returns text plus the matching Ollama artifact
+    // after checking the command receipt. It has no separate status field.
+    const localOutput = !status && result.provider === 'local-companion-ai' &&
+      result.backend === 'ollama-localhost' && result.added_cost === 0 &&
+      typeof result.model === 'string' && result.model.trim() && !/cloud/i.test(result.model) &&
+      typeof result.text === 'string' && result.text.trim() && Array.isArray(result.artifacts) &&
+      result.artifacts.some(item => item?.type === 'ollama-result' &&
+        item.command_id === result.command_id && item.model === result.model);
+    if (!localOutput) return unconfirmed;
+  }
   return null;
 }
 
@@ -260,7 +293,7 @@ function executionProblem(result) {
 // Older signed checkpoints remain available to inspect, never silently rewritten.
 export function unconfirmedWorkCheckpoint(dag) {
   return Boolean(dag.integrity_sha256) && dag.nodes.some(node =>
-    node.status === WORK_NODE_STATUS.COMPLETED && node.kind !== 'TEACHER' && executionProblem(node.result));
+    node.status === WORK_NODE_STATUS.COMPLETED && node.kind !== 'TEACHER' && executionProblem(node.result, node));
 }
 
 export class WorkDagRunner {
@@ -389,10 +422,10 @@ export class WorkDagRunner {
         if (!executor) throw Object.assign(new Error(`WORK_EXECUTOR_REQUIRED:${node.kind}`), { code: 'WORK_EXECUTOR_REQUIRED' });
         const raw = await executor(node, dag);
         // A long object can lose the final status field during sanitization.
-        const problem = executionProblem(raw);
+        const problem = executionProblem(raw, node);
         if (problem) throw Object.assign(new Error(problem), { code: problem });
         result = clean(raw);
-        const invalid = executionProblem(result);
+        const invalid = executionProblem(result, node);
         if (invalid) throw Object.assign(new Error(invalid), { code: invalid });
       } catch (error) {
         // Lost ownership is not a task failure; preserve the last durable
@@ -474,7 +507,7 @@ export async function workMissionReceipt(dag) {
   for (const event of audit) {
     const node = byId.get(event?.node_id);
     if (!node) continue;
-    if (node.kind !== 'TEACHER' && executionProblem(node.result)) continue;
+    if (node.kind !== 'TEACHER' && executionProblem(node.result, node)) continue;
     if (node.result?.ok === false || node.result?.success === false) continue;
     if (node.kind === 'TEACHER') {
       const review = node.teacher_review;

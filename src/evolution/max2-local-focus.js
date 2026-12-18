@@ -3,7 +3,7 @@
 // sees. This is not permission to edit outside the range or skip regression.
 import {boundaryObjective,reviewedReturn,suggestRegressionInput} from '../learning/max2-regression.js';
 import {planSha256} from '../portability/atomic-dispatch.mjs';
-import {missingKeyCase} from '../learning/max2-lookup-case.js';
+import {directFlagCase,missingKeyCase} from '../learning/max2-lookup-case.js';
 const fail=code=>{throw Object.assign(Error(code),{code});};
 // The only non-src implementations in the roadmap are these two audit
 // scripts. They must also be in this job's exact contract AND inspection.
@@ -49,11 +49,21 @@ export function localEditPrompt(goal,plan,visible,feedback,planningVersion){
  if((feedback==='API'||boundary)&&plan){
   const target=reviewedReturn(visible,plan,boundary);
   if(target&&(feedback==='API'||target.allSeconds)){
+   // A rejected API change may have dropped the return statement.
+   // Use only a fresh hint for the same inspected return and generic plan.
+   const hint=feedback==='API'&&boundary&&!target.input?suggestRegressionInput(visible,plan,boundary):null;
+   const retry=hint&&hint.find===target.find?
+    (hint.tip?hint.tip+' ':'')+'Keep the return keyword in replace. Add one assert.equal testing '+hint.input+'. ':'';
    const guide=target.allSeconds?'All seconds must work. Remove only the restriction on seconds. Preserve minutes and hours. ':'';
-   const prompt=prefix+guide+(target.input?
+   const format='JSON only. Keep function signatures unchanged. Complete this exact replacement. Use DIFFERENT arguments in add. Never repeat original test inputs.\n';
+   if(retry){
+    const guided=prefix+guide+retry+format+JSON.stringify({find:target.find,replace:'return ...;',add:'...'});
+    if(new TextEncoder().encode(guided).length<=1900)return guided;
+   }
+   const instructionForReturn=target.input?
     'Keep the public API. JSON only. Keys: find, replace, add. Remove the bug in: '+target.find+'\nUse this assertion for add: '+target.input:
-    'JSON only. Keep function signatures unchanged. Complete this exact replacement. Use DIFFERENT arguments in add. Never repeat original test inputs.\n'+
-     JSON.stringify({find:target.find,replace:'...',add:'...'}));
+    format+JSON.stringify({find:target.find,replace:'...',add:'...'});
+   const prompt=prefix+guide+instructionForReturn;
    if(new TextEncoder().encode(prompt).length<=1900)return prompt;
   }
  }
@@ -74,7 +84,9 @@ export function localEditPrompt(goal,plan,visible,feedback,planningVersion){
     guide='JSON only. Fix: '+change+'. Add assert.equal testing '+hint.input+'.';
    else
     guide='JSON only. Fix return. Trace '+hint.input+' with your NEW implementation (not the old one), add the correct assert.equal.';
-   if(hint.nonnegative&&feedback==='REGRESSION')
+   if(hint.preserve)
+    guide='Use ?? for null and undefined. JSON only. Fix this return. In add use assert.equal to check that '+hint.input+' preserves '+hint.preserve+'.';
+   else if(hint.nonnegative&&feedback==='REGRESSION')
     guide=hint.tip+' JSON only. Fix this return. In add, use assert.ok to check that '+hint.input+' is nonnegative.';
    else if(hint.tip)guide=hint.tip+(feedback==='REGRESSION'?
     ' JSON only. Recompute the result of '+hint.input+' with the fixed return. Add one assert.equal.':
@@ -84,8 +96,18 @@ export function localEditPrompt(goal,plan,visible,feedback,planningVersion){
    if(new TextEncoder().encode(prompt).length<=1900)return prompt;
   }
  }
- if(feedback==='REGRESSION'||feedback==='SEARCH'){
-  const hint=missingKeyCase(visible,plan,goal);
+ if(feedback==='REGRESSION'||feedback==='SEARCH'||feedback==='FORMAT'){
+  const flag=planningVersion===6?directFlagCase(visible,plan,goal):null;
+  if(flag&&(feedback!=='FORMAT'||flag.template)){
+   // A malformed answer often copies the previous label. Repeat only one
+   // explicit status from the goal as data, never the proposed edit or test.
+   const labels=feedback==='FORMAT'?[...goal.matchAll(/\b(?:doit être|must be) +([A-Z][A-Z0-9_-]{0,47})(?=[.,]|$)/g)]:[];
+   const cue=labels.length===1?'Requested new status: '+labels[0][1]+'. ':'';
+   const prompt=prefix+cue+'JSON only. Replace each ... with the requested quoted string. Fix this return and add ONE assertion testing '+flag.input+'.\n'+
+    JSON.stringify({find:flag.find,replace:flag.template||'return ...;',add:'assert.equal('+flag.input+', ...);'});
+   if(new TextEncoder().encode(prompt).length<=1900)return prompt;
+  }
+  const hint=feedback==='FORMAT'?null:missingKeyCase(visible,plan,goal);
   if(hint){
    const prompt=prefix+'JSON only. Fix this return. Add one assert.equal testing '+hint.input+'.\n'+
     JSON.stringify({find:hint.find,replace:'...',add:'...'});

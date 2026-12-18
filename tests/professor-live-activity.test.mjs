@@ -29,6 +29,48 @@ function browser(t,fetch=async()=>response(null)) {
   return {w,messages};
 }
 
+test('both panels name the matched autonomous job when the local conversation is idle',t=>{
+  const {w}=browser(t);
+  const slot={reserved:true,executing:true,mission_id:'job',roadmap_id:'A-1',status:'WAITING_TEACHER'};
+  const job={id:'job',queue_state:'ACTIVE',requested_by:'mel-autonomy',status:slot.status,roadmap_id:slot.roadmap_id,
+    goal:'Vérifier le calcul du planning',max2_stage:'TEACHER',status_text:'Revue en attente.'};
+  const read=(changes={})=>w.melDisplayMax({max2:true,control:{paused:false,max_autonomy:true},scheduler_slot:slot,jobs:[job],...changes});
+  const firstLines=()=>['#objectiveActivity','#melCodeLiveStatus'].map(id=>w.qs(id).textContent);
+  read();
+  for(const line of firstLines())assert.equal(line,'Mission autonome · Vérifier le calcul du planning');
+  const turn=w.melBeginActivity('question','code');
+  read();
+  for(const line of firstLines())assert.match(line,/attente du serveur/);
+  turn.finish({ok:true,text:'Bonjour'});
+  read();
+  for(const line of firstLines())assert.equal(line,'Réponse reçue');
+  w.melResetActivity();
+  for(const line of firstLines())assert.match(line,/Mission autonome/);
+  w.melUpdateWorkActivity('cycle','Travail en cours');
+  read();
+  for(const line of firstLines())assert.equal(line,'Travail en cours');
+  w.melResetActivity();
+  for(const changes of [{control:{paused:true,max_autonomy:true}},{control:{paused:false,max_autonomy:false}},
+    {jobs:[job,job]},{jobs:[{...job,max2_stage:'UNKNOWN'}]},{jobs:[{...job,status:'COMPLETED'}]},{jobs:[{...job,id:'old'}]},
+    {jobs:[{...job,requested_by:'owner-chat'}]},{jobs:[{...job,roadmap_id:'other'}]},
+    {scheduler_slot:{...slot,reserved:false}},{scheduler_slot:{...slot,executing:false}}]){
+    read(changes);
+    for(const line of firstLines())assert.doesNotMatch(line,/Mission autonome|planning/);
+  }
+  read({jobs:[{...job,goal:'Inspecter Bearer sample-value et <img src=x> '+ 'a'.repeat(200)}]});
+  for(const line of firstLines()){
+    assert.match(line,/MASQUÉ/);
+    assert.doesNotMatch(line,/sample-value/);
+    assert.ok(line.length<=90);
+  }
+  assert.equal(w.document.querySelectorAll('#objectiveActivity img,#melCodeLiveStatus img').length,0);
+  w.activity.max='Actualisation de la mission MAX…';
+  w.melPaintActivity();
+  for(const line of firstLines())assert.doesNotMatch(line,/Mission autonome|Inspecter/);
+  w.melDisplayMax(null);
+  for(const line of firstLines())assert.doesNotMatch(line,/Mission autonome|Inspecter/);
+});
+
 test('late read from another tab does not replace the new plan and failed edits keep typed input',async t=>{
   const late=Promise.withResolvers(), requests=[];
   const {w}=browser(t,async (url,options)=>{
@@ -102,6 +144,42 @@ test('a changing server receipt updates one event, conceals credentials, and can
   assert.doesNotMatch(w.qs('#melCodePlan').textContent,/private data/);
 });
 
+test('a confirmed stop reaches both panels and late activity cannot reverse it',async t=>{
+ const {w}=browser(t);
+ const late=Promise.withResolvers();
+ w.jfetch=()=>late.promise;
+ const pending=w.melCodeRefreshActivity();
+ w.melSyncMaxActivity({paused:true,max_autonomy:false});
+ const check=label=>{
+  for(const id of ['#objectiveMax','#melCodeMax'])assert.equal(w.qs(id).textContent,label);
+ };
+ check('MAX en pause');
+ late.resolve({ok:true,control:{paused:false,max_autonomy:true},scheduler_slot:{executing:true}});
+ await pending;
+ check('MAX en pause');
+ w.melSyncMaxActivity({paused:false,max_autonomy:false});
+ check('MAX désactivé');
+ w.melSyncMaxActivity(null);
+ check('État de MAX indisponible');
+});
+
+test('a late error cannot erase a newer MAX observation or release its pending read',async t=>{
+ const {w}=browser(t);
+ const first=Promise.withResolvers(),second=Promise.withResolvers();
+ let reads=0;
+ w.jfetch=()=>++reads===1?first.promise:second.promise;
+ const pending=w.melCodeRefreshActivity();
+ w.melSyncMaxActivity({paused:false,max_autonomy:true});
+ first.reject(Error('late'));
+ await pending;
+ await w.melCodeRefreshActivity();
+ assert.equal(reads,2);
+ assert.doesNotMatch(w.qs('#objectiveMax').textContent,/indisponible/);
+ second.resolve({ok:true,control:{paused:false,max_autonomy:true},scheduler_slot:{executing:false,reserved:false}});
+ await next();
+ for(const id of ['#objectiveMax','#melCodeMax'])assert.match(w.qs(id).textContent,/disponible/);
+});
+
 test('WORK restores by GET, drains all pages before announcing the cycle, never resubmits the mission',async t=>{
   const {w,messages}=browser(t);
   const reads=[];
@@ -136,4 +214,53 @@ test('a pending WORK read never injects content into a different conversation',a
   assert.doesNotMatch(w.qs('#objectiveActivity').textContent,/WORK/);
   assert.equal(w.melSavedGoals().length,0);
   assert.ok(w.sessionStorage.getItem('mel.follow.work.alpha').includes(goal));
+});
+
+test('MAX2 objective and Code distinguish a reserved slot from current execution and a changing Teacher wait',async t=>{
+  const {w}=browser(t);
+  const slot={reserved:true,executing:true,mission_id:'current',roadmap_id:'ROW-1',status:'WAITING_TEACHER'};
+  const job={id:'current',roadmap_id:'ROW-1',queue_state:'ACTIVE',requested_by:'mel-autonomy',
+    status:'WAITING_TEACHER',updated_at:123,max2_stage:'BLOCKED',status_text:'Teacher attend le PC autorisé.'};
+  const a={ok:true,control:{paused:false,max_autonomy:true},max2:{runtime_enabled:true},
+    scheduler_slot:slot,jobs:[job],plan:{current:{roadmap_id:'ROW-1',goal:'ancienne description'}}};
+  const both=pattern=>{
+    const summary=w.qs('#objectiveMax').textContent;
+    assert.equal(w.qs('#melCodeMax').textContent,summary);
+    assert.match(summary,pattern);
+    assert.doesNotMatch(summary,/MAX en cours|ancienne description|fixture-value/);
+  };
+  w.jfetch=async()=>a;
+  await w.melCodeRefreshActivity();
+  both(/MAX2.*bloqué.*Teacher attend le PC autorisé/);
+  job.status_text='Teacher attend des ressources. token=fixture-value';
+  await w.melCodeRefreshActivity();
+  both(/Teacher attend des ressources/);
+  job.max2_stage='TEACHER';job.status_text='En attente de la revue Teacher.';
+  await w.melCodeRefreshActivity();
+  both(/MAX2.*attente.*revue Teacher/);
+  for(const changed of [{id:'other'},{queue_state:'WAITING'},{roadmap_id:'ROW-2'},{status:'FAILED'},
+    {requested_by:'owner-chat'},{max2_stage:'UNKNOWN'},{status_text:42}]){
+    w.melDisplayMax({...a,jobs:[{...job,...changed}]});
+    both(/à confirmer/);
+  }
+  w.melDisplayMax({...a,jobs:[job,job]});both(/à confirmer/);
+  w.melDisplayMax({...a,control:{paused:true,max_autonomy:false}});both(/^MAX en pause$/);
+  w.melDisplayMax({...a,control:{paused:false,max_autonomy:false}});both(/^MAX désactivé$/);
+  w.melDisplayMax(null);both(/indisponible/);
+  w.melDisplayMax(a);both(/revue Teacher/);
+});
+
+test('MAX2 code command, plan and package show distinct stages without claiming a delivery',t=>{
+  const {w}=browser(t);
+  for(const [stage,pattern] of [['GRANT',/attente/],['EVIDENCE',/planification/],['PLAN',/plan/],
+    ['INTENT',/préparation/],['RECEIPT',/attente/],['PACKAGE',/préparé/],['REPAIR',/bloqué/]]){
+    w.melDisplayMax({control:{max_autonomy:true,paused:false},max2:{runtime_enabled:true},
+      scheduler_slot:{reserved:true,executing:true,mission_id:'job',status:'TEACHER_APPROVED'},
+      jobs:[{id:'job',requested_by:'mel-autonomy',queue_state:'ACTIVE',status:'TEACHER_APPROVED',
+        max2_stage:stage,status_text:'Contrôle local <img>'}]});
+    const title=w.qs('#objectiveMax').textContent;
+    assert.match(title,pattern);assert.doesNotMatch(title,/livré|terminé|MAX en cours/);
+    assert.equal(w.qs('#melCodeMax').textContent,title);
+    assert.equal(w.qs('#objectiveMax img'),null);
+  }
 });

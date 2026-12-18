@@ -47,3 +47,27 @@ export function classifyMax2LocalReceipt(op, receipt) {
   return {kind:'LOCAL_RECEIPT_SHAPE_VALIDATED',operationId:receipt.operationId,
     cloudFallbackAllowed:false,activationAuthorized:false};
 }
+
+// A successful queue entry does not prove the model finished. Older local
+// receipts omit completion fields. Once supplied, every field must agree.
+// The caller independently checks transport, text, model and provenance.
+export function isMax2LocalOutputComplete(output, maxTokens) {
+  if (!output || typeof output !== 'object' || Array.isArray(output) ||
+      !Number.isSafeInteger(maxTokens) || maxTokens < 1) return false;
+  for (const key of ['ok', 'success', 'done']) {
+    if (Object.hasOwn(output, key) && output[key] !== true) return false;
+  }
+  if (Object.hasOwn(output, 'truncated') && output.truncated !== false) return false;
+  let hasStop = false;
+  for (const key of ['done_reason', 'finish_reason', 'stop_reason']) {
+    if (!Object.hasOwn(output, key)) continue;
+    if (typeof output[key] !== 'string' || output[key].trim().toLowerCase() !== 'stop') return false;
+    hasStop = true;
+  }
+  if (Object.hasOwn(output, 'eval_count')) {
+    const count = output.eval_count;
+    if (!Number.isSafeInteger(count) || count < 1 || count > maxTokens) return false;
+    if (count === maxTokens && !hasStop) return false;
+  }
+  return true;
+}

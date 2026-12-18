@@ -94,8 +94,11 @@ export class ComputeCache {
     return structuredClone(hit.value);
   }
 
-  async set(input, value, ttlMs = this.ttlMs) {
+  async set(input, value, ttlMs = this.ttlMs, { signal } = {}) {
     const key = await this.key(input);
+    // The owner may have cancelled while hashing. Check before any
+    // mutation, including eviction of a newer answer for the same key.
+    if (signal?.aborted) return key;
     const now = Date.now();
     // Expired entries should not accumulate if requests never reuse them.
     for (const [storedKey, entry] of this.entries) {

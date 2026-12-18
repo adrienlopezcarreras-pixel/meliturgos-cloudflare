@@ -1,5 +1,6 @@
 // Read-only independent join of candidate publication to persisted local
 // command records. This is NOT a live execution or release qualification.
+import { isMax2LocalOutputComplete } from './max2-local-only-contract.js';
 import {verifyWorkDag} from '../work/work-dag.js';
 import {planSha256} from '../portability/atomic-dispatch.mjs';
 import {evaluateOptionalAiResultProof} from '../devices/companion-compute-admission.js';
@@ -58,7 +59,7 @@ export async function verifyMax2LocalPublicationReceipts(db,job,grant){
       plan.steps?.length!==1||step.action!=='sovereignty.ai.invoke'||payload?.model!==spec.model||
       payload.model_digest!==spec.modelDigest||payload.local_only!==true||payload.required_compute_profile!=='light'||
       payload.max_tokens!==spec.outputLimit||payload.owner_inference_deadline_ms!==rec.deadlineAt||
-      !evaluateOptionalAiResultProof({plan,result}).ok||result.outputs[0].ok===false||
+      !evaluateOptionalAiResultProof({plan,result}).ok||!isMax2LocalOutputComplete(result.outputs[0],payload.max_tokens)||
       result.outputs[0].network_scope!=='localhost-only')return null;
    const op=await createMax2LocalOperation({...authority,nodeId,phase,deviceId:spec.deviceId,model:spec.model,
      modelDigest:spec.modelDigest,inputs:{messages:payload.messages,max_tokens:payload.max_tokens,...(payload.schema_mode!==undefined?{schema_mode:payload.schema_mode}:{})}});

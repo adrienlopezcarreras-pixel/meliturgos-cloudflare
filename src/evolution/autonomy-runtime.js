@@ -6,6 +6,7 @@ import { beginAutomaticRepair, repairLane, scopeRepairRepository } from './auton
 import {isAcceptedRoadmapCodeJob} from '../roadmap/roadmap-code-acceptance.js';
 import { jobActivityTimestamp } from './autonomy-job-epoch.js';
 import { runAutonomyRuntimeTick as runCoreAutonomyRuntimeTick, autonomyTickAdvanced, currentAutonomyRepository } from './autonomy-runtime-core.js';
+import { readPlannedEvolutionTruth } from '../roadmap/runtime-recertification.js';
 import { createRuntimeEvolutionLoader } from '../roadmap/evolution-storage.js';
 import { getAutonomyControl, setAutonomyControl, setOwnerMaxAutonomy, isLegacyOwnerMaxStop, shouldRestoreOwnerMax, isRollbackAutonomyPause, ownerControlVersion } from './autonomy-control.js';
 import { AutonomySupervisor, selectActionableAutonomyJob, selectActionableAutonomyJobs, setRuntimeRoadmapRegressions, listAutonomySchedulerJobs } from './autonomy-supervisor.js';
@@ -273,9 +274,10 @@ async function hasActiveRuntimeWork(repository, epochMs = 0) {
     && ACTIVE_RUNTIME_STATES.has(String(job?.status || '').toUpperCase()));
 }
 
-async function ensureNextRuntimeJob(repository, roadmap = null, epochMs = 0, singleFlight = true) {
+async function ensureNextRuntimeJob(env, repository, roadmap = null, epochMs = 0, singleFlight = true) {
   try {
-    const supervisor = new AutonomySupervisor({ repository, epochMs, singleFlight, ...(roadmap ? { roadmap } : {}) });
+    const runtimeTruth = await readPlannedEvolutionTruth(env, roadmap);
+    const supervisor = new AutonomySupervisor({ repository, epochMs, singleFlight, runtimeTruth, ...(roadmap ? { roadmap } : {}) });
     const ensured = await supervisor.ensureNextJob();
     return {
       created: ensured?.created === true,
@@ -619,7 +621,7 @@ async function runAutonomyRuntimeTickUnlocked(env, options = {}, knownControl = 
   };
   try {
     if (!options.onlyJobId && !(await hasActiveRuntimeWork(repository, epochMs))) {
-      preEnsure = await ensureNextRuntimeJob(repository, options.roadmap || null, epochMs, true);
+      preEnsure = await ensureNextRuntimeJob(env, repository, options.roadmap || null, epochMs, true);
     }
   } catch (error) {
     preEnsure = {
