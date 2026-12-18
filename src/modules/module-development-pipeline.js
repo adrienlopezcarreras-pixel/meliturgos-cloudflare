@@ -1,4 +1,5 @@
-import { prepareDevelopmentRequest, authorizeDevelopmentPlan } from '../evolution/development-preflight.js';
+import { isMax2LocalOnly } from '../evolution/max2-local-only-policy.js';
+import { prepareDevelopmentRequest, prepareLocalDevelopmentRequest, authorizeDevelopmentPlan } from '../evolution/development-preflight.js';
 
 function requireAdapter(name, value) {
   if (typeof value !== 'function') {
@@ -16,6 +17,11 @@ function requireStageEvidence(stage, value, predicate, code) {
     throw Object.assign(new Error(code), { code, stage, status: 409 });
   }
   return value;
+}
+
+function stageInput(accepted, context) {
+  // Each adapter owns its copy. Live context may include non-cloneable handles.
+  return { ...structuredClone(accepted), context };
 }
 
 function sanitizedArtifact(value) {
@@ -62,20 +68,21 @@ export async function runModuleLabPipeline({
 } = {}) {
   const stages = [];
 
-  const preflight = await prepareDevelopmentRequest({
-    env,
-    goal,
-    context,
-    pool,
-    minResponses,
-  });
+  const local = isMax2LocalOnly(env, context?.work_dag)
+    || context?.execution_policy === 'LOCAL_ONLY' || context?.executionPolicy === 'LOCAL_ONLY'
+    || context?.local_only === true;
+  // The local preflight allows inspection only. The original Council result
+  // must still reach authorizeDevelopmentPlan, even if an adapter edits its copy.
+  const preflight = local ? prepareLocalDevelopmentRequest({ goal, context })
+    : await prepareDevelopmentRequest({
+      env, goal, context, pool, minResponses,
+    });
   stages.push({ stage: 'AI_STATE_OF_PLAY', status: 'PASS' });
 
-  const inspection = sanitizedArtifact(await requireAdapter('inspect', inspect)({
+  const inspection = sanitizedArtifact(await requireAdapter('inspect', inspect)(stageInput({
     goal: preflight.goal,
     council: preflight.council,
-    context,
-  }));
+  }, context)));
   requireStageEvidence(
     'inspect',
     inspection,
@@ -87,13 +94,12 @@ export async function runModuleLabPipeline({
   const authorization = authorizeDevelopmentPlan(preflight, inspection);
   stages.push({ stage: 'PLAN_GATE', status: 'PASS' });
 
-  const specification = sanitizedArtifact(await requireAdapter('spec', spec)({
+  const specification = sanitizedArtifact(await requireAdapter('spec', spec)(stageInput({
     goal: preflight.goal,
     council: preflight.council,
     inspection,
     authorization,
-    context,
-  }));
+  }, context)));
   requireStageEvidence(
     'spec',
     specification,
@@ -103,13 +109,12 @@ export async function runModuleLabPipeline({
   );
   stages.push({ stage: 'SPEC', status: 'PASS' });
 
-  const generated = sanitizedArtifact(await requireAdapter('generate', generate)({
+  const generated = sanitizedArtifact(await requireAdapter('generate', generate)(stageInput({
     goal: preflight.goal,
     specification,
     inspection,
     council: preflight.council,
-    context,
-  }));
+  }, context)));
   requireStageEvidence(
     'generate',
     generated,
@@ -118,11 +123,10 @@ export async function runModuleLabPipeline({
   );
   stages.push({ stage: 'GENERATE', status: 'PASS' });
 
-  const validation = sanitizedArtifact(await requireAdapter('validate', validate)({
+  const validation = sanitizedArtifact(await requireAdapter('validate', validate)(stageInput({
     specification,
     generated,
-    context,
-  }));
+  }, context)));
   requireStageEvidence(
     'validate',
     validation,
@@ -131,26 +135,25 @@ export async function runModuleLabPipeline({
   );
   stages.push({ stage: 'VALIDATE', status: 'PASS' });
 
-  const testResult = sanitizedArtifact(await requireAdapter('test', test)({
+  const testResult = sanitizedArtifact(await requireAdapter('test', test)(stageInput({
     specification,
     generated,
     validation,
-    context,
-  }));
+  }, context)));
   requireStageEvidence(
     'test',
     testResult,
-    value => value?.status === 'PASS' && Number(value?.tests_run || 0) > 0 && Number(value?.tests_failed || 0) === 0,
+    value => value?.status === 'PASS' && Number.isSafeInteger(value.tests_run)
+      && value.tests_run > 0 && value.tests_failed === 0,
     'MODULE_LAB_TESTS_FAILED',
   );
   stages.push({ stage: 'TEST', status: 'PASS' });
 
-  const sandboxResult = sanitizedArtifact(await requireAdapter('sandbox', sandbox)({
+  const sandboxResult = sanitizedArtifact(await requireAdapter('sandbox', sandbox)(stageInput({
     specification,
     generated,
     test: testResult,
-    context,
-  }));
+  }, context)));
   requireStageEvidence(
     'sandbox',
     sandboxResult,
@@ -159,18 +162,17 @@ export async function runModuleLabPipeline({
   );
   stages.push({ stage: 'SANDBOX', status: 'PASS' });
 
-  const security = sanitizedArtifact(await requireAdapter('securityReview', securityReview)({
+  const security = sanitizedArtifact(await requireAdapter('securityReview', securityReview)(stageInput({
     specification,
     generated,
     validation,
     test: testResult,
     sandbox: sandboxResult,
-    context,
-  }));
+  }, context)));
   requireStageEvidence(
     'securityReview',
     security,
-    value => value?.status === 'PASS' && value?.blocking_findings !== true,
+    value => value?.status === 'PASS' && value.blocking_findings === false,
     'MODULE_LAB_SECURITY_REVIEW_FAILED',
   );
   stages.push({ stage: 'SECURITY_REVIEW', status: 'PASS' });

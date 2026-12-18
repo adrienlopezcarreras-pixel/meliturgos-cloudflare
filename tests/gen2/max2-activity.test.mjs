@@ -79,6 +79,7 @@ test('activity API and the chat status capability describe the same local missio
  assert.equal(view.pc_executor.local_coder,false);
  const active=view.jobs.find(j=>j.queue_state==='ACTIVE');
  assert.equal(active?.max2_stage,'TEACHER');
+ assert.equal(active.max2_blocked,false);
  const runtime=createGen2Runtime({env});
  const status=await runtime.bus.execute('autonomy.status',{}, {owner:'test',permissions:[],requestId:'max2-read-activity'});
  assert.equal(status.work.active_jobs.length,1);
@@ -197,9 +198,46 @@ test('planning-only activity reports bound response counts without claiming deli
  f.activity.watchdog={last_job_id:f.job.id,last_job_status:f.job.status,
    last_tick_at:new Date(f.now).toISOString(),last_block_reason:'MAX2_PLANNING_QUALITY_NOT_PROVEN'};
  assert.equal(localMissionStage(f).phase,'BLOCKED');
+ f.activity.watchdog.last_block_reason='MAX2_LOCAL_PLANNING_ONLY_COMPLETE';
+ const complete=localMissionStage(f);
+ assert.match(complete.message,/planification terminée.*code/i);
+ assert.match(complete.message,/2\/2/);
+ assert.equal(complete.blocked,true);
+ f.activity.watchdog.last_job_id='another';
+ assert.doesNotMatch(localMissionStage(f).message,/planification terminée/i);
+ f.activity.watchdog.last_job_id=f.job.id;
+ const oldDigest=r.work_dag.nodes[1].result.resultDigest;
+ r.work_dag.nodes[1].result.resultDigest='c'.repeat(64);
+ assert.doesNotMatch(localMissionStage(f).message,/planification terminée/i);
+ r.work_dag.nodes[1].result.resultDigest=oldDigest;
  f.activity.watchdog={};
  r.work_dag.nodes[1].result.resultDigest='d'.repeat(64);
  assert.match(localMissionStage(f).message,/1\/2/);
  grant.ownerControlVersion++;
  assert.doesNotMatch(localMissionStage(f).message,/2\/2/);
+});
+
+test('Activity prioritizes an owner pause and never blames the current mission for a stale heartbeat',async()=>{
+ const {onRequestGet}=await import('../../src/pages/full-interface-v2.js');
+ const {runInNewContext}=await import('node:vm');
+ const page=await (await onRequestGet()).text();
+ const start=page.indexOf('function activityTime(');
+ const render=runInNewContext(page.slice(start,page.indexOf('let activityTimer',start))+';activityMarkup',
+  {esc:v=>String(v??''),finiteMetric:n=>Number.isFinite(n)?n:null});
+ const f=state();
+ const activity={ok:true,jobs:[{...f.job,max2_stage:'EVIDENCE',max2_blocked:true,status_text:'Planification terminée.'}],
+  control:{paused:false,max_autonomy:true},max2:{runtime_enabled:true,package_enabled:false},
+  watchdog:{last_job_id:f.job.id,last_job_status:f.job.status,last_tick_at:new Date(f.now).toISOString(),
+   status:'WAITING_EXTERNAL',last_block_reason:'MAX2_LOCAL_PLANNING_ONLY_COMPLETE'}};
+ const current=render(activity);
+ assert.match(current,/MAX2 local · en attente/i);
+ assert.doesNotMatch(current,/progression et autorisation à vérifier/);
+ assert.match(current,/Planification terminée/);
+ const stale=render({...activity,watchdog:{...activity.watchdog,last_job_id:'other'}});
+ assert.doesNotMatch(stale,/MAX2_LOCAL_PLANNING_ONLY_COMPLETE/);
+ const paused=render({...activity,control:{paused:true,reason:'OWNER_STOP'},survival:{active:true}});
+ assert.match(paused,/En pause/);
+ assert.doesNotMatch(paused,/elle décide tout|MAX2_LOCAL_PLANNING_ONLY_COMPLETE|MAX2 local · en attente/);
+ const release=render({...activity,control:{paused:true,reason:'predeploy-release-safety',max_remembered:true}});
+ assert.doesNotMatch(release,/puis MAX reprend|levée automatiquement/);
 });

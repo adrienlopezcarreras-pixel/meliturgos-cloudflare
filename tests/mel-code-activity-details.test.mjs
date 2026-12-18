@@ -122,3 +122,15 @@ test('neither a substring nor a missing step receipt proves success or current e
  expect('work-','bloqué');expect('workflow-','en attente');expect('bridge-','confirmé');
  expect('exec-step-','à confirmer');expect('exec-test-','échec');
 });
+
+test('the code history distinguishes a finished planning-only mandate from an inference still awaited',async t=>{
+ const job={id:'sample',updated_at:1700000000000,status:'TEACHER_APPROVED',queue_state:'ACTIVE',
+  max2_stage:'EVIDENCE',max2_blocked:true,status_text:'Planification terminée. Aucun code préparé.'};
+ const panel=await historyPanel(t,{jobs:[job]});
+ const row=panel.entries()[0];
+ assert.match(meta(row),/bloqué$/);
+ assert.match(row.firstChild.textContent,/Aucun code préparé/);
+ job.max2_blocked=false;job.status_text='Planification locale · 1/2 réponses enregistrées.';
+ await panel.refresh();
+ assert.match(meta(row),/en attente$/);
+});

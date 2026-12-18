@@ -510,3 +510,68 @@ test('MEL-EVOL-04 deployment ledger drills are distinguished from real mission c
   assert.equal(foldLedger([{...event,actor:'mel-autonomy'}])[0].stage_text,'Travail créé');
   assert.equal(foldLedger([{...event,source_sha:'c'.repeat(40)}])[0].stage_text,'Travail créé');
 });
+
+test('MEL-UI-AUDIT-03 compares both actual activity views to their own reads and emits no event text',async()=>{
+  const {activityJourneyReceipt:receipt}=await import('../scripts/ui-production-audit.mjs');
+  const frame=()=>({
+    api:{ok:true,jobs:[
+      {id:'private-one',roadmap_id:'R1',queue_state:'ACTIVE',status:'PLANNING'},
+      {id:'private-two',roadmap_id:'R2',queue_state:'WAITING',status:'QUEUED'}],
+      counts:{active:1,waiting:1},timeline:[{stage_text:'sensitive',evolution_id:'private-1',status:'OK',repeat:2}]},
+    dom:{active:1,waiting:1,activeRows:['R1 · PLANNING'],waitingRows:['R2 · QUEUED'],
+      jobs:['private-one'],events:['sensitive · OK · private-1 ×2'],separate:true,stale:false}
+  });
+  const steps={folded:true,expanded:true,scrolled:true,closed:true,reopened:true,refreshed:true};
+  const run=()=>({first:frame(),second:frame(),steps:{...steps}});
+  const pass=receipt(run());
+  assert.equal(pass.status,'PASS');
+  assert.equal(pass.events_checked,2);
+  assert.doesNotMatch(JSON.stringify(pass),/private|sensitive|PLANNING/);
+  for(const mutate of [
+    a=>a.first.api.jobs[1].queue_state='ACTIVE',
+    a=>a.second.dom.events=[],
+    a=>a.first.dom.events[0]='sensitive · OK · private-1',
+    a=>a.second.dom.active=2,
+    a=>a.second.dom.waitingRows=a.second.dom.activeRows,
+    a=>a.second.dom.jobs.pop(),
+    a=>a.second.dom.separate=false,
+    a=>a.second.api.counts.waiting=4,
+    a=>a.first.dom.stale=true,
+    ...Object.keys(steps).map(key=>a=>{a.steps[key]=false;})
+  ]){
+    const broken=run();mutate(broken);
+    assert.equal(receipt(broken).status,'FAIL');
+    assert.doesNotMatch(JSON.stringify(receipt(broken)),/sensitive|private/);
+  }
+  const updated=run();
+  updated.second.api.timeline.unshift({stage_text:'new',status:'OK',evolution_id:'b'});
+  updated.second.dom.events.unshift('new · OK · b');
+  assert.equal(receipt(updated).status,'PASS');
+  const missing=run();missing.second.dom.events=[];missing.second.api.timeline=[];
+  assert.equal(receipt(missing).status,'BLOCKED');
+  assert.equal(receipt({blocked:true}).status,'BLOCKED');
+  assert.equal(receipt({}).status,'FAIL');
+});
+
+test('MEL-UI-AUDIT-03 release evidence cannot pass a failed or inaccessible activity journey',async()=>{
+  const {releaseAuditReport}=await import('../scripts/ui-production-audit.mjs');
+  for(const status of ['FAIL','BLOCKED']){
+    const report=releaseAuditReport([{path:'/professor',panel:'overview',viewport:'mobile',
+      activity:{status,events_checked:0,private_data:'never include this'}}],{sha:'a'.repeat(40)});
+    assert.equal(report.activity[0].status,status);
+    assert.doesNotMatch(JSON.stringify(report),/never include/);
+    if(status==='FAIL')assert.ok(report.findings.some(f=>f.code==='UI_ACTIVITY_JOURNEY_FAILED'));
+    assert.equal(report.conclusive,false);
+  }
+});
+
+test('MEL-UI-AUDIT-03 retains the entire 40-entry server ledger on desktop and mobile',async()=>{
+  const {onRequestGet}=await import('../src/pages/full-interface-v2.js');
+  const {runInNewContext}=await import('node:vm');
+  const page=await (await onRequestGet()).text();
+  const render=runInNewContext(page.slice(page.indexOf('function activityTime('),page.indexOf('let activityTimer'))+';activityMarkup',
+    {esc:v=>String(v??''),finiteMetric:n=>Number.isFinite(n)?n:null});
+  const timeline=Array.from({length:40},(_,i)=>({evolution_id:'event-'+i+'-end',stage_text:'Début',at:now-i*1000,status:'OK'}));
+  const html=render({ok:true,jobs:[],timeline});
+  for(const {evolution_id} of timeline)assert.equal(html.split(evolution_id).length,2,evolution_id);
+});

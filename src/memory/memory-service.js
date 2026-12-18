@@ -25,13 +25,172 @@ function boundedUniqueStrings(values, max = 32) {
 }
 
 
+// The compiler uses NFKC + locale-aware case folding. SQL lower() cannot
+// replace it for historical rows without a fingerprint. Keep just the matches.
+async function compileActive(db, candidates, now) {
+  const compiled = compileMemoryCandidates({ candidates });
+  const missing = new Set(compiled.proposals.map(p => p.canonical_key));
+  if (!missing.size) return { compiled };
+  const window = await activeMemoryWindow(db, now);
+  const matches = [];
+  let cursor = null;
+  while (missing.size) {
+    const page = await db.prepare(`SELECT id,kind,content FROM memories WHERE ${window.active}
+      ${cursor == null ? '' : 'AND id > ?'} ORDER BY id LIMIT 512`)
+      .bind(...window.values, ...(cursor == null ? [] : [cursor])).all();
+    requireValue(page?.success !== false && Array.isArray(page?.results), 'MEMORY_READ_FAILED', 503);
+    for (const row of page.results) {
+      if (!String(row.content ?? '').trim()) continue;
+      if (missing.delete(canonicalMemoryKey(row.content, row.kind))) matches.push(row);
+    }
+    if (page.results.length < 512) break;
+    const last = page.results.at(-1).id;
+    requireValue(Number.isSafeInteger(last) && (cursor == null || last > cursor), 'MEMORY_READ_FAILED', 503);
+    cursor = last;
+  }
+  return {
+    compiled: matches.length ? compileMemoryCandidates({ candidates, existingMemories: matches }) : compiled,
+    window, matches,
+  };
+}
+
+// Check the observed rows again inside D1's transaction. A single JSON
+// binding keeps the largest allowed group below the SQL parameter limit.
+const snapshotMatches = `(SELECT COUNT(*) FROM json_each(?) AS seen
+  JOIN memory_candidates AS c ON c.id=json_extract(seen.value,'$.id')
+  WHERE c.conversation_id=json_extract(seen.value,'$.conversation_id')
+    AND c.message_id=json_extract(seen.value,'$.message_id')
+    AND c.source=json_extract(seen.value,'$.source')
+    AND c.created_at=json_extract(seen.value,'$.created_at')
+    AND c.confidence=json_extract(seen.value,'$.confidence')
+    AND c.content=json_extract(seen.value,'$.content')`;
+
+// Only extend evidence produced by our compiler. An owner's fact remains
+// authoritative even if it matches an archive fragment exactly.
+function extendLearning(row, proof, meta) {
+  const previous = parseJsonObject(row.provenance);
+  const stored = parseJsonObject(row.metadata);
+  requireValue(previous.version === 2 && previous.compiler === 'mel-memory-compiler'
+    && Array.isArray(previous.evidence) && previous.evidence.length > 0
+    && stored.learning_class === 'archive_confirmed' && Array.isArray(stored.contradictions),
+    'MEMORY_PROVENANCE_INVALID', 409);
+  const observations = new Map();
+  for (const item of [...previous.evidence, ...proof.evidence]) {
+    requireValue(item?.candidate_id && item.message_id && item.conversation_id && item.source
+      && Number.isFinite(item.observed_at) && Number.isFinite(item.confidence),
+      'MEMORY_PROVENANCE_INVALID', 409);
+    const seen = observations.get(item.candidate_id);
+    requireValue(!seen || JSON.stringify(seen) === JSON.stringify(item), 'MEMORY_CONFIRM_CHANGED', 409);
+    observations.set(item.candidate_id, item);
+  }
+  const conflicts = new Map();
+  for (const item of [...stored.contradictions, ...meta.contradictions]) {
+    requireValue(item?.id != null, 'MEMORY_PROVENANCE_INVALID', 409);
+    if (!conflicts.has(String(item.id))) conflicts.set(String(item.id), item);
+  }
+  requireValue(observations.size <= 32 && conflicts.size <= 32, 'MEMORY_PROVENANCE_LIMIT', 409);
+  if (observations.size === previous.evidence.length && conflicts.size === stored.contradictions.length) {
+    return null;
+  }
+  const evidence = [...observations.values()].sort((a,b) => a.observed_at - b.observed_at
+    || a.candidate_id.localeCompare(b.candidate_id, 'en'));
+  const compiled = compileMemoryCandidates({ candidates: evidence.map(item => ({
+    ...item, id: item.candidate_id, created_at: item.observed_at, content: row.content, kind: row.kind,
+  })) });
+  requireValue(compiled.rejected_count === 0 && compiled.proposal_count === 1, 'MEMORY_PROVENANCE_INVALID', 409);
+  const next = compiled.proposals[0];
+  // Older confidence corrections must not be overwritten by a replay.
+  requireValue(row.confidence === Math.max(...previous.evidence.map(item => item.confidence)),
+    'MEMORY_CONFIRM_CHANGED', 409);
+  return {
+    confidence: next.confidence,
+    provenance: JSON.stringify({ ...previous, ...next.provenance, version: 2, evidence }),
+    metadata: JSON.stringify({ ...stored, quality: next.quality, recency: next.recency,
+      contradictions: [...conflicts.values()] }),
+  };
+}
+
+async function persistConfirmation(db, { candidates, proposal, provenance, metadata, window, existing, now }) {
+  const { columns, active, values } = window;
+  const snapshot = [JSON.stringify(candidates), candidates.length];
+  const statements = [];
+  let target, params;
+  if (existing) {
+    const row = await db.prepare(`SELECT id,kind,content,source,confidence,provenance,metadata
+      FROM memories WHERE ${active} AND id=? AND kind=? AND content=?`)
+      .bind(...values, existing.id, existing.kind, existing.content).first();
+    requireValue(row, 'MEMORY_CONFIRM_CHANGED', 409);
+    target = 'id=? AND kind=? AND content=? AND source IS ? AND confidence IS ? AND provenance IS ? AND metadata IS ?';
+    params = [row.id, row.kind, row.content, row.source, row.confidence, row.provenance, row.metadata];
+    const next = row.source === 'archive_learning' && extendLearning(row, provenance, metadata);
+    if (next) {
+      const updates = [next.confidence, next.provenance, next.metadata];
+      statements.push(db.prepare(`UPDATE memories SET confidence=?,provenance=?,metadata=?
+        WHERE ${active} AND ${target}
+          AND ${snapshotMatches} AND c.status IN ('PENDING','CONFIRMED'))=?`)
+        .bind(...updates, ...values, ...params, ...snapshot));
+      params = [...params.slice(0,4), ...updates];
+    }
+  } else {
+    // A replay after expiry or revocation is never permission to recreate a fact.
+    requireValue(candidates.every(row => row.status === 'PENDING'), 'MEMORY_CONFIRM_INACTIVE', 409);
+    const fingerprint = await sha256Hex(proposal.canonical_key);
+    const digest = columns.has('fingerprint') ? 'fingerprint'
+      : "CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.canonical_sha256') END";
+    const insert = {
+      created_at: now, kind: proposal.kind, content: proposal.content, importance: 0.8,
+      confidence: proposal.confidence, source: 'archive_learning', provenance: JSON.stringify(provenance),
+      metadata: JSON.stringify({ ...metadata, canonical_sha256: fingerprint }),
+    };
+    if (columns.has('valid_from')) insert.valid_from = proposal.recency.last_observed_at;
+    if (columns.has('fingerprint')) insert.fingerprint = fingerprint;
+    statements.push(db.prepare(`INSERT INTO memories (${Object.keys(insert).join(',')})
+      SELECT ${Object.keys(insert).map(() => '?').join(',')}
+      WHERE ${snapshotMatches} AND c.status='PENDING')=?
+        AND NOT EXISTS (SELECT 1 FROM memories WHERE ${active} AND ${digest}=?)`)
+      .bind(...Object.values(insert), ...snapshot, ...values, fingerprint));
+    target = `${digest}=? AND kind=? AND content=? AND source=? AND confidence=? AND provenance=? AND metadata=?`;
+    params = [fingerprint, proposal.kind, proposal.content, insert.source, insert.confidence, insert.provenance, insert.metadata];
+  }
+
+  const fact = `SELECT id FROM memories WHERE ${active} AND ${target}`;
+  const ids = candidates.map(row => row.id);
+  statements.push(db.prepare(`UPDATE memory_candidates SET status='CONFIRMED'
+    WHERE id IN (${ids.map(() => '?').join(',')}) AND status='PENDING'
+      AND ${snapshotMatches} AND c.status IN ('PENDING','CONFIRMED'))=?
+      AND EXISTS (${fact})`).bind(...ids, ...snapshot, ...values, ...params));
+  // Assert *inside* the D1 transaction so a silently ignored write cannot
+  // commit a half-confirmed group. SQLite lazily evaluates the failure branch.
+  statements.push(db.prepare(`SELECT CASE WHEN COUNT(*)=1 THEN MIN(id)
+      ELSE json('MEMORY_CONFIRM_CHANGED') END AS id FROM memories
+      WHERE ${active} AND ${target} AND ${snapshotMatches} AND c.status='CONFIRMED')=?`)
+    .bind(...values, ...params, ...snapshot));
+  let results;
+  try {
+    results = await db.batch(statements);
+  } catch (error) {
+    if (/malformed JSON/i.test(String(error?.cause?.message || error?.message))) {
+      requireValue(false, 'MEMORY_CONFIRM_CHANGED', 409);
+    }
+    throw error; // An ambiguous acknowledgement must not trigger a retry.
+  }
+  requireValue(Array.isArray(results) && results.length === statements.length
+    && results.every(r => r && r.success !== false), 'MEMORY_CONFIRM_WRITE_FAILED', 503);
+  const rows = results.at(-1).results;
+  requireValue(rows?.length === 1 && rows[0].id != null, 'MEMORY_CONFIRM_CHANGED', 409);
+  const changed = existing ? 0 : results[0].meta?.changes;
+  requireValue(changed === 0 || changed === 1, 'MEMORY_CONFIRM_WRITE_FAILED', 503);
+  return { memoryId: rows[0].id, created: changed === 1 };
+}
+
 /** Existing memories table. New inferred facts enter memory_candidates, never confirmed directly. */
 export function createMemoryService(db, { semanticProvider = null } = {}) {
   return port('memory',methods,{
 
     async confirm({candidateIds = [], kind = 'fact', contradictionIds = []} = {}) {
-      const ids = boundedUniqueStrings(candidateIds, 32);
-      const conflictIds = boundedUniqueStrings(contradictionIds, 32);
+      const ids = boundedUniqueStrings(candidateIds, 33);
+      const conflictIds = boundedUniqueStrings(contradictionIds, 33);
+      requireValue(ids.length <= 32 && conflictIds.length <= 32, 'MEMORY_CONFIRM_GROUP_LIMIT', 400);
       requireValue(ids.length > 0, 'MEMORY_CANDIDATE_IDS_REQUIRED', 400);
       requireValue(typeof kind === 'string' && kind.trim().length > 0 && kind.length <= 120, 'MEMORY_KIND_INVALID', 400);
 
@@ -41,12 +200,11 @@ export function createMemoryService(db, { semanticProvider = null } = {}) {
       const candidates = candidateResult?.results || [];
       requireValue(candidates.length === ids.length, 'MEMORY_CANDIDATE_NOT_FOUND', 404);
 
-      const existingResult = await db.prepare(`SELECT id,kind,content,confidence,source,provenance,metadata,created_at
-        FROM memories WHERE valid_until IS NULL OR valid_until>? ORDER BY created_at ASC LIMIT 2000`).bind(Date.now()).all();
-      const compiled = compileMemoryCandidates({
-        candidates: candidates.map(row => ({ ...row, kind: kind.trim() })),
-        existingMemories: existingResult?.results || [],
-      });
+      const now = Date.now();
+      requireValue(candidates.every(row => ['PENDING','CONFIRMED'].includes(row.status)
+        && Number.isFinite(row.created_at) && row.created_at <= now), 'MEMORY_CANDIDATE_NOT_CONFIRMABLE', 409);
+      const { compiled, window, matches } = await compileActive(db,
+        candidates.map(row => ({ ...row, kind: kind.trim() })), now);
       requireValue(compiled.rejected_count === 0 && compiled.proposal_count === 1, 'MEMORY_CONFIRM_REQUIRES_ONE_CANONICAL_FACT', 409);
       const proposal = compiled.proposals[0];
 
@@ -87,34 +245,17 @@ export function createMemoryService(db, { semanticProvider = null } = {}) {
         created_at: Number(row.created_at || 0),
       }));
 
-      let memoryId = proposal.existing_memory_id ?? null;
-      let created = false;
-      if (!memoryId) {
-        const fingerprint = await sha256Hex(canonicalMemoryKey(proposal.content, proposal.kind));
-        const metadata = {
-          learning_class: 'archive_confirmed',
-          confidence_policy: proposal.confidence_policy,
-          quality: proposal.quality,
-          recency: proposal.recency,
-          topics: proposal.topics,
-          contradictions: contradictionSnapshot,
-        };
-        await db.prepare(`INSERT INTO memories(
-          created_at,kind,content,importance,confidence,valid_from,valid_until,source,provenance,metadata,fingerprint
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?)`).bind(
-          Date.now(), proposal.kind, proposal.content, 0.8, proposal.confidence,
-          proposal.recency?.last_observed_at ?? null, null, 'archive_learning',
-          JSON.stringify(provenance), JSON.stringify(metadata), fingerprint
-        ).run();
-        const row = await db.prepare('SELECT id FROM memories WHERE fingerprint=? ORDER BY id DESC LIMIT 1').bind(fingerprint).first();
-        memoryId = row?.id ?? null;
-        requireValue(memoryId != null, 'MEMORY_CONFIRM_WRITE_FAILED', 500);
-        created = true;
-      }
-
-      for (const id of ids) {
-        await db.prepare("UPDATE memory_candidates SET status='CONFIRMED' WHERE id=?").bind(id).run();
-      }
+      const metadata = {
+        learning_class: 'archive_confirmed',
+        confidence_policy: proposal.confidence_policy,
+        quality: proposal.quality,
+        recency: proposal.recency,
+        topics: proposal.topics,
+        contradictions: contradictionSnapshot,
+      };
+      const { memoryId, created } = await persistConfirmation(db, {
+        candidates, proposal, provenance, metadata, window, existing: matches[0], now,
+      });
 
       return Object.freeze({
         created,
@@ -213,14 +354,10 @@ export function createMemoryService(db, { semanticProvider = null } = {}) {
     async consolidate({limit=100} = {}) {
       requireValue(Number.isInteger(limit) && limit > 0 && limit <= 500, 'MEMORY_CONSOLIDATE_LIMIT_INVALID', 400);
       const now = Date.now();
-      const [pendingResult, existingResult] = await Promise.all([
-        db.prepare("SELECT id,conversation_id,message_id,content,confidence,source,status,created_at FROM memory_candidates WHERE status='PENDING' ORDER BY created_at ASC LIMIT ?").bind(limit).all(),
-        db.prepare("SELECT id,kind,content,confidence,source,provenance,metadata,created_at FROM memories WHERE valid_until IS NULL OR valid_until>? ORDER BY created_at ASC LIMIT ?").bind(now, Math.max(limit * 4, 100)).all(),
-      ]);
-      return compileMemoryCandidates({
-        candidates: pendingResult?.results || [],
-        existingMemories: existingResult?.results || [],
-      });
+      const pending = await db.prepare(`SELECT id,conversation_id,message_id,content,confidence,source,status,created_at
+        FROM memory_candidates WHERE status='PENDING' AND created_at<=? ORDER BY created_at,id LIMIT ?`).bind(now, limit).all();
+      requireValue(pending?.success !== false && Array.isArray(pending?.results), 'MEMORY_READ_FAILED', 503);
+      return (await compileActive(db, pending.results, now)).compiled;
     },
 
     async getProvenance({id}) {

@@ -20,6 +20,31 @@ function stageEvidence(pipeline) {
   }));
 }
 
+// Historical candidates contain an ordered stage summary. When a full
+// report is provided, check it before reducing it to non-sensitive metadata.
+// This consistency check never authorizes activation or replaces release proof.
+function consistentModuleEvidence(pipeline) {
+  const e = pipeline.evidence;
+  const council = e?.council;
+  if (council?.status !== 'COMPLETE' || council.degraded === true ||
+      council.phase !== 'STATE_OF_PLAY_BEFORE_DEVELOPMENT' ||
+      typeof pipeline.goal !== 'string' || !pipeline.goal.trim() || council.goal !== pipeline.goal ||
+      council.all_required_roles_satisfied !== true || council.synthesis?.status !== 'COMPLETE' ||
+      typeof council.synthesis.text !== 'string' || !council.synthesis.text.trim() ||
+      !Array.isArray(council.providers_succeeded) || !Array.isArray(council.responses)) return false;
+  const providers = new Set(council.responses.map(r => r?.answer?.provider_id)
+    .filter(id => typeof id === 'string' && id.trim()));
+  if (providers.size < 2 || providers.size !== council.providers_succeeded.length ||
+      ![...providers].every(id => council.providers_succeeded.includes(id))) return false;
+  return e.inspection?.status === 'COMPLETE' && Array.isArray(e.inspection.evidence) && e.inspection.evidence.length > 0 &&
+    e.specification?.status === 'COMPLETE' && e.specification.module_id === pipeline.module_id &&
+    Array.isArray(e.specification.acceptance_criteria) && e.specification.acceptance_criteria.length > 0 &&
+    e.generated?.status === 'GENERATED' && e.generated.candidate_ref === pipeline.candidate_ref &&
+    e.validation?.status === 'PASS' && e.test?.status === 'PASS' &&
+    Number.isSafeInteger(e.test.tests_run) && e.test.tests_run > 0 && e.test.tests_failed === 0 &&
+    e.sandbox?.status === 'PASS' && e.security?.status === 'PASS' && e.security.blocking_findings === false;
+}
+
 function assertModuleCandidatePipeline(pipeline) {
   if (!pipeline || pipeline.ok !== true || pipeline.status !== 'CANDIDATE') {
     throw new Error('SKILL_BRIDGE_MODULE_CANDIDATE_REQUIRED');
@@ -27,7 +52,7 @@ function assertModuleCandidatePipeline(pipeline) {
   if (pipeline.activation_allowed !== false || pipeline.release_gate_required !== true) {
     throw new Error('SKILL_BRIDGE_MODULE_RELEASE_GATE_REQUIRED');
   }
-  const requiredStages = new Set([
+  const requiredStages = [
     'AI_STATE_OF_PLAY',
     'INSPECTION',
     'PLAN_GATE',
@@ -37,17 +62,22 @@ function assertModuleCandidatePipeline(pipeline) {
     'TEST',
     'SANDBOX',
     'SECURITY_REVIEW',
-  ]);
-  const passed = new Set(
-    (pipeline.stages || [])
-      .filter(row => String(row?.status || '').toUpperCase() === 'PASS')
-      .map(row => String(row?.stage || '').toUpperCase())
-  );
-  for (const stage of requiredStages) {
-    if (!passed.has(stage)) throw new Error(`SKILL_BRIDGE_MODULE_STAGE_MISSING:${stage}`);
+  ];
+  const stages = pipeline.stages;
+  if (!Array.isArray(stages)) throw new Error('SKILL_BRIDGE_MODULE_STAGE_SEQUENCE_REQUIRED');
+  for (const [i,expected] of requiredStages.entries()) {
+    const row = stages[i];
+    if (typeof row?.stage !== 'string' || row.stage.toUpperCase() !== expected ||
+        typeof row.status !== 'string' || row.status.toUpperCase() !== 'PASS') {
+      throw new Error(`SKILL_BRIDGE_MODULE_STAGE_MISSING:${expected}`);
+    }
   }
-  if (!String(pipeline.module_id || '').trim()) throw new Error('SKILL_BRIDGE_MODULE_ID_REQUIRED');
-  if (!String(pipeline.candidate_ref || '').trim()) throw new Error('SKILL_BRIDGE_CANDIDATE_REF_REQUIRED');
+  if (stages.length !== requiredStages.length) throw new Error('SKILL_BRIDGE_MODULE_STAGE_SEQUENCE_INVALID');
+  if (typeof pipeline.module_id !== 'string' || !pipeline.module_id.trim()) throw new Error('SKILL_BRIDGE_MODULE_ID_REQUIRED');
+  if (typeof pipeline.candidate_ref !== 'string' || !pipeline.candidate_ref.trim()) throw new Error('SKILL_BRIDGE_CANDIDATE_REF_REQUIRED');
+  if (Object.hasOwn(pipeline, 'evidence') && !consistentModuleEvidence(pipeline)) {
+    throw new Error('SKILL_BRIDGE_MODULE_EVIDENCE_INVALID');
+  }
   return pipeline;
 }
 
@@ -128,6 +158,7 @@ export class SkillRegistryEvidenceBridge {
       metadata: {
         ...metadata,
         source: 'module-lab',
+        pipeline_evidence: Object.hasOwn(checked, 'evidence') ? 'checked' : 'summary',
         module_id: checked.module_id,
         candidate_ref: checked.candidate_ref,
         release_gate_required: true,

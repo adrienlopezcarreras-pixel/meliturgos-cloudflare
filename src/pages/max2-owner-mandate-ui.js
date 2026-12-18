@@ -70,6 +70,8 @@ export function discoverMax2MandateMission(state) {
   const deployedSha=state.runtime_configuration?.deployed_sha;
   if(!/^[a-f0-9]{40}$/.test(deployedSha||'')||control.launch_approved_sha!==deployedSha)
     return wait('MAX2 est activé dans le tableau, mais le SHA de lancement propriétaire ne correspond pas au Worker déployé. Réconcilier « Lancer MAX2 » pour le SHA exact ; aucun mandat Teacher ni calcul local ne sera lancé avant cette preuve.',true);
+  if(control.max2_one_click_intent)
+    return wait('Une demande de lancement MAX2 est déjà enregistrée. Suis la mission dans Activité. Aucune seconde autorisation à saisir ici.');
   if(admission?.local_readiness==='WAIT'){
     const reason=String(admission.reason||'MAX2_LOCAL_READINESS_REQUIRED');
     // Only canonical, bounded reason details are rendered; they never grant compute.
@@ -109,7 +111,7 @@ export function discoverMax2MandateMission(state) {
      admission.local_runtime_enabled!==true)
     return wait('Disponibilité locale non confirmée.');
   if(!canonicalJobId)return wait(job?.id
-    ?'Mission active hors périmètre : '+String(job.id)+'. Le mandat est réservé au job canonique '+MAX2_CANONICAL_JOB_ID+' ; attendre sa prise en charge.'
+    ?'Mission active hors périmètre. Suis cette mission dans Activité. Le réglage expert est réservé à la mission '+MAX2_CANONICAL_JOB_ID+'.'
     :'Aucune mission canonique unique active.',true);
   if(job.status!=='TEACHER_APPROVED'||job.teacher?.status!=='ANSWERED'||job.teacher.verdict!=='APPROVE_PLAN')
     return wait('Mission en attente de validation Teacher.',true);
@@ -215,7 +217,12 @@ export function mountMax2Mandate(document,jfetch,loadAutonomy,confirmOwner=messa
         return;
       }
       job.value=discovery.canonicalJobId||'';
-      read.disabled=Boolean(discovery.canonicalJobId&&!discovery.jobId);
+      // Preserve manual entry when automatic discovery is unavailable.
+      // A known busy slot is not a reason to request another mandate.
+      const owned=state?.ok===true&&state.runtime_configuration?.engine==='MAX2_ONLY'&&
+        (state.control?.max2_one_click_intent||state.control?.max2_cutover||
+         (Array.isArray(state.active_jobs)&&state.active_jobs.length>0));
+      read.disabled=Boolean(!discovery.jobId&&(discovery.canonicalJobId||owned));
       note.textContent=discovery.note;
       if(discovery.jobId){
         const loaded=await read.onclick();

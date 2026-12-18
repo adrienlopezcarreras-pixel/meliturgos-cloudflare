@@ -370,3 +370,39 @@ test('Teacher device mismatch is shown only for a current waiting job and disapp
   }
   assert.equal((await show({})).autonomyBadge,'MAX AVANCE');
 });
+
+test('MAX2 names the local planning limit, a rejected plan and a missing Teacher receipt only on the right mission',async()=>{
+  const {base,show,grant,now,qs}=await progressScreen();
+  const control={...base.control,max2_cutover:{...grant,localPublication:false}};
+  for(const [reason,expected] of [
+    ['MAX2_LOCAL_PLANNING_ONLY_COMPLETE',/planification terminée.*code/i],
+    ['MAX2_PLANNING_QUALITY_NOT_PROVEN',/aucun plan.*critères/i],
+    ['MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED',/reçu Teacher.*inspection/i],
+    ['MAX2_LOCAL_TERMINAL_FAILURE',/commande locale.*échoué/i],
+  ]){
+    const progress_watchdog=await recordAutonomyProgressWatchdog(null,{progress:{
+      advanced:false,job_id:'mission-1',job_status:'TEACHER_APPROVED',work_remaining:true,
+      waiting_external:true,block_reason:reason
+    }},{maxAutonomy:true,now:now-500});
+    const current=await show({control,progress_watchdog});
+    assert.match(current.autonomyMode,expected);
+    assert.match(current.autonomyNote,expected);
+    assert.match(qs('#max2LaunchFeedback').textContent,expected);
+    assert.equal(current.autonomyProgress,'EN ATTENTE');
+    assert.match(current.melFullMax,/Arrêter/);
+    assert.equal(qs('#melFullMax').disabled,false);
+    for(const delta of [{last_job_id:'previous'},{last_job_status:'PLANNING'},
+      {last_tick_at:new Date(now-5000).toISOString()},{last_tick_at:new Date(now+5000).toISOString()},
+      {last_block_reason:'private text'}]){
+      const stale=await show({control,progress_watchdog:{...progress_watchdog,...delta}});
+      assert.doesNotMatch(JSON.stringify(stale),expected);
+      assert.doesNotMatch(JSON.stringify(stale),/private text/);
+      assert.equal(qs('#max2LaunchFeedback').textContent,'');
+    }
+    if(reason==='MAX2_LOCAL_PLANNING_ONLY_COMPLETE'){
+      const changed=await show({control:{...control,max2_cutover:{...grant,localPublication:true}},progress_watchdog});
+      assert.doesNotMatch(JSON.stringify(changed),expected);
+    }
+    assert.equal((await show({})).autonomyBadge,'MAX AVANCE');
+  }
+});

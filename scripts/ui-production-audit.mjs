@@ -143,18 +143,152 @@ export function accessibilityFindings(observation = {}) {
   return findings;
 }
 
+// MEL-UI-AUDIT-03. Compare the displayed window with each fresh GET. Keep
+// mission IDs, messages, event labels and raw responses out of the receipt.
+export function activityJourneyReceipt({ first, second, steps, blocked } = {}) {
+  const result = (status, events_checked = 0) => ({ status, events_checked });
+  if (blocked === true) return result('BLOCKED');
+  const required = ['folded','expanded','scrolled','closed','reopened','refreshed'];
+  if (!required.every(k => steps?.[k] === true)) return result('FAIL');
+  const same = (rows, expected) => Array.isArray(rows) && rows.length === expected.length
+    && expected.every((v, i) => rows[i] === v);
+  let checked = 0, incomplete = false;
+  for (const { api, dom } of [first || {}, second || {}]) {
+    if (api?.ok !== true || dom?.separate !== true || dom.stale !== false ||
+        !Array.isArray(api.jobs) || !Array.isArray(api.timeline) ||
+        !api.jobs.every(j => j?.id && ['ACTIVE','WAITING','TERMINAL'].includes(j.queue_state)) ||
+        new Set(api.jobs.map(j => j.id)).size !== api.jobs.length) return result('FAIL');
+    const pending = api.jobs.filter(j => j.queue_state === 'WAITING');
+    const active = api.jobs.filter(j => j.queue_state === 'ACTIVE');
+    const visible = api.jobs.filter(j => j.queue_state !== 'WAITING').slice(0, 12);
+    const label = j => (j.roadmap_id || j.id) + ' · ' + j.status;
+    if (active.length > 1 || dom.active !== active.length || api.counts?.active !== active.length ||
+        dom.waiting !== pending.length || api.counts.waiting !== pending.length ||
+        !same(dom.jobs, visible.map(j => j.id)) ||
+        !same(dom.activeRows, active.map(label)) || !same(dom.waitingRows, pending.map(label))) return result('FAIL');
+    const log = api.timeline;
+    if (log.some(e => !e?.stage_text)) return result('FAIL');
+    const labels = log.map(e => e.stage_text + ' · ' + (e.status || '') + ' · ' + (e.evolution_id || '')
+      + (e.repeat > 1 ? ' ×' + e.repeat : ''));
+    if (!same(dom.events, labels.map(text => text.trim()))) return result('FAIL');
+    checked += log.length;
+    if (!log.length || !visible.length) incomplete = true;
+  }
+  return result(incomplete ? 'BLOCKED' : 'PASS', checked);
+}
+
+async function activityDom(panel) {
+  return panel.evaluate(root => {
+    const active = root.querySelector('.act-queue-columns > div:first-child');
+    const waiting = root.querySelector('.act-waiting-passive');
+    const journal = [...root.querySelectorAll('.act-sec')].find(section =>
+      section.querySelector('.act-title')?.textContent.startsWith('Journal ('));
+    const labels = parent => [...parent.querySelectorAll(':scope > .act-kv')].map(el => el.textContent);
+    const a = active?.querySelector('strong')?.textContent.match(/\((\d+)\/1\)/);
+    const w = waiting?.querySelector('summary')?.textContent.match(/\((\d+)\)/);
+    if (!a || !w || !journal) return null;
+    return {
+      active:Number(a[1]), waiting:Number(w[1]), activeRows:labels(active), waitingRows:labels(waiting),
+      separate:!active.contains(waiting) && !waiting.contains(active),
+      stale:!!root.querySelector('.act-stale'),
+      jobs:[...root.querySelectorAll('details.act-job')].map(el => el.dataset.activityJob),
+      events:[...journal.querySelectorAll('.act-ev')].map(el => [...el.childNodes].slice(1)
+        .filter(n => n.nodeName !== 'DIV').map(n => n.textContent).join('').trim()),
+    };
+  });
+}
+
+// Only navigation and disclosure controls. readOnlyRoute remains installed
+// for the entire journey. A refused read never counts as a successful test.
+export async function observeActivityJourney(page) {
+  const unavailable = () => activityJourneyReceipt({blocked:true});
+  const failed = () => activityJourneyReceipt();
+  const timeout = 3000;
+  const press = button => button.press('Enter', {timeout});
+  try {
+    const mobile = await page.locator('#mobileActivityAutonomy').isVisible();
+    const button = page.locator(mobile ? '#mobileActivityAutonomy' : '#melFullActivity');
+    const panel = page.locator(mobile ? '#mobileActivityPanel' : '#desktopActivityBody');
+    if (!mobile && !await button.isVisible()) await press(page.locator('.advanced-controls > summary').first());
+    if (!await button.isVisible() || !await button.isEnabled()) return unavailable();
+    const origin = new URL(page.url()).origin;
+    const read = async () => {
+      const [response] = await Promise.all([
+        page.waitForResponse(r => {
+          const url = new URL(r.url());
+          return r.request().method() === 'GET' && url.origin === origin &&
+            url.pathname === '/api/gen2/autonomy/activity';
+        }, {timeout:14000}),
+        press(button),
+      ]);
+      if ([401,403].includes(response.status())) return null;
+      if (response.status() !== 200) throw Error('UI_ACTIVITY_RESPONSE');
+      const api = await response.json();
+      if (api?.ok !== true) throw Error('UI_ACTIVITY_UNAVAILABLE');
+      await panel.locator('.act-foot').waitFor({state:'visible',timeout});
+      return api;
+    };
+    const api = await read();
+    if (!api) return unavailable();
+    const first = {api,dom:await activityDom(panel)};
+    if (!first.dom || !Array.isArray(api.jobs)) return failed();
+    if (!api.jobs.length) return unavailable();
+    const item = panel.locator('details.act-job').first();
+    if (!await item.count()) return api.jobs.every(j => j.queue_state === 'WAITING') ? unavailable() : failed();
+    const summary = item.locator(':scope > summary');
+    const expanded = () => item.evaluate(el => el.open);
+    if (!await expanded()) await press(summary);
+    await press(summary);
+    const steps = {folded:!await expanded()};
+    await press(summary);
+    steps.expanded = await expanded();
+    const scroll = await panel.evaluate(root => {
+      const scroller = root.closest('#desktopActivityPanel') || root;
+      const el = scroller.scrollHeight > scroller.clientHeight ? scroller : document.scrollingElement;
+      const max = el.scrollHeight - el.clientHeight;
+      if (max <= 1) return null;
+      const from = el.scrollTop;
+      el.scrollTop = from > max / 2 ? 0 : max;
+      return Math.abs(el.scrollTop - from) > 0;
+    });
+    if (scroll === null) return unavailable();
+    steps.scrolled = scroll;
+    const beforeClose = await activityDom(panel);
+    if (JSON.stringify(beforeClose) !== JSON.stringify(first.dom)) return failed();
+    const footer = await panel.locator('.act-foot').elementHandle({timeout});
+    await press(mobile ? button : page.locator('#desktopActivityClose'));
+    steps.closed = !await panel.isVisible();
+    if (!steps.closed) return failed();
+    const refreshed = await read();
+    if (!refreshed) return unavailable();
+    await footer.waitForElementState('hidden', {timeout});
+    steps.refreshed = await footer.evaluate(el => !el.isConnected);
+    steps.reopened = await panel.isVisible();
+    return activityJourneyReceipt({first,second:{api:refreshed,dom:await activityDom(panel)},steps});
+  } catch { return failed(); }
+}
+
 export function releaseAuditReport(observations = [], { sha = '', baseUrl = '' } = {}) {
   const rows = Array.isArray(observations) ? observations.map(r => r ?? {}) : [];
   const findings = rows.flatMap(row => {
     const issues = accessibilityFindings(row);
     const detail = [row.path, row.panel, row.viewport].filter(Boolean).join(' ');
+    if (row.activity && !['PASS','BLOCKED'].includes(row.activity.status)) issues.push({code:'UI_ACTIVITY_JOURNEY_FAILED',detail});
     if (row.loaded && row.navigation_ok === false) issues.push({ code: 'UI_NAVIGATION_FAILED', detail });
     if (row.loaded && row.keyboard_complete === false) issues.push({ code: 'UI_KEYBOARD_INCOMPLETE', detail });
     return issues;
   });
   const unique = [...new Map(findings.map(row => [row.code + row.detail, row])).values()];
   const viewports = [...new Set(rows.map(row => row.viewport).filter(Boolean))];
+  const activity = rows.filter(r => r.activity).map(r => ({
+    viewport:r.viewport,
+    status:['BLOCKED','PASS'].includes(r.activity.status) ? r.activity.status : 'FAIL',
+    events_checked:Number.isSafeInteger(r.activity.events_checked) ? r.activity.events_checked : 0,
+  }));
   const complete = pairedObservations(rows, AUDIT_VIEWPORTS);
+  const activityComplete = !activity.length || AUDIT_VIEWPORTS.every(v =>
+    activity.some(a => a.viewport === v.name && a.status === 'PASS' && a.events_checked >= 2)) &&
+    activity.every(a => a.status === 'PASS');
   const pinned = /^[a-f0-9]{40}$/i.test(String(sha || ''))
     && rows.every(r => !('tested_sha' in r) || r.tested_sha === sha.toLowerCase());
   return {
@@ -166,7 +300,8 @@ export function releaseAuditReport(observations = [], { sha = '', baseUrl = '' }
     viewports,
     viewports_complete: complete,
     findings: unique.slice(0, 40),
-    conclusive: pinned && complete && rows.length > 0,
+    activity,
+    conclusive: pinned && complete && activityComplete && rows.length > 0,
   };
 }
 
@@ -229,7 +364,10 @@ export async function observe(browser, baseUrl, headers, path, panel, viewport =
         .filter(el => el.children.length === 0 && visible(el) && re.test(el.textContent.trim()))
         .map(el => el.id).slice(0, 20);
     }, LOADING_RE.source);
-    return { path, panel, viewport: name, loaded, navigation_ok, errors, responses, stuck: navigation_ok ? stuck : [], aborted, ...measured };
+    const activity = path === '/professor' && panel === 'overview'
+      ? navigation_ok ? await observeActivityJourney(page) : activityJourneyReceipt({blocked:true}) : null;
+    return { path, panel, viewport: name, loaded, navigation_ok, errors, responses,
+      stuck: navigation_ok ? stuck : [], aborted, ...measured, ...(activity ? {activity} : {}) };
   } finally { await context.close(); }
 }
 

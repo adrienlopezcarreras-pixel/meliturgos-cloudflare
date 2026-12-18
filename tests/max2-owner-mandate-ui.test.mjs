@@ -709,3 +709,22 @@ test('the compiled Professor transport isolates mandate reads and preserves the 
   reads[1].gate.resolve('new');reads[0].gate.resolve('old');
   assert.deepEqual(await Promise.all([one,two]),['old','new']);
 });
+
+test('an unrelated live mission never invites a second manual mandate, keeps launch authority distinct',async()=>{
+ const s=readyState();
+ s.active_jobs[0].id='another-active-mission';
+ const f=uiFixture({state:s});
+ await f.el('melFullMax2Mandate').onclick();
+ assert.equal(f.el('max2MandateRead').disabled,true);
+ assert.equal(f.el('max2MandateSend').disabled,true);
+ assert.match(f.el('max2MandateNote').textContent,/Activité/);
+ assert.deepEqual(f.calls,[]);
+ assert.equal(f.el('max2MandateJob').value,'');
+ s.control.max2_one_click_intent={};
+ s.active_jobs[0].id=MAX2_CANONICAL_JOB_ID;
+ await f.tick();
+ assert.equal(f.el('max2MandateRead').disabled,true);
+ assert.equal(f.el('max2MandateSend').disabled,true);
+ assert.match(f.el('max2MandateNote').textContent,/demande.*MAX2.*Activité/i);
+ assert.deepEqual(f.calls,[]);
+});
