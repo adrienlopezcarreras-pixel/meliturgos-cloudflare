@@ -1521,6 +1521,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     created_at: 1792325200000,
   }),
 
+  {
+    "source": "codex",
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797566453874,
+    "tests": [
+      "tests/local-pc-model.test.mjs",
+      "tests/mentor-engine.test.mjs"
+    ],
+    "tags": [
+      "mentor",
+      "local-only",
+      "retry",
+      "zero-euro"
+    ],
+    "id": "codex-mentor-retry-inference-boundary-20261218",
+    "domain": "inference-policy",
+    "task": "Choisir un codeur pour reprendre une proposition refusée.",
+    "input": "Le modèle du poste a reçu un premier retour de validation et la stratégie habituelle recommande une escalade distante.",
+    "before": "Exclure le poste dès la première erreur et chercher un modèle en ligne, même quand ce trajet est interdit.",
+    "after": "Appliquer la politique de calcul aux nouvelles tentatives. En LOCAL_ONLY, conserver le codeur autorisé tant que la correction locale est permise. Lier le coût au modèle et au fournisseur. Refuser une revue indépendante indisponible.",
+    "rationale": "Un retour de validation change le contenu de la demande. Il ne donne ni permission de transmission ni voix indépendante au codeur."
+  },
   Object.freeze({
     id: 'mentor-complete-proposal-validation-20261019',
     source: 'codex',

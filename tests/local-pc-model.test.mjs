@@ -309,3 +309,98 @@ test('the local coding adapter rejects a partial result and reports the observed
   assert.equal(result.provenance.model,'local/team-coder:v2');
   assert.equal(provider.stats.successes,1);
 });
+
+async function localMentorFixture(t) {
+  const { MentorEngine } = await import('../src/learning/mentor-engine.js');
+  const { createLocalPcCoderProvider } = await import('../src/models/local-pc-model.js');
+  const {db,env} = await timeoutFixture(t);
+  const now = Date.now();
+  await db.prepare('UPDATE computer_devices SET metadata=?,last_seen_at=?')
+    .bind(JSON.stringify({remote_access_enabled:true,local_compute_enabled:true,engine_heartbeat_at:now}),now).run();
+  env.MEL_INFERENCE='LOCAL_ONLY';
+  const calls=[];
+  const modelReply=JSON.stringify({
+    summary:'Use the expected value.',
+    edits:[{path:'src/example.js',find:'return "old";',replace:'return "new";'}],
+    tests:['test:smoke'],confidence:0.8,
+  });
+  const local=await createLocalPcCoderProvider(env,async ({messages,model})=>{
+    calls.push({provider:'pc',prompt:messages[0].content});
+    return {ok:true,text:modelReply,model};
+  });
+  const remote={id:'remote',providerId:'workers-ai',modelId:'remote',async invoke(){
+    calls.push({provider:'remote'});return {text:modelReply};
+  }};
+  const engine=new MentorEngine({providerFactory:async()=>[remote,local]});
+  const request={
+    env,goal:'Fix the failing example',
+    inspectedFiles:[{path:'src/example.js',content:'export function read() {\n  return "old";\n}\n'}],
+    previousAttempts:[{error:'EXPECTED_NEW_VALUE'}],
+  };
+  return {local,remote,request,calls,engine,db};
+}
+
+test('LOCAL_ONLY Mentor retries the inspected implementation on the PC with feedback',async t=>{
+  const {request,engine,calls,db}=await localMentorFixture(t);
+  const result=await engine.propose(request);
+  assert.deepEqual(calls.map(c=>c.provider),['pc']);
+  assert.match(calls[0].prompt,/EXPECTED_NEW_VALUE/);
+  assert.equal(result.code_council.triggered,false);
+  assert.equal(result.council.selected_provider,'local-pc-coder');
+  assert.match(result.proposal.changes[0].content,/return "new";/);
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n,0);
+});
+
+test('LOCAL_ONLY Mentor neither exports repairs nor treats its local coder as an independent Council',async t=>{
+  const {request,engine,calls}=await localMentorFixture(t);
+  for(const override of [{mode:'repair'},{previousAttempts:[{error:'A'},{error:'B'}]}]){
+    await assert.rejects(engine.propose({...request,...override}),{code:'MENTOR_NO_ZERO_COST_CODE_PROVIDER'});
+  }
+  assert.deepEqual(calls,[]);
+});
+
+test('LOCAL_ONLY Mentor denies a changed cost proof and never tries cloud when the local runner fails',async t=>{
+  const {request,engine,calls,local}=await localMentorFixture(t);
+  const {ZeroEuroGovernor}=await import('../src/augmentio/zero-euro-governor.js');
+  const guard=new ZeroEuroGovernor();
+  assert.equal(guard.allows(local),true);
+  const proof=structuredClone(local.costProvenance);
+  for(const change of [{verified:false},{addedCost:1},{authorization:{...proof.authorization,model:'other'}}]){
+    local.costProvenance={...proof,...change};
+    await assert.rejects(engine.propose(request),{code:'MENTOR_NO_ZERO_COST_CODE_PROVIDER'});
+    assert.deepEqual(calls,[]);
+  }
+  local.costProvenance=proof;
+  local.invoke=async()=>{calls.push({provider:'pc'});throw new Error('Unavailable');};
+  await assert.rejects(engine.propose({...request,previousAttempts:[]}),{code:'MENTOR_NO_VALID_CODE_PROPOSAL'});
+  assert.deepEqual(calls.map(c=>c.provider),['pc']);
+});
+
+test('LOCAL_ONLY Mentor rejects copied local labels with unrelated cost provenance',async t=>{
+  const {engine,request,local,calls}=await localMentorFixture(t);
+  local.costProvenance.source='unrelated-service';
+  await assert.rejects(engine.propose(request),{code:'MENTOR_NO_ZERO_COST_CODE_PROVIDER'});
+  assert.deepEqual(calls,[]);
+});
+
+test('the local coder rechecks its bound cost authorization immediately at invocation',async t=>{
+  const {local,calls}=await localMentorFixture(t);
+  local.costProvenance.authorization.adapter_id='other';
+  await assert.rejects(local.invoke({input:'test'}),{code:'ZERO_EURO_AUTHORIZATION_REQUIRED'});
+  assert.deepEqual(calls,[]);
+});
+
+test('LOCAL_ONLY Mentor finds the built-in coder without cloud and refuses a stopped device',async t=>{
+  const {db,request}=await localMentorFixture(t);
+  const {MentorEngine}=await import('../src/learning/mentor-engine.js');
+  let cloudCalls=0;
+  const engine=new MentorEngine();
+  const env={...request.env,AI:{async run(){cloudCalls++;throw Error('Remote call');}}};
+  const [provider]=await engine._providers(env);
+  assert.equal(provider?.id,'local-pc-coder');
+  await db.prepare('UPDATE computer_devices SET halted=1').run();
+  await assert.rejects(engine.propose({...request,env}),{code:'MENTOR_NO_ZERO_COST_CODE_PROVIDER'});
+  await assert.rejects(provider.invoke({input:'test'}),{code:'COMPANION_OFFLINE_OR_NOT_AUTHORIZED'});
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n,0);
+  assert.equal(cloudCalls,0);
+});

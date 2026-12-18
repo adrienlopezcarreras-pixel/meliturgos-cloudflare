@@ -13,6 +13,7 @@ import { selectAgentDevice, diagnoseAgentDevice } from '../devices/computer-agen
 import { harmonyFinal } from './visible-output.js';
 import { isTruncationFinishReason } from './ModelRouter.js';
 import { ProviderAdapter } from '../augmentio/provider-adapter.js';
+import { ZERO_EURO_POLICY, ZeroEuroGovernor } from '../augmentio/zero-euro-governor.js';
 import { assertPermissionGrant } from '../security/permission-broker.js';
 
 export const LOCAL_PC_MODEL = 'qwen3:8b';
@@ -327,9 +328,13 @@ export function bindLocalPcWorkersAi(env, run = runLocalPcModel) {
 export async function createLocalPcCoderProvider(env, run = runLocalPcModel) {
   const ready = await localPcModelReady(env);
   if (!ready?.ok) return null;
+  // Local compute consent only covers the cost of this adapter. The runner
+  // separately rechecks the live device, grant and owner stop before enqueue.
+  const governor = new ZeroEuroGovernor();
+  const id = 'local-pc-coder';
   const adapter = new ProviderAdapter({
-    id: 'local-pc-coder',
-    providerId: 'local-pc-coder',
+    id,
+    providerId: id,
     modelId: LOCAL_PC_CODER_MODEL,
     capabilities: ['CODE', 'CODE_SPECIALIST'],
     priority: 1000,
@@ -338,9 +343,13 @@ export async function createLocalPcCoderProvider(env, run = runLocalPcModel) {
       verified: true,
       addedCost: 0,
       source: 'owner-pc-ollama',
-      authorization: { approved: true, policy: 'ZERO_EURO', authority: 'owner-enabled-local-compute' },
+      authorization: {
+        approved: true, policy: ZERO_EURO_POLICY, authority: 'owner-enabled-local-compute',
+        adapter_id: id, provider: id, model: LOCAL_PC_CODER_MODEL,
+      },
     },
     invoke: async ({ input }) => {
+      governor.assertAllowed(adapter);
       const text = typeof input === 'string' ? input : String(input?.input || input?.prompt || '');
       const local = await run({ env, messages: [{ role: 'user', content: text }], model: LOCAL_PC_CODER_MODEL });
       if (local?.truncated === true) {
