@@ -1,6 +1,7 @@
 // Isolated MAX2 LOCAL_ONLY inference contract. Not wired to the scheduler.
 // The caller supplies the authenticated local Companion/Ollama transport.
 // No env, cloud binding, generic provider pool, or fallback is accepted.
+export const MAX2_LOCAL_MESSAGE_LIMIT=2400;
 const wait = code => ({kind:'WAIT',code,cloudFallbackAllowed:false,activationAuthorized:false});
 const SHA = /^[a-f0-9]{40}$/;
 const ID = /^[A-Za-z0-9_.:-]{1,180}$/;

@@ -25,3 +25,47 @@ test('questions use only exact archived terminal result bytes and never copy unt
  rows[0].result_json='{}';
  assert.equal(await collectIncidentLearningQuestions(db,job),null);
 });
+
+test('guided plans preserve signed evidence and fit the executor at both exact limits',async()=>{
+ const {createMax2LocalPlanningMessages:build}=await import('../../src/evolution/autonomy-implementation-planner.js');
+ const {createMax2LocalOperation:seal}=await import('../../src/evolution/max2-local-step.js');
+ const sha='a'.repeat(40),local_focus={ranges:[{},{}]},files=[
+  {path,startLine:1,endLine:4,excerpt:''},
+  {path:'tests/example.test.mjs',startLine:3,endLine:5,excerpt:'assert.equal(approved, false)'}];
+ const code={branch:'candidate/mel-clean-autonomy',candidate_sha:sha,local_focus,files};
+ const spec={local_planning_prompt_version:6,local_coder_prompt_version:2,roadmap_id:null,local_focus};
+ const bridge={request:{spec},review:{feedback:'Reject obsolete evidence with a regression test.'}};
+ const job={goal:'Repair stale evidence. Résultat attendu vérifiable.',requested_by:'mel-autonomy',id:'error-ledger-'+'c'.repeat(32),
+  result_json:{teacher_bridge:bridge},optional_context:{source:'error-ledger',roadmap_id:null,candidate_branch_only:true,zero_added_cost:true}};
+ const operation=messages=>seal({jobId:job.id,nodeId:'max2-plan-1',candidateSha:sha,ownerControlVersion:2,phase:'PLAN',
+  policy:'LOCAL_ONLY',jobRevision:4,workerSha:sha,teacherRequestId:'review',deviceId:'pc',model:'local',inputs:{messages,max_tokens:256}});
+ const ids=['EMPTY','LENGTH','CONTENT','CONTEXT','DECISION','PATH','FORMAT'];
+ for(const mode of ['implement-v1','bounded-text-v1','compact-v2']){
+  spec.local_incident_plan=mode==='compact-v2'?'bounded-text-v1':mode;
+  if(mode==='compact-v2')spec.local_incident_format=mode;
+  for(const first of ids)for(const second of ids){
+   const questions=first===second?[first]:[first,second];
+   spec.local_incident_questions=questions;
+   files[0].excerpt='return approved;';
+   const small=build(job,bridge,code);
+   assert.ok(small[0].content.includes(incidentLearningQuestionText(questions)));
+   // Keep every previously sealable byte, including a request of exactly 2,400 characters.
+   files[0].excerpt+='x'.repeat(2400-small[0].content.length-small[1].content.length);
+   const exact=build(job,bridge,code);
+   assert.equal(exact[0].content,small[0].content);
+   await operation(exact);
+   files[0].excerpt+='y'.repeat(1900-Buffer.byteLength(exact[1].content));
+   const messages=build(job,bridge,code);
+   assert.equal(Buffer.byteLength(messages[1].content),1900);
+   assert.ok(messages[1].content.includes(files[0].excerpt));
+   assert.ok(messages[1].content.includes(bridge.review.feedback));
+   assert.ok(messages[1].content.includes(job.goal));
+   assert.ok((await operation(messages)).requestDigest);
+   for(const q of questions)assert.ok(messages[0].content.includes(q));
+   assert.deepEqual(build(job,bridge,code),messages);
+   files[0].excerpt+='z';
+   assert.throws(()=>build(job,bridge,code),/MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE/);
+  }
+ }
+ await assert.rejects(operation([{role:'user',content:'x'.repeat(2401)}]),/MAX2_LOCAL_OPERATION_INVALID/);
+});

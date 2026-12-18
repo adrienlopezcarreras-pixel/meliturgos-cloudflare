@@ -2226,6 +2226,27 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792838400000
   },
   {
+    "id": "codex-max2-guided-message-budget-20261218",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Vérifier la taille complète des demandes après apprentissage.",
+    "input": "Des questions ajoutées au système peuvent faire refuser un plan dont les extraits respectent la limite.",
+    "before": "Mesurer seulement les octets du contexte.",
+    "after": "Comparer aussi les messages à la limite de l’exécuteur. En cas de dépassement, condenser les instructions redondantes sans modifier une preuve ni une demande déjà admissible.",
+    "rationale": "Les bornes en octets et en caractères protègent des étapes distinctes.",
+    "tests": [
+      "node --test tests/gen2/max2-incident-learning.test.mjs tests/gen2/max2-local-step.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "local-only",
+      "planning"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797619209570
+  },
+  {
     "id": "codex-max2-incident-plan-reinspection-20261218",
     "source": "codex",
     "domain": "autonomous-development",

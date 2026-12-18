@@ -1,3 +1,4 @@
+import {MAX2_LOCAL_MESSAGE_LIMIT} from './max2-local-only-contract.js';
 import {incidentLearningQuestionText} from './max2-incident-learning.js';
 import {isMax2ReceiptMission} from './max2-owner-cutover.js';
 import { objectiveVerificationProfile } from './objective-verification-profiles.js';
@@ -742,7 +743,20 @@ export function createMax2LocalPlanningMessages(job,bridge,code){
  const questionText=questions===undefined?null:incidentLearningQuestionText(questions);
  if(questions!==undefined&&(!bounded||!questionText))fail('MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID');
  const instruction=(format?compact:bounded?incidentPlanInstruction():focused?createMax2FocusedPlanInstruction():version===5?createMax2LocalPlanInstruction()+(max2PlanningSchemaMode(job,version)==='implement-v1'?'\nRepair required: IMPLEMENT only. Empty LIVE_CHECKS. Short concrete phrases under 48 characters.':''):version===4?compactSystem:system)+(questionText?' Previous diagnostic: '+questionText+' Apply the specific Teacher answer.':'');
- const messages=content=>structured?[{role:'system',content:instruction},{role:'user',content}]:[{role:'user',content}];
+ const messages=content=>{
+  const user={role:'user',content};
+  if(!structured)return [user];
+  let system=instruction;
+  // Preserve every sealable request byte for byte. Only an over-budget
+  // guided plan can omit the duplicate questions already sent to Teacher.
+  // The short labels come from the same validated, closed vocabulary.
+  if(questionText&&system.length+content.length>MAX2_LOCAL_MESSAGE_LIMIT){
+   const rules=format?compact:incidentPlanInstruction({short:true});
+   system=rules+' Apply Teacher guidance on '+questions.join(' and ')+'.';
+   if(system.length+content.length>MAX2_LOCAL_MESSAGE_LIMIT)fail('MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE');
+  }
+  return [{role:'system',content:system},user];
+ };
  const liveChecks=objectiveLiveChecks(job.goal).join(', ');
  const paired=focused||(version===5&&code.local_focus&&bridge?.request?.spec?.local_coder_prompt_version===2);
  const prompt=[

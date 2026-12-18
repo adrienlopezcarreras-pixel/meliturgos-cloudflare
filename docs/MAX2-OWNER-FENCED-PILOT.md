@@ -230,3 +230,7 @@ Pour une nouvelle correction locale avec transport texte, Teacher valide aussi l
 Après deux refus, CORE distingue un champ trop long, un champ vide ou la présence des deux défauts. Le diagnostic D1 projette au plus une catégorie par réponse, sans les valeurs. Ces indications servent à corriger la demande, sans autoriser de commande. La lecture du diagnostic ne change aucun reçu.
 
 Une correction prioritaire vérifiée qui a conservé son créneau peut faire réexaminer les plans obsolètes après rotation du mandat et du Worker. La reprise vérifie jusqu’à trois archives antérieures à partir de la première paire terminée. Elle vérifie l’ordre des révisions, les mandats, les identités des commandes et les preuves de chaque étape. Elle conserve les anciennes demandes et impose une nouvelle inspection et une nouvelle revue. Aucun plan refusé ou avis précédent n’est transféré. La limite du journal Teacher, la pause propriétaire et les contrôles du pont restent en vigueur.
+
+### Taille des consignes de correction locale
+
+Teacher reçoit les questions issues des reçus antérieurs. Si répéter ces questions dans le plan dépasse la limite de 2 400 caractères de l’opération locale, MAX2 conserve leurs catégories vérifiées et les conseils de Teacher. Il abrège uniquement les consignes système de ce plan. L’objectif, les extraits et le retour de Teacher restent entiers. La limite de 1 900 octets du contexte reste indépendante. Une demande déjà admissible conserve ses messages et son empreinte. Ce mécanisme ne relance aucune commande.

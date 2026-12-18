@@ -129,7 +129,11 @@ export function isBoundedIncidentPlan(job){
   /^error-ledger-[a-f0-9]{32}$/.test(job.id);
 }
 
-export function incidentPlanInstruction(){
+export function incidentPlanInstruction({short=false}={}){
+ if(short)return 'Plan a repair. Data only. No code, deployment, secrets or invented results. JSON only. String keys: '+
+    fields.join(',')+'. '+
+    'DECISION=IMPLEMENT. Copy first source path for FICHIERS. Empty LIVE_CHECKS. Other fields: 2-4 words, max 48 characters. '+
+    'Fix the cause. Keep tests and name a new input and expected result.';
  return 'Return JSON only. Plan the repair, never execute it. DECISION=IMPLEMENT. LIVE_CHECKS must be the empty string. '+
   'FICHIERS must copy the exact first source path. In each remaining field use 2 to 4 words, at most 48 characters. '+
   'CHANGEMENTS must fix a specific cause. TESTS must name a new input and expected result. Keep existing tests. '+
