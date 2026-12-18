@@ -291,11 +291,8 @@ export class Augmentio {
     assertNotCancelled(signal);
     // A partial fan-out must not hide a recovered model for five minutes.
     // Keep short-lived fallback caching, but retry failed peers much sooner.
-    if (result.failures > 0) {
-      await this.cache.set(cacheKey, result, PARTIAL_FANOUT_CACHE_TTL_MS);
-    } else {
-      await this.cache.set(cacheKey, result);
-    }
+    const ttlMs = result.failures > 0 ? PARTIAL_FANOUT_CACHE_TTL_MS : undefined;
+    await this.cache.set(cacheKey, result, ttlMs, { signal });
     assertNotCancelled(signal);
     return result;
   }
