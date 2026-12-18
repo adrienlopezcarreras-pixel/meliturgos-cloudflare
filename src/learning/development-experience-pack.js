@@ -2232,7 +2232,7 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "task": "Planifier une réparation issue du registre de CORE.",
     "input": "Le plan local de correction approuvé par Teacher est bloqué faute de numéro de feuille de route.",
     "before": "Exiger un identifiant de feuille de route pour toutes les missions.",
-    "after": "Rattacher la demande à sa génération et aux fichiers examinés, vérifier la révision et préparer le code local avec un test de régression.",
+    "after": "Rattacher la demande à sa génération et aux fichiers examinés, conserver le créneau actif lors du réexamen de la révision, puis préparer le code local avec un test de régression.",
     "rationale": "Une réparation du registre a une identité vérifiable distincte de celle des objectifs planifiés.",
     "tests": [
       "node --test tests/gen2/max2-local-teacher-review.test.mjs tests/error-ledger.test.mjs"

@@ -482,8 +482,15 @@ export async function retireStaleMax2LocalTeacherApproval({env,job,repository,ru
    ...(planningArchive?{work_dag:null,max2_local_journal:[],max2_local_planning_archive:archives}:{})};
   const plan={...job.plan_json,revision:{requested_at:at,previous_request_id:r.request_id,
    previous_target_sha:r.target_sha,reason,reuse_council_preflight:true}};
-  const saved=await repository.update(job.id,{status:reinspectionStatus(job),result_json:next,plan_json:plan,error:null},{expected:job});
-  if(saved?.status!==reinspectionStatus(job)||saved.result_json?.teacher_bridge!==null||
+  // A verified priority incident already holds the single execution slot.
+  // QUEUED would demote it to a passive retry behind the entire roadmap.
+  // Preserve only this slot. The next tick must re-inspect and re-authorize.
+  const keep=job.optional_context?.source==='error-ledger'&&
+   await (await import('./core-repair.js')).verifiedCoreRepair(db,job);
+  if(signal?.aborted)return null;
+  const status=keep?'PLANNING':reinspectionStatus(job);
+  const saved=await repository.update(job.id,{status,result_json:next,plan_json:plan,error:null},{expected:job});
+  if(saved?.status!==status||saved.result_json?.teacher_bridge!==null||
      !same(saved.result_json[field],records)||!same(saved.result_json.teacher_bridge_history.at(-1),archived)||
      (planningArchive&&(saved.result_json.work_dag!==null||!same(saved.result_json.max2_local_journal,[])||
       !same(saved.result_json.max2_local_planning_archive,archives))))

@@ -208,3 +208,5 @@ Cette observation ne lance aucune requête d’inférence. Elle laisse les comma
 Une correction du registre possède sa propre identité. MAX2 vérifie le lien durable entre le signalement, sa génération, le but et la mission. Le plan peut chercher une solution existante dans les fichiers examinés sur la révision approuvée sans emprunter l’identifiant d’un objectif de la feuille de route. La priorité reste réservée aux incidents reconnus par CORE.
 
 La demande de code exige la sélection signée du plan local et ne couvre que des sources et des tests connus. Une proposition hors de cette sélection ou sans régression est rejetée. La demande préparée ne prouve ni la présence d’une réponse du modèle ni l’application d’un correctif. La revue, le contrôle du pont, les tests et la vérification après réparation restent nécessaires.
+
+Lors d’une rotation de version et de mandat, une réparation prioritaire déjà active conserve son seul créneau de planification après l’archivage vérifié de l’ancien avis. Elle doit repasser par l’inspection et Teacher. Une autre mission en attente ne peut pas occuper ce créneau, et une étiquette de priorité ne suffit pas à le conserver.

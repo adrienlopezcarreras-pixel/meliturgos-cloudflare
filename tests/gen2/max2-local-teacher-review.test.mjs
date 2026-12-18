@@ -1214,8 +1214,9 @@ for(const [planningVersion,variant] of [[5,'ok'],[7,'ok'],[7,'missingMode']])
   assert.equal(f.dispatches(),1);
  },{proofTask:true,runtimeGenerated:true,correctedPrompt:true,planningVersion}));
 
+for(const rotate of [true,false])
 for(const code of ['MAX2_LOCAL_TERMINAL_FAILURE','MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED'])
-test('heartbeat admits a single verified CORE incident and prepares local code with authority and a free slot '+code,()=>fixture(async f=>{
+test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its slot through a release ':'and prepares local code ')+code,()=>fixture(async f=>{
  const {admitCoreRepair,verifiedCoreRepair}=await import('../../src/evolution/core-repair.js');
  const {recordAutonomyProgressWatchdog}=await import('../../src/evolution/autonomy-progress-watchdog.js');
  const {AutonomySupervisor}=await import('../../src/evolution/autonomy-supervisor.js');
@@ -1273,6 +1274,32 @@ test('heartbeat admits a single verified CORE incident and prepares local code w
  assert.equal(f.dispatches(),1);
  const approved=await f.canonical.get(link.job_id);
  assert.equal(approved.status,'TEACHER_APPROVED');
+ if(rotate){
+  const now=Date.now(),head='7'.repeat(40);
+  const next={...control,updated_at:now,owner_control_version:now,launch_approved_sha:head,
+   max2_candidate_authorization:{...control.max2_candidate_authorization,run:18,workerSha:head,ownerControlVersion:now}};
+  next.max2_one_click_intent=makeMax2OneClickIntent(f.policy,next,now);
+  await db.prepare("UPDATE dev_bridge_state SET last_seen=?,metadata_json=? WHERE bridge_id='mel-autonomy-control'")
+   .bind(now,JSON.stringify(next)).run();
+  Object.assign(env,{MEL_DEPLOYED_GIT_SHA:head,MEL_CANONICAL_CANDIDATE_SHA:head});
+  opts.workerSha=head;
+  const afterRelease=()=>runAutonomyRuntimeTick(env,{repository:f.canonical,epochMs:0,runtimeLeaseOwner:f.lease,fetchImpl,
+   roadmap:[{id:'GEN2-17',status:'PLANNED',title:'Another',priority:'P0'}]});
+  assert.equal((await afterRelease()).max2?.kind,'LOCAL_TEACHER_STALE_ARCHIVED');
+  const held=await f.canonical.get(link.job_id);
+  assert.equal(held.status,'PLANNING');
+  assert.equal(held.result_json.teacher_bridge,null);
+  assert.deepEqual(held.result_json.max2_local_teacher_receipts,approved.result_json.max2_local_teacher_receipts);
+  assert.equal(held.result_json.teacher_bridge_history.at(-1).request.request_id,approved.result_json.teacher_bridge.request.request_id);
+  assert.equal((await afterRelease()).max2?.kind,'TEACHER_REQUEST_QUEUED');
+  const pending=await f.canonical.get(link.job_id);
+  assert.equal(pending.status,'WAITING_TEACHER');
+  assert.equal(pending.result_json.teacher_bridge.request.target_sha,head);
+  assert.equal(pending.result_json.teacher_bridge.request.spec.local_planning_prompt_version,6);
+  assert.notEqual(pending.result_json.teacher_bridge.request.request_id,approved.result_json.teacher_bridge.request.request_id);
+  assert.equal(f.dispatches(),1);
+  return;
+ }
  const {incidentPlanningScope}=await import('../../src/evolution/core-repair.js');
  const scope=value=>incidentPlanningScope(f.db,value);
  const original=approved.optional_context;
