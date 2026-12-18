@@ -439,7 +439,18 @@ test('LOCAL_ONLY observes the exact last command without exposing plans or grant
   assert.equal(p.ok,true);assert.equal(reads,2);const d=p.active_mission.local_receipt_diagnosis;
   assert.equal(d.replay_safe,false);assert.equal(p.rows_written,0);assert.equal(p.activation_authorized,false);
   if(expected)assert.equal(d.failure_code,expected);else assert.equal(d.reason,'RECEIPT_CORRELATION_MISMATCH');
+  assert.equal(d.step,expected?'FIRST_PLAN':undefined);
+  assert.equal(d.planning_version,expected?'UNKNOWN':undefined);
   assert.doesNotMatch(JSON.stringify(p),/PRIVATE_/);
+ }
+ for(const [nodeId,step,v,version] of [['max2-plan-2','SECOND_PLAN',6,6],['max2-implement-1','IMPLEMENTATION',5,5],
+  ['PRIVATE_OTHER','OTHER','PRIVATE_TEXT','UNKNOWN'],['max2-plan-1','FIRST_PLAN',undefined,'LEGACY']]){
+  const result={teacher_bridge:{request:{spec:{local_planning_prompt_version:v}}},max2_local_journal:[{...record,nodeId}]};
+  const fetchImpl=transport({activeMissionRows:[{...row,result_json:JSON.stringify(result)}],aiCommandRow:command});
+  const p=await readMax2CutoverEvidence({...base,executionPolicy:'LOCAL_ONLY',fetchImpl});
+  const d=p.active_mission.local_receipt_diagnosis;
+  assert.equal(d.step,step);assert.equal(d.planning_version,version);
+  assert.equal(d.replay_safe,false);assert.doesNotMatch(JSON.stringify(p),/PRIVATE_/);
  }
  const cloud=await readMax2CutoverEvidence({...base,fetchImpl:transport({activeMissionRows:[row],aiCommandRow:command})});
  assert.equal(cloud.active_mission.local_receipt_diagnosis,undefined);

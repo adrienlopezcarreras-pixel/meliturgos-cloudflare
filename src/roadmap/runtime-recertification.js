@@ -1,4 +1,4 @@
-import { ROADMAP_TRUTH_WINDOW_MS, computeRoadmapTruth } from './roadmap-truth.js';
+import { ROADMAP_TRUTH_WINDOW_MS, computeRoadmapTruth, REVISION_BOUND_RECERTIFICATIONS } from './roadmap-truth.js';
 import { getAutonomyControl } from '../evolution/autonomy-control.js';
 import { proofRecipeRoadmapItem } from './proof-recipe-contracts.js';
 
@@ -8,6 +8,7 @@ export const ROADMAP_RECERTIFICATION_PROFILES = Object.freeze({
   "MEL-CHAT-04": "code.pinned-read.verify",
   "MEL-SEC-04": "policy.owner-stop.verify",
   "MEL-AUG-02": "policy.zero-euro-governor.verify",
+  "GEN2-22": "media.local-voice-roundtrip.verify",
   "GEN2-28": "windows.companion-live.verify",
   "GEN2-53": "cloudflare.canary-rollback.verify",
   "GEN2-02": "identity.portability.verify",
@@ -88,20 +89,20 @@ export function isAcceptedRuntimeRecertificationJob(job, { now = Date.now() } = 
 }
 
 // A retained verification plan can outlive both its release and its last
-// successful run. Re-read only when this plan can reserve the repair loop.
+// successful run. Re-read only the diagnostics bound to a deployment.
 export async function readPlannedEvolutionTruth(env, roadmap) {
-  const item = roadmap?.find(row => row?.id === 'MEL-EVOL-03' && row.mode === 'VERIFY_RUNTIME');
-  if (!item || !env?.DB) return null;
-  return computeRoadmapTruth(env.DB, [{ items: [item] }], { deployedSha: env.MEL_DEPLOYED_GIT_SHA });
+  const items = roadmap?.filter(row => REVISION_BOUND_RECERTIFICATIONS.includes(row?.id) && row.mode === 'VERIFY_RUNTIME');
+  if (!items?.length || !env?.DB) return null;
+  return computeRoadmapTruth(env.DB, [{ items }], { deployedSha: env.MEL_DEPLOYED_GIT_SHA });
 }
 
 // A valid historical receipt can still belong to an earlier deployment.
-// The repair loop additionally needs the exact job joined to its live audit.
+// Revision-bound diagnostics need the exact job joined to its live audit.
 // Only computeRoadmapTruth binds these two records to the running revision.
 export function isCurrentRuntimeRecertificationJob(job, truth, { now = Date.now() } = {}) {
   if (!isAcceptedRuntimeRecertificationJob(job, { now })) return false;
   const receipt = job.result_json.runtime_recertification;
-  if (receipt.roadmap_id !== 'MEL-EVOL-03') return true;
+  if (!REVISION_BOUND_RECERTIFICATIONS.includes(receipt.roadmap_id)) return true;
   const item = truth?.items?.[receipt.roadmap_id];
   return Boolean(job.id) && truth?.available === true && item?.truth === 'VERIFIED_LIVE'
     && Array.isArray(item.proofs) && item.proofs.some(p => p?.proof_scope === 'SOFTWARE_RUNTIME_RECERTIFICATION'
@@ -129,6 +130,9 @@ export async function executeRuntimeRecertification(env, repository, job, { crea
       throw Object.assign(new Error('ROADMAP_RECERTIFICATION_UNSAFE_RECIPE'), { code: 'ROADMAP_RECERTIFICATION_UNSAFE_RECIPE' });
     const result = await bus.executeDetailed(capability, {}, { owner: 'mel-autonomy', permissions: [], requestId: job.id });
     if (result.output?.ok !== true) throw Object.assign(new Error('ROADMAP_RECERTIFICATION_RESULT_NOT_VERIFIED'), { code: 'ROADMAP_RECERTIFICATION_RESULT_NOT_VERIFIED' });
+    if (id === 'GEN2-22' && (result.output.scope !== 'local-receipts' ||
+        result.output.source_sha !== sha || result.output.matching_transcript !== true))
+      throw Object.assign(new Error('VOICE_PROOF_UNBOUND'), {code:'VOICE_PROOF_UNBOUND'});
     if (id === 'MEL-EVOL-03' && (result.output.scope !== 'deployed' || result.output.source_sha !== sha ||
         result.output.cycles !== 2 || result.output.unchanged_blocked !== true ||
         !Number.isSafeInteger(result.output.cases) || result.output.cases < 7))

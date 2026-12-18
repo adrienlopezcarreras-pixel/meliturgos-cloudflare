@@ -158,3 +158,48 @@ test('a current Teacher device mismatch is readable in activity and never follow
  f.activity.watchdog.last_job_id='unrelated';
  assert.equal(localMissionStage(f).phase,'TEACHER');
 });
+
+test('a matching Teacher receipt block takes precedence over the generic grant message',()=>{
+ const f=state();
+ f.access={allowed:false,code:'MAX2_OWNER_CUTOVER_REQUIRED'};
+ const w=f.activity.watchdog={last_job_id:f.job.id,last_job_status:f.job.status,
+  last_tick_at:new Date(f.now).toISOString(),last_block_reason:'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED'};
+ const block=localMissionStage(f);
+ assert.equal(block.phase,'BLOCKED');assert.equal(block.blocked,true);
+ assert.match(block.message,/reçu Teacher/i);assert.match(block.message,/inspection/i);
+ w.last_block_reason='MAX2_LOCAL_TERMINAL_FAILURE';
+ assert.match(localMissionStage(f).message,/échoué/);
+ w.last_job_id='other';assert.equal(localMissionStage(f).phase,'GRANT');
+ w.last_job_id=f.job.id;f.activity.control.updated_at=f.now+1;
+ assert.equal(localMissionStage(f).phase,'GRANT');
+});
+test('planning-only activity reports bound response counts without claiming delivery or replay',()=>{
+ const f=state(),grant=f.access.grant;
+ grant.localPublication=false;
+ const r=f.raw.result_json;
+ r.work_dag={job_id:f.job.id,candidate_sha:grant.candidateSha,max2_execution_policy:'LOCAL_ONLY',
+  max2_authority:{schema:'mel.max2.dag-authority/v1',executionPolicy:'LOCAL_ONLY',jobId:f.job.id,
+   candidateSha:grant.candidateSha,teacherRequestId:grant.teacherRequestId,workerSha:'c'.repeat(40),ownerControlVersion:2},
+  nodes:[1,2].map(i=>({id:'max2-plan-'+i,status:'PENDING',payload:{phase:'PLAN',policy:'LOCAL_ONLY'}}))};
+ Object.assign(grant,{workerSha:'c'.repeat(40),ownerControlVersion:2});
+ r.max2_local_journal=[];
+ for(let i=0;i<2;i++){
+  const n=r.work_dag.nodes[i],operationId='private-operation-'+i;
+  r.max2_local_journal.push({nodeId:n.id,operationId});
+  n.status='RUNNING';assert.match(localMissionStage(f).message,new RegExp(i+'/2'));
+  n.status='COMPLETED';n.result={resultDigest:String(i).repeat(64)};
+  n.artifacts=[{type:'MAX2_RECEIPT',lane:'LOCAL_ONLY',receiptId:operationId,resultDigest:n.result.resultDigest}];
+  const result=localMissionStage(f);
+  assert.equal(result.phase,'EVIDENCE');assert.match(result.message,new RegExp((i+1)+'/2'));
+  assert.doesNotMatch(result.message,/livré|validé|private-operation/);
+ }
+ assert.equal(localMissionStage(f).blocked,true);
+ f.activity.watchdog={last_job_id:f.job.id,last_job_status:f.job.status,
+   last_tick_at:new Date(f.now).toISOString(),last_block_reason:'MAX2_PLANNING_QUALITY_NOT_PROVEN'};
+ assert.equal(localMissionStage(f).phase,'BLOCKED');
+ f.activity.watchdog={};
+ r.work_dag.nodes[1].result.resultDigest='d'.repeat(64);
+ assert.match(localMissionStage(f).message,/1\/2/);
+ grant.ownerControlVersion++;
+ assert.doesNotMatch(localMissionStage(f).message,/2\/2/);
+});

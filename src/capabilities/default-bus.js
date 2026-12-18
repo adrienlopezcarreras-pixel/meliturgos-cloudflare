@@ -49,7 +49,8 @@ import { registerPipedreamLinkedCapabilities } from './pipedream-linked-capabili
 import { registerCreativeMediaCapabilities } from './creative-media-capabilities.js';
 import { createWorkersAiZeroCostMediaCapabilities, inspectWorkersAiMediaMissingReasons } from '../media/workers-ai-media-capabilities.js';
 import { createProceduralAudioCapabilities } from '../media/procedural-audio-capabilities.js';
-import { createLocalPcMediaCapabilities } from '../models/local-pc-media.js';
+import { localPcModelReady } from '../models/local-pc-model.js';
+import { localPcMediaCommand, parseLocalMediaStdout, createLocalPcMediaCapabilities } from '../models/local-pc-media.js';
 import { createDefaultAugmentioPool } from '../augmentio/default-pool.js';
 import { verifyZeroEuroPolicy } from '../augmentio/zero-euro-policy-proof.js';
 import { verifyOwnerStopPolicy } from '../evolution/owner-stop-policy-proof.js';
@@ -148,6 +149,79 @@ const augmentioMessageSchema = {
   required: ['role', 'content'],
   additionalProperties: false,
 };
+
+// GEN2-22. Read only the latest local pair. Never invoke a model, play
+// audio or emit user text, media, command IDs, device IDs or hashes.
+async function verifyLocalVoiceReceipts(env) {
+  const fail = code => { throw Object.assign(new Error(code), {code}); };
+  if (!env.DB?.prepare) fail('VOICE_PROOF_DB_UNAVAILABLE');
+  const source = (compileTimeDeployedGitIdentity().sha || String(env.MEL_DEPLOYED_GIT_SHA || '')).toLowerCase();
+  if (!/^[a-f0-9]{40}$/.test(source)) fail('VOICE_PROOF_DEPLOYMENT_REQUIRED');
+  const now = Date.now();
+  const ready = await localPcModelReady(env, now);
+  if (!ready.ok || !ready.device_id) fail('VOICE_PROOF_PC_UNAVAILABLE');
+  const rows = (await env.DB.prepare(
+    "SELECT id,session_id,created_at,finished_at,status,error_code," +
+    " CASE WHEN length(plan_json)<=32768 THEN plan_json END AS plan_json," +
+    " CASE WHEN length(result_json)<=400000 THEN result_json END AS result_json" +
+    " FROM computer_commands WHERE device_id=? AND session_id GLOB 'local-media-*'" +
+    " AND created_at>? ORDER BY created_at DESC,id DESC LIMIT 8"
+  ).bind(ready.device_id,now-ROADMAP_TRUTH_WINDOW_MS).all()).results || [];
+  const pair = [];
+  for (const row of rows) {
+    const plan = JSON.parse(row.plan_json), step = plan?.steps?.[0];
+    const data = step?.payload?.command?.match(/FromBase64String\('([A-Za-z0-9+/=]{1,6800})'\)/)?.[1];
+    if (!data) fail('VOICE_PROOF_COMMAND_INVALID');
+    const input = JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Uint8Array.from(atob(data),c=>c.charCodeAt(0))));
+    if (!['speech','transcribe'].includes(input?.kind)) continue;
+    const expected = localPcMediaCommand(input);
+    if (row.session_id!=='local-media-'+row.id || plan.schema!=='mel.devices.pc-control.v1' ||
+        plan.owner_authorized!==true || !Array.isArray(plan.steps) || plan.steps.length!==1 ||
+        step.id!=='pc-control-1' || step.action!=='system.exec' || step.payload.command!==expected.command ||
+        step.payload.timeout_ms!==expected.timeout_ms || Object.keys(step.payload).length!==2 ||
+        row.status!=='SUCCEEDED' || row.error_code!=null || !Number.isSafeInteger(row.created_at) ||
+        !Number.isSafeInteger(row.finished_at) || row.finished_at>now || row.finished_at<row.created_at ||
+        row.finished_at-row.created_at>expected.timeout_ms) fail('VOICE_PROOF_COMMAND_INVALID');
+    const outputs = JSON.parse(row.result_json)?.outputs;
+    if (!Array.isArray(outputs) || outputs.length!==1 || !outputs[0]?.stdout ||
+        outputs[0].ok===false || (outputs[0].exit_code??0)!==0) fail('VOICE_PROOF_OUTPUT_INVALID');
+    const record = JSON.parse(outputs[0].stdout);
+    const output = parseLocalMediaStdout(outputs[0].stdout);
+    if (record.action!=='local.media' || !output.ok || output.kind!==input.kind) fail('VOICE_PROOF_OUTPUT_INVALID');
+    pair.push({input,output,created:row.created_at,finished:row.finished_at});
+    if (pair.length===2) break;
+  }
+  const [transcript,speech] = pair;
+  if (transcript?.input.kind!=='transcribe' || speech?.input.kind!=='speech' ||
+      speech.finished>transcript.created) fail('VOICE_PROOF_PAIR_REQUIRED');
+  const {bytes,sha256,mime} = speech.output;
+  if (!(bytes instanceof Uint8Array) || bytes.length>280000 || mime!=='audio/wav' ||
+      transcript.input.sha256!==sha256 || !/^[a-f0-9]{64}$/.test(sha256) ||
+      Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),
+        b=>b.toString(16).padStart(2,'0')).join('')!==sha256) fail('VOICE_PROOF_AUDIO_MISMATCH');
+  const audio = await createProceduralAudioCapabilities()['media.audio.analyze']({bytes});
+  if (!audio.ok || !(audio.rms>0) || !(audio.duration_seconds>0)) fail('VOICE_PROOF_EMPTY_AUDIO');
+  const words = text => String(text||'').normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+  if (!words(speech.input.text) || words(speech.input.text)!==words(transcript.output.text))
+    fail('VOICE_PROOF_TRANSCRIPT_MISMATCH');
+  // The canonical media bus must also have succeeded, after the commands.
+  // Never accept a later failed call, or a success from a previous pair.
+  const events = new Set();
+  for (const [cap,start,end] of [['media.audio.synthesize',speech.finished,transcript.created],
+      ['media.audio.transcribe',transcript.finished,now]]) {
+    const audit = await env.DB.prepare(
+      "SELECT created_at,json_extract(details_json,'$.status') AS status,json_extract(details_json,'$.event_id') AS event_id" +
+      " FROM audit_logs WHERE action='capability_bus' AND json_valid(details_json)" +
+      " AND json_extract(details_json,'$.capability')=? ORDER BY created_at DESC,id DESC LIMIT 1"
+    ).bind(cap).first();
+    if (audit?.status!=='SUCCEEDED' || !Number.isSafeInteger(audit.created_at) || audit.created_at<start ||
+        audit.created_at>end || !/^[a-f0-9-]{36}$/.test(audit.event_id||'') || events.has(audit.event_id))
+      fail('VOICE_PROOF_AUDIT_REQUIRED');
+    events.add(audit.event_id);
+  }
+  return {ok:true,scope:'local-receipts',source_sha:source,matching_transcript:true};
+}
 
 // MEL-EVOL-03 is a software diagnostic. It tests the correction loop, not
 // model quality. The runner operates on a fixed, in-memory source pair. No
@@ -679,6 +753,23 @@ export function createDefaultCapabilityBus({ audit, env, repository, branch, tok
       return { ok:true, live_records:conflicts.conflicts.length + 2 };
     }
     throw Object.assign(new Error('MEMORY_LIVE_PROOF_INSUFFICIENT_DATA'), { code:'MEMORY_LIVE_PROOF_INSUFFICIENT_DATA' });
+  });
+
+  bus.discover({
+    id:'media.local-voice-roundtrip.verify',name:'Voix locale — synthèse et transcription',
+    category:'diagnostic',version:'1.0.0',provider:'core',
+    description:'Vérifie les reçus du dernier aller-retour vocal local sans lancer de commande.',
+    input_schema:{type:'object',additionalProperties:false},
+    output_schema:{type:'object',properties:{
+      ok:{type:'boolean'},scope:{type:'string'},source_sha:{type:'string'},matching_transcript:{type:'boolean'}
+    },required:['ok','scope','source_sha','matching_transcript'],additionalProperties:false},
+    risk:'LOW',permissions:[],health:'HEALTHY',enabled:true,
+  },async()=>{
+    try { return await verifyLocalVoiceReceipts(runtimeEnv); }
+    catch (error) {
+      const code=/^VOICE_PROOF_[A-Z_]+$/.test(error?.code||'')?error.code:'VOICE_PROOF_EVIDENCE_INVALID';
+      throw Object.assign(new Error(code),{code});
+    }
   });
 
   // Read existing physical receipts only: never queue a command or infer a

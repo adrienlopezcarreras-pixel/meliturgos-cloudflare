@@ -45,3 +45,74 @@ test('independent expansion survives polling and new panels start collapsed',()=
   assert.equal(fresh.querySelector('.act-waiting-passive').open,false);
   assert.equal(fresh.querySelector('.act-roadmap-passive').open,false);
 });
+
+function activityList(){
+ const doc={activeElement:null};
+ const parent={scrollTop:91};
+ function details(id,open=false){
+  const summary={focus({preventScroll}){
+   assert.equal(preventScroll,true);doc.activeElement=summary;
+  }};
+  const scroll={scrollTop:0};
+  return {open,dataset:{activityJob:id},summary,scroll,querySelector:s=>s==='summary'?summary:scroll};
+ }
+ let jobs=[],roadmap,waiting;
+ const p={
+  ownerDocument:doc,closest:()=>parent,
+  querySelector:s=>s==='.act-roadmap-passive'?roadmap:waiting,
+  querySelectorAll:s=>s.includes('act-job')?jobs:[],
+  set innerHTML(value){
+   doc.activeElement=null;parent.scrollTop=0;
+   jobs=p.next.map(id=>details(id,true));roadmap=details();waiting=details();
+  },
+  load(ids){p.next=ids;render(p,{});return {jobs,roadmap,waiting,doc,parent};},
+ };
+ return p;
+}
+test('a collapsed mission keeps its own state, scroll and keyboard focus after a reordered poll',()=>{
+ const p=activityList(),first=p.load(['first','other']);
+ first.jobs[0].open=false;
+ first.doc.activeElement=first.jobs[0].summary;
+ first.parent.scrollTop=114;first.roadmap.open=true;first.roadmap.scroll.scrollTop=246;
+ const next=p.load(['other','new','first']);
+ assert.deepEqual(next.jobs.map(d=>d.open),[true,true,false]);
+ assert.equal(next.doc.activeElement,next.jobs[2].summary);
+ assert.equal(next.parent.scrollTop,114);
+ assert.equal(next.roadmap.scroll.scrollTop,246);
+ next.doc.activeElement=next.waiting.summary;
+ const fresh=p.load(['other']);
+ assert.equal(fresh.doc.activeElement,fresh.waiting.summary);
+ fresh.doc.activeElement=fresh.jobs[0].summary;
+ const replaced=p.load(['first']);
+ assert.equal(replaced.doc.activeElement,null);assert.equal(replaced.jobs[0].open,true);
+});
+test('ambiguous IDs and independent panels never inherit another job’s disclosure or focus',()=>{
+ const p=activityList(),initial=p.load(['one','one','']);
+ for(const d of initial.jobs)d.open=false;
+ initial.doc.activeElement=initial.jobs[0].summary;
+ const fresh=p.load(['one','']);
+ assert.equal(fresh.doc.activeElement,null);assert.ok(fresh.jobs.every(d=>d.open));
+ fresh.jobs[0].open=false;fresh.doc.activeElement=fresh.jobs[0].summary;
+ const repeated=p.load(['one','one']);
+ assert.equal(repeated.doc.activeElement,null);assert.ok(repeated.jobs.every(d=>d.open));
+ assert.ok(activityList().load(['one']).jobs[0].open);
+});
+test('the mobile page anchors the focused summary when the progress text shrinks',()=>{
+ const doc={scrollingElement:{scrollTop:400}};
+ let details;
+ const mock={
+  ownerDocument:doc,scrollHeight:600,clientHeight:600,
+  querySelector:()=>null,querySelectorAll:()=>details?[details]:[],
+  contains:node=>!!node&&node===doc.activeElement,
+  set innerHTML(value){
+   const y=details?220:280;
+   const summary={getBoundingClientRect:()=>({top:y}),focus:()=>{doc.activeElement=summary;}};
+   doc.activeElement=null;
+   details={dataset:{activityJob:'job'},open:true,summary,querySelector:s=>s==='summary'?summary:null};
+  }
+ };
+ render(mock,{});doc.activeElement=details.summary;
+ render(mock,{});
+ assert.equal(doc.scrollingElement.scrollTop,340);
+ assert.equal(doc.activeElement,details.summary);
+});

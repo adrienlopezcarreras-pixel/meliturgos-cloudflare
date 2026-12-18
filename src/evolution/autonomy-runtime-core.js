@@ -5,7 +5,7 @@ import { objectiveVerificationProfile, isFounderVerificationGoal } from './objec
 import { isAcceptedRoadmapCodeJob } from '../roadmap/roadmap-code-acceptance.js';
 import { fetchObjectiveMissionTestEvidence } from './roadmap-test-evidence.js';
 import { recoverNoopReview } from './noop-review-recovery.js';
-import { computeRoadmapTruth } from '../roadmap/roadmap-truth.js';
+import { computeRoadmapTruth, REVISION_BOUND_RECERTIFICATIONS } from '../roadmap/roadmap-truth.js';
 import { withRuntimeRecertification, executeRuntimeRecertification, readPlannedEvolutionTruth, isCurrentRuntimeRecertificationJob } from '../roadmap/runtime-recertification.js';
 import { rememberCouncilRejectedPackage } from './council-rejected-package.js';
 import {beginAutomaticRepair} from './autonomy-repair.js';
@@ -20,7 +20,7 @@ import { currentRoadmap, AutonomySupervisor, providerRetryContext, listAutonomyS
 import { boundedCouncilDeferral, activeAutonomyMission, singleFlightAutonomyMission } from './provider-exhaustion-rotation.js';
 import { prepareDevelopmentRequest, prepareLocalDevelopmentRequest } from './development-preflight.js';
 import { isMax2LocalMission } from './max2-local-only-policy.js';
-import { inspectMax2PreTeacherAdmission, isMax2LocalTeacherRequest, isRetirableMax1TeacherReview, isRetirableMax2FailedPlanning } from './max2-preteacher-admission.js';
+import { inspectMax2PreTeacherAdmission, isMax2LocalTeacherRequest, isRetirableMax1TeacherReview, max2RetirementPurpose } from './max2-preteacher-admission.js';
 import {hasUsableMax2TeacherInspection,localTeacherEnabled,runMax2LocalTeacherReview,retireStaleMax2LocalTeacherApproval} from './max2-local-teacher-review.js';
 import { createGitHubCodeReader } from '../capabilities/github-code-capabilities.js';
 import { createTeacherReviewRequest } from '../teachers/teacher-request.js';
@@ -863,7 +863,7 @@ async function prepareMax2TeacherFromScheduler({env,job,runtimeLeaseOwner,signal
     releaseAuthorized:false,cloudFallbackAllowed:false});
   if(job?.status==='TEACHER_APPROVED'&&localTeacherEnabled(env)){
     const canonical=new D1DevJobRepository(env?.DB);
-    const admission=await inspectMax2PreTeacherAdmission({env,repository:canonical,job,runtimeLeaseOwner,signal,purpose:isRetirableMax2FailedPlanning(job)?'retire-failed-planning':'retire-local-approval'});
+    const admission=await inspectMax2PreTeacherAdmission({env,repository:canonical,job,runtimeLeaseOwner,signal,purpose:max2RetirementPurpose(job)});
     if(admission.allowed){
       const repository=canonical.scopeAutonomyRuntimeWrites({owner:runtimeLeaseOwner,controlVersion:admission.ownerControlVersion,signal});
       const retired=await retireStaleMax2LocalTeacherApproval({env,job,repository,runtimeLeaseOwner,signal});
@@ -1055,7 +1055,7 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
   // before reporting the next objective, including on the local-only path.
   const stateAfterVerification = async verification => {
     const id = verification.job?.optional_context?.roadmap_id;
-    if (verification.status !== 'VERIFIED' || id !== 'MEL-EVOL-03')
+    if (verification.status !== 'VERIFIED' || !REVISION_BOUND_RECERTIFICATIONS.includes(id))
       return { verification, after: await supervisor.state() };
     const refreshed = await readPlannedEvolutionTruth(env, [{ id, mode: 'VERIFY_RUNTIME' }]).catch(() => null);
     const after = await supervisor.state({ runtimeTruth: refreshed });
