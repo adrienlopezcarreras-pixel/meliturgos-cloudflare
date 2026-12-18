@@ -219,7 +219,7 @@ async function fixture(fn,{badPlan=null,planningFixture=false,stop=false,head=ca
   }
   const metadata={engine_heartbeat_at:at,engine_version:'1.5.46',max2_observed_cpu_guard_contract:'v2',
    remote_access_enabled:true,local_only_ollama_contract:'v1',local_only_model_digest_contract:'v1',
-   ...(planningFixture?{max2_structured_plan_contract:'v1'}:{}),
+   ...(planningFixture&&badPlan!=='TEXT'?{max2_structured_plan_contract:'v1'}:{}),
    local_compute_enabled:true,local_compute_profile:'light',local_compute_gpu_enabled:false,
    local_compute_telemetry:{observed_at:at,cpu_percent:35,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:false,active_jobs:0}};
   await db.prepare('INSERT INTO computer_devices(id,token_hash,name,platform,capabilities,allowed_apps,halted,created_at,last_seen_at,metadata) VALUES(?,?,?,?,?,?,?,?,?,?)')
@@ -233,8 +233,8 @@ async function fixture(fn,{badPlan=null,planningFixture=false,stop=false,head=ca
     dispatches++;const plan=JSON.parse(row.plan_json);
     // The incident journey stops at the durable code request. Simulate
     // two local planners only after their native SQL claims can succeed.
-    if(planningFixture&&dispatches>1){
-     assert.ok(dispatches<=3);
+    if(planningFixture&&[2,3,6,7].includes(dispatches)){
+     assert.ok(dispatches<=3||badPlan==='MIGRATE');
      const payload=plan.steps[0].payload;
      const approved=await canonical.get(receiptJobId);
      const ranges=approved.result_json.teacher_bridge.request.spec.local_focus.ranges;
@@ -244,10 +244,17 @@ async function fixture(fn,{badPlan=null,planningFixture=false,stop=false,head=ca
       .bind(row.id,row.device_id,...fence.bindings).first();
      assert.equal(claim?.id,row.id);
      assert.equal(payload.local_only,true);
-     assert.equal(payload.schema_mode,'implement-v1');
+     const textPlan=badPlan==='TEXT'||dispatches>=6;
+     assert.equal(payload.schema_mode,textPlan?undefined:'implement-v1');
      assert.match(payload.messages[0].content,/DECISION=IMPLEMENT/);
-     assert.ok(payload.messages[1].content.includes('FICHIERS: '+ranges[0].path));
-     const text=JSON.stringify({DECISION:'IMPLEMENT',FICHIERS:badPlan==='PATH'||badPlan==='FIRST'&&dispatches===2?ranges[1].path:ranges[0].path,CHANGEMENTS:'Detect stale receipts',
+     if(textPlan){
+      const template=JSON.parse(payload.messages[1].content.split('\n').at(-1));
+      assert.equal(template.FICHIERS,ranges[0].path);
+      assert.equal(template.DECISION,'IMPLEMENT');
+      assert.equal(template.LIVE_CHECKS,'');
+      assert.equal(Object.keys(template).length,9);
+     }else assert.ok(payload.messages[1].content.includes('FICHIERS: '+ranges[0].path));
+     const text=JSON.stringify({DECISION:'IMPLEMENT',FICHIERS:badPlan==='PATH'||['MIGRATE','TAMPER'].includes(badPlan)&&dispatches<=3||badPlan==='FIRST'&&dispatches===2?ranges[1].path:ranges[0].path,CHANGEMENTS:'Detect stale receipts',
       REUTILISATION:'Reuse admission checks',TESTS:'Verify stale receipts',RISQUES:'Stale plan',
       ROLLBACK:'Revert change',CRITERES_DE_FIN:'Regression passes',LIVE_CHECKS:''});
      const result={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',
@@ -1221,7 +1228,9 @@ for(const [planningVersion,variant] of [[5,'ok'],[7,'ok'],[7,'missingMode']])
 for(const [rotate,code,badPlan] of [
  [true,'MAX2_LOCAL_TERMINAL_FAILURE'],[true,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED'],
  [false,'MAX2_LOCAL_TERMINAL_FAILURE'],[false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED'],
- [false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','PATH'],[false,'MAX2_LOCAL_TERMINAL_FAILURE','FIRST']])
+ [false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','PATH'],[false,'MAX2_LOCAL_TERMINAL_FAILURE','FIRST'],
+ [false,'MAX2_LOCAL_TERMINAL_FAILURE','TEXT'],[false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','TEXT'],
+ [false,'MAX2_LOCAL_TERMINAL_FAILURE','MIGRATE'],[false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','TAMPER']])
 test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its slot through a release ':'and prepares local code ')+code+(badPlan?' '+badPlan:''),()=>fixture(async f=>{
  const {admitCoreRepair,verifiedCoreRepair}=await import('../../src/evolution/core-repair.js');
  const {recordAutonomyProgressWatchdog}=await import('../../src/evolution/autonomy-progress-watchdog.js');
@@ -1308,7 +1317,8 @@ test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its 
  }
  const {incidentPlanningScope}=await import('../../src/evolution/core-repair.js');
  const {max2PlanningSchemaMode,isBoundedIncidentPlan}=await import('../../src/evolution/max2-local-plan-json.js');
- assert.equal(max2PlanningSchemaMode(approved,6),'implement-v1');
+ assert.equal(max2PlanningSchemaMode(approved,6),badPlan==='TEXT'?undefined:'implement-v1');
+ assert.equal(approved.result_json.teacher_bridge.request.spec.local_incident_plan,badPlan==='TEXT'?'bounded-text-v1':'implement-v1');
  const old=structuredClone(approved);
  delete old.result_json.teacher_bridge.request.spec.local_incident_plan;
  assert.equal(max2PlanningSchemaMode(old,6),undefined);
@@ -1341,6 +1351,69 @@ test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its 
  assert.ok(updated.result_json.work_dag.nodes.every(n=>n.payload.modelDigest&&n.payload.deviceId));
  assert.equal(f.dispatches(),1);
  assert.equal((await tick()).max2.kind,'MAX2_DAG_STEP_PERSISTED');
+ if(['MIGRATE','TAMPER'].includes(badPlan)){
+  const read=()=>f.canonical.get(link.job_id);
+  const cycle=()=>runAutonomyRuntimeTick(env,{repository:f.canonical,epochMs:0,runtimeLeaseOwner:f.lease,fetchImpl,
+   roadmap:[{id:'GEN2-17',status:'PLANNED',title:'Another',priority:'P0'}]});
+  const expect=async kind=>{
+   const out=await cycle();
+   assert.equal(out.max2?.kind,kind,JSON.stringify(out.max2||out.progress));
+  };
+  const rotateGrant=async(n)=>{
+   const now=Date.now(),head=String(n).repeat(40);
+   const release={...control,reason:'owner-candidate-package-'+(18+n),updated_at:now,owner_control_version:now,launch_approved_sha:head,
+    max2_candidate_authorization:{...control.max2_candidate_authorization,run:18+n,workerSha:head,ownerControlVersion:now}};
+   release.max2_one_click_intent=makeMax2OneClickIntent(f.policy,release,now);
+   await db.prepare("UPDATE dev_bridge_state SET last_seen=?,metadata_json=? WHERE bridge_id='mel-autonomy-control'")
+    .bind(now,JSON.stringify(release)).run();
+   Object.assign(env,{MEL_DEPLOYED_GIT_SHA:head,MEL_CANONICAL_CANDIDATE_SHA:head});
+   opts.workerSha=head;
+   return now;
+  };
+  assert.equal((await tick()).max2.code,'MAX2_INCIDENT_PLAN_PATH');
+  const pair=(await read()).result_json.max2_local_journal;
+  assert.equal(pair.length,2);
+  await rotateGrant(7);
+  await expect('LOCAL_TEACHER_STALE_ARCHIVED');
+  await expect('TEACHER_REQUEST_QUEUED');
+  await expect('LOCAL_TEACHER_REVIEW_RECORDED');
+  await expect('MAX2_DAG_PREPARED');
+  await db.prepare("UPDATE computer_devices SET metadata=json_remove(metadata,'$.max2_structured_plan_contract') WHERE id='pc-1'").run();
+  const blocked=await cycle();
+  assert.equal(blocked.max2?.code,'MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE',JSON.stringify(blocked.max2));
+  const held=await read();
+  assert.deepEqual(held.result_json.max2_local_journal,[]);
+  assert.equal(held.result_json.work_dag.nodes[0].status,'RUNNING');
+  assert.equal(f.dispatches(),4);
+  const version=await rotateGrant(8);
+  if(badPlan==='TAMPER'){
+   await db.prepare("UPDATE computer_commands SET result_json='{}' WHERE id=?").bind(pair[0].commandId).run();
+   const repo=f.canonical.scopeAutonomyRuntimeWrites({owner:f.lease,controlVersion:version});
+   assert.equal(await retireStaleMax2LocalTeacherApproval({env,job:held,repository:repo,runtimeLeaseOwner:f.lease}),null);
+   assert.deepEqual(await read(),held);
+   assert.equal(f.dispatches(),4);
+   return;
+  }
+  await expect('LOCAL_TEACHER_STALE_ARCHIVED');
+  const archived=await read();
+  assert.equal(archived.status,'PLANNING');
+  const history=archived.result_json.max2_local_planning_archive;
+  assert.equal(history.length,2);
+  assert.deepEqual(history[0].localJournal,pair);
+  assert.deepEqual(history[1].workDag,held.result_json.work_dag);
+  assert.equal(history[1].schema,'mel.max2.unsubmitted-planning-archive/v1');
+  assert.deepEqual(archived.result_json.max2_local_teacher_receipts,held.result_json.max2_local_teacher_receipts);
+  await expect('TEACHER_REQUEST_QUEUED');
+  assert.equal((await read()).result_json.teacher_bridge.request.spec.local_incident_plan,'bounded-text-v1');
+  await expect('LOCAL_TEACHER_REVIEW_RECORDED');
+  await expect('MAX2_DAG_PREPARED');
+  await expect('MAX2_DAG_STEP_PERSISTED');
+  assert.equal((await cycle()).max2?.code,'MAX2_PREPARED_BRIDGE_PACKAGE_REQUIRED');
+  await expect('MAX2_IMPLEMENTATION_PREPARED');
+  assert.equal(f.dispatches(),7);
+  assert.deepEqual((await read()).result_json.max2_local_planning_archive,history);
+  return;
+ }
  if(badPlan==='PATH'){
   const {max2Decision}=await import('../../src/evolution/max2-coordination.js');
   for(let cycle=0;cycle<3;cycle++){
@@ -1578,3 +1651,25 @@ test('terminal observation honors a concurrent slot replacement, fresh owner sta
  assert.equal(slot.status,'PREPARED');assert.notEqual(slot.receipt.command_id,snapshot.receipt.command_id);
  assert.equal(job.status,'TEACHER_APPROVED');assert.equal(f.dispatches(),1);
 },proofSetup));
+
+test('only a live paired local device can select text before Teacher',()=>fixture(async f=>{
+ const {localPlanTransport}=await import('../../src/evolution/max2-local-plan-json.js');
+ const {env,db}=f;
+ const {metadata}=await db.prepare("SELECT metadata FROM computer_devices WHERE id='pc-1'").first();
+ const meta=JSON.parse(metadata),now=meta.engine_heartbeat_at;
+ assert.equal(await localPlanTransport(env,now),'bounded-text-v1');
+ assert.equal(await localPlanTransport(env,now+35000),'implement-v1');
+ assert.equal(await localPlanTransport(env,now-1),'implement-v1');
+ assert.equal(await localPlanTransport({DB:db},now),'implement-v1');
+ for(const patch of [{max2_structured_plan_contract:'v1'},{max2_structured_plan_contract:'unknown'},
+   {remote_access_enabled:false},{engine_heartbeat_at:now-35000},{local_only_model_digest_contract:null},
+   {max2_observed_cpu_guard_contract:null},{local_only_ollama_contract:null}]){
+  await db.prepare("UPDATE computer_devices SET metadata=? WHERE id='pc-1'").bind(JSON.stringify({...meta,...patch})).run();
+  assert.equal(await localPlanTransport(env,now),'implement-v1');
+ }
+ await db.prepare("UPDATE computer_devices SET metadata=?,halted=1 WHERE id='pc-1'").bind(metadata).run();
+ assert.equal(await localPlanTransport(env,now),'implement-v1');
+ await db.prepare("UPDATE computer_devices SET halted=0,metadata='{}' WHERE id='pc-1'").run();
+ assert.equal(await localPlanTransport(env,now),'implement-v1');
+ assert.equal(f.dispatches(),0);
+}));

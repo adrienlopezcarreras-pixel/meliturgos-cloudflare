@@ -416,7 +416,7 @@ test('schema mode binds operation identity and rejects tampering',()=>fixture(as
 test('structured planning refuses older engine before dispatch',()=>fixture(async({args,run,dispatches})=>{
  const scoped={...inputs,schema_mode:'implement-v1'};
  const operation=await createMax2LocalOperation({...args,inputs:scoped});
- assert.equal((await run({operation,inputs:scoped})).code,'MAX2_LOCAL_COMPUTE_WAIT');
+ assert.equal((await run({operation,inputs:scoped})).code,'MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE');
  assert.equal(dispatches(),0);
 }));
 test('stored partial MAX2 results are not candidate proof and do not dispatch again',()=>fixture(async({run,db,dispatches})=>{

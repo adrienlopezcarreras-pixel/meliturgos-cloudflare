@@ -801,6 +801,10 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
   if (productionLocalOnly && !hasUsableMax2TeacherInspection(inspection,repoName,inspection.candidate_sha)) {
     throw Object.assign(new Error('MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'),{code:'MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'});
   }
+  const incidentPlan=productionLocalOnly&&localFocus&&current.optional_context?.source==='error-ledger'&&
+    !current.result_json?.verify_existing_rejection?.repair_required&&!current.result_json?.max2_repair_revision;
+  const proofPlan=productionLocalOnly&&!localFocus&&isMax2ProofPlan(current);
+  const transport=incidentPlan||proofPlan?await (await import('./max2-local-plan-json.js')).localPlanTransport(env):null;
   const request = createTeacherReviewRequest({
     goal: current.goal,
     council: preflight.council,
@@ -817,12 +821,11 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
         feedback: priorReview.feedback || '',
       } : null,
       ...(productionLocalOnly ? {execution_policy:'LOCAL_ONLY',code_generation_allowed:false,local_teacher_prompt_version:2,
-       local_planning_prompt_version:!localFocus&&isMax2ProofPlan(current)?7:
+       local_planning_prompt_version:proofPlan?7:
         localFocus&&!current.result_json?.verify_existing_rejection?.repair_required&&!current.result_json?.max2_repair_revision?6:5} : {}),
       ...(localFocus ? {local_focus:localFocus,local_coder_prompt_version:2} : {}),
-      ...(productionLocalOnly&&localFocus&&current.optional_context?.source==='error-ledger'&&
-        !current.result_json?.verify_existing_rejection?.repair_required&&!current.result_json?.max2_repair_revision?
-        {local_incident_plan:'implement-v1'}:{}),
+      ...(incidentPlan?{local_incident_plan:transport}:{}),
+      ...(proofPlan&&transport==='bounded-text-v1'?{local_proof_transport:transport}:{}),
       ...(localFocus&&feedback ? {local_coder_feedback:feedback} : {}),
       next: productionLocalOnly ? 'Review only; implementation requires a separate exact owner cutover.' : 'ChatGPT Teacher reviews repository evidence and may implement the smallest tested candidate change.',
     },

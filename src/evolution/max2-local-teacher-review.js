@@ -4,7 +4,7 @@ import { isMax2LocalOutputComplete } from './max2-local-only-contract.js';
 import {planCommandConflictSql} from './max2-plan-command-history.js';
 import {readAutonomyControl} from './autonomy-control.js';
 import {readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
-import {hasResumedMax2TeacherSlot,inspectMax2PreTeacherAdmission,isMax2LocalTeacherRequest,isRetirableMax2LocalApproval,isRetirableMax2FailedPlanning,max2RetirementPurpose} from './max2-preteacher-admission.js';
+import {hasRetainedIncidentSlot,hasResumedMax2TeacherSlot,inspectMax2PreTeacherAdmission,isMax2LocalTeacherRequest,isRetirableMax2LocalApproval,isRetirableMax2FailedPlanning,max2RetirementPurpose} from './max2-preteacher-admission.js';
 import {readMax2LocalReadiness,MAX2_LOCAL_INFERENCE_TIMEOUT_MS} from './max2-local-only-policy.js';
 import {SINGLE_FLIGHT_AUTONOMY_JOB_SQL} from './provider-exhaustion-rotation.js';
 import {createGitHubCodeReader} from '../capabilities/github-code-capabilities.js';
@@ -167,6 +167,9 @@ export function buildLocalTeacherMessages(job){
     typeof r.objective!=='string'||!r.objective.trim())return null;
  let files=usableTeacherPaths(i,r.candidate.repository,r.target_sha);
  if(!files.length)return null;
+ if(r.spec.local_proof_transport!==undefined&&(r.spec.local_proof_transport!=='bounded-text-v1'||
+    r.spec.local_planning_prompt_version!==7||r.spec.local_focus!==undefined||r.spec.local_coder_prompt_version!==undefined||
+    job.optional_context?.proof_recipe_only!==true||r.spec.roadmap_id!==job.optional_context.roadmap_id))return null;
  if(r.spec.local_incident_plan!==undefined&&!isBoundedIncidentPlan(job))return null;
  const feedback=r.spec.local_coder_feedback;
  if(feedback!==undefined&&(!isCoderFeedback(feedback)||r.spec.local_coder_prompt_version!==2))return null;
@@ -194,7 +197,7 @@ export function buildLocalTeacherMessages(job){
  // characters while its entire objective still fits this existing bound.
  // Only compact optional inspected paths; preserve the full objective, exact
  // candidate SHA and prior review. Never silently trim the goal.
- const encodeEvidence=paths=>JSON.stringify({objective:r.objective,sha:r.target_sha,inspectedFiles:paths,...(reviewed?{reviewedRanges:reviewed}:{}),...(r.spec.local_incident_plan?{incidentPlan:r.spec.local_incident_plan}:{}),...(feedback?{previousCoderIssue:feedback}:{}),...(previous?{previousReview:previous}:{})});
+ const encodeEvidence=paths=>JSON.stringify({objective:r.objective,sha:r.target_sha,inspectedFiles:paths,...(reviewed?{reviewedRanges:reviewed}:{}),...(r.spec.local_proof_transport?{proofTransport:r.spec.local_proof_transport}:{}),...(r.spec.local_incident_plan?{incidentPlan:r.spec.local_incident_plan}:{}),...(feedback?{previousCoderIssue:feedback}:{}),...(previous?{previousReview:previous}:{})});
  let evidence=encodeEvidence(files.slice(0,6));
  if(evidence.length>2000){
   if(reviewed)return null;
@@ -408,7 +411,12 @@ async function verifyPriorPlanning({env,job,policy,old}){
  const a=prior[0],auth=a?.workDag?.max2_authority;
  const failed=a?.schema==='mel.max2.failed-planning-archive/v1';
  const unsubmitted=a?.schema==='mel.max2.unsubmitted-planning-archive/v1';
- if(!hasResumedMax2TeacherSlot(job)||(!failed&&!unsubmitted&&a?.schema!=='mel.max2.completed-planning-archive/v1')||
+ if(!hasResumedMax2TeacherSlot(job)){
+  if(!hasRetainedIncidentSlot(job)||max2RetirementPurpose(job)!=='retire-unsubmitted-planning')return false;
+  const {verifiedCoreRepair,verifiedIncidentContract}=await import('./core-repair.js');
+  if(!await verifiedCoreRepair(env.DB,job)||!await verifiedIncidentContract(env.DB,job))return false;
+ }
+ if((!failed&&!unsubmitted&&a?.schema!=='mel.max2.completed-planning-archive/v1')||
     a.jobId!==job.id||!Number.isSafeInteger(a.sourceRevision)||a.sourceRevision<=0||a.sourceRevision>=job.updated_at||
     !auth||auth.ownerControlVersion>=old.ownerControlVersion||auth.workerSha===old.workerSha||
     auth.teacherRequestId===j.teacher_bridge.request.request_id)return false;

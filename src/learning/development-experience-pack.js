@@ -2226,6 +2226,28 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792838400000
   },
   {
+    "id": "codex-max2-incident-transport-20261218",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Planifier sur le poste local désigné avant la revue de Teacher.",
+    "input": "Une demande structurée reste bloquée sans commande lorsque le poste ne déclare pas cette capacité.",
+    "before": "Attendre les ressources du poste à chaque cycle.",
+    "after": "Figer le format annoncé avant Teacher et exiger le même JSON au retour. Revalider un démarrage sans commande après rotation et conserver les preuves.",
+    "rationale": "Une version installée ne démontre pas une capacité. Un nœud démarré ne démontre pas un envoi.",
+    "tests": [
+      "node --test tests/gen2/max2-local-teacher-review.test.mjs tests/max2-local-plan-json.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "core",
+      "local-only",
+      "planning"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797613893981
+  },
+  {
     "id": "codex-max2-incident-plan-quality-20261218",
     "source": "codex",
     "domain": "autonomous-development",

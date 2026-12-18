@@ -163,3 +163,20 @@ test('proof plan requires one exact inspected path and the full bounded response
   {FICHIERS:'src/other.js'},{LIVE_CHECKS:'none'},{ROLLBACK:'...'}])
   assert.throws(()=>localPlanText(JSON.stringify({...ok,...bad}),7,files),/IMPLEMENTATION_QUALITY_CONTRACT_MISSING/);
 });
+
+test('text proof plan keeps the V7 contract and rejects an unfilled template or a new mode',()=>{
+ const {job,bridge,code}=proofJob();
+ job.result_json.teacher_bridge=bridge;
+ bridge.request.spec.local_proof_transport='bounded-text-v1';
+ const messages=createMax2LocalPlanningMessages(job,bridge,code);
+ assert.equal(max2PlanningSchemaMode(job,7),undefined);
+ const raw=messages[1].content.split('\n').at(-1);
+ assert.equal(JSON.parse(raw).FICHIERS,code.files[0].path);
+ assert.ok(messages[1].content.includes(job.goal));
+ assert.ok(messages[1].content.includes(bridge.review.feedback));
+ assert.ok(messages.reduce((n,m)=>n+Buffer.byteLength(m.content),0)<=2400);
+ assert.throws(()=>decode(raw,7,code.files));
+ assert.throws(()=>decode(JSON.stringify({...plan,FICHIERS:code.files[0].path,TESTS:'T'.repeat(49)}),7,code.files));
+ bridge.request.spec.local_proof_transport='other';
+ assert.throws(()=>createMax2LocalPlanningMessages(job,bridge,code),{code:'MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID'});
+});
