@@ -1,3 +1,5 @@
+import {readCoreSupervision} from '../diagnostics/core-supervision.js';
+import {coreMessages} from './max2-coordination.js';
 import { activeAutonomyMission } from './provider-exhaustion-rotation.js';
 import { readMaintenanceFence } from '../maintenance/maintenance-gate.js';
 import { createSystemBackupService } from '../backup/system-backup-runtime.js';
@@ -119,7 +121,8 @@ function readRuntimeConfiguration(env, control) {
 export async function getAutonomyState(env, { repository = null, autonomyControlState = null, roadmap = null } = {}) {
   const repo = repository || new D1DevJobRepository(env.DB);
   const supervisor = new AutonomySupervisor({ repository: repo, ...(roadmap ? { roadmap } : {}) });
-  const [state, readiness, control, progressWatchdog] = await Promise.all([
+  const [supervision, state, readiness, control, progressWatchdog] = await Promise.all([
+    readCoreSupervision(env.DB),
     supervisor.state(),
     getAutonomyReadiness({ repository: repo }),
     getAutonomyControl(env.DB, { memoryState: autonomyControlState }),
@@ -151,6 +154,8 @@ export async function getAutonomyState(env, { repository = null, autonomyControl
       next_action: readiness.next_action,
     },
     progress_watchdog: progressWatchdog,
+    supervision,
+    core_messages: coreMessages({control,watchdog:progressWatchdog,active:slot,jobs:autonomyJobs,supervision}),
     counts: {
       total_autonomy_jobs: autonomyJobs.length,
       owner_requested: autonomyJobs.filter(job => job?.requested_by === 'owner-chat').length,

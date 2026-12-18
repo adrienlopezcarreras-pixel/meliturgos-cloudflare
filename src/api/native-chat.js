@@ -31,7 +31,7 @@ import { isMelWorkKickoff, startMelWorkKickoff } from '../work/mel-work-kickoff.
 import { isSubstantialMelTask, requiresOperationalMelWork, findMelWorkReference, launchSubstantialMelTask, getSubstantialMelStatus } from '../work/mel-general-kickoff.js';
 import { isMelWorkReadinessQuestion, suppliedProgrammingExample } from './chat-routing-context.js';
 export { isMelWorkReadinessQuestion };
-import { isMaxModeMention } from '../evolution/chat-intent.js';
+import { isMaxModeMention, directMelSupervisionRead } from '../evolution/chat-intent.js';
 import { enqueueOwnerDevelopmentRequest } from '../evolution/owner-development-queue.js';
 import { formatVerifiedSelfStateResponse, formatVerifiedCapabilityAuditResponse, formatCommunicationAuditResponse, formatVerifiedAutonomyActivityResponse, formatVerifiedDevBridgeStatusResponse, formatVerifiedAutonomyRuntimeResponse, MAX_MODE_EXPLANATION } from './response-grounding.js';
 import { buildResponseQualityInstruction, extractSubRequests, formatIntegerAnswer, requestedIntegerResult, finalizeEvidenceAlignedResponse, inferResponseMode, latestUserCorrection } from './response-quality.js';
@@ -2183,15 +2183,26 @@ export async function handleNativeChat(request, env, options = {}) {
     }
   } else if (capability?.id === 'autonomy.tick' && !releaseSmoke) {
     const tickContext = nativeCapabilityContext(env, request, options);
-    if (typeof tickContext.waitUntil === 'function') {
-      tickContext.waitUntil(runtime.bus.execute('autonomy.tick', capability.input || {}, tickContext)
-        .catch(error => console.error('[MEL autonomy] chat tick detached', String(error?.code || error?.message || 'UNKNOWN'))));
+    if (typeof tickContext.waitUntil !== 'function') {
+      toolResults.push({capability:'autonomy.tick', status:'FAILED', error:'AUTONOMY_BACKGROUND_UNAVAILABLE'});
+    } else if (!env.DB) {
+      toolResults.push({capability:'autonomy.tick', status:'FAILED', error:'DB_BINDING_MISSING'});
+    } else {
+      // Register before invoking the capability. A rejected waitUntil must
+      // not leave an untracked command running behind a negative answer.
+      let accept;
+      const admitted = new Promise(resolve => { accept = resolve; });
+      try {
+        tickContext.waitUntil(admitted.then(ok => ok ? runtime.bus.execute('autonomy.tick', capability.input || {}, tickContext) : null)
+          .catch(error => console.error('[MEL autonomy] chat tick detached', String(error?.code || 'UNKNOWN'))));
+        accept(true);
+        toolResults.push({capability:'autonomy.tick', status:'QUEUED',
+          result:{ok:true,status:'QUEUED',advanced:false,detached:true,engine:'waitUntil'}});
+      } catch {
+        accept(false);
+        toolResults.push({capability:'autonomy.tick', status:'FAILED', error:'AUTONOMY_BACKGROUND_UNAVAILABLE'});
+      }
     }
-    toolResults.push({
-      capability: 'autonomy.tick',
-      status: 'QUEUED',
-      result: { ok: true, status: 'QUEUED', advanced: false, detached: true, engine: typeof tickContext.waitUntil === 'function' ? 'waitUntil' : 'scheduled' },
-    });
     capabilitiesUsed.push('autonomy.tick');
   } else if (capability?.id) {
     try {
@@ -2379,6 +2390,7 @@ export async function handleNativeChat(request, env, options = {}) {
   // question in the turn. Keep commands and simple status queries deterministic.
   const explanatoryAutonomyRead = autonomyRuntimeObservedRow?.capability === 'autonomy.status'
     && autonomyRuntimeObservedRow.status === 'SUCCEEDED'
+    && !directMelSupervisionRead(text)
     && classifyTask(activeTaskText) !== 'conversation';
   const respondWithAutonomyEvidence = async ({ analysisUnavailable = false } = {}) => {
     const queued = autonomyRuntimeObservedRow.status === 'QUEUED';
@@ -2398,12 +2410,14 @@ export async function handleNativeChat(request, env, options = {}) {
           },
         };
     let responseText = queued
-      ? 'Le cycle d’autonomie est pris en charge par le moteur persistant. Cette conversation n’attend pas sa fin. Le résultat sera visible dans l’activité réelle, pas dans ce message.'
+      ? 'J’ai transmis la demande au moteur persistant pour un cycle. Son exécution reste à vérifier dans Activité.'
       : capabilitySucceeded
       ? formatVerifiedAutonomyRuntimeResponse(runtimeResult, {
           operation: autonomyRuntimeObservedRow.capability === 'autonomy.status' ? 'status' : 'tick',
           explainMax: isMaxModeMention(text),
         })
+      : autonomyRuntimeObservedRow.error === 'AUTONOMY_BACKGROUND_UNAVAILABLE'
+      ? 'Je n’ai lancé aucun cycle. L’exécution en arrière-plan est indisponible pour cette demande.'
       : (autonomyRuntimeObservedRow.capability === 'autonomy.status'
         ? 'Je n’ai pas pu lire l’état d’autonomie : '
         : 'Le cycle d’autonomie n’a pas pu s’exécuter : ')

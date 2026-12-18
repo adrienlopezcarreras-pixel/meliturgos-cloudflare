@@ -119,6 +119,9 @@ ${CHAT_RICH_RENDERER_CSS}
 #chatForm #chatSend{background:linear-gradient(135deg,#2563eb,#1d4ed8);font-weight:700}
 #chatForm :focus-visible,#nav :focus-visible{outline:2px solid #93c5fd;outline-offset:2px}
 #chatForm [hidden]{display:none!important}
+.core-notice{border-left:3px solid #75d2ef;line-height:1.5;white-space:normal;overflow-wrap:anywhere}
+.core-notice strong{display:block;color:#a9e4fa;font-size:.92em;margin-bottom:4px}
+.core-notice button{margin:8px 8px 0 0;padding:7px 10px;min-height:36px}
 #chatlog,.objective-content,.mel-code-live-events{overflow-wrap:anywhere}
 #chatForm,#chatlog,#chatStatus,#chatSend{scroll-margin-bottom:calc(118px + env(safe-area-inset-bottom))}
 #chatCapabilityHelp{margin-top:8px;min-width:0;overflow-wrap:anywhere}
@@ -1444,6 +1447,8 @@ function max2ProgressWait(state,control,runtime,watchdog,now=Date.now()){
         return 'Le reçu Teacher ne correspond pas au mandat actuel. Une vérification ou une nouvelle inspection est nécessaire.';
       case 'MAX2_PLANNING_QUALITY_NOT_PROVEN':
         return 'Aucun plan local ne satisfait les critères de la mission. Les réponses sont conservées pour vérification.';
+      case 'TEACHER_APPROVAL_CANDIDATE_SHA_STALE':
+        return 'La version du code a changé. Le plan doit être réexaminé par Teacher.';
       case 'MAX2_LOCAL_TERMINAL_FAILURE':
         return 'La commande locale a échoué. Son reçu est conservé pour éviter un double envoi.';
     }
@@ -1569,6 +1574,54 @@ function max2LocalAdmissionText(admission){
     :known(reasons,admission.reason)||'motif non classifié';
   return 'Admission locale en attente : '+detail+' · aucun repli distant.';
 }
+// The authenticated state poll also delivers owner notices. They are not
+// prompts, model turns, development requests or commands in the chat queue.
+const coreReadKey='mel.core.read.v1';
+const coreRead=new Set();
+function showCoreMessages(messages){
+  const log=qs('#chatlog');
+  if(!log||!Array.isArray(messages)||document.hidden||chatActiveController)return;
+  try{
+    const saved=JSON.parse(localStorage.getItem(coreReadKey)||'[]');
+    if(Array.isArray(saved))for(const key of saved.slice(-48))coreRead.add(key);
+  }catch{}
+  const visible=Array.from(log.querySelectorAll('[data-core-key]'));
+  const follow=log.scrollHeight-log.scrollTop-log.clientHeight<54;
+  for(const node of visible){
+    if(coreRead.has(node.dataset.coreKey)||!messages.some(m=>m?.key===node.dataset.coreKey))node.remove();
+  }
+  for(const item of messages.slice(0,6)){
+    if(!item?.key||!item.text||typeof item.key!=='string'||!Number.isSafeInteger(item.at)||item.at<=0||
+      item.at>Date.now()+60000||coreRead.has(item.key)||visible.some(node=>node.dataset.coreKey===item.key))continue;
+    const card=document.createElement('div');
+    card.className='msg mel core-notice';
+    card.dataset.coreKey=item.key;
+    card.setAttribute('role','status');
+    const header=document.createElement('strong');
+    header.textContent='MEL · '+String(item.title).slice(0,96)+' · '+new Date(item.at).toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'});
+    const body=document.createElement('div');
+    body.textContent=String(item.text).slice(0,540);
+    const open=document.createElement('button');
+    open.type='button';open.textContent='Voir l’activité';
+    open.onclick=()=>{
+      const desktop=qs('#melFullActivity');
+      const button=desktop?.getClientRects().length?desktop:qs('#mobileActivityAutonomy');
+      const panel=button===desktop?desktopPanel:qs('#mobileActivityPanel');
+      if(button!==desktop)show('overview');
+      if(!panel||panel.hidden)button?.click();
+      if(panel)requestAnimationFrame(()=>panel.scrollIntoView({block:'nearest'}));
+    };
+    const read=document.createElement('button');
+    read.type='button';read.textContent='Marquer comme lu';
+    read.onclick=()=>{
+      coreRead.add(item.key);
+      try{localStorage.setItem(coreReadKey,JSON.stringify(Array.from(coreRead).slice(-48)))}catch{}
+      card.remove();
+    };
+    card.append(header,body,open,read);log.appendChild(card);
+  }
+  if(follow)log.scrollTop=log.scrollHeight;
+}
 let autonomyRefreshFlight=null;
 let autonomyReadGeneration=0;
 async function reloadAutonomyAfterAction(){
@@ -1585,11 +1638,13 @@ async function loadAutonomy(){
   autonomyRefreshFlight=(async()=>{
   try{
     const d=await jfetch('/api/gen2/autonomy/state');
+    if(!current())return null;
+    showCoreMessages(d?.core_messages);
     const waiting=renderAutonomy(d);
     const wd=d?.progress_watchdog||{};
     const blockers=Array.isArray(d?.readiness?.blockers)?d.readiness.blockers:[];
     qs('#autonomyNote').textContent=d?.control?.paused===true?'Autonomie en pause.':waiting||(
-      wd?.tripped===true
+      wd?.status==='BLOCKED'?'MAX2 bloqué. Voir le diagnostic dans Activité.':wd?.tripped===true
       ?'MAX bloqué : '+String(wd.last_block_reason||'aucun progrès mesurable')+'. Aucun succès ne doit être accepté dans cet état.'
       :d?.control?.max_autonomy===true&&String(wd?.status||'').toUpperCase()==='ADVANCING'
         ?'MAX actif avec progression mesurée · candidate uniquement · production verrouillée.'
@@ -1703,7 +1758,7 @@ function activityMarkup(a){
     else mode='⏸ En pause'+(c.reason==='OWNER_STOP'?' à ta demande':c.reason?' ('+c.reason+')':'');
   }else if(a.survival?.active===true)mode='⚡ Mode survie. Un message dans le chat permet de revenir au mode normal.';
   else if(c.max_autonomy){
-    if(wd.tripped)mode='⚡ MAX2 local · bloqué';
+    if(wd.tripped||(current&&wd.status==='BLOCKED'))mode='⚡ MAX2 local · bloqué';
     else if(current&&wd.status==='WAITING_EXTERNAL')mode='⚡ MAX2 local · en attente';
     else if(current&&wd.status==='ADVANCING'&&Date.parse(wd.last_advanced_at)===at)mode='⚡ MAX2 local · progression mesurée';
     else mode='⚡ MAX2 local · progression à confirmer';
@@ -1723,6 +1778,14 @@ function activityMarkup(a){
       '<div class="act-kv">PC exécuteur : '+(pc?(pc.online?'en ligne':'hors ligne'):'—')
       +(pc?.local_coder?' · codeur local prêt':(pc?.local_coder_reason?' · codeur local arrêté ('+esc(pc.local_coder_reason)+')':''))+'</div>')
     +(c.launch_approved_sha?'<div class="act-kv">Version autorisée : '+esc(String(c.launch_approved_sha).slice(0,12))+'</div>':''));
+  if(a.supervision?.lines?.length){
+    const entries=Object.values(a.supervision.cycles||{}).map(c=>{
+      const labels={FAILED:'échec',BLOCKED:'bloqué',WAITING:'en attente',UNKNOWN:'inconnu',SKIPPED:'non exécuté',RUNNING:'en cours',PAUSED:'en pause',REPORTED:'retour reçu'};
+      const detail=c.status==='OBSERVED'?c.modules.map(m=>esc(m.label)+' · '+esc(labels[m.status]||'inconnu')).join('<br>'):c.status==='STALE'?'Relevé trop ancien':'Non observé';
+      return '<details><summary>'+esc(c.label)+'</summary>'+detail+'</details>';
+    }).join('');
+    h+=activitySection('Supervision de MEL','<div class="act-kv">'+a.supervision.lines.map(line=>esc(line)).join('<br>')+'</div>'+entries);
+  }
   const by=a.counts?.by_status||{};
   const jobsKnown=Array.isArray(a.jobs),fmtN=v=>{const n=finiteMetric(v);return n===null?'—':String(n)};
   const executing=active.slice(0,1);

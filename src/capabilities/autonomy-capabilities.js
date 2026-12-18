@@ -38,6 +38,9 @@ export function registerAutonomyCapabilities(bus, env = {}) {
     // What MAX is doing right now, so answers come from facts, not imagination.
     const terminal = new Set(['COMPLETED', 'COMMITTED', 'FAILED', 'CANCELLED']);
     const work = activity ? {
+      supervision:activity.supervision || null,
+      waiting:activity.counts?.waiting ?? null,
+      coordination:activity.coordination || null,
       ...(activity.max2 ? { max2: activity.max2, execution_policy: activity.execution_policy } : {}),
       watchdog: activity.watchdog ? {
         status: activity.watchdog.status || null,
@@ -47,6 +50,7 @@ export function registerAutonomyCapabilities(bus, env = {}) {
         last_tick_at: activity.watchdog.last_tick_at || null,
       } : null,
       active_jobs: activity.jobs.filter(job => activity.max2 ? job.queue_state === 'ACTIVE' : !terminal.has(job.status)).slice(0, 3).map(job => ({
+        roadmap_id: job.roadmap_id || null, max2_stage:job.max2_stage || null,
         id: job.id, status: job.status, status_text: job.status_text, origin: job.origin,
         goal: String(job.goal || '').slice(0, 200), idle_minutes: job.idle_minutes,
         current_step: job.max2_stage ? job.status_text : (job.pipeline.find(step => step.state !== 'done') || {}).label || null,

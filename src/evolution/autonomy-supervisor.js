@@ -574,7 +574,17 @@ export class AutonomySupervisor {
     let prerequisiteChecker;
     const unmet = item => (prerequisiteChecker ??= createSoftwarePrerequisiteChecker(this.roadmap, current.verifiedDependencyIds))(item);
     if (unfinishedRoadmap.length && !this.onlyJobId) {
+      const holder = singleFlightAutonomyMission(current.active);
+      // QUEUED is passive until the runtime performs its atomic claim.
+      // Only offer a verified repair to that claim when the slot is vacant.
+      const candidate = holder || current.active.find(row=>row.status==='QUEUED' &&
+        row.optional_context?.source==='error-ledger' && !isSecondPassQueued(row));
+      const priorityRepair = candidate?.optional_context?.source==='error-ledger' &&
+        await (await import('./core-repair.js')).verifiedCoreRepair(this.repository.db,candidate);
+      if (!holder && priorityRepair)
+        return {created:false,job:candidate,next:current.next,complete:false};
       const lower = current.active.find(job => job.requested_by === 'mel-autonomy'
+        && !(priorityRepair && holder.id===job.id)
         && !roadmapById.has(roadmapIdFromJob(job))
         && ['QUEUED','TEACHER_APPROVED','WAITING_TEACHER','COUNCIL_COMPLETE','REPAIR_REQUIRED'].includes(job.status)
         && !['RUNNING','IN_PROGRESS','CLAIMED','READY_FOR_REVIEW'].includes(job.result_json?.dev_bridge?.status));

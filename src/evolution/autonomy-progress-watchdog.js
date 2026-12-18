@@ -1,3 +1,5 @@
+import {recordError} from '../diagnostics/error-ledger.js';
+import {max2Decision,max2RepairDetail} from './max2-coordination.js';
 const WATCHDOG_KEY = 'runtime-watchdog:max-progress';
 const STALL_LIMIT = 3;
 
@@ -109,6 +111,19 @@ export async function recordAutonomyProgressWatchdog(db = null, tick = {}, {
   // A live lease means another heartbeat owns the runtime. Do not call that
   // a MAX stall yet: the Actions runner retries the lease explicitly and fails
   // closed if it never clears.
+  // A terminal receipt blocks its mission. Never trip a generic automatic
+  // requeue or create a second inference for an already claimed command.
+  const coordination = waitingExternal && !advanced && workRemaining && !leaseBusy &&
+    tick.max2?.code === explicitBlock && progress.job_id ? max2Decision(explicitBlock) : null;
+  const blocked = coordination?.blocked === true;
+  const detail = blocked && max2RepairDetail(explicitBlock);
+  if (detail && progress.job_status === 'TEACHER_APPROVED') {
+    const seen = previous.last_job_id===progress.job_id && previous.last_block_reason===explicitBlock &&
+      previous.coordination?.repair_recorded===true;
+    coordination.repair_recorded = seen || Boolean(await recordError(db, {
+      source:'max2/local',code:explicitBlock,detail,now,
+    }).catch(()=>null));
+  }
   const shouldStall = workRemaining && !advanced && !leaseBusy && !waitingExternal;
 
   const counters = {
@@ -117,7 +132,7 @@ export async function recordAutonomyProgressWatchdog(db = null, tick = {}, {
     advanced_ticks: safeCount(previous.counters?.advanced_ticks) + (advanced ? 1 : 0),
     jobs_created: safeCount(previous.counters?.jobs_created) + (Array.isArray(progress.events) && progress.events.includes('JOB_CREATED') ? 1 : 0),
     jobs_completed: safeCount(previous.counters?.jobs_completed) + (Array.isArray(progress.events) && progress.events.includes('JOB_COMPLETED') ? 1 : 0),
-    blocked_ticks: safeCount(previous.counters?.blocked_ticks) + (shouldStall ? 1 : 0),
+    blocked_ticks: safeCount(previous.counters?.blocked_ticks) + (shouldStall || blocked ? 1 : 0),
     lease_busy_skips: safeCount(previous.counters?.lease_busy_skips) + (leaseBusy ? 1 : 0),
   };
 
@@ -130,7 +145,7 @@ export async function recordAutonomyProgressWatchdog(db = null, tick = {}, {
       : leaseBusy
         ? 'LEASE_BUSY'
         : workRemaining
-          ? (waitingExternal ? 'WAITING_EXTERNAL' : 'NO_PROGRESS')
+          ? blocked ? 'BLOCKED' : (waitingExternal ? 'WAITING_EXTERNAL' : 'NO_PROGRESS')
           : 'IDLE';
 
   const state = {
@@ -147,7 +162,8 @@ export async function recordAutonomyProgressWatchdog(db = null, tick = {}, {
     last_job_id: progress.job_id || null,
     last_job_status: progress.job_status || null,
     work_remaining: workRemaining,
-    waiting_external: waitingExternal,
+    waiting_external: waitingExternal && !blocked,
+    ...(coordination ? {coordination} : {}),
     counters,
   };
 

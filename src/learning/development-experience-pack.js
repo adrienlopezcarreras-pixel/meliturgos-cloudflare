@@ -2226,6 +2226,28 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792838400000
   },
   {
+    "id": "codex-core-verify-incident-before-claim-20261218",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Superviser les échecs techniques de MAX2 et reprendre leur correction sans doubler les commandes.",
+    "input": "Une commande est terminée en échec. Les cycles suivants relisent le même reçu. Une mission en attente peut être écartée au profit de la feuille de route.",
+    "before": "Compter chaque attente de la même façon et lancer la revue hors du cycle après la création de la mission.",
+    "after": "Corréler le dernier état à la mission, dédupliquer le défaut et lier le reçu de création avant la revue. Vérifier empreinte, génération, objectif et bail avant la sélection. Contrôler le résultat après reprise.",
+    "rationale": "Une ligne en file ne constitue pas une exécution. Un échec définitif ne justifie ni un rejeu ni une élévation des droits.",
+    "tests": [
+      "node --test tests/core-supervision.test.mjs tests/gen2/max2-local-teacher-review.test.mjs tests/max-progress-watchdog.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "heartbeat",
+      "local-only",
+      "recovery"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797589702341
+  },
+  {
     "id": "codex-max2-bound-instrumentation-plan-20261218",
     "source": "codex",
     "domain": "autonomous-development",

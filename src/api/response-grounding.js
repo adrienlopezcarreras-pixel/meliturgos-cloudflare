@@ -291,6 +291,27 @@ export function formatVerifiedAutonomyRuntimeResponse(result, { fallback = '', o
     : 'le contrôle d’autonomie n’est pas en pause';
   const lines = [];
 
+  if (operation==='status' && result.work?.max2) {
+    const {max2,coordination,supervision,active_jobs:jobs,waiting}=result.work;
+    const job=jobs?.length===1?jobs[0]:null;
+    if(control.paused===true) {
+      lines.push(awaitingOwnerLaunch?'MAX2 est en pause depuis la mise à jour. La nouvelle version attend un lancement propriétaire.':'MAX2 est en pause. Aucune reprise automatique n’est engagée.');
+    } else if(control.max_autonomy!==true) lines.push('MAX2 est désactivé.');
+    else if(!max2.runtime_enabled)lines.push('Le moteur MAX2 est désactivé sur cette version.');
+    else if(!job)lines.push('MAX2 est activé. Je ne vois aucune mission active.');
+    else {
+      const name=/^(?:ROADMAP-PROOF-)?(?:GEN2|MEL)-[A-Z0-9-]{1,44}$/.test(job.roadmap_id||'')?job.roadmap_id:'mission en cours';
+      lines.push('MAX2 · '+name+' · '+(coordination?.blocked?'bloqué':'suivi actif')+'.');
+      lines.push(coordination?.message || (job.max2_stage?job.status_text:'Étape locale à vérifier dans Activité.'));
+    }
+    if(Number.isSafeInteger(waiting)&&waiting>0)lines.push('Missions en attente · '+waiting+'.');
+    if(!max2.package_enabled)lines.push('La préparation de code est désactivée sur cette version.');
+    if(!max2.local_ready)lines.push('La disponibilité du PC pour une nouvelle demande reste à confirmer.');
+    if(supervision?.lines?.length)lines.push(...supervision.lines);
+    else lines.push('Je ne dispose pas du relevé des autres modules.');
+    return lines.join('\n');
+  }
+
   if (operation === 'status') {
     lines.push('État d’autonomie vérifié dans le runtime.');
     lines.push('- Contrôle : ' + pauseText + ' ; ' + maxText + '.');

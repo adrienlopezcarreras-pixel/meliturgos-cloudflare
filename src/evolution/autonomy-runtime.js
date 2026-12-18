@@ -1372,6 +1372,13 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
           job_status:held.status,block_reason:'MAX2_REPAIR_REAUTHORIZATION_REQUIRED'}};
       if (held) { control=await beginAutomaticRepair(env.DB,held,control,{memoryState:options.autonomyControlState||null});repair=repairLane(control); }
     }
+    if (only && !budgetWait && !repair && control.max_autonomy===true && !control.paused &&
+        control.max2_one_click_intent && !control.max2_cutover && !invocation.signal.aborted) {
+      const {admitCoreRepair}=await import('./core-repair.js');
+      await admitCoreRepair({env,owner,signal:invocation.signal,workerSha:deployedCandidateSha(env),
+        version:ownerControlVersion(control)}).catch(()=>null);
+      invocation.signal.throwIfAborted();
+    }
     if (budgetWait && repair) options={...options,repository,onlyJobId:repair.job_id,repairOnly:true};
     if (!budgetWait && repair) {
       // Restrict newly reserved repairs before any recovery or claim.

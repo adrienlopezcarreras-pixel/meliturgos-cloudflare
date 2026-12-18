@@ -152,3 +152,25 @@ test('reasonless stalled ticks record an explicit diagnostic without inventing p
   assert.equal(state.counters.advanced_ticks,0);
   assert.equal(state.counters.jobs_created,0);
 });
+
+test('CORE separates a terminal receipt from a live wait, without arming generic retries',async()=>{
+ const db=new MemoryD1();
+ const step=code=>recordAutonomyProgressWatchdog(db,{max2:{kind:'WAIT',code},
+  progress:{waiting_external:true,work_remaining:true,block_reason:code,job_id:'a',job_status:'TEACHER_APPROVED'}},
+  {maxAutonomy:true});
+ for(let i=1;i<=5;i++){
+  const w=await step('MAX2_LOCAL_TERMINAL_FAILURE');
+  assert.equal(w.status,'BLOCKED');assert.equal(w.waiting_external,false);
+  assert.equal(w.counters.blocked_ticks,i);assert.equal(w.tripped,false);
+  assert.equal(w.coordination.decision,'KEEP_RECEIPT');assert.equal(w.coordination.replay,false);
+ }
+ assert.equal((await readAutonomyProgressWatchdog(db)).coordination.decision,'KEEP_RECEIPT');
+ const live=await step('MAX2_LOCAL_PENDING_CLAIM');
+ assert.equal(live.status,'WAITING_EXTERNAL');assert.equal(live.counters.blocked_ticks,5);
+ assert.equal(live.coordination.decision,'FOLLOW_COMMAND');
+ assert.equal((await step('MAX2_LOCAL_PLANNING_ONLY_COMPLETE')).coordination.decision,'PLAN_ONLY');
+ assert.equal((await step('MAX2_LOCAL_OUTCOME_UNKNOWN')).coordination.decision,'RECONCILE');
+ assert.equal((await step('MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED')).coordination.decision,'CHECK_TEACHER');
+ assert.equal((await step('MAX2_LOCAL_COMMAND_COMPUTE_WAIT')).coordination.decision,'WAIT_FOR_PC');
+ assert.equal((await step('unsafe')).coordination,undefined);
+});

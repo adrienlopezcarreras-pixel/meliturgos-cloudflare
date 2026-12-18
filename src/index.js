@@ -1,3 +1,4 @@
+import { createCoreObserver } from './diagnostics/core-supervision.js';
 import { extractModelText as aiResultText, extractFinishReason as aiFinishReason, isTruncationFinishReason } from './models/ModelRouter.js';
 // Canonical core Worker handler. The retired root worker.js stays inert;
 // deployment/auth/UI wrappers delegate here without owning a second runtime.
@@ -680,19 +681,20 @@ export default {
       });
     };
 
+    const {observe, persist} = createCoreObserver(env, controller);
     const tasks = dailySelfAuditCron
       ? [
-          runRevenueWatch(env).catch((error) => {
+          observe('revenue', runRevenueWatch(env)).catch((error) => {
             console.error('[MEL WORK] daily revenue watch failed:', error?.code || error?.message || error);
             return null;
           }),
           // Weekly (Monday) since development is mostly done: each tournament
           // runs every candidate model and spends Workers AI neurons.
-          new Date().getUTCDay() === 1 ? runModelTournament(env).catch((error) => {
+          new Date().getUTCDay() === 1 ? observe('tournament', runModelTournament(env)).catch((error) => {
             console.error('[MEL models] weekly tournament failed:', error?.code || error?.message || error);
             return null;
           }) : null,
-          runSelfAudit('MONTHLY').then((result) => {
+          observe('audit', runSelfAudit('MONTHLY')).then((result) => {
             if (result?.status === 'SELF_AUDIT_DEGRADED') {
               console.error('[MEL self-audit] daily supervisor detected anomalies.');
             }
@@ -704,15 +706,15 @@ export default {
         ]
       : maintenanceCron
       ? [
-          runAutonomyMaintenance(env).catch((error) => {
+          observe('maintenance', runAutonomyMaintenance(env)).catch((error) => {
             console.error('[MEL autonomy] hourly maintenance failed:', error?.code || error?.message || error);
             return null;
           }),
-          runScheduledMelWork(env, { startCycle: false }).catch((error) => {
+          observe('housekeeping', runScheduledMelWork(env, { startCycle: false })).catch((error) => {
             console.error('[MEL WORK] hourly housekeeping failed:', error?.code || error?.message || error);
             return null;
           }),
-          watchPaidAlternatives(env, {
+          observe('offers', watchPaidAlternatives(env, {
             install: installRevenueSource,
             askOwner: (db, lead) => createOwnerRequest(db, {
               kind: 'AUTH',
@@ -722,19 +724,19 @@ export default {
               dedupeKey: 'revenue-connector:' + lead.url,
               goal: String(lead.how_mel_earns || '').slice(0, 500),
             }),
-          }).catch((error) => {
+          })).catch((error) => {
             console.error('[MEL WORK] hourly paid-work watch failed:', error?.code || error?.message || error);
             return null;
           }),
-          runExpiredMediaCleanup(env).catch((error) => {
+          observe('media', runExpiredMediaCleanup(env)).catch((error) => {
             console.error('[MEL MediaVault] expired media cleanup failed:', error?.code || error?.message || error);
             return null;
           }),
-          runEcosystemCapabilityWatch(env, { sourceSha: deployedWatchSourceSha() }).catch((error) => {
+          observe('ecosystem', runEcosystemCapabilityWatch(env, { sourceSha: deployedWatchSourceSha() })).catch((error) => {
             console.error('[MEL watch] hourly ecosystem watch failed:', error?.code || error?.message || error);
             return null;
           }),
-          runDependencyLongevityWatchRuntime(env).then((result) => {
+          observe('dependencies', runDependencyLongevityWatchRuntime(env)).then((result) => {
             if (result?.status === 'EMERGENCY') {
               console.error('[MEL longevity] critical dependency emergency detected.');
             } else if (result?.status === 'MIGRATION_REQUIRED') {
@@ -745,7 +747,7 @@ export default {
             console.error('[MEL longevity] dependency watch failed:', error?.code || error?.message || error);
             return null;
           }),
-          runSovereigntyReplacementWatchRuntime(env).then((result) => {
+          observe('replacements', runSovereigntyReplacementWatchRuntime(env)).then((result) => {
             if (result?.status === 'DEGRADED') {
               console.error('[MEL sovereignty watch] replacement discovery degraded.');
             }
@@ -754,7 +756,7 @@ export default {
             console.error('[MEL sovereignty watch] replacement discovery failed:', error?.code || error?.message || error);
             return null;
           }),
-          runConfiguredAiCandidateValidationRuntime(env).then((result) => {
+          observe('models', runConfiguredAiCandidateValidationRuntime(env)).then((result) => {
             if (result?.status === 'DEGRADED') {
               console.error('[MEL sovereignty] configured AI candidate validation blocked.');
             }
@@ -763,7 +765,7 @@ export default {
             console.error('[MEL sovereignty] configured AI candidate validation failed:', error?.code || error?.message || error);
             return null;
           }),
-          runCompanionAiPrevalidationRuntime(env, { sourceSha: deployedWatchSourceSha() }).then((result) => {
+          observe('inference', runCompanionAiPrevalidationRuntime(env, { sourceSha: deployedWatchSourceSha() })).then((result) => {
             if (result?.status === 'LOCAL_AI_SOVEREIGNTY_BLOCKED') {
               console.error('[MEL sovereignty] local AI prevalidation blocked.');
             }
@@ -772,7 +774,7 @@ export default {
             console.error('[MEL sovereignty] local AI prevalidation failed:', error?.code || error?.message || error);
             return null;
           }),
-          runCompanionSourceControlPrevalidationRuntime(env).then((result) => {
+          observe('source', runCompanionSourceControlPrevalidationRuntime(env)).then((result) => {
             if (result?.status === 'BLOCKED') {
               console.error('[MEL sovereignty] local Git prevalidation blocked.');
             }
@@ -781,7 +783,7 @@ export default {
             console.error('[MEL sovereignty] local Git prevalidation failed:', error?.code || error?.message || error);
             return null;
           }),
-          runCompanionInfrastructurePrevalidationRuntime(env).then((result) => {
+          observe('infrastructure', runCompanionInfrastructurePrevalidationRuntime(env)).then((result) => {
             if (result?.status === 'BLOCKED') {
               console.error('[MEL sovereignty] local infrastructure prevalidation blocked.');
             }
@@ -790,23 +792,23 @@ export default {
             console.error('[MEL sovereignty] local infrastructure prevalidation failed:', error?.code || error?.message || error);
             return null;
           }),
-          runShardVaultCycle(env,{activeRegistryOnly:true}).then((result) => {
+          observe('continuity', runShardVaultCycle(env,{activeRegistryOnly:true})).then((result) => {
             if (result?.ok === false) console.error('[MEL ShardVault] cycle reported:', result.reason || result.error || 'NOT_OK');
             return result;
           }).catch((error) => {
             console.error('[MEL ShardVault] scheduled continuity cycle failed:', error?.code || error?.message || error);
             return null;
           }),
-          searchAutonomousShardVaultRepositories(env,{maxNewEndpoints:1,probeLimit:1,probeOffset:Math.floor(Date.now()/3600000),knownCandidatesOnly:true}).then((result) => {
+          observe('discovery', searchAutonomousShardVaultRepositories(env,{maxNewEndpoints:1,probeLimit:1,probeOffset:Math.floor(Date.now()/3600000),knownCandidatesOnly:true})).then((result) => {
             if (result?.ok === false) console.error('[MEL ShardVault] hourly Internet discovery reported:', result.status || result.error || 'NOT_OK');
             return result;
           }).catch((error) => {
             console.error('[MEL ShardVault] hourly Internet discovery failed:', error?.code || error?.message || error);
             return null;
           }),
-          (pcOpen
+          observe('audit', (pcOpen
             ? runSelfAudit('MONTHLY', { forceLevel: 'MONTHLY', candidateLimit: 1000 })
-            : runSelfAudit('HEARTBEAT')).then((result) => {
+            : runSelfAudit('HEARTBEAT'))).then((result) => {
             if (result?.status === 'SELF_AUDIT_DEGRADED') {
               console.error('[MEL self-audit] hourly heartbeat detected anomalies.');
             }
@@ -818,33 +820,33 @@ export default {
         ]
       : [
           ...(isDedicatedWorkMinute(new Date(Number(controller?.scheduledTime) || Date.now()))
-            ? [runScheduledMelWork(env).catch((error) => {
+            ? [observe('work', runScheduledMelWork(env)).catch((error) => {
                 console.error('[MEL WORK] dedicated cycle failed:', error?.code || error?.message || error);
                 return null;
               })]
             : []),
           // Always one bounded resume of an already-started stress job. When the
           // Windows Companion heartbeat is fresh, the same minute also drains it.
-          runPersistentCapabilityStressResumeTick(env, { waitUntil: auditWaitUntil }).catch((error) => {
+          observe('stress', runPersistentCapabilityStressResumeTick(env, { waitUntil: auditWaitUntil })).catch((error) => {
             console.error('[MEL stress] scheduled D1 continuation failed:', error?.code || error?.message || error);
             return null;
           }),
-          (pcOpen ? drainOpenPcCapabilityStress(env) : Promise.resolve(null)).catch((error) => {
+          (pcOpen ? observe('drain', drainOpenPcCapabilityStress(env)) : Promise.resolve(null)).catch((error) => {
             console.error('[MEL stress] open-PC drain failed:', error?.code || error?.message || error);
             return null;
           }),
-          runAutonomyRuntimeTick(env)
+          observe('autonomy', runAutonomyRuntimeTick(env))
             // A READY change with the PC offline: MEL queues her cloud bridge herself.
             .then(tick => maybeDispatchCloudBridge(env, tick).catch(() => null).then(() => tick))
             .catch((error) => {
               console.error('[MEL autonomy] scheduled tick failed:', error?.code || error?.message || error);
               return null;
             }),
-          runOpenLoopResumeTick(env).catch((error) => {
+          observe('loops', runOpenLoopResumeTick(env)).catch((error) => {
             console.error('[MEL open loops] scheduled resume failed:', error?.code || error?.message || error);
             return null;
           }),
-          runLoraTrainingHeartbeat(env).then((result) => {
+          observe('lora', runLoraTrainingHeartbeat(env)).then((result) => {
             if (result?.status === 'HEARTBEAT_ERROR') {
               console.error('[MEL LoRA] training heartbeat error:', result.error || result.status);
             }
@@ -860,7 +862,7 @@ export default {
     // Throttle to quarter-hour ticks plus the existing hourly maintenance.
     const scheduledMinute = new Date(Number(controller?.scheduledTime) || Date.now()).getUTCMinutes();
     if (maintenanceCron || (!dailySelfAuditCron && scheduledMinute % 15 === 0)) {
-      tasks.push(runPeriodicCompanionReceiptRecovery(env).then(result => {
+      tasks.push(observe('receipts', runPeriodicCompanionReceiptRecovery(env)).then(result => {
         if (result?.ok === false) console.error('[MEL receipt recovery] pending:', result.receipt_reason || result.reason);
         return result;
       }).catch(error => {
@@ -869,7 +871,7 @@ export default {
       }));
     }
 
-    const work = Promise.allSettled(tasks);
+    const work = Promise.allSettled(tasks).then(persist);
     if (ctx?.waitUntil) ctx.waitUntil(work);
     else await work;
   }

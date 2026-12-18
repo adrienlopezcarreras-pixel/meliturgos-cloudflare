@@ -117,7 +117,7 @@ function retirablePlanShape(job,completed){
  const prior=j?.max2_local_planning_archive??[];
  if(!j||!Array.isArray(prior)||prior.length>1||
     (prior.length===1&&(!completed||!hasResumedMax2TeacherSlot(job)||
-      prior[0]?.schema!=='mel.max2.completed-planning-archive/v1'||prior[0].jobId!==job.id))||
+      !['mel.max2.completed-planning-archive/v1','mel.max2.failed-planning-archive/v1'].includes(prior[0]?.schema)||prior[0].jobId!==job.id))||
     !d||d.status!==(completed?'COMPLETED':'RUNNING')||d.job_id!==job.id||d.candidate_branch!=='candidate/mel-clean-autonomy'||
     d.candidate_sha!==b?.request?.target_sha||d.max2_execution_policy!=='LOCAL_ONLY'||
     d.max2_authority?.schema!=='mel.max2.dag-authority/v1'||d.max2_authority?.executionPolicy!=='LOCAL_ONLY'||
