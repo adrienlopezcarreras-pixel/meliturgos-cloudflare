@@ -247,6 +247,7 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 - `codex-atomic-cloud-reservation-20261217` — réserver le coût estimé en une opération conditionnelle avant envoi et rapprocher la mesure du jour initial.
 - `claude-zero-cost-proof-checked-against-invoice-20261025` — une preuve de gratuité se confronte à la facture ; seule une limite mesurée garantit zéro dépense.
 - `claude-new-test-where-imports-resolve-20261025` — un test généré doit être placé là où ses imports relatifs résolvent.
+- `codex-chat-archive-winning-exchange-20261218` — relire le tour conservé avant de confirmer la sauvegarde et synchroniser la mémoire depuis la ligne effectivement écrite.
 - `codex-tab-owned-archive-recovery-20261217` — isoler le fil de chaque onglet et récupérer uniquement sa réponse enregistrée pour le propriétaire authentifié.
 - `claude-reasoning-model-token-budget-20261025` — un modèle à raisonnement a besoin d'un budget de tokens qui couvre le raisonnement, sinon la réponse est vide.
 - `codex-fence-checkpoint-on-takeover-20261217` — lier les écritures de reprise au verrou actif et rejeter tout résultat tardif de l’ancienne tentative.

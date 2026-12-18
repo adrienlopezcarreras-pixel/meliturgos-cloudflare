@@ -48,6 +48,7 @@ async function melChatFetch(payload, { firstByteMs = 120000, idleMs = 105000, si
   }
   function chatErrorText(code) {
     const messages = {
+      CLIENT_MESSAGE_ID_CONFLICT:'Ce numéro de message est déjà utilisé. L’échange précédent est conservé. Reformule la question avant de la renvoyer.',
       COMPANION_OFFLINE_OR_NOT_AUTHORIZED:'Le PC est hors ligne ou non autorisé. Vérifie la connexion et les autorisations de Companion.',
       LOCAL_COMPUTE_DISABLED:'Le calcul sur PC est désactivé dans Companion.',
       POWERSHELL_LOCAL_OPT_IN_REQUIRED:'Companion ne dispose pas de l’autorisation requise pour lancer le modèle.',
