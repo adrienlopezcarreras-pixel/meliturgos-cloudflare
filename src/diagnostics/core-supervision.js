@@ -2,6 +2,7 @@
 // observer invokes a capability, changes owner control or approves a repair.
 import {deploymentObservation,observeDevelopment,developmentMessage} from './core-development.js';
 import {readCoreLesson} from './core-learning.js';
+import {toolAreas,toolIncident,incidentWrites,probeWork,readToolsInRepair} from './core-tool-incidents.js';
 import {recordError} from './error-ledger.js';
 
 const prefix = 'runtime-watchdog:core:';
@@ -31,12 +32,11 @@ const classify = result => {
 
 // Consume only terminal event metadata. Ordered keyset pagination survives
 // restarts and bursts. Initial installation has no claim to pre-install history.
-const toolAreas=['autonomy','work','chat','knowledge','memory','mentor','media','web','image','teacher','audio','code','device','evolution','lora','capability','other'];
 const limit=256;
-async function toolPage(db, previous) {
+async function toolPage(db, previous, incidents,at) {
   const last=valid(previous?.cursor) ? previous.cursor : 0;
   const order=last?'ASC':'DESC';
-  const {results}=await db.prepare("SELECT id, CASE WHEN json_valid(details_json) THEN json_extract(details_json,'$.status') END AS status, "+
+  const {results}=await db.prepare("SELECT id, timestamp AS occurred, CASE WHEN json_valid(details_json) THEN json_extract(details_json,'$.status') END AS status, "+
     "CASE WHEN json_valid(details_json) THEN json_extract(details_json,'$.capability') END AS capability "+
     "FROM audit_logs WHERE action='capability_bus' AND id>? ORDER BY id "+order+" LIMIT ?").bind(last,limit+1).all();
   if (!Array.isArray(results)) throw Error('AUDIT_UNAVAILABLE');
@@ -53,7 +53,15 @@ async function toolPage(db, previous) {
     // Only namespace labels from this fixed list, never raw identifiers,
     // owner text, arguments, tool outputs, hostnames, error bodies or secrets.
     const area=String(row.capability||'').split('.')[0];
-    if(key==='FAILED')failures.add(toolAreas.includes(area)?area:'other');
+    if(key==='FAILED'){
+      failures.add(toolAreas.includes(area)?area:'other');
+      // On the first scan, old history is useful for counts but must never
+      // manufacture new incidents on deployment.
+      if(last||(valid(row.occurred)&&row.occurred<=at+60000&&at-row.occurred<=180000)){
+        const code=toolIncident(row.capability);
+        incidents.set(code,(incidents.get(code)||0)+1);
+      }
+    }
   }
   return {cursor,counts,failures:[...failures],backlog:Boolean(last&&results.length>limit),
     partial:previous?.partial===true || (!last&&results.length>limit),observed:true};
@@ -81,22 +89,37 @@ export function createCoreObserver(env={},controller={},now=Date.now) {
     if (row && (!valid(row.last_seen)||row.last_seen>=at)) return false;
     const previous=parse(row?.metadata_json);
     const snapshot={schema:1,modules,elapsed_ms:Math.max(0,now()-started)};
+    const incidents=new Map();
     if(lane==='minute') {
       snapshot.development=await observeDevelopment(env,previous?.development,at).catch(()=>null);
-      try { snapshot.tools=await toolPage(db,previous?.tools); }
-      catch {snapshot.tools={observed:false,cursor:valid(previous?.tools?.cursor)?previous.tools.cursor:0,partial:true};}
+      try { snapshot.tools=await toolPage(db,previous?.tools,incidents,at); }
+      catch {incidents.clear();snapshot.tools={observed:false,cursor:valid(previous?.tools?.cursor)?previous.tools.cursor:0,partial:true};}
+    }
+    if(lane==='minute'){
+      const checks=await probeWork(db,incidents);
+      const previousChecks=previous?.checks||{};
+      snapshot.checks={};
+      for(const code of ['TOOL_WORK_LIST_FAILED','TOOL_WORK_OPEN_FAILED']){
+        const observed=checks[code]?{at,value:checks[code]}:previousChecks[code];
+        if(valid(observed?.at)&&observed.at<=at&&at-observed.at<180000&&
+          ['READABLE','EMPTY','UNAVAILABLE'].includes(observed.value))snapshot.checks[code]=observed;
+      }
+      snapshot.tools.tracked=incidents.size>0;
     }
     if(lane==='hourly') snapshot.coverage=await readCoverage(db,now()).catch(()=>null);
     const broken=Object.keys(modules).filter(k=>Object.hasOwn(labels,k)&&modules[k]==='FAILED');
     const degraded=broken.length||Object.values(modules).includes('BLOCKED')||snapshot.tools?.counts?.FAILED||snapshot.tools?.observed===false;
     // Compare the cursor's generation before replacing it. Concurrent cron
     // deliveries never admit two repair reports for the same observation.
-    const saved=await db.prepare('INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,?,?) '+
+    const cursor=db.prepare('INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,?,?) '+
       'ON CONFLICT(bridge_id) DO UPDATE SET last_seen=excluded.last_seen,status=excluded.status,metadata_json=excluded.metadata_json '+
       'WHERE dev_bridge_state.last_seen=? AND dev_bridge_state.last_seen<excluded.last_seen')
-      .bind(key,at,degraded?'ATTENTION':'OBSERVED',JSON.stringify(snapshot),row?.last_seen??-1).run();
+      .bind(key,at,degraded?'ATTENTION':'OBSERVED',JSON.stringify(snapshot),row?.last_seen??-1);
+    const prepared=incidents.size?await incidentWrites(db,incidents,
+      Object.fromEntries(Object.entries(snapshot.checks).map(([k,v])=>[k,v.value])),at,key,row?.last_seen??-1):[];
+    const saved=prepared.length?(await db.batch([...prepared,cursor])).at(-1):await cursor.run();
     if(saved?.meta?.changes!==1) return false;
-    // The existing hourly supervisor is the sole repair admission point.
+    // The existing supervisors share the fenced repair queue.
     // It checks STOP, the owner grant, the lease and duplicate repairs.
     for(const id of broken) {
       if (['autonomy','stress','drain','audit','receipts'].includes(id)) continue;
@@ -145,8 +168,16 @@ async function readCycles(db,now){
     }
     if (lane==='minute' && fresh && raw.tools?.observed===true) {
       const {counts,failures}=raw.tools;
+      const checks={};
+      for(const code of ['TOOL_WORK_LIST_FAILED','TOOL_WORK_OPEN_FAILED']){
+        const check=raw.checks?.[code];
+        if(valid(check?.at)&&now>=check.at&&now-check.at<180000&&
+          ['READABLE','EMPTY','UNAVAILABLE'].includes(check.value))checks[code]=check.value;
+      }
+      if(Object.keys(checks).length)cycles.minute.checks=checks;
       if (counts && ['SUCCEEDED','FAILED','DENIED','UNKNOWN'].every(k=>valid(counts[k])&&counts[k]<=limit)) {
         cycles.minute.tools={succeeded:counts.SUCCEEDED,failed:counts.FAILED,denied:counts.DENIED,unknown:counts.UNKNOWN,
+          ...(raw.tools.tracked===true?{tracked:true}:{}),
           backlog:raw.tools.backlog===true,partial:raw.tools.partial===true,
           affected:Array.isArray(failures)?failures.filter(x=>toolAreas.includes(x)).slice(0,12):[]};
       }
@@ -167,6 +198,8 @@ export async function readCoreSupervision(db,now=Date.now()) {
   const report={cycles,repairs};
   const minute=cycles.minute, tools=minute.tools;
   const lines=[];
+  const followup=await readToolsInRepair(db,now,minute.checks).catch(()=>null);
+  if(followup)report.followup=followup;
   if(minute.status!=='OBSERVED') lines.push(minute.status==='STALE'?'Le dernier cycle de surveillance date de plus de trois minutes. État actuel inconnu.':'Je n’ai pas de relevé récent du cycle minute.');
   else lines.push('Dernier cycle observé à '+new Date(minute.at).toISOString().slice(11,16)+' UTC.');
   for (const cycle of Object.values(cycles)){
@@ -175,7 +208,7 @@ export async function readCoreSupervision(db,now=Date.now()) {
     if(failed.length) lines.push('Échec signalé par '+failed.join(', ')+'.');
   }
   if(tools) {
-    lines.push('Dernier lot d’outils · '+tools.succeeded+' succès · '+tools.failed+' échecs'+(tools.affected.length?' ('+tools.affected.join(', ')+')':'')+
+    lines.push('Dernier lot d’outils · '+tools.succeeded+' succès · '+tools.failed+(tools.failed===1?' échec':' échecs')+(tools.affected.length?' ('+tools.affected.join(', ')+')':'')+
       ' · '+tools.denied+' refus'+(tools.unknown?' · '+tools.unknown+' inconnus':'')+'.'+(tools.backlog?' Lecture à poursuivre au prochain cycle.':''));
   } else lines.push('Journal des outils non vérifié.');
   if(cycles.hourly.status==='OBSERVED' && cycles.hourly.coverage) {
@@ -183,6 +216,7 @@ export async function readCoreSupervision(db,now=Date.now()) {
     lines.push('Dernier audit · '+a.tested+' outils testés récemment sur '+a.total+' · '+a.failed+' derniers tests en échec.');
   } else lines.push('Couverture des tests non vérifiée.');
   if(repairs) lines.push('Registre des corrections · '+repairs.pending+' à examiner · '+repairs.linked+' associées à une mission.');
+  for(const note of (followup||[]).slice(0,4))lines.push('Suivi · '+note.title+' · '+note.text);
   if(minute.development){
     lines.push(minute.development.text);
     lines.push('Mon objectif permanent est de détecter les incidents, préparer une correction locale et en vérifier le résultat. Je distingue les travaux du dépôt des avancées mesurées par MAX2.');

@@ -32,7 +32,7 @@ import { isMelWorkKickoff, startMelWorkKickoff } from '../work/mel-work-kickoff.
 import { isSubstantialMelTask, requiresOperationalMelWork, findMelWorkReference, launchSubstantialMelTask, getSubstantialMelStatus } from '../work/mel-general-kickoff.js';
 import { isMelWorkReadinessQuestion, suppliedProgrammingExample } from './chat-routing-context.js';
 export { isMelWorkReadinessQuestion };
-import { isMaxModeMention, directMelSupervisionRead, asksNextMission } from '../evolution/chat-intent.js';
+import { isMaxModeMention, directMelSupervisionRead, asksNextMission, incidentFollowup } from '../evolution/chat-intent.js';
 import { enqueueOwnerDevelopmentRequest } from '../evolution/owner-development-queue.js';
 import { formatVerifiedSelfStateResponse, formatVerifiedCapabilityAuditResponse, formatCommunicationAuditResponse, formatVerifiedAutonomyActivityResponse, formatVerifiedDevBridgeStatusResponse, formatVerifiedAutonomyRuntimeResponse, MAX_MODE_EXPLANATION } from './response-grounding.js';
 import { buildResponseQualityInstruction, extractSubRequests, formatIntegerAnswer, requestedIntegerResult, finalizeEvidenceAlignedResponse, inferResponseMode, latestUserCorrection } from './response-quality.js';
@@ -994,6 +994,7 @@ export function deterministicToolReceipts(toolResults = []) {
     const id = String(row.capability);
     if (row.status === 'QUEUED') return 'Compétence ' + id + ' mise en attente : exécution non confirmée.';
     if (row.status === 'SUCCEEDED') {
+      if(id==='model.council')return 'Le Council a répondu. Cet avis ne prouve ni une modification du code ni la résolution de l’incident.';
       // Multi-connector receipts preserve status without copying private records into the transcript.
       if (rows.length > 1 || row.status_only || mediaReceipt(row)
         || /^(?:gmail|calendar|contacts|drive|outlook|onedrive|mail|files|tasks|computer|memory|secrets)\./i.test(id)) {
@@ -2041,7 +2042,8 @@ export async function handleNativeChat(request, env, options = {}) {
     });
   }
 
-  const negativeFeedbackRecovery = releaseSmoke ? null : inferNegativeFeedbackCouncilRecovery(text, recent);
+  const incidentKey=incidentFollowup(text,body.intent_context);
+  const negativeFeedbackRecovery = releaseSmoke||incidentKey ? null : inferNegativeFeedbackCouncilRecovery(text, recent);
   const activeTaskText = negativeFeedbackRecovery?.original_request || text;
   const suppliedSource = suppliedProgrammingExample(activeTaskText);
   const currentFactVerification = releaseSmoke || suppliedSource ? null : inferCurrentFactVerificationPolicy(activeTaskText);
@@ -2399,7 +2401,7 @@ export async function handleNativeChat(request, env, options = {}) {
   // question in the turn. Keep commands and simple status queries deterministic.
   const explanatoryAutonomyRead = autonomyRuntimeObservedRow?.capability === 'autonomy.status'
     && autonomyRuntimeObservedRow.status === 'SUCCEEDED'
-    && !directMelSupervisionRead(text)&&!asksNextMission(text,body.intent_context)
+    && !directMelSupervisionRead(text)&&!asksNextMission(text,body.intent_context)&&!incidentKey
     && classifyTask(activeTaskText) !== 'conversation';
   const respondWithAutonomyEvidence = async ({ analysisUnavailable = false } = {}) => {
     const queued = autonomyRuntimeObservedRow.status === 'QUEUED';
@@ -2424,7 +2426,7 @@ export async function handleNativeChat(request, env, options = {}) {
       ? formatVerifiedAutonomyRuntimeResponse(runtimeResult, {
           operation: autonomyRuntimeObservedRow.capability === 'autonomy.status' ? 'status' : 'tick',
           explainMax: isMaxModeMention(text),
-          nextMission:asksNextMission(text,body.intent_context),
+          nextMission:asksNextMission(text,body.intent_context),incidentKey,
         })
       : autonomyRuntimeObservedRow.error === 'AUTONOMY_BACKGROUND_UNAVAILABLE'
       ? 'Je n’ai lancé aucun cycle. L’exécution en arrière-plan est indisponible pour cette demande.'

@@ -211,6 +211,8 @@ export function coreMessages({control,access,council,watchdog,active,jobs=[],sup
   if(council?.at<=now&&now-council.at<86400000&&council.decision!=='APPROVED')
     messages.push({key:'council-'+council.head+'-'+council.decision,at:council.at,title:'Council · '+council.head.slice(0,10),
       text:council.reason+(council.action?' Une décision est disponible dans le panneau Council du chat.':'')});
+  const repairs=supervision?.followup;
+  if(Array.isArray(repairs))messages.push(...repairs.slice(0,2));
   if(supervision?.lesson)messages.push(supervision.lesson);
   if(supervision?.cycles?.minute?.development)messages.push(supervision.cycles.minute.development);
   const failed=new Map();
@@ -242,8 +244,8 @@ export function coreMessages({control,access,council,watchdog,active,jobs=[],sup
     if(broken.length)messages.push({key:'modules-'+lane+'-'+broken.join('-')+'-'+Math.floor(cycle.at/3600000),at:cycle.at,title:'Incident sur '+broken.join(', '),
       text:'Le cycle a signalé un échec. Je propose de contrôler le prochain résultat et de traiter la cause dans la file de correction.'});
     const tools=cycle.tools;
-    if(tools?.failed)messages.push({key:'tools-'+tools.affected.join('-')+'-'+Math.floor(cycle.at/3600000),at:cycle.at,title:'Échec d’outil',
-      text:tools.failed+(tools.failed===1?' appel en échec':' appels en échec')+(tools.affected.length?' dans '+tools.affected.join(', '):'')+'. Je propose de vérifier les reçus avant tout nouvel envoi.'});
+    if(tools?.failed&&(!tools.tracked||!repairs?.length))messages.push({key:'tools-'+tools.affected.join('-')+'-'+Math.floor(cycle.at/3600000),at:cycle.at,title:'Échec d’outil',
+      text:tools.failed+(tools.failed===1?' appel en échec':' appels en échec')+(tools.affected.length?' dans '+tools.affected.join(', '):'')+'. Suivi de correction non confirmé. Aucun renvoi automatique.'});
   }
   return messages.slice(0,6);
 }

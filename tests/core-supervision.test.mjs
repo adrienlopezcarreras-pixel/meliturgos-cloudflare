@@ -405,3 +405,76 @@ test('Professor asks for the next mission while MAX2 is stopped, including a mis
  assert.equal((await DB.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first()).metadata_json,metadata);
  assert.equal(calls,0);
 });
+
+test('Work incident survives a restart, tracks one repair, no false closure, no replay and no Council on corrige-le',async t=>{
+ const DB=await setup(t),at=Date.now()-120000;
+ const {D1DevJobRepository}=await import('../src/dev/d1-dev-job-repository.js');
+ const repo=new D1DevJobRepository(DB);await repo.init();
+ const insert=(id,status,capability)=>DB.prepare("INSERT INTO audit_logs VALUES(?,'capability_bus',?,?,?)")
+   .bind(id,at,JSON.stringify({status,capability,reason:'PRIVATE',error_code:'PRIVATE'}),at).run();
+ const run=async time=>{const c=cycle(DB,time);await c.observe('autonomy',{paused:true});return c.persist();};
+ await insert(1,'FAILED','work.open');
+ await insert(2,'DENIED','work.run');
+ await insert(3,'FAILED','work.open');
+ const race=await Promise.all([run(at),run(at)]);
+ assert.equal(race.filter(Boolean).length,1);
+ assert.equal(await run(at+60000),true);
+ const state=await readCoreSupervision(DB);
+ const [notice]=state.followup;
+ assert.equal(state.followup.length,1);
+ assert.match(notice.text,/2 échecs/);assert.match(notice.text,/stockage initialisé/);
+ assert.equal(coreMessages({supervision:state})[0].key,notice.key);
+ assert.doesNotMatch(JSON.stringify(state),/PRIVATE/);
+ const meta=JSON.stringify({paused:true,max_autonomy:false,source:'owner-ui',owner_stopped:true,owner_control_version:at,reason:'owner-stop'});
+ await DB.prepare('INSERT INTO dev_bridge_state VALUES(?,?,?,?)').bind('mel-autonomy-control',at,'PAUSED',meta).run();
+ let calls=0;const env={DB,MELITURGOS_USER:'fixture',MELITURGOS_PASSWORD:'test-only',MEL_AUTONOMY_ENGINE:'MAX2_ONLY',
+  MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true',AI:{async run(){calls++;throw Error('NO_INFERENCE')}}};
+ const chat=async(text,key)=>{const r=await worker.fetch(new Request('https://mel.example/api/chat',{method:'POST',
+  headers:{authorization:'Basic '+btoa('fixture:test-only'),'content-type':'application/json'},
+  body:JSON.stringify({text,stream:true,intent_context:{surface:'mel-full',role:'developer',requested_mode:'code',core_notice:key}})}),env);
+  const frames=(await r.text()).trim().split('\n').map(s=>JSON.parse(s));
+  assert.equal(frames.at(-1).type,'done');
+  assert.deepEqual(frames.at(-1).result.tool_results.map(r=>r.capability),['autonomy.status']);
+  return frames.filter(f=>f.type==='delta').map(f=>f.text).join('');
+ };
+ for(const text of ['corrige le','corrige-le','où en sont tes corrections ?']){
+   const answer=await chat(text,notice.key);assert.match(answer,/Work · travaux ouverts/);
+   assert.match(answer,/en pause/);assert.doesNotMatch(answer,/synthèse IA|model.council|PRIVATE/i);
+ }
+ assert.equal(calls,0);
+ assert.equal((await DB.prepare('SELECT COUNT(*) n FROM dev_jobs').first()).n,0);
+ assert.equal((await DB.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first()).metadata_json,meta);
+ let n=0;
+ const enqueue=async request=>{
+   assert.ok(request.inspectionPaths.includes('src/capabilities/work-introspection-capabilities.js'));
+   assert.doesNotMatch(JSON.stringify(request),/PRIVATE/);n++;
+   const created=await repo.create({id:'repair-test',requested_by:'mel-autonomy',goal:request.goal});
+   return {job_id:created.id};
+ };
+ for(const expected of [1,0])assert.equal((await queueErrorRepairs(DB,{now:at+62000,enqueue,coreOnly:true})).queued,expected);
+ assert.equal(n,1);
+ const read=async()=> (await readCoreSupervision(DB,Date.now()+1000)).followup[0];
+ assert.match((await read()).text,/mission de correction/);
+ const job=await repo.get('repair-test');
+ await repo.update(job.id,{status:'COMPLETED'},{expected:job});
+ assert.match((await read()).text,/pas encore de preuve/);
+ await insert(4,'FAILED','work.open');
+ const later=Date.now()+500;
+ assert.equal(await run(later),true);
+ const recurrence=await read();
+ assert.match(recurrence.text,/3 échecs.*après la fin/);assert.notEqual(recurrence.key,notice.key);
+ assert.equal((await DB.prepare("SELECT COUNT(*) n FROM mel_error_ledger WHERE source='core/tool'").first()).n,1);
+});
+test('D1 failure leaves tool cursor resumable and no replay even on concurrent heartbeat',async t=>{
+ const db=await setup(t);
+ const run=async time=>{const c=cycle(db,time);await c.observe('work',{ok:true});return c.persist();};
+ await db.prepare("INSERT INTO audit_logs VALUES(1,'capability_bus',?,?,?)").bind(now,JSON.stringify({status:'FAILED',capability:'work.run'}),now).run();
+ const batch=db.batch.bind(db);
+ db.batch=statements=>batch([...statements,db.prepare('INSERT INTO missing_table VALUES(1)')]);
+ assert.equal(await run(now),false);
+ db.batch=batch;
+ assert.equal(await run(now+1000),true);
+ const row=await db.prepare("SELECT * FROM mel_error_ledger WHERE source='core/tool'").first();
+ assert.equal(row.code,'TOOL_WORK_RUN_FAILED');assert.equal(row.count,1);
+ assert.equal((await db.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE type='table' AND name='dev_jobs'").first()).n,0);
+});

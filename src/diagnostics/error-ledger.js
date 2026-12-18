@@ -45,6 +45,21 @@ export async function recordError(db, { source, code, detail = '', now = Date.no
   return fingerprint;
 }
 
+// The observer batches these writes BEFORE its cursor CAS. D1 serializes
+// the transaction. A failed transaction or a competing observer consumes
+// neither a second occurrence nor an audit position without its incident.
+export async function prepareIncidentWrite(db,{code,count,detail,at,key,previous}){
+  if(!Number.isSafeInteger(count)||count<1||count>256||!/^TOOL_[A-Z_]+_FAILED$/.test(code))
+    throw Error('INVALID_CORE_INCIDENT');
+  await ensureSchema(db);
+  return db.prepare(`INSERT INTO mel_error_ledger (fingerprint,source,code,detail,count,first_seen,last_seen,status)
+    SELECT ?,'core/tool',?,?,?,?,?,'OPEN'
+    WHERE COALESCE((SELECT last_seen FROM dev_bridge_state WHERE bridge_id=?),-1)=?
+    ON CONFLICT(fingerprint) DO UPDATE SET count=count+excluded.count,
+      detail=excluded.detail,last_seen=MAX(last_seen,excluded.last_seen)`)
+    .bind(errorFingerprint('core/tool',code),code,clean(detail,300),count,at,at,key,previous);
+}
+
 /** Reads the error code of a failed JSON response without consuming it. */
 export async function errorCodeOf(response) {
   try {
@@ -150,7 +165,7 @@ export async function queueErrorRepairs(db, { enqueue, now = Date.now(), limit =
   // This is not an execution lock: the supervised D1 single-flight fence remains authoritative.
   const admissionLimit = Math.min(MAX_REPAIRS_PER_RUN, Math.max(0, Number(limit) || 0));
   const selection = coreOnly
-    ? "SELECT * FROM mel_error_ledger WHERE status = 'OPEN' AND (source='max2/local' OR (source='core/chat' AND code='CHAT_FAILED') OR source LIKE 'scheduled %') ORDER BY (source='max2/local') DESC,count DESC,last_seen DESC LIMIT ?"
+    ? "SELECT * FROM mel_error_ledger WHERE status = 'OPEN' AND (source='max2/local' OR (source='core/chat' AND code='CHAT_FAILED') OR source='core/tool' OR source LIKE 'scheduled %') ORDER BY (source='max2/local') DESC,count DESC,last_seen DESC LIMIT ?"
     : "SELECT * FROM mel_error_ledger WHERE status = 'OPEN' ORDER BY count DESC, last_seen DESC LIMIT ?";
   const rows = admissionLimit ? (await db.prepare(selection).bind(admissionLimit).all())?.results || [] : [];
   const queued = [];
@@ -164,7 +179,14 @@ export async function queueErrorRepairs(db, { enqueue, now = Date.now(), limit =
       priority: 'P0',
       // Pin the first inspection to the affected code and its regression,
       // never a path or a command derived from an exception's text.
-      ...(row.source==='core/chat'&&row.code==='CHAT_FAILED'?{inspectionPaths:[
+      ...(row.source==='core/tool'?{inspectionPaths:
+        ['TOOL_WORK_OPEN_FAILED','TOOL_WORK_LIST_FAILED'].includes(row.code)?[
+        'src/capabilities/work-introspection-capabilities.js','src/work/d1-work-dag-store.js','tests/work-introspection-capabilities.test.mjs',
+      ]:row.code.startsWith('TOOL_WORK_')?[
+        'src/capabilities/work-capabilities.js','src/work/d1-work-dag-store.js','tests/core-supervision.test.mjs',
+      ]:[
+        'src/core/orchestrator/gen2-runtime.js','src/capabilities/default-bus.js','tests/core-supervision.test.mjs',
+      ]}:row.source==='core/chat'&&row.code==='CHAT_FAILED'?{inspectionPaths:[
         'src/api/native-chat.js','src/api/chat-stream.js','tests/core-supervision.test.mjs',
       ]}:row.source==='max2/local'&&row.code==='MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED'?{inspectionPaths:[
         'src/evolution/max2-local-teacher-review.js','src/evolution/max2-preteacher-admission.js','tests/gen2/max2-local-teacher-review.test.mjs',

@@ -269,7 +269,7 @@ export const MAX_MODE_EXPLANATION = 'Le mode MAX, c’est mon auto-développemen
   + 'les garde-fous restent : tests obligatoires, pause du propriétaire respectée, aucun mouvement de fonds, secrets uniquement dans le coffre chiffré. '
   + 'Sans MAX, chaque changement attend la validation du propriétaire.';
 
-export function formatVerifiedAutonomyRuntimeResponse(result, { fallback = '', operation = 'tick', explainMax = false, nextMission = false } = {}) {
+export function formatVerifiedAutonomyRuntimeResponse(result, { fallback = '', operation = 'tick', explainMax = false, nextMission = false, incidentKey = null } = {}) {
   if (!result || typeof result !== 'object') return String(fallback || '').trim();
 
   const status = String(result.status || result.readiness?.status || 'UNKNOWN').toUpperCase();
@@ -291,6 +291,26 @@ export function formatVerifiedAutonomyRuntimeResponse(result, { fallback = '', o
     : 'le contrôle d’autonomie n’est pas en pause';
   const lines = [];
 
+  if(operation==='status'&&incidentKey){
+    const work=result.work, report=work?.supervision, entries=report?.followup;
+    const notice=Array.isArray(entries)?entries.find(n=>n.key===incidentKey):null;
+    const lines=[];
+    if(notice)lines.push(notice.title+' · '+notice.text);
+    else if(incidentKey.startsWith('repair-')){
+      lines.push('Cette alerte a changé ou son état est indisponible. Je n’ai pas relancé de commande.');
+    }
+    if(!notice){
+      if(Array.isArray(entries))for(const n of entries.slice(0,4))lines.push(n.title+' · '+n.text);
+      if(report?.repairs)lines.push('Registre des corrections · '+report.repairs.pending+' à examiner · '+report.repairs.linked+' associées à une mission.');
+      if(work?.coordination?.message)lines.push(work.coordination.message);
+      if(!lines.length)lines.push('Le registre des incidents est indisponible. Aucune correction confirmée.');
+    }
+    if(control.paused===true)lines.push('MAX2 est en pause. Je continue le suivi sans lancer de développement.');
+    else if(control.max_autonomy!==true)lines.push('MAX2 est désactivé. Le suivi des incidents reste disponible.');
+    else if(work?.access?.message)lines.push(work.access.message);
+    if(work?.max2?.local_ready===false)lines.push('Le PC reste indisponible pour une nouvelle demande locale.');
+    return lines.join('\n');
+  }
   if(operation==='status'&&nextMission){
     const work=result.work;
     const labels=Array.isArray(work?.pending_labels)?work.pending_labels.filter(row=>

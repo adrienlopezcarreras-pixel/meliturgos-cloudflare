@@ -160,3 +160,9 @@ Directive applicable aux agents et aux déploiements dans [WORKERS_AI_DEPRECATIO
 Le lancement habituel et la commande signée `START_LOCAL_MAX2` restent limités au plan. La valeur de configuration `OWNER_SIGNED_CANDIDATE` autorise le traitement d’une demande distincte `PREPARE_LOCAL_MAX2_CANDIDATE` du propriétaire via le workflow de lancement après publication. Elle ne donne aucun mandat par elle-même. Les deux audiences OIDC sont distinctes. L’arrêt manuel reste prioritaire.
 
 La proposition porte sur une mission locale, dans la durée du mandat initial, avec vérification de la révision du Worker, de la candidate, du plan, de Teacher et des modèles. Un changement d’autorité ou une échéance dépassée interrompt le traitement. Aucun déploiement ni application sur la branche ne découle de cette proposition. Les reçus, la qualification du pont, les tests et le Council restent nécessaires pour les changements produits par MEL.
+
+## Suivi des incidents des outils
+
+À chaque cycle minute, CORE lit une page du journal. Les statuts FAILED alimentent le registre par famille et par opération Work connue. Un refus ne devient pas une autorisation. L’écriture du registre et la progression du curseur partagent une transaction D1. Une erreur de sauvegarde laisse la page à reprendre. La lecture initiale ne transforme pas les incidents anciens en nouvelles demandes.
+
+Une panne de liste Work déclenche une lecture réduite en base. CORE ne rejoue jamais la commande d’origine. Une lecture réussie ne démontre pas la résolution. Le chat et Activité rapprochent la fiche et la mission, y compris après redémarrage. « Corrige le » en réponse à la fiche relit le registre. Le traitement passe par la file existante et dépend de son mandat. Un avis du Council, une mission terminée ou un cycle sans erreur ne certifient pas une correction en production.

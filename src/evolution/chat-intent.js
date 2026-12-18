@@ -40,6 +40,16 @@ function normalizedControlText(text) {
     .toLowerCase().trim().replace(/\s+/g,' ');
 }
 
+// A reference from the visible chat is only a lookup hint. It cannot
+// create a new request, confer authority or select a command for replay.
+export function incidentFollowup(text,context){
+ const v=normalizedControlText(text).replace(/^(?:mel|stp)[ ,]+/,'').replace(/[\s?!.]+$/,'');
+ if(/^(?:ou en (?:sont (?:les|tes) corrections|est la correction)|(?:suivi|etat) des (?:incidents|corrections)|quels (?:incidents|problemes) (?:restent|sont ouverts)|qu['’]as[- ]tu corrige)$/.test(v))return 'report';
+ if(context?.surface!=='mel-full'||!/^(?:corrige|repare|resous|traite|regle|verifie)(?:[- ](?:le|la|les|ca|cela|ce probleme|cet incident|cette erreur))?(?: stp)?$/.test(v))return null;
+ const key=context.core_notice;
+ return typeof key==='string'&&/^(?:repair-TOOL_|tools-|repeat-|modules-|[A-Z_]+-\d)[a-zA-Z0-9_-]{1,118}$/.test(key)?key:null;
+}
+
 // An elliptical request in the developer chat reads the queue. It is
 // never permission to cancel, skip a receipt, resume after STOP or launch.
 export function asksNextMission(text,context){
@@ -291,7 +301,7 @@ export async function injectEvolutionPreflightCapability(request, env = {}) {
     || knowledgeFirst.input?.save_file === true
     || knowledgeFirst.input?.remember === true
   );
-  if (directMelSupervisionRead(text)||asksNextMission(text,body.intent_context)) {
+  if (directMelSupervisionRead(text)||asksNextMission(text,body.intent_context)||incidentFollowup(text,body.intent_context)) {
     routeDeterministic(body, {id:'autonomy.status',input:{}}, 'AUTONOMY_CONTROL');
   } else if (selfStateFirst) {
     routeDeterministic(body, selfStateFirst, 'SELF_STATE');

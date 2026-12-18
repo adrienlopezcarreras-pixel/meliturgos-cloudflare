@@ -12,7 +12,7 @@ export async function admitCoreRepair({env,owner,signal,workerSha,version}) {
   const db=env?.DB;
   const policy=readMax2OneClickPolicy(env);
   if(!policy||!db?.prepare||!owner||!workerSha||!version||signal?.aborted) return 'NOT_AUTHORIZED';
-  const pending=await db.prepare("SELECT 1 AS open FROM mel_error_ledger WHERE status='OPEN' AND (source='max2/local' OR (source='core/chat' AND code='CHAT_FAILED') OR source LIKE 'scheduled %') LIMIT 1")
+  const pending=await db.prepare("SELECT 1 AS open FROM mel_error_ledger WHERE status='OPEN' AND (source='max2/local' OR (source='core/chat' AND code='CHAT_FAILED') OR source='core/tool' OR source LIKE 'scheduled %') LIMIT 1")
     .first().catch(()=>null);
   if (!pending?.open) return 'NO_PENDING_REPAIR';
   const permitted=async()=>{
