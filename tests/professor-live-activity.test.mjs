@@ -29,6 +29,48 @@ function browser(t,fetch=async()=>response(null)) {
   return {w,messages};
 }
 
+test('both panels name the matched autonomous job when the local conversation is idle',t=>{
+  const {w}=browser(t);
+  const slot={reserved:true,executing:true,mission_id:'job',roadmap_id:'A-1',status:'WAITING_TEACHER'};
+  const job={id:'job',queue_state:'ACTIVE',requested_by:'mel-autonomy',status:slot.status,roadmap_id:slot.roadmap_id,
+    goal:'Vérifier le calcul du planning',max2_stage:'TEACHER',status_text:'Revue en attente.'};
+  const read=(changes={})=>w.melDisplayMax({max2:true,control:{paused:false,max_autonomy:true},scheduler_slot:slot,jobs:[job],...changes});
+  const firstLines=()=>['#objectiveActivity','#melCodeLiveStatus'].map(id=>w.qs(id).textContent);
+  read();
+  for(const line of firstLines())assert.equal(line,'Mission autonome · Vérifier le calcul du planning');
+  const turn=w.melBeginActivity('question','code');
+  read();
+  for(const line of firstLines())assert.match(line,/attente du serveur/);
+  turn.finish({ok:true,text:'Bonjour'});
+  read();
+  for(const line of firstLines())assert.equal(line,'Réponse reçue');
+  w.melResetActivity();
+  for(const line of firstLines())assert.match(line,/Mission autonome/);
+  w.melUpdateWorkActivity('cycle','Travail en cours');
+  read();
+  for(const line of firstLines())assert.equal(line,'Travail en cours');
+  w.melResetActivity();
+  for(const changes of [{control:{paused:true,max_autonomy:true}},{control:{paused:false,max_autonomy:false}},
+    {jobs:[job,job]},{jobs:[{...job,max2_stage:'UNKNOWN'}]},{jobs:[{...job,status:'COMPLETED'}]},{jobs:[{...job,id:'old'}]},
+    {jobs:[{...job,requested_by:'owner-chat'}]},{jobs:[{...job,roadmap_id:'other'}]},
+    {scheduler_slot:{...slot,reserved:false}},{scheduler_slot:{...slot,executing:false}}]){
+    read(changes);
+    for(const line of firstLines())assert.doesNotMatch(line,/Mission autonome|planning/);
+  }
+  read({jobs:[{...job,goal:'Inspecter Bearer sample-value et <img src=x> '+ 'a'.repeat(200)}]});
+  for(const line of firstLines()){
+    assert.match(line,/MASQUÉ/);
+    assert.doesNotMatch(line,/sample-value/);
+    assert.ok(line.length<=90);
+  }
+  assert.equal(w.document.querySelectorAll('#objectiveActivity img,#melCodeLiveStatus img').length,0);
+  w.activity.max='Actualisation de la mission MAX…';
+  w.melPaintActivity();
+  for(const line of firstLines())assert.doesNotMatch(line,/Mission autonome|Inspecter/);
+  w.melDisplayMax(null);
+  for(const line of firstLines())assert.doesNotMatch(line,/Mission autonome|Inspecter/);
+});
+
 test('late read from another tab does not replace the new plan and failed edits keep typed input',async t=>{
   const late=Promise.withResolvers(), requests=[];
   const {w}=browser(t,async (url,options)=>{
