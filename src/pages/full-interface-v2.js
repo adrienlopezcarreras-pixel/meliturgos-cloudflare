@@ -999,7 +999,7 @@ async function sendChat(overrideText=null,source='text',queuedRole=null,queuedCo
     return result;
   }
   finally{
-    chatActiveController=null;chatQueueStatus();showCoreMessages();qs('#chatInterrupt').disabled=false;
+    chatActiveController=null;chatQueueStatus();if(typeof showCoreMessages==='function')showCoreMessages();qs('#chatInterrupt').disabled=false;
     if(qs('#melCodeContinue'))qs('#melCodeContinue').disabled=!melCodeLastRequest||melChatRole!=='code';
     if(chatPendingTurns.length&&completed){
       const next=chatPendingTurns.shift();chatQueueStatus();
@@ -1096,7 +1096,7 @@ async function loadChatConversation(id){
       const role=String(row?.role||'').toLowerCase();
       if(role==='user'||role==='assistant'||role==='mel')addMsg(role==='user'?'user':'mel',row?.content||row?.text||'',row.metadata||{});
     }
-    showCoreMessages();
+    if(typeof showCoreMessages==='function')showCoreMessages();
     melResumeGoalReads();
     status.textContent=id?'Conversation de cet onglet restaurée.':'Dernier échange repris.';
   }catch(e){
@@ -1113,7 +1113,7 @@ function startNewCleanConversation(){
   switchObjectiveChat();
   chatPendingTurns.length=0;chatQueueStatus();
   qs('#chatlog').innerHTML='';addMsg('mel','Nouvelle conversation. Historique de cette discussion réinitialisé.');
-  showCoreMessages();
+  if(typeof showCoreMessages==='function')showCoreMessages();
   qs('#chatStatus').textContent='Nouvelle conversation prête · anciens échanges et mémoires conservés.';
 }
 qs('#newCleanChat').addEventListener('click',startNewCleanConversation);
@@ -1584,9 +1584,8 @@ function max2LocalAdmissionText(admission){
 const coreReadKey='mel.core.read.v1';
 const coreRead=new Set();
 let coreFeed=null;
-const coreJump=qs('#coreJump');
 function syncCoreJump(){
-  const log=qs('#chatlog');
+  const log=qs('#chatlog'),coreJump=qs('#coreJump');
   if(!log||!coreJump)return;
   const box=log.getBoundingClientRect();
   const unread=Array.from(log.querySelectorAll('[data-core-key]')).find(node=>{
@@ -1601,7 +1600,6 @@ function syncCoreJump(){
     unread.focus({preventScroll:true});
   };
 }
-qs('#chatlog')?.addEventListener('scroll',syncCoreJump,{passive:true});
 function showCoreMessages(messages,observedAt){
   if(Array.isArray(messages))coreFeed={messages,observedAt,received:Date.now()};
   const log=qs('#chatlog');
@@ -3083,10 +3081,11 @@ qsa('[data-pd-connect]').forEach(button=>{if(button.id==='yahooPipedream')return
 
 mountMax2Mandate(document,jfetch,reloadAutonomyAfterAction);
 document.addEventListener('visibilitychange',()=>{
-  if(!document.hidden){showCoreMessages();loadAutonomy().catch(()=>{});}
+  if(!document.hidden){if(typeof showCoreMessages==='function')showCoreMessages();loadAutonomy().catch(()=>{});}
 });
 setInterval(()=>{if(!document.hidden)loadAutonomy().catch(()=>{})},30000);
 async function boot(){
+  qs('#chatlog')?.addEventListener('scroll',syncCoreJump,{passive:true});
   qs('#pcMode')?.addEventListener('click',()=>document.querySelector('.nav button[data-view="computer"]')?.click());
   refreshPcMode();
   qs('#codeMetric').textContent='MANUEL';
