@@ -166,3 +166,9 @@ La proposition porte sur une mission locale, dans la durée du mandat initial, a
 À chaque cycle minute, CORE lit une page du journal. Les statuts FAILED alimentent le registre par famille et par opération Work connue. Un refus ne devient pas une autorisation. L’écriture du registre et la progression du curseur partagent une transaction D1. Une erreur de sauvegarde laisse la page à reprendre. La lecture initiale ne transforme pas les incidents anciens en nouvelles demandes.
 
 Une panne de liste Work déclenche une lecture réduite en base. CORE ne rejoue jamais la commande d’origine. Une lecture réussie ne démontre pas la résolution. Le chat et Activité rapprochent la fiche et la mission, y compris après redémarrage. « Corrige le » en réponse à la fiche relit le registre. Le traitement passe par la file existante et dépend de son mandat. Un avis du Council, une mission terminée ou un cycle sans erreur ne certifient pas une correction en production.
+
+## Instrumentation V7 dans la limite locale
+
+Le contrat V7 conserve intégralement le but et le plan. Le contexte de génération se limite à deux points d’insertion uniques, dans le bus et le registre des profils, et au fichier de test absent sur la révision inspectée. Une cible déjà inscrite, un test existant, une absence non confirmée, une ambiguïté ou un dépassement de 1 900 octets arrêtent la préparation. La source de vérité du parent reste en lecture seule.
+
+La sortie locale est une proposition de code non fiable. Le serveur reconstruit les modifications additives et analyse les imports JavaScript, en excluant les exemples de code dans les chaînes de caractères. Les contrôles de structure ne prouvent ni l’innocuité ni la valeur du test. La revue du Council et l’exécution isolée des régressions sont nécessaires. Seule une vérification ultérieure du parent sur la version déployée peut le certifier.

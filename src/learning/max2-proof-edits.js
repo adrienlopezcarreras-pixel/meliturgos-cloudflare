@@ -1,0 +1,78 @@
+// A V7 proof is an additive proposal, never evidence of runtime success.
+// Paths, the two insertions, review scope and test target come from the
+// inspected contract. A proposal still needs the normal syntax/import,
+// Council, isolated tests and independent publication gates.
+import {parse} from 'acorn';
+const src=['src/capabilities/default-bus.js','src/roadmap/runtime-recertification.js','src/roadmap/roadmap-truth.js'];
+const anchors=['  const bus = new CapabilityBus({ audit });','export const ROADMAP_RECERTIFICATION_PROFILES = Object.freeze({'];
+function invalid(code='MAX2_PROOF_SCOPE_INVALID'){throw Object.assign(Error(code),{code});}
+export function proofEditRequest({goal,approvedPlan,allowedPaths,files,inScope}){
+ const id=/^\[ROADMAP-PROOF-((?:GEN2|MEL)-[A-Z0-9-]{1,70})\] /.exec(goal)?.[1];
+ if(!id||!goal.includes('VERIFY_EXISTING_INTERDIT')||!goal.endsWith('FOCUS_CODE createDefaultCapabilityBus ROADMAP_RECERTIFICATION_PROFILES')||
+    !approvedPlan.startsWith('DECISION: IMPLEMENT\nFICHIERS: '+src[0]+'\n'))invalid();
+ const paths=[...src,'tests/roadmap-recertification-'+id.toLowerCase()+'.test.mjs'];
+ if(allowedPaths.length!==4||files.length!==4||paths.some(path=>!allowedPaths.includes(path)||!files.some(f=>f.path===path))||
+    inScope.find(f=>f.path===paths[3])?.absent_at_candidate!==true)invalid();
+ const ordered=paths.map(path=>files.find(f=>f.path===path));
+ if(ordered[3].content!==''||!ordered[2].content.includes("'"+id+"'")||
+    new RegExp("['\"]"+id+"['\"]\\s*:").test(ordered[1].content))invalid();
+ const visible=anchors.map((content,i)=>{
+  const f=ordered[i],at=f.content.indexOf(content);
+  if(at<0||f.content.indexOf(content,at+1)>=0||!f.content.split(/\r?\n/).includes(content))invalid();
+  return {path:f.path,content};
+ });
+ visible.push({...ordered[3]});
+ const prompt=[goal,approvedPlan,...anchors,
+  'JSON only {"id":"name.verify","handler":"async input=>{...}","test":"..."}',
+  'Read-only audit. input={}, env available. Throw on missing evidence. No side effects.',
+  'New node:test module in tests/ imports ../src/capabilities/default-bus.js. Assert success and refusal.'].join('\n');
+ if(new TextEncoder().encode(prompt).length>1900)invalid('MAX2_LOCAL_MENTOR_CONTEXT_TOO_LARGE');
+ return {files:ordered,visible,prompt,allowedPaths:visible.map(f=>f.path),executionPolicy:'LOCAL_ONLY',proofTarget:id};
+}
+
+// The bus itself contains embedded test source. Check actual import nodes
+// against the pinned reader instead of treating those strings as imports.
+export function proofImports(content){
+ const tree=parse(content,{sourceType:'module',ecmaVersion:'latest'});
+ const todo=[tree],specs=new Set();
+ while(todo.length){
+  const node=todo.pop();
+  if(!node||typeof node!=='object')continue;
+  if(['ImportDeclaration','ImportExpression','ExportAllDeclaration','ExportNamedDeclaration'].includes(node.type)&&node.source){
+   const path=node.source.value;
+   if(typeof path!=='string')invalid('MENTOR_MISSING_IMPORT');
+   if(path.startsWith('.'))specs.add(path);
+  }
+  for(const child of Object.values(node))if(child&&typeof child==='object')todo.push(child);
+ }
+ return [...specs];
+}
+
+export function proofEdits(raw,request){
+ const fail=()=>invalid('MAX2_PROOF_EDITS_INVALID');
+ let data,tree,fn;
+ const options={ecmaVersion:'latest',sourceType:'module'};
+ try{
+  data=JSON.parse(raw);
+  if(Object.keys(data).sort().join(',')!=='handler,id,test'||Object.values(data).some(v=>typeof v!=='string'))fail();
+  const object=parse('('+raw+')',options).body[0].expression;
+  if(object.properties.length!==3)fail();
+  tree=parse('('+data.handler+'\n)',options);
+  fn=tree.body[0]?.expression;
+  if(fn?.start!==1||fn?.end!==1+data.handler.length)fail();
+ }catch{fail();}
+ const {handler,id,test}=data;
+ if(!/^[a-z][a-z0-9.-]{1,60}\.verify$/.test(id)||tree.body.length!==1||fn?.type!=='ArrowFunctionExpression'||
+    !fn.async||fn.params.length!==1||fn.params[0].name!=='input'||fn.body.type!=='BlockStatement'||
+    !/\breturn\b/.test(handler)||!/\b(?:if|throw)\b|\?/.test(handler)||!/\b(?:input|env)\b/.test(handler.slice(fn.body.start-1))||
+    !test.includes(id)||!test.includes('../src/capabilities/default-bus.js')||!/\btest\s*\(/.test(test)||
+    (test.match(/\bassert[.(]/g)||[]).length<2||request.files[0].content.includes(id))fail();
+ const [bus,profiles,newTest]=request.visible;
+ const definition={id,name:id,category:'diagnostic',version:'1.0.0',provider:'core',description:'Audit '+request.proofTarget,
+   input_schema:{type:'object',additionalProperties:false},output_schema:{type:'object'},risk:'LOW',permissions:[],health:'HEALTHY',enabled:true};
+ return {tests:['test'],edits:[
+  {path:bus.path,find:bus.content,replace:bus.content+'\n  bus.discover('+JSON.stringify(definition)+', ('+handler+'\n));'},
+  {path:profiles.path,find:profiles.content,replace:profiles.content+'\n  "'+request.proofTarget+'": "'+id+'",'},
+  {path:newTest.path,find:'',replace:test},
+ ]};
+}

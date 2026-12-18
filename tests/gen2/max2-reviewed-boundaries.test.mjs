@@ -172,3 +172,49 @@ test('distinguish repeated addition from a sum, with no prescribed output',()=>{
     sample(code.replace('+','-'),note,goal).v6])
   assert.doesNotMatch(prompt,/Repeated addition/);
 });
+
+import {readFile} from 'node:fs/promises';
+import {proofRecipeRoadmapItem} from '../../src/roadmap/proof-recipe-contracts.js';
+import {roadmapCodeMissionGoal} from '../../src/evolution/roadmap-code-missions.js';
+import {validateMax2MentorResponse} from '../../src/learning/mentor-engine.js';
+import {decodeMax2LocalPlanJson} from '../../src/evolution/max2-local-plan-json.js';
+
+async function proofCase(id,title){
+ const item=proofRecipeRoadmapItem({id,title});
+ const goal=roadmapCodeMissionGoal(item);
+ const allowedPaths=[...item.code_paths,...item.test_paths];
+ const inspectedFiles=await Promise.all(item.code_paths.map(async path=>({path,content:await readFile(new URL('../../'+path,import.meta.url),'utf8')})));
+ inspectedFiles.push({path:item.test_paths[0],content:'',absent_at_candidate:true});
+ const approvedPlan=decodeMax2LocalPlanJson(JSON.stringify({DECISION:'IMPLEMENT',FICHIERS:allowedPaths[0],
+  CHANGEMENTS:'add read-only proof',REUTILISATION:'existing audit bus',TESTS:'check invalid action',RISQUES:'no side effects',
+  ROLLBACK:'revert new registration',CRITERES_DE_FIN:'both cases verified',LIVE_CHECKS:''}),7,inspectedFiles);
+ return {goal,approvedPlan,allowedPaths,inspectedFiles,planningVersion:7};
+}
+
+for(const [id,title] of [['GEN2-30','Computer Use abstraction'],['GEN2-16','Module Lab']])test('V7 real source fits the local code boundary and retains the complete contract '+id,async()=>{
+ const input=await proofCase(id,title);
+ assert.ok(input.inspectedFiles.reduce((n,f)=>n+f.content.length,0)>100000);
+ const request=createMax2LocalMentorRequest(input);
+ assert.ok(Buffer.byteLength(request.prompt)<=1900&&request.prompt.includes(input.goal)&&request.prompt.includes(input.approvedPlan));
+ assert.ok(request.visible.every(f=>request.prompt.includes(f.content)));
+ assert.equal(request.files[0].content,input.inspectedFiles[0].content);
+ assert.throws(()=>createMax2LocalMentorRequest({...input,goal:input.goal+'é'.repeat(800)}));
+ assert.throws(()=>createMax2LocalMentorRequest({...input,planningVersion:5}),/CONTEXT_TOO_LARGE/);
+ assert.throws(()=>createMax2LocalMentorRequest({...input,allowedPaths:[...input.allowedPaths,'src/extra.js']}));
+ for(const file of [{absent_at_candidate:false},{content:'test("existing",()=>{})'}]){
+  const inspectedFiles=structuredClone(input.inspectedFiles);Object.assign(inspectedFiles[3],file);
+  assert.throws(()=>createMax2LocalMentorRequest({...input,inspectedFiles}));
+ }
+ const accept=payload=>validateMax2MentorResponse({raw:JSON.stringify(payload),request,pathExists:async p=>readFile(new URL("../../"+p,import.meta.url)).then(()=>true,()=>false)});
+ const candidate={id:'fixture.audit.verify',handler:"async input=>{if(!input.flag)return {ok:false};return {ok:Boolean(input.flag)};}",
+  test:"import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport {createDefaultCapabilityBus} from '../src/capabilities/default-bus.js';\ntest('reject missing flag',async()=>{const bus=createDefaultCapabilityBus({});assert.notEqual((await bus.execute('fixture.audit.verify',{})).ok,true);assert.equal(typeof bus.execute,'function');});"};
+ for(const bad of [{id:'invalid'},{test:''},{handler:'async input=>{return {ok:true}}'},{handler:'async input=>true'},{bus:'return true'},{test:'test(1)'},{changes:[]},{path:'src/unapproved.js'}])await assert.rejects(()=>accept({...candidate,...bad}));
+ await assert.rejects(()=>accept({...candidate,test:"import '../src/unavailable-proof-import.js';\n"+candidate.test}),/MENTOR_MISSING_IMPORT/);
+ const out=await accept(candidate);
+ assert.deepEqual(out.changes.map(c=>c.path),[input.allowedPaths[0],input.allowedPaths[1],input.allowedPaths[3]]);
+ for(const [i,anchor] of request.visible.slice(0,2).entries()){
+   assert.ok(out.changes[i].content.includes(anchor.content));
+   assert.ok(out.changes[i].content.endsWith(input.inspectedFiles[i].content.split(anchor.content)[1]));
+ }
+ assert.match(out.changes[1].content,new RegExp(id+'[^\\n]+fixture\\.audit\\.verify'));
+});

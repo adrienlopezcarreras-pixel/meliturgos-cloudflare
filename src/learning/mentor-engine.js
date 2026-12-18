@@ -101,13 +101,13 @@ function safePath(path) {
 
 // A relative import to a file that does not exist only fails after the
 // Bridge's full test run. Reject it here so another provider can answer.
-async function assertImportsResolve(proposal, pathExists, inspectedFiles = []) {
+async function assertImportsResolve(proposal, pathExists, inspectedFiles = [], proof=false) {
   if (typeof pathExists !== 'function') return proposal;
   const known = new Set([...proposal.changes, ...inspectedFiles].map(file => file.path));
   for (const change of proposal.changes) {
     if (!/\.(?:m?js|cjs)$/.test(change.path)) continue;
     const dir = change.path.split('/').slice(0, -1);
-    const specs = [...String(change.content || '').matchAll(/(?:from\s+|import\s*\(\s*|^\s*import\s+)['"](\.{1,2}\/[^'"]+)['"]/gm)].map(m => m[1]);
+    const specs = proof?proofImports(change.content):[...String(change.content || '').matchAll(/(?:from\s+|import\s*\(\s*|^\s*import\s+)['"](\.{1,2}\/[^'"]+)['"]/gm)].map(m => m[1]);
     for (const spec of new Set(specs)) {
       const parts = [...dir];
       for (const segment of spec.split('/')) {
@@ -1121,6 +1121,7 @@ export function createMax2MentorRequest({goal,approvedPlan,inspectedFiles,allowe
     !files.slice(0,6).some(f=>scope.has(f.path)&&f.path.startsWith('tests/')))fail('MAX2_MENTOR_SOURCE_SCOPE_REQUIRED');
  return {prompt,files,visible,allowedPaths:[...scope]};
 }
+import {proofEditRequest,proofEdits,proofImports} from './max2-proof-edits.js';
 import {pairedLocalEdits} from './max2-regression.js';
 import {contradictsLiteralRegression} from './max2-literal-check.js';
 import {isLocalFocusCodePath,localEditPrompt} from '../evolution/max2-local-focus.js';
@@ -1144,6 +1145,10 @@ export function createMax2LocalMentorRequest({goal,approvedPlan,inspectedFiles,a
     !files.some(f=>(paired?isLocalFocusCodePath(f.path):/^src\/.+\.m?js$/.test(f.path))&&f.content.trim())||
     !files.some(f=>/^tests\/.+\.test\.mjs$/.test(f.path)))
    fail('MAX2_LOCAL_MENTOR_SOURCE_SCOPE_REQUIRED');
+ if(planningVersion===7){
+   if(paired||visibleFiles!==undefined||feedback!==undefined)fail('MAX2_PROOF_SCOPE_INVALID');
+   return proofEditRequest({goal,approvedPlan,allowedPaths,files,inScope});
+ }
  const focused=visibleFiles!==undefined;
  if(focused&&(!Array.isArray(visibleFiles)||visibleFiles.length!==files.length||
     new Set(visibleFiles.map(v=>v.path)).size!==files.length||
@@ -1166,7 +1171,7 @@ export function createMax2LocalMentorRequest({goal,approvedPlan,inspectedFiles,a
 export async function validateMax2MentorResponse({raw,request,provenance,pathExists}={}){
  const fail=code=>{throw Object.assign(Error(code),{code});};
  if(typeof raw!=='string'||!raw.trim()||!request||typeof pathExists!=='function')fail('MAX2_MENTOR_RESULT_REQUIRED');
- const parsed=request.promptVersion===2?pairedLocalEdits(raw,request):parseJsonCandidate(raw);
+ const parsed=request.proofTarget?proofEdits(raw,request):request.promptVersion===2?pairedLocalEdits(raw,request):parseJsonCandidate(raw);
  if(!Array.isArray(parsed.edits)||!parsed.edits.length||parsed.changes?.length||parsed.path)fail('MAX2_MENTOR_EXACT_EDITS_REQUIRED');
  const scope=new Set(request.allowedPaths);
  for(const edit of parsed.edits){
@@ -1183,7 +1188,7 @@ export async function validateMax2MentorResponse({raw,request,provenance,pathExi
    }
  }
  const localCodePath=request.promptVersion===2?request.visible[0].path:undefined;
- const proposal=await assertImportsResolve(normalizeProposal(parsed,provenance,request.files,[],[],request.visible,localCodePath),pathExists,request.files);
+ const proposal=await assertImportsResolve(normalizeProposal(parsed,provenance,request.files,[],[],request.visible,localCodePath),pathExists,request.files,Boolean(request.proofTarget));
  if(request.promptVersion===2){
   if(!proposal.changes.some(f=>isLocalFocusCodePath(f.path)))fail('MENTOR_IMPLEMENTATION_REQUIRED');
   if(!proposal.changes.some(f=>/^tests\/.+\.test\.mjs$/.test(f.path)))fail('MENTOR_TEST_REQUIRED');
