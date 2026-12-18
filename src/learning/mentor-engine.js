@@ -4,6 +4,7 @@ import { createMentorCompanionFallback } from './mentor-companion-provider.js';
 import { MentorMemoryRepository } from './mentor-memory.js';
 import { createDefaultAugmentioPool } from '../augmentio/default-pool.js';
 import { ZeroEuroGovernor } from '../augmentio/zero-euro-governor.js';
+import { requiresLocalInference } from '../augmentio/inference-policy.js';
 import { sanitizeInferenceSettings } from './inference-adaptation.js';
 import { createLocalPcCoderProvider } from '../models/local-pc-model.js';
 
@@ -465,6 +466,21 @@ function sourceBlock(files) {
   }).join('\n');
 }
 
+// Both adapters require owner opt-in. A cloud cost receipt with a local
+// provider label cannot establish that the prompt will stay on the PC.
+function authorizedLocalCoder(provider, governor) {
+  if (provider.enabled !== true || !Array.isArray(provider.capabilities)
+      || !provider.capabilities.includes('CODE') || !governor.allows(provider)) return false;
+  const proof = provider.costProvenance;
+  if (provider.providerId === 'local-pc-coder') {
+    return provider.id === 'local-pc-coder' && proof?.source === 'owner-pc-ollama'
+      && proof.authorization.authority === 'owner-enabled-local-compute';
+  }
+  return provider.providerId === 'local-companion-ai' && provider.id === 'companion-local-ai'
+    && proof?.source === 'prevalidated-owner-paired-local-hardware'
+    && proof.authorization.authority === 'owner-consented-companion-prevalidation';
+}
+
 function promptLimit(provider) {
   const explicit = Number(provider?.maxInputChars);
   if (Number.isFinite(explicit) && explicit > 0) return explicit;
@@ -732,6 +748,7 @@ export class MentorEngine {
   }
 
   async propose({ env, jobId, goal, inspectedFiles = [], previousAttempts = [], mode = 'implement', repairReferences = [], pathExists = null, requireTest = false, failedRounds = 0, allowedPaths = null } = {}) {
+    const localAtStart = requiresLocalInference(env);
     const scope = Array.isArray(allowedPaths) && allowedPaths.length ? new Set(allowedPaths) : null;
     // The supervisor appends the whole manifest status list; models mistake it
     // for the task and "fix" roadmap ID lists, so only the item itself is sent.
@@ -764,16 +781,23 @@ export class MentorEngine {
       this.memory.experienceContext(objective, { limit: learned.inference.memory_results }),
     ]);
     const codeCouncil = mode === 'repair' || previousAttempts.length >= 2;
-    // The PC coder takes the first attempt. A GitHub refusal or a proposal MEL
-    // already rejected moves the work to the online coder.
-    const providers = await this._providers(env, {
+    // A local implementation can retry with feedback. The separate code
+    // Council for a repair or repeated refusals still requires independent models.
+    const localAtSelection = localAtStart || requiresLocalInference(env);
+    const providers = localAtSelection && codeCouncil ? [] : await this._providers(env, {
       codeCouncil,
       // In a repair, previousAttempts holds the failing tests, not the failed
       // rounds: one stubborn test never escalated (30/10: FOUNDER-02 failed
       // three repairs on qwen2.5-coder and never reached gpt-oss-120b).
       escalate: previousAttempts.length >= 3 || Number(failedRounds) >= 2,
     });
-    if (!providers.length) throw Object.assign(new Error('MENTOR_NO_ZERO_COST_CODE_PROVIDER'), { code: 'MENTOR_NO_ZERO_COST_CODE_PROVIDER', status: 503 });
+    const strict = localAtSelection || requiresLocalInference(env);
+    const localIds = new Set(['local-pc-coder', 'local-companion-ai']);
+    const governor = new ZeroEuroGovernor();
+    const localProviders = providers.filter(provider => localIds.has(provider.providerId)
+      && (!strict || (!codeCouncil && authorizedLocalCoder(provider, governor))));
+    const cloudProviders = strict ? [] : providers.filter(provider => !localIds.has(provider.providerId));
+    if (!localProviders.length && !cloudProviders.length) throw Object.assign(new Error('MENTOR_NO_ZERO_COST_CODE_PROVIDER'), { code: 'MENTOR_NO_ZERO_COST_CODE_PROVIDER', status: 503 });
 
     const roles = ['implémenteur principal', 'relecteur architecture et régressions', 'testeur-réparateur'];
     const proposals = [];
@@ -782,13 +806,11 @@ export class MentorEngine {
     let repairAttempted = false;
     let repairValidProposals = 0;
 
-    // The connected PC coder goes first and, when it answers, the cloud coder
-    // is not called. A repair or a previous failure skips the PC.
-    const localIds = new Set(['local-pc-coder', 'local-companion-ai']);
-    const localProviders = providers.filter(provider => localIds.has(provider.providerId));
-    const cloudProviders = providers.filter(provider => !localIds.has(provider.providerId));
-    const problem = mode === 'repair' || previousAttempts.length > 0 || codeCouncil;
-    const tiers = !problem && localProviders.length ? [localProviders, cloudProviders] : [cloudProviders];
+    // The legacy hybrid route escalates after any rejected proposal. Under
+    // LOCAL_ONLY neither a failure nor a provider factory may enable cloud.
+    const problem = codeCouncil || previousAttempts.length > 0;
+    const tiers = strict ? [localProviders]
+      : !problem && localProviders.length ? [localProviders, cloudProviders] : [cloudProviders];
     const providerWaves = [];
     // Normal generation spends another model call only if the preferred coder
     // and its bounded repair could not deliver. A code Council still compares
