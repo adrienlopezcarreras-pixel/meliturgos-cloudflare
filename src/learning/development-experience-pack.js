@@ -1917,6 +1917,28 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1797531004850
   },
   {
+    "id": "codex-max2-strict-comparison-semantics-20261218",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Vérifier que le filtre de régression de MAX2 applique la comparaison réellement demandée par un test.",
+    "input": "Une même valeur primitive peut être vérifiée par une assertion stricte, une inégalité, une comparaison dans assert.ok ou un test de valeur logique.",
+    "before": "Changer la forme du test pouvait laisser passer une régression déjà verte. Assimiler toutes les égalités produirait aussi de faux refus sur le zéro signé.",
+    "after": "Identifier le module importé et la méthode. Pour les primitives de node:assert/strict, appliquer Object.is ou sa négation. Pour les opérateurs === et !==, garder leur sémantique JavaScript. Vérifier les variantes avec le vrai moteur sur des exemples maîtrisés, y compris 0 et -0.",
+    "rationale": "La comparaison choisie change le verdict. Réserver les expressions indécidables à une vérification isolée et ne jamais évaluer le code proposé dans le filtre.",
+    "tests": [
+      "tests/gen2/max2-literal-check.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "regression",
+      "node-assert",
+      "signed-zero"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797555527592
+  },
+  {
     "id": "codex-max2-substantive-paired-edits-20261217",
     "source": "codex",
     "domain": "autonomous-development",

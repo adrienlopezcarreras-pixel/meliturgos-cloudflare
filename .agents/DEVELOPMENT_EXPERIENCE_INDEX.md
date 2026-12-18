@@ -223,6 +223,7 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 - `claude-main-equal-is-not-candidate-applied-20261023` — un paquet n’est « déjà appliqué » que s’il égale main et la candidate exacte.
 - `codex-max2-contract-feedback-20261217` — après un refus pour rupture d’API, guider la correction vers le corps de la déclaration relue et garder les tests indépendants du résultat proposé.
 - `codex-rollback-initial-propagation-20261217` — borner la propagation avant le premier accès à la base et exiger les trois preuves du retour arrière.
+- `codex-max2-strict-comparison-semantics-20261218` — distinguer la comparaison stricte de Node et les opérateurs JavaScript en validant aussi le zéro signé.
 - `codex-max2-substantive-paired-edits-20261217` — rejeter une modification purement typographique, une rupture de signature et une assertion qui ne vérifie rien avant d’exécuter la régression locale.
 - `codex-max2-work-confirmed-result-20261217` — distinguer un reçu de file du résultat exécuté avant la reprise de Work par MAX2.
 - `codex-coalesce-overlapping-recovery-20261217` — regrouper les alertes qui demandent la même restauration et conserver la preuve de tout effet partiel.

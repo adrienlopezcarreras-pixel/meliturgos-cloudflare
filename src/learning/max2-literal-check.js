@@ -68,21 +68,33 @@ function result(statements,call){
  return value(fn.body.body[0].argument,new Map(fn.params.map((p,i)=>[p.name,args[i]])));
 }
 
+// With the verified node:assert/strict import all these methods use
+// Object.is for primitive values, including signed zero.
+const equalMethods=new Set(['equal','strictEqual','deepEqual','deepStrictEqual']);
+const unequalMethods=new Set(['notEqual','notStrictEqual','notDeepEqual','notDeepStrictEqual']);
 function literalCheck(check){
- if(check?.type!=='CallExpression'||check.optional||check.callee.type!=='MemberExpression'||
-    check.callee.object.name!=='assert'||check.callee.computed)return null;
- const method=check.callee.property.name;
+ if(check?.type!=='CallExpression'||check.optional||check.arguments.some(a=>a.type==='SpreadElement'))return null;
+ const {callee}=check;
+ const method=callee.type==='Identifier'&&callee.name==='assert'?'ok':
+  callee.type==='MemberExpression'&&!callee.computed&&callee.object.name==='assert'?callee.property.name:null;
  const [actual,expected]=check.arguments;
- const comparison=method==='ok'&&actual?.type==='BinaryExpression'&&
-  ['>','>=','<','<='].includes(actual.operator)&&numeric(literal(actual.right));
+ const comparison=method==='ok'&&actual?.type==='BinaryExpression';
  const call=comparison?actual.left:actual;
  if(call?.type!=='CallExpression'||call.callee.type!=='Identifier'||call.optional)return null;
  if(comparison){
+  const right=literal(actual.right);
+  if(right===undefined)return null;
+  // JavaScript strict equality considers -0 and 0 equal.
+  if(actual.operator==='==='||actual.operator==='!==')
+   return {call,passes:n=>n===undefined?undefined:(n===right)===(actual.operator==='===')};
+  if(!numeric(right)||!['>','>=','<','<='].includes(actual.operator))return null;
   // Reuse the same primitive comparison rules without invoking the function.
   return {call,passes:n=>numeric(n)?value({...actual,left:{type:'Literal',value:n}},new Map()):undefined};
  }
- if(!['equal','strictEqual'].includes(method)||literal(expected)===undefined)return null;
- return {call,passes:n=>n===undefined?undefined:Object.is(n,literal(expected))};
+ if(method==='ok')return {call,passes:n=>n===undefined?undefined:Boolean(n)};
+ const positive=equalMethods.has(method),target=literal(expected);
+ if((!positive&&!unequalMethods.has(method))||target===undefined)return null;
+ return {call,passes:n=>n===undefined?undefined:Object.is(n,target)===positive};
 }
 
 export function contradictsLiteralRegression(request,proposal,edit){
