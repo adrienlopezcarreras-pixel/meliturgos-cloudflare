@@ -53,6 +53,7 @@ function value(n,params,depth=0){
    const args=n.arguments.map(next);
    if(!args.every(numeric))return;
    if(property.name==='floor'&&args.length===1)return Math.floor(args[0]);
+   if(property.name==='ceil'&&args.length===1)return Math.ceil(args[0]);
    if(property.name==='max'&&args.length===2)return Math.max(args[0],args[1]);
   }
  }

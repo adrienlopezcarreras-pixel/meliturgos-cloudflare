@@ -85,6 +85,16 @@ test('a new literal example must separate the two implementations',async()=>{
  await attempt('a','a*b','7,1),7','7,2),14');
 });
 
+test('a ceiling must reject both an unchanged exact multiple and a wrong new expectation',async()=>{
+ const unary={params:'a'};
+ await assert.rejects(attempt('a/7','Math.ceil(a/7)','21),3','0),0',unary),refused);
+ await assert.rejects(attempt('a/7','Math.ceil(a/7)','21),3','1),0',unary),refused);
+ await attempt('a/7','Math.ceil(a/7)','21),3','1),1',unary);
+ await attempt('a/7','Math.ceil(a/7)','21),3','8),2',unary);
+ // A shadowed binding is outside the static check.
+ await attempt('a/7','Math.ceil(a/7)','21),3','1),0',{...unary,setup:'const Math={ceil:x=>0};\n'});
+});
+
 test('a sign check must distinguish the bug without contradicting the fixed function',async()=>{
  const property={property:true};
  await attempt('a-b','Math.max(0,a-b)','10,3),7','0,1) >= 0',property);
