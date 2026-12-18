@@ -313,3 +313,5 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 - `codex-inline-code-web-intent-20261217` — Traiter le code fourni dès le routage initial et vérifier les appels sortants sur le chemin complet de la page.
 - `codex-local-whole-turn-visible-output-20261217` — vérifier le dernier tour sur les octets transmis et séparer la réponse visible du code complet.
 - `codex-pc-context-vram-20261217` — Adapter le contexte local à la taille encodée et mesurer séparément le chargement et la génération.
+
+- `codex-max2-zero-euro-exact-amounts-20261218` — Conserver le montant exact et l’identité du modèle de la configuration jusqu’à la requête. Tests dans `tests/augmentio-http-chat-adapter.test.mjs`.

@@ -2685,6 +2685,28 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792944000000
   },
   {
+    "source": "codex",
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797563684242,
+    "tests": [
+      "tests/augmentio-http-chat-adapter.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "zero-euro",
+      "augmentio",
+      "configuration"
+    ],
+    "id": "codex-max2-zero-euro-exact-amounts-20261218",
+    "domain": "zero-euro",
+    "task": "Préserver le coût et le modèle autorisés lors de la préparation d’une requête.",
+    "input": "Un tarif mal typé dans la configuration vaut zéro après conversion numérique. Les réglages de génération peuvent aussi changer le modèle envoyé.",
+    "before": "Convertir le tarif avec Number avant de contrôler le type et ajouter les réglages après le modèle et les messages.",
+    "after": "Valider le montant décimal dès sa lecture et à la décision de dépense. Refuser une valeur non nulle arrondie à zéro et les montants contradictoires. Fixer le modèle autorisé et les messages après les options de génération, puis tester la requête assemblée sans envoi externe.",
+    "rationale": "Le contrôle du budget perd sa valeur quand la conversion efface une information ou quand la requête vise un autre modèle."
+  },
+  {
     "id": "codex-repair-episode-after-confirmation-20261217",
     "source": "codex",
     "domain": "audit",

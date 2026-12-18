@@ -1,3 +1,4 @@
+import { finiteCost } from './zero-euro-governor.js';
 import { ProviderAdapter } from './provider-adapter.js';
 import { requiresLocalInference, assertRemoteInferenceAllowed } from './inference-policy.js';
 
@@ -173,9 +174,10 @@ export function createHttpChatAdapter({
           ...(secret?{authorization:`Bearer ${secret}`}:{}),
         },
         body:JSON.stringify({
+          ...(context?.inference_settings||{}),
+          // Options never select another model or replace the reviewed request.
           model,
           messages:normalizeMessages(input,context),
-          ...(context?.inference_settings||{}),
         }),
         signal,
       });
@@ -267,7 +269,16 @@ export function parseHttpChatProviderDescriptors(env={}) {
   const raw=String(env?.MEL_ALT_AI_PROVIDERS_JSON||'').trim();
   let parsed=[];
   if(raw){
-    try{parsed=JSON.parse(raw);}catch{throw Object.assign(new Error('ALT_AI_PROVIDERS_JSON_INVALID'),{code:'ALT_AI_PROVIDERS_JSON_INVALID'});}
+    try{
+      parsed=JSON.parse(raw,(key,value,context)=>{
+        // Preserve a nonzero JSON literal that rounded to 0 before the governor.
+        // Only the numeric amount fields need access to the original token.
+        if(value===0 && context?.source &&
+          (key==='estimated_cost'||key==='addedCost'||key==='added_cost') &&
+          finiteCost(context.source)===null) return context.source;
+        return value;
+      });
+    }catch{throw Object.assign(new Error('ALT_AI_PROVIDERS_JSON_INVALID'),{code:'ALT_AI_PROVIDERS_JSON_INVALID'});}
     if(!Array.isArray(parsed)) throw Object.assign(new Error('ALT_AI_PROVIDERS_JSON_INVALID'),{code:'ALT_AI_PROVIDERS_JSON_INVALID'});
   }
   const descriptors=parsed.slice(0,8).map((row,index)=>({
@@ -278,7 +289,7 @@ export function parseHttpChatProviderDescriptors(env={}) {
     secretEnv:String(row?.secret_env||'').trim(),
     capabilities:Array.isArray(row?.capabilities)?row.capabilities.map(String):['GENERAL'],
     priority:Number(row?.priority||0),
-    estimatedCost:row?.estimated_cost==null?null:Number(row.estimated_cost),
+    estimatedCost:finiteCost(row?.estimated_cost),
     costProvenance:row?.cost_provenance&&typeof row.cost_provenance==='object'?row.cost_provenance:null,
     concurrency:Number(row?.concurrency||1),
     policyProfile:String(row?.policy_profile||'STANDARD').trim().toUpperCase(),
