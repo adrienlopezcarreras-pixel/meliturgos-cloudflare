@@ -732,9 +732,9 @@ export function createMax2LocalPlanningMessages(job,bridge,code){
  const structured=version===3||version===4||version===5||focused;
  const bounded=isBoundedIncidentPlan(job);
  if(bridge?.request?.spec?.local_incident_plan!==undefined&&!bounded)fail('MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID');
- const lesson=bridge.request.spec?.local_incident_lesson;
+ const lesson=bridge?.request?.spec?.local_incident_lesson;
  if(lesson!==undefined&&(lesson!=='cause-change-regression-v1'||!bounded))fail('MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID');
- const questions=bridge.request.spec?.local_incident_questions;
+ const questions=bridge?.request?.spec?.local_incident_questions;
  const questionText=questions===undefined?null:incidentLearningQuestionText(questions);
  if(questions!==undefined&&(!lesson||!questionText))fail('MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID');
  const instruction=bounded?incidentPlanInstruction()+(lesson?' Before answering, check: what observed cause explains the failure? What exact change fixes it? What new test input proves it and what result is expected? Use Teacher feedback. Replace empty or placeholder values, keep all existing tests. No invented proof.':'')+(questionText?' Previous diagnostic: '+questionText+' Apply the specific Teacher answer.':''):focused?createMax2FocusedPlanInstruction():version===5?createMax2LocalPlanInstruction()+(max2PlanningSchemaMode(job,version)==='implement-v1'?'\nRepair required: IMPLEMENT only. Empty LIVE_CHECKS. Short concrete phrases under 48 characters.':''):version===4?compactSystem:system;
