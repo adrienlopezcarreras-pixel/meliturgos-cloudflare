@@ -2,7 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {sqliteD1} from './helpers/sqlite-d1.mjs';
 import {createCoreObserver,readCoreSupervision} from '../src/diagnostics/core-supervision.js';
-import {coreMessages} from '../src/evolution/max2-coordination.js';
+import {readMax2OneClickPolicy,makeMax2OneClickIntent} from '../src/evolution/max2-one-click-policy.js';
+import {maybeHandleAutonomyApi} from '../src/evolution/autonomy-api.js';
+import {readCouncilStatus} from '../src/evolution/council-review.js';
+import {inferAutonomyControlIntent} from '../src/evolution/chat-intent.js';
+import {coreMessages,max2Access} from '../src/evolution/max2-coordination.js';
 import worker from '../src/index.js';
 
 async function setup(t){
@@ -73,10 +77,11 @@ test('authenticated chat reads CORE with no inference, no new job and no synthet
  await DB.prepare('INSERT INTO dev_bridge_state VALUES(?,?,?,?)').bind('mel-autonomy-control',at,'PAUSED',metadata).run();
  let calls=0;const env={DB,MELITURGOS_USER:'fixture',MELITURGOS_PASSWORD:'test-only',MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true',AI:{async run(){calls++;throw Error('NO_INFERENCE')}}};
  const post=text=>new Request('https://mel.example/api/chat',{method:'POST',headers:{authorization:'Basic '+btoa('fixture:test-only'),'content-type':'application/json'},body:JSON.stringify({text})});
- for(const text of ['où en est max ?', 'MAX2 avance ?', 'quels outils de MEL sont en erreur ?', 'max ne fonctionne otujours pas']){
+ for(const text of ['où en est max ?', 'MAX2 avance ?', 'quels outils de MEL sont en erreur ?', 'max ne fonctionne otujours pas','où en est le Council ?', 'diagnostique le Council','Quels sont tes droits sur MEL ?', 'court-circuite le Council']){
   const r=await worker.fetch(post(text),env);
   const d=await r.json();
   assert.equal(r.status,200,JSON.stringify(d).slice(0,300));assert.match(d.text,/MAX2 est en pause/);
+  assert.match(d.text,/Arrêt propriétaire/);assert.match(d.text,/Aucune revue du Council/);
   assert.match(d.text,/Dernier cycle observé/);assert.equal(d.tool_results[0].capability,'autonomy.status');
  }
  const promises=[];
@@ -86,4 +91,133 @@ test('authenticated chat reads CORE with no inference, no new job and no synthet
  await Promise.allSettled(promises);
  assert.equal(calls,0);assert.equal((await DB.prepare('SELECT COUNT(*) n FROM dev_jobs').first()).n,0);
  assert.equal((await DB.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first()).metadata_json,metadata);
+});
+
+test('CORE anticipates local expiry and refuses to infer a mandate from runtime flags',()=>{
+ const sha='a'.repeat(40);
+ const env={MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true',
+  MEL_DEPLOYED_GIT_SHA:sha,MEL_MAX2_LOCAL_PUBLICATION_ENABLED:'true',
+  MEL_MAX2_ONE_CLICK_LOCAL_MODELS:JSON.stringify({deviceId:'pc-1',models:[{model:'local1',modelDigest:'d'.repeat(64)},{model:'local2',modelDigest:'e'.repeat(64)}]})};
+ const control={paused:false,max_autonomy:true,owner_control_version:now,launch_approved_sha:sha,updated_at:now,launch_gate_digest:'c'.repeat(64)};
+ assert.equal(max2Access(env,control,now).scope,'OBSERVE');
+ control.max2_one_click_intent=makeMax2OneClickIntent(readMax2OneClickPolicy(env),control,now);
+ const access=max2Access(env,control,now);
+ assert.equal(access.scope,'PLAN');
+ assert.deepEqual(coreMessages({access,control,now}),[]);
+ assert.match(coreMessages({access,control,now:access.expires-5000})[0].text,/échéance/);
+ assert.equal(max2Access(env,control,access.expires).scope,'OBSERVE');
+ assert.equal(max2Access(env,{...control,owner_stopped:true},now).scope,'OBSERVE');
+ assert.equal(max2Access({...env,MEL_DEPLOYED_GIT_SHA:'e'.repeat(40)},control,now).scope,'OBSERVE');
+ assert.equal(inferAutonomyControlIntent('redémarre la file MAX2').id,'autonomy.tick');
+ for(const question of ['Comment redémarrer la file MAX2 ?', 'ne relance pas la file MAX2','court-circuite le Council'])
+  assert.equal(inferAutonomyControlIntent(question).id,'autonomy.status');
+});
+
+test('owner decisions require fresh review, exact input, authenticated explicit confirmation and one winning update',async t=>{
+ const DB=await setup(t);
+ const env={DB,MELITURGOS_USER:'fixture',MELITURGOS_PASSWORD:'test-only'};
+ const path='https://mel.example/api/gen2/autonomy/council-owner-approval';
+ const call=(body,auth=true,origin='https://mel.example')=>maybeHandleAutonomyApi(new Request(path,{
+  method:body?'POST':'GET',headers:{origin,'content-type':'application/json',...(auth?{authorization:'Basic '+btoa('fixture:test-only')}:{})},
+  body:body?JSON.stringify(body):undefined}),env);
+ const head='f'.repeat(40),key='council-review:'+head;
+ const record={head,base:'b'.repeat(40),diff_sha256:'c'.repeat(64),jobs:['j'],non_sensitive_promotion:true,
+  attempts:10,decision:'COUNCIL_UNAVAILABLE',reviews:[{model:'m',verdict:null,error:'NO_REPLY',summary:'private test'}]};
+ const write=patch=>{
+  const r={...record,...patch};
+  return DB.prepare('INSERT OR REPLACE INTO dev_bridge_state VALUES(?,?,?,?)').bind(key,now,r.decision,JSON.stringify(r)).run();
+ };
+ await write({});
+ const [summary]=await readCouncilStatus(env);
+ assert.equal(summary.action,'OWNER_EXCEPTION');
+ assert.doesNotMatch(JSON.stringify(summary),/private test|digest|key|diff_sha/);
+ assert.match(coreMessages({council:summary,now})[0].title,/Council/);
+ const proposal=async()=>{
+  const d=await (await call()).json(),r=d.reviews[0];
+  return {key:r.key,action:r.action,expected_sha:r.head,expected_digest:r.digest};
+ };
+ const accepted=await proposal();
+ assert.equal((await call(accepted,false)).status,401);
+ assert.equal((await call(accepted,true,'https://invalid.example')).status,400);
+ assert.equal((await call({key})).status,400);
+ assert.equal((await call({...accepted,action:'CONFIRM_PC'})).status,409);
+ assert.equal((await call({...accepted,expected_sha:'d'.repeat(40)})).status,409);
+ await write({base:'a'.repeat(40)});
+ assert.equal((await call(accepted)).status,409);
+ for(const patch of [{decision:'REJECTED'},{decision:'INSUFFICIENT_REVIEWERS'},{mode:'VERIFY_EXISTING'},
+   {non_sensitive_promotion:false},{attempts:9},{reviews:[{verdict:'REJECT'}]},
+   {reviews:[{verdict:null,error:'COUNCIL_COMPANION_INPUT_TOO_LARGE'}]}]){
+  await write(patch);
+  assert.equal((await readCouncilStatus(env))[0].action,null);
+  assert.equal((await call(accepted)).status,409);
+ }
+ await write({});
+ const attempts=await Promise.all(Array.from({length:12},()=>call(accepted)));
+ assert.equal(attempts.filter(r=>r.ok).length,1);
+ const result=JSON.parse((await DB.prepare('SELECT metadata_json FROM dev_bridge_state WHERE bridge_id=?').bind(key).first()).metadata_json);
+ assert.equal(result.approval_source,'OWNER_EXCEPTION');
+ assert.equal(result.council_decision,'COUNCIL_UNAVAILABLE');assert.deepEqual(result.reviews,record.reviews);
+ await write({decision:'OWNER_APPROVAL_REQUIRED'});
+ const pc=await proposal();
+ assert.equal(pc.action,'CONFIRM_PC');
+ assert.equal((await call(pc)).status,200);
+ assert.equal((await call(pc)).status,409);
+});
+
+test('manual owner launch requires a signed exact release, respects STOP and cannot be replayed',async t=>{
+ const DB=await setup(t),sha='d'.repeat(40),repo='fixture/mel',issuer='https://token.actions.githubusercontent.com';
+ const env={DB,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true',
+   MEL_GITHUB_REPOSITORY:repo,MEL_DEPLOYED_GIT_SHA:sha,MEL_MAX2_ONE_CLICK_LOCAL_MODELS:JSON.stringify({
+    deviceId:'pc-1',models:[{model:'local1',modelDigest:'b'.repeat(64)},{model:'local2',modelDigest:'e'.repeat(64)}]})};
+ const keys=await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,
+   publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
+ const pub={...await crypto.subtle.exportKey('jwk',keys.publicKey),kid:'test-key'};
+ const original=globalThis.fetch;t.after(()=>{globalThis.fetch=original});
+ globalThis.fetch=async u=>{
+  if(u===issuer+'/.well-known/openid-configuration')return Response.json({issuer,jwks_uri:issuer+'/keys'});
+  if(u===issuer+'/keys')return Response.json({keys:[pub]});
+  throw Error('UNEXPECTED_OUTBOUND');
+ };
+ const input={sha,revision:now,owner_version:now-1,confirm:'START_LOCAL_MAX2'};
+ const header=x=>Buffer.from(JSON.stringify(x)).toString('base64url');
+ const sign=async(extra={})=>{
+  const iat=Math.floor(Date.now()/1000);
+  const claims={iss:issuer,aud:['mel-max2-owner-local',sha,input.owner_version,input.revision].join('.'),
+   actor:'fixture',ref:'refs/heads/main',sha,sub:'repo:'+repo+':ref:refs/heads/main',
+   repository:repo,workflow_ref:repo+'/.github/workflows/max2-owner-local-launch.yml@refs/heads/main',
+   event_name:'workflow_dispatch',run_id:'123',iat,exp:iat+90,...extra};
+  const parts=header({alg:'RS256',kid:'test-key'})+'.'+header(claims);
+  return parts+'.'+Buffer.from(await crypto.subtle.sign({name:'RSASSA-PKCS1-v1_5'},keys.privateKey,Buffer.from(parts))).toString('base64url');
+ };
+ const set=patch=>DB.prepare('INSERT OR REPLACE INTO dev_bridge_state VALUES(?,?,?,?)').bind('mel-autonomy-control',now,'PAUSED',
+   JSON.stringify({paused:true,max_autonomy:false,owner_stopped:true,max2_release_reauthorization_required:true,
+    source:'release-launch-bootstrap',reason:'NEW_RELEASE_AWAITING_OWNER_LAUNCH',owner_control_version:now-1,...patch})).run();
+ const token=await sign();
+ let calls=0;
+ const call=(jwt=token,body=input,candidate=sha)=>maybeHandleAutonomyApi(new Request('https://mel.example/api/gen2/autonomy/owner-local-launch',{
+  method:'POST',headers:{'content-type':'application/json','x-mel-github-oidc':jwt},body:JSON.stringify(body)}),env,{
+   prepareLaunch:async()=>{calls++;return {ok:true,readiness:{ok:true,candidate_sha:candidate,launch_ready:true,gate_digest:'c'.repeat(64),evaluated_at:new Date().toISOString()}}}
+ });
+ await set({});
+ for(const other of [{actor:'guest'},{event_name:'push'},{sha:'e'.repeat(40)},{aud:'meliturgos-worker'},{ref:'refs/heads/topic'},{workflow_ref:repo+'/.github/workflows/unrelated.yml@refs/heads/main'}])
+  assert.equal((await call(await sign(other))).status,403);
+ assert.equal((await call('')).status,403);
+ assert.equal((await call(token,{...input,revision:now+1})).status,403);
+ assert.equal((await call(token,{...input,max2_cutover:{}})).status,403);
+ for(const state of [{source:'owner-ui',reason:'owner-stop'},{source:'watchdog'},{source:'release-predeploy-binder',reason:'predeploy-release-safety'},
+   {max2_release_reauthorization_required:false},{owner_control_version:now-2}]){
+  await set(state);assert.equal((await call()).status,409);
+ }
+ assert.equal(calls,0);
+ await set({});
+ assert.equal((await call(token,input,'e'.repeat(40))).status,409);
+ const answer=await call(),result=await answer.json();
+ assert.equal(answer.status,200,JSON.stringify(result));
+ assert.deepEqual(result,{ok:true,sha,paused:false,max_autonomy:true,scope:'LOCAL_ONLY',local_publication:false,advanced:false});
+ const saved=JSON.parse((await DB.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first()).metadata_json);
+ assert.equal(saved.source,'owner-release-command');
+ assert.equal(saved.max2_one_click_intent.workerSha,sha);
+ assert.equal(saved.max2_one_click_intent.policy.localPublication,false);
+ assert.equal((await call()).status,409);
+ assert.equal(calls,2);
 });

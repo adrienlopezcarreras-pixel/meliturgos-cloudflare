@@ -307,6 +307,14 @@ export function formatVerifiedAutonomyRuntimeResponse(result, { fallback = '', o
     if(Number.isSafeInteger(waiting)&&waiting>0)lines.push('Missions en attente · '+waiting+'.');
     if(!max2.package_enabled)lines.push('La préparation de code est désactivée sur cette version.');
     if(!max2.local_ready)lines.push('La disponibilité du PC pour une nouvelle demande reste à confirmer.');
+    if(result.work.access?.message)lines.push(result.work.access.message);
+    const reviews=result.work.council;
+    if(reviews===null)lines.push('État du Council indisponible.');
+    else if(Array.isArray(reviews)){
+      const review=reviews[0];
+      lines.push(review?'Dernière revue du Council · '+review.head.slice(0,10)+' · '+review.attempts+' tentative(s). '+review.reason+
+        (review.action?' Ouvre Council dans le chat pour décider sur cette version.':''):'Aucune revue du Council enregistrée.');
+    }
     if(supervision?.lines?.length)lines.push(...supervision.lines);
     else lines.push('Je ne dispose pas du relevé des autres modules.');
     return lines.join('\n');

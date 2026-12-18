@@ -1,5 +1,35 @@
 // CORE's interpretation of MAX2 receipts. No decision here can authorize a
 // model, a second submission, a publication or a change to the owner latch.
+import {readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
+import {normalizeMax2OwnerCutover} from './max2-owner-cutover.js';
+
+// Projection for CORE only. The executor rechecks the lease, job, revision,
+// consent and PC independently. No raw device, credential or launch digest.
+export function max2Access(env,control,now=Date.now()) {
+  const deployed=String(env?.MEL_DEPLOYED_GIT_SHA || (typeof MEL_DEPLOYED_GIT_SHA!=='undefined'?MEL_DEPLOYED_GIT_SHA:'')).toLowerCase();
+  const observation='Je peux lire les incidents et surveiller les cycles.';
+  const wait=message=>({message:observation+' '+message,scope:'OBSERVE'});
+  if(control?.paused===true && control.source==='release-launch-bootstrap' && control.reason==='NEW_RELEASE_AWAITING_OWNER_LAUNCH')
+    return wait('La mise à jour attend une nouvelle décision du propriétaire pour cette version.');
+  if(control?.owner_stopped===true)return wait('Arrêt propriétaire actif. Seul un lancement explicite peut le lever.');
+  if(control?.paused!==false || control.max_autonomy!==true)return wait('Pour relancer la file, utilise le bouton MAX2 sur la version en cours.');
+  if(!/^[a-f0-9]{40}$/.test(deployed)||control.launch_approved_sha!==deployed||control.max2_release_reauthorization_required)
+    return wait('Le mandat de cette version reste à confirmer avec le bouton MAX2.');
+  if(env.MEL_AUTONOMY_ENGINE!=='MAX2_ONLY'||env.MEL_MAX2_RUNTIME_ENABLED!=='true'||env.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true')
+    return wait('Le moteur local doit être activé sur la version déployée.');
+  const cut=normalizeMax2OwnerCutover(control.max2_cutover);
+  const intent=control.max2_one_click_intent;
+  const planning=max2OneClickIntentMatches(intent,control,readMax2OneClickPolicy(env),now);
+  const mission=cut && cut.workerSha===deployed && cut.ownerControlVersion===control.owner_control_version &&
+    cut.launchGateDigest===control.launch_gate_digest && cut.approvedAt<=now && now<cut.expiresAt &&
+    cut.executionPolicy==='LOCAL_ONLY' && !control.repair_invalid;
+  if(!planning&&!mission)return wait('Je dois vérifier ou renouveler le mandat local avant une nouvelle commande.');
+  const expires=planning?intent.expiresAt:cut.expiresAt;
+  const scope=mission&&cut.localPublication===true&&env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED==='true'?'CANDIDATE':'PLAN';
+  const message=scope==='PLAN'?'Mon mandat local couvre la planification.':'Mon mandat local couvre la préparation de la candidate sous contrôle Teacher.';
+  return {scope,expires,message:observation+' '+message+' Je ne peux pas autoriser seule une mise en production.'};
+}
+
 const rules = new Map();
 function rule(decision, blocked, message, ...codes) {
   for (const code of codes) rules.set(code, {decision, blocked, message, replay:false});
@@ -58,7 +88,7 @@ export function currentMax2Decision(job, control, watchdog, now) {
 
 // Authenticated owner surfaces only. Use fixed descriptions and timestamps,
 // never render a database error, model text, job prompt or command identifier.
-export function coreMessages({control,watchdog,active,jobs=[],supervision,now=Date.now()}) {
+export function coreMessages({control,access,council,watchdog,active,jobs=[],supervision,now=Date.now()}) {
   const messages=[];
   const decision=currentMax2Decision(active,control,watchdog,now);
   if(decision?.blocked) {
@@ -67,6 +97,14 @@ export function coreMessages({control,watchdog,active,jobs=[],supervision,now=Da
     messages.push({key:decision.decision+'-'+active.updated_at,at,title:title(roadmapLabel(active)),
       text:decision.message+(recorded?' J’ai inscrit le diagnostic au registre des corrections. La mise en file et le résultat restent à vérifier.':'')});
   }
+  if(access?.expires>now&&access.expires-now<=15*60_000)
+    messages.push({key:'expiry-'+access.expires,at:access.expires-15*60_000,title:'Mandat MAX2',
+      text:'Le mandat local arrive à échéance dans moins de 15 minutes. Je vais vérifier sa validité avant chaque commande.'});
+  if(control?.paused===false&&control.max_autonomy===true&&access?.scope==='OBSERVE'&&Number.isSafeInteger(control.updated_at))
+    messages.push({key:'mandate-'+control.updated_at,at:control.updated_at,title:'Accès MAX2 à vérifier',text:access.message});
+  if(council?.at<=now&&now-council.at<86400000&&council.decision!=='APPROVED')
+    messages.push({key:'council-'+council.head+'-'+council.decision,at:council.at,title:'Council · '+council.head.slice(0,10),
+      text:council.reason+(council.action?' Une décision est disponible dans le panneau Council du chat.':'')});
   const failed=new Map();
   for(const job of jobs){
     const id=roadmapLabel(job);

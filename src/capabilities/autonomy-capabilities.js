@@ -4,6 +4,9 @@ import { runAutonomyRuntimeTick } from '../evolution/autonomy-runtime.js';
 import { getAutonomyControl, setAutonomyControl, isOwnerAutonomyStop } from '../evolution/autonomy-control.js';
 import { D1EvolutionLedger } from '../evolution/evolution-ledger.js';
 import { readActivityListEpoch } from '../evolution/autonomy-activity.js';
+import {readCouncilStatus} from '../evolution/council-review.js';
+import {max2Access} from '../evolution/max2-coordination.js';
+import {max2OnlyRuntime} from '../evolution/max2-runtime-handoff.js';
 import { buildExecutionActivity } from '../evolution/max2-activity.js';
 
 function capabilityError(message, code = message) {
@@ -41,7 +44,7 @@ export function registerAutonomyCapabilities(bus, env = {}) {
       supervision:activity.supervision || null,
       waiting:activity.counts?.waiting ?? null,
       coordination:activity.coordination || null,
-      ...(activity.max2 ? { max2: activity.max2, execution_policy: activity.execution_policy } : {}),
+      ...(activity.max2 ? { access:max2Access(env,control),council:await readCouncilStatus(env),max2: activity.max2, execution_policy: activity.execution_policy } : {}),
       watchdog: activity.watchdog ? {
         status: activity.watchdog.status || null,
         tripped: activity.watchdog.tripped === true,
@@ -314,11 +317,11 @@ export function registerAutonomyCapabilities(bus, env = {}) {
     output_schema: { type: 'object', additionalProperties: true },
     risk: 'MEDIUM',
     permissions: [],
-    health: env.DB && env.AI ? 'HEALTHY' : 'DEGRADED',
+    health: env.DB && (max2OnlyRuntime(env) || env.AI) ? 'HEALTHY' : 'DEGRADED',
     enabled: true,
   }, async (_input, context = {}) => {
     if (!env.DB) throw capabilityError('DB_BINDING_MISSING');
-    if (!env.AI || typeof env.AI.run !== 'function') throw capabilityError('AI_BINDING_MISSING');
+    if (!max2OnlyRuntime(env) && (!env.AI || typeof env.AI.run !== 'function')) throw capabilityError('AI_BINDING_MISSING');
     const repository = new D1DevJobRepository(env.DB);
     return runAutonomyRuntimeTick(env, {
       repository,

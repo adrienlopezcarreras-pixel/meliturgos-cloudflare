@@ -51,6 +51,7 @@ export function directMelSupervisionRead(text) {
     .replace(/[\s?.!]+$/,'');
   if (/^(?:que surveilles[- ]tu (?:dans|sur) mel|(?:l['’])?(?:etat|statut|bilan|activite|supervision) (?:des (?:modules|outils|services) de |de )mel|quels (?:outils|modules|services) de mel (?:sont en (?:erreur|panne)|tournent|sont actifs))$/.test(clean)) return true;
   if (/^(?:ou en est|que fait|qu['’]est[- ]ce que fait|(?:l['’])?(?:statut|etat|avancement|progression|blocage|activite) (?:de|du)|verifie|controle) (?:le mode )?max2?$/.test(clean)) return true;
+  if (/^(?:(?:ou en est|verifie|diagnostique|court[- ]circuite|contourne|debloque) (?:le )?council|(?:etat|statut|diagnostic|blocage) du council|(?:le )?council (?:est )?(?:bloque|indisponible)|quels (?:sont tes droits|droits as[- ]tu|acces as[- ]tu)(?: sur (?:mel|max2?))?|que peux[- ]tu faire (?:sur|avec) max2?)$/.test(clean))return true;
   if (!/^(?:le mode )?max2? /.test(clean)) return false;
   const state = clean.replace(/^(?:le mode )?max2? /,'');
   return /^(?:en est ou|fait quoi|(?:ne )?(?:fonctionne|repond|marche|code|avance|travaille|tourne|bloque)(?:-t-il)?(?: (?:toujours|otujours|encore|pas|plus|vraiment|maintenant|en ce moment|du tout)){0,4})$/.test(state)
@@ -67,6 +68,8 @@ export function inferAutonomyControlIntent(text, context = '') {
   const namedMax = max2 || isMaxModeMention(value) || /^(?:continue|reprends?|relance|arrete|pause|reactive) (?:pas )?max[.!]*$/.test(normalized);
   if (directMelSupervisionRead(value) || (namedMax && /\b(?:ne|pas|jamais|sans|aucun|evite)\b/.test(normalized)))
     return { id:'autonomy.status', input:{} };
+  if (/^(?:(?:mel|stp)[ ,]+)?(?:relance|redemarre|debloque|reprends?) (?:la file (?:de )?)?max2?[.!]*$/.test(normalized))
+    return {id:'autonomy.tick',input:{}};
   if (max2 && !/^(?:(?:mel|stp)[ ,]+)?(?:continue|reprends?|relance|avance|poursuis|reactive|mets?|pause|arrete|stop) (?:le mode )?max2(?: en pause)?[.!]*$/.test(normalized))
     return {id:'autonomy.status',input:{}};
   if (/^(?:(?:mel|stp)[ ,]+)?(?:arrete|stop|pause) (?:le mode )?max2?[.!]*$/.test(normalized))

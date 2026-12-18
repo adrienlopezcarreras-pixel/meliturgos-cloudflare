@@ -690,10 +690,10 @@ export default {
           }),
           // Weekly (Monday) since development is mostly done: each tournament
           // runs every candidate model and spends Workers AI neurons.
-          new Date().getUTCDay() === 1 ? observe('tournament', runModelTournament(env)).catch((error) => {
+          observe('tournament', new Date().getUTCDay() === 1 ? runModelTournament(env).catch((error) => {
             console.error('[MEL models] weekly tournament failed:', error?.code || error?.message || error);
-            return null;
-          }) : null,
+            return {ok:false,status:'FAILED'};
+          }) : {skipped:true}),
           observe('audit', runSelfAudit('MONTHLY')).then((result) => {
             if (result?.status === 'SELF_AUDIT_DEGRADED') {
               console.error('[MEL self-audit] daily supervisor detected anomalies.');
@@ -728,10 +728,10 @@ export default {
             console.error('[MEL WORK] hourly paid-work watch failed:', error?.code || error?.message || error);
             return null;
           }),
-          observe('media', runExpiredMediaCleanup(env)).catch((error) => {
+          observe('media', runExpiredMediaCleanup(env).catch((error) => {
             console.error('[MEL MediaVault] expired media cleanup failed:', error?.code || error?.message || error);
-            return null;
-          }),
+            return {ok:false,status:'FAILED'};
+          })),
           observe('ecosystem', runEcosystemCapabilityWatch(env, { sourceSha: deployedWatchSourceSha() })).catch((error) => {
             console.error('[MEL watch] hourly ecosystem watch failed:', error?.code || error?.message || error);
             return null;
@@ -827,10 +827,10 @@ export default {
             : []),
           // Always one bounded resume of an already-started stress job. When the
           // Windows Companion heartbeat is fresh, the same minute also drains it.
-          observe('stress', runPersistentCapabilityStressResumeTick(env, { waitUntil: auditWaitUntil })).catch((error) => {
+          observe('stress', runPersistentCapabilityStressResumeTick(env, { waitUntil: auditWaitUntil }).catch((error) => {
             console.error('[MEL stress] scheduled D1 continuation failed:', error?.code || error?.message || error);
-            return null;
-          }),
+            return {ok:false,status:'FAILED'};
+          })),
           (pcOpen ? observe('drain', drainOpenPcCapabilityStress(env)) : Promise.resolve(null)).catch((error) => {
             console.error('[MEL stress] open-PC drain failed:', error?.code || error?.message || error);
             return null;
@@ -842,10 +842,10 @@ export default {
               console.error('[MEL autonomy] scheduled tick failed:', error?.code || error?.message || error);
               return null;
             }),
-          observe('loops', runOpenLoopResumeTick(env)).catch((error) => {
+          observe('loops', runOpenLoopResumeTick(env).catch((error) => {
             console.error('[MEL open loops] scheduled resume failed:', error?.code || error?.message || error);
-            return null;
-          }),
+            return {ok:false,status:'FAILED'};
+          })),
           observe('lora', runLoraTrainingHeartbeat(env)).then((result) => {
             if (result?.status === 'HEARTBEAT_ERROR') {
               console.error('[MEL LoRA] training heartbeat error:', result.error || result.status);

@@ -281,18 +281,70 @@ function priorAttempts(prior) {
   return RETRYABLE.has(prior?.decision) ? Number(prior.attempts || 0) : 0;
 }
 
-/** Owner validation of a PC-only approval; nothing else can turn it into APPROVED. */
-export async function approveCouncilReviewByOwner(env, key, { now = Date.now() } = {}) {
-  const id = String(key || '');
-  if (!env?.DB?.prepare || !/^council-review:[A-Za-z0-9_.:-]{40,240}$/.test(id)) return { ok: false, code: 'COUNCIL_REVIEW_KEY_INVALID' };
-  const row = await env.DB.prepare('SELECT metadata_json FROM dev_bridge_state WHERE bridge_id=?').bind(id).first().catch(() => null);
-  let record = null;
-  try { record = JSON.parse(row?.metadata_json || 'null'); } catch {}
-  if (record?.decision !== OWNER_APPROVAL_REQUIRED) return { ok: false, code: 'COUNCIL_OWNER_APPROVAL_NOT_PENDING' };
-  const approved = { ...record, decision: 'APPROVED', owner_approved_at: now };
-  await env.DB.prepare('UPDATE dev_bridge_state SET status=?, last_seen=?, metadata_json=? WHERE bridge_id=?')
-    .bind('APPROVED', now, JSON.stringify(approved), id).run();
-  return { ok: true, key: id, record: approved };
+const ownerAction = (record,key) => {
+  if (!/^[a-f0-9]{40}$/.test(record?.head) || !key.endsWith(':'+record.head)) return null;
+  if (record.decision===OWNER_APPROVAL_REQUIRED) return 'CONFIRM_PC';
+  // Exhausted, small, non-sensitive promotions only. Never override a vote
+  // against the change, an incomplete diff or a verification of existing work.
+  if (record.decision!==COUNCIL_UNAVAILABLE || key!=='council-review:'+record.head ||
+      record.mode || record.non_sensitive_promotion!==true || !/^[a-f0-9]{40}$/.test(record.base) ||
+      record.base===record.head || !/^[a-f0-9]{64}$/.test(record.diff_sha256) ||
+      !Array.isArray(record.jobs) || !record.jobs.length || !Number.isSafeInteger(record.attempts) ||
+      record.attempts<PC_AFTER_ATTEMPTS || !Array.isArray(record.reviews) ||
+      record.reviews.some(r=>!r || r.verdict==='REJECT' || r.blocking?.length || r.error==='COUNCIL_COMPANION_INPUT_TOO_LARGE')) return null;
+  return 'OWNER_EXCEPTION';
+};
+async function snapshotDigest(input) {
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(input));
+  return Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('');
+}
+const councilReasons = {
+  INSUFFICIENT_REVIEWERS:'Quorum insuffisant. Le prochain passage peut retenter la revue.',
+  COUNCIL_UNAVAILABLE:'Council indisponible après plusieurs tentatives.',
+  OWNER_APPROVAL_REQUIRED:'Le PC a approuvé. La confirmation du propriétaire reste requise.',
+  REJECTED:'Revue refusée. Il faut corriger les objections et soumettre une nouvelle version.',
+  APPROVED:'Revue validée. La livraison reste à vérifier.',
+};
+// Read at most one row for a routine status check. No prompt, review text,
+// metadata key or confirmation material is passed to chat.
+export async function readCouncilStatus(env,{owner=false}={}) {
+  if (!env?.DB?.prepare) return null;
+  try {
+    const rows=await env.DB.prepare("SELECT bridge_id,status,last_seen,metadata_json FROM dev_bridge_state WHERE bridge_id LIKE 'council-review:%' AND status IN ('INSUFFICIENT_REVIEWERS','COUNCIL_UNAVAILABLE','OWNER_APPROVAL_REQUIRED','REJECTED','APPROVED') ORDER BY last_seen DESC,bridge_id LIMIT ?").bind(owner?12:1).all();
+    const items=[];
+    for (const row of rows.results) {
+      let r;try { r=JSON.parse(row.metadata_json); } catch { continue; }
+      if (!r || r.decision!==row.status || !Object.hasOwn(councilReasons,r.decision) ||
+          !/^[a-f0-9]{40}$/.test(r.head) || !row.bridge_id.endsWith(':'+r.head) || !Number.isSafeInteger(row.last_seen)) continue;
+      const action=ownerAction(r,row.bridge_id);
+      const reason=r.approval_source==='OWNER_EXCEPTION'?'Exception accordée par le propriétaire, sans quorum.':
+        r.owner_approved_at?'Décision confirmée par le propriétaire.':councilReasons[r.decision];
+      const item={head:r.head,at:row.last_seen,decision:r.decision,reason,action,
+        attempts:Number.isSafeInteger(r.attempts)?r.attempts:0};
+      if(owner&&action) Object.assign(item,{key:row.bridge_id,digest:await snapshotDigest(row.metadata_json),
+        base:/^[a-f0-9]{40}$/.test(r.base)?r.base:null,diff:/^[a-f0-9]{64}$/.test(r.diff_sha256)?r.diff_sha256:null});
+      items.push(item);
+    }
+    if (!items.length && rows.results.length) return null;
+    return items;
+  } catch {return null;}
+}
+
+export async function approveCouncilReviewByOwner(env, key, { now = Date.now(), expectedHead, expectedDigest, action='CONFIRM_PC' } = {}) {
+  const id=String(key || '');
+  if (!env?.DB?.prepare || !/^council-review:[A-Za-z0-9_.:-]{40,240}$/.test(id)) return {ok:false,code:'COUNCIL_REVIEW_KEY_INVALID'};
+  const row=await env.DB.prepare('SELECT status,metadata_json FROM dev_bridge_state WHERE bridge_id=?').bind(id).first().catch(()=>null);
+  let record;try { record=JSON.parse(row?.metadata_json); } catch {}
+  if (!record || record.decision!==row.status || !action || action!==ownerAction(record,id))
+    return {ok:false,code:'COUNCIL_OWNER_APPROVAL_NOT_PENDING'};
+  const stale={ok:false,code:'COUNCIL_REVIEW_CHANGED'};
+  if ((action==='OWNER_EXCEPTION' || expectedHead!==undefined || expectedDigest!==undefined) &&
+    (expectedHead!==record.head || expectedDigest!==await snapshotDigest(row.metadata_json))) return stale;
+  const approved={...record,decision:'APPROVED',owner_approved_at:now,council_decision:record.decision,approval_source:action};
+  const update=await env.DB.prepare('UPDATE dev_bridge_state SET status=?, last_seen=?, metadata_json=? WHERE bridge_id=? AND status=? AND metadata_json=?')
+    .bind('APPROVED',now,JSON.stringify(approved),id,row.status,row.metadata_json).run();
+  if (update?.meta?.changes!==1) return stale;
+  return {ok:true,key:id,record:approved};
 }
 
 export async function pendingOwnerCouncilApprovals(env) {
@@ -509,7 +561,9 @@ async function executeCouncilReviewBody(body, env, {now, review, contextLoader})
   try { dependencyContext = await contextLoader(env, { head, diff: body.diff }); }
   catch (error) { return Response.json({ ok:false, code:error?.code || 'COUNCIL_IMPORT_CONTEXT_UNAVAILABLE' }, { status:409 }); }
   const result = await review(env, { diff: body.diff, goal: goal || 'Vérifier la correction, la sécurité et les tests de cette intégration sur la candidate existante.', attempts, dependencyContext });
-  const record = { decision: result.decision, head, base, diff_sha256: diffSha256, jobs, dependency_context: dependencyContext, reviews: result.reviews, reviewed_at: now, attempts: attempts + 1 };
+  const record = { decision: result.decision, head, base, diff_sha256: diffSha256, jobs,
+    non_sensitive_promotion: !sensitiveDiff(body.diff) && !body.diff.includes('GIT binary patch') && !/^Binary files /m.test(body.diff),
+    dependency_context: dependencyContext, reviews: result.reviews, reviewed_at: now, attempts: attempts + 1 };
   if (result.decision === 'REJECTED' || RETRYABLE.has(result.decision) || result.decision === OWNER_APPROVAL_REQUIRED) {
     const objections = result.reviews.filter(r => r.verdict === 'REJECT').flatMap(r => (r.blocking || []).map(b => r.model.split('/').pop() + ' : ' + b)).slice(0, 12);
     const unavailable = result.reviews.filter(r => !r.verdict).map(r => String(r.model || '').split('/').pop() + ' : ' + (r.error || 'NO_VERDICT')).slice(0, 8);

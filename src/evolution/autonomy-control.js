@@ -17,6 +17,13 @@ export function isReleaseAutonomyPause(control) {
     && ['predeploy-release-safety', 'NEW_RELEASE_AWAITING_OWNER_LAUNCH'].includes(control.reason);
 }
 
+export function postReleaseMax2Pause(control){
+  return isReleaseAutonomyPause(control) && control.source==='release-launch-bootstrap' &&
+    control.reason==='NEW_RELEASE_AWAITING_OWNER_LAUNCH' && control.max_autonomy===false &&
+    !control.repair && !control.repair_invalid && !control.max2_cutover && !control.max2_one_click_intent &&
+    (!control.owner_stopped || control.max2_release_reauthorization_required===true);
+}
+
 // A rollback MUST stop MAX while the Worker code is swapped under it: the
 // release workflow refuses to roll back without proving that paused state.
 // What it must not do is destroy the owner's choice. Before 02/11 the rollback
@@ -367,7 +374,9 @@ export async function setAutonomyControl(db, {
   // writers may preserve it only on the same live control version and SHA.
   if(max2_one_click_policy!==undefined){
     const intent=makeMax2OneClickIntent(max2_one_click_policy,next);
-    if(!db||source!=='owner-ui-launch-gate'||expected_updated_at===undefined||
+    const explicitLocalRelease=source==='owner-release-command' && /^owner-local-launch-[1-9][0-9]*$/.test(reason) &&
+      postReleaseMax2Pause(current);
+    if(!db||(source!=='owner-ui-launch-gate'&&!explicitLocalRelease)||expected_updated_at===undefined||
        max2_cutover_request!==undefined||!intent||(current.max2_cutover&&current.paused!==true&&!max2CutoverClockExpiredOnly(current,current.status)))
       throw Object.assign(Error('MAX2_ONE_CLICK_AUTHORITY_REQUIRED'),{code:'MAX2_ONE_CLICK_AUTHORITY_REQUIRED',status:409});
     next.max2_one_click_intent=intent;
