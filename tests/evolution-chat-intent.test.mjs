@@ -184,3 +184,15 @@ test('owner queue recovery language routes without a semantic model', async () =
   for (const text of ['ne débloque pas la file', 'comment débloquer la file ?', 'prends une autre mission sans autorisation'])
     assert.equal(asksAdvancePastBlocked(text), false, text);
 });
+
+test('elliptical incident repair without notice key reads the authenticated register',async()=>{
+ const {incidentFollowup}=await import('../src/evolution/chat-intent.js');
+ for(const context of [{surface:'mel-full'},{surface:'mel-full',core_notice:'invalid'}]){
+  assert.equal(incidentFollowup('corrige',context),'report');
+  const req=new Request('https://mel.test/api/chat',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({text:'corrige',intent_context:context})});
+  assert.equal((await(await injectEvolutionPreflightCapability(req)).json()).capability?.id,'autonomy.status');
+ }
+ assert.equal(incidentFollowup('corrige',{}),null);
+ assert.equal(incidentFollowup('corrige mon texte',{surface:'mel-full'}),null);
+ assert.equal(incidentFollowup('corrige',{surface:'mel-full',core_notice:'tools-example'}),'tools-example');
+});

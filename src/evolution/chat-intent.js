@@ -47,7 +47,7 @@ export function incidentFollowup(text,context){
  if(/^(?:ou en (?:sont (?:les|tes) corrections|est la correction)|(?:suivi|etat) des (?:incidents|corrections)|quels (?:incidents|problemes) (?:restent|sont ouverts)|qu['’]as[- ]tu corrige)$/.test(v))return 'report';
  if(context?.surface!=='mel-full'||!/^(?:corrige|repare|resous|traite|regle|verifie)(?:[- ](?:le|la|les|ca|cela|ce probleme|cet incident|cette erreur))?(?: stp)?$/.test(v))return null;
  const key=context.core_notice;
- return typeof key==='string'&&/^(?:repair-TOOL_|tools-|repeat-|modules-|[A-Z_]+-\d)[a-zA-Z0-9_-]{1,118}$/.test(key)?key:null;
+ return typeof key==='string'&&/^(?:repair-TOOL_|tools-|repeat-|modules-|[A-Z_]+-\d)[a-zA-Z0-9_-]{1,118}$/.test(key)?key:'report';
 }
 
 // An elliptical request in the developer chat reads the queue. It is
