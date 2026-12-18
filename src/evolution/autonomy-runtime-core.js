@@ -791,7 +791,9 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
   signal?.throwIfAborted();
   globalThis.__melTickStage = 'code-inspection';
   const {localFocus,feedback,...inspection} = await inspectCandidateCode(env, current, { fetchImpl, minimal: minimalInspection,
-    localContract: productionLocalOnly ? initialLocalContract(current) : null });
+    localContract: productionLocalOnly ? (current.optional_context?.source==='error-ledger'
+      ? await (await import('./core-repair.js')).verifiedIncidentContract(env.DB,current)
+      : initialLocalContract(current)) : null });
   signal?.throwIfAborted();
   const { repository: repoName, branch } = codeConfig(env);
   // A search hit or an empty read is not sufficient for a local Teacher.

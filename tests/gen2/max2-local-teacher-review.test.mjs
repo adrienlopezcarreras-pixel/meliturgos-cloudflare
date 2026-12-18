@@ -145,7 +145,7 @@ test('existing in-budget Teacher inputs stay identical and oversized mandatory e
  r.objective='"'.repeat(1500);
  assert.equal(buildLocalTeacherMessages(j),null);
 });
-async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer,outputFields={},terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null,receiptSlotBusy=false,missingLaunchSha=false,pinnedIncomplete=false,correctedPrompt=false,runtimeGenerated=false,paired=false,pairedId='MEL-LIFE-01',proofTask=false,planningVersion=undefined,repairRequired=false}={}){
+async function fixture(fn,{planningFixture=false,stop=false,head=candidate,withIntent=true,response=answer,outputFields={},terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null,receiptSlotBusy=false,missingLaunchSha=false,pinnedIncomplete=false,correctedPrompt=false,runtimeGenerated=false,paired=false,pairedId='MEL-LIFE-01',proofTask=false,planningVersion=undefined,repairRequired=false}={}){
  const db=sqliteD1();
  try{
   const at=Date.now(),canonical=new D1DevJobRepository(db),j=waiting();
@@ -230,6 +230,28 @@ async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=an
    const rows=(await db.prepare("SELECT * FROM computer_commands WHERE status='PENDING'").all()).results;
    for(const row of rows){
     dispatches++;const plan=JSON.parse(row.plan_json);
+    // The incident journey stops at the durable code request. Simulate
+    // two local planners only after their native SQL claims can succeed.
+    if(planningFixture&&dispatches>1){
+     assert.ok(dispatches<=3);
+     const payload=plan.steps[0].payload;
+     const approved=await canonical.get(receiptJobId);
+     const ranges=approved.result_json.teacher_bridge.request.spec.local_focus.ranges;
+     const fence=await readMax2LocalCommandClaimFence({env,row,plan,now:Date.now()});
+     assert.ok(fence.ok&&fence.required);
+     const claim=await db.prepare("SELECT id FROM computer_commands WHERE id=? AND device_id=? AND status='PENDING'"+fence.sql)
+      .bind(row.id,row.device_id,...fence.bindings).first();
+     assert.equal(claim?.id,row.id);
+     assert.equal(payload.local_only,true);
+     const text=JSON.stringify({DECISION:'IMPLEMENT',FICHIERS:ranges[0].path,CHANGEMENTS:'Detect stale receipts',
+      REUTILISATION:'Reuse admission checks',TESTS:'Verify stale receipts',RISQUES:'Stale plan',
+      ROLLBACK:'Revert change',CRITERES_DE_FIN:'Regression passes',LIVE_CHECKS:''});
+     const result={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',
+      ollama_cloud_disabled:true,model:payload.model,model_digest:payload.model_digest,text}]};
+     await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',result_json=?,claimed_at=created_at,finished_at=? WHERE id=?")
+      .bind(JSON.stringify(result),Date.now(),row.id).run();
+     continue;
+    }
     const window=plan.steps[0].payload.owner_inference_deadline_ms-row.created_at;
     assert.ok(window>=100000&&window<=110000,`Teacher CPU-light inference window ${window}`);
     const persisted=await canonical.get(receiptJobId);
@@ -1192,18 +1214,25 @@ for(const [planningVersion,variant] of [[5,'ok'],[7,'ok'],[7,'missingMode']])
   assert.equal(f.dispatches(),1);
  },{proofTask:true,runtimeGenerated:true,correctedPrompt:true,planningVersion}));
 
-test('heartbeat admits a single verified CORE incident only with authority and a free slot',()=>fixture(async f=>{
+for(const rotate of [true,false])
+for(const code of ['MAX2_LOCAL_TERMINAL_FAILURE','MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED'])
+test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its slot through a release ':'and prepares local code ')+code,()=>fixture(async f=>{
  const {admitCoreRepair,verifiedCoreRepair}=await import('../../src/evolution/core-repair.js');
  const {recordAutonomyProgressWatchdog}=await import('../../src/evolution/autonomy-progress-watchdog.js');
  const {AutonomySupervisor}=await import('../../src/evolution/autonomy-supervisor.js');
  const opts={env:f.env,workerSha:f.env.MEL_DEPLOYED_GIT_SHA,owner:f.lease,version:f.control.owner_control_version};
- const code='MAX2_LOCAL_TERMINAL_FAILURE';
+ const {env,db,control}=f;
+ env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED='OWNER_SIGNED_CANDIDATE';
+ control.source='owner-release-command';control.reason='owner-candidate-package-17';
+ control.max2_candidate_authorization={schema:'mel.max2.owner-candidate-package/v1',run:17,workerSha:opts.workerSha,
+  ownerControlVersion:control.owner_control_version,launchGateDigest:control.launch_gate_digest};
+ await db.prepare("UPDATE dev_bridge_state SET metadata_json=? WHERE bridge_id='mel-autonomy-control'").bind(JSON.stringify(control)).run();
  Object.assign(f.env,{MEL_GITHUB_BRANCH:'candidate/mel-clean-autonomy',MEL_TEACHER_BRANCH:'candidate/mel-clean-autonomy'});
  for(let i=0;i<5;i++){
   const report=await recordAutonomyProgressWatchdog(f.db,{max2:{kind:'WAIT',code},
    progress:{job_id:f.job.id,job_status:'TEACHER_APPROVED',waiting_external:true,work_remaining:true,block_reason:code}},
    {maxAutonomy:true});
-  assert.equal(report.coordination.repair_recorded,true);
+  if(i===4||code==='MAX2_LOCAL_TERMINAL_FAILURE')assert.equal(report.coordination.repair_recorded,true);
  }
  const ledger=()=>f.db.prepare("SELECT count,status,job_id FROM mel_error_ledger WHERE source='max2/local'").first();
  assert.equal((await ledger()).count,1);
@@ -1238,13 +1267,78 @@ test('heartbeat admits a single verified CORE incident only with authority and a
  const tick=()=>runAutonomyRuntimeTick(f.env,{repository:f.repository,epochMs:0,runtimeLeaseOwner:f.lease,fetchImpl,roadmap:[{id:'GEN2-17',status:'PLANNED',title:'Another',priority:'P0'}]});
  const step=await tick();
  assert.equal(step.max2?.kind,'TEACHER_REQUEST_QUEUED',JSON.stringify(step.max2||step.progress));
- assert.ok(inspected.includes('src/evolution/max2-local-step.js'));
+ assert.ok(inspected.includes(code==='MAX2_LOCAL_TERMINAL_FAILURE'?'src/evolution/max2-local-step.js':'src/evolution/max2-local-teacher-review.js'));
  f.expectReceiptFor(fresh.id);
  const review=await tick();
  assert.equal(review.max2?.kind,'LOCAL_TEACHER_REVIEW_RECORDED',JSON.stringify(review.max2||review.progress));
  assert.equal(f.dispatches(),1);
- assert.equal((await f.canonical.get(link.job_id)).status,'TEACHER_APPROVED');
-},{runtimeGenerated:true}));
+ const approved=await f.canonical.get(link.job_id);
+ assert.equal(approved.status,'TEACHER_APPROVED');
+ if(rotate){
+  const now=Date.now(),head='7'.repeat(40);
+  const next={...control,updated_at:now,owner_control_version:now,launch_approved_sha:head,
+   max2_candidate_authorization:{...control.max2_candidate_authorization,run:18,workerSha:head,ownerControlVersion:now}};
+  next.max2_one_click_intent=makeMax2OneClickIntent(f.policy,next,now);
+  await db.prepare("UPDATE dev_bridge_state SET last_seen=?,metadata_json=? WHERE bridge_id='mel-autonomy-control'")
+   .bind(now,JSON.stringify(next)).run();
+  Object.assign(env,{MEL_DEPLOYED_GIT_SHA:head,MEL_CANONICAL_CANDIDATE_SHA:head});
+  opts.workerSha=head;
+  const afterRelease=()=>runAutonomyRuntimeTick(env,{repository:f.canonical,epochMs:0,runtimeLeaseOwner:f.lease,fetchImpl,
+   roadmap:[{id:'GEN2-17',status:'PLANNED',title:'Another',priority:'P0'}]});
+  assert.equal((await afterRelease()).max2?.kind,'LOCAL_TEACHER_STALE_ARCHIVED');
+  const held=await f.canonical.get(link.job_id);
+  assert.equal(held.status,'PLANNING');
+  assert.equal(held.result_json.teacher_bridge,null);
+  assert.deepEqual(held.result_json.max2_local_teacher_receipts,approved.result_json.max2_local_teacher_receipts);
+  assert.equal(held.result_json.teacher_bridge_history.at(-1).request.request_id,approved.result_json.teacher_bridge.request.request_id);
+  assert.equal((await afterRelease()).max2?.kind,'TEACHER_REQUEST_QUEUED');
+  const pending=await f.canonical.get(link.job_id);
+  assert.equal(pending.status,'WAITING_TEACHER');
+  assert.equal(pending.result_json.teacher_bridge.request.target_sha,head);
+  assert.equal(pending.result_json.teacher_bridge.request.spec.local_planning_prompt_version,6);
+  assert.notEqual(pending.result_json.teacher_bridge.request.request_id,approved.result_json.teacher_bridge.request.request_id);
+  assert.equal(f.dispatches(),1);
+  return;
+ }
+ const {incidentPlanningScope}=await import('../../src/evolution/core-repair.js');
+ const scope=value=>incidentPlanningScope(f.db,value);
+ const original=approved.optional_context;
+ assert.deepEqual(await scope(approved),{query:code,paths:original.inspection_paths});
+ for(const change of [{request_key:'forged'},{inspection_paths:['src/index.js']},{source:'owner-chat'},
+   {zero_added_cost:false},{candidate_branch_only:false},{roadmap_id:'GEN2-22'},{rule:'other'}]){
+  assert.equal(await scope({...approved,optional_context:{...original,...change}}),null);
+ }
+ assert.equal(await scope({...approved,goal:'replace'}),null);
+ const unreviewed=structuredClone(approved);
+ unreviewed.result_json.teacher_bridge.evidence.inspection_files=['src/index.js'];
+ assert.equal(await scope(unreviewed),null);
+ await f.db.prepare('UPDATE mel_error_ledger SET repairs=repairs+1 WHERE job_id=?').bind(approved.id).run();
+ assert.equal(await scope(approved),null);
+ await f.db.prepare('UPDATE mel_error_ledger SET repairs=repairs-1 WHERE job_id=?').bind(approved.id).run();
+ const start=inspected.length;
+ const next=await tick();
+ assert.equal(next.max2?.kind,'MAX2_DAG_PREPARED',JSON.stringify(next.max2||next.progress));
+ const spec=approved.result_json.teacher_bridge.request.spec;
+ assert.equal(spec.local_planning_prompt_version,6);
+ assert.equal(spec.local_coder_prompt_version,2);
+ assert.deepEqual(inspected.slice(start),spec.local_focus.ranges.map(r=>r.path));
+ const updated=await f.canonical.get(link.job_id);
+ assert.ok(updated.result_json.work_dag,'a linked repair reaches local planning without a roadmap id');
+ assert.equal(updated.optional_context.roadmap_id,null);
+ assert.equal(updated.result_json.work_dag.nodes.length,2);
+ assert.ok(updated.result_json.work_dag.nodes.every(n=>n.payload.modelDigest&&n.payload.deviceId));
+ assert.equal(f.dispatches(),1);
+ assert.equal((await tick()).max2.kind,'MAX2_DAG_STEP_PERSISTED');
+ assert.equal((await tick()).max2.code,'MAX2_PREPARED_BRIDGE_PACKAGE_REQUIRED');
+ const coding=await tick();
+ assert.equal(coding.max2.kind,'MAX2_IMPLEMENTATION_PREPARED',JSON.stringify(coding.max2));
+ const proposed=await f.canonical.get(link.job_id);
+ assert.equal(proposed.result_json.max2_implementation_intent.executionPolicy,'LOCAL_ONLY');
+ assert.equal(proposed.result_json.implementation_proposal.roadmap_id,null);
+ assert.equal(proposed.result_json.implementation_proposal.consolidation.reuse_search.query,code);
+ assert.equal(f.dispatches(),3);
+ assert.equal(proposed.result_json.bridge_preparation??null,null);
+},{runtimeGenerated:true,planningFixture:true}));
 
 async function checkpointBeforeDispatch(f,j,variant){
  const {dag}=await planInputs(f,j);
@@ -1379,3 +1473,83 @@ test('live, ambiguous or model activity still holds the plan without replay or a
   },proofSetup);
  }
 });
+
+const sharedSlot='companion-ai-prevalidation:remote-receipt';
+const sharedState=async db=>JSON.parse((await db.prepare('SELECT state_json FROM mel_sovereignty_runtime_state WHERE id=?').bind(sharedSlot).first()).state_json);
+async function interruptedClose(f,j,variant){
+ await checkpointBeforeDispatch(f,j,'started');
+ const slot=await sharedState(f.db);
+ assert.equal(slot.status,'SETTLED');
+ const saved=await f.db.prepare('SELECT * FROM computer_commands WHERE id=?').bind(slot.receipt.command_id).first();
+ const now=Date.now(),command=crypto.randomUUID(),session=crypto.randomUUID();
+ const failed=!['running','unclaimed','reservation'].includes(variant);
+ if(variant!=='reservation')await f.db.prepare('INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at,claimed_at,finished_at,error_code) VALUES(?,?,?,?,?,?,?,?,?)')
+  .bind(command,saved.device_id,session,saved.plan_json,failed?'FAILED':variant==='running'?'RUNNING':'PENDING',
+   now-130000,variant==='unclaimed'?null:now-127000,failed?now-120000:null,failed?'COMPANION_SOVEREIGNTY_TIMEOUT':null).run();
+ Object.assign(slot,{status:'PREPARED',session_id:session});
+ delete slot.acquisition;delete slot.diagnosis;delete slot.settled_at;
+ Object.assign(slot.receipt,{command_id:command,prepared_at:now-130000,deadline_at:now-20000});
+ if(variant==='session')slot.session_id=crypto.randomUUID();
+ if(variant==='digest')slot.plan_sha256='1'.repeat(64);
+ if(variant==='device')slot.receipt.device_id='another-pc';
+ if(variant==='reservation'){
+  slot.dispatch_phase='RESERVED';delete slot.session_id;delete slot.plan_sha256;
+ }
+ await f.db.prepare('UPDATE mel_sovereignty_runtime_state SET state_json=? WHERE id=?').bind(JSON.stringify(slot),sharedSlot).run();
+ return slot;
+}
+test('MAX2 reconciles the exact terminal inference without replay, then checks the old plan on the following tick',()=>fixture(async f=>{
+ const {out,job,next}=await rotatedApproval(f,{mutate:(f,j)=>interruptedClose(f,j,'terminal')});
+ assert.equal(out?.code,'MAX2_LOCAL_RECEIPT_SLOT_RECONCILED');
+ const after=await sharedState(f.db);
+ assert.equal(after.status,'SETTLED');assert.equal(after.diagnosis.outcome,'FAILED');
+ assert.equal(after.diagnosis.replay_safe,false);
+ assert.equal(job.status,'TEACHER_APPROVED');assert.ok(job.result_json.work_dag);
+ const repository=f.canonical.scopeAutonomyRuntimeWrites({owner:f.lease,controlVersion:next.owner_control_version});
+ const archived=await retireStaleMax2LocalTeacherApproval({env:f.env,job,repository,runtimeLeaseOwner:f.lease});
+ assert.equal(archived?.kind,'LOCAL_TEACHER_STALE_ARCHIVED');
+ assert.equal(f.dispatches(),1);
+ assert.equal((await f.db.prepare('SELECT count(*) n FROM computer_commands').first()).n,2);
+},proofSetup));
+test('MAX2 cannot settle a reservation, expire a pending command, accept a different binding or ignore STOP',async()=>{
+ for(const variant of ['running','unclaimed','reservation','session','digest','device','stop']){
+  await fixture(async f=>{
+   let before;
+   const {out,job}=await rotatedApproval(f,{stop:variant==='stop',mutate:async(f,j)=>{before=await interruptedClose(f,j,variant);}});
+   if(variant==='stop')assert.equal(out,null);
+   else assert.equal(out?.code,'MAX2_LOCAL_RECEIPT_SLOT_PENDING',variant);
+   assert.deepEqual(await sharedState(f.db),before);
+   assert.equal(job.status,'TEACHER_APPROVED');assert.equal(f.dispatches(),1);
+   if(variant==='unclaimed')assert.equal((await f.db.prepare("SELECT count(*) n FROM computer_commands WHERE status='PENDING'").first()).n,1);
+  },proofSetup);
+ }
+});
+test('terminal observation honors a concurrent slot replacement, fresh owner state and the two notification phases',()=>fixture(async f=>{
+ const {max2Decision}=await import('../../src/evolution/max2-coordination.js');
+ for(const code of ['MAX2_LOCAL_RECEIPT_SLOT_PENDING','MAX2_LOCAL_RECEIPT_SLOT_RECONCILED']){
+  const info=max2Decision(code);assert.equal(info.replay,false);assert.match(info.message,/reçu/);
+ }
+ const prepare=f.db.prepare.bind(f.db);
+ let changed=0,snapshot;
+ const {out,job}=await rotatedApproval(f,{mutate:async(f,j)=>{
+  snapshot=await interruptedClose(f,j,'terminal');
+  f.db.prepare=sql=>{
+   const stmt=prepare(sql);
+   if(!/UPDATE mel_sovereignty_runtime_state SET state_json=\?,updated_at=\?/i.test(sql))return stmt;
+   return {bind(...args){
+    const bound=stmt.bind(...args);
+    return {run:async()=>{
+     ++changed;
+     const next={...snapshot,receipt:{...snapshot.receipt,command_id:crypto.randomUUID()}};
+     await prepare('UPDATE mel_sovereignty_runtime_state SET state_json=? WHERE id=?').bind(JSON.stringify(next),sharedSlot).run();
+     return bound.run();
+    }};
+   }};
+  };
+ }});
+ assert.equal(changed,1);
+ assert.equal(out?.code,'MAX2_LOCAL_RECEIPT_SLOT_PENDING');
+ const slot=await sharedState(f.db);
+ assert.equal(slot.status,'PREPARED');assert.notEqual(slot.receipt.command_id,snapshot.receipt.command_id);
+ assert.equal(job.status,'TEACHER_APPROVED');assert.equal(f.dispatches(),1);
+},proofSetup));

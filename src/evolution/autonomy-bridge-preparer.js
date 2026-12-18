@@ -626,8 +626,15 @@ async function generateMax2Implementation({env,repository,current,authority,impl
  const existing=current.result_json.max2_implementation_intent;
  if(current.result_json.bridge_preparation&&(!existing||current.result_json.bridge_preparation.mentor?.provenance?.source!=='max2-receipt-code'))
    return wait('MAX2_EXISTING_MISSION_RECONCILIATION_REQUIRED');
- const contract=roadmapCodeContract(String(current.optional_context?.roadmap_id||''));
- if(!contract||current.optional_context?.roadmap_contract_revision!==(await import('../roadmap/roadmap-code-contracts.js')).roadmapContractRevision(current.optional_context.roadmap_id))
+ const incident=current.optional_context?.source==='error-ledger';
+ const incidentContract=async job=>local&&incident&&
+  (await import('./core-repair.js')).verifiedIncidentContract(env.DB,job);
+ const contract=incident?await incidentContract(current):roadmapCodeContract(String(current.optional_context?.roadmap_id||''));
+ if(!contract||(incident?
+    (current.result_json.teacher_bridge?.request?.spec?.local_coder_prompt_version!==2||
+     current.result_json.teacher_bridge.request.spec.local_planning_prompt_version!==6||
+     !current.result_json.implementation_proposal.max2_local_focus||current.result_json.max2_repair_revision):
+    (current.optional_context?.roadmap_contract_revision!==(await import('../roadmap/roadmap-code-contracts.js')).roadmapContractRevision(current.optional_context.roadmap_id))))
    return wait('MAX2_IMPLEMENTATION_CONTRACT_REQUIRED');
  const {max2RepairScope}=await import('./max2-repair-scope.js');
  const repairScope=max2RepairScope(current);
@@ -683,6 +690,7 @@ async function generateMax2Implementation({env,repository,current,authority,impl
  const verifyRuntimeFence=async()=>{
   if(await authority.verifyRuntimeFence(operation)!==true)return false;
   const fresh=await repository.get(current.id);
+  if(incident&&JSON.stringify(await incidentContract(fresh))!==JSON.stringify(contract))return false;
   return JSON.stringify(fresh?.result_json?.max2_implementation_intent)===JSON.stringify(intent)&&await verify(fresh);
  };
  const result=await runStep({...authority,env,repository,operation,inputs,
@@ -702,7 +710,13 @@ async function generateMax2Implementation({env,repository,current,authority,impl
   proposal=await validateMax2MentorResponse({raw:result.text,request,pathExists,provenance:{
    source:'max2-receipt-code',model:operation.model,receiptId:local?result.operationId:result.receiptId,resultDigest:result.resultDigest,
    ...(local?{executionPolicy:'LOCAL_ONLY',modelDigest:result.modelDigest,commandId:result.commandId}:{})}});
-  assertRoadmapCodeChanges(current,proposal.changes);
+  if(incident){
+   const reviewed=new Set(request.visible.map(f=>f.path));
+   if(proposal.changes.some(f=>!reviewed.has(f.path))||
+      !contract.code_paths.some(path=>proposal.changes.some(f=>f.path===path))||
+      !contract.test_paths.some(path=>proposal.changes.some(f=>f.path===path)))
+     throw Object.assign(Error('MAX2_INCIDENT_SCOPE_INVALID'),{code:'MAX2_INCIDENT_SCOPE_INVALID'});
+  }else assertRoadmapCodeChanges(current,proposal.changes);
  }catch(error){
   await observe(error);
   throw error;

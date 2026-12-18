@@ -275,7 +275,10 @@ async function collectCodeContext(env, job, bridge, { fetchImpl = fetch,localOnl
   // roadmap id or broadening admission for other unclassified jobs.
   const selfAuditRepair = job?.requested_by === 'mel-autonomy'
     && job?.optional_context?.source === 'self-audit-supervisor';
-  const reuseQuery = roadmapId || (selfAuditRepair ? 'self-audit-supervisor' : '');
+  const fromLedger=job?.optional_context?.source==='error-ledger';
+  const incident=fromLedger&&localOnly?
+    await (await import('./core-repair.js')).incidentPlanningScope(env.DB,job):null;
+  const reuseQuery = fromLedger ? incident?.query : roadmapId || (selfAuditRepair ? 'self-audit-supervisor' : '');
   if (!reuseQuery) {
     throw Object.assign(new Error('IMPLEMENTATION_ROADMAP_ID_REQUIRED'), { code: 'IMPLEMENTATION_ROADMAP_ID_REQUIRED' });
   }
@@ -294,6 +297,28 @@ async function collectCodeContext(env, job, bridge, { fetchImpl = fetch,localOnl
       reuse_search:{query:reuseQuery,searched_files:full.length,matches:[]},repair_scope:scope,...(scope.localFocus?{local_focus:scope.localFocus}:{})};
   }
   const fromInspection = Array.isArray(bridge?.evidence?.inspection_files) ? bridge.evidence.inspection_files : [];
+  if(incident){
+    // Search the complete, approved incident files on the pinned revision.
+    // Reuse the same bytes for excerpts and never expand to unrelated paths.
+    const {normalizeMax2LocalFocus,inspectMax2LocalFocus}=await import('./max2-local-focus.js');
+    const focus=normalizeMax2LocalFocus(bridge.request?.spec?.local_focus,{
+      allowedPaths:incident.paths,inspectedPaths:fromInspection,candidateSha:headBefore.sha});
+    const files=[],matches=[],full=[];
+    for(const path of focus?focus.ranges.map(r=>r.path):uniquePaths(incident.paths)){
+      const file=await reader.read(path);
+      const lines=file.content.split(/\r?\n/);
+      for(let i=0;i<lines.length&&matches.length<20;i++)
+        if(lines[i].toLowerCase().includes(reuseQuery.toLowerCase()))matches.push({path,line:i+1});
+      if(focus)full.push(file);
+      else files.push({path,sha:file.sha||'',excerpt:file.content.slice(0,MAX_EXCERPT)});
+    }
+    const after=snapshotPlanning?await readApprovedSnapshot(reader,bridge):await readApprovedHead(reader,bridge);
+    if(after.sha!==headBefore.sha)throw Object.assign(Error('CANDIDATE_HEAD_CHANGED_DURING_INSPECTION'),{code:'CANDIDATE_HEAD_CHANGED_DURING_INSPECTION'});
+    if(focus)for(const v of await inspectMax2LocalFocus(focus,full))
+      files.push({path:v.path,sha:full.find(f=>f.path===v.path).sha,excerpt:v.content,startLine:v.startLine,endLine:v.endLine});
+    return {...config,candidate_sha:after.sha,files,reuse_search:{query:reuseQuery,searched_files:files.length,matches},
+      ...(focus?{local_focus:focus}:{})};
+  }
   const fromSearch = [];
   let reuseSearch;
   try {

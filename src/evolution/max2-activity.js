@@ -10,6 +10,8 @@ import {readMax2LocalAdmission} from './max2-local-only-policy.js';
 
 const diagnostics=new Map([
  ['MAX2_PLANNING_QUALITY_NOT_PROVEN','Aucun plan local ne satisfait les critères de la mission. Les réponses sont conservées pour vérification.'],
+ ['MAX2_LOCAL_RECEIPT_SLOT_PENDING',max2Decision('MAX2_LOCAL_RECEIPT_SLOT_PENDING').message],
+ ['MAX2_LOCAL_RECEIPT_SLOT_RECONCILED',max2Decision('MAX2_LOCAL_RECEIPT_SLOT_RECONCILED').message],
  ['MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED',max2Decision('MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED').message],
  ['MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','Le reçu Teacher ne permet pas de poursuivre avec le mandat actuel. Une nouvelle inspection ou la vérification du reçu est nécessaire.'],
  ['MAX2_LOCAL_TERMINAL_FAILURE','La commande locale a échoué. MAX2 conserve le reçu et bloque toute répétition automatique de la commande.'],

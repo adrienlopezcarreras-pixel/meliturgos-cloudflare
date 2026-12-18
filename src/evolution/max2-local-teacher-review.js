@@ -329,6 +329,9 @@ async function inspectPlanningArchive({db,job,policy,old,now=Date.now()}){
    // on the selected device. A late write also changes the job CAS.
    const slot=await db.prepare("SELECT state_json FROM mel_sovereignty_runtime_state WHERE id='companion-ai-prevalidation:remote-receipt' LIMIT 1").first();
    const savedSlot=slot&&JSON.parse(slot.state_json);
+   if(savedSlot?.schema==='mel.ai.remote-receipt/v1'&&savedSlot.status==='PREPARED'){
+    return {kind:'SHARED_AI_PENDING',commandId:savedSlot.receipt?.command_id};
+   }
    if(savedSlot?.schema!=='mel.ai.remote-receipt/v1'||savedSlot.status!=='SETTLED'||
       !['SUCCEEDED','FAILED','NOT_SUBMITTED'].includes(savedSlot.diagnosis?.outcome)||
       !id(savedSlot.receipt?.command_id)||savedSlot.diagnosis.command_id!==savedSlot.receipt.command_id||
@@ -458,6 +461,14 @@ export async function retireStaleMax2LocalTeacherApproval({env,job,repository,ru
   if(!admission.allowed||admission.workerSha!==intent.workerSha||admission.ownerControlVersion!==intent.ownerControlVersion||
      holder?.id!==job.id||!same(fresh.max2_one_click_intent,intent)||
      !max2OneClickIntentMatches(fresh.max2_one_click_intent,fresh,readMax2OneClickPolicy(env))||signal?.aborted)return null;
+  if(unsubmitted&&planningArchive?.kind==='SHARED_AI_PENDING'){
+   const settled=await createPeriodicCompanionReceiptStore(db,'ai').observeTerminalAi({
+    deviceId:policy.modelSpecs[0].deviceId,commandId:planningArchive.commandId
+   }).catch(()=>false);
+   // Do not archive from a snapshot that preceded reconciliation. The next
+   // tick must recheck the owner, lease, slot, command history and full DAG.
+   return wait(settled?'MAX2_LOCAL_RECEIPT_SLOT_RECONCILED':'MAX2_LOCAL_RECEIPT_SLOT_PENDING');
+  }
   const at=new Date().toISOString();
   if(planningArchive){
    const checked=await inspectPlanningArchive({db,job,policy,old});
@@ -471,8 +482,15 @@ export async function retireStaleMax2LocalTeacherApproval({env,job,repository,ru
    ...(planningArchive?{work_dag:null,max2_local_journal:[],max2_local_planning_archive:archives}:{})};
   const plan={...job.plan_json,revision:{requested_at:at,previous_request_id:r.request_id,
    previous_target_sha:r.target_sha,reason,reuse_council_preflight:true}};
-  const saved=await repository.update(job.id,{status:reinspectionStatus(job),result_json:next,plan_json:plan,error:null},{expected:job});
-  if(saved?.status!==reinspectionStatus(job)||saved.result_json?.teacher_bridge!==null||
+  // A verified priority incident already holds the single execution slot.
+  // QUEUED would demote it to a passive retry behind the entire roadmap.
+  // Preserve only this slot. The next tick must re-inspect and re-authorize.
+  const keep=job.optional_context?.source==='error-ledger'&&
+   await (await import('./core-repair.js')).verifiedCoreRepair(db,job);
+  if(signal?.aborted)return null;
+  const status=keep?'PLANNING':reinspectionStatus(job);
+  const saved=await repository.update(job.id,{status,result_json:next,plan_json:plan,error:null},{expected:job});
+  if(saved?.status!==status||saved.result_json?.teacher_bridge!==null||
      !same(saved.result_json[field],records)||!same(saved.result_json.teacher_bridge_history.at(-1),archived)||
      (planningArchive&&(saved.result_json.work_dag!==null||!same(saved.result_json.max2_local_journal,[])||
       !same(saved.result_json.max2_local_planning_archive,archives))))

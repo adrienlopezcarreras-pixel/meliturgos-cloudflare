@@ -2226,6 +2226,50 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792838400000
   },
   {
+    "id": "codex-core-verified-incident-plan-20261218",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Planifier une réparation issue du registre de CORE.",
+    "input": "Le plan local de correction approuvé par Teacher est bloqué faute de numéro de feuille de route.",
+    "before": "Exiger un identifiant de feuille de route pour toutes les missions.",
+    "after": "Rattacher la demande à sa génération et aux fichiers examinés, conserver le créneau actif lors du réexamen de la révision, puis préparer le code local avec un test de régression.",
+    "rationale": "Une réparation du registre a une identité vérifiable distincte de celle des objectifs planifiés.",
+    "tests": [
+      "node --test tests/gen2/max2-local-teacher-review.test.mjs tests/error-ledger.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "local-only",
+      "core",
+      "audit"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797605317197
+  },
+  {
+    "id": "codex-max2-terminal-receipt-before-reinspection-20261218",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Reprendre un plan devenu obsolète pendant une inférence locale.",
+    "input": "La commande est terminée mais son reçu partagé apparaît encore en attente après une interruption.",
+    "before": "Redemander la vérification de Teacher en attendant le prochain cycle de maintenance.",
+    "after": "Sous mandat et bail valides, rapprocher le reçu de la commande terminée avec vérification de la session, du poste et du plan. Laisser le contrôle de la mission au cycle suivant.",
+    "rationale": "La fin d’une commande distincte ne prouve ni une autorisation de renvoi ni la validité du plan.",
+    "tests": [
+      "node --test tests/gen2/max2-local-teacher-review.test.mjs tests/gen2/periodic-atomic-dispatch-d1.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "local-only",
+      "recovery",
+      "audit"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797604220784
+  },
+  {
     "id": "codex-core-check-after-repair-20261218",
     "source": "codex",
     "domain": "autonomous-development",

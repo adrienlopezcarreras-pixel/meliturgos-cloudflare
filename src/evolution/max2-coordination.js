@@ -44,6 +44,10 @@ rule('KEEP_RECEIPT', true, 'La commande a échoué. Je conserve son reçu et je 
   'MAX2_LOCAL_TERMINAL_FAILURE');
 rule('KEEP_RECEIPT', true, 'Une commande du poste reste à rapprocher du plan. Je vérifierai son état au prochain cycle. Aucune commande ne sera renvoyée pendant ce contrôle.',
   'MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED');
+rule('KEEP_RECEIPT', true, 'Un reçu local reste en attente de vérification. Je le rapproche de la commande à chaque cycle sans la renvoyer.',
+  'MAX2_LOCAL_RECEIPT_SLOT_PENDING');
+rule('KEEP_RECEIPT', true, 'J’ai rapproché le reçu local de la commande terminée. Au prochain cycle, je revérifie le mandat et le plan sans rejouer la commande.',
+  'MAX2_LOCAL_RECEIPT_SLOT_RECONCILED');
 rule('CHECK_TEACHER', true, 'Le plan a reçu un avis favorable, mais le reçu Teacher ne permet pas de poursuivre avec la version et le mandat actuels. Au prochain cycle, je vérifierai si je peux reprendre l’inspection sans renvoyer de commande.',
   'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED');
 rule('PLAN_ONLY', true, 'Le mandat se termine au plan. La préparation de code reste désactivée.',
