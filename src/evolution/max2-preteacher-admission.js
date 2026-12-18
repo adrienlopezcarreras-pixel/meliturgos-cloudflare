@@ -89,6 +89,14 @@ export function isRetirableMax2LocalApproval(job){
    Array.isArray(job.files_json)&&job.files_json.length===0&&
    Array.isArray(job.tests_json)&&job.tests_json.length===0);
 }
+// Reinspection can keep a slot that the scheduler already claimed. This
+// marker cannot turn a passive row into a holder or admit another queue pass.
+export function hasResumedMax2TeacherSlot(job){
+ const p=job?.result_json?.autonomy_queue_pass;
+ return job?.requested_by==='mel-autonomy'&&['TEACHER_APPROVED','WAITING_TEACHER'].includes(job.status)&&
+   p?.round===2&&p.passive===false&&['TEACHER_APPROVED','WAITING_TEACHER'].includes(p.previous_status)&&
+   Number.isSafeInteger(p.deferred_at)&&p.deferred_at>0&&Number.isSafeInteger(p.resumed_at)&&p.resumed_at>0;
+}
 // Two disjoint shapes: one failed first plan with an untouched sibling,
 // or a completed pair without implementation. Both require a subsequent
 // read of every terminal row. Shape alone never establishes an outcome.
@@ -104,8 +112,10 @@ function retirablePlanShape(job,completed){
   if((spec.local_focus!==undefined||spec.local_coder_prompt_version!==undefined)&&!paired)return false;
   if(version===6&&(!paired||j.verify_existing_rejection?.repair_required))return false;
  }
- if(!j||
-    (j.max2_local_planning_archive!=null&&(!Array.isArray(j.max2_local_planning_archive)||j.max2_local_planning_archive.length))||
+ const prior=j?.max2_local_planning_archive??[];
+ if(!j||!Array.isArray(prior)||prior.length>1||
+    (prior.length===1&&(!completed||!hasResumedMax2TeacherSlot(job)||
+      prior[0]?.schema!=='mel.max2.completed-planning-archive/v1'||prior[0].jobId!==job.id))||
     !d||d.status!==(completed?'COMPLETED':'RUNNING')||d.job_id!==job.id||d.candidate_branch!=='candidate/mel-clean-autonomy'||
     d.candidate_sha!==b?.request?.target_sha||d.max2_execution_policy!=='LOCAL_ONLY'||
     d.max2_authority?.schema!=='mel.max2.dag-authority/v1'||d.max2_authority?.executionPolicy!=='LOCAL_ONLY'||

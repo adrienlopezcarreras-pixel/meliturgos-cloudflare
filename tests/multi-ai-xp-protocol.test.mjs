@@ -182,8 +182,8 @@ test('public FIDES meter and answer-ceiling lessons are validated for MEL', asyn
   }
 });
 
-test('MAX2 preserves existing tests when selecting a local plan and keeps one learning record',async()=>{
-  const id='codex-max2-preserve-tests-during-planning-20261218';
+for(const id of ['codex-max2-preserve-tests-during-planning-20261218',
+  'codex-max2-reinspect-in-held-second-pass-20261218'])test('MAX2 keeps one validated learning record for '+id,async()=>{
   const records=DEVELOPMENT_EXPERIENCE_PACK.filter(item=>item.id===id);
   assert.equal(records.length,1);
   assert.equal(validateAgentExperience(records[0]).ok,true);
