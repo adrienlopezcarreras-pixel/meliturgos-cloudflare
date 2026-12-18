@@ -4,6 +4,7 @@ import { createHttpChatAdapter, createGeminiChatAdapter, parseHttpChatProviderDe
 import { createDefaultAugmentioPool } from '../src/augmentio/default-pool.js';
 import { ProviderPool } from '../src/augmentio/provider-pool.js';
 import { ModelRegistry } from '../src/models/ModelRegistry.js';
+import { ZeroEuroGovernor, ZERO_EURO_POLICY } from '../src/augmentio/zero-euro-governor.js';
 
 test('provider-neutral HTTP adapter invokes an alternate model without Cloudflare AI binding', async()=>{
   const calls=[];
@@ -243,4 +244,90 @@ test('HTTP AI adapter fails rather than retrying after a rejected redirect', asy
   await assert.rejects(adapter.invoke({ input: 'private payload' }),
     error => error?.message === 'redirect not allowed');
   assert.equal(calls, 1);
+});
+
+function configuredCost(estimated, added = 0) {
+  const row = {
+    id:'alt:test', provider:'external', model:'calculator', endpoint:'https://example.invalid/v1/chat/completions',
+    estimated_cost:estimated,
+    cost_provenance:{verified:true, source:'fixture', addedCost:added, authorization:{
+      approved:true, policy:ZERO_EURO_POLICY, authority:'fixture', adapter_id:'alt:test', provider:'external', model:'calculator',
+    }},
+  };
+  return JSON.stringify([row]);
+}
+
+function selectedAdapter(raw) {
+  return createDefaultAugmentioPool({MEL_ALT_AI_PROVIDERS_JSON:raw},
+    {registry:new ModelRegistry([])}).get('alt:test');
+}
+
+test('the configured pool does not turn a missing or mistyped estimate into zero', () => {
+  const governor = new ZeroEuroGovernor();
+  for (const value of [undefined,null,false,true,[],[0],{},'','  ','0x0','0b0','0o0','-1','1e-400','-1e-400']) {
+    const adapter = selectedAdapter(configuredCost(value));
+    assert.equal(adapter.estimatedCost, null, JSON.stringify(value));
+    assert.equal(governor.evaluate(adapter).code, 'ZERO_EURO_COST_UNKNOWN');
+    assert.equal(adapter.stats.calls, 0);
+  }
+  for (const value of [0,'0','0.00',' 0.0 ','0e-300','-0.0','00.0']) {
+    assert.equal(governor.allows(selectedAdapter(configuredCost(value))), true);
+  }
+  for (const value of [0.001,'1e-7','2']) {
+    assert.equal(governor.evaluate(selectedAdapter(configuredCost(value))).code, 'ZERO_EURO_BUDGET_EXCEEDED');
+  }
+});
+
+test('the shared zero euro governor rejects nonzero amounts rounded to zero in either field', () => {
+  const governor = new ZeroEuroGovernor();
+  const adapter = selectedAdapter(configuredCost(0));
+  for (const amount of ['1e-500','-1E-9999','0.'+'0'.repeat(360)+'2','0x0']) {
+    assert.equal(governor.allows({...adapter,estimatedCost:amount}), false);
+    assert.equal(governor.allows({...adapter,costProvenance:{...adapter.costProvenance,addedCost:amount}}), false);
+  }
+  for (const row of [configuredCost('tiny'),configuredCost(0,'tiny')]) {
+    assert.equal(governor.allows(selectedAdapter(row.replace('"tiny"','1e-500'))), false);
+    assert.equal(governor.allows(selectedAdapter(row.replace('"tiny"','0e-500'))), true);
+  }
+});
+
+test('HTTP inference options keep the reviewed model and current messages bound to the request', async () => {
+  const [descriptor] = parseHttpChatProviderDescriptors({MEL_ALT_AI_PROVIDERS_JSON:configuredCost(0)});
+  const requests = [];
+  const adapter = createHttpChatAdapter({...descriptor, fetchImpl:async (_url, init) => {
+    requests.push(JSON.parse(init.body));
+    return Response.json({text:'ok'});
+  }});
+  const context = {inference_settings:{temperature:0.25,max_tokens:64,model:'other',messages:[]}};
+  const result = await adapter.invoke({input:'current',context});
+  assert.deepEqual(requests,[{model:'calculator',messages:[{role:'user',content:'current'}],temperature:0.25,max_tokens:64}]);
+  assert.equal(result.provenance.model, requests[0].model);
+  await assert.rejects(adapter.invoke({input:'local',context:{...context,execution_policy:'LOCAL_ONLY'}}),
+    {code:'LOCAL_ONLY_CLOUD_INFERENCE_DENIED'});
+  assert.equal(requests.length, 1);
+});
+
+test('two spellings of the same cost cannot conceal a disagreement', () => {
+  const governor = new ZeroEuroGovernor();
+  const adapter = selectedAdapter(configuredCost(0));
+  for (const conflicting of [1,'1e-500','',false]) {
+    assert.equal(governor.allows({...adapter,cost:conflicting}), false);
+    const costProvenance = {...adapter.costProvenance,added_cost:conflicting};
+    assert.equal(governor.hasVerifiedZeroCostProvenance({...adapter,costProvenance}), false);
+    assert.equal(governor.allows({...adapter,costProvenance}), false);
+  }
+  const costProvenance = {...adapter.costProvenance,added_cost:'0.00'};
+  assert.equal(governor.allows({...adapter,cost:'0',costProvenance}), true);
+  delete costProvenance.addedCost;
+  assert.equal(governor.allows({...adapter,costProvenance}), true);
+});
+
+test('MEL retains one validated lesson about exact costs and the outbound model', async () => {
+  const {LearningEngine} = await import('../src/learning/learning-engine.js');
+  const {validateAgentExperience} = await import('../src/learning/agent-xp-protocol.js');
+  const rows = (await new LearningEngine().corrections()).filter(x => x.id === 'codex-max2-zero-euro-exact-amounts-20261218');
+  assert.equal(rows.length, 1);
+  assert.deepEqual(validateAgentExperience(rows[0]), {ok:true,issues:[]});
+  assert.equal(rows[0].validated, true);
+  assert.ok(rows[0].tests.includes('tests/augmentio-http-chat-adapter.test.mjs'));
 });

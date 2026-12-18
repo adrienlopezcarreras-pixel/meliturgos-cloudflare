@@ -4,12 +4,22 @@ function clean(value) {
   return typeof value === 'string' ? value.trim() : '';
 }
 
-function finiteCost(value) {
-  const type = typeof value;
-  if (type !== 'number' && type !== 'string') return null;
-  if (type === 'string' && value.trim() === '') return null;
-  const parsed = Number(value);
+// Keep configuration parsing and runtime authorization on the same rules.
+// Number(false), Number([]) and even Number('1e-500') all yield zero.
+export function finiteCost(value) {
+  if (typeof value === 'number') return Number.isFinite(value) && value >= 0 ? value : null;
+  if (typeof value !== 'string') return null;
+  const text = value.trim();
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text)) return null;
+  const parsed = Number(text);
+  if (parsed === 0 && /[1-9]/.test(text.split(/[eE]/, 1)[0])) return null;
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+}
+
+function declaredCost(primary, alias) {
+  const amount = finiteCost(primary ?? alias);
+  if (primary != null && alias != null && finiteCost(alias) !== amount) return null;
+  return amount;
 }
 
 export class ZeroEuroGovernor {
@@ -26,8 +36,7 @@ export class ZeroEuroGovernor {
     if (provenance.verified !== true) return false;
     if (!clean(provenance.source)) return false;
 
-    const rawAddedCost = provenance.addedCost ?? provenance.added_cost;
-    const addedCost = finiteCost(rawAddedCost);
+    const addedCost = declaredCost(provenance.addedCost, provenance.added_cost);
     if (addedCost !== 0) return false;
 
     // Verification is evidence; authorization is a separate local policy gate.
@@ -56,7 +65,7 @@ export class ZeroEuroGovernor {
       return { allowed: false, code: 'ZERO_EURO_PROVENANCE_REQUIRED' };
     }
 
-    const addedCost = finiteCost(provenance.addedCost ?? provenance.added_cost);
+    const addedCost = declaredCost(provenance.addedCost, provenance.added_cost);
     if (addedCost === null) return { allowed: false, code: 'ZERO_EURO_ADDED_COST_UNKNOWN' };
     if (addedCost !== 0) return { allowed: false, code: 'ZERO_EURO_ADDED_COST_NOT_ZERO' };
 
@@ -64,7 +73,7 @@ export class ZeroEuroGovernor {
       return { allowed: false, code: 'ZERO_EURO_AUTHORIZATION_REQUIRED' };
     }
 
-    const estimatedCost = finiteCost(candidate.estimatedCost ?? candidate.cost);
+    const estimatedCost = declaredCost(candidate.estimatedCost, candidate.cost);
     if (estimatedCost === null) return { allowed: false, code: 'ZERO_EURO_COST_UNKNOWN' };
     if (estimatedCost > this.maxCost) return { allowed: false, code: 'ZERO_EURO_BUDGET_EXCEEDED' };
 
