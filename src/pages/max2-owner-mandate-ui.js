@@ -184,9 +184,13 @@ export function mountMax2Mandate(document,jfetch,loadAutonomy,confirmOwner=messa
     check=el('max2MandateConfirm'), form=el('max2MandateForm');
   const refresh=el('max2MandateRefresh');
   let draft=null, generation=0, busy=false, retryTimer=null;
+  let opening=0, activeRead=null, posting=false;
+  const setPosting=value=>{posting=value;el('max2MandateClose').disabled=value;};
   const cancelRetry=()=>{if(retryTimer!==null){timers.clear(retryTimer);retryTimer=null;}};
   const endpoint='/api/gen2/autonomy/max';
-  const reset=()=>{cancelRetry();generation++;draft=null;form.reset();refresh.hidden=false;refresh.disabled=false;review.textContent='';note.textContent='';
+  const reset=()=>{
+    cancelRetry();generation++;opening++;activeRead?.abort();activeRead=null;
+    setPosting(false);draft=null;form.reset();check.checked=false;refresh.hidden=false;refresh.disabled=false;review.textContent='';note.textContent='';
     evidence.hidden=true;send.disabled=true;read.disabled=false;job.disabled=false;busy=false;};
   const invalidate=()=>{cancelRetry();draft=null;generation++;refresh.hidden=false;refresh.disabled=false;review.textContent='';evidence.hidden=true;
     check.checked=false;send.disabled=true;el('max2ManifestInventory').value='';
@@ -253,9 +257,11 @@ export function mountMax2Mandate(document,jfetch,loadAutonomy,confirmOwner=messa
     try{await discover(current,job.value);}
     finally{if(current===generation)refresh.disabled=false;}
   };
-  document.getElementById('max2MandateClose').onclick=()=>{if(!busy)dialog.close();};
-  dialog.addEventListener('cancel',e=>{if(busy)e.preventDefault();});
-  dialog.addEventListener('close',reset);
+  // Reads may be dismissed, even after confirmation and before dispatch.
+  // A submitted request cannot be cancelled locally or sent twice.
+  document.getElementById('max2MandateClose').onclick=()=>{if(!posting)dialog.close();};
+  dialog.addEventListener('cancel',e=>{if(posting)e.preventDefault();});
+  dialog.addEventListener('close',()=>{if(!dialog.open)reset();});
   job.addEventListener('input',()=>{invalidate();read.disabled=false;note.textContent='Relire le mandat pour cette mission.';});
   form.addEventListener('submit',e=>e.preventDefault());
   // Owner confirmation applies to the exact evidence shown, not later edits.
@@ -277,7 +283,14 @@ export function mountMax2Mandate(document,jfetch,loadAutonomy,confirmOwner=messa
     note.textContent=manifests?'Empreintes importées. Vérifier la provenance locale et confirmer séparément la revue de sécurité.':
       'Inventaire refusé : vérifier les trois noms exacts et les empreintes Ollama distinctes des planificateurs.';
   });
-  const get=id=>jfetch(endpoint+'?job_id='+encodeURIComponent(id),{method:'GET',cache:'no-store'});
+  const get=async id=>{
+    const controller=new AbortController();
+    activeRead=controller;
+    try{
+      return await jfetch(endpoint+'?job_id='+encodeURIComponent(id),
+        {method:'GET',cache:'no-store',signal:controller.signal});
+    }finally{if(activeRead===controller)activeRead=null;}
+  };
   document.getElementById('max2MandateRead').onclick=async()=>{
     if(busy||read.disabled)return;
     const id=job.value.trim();
@@ -308,13 +321,14 @@ export function mountMax2Mandate(document,jfetch,loadAutonomy,confirmOwner=messa
     const request=buildMax2LocalMandate(draft,input);
     if(!request){note.textContent='Preuves exactes, deux planificateurs distincts, limites 1–512 et durée 5–120 requises.';return;}
     if(!confirmOwner('Autoriser cette seule mission MAX2 LOCAL_ONLY ? Aucun modèle distant ni publication locale.'))return;
-    const current=generation;busy=true;send.disabled=true;read.disabled=true;job.disabled=true;
+    const current=generation,session=opening;busy=true;send.disabled=true;read.disabled=true;job.disabled=true;
     note.textContent='Relecture des preuves avant envoi unique…';
     try{
       const fresh=await get(identity.jobId);
       if(current!==generation||!dialog.open)return;
       if(JSON.stringify(max2DraftIdentity(fresh))!==JSON.stringify(identity))throw Error('Mandat modifié : relire et confirmer de nouveau.');
       if(JSON.stringify(readEvidence())!==JSON.stringify(input))throw Error('Preuves ou confirmation modifiées.');
+      setPosting(true);
       let verified=false,recovered=false;
       try{verified=matchesMax2MandateReceipt(await post(request),request);}catch{/* POST outcome unknown */}
       if(current!==generation||!dialog.open)return;
@@ -329,7 +343,7 @@ export function mountMax2Mandate(document,jfetch,loadAutonomy,confirmOwner=messa
       note.textContent=verified||recovered
         ?'Mandat enregistré'+(recovered?' (confirmé par lecture canonique)':'')+'. Exécution locale non encore démontrée.'
         :'Mandat exact non confirmé. Vérifier son état avant toute nouvelle demande.';
-      invalidate();
+      setPosting(false);invalidate();
       // Refresh failures must not erase a verified receipt. A closed or
       // replaced dialog must not receive a late notification.
       const receiptGeneration=generation;
@@ -337,7 +351,9 @@ export function mountMax2Mandate(document,jfetch,loadAutonomy,confirmOwner=messa
         if(generation===receiptGeneration&&dialog.open)note.textContent+=' Actualisation du tableau de bord indisponible.';
       }
     }catch(e){if(current===generation&&dialog.open){invalidate();note.textContent='Mandat non confirmé : '+e.message+' — relire avant toute nouvelle demande.';}}
-    finally{busy=false;read.disabled=false;job.disabled=false;}
+    finally{
+      if(session===opening){setPosting(false);busy=false;read.disabled=false;job.disabled=false;}
+    }
   };
 }
 const modelFields=[1,2,3].map(n=>'<fieldset><legend>'+ (n===3?'Codeur':'Planificateur '+n) +'</legend><label>Nom Ollama <input id="max2Model'+n+'" autocomplete="off" maxlength="120"></label><label>Empreinte SHA-256 exacte <input id="max2Digest'+n+'" autocomplete="off" maxlength="64"></label><label>Limite de sortie (1–512) <input id="max2Limit'+n+'" type="number" min="1" max="512" step="1"></label></fieldset>').join('');
