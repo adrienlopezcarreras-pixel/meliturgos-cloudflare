@@ -1,4 +1,4 @@
-import { isAcceptedRuntimeRecertificationJob } from '../roadmap/runtime-recertification.js';
+import { isCurrentRuntimeRecertificationJob } from '../roadmap/runtime-recertification.js';
 import { ROADMAP_RETIRED_IDS } from '../roadmap/roadmap-code-contracts.js';
 import { isAcceptedRoadmapCodeJob } from '../roadmap/roadmap-code-acceptance.js';
 import { roadmapCodeMissionContext, roadmapCodeMissionGoal, refreshRoadmapCodeMissions } from './roadmap-code-missions.js';
@@ -368,12 +368,13 @@ export async function listAutonomySchedulerJobs(repository) {
 }
 
 export class AutonomySupervisor {
-  constructor({ repository, roadmap = currentRoadmap(), evolutionLoader = null, epochMs = 0, onlyJobId = null, singleFlight = true, quickWinsFirst = true, skipRuntimeRecertification = false } = {}) {
+  constructor({ repository, roadmap = currentRoadmap(), runtimeTruth = null, evolutionLoader = null, epochMs = 0, onlyJobId = null, singleFlight = true, quickWinsFirst = true, skipRuntimeRecertification = false } = {}) {
     if (!repository || typeof repository.list !== 'function' || typeof repository.create !== 'function') {
       throw Object.assign(new Error('AUTONOMY_JOB_REPOSITORY_REQUIRED'), { code: 'AUTONOMY_JOB_REPOSITORY_REQUIRED' });
     }
     this.repository = repository;
     this.roadmap = roadmap;
+    this.runtimeTruth = runtimeTruth;
     this.epochMs = Number(epochMs) || 0;
     this.onlyJobId = onlyJobId ? String(onlyJobId) : null;
     this.singleFlight = singleFlight === true;
@@ -387,7 +388,7 @@ export class AutonomySupervisor {
     return listAutonomySchedulerJobs(this.repository);
   }
 
-  async state() {
+  async state({ runtimeTruth = this.runtimeTruth } = {}) {
     const jobs = await this.listSchedulerJobs();
     // Only jobs created by the supervised autonomy channels may advance, block
     // or consume roadmap attempts. Legacy/manual Professor jobs remain visible
@@ -424,16 +425,18 @@ export class AutonomySupervisor {
       softwareVerifiedIds.add(roadmapIdFromJob(job));
       if (!recertificationIds.has(roadmapIdFromJob(job))) verifiedRoadmapIds.add(roadmapIdFromJob(job));
     }
-    for (const job of jobs) if (recertificationIds.has(roadmapIdFromJob(job))
-      && isAcceptedRuntimeRecertificationJob(job)
-      && roadmapById.get(roadmapIdFromJob(job))?.status !== 'REGRESSED')
-      verifiedRoadmapIds.add(roadmapIdFromJob(job));
+    // A newly scheduled diagnostic must not be cancelled by a superseded
+    // receipt. Use one verdict for both dependency and completion accounting.
+    const verifiedRuntimeJobs = new Set(jobs.filter(job => recertificationIds.has(roadmapIdFromJob(job))
+      && roadmapById.get(roadmapIdFromJob(job))?.status !== 'REGRESSED'
+      && isCurrentRuntimeRecertificationJob(job, runtimeTruth)));
+    for (const job of verifiedRuntimeJobs) verifiedRoadmapIds.add(roadmapIdFromJob(job));
     for (const item of evolutionItems || []) if (isClosedRoadmapStatus(item.status)) verifiedRoadmapIds.add('EVOLUTION-' + item.id);
     const reopenedIds = new Set(this.roadmap.filter(item => String(item.status).toUpperCase() === 'REGRESSED').map(item => item.id));
     for (const item of evolutionItems || []) if (item.status === 'REGRESSED') reopenedIds.add('EVOLUTION-' + item.id);
     const completedIds = [...new Set([
       ...supervisedJobs
-        .filter(job => recertificationIds.has(roadmapIdFromJob(job)) ? isAcceptedRuntimeRecertificationJob(job) : contractRevisions[roadmapIdFromJob(job)] ? acceptedCodeJobSet.has(job) : ['COMPLETED'].includes(String(job.status).toUpperCase()) || isClosedRoadmapStatus(job.status))
+        .filter(job => recertificationIds.has(roadmapIdFromJob(job)) ? verifiedRuntimeJobs.has(job) : contractRevisions[roadmapIdFromJob(job)] ? acceptedCodeJobSet.has(job) : ['COMPLETED'].includes(String(job.status).toUpperCase()) || isClosedRoadmapStatus(job.status))
         .map(roadmapIdFromJob),
       // Resetting the activity view cannot erase independently verified code.
       // The unchanged contract/SHA/CI checks still run; REGRESSED wins below.
