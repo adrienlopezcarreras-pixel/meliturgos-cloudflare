@@ -6,6 +6,9 @@ import { retrieveContext } from '../src/core/orchestrator/conversation-context.j
 function mockDB() {
   return {
     prepare(sql) {
+      if (sql === 'PRAGMA table_info(memories)') return {
+        async all() { return {results:[{name:'content'},{name:'valid_until'}]}; },
+      };
       return {
         bind() {
           return {

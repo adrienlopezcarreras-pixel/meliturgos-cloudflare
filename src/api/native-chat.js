@@ -9,6 +9,7 @@ import {
 } from './native-companion-fallback.js';
 import { createGen2Runtime } from '../core/orchestrator/gen2-runtime.js';
 import { buildContext, localMemoryNote } from '../core/orchestrator/context-builder.js';
+import { activeMemoryWindow } from '../memory/active-memory-window.js';
 import { createConversationService } from '../conversations/conversation-service.js';
 import { requireAuth, isReleaseSmokeRequest } from '../core/security.js';
 import { approvedCapabilitiesFromRequest } from '../security/approval-gates.js';
@@ -1282,31 +1283,6 @@ async function ensureNativeMemoryTable(env) {
   }
 }
 
-// A database installed from Gen2 has valid_from/valid_until and requires
-// created_at. The chat-created table has revoked_at. Inspect before writing:
-// a failed acknowledgement is never permission for another INSERT.
-async function memoryLayout(env, now) {
-  const inspect = async () => {
-    const info = await env.DB.prepare('PRAGMA table_info(memories)').all();
-    if (info?.success === false || !Array.isArray(info?.results)) throw Error('MEMORY_SCHEMA_UNAVAILABLE');
-    return new Set(info.results.map(row => String(row.name).toLowerCase()));
-  };
-  let columns = await inspect();
-  if (!columns.size && await ensureNativeMemoryTable(env)) columns = await inspect();
-  if (!columns.has('content')) throw Error('MEMORY_SCHEMA_UNAVAILABLE');
-  const filters = [], values = [];
-  if (columns.has('revoked_at')) filters.push('revoked_at IS NULL');
-  if (columns.has('valid_from')) {
-    filters.push('(valid_from IS NULL OR valid_from <= ?)');
-    values.push(now);
-  }
-  if (columns.has('valid_until')) {
-    filters.push('(valid_until IS NULL OR valid_until > ?)');
-    values.push(now);
-  }
-  return { columns, active: filters.join(' AND ') || '1', values };
-}
-
 async function rememberExplicit(env, text) {
   const request = extractExplicitMemoryRequest(text);
   if (!request) return { stored: false, reason: 'NO_EXPLICIT_MEMORY_REQUEST' };
@@ -1315,7 +1291,7 @@ async function rememberExplicit(env, text) {
   if (!content || secretLike(content)) return { stored: false, reason: 'SENSITIVE_OR_EMPTY' };
   const now = Date.now();
   try {
-    const {columns, active, values} = await memoryLayout(env, now);
+    const {columns, active, values} = await activeMemoryWindow(env.DB, now, () => ensureNativeMemoryTable(env));
     // SQL identifiers only come from this fixed list, never from table data.
     const fields = {
       kind: request.kind || 'fact', content, importance: 0.95, confidence: 1,
@@ -1342,7 +1318,7 @@ export async function loadCognitiveMemory(env, limit = 12, localQuery = '') {
   if (!env?.DB) return null;
   try {
     const now = Date.now();
-    const {columns, active, values} = await memoryLayout(env, now);
+    const {columns, active, values} = await activeMemoryWindow(env.DB, now, () => ensureNativeMemoryTable(env));
     const order = ['importance','created_at','id'].filter(key => columns.has(key));
     if (!columns.has('id')) order.push('rowid');
     const statement = env.DB.prepare(`SELECT * FROM memories WHERE ${active}
