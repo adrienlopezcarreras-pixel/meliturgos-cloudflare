@@ -6,7 +6,7 @@ import {readMax2OneClickPolicy,makeMax2OneClickIntent} from '../src/evolution/ma
 import {maybeHandleAutonomyApi} from '../src/evolution/autonomy-api.js';
 import {readCouncilStatus} from '../src/evolution/council-review.js';
 import {inferAutonomyControlIntent} from '../src/evolution/chat-intent.js';
-import {coreMessages,max2Access} from '../src/evolution/max2-coordination.js';
+import {coreMessages,max2Access,activeLesson,expertQuestion,max2Decision} from '../src/evolution/max2-coordination.js';
 import worker from '../src/index.js';
 
 async function setup(t){
@@ -220,4 +220,23 @@ test('manual owner launch requires a signed exact release, respects STOP and can
  assert.equal(saved.max2_one_click_intent.policy.localPublication,false);
  assert.equal((await call()).status,409);
  assert.equal(calls,2);
+});
+
+test('a knowledge gap produces a local redacted question and only recognized Mentor categories',()=>{
+ const secret='PRIVATE OWNER CONTENT';
+ const spec={local_coder_prompt_version:2,local_coder_feedback:'REGRESSION',text:secret};
+ const active={id:'job',requested_by:'mel-autonomy',status:'TEACHER_APPROVED',updated_at:now-200,goal:secret,
+  result_json:{teacher_bridge:{request:{spec}}}};
+ const control={paused:false,max_autonomy:true};
+ const watchdog={last_tick_at:new Date(now).toISOString(),last_job_id:'job',last_job_status:active.status,
+  last_block_reason:'MAX2_LOCAL_TERMINAL_FAILURE'};
+ const messages=coreMessages({active,control,watchdog,now});
+ assert.match(messages[0].expert_question,/tronquée/);
+ assert.match(messages[1].text,/régression/);
+ assert.doesNotMatch(JSON.stringify(messages),/PRIVATE OWNER/);
+ spec.local_coder_feedback=secret;
+ assert.equal(activeLesson(active),null);
+ for(const code of ['VOICE_PROOF_PAIR_REQUIRED','TEACHER_APPROVAL_CANDIDATE_SHA_STALE',secret])assert.equal(expertQuestion(code),null);
+ assert.equal(max2Decision('MAX2_LOCAL_BRIDGE_LIVE_QUALIFICATION_REQUIRED').replay,false);
+ assert.equal(inferAutonomyControlIntent('MAX2 peut-il publier du code ?').id,'autonomy.status');
 });

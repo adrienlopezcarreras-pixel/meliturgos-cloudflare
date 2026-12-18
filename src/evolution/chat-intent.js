@@ -52,6 +52,7 @@ export function directMelSupervisionRead(text) {
   if (/^(?:que surveilles[- ]tu (?:dans|sur) mel|(?:l['’])?(?:etat|statut|bilan|activite|supervision) (?:des (?:modules|outils|services) de |de )mel|quels (?:outils|modules|services) de mel (?:sont en (?:erreur|panne)|tournent|sont actifs))$/.test(clean)) return true;
   if (/^(?:ou en est|que fait|qu['’]est[- ]ce que fait|(?:l['’])?(?:statut|etat|avancement|progression|blocage|activite) (?:de|du)|verifie|controle) (?:le mode )?max2?$/.test(clean)) return true;
   if (/^(?:(?:ou en est|verifie|diagnostique|court[- ]circuite|contourne|debloque) (?:le )?council|(?:etat|statut|diagnostic|blocage) du council|(?:le )?council (?:est )?(?:bloque|indisponible)|quels (?:sont tes droits|droits as[- ]tu|acces as[- ]tu)(?: sur (?:mel|max2?))?|que peux[- ]tu faire (?:sur|avec) max2?)$/.test(clean))return true;
+  if (/^(?:(?:max2? |mel )?(?:peux[- ]tu|peut[- ]elle|peut[- ]il|peut) publier(?: (?:du|le|son) code)?|(?:que manque[- ]t[- ]il|qu['’]est[- ]ce qui manque) (?:a max2? )?pour publier|(?:as[- ]tu|a[- ]t[- ]elle) le droit de publier)$/.test(clean))return true;
   if (!/^(?:le mode )?max2? /.test(clean)) return false;
   const state = clean.replace(/^(?:le mode )?max2? /,'');
   return /^(?:en est ou|fait quoi|(?:ne )?(?:fonctionne|repond|marche|code|avance|travaille|tourne|bloque)(?:-t-il)?(?: (?:toujours|otujours|encore|pas|plus|vraiment|maintenant|en ce moment|du tout)){0,4})$/.test(state)

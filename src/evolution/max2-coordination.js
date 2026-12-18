@@ -40,6 +40,10 @@ rule('CHECK_TEACHER', true, 'Je dois vérifier le reçu Teacher avec la version 
   'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED');
 rule('PLAN_ONLY', true, 'Le mandat se termine au plan. La préparation de code reste désactivée.',
   'MAX2_LOCAL_PLANNING_ONLY_COMPLETE', 'MAX2_LOCAL_PUBLICATION_DISABLED');
+rule('QUALIFY_CANDIDATE', true, 'Le pont attend une qualification indépendante sur le poste réel. Je dois vérifier les reçus des deux plans, le code, les tests et la version candidate avant de publier.',
+  'MAX2_LOCAL_BRIDGE_LIVE_QUALIFICATION_REQUIRED','MAX2_LOCAL_BRIDGE_PUBLICATION_NOT_QUALIFIED');
+rule('CHECK_PUBLICATION', true, 'Le paquet ne correspond pas aux preuves enregistrées. La publication reste suspendue jusqu’à une vérification du contenu et des tests.',
+  'MAX2_BRIDGE_RECEIPT_UNVERIFIED','MAX2_LOCAL_PUBLICATION_PROOF_INVALID');
 rule('RECONCILE', true, 'Résultat non vérifié. Je conserve la réservation et je dois rapprocher la commande de son reçu avant toute suite.',
   'MAX2_LOCAL_OUTCOME_UNKNOWN', 'MAX2_LOCAL_RESULT_UNVERIFIED', 'MAX2_LOCAL_FAILED_WITHOUT_RECORDED_CLAIM');
 rule('WAIT_FOR_PC', false, 'J’attends les ressources du PC. Le prochain cycle vérifiera à nouveau leur disponibilité.',
@@ -73,6 +77,34 @@ export function max2RepairDetail(code) {
   }
 }
 
+// A question is a local draft, never a grant to call an external model.
+// Only fixed, reviewable diagnostics may cross into this draft.
+const expertQuestions = new Map([
+  ['MAX2_LOCAL_TERMINAL_FAILURE','Un modèle local a échoué après la prise en charge de sa commande. Comment distinguer une réponse tronquée d’un contrat JSON invalide sans renvoyer la commande ?'],
+  ['MAX2_PLANNING_QUALITY_NOT_PROVEN','Deux modèles locaux doivent produire un plan JSON court et vérifiable. Comment traiter des plans insuffisants en respectant un budget de 256 jetons ?'],
+  ['MENTOR_JSON_INVALID','Comment distinguer une réponse JSON incomplète d’un objet JSON complet mais hors schéma, sans accepter de réparation ambiguë ?'],
+  ['MENTOR_CODE_SYNTAX_INVALID','Comment isoler une faute de syntaxe dans un remplacement JavaScript sans exécuter le code reçu ?'],
+  ['MENTOR_UNINSPECTED_EDIT','Comment borner une modification aux lignes réellement inspectées et rejeter une zone ambiguë ?'],
+  ['MENTOR_TEST_REQUIRED','Comment construire un test de régression qui échoue sur la version initiale et préserve les cas déjà valides ?'],
+]);
+export function expertQuestion(code){
+  const question=expertQuestions.get(code);
+  return question?question+' Propose une méthode locale, un cas négatif et un critère vérifiable de réussite.':null;
+}
+
+// Show the category actually frozen into the Teacher request. An observation
+// from Mentor is useful for the next attempt, not evidence of correctness.
+const rememberedIssue=new Map([
+  ['FORMAT','le format attendu de la réponse'],['SYNTAX','la syntaxe JavaScript'],
+  ['API','la compatibilité des fonctions exportées'],['SEARCH','la zone de code inspectée'],
+  ['REGRESSION','la présence d’un nouveau test de régression'],['NO_CHANGE','la réalité de la modification'],
+]);
+export function activeLesson(job){
+  const spec=job?.result_json?.teacher_bridge?.request?.spec;
+  const issue=spec?.local_coder_prompt_version===2 && rememberedIssue.get(spec.local_coder_feedback);
+  return issue?'Mentor a signalé un problème antérieur. Le nouveau mandat demande de vérifier '+issue+'. Le résultat reste à tester.':null;
+}
+
 function roadmapLabel(job) {
   const id=job?.roadmap_id || job?.optional_context?.roadmap_id;
   return typeof id==='string' && /^(?:ROADMAP-PROOF-)?(?:GEN2|MEL)-[A-Z0-9-]{1,44}$/.test(id)?id:null;
@@ -91,12 +123,17 @@ export function currentMax2Decision(job, control, watchdog, now) {
 export function coreMessages({control,access,council,watchdog,active,jobs=[],supervision,now=Date.now()}) {
   const messages=[];
   const decision=currentMax2Decision(active,control,watchdog,now);
+  const lesson=activeLesson(active);
   if(decision?.blocked) {
     const at=Date.parse(watchdog.last_tick_at);
     const recorded=watchdog.coordination?.repair_recorded===true && max2RepairDetail(watchdog.last_block_reason);
+    const draft=expertQuestion(watchdog.last_block_reason);
     messages.push({key:decision.decision+'-'+active.updated_at,at,title:title(roadmapLabel(active)),
+      ...(draft?{expert_question:draft}:{}),
       text:decision.message+(recorded?' J’ai inscrit le diagnostic au registre des corrections. La mise en file et le résultat restent à vérifier.':'')});
   }
+  if(lesson&&Number.isSafeInteger(active.updated_at)&&control?.paused===false&&control.max_autonomy===true)
+    messages.push({key:'mentor-'+active.updated_at,at:active.updated_at,title:'Apprentissage de MAX2',text:lesson});
   if(access?.expires>now&&access.expires-now<=15*60_000)
     messages.push({key:'expiry-'+access.expires,at:access.expires-15*60_000,title:'Mandat MAX2',
       text:'Le mandat local arrive à échéance dans moins de 15 minutes. Je vais vérifier sa validité avant chaque commande.'});

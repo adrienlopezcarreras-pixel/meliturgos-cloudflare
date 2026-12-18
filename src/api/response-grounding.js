@@ -305,7 +305,7 @@ export function formatVerifiedAutonomyRuntimeResponse(result, { fallback = '', o
       lines.push(coordination?.message || (job.max2_stage?job.status_text:'Étape locale à vérifier dans Activité.'));
     }
     if(Number.isSafeInteger(waiting)&&waiting>0)lines.push('Missions en attente · '+waiting+'.');
-    if(!max2.package_enabled)lines.push('La préparation de code est désactivée sur cette version.');
+    if(!max2.package_enabled)lines.push('La préparation de code est désactivée sur cette version. Aucun paquet ne peut être publié par MAX2 dans cet état.');
     if(!max2.local_ready)lines.push('La disponibilité du PC pour une nouvelle demande reste à confirmer.');
     if(result.work.access?.message)lines.push(result.work.access.message);
     const reviews=result.work.council;
