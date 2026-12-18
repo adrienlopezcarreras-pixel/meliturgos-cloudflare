@@ -89,14 +89,15 @@ export function isRetirableMax2LocalApproval(job){
    Array.isArray(job.files_json)&&job.files_json.length===0&&
    Array.isArray(job.tests_json)&&job.tests_json.length===0);
 }
-// Only a single old, started PLAN node and a never-started sibling are eligible.
-// This is a shape gate; the terminal row and immutable operation are verified
-// separately before archiving. Never infer failure from the DAG alone.
-export function isRetirableMax2FailedPlanning(job){
+// Two disjoint shapes: one failed first plan with an untouched sibling,
+// or a completed pair without implementation. Both require a subsequent
+// read of every terminal row. Shape alone never establishes an outcome.
+function retirablePlanShape(job,completed){
  const j=job?.result_json,b=j?.teacher_bridge,d=j?.work_dag,r=j?.max2_local_journal;
  const spec=b?.request?.spec,version=spec?.local_planning_prompt_version;
  // Historical V1 has no explicit version. Only the two current runtime
  // contracts can be archived alongside it. Never infer a version from text.
+ if(completed&&version===undefined)return false;
  if(version!==undefined){
   if(![5,6].includes(version)||spec.local_teacher_prompt_version!==2)return false;
   const paired=spec.local_coder_prompt_version===2&&spec.local_focus?.schema==='mel.max2.local-focus/v1';
@@ -105,23 +106,32 @@ export function isRetirableMax2FailedPlanning(job){
  }
  if(!j||
     (j.max2_local_planning_archive!=null&&(!Array.isArray(j.max2_local_planning_archive)||j.max2_local_planning_archive.length))||
-    !d||d.status!=='RUNNING'||d.job_id!==job.id||d.candidate_branch!=='candidate/mel-clean-autonomy'||
+    !d||d.status!==(completed?'COMPLETED':'RUNNING')||d.job_id!==job.id||d.candidate_branch!=='candidate/mel-clean-autonomy'||
     d.candidate_sha!==b?.request?.target_sha||d.max2_execution_policy!=='LOCAL_ONLY'||
     d.max2_authority?.schema!=='mel.max2.dag-authority/v1'||d.max2_authority?.executionPolicy!=='LOCAL_ONLY'||
     d.max2_authority?.jobId!==job.id||d.max2_authority?.candidateSha!==d.candidate_sha||
     d.max2_authority?.teacherRequestId!==b?.request?.request_id||
-    !Array.isArray(r)||r.length!==1||r[0]?.nodeId!=='max2-plan-1'||
-    !Array.isArray(d.nodes)||d.nodes.length!==2||!Array.isArray(d.artifacts)||d.artifacts.length)return false;
- if(!d.nodes.every((n,i)=>n.id==='max2-plan-'+(i+1)&&n.kind==='TASK'&&n.idempotent===true&&
-    n.status===(i===0?'RUNNING':'PENDING')&&n.attempts===(i===0?1:0)&&
-    n.result==null&&n.error==null&&n.teacher_request==null&&n.teacher_review==null&&!n.local_receipt&&
-    Array.isArray(n.depends_on)&&n.depends_on.length===0&&Array.isArray(n.artifacts)&&n.artifacts.length===0&&
+    !Array.isArray(r)||r.length!==(completed?2:1)||r.some((item,i)=>item?.nodeId!=='max2-plan-'+(i+1))||
+    !Array.isArray(d.nodes)||d.nodes.length!==2||!Array.isArray(d.artifacts)||d.artifacts.length!==(completed?2:0))return false;
+ if(completed&&['commandId','operationId','sessionId'].some(key=>r[0][key]===r[1][key]))return false;
+ if(!d.nodes.every((n,i)=>n?.id==='max2-plan-'+(i+1)&&n.kind==='TASK'&&n.idempotent===true&&
+    (completed?n.status==='COMPLETED'&&n.attempts===1&&n.result!=null:
+     n.status===(i===0?'RUNNING':'PENDING')&&n.attempts===(i===0?1:0)&&n.result==null)&&
+    n.error==null&&n.teacher_request==null&&n.teacher_review==null&&!n.local_receipt&&
+    Array.isArray(n.depends_on)&&n.depends_on.length===0&&Array.isArray(n.artifacts)&&n.artifacts.length===(completed?1:0)&&
     n.payload?.schema==='mel.max2.receipt-step/v1'&&n.payload.phase==='PLAN'&&n.payload.policy==='LOCAL_ONLY'))return false;
  // Reuse every existing prohibition on implementation, other receipts,
  // repair, handoff, patches and tests without moving the real checkpoint.
  return isRetirableMax2LocalApproval({...job,result_json:{...j,work_dag:null,max2_local_journal:[]}});
 }
+export function isRetirableMax2FailedPlanning(job){ return retirablePlanShape(job,false); }
+export function max2RetirementPurpose(job){
+ if(isRetirableMax2FailedPlanning(job))return 'retire-failed-planning';
+ if(retirablePlanShape(job,true))return 'retire-completed-planning';
+ return 'retire-local-approval';
+}
 function preparable(job, purpose) {
+  if(purpose==='retire-completed-planning')return retirablePlanShape(job,true)&&job.optional_context?.work_mode!=='VERIFY_RUNTIME';
   if(purpose==='retire-failed-planning')return isRetirableMax2FailedPlanning(job)&&job.optional_context?.work_mode!=='VERIFY_RUNTIME';
   const verification = purpose === 'verify' || purpose === 'verify-claim';
   if (verification && (!Object.hasOwn(ROADMAP_RECERTIFICATION_PROFILES,job?.optional_context?.roadmap_id || '') ||

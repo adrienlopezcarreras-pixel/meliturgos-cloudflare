@@ -3,13 +3,13 @@
 import { isMax2LocalOutputComplete } from './max2-local-only-contract.js';
 import {readAutonomyControl} from './autonomy-control.js';
 import {readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
-import {inspectMax2PreTeacherAdmission,isMax2LocalTeacherRequest,isRetirableMax2LocalApproval,isRetirableMax2FailedPlanning} from './max2-preteacher-admission.js';
+import {inspectMax2PreTeacherAdmission,isMax2LocalTeacherRequest,isRetirableMax2LocalApproval,isRetirableMax2FailedPlanning,max2RetirementPurpose} from './max2-preteacher-admission.js';
 import {readMax2LocalReadiness,MAX2_LOCAL_INFERENCE_TIMEOUT_MS} from './max2-local-only-policy.js';
 import {SINGLE_FLIGHT_AUTONOMY_JOB_SQL} from './provider-exhaustion-rotation.js';
 import {createGitHubCodeReader} from '../capabilities/github-code-capabilities.js';
 import {createPeriodicCompanionReceiptStore} from '../portability/periodic-companion-receipt-store.js';
 import {planSha256} from '../portability/atomic-dispatch.mjs';
-import {verifyWorkDag} from '../work/work-dag.js';
+import {verifyWorkDag,workMissionReceipt} from '../work/work-dag.js';
 import {createMax2LocalOperation} from './max2-local-step.js';
 import {max2PlanningSchemaMode} from './max2-local-plan-json.js';
 import {evaluateOptionalAiResultProof} from '../devices/companion-compute-admission.js';
@@ -304,48 +304,73 @@ export async function verifyMax2LocalTeacherApprovalReceipt({env,job,intent,poli
  }catch{return false;}
 }
 
-// Exact failed PLAN evidence, not proof of success or permission to replay.
-export async function inspectRetirableMax2FailedPlanning({db,job,policy,old,now=Date.now()}={}){
+// Historical evidence is read only. Neither terminal shape establishes that
+// the plan is good, grants publication, or permits a command to be replayed.
+export async function inspectRetirableMax2FailedPlanning(options={}){
+ if(!isRetirableMax2FailedPlanning(options.job))return null;
+ return inspectPlanningArchive(options);
+}
+async function inspectPlanningArchive({db,job,policy,old,now=Date.now()}){
  try{
-  if(!isRetirableMax2FailedPlanning(job)||!old||!Number.isSafeInteger(now))return null;
-  const j=job.result_json,d=j.work_dag,a=d.max2_authority,r=j.max2_local_journal[0],n=d.nodes[0];
+  const purpose=max2RetirementPurpose(job),completed=purpose==='retire-completed-planning';
+  if((!completed&&purpose!=='retire-failed-planning')||!old||!Number.isSafeInteger(now))return null;
+  const j=job.result_json,d=j.work_dag,a=d.max2_authority;
+  if(completed&&(await workMissionReceipt(d)).status!=='COMPLETED')return null;
   if(a.workerSha!==old.workerSha||a.ownerControlVersion!==old.ownerControlVersion||
      !exactSha(a.workerSha)||!Number.isSafeInteger(a.ownerControlVersion)||a.ownerControlVersion<=0||
      !Array.isArray(policy?.modelSpecs)||policy.modelSpecs.length!==2||
      !d.nodes.every((node,i)=>['model','modelDigest','deviceId','outputLimit'].every(k=>node.payload[k]===policy.modelSpecs[i][k]))||
-     r.schema!=='mel.max2.local-receipt/v1'||r.deviceId!==n.payload.deviceId||!id(r.commandId)||!id(r.sessionId)||
-     !id(r.leaseOwner)||!digest(r.planDigest)||!Number.isSafeInteger(r.deadlineAt)||!await verifyWorkDag(d))return null;
-  const row=await db.prepare('SELECT status,session_id,plan_json,result_json,created_at,claimed_at,finished_at,error_code FROM computer_commands WHERE id=? AND device_id=? LIMIT 1')
-   .bind(r.commandId,r.deviceId).first();
-  if(row?.status!=='FAILED'||row.error_code!=='SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE'||
-     row.session_id!==r.sessionId||!Number.isSafeInteger(row.created_at)||row.created_at<=0||
-     !Number.isSafeInteger(row.claimed_at)||row.claimed_at<row.created_at||
-     !Number.isSafeInteger(row.finished_at)||row.finished_at<row.claimed_at||row.finished_at>now||
-     r.deadlineAt<=row.finished_at||r.deadlineAt>row.created_at+120000||
-     typeof row.plan_json!=='string'||await planSha256(row.plan_json)!==r.planDigest)return null;
-  const plan=JSON.parse(row.plan_json),step=plan.steps?.[0],p=step?.payload;
-  if(plan.schema!=='mel.sovereignty.local-command/v1'||plan.owner_authorized!==true||plan.internal_executor!==true||
-     plan.steps?.length!==1||step.action!=='sovereignty.ai.invoke'||p?.local_only!==true||
-     p.required_compute_profile!=='light'||p.model!==n.payload.model||p.model_digest!==n.payload.modelDigest||
-     p.max_tokens!==n.payload.outputLimit||p.owner_inference_deadline_ms!==r.deadlineAt)return null;
-  const version=j.teacher_bridge.request.spec.local_planning_prompt_version;
-  const mode=max2PlanningSchemaMode(job,version);
-  if(p.schema_mode!==mode)return null;
-  if(version!==undefined&&(p.temperature!==0||!Array.isArray(p.messages)||p.messages.length!==2||
-     p.messages[0]?.role!=='system'||p.messages[1]?.role!=='user'))return null;
-  // Both models were bound to the same input before the first dispatch.
-  // Verify the untouched sibling too. No command is sent by this check.
-  for(const node of d.nodes){
-   const s=node.payload;
-   const op=await createMax2LocalOperation({...a,nodeId:node.id,jobRevision:job.updated_at,phase:'PLAN',policy:'LOCAL_ONLY',
-    model:s.model,modelDigest:s.modelDigest,deviceId:s.deviceId,
-    inputs:{messages:p.messages,max_tokens:s.outputLimit,...(mode?{schema_mode:mode}:{})}});
-   if(op.requestDigest!==s.requestDigest||(node.id===r.nodeId&&op.operationId!==r.operationId))return null;
+     !await verifyWorkDag(d))return null;
+  const proofs=[];
+  for(const [i,r] of j.max2_local_journal.entries()){
+   const n=d.nodes[i];
+   if(r.schema!=='mel.max2.local-receipt/v1'||r.deviceId!==n.payload.deviceId||!id(r.commandId)||!id(r.sessionId)||
+      !id(r.leaseOwner)||!digest(r.planDigest)||!Number.isSafeInteger(r.deadlineAt))return null;
+   const row=await db.prepare('SELECT status,session_id,plan_json,result_json,created_at,claimed_at,finished_at,error_code FROM computer_commands WHERE id=? AND device_id=? LIMIT 1')
+    .bind(r.commandId,r.deviceId).first();
+   if((completed?row?.status!=='SUCCEEDED'||row.error_code!=null:
+       row?.status!=='FAILED'||row.error_code!=='SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE')||
+      row.session_id!==r.sessionId||!Number.isSafeInteger(row.created_at)||row.created_at<=0||
+      !Number.isSafeInteger(row.claimed_at)||row.claimed_at<row.created_at||
+      !Number.isSafeInteger(row.finished_at)||row.finished_at<row.claimed_at||row.finished_at>now||
+      r.deadlineAt<=row.finished_at||r.deadlineAt>row.created_at+120000||
+      typeof row.plan_json!=='string'||await planSha256(row.plan_json)!==r.planDigest)return null;
+   const plan=JSON.parse(row.plan_json),step=plan.steps?.[0],p=step?.payload;
+   if(plan.schema!=='mel.sovereignty.local-command/v1'||plan.owner_authorized!==true||plan.internal_executor!==true||
+      plan.steps?.length!==1||step.action!=='sovereignty.ai.invoke'||p?.local_only!==true||
+      p.required_compute_profile!=='light'||p.model!==n.payload.model||p.model_digest!==n.payload.modelDigest||
+      p.max_tokens!==n.payload.outputLimit||p.owner_inference_deadline_ms!==r.deadlineAt)return null;
+   const version=j.teacher_bridge.request.spec.local_planning_prompt_version;
+   const mode=max2PlanningSchemaMode(job,version);
+   if(p.schema_mode!==mode)return null;
+   if(version!==undefined&&(p.temperature!==0||!Array.isArray(p.messages)||p.messages.length!==2||
+      p.messages[0]?.role!=='system'||p.messages[1]?.role!=='user'))return null;
+   // Both models were bound to the same input before the first dispatch.
+   // A second row must independently reconstruct both request digests.
+   for(const node of d.nodes){
+    const s=node.payload;
+    const op=await createMax2LocalOperation({...a,nodeId:node.id,jobRevision:job.updated_at,phase:'PLAN',policy:'LOCAL_ONLY',
+     model:s.model,modelDigest:s.modelDigest,deviceId:s.deviceId,
+     inputs:{messages:p.messages,max_tokens:s.outputLimit,...(mode?{schema_mode:mode}:{})}});
+    if(op.requestDigest!==s.requestDigest||(node.id===r.nodeId&&op.operationId!==r.operationId))return null;
+   }
+   const resultDigest=typeof row.result_json==='string'?await planSha256(row.result_json):null;
+   if(completed){
+    const result=JSON.parse(row.result_json);
+    if(!resultDigest||!evaluateOptionalAiResultProof({plan,result}).ok||
+       !isMax2LocalOutputComplete(result.outputs[0],p.max_tokens)||
+       result.outputs[0].network_scope!=='localhost-only'||result.outputs[0].model_digest!==p.model_digest||
+       (i>0&&row.created_at<proofs[i-1].finishedAt))return null;
+    const artifact={type:'MAX2_RECEIPT',lane:'LOCAL_ONLY',receiptId:r.operationId,resultDigest};
+    if(n.result.resultDigest!==resultDigest||!same(n.artifacts,[artifact])||
+       !same(n.result.artifacts,n.artifacts)||!same(d.artifacts[i],{node_id:n.id,artifact}))return null;
+   }
+   proofs.push({status:row.status,errorCode:row.error_code,createdAt:row.created_at,
+    claimedAt:row.claimed_at,finishedAt:row.finished_at,resultDigest});
   }
-  return {schema:'mel.max2.failed-planning-archive/v1',jobId:job.id,sourceRevision:job.updated_at,
-   workDag:d,localJournal:j.max2_local_journal,proof:{status:row.status,errorCode:row.error_code,
-    createdAt:row.created_at,claimedAt:row.claimed_at,finishedAt:row.finished_at,
-    resultDigest:typeof row.result_json==='string'?await planSha256(row.result_json):null}};
+  return {schema:completed?'mel.max2.completed-planning-archive/v1':'mel.max2.failed-planning-archive/v1',
+   jobId:job.id,sourceRevision:job.updated_at,workDag:d,localJournal:j.max2_local_journal,
+   ...(completed?{proofs}:{proof:proofs[0]})};
  }catch{return null;}
 }
 
@@ -353,8 +378,9 @@ export async function inspectRetirableMax2FailedPlanning({db,job,policy,old,now=
 // Never transfer a successful verdict to a new Worker or owner grant.
 export async function retireStaleMax2LocalTeacherApproval({env,job,repository,runtimeLeaseOwner,signal}={}){
  try{
-  const failedPlanning=isRetirableMax2FailedPlanning(job);
-  if(!localTeacherEnabled(env)||(!failedPlanning&&!isRetirableMax2LocalApproval(job)))return null;
+  const purpose=max2RetirementPurpose(job);
+  const completed=purpose==='retire-completed-planning',planning=purpose!=='retire-local-approval';
+  if(!localTeacherEnabled(env)||(!planning&&!isRetirableMax2LocalApproval(job)))return null;
   const db=env.DB,policy=readMax2OneClickPolicy(env),control=await readAutonomyControl(db),intent=control.max2_one_click_intent;
   if(!max2OneClickIntentMatches(intent,control,policy))return null;
   const result=job.result_json,b=result.teacher_bridge,r=b.request,records=result[field],history=result.teacher_bridge_history??[];
@@ -363,18 +389,20 @@ export async function retireStaleMax2LocalTeacherApproval({env,job,repository,ru
   const matches=records.filter(x=>x?.requestId===r.request_id),old=matches[0]?.identity;
   if(matches.length!==1||!exactSha(old?.workerSha)||!Number.isSafeInteger(old.ownerControlVersion)||
      old.ownerControlVersion<=0||old.ownerControlVersion>=intent.ownerControlVersion)return null;
-  const reason=failedPlanning?'PLANNING_V'+(r.spec.local_planning_prompt_version??1)+'_PINNED_INCOMPLETE_OWNER_GRANT_ROTATED':'TEACHER_APPROVAL_OWNER_GRANT_ROTATED';
-  const planningArchive=failedPlanning?await inspectRetirableMax2FailedPlanning({db,job,policy,old}):null;
-  if(failedPlanning&&!planningArchive)return null;
+  // A current completed pair stays intact even on a renewed owner grant.
+  if(completed&&old.workerSha===intent.workerSha)return null;
+  const reason=completed?'PLANNING_PAIR_WORKER_AND_OWNER_ROTATED':planning?'PLANNING_V'+(r.spec.local_planning_prompt_version??1)+'_PINNED_INCOMPLETE_OWNER_GRANT_ROTATED':'TEACHER_APPROVAL_OWNER_GRANT_ROTATED';
+  const planningArchive=planning?await inspectPlanningArchive({db,job,policy,old}):null;
+  if(planning&&!planningArchive)return null;
   if(!await verifyMax2LocalTeacherApprovalReceipt({env,job,intent:{workerSha:old.workerSha,ownerControlVersion:old.ownerControlVersion},policy}))return null;
-  const admission=await inspectMax2PreTeacherAdmission({env,repository,job,runtimeLeaseOwner,signal,purpose:failedPlanning?'retire-failed-planning':'retire-local-approval'});
+  const admission=await inspectMax2PreTeacherAdmission({env,repository,job,runtimeLeaseOwner,signal,purpose});
   const holder=await db.prepare(SINGLE_FLIGHT_AUTONOMY_JOB_SQL).first();
   const fresh=await readAutonomyControl(db);
   if(!admission.allowed||admission.workerSha!==intent.workerSha||admission.ownerControlVersion!==intent.ownerControlVersion||
      holder?.id!==job.id||!same(fresh.max2_one_click_intent,intent)||
      !max2OneClickIntentMatches(fresh.max2_one_click_intent,fresh,readMax2OneClickPolicy(env))||signal?.aborted)return null;
   const at=new Date().toISOString();
-  if(planningArchive&&!same(await inspectRetirableMax2FailedPlanning({db,job,policy,old}),planningArchive))return null;
+  if(planningArchive&&!same(await inspectPlanningArchive({db,job,policy,old}),planningArchive))return null;
   const archived={...b,status:'STALE',stale_at:at,stale_reason:reason,previous_last_teacher_review:result.last_teacher_review??null};
   const next={...result,teacher_bridge:null,last_teacher_review:null,teacher_bridge_history:[...history,archived],
    ...(planningArchive?{work_dag:null,max2_local_journal:[],max2_local_planning_archive:[planningArchive]}:{})};
