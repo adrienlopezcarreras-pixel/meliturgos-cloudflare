@@ -686,13 +686,13 @@ export async function prepareApprovedImplementationProposal({ env, repository, j
 // The light Companion context is bounded. Never silently truncate mission
 // goals, approval feedback or inspected excerpts to force them into a model.
 import {localEditPrompt} from './max2-local-focus.js';
-import {createMax2FocusedPlanInstruction,createMax2LocalPlanInstruction,localPlanText,max2PlanningSchemaMode} from './max2-local-plan-json.js';
+import {createMax2ProofPlanMessages,createMax2FocusedPlanInstruction,createMax2LocalPlanInstruction,localPlanText,max2PlanningSchemaMode} from './max2-local-plan-json.js';
 export function createMax2LocalPlanningMessages(job,bridge,code){
  const version=bridge?.request?.spec?.local_planning_prompt_version;
  const concise="Return only 8 short lines (9 for VERIFY_EXISTING), max 120 words. DECISION: IMPLEMENT or VERIFY_EXISTING. FICHIERS:, CHANGEMENTS:, REUTILISATION:, TESTS:, RISQUES:, ROLLBACK:, CRITERES_DE_FIN: each nonempty, one line. VERIFY_EXISTING adds LIVE_CHECKS: and missing proof. No prose or code.";
  const fail=code=>{throw Object.assign(Error(code),{code});};
  const focused=version===6;
- if((version!==undefined&&![2,3,4,5,6].includes(version))||
+ if((version!==undefined&&![2,3,4,5,6,7].includes(version))||
     (focused&&(!code?.local_focus||!bridge.request.spec.local_focus||bridge.request.spec.local_coder_prompt_version!==2||
      code.files?.length!==2||code.repair_scope||job?.result_json?.max2_repair_revision||job?.result_json?.verify_existing_rejection?.repair_required)))
   fail('MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID');
@@ -700,6 +700,7 @@ export function createMax2LocalPlanningMessages(job,bridge,code){
     !Array.isArray(code.files)||!code.files.length||code.files.length>MAX_FILES||
     !code.files.every(f=>typeof f.path==='string'&&typeof f.excerpt==='string'))
    fail('MAX2_LOCAL_PLANNING_CONTEXT_REQUIRED');
+ if(version===7)return createMax2ProofPlanMessages(job,bridge,code);
  const system='You are a software planner. Output a short JSON object only. Keys: DECISION,FICHIERS,CHANGEMENTS,REUTILISATION,TESTS,RISQUES,ROLLBACK,CRITERES_DE_FIN,LIVE_CHECKS. Each value a short string. DECISION is IMPLEMENT or VERIFY_EXISTING based on evidence. Never omit keys. VERIFY_EXISTING requires objective-bound checks and no code change.';
  const compactSystem='Output one compact JSON object, no markdown or code. Required string keys: DECISION,FICHIERS,CHANGEMENTS,REUTILISATION,TESTS,RISQUES,ROLLBACK,CRITERES_DE_FIN,LIVE_CHECKS. Keep the whole answer under 65 words apart from exact paths and check IDs. Use short concrete phrases. DECISION: IMPLEMENT or VERIFY_EXISTING based on evidence. LIVE_CHECKS: empty for IMPLEMENT; otherwise objective-bound checks and missing proof. Never invent evidence.';
  const structured=version===3||version===4||version===5||focused;

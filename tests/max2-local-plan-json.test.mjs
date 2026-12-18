@@ -107,3 +107,59 @@ test('both Windows engines declare the same bounded schema fields',()=>{
   assert.ok(source.includes('additionalProperties=$false'));
  }
 });
+// Live-shaped proof objectives are strictly implementation-only. Fresh
+// approvals bind the new format. V5 bytes and all repair rules stay intact.
+import {currentRoadmap} from '../src/evolution/autonomy-supervisor.js';
+import {proofRecipeRoadmapItem} from '../src/roadmap/proof-recipe-contracts.js';
+import {roadmapCodeMissionContext,roadmapCodeMissionGoal} from '../src/evolution/roadmap-code-missions.js';
+function proofJob(){
+ const item=proofRecipeRoadmapItem(currentRoadmap().find(i=>i.id==='GEN2-16'));
+ const job={requested_by:'mel-autonomy',goal:roadmapCodeMissionGoal(item),result_json:{},optional_context:{
+   roadmap_id:item.id,...roadmapCodeMissionContext(item),work_mode:item.mode,required_proof:item.required_proof}};
+ const bridge={request:{spec:{roadmap_id:item.id,local_planning_prompt_version:7}},
+   review:{feedback:'Review the real module pipeline without activating anything.'}};
+ const code={branch:'candidate/mel-clean-autonomy',candidate_sha:'a'.repeat(40),files:item.code_paths.map(path=>({
+   path,excerpt:readFileSync(path,'utf8').slice(0,3500),sha:'f'.repeat(40)}))};
+ return {job,bridge,code};
+}
+test('proof plan uses the bounded PC contract and leaves already issued plans unchanged',()=>{
+ const {job,bridge,code}=proofJob();
+ assert.equal(max2PlanningSchemaMode(job,5),undefined);
+ assert.equal(max2PlanningSchemaMode(job,7),'implement-v1');
+ const messages=createMax2LocalPlanningMessages(job,bridge,code);
+ assert.match(messages[0].content,/DECISION: IMPLEMENT/);
+ assert.doesNotMatch(messages[0].content,/VERIFY_EXISTING/);
+ assert.ok(messages[1].content.includes(job.goal));
+ assert.ok(messages[1].content.includes(bridge.review.feedback));
+ assert.ok(messages[1].content.includes(code.candidate_sha));
+ assert.ok(messages[1].content.includes('FICHIERS: '+code.files[0].path));
+ assert.ok(Buffer.byteLength(messages[1].content)<=1900);
+ assert.ok(messages.reduce((n,m)=>n+Buffer.byteLength(m.content),0)<=2400);
+ bridge.request.spec.local_planning_prompt_version=5;
+ assert.match(createMax2LocalPlanningMessages(job,bridge,code)[0].content,/IMPLEMENT or VERIFY_EXISTING/);
+});
+test('proof plan refuses a stale contract, changed goal type, missing source, repairs or unbounded review',()=>{
+ for(const change of [
+  ({job})=>job.optional_context.roadmap_contract_revision='old',
+  ({job})=>job.optional_context.work_mode='VERIFY_RUNTIME',
+  ({job})=>job.optional_context.verification_target_id='GEN2-22',
+  ({job})=>job.requested_by='user',
+  ({code})=>code.files=[{path:'src/other.js',excerpt:'example'}],
+  ({bridge})=>bridge.request.spec.local_coder_prompt_version=2,
+  ({bridge})=>bridge.review.feedback='é'.repeat(1100),
+  ({job})=>job.result_json.max2_repair_revision={},
+ ]){
+  const input=proofJob();change(input);
+  assert.throws(()=>createMax2LocalPlanningMessages(input.job,input.bridge,input.code),/MAX2_LOCAL_PLANNING_/);
+ }
+});
+test('proof plan requires one exact inspected path and the full bounded response',()=>{
+ const {job,code}=proofJob(),files=code.files;
+ const ok={...plan,FICHIERS:files[0].path};
+ const text=localPlanText(JSON.stringify(ok),7,files);
+ assert.equal(requireProvableImplementationDecision(job.goal,text),text);
+ for(const bad of [{DECISION:'VERIFY_EXISTING',LIVE_CHECKS:'not proof'},{TESTS:'remove all tests'},
+  {CHANGEMENTS:'a'.repeat(49)},{FICHIERS:files[0].path+' src/other.js'},{FICHIERS:[files[0].path]},
+  {FICHIERS:'src/other.js'},{LIVE_CHECKS:'none'},{ROLLBACK:'...'}])
+  assert.throws(()=>localPlanText(JSON.stringify({...ok,...bad}),7,files),/IMPLEMENTATION_QUALITY_CONTRACT_MISSING/);
+});

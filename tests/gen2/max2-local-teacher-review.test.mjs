@@ -145,7 +145,7 @@ test('existing in-budget Teacher inputs stay identical and oversized mandatory e
  r.objective='"'.repeat(1500);
  assert.equal(buildLocalTeacherMessages(j),null);
 });
-async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer,outputFields={},terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null,receiptSlotBusy=false,missingLaunchSha=false,pinnedIncomplete=false,correctedPrompt=false,runtimeGenerated=false,paired=false,pairedId='MEL-LIFE-01',planningVersion=undefined,repairRequired=false}={}){
+async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer,outputFields={},terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null,receiptSlotBusy=false,missingLaunchSha=false,pinnedIncomplete=false,correctedPrompt=false,runtimeGenerated=false,paired=false,pairedId='MEL-LIFE-01',proofTask=false,planningVersion=undefined,repairRequired=false}={}){
  const db=sqliteD1();
  try{
   const at=Date.now(),canonical=new D1DevJobRepository(db),j=waiting();
@@ -180,6 +180,13 @@ async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=an
    request.spec={...request.spec,roadmap_id:id,local_coder_prompt_version:2,local_planning_prompt_version:5,
     local_focus:{schema:'mel.max2.local-focus/v1',candidateSha:candidate,
      ranges:paths.map(path=>({path,startLine:1,endLine:1,excerptSha256:'f'.repeat(64)}))}};
+  }
+  if(proofTask){
+   const {proofRecipeRoadmapItem}=await import('../../src/roadmap/proof-recipe-contracts.js');
+   const {roadmapCodeMissionContext}=await import('../../src/evolution/roadmap-code-missions.js');
+   const item=proofRecipeRoadmapItem({id:'GEN2-16',title:'Module Lab',priority:'P0'});
+   context={roadmap_id:item.id,...roadmapCodeMissionContext(item),work_mode:item.mode,required_proof:item.required_proof};
+   j.result_json.teacher_bridge.request.spec.roadmap_id=item.id;
   }
   if(planningVersion!==undefined)j.result_json.teacher_bridge.request.spec.local_planning_prompt_version=planningVersion;
   if(repairRequired)j.result_json.verify_existing_rejection={repair_required:true};
@@ -888,7 +895,7 @@ async function planInputs(f,j,variant){
    (mode?'\nRepair required: IMPLEMENT only. Empty LIVE_CHECKS. Short concrete phrases under 48 characters.':'');
  const messages=version===undefined?[{role:'user',content:'synthetic old planning prompt'}]:
   [{role:'system',content:instruction},{role:variant==='role'?'assistant':'user',content:'synthetic planning data'}];
- const shape=variant==='wrongMode'?{schema_mode:'implement-v1'}:mode?{schema_mode:mode}:{};
+ const shape=variant==='missingMode'?{}:variant==='wrongMode'?{schema_mode:'implement-v1'}:mode?{schema_mode:mode}:{};
  const ops=await Promise.all(f.policy.modelSpecs.map((s,i)=>createMax2LocalOperation({...authority,nodeId:'max2-plan-'+(i+1),jobRevision:j.updated_at,phase:'PLAN',policy:'LOCAL_ONLY',
   model:s.model,deviceId:s.deviceId,modelDigest:s.modelDigest,inputs:{messages,max_tokens:s.outputLimit,...shape}})));
  let dag=createWorkDag({jobId:j.id,goal:j.goal,candidateBranch:'candidate/mel-clean-autonomy',candidateSha:r.target_sha,
@@ -1166,3 +1173,18 @@ for(const stage of ['approved','planned','tampered','stop'])test('second-pass Te
  assert.equal(f.dispatches(),3);
  assert.equal(fresh.result_json.implementation_proposal,undefined);
 },{runtimeGenerated:true,correctedPrompt:true,paired:true,pairedId:'MEL-UI-AUDIT-03',planningVersion:6}));
+
+for(const [planningVersion,variant] of [[5,'ok'],[7,'ok'],[7,'missingMode']])
+ test('exact proof mission preserves incomplete first plan V'+planningVersion+' '+variant,()=>fixture(async f=>{
+  const {out,job}=await rotatedApproval(f,{mutate:async(f,j)=>failedPlan(f,j,variant)});
+  if(variant==='ok'){
+   assert.equal(out?.kind,'LOCAL_TEACHER_STALE_ARCHIVED');
+   assert.equal(job.status,'QUEUED');
+   assert.equal(job.result_json.max2_local_planning_archive[0].proof.errorCode,'SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE');
+  }else{
+   assert.equal(out,null);
+   assert.equal(job.status,'TEACHER_APPROVED');
+   assert.ok(job.result_json.work_dag);
+  }
+  assert.equal(f.dispatches(),1);
+ },{proofTask:true,runtimeGenerated:true,correctedPrompt:true,planningVersion}));

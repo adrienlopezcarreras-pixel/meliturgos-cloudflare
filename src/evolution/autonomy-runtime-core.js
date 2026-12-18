@@ -576,6 +576,7 @@ function requestedInspectionQueries(job) {
 }
 
 import {previousCoderFeedback} from '../learning/max2-coder-feedback.js';
+import {isMax2ProofPlan} from './max2-local-plan-json.js';
 import {initialLocalContract,selectLocalCodeFocus} from './max2-roadmap-focus.js';
 
 async function inspectCandidateCode(env, job, { fetchImpl = fetch, minimal = false, localContract = null } = {}) {
@@ -814,7 +815,8 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
         feedback: priorReview.feedback || '',
       } : null,
       ...(productionLocalOnly ? {execution_policy:'LOCAL_ONLY',code_generation_allowed:false,local_teacher_prompt_version:2,
-       local_planning_prompt_version:localFocus&&!current.result_json?.verify_existing_rejection?.repair_required&&!current.result_json?.max2_repair_revision?6:5} : {}),
+       local_planning_prompt_version:!localFocus&&isMax2ProofPlan(current)?7:
+        localFocus&&!current.result_json?.verify_existing_rejection?.repair_required&&!current.result_json?.max2_repair_revision?6:5} : {}),
       ...(localFocus ? {local_focus:localFocus,local_coder_prompt_version:2} : {}),
       ...(localFocus&&feedback ? {local_coder_feedback:feedback} : {}),
       next: productionLocalOnly ? 'Review only; implementation requires a separate exact owner cutover.' : 'ChatGPT Teacher reviews repository evidence and may implement the smallest tested candidate change.',
