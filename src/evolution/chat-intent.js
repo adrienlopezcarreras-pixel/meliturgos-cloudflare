@@ -63,6 +63,7 @@ export function asksNextMission(text,context){
 // This is not permission to cancel a receipt, skip proof, resume after OWNER_STOP, or launch.
 export function asksAdvancePastBlocked(text){
  const v=normalizedControlText(text).replace(/^(?:(?:mel|stp|je veux que tu|tu dois|il faut que tu)[ ,]+)+/,'').replace(/[\s?!\.]+$/,'');
+ if (/^(?:debloque la file(?:,\s*prends une autre mission)?|prends une autre mission)$/.test(v)) return true;
  if(!v||v.length>180||/^(?:quelle est |montre[- ]moi )/.test(v)||! /\bbloquee?\b/.test(v))return false;
  return /^(?:passes? a la prochaine (?:mission|tache)(?: de la (?:roadmap|feuille de route))?(?: quand une est bloquee?)?|quand une (?:mission|tache) est bloquee? (?:passe|avance|enchaine) a la suivante|passe a la (?:mission|tache) suivante(?: quand une est bloquee?)?)$/.test(v);
 }
@@ -81,6 +82,7 @@ export function directMelSupervisionRead(text) {
   const value = normalizedControlText(text);
   if (!value || value.length > 140 || /[;{}]|\b(?:puis|ensuite|et|ou alors)\b/.test(value)) return false;
   if(isMelOperationalIdentityQuestion(text))return true;
+  if (/^(?:tu fais quoi pour debloquer la situation|tu peux tout faire)[?!. ]*$/.test(value)) return true;
   if (/^max2_(?:local|owner|one_click|repair|review|planning)_[a-z_]+[.?!]*$/.test(value)) return true;
   const clean = value.replace(/^(?:mel|dis[- ]moi|montre[- ]moi|donne[- ]moi)[ ,]+/,'')
     .replace(/^(?:pourquoi |est[- ]ce que |peux[- ]tu (?:verifier|controler) )/,'')
