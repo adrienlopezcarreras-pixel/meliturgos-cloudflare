@@ -86,14 +86,15 @@ async function controlRuntime(read,write) {
   if(!nodes.has(id))nodes.set(id,{id:id.slice(1),hidden:true,disabled:true,classList:{toggle(){}},textContent:''});
   return nodes.get(id);
  };
- const context={qs,document:{querySelector:()=>null},isReleaseAutonomyPause:()=>false,
+ const snapshots=[];
+ const context={qs,melSyncMaxActivity:value=>snapshots.push(value),document:{querySelector:()=>null},isReleaseAutonomyPause:()=>false,
   getInflight:new Map(),requestTimeoutMs:()=>5000,refreshPcMode(){},
   fetchJsonWithTimeout:read,fetchActionWithReceipt:write,topMax:qs('#melFullMax')};
  const runtime=runInNewContext(section('async function jfetch(','async function loadCapabilitiesData(')+
   section('let autonomyControl={paused:true,max_autonomy:false','function renderPcMode(')+
   section('let max2LaunchInFlight=false;','if(topCycle)')+
   ';({loadAutonomy,renderAutonomy,autonomyAction,jfetch})',context);
- return {...runtime,qs};
+ return {...runtime,qs,snapshots};
 }
 function controlSnapshot(active) {
  return {ok:true,control:{paused:!active,max_autonomy:active,updated_at:active?40:41,
@@ -118,6 +119,8 @@ test('a pre-stop dashboard read cannot undo the fresh readback or authorize anot
   await Promise.all([initial,duplicate,stop]);
   assert.equal(reads,2);
   assert.equal(writes,1);
+  assert.equal(ui.snapshots.length,1);
+  assert.equal(ui.snapshots[0].paused,true);
   assert.equal(ui.qs('#autonomyBadge').textContent,'PAUSE');
   assert.match(ui.qs('#autonomyNext').textContent,/en pause/);
   assert.equal(ui.qs('#melFullMax').textContent,'Lancer MAX2');

@@ -338,6 +338,7 @@ async function jfetch(url,opts={}){
       if(generation!==autonomyReadGeneration)throw Error('AUTONOMY_READ_SUPERSEDED');
       return snapshot;
     }
+    if(url==='/api/gen2/autonomy/activity'&&opts.cache==='no-store')return fetchJsonWithTimeout(url,opts,timeout);
     const existing=getInflight.get(url);
     if(existing)return existing;
     const task=fetchJsonWithTimeout(url,opts,timeout).finally(()=>getInflight.delete(url));
@@ -701,14 +702,31 @@ let melCodeActivitySeen=new Map(),melCodeActivityPolling=false,melCodeActivityTi
 function melCodeActivityTime(value){
   const n=Number(value);return Number.isFinite(n)&&n>0?new Date(n).toLocaleTimeString('fr-FR'):String(value||'');
 }
+let melActivityReadGeneration=0;
+function melSyncMaxActivity(control){
+  // A prior poll belongs to the previous owner state. Keep chat and WORK
+  // progress untouched while replacing only the shared MAX summary.
+  melActivityReadGeneration++;
+  melCodeActivityPolling=false;
+  melLastActivityRead=0;
+  if(control?.paused===true||control?.max_autonomy===false){
+    melDisplayMax({control});
+  }else if(control?.paused===false&&control?.max_autonomy===true){
+    melActivity.max='Actualisation de la mission MAX…';
+    melPaintActivity();
+    void melCodeRefreshActivity();
+  }else melDisplayMax(null);
+}
 async function melCodeRefreshActivity(){
   if(melCodeActivityPolling||document.hidden||!qs('[data-panel="chat"].active'))return;
   const expanded=()=>melChatRole==='code'&&!qs('#melCodeLivePanel')?.hidden&&!qs('#melCodeLivePanel')?.classList.contains('is-collapsed');
   if(!expanded()&&(!objectiveVisible()||Date.now()-melLastActivityRead<15000))return;
+  const generation=melActivityReadGeneration;
   melCodeActivityPolling=true;
   melLastActivityRead=Date.now();
   try{
-    const data=await jfetch('/api/gen2/autonomy/activity');
+    const data=await jfetch('/api/gen2/autonomy/activity',{cache:'no-store'});
+    if(generation!==melActivityReadGeneration)return;
     if(!data?.ok)throw Error('ACTIVITY_UNAVAILABLE');
     melDisplayMax(data);
     const plan=qs('#melCodePlanDetail');
@@ -749,10 +767,11 @@ async function melCodeRefreshActivity(){
       melCodeLiveRecord({...event,snapshot:true});
     }
   }catch{
+    if(generation!==melActivityReadGeneration)return;
     melDisplayMax(null);
     melActivityText('#melCodePlanDetail','Actualisation impossible. Nouvelle tentative automatique.');
   }
-  finally{melCodeActivityPolling=false}
+  finally{if(generation===melActivityReadGeneration)melCodeActivityPolling=false}
 }
 function melCodeLiveRecord(event){
   const panel=qs('#melCodeLivePanel'),host=qs('#melCodeLiveEvents');
@@ -1412,10 +1431,12 @@ function max2LocalAdmissionText(admission){
 }
 let autonomyRefreshFlight=null;
 let autonomyReadGeneration=0;
-function reloadAutonomyAfterAction(){
-  autonomyReadGeneration++;
+async function reloadAutonomyAfterAction(){
+  const generation=++autonomyReadGeneration;
   autonomyRefreshFlight=null;
-  return loadAutonomy();
+  const snapshot=await loadAutonomy();
+  if(generation===autonomyReadGeneration)melSyncMaxActivity(snapshot?.control||snapshot);
+  return snapshot;
 }
 async function loadAutonomy(){
   if(autonomyRefreshFlight)return autonomyRefreshFlight;
