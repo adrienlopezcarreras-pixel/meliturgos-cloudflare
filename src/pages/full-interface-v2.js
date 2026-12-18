@@ -266,6 +266,7 @@ const PANEL_TTL_MS=30000,panelLoadedAt=new Map(),getInflight=new Map();
 if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/sw.js',{scope:'/'}).catch(()=>{}),{once:true});}
 function requestTimeoutMs(url,method){
   const value=String(url);
+  if(method==='GET'&&value.startsWith('/api/gen2/autonomy/max?job_id='))return 20000;
   if(value.includes('/api/chat'))return 120000;
   if(['/api/files/upload','/api/gen2/augmentio/fanout','/api/learning/benchmark','/api/learning/lora','/api/work/jobs','/api/work/screen-interpretation','/api/gen2/shardvault/snapshot'].some(part=>value.includes(part)))return 120000;
   if(value.includes('/api/gen2/connections/'))return 30000;
@@ -329,6 +330,11 @@ ${MAX2_MANDATE_SOURCE}
 async function jfetch(url,opts={}){
   const method=String(opts?.method||'GET').toUpperCase();
   const timeout=requestTimeoutMs(url,method);
+  // Each mandate read owns its cancellation signal and must see its own
+  // snapshot, even if the same dialog was just closed and reopened.
+  if(method==='GET'&&String(url).startsWith('/api/gen2/autonomy/max?job_id=')){
+    return fetchJsonWithTimeout(url,{...opts,cache:'no-store'},timeout);
+  }
   if(method==='GET'){
     const existing=getInflight.get(url);
     if(existing)return existing;

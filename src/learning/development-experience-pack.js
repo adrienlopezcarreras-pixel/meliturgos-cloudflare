@@ -822,6 +822,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     created_at: 1790010540000
   },
   {
+    "source": "codex",
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797570371461,
+    "tests": [
+      "tests/max2-owner-mandate-ui.test.mjs",
+      "tests/full-interface-client-runtime.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "teacher",
+      "ui",
+      "cancellation"
+    ],
+    "id": "codex-max2-mandate-read-isolation-20261218",
+    "domain": "coding",
+    "task": "Permettre de fermer et rouvrir le mandat Teacher de MAX2 sans réutiliser une lecture périmée.",
+    "input": "Une lecture de préparation et une autorisation partagent une route. La lecture pouvait immobiliser la boîte de dialogue aussi longtemps que l’écriture.",
+    "before": "Dédupliquer les lectures par URL et appliquer aux deux opérations le même délai et le même verrou de fermeture.",
+    "after": "Isoler chaque lecture de mandat, la borner et l’annuler à la fermeture. Vérifier la génération avant envoi et isoler la remise à zéro du formulaire par ouverture. Verrouiller une écriture déjà lancée jusqu’à la vérification du reçu.",
+    "rationale": "Une réponse ancienne et une fermeture tardive ne doivent ni confirmer la nouvelle mission ni modifier ses champs. Annuler une lecture ne garantit jamais l’annulation d’une écriture."
+  },
+  {
     "id": "codex-chat-reachable-viewport-20261217",
     "source": "codex",
     "domain": "interface",
