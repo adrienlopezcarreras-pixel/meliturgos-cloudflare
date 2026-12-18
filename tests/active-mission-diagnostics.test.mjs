@@ -77,7 +77,7 @@ test('inspect an interrupted local plan as counts and labels without exposing it
 
 async function missionTables(db) {
   await db.prepare('CREATE TABLE dev_jobs(id TEXT,status TEXT,requested_by TEXT,candidate_branch TEXT,optional_context TEXT,result_json TEXT,created_at INTEGER,updated_at INTEGER)').run();
-  await db.prepare('CREATE TABLE computer_commands(id TEXT,device_id TEXT,status TEXT,created_at INTEGER,finished_at INTEGER,plan_json TEXT)').run();
+  await db.prepare('CREATE TABLE computer_commands(id TEXT,device_id TEXT,status TEXT,created_at INTEGER,finished_at INTEGER,plan_json TEXT,session_id TEXT,result_json TEXT)').run();
   await db.prepare('CREATE TABLE mel_sovereignty_runtime_state(id TEXT,state_json TEXT)').run();
 }
 
@@ -90,7 +90,7 @@ test('the interrupted plan projection only returns fixed checks and keeps uncert
   max2_local_teacher_receipts:[{requestId:'PRIVATE_REQUEST',commandId:'PRIVATE_COMMAND',deadlineAt:10,
     identity:{deviceId,workerSha:'PRIVATE_HASH',ownerControlVersion:2,modelDigest}}]};
  await db.prepare('INSERT INTO dev_jobs VALUES(?,?,?,?,?,?,?,?)').bind('PRIVATE_ID','TEACHER_APPROVED','mel-autonomy',null,'{}',JSON.stringify(job),1,6).run();
- await db.prepare('INSERT INTO computer_commands VALUES(?,?,?,?,?,?)').bind('PRIVATE_COMMAND',deviceId,'SUCCEEDED',0,1,'{}').run();
+ await db.prepare('INSERT INTO computer_commands(id,device_id,status,created_at,finished_at,plan_json) VALUES(?,?,?,?,?,?)').bind('PRIVATE_COMMAND',deviceId,'SUCCEEDED',0,1,'{}').run();
  const load=async()=>{
   const [row]=(await db.prepare(ACTIVE_MISSION_DIAGNOSTIC_SQL).all()).results;
   assert.equal(JSON.stringify(row).includes('PRIVATE'),false);
@@ -103,7 +103,7 @@ test('the interrupted plan projection only returns fixed checks and keeps uncert
  assert.equal(first.worker,true);assert.equal(first.owner,false);assert.equal(first.teacher,true);
  assert.equal(first.device,true);assert.equal(first.command,true);assert.equal(first.slot,false);
  assert.equal(first.idle,true);assert.equal(first.clear,true);assert.equal(first.started,null);
- await db.prepare('INSERT INTO computer_commands VALUES(?,?,?,?,?,?)').bind('PRIVATE_NEW',deviceId,'CLAIMED',3,null,'{"steps":[{"payload":{"model_digest":"PRIVATE"}}]}').run();
+ await db.prepare('INSERT INTO computer_commands(id,device_id,status,created_at,finished_at,plan_json) VALUES(?,?,?,?,?,?)').bind('PRIVATE_NEW',deviceId,'CLAIMED',3,null,'{"steps":[{"payload":{"model_digest":"PRIVATE"}}]}').run();
  const bad=await load();assert.equal(bad.idle,false);assert.equal(bad.clear,false);
  assert.equal(bad.overlap,true);assert.equal(bad.claimed,true);assert.equal(bad.pinned,true);
  assert.equal(bad.earlier,false);assert.equal(bad.later,false);assert.equal(bad.pending,false);
@@ -119,4 +119,34 @@ test('the interrupted plan projection only returns fixed checks and keeps uncert
  await update('{"steps":[{"action":"ui.snapshot"}]}');
  const old=await load();assert.equal(old.idle,false);assert.equal(old.unresolved,false);
  await update('{');const invalid=await load();assert.equal(invalid.malformed,true);assert.equal(invalid.unresolved,true);
+});
+
+test('completed incident projects only bounded plan labels, tied to the exact device, session and command',async t=>{
+ const db=sqliteD1();t.after(()=>db.close());await missionTables(db);
+ const spec={local_incident_plan:'bounded-text-v1',local_focus:{ranges:[{path:'PRIVATE_SOURCE'}]}};
+ const journal=[1,2].map(n=>({schema:'mel.max2.local-receipt/v1',nodeId:'max2-plan-'+n,deviceId:'PRIVATE_DEVICE',
+  sessionId:'PRIVATE_SESSION'+n,commandId:'PRIVATE_COMMAND'+n}));
+ const job={teacher_bridge:{request:{spec}},max2_local_journal:journal,work_dag:{status:'COMPLETED'}};
+ await db.prepare('INSERT INTO dev_jobs(id,status,requested_by,candidate_branch,optional_context,result_json,created_at) VALUES(?,?,?,?,?,?,?)').bind('PRIVATE_ID','TEACHER_APPROVED','mel-autonomy',null,
+  JSON.stringify({source:'error-ledger'}),JSON.stringify(job),1).run();
+ const plan={DECISION:'IMPLEMENT',FICHIERS:'PRIVATE_SOURCE',CHANGEMENTS:'PRIVATE_CHANGE',REUTILISATION:'Reuse handler',
+  TESTS:'Reject missing entry',RISQUES:'Invalid entry',ROLLBACK:'Revert diff',CRITERES_DE_FIN:'New test passes',LIVE_CHECKS:''};
+ const result=text=>JSON.stringify({outputs:[{text}]});
+ for(const r of journal)await db.prepare('INSERT INTO computer_commands VALUES(?,?,?,?,?,?,?,?)')
+  .bind(r.commandId,r.deviceId,'SUCCEEDED',0,1,'{}',r.sessionId,result(JSON.stringify(plan))).run();
+ for(const [patch,expected] of [[{CHANGEMENTS:'A'.repeat(49)},'LENGTH'],[{TESTS:' '},'BLANK'],[{RISQUES:'None'},'PLACEHOLDER'],
+   [{TESTS:'A\nB'},'MULTILINE'],[{FICHIERS:'OTHER_PRIVATE'},'PATH'],[{LIVE_CHECKS:'yes'},'DECISION'],[{TESTS:[]},'FIELDS'],
+   ['not-json','FORMAT'],['```json\n'+JSON.stringify(plan)+'\n```','REVIEW']]){
+  await db.prepare('UPDATE computer_commands SET result_json=? WHERE id=?')
+   .bind(result(typeof patch==='string'?patch:JSON.stringify({...plan,...patch})),journal[0].commandId).run();
+  const [row]=(await db.prepare(ACTIVE_MISSION_DIAGNOSTIC_SQL).all()).results;
+  assert.doesNotMatch(JSON.stringify(row),/PRIVATE/);
+  assert.equal(row.plan_shape_1,expected);assert.equal(row.plan_shape_2,'REVIEW');
+  const safe=sanitizeActiveMissions([{...row,plan_shape_2:'PRIVATE'}]).jobs[0];
+  assert.equal(safe.plan_shape_1,expected);assert.equal(safe.plan_shape_2,null);
+ }
+ await db.prepare("UPDATE computer_commands SET session_id='other' WHERE id=?").bind(journal[0].commandId).run();
+ await db.prepare("UPDATE computer_commands SET device_id='other' WHERE id=?").bind(journal[1].commandId).run();
+ const [row]=(await db.prepare(ACTIVE_MISSION_DIAGNOSTIC_SQL).all()).results;
+ assert.equal(row.plan_shape_1,null);assert.equal(row.plan_shape_2,null);
 });

@@ -45,6 +45,36 @@ const checkpointColumns = Object.entries(planChecks).map(([key,predicate]) =>
   "CASE WHEN status='TEACHER_APPROVED' AND json_type(result_json,'$.work_dag')='object' THEN ("+predicate+") END AS check_"+key
 ).join(',\n ');
 
+// Read only a shape label from a completed bounded incident. The database
+// never sends response bytes, field values, command ids or session ids.
+// This projection explains likely causes. Only the runtime validates plans.
+const shapes = new Set(['FORMAT','FIELDS','DECISION','PATH','BLANK','LENGTH','PLACEHOLDER','MULTILINE','REVIEW']);
+const planShapeColumns = [0,1].map(i=>{
+  const receipt=key=>"json_extract(dev_jobs.result_json,'$.max2_local_journal["+i+"]."+key+"')";
+  const text="trim(json_extract(c.result_json,'$.outputs[0].text'),char(9,10,13,32))";
+  const stripped="CASE WHEN lower(substr("+text+",1,7))=char(96,96,96)||'json' AND substr("+text+",-3)=char(96,96,96) THEN substr("+text+",8,length("+text+")-10) ELSE "+text+" END";
+  return `CASE WHEN status='TEACHER_APPROVED' AND json_extract(result_json,'$.work_dag.status')='COMPLETED'
+    AND json_extract(result_json,'$.teacher_bridge.request.spec.local_incident_plan') IN ('implement-v1','bounded-text-v1')
+    AND json_extract(optional_context,'$.source')='error-ledger'
+    AND ${receipt('schema')}='mel.max2.local-receipt/v1' AND ${receipt('nodeId')}='max2-plan-${i+1}'
+    THEN (SELECT CASE
+      WHEN body IS NULL OR length(body)>4000 OR NOT json_valid(body) THEN 'FORMAT'
+      WHEN json_type(body)!='object' OR (SELECT count(*) FROM json_each(body))!=9 OR
+        (SELECT count(DISTINCT key) FROM json_each(body) WHERE type='text' AND key IN
+          ('DECISION','FICHIERS','CHANGEMENTS','REUTILISATION','TESTS','RISQUES','ROLLBACK','CRITERES_DE_FIN','LIVE_CHECKS'))!=9 THEN 'FIELDS'
+      WHEN json_extract(body,'$.DECISION')!='IMPLEMENT' OR json_extract(body,'$.LIVE_CHECKS')!='' THEN 'DECISION'
+      WHEN json_extract(body,'$.FICHIERS') IS NOT json_extract(dev_jobs.result_json,'$.teacher_bridge.request.spec.local_focus.ranges[0].path') THEN 'PATH'
+      WHEN EXISTS(SELECT 1 FROM json_each(body) WHERE key!='LIVE_CHECKS' AND trim(value)='') THEN 'BLANK'
+      WHEN EXISTS(SELECT 1 FROM json_each(body) WHERE key!='FICHIERS' AND length(value)>48) THEN 'LENGTH'
+      WHEN EXISTS(SELECT 1 FROM json_each(body) WHERE lower(trim(value)) IN
+        ('none','null','n/a','na','-','...','todo','no','non','aucun','aucune','false','tbd','sans objet')) THEN 'PLACEHOLDER'
+      WHEN EXISTS(SELECT 1 FROM json_each(body) WHERE instr(value,char(10)) OR instr(value,char(13))) THEN 'MULTILINE'
+      ELSE 'REVIEW' END
+      FROM (SELECT CASE WHEN json_valid(c.result_json) THEN ${stripped} END AS body FROM computer_commands c
+        WHERE c.id=${receipt('commandId')} AND c.device_id=${receipt('deviceId')} AND c.session_id=${receipt('sessionId')}
+          AND c.status='SUCCEEDED' LIMIT 1)) END AS plan_shape_${i+1}`;
+}).join(',\n ');
+
 // Fixed bounded SELECT. Never fetch job goals, file bodies, provider responses,
 // raw result_json or the context string; only export identifier/status scalars and bounded validator codes.
 export const ACTIVE_MISSION_DIAGNOSTIC_SQL = `SELECT status,
@@ -75,6 +105,7 @@ export const ACTIVE_MISSION_DIAGNOSTIC_SQL = `SELECT status,
  json_type(result_json,'$.max2_local_journal') IS NOT NULL AS journal_present,
  json_extract(result_json,'$.teacher_bridge.request.target_sha')=json_extract(result_json,'$.work_dag.candidate_sha') AS plan_matches_target,
  ${checkpointColumns},
+ ${planShapeColumns},
  json_extract(result_json,'$.dev_bridge.status') AS bridge_status,
  json_extract(result_json,'$.implementation_proposal.status') AS proposal_status,
  json_extract(result_json,'$.bridge_preparation.status') AS package_status,
@@ -104,6 +135,8 @@ export function sanitizeActiveMissions(rows) {
       roadmap_id: /^(?:ROADMAP-PROOF-)?(?:GEN2|MEL)-[A-Z0-9-]{1,70}$/.test(String(row.roadmap_id || '')) ? row.roadmap_id : null,
       ...Object.fromEntries(['status','work_mode','deferral_code','teacher_status','bridge_status','proposal_status','package_status'].map(key => [key, token(row[key])])),
       mentor_failures: failures(row.mentor_failures),
+      ...Object.fromEntries(['plan_shape_1','plan_shape_2'].map(key=>[key,
+        row.status==='TEACHER_APPROVED'&&row.plan_status==='COMPLETED'&&shapes.has(row[key])?row[key]:null])),
       plan_version: [5,6,7].includes(row.plan_version)?row.plan_version:null,
       ...Object.fromEntries(['plan_status','plan_first','plan_second'].map(key => [key,
         ['PENDING','RUNNING','COMPLETED','BLOCKED','FAILED'].includes(row[key])?row[key]:null])),

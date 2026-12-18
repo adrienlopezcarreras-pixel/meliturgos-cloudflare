@@ -99,13 +99,14 @@ export function hasResumedMax2TeacherSlot(job){
    Number.isSafeInteger(p.deferred_at)&&p.deferred_at>0&&Number.isSafeInteger(p.resumed_at)&&p.resumed_at>0;
 }
 // A priority incident can keep its slot across a release without a
-// second queue pass. Only admit an unsubmitted replacement for a completed
-// pair. The ledger link and both checkpoints must still verify under lease.
+// second queue pass. Reverify every prior receipt and the ledger link
+// before retiring a replacement. No new authority follows from this shape.
 export function hasRetainedIncidentSlot(job){
  const j=job?.result_json,prior=j?.max2_local_planning_archive;
  return job?.status==='TEACHER_APPROVED'&&j?.autonomy_queue_pass==null&&isBoundedIncidentPlan(job)&&
-  Array.isArray(prior)&&prior.length===1&&prior[0]?.schema==='mel.max2.completed-planning-archive/v1'&&
-  prior[0].jobId===job.id;
+  Array.isArray(prior)&&prior.length>=1&&prior.length<=3&&
+  prior[0]?.schema==='mel.max2.completed-planning-archive/v1'&&prior.every(a=>a?.jobId===job.id&&
+   ['mel.max2.completed-planning-archive/v1','mel.max2.unsubmitted-planning-archive/v1'].includes(a.schema));
 }
 // A signed checkpoint may precede beforeDispatch. Neither STARTED nor
 // the absence of a receipt proves execution. Recheck the slot and D1 below
@@ -135,9 +136,9 @@ function retirablePlanShape(job,completed,unsubmitted=false){
   if(version===6&&(!paired||j.verify_existing_rejection?.repair_required))return false;
  }
  const prior=j?.max2_local_planning_archive??[];
- if(!j||!Array.isArray(prior)||prior.length>1||
-    (prior.length===1&&(!(completed&&hasResumedMax2TeacherSlot(job)||unsubmitted&&hasRetainedIncidentSlot(job))||
-      !['mel.max2.completed-planning-archive/v1','mel.max2.failed-planning-archive/v1','mel.max2.unsubmitted-planning-archive/v1'].includes(prior[0]?.schema)||prior[0].jobId!==job.id))||
+ const resumed=completed&&hasResumedMax2TeacherSlot(job)&&Array.isArray(prior)&&prior.length===1&&
+    ['mel.max2.completed-planning-archive/v1','mel.max2.failed-planning-archive/v1','mel.max2.unsubmitted-planning-archive/v1'].includes(prior[0]?.schema)&&prior[0].jobId===job.id;
+ if(!j||!Array.isArray(prior)||(prior.length&&!resumed&&!((unsubmitted||completed)&&hasRetainedIncidentSlot(job)))||
     !d||d.status!==(completed?'COMPLETED':'RUNNING')||d.job_id!==job.id||d.candidate_branch!=='candidate/mel-clean-autonomy'||
     d.candidate_sha!==b?.request?.target_sha||d.max2_execution_policy!=='LOCAL_ONLY'||
     d.max2_authority?.schema!=='mel.max2.dag-authority/v1'||d.max2_authority?.executionPolicy!=='LOCAL_ONLY'||

@@ -287,7 +287,7 @@ test('incident plan refusals guide CORE and use only the planner and its regress
  assert.equal(incidentPlanIssue('{"invalid":',files),'MAX2_INCIDENT_PLAN_FORMAT');
  for(const [change,suffix] of [[{},'CONTENT'],[{FICHIERS:'tests/x.test.mjs'},'PATH'],[{DECISION:'VERIFY_EXISTING'},'DECISION']])
   assert.equal(incidentPlanIssue(JSON.stringify({...plan,...change}),files),'MAX2_INCIDENT_PLAN_'+suffix);
- for(const suffix of ['PATH','CONTENT','FORMAT','CONTEXT','DECISION']){
+ for(const suffix of ['PATH','CONTENT','FORMAT','CONTEXT','DECISION','EMPTY','LENGTH','LENGTH_AND_EMPTY']){
   const db=sqliteD1(),code='MAX2_INCIDENT_PLAN_'+suffix;
   const detail=max2RepairDetail(code);
   assert.ok(detail&&expertQuestion(code).includes(detail));

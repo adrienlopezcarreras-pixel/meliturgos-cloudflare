@@ -170,6 +170,8 @@ export function buildLocalTeacherMessages(job){
  if(r.spec.local_proof_transport!==undefined&&(r.spec.local_proof_transport!=='bounded-text-v1'||
     r.spec.local_planning_prompt_version!==7||r.spec.local_focus!==undefined||r.spec.local_coder_prompt_version!==undefined||
     job.optional_context?.proof_recipe_only!==true||r.spec.roadmap_id!==job.optional_context.roadmap_id))return null;
+ if(r.spec.local_incident_format!==undefined&&(r.spec.local_incident_format!=='compact-v2'||
+    r.spec.local_incident_plan!=='bounded-text-v1'))return null;
  if(r.spec.local_incident_plan!==undefined&&!isBoundedIncidentPlan(job))return null;
  const feedback=r.spec.local_coder_feedback;
  if(feedback!==undefined&&(!isCoderFeedback(feedback)||r.spec.local_coder_prompt_version!==2))return null;
@@ -197,7 +199,7 @@ export function buildLocalTeacherMessages(job){
  // characters while its entire objective still fits this existing bound.
  // Only compact optional inspected paths; preserve the full objective, exact
  // candidate SHA and prior review. Never silently trim the goal.
- const encodeEvidence=paths=>JSON.stringify({objective:r.objective,sha:r.target_sha,inspectedFiles:paths,...(reviewed?{reviewedRanges:reviewed}:{}),...(r.spec.local_proof_transport?{proofTransport:r.spec.local_proof_transport}:{}),...(r.spec.local_incident_plan?{incidentPlan:r.spec.local_incident_plan}:{}),...(feedback?{previousCoderIssue:feedback}:{}),...(previous?{previousReview:previous}:{})});
+ const encodeEvidence=paths=>JSON.stringify({objective:r.objective,sha:r.target_sha,inspectedFiles:paths,...(reviewed?{reviewedRanges:reviewed}:{}),...(r.spec.local_proof_transport?{proofTransport:r.spec.local_proof_transport}:{}),...(r.spec.local_incident_format?{incidentFormat:r.spec.local_incident_format}:{}),...(r.spec.local_incident_plan?{incidentPlan:r.spec.local_incident_plan}:{}),...(feedback?{previousCoderIssue:feedback}:{}),...(previous?{previousReview:previous}:{})});
  let evidence=encodeEvidence(files.slice(0,6));
  if(evidence.length>2000){
   if(reviewed)return null;
@@ -406,16 +408,36 @@ async function inspectPlanningArchive({db,job,policy,old,now=Date.now()}){
 // checkpoint byte-for-byte. Never trust a stored status or hash by itself.
 async function verifyPriorPlanning({env,job,policy,old}){
  const j=job.result_json,prior=j.max2_local_planning_archive??[];
- if(!Array.isArray(prior)||prior.length>1)return false;
+ if(!Array.isArray(prior))return false;
  if(!prior.length)return true;
- const a=prior[0],auth=a?.workDag?.max2_authority;
- const failed=a?.schema==='mel.max2.failed-planning-archive/v1';
- const unsubmitted=a?.schema==='mel.max2.unsubmitted-planning-archive/v1';
  if(!hasResumedMax2TeacherSlot(job)){
-  if(!hasRetainedIncidentSlot(job)||max2RetirementPurpose(job)!=='retire-unsubmitted-planning')return false;
+  if(!hasRetainedIncidentSlot(job)||!['retire-unsubmitted-planning','retire-completed-planning','retire-local-approval'].includes(max2RetirementPurpose(job)))return false;
   const {verifiedCoreRepair,verifiedIncidentContract}=await import('./core-repair.js');
   if(!await verifiedCoreRepair(env.DB,job)||!await verifiedIncidentContract(env.DB,job))return false;
+ }else if(prior.length!==1)return false;
+ // Validate the ordered chain, never just the most recent checkpoint.
+ // Each historical approval must have its own grant, commands and digest.
+ const workers=new Set([old.workerSha]),requests=new Set([j.teacher_bridge.request.request_id]);
+ const ids=['operationId','sessionId','commandId'].map(key=>[key,new Set((j.max2_local_journal??[]).map(r=>r[key]))]);
+ let revision=0,version=0;
+ for(const archive of prior){
+  const auth=archive?.workDag?.max2_authority;
+  if(!auth||workers.has(auth.workerSha)||requests.has(auth.teacherRequestId)||
+     !(archive.sourceRevision>revision&&auth.ownerControlVersion>version)||!Array.isArray(archive.localJournal))return false;
+  for(const r of archive.localJournal)for(const [key,seen] of ids){
+   if(!id(r[key])||seen.has(r[key]))return false;
+   seen.add(r[key]);
+  }
+  if(!await verifyOnePlanningArchive({env,job,policy,old,a:archive,auth}))return false;
+  workers.add(auth.workerSha);requests.add(auth.teacherRequestId);
+  revision=archive.sourceRevision;version=auth.ownerControlVersion;
  }
+ return true;
+}
+async function verifyOnePlanningArchive({env,job,policy,old,a,auth}){
+ const j=job.result_json;
+ const failed=a?.schema==='mel.max2.failed-planning-archive/v1';
+ const unsubmitted=a?.schema==='mel.max2.unsubmitted-planning-archive/v1';
  if((!failed&&!unsubmitted&&a?.schema!=='mel.max2.completed-planning-archive/v1')||
     a.jobId!==job.id||!Number.isSafeInteger(a.sourceRevision)||a.sourceRevision<=0||a.sourceRevision>=job.updated_at||
     !auth||auth.ownerControlVersion>=old.ownerControlVersion||auth.workerSha===old.workerSha||
@@ -428,8 +450,6 @@ async function verifyPriorPlanning({env,job,policy,old}){
   work_dag:a.workDag,max2_local_journal:a.localJournal,max2_local_planning_archive:[]}};
  if(max2RetirementPurpose(past)!==(unsubmitted?'retire-unsubmitted-planning':failed?'retire-failed-planning':'retire-completed-planning')||
     !await verifyMax2LocalTeacherApprovalReceipt({env,job:past,intent:auth,policy}))return false;
- for(const key of ['commandId','operationId','sessionId'])
-  if(j.max2_local_journal?.some(r=>a.localJournal.some(previous=>previous[key]===r[key])))return false;
  return same(await inspectPlanningArchive({db:env.DB,job:past,policy,old:auth}),a);
 }
 

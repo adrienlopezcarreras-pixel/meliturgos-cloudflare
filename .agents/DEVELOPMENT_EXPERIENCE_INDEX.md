@@ -236,6 +236,7 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 - `claude-council-rejection-resets-candidate-20261024` — un refus du Council remet le contenu de main sur la candidate, sans bloquer la chaîne.
 - `codex-retired-model-stale-routing-20261217` — protéger la sélection et l’invocation des modèles contre les anciens classements, configurations et adaptateurs.
 - `claude-zero-cost-proof-lists-every-model-20261024` — tout modèle du mentor doit figurer dans la preuve zéro coût, sinon il est écarté en silence.
+- `codex-max2-incident-plan-reinspection-20261218` — distinguer les refus de contenu et revalider chaque ancien reçu avant la reprise.
 - `codex-max2-incident-transport-20261218` — vérifier le format du poste avant Teacher et reprendre un démarrage sans commande.
 - `codex-max2-incident-plan-quality-20261218` — identifier le refus du plan de correction et borner les demandes locales revues par Teacher.
 - `codex-core-verified-incident-plan-20261218` — lier la correction à la génération du registre et aux fichiers examinés par Teacher.
