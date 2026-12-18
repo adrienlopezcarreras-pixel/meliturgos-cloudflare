@@ -2299,6 +2299,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792915200000
   },
   {
+    "id": "codex-ui-reload-document-20261218",
+    "source": "codex",
+    "domain": "interface-reliability",
+    "task": "Vérifier la restauration d’une fenêtre après rechargement du navigateur.",
+    "input": "Le navigateur accepte la demande de rechargement pendant que le document précédent signale encore un chargement terminé.",
+    "before": "Le contrôle lisait parfois l’ancien document ou un nouveau document incomplet et comparait seulement l’abscisse à une valeur susceptible d’avoir été réécrite.",
+    "after": "Relever l’identifiant du chargement principal avant la navigation. Attendre un nouvel identifiant stable de part et d’autre du contrôle de fin de chargement. Vérifier la visibilité et comparer les deux coordonnées au déplacement initial et au stockage.",
+    "rationale": "Un document déjà prêt ne prouve aucun rechargement. Si la navigation échoue ou dépasse le délai, interrompre la vérification au lieu de valider la fenêtre précédente.",
+    "tests": [
+      "tests/verify-interface-browser-startup.test.mjs",
+      "scripts/verify-interface-browser.mjs"
+    ],
+    "tags": [
+      "chromium",
+      "navigation",
+      "reload",
+      "persistence"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797555219315
+  },
+  {
     "id": "codex-verify-visible-panel-navigation-20261217",
     "source": "codex",
     "domain": "accessibility",
