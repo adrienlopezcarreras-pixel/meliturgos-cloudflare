@@ -921,6 +921,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     created_at: 1790082240000,
   }),
   {
+    "source": "codex",
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797568703361,
+    "tests": [
+      "tests/lora-provenance.test.mjs",
+      "tests/lora-runtime-pipeline.test.mjs"
+    ],
+    "tags": [
+      "learning",
+      "lora",
+      "benchmark",
+      "evidence"
+    ],
+    "id": "codex-lora-proposal-activation-evidence-20261218",
+    "domain": "learning",
+    "task": "Comparer un adaptateur LoRA à son modèle de départ avant de proposer son activation.",
+    "input": "Une moyenne en hausse peut masquer la disparition ou la régression d’un domaine. Des réponses de test peuvent aussi ressembler à des mesures de modèle.",
+    "before": "Valider la moyenne dans la proposition et découvrir une régression uniquement à l’activation. Ignorer les mesures manquantes.",
+    "after": "Utiliser la même décision pour la proposition, l’évaluation et l’activation. Comparer sur les mêmes domaines et les mêmes cas, contrôler les mesures fournies et refuser les valeurs converties implicitement. Tester le seuil inclusif et ses deux voisins.",
+    "rationale": "Un gain ne vaut que pour une couverture comparable. Une proposition positive ne doit jamais reposer sur un domaine perdu ou une mesure fictive."
+  },
+  {
     "id": "codex-capability-preflight-truncated-get-20261217",
     "source": "codex",
     "domain": "autonomous-development",

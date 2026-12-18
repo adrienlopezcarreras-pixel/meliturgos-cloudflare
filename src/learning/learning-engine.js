@@ -1,5 +1,5 @@
 import { MentorMemoryRepository } from './mentor-memory.js';
-import { buildTrainingCorpus, createCorrectionRecord, decideAdapterPromotion, summarizeLearning } from './correction-corpus.js';
+import { buildTrainingCorpus, createCorrectionRecord, benchmarkOverall, summarizeLearning } from './correction-corpus.js';
 import { CANONICAL_LEARNING_BENCHMARK_SUITE, compareBenchmarkScores, runLearningBenchmarkSuite, scoreBenchmarkResults } from '../evaluation/benchmarks.js';
 import { chooseBestSettings, proposeNeighborSettings, sanitizeInferenceSettings } from './inference-adaptation.js';
 import { assertAdapterActivationEvidence, assertAdapterArtifact, createLoraTrainingPlan } from './lora-plan.js';
@@ -381,9 +381,11 @@ export class LearningEngine {
     let decision;
     try {
       exactEvidence = assertAdapterActivationEvidence({ plan, artifact: checkedArtifact, approval, baseline, candidate });
-      decision = decideAdapterPromotion({ baseline, candidate, minOverallGain: exactEvidence.minimum_gain });
+      decision = exactEvidence.decision;
     } catch (error) {
-      decision = { promote: false, reason: String(error?.code || error?.message || 'LORA_EVIDENCE_INVALID') };
+      decision = error?.code === 'LORA_ACTIVATION_DENIED' && error.decision?.promote === false
+        ? error.decision
+        : { promote: false, reason: String(error?.code || error?.message || 'LORA_EVIDENCE_INVALID') };
     }
     await this.memory.remember({
       goal: `Evaluate MEL adapter ${plan?.id || checkedArtifact.id}`,
@@ -391,7 +393,7 @@ export class LearningEngine {
       lesson: decision.promote ? 'Adaptateur candidat accepté par le benchmark et les preuves exactes.' : `Adaptateur rejeté: ${decision.reason}.`,
       evidence: { plan, artifact: checkedArtifact, approval, baseline, candidate, exact_evidence: exactEvidence, decision },
       outcome: decision.promote ? 'APPROVED' : 'REJECTED',
-      score: Number(candidate?.overall || 0),
+      score: benchmarkOverall(candidate) ?? 0,
       tags: ['learning', 'lora', 'evaluation'],
     });
     return { ...decision, exact_evidence: exactEvidence };
@@ -400,10 +402,7 @@ export class LearningEngine {
   async activateAdapter({ plan, artifact, approval, baseline, candidate } = {}) {
     const exactEvidence = assertAdapterActivationEvidence({ plan, artifact, approval, baseline, candidate });
     const checkedArtifact = exactEvidence.artifact;
-    const decision = decideAdapterPromotion({ baseline, candidate, minOverallGain: exactEvidence.minimum_gain });
-    if (!decision.promote) {
-      throw Object.assign(new Error(`LORA_ACTIVATION_DENIED:${decision.reason}`), { code: 'LORA_ACTIVATION_DENIED', decision });
-    }
+    const decision = exactEvidence.decision;
     const active = {
       plan_id: plan.id,
       adapter: checkedArtifact,
@@ -422,7 +421,7 @@ export class LearningEngine {
       lesson: 'Adaptateur LoRA réellement activé après benchmark supérieur et absence de régression majeure.',
       evidence: active,
       outcome: 'SUCCEEDED',
-      score: Number(candidate?.overall || 0),
+      score: benchmarkOverall(candidate) ?? 0,
       tags: ['learning', 'lora', 'active'],
     });
     return active;
