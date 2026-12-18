@@ -154,6 +154,28 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1797541568235
   },
   {
+    "id": "codex-max2-post-action-readback-20261218",
+    "source": "codex",
+    "domain": "interface-reliability",
+    "task": "Afficher l’état réel de MAX2 après une action du propriétaire malgré des réponses concurrentes.",
+    "input": "Une actualisation lancée avant un arrêt peut revenir après la mutation. Deux boutons peuvent aussi envoyer le même cycle en changeant de disposition.",
+    "before": "Le tableau de bord réutilisait une lecture antérieure. La fin du clic effaçait les mesures de progression en réaffichant le contrôle seul.",
+    "after": "Invalider les lectures antérieures à la commande, relire le serveur indépendamment et conserver le dernier état complet. Partager chaque action en cours entre les boutons équivalents tout en maintenant la pause indépendante. Après une interruption, relire sans renvoyer la commande.",
+    "rationale": "Une réponse tardive, un échec de lecture ou un bouton réactivé ne prouvent aucun changement d’état. Vérifier séparément la lecture, les mesures visibles et le nombre de commandes.",
+    "tests": [
+      "tests/autonomy-ui-control.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "readback",
+      "owner-control",
+      "concurrency"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797556910935
+  },
+  {
     "id": "codex-standalone-mandate-dependencies-20261217",
     "source": "codex",
     "domain": "browser-runtime",
