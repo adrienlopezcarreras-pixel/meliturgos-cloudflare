@@ -2,6 +2,35 @@
 // clicks operational controls to find out what they do.
 export const PANELS = ['overview', 'chat', 'skills', 'roadmap', 'multi', 'memory', 'lora', 'connections', 'computer', 'diagnostics', 'terminal'];
 const shaPattern = /^[a-f0-9]{40}$/i;
+
+// Page.reload can resolve while the previous document still reports "complete".
+// Check the main frame on both sides of the readiness observation.
+export async function navigateAuditDocument({ send, evaluate, pause }, url) {
+  const loader = async () => (await send('Page.getFrameTree')).frameTree.frame.loaderId;
+  const previous = await loader();
+  if (!previous) throw new Error('AUDIT_LOADER_MISSING');
+  const result = url ? await send('Page.navigate', { url }) : await send('Page.reload');
+  if (result.errorText) throw new Error('AUDIT_NAVIGATION_FAILED');
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const current = await loader();
+    if (current && current !== previous && (!result.loaderId || current === result.loaderId)
+        && await evaluate('document.readyState==="complete"') === true) {
+      if (await loader() !== current) throw new Error('AUDIT_DOCUMENT_CHANGED');
+      return;
+    }
+    await pause(50);
+  }
+  throw new Error('AUDIT_NAVIGATION_TIMEOUT');
+}
+
+export function objectivePositionRestored(moved, observed) {
+  return observed.visible === true && ['left', 'top'].every(axis =>
+    Number.isFinite(moved[axis]) && Number.isFinite(observed.stored?.[axis]) && Number.isFinite(observed[axis])
+    && Math.abs(moved[axis] - observed.stored[axis]) < 3
+    && Math.abs(moved[axis] - observed[axis]) < 3
+    && Math.abs(observed.stored[axis] - observed[axis]) < 3);
+}
+
 export async function readDeployment(baseUrl, headers, request = fetch) {
   try {
     const url = new URL('/api/gen2/code/self-check', baseUrl);

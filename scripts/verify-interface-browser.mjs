@@ -6,6 +6,7 @@ import {mkdtemp,readFile,writeFile,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import worker from '../src/visual-final-entry.js';
+import { navigateAuditDocument, objectivePositionRestored } from './ui-browser-checks.mjs';
 
 const output=process.env.MEL_UI_AUDIT_OUTPUT || '/tmp/mel-interface-browser-proof';
 await mkdir(output,{recursive:true});
@@ -67,8 +68,7 @@ try{
  await send('Runtime.enable');await send('Page.enable');await send('Fetch.enable',{handleAuthRequests:true});
  for(const path of ['/','/professor','/revenus','/veille','/shardvault','/about','/privacy','/fides','/public/wordpress-chat']){
   currentPage=path;await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
-  await send('Page.navigate',{url:'http://127.0.0.1:'+server.address().port+path});
-  for(let i=0;i<100;i++){if(await evaluate('document.readyState==="complete"'))break;await pause(50);}
+  await navigateAuditDocument({send,evaluate,pause},'http://127.0.0.1:'+server.address().port+path);
   await pause(350);
   const snapshot=await evaluate(`(()=>({title:document.title,bodyLength:document.body.textContent.trim().length,heading:document.querySelector('h1,h2')?.textContent,controls:[...document.querySelectorAll('button,a[href],input,textarea,select,[role="button"]')].map((e,i)=>({index:i,id:e.id,tag:e.tagName,label:(e.getAttribute('aria-label')||e.textContent||e.getAttribute('placeholder')||e.name||'').trim().slice(0,160),type:e.type||null,href:e.getAttribute('href'),view:e.dataset.view||null,panel:e.closest('[data-panel]')?.dataset.panel||null,disabled:e.disabled===true,visible:!!e.getClientRects().length,accessibleName:!!(e.getAttribute('aria-label')||e.getAttribute('aria-labelledby')||e.textContent?.trim()||e.labels?.length||e.title)}))}))()`);
   if(path==='/revenus'){
@@ -116,9 +116,14 @@ try{
    const restoredClick=await pointerClick('#objectiveShow');
    const reopened=await evaluate("!document.querySelector('#objectivePanel').hidden");
    record(path,'objective:restore','real pointer click','Objective shown again',reopened,restoredClick&&reopened?'PASS':'FAIL','browser-results.json');
-   await send('Page.reload');
-   for(let i=0;i<100;i++){if(await evaluate('document.readyState===\"complete\"'))break;await pause(50);}await pause(100);
-   const persisted=await evaluate("(()=>{const p=document.querySelector('#objectivePanel');const r=p.getBoundingClientRect();return !p.hidden&&Math.abs(r.left-parseFloat(localStorage.getItem('mel-professor-objective-float-v1')?JSON.parse(localStorage.getItem('mel-professor-objective-float-v1')).left:-100))<3})()");
+   await navigateAuditDocument({send,evaluate,pause});
+   await pause(100);
+   const persisted=objectivePositionRestored(moved,await evaluate(`(()=>{
+    const p=document.querySelector('#objectivePanel'),r=p?.getBoundingClientRect();
+    let stored;
+    try{stored=JSON.parse(localStorage.getItem('mel-professor-objective-float-v1'));}catch{}
+    return {visible:!!r?.width&&!!r?.height&&!p.hidden&&getComputedStyle(p).visibility==='visible',left:r?.left,top:r?.top,stored};
+   })()`));
    record(path,'objective:persistence','reload after drag','Stored position restored',persisted,persisted?'PASS':'FAIL','browser-results.json');
   }
   if(path==='/professor'){
@@ -190,8 +195,8 @@ try{
     await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',text:'\r',unmodifiedText:'\r',windowsVirtualKeyCode:13});await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
     const reopened=await evaluate("!document.querySelector('#melCodeLivePanel').classList.contains('is-collapsed')");
     record(path,'activity:keyboard-reopen','Enter on focused button','Panel reopened',reopened,reopened?'PASS':'FAIL','browser-results.json');
-    await send('Page.reload');
-    for(let i=0;i<100;i++){if(await evaluate('document.readyState==="complete"'))break;await pause(50);}await pause(100);
+    await navigateAuditDocument({send,evaluate,pause});
+    await pause(100);
     const restored=await evaluate("document.querySelector('#melCodeLivePanel').classList.contains('is-collapsed')&&document.querySelector('#melCodeLiveCollapse').getAttribute('aria-expanded')==='false'");
     record(path,'activity:reload-collapse','reload after explicit expansion','Approved compact default restored',restored,restored?'PASS':'FAIL','browser-results.json');
     if(restored)await evaluate("document.querySelector('#melCodeLiveCollapse').click()");
