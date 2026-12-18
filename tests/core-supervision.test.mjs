@@ -563,3 +563,19 @@ test('CORE separates nested Work operations and retains no free-form identifiers
  assert.equal(clean.TOOL_WORK_PLAN_SAVE_FAILED,undefined);
  assert.equal(clean.TOOL_WORK_PLAN_GET_FAILED.success,now);
 });
+
+test('Teacher reinspection and transport failures expose bounded recovery advice without replay',()=>{
+ for(const [code,decision] of [
+  ['MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED','REINSPECT'],
+  ['MAX2_LOCAL_TEACHER_STALE_WRITE_UNVERIFIED','RECONCILE'],
+  ['MAX2_LOCAL_TEACHER_RECONCILIATION_REQUIRED','RECONCILE'],
+  ['MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE','REINSPECT'],
+ ]){
+  assert.equal(max2Decision(code)?.decision,decision);
+  assert.equal(max2Decision(code)?.blocked,true);
+  assert.equal(max2Decision(code)?.replay,false);
+ }
+ for(const code of ['MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED','MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE'])
+  assert.match(expertQuestion(code),/Teacher/);
+ assert.equal(expertQuestion('UNKNOWN'),null);
+});
