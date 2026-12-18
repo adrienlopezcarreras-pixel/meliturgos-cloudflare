@@ -52,3 +52,50 @@ export function missingKeyCase(visible,plan,goal){
  if(calls.some(([table,key])=>emptyObject(table)&&key.value==='missing'))return null;
  return {find:target.find,input:name+"({}, 'missing')"};
 }
+
+function checksOppositeFlag(statement,name,flag){
+ const check=statement.expression;
+ if(statement.type!=='ExpressionStatement'||check?.type!=='CallExpression'||check.optional||check.callee.computed||
+    identifier(check.callee.object)!=='assert'||!['equal','strictEqual'].includes(identifier(check.callee.property)))return false;
+ const [call]=check.arguments;
+ if(call?.type!=='CallExpression'||call.optional||identifier(call.callee)!==name||call.arguments.length!==1)return false;
+ const [arg]=call.arguments;
+ if(arg.type!=='ObjectExpression'||!arg.properties.every(p=>!p.computed&&identifier(p.key)&&
+    p.value?.type==='Literal'&&typeof p.value.value==='boolean'))return false;
+ const flags=arg.properties.filter(p=>identifier(p.key)===flag);
+ return flags.length===1&&flags[0].value.value===false;
+}
+
+// A direct boolean guard can identify the exact return to review. No text
+// from the rejected answer becomes an edit, a test or a new instruction.
+export function directFlagCase(visible,plan,goal){
+ if(!Array.isArray(visible)||visible.length!==2||visible.some(v=>typeof v?.content!=='string'||v.content.length>1900)||
+    typeof goal!=='string'||goal.length>1000||/[\r\n]|\b(?:not|pas|never|jamais|sauf|unless|except|false)\b/i.test(goal))return null;
+ const match=goal.match(/\b(?:si|if|when) +([A-Za-z_]\w{0,63}) +(?:vaut|est|is) +true(?= *[,.:]| *$)/i);
+ if(!match||(goal.match(/\btrue\b/gi)||[]).length!==1)return null;
+ const comments=[],source=visible[0].content;
+ let statements,tests;
+ try{
+  statements=parse(source,{...options,onComment:comments}).body;
+  tests=parse(visible[1].content,options).body;
+ }catch{return null;}
+ const fn=statements[0]?.declaration,name=identifier(fn?.id);
+ if(comments.length||statements.length!==1||statements[0].type!=='ExportNamedDeclaration'||
+    fn?.type!=='FunctionDeclaration'||fn.async||fn.generator||fn.params.length!==1||
+    !name||!/^[A-Za-z_]\w{0,63}$/.test(name))return null;
+ const guard=fn.body.body[0],ret=guard?.consequent;
+ const flag=identifier(guard?.test);
+ if(guard?.type!=='IfStatement'||ret?.type!=='ReturnStatement'||flag!==match[1]||flag==='__proto__')return null;
+ const testGoal=String(plan).match(/^TESTS: *([^\r\n]{1,120})$/m)?.[1];
+ if(!['cas limite','edge case','cas direct pour '+flag,'test '+flag].includes(testGoal))return null;
+ let [optionsParam]=fn.params;
+ if(optionsParam.type==='AssignmentPattern'&&emptyObject(optionsParam.right))optionsParam=optionsParam.left;
+ if(optionsParam.type!=='ObjectPattern'||!optionsParam.properties.every(p=>p.shorthand&&!p.computed&&
+    parameter(p.value,n=>n.type==='Literal'&&typeof n.value==='boolean')===identifier(p.key))||
+    !optionsParam.properties.some(p=>identifier(p.key)===flag))return null;
+ const find=source.slice(ret.start,ret.end);
+ if(!/^return[ \t]+(?:'[A-Za-z0-9_-]{1,48}'|"[A-Za-z0-9_-]{1,48}");$/.test(find)||
+    source.indexOf(find)!==source.lastIndexOf(find))return null;
+ if(!tests.length||!tests.every(t=>checksOppositeFlag(t,name,flag)))return null;
+ return {find,input:name+'({'+flag+': true})'};
+}

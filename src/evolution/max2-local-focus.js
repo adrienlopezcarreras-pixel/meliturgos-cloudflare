@@ -3,7 +3,7 @@
 // sees. This is not permission to edit outside the range or skip regression.
 import {boundaryObjective,reviewedReturn,suggestRegressionInput} from '../learning/max2-regression.js';
 import {planSha256} from '../portability/atomic-dispatch.mjs';
-import {missingKeyCase} from '../learning/max2-lookup-case.js';
+import {directFlagCase,missingKeyCase} from '../learning/max2-lookup-case.js';
 const fail=code=>{throw Object.assign(Error(code),{code});};
 // The only non-src implementations in the roadmap are these two audit
 // scripts. They must also be in this job's exact contract AND inspection.
@@ -97,6 +97,12 @@ export function localEditPrompt(goal,plan,visible,feedback,planningVersion){
   }
  }
  if(feedback==='REGRESSION'||feedback==='SEARCH'){
+  const flag=planningVersion===6?directFlagCase(visible,plan,goal):null;
+  if(flag){
+   const prompt=prefix+'JSON only. Replace each ... with the requested quoted string. Fix this return and add ONE assertion testing '+flag.input+'.\n'+
+    JSON.stringify({find:flag.find,replace:'return ...;',add:'assert.equal('+flag.input+', ...);'});
+   if(new TextEncoder().encode(prompt).length<=1900)return prompt;
+  }
   const hint=missingKeyCase(visible,plan,goal);
   if(hint){
    const prompt=prefix+'JSON only. Fix this return. Add one assert.equal testing '+hint.input+'.\n'+
