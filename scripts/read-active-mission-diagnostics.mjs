@@ -23,6 +23,22 @@ const planChecks = {
   idle: "NOT EXISTS(SELECT 1 FROM computer_commands c WHERE c.device_id=json_extract(dev_jobs.result_json,'$.work_dag.nodes[0].payload.deviceId') AND c.status IN ('PENDING','CLAIMED','RUNNING'))",
   clear: "NOT EXISTS(SELECT 1 FROM computer_commands c WHERE c.device_id=json_extract(dev_jobs.result_json,'$.work_dag.nodes[0].payload.deviceId') AND c.created_at BETWEEN json_extract(dev_jobs.result_json,'$.work_dag.created_at') AND dev_jobs.updated_at AND (NOT json_valid(c.plan_json) OR json_extract(c.plan_json,'$.steps[0].payload.model_digest') IS NOT NULL))",
 };
+// Distinguish pending work in the checkpoint window from older device history.
+// No command, timestamp, identity, session or payload is exported.
+for (const [label, condition] of Object.entries({
+  earlier: "c.created_at < json_extract(dev_jobs.result_json,'$.work_dag.created_at') AND c.created_at>0",
+  later: "c.created_at>dev_jobs.updated_at",
+  overlap: "c.created_at BETWEEN json_extract(dev_jobs.result_json,'$.work_dag.created_at') AND dev_jobs.updated_at",
+  recent: "c.created_at >= (unixepoch('now')-600)*1000",
+  pending: "c.status='PENDING'",
+  claimed: "c.status='CLAIMED'",
+  running: "c.status='RUNNING'",
+  local: "json_extract(c.plan_json,'$.steps[0].action')='sovereignty.ai.invoke'",
+  pinned: "json_extract(c.plan_json,'$.steps[0].payload.model_digest') IS NOT NULL",
+  malformed: "json_valid(c.plan_json)=0 OR c.created_at IS NULL OR c.created_at<=0",
+})) {
+  planChecks[label] = "EXISTS(SELECT 1 FROM computer_commands c WHERE c.device_id=json_extract(dev_jobs.result_json,'$.work_dag.nodes[0].payload.deviceId') AND c.status IN ('PENDING','CLAIMED','RUNNING') AND ("+condition+"))";
+}
 const checkpointColumns = Object.entries(planChecks).map(([key,predicate]) =>
   "CASE WHEN status='TEACHER_APPROVED' AND json_type(result_json,'$.work_dag')='object' THEN ("+predicate+") END AS check_"+key
 ).join(',\n ');

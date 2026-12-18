@@ -105,4 +105,11 @@ test('the interrupted plan projection only returns fixed checks and keeps uncert
  assert.equal(first.idle,true);assert.equal(first.clear,true);assert.equal(first.started,null);
  await db.prepare('INSERT INTO computer_commands VALUES(?,?,?,?,?,?)').bind('PRIVATE_NEW',deviceId,'CLAIMED',3,null,'{"steps":[{"payload":{"model_digest":"PRIVATE"}}]}').run();
  const bad=await load();assert.equal(bad.idle,false);assert.equal(bad.clear,false);
+ assert.equal(bad.overlap,true);assert.equal(bad.claimed,true);assert.equal(bad.pinned,true);
+ assert.equal(bad.earlier,false);assert.equal(bad.later,false);assert.equal(bad.pending,false);
+ await db.prepare('UPDATE computer_commands SET created_at=7 WHERE status=?').bind('CLAIMED').run();
+ const later=await load();assert.equal(later.later,true);assert.equal(later.overlap,false);assert.equal(later.clear,true);
+ await db.prepare('UPDATE dev_jobs SET result_json=json_set(result_json,?,4)').bind('$.work_dag.created_at').run();
+ await db.prepare("UPDATE computer_commands SET status='PENDING',created_at=2 WHERE status='CLAIMED'").run();
+ const earlier=await load();assert.equal(earlier.earlier,true);assert.equal(earlier.idle,false);assert.equal(earlier.pending,true);
 });
