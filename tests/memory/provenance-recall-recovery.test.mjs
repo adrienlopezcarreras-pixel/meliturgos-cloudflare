@@ -176,3 +176,194 @@ test('MEL-MEM-10 rebuild after index loss reproduces candidates, proposals and r
     }
   } finally { DB.close(); }
 });
+
+// MEL-MEM-08 also runs against the table installed by native chat before Gen2.
+async function learningFixture(t, native = false) {
+  const db = sqliteD1();
+  t.after(() => db.close());
+  if (native) await db.prepare(`CREATE TABLE memories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL DEFAULT 'fact', content TEXT NOT NULL,
+    importance REAL NOT NULL DEFAULT 0.8, confidence REAL NOT NULL DEFAULT 1,
+    source TEXT NOT NULL DEFAULT 'explicit_user', provenance TEXT NOT NULL DEFAULT 'native-chat',
+    valid_until INTEGER, metadata TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL, revoked_at INTEGER
+  )`).run();
+  await prepareGen2(db);
+  await db.prepare(`INSERT INTO memory_candidates
+    (id, conversation_id, message_id, content, confidence, source, status, created_at)
+    VALUES ('a','one','m1','Étage bleu',0.6,'archive','PENDING',10),
+           ('b','two','m2','ÉTAGE   BLEU',0.8,'archive','PENDING',20),
+           ('c','four','m3','Fait refusé',0.9,'archive','REJECTED',30)`).run();
+  return db;
+}
+
+for (const native of [false, true]) {
+  const label = native ? 'native chat' : 'Gen2';
+  test('MEL-MEM-08 ' + label + ' concurrent confirmations share one durable memory and one creator', async t => {
+    const db = await learningFixture(t, native);
+    const request = { candidateIds: ['a', 'b'] };
+    const replies = await Promise.all(Array.from({length: 16}, () => createMemoryService(db).confirm(request)));
+    const facts = (await db.prepare('SELECT id,provenance FROM memories').all()).results;
+    assert.equal(facts.length, 1);
+    assert.equal(replies.filter(r => r.created).length, 1);
+    assert.ok(replies.every(r => r.memory_id === facts[0].id));
+    assert.deepEqual(JSON.parse(facts[0].provenance).evidence.map(e => e.message_id), ['m1','m2']);
+    assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM memory_candidates WHERE status='CONFIRMED'").first('n'), 2);
+    await db.prepare(native ? 'UPDATE memories SET revoked_at=1' : 'UPDATE memories SET valid_until=1').run();
+    await assert.rejects(createMemoryService(db).confirm(request), {code:'MEMORY_CONFIRM_INACTIVE'});
+    assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM memories').first('n'), 1);
+  });
+
+  test('MEL-MEM-08 ' + label + ' consolidation and confirmation find a late canonical fact and skip inactive ones', async t => {
+    const db = await learningFixture(t, native);
+    await db.prepare("INSERT INTO memories(created_at,kind,content) VALUES (1,'fact','Étage bleu'), (2,'fact','Étage bleu')").run();
+    await db.prepare(native ? 'UPDATE memories SET revoked_at=2 WHERE id=1' : 'UPDATE memories SET valid_from=? WHERE id=1')
+      .bind(...(native ? [] : [Date.now() + 60000])).run();
+    await db.prepare('UPDATE memories SET valid_until=2 WHERE id=2').run();
+    const service = createMemoryService(db);
+    assert.equal((await service.consolidate()).proposals[0].action, 'PROPOSE_MEMORY');
+    await db.prepare(`WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<2100)
+      INSERT INTO memories(created_at,kind,content) SELECT i+2,'fact','Autre '||i FROM seq`).run();
+    await db.prepare("INSERT INTO memories(created_at,kind,content) VALUES (3000,'fact','  étage   BLEU  ')").run();
+    const expected = await db.prepare('SELECT MAX(id) AS id FROM memories').first('id');
+    assert.equal((await service.consolidate({limit:1})).proposals[0].existing_memory_id, expected);
+    const result = await service.confirm({candidateIds:['a','b']});
+    assert.equal(result.memory_id, expected);
+    assert.equal(result.created, false);
+    assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM memories').first('n'), 2103);
+  });
+}
+
+test('MEL-MEM-08 rejected and concurrently withdrawn candidates cannot be promoted', async t => {
+  const db = await learningFixture(t);
+  await assert.rejects(createMemoryService(db).confirm({candidateIds:['c']}), {code:'MEMORY_CANDIDATE_NOT_CONFIRMABLE'});
+  const concurrent = { ...db, async batch(statements) {
+    await db.prepare("UPDATE memory_candidates SET status='REJECTED' WHERE id='b'").run();
+    return db.batch(statements);
+  }};
+  await assert.rejects(createMemoryService(concurrent).confirm({candidateIds:['a','b']}), {code:'MEMORY_CONFIRM_CHANGED'});
+  assert.deepEqual((await db.prepare('SELECT status FROM memory_candidates ORDER BY id').all()).results.map(r => r.status),
+    ['PENDING','REJECTED','REJECTED']);
+  assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM memories').first('n'), 0);
+});
+
+test('MEL-MEM-08 confirmation is atomic on failure and reconciles a lost receipt on explicit replay', async t => {
+  const db = await learningFixture(t);
+  const request = {candidateIds:['a','b']};
+  await db.prepare(`CREATE TRIGGER pause_confirm BEFORE UPDATE ON memory_candidates
+    WHEN OLD.id='b' BEGIN SELECT RAISE(ABORT,'INTERRUPTED'); END`).run();
+  await assert.rejects(createMemoryService(db).confirm(request), /INTERRUPTED/);
+  assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM memories').first('n'), 0);
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM memory_candidates WHERE status='PENDING'").first('n'), 2);
+  await db.prepare('DROP TRIGGER pause_confirm').run();
+  let batches = 0;
+  const lost = { ...db, async batch(statements) {
+    batches++;
+    await db.batch(statements);
+    throw Error('ACK_LOST');
+  }};
+  await assert.rejects(createMemoryService(lost).confirm(request), /ACK_LOST/);
+  assert.equal(batches, 1);
+  const replay = await createMemoryService(db).confirm(request);
+  assert.equal(replay.action, 'REUSED_EXISTING');
+  assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM memories').first('n'), 1);
+});
+
+test('MEL-MEM-08 a silent refusal inside D1 rolls back the whole group', async t => {
+  const db = await learningFixture(t);
+  await db.prepare(`CREATE TRIGGER skip_one BEFORE UPDATE ON memory_candidates
+    WHEN OLD.id='b' BEGIN SELECT RAISE(IGNORE); END`).run();
+  await assert.rejects(createMemoryService(db).confirm({candidateIds:['a','b']}), {code:'MEMORY_CONFIRM_CHANGED'});
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM memory_candidates WHERE status='PENDING'").first('n'), 2);
+  assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM memories').first('n'), 0);
+});
+
+test('MEL-MEM-08 a second observation keeps both sources and does not boost confidence on replay', async t => {
+  const db = await learningFixture(t);
+  const service = createMemoryService(db);
+  const first = await service.confirm({candidateIds:['b']});
+  await db.prepare("INSERT INTO memories(created_at,kind,content) VALUES(1,'fact','Étage vert')").run();
+  const conflict = await db.prepare("SELECT id FROM memories WHERE content='Étage vert'").first('id');
+  const request = {candidateIds:['a'], contradictionIds:[String(conflict)]};
+  const second = await service.confirm(request);
+  assert.equal(second.created, false);
+  assert.equal(second.memory_id, first.memory_id);
+  const before = await service.getProvenance({id:first.memory_id});
+  const evidence = JSON.parse(before.provenance).evidence;
+  assert.deepEqual(evidence.map(e => e.message_id).sort(), ['m1','m2']);
+  assert.deepEqual(JSON.parse(before.metadata).contradictions.map(c => c.id), [conflict]);
+  assert.equal(before.confidence, 0.8);
+  await service.confirm(request);
+  assert.deepEqual(await service.getProvenance({id:first.memory_id}), before);
+});
+
+for (const native of [false,true]) {
+  test('MEL-MEM-08 concurrent independent sources either persist or remain pending for explicit review '+native,async t=>{
+    const db=await learningFixture(t,native);
+    const service=createMemoryService(db);
+    const receipts=await Promise.allSettled(['a','b'].map(id=>service.confirm({candidateIds:[id]})));
+    assert.ok(receipts.some(r=>r.status==='fulfilled'));
+    for (const [i,r] of receipts.entries()) {
+      if(r.status==='rejected'){
+        assert.equal(r.reason.code,'MEMORY_CONFIRM_CHANGED');
+        const id=['a','b'][i];
+        assert.equal((await db.prepare('SELECT status FROM memory_candidates WHERE id=?').bind(id).first()).status,'PENDING');
+        await service.confirm({candidateIds:[id]});
+      }
+    }
+    const records=(await db.prepare('SELECT * FROM memories').all()).results;
+    assert.equal(records.length,1);
+    const proof=JSON.parse(records[0].provenance);
+    assert.deepEqual(proof.evidence.map(item=>item.candidate_id).sort(),['a','b']);
+    assert.equal(proof.observations,2);assert.equal(records[0].confidence,0.8);
+    assert.equal(JSON.parse(records[0].metadata).recency.last_observed_at,20);
+  });
+}
+test('MEL-MEM-08 owner facts retain the original text, proof and confidence',async t=>{
+  const db=await learningFixture(t,true);
+  await db.prepare("INSERT INTO memories(created_at,kind,content,confidence) VALUES(1,'fact','ÉTAGE bleu',0.7)").run();
+  const before=await db.prepare('SELECT * FROM memories').first();
+  const result=await createMemoryService(db).confirm({candidateIds:['a','b']});
+  assert.equal(result.created,false);
+  assert.deepEqual(await db.prepare('SELECT * FROM memories').first(),before);
+});
+test('MEL-MEM-08 an owner edit between read and confirmation wins without an unrecorded confirmation',async t=>{
+  const db=await learningFixture(t);
+  const first=await createMemoryService(db).confirm({candidateIds:['a']});
+  const raced={...db,async batch(statements){
+    await db.prepare("UPDATE memories SET metadata=?,source='explicit_user' WHERE id=?").bind('{"owner":true}',first.memory_id).run();
+    return db.batch(statements);
+  }};
+  await assert.rejects(createMemoryService(raced).confirm({candidateIds:['b']}),{code:'MEMORY_CONFIRM_CHANGED'});
+  assert.equal((await db.prepare("SELECT status FROM memory_candidates WHERE id='b'").first()).status,'PENDING');
+  assert.equal((await db.prepare("SELECT source FROM memories").first()).source,'explicit_user');
+});
+
+test('MEL-MEM-08 limits apply to unique observations and never commit a truncated group', async t => {
+  const db = await learningFixture(t);
+  const service = createMemoryService(db);
+  const ids = Array.from({length:33}, (_,i) => 'obs-'+i);
+  await db.batch(ids.map((id,i) => db.prepare(`INSERT INTO memory_candidates
+    (id,conversation_id,message_id,content,confidence,source,status,created_at)
+    VALUES (?,'conversation',?,'Ciel clair',0.7,'archive','PENDING',?)`).bind(id,id,i+100)));
+  await assert.rejects(service.confirm({candidateIds:ids}), {code:'MEMORY_CONFIRM_GROUP_LIMIT'});
+  await assert.rejects(service.confirm({candidateIds:['a'],contradictionIds:ids}), {code:'MEMORY_CONFIRM_GROUP_LIMIT'});
+  assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM memories').first('n'), 0);
+  const first = await service.confirm({candidateIds:[...ids.slice(0,32),ids[0]]});
+  const snapshot = await service.getProvenance({id:first.memory_id});
+  assert.equal(JSON.parse(snapshot.provenance).evidence.length,32);
+  await assert.rejects(service.confirm({candidateIds:ids.slice(-1)}), {code:'MEMORY_PROVENANCE_LIMIT'});
+  assert.deepEqual(await service.getProvenance({id:first.memory_id}),snapshot);
+  assert.equal(await db.prepare('SELECT status FROM memory_candidates WHERE id=?').bind(ids[32]).first('status'),'PENDING');
+});
+
+test('MEL-MEM-08 corrupt provenance and changed source block an untraceable append', async t => {
+  const db = await learningFixture(t);
+  const service = createMemoryService(db);
+  const first = await service.confirm({candidateIds:['a']});
+  await db.prepare("UPDATE memory_candidates SET message_id='changed' WHERE id='a'").run();
+  await assert.rejects(service.confirm({candidateIds:['a','b']}), {code:'MEMORY_CONFIRM_CHANGED'});
+  await db.prepare("UPDATE memories SET provenance='unreadable' WHERE id=?").bind(first.memory_id).run();
+  await assert.rejects(service.confirm({candidateIds:['b']}), {code:'MEMORY_PROVENANCE_INVALID'});
+  assert.equal(await db.prepare("SELECT status FROM memory_candidates WHERE id='b'").first('status'),'PENDING');
+  assert.equal((await service.getProvenance({id:first.memory_id})).provenance,'unreadable');
+});
