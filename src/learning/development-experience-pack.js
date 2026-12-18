@@ -68,6 +68,29 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1797530789132
   },
   {
+    "source": "codex",
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797571667341,
+    "tests": [
+      "tests/response-quality.test.mjs",
+      "tests/chat-stream.test.mjs"
+    ],
+    "tags": [
+      "chat",
+      "stream",
+      "format",
+      "verification"
+    ],
+    "id": "codex-chat-verify-integer-output-20261218",
+    "domain": "chat",
+    "task": "Respecter un format numérique strict du chat en flux et en réponse unique.",
+    "input": "La question courante demande uniquement un nombre pour une opération entière. Le modèle peut détailler le calcul ou se tromper sur le résultat.",
+    "before": "Couper les chiffres en tête de ligne comme des puces ou publier les premiers fragments avant de pouvoir vérifier le calcul.",
+    "after": "Préserver les signes et opérandes. Pour une seule opération entière reconnue et un format explicite, contrôler la réponse numérique complète par calcul exact après les garde-fous. Afficher et archiver la même valeur. Conserver les refus, les unités, les réponses tronquées et les autres demandes.",
+    "rationale": "Le premier fragment visible ne peut plus être corrigé de façon fiable après coup. Un format demandé ne dispense jamais de vérifier le sens de la réponse et son état de fin."
+  },
+  {
     "id": "codex-stream-first-answer-idle-20261217",
     "source": "codex",
     "domain": "chat",
