@@ -1,3 +1,5 @@
+import { benchmarkOverall, decideAdapterPromotion, isBenchmarkScore } from './correction-corpus.js';
+
 const SAFE_ID = /^[A-Za-z0-9@._:/+\-]{1,240}$/;
 const SHA256_DIGEST = /^sha256:[a-f0-9]{64}$/i;
 const ALLOWED_QUANT = new Set(['none','8bit','4bit']);
@@ -67,7 +69,12 @@ function sha256Digest(value){
   return `sha256:${[h0,h1,h2,h3,h4,h5,h6,h7].map(word=>word.toString(16).padStart(8,'0')).join('')}`;
 }
 function benchmarkField(evidence,key){return String(evidence?.[key]??evidence?.provenance?.[key]??evidence?.metadata?.[key]??'').trim();}
-function benchmarkOverall(evidence){return Number(evidence?.overall??evidence?.score);}
+function gainThreshold(value) {
+  if (!isBenchmarkScore(value)) {
+    throw Object.assign(new Error('LORA_INVALID_GAIN_THRESHOLD'), { code: 'LORA_INVALID_GAIN_THRESHOLD' });
+  }
+  return value;
+}
 export function isSupportedCloudflareLoraRuntimeModel(model){return CLOUDFLARE_LORA_RUNTIME_MODELS.includes(String(model||'').trim());}
 export function isSupportedCloudflareLoraPair(baseModel,runtimeModel){return CLOUDFLARE_LORA_MODEL_PAIRS[String(baseModel||'').trim()]===String(runtimeModel||'').trim();}
 
@@ -113,7 +120,7 @@ export function createLoraTrainingPlan({id=`mel-lora-${Date.now()}`,base_model=D
     seed:normalizedSeed,
   });
   const trainingManifestDigest=sha256Digest(stableJson(trainingManifest));
-  return {id:safeId(id,'ID'),base_model:normalizedBaseModel,runtime_model:normalizedRuntimeModel,runtime:normalizedRuntime,dataset_digest:normalizedDatasetDigest,training_manifest_digest:trainingManifestDigest,training_manifest:trainingManifest,examples:count,rank:normalizedRank,alpha:normalizedAlpha,dropout:normalizedDropout,learning_rate:normalizedLearningRate,epochs:normalizedEpochs,max_steps:normalizedMaxSteps,max_length:normalizedMaxLength,gradient_accumulation_steps:normalizedGradientAccumulationSteps,quantization:normalizedQuantization,target_modules:normalizedTargetModules,seed:normalizedSeed,min_measured_gain:Math.max(0,Math.min(1,finiteNumber(min_measured_gain,.02))),status:normalizedStatus,readiness:{ready_for_training:ready,enough_examples:count>=MIN_LORA_VALIDATED_EXAMPLES,min_examples:MIN_LORA_VALIDATED_EXAMPLES,base_weights_frozen:true,trainable_parameters:'LORA_ADAPTER_ONLY',benchmark_required_before_activation:true,measured_gain_required:true,runtime_model_supported:runtimeModelSupported,cloudflare_inference_compatible:cloudflareCompatible,cloudflare_requirements:{quantization:'none',max_rank:32,max_adapter_bytes:MAX_CLOUDFLARE_ADAPTER_BYTES,expected_files:['adapter_config.json','adapter_model.safetensors'],supported_runtime_models:[...CLOUDFLARE_LORA_RUNTIME_MODELS]}}};
+  return {id:safeId(id,'ID'),base_model:normalizedBaseModel,runtime_model:normalizedRuntimeModel,runtime:normalizedRuntime,dataset_digest:normalizedDatasetDigest,training_manifest_digest:trainingManifestDigest,training_manifest:trainingManifest,examples:count,rank:normalizedRank,alpha:normalizedAlpha,dropout:normalizedDropout,learning_rate:normalizedLearningRate,epochs:normalizedEpochs,max_steps:normalizedMaxSteps,max_length:normalizedMaxLength,gradient_accumulation_steps:normalizedGradientAccumulationSteps,quantization:normalizedQuantization,target_modules:normalizedTargetModules,seed:normalizedSeed,min_measured_gain:gainThreshold(min_measured_gain),status:normalizedStatus,readiness:{ready_for_training:ready,enough_examples:count>=MIN_LORA_VALIDATED_EXAMPLES,min_examples:MIN_LORA_VALIDATED_EXAMPLES,base_weights_frozen:true,trainable_parameters:'LORA_ADAPTER_ONLY',benchmark_required_before_activation:true,measured_gain_required:true,runtime_model_supported:runtimeModelSupported,cloudflare_inference_compatible:cloudflareCompatible,cloudflare_requirements:{quantization:'none',max_rank:32,max_adapter_bytes:MAX_CLOUDFLARE_ADAPTER_BYTES,expected_files:['adapter_config.json','adapter_model.safetensors'],supported_runtime_models:[...CLOUDFLARE_LORA_RUNTIME_MODELS]}}};
 }
 
 export function assertAdapterArtifact(artifact={}){
@@ -168,7 +175,7 @@ export function assertAdapterActivationEvidence({plan,artifact,approval,baseline
   const checkedApproval=assertAdapterApprovalForArtifact({plan,artifact,approval});
   const checked=assertAdapterArtifactForPlan({plan,artifact});
   const baseOverall=benchmarkOverall(baseline),candidateOverall=benchmarkOverall(candidate); if(!Number.isFinite(baseOverall)||!Number.isFinite(candidateOverall))throw Object.assign(new Error('LORA_BENCHMARK_REQUIRED'),{code:'LORA_BENCHMARK_REQUIRED'});
-  if(baseOverall<0||candidateOverall<=0||baseline?.passed===false||candidate?.passed===false)throw Object.assign(new Error('LORA_BENCHMARK_FAILED'),{code:'LORA_BENCHMARK_FAILED'});
+  if(candidateOverall===0||[baseline,candidate].some(row=>Object.hasOwn(row,'passed')&&row.passed!==true))throw Object.assign(new Error('LORA_BENCHMARK_FAILED'),{code:'LORA_BENCHMARK_FAILED'});
   const baseSuite=String(baseline?.suite_digest||baseline?.metadata?.suite_digest||'').trim(),candidateSuite=String(candidate?.suite_digest||candidate?.metadata?.suite_digest||'').trim(); if(!baseSuite||!candidateSuite||baseSuite!==candidateSuite)throw Object.assign(new Error('LORA_BENCHMARK_SUITE_MISMATCH'),{code:'LORA_BENCHMARK_SUITE_MISMATCH'});
   const candidateArtifactDigest=benchmarkField(candidate,'artifact_digest').toLowerCase();
   const candidateManifestDigest=benchmarkField(candidate,'training_manifest_digest').toLowerCase();
@@ -179,8 +186,16 @@ export function assertAdapterActivationEvidence({plan,artifact,approval,baseline
   if(candidateManifestDigest!==planManifestDigest)throw Object.assign(new Error('LORA_BENCHMARK_MANIFEST_MISMATCH'),{code:'LORA_BENCHMARK_MANIFEST_MISMATCH'});
   if(candidateDatasetDigest!==plan.dataset_digest)throw Object.assign(new Error('LORA_BENCHMARK_DATASET_MISMATCH'),{code:'LORA_BENCHMARK_DATASET_MISMATCH'});
   if(candidateApprovalId!==checkedApproval.approval_id)throw Object.assign(new Error('LORA_BENCHMARK_APPROVAL_MISMATCH'),{code:'LORA_BENCHMARK_APPROVAL_MISMATCH'});
-  const gain=candidateOverall-baseOverall,minimumGain=Number.isFinite(Number(plan.min_measured_gain))?Number(plan.min_measured_gain):.02; if(gain<minimumGain)throw Object.assign(new Error('LORA_MEASURED_GAIN_INSUFFICIENT'),{code:'LORA_MEASURED_GAIN_INSUFFICIENT',gain,minimumGain});
-  return {artifact:checked,approval:checkedApproval,measured_gain:gain,minimum_gain:minimumGain,suite_digest:baseSuite,dataset_digest:plan.dataset_digest,training_manifest_digest:planManifestDigest,benchmark_artifact_digest:candidateArtifactDigest,benchmark_approval_id:candidateApprovalId};
+  const minimumGain = gainThreshold(Object.hasOwn(plan, 'min_measured_gain') ? plan.min_measured_gain : 0.02);
+  const decision = decideAdapterPromotion({ baseline, candidate, minOverallGain: minimumGain });
+  const gain = decision.overall_gain;
+  if (!decision.promote) {
+    if (decision.reason === 'INSUFFICIENT_GAIN') {
+      throw Object.assign(new Error('LORA_MEASURED_GAIN_INSUFFICIENT'), { code: 'LORA_MEASURED_GAIN_INSUFFICIENT', gain, minimumGain });
+    }
+    throw Object.assign(new Error('LORA_ACTIVATION_DENIED:' + decision.reason), { code: 'LORA_ACTIVATION_DENIED', decision });
+  }
+  return {artifact:checked,approval:checkedApproval,decision,measured_gain:gain,minimum_gain:minimumGain,suite_digest:baseSuite,dataset_digest:plan.dataset_digest,training_manifest_digest:planManifestDigest,benchmark_artifact_digest:candidateArtifactDigest,benchmark_approval_id:candidateApprovalId};
 }
 
 export const loraPolicy=Object.freeze({minimum_validated_examples:MIN_LORA_VALIDATED_EXAMPLES,base_weights_frozen:true,preferred_quantization:'none',preferred_rank:8,maximum_cloudflare_rank:32,maximum_cloudflare_adapter_bytes:MAX_CLOUDFLARE_ADAPTER_BYTES,preferred_target_modules:['q_proj','v_proj'],activation_requires_benchmark:true,activation_requires_measured_gain:true,activation_requires_no_major_regression:true,activation_requires_exact_base_model_match:true,activation_requires_runtime_model_match:true,activation_requires_exact_dataset_match:true,activation_requires_exact_training_manifest_match:true,activation_requires_exact_benchmark_artifact_match:true,activation_requires_explicit_artifact_approval:true,activation_requires_cloudflare_finetune_id:true,artifact_sha256_required:true});

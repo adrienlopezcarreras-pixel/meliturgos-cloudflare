@@ -1,3 +1,6 @@
+import { scoreBenchmarkResults } from '../evaluation/benchmarks.js';
+import { aggregateBenchmarkScore } from './benchmark-suite.js';
+
 const MAX_TEXT = 20_000;
 const SECRETISH = /(bearer\s+[a-z0-9._~+/=-]{8,}|\bsk-[a-z0-9_-]{8,}|\bgh[pousr]_[a-z0-9]{12,}|(?:api[_ -]?key|token|password|secret|cookie|otp)\s*[:=]\s*[^\s,;]{6,})/i;
 
@@ -174,31 +177,120 @@ export function summarizeLearning(records = [], benchmarkRuns = []) {
   };
 }
 
+export const isBenchmarkScore = value => Number.isFinite(value) && value >= 0 && value <= 1;
+const record = value => value !== null && typeof value === 'object' &&
+  [Object.prototype, null].includes(Object.getPrototypeOf(value));
+const positiveCount = value => Number.isSafeInteger(value) && value > 0;
+
+export function benchmarkOverall(row) {
+  if (!record(row)) return null;
+  const value = Object.hasOwn(row, 'overall') ? row.overall : row.score;
+  if (!isBenchmarkScore(value) || (Object.hasOwn(row, 'score') && row.score !== value)) return null;
+  return value;
+}
+
+function domainScores(row) {
+  const domains = Object.hasOwn(row, 'domains') ? row.domains : {};
+  if (!record(domains)) return null;
+  const result = new Map();
+  for (const [name, value] of Object.entries(domains)) {
+    const structured = record(value);
+    const score = structured ? value.score : value;
+    const count = structured && Object.hasOwn(value, 'cases') ? value.cases : null;
+    if (!name.trim() || !isBenchmarkScore(score)) return null;
+    if (structured && Object.hasOwn(value, 'cases') && !positiveCount(count)) return null;
+    result.set(name, { score, count });
+  }
+  return result;
+}
+
+// Legacy receipts may contain only an aggregate. If details are supplied,
+// check the actual cases on both sides, including their model measurements.
+function checkedCases(row, domains) {
+  if (!Object.hasOwn(row, 'cases')) return Object.hasOwn(row, 'chat_measurement') ? null : new Map();
+  if (!Array.isArray(row.cases) || !row.cases.length) return null;
+  if (Object.hasOwn(row, 'case_count') && row.cases.length !== row.case_count) return null;
+  const cases = new Map();
+  for (const item of row.cases) {
+    if (!record(item) || typeof item.id !== 'string' || !item.id.trim() || cases.has(item.id) ||
+        !domains.has(item.domain) || item.error || !isBenchmarkScore(item.score)) return null;
+    const weight = Object.hasOwn(item, 'weight') ? item.weight : 1;
+    if (!Number.isFinite(weight) || weight <= 0) return null;
+    cases.set(item.id, { domain: item.domain, weight, score: item.score });
+  }
+  const scored = scoreBenchmarkResults(row.cases);
+  if (scored.overall !== benchmarkOverall(row)) return null;
+  for (const [key, { score, count }] of domains) {
+    const actual = scored.domains[key];
+    if (actual?.score !== score || (count !== null && actual.cases !== count)) return null;
+  }
+  if (Object.hasOwn(row, 'chat_measurement')) {
+    const records = row.chat_measurement?.records;
+    if (!Array.isArray(records) || records.length !== cases.size) return null;
+    let summary;
+    try { summary = aggregateBenchmarkScore(records); } catch { return null; }
+    if (summary.scored_cases !== cases.size ||
+        Object.keys(summary).some(key => summary[key] !== row.chat_measurement.summary?.[key])) return null;
+    for (const measurement of records) {
+      const item = cases.get(measurement.case_id);
+      if (!item || item.score !== measurement.metrics.score || measurement.version !== row.version) return null;
+      item.input = measurement.input;
+    }
+  }
+  return cases;
+}
+
+// Compare the finite decimal values in the receipt. Binary subtraction can
+// reject 0.03 - 0.01 at a 0.02 minimum. An epsilon would admit smaller gains.
+function measuredChange(after, before, minimum) {
+  const parts = [after, before, minimum].map(value => {
+    const [mantissa, exponent = '0'] = String(value).split('e');
+    const [whole, fraction = ''] = mantissa.split('.');
+    return { units: BigInt(whole + fraction), scale: fraction.length - Number(exponent) };
+  });
+  const scale = Math.max(...parts.map(part => part.scale));
+  const [end, start, limit] = parts.map(part => part.units * 10n ** BigInt(scale - part.scale));
+  const delta = end - start;
+  return { value: Number(String(delta) + 'e-' + scale), below: delta < limit };
+}
+
 export function decideAdapterPromotion({
   baseline,
   candidate,
   minOverallGain = 0.02,
   maxDomainRegression = 0.03,
 } = {}) {
-  const baseOverall = Number(baseline?.overall);
-  const candOverall = Number(candidate?.overall);
-  if (!Number.isFinite(baseOverall) || !Number.isFinite(candOverall)) {
-    return { promote: false, reason: 'MISSING_BENCHMARK' };
+  const base = benchmarkOverall(baseline), next = benchmarkOverall(candidate);
+  if (base === null || next === null) return { promote: false, reason: 'MISSING_BENCHMARK' };
+  if (!isBenchmarkScore(minOverallGain) || !isBenchmarkScore(maxDomainRegression)) {
+    return { promote: false, reason: 'INVALID_THRESHOLD' };
   }
-  const overallGain = candOverall - baseOverall;
+  if (!next || [baseline, candidate].some(row => Object.hasOwn(row, 'passed') && row.passed !== true)) {
+    return { promote: false, reason: 'FAILED_BENCHMARK' };
+  }
+  const { value: overallGain, below } = measuredChange(next, base, minOverallGain);
+  if (next <= base || below) {
+    return { promote: false, reason: 'INSUFFICIENT_GAIN', overall_gain: overallGain, regressions: [] };
+  }
+  const mismatch = { promote: false, reason: 'BENCHMARK_COVERAGE_MISMATCH' };
+  const before = domainScores(baseline), after = domainScores(candidate);
+  if (!before || !after || before.size !== after.size) return mismatch;
   const regressions = [];
-  const baseDomains = baseline?.domains || {};
-  const candDomains = candidate?.domains || {};
-  for (const [domain, baseScoreRaw] of Object.entries(baseDomains)) {
-    const baseScore = Number(baseScoreRaw?.score ?? baseScoreRaw);
-    const candidateScoreRaw = candDomains[domain];
-    const candScore = Number(candidateScoreRaw?.score ?? candidateScoreRaw);
-    if (!Number.isFinite(baseScore) || !Number.isFinite(candScore)) continue;
-    const delta = candScore - baseScore;
-    if (delta < -Math.abs(maxDomainRegression)) regressions.push({ domain, delta });
+  for (const [domain, { score, count }] of before) {
+    const measured = after.get(domain);
+    if (!measured || measured.count !== count) return mismatch;
+    const change = measuredChange(measured.score, score, -maxDomainRegression);
+    if (change.below) regressions.push({ domain, delta: change.value });
+  }
+  if (baseline.version !== candidate.version || baseline.case_count !== candidate.case_count ||
+      (Object.hasOwn(baseline, 'case_count') && !positiveCount(baseline.case_count))) return mismatch;
+  const original = checkedCases(baseline, before), proposed = checkedCases(candidate, after);
+  if (!original || !proposed || original.size !== proposed.size) return mismatch;
+  for (const [id, item] of original) {
+    const updated = proposed.get(id);
+    if (!updated || updated.domain !== item.domain || updated.weight !== item.weight || updated.input !== item.input) return mismatch;
   }
   if (regressions.length) return { promote: false, reason: 'DOMAIN_REGRESSION', overall_gain: overallGain, regressions };
-  if (overallGain < minOverallGain) return { promote: false, reason: 'INSUFFICIENT_GAIN', overall_gain: overallGain, regressions: [] };
   return { promote: true, reason: 'BENCHMARK_IMPROVED', overall_gain: overallGain, regressions: [] };
 }
 
