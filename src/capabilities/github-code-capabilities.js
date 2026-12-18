@@ -161,19 +161,6 @@ export function createGitHubCodeReader({ repository, branch = DEFAULT_BRANCH, to
     return selectedRead(path, content, String(body.sha || ''), range);
   }
 
-  // Existence checks for new code in MAX2 must not interpret a failed raw
-  // fallback or unreadable file as an absent path. Confirm the same immutable
-  // snapshot using the authenticated API before accepting a 404.
-  async function approvedPathExists(pathValue) {
-    const path = safePath(pathValue);
-    if (!pinned) throw Object.assign(new Error('CODE_APPROVED_SNAPSHOT_PIN_REQUIRED'), {code:'CODE_APPROVED_SNAPSHOT_PIN_REQUIRED'});
-    const response = await fetchImpl(`${api('contents/' + path.split('/').map(encodeURIComponent).join('/'))}?ref=${encodeURIComponent(pinned)}`, {headers:headers(token)});
-    if (response.ok) return true;
-    if (response.status !== 404) throw githubError(response, 'CODE_APPROVED_PATH_UNAVAILABLE');
-    await approvedSnapshot();
-    return false;
-  }
-
   async function tree() {
     try {
       const response = await fetchImpl(`${api(`git/trees/${encodeURIComponent(contentRef)}`)}?recursive=1`, { headers: headers(token) });
@@ -335,7 +322,7 @@ export function createGitHubCodeReader({ repository, branch = DEFAULT_BRANCH, to
     }
   }
   const paths = async () => (await tree()).files.map(x => x.path);
-  return { read, search, head, approvedSnapshot, approvedPathExists, health, paths, repository: repo, branch: ref, content_ref: contentRef, pinned_sha: pinned || null };
+  return { read, search, head, approvedSnapshot, health, paths, repository: repo, branch: ref, content_ref: contentRef, pinned_sha: pinned || null };
 }
 
 // MEL-CHAT-04: the chat capability cites the exact lines a full read covered
