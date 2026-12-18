@@ -227,3 +227,17 @@ test('MEL understands MAX2 status questions and never treats a negation as a com
   assert.equal(inferAutonomyControlIntent(q),null,q);
  assert.equal(inferAutonomyControlIntent('continue MAX2')?.id,'autonomy.tick');
 });
+
+test('MEL self-unblocking questions read the authenticated runtime, without starting a cycle', async () => {
+  for (const text of ['tu peux te débloquer','Peux-tu te débloquer seule ?', 'Pourquoi tu es bloquée ?', 'tu n’arrives pas à te débloquer', 'Débloque-toi']) {
+    assert.deepEqual(inferAutonomyControlIntent(text),{id:'autonomy.status',input:{}},text);
+    const req=new Request('https://mel/api/chat',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({text,intent_context:{surface:'mel-full',requested_mode:'code'}})});
+    const body=await (await injectEvolutionPreflightCapability(req)).json();
+    assert.deepEqual(body.capability,{id:'autonomy.status',input:{}},text);
+    assert.equal(body.intent_routing.mode,'deterministic');
+  }
+  for(const text of ['peux-tu débloquer mon téléphone ?', 'comment débloquer un fichier ?', 'débloque mon compte']) {
+    assert.equal(inferAutonomyControlIntent(text),null,text);
+  }
+  assert.equal(inferAutonomyControlIntent('débloque MAX2').id,'autonomy.tick');
+});

@@ -68,6 +68,9 @@ export function directMelSupervisionRead(text) {
   const clean = value.replace(/^(?:mel|dis[- ]moi|montre[- ]moi|donne[- ]moi)[ ,]+/,'')
     .replace(/^(?:pourquoi |est[- ]ce que |peux[- ]tu (?:verifier|controler) )/,'')
     .replace(/[\s?.!]+$/,'');
+  // A self-unblocking question is a request to inspect actual MAX2 state.
+  // Never treat it as permission to lift STOP, retry a command or publish.
+  if (/^(?:(?:tu (?:peux|pourrais|sais)|peux[- ]tu|pourrais[- ]tu|sais[- ]tu|comment (?:tu peux|peux[- ]tu)) te debloquer(?: (?:seule?|toi[- ]meme))?|(?:tu (?:es|restes)|es[- ]tu) (?:encore |toujours )?bloquee?|(?:pourquoi )?(?:tu n['’]arrives pas a te debloquer|tu ne te debloques pas)|debloque[- ]toi(?: (?:seule?|toi[- ]meme))?)$/.test(clean)) return true;
   if (/^(?:que surveilles[- ]tu (?:dans|sur) mel|(?:l['’])?(?:etat|statut|bilan|activite|supervision) (?:des (?:modules|outils|services) de |de )mel|quels (?:outils|modules|services) de mel (?:sont en (?:erreur|panne)|tournent|sont actifs))$/.test(clean)) return true;
   if (/^(?:ou en est|que fait|qu['’]est[- ]ce que fait|(?:l['’])?(?:statut|etat|avancement|progression|blocage|activite) (?:de|du)|verifie|controle) (?:le mode )?max2?$/.test(clean)) return true;
   if (/^(?:(?:ou en est|verifie|diagnostique|court[- ]circuite|contourne|debloque) (?:le )?council|(?:etat|statut|diagnostic|blocage) du council|(?:le )?council (?:est )?(?:bloque|indisponible)|quels (?:sont tes droits|droits as[- ]tu|acces as[- ]tu)(?: sur (?:mel|max2?))?|que peux[- ]tu faire (?:sur|avec) max2?)$/.test(clean))return true;
