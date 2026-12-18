@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   inferAutonomyControlIntent,
+  isMelOperationalIdentityQuestion,
   inferApprovedAutonomyExecutionIntent,
   inferCodeIntegrityIntent,
   inferOpenWorkIntent,
@@ -240,4 +241,14 @@ test('MEL self-unblocking questions read the authenticated runtime, without star
     assert.equal(inferAutonomyControlIntent(text),null,text);
   }
   assert.equal(inferAutonomyControlIntent('débloque MAX2').id,'autonomy.tick');
+});
+
+test('operational identity and self-correction questions trigger verified reads, never execution',async()=>{
+ for(const text of ['Qui es-tu ?', 'tu es juste un agent conversationnel ?', 'tu peux te corriger ?', 'Peux-tu t’auto-développer ?', 'Tu peux améliorer ton code ?', 'tu peux te débloquer']){
+  assert.equal(isMelOperationalIdentityQuestion(text),true,text);
+  const req=new Request('https://mel/api/chat',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({text})});
+  const body=await (await injectEvolutionPreflightCapability(req)).json();
+  assert.equal(body.capability?.id,'autonomy.status',text);
+ }
+ for(const text of ['corrige le code du projet','peux-tu corriger mon code ?','qui est Max ?','tu peux débloquer le téléphone ?'])assert.equal(isMelOperationalIdentityQuestion(text),false,text);
 });

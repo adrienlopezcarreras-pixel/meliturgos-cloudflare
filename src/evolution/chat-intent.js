@@ -61,9 +61,18 @@ export function asksNextMission(text,context){
 
 // Only direct observations short-circuit conversation. A compound explanation
 // or a development request keeps its ordinary answer path.
+export function isMelOperationalIdentityQuestion(text) {
+  const clean=normalizedControlText(text).replace(/^(?:mel|dis[- ]moi)[ ,]+/,'')
+   .replace(/^(?:est[- ]ce que |pourquoi )/,'').replace(/[?! .]+$/,'');
+  if(!clean||clean.length>140||/[;{}]/.test(clean))return false;
+  return /^(?:qui es[- ]tu|tu es qui|tu es quoi|qu['’]es[- ]tu|quelle est ton identite|comment te definis[- ]tu|tu te definis comment|(?:tu es|es[- ]tu) (?:seulement |juste |uniquement )?(?:(?:un |une )?agent conversationnel|(?:un |une )?agent multi[- ]operationnel))$/.test(clean)
+   || /^(?:(?:tu (?:peux|pourrais|sais)|peux[- ]tu|pourrais[- ]tu|sais[- ]tu|comment (?:tu peux|peux[- ]tu)) (?:te (?:debloquer|corriger|developper|ameliorer)|t['’]auto[- ]?(?:developper|corriger|ameliorer)|(?:gerer|corriger|ameliorer|developper) (?:ton|tes|du|le) code)(?: (?:seule?|toi[- ]meme))?|debloque[- ]toi(?: (?:seule?|toi[- ]meme))?)$/.test(clean);
+}
+
 export function directMelSupervisionRead(text) {
   const value = normalizedControlText(text);
   if (!value || value.length > 140 || /[;{}]|\b(?:puis|ensuite|et|ou alors)\b/.test(value)) return false;
+  if(isMelOperationalIdentityQuestion(text))return true;
   if (/^max2_(?:local|owner|one_click|repair|review|planning)_[a-z_]+[.?!]*$/.test(value)) return true;
   const clean = value.replace(/^(?:mel|dis[- ]moi|montre[- ]moi|donne[- ]moi)[ ,]+/,'')
     .replace(/^(?:pourquoi |est[- ]ce que |peux[- ]tu (?:verifier|controler) )/,'')

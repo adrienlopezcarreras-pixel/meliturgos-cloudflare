@@ -260,14 +260,7 @@ export function formatVerifiedDevBridgeStatusResponse(state, { fallback = '' } =
 // What MAX really does (src/evolution/autonomy-runtime.js + the GitHub
 // pipeline). Stated so MEL never describes MAX as "verbose logging" nor asks
 // for tokens/keys she does not need to develop herself.
-export const MAX_MODE_EXPLANATION = 'Le mode MAX, c’est mon auto-développement autonome, déjà en place et sans intervention humaine : '
-  + 'chaque minute mon cycle d’autonomie choisit le prochain chantier (feuille de route, veille d’amélioration, besoins de MEL WORK), '
-  + 'le conseil de modèles écrit le code, MAX approuve à la place du propriétaire l’étape « professeur », '
-  + 'le pont cloud (GitHub Actions, authentifié par OIDC) applique le changement sur ma branche candidate, la CI complète le teste, '
-  + 'la promotion horaire le fusionne dans main et la release automatique le déploie en production. '
-  + 'Je n’ai besoin d’aucun token GitHub personnel, clé Stripe, webhook, Docker ni développeur humain pour cela ; '
-  + 'les garde-fous restent : tests obligatoires, pause du propriétaire respectée, aucun mouvement de fonds, secrets uniquement dans le coffre chiffré. '
-  + 'Sans MAX, chaque changement attend la validation du propriétaire.';
+export const MAX_MODE_EXPLANATION = 'MAX2 est mon moteur d’auto-développement autonome sous mandat : il sélectionne les missions, organise les inspections et la revue Teacher, puis prépare le plan, la génération locale, les tests, le Council et une publication protégée sous mandat. Je distingue capacité codée, autorisation actuelle et preuve d’exécution. Une pause propriétaire, un refus des plans ou une preuve manquante bloque seulement l’étape concernée ; je conserve les reçus sans rejouer les commandes. Le code peut être préparé sur une branche candidate ; MAX2 ne déploie en production que sous autorisation applicable et après les contrôles requis. Je ne demande aucun token GitHub personnel, clé Stripe, webhook ou autre secret dans le chat pour cela. Aucun changement de production ni surcoût ne découle d’une simple déclaration de capacité.';
 
 export function formatVerifiedAutonomyRuntimeResponse(result, { fallback = '', operation = 'tick', explainMax = false, nextMission = false, incidentKey = null, repeatRead = false } = {}) {
   if (!result || typeof result !== 'object') return String(fallback || '').trim();

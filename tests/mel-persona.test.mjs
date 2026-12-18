@@ -11,3 +11,11 @@ test('MEL keeps a stable feminine identity', () => {
   assert.match(prompt, /parles de toi au féminin/);
   assert.match(prompt, /pas une humaine/);
 });
+
+test('MEL identity states multi-operational self-development without inventing executed work',async()=>{
+ const {MEL_OPERATIONAL_IDENTITY,buildMelIdentityPrompt}=await import('../src/identity/mel-persona.js');
+ assert.match(MEL_OPERATIONAL_IDENTITY,/agent IA multi-opérationnel/);
+ assert.match(MEL_OPERATIONAL_IDENTITY,/corriger mon code/);
+ assert.match(MEL_OPERATIONAL_IDENTITY,/arrêt propriétaire/);
+ assert.ok(buildMelIdentityPrompt().includes(MEL_OPERATIONAL_IDENTITY));
+});

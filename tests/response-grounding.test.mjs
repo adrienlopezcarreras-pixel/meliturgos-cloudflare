@@ -260,3 +260,10 @@ test('ordinary action prompts with system keywords preserve the model answer', (
   assert.match(formatVerifiedSelfStateResponse(state, 'Quel est le statut de ton code ?', { fallback: natural }), /Code :/);
   assert.match(formatVerifiedSelfStateResponse(state, 'Quelles sont tes tâches en cours ?', { fallback: natural }), /Travaux persistants/);
 });
+
+test('MAX2 explanation preserves authorization and evidence, never claims automatic execution',async()=>{
+ const {MAX_MODE_EXPLANATION}=await import('../src/api/response-grounding.js');
+ assert.match(MAX_MODE_EXPLANATION,/moteur d’auto-développement/);
+ assert.match(MAX_MODE_EXPLANATION,/preuve d’exécution/);
+ assert.doesNotMatch(MAX_MODE_EXPLANATION,/approuve à la place du propriétaire|sans intervention humaine/);
+});
