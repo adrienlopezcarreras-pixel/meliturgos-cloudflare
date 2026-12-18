@@ -67,6 +67,43 @@ function sameImplementation(before, after) {
   return true;
 }
 
+// Only follow statement edges in this function. A return inside a callback,
+// local class or nested declaration cannot satisfy the caller's contract.
+// This guards against losing *all* value returns, not partial path errors.
+function returnsValue(fn) {
+  if (fn.body.type !== 'BlockStatement') return true; // concise arrow
+  const stack = [fn.body];
+  while (stack.length) {
+    const node = stack.pop();
+    if (!node) continue;
+    switch (node.type) {
+      case 'ReturnStatement':
+        if (node.argument) return true;
+        break;
+      case 'BlockStatement':
+        for (const statement of node.body) stack.push(statement);
+        break;
+      case 'IfStatement':
+        stack.push(node.consequent, node.alternate);
+        break;
+      case 'SwitchStatement':
+        for (const branch of node.cases) for (const statement of branch.consequent) stack.push(statement);
+        break;
+      case 'TryStatement':
+        stack.push(node.block, node.handler?.body, node.finalizer);
+        break;
+      case 'LabeledStatement':
+      case 'ForStatement':
+      case 'ForInStatement':
+      case 'ForOfStatement':
+      case 'WhileStatement':
+      case 'DoWhileStatement':
+        stack.push(node.body);
+    }
+  }
+  return false;
+}
+
 // Record only statically declared exports. The local editor may change
 // bodies, rename parameters and append optional arguments. It cannot replace
 // a callable by a value or silently change its calling convention.
@@ -83,7 +120,7 @@ function localInterfaces(tree) {
     if (!node) return;
     if (['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(node.type)) {
       const params = node.params.map(p => p.type === 'AssignmentPattern' ? '?' : p.type === 'RestElement' ? '*' : '!').join('');
-      shapes.set(key, { member, params, kind: (node.async ? 'async' : 'sync') + (node.generator ? '*' : '') });
+      shapes.set(key, { member, params, returnsValue: returnsValue(node), kind: (node.async ? 'async' : 'sync') + (node.generator ? '*' : '') });
     } else if (node.type === 'ClassDeclaration' || node.type === 'ClassExpression') {
       shapes.set(key, { member: true, params: '', kind: 'class' });
       for (const item of node.body.body) {
@@ -109,7 +146,8 @@ function assertLocalImplementation(before, after) {
   const next = localInterfaces(after);
   for (const [key, prev] of localInterfaces(before)) {
     const current = next.get(key);
-    if (current?.kind !== prev.kind || !current.params.startsWith(prev.params) ||
+    if (current?.kind !== prev.kind || (prev.returnsValue && !current.returnsValue) ||
+        !current.params.startsWith(prev.params) ||
         current.params.slice(prev.params.length).includes('!')) {
       fail(prev.member ? 'MENTOR_CLASS_CONTRACT_REMOVED' : 'MENTOR_EXPORT_CONTRACT_REMOVED');
     }
