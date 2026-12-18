@@ -254,7 +254,7 @@ async function fixture(fn,{badPlan=null,planningFixture=false,stop=false,head=ca
       assert.equal(template.LIVE_CHECKS,'');
       assert.equal(Object.keys(template).length,9);
      }else assert.ok(payload.messages[1].content.includes('FICHIERS: '+ranges[0].path));
-     const text=JSON.stringify({DECISION:'IMPLEMENT',FICHIERS:badPlan==='PATH'||['MIGRATE','TAMPER','LEARN'].includes(badPlan)&&dispatches<=3||badPlan==='LEARN'&&[6,7].includes(dispatches)||badPlan==='FIRST'&&dispatches===2?ranges[1].path:ranges[0].path,CHANGEMENTS:'Detect stale receipts',
+     const text=JSON.stringify({DECISION:'IMPLEMENT',FICHIERS:badPlan==='PATH'||['MIGRATE','TAMPER','LEARN'].includes(badPlan)&&dispatches<=3||badPlan==='FIRST'&&dispatches===2?ranges[1].path:ranges[0].path,CHANGEMENTS:badPlan==='LEARN'&&[6,7].includes(dispatches)?'':'Detect stale receipts',
       REUTILISATION:'Reuse admission checks',TESTS:'Verify stale receipts',RISQUES:'Stale plan',
       ROLLBACK:'Revert change',CRITERES_DE_FIN:'Regression passes',LIVE_CHECKS:''});
      const result={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',
@@ -1407,11 +1407,13 @@ test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its 
   assert.equal((await read()).result_json.teacher_bridge.request.spec.local_incident_plan,'bounded-text-v1');
   assert.equal((await read()).result_json.teacher_bridge.request.spec.local_incident_lesson,'cause-change-regression-v1');
   assert.match(buildLocalTeacherMessages(await read())[0].content,/actionable answer or question/);
+  assert.deepEqual((await read()).result_json.teacher_bridge.request.spec.local_incident_questions,['PATH']);
+  assert.match(buildLocalTeacherMessages(await read())[0].content,/Which inspected source path must be copied exactly/);
   await expect('LOCAL_TEACHER_REVIEW_RECORDED');
   await expect('MAX2_DAG_PREPARED');
   await expect('MAX2_DAG_STEP_PERSISTED');
   if(badPlan==='LEARN'){
-   assert.equal((await cycle()).max2?.code,'MAX2_INCIDENT_PLAN_PATH');
+   assert.equal((await cycle()).max2?.code,'MAX2_INCIDENT_PLAN_CONTENT');
    const rejected=await read();
    assert.equal(rejected.result_json.max2_local_planning_archive.length,2);
    assert.equal(rejected.result_json.implementation_proposal??null,null);
@@ -1424,6 +1426,7 @@ test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its 
    assert.deepEqual(learned.result_json.max2_local_planning_archive[2].localJournal,rejected.result_json.max2_local_journal);
    assert.equal(f.dispatches(),7);
    await expect('TEACHER_REQUEST_QUEUED');
+   assert.deepEqual((await read()).result_json.teacher_bridge.request.spec.local_incident_questions,['CONTENT']);
    await expect('LOCAL_TEACHER_REVIEW_RECORDED');
    await expect('MAX2_DAG_PREPARED');
    await expect('MAX2_DAG_STEP_PERSISTED');
