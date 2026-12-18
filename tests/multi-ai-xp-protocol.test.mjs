@@ -185,6 +185,7 @@ test('public FIDES meter and answer-ceiling lessons are validated for MEL', asyn
 for(const id of ['codex-max2-preserve-tests-during-planning-20261218',
   'codex-max2-reinspect-in-held-second-pass-20261218',
   'codex-max2-bound-instrumentation-plan-20261218',
+  'codex-work-probe-before-insert-20261218',
   'codex-core-verify-incident-before-claim-20261218',
   'codex-max2-recover-before-submission-20261218'])test('MAX2 keeps one validated learning record for '+id,async()=>{
   const records=DEVELOPMENT_EXPERIENCE_PACK.filter(item=>item.id===id);

@@ -1,3 +1,4 @@
+import { readWorkBeforeCreate, createChatWorkOnce } from './work-creation-probe.js';
 // General MEL user work: turn a substantial owner instruction into a durable
 // multi-step, read-only production DAG. It cannot claim to mutate a PC, repo,
 // third-party service or funds; external actions retain their own approval path.
@@ -167,21 +168,11 @@ export async function launchSubstantialMelTask({ bus, text, conversationId, cont
   const id = await stableGoalId(conversationId, text);
   let created = false;
   try {
-    let existing;
-    let genuinelyMissing = false;
-    try {
-      existing = await bus.execute('work.status', { id }, context);
-    } catch (error) {
-      // A transient D1/network/permission failure must not masquerade as an
-      // absent work DAG: work.create uses a persisted store and retrying it
-      // could overwrite a partially completed job.
-      const code = String(error?.code || error?.message || '');
-      if (code !== 'WORK_DAG_NOT_FOUND') throw error;
-      genuinelyMissing = true;
-    }
-    if (!genuinelyMissing && (!existing || typeof existing !== 'object')) {
-      throw Object.assign(new Error('WORK_DAG_STATUS_INVALID'), { code: 'WORK_DAG_STATUS_INVALID' });
-    }
+    const goal = ('MEL: travail utilisateur persistant (cycle de production). ' + text).slice(0, 3900);
+    const existing = await readWorkBeforeCreate(bus, id, context, {
+      id, job_id:id, goal, conversation_id:String(conversationId || '').trim().slice(0, 200) || null,
+    });
+    const genuinelyMissing = existing === null;
     if (genuinelyMissing && requiresOperationalMelWork(text)
         && explicitlyRequestsMissingToolDevelopment(text)) {
       if (text.length > 4000) throw Object.assign(new Error('MEL_OPERATIONAL_GOAL_TOO_LONG'), { code:'MEL_OPERATIONAL_GOAL_TOO_LONG' });
@@ -207,14 +198,13 @@ export async function launchSubstantialMelTask({ bus, text, conversationId, cont
     }
     if (genuinelyMissing) {
       try {
-        await bus.execute('work.create', {
+        created = await createChatWorkOnce(bus, {
           id, jobId: id, conversationId,
-          goal: ('MEL: travail utilisateur persistant (cycle de production). ' + text).slice(0, 3900),
+          goal,
           nodes: requiresOperationalMelWork(text)
             ? await operationalWorkNodes(bus, text, id, context)
             : buildSubstantialMelNodes(text),
         }, context);
-        created = true;
       } catch (error) {
         if (String(error?.code || '') !== 'WORK_DAG_ALREADY_EXISTS') throw error;
         // Another request won the atomic insert. Reuse its verified state;

@@ -365,3 +365,30 @@ test('GEN2-39 Council failure marks run failed before Work is created', async()=
   assert.equal(replay.executed,false);
   assert.equal(replay.terminal,true);
 });
+
+test('a recovered claim never creates Work on an ambiguous or denied lookup', async()=>{
+  for (const failure of ['empty','denied','wrong-id']) {
+    let now=1_000;
+    const calls=[];
+    const runner=new GuardedAgentWorkRunner({
+      guard:guardFor(agent()),
+      bus:{execute:async(id,input)=>{
+        calls.push(id);
+        if(id==='work.create')return {id:input.id,status:'RUNNING'};
+        if(id==='work.status'){
+          if(failure==='empty')return null;
+          if(failure==='wrong-id')return {id:'other',status:'WAITING'};
+          throw Object.assign(new Error('WORK_DAG_NOT_FOUND'),{code:'CAPABILITY_FORBIDDEN'});
+        }
+        throw Error('Unexpected command');
+      }},
+      resolveGrants:async()=>({capabilities:['memory.read'],tier:PERMISSION_TIERS.READ,approved:false}),
+      now:()=>++now,
+    });
+    const ctx={owner:agent().owner};
+    const run=()=>runner.execute(request({execute_now:false}),ctx);
+    await run();
+    await assert.rejects(run(),{code:failure==='denied'?'CAPABILITY_FORBIDDEN':'WORK_DAG_STATUS_INVALID'});
+    assert.deepEqual(calls,['work.create','work.status']);
+  }
+});

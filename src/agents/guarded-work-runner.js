@@ -1,3 +1,4 @@
+import { readWorkBeforeCreate } from '../work/work-creation-probe.js';
 import { DomainError, requireValue } from '../core/contracts.js';
 import { RUN_STATUSES } from '../automations/agent-automation-policy.js';
 
@@ -178,14 +179,9 @@ export class GuardedAgentWorkRunner {
         requireValue(councilResult && typeof councilResult === 'object', 'AGENT_COUNCIL_RESULT_INVALID', 502);
       }
 
-      let created = null;
-      if (authorized.deduplicated) {
-        try {
-          created = await this.bus.execute('work.status', { id: workId }, context);
-        } catch (error) {
-          if (error?.code !== 'WORK_DAG_NOT_FOUND' && error?.message !== 'WORK_DAG_NOT_FOUND') throw error;
-        }
-      }
+      let created = authorized.deduplicated
+        ? await readWorkBeforeCreate(this.bus, workId, context)
+        : null;
       if (!created) {
         created = await this.bus.execute('work.create', createInput, context);
       }
