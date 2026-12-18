@@ -32,6 +32,32 @@ test('V6 derives a new input from the reviewed expression without dictating the 
  }
 });
 
+test('a reviewed division with partial units needs a nonmultiple to exercise rounding up',()=>{
+ const row=['n','n / 7','21','3','Toute unité entamée compte.','1'];
+ for(const goal of [row[4],'Arrondir à l’entier supérieur.','Round up to the next whole unit.','Every partial unit counts.']){
+  for(const feedback of [undefined,'REGRESSION']){
+   const text=prompt([...row.slice(0,4),goal],{feedback});
+   assert.match(text,/Math\.ceil/);
+   assert.match(text,/valueOfCase\(1\)/);
+   assert.doesNotMatch(text,/Math\.floor|assert\.equal\(valueOfCase\(1\)/);
+   assert.deepEqual(JSON.parse(text.split('\n').at(-1)),{find:'return n / 7;',replace:'...',add:'...'});
+   assert.ok(Buffer.byteLength(text)<=1900);
+  }
+ }
+ for(const options of [{version:5},{plan:'TESTS: tester un multiple exact'},{different:'other'},
+   {extra:'assert.equal(valueOfCase(1),1);\n'}]){
+  assert.doesNotMatch(prompt(row,options),/Math\.ceil/);
+ }
+ for(const goal of ['Ne pas arrondir à l’entier supérieur.','Do not round up.','Conserver les fractions.',
+  'Compter les unités complètes. Toute unité entamée compte.','Round up or round down.','Arrondir au plus proche.']){
+  assert.doesNotMatch(prompt([...row.slice(0,4),goal]),/Math\.(ceil|floor)/,goal);
+ }
+ assert.doesNotMatch(prompt(['Math','Math / 7','21','3',row[4]]),/Math\.ceil/);
+ for(const [expr,input] of [['n / 0','0'],['n / 1','1'],['n / size','21'],['7 / n','21'],['n / 7','19']]){
+  assert.doesNotMatch(prompt(['n',expr,input,'3',row[4]]),/Math\.ceil/);
+ }
+});
+
 test('after a rejected numeric expectation use the requested nonnegative property on a new input',()=>{
  const retry=prompt(cases[0],{feedback:'REGRESSION'});
  assert.match(retry,/use assert\.ok to check that valueOfCase\(0,1\) is nonnegative/);

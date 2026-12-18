@@ -167,9 +167,20 @@ function operationCase(fn,expr,[a,b],integer,goal){
  }
  if(b)return null;
  if(integer(a)&&a.value>=0&&expr.type==='BinaryExpression'&&expr.operator==='/'&&direct(expr.left)&&
-    integer(expr.right)&&expr.right.value>1&&a.value%expr.right.value===0&&
-    /\b(?:compl[eè]tes?|whole|full units)\b/i.test(goal)&&!/\b(?:fraction|décim|ceil|arrondi)/i.test(goal))
-  return {args:'1',tip:'Count only complete units with Math.floor.'};
+    integer(expr.right)&&expr.right.value>1&&a.value%expr.right.value===0){
+  // Zero and exact multiples cannot distinguish either rounding direction
+  // from the original division. One is a nonmultiple of every such divisor.
+  if(fn.id.name==='Math'||left.name==='Math')return null;
+  const partial=/\b(?:toute?|chaque) [\p{L}-]{1,36} entamée? compte\b/iu.test(goal)||
+   /\b(?:round up|(?:each|every) partial unit counts|arrondir (?:à l['’]entier supérieur|vers le haut))\b/i.test(goal);
+  if(partial){
+   if(/\b(?:pas|jamais|sans|not|never|avoid|round down|floor|plus proche|compl[eè]tes?|full units|only whole|whole units only)\b/i.test(goal)||
+      /\b(?:fraction|décim|inférieur)/i.test(goal))return null;
+   return {args:'1',tip:'Count a partial unit with Math.ceil.'};
+  }
+  if(/\b(?:compl[eè]tes?|whole|full units)\b/i.test(goal)&&!/\b(?:fraction|décim|ceil|arrondi)/i.test(goal))
+   return {args:'1',tip:'Count only complete units with Math.floor.'};
+ }
  const cmp=expr.type==='ConditionalExpression'?expr.test:expr;
  if(cmp.type!=='BinaryExpression'||cmp.operator!=='>'||!integer(cmp.right))return null;
  if(integer(a)&&direct(cmp.left)){
