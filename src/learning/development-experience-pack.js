@@ -2226,6 +2226,28 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792838400000
   },
   {
+    "id": "codex-max2-reinspect-in-held-second-pass-20261218",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Reprendre une mission locale après une nouvelle autorisation et un changement de version.",
+    "input": "La mission a déjà repris au deuxième passage. Le reçu Teacher vise encore la version précédente.",
+    "before": "Remettre à nouveau la mission en file et attendre un troisième passage que le superviseur ne sélectionne jamais.",
+    "after": "Conserver la place déjà acquise au deuxième passage après vérification du mandat, du verrou et des reçus. Archiver la preuve précédente, demander une nouvelle inspection au cycle suivant et laisser intactes les missions passives.",
+    "rationale": "Une réinspection du travail en cours doit rester soumise au même contrôle de concurrence. Une autorisation passée ne peut valider une nouvelle version.",
+    "tests": [
+      "node --test tests/gen2/max2-local-teacher-review.test.mjs tests/max-passive-queue-single-flight.test.mjs tests/multi-ai-xp-protocol.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "teacher",
+      "local-only",
+      "recovery"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797586400296
+  },
+  {
     "id": "codex-max2-preserve-tests-during-planning-20261218",
     "source": "codex",
     "domain": "autonomous-development",

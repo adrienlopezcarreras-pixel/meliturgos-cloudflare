@@ -3,7 +3,7 @@
 import { isMax2LocalOutputComplete } from './max2-local-only-contract.js';
 import {readAutonomyControl} from './autonomy-control.js';
 import {readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
-import {inspectMax2PreTeacherAdmission,isMax2LocalTeacherRequest,isRetirableMax2LocalApproval,isRetirableMax2FailedPlanning,max2RetirementPurpose} from './max2-preteacher-admission.js';
+import {hasResumedMax2TeacherSlot,inspectMax2PreTeacherAdmission,isMax2LocalTeacherRequest,isRetirableMax2LocalApproval,isRetirableMax2FailedPlanning,max2RetirementPurpose} from './max2-preteacher-admission.js';
 import {readMax2LocalReadiness,MAX2_LOCAL_INFERENCE_TIMEOUT_MS} from './max2-local-only-policy.js';
 import {SINGLE_FLIGHT_AUTONOMY_JOB_SQL} from './provider-exhaustion-rotation.js';
 import {createGitHubCodeReader} from '../capabilities/github-code-capabilities.js';
@@ -374,6 +374,36 @@ async function inspectPlanningArchive({db,job,policy,old,now=Date.now()}){
  }catch{return null;}
 }
 
+// A second completed pair can exist after one deployment interrupted a
+// mission and a later release invalidated its new grant. Keep the first
+// checkpoint byte-for-byte. Never trust a stored status or hash by itself.
+async function verifyPriorPair({env,job,policy,old}){
+ const j=job.result_json,prior=j.max2_local_planning_archive??[];
+ if(!Array.isArray(prior)||prior.length>1)return false;
+ if(!prior.length)return true;
+ const a=prior[0],auth=a?.workDag?.max2_authority;
+ if(!hasResumedMax2TeacherSlot(job)||a?.schema!=='mel.max2.completed-planning-archive/v1'||
+    a.jobId!==job.id||!Number.isSafeInteger(a.sourceRevision)||a.sourceRevision<=0||a.sourceRevision>=job.updated_at||
+    !auth||auth.ownerControlVersion>=old.ownerControlVersion||auth.workerSha===old.workerSha||
+    auth.teacherRequestId===j.teacher_bridge.request.request_id)return false;
+ const entries=j.teacher_bridge_history?.filter(h=>h?.request?.request_id===auth.teacherRequestId);
+ if(entries?.length!==1||entries[0].status!=='STALE'||entries[0].stale_reason!=='PLANNING_PAIR_WORKER_AND_OWNER_ROTATED')return false;
+ const past={...job,updated_at:a.sourceRevision,result_json:{...j,teacher_bridge:{...entries[0],status:'ANSWERED'},
+  work_dag:a.workDag,max2_local_journal:a.localJournal,max2_local_planning_archive:[]}};
+ if(max2RetirementPurpose(past)!=='retire-completed-planning'||
+    !await verifyMax2LocalTeacherApprovalReceipt({env,job:past,intent:auth,policy}))return false;
+ for(const key of ['commandId','operationId','sessionId'])
+  if(j.max2_local_journal?.some(r=>a.localJournal.some(previous=>previous[key]===r[key])))return false;
+ return same(await inspectPlanningArchive({db:env.DB,job:past,policy,old:auth}),a);
+}
+
+// D1 assigns round 3 to a second requeue. That round is deliberately
+// unschedulable. Reinspect in the current active slot, with the existing
+// owner, lease, row and maintenance fences and no command in this tick.
+function reinspectionStatus(job){
+ return hasResumedMax2TeacherSlot(job)?'PLANNING':'QUEUED';
+}
+
 // Historical verification is used ONLY to archive an obsolete approval.
 // Never transfer a successful verdict to a new Worker or owner grant.
 export async function retireStaleMax2LocalTeacherApproval({env,job,repository,runtimeLeaseOwner,signal}={}){
@@ -394,6 +424,7 @@ export async function retireStaleMax2LocalTeacherApproval({env,job,repository,ru
   const reason=completed?'PLANNING_PAIR_WORKER_AND_OWNER_ROTATED':planning?'PLANNING_V'+(r.spec.local_planning_prompt_version??1)+'_PINNED_INCOMPLETE_OWNER_GRANT_ROTATED':'TEACHER_APPROVAL_OWNER_GRANT_ROTATED';
   const planningArchive=planning?await inspectPlanningArchive({db,job,policy,old}):null;
   if(planning&&!planningArchive)return null;
+  if(!await verifyPriorPair({env,job,policy,old}))return null;
   if(!await verifyMax2LocalTeacherApprovalReceipt({env,job,intent:{workerSha:old.workerSha,ownerControlVersion:old.ownerControlVersion},policy}))return null;
   const admission=await inspectMax2PreTeacherAdmission({env,repository,job,runtimeLeaseOwner,signal,purpose});
   const holder=await db.prepare(SINGLE_FLIGHT_AUTONOMY_JOB_SQL).first();
@@ -403,16 +434,18 @@ export async function retireStaleMax2LocalTeacherApproval({env,job,repository,ru
      !max2OneClickIntentMatches(fresh.max2_one_click_intent,fresh,readMax2OneClickPolicy(env))||signal?.aborted)return null;
   const at=new Date().toISOString();
   if(planningArchive&&!same(await inspectPlanningArchive({db,job,policy,old}),planningArchive))return null;
+  if(!await verifyPriorPair({env,job,policy,old})||signal?.aborted)return null;
+  const archives=planningArchive?[...(result.max2_local_planning_archive??[]),planningArchive]:result.max2_local_planning_archive;
   const archived={...b,status:'STALE',stale_at:at,stale_reason:reason,previous_last_teacher_review:result.last_teacher_review??null};
   const next={...result,teacher_bridge:null,last_teacher_review:null,teacher_bridge_history:[...history,archived],
-   ...(planningArchive?{work_dag:null,max2_local_journal:[],max2_local_planning_archive:[planningArchive]}:{})};
+   ...(planningArchive?{work_dag:null,max2_local_journal:[],max2_local_planning_archive:archives}:{})};
   const plan={...job.plan_json,revision:{requested_at:at,previous_request_id:r.request_id,
    previous_target_sha:r.target_sha,reason,reuse_council_preflight:true}};
-  const saved=await repository.update(job.id,{status:'QUEUED',result_json:next,plan_json:plan,error:null},{expected:job});
-  if(saved?.status!=='QUEUED'||saved.result_json?.teacher_bridge!==null||
+  const saved=await repository.update(job.id,{status:reinspectionStatus(job),result_json:next,plan_json:plan,error:null},{expected:job});
+  if(saved?.status!==reinspectionStatus(job)||saved.result_json?.teacher_bridge!==null||
      !same(saved.result_json[field],records)||!same(saved.result_json.teacher_bridge_history.at(-1),archived)||
      (planningArchive&&(saved.result_json.work_dag!==null||!same(saved.result_json.max2_local_journal,[])||
-      !same(saved.result_json.max2_local_planning_archive,[planningArchive]))))
+      !same(saved.result_json.max2_local_planning_archive,archives))))
     return wait('MAX2_LOCAL_TEACHER_STALE_WRITE_UNVERIFIED');
   return {...wait('MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED'),kind:'LOCAL_TEACHER_STALE_ARCHIVED',advanced:true};
  }catch{return wait('MAX2_LOCAL_TEACHER_RECONCILIATION_REQUIRED');}
@@ -466,8 +499,8 @@ async function requeueInvalidInspection({env,job,repository,runtimeLeaseOwner,si
  const next={...result,teacher_bridge:null,teacher_bridge_history:[...history,archived]};
  const plan={...job.plan_json,revision:{requested_at:at,previous_request_id:request.request_id,
    previous_target_sha:request.target_sha,reason,reuse_council_preflight:true}};
- const saved=await repository.update(job.id,{status:'QUEUED',result_json:next,plan_json:plan,error:null},{expected:job});
- if(saved?.status!=='QUEUED'||saved.result_json?.teacher_bridge!==null||
+ const saved=await repository.update(job.id,{status:reinspectionStatus(job),result_json:next,plan_json:plan,error:null},{expected:job});
+ if(saved?.status!==reinspectionStatus(job)||saved.result_json?.teacher_bridge!==null||
     !same(saved.result_json?.teacher_bridge_history?.at(-1),archived))
    return wait('MAX2_LOCAL_TEACHER_STALE_WRITE_UNVERIFIED');
  return {...wait('MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED'),kind:'LOCAL_TEACHER_STALE_ARCHIVED',advanced:true};
@@ -560,8 +593,8 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
    result.teacher_bridge=null;
    plan.revision={requested_at:at,previous_request_id:identity.requestId,previous_target_sha:identity.candidateSha,
      current_candidate_sha:head,reason:'TEACHER_REQUEST_STALE_SHA',reuse_council_preflight:true};
-   const saved=await repository.update(j.id,{status:'QUEUED',result_json:result,plan_json:plan,error:null},{expected:j});
-   if(saved?.status!=='QUEUED'||saved.result_json?.teacher_bridge!==null)return wait('MAX2_LOCAL_TEACHER_STALE_WRITE_UNVERIFIED');
+   const saved=await repository.update(j.id,{status:reinspectionStatus(j),result_json:result,plan_json:plan,error:null},{expected:j});
+   if(saved?.status!==reinspectionStatus(j)||saved.result_json?.teacher_bridge!==null)return wait('MAX2_LOCAL_TEACHER_STALE_WRITE_UNVERIFIED');
    return {...wait('MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED'),kind:'LOCAL_TEACHER_STALE_ARCHIVED',advanced:true};
   }
   async function readyState(j){
@@ -625,8 +658,8 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
    const result={...j.result_json,teacher_bridge:null,teacher_bridge_history:[...history,archived]};
    const plan={...j.plan_json,revision:{requested_at:at,previous_request_id:identity.requestId,
      previous_target_sha:identity.candidateSha,current_candidate_sha:head,reason,reuse_council_preflight:true}};
-   const saved=await repository.update(j.id,{status:'QUEUED',result_json:result,plan_json:plan,error:null},{expected:j});
-   if(saved?.status!=='QUEUED'||saved.result_json?.teacher_bridge!==null||
+   const saved=await repository.update(j.id,{status:reinspectionStatus(j),result_json:result,plan_json:plan,error:null},{expected:j});
+   if(saved?.status!==reinspectionStatus(j)||saved.result_json?.teacher_bridge!==null||
       !same(saved.result_json?.teacher_bridge_history?.at(-1),archived)||
       !same(saved.result_json?.[field],fresh.records)||!same(saved.result_json?.[archiveField],fresh.archive))
      return wait('MAX2_LOCAL_TEACHER_STALE_WRITE_UNVERIFIED');
