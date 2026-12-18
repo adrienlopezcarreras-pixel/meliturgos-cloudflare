@@ -6,6 +6,9 @@ import {readMax2OwnerCutover} from './max2-owner-cutover.js';
 import {readMax2LocalAdmission} from './max2-local-only-policy.js';
 
 const diagnostics=new Map([
+ ['MAX2_PLANNING_QUALITY_NOT_PROVEN','Aucun plan local ne satisfait les critères de la mission. Les réponses sont conservées pour vérification.'],
+ ['MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','Le reçu Teacher ne permet pas de poursuivre avec le mandat actuel. Une nouvelle inspection ou la vérification du reçu est nécessaire.'],
+ ['MAX2_LOCAL_TERMINAL_FAILURE','La commande locale a échoué. MAX2 conserve le reçu et bloque toute répétition automatique de la commande.'],
  ['MAX2_LOCAL_TEACHER_DEVICE_MISMATCH','Teacher attend le PC autorisé. Vérifie son association.'],
  ['MAX2_REVIEW_DEVICE_CHANGED','Le PC connecté ne correspond pas au PC autorisé. Vérifie son association.'],
  ['MAX2_ONE_CLICK_POLICY_UNAVAILABLE','Vérifie le PC et les modèles locaux configurés pour MAX2.'],
@@ -55,7 +58,25 @@ export function localMissionStage({activity,job,raw,access,now}){
  }
  const grant=access.grant;
  if(grant?.executionPolicy!=='LOCAL_ONLY')return null;
- if(!grant.localPublication)return stage('EVIDENCE','Le mandat se limite à la planification locale. La création du paquet de code nécessite une autorisation distincte.');
+ if(!grant.localPublication){
+  const dag=r.work_dag,a=dag?.max2_authority,records=r.max2_local_journal;
+  const bound=dag?.job_id===job.id&&dag.candidate_sha===grant.candidateSha&&dag.max2_execution_policy==='LOCAL_ONLY'&&
+   a?.schema==='mel.max2.dag-authority/v1'&&a.executionPolicy==='LOCAL_ONLY'&&a.jobId===job.id&&
+   a.candidateSha===grant.candidateSha&&a.teacherRequestId===grant.teacherRequestId&&
+   a.workerSha===grant.workerSha&&a.ownerControlVersion===grant.ownerControlVersion&&
+   Array.isArray(dag.nodes)&&dag.nodes.length===2&&dag.nodes.every((n,i)=>n?.id==='max2-plan-'+(i+1)&&
+    n.payload?.phase==='PLAN'&&n.payload.policy==='LOCAL_ONLY')&&Array.isArray(records)&&records.length<=2&&
+   new Set(records.map(v=>v?.operationId)).size===records.length;
+  if(bound){
+   const count=dag.nodes.filter(n=>n.status==='COMPLETED'&&Array.isArray(n.artifacts)&&n.artifacts.length===1&&
+    /^[a-f0-9]{64}$/.test(n.result?.resultDigest||'')&&n.result.resultDigest===n.artifacts[0]?.resultDigest&&
+    n.artifacts[0]?.type==='MAX2_RECEIPT'&&n.artifacts[0].lane==='LOCAL_ONLY'&&
+    records.some(v=>v?.nodeId===n.id&&v.operationId&&v.operationId===n.artifacts[0].receiptId)).length;
+   return stage('EVIDENCE','Planification locale · '+count+'/2 réponses enregistrées. '+
+    (count===2?'Le mandat ne permet pas de préparer le code.':'Le mandat couvre uniquement le plan.'),count===2);
+  }
+  return stage('EVIDENCE','Le mandat se limite à la planification locale. La création du paquet de code nécessite une autorisation distincte.');
+ }
  if(!activity.max2.package_enabled)return stage('CONFIGURATION',diagnostics.get('MAX2_LOCAL_PUBLICATION_DISABLED'),true);
  const plan=r.implementation_proposal;
  if(plan?.status!=='READY'||plan.teacher_request_id!==grant.teacherRequestId||

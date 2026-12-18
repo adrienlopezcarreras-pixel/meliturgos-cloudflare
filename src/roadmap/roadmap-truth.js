@@ -8,6 +8,9 @@
 
 import { isAcceptedRoadmapCodeJob } from './roadmap-code-acceptance.js';
 
+// These diagnostics require the exact mission and its own audit event on
+// the running deployment. A direct call alone cannot certify the parent.
+export const REVISION_BOUND_RECERTIFICATIONS = Object.freeze(['MEL-EVOL-03','GEN2-22']);
 export const ROADMAP_TRUTH_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
 // Élément de roadmap → preuves runtime. Un élément sans entrée ici n'a pas de
@@ -113,7 +116,8 @@ export const ROADMAP_PROOF_SOURCES = Object.freeze({
   'MEL-REL-01': { capabilities: ['cloudflare.deployments.read'] },
   'MEL-REL-02': { capabilities: ['github.actions.runs.read'] },
   'GEN2-21': { capabilities: ['media.image.analyze', 'media.image.generate'] },
-  'GEN2-22': { capabilities: ['media.audio.transcribe', 'media.audio.synthesize'] },
+  'GEN2-22': { capabilities: ['media.local-voice-roundtrip.verify'],
+    requiredCapabilities: ['media.audio.transcribe', 'media.audio.synthesize'] },
   'GEN2-23': { capabilities: ['media.video.analyze'] },
   'MEL-MEDIA-02': { capabilities: ['media.image.analyze', 'media.image.process', 'media.image.generate', 'media.audio.transcribe', 'media.audio.synthesize', 'media.audio.analyze', 'media.audio.generate', 'media.music.analyze', 'media.music.generate', 'media.video.analyze', 'media.video.process', 'media.video.generate'] },
   'GEN2-28': { capabilities: ['windows.companion-live.verify'], computerActions: ['system.info', 'process.list', 'screen.capture'] },
@@ -256,7 +260,7 @@ export function classifyRoadmapItem(itemId, evidence) {
     return { truth: ROADMAP_TRUTH.DECLARED, proofs: [] };
   }
   const proofs = [
-    ...(source.capabilities || []).map(id => ({ kind: 'capability', id, ...(evidence.capabilities.get(id) || { ok: 0, ko: 0, last_ok: null, last_ko: null, error: null }) })),
+    ...[...(source.capabilities || []), ...(source.requiredCapabilities || [])].map(id => ({ kind: 'capability', id, ...(evidence.capabilities.get(id) || { ok: 0, ko: 0, last_ok: null, last_ko: null, error: null }) })),
     ...(source.computerActions || []).map(id => ({ kind: 'computer', id, ...(evidence.computer.get(id) || { ok: 0, ko: 0, last_ok: null, last_ko: null, error: null }) })),
   ];
   // A more recent failed execution overrides an older success; historic success
@@ -274,8 +278,8 @@ export function classifyRoadmapItem(itemId, evidence) {
 // A direct diagnostic, including an isolated probe, is not an autonomy
 // receipt. Count this loop only when a completed mission and its exact
 // successful audit event agree. Keep later failures visible.
-async function bindEvolutionReceipt(db, capabilities, now, deployedSha) {
-  const capability = ROADMAP_PROOF_SOURCES['MEL-EVOL-03'].capabilities[0];
+async function bindRuntimeReceipt(db, capabilities, now, deployedSha, id) {
+  const capability = ROADMAP_PROOF_SOURCES[id].capabilities[0];
   const raw = capabilities.get(capability);
   if (!raw?.ok) return;
   capabilities.set(capability, {...raw,ok:0,last_ok:null});
@@ -285,13 +289,13 @@ async function bindEvolutionReceipt(db, capabilities, now, deployedSha) {
       "SELECT j.id,j.status,j.requested_by,j.optional_context,j.result_json,a.created_at FROM dev_jobs j " +
       "JOIN audit_logs a ON a.id=json_extract(j.result_json,'$.runtime_recertification.audit_id') " +
       "WHERE j.status='COMPLETED' AND j.requested_by='mel-autonomy' AND j.updated_at>=? " +
-      "AND json_valid(j.optional_context) AND json_extract(j.optional_context,'$.roadmap_id')='MEL-EVOL-03' " +
+      "AND json_valid(j.optional_context) AND json_extract(j.optional_context,'$.roadmap_id')=? " +
       "AND json_valid(j.result_json) AND a.action='capability_bus' AND json_valid(a.details_json) " +
       "AND json_extract(a.details_json,'$.event_id')=json_extract(j.result_json,'$.runtime_recertification.execution_id') " +
       "AND json_extract(a.details_json,'$.capability')=? AND json_extract(a.details_json,'$.status')='SUCCEEDED' " +
       "AND a.created_at>=json_extract(j.result_json,'$.runtime_recertification.at') AND a.created_at<=? " +
       "ORDER BY a.created_at DESC LIMIT 1"
-    ).bind(now-ROADMAP_TRUTH_WINDOW_MS,capability,now).first();
+    ).bind(now-ROADMAP_TRUTH_WINDOW_MS,id,capability,now).first();
     if (!row) return;
     const job = {...row,optional_context:JSON.parse(row.optional_context),result_json:JSON.parse(row.result_json)};
     const {isAcceptedRuntimeRecertificationJob} = await import('./runtime-recertification.js');
@@ -308,7 +312,8 @@ export async function computeRoadmapTruth(db, phases, { now = Date.now(), deploy
   const since = now - ROADMAP_TRUTH_WINDOW_MS;
   const evidence = { capabilities: await capabilityEvidence(db, since), computer: await computerEvidence(db, since), delivered: await deliveredRoadmapEvidence(db, since) };
   const compiled = typeof MEL_DEPLOYED_GIT_SHA !== 'undefined' ? MEL_DEPLOYED_GIT_SHA : '';
-  await bindEvolutionReceipt(db, evidence.capabilities, now, String(compiled || deployedSha).toLowerCase());
+  for (const id of REVISION_BOUND_RECERTIFICATIONS)
+    await bindRuntimeReceipt(db, evidence.capabilities, now, String(compiled || deployedSha).toLowerCase(),id);
   const items = {};
   const counts = Object.fromEntries(Object.values(ROADMAP_TRUTH).map(k => [k, 0]));
   let total = 0;
