@@ -296,7 +296,7 @@ export function formatVerifiedAutonomyRuntimeResponse(result, { fallback = '', o
     const notice=Array.isArray(entries)?entries.find(n=>n.key===incidentKey):null;
     const lines=[];
     if(notice&&repeatRead){
-      lines.push('J’ai revérifié le registre. '+notice.title+' · '+notice.text.split('. ').slice(0,2).join('. ')+'.');
+      lines.push('J’ai revérifié le registre. '+notice.title+' · '+notice.text);
       lines.push('Je garde le même suivi sans créer de doublon.');
     }else if(notice)lines.push(notice.title+' · '+notice.text);
     else if(incidentKey.startsWith('repair-')){

@@ -2,7 +2,7 @@
 // observer invokes a capability, changes owner control or approves a repair.
 import {deploymentObservation,observeDevelopment,developmentMessage} from './core-development.js';
 import {readCoreLesson} from './core-learning.js';
-import {toolAreas,toolIncident,incidentWrites,probeWork,readToolsInRepair} from './core-tool-incidents.js';
+import {toolAreas,toolIncident,incidentWrites,probeWork,readToolsInRepair,workEvidence,trackWork,checkCompletedReads} from './core-tool-incidents.js';
 import {recordError} from './error-ledger.js';
 
 const prefix = 'runtime-watchdog:core:';
@@ -45,12 +45,14 @@ async function toolPage(db, previous, incidents,at) {
   if (!Array.isArray(results)) throw Error('AUDIT_UNAVAILABLE');
   const page=results.slice(0,limit);
   if (!initialized) page.reverse();
+  const evidence=workEvidence(previous?.work,at);
   let cursor=last;
   const counts={SUCCEEDED:0,FAILED:0,DENIED:0,UNKNOWN:0};
   const failures=new Set();
   for (const row of page) {
     if (!valid(row.id)||row.id<=cursor) throw Error('AUDIT_POSITION');
     cursor=row.id;
+    trackWork(evidence,row,at);
     const key=Object.hasOwn(counts,row.status)?row.status:'UNKNOWN';
     counts[key]++;
     // Only namespace labels from this fixed list, never raw identifiers,
@@ -66,7 +68,8 @@ async function toolPage(db, previous, incidents,at) {
       }
     }
   }
-  return {cursor,counts,failures:[...failures],backlog:initialized&&results.length>limit,
+  if(results.length<=limit)await checkCompletedReads(db,evidence,incidents,at).catch(()=>{});
+  return {cursor,counts,work:evidence,failures:[...failures],backlog:initialized&&results.length>limit,
     partial:previous?.partial===true || (!initialized&&results.length>limit),observed:true};
 }
 
@@ -96,7 +99,7 @@ export function createCoreObserver(env={},controller={},now=Date.now) {
     if(lane==='minute') {
       snapshot.development=await observeDevelopment(env,previous?.development,at).catch(()=>null);
       try { snapshot.tools=await toolPage(db,previous?.tools,incidents,at); }
-      catch {incidents.clear();snapshot.tools={observed:false,initialized:previous?.tools?.observed===true||previous?.tools?.initialized===true,cursor:valid(previous?.tools?.cursor)?previous.tools.cursor:0,partial:true};}
+      catch {incidents.clear();snapshot.tools={observed:false,work:workEvidence(previous?.tools?.work,at),initialized:previous?.tools?.observed===true||previous?.tools?.initialized===true,cursor:valid(previous?.tools?.cursor)?previous.tools.cursor:0,partial:true};}
     }
     if(lane==='minute'){
       const checks=await probeWork(db,incidents);
@@ -171,6 +174,10 @@ async function readCycles(db,now){
     }
     if (lane==='minute' && fresh && raw.tools?.observed===true) {
       const {counts,failures}=raw.tools;
+      if(raw.tools.backlog===false){
+        const evidence=workEvidence(raw.tools.work,row.last_seen);
+        if(Object.keys(evidence).length)cycles.minute.workEvidence=evidence;
+      }
       const checks={};
       for(const code of ['TOOL_WORK_LIST_FAILED','TOOL_WORK_OPEN_FAILED']){
         const check=raw.checks?.[code];
@@ -201,7 +208,7 @@ export async function readCoreSupervision(db,now=Date.now()) {
   const report={cycles,repairs};
   const minute=cycles.minute, tools=minute.tools;
   const lines=[];
-  const followup=await readToolsInRepair(db,now,minute.checks).catch(()=>null);
+  const followup=await readToolsInRepair(db,now,minute.checks,minute.workEvidence).catch(()=>null);
   if(followup)report.followup=followup;
   if(minute.status!=='OBSERVED') lines.push(minute.status==='STALE'?'Le dernier cycle de surveillance date de plus de trois minutes. État actuel inconnu.':'Je n’ai pas de relevé récent du cycle minute.');
   else lines.push('Dernier cycle observé à '+new Date(minute.at).toISOString().slice(11,16)+' UTC.');
