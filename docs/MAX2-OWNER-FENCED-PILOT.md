@@ -172,3 +172,11 @@ Une panne de liste Work déclenche une lecture réduite en base. CORE ne rejoue 
 Le contrat V7 conserve intégralement le but et le plan. Le contexte de génération se limite à deux points d’insertion uniques, dans le bus et le registre des profils, et au fichier de test absent sur la révision inspectée. Une cible déjà inscrite, un test existant, une absence non confirmée, une ambiguïté ou un dépassement de 1 900 octets arrêtent la préparation. La source de vérité du parent reste en lecture seule.
 
 La sortie locale est une proposition de code non fiable. Le serveur reconstruit les modifications additives et analyse les imports JavaScript, en excluant les exemples de code dans les chaînes de caractères. Les contrôles de structure ne prouvent ni l’innocuité ni la valeur du test. La revue du Council et l’exécution isolée des régressions sont nécessaires. Seule une vérification ultérieure du parent sur la version déployée peut le certifier.
+
+## Démarrage d’une tâche Work depuis le chat
+
+Une lecture interne peut constater qu’une tâche n’existe pas encore avant sa création atomique. En cas de deux demandes simultanées, Work vérifie la signature, les identifiants, la conversation et l’objectif de la tâche déjà créée. Seul le créateur peut démarrer la première étape en arrière-plan. Une demande publique de lecture d’une tâche inconnue, une création publique en double, un refus ou une lecture incohérente restent visibles dans l’audit. Les incidents déjà consignés sont conservés.
+
+Les tests de reprise et de concurrence s’exécutent avec la commande suivante.
+
+    node --test tests/mel-general-durable-work.test.mjs tests/gen2/guarded-agent-work-runner.test.mjs

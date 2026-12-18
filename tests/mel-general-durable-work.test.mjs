@@ -4,6 +4,11 @@ import { isSubstantialMelTask, requiresOperationalMelWork, findMelWorkReference,
 import { createWorkDag, WorkDagRunner, DevJobWorkDagStore, verifyWorkDag } from '../src/work/work-dag.js';
 import { OpenLoopService } from '../src/conversations/open-loop-service.js';
 
+import { CapabilityBus } from '../src/capabilities/capability-bus.js';
+import { registerWorkCapabilities } from '../src/capabilities/work-capabilities.js';
+import { registerOpenLoopCapabilities } from '../src/capabilities/open-loop-capabilities.js';
+import { sqliteD1 } from './helpers/sqlite-d1.mjs';
+
 const GOAL = 'Rédige une étude complète et détaillée sur la comparaison de trois méthodes documentaires. Décompose les preuves, vérifie les limites, conserve les notes en étapes et produis un véritable livrable en plusieurs parties, avec une vérification finale.';
 
 test('large tasks enter durable mode while ordinary chat does not', () => {
@@ -399,4 +404,94 @@ test('durable status surfaces persisted TASK receipts rather than hiding results
   assert.match(state.sections[0].text,/code.search/);
   assert.match(state.sections[0].text,/src\/index.js/);
   assert.equal(state.complete_cycle,true);
+});
+
+function workProbeFixture(t) {
+  const db = sqliteD1();
+  t.after(() => db.close());
+  const audit = [];
+  const bus = new CapabilityBus({audit: async event => audit.push(event)});
+  registerWorkCapabilities(bus, {db});
+  registerOpenLoopCapabilities(bus, {env:{DB:db}});
+  const context = Object.freeze({owner:'work-test'});
+  const run = () => launchSubstantialMelTask({bus,text:GOAL,conversationId:'probe',context});
+  return {db,bus,context,run,audit};
+}
+
+test('a first Work launch and its retry produce one real durable job and no spurious failure', async t => {
+  const {db,bus,context,run,audit} = workProbeFixture(t);
+  const first = await run(), second = await run();
+  assert.equal(first.ok,true);
+  assert.equal(first.created,true);
+  assert.equal(second.id,first.id);
+  assert.equal(second.created,false);
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM work_dags').first()).n,1);
+  assert.deepEqual(audit.filter(e=>e.status==='FAILED'||e.status==='DENIED'),[]);
+  assert.equal(audit.filter(e=>e.capability==='work.status'&&e.status==='SUCCEEDED').length,4);
+  // The create-only observation cannot change the public contract or leak onto the reused context.
+  await assert.rejects(bus.execute('work.status',{id:'absent'},context),{code:'WORK_DAG_NOT_FOUND'});
+  assert.equal(audit.at(-1).status,'FAILED');
+  await assert.rejects(bus.execute('work.status',{id:'absent',allowMissing:true},context));
+  assert.equal(audit.at(-1).status,'DENIED');
+});
+
+test('corruption during a repeated Work launch is still a real failure and does not replace the job', async t => {
+  const {db,run,audit} = workProbeFixture(t);
+  const first=await run();
+  await db.prepare('UPDATE work_dags SET record_json=? WHERE id=?').bind('{',first.id).run();
+  const result=await run();
+  assert.equal(result.ok,false);
+  assert.equal(result.code,'WORK_DAG_STORE_CORRUPT');
+  assert.equal(audit.at(-1).error_code,result.code);
+  assert.equal(audit.filter(e=>e.capability==='work.create'&&e.status==='STARTED').length,1);
+  assert.equal((await db.prepare('SELECT record_json FROM work_dags').first()).record_json,'{');
+});
+
+test('an unavailable or malformed Work read does not establish absence', async t => {
+  const {run,audit,db} = workProbeFixture(t);
+  const original=db.prepare.bind(db);
+  db.prepare=sql=>sql.startsWith('SELECT record_json FROM work_dags')?
+    {bind(){return this;},async first(){return undefined;}}:original(sql);
+  const result=await run();
+  assert.equal(result.ok,false);
+  assert.equal(result.code,'WORK_DAG_STATUS_INVALID');
+  assert.equal(audit.at(-1).status,'FAILED');
+  assert.equal(audit.some(e=>e.capability==='work.create'),false);
+});
+
+test('simultaneous identical launches converge without triggering a repair for each contender', async t => {
+  const {bus,run,db,audit,context} = workProbeFixture(t);
+  const rows = await Promise.all(Array.from({length:24}, run));
+  assert.equal(rows.filter(r=>r.created).length,1);
+  assert.ok(rows.every(r=>r.ok && r.id===rows[0].id));
+  assert.deepEqual(audit.filter(e=>e.status==='FAILED'||e.status==='DENIED'),[]);
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM work_dags').first()).n,1);
+  // A normal external command with an existing id is not an internal retry.
+  await assert.rejects(bus.execute('work.create',{
+    id:rows[0].id, goal:'Other goal', nodes:buildSubstantialMelNodes(GOAL)
+  },context),{code:'WORK_DAG_ALREADY_EXISTS'});
+  assert.equal(audit.at(-1).status,'FAILED');
+});
+
+test('a racing insertion with a different signed goal cannot become a successful retry', async t => {
+  const {bus,db,run,audit} = workProbeFixture(t);
+  const execute=bus.execute.bind(bus);
+  let once=true;
+  bus.execute=async (name,input,context)=>{
+    if (once && name==='work.create') {
+      once=false;
+      await execute(name,{...input,goal:'Different request'},context);
+    }
+    return execute(name,input,context);
+  };
+  const result=await run();
+  assert.equal(result.ok,false);
+  assert.equal(result.code,'WORK_DAG_CREATE_UNVERIFIED');
+  assert.equal(audit.at(-1).status,'FAILED');
+  const row=await db.prepare('SELECT record_json FROM work_dags').first();
+  assert.equal(JSON.parse(row.record_json).goal,'Different request');
+  const retry=await run();
+  assert.equal(retry.ok,false);
+  assert.equal(retry.code,'WORK_DAG_GOAL_MISMATCH');
+  assert.equal(audit.at(-1).status,'FAILED');
 });

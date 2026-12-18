@@ -2248,6 +2248,28 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1797595292725
   },
   {
+    "id": "codex-work-probe-before-insert-20261218",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Distinguer une première création, une reprise concurrente et une panne dans un registre de tâches.",
+    "input": "Le lancement vérifie une clé avant insertion. Une seconde requête peut gagner la course pendant cette lecture.",
+    "before": "Interpréter toute tâche absente comme un outil en panne ou considérer une lecture indéterminée comme une autorisation de créer.",
+    "after": "Réserver le constat d’absence à la recherche interne avant insertion atomique. En cas de concurrence, relire et vérifier la tâche signée, son identité et son objectif. Conserver les erreurs des lectures strictes et des résultats ambigus.",
+    "rationale": "Une alerte injustifiée peut provoquer une mission de réparation inutile. Un enregistrement illisible peut déjà représenter du travail actif.",
+    "tests": [
+      "node --test tests/mel-general-durable-work.test.mjs tests/gen2/guarded-agent-work-runner.test.mjs"
+    ],
+    "tags": [
+      "work",
+      "heartbeat",
+      "idempotence",
+      "audit"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797599003952
+  },
+  {
     "id": "codex-core-verify-incident-before-claim-20261218",
     "source": "codex",
     "domain": "autonomous-development",

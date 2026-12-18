@@ -54,7 +54,8 @@ export class D1WorkDagStore {
   async load() {
     await this.init();
     const row = await this.db.prepare('SELECT record_json FROM work_dags WHERE id=?').bind(this.dagId).first();
-    if (!row) return null;
+    if (row === null) return null;
+    if (!row || typeof row !== 'object') throw workError('WORK_DAG_STATUS_INVALID');
     let dag;
     try {
       dag = JSON.parse(row.record_json);
@@ -81,8 +82,8 @@ export class D1WorkDagStore {
       (id,job_id,status,record_json,created_at,updated_at) VALUES(?,?,?,?,?,?)`)
       .bind(signed.id, signed.job_id, signed.status, serialized, Number(signed.created_at || Date.now()), Number(signed.updated_at || Date.now()))
       .run();
-    const changed = Number(inserted?.meta?.changes);
-    if (!Number.isFinite(changed)) throw workError('WORK_DAG_CREATE_UNVERIFIED');
+    const changed = inserted?.meta?.changes;
+    if (inserted?.success === false || (changed !== 0 && changed !== 1)) throw workError('WORK_DAG_CREATE_UNVERIFIED');
     if (changed !== 1) throw workError('WORK_DAG_ALREADY_EXISTS');
     return signed;
   }

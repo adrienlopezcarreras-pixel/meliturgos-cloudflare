@@ -1,3 +1,4 @@
+import { checkCreationProbe, verifiedCompetingInsert } from '../work/work-creation-probe.js';
 import { createWorkDag, WorkDagRunner } from '../work/work-dag.js';
 import { summarizeWorkDag } from '../work/work-dag-state.js';
 import { D1WorkDagStore } from '../work/d1-work-dag-store.js';
@@ -763,7 +764,15 @@ export function registerWorkCapabilities(bus, { db } = {}) {
       nodes,
     });
     const store = new D1WorkDagStore(db, dagId);
-    const saved = await store.createNew(dag);
+    let saved;
+    try {
+      saved = await store.createNew(dag);
+    } catch (error) {
+      if (error?.code !== 'WORK_DAG_ALREADY_EXISTS') throw error;
+      const reused = await verifiedCompetingInsert(context, store, dag);
+      if (!reused) throw error;
+      return reused;
+    }
     await syncWorkOpenLoop(db, saved, context, { passive: true });
     return publicState(saved);
   });
@@ -813,10 +822,12 @@ export function registerWorkCapabilities(bus, { db } = {}) {
     input_schema: { type: 'object', properties: { id: DAG_ID }, required: ['id'], additionalProperties: false },
     output_schema: { type: 'object', additionalProperties: true },
     risk: 'LOW', permissions: [], health, enabled: true,
-  }, async (input) => {
+  }, async (input, context) => {
     assertDb(db);
     const dag = await new D1WorkDagStore(db, input.id).load();
-    if (!dag) throw workError('WORK_DAG_NOT_FOUND');
+    const missing = checkCreationProbe(context, input.id, dag);
+    if (missing) return missing;
+    if (dag === null) throw workError('WORK_DAG_NOT_FOUND');
     return publicState(dag);
   });
 
