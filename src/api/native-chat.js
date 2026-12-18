@@ -668,13 +668,29 @@ export function selectRelevantOperationalExperience(goal, corrections = [], cont
     merged.push(row);
   }
   const scored = merged.map(row => {
-    const hay = [row?.id, row?.task, row?.input, row?.after, row?.rationale, row?.lesson, ...(row?.tags || [])].join(' ').toLowerCase();
+    const tests = Array.isArray(row?.tests) ? row.tests : [];
+    const hay = [row?.id, row?.domain, row?.task, row?.input, row?.after, row?.rationale, row?.lesson, ...tests, ...(row?.tags || [])].join(' ').toLowerCase();
     const relevance = terms.reduce((n, term) => n + (hay.includes(term) ? 2 : 0), 0);
     const critical = criticalIds.has(String(row?.id || '')) ? 100 : 0;
     const validated = row?.validated === false ? -20 : 5;
-    return { row, score: critical + relevance + validated };
+    const tags = Array.isArray(row?.tags) ? row.tags : [];
+    const learnedCorrection = row?.validated === true && critical === 0 && relevance >= 4
+      && (tags.includes('verified-repair') || /^(?:repair|teacher):/.test(String(row?.id || '')));
+    return { row, score: critical + relevance + validated, learnedCorrection };
   }).sort((a,b) => b.score - a.score);
-  return scored.slice(0, Math.max(1, Math.min(20, Number(limit) || 12))).map(x => x.row);
+  const cap = Math.max(1, Math.min(20, Number(limit) || 12));
+  const picked = scored.slice(0, cap);
+  // Standing rules stay. A matching validated repair replaces the least relevant
+  // non-critical row so a later similar failure can reuse the proven method.
+  const learned = scored.find(item => item.learnedCorrection);
+  if (learned && !picked.includes(learned)) {
+    let index = -1;
+    for (let i = picked.length - 1; i >= 0; i -= 1) {
+      if (!criticalIds.has(String(picked[i].row?.id || ''))) { index = i; break; }
+    }
+    if (index >= 0) picked[index] = learned;
+  }
+  return picked.map(x => x.row);
 }
 
 async function loadOperationalExperience(env, goal) {
