@@ -1,6 +1,7 @@
 // LOCAL_ONLY paired editor. The model never supplies a path, a command,
 // test file contents or a replacement for an existing assertion.
 import {parse} from 'acorn';
+import {contradictsFlagChange} from './max2-boolean-branches.js';
 
 const options={ecmaVersion:'latest',sourceType:'module',locations:true};
 const fail=code=>{throw Object.assign(Error(code),{code});};
@@ -391,6 +392,7 @@ export function pairedLocalEdits(raw,request){
     body[0].start!==0||body[0].end!==data.add.length||
     rows.some(r=>r.signature===signature(body[0].expression)))fail('MENTOR_ADDITIVE_TEST_REQUIRED');
  const extra=body[0].expression;
+ if(contradictsFlagChange(code.content,data,extra))fail('MENTOR_ADDITIVE_TEST_REQUIRED');
  if(target.input!==null&&target.input===comparisonInput(extra))fail('MENTOR_ADDITIVE_TEST_REQUIRED');
  const newline=original.includes('\r\n')?'\r\n':'\n';
  const indent=original.split('\n')[target.startLine-1].match(/^\s*/)[0];
