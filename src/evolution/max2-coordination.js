@@ -1,0 +1,178 @@
+// CORE's interpretation of MAX2 receipts. No decision here can authorize a
+// model, a second submission, a publication or a change to the owner latch.
+import {readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
+import {normalizeMax2OwnerCutover} from './max2-owner-cutover.js';
+
+// Projection for CORE only. The executor rechecks the lease, job, revision,
+// consent and PC independently. No raw device, credential or launch digest.
+export function max2Access(env,control,now=Date.now()) {
+  const deployed=String(env?.MEL_DEPLOYED_GIT_SHA || (typeof MEL_DEPLOYED_GIT_SHA!=='undefined'?MEL_DEPLOYED_GIT_SHA:'')).toLowerCase();
+  const observation='Je peux lire les incidents et surveiller les cycles.';
+  const wait=message=>({message:observation+' '+message,scope:'OBSERVE'});
+  if(control?.paused===true && control.source==='release-launch-bootstrap' && control.reason==='NEW_RELEASE_AWAITING_OWNER_LAUNCH')
+    return wait('La mise à jour attend une nouvelle décision du propriétaire pour cette version.');
+  if(control?.owner_stopped===true)return wait('Arrêt propriétaire actif. Seul un lancement explicite peut le lever.');
+  if(control?.paused!==false || control.max_autonomy!==true)return wait('Pour relancer la file, utilise le bouton MAX2 sur la version en cours.');
+  if(!/^[a-f0-9]{40}$/.test(deployed)||control.launch_approved_sha!==deployed||control.max2_release_reauthorization_required)
+    return wait('Le mandat de cette version reste à confirmer avec le bouton MAX2.');
+  if(env.MEL_AUTONOMY_ENGINE!=='MAX2_ONLY'||env.MEL_MAX2_RUNTIME_ENABLED!=='true'||env.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true')
+    return wait('Le moteur local doit être activé sur la version déployée.');
+  const cut=normalizeMax2OwnerCutover(control.max2_cutover);
+  const intent=control.max2_one_click_intent;
+  const planning=max2OneClickIntentMatches(intent,control,readMax2OneClickPolicy(env),now);
+  const mission=cut && cut.workerSha===deployed && cut.ownerControlVersion===control.owner_control_version &&
+    cut.launchGateDigest===control.launch_gate_digest && cut.approvedAt<=now && now<cut.expiresAt &&
+    cut.executionPolicy==='LOCAL_ONLY' && !control.repair_invalid;
+  if(!planning&&!mission)return wait('Je dois vérifier ou renouveler le mandat local avant une nouvelle commande.');
+  const expires=planning?intent.expiresAt:cut.expiresAt;
+  const scope=mission&&cut.localPublication===true&&env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED==='true'?'CANDIDATE':'PLAN';
+  const message=scope==='PLAN'?'Mon mandat local couvre la planification.':'Mon mandat local couvre la préparation de la candidate sous contrôle Teacher.';
+  return {scope,expires,message:observation+' '+message+' Je ne peux pas autoriser seule une mise en production.'};
+}
+
+const rules = new Map();
+function rule(decision, blocked, message, ...codes) {
+  for (const code of codes) rules.set(code, {decision, blocked, message, replay:false});
+}
+rule('KEEP_RECEIPT', true, 'La commande a échoué. Je conserve son reçu et je bloque le renvoi. Une nouvelle tentative exige une revue et un mandat valides.',
+  'MAX2_LOCAL_TERMINAL_FAILURE');
+rule('CHECK_TEACHER', true, 'Je dois vérifier le reçu Teacher avec la version et le mandat en cours avant de poursuivre.',
+  'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED');
+rule('PLAN_ONLY', true, 'Le mandat se termine au plan. La préparation de code reste désactivée.',
+  'MAX2_LOCAL_PLANNING_ONLY_COMPLETE', 'MAX2_LOCAL_PUBLICATION_DISABLED');
+rule('QUALIFY_CANDIDATE', true, 'Le pont attend une qualification indépendante sur le poste réel. Je dois vérifier les reçus des deux plans, le code, les tests et la version candidate avant de publier.',
+  'MAX2_LOCAL_BRIDGE_LIVE_QUALIFICATION_REQUIRED','MAX2_LOCAL_BRIDGE_PUBLICATION_NOT_QUALIFIED');
+rule('CHECK_PUBLICATION', true, 'Le paquet ne correspond pas aux preuves enregistrées. La publication reste suspendue jusqu’à une vérification du contenu et des tests.',
+  'MAX2_BRIDGE_RECEIPT_UNVERIFIED','MAX2_LOCAL_PUBLICATION_PROOF_INVALID');
+rule('RECONCILE', true, 'Résultat non vérifié. Je conserve la réservation et je dois rapprocher la commande de son reçu avant toute suite.',
+  'MAX2_LOCAL_OUTCOME_UNKNOWN', 'MAX2_LOCAL_RESULT_UNVERIFIED', 'MAX2_LOCAL_FAILED_WITHOUT_RECORDED_CLAIM');
+rule('WAIT_FOR_PC', false, 'J’attends les ressources du PC. Le prochain cycle vérifiera à nouveau leur disponibilité.',
+  'MAX2_LOCAL_TEACHER_COMPUTE_WAIT', 'MAX2_LOCAL_COMMAND_COMPUTE_WAIT');
+rule('FOLLOW_COMMAND', false, 'Commande enregistrée. Je vérifie son état au prochain cycle sans la renvoyer.',
+  'MAX2_LOCAL_PENDING_CLAIM','MAX2_LOCAL_COMMAND_IN_PROGRESS');
+rule('REVIEW', true, 'La proposition nécessite une nouvelle revue. Aucun paquet ne peut être livré sur cette réponse.',
+  'MAX2_PLANNING_QUALITY_NOT_PROVEN', 'MAX2_REPAIR_REAUTHORIZATION_REQUIRED',
+  'MENTOR_CODE_SYNTAX_INVALID','MENTOR_UNINSPECTED_EDIT','MENTOR_TEST_REQUIRED','MENTOR_JSON_INVALID');
+export function max2Decision(code) {
+  const row = rules.get(code);
+  return row ? {...row} : null;
+}
+rule('REINSPECT', true, 'Le code a changé depuis la validation de Teacher. Je bloque l’ancien plan. Il faut relire la version courante avant de produire du code.',
+  'TEACHER_APPROVAL_CANDIDATE_SHA_STALE');
+rule('REQUIRE_EVIDENCE', true, 'La preuve audio est incomplète. Il faut associer une synthèse locale et sa transcription vérifiée avant de valider cet objectif.',
+  'VOICE_PROOF_PAIR_REQUIRED');
+
+// Only internal software outcomes, never a user's text or a missing resource.
+// A changed SHA calls for inspection, a missing WAV calls for evidence.
+// Neither is a reason to write source code or replay a local command.
+export function max2RepairDetail(code) {
+  switch (code) {
+    case 'MAX2_LOCAL_TERMINAL_FAILURE':
+      return 'Vérifier le reçu de la commande locale et le contrat de réponse du modèle. Reproduire en isolation, corriger si le défaut est logiciel et tester sans rejouer la commande.';
+    case 'MAX2_PLANNING_QUALITY_NOT_PROVEN':
+      return 'Reproduire le rejet des plans locaux. Vérifier le format et les critères du plan sans assouplir la validation.';
+    case 'MENTOR_JSON_INVALID':
+      return 'Contrôler la fin de sortie et le schéma du codeur. Tester les réponses tronquées et les réponses complètes.';
+    default:return null;
+  }
+}
+
+// A question is a local draft, never a grant to call an external model.
+// Only fixed, reviewable diagnostics may cross into this draft.
+const expertQuestions = new Map([
+  ['MAX2_LOCAL_TERMINAL_FAILURE','Un modèle local a échoué après la prise en charge de sa commande. Comment distinguer une réponse tronquée d’un contrat JSON invalide sans renvoyer la commande ?'],
+  ['MAX2_PLANNING_QUALITY_NOT_PROVEN','Deux modèles locaux doivent produire un plan JSON court et vérifiable. Comment traiter des plans insuffisants en respectant un budget de 256 jetons ?'],
+  ['MENTOR_JSON_INVALID','Comment distinguer une réponse JSON incomplète d’un objet JSON complet mais hors schéma, sans accepter de réparation ambiguë ?'],
+  ['MENTOR_CODE_SYNTAX_INVALID','Comment isoler une faute de syntaxe dans un remplacement JavaScript sans exécuter le code reçu ?'],
+  ['MENTOR_UNINSPECTED_EDIT','Comment borner une modification aux lignes réellement inspectées et rejeter une zone ambiguë ?'],
+  ['MENTOR_TEST_REQUIRED','Comment construire un test de régression qui échoue sur la version initiale et préserve les cas déjà valides ?'],
+]);
+export function expertQuestion(code){
+  const question=expertQuestions.get(code);
+  return question?question+' Propose une méthode locale, un cas négatif et un critère vérifiable de réussite.':null;
+}
+
+// Show the category actually frozen into the Teacher request. An observation
+// from Mentor is useful for the next attempt, not evidence of correctness.
+const rememberedIssue=new Map([
+  ['FORMAT','le format attendu de la réponse'],['SYNTAX','la syntaxe JavaScript'],
+  ['API','la compatibilité des fonctions exportées'],['SEARCH','la zone de code inspectée'],
+  ['REGRESSION','la présence d’un nouveau test de régression'],['NO_CHANGE','la réalité de la modification'],
+]);
+export function activeLesson(job){
+  const spec=job?.result_json?.teacher_bridge?.request?.spec;
+  const issue=spec?.local_coder_prompt_version===2 && rememberedIssue.get(spec.local_coder_feedback);
+  return issue?'Mentor a signalé un problème antérieur. Le nouveau mandat demande de vérifier '+issue+'. Le résultat reste à tester.':null;
+}
+
+function roadmapLabel(job) {
+  const id=job?.roadmap_id || job?.optional_context?.roadmap_id;
+  return typeof id==='string' && /^(?:ROADMAP-PROOF-)?(?:GEN2|MEL)-[A-Z0-9-]{1,44}$/.test(id)?id:null;
+}
+const title = id => id ? 'MAX2 · '+id : 'MAX2';
+export function currentMax2Decision(job, control, watchdog, now) {
+  const tick=Date.parse(watchdog?.last_tick_at);
+  if(!job?.id || !watchdog || control?.paused!==false || control.max_autonomy!==true ||
+    job.requested_by!=='mel-autonomy'||job.id!==watchdog.last_job_id||job.status!==watchdog.last_job_status||
+    !Number.isSafeInteger(job.updated_at)||!(tick>=job.updated_at && tick>=Number(control.updated_at||0)&&tick<=now&&now-tick<=900000)) return null;
+  return max2Decision(watchdog.last_block_reason);
+}
+
+// Authenticated owner surfaces only. Use fixed descriptions and timestamps,
+// never render a database error, model text, job prompt or command identifier.
+export function coreMessages({control,access,council,watchdog,active,jobs=[],supervision,now=Date.now()}) {
+  const messages=[];
+  const decision=currentMax2Decision(active,control,watchdog,now);
+  const lesson=activeLesson(active);
+  if(decision?.blocked) {
+    const at=Date.parse(watchdog.last_tick_at);
+    const recorded=watchdog.coordination?.repair_recorded===true && max2RepairDetail(watchdog.last_block_reason);
+    const draft=expertQuestion(watchdog.last_block_reason);
+    messages.push({key:decision.decision+'-'+active.updated_at,at,title:title(roadmapLabel(active)),
+      ...(draft?{expert_question:draft}:{}),
+      text:decision.message+(recorded?' J’ai inscrit le diagnostic au registre des corrections. La mise en file et le résultat restent à vérifier.':'')});
+  }
+  if(lesson&&Number.isSafeInteger(active.updated_at)&&control?.paused===false&&control.max_autonomy===true)
+    messages.push({key:'mentor-'+active.updated_at,at:active.updated_at,title:'Apprentissage de MAX2',text:lesson});
+  if(access?.expires>now&&access.expires-now<=15*60_000)
+    messages.push({key:'expiry-'+access.expires,at:access.expires-15*60_000,title:'Mandat MAX2',
+      text:'Le mandat local arrive à échéance dans moins de 15 minutes. Je vais vérifier sa validité avant chaque commande.'});
+  if(control?.paused===false&&control.max_autonomy===true&&access?.scope==='OBSERVE'&&Number.isSafeInteger(control.updated_at))
+    messages.push({key:'mandate-'+control.updated_at,at:control.updated_at,title:'Accès MAX2 à vérifier',text:access.message});
+  if(council?.at<=now&&now-council.at<86400000&&council.decision!=='APPROVED')
+    messages.push({key:'council-'+council.head+'-'+council.decision,at:council.at,title:'Council · '+council.head.slice(0,10),
+      text:council.reason+(council.action?' Une décision est disponible dans le panneau Council du chat.':'')});
+  const failed=new Map();
+  for(const job of jobs){
+    const id=roadmapLabel(job);
+    if(!id||!job.id||job.requested_by!=='mel-autonomy'||!Number.isSafeInteger(job.updated_at)||
+        job.updated_at>now||now-job.updated_at>86400000)continue;
+    if(!failed.has(id))failed.set(id,{attempts:new Set(),latest:0,verified:0,voice:false});
+    const g=failed.get(id);
+    if(job.status==='COMPLETED')g.verified=Math.max(g.verified,job.updated_at);
+    if(job.status!=='FAILED')continue;
+    g.attempts.add(job.id);
+    if(job.updated_at>=g.latest){
+      g.latest=job.updated_at;
+      g.voice=id==='GEN2-22' && (job.error==='VOICE_PROOF_PAIR_REQUIRED'||job.result_json?.runtime_recertification?.code==='VOICE_PROOF_PAIR_REQUIRED');
+    }
+  }
+  for(const [id,g] of failed){
+    if(g.attempts.size<3 || g.verified>=g.latest)continue;
+    messages.push({key:'repeat-'+id+'-'+g.latest,at:g.latest,title:title(id),
+      text:g.attempts.size+' tentatives en échec sur 24 h. '+(g.voice?max2Decision('VOICE_PROOF_PAIR_REQUIRED').message:
+      'Je propose de vérifier le premier échec reproductible et de tester sa correction avant une nouvelle tentative.')});
+  }
+  for(const [lane,cycle] of Object.entries(supervision?.cycles||{})){
+    if(cycle.status==='STALE'&&lane==='minute')
+      messages.push({key:'stale-'+cycle.at,at:cycle.at,title:'Surveillance interrompue',text:'Le dernier cycle remonte à plus de trois minutes. Je dois vérifier le heartbeat avant de confirmer la santé de MEL.'});
+    if(cycle.status!=='OBSERVED')continue;
+    const broken=cycle.modules.filter(m=>m.status==='FAILED').map(m=>m.label);
+    if(broken.length)messages.push({key:'modules-'+lane+'-'+broken.join('-')+'-'+Math.floor(cycle.at/3600000),at:cycle.at,title:'Incident sur '+broken.join(', '),
+      text:'Le cycle a signalé un échec. Je propose de contrôler le prochain résultat et de traiter la cause dans la file de correction.'});
+    const tools=cycle.tools;
+    if(tools?.failed)messages.push({key:'tools-'+tools.affected.join('-')+'-'+Math.floor(cycle.at/3600000),at:cycle.at,title:'Échec d’outil',
+      text:tools.failed+' appels en échec'+(tools.affected.length?' dans '+tools.affected.join(', '):'')+'. Je propose de vérifier les reçus avant tout nouvel envoi.'});
+  }
+  return messages.slice(0,6);
+}

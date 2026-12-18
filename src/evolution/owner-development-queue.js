@@ -312,7 +312,7 @@ export async function enqueueSupervisedDevelopmentRequest({
 
   // MAX2 preflight requires the scheduler's private admission and lease.
   // Return the durable receipt before either inline or waitUntil preflight.
-  if (origin === 'ecosystem-watch' && requester === 'mel-autonomy' && max2OnlyRuntime(env)) {
+  if (['ecosystem-watch','error-ledger','self-audit-supervisor'].includes(origin) && requester === 'mel-autonomy' && max2OnlyRuntime(env)) {
     return publicJob(job, { created: createdResult.created });
   }
 

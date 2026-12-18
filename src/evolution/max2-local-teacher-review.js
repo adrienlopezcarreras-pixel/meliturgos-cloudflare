@@ -374,23 +374,26 @@ async function inspectPlanningArchive({db,job,policy,old,now=Date.now()}){
  }catch{return null;}
 }
 
-// A second completed pair can exist after one deployment interrupted a
+// A completed pair can follow either a failed plan or an earlier pair after a
 // mission and a later release invalidated its new grant. Keep the first
 // checkpoint byte-for-byte. Never trust a stored status or hash by itself.
-async function verifyPriorPair({env,job,policy,old}){
+async function verifyPriorPlanning({env,job,policy,old}){
  const j=job.result_json,prior=j.max2_local_planning_archive??[];
  if(!Array.isArray(prior)||prior.length>1)return false;
  if(!prior.length)return true;
  const a=prior[0],auth=a?.workDag?.max2_authority;
- if(!hasResumedMax2TeacherSlot(job)||a?.schema!=='mel.max2.completed-planning-archive/v1'||
+ const failed=a?.schema==='mel.max2.failed-planning-archive/v1';
+ if(!hasResumedMax2TeacherSlot(job)||(!failed&&a?.schema!=='mel.max2.completed-planning-archive/v1')||
     a.jobId!==job.id||!Number.isSafeInteger(a.sourceRevision)||a.sourceRevision<=0||a.sourceRevision>=job.updated_at||
     !auth||auth.ownerControlVersion>=old.ownerControlVersion||auth.workerSha===old.workerSha||
     auth.teacherRequestId===j.teacher_bridge.request.request_id)return false;
  const entries=j.teacher_bridge_history?.filter(h=>h?.request?.request_id===auth.teacherRequestId);
- if(entries?.length!==1||entries[0].status!=='STALE'||entries[0].stale_reason!=='PLANNING_PAIR_WORKER_AND_OWNER_ROTATED')return false;
+ const version=entries?.[0]?.request?.spec?.local_planning_prompt_version??1;
+ const reason=failed?'PLANNING_V'+version+'_PINNED_INCOMPLETE_OWNER_GRANT_ROTATED':'PLANNING_PAIR_WORKER_AND_OWNER_ROTATED';
+ if(entries?.length!==1||entries[0].status!=='STALE'||entries[0].stale_reason!==reason)return false;
  const past={...job,updated_at:a.sourceRevision,result_json:{...j,teacher_bridge:{...entries[0],status:'ANSWERED'},
   work_dag:a.workDag,max2_local_journal:a.localJournal,max2_local_planning_archive:[]}};
- if(max2RetirementPurpose(past)!=='retire-completed-planning'||
+ if(max2RetirementPurpose(past)!==(failed?'retire-failed-planning':'retire-completed-planning')||
     !await verifyMax2LocalTeacherApprovalReceipt({env,job:past,intent:auth,policy}))return false;
  for(const key of ['commandId','operationId','sessionId'])
   if(j.max2_local_journal?.some(r=>a.localJournal.some(previous=>previous[key]===r[key])))return false;
@@ -424,7 +427,7 @@ export async function retireStaleMax2LocalTeacherApproval({env,job,repository,ru
   const reason=completed?'PLANNING_PAIR_WORKER_AND_OWNER_ROTATED':planning?'PLANNING_V'+(r.spec.local_planning_prompt_version??1)+'_PINNED_INCOMPLETE_OWNER_GRANT_ROTATED':'TEACHER_APPROVAL_OWNER_GRANT_ROTATED';
   const planningArchive=planning?await inspectPlanningArchive({db,job,policy,old}):null;
   if(planning&&!planningArchive)return null;
-  if(!await verifyPriorPair({env,job,policy,old}))return null;
+  if(!await verifyPriorPlanning({env,job,policy,old}))return null;
   if(!await verifyMax2LocalTeacherApprovalReceipt({env,job,intent:{workerSha:old.workerSha,ownerControlVersion:old.ownerControlVersion},policy}))return null;
   const admission=await inspectMax2PreTeacherAdmission({env,repository,job,runtimeLeaseOwner,signal,purpose});
   const holder=await db.prepare(SINGLE_FLIGHT_AUTONOMY_JOB_SQL).first();
@@ -434,7 +437,7 @@ export async function retireStaleMax2LocalTeacherApproval({env,job,repository,ru
      !max2OneClickIntentMatches(fresh.max2_one_click_intent,fresh,readMax2OneClickPolicy(env))||signal?.aborted)return null;
   const at=new Date().toISOString();
   if(planningArchive&&!same(await inspectPlanningArchive({db,job,policy,old}),planningArchive))return null;
-  if(!await verifyPriorPair({env,job,policy,old})||signal?.aborted)return null;
+  if(!await verifyPriorPlanning({env,job,policy,old})||signal?.aborted)return null;
   const archives=planningArchive?[...(result.max2_local_planning_archive??[]),planningArchive]:result.max2_local_planning_archive;
   const archived={...b,status:'STALE',stale_at:at,stale_reason:reason,previous_last_teacher_review:result.last_teacher_review??null};
   const next={...result,teacher_bridge:null,last_teacher_review:null,teacher_bridge_history:[...history,archived],

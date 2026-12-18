@@ -223,6 +223,7 @@ async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=an
    local_compute_telemetry:{observed_at:at,cpu_percent:35,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:false,active_jobs:0}};
   await db.prepare('INSERT INTO computer_devices(id,token_hash,name,platform,capabilities,allowed_apps,halted,created_at,last_seen_at,metadata) VALUES(?,?,?,?,?,?,?,?,?,?)')
    .bind('pc-1','fixture','pc','windows','[]','[]',0,at,at,JSON.stringify(metadata)).run();
+  let receiptJobId=j.id;
   let dispatches=0;const batch=db.batch.bind(db);
   db.batch=async statements=>{
    const result=await batch(statements);
@@ -231,7 +232,7 @@ async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=an
     dispatches++;const plan=JSON.parse(row.plan_json);
     const window=plan.steps[0].payload.owner_inference_deadline_ms-row.created_at;
     assert.ok(window>=100000&&window<=110000,`Teacher CPU-light inference window ${window}`);
-    const persisted=await canonical.get(j.id);
+    const persisted=await canonical.get(receiptJobId);
     assert.equal(persisted.result_json.max2_local_teacher_receipts.filter(r=>r.commandId===row.id).length,1);
     assert.equal(plan.steps[0].payload.local_only,true);assert.equal(plan.steps[0].payload.model_digest,modelDigest);
     // Exact native pre-cutover Teacher claims must be possible without a
@@ -266,7 +267,7 @@ async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=an
    return Response.json({object:{sha:head}});
   };
   const run=async()=>runMax2LocalTeacherReview({env,job:await canonical.get(j.id),repository,runtimeLeaseOwner:lease,fetchImpl});
-  await fn({run,db,canonical,job,env,intent,policy,lease,control,repository,dispatches:()=>dispatches});
+  await fn({run,db,canonical,job,env,intent,policy,lease,control,repository,expectReceiptFor:id=>{receiptJobId=id;},dispatches:()=>dispatches});
  }finally{db.close();}
 }
 test('local Teacher retries only pre-admission receipt contention and preserves the no-dispatch proof on exhaustion',()=>fixture(async f=>{
@@ -1096,7 +1097,7 @@ test('no change to a completed plan on STOP, current version, unbound evidence, 
 
 // Run the scheduler across real SQLite claims and simulated isolated local reviews.
 // A second owner launch may invalidate an approval before the first PLAN is sent.
-for(const stage of ['approved','planned','tampered','stop'])test('second-pass Teacher reinspection after a release: '+stage,()=>fixture(async f=>{
+for(const stage of ['approved','planned','tampered','stop','failed-then-planned','failed-tampered'])test('second-pass Teacher reinspection after a release: '+stage,()=>fixture(async f=>{
  const {readFileSync}=await import('node:fs');
  const {currentRoadmap}=await import('../../src/evolution/autonomy-supervisor.js');
  const {runAutonomyRuntimeTick}=await import('../../src/evolution/autonomy-runtime-core.js');
@@ -1104,7 +1105,7 @@ for(const stage of ['approved','planned','tampered','stop'])test('second-pass Te
  const {consumeMax2OneClickIntent}=await import('../../src/evolution/max2-one-click-consumer.js');
  const preflight=prepareLocalDevelopmentRequest({goal:objective,context:{job_id:f.job.id}});
  await f.canonical.update(f.job.id,{plan_json:{...f.job.plan_json,preflight}},{expected:f.job});
- const {out,job,next}=await rotatedApproval(f,{mutate:async(f,j)=>completedPlans(f,j)});
+ const {out,job,next}=await rotatedApproval(f,{mutate:async(f,j)=>stage.startsWith('failed-')?failedPlan(f,j):completedPlans(f,j)});
  assert.equal(out?.kind,'LOCAL_TEACHER_STALE_ARCHIVED');
  assert.equal(job.result_json.autonomy_queue_pass.round,2);
  const item=currentRoadmap().find(i=>i.id===job.optional_context.roadmap_id);
@@ -1134,6 +1135,7 @@ for(const stage of ['approved','planned','tampered','stop'])test('second-pass Te
  assert.equal(f.dispatches(),2);
  if(stage!=='approved'){
   await completedPlans({...f,control:next},reviewed,'next');
+  if(stage==='failed-tampered')await f.db.prepare("UPDATE computer_commands SET error_code='ALTERED' WHERE id='failed-plan-1'").run();
   if(stage==='tampered')await f.db.prepare("UPDATE computer_commands SET result_json='{}' WHERE id='planned-0'").run();
  }
  const prior=await read();
@@ -1145,7 +1147,7 @@ for(const stage of ['approved','planned','tampered','stop'])test('second-pass Te
  await f.db.prepare("UPDATE dev_bridge_state SET status=?,last_seen=?,metadata_json=? WHERE bridge_id='mel-autonomy-control'")
   .bind(stage==='stop'?'PAUSED':'MAX_AUTONOMY',now,JSON.stringify(control)).run();
  Object.assign(f.env,{MEL_DEPLOYED_GIT_SHA:head,MEL_CANONICAL_CANDIDATE_SHA:head});
- if(stage==='stop'||stage==='tampered'){
+ if(stage==='stop'||stage==='tampered'||stage==='failed-tampered'){
   const repo=f.canonical.scopeAutonomyRuntimeWrites({owner:f.lease,controlVersion:now});
   const result=await retireStaleMax2LocalTeacherApproval({env:f.env,job:prior,repository:repo,runtimeLeaseOwner:f.lease});
   assert.equal(result,null);
@@ -1160,7 +1162,8 @@ for(const stage of ['approved','planned','tampered','stop'])test('second-pass Te
  const archives=resumed.result_json.max2_local_planning_archive;
  assert.equal(archives.length,stage==='approved'?1:2);
  assert.deepEqual(archives[0],job.result_json.max2_local_planning_archive[0]);
- if(stage==='planned')assert.deepEqual(archives[1].workDag,prior.result_json.work_dag);
+ if(stage==='failed-then-planned')assert.equal(archives[0].schema,'mel.max2.failed-planning-archive/v1');
+ if(stage==='planned'||stage==='failed-then-planned')assert.deepEqual(archives[1].workDag,prior.result_json.work_dag);
  assert.deepEqual(resumed.result_json.max2_local_teacher_receipts,prior.result_json.max2_local_teacher_receipts);
  assert.equal(f.dispatches(),2);
  assert.equal((await tick()).max2?.kind,'TEACHER_REQUEST_QUEUED');
@@ -1188,3 +1191,57 @@ for(const [planningVersion,variant] of [[5,'ok'],[7,'ok'],[7,'missingMode']])
   }
   assert.equal(f.dispatches(),1);
  },{proofTask:true,runtimeGenerated:true,correctedPrompt:true,planningVersion}));
+
+test('heartbeat admits a single verified CORE incident only with authority and a free slot',()=>fixture(async f=>{
+ const {admitCoreRepair,verifiedCoreRepair}=await import('../../src/evolution/core-repair.js');
+ const {recordAutonomyProgressWatchdog}=await import('../../src/evolution/autonomy-progress-watchdog.js');
+ const {AutonomySupervisor}=await import('../../src/evolution/autonomy-supervisor.js');
+ const opts={env:f.env,workerSha:f.env.MEL_DEPLOYED_GIT_SHA,owner:f.lease,version:f.control.owner_control_version};
+ const code='MAX2_LOCAL_TERMINAL_FAILURE';
+ Object.assign(f.env,{MEL_GITHUB_BRANCH:'candidate/mel-clean-autonomy',MEL_TEACHER_BRANCH:'candidate/mel-clean-autonomy'});
+ for(let i=0;i<5;i++){
+  const report=await recordAutonomyProgressWatchdog(f.db,{max2:{kind:'WAIT',code},
+   progress:{job_id:f.job.id,job_status:'TEACHER_APPROVED',waiting_external:true,work_remaining:true,block_reason:code}},
+   {maxAutonomy:true});
+  assert.equal(report.coordination.repair_recorded,true);
+ }
+ const ledger=()=>f.db.prepare("SELECT count,status,job_id FROM mel_error_ledger WHERE source='max2/local'").first();
+ assert.equal((await ledger()).count,1);
+ assert.equal(await admitCoreRepair({...opts,owner:'not-the-owner'}),'NOT_AUTHORIZED');
+ assert.equal(await admitCoreRepair({...opts,signal:AbortSignal.abort()}),'NOT_AUTHORIZED');
+ assert.equal(await admitCoreRepair({...opts,workerSha:'f'.repeat(40)}),'NOT_AUTHORIZED');
+ assert.equal(await admitCoreRepair(opts),'PENDING');
+ assert.equal((await ledger()).status,'OPEN');
+ await f.canonical.update(f.job.id,{status:'FAILED'},{expected:f.job});
+ await Promise.all([admitCoreRepair(opts),admitCoreRepair(opts)]);
+ const link=await ledger();
+ assert.equal(link.status,'QUEUED');
+ const fresh=await f.canonical.get(link.job_id);
+ assert.equal(fresh.status,'QUEUED');assert.equal(await verifiedCoreRepair(f.db,fresh),true);
+ assert.equal(await verifiedCoreRepair(f.db,{...fresh,goal:'replace'}),false);
+ assert.equal(await admitCoreRepair(opts),'NO_PENDING_REPAIR');
+ assert.equal((await f.db.prepare("SELECT COUNT(*) n FROM dev_jobs WHERE id LIKE 'error-ledger-%'").first()).n,1);
+ const picked=await new AutonomySupervisor({repository:f.repository,roadmap:[{id:'GEN2-17',title:'Another',status:'PLANNED',priority:'P0',depends_on:[]}]}).ensureNextJob();
+ assert.equal(picked.job?.id,fresh.id,JSON.stringify(picked.external_progress));
+ assert.equal(f.dispatches(),0);
+ const {runAutonomyRuntimeTick}=await import('../../src/evolution/autonomy-runtime-core.js');
+ const {readFileSync}=await import('node:fs');
+ const inspected=[];
+ const fetchImpl=async input=>{
+  const url=String(input);
+  if(url.includes('/git/ref/heads/')||url.includes('/commits/'))return Response.json({object:{sha:opts.workerSha},sha:opts.workerSha});
+  const path=fresh.optional_context.inspection_paths.find(p=>url.endsWith('/contents/'+p+'?ref='+opts.workerSha));
+  if(!path)return new Response('',{status:404});
+  inspected.push(path);
+  return Response.json({type:'file',sha:'f'.repeat(40),content:readFileSync(path).toString('base64')});
+ };
+ const tick=()=>runAutonomyRuntimeTick(f.env,{repository:f.repository,epochMs:0,runtimeLeaseOwner:f.lease,fetchImpl,roadmap:[{id:'GEN2-17',status:'PLANNED',title:'Another',priority:'P0'}]});
+ const step=await tick();
+ assert.equal(step.max2?.kind,'TEACHER_REQUEST_QUEUED',JSON.stringify(step.max2||step.progress));
+ assert.ok(inspected.includes('src/evolution/max2-local-step.js'));
+ f.expectReceiptFor(fresh.id);
+ const review=await tick();
+ assert.equal(review.max2?.kind,'LOCAL_TEACHER_REVIEW_RECORDED',JSON.stringify(review.max2||review.progress));
+ assert.equal(f.dispatches(),1);
+ assert.equal((await f.canonical.get(link.job_id)).status,'TEACHER_APPROVED');
+},{runtimeGenerated:true}));

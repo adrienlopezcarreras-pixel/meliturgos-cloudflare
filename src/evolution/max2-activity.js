@@ -1,3 +1,5 @@
+import {readCoreSupervision} from '../diagnostics/core-supervision.js';
+import {currentMax2Decision,max2Decision} from './max2-coordination.js';
 // Shared owner API and chat projection. Reads cannot grant, claim or retry
 // work. A queued command, saved plan or prepared package is not delivery.
 import {buildAutonomyActivity} from './autonomy-activity.js';
@@ -40,6 +42,8 @@ export function localMissionStage({activity,job,raw,access,now}){
  const tick=Date.parse(w.last_tick_at);
  const current=w.last_job_id===job.id&&w.last_job_status===job.status&&Number.isFinite(tick)&&
     tick>=job.updated_at&&tick>=Number(activity.control.updated_at||0)&&tick<=now&&now-tick<=900000;
+ if(current && w.last_block_reason==='TEACHER_APPROVAL_CANDIDATE_SHA_STALE')
+  return stage('BLOCKED',max2Decision(w.last_block_reason).message,true);
  if(current&&diagnostics.has(w.last_block_reason))
   return stage('BLOCKED',diagnostics.get(w.last_block_reason),true);
  if(job.status==='REPAIR_REQUIRED')return stage('REPAIR',diagnostics.get('MAX2_REPAIR_REAUTHORIZATION_REQUIRED'),true);
@@ -95,7 +99,8 @@ export function localMissionStage({activity,job,raw,access,now}){
 
 export async function buildExecutionActivity(env,options={}){
  const now=options.now??Date.now();
- const activity=await buildAutonomyActivity(env,{...options,now});
+ const [activity,supervision]=await Promise.all([buildAutonomyActivity(env,{...options,now}),readCoreSupervision(env?.DB,now)]);
+ if(supervision)activity.supervision=supervision;
  if(env?.MEL_AUTONOMY_ENGINE!=='MAX2_ONLY')return activity;
  const job=activity.jobs.find(j=>j.queue_state==='ACTIVE'&&j.requested_by==='mel-autonomy');
  const repo=options.repository||new D1DevJobRepository(env.DB);
@@ -112,6 +117,8 @@ export async function buildExecutionActivity(env,options={}){
   local_coder:ready,local_coder_reason:ready?null:pc.code,proofs:ready?'available':'unconfirmed'};
  activity.max2={local_ready:ready,package_enabled:env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED==='true',
   runtime_enabled:env.MEL_MAX2_RUNTIME_ENABLED==='true'&&env.MEL_MAX2_LOCAL_RUNTIME_ENABLED==='true'};
+ const decision=currentMax2Decision(job,activity.control,activity.watchdog,now);
+ if(decision&&raw?.id===job.id&&raw.status===job.status&&raw.updated_at===job.updated_at) activity.coordination=decision;
  const detail=localMissionStage({activity,job,raw,access,now});
  if(detail){
   job.max2_stage=detail.phase;

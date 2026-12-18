@@ -4,6 +4,9 @@ import { runAutonomyRuntimeTick } from '../evolution/autonomy-runtime.js';
 import { getAutonomyControl, setAutonomyControl, isOwnerAutonomyStop } from '../evolution/autonomy-control.js';
 import { D1EvolutionLedger } from '../evolution/evolution-ledger.js';
 import { readActivityListEpoch } from '../evolution/autonomy-activity.js';
+import {readCouncilStatus} from '../evolution/council-review.js';
+import {max2Access} from '../evolution/max2-coordination.js';
+import {max2OnlyRuntime} from '../evolution/max2-runtime-handoff.js';
 import { buildExecutionActivity } from '../evolution/max2-activity.js';
 
 function capabilityError(message, code = message) {
@@ -38,7 +41,10 @@ export function registerAutonomyCapabilities(bus, env = {}) {
     // What MAX is doing right now, so answers come from facts, not imagination.
     const terminal = new Set(['COMPLETED', 'COMMITTED', 'FAILED', 'CANCELLED']);
     const work = activity ? {
-      ...(activity.max2 ? { max2: activity.max2, execution_policy: activity.execution_policy } : {}),
+      supervision:activity.supervision || null,
+      waiting:activity.counts?.waiting ?? null,
+      coordination:activity.coordination || null,
+      ...(activity.max2 ? { access:max2Access(env,control),council:await readCouncilStatus(env),max2: activity.max2, execution_policy: activity.execution_policy } : {}),
       watchdog: activity.watchdog ? {
         status: activity.watchdog.status || null,
         tripped: activity.watchdog.tripped === true,
@@ -47,6 +53,7 @@ export function registerAutonomyCapabilities(bus, env = {}) {
         last_tick_at: activity.watchdog.last_tick_at || null,
       } : null,
       active_jobs: activity.jobs.filter(job => activity.max2 ? job.queue_state === 'ACTIVE' : !terminal.has(job.status)).slice(0, 3).map(job => ({
+        roadmap_id: job.roadmap_id || null, max2_stage:job.max2_stage || null,
         id: job.id, status: job.status, status_text: job.status_text, origin: job.origin,
         goal: String(job.goal || '').slice(0, 200), idle_minutes: job.idle_minutes,
         current_step: job.max2_stage ? job.status_text : (job.pipeline.find(step => step.state !== 'done') || {}).label || null,
@@ -310,11 +317,11 @@ export function registerAutonomyCapabilities(bus, env = {}) {
     output_schema: { type: 'object', additionalProperties: true },
     risk: 'MEDIUM',
     permissions: [],
-    health: env.DB && env.AI ? 'HEALTHY' : 'DEGRADED',
+    health: env.DB && (max2OnlyRuntime(env) || env.AI) ? 'HEALTHY' : 'DEGRADED',
     enabled: true,
   }, async (_input, context = {}) => {
     if (!env.DB) throw capabilityError('DB_BINDING_MISSING');
-    if (!env.AI || typeof env.AI.run !== 'function') throw capabilityError('AI_BINDING_MISSING');
+    if (!max2OnlyRuntime(env) && (!env.AI || typeof env.AI.run !== 'function')) throw capabilityError('AI_BINDING_MISSING');
     const repository = new D1DevJobRepository(env.DB);
     return runAutonomyRuntimeTick(env, {
       repository,

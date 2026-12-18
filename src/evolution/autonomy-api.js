@@ -1,15 +1,18 @@
+import {signedLocalLaunch} from './max2-owner-local-launch.js';
+import {readCoreSupervision} from '../diagnostics/core-supervision.js';
+import {coreMessages,max2Access} from './max2-coordination.js';
 import { activeAutonomyMission } from './provider-exhaustion-rotation.js';
 import { readMaintenanceFence } from '../maintenance/maintenance-gate.js';
 import { createSystemBackupService } from '../backup/system-backup-runtime.js';
 import { inspectBackupReadiness } from '../maintenance/global-reset.js';
 import { inspectMaintenanceStorage, inspectWorkDagsForReset, assertNoActiveWorkLeases, globalCleanupReadiness } from '../maintenance/global-reset.js';
-import { approveCouncilReviewByOwner, pendingOwnerCouncilApprovals } from './council-review.js';
+import { approveCouncilReviewByOwner, pendingOwnerCouncilApprovals, readCouncilStatus } from './council-review.js';
 import { requireAuth } from '../core/security.js';
 import { D1DevJobRepository } from '../dev/d1-dev-job-repository.js';
 import { AutonomySupervisor, isSupervisedAutonomyJob } from './autonomy-supervisor.js';
 import { runAutonomyRuntimeTick } from './autonomy-runtime.js';
 import { max2OnlyDisabledReason, max2OnlyRuntime } from './max2-runtime-handoff.js';
-import { readAutonomyControl } from './autonomy-control.js';
+import { readAutonomyControl,postReleaseMax2Pause } from './autonomy-control.js';
 import { canAuthorizeMax2Pilot, max2CutoverClockExpiredOnly } from './max2-owner-cutover.js';
 import { isMax2CanonicalJobId } from './max2-canonical-mission.js';
 import {readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
@@ -119,12 +122,15 @@ function readRuntimeConfiguration(env, control) {
 export async function getAutonomyState(env, { repository = null, autonomyControlState = null, roadmap = null } = {}) {
   const repo = repository || new D1DevJobRepository(env.DB);
   const supervisor = new AutonomySupervisor({ repository: repo, ...(roadmap ? { roadmap } : {}) });
-  const [state, readiness, control, progressWatchdog] = await Promise.all([
+  const [council, supervision, state, readiness, control, progressWatchdog] = await Promise.all([
+    readCouncilStatus(env),
+    readCoreSupervision(env.DB),
     supervisor.state(),
     getAutonomyReadiness({ repository: repo }),
     getAutonomyControl(env.DB, { memoryState: autonomyControlState }),
     readAutonomyProgressWatchdog(env.DB),
   ]);
+  const access=max2OnlyRuntime(env)?max2Access(env,control):null;
   const autonomyJobs = state.jobs.filter(isSupervisedAutonomyJob);
   const pendingJobs = autonomyJobs.filter(job => !TERMINAL.has(String(job.status || '').toUpperCase()));
   const slot = control.paused ? null : activeAutonomyMission(pendingJobs);
@@ -151,6 +157,9 @@ export async function getAutonomyState(env, { repository = null, autonomyControl
       next_action: readiness.next_action,
     },
     progress_watchdog: progressWatchdog,
+    supervision,
+    max2_access:access,
+    core_messages: coreMessages({access,council:council?.[0],control,watchdog:progressWatchdog,active:slot,jobs:autonomyJobs,supervision}),
     counts: {
       total_autonomy_jobs: autonomyJobs.length,
       owner_requested: autonomyJobs.filter(job => job?.requested_by === 'owner-chat').length,
@@ -210,7 +219,8 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
   const isTick = url.pathname === '/api/gen2/autonomy/tick';
   const isPause = url.pathname === '/api/gen2/autonomy/pause';
   const isResume = url.pathname === '/api/gen2/autonomy/resume';
-  const isMax = url.pathname === '/api/gen2/autonomy/max' || url.pathname === '/api/gen2/autonomy/owner-max';
+  const ownerDispatch = url.pathname === '/api/gen2/autonomy/owner-local-launch';
+  const isMax = ownerDispatch || url.pathname === '/api/gen2/autonomy/max' || url.pathname === '/api/gen2/autonomy/owner-max';
   const isMax2Repair = url.pathname === '/api/gen2/autonomy/max2-repair';
   const isLaunchReadiness = url.pathname === '/api/gen2/autonomy/launch-readiness';
   const isLaunchPrepare = url.pathname === '/api/gen2/autonomy/launch-prepare';
@@ -244,8 +254,14 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
     }, { headers: { 'cache-control': 'no-store' } });
   }
 
-  const auth = requireAuth(request, env);
-  if (!auth.ok) return auth.response;
+  let signed=null;
+  if(ownerDispatch){
+    signed=await signedLocalLaunch(request,env,readRuntimeConfiguration(env,null).deployed_sha);
+    if(!signed)return Response.json({ok:false,code:'SIGNED_OWNER_DISPATCH_REQUIRED'},{status:403});
+  }else{
+    const auth = requireAuth(request, env);
+    if (!auth.ok) return auth.response;
+  }
 
   // Reuse the canonical owner MAX endpoint for a read-only initial cutover
   // draft. No migration, launch preparation, model call, lease or grant.
@@ -366,10 +382,16 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
 
   // A PC-only Council approval waits for the owner (owner rule 21/10/2026).
   if (isCouncilOwner) {
-    if (request.method === 'GET') return Response.json({ ok: true, pending: await pendingOwnerCouncilApprovals(env) }, { headers: { 'cache-control': 'no-store' } });
+    if (request.method === 'GET') return Response.json({ ok: true, pending: await pendingOwnerCouncilApprovals(env), reviews:await readCouncilStatus(env,{owner:true}) }, { headers: { 'cache-control': 'no-store' } });
     if (request.method !== 'POST') return Response.json({ ok: false, code: 'METHOD_NOT_ALLOWED' }, { status: 405, headers: { allow: 'GET, POST' } });
     const body = await request.json().catch(() => ({}));
-    const result = await approveCouncilReviewByOwner(env, body?.key);
+    if ((request.headers.get('origin') && request.headers.get('origin')!==url.origin) ||
+        !/^application\/json(?:\s*;|$)/i.test(request.headers.get('content-type')||'') ||
+        !['CONFIRM_PC','OWNER_EXCEPTION'].includes(body?.action) ||
+        !/^[a-f0-9]{40}$/.test(body?.expected_sha) || !/^[a-f0-9]{64}$/.test(body?.expected_digest))
+      return Response.json({ok:false,code:'COUNCIL_SNAPSHOT_REQUIRED'},{status:400});
+    const result = await approveCouncilReviewByOwner(env, body.key,{action:body.action,expectedHead:body.expected_sha,expectedDigest:body.expected_digest});
+    if(result.ok) return Response.json({ok:true,head:result.record.head,source:result.record.approval_source},{headers:{'cache-control':'no-store'}});
     return Response.json(result, { status: result.ok ? 200 : 409, headers: { 'cache-control': 'no-store' } });
   }
 
@@ -549,7 +571,7 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
   }
 
   if (isMax) {
-    const body = await request.clone().json().catch(() => ({}));
+    const body = signed?.body ?? await request.clone().json().catch(() => ({}));
     const enabled = body?.enabled !== false;
     const max2Requested=Object.hasOwn(body||{},'max2_cutover');
     const oneClickRequested=Object.hasOwn(body||{},'max2_one_click');
@@ -594,6 +616,7 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
         return reviewRefusal('MAX2_REVIEW_DEVICE_CHANGED');
     }
     const current = await getAutonomyControl(env.DB, { memoryState: autonomyControlState });
+    if(signed&&!postReleaseMax2Pause(current))return reviewRefusal('MAX2_POST_RELEASE_PAUSE_REQUIRED');
     if(oneClickRequested&&(!Number.isSafeInteger(body.max2_observed_control_version)||body.max2_observed_control_version<=0||
        current.owner_control_version!==body.max2_observed_control_version||
        current.updated_at!==body.max2_observed_control_revision))
@@ -626,13 +649,15 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
       }
     }
     let control;
+    if(signed && (prepared?.readiness?.ok!==true||prepared.readiness.candidate_sha!==signed.sha||
+        !/^[a-f0-9]{64}$/.test(prepared.readiness.gate_digest)))return reviewRefusal('MAX2_OWNER_SHA_GATE_INVALID');
     try { control = await setOwnerMaxAutonomy(env.DB, {
       enabled,
       // The owner STOP must pause execution, not merely leave MAX mode:
       // regular runtime ticks can otherwise keep advancing pending jobs.
       paused: enabled ? false : true,
-      source: enabled ? 'owner-ui-launch-gate' : 'owner-ui',
-      reason: enabled ? 'owner-max-autonomy' : 'owner-stop',
+      source: signed ? 'owner-release-command' : enabled ? 'owner-ui-launch-gate' : 'owner-ui',
+      reason: signed ? 'owner-local-launch-'+signed.run : enabled ? 'owner-max-autonomy' : 'owner-stop',
       launch_approved_sha: prepared?.readiness?.candidate_sha,
       launch_approved_at: prepared?.readiness?.evaluated_at,
       launch_gate_digest: prepared?.readiness?.gate_digest,
@@ -648,6 +673,16 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
     }
     if (!enabled) {
       await resetAutonomyProgressWatchdog(env.DB, { status: 'DISABLED' }).catch(() => null);
+    }
+    if(signed){
+      // The existing minute trigger owns the next tick. Never dispatch
+      // another workflow, a model, or an extra execution slot here.
+      const persisted=await readAutonomyControl(env.DB);
+      if(persisted.updated_at!==control.updated_at||persisted.launch_approved_sha!==signed.sha||
+        !max2OneClickIntentMatches(persisted.max2_one_click_intent,persisted,oneClickPolicy))
+        return reviewRefusal('MAX2_CONTROL_READBACK_CHANGED');
+      return Response.json({ok:true,sha:signed.sha,paused:false,max_autonomy:true,scope:'LOCAL_ONLY',
+        local_publication:false,advanced:false},{headers:{'cache-control':'no-store'}});
     }
     const tick = enabled
       ? scheduleAcceptedMaxTick({ env, fetchImpl, waitUntil })

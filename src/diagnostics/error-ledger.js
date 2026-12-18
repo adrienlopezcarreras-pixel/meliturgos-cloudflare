@@ -126,7 +126,7 @@ async function reconcileMissingRepairLinks(db, now) {
 }
 
 /** Hourly: hand new errors, and errors back after a repair, to MAX. */
-export async function queueErrorRepairs(db, { enqueue, now = Date.now(), limit = MAX_REPAIRS_PER_RUN } = {}) {
+export async function queueErrorRepairs(db, { enqueue, now = Date.now(), limit = MAX_REPAIRS_PER_RUN, coreOnly = false } = {}) {
   if (!db?.prepare) return { ok: true, status: 'SKIPPED_NO_DB', queued: 0 };
   await ensureSchema(db);
   await ensureRepairSnapshots(db);
@@ -149,7 +149,10 @@ export async function queueErrorRepairs(db, { enqueue, now = Date.now(), limit =
   // A caller cannot expand automatic repair admission beyond one item per pass.
   // This is not an execution lock: the supervised D1 single-flight fence remains authoritative.
   const admissionLimit = Math.min(MAX_REPAIRS_PER_RUN, Math.max(0, Number(limit) || 0));
-  const rows = admissionLimit ? (await db.prepare("SELECT * FROM mel_error_ledger WHERE status = 'OPEN' ORDER BY count DESC, last_seen DESC LIMIT ?").bind(admissionLimit).all())?.results || [] : [];
+  const selection = coreOnly
+    ? "SELECT * FROM mel_error_ledger WHERE status = 'OPEN' AND (source='max2/local' OR source LIKE 'scheduled %') ORDER BY (source='max2/local') DESC,count DESC,last_seen DESC LIMIT ?"
+    : "SELECT * FROM mel_error_ledger WHERE status = 'OPEN' ORDER BY count DESC, last_seen DESC LIMIT ?";
+  const rows = admissionLimit ? (await db.prepare(selection).bind(admissionLimit).all())?.results || [] : [];
   const queued = [];
   for (const row of rows) {
     const again = Number(row.repairs) > 0 ? ` Déjà réparée ${row.repairs} fois sans effet : la correction précédente n’a pas suffi.` : '';
@@ -159,6 +162,13 @@ export async function queueErrorRepairs(db, { enqueue, now = Date.now(), limit =
       requestedBy: 'mel-autonomy',
       source: 'error-ledger',
       priority: 'P0',
+      // Pin the first inspection to the affected code and its regression,
+      // never a path or a command derived from an exception's text.
+      ...(row.source==='max2/local' ? {inspectionPaths:[
+        'src/evolution/max2-local-step.js','src/evolution/max2-local-plan-json.js','tests/gen2/max2-local-step.test.mjs',
+      ]} : row.source.startsWith('scheduled ') ? {inspectionPaths:[
+        'src/index.js','src/diagnostics/core-supervision.js','tests/core-supervision.test.mjs',
+      ]} : {}),
       evidence: { fingerprint: row.fingerprint, count: row.count, first_seen: row.first_seen, last_seen: row.last_seen },
     });
     if (!request) continue;

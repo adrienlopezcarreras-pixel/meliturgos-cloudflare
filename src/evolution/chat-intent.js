@@ -35,12 +35,47 @@ export function isMaxModeMention(text) {
   return /\b(?:mode|autonomie)\s+max(?:imale|imum)?\b|\bmax\s+(?:mode|autonomy)\b/i.test(value) || /\bMAX\b/.test(value);
 }
 
+function normalizedControlText(text) {
+  return String(text || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase().trim().replace(/\s+/g,' ');
+}
+
+// Only direct observations short-circuit conversation. A compound explanation
+// or a development request keeps its ordinary answer path.
+export function directMelSupervisionRead(text) {
+  const value = normalizedControlText(text);
+  if (!value || value.length > 140 || /[;{}]|\b(?:puis|ensuite|et|ou alors)\b/.test(value)) return false;
+  if (/^max2_(?:local|owner|one_click|repair|review|planning)_[a-z_]+[.?!]*$/.test(value)) return true;
+  const clean = value.replace(/^(?:mel|dis[- ]moi|montre[- ]moi|donne[- ]moi)[ ,]+/,'')
+    .replace(/^(?:pourquoi |est[- ]ce que |peux[- ]tu (?:verifier|controler) )/,'')
+    .replace(/[\s?.!]+$/,'');
+  if (/^(?:que surveilles[- ]tu (?:dans|sur) mel|(?:l['’])?(?:etat|statut|bilan|activite|supervision) (?:des (?:modules|outils|services) de |de )mel|quels (?:outils|modules|services) de mel (?:sont en (?:erreur|panne)|tournent|sont actifs))$/.test(clean)) return true;
+  if (/^(?:ou en est|que fait|qu['’]est[- ]ce que fait|(?:l['’])?(?:statut|etat|avancement|progression|blocage|activite) (?:de|du)|verifie|controle) (?:le mode )?max2?$/.test(clean)) return true;
+  if (/^(?:(?:ou en est|verifie|diagnostique|court[- ]circuite|contourne|debloque) (?:le )?council|(?:etat|statut|diagnostic|blocage) du council|(?:le )?council (?:est )?(?:bloque|indisponible)|quels (?:sont tes droits|droits as[- ]tu|acces as[- ]tu)(?: sur (?:mel|max2?))?|que peux[- ]tu faire (?:sur|avec) max2?)$/.test(clean))return true;
+  if (/^(?:(?:max2? |mel )?(?:peux[- ]tu|peut[- ]elle|peut[- ]il|peut) publier(?: (?:du|le|son) code)?|(?:que manque[- ]t[- ]il|qu['’]est[- ]ce qui manque) (?:a max2? )?pour publier|(?:as[- ]tu|a[- ]t[- ]elle) le droit de publier)$/.test(clean))return true;
+  if (!/^(?:le mode )?max2? /.test(clean)) return false;
+  const state = clean.replace(/^(?:le mode )?max2? /,'');
+  return /^(?:en est ou|fait quoi|(?:ne )?(?:fonctionne|repond|marche|code|avance|travaille|tourne|bloque)(?:-t-il)?(?: (?:toujours|otujours|encore|pas|plus|vraiment|maintenant|en ce moment|du tout)){0,4})$/.test(state)
+    || /^(?:est[- ]il|est|reste|semble) (?:encore |toujours )?(?:bloque|active|en marche|a l['’]arret|en attente|en panne|en pause|actif|plante|casse|en erreur)$/.test(state);
+}
+
 export function inferAutonomyControlIntent(text, context = '') {
   const value = String(text || '').trim();
   if (!value) return null;
   const history = String(context || '').slice(-8000);
 
-  const currentAutonomyDomain = /\b(autonom(?:e|ie|isation)|auto[- ]?d[ée]veloppement|self[- ]?development|feuille\s+de\s+route|roadmap|d[ée]veloppement\s+(?:de\s+)?(?:mel|ton|tes|du\s+programme)|programme\s+mel)\b/i.test(value)
+  const normalized = normalizedControlText(value);
+  const max2 = /\bmax2\b/.test(normalized);
+  const namedMax = max2 || isMaxModeMention(value) || /^(?:continue|reprends?|relance|arrete|pause|reactive) (?:pas )?max[.!]*$/.test(normalized);
+  if (directMelSupervisionRead(value) || (namedMax && /\b(?:ne|pas|jamais|sans|aucun|evite)\b/.test(normalized)))
+    return { id:'autonomy.status', input:{} };
+  if (/^(?:(?:mel|stp)[ ,]+)?(?:relance|redemarre|debloque|reprends?) (?:la file (?:de )?)?max2?[.!]*$/.test(normalized))
+    return {id:'autonomy.tick',input:{}};
+  if (max2 && !/^(?:(?:mel|stp)[ ,]+)?(?:continue|reprends?|relance|avance|poursuis|reactive|mets?|pause|arrete|stop) (?:le mode )?max2(?: en pause)?[.!]*$/.test(normalized))
+    return {id:'autonomy.status',input:{}};
+  if (/^(?:(?:mel|stp)[ ,]+)?(?:arrete|stop|pause) (?:le mode )?max2?[.!]*$/.test(normalized))
+    return {id:'autonomy.pause',input:{reason:'owner-chat'}};
+  const currentAutonomyDomain = namedMax || /\b(autonom(?:e|ie|isation)|auto[- ]?d[ée]veloppement|self[- ]?development|feuille\s+de\s+route|roadmap|d[ée]veloppement\s+(?:de\s+)?(?:mel|ton|tes|du\s+programme)|programme\s+mel)\b/i.test(value)
     || isMaxModeMention(value)
     || (/\bmax\b/i.test(value) && /\b(?:d[ée]ploiements?|travaux|cycles?|termine|bloqu[ée]|relance|r[ée]active)\b/i.test(value));
   // Elliptical follow-ups inherit only an explicit autonomy/release context.
@@ -246,7 +281,9 @@ export async function injectEvolutionPreflightCapability(request, env = {}) {
     || knowledgeFirst.input?.save_file === true
     || knowledgeFirst.input?.remember === true
   );
-  if (selfStateFirst) {
+  if (directMelSupervisionRead(text)) {
+    routeDeterministic(body, {id:'autonomy.status',input:{}}, 'AUTONOMY_CONTROL');
+  } else if (selfStateFirst) {
     routeDeterministic(body, selfStateFirst, 'SELF_STATE');
   } else if (persistentKnowledgeFirst) {
     routeDeterministic(body, knowledgeFirst, 'KNOWLEDGE');

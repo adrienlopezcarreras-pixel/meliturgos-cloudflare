@@ -119,6 +119,9 @@ ${CHAT_RICH_RENDERER_CSS}
 #chatForm #chatSend{background:linear-gradient(135deg,#2563eb,#1d4ed8);font-weight:700}
 #chatForm :focus-visible,#nav :focus-visible{outline:2px solid #93c5fd;outline-offset:2px}
 #chatForm [hidden]{display:none!important}
+.core-notice{border-left:3px solid #75d2ef;line-height:1.5;white-space:normal;overflow-wrap:anywhere}
+.core-notice strong{display:block;color:#a9e4fa;font-size:.92em;margin-bottom:4px}
+.core-notice button{margin:8px 8px 0 0;padding:7px 10px;min-height:36px}
 #chatlog,.objective-content,.mel-code-live-events{overflow-wrap:anywhere}
 #chatForm,#chatlog,#chatStatus,#chatSend{scroll-margin-bottom:calc(118px + env(safe-area-inset-bottom))}
 #chatCapabilityHelp{margin-top:8px;min-width:0;overflow-wrap:anywhere}
@@ -199,7 +202,7 @@ ${WORKSHOP_MODE_SWITCH_CSS}
 </style></head><body><div class="shell"><aside class="sidebar"><div class="brand"><details class="mel-mode-switch"><summary id="melModeSwitcher" aria-label="Changer de mode MEL"><img src="/assets/avatars/mel-full.webp" alt=""><span><strong>Mode complet</strong><small>Centre de contrôle</small></span><span class="mel-mode-chevron" aria-hidden="true">⌄</span></summary><div class="mel-mode-menu" aria-label="Modes MEL"><a href="/">Mode normal</a><a href="/professor?mode=workshop">Mode Workshop</a></div></details></div><nav class="nav" id="nav"><button class="nav-entry" data-view="overview" type="button"><span class="ico">⌂</span>Vue d’ensemble</button><button class="nav-entry" data-view="chat" type="button"><span class="ico">◌</span>Conversation</button><a class="nav-entry" href="/revenus"><span class="ico">¤</span>Travail<span class="nav-hint">MEL WORK</span></a><a class="nav-entry" href="/test/contingence"><span class="ico">↯</span>Contingence</a><button class="nav-entry" data-view="lora" type="button"><span class="ico">◈</span>Entraînement</button><button class="nav-entry" data-view="computer" type="button"><span class="ico">▤</span>Ordinateur</button><button class="nav-entry" data-view="terminal" type="button"><span class="ico">▥</span>MINI & téléphone</button><button class="nav-entry" data-view="memory" type="button"><span class="ico">◎</span>Mémoire</button><button id="mobileMoreNav" class="nav-entry mobile-more-nav" aria-expanded="false" aria-controls="mobileMoreMenu" type="button"><span class="ico">•••</span>Plus</button></nav><div id="mobileMoreMenu" class="mobile-more-menu" hidden aria-label="Autres pages"><a class="nav-link mobile-mode-link" href="/">Mode normal</a><a class="nav-link mobile-mode-link" href="/professor?mode=workshop">Mode Workshop</a><button data-view="multi" data-jump="multi" data-open-mode="meeting" type="button">Réunion des modèles</button><button data-view="multi" data-jump="multi" data-open-mode="development" type="button">Développement</button><button data-view="connections" data-jump="connections" type="button">Connexions</button><button data-view="skills" data-jump="skills" type="button">Compétences</button><button data-view="diagnostics" data-jump="diagnostics" type="button">Diagnostic</button><button data-view="roadmap" data-jump="roadmap" type="button">Feuille de route</button><button data-view="lora" data-jump="lora" type="button">Entraînement</button></div><a class="home" href="/">Retour à l’accueil</a></aside><main class="main"><header class="top"><div><h1 id="viewTitle">Vue d’ensemble</h1><p id="viewSubtitle">État réel des briques principales.</p></div><div class="status-stack"><div class="pill"><span id="globalDot" class="dot"></span><span id="globalState" role="status" aria-live="polite">Vérification…</span></div><button id="pcMode" type="button" class="pill pc-mode" aria-pressed="false" title="Le codeur du PC n’est pas prêt."><span id="pcModeDot" class="dot bad"></span><span id="pcModeLabel">Mode PC : rouge</span></button></div><button id="melFullMax" class="primary" type="button" disabled title="Lecture authentifiée de MAX2 en attente.">Lancer MAX2</button><span id="max2LaunchFeedback" role="status" aria-live="polite"></span><details class="advanced-controls"><summary>Avancé</summary><div class="canonical-autonomy-controls" aria-label="Pilotage de MEL"><span id="neuronBudget" role="status" class="tag" style="align-self:center" title="Quota des IA cloud Workers AI uniquement, distinct du moteur local">IA cloud : …</span><button id="neuronAddDay" type="button" hidden title="Autorise un jour supplémentaire de neurones cloud, valable 7 jours ; inutile pour le moteur local">+1 jour cloud</button><button id="melFullCycle" class="primary" type="button">▶ Démarrer cycle MEL</button><a class="button canonical-watch-link" href="/veille">Veille des capacités</a><button id="melFullStop" type="button">Mettre MEL en pause</button><button id="melFullActivity" type="button">Activité</button><details class="max2-expert"><summary>Options expertes MAX2</summary><button id="melFullMax2Mandate" type="button" aria-haspopup="dialog" aria-controls="max2MandateDialog">Mandat local Teacher MAX2</button></details><span id="melFullFeedback" role="status" aria-live="polite"></span></div></details></header><aside id="desktopActivityPanel" class="autonomy-activity-panel" hidden aria-label="Activité réelle de MEL"><div class="autonomy-activity-head"><strong>Activité réelle de MEL</strong><button id="melClearActivity" type="button">Vider la liste</button><button id="desktopActivityClose" aria-label="Fermer le panneau d’activité" type="button">×</button></div><div id="desktopActivityBody" class="autonomy-activity-body" role="status" aria-live="polite">Chargement…</div></aside>
 ${MAX2_MANDATE_MARKUP}
 <section class="view active" data-panel="overview"><div class="mobile-home-controls" aria-label="Commandes rapides MEL"><button id="mobilePauseAutonomy" type="button">Mettre MEL en pause</button><button id="mobileStartCycle" class="primary mobile-cycle" type="button">▶ Démarrer cycle MEL</button><button id="mobileActivityAutonomy" type="button">Activité</button><button id="mobileClearActivity" type="button">Vider la liste</button><a class="button mobile-watch-link" href="/veille">Veille des capacités</a><div id="mobileAutonomyFeedback" class="mobile-home-feedback" role="status" aria-live="polite">Commandes MEL prêtes.</div><div id="mobileActivityPanel" class="mobile-activity-panel" hidden role="status" aria-live="polite"></div></div><div class="grid"><article class="card wide hero"><img src="/assets/avatars/mel-full.webp" alt="MEL"><div><div class="learning-summary-row" style="display:flex;align-items:flex-start;justify-content:space-between;gap:18px;flex-wrap:wrap"><h2 style="margin:6px 0 0">Système personnel</h2><div id="learningMeter" style="min-width:320px;max-width:440px"><span id="learningChip" role="button" tabindex="0" aria-expanded="false" title="Cliquer pour afficher les détails" style="display:flex;cursor:pointer;user-select:none;padding:13px 16px;border:1px solid rgba(125,211,252,.30);border-radius:999px;background:linear-gradient(120deg,rgba(34,211,238,.18),rgba(59,130,246,.14),rgba(167,139,250,.18));box-shadow:inset 0 1px 0 rgba(255,255,255,.15),0 10px 30px rgba(37,99,235,.17);transition:transform .18s ease,box-shadow .18s ease"><span style="display:flex;flex-direction:column;min-width:0;flex:1"><span style="display:flex;align-items:baseline;gap:10px;white-space:nowrap"><strong style="font-size:1.28rem;line-height:1.1">Niv. <span id="learnLevel">—</span></strong><span id="learnRank" style="font-size:.94rem;color:#bae6fd;font-weight:600">mesure…</span><span id="learnXp" style="margin-left:auto;font-size:1.02rem;font-weight:800;color:#e0f2fe">— XP</span><span id="learnArrow" style="font-size:1rem;color:#c4b5fd">⌄</span></span><span style="display:block;height:8px;margin-top:8px;border-radius:999px;background:rgba(255,255,255,.09);overflow:hidden"><span id="learnBar" style="display:block;height:100%;width:0%;border-radius:999px;background:linear-gradient(90deg,#22d3ee,#60a5fa 55%,#a78bfa);box-shadow:0 0 14px rgba(34,211,238,.55);transition:width .35s ease"></span></span><span id="learnMeta" style="margin-top:6px;font-size:.84rem;line-height:1.2;color:#dbeafe;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">apprentissage réel · roadmap exclue</span></span></span><div id="learningDetails" style="display:none;margin-top:10px;padding:15px 17px;border:1px solid rgba(125,211,252,.18);border-radius:18px;background:linear-gradient(145deg,rgba(7,18,34,.88),rgba(27,30,54,.78));box-shadow:inset 0 1px 0 rgba(255,255,255,.08),0 16px 38px rgba(0,0,0,.20);font-size:.98rem;line-height:1.35"><div style="display:grid;grid-template-columns:1fr auto;gap:10px 16px"><span style="color:#b6c2d2">XP avant niveau suivant</span><strong id="learnNext">—</strong><span style="color:#b6c2d2">Corrections</span><strong id="learnCorrections">—</strong><span style="color:#b6c2d2">Prêtes entraînement</span><strong id="learnTraining">—</strong><span style="color:#b6c2d2">Benchmark</span><strong id="learnBenchmark">—</strong><span style="color:#b6c2d2">Essais réglages</span><strong id="learnTrials">—</strong><span style="color:#b6c2d2">Erreurs répétées</span><strong id="learnErrors">—</strong><span style="color:#b6c2d2">Poids runtime</span><strong id="learnWeights">—</strong></div><div style="margin-top:12px;color:#7dd3fc;font-size:.84rem;line-height:1.3">Mesure d’apprentissage uniquement — la feuille de route ne donne aucun XP.</div><div class="learning-actions"><button id="melRunBenchmark" type="button">Lancer benchmark</button><button id="melPrepareLora" type="button">Préparer LoRA</button><span id="melLearningActionState" class="muted" role="status" aria-live="polite">Actions opérateur prêtes.</span></div></div></div></div><p class="muted">Conversation, mémoire, code, outils, multi-IA, Work et évolution réunis dans un même centre de contrôle.</p><div class="actions"><button class="primary" data-jump="chat" type="button">Parler à MEL</button><button data-jump="roadmap" type="button">Voir la feuille de route</button><button data-jump="diagnostics" type="button">Tester le système</button></div></div></article><article class="card third"><h2>Compétences</h2><div class="metric"><span id="capCount">—</span> <small>enregistrées</small></div><p class="muted" id="capSummary">Chargement…</p></article><article class="card third"><h2>Feuille de route</h2><div class="metric"><span id="roadPercent">—</span><small>% terminé</small></div><div class="progress"><span id="roadBar" style="width:0%"></span></div></article><article class="card third"><h2>Accès au code</h2><div class="metric" id="codeMetric">—</div><p class="muted" id="codeSummary">Test non lancé.</p></article><article class="card wide"><div class="skill-head"><div><h2>Boucle MEL</h2><p class="muted" style="margin:6px 0 0">Avance automatiquement sur la roadmap canonique, uniquement sur la candidate.</p></div><span class="tag warn" id="autonomyBadge">Vérification…</span></div><div class="status-row"><span>Mode</span><strong id="autonomyMode">—</strong></div><div class="status-row"><span>Progression MAX</span><strong id="autonomyProgress">—</strong></div><div class="status-row"><span>Jobs créés / terminés / bloqués</span><strong id="autonomyCounters">—</strong></div><div class="status-row"><span>Prochaine étape</span><span id="autonomyNext" class="muted">—</span></div><div class="footer-note" id="autonomyNote">La production reste verrouillée et nécessite une validation humaine.</div></article><article class="card wide"><h2>Santé du système</h2><div id="healthRows"><div class="status-row"><span>Chargement</span><span class="muted">…</span></div></div></article></div></section>
-<section class="view" data-panel="chat"><div class="section-title"><h2>Conversation</h2><p>Le chat utilise mes capacités réelles quand ta demande les nécessite.</p></div><div id="ownerRequests" class="card wide" hidden style="border:1px solid rgba(250,204,21,.45);margin-bottom:12px"></div><div id="melCodeChatLayout" class="mel-code-chat-layout is-code"><div class="mel-code-main"><article class="card wide"><div class="chatlog" id="chatlog"><div class="msg mel">Prête.</div></div><small class="chat-resize-hint">↘ Glisse le coin inférieur droit pour agrandir ou réduire le chat.</small><div class="actions" role="group" aria-label="Rôle du chat MEL" style="margin:8px 0"><button id="newCleanChat" class="ghost" type="button">Nouvelle conversation</button><button id="resumeLatestChat" class="ghost" type="button">Reprendre</button><button id="melRoleAssistant" type="button" class="ghost" aria-pressed="false">Conversation</button><button id="melRoleCode" type="button" class="primary" aria-pressed="true">Code</button><button id="chatLoraMode" type="button" class="ghost" value="automatic" aria-pressed="false">UNCENSORED</button>${CHAT_COMPUTE_CHOICE}</div><form class="composer" id="chatForm"><input id="chatInput" aria-label="Message à MEL" type="text" maxlength="100000" autocomplete="off" enterkeyhint="send" placeholder="Écris, colle du texte ou Ctrl+V une image/un document…"><input id="chatFileInput" type="file" multiple hidden aria-label="Joindre des fichiers au chat"><button id="chatAttach" class="ghost" type="button">Joindre</button><button class="primary" id="chatSend" type="submit">Envoyer</button><button class="ghost" id="chatSendAfter" type="button" disabled title="Mettre le message en attente jusqu’à la fin de la réponse">Envoyer quand terminé</button><button id="melCodeContinue" class="ghost" type="button">Continuer</button><label class="mel-code-autocheck" id="melCodeAutoLabel"><input id="melCodeAutoContinue" type="checkbox"> Auto-continuer</label><button id="chatInterrupt" class="ghost" type="button" title="Interrompt seulement la réponse du chat en cours ; les cycles de MEL continuent">Interrompre</button></form><div class="muted" id="chatPendingCount" role="status" aria-live="polite"></div><div id="chatAttachments" class="actions" aria-live="polite"></div><div class="muted" id="chatStatus" role="status" aria-live="polite" style="margin-top:8px"></div>
+<section class="view" data-panel="chat"><div class="section-title"><h2>Conversation</h2><p>Le chat utilise mes capacités réelles quand ta demande les nécessite.</p></div><div id="ownerRequests" class="card wide" hidden style="border:1px solid rgba(250,204,21,.45);margin-bottom:12px"></div><details id="councilOwner" style="margin:0 0 8px;overflow-wrap:anywhere"><summary style="cursor:pointer;padding:7px 0">Mandat MAX2 et revues du Council</summary><div id="coreAccess"></div><div id="councilInfo" role="status"></div><div id="councilItems"></div></details><div id="melCodeChatLayout" class="mel-code-chat-layout is-code"><div class="mel-code-main"><article class="card wide"><div class="chatlog" id="chatlog"><div class="msg mel">Prête.</div></div><small class="chat-resize-hint">↘ Glisse le coin inférieur droit pour agrandir ou réduire le chat.</small><div class="actions" role="group" aria-label="Rôle du chat MEL" style="margin:8px 0"><button id="newCleanChat" class="ghost" type="button">Nouvelle conversation</button><button id="resumeLatestChat" class="ghost" type="button">Reprendre</button><button id="melRoleAssistant" type="button" class="ghost" aria-pressed="false">Conversation</button><button id="melRoleCode" type="button" class="primary" aria-pressed="true">Code</button><button id="chatLoraMode" type="button" class="ghost" value="automatic" aria-pressed="false">UNCENSORED</button>${CHAT_COMPUTE_CHOICE}</div><form class="composer" id="chatForm"><input id="chatInput" aria-label="Message à MEL" type="text" maxlength="100000" autocomplete="off" enterkeyhint="send" placeholder="Écris, colle du texte ou Ctrl+V une image/un document…"><input id="chatFileInput" type="file" multiple hidden aria-label="Joindre des fichiers au chat"><button id="chatAttach" class="ghost" type="button">Joindre</button><button class="primary" id="chatSend" type="submit">Envoyer</button><button class="ghost" id="chatSendAfter" type="button" disabled title="Mettre le message en attente jusqu’à la fin de la réponse">Envoyer quand terminé</button><button id="melCodeContinue" class="ghost" type="button">Continuer</button><label class="mel-code-autocheck" id="melCodeAutoLabel"><input id="melCodeAutoContinue" type="checkbox"> Auto-continuer</label><button id="chatInterrupt" class="ghost" type="button" title="Interrompt seulement la réponse du chat en cours ; les cycles de MEL continuent">Interrompre</button></form><div class="muted" id="chatPendingCount" role="status" aria-live="polite"></div><div id="chatAttachments" class="actions" aria-live="polite"></div><div class="muted" id="chatStatus" role="status" aria-live="polite" style="margin-top:8px"></div>
 <details id="chatCapabilityHelp">
   <summary>Ce que je sais faire</summary>
   <div class="cap-help">
@@ -1444,6 +1447,8 @@ function max2ProgressWait(state,control,runtime,watchdog,now=Date.now()){
         return 'Le reçu Teacher ne correspond pas au mandat actuel. Une vérification ou une nouvelle inspection est nécessaire.';
       case 'MAX2_PLANNING_QUALITY_NOT_PROVEN':
         return 'Aucun plan local ne satisfait les critères de la mission. Les réponses sont conservées pour vérification.';
+      case 'TEACHER_APPROVAL_CANDIDATE_SHA_STALE':
+        return 'La version du code a changé. Le plan doit être réexaminé par Teacher.';
       case 'MAX2_LOCAL_TERMINAL_FAILURE':
         return 'La commande locale a échoué. Son reçu est conservé pour éviter un double envoi.';
     }
@@ -1569,7 +1574,125 @@ function max2LocalAdmissionText(admission){
     :known(reasons,admission.reason)||'motif non classifié';
   return 'Admission locale en attente : '+detail+' · aucun repli distant.';
 }
+// The authenticated state poll also delivers owner notices. They are not
+// prompts, model turns, development requests or commands in the chat queue.
+const coreReadKey='mel.core.read.v1';
+const coreRead=new Set();
+function showCoreMessages(messages){
+  const log=qs('#chatlog');
+  if(!log||!Array.isArray(messages)||document.hidden||chatActiveController)return;
+  try{
+    const saved=JSON.parse(localStorage.getItem(coreReadKey)||'[]');
+    if(Array.isArray(saved))for(const key of saved.slice(-48))coreRead.add(key);
+  }catch{}
+  const visible=Array.from(log.querySelectorAll('[data-core-key]'));
+  const follow=log.scrollHeight-log.scrollTop-log.clientHeight<54;
+  for(const node of visible){
+    if(coreRead.has(node.dataset.coreKey)||!messages.some(m=>m?.key===node.dataset.coreKey))node.remove();
+  }
+  for(const item of messages.slice(0,6)){
+    if(!item?.key||!item.text||typeof item.key!=='string'||!Number.isSafeInteger(item.at)||item.at<=0||
+      item.at>Date.now()+60000||coreRead.has(item.key)||visible.some(node=>node.dataset.coreKey===item.key))continue;
+    const card=document.createElement('div');
+    card.className='msg mel core-notice';
+    card.dataset.coreKey=item.key;
+    card.setAttribute('role','status');
+    const header=document.createElement('strong');
+    header.textContent='MEL · '+String(item.title).slice(0,96)+' · '+new Date(item.at).toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'});
+    const body=document.createElement('div');
+    body.textContent=String(item.text).slice(0,540);
+    const open=document.createElement('button');
+    open.type='button';open.textContent='Voir l’activité';
+    open.onclick=()=>{
+      const desktop=qs('#melFullActivity');
+      const button=desktop?.getClientRects().length?desktop:qs('#mobileActivityAutonomy');
+      const panel=button===desktop?desktopPanel:qs('#mobileActivityPanel');
+      if(button!==desktop)show('overview');
+      if(!panel||panel.hidden)button?.click();
+      if(panel)requestAnimationFrame(()=>panel.scrollIntoView({block:'nearest'}));
+    };
+    if(item.key.startsWith('council-')&&ownerCouncil){
+      open.textContent='Voir le Council';
+      open.onclick=()=>{if(ownerCouncil.open)loadCouncil();else ownerCouncil.open=true;ownerCouncil.scrollIntoView({block:'nearest'});};
+    }
+    const read=document.createElement('button');
+    read.type='button';read.textContent='Marquer comme lu';
+    read.onclick=()=>{
+      coreRead.add(item.key);
+      try{localStorage.setItem(coreReadKey,JSON.stringify(Array.from(coreRead).slice(-48)))}catch{}
+      card.remove();
+    };
+    card.append(header,body);
+    if(typeof item.expert_question==='string'&&item.expert_question){
+      const question=document.createElement('details');
+      const caption=document.createElement('summary');
+      caption.textContent='Question pour GPT · non envoyée';
+      caption.style.cursor='pointer';
+      const draft=document.createElement('p');
+      draft.textContent=item.expert_question.slice(0,520);
+      draft.style.userSelect='all';
+      question.append(caption,draft);
+      card.append(question);
+    }
+    card.append(open,read);log.appendChild(card);
+  }
+  if(follow)log.scrollTop=log.scrollHeight;
+}
 let autonomyRefreshFlight=null;
+const ownerCouncil=qs('#councilOwner');
+const councilPath='/api/gen2/autonomy/council-owner-approval';
+let councilBusy=false;
+async function loadCouncil(){
+  if(councilBusy)return;
+  councilBusy=true;
+  const info=qs('#councilInfo'),items=qs('#councilItems');
+  items.replaceChildren();
+  info.textContent='Lecture des revues…';
+  try{
+    const response=await jfetch(councilPath,{cache:'no-store'});
+    if(!response?.ok||!Array.isArray(response.reviews))throw Error();
+    info.textContent=response.reviews.length?'Dernières revues. La décision ne concerne que la version affichée.':'Aucune revue enregistrée.';
+    for(const review of response.reviews){
+      const box=document.createElement('div');
+      box.style.cssText='padding:9px 0;border-top:1px solid #394454';
+      const label=document.createElement('div');
+      label.textContent=new Date(review.at).toLocaleString('fr-FR')+' · '+review.head.slice(0,12)+' · '+review.attempts+' tentative(s) · '+review.reason;
+      box.append(label);items.append(box);
+      if(!['OWNER_EXCEPTION','CONFIRM_PC'].includes(review.action))continue;
+      const exception=review.action==='OWNER_EXCEPTION';
+      const action=document.createElement('button');
+      action.type='button';
+      action.textContent=exception?'Examiner une dérogation':'Examiner l’avis local';
+      const confirmation=document.createElement('div');confirmation.hidden=true;
+      confirmation.textContent=(exception?'Autorisation exceptionnelle sans quorum. ':'Confirmation de l’avis du PC. ')+
+        'La livraison reste soumise aux autres contrôles. Version '+review.head+(review.base?' · base '+review.base:'')+(review.diff?' · empreinte '+review.diff:'')+' ';
+      const confirm=document.createElement('button');
+      confirm.type='button';confirm.textContent=(exception?'Autoriser sans quorum · ':'Confirmer · ')+review.head.slice(0,12);
+      action.onclick=()=>{confirmation.hidden=!confirmation.hidden;action.setAttribute('aria-expanded',String(!confirmation.hidden))};
+      confirm.onclick=async()=>{
+        if(councilBusy||confirm.disabled||!box.isConnected)return;
+        councilBusy=true;confirm.disabled=true;
+        info.textContent='Enregistrement de la décision…';
+        try{
+          const result=await jfetch(councilPath,{method:'POST',headers:{'content-type':'application/json'},
+            body:JSON.stringify({key:review.key,expected_sha:review.head,expected_digest:review.digest,action:review.action})});
+          if(!result?.ok||result.head!==review.head||result.source!==review.action)throw Error();
+          info.textContent='Décision enregistrée pour '+review.head.slice(0,12)+'. La promotion reste à vérifier.';
+          box.remove();loadAutonomy().catch(()=>{});
+        }catch{
+          info.textContent='Décision non confirmée. Rouvre le panneau pour relire la revue. Aucun renvoi automatique.';
+          items.replaceChildren();
+        }finally{councilBusy=false;}
+      };
+      confirmation.append(confirm);box.append(action,confirmation);
+    }
+  }catch{info.textContent='Relevé indisponible. Rouvre le panneau pour réessayer.';}
+  finally{councilBusy=false;}
+}
+if(ownerCouncil){
+  ownerCouncil.ontoggle=()=>{if(ownerCouncil.open)loadCouncil()};
+}
+
 let autonomyReadGeneration=0;
 async function reloadAutonomyAfterAction(){
   const generation=++autonomyReadGeneration;
@@ -1585,11 +1708,14 @@ async function loadAutonomy(){
   autonomyRefreshFlight=(async()=>{
   try{
     const d=await jfetch('/api/gen2/autonomy/state');
+    if(!current())return null;
+    if(qs('#coreAccess'))qs('#coreAccess').textContent=d?.max2_access?.message||'Mandat MAX2 à vérifier.';
+    showCoreMessages(d?.core_messages);
     const waiting=renderAutonomy(d);
     const wd=d?.progress_watchdog||{};
     const blockers=Array.isArray(d?.readiness?.blockers)?d.readiness.blockers:[];
     qs('#autonomyNote').textContent=d?.control?.paused===true?'Autonomie en pause.':waiting||(
-      wd?.tripped===true
+      wd?.status==='BLOCKED'?'MAX2 bloqué. Voir le diagnostic dans Activité.':wd?.tripped===true
       ?'MAX bloqué : '+String(wd.last_block_reason||'aucun progrès mesurable')+'. Aucun succès ne doit être accepté dans cet état.'
       :d?.control?.max_autonomy===true&&String(wd?.status||'').toUpperCase()==='ADVANCING'
         ?'MAX actif avec progression mesurée · candidate uniquement · production verrouillée.'
@@ -1703,7 +1829,7 @@ function activityMarkup(a){
     else mode='⏸ En pause'+(c.reason==='OWNER_STOP'?' à ta demande':c.reason?' ('+c.reason+')':'');
   }else if(a.survival?.active===true)mode='⚡ Mode survie. Un message dans le chat permet de revenir au mode normal.';
   else if(c.max_autonomy){
-    if(wd.tripped)mode='⚡ MAX2 local · bloqué';
+    if(wd.tripped||(current&&wd.status==='BLOCKED'))mode='⚡ MAX2 local · bloqué';
     else if(current&&wd.status==='WAITING_EXTERNAL')mode='⚡ MAX2 local · en attente';
     else if(current&&wd.status==='ADVANCING'&&Date.parse(wd.last_advanced_at)===at)mode='⚡ MAX2 local · progression mesurée';
     else mode='⚡ MAX2 local · progression à confirmer';
@@ -1723,6 +1849,14 @@ function activityMarkup(a){
       '<div class="act-kv">PC exécuteur : '+(pc?(pc.online?'en ligne':'hors ligne'):'—')
       +(pc?.local_coder?' · codeur local prêt':(pc?.local_coder_reason?' · codeur local arrêté ('+esc(pc.local_coder_reason)+')':''))+'</div>')
     +(c.launch_approved_sha?'<div class="act-kv">Version autorisée : '+esc(String(c.launch_approved_sha).slice(0,12))+'</div>':''));
+  if(a.supervision?.lines?.length){
+    const entries=Object.values(a.supervision.cycles||{}).map(c=>{
+      const labels={FAILED:'échec',BLOCKED:'bloqué',WAITING:'en attente',UNKNOWN:'inconnu',SKIPPED:'non exécuté',RUNNING:'en cours',PAUSED:'en pause',REPORTED:'retour reçu'};
+      const detail=c.status==='OBSERVED'?c.modules.map(m=>esc(m.label)+' · '+esc(labels[m.status]||'inconnu')).join('<br>'):c.status==='STALE'?'Relevé trop ancien':'Non observé';
+      return '<details><summary>'+esc(c.label)+'</summary>'+detail+'</details>';
+    }).join('');
+    h+=activitySection('Supervision de MEL','<div class="act-kv">'+a.supervision.lines.map(line=>esc(line)).join('<br>')+'</div>'+entries);
+  }
   const by=a.counts?.by_status||{};
   const jobsKnown=Array.isArray(a.jobs),fmtN=v=>{const n=finiteMetric(v);return n===null?'—':String(n)};
   const executing=active.slice(0,1);

@@ -77,6 +77,7 @@ export async function verifyGitHubActionsOidcToken(token, {
   allowedWorkflows = [],
   allowedWorkflowBranches = ['main'],
   allowedEvents = [],
+  requireOwnerDispatch = false,
 } = {}) {
   const raw = String(token || '').trim();
   const parts = raw.split('.');
@@ -143,6 +144,20 @@ export async function verifyGitHubActionsOidcToken(token, {
     signingInput,
   );
   if (!verified) throw error('GITHUB_OIDC_SIGNATURE_INVALID');
+
+  if (requireOwnerDispatch) {
+    // GitHub's default subject changed on 15 July 2026. Match the full
+    // signed identity in both formats, never a prefix or an arbitrary ID.
+    const [owner,name]=repository.split('/');
+    const ownerId=String(claims.repository_owner_id||''), repoId=String(claims.repository_id||'');
+    const immutable='repo:'+owner+'@'+ownerId+'/'+name+'@'+repoId+':ref:refs/heads/main';
+    const classic='repo:'+repository+':ref:refs/heads/main';
+    if (!/^[1-9][0-9]*$/.test(ownerId)||!/^[1-9][0-9]*$/.test(repoId)||
+        claims.actor!==owner||String(claims.actor_id)!==ownerId||claims.repository_owner!==owner||
+        claims.event_name!=='workflow_dispatch'||claims.ref!=='refs/heads/main'||String(claims.run_attempt)!=='1'||
+        claims.workflow_sha!==claims.sha||!allowedRefs.size||![immutable,classic].includes(claims.sub))
+      throw error('GITHUB_OIDC_OWNER_DISPATCH_DENIED',403);
+  }
 
   return {
     ok: true,

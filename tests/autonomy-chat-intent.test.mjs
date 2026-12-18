@@ -216,3 +216,14 @@ test('explanation questions never become mutation ticks because they mention an 
   assert.deepEqual(inferAutonomyControlIntent('Pourquoi MAX est bloqué ? Puis relance MAX.'),{id:'autonomy.tick',input:{}});
   assert.deepEqual(inferAutonomyControlIntent('Peux-tu relancer MAX ?'),{id:'autonomy.tick',input:{}});
 });
+
+test('MEL understands MAX2 status questions and never treats a negation as a command',()=>{
+ for(const q of ['où en est max ?', 'max ne fonctionne otujours pas','pourquoi max est bloqué ?',
+  'est-ce que MAX2 code ?', 'Max2 ne répond pas', 'que fait max', 'MAX2_LOCAL_TERMINAL_FAILURE',
+  'MAX2 avance ?', 'ne relance pas MAX2', 'Ne réactive pas MAX', 'Pourquoi MAX2 ne termine pas ?',
+  'Que surveilles-tu sur MEL ?', 'État des modules de MEL', 'Quels outils de MEL sont en erreur ?'])
+  assert.equal(inferAutonomyControlIntent(q)?.id,'autonomy.status',q);
+ for(const q of ['prix max 25 euros', 'quelle est la vitesse max ?', 'Math.max(a, b)', 'qui est Max ?'])
+  assert.equal(inferAutonomyControlIntent(q),null,q);
+ assert.equal(inferAutonomyControlIntent('continue MAX2')?.id,'autonomy.tick');
+});

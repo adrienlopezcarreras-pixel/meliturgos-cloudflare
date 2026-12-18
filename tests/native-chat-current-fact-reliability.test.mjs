@@ -116,7 +116,7 @@ test('a model that claims a generated pope photo is not reported as an image', a
   assert.equal(data.tool_results.find(row => row.capability === 'image.render')?.error, 'IMAGE_NOT_DELIVERED');
 });
 
-test('an autonomy tick asked from chat is queued instead of blocking the reply', async () => {
+test('without waitUntil chat cannot claim a scheduled tick', async () => {
   let ran = false;
   const env = {
     MELITURGOS_USER: 'test',
@@ -131,8 +131,9 @@ test('an autonomy tick asked from chat is queued instead of blocking the reply',
   const data = await response.json();
   assert.equal(response.status, 200, JSON.stringify(data));
   assert.equal(ran, false);
-  assert.match(data.text, /moteur persistant/);
-  assert.equal(data.tool_results.find(row => row.capability === 'autonomy.tick')?.status, 'QUEUED');
+  assert.match(data.text, /lancé aucun cycle/);
+  assert.equal(data.tool_results.find(row => row.capability === 'autonomy.tick')?.status, 'FAILED');
+  assert.equal(data.tool_results.find(row => row.capability === 'autonomy.tick')?.error, 'AUTONOMY_BACKGROUND_UNAVAILABLE');
   assert.equal(data.advanced, false);
 });
 
