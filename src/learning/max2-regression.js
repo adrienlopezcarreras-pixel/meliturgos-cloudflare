@@ -153,11 +153,26 @@ function midMinuteInput(test,name,plan,boundary){
  return checks.some(s=>comparisonInput(s.expression)===key)?null:input;
 }
 
+// Only fixed values can enter the prompt. Require a matching primitive
+// example and an explicit rule about both missing and valid inputs.
+function fallbackCase(a,b,integer,goal){
+ if(a.type!=='Literal'||b.type!=='Literal'||(a.value!==null&&typeof a.value!==typeof b.value)||
+    /\b(?:pas|not|sauf|except|jamais|never|unless|invalid\w*)\b/i.test(goal)||
+    !/\b(?:uniquement|seulement|only)\b[^.!?\n]{0,56}\bnulle? (?:ou|or) (?:undefined|indéfinie?)\b/i.test(goal)||
+    !/\b(?:conserver|conservée?|préserver|préservée?|keep|preserve|valide?)(?!\p{L})/iu.test(goal))return null;
+ if(typeof b.value==='boolean'&&/\bfalse\b/i.test(goal))return {args:'false,true',preserve:'false'};
+ if(integer(b)&&/(?:\b(?:zero|zéro)\b|(?:^|[ \t])0\b(?![.,]\d))/i.test(goal))return {args:'0,1',preserve:'zero'};
+ if(typeof b.value==='string'&&/(?:texte vide|chaîne vide|empty strings?)/i.test(goal))return {args:"'','x'",preserve:'the empty string'};
+ return null;
+}
+
 // Only suggest literal inputs for an operation visible in full. The objective
 // selects a boundary, but cannot supply identifiers or text for the assertion.
 function operationCase(fn,expr,[a,b],integer,goal){
  const [left,right]=fn.params;
  const direct=n=>n?.type==='Identifier'&&n.name===left.name;
+ if(b&&expr.type==='LogicalExpression'&&expr.operator==='||'&&direct(expr.left)&&
+    expr.right.type==='Identifier'&&expr.right.name===right.name)return fallbackCase(a,b,integer,goal);
  if(integer(a)&&integer(b)){
   if(expr.type==='BinaryExpression'&&expr.operator==='-'&&direct(expr.left)&&expr.right.name===right.name&&
      a.value>b.value&&b.value>=0&&/\b(?:jamais(?: être| devenir)? négatif|never negative|non-negative)\b/i.test(goal))
@@ -268,7 +283,10 @@ export function suggestRegressionInput(visible,plan,boundary){
   else if(/égal|equal/i.test(spec))args=b.value+','+b.value;
   else if(/positi/i.test(spec)&&!/(?:négati|negati|zéro|zero|\b0\b)/i.test(spec))args=Math.max(1,a.value)+','+(b.value+1);
  }
- const probe=!args&&boundary?operationCase(fn,ret.argument,[a,b],integer,boundary):null;
+ // A reviewed fallback rule takes priority over merely flipping the
+ // second boolean, which leaves a truthy first argument unchanged.
+ const probe=boundary&&(!args||ret.argument.type==='LogicalExpression')?
+  operationCase(fn,ret.argument,[a,b],integer,boundary):null;
  if(probe)args=probe.args;
  if(!args)return null;
  const input=fn.id.name+'('+args+')';
@@ -276,6 +294,7 @@ export function suggestRegressionInput(visible,plan,boundary){
  let suggested;
  try{suggested=canonical(parse(input,options).body[0].expression);}catch{return null;}
  if(checks.some(s=>comparisonInput(s.expression)===suggested))return null;
+ if(probe?.preserve)return {find,input,preserve:probe.preserve};
  return {find,input,...(edge?{edge:true}:{}),...(lastPart?{lastPart:true}:{}),...(divisor?{divisor:true}:{}),...(probe?{tip:probe.tip}:{}),...(probe?.nonnegative?{nonnegative:true}:{})};
 }
 

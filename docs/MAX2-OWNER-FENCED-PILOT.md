@@ -95,6 +95,8 @@ In version 6 a generic boundary plan can draw a small example from a matching op
 
 For JavaScript, the selector prefers complete statements in a single block. It favors named functions and direct calls in assertions, including multiline calls. A small declaration can fit in full. A larger one may yield only statements from its body. Line selection remains available when no complete unique pair fits. Recheck the current contracts with `node --test tests/gen2/max2-structural-focus.test.mjs`. A parseable pair does not prove that the requested behavior was implemented.
 
+For a direct two-argument fallback such as `value || defaultValue`, version 6 can suggest a different input when the goal explicitly preserves zero, false or an empty string and limits the default to null or undefined. It uses a matching literal example and a reviewed boundary plan. The coder still supplies the replacement and the assertion. Test both missing and present values independently.
+
 The coder returns one exact replacement and one new assertion. The validator preserves the original tests, checks JavaScript syntax and rejects repeated assertions, including message-only differences. These checks establish proposal structure. Regression execution, independent review, exact-commit CI, live qualification and owner authorization remain separate requirements.
 
 ## Learning from a rejected local proposal
