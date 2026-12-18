@@ -33,7 +33,7 @@ export { isMelWorkReadinessQuestion };
 import { isMaxModeMention } from '../evolution/chat-intent.js';
 import { enqueueOwnerDevelopmentRequest } from '../evolution/owner-development-queue.js';
 import { formatVerifiedSelfStateResponse, formatVerifiedCapabilityAuditResponse, formatCommunicationAuditResponse, formatVerifiedAutonomyActivityResponse, formatVerifiedDevBridgeStatusResponse, formatVerifiedAutonomyRuntimeResponse, MAX_MODE_EXPLANATION } from './response-grounding.js';
-import { buildResponseQualityInstruction, extractSubRequests, finalizeEvidenceAlignedResponse, inferResponseMode, latestUserCorrection } from './response-quality.js';
+import { buildResponseQualityInstruction, extractSubRequests, formatIntegerAnswer, requestedIntegerResult, finalizeEvidenceAlignedResponse, inferResponseMode, latestUserCorrection } from './response-quality.js';
 import { buildConversationFocusInstruction, deriveConversationFocus } from './conversation-focus.js';
 import { loadConversationFocusState, saveConversationFocusState } from './conversation-focus-store.js';
 import { assessResponseQuality, enforceResponseQuality, persistResponseQualityEvent, replaceUnusableResponse, UNUSABLE_RESPONSE_CODES } from './response-quality-audit.js';
@@ -3342,6 +3342,8 @@ export async function handleNativeChat(request, env, options = {}) {
   const mediaEvidence=mediaRequest ? toolResults.find(row=>row.capability===mediaRequest.id) : null;
   const visualResponse = withOfficialVisual(qualityGuardedResponseText, activeTaskText, toolResults);
   let responseText = toolExampleRequest ? visualResponse : stripTextToolCalls(visualResponse);
+  if (!toolResults.length && !ai.inference_unavailable && !ai.truncated && !isTruncationFinishReason(ai.finish_reason))
+    responseText = formatIntegerAnswer(responseText, requestedIntegerResult(text));
   if(mediaEvidence?.status==='FAILED')responseText='Le média demandé n’a pas été obtenu : '+String(mediaEvidence.error||'MEDIA_FAILED')+'. Aucun résultat terminé n’est disponible.';
   else if(mediaEvidence?.result?.code==='MEDIA_SEARCH_EMPTY')responseText='Aucun son ou vidéo correspondant n’a été trouvé dans la bibliothèque libre. Précise le sujet ou essaie une autre recherche.';
   else if(mediaEvidence?.result?.provider==='mel-dsp')responseText='Création audio synthétique procédurale (sans fournisseur IA payant).\n\n'+responseText;

@@ -29,10 +29,39 @@ export function extractSubRequests(userText) {
   const text=cleanText(userText);
   if(!text) return [];
   const parts=text
+    // Strip list markers, not leading numbers, decimals or negative operands.
+    .replace(/^[ \t]*(?:\d+[.)]|\*|-(?![ \t]*\d))[ \t]+/gm,'')
     .split(/(?:\n+|[;?!]\s+|\.\s+|,?\s+(?:puis|ensuite|et\s+aussi|et\s+ensuite|apr[eè]s\s+[çc]a)\s+|\s+et\s+(?=(?:dis|donne|explique|v[ée]rifie|corrige|fais|lance|montre|regarde|ajoute|supprime|d[ée]ploie|teste)\b))/i)
-    .map(part=>cleanText(part).replace(/^[-*\d.)\s]+/,''))
+    .map(cleanText)
     .filter(part=>part.length>=3);
   return parts.length>1?parts.slice(0,8):[];
+}
+
+// Opt in only for an entire, explicit, single-operation integer request.
+// There is no evaluation of arbitrary expressions or conversion via Number.
+export function requestedIntegerResult(userText) {
+  if (typeof userText !== 'string' || userText.length > 240) return null;
+  const text = userText.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'')
+    .replace(/\s+/g,' ').replace(/−/g,'-');
+  const match = /^(?:(?:combien (?:font|fait|vaut)|calcule|what is) )?([+-]?\d{1,30}) ?([+\-*×x/÷]) ?([+-]?\d{1,30}) ?=?[?.! ]+(.+)$/.exec(text);
+  if (!match) return null;
+  const [,left,operator,right,instruction] = match;
+  if (!/^(?:(?:(?:donne|reponds|renvoie) )?(?:juste|seulement|uniquement) (?:(?:avec|par) )?le (?:nombre|resultat)|le (?:nombre|resultat) (?:seulement|uniquement)|(?:only|just) the number|number only)[.!]?$/.test(instruction))
+    return null;
+  const a = BigInt(left), b = BigInt(right);
+  if (operator === '+') return String(a + b);
+  if (operator === '-') return String(a - b);
+  if (operator === '/' || operator === '÷') return b !== 0n && a % b === 0n ? String(a / b) : null;
+  return String(a * b);
+}
+
+// Keep errors, refusals, units and explanations intact. Only a numeric answer
+// or a bare equation can be checked and reduced to the requested integer.
+export function formatIntegerAnswer(answer, expected) {
+  if (expected == null || typeof answer !== 'string' || answer.length > 256) return answer;
+  const text = answer.trim().replace(/−/g,'-').replace(/\s+/g,' ');
+  const number = /^(?:(?:le r[ée]sultat|la r[ée]ponse|the answer) (?:est|is) |[+-]?\d{1,30} ?[+\-*×x/÷] ?[+-]?\d{1,30} ?= ?)?(?:\*\*|\x60)?[+-]?\d{1,60}(?:\*\*|\x60)?\.?$/i;
+  return number.test(text) ? expected : answer;
 }
 
 export function latestUserCorrection(messages=[]) {

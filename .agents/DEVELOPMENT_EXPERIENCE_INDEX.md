@@ -5,6 +5,7 @@
 
 - `codex-ui-async-regression-verdict-20261218` — attendre le verdict du contrôle de la page servie et vérifier le code de sortie avec une panne isolée.
 - `codex-chat-work-live-panels-20261217` — isoler les plans par fil, ignorer les retours périmés et finir la lecture paginée de WORK.
+- `codex-chat-verify-integer-output-20261218` — vérifier le calcul entier explicitement demandé avant le premier fragment et conserver une réponse identique dans l’historique.
 - `codex-stream-first-answer-idle-20261217` — borner le délai avant le premier contenu puis les silences du flux. Une réponse partielle interdit de basculer vers un autre modèle. Dans les deux interfaces, les battements et la fermeture du réseau ne prouvent jamais un succès. Tests de flux et de file avec horloge simulée et navigateur.
 
 - `codex-roadmap-expiry-recertification-not-reimplementation-20261106` — recertifier tous les points sans preuve récente dans le créneau MAX; une recette absente ouvre un lot de code/test séparé, qui ne valide pas le point parent; compteurs alignés sur les preuves et le registre courant; preuves SQLite, pas une certification production.

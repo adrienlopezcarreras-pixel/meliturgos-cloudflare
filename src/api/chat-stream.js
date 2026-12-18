@@ -1,4 +1,5 @@
 import { chatDeadlineError, chatRemainingMs, createChatDeadline, raceChatDeadline } from './chat-deadline.js';
+import { requestedIntegerResult, formatIntegerAnswer } from './response-quality.js';
 import { hasLeakedToolProtocol } from './agent-tools.js';
 import { assertActiveWorkersAIModel, isRetiredWorkersAIModel } from '../models/workers-ai-retirements.js';
 // Réponses longues en flux continu pour MEL Chat.
@@ -299,8 +300,13 @@ export function streamChatResponse({ env, messages, archive = async () => false,
     : streamModelCandidates(messages, env, modelOrder);
   // Code replies keep the NDJSON transport but withhold model deltas until the
   // complete reply has passed the same D1 execution-receipt guard as JSON chat.
-  const gated = typeof verifyCompletedText === 'function';
-  const maxTokens = streamOutputTokens(env, messages, gated);
+  const last = messages?.at?.(-1);
+  const integer = last?.role === 'user' ? requestedIntegerResult(last.content) : null;
+  const verify = typeof verifyCompletedText === 'function';
+  // A single integer must be checked before its first visible delta, without
+  // reserving the larger code response allowance for an arithmetic question.
+  const gated = verify || integer !== null;
+  const maxTokens = streamOutputTokens(env, messages, verify);
   let fullText = '';
   const initialModel = localOnly || preferLocalBrain === true ? 'pc-local' : candidates[0];
   let usedModel = localOnly ? initialModel : candidates[0];
@@ -422,14 +428,14 @@ export function streamChatResponse({ env, messages, archive = async () => false,
         if (!fullText.trim() && !chatRemainingMs(deadlineAt)) throw chatDeadlineError();
         if (!localOnly && !fullText.trim()) await takeLocal(lastError || 'CLOUD_UNAVAILABLE');
         if (!fullText.trim()) throw Object.assign(new Error(lastError || 'EMPTY_MODEL_RESPONSE'), { code: lastError || 'EMPTY_MODEL_RESPONSE' });
+        const truncated = isTruncationFinishReason(finishReason);
         if (gated) {
           if (!chatRemainingMs(deadlineAt)) throw chatDeadlineError();
-          const safeText = String(await raceChatDeadline(verifyCompletedText(fullText), deadlineAt) || '').trim();
+          const safeText = verify ? String(await raceChatDeadline(verifyCompletedText(fullText), deadlineAt) || '').trim() : fullText;
           if (!safeText) throw Object.assign(new Error('STREAM_VERIFICATION_EMPTY'), { code:'STREAM_VERIFICATION_EMPTY' });
-          fullText = safeText;
+          fullText = truncated ? safeText : formatIntegerAnswer(safeText, integer);
           send({ type: 'delta', text: fullText });
         }
-        const truncated = isTruncationFinishReason(finishReason);
         let archived = false;
         try { archived = await save({ model: usedModel, truncated, fallbacks }); } catch {}
         send({ type: 'done', model: usedModel, chars: fullText.length, archived: archived === true, truncated, fallbacks });
