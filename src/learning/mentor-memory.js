@@ -4,6 +4,7 @@ const fallback = [];
 const MAX_LESSON = 8000;
 const MAX_EVIDENCE = 12000;
 const EXPERIENCE_KIND = 'EXPERIENCE';
+export const MAX2_CODER_OBSERVATION = 'MAX2_CODER_OBSERVATION';
 const UNTRUSTED_PROPOSAL_KINDS = new Set(['CODE_PROPOSAL', 'REPAIR_PROPOSAL']);
 const SHA_RE = /^[a-f0-9]{40}$/i;
 
@@ -47,6 +48,8 @@ function experienceMetadata(row) {
 }
 
 function isTrustedRow(row) {
+  // A validator observation is never a lesson, even with missing or damaged evidence.
+  if (row?.kind === MAX2_CODER_OBSERVATION) return false;
   const evidence = evidenceObject(row);
   if (row?.kind === EXPERIENCE_KIND) return experienceMetadata(row).validated === true;
   if (UNTRUSTED_PROPOSAL_KINDS.has(row?.kind) && String(row?.outcome || '').toUpperCase() === 'PROPOSED') return false;
@@ -336,11 +339,12 @@ export class MentorMemoryRepository {
     return { ...updated, trust: 'VALIDATED' };
   }
 
-  async recent({ limit = 12, kind = null, outcome = null } = {}) {
+  async recent({ limit = 12, kind = null, outcome = null, omitCoderObservations = false } = {}) {
     const boundedLimit = Math.max(1, Math.min(500, Number(limit) || 12));
     await this.init();
     if (!this.db) {
       return fallback
+        .filter(x => !omitCoderObservations || x.kind !== MAX2_CODER_OBSERVATION)
         .filter(x => !kind || x.kind === kind)
         .filter(x => !outcome || x.outcome === outcome)
         .slice(0, boundedLimit)
@@ -349,6 +353,7 @@ export class MentorMemoryRepository {
 
     const clauses = [];
     const args = [];
+    if (omitCoderObservations) { clauses.push('kind<>?'); args.push(MAX2_CODER_OBSERVATION); }
     if (kind) { clauses.push('kind=?'); args.push(String(kind)); }
     if (outcome) { clauses.push('outcome=?'); args.push(String(outcome)); }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
@@ -401,7 +406,12 @@ export class MentorMemoryRepository {
   }
 
   async context(goal, { limit = 10 } = {}) {
-    const rows = await this.recent({ limit: Math.max(10, Math.min(200, Number(limit) * 8 || 80)) });
+    // Exclude MAX2 feedback before LIMIT so repeated attempts cannot hide
+    // older lessons. Only previousCoderFeedback reads it for a matching contract.
+    const rows = await this.recent({
+      limit: Math.max(10, Math.min(200, Number(limit) * 8 || 80)),
+      omitCoderObservations: true,
+    });
     const trusted = rows.filter(isTrustedRow);
     const scored = relevance(goal, trusted);
     return scored.slice(0, Math.max(1, Math.min(20, Number(limit) || 10))).map(x => x.row);
