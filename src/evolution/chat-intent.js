@@ -63,7 +63,7 @@ export function asksNextMission(text,context){
 // This is not permission to cancel a receipt, skip proof, resume after OWNER_STOP, or launch.
 export function asksAdvancePastBlocked(text){
  const v=normalizedControlText(text).replace(/^(?:(?:mel|stp|je veux que tu|tu dois|il faut que tu)[ ,]+)+/,'').replace(/[\s?!\.]+$/,'');
- if(!v||v.length>180||/^(?:quelle est |montre[- ]moi )/.test(v))return false;
+ if(!v||v.length>180||/^(?:quelle est |montre[- ]moi )/.test(v)||! /\bbloquee?\b/.test(v))return false;
  return /^(?:passes? a la prochaine (?:mission|tache)(?: de la (?:roadmap|feuille de route))?(?: quand une est bloquee?)?|quand une (?:mission|tache) est bloquee? (?:passe|avance|enchaine) a la suivante|passe a la (?:mission|tache) suivante(?: quand une est bloquee?)?)$/.test(v);
 }
 
