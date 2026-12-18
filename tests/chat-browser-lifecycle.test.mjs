@@ -1,3 +1,4 @@
+import {mountChatChannelFilter} from '../src/pages/chat-channel-filter.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
@@ -366,6 +367,7 @@ async function professorDrafts(t, reply) {
   const {onRequestGet} = await import('../src/pages/full-interface-v2.js');
   const html = await (await onRequestGet()).text();
   const w = browser(t,html);
+  w.chatChannel=mountChatChannelFilter({log:w.document.querySelector('#chatlog'),controls:w.document.querySelector('#chatChannelFilter'),storage:w.localStorage});
   const calls=[];
   Object.assign(w,{
     chatViewVersion:0,chatActiveController:null,chatPendingTurns:[],pendingChatFiles:[],
@@ -492,3 +494,4 @@ test('Professor cannot dispatch queued work on a late reply after abort',async t
   assert.equal(calls.length,1);
   assert.equal(w.chatActiveController,null);
 });
+
