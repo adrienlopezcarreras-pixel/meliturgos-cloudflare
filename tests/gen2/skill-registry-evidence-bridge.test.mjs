@@ -189,3 +189,36 @@ test('bridge can persist the verified registry through its configured store', as
   const restored = await SkillRegistry.restore(store);
   assert.equal(restored.resolve('skill.persisted').version, 'adapter-1');
 });
+
+test('GEN2-16 contradictory, repeated or out-of-order stages are refused before registration',async()=>{
+ for(const change of [
+   stages=>stages.reverse(),
+   stages=>stages.push({stage:'TEST',status:'FAIL'}),
+   stages=>stages.push({stage:'TEST',status:'PASS'}),
+   stages=>stages.push({stage:'EXTRA',status:'PASS'}),
+   stages=>{stages[0].stage=['AI_STATE_OF_PLAY'];},
+   stages=>{stages[3].status=['PASS'];}
+ ]){
+   let registered=0;
+   const registry=new SkillRegistry();
+   const bridge=new SkillRegistryEvidenceBridge(registry);
+   registry.register=()=>{registered++;};
+   const pipeline=candidatePipeline();
+   change(pipeline.stages);
+   await assert.rejects(bridge.registerModuleCandidate({
+     skillId:'skill.fixture',name:'Fixture',version:'1.0.0-candidate.1',capabilities:['fixture.run'],pipeline
+   }),/SKILL_BRIDGE_MODULE_STAGE/);
+   assert.equal(registered,0);
+ }
+});
+
+test('a historical stage summary stays a candidate and cannot label itself as detailed evidence',async()=>{
+  const registry=new SkillRegistry();
+  const record=await new SkillRegistryEvidenceBridge(registry).registerModuleCandidate({
+    skillId:'skill.fixture',name:'Fixture',version:'1.0.0-candidate.1',capabilities:['fixture.run'],
+    pipeline:candidatePipeline(),metadata:{pipeline_evidence:'checked'}
+  });
+  assert.equal(record.metadata.pipeline_evidence,'summary');
+  assert.equal(record.state,'candidate');
+  assert.throws(()=>registry.activate('skill.fixture',record.version));
+});
