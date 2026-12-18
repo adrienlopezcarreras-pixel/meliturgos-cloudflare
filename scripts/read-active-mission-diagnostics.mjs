@@ -1,3 +1,4 @@
+import { historicalDeviceCommandSql } from '../src/evolution/max2-plan-command-history.js';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { ROTATABLE_PROVIDER_EXHAUSTION_SQL } from '../src/evolution/provider-exhaustion-rotation.js';
@@ -21,11 +22,12 @@ const planChecks = {
   command: "EXISTS(SELECT 1 FROM computer_commands c WHERE c.id=json_extract(dev_jobs.result_json,'$.max2_local_teacher_receipts[0].commandId') AND c.device_id=json_extract(dev_jobs.result_json,'$.max2_local_teacher_receipts[0].identity.deviceId') AND c.status='SUCCEEDED' AND c.finished_at<json_extract(dev_jobs.result_json,'$.max2_local_teacher_receipts[0].deadlineAt'))",
   slot: "EXISTS(SELECT 1 FROM mel_sovereignty_runtime_state s WHERE s.id='companion-ai-prevalidation:remote-receipt' AND json_extract(s.state_json,'$.schema')='mel.ai.remote-receipt/v1' AND json_extract(s.state_json,'$.status')='SETTLED' AND json_extract(s.state_json,'$.diagnosis.outcome') IN ('SUCCEEDED','FAILED','NOT_SUBMITTED') AND json_extract(s.state_json,'$.diagnosis.device_id')=json_extract(s.state_json,'$.receipt.device_id') AND json_extract(s.state_json,'$.diagnosis.command_id')=json_extract(s.state_json,'$.receipt.command_id'))",
   idle: "NOT EXISTS(SELECT 1 FROM computer_commands c WHERE c.device_id=json_extract(dev_jobs.result_json,'$.work_dag.nodes[0].payload.deviceId') AND c.status IN ('PENDING','CLAIMED','RUNNING'))",
-  clear: "NOT EXISTS(SELECT 1 FROM computer_commands c WHERE c.device_id=json_extract(dev_jobs.result_json,'$.work_dag.nodes[0].payload.deviceId') AND c.created_at BETWEEN json_extract(dev_jobs.result_json,'$.work_dag.created_at') AND dev_jobs.updated_at AND (NOT json_valid(c.plan_json) OR json_extract(c.plan_json,'$.steps[0].payload.model_digest') IS NOT NULL))",
+  clear: "NOT EXISTS(SELECT 1 FROM computer_commands c WHERE c.device_id=json_extract(dev_jobs.result_json,'$.work_dag.nodes[0].payload.deviceId') AND c.created_at BETWEEN json_extract(dev_jobs.result_json,'$.work_dag.created_at') AND dev_jobs.updated_at AND (CASE WHEN json_valid(c.plan_json) THEN json_extract(c.plan_json,'$.steps[0].payload.model_digest') IS NOT NULL ELSE 1 END))",
 };
 // Distinguish pending work in the checkpoint window from older device history.
 // No command, timestamp, identity, session or payload is exported.
 for (const [label, condition] of Object.entries({
+  unresolved: "("+historicalDeviceCommandSql+")=0",
   earlier: "c.created_at < json_extract(dev_jobs.result_json,'$.work_dag.created_at') AND c.created_at>0",
   later: "c.created_at>dev_jobs.updated_at",
   overlap: "c.created_at BETWEEN json_extract(dev_jobs.result_json,'$.work_dag.created_at') AND dev_jobs.updated_at",
@@ -33,8 +35,8 @@ for (const [label, condition] of Object.entries({
   pending: "c.status='PENDING'",
   claimed: "c.status='CLAIMED'",
   running: "c.status='RUNNING'",
-  local: "json_extract(c.plan_json,'$.steps[0].action')='sovereignty.ai.invoke'",
-  pinned: "json_extract(c.plan_json,'$.steps[0].payload.model_digest') IS NOT NULL",
+  local: "CASE WHEN json_valid(c.plan_json) THEN json_extract(c.plan_json,'$.steps[0].action')='sovereignty.ai.invoke' ELSE 0 END",
+  pinned: "CASE WHEN json_valid(c.plan_json) THEN json_extract(c.plan_json,'$.steps[0].payload.model_digest') IS NOT NULL ELSE 0 END",
   malformed: "json_valid(c.plan_json)=0 OR c.created_at IS NULL OR c.created_at<=0",
 })) {
   planChecks[label] = "EXISTS(SELECT 1 FROM computer_commands c WHERE c.device_id=json_extract(dev_jobs.result_json,'$.work_dag.nodes[0].payload.deviceId') AND c.status IN ('PENDING','CLAIMED','RUNNING') AND ("+condition+"))";

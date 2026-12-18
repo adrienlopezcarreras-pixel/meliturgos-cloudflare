@@ -1,6 +1,7 @@
 // A review-only local Teacher lane. A one-click intent permits this bounded
 // review, not a cutover, implementation, publication, or production mutation.
 import { isMax2LocalOutputComplete } from './max2-local-only-contract.js';
+import {planCommandConflictSql} from './max2-plan-command-history.js';
 import {readAutonomyControl} from './autonomy-control.js';
 import {readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
 import {hasResumedMax2TeacherSlot,inspectMax2PreTeacherAdmission,isMax2LocalTeacherRequest,isRetirableMax2LocalApproval,isRetirableMax2FailedPlanning,max2RetirementPurpose} from './max2-preteacher-admission.js';
@@ -334,9 +335,9 @@ async function inspectPlanningArchive({db,job,policy,old,now=Date.now()}){
       !id(savedSlot.receipt.device_id)||savedSlot.diagnosis.device_id!==savedSlot.receipt.device_id)return null;
    const device=d.nodes[0].payload.deviceId;
    if(!device||d.nodes[1].payload.deviceId!==device)return null;
-   const command=await db.prepare("SELECT 1 AS found FROM computer_commands WHERE device_id=? AND (status IN ('PENDING','CLAIMED','RUNNING') OR (created_at>=? AND created_at<=? AND (NOT json_valid(plan_json) OR json_extract(plan_json,'$.steps[0].payload.model_digest') IS NOT NULL))) LIMIT 1")
-    .bind(device,d.created_at,job.updated_at).first();
-   if(command)return null;
+   const command=await db.prepare(planCommandConflictSql)
+    .bind(device,d.created_at,now,d.created_at,job.updated_at).first();
+   if(command!==null)return wait('MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED');
    return {schema:'mel.max2.unsubmitted-planning-archive/v1',jobId:job.id,
     sourceRevision:job.updated_at,workDag:d,localJournal:[]};
   }
@@ -448,6 +449,7 @@ export async function retireStaleMax2LocalTeacherApproval({env,job,repository,ru
   const reason=unsubmitted?'PLANNING_UNSUBMITTED_WORKER_AND_OWNER_ROTATED':completed?'PLANNING_PAIR_WORKER_AND_OWNER_ROTATED':planning?'PLANNING_V'+(r.spec.local_planning_prompt_version??1)+'_PINNED_INCOMPLETE_OWNER_GRANT_ROTATED':'TEACHER_APPROVAL_OWNER_GRANT_ROTATED';
   const planningArchive=planning?await inspectPlanningArchive({db,job,policy,old}):null;
   if(planning&&!planningArchive)return null;
+  if(unsubmitted&&planningArchive?.kind==='WAIT')return planningArchive;
   if(!await verifyPriorPlanning({env,job,policy,old}))return null;
   if(!await verifyMax2LocalTeacherApprovalReceipt({env,job,intent:{workerSha:old.workerSha,ownerControlVersion:old.ownerControlVersion},policy}))return null;
   const admission=await inspectMax2PreTeacherAdmission({env,repository,job,runtimeLeaseOwner,signal,purpose});
@@ -457,7 +459,11 @@ export async function retireStaleMax2LocalTeacherApproval({env,job,repository,ru
      holder?.id!==job.id||!same(fresh.max2_one_click_intent,intent)||
      !max2OneClickIntentMatches(fresh.max2_one_click_intent,fresh,readMax2OneClickPolicy(env))||signal?.aborted)return null;
   const at=new Date().toISOString();
-  if(planningArchive&&!same(await inspectPlanningArchive({db,job,policy,old}),planningArchive))return null;
+  if(planningArchive){
+   const checked=await inspectPlanningArchive({db,job,policy,old});
+   if(unsubmitted&&checked?.kind==='WAIT')return checked;
+   if(!same(checked,planningArchive))return null;
+  }
   if(!await verifyPriorPlanning({env,job,policy,old})||signal?.aborted)return null;
   const archives=planningArchive?[...(result.max2_local_planning_archive??[]),planningArchive]:result.max2_local_planning_archive;
   const archived={...b,status:'STALE',stale_at:at,stale_reason:reason,previous_last_teacher_review:result.last_teacher_review??null};

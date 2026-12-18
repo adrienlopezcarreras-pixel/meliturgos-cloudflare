@@ -1283,7 +1283,9 @@ test('deny ambiguous pre-dispatch recovery, active grant, non-empty evidence or 
   await fixture(async f=>{
    const {out,job}=await rotatedApproval(f,{mutate:(f,j)=>checkpointBeforeDispatch(f,j,variant),stop:variant==='stop',
     rotate:variant!=='active',sameWorker:variant==='sameWorker'});
-   assert.equal(out,null,variant);assert.equal(job.status,'TEACHER_APPROVED');assert.ok(job.result_json.work_dag);
+   if(variant==='command')assert.equal(out?.code,'MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED');
+   else assert.equal(out,null,variant);
+   assert.equal(job.status,'TEACHER_APPROVED');assert.ok(job.result_json.work_dag);
    assert.equal(job.result_json.max2_local_planning_archive,undefined);assert.equal(f.dispatches(),1);
   },proofSetup);
  }
@@ -1334,3 +1336,46 @@ test('independent owner scope binds one local package after verified Teacher onl
  env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED='false';assert.equal(await authorizedPackage(env,selected,job),false);
  assert.equal(f.dispatches(),1);
 },proofSetup));
+
+test('a separate historical non-model command cannot monopolize a signed unsubmitted plan',()=>fixture(async f=>{
+ const {out,job,old}=await rotatedApproval(f,{mutate:async(f,j)=>{
+  const dag=await checkpointBeforeDispatch(f,j,'started');
+  await f.db.prepare('INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at) VALUES(?,?,?,?,?,?)')
+    .bind('other',f.policy.modelSpecs[0].deviceId,'unrelated',
+      JSON.stringify({steps:[{action:'ui.snapshot'}]}),'RUNNING',dag.created_at-3600000).run();
+ }});
+ assert.equal(out?.kind,'LOCAL_TEACHER_STALE_ARCHIVED',JSON.stringify(out));
+ assert.equal(job.status,'QUEUED');
+ assert.equal(job.result_json.work_dag,null);
+ assert.deepEqual(job.result_json.max2_local_teacher_receipts,old.max2_local_teacher_receipts);
+ assert.equal(job.result_json.max2_local_planning_archive[0].schema,'mel.max2.unsubmitted-planning-archive/v1');
+ assert.equal((await f.db.prepare("SELECT status FROM computer_commands WHERE id='other'").first()).status,'RUNNING');
+ assert.equal(f.dispatches(),1);
+},proofSetup));
+
+test('live, ambiguous or model activity still holds the plan without replay or approval transfer',async()=>{
+ const {max2Decision}=await import('../../src/evolution/max2-coordination.js');
+ for(const reason of ['recent','atStart','unknown','invalid','empty','missing-action','model','second-model','pinned','claim','pending','clock','completed-model']){
+  await fixture(async f=>{
+   const {out,job}=await rotatedApproval(f,{mutate:async(f,j)=>{
+    const dag=await checkpointBeforeDispatch(f,j,'started');
+    const steps=[{action:'ui.snapshot'}];
+    if(reason==='model')steps[0].action='sovereignty.ai.invoke';
+    if(reason==='second-model')steps.push({action:'sovereignty.ai.invoke'});
+    if(reason==='pinned'||reason==='completed-model')steps[0].payload={model_digest:'x'};
+    if(reason==='missing-action')steps[0]={};
+    const plan=reason==='invalid'?'{':reason==='empty'?'{}':JSON.stringify({steps});
+    const phase=reason==='claim'?'CLAIMED':reason==='pending'?'PENDING':reason==='completed-model'?'SUCCEEDED':'RUNNING';
+    const at=reason==='unknown'?0:reason==='clock'?dag.created_at+1800000:reason==='recent'?dag.created_at-3000:
+      ['atStart','completed-model'].includes(reason)?dag.created_at:dag.created_at-3600000;
+    await f.db.prepare('INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at) VALUES(?,?,?,?,?,?)')
+      .bind('other',f.policy.modelSpecs[0].deviceId,'unrelated',plan,phase,at).run();
+   }});
+   assert.equal(out?.code,'MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED',reason);
+   assert.equal(out.advanced,false);assert.equal(out.releaseAuthorized,false);
+   assert.equal(max2Decision(out.code).replay,false);
+   assert.equal(job.status,'TEACHER_APPROVED');assert.equal(job.result_json.max2_local_planning_archive,undefined);
+   assert.equal(f.dispatches(),1);
+  },proofSetup);
+ }
+});

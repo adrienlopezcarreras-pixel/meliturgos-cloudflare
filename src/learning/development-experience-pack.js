@@ -2226,6 +2226,28 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "created_at": 1792838400000
   },
   {
+    "id": "codex-max2-separate-command-history-20261218",
+    "source": "codex",
+    "domain": "autonomous-development",
+    "task": "Vérifier si une commande du poste appartient au plan local en attente.",
+    "input": "Une commande antérieure demeure affichée comme active après un changement de version. Un plan signé est marqué commencé avant toute soumission au modèle.",
+    "before": "Utiliser le statut global du poste pour expliquer le blocage de tous les plans par une erreur de reçu Teacher.",
+    "after": "Vérifier le journal, les bornes du plan signé et toutes les étapes de la commande. Distinguer une activité indépendante et ancienne pour le seul archivage. En cas de doute, retenir le plan et expliquer la vérification en attente. Refaire la revue et les contrôles avant toute exécution.",
+    "rationale": "Un début de plan et une occupation du poste ne prouvent pas la soumission de cette mission. Un archivage ne libère aucune commande.",
+    "tests": [
+      "node --test tests/gen2/max2-local-teacher-review.test.mjs tests/active-mission-diagnostics.test.mjs"
+    ],
+    "tags": [
+      "max2",
+      "local-only",
+      "recovery",
+      "audit"
+    ],
+    "validated": true,
+    "quality": 1,
+    "created_at": 1797600608498
+  },
+  {
     "id": "codex-max2-recover-before-submission-20261218",
     "source": "codex",
     "domain": "autonomous-development",

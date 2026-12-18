@@ -112,4 +112,11 @@ test('the interrupted plan projection only returns fixed checks and keeps uncert
  await db.prepare('UPDATE dev_jobs SET result_json=json_set(result_json,?,4)').bind('$.work_dag.created_at').run();
  await db.prepare("UPDATE computer_commands SET status='PENDING',created_at=2 WHERE status='CLAIMED'").run();
  const earlier=await load();assert.equal(earlier.earlier,true);assert.equal(earlier.idle,false);assert.equal(earlier.pending,true);
+ assert.equal(earlier.unresolved,true);
+ const at=Date.now();
+ await db.prepare('UPDATE dev_jobs SET result_json=json_set(result_json,?,?),updated_at=?').bind('$.work_dag.created_at',at-10000,at).run();
+ const update=plan=>db.prepare("UPDATE computer_commands SET status='RUNNING',created_at=?,plan_json=? WHERE id='PRIVATE_NEW'").bind(at-3600000,plan).run();
+ await update('{"steps":[{"action":"ui.snapshot"}]}');
+ const old=await load();assert.equal(old.idle,false);assert.equal(old.unresolved,false);
+ await update('{');const invalid=await load();assert.equal(invalid.malformed,true);assert.equal(invalid.unresolved,true);
 });
