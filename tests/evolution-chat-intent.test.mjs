@@ -133,3 +133,34 @@ test('a future project followed by a visibility question is not a development co
  }
  for(const text of ['Peux-tu développer le module, tu les vois ?', 'Développe la MINI et l’APK, tu les vois ?','Tu les vois ? Ensuite corrige le module','Corrige le module puis vérifie son contenu'])assert.equal(isEvolutionDevelopmentIntent(text),true,text);
 });
+
+test('a blocked mission advance ticks the queue and does not lift a status read', async () => {
+  const advances = [
+    'passe à la prochaine mission de la roadmap quand une est bloquée',
+    'je veux que tu passes à la prochaine mission quand une est bloquée',
+    'quand une mission est bloquée avance à la suivante',
+    'passe a la mission suivante quand une est bloquee',
+  ];
+  for (const text of advances) {
+    const request = new Request('https://mel.test/api/chat', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text }),
+    });
+    const body = await (await injectEvolutionPreflightCapability(request)).json();
+    assert.equal(body.capability?.id, 'autonomy.tick', text);
+    assert.equal(body.intent_routing?.intent, 'AUTONOMY_CONTROL', text);
+  }
+  const status = await (await injectEvolutionPreflightCapability(new Request('https://mel.test/api/chat', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text: 'quelle est la prochaine mission' }),
+  }))).json();
+  assert.equal(status.capability?.id, 'autonomy.status');
+  const where = await (await injectEvolutionPreflightCapability(new Request('https://mel.test/api/chat', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text: 'où en est max2' }),
+  }))).json();
+  assert.equal(where.capability?.id, 'autonomy.status');
+});

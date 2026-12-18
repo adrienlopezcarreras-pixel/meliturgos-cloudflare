@@ -59,6 +59,14 @@ export function asksNextMission(text,context){
    /^(?:pas{1,3}e? a la suivante|la suivante|poursuis avec la suivante)$/.test(v);
 }
 
+// Owner order to leave a blocked roadmap mission and continue the next open one.
+// This is not permission to cancel a receipt, skip proof, resume after OWNER_STOP, or launch.
+export function asksAdvancePastBlocked(text){
+ const v=normalizedControlText(text).replace(/^(?:(?:mel|stp|je veux que tu|tu dois|il faut que tu)[ ,]+)+/,'').replace(/[\s?!\.]+$/,'');
+ if(!v||v.length>180||/^(?:quelle est |montre[- ]moi )/.test(v))return false;
+ return /^(?:passes? a la prochaine (?:mission|tache)(?: de la (?:roadmap|feuille de route))?(?: quand une est bloquee?)?|quand une (?:mission|tache) est bloquee? (?:passe|avance|enchaine) a la suivante|passe a la (?:mission|tache) suivante(?: quand une est bloquee?)?)$/.test(v);
+}
+
 // Only direct observations short-circuit conversation. A compound explanation
 // or a development request keeps its ordinary answer path.
 export function isMelOperationalIdentityQuestion(text) {
@@ -313,7 +321,10 @@ export async function injectEvolutionPreflightCapability(request, env = {}) {
     || knowledgeFirst.input?.save_file === true
     || knowledgeFirst.input?.remember === true
   );
-  if (directMelSupervisionRead(text)||asksNextMission(text,body.intent_context)||incidentFollowup(text,body.intent_context)) {
+  if (asksAdvancePastBlocked(text)) {
+    // Queue advance only. The tick still refuses OWNER_STOP, pause, LOCAL_ONLY and budget gates.
+    routeDeterministic(body, {id:'autonomy.tick',input:{}}, 'AUTONOMY_CONTROL');
+  } else if (directMelSupervisionRead(text)||asksNextMission(text,body.intent_context)||incidentFollowup(text,body.intent_context)) {
     routeDeterministic(body, {id:'autonomy.status',input:{}}, 'AUTONOMY_CONTROL');
   } else if (selfStateFirst) {
     routeDeterministic(body, selfStateFirst, 'SELF_STATE');
