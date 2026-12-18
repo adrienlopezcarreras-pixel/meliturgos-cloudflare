@@ -137,6 +137,12 @@ ${CHAT_RICH_RENDERER_CSS}
   .main:has([data-panel="chat"].active){padding-right:392px}
   .main:has([data-panel="chat"].active) .top{flex-wrap:wrap;gap:12px}
   #melCodeLivePanel{top:26px}
+  /* Keep a receipt and a two-line MAX summary below the pinned controls. */
+  #melCodeLivePanel:not(.is-collapsed){padding-bottom:4px}
+  #melCodeLivePanel:not(.is-collapsed) #melCodeLiveTop{padding:4px 0 0}
+  #melCodeLiveStatus{padding:2px 0}
+  #melCodeLiveEvents .mel-code-live-event{padding:4px 8px}
+  #melCodeLiveEvents .mel-code-live-detail{margin-top:2px}
   #objectivePanel,#objectiveShow{top:214px}
   [data-panel="chat"] #chatlog{height:clamp(200px,calc(100dvh - 452px),680px)}
 }

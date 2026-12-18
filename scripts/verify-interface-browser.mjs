@@ -149,6 +149,34 @@ try{
    record(path,'activity:compact-default','open approved Code surface','Starts compact until explicit expansion',compact,compact?'PASS':'FAIL','browser-results.json');
    await pointerClick('#melCodeLiveCollapse');
    for(const action of ['collapse','reopen']){const result=await evaluate(`(()=>{document.querySelector('#melCodeLiveCollapse').click();return {collapsed:document.querySelector('#melCodeLivePanel').classList.contains('is-collapsed'),expanded:document.querySelector('#melCodeLiveCollapse').getAttribute('aria-expanded')}})()`);const closed=action==='collapse';record(path,'activity:'+action,'click','Collapsed state and aria-expanded agree',JSON.stringify(result),result.collapsed===closed&&result.expanded===String(!closed)?'PASS':'FAIL','browser-results.json');}
+   // Use a labelled local row and a two-line summary at the default desktop
+   // size. Reaching scrollBottom alone can leave the row behind the header.
+   const geometry=await evaluate(`(async()=>{
+    const panel=document.querySelector('#melCodeLivePanel');
+    const summary=document.querySelector('#melCodeMax');
+    const status=document.querySelector('#melCodeLiveStatus');
+    const original=[summary.textContent,status.textContent];
+    const id='local-layout-check';
+    let row;
+    try{
+     melCodeLiveRecord({id,label:'Exemple local · mise à jour de la mission',source:'local-fixture',
+       status:'queued',detail:{example:true}});
+     row=document.querySelector('[data-event-key="'+id+'"]');
+     summary.textContent='Exemple local · En attente de la confirmation du poste autorisé pour cette mission.';
+     status.textContent='En attente d’une demande Code.';
+     await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+     const top=document.querySelector('#melCodeLiveTop').getBoundingClientRect();
+     const event=row.getBoundingClientRect(),box=panel.getBoundingClientRect();
+     const end=summary.getBoundingClientRect();
+     return {height:box.height,covered:Math.max(0,top.bottom-event.top),overflow:Math.max(0,end.bottom-box.bottom),
+       visible:event.height>0&&end.height>0&&event.bottom<=box.bottom+1&&end.top>=top.bottom-1};
+    }finally{
+     row?.remove();summary.textContent=original[0];status.textContent=original[1];
+    }
+   })()`);
+   record(path,'activity:unobscured-event','measure a local receipt with two lines of MAX context',
+    'Newest receipt and summary visible below the sticky header',JSON.stringify(geometry),
+    geometry.visible&&geometry.covered<=1&&geometry.overflow<=1?'PASS':'FAIL','browser-results.json');
    const priorActivityCount=await evaluate("document.querySelector('#melCodeLiveEvents').children.length");
    await evaluate(`for(let i=0;i<40;i++)melCodeLiveRecord({id:'local-browser-'+i,label:'Local fixture event '+i+': '+'Local fixture stress details '.repeat(80),status:'done',source:'local-fixture'})`);await pause(1000);
    const scroll=await evaluate(`(()=>{const p=document.querySelector('#melCodeLivePanel');return {bottom:Math.abs(p.scrollHeight-p.clientHeight-p.scrollTop)<3,overflow:p.scrollHeight>p.clientHeight}})()`);
