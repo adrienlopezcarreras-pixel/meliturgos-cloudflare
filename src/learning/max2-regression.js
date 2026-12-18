@@ -62,17 +62,17 @@ export function regressionAnchors(source,{all=false}={}){
 
 // Hints select an input. The model still supplies the change and the
 // expectation, both checked independently against the inspected code.
-function roundingTip(goal){
+function roundingRule(goal){
  if(/\b(?:pas|jamais|sans|sauf|not|never|avoid|unless|except|nearest|plus proche)\b/i.test(goal)||
     /\b(?:fraction|décim|decimal)/i.test(goal))return null;
  const up=/\b(?:toute?|chaque) [\p{L}-]{1,36} entamée? compte\b/iu.test(goal)||
-  /\b(?:round up|(?:each|every) partial unit counts|arrondir (?:à l['’]entier supérieur|vers le haut))\b/i.test(goal);
- const down=/\b(?:round down|arrondi(?:r|ssant) (?:à l['’]entier inférieur|vers le bas))\b/i.test(goal);
+  /\b(?:round up|(?:each|every) partial unit counts|arrondir(?: le quotient(?: [a-z_$]+ divisé par [a-z_$]+)?)? (?:à l['’]entier supérieur|vers le haut))\b/i.test(goal);
+ const down=/\b(?:round down|arrondi(?:r|ssant)(?: le quotient(?: [a-z_$]+ divisé par [a-z_$]+)?)? (?:à l['’]entier inférieur|vers le bas))\b/i.test(goal);
  const full=/\b(?:compl(?:ets?|[eè]tes?)|full units|only whole|whole units only|count whole units)\b/i.test(goal);
  if(up&&!down&&!full&&!/\b(?:floor|inférieur|vers le bas)\b/i.test(goal))
-  return 'Use Math.ceil. The new assertion must expect a whole number of units.';
+  return {method:'ceil',tip:'Use Math.ceil. The new assertion must expect a whole number of units.'};
  if(!up&&(down||(full&&!/\barrondi/i.test(goal)))&&!/\b(?:ceil|supérieur|vers le haut)\b/i.test(goal))
-  return 'Use Math.floor. A partial group alone is less than one full group. The result must be an integer.';
+  return {method:'floor',tip:'Use Math.floor. A partial group alone is less than one full group. The result must be an integer.'};
  return null;
 }
 
@@ -89,7 +89,8 @@ function zeroLowerBound(goal){
 // generated code. The only candidates below come from the reviewed syntax.
 export function boundaryObjective(goal,plan){
  if(typeof goal!=='string'||goal.length>1000||/[\r\n]/.test(goal)||
-    !/^TESTS:[ \t]*(?:cas limite|edge case|boundary case)[.!]?[ \t]*$/im.test(plan))return null;
+    typeof plan!=='string'||(plan.match(/^[ \t]*TESTS:/gim)||[]).length!==1||
+    !/^TESTS:[ \t]*(?:cas limite|edge case|boundary case|test de régression|regression test|(?:cas|test) distinct qui échoue avant (?:le correctif|la correction))[.!]?[ \t]*$/im.test(plan))return null;
  return goal;
 }
 function secondsRestriction(fn,expr,goal){
@@ -191,6 +192,35 @@ function fallbackCase(a,b,integer,goal){
  return null;
 }
 
+// Contrast the common arithmetic operators using distinct positive values.
+// 3+2, 3*2, 3-2 and 3/2 are all different. Supply only the inputs, never
+// the expected answer, and let the duplicate check reject a known pair.
+function arithmeticCase(fn,expr,goal,second){
+ const [left,right]=fn.params;
+ const operands=e=>e?.type==='BinaryExpression'&&e.left.type==='Identifier'&&
+  e.right.type==='Identifier'&&e.left.name===left.name&&e.right.name===right.name;
+ if(/\b(?:pas|jamais|sans|sauf|not|avoid|never|unless|except)\b/i.test(goal))return null;
+ if(operands(expr)&&expr.operator==='+'&&
+    /\b(?:ajouter [\p{L} ’'-]{1,56} autant de fois que|repeated addition)\b/iu.test(goal))
+  return {args:'3,2',tip:'Repeated addition is multiplication. Use both parameters for the product.'};
+ if(operands(expr)&&['+','-','*'].includes(expr.operator)&&
+    /\b(?:produit|multipl(?:ier|y)|product|soustraire|subtract|somme|sum|ajouter|additionner|add)\b/i.test(goal))
+  return {args:'3,2',tip:'Use both parameters. Check the new calculation with unequal operands.'};
+ if(operands(expr)&&['>=','<='].includes(expr.operator)&&
+    /\b(?:strictement (?:supérieur|inférieur)|strictly (?:greater|less))\b/i.test(goal))
+  return {args:second+','+second,tip:'Use strict comparison. Check the equality boundary.'};
+ if(second<=0||expr.type!=='CallExpression'||expr.optional||expr.arguments.length!==1||
+    expr.callee.type!=='MemberExpression'||expr.callee.computed||expr.callee.optional||
+    expr.callee.object.type!=='Identifier'||expr.callee.object.name!=='Math'||
+    [left,right,fn.id].some(n=>n.name==='Math')||!operands(expr.arguments[0])||
+    expr.arguments[0].operator!=='/')return null;
+ const rule=roundingRule(goal);
+ const previous=expr.callee.property.name;
+ if(rule&&['round','ceil','floor'].includes(previous)&&rule.method!==previous)
+  return {args:previous==='round'&&rule.method==='ceil'?'4,3':'3,2',tip:rule.tip};
+ return null;
+}
+
 // Only suggest literal inputs for an operation visible in full. The objective
 // selects a boundary, but cannot supply identifiers or text for the assertion.
 function operationCase(fn,expr,[a,b],integer,goal){
@@ -203,6 +233,8 @@ function operationCase(fn,expr,[a,b],integer,goal){
      a.value>b.value&&b.value>=0&&fn.id.name!=='Math'&&left.name!=='Math'&&right.name!=='Math'&&
      zeroLowerBound(goal))
    return {args:'0,1',nonnegative:true,tip:'Clamp the difference at zero with Math.max.'};
+  const contrast=arithmeticCase(fn,expr,goal,b.value);
+  if(contrast)return contrast;
   if(direct(expr)&&a.value>0&&b.value===1&&/\b(?:multiplié(?:e)? par|multiplied by|multiply)\b/i.test(goal))
    return {args:a.value+',2',tip:'Use both parameters in the product.'};
  }
@@ -212,8 +244,8 @@ function operationCase(fn,expr,[a,b],integer,goal){
   // Zero and exact multiples cannot distinguish either rounding direction
   // from the original division. One is a nonmultiple of every such divisor.
   if(fn.id.name==='Math'||left.name==='Math')return null;
-  const tip=roundingTip(goal);
-  if(tip)return {args:'1',tip};
+  const rule=roundingRule(goal);
+  if(rule)return {args:'1',tip:rule.tip};
  }
  const cmp=expr.type==='ConditionalExpression'?expr.test:expr;
  if(cmp.type!=='BinaryExpression'||cmp.operator!=='>'||!integer(cmp.right))return null;

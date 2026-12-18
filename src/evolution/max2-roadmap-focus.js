@@ -95,10 +95,38 @@ function previousResult(actual,previous){
  return root?.type==='Identifier'&&root.name===id.name?helperName(call,true):null;
 }
 
+// Link direct calls in a labeled test to a destructured, local import.
+// Resolve only literal relative names in the same block, without loading a
+// module or expanding the contract. Member calls can refer to other objects.
+function localImportAliases(path,block){
+ const aliases=new Map();
+ for(const [index,decl] of block.body.entries()){
+  if(decl.type!=='VariableDeclaration'||decl.kind!=='const'||decl.declarations.length!==1)continue;
+  const [{id,init}]=decl.declarations;
+  const source=init?.type==='AwaitExpression'?init.argument:null;
+  if(id.type!=='ObjectPattern'||source?.type!=='ImportExpression'||source.options||
+      source.source.type!=='Literal'||typeof source.source.value!=='string')continue;
+  const spec=source.source.value;
+  if(!/^(?:\.\/|(?:\.\.\/)+)[\w-]+(?:\/[\w-]+)*\.m?js$/.test(spec))continue;
+  const base=path.split('/').slice(0,-1);
+  const parts=spec.split('/');
+  if(parts[0]==='.')parts.shift();
+  while(parts[0]==='..'&&base.length){base.pop();parts.shift();}
+  if(parts[0]==='..')continue;
+  const resolved=base.concat(parts).join('/');
+  for(const prop of id.properties){
+   if(prop.type!=='Property'||prop.computed||prop.key.type!=='Identifier'||
+      prop.value.type!=='Identifier'||prop.key.name===prop.value.name)continue;
+   aliases.set(prop.value.name,{path:resolved,name:prop.key.name,index});
+  }
+ }
+ return aliases;
+}
+
 // Only expand into complete siblings of the selected statement. Crossing
 // into the next block can give the model a header without an implementation,
 // or move an assertion into a different test. All locations remain original.
-function statementAnchors(paths,files,terms,maxBytes,test,focusSymbols,missionId){
+function statementAnchors(paths,files,terms,maxBytes,test,focusSymbols,missionId,imports=[]){
  const candidates=[];
  for(const path of paths){
   const matches=files.filter(f=>f.path===path);
@@ -108,6 +136,11 @@ function statementAnchors(paths,files,terms,maxBytes,test,focusSymbols,missionId
   try{root=parse(content,{ecmaVersion:'latest',sourceType:'module',locations:true});}catch{continue;}
   const checks=test?new Set(regressionAnchors(content).map(r=>r.text)):null;
   const labeled=new WeakSet(),enclosing=new WeakMap();
+  const exports=new Map();
+  if(!test&&imports.length)for(const part of root.body){
+   if(part.type==='ExportNamedDeclaration'&&part.declaration?.type==='FunctionDeclaration')
+    exports.set(part.declaration.body,part.declaration.id.name);
+  }
   const stack=[root];
   while(stack.length){
    const node=stack.pop();
@@ -117,6 +150,7 @@ function statementAnchors(paths,files,terms,maxBytes,test,focusSymbols,missionId
     if(body)labeled.add(body);
    }
    if(node.type==='Program'||node.type==='BlockStatement'){
+    const aliases=labeled.has(node)?localImportAliases(path,node):null;
     const siblings=node.body.map((part,index)=>{
      const {start,end}=part.loc;
      if(end.line-start.line>=80||part.end-part.start>maxBytes||
@@ -137,7 +171,13 @@ function statementAnchors(paths,files,terms,maxBytes,test,focusSymbols,missionId
       actual=actual.object||actual.argument;
      const assigned=labeled.has(node)?previousResult(actual,node.body[index-1]):null;
      const called=assigned||helperName(actual,labeled.has(node));
-     return {startLine:start.line,endLine:end.line,text,called,declared:declaration.id?.name,
+     const alias=aliases?.get(helperName(actual,false));
+     const target=alias&&alias.index<index?
+      {...alias,inline:actual.arguments.length===1&&actual.arguments[0].type==='ObjectExpression'}:null;
+     const exported=exports.get(node)||(node===root&&part.type==='ExportNamedDeclaration'&&
+      declaration.type==='FunctionDeclaration'?declaration.id.name:null);
+     const guard=part.type==='IfStatement'&&!part.alternate&&part.consequent.type==='ReturnStatement';
+     return {startLine:start.line,endLine:end.line,text,called,target,exported,guard,declared:declaration.id?.name,
       ownScope:declaration.type==='FunctionDeclaration'||declaration.type==='ClassDeclaration',
       check:checks?.has(content.slice(part.start,part.end))};
     });
@@ -149,7 +189,11 @@ function statementAnchors(paths,files,terms,maxBytes,test,focusSymbols,missionId
      for(const word of symbols)if(terms.has(word))score+=3;
      const names=new Set(unit.text.match(/\b(?:[a-z]+[A-Z][\w$]*|[A-Z_]{6,}|[a-z]+_[a-z_]+)\b/g)||[]);
      for(const name of focusSymbols)if(names.has(name))score+=8;
-     candidates.push({path,lines,index,siblings,score,symbols,names,
+     // Preserve matching exports through the bounded shortlist. Attribute
+     // the actual score only to the test that imported this implementation.
+     const linked=unit.exported&&imports.some(t=>t.path===path&&t.name===unit.exported);
+     candidates.push({path,lines,index,siblings,score,symbols,names,linked,
+      exported:unit.exported,target:unit.target,
       called:unit.called,declared:unit.declared,enclosing:enclosing.get(node)});
     }
    }
@@ -159,7 +203,12 @@ function statementAnchors(paths,files,terms,maxBytes,test,focusSymbols,missionId
    }
   }
  }
- return candidates.sort((a,b)=>b.score-a.score||paths.indexOf(a.path)-paths.indexOf(b.path)||a.siblings[a.index].startLine-b.siblings[b.index].startLine).slice(0,24);
+ candidates.sort((a,b)=>b.score-a.score||paths.indexOf(a.path)-paths.indexOf(b.path)||
+  a.siblings[a.index].startLine-b.siblings[b.index].startLine);
+ const ranked=candidates.slice(0,24);
+ // Keep the original choices if the imported pair cannot fit together.
+ if(imports.length)ranked.push(...candidates.slice(24).filter(c=>c.linked).slice(0,8));
+ return ranked;
 }
 
 function extend(a,v,direction,test){
@@ -205,19 +254,22 @@ export async function selectLocalCodeFocus({job,candidateSha,files,feedback}){
  // Retain the line-based fallback for an incomplete module or a contract
  // whose smallest complete statement exceeds the transport budget.
  for(const select of [statementAnchors,anchors]){
-  const code=select(c.code_paths.filter(isLocalFocusCodePath),files,terms,room,false,c.focus_symbols||[]);
   const tests=select(c.test_paths.filter(p=>/^tests\/.+\.test\.mjs$/.test(p)),files,terms,room,true,c.focus_symbols||[],missionId);
+  const imports=tests.map(b=>b.target).filter(Boolean);
+  const code=select(c.code_paths.filter(isLocalFocusCodePath),files,terms,room,false,c.focus_symbols||[],null,imports);
   for(const a of code)for(const b of tests){
    let score=a.score+b.score;
    if(a.declared&&named.has(a.declared))score+=32;
-   if(a.declared&&a.declared===b.called)score+=24;
+   const imported=b.target&&a.path===b.target.path&&a.exported===b.target.name;
+   if(imported)score+=b.target.inline?44:40;
+   else if(a.declared&&a.declared===b.called)score+=24;
    else if(b.called&&a.enclosing===b.called)score+=16;
    if(a.names)for(const name of b.names)if(a.names.has(name))score+=8;
    for(const word of b.symbols)if(a.symbols.has(word))score+=2;
    if(best&&score<=best.score)continue;
    const pair=[view(a),view(b)];
    if(!fits(pair)||!pair.every(v=>unique(files.find(f=>f.path===v.path).content,v.content)))continue;
-   best={score,pair,anchors:[a,b]};
+   best={score,pair,anchors:[a,b],leadGuard:imported&&a.siblings[a.index].guard};
   }
   if(best)break;
  }
@@ -229,6 +281,9 @@ export async function selectLocalCodeFocus({job,candidateSha,files,feedback}){
  while(advanced){
   advanced=false;
   for(const direction of [1,-1])for(const [i,v] of pair.entries()){
+   // Keep a linked early return first. An unrelated declaration before
+   // it can otherwise become the model's exact replacement target.
+   if(best.leadGuard&&i===0&&direction<0)continue;
    const next=extend(best.anchors[i],v,direction,i===1);
    if(!next||next.content.length>room)continue;
    if(fits(pair.map((p,j)=>i===j?next:p))){pair[i]=next;advanced=true;}

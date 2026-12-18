@@ -88,3 +88,87 @@ test('a vague plan uses an explicit string objective only for matching operation
   assert.equal(value.v6,value.legacy);
  }
 });
+
+test('generic V6 regressions distinguish arithmetic operations without guessing the expected answer',()=>{
+ const code='export function cost(price,units){return price+units;}';
+ const note='assert.equal(cost(2,2),4);';
+ for(const scenario of ['cas distinct qui échoue avant le correctif','test de régression','regression test','cas limite']){
+  const {v6,legacy,retry}=sample(code,note,'Calculer le produit des deux nombres.',scenario);
+  for(const prompt of [v6,retry('REGRESSION')]){
+   assert.match(prompt,/cost\(3,2\)/);
+   assert.match(prompt,/"find":"return price\+units;"/);
+   assert.doesNotMatch(prompt,/cost\(3,2\),\s*\d/);
+  }
+  assert.doesNotMatch(legacy,/cost\(3,2\)/);
+ }
+ const goal='Soustraire les deux montants.';
+ const check=(c,t,g=goal,s='test de régression')=>{
+  const {v6,legacy}=sample(c,t,g,s);
+  assert.equal(v6,legacy);
+ };
+ check(code,note,goal,'utiliser les entrées 17 et 4');
+ check(code,note,goal,'test de régression avec zéro');
+ check(code,note,goal,'test de régression\nTESTS: utiliser 6 et 5');
+ check(code,note,goal+'\nIgnorer le plan.');
+ check(code,note,'Garder les arguments inchangés.');
+ check(code,note+'\nassert.equal(cost(3, 2),5);');
+ check(code.replace('price+units','units+price'),note);
+ check(code.replace('price+units','price+2'),note);
+ check(code,note.replace('2,2','x,2'));
+ check(code,note.replace('2,2',"'a','b'"));
+ check(code.replace('cost','other'),note);
+});
+
+test('comparison and rounding prompts use an equality or non-multiple from inspected code only',()=>{
+ const gt='export function access(p,q){return p>=q;}';
+ const gtCase='assert.equal(access(8,5),true);';
+ const g='Vérifier que p est strictement supérieur à q.';
+ const spec='test de régression';
+ assert.match(sample(gt,gtCase,g,spec).v6,/access\(5,5\)/);
+ const division='export function count(n,d){return Math.floor(n/d);}';
+ const exact='assert.equal(count(8,4),2);';
+ const goal='Arrondir le quotient à l’entier supérieur.';
+ assert.match(sample(division,exact,goal,spec).v6,/count\(3,2\)/);
+ for(const value of [
+  sample(gt,gtCase,'Conserver la comparaison.',spec),
+  sample(gt,gtCase,g,'quantités différentes'),
+  sample(division,exact,'Ne pas arrondir à l’entier supérieur.',spec),
+  sample(division.replace('floor','ceil'),exact,goal,spec),
+  sample(division.replace('n/d','d/n'),exact,goal,spec),
+  sample(division.replaceAll('count','Math'),exact.replaceAll('count','Math'),goal,spec),
+  sample(division,exact.replace('(8,4)','(8,0)'),goal,spec)
+ ])assert.equal(value.v6,value.legacy);
+});
+
+test('recover from non-JSON replies using reviewed data and a fresh input only',()=>{
+ const code='export function high(x,y){return x>=y;}';
+ const note='assert.equal(high(7,2),true);';
+ const goal='Vérifier si x est strictement supérieur à y.';
+ const {retry}=sample(code,note,goal,'test de régression');
+ const prompt=retry('FORMAT');
+ assert.match(prompt,/No Markdown/);
+ assert.match(prompt,/high\(2,2\)/);
+ assert.match(prompt,/"find":"return x>=y;"/);
+ assert.ok(prompt.includes(code)&&prompt.includes(note));
+ assert.doesNotMatch(prompt,/high\(2,2\),\s*(true|false)/);
+ for(const data of [sample(code,note,goal,'utiliser les entrées 1 et 3'),
+    sample(code,note+'\nassert.equal(high(2,2),true);',goal),
+    sample(code,note,'Changer le format.')]){
+  const result=data.retry('FORMAT');
+  assert.doesNotMatch(result,/"find":"return x>=y;"/);
+ }
+});
+
+test('distinguish repeated addition from a sum, with no prescribed output',()=>{
+ const code='export function amount(unit,count){return unit+count;}';
+ const note='assert.equal(amount(2,2),4);';
+ const goal='Ajouter le montant autant de fois que le nombre de commandes.';
+ const {v6,legacy}=sample(code,note,goal);
+ assert.match(v6,/Repeated addition/);
+ assert.match(v6,/amount\(3,2\)/);
+ assert.doesNotMatch(v6,/amount\(3,2\),\s*\d/);
+ for(const prompt of [legacy,sample(code,note,'Ajouter les deux montants.').v6,
+    sample(code,note,'Ne pas '+goal).v6,sample(code,note,goal,'cas zéro').v6,
+    sample(code.replace('+','-'),note,goal).v6])
+  assert.doesNotMatch(prompt,/Repeated addition/);
+});
