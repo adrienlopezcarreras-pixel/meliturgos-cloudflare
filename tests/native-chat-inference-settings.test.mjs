@@ -25,11 +25,19 @@ test('no promoted settings preserves provider defaults', async () => {
   assert.deepEqual(Object.keys(calls[0]).sort(), ['messages']);
 });
 
-test('memory_results bounds the cognitive-memory retrieval count', async () => {
-  const rows = Array.from({ length: 20 }, (_, i) => ({ content: 'm' + i, importance: 20 - i, source: 'test', created_at: i }));
-  const env = { DB: { prepare(sql) { return { bind() { return this; }, async run() { return { success: true }; }, async all() { return sql.includes('SELECT * FROM memories') ? { results: rows } : { results: [] }; } }; } } };
-  const retrieved = await loadCognitiveMemory(env, 5);
+test('memory_results bounds the cognitive-memory retrieval count', async t => {
+  const { sqliteD1 } = await import('./helpers/sqlite-d1.mjs');
+  const DB = sqliteD1();
+  t.after(() => DB.close());
+  await loadCognitiveMemory({ DB });
+  for (let i = 0; i < 20; i++) {
+    await DB.prepare('INSERT INTO memories(content,importance,source,created_at) VALUES(?,?,?,?)')
+      .bind('m' + i, 20 - i, 'test', i).run();
+  }
+  const retrieved = await loadCognitiveMemory({ DB }, 5);
   assert.equal(retrieved.count, 5);
+  assert.match(retrieved.prompt, / m4\n/);
+  assert.doesNotMatch(retrieved.prompt, / m5\n/);
 });
 
 
