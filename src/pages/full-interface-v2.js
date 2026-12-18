@@ -691,7 +691,21 @@ function melCodeSafeDetail(value){
 }
 let melCodeActivitySeen=new Map(),melCodeActivityPolling=false,melCodeActivityTimer=null,melLastActivityRead=0;
 function melCodeActivityTime(value){
-  const n=Number(value);return Number.isFinite(n)&&n>0?new Date(n).toLocaleTimeString('fr-FR'):String(value||'');
+  const n=Number(value);
+  const date=Number.isFinite(n)?new Date(n>0?n:NaN):new Date(typeof value==='string'?value:NaN);
+  return Number.isFinite(date.getTime())?date.toLocaleString('fr-FR'):'heure inconnue';
+}
+function melCodeSnapshotStatus(value,stage){
+  const status=String(value||'').trim().toUpperCase();
+  if(['BLOCKED','CONFIGURATION','REPAIR'].includes(stage)||/^(BLOCKED(?:_.*)?|REPAIR_REQUIRED)$/.test(status))return 'blocked';
+  if(stage==='REFRESH')return 'unknown';
+  if(['TEACHER','GRANT','RECEIPT','INTENT'].includes(stage))return 'queued';
+  if(['FAILED','FAILURE','ERROR','TIMEOUT','TIMED_OUT','REJECTED'].includes(status))return 'failed';
+  if(['CANCELLED','CANCELED','STOPPED','INTERRUPTED','ABORTED'].includes(status))return 'interrupted';
+  if(['DONE','DONE_VERIFIED','VERIFIED','COMPLETED','COMPLETE','SUCCESS','SUCCEEDED'].includes(status))return 'done';
+  if(/^(WAITING(?:_.*)?|QUEUED|PENDING|READY_FOR_REVIEW|TEACHER_APPROVED|PAUSED)$/.test(status))return 'queued';
+  if(['RUNNING','IN_PROGRESS','TESTING','EXECUTING','PLANNING'].includes(status))return 'running';
+  return 'unknown';
 }
 async function melCodeRefreshActivity(){
   if(melCodeActivityPolling||document.hidden||!qs('[data-panel="chat"].active'))return;
@@ -709,32 +723,35 @@ async function melCodeRefreshActivity(){
     if(!expanded())return;
     const events=[];
     for(const row of Array.isArray(data.timeline)?data.timeline:[]){
-      events.push({id:'ledger-'+String(row.evolution_id||row.job_id||'')+'-'+String(row.stage||'')+'-'+String(row.occurred_at||''),label:'MEL · '+String(row.stage_text||row.stage||'Transition enregistrée')+' · '+String(row.evolution_id||row.job_id||''),status:/FAIL|BLOCK|ERROR/i.test(String(row.status||''))?'failed':/DONE|COMPLETE|SUCCESS/i.test(String(row.status||''))?'done':'running',source:'server',detail:row});
+      events.push({id:'ledger-'+String(row.evolution_id||row.job_id||'')+'-'+String(row.stage||'')+'-'+String(row.at??row.occurred_at??''),label:'MEL · '+String(row.stage_text||row.stage||'Transition enregistrée')+' · '+String(row.evolution_id||row.job_id||''),status:melCodeSnapshotStatus(row.status),at:row.at??row.occurred_at,source:'server',detail:row});
     }
     for(const job of Array.isArray(data.jobs)?data.jobs:[]){
       const status=String(job.status||'');
-      events.push({id:'job-'+String(job.id)+'-'+String(job.updated_at||status),label:'Tâche '+String(job.id)+' · '+status+' · '+String(job.goal||''),status:/FAIL|ERROR/.test(status)?'failed':/COMPLETE|VERIFIED/.test(status)?'done':'running',source:'server',detail:job});
+      const reason=job.max2_stage&&typeof job.status_text==='string'?job.status_text.trim():'';
+      const label=['Tâche '+String(job.roadmap_id||job.id),reason||status,job.goal].filter(Boolean).join(' · ');
+      events.push({id:'job-'+String(job.id)+'-'+String(job.updated_at||status),label,
+        status:melCodeSnapshotStatus(status,job.max2_stage),at:job.updated_at,source:'server',detail:job});
     }
     for(const row of Array.isArray(data.execution_evidence)?data.execution_evidence:[]){
       for(const [i,step] of (Array.isArray(row.steps)?row.steps:[]).entries()){
-        events.push({id:'exec-step-'+row.job_id+'-'+row.updated_at+'-'+i,label:'Exécution · '+String(step.capability||'action')+(step.path?' · '+step.path:''),status:step.passed?'done':'running',source:'server',detail:step});
+        events.push({id:'exec-step-'+row.job_id+'-'+row.updated_at+'-'+i,label:'Exécution · '+String(step.capability||'action')+(step.path?' · '+step.path:''),status:step.passed===true?'done':'unknown',at:row.updated_at,source:'server',detail:step});
       }
       for(const [i,result] of (Array.isArray(row.tests)?row.tests:[]).entries()){
-        events.push({id:'exec-test-'+row.job_id+'-'+row.updated_at+'-'+i,label:'Commande test · '+String(result.command||'')+' · '+(result.passed?'réussie':'échec ou résultat non confirmé'),status:result.passed?'done':'failed',source:'server',detail:result});
+        events.push({id:'exec-test-'+row.job_id+'-'+row.updated_at+'-'+i,label:'Commande test · '+String(result.command||'')+' · '+(result.passed===true?'réussie':'échec ou résultat non confirmé'),status:result.passed===true?'done':Number.isInteger(result.exit_code)&&result.exit_code!==0?'failed':'unknown',at:row.updated_at,source:'server',detail:result});
       }
-      if(row.diff)events.push({id:'exec-diff-'+row.job_id+'-'+row.updated_at,label:'Diff de code enregistré · '+row.job_id,status:'done',source:'server',detail:row.diff});
+      if(row.diff)events.push({id:'exec-diff-'+row.job_id+'-'+row.updated_at,label:'Diff de code enregistré · '+row.job_id,status:'done',at:row.updated_at,source:'server',detail:row.diff});
     }
     for(const row of Array.isArray(data.workflow_dispatches)?data.workflow_dispatches:[]){
-      events.push({id:'workflow-'+String(row.id)+'-'+String(row.status),label:'GitHub Actions · '+String(row.workflow||row.id)+' · '+String(row.status||''),status:/FAIL|ERROR/.test(String(row.status||''))?'failed':/SUCCESS|COMPLETE/.test(String(row.status||''))?'done':'running',source:'server',detail:row});
+      events.push({id:'workflow-'+String(row.id)+'-'+String(row.status),label:'GitHub Actions · '+String(row.workflow||row.id)+' · '+String(row.status||''),status:melCodeSnapshotStatus(row.status),at:row.created_at,source:'server',detail:row});
     }
     for(const row of Array.isArray(data.cloud_bridge_dispatches)?data.cloud_bridge_dispatches:[]){
-      events.push({id:'bridge-'+String(row.job_id)+'-'+String(row.status),label:'Passerelle cloud · '+String(row.job_id)+' · '+String(row.status||''),status:/FAIL|ERROR/.test(String(row.status||''))?'failed':'running',source:'server',detail:row});
+      events.push({id:'bridge-'+String(row.job_id)+'-'+String(row.status),label:'Passerelle cloud · '+String(row.job_id)+' · '+String(row.status||''),status:melCodeSnapshotStatus(row.status),at:row.at,source:'server',detail:row});
     }
     for(const row of Array.isArray(data.work_cycles)?data.work_cycles:[]){
-      events.push({id:'work-'+String(row.at)+'-'+String(row.state),label:'MEL WORK · '+String(row.mission||row.status||row.state),status:/FAIL|ERROR/.test(String(row.state||''))?'failed':/DONE|SUCCESS/.test(String(row.state||''))?'done':'running',source:'server',detail:row});
+      events.push({id:'work-'+String(row.at)+'-'+String(row.state),label:'MEL WORK · '+String(row.mission||row.status||row.state),status:melCodeSnapshotStatus(row.state||row.status),at:row.at,source:'server',detail:row});
     }
     for(const event of events.reverse()){
-      const signature=melCodeSafeDetail([event.label,event.status,event.detail]);
+      const signature=melCodeSafeDetail([event.label,event.status,event.at,event.detail]);
       if(melCodeActivitySeen.has(event.id)&&melCodeActivitySeen.get(event.id)===signature)continue;
       melCodeActivitySeen.set(event.id,signature);
       if(melCodeActivitySeen.size>400)melCodeActivitySeen.delete(melCodeActivitySeen.keys().next().value);
@@ -750,14 +767,14 @@ function melCodeLiveRecord(event){
   const panel=qs('#melCodeLivePanel'),host=qs('#melCodeLiveEvents');
   const trace=event?.kind==='trace';
   if(!host||(!trace&&(!panel||melChatRole!=='code'||panel.hidden)))return;
-  const key=String(event?.id||'row-'+Date.now()+'-'+host.children.length).slice(0,120);
+  const key=String(event?.id||'row-'+Date.now()+'-'+host.children.length).slice(0,event?.snapshot?512:120);
   let node=[...host.children].find(row=>row.dataset.eventKey===key);
   if(!node){node=document.createElement('div');node.dataset.eventKey=key}
   const opened=node.querySelector('details')?.open===true;
   if(!opened)host.appendChild(node);
-  const status=['done','failed','running','blocked','queued'].includes(event?.status)?event.status:'running';
+  const status=['done','failed','running','blocked','queued','unknown','interrupted'].includes(event?.status)?event.status:'running';
   node.className='mel-code-live-event mel-code-live-'+status;
-  const icon=status==='done'?'✓':status==='failed'?'✗':status==='blocked'?'⛔':status==='queued'?'◷':'⏳';
+  const icon=status==='done'?'✓':status==='failed'?'✗':status==='blocked'?'⛔':status==='queued'?'◷':status==='unknown'?'?':status==='interrupted'?'■':'⏳';
   node.textContent=icon+' '+melCodeSafeDetail(String(event?.label||'Activité reçue')).slice(0,200);
   if(event?.detail!==undefined&&event?.detail!==null){
     const details=document.createElement('details');details.className='mel-code-live-detail';details.open=opened;
@@ -765,8 +782,9 @@ function melCodeLiveRecord(event){
     const pre=document.createElement('pre');pre.textContent=melCodeSafeDetail(event.detail);details.appendChild(pre);node.appendChild(details);
   }
   const stamp=document.createElement('div');stamp.className='mel-code-live-meta';
-  const stateLabel={done:'confirmé',running:'en cours',queued:'en attente',blocked:'bloqué',failed:'échec'}[status];
-  stamp.textContent=new Date().toLocaleTimeString('fr-FR')+' · '+(event?.snapshot?'Historique de MAX':event?.source==='server'?'Serveur MEL':'Interface')+' · '+stateLabel;
+  const stateLabel={done:'confirmé',running:'en cours',queued:'en attente',blocked:'bloqué',failed:'échec',unknown:'à confirmer',interrupted:'interrompu'}[status];
+  const time=event?.snapshot?melCodeActivityTime(event.at):new Date().toLocaleTimeString('fr-FR');
+  stamp.textContent=time+' · '+(event?.snapshot?'Historique de MAX':event?.source==='server'?'Serveur MEL':'Interface')+' · '+stateLabel;
   node.appendChild(stamp);
   while(host.children.length>200)host.firstElementChild.remove();
   // The panel is the single scroll viewport; the event list must not scroll independently.
