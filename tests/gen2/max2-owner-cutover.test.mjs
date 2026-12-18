@@ -364,6 +364,10 @@ test('canonical production configuration enables LOCAL_ONLY runtime without auth
  assert.equal(vars.MEL_MAX2_RUNTIME_ENABLED,'true');
  assert.equal(vars.MEL_MAX2_LOCAL_RUNTIME_ENABLED,'true');
  assert.notEqual(vars.MEL_MAX2_LOCAL_PUBLICATION_ENABLED,'true');
+ assert.equal(vars.MEL_MAX2_LOCAL_PUBLICATION_ENABLED,'OWNER_SIGNED_CANDIDATE');
+ const {candidateLaunch,authorizedPackage}=await import('../../src/evolution/max2-candidate-qualification.js');
+ assert.equal(candidateLaunch(vars,{paused:false,max_autonomy:true}),null);
+ assert.equal(await authorizedPackage(vars,{allowed:true,grant:{localPublication:true,executionPolicy:'LOCAL_ONLY'}},{}),false);
  assert.notEqual(vars.MEL_MAX2_REPAIR_RUNTIME_ENABLED,'true');
  const preview=config.env.preview.vars;
  assert.equal(preview.MEL_RUNTIME_ENV,'preview');

@@ -218,6 +218,7 @@ export async function readAutonomyControl(db, { memoryState = null } = {}) {
     launch_approved_at: metadata.launch_approved_at || null,
     launch_gate_digest: /^[a-f0-9]{64}$/i.test(String(metadata.launch_gate_digest || '')) ? String(metadata.launch_gate_digest).toLowerCase() : null,
     ...(metadata.max2_cutover ? {max2_cutover:normalizeMax2OwnerCutover(metadata.max2_cutover)} : {}),
+    ...(metadata.max2_candidate_authorization ? {max2_candidate_authorization:metadata.max2_candidate_authorization} : {}),
     ...(metadata.max2_one_click_intent ? {max2_one_click_intent:normalizeMax2OneClickIntent(metadata.max2_one_click_intent)} : {}),
     ...(metadata.max2_one_click_review?.schema==='mel.max2.one-click-review/v1' ? {max2_one_click_review:metadata.max2_one_click_review} : {}),
     ...(metadata.max2_release_reauthorization_required === true || (paused && (metadata.max2_cutover != null || metadata.max2_one_click_intent != null)) || (metadata.max2_cutover != null && !normalizeMax2OwnerCutover(metadata.max2_cutover)) ? { max2_release_reauthorization_required: true } : {}),
@@ -374,12 +375,16 @@ export async function setAutonomyControl(db, {
   // writers may preserve it only on the same live control version and SHA.
   if(max2_one_click_policy!==undefined){
     const intent=makeMax2OneClickIntent(max2_one_click_policy,next);
-    const explicitLocalRelease=source==='owner-release-command' && /^owner-local-launch-[1-9][0-9]*$/.test(reason) &&
+    const explicitLocalRelease=source==='owner-release-command' && /^owner-(?:local-launch|candidate-package)-[1-9][0-9]*$/.test(reason) &&
       postReleaseMax2Pause(current);
     if(!db||(source!=='owner-ui-launch-gate'&&!explicitLocalRelease)||expected_updated_at===undefined||
        max2_cutover_request!==undefined||!intent||(current.max2_cutover&&current.paused!==true&&!max2CutoverClockExpiredOnly(current,current.status)))
       throw Object.assign(Error('MAX2_ONE_CLICK_AUTHORITY_REQUIRED'),{code:'MAX2_ONE_CLICK_AUTHORITY_REQUIRED',status:409});
     next.max2_one_click_intent=intent;
+    if(explicitLocalRelease&&reason.startsWith('owner-candidate-package-')){
+      next.max2_candidate_authorization={schema:'mel.max2.owner-candidate-package/v1',run:Number(reason.split('-').at(-1)),
+        workerSha:intent.workerSha,ownerControlVersion:intent.ownerControlVersion,launchGateDigest:intent.launchGateDigest};
+    }
   }else if(max2OneClickIntentMatches(current.max2_one_click_intent,next,current.max2_one_click_intent?.policy)){
     next.max2_one_click_intent=current.max2_one_click_intent;
   }

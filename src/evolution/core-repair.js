@@ -12,7 +12,7 @@ export async function admitCoreRepair({env,owner,signal,workerSha,version}) {
   const db=env?.DB;
   const policy=readMax2OneClickPolicy(env);
   if(!policy||!db?.prepare||!owner||!workerSha||!version||signal?.aborted) return 'NOT_AUTHORIZED';
-  const pending=await db.prepare("SELECT 1 AS open FROM mel_error_ledger WHERE status='OPEN' AND (source='max2/local' OR source LIKE 'scheduled %') LIMIT 1")
+  const pending=await db.prepare("SELECT 1 AS open FROM mel_error_ledger WHERE status='OPEN' AND (source='max2/local' OR (source='core/chat' AND code='CHAT_FAILED') OR source='core/tool' OR source LIKE 'scheduled %') LIMIT 1")
     .first().catch(()=>null);
   if (!pending?.open) return 'NO_PENDING_REPAIR';
   const permitted=async()=>{
@@ -41,8 +41,9 @@ export async function verifiedCoreRepair(db,job) {
   try{
     const row=await db.prepare("SELECT e.code,e.fingerprint,e.repairs,s.request_json FROM mel_error_ledger e "+
       "JOIN mel_error_repair_snapshot s ON s.fingerprint=e.fingerprint AND s.generation=e.repairs "+
-      "WHERE e.source='max2/local' AND e.status='QUEUED' AND e.job_id=? LIMIT 1").bind(job.id).first();
-    if(!row||!max2RepairDetail(row.code)||row.fingerprint!=='max2/local|'+row.code) return false;
+      "WHERE (e.source='max2/local' OR (e.source='core/chat' AND e.code='CHAT_FAILED')) AND e.status='QUEUED' AND e.job_id=? LIMIT 1").bind(job.id).first();
+    if(!row||!(row.code==='CHAT_FAILED'&&row.fingerprint==='core/chat|CHAT_FAILED'||
+       max2RepairDetail(row.code)&&row.fingerprint==='max2/local|'+row.code)) return false;
     const request=JSON.parse(row.request_json);
     return request.source==='error-ledger'&&request.requestedBy==='mel-autonomy'&&
       request.requestKey==='error-ledger:'+row.fingerprint+':'+row.repairs&&

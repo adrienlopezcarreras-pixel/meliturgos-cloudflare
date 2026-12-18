@@ -41,6 +41,7 @@ function melPaintActivity(){
 }
 function melResetActivity(){
   melActivity.epoch++;
+  melActivity.followRepair=null;
   clearInterval(melActivity.timer);
   melActivity.turn='';melActivity.started=0;melActivity.work.clear();
   melCodeLastRequest='';
@@ -49,7 +50,21 @@ function melResetActivity(){
   qs('#melCodeLiveEvents')?.replaceChildren();
   melPaintActivity();
 }
+const melRepairStates={
+ OPEN:'incident enregistré',QUEUED:'correction en file',REVIEW:'plan examiné',RUNNING:'correction en cours',
+ FAILED:'correction en échec',CANCELLED:'annulée',MISSING:'mission à retrouver',
+ COMPLETED:'résultat à vérifier',RETURNED:'récidive détectée'
+};
+function melUpdateRepairStatus(rows){
+ const key=melActivity.followRepair;
+ if(!key||melActivity.started)return;
+ const item=Array.isArray(rows)&&rows.find(n=>typeof n.key==='string'&&n.key.startsWith(key));
+ melActivity.turn=item&&Object.hasOwn(melRepairStates,item.stage)?
+   melCodeSafeDetail(String(item.title)).slice(0,46)+' · '+melRepairStates[item.stage]:'Incident · état à revérifier';
+ melPaintActivity();
+}
 function melBeginActivity(turnId,role){
+  melActivity.followRepair=null;
   const epoch=melActivity.epoch;
   const current=()=>epoch===melActivity.epoch&&melActivity.turnId===turnId;
   clearInterval(melActivity.timer);
@@ -85,6 +100,17 @@ function melBeginActivity(turnId,role){
         receipt.development_job?.id?'Développement en file':
         tools.some(t=>t?.status==='QUEUED'||t?.status==='PENDING')?'Action en attente':
         String(receipt.text||receipt.response||'').trim()?'Réponse reçue':'Aucun texte reçu';
+      const status=tools.find(t=>t?.capability==='autonomy.status'&&t.status==='SUCCEEDED');
+      if(melActivity.turn==='Réponse reçue'&&status&&receipt.response_mode==='autonomy-status'){
+        const work=status.result?.work, n=work?.waiting;
+        const key=receipt.core_followup;
+        if(typeof key==='string'&&/^repair-TOOL_[A-Z_]+-\d+-\d+-[A-Z]+$/.test(key)){
+          melActivity.followRepair=key.split('-').slice(0,3).join('-')+'-';
+          melUpdateRepairStatus(work?.supervision?.followup);
+        }else if(receipt.queue_observed===true){
+          melActivity.turn=Number.isSafeInteger(n)&&n>=0?'Dernière lecture · '+n+(n===1?' mission':' missions')+' en attente':'File à revérifier';
+        }else melActivity.turn='Dernier état de MEL consulté';
+      }
       melPaintActivity();
     }
   };

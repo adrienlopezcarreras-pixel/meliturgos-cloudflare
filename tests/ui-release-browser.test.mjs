@@ -102,3 +102,25 @@ test('a deploy during the audit or a blocked API never receives a successful rel
   assert.equal(finalize(null).release.sha_pinned, false);
   assert.equal(finalize(sha, 1).release.read_only_checks_passed, false);
 });
+
+test('chat restores one unread owner update after history, stream and clock drift, with no message replay',async()=>{
+ const html=await (await onRequestGet()).text();
+ const dom=new JSDOM(html,{url:origin,pretendToBeVisual:true,runScripts:'outside-only'});
+ try{
+  const js=html.slice(html.indexOf('const coreReadKey='),html.indexOf('let autonomyRefreshFlight='));
+  const window=dom.window;
+  window.eval("const qs=s=>document.querySelector(s);let chatActiveController=null;"+js+
+   ";window.paint=showCoreMessages;window.hold=x=>chatActiveController=x;");
+  const doc=window.document,log=doc.querySelector('#chatlog');
+  const at=Date.now()+3600000,notice={at,key:'test',title:'Teacher',text:'<script>bad</script>'};
+  window.hold(true);window.paint([notice],at);
+  assert.equal(log.querySelectorAll('.core-notice').length,0);
+  window.hold(false);window.paint();assert.equal(log.querySelectorAll('.core-notice').length,1);
+  log.replaceChildren();window.paint();
+  for(let i=0;i<40;i++)window.paint([{...notice,text:'nouvelle étape'}],at);
+  assert.equal(log.querySelectorAll('.core-notice').length,1);
+  assert.match(log.textContent,/nouvelle étape/);assert.equal(log.querySelector('script'),null);
+  log.querySelector('.core-notice button:last-child').click();
+  window.paint();assert.equal(log.querySelectorAll('.core-notice').length,0);
+ }finally{dom.window.close();}
+});

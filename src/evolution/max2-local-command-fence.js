@@ -1,3 +1,4 @@
+import {authorizedPackage} from './max2-candidate-qualification.js';
 // Read-only admission and atomic claim fence for pinned MAX2 Ollama commands.
 // Generic/unpinned Companion commands retain their existing admission policy.
 // A candidate receipt is not a grant; a queued command cannot survive owner
@@ -46,7 +47,6 @@ export async function readMax2LocalCommandClaimFence({env,row,plan,now=Date.now(
   const g=normalizeMax2OwnerCutover(JSON.parse(control?.metadata_json||'{}').max2_cutover);
   if(!g||g.executionPolicy!=='LOCAL_ONLY')return reject();
   if(g.repairRevisionDigest!==undefined&&env.MEL_MAX2_REPAIR_RUNTIME_ENABLED!=='true')return reject('MAX2_REPAIR_RUNTIME_DISABLED');
-  if(g.localPublication===true&&env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED!=='true')return reject('MAX2_LOCAL_PUBLICATION_DISABLED');
   const worker=String(env.MEL_DEPLOYED_GIT_SHA||(typeof MEL_DEPLOYED_GIT_SHA!=='undefined'?MEL_DEPLOYED_GIT_SHA:'')).toLowerCase();
   if(worker!==g.workerSha)return reject();
   const raw=await db.prepare('SELECT id,status,requested_by,updated_at,result_json FROM dev_jobs WHERE id=?').bind(g.jobId).first();
@@ -56,6 +56,7 @@ export async function readMax2LocalCommandClaimFence({env,row,plan,now=Date.now(
   if(!auth.allowed||JSON.stringify(auth.grant)!==JSON.stringify(g)||
      auth.controlRow.status!==control.status||auth.controlRow.last_seen!==control.last_seen||
      auth.controlRow.metadata_json!==control.metadata_json)return reject();
+  if(g.localPublication===true&&!await authorizedPackage(env,auth,job,now))return reject('MAX2_LOCAL_PUBLICATION_DISABLED');
   const records=j.max2_local_journal;
   if(!Array.isArray(records)||records.length>32)return reject();
   const matches=records.filter(x=>x?.commandId===row.id);
@@ -82,7 +83,7 @@ export async function readMax2LocalCommandClaimFence({env,row,plan,now=Date.now(
   }else{
    const intent=j.max2_implementation_intent;
    spec=g.implementationSpec;phase='IMPLEMENT';requestDigest=intent?.requestDigest;
-   if(g.localPublication!==true||env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED!=='true'||
+   if(g.localPublication!==true||
       record.nodeId!=='max2-implement-1'||dag.status!=='COMPLETED'||
       !dag.nodes.every(n=>n.status==='COMPLETED')||intent?.schema!=='mel.max2.implementation-intent/v1'||
       intent.executionPolicy!=='LOCAL_ONLY'||intent.nodeId!==record.nodeId||

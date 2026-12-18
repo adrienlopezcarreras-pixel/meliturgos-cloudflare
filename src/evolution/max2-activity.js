@@ -1,3 +1,4 @@
+import {authorizedPackage} from './max2-candidate-qualification.js';
 import {readCoreSupervision} from '../diagnostics/core-supervision.js';
 import {currentMax2Decision,max2Decision} from './max2-coordination.js';
 // Shared owner API and chat projection. Reads cannot grant, claim or retry
@@ -115,7 +116,8 @@ export async function buildExecutionActivity(env,options={}){
   companion_proofs:ready?'available':'unconfirmed',blocks_progress:!ready};
  activity.pc_executor={...activity.pc_executor,required:true,role:'local_inference',
   local_coder:ready,local_coder_reason:ready?null:pc.code,proofs:ready?'available':'unconfirmed'};
- activity.max2={local_ready:ready,package_enabled:env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED==='true',
+ activity.max2={local_ready:ready,package_enabled:env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED==='true'||
+  Boolean(access?.allowed&&raw&&await authorizedPackage(env,access,raw,now)),
   runtime_enabled:env.MEL_MAX2_RUNTIME_ENABLED==='true'&&env.MEL_MAX2_LOCAL_RUNTIME_ENABLED==='true'};
  const decision=currentMax2Decision(job,activity.control,activity.watchdog,now);
  if(decision&&raw?.id===job.id&&raw.status===job.status&&raw.updated_at===job.updated_at) activity.coordination=decision;

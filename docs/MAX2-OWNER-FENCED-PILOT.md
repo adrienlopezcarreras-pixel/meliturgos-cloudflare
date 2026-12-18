@@ -142,3 +142,33 @@ Dans le chat, « Quels sont tes droits sur MEL ? » et « Où en est le Council 
 Après un échec technique reconnu, le chat peut présenter une question technique prête à relire sous « Question pour GPT ». La question est construite à partir du type de défaut. Elle ne contient ni objectif privé, ni code, ni journal. Aucun envoi à un modèle distant ne se produit sous LOCAL_ONLY. Une réponse proposée n’a aucune autorité d’exécution.
 
 Quand une observation de Mentor est déjà intégrée dans le contrat du codeur local soumis à Teacher, le chat indique le point à revérifier. Il conserve la distinction entre une piste et une correction démontrée. Un paquet de code, une preuve locale, l’application sur la candidate et la publication en production sont quatre étapes distinctes. L’absence de qualification indépendante du pont reste bloquante pour l’application.
+
+## Reprise avant la première commande et suivi par CORE
+
+Un changement de Worker et de mandat peut intervenir entre la création du plan et la première commande. Le moteur relit le reçu Teacher, le graphe signé, les deux modèles, le journal, la réservation IA et les commandes du poste. Un graphe intact ou le seul démarrage du premier nœud peut être archivé si aucune soumission n’est possible. Toute ambiguïté bloque la reprise. Le nouveau mandat impose une nouvelle revue. L’archive ne confère aucun droit de publication. Le diagnostic D1 expose uniquement des états et des compteurs pour cette étape.
+
+Un second refus identique du reçu sur la même mission ouvre une investigation de régression dédupliquée. CORE suit ensuite les événements de reprise de cette mission. Une inspection, une proposition et une livraison restent distinctes. L’arrêt du propriétaire, la file unique, Teacher, le Council et les vérifications du pont restent applicables.
+
+Le chat authentifié présente les changements d’étape, les incidents et les dernières consignes de correction. Les avis sont rétablis après le chargement de l’historique. Une réponse incertaine sélectionne une consigne prédéfinie réutilisable au prochain tour, sans copier la réponse ni transformer son texte en code. Un échec technique observé peut entrer dans le registre des réparations. Les questions pour GPT restent des brouillons locaux, sans appel distant.
+
+Le cycle minute vérifie au plus toutes les dix minutes la référence principale et les cinq dernières PR modifiées sur le dépôt GitHub public canonique. Deux lectures publiques bornées ne transmettent aucun contenu de conversation. Le relevé retient au plus trois propositions du même dépôt et une éventuelle fusion correspondant exactement au Worker. Une lecture impossible laisse la version du dépôt inconnue. La limite de fraîcheur du heartbeat s’applique aussi à cette projection. Aucun fichier non publié n’est observable.
+
+Directive applicable aux agents et aux déploiements dans [WORKERS_AI_DEPRECATION_20261106.md](WORKERS_AI_DEPRECATION_20261106.md). Aucun nouveau modèle ni fournisseur payant.
+
+## Plan et proposition locale
+
+Le lancement habituel et la commande signée `START_LOCAL_MAX2` restent limités au plan. La valeur de configuration `OWNER_SIGNED_CANDIDATE` autorise le traitement d’une demande distincte `PREPARE_LOCAL_MAX2_CANDIDATE` du propriétaire via le workflow de lancement après publication. Elle ne donne aucun mandat par elle-même. Les deux audiences OIDC sont distinctes. L’arrêt manuel reste prioritaire.
+
+La proposition porte sur une mission locale, dans la durée du mandat initial, avec vérification de la révision du Worker, de la candidate, du plan, de Teacher et des modèles. Un changement d’autorité ou une échéance dépassée interrompt le traitement. Aucun déploiement ni application sur la branche ne découle de cette proposition. Les reçus, la qualification du pont, les tests et le Council restent nécessaires pour les changements produits par MEL.
+
+## Suivi des incidents des outils
+
+À chaque cycle minute, CORE lit une page du journal. Les statuts FAILED alimentent le registre par famille et par opération Work connue. Un refus ne devient pas une autorisation. L’écriture du registre et la progression du curseur partagent une transaction D1. Une erreur de sauvegarde laisse la page à reprendre. La lecture initiale ne transforme pas les incidents anciens en nouvelles demandes.
+
+Une panne de liste Work déclenche une lecture réduite en base. CORE ne rejoue jamais la commande d’origine. Une lecture réussie ne démontre pas la résolution. Le chat et Activité rapprochent la fiche et la mission, y compris après redémarrage. « Corrige le » en réponse à la fiche relit le registre. Le traitement passe par la file existante et dépend de son mandat. Un avis du Council, une mission terminée ou un cycle sans erreur ne certifient pas une correction en production.
+
+## Instrumentation V7 dans la limite locale
+
+Le contrat V7 conserve intégralement le but et le plan. Le contexte de génération se limite à deux points d’insertion uniques, dans le bus et le registre des profils, et au fichier de test absent sur la révision inspectée. Une cible déjà inscrite, un test existant, une absence non confirmée, une ambiguïté ou un dépassement de 1 900 octets arrêtent la préparation. La source de vérité du parent reste en lecture seule.
+
+La sortie locale est une proposition de code non fiable. Le serveur reconstruit les modifications additives et analyse les imports JavaScript, en excluant les exemples de code dans les chaînes de caractères. Les contrôles de structure ne prouvent ni l’innocuité ni la valeur du test. La revue du Council et l’exécution isolée des régressions sont nécessaires. Seule une vérification ultérieure du parent sur la version déployée peut le certifier.

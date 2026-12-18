@@ -269,7 +269,7 @@ export const MAX_MODE_EXPLANATION = 'Le mode MAX, c’est mon auto-développemen
   + 'les garde-fous restent : tests obligatoires, pause du propriétaire respectée, aucun mouvement de fonds, secrets uniquement dans le coffre chiffré. '
   + 'Sans MAX, chaque changement attend la validation du propriétaire.';
 
-export function formatVerifiedAutonomyRuntimeResponse(result, { fallback = '', operation = 'tick', explainMax = false } = {}) {
+export function formatVerifiedAutonomyRuntimeResponse(result, { fallback = '', operation = 'tick', explainMax = false, nextMission = false, incidentKey = null, repeatRead = false } = {}) {
   if (!result || typeof result !== 'object') return String(fallback || '').trim();
 
   const status = String(result.status || result.readiness?.status || 'UNKNOWN').toUpperCase();
@@ -291,6 +291,47 @@ export function formatVerifiedAutonomyRuntimeResponse(result, { fallback = '', o
     : 'le contrôle d’autonomie n’est pas en pause';
   const lines = [];
 
+  if(operation==='status'&&incidentKey){
+    const work=result.work, report=work?.supervision, entries=report?.followup;
+    const notice=Array.isArray(entries)?entries.find(n=>n.key===incidentKey):null;
+    const lines=[];
+    if(notice&&repeatRead){
+      lines.push('J’ai revérifié le registre. '+notice.title+' · '+notice.text.split('. ').slice(0,2).join('. ')+'.');
+      lines.push('Je garde le même suivi sans créer de doublon.');
+    }else if(notice)lines.push(notice.title+' · '+notice.text);
+    else if(incidentKey.startsWith('repair-')){
+      lines.push('Cette alerte a changé ou son état est indisponible. Je n’ai pas relancé de commande.');
+    }
+    if(!notice){
+      if(Array.isArray(entries))for(const n of entries.slice(0,4))lines.push(n.title+' · '+n.text);
+      if(report?.repairs)lines.push('Registre des corrections · '+report.repairs.pending+' à examiner · '+report.repairs.linked+' associées à une mission.');
+      if(work?.coordination?.message)lines.push(work.coordination.message);
+      if(!lines.length)lines.push('Le registre des incidents est indisponible. Aucune correction confirmée.');
+    }
+    if(control.paused===true)lines.push('MAX2 est en pause. Je continue le suivi sans lancer de développement.');
+    else if(control.max_autonomy!==true)lines.push('MAX2 est désactivé. Le suivi des incidents reste disponible.');
+    else if(work?.access?.message)lines.push(work.access.message);
+    if(work?.max2?.local_ready===false)lines.push('Le PC reste indisponible pour une nouvelle demande locale.');
+    return lines.join('\n');
+  }
+  if(operation==='status'&&nextMission){
+    const work=result.work;
+    const labels=Array.isArray(work?.pending_labels)?work.pending_labels.filter(row=>
+      /^(?:ROADMAP-PROOF-)?(?:GEN2|MEL)-[A-Z0-9-]{1,44}$/.test(row?.roadmap_id||'')).slice(0,3):[];
+    const answer=[control.paused===true?'MAX2 est en pause. Je n’ai lancé aucune mission.':
+      control.max_autonomy!==true?'MAX2 est désactivé. Je n’ai lancé aucune mission.':
+      work?.active_jobs?.length?'Une mission est en cours. Je n’ai ni interrompu son traitement ni sauté sa vérification.':
+      'Je n’ai lancé aucune mission en lisant la file.'];
+    if(!Number.isSafeInteger(work?.waiting))answer.push('La file est indisponible. Je ne peux pas confirmer la suite.');
+    else if(!work.waiting)answer.push('Aucune mission en attente.');
+    else{
+      answer.push(work.waiting===1?'Une mission en attente.':work.waiting+' missions en attente.');
+      if(labels.length)answer.push('Dans la file · '+labels.map(r=>r.roadmap_id+(r.reviewed?' (avis Teacher enregistré, à revérifier)':'')).join(', ')+'.');
+    }
+    if(control.paused===true&&control.owner_stopped===true)answer.push('L’arrêt du propriétaire reste actif. Le bouton « Lancer MAX2 » permet de demander la reprise.');
+    if(work?.max2?.local_ready===false)answer.push('La disponibilité du PC reste à confirmer.');
+    return answer.join(' ');
+  }
   if (operation==='status' && result.work?.max2) {
     const {max2,coordination,supervision,active_jobs:jobs,waiting}=result.work;
     const job=jobs?.length===1?jobs[0]:null;

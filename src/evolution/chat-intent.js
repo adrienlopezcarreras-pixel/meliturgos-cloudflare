@@ -40,6 +40,25 @@ function normalizedControlText(text) {
     .toLowerCase().trim().replace(/\s+/g,' ');
 }
 
+// A reference from the visible chat is only a lookup hint. It cannot
+// create a new request, confer authority or select a command for replay.
+export function incidentFollowup(text,context){
+ const v=normalizedControlText(text).replace(/^(?:mel|stp)[ ,]+/,'').replace(/[\s?!.]+$/,'');
+ if(/^(?:ou en (?:sont (?:les|tes) corrections|est la correction)|(?:suivi|etat) des (?:incidents|corrections)|quels (?:incidents|problemes) (?:restent|sont ouverts)|qu['’]as[- ]tu corrige)$/.test(v))return 'report';
+ if(context?.surface!=='mel-full'||!/^(?:corrige|repare|resous|traite|regle|verifie)(?:[- ](?:le|la|les|ca|cela|ce probleme|cet incident|cette erreur))?(?: stp)?$/.test(v))return null;
+ const key=context.core_notice;
+ return typeof key==='string'&&/^(?:repair-TOOL_|tools-|repeat-|modules-|[A-Z_]+-\d)[a-zA-Z0-9_-]{1,118}$/.test(key)?key:null;
+}
+
+// An elliptical request in the developer chat reads the queue. It is
+// never permission to cancel, skip a receipt, resume after STOP or launch.
+export function asksNextMission(text,context){
+ const v=normalizedControlText(text).replace(/^(?:mel|stp)[ ,]+/,'').replace(/[\s?!\.]+$/,'');
+ if(/^(?:(?:quelle est |montre[- ]moi )?la (?:prochaine (?:mission|tache)|(?:mission|tache) suivante)|pas{1,3}e? a la (?:mission|tache) suivante)(?: de max2?)?$/.test(v))return true;
+ return context?.surface==='mel-full'&&(context.role==='developer'||context.requested_mode==='code')&&
+   /^(?:pas{1,3}e? a la suivante|la suivante|poursuis avec la suivante)$/.test(v);
+}
+
 // Only direct observations short-circuit conversation. A compound explanation
 // or a development request keeps its ordinary answer path.
 export function directMelSupervisionRead(text) {
@@ -53,6 +72,7 @@ export function directMelSupervisionRead(text) {
   if (/^(?:ou en est|que fait|qu['’]est[- ]ce que fait|(?:l['’])?(?:statut|etat|avancement|progression|blocage|activite) (?:de|du)|verifie|controle) (?:le mode )?max2?$/.test(clean)) return true;
   if (/^(?:(?:ou en est|verifie|diagnostique|court[- ]circuite|contourne|debloque) (?:le )?council|(?:etat|statut|diagnostic|blocage) du council|(?:le )?council (?:est )?(?:bloque|indisponible)|quels (?:sont tes droits|droits as[- ]tu|acces as[- ]tu)(?: sur (?:mel|max2?))?|que peux[- ]tu faire (?:sur|avec) max2?)$/.test(clean))return true;
   if (/^(?:(?:max2? |mel )?(?:peux[- ]tu|peut[- ]elle|peut[- ]il|peut) publier(?: (?:du|le|son) code)?|(?:que manque[- ]t[- ]il|qu['’]est[- ]ce qui manque) (?:a max2? )?pour publier|(?:as[- ]tu|a[- ]t[- ]elle) le droit de publier)$/.test(clean))return true;
+  if (/^(?:ou en (?:es[- ]tu|est mel) (?:dans|sur|de) (?:ton|son) (?:evolution|amelioration|developpement)|(?:sais[- ]tu|vois[- ]tu|tu sais|tu vois) (?:que |si )?(?:ton moteur change|(?:codex|on) (?:change|modifie|travaille sur) ton moteur|ce qui change (?:sur|dans) ton moteur)|quels changements (?:sur|dans) ton moteur|(?:as[- ]tu|tu as) (?:un )?(?:plan|projet) d['’]amelioration (?:permanente|continue)|qu['’]as[- ]tu appris|quelle version (?:est en production|utilises[- ]tu))$/.test(clean))return true;
   if (!/^(?:le mode )?max2? /.test(clean)) return false;
   const state = clean.replace(/^(?:le mode )?max2? /,'');
   return /^(?:en est ou|fait quoi|(?:ne )?(?:fonctionne|repond|marche|code|avance|travaille|tourne|bloque)(?:-t-il)?(?: (?:toujours|otujours|encore|pas|plus|vraiment|maintenant|en ce moment|du tout)){0,4})$/.test(state)
@@ -281,7 +301,7 @@ export async function injectEvolutionPreflightCapability(request, env = {}) {
     || knowledgeFirst.input?.save_file === true
     || knowledgeFirst.input?.remember === true
   );
-  if (directMelSupervisionRead(text)) {
+  if (directMelSupervisionRead(text)||asksNextMission(text,body.intent_context)||incidentFollowup(text,body.intent_context)) {
     routeDeterministic(body, {id:'autonomy.status',input:{}}, 'AUTONOMY_CONTROL');
   } else if (selfStateFirst) {
     routeDeterministic(body, selfStateFirst, 'SELF_STATE');
