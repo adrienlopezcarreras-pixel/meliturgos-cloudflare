@@ -6,7 +6,7 @@ import { planSha256 } from '../portability/atomic-dispatch.mjs';
 import { evaluateOptionalAiResultProof,getOwnerCompanionComputeReadiness,supportsMax2ObservedCpuGuard } from '../devices/companion-compute-admission.js';
 import { createMax2CanonicalFence } from './max2-canonical-fence.js';
 import { MAX2_LOCAL_INFERENCE_TIMEOUT_MS } from './max2-local-only-policy.js';
-import { validateMax2LocalOperation,evaluateMax2LocalAdmission,isMax2LocalOutputComplete } from './max2-local-only-contract.js';
+import { MAX2_LOCAL_MESSAGE_LIMIT,validateMax2LocalOperation,evaluateMax2LocalAdmission,isMax2LocalOutputComplete } from './max2-local-only-contract.js';
 const wait=code=>({kind:'WAIT',code,replayAllowed:false,cloudFallbackAllowed:false,activationAuthorized:false});
 const sha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,180}$/.test(v);
@@ -22,7 +22,7 @@ export async function createMax2LocalOperation(args={}){
     !Number.isSafeInteger(jobRevision)||jobRevision<=0||
     !inputs||!Array.isArray(inputs.messages)||!inputs.messages.length||inputs.messages.length>8||
     !inputs.messages.every(m=>m&&['system','assistant','user'].includes(m.role)&&typeof m.content==='string'&&m.content.trim()&&Object.keys(m).every(k=>['role','content'].includes(k)))||
-    inputs.messages.reduce((n,m)=>n+m.content.length,0)>2400||
+    inputs.messages.reduce((n,m)=>n+m.content.length,0)>MAX2_LOCAL_MESSAGE_LIMIT||
     !Number.isSafeInteger(inputs.max_tokens)||inputs.max_tokens<1||inputs.max_tokens>512||
     (inputs.schema_mode!==undefined&&(phase!=='PLAN'||inputs.schema_mode!=='implement-v1'))||Object.keys(inputs).some(k=>!['messages','max_tokens','schema_mode'].includes(k)))throw Error('MAX2_LOCAL_OPERATION_INVALID');
  const requestDigest=await planSha256(JSON.stringify({model,...(modelDigest!==undefined?{modelDigest}:{}),messages:inputs.messages.map(m=>({role:m.role,content:m.content})),max_tokens:inputs.max_tokens,...(inputs.schema_mode!==undefined?{schema_mode:inputs.schema_mode}:{})}));
