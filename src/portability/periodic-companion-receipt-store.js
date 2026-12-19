@@ -253,6 +253,9 @@ export function createPeriodicCompanionReceiptStore(db,authority){
                 attempt_id:attemptId,attempt_number:attempt,logical_operation_id:receipt.command_id,
               });
               if(accepted)break;
+              // Reconcile immediately after contention, before sleeping, so an
+              // expired reservation is not left blocking the next scheduler tick.
+              await recoverAllOutstanding();
               if(attempt<=CONTENTION_BACKOFF_MS.length){
                 await waitForContentionRetry(CONTENTION_BACKOFF_MS[attempt-1],signal);
                 throwIfAborted(signal);
