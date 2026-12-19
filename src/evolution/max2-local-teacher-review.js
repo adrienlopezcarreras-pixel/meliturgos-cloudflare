@@ -808,7 +808,10 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
     return wait(retired?'MAX2_LOCAL_TEACHER_EXPIRED_NOT_CLAIMED':'MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN');
    }
    // Never release a pending, running or uncorrelated command for a new review.
-   if(!['SUCCEEDED','FAILED'].includes(row.status))return wait('MAX2_LOCAL_TEACHER_COMMAND_PENDING');
+   if(!['SUCCEEDED','FAILED'].includes(row.status)){
+    // Elapsed time alone cannot authorize a replacement command.
+    return wait(Date.now()>=record.deadlineAt?'MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN':'MAX2_LOCAL_TEACHER_COMMAND_PENDING');
+   }
    if(!Number.isSafeInteger(row.created_at)||!Number.isSafeInteger(row.finished_at)||row.finished_at<row.created_at)
     return wait('MAX2_LOCAL_TEACHER_RESULT_UNVERIFIED');
    const plan=JSON.parse(row.plan_json),p=plan.steps?.[0]?.payload;
