@@ -15,11 +15,16 @@ export async function verifyParkedTeacherTerminal({db,job,now=Date.now()}={}){
   if(r.schema!=='mel.max2.local-teacher-receipt/v1'||r.identity?.jobId!==job.id||
      r.identity?.requestId!==r.requestId||request?.request_id!==r.requestId||
      !r.commandId||!r.sessionId||!r.identity?.deviceId||
+     !/^[0-9a-f]{40}$/i.test(r.identity.workerSha||'')||
+     !/^[0-9a-f]{64}$/i.test(r.planDigest||'')||
+     !/^[0-9a-f]{64}$/i.test(r.identity.inputDigest||'')||
      await planSha256(JSON.stringify(request))!==r.requestDigest)return false;
   const row=await db.prepare('SELECT status,session_id,plan_json,created_at,claimed_at,finished_at FROM computer_commands WHERE id=? AND device_id=? LIMIT 1')
     .bind(r.commandId,r.identity.deviceId).first();
   if(row?.status!=='FAILED'||row.session_id!==r.sessionId||
      !Number.isSafeInteger(row.created_at)||row.created_at<=0||
+     !Number.isSafeInteger(now)||!Number.isSafeInteger(r.deadlineAt)||
+     r.deadlineAt<=row.created_at||r.deadlineAt>row.created_at+120000||
      !Number.isSafeInteger(row.finished_at)||row.finished_at<row.created_at||row.finished_at>now||
      (row.claimed_at!==null&&(!Number.isSafeInteger(row.claimed_at)||row.claimed_at<row.created_at||row.claimed_at>row.finished_at))||
      typeof row.plan_json!=='string'||await planSha256(row.plan_json)!==r.planDigest)return false;
