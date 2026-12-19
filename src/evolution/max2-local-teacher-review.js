@@ -703,7 +703,20 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
      entry?.receipt?.requestId===identity.requestId?
        recoverArchivedTeacherExpiry({db,entry,identity,requestDigest}):entry));
    const budget=max2TeacherRetryBudget(accountingArchive,identity.requestId,reason,proof);
-   if(!budget.allowed)return wait('MAX2_LOCAL_TEACHER_RETRY_LIMIT');
+   if(!budget.allowed){
+    // Only opt-in staging until the dedicated recovery path is implemented.
+    // archiveRetry is reached after exact terminal receipt reconciliation.
+    if(env.MEL_MAX2_TEACHER_PARK_EXHAUSTED!=='true'||reason!=='TERMINAL_FAILURE'||
+       !Number.isSafeInteger(proof?.finishedAt)||j.requested_by!=='mel-autonomy'||
+       !j.optional_context?.roadmap_id)return wait('MAX2_LOCAL_TEACHER_RETRY_LIMIT');
+    const parked={...j.result_json,dependency_wait:{previous_status:'WAITING_TEACHER',
+      reason:'MAX2_LOCAL_TEACHER_RETRY_LIMIT',prerequisites:[],observed_at:new Date().toISOString(),
+      teacher_command_id:record.commandId,teacher_request_id:identity.requestId}};
+    const saved=await repository.update(j.id,{status:'WAITING_DEPENDENCY',result_json:parked},{expected:j});
+    if(saved?.status!=='WAITING_DEPENDENCY'||!same(saved.result_json?.dependency_wait,parked.dependency_wait)||
+       !same(saved.result_json?.[field],fresh.records))return wait('MAX2_LOCAL_TEACHER_PARK_UNVERIFIED');
+    return {...wait('MAX2_LOCAL_TEACHER_RETRY_LIMIT'),kind:'LOCAL_TEACHER_PARKED',advanced:true};
+   }
    const archived={schema:'mel.max2.local-teacher-retry/v1',receipt:record,reason,proof,archivedAt:Date.now()};
    const next={...j.result_json,[field]:fresh.records.filter(r=>r.commandId!==record.commandId),
       [archiveField]:[...fresh.archive,archived]};

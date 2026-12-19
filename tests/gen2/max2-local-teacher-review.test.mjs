@@ -1762,3 +1762,22 @@ test('overdue claimed Teacher command remains bound and reports unknown outcome'
  assert.deepEqual((await f.canonical.get(j.id)).result_json.max2_local_teacher_receipts,[record]);
  assert.equal(f.dispatches(),1);
 },{terminalStatus:'FAILED'}));
+
+
+test('opt-in terminal Teacher exhaustion parks roadmap job with receipts intact',()=>fixture(async f=>{
+ f.env.MEL_MAX2_TEACHER_PARK_EXHAUSTED='true';
+ for(let i=0;i<2;i++)assert.equal((await f.run()).kind,'LOCAL_TEACHER_RETRY_ARCHIVED');
+ const result=await f.run();
+ assert.equal(result.kind,'LOCAL_TEACHER_PARKED',JSON.stringify(result));
+ assert.equal(result.releaseAuthorized,false);
+ assert.equal(result.cloudFallbackAllowed,false);
+ const saved=await f.canonical.get(f.job.id);
+ assert.equal(saved.status,'WAITING_DEPENDENCY');
+ assert.equal(saved.result_json.dependency_wait.reason,'MAX2_LOCAL_TEACHER_RETRY_LIMIT');
+ assert.equal(saved.result_json.max2_local_teacher_retry_archive.length,2);
+ assert.equal(saved.result_json.max2_local_teacher_receipts.length,1);
+ assert.equal(saved.result_json.dependency_wait.teacher_command_id,saved.result_json.max2_local_teacher_receipts[0].commandId);
+ assert.equal(f.dispatches(),3);
+ await f.run();
+ assert.equal(f.dispatches(),3);
+},{terminalStatus:'FAILED'}));
