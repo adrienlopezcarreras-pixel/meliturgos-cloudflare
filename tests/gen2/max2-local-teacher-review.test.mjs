@@ -1742,3 +1742,23 @@ test('only a live paired local device can select text before Teacher',()=>fixtur
  assert.equal(f.dispatches(),0);
 }));
 
+
+
+test('overdue claimed Teacher command remains bound and reports unknown outcome',()=>fixture(async f=>{
+ assert.equal((await f.run()).kind,'LOCAL_TEACHER_RETRY_ARCHIVED');
+ const j=await f.canonical.get(f.job.id),old=j.result_json.max2_local_teacher_retry_archive[0].receipt;
+ const row=await f.db.prepare('SELECT plan_json FROM computer_commands WHERE id=?').bind(old.commandId).first();
+ const plan=JSON.parse(row.plan_json),createdAt=Date.now()-115000,deadlineAt=createdAt+105000;
+ plan.steps[0].payload.owner_inference_deadline_ms=deadlineAt;
+ const planJson=JSON.stringify(plan),record={...old,deadlineAt,planDigest:await planSha256(planJson)};
+ await f.db.prepare("UPDATE computer_commands SET status='RUNNING',plan_json=?,created_at=?,claimed_at=?,finished_at=NULL,result_json=NULL,error_code=NULL WHERE id=?")
+  .bind(planJson,createdAt,createdAt+1,record.commandId).run();
+ await f.canonical.update(j.id,{result_json:{...j.result_json,max2_local_teacher_receipts:[record],max2_local_teacher_retry_archive:[]}},{expected:j});
+ const result=await f.run();
+ assert.equal(result.code,'MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN');
+ assert.equal(result.advanced,false);
+ assert.equal(result.releaseAuthorized,false);
+ assert.equal((await f.db.prepare('SELECT status FROM computer_commands WHERE id=?').bind(record.commandId).first()).status,'RUNNING');
+ assert.deepEqual((await f.canonical.get(j.id)).result_json.max2_local_teacher_receipts,[record]);
+ assert.equal(f.dispatches(),1);
+},{terminalStatus:'FAILED'}));
