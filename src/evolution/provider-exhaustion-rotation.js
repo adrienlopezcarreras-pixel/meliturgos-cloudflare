@@ -147,6 +147,8 @@ export const SECOND_PASS_QUEUED_SQL = `(
   AND json_extract(result_json,'$.autonomy_queue_pass.passive')=1
   AND UPPER(COALESCE(json_extract(result_json,'$.dev_bridge.status'),'')) NOT IN
     ('RUNNING','IN_PROGRESS','CLAIMED','READY_FOR_REVIEW')
+  AND UPPER(COALESCE(json_extract(result_json,'$.teacher_bridge.status'),'')) NOT IN
+    ('WAITING_TEACHER','PENDING','REQUESTED')
 )`;
 
 // No D1 row is deleted: queue entries are resumed by an atomic CAS only once
