@@ -257,3 +257,19 @@ for (const persisted of [false,true]) test('generic dependency resume preserves 
     assert.deepEqual(await repository.get(job.id),before);
   } finally {db?.close();}
 });
+
+
+test('parked Teacher objective yields to independent roadmap work without verification',async()=>{
+  const repository=new D1DevJobRepository(null,{memoryStore:new Map()});
+  const job=await repository.create({id:'teacher-parked',requested_by:'mel-autonomy',goal:'Teacher review',optional_context:{roadmap_id:'TEACHER-A'}});
+  await repository.update(job.id,{status:'WAITING_DEPENDENCY',result_json:{dependency_wait:{previous_status:'WAITING_TEACHER',reason:'MAX2_LOCAL_TEACHER_RETRY_LIMIT',prerequisites:[]}}});
+  const before=await repository.get(job.id);
+  const supervisor=new AutonomySupervisor({repository,roadmap:[
+    {id:'TEACHER-A',title:'Parked',status:'PLANNED',priority:'P0',depends_on:[]},
+    {id:'INDEPENDENT-B',title:'Independent',status:'PLANNED',priority:'P1',depends_on:[]}
+  ]});
+  const result=await supervisor.ensureNextJob();
+  assert.equal(result.job?.optional_context?.roadmap_id,'INDEPENDENT-B');
+  assert.notEqual(result.complete,true);
+  assert.deepEqual(await repository.get(job.id),before);
+});
