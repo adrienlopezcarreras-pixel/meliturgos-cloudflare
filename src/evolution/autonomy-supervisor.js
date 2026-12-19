@@ -479,19 +479,22 @@ export class AutonomySupervisor {
     const teacherBlockedIds = waiting.filter(job => job.requested_by === 'mel-autonomy'
       && job.result_json?.dependency_wait?.reason === 'MAX2_LOCAL_TEACHER_RETRY_LIMIT')
       .map(roadmapIdFromJob).filter(Boolean);
+    // A Teacher wait is not a spent implementation budget: prepared-package
+    // fallback must not bypass it. Keep the objective excluded from selection.
     const blockedIds = [...new Set([...explicitlyBlockedIds, ...retryExhaustedIds, ...teacherBlockedIds])];
+    const selectionActiveIds = [...new Set([...activeIds, ...teacherBlockedIds])];
     let next = selectNextAutonomyItem({
       roadmap: this.roadmap,
       completedIds,
       verifiedIds: verifiedDependencyIds,
       blockedIds,
-      activeIds,
+      activeIds: selectionActiveIds,
       quickWinsFirst: this.quickWinsFirst,
       skipRuntimeRecertification: this.skipRuntimeRecertification,
     });
     if (!next && this.evolutionLoader && this.roadmap.every(row => verifiedRoadmapIds.has(row.id))) {
       const items = evolutionItems === null ? await readEvolution() : approvedEvolutionRoadmap(evolutionItems);
-      next = selectNextAutonomyItem({ roadmap: items, completedIds, blockedIds, activeIds });
+      next = selectNextAutonomyItem({ roadmap: items, completedIds, blockedIds, activeIds: selectionActiveIds });
     }
     return { evolution,
       jobs,
