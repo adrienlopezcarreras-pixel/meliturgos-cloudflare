@@ -309,3 +309,19 @@ for (const persisted of [false, true]) test('live Teacher transport blocks a pas
       'The read-side selector must also reject a stale passive marker while Teacher is live');
   }finally{db?.close();}
 });
+
+
+test('second-pass SQL and JS agree on live Teacher transport', async () => {
+  const { isSecondPassQueued, SECOND_PASS_QUEUED_SQL } = await import('../src/evolution/provider-exhaustion-rotation.js');
+  const db = sqliteD1();
+  try {
+    for (const teacher of ['WAITING_TEACHER','PENDING','REQUESTED','ANSWERED','']) {
+      const job = { requested_by: 'mel-autonomy', status: 'QUEUED', result_json: {
+        autonomy_queue_pass: { passive: true }, teacher_bridge: { status: teacher }
+      } };
+      const row = await db.prepare('SELECT CASE WHEN '+SECOND_PASS_QUEUED_SQL+' THEN 1 ELSE 0 END AS passive FROM (SELECT ? AS status, ? AS result_json)').bind(job.status, JSON.stringify(job.result_json)).first();
+      assert.equal(Boolean(row.passive), isSecondPassQueued(job), teacher);
+      assert.equal(Boolean(row.passive), !['WAITING_TEACHER','PENDING','REQUESTED'].includes(teacher));
+    }
+  } finally { db.close(); }
+});
