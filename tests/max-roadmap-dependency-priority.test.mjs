@@ -244,3 +244,16 @@ test('an explicit actionability selector never exposes a waiting prerequisite to
     verifiedIds: [] }), null, 'COMPLETED without acceptance cannot satisfy a dependency');
   assert.equal(selectActionableAutonomyJob(jobs, { roadmap, verifiedIds: ['TEST-FOUNDATION'] }).id, 'job-child');
 });
+
+
+for (const persisted of [false,true]) test('generic dependency resume preserves exhausted Teacher wait ('+(persisted?'D1':'memory')+')',async()=>{
+  const db=persisted?sqliteD1():null;
+  const repository=new D1DevJobRepository(db);
+  try {
+    const job=await repository.create({id:'teacher-exhausted',requested_by:'mel-autonomy',goal:'Teacher recovery'});
+    await repository.update(job.id,{status:'WAITING_DEPENDENCY',result_json:{dependency_wait:{previous_status:'WAITING_TEACHER',reason:'MAX2_LOCAL_TEACHER_RETRY_LIMIT',prerequisites:[]}}});
+    const before=await repository.get(job.id);
+    assert.equal(await repository.resumeWaitingDependency(job.id,{expected:before}),null);
+    assert.deepEqual(await repository.get(job.id),before);
+  } finally {db?.close();}
+});
