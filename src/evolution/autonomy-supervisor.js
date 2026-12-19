@@ -476,7 +476,10 @@ export class AutonomySupervisor {
     const retryExhaustedIds = [...failedAttemptsByRoadmap.entries()]
       .filter(([, attempts]) => attempts >= MAX_AUTONOMOUS_ROADMAP_ATTEMPTS)
       .map(([roadmapId]) => roadmapId);
-    const blockedIds = [...new Set([...explicitlyBlockedIds, ...retryExhaustedIds])];
+    const teacherBlockedIds = waiting.filter(job => job.requested_by === 'mel-autonomy'
+      && job.result_json?.dependency_wait?.reason === 'MAX2_LOCAL_TEACHER_RETRY_LIMIT')
+      .map(roadmapIdFromJob).filter(Boolean);
+    const blockedIds = [...new Set([...explicitlyBlockedIds, ...retryExhaustedIds, ...teacherBlockedIds])];
     let next = selectNextAutonomyItem({
       roadmap: this.roadmap,
       completedIds,
