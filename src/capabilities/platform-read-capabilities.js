@@ -193,8 +193,10 @@ export function registerPlatformReadCapabilities(bus, { env = {}, fetchImpl = fe
     };
   };
 
-  const githubRepositoryBody = async () => {
-    if (!githubToken && githubRelay) {
+  // Ordinary reads may use the bounded relay. A direct-access diagnostic
+  // must first attempt the configured GitHub endpoint even without a token.
+  const githubRepositoryBody = async (preferLive=false) => {
+    if (!preferLive && !githubToken && githubRelay) {
       const snapshot = await githubRelaySnapshot().catch(() => null);
       if (snapshot?.repository) return { body:snapshot.repository, transport:snapshot.transport, snapshot_at:snapshot.snapshot_at };
     }
@@ -242,7 +244,7 @@ export function registerPlatformReadCapabilities(bus, { env = {}, fetchImpl = fe
     version: '1.0.0',
     provider: 'github',
     description: 'Reads bounded metadata for the single configured MELITURGOS GitHub repository.',
-    input_schema: { type: 'object', additionalProperties: false },
+    input_schema: { type: 'object', properties:{prefer_live:{type:'boolean'}}, additionalProperties: false },
     output_schema: { type: 'object', additionalProperties: true },
     risk: 'LOW',
     permissions: [],
@@ -252,8 +254,8 @@ export function registerPlatformReadCapabilities(bus, { env = {}, fetchImpl = fe
       () => githubRepositoryBody(),
       githubRepository ? '' : 'GITHUB_REPOSITORY_NOT_CONFIGURED',
     ),
-  }, async () => {
-    const { body, transport, snapshot_at } = await githubRepositoryBody();
+  }, async (input = {}) => {
+    const { body, transport, snapshot_at } = await githubRepositoryBody(input.prefer_live === true);
     return {
       provider: 'github',
       repository: githubRepository,

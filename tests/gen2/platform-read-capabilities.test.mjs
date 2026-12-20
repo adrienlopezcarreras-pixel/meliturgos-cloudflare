@@ -371,3 +371,31 @@ test('GitHub metadata and workflow reads reject malformed successes and mismatch
   }
  }
 });
+
+for(const outcome of ['online','invalid','limited','offline']){
+ test('CORE tests direct repository access even with a fresh relay - '+outcome,async()=>{
+  const {diagnoseChatCodeAccess}=await import('../../src/api/chat-code-diagnostic.js');
+  const repo='owner/repo',env={MEL_GITHUB_REPOSITORY:repo};
+  const bus=new CapabilityBus(),traffic=[];
+  const relay={transport:'d1-github-actions-relay',async health(){
+   return {online:true,metadata:{repository:repo,repository_metadata:{id:5,full_name:repo},snapshot_at:'2026-10-01T07:00:00Z'}};
+  }};
+  registerPlatformReadCapabilities(bus,{env,githubRelayStore:relay,fetchImpl:async(url,options)=>{
+   traffic.push([String(url),options.method]);
+   if(outcome==='offline')throw Error('PRIVATE_PROVIDER');
+   if(outcome==='limited')return json({message:'PRIVATE_PROVIDER'},429);
+   return json({id:56,full_name:outcome==='invalid'?'wrong/repo':repo});
+  }});
+  const normal=await bus.execute('github.repository.read',{},owner);
+  assert.equal(normal.transport,'d1-github-actions-relay');
+  assert.equal(traffic.length,0);
+  const diagnostic=await diagnoseChatCodeAccess({bus,env,context:owner});
+  assert.deepEqual(traffic,[['https://api.github.com/repos/owner/repo','GET']]);
+  assert.equal(diagnostic.summary.repository_live,outcome==='online');
+  assert.equal(diagnostic.summary.verified,false,'two missing readers cannot become a positive proof');
+  assert.doesNotMatch(JSON.stringify(diagnostic),/PRIVATE_PROVIDER/);
+  const ordinary=await bus.execute('github.repository.read',{},owner);
+  assert.equal(ordinary.id,5);
+  assert.equal(traffic.length,1);
+ });
+}

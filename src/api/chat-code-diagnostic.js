@@ -41,7 +41,7 @@ async function observe(bus,capability,input,context,deadline) {
 
 export async function diagnoseChatCodeAccess({bus,env,context,workflows=false,deadlineAt}) {
   const deadline=Math.min(Date.now()+8000,deadlineAt??Infinity);
-  const calls=[['code.read',{path}],['code.search',{path,query:symbol}],['github.repository.read',{}]];
+  const calls=[['code.read',{path}],['code.search',{path,query:symbol}],['github.repository.read',{prefer_live:true}]];
   if(workflows)calls.push(['github.actions.runs.read',{limit:5}]);
   const results=await Promise.all(calls.map(([id,input])=>observe(bus,id,input,context,deadline)));
   const [file,search,repo,runs]=results.map(r=>r.value);
@@ -59,7 +59,7 @@ export async function diagnoseChatCodeAccess({bus,env,context,workflows=false,de
     search.skipped_large_files===0&&search.failed_files===0&&search.limit_reached===false;
   const pinned=exact.test(deployed)&&file?.source_ref===deployed&&search?.source_ref===deployed;
   const metadata=repo?.repository===configured&&repo.full_name===configured&&repo.id>0;
-  const live=metadata&&repo.transport==='direct-github-api';
+  const live=metadata&&repo.transport==='direct-github-api'&&repo.snapshot_at==null;
   const history=runs?.repository===configured&&Array.isArray(runs.runs)&&runs.count===runs.runs.length&&runs.count<=5;
   const verified=read&&complete&&pinned&&live;
   const state=[read,complete,metadata,history];

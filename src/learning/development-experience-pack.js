@@ -15,6 +15,21 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     created_at: 1797790614905
   }),
   Object.freeze({
+    id: 'codex-max2-live-repository-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Mesurer l’accès direct de CORE au dépôt tout en conservant le relais.',
+    input: 'Un instantané valide pouvait satisfaire la lecture avant tout essai de connexion au dépôt.',
+    before: 'Le diagnostic exigeait un accès direct sans le demander explicitement au bus.',
+    after: 'Demander la lecture directe pour ce contrôle uniquement. Conserver le relais et distinguer sa preuve de celle de l’API.',
+    rationale: 'Un fichier lu ne certifie pas tout le dépôt. Une copie récente ne prouve pas une connexion directe.',
+    tests: ['tests/chat-code-diagnostic.test.mjs','tests/gen2/platform-read-capabilities.test.mjs'],
+    tags: ['max2','github','diagnostic','regression'],
+    validated: true,
+    quality: 1,
+    created_at: 1797792383658
+  }),
+  Object.freeze({
     id: 'codex-max2-chat-parcours-20261220',
     source: 'codex',
     domain: 'autonomy',
