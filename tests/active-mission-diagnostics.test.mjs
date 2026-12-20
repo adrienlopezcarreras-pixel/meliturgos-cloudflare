@@ -77,7 +77,7 @@ test('inspect an interrupted local plan as counts and labels without exposing it
 
 async function missionTables(db) {
   await db.prepare('CREATE TABLE dev_jobs(id TEXT,status TEXT,requested_by TEXT,candidate_branch TEXT,optional_context TEXT,result_json TEXT,created_at INTEGER,updated_at INTEGER)').run();
-  await db.prepare('CREATE TABLE computer_commands(id TEXT,device_id TEXT,status TEXT,created_at INTEGER,finished_at INTEGER,plan_json TEXT,session_id TEXT,result_json TEXT)').run();
+  await db.prepare('CREATE TABLE computer_commands(id TEXT,device_id TEXT,status TEXT,created_at INTEGER,finished_at INTEGER,plan_json TEXT,session_id TEXT,result_json TEXT,claimed_at INTEGER,error_code TEXT)').run();
   await db.prepare('CREATE TABLE mel_sovereignty_runtime_state(id TEXT,state_json TEXT)').run();
 }
 
@@ -166,7 +166,7 @@ test('completed incident projects only bounded plan labels, tied to the exact de
  const plan={DECISION:'IMPLEMENT',FICHIERS:'PRIVATE_SOURCE',CHANGEMENTS:'PRIVATE_CHANGE',REUTILISATION:'Reuse handler',
   TESTS:'Reject missing entry',RISQUES:'Invalid entry',ROLLBACK:'Revert diff',CRITERES_DE_FIN:'New test passes',LIVE_CHECKS:''};
  const result=text=>JSON.stringify({outputs:[{text}]});
- for(const r of journal)await db.prepare('INSERT INTO computer_commands VALUES(?,?,?,?,?,?,?,?)')
+ for(const r of journal)await db.prepare('INSERT INTO computer_commands(id,device_id,status,created_at,finished_at,plan_json,session_id,result_json) VALUES(?,?,?,?,?,?,?,?)')
   .bind(r.commandId,r.deviceId,'SUCCEEDED',0,1,'{}',r.sessionId,result(JSON.stringify(plan))).run();
  for(const [patch,expected] of [[{CHANGEMENTS:'A'.repeat(49)},'LENGTH'],[{TESTS:' '},'BLANK'],[{RISQUES:'None'},'PLACEHOLDER'],[{RISQUES:'无'},'PLACEHOLDER'],
    [{TESTS:'A\nB'},'MULTILINE'],[{FICHIERS:'OTHER_PRIVATE'},'PATH'],[{LIVE_CHECKS:'yes'},'DECISION'],[{TESTS:[]},'FIELDS'],
@@ -203,7 +203,7 @@ test('V7 projects labels for a matching proof contract and completed receipts on
   const text=JSON.stringify({DECISION:'IMPLEMENT',FICHIERS:i?'PRIVATE_WRONG':path,CHANGEMENTS:'PRIVATE_CHANGE',
     REUTILISATION:'Reuse audit',TESTS:'Reject missing input',RISQUES:'Missing receipt',ROLLBACK:'Revert diff',
     CRITERES_DE_FIN:'Both tests pass',LIVE_CHECKS:''});
-  await db.prepare('INSERT INTO computer_commands VALUES(?,?,?,?,?,?,?,?)')
+  await db.prepare('INSERT INTO computer_commands(id,device_id,status,created_at,finished_at,plan_json,session_id,result_json) VALUES(?,?,?,?,?,?,?,?)')
     .bind(r.commandId,r.deviceId,'SUCCEEDED',0,1,'{}',r.sessionId,JSON.stringify({outputs:[{text}]})).run();
  }
  const read=async patch=>{
@@ -250,4 +250,49 @@ test('older live phases stay visible ahead of newer queued missions in the bound
  assert.equal(jobs[0].status,'READY_FOR_REVIEW');
  assert.equal(jobs[1].status,'TEACHER_APPROVED');
  assert.doesNotMatch(JSON.stringify(jobs),/private-/);
+});
+
+test('the two planner receipts report distinct observations, independent of older work on that device', async t=>{
+ const db=sqliteD1();t.after(()=>db.close());
+ await missionTables(db);
+ const deviceId='PRIVATE_DEVICE',sessionId='PRIVATE_SESSION';
+ const nodes=['COMPLETED','RUNNING'].map((status,i)=>({id:'max2-plan-'+(i+1),status,
+  payload:{schema:'mel.max2.receipt-step/v1',phase:'PLAN',policy:'LOCAL_ONLY',deviceId}}));
+ const journal=nodes.map((node,i)=>({schema:'mel.max2.local-receipt/v1',nodeId:node.id,
+  commandId:'PRIVATE_COMMAND_'+i,sessionId,deviceId,deadlineAt:8000,operationId:'local-'+String(i).repeat(64),planDigest:'a'.repeat(64)}));
+ const data={work_dag:{status:'RUNNING',nodes},max2_local_journal:journal};
+ await db.prepare('INSERT INTO dev_jobs VALUES(?,?,?,?,?,?,?,?)').bind('PRIVATE_JOB','TEACHER_APPROVED','mel-autonomy',null,'{}',JSON.stringify(data),1,6).run();
+ const read=async()=>{
+  const row=await db.prepare(ACTIVE_MISSION_DIAGNOSTIC_SQL).first();
+  const safe=sanitizeActiveMissions([row]).jobs[0];
+  assert.ok(!JSON.stringify([row,safe]).includes('PRIVATE'));
+  assert.equal(sanitizeActiveMissions([{...row,plan_command_2:'PRIVATE'}]).jobs[0].plan_command_2,null);
+  return [safe.plan_command_1,safe.plan_command_2];
+ };
+ const insert=(id,status,claimed,finished,error)=>db.prepare('INSERT INTO computer_commands(id,device_id,status,created_at,finished_at,session_id,claimed_at,error_code,plan_json,result_json) VALUES(?,?,?,?,?,?,?,?,?,?)')
+  .bind(id,deviceId,status,2,finished,sessionId,claimed,error,'{}','{"text":"PRIVATE"}').run();
+ await insert('old','RUNNING',3,null,null);
+ await insert(journal[0].commandId,'SUCCEEDED',3,4,null);
+ assert.deepEqual(await read(),['REPORTED_SUCCESS','UNCONFIRMED']);
+ await insert(journal[1].commandId,'FAILED',3,4,'SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE');
+ assert.deepEqual(await read(),['REPORTED_SUCCESS','PINNED_INCOMPLETE']);
+ const change=async(fields,expected)=>{
+  await db.prepare('UPDATE computer_commands SET '+fields+' WHERE id=?').bind(journal[1].commandId).run();
+  assert.equal((await read())[1],expected);
+ };
+ await change("error_code='SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED'","OWNER_AUTHORITY_REVOKED");
+ await change("error_code='PRIVATE'","REPORTED_FAILURE");
+ await change("claimed_at=NULL","NO_RECORDED_CLAIM");
+ await change("status='PENDING',finished_at=NULL,error_code=NULL,result_json=NULL","PENDING");
+ await change("status='RUNNING',claimed_at=3","RUNNING");
+ await change("finished_at=5","UNCONFIRMED");
+ await change("status='SUCCEEDED',session_id='other'","UNCONFIRMED");
+ await change("session_id='PRIVATE_SESSION',device_id='other'","UNCONFIRMED");
+ await change("device_id='PRIVATE_DEVICE',status='OTHER'","UNCONFIRMED");
+ await change("status='SUCCEEDED'","REPORTED_SUCCESS");
+ for(const bad of [[journal[0]], [journal[0],journal[1],journal[1]], [journal[0],{...journal[1],commandId:journal[0].commandId}], [...journal].reverse()]){
+  await db.prepare('UPDATE dev_jobs SET result_json=?').bind(JSON.stringify({...data,max2_local_journal:bad})).run();
+  assert.notEqual((await read())[1],'REPORTED_SUCCESS');
+ }
+ assert.ok(Buffer.byteLength(ACTIVE_MISSION_DIAGNOSTIC_SQL)<100000);
 });

@@ -82,6 +82,42 @@ const checkpointColumns = Object.entries(planChecks).map(([key,predicate]) =>
   "CASE WHEN status='TEACHER_APPROVED' AND json_type(result_json,'$.work_dag')='object' THEN ("+predicate+") END AS check_"+key
 ).join(',\n ');
 
+// Device-wide conflict checks also see older, isolated commands. Project
+// the two planning slots separately. Labels describe stored observations,
+// never a verified result, an idle device or permission to replay.
+const observedPlanStates = new Set(['UNCONFIRMED','PENDING','CLAIMED','RUNNING',
+  'REPORTED_SUCCESS','NO_RECORDED_CLAIM','PINNED_INCOMPLETE','OWNER_AUTHORITY_REVOKED','REPORTED_FAILURE']);
+const planCommandColumns = [0,1].map(i=>{
+  const field=(root,key)=>"json_extract(dev_jobs.result_json,'$."+root+"["+i+"]."+key+"')";
+  const receipt=key=>field('max2_local_journal',key);
+  const node=key=>field('work_dag.nodes',key);
+  return `CASE WHEN status='TEACHER_APPROVED' AND requested_by='mel-autonomy'
+    AND json_extract(result_json,'$.work_dag.status') IN ('RUNNING','COMPLETED','FAILED','BLOCKED')
+    AND ${node('id')}='max2-plan-${i+1}' AND ${node('payload.phase')}='PLAN'
+    AND ${node('payload.policy')}='LOCAL_ONLY' AND ${node('payload.schema')}='mel.max2.receipt-step/v1'
+    AND json_type(result_json,'$.max2_local_journal')='array'
+    AND json_array_length(result_json,'$.max2_local_journal') BETWEEN 1 AND 32
+    AND ${receipt('schema')}='mel.max2.local-receipt/v1' AND ${receipt('nodeId')}=${node('id')}
+    AND ${receipt('deviceId')}=${node('payload.deviceId')}
+    AND length(${receipt('deviceId')})>0 AND length(${receipt('sessionId')})>0 AND length(${receipt('commandId')})>0
+    AND NOT EXISTS(SELECT 1 FROM json_each(dev_jobs.result_json,'$.max2_local_journal') j WHERE j.key<>${i}
+      AND CASE WHEN j.type='object' THEN json_extract(j.value,'$.commandId')=${receipt('commandId')}
+        OR json_extract(j.value,'$.nodeId')=${node('id')}
+        OR json_extract(j.value,'$.operationId')=${receipt('operationId')} ELSE 1 END)
+   THEN coalesce((SELECT CASE
+      WHEN count(*)<>1 OR c.created_at IS NULL OR c.created_at<=0 THEN 'UNCONFIRMED'
+      WHEN c.status='PENDING' AND c.claimed_at IS NULL AND c.finished_at IS NULL THEN 'PENDING'
+      WHEN c.status IN ('CLAIMED','RUNNING') AND c.claimed_at>=c.created_at AND c.finished_at IS NULL THEN c.status
+      WHEN c.status='FAILED' AND c.claimed_at IS NULL AND c.finished_at>=c.created_at THEN 'NO_RECORDED_CLAIM'
+      WHEN c.claimed_at>=c.created_at AND c.finished_at>=c.claimed_at THEN CASE
+        WHEN c.status='SUCCEEDED' AND c.error_code IS NULL THEN 'REPORTED_SUCCESS'
+        WHEN c.status='FAILED' AND c.error_code='SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE' THEN 'PINNED_INCOMPLETE'
+        WHEN c.status='FAILED' AND c.error_code='SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED' THEN 'OWNER_AUTHORITY_REVOKED'
+        WHEN c.status='FAILED' THEN 'REPORTED_FAILURE' END
+      END FROM computer_commands c WHERE c.id=${receipt('commandId')} AND c.device_id=${receipt('deviceId')}
+       AND c.session_id=${receipt('sessionId')}),'UNCONFIRMED') END AS plan_command_${i+1}`;
+}).join(',\n ');
+
 // Read only a shape label from a completed incident or V7 proof plan. The database
 // never sends response bytes, field values, command ids or session ids.
 // This projection explains likely causes. Only the runtime validates plans.
@@ -171,6 +207,7 @@ export const ACTIVE_MISSION_DIAGNOSTIC_SQL = `SELECT status,
  json_type(result_json,'$.max2_local_journal') IS NOT NULL AS journal_present,
  json_extract(result_json,'$.teacher_bridge.request.target_sha')=json_extract(result_json,'$.work_dag.candidate_sha') AS plan_matches_target,
  ${checkpointColumns},
+ ${planCommandColumns},
  ${planShapeColumns},
  json_extract(result_json,'$.dev_bridge.status') AS bridge_status,
  json_extract(result_json,'$.implementation_proposal.status') AS proposal_status,
@@ -203,6 +240,9 @@ export function sanitizeActiveMissions(rows) {
       roadmap_id: /^(?:ROADMAP-PROOF-)?(?:GEN2|MEL)-[A-Z0-9-]{1,70}$/.test(String(row.roadmap_id || '')) ? row.roadmap_id : null,
       ...Object.fromEntries(['status','work_mode','deferral_code','teacher_status','bridge_status','proposal_status','package_status'].map(key => [key, token(row[key])])),
       mentor_failures: failures(row.mentor_failures),
+      ...Object.fromEntries(['plan_command_1','plan_command_2'].map(key=>[key,
+        row.status==='TEACHER_APPROVED'&&['RUNNING','COMPLETED','FAILED','BLOCKED'].includes(row.plan_status)&&
+          observedPlanStates.has(row[key])?row[key]:null])),
       ...Object.fromEntries(['plan_shape_1','plan_shape_2'].map(key=>[key,
         row.status==='TEACHER_APPROVED'&&row.plan_status==='COMPLETED'&&shapes.has(row[key])?row[key]:null])),
       plan_version: [5,6,7].includes(row.plan_version)?row.plan_version:null,
