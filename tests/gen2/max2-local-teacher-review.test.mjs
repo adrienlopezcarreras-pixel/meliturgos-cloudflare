@@ -1277,7 +1277,9 @@ for(const [planningVersion,variant] of [[5,'ok'],[7,'ok'],[7,'missingMode']])
   assert.equal(f.dispatches(),1);
  },{proofTask:true,runtimeGenerated:true,correctedPrompt:true,planningVersion}));
 
+import {verifyRejectedRepairQuarantine} from '../helpers/max2-rejected-repair.mjs';
 for(const [rotate,code,badPlan,throughCode] of [
+ [false,'MAX2_LOCAL_TERMINAL_FAILURE','REJECT'],
  [true,'MAX2_LOCAL_TERMINAL_FAILURE'],[true,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED'],
  [false,'MAX2_LOCAL_TERMINAL_FAILURE'],[false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED'],
  [false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','PATH'],[false,'MAX2_LOCAL_TERMINAL_FAILURE','FIRST'],
@@ -1288,7 +1290,7 @@ for(const [rotate,code,badPlan,throughCode] of [
  ...['EXHAUST','EXHAUST_AGAIN','EXHAUST_DISABLED','EXHAUST_PROOF','EXHAUST_LEDGER','EXHAUST_STOP','EXHAUST_ROTATED','EXHAUST_RACE','EXHAUST_PARALLEL','EXHAUST_DRIFT','EXHAUST_DRIFT_PROOF','EXHAUST_DRIFT_WAIT','EXHAUST_DRIFT_BUSY','EXHAUST_DRIFT_PREVIEW'].map(key=>[false,'MAX2_LOCAL_TERMINAL_FAILURE',key]),
  [false,'MAX2_LOCAL_TERMINAL_FAILURE','TEMPLATE'],[false,'MAX2_LOCAL_TERMINAL_FAILURE','TEMPLATE',true],
  [false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','ORDER'],[false,'MAX2_LOCAL_TERMINAL_FAILURE','ALTER']])
-test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its slot through a release ':'and prepares local code ')+code+(badPlan?' '+badPlan:'')+(throughCode?' through package':''),()=>fixture(async f=>{
+test('heartbeat admits a single verified CORE incident '+(badPlan==='REJECT'?'and quarantines a refusal ':rotate?'and keeps its slot through a release ':'and prepares local code ')+code+(badPlan?' '+badPlan:'')+(throughCode?' through package':''),()=>fixture(async f=>{
  const {admitCoreRepair,verifiedCoreRepair}=await import('../../src/evolution/core-repair.js');
  const {recordAutonomyProgressWatchdog}=await import('../../src/evolution/autonomy-progress-watchdog.js');
  const {AutonomySupervisor}=await import('../../src/evolution/autonomy-supervisor.js');
@@ -1524,6 +1526,7 @@ test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its 
  assert.equal(review.max2?.kind,'LOCAL_TEACHER_REVIEW_RECORDED',JSON.stringify(review.max2||review.progress));
  assert.equal(f.dispatches(),1);
  const approved=await f.canonical.get(link.job_id);
+ if(badPlan==='REJECT')return verifyRejectedRepairQuarantine(f,approved);
  if(badPlan==='ASK'){
   assert.equal(approved.status,'PLANNING');
   assert.equal(approved.result_json.teacher_bridge,null);
@@ -1784,7 +1787,8 @@ test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its 
  assert.equal(proposed.result_json.bridge_preparation??null,null);
  if(badPlan==='FIRST')assert.equal(proposed.result_json.implementation_proposal.selected.model,
    proposed.result_json.work_dag.nodes[1].payload.model);
-},{runtimeGenerated:true,planningFixture:!badPlan?.startsWith('EXHAUST'),badPlan,throughCode}));
+},{runtimeGenerated:true,planningFixture:!badPlan?.startsWith('EXHAUST'),badPlan,throughCode,
+ response:badPlan==='REJECT'?{verdict:'REJECT',feedback:'The plan needs an isolated negative regression test.'}:answer}));
 
 async function checkpointBeforeDispatch(f,j,variant){
  const {dag}=await planInputs(f,j);

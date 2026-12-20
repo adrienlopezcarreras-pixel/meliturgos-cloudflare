@@ -41,3 +41,17 @@ test('weekly retention lightens only known-fate old data and keeps the facts', a
   assert.equal((await db.prepare("SELECT result_json r FROM computer_commands WHERE id='c-run'").first()).r.length, 2000);
   assert.deepEqual((await runD1Retention(db, { now })).changed, { jobs: 0, audit_logs: 0, computer_commands: 0, web_sessions: 0 });
 });
+
+test('retention preserves a rejected repair while other failed work is compacted',async()=>{
+ const db=await fixture();
+ try{
+  const id='error-ledger-'+'a'.repeat(32);
+  await db.prepare('INSERT INTO dev_jobs VALUES (?,?,?,?,?,?,?)')
+    .bind(id,'FAILED',now-25*DAY,'{"preflight":{}}',null,'{"teacher_bridge":{"status":"ANSWERED"}}','TEACHER_REJECT').run();
+  const read=()=>db.prepare('SELECT * FROM dev_jobs WHERE id=?').bind(id).first();
+  const before=await read();
+  for(let i=0;i<2;i++)await runD1Retention(db,{now:now+i*DAY});
+  assert.deepEqual(await read(),before);
+  assert.equal((await db.prepare("SELECT plan_json FROM dev_jobs WHERE id='old-failed'").first()).plan_json,null);
+ }finally{db.close();}
+});

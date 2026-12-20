@@ -22,7 +22,8 @@ export async function runD1Retention(db, { now = Date.now(), dryRun = false } = 
   const jobsBefore = now - 7 * DAY;
   const auditBefore = now - 30 * DAY;
   const commandsBefore = now - 14 * DAY;
-  const jobsWhere = "status IN ('FAILED','CANCELLED') AND updated_at < ? AND (length(coalesce(result_json,'')) > 2000 OR plan_json IS NOT NULL OR patch_json IS NOT NULL)";
+  // Keep the terminal refusal and review required for the release gate.
+  const jobsWhere = "status IN ('FAILED','CANCELLED') AND NOT (status='FAILED' AND id GLOB 'error-ledger-*' AND coalesce(error,'')='TEACHER_REJECT') AND updated_at < ? AND (length(coalesce(result_json,'')) > 2000 OR plan_json IS NOT NULL OR patch_json IS NOT NULL)";
   const commandsWhere = "status IN ('COMPLETED','FAILED','EXPIRED','CANCELLED') AND created_at < ? AND result_json IS NOT NULL AND length(result_json) > 512";
   const plan = {
     jobs: await count(db, `SELECT count(*) n FROM dev_jobs WHERE ${jobsWhere}`, jobsBefore),

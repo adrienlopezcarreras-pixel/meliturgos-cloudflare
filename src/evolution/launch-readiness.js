@@ -58,11 +58,31 @@ function roadmapId(job) {
 }
 
 export function evaluateFailureHygiene(jobs = []) {
+  return summarizeFailureHygiene(jobs,new Set());
+}
+
+// Quarantine belongs to the durable incident generation, not to an
+// invented roadmap id. A caller-supplied label or flag is never enough.
+async function readFailureHygiene(env,jobs){
+  const confirmed=new Set();
+  const candidates=jobs.filter(j=>j?.requested_by==='mel-autonomy'&&j.status==='FAILED'&&!roadmapId(j)&&
+    j.error==='TEACHER_REJECT'&&j.optional_context?.source==='error-ledger');
+  if(candidates.length){
+    const {isQuarantinedTeacherRepair}=await import('./core-repair.js');
+    for(const job of candidates){
+      if(await isQuarantinedTeacherRepair(env,job))confirmed.add(job);
+    }
+  }
+  return summarizeFailureHygiene(jobs,confirmed);
+}
+
+function summarizeFailureHygiene(jobs,confirmed){
   const supervised = jobs.filter(isSupervisedAutonomyJob);
   const failed = supervised.filter(job => String(job?.status || '').toUpperCase() === 'FAILED');
   const groups = new Map();
 
   for (const job of failed) {
+    if(confirmed.has(job))continue;
     const id = roadmapId(job) || (job?.requested_by === 'mel-autonomy' ? 'UNSCOPED_AUTONOMY' : 'UNSCOPED_OWNER');
     const row = groups.get(id) || {
       roadmap_id: id,
@@ -91,12 +111,13 @@ export function evaluateFailureHygiene(jobs = []) {
 
   // The launch blocker is not "old failures exist". Historical failures are
   // evidence, not active work. A launch is unsafe only if failed work is
-  // unscoped and therefore cannot be bounded by the roadmap retry cap.
+  // unscoped and outside both the roadmap cap and verified quarantine.
   const unbounded = summary.filter(row => row.roadmap_id === 'UNSCOPED_AUTONOMY' && row.failed_attempts > 0);
 
   return {
     ok: unbounded.length === 0,
     historical_failed_count: failed.length,
+    quarantined_repair_count: confirmed.size,
     roadmap_failure_groups: summary.slice(0, MAX_PUBLIC_FAILURE_GROUPS),
     quarantined_roadmap_ids: summary.filter(row => row.auto_quarantined || row.explicit_blocked > 0).map(row => row.roadmap_id).filter(id => !String(id).startsWith('UNSCOPED_')),
     retry_cap: MAX_AUTONOMOUS_ROADMAP_ATTEMPTS,
@@ -381,6 +402,7 @@ function publicReadinessCachePayload(value) {
     failure_hygiene: {
       ok: value?.failure_hygiene?.ok === true,
       historical_failed_count: Number(value?.failure_hygiene?.historical_failed_count || 0),
+      quarantined_repair_count: Number(value?.failure_hygiene?.quarantined_repair_count || 0),
       retry_cap: Number(value?.failure_hygiene?.retry_cap || 0),
       quarantined_roadmap_ids: Array.isArray(value?.failure_hygiene?.quarantined_roadmap_ids)
         ? value.failure_hygiene.quarantined_roadmap_ids.slice(0, 30)
@@ -533,7 +555,7 @@ export async function getAutonomyLaunchReadiness(env, {
   const branch = String(env?.MEL_GITHUB_BRANCH || 'candidate/mel-clean-autonomy').trim();
   const teacherBranch = String(env?.MEL_TEACHER_BRANCH || branch).trim();
   const candidateBoundary = branch.startsWith('candidate/') && teacherBranch === branch;
-  const failureHygiene = evaluateFailureHygiene(state.supervisedJobs);
+  const failureHygiene = await readFailureHygiene(env,state.supervisedJobs);
   const active = state.active.filter(isSupervisedAutonomyJob);
   const candidateSha = runtimeCandidateSha(env);
 

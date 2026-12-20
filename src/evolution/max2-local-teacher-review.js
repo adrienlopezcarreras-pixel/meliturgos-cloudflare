@@ -302,14 +302,38 @@ export async function expireUnclaimedMax2TeacherReceipt({db,row,record,deviceId,
 
 // Grant consumption must independently read the exact device receipt again.
 // A GitHub/manual reply that merely claims local provenance is not enough.
-export async function verifyMax2LocalTeacherApprovalReceipt({env,job,intent,policy}={}){
+export async function verifyMax2LocalTeacherApprovalReceipt(options={}){
+ if(options.job?.status!=='TEACHER_APPROVED')return false;
+ return verifyLocalTeacherReceipt(options,'APPROVE_PLAN');
+}
+
+// A past rejection can only quarantine a terminal attempt. It can never
+// authorize a plan or transfer a grant across a change of worker or owner.
+export async function verifyHistoricalTeacherRefusal(env,job){
+ const r=job?.result_json,b=r?.teacher_bridge,review=b?.review;
+ if(job?.status!=='FAILED'||job.error!=='TEACHER_REJECT'||r?.autonomy_blocked!==true||
+    r.autonomy_block_reason!=='TEACHER_REJECT'||review?.verdict!=='REJECT'||
+    review.development_allowed!==false||!digest(review.provenance?.result_digest)||
+    !same(review.evidence,['LOCAL_ONLY','PRELIMINARY_PLAN_REVIEW',review.provenance.result_digest])||
+    !Array.isArray(r[field])||r[field].length>8)return false;
+ const identity=r[field].find(v=>v?.requestId===review.request_id)?.identity;
+ if(!exactSha(identity?.workerSha)||!Number.isSafeInteger(identity.ownerControlVersion)||
+    identity.ownerControlVersion<=0||!id(identity.deviceId)||!digest(identity.modelDigest)||
+    typeof identity.model!=='string'||!identity.model)return false;
+ // Historical evidence uses the original device and model, never a new
+ // deployment's policy. The signed result and the stored plan must agree.
+ const spec={deviceId:identity.deviceId,model:identity.model,modelDigest:identity.modelDigest,outputLimit:256};
+ return verifyLocalTeacherReceipt({env,job,intent:identity,policy:{modelSpecs:[spec]}},'REJECT');
+}
+
+async function verifyLocalTeacherReceipt({env,job,intent,policy},expected){
  try{
-  if(!localTeacherEnabled(env)||job?.status!=='TEACHER_APPROVED'||!isMax2LocalTeacherRequest(job))return false;
+  if(!localTeacherEnabled(env)||!isMax2LocalTeacherRequest(job))return false;
   const bridge=job.result_json.teacher_bridge,request=bridge.request,review=bridge.review;
   const spec=policy?.modelSpecs?.[0],messages=buildLocalTeacherMessages({...job,status:'WAITING_TEACHER'});
   const records=job.result_json[field];
   if(!spec||!messages||!Array.isArray(records)||records.length>8||bridge.status!=='ANSWERED'||
-     review?.verdict!=='APPROVE_PLAN'||review.request_id!==request.request_id||review.target_sha!==request.target_sha||
+     review?.verdict!==expected||review.request_id!==request.request_id||review.target_sha!==request.target_sha||
      review.provenance?.teacher!=='MAX2_LOCAL_OLLAMA')return false;
   const matching=records.filter(r=>r?.requestId===request.request_id);
   if(matching.length!==1)return false;
@@ -336,7 +360,7 @@ export async function verifyMax2LocalTeacherApprovalReceipt({env,job,intent,poli
      !same(p.messages,messages)||p.max_tokens!==spec.outputLimit||p.owner_inference_deadline_ms!==record.deadlineAt||
      evaluateOptionalAiResultProof({plan,result}).ok!==true||!isMax2LocalOutputComplete(result.outputs[0],spec.outputLimit))return false;
   const answer=parseLocalTeacherVerdict(result.outputs[0].text);
-  return answer?.verdict==='APPROVE_PLAN'&&answer.feedback===review.feedback;
+  return answer?.verdict===expected&&answer.feedback===review.feedback;
  }catch{return false;}
 }
 
