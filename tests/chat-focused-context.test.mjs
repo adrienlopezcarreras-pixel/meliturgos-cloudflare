@@ -1,4 +1,6 @@
 import test from 'node:test';
+import {sqliteD1} from './helpers/sqlite-d1.mjs';
+import {codeChatTransport} from './helpers/code-chat-transport.mjs';
 import assert from 'node:assert/strict';
 import { handleNativeChat, inferNativeCodeCapability } from '../src/api/native-chat.js';
 
@@ -29,13 +31,17 @@ for (const [mode, text] of [
     surface: 'mel-full', role: mode === 'code' ? 'developer' : 'assistant', requested_mode: mode,
   };
   const req = new Request('https://mel.test/api/chat', { method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ text, stream: true, use_companion_compute: false, intent_context: intent }) });
-  const response = await handleNativeChat(req, { AI: ai }, { authorized: true });
+    body: JSON.stringify({ text, stream: true, use_companion_compute: mode==='code', intent_context: intent }) });
+  const env={AI:ai};
+  if(mode==='code'){env.DB=sqliteD1();t.after(()=>env.DB.close());}
+  const local=mode==='code'?await codeChatTransport(env,'Réponse de test.'):null;
+  const response = await handleNativeChat(req, env, { authorized: true });
   const answer = await response.text();
   assert.match(answer, /Réponse de test/);
   assert.equal(network, 0);
+  if(local){assert.equal(calls.length,0);calls.push(...await local());}
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].stream, true);
+  assert.equal(calls[0].stream, !local);
   assert.deepEqual(calls[0].messages.at(-1), { role: 'user', content: text });
   const system = calls[0].messages[0].content;
   for (const phrase of ['MEL', 'recherche web', 'tâches planifiées', 'PARE-FEU INJECTION', 'PRIORITÉ DU TOUR ACTUEL',

@@ -1,4 +1,5 @@
-// Deux règles, dans cet ordre.
+// En mode Code explicite, seul le codeur PC est admis. Toute substitution
+// est refusée. Les règles suivantes concernent les autres parcours.
 // 1. Le code part d'abord sur qwen2.5-coder:7b quand le PC est connecté.
 //    Le codeur en ligne n'est appelé que si cette proposition est refusée
 //    ou si GitHub a déjà refusé le changement.
@@ -78,7 +79,7 @@ function visibleLocalAnswer(raw) {
   return harmonyFinal(visible).trim();
 }
 
-function decodeLocalAnswer(receipt, model, interactive) {
+function decodeLocalAnswer(receipt, model, interactive, pinCoder) {
   // Success of the Companion step does not imply a successful child process.
   // Keep raw diagnostics (possibly containing user data) off the chat stream.
   const invalid = { ok: false, code: 'LOCAL_MODEL_INVALID_RECEIPT' };
@@ -90,6 +91,7 @@ function decodeLocalAnswer(receipt, model, interactive) {
       return { ok:false, code:'LOCAL_MODEL_PROCESS_FAILED' };
     if (output.stdout_truncated === true) return { ok:false, code:'LOCAL_MODEL_OUTPUT_TRUNCATED' };
     const out = JSON.parse(output.stdout.trim());
+    if(pinCoder && out?.model!==LOCAL_PC_CODER_MODEL)return {ok:false,code:'LOCAL_CODE_MODEL_MISMATCH'};
     if (typeof out?.text_b64 !== 'string'
         || (out.action !== undefined && out.action !== 'local.model.chat')
         || (out.model !== undefined && (typeof out.model !== 'string' || !MODEL_NAME.test(out.model)))
@@ -134,7 +136,8 @@ export function chooseLocalModel(messages, requested = '') {
     : LOCAL_PC_MODEL;
 }
 
-export function localPcCommand({ model = LOCAL_PC_MODEL, messages, interactive = false, localOnly = false, preserveTask = interactive }) {
+export function localPcCommand({ model = LOCAL_PC_MODEL, messages, interactive = false, localOnly = false, pinCoder = false, preserveTask = interactive }) {
+  if(pinCoder&&model!==LOCAL_PC_CODER_MODEL)throw new Error('LOCAL_CODE_MODEL_MISMATCH');
   const timeoutMs = !interactive ? TIMEOUT_MS : localOnly ? LOCAL_ONLY_CHAT_MS : CHAT_TIMEOUT_MS;
   if (typeof model !== 'string' || !MODEL_NAME.test(model)) throw new Error('LOCAL_MODEL_INVALID');
   const encode = compact => {
@@ -148,8 +151,11 @@ export function localPcCommand({ model = LOCAL_PC_MODEL, messages, interactive =
     return [
       "$ErrorActionPreference='Stop'",
       "$body=[Convert]::FromBase64String('" + payload + "')",
+      // Code requests are pinned. A machine preference may not substitute a different model.
+      ...(pinCoder?[]:[
       "$pref=Join-Path $env:LOCALAPPDATA 'MEL\\" + (String(model).includes('coder') ? 'local-coder.txt' : 'local-model.txt') + "'",
       "if(Test-Path -LiteralPath $pref){$n=(Get-Content -LiteralPath $pref -Raw).Trim();if($n -match '^[A-Za-z0-9_.:/-]{1,80}$'){$o=[Text.Encoding]::UTF8.GetString($body)|ConvertFrom-Json;$o.model=$n;$body=[Text.Encoding]::UTF8.GetBytes(($o|ConvertTo-Json -Compress -Depth 8))}}",
+      ]),
       "$r=Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/chat' -Method Post -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec " + (timeoutMs / 1000 - 10),
       "$t=[string]$r.message.content",
       "[ordered]@{action='local.model.chat';model=[string]$r.model;text_b64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($t));eval_count=$r.eval_count" + (interactive ? ";done_reason=[string]$r.done_reason" : "") + "}|ConvertTo-Json -Compress",
@@ -193,7 +199,7 @@ export function localPcCommand({ model = LOCAL_PC_MODEL, messages, interactive =
   return { command, timeout_ms: timeoutMs };
 }
 
-export async function runLocalPcModel({ env, messages, interactive = false, localOnly = false, deadlineAt = Infinity, model = env?.MEL_LOCAL_PC_MODEL || LOCAL_PC_MODEL, sleep = ms => new Promise(r => setTimeout(r, ms)), now = () => Date.now() }) {
+export async function runLocalPcModel({ env, messages, interactive = false, localOnly = false, pinCoder = false, deadlineAt = Infinity, model = env?.MEL_LOCAL_PC_MODEL || LOCAL_PC_MODEL, sleep = ms => new Promise(r => setTimeout(r, ms)), now = () => Date.now() }) {
   const db = env?.DB;
   if (!db?.prepare) return { ok: false, code: 'LOCAL_DB_UNAVAILABLE' };
   const selection = await diagnoseAgentDevice(db, now()).catch(() => ({ device: null, code: 'COMPANION_DEVICE_LOOKUP_FAILED' }));
@@ -213,7 +219,7 @@ export async function runLocalPcModel({ env, messages, interactive = false, loca
     return { ok: false, code: 'PERMISSION_GRANT_ID_INVALID' };
   let step;
   try {
-    step = localPcCommand({ model, messages, interactive, preserveTask: true,
+    step = localPcCommand({ model, messages, interactive, pinCoder, preserveTask: true,
       localOnly: localOnly && now() + LOCAL_ONLY_CHAT_MS < deadlineAt,
     });
   } catch (error) { return { ok:false, code:error.message }; }
@@ -256,7 +262,7 @@ export async function runLocalPcModel({ env, messages, interactive = false, loca
     }
     if (!row || row.status === 'PENDING' || row.status === 'RUNNING') continue;
     if (row.status !== 'SUCCEEDED') return { ok: false, code: row.error_code || 'LOCAL_MODEL_FAILED' };
-    return decodeLocalAnswer(row.result_json, model, interactive);
+    return decodeLocalAnswer(row.result_json, model, interactive, pinCoder);
   }
   await db.prepare("UPDATE computer_commands SET status='FAILED',finished_at=?,error_code=? WHERE id=? AND status IN ('PENDING','RUNNING')").bind(now(), 'LOCAL_MODEL_TIMEOUT', id).run().catch(() => {});
   return { ok: false, code: 'LOCAL_MODEL_TIMEOUT' };

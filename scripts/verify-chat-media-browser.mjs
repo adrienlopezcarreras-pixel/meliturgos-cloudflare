@@ -179,7 +179,7 @@ try{
  if(screenshot){const capture=await send('Page.captureScreenshot',{format:'png'});await writeFile(screenshot,Buffer.from(capture.data,'base64'));}
  env.DB=sqliteD1({maintenanceFence:true});
  const journey=await verifyLocalChatJourney({env,send,origin:'http://127.0.0.1:'+server.address().port,evaluate,until});
- console.log(JSON.stringify({schema:'mel.local-browser-media-proof/v1',journey,browser:'Chromium',production:false,provider_fixtures:['image','video'],real_dsp_audio:true,production_csp:true,external_fixture_requests:externalRequests,proof,range_responses:ranges},null,2));
+ console.log(JSON.stringify({schema:'mel.local-browser-media-proof/v1',journey,browser:'Chromium',production:false,provider_fixtures:['image','video','local-coder','text-stream'],real_dsp_audio:true,production_csp:true,external_fixture_requests:externalRequests,proof,range_responses:ranges},null,2));
  ws.close();
 } finally {
  if(browser&&!browser.killed){browser.kill('SIGTERM');await new Promise(resolve=>{if(browser.exitCode!==null)return resolve();browser.once('exit',resolve);setTimeout(resolve,3000)});}

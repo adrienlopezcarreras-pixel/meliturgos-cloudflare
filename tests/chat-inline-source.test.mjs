@@ -1,3 +1,5 @@
+import {codeChatTransport} from './helpers/code-chat-transport.mjs';
+import {sqliteD1} from './helpers/sqlite-d1.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { handleChatRequest } from '../src/index.js';
@@ -18,15 +20,18 @@ test('supplied source is not an implicit web search or default repository query'
     for (const code of [true,false]) {
       const models = [];
       const env = {AI:{async run(model) { models.push(model);return {response:'Résultat du calcul local.'}; }}};
+      if(code){env.DB=sqliteD1();t.after(()=>env.DB.close());}
+      const requests=code?await codeChatTransport(env,'Résultat du calcul local.'):null;
       const response = await handleChatRequest(new Request('https://mel.test/api/chat',{
         method:'POST', headers:{'content-type':'application/json'},
-        body:JSON.stringify({text,stream:true,use_companion_compute:false,...(code ? {intent_context:{surface:'mel-full',role:'developer',requested_mode:'code'}} : {})}),
+        body:JSON.stringify({text,stream:true,use_companion_compute:code,...(code ? {intent_context:{surface:'mel-full',role:'developer',requested_mode:'code'}} : {})}),
       }),env,{authorized:true});
       const result = await response.text();
       assert.equal(outbound.length,0,text);
       assert.equal(inferNativeCodeCapability(text),null,text);
       assert.equal(inferSafeCouncilRecoveryRetry({original_request:text}),null,text);
-      assert.equal(models.length,1,text);
+      assert.equal(models.length,code?0:1,text);
+      if(code)assert.equal((await requests()).length,1,text);
       assert.match(result,/Résultat du calcul local/,text);
     }
   }

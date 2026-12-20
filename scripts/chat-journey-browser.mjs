@@ -1,6 +1,7 @@
 // Companion to the existing isolated media check. All files and messages
 // belong to a disposable SQL archive. Never run this against the live chat.
 import assert from 'node:assert/strict';
+import {codeChatTransport} from '../tests/helpers/code-chat-transport.mjs';
 import {migrate} from '../src/persistence/migrations.js';
 import {createConversationService} from '../src/conversations/conversation-service.js';
 import {chatJourneyReceipt} from './ui-production-audit.mjs';
@@ -60,6 +61,9 @@ export async function verifyLocalChatJourney({env,send,origin,evaluate,until}) {
       await click('newCleanChat');
       await until('!'+last);
       await click(mode==='code'?'melRoleCode':'melRoleAssistant');
+      assert.equal(await evaluate("document.getElementById('melRoleStatus').hidden"),mode!=='code');
+      assert.equal(await evaluate("document.getElementById('melConversationModels').hidden"),mode==='code');
+      const local=step==='attachment'?await codeChatTransport(env,'Résumé du document.'):null;
       if(step==='attachment'){
         const result=await send('Runtime.evaluate',{awaitPromise:true,returnByValue:true,
           expression:"window.melUploadChatFiles([new File(['FICHIER_TEST_42'],'notes.txt',{type:'text/plain'})]).then(()=>true)"});
@@ -70,6 +74,10 @@ export async function verifyLocalChatJourney({env,send,origin,evaluate,until}) {
       await evaluate("document.getElementById('chatInput').value="+JSON.stringify(question));
       await click('chatSend');
       await read(step,mode,truncate,step==='attachment');
+      if(local){
+        assert.equal((await local()).length,1);
+        assert.equal(streams,before,'Code must not call the stream provider');
+      }
       if(step==='stream'||truncate)assert.equal(streams-before,1,step);
       if(truncate){
         await click('newCleanChat');

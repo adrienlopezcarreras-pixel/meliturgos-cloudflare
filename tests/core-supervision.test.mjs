@@ -689,6 +689,12 @@ test('MAX2 report and French clarifications are read-only and use the latest mat
   return answer;
  };
  await observe('MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED');
+ for(const question of ['diagnostic xdes problèmes de max','ton max, fais moi un diagnostic de son fonctionnement, ton autonomie']){
+  const diagnosis=await ask(question);
+  assert.match(diagnosis,/MEL-SOV-02/);
+  assert.match(diagnosis,/MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED/);
+  assert.match(diagnosis,/UTC/);
+ }
  const report=await ask('fais moi un étatde lieux de max pour gpt qui te corrige');
  assert.match(report,/MEL-SOV-02/);
  assert.match(report,/MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED/);
@@ -734,8 +740,16 @@ test('MAX2 live read cannot swallow an instruction or an unrelated explanation',
  const {directMelSupervisionRead}=await import('../src/evolution/chat-intent.js');
  for(const q of ['Fais-moi un état des lieux de MAX2 pour GPT','le fonctionnement de ton max je veux dire',
   'explique le fonctionnement de MAX2','comment fonctionne ton mode MAX ?', 'rapport complet sur MAX'])assert.equal(directMelSupervisionRead(q),true,q);
+ for(const q of ['Diagnostic des problèmes de MAX2', 'Peux-tu diagnostiquer ton moteur MAX ?',
+  'MEL, fais-moi un diagnostic des erreurs de ton MAX', 'Diagnostic du fonctionnement de MAX et de ton autonomie',
+  'Ton MAX2, analyse ses blocages', 'dresse un bilan des pannes de MAX2', 'diagnostique ton autonomie',
+  'analyse les dysfonctionnements du mode MAX2', 'fais un diagnostic sur ton autonomie'])assert.equal(directMelSupervisionRead(q),true,q);
+ for(const q of ['Max, fais ton diagnostic de santé', 'diagnostique les pannes de mon PC', 'fais le diagnostic du four de Max',
+  'diagnostic des problèmes de max puis relance-le','diagnostique MAX et déploie','analyse MAX2, change le code',
+  'diagnostic de Max, mon chien','ton max, fais un diagnostic et publie','Explique la fonction Math.max()',
+  'mon diagnostic des erreurs de max@example.com', 'analyse 32 Mo max', 'Maxime, fais un bilan'])assert.equal(directMelSupervisionRead(q),false,q);
  for(const q of ['Explique le fonctionnement de mon four','Comment fonctionne un réseau ?','rapporte-moi 3 lignes max',
-  'rapport sur MAX puis déploie','rapport de MAX pour GPT qui te corrige et lance le code','corrige la page de MAX2'])assert.equal(directMelSupervisionRead(q),false,q);
+  'fais MAX','diagnostic de MAX et efface les données','rapport sur MAX puis déploie','rapport de MAX pour GPT qui te corrige et lance le code','corrige la page de MAX2'])assert.equal(directMelSupervisionRead(q),false,q);
 });
 
 test('only a standalone diagnostic requests a MAX2 read, never a launch or a model',async()=>{

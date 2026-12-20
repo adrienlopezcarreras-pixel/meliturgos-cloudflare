@@ -79,12 +79,29 @@ export function isMelOperationalIdentityQuestion(text) {
    || /^(?:(?:tu (?:peux|pourrais|sais)|peux[- ]tu|pourrais[- ]tu|sais[- ]tu|comment (?:tu peux|peux[- ]tu)) (?:te (?:debloquer|corriger|developper|ameliorer)|t['’]auto[- ]?(?:developper|corriger|ameliorer)|(?:gerer|corriger|ameliorer|developper) (?:ton|tes|du|le) code)(?: (?:seule?|toi[- ]meme))?|debloque[- ]toi(?: (?:seule?|toi[- ]meme))?)$/.test(clean);
 }
 
+// Keep a diagnosis tied to MEL, even when the owner names MAX before
+// the request. Only nominal complements are allowed after the question.
+function operationalDiagnosis(value){
+  const scoped=/^(?:ton |le )?(?:mode |moteur )?max2?\s*[,:] +/.exec(value);
+  const subject=value.slice(scoped?.[0].length??0).replace(/^(?:peux[- ]tu|tu peux|pourrais[- ]tu) /,'');
+  const requestStart=/^(?:(?:(?:me )?(?:fais|faire|dresse|dresser|donne|donner|prepare|preparer)(?:[- ]moi)? )?(?:un |le |l['’])?(?:diagnostic|bilan|rapport|etat des lieux)(?: complet| actuel)?|(?:diagnostique|diagnostiquer|analyse|analyser|verifie|verifier)(?:[- ]moi)?) /;
+  let request=subject.replace(requestStart,'');
+  if(request===subject)return false;
+  // Limit a one-letter typing error to the article before a known noun.
+  request=request.replace(/^(?:[a-z]?des?|les|sur les|du|le) (?:problemes?|erreurs?|pannes?|blocages?|dysfonctionnements?|fonctionnement) /,'')
+    .replace(/^(?:de |du |sur |sur le )/,'')
+    .replace(/(?:,\s*| et )(?:de )?(?:ton |son |l['’])autonomie$/,'');
+  if(/^(?:(?:ton |le )?(?:mode |moteur )?max2?|ton autonomie)$/.test(request))return true;
+  return !!scoped&&/^(?:son fonctionnement|ses (?:erreurs|problemes|blocages|pannes)|son autonomie)$/.test(request);
+}
+
 // A report for a reviewer stays in this conversation. Recognise short
 // corrections of the subject without turning a development order into a read.
 export function max2ReadKind(text){
   if(max2DiagnosticQuestion(text))return 'diagnostic';
   const v=normalizedControlText(text).replace(/^(?:mel|stp)[ ,]+/,'').replace(/[?!. ]+$/,'');
   if(!v||v.length>140)return null;
+  if(operationalDiagnosis(v))return 'report';
   if(/^(?:(?:fais|donne|prepare|redige|montre)(?:[- ]moi)? )?(?:un |le |l['’])?(?:etat ?des? lieux|rapport|diagnostic|bilan|point)(?: actuel| complet)? (?:de|sur|du) (?:le mode )?max2?(?: pour (?:chat ?gpt|gpt|codex)(?: (?:qui te corrige|pour qu['’]il te corrige|afin qu['’]il te corrige))?)?$/.test(v))return 'report';
   if(/^(?:(?:explique|decris)(?:[- ]moi)? |je (?:parle de|veux dire) )?(?:(?:le )?fonctionnement (?:de (?:ton |mon )?|du )|comment (?:fonctionne |marche |tourne |est construit )(?:ton |le )?)(?:mode |moteur )?max2?(?:,? je veux dire)?$/.test(v))return 'process';
   if(/^(?:tu (?:commences a comprendre|comprends|sais) |(?:comprends|sais)[- ]tu )?coi?mment ?tu fonc(?:ti|it)onnes(?: alors)?$/.test(v))return 'platform';
@@ -93,8 +110,10 @@ export function max2ReadKind(text){
 
 export function directMelSupervisionRead(text) {
   const value = normalizedControlText(text);
-  if (!value || value.length > 140 || /[;{}]|\b(?:puis|ensuite|et|ou alors)\b/.test(value)) return false;
-  if(isMelOperationalIdentityQuestion(text)||max2ReadKind(text))return true;
+  if (!value || value.length > 140 || /[;{}]/.test(value)) return false;
+  if(max2ReadKind(text))return true;
+  if(/\b(?:puis|ensuite|et|ou alors)\b/.test(value))return false;
+  if(isMelOperationalIdentityQuestion(text))return true;
   if (/^(?:tu fais quoi pour debloquer la situation|tu peux tout faire)[?!. ]*$/.test(value)) return true;
   if (/^max2_(?:local|owner|one_click|repair|review|planning)_[a-z_]+[.?!]*$/.test(value)) return true;
   const clean = value.replace(/^(?:mel|dis[- ]moi|montre[- ]moi|donne[- ]moi)[ ,]+/,'')
