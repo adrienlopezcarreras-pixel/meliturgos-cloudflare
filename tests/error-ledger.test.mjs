@@ -348,3 +348,96 @@ test('CORE routes a rejected proof to the recipe generator once and never resubm
 
  }
 });
+
+test('CORE escalates persistent pre-admission, transport and command waits once and binds an investigation to the right source',async t=>{
+ const {deriveDevelopmentJobId}=await import('../src/evolution/development-request-identity.js');
+ const {verifiedIncidentContract}=await import('../src/evolution/core-repair.js');
+ const {recordAutonomyProgressWatchdog:observe}=await import('../src/evolution/autonomy-progress-watchdog.js');
+ const {coreMessages,expertQuestion}=await import('../src/evolution/max2-coordination.js');
+ for(const [code,status,source,regression] of [
+  ['MAX2_CONTENTION_RETRY_EXHAUSTED','WAITING_TEACHER','src/portability/periodic-companion-receipt-store.js','tests/gen2/periodic-atomic-dispatch-d1.test.mjs'],
+  ['MAX2_CONTENTION_RETRY_EXHAUSTED','TEACHER_APPROVED','src/portability/periodic-companion-receipt-store.js','tests/gen2/periodic-atomic-dispatch-d1.test.mjs'],
+  ['MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED','TEACHER_APPROVED','src/evolution/max2-plan-command-history.js','tests/gen2/max2-local-teacher-review.test.mjs'],
+  ['MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE','WAITING_TEACHER','src/evolution/max2-local-plan-json.js','tests/gen2/max2-local-teacher-review.test.mjs'],
+ ]){
+  const db=sqliteD1({maintenanceFence:true});
+  t.after(()=>db.close());
+  const active={id:'private-mission',requested_by:'mel-autonomy',status,updated_at:T-5};
+  const control={paused:false,max_autonomy:true,updated_at:T-20,owner_control_version:T-20};
+  const tick={max2:{kind:'WAIT',code,message:'PRIVATE RECEIPT'},progress:{waiting_external:true,
+   work_remaining:true,block_reason:code,job_id:active.id,job_status:status}};
+  const observeAt=now=>observe(db,tick,{maxAutonomy:true,now});
+  const tasks=[],enqueue=async req=>{tasks.push(req);return {job_id:await deriveDevelopmentJobId(req)};};
+  await observe(db,tick,{maxAutonomy:false,now:T-100});
+  await observeAt(T);
+  for(let i=0;i<8;i++)assert.equal((await observeAt(T)).incident?.observations,1,'duplicate tick');
+  await observeAt(T+60000);
+  await queueErrorRepairs(db,{now:T+60100,coreOnly:true,enqueue});
+  assert.equal(tasks.length,0);
+  const keys=new Set();
+  for(let i=2;i<26;i++){
+   const now=T+i*60000;
+   const state=i===2?(await Promise.all([observeAt(now),observeAt(now)]))[0]:await observeAt(now);
+   assert.equal(state.coordination?.replay,false);
+   assert.equal(state.coordination?.repair_recorded,true,code);
+   assert.equal(state.incident?.observations,i+1);
+   const notice=coreMessages({control,active,watchdog:state,now}).find(row=>row.text.includes('registre des corrections'));
+   assert.ok(notice,code);
+   assert.doesNotMatch(JSON.stringify(notice),/PRIVATE|private-mission/);
+   keys.add(notice.key);
+   await queueErrorRepairs(db,{now:now+50,coreOnly:true,enqueue});
+  }
+  assert.equal(keys.size,1);
+  assert.equal(tasks.length,1);
+  const row=await db.prepare("SELECT code,count,status FROM mel_error_ledger WHERE source='max2/local'").first();
+  assert.equal(row.code,code);
+  assert.equal(row.count,1);
+  assert.equal(row.status,'QUEUED');
+  assert.ok(expertQuestion(code));
+  const req=tasks[0];
+  assert.ok(req.inspectionPaths.includes(source));
+  assert.ok(req.inspectionPaths.includes(regression));
+  assert.doesNotMatch(JSON.stringify(req),/PRIVATE|private-mission/);
+  const job={id:await deriveDevelopmentJobId(req),requested_by:req.requestedBy,goal:req.goal,
+   optional_context:{inspection_paths:req.inspectionPaths,roadmap_id:null,source:req.source,priority:req.priority,request_key:req.requestKey.replace(/[^a-zA-Z0-9._:-]+/g,'-'),
+    candidate_branch_only:true,zero_added_cost:true,rule:'AI_COUNCIL_BEFORE_CODE'}};
+  const contract=await verifiedIncidentContract(db,job,{requirePriority:true});
+  assert.deepEqual(contract?.test_paths,[regression]);
+  const {selectLocalCodeFocus}=await import('../src/evolution/max2-roadmap-focus.js');
+  const files=await Promise.all(req.inspectionPaths.map(async path=>({path,content:await readFile(new URL('../'+path,import.meta.url),'utf8')})));
+  const focus=await selectLocalCodeFocus({job,candidateSha:'b'.repeat(40),files});
+  assert.ok(focus?.ranges.some(r=>r.path===regression),code);
+  assert.ok(focus?.ranges.some(r=>r.path===source||r.path==='src/evolution/max2-local-teacher-review.js'),code);
+  // Both snippets must reach this exact guard and its regression, not a
+  // similarly named function from the other local planning stages.
+  for(const r of focus.ranges){
+   const lines=files.find(f=>f.path===r.path).content.split('\n');
+   assert.ok(lines.slice(r.startLine-1,r.endLine).join('\n').includes(code),code);
+  }
+ }
+});
+
+test('CORE never combines waits from different jobs, statuses, conflicting evidence, owner pauses or busy leases',async t=>{
+ const {recordAutonomyProgressWatchdog:observe}=await import('../src/evolution/autonomy-progress-watchdog.js');
+ const db=sqliteD1({maintenanceFence:true});
+ t.after(()=>db.close());
+ const code='MAX2_CONTENTION_RETRY_EXHAUSTED';
+ const tick=(id,status,ts,override={})=>observe(db,{max2:{kind:'WAIT',code},
+   progress:{job_id:id,job_status:status,work_remaining:true,waiting_external:true,block_reason:code},
+   ...override},{maxAutonomy:true,now:T+ts});
+ for(let i=0;i<50;i++)await tick('a','WAITING_TEACHER',i);
+ await tick('b','WAITING_TEACHER',60_000);
+ await tick('b','TEACHER_APPROVED',120_000);
+ await tick('b','TEACHER_APPROVED',180_000,{status:'SKIPPED_LEASE_BUSY'});
+ await tick('b','TEACHER_APPROVED',240_000);
+ await observe(db,{}, {maxAutonomy:false,now:T+300_000});
+ await tick('b','TEACHER_APPROVED',360_000);
+ await tick('b','TEACHER_APPROVED',420_000,{max2:{kind:'WAIT',code:'MAX2_LOCAL_TERMINAL_FAILURE'}});
+ await tick('b','TEACHER_APPROVED',480_000);
+ await tick('b','TEACHER_APPROVED',540_000);
+ const lookup=()=>db.prepare("SELECT count FROM mel_error_ledger WHERE source='max2/local'").first();
+ assert.equal(await lookup(),null);
+ const cycle=await tick('b','TEACHER_APPROVED',600_000);
+ assert.equal(cycle.incident.observations,3);
+ assert.equal((await lookup()).count,1);
+});

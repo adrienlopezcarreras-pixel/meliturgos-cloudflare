@@ -162,6 +162,12 @@ rule('REQUIRE_EVIDENCE', true, 'La preuve audio est incomplète. Il faut associe
 // Neither is a reason to write source code or replay a local command.
 export function max2RepairDetail(code) {
   switch (code) {
+    case 'MAX2_CONTENTION_RETRY_EXHAUSTED':
+      return 'Reproduire les réservations concurrentes, vérifier le rapprochement des réservations expirées et tester la reprise sans double envoi. Ne jamais effacer un reçu pour libérer le poste.';
+    case 'MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED':
+      return 'Comparer les preuves de fin de commande et la portée du plan. Tester en isolation les reçus absents, contradictoires et arrivés en retard, sans rejouer la commande.';
+    case 'MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE':
+      return 'Comparer le format de plan et les capacités déclarées du poste. Tester la réinspection sur un transport compatible sans transférer un ancien accord.';
     case 'MAX2_PROOF_TEMPLATE_COPIED':return 'Reproduire la copie des champs du modèle de recette. Exiger une fonction et un test complets. Vérifier le refus des champs factices.';
     case 'MAX2_PROOF_EDITS_INVALID':return 'Vérifier le JSON, la fonction de vérification et le nouveau test de la recette. Reproduire le rejet sans rejouer la commande.';
     case 'MAX2_PROOF_SCOPE_INVALID':return 'Comparer la recette au contrat du point parent. Vérifier les fichiers, les emplacements et le refus des ajouts hors périmètre.';
@@ -190,6 +196,8 @@ export function max2RepairDetail(code) {
 // A question is a local draft, never a grant to call an external model.
 // Only fixed, reviewable diagnostics may cross into this draft.
 const expertQuestions = new Map([
+  ['MAX2_CONTENTION_RETRY_EXHAUSTED','Comment départager deux réservations concurrentes et récupérer un créneau expiré sans envoyer deux commandes ?'],
+  ['MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED','Comment rattacher un reçu tardif au plan exact en conservant les commandes dont le résultat est inconnu ?'],
   ['MAX2_PROOF_TEMPLATE_COPIED','Comment produire une fonction et un test complets sans recopier la consigne du codeur ?'],
   ['MAX2_PROOF_EDITS_INVALID','Comment isoler le défaut de la fonction ou du test proposé sans modifier le reçu ?'],
   ['MAX2_PROOF_SCOPE_INVALID','Comment vérifier le périmètre de la recette et son contrat parent avant de générer le code ?'],
@@ -417,7 +425,7 @@ export function coreMessages({control,access,council,watchdog,active,jobs=[],sup
     const persistent=ongoing&&incident.observations>=3&&incident.reason==='MAX2_LOCAL_CLAIM_OVERDUE';
     const key=[decision.decision,control.owner_control_version||0,ongoing?incident.since:active.updated_at].join('-');
     const message=persistent?'Le contrôle du reçu reste sans résultat après plusieurs cycles. Pour isoler cette inférence, il me faut une preuve d’arrêt du modèle sur le poste concerné. La commande initiale reste protégée contre un renvoi.':decision.message;
-    messages.push({key:key+(persistent?'-persistent':''),at,title:title(roadmapLabel(active)),
+    messages.push({key:key+(persistent?'-persistent':recorded?'-investigation':''),at,title:title(roadmapLabel(active)),
       ...(draft?{expert_question:draft}:{}),
       text:message+(recorded?' J’ai inscrit une investigation séparée au registre des corrections. La mise en file et le résultat restent à vérifier.':'')});
   }else{
