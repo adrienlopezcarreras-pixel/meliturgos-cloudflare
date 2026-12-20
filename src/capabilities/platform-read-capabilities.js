@@ -71,7 +71,7 @@ async function requestJson(fetchImpl, url, { token = '', code = 'PLATFORM_READ_F
     response = await fetchImpl(url, {
       method: 'GET',
       headers,
-      redirect: 'error',
+      redirect: 'manual',
       ...(timeout.signal ? { signal:timeout.signal } : {}),
     });
   } catch (error) {
@@ -81,6 +81,9 @@ async function requestJson(fetchImpl, url, { token = '', code = 'PLATFORM_READ_F
     timeout.cleanup();
   }
 
+  // Ignore both the body and Location. A redirect cannot establish identity.
+  if (response?.redirected || (response?.status >= 300 && response.status < 400))
+    throw capabilityError(code + '_REDIRECT_REJECTED', 502);
   let parsed = null;
   try {
     parsed = await response.clone().json();

@@ -132,6 +132,15 @@ export function createGitHubCodeReader({ repository, branch = DEFAULT_BRANCH, to
   const contentRef = pinned || ref;
   const api = path => `https://api.github.com/repos/${repo}/${path}`;
 
+  // workerd rejects redirect error mode before sending the request. Do not
+  // follow a redirect with repository credentials or accept its body as proof.
+  async function fetchSource(url, init) {
+    const response = await fetchImpl(url, {...init, redirect:'manual'});
+    if (response?.redirected || (response?.status >= 300 && response.status < 400))
+      throw Object.assign(Error('CODE_REDIRECT_REJECTED'), {code:'CODE_REDIRECT_REJECTED'});
+    return response;
+  }
+
   function selectedRead(path, content, sha, range) {
     if (!range) return {path, content:ensureTextSize(content), sha, branch:ref, repository:repo};
     const source = ensureTextSize(content, MAX_RANGE_SOURCE_BYTES);
@@ -142,7 +151,7 @@ export function createGitHubCodeReader({ repository, branch = DEFAULT_BRANCH, to
     return {path, content:selected, sha, branch:ref, repository:repo, start_line:range.start, end_line:end, total_lines:lines.length, partial:range.start > 1 || end < lines.length, source_ref:contentRef};
   }
   async function readRaw(path, range) {
-    const response = await fetchImpl(rawUrl(repo, contentRef, path), { headers: { 'user-agent': 'meliturgos-code-reader' } });
+    const response = await fetchSource(rawUrl(repo, contentRef, path), { headers: { 'user-agent': 'meliturgos-code-reader' } });
     if (!response.ok || response.status===206) throw githubError(response, 'CODE_READ_FAILED');
     const content = await boundedText(response, range ? MAX_RANGE_SOURCE_BYTES : MAX_FILE_BYTES);
     return selectedRead(path, content, response.headers?.get?.('etag') || '', range);
@@ -153,8 +162,9 @@ export function createGitHubCodeReader({ repository, branch = DEFAULT_BRANCH, to
     const limit = range ? MAX_RANGE_SOURCE_BYTES : MAX_FILE_BYTES;
     let response;
     try {
-      response = await fetchImpl(`${api(`contents/${path.split('/').map(encodeURIComponent).join('/')}`)}?ref=${encodeURIComponent(contentRef)}`, { headers: headers(token) });
-    } catch {
+      response = await fetchSource(`${api(`contents/${path.split('/').map(encodeURIComponent).join('/')}`)}?ref=${encodeURIComponent(contentRef)}`, { headers: headers(token) });
+    } catch (error) {
+      if (error?.code === 'CODE_REDIRECT_REJECTED') throw error;
       return readRaw(path, range);
     }
     if (!response.ok) {
@@ -171,7 +181,7 @@ export function createGitHubCodeReader({ repository, branch = DEFAULT_BRANCH, to
 
   async function tree() {
     try {
-      const response = await fetchImpl(`${api(`git/trees/${encodeURIComponent(contentRef)}`)}?recursive=1`, { headers: headers(token) });
+      const response = await fetchSource(`${api(`git/trees/${encodeURIComponent(contentRef)}`)}?recursive=1`, { headers: headers(token) });
       if (response.ok) {
         const body = await response.json();
         const supported = (Array.isArray(body.tree) ? body.tree : [])
@@ -231,7 +241,7 @@ export function createGitHubCodeReader({ repository, branch = DEFAULT_BRANCH, to
   async function approvedImportIndex() {
     if (!pinned) throw Object.assign(Error('CODE_APPROVED_SNAPSHOT_PIN_REQUIRED'),{code:'CODE_APPROVED_SNAPSHOT_PIN_REQUIRED'});
     const get=async (path,limit)=>{
-      const response=await fetchImpl(api(path),{headers:headers(token),redirect:'error'});
+      const response=await fetchSource(api(path),{headers:headers(token)});
       if(response.status!==200)throw githubError(response,'CODE_APPROVED_PATH_UNAVAILABLE');
       return JSON.parse(await boundedText(response,limit));
     };
@@ -254,7 +264,7 @@ export function createGitHubCodeReader({ repository, branch = DEFAULT_BRANCH, to
 
   async function approvedSnapshot() {
     if (!pinned) throw Object.assign(new Error('CODE_APPROVED_SNAPSHOT_PIN_REQUIRED'), {code:'CODE_APPROVED_SNAPSHOT_PIN_REQUIRED'});
-    const response = await fetchImpl(api('commits/' + encodeURIComponent(pinned)), {headers:headers(token)});
+    const response = await fetchSource(api('commits/' + encodeURIComponent(pinned)), {headers:headers(token)});
     if (!response.ok) throw githubError(response, 'CODE_APPROVED_SNAPSHOT_UNAVAILABLE');
     const body = await response.json();
     if (String(body?.sha || '').toLowerCase() !== pinned) throw Object.assign(new Error('CODE_APPROVED_SNAPSHOT_MISMATCH'), {code:'CODE_APPROVED_SNAPSHOT_MISMATCH'});
@@ -263,7 +273,7 @@ export function createGitHubCodeReader({ repository, branch = DEFAULT_BRANCH, to
 
   async function head() {
     const request = async path => {
-      try { return await fetchImpl(api(path), { headers: headers(token) }); }
+      try { return await fetchSource(api(path), { headers: headers(token) }); }
       catch { return null; }
     };
     const checked = (sha, source) => {
@@ -314,7 +324,7 @@ export function createGitHubCodeReader({ repository, branch = DEFAULT_BRANCH, to
     if (!/^[0-9a-f]{40}$/i.test(ref)) {
       let advertised;
       try {
-        const adv = await fetchImpl(`https://github.com/${repo}.git/info/refs?service=git-upload-pack`, { headers: { 'user-agent': 'git/2.45 meliturgos-code-reader' } });
+        const adv = await fetchSource(`https://github.com/${repo}.git/info/refs?service=git-upload-pack`, { headers: { 'user-agent': 'git/2.45 meliturgos-code-reader' } });
         if (adv?.ok) {
           const body = await adv.text();
           const escaped = ref.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -355,19 +365,19 @@ export function createGitHubCodeReader({ repository, branch = DEFAULT_BRANCH, to
 
   async function probeHealth() {
     try {
-      const response = await fetchImpl(api('git/ref/heads/' + ref.split('/').map(encodeURIComponent).join('/')), { headers: headers(token) });
+      const response = await fetchSource(api('git/ref/heads/' + ref.split('/').map(encodeURIComponent).join('/')), { headers: headers(token) });
       if (response.ok) return 'ONLINE';
       if (response.status === 401) return 'OFFLINE';
       // Any non-auth REST failure can still leave raw.githubusercontent.com
       // usable. Probe the same bounded public file used by the historical
       // compatibility path before reporting degraded health.
       try {
-        const probe = await fetchImpl(rawUrl(repo, ref, 'package.json'), { headers: { 'user-agent': 'meliturgos-code-reader' } });
+        const probe = await fetchSource(rawUrl(repo, ref, 'package.json'), { headers: { 'user-agent': 'meliturgos-code-reader' } });
         return probe.ok ? 'ONLINE' : 'DEGRADED';
       } catch { return 'DEGRADED'; }
     } catch {
       try {
-        const probe = await fetchImpl(rawUrl(repo, ref, 'package.json'), { headers: { 'user-agent': 'meliturgos-code-reader' } });
+        const probe = await fetchSource(rawUrl(repo, ref, 'package.json'), { headers: { 'user-agent': 'meliturgos-code-reader' } });
         return probe.ok ? 'ONLINE' : 'DEGRADED';
       } catch { return 'DEGRADED'; }
     }

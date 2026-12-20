@@ -8,8 +8,8 @@ const interval=600000;
 
 async function github(path,signal,read){
  const response=await read('https://api.github.com/repos/'+repository+'/'+path,
-  {signal,redirect:'error',headers:{accept:'application/vnd.github+json','user-agent':'mel-core-observer'}});
- if(!response.ok||!response.body)throw Error('SOURCE_UNAVAILABLE');
+  {signal,redirect:'manual',headers:{accept:'application/vnd.github+json','user-agent':'mel-core-observer'}});
+ if(response.redirected||response.status!==200||!response.ok||!response.body)throw Error('SOURCE_UNAVAILABLE');
  const reader=response.body.getReader(),decoder=new TextDecoder();
  let bytes=0,text='';
  try{
