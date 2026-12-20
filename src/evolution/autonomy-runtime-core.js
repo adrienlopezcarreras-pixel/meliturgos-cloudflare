@@ -1,3 +1,4 @@
+import {isolateDrainedInference} from './max2-inference-drain.js';
 import {collectIncidentLearningQuestions} from './max2-incident-learning.js';
 import { runMax2RuntimeHandoff, max2OnlyRuntime, max2OnlyDisabledReason } from './max2-runtime-handoff.js';
 import {isMax2ReceiptMission} from './max2-owner-cutover.js';
@@ -991,6 +992,15 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
     max2:{kind:'WAIT',code:disabled,releaseAuthorized:false,cloudFallbackAllowed:false}};
   // Reconciliation may retain old proofs, but cannot start a legacy benchmark.
   if(only){benchmarkEvaluator=null;benchmarkModelId='';}
+  // Isolation is bookkeeping only. End this tick and re-evaluate all grants
+  // and the canonical job on the next one before doing any work.
+  if(only&&maxAutonomy&&!repairOnly&&!onlyJobId&&runtimeLeaseOwner&&
+     await isolateDrainedInference({env,leaseOwner:runtimeLeaseOwner,signal:runtimeSignal})){
+    const code='MAX2_LOCAL_INFERENCE_ISOLATED';
+    return {ok:true,status:code,advanced:false,
+      progress:{advanced:false,events:[],work_remaining:true,waiting_external:true,block_reason:code},
+      max2:{kind:'WAIT',code,replayAllowed:false,releaseAuthorized:false,cloudFallbackAllowed:false}};
+  }
   const jobRepository = repository || new D1DevJobRepository(env.DB);
   const activityEpoch = epochMs ?? await readActivityListEpoch(env?.DB, { strict: true });
   const currentRepository = currentAutonomyRepository(jobRepository, activityEpoch, { singleFlight: true });

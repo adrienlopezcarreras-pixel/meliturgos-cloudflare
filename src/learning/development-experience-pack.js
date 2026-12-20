@@ -4086,4 +4086,19 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     "quality": 1,
     "created_at": 1797507192790
   }),
+  Object.freeze({
+    id: 'codex-max2-isolation-inference-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Distinguer la fin d’une exécution locale de la réception de son résultat.',
+    input: 'Une inférence expirée conserve un reçu RUNNING et le poste annonce une file libre.',
+    before: 'Déduire de la seule disponibilité du poste que la commande est terminée ou bloquer indéfiniment les autres missions.',
+    after: 'Vérifier séparément l’arrêt local et le résultat. Exiger une preuve liée à la commande avant d’isoler le reçu sous bail. Conserver le résultat inconnu et interdire le rejeu de la même demande. Recontrôler chaque autorisation avant une mission distincte.',
+    rationale: 'Un compteur peut être constant. Un second travail réussi ne dit rien du résultat du premier.',
+    tests: ['tests/gen2/max2-inference-drain.test.mjs'],
+    tags: ['max2','local-only','inference','recovery'],
+    validated: true,
+    quality: 1,
+    created_at: 1797756010544
+  }),
 ]);

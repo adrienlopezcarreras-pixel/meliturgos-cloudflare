@@ -891,7 +891,7 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
   const initialReadiness=await readyState(initial.j);
   if(!initialReadiness.ok)return wait(initialReadiness.code||'MAX2_LOCAL_TEACHER_COMPUTE_WAIT');
   const store=createPeriodicCompanionReceiptStore(db,'ai');
-  const heldSlot=await store.checkMax2Slot();
+  const heldSlot=await store.checkMax2Slot(messages);
   if(heldSlot)return wait(heldSlot);
   const execute=store.createExecutor({DB:db},{
     sourceSha:identity.workerSha,deviceId:spec.deviceId,timeoutMs:MAX2_LOCAL_INFERENCE_TIMEOUT_MS,

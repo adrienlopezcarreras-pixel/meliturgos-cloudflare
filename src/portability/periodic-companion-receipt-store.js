@@ -1,3 +1,4 @@
+import {aiIsolationKey} from './ai-isolation-key.js';
 import { createCompanionSovereigntyExecutor, inspectCompanionSovereigntyReceipt } from './companion-sovereignty-executor.js';
 import { isLocalSovereigntyAction } from './local-sovereignty-actions.js';
 import { dispatchReservedCommand, settleExpiredReservation, planSha256 } from './atomic-dispatch.mjs';
@@ -78,7 +79,7 @@ export function createPeriodicCompanionReceiptStore(db,authority){
     validate(state,cfg);
     return {state,raw:row.state_json};
   }
-  async function prepare(receipt,sourceSha,acquisition=null){
+  async function prepare(receipt,sourceSha,acquisition=null,blockedKey=null){
     const state={schema:config.schema,status:'PREPARED',dispatch_phase:'RESERVED',
       source_sha:validSha(sourceSha)?sourceSha:null,receipt,
       ...(acquisition?{acquisition}: {})};
@@ -92,10 +93,10 @@ export function createPeriodicCompanionReceiptStore(db,authority){
     // The peer snapshot must still be identical at the actual SQL write.
     // Two authorities observing idle slots cannot both acquire them.
     const result=await db.prepare(`INSERT INTO mel_sovereignty_runtime_state(id,state_json,updated_at)
-      SELECT ?,?,? WHERE ${peerFence}
+      SELECT ?,?,? WHERE ${peerFence}${blockedKey?' AND NOT EXISTS (SELECT 1 FROM mel_sovereignty_runtime_state WHERE id=?)':''}
       ON CONFLICT(id) DO UPDATE SET state_json=excluded.state_json,updated_at=excluded.updated_at
       WHERE mel_sovereignty_runtime_state.state_json=?`)
-      .bind(config.id,JSON.stringify(state),Date.now(),...peerBindings,previous?.raw??null).run();
+      .bind(config.id,JSON.stringify(state),Date.now(),...peerBindings,...(blockedKey?[blockedKey]:[]),previous?.raw??null).run();
     return result?.success!==false&&result?.meta?.changes===1;
   }
   // The actual queue write is fenced by the identical reservation snapshot
@@ -240,6 +241,7 @@ export function createPeriodicCompanionReceiptStore(db,authority){
       const transport=createCompanionSovereigntyExecutor(env,{
         deviceId,timeoutMs,
         persistReceipt:async (receipt,signal)=>{
+          const blockedKey=receipt.action==='sovereignty.ai.invoke'?await aiIsolationKey(input.payload?.messages):null;
           let accepted=false;
           if(retryPreAdmissionContention){
             // A failed prepare is a proven pre-admission contention: the
@@ -253,7 +255,7 @@ export function createPeriodicCompanionReceiptStore(db,authority){
               attemptIds.push(attemptId);
               accepted=await prepare(receipt,sourceSha,{
                 attempt_id:attemptId,attempt_number:attempt,logical_operation_id:receipt.command_id,
-              });
+              },blockedKey);
               if(accepted)break;
               // Reconcile immediately after contention, before sleeping, so an
               // expired reservation is not left blocking the next scheduler tick.
@@ -270,12 +272,12 @@ export function createPeriodicCompanionReceiptStore(db,authority){
               acquisition_attempt_ids:attemptIds,
             });
           }else{
-            accepted=await prepare(receipt,sourceSha);
+            accepted=await prepare(receipt,sourceSha,null,blockedKey);
             if(!accepted){
               // Legacy authorities retain their existing one-shot recovery
               // behavior. MAX2 opts into the bounded five-attempt policy.
               await recoverAllOutstanding();
-              accepted=await prepare(receipt,sourceSha);
+              accepted=await prepare(receipt,sourceSha,null,blockedKey);
             }
             if(!accepted)throw Object.assign(new Error('Companion receipt slot remains occupied'),{
               code:'COMPANION_RECEIPT_SLOT_BUSY',
@@ -306,9 +308,12 @@ export function createPeriodicCompanionReceiptStore(db,authority){
   }
   // Check before allocating an operation. Expiry never cancels a claim.
   // A later heartbeat can settle a terminal result and use normal admission.
-  async function checkMax2Slot(){
+  async function checkMax2Slot(messages){
     const snapshot=await recoverAllOutstanding();
     const rows=snapshot?.recoveries??[snapshot];
+    const key=await aiIsolationKey(messages);
+    if(key&&await db.prepare('SELECT state_json FROM mel_sovereignty_runtime_state WHERE id=?').bind(key).first())
+      return 'MAX2_LOCAL_INFERENCE_REPLAY_BLOCKED';
     return rows.some(row=>row?.expiredClaim===true)?'MAX2_LOCAL_CLAIM_OVERDUE':null;
   }
   return Object.freeze({checkMax2Slot,recoverOutstanding,recoverAllOutstanding,createExecutor,observeTerminalAi});
