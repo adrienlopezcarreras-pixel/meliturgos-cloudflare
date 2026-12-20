@@ -15,6 +15,7 @@ const diagnostics=new Map([
  ['MAX2_INCIDENT_PLAN_LENGTH','Un champ du plan dépasse 48 caractères. Je garde la réponse et demande des expressions courtes pour la prochaine revue.'],
  ['MAX2_INCIDENT_PLAN_EMPTY','Une réponse laisse un champ obligatoire vide. Je garde le reçu. La prochaine revue doit préciser les six éléments de la correction.'],
  ['MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY','Les plans contiennent un champ trop long et un champ vide. Je conserve les deux reçus. La prochaine revue demandera six expressions de deux mots.'],
+ ['MAX2_INCIDENT_PLAN_TEMPLATE',max2Decision('MAX2_INCIDENT_PLAN_TEMPLATE').message],
  ['MAX2_INCIDENT_PLAN_CONTENT',max2Decision('MAX2_INCIDENT_PLAN_CONTENT').message],
  ['MAX2_INCIDENT_PLAN_CONTEXT',max2Decision('MAX2_INCIDENT_PLAN_CONTEXT').message],
  ['MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE','Le PC ne déclare pas le format de plan demandé. Teacher doit valider une nouvelle demande compatible.'],

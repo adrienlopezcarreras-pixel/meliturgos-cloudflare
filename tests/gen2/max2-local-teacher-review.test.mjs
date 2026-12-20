@@ -235,7 +235,7 @@ async function fixture(fn,{badPlan=null,planningFixture=false,stop=false,head=ca
     // The incident journey stops at the durable code request. Simulate
     // two local planners only after their native SQL claims can succeed.
     if(planningFixture&&badPlan!=='ASK'&&[2,3,6,7,9,10].includes(dispatches)){
-     const repeated=['REVISE','ALTER','ORDER'].includes(badPlan);
+     const repeated=['REVISE','ALTER','ORDER','TEMPLATE'].includes(badPlan);
      assert.ok(dispatches<=3||badPlan==='MIGRATE'||repeated);
      const payload=plan.steps[0].payload;
      const approved=await canonical.get(receiptJobId);
@@ -250,6 +250,11 @@ async function fixture(fn,{badPlan=null,planningFixture=false,stop=false,head=ca
      assert.equal(payload.schema_mode,textPlan?undefined:'implement-v1');
      assert.match(payload.messages[0].content,/DECISION=IMPLEMENT/);
      if(textPlan){
+      if(badPlan==='TEMPLATE'&&dispatches>=9){
+       assert.doesNotMatch(payload.messages[1].content,/<specific risk>|<fix cause>|<input expected>/);
+       assert.match(payload.messages[0].content,/without a template/i);
+       assert.ok(payload.messages[1].content.includes(ranges[0].path));
+      }else{
       const template=JSON.parse(payload.messages[1].content.split('\n').at(-1));
       assert.equal(template.FICHIERS,ranges[0].path);
       assert.equal(template.DECISION,'IMPLEMENT');
@@ -259,13 +264,15 @@ async function fixture(fn,{badPlan=null,planningFixture=false,stop=false,head=ca
        assert.match(payload.messages[0].content,/TWO words/);
        assert.equal(Object.values(template).filter(v=>!v).length,1);
       }
+      }
      }else assert.ok(payload.messages[1].content.includes('FICHIERS: '+ranges[0].path));
      const text=JSON.stringify({DECISION:'IMPLEMENT',FICHIERS:badPlan==='PATH'||(repeated||['MIGRATE','TAMPER'].includes(badPlan))&&dispatches<=3||badPlan==='FIRST'&&dispatches===2?ranges[1].path:ranges[0].path,CHANGEMENTS:'Detect stale receipts',
       REUTILISATION:'Reuse admission checks',TESTS:'Verify stale receipts',RISQUES:'Stale plan',
       ROLLBACK:'Revert change',CRITERES_DE_FIN:'Regression passes',LIVE_CHECKS:'',
       ...(repeated&&dispatches===6?{CHANGEMENTS:'a'.repeat(49)}:{}),
       ...(repeated&&dispatches===7?{TESTS:' '}:{}),
-      ...(repeated&&dispatches===9?{RISQUES:'<specific risk>'}:{})});
+      ...(repeated&&dispatches===9?{RISQUES:'<specific risk>'}:{}),
+      ...(badPlan==='TEMPLATE'&&[6,7].includes(dispatches)?{CHANGEMENTS:'<fix cause>',TESTS:'<input expected>'}:{})});
      const result={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',
       ollama_cloud_disabled:true,model:payload.model,model_digest:payload.model_digest,text}]};
      await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',result_json=?,claimed_at=created_at,finished_at=? WHERE id=?")
@@ -1254,6 +1261,7 @@ for(const [rotate,code,badPlan] of [
  [false,'MAX2_LOCAL_TERMINAL_FAILURE','TEXT'],[false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','TEXT'],
  [false,'MAX2_LOCAL_TERMINAL_FAILURE','MIGRATE'],[false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','TAMPER'],
  [false,'MAX2_LOCAL_TERMINAL_FAILURE','ASK'],[false,'MAX2_LOCAL_TERMINAL_FAILURE','REVISE'],[false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','REVISE'],
+ [false,'MAX2_LOCAL_TERMINAL_FAILURE','TEMPLATE'],
  [false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','ORDER'],[false,'MAX2_LOCAL_TERMINAL_FAILURE','ALTER']])
 test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its slot through a release ':'and prepares local code ')+code+(badPlan?' '+badPlan:''),()=>fixture(async f=>{
  const {admitCoreRepair,verifiedCoreRepair}=await import('../../src/evolution/core-repair.js');
@@ -1393,7 +1401,7 @@ test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its 
  assert.ok(updated.result_json.work_dag.nodes.every(n=>n.payload.modelDigest&&n.payload.deviceId));
  assert.equal(f.dispatches(),1);
  assert.equal((await tick()).max2.kind,'MAX2_DAG_STEP_PERSISTED');
- if(['MIGRATE','TAMPER','REVISE','ALTER','ORDER'].includes(badPlan)){
+ if(['MIGRATE','TAMPER','REVISE','ALTER','ORDER','TEMPLATE'].includes(badPlan)){
   const read=()=>f.canonical.get(link.job_id);
   const cycle=()=>runAutonomyRuntimeTick(env,{repository:f.canonical,epochMs:0,runtimeLeaseOwner:f.lease,fetchImpl,
    roadmap:[{id:'GEN2-17',status:'PLANNED',title:'Another',priority:'P0'}]});
@@ -1455,13 +1463,13 @@ test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its 
   if(badPlan!=='MIGRATE'){
    for(let n=0;n<2;n++){
     const refusal=await cycle();
-    assert.equal(refusal.max2?.code,'MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY',JSON.stringify(refusal.max2));
+    assert.equal(refusal.max2?.code,badPlan==='TEMPLATE'?'MAX2_INCIDENT_PLAN_TEMPLATE':'MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY',JSON.stringify(refusal.max2));
     assert.equal(f.dispatches(),7);
    }
    const original=await read();
    assert.equal(original.result_json.implementation_proposal??null,null);
    const currentVersion=await rotateGrant(9);
-   if(badPlan!=='REVISE'){
+   if(!['REVISE','TEMPLATE'].includes(badPlan)){
     if(badPlan==='ALTER'){
      await db.prepare("UPDATE computer_commands SET result_json='{}' WHERE id=?").bind(pair[1].commandId).run();
     }else{
@@ -1482,8 +1490,13 @@ test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its 
    assert.deepEqual(next.max2_local_teacher_receipts,original.result_json.max2_local_teacher_receipts);
    await expect('TEACHER_REQUEST_QUEUED');
    assert.equal((await read()).result_json.teacher_bridge.request.spec.local_incident_format,'compact-v2');
+   if(badPlan==='TEMPLATE'){
+    assert.deepEqual((await read()).result_json.teacher_bridge.request.spec.local_incident_questions,['TEMPLATE']);
+    assert.match(buildLocalTeacherMessages(await read())[0].content,/without copying/i);
+   }else{
    assert.deepEqual((await read()).result_json.teacher_bridge.request.spec.local_incident_questions,['LENGTH','EMPTY']);
    assert.match(buildLocalTeacherMessages(await read())[0].content,/48-character field limit/);
+   }
    await expect('LOCAL_TEACHER_REVIEW_RECORDED');
    await expect('MAX2_DAG_PREPARED');
    await expect('MAX2_DAG_STEP_PERSISTED');
@@ -1492,7 +1505,7 @@ test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its 
   await expect('MAX2_IMPLEMENTATION_PREPARED');
   assert.equal(f.dispatches(),badPlan==='MIGRATE'?7:10);
   const ready=(await read()).result_json;
-  if(badPlan==='REVISE')assert.equal(ready.implementation_proposal.selected.model,ready.work_dag.nodes[1].payload.model);
+  if(['REVISE','TEMPLATE'].includes(badPlan))assert.equal(ready.implementation_proposal.selected.model,ready.work_dag.nodes[1].payload.model);
   assert.deepEqual(ready.max2_local_planning_archive.slice(0,2),history);
   return;
  }

@@ -2,10 +2,11 @@
 // new operation or transfer a previous approval. No raw model output is copied
 // into an instruction, Teacher request or user-visible question.
 import {codeContractForRoadmapJob} from '../roadmap/roadmap-code-contracts.js';
-import {decodeMax2LocalPlanJson,incidentPlanIssue,isMax2ProofPlan} from './max2-local-plan-json.js';
+import {compactIncidentIssue,decodeMax2LocalPlanJson,incidentPlanIssue,isMax2ProofPlan} from './max2-local-plan-json.js';
 import {planSha256} from '../portability/atomic-dispatch.mjs';
 
 const questions=Object.freeze({
+ TEMPLATE:'Which concrete fix and new test express the observed fault without copying any prompt hints?',
  FORMAT:'How should the plan encode all required fields as valid JSON?',
  PATH:'Which inspected source path must be copied exactly?',
  DECISION:'Why is implementation required, without invented live checks?',
@@ -18,9 +19,10 @@ const keyFor=Object.freeze({
  MAX2_INCIDENT_PLAN_FORMAT:'FORMAT',MAX2_INCIDENT_PLAN_PATH:'PATH',
  MAX2_INCIDENT_PLAN_DECISION:'DECISION',MAX2_INCIDENT_PLAN_CONTENT:'CONTENT'
 });
-export function incidentLearningQuestionIds(raw,sourcePath){
+export function incidentLearningQuestionIds(raw,sourcePath,format){
+
  const files=[{path:sourcePath}];
- try{decodeMax2LocalPlanJson(raw,7,files);return ['CONTEXT'];}
+ try{decodeMax2LocalPlanJson(raw,7,files);return [compactIncidentIssue(raw,format)||'CONTEXT'];}
  catch{
   const reason=keyFor[incidentPlanIssue(typeof raw==='string'?raw:'',files)]||'CONTENT';
   if(reason==='CONTENT'){
@@ -106,20 +108,37 @@ export async function collectIncidentLearningQuestions(db,job){
  if(!Array.isArray(archives))return null;
  const pair=archives.findLast(a=>a?.schema==='mel.max2.completed-planning-archive/v1');
  if(!pair||pair.jobId!==job.id||pair.localJournal?.length!==2||pair.proofs?.length!==2)return null;
- const teacherId=pair.workDag?.max2_authority?.teacherRequestId;
- const reviews=result.teacher_bridge_history?.filter(h=>h?.request?.request_id===teacherId&&h.status==='STALE')??[];
- const path=reviews.length===1?reviews[0].request.spec?.local_focus?.ranges?.[0]?.path:null;
- if(typeof path!=='string'||!path)return null;
+ const dag=pair.workDag,auth=dag?.max2_authority,teacherId=auth?.teacherRequestId;
+ if(!teacherId||auth.jobId!==job.id||auth.executionPolicy!=='LOCAL_ONLY'||
+    dag.job_id!==job.id||dag.status!=='COMPLETED'||!Array.isArray(dag.nodes)||dag.nodes.length!==2||
+    !/^[a-f0-9]{40}$/.test(dag.candidate_sha)||auth.candidateSha!==dag.candidate_sha||
+    !Array.isArray(result.teacher_bridge_history)||!Array.isArray(pair.localJournal)||!Array.isArray(pair.proofs))return null;
+ const reviews=result.teacher_bridge_history.filter(h=>h?.request?.request_id===teacherId);
+ const old=reviews.length===1?reviews[0]:null,r=old?.request;
+ const path=r?.spec?.local_focus?.ranges?.[0]?.path;
+ if(old?.status!=='STALE'||old.stale_reason!=='PLANNING_PAIR_WORKER_AND_OWNER_ROTATED'||
+    r.target_sha!==dag.candidate_sha||r.spec?.local_planning_prompt_version!==6||
+    typeof path!=='string'||!path)return null;
  try{
-  const ids=[];
+  const ids=[],commands=new Set(),sessions=new Set();
   for(const [i,receipt] of pair.localJournal.entries()){
+   const node=dag.nodes[i],proof=pair.proofs[i];
+   if(receipt?.schema!=='mel.max2.local-receipt/v1'||!receipt.commandId||!receipt.deviceId||!receipt.sessionId||
+      commands.has(receipt.commandId)||sessions.has(receipt.sessionId)||receipt.nodeId!=='max2-plan-'+(i+1)||receipt.nodeId!==node?.id||
+      node.status!=='COMPLETED'||node.payload?.deviceId!==receipt.deviceId||proof?.status!=='SUCCEEDED'||
+      proof.errorCode!==null||!proof.resultDigest||proof.resultDigest!==node.result?.resultDigest)return null;
+   commands.add(receipt.commandId);sessions.add(receipt.sessionId);
    const row=await db.prepare('SELECT status,session_id,result_json FROM computer_commands WHERE id=? AND device_id=? LIMIT 1')
     .bind(receipt.commandId,receipt.deviceId).first();
    if(row?.status!=='SUCCEEDED'||row.session_id!==receipt.sessionId||typeof row.result_json!=='string'||
       await planSha256(row.result_json)!==pair.proofs[i]?.resultDigest)return null;
-   const raw=JSON.parse(row.result_json)?.outputs?.[0]?.text;
-   if(typeof raw!=='string')return null;
-   ids.push(...incidentLearningQuestionIds(raw,path));
+   const outputs=JSON.parse(row.result_json)?.outputs;
+   if(!Array.isArray(outputs)||outputs.length!==1||typeof outputs[0]?.text!=='string')return null;
+   const [issue]=incidentLearningQuestionIds(outputs[0].text,path,r.spec.local_incident_format);
+   // A valid alternative is not proof of a context overflow. Do not
+   // turn a successful plan into a negative lesson on the next release.
+   if(issue==='CONTEXT')return null;
+   ids.push(issue);
   }
   return [...new Set(ids)];
  }catch{return null;}

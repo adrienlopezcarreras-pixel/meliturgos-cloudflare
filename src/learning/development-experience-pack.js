@@ -1,4 +1,19 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
+  Object.freeze({
+    id: 'codex-max2-gabarit-recopie-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Apprendre pourquoi une proposition locale reproduit un exemple au lieu de remplir le plan.',
+    input: 'Les commandes ont abouti et le JSON est valide, mais le plan contient encore les indications du gabarit.',
+    before: 'Interpréter tout plan structuré rejeté comme un dépassement de contexte et répéter le même exemple.',
+    after: 'Vérifier les deux résultats avec la mission et la revue archivées. Chercher les indications connues dans les valeurs décodées. Examiner le plan alternatif avant de conclure à un échec. En cas de copie confirmée, retirer le gabarit lors de la prochaine revue autorisée et préciser les champs et le test attendus.',
+    rationale: 'Le modèle peut recopier une consigne jusque dans un champ conforme au schéma. Reprendre une réponse valide comme preuve de manque de place enseignerait une cause fictive.',
+    tests: ['tests/gen2/max2-incident-learning.test.mjs','tests/gen2/max2-local-teacher-review.test.mjs'],
+    tags: ['max2','teacher','local-only','planning'],
+    validated: true,
+    quality: 1,
+    created_at: 1797764511893
+  }),
   {
     "id": "codex-professor-local-health-on-demand-20261217",
     "source": "codex",
