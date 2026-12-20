@@ -134,6 +134,15 @@ test('the interrupted plan projection only returns fixed checks and keeps uncert
  assert.equal(mixed.conflict_pending_expired_local,true);
  assert.equal(mixed.conflict_running_expired_local,false);
  assert.equal(mixed.conflict_pending_other,false);
+ const isolated={schema:'mel.max2.isolated-inference/v1',isolated_at:at-20000,outcome:'UNKNOWN',replay_safe:false,
+  observed:'NO_PRIOR_OLLAMA',original:{receipt:{command_id:'PRIVATE_LOCAL',device_id:deviceId}}};
+ await db.prepare("INSERT INTO mel_sovereignty_runtime_state VALUES('max2:inference-isolated:PRIVATE',?)").bind(JSON.stringify(isolated)).run();
+ assert.equal((await load()).prior_isolation_match,false,'pending never matches a prior drain');
+ await db.prepare("UPDATE computer_commands SET status='RUNNING' WHERE id='PRIVATE_LOCAL'").run();
+ assert.equal((await load()).prior_isolation_match,true);
+ await db.prepare("UPDATE mel_sovereignty_runtime_state SET state_json=json_set(state_json,'$.original.receipt.command_id','PRIVATE_OTHER')").run();
+ assert.equal((await load()).prior_isolation_match,false,'no cross-command inference');
+
  await db.prepare("UPDATE computer_commands SET status='RUNNING',created_at=?,plan_json=? WHERE id='PRIVATE_LOCAL'")
   .bind(at+1,JSON.stringify({steps:[{action:'sovereignty.ai.invoke',payload:{...payload,owner_inference_deadline_ms:at+90000}}]})).run();
  const next=await load();

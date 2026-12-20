@@ -1,3 +1,6 @@
+import {otherPlanCommandConflictSql} from './max2-plan-command-history.js';
+import {SINGLE_FLIGHT_AUTONOMY_JOB_SQL} from './provider-exhaustion-rotation.js';
+import {D1DevJobRepository} from '../dev/d1-dev-job-repository.js';
 import {aiIsolationKey} from '../portability/ai-isolation-key.js';
 // Evidence verifier only. No shell dispatch or inference. Previously claimed
 // commands keep their original result channel and are never marked terminal.
@@ -113,13 +116,7 @@ export async function isolateDrainedInference({env,leaseOwner,signal}={}){
   const stored=await db.prepare('SELECT state_json FROM mel_sovereignty_runtime_state WHERE id=?').bind(slot).first();
   if(!stored)return false;
   const state=JSON.parse(stored.state_json),r=state.receipt,now=Date.now();
-  if(state.schema!=='mel.ai.remote-receipt/v1'||state.status!=='PREPARED'||state.dispatch_phase!=='DISPATCHING'||
-     (state.acquisition!==undefined&&(!validId(state.acquisition?.attempt_id)||state.acquisition.logical_operation_id!==r?.command_id||
-      !time(state.acquisition.attempt_number)||state.acquisition.attempt_number>5))||
-     !sha(state.source_sha)||!validId(state.session_id)||!validId(state.dispatch_attempt_id)||
-     !validId(r?.command_id)||!validId(r.device_id)||r.action!=='sovereignty.ai.invoke'||
-     !time(r.prepared_at)||!time(r.deadline_at)||r.deadline_at<=r.prepared_at||r.deadline_at-r.prepared_at>120000||
-     now<=r.deadline_at+guardMs||state.diagnosis!=null)return false;
+  if(!validInference(state,now))return false;
   const owner=await db.prepare('SELECT status,metadata_json FROM dev_bridge_state WHERE bridge_id=?').bind('mel-autonomy-control').first();
   const raw=JSON.parse(owner.metadata_json),intent=raw.max2_one_click_intent;
   const worker=env.MEL_DEPLOYED_GIT_SHA||(typeof MEL_DEPLOYED_GIT_SHA==='string'?MEL_DEPLOYED_GIT_SHA:'');
@@ -158,4 +155,94 @@ export async function isolateDrainedInference({env,leaseOwner,signal}={}){
      owner.status,owner.metadata_json,intent.expiresAt,AUTONOMY_RUNTIME_LEASE_KEY,'LEASED:'+leaseOwner,MAINTENANCE_FENCE_ID).run();
   return result?.success===true&&result.meta?.changes===1;
  }catch{return false;}
+}
+
+function validInference(state,now){
+ const r=state.receipt;
+  if(state.schema!=='mel.ai.remote-receipt/v1'||state.status!=='PREPARED'||state.dispatch_phase!=='DISPATCHING'||
+     (state.acquisition!==undefined&&(!validId(state.acquisition?.attempt_id)||state.acquisition.logical_operation_id!==r?.command_id||
+      !time(state.acquisition.attempt_number)||state.acquisition.attempt_number>5))||
+     !sha(state.source_sha)||!validId(state.session_id)||!validId(state.dispatch_attempt_id)||
+     !validId(r?.command_id)||!validId(r.device_id)||r.action!=='sovereignty.ai.invoke'||
+     !time(r.prepared_at)||!time(r.deadline_at)||r.deadline_at<=r.prepared_at||r.deadline_at-r.prepared_at>120000||
+     now<=r.deadline_at+guardMs||state.diagnosis!=null)return false;
+ return true;
+}
+
+// An isolated inference intentionally remains RUNNING to accept late results.
+// A verified isolation predating a different, unsubmitted plan is only
+// evidence for archiving that plan. Never grant execution or free a slot.
+export async function inspectPriorIsolation({env,policy,command,device,created,revision,now}){
+ try{
+  if(!validId(command)||!time(created)||!time(revision)||revision<created||revision>now)return null;
+  const db=env.DB;
+  const rows=await db.prepare(`SELECT id,state_json,updated_at FROM mel_sovereignty_runtime_state
+    WHERE id GLOB 'max2:inference-isolated:*' AND json_valid(state_json)
+     AND json_extract(state_json,'$.original.receipt.command_id')=? LIMIT 2`).bind(command).all();
+  if(rows.results?.length!==1)return null;
+  const row=rows.results[0],item=JSON.parse(row.state_json),state=item.original;
+  const r=state?.receipt;
+  if(item.schema!=='mel.max2.isolated-inference/v1'||item.outcome!=='UNKNOWN'||item.replay_safe!==false||
+     !time(item.isolated_at)||!time(row.updated_at)||row.updated_at>=created||item.isolated_at>=created||
+     !validInference(state,item.isolated_at)||r.command_id!==command||r.device_id!==device||
+     await db.prepare(otherPlanCommandConflictSql).bind(device,command,created,now,created,revision).first())return null;
+  const prior=await readInference(db,state,policy);
+  if(!prior?.key||prior.key!==row.id)return null;
+  const proof=await readDrain(env,r,now);
+  if(!proof||proof.id!==item.proof_command||proof.observation!==item.observed||
+     proof.finished_at>item.isolated_at||proof.finished_at>row.updated_at)return null;
+  return {row,r,prior,proof,session:state.session_id};
+ }catch{return null;}
+}
+
+// Commit the exact old-plan retirement with a fresh check of the archive,
+// both commands, the device, the current grant and every competing command.
+// No command, proof, quarantine or shared receipt is modified here.
+export async function archiveAfterPriorIsolation({env,job,patch,intent,leaseOwner,signal,guard}){
+ const {row,r,prior,proof,session,slotRaw}=guard,db=env.DB;
+ if(!validId(leaseOwner)||signal?.aborted||!['QUEUED','PLANNING'].includes(patch.status))return null;
+ const control=await db.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first();
+ if(JSON.stringify(JSON.parse(control.metadata_json).max2_one_click_intent)!==JSON.stringify(intent))return null;
+ const created=job.result_json.work_dag.created_at;
+ const now=Date.now(),updated=Math.max(now,job.updated_at+1);
+ const result={...patch.result_json};
+ if(patch.status==='QUEUED'){
+  if((job.result_json.autonomy_queue_pass?.round??1)!==1)return null;
+  result.autonomy_queue_pass={passive:true,round:2,deferred_at:updated,previous_status:'TEACHER_APPROVED'};
+ }
+ const canonical=new D1DevJobRepository(db);
+ const scoped=canonical.scopeAutonomyRuntimeWrites({owner:leaseOwner,controlVersion:intent.ownerControlVersion,signal});
+ const written=await scoped.prepareRuntimeMutation(`UPDATE dev_jobs SET status=?,updated_at=?,result_json=?,plan_json=?,error=NULL
+  WHERE id=? AND requested_by='mel-autonomy' AND status='TEACHER_APPROVED' AND updated_at=?
+   AND result_json=? AND plan_json=? AND optional_context=? AND goal IS ?
+   AND COALESCE(files_json,'[]')=? AND COALESCE(tests_json,'[]')=? AND COALESCE(patch_json,'null')=?
+   AND id=(${SINGLE_FLIGHT_AUTONOMY_JOB_SQL})
+   AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control' AND metadata_json=?)
+   AND ? > ${clock}
+   AND EXISTS(SELECT 1 FROM mel_sovereignty_runtime_state WHERE id=? AND state_json=? AND updated_at=?)
+   AND EXISTS(SELECT 1 FROM mel_sovereignty_runtime_state WHERE id=? AND state_json=?)
+   AND EXISTS(SELECT 1 FROM computer_commands c WHERE c.id=? AND c.device_id=? AND c.session_id=?
+    AND c.status='RUNNING' AND c.created_at=? AND c.claimed_at=? AND c.plan_json=?
+    AND c.finished_at IS NULL AND c.result_json IS NULL AND c.error_code IS NULL)
+   AND NOT EXISTS(${otherPlanCommandConflictSql})
+   AND EXISTS(SELECT 1 FROM computer_powershell_requests p JOIN computer_commands c ON p.command_id=c.id AND p.device_id=c.device_id
+    WHERE p.owner_id=? AND p.request_key=? AND p.device_id=? AND c.id=? AND c.status='SUCCEEDED' AND c.error_code IS NULL
+    AND c.plan_json=? AND c.result_json=? AND c.created_at=? AND c.claimed_at=? AND c.finished_at=?)
+   AND EXISTS(SELECT 1 FROM permission_grants WHERE grant_id=? AND owner_id=? AND scope='companion:powershell'
+    AND resource=? AND device_id=? AND status='ACTIVE' AND expires_at>${clock} AND revoked_at IS NULL)
+   AND EXISTS(SELECT 1 FROM computer_devices d WHERE d.id=? AND ${consent}
+    AND json_extract(metadata,'$.local_compute_enabled')=1 AND json_extract(metadata,'$.local_compute_profile')='light')`)
+  .bind(patch.status,updated,JSON.stringify(result),JSON.stringify(patch.plan_json),job.id,job.updated_at,
+    JSON.stringify(job.result_json),JSON.stringify(job.plan_json),JSON.stringify(job.optional_context),job.goal,
+    JSON.stringify(job.files_json||[]),JSON.stringify(job.tests_json||[]),JSON.stringify(job.patch_json??null),
+    control.metadata_json,intent.expiresAt,row.id,row.state_json,row.updated_at,slot,slotRaw,
+    r.command_id,r.device_id,session,r.prepared_at,prior.claimed_at,prior.plan_json,
+    r.device_id,r.command_id,created,now,created,job.updated_at,
+    proof.owner,proof.key,r.device_id,proof.id,proof.plan_json,proof.result,proof.created_at,proof.claimed_at,proof.finished_at,
+    proof.grant,proof.owner,r.device_id,r.device_id,r.device_id).run();
+ if(written?.success===false||written?.meta?.changes!==1)return null;
+ const saved=await canonical.get(job.id);
+ if(saved?.updated_at!==updated||JSON.stringify(saved.result_json)!==JSON.stringify(result)||
+    JSON.stringify(saved.plan_json)!==JSON.stringify(patch.plan_json))return null;
+ return saved;
 }

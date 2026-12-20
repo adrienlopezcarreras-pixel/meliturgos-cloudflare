@@ -1,10 +1,11 @@
+import {inspectPriorIsolation,archiveAfterPriorIsolation} from './max2-inference-drain.js';
 import {D1DevJobRepository} from '../dev/d1-dev-job-repository.js';
 import {exactUnsubmittedTeacher,teacherSlot} from './max2-teacher-reservation.js';
 import {incidentLearningQuestionText} from './max2-incident-learning.js';
 // A review-only local Teacher lane. A one-click intent permits this bounded
 // review, not a cutover, implementation, publication, or production mutation.
 import { isMax2LocalOutputComplete } from './max2-local-only-contract.js';
-import {planCommandConflictSql} from './max2-plan-command-history.js';
+import {planCommandForReviewSql} from './max2-plan-command-history.js';
 import {readAutonomyControl} from './autonomy-control.js';
 import {readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
 import {hasRetainedIncidentSlot,hasResumedMax2TeacherSlot,inspectMax2PreTeacherAdmission,isMax2LocalTeacherRequest,isRetirableMax2LocalApproval,isRetirableMax2FailedPlanning,max2RetirementPurpose} from './max2-preteacher-admission.js';
@@ -343,7 +344,7 @@ export async function inspectRetirableMax2FailedPlanning(options={}){
  if(!isRetirableMax2FailedPlanning(options.job))return null;
  return inspectPlanningArchive(options);
 }
-async function inspectPlanningArchive({db,job,policy,old,now=Date.now()}){
+async function inspectPlanningArchive({env,db,job,policy,old,isolation,now=Date.now()}){
  try{
   const purpose=max2RetirementPurpose(job),completed=purpose==='retire-completed-planning';
   const unsubmitted=purpose==='retire-unsubmitted-planning';
@@ -370,9 +371,13 @@ async function inspectPlanningArchive({db,job,policy,old,now=Date.now()}){
       !id(savedSlot.receipt.device_id)||savedSlot.diagnosis.device_id!==savedSlot.receipt.device_id)return null;
    const device=d.nodes[0].payload.deviceId;
    if(!device||d.nodes[1].payload.deviceId!==device)return null;
-   const command=await db.prepare(planCommandConflictSql)
+   const command=await db.prepare(planCommandForReviewSql)
     .bind(device,d.created_at,now,d.created_at,job.updated_at).first();
-   if(command!==null)return wait('MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED');
+   if(command!==null){
+    const checked=await inspectPriorIsolation({env,policy,device,command:command.found,created:d.created_at,revision:job.updated_at,now});
+    if(!checked||!isolation)return wait('MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED');
+    isolation.guard={...checked,slotRaw:slot.state_json};
+   }
    return {schema:'mel.max2.unsubmitted-planning-archive/v1',jobId:job.id,
     sourceRevision:job.updated_at,workDag:d,localJournal:[]};
   }
@@ -505,7 +510,8 @@ export async function retireStaleMax2LocalTeacherApproval({env,job,repository,ru
   const unsubmitted=purpose==='retire-unsubmitted-planning';
   if((completed||unsubmitted)&&old.workerSha===intent.workerSha)return null;
   const reason=unsubmitted?'PLANNING_UNSUBMITTED_WORKER_AND_OWNER_ROTATED':completed?'PLANNING_PAIR_WORKER_AND_OWNER_ROTATED':planning?'PLANNING_V'+(r.spec.local_planning_prompt_version??1)+'_PINNED_INCOMPLETE_OWNER_GRANT_ROTATED':'TEACHER_APPROVAL_OWNER_GRANT_ROTATED';
-  const planningArchive=planning?await inspectPlanningArchive({db,job,policy,old}):null;
+  const isolation={};
+  const planningArchive=planning?await inspectPlanningArchive({env,db,job,policy,old,isolation}):null;
   if(planning&&!planningArchive)return null;
   if(unsubmitted&&planningArchive?.kind==='WAIT')return planningArchive;
   if(!await verifyPriorPlanning({env,job,policy,old}))return null;
@@ -526,7 +532,9 @@ export async function retireStaleMax2LocalTeacherApproval({env,job,repository,ru
   }
   const at=new Date().toISOString();
   if(planningArchive){
-   const checked=await inspectPlanningArchive({db,job,policy,old});
+   const second={};
+   const checked=await inspectPlanningArchive({env,db,job,policy,old,isolation:second});
+   if(!same(isolation,second))return wait('MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED');
    if(unsubmitted&&checked?.kind==='WAIT')return checked;
    if(!same(checked,planningArchive))return null;
   }
@@ -544,7 +552,10 @@ export async function retireStaleMax2LocalTeacherApproval({env,job,repository,ru
    await (await import('./core-repair.js')).verifiedCoreRepair(db,job);
   if(signal?.aborted)return null;
   const status=keep?'PLANNING':reinspectionStatus(job);
-  const saved=await repository.update(job.id,{status,result_json:next,plan_json:plan,error:null},{expected:job});
+  const patch={status,result_json:next,plan_json:plan,error:null};
+  const saved=isolation.guard?
+   await archiveAfterPriorIsolation({env,job,patch,intent,leaseOwner:runtimeLeaseOwner,signal,guard:isolation.guard}):
+   await repository.update(job.id,patch,{expected:job});
   if(saved?.status!==status||saved.result_json?.teacher_bridge!==null||
      !same(saved.result_json[field],records)||!same(saved.result_json.teacher_bridge_history.at(-1),archived)||
      (planningArchive&&(saved.result_json.work_dag!==null||!same(saved.result_json.max2_local_journal,[])||
@@ -810,7 +821,7 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
       saved.result_json?.[field]?.some(r=>r.commandId===record.commandId))
      return wait('MAX2_LOCAL_TEACHER_ARCHIVE_UNVERIFIED');
    if(pressure)return {...wait('MAX2_LOCAL_TEACHER_CPU_COOLDOWN'),kind:'LOCAL_TEACHER_RETRY_ARCHIVED'};
-   return {...wait('MAX2_LOCAL_TEACHER_RETRY_READY'),kind:'LOCAL_TEACHER_RETRY_ARCHIVED',advanced:true};
+   return {...wait('MAX2_LOCAL_TEACHER_RETRY_READY'),kind:'LOCAL_TEACHER_RETRY_ARCHIVED'};
   }
   // A corrected prompt is a new canonical inspection, not another attempt
   // on the exhausted V1 request. Preserve every old receipt and its budget.

@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-isolation-avant-plan-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Distinguer une inférence déjà isolée d’une commande possible du plan actuel.',
+    input: 'Le plan sans reçu est postérieur à une commande qui reste RUNNING pour accueillir un éventuel résultat tardif.',
+    before: 'La lecture du statut seul ignorait la preuve d’arrêt déjà enregistrée et bloquait les plans indépendants.',
+    after: 'Vérifier la quarantaine antérieure, son entrée exacte et la preuve du poste. Refaire le contrôle dans la transaction qui archive uniquement le plan vierge devenu obsolète.',
+    rationale: 'Si un second ordre apparaît, si la preuve change ou si le propriétaire arrête le moteur, conserver le plan. Garder la commande, son résultat inconnu et son interdiction de répétition.',
+    tests: ['tests/gen2/max2-local-teacher-review.test.mjs','tests/gen2/max2-inference-drain.test.mjs','tests/active-mission-diagnostics.test.mjs'],
+    tags: ['max2','isolation','rollback','receipts'],
+    validated: true,
+    quality: 1,
+    created_at: 1797772305364
+  }),
+  Object.freeze({
     id: 'codex-max2-teacher-repos-cpu-20261220',
     source: 'codex',
     domain: 'autonomy',

@@ -280,3 +280,22 @@ MAX2 conserve la preuve limitée et son empreinte dans le journal de la revue. I
 Le compteur de reprise avant exécution est partagé avec les refus temporaires déjà reconnus. Il autorise au plus quatre reprises pour la même revue. Les trois tentatives du modèle restent bornées. Une archive historique dépourvue de la preuve vérifiable reste imputée au compteur conservateur. L’archivage du non-envoi ne compte ni comme avis de Teacher ni comme avancement du développement.
 
 La fenêtre d’activité explique ce qui a expiré et ce que MEL vérifiera au prochain cycle. La revue ne peut reprendre qu’après une nouvelle admission. Elle reçoit alors un nouvel identifiant de commande. Aucun renvoi de l’ancienne commande n’est autorisé.
+
+## Reprise après une interruption locale
+
+| Observation | Action de CORE | Preuve qui reste nécessaire |
+| --- | --- | --- |
+| Réservation expirée avant envoi | Conserver le reçu et vérifier l’absence de commande sur tous les postes dans la même écriture. | État terminal `NOT_SUBMITTED`, bail et mandat actuels. Quatre reprises au maximum avant exécution. |
+| Arrêt par la protection CPU | Compter la tentative. Attendre une minute après la première coupure, deux après la suivante. | Nouvelle mesure après le repos, marge du profil léger, consentement et autorisation courante. |
+| Dernière tentative interrompue par le processeur | Libérer la file de la feuille de route en conservant la mission et ses reçus. | Pour une réinspection plus courte, trois échecs vérifiables, une nouvelle version confirmée et un mandat valide. |
+| Ancienne commande encore marquée `RUNNING` | Vérifier si une quarantaine existait déjà avant la création du plan. En cas de doute, conserver le blocage. | L’échéance seule ne prouve aucun arrêt. Vérifier la commande, la session, l’entrée exacte et la preuve du poste. |
+
+La réconciliation d’un plan sans envoi s’applique uniquement à un plan devenu obsolète, sans reçu d’exécution, après changement du serveur et du mandat. La transaction contrôle à nouveau le plan, la quarantaine, le reçu partagé, le poste, le bail et l’absence de commande concurrente. Elle archive le plan et demande une nouvelle inspection. La commande initiale reste ouverte aux résultats tardifs. Son résultat reste inconnu et la même entrée reste interdite de relance. Aucune commande PowerShell supplémentaire ne part lors de cette lecture.
+
+Le tableau d’activité ne compte plus un échec archivé comme une étape réussie. Le diagnostic peut recommencer deux fois sa lecture si un cycle modifie la mission ou l’état du moteur. Un changement du contrôle propriétaire ou de la version pendant la double lecture invalide le diagnostic.
+
+### Vérifications reproductibles
+
+- Lancer `node --test tests/gen2/max2-inference-drain.test.mjs tests/gen2/max2-plan-command-history.test.mjs tests/gen2/max2-local-teacher-review.test.mjs` pour contrôler les reçus et les courses entre observateurs.
+- Lancer `node --test tests/max-progress-watchdog.test.mjs tests/active-mission-diagnostics.test.mjs tests/max2-cutover-readonly-evidence.test.mjs` pour vérifier la mesure du progrès et la confidentialité des diagnostics.
+- En production, rapprocher la version déployée du rapport de stress et du diagnostic en lecture seule. La validité d’un contrat et l’exécution réelle de l’outil sont deux mesures distinctes. La qualification indépendante du poste reste obligatoire avant toute application par le Bridge.
