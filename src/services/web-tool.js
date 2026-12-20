@@ -1,3 +1,4 @@
+import { fetchWithoutRedirect } from '../core/fetch-without-redirect.js';
 import { DomainError, requireValue } from '../core/contracts.js';
 /** Trusted allowlist of exact HTTPS origins; reject redirects and private hosts.
  * search provider is injected; no invented results. fetch evidence cannot be forged by cite().
@@ -8,7 +9,7 @@ export class WebTool {
   async fetch(url) {
     const u=new URL(url);
     requireValue(u.protocol==='https:' && !u.username && !u.password && this.origins.has(u.origin) && !/^(localhost|127\.|10\.|192\.168\.|169\.254\.|\[)/.test(u.hostname),'WEB_ORIGIN_DENIED',403);
-    const r=await this.fetcher(u.href,{redirect:'error',signal:AbortSignal.timeout(8000)});
+    const r=await fetchWithoutRedirect(this.fetcher, u.href,{signal:AbortSignal.timeout(8000)});
     requireValue(r.ok,'WEB_FETCH_FAILED',502);
     const reader=r.body.getReader(); const chunks=[]; let bytes=0;
     try { while(true){const {value,done}=await reader.read();if(done)break;bytes+=value.byteLength;requireValue(bytes<=1_000_000,'WEB_BODY_TOO_LARGE',413);chunks.push(value);} } finally {await reader.cancel();}

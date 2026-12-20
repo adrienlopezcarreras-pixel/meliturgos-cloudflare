@@ -1,3 +1,4 @@
+import { fetchWithoutRedirect } from '../core/fetch-without-redirect.js';
 import { DomainError, requireValue } from '../core/contracts.js';
 export const AUTH_TYPES = Object.freeze(['NONE','API_KEY','OAUTH2','SERVICE_ACCOUNT']);
 export const CONNECTOR_STATES = Object.freeze(['UNCONFIGURED','CONFIGURED','AUTH_REQUIRED','CONNECTED','DEGRADED','ERROR','DISABLED']);
@@ -38,7 +39,7 @@ export async function testConnection(def,{env={},fetcher=fetch,mode='MOCK',resol
   // Read-only fixed API probe, no redirect credential forwarding, no body/log emission.
   try {
     const headers=accessToken?{authorization:'Bearer '+accessToken}:{};
-    const response=await fetcher(def.probe,{method:'GET',headers,redirect:'error',signal:AbortSignal.timeout(8000)});
+    const response=await fetchWithoutRedirect(fetcher, def.probe,{method:'GET',headers,signal:AbortSignal.timeout(8000)});
     report.NETWORK_REACHABLE='YES'; report.API_REACHABLE=response.status<500?'YES':'NO';
     report.AUTH_VALID=report.AUTH_PRESENT==='YES'?(response.ok?'YES':response.status===401||response.status===403?'NO':'NOT_TESTED'):'NOT_TESTED';
     report.STATUS=report.AUTH_VALID==='YES'?'CONNECTED':report.AUTH_PRESENT!=='YES'||report.AUTH_VALID==='NO'?'AUTH_REQUIRED':response.status===429?'DEGRADED':'ERROR';

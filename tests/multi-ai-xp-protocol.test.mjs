@@ -151,12 +151,12 @@ test('development experience pack is deduplicated and available to MEL training'
   }
 });
 
-test('MAX2 control and compute lessons load once and only qualify for training with validation',async()=>{
+test('MAX2 and Worker transport lessons load once and only qualify for training with validation',async()=>{
   const engine=new LearningEngine({memory:new MemoryStub()});
   const corrections=await engine.corrections({limit:500});
   const bundle=await engine.trainingBundle({minQuality:0.95,limit:500});
   for(const id of ['codex-max2-pause-et-chronologie-20261220','codex-max2-profile-commande-20261220',
-    'codex-max2-admission-et-diagnostic-20261220']){
+    'codex-max2-admission-et-diagnostic-20261220','codex-workers-fetch-recepteur-20261220']){
     const lesson=DEVELOPMENT_EXPERIENCE_PACK.find(item=>item.id===id);
     assert.equal(validateAgentExperience(lesson).ok,true);
     assert.equal(corrections.filter(item=>item.id===id).length,1);

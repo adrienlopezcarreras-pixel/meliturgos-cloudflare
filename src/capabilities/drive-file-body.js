@@ -5,8 +5,6 @@ const FORMATS = Object.freeze({
   json: { mime: 'application/json; charset=utf-8', ext: 'json' },
   html: { mime: 'text/html; charset=utf-8', ext: 'html' },
   pdf: { mime: 'application/pdf', ext: 'pdf' },
-  gdoc: { google: 'application/vnd.google-apps.document', source: 'text/html; charset=utf-8' },
-  gsheet: { google: 'application/vnd.google-apps.spreadsheet', source: 'text/csv; charset=utf-8' },
   svg: { mime: 'image/svg+xml', ext: 'svg' },
   gdoc: { google: 'application/vnd.google-apps.document', source: 'text/html; charset=utf-8' },
   gsheet: { google: 'application/vnd.google-apps.spreadsheet', source: 'text/csv; charset=utf-8' },

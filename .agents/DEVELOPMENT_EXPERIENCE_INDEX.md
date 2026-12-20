@@ -1,5 +1,6 @@
 # MEL — Index d’expérience développement
 
+- `codex-workers-fetch-recepteur-20261220` — appeler le client HTTP natif sans le lier au connecteur et contrôler le service de sortie dans workerd.
 - `codex-max2-admission-et-diagnostic-20261220` — distinguer la décision du poste, le dernier cycle de la mission et le code cité dans le chat.
 - `codex-max2-pause-et-chronologie-20261220` — distinguer la décision du propriétaire, l’annulation des travaux et le dernier cycle.
 - `codex-max2-profile-commande-20261220` — conserver le profil d’origine de la commande et vérifier le réglage avant et pendant le calcul.

@@ -1,3 +1,4 @@
+import { fetchWithoutRedirect } from '../core/fetch-without-redirect.js';
 import { D1GitHubActionRelayStore } from '../platform/github-action-relay.js';
 import { D1CloudflareApiRelayStore } from '../platform/cloudflare-api-relay.js';
 
@@ -79,11 +80,10 @@ function bearer(token, extra = {}) {
 async function requestJson(fetchImpl, url, { token, method = 'POST', body, code, headers = {} } = {}) {
   let response;
   try {
-    response = await fetchImpl(url, {
+    response = await fetchWithoutRedirect(fetchImpl, url, {
       method,
       headers: bearer(token, headers),
       body: body === undefined ? undefined : JSON.stringify(body),
-      redirect: 'error',
       signal: AbortSignal.timeout(10000),
     });
   } catch {

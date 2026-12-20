@@ -1,3 +1,4 @@
+import { fetchWithoutRedirect } from '../core/fetch-without-redirect.js';
 import { Connector } from './sdk.js';
 
 export const WORDPRESS_PUBLIC_MEMORY_SCOPE = 'PUBLIC_ONLY';
@@ -94,9 +95,8 @@ export class WordPressPublicConnector extends Connector {
       public_context: input.public_context,
     });
     const url = publicEndpoint(capability, input);
-    const response = await this.fetcher(url, {
+    const response = await fetchWithoutRedirect(this.fetcher, url, {
       method: 'GET',
-      redirect: 'error',
       headers: { accept: 'application/json' },
       signal: AbortSignal.timeout(8000),
     });

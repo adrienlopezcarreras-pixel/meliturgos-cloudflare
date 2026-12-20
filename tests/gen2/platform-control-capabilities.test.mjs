@@ -109,7 +109,7 @@ test('GitHub workflow dispatch is repository-fixed, workflow-allowlisted and bod
   const dispatchCall = seen.find(call => call.url.endsWith('/actions/workflows/gen2-36-provider-write-smoke.yml/dispatches'));
   assert.ok(dispatchCall);
   assert.equal(dispatchCall.init.method, 'POST');
-  assert.equal(dispatchCall.init.redirect, 'error');
+  assert.equal(dispatchCall.init.redirect, 'manual');
   assert.equal(dispatchCall.init.headers.authorization, 'Bearer github-secret');
   assert.deepEqual(JSON.parse(dispatchCall.init.body), {
     ref: 'candidate/gen2-36-platform-write-control',

@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-workers-fetch-recepteur-20261220',
+    source: 'codex',
+    domain: 'workers-network-verification',
+    task: 'Faire fonctionner un lecteur Web doté d’un client HTTP injectable dans le Worker.',
+    input: 'Le client par défaut est la fonction fetch native. Une classe la garde dans une propriété et les tests Node lui substituent une fonction ordinaire.',
+    before: 'Appeler la fonction native comme une méthode du connecteur ou la lier au connecteur avec bind. Le lecteur Web et WordPress échouent dans workerd.',
+    after: 'Transmettre la fonction au transport et l’invoquer directement. Vérifier le client natif sous workerd en remplaçant seulement le service de sortie. Contrôler les réponses utiles et les redirections refusées.',
+    rationale: 'Le receveur implicite d’un appel de méthode change le contexte des fonctions natives. Un bouchon HTTP ordinaire laisse passer ce défaut.',
+    tests: ['tests/mel-connector-transport-workerd.test.mjs','tests/wordpress-public-connector.test.mjs'],
+    tags: ['workers','transport','connecteurs','web'],
+    validated: false,
+    quality: 1,
+    created_at: 1797807593817
+  }),
+  Object.freeze({
     id: 'codex-max2-admission-et-diagnostic-20261220',
     source: 'codex',
     domain: 'autonomy',
