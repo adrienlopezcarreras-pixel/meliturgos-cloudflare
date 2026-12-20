@@ -174,3 +174,19 @@ test('CORE separates a terminal receipt from a live wait, without arming generic
  assert.equal((await step('MAX2_LOCAL_COMMAND_COMPUTE_WAIT')).coordination.decision,'WAIT_FOR_PC');
  assert.equal((await step('unsafe')).coordination,undefined);
 });
+
+test('CORE tracks contention until the same Teacher mission advances, without tripping a replay',async()=>{
+ const db=new MemoryD1(),code='MAX2_CONTENTION_RETRY_EXHAUSTED';
+ const progress={job_id:'held',job_status:'WAITING_TEACHER',waiting_external:true,work_remaining:true,block_reason:code};
+ for(let i=0;i<5;i++){
+  const w=await recordAutonomyProgressWatchdog(db,{max2:{kind:'WAIT',code},progress},{maxAutonomy:true,now:1000+i});
+  assert.equal(w.coordination?.decision,'WAIT_FOR_SLOT');
+  assert.equal(w.coordination.replay,false);
+  assert.equal(w.tripped,false);
+  assert.equal(w.incident.state,'BLOCKED');
+ }
+ const resumed=await recordAutonomyProgressWatchdog(db,{advanced:true,progress:{...progress,advanced:true,
+  job_status:'TEACHER_APPROVED',waiting_external:false,block_reason:null,events:['MAX2_LOCAL_TEACHER_REVIEW_RECORDED']}},{maxAutonomy:true,now:2000});
+ assert.equal(resumed.incident.state,'REVIEWED');
+ assert.equal(resumed.last_block_reason,null);
+});

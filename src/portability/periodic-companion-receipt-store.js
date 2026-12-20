@@ -193,6 +193,8 @@ export function createPeriodicCompanionReceiptStore(db,authority){
     if(outstanding?.state.status!=='PREPARED')return null;
     const recovered=await reconcile(outstanding.state.receipt.command_id,{repairExpired:true,cfg});
     return {ok:recovered.status==='SETTLED',skipped:true,
+      ...(recovered.status==='PENDING'&&Date.now()>=outstanding.state.receipt.deadline_at&&
+          ['CLAIMED','RUNNING'].includes(recovered.diagnosis?.status)?{expiredClaim:true}:{}),
       reason:recovered.status==='SETTLED'?'REMOTE_RECEIPT_RECONCILED':'REMOTE_RECEIPT_PENDING',
       receipt_status:recovered.status,remote_status:recovered.diagnosis?.status??'UNKNOWN',
       receipt_reason:recovered.diagnosis?.reason??'RECEIPT_STATE_CHANGED',replay_safe:false};
@@ -302,7 +304,14 @@ export function createPeriodicCompanionReceiptStore(db,authority){
     const result=await reconcile(commandId,{terminalAiDevice:deviceId});
     return result.status==='SETTLED';
   }
-  return Object.freeze({recoverOutstanding,recoverAllOutstanding,createExecutor,observeTerminalAi});
+  // Check before allocating an operation. Expiry never cancels a claim.
+  // A later heartbeat can settle a terminal result and use normal admission.
+  async function checkMax2Slot(){
+    const snapshot=await recoverAllOutstanding();
+    const rows=snapshot?.recoveries??[snapshot];
+    return rows.some(row=>row?.expiredClaim===true)?'MAX2_LOCAL_CLAIM_OVERDUE':null;
+  }
+  return Object.freeze({checkMax2Slot,recoverOutstanding,recoverAllOutstanding,createExecutor,observeTerminalAi});
 }
 
 // Scheduled recovery is independent of candidate validation, device liveness

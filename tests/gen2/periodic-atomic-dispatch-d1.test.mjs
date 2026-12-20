@@ -254,8 +254,15 @@ test('scheduled recovery never cancels or replays an expired claimed command',as
   const result=await runPeriodicCompanionReceiptRecovery({DB:db});
   assert.equal(result.receipt_status,'PENDING');
   assert.equal(result.remote_status,'RUNNING');
+  const waiter=createPeriodicCompanionReceiptStore(db,'ai');
+  assert.equal(await waiter.checkMax2Slot(),'MAX2_LOCAL_CLAIM_OVERDUE');
   assert.deepEqual(await f.commands(),before);
   assert.equal((await f.read()).status,'PREPARED');
+  await db.prepare("UPDATE computer_commands SET status='FAILED',finished_at=?,error_code='DEVICE_FAILURE' WHERE id=?")
+    .bind(Date.now(),f.state.receipt.command_id).run();
+  assert.equal(await waiter.checkMax2Slot(),null);
+  assert.equal((await f.read()).status,'SETTLED');
+  assert.equal((await f.commands()).length,before.length);
 });
 
 const INFRA_SLOT='companion-infrastructure-prevalidation:remote-receipt';

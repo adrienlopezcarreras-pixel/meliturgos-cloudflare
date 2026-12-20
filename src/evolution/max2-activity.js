@@ -19,6 +19,8 @@ const diagnostics=new Map([
  ['MAX2_INCIDENT_PLAN_CONTEXT',max2Decision('MAX2_INCIDENT_PLAN_CONTEXT').message],
  ['MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE','Le PC ne déclare pas le format de plan demandé. Teacher doit valider une nouvelle demande compatible.'],
  ['MAX2_PLANNING_QUALITY_NOT_PROVEN','Aucun plan local ne satisfait les critères de la mission. Les réponses sont conservées pour vérification.'],
+ ['MAX2_LOCAL_CLAIM_OVERDUE',max2Decision('MAX2_LOCAL_CLAIM_OVERDUE').message],
+ ['MAX2_CONTENTION_RETRY_EXHAUSTED',max2Decision('MAX2_CONTENTION_RETRY_EXHAUSTED').message],
  ['MAX2_LOCAL_RECEIPT_SLOT_PENDING',max2Decision('MAX2_LOCAL_RECEIPT_SLOT_PENDING').message],
  ['MAX2_LOCAL_RECEIPT_SLOT_RECONCILED',max2Decision('MAX2_LOCAL_RECEIPT_SLOT_RECONCILED').message],
  ['MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED',max2Decision('MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED').message],
