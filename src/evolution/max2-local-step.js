@@ -3,7 +3,7 @@
 // scheduler or automatic fallback. Physical zero-cost proof remains separate.
 import { createPeriodicCompanionReceiptStore } from '../portability/periodic-companion-receipt-store.js';
 import { planSha256 } from '../portability/atomic-dispatch.mjs';
-import { evaluateOptionalAiResultProof,getOwnerCompanionComputeReadiness,supportsMax2ObservedCpuGuard } from '../devices/companion-compute-admission.js';
+import { evaluateOptionalAiResultProof,isMax2Profile,getOwnerCompanionComputeReadiness,supportsMax2ObservedCpuGuard } from '../devices/companion-compute-admission.js';
 import { createMax2CanonicalFence } from './max2-canonical-fence.js';
 import { MAX2_LOCAL_INFERENCE_TIMEOUT_MS } from './max2-local-only-policy.js';
 import { completedMax2LocalCommand,MAX2_LOCAL_MESSAGE_LIMIT,validateMax2LocalOperation,evaluateMax2LocalAdmission,isMax2LocalOutputComplete } from './max2-local-only-contract.js';
@@ -41,6 +41,7 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
   const db=env.DB;
   const fence=createMax2CanonicalFence({db,repository,leaseOwner,operation:op,verifyOwnerCutover,verifyRuntimeFence,signal,now});
   let localBlock='MAX2_LOCAL_COMPUTE_WAIT';
+  let requiredProfile;
   async function localReady(){
    if(!await fence())return false;
    const d=await db.prepare('SELECT id,platform,halted,last_seen_at,metadata FROM computer_devices WHERE id=? LIMIT 1').bind(op.deviceId).first();
@@ -52,14 +53,16 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
     localBlock='MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE';
     return false;
    }
-   const readiness=getOwnerCompanionComputeReadiness({...d,metadata:m},{now:now()});
-   if(!readiness.allowed||readiness.profile!=='light'||readiness.effective_profile!=='light')return false;
+   const readiness=getOwnerCompanionComputeReadiness({...d,metadata:m},{now:now(),max2:op.modelDigest!==undefined});
+   if(!readiness.allowed||readiness.profile!==readiness.effective_profile)return false;
+   requiredProfile??=readiness.profile;
+   if(readiness.profile!==requiredProfile)return false;
    return evaluateMax2LocalAdmission(op,{ownerPaused:false,safetyStop:false,ownerControlVersion:op.ownerControlVersion,
     jobId:op.jobId,candidateSha:op.candidateSha,canonicalHolder:true,leaseValid:true,maintenanceClear:true,
     localComputeEnabled:m.local_compute_enabled,profile:m.local_compute_profile,backend:'ollama-localhost',
     authenticated:true,activeJobs:m.local_compute_telemetry?.active_jobs,cpuPercent:m.local_compute_telemetry?.cpu_percent,
     observedAt:m.local_compute_telemetry?.observed_at,gpuAuthorized:readiness.gpu_consent,
-    observedCpuGuard:m.max2_observed_cpu_guard_contract},now()).kind==='LOCAL_ADMISSION_VALIDATED';
+    engineVersion:m.engine_version,observedCpuGuard:m.max2_observed_cpu_guard_contract},now()).kind==='LOCAL_ADMISSION_VALIDATED';
   }
   async function current(){
    const job=await repository.get(op.jobId), records=job?.result_json?.[field]??[];
@@ -98,7 +101,8 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
    const plan=JSON.parse(row.plan_json), result=JSON.parse(row.result_json);
    if(plan?.schema!=='mel.sovereignty.local-command/v1'||plan.owner_authorized!==true||plan.internal_executor!==true||
       plan.steps?.length!==1||plan.steps[0].action!=='sovereignty.ai.invoke'||
-      plan.steps[0].payload?.model!==op.model||plan.steps[0].payload?.model_digest!==op.modelDigest||plan.steps[0].payload?.local_only!==true||plan.steps[0].payload?.required_compute_profile!=='light'||
+      plan.steps[0].payload?.model!==op.model||plan.steps[0].payload?.model_digest!==op.modelDigest||plan.steps[0].payload?.local_only!==true||!isMax2Profile(plan.steps[0].payload?.required_compute_profile)||
+      (op.modelDigest===undefined&&plan.steps[0].payload.required_compute_profile!=='light')||
       JSON.stringify(plan.steps[0].payload?.messages)!==JSON.stringify(payload.messages)||
       plan.steps[0].payload?.schema_mode!==payload.schema_mode||plan.steps[0].payload?.max_tokens!==payload.max_tokens||plan.steps[0].payload?.owner_inference_deadline_ms!==record.deadlineAt||
       !completedMax2LocalCommand(row,record.deadlineAt)||
@@ -126,7 +130,7 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
    beforeDispatch:async(receipt,{sessionId,planJson})=>{
     if(receipt.device_id!==op.deviceId||receipt.action!=='sovereignty.ai.invoke'||!await localReady())return false;
     const plan=JSON.parse(planJson), p=plan.steps?.[0]?.payload;
-    if(p?.model!==op.model||p.model_digest!==op.modelDigest||p.local_only!==true||p.required_compute_profile!=='light'||
+    if(p?.model!==op.model||p.model_digest!==op.modelDigest||p.local_only!==true||p.required_compute_profile!==requiredProfile||
        JSON.stringify(p.messages)!==JSON.stringify(payload.messages)||p.max_tokens!==payload.max_tokens||p.schema_mode!==payload.schema_mode)return false;
     const {job,records,record}=await current();
     if(record||records.length>=32||job.updated_at!==op.jobRevision)return false;
@@ -140,7 +144,7 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
     return JSON.stringify(saved)===JSON.stringify(next)&&await localReady();
    }});
   const dispatched=await execute({capability:'sovereignty.ai',action:'invoke',signal,
-   payload:{model:op.model,...(op.modelDigest!==undefined?{model_digest:op.modelDigest}:{}),messages:payload.messages,max_tokens:payload.max_tokens,...(payload.schema_mode!==undefined?{schema_mode:payload.schema_mode}:{}),temperature:0,local_only:true,required_compute_profile:'light'}});
+   payload:{model:op.model,...(op.modelDigest!==undefined?{model_digest:op.modelDigest}:{}),messages:payload.messages,max_tokens:payload.max_tokens,...(payload.schema_mode!==undefined?{schema_mode:payload.schema_mode}:{}),temperature:0,local_only:true,required_compute_profile:requiredProfile}});
   // A bounded acquisition exhaustion is an exact pre-admission result. Surface
   // it to MAX2 directly; do not reduce it to RECEIPT_ABSENT or start a new op.
   if(dispatched?.code==='MAX2_CONTENTION_RETRY_EXHAUSTED'&&dispatched.executed===false&&

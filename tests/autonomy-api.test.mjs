@@ -506,10 +506,12 @@ test('MAX2 current admission status explains CPU without confusing metadata with
  assert.match(format({...base,production_readiness:true}),/preuve non vérifiable/);
  assert.doesNotMatch(format({...base,reason:'SECRET_PAYLOAD'}),/SECRET_PAYLOAD/);
  assert.match(format({...base,reason:'toString'}),/motif non classifié/);
+ for(const threshold_percent of [70,80])assert.match(format({...base,reason:'PC_CPU_BUSY',reason_detail:{threshold_percent}}),new RegExp('seuil de '+threshold_percent+' %'));
+ assert.doesNotMatch(format({...base,reason:'PC_CPU_BUSY',reason_detail:{threshold_percent:99}}),/99/);
  for(const [reason,expected] of [
   ['MAX2_REVIEW_DEVICE_CHANGED',/PC connecté ne correspond pas au PC autorisé/],
   ['MAX2_ONE_CLICK_POLICY_UNAVAILABLE',/vérifier le PC et les modèles locaux/],
-  ['PC_CPU_BUSY',/CPU à 70 % ou plus selon le seuil de priorité Companion/],['COMPUTE_BUSY',/créneau de calcul occupé/],
+  ['PC_CPU_BUSY',/charge CPU trop élevée/],['COMPUTE_BUSY',/créneau de calcul occupé/],
   ['MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED',/journal COMPANION à réconcilier/],
   ['COMPUTE_TELEMETRY_INVALID',/télémétrie invalide/],['COMPUTE_TELEMETRY_MISSING',/télémétrie absente/],
   ['INSUFFICIENT_FREE_RAM',/mémoire disponible insuffisante/],['PC_PRIORITY',/priorité au PC/],

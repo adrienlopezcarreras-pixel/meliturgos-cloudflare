@@ -194,6 +194,6 @@ test('cycle feedback separates runtime veto, no progress and reported progress',
 });
 
 test('MAX2 CPU busy copy identifies the Companion threshold without conflating the strict local guard', () => {
-  assert.match(source, /PC_CPU_BUSY:'CPU à 70 % ou plus selon le seuil de priorité Companion'/);
+  assert.match(source, /PC_CPU_BUSY:\[70,80\]\.includes\(admission\.reason_detail\?\.threshold_percent\)/);
   assert.doesNotMatch(source, /PC_CPU_BUSY:'[^']*strictement inférieur à 15 %'/);
 });

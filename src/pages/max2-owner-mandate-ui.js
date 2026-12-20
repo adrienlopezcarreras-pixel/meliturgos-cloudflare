@@ -9,10 +9,10 @@ export function max2DraftIdentity(response) {
      response.provider_invocation_attempted!==false||d?.schema!=='mel.max2.cutover-request/v1'||
      d.confirm!==false||d.executionPolicy!=='LOCAL_ONLY'||d.localPublication!==false||
      !isMax2CanonicalJobId(d.jobId)||!sha(d.candidateSha)||!sha(d.workerSha)||!id(d.teacherRequestId)||
-     !id(response.device_id)||response.profile!=='light'||
+     !id(response.device_id)||!['light','balanced','performance'].includes(response.profile)||
      !Number.isSafeInteger(response.owner_control_version)||response.owner_control_version<1) return null;
   return {jobId:d.jobId,candidateSha:d.candidateSha,workerSha:d.workerSha,
-    teacherRequestId:d.teacherRequestId,deviceId:response.device_id,
+    teacherRequestId:d.teacherRequestId,deviceId:response.device_id,profile:response.profile,
     ownerControlVersion:response.owner_control_version};
 }
 export function buildMax2LocalMandate(response, evidence) {
@@ -76,8 +76,8 @@ export function discoverMax2MandateMission(state) {
     const reason=String(admission.reason||'MAX2_LOCAL_READINESS_REQUIRED');
     // Only canonical, bounded reason details are rendered; they never grant compute.
     const guidance={
-      OWNER_PROFILE_NOT_LIGHT:'Choisir le profil léger dans COMPANION sur le PC.',
-      EFFECTIVE_PROFILE_NOT_LIGHT:'Le profil léger effectif doit être confirmé par COMPANION.',
+      OWNER_PROFILE_NOT_LIGHT:'Ce moteur Windows accepte uniquement le profil léger. La version 1.5.50 avec le contrat v3 permet aussi Équilibré et Performances.',
+      EFFECTIVE_PROFILE_NOT_LIGHT:'Le profil actif doit être confirmé par COMPANION.',
       CPU_SAMPLE_INVALID:'Attendre une mesure CPU locale valide.',
       CPU_AT_OR_ABOVE_TARGET:'Ancien moteur COMPANION : CPU global inférieur à 15 % requis. Mettre à jour le moteur pour utiliser uniquement la politique COMPANION.',
       IDLE_SLOT_NOT_CONFIRMED:'Aucun calcul actif ne doit être en cours.'
@@ -88,9 +88,9 @@ export function discoverMax2MandateMission(state) {
     const updateReasons=new Set(['LOCAL_AI_STRICT_ENGINE_REQUIRED','LOCAL_AI_MODEL_DIGEST_ENGINE_REQUIRED','LOCAL_AI_CPU_GUARD_ENGINE_REQUIRED']);
     const update=updateReasons.has(reason)?' — En attente du moteur COMPANION signé et de ses capacités locales confirmées.':'';
     const resourceGuidance={
-      INSUFFICIENT_FREE_RAM:'Le profil LIGHT exige au moins 2 Gio de mémoire physique disponible (1 Gio pour le calcul, 1 Gio de réserve). Libérer de la mémoire si possible ; la disponibilité sera revérifiée automatiquement.',
+      INSUFFICIENT_FREE_RAM:'Mémoire libre requise selon le profil — Léger 2 Gio, Équilibré 4 Gio, Performances 7 Gio. Je revérifierai la disponibilité du PC.',
       PC_PRIORITY:'Le PC reste prioritaire ; vérifier notamment son alimentation.',
-      PC_CPU_BUSY:'Le CPU est trop occupé selon la politique de priorité de COMPANION (70 % ou plus). Attendre une nouvelle mesure.',
+      PC_CPU_BUSY:'Le processeur est trop sollicité. Je vérifierai la prochaine mesure.',
       COMPUTE_BUSY:'Un calcul local occupe déjà le créneau disponible.',
       COMPUTE_TELEMETRY_STALE:'Attendre une mesure locale récente.',
       COMPUTE_TELEMETRY_MISSING:'Attendre une mesure locale de COMPANION.',
@@ -103,8 +103,8 @@ export function discoverMax2MandateMission(state) {
       ?' RAM libre mesurée : '+detail.free_ram_mb+' Mio ; minimum requis : '+detail.required_ram_mb+' Mio.':'';
     const cpuDetail=reason==='PC_CPU_BUSY'&&detail&&typeof detail==='object'&&!Array.isArray(detail)&&
       typeof detail.cpu_percent==='number'&&Number.isFinite(detail.cpu_percent)&&detail.cpu_percent>=0&&detail.cpu_percent<=100&&
-      detail.threshold_percent===70
-      ?' CPU mesuré : '+detail.cpu_percent+' % ; seuil de priorité : 70 %.':'';
+      [70,80].includes(detail.threshold_percent)&&detail.cpu_percent>=detail.threshold_percent
+      ?' Charge mesurée de '+detail.cpu_percent+' % pour un seuil de '+detail.threshold_percent+' %.':'';
     return wait('Calcul local en attente : '+reason+extra+update+resource+ramDetail+cpuDetail,true);
   }
   if(admission?.local_readiness!=='READY'||admission.runtime_enabled!==true||

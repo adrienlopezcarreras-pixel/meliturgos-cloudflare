@@ -62,8 +62,13 @@ test('reject cloud, same planning model/digest and excess output',()=>{
     x=>x.models[2].modelDigest='fake']){const input=e();mutate(input);assert.equal(buildMax2LocalMandate(d(),input),null);}
 });
 test('reject stale or unsafe draft metadata and bind exact owner version',()=>{
-  for(const delta of [{ok:false},{activation_authorized:true},{profile:'balanced'},{owner_control_version:0},{provider_invocation_attempted:true}])
+  for(const delta of [{ok:false},{activation_authorized:true},{profile:'off'},{profile:'constructor'},{profile:'BALANCED'},{owner_control_version:0},{provider_invocation_attempted:true}])
     assert.equal(max2DraftIdentity({...d(),...delta}),null);
+  for(const profile of ['light','balanced','performance']){
+    const response={...d(),profile};
+    assert.equal(max2DraftIdentity(response).profile,profile);
+    assert.deepEqual(buildMax2LocalMandate(response,e()),buildMax2LocalMandate(d(),e()));
+  }
   const first=d(),second=d();second.owner_control_version++;
   assert.notDeepEqual(max2DraftIdentity(first),max2DraftIdentity(second));
   second.draft.localPublication=true;assert.equal(max2DraftIdentity(second),null);
@@ -252,8 +257,8 @@ test('mandate discovery distinguishes blockers without selecting any mission',as
 
 test('light profile blocker explains only canonical details without selecting or authorizing a mission',async()=>{
   for(const [detail,expected] of [
-    ['OWNER_PROFILE_NOT_LIGHT',/Choisir le profil léger/],
-    ['EFFECTIVE_PROFILE_NOT_LIGHT',/profil léger effectif/],
+    ['OWNER_PROFILE_NOT_LIGHT',/profil léger.*1\.5\.50.*Équilibré et Performances/],
+    ['EFFECTIVE_PROFILE_NOT_LIGHT',/profil actif/],
     ['CPU_SAMPLE_INVALID',/mesure CPU locale valide/],
     ['CPU_AT_OR_ABOVE_TARGET',/Ancien moteur COMPANION.*inférieur à 15 %.*Mettre à jour/],
     ['IDLE_SLOT_NOT_CONFIRMED',/Aucun calcul actif/],
@@ -281,8 +286,8 @@ test('light profile blocker explains only canonical details without selecting or
 
 test('resource WAIT describes actual LIGHT constraints and never submits a mandate',async()=>{
   for(const [reason,expected] of [
-    ['INSUFFICIENT_FREE_RAM',/2 Gio.*1 Gio.*1 Gio/],
-    ['PC_CPU_BUSY',/priorité de COMPANION.*70 %/],
+    ['INSUFFICIENT_FREE_RAM',/2 Gio.*4 Gio.*7 Gio/],
+    ['PC_CPU_BUSY',/processeur.*prochaine mesure/],
     ['PC_PRIORITY',/PC reste prioritaire/],
     ['COMPUTE_BUSY',/calcul local occupe/],
     ['COMPUTE_TELEMETRY_STALE',/mesure locale récente/],
@@ -323,7 +328,9 @@ test('CPU busy WAIT displays measured CPU and threshold while leaving authorizat
     reason_detail:{cpu_percent:72.4,threshold_percent:70}};
   const found=discoverMax2MandateMission(s);
   assert.equal(found.jobId,null);
-  assert.match(found.note,/CPU mesuré : 72\.4 % ; seuil de priorité : 70 %/);
+  assert.match(found.note,/Charge mesurée de 72\.4 % pour un seuil de 70 %/);
+  const info=s.max2_local_admission;
+  assert.match(discoverMax2MandateMission({...s,max2_local_admission:{...info,reason_detail:{cpu_percent:82.5,threshold_percent:80}}}).note,/82\.5 %.*80 %/);
   const f=uiFixture({state:s});await f.el('melFullMax2Mandate').onclick();
   assert.match(f.el('max2MandateNote').textContent,/72\.4 %.*70 %/);
   assert.equal(f.el('max2MandateSend').disabled,true);

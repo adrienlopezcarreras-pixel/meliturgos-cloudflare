@@ -154,3 +154,26 @@ test('v2 uses Companion PC priority instead of a separate MAX2 total CPU thresho
  }
  assert.equal((await evaluateMax2LocalCandidateAdmission(localEnv({engineVersion:'1.5.45',cpuContract:'v2'}),evidence())).code,'LOCAL_AI_CPU_GUARD_ENGINE_REQUIRED');
 });
+
+test('v3 uses the exact selected profile and CPU recovery headroom, without provider calls',async()=>{
+ const {readMax2LocalReleasePreflight,readMax2LocalReadiness}=await import('../../src/evolution/max2-local-only-policy.js');
+ for(const [profile,target,ram] of [['light',15,2048],['balanced',35,4096],['performance',60,7168]]){
+  const env=(overrides={})=>localEnv({cpuContract:'v3',engineVersion:'1.5.50',profile,cpu:79.9,ram,...overrides});
+  const ready=await readMax2LocalReleasePreflight(env());
+  assert.equal(ready.local_readiness,'READY',JSON.stringify(ready));
+  assert.equal(ready.profile,profile);
+  assert.equal(ready.cpu_target_percent,target);
+  assert.equal(ready.provider_invocation_attempted,false);
+  const busy=await readMax2LocalReleasePreflight(env({cpu:80}));
+  assert.equal(busy.reason,'PC_CPU_BUSY');
+  assert.deepEqual(busy.reason_detail,{cpu_percent:80,threshold_percent:80});
+  const low=await readMax2LocalReleasePreflight(env({ram:ram-1}));
+  assert.equal(low.reason,'INSUFFICIENT_FREE_RAM');
+  assert.equal(low.reason_detail.required_ram_mb,ram);
+  for(const overrides of [{engineVersion:'1.5.49'},{cpuContract:'v2'},{activeJobs:1},{stale:true},{enabled:false},{pinned:false},{queueState:'receipt_pending'}])
+   assert.equal((await readMax2LocalReleasePreflight(env(overrides))).local_readiness,'WAIT',JSON.stringify(overrides));
+  const options={requirePinnedModel:true,cpuRecoveryAfter:Date.now()-200};
+  assert.equal((await readMax2LocalReadiness(env({cpu:80-target}),options)).code,'MAX2_LOCAL_TEACHER_CPU_COOLDOWN');
+  assert.equal((await readMax2LocalReadiness(env({cpu:79-target}),options)).ok,true);
+ }
+});

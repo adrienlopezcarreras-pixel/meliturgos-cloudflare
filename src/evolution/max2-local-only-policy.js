@@ -2,7 +2,7 @@
 // Reuses the existing MEL green PC marker and canonical Companion consent.
 import { readMax2OneClickPolicy } from './max2-one-click-policy.js';
 import { localPcModelReady } from '../models/local-pc-model.js';
-import { COMPANION_COMPUTE_PROFILES,getOwnerCompanionComputeReadiness,supportsMax2ObservedCpuGuard } from '../devices/companion-compute-admission.js';
+import { COMPANION_COMPUTE_PROFILES,getOwnerCompanionComputeReadiness,supportsMax2ObservedCpuGuard,supportsMax2OwnerProfiles,max2CpuThreshold } from '../devices/companion-compute-admission.js';
 
 // The same 20-second observation horizon as the Companion owner status.
 const receiptVetoStates=new Set(['receipt_pending','execution_intent_pending','local_slot_quarantined',
@@ -64,7 +64,7 @@ export async function readMax2LocalReadiness(env, { requirePinnedModel = false, 
     // clears, retries or adjudicates a journal. Missing/stale diagnostics
     // do not become proof of recovery; canonical claim fences still apply.
     if (hasFreshMax2CompanionReceiptVeto(metadata)) return wait('MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED');
-    const decision = getOwnerCompanionComputeReadiness({ ...row, metadata });
+    const decision = getOwnerCompanionComputeReadiness({ ...row, metadata },{max2:requirePinnedModel});
     if (!decision.allowed) return wait(decision.reason || 'MAX2_LOCAL_PC_NOT_READY',
       ['INSUFFICIENT_FREE_RAM','PC_CPU_BUSY'].includes(decision.reason) ? decision.resource_detail : undefined);
     if (metadata.local_only_ollama_contract !== 'v1') return wait('LOCAL_AI_STRICT_ENGINE_REQUIRED');
@@ -73,11 +73,11 @@ export async function readMax2LocalReadiness(env, { requirePinnedModel = false, 
       return wait('LOCAL_AI_MODEL_DIGEST_ENGINE_REQUIRED');
     if (!supportsMax2ObservedCpuGuard(metadata))
       return wait('LOCAL_AI_CPU_GUARD_ENGINE_REQUIRED');
-    // MAX2 green PC is the owner's light profile, not a higher profile
-    // temporarily downscaled by free RAM. Match the claim-time CPU fence.
+    // Legacy engines and unpinned operations still require the light profile.
+    const ownerProfiles=requirePinnedModel&&supportsMax2OwnerProfiles(metadata);
     const lightWait = detail => wait('LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE', detail);
-    if (decision.profile !== 'light') return lightWait('OWNER_PROFILE_NOT_LIGHT');
-    if (decision.effective_profile !== 'light') return lightWait('EFFECTIVE_PROFILE_NOT_LIGHT');
+    if (!ownerProfiles && decision.profile !== 'light') return lightWait('OWNER_PROFILE_NOT_LIGHT');
+    if (decision.effective_profile !== decision.profile) return lightWait('EFFECTIVE_PROFILE_NOT_LIGHT');
     if (!Number.isFinite(metadata.local_compute_telemetry?.cpu_percent))
       return lightWait('CPU_SAMPLE_INVALID');
     // Legacy signed v1 engines still enforce the old global limit locally.
@@ -87,14 +87,14 @@ export async function readMax2LocalReadiness(env, { requirePinnedModel = false, 
     if (metadata.local_compute_telemetry.active_jobs !== 0)
       return lightWait('IDLE_SLOT_NOT_CONFIRMED');
     // After an actual CPU abort require a new observation beyond the
-    // cooldown and leave room for the full light profile below the PC limit.
+    // cooldown and leave room for the selected profile below the PC limit.
     // This can only restrict admission. The native guard still runs.
     if (cpuRecoveryAfter !== null) {
       const t = metadata.local_compute_telemetry;
       if (!Number.isSafeInteger(cpuRecoveryAfter) || cpuRecoveryAfter <= 0 ||
           !Number.isSafeInteger(t.observed_at) || t.observed_at < cpuRecoveryAfter ||
           t.observed_at > Date.now() ||
-          t.cpu_percent + COMPANION_COMPUTE_PROFILES.light.cpu_percent >= 70)
+          t.cpu_percent + COMPANION_COMPUTE_PROFILES[decision.profile].cpu_percent >= max2CpuThreshold(ownerProfiles?metadata:null))
         return wait('MAX2_LOCAL_TEACHER_CPU_COOLDOWN');
     }
     return { ok: true, device_id: ready.device_id, profile: decision.effective_profile,
@@ -130,7 +130,7 @@ export async function readMax2LocalReleasePreflight(env) {
     reason: ready.ok ? 'LOCAL_ADMISSION_METADATA_READY' : ready.code,
     reason_detail: ready.detail ?? null,
     profile: ready.ok ? ready.profile : null,
-    cpu_target_percent: 15,
+    cpu_target_percent: ready.ok ? COMPANION_COMPUTE_PROFILES[ready.profile].cpu_percent : 15,
     cloud_invocation_allowed: false,
     provider_invocation_attempted: false,
     activation_authorized: false,

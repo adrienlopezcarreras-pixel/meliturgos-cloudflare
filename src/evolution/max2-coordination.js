@@ -84,7 +84,7 @@ rule('WAIT_FOR_PC', false, 'Le PC donne la priorité à ton activité. Je vérif
   'PC_PRIORITY','LOCAL_AI_PC_PRIORITY');
 rule('WAIT_FOR_PC', false, 'Le moteur local est hors ligne. Je contrôlerai sa disponibilité au prochain cycle.',
   'LOCAL_AI_ENGINE_OFFLINE');
-rule('WAIT_FOR_PC', false, 'Le poste ne confirme pas le profil léger requis. Je revérifierai ce profil avant de lancer le modèle.',
+rule('WAIT_FOR_PC', false, 'Je vérifie le profil sélectionné et la compatibilité du moteur Windows à chaque cycle. Les profils Équilibré et Performances exigent le contrat MAX2 v3.',
   'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE');
 rule('WAIT_FOR_PC', false, 'Je n’ai pas de mesure récente et valide des ressources du PC. Je vérifierai la prochaine mesure avant de lancer le modèle.',
   'COMPUTE_TELEMETRY_STALE','COMPUTE_TELEMETRY_MISSING','COMPUTE_TELEMETRY_INVALID',

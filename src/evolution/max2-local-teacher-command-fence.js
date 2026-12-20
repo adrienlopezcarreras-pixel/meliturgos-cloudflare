@@ -4,13 +4,12 @@
 import {readAutonomyControl} from './autonomy-control.js';
 import {readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
 import {isMax2LocalTeacherRequest} from './max2-preteacher-admission.js';
-import {buildLocalTeacherMessages} from './max2-local-teacher-review.js';
 import {verifyMax2AutonomyLeaseFence} from './max2-runtime-lease-fence.js';
 import {AUTONOMY_RUNTIME_LEASE_KEY} from './autonomy-runtime-lease.js';
 import {SINGLE_FLIGHT_AUTONOMY_JOB_SQL} from './provider-exhaustion-rotation.js';
 import {MAINTENANCE_FENCE_ID} from '../maintenance/maintenance-gate.js';
 import {planSha256} from '../portability/atomic-dispatch.mjs';
-import {evaluateQueuedOptionalComputeClaim} from '../devices/companion-compute-admission.js';
+import {isMax2Profile, evaluateQueuedOptionalComputeClaim} from '../devices/companion-compute-admission.js';
 
 import {MAX2_DEVICE_NOW_SQL as NOW_SQL,readMax2PinnedDevice,runningHeartbeatValid,MAX2_RUNNING_BEAT_SQL} from './max2-running-heartbeat.js';
 const sha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
@@ -54,6 +53,9 @@ export async function readMax2LocalTeacherCommandClaimFence({env,row,plan,now=Da
   const job={...raw,optional_context:JSON.parse(raw.optional_context||'null'),plan_json:JSON.parse(raw.plan_json),result_json:result},bridge=result.teacher_bridge;
   if(!isMax2LocalTeacherRequest(job)||bridge?.status!=='WAITING_TEACHER'||bridge.review!=null)
    return denied('MAX2_LOCAL_TEACHER_REQUEST_INVALID');
+  // Status reads and ordinary commands do not inspect code. Load the parser
+  // only for a bound Teacher review. A failed import denies the claim.
+  const {buildLocalTeacherMessages}=await import('./max2-local-teacher-review.js');
   const request=bridge.request,rec=records.find(r=>r.commandId===row.id),messages=buildLocalTeacherMessages(job);
   // The parsed owner authority and the CAS row MUST describe the same
   // snapshot. An owner STOP between those reads must never be treated as
@@ -84,7 +86,7 @@ export async function readMax2LocalTeacherCommandClaimFence({env,row,plan,now=Da
      plan.internal_executor!==true||plan.steps.length!==1||
      plan.steps[0].action!=='sovereignty.ai.invoke'||p?.model!==spec.model||
      p.model_digest!==spec.modelDigest||p.local_only!==true||
-     p.required_compute_profile!=='light'||p.max_tokens!==spec.outputLimit||
+     !isMax2Profile(p.required_compute_profile)||p.max_tokens!==spec.outputLimit||
      p.temperature!==0||p.owner_inference_deadline_ms!==rec.deadlineAt||
      !same(p.messages,messages)||Object.keys(p).sort().join(',')!==
       'local_only,max_tokens,messages,model,model_digest,owner_inference_deadline_ms,required_compute_profile,temperature')
@@ -109,9 +111,9 @@ export async function readMax2LocalTeacherCommandClaimFence({env,row,plan,now=Da
    const compute=evaluateQueuedOptionalComputeClaim({plan,device,now});
    if(!compute.ok)return denied(max2LocalTeacherComputeClaimCode(compute));
   }else{
-   // A running inference consumes the only light slot. Do not require
+   // A running inference consumes the only MAX2 slot. Do not require
    // active_jobs=0 after the claim, but continue to verify owner consent.
-   if(!runningHeartbeatValid(metadata,device.observed_at,now))
+   if(!runningHeartbeatValid(metadata,device.observed_at,now,p.required_compute_profile))
     return denied('MAX2_LOCAL_TEACHER_DEVICE_UNAVAILABLE');
   }
   // SQL CAS closes the gap between the above reads and the native claim.

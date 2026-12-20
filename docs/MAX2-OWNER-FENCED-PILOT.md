@@ -405,3 +405,19 @@ Pour les plans locaux V5 à V7, une deuxième commande prise en charge peut éch
 Seuls les échecs terminaux confirmés `SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE` et `SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED` sont reconnus dans cette situation. La révocation ne prouve pas sa cause. Une commande en cours, un retrait du consentement local, une preuve altérée ou un arrêt propriétaire empêchent la reprise. Le traitement ne renvoie aucune des deux commandes.
 
 L’archive `mel.max2.interrupted-pair-archive/v1` conserve le point de reprise et les deux preuves. L’approbation devient caduque. Le plan reste non livré. Une nouvelle inspection du Teacher doit précéder toute nouvelle demande et les contrôles de publication restent applicables.
+
+### MAX2 local profiles and total PC load
+
+For model-digest-bound Teacher and development commands, engine 1.5.50 or newer must advertise `max2_observed_cpu_guard_contract=v3` before MEL can use the owner's Balanced or Performance setting. The existing Light, Balanced and Performance profiles target 15%, 35% and 60% of logical processors for thread selection. Rounding and the existing thread cap apply. These are scheduling targets. They do not measure actual CPU usage.
+
+| Saved profile | Minimum free RAM for admission | v3 stop threshold |
+| --- | ---: | ---: |
+| Light | 2048 MiB | 80% total CPU |
+| Balanced | 4096 MiB | 80% total CPU |
+| Performance | 7168 MiB | 80% total CPU |
+
+Windows also checks the installed model size and the RAM reserve. The profile does not select another model or grant GPU access. A profile change before claim invalidates the signed request. A change during inference requests cancellation. The existing receipt must be reconciled before further work. Preserve the original plan digest even if the owner subsequently changes the setting. CPU recovery requires the cooldown and a new observation leaving room for the selected target below the threshold.
+
+Legacy v1 and v2 engines retain Light and their respective 15% and 70% guards. Unpinned requests and other applications retain their previous rules. An unavailable status poll leaves the PC indicator waiting for fresh evidence. Neither a green indicator nor an accepted draft proves that the model ran.
+
+The isolated claim matrix exercises 45,045 combinations. Teacher, SQLite, receipt and Windows loopback tests use fixtures. A live rollout requires the official independently verified signing stage, validated publisher, exact script body, an intact recovery copy and a new heartbeat. Check each selected profile with a live local receipt before certifying it. For recovery, pause dispatch, preserve unresolved receipts and use the existing signed recovery process with version checks intact. Never install an unsigned copy or force a downgrade.

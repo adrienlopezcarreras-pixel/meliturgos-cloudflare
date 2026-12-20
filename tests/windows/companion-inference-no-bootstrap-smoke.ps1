@@ -66,8 +66,10 @@ try {
     [pscustomobject]@{name='small-b:latest';size=943718400;digest=('sha256:'+$d2)},
     [pscustomobject]@{name='remote-alias';size=1;digest=$d2;remote_host='remote.example'}
   )}
-  $p=Get-SovereigntyLocalAiState -NoBootstrap -Profile 'light' -RequireLocalOnly -PinnedModel 'small-b:latest' -PinnedDigest $d2
-  if($p.model -cne 'small-b:latest' -or $p.model_digest -cne $d2){throw 'PINNED_MODEL_NOT_SELECTED'}
+  foreach($profileName in @('light','balanced','performance')){
+    $p=Get-SovereigntyLocalAiState -NoBootstrap -Profile $profileName -RequireLocalOnly -PinnedModel 'small-b:latest' -PinnedDigest $d2
+    if($p.model -cne 'small-b:latest' -or $p.model_digest -cne $d2){throw 'PINNED_MODEL_NOT_SELECTED'}
+  }
   foreach($bad in @($d1,('c'*64))){
     try { [void](Get-SovereigntyLocalAiState -NoBootstrap -Profile 'light' -RequireLocalOnly -PinnedModel 'small-b:latest' -PinnedDigest $bad);throw 'PINNED_DIGEST_NOT_REJECTED' }
     catch {if([string]$_.Exception.Message -ne 'SOVEREIGNTY_AI_PINNED_MODEL_MISMATCH'){throw}}

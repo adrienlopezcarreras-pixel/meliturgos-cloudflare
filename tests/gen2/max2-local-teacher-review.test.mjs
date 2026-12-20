@@ -1,3 +1,4 @@
+import {registerTeacherClaimTests} from '../helpers/max2-teacher-claims.mjs';
 import {registerTeacherDecisionTests} from '../helpers/max2-teacher-decision.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,7 +10,7 @@ import {D1DevJobRepository} from '../../src/dev/d1-dev-job-repository.js';
 import {ensureCompanionSovereigntyTables} from '../../src/portability/companion-sovereignty-executor.js';
 import {tryAcquireAutonomyRuntimeLease} from '../../src/evolution/autonomy-runtime-lease.js';
 import {readMax2OneClickPolicy,makeMax2OneClickIntent} from '../../src/evolution/max2-one-click-policy.js';
-import {hasUsableMax2TeacherInspection,buildLocalTeacherMessages,parseLocalTeacherVerdict,runMax2LocalTeacherReview,verifyMax2LocalTeacherApprovalReceipt,expireUnclaimedMax2TeacherReceipt,retireStaleMax2LocalTeacherApproval} from '../../src/evolution/max2-local-teacher-review.js';
+import {hasUsableMax2TeacherInspection,buildLocalTeacherMessages,parseLocalTeacherVerdict,runMax2LocalTeacherReview,verifyMax2LocalTeacherApprovalReceipt,retireStaleMax2LocalTeacherApproval} from '../../src/evolution/max2-local-teacher-review.js';
 import {planSha256} from '../../src/portability/atomic-dispatch.mjs';
 import {max2LocalTeacherComputeClaimCode} from '../../src/evolution/max2-local-teacher-command-fence.js';
 import {isMax2TeacherPreExecutionFailure} from '../../src/evolution/max2-local-teacher-review.js';
@@ -30,58 +31,7 @@ function waiting(){
   security:{candidate_only:true,no_secret_exposure:true,no_destructive_d1:true,zero_added_cost:true,production_deploy_allowed:false}},
   evidence:{execution_policy:'LOCAL_ONLY',candidate_sha:candidate}}}};
 }
-test('expired never-claimed Teacher command settles only its exact pending receipt, never replays',async()=>{
- const db=sqliteD1();
- try{
-  await ensureCompanionSovereigntyTables(db);
-  const created=Date.now()-115000,deadline=created+110000,now=created+115000;
-  const commandId='a14b3f0e-1f24-4837-8fa9-727c10a41b11';
-  const sessionId='a14b3f0e-1f24-4837-8fa9-727c10a41b12';
-  const deviceId='pc-1';
-  const plan={schema:'mel.sovereignty.local-command/v1',owner_authorized:true,internal_executor:true,
-   steps:[{id:'sovereignty-1',action:'sovereignty.ai.invoke',payload:{
-    model,model_digest:modelDigest,local_only:true,required_compute_profile:'light',
-    owner_inference_deadline_ms:deadline,messages:[{role:'user',content:'synthetic only'}],max_tokens:256}}]};
-  const planJson=JSON.stringify(plan);
-  const record={commandId,sessionId,deadlineAt:deadline,identity:{workerSha:sha},
-   planDigest:await planSha256(planJson)};
-  await db.prepare("INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at) VALUES(?,?,?,?,?,?)")
-   .bind(commandId,deviceId,sessionId,planJson,'PENDING',created).run();
-  const read=()=>db.prepare('SELECT * FROM computer_commands WHERE id=?').bind(commandId).first();
-  assert.equal(await expireUnclaimedMax2TeacherReceipt({db,row:await read(),record,deviceId,now:deadline-1}),false);
-  assert.equal((await read()).status,'PENDING');
-  assert.equal(await expireUnclaimedMax2TeacherReceipt({db,row:await read(),record:{...record,sessionId:'other'},deviceId,now}),false);
-  assert.equal(await expireUnclaimedMax2TeacherReceipt({db,row:await read(),record:{...record,planDigest:'e'.repeat(64)},deviceId,now}),false);
-  assert.equal(await expireUnclaimedMax2TeacherReceipt({db,row:await read(),record,deviceId,now}),true);
-  const row=await read();
-  assert.equal(row.status,'FAILED');
-  assert.equal(row.error_code,'MAX2_LOCAL_TEACHER_EXPIRED_NOT_CLAIMED');
-  assert.equal(row.claimed_at,null);
-  assert.equal(row.result_json,null);
-  assert.equal(row.finished_at,now);
-  assert.equal(await expireUnclaimedMax2TeacherReceipt({db,row,record,deviceId,now:now+1}),false);
- }finally{db.close();}
-});
-test('expired Teacher recovery never adjudicates running or ambiguously claimed work',async()=>{
- const db=sqliteD1();
- try{
-  await ensureCompanionSovereigntyTables(db);
-  const created=Date.now()-115000,deadline=created+110000,now=created+115000;
-  const commandId='b14b3f0e-1f24-4837-8fa9-727c10a41b11',sessionId='b14b3f0e-1f24-4837-8fa9-727c10a41b12';
-  const planJson=JSON.stringify({schema:'mel.sovereignty.local-command/v1',owner_authorized:true,internal_executor:true,
-   steps:[{action:'sovereignty.ai.invoke',payload:{local_only:true,required_compute_profile:'light',owner_inference_deadline_ms:deadline}}]});
-  const record={commandId,sessionId,deadlineAt:deadline,identity:{workerSha:sha},planDigest:await planSha256(planJson)};
-  await db.prepare("INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at) VALUES(?,?,?,?,?,?)")
-   .bind(commandId,'pc-1',sessionId,planJson,'PENDING',created).run();
-  const read=()=>db.prepare('SELECT * FROM computer_commands WHERE id=?').bind(commandId).first();
-  await db.prepare("UPDATE computer_commands SET status='RUNNING',claimed_at=? WHERE id=?").bind(created+100,commandId).run();
-  assert.equal(await expireUnclaimedMax2TeacherReceipt({db,row:await read(),record,deviceId:'pc-1',now}),false);
-  assert.equal((await read()).status,'RUNNING');
-  await db.prepare("UPDATE computer_commands SET status='PENDING' WHERE id=?").bind(commandId).run();
-  assert.equal(await expireUnclaimedMax2TeacherReceipt({db,row:await read(),record,deviceId:'pc-1',now}),false);
-  assert.equal((await read()).claimed_at,created+100);
- }finally{db.close();}
-});
+registerTeacherClaimTests({fixture,sha,model,modelDigest});
 test('local Teacher requires exact inspected candidate and cannot accept bare or embellished approval',()=>{
  const j=waiting();assert.ok(buildLocalTeacherMessages(j));
  for(const mutate of [x=>x.result_json.teacher_bridge.request.inspection.candidate_remote_verified=false,
@@ -146,7 +96,7 @@ test('existing in-budget Teacher inputs stay identical and oversized mandatory e
  r.objective='"'.repeat(1500);
  assert.equal(buildLocalTeacherMessages(j),null);
 });
-async function fixture(fn,{cpuFailureAt=0,throughCode=false,badPlan=null,planningFixture=false,stop=false,head=candidate,withIntent=true,response=answer,outputFields={},terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null,receiptSlotBusy=false,missingLaunchSha=false,pinnedIncomplete=false,correctedPrompt=false,runtimeGenerated=false,paired=false,pairedId='MEL-LIFE-01',proofTask=false,planningVersion=undefined,repairRequired=false}={}){
+async function fixture(fn,{ownerProfile=null,cpuFailureAt=0,throughCode=false,badPlan=null,planningFixture=false,stop=false,head=candidate,withIntent=true,response=answer,outputFields={},terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null,receiptSlotBusy=false,missingLaunchSha=false,pinnedIncomplete=false,correctedPrompt=false,runtimeGenerated=false,paired=false,pairedId='MEL-LIFE-01',proofTask=false,planningVersion=undefined,repairRequired=false}={}){
  const db=sqliteD1();
  try{
   const at=Date.now(),canonical=new D1DevJobRepository(db),j=waiting();
@@ -224,7 +174,8 @@ async function fixture(fn,{cpuFailureAt=0,throughCode=false,badPlan=null,plannin
    // A historical structured proof must start with a device that actually accepts it.
    ...((planningFixture&&badPlan!=='TEXT'||proofTask&&planningVersion===7)?{max2_structured_plan_contract:'v1'}:{}),
    local_compute_enabled:true,local_compute_profile:'light',local_compute_gpu_enabled:false,
-   local_compute_telemetry:{observed_at:at,cpu_percent:35,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:false,active_jobs:0}};
+   ...(ownerProfile?{engine_version:'1.5.50',max2_observed_cpu_guard_contract:'v3',local_compute_profile:ownerProfile}:{}),
+   local_compute_telemetry:{observed_at:at,cpu_percent:ownerProfile?79:35,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:false,active_jobs:0}};
   await db.prepare('INSERT INTO computer_devices(id,token_hash,name,platform,capabilities,allowed_apps,halted,created_at,last_seen_at,metadata) VALUES(?,?,?,?,?,?,?,?,?,?)')
    .bind('pc-1','fixture','pc','windows','[]','[]',0,at,at,JSON.stringify(metadata)).run();
   let receiptJobId=j.id;

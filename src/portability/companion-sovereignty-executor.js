@@ -1,6 +1,6 @@
 import { planSha256 } from './atomic-dispatch.mjs';
 import { isLocalSovereigntyAction } from './local-sovereignty-actions.js';
-import {evaluateMeasuredOptionalCompute,supportsMax2ObservedCpuGuard} from '../devices/companion-compute-admission.js';
+import {evaluateMeasuredOptionalCompute,supportsMax2ObservedCpuGuard,pinnedMax2Compute,matchesMax2Profile} from '../devices/companion-compute-admission.js';
 
 function clean(v,max=300){return String(v||'').trim().slice(0,max);}
 const sleep=(ms,signal)=>new Promise(resolve=>{
@@ -225,7 +225,13 @@ export function createCompanionSovereigntyExecutor(env,{
           return {ok:false,code:'LOCAL_AI_MODEL_DIGEST_CONTRACT_REQUIRED'};
         if(payload?.required_compute_profile!==undefined&&!supportsMax2ObservedCpuGuard(metadata))
           return {ok:false,code:'LOCAL_AI_CPU_GUARD_ENGINE_REQUIRED'};
+        const pinned=pinnedMax2Compute(metadata,payload);
+        if(payload?.required_compute_profile!==undefined&&
+           (!matchesMax2Profile(metadata,payload.required_compute_profile)||
+            (payload.required_compute_profile!=='light'&&!pinned)))
+          return {ok:false,code:'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE'};
         const admission=evaluateMeasuredOptionalCompute({
+          max2Device:pinned?metadata:null,
           enabled:true,profile:metadata.local_compute_profile||'off',
           online:true,halted:Number(device.halted)===1,
           telemetry:metadata.local_compute_telemetry,now

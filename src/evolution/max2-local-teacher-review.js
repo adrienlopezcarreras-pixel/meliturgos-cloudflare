@@ -17,7 +17,7 @@ import {planSha256} from '../portability/atomic-dispatch.mjs';
 import {verifyWorkDag,workMissionReceipt} from '../work/work-dag.js';
 import {createMax2LocalOperation} from './max2-local-step.js';
 import {validProofFields,needsBoundedPlanReview,isBoundedIncidentPlan,max2PlanningSchemaMode,proofQuestionText} from './max2-local-plan-json.js';
-import {evaluateOptionalAiResultProof} from '../devices/companion-compute-admission.js';
+import {isMax2Profile, evaluateOptionalAiResultProof} from '../devices/companion-compute-admission.js';
 import {normalizeMax2LocalFocus} from './max2-local-focus.js';
 import {isCoderFeedback} from '../learning/max2-coder-feedback.js';
 import {reviewedLocalContract} from './max2-roadmap-focus.js';
@@ -90,7 +90,7 @@ export async function recoverArchivedTeacherExpiry({db,entry,identity,requestDig
   const plan=JSON.parse(row.plan_json),step=plan.steps?.[0],p=step?.payload;
   if(plan.schema!=='mel.sovereignty.local-command/v1'||plan.owner_authorized!==true||plan.internal_executor!==true||
      plan.steps?.length!==1||step.action!=='sovereignty.ai.invoke'||p?.local_only!==true||
-     p.required_compute_profile!=='light'||p.model!==identity.model||p.model_digest!==identity.modelDigest||
+     !isMax2Profile(p.required_compute_profile)||p.model!==identity.model||p.model_digest!==identity.modelDigest||
      p.owner_inference_deadline_ms!==record.deadlineAt||
      await planSha256(JSON.stringify({messages:p.messages,max_tokens:p.max_tokens}))!==identity.inputDigest)return entry;
   return {...entry,proof:{...proof,errorCode:row.error_code}};
@@ -115,7 +115,7 @@ async function matchesExpiredHistoricalPending({row,record,identity,requestDiges
   const plan=JSON.parse(row.plan_json),step=plan.steps?.[0],p=step?.payload;
   return plan.schema==='mel.sovereignty.local-command/v1'&&plan.owner_authorized===true&&
      plan.internal_executor===true&&plan.steps?.length===1&&step.action==='sovereignty.ai.invoke'&&
-     p?.local_only===true&&p.required_compute_profile==='light'&&p.model===identity.model&&
+     p?.local_only===true&&isMax2Profile(p.required_compute_profile)&&p.model===identity.model&&
      p.model_digest===identity.modelDigest&&p.owner_inference_deadline_ms===record.deadlineAt&&
      await planSha256(JSON.stringify({messages:p.messages,max_tokens:p.max_tokens}))===identity.inputDigest;
  }catch{return false;}
@@ -152,7 +152,7 @@ async function matchesClaimedFailure({db,record,identity,requestDigest,proof,now
   if(evidence)evidence.push({commandId:record.commandId,row});
   return plan.schema==='mel.sovereignty.local-command/v1'&&plan.owner_authorized===true&&plan.internal_executor===true&&
      plan.steps?.length===1&&step.action==='sovereignty.ai.invoke'&&p?.local_only===true&&
-     p.required_compute_profile==='light'&&p.model===identity.model&&p.model_digest===identity.modelDigest&&
+     isMax2Profile(p.required_compute_profile)&&p.model===identity.model&&p.model_digest===identity.modelDigest&&
      p.owner_inference_deadline_ms===record.deadlineAt&&
      await planSha256(JSON.stringify({messages:p.messages,max_tokens:p.max_tokens}))===identity.inputDigest;
  }catch{return false;}
@@ -291,7 +291,7 @@ export async function expireUnclaimedMax2TeacherReceipt({db,row,record,deviceId,
   if(plan.schema!=='mel.sovereignty.local-command/v1'||plan.owner_authorized!==true||
      plan.internal_executor!==true||plan.steps?.length!==1||
      step.action!=='sovereignty.ai.invoke'||p?.local_only!==true||
-     p.required_compute_profile!=='light'||p.owner_inference_deadline_ms!==record.deadlineAt||
+     !isMax2Profile(p.required_compute_profile)||p.owner_inference_deadline_ms!==record.deadlineAt||
      !exactSha(record?.identity?.workerSha)||!digest(record?.planDigest)||
      await planSha256(row.plan_json)!==record.planDigest)return false;
   const saved=await db.prepare(
@@ -360,7 +360,7 @@ async function verifyLocalTeacherReceipt({env,job,intent,policy},expected,snapsh
   const plan=JSON.parse(row.plan_json),result=JSON.parse(row.result_json),p=plan.steps?.[0]?.payload;
   if(plan.schema!=='mel.sovereignty.local-command/v1'||plan.owner_authorized!==true||plan.internal_executor!==true||
      plan.steps?.length!==1||plan.steps[0].action!=='sovereignty.ai.invoke'||p?.model!==spec.model||
-     p.model_digest!==spec.modelDigest||p.local_only!==true||p.required_compute_profile!=='light'||
+     p.model_digest!==spec.modelDigest||p.local_only!==true||!isMax2Profile(p.required_compute_profile)||
      !same(p.messages,messages)||p.max_tokens!==spec.outputLimit||p.owner_inference_deadline_ms!==record.deadlineAt||
      evaluateOptionalAiResultProof({plan,result}).ok!==true||!isMax2LocalOutputComplete(result.outputs[0],spec.outputLimit))return false;
   const answer=parseLocalTeacherVerdict(result.outputs[0].text);
@@ -459,7 +459,7 @@ async function inspectPlanningArchive({env,db,job,policy,old,isolation,now=Date.
    const plan=JSON.parse(row.plan_json),step=plan.steps?.[0],p=step?.payload;
    if(plan.schema!=='mel.sovereignty.local-command/v1'||plan.owner_authorized!==true||plan.internal_executor!==true||
       plan.steps?.length!==1||step.action!=='sovereignty.ai.invoke'||p?.local_only!==true||
-      p.required_compute_profile!=='light'||p.model!==n.payload.model||p.model_digest!==n.payload.modelDigest||
+      !isMax2Profile(p.required_compute_profile)||p.model!==n.payload.model||p.model_digest!==n.payload.modelDigest||
       p.max_tokens!==n.payload.outputLimit||p.owner_inference_deadline_ms!==r.deadlineAt)return null;
    const version=j.teacher_bridge.request.spec.local_planning_prompt_version;
    const mode=max2PlanningSchemaMode(job,version);
@@ -808,11 +808,12 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
    if(!await authorized(j))return {ok:false,code:'MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED'};
    const local=await readMax2LocalReadiness(env,{requirePinnedModel:true,cpuRecoveryAfter:recoveryAfter(j)});
    const code=max2LocalTeacherReadinessBlock({authorized:true,readiness:local,expectedDeviceId:spec.deviceId});
-   return {ok:code===null,code};
+   return {ok:code===null,code,profile:local.profile};
   }
-  async function ready(){
+  async function ready(expectedProfile){
    const {j}=await current();
-   return (await readyState(j)).ok;
+   const state=await readyState(j);
+   return state.ok&&state.profile===expectedProfile;
   }
   // A retry is a new bounded review, never a replay of the old command.
   // Only an exact terminal row or an atomic NOT_SUBMITTED receipt can retire
@@ -1005,7 +1006,7 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
    const plan=JSON.parse(row.plan_json),p=plan.steps?.[0]?.payload;
    if(plan.schema!=='mel.sovereignty.local-command/v1'||plan.owner_authorized!==true||plan.internal_executor!==true||
       plan.steps?.length!==1||plan.steps[0].action!=='sovereignty.ai.invoke'||p?.model!==spec.model||
-      p.model_digest!==spec.modelDigest||p.local_only!==true||p.required_compute_profile!=='light'||
+      p.model_digest!==spec.modelDigest||p.local_only!==true||!isMax2Profile(p.required_compute_profile)||
       !same(p.messages,messages)||p.max_tokens!==spec.outputLimit||p.owner_inference_deadline_ms!==record.deadlineAt||
       !Number.isSafeInteger(record.deadlineAt))
     return wait('MAX2_LOCAL_TEACHER_RESULT_UNVERIFIED');
@@ -1081,15 +1082,15 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
      const {j,records,record}=await current(),p=JSON.parse(planJson).steps?.[0]?.payload;
      if(record||records.length>=8||j.updated_at!==initial.j.updated_at||receipt.device_id!==spec.deviceId||
         receipt.action!=='sovereignty.ai.invoke'||p?.model!==spec.model||p.model_digest!==spec.modelDigest||
-        p.local_only!==true||p.required_compute_profile!=='light'||!same(p.messages,messages)||
-        p.max_tokens!==spec.outputLimit||!await ready()||!await candidateHead())return false;
+        p.local_only!==true||p.required_compute_profile!==initialReadiness.profile||!same(p.messages,messages)||
+        p.max_tokens!==spec.outputLimit||!await ready(initialReadiness.profile)||!await candidateHead())return false;
      const binding={schema:'mel.max2.local-teacher-receipt/v1',requestId:identity.requestId,identity,requestDigest,
        commandId:receipt.command_id,sessionId,planDigest:await planSha256(planJson),deadlineAt:receipt.deadline_at};
      await repository.update(j.id,{result_json:{...j.result_json,[field]:[...records,binding]}},{expected:j});
-     return same((await current()).record,binding)&&await ready();
+     return same((await current()).record,binding)&&await ready(initialReadiness.profile);
     }});
   const dispatched=await execute({capability:'sovereignty.ai',action:'invoke',signal,payload:{model:spec.model,model_digest:spec.modelDigest,
-    messages,max_tokens:spec.outputLimit,temperature:0,local_only:true,required_compute_profile:'light'}});
+    messages,max_tokens:spec.outputLimit,temperature:0,local_only:true,required_compute_profile:initialReadiness.profile}});
   // A receipt binding wins over the immediate return: the command may have
   // been durably queued even when the acknowledgement was lost. Reconcile
   // that exact command; never create a second command here.

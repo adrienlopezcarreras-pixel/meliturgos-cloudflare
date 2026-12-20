@@ -1,4 +1,4 @@
-import {supportsMax2ObservedCpuGuard} from '../devices/companion-compute-admission.js';
+import {matchesMax2Profile,supportsMax2ObservedCpuGuard} from '../devices/companion-compute-admission.js';
 
 export const MAX2_DEVICE_NOW_SQL="(CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER))";
 const freshnessMs=35_000;
@@ -11,9 +11,9 @@ export function readMax2PinnedDevice(db,deviceId){
   ' AS observed_at FROM computer_devices WHERE id=? LIMIT 1').bind(deviceId).first();
 }
 
-export function runningHeartbeatValid(metadata,observedAt,startedAt){
+export function runningHeartbeatValid(metadata,observedAt,startedAt,requiredProfile='light'){
  const beat=metadata.engine_heartbeat_at;
- return metadata.local_compute_enabled===true&&metadata.local_compute_profile==='light'&&
+ return metadata.local_compute_enabled===true&&matchesMax2Profile(metadata,requiredProfile)&&
   metadata.local_only_ollama_contract==='v1'&&metadata.local_only_model_digest_contract==='v1'&&
   supportsMax2ObservedCpuGuard(metadata)&&Number.isSafeInteger(beat)&&beat>0&&
   Number.isSafeInteger(observedAt)&&Number.isSafeInteger(startedAt)&&startedAt>0&&
@@ -23,3 +23,17 @@ export function runningHeartbeatValid(metadata,observedAt,startedAt){
 // Match the complete metadata in the caller, then check the age again at
 // the final SQL decision. Never accept a stale or future sample in transit.
 export const MAX2_RUNNING_BEAT_SQL=' AND ('+MAX2_DEVICE_NOW_SQL+' - ?) BETWEEN 0 AND '+(freshnessMs-1);
+
+// Maintenance can archive evidence without dispatching a new inference.
+// Bind its final CAS to the live setting, including the versioned opt-in
+// for non-light profiles. A different historical setting is never replayed.
+export async function readMax2ArchiveProfile(db,deviceId){
+ const row=await db.prepare('SELECT metadata FROM computer_devices WHERE id=? LIMIT 1').bind(deviceId).first();
+ const metadata=JSON.parse(row?.metadata||'{}');
+ const profile=metadata.local_compute_profile;
+ if(!matchesMax2Profile(metadata,profile))return null;
+ return [profile,profile==='light'?null:metadata.engine_version];
+}
+export const MAX2_ARCHIVE_PROFILE_SQL=`json_extract(metadata,'$.local_compute_profile')=?
+ AND (json_extract(metadata,'$.local_compute_profile')='light' OR
+  (json_extract(metadata,'$.max2_observed_cpu_guard_contract')='v3' AND json_extract(metadata,'$.engine_version')=?))`;

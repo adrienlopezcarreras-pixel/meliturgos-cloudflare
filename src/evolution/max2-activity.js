@@ -148,7 +148,9 @@ export async function buildExecutionActivity(env,options={}){
  activity.execution_policy={required_path:'LOCAL_ONLY',companion:'required',companion_tasks:ready?'active':'waiting',
   companion_proofs:ready?'available':'unconfirmed',blocks_progress:!ready};
  activity.pc_executor={...activity.pc_executor,required:true,role:'local_inference',
-  local_coder:ready,local_coder_reason:ready?null:pc.code,proofs:ready?'available':'unconfirmed'};
+  local_coder:ready,local_coder_reason:ready?null:pc.code,
+  ...(ready?{max2_profile:pc.profile}:pc.detail==='OWNER_PROFILE_NOT_LIGHT'?{max2_profile_update:true}:{}),
+  proofs:ready?'available':'unconfirmed'};
  activity.max2={local_ready:ready,package_enabled:env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED==='true'||
   Boolean(access?.allowed&&raw&&await authorizedPackage(env,access,raw,now)),
   runtime_enabled:env.MEL_MAX2_RUNTIME_ENABLED==='true'&&env.MEL_MAX2_LOCAL_RUNTIME_ENABLED==='true'};

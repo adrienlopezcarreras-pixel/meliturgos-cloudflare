@@ -871,7 +871,9 @@ test "${MAX2_LOCAL_PREFLIGHT_CODE}" = "200"
 node - <<'NODE'
 const d=require('./production-max2-local-preflight.json');
 if(d?.ok!==true||d?.schema!=='mel.max2.local-release-preflight/v1'||d?.deployed_sha!==process.env.EXPECTED_SHA||
- !['READY','WAIT'].includes(d.local_readiness)||d.cpu_target_percent!==15||
+ !['READY','WAIT'].includes(d.local_readiness)||(d.local_readiness==='WAIT'?d.cpu_target_percent!==15:
+   !['light','balanced','performance'].includes(d.profile)||
+   d.cpu_target_percent!==({light:15,balanced:35,performance:60})[d.profile])||
  d.cloud_invocation_allowed!==false||d.provider_invocation_attempted!==false||d.activation_authorized!==false||
  d.production_readiness!==false||d.autonomy_started!==false) throw Error('MAX2_LOCAL_RELEASE_PREFLIGHT_INVALID');
 // Only fixed codes may cross the release log boundary. Do not output device
@@ -900,13 +902,14 @@ const ramReasonDetail=d.local_readiness==='WAIT'&&reason==='INSUFFICIENT_FREE_RA
  Number.isSafeInteger(d.reason_detail.free_ram_mb)&&d.reason_detail.free_ram_mb>=0&&d.reason_detail.free_ram_mb<=1048576&&
  Number.isSafeInteger(d.reason_detail.required_ram_mb)&&d.reason_detail.required_ram_mb>=1024&&d.reason_detail.required_ram_mb<=65536
  ? {free_ram_mb:d.reason_detail.free_ram_mb,required_ram_mb:d.reason_detail.required_ram_mb}:null;
-// Only disclose measured CPU and the fixed 70% Companion priority threshold
+// Only disclose measured CPU and the known engine-specific priority thresholds
 // for the exact PC_CPU_BUSY code. Reject every other shape or threshold.
 const cpuReasonDetail=d.local_readiness==='WAIT'&&reason==='PC_CPU_BUSY'&&
  d.reason_detail&&typeof d.reason_detail==='object'&&!Array.isArray(d.reason_detail)&&
  typeof d.reason_detail.cpu_percent==='number'&&Number.isFinite(d.reason_detail.cpu_percent)&&
- d.reason_detail.cpu_percent>=0&&d.reason_detail.cpu_percent<=100&&d.reason_detail.threshold_percent===70
- ? {cpu_percent:d.reason_detail.cpu_percent,threshold_percent:70}:null;
+ d.reason_detail.cpu_percent>=0&&d.reason_detail.cpu_percent<=100&&[70,80].includes(d.reason_detail.threshold_percent)&&
+ d.reason_detail.cpu_percent>=d.reason_detail.threshold_percent
+ ? {cpu_percent:d.reason_detail.cpu_percent,threshold_percent:d.reason_detail.threshold_percent}:null;
 const reason_detail=lightReasonDetail??ramReasonDetail??cpuReasonDetail;
 console.log(JSON.stringify({proof:'MAX2_LOCAL_ADMISSION_METADATA',state:d.local_readiness,reason,reason_detail,
  mode_selected:d.mode_selected===true,mode_marker_scope:'REQUEST_ENV_ONLY',runtime_enabled:d.runtime_enabled===true,

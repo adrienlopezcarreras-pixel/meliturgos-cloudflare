@@ -12,7 +12,7 @@ import {planSha256} from '../portability/atomic-dispatch.mjs';
 import {verifyWorkDag} from '../work/work-dag.js';
 import {readMax2LocalTeacherCommandClaimFence} from './max2-local-teacher-command-fence.js';
 import {createMax2LocalOperation} from './max2-local-step.js';
-import {evaluateQueuedOptionalComputeClaim,isTransientPinnedLocalAiClaimDelay} from '../devices/companion-compute-admission.js';
+import {isMax2Profile, evaluateQueuedOptionalComputeClaim,isTransientPinnedLocalAiClaimDelay} from '../devices/companion-compute-admission.js';
 
 import {MAX2_DEVICE_NOW_SQL as NOW_SQL,readMax2PinnedDevice,runningHeartbeatValid,MAX2_RUNNING_BEAT_SQL} from './max2-running-heartbeat.js';
 const reject=(code='MAX2_LOCAL_COMMAND_AUTHORITY_REQUIRED')=>({ok:false,code,sql:'',bindings:[]});
@@ -34,7 +34,7 @@ export async function readMax2LocalCommandClaimFence({env,row,plan,now=Date.now(
   const step=plan.steps[0],p=step?.payload;
   if(plan.schema!=='mel.sovereignty.local-command/v1'||plan.owner_authorized!==true||
      plan.internal_executor!==true||plan.steps.length!==1||step.action!=='sovereignty.ai.invoke'||
-     p.local_only!==true||p.required_compute_profile!=='light'||!digest(p.model_digest)||
+     p.local_only!==true||!isMax2Profile(p.required_compute_profile)||!digest(p.model_digest)||
      !id(row?.id)||!id(row?.device_id)||!id(row?.session_id)||typeof row.plan_json!=='string'||
      JSON.stringify(JSON.parse(row.plan_json))!==JSON.stringify(plan)||
      !Number.isSafeInteger(p.owner_inference_deadline_ms)||p.owner_inference_deadline_ms<=now)
@@ -113,9 +113,9 @@ export async function readMax2LocalCommandClaimFence({env,row,plan,now=Date.now(
    if(!compute.ok)return reject(isTransientPinnedLocalAiClaimDelay({plan,device,code:compute.code,now})
     ?'MAX2_LOCAL_COMMAND_COMPUTE_WAIT':'MAX2_LOCAL_COMMAND_COMPUTE_UNAVAILABLE');
   }else{
-   // A running inference itself consumes the one light slot. Do not treat
+   // A running inference itself consumes the one MAX2 slot. Do not treat
    // active_jobs=1 as a new claim; verify continuing owner consent instead.
-   if(!runningHeartbeatValid(metadata,device.observed_at,now))
+   if(!runningHeartbeatValid(metadata,device.observed_at,now,p.required_compute_profile))
     return reject('MAX2_LOCAL_COMMAND_COMPUTE_UNAVAILABLE');
   }
   // Recheck the exact snapshots and real SQLite time in the actual claim

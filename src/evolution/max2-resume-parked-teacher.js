@@ -1,3 +1,4 @@
+import {readMax2ArchiveProfile, MAX2_ARCHIVE_PROFILE_SQL} from './max2-running-heartbeat.js';
 import {D1DevJobRepository} from '../dev/d1-dev-job-repository.js';
 import {planSha256} from '../portability/atomic-dispatch.mjs';
 import {createGitHubCodeReader} from '../capabilities/github-code-capabilities.js';
@@ -91,6 +92,8 @@ export async function resumeParkedTeacher({env,runtimeLeaseOwner,signal,fetchImp
   const cpuRecoveryAfter=cpuRecovery?change.evidence.at(-1).row.finished_at+120000:null;
   const readiness=await readMax2LocalReadiness(env,{requirePinnedModel:true,cpuRecoveryAfter});
   if(max2LocalTeacherReadinessBlock({authorized:true,readiness,expectedDeviceId:spec.deviceId})||signal?.aborted)return null;
+  const liveProfile=await readMax2ArchiveProfile(db,spec.deviceId);
+  if(!liveProfile||liveProfile[0]!==readiness.profile||signal?.aborted)return null;
   const next={...j,teacher_bridge:null,
    autonomy_queue_pass:{passive:true,round:2,previous_status:'WAITING_DEPENDENCY',deferred_at:now},
    teacher_bridge_history:[...(j.teacher_bridge_history||[]),plan.archivedBridge],
@@ -107,12 +110,12 @@ export async function resumeParkedTeacher({env,runtimeLeaseOwner,signal,fetchImp
     AND EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control' AND metadata_json=?)
     AND ${clock}<? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0
       AND json_extract(metadata,'$.remote_access_enabled')=1 AND json_extract(metadata,'$.local_compute_enabled')=1
-      AND json_extract(metadata,'$.local_compute_profile')='light')
+      AND ${MAX2_ARCHIVE_PROFILE_SQL})
     AND ${change.evidence.map(()=>terminal).join(' AND ')}`)
    .bind(updated,JSON.stringify(next),JSON.stringify({...job.plan_json,revision:plan.revision}),
     job.id,job.updated_at,JSON.stringify(j),JSON.stringify(job.plan_json),JSON.stringify(job.optional_context),job.goal,
     JSON.stringify(job.files_json||[]),JSON.stringify(job.tests_json||[]),JSON.stringify(job.patch_json??null),
-    raw.metadata_json,intent.expiresAt,spec.deviceId,
+    raw.metadata_json,intent.expiresAt,spec.deviceId,...liveProfile,
     ...change.evidence.flatMap(({commandId,row})=>[commandId,spec.deviceId,row.session_id,row.error_code,row.plan_json,row.result_json,row.created_at,row.claimed_at,row.finished_at])).run();
   if(result?.meta?.changes!==1||result.success===false)return null;
   const saved=await repository.get(job.id);
@@ -175,6 +178,8 @@ export async function reinspectExhaustedCoreTeacher({env,job,runtimeLeaseOwner,s
    "WHERE e.status='QUEUED' AND e.job_id=? LIMIT 1").bind(job.id).first();
   if(!ledger||!same(JSON.parse(raw.metadata_json).max2_one_click_intent,intent)||
      !await verifiedIncidentContract(db,job,{requirePriority:true})||!await valid())return null;
+  const liveProfile=await readMax2ArchiveProfile(db,spec.deviceId);
+  if(!liveProfile||signal?.aborted)return null;
   const at=new Date().toISOString(),reason='TEACHER_CORE_PINNED_INCOMPLETE_EXHAUSTED';
   const next={...j,teacher_bridge:null,teacher_bridge_history:deferred?history:[...history,{...b,status:'STALE',
    stale_at:at,stale_reason:reason,current_candidate_sha:head.sha}],
@@ -197,7 +202,7 @@ export async function reinspectExhaustedCoreTeacher({env,job,runtimeLeaseOwner,s
     AND EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control' AND metadata_json=?)
     AND ${clock}<? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0
       AND json_extract(metadata,'$.remote_access_enabled')=1 AND json_extract(metadata,'$.local_compute_enabled')=1
-      AND json_extract(metadata,'$.local_compute_profile')='light')
+      AND ${MAX2_ARCHIVE_PROFILE_SQL})
     AND EXISTS (SELECT 1 FROM mel_error_ledger e JOIN mel_error_repair_snapshot s
       ON s.fingerprint=e.fingerprint AND s.generation=e.repairs
       WHERE e.job_id=dev_jobs.id AND e.status='QUEUED' AND e.fingerprint=? AND e.repairs=? AND s.request_json=?
@@ -206,7 +211,7 @@ export async function reinspectExhaustedCoreTeacher({env,job,runtimeLeaseOwner,s
    .bind(updated,JSON.stringify(next),JSON.stringify(plan),job.id,job.status,job.updated_at,JSON.stringify(j),
     JSON.stringify(job.plan_json),JSON.stringify(job.optional_context),job.goal,
     JSON.stringify(job.files_json||[]),JSON.stringify(job.tests_json||[]),JSON.stringify(job.patch_json??null),
-    raw.metadata_json,intent.expiresAt,spec.deviceId,ledger.fingerprint,ledger.repairs,ledger.request_json,
+    raw.metadata_json,intent.expiresAt,spec.deviceId,...liveProfile,ledger.fingerprint,ledger.repairs,ledger.request_json,
     ...change.evidence.flatMap(({commandId,row})=>[commandId,spec.deviceId,row.session_id,row.error_code,row.plan_json,row.result_json,row.created_at,row.claimed_at,row.finished_at])).run();
   if(result?.meta?.changes!==1||result.success===false)return null;
   const saved=await repository.get(job.id);
