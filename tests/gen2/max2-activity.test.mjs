@@ -243,3 +243,22 @@ test('Activity prioritizes an owner pause and never blames the current mission f
  const release=render({...activity,control:{paused:true,reason:'predeploy-release-safety',max_remembered:true}});
  assert.doesNotMatch(release,/puis MAX reprend|levée automatiquement/);
 });
+
+test('Teacher activity distinguishes pending, unavailable proof and an exhausted retry budget',()=>{
+ const f=state();
+ f.job.status=f.raw.status='WAITING_TEACHER';
+ const w=f.activity.watchdog={last_job_id:f.job.id,last_job_status:f.job.status,last_tick_at:new Date(f.now).toISOString()};
+ for(const [code,blocked,reason] of [
+  ['MAX2_LOCAL_TEACHER_COMMAND_PENDING',false,/enregistrée/],
+  ['MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN',true,/inconnu/],
+  ['MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED',true,/rapprocher/],
+  ['MAX2_LOCAL_TEACHER_RETRY_LIMIT',true,/limite/],
+ ]){
+  w.last_block_reason=code;
+  const stage=localMissionStage(f);
+  assert.equal(stage.blocked,blocked);
+  assert.match(stage.message,reason);
+ }
+ w.last_job_id='other';
+ assert.equal(localMissionStage(f).phase,'TEACHER');
+});
