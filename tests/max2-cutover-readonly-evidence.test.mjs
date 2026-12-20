@@ -455,6 +455,17 @@ test('LOCAL_ONLY observes the exact last command without exposing plans or grant
   assert.equal(d.step,step);assert.equal(d.planning_version,version);
   assert.equal(d.replay_safe,false);assert.doesNotMatch(JSON.stringify(p),/PRIVATE_/);
  }
+ for(const [changes,valid] of [[{},true],[{claimed_at:null},false],[{error_code:'PRIVATE'},false],
+   [{finished_at:deadlineAt},false],[{claimed_at:99999},false],[{claimed_at:100010},false]]){
+  const aiCommandRow={...command,status:'SUCCEEDED',error_code:null,created_at:100000,claimed_at:100001,finished_at:100002,...changes};
+  const fetchImpl=transport({activeMissionRows:[row],aiCommandRow});
+  const proof=await readMax2CutoverEvidence({...base,executionPolicy:'LOCAL_ONLY',fetchImpl});
+  const receipt=proof.active_mission.local_receipt_diagnosis;
+  assert.equal(receipt.state,valid?'OBSERVED':'UNKNOWN');
+  assert.equal(receipt.status,valid?'SUCCEEDED':undefined);
+  assert.equal(receipt.replay_safe,false);
+  assert.doesNotMatch(JSON.stringify(receipt),/PRIVATE/);
+ }
  const cloud=await readMax2CutoverEvidence({...base,fetchImpl:transport({activeMissionRows:[row],aiCommandRow:command})});
  assert.equal(cloud.active_mission.local_receipt_diagnosis,undefined);
  const duplicate={...row,result_json:JSON.stringify({max2_local_journal:[record,record]})};

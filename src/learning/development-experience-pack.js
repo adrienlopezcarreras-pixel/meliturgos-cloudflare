@@ -4176,4 +4176,19 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     quality: 1,
     created_at: 1797763977209
   }),
+  Object.freeze({
+    id: 'codex-max2-preuve-de-prise-en-charge-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Vérifier la chronologie d’une commande locale déclarée réussie.',
+    input: 'La commande porte un résultat et un statut de réussite. Sa prise en charge manque, contredit les horaires ou coexiste avec un code d’erreur.',
+    before: 'Se fier au statut final et au contenu de la réponse sans vérifier le début d’exécution.',
+    after: 'Vérifier ensemble la création de la commande, sa prise en charge, sa fin et sa date limite. Exiger une chronologie compatible et aucune erreur contradictoire. Réappliquer ce contrôle à la reprise puis à la vérification indépendante des reçus. En cas de doute, conserver la commande et ne pas la répéter.',
+    rationale: 'La cohérence du résultat ne suffit pas à établir que le poste a exécuté la commande dans la fenêtre autorisée.',
+    tests: ['tests/gen2/max2-local-step.test.mjs','tests/gen2/max2-local-only-workdag.test.mjs','tests/autonomy-implementation-planner.test.mjs'],
+    tags: ['max2','local-only','receipts','recovery'],
+    validated: true,
+    quality: 1,
+    created_at: 1797764992344
+  }),
 ]);

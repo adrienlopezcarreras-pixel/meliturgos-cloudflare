@@ -1,4 +1,5 @@
 // Operator diagnostic only: no DDL, mutation, provider invocation or launch grant.
+import {completedMax2LocalCommand} from '../src/evolution/max2-local-only-contract.js';
 import {pathToFileURL} from 'node:url';
 import {planSha256} from '../src/portability/atomic-dispatch.mjs';
 import {inspectCompanionSovereigntyReceipt} from '../src/portability/companion-sovereignty-executor.js';
@@ -224,10 +225,10 @@ const progressReasons=new Set([
  'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED',
  'MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED','MAX2_LOCAL_TEACHER_RECONCILIATION_REQUIRED',
  'TEACHER_APPROVAL_CANDIDATE_SHA_STALE','MAX2_REPAIR_REAUTHORIZATION_REQUIRED',
- 'MAX2_LOCAL_TERMINAL_FAILURE','MAX2_LOCAL_OUTCOME_UNKNOWN','MAX2_LOCAL_CLAIM_OVERDUE',
+ 'MAX2_LOCAL_RESULT_UNVERIFIED','MAX2_LOCAL_TERMINAL_FAILURE','MAX2_LOCAL_OUTCOME_UNKNOWN','MAX2_LOCAL_CLAIM_OVERDUE',
  'MAX2_LOCAL_COMMAND_IN_PROGRESS','MAX2_LOCAL_RECEIPT_SLOT_PENDING','MAX2_LOCAL_INFERENCE_ISOLATED',
  'MAX2_LOCAL_INFERENCE_REPLAY_BLOCKED','MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED',
- 'MAX2_INCIDENT_PLAN_DECISION','MAX2_INCIDENT_PLAN_PATH','MAX2_INCIDENT_PLAN_CONTENT',
+ 'MAX2_INCIDENT_PLAN_TEMPLATE','MAX2_INCIDENT_PLAN_DECISION','MAX2_INCIDENT_PLAN_PATH','MAX2_INCIDENT_PLAN_CONTENT',
  'MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY','MAX2_INCIDENT_PLAN_LENGTH','MAX2_INCIDENT_PLAN_EMPTY',
  'MAX2_INCIDENT_PLAN_CONTEXT','MAX2_INCIDENT_PLAN_FORMAT','MENTOR_JSON_INVALID',
  'MENTOR_CODE_SYNTAX_INVALID','MENTOR_UNINSPECTED_EDIT','MENTOR_TEST_REQUIRED'
@@ -297,6 +298,7 @@ async function localReceiptDiagnosis(select,row){
    !Array.isArray(p.steps)||p.steps.length!==1||step?.action!=='sovereignty.ai.invoke'||payload?.local_only!==true||
    payload.required_compute_profile!=='light'||payload.owner_inference_deadline_ms!==r.deadlineAt)return unknown('PLAN_INVALID');
  if(!uint(c.created_at)||c.created_at===0||!['PENDING','CLAIMED','RUNNING','FAILED','SUCCEEDED'].includes(c.status))return unknown('COMMAND_STATE_INVALID');
+ if(c.status==='SUCCEEDED'&&!completedMax2LocalCommand(c,r.deadlineAt))return unknown('COMMAND_STATE_INVALID');
  const terminal=['FAILED','SUCCEEDED'].includes(c.status);
  if(terminal?(!uint(c.finished_at)||c.finished_at<c.created_at):c.finished_at!==null)return unknown('COMMAND_STATE_INVALID');
  if(c.claimed_at!==null&&(!uint(c.claimed_at)||c.claimed_at<c.created_at||(terminal&&c.claimed_at>c.finished_at)))return unknown('COMMAND_STATE_INVALID');
