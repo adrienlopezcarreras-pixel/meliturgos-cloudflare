@@ -1354,7 +1354,13 @@ test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its 
  f.expectReceiptFor(fresh.id);
  if(badPlan?.startsWith('EXHAUST')){
   const read=()=>f.canonical.get(fresh.id);
-  for(let i=0;i<2;i++)assert.equal((await tick()).max2?.kind,'LOCAL_TEACHER_RETRY_ARCHIVED');
+  for(let i=0;i<2;i++){
+   const attempt=await tick();
+   assert.equal(attempt.max2?.kind,'LOCAL_TEACHER_RETRY_ARCHIVED');
+   assert.equal(attempt.advanced,false);
+   assert.equal(attempt.progress.waiting_external,true);
+   assert.equal(attempt.progress.block_reason,'MAX2_LOCAL_TEACHER_RETRY_READY');
+  }
   const held=await tick();
   assert.equal(held.max2.code,'MAX2_LOCAL_TEACHER_RETRY_LIMIT',JSON.stringify(held.max2));
   assert.equal(f.dispatches(),3);
@@ -2512,3 +2518,117 @@ test('Teacher CPU event before the last incomplete response stays attributable o
   assert.equal(f.dispatches(),3);
  }finally{Date.now=clock;}
 },{cpuFailureAt:1,pinnedIncomplete:true,correctedPrompt:true}));
+
+import {expectedDrainProbe,localDrainKey,isolateDrainedInference} from '../../src/evolution/max2-inference-drain.js';
+import {assertPermissionGrant} from '../../src/security/permission-broker.js';
+import {aiIsolationKey} from '../../src/portability/ai-isolation-key.js';
+
+async function oldIsolatedReview(f){
+ const {db,env}=f;
+ const now=Date.now(),deadline=now-3600000,grant=crypto.randomUUID();
+ Object.assign(env,{MELITURGOS_USER:'owner',MELITURGOS_PASSWORD:'fixture'});
+ const spec=f.policy.modelSpecs[0],pc=spec.deviceId;
+ const run=(q,...args)=>db.prepare(q).bind(...args).run();
+ const r={command_id:'historic',device_id:pc,prepared_at:deadline-110000,deadline_at:deadline,action:'sovereignty.ai.invoke'};
+ const messages=[{role:'user',content:'PRIVATE_OLD_INPUT'}];
+ const payload={messages,max_tokens:spec.outputLimit,temperature:0,model:spec.model,model_digest:spec.modelDigest,
+   local_only:true,required_compute_profile:'light',owner_inference_deadline_ms:deadline};
+ const raw=JSON.stringify({schema:'mel.sovereignty.local-command/v1',internal_executor:true,owner_authorized:true,steps:[{action:r.action,payload}]});
+ const original={schema:'mel.ai.remote-receipt/v1',status:'PREPARED',dispatch_phase:'DISPATCHING',
+  source_sha:'0'.repeat(40),dispatch_attempt_id:'first',session_id:'session',receipt:r,plan_sha256:await planSha256(raw)};
+ const probe={schema:'mel.devices.pc-control.v1',owner_authorized:true,permission_owner_id:'owner',permission_grant_id:grant,
+  steps:[{action:'system.exec',payload:{command:expectedDrainProbe(deadline),timeout_ms:20000,require_local_powershell_permission:true,require_success_exit:true}}]};
+ const output={action:'system.exec',exit_code:0,stdout:'MEL_DRAIN_V1 NO_PRIOR_OLLAMA '+(now-19000)};
+ await assertPermissionGrant(env,{owner:'owner',scope:'companion:powershell',resource:pc,deviceId:pc});
+ await run("INSERT INTO permission_grants VALUES(?,'owner','companion:powershell',?,?,'ACTIVE','owner',?,?,NULL,'k','h')",grant,pc,pc,now-90000,now+60000);
+ await run('CREATE TABLE IF NOT EXISTS computer_powershell_requests(owner_id TEXT,request_key TEXT,device_id TEXT,command_id TEXT)');
+ await run("INSERT INTO computer_powershell_requests VALUES('owner',?,?,'observation')",await localDrainKey(r),pc);
+ await run("UPDATE computer_devices SET allowed_apps=?,metadata=json_set(metadata,'$.command_queue_diag',json(?)) WHERE id=?",
+   '["powershell"]',JSON.stringify({state:'idle',received_at:now-1000}),pc);
+ await run("INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at,claimed_at) VALUES('historic',?,'session',?,'RUNNING',?,?)",pc,raw,r.prepared_at,r.prepared_at+2000);
+ await run("INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at,claimed_at,finished_at,result_json) VALUES('observation',?,'other',?,'SUCCEEDED',?,?,?,?)",pc,JSON.stringify(probe),now-24000,now-21000,now-18000,JSON.stringify({outputs:[output]}));
+ await run('CREATE TABLE IF NOT EXISTS mel_sovereignty_runtime_state(id TEXT PRIMARY KEY,state_json TEXT NOT NULL,updated_at INTEGER NOT NULL)');
+ await run('INSERT INTO mel_sovereignty_runtime_state VALUES(?,?,?)',sharedSlot,JSON.stringify(original),r.prepared_at);
+ assert.equal(await isolateDrainedInference({env,leaseOwner:f.lease}),true);
+ return {key:await aiIsolationKey(messages),messages,run};
+}
+
+test('isolated earlier inference cannot block an independently proved empty V7 plan after rotation',()=>fixture(async f=>{
+ const {key,messages}=await oldIsolatedReview(f);
+ const {out,job,old}=await rotatedApproval(f,{mutate:async (f,j)=>checkpointBeforeDispatch(f,j,'prepared')});
+ assert.equal(out?.kind,'LOCAL_TEACHER_STALE_ARCHIVED',JSON.stringify(out));
+ assert.equal(job.status,'QUEUED');
+ assert.equal(job.result_json.autonomy_queue_pass.round,2);
+ assert.equal(job.result_json.max2_local_planning_archive[0].schema,'mel.max2.unsubmitted-planning-archive/v1');
+ assert.equal(JSON.stringify(job).includes('PRIVATE_OLD_INPUT'),false);
+ assert.deepEqual(job.result_json.max2_local_teacher_receipts,old.max2_local_teacher_receipts);
+ assert.equal(out.releaseAuthorized,false);assert.equal(f.dispatches(),1);
+ assert.equal(await f.db.prepare("SELECT status FROM computer_commands WHERE id='historic'").first('status'),'RUNNING');
+ const proof=await f.db.prepare('SELECT state_json FROM mel_sovereignty_runtime_state WHERE id=?').bind(key).first();
+ assert.equal(JSON.parse(proof.state_json).replay_safe,false);
+ const {createPeriodicCompanionReceiptStore}=await import('../../src/portability/periodic-companion-receipt-store.js');
+ assert.equal(await createPeriodicCompanionReceiptStore(f.db,'ai').checkMax2Slot(messages),'MAX2_LOCAL_INFERENCE_REPLAY_BLOCKED');
+},proofSetup));
+
+for(const variant of ['replayed','observed','plan','coincident','identity','misbound','revoked','time',
+ 'late','slot','stop','lease','grant','new-work','halt','changed-proof','archive','plan-at-commit']){
+ test('isolated earlier inference remains blocking on '+variant,()=>fixture(async f=>{
+  const {key,run}=await oldIsolatedReview(f);
+  let interrupted=false;
+  const {job,out}=await rotatedApproval(f,{mutate:async (f,j)=>{
+   const d=await checkpointBeforeDispatch(f,j,'prepared');
+   if(variant==='replayed')await run("UPDATE mel_sovereignty_runtime_state SET state_json=json_set(state_json,'$.replay_safe',json('true')) WHERE id=?",key);
+   else if(variant==='observed')await run("UPDATE mel_sovereignty_runtime_state SET state_json=json_set(state_json,'$.observed','NO_LOADED_MODELS') WHERE id=?",key);
+   else if(variant==='plan')await run("UPDATE computer_commands SET plan_json=plan_json||' ' WHERE id='historic'");
+   else if(variant==='identity')await run("UPDATE computer_commands SET session_id='other' WHERE id='historic'");
+   else if(variant==='revoked')await run("UPDATE permission_grants SET status='REVOKED'");
+   else if(variant==='misbound')await run("UPDATE mel_sovereignty_runtime_state SET id=id||'-wrong' WHERE id=?",key);
+   else if(variant==='time')await run("UPDATE mel_sovereignty_runtime_state SET updated_at=? WHERE id=?",d.created_at,key);
+   else if(variant==='coincident')await run("INSERT INTO computer_commands(id,device_id,session_id,status,created_at,plan_json) VALUES('competitor','pc-1','other-session','PENDING',?,'{}')",d.created_at);
+   else{
+    const before=f.db.prepare.bind(f.db);
+    const race={
+     late:"UPDATE computer_commands SET status='SUCCEEDED',result_json='{}' WHERE id='historic'",
+     slot:"UPDATE mel_sovereignty_runtime_state SET state_json='{}' WHERE id='companion-ai-prevalidation:remote-receipt'",
+     stop:"UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.owner_stopped',json('true')) WHERE bridge_id='mel-autonomy-control'",
+     lease:"UPDATE dev_bridge_state SET last_seen=0 WHERE bridge_id='runtime-lease:autonomy-heartbeat'",
+     grant:"UPDATE permission_grants SET status='REVOKED'",
+     'new-work':"INSERT INTO computer_commands(id,device_id,session_id,status,created_at,plan_json) VALUES('other','pc-1','other-session','PENDING',1,'{}')",
+     halt:"UPDATE computer_devices SET halted=1",
+     'changed-proof':"UPDATE computer_commands SET result_json='null' WHERE id='observation'",
+     archive:"UPDATE mel_sovereignty_runtime_state SET state_json='{}' WHERE id GLOB 'max2:inference-isolated:*'",
+     'plan-at-commit':"UPDATE dev_jobs SET updated_at=updated_at+1",
+    };
+    f.db.prepare=sql=>{
+     if(!interrupted&&sql.startsWith('UPDATE dev_jobs SET')&&sql.includes('computer_powershell_requests')){
+      interrupted=before(race[variant]).runSync().meta.changes===1;
+     }
+     return before(sql);
+    };
+   }
+  }});
+  if(['late','slot','stop','lease','grant','new-work','halt','changed-proof','archive','plan-at-commit'].includes(variant))
+   assert.equal(interrupted,true);
+  assert.notEqual(out?.advanced,true);
+  assert.equal(job.status,'TEACHER_APPROVED');
+  assert.equal(job.result_json.max2_local_planning_archive,undefined);
+  assert.equal(f.dispatches(),1);
+ },proofSetup));
+}
+
+test('isolated earlier inference permits one plan archive under eight simultaneous observers',()=>fixture(async f=>{
+ await oldIsolatedReview(f);
+ const {job,next}=await rotatedApproval(f,{mutate:async (f,j)=>{
+  await checkpointBeforeDispatch(f,j,'prepared');
+  await f.db.prepare("UPDATE computer_devices SET halted=1").run();
+ }});
+ assert.equal(job.status,'TEACHER_APPROVED');
+ const repository=f.canonical.scopeAutonomyRuntimeWrites({owner:f.lease,controlVersion:next.owner_control_version});
+ await f.db.prepare("UPDATE computer_devices SET halted=0").run();
+ const results=await Promise.all(Array.from({length:8},()=>retireStaleMax2LocalTeacherApproval({env:f.env,job,repository,runtimeLeaseOwner:f.lease})));
+ assert.equal(results.filter(r=>r?.advanced===true).length,1);
+ const saved=await f.canonical.get(job.id);
+ assert.equal(saved.result_json.max2_local_planning_archive.length,1);
+ assert.equal(saved.status,'QUEUED');
+ assert.equal(f.dispatches(),1);
+},proofSetup));

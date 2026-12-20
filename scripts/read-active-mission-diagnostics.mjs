@@ -65,6 +65,19 @@ for (const state of ['PENDING','CLAIMED','RUNNING']) {
       " AND c.status='"+state+"' AND ("+historicalDeviceCommandSql+")=0 AND ("+condition+"))";
   }
 }
+// Correlation only. The runtime verifies both commands and the archive
+// independently and rechecks every conflicting row in the write.
+planChecks.prior_isolation_match = `EXISTS(
+ SELECT 1 FROM mel_sovereignty_runtime_state s JOIN computer_commands c
+ ON c.id=json_extract(s.state_json,'$.original.receipt.command_id')
+ AND c.device_id=json_extract(s.state_json,'$.original.receipt.device_id')
+ WHERE s.id GLOB 'max2:inference-isolated:*'
+ AND json_extract(s.state_json,'$.schema')='mel.max2.isolated-inference/v1'
+ AND json_extract(s.state_json,'$.outcome')='UNKNOWN' AND json_type(s.state_json,'$.replay_safe')='false'
+ AND json_extract(s.state_json,'$.observed') IN ('NO_PRIOR_OLLAMA','REBOOTED')
+ AND json_extract(s.state_json,'$.isolated_at')<${start}
+ AND c.device_id=json_extract(dev_jobs.result_json,'$.work_dag.nodes[0].payload.deviceId')
+ AND c.status='RUNNING' AND c.created_at<${start})`;
 const checkpointColumns = Object.entries(planChecks).map(([key,predicate]) =>
   "CASE WHEN status='TEACHER_APPROVED' AND json_type(result_json,'$.work_dag')='object' THEN ("+predicate+") END AS check_"+key
 ).join(',\n ');

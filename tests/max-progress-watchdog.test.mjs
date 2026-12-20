@@ -311,3 +311,19 @@ test('CORE reports a parked mission when it has rejoined the queue but holds no 
   {jobs:[{...row,result_json:{}}]},{active:{...row,id:'other',status:'PLANNING'}}])
   assert.equal(read(opts).some(m=>m.text.includes('remis la mission en file')),false);
 });
+
+test('archiving a failed Teacher attempt never refreshes progress even when a cached flag says advancing',async()=>{
+ const db=new MemoryD1(),at=Date.now();
+ const update=(now,events,code)=>recordAutonomyProgressWatchdog(db,{advanced:true,max2:{code},progress:{
+  job_id:'teacher-1',job_status:'WAITING_TEACHER',advanced:true,events,work_remaining:true,
+  waiting_external:!!code,block_reason:code}},{now,maxAutonomy:true});
+ const started=await update(at,['MAX2_TEACHER_REQUEST_QUEUED'],null);
+ assert.equal(started.last_advanced_at,new Date(at).toISOString());
+ for(let i=1;i<=120;i++){
+  const row=await update(at+i*60000,['MAX2_LOCAL_TEACHER_RETRY_ARCHIVED'],'MAX2_LOCAL_TEACHER_RETRY_READY');
+  assert.equal(row.last_advanced_at,started.last_advanced_at);
+  assert.notEqual(row.status,'ADVANCING');
+ }
+ const reviewed=await update(at+121*60000,['MAX2_LOCAL_TEACHER_RETRY_ARCHIVED','MAX2_LOCAL_TEACHER_REVIEW_RECORDED'],null);
+ assert.equal(reviewed.last_advanced_at,new Date(at+121*60000).toISOString());
+});

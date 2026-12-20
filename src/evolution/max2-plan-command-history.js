@@ -18,12 +18,16 @@ const independent = (created, now) => `CASE
    OR c.created_at>=${created} OR c.created_at>${now}-600000 THEN 0
  ELSE (${independentSteps}) END`;
 
-export const planCommandConflictSql = `SELECT 1 AS found FROM computer_commands c
- WHERE c.device_id=? AND (
+const conflicts = (exclude,inspect=false) => `SELECT ${inspect?'c.id':'1'} AS found FROM computer_commands c
+ WHERE c.device_id=? ${exclude?'AND c.id IS NOT ?':''} AND (
  (c.status IN ('PENDING','CLAIMED','RUNNING') AND (${independent('?','?')})=0)
  OR (c.created_at>=? AND c.created_at<=? AND
    (${independentSteps})=0)
  ) LIMIT 1`;
+
+export const planCommandConflictSql = conflicts(false);
+export const planCommandForReviewSql = conflicts(false,true);
+export const otherPlanCommandConflictSql = conflicts(true);
 
 // Same read-only classification for the bounded active-mission diagnostic.
 export const historicalDeviceCommandSql = independent(
