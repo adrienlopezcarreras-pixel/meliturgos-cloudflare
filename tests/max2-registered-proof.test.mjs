@@ -89,6 +89,18 @@ test('fixture',async()=>{
     raw, request, pathExists: async path => existsSync(new URL(path, root))
   });
   assert.deepEqual(result.changes.map(c => c.path), request.allowedPaths);
+  const validate = text => validateMax2MentorResponse({
+    raw:text, request, pathExists: async path => existsSync(new URL(path, root))
+  });
+  const fence = body => '```json\r\n'+body+'\r\n```';
+  assert.deepEqual((await validate(fence(raw))).changes, result.changes);
+  for(const body of ['outside '+fence(raw), fence(raw)+' end', fence(raw)+'\n'+fence(raw),
+    fence(raw.replace('{','{"id":"other.verify",')), fence(raw).replace('json','js')]){
+    await assert.rejects(() => validate(body), {code:'MAX2_PROOF_EDITS_INVALID'});
+  }
+  const compact = prepare(widePlan(parent));
+  const other = await validateMax2MentorResponse({raw,request:compact,pathExists:async path=>existsSync(new URL(path,root))});
+  assert.deepEqual(other.changes, result.changes);
   const dir = mkdtempSync(join(tmpdir(), 'max2-parent-'));
   t.after(() => rmSync(dir, {recursive:true, force:true}));
   writeFileSync(join(dir,'package.json'), '{"type":"module"}');
@@ -124,4 +136,41 @@ test('fixture',async()=>{
   assert.notEqual(await read('b'.repeat(40)), 'VERIFIED_LIVE');
   await audit('FAILED');
   assert.equal(await read(), 'BROKEN');
+});
+
+function widePlan(row, letter='é') {
+  const request = inputs(row);
+  const fields = ['CHANGEMENTS','REUTILISATION','TESTS','RISQUES','ROLLBACK','CRITERES_DE_FIN'];
+  const plan = Object.fromEntries(fields.map(key => [key,letter.repeat(48)]));
+  const raw = JSON.stringify({...plan,DECISION:'IMPLEMENT',FICHIERS:request.allowedPaths[0],LIVE_CHECKS:''});
+  return {...request, approvedPlan:decodeMax2LocalPlanJson(raw,7,request.inspectedFiles)};
+}
+
+test('multibyte V7 plans retain every byte of the goal, the decision and the inspected edit sites',()=>{
+  let split = 0;
+  for (const row of roadmap) {
+    if (ROADMAP_RECERTIFICATION_PROFILES[row.id] || !proofRecipeRoadmapItem(row)) continue;
+    const input = widePlan(row);
+    if (!input.inspectedFiles[3].absent_at_candidate) continue;
+    const request = prepare(input);
+    const messages = request.messages || [{role:'user', content:request.prompt}];
+    assert.ok(messages.every(m => Buffer.byteLength(m.content) <= 1900), row.id);
+    assert.ok(messages.reduce((n,m)=>n+Buffer.byteLength(m.content),0) <= 2400);
+    if (messages.length === 3) split++;
+    assert.equal(messages[0].role, 'system');
+    assert.doesNotMatch(messages[0].content,/é|DECISION|ROADMAP-PROOF-/);
+    assert.equal(messages.slice(1).map(m => m.content).join('\n'), input.goal+'\n'+input.approvedPlan);
+    for(const f of request.visible.slice(0,-1)){
+      assert.ok(messages[0].content.includes(f.content));
+      assert.equal(request.files.find(g=>g.path===f.path).content.split(f.content).length,2);
+    }
+  }
+  assert.ok(split>0);
+});
+
+test('V7 rejects an oversized contract and an ambiguous compact insertion point',()=>{
+  assert.throws(()=>prepare(widePlan(parent,'🌐')), {code:'MAX2_LOCAL_MENTOR_CONTEXT_TOO_LARGE'});
+  const request = widePlan(parent);
+  request.inspectedFiles[0].content += '\n// { audit });';
+  assert.throws(()=>prepare(request), {code:'MAX2_PROOF_SCOPE_INVALID'});
 });

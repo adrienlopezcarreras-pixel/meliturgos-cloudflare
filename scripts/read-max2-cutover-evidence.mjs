@@ -301,6 +301,60 @@ const localFailureCodes=new Set([
  'LOCAL_COMPUTE_INSUFFICIENT_FREE_RAM','LOCAL_COMPUTE_CPU_BUSY','LOCAL_COMPUTE_DISABLED',
  'LOCAL_COMPUTE_CPU_GUARD_BLOCKED','OWNER_HALT_ACTIVE','COMMAND_DEADLINE_EXCEEDED'
 ]);
+// Re-check the prepared package independently from the worker on both
+// snapshots. Only these two bounded reads are available to the verifier.
+// The result carries no model responses, command identifiers or grants.
+const publicationControl='SELECT status,last_seen,metadata_json FROM dev_bridge_state WHERE bridge_id=?';
+const publicationCommand='SELECT status,session_id,plan_json,result_json,error_code,created_at,claimed_at,finished_at FROM computer_commands WHERE id=? AND device_id=? LIMIT 1';
+const publicationReasons=new Set([
+ 'MAX2_LOCAL_PLANNING_RECEIPT_INVALID','MAX2_LOCAL_SELECTED_PLAN_INVALID','MAX2_LOCAL_IMPLEMENTATION_RECEIPT_INVALID',
+ 'MAX2_LOCAL_PACKAGE_PROVENANCE_INVALID','MAX2_LOCAL_PUBLICATION_BINDING_INVALID','MAX2_BRIDGE_RECEIPT_UNVERIFIED',
+ 'MAX2_OWNER_CUTOVER_EXPIRED_OR_REVOKED','MAX2_OWNER_CUTOVER_REQUIRED','MAX2_LOCAL_BRIDGE_PUBLICATION_NOT_QUALIFIED'
+]);
+export async function inspectLocalPackageReceipts(select,row,deployedSha){
+ const negative={state:'UNVERIFIED',release_authorized:false,live_qualified:false};
+ let readFailed=false,writeFence=false,commands=0,controls=0;
+ try{
+  const result_json=parseMissionColumn(row.result_json,{},'object');
+  if(result_json.bridge_preparation?.status!=='READY'||!result_json.max2_local_journal)return null;
+  const authority=result_json.work_dag?.max2_authority;
+  if(row.requested_by!=='mel-autonomy'||row.status!=='TEACHER_APPROVED'||!sha(deployedSha)||
+     result_json.bridge_preparation.candidate_branch!=='candidate/mel-clean-autonomy'||
+     result_json.implementation_proposal?.candidate_branch!=='candidate/mel-clean-autonomy'||
+     (row.candidate_branch!=null&&row.candidate_branch!=='candidate/mel-clean-autonomy')||authority?.workerSha!==deployedSha||
+     authority.executionPolicy!=='LOCAL_ONLY')return negative;
+  const job={id:row.id,status:row.status,requested_by:row.requested_by,candidate_branch:row.candidate_branch,
+    updated_at:row.updated_at,result_json,files_json:parseMissionColumn(row.files_json,[],'array'),
+    tests_json:parseMissionColumn(row.tests_json,[],'array')};
+  const db={prepare:sql=>({bind:(...params)=>({first:async()=>{
+   const permitted=(sql===publicationControl&&params.length===1&&params[0]==='mel-autonomy-control'&&++controls===1)||
+    (sql===publicationCommand&&params.length===2&&params.every(localId)&&++commands<=3);
+   if(!permitted){readFailed=true;return null;}
+   try{
+    const rows=await select(sql,params);
+    if(!Array.isArray(rows)||rows.length!==1){readFailed=true;return null;}
+    return rows[0];
+   }catch(error){
+    readFailed=true;
+    if(error?.message==='CUTOVER_READ_ONLY_UNPROVEN')writeFence=true;
+    return null;
+   }
+  }})})};
+  const {verifyMax2BridgeAuthorization}=await import('../src/evolution/max2-owner-cutover.js');
+  const proof=await verifyMax2BridgeAuthorization(db,job,{requireLocal:true});
+  if(readFailed||controls!==1||proof.allowed!==false)return negative;
+  if(proof.localProofVerified===true&&proof.code==='MAX2_LOCAL_BRIDGE_LIVE_QUALIFICATION_REQUIRED'&&
+     (commands===2||commands===3)&&commands===result_json.max2_local_journal.length)
+   return {state:'RECEIPTS_MATCH',receipt_count:commands,release_authorized:false,live_qualified:false};
+  return publicationReasons.has(proof.code)?{...negative,reason:proof.code}:negative;
+ }catch{return negative;}
+ finally{
+  // Runtime readers deliberately absorb database errors. A failure to
+  // prove zero writes must still invalidate the whole operator report.
+  if(writeFence)throw Error('CUTOVER_READ_ONLY_UNPROVEN');
+ }
+}
+
 async function localReceiptDiagnosis(select,row){
  let result;
  try{result=parseMissionColumn(row.result_json,{},'object');}catch{return null;}
@@ -469,11 +523,13 @@ export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fet
   if(rows.length!==1||!['TRACKED_LEGACY','DRAINING','SHARED_READY'].includes(r.phase)||!uint(r.revision)||r.revision<1||!sha(r.worker_sha)||!uint(r.open_count)||!uint(r.unresolved_count))throw Error('CUTOVER_STATE_INVALID');
   return {phase:r.phase,revision:r.revision,worker_sha:r.worker_sha,open_count:r.open_count,unresolved_count:r.unresolved_count};
  }
- async function missionSnapshot(){
+ async function missionSnapshot(deployedSha){
   const rows=await select(ACTIVE_MISSION_SQL),mission=await sanitizeActiveMission(rows);
   if(mission&&localOnly){
    const diagnosis=await localReceiptDiagnosis(select,rows[0]);
    if(diagnosis)mission.local_receipt_diagnosis=diagnosis;
+   const publication=await inspectLocalPackageReceipts(select,rows[0],deployedSha);
+   if(publication)mission.local_package_receipts=publication;
   }
   return mission;
  }
@@ -489,7 +545,7 @@ export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fet
   const effectiveCap=localOnly?null:await readEffectiveBackgroundCapFromWorkerVersion({accountId,apiToken,versionId:before.cloudflare_version_id,fetchImpl,
    defaultDailyCap:DEFAULT_DAILY_NEURON_CAP,backgroundShare:BACKGROUND_NEURON_SHARE});
   const first=await snapshot();
-  const firstMission=await missionSnapshot();
+  const firstMission=await missionSnapshot(before.deployed_sha);
   const firstRuntime=await runtimeSnapshot(effectiveCap);
   const firstSlots=await receiptSlotSnapshot(select,before.deployed_sha);
   const control=await readAutonomyD1Evidence({...access,databaseId});
@@ -497,7 +553,7 @@ export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fet
   const current_progress=localOnly&&firstMission
    ?await readCurrentProgress(select,firstMission,Date.now()):null;
   const second=await snapshot();
-  const secondMission=await missionSnapshot();
+  const secondMission=await missionSnapshot(before.deployed_sha);
   const secondRuntime=await runtimeSnapshot(effectiveCap);
   const secondSlots=await receiptSlotSnapshot(select,before.deployed_sha);
   const last_completed_stress=await readStressObservation(select);

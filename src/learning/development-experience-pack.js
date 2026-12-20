@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-preuve-utf8-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Transporter un plan local comportant des caractères accentués sans en modifier le contenu.',
+    input: 'Un plan peut respecter la limite de caractères par champ et dépasser celle des octets par message.',
+    before: 'Le codeur ne recevait pas le plan complet faute de place dans un seul message de données.',
+    after: 'Conserver les demandes existantes et séparer les deux données intactes seulement en cas de dépassement. Vérifier la taille totale et chaque point d’insertion sur la source entière.',
+    rationale: 'Deux encodages du même objectif doivent produire exactement les mêmes modifications. Rejeter les ambiguïtés et préserver les reçus de commande.',
+    tests: ['tests/max2-registered-proof.test.mjs','tests/autonomy-implementation-planner.test.mjs'],
+    tags: ['max2','utf8','local-only','roadmap'],
+    validated: true,
+    quality: 1,
+    created_at: 1797777562677
+  }),
+  Object.freeze({
     id: 'codex-max2-preuve-parent-inscrit-20261220',
     source: 'codex',
     domain: 'autonomy',
