@@ -41,3 +41,54 @@ test('the per-tab archive rule is loaded exactly once', async () => {
   assert.equal(rows.length, 1);
   assert.equal(validateAgentExperience(rows[0]).ok, true);
 });
+
+test('Professor archive keeps the validated mode and the observed outcome on a real SQL read', async t => {
+  const env = {DB:sqliteD1(), MELITURGOS_USER:'owner', MELITURGOS_PASSWORD:'fixture-password'};
+  t.after(()=>env.DB.close());
+  await migrate(env.DB);
+  for (const [mode,role] of [['code','developer'],['conversation','assistant'],['invented','assistant']]) {
+    const conversation_id='archive-'+mode;
+    const body={conversation_id,client_message_id:'message',text:'Combien de conversations avons-nous échangées ?',
+      intent_context:{surface:'mel-full',role,requested_mode:mode}};
+    const response=await request(env,'/api/chat',{method:'POST',body:JSON.stringify(body)});
+    const data=await response.json();
+    assert.equal(data.model,'d1-statistics');
+    assert.equal(data.archive_saved,true);
+    const rows=await createConversationService(env).getMessages(conversation_id);
+    assert.equal(rows.length,2);
+    assert.equal(rows[0].metadata.mode,mode==='invented'?undefined:mode);
+    assert.equal(rows[1].metadata.mode,rows[0].metadata.mode);
+    assert.equal(rows[1].metadata.outcome,'RESULT');
+    assert.equal(rows[1].content,data.text);
+  }
+});
+
+test('a failed or truncated connected read remains an error on replay without another command', async t => {
+  const DB = sqliteD1();
+  t.after(() => DB.close());
+  await migrate(DB);
+  const service = createConversationService({ DB }, {archiveOwner:'owner'});
+  let calls = 0;
+  const unexpected = async () => { calls++; throw Error('EXTERNAL_CALL'); };
+  const env = { DB, MELITURGOS_USER:'owner', MELITURGOS_PASSWORD:'fixture-password',
+    AI:{ run:unexpected }, MEL_PLATFORM_FETCH:unexpected, MEL_GITHUB_FETCH:unexpected };
+  for (const [conversationId, extra, outcome] of [
+    ['failure', {outcome:'ERROR'}, 'ERROR'],
+    ['partial', {streamed:true, truncated:true}, 'PARTIAL_ERROR'],
+    ['interrupted', {stream_error:'STREAM_INTERRUPTED'}, 'PARTIAL_ERROR'],
+    ['old-receipt', {receipts:[{status:'FAILED'}]}, 'ERROR'],
+  ]) {
+    const metadata = { client_message_id:'owner-message-1', mode:'code' };
+    await service.archiveMessage({ conversationId, role:'user', content:'Lis mes mails Gmail', metadata });
+    await service.archiveMessage({ conversationId, role:'assistant', content:'Lecture incomplète', metadata:{ ...metadata, ...extra } });
+    const data = await (await request(env,'/api/chat',{method:'POST',body:JSON.stringify({
+      conversation_id:conversationId, client_message_id:metadata.client_message_id, text:'Lis mes mails Gmail'
+    })})).json();
+    assert.equal(data.replayed, true);
+    assert.equal(data.outcome, outcome);
+    assert.equal(data.ok, false);
+    assert.equal(data.mode, 'code');
+    assert.equal((await service.getMessages(conversationId)).length, 2);
+  }
+  assert.equal(calls, 0);
+});

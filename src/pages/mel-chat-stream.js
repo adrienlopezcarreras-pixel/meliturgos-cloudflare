@@ -1,3 +1,5 @@
+import { melReplyOutcome } from '../chat/reply-outcome.js';
+
 // Côté navigateur : lecture en flux des réponses de MEL (voir src/api/chat-stream.js).
 //
 // La réponse apparaît pendant que MEL l'écrit. Le délai n'est plus une durée
@@ -86,6 +88,9 @@ async function melChatFetch(payload, { firstByteMs = 120000, idleMs = 105000, si
       return 'Le moteur est occupé. Attends un instant avant de réessayer. ('+code+')';
     return Object.hasOwn(messages, code) ? messages[code] + ' (' + code + ')' : '';
   }
+  // The Professor sends the requested mode inside intent_context.
+  const modeOf = data => data?.mode ?? payload?.mode ?? payload?.intent_context?.requested_mode
+    ?? (payload?.intent_context?.surface === 'mel-normal' ? 'normal' : null);
   const startedAt = Date.now();
   const controller = new AbortController();
   const abortFromOwner = () => controller.abort();
@@ -116,13 +121,15 @@ async function melChatFetch(payload, { firstByteMs = 120000, idleMs = 105000, si
         throw Error('Réponse serveur invalide');
       }
       if (!response.ok && !melIsFailedCapabilityReceipt(data, response.status)) throw Error(chatErrorText(data?.code || data?.error) || (response.status===429 && chatErrorText('HTTP_429')) || (typeof apiErrorMessage === 'function' ? apiErrorMessage(data, response.status) : 'HTTP ' + response.status));
-      if (data && typeof data === 'object') {
-        data.elapsed_ms = Date.now() - startedAt;
-        data.streamed = false;
-      }
+      if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('Réponse serveur invalide');
+      data.elapsed_ms = Date.now() - startedAt;
+      data.streamed = false;
+      data.mode = modeOf(data);
+      data.outcome = melReplyOutcome(data);
+      data.ok = data.outcome === 'RESULT';
       return data;
     } catch (error) {
-      throw error?.name === 'AbortError' ? Error('Réponse serveur trop lente') : error;
+      throw error?.name === 'AbortError' ? Error(signal?.aborted ? 'Réponse interrompue par le propriétaire' : 'Réponse serveur trop lente') : error;
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener('abort', abortFromOwner);
@@ -249,19 +256,27 @@ async function melChatFetch(payload, { firstByteMs = 120000, idleMs = 105000, si
     const code = String(failure.code || 'STREAM_FAILED');
     throw Error(chatErrorText(code) || (serverCode(code)===code ? 'Réponse indisponible. ('+code+')' : code));
   }
-  if (failure && bubble) {
+  const result = meta.result && typeof meta.result === 'object' ? meta.result : {};
+  const truncated = meta.truncated === true || result.response_truncated === true;
+  const outcome = failure || truncated ? 'PARTIAL_ERROR' : melReplyOutcome(result);
+  if (bubble && outcome === 'PARTIAL_ERROR') {
     const note = document.createElement('div');
     note.className = 'muted';
     note.setAttribute('role','alert');
-    note.textContent = 'Réponse interrompue. ' + (chatErrorText(failure.code) || failure.code) + (meta.archived ? '' : ' · partie reçue affichée');
+    note.textContent = failure
+      ? 'Réponse interrompue. ' + (chatErrorText(failure.code) || failure.code) + (meta.archived ? '' : ' · partie reçue affichée')
+      : 'Réponse incomplète. Vérifie la partie reçue avant de continuer.';
     bubble.appendChild(note);
   }
-  const result = meta.result && typeof meta.result === 'object' ? meta.result : {};
-  // MEL-UI-AUDIT-02: result, partial error and error are distinct in the
-  // render and the returned record; the send mode and references are kept.
-  const outcome = failure ? (text ? 'PARTIAL_ERROR' : 'ERROR') : 'RESULT';
-  if (bubble) bubble.dataset.outcome = outcome;
-  return { ...result, outcome, mode: payload?.mode ?? result.mode ?? null, references: Array.isArray(result.references) ? result.references : [], ok: !failure && result.ok !== false, text, model: meta.model || result.model || null, streamed: true, progress: [...progress.values()], agent_steps: meta.steps || 0, proof_url: meta.proof_url || null, archive_saved: meta.archived === true, response_truncated: meta.truncated === true, elapsed_ms: Date.now() - startedAt, stream_error: failure ? String(failure.code || 'STREAM_FAILED') : null };
+  if (bubble) {
+    bubble.dataset.outcome = outcome;
+    if (['normal','code','conversation'].includes(modeOf(result))) bubble.dataset.mode = modeOf(result);
+  }
+  return { ...result, outcome, mode: modeOf(result), references: Array.isArray(result.references) ? result.references : [],
+    ok: outcome === 'RESULT', text, model: meta.model || result.model || null, streamed: true,
+    progress: [...progress.values()], agent_steps: meta.steps || 0, proof_url: meta.proof_url || null,
+    archive_saved: meta.archived === true, response_truncated: truncated, elapsed_ms: Date.now() - startedAt,
+    stream_error: failure ? String(failure.code || 'STREAM_FAILED') : result.stream_error || null };
 }
 
-export const MEL_CHAT_STREAM_SOURCE = [melParseNdjsonLines, melIsFailedCapabilityReceipt, melReceiptNotice, melChatFetch].map(fn => fn.toString()).join('\n') + '\n';
+export const MEL_CHAT_STREAM_SOURCE = [melReplyOutcome, melParseNdjsonLines, melIsFailedCapabilityReceipt, melReceiptNotice, melChatFetch].map(fn => fn.toString()).join('\n') + '\n';

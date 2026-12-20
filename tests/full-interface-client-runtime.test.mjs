@@ -218,3 +218,80 @@ test('MEL-UI-AUDIT-02: the browser recipe checks each chat journey and the rende
   assert.match(CHAT_RICH_RENDERER_CSS, /data-outcome="ERROR"/);
   assert.match(CHAT_RICH_RENDERER_CSS, /data-outcome="PARTIAL_ERROR"/);
 });
+
+test('actual Professor envelope preserves mode and distinguishes an HTTP success from the result of the action',async t=>{
+ const {JSDOM}=await import('jsdom');
+ const {MEL_CHAT_STREAM_SOURCE}=await import('../src/pages/mel-chat-stream.js');
+ const dom=new JSDOM('<div id="chatlog"></div>',{url:'https://mel.example',runScripts:'outside-only'});
+ t.after(()=>dom.window.close());
+ const w=dom.window,log=w.document.querySelector('#chatlog');
+ w.TextDecoder=TextDecoder;
+ w.addMsg=()=>log.appendChild(w.document.createElement('div'));
+ w.eval(MEL_CHAT_STREAM_SOURCE);
+ const refs=[{url:'https://example.org/ref'}];
+ const body={text:'status',intent_context:{surface:'mel-full',role:'developer',requested_mode:'code'}};
+ let requests=0;
+ for(const format of ['stream','json']){
+  for(const [record,expected] of [
+   [{ok:true},'RESULT'],
+   [{ok:false},'ERROR'],
+   [{ok:true,response_truncated:true},'PARTIAL_ERROR'],
+   [{ok:true,outcome:'ERROR'},'ERROR'],
+   [{ok:true,operation_ok:false},'ERROR'],
+   [{ok:true,stream_error:'STREAM_INTERRUPTED'},'PARTIAL_ERROR'],
+  ]){
+   const data={...record,references:refs,text:'Document'};
+   w.fetch=async()=>{
+    requests++;
+    return format==='json'?Response.json(data):new Response(JSON.stringify({type:'done',result:data})+'\n',
+      {headers:{'content-type':'application/x-ndjson'}});
+   };
+   const reply=await w.melChatFetch(body);
+   assert.equal(reply.mode,'code');
+   assert.equal(reply.outcome,expected);
+   assert.equal(reply.ok,expected==='RESULT');
+   assert.equal(reply.references[0].url,refs[0].url);
+   if(format==='stream'){
+    assert.equal(log.lastElementChild.dataset.outcome,expected);
+    assert.equal(log.lastElementChild.dataset.mode,'code');
+   }
+  }
+ }
+ assert.equal(requests,12);
+});
+
+test('a stream that reaches the output limit retains the received text and marks the bubble incomplete',async t=>{
+ const {JSDOM}=await import('jsdom');
+ const {MEL_CHAT_STREAM_SOURCE}=await import('../src/pages/mel-chat-stream.js');
+ const dom=new JSDOM('<div id="chatlog"></div>',{url:'https://mel.example',runScripts:'outside-only'});
+ t.after(()=>dom.window.close());
+ const w=dom.window,log=w.document.querySelector('#chatlog');
+ w.TextDecoder=TextDecoder;
+ w.addMsg=()=>log.appendChild(w.document.createElement('div'));
+ w.eval(MEL_CHAT_STREAM_SOURCE);
+ w.fetch=async()=>new Response('{"type":"delta","text":"Début"}\n{"type":"done","truncated":true,"archived":false}\n',
+  {headers:{'content-type':'application/x-ndjson'}});
+ const reply=await w.melChatFetch({text:'aide',intent_context:{surface:'mel-normal'}});
+ assert.equal(reply.outcome,'PARTIAL_ERROR');
+ assert.equal(reply.ok,false);
+ assert.equal(reply.text,'Début');
+ assert.equal(reply.response_truncated,true);
+ assert.equal(reply.archive_saved,false);
+ assert.equal(log.lastElementChild.dataset.outcome,'PARTIAL_ERROR');
+ assert.match(log.querySelector('[role=alert]').textContent,/incomplète/i);
+});
+
+test('a chat audit cannot pass absent, conflicting or malformed evidence',async()=>{
+ const {chatJourneyReceipt}=await import('../scripts/ui-production-audit.mjs');
+ const row={step:'resume',requested_mode:'code',mode:'code',sent_references:[],references:[],failed:false,
+   outcome:'RESULT',archived_outcome:'RESULT'};
+ const observed=values=>chatJourneyReceipt(values).steps.find(s=>s.step==='resume');
+ assert.equal(observed([row]).status,'PASS');
+ for(const key of ['archived_outcome','requested_mode','mode','failed','sent_references','references']){
+  const copy={...row};delete copy[key];
+  assert.notEqual(observed([copy]).status,'PASS',key);
+ }
+ assert.equal(observed([row,{...row,failed:true}]).status,'FAIL');
+ assert.equal(observed([{...row,sent_references:[null],references:[null]}]).status,'FAIL');
+ assert.equal(observed([{...row,references:{}}]).status,'FAIL');
+});

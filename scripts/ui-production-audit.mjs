@@ -103,16 +103,28 @@ export function controlReceipt(controls = [], { jsErrors = [] } = {}) {
 export const CHAT_JOURNEY_STEPS = ['send', 'stream', 'interrupt', 'resume', 'attachment'];
 export function chatJourneyReceipt(steps = []) {
   const rows = CHAT_JOURNEY_STEPS.map(step => {
-    const seen = (Array.isArray(steps) ? steps : []).find(row => row?.step === step);
-    if (!seen) return { step, status: 'BLOCKED', reason: 'NOT_OBSERVED' };
+    const matches = (Array.isArray(steps) ? steps : []).filter(row => row?.step === step);
+    if (!matches.length) return { step, status: 'BLOCKED', reason: 'NOT_OBSERVED' };
+    if (matches.length !== 1) return { step, status: 'FAIL', problems: ['AMBIGUOUS_OBSERVATION'] };
+    const seen = matches[0];
     const problems = [];
-    if (seen.requested_mode && seen.mode !== seen.requested_mode) problems.push('MODE_LOST');
-    const sent = (seen.sent_references || []).map(ref => ref?.url || ref);
-    const kept = new Set((seen.references || []).map(ref => ref?.url || ref));
-    if (sent.some(ref => !kept.has(ref))) problems.push('REFERENCE_LOST');
+    const present = value => typeof value === 'string' && value.trim().length > 0;
+    const reference = ref => typeof ref === 'string' ? ref : ref?.url;
+    const missing = !present(seen.requested_mode) || !present(seen.mode) || typeof seen.failed !== 'boolean'
+      || !present(seen.archived_outcome) || seen.sent_references == null || seen.references == null;
+    if (present(seen.requested_mode) && present(seen.mode) && seen.mode !== seen.requested_mode) problems.push('MODE_LOST');
+    if ([seen.sent_references, seen.references].some(list => list != null &&
+      (!Array.isArray(list) || !list.every(ref => present(reference(ref)))))) {
+      problems.push('INVALID_REFERENCES');
+    } else if (seen.sent_references && seen.references) {
+      const kept = new Set(seen.references.map(reference));
+      if (seen.sent_references.some(ref => !kept.has(reference(ref)))) problems.push('REFERENCE_LOST');
+    }
     if (!['RESULT', 'ERROR', 'PARTIAL_ERROR'].includes(seen.outcome)) problems.push('OUTCOME_UNMARKED');
     if (seen.failed === true && seen.outcome === 'RESULT') problems.push('ERROR_RENDERED_AS_RESULT');
-    if (seen.archived_outcome && seen.archived_outcome !== seen.outcome) problems.push('ARCHIVE_OUTCOME_MISMATCH');
+    if (seen.failed === false && ['ERROR','PARTIAL_ERROR'].includes(seen.outcome)) problems.push('RESULT_RENDERED_AS_ERROR');
+    if (present(seen.archived_outcome) && seen.archived_outcome !== seen.outcome) problems.push('ARCHIVE_OUTCOME_MISMATCH');
+    if (missing && !problems.length) return { step, status: 'BLOCKED', reason: 'INCOMPLETE_EVIDENCE' };
     return { step, status: problems.length ? 'FAIL' : 'PASS', problems };
   });
   const count = status => rows.filter(row => row.status === status).length;

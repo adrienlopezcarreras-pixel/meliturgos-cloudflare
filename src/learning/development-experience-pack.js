@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-chat-parcours-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Conserver le mode et le résultat réel du chat entre affichage et reprise.',
+    input: 'Une réponse tronquée ou un échec relu pouvait apparaître comme une réussite. Une étape incomplète pouvait réussir un audit.',
+    before: 'Le client se fiait à la fin du transport et perdait le mode transmis par le Professeur.',
+    after: 'Partager le classement des réponses entre le navigateur et le serveur, relire les métadonnées et exiger les observations de chaque parcours.',
+    rationale: 'Un accusé de réception ne prouve pas l’exécution. Une reprise ne doit jamais relancer une action pour vérifier son résultat.',
+    tests: ['tests/full-interface-client-runtime.test.mjs','tests/chat-archive-owner.test.mjs'],
+    tags: ['max2','chat','archive','regression'],
+    validated: true,
+    quality: 1,
+    created_at: 1797787509086
+  }),
+  Object.freeze({
     id: 'codex-max2-avis-negatifs-20261220',
     source: 'codex',
     domain: 'autonomy',
