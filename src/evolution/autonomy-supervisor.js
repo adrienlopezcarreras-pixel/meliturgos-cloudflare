@@ -662,7 +662,20 @@ export class AutonomySupervisor {
           external_progress: { job_id: wanted.id, status: 'AUTONOMY_FOCUS_NOT_SLOT_OWNER' } };
       }
       const item = roadmapById.get(roadmapIdFromJob(wanted));
-      if (wanted && !item && unfinishedRoadmap.length) return { created: false, job: null, next: current.next, complete: false, external_progress: { job_id: wanted.id, status: 'ROADMAP_PRIORITY_ABSOLUTE' } };
+      if (wanted && !item && unfinishedRoadmap.length) {
+        // A focused tick may continue an already admitted CORE repair. It
+        // cannot claim a queue entry, change priority or re-enter the Bridge.
+        const eligible = this.singleFlight && holder?.id === wanted.id &&
+          wanted.requested_by === 'mel-autonomy' && wanted.optional_context?.source === 'error-ledger' &&
+          !isSecondPassQueued(wanted) && !providerDeferred(wanted) &&
+          ['PLANNING','COUNCIL_COMPLETE','WAITING_TEACHER','TEACHER_APPROVED'].includes(wanted.status) &&
+          !['RUNNING','IN_PROGRESS','CLAIMED','READY_FOR_REVIEW'].includes(wanted.result_json?.dev_bridge?.status);
+        if (!eligible || !await (await import('./core-repair.js')).verifiedIncidentContract(
+          this.repository.db, wanted, {requirePriority:true})) {
+          return { created: false, job: null, next: current.next, complete: false,
+            external_progress: { job_id: wanted.id, status: 'ROADMAP_PRIORITY_ABSOLUTE' } };
+        }
+      }
       if (item && (BLOCKED_ROADMAP.has(String(item.status || '').toUpperCase())
         || unmet(item).length)) {
         return { created: false, job: null, next: current.next, complete: false,

@@ -4146,4 +4146,19 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     quality: 1,
     created_at: 1797762204381
   }),
+  Object.freeze({
+    id: 'codex-max2-continuation-core-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Poursuivre une réparation prioritaire au cours du même cycle local.',
+    input: 'Le superviseur admet une réparation CORE puis la reprise ciblée la refuse car la feuille de route reste ouverte.',
+    before: 'Relancer la sélection globale ou accorder la priorité à toute mission portant le libellé de réparation.',
+    after: 'Vérifier que la mission détient déjà le créneau unique. Relire le lien avec la génération actuelle de l’incident et les chemins autorisés. Tester ensemble le choix initial et la reprise ciblée. Distinguer une commande terminée de son acceptation par le moteur en consultant une observation récente sur cette même étape.',
+    rationale: 'Le droit de continuer une réparation vérifiée ne donne ni le droit de prendre la place d’une autre mission ni celui de rejouer une commande.',
+    tests: ['tests/gen2/max2-local-teacher-review.test.mjs','tests/max2-cutover-readonly-evidence.test.mjs'],
+    tags: ['core','max2','single-flight','watchdog'],
+    validated: true,
+    quality: 1,
+    created_at: 1797763977209
+  }),
 ]);

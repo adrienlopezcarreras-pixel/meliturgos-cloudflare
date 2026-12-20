@@ -209,6 +209,59 @@ async function sanitizeActiveMission(rows){
   handoff_contract:handoff,handoff_payload_digest:payloadDigest};
 }
 
+// The watchdog is independent of the command journal. A successful command
+// does not prove that the planner accepted it. Only read an observation for
+// the same holder, status and revision interval between the two snapshots.
+const progressReasons=new Set([
+ 'ROADMAP_PRIORITY_ABSOLUTE','ROADMAP_PREREQUISITES_PENDING','AUTONOMY_SINGLE_FLIGHT_BUSY',
+ 'MAX_STALL_REASON_UNREPORTED','MAX2_CONTENTION_RETRY_EXHAUSTED','MAX2_PLANNING_QUALITY_NOT_PROVEN',
+ 'MAX2_PLANNING_PUBLICATION_FENCE_REQUIRED','MAX2_PLANNING_PUBLICATION_CONFLICT',
+ 'MAX2_PLANNING_PUBLICATION_UNCONFIRMED','MAX2_PLANNING_INSPECTION_UNCONFIRMED',
+ 'MAX2_LOCAL_MENTOR_CONTEXT_TOO_LARGE','MAX2_LOCAL_PLANNING_ONLY_COMPLETE',
+ 'MAX2_LOCAL_PUBLICATION_DISABLED','MAX2_LOCAL_PUBLICATION_PROOF_INVALID',
+ 'MAX2_LOCAL_BRIDGE_LIVE_QUALIFICATION_REQUIRED','MAX2_LOCAL_BRIDGE_PUBLICATION_NOT_QUALIFIED',
+ 'MAX2_LOCAL_COMPUTE_WAIT','MAX2_LOCAL_TEACHER_COMPUTE_WAIT','MAX2_LOCAL_TEACHER_RETRY_LIMIT',
+ 'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED',
+ 'MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED','MAX2_LOCAL_TEACHER_RECONCILIATION_REQUIRED',
+ 'TEACHER_APPROVAL_CANDIDATE_SHA_STALE','MAX2_REPAIR_REAUTHORIZATION_REQUIRED',
+ 'MAX2_LOCAL_TERMINAL_FAILURE','MAX2_LOCAL_OUTCOME_UNKNOWN','MAX2_LOCAL_CLAIM_OVERDUE',
+ 'MAX2_LOCAL_COMMAND_IN_PROGRESS','MAX2_LOCAL_RECEIPT_SLOT_PENDING','MAX2_LOCAL_INFERENCE_ISOLATED',
+ 'MAX2_LOCAL_INFERENCE_REPLAY_BLOCKED','MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED',
+ 'MAX2_INCIDENT_PLAN_DECISION','MAX2_INCIDENT_PLAN_PATH','MAX2_INCIDENT_PLAN_CONTENT',
+ 'MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY','MAX2_INCIDENT_PLAN_LENGTH','MAX2_INCIDENT_PLAN_EMPTY',
+ 'MAX2_INCIDENT_PLAN_CONTEXT','MAX2_INCIDENT_PLAN_FORMAT','MENTOR_JSON_INVALID',
+ 'MENTOR_CODE_SYNTAX_INVALID','MENTOR_UNINSPECTED_EDIT','MENTOR_TEST_REQUIRED'
+]);
+const progressStates=new Set(['WAITING_EXTERNAL','STALLED','BLOCKED','NO_PROGRESS','ADVANCING']);
+const literals=values=>[...values].map(x=>"'"+x+"'").join(',');
+export const WATCHDOG_SQL=`SELECT status,last_seen,
+ CASE WHEN json_type(metadata_json,'$.last_block_reason')='null' THEN NULL
+ WHEN json_extract(metadata_json,'$.last_block_reason') IN (${literals(progressReasons)})
+ THEN json_extract(metadata_json,'$.last_block_reason') ELSE 'UNCLASSIFIED' END AS reason
+ FROM dev_bridge_state WHERE bridge_id='runtime-watchdog:max-progress'
+ AND status IN (${literals(progressStates)}) AND CASE WHEN json_valid(metadata_json) THEN
+ json_extract(metadata_json,'$.status')=status AND json_extract(metadata_json,'$.last_job_id')=?
+ AND json_extract(metadata_json,'$.last_job_status')=?
+ AND json_extract(metadata_json,'$.last_tick_at')=strftime('%Y-%m-%dT%H:%M:%fZ',last_seen/1000.0,'unixepoch')
+ END LIMIT 2`;
+export async function readCurrentProgress(select,mission,now){
+ const unknown={state:'UNVERIFIED'};
+ if(!mission||!localId(mission.id)||!MISSION_STATUSES.has(mission.status)||
+    !uint(mission.updated_at)||!uint(now))return unknown;
+ let rows;
+ try{rows=await select(WATCHDOG_SQL,[mission.id,mission.status]);}
+ catch(error){
+  if(error?.message==='CUTOVER_READ_ONLY_UNPROVEN')throw error;
+  return unknown;
+ }
+ const r=rows?.[0];
+ if(!Array.isArray(rows)||rows.length!==1||!progressStates.has(r?.status)||
+    !uint(r.last_seen)||r.last_seen<mission.updated_at||r.last_seen>now||now-r.last_seen>180000||
+    (r.reason!==null&&r.reason!=='UNCLASSIFIED'&&!progressReasons.has(r.reason))||
+    (r.status==='ADVANCING'&&r.reason!==null))return unknown;
+ return {state:'OBSERVED',status:r.status,tick_at:r.last_seen,reason:r.reason};
+}
+
 const LOCAL_COMMAND_SQL="SELECT status,session_id,plan_json,error_code,created_at,claimed_at,finished_at FROM computer_commands WHERE id=? AND device_id=? LIMIT 1";
 const localId=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,180}$/.test(v);
 const localFailureCodes=new Set([
@@ -376,6 +429,8 @@ export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fet
   const firstSlots=await receiptSlotSnapshot(select,before.deployed_sha);
   const control=await readAutonomyD1Evidence({...access,databaseId});
   if(!control.ok)return wait('CUTOVER_OWNER_CONTROL_UNPROVEN');
+  const current_progress=localOnly&&firstMission
+   ?await readCurrentProgress(select,firstMission,Date.now()):null;
   const second=await snapshot();
   const secondMission=await missionSnapshot();
   const secondRuntime=await runtimeSnapshot(effectiveCap);
@@ -403,7 +458,7 @@ export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fet
   if(secondRuntime.checkpoint.state==='INVALID')blockers.push('AUTONOMY_CHECKPOINT_INVALID');
   if(!uint(control.owner_control_version)||control.owner_control_version===0||control.launch_approved_sha!==after.deployed_sha)blockers.push('OWNER_EXACT_SHA_APPROVAL_UNPROVEN');
   const receipt_slot_observation=JSON.stringify(firstSlots)===JSON.stringify(secondSlots)?secondSlots:{state:'CHANGED_DURING_OBSERVATION',slots:[]};
-  const report={ok:true,schema,receipt_slot_observation,last_completed_stress,work_checkpoint_shape,diagnostic_policy:executionPolicy,proof_source:'live-cloudflare-and-d1-readonly',deployed_sha:after.deployed_sha,cloudflare_version_id:after.cloudflare_version_id,cutover:second,owner_control:ownerSnapshot(controlAfter),active_mission:secondMission,runtime_state:secondRuntime,rows_written:0,activation_authorized:false,blockers,observed_at:after.observed_at};
+  const report={ok:true,schema,...(current_progress?{current_progress}:{}),receipt_slot_observation,last_completed_stress,work_checkpoint_shape,diagnostic_policy:executionPolicy,proof_source:'live-cloudflare-and-d1-readonly',deployed_sha:after.deployed_sha,cloudflare_version_id:after.cloudflare_version_id,cutover:second,owner_control:ownerSnapshot(controlAfter),active_mission:secondMission,runtime_state:secondRuntime,rows_written:0,activation_authorized:false,blockers,observed_at:after.observed_at};
   // Preserve the v1 cloud view for existing consumers. Never infer the actual
   // selected PC policy or local hardware readiness from Cloudflare telemetry.
   report.admission_preflight=evaluateMax2RuntimeAdmissionPreflight(report);

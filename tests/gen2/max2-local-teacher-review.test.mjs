@@ -2010,6 +2010,26 @@ for(const [tool,failure,expected,testPath] of [
  assert.equal(notices.length,1);
  assert.equal(notices[0].stage,'QUEUED');
  assert.doesNotMatch(JSON.stringify(notices),/PRIVATE/);
+ const choose=options=>new AutonomySupervisor({repository:f.repository,singleFlight:true,...options,
+   roadmap:[{id:'GEN2-17',title:'Another',status:'PLANNED',priority:'P0',depends_on:[]}]}).ensureNextJob();
+ const focus=()=>choose({onlyJobId:fresh.id});
+ assert.equal((await focus()).external_progress?.status,'AUTONOMY_FOCUS_NOT_SLOT_OWNER');
+ const holder=await f.repository.claimQueuedAutonomy(fresh.id,{expected:fresh});
+ assert.equal(holder.status,'PLANNING');
+ assert.equal((await focus()).job?.id,fresh.id);
+ const approved=await f.canonical.update(holder.id,{status:'TEACHER_APPROVED'},{expected:holder});
+ assert.equal((await focus()).job?.id,approved.id);
+ assert.equal((await choose({onlyJobId:fresh.id,singleFlight:false})).external_progress?.status,'ROADMAP_PRIORITY_ABSOLUTE');
+ const first=await choose({});
+ assert.equal(first.job?.id,approved.id);
+ const {advanceMoreOnPc}=await import('../../src/evolution/autonomy-runtime.js');
+ const continued=await advanceMoreOnPc({resumeSameJob:true,limit:4,ready:async()=>({ok:true}),
+  seed:{...first,progress:{work_remaining:true,waiting_external:false}},run:choose});
+ assert.deepEqual(continued.job_ids,[approved.id]);
+ assert.equal(continued.ran,2);
+ await db.prepare("UPDATE mel_error_ledger SET repairs=repairs+1 WHERE job_id=?").bind(fresh.id).run();
+ assert.equal((await focus()).external_progress?.status,'ROADMAP_PRIORITY_ABSOLUTE');
+ assert.equal((await f.canonical.get(fresh.id)).updated_at,approved.updated_at);
  assert.equal(f.dispatches(),0);
  assert.equal((await db.prepare("SELECT COUNT(*) n FROM dev_jobs WHERE id LIKE 'error-ledger-%'").first()).n,1);
 }));

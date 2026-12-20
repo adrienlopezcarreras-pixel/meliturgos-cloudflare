@@ -24,6 +24,7 @@ function transport({phase='SHARED_READY',writes=0,changed=false,absent=false,own
   else if(sql.includes("bridge_id='runtime-lease:autonomy-heartbeat'")){leaseReads++;rows=leaseState==='ABSENT'?[]:[{status:leaseState==='RELEASED'?'RELEASED':'LEASED:fixture',last_seen:runtimeChanged&&leaseReads>1?leaseExpiry+1:leaseExpiry,observed_now:100000}];}
   else if(sql.includes("bridge_id='mel-global-maintenance-fence'")){maintenanceReads++;const state=runtimeChanged&&maintenanceReads>1?'IN_PROGRESS':maintenanceState;rows=maintenanceRawStatus!==null?[{status:maintenanceRawStatus,metadata_json:JSON.stringify({lease_id:'fixture',expires_at:maintenanceExpiry}),observed_now:100000}]:state==='CLEAR'? [{status:'RUNNING',metadata_json:'{}',observed_now:100000}]:state==='UNVERIFIED'?[{status:'PAUSED',metadata_json:'{}',observed_now:100000}]:[{status:'PAUSED',metadata_json:JSON.stringify({lease_id:'fixture',expires_at:maintenanceExpiry}),observed_now:100000}];}
   else if(sql.includes("name='mel_ai_neuron_budget'")){rows=budgetState==='SCHEMA_ABSENT'?[]:[{name:'mel_ai_neuron_budget'}];}
+  else if(sql.includes("bridge_id='runtime-watchdog:max-progress'"))rows=[];
   else if(sql.includes("bridge_id='runtime-checkpoint:autonomy'")){checkpointReads++;rows=checkpointState==='ABSENT'?[]:[{...checkpointRow,...(runtimeChanged&&checkpointReads>1?{last_seen:checkpointRow.last_seen+1}:{})}];}
   else if(sql.includes('FROM mel_ai_neuron_budget WHERE day=')){budgetReads++;rows=budgetState==='NO_ROW'?[]:[{...budgetRow,...(runtimeChanged&&budgetReads>1?{neurons:budgetRow.neurons+1}:{})}];}
   else{stateReads++;rows=uninitialized?[]:[{phase,revision:stateChanged&&stateReads>1?4:3,worker_sha:sha,open_count:openCount,unresolved_count:unresolvedCount}];}
@@ -545,5 +546,43 @@ test('checkpoint diagnosis leaves corrupted contents in D1, excludes raw details
   db.exec("UPDATE work_dags SET updated_at=130,status='private',record_json='malformed'");
   assert.deepEqual(await readWorkCheckpointShape(read,audit),{state:'LATEST_INDEX_ONLY',phase:'UNKNOWN',shape:'CORRUPT',timing:'CHANGED_SINCE_CHECK'});
   assert.deepEqual(await readWorkCheckpointShape(()=>[{phase:'RUNNING',shape:'private',timing:'PREDATES_CHECK'}],audit),{state:'UNVERIFIED'});
+ }finally{db.close();}
+});
+
+test('watchdog correlates one fresh observation with the same mission and phase without exposing arbitrary text',async()=>{
+ const {DatabaseSync}=await import('node:sqlite');
+ const {WATCHDOG_SQL,readCurrentProgress}=await import('../scripts/read-max2-cutover-evidence.mjs');
+ assert.match(WATCHDOG_SQL,/^SELECT /);
+ assert.doesNotMatch(WATCHDOG_SQL,/\b(?:INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|ATTACH|REPLACE|PRAGMA)\b|;/i);
+ const db=new DatabaseSync(':memory:'),now=1797763065224;
+ const job={id:'private-id',status:'TEACHER_APPROVED',updated_at:now-1};
+ const row={status:'BLOCKED',last_job_id:job.id,last_job_status:job.status,last_tick_at:new Date(now).toISOString(),
+  last_block_reason:'MAX2_INCIDENT_PLAN_CONTENT',details:'private body'};
+ const unknown={state:'UNVERIFIED'};
+ try{
+  db.exec('CREATE TABLE dev_bridge_state(bridge_id TEXT,last_seen INTEGER,status TEXT,metadata_json TEXT)');
+  const put=x=>db.prepare('INSERT INTO dev_bridge_state VALUES(?,?,?,?)')
+    .run('runtime-watchdog:max-progress',now,row.status,x);
+  const read=(sql,params)=>db.prepare(sql).all(...params);
+  const see=(jobView=job,ts=now)=>readCurrentProgress(read,jobView,ts);
+  assert.deepEqual(await see(),unknown);
+  put(JSON.stringify(row));
+  assert.deepEqual(await see(),{state:'OBSERVED',status:'BLOCKED',tick_at:now,reason:'MAX2_INCIDENT_PLAN_CONTENT'});
+  for(const view of [{...job,id:'other'},{...job,status:'WAITING_TEACHER'},{...job,updated_at:now+1}])
+   assert.deepEqual(await see(view),unknown);
+  for(const ts of [now-1,now+180001])assert.deepEqual(await see(job,ts),unknown);
+  put(JSON.stringify(row));
+  assert.deepEqual(await see(),unknown);
+  db.exec('DELETE FROM dev_bridge_state');
+  const corrupt={...row,last_block_reason:'PRIVATE_ERROR'};
+  put(JSON.stringify(corrupt));
+  assert.equal((await see()).reason,'UNCLASSIFIED');
+  assert.doesNotMatch(JSON.stringify(read(WATCHDOG_SQL,[job.id,job.status])),/PRIVATE|private/i);
+  for(const payload of ['{',JSON.stringify({...row,status:'ADVANCING'}),JSON.stringify({...row,last_tick_at:null})]){
+   db.prepare('UPDATE dev_bridge_state SET metadata_json=?').run(payload);
+   assert.deepEqual(await see(),unknown);
+  }
+  assert.deepEqual(await readCurrentProgress(()=>[{status:'BLOCKED',last_seen:now,reason:'PRIVATE'}],job,now),unknown);
+  await assert.rejects(readCurrentProgress(()=>{throw Error('CUTOVER_READ_ONLY_UNPROVEN');},job,now),/READ_ONLY_UNPROVEN/);
  }finally{db.close();}
 });
