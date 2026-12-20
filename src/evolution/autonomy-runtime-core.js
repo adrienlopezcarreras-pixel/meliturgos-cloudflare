@@ -1311,14 +1311,29 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
     runtimeSignal?.throwIfAborted();
     if(pilot.handled){
       const current=await jobRepository.get(job.id),state=await supervisor.state();
-      const events=pilot.kind==='LOCAL_TEACHER_PARKED'?[]:pilot.advanced?[pilot.kind==='TEACHER_REQUEST_QUEUED'?'MAX2_TEACHER_REQUEST_QUEUED':pilot.kind==='LEGACY_TEACHER_ARCHIVED'?'MAX2_LEGACY_TEACHER_ARCHIVED':pilot.kind==='LOCAL_TEACHER_REVIEW_RECORDED'?'MAX2_LOCAL_TEACHER_REVIEW_RECORDED':pilot.kind==='LOCAL_TEACHER_STALE_ARCHIVED'?'MAX2_LOCAL_TEACHER_STALE_ARCHIVED':pilot.kind==='LOCAL_TEACHER_RETRY_ARCHIVED'?'MAX2_LOCAL_TEACHER_RETRY_ARCHIVED':'MAX2_RECEIPT_STEP_PERSISTED']:[];
+      // Saving a refusal is a durable observation. It neither approves
+      // planning nor keeps a failed or passively queued mission active.
+      const review=pilot.kind==='LOCAL_TEACHER_REVIEW_RECORDED';
+      const reviewCode=review&&pilot.verdict==='REJECT'?'MAX2_LOCAL_TEACHER_REJECTED':
+        review&&pilot.verdict==='NEEDS_CHANGES'?'MAX2_LOCAL_TEACHER_REVISION_REQUIRED':null;
+      const code=reviewCode||pilot.code;
+      const event=reviewCode||({
+        TEACHER_REQUEST_QUEUED:'MAX2_TEACHER_REQUEST_QUEUED',
+        LEGACY_TEACHER_ARCHIVED:'MAX2_LEGACY_TEACHER_ARCHIVED',
+        LOCAL_TEACHER_REVIEW_RECORDED:'MAX2_LOCAL_TEACHER_REVIEW_RECORDED',
+        LOCAL_TEACHER_STALE_ARCHIVED:'MAX2_LOCAL_TEACHER_STALE_ARCHIVED',
+        LOCAL_TEACHER_RETRY_ARCHIVED:'MAX2_LOCAL_TEACHER_RETRY_ARCHIVED',
+      })[pilot.kind]||'MAX2_RECEIPT_STEP_PERSISTED';
+      const events=pilot.kind!=='LOCAL_TEACHER_PARKED'&&pilot.advanced?[event]:[];
+      const activeJobs=!current||pilot.kind==='LOCAL_TEACHER_PARKED'||
+        ['QUEUED','WAITING_DEPENDENCY','FAILED','CANCELLED','COMPLETED'].includes(current.status)?0:1;
       if(pilot.bridgePreparation?.status==='READY'&&pilot.bridgePreparation.reused!==true)events.push('BRIDGE_PACKAGE_PREPARED');
       if(reconciliation?.applied?.some(row=>row.job_id===job.id && row.status==='TEACHER_APPROVED'))events.push('MAX2_TEACHER_REPLY_RECONCILED');
       if(ensured.created===true)events.push('JOB_CREATED');
       if(completions?.completed?.length)events.push('JOB_COMPLETED');
       const advanced=autonomyTickAdvanced(events);
       return {ok:true,advanced,progress:{advanced,events,outcome:autonomyTickOutcome({advanced,waitingExternal:!advanced,workRemaining:true}),
-        work_remaining:true,waiting_external:!advanced,block_reason:pilot.code||null,active_jobs:pilot.kind==='LOCAL_TEACHER_PARKED'?0:1,job_id:job.id,job_status:current?.status||job.status,
+        work_remaining:true,waiting_external:!advanced,block_reason:code||null,active_jobs:activeJobs,job_id:job.id,job_status:current?.status||job.status,
         completed_roadmap_items:(state.completedIds||[]).filter(id=>!id.startsWith('ROADMAP-PROOF-')).length,next_roadmap_id:state.next?.id||null},
         reconciliation,candidate_ci:candidateCI,completions,ensured:{created:ensured.created,next:ensured.next||null},
         job:{id:job.id,status:current?.status||job.status,goal:job.goal,roadmap_id:job.optional_context?.roadmap_id||null},
@@ -1326,7 +1341,7 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
         implementation:pilot.implementation?{status:pilot.implementation.status}:null,bridge_preparation:pilot.bridgePreparation?{
           status:pilot.bridgePreparation.status,reused:pilot.bridgePreparation.reused===true,candidate_sha:pilot.bridgePreparation.candidate_sha,
           candidate_branch:pilot.bridgePreparation.candidate_branch,files:pilot.bridgePreparation.files,tests:pilot.bridgePreparation.tests}:null,
-        max2:{kind:pilot.kind,code:pilot.code,releaseAuthorized:false,cloudFallbackAllowed:false,...(pilot.repairEvidence?{repairEvidence:pilot.repairEvidence}:{})},next:state.next};
+        max2:{kind:pilot.kind,code,releaseAuthorized:false,cloudFallbackAllowed:false,...(pilot.repairEvidence?{repairEvidence:pilot.repairEvidence}:{})},next:state.next};
     }
   }
   // Admission into the passive D1 queue is not permission to run a model.

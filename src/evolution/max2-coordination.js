@@ -1,4 +1,4 @@
-import {isBoundedIncidentPlan,proofQuestionText} from './max2-local-plan-json.js';
+import {isBoundedIncidentPlan,proofQuestionText,validProofFields} from './max2-local-plan-json.js';
 import {validIncidentLearningQuestions} from './max2-incident-learning.js';
 import {candidateLaunch} from './max2-candidate-qualification.js';
 // CORE's interpretation of MAX2 receipts. No decision here can authorize a
@@ -58,6 +58,10 @@ rule('KEEP_RECEIPT', true, 'Un reçu local reste en attente de vérification. Je
   'MAX2_LOCAL_RECEIPT_SLOT_PENDING');
 rule('KEEP_RECEIPT', true, 'J’ai rapproché le reçu local de la commande terminée. Au prochain cycle, je revérifie le mandat et le plan sans rejouer la commande.',
   'MAX2_LOCAL_RECEIPT_SLOT_RECONCILED');
+rule('REVIEW',true,'Teacher a refusé le plan. Cette tentative est close. Il faut revoir le périmètre et le test attendu avant toute autre proposition.',
+  'MAX2_LOCAL_TEACHER_REJECTED');
+rule('REVIEW',true,'Teacher demande une révision du plan. Son avis doit être repris dans la prochaine inspection. Le code reste en attente.',
+  'MAX2_LOCAL_TEACHER_REVISION_REQUIRED');
 rule('CHECK_TEACHER', true, 'Le plan a reçu un avis favorable, mais le reçu Teacher ne permet pas de poursuivre avec la version et le mandat actuels. Au prochain cycle, je vérifierai si je peux reprendre l’inspection sans renvoyer de commande.',
   'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED');
 rule('PLAN_ONLY', true, 'Le mandat se termine au plan. La préparation de code reste désactivée.',
@@ -136,7 +140,7 @@ rule('REVIEW_CONTENT',true,'Le plan reprend des indications du gabarit. Je garde
   'MAX2_INCIDENT_PLAN_TEMPLATE');
 rule('REVIEW_CONTENT',true,'Un champ du plan dépasse 48 caractères. Je garde la réponse et demande des expressions courtes pour la prochaine revue.','MAX2_INCIDENT_PLAN_LENGTH');
 rule('REVIEW_CONTENT',true,'Une réponse laisse un champ obligatoire vide. Je garde le reçu. La prochaine revue doit préciser les six éléments de la correction.','MAX2_INCIDENT_PLAN_EMPTY');
-rule('REVIEW_CONTENT',true,'Les plans contiennent un champ trop long et un champ vide. Je conserve les deux reçus. La prochaine revue demandera six expressions de deux mots.','MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY');
+rule('REVIEW_CONTENT',true,'Les plans contiennent un champ trop long et un champ vide. Je conserve les deux reçus. La prochaine revue demandera six expressions de deux mots, de 48 caractères maximum chacune.','MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY');
 rule('REVIEW_CONTENT',true,'Le plan ne respecte pas les critères de correction. Il faut décrire la cause, le changement et un nouveau test sans supprimer les tests existants. Je conserve les reçus sans renvoi.',
   'MAX2_INCIDENT_PLAN_CONTENT');
 rule('REVIEW_CONTEXT',true,'Le plan et les extraits dépassent la capacité du codeur local. Il faut réduire le périmètre avec Teacher sans couper les preuves. Je conserve les reçus sans renvoi.',
@@ -234,13 +238,15 @@ export function activeLesson(job){
   if(proof!==undefined||incident!==undefined){
     if(spec.execution_policy!=='LOCAL_ONLY'||job.requested_by!=='mel-autonomy')return null;
     if(proof!==undefined){
-      if(incident!==undefined||!proofQuestionText(proof)||spec.local_planning_prompt_version!==7||
+      if(incident!==undefined||!proofQuestionText(proof)||!validProofFields(spec)||spec.local_planning_prompt_version!==7||
          spec.local_focus!==undefined||spec.local_coder_prompt_version!==undefined||
          job.optional_context?.proof_recipe_only!==true||!spec.roadmap_id||spec.roadmap_id!==job.optional_context.roadmap_id)return null;
     }else if(!isBoundedIncidentPlan(job)||!validIncidentLearningQuestions(incident))return null;
     const checks=(proof??incident).map(id=>planningChecks.get(id));
     if(!checks.every(Boolean))return null;
-    return 'J’ai adapté la demande de plan pour '+checks.join(' et ')+'. Je dois encore vérifier le résultat.';
+    const detail=proof&&spec.local_proof_format==='short-en-v1'
+      ?' La nouvelle demande utilise neuf clés courtes sans modifier les réponses archivées.':'';
+    return 'J’ai adapté la demande de plan pour '+checks.join(' et ')+'.'+detail+' Je dois encore vérifier le résultat.';
   }
   const issue=spec?.local_coder_prompt_version===2 && rememberedIssue.get(spec.local_coder_feedback);
   return issue?'Mentor a signalé un problème antérieur. Le nouveau mandat demande de vérifier '+issue+'. Le résultat reste à tester.':null;
@@ -258,6 +264,40 @@ function currentCycle(job, control, watchdog, now, requester='mel-autonomy') {
     !Number.isSafeInteger(job.updated_at)||!(tick>=job.updated_at && tick>=Number(control.updated_at||0)&&tick<=now&&now-tick<=900000)) return null;
   return tick;
 }
+// A closed or requeued slot may have no active job. Match the exact
+// recorded review, local command and owner revision before explaining it.
+// This projection cannot grant permission or replay the command.
+export function currentTeacherDecision(row,control,watchdog,now){
+  const at=currentCycle(row,control,watchdog,now);
+  if(at===null||control.owner_stopped===true||!(at>=control.owner_control_version))return null;
+  const code=watchdog.last_block_reason, r=row.result_json, revision=row.plan_json?.revision;
+  const rejected=code==='MAX2_LOCAL_TEACHER_REJECTED'&&row.status==='FAILED'&&
+    r?.autonomy_block_reason==='TEACHER_REJECT'&&r.autonomy_blocked===true;
+  const revise=code==='MAX2_LOCAL_TEACHER_REVISION_REQUIRED'&&row.status==='QUEUED'&&
+    r?.teacher_bridge===null&&revision?.reason==='TEACHER_NEEDS_CHANGES';
+  if(!rejected&&!revise)return null;
+  const bridge=rejected?r.teacher_bridge:Array.isArray(r.teacher_bridge_history)&&r.teacher_bridge_history.at(-1);
+  const answer=bridge?.review, request=bridge?.request, evidence=answer?.evidence;
+  if(bridge?.status!=='ANSWERED'||!request?.request_id||!answer||answer.development_allowed!==false||
+     answer.verdict!==(rejected?'REJECT':'NEEDS_CHANGES')||answer.request_id!==request.request_id||
+     !/^[a-f0-9]{40}$/.test(answer.target_sha)||answer.target_sha!==request.target_sha||
+     !Array.isArray(evidence)||evidence.length!==3||evidence[0]!=='LOCAL_ONLY'||evidence[1]!=='PRELIMINARY_PLAN_REVIEW'||
+     !/^[a-f0-9]{64}$/.test(evidence[2])||answer.provenance?.result_digest!==evidence[2]||
+     answer.provenance.teacher!=='MAX2_LOCAL_OLLAMA'||!answer.provenance.command_id)return null;
+  const last=r.last_teacher_review;
+  if(revise&&(last?.verdict!==answer.verdict||last.request_id!==request.request_id||last.target_sha!==answer.target_sha||
+     last.reviewed_at!==bridge.reviewed_at||last.evidence?.[2]!==evidence[2]||
+     revision.previous_request_id!==request.request_id||revision.previous_target_sha!==request.target_sha))return null;
+  const records=r.max2_local_teacher_receipts;
+  if(!Array.isArray(records)||records.length>8)return null;
+  const matching=records.filter(rec=>rec?.requestId===request.request_id);
+  const receipt=matching[0], id=receipt?.identity;
+  if(matching.length!==1||receipt.commandId!==answer.provenance.command_id||id?.jobId!==row.id||
+     id.requestId!==request.request_id||id.candidateSha!==answer.target_sha||
+     id.workerSha!==control.launch_approved_sha||id.ownerControlVersion!==control.owner_control_version)return null;
+  return {at,code,message:max2Decision(code).message};
+}
+
 export function currentMax2Decision(job, control, watchdog, now) {
   return currentCycle(job,control,watchdog,now)===null?null:max2Decision(watchdog.last_block_reason);
 }
@@ -327,6 +367,9 @@ export function coreMessages({control,access,council,watchdog,active,jobs=[],sup
   const messages=[];
   const chatNotice=!active && ownerPreflightNotice(jobs,control,watchdog,now);
   if(chatNotice)messages.push(chatNotice);
+  const row=!active&&Array.isArray(jobs)&&jobs.find(j=>j?.id===watchdog?.last_job_id);
+  const review=currentTeacherDecision(row,control,watchdog,now);
+  if(review)messages.push({at:review.at,key:'teacher-decision-'+row.updated_at,title:title(roadmapLabel(row)),text:review.message});
   // The slot selector deliberately excludes QUEUED. Verify that the exact
   // passive job is still queued instead of reporting idle or claiming a run.
   const requeued=!active&&!control?.owner_stopped&&watchdog?.last_block_reason==='MAX2_PARKED_TEACHER_REINSPECTION_QUEUED'&&

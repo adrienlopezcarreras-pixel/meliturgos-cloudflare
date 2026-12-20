@@ -1,5 +1,35 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-avis-negatifs-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Distinguer les verdicts de Teacher dans le suivi des missions et dans le chat.',
+    input: 'Un refus ou un renvoi en file pouvait compter comme un progrès et garder un emplacement actif à tort.',
+    before: 'Le suivi interprétait la persistance du verdict comme une avancée du plan.',
+    after: 'Lire le verdict et le statut persisté. Rapprocher la mission, la commande, la version et le cycle avant de décrire un avis.',
+    rationale: 'Une révision peut conserver sa place en préparation. Seule la mission effectivement remise en file libère cette place.',
+    tests: ['tests/gen2/max2-local-teacher-review.test.mjs'],
+    tags: ['max2','teacher','local-only','regression'],
+    validated: true,
+    quality: 1,
+    created_at: 1797785508022
+  }),
+  Object.freeze({
+    id: 'codex-max2-chat-verrou-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Expliquer dans le chat un blocage MAX2 cité et vérifier le diagnostic du cycle actuel.',
+    input: 'La question sur la contention du poste termine le flux en erreur quand le modèle manque.',
+    before: 'Une explication simple pouvait dépendre du modèle et confondre un exemple historique avec la mission active.',
+    after: 'Lire le statut, séparer le code cité du cycle rapproché et distinguer un mandat en attente du moteur désactivé.',
+    rationale: 'La question reste une lecture. Seul un cycle récent lié à la même mission permet de confirmer le code.',
+    tests: ['tests/core-supervision.test.mjs','tests/gen2/max2-activity.test.mjs'],
+    tags: ['max2','chat','local-only','regression'],
+    validated: true,
+    quality: 1,
+    created_at: 1797784060000
+  }),
+  Object.freeze({
     id: 'codex-max2-champs-courts-20261220',
     source: 'codex',
     domain: 'autonomy',

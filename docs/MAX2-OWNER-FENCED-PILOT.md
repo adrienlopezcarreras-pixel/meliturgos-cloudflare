@@ -366,6 +366,22 @@ Lorsqu’une mission validée par Teacher rencontre ce refus, un défaut de form
 
 Le diagnostic en lecture seule conserve dix lignes. Les phases de planification, d’attente de Teacher, de revue terminée et de correction passent avant les travaux en file ou en attente de dépendance. Ce classement ne change ni la file ni les priorités d’admission.
 
+### Questions sur les blocages dans le chat
+
+Une question courte comme « Pourquoi MAX2_CONTENTION_RETRY_EXHAUSTED ? » consulte `autonomy.status`. Un code du vocabulaire connu peut être expliqué même si le cycle courant signale un autre incident. La confirmation nécessite le rapprochement du cycle avec la mission active et la version du contrôle. Une question seule ne réserve pas le poste, ne relance aucune commande et ne crée aucune mission.
+
+Le panneau Activité affiche séparément un lancement en attente de vérification, un mandat de planification et une pause. La projection de ces états ne contient aucun reçu brut et ne donne aucun droit d’exécution.
+
+### Décisions de Teacher et avancement
+
+Un refus ferme la tentative (`FAILED`). Une demande de révision libère la place si la mission retourne en file (`QUEUED`). Si le moteur conserve la place pour retravailler le plan (`PLANNING`), la mission reste active. L’enregistrement d’un avis négatif ne compte comme aucun progrès du plan. Une approbation fait avancer la planification. Aucun des trois verdicts ne constitue une livraison.
+
+En l’absence de mission active, CORE et le chat peuvent expliquer le dernier avis négatif du cycle. La décision doit correspondre à la mission, à la requête examinée, à la commande locale enregistrée et au contrôle propriétaire de la même version. Le texte privé de la revue reste dans le dossier. Un changement de version, un arrêt propriétaire, un rapprochement ambigu ou un cycle vieux de plus de quinze minutes empêchent de présenter cet avis comme actuel.
+
+Les tests du Teacher local utilisent SQLite et des réponses de poste simulées. Ils vérifient les trois verdicts, la reprise après révision, le comptage des places, le suivi de la consigne et le rejet de preuves incohérentes. Ils ne certifient ni un poste réel ni une publication autonome.
+
+Une réponse qui répète une clé JSON est ambiguë, même sous deux écritures Unicode équivalentes. La revue et la contre-vérification du reçu la refusent. Seule la procédure existante de reprise bornée peut s’appliquer. La ponctuation et les citations dans les conseils de Teacher restent admises.
+
 ### Deux réponses V7 refusées pour champ vide ou trop long
 
 Pour une nouvelle inspection locale après deux refus vérifiés, le Teacher reçoit les motifs et le format `short-en-v1` si le transport est `bounded-text-v1` et que ces motifs incluent `EMPTY` ou `LENGTH`. Les anciens mandats conservent leur encodage. MAX2 ne modifie aucun reçu déjà enregistré.

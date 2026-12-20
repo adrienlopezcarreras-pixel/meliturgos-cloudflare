@@ -1,3 +1,4 @@
+import {registerTeacherDecisionTests} from '../helpers/max2-teacher-decision.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createTeacherReviewRequest} from '../../src/teachers/teacher-request.js';
@@ -1528,6 +1529,9 @@ test('heartbeat admits a single verified CORE incident '+(badPlan==='REJECT'?'an
  const approved=await f.canonical.get(link.job_id);
  if(badPlan==='REJECT')return verifyRejectedRepairQuarantine(f,approved);
  if(badPlan==='ASK'){
+  assert.equal(review.progress.active_jobs,1);
+  assert.equal(review.progress.block_reason,'MAX2_LOCAL_TEACHER_REVISION_REQUIRED');
+  assert.equal(review.advanced,false);
   assert.equal(approved.status,'PLANNING');
   assert.equal(approved.result_json.teacher_bridge,null);
   assert.equal(approved.result_json.last_teacher_review.verdict,'NEEDS_CHANGES');
@@ -1857,6 +1861,10 @@ test('independent owner scope binds one local package after verified Teacher onl
  assert.equal(max2Access(env,control).scope,'CANDIDATE_PENDING');
  const save=c=>db.prepare("UPDATE dev_bridge_state SET metadata_json=? WHERE bridge_id='mel-autonomy-control'").bind(JSON.stringify(c)).run();
  await save(control);
+ const {buildAutonomyActivity}=await import('../../src/evolution/autonomy-activity.js');
+ const pending=await buildAutonomyActivity(env,{repository:f.canonical});
+ assert.equal(pending.control.max2_scope,'CANDIDATE_PENDING');
+ assert.doesNotMatch(JSON.stringify(pending.control),/max2_candidate_authorization|max2_one_click_intent|launchGateDigest/);
  const result=await f.run();
  assert.equal(result.kind,'LOCAL_TEACHER_REVIEW_RECORDED',JSON.stringify(result));
  const job=await f.canonical.get(f.job.id);
@@ -2691,3 +2699,5 @@ test('isolated earlier inference permits one plan archive under eight simultaneo
  assert.equal(saved.status,'QUEUED');
  assert.equal(f.dispatches(),1);
 },proofSetup));
+
+registerTeacherDecisionTests(fixture,candidate);

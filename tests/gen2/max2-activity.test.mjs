@@ -231,6 +231,19 @@ test('Activity prioritizes an owner pause and never blames the current mission f
   control:{paused:false,max_autonomy:true},max2:{runtime_enabled:true,package_enabled:false},
   watchdog:{last_job_id:f.job.id,last_job_status:f.job.status,last_tick_at:new Date(f.now).toISOString(),
    status:'WAITING_EXTERNAL',last_block_reason:'MAX2_LOCAL_PLANNING_ONLY_COMPLETE'}};
+ const {formatVerifiedAutonomyRuntimeResponse:answer}=await import('../../src/api/response-grounding.js');
+ for(const [scope,visible,reply] of [['CANDIDATE_PENDING',/attente de Teacher/,/revue Teacher/],
+   ['PLAN',/limité à la planification/,/distinct du plan/],['OBSERVE',/mandat de préparation à vérifier/,/confirmer le mandat/]]){
+  const control={...activity.control,max2_scope:scope};
+  const text=render({...activity,control});
+  assert.match(text,visible);
+  const chat=answer({control,work:{max2:activity.max2,access:{scope}}},{operation:'status'});
+  assert.match(chat,reply);
+  for(const output of [text,chat])assert.doesNotMatch(output,/préparation (du|de) code (est )?désactivée/);
+  const pause=render({...activity,control:{...control,paused:true}});
+  assert.match(pause,/préparation du code en pause/);
+  assert.doesNotMatch(pause,visible);
+ }
  const current=render(activity);
  assert.match(current,/MAX2 local · en attente/i);
  assert.doesNotMatch(current,/progression et autorisation à vérifier/);
