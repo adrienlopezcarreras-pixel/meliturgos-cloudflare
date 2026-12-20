@@ -187,3 +187,34 @@ test('completed incident projects only bounded plan labels, tied to the exact de
  const [row]=(await db.prepare(ACTIVE_MISSION_DIAGNOSTIC_SQL).all()).results;
  assert.equal(row.plan_shape_1,null);assert.equal(row.plan_shape_2,null);
 });
+
+test('V7 projects labels for a matching proof contract and completed receipts only', async t=>{
+ const db=sqliteD1();t.after(()=>db.close());await missionTables(db);
+ const id='ROADMAP-PROOF-MEL-UI-AUDIT-01',path='src/capabilities/default-bus.js';
+ const context={proof_recipe_only:true,roadmap_id:id,verification_target_id:'MEL-UI-AUDIT-01',
+   work_mode:'IMPLEMENT',required_proof:'DIFF_TESTS_EXACT_SHA_CI',code_paths:[path]};
+ const spec={local_planning_prompt_version:7,roadmap_id:id};
+ const journal=[1,2].map(n=>({schema:'mel.max2.local-receipt/v1',nodeId:'max2-plan-'+n,
+   deviceId:'PRIVATE_PC',sessionId:'PRIVATE_S'+n,commandId:'PRIVATE_C'+n}));
+ const job={teacher_bridge:{request:{spec}},max2_local_journal:journal,work_dag:{status:'COMPLETED'}};
+ await db.prepare('INSERT INTO dev_jobs(id,status,requested_by,candidate_branch,optional_context,result_json,created_at) VALUES(?,?,?,?,?,?,?)')
+  .bind('PRIVATE_ID','TEACHER_APPROVED','mel-autonomy',null,JSON.stringify(context),JSON.stringify(job),1).run();
+ for(const [i,r] of journal.entries()){
+  const text=JSON.stringify({DECISION:'IMPLEMENT',FICHIERS:i?'PRIVATE_WRONG':path,CHANGEMENTS:'PRIVATE_CHANGE',
+    REUTILISATION:'Reuse audit',TESTS:'Reject missing input',RISQUES:'Missing receipt',ROLLBACK:'Revert diff',
+    CRITERES_DE_FIN:'Both tests pass',LIVE_CHECKS:''});
+  await db.prepare('INSERT INTO computer_commands VALUES(?,?,?,?,?,?,?,?)')
+    .bind(r.commandId,r.deviceId,'SUCCEEDED',0,1,'{}',r.sessionId,JSON.stringify({outputs:[{text}]})).run();
+ }
+ const read=async patch=>{
+  await db.prepare('UPDATE dev_jobs SET optional_context=?').bind(JSON.stringify({...context,...patch})).run();
+  const [row]=(await db.prepare(ACTIVE_MISSION_DIAGNOSTIC_SQL).all()).results;
+  assert.doesNotMatch(JSON.stringify(row),/PRIVATE/);
+  return [row.plan_shape_1,row.plan_shape_2];
+ };
+ assert.deepEqual(await read(),['REVIEW','PATH']);
+ for(const patch of [{proof_recipe_only:1},{verification_target_id:'GEN2-01'},{code_paths:['other']},{work_mode:'VERIFY_RUNTIME'}])
+   assert.deepEqual(await read(patch),[null,null]);
+ await db.prepare("UPDATE computer_commands SET status='FAILED'").run();
+ assert.deepEqual(await read(),[null,null]);
+});

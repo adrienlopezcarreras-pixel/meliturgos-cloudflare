@@ -8,14 +8,20 @@
 
 import { isAcceptedRoadmapCodeJob } from './roadmap-code-acceptance.js';
 
+// Only registered code parents with no prior runtime source belong here.
+// Each additive V7 registration also requires a deployment-bound receipt.
+const CODE_RECERTIFICATION_SOURCES = Object.freeze({
+});
+
 // These diagnostics require the exact mission and its own audit event on
 // the running deployment. A direct call alone cannot certify the parent.
-export const REVISION_BOUND_RECERTIFICATIONS = Object.freeze(['MEL-EVOL-03','GEN2-22']);
+export const REVISION_BOUND_RECERTIFICATIONS = Object.freeze(['MEL-EVOL-03','GEN2-22', ...Object.keys(CODE_RECERTIFICATION_SOURCES)]);
 export const ROADMAP_TRUTH_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
 // Élément de roadmap → preuves runtime. Un élément sans entrée ici n'a pas de
 // preuve automatique : il est affiché « DÉCLARÉ » et ne compte pas comme vérifié.
 export const ROADMAP_PROOF_SOURCES = Object.freeze({
+  ...CODE_RECERTIFICATION_SOURCES,
   'GEN2-02': { capabilities: ['identity.portability.verify'] },
   'GEN2-61': { capabilities: ['roadmap.final-report.verify'] },
   'GEN2-51': { capabilities: ['api.versioning.verify'] },

@@ -125,7 +125,7 @@ export async function getAutonomyState(env, { repository = null, autonomyControl
   const supervisor = new AutonomySupervisor({ repository: repo, ...(roadmap ? { roadmap } : {}) });
   const [council, supervision, state, readiness, control, progressWatchdog] = await Promise.all([
     readCouncilStatus(env),
-    readCoreSupervision(env.DB),
+    readCoreSupervision(env.DB,Date.now(),env.MEL_DEPLOYED_GIT_SHA),
     supervisor.state(),
     getAutonomyReadiness({ repository: repo }),
     getAutonomyControl(env.DB, { memoryState: autonomyControlState }),

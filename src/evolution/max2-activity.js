@@ -40,6 +40,8 @@ const diagnostics=new Map([
  ['MENTOR_TEST_REQUIRED','Le test de régression manque.'],
  ['MENTOR_JSON_INVALID','Le codeur a renvoyé une réponse incomplète ou illisible.'],
  ['MAX2_MENTOR_EXACT_EDITS_REQUIRED','Le codeur doit fournir une modification précise et un test.'],
+ ['MAX2_PROOF_SCOPE_INVALID',max2Decision('MAX2_PROOF_SCOPE_INVALID').message],
+ ['MAX2_PROOF_EDITS_INVALID',max2Decision('MAX2_PROOF_EDITS_INVALID').message],
  ['MAX2_LOCAL_MENTOR_CONTEXT_TOO_LARGE','Le contexte du codeur est trop long. Une mission plus petite doit être revue.'],
  ['MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE','La planification dépasse la capacité locale. Réduire le périmètre à revoir.'],
  ['MAX2_LOCAL_FOCUS_EXCERPT_MISMATCH','Le fichier a changé depuis sa revue. Une nouvelle inspection est nécessaire.'],
@@ -124,7 +126,7 @@ export function localMissionStage({activity,job,raw,access,now}){
 
 export async function buildExecutionActivity(env,options={}){
  const now=options.now??Date.now();
- const [activity,supervision]=await Promise.all([buildAutonomyActivity(env,{...options,now}),readCoreSupervision(env?.DB,now)]);
+ const [activity,supervision]=await Promise.all([buildAutonomyActivity(env,{...options,now}),readCoreSupervision(env?.DB,now,env?.MEL_DEPLOYED_GIT_SHA)]);
  if(supervision)activity.supervision=supervision;
  if(env?.MEL_AUTONOMY_ENGINE!=='MAX2_ONLY')return activity;
  const job=activity.jobs.find(j=>j.queue_state==='ACTIVE'&&j.requested_by==='mel-autonomy');

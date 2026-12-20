@@ -1,3 +1,4 @@
+import {checkCoreReaders} from './diagnostics/core-reader-check.js';
 import { createCoreObserver } from './diagnostics/core-supervision.js';
 import { extractModelText as aiResultText, extractFinishReason as aiFinishReason, isTruncationFinishReason } from './models/ModelRouter.js';
 // Canonical core Worker handler. The retired root worker.js stays inert;
@@ -835,6 +836,8 @@ export default {
             console.error('[MEL stress] open-PC drain failed:', error?.code || error?.message || error);
             return null;
           }),
+          // Sampling has its own cooldown and never occupies the MAX2 lease.
+          checkCoreReaders(env,()=>createGen2Runtime({env}).bus).catch(()=>null),
           observe('autonomy', runAutonomyRuntimeTick(env))
             // A READY change with the PC offline: MEL queues her cloud bridge herself.
             .then(tick => maybeDispatchCloudBridge(env, tick).catch(() => null).then(() => tick))

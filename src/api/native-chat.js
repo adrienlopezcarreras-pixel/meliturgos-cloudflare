@@ -1,3 +1,4 @@
+import {codeDiagnosticIntent,diagnoseChatCodeAccess} from './chat-code-diagnostic.js';
 import {observeReply,lessonForConversation} from '../diagnostics/core-learning.js';
 import { isRoadmapStatusQuestion, roadmapChatStatus } from '../diagnostics/roadmap-chat.js';
 import { requireChatLora, chatLoraReceipt, isCensorshipRefusal } from '../learning/chat-lora-binding.js';
@@ -1927,6 +1928,26 @@ export async function handleNativeChat(request, env, options = {}) {
       }
       return reply(answer, true);
     } catch { return reply(answer, false); }
+  }
+
+  const codeCheck=!releaseSmoke && !body.capability?.id && inputSource==='text' &&
+    !body.intent_context?.approval_replay && codeDiagnosticIntent(text);
+  if(codeCheck) {
+    const report=await diagnoseChatCodeAccess({bus:runtime.bus,env,...codeCheck,
+      context:nativeCapabilityContext(env,request,options),deadlineAt:chatDeadlineAt-1000});
+    let saved=false;
+    if(service)try{
+      const write=await service.archiveMessage({conversationId,deviceId,role:'user',content:text,
+        timestamp:Date.now(),provenance:userProvenance,metadata:userMetadata});
+      if(write?.conflict)return chatResult({ok:false,code:'CLIENT_MESSAGE_ID_CONFLICT'},{status:409});
+      const answer=await service.archiveMessage({conversationId,deviceId,role:'assistant',content:report.text,
+        timestamp:Date.now()+1,model:'code-access-diagnostic',provenance:'native-chat:code-access-diagnostic'});
+      saved=!answer?.conflict;
+    }catch{}
+    return chatResult({ok:true,text:report.text,model:'code-access-diagnostic',provider:'mel',
+      response_mode:'code-access-diagnostic',model_attempts:0,archive_saved:saved,
+      capability_used:report.receipts.filter(r=>r.status==='SUCCEEDED').map(r=>r.capability),
+      tool_results:report.receipts,code_access:report.summary},{headers:{'cache-control':'no-store'}});
   }
 
   if (!releaseSmoke && !body.capability?.id && inputSource === 'text' && isRoadmapStatusQuestion(text)) {

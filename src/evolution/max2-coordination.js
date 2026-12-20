@@ -89,6 +89,10 @@ rule('WAIT_FOR_PC', false, 'J’attends les ressources du PC. Le prochain cycle 
   'MAX2_LOCAL_TEACHER_COMPUTE_WAIT', 'MAX2_LOCAL_COMMAND_COMPUTE_WAIT','MAX2_LOCAL_COMPUTE_WAIT');
 rule('REINSPECT', true, 'Le PC ne déclare pas le format de plan demandé. Il faut faire valider par Teacher un nouveau plan JSON compatible avant tout envoi.',
   'MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE');
+rule('REINSPECT', true, 'La recette ne correspond pas au contrat vérifié. Je dois comparer le point parent, les fichiers inspectés et le test attendu avant une nouvelle revue.',
+  'MAX2_PROOF_SCOPE_INVALID');
+rule('REINSPECT', true, 'Le correctif proposé ne respecte pas le format de la recette. Il faut revoir le diagnostic et sa régression avant de préparer le code.',
+  'MAX2_PROOF_EDITS_INVALID');
 rule('REINSPECT', true, 'Le plan obsolète a été archivé. Je dois vérifier la nouvelle inspection Teacher et son mandat avant tout envoi, sans réutiliser l’ancien avis.',
   'MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED');
 rule('RECONCILE', true, 'La preuve de sauvegarde du plan archivé manque. Je dois rapprocher le journal et la tâche avant toute reprise.',
