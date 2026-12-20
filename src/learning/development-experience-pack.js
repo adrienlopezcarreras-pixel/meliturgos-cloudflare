@@ -15,6 +15,21 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     created_at: 1797787509086
   }),
   Object.freeze({
+    id: 'codex-max2-chat-parcours-repris-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Vérifier la reprise de conversation et le chargement partiel des compétences dans le navigateur.',
+    input: 'Une archive correcte masquait une réponse interrompue en affichage. Un refus de lecture des capacités figeait le registre indépendant.',
+    before: 'La sélection des messages oubliait la fin des longues conversations et la restitution perdait les métadonnées.',
+    after: 'Lire les derniers messages par ordre chronologique, conserver leur résultat à l’écran et isoler la santé, le registre et les XP.',
+    rationale: 'Tester le parcours complet avec une archive persistée et contrôler les vues partielles même quand une source est indisponible.',
+    tests: ['tests/chat-archive-owner.test.mjs','tests/skills-loading.test.mjs'],
+    tags: ['max2','chat','skills','browser'],
+    validated: true,
+    quality: 1,
+    created_at: 1797789502198
+  }),
+  Object.freeze({
     id: 'codex-max2-avis-negatifs-20261220',
     source: 'codex',
     domain: 'autonomy',

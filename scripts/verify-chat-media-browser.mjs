@@ -10,6 +10,8 @@ import {join} from 'node:path';
 import worker, {hardenResponseHeaders} from '../src/visual-final-entry.js';
 import {storePrivateArtifact,readPrivateArtifactBytes} from '../src/media/workers-ai-media-capabilities.js';
 import {CHAT_RICH_RENDERER_SOURCE} from '../src/pages/chat-rich-renderer.js';
+import {verifyLocalChatJourney} from './chat-journey-browser.mjs';
+import {sqliteD1} from '../tests/helpers/sqlite-d1.mjs';
 
 const directory=await mkdtemp(join(tmpdir(),'mel-browser-media-'));
 const objects=new Map(),ranges=[],externalRequests=[];
@@ -20,6 +22,7 @@ const env={MELITURGOS_USER:'local-owner',MELITURGOS_PASSWORD:'local-fixture-pass
  AI:{async run(){if(failInference)throw Object.assign(Error('LOCAL_INFERENCE_UNAVAILABLE'),{code:'AI_PROVIDER_UNAVAILABLE'});return {response:'Le média est prêt pour le lecteur.'};}},
 };
 let browser,server;
+const background=new Set();
 let failInference=false;
 try{
  const videoBytes=await readFile(new URL('../tests/fixtures/media/blue-vp8.webm',import.meta.url));
@@ -91,9 +94,14 @@ try{
    // unauthorized behavior is separately tested against the real Worker.
    // Challenge/response is served below rather than injecting server auth.
    const request=new Request('http://127.0.0.1:'+server.address().port+incoming.url,{method:incoming.method,headers,...(body.length?{body}: {})});
-   const response=await worker.fetch(request,env,{waitUntil(p){p.catch(()=>{});}});
+   const response=await worker.fetch(request,env,{waitUntil(p){
+     const done=Promise.resolve(p).catch(()=>{}).finally(()=>background.delete(done));
+     background.add(done);
+   }});
    if(incoming.headers.range)ranges.push({range:incoming.headers.range,status:response.status});
-   outgoing.writeHead(response.status,Object.fromEntries(response.headers));outgoing.end(Buffer.from(await response.arrayBuffer()));
+   outgoing.writeHead(response.status,Object.fromEntries(response.headers));
+   if(response.body)for await(const chunk of response.body)outgoing.write(chunk);
+   outgoing.end();
   }catch(error){outgoing.writeHead(500);outgoing.end('LOCAL_PROOF_SERVER_FAILED');}
  });
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -128,7 +136,13 @@ try{
  ws.addEventListener('message',event=>{
   const message=JSON.parse(event.data);const promise=pending.get(message.id);
   if(promise){pending.delete(message.id);message.error?promise.reject(new Error(message.error.message)):promise.resolve(message.result);}
-  else if(message.method==='Fetch.authRequired')send('Fetch.continueWithAuth',{requestId:message.params.requestId,authChallengeResponse:{response:'ProvideCredentials',username:'local-owner',password:'local-fixture-password'}}).catch(()=>{});
+  else if(message.method==='Fetch.authRequired'){
+   const {requestId,request,authChallenge}=message.params;
+   const localOrigin='http://127.0.0.1:'+server.address().port;
+   const local=authChallenge.source!=='Proxy'&&authChallenge.origin===localOrigin&&new URL(request.url).origin===localOrigin;
+   const authChallengeResponse=local?{response:'ProvideCredentials',username:'local-owner',password:'local-fixture-password'}:{response:'CancelAuth'};
+   send('Fetch.continueWithAuth',{requestId,authChallengeResponse}).catch(()=>{});
+  }
   else if(message.method==='Fetch.requestPaused'){
    const {requestId,request}=message.params;const url=new URL(request.url);
    if(url.hostname.endsWith('mel-browser-fixture.test')||['www.youtube-nocookie.com','player.vimeo.com'].includes(url.hostname)){
@@ -143,7 +157,8 @@ try{
      }else if(url.pathname==='/attack.js'){bytes=Buffer.from('window.__untrusted=true');mime='text/javascript';}
      await send('Fetch.fulfillRequest',{requestId,responseCode:200,responseHeaders:[{name:'content-type',value:mime},{name:'content-length',value:String(bytes.length)}],body:bytes.toString('base64')});
     })().catch(()=>send('Fetch.failRequest',{requestId,errorReason:'Failed'}).catch(()=>{}));
-   }else send('Fetch.continueRequest',{requestId}).catch(()=>{});
+   }else if(url.origin==='http://127.0.0.1:'+server.address().port)send('Fetch.continueRequest',{requestId}).catch(()=>{});
+   else send('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'}).catch(()=>{});
   }
  });
  await send('Fetch.enable',{handleAuthRequests:true});
@@ -162,10 +177,16 @@ try{
  assert.ok(ranges.some(row=>row.status===206),'Chromium must receive an authenticated byte range');
  const screenshot=process.env.MEL_TEST_SCREENSHOT_PATH;
  if(screenshot){const capture=await send('Page.captureScreenshot',{format:'png'});await writeFile(screenshot,Buffer.from(capture.data,'base64'));}
- console.log(JSON.stringify({schema:'mel.local-browser-media-proof/v1',browser:'Chromium',production:false,provider_fixtures:['image','video'],real_dsp_audio:true,production_csp:true,external_fixture_requests:externalRequests,proof,range_responses:ranges},null,2));
+ env.DB=sqliteD1({maintenanceFence:true});
+ const journey=await verifyLocalChatJourney({env,send,origin:'http://127.0.0.1:'+server.address().port,evaluate,until});
+ console.log(JSON.stringify({schema:'mel.local-browser-media-proof/v1',journey,browser:'Chromium',production:false,provider_fixtures:['image','video'],real_dsp_audio:true,production_csp:true,external_fixture_requests:externalRequests,proof,range_responses:ranges},null,2));
  ws.close();
 } finally {
  if(browser&&!browser.killed){browser.kill('SIGTERM');await new Promise(resolve=>{if(browser.exitCode!==null)return resolve();browser.once('exit',resolve);setTimeout(resolve,3000)});}
  if(server)await new Promise(resolve=>server.close(resolve));
+ while(background.size)await Promise.all([...background]);
+ // Route audit writes can finish after the browser has closed the socket.
+ // Keep the in-memory SQL store available until the Node event loop drains.
+ if(env.DB)process.once('beforeExit',()=>env.DB.close());
  await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:100});
 }

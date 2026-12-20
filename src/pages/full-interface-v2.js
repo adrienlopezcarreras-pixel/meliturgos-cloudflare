@@ -1009,6 +1009,10 @@ melCodeSetupWindow();
 let chatActiveController=null;
 const chatPendingTurns=[];
 function chatQueueStatus(){const el=qs('#chatPendingCount');if(el)el.textContent=chatPendingTurns.length?chatPendingTurns.length+' message(s) en attente.':'';const after=qs('#chatSendAfter');if(after)after.disabled=!chatActiveController}
+// Structured replies and history already have a receipt. Keep all four
+// render arguments even when transient chat errors install a text listener.
+// Replaying history must not be interpreted as a fresh user request.
+const chatRenderer=Object.freeze({addMsg});
 async function sendChat(overrideText=null,source='text',queuedRole=null,queuedCompute=null,submittedFiles=null){
   // Only an explicit submission owns the composer. A Code continuation or
   // a queued turn must not borrow attachments from a new, unsent draft.
@@ -1061,7 +1065,7 @@ const coreNotice=chatChannel.mode!=='chat'&&source!=='code-auto'&&source!=='code
 const turnId=sameTurn&&prevEl.dataset.turnId?prevEl.dataset.turnId:(crypto.randomUUID?crypto.randomUUID():String(Date.now()));if(sameTurn)lastEl.remove();else{const node=addMsg('user',userLine);if(node){node.dataset.turnId=turnId;showSentPhotos(node,staged)}}qs('#chatStatus').textContent='Réflexion…';const activity=typeof melBeginActivity==='function'?melBeginActivity(turnId,role):null;
 try{const d=await melChatFetch({text,...compute,conversation_id:conversationId,device_id:deviceId,client_message_id:turnId,input_source:staged[0]?.source||source,intent_context:{surface:'mel-full',role:role==='code'?'developer':'assistant',requested_mode:role==='code'?'code':'conversation',...(coreNotice?{core_notice:coreNotice,core_recheck:Boolean(contextEl?.dataset?.replyToCore)}:{})}},{signal:controller.signal,onProgress:activity?.progress,inlineProgress:role!=='code'});
 activity?.finish(d,controller.signal.aborted);
-const answer=String(d.text||d.response||'Réponse vide.');if(!d.streamed)addMsg('mel',d.text||d.response||'Réponse vide.',d);if(coreNotice&&d.tool_results?.[0]?.capability==='autonomy.status'&&logEl?.lastElementChild?.dataset)logEl.lastElementChild.dataset.replyToCore=coreNotice;if(typeof melRenderTrace==='function')melRenderTrace(d);if(role==='code')melCodeLiveReceipt(d);if(d?.response_mode==='durable-work'&&d?.work?.id)void followDurableMelGoal(String(d.work.id),role==='code'&&qs('#melCodeAutoContinue')?.checked?melCodeAutoTaskVersion:null);{const actualModel=String(d?.model||'').trim();const provider=String(d?.provider||'').trim();const requestedUncensored=compute.lora_mode==='uncensored';const providerLabel=provider?' · '+provider:'';const mismatch=requestedUncensored&&actualModel!=='cognitivecomputations/dolphin-mistral-24b-venice-edition';qs('#chatStatus').textContent=melReceiptNotice(d)||(d?.computer_command?.command_id?'Capture en cours…':(actualModel?'Modèle réel : '+actualModel+providerLabel+(mismatch?' · ATTENTION : pas Venice':''):'Modèle non communiqué'+(requestedUncensored?' · Venice non confirmé':'')));}if(d?.computer_command?.command_id)void followChatComputerScreenshot(d.computer_command);if(d?.approval_required){renderChatApproval(d.approval_required,originalText,staged[0]?.source||source);qs('#chatStatus').textContent='Confirmation requise.'}
+const answer=String(d.text||d.response||'Réponse vide.');if(!d.streamed)chatRenderer.addMsg('mel',d.text||d.response||'Réponse vide.',d);if(coreNotice&&d.tool_results?.[0]?.capability==='autonomy.status'&&logEl?.lastElementChild?.dataset)logEl.lastElementChild.dataset.replyToCore=coreNotice;if(typeof melRenderTrace==='function')melRenderTrace(d);if(role==='code')melCodeLiveReceipt(d);if(d?.response_mode==='durable-work'&&d?.work?.id)void followDurableMelGoal(String(d.work.id),role==='code'&&qs('#melCodeAutoContinue')?.checked?melCodeAutoTaskVersion:null);{const actualModel=String(d?.model||'').trim();const provider=String(d?.provider||'').trim();const requestedUncensored=compute.lora_mode==='uncensored';const providerLabel=provider?' · '+provider:'';const mismatch=requestedUncensored&&actualModel!=='cognitivecomputations/dolphin-mistral-24b-venice-edition';qs('#chatStatus').textContent=melReceiptNotice(d)||(d?.computer_command?.command_id?'Capture en cours…':(actualModel?'Modèle réel : '+actualModel+providerLabel+(mismatch?' · ATTENTION : pas Venice':''):'Modèle non communiqué'+(requestedUncensored?' · Venice non confirmé':'')));}if(d?.computer_command?.command_id)void followChatComputerScreenshot(d.computer_command);if(d?.approval_required){renderChatApproval(d.approval_required,originalText,staged[0]?.source||source);qs('#chatStatus').textContent='Confirmation requise.'}
 if(controller.signal.aborted)return null;
 if(role==='code'&&!!compute.use_companion_compute===!!qs('#melLocalChat')?.checked)melCodeScheduleAuto(d,answer,source);
 // Keep the visible receipt or partial answer. Never replay a potentially
@@ -1134,7 +1138,7 @@ async function loadChatConversation(id){
     qs('#chatlog').innerHTML='';chatChannel.resetChat();
     for(const row of (Array.isArray(d.messages)?d.messages:[]).slice(-60)){
       const role=String(row?.role||'').toLowerCase();
-      if(role==='user'||role==='assistant'||role==='mel')addMsg(role==='user'?'user':'mel',row?.content||row?.text||'',row.metadata||{},true);
+      if(role==='user'||role==='assistant'||role==='mel')chatRenderer.addMsg(role==='user'?'user':'mel',row?.content||row?.text||'',row.metadata||{},true);
     }
     if(typeof showCoreMessages==='function')showCoreMessages();
     melResumeGoalReads();
@@ -1152,7 +1156,7 @@ function startNewCleanConversation(){
   conversationId=melTabConversation(crypto.randomUUID()).id;
   switchObjectiveChat();
   chatPendingTurns.length=0;chatQueueStatus();
-  qs('#chatlog').innerHTML='';chatChannel.resetChat();addMsg('mel','Nouvelle conversation. Historique de cette discussion réinitialisé.',{},true);
+  qs('#chatlog').innerHTML='';chatChannel.resetChat();chatRenderer.addMsg('mel','Nouvelle conversation. Historique de cette discussion réinitialisé.',{},true);
   if(typeof showCoreMessages==='function')showCoreMessages();
   qs('#chatStatus').textContent='Nouvelle conversation prête · anciens échanges et mémoires conservés.';
 }
@@ -1200,8 +1204,10 @@ qs('#chatCapRefresh').onclick=async()=>{
 };
 async function loadActiveSkillRegistry(){
   const d=await jfetch('/api/gen2/capabilities/execute',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:'skill.list',input:{active_only:true}})});
-  return Array.isArray(d?.result)?d.result:[];
+  if(d?.ok===false||!Array.isArray(d?.result))throw Error('Réponse du registre invalide');
+  return d.result;
 }
+let skillsReadVersion=0;
 function verifiedSkillRecord(row){
   return row?.state==='verified'&&Array.isArray(row?.evidence)&&row.evidence.some(e=>['verified','pass'].includes(String(e?.status||'').toLowerCase()));
 }
@@ -1235,6 +1241,7 @@ function renderLearnedSkills(rows,learning){
   return verified;
 }
 async function loadSkills(force=false){
+  const version=++skillsReadVersion;
   const box=qs('#skillsList'),learnedBox=qs('#skillsLearnedList');box.textContent='Vérification de la santé réelle…';if(learnedBox)learnedBox.textContent='Lecture du Skill Registry…';
   try{
     const [d,skillResult,learningResult]=await Promise.allSettled([
@@ -1242,17 +1249,23 @@ async function loadSkills(force=false){
       loadActiveSkillRegistry(),
       jfetch('/api/learning/progress')
     ]);
-    if(d.status!=='fulfilled')throw d.reason;
-    const caps=Array.isArray(d.value?.capabilities)?d.value.capabilities:[];
-    const learned=skillResult.status==='fulfilled'?skillResult.value:null;
-    const learning=learningResult.status==='fulfilled'?learningResult.value:null;
-    renderCapabilitySummary(caps);
-    if(learned!==null)renderLearnedSkills(learned,learning);
+    if(version!==skillsReadVersion)return [];
+    // The active skill registry and XP do not depend on the health endpoint.
+    const learning=learningResult.status==='fulfilled'&&learningResult.value?.ok!==false?learningResult.value:null;
+    if(skillResult.status==='fulfilled')renderLearnedSkills(skillResult.value,learning);
     else{
       const learnedMetric=qs('#skillsLearned'),xpMetric=qs('#skillsXp'),xp=finiteMetric(learning?.xp);
       if(learnedMetric)learnedMetric.textContent='—';
       if(xpMetric)xpMetric.textContent=xp===null?'—':xp.toLocaleString('fr-FR');
+      const state=qs('#skillsLearningState'),summary=qs('#skillsLearningSummary');
+      if(state){state.textContent='REGISTRE INDISPONIBLE';state.className='tag bad'}
+      if(summary)summary.textContent='Les compétences actives restent à vérifier.';
+      if(learnedBox)learnedBox.textContent='Registre indisponible · '+String(skillResult.reason?.message||'Lecture impossible');
     }
+    if(d.status!=='fulfilled')throw d.reason;
+    if(d.value?.ok===false||!Array.isArray(d.value?.capabilities))throw Error('Réponse des capacités invalide');
+    const caps=d.value.capabilities;
+    renderCapabilitySummary(caps);
     const counts={healthy:0,protected:0,degraded:0,waiting:0,unavailable:0,failed:0},providers={};
     for(const skill of caps){
       const meta=capabilityHealthMeta(skill),provider=String(skill.provider||'core');
@@ -1275,9 +1288,15 @@ async function loadSkills(force=false){
       fragment.appendChild(el);
     }
     box.appendChild(fragment);if(!caps.length)box.textContent='Aucune capacité enregistrée.';
-    if(skillResult.status!=='fulfilled'){const state=qs('#skillsLearningState');if(state){state.textContent='REGISTRE INDISPONIBLE';state.className='tag bad'}if(learnedBox)learnedBox.textContent='Skill Registry indisponible : '+String(skillResult.reason?.message||skillResult.reason||'erreur')}
     return caps;
-  }catch(e){box.textContent='Indisponible : '+e.message;throw e}
+  }catch(e){
+    if(version!==skillsReadVersion)return [];
+    for(const key of ['Healthy','Protected','Degraded','Waiting','Unavailable','Failed','ProviderSummary']){
+      const el=qs('#skills'+key);if(el)el.textContent='—';
+    }
+    box.textContent='État des capacités indisponible · '+(e?.message||'Lecture impossible');
+    throw e;
+  }
 }
 qs('#refreshSkills').onclick=()=>{panelLoadedAt.delete('skills');loadSkills(true).then(()=>panelLoadedAt.set('skills',Date.now())).catch(()=>{})};
 function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
