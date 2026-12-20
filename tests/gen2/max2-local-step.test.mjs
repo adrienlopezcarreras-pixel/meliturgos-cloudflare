@@ -463,3 +463,17 @@ test('a SUCCEEDED plan requires a consistent recorded claim and cannot be replay
  assert.equal((await run()).resultDigest,result.resultDigest);
  assert.equal(dispatches(),1);
 }));
+
+import {assertRunningHeartbeat} from '../helpers/max2-running-heartbeat.mjs';
+test('MAX2 heartbeat during the running command check uses the device read time',()=>pinnedClaimFixture(async f=>{
+ await assertRunningHeartbeat({...f,fence:await f.read()});
+}));
+
+import {MAX2_RUNNING_BEAT_SQL,MAX2_DEVICE_NOW_SQL} from '../../src/evolution/max2-running-heartbeat.js';
+test('MAX2 heartbeat during the last SQL check expires at 35s and never accepts a future sample',()=>fixture(async({db})=>{
+ // All uses of SQLite 'now' within the same statement share one instant.
+ const sql='SELECT 1 AS permitted WHERE 1=1'+MAX2_RUNNING_BEAT_SQL.replace('?', '('+MAX2_DEVICE_NOW_SQL+' - ?)');
+ for(const [age,allowed] of [[-1,false],[0,true],[34999,true],[35000,false],[35001,false]]){
+  assert.equal((await db.prepare(sql).bind(age).first())?.permitted===1,allowed,'age '+age);
+ }
+}));

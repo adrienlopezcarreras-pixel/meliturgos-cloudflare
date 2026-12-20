@@ -2675,3 +2675,20 @@ test('isolated earlier inference permits one plan archive under eight simultaneo
 },proofSetup));
 
 registerTeacherDecisionTests(fixture,candidate);
+
+import {assertRunningHeartbeat} from '../helpers/max2-running-heartbeat.mjs';
+test('Teacher heartbeat during the running command check uses the device read time',async()=>{
+ let checked=false, failure;
+ await fixture(async f=>{
+  await f.run();
+  assert.equal(f.dispatches(),1);
+ },{claimAudit:async input=>{
+  try{await assertRunningHeartbeat(input);checked=true;}catch(error){failure=error;}
+  finally{
+   await input.db.prepare("UPDATE computer_commands SET status='FAILED',error_code=?,finished_at=? WHERE id=? AND status='RUNNING'")
+    .bind('SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED',Date.now(),input.row.id).run();
+  }
+ }});
+ if(failure) throw failure;
+ assert.equal(checked,true);
+});

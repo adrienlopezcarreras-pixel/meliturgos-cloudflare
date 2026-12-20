@@ -1,0 +1,25 @@
+import {supportsMax2ObservedCpuGuard} from '../devices/companion-compute-admission.js';
+
+export const MAX2_DEVICE_NOW_SQL="(CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER))";
+const freshnessMs=35_000;
+
+// A new heartbeat can commit while the earlier grant/lease queries are running.
+// Timestamp the device snapshot in its own SELECT. Keep the original request
+// time as an additional expiry bound, never as proof of a later heartbeat.
+export function readMax2PinnedDevice(db,deviceId){
+ return db.prepare('SELECT id,platform,halted,metadata,'+MAX2_DEVICE_NOW_SQL+
+  ' AS observed_at FROM computer_devices WHERE id=? LIMIT 1').bind(deviceId).first();
+}
+
+export function runningHeartbeatValid(metadata,observedAt,startedAt){
+ const beat=metadata.engine_heartbeat_at;
+ return metadata.local_compute_enabled===true&&metadata.local_compute_profile==='light'&&
+  metadata.local_only_ollama_contract==='v1'&&metadata.local_only_model_digest_contract==='v1'&&
+  supportsMax2ObservedCpuGuard(metadata)&&Number.isSafeInteger(beat)&&beat>0&&
+  Number.isSafeInteger(observedAt)&&Number.isSafeInteger(startedAt)&&startedAt>0&&
+  beat<=observedAt&&Math.max(observedAt,startedAt)-beat<freshnessMs;
+}
+
+// Match the complete metadata in the caller, then check the age again at
+// the final SQL decision. Never accept a stale or future sample in transit.
+export const MAX2_RUNNING_BEAT_SQL=' AND ('+MAX2_DEVICE_NOW_SQL+' - ?) BETWEEN 0 AND '+(freshnessMs-1);
