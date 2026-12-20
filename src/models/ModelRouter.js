@@ -10,8 +10,8 @@ export function classifyTask(text) {
   const value = String(text || '');
   if (/function |class |code|\.js\b|python/i.test(value)) return 'coding';
 
-  const casualFrenchHow = /\bcomment\s+(?:vas|allez|va)\b|\bcomment\s+[cç]a\s+va\b/i.test(value);
-  const reasoning = /raisonne|reason|démontr|explique|explain|pourquoi|why|how/i.test(value)
+  const casualFrenchHow = /\bcomment\s+(?:vas[- ]tu|allez[- ]vous|[cç]a va|va|vas|allez)(?:\s+(?:aujourd['’]hui|ce matin|ce soir|bien|toi|vous))*\s*[?!.]*\s*$/i.test(value);
+  const reasoning = /raisonne|reason|démontr|explique|explain|\b(?:pourquoi|why|how)\b/i.test(value)
     || (/\bcomment\b/i.test(value) && !casualFrenchHow);
   return reasoning ? 'reasoning' : 'conversation';
 }

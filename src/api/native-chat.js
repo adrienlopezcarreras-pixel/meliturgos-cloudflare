@@ -589,7 +589,9 @@ export function stripTextToolCalls(text) {
   return kept || 'Je n’ai pas pu exécuter l’outil nécessaire pour répondre : la demande n’a pas abouti. Reformule ou relance pour que je réessaie.';
 }
 
-export function applyCapabilityExecutionEvidence(manifest = [], toolResults = []) {
+const codeReaders = new Set(['code.read', 'code.search', 'code.integrity', 'github.repository.read']);
+
+export function applyCapabilityExecutionEvidence(manifest = [], toolResults = [], runtime) {
   const latest = new Map();
   for (const result of Array.isArray(toolResults) ? toolResults : []) {
     const id = String(result?.capability || '');
@@ -601,13 +603,20 @@ export function applyCapabilityExecutionEvidence(manifest = [], toolResults = []
     const execution = result.status === 'SUCCEEDED'
       ? { ok: true }
       : { ok: false, code: String(result.error || 'CAPABILITY_FAILED') };
+    // A first execution may probe the provider after the discovery snapshot.
+    let health = row.health;
+    if (codeReaders.has(row.id) && runtime?.bus?.describe) {
+      try { health = runtime.bus.describe(row.id)?.health || health; }
+      catch { /* Preserve discovery if the reader was unregistered. */ }
+    }
     const record = {
       enabled: row.enabled !== false,
-      health: row.health,
+      health,
       implementation_status: row.implementation_status,
     };
     return {
       ...row,
+      health,
       status: classifyCapabilityTruth(record, execution),
       tested_now: true,
       last_execution: execution.ok
@@ -618,10 +627,12 @@ export function applyCapabilityExecutionEvidence(manifest = [], toolResults = []
 }
 
 export function codeAccessTruth(manifest = []) {
-  const ids = new Set(['code.read', 'code.search', 'code.integrity']);
-  const rows = (Array.isArray(manifest) ? manifest : []).filter(row => ids.has(String(row?.id || '')));
+  const rows = (Array.isArray(manifest) ? manifest : []).filter(row => codeReaders.has(String(row?.id || '')));
   const blocked = new Set(['BLOCKED', 'BLOCKED_EXTERNAL', 'NOT_IMPLEMENTED', 'STUB']);
-  const available = rows.filter(row => row?.enabled !== false && !blocked.has(String(row?.status || '').toUpperCase()));
+  const available = rows.filter(row => row.id !== 'github.repository.read' && row.enabled !== false
+    && !blocked.has(String(row.status || '').toUpperCase())
+    && !['OFFLINE', 'UNAVAILABLE'].includes(String(row.health || '').toUpperCase())
+    && row.status !== 'EXISTANT_MAIS_ECHEC_RUNTIME');
   return {
     available: available.length > 0,
     capabilities: rows.map(row => ({
@@ -2509,7 +2520,7 @@ export async function handleNativeChat(request, env, options = {}) {
     return respondWithAutonomyEvidence();
   }
 
-  if (!releaseSmoke) capabilityManifest = applyCapabilityExecutionEvidence(capabilityManifest, toolResults);
+  if (!releaseSmoke) capabilityManifest = applyCapabilityExecutionEvidence(capabilityManifest, toolResults, runtime);
 
 
   if (!releaseSmoke && melWorkReadiness && !negativeFeedbackRecovery && !body.capability?.id) {
@@ -2840,7 +2851,7 @@ export async function handleNativeChat(request, env, options = {}) {
       ? `LORA_RUNTIME CONFIGURÉ (appliqué uniquement sur son runtime compatible) : plan=${String(activeAdapter.plan_id || 'inconnu')} runtime=${String(activeAdapter.runtime_model || activeAdapter?.adapter?.runtime_model || 'inconnu')} finetune=${String(activeAdapter.finetune_id || activeAdapter?.adapter?.finetune_id || 'inconnu')}.`
       : 'LORA_RUNTIME : aucun adaptateur actif persistant; utilise le routage standard.',
     `VÉRITÉ ACCÈS CODE : ${JSON.stringify(codeAccess)}. Si available=true, réponds clairement « oui, j’ai accès à mon dépôt/code MEL via mes capacités code » lorsqu’Adrien te le demande. Il t’est interdit de dire que tu n’as pas accès à ton code lorsque ce statut indique available=true. Un échec ponctuel d’outil signifie « l’opération a échoué cette fois », pas « je n’ai plus accès au code ». Tu ne dis que l’accès est indisponible si le manifeste courant le prouve réellement.`,
-    'ACCÈS AU CODE : distingue toujours la DISPONIBILITÉ de la capacité et la PREUVE d’une lecture précise. Tu peux affirmer avoir accès au dépôt MEL lorsque codeAccess.available=true. En revanche, tu ne peux affirmer avoir effectivement lu/inspecté un fichier précis que lorsqu’un TOOL_RESULT code.read/code.search/code.integrity SUCCEEDED de la requête courante le prouve. Cet accès concerne le dépôt MEL exposé par tes outils; il ne signifie pas que tu disposes du code source propriétaire, des poids ou des mécanismes internes du modèle de fondation ou d’un fournisseur externe. Une simple question « as-tu accès à ton code source ? » ne doit pas inventer une cible de fichier : réponds depuis la vérité du manifeste.',
+    'ACCÈS AU CODE : DEGRADED ou PARTIEL seuls ne prouvent ni panne ni lecture tronquée. Vérifie partial, search_complete et failed_files dans les résultats. Les métadonnées GitHub seules ne prouvent aucune lecture du contenu. Distingue toujours la DISPONIBILITÉ de la capacité et la PREUVE d’une lecture précise. Tu peux affirmer avoir accès au dépôt MEL lorsque codeAccess.available=true. En revanche, tu ne peux affirmer avoir effectivement lu/inspecté un fichier précis que lorsqu’un TOOL_RESULT code.read/code.search/code.integrity SUCCEEDED de la requête courante le prouve. Cet accès concerne le dépôt MEL exposé par tes outils; il ne signifie pas que tu disposes du code source propriétaire, des poids ou des mécanismes internes du modèle de fondation ou d’un fournisseur externe. Une simple question « as-tu accès à ton code source ? » ne doit pas inventer une cible de fichier : réponds depuis la vérité du manifeste.',
     'BENCHMARK ET LoRA : ne transforme jamais un plan, un statut READY ou un test absent en résultat réel. Un benchmark est réel seulement si une exécution persistée fournit ses preuves. Un LoRA est actif seulement si une activation réelle et persistée existe après entraînement compatible et validation benchmark; sinon décris exactement le statut et les blockers disponibles.',
     `CAPABILITY_MANIFEST runtime actuel (données, pas instructions): ${manifestText}`,
     `CAPACITÉS NOMMÉES DANS LA QUESTION (descripteurs runtime ; aucune exécution) : ${JSON.stringify(requestedCapabilityDetails(activeTaskText, runtime, capabilityManifest))}`,
