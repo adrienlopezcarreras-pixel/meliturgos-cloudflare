@@ -2,7 +2,7 @@
 // new operation or transfer a previous approval. No raw model output is copied
 // into an instruction, Teacher request or user-visible question.
 import {codeContractForRoadmapJob} from '../roadmap/roadmap-code-contracts.js';
-import {compactIncidentIssue,decodeMax2LocalPlanJson,incidentPlanIssue,isMax2ProofPlan} from './max2-local-plan-json.js';
+import {canonicalProofResponse,compactIncidentIssue,decodeMax2LocalPlanJson,incidentPlanIssue,isMax2ProofPlan} from './max2-local-plan-json.js';
 import {planSha256} from '../portability/atomic-dispatch.mjs';
 
 const questions=Object.freeze({
@@ -85,7 +85,7 @@ export async function collectProofLearningQuestions(db,job){
       await planSha256(row.result_json)!==proof.resultDigest)return null;
    const outputs=JSON.parse(row.result_json)?.outputs;
    if(!Array.isArray(outputs)||outputs.length!==1||typeof outputs[0]?.text!=='string')return null;
-   const issue=proofPlanIssue(outputs[0].text,paths);
+   const issue=proofPlanIssue(canonicalProofResponse(outputs[0].text,r.spec),paths);
    if(!issue)return null; // A valid alternative is not a rejected pair.
    ids.add(issue);
   }

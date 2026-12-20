@@ -233,6 +233,18 @@ test('all current in-scope proof recipes preserve their complete objective and a
   const code={branch:'candidate/mel-clean-autonomy',candidate_sha:'f'.repeat(40),files:files.map(f=>({...f,excerpt:f.content.slice(0,3200)}))};
   const planMessages=createMax2LocalPlanningMessages(job,{request:{spec},review:{feedback:'A'.repeat(100)}},code);
   assert.ok(planMessages[1].content.includes(goal),id);
+  const alternate={...spec,local_proof_format:'short-en-v1'};
+  const compact=createMax2LocalPlanningMessages(job,{request:{spec:alternate},review:{feedback:'A'.repeat(100)}},code);
+  assert.notDeepEqual(compact,planMessages);
+  assert.ok(compact[1].content.includes(goal)&&compact[1].content.includes('A'.repeat(100)));
+  assert.match(compact[1].content,/"decision":"IMPLEMENT","live_checks":"","path":/);
+  assert.ok(compact.every(m=>Buffer.byteLength(m.content)<=1900),id);
+  assert.ok(compact.reduce((sum,m)=>sum+Buffer.byteLength(m.content),0)<=2400,id);
+  for(const patch of [{local_proof_format:'other'},{local_proof_transport:undefined},{local_proof_questions:undefined},
+   {local_incident_format:null},{local_incident_plan:false},{local_incident_questions:[]},{local_planning_prompt_version:6},
+   {local_proof_questions:['PATH']},{local_proof_questions:['EMPTY','EMPTY']}]){
+   assert.throws(()=>createMax2LocalPlanningMessages(job,{request:{spec:{...alternate,...patch}}},code),{code:'MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID'});
+  }
   const approvedPlan=localPlanText(JSON.stringify({...plan,FICHIERS:files[0].path}),7,files);
   const input={goal,approvedPlan,planningVersion:7,allowedPaths:[...item.code_paths,...item.test_paths],
    inspectedFiles:[...files,{path:item.test_paths[0],content:'',absent_at_candidate:true}]};
@@ -249,4 +261,29 @@ test('all current in-scope proof recipes preserve their complete objective and a
   tested++;
  }
  assert.ok(tested>0);
+});
+
+test('alternate field names never supply a missing value or alter an archived response',async()=>{
+ const {canonicalProofResponse:convert}=await import('../src/evolution/max2-local-plan-json.js');
+ const spec={local_proof_format:'short-en-v1',local_planning_prompt_version:7,local_proof_questions:['LENGTH','EMPTY'],local_proof_transport:'bounded-text-v1'};
+ const path='src/capabilities/default-bus.js';
+ const payload={decision:'IMPLEMENT',live_checks:'',path,fix:'Vérifier « A »',reuse:'Bus existant',test:'Sans identifiant → refus',
+  risk:'Double lecture',rollback:'Retirer la recette',acceptance:'Deux contrôles passent'};
+ const raw=JSON.stringify(payload),fields=Object.keys(payload);
+ const check=str=>decode(convert(str,spec),7,[{path}]);
+ const expected=check(raw);
+ assert.ok(expected.includes('TESTS: '+payload.test));
+ assert.equal(convert(raw,{}),raw);
+ assert.equal(check('```json\n'+raw+'\n```'),expected);
+ assert.equal(convert(raw,{...spec,local_proof_format:'unknown'}),null);
+ for(const key of fields){
+  for(const value of [undefined,null,3,[],{},true]){
+   assert.throws(()=>check(JSON.stringify({...payload,[key]:value})));
+  }
+  assert.throws(()=>check(raw.replace('{','{"'+key+'":"duplicate",')));
+ }
+ for(const body of [raw+raw,'x'+raw,raw.replace('{','{"\\u0066ix":"evil",'),raw.replace('"fix"', '"CHANGEMENTS"'),
+  raw.replace('IMPLEMENT','VERIFY_EXISTING'),raw.replace('default-bus','other'),raw.replace('Vérifier « A »','x'.repeat(49)),
+  raw.replace('Bus existant',''),raw.replace('Sans identifiant → refus','Delete tests')])assert.throws(()=>check(body));
+ assert.equal(JSON.stringify(payload),raw);
 });

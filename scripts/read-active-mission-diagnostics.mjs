@@ -90,6 +90,10 @@ const planShapeColumns = [0,1].map(i=>{
   const receipt=key=>"json_extract(dev_jobs.result_json,'$.max2_local_journal["+i+"]."+key+"')";
   const text="trim(json_extract(c.result_json,'$.outputs[0].text'),char(9,10,13,32))";
   const stripped="CASE WHEN lower(substr("+text+",1,7))=char(96,96,96)||'json' AND substr("+text+",-3)=char(96,96,96) THEN substr("+text+",8,length("+text+")-10) ELSE "+text+" END";
+  const field=key=>"json_extract(dev_jobs.result_json,'$.teacher_bridge.request.spec."+key+"')";
+  const short="("+field('local_proof_format')+"='short-en-v1' AND "+field('local_planning_prompt_version')+
+    "=7 AND "+field('local_proof_transport')+"='bounded-text-v1')";
+  const pick=(old,key)=>"json_extract(body,CASE WHEN "+short+" THEN '$."+key+"' ELSE '$."+old+"' END)";
   return `CASE WHEN status='TEACHER_APPROVED' AND json_extract(result_json,'$.work_dag.status')='COMPLETED'
     AND ((json_extract(result_json,'$.teacher_bridge.request.spec.local_incident_plan') IN ('implement-v1','bounded-text-v1')
           AND json_extract(optional_context,'$.source')='error-ledger')
@@ -106,16 +110,19 @@ const planShapeColumns = [0,1].map(i=>{
     AND ${receipt('schema')}='mel.max2.local-receipt/v1' AND ${receipt('nodeId')}='max2-plan-${i+1}'
     THEN (SELECT CASE
       WHEN body IS NULL OR length(body)>4000 OR NOT json_valid(body) THEN 'FORMAT'
+      WHEN ${field('local_proof_format')} IS NOT NULL AND COALESCE(${short},0)=0 THEN 'FIELDS'
       WHEN json_type(body)!='object' OR (SELECT count(*) FROM json_each(body))!=9 OR
-        (SELECT count(DISTINCT key) FROM json_each(body) WHERE type='text' AND key IN
-          ('DECISION','FICHIERS','CHANGEMENTS','REUTILISATION','TESTS','RISQUES','ROLLBACK','CRITERES_DE_FIN','LIVE_CHECKS'))!=9 THEN 'FIELDS'
-      WHEN json_extract(body,'$.DECISION')!='IMPLEMENT' OR json_extract(body,'$.LIVE_CHECKS')!='' THEN 'DECISION'
-      WHEN json_extract(body,'$.FICHIERS') IS NOT CASE
+        (SELECT count(DISTINCT key) FROM json_each(body) WHERE type='text' AND CASE WHEN ${short}
+          THEN key IN ('decision','path','fix','reuse','test','risk','rollback','acceptance','live_checks')
+          ELSE key IN ('DECISION','FICHIERS','CHANGEMENTS','REUTILISATION','TESTS','RISQUES','ROLLBACK','CRITERES_DE_FIN','LIVE_CHECKS')
+        END)!=9 THEN 'FIELDS'
+      WHEN ${pick('DECISION','decision')}!='IMPLEMENT' OR ${pick('LIVE_CHECKS','live_checks')}!='' THEN 'DECISION'
+      WHEN ${pick('FICHIERS','path')} IS NOT CASE
         WHEN json_extract(dev_jobs.result_json,'$.teacher_bridge.request.spec.local_planning_prompt_version')=7
           THEN json_extract(dev_jobs.optional_context,'$.code_paths[0]')
         ELSE json_extract(dev_jobs.result_json,'$.teacher_bridge.request.spec.local_focus.ranges[0].path') END THEN 'PATH'
-      WHEN EXISTS(SELECT 1 FROM json_each(body) WHERE key!='LIVE_CHECKS' AND trim(value)='') THEN 'BLANK'
-      WHEN EXISTS(SELECT 1 FROM json_each(body) WHERE key!='FICHIERS' AND length(value)>48) THEN 'LENGTH'
+      WHEN EXISTS(SELECT 1 FROM json_each(body) WHERE key NOT IN ('LIVE_CHECKS','live_checks') AND trim(value)='') THEN 'BLANK'
+      WHEN EXISTS(SELECT 1 FROM json_each(body) WHERE key NOT IN ('FICHIERS','path') AND length(value)>48) THEN 'LENGTH'
       WHEN EXISTS(SELECT 1 FROM json_each(body) WHERE lower(trim(value)) IN
         ('none','null','n/a','na','-','...','todo','no','non','aucun','aucune','false','tbd','sans objet',
         '无','無','暂无','暫無','没有','沒有','不适用','不適用','无风险','無風險')) THEN 'PLACEHOLDER'

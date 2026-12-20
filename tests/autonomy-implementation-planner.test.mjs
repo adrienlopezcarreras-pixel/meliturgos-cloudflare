@@ -797,7 +797,7 @@ test('local planning requires two distinct pinned local artifacts without reserv
  }
 });
 
-for(const [runtimePilot,focused,version,paired,invalidCode,wide] of [[false,false],[true,false],[true,true],[true,false,3],[true,false,4],[true,false,5],[true,true,5,true],[true,true,5,true,true],[true,false,7],[true,false,7,false,true],[true,false,7,false,false,true]])test(wide?'V7 transports an accented plan for a registered parent and verifies all four output files':invalidCode&&version===7?'V7 guided proof rejects both incomplete plans, retains receipts and never executes the coder':invalidCode?'MAX2 local validation failure teaches once, never retries the same command or builds a package':'MAX2 LOCAL_ONLY '+(version?'V'+version+' ':'')+(runtimePilot?'owner-fenced runtime':'candidate')+(focused?' exact focus':'')+' generates and publishes a bounded Bridge package using three durable local receipts, never cloud',async()=>{
+for(const [runtimePilot,focused,version,paired,invalidCode,wide,shortProof] of [[false,false],[true,false],[true,true],[true,false,3],[true,false,4],[true,false,5],[true,true,5,true],[true,true,5,true,true],[true,false,7],[true,false,7,false,true],[true,false,7,false,false,true],[true,false,7,false,false,false,true],[true,false,7,false,true,false,true]])test(shortProof?'V7 short fields preserve original receipts through '+(invalidCode?'rejection':'package verification'):wide?'V7 transports an accented plan for a registered parent and verifies all four output files':invalidCode&&version===7?'V7 guided proof rejects both incomplete plans, retains receipts and never executes the coder':invalidCode?'MAX2 local validation failure teaches once, never retries the same command or builds a package':'MAX2 LOCAL_ONLY '+(version?'V'+version+' ':'')+(runtimePilot?'owner-fenced runtime':'candidate')+(focused?' exact focus':'')+' generates and publishes a bounded Bridge package using three durable local receipts, never cloud',async()=>{
  const db=sqliteD1();
  try{
   const {roadmapCodeContract,roadmapContractRevision}=await import('../src/roadmap/roadmap-code-contracts.js');
@@ -834,6 +834,7 @@ for(const [runtimePilot,focused,version,paired,invalidCode,wide] of [[false,fals
    };
    proofContext={...roadmapCodeMissionContext(item),work_mode:item.mode,required_proof:item.required_proof};
    Object.assign(teacher.request.spec,{roadmap_id:roadmap,local_proof_transport:'bounded-text-v1',local_proof_questions:['EMPTY','LENGTH']});
+   if(shortProof)teacher.request.spec.local_proof_format='short-en-v1';
   }
   const job=await f.repository.update(initial.id,{goal:proofGoal??'['+roadmap+'] fix boolean and regression',
    optional_context:{roadmap_id:roadmap,roadmap_contract_revision:roadmapContractRevision(roadmap),priority:'P0',...proofContext},
@@ -889,7 +890,7 @@ for(const [runtimePilot,focused,version,paired,invalidCode,wide] of [[false,fals
     }
     if(version&&!isCoder){
      assert.deepEqual(payload.messages.map(m=>m.role),['system','user']);
-     assert.match(payload.messages[proof?1:0].content,/CRITERES_DE_FIN/);
+     assert.match(payload.messages[proof?1:0].content,shortProof?/"live_checks":""/:/CRITERES_DE_FIN/);
      if(proof)assert.match(payload.messages[0].content,/six fields.*48 characters/);
      assert.equal(payload.temperature,0);
     }
@@ -898,7 +899,10 @@ for(const [runtimePilot,focused,version,paired,invalidCode,wide] of [[false,fals
      if(paired)assert.ok(payload.messages.at(-1).content.includes(sourceLine)&&payload.messages.at(-1).content.includes(testLine));
      else assert.ok(payload.messages[0].content.includes(isCoder?'EXTRAITS PARTIELS AUTORISÉS':'L101-L101'));
     }
-    const text=(isCoder&&proof)?JSON.stringify({
+    const text=shortProof&&!isCoder?JSON.stringify({
+      decision:'IMPLEMENT',live_checks:'',path:codePath,fix:payload.model===a.model?'':invalidCode?'x'.repeat(49):'Detect missing media',
+      reuse:'Local bus',test:'Missing input rejected',risk:'False positives',rollback:'Revert change',acceptance:'Both cases pass'
+    }):(isCoder&&proof)?JSON.stringify({
       id:'media.fixture.verify',
       handler:"async input=>{if(!env?.MEDIA_FIXTURE)throw Error('MISSING');return {ok:true};}",
       test:`import test from 'node:test';import assert from 'node:assert/strict';import {createDefaultCapabilityBus} from '../src/capabilities/default-bus.js';
@@ -1007,7 +1011,12 @@ test('media.fixture.verify',async()=>{const id='media.fixture.verify';assert.equ
    const id=p.max2_receipt_proof.receipts[1].commandId;
    const raw=await db.prepare('SELECT result_json FROM computer_commands WHERE id=?').bind(id).first();
    assert.equal(await planSha256(raw.result_json),p.max2_receipt_proof.receipts[1].resultDigest);
-   assert.equal(JSON.parse(JSON.parse(raw.result_json).outputs[0].text).ROLLBACK,'Restore previous return value');
+   const stored=JSON.parse(JSON.parse(raw.result_json).outputs[0].text);
+   if(shortProof){
+    assert.equal(stored.rollback,'Revert change');
+    assert.equal(Object.hasOwn(stored,'ROLLBACK'),false);
+    assert.ok(p.selected.text.includes('ROLLBACK: Revert change'));
+   }else assert.equal(stored.ROLLBACK,'Restore previous return value');
    // Even harmless whitespace is a change to the original receipt.
    const update='UPDATE computer_commands SET result_json=? WHERE id=?';
    await db.prepare(update).bind(raw.result_json+' ',id).run();

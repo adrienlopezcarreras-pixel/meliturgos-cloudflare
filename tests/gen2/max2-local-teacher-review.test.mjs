@@ -2210,6 +2210,19 @@ test('two archived V7 results teach the next Teacher without replay or lending a
  assert.ok(newer);assert.notDeepEqual(newer,plain);
  assert.match(newer[0].content,/nine JSON/);
  assert.doesNotMatch(JSON.stringify(newer),/synthetic local response/);
+ const prior=structuredClone(spec);
+ Object.assign(spec,{local_proof_format:'short-en-v1',local_proof_transport:'bounded-text-v1',local_proof_questions:['LENGTH','EMPTY']});
+ const short=buildLocalTeacherMessages(review);
+ assert.equal(JSON.parse(short[1].content).proofFormat,'short-en-v1');
+ for(const patch of [{local_proof_format:'unknown'},{local_proof_transport:undefined},{local_proof_questions:['PATH']}]) {
+  const other=structuredClone(review);
+  Object.assign(other.result_json.teacher_bridge.request.spec,patch);
+  assert.equal(buildLocalTeacherMessages(other),null);
+ }
+ delete spec.local_proof_format;
+ delete spec.local_proof_transport;
+ Object.assign(spec,prior);
+ assert.deepEqual(buildLocalTeacherMessages(review),newer);
  for(const invalid of [[],['FORMAT','FORMAT'],['CONTEXT'],['PATH','UNTRUSTED'],['FORMAT','PATH','EMPTY']]){
   spec.local_proof_questions=invalid;
   assert.equal(buildLocalTeacherMessages(review),null);
