@@ -15,13 +15,41 @@ test('specific bounded questions distinguish malformed, wrong path, decision and
 test('questions use only exact archived terminal result bytes and never copy untrusted model text',async()=>{
  const raw=[JSON.stringify({...plan,FICHIERS:'untrusted content'}),JSON.stringify({...plan,TESTS:''})];
  const rows=raw.map((text,i)=>({status:'SUCCEEDED',session_id:'s'+i,result_json:JSON.stringify({outputs:[{text}]})}));
- const localJournal=rows.map((r,i)=>({commandId:'c'+i,deviceId:'pc',sessionId:r.session_id}));
- const proofs=await Promise.all(rows.map(async r=>({resultDigest:await planSha256(r.result_json)})));
- const job={id:'job',result_json:{max2_local_planning_archive:[{schema:'mel.max2.completed-planning-archive/v1',jobId:'job',workDag:{max2_authority:{teacherRequestId:'old'}},localJournal,proofs}],teacher_bridge_history:[{status:'STALE',request:{request_id:'old',spec:{local_focus:{ranges:[{path}]}}}}]}};
+ const localJournal=rows.map((r,i)=>({schema:'mel.max2.local-receipt/v1',nodeId:'max2-plan-'+(i+1),commandId:'c'+i,deviceId:'pc',sessionId:r.session_id}));
+ const proofs=await Promise.all(rows.map(async r=>({status:'SUCCEEDED',errorCode:null,resultDigest:await planSha256(r.result_json)})));
+ const candidate='7'.repeat(40);
+ const nodes=proofs.map((proof,i)=>({id:localJournal[i].nodeId,status:'COMPLETED',payload:{deviceId:'pc'},
+  result:{resultDigest:proof.resultDigest}}));
+ const workDag={job_id:'job',candidate_sha:candidate,status:'COMPLETED',nodes,
+  max2_authority:{jobId:'job',teacherRequestId:'old',executionPolicy:'LOCAL_ONLY',candidateSha:candidate}};
+ const review={status:'STALE',stale_reason:'PLANNING_PAIR_WORKER_AND_OWNER_ROTATED',request:{request_id:'old',
+  target_sha:candidate,spec:{local_planning_prompt_version:6,local_focus:{ranges:[{path}]},local_incident_format:'compact-v2'}}};
+ const pair={schema:'mel.max2.completed-planning-archive/v1',jobId:'job',workDag,localJournal,proofs};
+ const job={id:'job',result_json:{max2_local_planning_archive:[pair],teacher_bridge_history:[review]}};
  const db={prepare(){return {bind(command,device){assert.equal(device,'pc');return {first:async()=>rows[Number(command.slice(1))]};}}}};
  const ids=await collectIncidentLearningQuestions(db,job);
  assert.deepEqual(ids,['PATH','EMPTY']);
  assert.doesNotMatch(incidentLearningQuestionText(ids),/untrusted content/);
+ for(const mutate of [
+  a=>a.localJournal.reverse(),a=>a.localJournal[1].commandId='c0',a=>a.localJournal[1].sessionId='s0',
+  a=>a.workDag.max2_authority.jobId='other',a=>a.workDag.status='RUNNING',
+  a=>a.workDag.nodes[1].result.resultDigest=a.proofs[0].resultDigest,
+  a=>a.workDag.nodes[1].payload.deviceId='other',a=>a.proofs[0].status='FAILED',
+  a=>a.workDag.candidate_sha='8'.repeat(40)
+ ]){
+  const copy=structuredClone(job);
+  mutate(copy.result_json.max2_local_planning_archive[0]);
+  assert.equal(await collectIncidentLearningQuestions(db,copy),null);
+ }
+ const update=async text=>{
+  rows[0].result_json=JSON.stringify({outputs:[{text}]});
+  nodes[0].result.resultDigest=proofs[0].resultDigest=await planSha256(rows[0].result_json);
+ };
+ await update(JSON.stringify({...plan,TESTS:'<input expected>'}));
+ assert.deepEqual(await collectIncidentLearningQuestions(db,job),['TEMPLATE','EMPTY']);
+ await update(JSON.stringify(plan));
+ assert.equal(await collectIncidentLearningQuestions(db,job),null);
+ await update(raw[0]);
  rows[0].result_json='{}';
  assert.equal(await collectIncidentLearningQuestions(db,job),null);
 });
@@ -39,7 +67,7 @@ test('guided plans preserve signed evidence and fit the executor at both exact l
   result_json:{teacher_bridge:bridge},optional_context:{source:'error-ledger',roadmap_id:null,candidate_branch_only:true,zero_added_cost:true}};
  const operation=messages=>seal({jobId:job.id,nodeId:'max2-plan-1',candidateSha:sha,ownerControlVersion:2,phase:'PLAN',
   policy:'LOCAL_ONLY',jobRevision:4,workerSha:sha,teacherRequestId:'review',deviceId:'pc',model:'local',inputs:{messages,max_tokens:256}});
- const ids=['EMPTY','LENGTH','CONTENT','CONTEXT','DECISION','PATH','FORMAT'];
+ const ids=['EMPTY','LENGTH','CONTENT','CONTEXT','DECISION','PATH','FORMAT','TEMPLATE'];
  for(const mode of ['implement-v1','bounded-text-v1','compact-v2']){
   spec.local_incident_plan=mode==='compact-v2'?'bounded-text-v1':mode;
   if(mode==='compact-v2')spec.local_incident_format=mode;
@@ -68,4 +96,26 @@ test('guided plans preserve signed evidence and fit the executor at both exact l
   }
  }
  await assert.rejects(operation([{role:'user',content:'x'.repeat(2401)}]),/MAX2_LOCAL_OPERATION_INVALID/);
+});
+
+test('template diagnosis follows decoded content and stays inside the approved compact format',async()=>{
+ const {compactIncidentIssue}=await import('../../src/evolution/max2-local-plan-json.js');
+ const {max2Decision,expertQuestion,max2RepairDetail,activeLesson}=await import('../../src/evolution/max2-coordination.js');
+ const text=JSON.stringify({...plan,TESTS:'<input expected>'});
+ for(const value of [text,text.replace('<','\\u003c').replace('>','\\u003e')]){
+  assert.equal(compactIncidentIssue(value,'compact-v2'),'TEMPLATE');
+  assert.deepEqual(incidentLearningQuestionIds(value,path,'compact-v2'),['TEMPLATE']);
+  assert.equal(compactIncidentIssue(value,undefined),null);
+ }
+ assert.equal(compactIncidentIssue(text.replace('input expected','private other text'),'compact-v2'),'CONTENT');
+ const code='MAX2_INCIDENT_PLAN_TEMPLATE';
+ assert.equal(max2Decision(code).replay,false);
+ assert.match(max2Decision(code).message,/gabarit/);
+ assert.ok(expertQuestion(code).includes(max2RepairDetail(code)));
+ const spec={local_incident_plan:'bounded-text-v1',local_incident_format:'compact-v2',local_incident_questions:['TEMPLATE'],
+  execution_policy:'LOCAL_ONLY',local_planning_prompt_version:6,local_coder_prompt_version:2,local_focus:{ranges:[{},{}]},roadmap_id:null};
+ const job={id:'error-ledger-'+'a'.repeat(32),requested_by:'mel-autonomy',
+  optional_context:{source:'error-ledger',roadmap_id:null,candidate_branch_only:true,zero_added_cost:true},
+  result_json:{teacher_bridge:{request:{spec}}}};
+ assert.match(activeLesson(job),/gabarit/);
 });

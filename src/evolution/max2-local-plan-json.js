@@ -140,6 +140,21 @@ export function incidentPlanInstruction({short=false}={}){
   'No invented evidence. Required keys in order: '+fields.join(', ')+'.';
 }
 
+// Check decoded strings as well as literal text. Only a known prompt
+// hint establishes template copying. Other markup stays untrusted.
+export function compactIncidentIssue(raw,format){
+ if(format!=='compact-v2'||typeof raw!=='string'||raw.length>4000)return null;
+ try{
+  const value=JSON.parse(raw.trim().replace(/^`{3}json\s*([\s\S]*?)\s*`{3}$/i,'$1'));
+  const hints=/<(?:fix cause|existing function|input expected|specific risk|undo step|acceptance check)>/i;
+  const values=fields.map(k=>value?.[k]).filter(x=>typeof x==='string');
+  if(values.some(v=>hints.test(v)))return 'TEMPLATE';
+  const markup=/<[^<>\r\n]{1,48}>/;
+  if(markup.test(raw)||values.some(v=>markup.test(v)))return 'CONTENT';
+ }catch{ /* The structured decoder rejects malformed JSON. */ }
+ return null;
+}
+
 // Classify only after normal validation has failed. The original output
 // stays in its receipt. No exception text or model data enters the UI.
 export function incidentPlanIssue(raw,files){

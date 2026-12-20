@@ -242,3 +242,9 @@ Le cycle minute distingue les erreurs de lecture, de recherche, de métadonnées
 La priorité de correction exige une opération en échec, un motif reconnu pour cette opération, une génération liée au registre et les chemins exacts de son contrat. Les motifs reconnus concernent le contenu du code, les réponses incohérentes du dépôt ou des workflows et l’intégrité du point de reprise Work. Aucun texte d’exception, chemin fourni par l’appelant ou contenu du travail ne sert à fixer ces chemins. Un refus, un état initial dégradé ou une panne générique n’accorde aucune priorité supplémentaire.
 
 La mission vise le code et son test en isolation. Le point de reprise reste protégé. Toute reprise du travail concerné exige une preuve d’intégrité valide. Les règles de bail, d’arrêt, de revue Teacher et du Council restent applicables.
+
+### Consigne recopiée dans un plan local
+
+Si une réponse à la consigne compacte reprend une indication du gabarit, MAX2 signale `MAX2_INCIDENT_PLAN_TEMPLATE` et examine l’autre réponse. Le registre conserve les deux reçus. Une réponse valable ne prouve aucun dépassement de contexte.
+
+En cas de réinspection autorisée, CORE vérifie la mission, la révision, la revue archivée, les deux étapes de planification et leurs résultats. Si la copie est confirmée, Teacher reçoit une question ciblée. Le planificateur reçoit les noms des champs sans l’exemple à recopier. Le modèle doit décrire son changement et son test. Les contrôles applicables au plan et au code restent les mêmes. Une archive incohérente ne fournit aucune leçon. Cette adaptation ne déclenche ni nouvel envoi ni changement de mandat.
