@@ -259,3 +259,14 @@ Le premier enregistrement du paquet fait progresser la mission une fois. Au cycl
 - `MAX2_LOCAL_BRIDGE_LIVE_QUALIFICATION_REQUIRED` indique que le contrôle des preuves enregistrées a réussi. Le poste doit encore faire l’objet d’une qualification indépendante. Les tests de la candidate, la revue du Council et la livraison restent à établir.
 
 Le scénario `through package` de `tests/gen2/max2-local-teacher-review.test.mjs` utilise les vrais fichiers du dépôt, des réponses locales contrôlées et une base SQLite isolée. Il couvre la préparation puis huit observations, un changement de branche, la coupure de GitHub, la perte de chaque preuve de prise en charge et une pause pendant la lecture. Il ne qualifie aucun poste réel.
+
+## Reprise d’une réparation prioritaire examinée par Teacher
+
+Lorsqu’une revue de plan V6 échoue trois fois, le diagnostic des reçus décide de la suite. Cette reprise concerne les réparations prioritaires que CORE a reliées à une génération précise du registre des incidents. Les objectifs ordinaires conservent leur mécanisme de reprise.
+
+1. Chaque échec doit porter le code exact `SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE`. MAX2 vérifie les trois commandes distinctes, leur ordre, les horodatages, la session, les entrées, la version et le modèle. Une erreur de ressources, un arrêt et un résultat ambigu restent exclus.
+2. MAX2 compare les deux consignes. La seconde doit être inédite et plus courte, avec les mêmes éléments soumis à la revue. Un changement de version seul ne suffit pas.
+3. MAX2 relit la branche distante et le mandat. Il conserve la mission active ou récupère sa place libre si le changement de branche l’avait déjà suspendue. La base vérifie dans la même écriture le bail, l’arrêt, le mandat, les trois commandes, la mission et le registre.
+4. Le cycle se termine en `PLANNING` sans exécuter de commande. Le cycle suivant relit le code et génère une demande distincte. L’historique conserve les reçus et toutes les tentatives antérieures. L’épuisement du format raccourci ne déclenche aucun nouveau changement de format automatique.
+
+Les scénarios `EXHAUST` de `tests/gen2/max2-local-teacher-review.test.mjs` couvrent aussi la concurrence de huit reprises, la modification d’une preuve pendant la lecture de la branche, le changement de génération, la perte du mandat et la présence d’une autre mission. Ils utilisent SQLite et des réponses contrôlées. La qualification du poste exige ses propres reçus.

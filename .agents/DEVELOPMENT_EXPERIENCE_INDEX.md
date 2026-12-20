@@ -1,5 +1,6 @@
 # MEL — Index d’expérience développement
 
+- `codex-max2-reprise-reparation-core-20261220` — réexaminer une réparation active ou suspendue après trois réponses locales incomplètes, sans double traitement.
 - `codex-max2-preuve-apres-preparation-20261220` — distinguer le paquet préparé, la version distante et la qualification indépendante sans répéter la génération.
 - `codex-work-lecture-brouillon-historique-20261220` — relire le brouillon Work avec son empreinte historique sans attribuer un résultat de test absent ni rejouer le modèle.
 - `codex-max2-gabarit-recopie-20261220` — reconnaître une indication recopiée et modifier la prochaine consigne sans réutiliser une approbation.

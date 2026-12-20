@@ -1,4 +1,4 @@
-import {resumeParkedTeacher} from './max2-resume-parked-teacher.js';
+import {resumeParkedTeacher,reinspectExhaustedCoreTeacher} from './max2-resume-parked-teacher.js';
 import {isolateDrainedInference} from './max2-inference-drain.js';
 import {collectIncidentLearningQuestions,collectProofLearningQuestions} from './max2-incident-learning.js';
 import { runMax2RuntimeHandoff, max2OnlyRuntime, max2OnlyDisabledReason } from './max2-runtime-handoff.js';
@@ -23,7 +23,7 @@ import { currentRoadmap, AutonomySupervisor, providerRetryContext, listAutonomyS
 import { boundedCouncilDeferral, activeAutonomyMission, singleFlightAutonomyMission } from './provider-exhaustion-rotation.js';
 import { prepareDevelopmentRequest, prepareLocalDevelopmentRequest } from './development-preflight.js';
 import { isMax2LocalMission } from './max2-local-only-policy.js';
-import { inspectMax2PreTeacherAdmission, isMax2LocalTeacherRequest, isRetirableMax1TeacherReview, max2RetirementPurpose } from './max2-preteacher-admission.js';
+import { inspectMax2PreTeacherAdmission, isDeferredCoreTeacher, isMax2LocalTeacherRequest, isRetirableMax1TeacherReview, max2RetirementPurpose } from './max2-preteacher-admission.js';
 import {hasUsableMax2TeacherInspection,localTeacherEnabled,runMax2LocalTeacherReview,retireStaleMax2LocalTeacherApproval} from './max2-local-teacher-review.js';
 import { createGitHubCodeReader } from '../capabilities/github-code-capabilities.js';
 import { createTeacherReviewRequest, degradedCouncilForTeacher } from '../teachers/teacher-request.js';
@@ -909,7 +909,11 @@ async function prepareMax2TeacherFromScheduler({env,job,runtimeLeaseOwner,signal
     return {...wait('MAX2_LOCAL_REVIEW_REQUIRED'),kind:'LEGACY_TEACHER_ARCHIVED',advanced:true};
   }
   if (purpose === 'mirror') {
-    if(localTeacherEnabled(env))return runMax2LocalTeacherReview({env,job,repository,runtimeLeaseOwner,signal,fetchImpl});
+    if(localTeacherEnabled(env)){
+      const change=await reinspectExhaustedCoreTeacher({env,job,runtimeLeaseOwner,signal,fetchImpl});
+      if(change)return change;
+      return runMax2LocalTeacherReview({env,job,repository,runtimeLeaseOwner,signal,fetchImpl});
+    }
     // Read-only request transport; no provider inference, auto-approval or
     // implementation. The existing mirror is idempotent by request ID.
     await recheck(job,'mirror');
@@ -1125,6 +1129,18 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
   }
   const stateBefore = await supervisor.state();
   globalThis.__melTickStage = 'ensure-next-job';
+  // The old runtime may already have archived a stale Teacher request
+  // before the new Worker was available. Reconcile only an exact priority
+  // incident and never displace another mission or run two steps in one tick.
+  if(only&&maxAutonomy&&!repairOnly&&!onlyJobId&&runtimeLeaseOwner&&!singleFlightAutonomyMission(stateBefore.active)){
+    const pending=[...stateBefore.active,...stateBefore.waiting].filter(isDeferredCoreTeacher);
+    const stale=pending.length?pending[Math.floor(Date.now()/60000)%pending.length]:null;
+    if(stale){
+      const change=await reinspectExhaustedCoreTeacher({env,job:stale,runtimeLeaseOwner,signal:runtimeSignal,fetchImpl});
+      if(change)return {ok:true,status:change.code,advanced:true,max2:change,
+        progress:{advanced:true,events:['MAX2_LOCAL_TEACHER_STALE_ARCHIVED'],work_remaining:true,job_id:stale.id,job_status:'PLANNING'}};
+    }
+  }
   const ensured = await supervisor.ensureNextJob();
   let job = ensured.job;
   if (!job && only && maxAutonomy && !repairOnly && !onlyJobId && runtimeLeaseOwner &&

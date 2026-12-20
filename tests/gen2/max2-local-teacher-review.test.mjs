@@ -324,7 +324,7 @@ async function fixture(fn,{throughCode=false,badPlan=null,planningFixture=false,
      ollama_cloud_disabled:true,model,model_digest:modelDigest,text:JSON.stringify(badPlan==='ASK'&&dispatches===1?{verdict:'NEEDS_CHANGES',feedback:'Explain the cause and specify the regression input and expected result.'}:response),...outputFields}]};
     await db.prepare("UPDATE computer_commands SET status=?,result_json=?,finished_at=? WHERE id=?")
       .bind(firstFailure&&dispatches===1?'FAILED':terminalStatus,JSON.stringify(output),Date.now(),row.id).run();
-    if(pinnedIncomplete)await db.prepare("UPDATE computer_commands SET status='FAILED',claimed_at=created_at,result_json='null',error_code=? WHERE id=?")
+    if(pinnedIncomplete||(badPlan?.startsWith('EXHAUST')&&(dispatches<=3||badPlan==='EXHAUST_AGAIN')))await db.prepare("UPDATE computer_commands SET status='FAILED',claimed_at=created_at,result_json='null',error_code=? WHERE id=?")
       .bind('SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE',row.id).run();
     if(driftAfterDispatch)head='f'.repeat(40);
    }
@@ -1280,6 +1280,7 @@ for(const [rotate,code,badPlan,throughCode] of [
  [false,'MAX2_LOCAL_TERMINAL_FAILURE','TEXT'],[false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','TEXT'],
  [false,'MAX2_LOCAL_TERMINAL_FAILURE','MIGRATE'],[false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','TAMPER'],
  [false,'MAX2_LOCAL_TERMINAL_FAILURE','ASK'],[false,'MAX2_LOCAL_TERMINAL_FAILURE','REVISE'],[false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','REVISE'],
+ ...['EXHAUST','EXHAUST_AGAIN','EXHAUST_DISABLED','EXHAUST_PROOF','EXHAUST_LEDGER','EXHAUST_STOP','EXHAUST_ROTATED','EXHAUST_RACE','EXHAUST_PARALLEL','EXHAUST_DRIFT','EXHAUST_DRIFT_PROOF','EXHAUST_DRIFT_WAIT','EXHAUST_DRIFT_BUSY','EXHAUST_DRIFT_PREVIEW'].map(key=>[false,'MAX2_LOCAL_TERMINAL_FAILURE',key]),
  [false,'MAX2_LOCAL_TERMINAL_FAILURE','TEMPLATE'],[false,'MAX2_LOCAL_TERMINAL_FAILURE','TEMPLATE',true],
  [false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','ORDER'],[false,'MAX2_LOCAL_TERMINAL_FAILURE','ALTER']])
 test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its slot through a release ':'and prepares local code ')+code+(badPlan?' '+badPlan:'')+(throughCode?' through package':''),()=>fixture(async f=>{
@@ -1344,10 +1345,134 @@ test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its 
   return Response.json({type:'file',sha:'f'.repeat(40),content:readFileSync(path).toString('base64')});
  };
  const tick=()=>runAutonomyRuntimeTick(f.env,{repository:f.repository,epochMs:0,runtimeLeaseOwner:f.lease,fetchImpl,roadmap:[{id:'GEN2-17',status:'PLANNED',title:'Another',priority:'P0'}]});
+ if(badPlan==='EXHAUST_DRIFT_PREVIEW')opts.workerSha='9'.repeat(40);
  const step=await tick();
  assert.equal(step.max2?.kind,'TEACHER_REQUEST_QUEUED',JSON.stringify(step.max2||step.progress));
  assert.ok(inspected.includes(code==='MAX2_LOCAL_TERMINAL_FAILURE'?'src/evolution/max2-local-step.js':'src/evolution/max2-local-teacher-review.js'));
  f.expectReceiptFor(fresh.id);
+ if(badPlan?.startsWith('EXHAUST')){
+  const read=()=>f.canonical.get(fresh.id);
+  for(let i=0;i<2;i++)assert.equal((await tick()).max2?.kind,'LOCAL_TEACHER_RETRY_ARCHIVED');
+  const held=await tick();
+  assert.equal(held.max2.code,'MAX2_LOCAL_TEACHER_RETRY_LIMIT',JSON.stringify(held.max2));
+  assert.equal(f.dispatches(),3);
+  const old=await read(),r=old.result_json,archive=r.max2_local_teacher_retry_archive;
+  assert.equal(archive.length,2);
+  assert.equal(r.max2_local_teacher_receipts.length,1);
+  if(badPlan!=='EXHAUST_DISABLED')env.MEL_MAX2_TEACHER_PARK_EXHAUSTED='PINNED_INCOMPLETE';
+  if(badPlan==='EXHAUST_PROOF')
+   await db.prepare("UPDATE computer_commands SET error_code='OTHER' WHERE id=?").bind(archive[0].receipt.commandId).run();
+  if(badPlan==='EXHAUST_LEDGER')
+   await db.prepare("UPDATE mel_error_ledger SET repairs=repairs+1 WHERE job_id=?").bind(fresh.id).run();
+  if(badPlan==='EXHAUST_STOP')
+   await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.paused',json('true')) WHERE bridge_id='mel-autonomy-control'").run();
+  const drift=badPlan.startsWith('EXHAUST_DRIFT');
+  if(drift){
+   opts.workerSha='e'.repeat(40);
+   assert.equal((await tick()).max2?.kind,'LOCAL_TEACHER_STALE_ARCHIVED');
+   assert.equal((await read()).result_json.teacher_bridge_history.at(-1).stale_reason,'CANDIDATE_SHA_DRIFT');
+   assert.equal(f.dispatches(),3);
+   if(badPlan==='EXHAUST_DRIFT_PROOF')
+    await db.prepare("UPDATE computer_commands SET error_code='OTHER' WHERE id=?").bind(archive[1].receipt.commandId).run();
+  }
+  if(badPlan==='EXHAUST_DRIFT_WAIT'){
+   const queued=await read();
+   assert.equal(queued.status,'QUEUED');
+   await f.canonical.update(fresh.id,{status:'WAITING_DEPENDENCY',result_json:{...queued.result_json,
+    dependency_wait:{previous_status:'QUEUED',reason:'ROADMAP_PRIORITY_ABSOLUTE',prerequisites:['GEN2-17']}}},{expected:queued});
+  }
+  if(badPlan==='EXHAUST_ROTATED'||drift){
+   const now=Date.now(),head='e'.repeat(40);
+   const release={...control,reason:'owner-candidate-package-28',updated_at:now,owner_control_version:now,launch_approved_sha:head,
+    max2_candidate_authorization:{...control.max2_candidate_authorization,run:28,workerSha:head,ownerControlVersion:now}};
+   release.max2_one_click_intent=makeMax2OneClickIntent(f.policy,release,now);
+   await db.prepare("UPDATE dev_bridge_state SET last_seen=?,metadata_json=? WHERE bridge_id='mel-autonomy-control'").bind(now,JSON.stringify(release)).run();
+   Object.assign(env,{MEL_DEPLOYED_GIT_SHA:head,MEL_CANONICAL_CANDIDATE_SHA:head});
+   opts.workerSha=head;
+  }
+  const cycle=()=>runAutonomyRuntimeTick(env,{repository:f.canonical,epochMs:0,runtimeLeaseOwner:f.lease,fetchImpl,
+   roadmap:[{id:'GEN2-17',status:'PLANNED',title:'Another',priority:'P0'}]});
+  if(drift){
+   const before=await read();
+   if(['EXHAUST_DRIFT_BUSY','EXHAUST_DRIFT_PROOF'].includes(badPlan)){
+    if(badPlan==='EXHAUST_DRIFT_BUSY')await db.prepare("UPDATE dev_jobs SET status='PLANNING' WHERE id=?").bind(f.job.id).run();
+    const {reinspectExhaustedCoreTeacher}=await import('../../src/evolution/max2-resume-parked-teacher.js');
+    assert.equal(await reinspectExhaustedCoreTeacher({env,job:before,runtimeLeaseOwner:f.lease,fetchImpl}),null);
+    assert.deepEqual(await read(),before);
+    return;
+   }
+   const reopened=await runAutonomyRuntimeTick(env,{maxAutonomy:true,repository:f.canonical,epochMs:0,runtimeLeaseOwner:f.lease,fetchImpl,
+     roadmap:[{id:'GEN2-17',status:'PLANNED',title:'Another',priority:'P0'}]});
+   assert.equal(reopened.max2?.kind,'LOCAL_TEACHER_STALE_ARCHIVED',JSON.stringify(reopened.max2||reopened.progress));
+   const resumed=await read();
+   assert.equal(resumed.status,'PLANNING');
+   assert.equal(resumed.result_json.dependency_wait,undefined);
+   assert.equal(resumed.result_json.autonomy_queue_pass.passive,false);
+   assert.deepEqual(resumed.result_json.teacher_bridge_history,before.result_json.teacher_bridge_history);
+   assert.deepEqual(resumed.result_json.max2_local_teacher_retry_archive,archive);
+   const inspectedAgain=await cycle();
+   assert.equal(inspectedAgain.max2?.kind,'TEACHER_REQUEST_QUEUED',JSON.stringify(inspectedAgain.max2||inspectedAgain.progress));
+   const b=(await read()).result_json.teacher_bridge;
+   assert.equal(b.request.target_sha,opts.workerSha);
+   assert.equal(b.request.spec.local_teacher_reinspection,'compact-feedback-v1');
+   assert.equal(f.dispatches(),3);
+   return;
+  }
+  if(badPlan==='EXHAUST_PARALLEL'){
+   const {reinspectExhaustedCoreTeacher}=await import('../../src/evolution/max2-resume-parked-teacher.js');
+   const results=await Promise.all(Array.from({length:8},()=>reinspectExhaustedCoreTeacher({env,job:old,runtimeLeaseOwner:f.lease,fetchImpl})));
+   assert.equal(results.filter(a=>a?.advanced).length,1);
+   const saved=await read();
+   assert.equal(saved.status,'PLANNING');
+   assert.equal(saved.result_json.teacher_bridge_history.length,(r.teacher_bridge_history?.length||0)+1);
+   assert.equal(f.dispatches(),3);
+   return;
+  }
+  if(badPlan==='EXHAUST_RACE'){
+   onHead=async()=>{
+    onHead=null;
+    await db.prepare("UPDATE computer_commands SET error_code='CHANGED' WHERE id=?").bind(archive[1].receipt.commandId).run();
+   };
+  }
+  if(badPlan==='EXHAUST_LEDGER'){
+   const {reinspectExhaustedCoreTeacher}=await import('../../src/evolution/max2-resume-parked-teacher.js');
+   assert.equal(await reinspectExhaustedCoreTeacher({env,job:old,runtimeLeaseOwner:f.lease,fetchImpl}),null);
+   assert.deepEqual(await read(),old);assert.equal(f.dispatches(),3);
+   return;
+  }
+  const result=await cycle();
+  if(!['EXHAUST','EXHAUST_ROTATED','EXHAUST_AGAIN'].includes(badPlan)){
+   assert.equal(f.dispatches(),3);
+   assert.deepEqual(await read(),old);
+   return;
+  }
+  assert.equal(result.max2?.kind,'LOCAL_TEACHER_STALE_ARCHIVED',JSON.stringify(result.max2||result.progress));
+  const next=await read(),j=next.result_json;
+  assert.equal(next.status,'PLANNING');
+  assert.equal(j.teacher_bridge,null);
+  assert.deepEqual(j.teacher_bridge_history.at(-1).request,r.teacher_bridge.request);
+  assert.equal(j.teacher_reinspection.strategy,'compact-feedback-v1');
+  assert.deepEqual(j.max2_local_teacher_retry_archive,archive);
+  assert.deepEqual(j.max2_local_teacher_receipts,r.max2_local_teacher_receipts);
+  assert.equal(f.dispatches(),3);
+  assert.equal((await cycle()).max2?.kind,'TEACHER_REQUEST_QUEUED');
+  const compact=await read();
+  assert.equal(compact.result_json.teacher_bridge.request.spec.local_teacher_reinspection,'compact-feedback-v1');
+  assert.notEqual(compact.result_json.teacher_bridge.request.request_id,r.teacher_bridge.request.request_id);
+  assert.notEqual(buildLocalTeacherMessages(old)[0].content,buildLocalTeacherMessages(compact)[0].content);
+  assert.equal(f.dispatches(),3);
+  if(badPlan==='EXHAUST_AGAIN'){
+   for(let i=0;i<2;i++)assert.equal((await cycle()).max2?.kind,'LOCAL_TEACHER_RETRY_ARCHIVED');
+   for(let i=0;i<5;i++)assert.equal((await cycle()).max2?.code,'MAX2_LOCAL_TEACHER_RETRY_LIMIT');
+   assert.equal(f.dispatches(),6);
+   return;
+  }
+  assert.equal((await cycle()).max2?.kind,'LOCAL_TEACHER_REVIEW_RECORDED');
+  assert.equal((await read()).status,'TEACHER_APPROVED');
+  assert.equal(f.dispatches(),4);
+  assert.equal((await cycle()).max2?.kind,'MAX2_DAG_PREPARED');
+  return;
+ }
  const review=await tick();
  assert.equal(review.max2?.kind,'LOCAL_TEACHER_REVIEW_RECORDED',JSON.stringify(review.max2||review.progress));
  assert.equal(f.dispatches(),1);
@@ -1612,7 +1737,7 @@ test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its 
  assert.equal(proposed.result_json.bridge_preparation??null,null);
  if(badPlan==='FIRST')assert.equal(proposed.result_json.implementation_proposal.selected.model,
    proposed.result_json.work_dag.nodes[1].payload.model);
-},{runtimeGenerated:true,planningFixture:true,badPlan,throughCode}));
+},{runtimeGenerated:true,planningFixture:!badPlan?.startsWith('EXHAUST'),badPlan,throughCode}));
 
 async function checkpointBeforeDispatch(f,j,variant){
  const {dag}=await planInputs(f,j);
