@@ -172,7 +172,14 @@ function preparable(job, purpose) {
   if (verification && (!Object.hasOwn(ROADMAP_RECERTIFICATION_PROFILES,job?.optional_context?.roadmap_id || '') ||
       job?.result_json?.runtime_recertification || job?.result_json?.dev_bridge || job?.result_json?.bridge_package ||
       job?.result_json?.teacher_handoff || job?.patch_json || (job?.files_json?.length || 0) > 0)) return false;
-  const stage = purpose === 'verify' ? job?.status === 'PLANNING' :
+  const parked=purpose==='reinspect-parked'&&job?.status==='WAITING_DEPENDENCY'&&
+    job.result_json?.dependency_wait?.reason==='MAX2_LOCAL_TEACHER_RETRY_LIMIT'&&
+    job.result_json.dependency_wait.previous_status==='WAITING_TEACHER'&&
+    job.result_json.teacher_bridge?.status==='WAITING_TEACHER'&&!job.result_json.teacher_bridge.review&&
+    isMax2LocalTeacherRequest(job)&&!job.result_json.last_teacher_review&&!job.result_json.dev_bridge&&
+    !job.result_json.bridge_package&&!job.result_json.teacher_handoff&&!job.patch_json&&
+    !job.files_json?.length&&!job.tests_json?.length;
+  const stage = parked ? true : purpose === 'verify' ? job?.status === 'PLANNING' :
     purpose === 'verify-claim' || purpose === 'claim' ? job?.status === 'QUEUED' :
     purpose === 'mirror' ? job?.status === 'WAITING_TEACHER' &&
       job.result_json?.teacher_bridge?.status === 'WAITING_TEACHER' &&
@@ -183,7 +190,7 @@ function preparable(job, purpose) {
   return typeof job?.id === 'string' && job.id.length > 0 &&
     job.requested_by === 'mel-autonomy' && stage &&
     (verification ? job.optional_context?.work_mode === 'VERIFY_RUNTIME' : job.optional_context?.work_mode !== 'VERIFY_RUNTIME') &&
-    (purpose === 'mirror' || purpose === 'retire' || purpose === 'retire-local-approval' || !job.result_json?.teacher_bridge) && !isMax2ReceiptMission(job) &&
+    (parked || purpose === 'mirror' || purpose === 'retire' || purpose === 'retire-local-approval' || !job.result_json?.teacher_bridge) && !isMax2ReceiptMission(job) &&
     !job.result_json?.work_dag && !job.result_json?.implementation_proposal &&
     !job.result_json?.bridge_preparation && !job.result_json?.repair_cycle &&
     !job.result_json?.runtime_retry;

@@ -98,10 +98,13 @@ export function detectCapabilityGap({ goal, capabilities = [], threshold = 2 } =
     ok: true,
     goal: objective.slice(0, 4000),
     classification,
+    requires_verification: best?.state === 'DEGRADED',
     confidence: best ? Math.min(1, best.score / Math.max(required * 2, 4)) : 0,
     best_match: best,
     candidates: scored,
-    next_action: classification === 'POSSIBLE_GAP'
+    next_action: best?.state === 'DEGRADED' && classification === 'MATCHED_AVAILABLE'
+      ? 'Verify the degraded dependency and obtain a successful tool result before relying on this capability.'
+      : classification === 'POSSIBLE_GAP'
       ? 'Run evolution.preflight before proposing new code.'
       : classification === 'MATCHED_BUT_BLOCKED'
         ? 'Inspect the blocking dependency before creating new capability code.'

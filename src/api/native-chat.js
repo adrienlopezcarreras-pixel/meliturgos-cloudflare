@@ -600,9 +600,11 @@ export function applyCapabilityExecutionEvidence(manifest = [], toolResults = []
   return (Array.isArray(manifest) ? manifest : []).map((row) => {
     const result = latest.get(String(row?.id || ''));
     if (!result) return row;
-    const execution = result.status === 'SUCCEEDED'
+    const unreadable = row.id==='code.search' && result.result?.searched_files===0 &&
+      (result.result.failed_files>0 || result.result.tree_complete===false);
+    const execution = result.status === 'SUCCEEDED' && !unreadable && result.result?.ok!==false
       ? { ok: true }
-      : { ok: false, code: String(result.error || 'CAPABILITY_FAILED') };
+      : { ok: false, code: unreadable?'CODE_SEARCH_NO_READABLE_SOURCE':String(result.error || 'CAPABILITY_FAILED') };
     // A first execution may probe the provider after the discovery snapshot.
     let health = row.health;
     if (codeReaders.has(row.id) && runtime?.bus?.describe) {
@@ -654,10 +656,16 @@ export function codeReadEvidenceAnswer(rows = []) {
     if(row.capability==='code.read'&&typeof result.path==='string'){
       lines.push('Lecture : '+result.path+(Number.isInteger(result.start_line)?' · lignes '+result.start_line+'–'+(result.end_line||result.start_line):'')+ref+(result.partial===true?' · lecture partielle':''));
     } else if(row.capability==='code.search'&&Array.isArray(result.matches)){
+      if(result.searched_files===0 && (result.failed_files>0 || result.tree_complete===false)){
+        lines.push('Je n’ai pu lire aucun fichier'+ref+'. Je dois vérifier l’accès au dépôt et réessayer la lecture ciblée avant de conclure.');
+        continue;
+      }
+      if(result.search_complete===false)lines.push('Recherche partielle. Des fichiers restent à vérifier.');
       lines.push('Recherche effectuée'+ref+' : '+result.matches.length+' extrait(s) retourné(s), dans une recherche bornée.');
       for(const match of result.matches.slice(0,5))if(typeof match.path==='string')lines.push('Source : '+match.path+(Number.isInteger(match.line)?' · ligne '+match.line:''));
     }
   }
+  if(lines.length&&lines.every(line=>line.startsWith('Je n’ai pu lire aucun')))return lines.join('\n');
   return lines.length?'Éléments de mon code effectivement consultés :\n'+lines.join('\n')+'\n\nCes lectures ne prouvent pas les changements depuis une version précédente, ni une cause de panne. Aucun diagnostic, test ou correctif n’est validé pour ce tour.':null;
 }
 

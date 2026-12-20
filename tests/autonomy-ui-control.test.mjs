@@ -288,7 +288,7 @@ async function progressScreen() {
       provider_invocation_attempted:false,activation_authorized:false,cloud_invocation_allowed:false,
       local_readiness:'READY',reason:'LOCAL_ADMISSION_METADATA_READY'},
     progress_watchdog:await recordAutonomyProgressWatchdog(null,{
-      progress:{advanced:true,job_id:'mission-1',job_status:'TEACHER_APPROVED',work_remaining:true},
+      progress:{advanced:true,events:['MAX2_LOCAL_TEACHER_REVIEW_RECORDED'],job_id:'mission-1',job_status:'TEACHER_APPROVED',work_remaining:true},
     },{maxAutonomy:true,now:now-1000})};
   const show = async patch => {
     snapshot={...base,...patch};

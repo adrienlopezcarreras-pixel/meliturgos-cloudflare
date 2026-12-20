@@ -170,6 +170,13 @@ export function registerPlatformReadCapabilities(bus, { env = {}, fetchImpl = fe
       teamId: String(dynamic?.team_id || staticVercelTeamId || '').trim(),
     };
   };
+  // A 2xx response or an online relay does not prove which repository
+  // was inspected. Validate both transports before using their results.
+  const sameRepo = name => typeof name === 'string' && name.toLowerCase() === githubRepository.toLowerCase();
+  const validRepo = data => sameRepo(data?.full_name) && Number.isSafeInteger(data.id) && data.id > 0;
+  const validRuns = runs => Array.isArray(runs) && runs.every(run =>
+    Number.isSafeInteger(run?.id) && run.id > 0 && /^[a-f0-9]{40}$/i.test(run.head_sha || '') &&
+    (!run.repository || sameRepo(run.repository.full_name)));
   const githubRelaySnapshot = async () => {
     if (!githubRelay) return null;
     const health = await githubRelay.health();
@@ -177,10 +184,10 @@ export function registerPlatformReadCapabilities(bus, { env = {}, fetchImpl = fe
     const sameRepository = String(metadata.repository || '') === githubRepository;
     if (!health?.online || !sameRepository) return null;
     return {
-      repository: metadata.repository_metadata && typeof metadata.repository_metadata === 'object'
+      repository: validRepo(metadata.repository_metadata)
         ? metadata.repository_metadata
         : null,
-      runs: Array.isArray(metadata.actions_runs) ? metadata.actions_runs : null,
+      runs: validRuns(metadata.actions_runs) ? metadata.actions_runs : null,
       snapshot_at: String(metadata.snapshot_at || ''),
       transport: githubRelay.transport || 'd1-github-actions-relay',
     };
@@ -196,6 +203,7 @@ export function registerPlatformReadCapabilities(bus, { env = {}, fetchImpl = fe
         token: githubToken,
         code: 'GITHUB_REPOSITORY_READ_FAILED',
       });
+      if (!validRepo(body)) throw capabilityError('GITHUB_REPOSITORY_READ_INVALID_RESPONSE', 502);
       return { body, transport:'direct-github-api', snapshot_at:null };
     } catch (error) {
       const snapshot = await githubRelaySnapshot().catch(() => null);
@@ -216,6 +224,7 @@ export function registerPlatformReadCapabilities(bus, { env = {}, fetchImpl = fe
         token: githubToken,
         code: 'GITHUB_ACTIONS_READ_FAILED',
       });
+      if (!validRuns(body?.workflow_runs)) throw capabilityError('GITHUB_ACTIONS_READ_INVALID_RESPONSE', 502);
       return { body, transport:'direct-github-api', snapshot_at:null };
     } catch (error) {
       const snapshot = await githubRelaySnapshot().catch(() => null);

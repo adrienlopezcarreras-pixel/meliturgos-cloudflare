@@ -81,6 +81,8 @@ rule('RECONCILE', true, 'Je dois rapprocher le journal de Teacher, la commande e
   'MAX2_LOCAL_TEACHER_RECEIPT_RECONCILIATION_REQUIRED','MAX2_LOCAL_TEACHER_RESULT_UNVERIFIED',
   'MAX2_LOCAL_TEACHER_ARCHIVE_UNVERIFIED','MAX2_LOCAL_TEACHER_PERSISTENCE_UNVERIFIED',
   'MAX2_LOCAL_TEACHER_PARK_UNVERIFIED');
+rule('FOLLOW_COMMAND', false, 'J’ai remis la mission en file après trois réponses locales incomplètes. Je vais relire le code et demander à Teacher un avis plus court. Aucun plan n’est encore validé.',
+  'MAX2_PARKED_TEACHER_REINSPECTION_QUEUED');
 rule('CHECK_TEACHER', true, 'La limite de tentatives de Teacher est atteinte. Je conserve l’historique. Une nouvelle stratégie vérifiable est nécessaire.',
   'MAX2_LOCAL_TEACHER_RETRY_LIMIT');
 rule('FOLLOW_COMMAND', false, 'La commande de Teacher a expiré avant sa prise en charge. Je vérifie son reçu et le nombre de tentatives restantes.',
@@ -232,6 +234,17 @@ function missionNotice({access,active,control,watchdog,now}){
 // never render a database error, model text, job prompt or command identifier.
 export function coreMessages({control,access,council,watchdog,active,jobs=[],supervision,now=Date.now()}) {
   const messages=[];
+  // The slot selector deliberately excludes QUEUED. Verify that the exact
+  // passive job is still queued instead of reporting idle or claiming a run.
+  const requeued=!active&&!control?.owner_stopped&&watchdog?.last_block_reason==='MAX2_PARKED_TEACHER_REINSPECTION_QUEUED'&&
+    Array.isArray(jobs)&&jobs.find(row=>row?.id===watchdog.last_job_id&&row.status==='QUEUED'&&
+      row.result_json?.teacher_reinspection?.schema==='mel.max2.teacher-reinspection/v1'&&
+      row.result_json.teacher_reinspection.strategy==='compact-feedback-v1'&&
+      row.result_json.autonomy_queue_pass?.passive===true&&row.result_json.autonomy_queue_pass.round===2);
+  const queuedAt=requeued?currentCycle(requeued,control,watchdog,now):null;
+  if(queuedAt!==null&&queuedAt>=Number(control.owner_control_version||0))
+    messages.push({at:queuedAt,key:'reinspect-'+queuedAt,title:title(roadmapLabel(requeued)),
+      text:max2Decision(watchdog.last_block_reason).message});
   const decision=currentMax2Decision(active,control,watchdog,now);
   const lesson=activeLesson(active);
   if(control?.paused===true&&control.owner_stopped===true&&control.reason==='owner-stop'&&
@@ -272,7 +285,7 @@ export function coreMessages({control,access,council,watchdog,active,jobs=[],sup
       ...(draft?{expert_question:draft}:{}),
       text:message+(recorded?' J’ai inscrit une investigation séparée au registre des corrections. La mise en file et le résultat restent à vérifier.':'')});
   }else{
-    const update=missionNotice({access,active,control,watchdog,now});
+    const update=queuedAt===null&&missionNotice({access,active,control,watchdog,now});
     if(update)messages.push(update);
   }
   if(lesson&&Number.isSafeInteger(active.updated_at)&&control?.paused===false&&control.max_autonomy===true)

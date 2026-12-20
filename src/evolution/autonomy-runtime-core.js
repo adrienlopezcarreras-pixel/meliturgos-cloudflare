@@ -1,3 +1,4 @@
+import {resumeParkedTeacher} from './max2-resume-parked-teacher.js';
 import {isolateDrainedInference} from './max2-inference-drain.js';
 import {collectIncidentLearningQuestions} from './max2-incident-learning.js';
 import { runMax2RuntimeHandoff, max2OnlyRuntime, max2OnlyDisabledReason } from './max2-runtime-handoff.js';
@@ -25,7 +26,7 @@ import { isMax2LocalMission } from './max2-local-only-policy.js';
 import { inspectMax2PreTeacherAdmission, isMax2LocalTeacherRequest, isRetirableMax1TeacherReview, max2RetirementPurpose } from './max2-preteacher-admission.js';
 import {hasUsableMax2TeacherInspection,localTeacherEnabled,runMax2LocalTeacherReview,retireStaleMax2LocalTeacherApproval} from './max2-local-teacher-review.js';
 import { createGitHubCodeReader } from '../capabilities/github-code-capabilities.js';
-import { createTeacherReviewRequest } from '../teachers/teacher-request.js';
+import { createTeacherReviewRequest, degradedCouncilForTeacher } from '../teachers/teacher-request.js';
 import { queueRuntimeTeacherRequest } from '../teachers/runtime-teacher-bridge.js';
 import { mirrorRuntimeTeacherRequestToGitHub } from '../teachers/github-request-mirror.js';
 import { reconcileRuntimeTeacherReplies } from '../teachers/github-reply-reconciler.js';
@@ -60,25 +61,8 @@ export function currentAutonomyRepository(repository, epochMs = 0, { singleFligh
   });
 }
 
-const USEFUL_AUTONOMY_EVENTS = new Set([
-  'JOB_COMPLETED',
-  'JOB_STATE_ADVANCED',
-  'MAX2_RECEIPT_STEP_PERSISTED',
-  'MAX2_TEACHER_REQUEST_QUEUED',
-  'MAX2_TEACHER_REPLY_RECONCILED',
-  'MAX2_LOCAL_TEACHER_REVIEW_RECORDED',
-  'MAX2_LOCAL_TEACHER_STALE_ARCHIVED',
-  'MAX2_LOCAL_TEACHER_RETRY_ARCHIVED',
-  'MAX2_LEGACY_TEACHER_ARCHIVED',
-  'IMPLEMENTATION_PREPARED',
-  'BRIDGE_PACKAGE_PREPARED',
-  'ROADMAP_COMPLETION_ADVANCED',
-  'COMPLETION_REJECTED_AND_DIAGNOSED',
-]);
-
-export function autonomyTickAdvanced(events) {
-  return (Array.isArray(events) ? events : []).some(event => USEFUL_AUTONOMY_EVENTS.has(event));
-}
+import {autonomyTickAdvanced} from './autonomy-progress-events.js';
+export {autonomyTickAdvanced};
 
 // MEL-FOUNDER-02: a tick states its outcome explicitly. A tick that only
 // resumed the same persisted step (no useful event) is NO_PROGRESS, never a
@@ -740,8 +724,9 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
     && preflight?.execution_policy === 'LOCAL_ONLY'
     && preflight?.provider_invocation_attempted === false
     && preflight?.cloud_fallback_allowed === false
-    && preflight?.council?.degraded === true
-    && preflight?.council?.development_allowed === false;
+    // A partial legacy preflight cannot be consumed by createTeacherReviewRequest.
+    // Preserve it as history and regenerate only the non-generative local checks.
+    && degradedCouncilForTeacher(preflight?.council);
   if (!preflight || (localOnly && !localPreflight)) {
     const historicalPreflight = preflight;
     globalThis.__melTickStage = localOnly ? 'local-teacher-preflight' : 'council-models';
@@ -824,6 +809,8 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
         feedback: priorReview.feedback || '',
       } : null,
       ...(productionLocalOnly ? {execution_policy:'LOCAL_ONLY',code_generation_allowed:false,local_teacher_prompt_version:2,
+       ...(current.result_json?.teacher_reinspection?.strategy==='compact-feedback-v1'
+         ?{local_teacher_reinspection:'compact-feedback-v1'}:{}),
        local_planning_prompt_version:proofPlan?7:
         localFocus&&!current.result_json?.verify_existing_rejection?.repair_required&&!current.result_json?.max2_repair_revision?6:5} : {}),
       ...(localFocus ? {local_focus:localFocus,local_coder_prompt_version:2} : {}),
@@ -1138,6 +1125,19 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
   globalThis.__melTickStage = 'ensure-next-job';
   const ensured = await supervisor.ensureNextJob();
   let job = ensured.job;
+  if (!job && only && maxAutonomy && !repairOnly && !onlyJobId && runtimeLeaseOwner &&
+      !ensured.complete && !stateBefore.next &&
+      stateBefore.waiting.some(row=>row.result_json?.dependency_wait?.reason==='MAX2_LOCAL_TEACHER_RETRY_LIMIT')) {
+    const resumed=await resumeParkedTeacher({env,runtimeLeaseOwner,signal:runtimeSignal,fetchImpl,
+      epochMs:activityEpoch,eligible:row=>supervisor.canReinspectTeacher(row,stateBefore)});
+    if(resumed){
+      const code='MAX2_PARKED_TEACHER_REINSPECTION_QUEUED';
+      return {ok:true,status:code,advanced:false,job:resumed,
+        progress:{advanced:false,events:[],work_remaining:true,waiting_external:true,
+          block_reason:code,job_id:resumed.id,job_status:resumed.status},
+        max2:{kind:'WAIT',code,releaseAuthorized:false,cloudFallbackAllowed:false}};
+    }
+  }
   // A reviewed software diagnostic has a separate, non-inference lane.
   // Never send VERIFY_RUNTIME to the Teacher gate (which must reject it).
   if (only && job?.optional_context?.work_mode === 'VERIFY_RUNTIME') {
@@ -1228,14 +1228,14 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
     runtimeSignal?.throwIfAborted();
     if(pilot.handled){
       const current=await jobRepository.get(job.id),state=await supervisor.state();
-      const events=pilot.advanced?[pilot.kind==='TEACHER_REQUEST_QUEUED'?'MAX2_TEACHER_REQUEST_QUEUED':pilot.kind==='LEGACY_TEACHER_ARCHIVED'?'MAX2_LEGACY_TEACHER_ARCHIVED':pilot.kind==='LOCAL_TEACHER_REVIEW_RECORDED'?'MAX2_LOCAL_TEACHER_REVIEW_RECORDED':pilot.kind==='LOCAL_TEACHER_STALE_ARCHIVED'?'MAX2_LOCAL_TEACHER_STALE_ARCHIVED':pilot.kind==='LOCAL_TEACHER_RETRY_ARCHIVED'?'MAX2_LOCAL_TEACHER_RETRY_ARCHIVED':'MAX2_RECEIPT_STEP_PERSISTED']:[];
+      const events=pilot.kind==='LOCAL_TEACHER_PARKED'?[]:pilot.advanced?[pilot.kind==='TEACHER_REQUEST_QUEUED'?'MAX2_TEACHER_REQUEST_QUEUED':pilot.kind==='LEGACY_TEACHER_ARCHIVED'?'MAX2_LEGACY_TEACHER_ARCHIVED':pilot.kind==='LOCAL_TEACHER_REVIEW_RECORDED'?'MAX2_LOCAL_TEACHER_REVIEW_RECORDED':pilot.kind==='LOCAL_TEACHER_STALE_ARCHIVED'?'MAX2_LOCAL_TEACHER_STALE_ARCHIVED':pilot.kind==='LOCAL_TEACHER_RETRY_ARCHIVED'?'MAX2_LOCAL_TEACHER_RETRY_ARCHIVED':'MAX2_RECEIPT_STEP_PERSISTED']:[];
       if(pilot.bridgePreparation?.status==='READY'&&pilot.bridgePreparation.reused!==true)events.push('BRIDGE_PACKAGE_PREPARED');
       if(reconciliation?.applied?.some(row=>row.job_id===job.id && row.status==='TEACHER_APPROVED'))events.push('MAX2_TEACHER_REPLY_RECONCILED');
       if(ensured.created===true)events.push('JOB_CREATED');
       if(completions?.completed?.length)events.push('JOB_COMPLETED');
       const advanced=autonomyTickAdvanced(events);
       return {ok:true,advanced,progress:{advanced,events,outcome:autonomyTickOutcome({advanced,waitingExternal:!advanced,workRemaining:true}),
-        work_remaining:true,waiting_external:!advanced,block_reason:pilot.code||null,active_jobs:1,job_id:job.id,job_status:current?.status||job.status,
+        work_remaining:true,waiting_external:!advanced,block_reason:pilot.code||null,active_jobs:pilot.kind==='LOCAL_TEACHER_PARKED'?0:1,job_id:job.id,job_status:current?.status||job.status,
         completed_roadmap_items:(state.completedIds||[]).filter(id=>!id.startsWith('ROADMAP-PROOF-')).length,next_roadmap_id:state.next?.id||null},
         reconciliation,candidate_ci:candidateCI,completions,ensured:{created:ensured.created,next:ensured.next||null},
         job:{id:job.id,status:current?.status||job.status,goal:job.goal,roadmap_id:job.optional_context?.roadmap_id||null},

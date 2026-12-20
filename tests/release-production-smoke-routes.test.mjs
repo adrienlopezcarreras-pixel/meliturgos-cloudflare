@@ -88,7 +88,7 @@ async function githubFetch(url) {
   if (value.includes('/contents/src/router.js?ref=' + SHA)) {
     return new Response(JSON.stringify({
       type: 'file',
-      size: 256,
+      size: Buffer.byteLength('export default { fetch() {} }; // production router smoke'),
       sha: 'router-blob-sha',
       content: Buffer.from('export default { fetch() {} }; // production router smoke').toString('base64'),
     }), {

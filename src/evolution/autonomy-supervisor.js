@@ -510,6 +510,15 @@ export class AutonomySupervisor {
     };
   }
 
+  canReinspectTeacher(job, state) {
+    const id = roadmapIdFromJob(job), item = firstRoadmapById(this.roadmap).get(id);
+    return Boolean(item && !isVerifiedRoadmap(item) && !state.completedIds.includes(id) &&
+      !state.verifiedDependencyIds.includes(id) && !BLOCKED_ROADMAP.has(String(item.status || '').toUpperCase()) &&
+      !createSoftwarePrerequisiteChecker(this.roadmap, state.verifiedDependencyIds)(item).length &&
+      state.waiting.some(row => row.id === job.id && row.updated_at === job.updated_at) &&
+      !state.active.some(row => roadmapIdFromJob(row) === id));
+  }
+
   async ensureNextJob() {
     await refreshRoadmapCodeMissions(this.repository, await this.listSchedulerJobs(), this.roadmap);
     // Upgrade a bounded number of legacy revisioned QUEUED rows in place.

@@ -202,7 +202,8 @@ test('platform read healthchecks turn working GitHub reads healthy and explain u
   registerPlatformReadCapabilities(bus, {
     env: { MEL_GITHUB_REPOSITORY: 'owner/repo' },
     fetchImpl: async url => {
-      if (String(url).includes('api.github.com/repos/owner/repo')) return json({ workflow_runs: [] });
+      if (String(url).includes('/actions/runs')) return json({ workflow_runs: [] });
+      if (String(url).endsWith('/repos/owner/repo')) return json({id:42, full_name:'owner/repo'});
       return json({}, 503);
     },
   });
@@ -353,4 +354,20 @@ test('Cloudflare connector advertises only registered read capabilities', () => 
     assert.deepEqual(bus.describe(id).permissions, []);
   }
   assert.ok(cloudflareDefinition.capabilities.includes('cloudflare.deployments.create'));
+});
+
+test('GitHub metadata and workflow reads reject malformed successes and mismatched repository snapshots',async()=>{
+ for(const relay of [true,false]){
+  const other={id:1,full_name:'other/repo',name:'repo'},wrongRuns=[{id:2,head_sha:'not-a-sha',repository:other}];
+  const bus=new CapabilityBus();
+  registerPlatformReadCapabilities(bus,{
+   repository:'owner/repo',
+   githubRelayStore:relay?{async health(){return {online:true,metadata:{repository:'owner/repo',repository_metadata:other,actions_runs:wrongRuns}};}}:null,
+   fetchImpl:async url=>json(relay?{}:String(url).includes('/actions/runs')?{workflow_runs:wrongRuns}:other),
+  });
+  for(const id of ['github.repository.read','github.actions.runs.read']){
+   assert.notEqual((await bus.refreshHealth(id)).health,'HEALTHY');
+   await assert.rejects(bus.execute(id,{},owner));
+  }
+ }
 });

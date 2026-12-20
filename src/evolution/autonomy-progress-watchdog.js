@@ -1,3 +1,4 @@
+import {autonomyTickAdvanced} from './autonomy-progress-events.js';
 import {recordError} from '../diagnostics/error-ledger.js';
 import {max2Decision,max2RepairDetail} from './max2-coordination.js';
 const WATCHDOG_KEY = 'runtime-watchdog:max-progress';
@@ -102,13 +103,21 @@ export async function recordAutonomyProgressWatchdog(db = null, tick = {}, {
   if (!maxAutonomy) return resetAutonomyProgressWatchdog(db, { status: 'DISABLED', now });
 
   const previous = await readAutonomyProgressWatchdog(db);
+  if(previous.last_seen!=null&&previous.last_seen>now)return previous;
   const progress = tick?.progress && typeof tick.progress === 'object' ? tick.progress : {};
-  const advanced = tick?.advanced === true || progress.advanced === true;
   const workRemaining = progress.work_remaining === true;
   const waitingExternal = progress.waiting_external === true;
   const leaseBusy = String(tick?.status || '').toUpperCase() === 'SKIPPED_LEASE_BUSY';
-  const events = Array.isArray(progress.events) ? progress.events : [];
-  const delivered = events.includes('JOB_COMPLETED') || events.includes('ROADMAP_COMPLETION_ADVANCED');
+  // The heartbeat may carry a cached flag or mirror-only events. Keep the
+  // same progress contract as the scheduler, even for direct callers.
+  const events = !leaseBusy && Array.isArray(progress.events) ? progress.events : [];
+  const advanced = (tick?.advanced === true || progress.advanced === true) &&
+    tick.advanced!==false && progress.advanced!==false && autonomyTickAdvanced(events);
+  const delivered = advanced && (events.includes('JOB_COMPLETED') || events.includes('ROADMAP_COMPLETION_ADVANCED'));
+  const deliveryId=delivered && typeof progress.job_id==='string' && progress.job_id
+    ? progress.job_id : null;
+  if(previous.last_seen===now&&(['PAUSED','DISABLED'].includes(previous.status)||
+     (deliveryId&&previous.last_delivery_id===deliveryId&&previous.last_delivered_at===new Date(now).toISOString())))return previous;
   const explicitBlock = String(progress.block_reason || tick?.reason || tick?.status || '').slice(0, 180) || null;
   // A live lease means another heartbeat owns the runtime. Do not call that
   // a MAX stall yet: the Actions runner retries the lease explicitly and fails
@@ -168,8 +177,8 @@ export async function recordAutonomyProgressWatchdog(db = null, tick = {}, {
     ticks: safeCount(previous.counters?.ticks) + 1,
     ...(blocked&&!repeated?{max2_incidents:safeCount(previous.counters?.max2_incidents)+1}:{}),
     advanced_ticks: safeCount(previous.counters?.advanced_ticks) + (advanced ? 1 : 0),
-    jobs_created: safeCount(previous.counters?.jobs_created) + (Array.isArray(progress.events) && progress.events.includes('JOB_CREATED') ? 1 : 0),
-    jobs_completed: safeCount(previous.counters?.jobs_completed) + (Array.isArray(progress.events) && progress.events.includes('JOB_COMPLETED') ? 1 : 0),
+    jobs_created: safeCount(previous.counters?.jobs_created) + (events.includes('JOB_CREATED') ? 1 : 0),
+    jobs_completed: safeCount(previous.counters?.jobs_completed) + (delivered && events.includes('JOB_COMPLETED') ? 1 : 0),
     blocked_ticks: safeCount(previous.counters?.blocked_ticks) + (shouldStall || blocked ? 1 : 0),
     lease_busy_skips: safeCount(previous.counters?.lease_busy_skips) + (leaseBusy ? 1 : 0),
   };
@@ -196,6 +205,7 @@ export async function recordAutonomyProgressWatchdog(db = null, tick = {}, {
     // Planning, Teacher and package events keep MAX from being called stalled,
     // but only a completed job or roadmap item is a delivery.
     last_delivered_at: delivered ? new Date(now).toISOString() : previous.last_delivered_at || null,
+    last_delivery_id: delivered ? deliveryId : previous.last_delivery_id || null,
     last_block_reason: advanced ? null : (explicitBlock || (shouldStall ? 'MAX_STALL_REASON_UNREPORTED' : null)),
     last_job_id: progress.job_id || null,
     last_job_status: progress.job_status || null,
@@ -209,14 +219,19 @@ export async function recordAutonomyProgressWatchdog(db = null, tick = {}, {
   };
 
   if (db && typeof db.prepare === 'function') {
-    await db.prepare(`
+    const saved=await db.prepare(`
       INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json)
       VALUES(?,?,?,?)
       ON CONFLICT(bridge_id) DO UPDATE SET
         last_seen=excluded.last_seen,
         status=excluded.status,
         metadata_json=excluded.metadata_json
-    `).bind(WATCHDOG_KEY, now, status, JSON.stringify(state)).run();
+      WHERE dev_bridge_state.last_seen IS NULL OR dev_bridge_state.last_seen < excluded.last_seen
+        OR (dev_bridge_state.last_seen=excluded.last_seen AND dev_bridge_state.status NOT IN ('PAUSED','DISABLED')
+          AND (? IS NULL OR json_extract(dev_bridge_state.metadata_json,'$.last_delivery_id') IS NOT ?
+            OR json_extract(dev_bridge_state.metadata_json,'$.last_delivered_at') IS NOT ?))
+    `).bind(WATCHDOG_KEY, now, status, JSON.stringify(state),deliveryId,deliveryId,state.last_delivered_at).run();
+    if(saved?.meta?.changes===0)return readAutonomyProgressWatchdog(db);
   }
   return state;
 }

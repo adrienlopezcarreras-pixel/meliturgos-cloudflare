@@ -50,7 +50,7 @@ function requireExactSha(value, code = 'TEACHER_TARGET_SHA_REQUIRED') {
   return sha;
 }
 
-function degradedCouncilForTeacher(council) {
+export function degradedCouncilForTeacher(council) {
   return council?.status === 'DEGRADED'
     && council?.degraded === true
     && council?.degraded_reason === 'NOT_ENOUGH_ZERO_COST_PROVIDERS'

@@ -1794,3 +1794,133 @@ test('opt-in terminal Teacher exhaustion parks roadmap job with receipts intact'
  await f.run();
  assert.equal(f.dispatches(),3);
 },{terminalStatus:'FAILED'}));
+
+import {resumeParkedTeacher} from '../../src/evolution/max2-resume-parked-teacher.js';
+const freshCandidate=async()=>Response.json({object:{sha}});
+async function parkIncomplete(f){
+ f.env.MEL_MAX2_TEACHER_PARK_EXHAUSTED='PINNED_INCOMPLETE';
+ for(let i=0;i<2;i++)assert.equal((await f.run()).kind,'LOCAL_TEACHER_RETRY_ARCHIVED');
+ assert.equal((await f.run()).kind,'LOCAL_TEACHER_PARKED');
+ return f.canonical.get(f.job.id);
+}
+const resume=(f,fetchImpl=freshCandidate)=>resumeParkedTeacher({env:f.env,runtimeLeaseOwner:f.lease,fetchImpl,eligible:()=>true});
+test('parked V2 review uses one new strategy after fresh candidate verification',()=>fixture(async f=>{
+ const before=await parkIncomplete(f);
+ const request=before.result_json.teacher_bridge.request;
+ assert.equal(await resume(f,async()=>Response.json({object:{sha:candidate}})),null);
+ const resumed=await resume(f);
+ assert.equal(resumed?.status,'QUEUED');
+ assert.equal(resumed.id,before.id);
+ assert.equal(resumed.releaseAuthorized,false);
+ const after=await f.canonical.get(before.id);
+ assert.equal(after.result_json.teacher_bridge,null);
+ assert.equal(after.result_json.teacher_reinspection.strategy,'compact-feedback-v1');
+ assert.deepEqual(after.result_json.teacher_bridge_history.at(-1).request,request);
+ assert.deepEqual(after.result_json.max2_local_teacher_retry_archive,before.result_json.max2_local_teacher_retry_archive);
+ assert.deepEqual(after.result_json.max2_local_teacher_receipts,before.result_json.max2_local_teacher_receipts);
+ assert.equal(after.plan_json.revision.current_candidate_sha,sha);
+ assert.equal(await resume(f),null);
+ assert.equal(f.dispatches(),3);
+},{pinnedIncomplete:true,correctedPrompt:true}));
+test('parked V2 review is requeued by the runtime only after first pass',()=>fixture(async f=>{
+ const before=await parkIncomplete(f);
+ const {runAutonomyRuntimeTick}=await import('../../src/evolution/autonomy-runtime-core.js');
+ const options={maxAutonomy:true,epochMs:0,runtimeLeaseOwner:f.lease,fetchImpl:freshCandidate,
+  repository:f.repository,roadmap:[{id:before.optional_context.roadmap_id,title:'Review local stage',status:'TODO'}]};
+ const out=await runAutonomyRuntimeTick(f.env,options);
+ assert.equal(out.status,'MAX2_PARKED_TEACHER_REINSPECTION_QUEUED',JSON.stringify(out).slice(0,800));
+ assert.equal(out.advanced,false);
+ assert.equal(out.max2.releaseAuthorized,false);
+ const after=await f.canonical.get(before.id);
+ assert.equal(after.status,'QUEUED');
+ assert.equal(after.result_json.autonomy_queue_pass.round,2);
+ const content=Buffer.from('export const sentinelForReinspection = 1;').toString('base64');
+ const follow=await runAutonomyRuntimeTick(f.env,{...options,fetchImpl:async url=>{
+   if(String(url).includes('/contents/'))return Response.json({content,encoding:'base64',type:'file',sha});
+   return freshCandidate();
+ }});
+ assert.equal(follow.max2?.kind,'TEACHER_REQUEST_QUEUED',JSON.stringify(follow).slice(0,800));
+ const inspected=await f.canonical.get(before.id);
+ const request=inspected.result_json.teacher_bridge.request;
+ assert.equal(inspected.status,'WAITING_TEACHER');
+ assert.equal(request.target_sha,sha);
+ assert.notEqual(request.request_id,before.result_json.teacher_bridge.request.request_id);
+ assert.equal(request.spec.local_teacher_reinspection,'compact-feedback-v1');
+ assert.match(buildLocalTeacherMessages(inspected)[0].content,/20-60 characters/);
+ assert.equal(f.dispatches(),3);
+},{pinnedIncomplete:true,correctedPrompt:true}));
+test('parked V2 review rejects opt-out, stale/changed proofs, competing work and lost authority',async()=>{
+ for(const scenario of ['stop','history','last','result','opt-out','aborted','epoch','concurrent','lease','objective','disabled','authority','unknown']){
+  await fixture(async f=>{
+   const before=await parkIncomplete(f);
+   const archive=before.result_json.max2_local_teacher_retry_archive;
+   const record=before.result_json.max2_local_teacher_receipts[0];
+   let fetches=0;
+   const controller=new AbortController();
+   if(scenario==='disabled')delete f.env.MEL_MAX2_TEACHER_PARK_EXHAUSTED;
+   if(scenario==='unknown')await f.db.prepare("UPDATE computer_commands SET status='RUNNING' WHERE id=?").bind(record.commandId).run();
+   const request=async()=>{
+    fetches++;
+    if(scenario==='stop')await f.db.prepare("UPDATE dev_bridge_state SET status='PAUSED',metadata_json=json_set(metadata_json,'$.owner_stopped',1) WHERE bridge_id='mel-autonomy-control'").run();
+    if(scenario==='history'||scenario==='last')await f.db.prepare("UPDATE computer_commands SET error_code='OTHER' WHERE id=?")
+     .bind(scenario==='history'?archive[0].receipt.commandId:record.commandId).run();
+    if(scenario==='result')await f.db.prepare("UPDATE computer_commands SET result_json='{}' WHERE id=?").bind(record.commandId).run();
+    if(scenario==='opt-out')await f.db.prepare("UPDATE computer_devices SET halted=1").run();
+    if(scenario==='aborted')controller.abort();
+    if(scenario==='authority')await f.db.prepare("UPDATE dev_bridge_state SET metadata_json=json_remove(metadata_json,'$.max2_one_click_intent') WHERE bridge_id='mel-autonomy-control'").run();
+    if(scenario==='concurrent'){
+     const j=await f.canonical.create({id:'sibling',requested_by:'mel-autonomy',goal:'Independent urgent job',optional_context:{roadmap_id:'SIBLING'}});
+     await f.canonical.update(j.id,{status:'PLANNING'},{expected:j});
+    }
+    return freshCandidate();
+   };
+   const value=await resumeParkedTeacher({env:f.env,signal:controller.signal,fetchImpl:request,
+    runtimeLeaseOwner:scenario==='lease'?'wrong-owner':f.lease,epochMs:scenario==='epoch'?Date.now()+10000:0,
+    eligible:()=>scenario!=='objective'});
+   assert.equal(value,null,scenario);
+   assert.equal(fetches,['lease','epoch','disabled','objective','unknown'].includes(scenario)?0:1,scenario);
+   assert.deepEqual(await f.canonical.get(before.id),before,scenario);
+   assert.equal(f.dispatches(),3);
+  },{pinnedIncomplete:true,correctedPrompt:true});
+ }
+});
+test('parked V2 review simultaneous recoveries archive once and preserve all three receipts',()=>fixture(async f=>{
+ const before=await parkIncomplete(f);
+ const results=await Promise.all(Array.from({length:16},()=>resume(f)));
+ assert.equal(results.filter(Boolean).length,1);
+ const after=await f.canonical.get(before.id);
+ assert.equal(after.result_json.teacher_bridge_history.length,1);
+ assert.deepEqual(after.result_json.max2_local_teacher_retry_archive,before.result_json.max2_local_teacher_retry_archive);
+ assert.equal(f.dispatches(),3);
+},{pinnedIncomplete:true,correctedPrompt:true}));
+test('production parking refuses unrelated failures and never invents a local verdict',()=>fixture(async f=>{
+ f.env.MEL_MAX2_TEACHER_PARK_EXHAUSTED='PINNED_INCOMPLETE';
+ for(let i=0;i<2;i++)assert.equal((await f.run()).kind,'LOCAL_TEACHER_RETRY_ARCHIVED');
+ assert.equal((await f.run()).code,'MAX2_LOCAL_TEACHER_RETRY_LIMIT');
+ const after=await f.canonical.get(f.job.id);
+ assert.equal(after.status,'WAITING_TEACHER');
+ assert.equal(after.result_json.teacher_bridge.review??null,null);
+ assert.equal(f.dispatches(),3);
+},{terminalStatus:'FAILED',runtimeGenerated:true,correctedPrompt:true}));
+test('a different SHA cannot replenish the retry budget or revive a rejected strategy',async()=>{
+ for(const patch of [{autonomy_queue_pass:{round:2,passive:false}},{autonomy_queue_pass:{round:'1'}},
+    {teacher_bridge_history:[{request:{request_id:'previous-compact',spec:{local_teacher_reinspection:'compact-feedback-v1'}}}]}]){
+  await fixture(async f=>{
+   const job=await parkIncomplete(f);
+   const frozen=await f.canonical.update(job.id,{result_json:{...job.result_json,...patch}},{expected:job});
+   let calls=0;
+   assert.equal(await resume(f,async()=>{calls++;return freshCandidate();}),null);
+   assert.equal(calls,0);
+   assert.deepEqual(await f.canonical.get(job.id),frozen);
+   assert.equal(f.dispatches(),3);
+  },{pinnedIncomplete:true,correctedPrompt:true});
+ }
+});
+test('CORE describes parked reinspection without announcing delivery or replay',async()=>{
+ const {max2Decision}=await import('../../src/evolution/max2-coordination.js');
+ const row=max2Decision('MAX2_PARKED_TEACHER_REINSPECTION_QUEUED');
+ assert.equal(row.blocked,false);
+ assert.equal(row.replay,false);
+ assert.match(row.message,/relire le code/);
+ assert.match(row.message,/Aucun plan/);
+});
