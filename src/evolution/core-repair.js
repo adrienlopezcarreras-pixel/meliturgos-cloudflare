@@ -1,5 +1,6 @@
 // Only the existing runtime lease holder may attempt one local repair
 // admission. No new scheduler, implicit grant or second execution slot.
+import {isPriorityReaderRepair} from '../diagnostics/core-reader-incidents.js';
 import {readAutonomyControl} from './autonomy-control.js';
 import {readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
 import {verifyMax2AutonomyLeaseFence} from './max2-runtime-lease-fence.js';
@@ -56,7 +57,8 @@ async function linkedIncident(db,job) {
 
 export async function verifiedCoreRepair(db,job) {
   const row=await linkedIncident(db,job);
-  return Boolean(row&&(row.source==='core/chat'&&row.code==='CHAT_FAILED'||
+  return Boolean(row&&(row.source==='core/tool'&&isPriorityReaderRepair(row.code,row.request,job.optional_context)||
+    row.source==='core/chat'&&row.code==='CHAT_FAILED'||
     row.source==='max2/local'&&max2RepairDetail(row.code)));
 }
 

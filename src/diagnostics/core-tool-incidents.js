@@ -1,9 +1,10 @@
 // Only fixed identifiers can cross the boundary between audit evidence and
 // the repair queue. Tool arguments, outputs and failure strings never cross it.
 import {listPersistentWork} from '../capabilities/work-introspection-capabilities.js';
+import {readerIncident,readerLabels,readerAdvice} from './core-reader-incidents.js';
 import {prepareIncidentWrite} from './error-ledger.js';
 
-export const toolAreas=['autonomy','work','chat','knowledge','memory','mentor','media','web','image','teacher','audio','code','device','evolution','lora','capability','other'];
+export const toolAreas=['autonomy','work','chat','knowledge','memory','mentor','media','web','image','teacher','audio','code','github','device','evolution','lora','capability','other'];
 const work=new Map([
  ['list','liste des travaux'],['open','travaux ouverts'],['status','état du travail'],
  ['plan.generate','génération du plan'],['plan.save','enregistrement du plan'],['plan.get','lecture du plan'],
@@ -16,7 +17,11 @@ const workKey=op=>'WORK_'+op.toUpperCase().replaceAll('.','_');
 for(const [op,label] of work)entries.set(workKey(op),'Work · '+label);
 const codes=new Map([...entries].map(([id,label])=>['TOOL_'+id+'_FAILED',label]));
 
-export function toolIncident(capability) {
+for(const [code,label] of readerLabels)codes.set(code,label);
+
+export function toolIncident(capability,reason) {
+ const reader=readerIncident(capability,reason);
+ if(reader)return reader;
  const name=String(capability||''),area=name.split('.')[0],op=name.slice(5);
  const key=area==='work'&&work.has(op)?workKey(op):
    toolAreas.includes(area)?area.toUpperCase():'OTHER';
@@ -42,8 +47,8 @@ export async function incidentWrites(db,failures,checks,at,key,previous){
   if(!codes.has(code))continue;
   const diagnostic=checks[code]==='READABLE'?' Lecture de contrôle disponible.':
     checks[code]==='UNAVAILABLE'?' Lecture de contrôle en échec.':checks[code]==='EMPTY'?' Stockage non initialisé.':'';
-  const detail='Isoler l’échec de '+codes.get(code)+'.'+diagnostic+
-    ' Vérifier les reçus et le contrat de l’outil. Reproduire hors production, sans réexécuter la commande d’origine.';
+  const detail='Isoler l’échec de '+codes.get(code)+'.'+diagnostic+' '+(readerAdvice(code)??
+    'Vérifier les reçus et le contrat de l’outil. Reproduire hors production, sans réexécuter la commande d’origine.');
   writes.push(await prepareIncidentWrite(db,{code,count,detail,at,key,previous}));
  }
  return writes;
@@ -116,6 +121,7 @@ function followEvidence(row,evidence){
 }
 
 function remedy(code,check){
+ if(readerAdvice(code))return readerAdvice(code);
  if(check==='UNAVAILABLE')return 'Contrôler le schéma et la requête Work, puis refaire le test de lecture.';
  if(check==='EMPTY')return 'Tester l’ouverture sans travail initialisé et la première sauvegarde.';
  if(check==='READABLE')return 'Comparer le filtre et les droits de lecture au contrat, puis tester le cas rejeté.';

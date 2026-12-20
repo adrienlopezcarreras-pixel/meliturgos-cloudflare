@@ -579,3 +579,73 @@ test('Teacher reinspection and transport failures expose bounded recovery advice
   assert.match(expertQuestion(code),/Teacher/);
  assert.equal(expertQuestion('UNKNOWN'),null);
 });
+
+test('CORE distinguishes reader operations, never elevates a denial, exception or mismatched code',async t=>{
+ const db=await setup(t);
+ const {toolIncident}=await import('../src/diagnostics/core-tool-incidents.js');
+ const {readerPaths,isPriorityReaderRepair}=await import('../src/diagnostics/core-reader-incidents.js');
+ await cycle(db).persist();
+ const events=[
+  ['code.read','FAILED','PRIVATE src/index.js'],
+  ['code.search','FAILED','WORK_DAG_INTEGRITY_MISMATCH'],
+  ['github.repository.read','FAILED','GITHUB_ACTIONS_READ_INVALID_RESPONSE'],
+  ['github.actions.runs.read','FAILED','GITHUB_ACTIONS_READ_FAILED'],
+  ['work.status','DENIED','WORK_DAG_INTEGRITY_MISMATCH'],
+  ['work.artifacts','SUCCEEDED','WORK_DAG_INTEGRITY_MISMATCH'],
+ ];
+ for(const [capability,status,error_code] of events)await db.prepare("INSERT INTO audit_logs(action,timestamp,details_json,created_at) VALUES('capability_bus',?,?,?)")
+  .bind(now,JSON.stringify({capability,status,error_code}),now).run();
+ assert.equal(await cycle(db,now+60000).persist(),true);
+ const {results}=await db.prepare("SELECT code,count,detail FROM mel_error_ledger WHERE source='core/tool'").all();
+ assert.equal(results.length,4);
+ assert.doesNotMatch(JSON.stringify(results),/PRIVATE|src\/index|MISMATCH/);
+ assert.deepEqual(results.map(r=>r.code).sort(),events.slice(0,4).map(([id])=>toolIncident(id)).sort());
+ for(const r of results){
+   assert.equal(r.count,1);
+   const paths=readerPaths(r.code);
+   assert.equal(paths.some(p=>p.startsWith('tests/')),true);
+   assert.equal(isPriorityReaderRepair(r.code,{goal:r.detail,inspectionPaths:paths},{inspection_paths:paths}),false);
+ }
+ assert.equal(toolIncident('work.status.extra','WORK_DAG_INTEGRITY_MISMATCH'),'TOOL_WORK_FAILED');
+ assert.equal(toolIncident('code.read','CODE_CONTENT_UNVERIFIED PRIVATE'),'TOOL_CODE_READ_FAILED');
+});
+
+test('CORE explains an adapted local plan once per request, never copies a prompt or assumes success',()=>{
+ const spec={local_planning_prompt_version:7,execution_policy:'LOCAL_ONLY',roadmap_id:'ROADMAP-PROOF-MEL-MEDIA-02',
+  local_proof_questions:['EMPTY','LENGTH'],private:'PRIVATE'};
+ const active={id:'job',requested_by:'mel-autonomy',updated_at:now-100,status:'WAITING_TEACHER',
+  optional_context:{roadmap_id:spec.roadmap_id,proof_recipe_only:true},
+  result_json:{teacher_bridge:{request:{created_at:new Date(now-300).toISOString(),spec}}}};
+ const control={paused:false,max_autonomy:true};
+ const lesson=()=>coreMessages({control,active,now}).find(row=>row.key.startsWith('mentor-'));
+ const first=lesson();
+ assert.match(first.text,/champs obligatoires.*48 caractères.*encore vérifier/);
+ assert.doesNotMatch(first.text,/PRIVATE|validé|terminé/);
+ active.updated_at=now;
+ assert.deepEqual(lesson(),first);
+ control.owner_stopped=true;
+ assert.equal(lesson(),undefined);
+ control.owner_stopped=false;
+ for(const ids of [['PRIVATE'],['FORMAT','FORMAT'],['CONTEXT'],[],['PATH','EMPTY','LENGTH'],null]){
+   spec.local_proof_questions=ids;
+   assert.equal(lesson(),undefined);
+ }
+ spec.local_proof_questions=['FORMAT'];
+ spec.local_incident_questions=['LENGTH'];
+ assert.equal(lesson(),undefined);
+ delete spec.local_incident_questions;
+ spec.roadmap_id='another';
+ assert.equal(lesson(),undefined);
+});
+
+test('a bounded incident lesson reuses only the exact local inspection contract',()=>{
+ const spec={local_planning_prompt_version:6,execution_policy:'LOCAL_ONLY',roadmap_id:null,
+  local_incident_plan:'bounded-text-v1',local_coder_prompt_version:2,local_focus:{ranges:[{},{}]},
+  local_incident_questions:['CONTEXT']};
+ const job={id:'error-ledger-'+'a'.repeat(32),requested_by:'mel-autonomy',optional_context:{
+  source:'error-ledger',roadmap_id:null,candidate_branch_only:true,zero_added_cost:true},
+  result_json:{teacher_bridge:{request:{spec}}}};
+ assert.match(activeLesson(job),/périmètre et la taille/);
+ spec.local_focus.ranges.pop();
+ assert.equal(activeLesson(job),null);
+});

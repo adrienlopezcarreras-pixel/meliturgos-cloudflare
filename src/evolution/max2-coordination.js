@@ -1,3 +1,5 @@
+import {isBoundedIncidentPlan,proofQuestionText} from './max2-local-plan-json.js';
+import {validIncidentLearningQuestions} from './max2-incident-learning.js';
 import {candidateLaunch} from './max2-candidate-qualification.js';
 // CORE's interpretation of MAX2 receipts. No decision here can authorize a
 // model, a second submission, a publication or a change to the owner latch.
@@ -172,8 +174,26 @@ const rememberedIssue=new Map([
   ['API','la compatibilité des fonctions exportées'],['SEARCH','la zone de code inspectée'],
   ['REGRESSION','la présence d’un nouveau test de régression'],['NO_CHANGE','la réalité de la modification'],
 ]);
+const planningChecks=new Map([
+  ['FORMAT','produire les neuf champs JSON'],['PATH','reprendre le chemin inspecté'],
+  ['DECISION','distinguer la modification proposée des vérifications effectuées'],
+  ['EMPTY','remplir les champs obligatoires'],['LENGTH','respecter la limite de 48 caractères'],
+  ['CONTENT','préciser le changement et son test'],['CONTEXT','vérifier le périmètre et la taille du contexte'],
+]);
 export function activeLesson(job){
   const spec=job?.result_json?.teacher_bridge?.request?.spec;
+  const proof=spec?.local_proof_questions,incident=spec?.local_incident_questions;
+  if(proof!==undefined||incident!==undefined){
+    if(spec.execution_policy!=='LOCAL_ONLY'||job.requested_by!=='mel-autonomy')return null;
+    if(proof!==undefined){
+      if(incident!==undefined||!proofQuestionText(proof)||spec.local_planning_prompt_version!==7||
+         spec.local_focus!==undefined||spec.local_coder_prompt_version!==undefined||
+         job.optional_context?.proof_recipe_only!==true||!spec.roadmap_id||spec.roadmap_id!==job.optional_context.roadmap_id)return null;
+    }else if(!isBoundedIncidentPlan(job)||!validIncidentLearningQuestions(incident))return null;
+    const checks=(proof??incident).map(id=>planningChecks.get(id));
+    if(!checks.every(Boolean))return null;
+    return 'J’ai adapté la demande de plan pour '+checks.join(' et ')+'. Je dois encore vérifier le résultat.';
+  }
   const issue=spec?.local_coder_prompt_version===2 && rememberedIssue.get(spec.local_coder_feedback);
   return issue?'Mentor a signalé un problème antérieur. Le nouveau mandat demande de vérifier '+issue+'. Le résultat reste à tester.':null;
 }
@@ -288,8 +308,14 @@ export function coreMessages({control,access,council,watchdog,active,jobs=[],sup
     const update=queuedAt===null&&missionNotice({access,active,control,watchdog,now});
     if(update)messages.push(update);
   }
-  if(lesson&&Number.isSafeInteger(active.updated_at)&&control?.paused===false&&control.max_autonomy===true)
-    messages.push({key:'mentor-'+active.updated_at,at:active.updated_at,title:'Apprentissage de MAX2',text:lesson});
+  if(lesson&&Number.isSafeInteger(active.updated_at)&&control?.paused===false&&control.max_autonomy===true&&control.owner_stopped!==true){
+    // Polling the same Teacher request and persisting another receipt do not
+    // teach a second lesson. Preserve the key until the request changes.
+    const issued=active.result_json?.teacher_bridge?.request?.created_at;
+    const at=typeof issued==='string'?Date.parse(issued):NaN;
+    const stamp=Number.isSafeInteger(at)&&at>0&&at<=active.updated_at?at:active.updated_at;
+    messages.push({key:'mentor-'+stamp,at:stamp,title:'Apprentissage de MAX2',text:lesson});
+  }
   if(access?.expires>now&&access.expires-now<=15*60_000)
     messages.push({key:'expiry-'+access.expires,at:access.expires-15*60_000,title:'Mandat MAX2',
       text:'Le mandat local arrive à échéance dans moins de 15 minutes. Je vais vérifier sa validité avant chaque commande.'});

@@ -4131,4 +4131,19 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     quality: 1,
     created_at: 1797760106804
   }),
+  Object.freeze({
+    id: 'codex-core-incident-de-lecture-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Orienter un incident de lecture vers la source et la régression pertinentes.',
+    input: 'Deux outils Work signalent la même erreur de vérification ou GitHub renvoie un contenu incohérent.',
+    before: 'Ouvrir des corrections séparées du bus général à partir du nom des outils.',
+    after: 'Associer une opération et une cause reconnues, puis relire la génération du registre et les chemins prévus. Regrouper les signalements du même défaut de vérification. Exiger une preuve sur la cible affectée avant clôture.',
+    rationale: 'Plusieurs lecteurs peuvent échouer sur le même enregistrement. Une lecture réussie ailleurs ne valide pas sa restauration.',
+    tests: ['tests/core-supervision.test.mjs','tests/gen2/max2-local-teacher-review.test.mjs'],
+    tags: ['core','max2','work','incident'],
+    validated: true,
+    quality: 1,
+    created_at: 1797762204381
+  }),
 ]);
