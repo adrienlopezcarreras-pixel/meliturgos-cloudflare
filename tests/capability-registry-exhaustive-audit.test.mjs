@@ -1,3 +1,5 @@
+import { ISOLATED_CONTRACT_SAMPLES } from '../src/diagnostics/isolated-contract-samples.js';
+import { summarizeStressCoverage } from '../scripts/persistent-capability-stress-live-proof.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createGen2Runtime } from '../src/core/orchestrator/gen2-runtime.js';
@@ -77,4 +79,72 @@ test('deep capability audit executes every automatically-safe sample and none ma
       assert.ok(row.auto_execution_blocked, 'untested LOW capability must explain why: ' + row.id);
     }
   }
+});
+
+test('isolated diagnostics run through actual handlers without invoking live services', async t => {
+  const ids = Object.keys(ISOLATED_CONTRACT_SAMPLES);
+  const external = [];
+  const reject = async () => { external.push(true); throw Error('UNEXPECTED_NETWORK'); };
+  t.mock.method(globalThis, 'fetch', reject);
+  const runtime = createGen2Runtime({ env: { MEL_GITHUB_FETCH: reject } });
+  const executed = [];
+  const execute = runtime.bus.execute.bind(runtime.bus);
+  t.mock.method(runtime.bus, 'execute', async (id, input, ctx) => {
+    executed.push(id);
+    return execute(id, input, ctx);
+  });
+  const audit = await auditRuntimeCapabilities(runtime, {
+    deep: true, context: context(), recordIds: ids,
+  });
+  assert.equal(ids.length, 17);
+  assert.deepEqual(executed, ids);
+  assert.deepEqual(external, []);
+  for (const row of audit.capabilities) {
+    assert.equal(row.risk, 'LOW', row.id);
+    assert.equal(row.contract_valid, true, row.id);
+    assert.equal(row.execution?.ok, true, row.id + ' ' + row.execution?.code);
+    assert.equal(row.truth_status, 'EXISTANT_ET_TESTE', row.id);
+  }
+  const progress = { total: ids.length };
+  const coverage = summarizeStressCoverage({ report: audit, progress });
+  assert.equal(coverage.in_memory_contract_checks_passed, ids.length);
+  assert.equal(coverage.runtime_tested, ids.length);
+  const capabilities = structuredClone(audit.capabilities);
+  capabilities[0].tested_now = false;
+  delete capabilities[1].execution;
+  capabilities[2] = capabilities[3];
+  assert.equal(summarizeStressCoverage({
+    report: { ...audit, capabilities }, progress,
+  }).in_memory_contract_checks_passed, ids.length - 3);
+  assert.equal(summarizeStressCoverage({
+    report: { ...audit, capabilities: undefined }, progress,
+  }).in_memory_contract_checks_passed, null);
+});
+
+test('isolated diagnostics keep the risk gates and never authorize a suffix or a live action', async () => {
+  const entries = [
+    ['models.registry.verify', 'HIGH'],
+    ['context.long-decisions.verify', 'LOW', true],
+    ['other.verify', 'LOW'],
+    ['code.pinned-read.verify', 'LOW'],
+    ['model.council', 'LOW'],
+    ['code.read', 'LOW'],
+    ['autonomy.tick', 'LOW'],
+    ['memory.exchange-sync.verify', 'LOW'],
+  ];
+  const calls = [];
+  const bus = {
+    list: () => entries.map(([id, risk, approval = false]) => ({
+      id, risk, approval: { required: approval }, enabled: true, health: 'HEALTHY',
+    })),
+    contract: () => ({ valid: true }),
+    execute: async id => { calls.push(id); return { ok: false }; },
+  };
+  const audit = await auditRuntimeCapabilities({ bus }, { deep: true, context: context() });
+  assert.deepEqual(calls, ['memory.exchange-sync.verify']);
+  assert.ok(audit.capabilities.slice(0, -1).every(row => !row.tested_now && row.auto_execution_blocked));
+  assert.equal(audit.capabilities.at(-1).truth_status, 'EXISTANT_MAIS_ECHEC_RUNTIME');
+  const metrics = summarizeStressCoverage({ report: audit, progress: { total: entries.length } });
+  assert.equal(metrics.in_memory_contract_checks_passed, 0);
+  assert.equal(metrics.runtime_tested, 0);
 });
