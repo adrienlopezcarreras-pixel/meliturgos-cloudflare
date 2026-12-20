@@ -218,3 +218,21 @@ test('V7 projects labels for a matching proof contract and completed receipts on
  await db.prepare("UPDATE computer_commands SET status='FAILED'").run();
  assert.deepEqual(await read(),[null,null]);
 });
+
+test('older live phases stay visible ahead of newer queued missions in the bounded diagnostic',async t=>{
+ const db=sqliteD1();
+ t.after(()=>db.close());
+ await missionTables(db);
+ const insert=async(status,i)=>db.prepare("INSERT INTO dev_jobs VALUES (?,?, 'mel-autonomy','candidate/mel-clean-autonomy','{}','{}',?,?)")
+   .bind('private-'+i,status,i,i).run();
+ const active=['WAITING_TEACHER','PLANNING','COUNCIL_COMPLETE','REPAIR_REQUIRED','TEACHER_APPROVED','READY_FOR_REVIEW'];
+ for(const [i,state] of active.entries())await insert(state,i+1);
+ for(let i=10;i<110;i++)await insert(i%2?'QUEUED':'WAITING_DEPENDENCY',i);
+ const {results}=await db.prepare(ACTIVE_MISSION_DIAGNOSTIC_SQL).all();
+ const {jobs}=sanitizeActiveMissions(results);
+ assert.equal(jobs.length,10);
+ assert.deepEqual(jobs.slice(0,6).map(j=>j.status).sort(),[...active].sort());
+ assert.equal(jobs[0].status,'READY_FOR_REVIEW');
+ assert.equal(jobs[1].status,'TEACHER_APPROVED');
+ assert.doesNotMatch(JSON.stringify(jobs),/private-/);
+});

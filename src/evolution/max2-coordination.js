@@ -91,6 +91,8 @@ rule('REINSPECT', true, 'Le PC ne déclare pas le format de plan demandé. Il fa
   'MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE');
 rule('REINSPECT', true, 'La recette ne correspond pas au contrat vérifié. Je dois comparer le point parent, les fichiers inspectés et le test attendu avant une nouvelle revue.',
   'MAX2_PROOF_SCOPE_INVALID');
+rule('REINSPECT', true, 'Le codeur a renvoyé le modèle à remplir. Aucun correctif utilisable. Je dois revoir la consigne et vérifier que le code et son test sont complets.',
+  'MAX2_PROOF_TEMPLATE_COPIED');
 rule('REINSPECT', true, 'Le correctif proposé ne respecte pas le format de la recette. Il faut revoir le diagnostic et sa régression avant de préparer le code.',
   'MAX2_PROOF_EDITS_INVALID');
 rule('REINSPECT', true, 'Le plan obsolète a été archivé. Je dois vérifier la nouvelle inspection Teacher et son mandat avant tout envoi, sans réutiliser l’ancien avis.',
@@ -156,6 +158,9 @@ rule('REQUIRE_EVIDENCE', true, 'La preuve audio est incomplète. Il faut associe
 // Neither is a reason to write source code or replay a local command.
 export function max2RepairDetail(code) {
   switch (code) {
+    case 'MAX2_PROOF_TEMPLATE_COPIED':return 'Reproduire la copie des champs du modèle de recette. Exiger une fonction et un test complets. Vérifier le refus des champs factices.';
+    case 'MAX2_PROOF_EDITS_INVALID':return 'Vérifier le JSON, la fonction de vérification et le nouveau test de la recette. Reproduire le rejet sans rejouer la commande.';
+    case 'MAX2_PROOF_SCOPE_INVALID':return 'Comparer la recette au contrat du point parent. Vérifier les fichiers, les emplacements et le refus des ajouts hors périmètre.';
     case 'MAX2_INCIDENT_PLAN_FORMAT':return 'Contrôler la fin de réponse, les neuf champs et les types imposés. Tester une réponse tronquée.';
     case 'MAX2_INCIDENT_PLAN_PATH':return 'Vérifier la copie du chemin source approuvé et le rejet du fichier de test comme cible de code.';
     case 'MAX2_INCIDENT_PLAN_DECISION':return 'Vérifier que le plan de correction demande un changement et ne déclare pas un résultat sans preuve.';
@@ -181,6 +186,9 @@ export function max2RepairDetail(code) {
 // A question is a local draft, never a grant to call an external model.
 // Only fixed, reviewable diagnostics may cross into this draft.
 const expertQuestions = new Map([
+  ['MAX2_PROOF_TEMPLATE_COPIED','Comment produire une fonction et un test complets sans recopier la consigne du codeur ?'],
+  ['MAX2_PROOF_EDITS_INVALID','Comment isoler le défaut de la fonction ou du test proposé sans modifier le reçu ?'],
+  ['MAX2_PROOF_SCOPE_INVALID','Comment vérifier le périmètre de la recette et son contrat parent avant de générer le code ?'],
   ['MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE','Comment sélectionner un transport JSON compatible avec les capacités déclarées du poste et obtenir une nouvelle validation Teacher sans réutiliser un ancien mandat ?'],
   ['MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED','Comment vérifier la reprise d’une inspection Teacher après archivage du plan obsolète sans double exécution ?'],
   ['MAX2_INCIDENT_PLAN_FORMAT','Comment résoudre ce défaut de planification locale ? Contrôler la fin de réponse, les neuf champs et les types imposés. Tester une réponse tronquée.'],

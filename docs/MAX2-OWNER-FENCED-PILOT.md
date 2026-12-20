@@ -357,3 +357,11 @@ Le modèle fournit lui-même les neuf champs. Une réponse qui recopie une indic
 Quand une réponse contredit la décision et que l’autre recopie le gabarit, `MAX2_INCIDENT_PLAN_DECISION_AND_TEMPLATE` conserve les deux motifs dans le suivi. Le registre oriente la correction vers le plan et son test. Aucune nouvelle commande ne découle du seul diagnostic. La réinspection reste liée à la prochaine révision et au mandat qui lui correspond.
 
 Le relevé en lecture seule LOCAL_ONLY rapporte dans `core_reader_sample` le dernier contrôle de CORE sur le fichier de référence, avec la même durée de validité que dans le chat. Ce contrôle exige la version déployée et le mandat courant. Un résultat absent, périmé ou incohérent reste `UNVERIFIED`. La mesure ne modifie ni le manifeste ni les preuves du test de charge.
+
+### Refus du code de vérification V7
+
+Le plan et la fonction proposée sont deux étapes distinctes. Si le codeur renvoie le gabarit littéral, MAX2 signale `MAX2_PROOF_TEMPLATE_COPIED`. Un objet ambigu ou incomplet reste un refus de format. Les contrôles syntaxiques cherchent des instructions et des assertions dans le code analysé. Ils excluent les commentaires, les chaînes décoratives et les assertions comptées deux fois.
+
+Lorsqu’une mission validée par Teacher rencontre ce refus, un défaut de format ou un périmètre invalide, le suivi de progression peut enregistrer une seule demande de correction par incident ouvert. CORE propose l’inspection du générateur de recettes, du validateur et du test de régression. Le reçu original est conservé. La demande suit le circuit de vérification habituel. Le test en isolation, le contrôle du Council sur les livraisons de MEL et la preuve sur la version déployée restent nécessaires.
+
+Le diagnostic en lecture seule conserve dix lignes. Les phases de planification, d’attente de Teacher, de revue terminée et de correction passent avant les travaux en file ou en attente de dépendance. Ce classement ne change ni la file ni les priorités d’admission.

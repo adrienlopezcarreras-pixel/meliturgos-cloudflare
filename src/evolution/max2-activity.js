@@ -43,6 +43,7 @@ const diagnostics=new Map([
  ['MAX2_MENTOR_EXACT_EDITS_REQUIRED','Le codeur doit fournir une modification précise et un test.'],
  ['MAX2_PROOF_SCOPE_INVALID',max2Decision('MAX2_PROOF_SCOPE_INVALID').message],
  ['MAX2_PROOF_EDITS_INVALID',max2Decision('MAX2_PROOF_EDITS_INVALID').message],
+ ['MAX2_PROOF_TEMPLATE_COPIED',max2Decision('MAX2_PROOF_TEMPLATE_COPIED').message],
  ['MAX2_LOCAL_MENTOR_CONTEXT_TOO_LARGE','Le contexte du codeur est trop long. Une mission plus petite doit être revue.'],
  ['MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE','La planification dépasse la capacité locale. Réduire le périmètre à revoir.'],
  ['MAX2_LOCAL_FOCUS_EXCERPT_MISMATCH','Le fichier a changé depuis sa revue. Une nouvelle inspection est nécessaire.'],

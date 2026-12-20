@@ -90,9 +90,57 @@ export function proofImports(content){
  return [...specs];
 }
 
+// A copied comment or string is not an implemented guard or a test. Keep
+// parsing separate from execution. These are structural checks only.
+function *nodes(root,skipNested=false){
+ const stack=[root];
+ while(stack.length){
+  const node=stack.pop();
+  if(!node||typeof node!=='object')continue;
+  if(skipNested&&['FunctionDeclaration','FunctionExpression','ArrowFunctionExpression'].includes(node.type))continue;
+  yield node;
+  for(const [key,child] of Object.entries(node)){
+   if(!child||typeof child!=='object')continue;
+   if(!node.computed&&(node.type==='MemberExpression'&&key==='property'||node.type==='Property'&&key==='key'))continue;
+   if(node.type==='VariableDeclarator'&&key==='id')continue;
+   stack.push(child);
+  }
+ }
+}
+function hasGuard(body){
+ let returned=false,guarded=false,read=false;
+ for(const n of nodes(body,true)){
+  if(n.type==='ReturnStatement'&&n.argument)returned=true;
+  if(['IfStatement','ThrowStatement','ConditionalExpression'].includes(n.type))guarded=true;
+  if(n.type==='Identifier'&&(n.name==='input'||n.name==='env'))read=true;
+ }
+ return returned&&guarded&&read;
+}
+function hasRegression(module,id){
+ let bus=false,usesId=false;
+ const tests=[];
+ for(const n of nodes(module)){
+  if(['ImportDeclaration','ImportExpression'].includes(n.type)&&n.source?.value==='../src/capabilities/default-bus.js')bus=true;
+  if(n.type==='Literal'&&n.value===id)usesId=true;
+  if(n.type==='CallExpression'&&n.callee.type==='Identifier'&&n.callee.name==='test')tests.push(n);
+ }
+ if(!bus||!usesId)return false;
+ const assertions=new Set();
+ for(const call of tests){
+  const body=call.arguments.at(-1);
+  if(!['ArrowFunctionExpression','FunctionExpression'].includes(body?.type))continue;
+  for(const n of nodes(body)){
+   if(n.type!=='CallExpression')continue;
+   const receiver=n.callee.type==='MemberExpression'?n.callee.object:n.callee;
+   if(receiver.type==='Identifier'&&receiver.name==='assert')assertions.add(n);
+  }
+ }
+ return assertions.size>=2;
+}
+
 export function proofEdits(raw,request){
  const fail=()=>invalid('MAX2_PROOF_EDITS_INVALID');
- let data,tree,fn;
+ let data,tree,fn,module;
  const options={ecmaVersion:'latest',sourceType:'module'};
  try{
   // Decode a single standalone JSON fence without rewriting the signed
@@ -102,16 +150,22 @@ export function proofEdits(raw,request){
   if(Object.keys(data).sort().join(',')!=='handler,id,test'||Object.values(data).some(v=>typeof v!=='string'))fail();
   const object=parse('('+body+')',options).body[0].expression;
   if(object.properties.length!==3)fail();
+  // A tiny local coder may echo the exact example, including the ellipses.
+  // Classify only decoded, unique fields. Outside prose and duplicate keys
+  // are still malformed input and never become a trusted template signal.
+  if(data.id==='name.verify'||data.handler==='async input=>{...}'||data.test==='...')invalid('MAX2_PROOF_TEMPLATE_COPIED');
+  module=parse(data.test,options);
   tree=parse('('+data.handler+'\n)',options);
   fn=tree.body[0]?.expression;
   if(fn?.start!==1||fn?.end!==1+data.handler.length)fail();
- }catch{fail();}
+ }catch(error){
+  if(error?.code==='MAX2_PROOF_TEMPLATE_COPIED')throw error;
+  fail();
+ }
  const {handler,id,test}=data;
  if(!/^[a-z][a-z0-9.-]{1,60}\.verify$/.test(id)||tree.body.length!==1||fn?.type!=='ArrowFunctionExpression'||
     !fn.async||fn.params.length!==1||fn.params[0].name!=='input'||fn.body.type!=='BlockStatement'||
-    !/\breturn\b/.test(handler)||!/\b(?:if|throw)\b|\?/.test(handler)||!/\b(?:input|env)\b/.test(handler.slice(fn.body.start-1))||
-    !test.includes(id)||!test.includes('../src/capabilities/default-bus.js')||!/\btest\s*\(/.test(test)||
-    (test.match(/\bassert[.(]/g)||[]).length<2||request.files[0].content.includes(id))fail();
+    !hasGuard(fn.body)||!hasRegression(module,id)||request.files[0].content.includes(id))fail();
  const [bus,profiles,source]=request.visible;
  const newTest=request.visible.at(-1);
  const definition={id,name:id,category:'diagnostic',version:'1.0.0',provider:'core',description:'Audit '+request.proofTarget,
