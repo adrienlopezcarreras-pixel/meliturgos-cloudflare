@@ -78,10 +78,21 @@ export function isMelOperationalIdentityQuestion(text) {
    || /^(?:(?:tu (?:peux|pourrais|sais)|peux[- ]tu|pourrais[- ]tu|sais[- ]tu|comment (?:tu peux|peux[- ]tu)) (?:te (?:debloquer|corriger|developper|ameliorer)|t['’]auto[- ]?(?:developper|corriger|ameliorer)|(?:gerer|corriger|ameliorer|developper) (?:ton|tes|du|le) code)(?: (?:seule?|toi[- ]meme))?|debloque[- ]toi(?: (?:seule?|toi[- ]meme))?)$/.test(clean);
 }
 
+// A report for a reviewer stays in this conversation. Recognise short
+// corrections of the subject without turning a development order into a read.
+export function max2ReadKind(text){
+  const v=normalizedControlText(text).replace(/^(?:mel|stp)[ ,]+/,'').replace(/[?!. ]+$/,'');
+  if(!v||v.length>140)return null;
+  if(/^(?:(?:fais|donne|prepare|redige|montre)(?:[- ]moi)? )?(?:un |le |l['’])?(?:etat ?des? lieux|rapport|diagnostic|bilan|point)(?: actuel| complet)? (?:de|sur|du) (?:le mode )?max2?(?: pour (?:chat ?gpt|gpt|codex)(?: (?:qui te corrige|pour qu['’]il te corrige|afin qu['’]il te corrige))?)?$/.test(v))return 'report';
+  if(/^(?:(?:explique|decris)(?:[- ]moi)? |je (?:parle de|veux dire) )?(?:(?:le )?fonctionnement (?:de (?:ton |mon )?|du )|comment (?:fonctionne |marche |tourne |est construit )(?:ton |le )?)(?:mode |moteur )?max2?(?:,? je veux dire)?$/.test(v))return 'process';
+  if(/^(?:tu (?:commences a comprendre|comprends|sais) |(?:comprends|sais)[- ]tu )?coi?mment ?tu fonc(?:ti|it)onnes(?: alors)?$/.test(v))return 'platform';
+  return null;
+}
+
 export function directMelSupervisionRead(text) {
   const value = normalizedControlText(text);
   if (!value || value.length > 140 || /[;{}]|\b(?:puis|ensuite|et|ou alors)\b/.test(value)) return false;
-  if(isMelOperationalIdentityQuestion(text))return true;
+  if(isMelOperationalIdentityQuestion(text)||max2ReadKind(text))return true;
   if (/^(?:tu fais quoi pour debloquer la situation|tu peux tout faire)[?!. ]*$/.test(value)) return true;
   if (/^max2_(?:local|owner|one_click|repair|review|planning)_[a-z_]+[.?!]*$/.test(value)) return true;
   const clean = value.replace(/^(?:mel|dis[- ]moi|montre[- ]moi|donne[- ]moi)[ ,]+/,'')

@@ -16,7 +16,7 @@ import {createPeriodicCompanionReceiptStore} from '../portability/periodic-compa
 import {planSha256} from '../portability/atomic-dispatch.mjs';
 import {verifyWorkDag,workMissionReceipt} from '../work/work-dag.js';
 import {createMax2LocalOperation} from './max2-local-step.js';
-import {isBoundedIncidentPlan,max2PlanningSchemaMode,proofQuestionText} from './max2-local-plan-json.js';
+import {needsBoundedPlanReview,isBoundedIncidentPlan,max2PlanningSchemaMode,proofQuestionText} from './max2-local-plan-json.js';
 import {evaluateOptionalAiResultProof} from '../devices/companion-compute-admission.js';
 import {normalizeMax2LocalFocus} from './max2-local-focus.js';
 import {isCoderFeedback} from '../learning/max2-coder-feedback.js';
@@ -25,6 +25,7 @@ import {applyRuntimeTeacherReply} from '../teachers/runtime-teacher-bridge.js';
 
 const wait=code=>({handled:true,kind:'WAIT',code,advanced:false,releaseAuthorized:false,cloudFallbackAllowed:false});
 const field='max2_local_teacher_receipts';
+const transportReason='TEACHER_PLAN_TRANSPORT_CHANGED';
 const archiveField='max2_local_teacher_retry_archive';
 const maxRetriesPerRequest=2;
 const maxPreExecutionRetriesPerRequest=4;
@@ -505,11 +506,17 @@ export async function retireStaleMax2LocalTeacherApproval({env,job,repository,ru
      history.some(h=>h?.request?.request_id===r.request_id))return null;
   const matches=records.filter(x=>x?.requestId===r.request_id),old=matches[0]?.identity;
   if(matches.length!==1||!exactSha(old?.workerSha)||!Number.isSafeInteger(old.ownerControlVersion)||
-     old.ownerControlVersion<=0||old.ownerControlVersion>=intent.ownerControlVersion)return null;
+     old.ownerControlVersion<=0||old.ownerControlVersion>intent.ownerControlVersion)return null;
+  const sameGrant=old.ownerControlVersion===intent.ownerControlVersion;
+  const transportChanged=sameGrant&&!planning&&old.workerSha===intent.workerSha&&r.target_sha===intent.workerSha&&
+   await needsBoundedPlanReview(env,job);
+  if(sameGrant&&!transportChanged)return null;
+  if(transportChanged&&history.some(h=>h?.stale_reason===transportReason&&h.request?.target_sha===r.target_sha))
+   return wait('MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE');
   // A current completed pair stays intact even on a renewed owner grant.
   const unsubmitted=purpose==='retire-unsubmitted-planning';
   if((completed||unsubmitted)&&old.workerSha===intent.workerSha)return null;
-  const reason=unsubmitted?'PLANNING_UNSUBMITTED_WORKER_AND_OWNER_ROTATED':completed?'PLANNING_PAIR_WORKER_AND_OWNER_ROTATED':planning?'PLANNING_V'+(r.spec.local_planning_prompt_version??1)+'_PINNED_INCOMPLETE_OWNER_GRANT_ROTATED':'TEACHER_APPROVAL_OWNER_GRANT_ROTATED';
+  const reason=transportChanged?transportReason:unsubmitted?'PLANNING_UNSUBMITTED_WORKER_AND_OWNER_ROTATED':completed?'PLANNING_PAIR_WORKER_AND_OWNER_ROTATED':planning?'PLANNING_V'+(r.spec.local_planning_prompt_version??1)+'_PINNED_INCOMPLETE_OWNER_GRANT_ROTATED':'TEACHER_APPROVAL_OWNER_GRANT_ROTATED';
   const isolation={};
   const planningArchive=planning?await inspectPlanningArchive({env,db,job,policy,old,isolation}):null;
   if(planning&&!planningArchive)return null;
@@ -548,7 +555,8 @@ export async function retireStaleMax2LocalTeacherApproval({env,job,repository,ru
   // A verified priority incident already holds the single execution slot.
   // QUEUED would demote it to a passive retry behind the entire roadmap.
   // Preserve only this slot. The next tick must re-inspect and re-authorize.
-  const keep=job.optional_context?.source==='error-ledger'&&
+  if(transportChanged&&!await needsBoundedPlanReview(env,job))return wait('MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE');
+  const keep=transportChanged||job.optional_context?.source==='error-ledger'&&
    await (await import('./core-repair.js')).verifiedCoreRepair(db,job);
   if(signal?.aborted)return null;
   const status=keep?'PLANNING':reinspectionStatus(job);
@@ -568,7 +576,7 @@ export async function retireStaleMax2LocalTeacherApproval({env,job,repository,ru
 // Recover only known invalid, untouched runtime requests by repeating canonical
 // inspection, never by granting approval or replaying an execution. Once per
 // mission per reason; preserve the old request and every receipt.
-async function requeueInvalidInspection({env,job,repository,runtimeLeaseOwner,signal}){
+async function requeueInvalidInspection({env,job,repository,runtimeLeaseOwner,signal,transportChanged=false}){
  const db=env.DB,bridge=job?.result_json?.teacher_bridge,request=bridge?.request;
  const result=job?.result_json,history=result?.teacher_bridge_history??[];
  const records=result?.[field]??[],retries=result?.[archiveField]??[];
@@ -585,13 +593,14 @@ async function requeueInvalidInspection({env,job,repository,runtimeLeaseOwner,si
    otherSecurityValid&&flagMissing?'TEACHER_SECURITY_FLAG_STRIPPED':
    otherSecurityValid&&security.no_secret_exposure===true&&
    !hasUsableMax2TeacherInspection(request.inspection,request.candidate?.repository,request.target_sha)?
-   'TEACHER_CODE_EVIDENCE_INCOMPLETE':null;
+   'TEACHER_CODE_EVIDENCE_INCOMPLETE':
+   otherSecurityValid&&security.no_secret_exposure===true&&transportChanged?transportReason:null;
  if(!isMax2LocalTeacherRequest(job)||job.status!=='WAITING_TEACHER'||
     bridge?.status!=='WAITING_TEACHER'||bridge.review!=null||request?.version!==2||
     request?.provenance?.source!=='MEL_RUNTIME_CRON'||bridge.evidence?.runtime_generated!==true||
     !reason||
     !id(request.request_id)||!Array.isArray(history)||history.length>=20||
-    history.some(h=>h?.stale_reason===reason)||
+    history.some(h=>h?.stale_reason===reason&&(!transportChanged||h.request?.target_sha===request.target_sha))||
     !Array.isArray(records)||records.length>8||records.some(r=>!id(r?.requestId)||r.requestId===request.request_id)||
     !Array.isArray(retries)||retries.length>maxArchiveEntries||
     retries.some(r=>!id(r?.receipt?.requestId)||r.receipt.requestId===request.request_id))
@@ -613,8 +622,11 @@ async function requeueInvalidInspection({env,job,repository,runtimeLeaseOwner,si
  const next={...result,teacher_bridge:null,teacher_bridge_history:[...history,archived]};
  const plan={...job.plan_json,revision:{requested_at:at,previous_request_id:request.request_id,
    previous_target_sha:request.target_sha,reason,reuse_council_preflight:true}};
- const saved=await repository.update(job.id,{status:reinspectionStatus(job),result_json:next,plan_json:plan,error:null},{expected:job});
- if(saved?.status!==reinspectionStatus(job)||saved.result_json?.teacher_bridge!==null||
+ if(transportChanged&&(reason!==transportReason||request.target_sha!==intent.workerSha||
+    !await needsBoundedPlanReview(env,job)||signal?.aborted))return wait('MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE');
+ const status=transportChanged?'PLANNING':reinspectionStatus(job);
+ const saved=await repository.update(job.id,{status,result_json:next,plan_json:plan,error:null},{expected:job});
+ if(saved?.status!==status||saved.result_json?.teacher_bridge!==null||
     !same(saved.result_json?.teacher_bridge_history?.at(-1),archived))
    return wait('MAX2_LOCAL_TEACHER_STALE_WRITE_UNVERIFIED');
  return {...wait('MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED'),kind:'LOCAL_TEACHER_STALE_ARCHIVED',advanced:true};
@@ -981,6 +993,11 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
   const head=await readHead();
   if(!head)return wait('MAX2_LOCAL_TEACHER_CANDIDATE_UNVERIFIED');
   if(head!==identity.candidateSha)return archiveStale(initial.j,head);
+  // A reserved Teacher command must be reconciled first. Do not spend a
+  // review on an untouched plan the paired device could no longer accept.
+  if(!initial.archive.some(r=>r?.receipt?.requestId===identity.requestId)&&
+     await needsBoundedPlanReview(env,initial.j))
+    return await requeueInvalidInspection({env,job:initial.j,repository,runtimeLeaseOwner,signal,transportChanged:true});
   const initialReadiness=await readyState(initial.j);
   if(!initialReadiness.ok)return wait(initialReadiness.code||'MAX2_LOCAL_TEACHER_COMPUTE_WAIT');
   const store=createPeriodicCompanionReceiptStore(db,'ai');

@@ -1771,6 +1771,7 @@ async function loadAutonomy(){
     if(typeof melUpdateRepairStatus==='function')melUpdateRepairStatus(d?.supervision?.followup);
     const waiting=renderAutonomy(d);
     const wd=d?.progress_watchdog||{};
+    if(typeof syncCycleFeedback==='function')syncCycleFeedback(wd);
     const blockers=Array.isArray(d?.readiness?.blockers)?d.readiness.blockers:[];
     qs('#autonomyNote').textContent=d?.control?.paused===true?'Autonomie en pause.':waiting||(
       wd?.status==='BLOCKED'?'MAX2 bloqué. Voir le diagnostic dans Activité.':wd?.tripped===true
@@ -1817,10 +1818,34 @@ function autonomyCycleFeedback(label,tick){
   const reason=tick?.progress?.block_reason||tick?.max2?.code||'';
   const status=tick?.status||tick?.job?.status||'';
   const detail=reason||status;
+  if(reason==='MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED'&&tick?.max2?.kind==='LOCAL_TEACHER_STALE_ARCHIVED')
+    return label+' · Ancienne inspection archivée. Nouvelle revue Teacher à vérifier.';
   const waiting=tick?.paused===true||tick?.max2?.kind==='WAIT'||Boolean(tick?.progress?.block_reason)||/DISABLED|BLOCKED|REQUIRED|FAILED|EXHAUSTED/.test(String(status));
   if(tick?.advanced===true||tick?.progress?.advanced===true)return label+' : progression signalée'+(waiting?' ; attente signalée':'')+(detail?' ('+detail+')':'');
   if(waiting)return label+' : bloqué / en attente'+(detail?' ('+detail+')':'');
   return label+' : aucune progression confirmée'+(detail?' ('+detail+')':'');
+}
+// Keep the acknowledgement of a manual cycle only until a newer cycle
+// is observed. A different action always owns its own feedback.
+const cycleFeedbackNodes=new WeakMap();
+function rememberCycleFeedback(node,snapshot){
+  if(node)cycleFeedbackNodes.set(node,{at:Date.parse(snapshot?.progress_watchdog?.last_tick_at)||0,text:node.textContent});
+}
+function syncCycleFeedback(wd){
+  const at=Date.parse(wd?.last_tick_at);
+  if(!Number.isFinite(at))return;
+  for(const id of ['#melFullFeedback','#mobileAutonomyFeedback']){
+    const node=qs(id),prior=cycleFeedbackNodes.get(node);
+    if(!prior||at<=prior.at)continue;
+    if(node.textContent!==prior.text){cycleFeedbackNodes.delete(node);continue}
+    const status=wd.status;
+    const label=status==='PAUSED'?'en pause':status==='DISABLED'?'désactivé':
+      status==='ADVANCING'?'progression mesurée':status==='BLOCKED'?'bloqué':
+      status==='WAITING_EXTERNAL'?'en attente':'étape à vérifier';
+    const reason=['BLOCKED','WAITING_EXTERNAL'].includes(status)&&/^[A-Z][A-Z0-9_]{2,94}$/.test(wd.last_block_reason||'')?' · '+wd.last_block_reason:'';
+    node.textContent='Dernier cycle MAX2 · '+label+reason;
+    cycleFeedbackNodes.set(node,{at,text:node.textContent});
+  }
 }
 // A layout change can expose another button for the same operation.
 const pendingAutonomyActions=new Set();
@@ -1837,7 +1862,9 @@ async function autonomyAction(button,url,body,label,feedback=qs('#mobileAutonomy
       const on=observed?.control?.max_autonomy;
       const text=typeof on!=='boolean'?'État inconnu, relecture nécessaire':on?'MAX2 autorisé : attente des preuves locales et Teacher.':'MAX2 arrêté';
       if(feedback)feedback.textContent=text;
-    }else if(String(url).includes('/api/gen2/autonomy/tick')){if(feedback)feedback.textContent=autonomyCycleFeedback(label,d?.tick)}else{const st=d?.tick?.status||d?.tick?.job?.status||d?.control?.status||'';if(feedback)feedback.textContent=label+' : OK'+(st?' ('+st+')':'')}if(qs('#desktopActivityPanel')&&!qs('#desktopActivityPanel').hidden)showActivity(qs('#desktopActivityBody'));return d;
+    }else if(String(url).includes('/api/gen2/autonomy/tick')){if(feedback)feedback.textContent=autonomyCycleFeedback(label,d?.tick);
+      if(typeof rememberCycleFeedback==='function')rememberCycleFeedback(feedback,observed);
+    }else{const st=d?.tick?.status||d?.tick?.job?.status||d?.control?.status||'';if(feedback)feedback.textContent=label+' : OK'+(st?' ('+st+')':'')}if(qs('#desktopActivityPanel')&&!qs('#desktopActivityPanel').hidden)showActivity(qs('#desktopActivityBody'));return d;
   }catch(e){
     // MAX has its own recovery below. Re-read other interrupted actions once.
     if(button.id!=='melFullMax')await reloadAutonomyAfterAction();
@@ -2029,6 +2056,7 @@ async function showActivity(panel){
       const d=await fetchJsonWithTimeout('/api/gen2/autonomy/activity',{},12000);
       if(generation!==activityRequest)return;
       if(!d?.ok)throw Error('ACTIVITY_UNAVAILABLE');
+      if(typeof syncCycleFeedback==='function')syncCycleFeedback(d.watchdog);
       for(const panel of panels()){renderPcMode(d?.pc_executor);renderActivityPanel(panel,d)}
     }catch{
       if(generation!==activityRequest)return;

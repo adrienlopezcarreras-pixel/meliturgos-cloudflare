@@ -1,3 +1,4 @@
+import {max2PlanningSchemaMode} from './max2-local-plan-json.js';
 import {candidateLaunch} from './max2-candidate-qualification.js';
 // Consume only an already persisted owner delegation, under the canonical
 // scheduler lease. A separately signed scope can prepare local bytes only.
@@ -48,6 +49,12 @@ export async function consumeMax2OneClickIntent({env,job,runtimeLeaseOwner,signa
   const local=await readMax2LocalReadiness(env,{requirePinnedModel:true});
   if(!local.ok)return wait(local.code);
   if(local.device_id!==policy.implementationSpec.deviceId)return wait('MAX2_REVIEW_DEVICE_CHANGED');
+  // Check again in the grant write. Even a change during readiness must not
+  // consume the only intent for a plan the paired machine cannot transport.
+  const structured=max2PlanningSchemaMode(current,bridge.request.spec?.local_planning_prompt_version)==='implement-v1';
+  const transport=" AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND platform='windows' AND halted=0 AND json_extract(metadata,'$.max2_structured_plan_contract')='v1')";
+  if(structured&&!await db.prepare("SELECT 1 AS ok WHERE 1"+transport).bind(local.device_id).first())
+    return wait('MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE');
   const at=now();
   if(signal?.aborted||!max2OneClickIntentMatches(intent,control,readMax2OneClickPolicy(env),at)||
      !await verifyMax2AutonomyLeaseFence({db,owner:runtimeLeaseOwner,now:at}))return wait('MAX2_ONE_CLICK_FENCE_CHANGED');
@@ -60,9 +67,9 @@ export async function consumeMax2OneClickIntent({env,job,runtimeLeaseOwner,signa
   const sql='UPDATE dev_bridge_state SET last_seen=?,status=?,metadata_json=? WHERE '+AUTONOMY_CONTROL_CAS_PREDICATE+
     " AND EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=? AND last_seen>?)"+
     " AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND upper(status) NOT IN ('CLEAR','RUNNING'))"+
-    " AND EXISTS (SELECT 1 FROM dev_jobs WHERE id=? AND status='TEACHER_APPROVED' AND updated_at=? AND result_json=? AND plan_json IS ? AND optional_context IS ?)";
+    " AND EXISTS (SELECT 1 FROM dev_jobs WHERE id=? AND status='TEACHER_APPROVED' AND updated_at=? AND result_json=? AND plan_json IS ? AND optional_context IS ?)"+(structured?transport:"");
   const result=await db.prepare(sql).bind(updatedAt,next.status,JSON.stringify(next),...autonomyControlCasValues(control),
-    AUTONOMY_RUNTIME_LEASE_KEY,'LEASED:'+runtimeLeaseOwner,at,MAINTENANCE_FENCE_ID,current.id,row.updated_at,row.result_json,row.plan_json,row.optional_context??null).run();
+    AUTONOMY_RUNTIME_LEASE_KEY,'LEASED:'+runtimeLeaseOwner,at,MAINTENANCE_FENCE_ID,current.id,row.updated_at,row.result_json,row.plan_json,row.optional_context??null,...(structured?[local.device_id]:[])).run();
   if(Number(result?.meta?.changes??result?.changes??0)!==1)return wait('MAX2_ONE_CLICK_FENCE_CHANGED');
   return {ok:true,code:'MAX2_ONE_CLICK_GRANT_RECORDED'};
  }catch{return wait('MAX2_ONE_CLICK_RECONCILIATION_REQUIRED');}

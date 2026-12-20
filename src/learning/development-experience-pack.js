@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-transport-teacher-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Réconcilier le format du plan avec le PC avant de consommer le mandat et expliquer la situation dans le chat.',
+    input: 'Le PC appairé revient sans prise en charge du format structuré entre la lecture du code et la décision de Teacher.',
+    before: 'Le moteur pouvait dépenser le mandat pour un plan inexécutable et le chat pouvait citer un incident historique.',
+    after: 'Conserver les reçus, archiver la demande une seule fois par version et refaire inspecter le format compatible avant le premier envoi. Relire le diagnostic associé à la mission courante.',
+    rationale: 'La vérification du transport fait aussi partie de la transaction finale. Un résultat inconnu, une commande déjà engagée ou un arrêt propriétaire interdisent de réaffecter le mandat.',
+    tests: ['tests/gen2/max2-local-teacher-review.test.mjs','tests/core-supervision.test.mjs','tests/full-interface-max2-feedback.test.mjs'],
+    tags: ['max2','teacher','local-only','chat'],
+    validated: true,
+    quality: 1,
+    created_at: 1797775590232
+  }),
+  Object.freeze({
     id: 'codex-max2-reprise-chat-20261220',
     source: 'codex',
     domain: 'autonomy',

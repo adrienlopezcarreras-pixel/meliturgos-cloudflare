@@ -220,7 +220,8 @@ async function fixture(fn,{cpuFailureAt=0,throughCode=false,badPlan=null,plannin
   }
   const metadata={engine_heartbeat_at:at,engine_version:'1.5.46',max2_observed_cpu_guard_contract:'v2',
    remote_access_enabled:true,local_only_ollama_contract:'v1',local_only_model_digest_contract:'v1',
-   ...(planningFixture&&badPlan!=='TEXT'?{max2_structured_plan_contract:'v1'}:{}),
+   // A historical structured proof must start with a device that actually accepts it.
+   ...((planningFixture&&badPlan!=='TEXT'||proofTask&&planningVersion===7)?{max2_structured_plan_contract:'v1'}:{}),
    local_compute_enabled:true,local_compute_profile:'light',local_compute_gpu_enabled:false,
    local_compute_telemetry:{observed_at:at,cpu_percent:35,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:false,active_jobs:0}};
   await db.prepare('INSERT INTO computer_devices(id,token_hash,name,platform,capabilities,allowed_apps,halted,created_at,last_seen_at,metadata) VALUES(?,?,?,?,?,?,?,?,?,?)')
@@ -252,9 +253,10 @@ async function fixture(fn,{cpuFailureAt=0,throughCode=false,badPlan=null,plannin
       .bind(JSON.stringify(answer),Date.now(),row.id).run();
      continue;
     }
-    if(planningFixture&&badPlan!=='ASK'&&[2,3,6,7,9,10].includes(dispatches)){
+    const boundedReview=badPlan==='TRANSPORT_BEFORE_GRANT';
+    if(planningFixture&&badPlan!=='ASK'&&(boundedReview?[3,4]:[2,3,6,7,9,10]).includes(dispatches)){
      const repeated=['REVISE','ALTER','ORDER','TEMPLATE'].includes(badPlan);
-     assert.ok(dispatches<=3||badPlan==='MIGRATE'||repeated);
+     assert.ok(dispatches<=3||boundedReview||badPlan==='MIGRATE'||repeated);
      const payload=plan.steps[0].payload;
      const approved=await canonical.get(receiptJobId);
      const ranges=approved.result_json.teacher_bridge.request.spec.local_focus.ranges;
@@ -264,7 +266,7 @@ async function fixture(fn,{cpuFailureAt=0,throughCode=false,badPlan=null,plannin
       .bind(row.id,row.device_id,...fence.bindings).first();
      assert.equal(claim?.id,row.id);
      assert.equal(payload.local_only,true);
-     const textPlan=badPlan==='TEXT'||dispatches>=6;
+     const textPlan=badPlan==='TEXT'||badPlan?.startsWith('TRANSPORT_')||dispatches>=6;
      assert.equal(payload.schema_mode,textPlan?undefined:'implement-v1');
      assert.match(payload.messages[0].content,/DECISION=IMPLEMENT/);
      if(textPlan){
@@ -1280,6 +1282,7 @@ for(const [rotate,code,badPlan,throughCode] of [
  [false,'MAX2_LOCAL_TERMINAL_FAILURE'],[false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED'],
  [false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','PATH'],[false,'MAX2_LOCAL_TERMINAL_FAILURE','FIRST'],
  [false,'MAX2_LOCAL_TERMINAL_FAILURE','TEXT'],[false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','TEXT'],
+ [false,'MAX2_LOCAL_TERMINAL_FAILURE','TRANSPORT_BEFORE_REVIEW'],[false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','TRANSPORT_BEFORE_GRANT'],
  [false,'MAX2_LOCAL_TERMINAL_FAILURE','MIGRATE'],[false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','TAMPER'],
  [false,'MAX2_LOCAL_TERMINAL_FAILURE','ASK'],[false,'MAX2_LOCAL_TERMINAL_FAILURE','REVISE'],[false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','REVISE'],
  ...['EXHAUST','EXHAUST_AGAIN','EXHAUST_DISABLED','EXHAUST_PROOF','EXHAUST_LEDGER','EXHAUST_STOP','EXHAUST_ROTATED','EXHAUST_RACE','EXHAUST_PARALLEL','EXHAUST_DRIFT','EXHAUST_DRIFT_PROOF','EXHAUST_DRIFT_WAIT','EXHAUST_DRIFT_BUSY','EXHAUST_DRIFT_PREVIEW'].map(key=>[false,'MAX2_LOCAL_TERMINAL_FAILURE',key]),
@@ -1352,6 +1355,42 @@ test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its 
  assert.equal(step.max2?.kind,'TEACHER_REQUEST_QUEUED',JSON.stringify(step.max2||step.progress));
  assert.ok(inspected.includes(code==='MAX2_LOCAL_TERMINAL_FAILURE'?'src/evolution/max2-local-step.js':'src/evolution/max2-local-teacher-review.js'));
  f.expectReceiptFor(fresh.id);
+ if(badPlan?.startsWith('TRANSPORT_')){
+  const read=()=>f.canonical.get(fresh.id);
+  const control=async()=>JSON.parse((await db.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first()).metadata_json);
+  if(badPlan==='TRANSPORT_BEFORE_GRANT')assert.equal((await tick()).max2?.kind,'LOCAL_TEACHER_REVIEW_RECORDED');
+  const initial=(await read()).result_json,previous=initial.teacher_bridge.request,sent=f.dispatches(),before=await control();
+  assert.equal(previous.spec.local_incident_plan,'implement-v1');
+  assert.ok(before.max2_one_click_intent);
+  await db.prepare("UPDATE computer_devices SET metadata=json_remove(metadata,'$.max2_structured_plan_contract') WHERE id='pc-1'").run();
+  const next=await tick();
+  assert.equal(next.max2?.kind,'LOCAL_TEACHER_STALE_ARCHIVED',JSON.stringify(next.max2));
+  assert.equal(next.max2.code,'MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED');
+  const held=await read(),r=held.result_json;
+  assert.equal(held.status,'PLANNING');
+  assert.equal(r.teacher_bridge,null);
+  assert.equal(r.teacher_bridge_history.at(-1).stale_reason,'TEACHER_PLAN_TRANSPORT_CHANGED');
+  assert.deepEqual(r.teacher_bridge_history.at(-1).request,previous);
+  assert.deepEqual(r.max2_local_teacher_receipts,initial.max2_local_teacher_receipts);
+  assert.equal(f.dispatches(),sent);
+  assert.deepEqual((await control()).max2_one_click_intent,before.max2_one_click_intent);
+  assert.ok(!(await control()).max2_cutover);
+  const queued=await tick();
+  assert.equal(queued.max2?.kind,'TEACHER_REQUEST_QUEUED',JSON.stringify(queued.max2||queued.progress));
+  const updated=(await read()).result_json.teacher_bridge.request;
+  assert.notEqual(updated.request_id,previous.request_id);
+  assert.equal(updated.spec.local_incident_plan,'bounded-text-v1');
+  assert.equal((await tick()).max2?.kind,'LOCAL_TEACHER_REVIEW_RECORDED');
+  assert.equal(f.dispatches(),sent+1);
+  assert.equal((await tick()).max2?.kind,'MAX2_DAG_PREPARED');
+  assert.equal((await control()).max2_cutover.teacherRequestId,updated.request_id);
+  assert.equal((await tick()).max2.kind,'MAX2_DAG_STEP_PERSISTED');
+  assert.equal((await tick()).max2.code,'MAX2_PREPARED_BRIDGE_PACKAGE_REQUIRED');
+  assert.equal((await tick()).max2.kind,'MAX2_IMPLEMENTATION_PREPARED');
+  assert.equal((await read()).result_json.max2_implementation_intent.executionPolicy,'LOCAL_ONLY');
+  assert.equal(f.dispatches(),sent+3);
+  return;
+ }
  if(badPlan?.startsWith('EXHAUST')){
   const read=()=>f.canonical.get(fresh.id);
   for(let i=0;i<2;i++){
@@ -1795,6 +1834,9 @@ test('deny ambiguous pre-dispatch recovery, active grant, non-empty evidence or 
 import {consumeMax2OneClickIntent as consumeLocalScope} from '../../src/evolution/max2-one-click-consumer.js';
 import {readMax2OwnerCutover as readLocalScope, verifyMax2BridgeAuthorization as readBridgeScope} from '../../src/evolution/max2-owner-cutover.js';
 import {authorizedPackage,candidateLaunch} from '../../src/evolution/max2-candidate-qualification.js';
+
+import {registerProofTransportCases} from '../helpers/max2-local-teacher-transport.mjs';
+registerProofTransportCases({fixture,proofSetup,candidate});
 
 test('independent owner scope binds one local package after verified Teacher only, without a bridge or release grant',()=>fixture(async f=>{
  const {env,db,control,policy}=f;
