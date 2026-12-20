@@ -12,7 +12,7 @@ function reader(status, snapshot={sha}, pin=sha){
    if(url.includes('/contents/')){
     assert.equal(new URL(url).searchParams.get('ref'),sha);
     if(status==='TIMEOUT')throw Error('timeout');
-    return status===200?Response.json({type:'file',content:'',sha:'f'.repeat(40)}):new Response(null,{status});
+    return status===200?Response.json({type:'file',size:0,content:'',sha:'f'.repeat(40)}):new Response(null,{status});
    }
    assert.equal(url.split('/').at(-1),sha);
    return typeof snapshot==='number'?new Response(null,{status:snapshot}):Response.json(snapshot);

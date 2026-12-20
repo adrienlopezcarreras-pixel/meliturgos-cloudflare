@@ -259,6 +259,42 @@ async function localReceiptDiagnosis(select,row){
   finished_at:terminal?c.finished_at:null,replay_safe:false};
 }
 
+// Independent observations only. Never return arbitrary exceptions, inputs,
+// DAG identifiers or execution results, even from a malformed stress report.
+const observedTools=['work.list','work.status','work.artifacts','evolution.gap.detect','autonomy.status','code.read','code.search','github.repository.read'];
+const safeCodes=[
+ 'WORK_DAG_NOT_FOUND','WORK_DAG_INTEGRITY_REQUIRED','WORK_DAG_INTEGRITY_MISMATCH',
+ 'WORK_DAG_STORE_ID_MISMATCH','WORK_DAG_STORE_CORRUPT','WORK_DAG_STATUS_INVALID',
+ 'WORK_DAG_ID_REQUIRED','WORK_DAG_INVALID','WORK_DAG_NODE_ID_INVALID','WORK_DAG_NODE_KIND_INVALID',
+ 'WORK_DAG_NODES_REQUIRED','WORK_DAG_CYCLE','WORK_DAG_DEPENDENCY_INVALID',
+ 'CAPABILITY_RETURNED_NOT_OK','CAPABILITY_AUDIT_EXECUTION_TIMEOUT','CAPABILITY_AUDIT_SAMPLE_TIMEOUT',
+ 'CAPABILITY_TIMEOUT','CAPABILITY_FAILED','CAPABILITY_INPUT_INVALID','CAPABILITY_OUTPUT_INVALID',
+ 'CAPABILITY_REPLAY_REFUSED','INVALID_INPUT','INVALID_OUTPUT','INPUT_SCHEMA_INVALID','OUTPUT_SCHEMA_INVALID',
+];
+export const WORK_STRESS_SQL=`SELECT r.completed_at,json_extract(c.value,'$.id') AS tool,
+ CASE WHEN json_type(c.value,'$.execution.ok')='true' AND json_type(c.value,'$.tested_now')='true' THEN 'SUCCEEDED'
+ WHEN json_type(c.value,'$.execution.ok') IS NOT 'false' THEN 'UNVERIFIED'
+ WHEN json_extract(c.value,'$.execution.code') IN ('${safeCodes.join("','")}') THEN json_extract(c.value,'$.execution.code')
+ WHEN json_extract(c.value,'$.execution.code') LIKE 'D1_ERROR:%' THEN 'D1_ERROR'
+ ELSE 'OTHER_FAILURE' END AS outcome
+ FROM (SELECT completed_at,report_json FROM capability_stress_runs
+ WHERE status IN ('COMPLETE','COMPLETE_WITH_FAILURES') AND completed_at>0 ORDER BY completed_at DESC,id DESC LIMIT 1) r
+ JOIN json_each(r.report_json,'$.capabilities') c ON json_extract(c.value,'$.id') IN ('${observedTools.join("','")}')
+ LIMIT ${observedTools.length+1}`;
+export async function readStressObservation(select){
+ let rows;
+ try{rows=await select(WORK_STRESS_SQL);}catch(error){
+  if(error?.message==='CUTOVER_READ_ONLY_UNPROVEN')throw error;
+  return {state:'UNVERIFIED'};
+ }
+ const outcomes=new Set([...safeCodes,'SUCCEEDED','UNVERIFIED','OTHER_FAILURE','D1_ERROR']);
+ if(!Array.isArray(rows)||!rows.length||rows.length>observedTools.length||
+    new Set(rows.map(r=>r?.tool)).size!==rows.length||
+    rows.some(r=>!observedTools.includes(r?.tool)||!outcomes.has(r.outcome)||!uint(r.completed_at)||!r.completed_at||r.completed_at!==rows[0].completed_at))
+  return {state:'UNVERIFIED'};
+ return {state:'OBSERVED',completed_at:rows[0].completed_at,tools:Object.fromEntries(rows.map(r=>[r.tool,r.outcome]))};
+}
+
 export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fetchImpl=fetch,executionPolicy='METERED_CLOUD'}={}){
  if(!['METERED_CLOUD','LOCAL_ONLY'].includes(executionPolicy))return wait('CUTOVER_DIAGNOSTIC_POLICY_INVALID');
  const localOnly=executionPolicy==='LOCAL_ONLY';
@@ -318,6 +354,7 @@ export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fet
   const secondMission=await missionSnapshot();
   const secondRuntime=await runtimeSnapshot(effectiveCap);
   const secondSlots=await receiptSlotSnapshot(select,before.deployed_sha);
+  const last_completed_stress=await readStressObservation(select);
   const controlAfter=await readAutonomyD1Evidence({...access,databaseId});
   if(!controlAfter.ok)return wait('CUTOVER_OWNER_CONTROL_UNPROVEN');
   if(JSON.stringify(ownerSnapshot(control))!==JSON.stringify(ownerSnapshot(controlAfter)))return wait('CUTOVER_OWNER_CONTROL_CHANGED');
@@ -339,7 +376,7 @@ export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fet
   if(secondRuntime.checkpoint.state==='INVALID')blockers.push('AUTONOMY_CHECKPOINT_INVALID');
   if(!uint(control.owner_control_version)||control.owner_control_version===0||control.launch_approved_sha!==after.deployed_sha)blockers.push('OWNER_EXACT_SHA_APPROVAL_UNPROVEN');
   const receipt_slot_observation=JSON.stringify(firstSlots)===JSON.stringify(secondSlots)?secondSlots:{state:'CHANGED_DURING_OBSERVATION',slots:[]};
-  const report={ok:true,schema,receipt_slot_observation,diagnostic_policy:executionPolicy,proof_source:'live-cloudflare-and-d1-readonly',deployed_sha:after.deployed_sha,cloudflare_version_id:after.cloudflare_version_id,cutover:second,owner_control:ownerSnapshot(controlAfter),active_mission:secondMission,runtime_state:secondRuntime,rows_written:0,activation_authorized:false,blockers,observed_at:after.observed_at};
+  const report={ok:true,schema,receipt_slot_observation,last_completed_stress,diagnostic_policy:executionPolicy,proof_source:'live-cloudflare-and-d1-readonly',deployed_sha:after.deployed_sha,cloudflare_version_id:after.cloudflare_version_id,cutover:second,owner_control:ownerSnapshot(controlAfter),active_mission:secondMission,runtime_state:secondRuntime,rows_written:0,activation_authorized:false,blockers,observed_at:after.observed_at};
   // Preserve the v1 cloud view for existing consumers. Never infer the actual
   // selected PC policy or local hardware readiness from Cloudflare telemetry.
   report.admission_preflight=evaluateMax2RuntimeAdmissionPreflight(report);

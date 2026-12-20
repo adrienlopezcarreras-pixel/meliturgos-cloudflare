@@ -19,6 +19,7 @@ function transport({phase='SHARED_READY',writes=0,changed=false,absent=false,own
   else if(sql.includes('sqlite_master')&&!sql.includes("name='mel_ai_neuron_budget'"))rows=absent?[]:partialSchema?[{name:'mel_neuron_meter_cutover'}]:[{name:'mel_neuron_legacy_inflight'},{name:'mel_neuron_meter_cutover'}];
   else if(sql.includes('AS receipt_count'))rows=[{receipt_count:receiptCount}];
   else if(sql.includes('WITH control')){ownerReads++;rows=[{pause_class:paused?'OWNER_CONTROL':'RUNNING',paused:paused?1:0,max_autonomy:paused?0:1,max_remembered:1,owner_control_version:ownerChanged&&ownerReads>1?2:1,control_version:1,launch_approved_sha:approvedSha}];}
+  else if(sql.includes('FROM capability_stress_runs'))rows=[{completed_at:123,tool:'work.status',outcome:'WORK_DAG_NOT_FOUND'}];
   else if(sql.includes('FROM dev_jobs WHERE id=(')){missionReads++;rows=activeMissionRows.length&&missionReads>1&&missionChanged?[{...activeMissionRows[0],updated_at:activeMissionRows[0].updated_at+1}]:activeMissionRows.length&&missionReads>1&&missionPayloadChanged?[{...activeMissionRows[0],result_json:'{\"payload_changed\":true}'}]:activeMissionRows;}
   else if(sql.includes("bridge_id='runtime-lease:autonomy-heartbeat'")){leaseReads++;rows=leaseState==='ABSENT'?[]:[{status:leaseState==='RELEASED'?'RELEASED':'LEASED:fixture',last_seen:runtimeChanged&&leaseReads>1?leaseExpiry+1:leaseExpiry,observed_now:100000}];}
   else if(sql.includes("bridge_id='mel-global-maintenance-fence'")){maintenanceReads++;const state=runtimeChanged&&maintenanceReads>1?'IN_PROGRESS':maintenanceState;rows=maintenanceRawStatus!==null?[{status:maintenanceRawStatus,metadata_json:JSON.stringify({lease_id:'fixture',expires_at:maintenanceExpiry}),observed_now:100000}]:state==='CLEAR'? [{status:'RUNNING',metadata_json:'{}',observed_now:100000}]:state==='UNVERIFIED'?[{status:'PAUSED',metadata_json:'{}',observed_now:100000}]:[{status:'PAUSED',metadata_json:JSON.stringify({lease_id:'fixture',expires_at:maintenanceExpiry}),observed_now:100000}];}
@@ -32,6 +33,7 @@ function transport({phase='SHARED_READY',writes=0,changed=false,absent=false,own
 test('read-only cutover report never grants activation even at shared-ready',async()=>{
  const p=await readMax2CutoverEvidence({...base,fetchImpl:transport()});
  assert.equal(p.ok,true);assert.equal(p.cutover.phase,'SHARED_READY');assert.equal(p.activation_authorized,false);assert.equal(p.rows_written,0);
+ assert.deepEqual(p.last_completed_stress,{state:'OBSERVED',completed_at:123,tools:{'work.status':'WORK_DAG_NOT_FOUND'}});
  assert.ok(p.blockers.includes('INDEPENDENT_OLD_WORKER_DRAIN_PROOF_REQUIRED'));
 });
 test('read-only cutover report identifies absent schema without creating it',async()=>{
@@ -493,5 +495,35 @@ test('claim evidence SQL requires a completed post-deadline cycle on the same de
   assert.equal(check(),0);
   add.run('later','pc',11,12,13);
   assert.equal(check(),1);
+ }finally{db.close();}
+});
+
+test('latest completed audit exposes fixed tool outcomes only and cannot authorize a launch',async()=>{
+ const {DatabaseSync}=await import('node:sqlite');
+ const {WORK_STRESS_SQL,readStressObservation}=await import('../scripts/read-max2-cutover-evidence.mjs');
+ assert.match(WORK_STRESS_SQL,/^SELECT /);
+ assert.doesNotMatch(WORK_STRESS_SQL,/\b(?:INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|ATTACH|REPLACE|PRAGMA)\b|;/i);
+ const db=new DatabaseSync(':memory:');
+ try{
+  db.exec('CREATE TABLE capability_stress_runs(id TEXT,status TEXT,completed_at INTEGER,report_json TEXT)');
+  const put=(n,status,capabilities)=>db.prepare('INSERT INTO capability_stress_runs VALUES (?,?,?,?)').run('private-'+n,status,n,JSON.stringify({capabilities}));
+  const read=sql=>db.prepare(sql).all();
+  const ok={id:'work.list',tested_now:true,execution:{ok:true}};
+  assert.deepEqual(await readStressObservation(read),{state:'UNVERIFIED'});
+  put(1,'COMPLETE',[ok]);
+  put(2,'COMPLETE_WITH_FAILURES',[ok,{id:'work.status',execution:{ok:false,code:'WORK_DAG_INTEGRITY_MISMATCH'}},
+    {id:'work.artifacts',execution:{ok:false,code:'PRIVATE'}},{id:'code.read',execution:{ok:true}},
+    {id:'code.search',execution:{ok:false,code:'D1_ERROR: PRIVATE'}},{id:'PRIVATE'}]);
+  put(3,'RUNNING',[ok]);
+  assert.doesNotMatch(JSON.stringify(read(WORK_STRESS_SQL)),/private/i);
+  assert.deepEqual(await readStressObservation(read),{state:'OBSERVED',completed_at:2,tools:{
+   'work.list':'SUCCEEDED','work.status':'WORK_DAG_INTEGRITY_MISMATCH','work.artifacts':'OTHER_FAILURE',
+   'code.read':'UNVERIFIED','code.search':'D1_ERROR'}});
+  put(4,'COMPLETE',[ok,ok]);
+  assert.deepEqual(await readStressObservation(read),{state:'UNVERIFIED'});
+  db.exec("UPDATE capability_stress_runs SET report_json='bad'");
+  assert.deepEqual(await readStressObservation(read),{state:'UNVERIFIED'});
+  assert.deepEqual(await readStressObservation(()=>[{tool:'work.status',outcome:'PRIVATE',completed_at:1}]),{state:'UNVERIFIED'});
+  await assert.rejects(readStressObservation(()=>{throw Error('CUTOVER_READ_ONLY_UNPROVEN');}),/CUTOVER_READ_ONLY_UNPROVEN/);
  }finally{db.close();}
 });

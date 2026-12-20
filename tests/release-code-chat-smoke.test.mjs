@@ -28,11 +28,11 @@ function githubFetch(url) {
   }
   if (value.includes('/contents/src/index.js?ref=')) {
     const content = Buffer.from('// Canonical core Worker handler.\nexport default {};\n').toString('base64');
-    return Promise.resolve(jsonResponse({ type: 'file', size: 52, sha: 'index-sha', content }));
+    return Promise.resolve(jsonResponse({ type: 'file', size: Buffer.from(content,'base64').length, sha: 'index-sha', content }));
   }
   if (value.includes('/contents/src/evolution/release-launch-bootstrap.js?ref=')) {
     const content = Buffer.from("const PATH = '/api/internal/release-launch-bootstrap';\n").toString('base64');
-    return Promise.resolve(jsonResponse({ type: 'file', size: 64, sha: 'bootstrap-sha', content }));
+    return Promise.resolve(jsonResponse({ type: 'file', size: Buffer.from(content,'base64').length, sha: 'bootstrap-sha', content }));
   }
   return Promise.resolve(jsonResponse({ message: 'not found' }, 404));
 }

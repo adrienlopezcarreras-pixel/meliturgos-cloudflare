@@ -57,9 +57,16 @@ function safePath(value = '') {
   if (path.startsWith('/') || path.includes('..') || path.includes('\\') || DENIED_PATH.test(path)) throw Object.assign(new Error('CODE_PATH_DENIED'), { code: 'CODE_PATH_DENIED' });
   return path;
 }
-function decodeBase64(value) {
-  const raw = atob(String(value || '').replace(/\s+/g, ''));
-  return new TextDecoder().decode(Uint8Array.from(raw, c => c.charCodeAt(0)));
+function decodeFile(body,path) {
+  const invalid=()=>Object.assign(new Error('CODE_CONTENT_UNVERIFIED'),{code:'CODE_CONTENT_UNVERIFIED'});
+  if(typeof body.content!=='string'||(body.encoding!==undefined&&body.encoding!=='base64')||
+     (body.path!==undefined&&body.path!==path))throw invalid();
+  try{
+    const raw=atob(body.content.replace(/\s+/g,''));
+    // GitHub declares blob size in bytes, before UTF-8 decoding or BOM removal.
+    if((body.size!==undefined&&body.size!==raw.length)||(!raw.length&&body.size!==0))throw invalid();
+    return new TextDecoder('utf-8',{fatal:true}).decode(Uint8Array.from(raw,c=>c.charCodeAt(0)));
+  }catch{throw invalid();}
 }
 function headers(token) {
   const h = { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'user-agent': 'meliturgos-code-reader' };
@@ -136,7 +143,7 @@ export function createGitHubCodeReader({ repository, branch = DEFAULT_BRANCH, to
   }
   async function readRaw(path, range) {
     const response = await fetchImpl(rawUrl(repo, contentRef, path), { headers: { 'user-agent': 'meliturgos-code-reader' } });
-    if (!response.ok) throw githubError(response, 'CODE_READ_FAILED');
+    if (!response.ok || response.status===206) throw githubError(response, 'CODE_READ_FAILED');
     const content = await boundedText(response, range ? MAX_RANGE_SOURCE_BYTES : MAX_FILE_BYTES);
     return selectedRead(path, content, response.headers?.get?.('etag') || '', range);
   }
@@ -154,10 +161,11 @@ export function createGitHubCodeReader({ repository, branch = DEFAULT_BRANCH, to
       if (response.status === 404) throw githubError(response, 'CODE_READ_FAILED');
       return readRaw(path, range);
     }
+    if(response.status===206)throw githubError(response,'CODE_READ_FAILED');
     const body = JSON.parse(await boundedText(response, limit * 2 + 4096));
     if (body.type && body.type !== 'file') throw Object.assign(new Error('CODE_NOT_A_FILE'), { code: 'CODE_NOT_A_FILE' });
     if (Number(body.size || 0) > limit) throw Object.assign(new Error('CODE_FILE_TOO_LARGE'), { code: 'CODE_FILE_TOO_LARGE' });
-    const content = ensureTextSize(decodeBase64(body.content || ''), limit);
+    const content = ensureTextSize(decodeFile(body,path), limit);
     return selectedRead(path, content, String(body.sha || ''), range);
   }
 
@@ -183,6 +191,11 @@ export function createGitHubCodeReader({ repository, branch = DEFAULT_BRANCH, to
     const inScope = file => !prefix || file.path === prefix || file.path.startsWith(`${prefix}/`);
     const files = snapshot.files.filter(inScope);
     const skippedLarge = snapshot.largeFiles.filter(inScope).length;
+    // A truncated or unavailable tree can omit the exact file requested by
+    // the owner. Try only that safe path, with the original immutable pin,
+    // size limit and permissions. Do not promote the tree to complete.
+    if (!snapshot.complete && !files.length && !skippedLarge && TEXT_EXT.test(prefix))
+      files.push({path:prefix,size:0});
     const words = [...new Set(symbolWords(queryText))].filter(word => !/^(?:create|register|default|handle|build|infer|function|const|export)$/.test(word)).slice(0,8);
     const symbolQuery = looksLikeSymbol(queryText);
     const selected = files.map((file,index) => ({...file,index,score:sourceRelevance(file.path,needle,words,{symbolQuery})}))

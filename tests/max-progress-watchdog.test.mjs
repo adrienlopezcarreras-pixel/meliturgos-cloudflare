@@ -252,3 +252,62 @@ test('isolation is visible across ticks without inventing a job, progress or suc
  assert.equal(read(next,2001,{...liveControl,updated_at:1500}),undefined);
  assert.equal(read(next,901000),undefined);
 });
+
+test('heartbeat, queue creation and mirrors cannot claim progress even with contradictory flags',async()=>{
+ const db=new MemoryD1();
+ for(let i=1;i<=120;i++){
+  const events=[['HEARTBEAT'],['TEACHER_REQUEST_MIRRORED'],['JOB_CREATED'],[]][i%4];
+  const row=await recordAutonomyProgressWatchdog(db,{advanced:true,progress:{advanced:true,events,work_remaining:true}},{maxAutonomy:true,now:1000+i});
+  assert.equal(row.last_advanced_at,null);
+  assert.equal(row.last_delivered_at,null);
+  assert.equal(row.counters.advanced_ticks,0);
+  assert.equal(row.tripped,i>=3);
+ }
+});
+test('a skipped lease or contradictory tick cannot report inherited completion events',async()=>{
+ for(const bad of [{status:'SKIPPED_LEASE_BUSY',advanced:true},{advanced:false}]){
+  const row=await recordAutonomyProgressWatchdog(new MemoryD1(),{...bad,progress:{advanced:bad.advanced,events:['JOB_CREATED','JOB_COMPLETED'],work_remaining:true}},{maxAutonomy:true,now:2000});
+  assert.notEqual(row.status,'ADVANCING');
+  assert.equal(row.last_delivered_at,null);
+  assert.equal(row.counters.jobs_completed,0);
+ }
+});
+test('a stale observation cannot overwrite a newer STOP or count an identical delivery twice',async t=>{
+ const {sqliteD1}=await import('./helpers/sqlite-d1.mjs');
+ const db=sqliteD1();t.after(()=>db.close());
+ await db.prepare('CREATE TABLE dev_bridge_state(bridge_id TEXT PRIMARY KEY,last_seen INTEGER,status TEXT,metadata_json TEXT)').run();
+ const completed={advanced:true,progress:{advanced:true,events:['JOB_COMPLETED'],job_id:'j',work_remaining:true}};
+ const post=now=>recordAutonomyProgressWatchdog(db,completed,{maxAutonomy:true,now});
+ await Promise.all(Array.from({length:16},()=>post(1000)));
+ assert.equal((await post(1000)).counters.jobs_completed,1);
+ await resetAutonomyProgressWatchdog(db,{status:'PAUSED',now:5000});
+ assert.equal((await post(4999)).status,'PAUSED');
+ assert.equal((await readAutonomyProgressWatchdog(db)).status,'PAUSED');
+});
+test('two distinct missions in the same millisecond remain observable',async t=>{
+ const {sqliteD1}=await import('./helpers/sqlite-d1.mjs');
+ const db=sqliteD1();t.after(()=>db.close());
+ await db.prepare('CREATE TABLE dev_bridge_state(bridge_id TEXT PRIMARY KEY,last_seen INTEGER,status TEXT,metadata_json TEXT)').run();
+ for(const id of ['one','two']){
+  const row=await recordAutonomyProgressWatchdog(db,{advanced:true,progress:{events:['JOB_COMPLETED'],job_id:id}},{maxAutonomy:true,now:1000});
+  assert.equal(row.last_job_id,id);
+ }
+ assert.equal((await readAutonomyProgressWatchdog(db)).counters.jobs_completed,2);
+});
+test('CORE reports a parked mission when it has rejoined the queue but holds no slot',async()=>{
+ const code='MAX2_PARKED_TEACHER_REINSPECTION_QUEUED';
+ const row={id:'private-id',requested_by:'mel-autonomy',status:'QUEUED',updated_at:900,
+  optional_context:{roadmap_id:'MEL-FOUNDER-03'},result_json:{
+   teacher_reinspection:{schema:'mel.max2.teacher-reinspection/v1',strategy:'compact-feedback-v1'},
+   autonomy_queue_pass:{passive:true,round:2}}};
+ const watchdog=await recordAutonomyProgressWatchdog(null,{status:code,max2:{kind:'WAIT',code},progress:{
+  job_id:row.id,job_status:row.status,events:[],work_remaining:true,waiting_external:true,block_reason:code}},{maxAutonomy:true,now:1000});
+ const read=overrides=>coreMessages({watchdog,jobs:[row],access:{scope:'PLAN',message:'local'},active:null,control:liveControl,now:1001,...overrides});
+ const messages=read({});
+ assert.equal(messages.length,1);
+ assert.match(messages[0].text,/remis la mission en file/);
+ assert.doesNotMatch(JSON.stringify(messages),/private-id|MAX2 activé/);
+ for(const opts of [{now:901002},{control:{...liveControl,paused:true}},{jobs:[{...row,updated_at:1002}]},{jobs:[]},{jobs:[{...row,status:'CANCELLED'}]},
+  {jobs:[{...row,result_json:{}}]},{active:{...row,id:'other',status:'PLANNING'}}])
+  assert.equal(read(opts).some(m=>m.text.includes('remis la mission en file')),false);
+});

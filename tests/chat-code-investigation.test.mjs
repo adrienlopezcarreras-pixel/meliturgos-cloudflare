@@ -88,14 +88,14 @@ test('the real chat documents a source-tool call without contacting GitHub',asyn
 });
 
 test('completed code search survives model failure without inventing analysis or sending tools to the PC',async()=>{
- const pin='d'.repeat(40);let sourceCalls=0;
+ const pin='d'.repeat(40),source=Buffer.from('export function renderFoo() {}');let sourceCalls=0;
  const {sqliteD1}=await import('./helpers/sqlite-d1.mjs');const DB=sqliteD1();
  try {
  const environment={DB,MELITURGOS_USER:'fixture',MELITURGOS_PASSWORD:'fixture-password',MEL_DEPLOYED_GIT_SHA:pin,MEL_DEPLOYED_GIT_BRANCH:'release/fixture',AI:{async run(){throw Object.assign(Error('PRIVATE_PROVIDER_BODY'),{code:'WORKERS_AI_DAILY_NEURON_BUDGET_EXHAUSTED'});}},async MEL_GITHUB_FETCH(url){
   sourceCalls++;const u=new URL(url);
   if(u.pathname.includes('/git/ref/heads/'))return Response.json({object:{sha:pin}});
-  if(u.pathname.includes('/git/trees/'))return Response.json({tree:[{path:'src/helper.js',type:'blob',size:42}]});
-  if(u.pathname.includes('/contents/'))return Response.json({type:'file',sha:pin,size:42,content:Buffer.from('export function renderFoo() {}').toString('base64')});
+  if(u.pathname.includes('/git/trees/'))return Response.json({tree:[{path:'src/helper.js',type:'blob',size:source.length}]});
+  if(u.pathname.includes('/contents/'))return Response.json({type:'file',sha:pin,size:source.length,content:source.toString('base64')});
   return new Response('',{status:404});
  }};
  const response=await worker.fetch(request('Cherche dans ton code "renderFoo" puis explique les changements'),environment);const data=await response.json();

@@ -4101,4 +4101,19 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     quality: 1,
     created_at: 1797756010544
   }),
+  Object.freeze({
+    id: 'codex-max2-inspection-source-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Distinguer une source absente, un contenu illisible et un résultat de recherche négatif.',
+    input: 'La recherche ne renvoie aucun extrait et la lecture du dépôt est dégradée.',
+    before: 'Conclure que la fonction manque et préparer une réécriture sans avoir vérifié le fichier.',
+    after: 'Vérifier le dépôt et la version. Si l’arbre est incomplet, tenter la lecture ciblée du chemin autorisé. Contrôler les octets reçus, la portée et les échecs de lecture. En cas d’incertitude, conserver le diagnostic et ne pas affirmer l’absence du code.',
+    rationale: 'Un fichier peut être omis de l’arborescence ou renvoyé sans son contenu.',
+    tests: ['tests/code-access-recovery.test.mjs','tests/gen2/platform-read-capabilities.test.mjs'],
+    tags: ['max2','code','github','inspection'],
+    validated: true,
+    quality: 1,
+    created_at: 1797757605693
+  }),
 ]);

@@ -24,7 +24,7 @@ test('production code capabilities prefer deployed build defines over stale conf
     if (value.includes('/contents/src/index.js?ref=')) {
       return new Response(JSON.stringify({
         type:'file',
-        size:30,
+        size:Buffer.byteLength('// deployed source'),
         sha:'file-sha',
         content:Buffer.from('// deployed source').toString('base64'),
       }), {
