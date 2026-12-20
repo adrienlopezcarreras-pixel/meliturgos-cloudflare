@@ -283,6 +283,9 @@ export async function readCurrentProgress(select,mission,now){
 const LOCAL_COMMAND_SQL="SELECT status,session_id,plan_json,error_code,created_at,claimed_at,finished_at FROM computer_commands WHERE id=? AND device_id=? LIMIT 1";
 const localId=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,180}$/.test(v);
 const localFailureCodes=new Set([
+ 'COMPANION_SOVEREIGNTY_TIMEOUT','COMPANION_PERIODIC_RECEIPT_EXPIRED','COMPANION_SOVEREIGNTY_CANCELLED',
+ 'MAX2_LOCAL_COMMAND_COMPUTE_UNAVAILABLE','MAX2_LOCAL_COMMAND_AUTHORITY_REQUIRED','MAX2_LOCAL_COMMAND_INVALID',
+ 'MAX2_LOCAL_COMMAND_COMPUTE_WAIT','LOCAL_AI_REQUEST_EXPIRED','LOCAL_AI_INSUFFICIENT_FREE_RAM','LOCAL_AI_ENGINE_OFFLINE',
  // The local runner reports fixed codes as well as occasional free-form
  // messages. Never copy a prefix match or derive any retry authority here.
  'SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED','SOVEREIGNTY_AI_LOCAL_CPU_SAMPLE_UNAVAILABLE',

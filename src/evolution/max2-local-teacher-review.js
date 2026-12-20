@@ -378,6 +378,21 @@ export async function inspectRetirableMax2FailedPlanning(options={}){
 }
 const interruptedPairSchema='mel.max2.interrupted-pair-archive/v1';
 const interruptedPairReason='PLANNING_SECOND_COMMAND_FAILED_WORKER_AND_OWNER_ROTATED';
+const expiredFirstReason='PLANNING_FIRST_COMMAND_EXPIRED_WORKER_AND_OWNER_ROTATED';
+// These two terminal writes are conditional on PENDING and an unclaimed,
+// unfinished command. A missing claim alone proves nothing. An archive
+// preserves that refusal and never turns it into permission to reissue.
+function expiredFirstPlan(row,receipt,dag,version){
+ if(![5,6,7].includes(version)||row?.status!=='FAILED'||row.claimed_at!==null||row.result_json!==null||
+    !['COMPANION_SOVEREIGNTY_TIMEOUT','COMPANION_PERIODIC_RECEIPT_EXPIRED'].includes(row.error_code)||
+    !Number.isSafeInteger(row.created_at)||!Number.isSafeInteger(row.finished_at)||
+    !Number.isSafeInteger(receipt?.deadlineAt)||row.created_at>=receipt.deadlineAt||
+    row.finished_at<receipt.deadlineAt||!Array.isArray(dag?.audit)||dag.audit.length!==2)return false;
+ const [start,node]=dag.audit;
+ return start?.event==='WORK_DAG_CREATED'&&node?.event==='WORK_NODE_STARTED'&&
+  node.node_id==='max2-plan-1'&&node.attempt===1&&Number.isSafeInteger(start.at)&&start.at>0&&
+  Number.isSafeInteger(node.at)&&node.at>=start.at&&node.at<=row.created_at&&dag.created_at<=row.created_at;
+}
 async function inspectPlanningArchive({env,db,job,policy,old,isolation,now=Date.now()}){
  try{
   const purpose=max2RetirementPurpose(job),completed=purpose==='retire-completed-planning';
@@ -428,16 +443,18 @@ async function inspectPlanningArchive({env,db,job,policy,old,isolation,now=Date.
    const row=await db.prepare('SELECT status,session_id,plan_json,result_json,created_at,claimed_at,finished_at,error_code FROM computer_commands WHERE id=? AND device_id=? LIMIT 1')
     .bind(r.commandId,r.deviceId).first();
    const success=completed||interrupted&&i===0;
+   const expired=!success&&!interrupted&&i===0&&j.max2_local_journal.length===1&&
+    expiredFirstPlan(row,r,d,j.teacher_bridge.request.spec.local_planning_prompt_version);
    // An owner revocation is terminal evidence only. It never authorizes
    // another call. A new review requires a new Worker AND a new grant.
-   const terminal=row?.status==='FAILED'&&(row.error_code==='SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE'||
+   const terminal=row?.status==='FAILED'&&(expired||row.error_code==='SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE'||
      interrupted&&i===1&&row.error_code==='SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED');
    if((success?row?.status!=='SUCCEEDED'||row.error_code!=null:!terminal)||
       (i>0&&row.created_at<proofs[i-1].finishedAt)||
       row.session_id!==r.sessionId||!Number.isSafeInteger(row.created_at)||row.created_at<=0||
-      !Number.isSafeInteger(row.claimed_at)||row.claimed_at<row.created_at||
-      !Number.isSafeInteger(row.finished_at)||row.finished_at<row.claimed_at||row.finished_at>now||
-      r.deadlineAt<=row.finished_at||r.deadlineAt>row.created_at+120000||
+      !Number.isSafeInteger(row.finished_at)||row.finished_at>now||r.deadlineAt>row.created_at+120000||
+      (!expired&&(!Number.isSafeInteger(row.claimed_at)||row.claimed_at<row.created_at||
+       row.finished_at<row.claimed_at||r.deadlineAt<=row.finished_at))||
       typeof row.plan_json!=='string'||await planSha256(row.plan_json)!==r.planDigest)return null;
    const plan=JSON.parse(row.plan_json),step=plan.steps?.[0],p=step?.payload;
    if(plan.schema!=='mel.sovereignty.local-command/v1'||plan.owner_authorized!==true||plan.internal_executor!==true||
@@ -472,7 +489,8 @@ async function inspectPlanningArchive({env,db,job,policy,old,isolation,now=Date.
    // Keep the durable archive limited to its existing receipt digests.
    if(isolation)(isolation.commands??=[]).push({...row,commandId:r.commandId,deviceId:r.deviceId});
    proofs.push({status:row.status,errorCode:row.error_code,createdAt:row.created_at,
-    claimedAt:row.claimed_at,finishedAt:row.finished_at,resultDigest});
+    claimedAt:row.claimed_at,finishedAt:row.finished_at,resultDigest,
+    ...(expired?{expiredBeforeClaim:true,replaySafe:false}:{})});
   }
   return {schema:interrupted?interruptedPairSchema:completed?'mel.max2.completed-planning-archive/v1':'mel.max2.failed-planning-archive/v1',
    jobId:job.id,sourceRevision:job.updated_at,workDag:d,localJournal:j.max2_local_journal,
@@ -522,7 +540,7 @@ async function verifyOnePlanningArchive({env,job,policy,old,a,auth}){
     auth.teacherRequestId===j.teacher_bridge.request.request_id)return false;
  const entries=j.teacher_bridge_history?.filter(h=>h?.request?.request_id===auth.teacherRequestId);
  const version=entries?.[0]?.request?.spec?.local_planning_prompt_version??1;
- const reason=interrupted?interruptedPairReason:unsubmitted?'PLANNING_UNSUBMITTED_WORKER_AND_OWNER_ROTATED':failed?'PLANNING_V'+version+'_PINNED_INCOMPLETE_OWNER_GRANT_ROTATED':'PLANNING_PAIR_WORKER_AND_OWNER_ROTATED';
+ const reason=a?.proof?.expiredBeforeClaim===true?expiredFirstReason:interrupted?interruptedPairReason:unsubmitted?'PLANNING_UNSUBMITTED_WORKER_AND_OWNER_ROTATED':failed?'PLANNING_V'+version+'_PINNED_INCOMPLETE_OWNER_GRANT_ROTATED':'PLANNING_PAIR_WORKER_AND_OWNER_ROTATED';
  if(entries?.length!==1||entries[0].status!=='STALE'||entries[0].stale_reason!==reason)return false;
  const past={...job,updated_at:a.sourceRevision,result_json:{...j,teacher_bridge:{...entries[0],status:'ANSWERED'},
   work_dag:a.workDag,max2_local_journal:a.localJournal,max2_local_planning_archive:[]}};
@@ -563,9 +581,11 @@ export async function retireStaleMax2LocalTeacherApproval({env,job,repository,ru
   const unsubmitted=purpose==='retire-unsubmitted-planning';
   const interrupted=purpose==='retire-failed-planning'&&result.max2_local_journal.length===2;
   if((completed||unsubmitted||interrupted)&&old.workerSha===intent.workerSha)return null;
-  const reason=interrupted?interruptedPairReason:transportChanged?transportReason:unsubmitted?'PLANNING_UNSUBMITTED_WORKER_AND_OWNER_ROTATED':completed?'PLANNING_PAIR_WORKER_AND_OWNER_ROTATED':planning?'PLANNING_V'+(r.spec.local_planning_prompt_version??1)+'_PINNED_INCOMPLETE_OWNER_GRANT_ROTATED':'TEACHER_APPROVAL_OWNER_GRANT_ROTATED';
   const isolation={};
   const planningArchive=planning?await inspectPlanningArchive({env,db,job,policy,old,isolation}):null;
+  const expired=planningArchive?.proof?.expiredBeforeClaim===true;
+  if(expired&&old.workerSha===intent.workerSha)return null;
+  const reason=expired?expiredFirstReason:interrupted?interruptedPairReason:transportChanged?transportReason:unsubmitted?'PLANNING_UNSUBMITTED_WORKER_AND_OWNER_ROTATED':completed?'PLANNING_PAIR_WORKER_AND_OWNER_ROTATED':planning?'PLANNING_V'+(r.spec.local_planning_prompt_version??1)+'_PINNED_INCOMPLETE_OWNER_GRANT_ROTATED':'TEACHER_APPROVAL_OWNER_GRANT_ROTATED';
   if(planning&&!planningArchive)return null;
   if(unsubmitted&&planningArchive?.kind==='WAIT')return planningArchive;
   if(!await verifyPriorPlanning({env,job,policy,old}))return null;
