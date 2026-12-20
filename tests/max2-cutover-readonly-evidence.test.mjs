@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {readMax2CutoverEvidence,ACTIVE_MISSION_SQL} from '../scripts/read-max2-cutover-evidence.mjs';
+import {readMax2CutoverEvidence,ACTIVE_MISSION_SQL,CLAIM_SQL} from '../scripts/read-max2-cutover-evidence.mjs';
 const sha='a'.repeat(40),version='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const base={accountId:'a'.repeat(32),apiToken:'fixture',databaseId:version};
 function transport({phase='SHARED_READY',writes=0,changed=false,absent=false,ownerChanged=false,paused=false,approvedSha=sha,uninitialized=false,receiptCount=0,partialSchema=false,stateChanged=false,openCount=0,unresolvedCount=0,activeMissionRows=[],missionChanged=false,missionPayloadChanged=false,leaseState='ACTIVE',leaseExpiry=200000,maintenanceState='CLEAR',maintenanceRawStatus=null,maintenanceExpiry=300000,budgetState='OBSERVED',budgetRow={day:'2026-12-05',neurons:100,calls:2,refused:0},workerCap=null,workerCapType='plain_text',checkpointState='ABSENT',checkpointRow={status:'STARTED',metadata_json:JSON.stringify({job_id:'job-1',step:'IMPLEMENT',status:'STARTED',started_at:90000,attempts:2}),last_seen:90001},runtimeChanged=false,receiptSlotRows=[],receiptSlotTable=true,receiptSlotsChanged=false,aiReceiptRaw=null,aiCommandRow=null}={}){
@@ -457,4 +457,41 @@ test('LOCAL_ONLY observes the exact last command without exposing plans or grant
  const duplicate={...row,result_json:JSON.stringify({max2_local_journal:[record,record]})};
  const p=await readMax2CutoverEvidence({...base,executionPolicy:'LOCAL_ONLY',fetchImpl:transport({activeMissionRows:[duplicate],aiCommandRow:command})});
  assert.equal(p.active_mission.local_receipt_diagnosis.reason,'JOURNAL_INVALID');
+});
+
+test('overdue claim separates a later completed cycle from proof of the original outcome',async()=>{
+ const action='sovereignty.ai.invoke';
+ const plan_json=JSON.stringify({schema:'mel.sovereignty.local-command/v1',internal_executor:true,owner_authorized:true,
+  steps:[{action,payload:{local_only:true,required_compute_profile:'light',model_digest:'b'.repeat(64),owner_inference_deadline_ms:110000,messages:[{content:'PRIVATE_PROMPT'}]}}]});
+ const state={schema:'mel.ai.remote-receipt/v1',status:'PREPARED',dispatch_phase:'DISPATCHING',session_id:'PRIVATE_SESSION',
+  source_sha:'c'.repeat(40),plan_sha256:Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(plan_json))).toString('hex'),
+  receipt:{command_id:'PRIVATE_COMMAND',device_id:'PRIVATE_DEVICE',action,prepared_at:100000,deadline_at:110000}};
+ const rows=[{id:'companion-ai-prevalidation:remote-receipt',state:'PREPARED',dispatch_phase:'DISPATCHING',deadline_state:'EXPIRED'}];
+ const row={status:'RUNNING',session_id:state.session_id,plan_json,claimed_at:102000,created_at:100000,finished_at:null,error_code:null,result_json:null,later_success:1};
+ for(const [patch,expected] of [[{},true],[{later_success:0},false],[{later_success:'PRIVATE_INVALID'},null],[{session_id:'wrong'},undefined]]){
+  const p=await readMax2CutoverEvidence({...base,executionPolicy:'LOCAL_ONLY',fetchImpl:transport({aiReceiptRaw:JSON.stringify(state),receiptSlotRows:rows,aiCommandRow:{...row,...patch}})});
+  const d=p.receipt_slot_observation.ai_receipt_diagnosis;
+  assert.equal(d.claim_observation?.later_success,expected);
+  if(expected!==undefined)assert.deepEqual(d.claim_observation,{kind:'INFERENCE',local_only:true,light_profile:true,pinned_model:true,deadline_matches:true,claim_in_window:true,empty_result:true,later_success:expected,previous_revision:true});
+  assert.equal(d.outcome,'UNKNOWN');assert.equal(d.replay_safe,false);
+  assert.equal(p.activation_authorized,false);assert.equal(p.rows_written,0);
+  assert.doesNotMatch(JSON.stringify(p),/PRIVATE_/);
+ }
+});
+
+test('claim evidence SQL requires a completed post-deadline cycle on the same device',async()=>{
+ const {DatabaseSync}=await import('node:sqlite');
+ const db=new DatabaseSync(':memory:');
+ try{
+  db.exec(`CREATE TABLE computer_commands(id TEXT PRIMARY KEY,device_id TEXT,status TEXT,plan_json TEXT,
+   result_json TEXT,error_code TEXT,session_id TEXT,created_at INTEGER,claimed_at INTEGER,finished_at INTEGER);
+   INSERT INTO computer_commands VALUES('prior','pc','RUNNING','{}',NULL,NULL,'s',1,2,NULL);`);
+  const query=db.prepare(CLAIM_SQL);
+  const check=()=>query.get(10,'prior','pc').later_success;
+  const add=db.prepare("INSERT INTO computer_commands VALUES(?,?,'SUCCEEDED','{}','{}',NULL,'other',?,?,?)");
+  add.run('other','other',11,12,13);add.run('early','pc',10,11,12);add.run('pending','pc',12,13,null);
+  assert.equal(check(),0);
+  add.run('later','pc',11,12,13);
+  assert.equal(check(),1);
+ }finally{db.close();}
 });

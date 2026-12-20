@@ -43,7 +43,29 @@ const RECEIPT_SLOT_SQL=`SELECT id,
 // Reuse the production receipt verifier with a SELECT-only adapter. Raw
 // identity, session, plan and output are used only in memory and never logged.
 const AI_RECEIPT_SQL="SELECT state_json FROM mel_sovereignty_runtime_state WHERE id='companion-ai-prevalidation:remote-receipt' LIMIT 1";
-async function inspectExpiredAiSlot(select){
+// A subsequent successful command proves that the same device worked again.
+// It is neither the missing result nor a grant to repeat an inference.
+export const CLAIM_SQL=`SELECT status,plan_json,result_json,error_code,session_id,created_at,claimed_at,finished_at,
+ EXISTS(SELECT 1 FROM computer_commands later WHERE later.device_id=computer_commands.device_id
+   AND later.id<>computer_commands.id AND later.status='SUCCEEDED'
+   AND later.created_at>? AND later.claimed_at>=later.created_at
+   AND later.finished_at>=later.claimed_at AND later.finished_at<=unixepoch('now')*1000
+   AND later.result_json IS NOT NULL AND later.error_code IS NULL) AS later_success
+ FROM computer_commands WHERE id=? AND device_id=? LIMIT 1`;
+function claimObservation(row,state,deployedSha){
+ const r=state.receipt,p=JSON.parse(row.plan_json).steps[0].payload;
+ return {
+  kind:r.action==='sovereignty.ai.invoke'?'INFERENCE':'OTHER',
+  local_only:p?.local_only===true,light_profile:p?.required_compute_profile==='light',
+  pinned_model:sha64(p?.model_digest),deadline_matches:uint(r.deadline_at)&&p?.owner_inference_deadline_ms===r.deadline_at,
+  claim_in_window:uint(r.prepared_at)&&row.created_at===r.prepared_at&&uint(row.claimed_at)&&
+   row.claimed_at>=r.prepared_at&&uint(r.deadline_at)&&row.claimed_at<r.deadline_at,
+  empty_result:row.finished_at===null&&row.error_code===null&&row.result_json===null,
+  later_success:row.later_success===1?true:row.later_success===0?false:null,
+  previous_revision:sha(state.source_sha)&&sha(deployedSha)?state.source_sha!==deployedSha:null,
+ };
+}
+async function inspectExpiredAiSlot(select,deployedSha){
  const unavailable=reason=>({status:'UNKNOWN',outcome:'UNKNOWN',reason,replay_safe:false});
  const rows=await select(AI_RECEIPT_SQL);
  if(rows.length!==1)return unavailable('RECEIPT_STATE_CHANGED');
@@ -53,9 +75,12 @@ async function inspectExpiredAiSlot(select){
  const valid=v=>typeof v==='string'&&v.length>0&&v.length<=200&&v.trim()===v;
  if(!valid(r?.command_id)||!valid(r?.device_id)||!valid(r?.action)||!r.action.startsWith('sovereignty.ai.'))return unavailable('RECEIPT_STATE_INVALID');
  if(!valid(state.session_id)||!sha64(state.plan_sha256))return unavailable('RECEIPT_CORRELATION_MISSING');
+ let observed;
  const db={prepare(sql){
   if(!/^SELECT status,plan_json,result_json,error_code,session_id\s+FROM computer_commands WHERE id=\? AND device_id=\? LIMIT 1$/.test(sql))throw Error('READONLY_RECEIPT_QUERY_REFUSED');
-  return {bind(...params){return {async first(){const result=await select(sql,params);if(result.length>1)throw Error('RECEIPT_AMBIGUOUS');return result[0]??null;}}}};
+  return {bind(...params){return {async first(){const result=await select(CLAIM_SQL,[uint(r.deadline_at)?r.deadline_at:null,...params]);
+    if(result.length>1)throw Error('RECEIPT_AMBIGUOUS');
+    observed=result[0]??null;return observed;}}}};
  }};
  const d=await inspectCompanionSovereigntyReceipt(db,{commandId:r.command_id,deviceId:r.device_id,expectedAction:r.action,expectedSessionId:state.session_id,expectedPlanSha256:state.plan_sha256});
  const after=await select(AI_RECEIPT_SQL);
@@ -64,17 +89,19 @@ async function inspectExpiredAiSlot(select){
  // inspection. It is not a replay token or a terminal execution proof.
  const command_fingerprint=await sha256Json([r.device_id,r.command_id]);
  return {status:['UNKNOWN','PENDING','CLAIMED','RUNNING','FAILED','SUCCEEDED'].includes(d.status)?d.status:'UNKNOWN',outcome:d.outcome,reason:d.reason,replay_safe:false,
-  command_fingerprint,deadline_at:uint(r.deadline_at)?r.deadline_at:null};
+  command_fingerprint,deadline_at:uint(r.deadline_at)?r.deadline_at:null,
+  ...(d.reason==='COMMAND_NOT_TERMINAL'&&['RUNNING','CLAIMED'].includes(d.status)
+    ?{claim_observation:claimObservation(observed,state,deployedSha)}:{})};
 }
 const sha64=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
-async function receiptSlotSnapshot(select){
+async function receiptSlotSnapshot(select,deployedSha){
  const tables=await select(RECEIPT_TABLE_SQL);
  if(tables.length===0)return {state:'SCHEMA_ABSENT',slots:[]};
  if(tables.length!==1||tables[0]?.name!=='mel_sovereignty_runtime_state')throw Error('MAX2_RECEIPT_SLOT_EVIDENCE_INVALID');
  const rows=await select(RECEIPT_SLOT_SQL);
  if(rows.length>3||new Set(rows.map(r=>r.id)).size!==rows.length||rows.some(r=>!RECEIPT_SLOTS.includes(r.id)||!['PREPARED','SETTLED','UNKNOWN','INVALID'].includes(r.state)||!['RESERVED','DISPATCHING','UNKNOWN'].includes(r.dispatch_phase)||!['EXPIRED','LIVE','UNKNOWN'].includes(r.deadline_state)))throw Error('MAX2_RECEIPT_SLOT_EVIDENCE_INVALID');
  const ai=rows.find(r=>r.id===RECEIPT_SLOTS[2]);
- const ai_receipt_diagnosis=ai?.state==='PREPARED'&&ai.dispatch_phase==='DISPATCHING'&&ai.deadline_state==='EXPIRED'?await inspectExpiredAiSlot(select):null;
+ const ai_receipt_diagnosis=ai?.state==='PREPARED'&&ai.dispatch_phase==='DISPATCHING'&&ai.deadline_state==='EXPIRED'?await inspectExpiredAiSlot(select,deployedSha):null;
  return {state:'OBSERVED',ai_receipt_diagnosis,slots:RECEIPT_SLOTS.map(id=>{
   const r=rows.find(x=>x.id===id);
   return {authority:id.split(':')[0].replace('companion-','').replace('-prevalidation',''),state:r?.state??'ABSENT',dispatch_phase:r?.dispatch_phase??'UNKNOWN',deadline_state:r?.deadline_state??'UNKNOWN'};
@@ -284,13 +311,13 @@ export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fet
   const first=await snapshot();
   const firstMission=await missionSnapshot();
   const firstRuntime=await runtimeSnapshot(effectiveCap);
-  const firstSlots=await receiptSlotSnapshot(select);
+  const firstSlots=await receiptSlotSnapshot(select,before.deployed_sha);
   const control=await readAutonomyD1Evidence({...access,databaseId});
   if(!control.ok)return wait('CUTOVER_OWNER_CONTROL_UNPROVEN');
   const second=await snapshot();
   const secondMission=await missionSnapshot();
   const secondRuntime=await runtimeSnapshot(effectiveCap);
-  const secondSlots=await receiptSlotSnapshot(select);
+  const secondSlots=await receiptSlotSnapshot(select,before.deployed_sha);
   const controlAfter=await readAutonomyD1Evidence({...access,databaseId});
   if(!controlAfter.ok)return wait('CUTOVER_OWNER_CONTROL_UNPROVEN');
   if(JSON.stringify(ownerSnapshot(control))!==JSON.stringify(ownerSnapshot(controlAfter)))return wait('CUTOVER_OWNER_CONTROL_CHANGED');
