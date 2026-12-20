@@ -92,3 +92,21 @@ test('a failed or truncated connected read remains an error on replay without an
   }
   assert.equal(calls, 0);
 });
+
+test('Resume returns the actual last 80 rows on a long conversation including recent failures',async t=>{
+  const env = {DB:sqliteD1(), MELITURGOS_USER:'owner', MELITURGOS_PASSWORD:'fixture-password'};
+  t.after(()=>env.DB.close());
+  await migrate(env.DB);
+  const service=createConversationService(env,{archiveOwner:'owner'});
+  const conversationId='long-chat';
+  for(let n=1;n<=1120;n++)await service.archiveMessage({conversationId,role:n%2?'user':'assistant',
+    content:'Turn '+n,timestamp:1000+n,metadata:n===1120?{outcome:'PARTIAL_ERROR',mode:'code'}:{}});
+  const byId=await (await get(env,conversationId)).json();
+  const last=await (await request(env,'/api/mel/conversations/latest')).json();
+  assert.equal(last.conversation.id,conversationId);
+  assert.equal(last.messages.length,80);
+  assert.equal(last.messages[0].content,'Turn 1041');
+  assert.equal(last.messages.at(-1).content,'Turn 1120');
+  assert.equal(last.messages.at(-1).metadata.outcome,'PARTIAL_ERROR');
+  assert.deepEqual(last.messages,byId.messages);
+});

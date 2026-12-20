@@ -210,7 +210,7 @@ async function latestConversationResponse(request, env) {
     const active = rows.filter((row) => String(row?.status || 'active').toLowerCase() !== 'archived');
     const latest = active[0] || rows[0] || null;
     if (!latest?.id) return json({ ok: true, conversation: null, messages: [], source: 'global-archive' });
-    const messages = await service.getMessages(latest.id, { limit: 1000 });
+    const messages = await service.getMessages(latest.id, { limit: 80, latest: true });
     return json({
       ok: true,
       conversation: {
@@ -220,7 +220,7 @@ async function latestConversationResponse(request, env) {
         created_at: latest.created_at,
         updated_at: latest.updated_at,
       },
-      messages: messages.slice(-80),
+      messages,
       source: 'global-archive',
     });
   } catch (error) {
