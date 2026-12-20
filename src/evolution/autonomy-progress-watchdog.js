@@ -118,13 +118,22 @@ export async function recordAutonomyProgressWatchdog(db = null, tick = {}, {
   const coordination = waitingExternal && !advanced && workRemaining && !leaseBusy &&
     tick.max2?.code === explicitBlock && progress.job_id ? max2Decision(explicitBlock) : null;
   const blocked = coordination?.blocked === true;
-  const sameMission=Boolean(progress.job_id&&progress.job_id===previous.last_job_id);
-  const repeated=sameMission&&explicitBlock===previous.last_block_reason&&previous.last_job_status===progress.job_status;
+  // A heartbeat which did not acquire the lease has no fresh observation.
+  // Keep the episode without presenting the old job as the current holder.
+  const prior=previous.incident;
+  const sameMission=Boolean(progress.job_id&&progress.job_id===(previous.status==='LEASE_BUSY'?prior?.job_id:previous.last_job_id));
+  const repeated=blocked&&sameMission&&prior?.state==='BLOCKED'&&prior.reason===explicitBlock&&
+    prior.job_status===progress.job_status&&Number.isSafeInteger(prior.since)&&prior.since>0&&
+    Number.isSafeInteger(prior.at)&&prior.at>=prior.since&&prior.at<=now;
+  const isolated=explicitBlock==='MAX2_LOCAL_INFERENCE_ISOLATED'&&tick.status===explicitBlock&&
+    tick.max2?.code===explicitBlock&&tick.max2.kind==='WAIT'&&tick.max2.replayAllowed===false&&
+    !advanced&&waitingExternal&&workRemaining&&!progress.job_id;
+  const isolatedAt=isolated?now:previous.last_isolation_at;
   // On the first mismatch the scheduler tries the receipt-specific recovery.
   // A second identical refusal switches to an isolated regression investigation.
   const detail = blocked && (explicitBlock!=='MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED'||repeated) &&
     max2RepairDetail(explicitBlock);
-  if(!advanced&&workRemaining&&progress.job_id&&!leaseBusy&&
+  if(!repeated&&!advanced&&workRemaining&&progress.job_id&&!leaseBusy&&
      (previous.last_job_id!==progress.job_id||previous.last_block_reason!==explicitBlock)){
     const kind=detail?'COMMAND_FAILED':coordination?.decision==='WAIT_FOR_PC'?'LOCAL_WAIT':
       ['CHECK_TEACHER','REINSPECT','REVIEW'].includes(coordination?.decision)?'PLAN_REVIEW':
@@ -132,14 +141,17 @@ export async function recordAutonomyProgressWatchdog(db = null, tick = {}, {
     if(kind)await rememberLesson(db,kind,{now});
   }
   if (detail && progress.job_status === 'TEACHER_APPROVED') {
-    const seen = previous.last_job_id===progress.job_id && previous.last_block_reason===explicitBlock &&
-      previous.coordination?.repair_recorded===true;
+    const seen = repeated && prior.repair_recorded===true;
     coordination.repair_recorded = seen || Boolean(await recordError(db, {
       source:'max2/local',code:explicitBlock,detail,now,
     }).catch(()=>null));
   }
-  const incident=blocked&&progress.job_id?{state:'BLOCKED',at:now}:
-    sameMission&&previous.incident&&!leaseBusy?previous.incident:null;
+  const incident=blocked&&progress.job_id?{
+    state:'BLOCKED',at:now,since:repeated?prior.since:now,
+    observations:repeated?safeCount(prior.observations)+1:1,
+    job_id:progress.job_id,job_status:progress.job_status,reason:explicitBlock,
+    repair_recorded:coordination.repair_recorded===true,
+  }:(leaseBusy||sameMission)&&prior?prior:null;
   let feedback=incident;
   if(incident&&advanced&&sameMission&&now>=incident.at){
     const step=events.includes('JOB_COMPLETED')?'COMPLETED':
@@ -154,6 +166,7 @@ export async function recordAutonomyProgressWatchdog(db = null, tick = {}, {
   const counters = {
     ...previous.counters,
     ticks: safeCount(previous.counters?.ticks) + 1,
+    ...(blocked&&!repeated?{max2_incidents:safeCount(previous.counters?.max2_incidents)+1}:{}),
     advanced_ticks: safeCount(previous.counters?.advanced_ticks) + (advanced ? 1 : 0),
     jobs_created: safeCount(previous.counters?.jobs_created) + (Array.isArray(progress.events) && progress.events.includes('JOB_CREATED') ? 1 : 0),
     jobs_completed: safeCount(previous.counters?.jobs_completed) + (Array.isArray(progress.events) && progress.events.includes('JOB_COMPLETED') ? 1 : 0),
@@ -190,6 +203,8 @@ export async function recordAutonomyProgressWatchdog(db = null, tick = {}, {
     waiting_external: waitingExternal && !blocked,
     ...(coordination ? {coordination} : {}),
     ...(feedback ? {incident:feedback} : {}),
+    ...(Number.isSafeInteger(isolatedAt)&&isolatedAt>0&&isolatedAt<=now&&now-isolatedAt<900000
+      ?{last_isolation_at:isolatedAt}:{}),
     counters,
   };
 

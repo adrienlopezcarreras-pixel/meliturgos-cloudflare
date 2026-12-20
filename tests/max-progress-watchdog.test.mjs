@@ -190,3 +190,65 @@ test('CORE tracks contention until the same Teacher mission advances, without tr
  assert.equal(resumed.incident.state,'REVIEWED');
  assert.equal(resumed.last_block_reason,null);
 });
+
+import {coreMessages} from '../src/evolution/max2-coordination.js';
+const liveControl={max_autonomy:true,paused:false,owner_control_version:500,updated_at:500};
+function heldClaim(code='MAX2_LOCAL_CLAIM_OVERDUE',job='hidden-job'){
+ return {max2:{kind:'WAIT',code},progress:{job_id:job,job_status:'WAITING_TEACHER',
+  waiting_external:true,work_remaining:true,block_reason:code}};
+}
+test('CORE groups repeated receipt checks and reports one escalation without replay or duplicate alerts',async()=>{
+ const db=new MemoryD1(),keys=new Set();
+ const active={id:'hidden-job',requested_by:'mel-autonomy',status:'WAITING_TEACHER'};
+ for(let i=0;i<120;i++){
+  const now=1000+i*60000;
+  const watchdog=await recordAutonomyProgressWatchdog(db,heldClaim(),{maxAutonomy:true,now});
+  active.updated_at=now-20;
+  const [notice]=coreMessages({control:liveControl,active,watchdog,now});
+  keys.add(notice.key);
+  assert.doesNotMatch(JSON.stringify(notice),/hidden-job/);
+  assert.equal(watchdog.incident.since,1000);
+  assert.equal(watchdog.incident.observations,i+1);
+  assert.equal(watchdog.counters.max2_incidents,1);
+  assert.equal(watchdog.counters.blocked_ticks,i+1);
+  assert.equal(watchdog.counters.advanced_ticks,0);
+  assert.equal(watchdog.tripped,false);
+  assert.equal(watchdog.coordination.replay,false);
+  if(i>=2)assert.match(notice.text,/preuve.*arrêt/i);
+ }
+ assert.equal(keys.size,2);
+ const change=await recordAutonomyProgressWatchdog(db,heldClaim('MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED'),{maxAutonomy:true,now:8000000});
+ assert.equal(change.incident.observations,1);
+ assert.equal(change.counters.max2_incidents,2);
+ const next=await recordAutonomyProgressWatchdog(db,heldClaim('MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','different'),{maxAutonomy:true,now:8001000});
+ assert.equal(next.counters.max2_incidents,3);
+});
+
+test('lease contention cannot turn one ongoing incident into multiple failures',async()=>{
+ const db=new MemoryD1();
+ const save=(tick,now)=>recordAutonomyProgressWatchdog(db,tick,{maxAutonomy:true,now});
+ await save(heldClaim(),1000);
+ const skipped=await save({status:'SKIPPED_LEASE_BUSY',progress:{work_remaining:true}},1050);
+ assert.equal(skipped.status,'LEASE_BUSY');
+ const next=await save(heldClaim(),2000);
+ assert.equal(next.counters.max2_incidents,1);
+ assert.equal(next.incident.since,1000);
+ assert.equal(next.incident.observations,2);
+ assert.equal(next.counters.lease_busy_skips,1);
+});
+
+test('isolation is visible across ticks without inventing a job, progress or successful result',async()=>{
+ const db=new MemoryD1(),code='MAX2_LOCAL_INFERENCE_ISOLATED';
+ const save=(tick,now)=>recordAutonomyProgressWatchdog(db,tick,{maxAutonomy:true,now});
+ const w=await save({status:code,max2:{kind:'WAIT',code,replayAllowed:false},progress:{
+  events:[],advanced:false,work_remaining:true,waiting_external:true,block_reason:code}},1000);
+ const read=(watchdog,now,control=liveControl)=>coreMessages({watchdog,now,control}).find(m=>m.key.startsWith('isolation-'));
+ const notice=read(w,1001);
+ assert.match(notice.text,/sans valider le résultat/);
+ assert.equal(w.last_delivered_at,null);assert.equal(w.last_advanced_at,null);
+ const next=await save(heldClaim(),2000);
+ assert.equal(read(next,2001).key,notice.key);
+ assert.equal(read(next,2001,{...liveControl,paused:true}),undefined);
+ assert.equal(read(next,2001,{...liveControl,updated_at:1500}),undefined);
+ assert.equal(read(next,901000),undefined);
+});

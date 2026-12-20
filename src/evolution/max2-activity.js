@@ -64,6 +64,10 @@ export function localMissionStage({activity,job,raw,access,now}){
  if(current&&diagnostics.has(w.last_block_reason))
   return stage('BLOCKED',diagnostics.get(w.last_block_reason),true);
  if(job.status==='REPAIR_REQUIRED')return stage('REPAIR',diagnostics.get('MAX2_REPAIR_REAUTHORIZATION_REQUIRED'),true);
+ if(current&&job.status==='WAITING_TEACHER'){
+  const decision=max2Decision(w.last_block_reason);
+  if(decision)return stage(decision.blocked?'BLOCKED':'TEACHER',decision.message,decision.blocked);
+ }
  if(job.status==='WAITING_TEACHER')return stage('TEACHER','En attente de la revue Teacher du plan local.');
  if(job.status!=='TEACHER_APPROVED')return stage('INSPECTION','Préparation des fichiers et des critères à examiner par Teacher.');
  if(r.implementation_proposal?.status==='VERIFY_EXISTING'||r.verify_existing?.status)return null;

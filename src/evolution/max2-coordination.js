@@ -74,8 +74,19 @@ rule('REINSPECT', true, 'Le plan obsolète a été archivé. Je dois vérifier l
   'MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED');
 rule('RECONCILE', true, 'La preuve de sauvegarde du plan archivé manque. Je dois rapprocher le journal et la tâche avant toute reprise.',
   'MAX2_LOCAL_TEACHER_STALE_WRITE_UNVERIFIED','MAX2_LOCAL_TEACHER_RECONCILIATION_REQUIRED');
+rule('RECONCILE', true, 'Le résultat de Teacher reste inconnu. Je vérifie le reçu d’origine sans renvoyer la demande ni valider le plan.',
+  'MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN');
+rule('RECONCILE', true, 'Je dois rapprocher le journal de Teacher, la commande et la version du plan. Je suspends le renvoi tant que ces preuves ne concordent pas.',
+  'MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED','MAX2_LOCAL_TEACHER_RECEIPT_ABSENT',
+  'MAX2_LOCAL_TEACHER_RECEIPT_RECONCILIATION_REQUIRED','MAX2_LOCAL_TEACHER_RESULT_UNVERIFIED',
+  'MAX2_LOCAL_TEACHER_ARCHIVE_UNVERIFIED','MAX2_LOCAL_TEACHER_PERSISTENCE_UNVERIFIED',
+  'MAX2_LOCAL_TEACHER_PARK_UNVERIFIED');
+rule('CHECK_TEACHER', true, 'La limite de tentatives de Teacher est atteinte. Je conserve l’historique. Une nouvelle stratégie vérifiable est nécessaire.',
+  'MAX2_LOCAL_TEACHER_RETRY_LIMIT');
+rule('FOLLOW_COMMAND', false, 'La commande de Teacher a expiré avant sa prise en charge. Je vérifie son reçu et le nombre de tentatives restantes.',
+  'MAX2_LOCAL_TEACHER_EXPIRED_NOT_CLAIMED');
 rule('FOLLOW_COMMAND', false, 'Commande enregistrée. Je vérifie son état au prochain cycle sans la renvoyer.',
-  'MAX2_LOCAL_PENDING_CLAIM','MAX2_LOCAL_COMMAND_IN_PROGRESS');
+  'MAX2_LOCAL_PENDING_CLAIM','MAX2_LOCAL_COMMAND_IN_PROGRESS','MAX2_LOCAL_TEACHER_COMMAND_PENDING');
 rule('REVIEW_FORMAT',true,'Le plan reçu est illisible ou incomplet. La prochaine revue doit imposer les neuf champs JSON et une réponse plus courte. Je conserve les reçus sans renvoi.',
   'MAX2_INCIDENT_PLAN_FORMAT');
 rule('REVIEW_PATH',true,'Le plan cite un autre fichier. Il faut reprendre le chemin exact de la source examinée par Teacher et conserver le test associé. Je conserve les reçus sans renvoi.',
@@ -230,6 +241,12 @@ export function coreMessages({control,access,council,watchdog,active,jobs=[],sup
   }
   const incident=watchdog?.incident;
   const observed=incident?.at;
+  const isolation=watchdog?.last_isolation_at;
+  if(Number.isSafeInteger(isolation)&&isolation>0&&isolation<=now&&now-isolation<900000&&
+     control?.paused===false&&control.max_autonomy===true&&control.owner_stopped!==true&&
+     isolation>=Number(control.updated_at||0)&&isolation>=Number(control.owner_control_version||0))
+    messages.push({at:isolation,key:'isolation-'+isolation,title:'MAX2 · Inférence isolée',
+      text:max2Decision('MAX2_LOCAL_INFERENCE_ISOLATED').message});
   const outcomes={
     REINSPECTING:'J’ai archivé l’avis devenu obsolète. Une nouvelle inspection est nécessaire avant toute commande.',
     REVIEWED:'Une nouvelle revue de Teacher a été enregistrée. Je dois encore vérifier le résultat de la planification.',
@@ -245,9 +262,15 @@ export function coreMessages({control,access,council,watchdog,active,jobs=[],sup
     const at=Date.parse(watchdog.last_tick_at);
     const recorded=watchdog.coordination?.repair_recorded===true && max2RepairDetail(watchdog.last_block_reason);
     const draft=expertQuestion(watchdog.last_block_reason);
-    messages.push({key:decision.decision+'-'+(control.owner_control_version||0)+'-'+active.updated_at,at,title:title(roadmapLabel(active)),
+    const ongoing=incident?.state==='BLOCKED'&&incident.job_id===active.id&&incident.job_status===active.status&&
+      incident.reason===watchdog.last_block_reason&&Number.isSafeInteger(incident.since)&&incident.since>0&&
+      incident.since<=at&&incident.at===at&&Number.isSafeInteger(incident.observations)&&incident.observations>0;
+    const persistent=ongoing&&incident.observations>=3&&incident.reason==='MAX2_LOCAL_CLAIM_OVERDUE';
+    const key=[decision.decision,control.owner_control_version||0,ongoing?incident.since:active.updated_at].join('-');
+    const message=persistent?'Le contrôle du reçu reste sans résultat après plusieurs cycles. Pour isoler cette inférence, il me faut une preuve d’arrêt du modèle sur le poste concerné. La commande initiale reste protégée contre un renvoi.':decision.message;
+    messages.push({key:key+(persistent?'-persistent':''),at,title:title(roadmapLabel(active)),
       ...(draft?{expert_question:draft}:{}),
-      text:decision.message+(recorded?' J’ai inscrit une investigation séparée au registre des corrections. La mise en file et le résultat restent à vérifier.':'')});
+      text:message+(recorded?' J’ai inscrit une investigation séparée au registre des corrections. La mise en file et le résultat restent à vérifier.':'')});
   }else{
     const update=missionNotice({access,active,control,watchdog,now});
     if(update)messages.push(update);
