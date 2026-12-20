@@ -145,7 +145,7 @@ test('existing in-budget Teacher inputs stay identical and oversized mandatory e
  r.objective='"'.repeat(1500);
  assert.equal(buildLocalTeacherMessages(j),null);
 });
-async function fixture(fn,{badPlan=null,planningFixture=false,stop=false,head=candidate,withIntent=true,response=answer,outputFields={},terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null,receiptSlotBusy=false,missingLaunchSha=false,pinnedIncomplete=false,correctedPrompt=false,runtimeGenerated=false,paired=false,pairedId='MEL-LIFE-01',proofTask=false,planningVersion=undefined,repairRequired=false}={}){
+async function fixture(fn,{throughCode=false,badPlan=null,planningFixture=false,stop=false,head=candidate,withIntent=true,response=answer,outputFields={},terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null,receiptSlotBusy=false,missingLaunchSha=false,pinnedIncomplete=false,correctedPrompt=false,runtimeGenerated=false,paired=false,pairedId='MEL-LIFE-01',proofTask=false,planningVersion=undefined,repairRequired=false}={}){
  const db=sqliteD1();
  try{
   const at=Date.now(),canonical=new D1DevJobRepository(db),j=waiting();
@@ -232,8 +232,26 @@ async function fixture(fn,{badPlan=null,planningFixture=false,stop=false,head=ca
    const rows=(await db.prepare("SELECT * FROM computer_commands WHERE status='PENDING'").all()).results;
    for(const row of rows){
     dispatches++;const plan=JSON.parse(row.plan_json);
-    // The incident journey stops at the durable code request. Simulate
-    // two local planners only after their native SQL claims can succeed.
+    // Controlled local outputs only after the actual native claim SQL passes.
+    if(throughCode&&dispatches===11){
+     const payload=plan.steps[0].payload;
+     const fence=await readMax2LocalCommandClaimFence({env,row,plan,now:Date.now()});
+     assert.ok(fence.ok&&fence.required);
+     const claim=await db.prepare("SELECT id FROM computer_commands WHERE id=? AND device_id=? AND status='PENDING'"+fence.sql)
+      .bind(row.id,row.device_id,...fence.bindings).first();
+     assert.equal(claim?.id,row.id);
+     assert.equal(payload.local_only,true);
+     const text=JSON.stringify({
+      find:"if(!job||!Array.isArray(records)||records.length>32)",
+      replace:"if(!job||!Array.isArray(records)||records.length>32||records.some(r=>!r?.commandId))",
+      add:"assert.ok(persisted.result_json.max2_local_journal.every(r=>r.commandId));"
+     });
+     const answer={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',
+      ollama_cloud_disabled:true,model:payload.model,model_digest:payload.model_digest,text}]};
+     await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',result_json=?,claimed_at=created_at,finished_at=? WHERE id=?")
+      .bind(JSON.stringify(answer),Date.now(),row.id).run();
+     continue;
+    }
     if(planningFixture&&badPlan!=='ASK'&&[2,3,6,7,9,10].includes(dispatches)){
      const repeated=['REVISE','ALTER','ORDER','TEMPLATE'].includes(badPlan);
      assert.ok(dispatches<=3||badPlan==='MIGRATE'||repeated);
@@ -272,7 +290,8 @@ async function fixture(fn,{badPlan=null,planningFixture=false,stop=false,head=ca
       ...(repeated&&dispatches===6?{CHANGEMENTS:'a'.repeat(49)}:{}),
       ...(repeated&&dispatches===7?{TESTS:' '}:{}),
       ...(repeated&&dispatches===9?{RISQUES:'<specific risk>'}:{}),
-      ...(badPlan==='TEMPLATE'&&[6,7].includes(dispatches)?{CHANGEMENTS:'<fix cause>',TESTS:'<input expected>'}:{})});
+      ...(throughCode&&dispatches===6?{DECISION:'VERIFY_EXISTING',CHANGEMENTS:'Change this'}:{}),
+      ...(badPlan==='TEMPLATE'&&(dispatches===7||!throughCode&&dispatches===6)?{CHANGEMENTS:'<fix cause>',TESTS:'<input expected>'}:{})});
      const result={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',
       ollama_cloud_disabled:true,model:payload.model,model_digest:payload.model_digest,text}]};
      await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',result_json=?,claimed_at=created_at,finished_at=? WHERE id=?")
@@ -1254,16 +1273,16 @@ for(const [planningVersion,variant] of [[5,'ok'],[7,'ok'],[7,'missingMode']])
   assert.equal(f.dispatches(),1);
  },{proofTask:true,runtimeGenerated:true,correctedPrompt:true,planningVersion}));
 
-for(const [rotate,code,badPlan] of [
+for(const [rotate,code,badPlan,throughCode] of [
  [true,'MAX2_LOCAL_TERMINAL_FAILURE'],[true,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED'],
  [false,'MAX2_LOCAL_TERMINAL_FAILURE'],[false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED'],
  [false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','PATH'],[false,'MAX2_LOCAL_TERMINAL_FAILURE','FIRST'],
  [false,'MAX2_LOCAL_TERMINAL_FAILURE','TEXT'],[false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','TEXT'],
  [false,'MAX2_LOCAL_TERMINAL_FAILURE','MIGRATE'],[false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','TAMPER'],
  [false,'MAX2_LOCAL_TERMINAL_FAILURE','ASK'],[false,'MAX2_LOCAL_TERMINAL_FAILURE','REVISE'],[false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','REVISE'],
- [false,'MAX2_LOCAL_TERMINAL_FAILURE','TEMPLATE'],
+ [false,'MAX2_LOCAL_TERMINAL_FAILURE','TEMPLATE'],[false,'MAX2_LOCAL_TERMINAL_FAILURE','TEMPLATE',true],
  [false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','ORDER'],[false,'MAX2_LOCAL_TERMINAL_FAILURE','ALTER']])
-test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its slot through a release ':'and prepares local code ')+code+(badPlan?' '+badPlan:''),()=>fixture(async f=>{
+test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its slot through a release ':'and prepares local code ')+code+(badPlan?' '+badPlan:'')+(throughCode?' through package':''),()=>fixture(async f=>{
  const {admitCoreRepair,verifiedCoreRepair}=await import('../../src/evolution/core-repair.js');
  const {recordAutonomyProgressWatchdog}=await import('../../src/evolution/autonomy-progress-watchdog.js');
  const {AutonomySupervisor}=await import('../../src/evolution/autonomy-supervisor.js');
@@ -1302,12 +1321,25 @@ test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its 
  assert.equal(f.dispatches(),0);
  const {runAutonomyRuntimeTick}=await import('../../src/evolution/autonomy-runtime-core.js');
  const {readFileSync}=await import('node:fs');
- const inspected=[];
+ const inspected=[];let moved=false,headReads=0,onHead=null;
  const fetchImpl=async input=>{
   const url=String(input);
+  if(url.includes('/git/ref/heads/')){
+   headReads++;
+   if(onHead)await onHead();
+   if(moved===true)return Response.json({object:{sha:'a'.repeat(40)}});
+  }
+  if(moved==='offline')return new Response('',{status:503});
   if(url.includes('/git/ref/heads/')||url.includes('/commits/'))return Response.json({object:{sha:opts.workerSha},sha:opts.workerSha});
   const path=fresh.optional_context.inspection_paths.find(p=>url.endsWith('/contents/'+p+'?ref='+opts.workerSha));
-  if(!path)return new Response('',{status:404});
+  if(!path){
+    const p=new URL(url).pathname.split('/contents/')[1];
+    if(throughCode&&p&&/^(src|tests)\/[a-zA-Z0-9._\/-]+$/.test(p)&&!p.includes('..')&&url.endsWith('?ref='+opts.workerSha)){
+      const content=readFileSync(p);
+      return Response.json({type:'file',path:p,sha:'a'.repeat(40),size:content.length,encoding:'base64',content:content.toString('base64')});
+    }
+    return new Response('',{status:404});
+  }
   inspected.push(path);
   return Response.json({type:'file',sha:'f'.repeat(40),content:readFileSync(path).toString('base64')});
  };
@@ -1491,7 +1523,7 @@ test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its 
    await expect('TEACHER_REQUEST_QUEUED');
    assert.equal((await read()).result_json.teacher_bridge.request.spec.local_incident_format,'compact-v2');
    if(badPlan==='TEMPLATE'){
-    assert.deepEqual((await read()).result_json.teacher_bridge.request.spec.local_incident_questions,['TEMPLATE']);
+    assert.deepEqual((await read()).result_json.teacher_bridge.request.spec.local_incident_questions,throughCode?['DECISION','TEMPLATE']:['TEMPLATE']);
     assert.match(buildLocalTeacherMessages(await read())[0].content,/without copying/i);
    }else{
    assert.deepEqual((await read()).result_json.teacher_bridge.request.spec.local_incident_questions,['LENGTH','EMPTY']);
@@ -1507,6 +1539,55 @@ test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its 
   const ready=(await read()).result_json;
   if(['REVISE','TEMPLATE'].includes(badPlan))assert.equal(ready.implementation_proposal.selected.model,ready.work_dag.nodes[1].payload.model);
   assert.deepEqual(ready.max2_local_planning_archive.slice(0,2),history);
+  if(throughCode){
+   const built=await cycle();
+   assert.equal(built.max2.kind,'MAX2_BRIDGE_PACKAGE_PREPARED',JSON.stringify(built.max2));
+   assert.ok(built.advanced&&built.progress.events.includes('BRIDGE_PACKAGE_PREPARED'));
+   const saved=await read(),reads=inspected.length,heads=headReads;
+   assert.equal(saved.result_json.bridge_preparation.status,'READY');
+   assert.equal(saved.result_json.bridge_preparation.production_deploy_allowed,false);
+   const waiting=async code=>{
+    const result=await cycle();
+    assert.equal(result.progress.block_reason,code,JSON.stringify(result.max2));
+    assert.equal(result.max2.code,code);
+    if(code==='MAX2_LOCAL_BRIDGE_LIVE_QUALIFICATION_REQUIRED'){
+     assert.equal(result.max2.kind,'MAX2_BRIDGE_PACKAGE_PREPARED');
+     assert.equal(result.bridge_preparation.status,'READY');
+     assert.equal(result.bridge_preparation.reused,true);
+    }else{
+     assert.equal(result.max2.kind,'WAIT');
+     assert.equal(result.bridge_preparation,null);
+    }
+    assert.equal(result.max2.releaseAuthorized,false);
+    assert.equal(result.max2.cloudFallbackAllowed,false);
+    assert.equal(result.advanced,false);
+    assert.deepEqual(result.progress.events,[]);
+    assert.equal(f.dispatches(),11);
+   };
+   for(let i=0;i<8;i++)await waiting('MAX2_LOCAL_BRIDGE_LIVE_QUALIFICATION_REQUIRED');
+   assert.equal(inspected.length,reads);
+   assert.equal(headReads-heads,8);
+   assert.deepEqual(await read(),saved);
+   moved=true;
+   await waiting('TEACHER_APPROVAL_CANDIDATE_SHA_STALE');
+   moved='offline';
+   await waiting('MAX2_LOCAL_PACKAGE_HEAD_UNCONFIRMED');
+   moved=false;
+   const commands=saved.result_json.max2_local_journal;
+   assert.equal(commands.length,3);
+   for(const command of commands){
+    const row=await db.prepare('SELECT claimed_at FROM computer_commands WHERE id=?').bind(command.commandId).first();
+    onHead=()=>db.prepare('UPDATE computer_commands SET claimed_at=NULL WHERE id=?').bind(command.commandId).run();
+    await waiting('MAX2_LOCAL_PUBLICATION_PROOF_INVALID');
+    onHead=null;
+    await db.prepare('UPDATE computer_commands SET claimed_at=? WHERE id=?').bind(row.claimed_at,command.commandId).run();
+   }
+   await waiting('MAX2_LOCAL_BRIDGE_LIVE_QUALIFICATION_REQUIRED');
+   assert.deepEqual(await read(),saved);
+   onHead=()=>db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.paused',json('true')) WHERE bridge_id='mel-autonomy-control'").run();
+   await waiting('MAX2_RUNTIME_AUTHORITY_REQUIRED');
+   assert.deepEqual(await read(),saved);
+  }
   return;
  }
  if(badPlan==='PATH'){
@@ -1531,7 +1612,7 @@ test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its 
  assert.equal(proposed.result_json.bridge_preparation??null,null);
  if(badPlan==='FIRST')assert.equal(proposed.result_json.implementation_proposal.selected.model,
    proposed.result_json.work_dag.nodes[1].payload.model);
-},{runtimeGenerated:true,planningFixture:true,badPlan}));
+},{runtimeGenerated:true,planningFixture:true,badPlan,throughCode}));
 
 async function checkpointBeforeDispatch(f,j,variant){
  const {dag}=await planInputs(f,j);

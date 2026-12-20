@@ -32,3 +32,17 @@ test('immutable Teacher-approved snapshot is independently verified without weak
   await assert.rejects(reader.head(),/CODE_HEAD_PIN_MISMATCH/);
   await assert.rejects(createGitHubCodeReader({repository:'o/r',branch:'main',fetchImpl}).approvedSnapshot(),/CODE_APPROVED_SNAPSHOT_PIN_REQUIRED/);
 });
+
+test('a different head advertised by Git cannot fall back to the deployed pin',async()=>{
+ const fetchImpl=async url=>url.endsWith('.git/info/refs?service=git-upload-pack')
+  ?new Response(adv):new Response(null,{status:429});
+ const read=pinnedSha=>createGitHubCodeReader({repository:'o/r',branch:'candidate/mel-clean-autonomy',pinnedSha,fetchImpl});
+ await assert.rejects(read(SHA_MAIN).head(),{code:'CODE_HEAD_PIN_MISMATCH',expected_sha:SHA_MAIN,observed_sha:SHA_CAND});
+ const verified=await read(SHA_CAND).head();
+ assert.equal(verified.remote_verified,true);
+ assert.equal(verified.source,'git-smart-http');
+ const offline=await createGitHubCodeReader({repository:'o/r',branch:'candidate/mel-clean-autonomy',
+  pinnedSha:SHA_MAIN,fetchImpl:async()=>new Response(null,{status:503})}).head();
+ assert.equal(offline.source,'deployed-build-sha');
+ assert.equal(offline.remote_verified,false);
+});

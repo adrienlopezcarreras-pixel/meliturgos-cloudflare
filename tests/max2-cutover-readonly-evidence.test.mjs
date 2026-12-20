@@ -597,3 +597,43 @@ test('watchdog correlates one fresh observation with the same mission and phase 
   await assert.rejects(readCurrentProgress(()=>{throw Error('CUTOVER_READ_ONLY_UNPROVEN');},job,now),/READ_ONLY_UNPROVEN/);
  }finally{db.close();}
 });
+
+test('waiting Teacher diagnosis follows only its current receipt and never exposes input, identity or a verdict',async()=>{
+ const {planSha256}=await import('../src/portability/atomic-dispatch.mjs');
+ const digest=v=>planSha256(JSON.stringify(v));
+ const request={request_id:'PRIVATE_REQ',target_sha:'5'.repeat(40),spec:{local_planning_prompt_version:6}};
+ const input={messages:[{role:'user',content:'PRIVATE_INPUT'}],max_tokens:110};
+ const identity={jobId:'job-1',requestId:request.request_id,workerSha:'4'.repeat(40),candidateSha:request.target_sha,
+  ownerControlVersion:1,deviceId:'PRIVATE_DEVICE',model:'PRIVATE_MODEL',modelDigest:'a'.repeat(64),inputDigest:await digest(input)};
+ const payload={...input,local_only:true,required_compute_profile:'light',owner_inference_deadline_ms:100100,
+  model:identity.model,model_digest:identity.modelDigest};
+ const plan={schema:'mel.sovereignty.local-command/v1',owner_authorized:true,internal_executor:true,
+  steps:[{action:'sovereignty.ai.invoke',payload}]};
+ const r={schema:'mel.max2.local-teacher-receipt/v1',requestId:request.request_id,identity,deadlineAt:100100,
+  requestDigest:await digest(request),planDigest:await digest(plan),commandId:'PRIVATE_COMMAND',sessionId:'PRIVATE_SESSION'};
+ const run=async(records,changes={})=>{
+  const result={teacher_bridge:{request},max2_local_journal:[],max2_local_teacher_receipts:records};
+  const row={id:'job-1',requested_by:'mel-autonomy',status:'WAITING_TEACHER',created_at:100,updated_at:120,
+   result_json:JSON.stringify(result),files_json:'[]',tests_json:'[]'};
+  const command={status:'FAILED',session_id:r.sessionId,plan_json:JSON.stringify(plan),
+   error_code:'SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE',created_at:100,claimed_at:110,finished_at:120,...changes};
+  const out=await readMax2CutoverEvidence({...base,executionPolicy:'LOCAL_ONLY',
+   fetchImpl:transport({activeMissionRows:[row],aiCommandRow:command})});
+  assert.equal(out.ok,true);assert.doesNotMatch(JSON.stringify(out),/PRIVATE_/);
+  const proof=out.active_mission.local_receipt_diagnosis;
+  assert.equal(proof.replay_safe,false);
+  return proof;
+ };
+ const previous={...r,requestId:'old',commandId:'other'};
+ const proof=await run([r,previous]);
+ assert.equal(proof.step,'TEACHER');
+ assert.equal(proof.failure_code,'SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE');
+ assert.equal(proof.claimed,true);
+ assert.equal((await run([r],{error_code:'PRIVATE_FAILURE'})).failure_code,'UNCLASSIFIED_LOCAL_FAILURE');
+ assert.equal((await run([previous])).state,'EMPTY');
+ for(const records of [[r,r],[{...r,requestDigest:'f'.repeat(64)}],
+  ...['jobId','model','modelDigest','inputDigest','candidateSha','requestId'].map(key=>[{...r,identity:{...identity,[key]:'bad'}}])]){
+  assert.equal((await run(records)).state,'UNKNOWN');
+ }
+ assert.equal((await run([r],{session_id:'other'})).state,'UNKNOWN');
+});

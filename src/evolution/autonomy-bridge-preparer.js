@@ -184,7 +184,7 @@ function repairMarker(job) {
   return String(bridge.received_at || '');
 }
 
-function reusablePackage(job, proposal) {
+export function reusablePackage(job, proposal) {
   const existing = job?.result_json?.bridge_preparation;
   if (existing?.status !== 'READY') return null;
   if (existing.teacher_request_id !== proposal.teacher_request_id) return null;

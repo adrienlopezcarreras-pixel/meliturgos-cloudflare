@@ -248,3 +248,14 @@ La mission vise le code et son test en isolation. Le point de reprise reste prot
 Si une réponse à la consigne compacte reprend une indication du gabarit, MAX2 signale `MAX2_INCIDENT_PLAN_TEMPLATE` et examine l’autre réponse. Le registre conserve les deux reçus. Une réponse valable ne prouve aucun dépassement de contexte.
 
 En cas de réinspection autorisée, CORE vérifie la mission, la révision, la revue archivée, les deux étapes de planification et leurs résultats. Si la copie est confirmée, Teacher reçoit une question ciblée. Le planificateur reçoit les noms des champs sans l’exemple à recopier. Le modèle doit décrire son changement et son test. Les contrôles applicables au plan et au code restent les mêmes. Une archive incohérente ne fournit aucune leçon. Cette adaptation ne déclenche ni nouvel envoi ni changement de mandat.
+
+## Observation après préparation locale
+
+Le premier enregistrement du paquet fait progresser la mission une fois. Au cycle suivant, le superviseur relit la branche approuvée, le mandat, le bail, la mission et les preuves locales. Cette observation ne génère ni fichier ni commande. Elle ne sert jamais de permission pour appliquer le paquet.
+
+- `TEACHER_APPROVAL_CANDIDATE_SHA_STALE` indique que la branche a changé. Une nouvelle inspection est nécessaire.
+- `MAX2_LOCAL_PACKAGE_HEAD_UNCONFIRMED` indique que la branche distante reste invérifiable. La révision installée suffit pour lire des sources locales. Le prochain cycle vérifie de nouveau la branche.
+- `MAX2_LOCAL_PUBLICATION_PROOF_INVALID` indique que le contrôle indépendant des reçus et du paquet n’a pas abouti. Conserver les preuves pour examiner la cause.
+- `MAX2_LOCAL_BRIDGE_LIVE_QUALIFICATION_REQUIRED` indique que le contrôle des preuves enregistrées a réussi. Le poste doit encore faire l’objet d’une qualification indépendante. Les tests de la candidate, la revue du Council et la livraison restent à établir.
+
+Le scénario `through package` de `tests/gen2/max2-local-teacher-review.test.mjs` utilise les vrais fichiers du dépôt, des réponses locales contrôlées et une base SQLite isolée. Il couvre la préparation puis huit observations, un changement de branche, la coupure de GitHub, la perte de chaque preuve de prise en charge et une pause pendant la lecture. Il ne qualifie aucun poste réel.
