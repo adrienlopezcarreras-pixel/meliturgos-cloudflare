@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-accessibilite-activite-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Garder accessibles les commandes de supervision pendant la lecture du code et des objectifs.',
+    input: 'Les panneaux flottants peuvent recouvrir une partie du journal et intercepter les clics.',
+    before: 'La fermeture du journal était masquée par le panneau Code. Le libellé de réinitialisation ne signalait pas les annulations.',
+    after: 'Vérifier la cible du clic, le retour du focus, le passage au format mobile et la confirmation partagée des commandes.',
+    rationale: 'Un bouton présent dans le document peut être inutilisable. Un résultat inconnu impose une relecture sans second envoi automatique.',
+    tests: ['tests/professor-activity-panel.test.mjs','tests/full-interface-control-surface-audit.test.mjs'],
+    tags: ['max2','chat','ui','accessibility'],
+    validated: true,
+    quality: 1,
+    created_at: 1797778377375
+  }),
+  Object.freeze({
     id: 'codex-max2-preuve-utf8-20261220',
     source: 'codex',
     domain: 'autonomy',

@@ -114,7 +114,7 @@ test('responsive duplicate controls are limited to the audited autonomy/navigati
     '▶ démarrer cycle mel',
     'mettre mel en pause',
     'activité',
-    'vider la liste',
+    'annuler les travaux ouverts', // Desktop and mobile both confirm the same cancellation.
     'compétences',
     'feuille de route',
     'ordinateur',
