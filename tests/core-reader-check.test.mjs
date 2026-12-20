@@ -27,7 +27,10 @@ async function setup(t){
   if(u.pathname.includes('/git/ref/'))return Response.json({object:{sha}});
   if(u.pathname.includes('/git/trees/'))return Response.json({truncated:false,tree:[{type:'blob',path,size:500}]});
   if(u.pathname.includes('/contents/'))return Response.json({sha:'blob',content:btoa(code),encoding:'base64'});
-  if(u.pathname.endsWith('/'+repo))return Response.json({id:42,name:'repo',full_name:repo,default_branch:'main'});
+  if(u.pathname.endsWith('/'+repo)){
+   if(fixture.refusal)return Response.json({message:'private upstream error'},{status:fixture.refusal});
+   return Response.json({id:42,name:'repo',full_name:repo,default_branch:'main'});
+  }
   return new Response('absent',{status:404});
  };
  const env={DB,MEL_GITHUB_REPOSITORY:repo,MEL_DEPLOYED_GIT_SHA:sha,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',
@@ -37,6 +40,28 @@ async function setup(t){
  return Object.assign(fixture,{DB,env,write,traffic,audit,clock:(n=0)=>time+=n,
   tick:()=>checkCoreReaders(env,runtime,()=>time),read:()=>readCoreReaderCheck(DB,time,sha)});
 }
+
+test('a failed live repository check explains the actual refusal without revealing the provider response',async t=>{
+ const f=await setup(t);
+ for(const [status,reason,description] of [[401,'AUTHENTICATION',/authentification/],[403,'ACCESS_DENIED',/refusé/],
+    [429,'RATE_LIMIT',/limite de requêtes/],[404,'NOT_FOUND',/introuvable/],[503,'UNAVAILABLE',/indisponible/]]){
+  f.refusal=status;
+  assert.equal(await f.tick(),'INCOMPLETE');
+  const view=await f.read();
+  assert.match(view.text,description);
+  const row=await f.DB.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='runtime-watchdog:core:code-sample'").first();
+  const data=JSON.parse(row.metadata_json);
+  assert.equal(data.repository_issue,reason);
+  assert.equal(data.repository_live,false);
+  assert.equal(data.read,true);
+  assert.equal(data.search_complete,true);
+  assert.doesNotMatch(JSON.stringify({row,view}),/private|api.github|classifySemanticOwnerIntent/);
+  f.clock(600000);
+ }
+ f.refusal=null;
+ assert.equal(await f.tick(),'MATCHED');
+ assert.equal((await f.read()).matched,true);
+});
 
 test('overlapping cron deliveries read exactly one pinned sample and never publish source or promote a roadmap',async t=>{
  const f=await setup(t);

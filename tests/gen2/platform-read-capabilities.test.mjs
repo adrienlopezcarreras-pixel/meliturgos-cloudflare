@@ -372,7 +372,49 @@ test('GitHub metadata and workflow reads reject malformed successes and mismatch
  }
 });
 
-for(const outcome of ['online','invalid','limited','offline']){
+test('one repository execution uses its own health read exactly once, including failures and races',async()=>{
+ const repo='owner/repo',bus=new CapabilityBus(),calls=[];
+ let refused=false;
+ registerPlatformReadCapabilities(bus,{env:{MEL_GITHUB_REPOSITORY:repo},fetchImpl:async()=>{
+  const id=calls.push(true);
+  if(refused)return json({message:'private'},429);
+  await new Promise(resolve=>setTimeout(resolve,(id%5)*2));
+  return json({id,full_name:repo,name:'repo'});
+ }});
+ const name='github.repository.read';
+ const external={input:{prefer_live:true}};
+ await bus.refreshHealth(name,external);
+ assert.equal(external.observation,undefined);
+ await assert.rejects(bus.execute(name,{prefer_live:'true'},owner));
+ assert.equal(calls.length,1);
+ const results=await Promise.all(Array.from({length:32},()=>bus.execute(name,{prefer_live:true},owner)));
+ assert.equal(calls.length,33);
+ assert.deepEqual(results.map(r=>r.id).sort((a,b)=>a-b),Array.from({length:32},(_,i)=>i+2));
+ assert.doesNotMatch(JSON.stringify(bus.describe(name)),/full_name|direct-github-api/);
+ refused=true;
+ await assert.rejects(bus.execute(name,{},owner),e=>e.code==='GITHUB_REPOSITORY_READ_FAILED_RATE_LIMITED_HTTP_429');
+ assert.equal(calls.length,34);
+ refused=false;
+ assert.equal((await bus.execute(name,{},owner)).id,35);
+});
+
+test('access refusal does not contaminate a concurrent live read or spill provider data to a caller',async()=>{
+ const repo='owner/repo',bus=new CapabilityBus();
+ let calls=0;
+ registerPlatformReadCapabilities(bus,{env:{MEL_GITHUB_REPOSITORY:repo},fetchImpl:async()=>{
+  if(++calls%2)return json({message:'private'},401);
+  return json({id:42,full_name:repo});
+ }});
+ const requests=await Promise.allSettled(Array.from({length:20},()=>bus.execute('github.repository.read',{prefer_live:true},owner)));
+ assert.equal(calls,20);
+ for(const [i,result] of requests.entries()){
+  if(i%2)assert.equal(result.value?.id,42);
+  else assert.equal(result.reason?.code,'CAPABILITY_UNAVAILABLE');
+ }
+ assert.doesNotMatch(JSON.stringify(requests),/\bprivate upstream\b|\bmessage\b/);
+});
+
+for(const outcome of ['online','invalid','limited','offline','exhausted']){
  test('CORE tests direct repository access even with a fresh relay - '+outcome,async()=>{
   const {diagnoseChatCodeAccess}=await import('../../src/api/chat-code-diagnostic.js');
   const repo='owner/repo',env={MEL_GITHUB_REPOSITORY:repo};
@@ -384,6 +426,7 @@ for(const outcome of ['online','invalid','limited','offline']){
    traffic.push([String(url),options.method]);
    if(outcome==='offline')throw Error('PRIVATE_PROVIDER');
    if(outcome==='limited')return json({message:'PRIVATE_PROVIDER'},429);
+   if(outcome==='exhausted')return Response.json({message:'PRIVATE_PROVIDER'},{status:403,headers:{'x-ratelimit-remaining':'0'}});
    return json({id:56,full_name:outcome==='invalid'?'wrong/repo':repo});
   }});
   const normal=await bus.execute('github.repository.read',{},owner);
@@ -392,6 +435,8 @@ for(const outcome of ['online','invalid','limited','offline']){
   const diagnostic=await diagnoseChatCodeAccess({bus,env,context:owner});
   assert.deepEqual(traffic,[['https://api.github.com/repos/owner/repo','GET']]);
   assert.equal(diagnostic.summary.repository_live,outcome==='online');
+  assert.equal(diagnostic.summary.repository_issue,({invalid:'INVALID_RESPONSE',offline:'NETWORK',limited:'RATE_LIMIT',exhausted:'RATE_LIMIT'})[outcome]);
+  if(outcome!=='online')assert.equal(diagnostic.summary.repository_snapshot,true);
   assert.equal(diagnostic.summary.verified,false,'two missing readers cannot become a positive proof');
   assert.doesNotMatch(JSON.stringify(diagnostic),/PRIVATE_PROVIDER/);
   const ordinary=await bus.execute('github.repository.read',{},owner);

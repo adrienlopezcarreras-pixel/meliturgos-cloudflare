@@ -28,7 +28,10 @@ export class CapabilityBus {
     requireValue(resolvedHealthcheck === null || typeof resolvedHealthcheck === 'function', 'INVALID_CAPABILITY');
     const storedRecord = { ...record };
     delete storedRecord.healthcheck;
-    this.records.set(record.id, {record: structuredClone(storedRecord), execute, healthcheck: resolvedHealthcheck});
+    const reuseRead = storedRecord.reuse_read_probe === true;
+    delete storedRecord.reuse_read_probe;
+    if (reuseRead) requireValue(record.risk==='LOW' && record.id.endsWith('.read') && !!resolvedHealthcheck, 'INVALID_CAPABILITY');
+    this.records.set(record.id, {record: structuredClone(storedRecord), execute, healthcheck: resolvedHealthcheck, reuseRead});
     return this.describe(record.id);
   }
   list() { return [...this.records.values()].map(x => structuredClone(x.record)); }
@@ -65,11 +68,12 @@ export class CapabilityBus {
       output_validation_gate: true,
     });
   }
-  async refreshHealth(id) {
+  async refreshHealth(id) { return this.#observeHealth(id); }
+  async #observeHealth(id, readScope) {
     const entry = this.records.get(id); requireValue(entry, 'CAPABILITY_NOT_FOUND', 404);
     if (!entry.healthcheck) return this.describe(id);
     try {
-      const observed = await entry.healthcheck();
+      const observed = entry.reuseRead && readScope ? await entry.healthcheck(readScope) : await entry.healthcheck();
       const status = typeof observed === 'string' ? observed : observed?.status;
       const reported = typeof observed === 'object' && observed
         ? (observed.code || observed.reason || observed.detail || '')
@@ -139,7 +143,7 @@ export class CapabilityBus {
       await this.audit({ ...event, status: 'DENIED', reason: 'CAPABILITY_REPLAY_REFUSED' });
       throw Object.assign(new Error('CAPABILITY_REPLAY_REFUSED'), { code: 'CAPABILITY_REPLAY_REFUSED', status: 409, execution_id: event.id });
     }
-    let record;
+    let record, readScope;
     try {
       // Security gates run before any provider/network health probe. This keeps
       // denied or approval-gated actions side-effect free even when a
@@ -150,8 +154,15 @@ export class CapabilityBus {
       assertCapabilityApproval(record, context);
       validate(input,record.input_schema);
       if (entry.healthcheck) {
-        await this.refreshHealth(id);
-        record = this.describe(id);
+        // An opt-in read can consume the same observation as its probe. This
+        // scope belongs to one authorized execution, even for equal request IDs.
+        if (entry.reuseRead) {
+          readScope = {input};
+          record = await this.#observeHealth(id,readScope);
+        } else {
+          await this.refreshHealth(id);
+          record = this.describe(id);
+        }
       }
       // The exact provider reason (e.g. GMAIL_AUTH_REQUIRED) travels with the
       // refusal: MEL-MANIFEST-08 requires the precise error, never a generic one.
@@ -169,7 +180,7 @@ export class CapabilityBus {
     if (replayKey) this.#dispatched.add(replayKey);
     await this.audit({...event,status:'STARTED'});
     try {
-      const output = await entry.execute(input,context);
+      const output = readScope ? await entry.execute(input,context,readScope) : await entry.execute(input,context);
       // An output that breaks its contract is never a success. The original
       // validation error keeps its code and status; it only gains the facts a
       // caller needs: which execution, and that the action may already have run.

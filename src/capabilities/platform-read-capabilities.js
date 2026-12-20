@@ -1,5 +1,6 @@
 import { D1CloudflareApiRelayStore } from '../platform/cloudflare-api-relay.js';
 import { D1GitHubActionRelayStore } from '../platform/github-action-relay.js';
+import { classifyRepositoryIssue } from '../diagnostics/core-reader-sample.js';
 const GITHUB_API = 'https://api.github.com';
 const CLOUDFLARE_API = 'https://api.cloudflare.com/client/v4';
 const VERCEL_API = 'https://api.vercel.com';
@@ -91,6 +92,8 @@ async function requestJson(fetchImpl, url, { token = '', code = 'PLATFORM_READ_F
       : [];
     const detail = '_HTTP_' + String(Number(response?.status || 0) || 0)
       + (cfCodes.length ? '_CF_' + cfCodes.join('_') : '');
+    if (code==='GITHUB_REPOSITORY_READ_FAILED' && response.status===403 && response.headers?.get?.('x-ratelimit-remaining')==='0')
+      throw capabilityError(code + '_RATE_LIMITED_HTTP_403', 503);
     if (response?.status === 401 || response?.status === 403) throw capabilityError(code + '_AUTH' + detail, 403);
     if (response?.status === 429) throw capabilityError(code + '_RATE_LIMITED' + detail, 503);
     throw capabilityError(code + detail, response?.status >= 400 && response?.status < 600 ? response.status : 502);
@@ -209,7 +212,8 @@ export function registerPlatformReadCapabilities(bus, { env = {}, fetchImpl = fe
       return { body, transport:'direct-github-api', snapshot_at:null };
     } catch (error) {
       const snapshot = await githubRelaySnapshot().catch(() => null);
-      if (snapshot?.repository) return { body:snapshot.repository, transport:snapshot.transport, snapshot_at:snapshot.snapshot_at };
+      if (snapshot?.repository) return { body:snapshot.repository, transport:snapshot.transport, snapshot_at:snapshot.snapshot_at,
+        ...(preferLive?{direct_issue:classifyRepositoryIssue(error?.code)}:{}) };
       throw error;
     }
   };
@@ -250,17 +254,23 @@ export function registerPlatformReadCapabilities(bus, { env = {}, fetchImpl = fe
     permissions: [],
     health: githubRepository ? 'DEGRADED' : 'UNAVAILABLE',
     enabled: true,
-    healthcheck: async () => probeHealth(
-      () => githubRepositoryBody(),
+    reuse_read_probe: true,
+    healthcheck: async scope => probeHealth(
+      () => {
+        const observation=githubRepositoryBody(scope?.input?.prefer_live===true);
+        if(scope)scope.observation=observation;
+        return observation;
+      },
       githubRepository ? '' : 'GITHUB_REPOSITORY_NOT_CONFIGURED',
     ),
-  }, async (input = {}) => {
-    const { body, transport, snapshot_at } = await githubRepositoryBody(input.prefer_live === true);
+  }, async (input = {},context,scope) => {
+    const { body, transport, snapshot_at, direct_issue } = await (scope?.observation??githubRepositoryBody(input.prefer_live === true));
     return {
       provider: 'github',
       repository: githubRepository,
       transport,
       snapshot_at,
+      ...(direct_issue?{direct_issue}:{}),
       id: Number(body.id || 0),
       name: String(body.name || ''),
       full_name: String(body.full_name || githubRepository),
