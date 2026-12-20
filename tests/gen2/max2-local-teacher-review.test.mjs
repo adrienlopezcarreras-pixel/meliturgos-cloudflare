@@ -1853,6 +1853,10 @@ test('independent owner scope binds one local package after verified Teacher onl
  assert.equal(max2Access(env,control).scope,'CANDIDATE_PENDING');
  const save=c=>db.prepare("UPDATE dev_bridge_state SET metadata_json=? WHERE bridge_id='mel-autonomy-control'").bind(JSON.stringify(c)).run();
  await save(control);
+ const {buildAutonomyActivity}=await import('../../src/evolution/autonomy-activity.js');
+ const pending=await buildAutonomyActivity(env,{repository:f.canonical});
+ assert.equal(pending.control.max2_scope,'CANDIDATE_PENDING');
+ assert.doesNotMatch(JSON.stringify(pending.control),/max2_candidate_authorization|max2_one_click_intent|launchGateDigest/);
  const result=await f.run();
  assert.equal(result.kind,'LOCAL_TEACHER_REVIEW_RECORDED',JSON.stringify(result));
  const job=await f.canonical.get(f.job.id);

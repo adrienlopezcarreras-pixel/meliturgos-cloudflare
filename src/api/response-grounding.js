@@ -352,7 +352,12 @@ export function formatVerifiedAutonomyRuntimeResponse(result, { fallback = '', o
 
     }
     if(Number.isSafeInteger(waiting)&&waiting>0)lines.push('Missions en attente · '+waiting+'.');
-    if(!max2.package_enabled)lines.push('La préparation de code est désactivée sur cette version. Aucun paquet ne peut être publié par MAX2 dans cet état.');
+    if(!max2.package_enabled&&control.paused===false&&control.max_autonomy===true&&max2.runtime_enabled&&!result.work.access?.message){
+      const scope=result.work.access?.scope;
+      if(scope==='CANDIDATE_PENDING')lines.push('La préparation locale attend la revue Teacher et la vérification de la version.');
+      else if(scope==='PLAN')lines.push('La préparation du code nécessite un mandat distinct du plan.');
+      else lines.push('Je ne peux pas confirmer le mandat de préparation du code pour cette mission.');
+    }
     if(!max2.local_ready)lines.push('La disponibilité du PC pour une nouvelle demande reste à confirmer.');
     if(result.work.access?.message)lines.push(result.work.access.message);
     const reviews=result.work.council;

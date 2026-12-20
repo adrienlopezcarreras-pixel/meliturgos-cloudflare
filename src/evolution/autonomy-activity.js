@@ -15,6 +15,7 @@ import { jobActivityTimestamp } from './autonomy-job-epoch.js';
 import { mentorMetrics, pipelineAlerts } from './autonomy-metrics.js';
 import { D1DevJobRepository, isPreparedDevBridgeJob } from '../dev/d1-dev-job-repository.js';
 import { D1EvolutionLedger } from './evolution-ledger.js';
+import { max2Access } from './max2-coordination.js';
 import { getAutonomyControl, isLegacyOwnerMaxStop } from './autonomy-control.js';
 import { readAutonomyProgressWatchdog } from './autonomy-progress-watchdog.js';
 import { readSurvivalState } from '../legacy/survival-mode.js';
@@ -544,6 +545,9 @@ export async function buildAutonomyActivity(env, { now = Date.now(), limit = 30,
       reason: control.reason || null,
       updated_at: control.updated_at || null,
       launch_approved_sha: control.launch_approved_sha || null,
+      // Display-only projection of the same snapshot. No grant or receipt
+      // data is exposed and this field cannot authorize a command.
+      ...(env.MEL_AUTONOMY_ENGINE==='MAX2_ONLY'?{max2_scope:max2Access(env,control,now).scope}:{}),
     } : null,
     watchdog: watchdog || null,
     execution_policy: {

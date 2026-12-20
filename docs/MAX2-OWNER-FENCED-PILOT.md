@@ -373,3 +373,9 @@ Pour une nouvelle inspection locale après deux refus vérifiés, le Teacher re�
 Les neuf clés courtes désignent les mêmes champs. Aucune valeur ne vient du logiciel. Un doublon, un mélange des deux formats, un chemin différent ou une décision de vérification seule sont refusés. L’analyse, la sélection et la relecture indépendante du paquet utilisent le même décodage. Le diagnostic SQL renvoie uniquement des catégories. `REVIEW` signifie que la vérification du contenu reste nécessaire.
 
 Un plan recevable déclenche au plus la suite permise par son mandat. Le code, les contrôles de comportement, le Council et la publication gardent leurs propres exigences. Les essais locaux avec modèles ou les tests à réponses contrôlées ne qualifient aucune livraison réelle.
+
+### Questions sur les blocages dans le chat
+
+Une question courte comme « Pourquoi MAX2_CONTENTION_RETRY_EXHAUSTED ? » consulte `autonomy.status`. Un code du vocabulaire connu peut être expliqué même si le cycle courant signale un autre incident. La confirmation nécessite le rapprochement du cycle avec la mission active et la version du contrôle. Une question seule ne réserve pas le poste, ne relance aucune commande et ne crée aucune mission.
+
+Le panneau Activité affiche séparément un lancement en attente de vérification, un mandat de planification et une pause. La projection de ces états ne contient aucun reçu brut et ne donne aucun droit d’exécution.

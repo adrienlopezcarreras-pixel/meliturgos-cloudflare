@@ -623,6 +623,14 @@ test('CORE explains an adapted local plan once per request, never copies a promp
  assert.doesNotMatch(first.text,/PRIVATE|validé|terminé/);
  active.updated_at=now;
  assert.deepEqual(lesson(),first);
+ spec.local_proof_format='short-en-v1';
+ assert.equal(lesson(),undefined);
+ spec.local_proof_transport='bounded-text-v1';
+ assert.match(lesson().text,/neuf clés courtes.*encore vérifier/);
+ spec.local_proof_format='PRIVATE';
+ assert.equal(lesson(),undefined);
+ delete spec.local_proof_format;
+ delete spec.local_proof_transport;
  control.owner_stopped=true;
  assert.equal(lesson(),undefined);
  control.owner_stopped=false;
@@ -693,7 +701,28 @@ test('MAX2 report and French clarifications are read-only and use the latest mat
   assert.match(answer,/MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED/);
   assert.doesNotMatch(answer,/PLAN_COMMAND_UNRESOLVED/);
  }
+ const cited=await ask('Pourquoi MAX2_CONTENTION_RETRY_EXHAUSTED ?');
+ assert.match(cited,/cinq tentatives/i);
+ assert.match(cited,/envoi|envoyée/);
+ assert.match(cited,/ne confirme pas ce code/);
+ assert.match(cited,/MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED/);
+ assert.doesNotMatch(cited,/dernier cycle.*CONTENTION/i);
+ await observe('MAX2_CONTENTION_RETRY_EXHAUSTED');
+ const failure=await ask('MAX2_CONTENTION_RETRY_EXHAUSTED');
+ assert.match(failure,/Dernier cycle observé .*MAX2_CONTENTION_RETRY_EXHAUSTED/);
+ assert.match(failure,/cinq tentatives/i);
+ assert.doesNotMatch(failure,/ne confirme pas ce code/);
+ const proposal=await ask('Que signifie MAX2_PROOF_TEMPLATE_COPIED ?');
+ assert.match(proposal,/gabarit/);
+ assert.match(proposal,/ne confirme pas ce code/);
+ await observe('MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY');
+ const retry=await ask('Comment résoudre MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY ?');
+ assert.match(retry,/Dernier cycle observé .*MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY/);
+ assert.match(retry,/48/);
  await observe('MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE','unrelated');
+ const unrelated=await ask('MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED');
+ assert.match(unrelated,/ne confirme pas ce code/);
+ assert.doesNotMatch(unrelated,/Dernier cycle observé/);
  assert.doesNotMatch(await ask('Comment fonctionne ton MAX2 ?'),/REINSPECTION_REQUIRED/);
  assert.deepEqual(await repo.get(task.id),before);
  assert.equal((await DB.prepare('SELECT COUNT(*) n FROM dev_jobs').first()).n,1);
@@ -707,4 +736,45 @@ test('MAX2 live read cannot swallow an instruction or an unrelated explanation',
   'explique le fonctionnement de MAX2','comment fonctionne ton mode MAX ?', 'rapport complet sur MAX'])assert.equal(directMelSupervisionRead(q),true,q);
  for(const q of ['Explique le fonctionnement de mon four','Comment fonctionne un réseau ?','rapporte-moi 3 lignes max',
   'rapport sur MAX puis déploie','rapport de MAX pour GPT qui te corrige et lance le code','corrige la page de MAX2'])assert.equal(directMelSupervisionRead(q),false,q);
+});
+
+test('only a standalone diagnostic requests a MAX2 read, never a launch or a model',async()=>{
+ const {max2DiagnosticQuestion}=await import('../src/evolution/max2-chat-diagnostic.js');
+ const {directMelSupervisionRead, inferAutonomyControlIntent}=await import('../src/evolution/chat-intent.js');
+ const examples=['MAX2_CONTENTION_RETRY_EXHAUSTED','MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED',
+  'MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED','MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED',
+  'MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE','MAX2_PROOF_EDITS_INVALID','MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY',
+  'MAX2_PROOF_SCOPE_INVALID','MAX2_PROOF_TEMPLATE_COPIED','TEACHER_APPROVAL_CANDIDATE_SHA_STALE'];
+ for(const code of examples)for(const text of [code,'MEL, explique-moi le verrou '+code+' ?',
+  'Que veut dire `'+code.toLowerCase()+'` ?', 'Comment débloquer '+code+' ?']){
+   assert.equal(max2DiagnosticQuestion(text)?.code,code,text);
+   assert.equal(directMelSupervisionRead(text),true,text);
+   assert.deepEqual(inferAutonomyControlIntent(text),{id:'autonomy.status',input:{}});
+ }
+ for(const text of ['MAX2_PROOF_FAKE_PRIVATE','MAX2_INCIDENT_PLAN_X','exécute MAX2_CONTENTION_RETRY_EXHAUSTED',
+  'MAX2_PROOF_TEMPLATE_COPIED puis lance MAX','corrige MAX2_PROOF_SCOPE_INVALID','MAX2_PROOF_SCOPE_INVALID et publie',
+  'MAX2_PROOF_SCOPE_INVALID\nMAX2_PROOF_TEMPLATE_COPIED','MAX2_PROOF_TEMPLATE_COPIED? relance','MAX2_CONTENTION_RETRY_EXHAUSTED()']){
+   assert.equal(max2DiagnosticQuestion(text),null,text);
+   assert.equal(directMelSupervisionRead(text),false,text);
+ }
+});
+
+test('a quoted diagnostic is never confirmed by silence, an unrelated cycle, a pause or the absence of a matching decision',async()=>{
+ const {explainCitedMax2Diagnostic:explain}=await import('../src/evolution/max2-chat-diagnostic.js');
+ const code='MAX2_CONTENTION_RETRY_EXHAUSTED',answer='Réponse du runtime.';
+ const control={paused:false,max_autonomy:true};
+ const work={coordination:{blocked:true},active_jobs:[{}],max2:{runtime_enabled:true},
+  watchdog:{last_tick_at:new Date().toISOString(),last_block_reason:code}};
+ const matches={work,control};
+ assert.equal(explain(code,matches,answer),answer);
+ for(const sample of [null,{}, {work,control:{...control,paused:true}}, {work,control:{...control,owner_stopped:true}},
+  ...[{watchdog:null},{max2:null},{coordination:null},{active_jobs:[]},{active_jobs:[{},{}]},
+   {watchdog:{...work.watchdog,last_block_reason:'PRIVATE'}},{watchdog:{...work.watchdog,last_tick_at:'invalid'}}]
+   .map(patch=>({control,work:{...work,...patch}}))]){
+   const text=explain(code,sample,answer);
+   assert.match(text,/ne confirme pas ce code/);
+   assert.doesNotMatch(text,/PRIVATE/);
+   assert.ok(text.endsWith(answer));
+   assert.equal(explain('MAX2_PROOF_UNKNOWN',sample,answer),answer);
+ }
 });

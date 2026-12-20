@@ -1942,9 +1942,14 @@ function activityMarkup(a){
     else if(current&&wd.status==='ADVANCING'&&Date.parse(wd.last_advanced_at)===at)mode='⚡ MAX2 local · progression mesurée';
     else mode='⚡ MAX2 local · progression à confirmer';
   }
+  const preparation=c.paused?'préparation du code en pause':
+    !a.max2?.runtime_enabled||!c.max_autonomy?'préparation du code désactivée':
+    c.max2_scope==='CANDIDATE_PENDING'?'proposition locale en attente de Teacher et du contrôle de version':
+    c.max2_scope==='PLAN'?'mandat limité à la planification':
+    a.max2.package_enabled?'préparation du code soumise au mandat':'mandat de préparation à vérifier';
   let h=activitySection('Mode',
     '<div><b>'+esc(mode)+'</b></div>'
-    +(a.max2?'<div class="act-kv"><strong>Modèles locaux uniquement</strong> · '+(a.max2.runtime_enabled?'moteur configuré':'moteur désactivé')+' · '+(a.max2.package_enabled?'préparation du code soumise au mandat':'préparation du code désactivée')+'</div>':'')
+    +(a.max2?'<div class="act-kv"><strong>Modèles locaux uniquement</strong> · '+(a.max2.runtime_enabled?'moteur configuré':'moteur désactivé')+' · '+preparation+'</div>':'')
     +'<div class="act-kv">Garde-fou de progression : <b>'+esc(wd.status||'—')+'</b>'+(wd.tripped?' · <span class="act-bad">bloqué après '+esc(wd.consecutive_stalls??'?')+' cycles sans progrès</span>':'')+'</div>'
     +'<div class="act-kv">Dernier cycle : '+esc(wd.last_tick_at?activityTime(Date.parse(wd.last_tick_at)):'—')+' · dernière étape : '+esc(wd.last_advanced_at?activityTime(Date.parse(wd.last_advanced_at)):'aucune mesurée')+' · dernière livraison : '+esc(wd.last_delivered_at?activityTime(Date.parse(wd.last_delivered_at)):'aucune')+'</div>'
     +(wd.status==='LEASE_BUSY'

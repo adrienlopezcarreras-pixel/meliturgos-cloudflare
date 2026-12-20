@@ -1,4 +1,4 @@
-import {isBoundedIncidentPlan,proofQuestionText} from './max2-local-plan-json.js';
+import {isBoundedIncidentPlan,proofQuestionText,validProofFields} from './max2-local-plan-json.js';
 import {validIncidentLearningQuestions} from './max2-incident-learning.js';
 import {candidateLaunch} from './max2-candidate-qualification.js';
 // CORE's interpretation of MAX2 receipts. No decision here can authorize a
@@ -136,7 +136,7 @@ rule('REVIEW_CONTENT',true,'Le plan reprend des indications du gabarit. Je garde
   'MAX2_INCIDENT_PLAN_TEMPLATE');
 rule('REVIEW_CONTENT',true,'Un champ du plan dépasse 48 caractères. Je garde la réponse et demande des expressions courtes pour la prochaine revue.','MAX2_INCIDENT_PLAN_LENGTH');
 rule('REVIEW_CONTENT',true,'Une réponse laisse un champ obligatoire vide. Je garde le reçu. La prochaine revue doit préciser les six éléments de la correction.','MAX2_INCIDENT_PLAN_EMPTY');
-rule('REVIEW_CONTENT',true,'Les plans contiennent un champ trop long et un champ vide. Je conserve les deux reçus. La prochaine revue demandera six expressions de deux mots.','MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY');
+rule('REVIEW_CONTENT',true,'Les plans contiennent un champ trop long et un champ vide. Je conserve les deux reçus. La prochaine revue demandera six expressions de deux mots, de 48 caractères maximum chacune.','MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY');
 rule('REVIEW_CONTENT',true,'Le plan ne respecte pas les critères de correction. Il faut décrire la cause, le changement et un nouveau test sans supprimer les tests existants. Je conserve les reçus sans renvoi.',
   'MAX2_INCIDENT_PLAN_CONTENT');
 rule('REVIEW_CONTEXT',true,'Le plan et les extraits dépassent la capacité du codeur local. Il faut réduire le périmètre avec Teacher sans couper les preuves. Je conserve les reçus sans renvoi.',
@@ -234,13 +234,15 @@ export function activeLesson(job){
   if(proof!==undefined||incident!==undefined){
     if(spec.execution_policy!=='LOCAL_ONLY'||job.requested_by!=='mel-autonomy')return null;
     if(proof!==undefined){
-      if(incident!==undefined||!proofQuestionText(proof)||spec.local_planning_prompt_version!==7||
+      if(incident!==undefined||!proofQuestionText(proof)||!validProofFields(spec)||spec.local_planning_prompt_version!==7||
          spec.local_focus!==undefined||spec.local_coder_prompt_version!==undefined||
          job.optional_context?.proof_recipe_only!==true||!spec.roadmap_id||spec.roadmap_id!==job.optional_context.roadmap_id)return null;
     }else if(!isBoundedIncidentPlan(job)||!validIncidentLearningQuestions(incident))return null;
     const checks=(proof??incident).map(id=>planningChecks.get(id));
     if(!checks.every(Boolean))return null;
-    return 'J’ai adapté la demande de plan pour '+checks.join(' et ')+'. Je dois encore vérifier le résultat.';
+    const detail=proof&&spec.local_proof_format==='short-en-v1'
+      ?' La nouvelle demande utilise neuf clés courtes sans modifier les réponses archivées.':'';
+    return 'J’ai adapté la demande de plan pour '+checks.join(' et ')+'.'+detail+' Je dois encore vérifier le résultat.';
   }
   const issue=spec?.local_coder_prompt_version===2 && rememberedIssue.get(spec.local_coder_feedback);
   return issue?'Mentor a signalé un problème antérieur. Le nouveau mandat demande de vérifier '+issue+'. Le résultat reste à tester.':null;

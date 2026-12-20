@@ -1,3 +1,4 @@
+import { max2DiagnosticQuestion } from './max2-chat-diagnostic.js';
 import { isMelWorkReadinessQuestion, suppliedProgrammingExample } from '../api/chat-routing-context.js';
 import { classifySemanticOwnerIntent, shouldSemanticIntentCheck, isReadOnlyAdviceRequest } from './semantic-intent.js';
 import { createConversationService } from '../conversations/conversation-service.js';
@@ -81,6 +82,7 @@ export function isMelOperationalIdentityQuestion(text) {
 // A report for a reviewer stays in this conversation. Recognise short
 // corrections of the subject without turning a development order into a read.
 export function max2ReadKind(text){
+  if(max2DiagnosticQuestion(text))return 'diagnostic';
   const v=normalizedControlText(text).replace(/^(?:mel|stp)[ ,]+/,'').replace(/[?!. ]+$/,'');
   if(!v||v.length>140)return null;
   if(/^(?:(?:fais|donne|prepare|redige|montre)(?:[- ]moi)? )?(?:un |le |l['’])?(?:etat ?des? lieux|rapport|diagnostic|bilan|point)(?: actuel| complet)? (?:de|sur|du) (?:le mode )?max2?(?: pour (?:chat ?gpt|gpt|codex)(?: (?:qui te corrige|pour qu['’]il te corrige|afin qu['’]il te corrige))?)?$/.test(v))return 'report';
