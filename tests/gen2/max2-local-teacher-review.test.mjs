@@ -1667,7 +1667,7 @@ test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its 
   if(badPlan!=='MIGRATE'){
    for(let n=0;n<2;n++){
     const refusal=await cycle();
-    assert.equal(refusal.max2?.code,badPlan==='TEMPLATE'?'MAX2_INCIDENT_PLAN_TEMPLATE':'MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY',JSON.stringify(refusal.max2));
+    assert.equal(refusal.max2?.code,badPlan==='TEMPLATE'?(throughCode?'MAX2_INCIDENT_PLAN_DECISION_AND_TEMPLATE':'MAX2_INCIDENT_PLAN_TEMPLATE'):'MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY',JSON.stringify(refusal.max2));
     assert.equal(f.dispatches(),7);
    }
    const original=await read();

@@ -168,9 +168,9 @@ test('completed incident projects only bounded plan labels, tied to the exact de
  const result=text=>JSON.stringify({outputs:[{text}]});
  for(const r of journal)await db.prepare('INSERT INTO computer_commands VALUES(?,?,?,?,?,?,?,?)')
   .bind(r.commandId,r.deviceId,'SUCCEEDED',0,1,'{}',r.sessionId,result(JSON.stringify(plan))).run();
- for(const [patch,expected] of [[{CHANGEMENTS:'A'.repeat(49)},'LENGTH'],[{TESTS:' '},'BLANK'],[{RISQUES:'None'},'PLACEHOLDER'],
+ for(const [patch,expected] of [[{CHANGEMENTS:'A'.repeat(49)},'LENGTH'],[{TESTS:' '},'BLANK'],[{RISQUES:'None'},'PLACEHOLDER'],[{RISQUES:'无'},'PLACEHOLDER'],
    [{TESTS:'A\nB'},'MULTILINE'],[{FICHIERS:'OTHER_PRIVATE'},'PATH'],[{LIVE_CHECKS:'yes'},'DECISION'],[{TESTS:[]},'FIELDS'],
-   [{RISQUES:'<specific risk>'},'TEMPLATE'],[{CHANGEMENTS:'<fix cause>'},'TEMPLATE'],
+   [{RISQUES:'<specific risk>'},'TEMPLATE'],[{RISQUES:'specific risk'},'TEMPLATE'],[{CHANGEMENTS:'<fix cause>'},'TEMPLATE'],
    [JSON.stringify({...plan,TESTS:'<input expected>'}).replace('<','\\u003c'),'TEMPLATE'],
    [{CHANGEMENTS:'<other private markup>'},'MARKUP'],
    ['not-json','FORMAT'],['```json\n'+JSON.stringify(plan)+'\n```','REVIEW']]){

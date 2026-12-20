@@ -128,6 +128,8 @@ rule('REVIEW_PATH',true,'Le plan cite un autre fichier. Il faut reprendre le che
   'MAX2_INCIDENT_PLAN_PATH');
 rule('REVIEW_DECISION',true,'La correction exige une modification vérifiable. Une affirmation que le problème est déjà résolu ne suffit pas. Il faut un changement et un test. Je conserve les reçus sans renvoi.',
   'MAX2_INCIDENT_PLAN_DECISION');
+rule('REVIEW_CONTENT',true,'J’ai refusé les deux plans. L’un ne respecte pas la décision de corriger, l’autre recopie le gabarit. Je garde leurs reçus. La prochaine revue demandera un changement et un test précis, sans exemple à recopier.',
+  'MAX2_INCIDENT_PLAN_DECISION_AND_TEMPLATE');
 rule('REVIEW_CONTENT',true,'Le plan reprend des indications du gabarit. Je garde les reçus. La prochaine revue demandera une correction concrète et un nouveau test sans reprendre cet exemple.',
   'MAX2_INCIDENT_PLAN_TEMPLATE');
 rule('REVIEW_CONTENT',true,'Un champ du plan dépasse 48 caractères. Je garde la réponse et demande des expressions courtes pour la prochaine revue.','MAX2_INCIDENT_PLAN_LENGTH');
@@ -157,6 +159,7 @@ export function max2RepairDetail(code) {
     case 'MAX2_INCIDENT_PLAN_FORMAT':return 'Contrôler la fin de réponse, les neuf champs et les types imposés. Tester une réponse tronquée.';
     case 'MAX2_INCIDENT_PLAN_PATH':return 'Vérifier la copie du chemin source approuvé et le rejet du fichier de test comme cible de code.';
     case 'MAX2_INCIDENT_PLAN_DECISION':return 'Vérifier que le plan de correction demande un changement et ne déclare pas un résultat sans preuve.';
+    case 'MAX2_INCIDENT_PLAN_DECISION_AND_TEMPLATE':return 'Exiger la décision de modifier le code, retirer les exemples à recopier et vérifier les neuf champs sur les deux réponses.';
     case 'MAX2_INCIDENT_PLAN_TEMPLATE':return 'Retirer le gabarit de la prochaine consigne écrite et vérifier le changement proposé et son test.';
     case 'MAX2_INCIDENT_PLAN_CONTEXT':return 'Calculer la place du plan et des extraits pour le codeur. Revoir le périmètre avant Teacher sans tronquer les preuves.';
     case 'MAX2_INCIDENT_PLAN_LENGTH':return 'Exiger deux mots par champ sans tronquer la réponse. Vérifier les limites de 48 et 49 caractères.';
@@ -187,6 +190,7 @@ const expertQuestions = new Map([
   ['MAX2_INCIDENT_PLAN_LENGTH','Comment résoudre ce défaut de planification locale ? Exiger deux mots par champ sans tronquer la réponse. Vérifier les limites de 48 et 49 caractères.'],
   ['MAX2_INCIDENT_PLAN_EMPTY','Comment résoudre ce défaut de planification locale ? Remplacer les cases vides du gabarit par des indications et refuser toute indication recopiée.'],
   ['MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY','Comment résoudre ce défaut de planification locale ? Vérifier les six champs du plan et leur longueur. Refaire la revue avec des consignes courtes, sans combiner les réponses.'],
+  ['MAX2_INCIDENT_PLAN_DECISION_AND_TEMPLATE','Comment résoudre ce double refus ? Exiger la décision de modifier le code, retirer les exemples à recopier et vérifier les neuf champs sur les deux réponses.'],
   ['MAX2_INCIDENT_PLAN_TEMPLATE','Comment résoudre ce défaut de planification locale ? Retirer le gabarit de la prochaine consigne écrite et vérifier le changement proposé et son test.'],
   ['MAX2_INCIDENT_PLAN_CONTENT','Comment résoudre ce défaut de planification locale ? Tester les bornes de chaque champ, les instructions contradictoires et la présence d’un nouveau cas de régression.'],
   ['MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','Comment vérifier un reçu local lié à une version antérieure, archiver un plan sans commande et recommencer la revue sans double exécution ?'],

@@ -117,13 +117,15 @@ const planShapeColumns = [0,1].map(i=>{
       WHEN EXISTS(SELECT 1 FROM json_each(body) WHERE key!='LIVE_CHECKS' AND trim(value)='') THEN 'BLANK'
       WHEN EXISTS(SELECT 1 FROM json_each(body) WHERE key!='FICHIERS' AND length(value)>48) THEN 'LENGTH'
       WHEN EXISTS(SELECT 1 FROM json_each(body) WHERE lower(trim(value)) IN
-        ('none','null','n/a','na','-','...','todo','no','non','aucun','aucune','false','tbd','sans objet')) THEN 'PLACEHOLDER'
+        ('none','null','n/a','na','-','...','todo','no','non','aucun','aucune','false','tbd','sans objet',
+        '无','無','暂无','暫無','没有','沒有','不适用','不適用','无风险','無風險')) THEN 'PLACEHOLDER'
       WHEN EXISTS(SELECT 1 FROM json_each(body) WHERE instr(value,char(10)) OR instr(value,char(13))) THEN 'MULTILINE'
       WHEN json_extract(dev_jobs.result_json,'$.teacher_bridge.request.spec.local_incident_format')='compact-v2'
         AND EXISTS(SELECT 1 FROM json_each(body) WHERE instr(lower(value),'<fix cause>') OR
         instr(lower(value),'<input expected>') OR instr(lower(value),'<acceptance check>') OR
         instr(lower(value),'<existing function>') OR instr(lower(value),'<undo step>') OR
-        instr(lower(value),'<specific risk>')) THEN 'TEMPLATE'
+        instr(lower(value),'<specific risk>') OR
+        lower(trim(value)) IN ('fix cause','existing function','input expected','specific risk','undo step','acceptance check')) THEN 'TEMPLATE'
       WHEN json_extract(dev_jobs.result_json,'$.teacher_bridge.request.spec.local_incident_format')='compact-v2'
         AND EXISTS(SELECT 1 FROM json_each(body) WHERE value GLOB '*<?*>*') THEN 'MARKUP'
       ELSE 'REVIEW' END

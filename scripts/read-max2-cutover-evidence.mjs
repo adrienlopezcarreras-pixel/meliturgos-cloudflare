@@ -1,4 +1,5 @@
 // Operator diagnostic only: no DDL, mutation, provider invocation or launch grant.
+import {key as readerKey,projectReaderSample} from '../src/diagnostics/core-reader-sample.js';
 import {exactUnsubmittedTeacher} from '../src/evolution/max2-teacher-reservation.js';
 import {completedMax2LocalCommand} from '../src/evolution/max2-local-only-contract.js';
 import {pathToFileURL} from 'node:url';
@@ -32,6 +33,7 @@ const LEASE_SQL=`SELECT status,last_seen,
 const MAINTENANCE_SQL=`SELECT status,metadata_json,
  (CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)) AS observed_now
  FROM dev_bridge_state WHERE bridge_id='${MAINTENANCE_FENCE_ID}' LIMIT 1`;
+export const CODE_SAMPLE_SQL="SELECT last_seen,status,metadata_json FROM dev_bridge_state WHERE bridge_id=? LIMIT 1";
 const CHECKPOINT_SQL=`SELECT status,metadata_json,last_seen FROM dev_bridge_state WHERE bridge_id='${AUTONOMY_RUNTIME_CHECKPOINT_KEY}' LIMIT 1`;
 // Read only the three shared admission slots. Never export command IDs, plans,
 // payloads, device identities, or arbitrary state_json.
@@ -243,7 +245,7 @@ const progressReasons=new Set([
  'MAX2_LOCAL_RESULT_UNVERIFIED','MAX2_LOCAL_TERMINAL_FAILURE','MAX2_LOCAL_OUTCOME_UNKNOWN','MAX2_LOCAL_CLAIM_OVERDUE',
  'MAX2_LOCAL_COMMAND_IN_PROGRESS','MAX2_LOCAL_RECEIPT_SLOT_PENDING','MAX2_LOCAL_INFERENCE_ISOLATED',
  'MAX2_LOCAL_INFERENCE_REPLAY_BLOCKED','MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED',
- 'MAX2_INCIDENT_PLAN_TEMPLATE','MAX2_INCIDENT_PLAN_DECISION','MAX2_INCIDENT_PLAN_PATH','MAX2_INCIDENT_PLAN_CONTENT',
+ 'MAX2_INCIDENT_PLAN_TEMPLATE','MAX2_INCIDENT_PLAN_DECISION','MAX2_INCIDENT_PLAN_DECISION_AND_TEMPLATE','MAX2_INCIDENT_PLAN_PATH','MAX2_INCIDENT_PLAN_CONTENT',
  'MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY','MAX2_INCIDENT_PLAN_LENGTH','MAX2_INCIDENT_PLAN_EMPTY',
  'MAX2_INCIDENT_PLAN_CONTEXT','MAX2_INCIDENT_PLAN_FORMAT','MENTOR_JSON_INVALID',
  'MENTOR_CODE_SYNTAX_INVALID','MENTOR_UNINSPECTED_EDIT','MENTOR_TEST_REQUIRED'
@@ -550,6 +552,9 @@ export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fet
   const firstSlots=await receiptSlotSnapshot(select,before.deployed_sha);
   const control=await readAutonomyD1Evidence({...access,databaseId});
   if(!control.ok)return wait('CUTOVER_OWNER_CONTROL_UNPROVEN');
+  // Read once inside the two matching deployment and owner observations.
+  // Never run the tools here. An absent, expired or malformed sample is unknown.
+  const readerRows=localOnly?await select(CODE_SAMPLE_SQL,[readerKey]):[];
   const current_progress=localOnly&&firstMission
    ?await readCurrentProgress(select,firstMission,Date.now()):null;
   const second=await snapshot();
@@ -580,6 +585,7 @@ export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fet
   if(!uint(control.owner_control_version)||control.owner_control_version===0||control.launch_approved_sha!==after.deployed_sha)blockers.push('OWNER_EXACT_SHA_APPROVAL_UNPROVEN');
   const receipt_slot_observation=JSON.stringify(firstSlots)===JSON.stringify(secondSlots)?secondSlots:{state:'CHANGED_DURING_OBSERVATION',slots:[]};
   const report={ok:true,schema,...(current_progress?{current_progress}:{}),receipt_slot_observation,last_completed_stress,work_checkpoint_shape,diagnostic_policy:executionPolicy,proof_source:'live-cloudflare-and-d1-readonly',deployed_sha:after.deployed_sha,cloudflare_version_id:after.cloudflare_version_id,cutover:second,owner_control:ownerSnapshot(controlAfter),active_mission:secondMission,runtime_state:secondRuntime,rows_written:0,activation_authorized:false,blockers,observed_at:after.observed_at};
+  if(localOnly)report.core_reader_sample=(readerRows.length===1&&projectReaderSample(readerRows[0],Date.now(),after.deployed_sha,controlAfter))||{state:'UNVERIFIED'};
   // Preserve the v1 cloud view for existing consumers. Never infer the actual
   // selected PC policy or local hardware readiness from Cloudflare telemetry.
   report.admission_preflight=evaluateMax2RuntimeAdmissionPreflight(report);

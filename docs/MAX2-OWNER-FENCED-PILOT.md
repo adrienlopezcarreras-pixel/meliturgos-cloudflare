@@ -349,3 +349,11 @@ Le panneau d’activité reste devant les panneaux Code et Objectif. Le bouton d
 « Annuler les travaux ouverts » concerne tous les travaux ouverts de MAX et du chat, y compris les travaux en attente. Après confirmation, un seul envoi est possible entre les deux vues pendant l’opération. Le nombre affiché provient de la réponse du service. Sans reçu valide, vérifier l’activité avant toute nouvelle demande.
 
 Sur téléphone, Joindre, Envoyer et Interrompre occupent la même ligne. Vérifier les trois cibles en ouvrant la conversation à 320 × 680 et à 390 × 844 avec la navigation affichée.
+
+### Deux plans reçus et refusés
+
+Le modèle fournit lui-même les neuf champs. Une réponse qui recopie une indication entière, même sans les chevrons, reste refusée. Le contrôle vérifie aussi les réponses vides déguisées en mots courts en plusieurs langues. Les demandes antérieures gardent leur format et leurs octets.
+
+Quand une réponse contredit la décision et que l’autre recopie le gabarit, `MAX2_INCIDENT_PLAN_DECISION_AND_TEMPLATE` conserve les deux motifs dans le suivi. Le registre oriente la correction vers le plan et son test. Aucune nouvelle commande ne découle du seul diagnostic. La réinspection reste liée à la prochaine révision et au mandat qui lui correspond.
+
+Le relevé en lecture seule LOCAL_ONLY rapporte dans `core_reader_sample` le dernier contrôle de CORE sur le fichier de référence, avec la même durée de validité que dans le chat. Ce contrôle exige la version déployée et le mandat courant. Un résultat absent, périmé ou incohérent reste `UNVERIFIED`. La mesure ne modifie ni le manifeste ni les preuves du test de charge.

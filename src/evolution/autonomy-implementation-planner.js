@@ -911,6 +911,7 @@ export async function inspectApprovedMax2PlanningEvidence({env,job,authority,fet
   const proofPlan=local&&bridge.request.spec?.local_planning_prompt_version===7;
   let refusal;
   const problems=new Set();
+  const rejected=new Set();
   for(const candidate of evidence.candidates){
    try{
     // A correction cannot become an unproven "already implemented" claim.
@@ -920,6 +921,7 @@ export async function inspectApprovedMax2PlanningEvidence({env,job,authority,fet
      decodeMax2LocalPlanJson(candidate.text,7,code.files.slice(0,1));
      const issue=compactIncidentIssue(candidate.text,bridge.request.spec.local_incident_format);
      if(issue){
+      rejected.add(issue);
       refusal='MAX2_INCIDENT_PLAN_'+issue;
       continue;
      }
@@ -988,6 +990,7 @@ export async function inspectApprovedMax2PlanningEvidence({env,job,authority,fet
     }
     if(bounded){
      const reason=incidentPlanIssue(candidate.text,code.files);
+     rejected.add(reason);
      refusal??=reason;
      if(reason==='MAX2_INCIDENT_PLAN_CONTENT'){
       // Classify the rejected response only. Never shorten or fill a
@@ -1007,6 +1010,8 @@ export async function inspectApprovedMax2PlanningEvidence({env,job,authority,fet
    if(problems.has('LENGTH')&&problems.has('EMPTY'))return fail('MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY');
    return fail('MAX2_INCIDENT_PLAN_'+problems.values().next().value);
   }
+  if(rejected.has('TEMPLATE')&&rejected.has('MAX2_INCIDENT_PLAN_DECISION'))
+   return fail('MAX2_INCIDENT_PLAN_DECISION_AND_TEMPLATE');
   if(refusal==='MAX2_INCIDENT_PLAN_CONTENT'&&problems.size)
    return fail('MAX2_INCIDENT_PLAN_'+(problems.size===2?'LENGTH_AND_EMPTY':[...problems][0]));
   return fail(refusal||'MAX2_PLANNING_QUALITY_NOT_PROVEN');
