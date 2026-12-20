@@ -112,6 +112,16 @@ export async function localPlanTransport(env,now=Date.now()){
  return strict;
 }
 
+// A change of transport is a change of Teacher input. Only a *new* V6
+// incident or V7 proof request can choose text. Never adapt a signed DAG.
+export async function needsBoundedPlanReview(env,job){
+ const spec=job?.result_json?.teacher_bridge?.request?.spec;
+ const version=spec?.local_planning_prompt_version;
+ if(!((version===6&&isBoundedIncidentPlan(job))||
+      (version===7&&spec.local_proof_transport==null&&isMax2ProofPlan(job))))return false;
+ return max2PlanningSchemaMode(job,version)==='implement-v1'&&await localPlanTransport(env)==='bounded-text-v1';
+}
+
 // Empty values force a rejection if a planner just copies the template.
 // Schema validation on return is identical to native structured decoding.
 export function boundedPlanTemplate(path){

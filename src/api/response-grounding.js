@@ -262,7 +262,7 @@ export function formatVerifiedDevBridgeStatusResponse(state, { fallback = '' } =
 // for tokens/keys she does not need to develop herself.
 export const MAX_MODE_EXPLANATION = 'MAX2 est mon moteur d’auto-développement autonome sous mandat : il sélectionne les missions, organise les inspections et la revue Teacher, puis prépare le plan, la génération locale, les tests, le Council et une publication protégée sous mandat. Je distingue capacité codée, autorisation actuelle et preuve d’exécution. Une pause propriétaire, un refus des plans ou une preuve manquante bloque seulement l’étape concernée ; je conserve les reçus sans rejouer les commandes. Le code peut être préparé sur une branche candidate ; MAX2 ne déploie en production que sous autorisation applicable et après les contrôles requis. Je ne demande aucun token GitHub personnel, clé Stripe, webhook ou autre secret dans le chat pour cela. Aucun changement de production ni surcoût ne découle d’une simple déclaration de capacité.';
 
-export function formatVerifiedAutonomyRuntimeResponse(result, { fallback = '', operation = 'tick', explainMax = false, nextMission = false, incidentKey = null, repeatRead = false } = {}) {
+export function formatVerifiedAutonomyRuntimeResponse(result, { fallback = '', operation = 'tick', explainMax = false, max2Read = null, nextMission = false, incidentKey = null, repeatRead = false } = {}) {
   if (!result || typeof result !== 'object') return String(fallback || '').trim();
 
   const status = String(result.status || result.readiness?.status || 'UNKNOWN').toUpperCase();
@@ -328,6 +328,10 @@ export function formatVerifiedAutonomyRuntimeResponse(result, { fallback = '', o
   if (operation==='status' && result.work?.max2) {
     const {max2,coordination,supervision,active_jobs:jobs,waiting}=result.work;
     const job=jobs?.length===1?jobs[0]:null;
+    if(max2Read==='process'||max2Read==='platform'){
+      lines.push('CORE suit mes missions et les incidents à chaque cycle. MAX2 prend une mission, inspecte le code de la version candidate et soumet le plan à Teacher. Après validation, les modèles locaux préparent la modification et ses tests.');
+      lines.push('Je vérifie les reçus avant de poursuivre. Si le résultat d’une commande est incertain, je recherche son reçu pour éviter de l’exécuter deux fois. Une publication protégée exige les tests réussis, la revue du Council et le mandat correspondant.');
+    }
     if(control.paused===true) {
       lines.push(awaitingOwnerLaunch?'MAX2 est en pause depuis la mise à jour. La nouvelle version attend un lancement propriétaire.':'MAX2 est en pause. Aucune reprise automatique n’est engagée.');
     } else if(control.max_autonomy!==true) lines.push('MAX2 est désactivé.');
@@ -337,6 +341,15 @@ export function formatVerifiedAutonomyRuntimeResponse(result, { fallback = '', o
       const name=/^(?:ROADMAP-PROOF-)?(?:GEN2|MEL)-[A-Z0-9-]{1,44}$/.test(job.roadmap_id||'')?job.roadmap_id:'mission en cours';
       lines.push('MAX2 · '+name+' · '+(coordination?.blocked?'bloqué':'suivi actif')+'.');
       lines.push(coordination?.message || (job.max2_stage?job.status_text:'Étape locale à vérifier dans Activité.'));
+      // currentMax2Decision has already matched mission, status, control
+      // revision and age. Never infer a live diagnosis from older documents.
+      const wd=result.work.watchdog;
+      const code=wd?.last_block_reason;
+      const at=Date.parse(wd?.last_tick_at);
+      if(coordination&&/^[A-Z][A-Z0-9_]{2,94}$/.test(code??'')&&Number.isFinite(at)){
+        lines.push('Dernier cycle observé · '+new Date(at).toISOString().slice(0,19).replace('T',' ')+' UTC · '+code+'.');
+      }else if(max2Read)lines.push('Je n’ai pas de diagnostic récent confirmé pour cette étape.');
+
     }
     if(Number.isSafeInteger(waiting)&&waiting>0)lines.push('Missions en attente · '+waiting+'.');
     if(!max2.package_enabled)lines.push('La préparation de code est désactivée sur cette version. Aucun paquet ne peut être publié par MAX2 dans cet état.');

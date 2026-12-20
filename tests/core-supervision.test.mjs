@@ -649,3 +649,62 @@ test('a bounded incident lesson reuses only the exact local inspection contract'
  spec.local_focus.ranges.pop();
  assert.equal(activeLesson(job),null);
 });
+
+test('MAX2 report and French clarifications are read-only and use the latest matching receipt',async t=>{
+ const DB=await setup(t),at=Date.now()-19000;
+ for(const column of ['path','client_ip','user_agent','request_method','response_status','error_message','duration_ms'])await DB.prepare('ALTER TABLE audit_logs ADD COLUMN '+column).run();
+ const {D1DevJobRepository}=await import('../src/dev/d1-dev-job-repository.js');
+ const {recordAutonomyProgressWatchdog}=await import('../src/evolution/autonomy-progress-watchdog.js');
+ const repo=new D1DevJobRepository(DB);
+ const metadata=JSON.stringify({paused:false,max_autonomy:true,owner_stopped:false,owner_control_version:at});
+ await DB.prepare('INSERT INTO dev_bridge_state VALUES(?,?,?,?)').bind('mel-autonomy-control',at,'RUNNING',metadata).run();
+ const task=await repo.create({id:'local-example',requested_by:'mel-autonomy',goal:'PRIVATE_CONTENT',
+   optional_context:{roadmap_id:'ROADMAP-PROOF-MEL-SOV-02'}});
+ await repo.update(task.id,{status:'TEACHER_APPROVED'},{expected:task});
+ const before=await repo.get(task.id);
+ const observe=async(code,id=task.id)=>recordAutonomyProgressWatchdog(DB,{max2:{kind:'WAIT',code},
+  progress:{job_id:id,job_status:before.status,waiting_external:true,work_remaining:true,block_reason:code}},
+  {maxAutonomy:true,now:Date.now()});
+ let calls=0;
+ const env={DB,MELITURGOS_USER:'fixture',MELITURGOS_PASSWORD:'test-only',MEL_AUTONOMY_ENGINE:'MAX2_ONLY',
+  MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true',AI:{async run(){calls++;throw Error('NO_INFERENCE')}}};
+ const ask=async text=>{
+  const r=await worker.fetch(new Request('https://mel.example/api/chat',{method:'POST',
+    headers:{authorization:'Basic '+btoa('fixture:test-only'),'content-type':'application/json'},
+    body:JSON.stringify({text,conversation_id:'bounded-chat',stream:true,intent_context:{surface:'mel-full',role:'developer',requested_mode:'code'}})}),env);
+  assert.match(r.headers.get('content-type'),/ndjson/);
+  const frames=(await r.text()).trim().split('\n').map(s=>JSON.parse(s));
+  assert.equal(frames.at(-1).type,'done');
+  assert.deepEqual(frames.at(-1).result.tool_results.map(r=>r.capability),['autonomy.status']);
+  const answer=frames.filter(f=>f.type==='delta').map(f=>f.text).join('');
+  assert.doesNotMatch(answer,/PRIVATE_CONTENT|synthèse IA|ne peux pas répondre|local-example|MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE/i);
+  return answer;
+ };
+ await observe('MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED');
+ const report=await ask('fais moi un étatde lieux de max pour gpt qui te corrige');
+ assert.match(report,/MEL-SOV-02/);
+ assert.match(report,/MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED/);
+ assert.match(report,/UTC/);
+ assert.doesNotMatch(report,/REINSPECTION_REQUIRED/);
+ await observe('MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED');
+ for(const question of ['tu commences à comprendre commenttu fonctionnes alors ?', 'le fonctionnement de ton max je veux dire']){
+  const answer=await ask(question);
+  assert.match(answer,/CORE/);assert.match(answer,/Teacher/);assert.match(answer,/tests/);assert.match(answer,/Council/);
+  assert.match(answer,/MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED/);
+  assert.doesNotMatch(answer,/PLAN_COMMAND_UNRESOLVED/);
+ }
+ await observe('MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE','unrelated');
+ assert.doesNotMatch(await ask('Comment fonctionne ton MAX2 ?'),/REINSPECTION_REQUIRED/);
+ assert.deepEqual(await repo.get(task.id),before);
+ assert.equal((await DB.prepare('SELECT COUNT(*) n FROM dev_jobs').first()).n,1);
+ assert.equal((await DB.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first()).metadata_json,metadata);
+ assert.equal(calls,0);
+});
+
+test('MAX2 live read cannot swallow an instruction or an unrelated explanation',async()=>{
+ const {directMelSupervisionRead}=await import('../src/evolution/chat-intent.js');
+ for(const q of ['Fais-moi un état des lieux de MAX2 pour GPT','le fonctionnement de ton max je veux dire',
+  'explique le fonctionnement de MAX2','comment fonctionne ton mode MAX ?', 'rapport complet sur MAX'])assert.equal(directMelSupervisionRead(q),true,q);
+ for(const q of ['Explique le fonctionnement de mon four','Comment fonctionne un réseau ?','rapporte-moi 3 lignes max',
+  'rapport sur MAX puis déploie','rapport de MAX pour GPT qui te corrige et lance le code','corrige la page de MAX2'])assert.equal(directMelSupervisionRead(q),false,q);
+});
