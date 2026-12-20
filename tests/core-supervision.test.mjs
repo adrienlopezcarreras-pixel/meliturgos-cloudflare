@@ -730,11 +730,55 @@ test('MAX2 report and French clarifications are read-only and use the latest mat
  const retry=await ask('Comment résoudre MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY ?');
  assert.match(retry,/Dernier cycle observé .*MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY/);
  assert.match(retry,/48/);
+ const receipt='MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED';
+ const history=await ask('Que veut dire '+receipt+' ?');
+ assert.match(history,/ne confirme pas ce code/);
+ assert.match(history,/commande.*version/i);
+ assert.doesNotMatch(history,/Dernier cycle observé .*RECEIPT_UNVERIFIED/);
+ await observe(receipt);
+ const checked=await ask(receipt);
+ assert.match(checked,/Dernier cycle observé .*RECEIPT_UNVERIFIED/);
+ assert.match(checked,/journal de Teacher/);
+ assert.doesNotMatch(checked,/ne confirme pas ce code/);
  await observe('MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE','unrelated');
  const unrelated=await ask('MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED');
  assert.match(unrelated,/ne confirme pas ce code/);
  assert.doesNotMatch(unrelated,/Dernier cycle observé/);
  assert.doesNotMatch(await ask('Comment fonctionne ton MAX2 ?'),/REINSPECTION_REQUIRED/);
+ const {ensureCompanionSovereigntyTables}=await import('../src/portability/companion-sovereignty-executor.js');
+ await ensureCompanionSovereigntyTables(DB);
+ const now=Date.now();
+ await DB.prepare('INSERT INTO computer_devices(id,token_hash,name,platform,capabilities,allowed_apps,halted,created_at,last_seen_at,metadata) VALUES(?,?,?,?,?,?,?,?,?,?)')
+  .bind('local-example','fixture','pc','windows','[]','[]',0,now,now,'{}').run();
+ async function pc(version,contract,overrides={}){
+  const data={engine_heartbeat_at:now,engine_version:version,max2_observed_cpu_guard_contract:contract,
+   remote_access_enabled:true,local_only_ollama_contract:'v1',local_only_model_digest_contract:'v1',
+   local_compute_enabled:true,local_compute_profile:'balanced',local_compute_telemetry:{observed_at:now,
+    cpu_percent:25,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:false,active_jobs:0,
+    private_note:'PRIVATE_CONTENT',...overrides}};
+  await DB.prepare('UPDATE computer_devices SET metadata=? WHERE id=?').bind(JSON.stringify(data),'local-example').run();
+ }
+ await pc('1.5.49','v2');
+ const legacy=await ask('Pourquoi MAX2 ne fonctionne pas à 35 % ?');
+ assert.match(legacy,/1\.5\.50.*v3/);
+ assert.match(legacy,/35 %.*60 %/);
+ assert.doesNotMatch(legacy,/Dernier cycle observé|disponibilité du PC.*confirmer/);
+ const mentioned=await ask('LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE');
+ assert.match(mentioned,/ne confirme pas ce code/);
+ assert.match(mentioned,/1\.5\.50/);
+ await pc('1.5.50','v3',{cpu_percent:82.5});
+ const cpu=await ask('Pourquoi le mode PC est rouge ?');
+ assert.match(cpu,/82,5 %.*80 %/);
+ assert.doesNotMatch(cpu,/1\.5\.50/);
+ await pc('1.5.50','v3',{free_ram_mb:3920});
+ assert.match(await ask('diagnostic de MAX2'),/3920 Mio.*4096 Mio/);
+ await pc('1.5.50','v3',{cpu_percent:92,observed_at:now-120000});
+ assert.doesNotMatch(await ask('diagnostic de MAX2'),/92 %|3920 Mio|1\.5\.50/);
+ await pc('1.5.50','v3');
+ const recovered=await ask('Pourquoi le mode PC n’est plus vert ?');
+ assert.match(recovered,/Équilibré 35 % disponible/);
+ assert.doesNotMatch(recovered,/1\.5\.50|3920 Mio|82,5 %|disponibilité du PC.*confirmer/);
+ assert.equal((await DB.prepare('SELECT COUNT(*) n FROM computer_commands').first()).n,0);
  assert.deepEqual(await repo.get(task.id),before);
  assert.equal((await DB.prepare('SELECT COUNT(*) n FROM dev_jobs').first()).n,1);
  assert.equal((await DB.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first()).metadata_json,metadata);
@@ -761,6 +805,9 @@ test('only a standalone diagnostic requests a MAX2 read, never a launch or a mod
  const {max2DiagnosticQuestion}=await import('../src/evolution/max2-chat-diagnostic.js');
  const {directMelSupervisionRead, inferAutonomyControlIntent}=await import('../src/evolution/chat-intent.js');
  const examples=['MAX2_CONTENTION_RETRY_EXHAUSTED','MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED',
+  'MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED','MAX2_LOCAL_TEACHER_RECEIPT_ABSENT',
+  'MAX2_LOCAL_TEACHER_RECEIPT_RECONCILIATION_REQUIRED','MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN',
+  'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE','MAX2_LOCAL_TEACHER_CPU_COOLDOWN','MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED',
   'MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED','MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED',
   'MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE','MAX2_PROOF_EDITS_INVALID','MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY',
   'MAX2_PROOF_SCOPE_INVALID','MAX2_PROOF_TEMPLATE_COPIED','TEACHER_APPROVAL_CANDIDATE_SHA_STALE'];
@@ -770,7 +817,14 @@ test('only a standalone diagnostic requests a MAX2 read, never a launch or a mod
    assert.equal(directMelSupervisionRead(text),true,text);
    assert.deepEqual(inferAutonomyControlIntent(text),{id:'autonomy.status',input:{}});
  }
- for(const text of ['MAX2_PROOF_FAKE_PRIVATE','MAX2_INCIDENT_PLAN_X','exécute MAX2_CONTENTION_RETRY_EXHAUSTED',
+ for(const text of ['Pourquoi MAX2 ne fonctionne pas à 35 % ?','Pourquoi le mode PC est-il en attente ?',
+  'Pourquoi le mode PC n’est plus vert ?','Pourquoi MAX2 reste bloqué avec le profil Équilibré ?']){
+  assert.equal(directMelSupervisionRead(text),true,text);
+  assert.deepEqual(inferAutonomyControlIntent(text),{id:'autonomy.status',input:{}});
+ }
+ for(const text of ['Pourquoi le mode PC est rouge puis relance MAX2','Pourquoi mon PC est rouge ?',
+  'Active MAX2 à 35 %','Pourquoi MAX2 reste bloqué à 35 % et change le profil',
+  'MAX2_PROOF_FAKE_PRIVATE','MAX2_INCIDENT_PLAN_X','exécute MAX2_CONTENTION_RETRY_EXHAUSTED',
   'MAX2_PROOF_TEMPLATE_COPIED puis lance MAX','corrige MAX2_PROOF_SCOPE_INVALID','MAX2_PROOF_SCOPE_INVALID et publie',
   'MAX2_PROOF_SCOPE_INVALID\nMAX2_PROOF_TEMPLATE_COPIED','MAX2_PROOF_TEMPLATE_COPIED? relance','MAX2_CONTENTION_RETRY_EXHAUSTED()']){
    assert.equal(max2DiagnosticQuestion(text),null,text);

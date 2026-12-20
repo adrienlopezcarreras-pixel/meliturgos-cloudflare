@@ -102,6 +102,8 @@ export function max2ReadKind(text){
   const v=normalizedControlText(text).replace(/^(?:mel|stp)[ ,]+/,'').replace(/[?!. ]+$/,'');
   if(!v||v.length>140)return null;
   if(operationalDiagnosis(v))return 'report';
+  if(/^pourquoi (?:le )?mode pc (?:(?:est(?:-il)? |reste |passe (?:au |en )?)(?:rouge|orange|en attente)|n['’]est(?:-il)? (?:pas|plus) vert)$/.test(v)||
+     /^pourquoi max2? (?:ne (?:fonctionne|marche|demarre) (?:pas|plus)|reste bloque|est bloque) (?:a (?:15|35|60) ?%|(?:avec|sur) le profil (?:leger|equilibre|performances?))$/.test(v))return 'report';
   if(/^(?:(?:fais|donne|prepare|redige|montre)(?:[- ]moi)? )?(?:un |le |l['’])?(?:etat ?des? lieux|rapport|diagnostic|bilan|point)(?: actuel| complet)? (?:de|sur|du) (?:le mode )?max2?(?: pour (?:chat ?gpt|gpt|codex)(?: (?:qui te corrige|pour qu['’]il te corrige|afin qu['’]il te corrige))?)?$/.test(v))return 'report';
   if(/^(?:(?:explique|decris)(?:[- ]moi)? |je (?:parle de|veux dire) )?(?:(?:le )?fonctionnement (?:de (?:ton |mon )?|du )|comment (?:fonctionne |marche |tourne |est construit )(?:ton |le )?)(?:mode |moteur )?max2?(?:,? je veux dire)?$/.test(v))return 'process';
   if(/^(?:tu (?:commences a comprendre|comprends|sais) |(?:comprends|sais)[- ]tu )?coi?mment ?tu fonc(?:ti|it)onnes(?: alors)?$/.test(v))return 'platform';

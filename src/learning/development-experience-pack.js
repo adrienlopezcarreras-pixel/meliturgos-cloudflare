@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-admission-et-diagnostic-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Expliquer dans le chat un blocage de calcul local après une bascule de profil ou une pause.',
+    input: 'Le propriétaire cite un reçu ou un profil. La dernière observation du PC peut différer du dernier cycle de la mission.',
+    before: 'Perdre la mesure en ne transmettant que la disponibilité du poste, ou déduire le blocage actuel du code cité.',
+    after: 'Conserver uniquement les valeurs contrôlées de la décision locale. Rapprocher séparément la mission et son cycle. Écarter les mesures périmées, respecter la pause et ne lancer aucune commande pour répondre.',
+    rationale: 'Un profil compatible ne prouve aucune exécution. Le poste peut changer entre une alerte et la question du propriétaire.',
+    tests: ['tests/core-supervision.test.mjs','tests/gen2/max2-activity.test.mjs'],
+    tags: ['max2','admission','diagnostic','chat'],
+    validated: false,
+    quality: 1,
+    created_at: 1797805680838
+  }),
+  Object.freeze({
     id: 'codex-max2-pause-et-chronologie-20261220',
     source: 'codex',
     domain: 'autonomy',
