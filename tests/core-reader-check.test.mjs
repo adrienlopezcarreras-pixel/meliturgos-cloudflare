@@ -43,7 +43,7 @@ async function setup(t){
 
 test('a failed live repository check explains the actual refusal without revealing the provider response',async t=>{
  const f=await setup(t);
- for(const [status,reason,description] of [[401,'AUTHENTICATION',/authentification/],[403,'ACCESS_DENIED',/refusé/],
+ for(const [status,reason,description] of [[302,'REDIRECT_REJECTED',/redirigée/],[401,'AUTHENTICATION',/authentification/],[403,'ACCESS_DENIED',/refusé/],
     [429,'RATE_LIMIT',/limite de requêtes/],[404,'NOT_FOUND',/introuvable/],[503,'UNAVAILABLE',/indisponible/]]){
   f.refusal=status;
   assert.equal(await f.tick(),'INCOMPLETE');

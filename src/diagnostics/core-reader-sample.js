@@ -7,6 +7,7 @@ const repositoryIssues=Object.freeze({
  NOT_FOUND:'Dépôt introuvable avec les droits actuels.',
  INVALID_RESPONSE:'Les métadonnées reçues ne confirment pas le dépôt configuré.',
  TIMEOUT:'La lecture GitHub a dépassé le délai.',
+ REDIRECT_REJECTED:'La lecture du dépôt a été redirigée. Je ne peux pas confirmer sa destination.',
  NETWORK:'La connexion à GitHub a échoué.',
  UNAVAILABLE:'Le service de lecture GitHub est indisponible.',
 });
@@ -21,6 +22,7 @@ export function classifyRepositoryIssue(code){
   case 'GITHUB_REPOSITORY_READ_FAILED_HTTP_404':return 'NOT_FOUND';
   case 'GITHUB_REPOSITORY_READ_INVALID_RESPONSE':
   case 'GITHUB_REPOSITORY_READ_FAILED_INVALID_RESPONSE':return 'INVALID_RESPONSE';
+  case 'GITHUB_REPOSITORY_READ_FAILED_REDIRECT_REJECTED':return 'REDIRECT_REJECTED';
   case 'TIMEOUT':
   case 'GITHUB_REPOSITORY_READ_FAILED_FETCH_ABORTERROR':
   case 'GITHUB_REPOSITORY_READ_FAILED_FETCH_TIMEOUTERROR':return 'TIMEOUT';

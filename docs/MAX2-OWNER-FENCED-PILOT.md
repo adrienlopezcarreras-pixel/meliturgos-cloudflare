@@ -427,3 +427,9 @@ The isolated claim matrix exercises 45,045 combinations. Teacher, SQLite, receip
 « Pourquoi MAX2 ne fonctionne pas à 35 % ? » et « Pourquoi le mode PC n’est plus vert ? » interrogent `autonomy.status`. Le panneau et le chat utilisent la même décision locale. Le profil choisi reste inchangé. La réponse distingue la compatibilité du moteur, la charge mesurée et la mémoire libre. Une donnée invalide ou trop ancienne ne permet pas de publier un pourcentage.
 
 Une question sur `MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED` demande une explication et la lecture du cycle. Après une pause ou un changement de mission, le code cité garde sa définition sans être présenté comme un blocage actif. Aucune commande ne part du chat pour effectuer ce diagnostic. Un profil de nouveau disponible exige toujours le reçu d’exécution.
+
+### Lecture du dépôt depuis le Worker
+
+Le runtime Cloudflare refuse `redirect: 'error'` à la construction de la requête. Les lecteurs GitHub de CORE et MAX2 emploient `manual` et rejettent les redirections. Un instantané du relais conserve sa provenance. Seule une lecture directe du bon dépôt peut confirmer `repository_live`.
+
+Le test `tests/max2-github-read-workerd.test.mjs` exécute les lecteurs et le bus de capacités dans workerd avec des réponses HTTP contrôlées. Il vérifie le dépôt, les exécutions GitHub, la branche et les fichiers à la révision inspectée. Seule une réponse 404 de l’API sur un chemin épinglé, suivie d’une confirmation du commit, peut établir son absence. Le contrôle en production reste distinct et porte sur la révision déployée.

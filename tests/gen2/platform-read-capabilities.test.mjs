@@ -414,7 +414,7 @@ test('access refusal does not contaminate a concurrent live read or spill provid
  assert.doesNotMatch(JSON.stringify(requests),/\bprivate upstream\b|\bmessage\b/);
 });
 
-for(const outcome of ['online','invalid','limited','offline','exhausted']){
+for(const outcome of ['online','invalid','limited','offline','exhausted','redirect']){
  test('CORE tests direct repository access even with a fresh relay - '+outcome,async()=>{
   const {diagnoseChatCodeAccess}=await import('../../src/api/chat-code-diagnostic.js');
   const repo='owner/repo',env={MEL_GITHUB_REPOSITORY:repo};
@@ -424,6 +424,8 @@ for(const outcome of ['online','invalid','limited','offline','exhausted']){
   }};
   registerPlatformReadCapabilities(bus,{env,githubRelayStore:relay,fetchImpl:async(url,options)=>{
    traffic.push([String(url),options.method]);
+   assert.equal(options.redirect,'manual');
+   if(outcome==='redirect')return Response.redirect('https://invalid.example/PRIVATE_PROVIDER',307);
    if(outcome==='offline')throw Error('PRIVATE_PROVIDER');
    if(outcome==='limited')return json({message:'PRIVATE_PROVIDER'},429);
    if(outcome==='exhausted')return Response.json({message:'PRIVATE_PROVIDER'},{status:403,headers:{'x-ratelimit-remaining':'0'}});
@@ -435,7 +437,7 @@ for(const outcome of ['online','invalid','limited','offline','exhausted']){
   const diagnostic=await diagnoseChatCodeAccess({bus,env,context:owner});
   assert.deepEqual(traffic,[['https://api.github.com/repos/owner/repo','GET']]);
   assert.equal(diagnostic.summary.repository_live,outcome==='online');
-  assert.equal(diagnostic.summary.repository_issue,({invalid:'INVALID_RESPONSE',offline:'NETWORK',limited:'RATE_LIMIT',exhausted:'RATE_LIMIT'})[outcome]);
+  assert.equal(diagnostic.summary.repository_issue,({invalid:'INVALID_RESPONSE',offline:'NETWORK',limited:'RATE_LIMIT',exhausted:'RATE_LIMIT',redirect:'REDIRECT_REJECTED'})[outcome]);
   if(outcome!=='online')assert.equal(diagnostic.summary.repository_snapshot,true);
   assert.equal(diagnostic.summary.verified,false,'two missing readers cannot become a positive proof');
   assert.doesNotMatch(JSON.stringify(diagnostic),/PRIVATE_PROVIDER/);

@@ -9,7 +9,8 @@ export function createMax2ApprovedPathExists(options={}){
  const reader=createGitHubCodeReader({...config,fetchImpl:async(url,init)=>{
   const target=new URL(url);
   if(target.origin!=='https://api.github.com')throw fail('CODE_APPROVED_PATH_UNAVAILABLE');
-  return fetchImpl(url,{...init,redirect:'error'});
+  if(init.redirect!=='manual')throw fail('CODE_APPROVED_PATH_UNAVAILABLE');
+  return fetchImpl(url,init);
  }});
  // One promise per immutable inspection, never shared across Workers,
  // branches or bearer credentials. A cache miss still needs a pinned read.

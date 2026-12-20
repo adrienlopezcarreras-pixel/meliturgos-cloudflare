@@ -322,7 +322,7 @@ test('CORE compares deployed SHA to the owner repository, never accepts code, ti
  const one={base,head,state:'open',merged_at:null,number:3,title:'PRIVATE'};
  let calls=0;
  const read=async(url,opts)=>{
-  calls++;assert.equal(opts.redirect,'error');assert.equal(opts.headers.authorization,undefined);
+  calls++;assert.equal(opts.redirect,'manual');assert.equal(opts.headers.authorization,undefined);
   assert.ok(url.startsWith('https://api.github.com/repos/'+repository+'/'));
   return Response.json(url.includes('git/ref')?{ref:'refs/heads/main',object:{type:'commit',sha:head.sha}}:
    [one,{...one,number:4,head:{...head,repo:{full_name:'FORK'}}},

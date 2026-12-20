@@ -43,7 +43,7 @@ test('75 approved imports share one exact tree and do not infer missing paths or
  const treeSha='b'.repeat(40),calls=[];
  const entries=Array.from({length:75},(_,n)=>({path:'src/mod'+n+'.js',type:'blob',mode:'100644',size:1,sha:'a'.repeat(40)}));
  const exists=createMax2ApprovedPathExists({repository:'owner/repo',pinnedSha:sha,indexImports:true,fetchImpl:async(url,init)=>{
-  calls.push(url);assert.equal(init.redirect,'error');
+  calls.push(url);assert.equal(init.redirect,'manual');
   if(url.endsWith('/git/commits/'+sha))return Response.json({sha,tree:{sha:treeSha}});
   if(url.endsWith('/git/trees/'+treeSha+'?recursive=1'))return Response.json({sha:treeSha,tree:entries,truncated:false});
   if(url.includes('/contents/'))return new Response(null,{status:404});
