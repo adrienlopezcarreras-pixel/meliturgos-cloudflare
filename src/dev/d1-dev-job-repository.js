@@ -242,7 +242,7 @@ export class D1DevJobRepository {
   // Create an independent view, never mutate the original/shared repository.
   // This is a D1-only capability: the caller must supply the acquired lease
   // owner and the persisted owner-control version from that invocation.
-  scopeAutonomyRuntimeWrites({ owner, controlVersion, signal = null } = {}) {
+  scopeAutonomyRuntimeWrites({ owner, controlVersion, signal = null, chatPreflight = null } = {}) {
     if (!this.db || typeof owner !== 'string' || !owner.trim()
       || !Number.isSafeInteger(controlVersion) || controlVersion <= 0) {
       throw Object.assign(new Error('AUTONOMY_RUNTIME_WRITE_AUTHORITY_REQUIRED'), {
@@ -256,7 +256,8 @@ export class D1DevJobRepository {
     }
     const scoped = Object.create(this);
     Object.defineProperty(scoped, runtimeWriteAuthority, {
-      value: Object.freeze({ owner, controlVersion, signal }),
+      value: Object.freeze({ owner, controlVersion, signal,
+        chatPreflight: chatPreflight && Object.freeze({...chatPreflight}) }),
     });
     return scoped;
   }
@@ -265,11 +266,25 @@ export class D1DevJobRepository {
     const authority = this[runtimeWriteAuthority];
     if (!authority) return this.db.prepare(sql);
     authority.signal?.throwIfAborted();
-    const stmt = this.db.prepare(sql + RUNTIME_WRITE_FENCE_SQL);
+    // The supervised chat path can only prepare its original, untouched
+    // request. Recheck the authority and the envelope in the same D1 write.
+    const chat=authority.chatPreflight;
+    const chatFence=chat ? ` AND id=? AND requested_by='owner-chat' AND goal=? AND optional_context=?
+      AND approval_status='PENDING' AND candidate_branch IS NULL
+      AND COALESCE(patch_json,'null')='null' AND COALESCE(files_json,'[]')='[]' AND COALESCE(tests_json,'[]')='[]'
+      AND status IN ('QUEUED','COUNCIL_COMPLETE')
+      AND EXISTS (SELECT 1 FROM dev_bridge_state c WHERE c.bridge_id='mel-autonomy-control'
+        AND json_extract(c.metadata_json,'$.launch_approved_sha')=?
+        AND json_extract(c.metadata_json,'$.max_autonomy')=1
+        AND json_extract(c.metadata_json,'$.max2_cutover') IS NULL
+        AND json_extract(c.metadata_json,'$.repair') IS NULL
+        AND COALESCE(json_extract(c.metadata_json,'$.repair_invalid'),0)=0
+        AND COALESCE(json_extract(c.metadata_json,'$.max2_release_reauthorization_required'),0)=0)` : '';
+    const stmt = this.db.prepare(sql + chatFence + RUNTIME_WRITE_FENCE_SQL);
     return {
       bind: (...params) => {
         authority.signal?.throwIfAborted();
-        const bound = stmt.bind(...params, `LEASED:${authority.owner}`, authority.controlVersion, MAINTENANCE_FENCE_ID);
+        const bound = stmt.bind(...params, ...(chat?[chat.id,chat.goal,chat.context,chat.sha]:[]), `LEASED:${authority.owner}`, authority.controlVersion, MAINTENANCE_FENCE_ID);
         return { run: () => { authority.signal?.throwIfAborted(); return bound.run(); } };
       },
     };

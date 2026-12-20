@@ -122,7 +122,7 @@ function publicGapDecision(proposal, { requestedBy = 'owner-chat', source = 'own
   };
 }
 
-async function persistModuleLabNeed(repository, job) {
+export async function persistModuleLabNeed(repository, job, beforeWrite = null) {
   if (!job || job.plan_json?.module_lab?.stage === 'need') return job;
   const inventory = job.optional_context?.capability_inventory;
   const proposal = job.optional_context?.module_proposal;
@@ -159,7 +159,8 @@ async function persistModuleLabNeed(repository, job) {
     activation_allowed: false,
     teacher_required: true,
   };
-  return repository.update(job.id, { plan_json: plan });
+  if (beforeWrite) await beforeWrite(job);
+  return repository.update(job.id, { plan_json: plan }, {expected:job});
 }
 
 function publicJob(job, { created = false, teacher = null } = {}) {

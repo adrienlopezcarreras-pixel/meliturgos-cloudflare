@@ -235,10 +235,10 @@ function roadmapLabel(job) {
   return typeof id==='string' && /^(?:ROADMAP-PROOF-)?(?:GEN2|MEL)-[A-Z0-9-]{1,44}$/.test(id)?id:null;
 }
 const title = id => id ? 'MAX2 · '+id : 'MAX2';
-function currentCycle(job, control, watchdog, now) {
+function currentCycle(job, control, watchdog, now, requester='mel-autonomy') {
   const tick=Date.parse(watchdog?.last_tick_at);
   if(!job?.id || !watchdog || control?.paused!==false || control.max_autonomy!==true ||
-    job.requested_by!=='mel-autonomy'||job.id!==watchdog.last_job_id||job.status!==watchdog.last_job_status||
+    job.requested_by!==requester||job.id!==watchdog.last_job_id||job.status!==watchdog.last_job_status||
     !Number.isSafeInteger(job.updated_at)||!(tick>=job.updated_at && tick>=Number(control.updated_at||0)&&tick<=now&&now-tick<=900000)) return null;
   return tick;
 }
@@ -277,15 +277,40 @@ function missionNotice({access,active,control,watchdog,now}){
    ' Mon mandat permet une proposition locale. Les tests et la publication restent à vérifier.';
  const text=phase==='VERIFY'?'La mission est enregistrée. Je n’ai pas de cycle récent qui confirme son état actuel.':
   phase==='WAIT'?'La mission reste en attente. Je vérifierai le blocage au prochain cycle.':
+  stage==='COUNCIL_COMPLETE' && active.plan_json?.preflight?.execution_policy==='LOCAL_ONLY' &&
+    active.plan_json.preflight.council?.development_allowed===false ?
+    'Les vérifications locales sont enregistrées. Le Council n’a pas validé le développement. Je dois encore vérifier le code et préparer la revue Teacher.' :
   (stages.get(stage)||'Un changement a été enregistré. Je vérifie la prochaine étape.');
  return {at:tick??Math.max(version,active.updated_at),key:['stage',version,active.updated_at,stage,phase].join('-'),
   title:title(roadmapLabel(active)),text:text+scope};
+}
+
+function ownerPreflightNotice(jobs,control,watchdog,now) {
+  if(control?.owner_stopped || !Array.isArray(jobs) || !watchdog?.last_job_id)return null;
+  const job=jobs.find(row=>row?.id===watchdog.last_job_id && row.requested_by==='owner-chat');
+  const at=currentCycle(job,control,watchdog,now,'owner-chat');
+  if(at===null || at<Number(control.owner_control_version||0) || job.optional_context?.source!=='owner-chat' ||
+     job.plan_json?.preflight?.execution_policy!=='LOCAL_ONLY')return null;
+  const retry=job.plan_json.chat_preflight_retry;
+  const bridge=job.result_json?.teacher_bridge;
+  const review=job.status==='WAITING_TEACHER' && bridge?.status==='WAITING_TEACHER' &&
+    bridge.request?.provenance?.job_id===job.id && bridge.request?.spec?.code_generation_allowed===false &&
+    watchdog.last_block_reason==='MAX2_OWNER_CHAT_WAITING_TEACHER';
+  const deferred=job.status==='COUNCIL_COMPLETE' && !bridge && retry?.after>now &&
+    (retry.code===watchdog.last_block_reason || watchdog.last_block_reason==='MAX2_OWNER_CHAT_RETRY_PENDING' ||
+     (retry.code==='CODE_HEAD_READ_FAILED' && watchdog.last_block_reason==='MAX2_CANDIDATE_HEAD_UNAVAILABLE'));
+  if(!review && !deferred)return null;
+  return {at:job.updated_at,key:'chat-preflight-'+job.updated_at,title:'Développement demandé dans le chat',
+    text:review?'J’ai repris la demande et vérifié la version du code. La revue Teacher est en attente. Aucun code n’a été exécuté.':
+      'La lecture du code est incomplète. J’ai conservé la demande. Je réessaierai après le délai de reprise, sans créer de doublon.'};
 }
 
 // Authenticated owner surfaces only. Use fixed descriptions and timestamps,
 // never render a database error, model text, job prompt or command identifier.
 export function coreMessages({control,access,council,watchdog,active,jobs=[],supervision,now=Date.now()}) {
   const messages=[];
+  const chatNotice=!active && ownerPreflightNotice(jobs,control,watchdog,now);
+  if(chatNotice)messages.push(chatNotice);
   // The slot selector deliberately excludes QUEUED. Verify that the exact
   // passive job is still queued instead of reporting idle or claiming a run.
   const requeued=!active&&!control?.owner_stopped&&watchdog?.last_block_reason==='MAX2_PARKED_TEACHER_REINSPECTION_QUEUED'&&
@@ -337,7 +362,7 @@ export function coreMessages({control,access,council,watchdog,active,jobs=[],sup
       ...(draft?{expert_question:draft}:{}),
       text:message+(recorded?' J’ai inscrit une investigation séparée au registre des corrections. La mise en file et le résultat restent à vérifier.':'')});
   }else{
-    const update=queuedAt===null&&missionNotice({access,active,control,watchdog,now});
+    const update=!chatNotice&&queuedAt===null&&missionNotice({access,active,control,watchdog,now});
     if(update)messages.push(update);
   }
   if(lesson&&Number.isSafeInteger(active.updated_at)&&control?.paused===false&&control.max_autonomy===true&&control.owner_stopped!==true){

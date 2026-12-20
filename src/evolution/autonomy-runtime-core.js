@@ -23,7 +23,7 @@ import { currentRoadmap, AutonomySupervisor, providerRetryContext, listAutonomyS
 import { boundedCouncilDeferral, activeAutonomyMission, singleFlightAutonomyMission } from './provider-exhaustion-rotation.js';
 import { prepareDevelopmentRequest, prepareLocalDevelopmentRequest } from './development-preflight.js';
 import { isMax2LocalMission } from './max2-local-only-policy.js';
-import { inspectMax2PreTeacherAdmission, isDeferredCoreTeacher, isMax2LocalTeacherRequest, isRetirableMax1TeacherReview, max2RetirementPurpose } from './max2-preteacher-admission.js';
+import { inspectOwnerPreflightResume, matchesOwnerPreflight, inspectMax2PreTeacherAdmission, isDeferredCoreTeacher, isMax2LocalTeacherRequest, isRetirableMax1TeacherReview, max2RetirementPurpose } from './max2-preteacher-admission.js';
 import {hasUsableMax2TeacherInspection,localTeacherEnabled,runMax2LocalTeacherReview,retireStaleMax2LocalTeacherApproval} from './max2-local-teacher-review.js';
 import { createGitHubCodeReader } from '../capabilities/github-code-capabilities.js';
 import { createTeacherReviewRequest, degradedCouncilForTeacher } from '../teachers/teacher-request.js';
@@ -703,7 +703,14 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
   signal?.throwIfAborted();
   if (!current) throw Object.assign(new Error('JOB_NOT_FOUND'), { code: 'JOB_NOT_FOUND' });
   const productionLocalOnly = current.requested_by==='mel-autonomy'&&max2OnlyRuntime(env);
-  if (productionLocalOnly) {
+  const resumeOwner = Boolean(admitLocal && job.requested_by==='owner-chat');
+  const fenced = productionLocalOnly || resumeOwner;
+  const ownerLocal = resumeOwner || (current.requested_by==='owner-chat' &&
+    max2OnlyRuntime(env) && await matchesOwnerPreflight(current));
+  const reviewOnly = productionLocalOnly || ownerLocal;
+  if (resumeOwner && current.updated_at!==job.updated_at)
+    throw Object.assign(new Error('MAX2_OWNER_CHAT_CHANGED'),{code:'MAX2_OWNER_CHAT_CHANGED'});
+  if (fenced) {
     if (!admitLocal) throw Object.assign(new Error('MAX2_LOCAL_PRETEACHER_REQUIRED'),{code:'MAX2_LOCAL_PRETEACHER_REQUIRED'});
     await admitLocal(current);
   }
@@ -770,12 +777,17 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
       }
     }
     plan.preflight = preflight;
-    if (productionLocalOnly) await admitLocal(current);
+    if (fenced) await admitLocal(current);
     current = await repository.update(current.id, { plan_json: plan, status: 'COUNCIL_COMPLETE' }, { expected: current });
-    if (productionLocalOnly) await admitLocal(current);
+    if (fenced) await admitLocal(current);
   }
 
   signal?.throwIfAborted();
+  if (ownerLocal) {
+    const {persistModuleLabNeed}=await import('./owner-development-queue.js');
+    current=await persistModuleLabNeed(repository,current,admitLocal);
+    if (resumeOwner) await admitLocal(current);
+  }
   globalThis.__melTickStage = 'code-inspection';
   const {localFocus,feedback,...inspection} = await inspectCandidateCode(env, current, { fetchImpl, minimal: minimalInspection,
     localContract: productionLocalOnly ? (current.optional_context?.source==='error-ledger'
@@ -785,9 +797,11 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
   const { repository: repoName, branch } = codeConfig(env);
   // A search hit or an empty read is not sufficient for a local Teacher.
   // Leave the job in preparation instead of persisting an unusable request.
-  if (productionLocalOnly && !hasUsableMax2TeacherInspection(inspection,repoName,inspection.candidate_sha)) {
+  if (reviewOnly && !hasUsableMax2TeacherInspection(inspection,repoName,inspection.candidate_sha)) {
     throw Object.assign(new Error('MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'),{code:'MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'});
   }
+  if (ownerLocal && inspection.candidate_head_after!==inspection.candidate_sha)
+    throw Object.assign(new Error('MAX2_CANDIDATE_HEAD_CHANGED'),{code:'MAX2_CANDIDATE_HEAD_CHANGED'});
   const incidentPlan=productionLocalOnly&&localFocus&&current.optional_context?.source==='error-ledger'&&
     !current.result_json?.verify_existing_rejection?.repair_required&&!current.result_json?.max2_repair_revision;
   const proofPlan=productionLocalOnly&&!localFocus&&isMax2ProofPlan(current);
@@ -809,6 +823,7 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
         verdict: priorReview.verdict || null,
         feedback: priorReview.feedback || '',
       } : null,
+      ...(ownerLocal ? {execution_policy:'LOCAL_ONLY',code_generation_allowed:false} : {}),
       ...(productionLocalOnly ? {execution_policy:'LOCAL_ONLY',code_generation_allowed:false,local_teacher_prompt_version:2,
        ...(current.result_json?.teacher_reinspection?.strategy==='compact-feedback-v1'
          ?{local_teacher_reinspection:'compact-feedback-v1'}:{}),
@@ -821,10 +836,10 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
       ...(incidentPlan&&transport==='bounded-text-v1'?{local_incident_format:'compact-v2'}:{}),
       ...(proofPlan&&transport==='bounded-text-v1'?{local_proof_transport:transport}:{}),
       ...(localFocus&&feedback ? {local_coder_feedback:feedback} : {}),
-      next: productionLocalOnly ? 'Review only; implementation requires a separate exact owner cutover.' : 'ChatGPT Teacher reviews repository evidence and may implement the smallest tested candidate change.',
+      next: reviewOnly ? 'Review only; implementation requires a separate exact owner cutover.' : 'ChatGPT Teacher reviews repository evidence and may implement the smallest tested candidate change.',
     },
     candidate: { repository: repoName, branch, sha: inspection.candidate_sha },
-    patchSummary: productionLocalOnly ? 'No model call or patch. Review only; no implementation authority.' : 'No patch generated by the runtime before Teacher review. Candidate-only implementation is delegated to the authorized Teacher/development channel.',
+    patchSummary: reviewOnly ? 'No model call or patch. Review only; no implementation authority.' : 'No patch generated by the runtime before Teacher review. Candidate-only implementation is delegated to the authorized Teacher/development channel.',
     tests: [],
     security: {
       candidate_only: true,
@@ -851,15 +866,60 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
 
   signal?.throwIfAborted();
   globalThis.__melTickStage = 'teacher-request';
-  if (productionLocalOnly) await admitLocal(current);
+  if (fenced) await admitLocal(current);
   return queueRuntimeTeacherRequest(repository, current.id, request, {
     runtime_generated: true,
-    ...(productionLocalOnly ? {execution_policy:'LOCAL_ONLY'} : {}),
+    ...(reviewOnly ? {execution_policy:'LOCAL_ONLY'} : {}),
     council_status: preflight.council?.status,
     candidate_sha: inspection.candidate_sha,
     inspection_files: inspection.evidence.filter((item) => item.kind === 'CODE_READ').map((item) => item.path),
     revision_of: priorReview?.request_id || null,
-  }, productionLocalOnly ? {expected:current,beforeWrite:admitLocal} : undefined);
+  }, reviewOnly ? {expected:current,beforeWrite:admitLocal} : undefined);
+}
+
+// A supervised chat request that lost waitUntil can finish its original
+// read-only inspection. No grant consumption, inference, mirror or handoff.
+async function resumeOwnerPreflight({env,job,runtimeLeaseOwner,signal,fetchImpl}) {
+  const wait = code => ({handled:true,kind:'WAIT',code,advanced:false,
+    releaseAuthorized:false,cloudFallbackAllowed:false});
+  if (job.status==='WAITING_TEACHER') return wait('MAX2_OWNER_CHAT_WAITING_TEACHER');
+  if (job.plan_json?.chat_preflight_retry?.after>Date.now()) return wait('MAX2_OWNER_CHAT_RETRY_PENDING');
+  const canonical=new D1DevJobRepository(env.DB);
+  const inspect=current=>inspectOwnerPreflightResume({env,repository:canonical,job:current,runtimeLeaseOwner,signal});
+  const admission=await inspect(job);
+  if (!admission.allowed) return wait(admission.code);
+  const repository=canonical.scopeAutonomyRuntimeWrites({owner:runtimeLeaseOwner,
+    controlVersion:admission.ownerControlVersion,signal,
+    chatPreflight:{id:job.id,goal:job.goal,context:JSON.stringify(job.optional_context),sha:admission.workerSha}});
+  let last=job;
+  const recheck=async current=>{
+    const checked=await inspect(current);
+    if (!checked.allowed || checked.ownerControlVersion!==admission.ownerControlVersion ||
+        checked.workerSha!==admission.workerSha || checked.jobId!==job.id ||
+        current.goal!==job.goal || JSON.stringify(current.optional_context)!==JSON.stringify(job.optional_context))
+      throw Object.assign(new Error('MAX2_OWNER_CHAT_CHANGED'),{code:'MAX2_OWNER_CHAT_CHANGED'});
+    last=current;
+  };
+  let teacher;
+  try {
+    teacher=await prepareAutonomyTeacherRequestInternal({env,repository,job,signal,fetchImpl,minimalInspection:true},recheck);
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (['MAX2_OWNER_CHAT_CHANGED','JOB_UPDATE_CONFLICT','TEACHER_REQUEST_NOT_PERSISTED'].includes(error?.code))
+      return wait('MAX2_OWNER_CHAT_CHANGED');
+    if (!['CODE_HEAD_READ_FAILED','AUTONOMY_CODE_INSPECTION_FAILED','MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE',
+      'MAX2_CANDIDATE_HEAD_CHANGED','CODE_INSPECTION_TIMEOUT'].includes(error?.code)) throw error;
+    await recheck(last);
+    const attempt=Math.min(6,(Number(last.plan_json?.chat_preflight_retry?.attempt)||0)+1);
+    const retry={attempt,code:error.code,after:Date.now()+Math.min(900000,60000*2**(attempt-1))};
+    await repository.update(last.id,{plan_json:{...last.plan_json,chat_preflight_retry:retry}},{expected:last});
+    return wait(error.code==='CODE_HEAD_READ_FAILED'?'MAX2_CANDIDATE_HEAD_UNAVAILABLE':error.code);
+  }
+  const saved=await canonical.get(job.id);
+  if(saved?.status!=='WAITING_TEACHER'||saved.requested_by!=='owner-chat'||!isMax2LocalTeacherRequest(saved)||
+     saved.result_json.teacher_bridge.request.request_id!==teacher?.request?.request_id)
+    return wait('MAX2_PRETEACHER_RECEIPT_UNVERIFIED');
+  return {...wait('MAX2_OWNER_CHAT_WAITING_TEACHER'),kind:'TEACHER_REQUEST_QUEUED',advanced:true,teacher};
 }
 
 async function prepareMax2TeacherFromScheduler({env,job,runtimeLeaseOwner,signal,fetchImpl}) {
@@ -1060,6 +1120,8 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
     }) : null;
   const evolutionLoader = !roadmap ? createRuntimeEvolutionLoader(env) : null;
   const supervisor = new AutonomySupervisor({
+    ownerPreflightReady: only ? row=>!(row.plan_json?.chat_preflight_retry?.after>Date.now()) &&
+      matchesOwnerPreflight(row) : null,
     runtimeTruth,
     singleFlight: true,
     repository: jobRepository,
@@ -1228,7 +1290,8 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
   // A MAX2-selected mission is handled here before any legacy optional
   // proof, Council round, repair mutation or Mentor fallback.
   if(job){
-    const preparation=only?await prepareMax2TeacherFromScheduler({env,job,runtimeLeaseOwner,signal:runtimeSignal,fetchImpl}):null;
+    const prepare=job.requested_by==='owner-chat'?resumeOwnerPreflight:prepareMax2TeacherFromScheduler;
+    const preparation=only?await prepare({env,job,runtimeLeaseOwner,signal:runtimeSignal,fetchImpl}):null;
     // A one-click intent is consumed once, against the selected canonical
     // mission, by this same lease holder. No new scheduler or automatic enable.
     let delegation=null;

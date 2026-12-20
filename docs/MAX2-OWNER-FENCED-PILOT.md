@@ -299,3 +299,13 @@ Le tableau d’activité ne compte plus un échec archivé comme une étape réu
 - Lancer `node --test tests/gen2/max2-inference-drain.test.mjs tests/gen2/max2-plan-command-history.test.mjs tests/gen2/max2-local-teacher-review.test.mjs` pour contrôler les reçus et les courses entre observateurs.
 - Lancer `node --test tests/max-progress-watchdog.test.mjs tests/active-mission-diagnostics.test.mjs tests/max2-cutover-readonly-evidence.test.mjs` pour vérifier la mesure du progrès et la confidentialité des diagnostics.
 - En production, rapprocher la version déployée du rapport de stress et du diagnostic en lecture seule. La validité d’un contrat et l’exécution réelle de l’outil sont deux mesures distinctes. La qualification indépendante du poste reste obligatoire avant toute application par le Bridge.
+
+### Reprise d’une demande de développement du chat
+
+Une coupure pendant la lecture de la candidate peut laisser une demande du chat dans la file ou au stade `COUNCIL_COMPLETE`. En mode local, ce dernier état enregistre les vérifications préliminaires. Le champ `development_allowed` reste faux. Au prochain tour admissible, le superviseur reprend la préparation de la demande d’origine. La feuille de route et la mission interne active gardent leur priorité.
+
+Le superviseur vérifie l’identité de la demande, le mandat de la version, le bail et l’absence de réparation ou de commande déjà engagée. La lecture exige au moins un fichier non vide sur la révision inspectée et une seconde lecture de la tête de branche. Un échec entraîne un délai d’une minute qui double jusqu’à quinze minutes. Les autres demandes éligibles gardent leur tour. Le besoin du Module Lab reste sans activation.
+
+La reprise aboutit au plus à une demande de revue locale `WAITING_TEACHER`. Elle ne délègue ni le calcul, ni la publication. Le suivi dans le chat vérifie le dernier cycle et le reçu du même dossier. Un arrêt, une annulation, un changement d’objectif ou de version invalide une écriture en cours.
+
+Les scénarios de `tests/gen2/max2-owner-preflight-resume.test.mjs` couvrent la coupure, la concurrence et les changements avant écriture sur SQLite. La vérification en exploitation doit suivre le reçu et la décision de Teacher séparément.
