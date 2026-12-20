@@ -34,3 +34,56 @@ test('MAX2 cycle feedback follows a newer watchdog, preserves other actions and 
   assert.match(desktop.textContent,/pause/i);
   assert.doesNotMatch(desktop.textContent,/progression/i);
 });
+
+test('pause and cancellation supersede old Teacher feedback even when the heartbeat has not moved',async()=>{
+  const {runInNewContext}=await import('node:vm');
+  const start=source.indexOf('function autonomyCycleFeedback(');
+  const end=source.indexOf('async function autonomyAction(',start);
+  const desktop={},mobile={};
+  const api=runInNewContext(source.slice(start,end)+'\n({rememberCycleFeedback,syncCycleFeedback})',
+    {qs:selector=>selector==='#melFullFeedback'?desktop:mobile});
+  const blocked=n=>({last_tick_at:new Date(n).toISOString(),status:'BLOCKED',last_block_reason:'MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED'});
+  const running={paused:false,updated_at:10},pause={paused:true,updated_at:30};
+  for(const node of [desktop,mobile]){
+    node.textContent='Cycle bloqué · MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED';
+    api.rememberCycleFeedback(node,{progress_watchdog:blocked(20),control:running});
+  }
+  api.syncCycleFeedback(blocked(20),pause,31);
+  api.syncCycleFeedback(blocked(40),running);
+  api.syncCycleFeedback(blocked(40),pause);
+  for(const node of [desktop,mobile]){
+    assert.match(node.textContent,/pause/i);
+    assert.doesNotMatch(node.textContent,/bloqué|TEACHER/);
+  }
+  mobile.textContent='30 travaux annulés.';
+  const resumed={paused:false,updated_at:50};
+  api.syncCycleFeedback(blocked(40),resumed);
+  assert.match(desktop.textContent,/prochain cycle/);
+  api.syncCycleFeedback(blocked(55),resumed);
+  assert.match(desktop.textContent,/TEACHER/);
+  api.syncCycleFeedback(undefined,undefined,60);
+  api.syncCycleFeedback(blocked(55),resumed);
+  assert.match(desktop.textContent,/prochain cycle/);
+  api.syncCycleFeedback({...blocked(61),status:'ADVANCING'},resumed);
+  assert.match(desktop.textContent,/progression/);
+  assert.equal(mobile.textContent,'30 travaux annulés.');
+  desktop.textContent='Cycle bloqué';
+  api.rememberCycleFeedback(desktop,{progress_watchdog:blocked(70),control:{paused:true,updated_at:65}});
+  assert.match(desktop.textContent,/pause/i);
+  // Every ordering of the same readings must converge to the newest state.
+  function* orders(rows){
+    if(!rows.length){yield [];return}
+    for(let i=0;i<rows.length;i++)for(const tail of orders(rows.filter((_,k)=>k!==i)))yield [rows[i],...tail];
+  }
+  const reads=[[blocked(20),running],[blocked(20),pause,31],[blocked(40),pause],
+    [blocked(40),resumed],[undefined,undefined,60],[{...blocked(61),status:'ADVANCING'},resumed]];
+  let count=0;
+  for(const order of orders(reads)){
+    desktop.textContent='Cycle demandé';
+    api.rememberCycleFeedback(desktop,{progress_watchdog:blocked(11),control:running});
+    for(const args of order)api.syncCycleFeedback(...args);
+    assert.match(desktop.textContent,/progression/);
+    count++;
+  }
+  assert.equal(count,720);
+});
