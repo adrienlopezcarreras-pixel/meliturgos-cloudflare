@@ -350,9 +350,9 @@ async function verifyLocalTeacherReceipt({env,job,intent,policy},expected,snapsh
      !id(record.sessionId)||!digest(record.planDigest)||!Number.isSafeInteger(record.deadlineAt)||
      review.provenance.command_id!==record.commandId||review.provenance.model!==spec.model||
      review.provenance.model_digest!==spec.modelDigest)return false;
-  const row=await env.DB.prepare('SELECT status,session_id,plan_json,result_json,created_at,finished_at FROM computer_commands WHERE id=? AND device_id=? LIMIT 1')
+  const row=await env.DB.prepare('SELECT status,session_id,plan_json,result_json,created_at,claimed_at,finished_at,error_code FROM computer_commands WHERE id=? AND device_id=? LIMIT 1')
     .bind(record.commandId,spec.deviceId).first();
-  if(row?.status!=='SUCCEEDED'||row.session_id!==record.sessionId||
+  if(row?.status!=='SUCCEEDED'||row.error_code!=null||row.session_id!==record.sessionId||
      typeof row.plan_json!=='string'||await planSha256(row.plan_json)!==record.planDigest||
      !Number.isSafeInteger(row.created_at)||!Number.isSafeInteger(row.finished_at)||
      row.finished_at<row.created_at||row.finished_at>=record.deadlineAt||
@@ -365,7 +365,7 @@ async function verifyLocalTeacherReceipt({env,job,intent,policy},expected,snapsh
      evaluateOptionalAiResultProof({plan,result}).ok!==true||!isMax2LocalOutputComplete(result.outputs[0],spec.outputLimit))return false;
   const answer=parseLocalTeacherVerdict(result.outputs[0].text);
   if(answer?.verdict!==expected||answer.feedback!==review.feedback)return false;
-  if(snapshot)snapshot.teacher={...row,commandId:record.commandId};
+  if(snapshot)snapshot.teacher={...row,commandId:record.commandId,deviceId:spec.deviceId};
   return true;
  }catch{return false;}
 }
@@ -468,6 +468,9 @@ async function inspectPlanningArchive({env,db,job,policy,old,isolation,now=Date.
     if(n.result.resultDigest!==resultDigest||!same(n.artifacts,[artifact])||
        !same(n.result.artifacts,n.artifacts)||!same(d.artifacts[i],{node_id:n.id,artifact}))return null;
    }
+   // The exact bytes stay in memory only for the final conditional UPDATE.
+   // Keep the durable archive limited to its existing receipt digests.
+   if(isolation)(isolation.commands??=[]).push({...row,commandId:r.commandId,deviceId:r.deviceId});
    proofs.push({status:row.status,errorCode:row.error_code,createdAt:row.created_at,
     claimedAt:row.claimed_at,finishedAt:row.finished_at,resultDigest});
   }
@@ -610,6 +613,7 @@ export async function retireStaleMax2LocalTeacherApproval({env,job,repository,ru
   const saved=isolation.guard?
    await archiveAfterPriorIsolation({env,job,patch,intent,leaseOwner:runtimeLeaseOwner,signal,guard:isolation.guard}):
    await repository.update(job.id,patch,{expected:job,
+    ...(planning&&!unsubmitted?{submittedPlan:{commands:isolation.commands,teacher:verified.teacher,expiresAt:intent.expiresAt}}:{}),
     ...(isolation.empty?{unsubmittedPlan:{...isolation.empty,teacher:verified.teacher,expiresAt:intent.expiresAt}}:{})});
   if(saved?.status!==status||saved.result_json?.teacher_bridge!==null||
      !same(saved.result_json[field],records)||!same(saved.result_json.teacher_bridge_history.at(-1),archived)||
