@@ -1,7 +1,7 @@
 // The manual plan, a chat response, an autonomous mission and a durable
 // WORK cycle have different evidence. Do not mark one complete from another.
 export const PROFESSOR_ACTIVITY_SOURCE = String.raw`
-const melActivity={turn:'',started:0,timer:null,work:new Map(),max:'',tracked:null,epoch:0};
+const melActivity={turn:'',summaryUntil:0,started:0,timer:null,work:new Map(),max:'',tracked:null,epoch:0};
 // Keep the sticky status independent of the draggable handle and the events.
 // The optional deployment plan follows the latest event in the same viewport.
 function melMountCodeActivity(panel,header){
@@ -43,7 +43,7 @@ function melResetActivity(){
   melActivity.epoch++;
   melActivity.followRepair=null;
   clearInterval(melActivity.timer);
-  melActivity.turn='';melActivity.started=0;melActivity.work.clear();
+  melActivity.turn='';melActivity.summaryUntil=0;melActivity.started=0;melActivity.work.clear();
   melCodeLastRequest='';
   if(qs('#melCodeContinue'))qs('#melCodeContinue').disabled=true;
   melCodeActivitySeen.clear();
@@ -70,6 +70,7 @@ function melBeginActivity(turnId,role){
   const current=()=>epoch===melActivity.epoch&&melActivity.turnId===turnId;
   clearInterval(melActivity.timer);
   melActivity.turnId=turnId;
+  melActivity.summaryUntil=0;
   melActivity.started=Date.now();
   let label='Demande envoyée · attente du serveur';
   const paint=()=>{
@@ -112,6 +113,11 @@ function melBeginActivity(turnId,role){
           melActivity.turn=Number.isSafeInteger(n)&&n>=0?'Dernière lecture · '+n+(n===1?' mission':' missions')+' en attente':'File à revérifier';
         }else melActivity.turn='Dernier état de MEL consulté';
       }
+      // A chat acknowledgement can briefly occupy both panels. A later
+      // confirmed MAX observation must replace it without resetting the chat.
+      if(melActivity.turn==='Réponse reçue'||melActivity.turn==='Dernier état de MEL consulté'){
+        melActivity.summaryUntil=Date.now()+10000;
+      }
       melPaintActivity();
     }
   };
@@ -152,6 +158,11 @@ function melDisplayMax(data){
   const title=mission&&mission===current?.roadmap_id?melCodeSafeDetail(String(current.goal||'')).slice(0,90):'';
   melActivity.tracked=control?.paused===false&&control.max_autonomy===true&&slot?.executing===true&&data.max2?
     melMax2Stage(data):null;
+  if(melActivity.tracked?.heading&&!melActivity.started&&!melActivity.followRepair&&
+     melActivity.summaryUntil&&Date.now()>=melActivity.summaryUntil){
+    melActivity.turn='';
+    melActivity.summaryUntil=0;
+  }
   melActivity.max=!control?'État de MAX indisponible':control.paused?'MAX en pause':
     control.max_autonomy!==true?'MAX désactivé':slot?.executing===true?
     (data.max2?(melActivity.tracked?.summary||'MAX2 · état de la mission à confirmer'):['MAX en cours',mission,title].filter(Boolean).join(' · ')):slot?.reserved?'MAX en attente · '+mission:'MAX disponible · aucune exécution';

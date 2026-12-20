@@ -283,3 +283,40 @@ test('both panels track an incident through review, recurrence and loss of evide
  w.melUpdateRepairStatus([row]);both(/3 missions en attente/);
  w.melResetActivity();w.melUpdateRepairStatus([row]);both(/Aucune demande|En attente/);
 });
+
+test('fresh MAX2 observation replaces an old chat acknowledgement on both surfaces without another turn',t=>{
+  const {w}=browser(t);
+  let now=1000;
+  w.Date.now=()=>now;
+  const slot={reserved:true,executing:true,mission_id:'active',roadmap_id:'B-2',status:'TEACHER_APPROVED'};
+  const job={id:slot.mission_id,queue_state:'ACTIVE',requested_by:'mel-autonomy',status:slot.status,
+    roadmap_id:slot.roadmap_id,goal:'Relire le plan',max2_stage:'PLANNING',status_text:'Planification locale.'};
+  const refresh=(changes={})=>w.melDisplayMax({max2:true,control:{paused:false,max_autonomy:true},
+    scheduler_slot:slot,jobs:[job],...changes});
+  const both=pattern=>{
+    for(const id of ['#objectiveActivity','#melCodeLiveStatus'])assert.match(w.qs(id).textContent,pattern);
+  };
+  w.melBeginActivity('read','code').finish({ok:true,text:'Bonjour'});
+  now+=9999;
+  refresh();
+  both(/^Réponse reçue$/);
+  now++;
+  refresh({jobs:[{...job,id:'stale'}]});
+  both(/^Réponse reçue$/);
+  refresh();
+  both(/Mission autonome · Relire le plan/);
+  refresh({control:{paused:true,max_autonomy:false}});
+  both(/Aucune demande|En attente/);
+  const pending=w.melBeginActivity('next','code');
+  now+=60000;
+  refresh();
+  both(/attente du serveur/);
+  pending.finish({ok:true,approval_required:true});
+  now+=60000;
+  refresh();
+  both(/Confirmation requise/);
+  w.melBeginActivity('fail','code').finish({ok:false});
+  now+=60000;
+  refresh();
+  both(/Échec de la demande/);
+});

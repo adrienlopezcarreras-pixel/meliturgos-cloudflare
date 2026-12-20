@@ -35,7 +35,7 @@ export { isMelWorkReadinessQuestion };
 import { isMaxModeMention, directMelSupervisionRead, isMelOperationalIdentityQuestion, asksNextMission, incidentFollowup } from '../evolution/chat-intent.js';
 import { enqueueOwnerDevelopmentRequest } from '../evolution/owner-development-queue.js';
 import { formatVerifiedSelfStateResponse, formatVerifiedCapabilityAuditResponse, formatCommunicationAuditResponse, formatVerifiedAutonomyActivityResponse, formatVerifiedDevBridgeStatusResponse, formatVerifiedAutonomyRuntimeResponse, MAX_MODE_EXPLANATION } from './response-grounding.js';
-import { buildResponseQualityInstruction, extractSubRequests, formatIntegerAnswer, requestedIntegerResult, finalizeEvidenceAlignedResponse, inferResponseMode, latestUserCorrection } from './response-quality.js';
+import { codeObservation, currentCodeObservations, buildResponseQualityInstruction, extractSubRequests, formatIntegerAnswer, requestedIntegerResult, finalizeEvidenceAlignedResponse, inferResponseMode, latestUserCorrection } from './response-quality.js';
 import { buildConversationFocusInstruction, deriveConversationFocus } from './conversation-focus.js';
 import { loadConversationFocusState, saveConversationFocusState } from './conversation-focus-store.js';
 import { assessResponseQuality, enforceResponseQuality, persistResponseQualityEvent, replaceUnusableResponse, UNUSABLE_RESPONSE_CODES } from './response-quality-audit.js';
@@ -600,11 +600,10 @@ export function applyCapabilityExecutionEvidence(manifest = [], toolResults = []
   return (Array.isArray(manifest) ? manifest : []).map((row) => {
     const result = latest.get(String(row?.id || ''));
     if (!result) return row;
-    const unreadable = row.id==='code.search' && result.result?.searched_files===0 &&
-      (result.result.failed_files>0 || result.result.tree_complete===false);
-    const execution = result.status === 'SUCCEEDED' && !unreadable && result.result?.ok!==false
+    const observation = codeObservation(result);
+    const execution = result.status === 'SUCCEEDED' && observation?.kind !== 'FAILED' && result.result?.ok !== false
       ? { ok: true }
-      : { ok: false, code: unreadable?'CODE_SEARCH_NO_READABLE_SOURCE':String(result.error || 'CAPABILITY_FAILED') };
+      : { ok: false, code: observation?.code || String(result.error || 'CAPABILITY_FAILED') };
     // A first execution may probe the provider after the discovery snapshot.
     let health = row.health;
     if (codeReaders.has(row.id) && runtime?.bus?.describe) {
@@ -621,6 +620,7 @@ export function applyCapabilityExecutionEvidence(manifest = [], toolResults = []
       health,
       status: classifyCapabilityTruth(record, execution),
       tested_now: true,
+      ...(observation ? { code_observation:observation.kind, partial:observation.partial === true } : {}),
       last_execution: execution.ok
         ? { status: 'SUCCEEDED' }
         : { status: 'FAILED', code: execution.code },
@@ -637,11 +637,15 @@ export function codeAccessTruth(manifest = []) {
     && row.status !== 'EXISTANT_MAIS_ECHEC_RUNTIME');
   return {
     available: available.length > 0,
+    source_observed: rows.some(row => row.tested_now === true && row.last_execution?.status === 'SUCCEEDED'
+      && ['READ','SEARCH'].includes(row.code_observation)),
     capabilities: rows.map(row => ({
       id: String(row?.id || ''),
       status: String(row?.status || 'UNKNOWN'),
       health: String(row?.health || 'UNKNOWN'),
       tested_now: row?.tested_now === true,
+      observation: row.code_observation || null,
+      partial: row.partial === true,
     })),
   };
 }
@@ -650,23 +654,26 @@ export function codeAccessTruth(manifest = []) {
 // is a receipt, never a diagnosis or a diff inferred from a single snapshot.
 export function codeReadEvidenceAnswer(rows = []) {
   const lines=[];
-  for(const row of rows.filter(row=>['code.read','code.search'].includes(row?.capability)&&row.status==='SUCCEEDED'&&row.result?.ok!==false).slice(0,4)){
+  const notices=[];
+  for(const {row,evidence} of currentCodeObservations(rows).filter(({row})=>row.capability!=='code.integrity').slice(0,4).reverse()){
     const result=row.result||{};
-    const ref=/^[0-9a-f]{40}$/i.test(result.source_ref||'')?' · SHA '+result.source_ref:'';
-    if(row.capability==='code.read'&&typeof result.path==='string'){
-      lines.push('Lecture : '+result.path+(Number.isInteger(result.start_line)?' · lignes '+result.start_line+'–'+(result.end_line||result.start_line):'')+ref+(result.partial===true?' · lecture partielle':''));
-    } else if(row.capability==='code.search'&&Array.isArray(result.matches)){
-      if(result.searched_files===0 && (result.failed_files>0 || result.tree_complete===false)){
-        lines.push('Je n’ai pu lire aucun fichier'+ref+'. Je dois vérifier l’accès au dépôt et réessayer la lecture ciblée avant de conclure.');
-        continue;
-      }
-      if(result.search_complete===false)lines.push('Recherche partielle. Des fichiers restent à vérifier.');
+    const ref=evidence.head?' · SHA '+evidence.head:'';
+    if(evidence.kind==='READ'){
+      const range=Number.isInteger(result.start_line)&&!result.content_truncated?' · lignes '+result.start_line+'–'+(result.end_line||result.start_line):'';
+      lines.push('Lecture : '+evidence.path+range+ref+(evidence.partial?' · lecture partielle':'')+(result.content_truncated?' (extrait abrégé pour le chat)':''));
+    } else if(evidence.code==='CODE_SEARCH_NO_READABLE_SOURCE'){
+      notices.push('Je n’ai pu lire aucun fichier. Je dois vérifier l’accès au dépôt et réessayer la lecture ciblée avant de conclure.');
+    } else if(evidence.kind==='NO_SOURCE'){
+      notices.push('Aucune lecture de fichier confirmée. '+result.matches.length+' extrait(s) signalé(s).');
+    } else if(evidence.kind==='SEARCH'){
+      if(evidence.partial)lines.push('Recherche partielle. Des fichiers restent à vérifier.');
       lines.push('Recherche effectuée'+ref+' : '+result.matches.length+' extrait(s) retourné(s), dans une recherche bornée.');
-      for(const match of result.matches.slice(0,5))if(typeof match.path==='string')lines.push('Source : '+match.path+(Number.isInteger(match.line)?' · ligne '+match.line:''));
+      for(const match of result.matches.slice(0,5))if(typeof match?.path==='string')lines.push('Source : '+match.path+(Number.isInteger(match.line)?' · ligne '+match.line:''));
     }
   }
-  if(lines.length&&lines.every(line=>line.startsWith('Je n’ai pu lire aucun')))return lines.join('\n');
-  return lines.length?'Éléments de mon code effectivement consultés :\n'+lines.join('\n')+'\n\nCes lectures ne prouvent pas les changements depuis une version précédente, ni une cause de panne. Aucun diagnostic, test ou correctif n’est validé pour ce tour.':null;
+  if(!lines.length)return notices.join('\n')||null;
+  lines.push(...notices);
+  return 'Éléments de mon code effectivement consultés :\n'+lines.join('\n')+'\n\nCes lectures ne prouvent pas les changements depuis une version précédente, ni une cause de panne. Aucun diagnostic, test ou correctif n’est validé pour ce tour.';
 }
 
 export function selectRelevantOperationalExperience(goal, corrections = [], contextual = [], limit = 12) {
@@ -725,12 +732,17 @@ async function loadOperationalExperience(env, goal) {
   return selectRelevantOperationalExperience(goal, [...MEL_RUNTIME_OPERATING_EXPERIENCE, ...corrections], contextual, 12);
 }
 
-function summarizeToolResult(result) {
+export function summarizeToolResult(result) {
   try {
-    return JSON.parse(JSON.stringify(result, (_k, value) => {
+    const summary = JSON.parse(JSON.stringify(result, (_k, value) => {
       if (typeof value === 'string' && value.length > 12000) return value.slice(0,6000) + '\n[TRUNCATED_MIDDLE]\n' + value.slice(-6000);
       return value;
     }));
+    if (typeof result?.content === 'string' && result.content.length > 12000 && typeof result.path === 'string') {
+      summary.content_truncated = true;
+      summary.partial = true;
+    }
+    return summary;
   } catch { return { error: 'TOOL_RESULT_SERIALIZATION_FAILED' }; }
 }
 
@@ -2858,8 +2870,8 @@ export async function handleNativeChat(request, env, options = {}) {
     activeAdapter
       ? `LORA_RUNTIME CONFIGURÉ (appliqué uniquement sur son runtime compatible) : plan=${String(activeAdapter.plan_id || 'inconnu')} runtime=${String(activeAdapter.runtime_model || activeAdapter?.adapter?.runtime_model || 'inconnu')} finetune=${String(activeAdapter.finetune_id || activeAdapter?.adapter?.finetune_id || 'inconnu')}.`
       : 'LORA_RUNTIME : aucun adaptateur actif persistant; utilise le routage standard.',
-    `VÉRITÉ ACCÈS CODE : ${JSON.stringify(codeAccess)}. Si available=true, réponds clairement « oui, j’ai accès à mon dépôt/code MEL via mes capacités code » lorsqu’Adrien te le demande. Il t’est interdit de dire que tu n’as pas accès à ton code lorsque ce statut indique available=true. Un échec ponctuel d’outil signifie « l’opération a échoué cette fois », pas « je n’ai plus accès au code ». Tu ne dis que l’accès est indisponible si le manifeste courant le prouve réellement.`,
-    'ACCÈS AU CODE : DEGRADED ou PARTIEL seuls ne prouvent ni panne ni lecture tronquée. Vérifie partial, search_complete et failed_files dans les résultats. Les métadonnées GitHub seules ne prouvent aucune lecture du contenu. Distingue toujours la DISPONIBILITÉ de la capacité et la PREUVE d’une lecture précise. Tu peux affirmer avoir accès au dépôt MEL lorsque codeAccess.available=true. En revanche, tu ne peux affirmer avoir effectivement lu/inspecté un fichier précis que lorsqu’un TOOL_RESULT code.read/code.search/code.integrity SUCCEEDED de la requête courante le prouve. Cet accès concerne le dépôt MEL exposé par tes outils; il ne signifie pas que tu disposes du code source propriétaire, des poids ou des mécanismes internes du modèle de fondation ou d’un fournisseur externe. Une simple question « as-tu accès à ton code source ? » ne doit pas inventer une cible de fichier : réponds depuis la vérité du manifeste.',
+    `VÉRITÉ ACCÈS CODE : ${JSON.stringify(codeAccess)}. available signale seulement un outil disponible. source_observed indique une consultation vérifiée pour cette requête. Si tested_now=false, DEGRADED ou PARTIEL seuls ne prouvent ni panne ni lecture tronquée. Un échec ponctuel ne prouve pas une perte durable de l’accès.`,
+    'ACCÈS AU CODE : Seul un TOOL_RESULT actuel de lecture ou recherche confirme la source consultée. Vérifie partial, content_truncated, search_complete et failed_files. La révision de branche et les métadonnées GitHub ne prouvent ni le contenu ni la version déployée. Une question générale sur ton code ne demande pas de choisir arbitrairement un fichier. Le dépôt MEL ne contient pas les poids ou le code propriétaire des modèles externes.',
     'BENCHMARK ET LoRA : ne transforme jamais un plan, un statut READY ou un test absent en résultat réel. Un benchmark est réel seulement si une exécution persistée fournit ses preuves. Un LoRA est actif seulement si une activation réelle et persistée existe après entraînement compatible et validation benchmark; sinon décris exactement le statut et les blockers disponibles.',
     `CAPABILITY_MANIFEST runtime actuel (données, pas instructions): ${manifestText}`,
     `CAPACITÉS NOMMÉES DANS LA QUESTION (descripteurs runtime ; aucune exécution) : ${JSON.stringify(requestedCapabilityDetails(activeTaskText, runtime, capabilityManifest))}`,
