@@ -2699,3 +2699,6 @@ test('Teacher heartbeat during the running command check uses the device read ti
  if(failure) throw failure;
  assert.equal(checked,true);
 });
+
+import {registerExpiredPlanTests} from '../helpers/max2-expired-plan.mjs';
+registerExpiredPlanTests({fixture,rotatedApproval,failedPlan});

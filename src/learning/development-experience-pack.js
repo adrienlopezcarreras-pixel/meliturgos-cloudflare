@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-expiration-non-reclamee-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Distinguer une expiration en file d’une exécution au résultat inconnu.',
+    input: 'La commande du premier calcul se termine à son échéance et ne porte aucune date de prise en charge.',
+    before: 'La durée seule ou une date manquante ne permet pas de déduire ce que le poste a exécuté.',
+    after: 'Vérifier le refus terminal réservé à la file en attente, le délai signé, le plan, son historique et l’absence de résultat. Conserver la commande. Après rotation du mandat et de la version, demander une nouvelle revue sans rejouer la commande.',
+    rationale: 'Une preuve d’expiration sert à archiver une décision périmée. Elle ne permet jamais de publier ou de relancer directement une commande.',
+    tests: ['tests/gen2/max2-local-teacher-review.test.mjs','tests/max2-cutover-readonly-evidence.test.mjs'],
+    tags: ['max2','receipts','local-only','expiry'],
+    validated: false,
+    quality: 1,
+    created_at: 1797795190625
+  }),
+  Object.freeze({
     id: 'codex-max2-heartbeat-lecture-20261220',
     source: 'codex',
     domain: 'autonomy',
