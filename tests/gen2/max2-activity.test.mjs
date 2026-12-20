@@ -149,8 +149,8 @@ test('MAX2 activity explains fresh CPU and RAM refusals without publishing devic
    gpu_available:false,active_jobs:0,private_note:'sensitive_value',...sample};
   await DB.prepare('UPDATE computer_devices SET metadata=? WHERE id=?')
    .bind(JSON.stringify({...device,...engine,local_compute_telemetry:telemetry}),'pc-test').run();
-  const {pc_executor:pc}=await buildExecutionActivity(env,{repository,now});
-  assert.doesNotMatch(JSON.stringify(pc),/sensitive_value|pc-test/);
+  const {pc_executor:pc,max2}=await buildExecutionActivity(env,{repository,now});
+  assert.doesNotMatch(JSON.stringify({pc,max2}),/sensitive_value|pc-test/);
   return pc;
  }
  const ready=await report({});
@@ -163,6 +163,27 @@ test('MAX2 activity explains fresh CPU and RAM refusals without publishing devic
  assert.equal((await report({cpu_percent:95,observed_at:now-60000})).max2_resource_notice,undefined);
  assert.equal((await report({cpu_percent:120})).max2_resource_notice,undefined);
  assert.equal((await report({free_ram_mb:-1})).max2_resource_notice,undefined);
+});
+
+test('MAX2 chat keeps measured PC conditions separate from a past or paused mission',async()=>{
+ const {formatVerifiedAutonomyRuntimeResponse:format}=await import('../../src/api/response-grounding.js');
+ const sample={kind:'PC_CPU_BUSY',cpu_percent:82.5,threshold_percent:80,private_note:'PRIVATE_VALUE'};
+ const report=(local_observation,options={},local_ready=false)=>format({
+  control:{paused:true,owner_stopped:true,max_autonomy:false},work:{
+   max2:{runtime_enabled:true,local_ready,local_observation},active_jobs:[],waiting:0,
+   watchdog:{last_block_reason:'MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED',last_tick_at:new Date().toISOString()}
+  }
+ },{operation:'status',...options});
+ for(const options of [{},{nextMission:true},{incidentKey:'repair-current'}]){
+  const answer=report(sample,options);
+  assert.match(answer,/pause/);
+  assert.match(answer,/82,5 %.*80 %/);
+  assert.doesNotMatch(answer,/PRIVATE_VALUE|RECEIPT_UNVERIFIED|Dernier cycle observé/);
+  for(const obs of [{...sample,cpu_percent:'PRIVATE_VALUE'},{...sample,cpu_percent:101},
+   {...sample,threshold_percent:82},{kind:'PROFILE',profile:'PRIVATE_VALUE'},{kind:'PRIVATE_VALUE'},null])
+   assert.doesNotMatch(report(obs,options),/PRIVATE_VALUE|82,5 %|101 %/);
+  assert.doesNotMatch(report(sample,options,true),/82,5 %/);
+ }
 });
 
 test('the PC indicator needs both a connected executor and a ready local coder',async()=>{

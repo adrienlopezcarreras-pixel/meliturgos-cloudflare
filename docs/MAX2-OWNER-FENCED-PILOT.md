@@ -421,3 +421,9 @@ Windows also checks the installed model size and the RAM reserve. The profile do
 Legacy v1 and v2 engines retain Light and their respective 15% and 70% guards. Unpinned requests and other applications retain their previous rules. An unavailable status poll leaves the PC indicator waiting for fresh evidence. Neither a green indicator nor an accepted draft proves that the model ran.
 
 The isolated claim matrix exercises 45,045 combinations. Teacher, SQLite, receipt and Windows loopback tests use fixtures. A live rollout requires the official independently verified signing stage, validated publisher, exact script body, an intact recovery copy and a new heartbeat. Check each selected profile with a live local receipt before certifying it. For recovery, pause dispatch, preserve unresolved receipts and use the existing signed recovery process with version checks intact. Never install an unsigned copy or force a downgrade.
+
+### Diagnostic en lecture seule depuis le chat
+
+« Pourquoi MAX2 ne fonctionne pas à 35 % ? » et « Pourquoi le mode PC n’est plus vert ? » interrogent `autonomy.status`. Le panneau et le chat utilisent la même décision locale. Le profil choisi reste inchangé. La réponse distingue la compatibilité du moteur, la charge mesurée et la mémoire libre. Une donnée invalide ou trop ancienne ne permet pas de publier un pourcentage.
+
+Une question sur `MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED` demande une explication et la lecture du cycle. Après une pause ou un changement de mission, le code cité garde sa définition sans être présenté comme un blocage actif. Aucune commande ne part du chat pour effectuer ce diagnostic. Un profil de nouveau disponible exige toujours le reçu d’exécution.

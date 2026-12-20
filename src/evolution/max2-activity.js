@@ -2,6 +2,7 @@ import {authorizedPackage} from './max2-candidate-qualification.js';
 import {readCoreSupervision} from '../diagnostics/core-supervision.js';
 import {getAutonomyControl} from './autonomy-control.js';
 import {currentMax2Decision,currentTeacherDecision,max2Decision} from './max2-coordination.js';
+import { max2ResourceNotice } from './max2-chat-diagnostic.js';
 // Shared owner API and chat projection. Reads cannot grant, claim or retry
 // work. A queued command, saved plan or prepared package is not delivery.
 import {buildAutonomyActivity} from './autonomy-activity.js';
@@ -127,15 +128,21 @@ export function localMissionStage({activity,job,raw,access,now}){
   stage('INTENT','Demande de code préparée. Son envoi reste à confirmer.');
 }
 
-// Display only the measured quantities used by admission. Never forward the
-// device row, unvalidated telemetry, or an earlier successful sample.
-function resourceNotice({ok,code,detail}){
- if(ok!==false||!detail)return null;
- const {cpu_percent:cpu,threshold_percent:limit,free_ram_mb:free,required_ram_mb:required}=detail;
- if(code==='PC_CPU_BUSY'&&[70,80].includes(limit)&&Number.isFinite(cpu)&&cpu>=limit&&cpu<=100)
-  return 'Charge totale du PC à '+String(cpu).replace('.',',')+' %. MAX2 attend une mesure sous '+limit+' %.';
- if(code==='INSUFFICIENT_FREE_RAM'&&Number.isSafeInteger(free)&&free>=0&&Number.isSafeInteger(required)&&free<required)
-  return 'Mémoire disponible de '+free+' Mio. Le profil demande au moins '+required+' Mio libres.';
+// Chat and Activity read the same admission decision. No device identifier,
+// raw telemetry, free-form reason or command is part of the chat projection.
+function pcObservation({ok,code,detail,profile}){
+ if(ok===true)return ['light','balanced','performance'].includes(profile)?{kind:'PROFILE',profile}:null;
+ if(ok!==false)return null;
+ if(code==='LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE'&&detail==='OWNER_PROFILE_NOT_LIGHT')
+  return {kind:'PROFILE_UPDATE'};
+ if(['COMPUTE_TELEMETRY_STALE','COMPUTE_TELEMETRY_MISSING','COMPUTE_TELEMETRY_INVALID'].includes(code))
+  return {kind:'MEASURE_AGAIN'};
+ if(['COMPUTE_BUSY','MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED'].includes(code))return {kind:code};
+ if(!detail)return null;
+ const {cpu_percent,threshold_percent,free_ram_mb,required_ram_mb}=detail;
+ const reading=code==='PC_CPU_BUSY'?{kind:code,cpu_percent,threshold_percent}:
+  code==='INSUFFICIENT_FREE_RAM'?{kind:code,free_ram_mb,required_ram_mb}:null;
+ if(max2ResourceNotice(reading))return reading;
  return null;
 }
 
@@ -157,15 +164,17 @@ export async function buildExecutionActivity(env,options={}){
  const access=job&&raw?.status==='TEACHER_APPROVED'&&!activity.control?.paused?
   await readMax2OwnerCutover(env.DB,raw,{now,required:true}):null;
  const ready=pc.ok===true;
- const notice=resourceNotice(pc);
+ const observedPc=pcObservation(pc);
+ const notice=max2ResourceNotice(observedPc);
  activity.execution_policy={required_path:'LOCAL_ONLY',companion:'required',companion_tasks:ready?'active':'waiting',
   companion_proofs:ready?'available':'unconfirmed',blocks_progress:!ready};
  activity.pc_executor={...activity.pc_executor,required:true,role:'local_inference',
   local_coder:ready,local_coder_reason:ready?null:pc.code,
   ...(notice?{max2_resource_notice:notice}:{}),
-  ...(ready?{max2_profile:pc.profile}:pc.detail==='OWNER_PROFILE_NOT_LIGHT'?{max2_profile_update:true}:{}),
+  ...(ready?{max2_profile:pc.profile}:observedPc?.kind==='PROFILE_UPDATE'?{max2_profile_update:true}:{}),
   proofs:ready?'available':'unconfirmed'};
- activity.max2={local_ready:ready,package_enabled:env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED==='true'||
+ activity.max2={local_ready:ready,...(observedPc?{local_observation:observedPc}:{}),
+  package_enabled:env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED==='true'||
   Boolean(access?.allowed&&raw&&await authorizedPackage(env,access,raw,now)),
   runtime_enabled:env.MEL_MAX2_RUNTIME_ENABLED==='true'&&env.MEL_MAX2_LOCAL_RUNTIME_ENABLED==='true'};
  if(recent&&control&&control.updated_at===activity.control?.updated_at&&raw?.id===recent.id&&

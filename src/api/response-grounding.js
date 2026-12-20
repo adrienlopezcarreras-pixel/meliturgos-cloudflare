@@ -1,3 +1,5 @@
+import { max2PcStatus } from '../evolution/max2-chat-diagnostic.js';
+
 function n(value) {
   const out = Number(value);
   return Number.isFinite(out) ? out : 0;
@@ -304,7 +306,7 @@ export function formatVerifiedAutonomyRuntimeResponse(result, { fallback = '', o
     if(control.paused===true)lines.push('MAX2 est en pause. Je continue le suivi sans lancer de développement.');
     else if(control.max_autonomy!==true)lines.push('MAX2 est désactivé. Le suivi des incidents reste disponible.');
     else if(work?.access?.message)lines.push(work.access.message);
-    if(work?.max2?.local_ready===false)lines.push('Le PC reste indisponible pour une nouvelle demande locale.');
+    if(work?.max2?.local_ready===false)lines.push(max2PcStatus(work.max2)||'Le PC reste indisponible pour une nouvelle demande locale.');
     return lines.join('\n');
   }
   if(operation==='status'&&nextMission){
@@ -322,7 +324,7 @@ export function formatVerifiedAutonomyRuntimeResponse(result, { fallback = '', o
       if(labels.length)answer.push('Dans la file · '+labels.map(r=>r.roadmap_id+(r.reviewed?' (avis Teacher enregistré, à revérifier)':'')).join(', ')+'.');
     }
     if(control.paused===true&&control.owner_stopped===true)answer.push('L’arrêt du propriétaire reste actif. Le bouton « Lancer MAX2 » permet de demander la reprise.');
-    if(work?.max2?.local_ready===false)answer.push('La disponibilité du PC reste à confirmer.');
+    if(work?.max2?.local_ready===false)answer.push(max2PcStatus(work.max2)||'La disponibilité du PC reste à confirmer.');
     return answer.join(' ');
   }
   if (operation==='status' && result.work?.max2) {
@@ -365,7 +367,9 @@ export function formatVerifiedAutonomyRuntimeResponse(result, { fallback = '', o
       else if(scope==='PLAN')lines.push('La préparation du code nécessite un mandat distinct du plan.');
       else lines.push('Je ne peux pas confirmer le mandat de préparation du code pour cette mission.');
     }
-    if(!max2.local_ready)lines.push('La disponibilité du PC pour une nouvelle demande reste à confirmer.');
+    const pc=max2PcStatus(max2);
+    if(pc)lines.push(pc);
+    else if(!max2.local_ready)lines.push('La disponibilité du PC pour une nouvelle demande reste à confirmer.');
     if(result.work.access?.message)lines.push(result.work.access.message);
     const reviews=result.work.council;
     if(reviews===null)lines.push('État du Council indisponible.');

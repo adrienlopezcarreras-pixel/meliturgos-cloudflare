@@ -6,6 +6,13 @@ const diagnosticMeanings=new Map([
  ['MAX2_CONTENTION_RETRY_EXHAUSTED','Après cinq tentatives de réservation du poste, la demande reste sans envoi. Vérifier les reçus et la disponibilité du poste avant de reprendre.'],
  ['MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED','Teacher doit examiner la version courante sous le mandat en vigueur. Un ancien avis ne suffit pas.'],
  ['MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','Il faut rapprocher le reçu de Teacher de la mission, de la version et du mandat.'],
+ ['MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED','Le reçu de Teacher ne suffit pas pour autoriser la suite. Comparer le journal, la commande, la version et le mandat avant toute reprise.'],
+ ['MAX2_LOCAL_TEACHER_RECEIPT_ABSENT','Le reçu de Teacher manque. Vérifier la commande dans le journal du poste avant de décider si une nouvelle inspection est possible.'],
+ ['MAX2_LOCAL_TEACHER_RECEIPT_RECONCILIATION_REQUIRED','Le reçu doit correspondre à la commande initiale et à sa version. Aucune répétition tant que le résultat reste incertain.'],
+ ['MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN','Le résultat de Teacher est incertain. Rechercher la réponse à la commande initiale avant tout nouvel envoi.'],
+ ['MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED','Le journal du poste signale une commande à vérifier. Il faut retrouver son reçu avant de lancer un autre calcul.'],
+ ['MAX2_LOCAL_TEACHER_CPU_COOLDOWN','Après une interruption pour charge excessive, attendre la fin du délai de repos et une nouvelle mesure du processeur.'],
+ ['LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE','Le contrôle du profil local a échoué. Vérifier la version du moteur, le profil effectif, la mesure CPU et la disponibilité du poste.'],
  ['MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE','Le poste ne confirme pas le format du plan. Vérifier le format accepté avant de demander une nouvelle inspection.'],
  ['MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED','Une commande du poste reste à rapprocher du plan. Vérifier son reçu avant tout nouvel envoi.'],
  ['MAX2_LOCAL_TERMINAL_FAILURE','La commande locale a échoué. Vérifier le reçu et la cause avant de préparer une autre tentative sous mandat.'],
@@ -25,6 +32,35 @@ const diagnosticMeanings=new Map([
  ['MAX2_INCIDENT_PLAN_CONTENT','Il faut décrire la cause, le changement et un test de régression qui préserve les tests existants.'],
  ['TEACHER_APPROVAL_CANDIDATE_SHA_STALE','La version candidate a changé depuis la revue. Il faut inspecter la nouvelle version.'],
 ]);
+// A PC observation is independent of the last watchdog tick. A compatible
+// profile is not proof of an execution, and a past refusal may have expired.
+export function max2ResourceNotice(observation){
+ const {kind,cpu_percent:cpu,threshold_percent:limit,free_ram_mb:free,required_ram_mb:required}=observation||{};
+ if(kind==='PC_CPU_BUSY'&&[70,80].includes(limit)&&Number.isFinite(cpu)&&cpu>=limit&&cpu<=100)
+  return 'Charge totale du PC à '+String(cpu).replace('.',',')+' %. MAX2 attend une mesure sous '+limit+' %.';
+ if(kind==='INSUFFICIENT_FREE_RAM'&&Number.isSafeInteger(free)&&free>=0&&Number.isSafeInteger(required)&&free<required)
+  return 'Mémoire disponible de '+free+' Mio. Le profil demande au moins '+required+' Mio libres.';
+ return null;
+}
+
+export function max2PcStatus(max2){
+ const sample=max2?.local_observation;
+ if(!sample)return null;
+ if(max2.local_ready===true&&sample.kind==='PROFILE'){
+  const profiles={light:'Léger 15 %',balanced:'Équilibré 35 %',performance:'Performances 60 %'};
+  if(typeof sample.profile==='string'&&Object.hasOwn(profiles,sample.profile))
+   return 'Profil '+profiles[sample.profile]+' disponible pour MAX2. Seul un reçu confirme l’exécution du modèle.';
+ }
+ if(max2.local_ready!==false)return null;
+ switch(sample.kind){
+  case 'PROFILE_UPDATE':return 'Le moteur Windows actuel accepte uniquement le profil Léger pour MAX2. Les profils Équilibré à 35 % et Performances à 60 % nécessitent la mise à jour signée 1.5.50 ou ultérieure avec le contrat v3. Je conserve le profil choisi.';
+  case 'MEASURE_AGAIN':return 'Il manque une mesure récente et valide du PC. Sa charge actuelle reste inconnue.';
+  case 'COMPUTE_BUSY':return 'Un autre calcul occupe le PC. Le créneau local reste indisponible.';
+  case 'MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED':return 'Le journal du PC signale une commande à vérifier. Son reçu est nécessaire avant tout nouveau calcul.';
+  default:return max2ResourceNotice(sample);
+ }
+}
+
 export function max2DiagnosticQuestion(text) {
   if(typeof text!=='string'||text.length>320||!text.includes('_'))return null;
   const clean=text.normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toLowerCase().replace(/\s+/g,' ');
