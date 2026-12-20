@@ -341,3 +341,11 @@ La lecture des deux plans V7 expose uniquement des catégories de diagnostic pou
 Pour une mission active au paquet prêt, le diagnostic en lecture seule relit le mandat et les commandes originales sur chacun de ses deux relevés. Il exécute le vérificateur de production avec deux requêtes SELECT autorisées. Les réponses et le mandat restent dans la mémoire de l'exécution. Le rapport indique seulement le résultat, le nombre de reçus concordants ou une cause de rejet connue. Un changement entre relevés invalide le diagnostic.
 
 `RECEIPTS_MATCH` confirme la correspondance des deux plans et, pour une génération locale, de la troisième commande de code. Il ne prouve ni l’exécution des tests, ni le coût mesuré, ni la qualification indépendante du poste. Les champs `live_qualified` et `release_authorized` restent faux.
+
+### Lecture de l’activité dans Professeur
+
+Le panneau d’activité reste devant les panneaux Code et Objectif. Le bouton de fermeture reste accessible pendant le défilement. La touche Échap ferme le panneau quand il a le focus. Le retour au format mobile referme le panneau de bureau.
+
+« Annuler les travaux ouverts » concerne tous les travaux ouverts de MAX et du chat, y compris les travaux en attente. Après confirmation, un seul envoi est possible entre les deux vues pendant l’opération. Le nombre affiché provient de la réponse du service. Sans reçu valide, vérifier l’activité avant toute nouvelle demande.
+
+Sur téléphone, Joindre, Envoyer et Interrompre occupent la même ligne. Vérifier les trois cibles en ouvrant la conversation à 320 × 680 et à 390 × 844 avec la navigation affichée.
