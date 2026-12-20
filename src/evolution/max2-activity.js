@@ -173,7 +173,7 @@ export async function buildExecutionActivity(env,options={}){
   ...(notice?{max2_resource_notice:notice}:{}),
   ...(ready?{max2_profile:pc.profile}:observedPc?.kind==='PROFILE_UPDATE'?{max2_profile_update:true}:{}),
   proofs:ready?'available':'unconfirmed'};
- activity.max2={local_ready:ready,...(observedPc?{local_observation:observedPc}:{}),
+ activity.max2={local_ready:ready,executor_online:activity.pc_executor.online,...(observedPc?{local_observation:observedPc}:{}),
   package_enabled:env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED==='true'||
   Boolean(access?.allowed&&raw&&await authorizedPackage(env,access,raw,now)),
   runtime_enabled:env.MEL_MAX2_RUNTIME_ENABLED==='true'&&env.MEL_MAX2_LOCAL_RUNTIME_ENABLED==='true'};

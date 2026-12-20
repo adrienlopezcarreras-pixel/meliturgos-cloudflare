@@ -18,6 +18,21 @@ function browser(t,html='<div id="chatlog"></div>') {
   return w;
 }
 
+test('a MAX2 status read labels its source without presenting it as an inference or execution',t=>{
+  const w=browser(t);
+  const notice=w.eval(MEL_CHAT_STREAM_SOURCE+'\nmelReceiptNotice');
+  const row={status:'SUCCEEDED',capability:'autonomy.status'};
+  const read={ok:true,operation_ok:true,model:'deterministic-autonomy-runtime',provider:'mel',
+    response_mode:'autonomy-status',tool_results:[row]};
+  assert.equal(notice(read),'État de MAX2 lu par CORE.');
+  for(const delta of [{ok:false},{operation_ok:false},{stream_error:'LOST'},{tool_results:[]},
+    {tool_results:[{...row,status:'FAILED'}]},{tool_results:[{...row,status:'QUEUED'}]},
+    {tool_results:[row,row]},{tool_results:[{...row,capability:'autonomy.tick'}]}])
+    assert.equal(notice({...read,...delta}),'Lecture de MAX2 non confirmée.');
+  for(const delta of [{model:'qwen2.5-coder:7b'},{provider:'local'},{response_mode:'autonomy-execution'}])
+    assert.equal(notice({...read,...delta}),'');
+});
+
 test('normal page delivers the first answer before EOF, preserves the owner and queue and posts each turn once',async t=>{
   const w=browser(t,await (await onRequestGet()).text());
   const calls=[];

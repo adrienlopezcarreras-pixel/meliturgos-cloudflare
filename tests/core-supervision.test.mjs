@@ -702,6 +702,8 @@ test('MAX2 report and French clarifications are read-only and use the latest mat
  }
  const report=await ask('fais moi un étatde lieux de max pour gpt qui te corrige');
  assert.match(report,/MEL-SOV-02/);
+ assert.match(report,/Council/);
+ assert.match(report,/Couverture des tests/);
  assert.match(report,/MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED/);
  assert.match(report,/UTC/);
  assert.doesNotMatch(report,/REINSPECTION_REQUIRED/);
@@ -739,6 +741,7 @@ test('MAX2 report and French clarifications are read-only and use the latest mat
  const checked=await ask(receipt);
  assert.match(checked,/Dernier cycle observé .*RECEIPT_UNVERIFIED/);
  assert.match(checked,/journal de Teacher/);
+ assert.doesNotMatch(checked,/Couverture des tests|Aucune revue du Council|Registre des corrections/);
  assert.doesNotMatch(checked,/ne confirme pas ce code/);
  await observe('MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE','unrelated');
  const unrelated=await ask('MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED');
@@ -762,6 +765,8 @@ test('MAX2 report and French clarifications are read-only and use the latest mat
  const legacy=await ask('Pourquoi MAX2 ne fonctionne pas à 35 % ?');
  assert.match(legacy,/1\.5\.50.*v3/);
  assert.match(legacy,/35 %.*60 %/);
+ assert.doesNotMatch(legacy,/Couverture des tests|Council|Registre des corrections|journal des outils/i);
+ assert.ok(legacy.length<370);
  assert.doesNotMatch(legacy,/Dernier cycle observé|disponibilité du PC.*confirmer/);
  const mentioned=await ask('LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE');
  assert.match(mentioned,/ne confirme pas ce code/);
@@ -769,6 +774,8 @@ test('MAX2 report and French clarifications are read-only and use the latest mat
  await pc('1.5.50','v3',{cpu_percent:82.5});
  const cpu=await ask('Pourquoi le mode PC est rouge ?');
  assert.match(cpu,/82,5 %.*80 %/);
+ assert.ok(cpu.startsWith('Charge totale du PC'));
+ assert.doesNotMatch(cpu,/Registre des corrections|Council/);
  assert.doesNotMatch(cpu,/1\.5\.50/);
  await pc('1.5.50','v3',{free_ram_mb:3920});
  assert.match(await ask('diagnostic de MAX2'),/3920 Mio.*4096 Mio/);
@@ -777,6 +784,18 @@ test('MAX2 report and French clarifications are read-only and use the latest mat
  await pc('1.5.50','v3');
  const recovered=await ask('Pourquoi le mode PC n’est plus vert ?');
  assert.match(recovered,/Équilibré 35 % disponible/);
+ assert.match(recovered,/pont d’exécution.*rouge/i);
+ await DB.prepare('INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,?,?)')
+  .bind('primary',Date.now(),'ONLINE','{"hint":"PRIVATE_CONTENT"}').run();
+ const available=await ask('Pourquoi le mode PC est rouge ?');
+ assert.match(available,/mode PC.*vert/i);
+ assert.doesNotMatch(available,/rouge|exécution confirmée|calcul effectué/i);
+ await DB.prepare('UPDATE dev_bridge_state SET last_seen=? WHERE bridge_id=?').bind(Date.now()-60000,'primary').run();
+ const stale=await ask('Pourquoi le mode PC est rouge ?');
+ assert.match(stale,/pont d’exécution.*rouge/i);
+ assert.doesNotMatch(stale,/mode PC.*vert/i);
+ assert.match(recovered,/reçu/);
+ assert.doesNotMatch(recovered,/Couverture des tests|Registre des corrections/);
  assert.doesNotMatch(recovered,/1\.5\.50|3920 Mio|82,5 %|disponibilité du PC.*confirmer/);
  assert.equal((await DB.prepare('SELECT COUNT(*) n FROM computer_commands').first()).n,0);
  assert.deepEqual(await repo.get(task.id),before);
