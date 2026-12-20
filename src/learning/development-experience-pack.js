@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-work-lecture-brouillon-historique-20261220',
+    source: 'codex',
+    domain: 'execution-governance',
+    task: 'Relire un brouillon Work historique sans réécrire son empreinte.',
+    input: 'La lecture échoue après le passage en JSON alors que le brouillon était vérifié en mémoire.',
+    before: 'Confondre une propriété explicitement indéfinie avec un verdict de test ou une donnée irrécupérable.',
+    after: 'Reproduire la sortie avec la version historique. Décoder uniquement la propriété omise documentée. Vérifier la même empreinte et relire les index et les octets avant de répondre. Attendre une exécution autorisée sous bail pour la suite.',
+    rationale: 'Augmentio donnait une valeur indéfinie à testsPassed si aucun verdict n’était fourni. Le JSON omettait cette propriété. Son absence ne prouve aucun succès et une lecture ne doit ni signer ni rejouer le travail.',
+    tests: ['tests/work-legacy-augmentio-checkpoint.test.mjs','tests/work-capabilities-truth.test.mjs'],
+    tags: ['work','integrity','json','recovery'],
+    validated: true,
+    quality: 1,
+    created_at: 1797766109684
+  }),
+  Object.freeze({
     id: 'codex-max2-gabarit-recopie-20261220',
     source: 'codex',
     domain: 'autonomy',

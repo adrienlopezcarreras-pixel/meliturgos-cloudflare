@@ -1,0 +1,141 @@
+{
+  "schema": "mel.work-dag",
+  "version": 1,
+  "id": "archived-draft",
+  "job_id": "offline-example",
+  "goal": "Prepare two sections",
+  "conversation_id": null,
+  "candidate_branch": null,
+  "candidate_sha": null,
+  "status": "RUNNING",
+  "created_at": 1797422400000,
+  "updated_at": 1797422400000,
+  "nodes": [
+    {
+      "id": "one",
+      "kind": "AUGMENTIO",
+      "idempotent": true,
+      "payload": {},
+      "status": "COMPLETED",
+      "attempts": 1,
+      "result": {
+        "best": {
+          "provider": "fixture",
+          "adapterId": "fixture",
+          "model": "fixture",
+          "text": "Local fixture draft",
+          "latencyMs": 0,
+          "provenance": {
+            "provider": "fixture",
+            "model": "fixture",
+            "adapter_id": "fixture"
+          },
+          "evidenceScore": 0,
+          "confidence": 0,
+          "tournamentScore": 1
+        },
+        "candidates": [
+          {
+            "provider": "fixture",
+            "adapterId": "fixture",
+            "model": "fixture",
+            "text": "Local fixture draft",
+            "latencyMs": 0,
+            "provenance": {
+              "provider": "[TRUNCATED]",
+              "model": "[TRUNCATED]",
+              "adapter_id": "[TRUNCATED]"
+            },
+            "evidenceScore": 0,
+            "confidence": 0,
+            "tournamentScore": 1
+          }
+        ],
+        "failures": 0,
+        "providersAttempted": [
+          "fixture"
+        ],
+        "providerHealth": [
+          {
+            "id": "fixture",
+            "provider": "fixture",
+            "model": "fixture",
+            "status": "UNKNOWN"
+          }
+        ],
+        "cacheHit": false,
+        "artifacts": [
+          {
+            "kind": "work_draft_section",
+            "node_id": "one",
+            "text": "Local fixture draft"
+          }
+        ]
+      },
+      "artifacts": [
+        {
+          "kind": "work_draft_section",
+          "node_id": "one",
+          "text": "Local fixture draft"
+        }
+      ],
+      "error": null,
+      "teacher_request": null,
+      "teacher_review": null,
+      "depends_on": []
+    },
+    {
+      "id": "two",
+      "kind": "TASK",
+      "idempotent": false,
+      "payload": {},
+      "status": "PENDING",
+      "attempts": 0,
+      "result": null,
+      "artifacts": [],
+      "error": null,
+      "teacher_request": null,
+      "teacher_review": null,
+      "depends_on": [
+        "one"
+      ]
+    }
+  ],
+  "audit": [
+    {
+      "event": "WORK_DAG_CREATED",
+      "at": 1797422400000
+    },
+    {
+      "event": "WORK_NODE_STARTED",
+      "at": 1797422400000,
+      "node_id": "one",
+      "kind": "AUGMENTIO",
+      "attempt": 1
+    },
+    {
+      "event": "WORK_NODE_COMPLETED",
+      "at": 1797422400000,
+      "node_id": "one",
+      "kind": "AUGMENTIO",
+      "artifact_count": 1
+    },
+    {
+      "event": "WORK_DAG_YIELDED_FOR_RESUME",
+      "at": 1797422400000,
+      "completed_now": 1,
+      "budget": 1
+    }
+  ],
+  "artifacts": [
+    {
+      "node_id": "one",
+      "artifact": {
+        "kind": "work_draft_section",
+        "node_id": "one",
+        "text": "Local fixture draft"
+      }
+    }
+  ],
+  "integrity_sha256": "482ab056636e73276461b4c3af54a0d957d1582b31e61296500d01e31ebb7872"
+}

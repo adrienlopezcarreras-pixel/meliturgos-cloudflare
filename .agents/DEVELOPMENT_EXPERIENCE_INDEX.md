@@ -1,5 +1,6 @@
 # MEL — Index d’expérience développement
 
+- `codex-work-lecture-brouillon-historique-20261220` — relire le brouillon Work avec son empreinte historique sans attribuer un résultat de test absent ni rejouer le modèle.
 - `codex-max2-gabarit-recopie-20261220` — reconnaître une indication recopiée et modifier la prochaine consigne sans réutiliser une approbation.
 - `codex-professor-local-health-on-demand-20261217` — ouvrir le chat local sans sondage automatique, mutualiser le diagnostic du tableau de bord et garder le contrôle manuel accessible.
 - `codex-snapshot-local-chat-queue-20261217` — figer le choix du modèle à l’envoi dans chaque onglet et interrompre les continuations automatiques au changement de moteur. La disponibilité du PC et les droits restent à vérifier à l’exécution.
