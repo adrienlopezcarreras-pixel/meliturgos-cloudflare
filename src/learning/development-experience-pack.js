@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-avis-negatifs-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Distinguer les verdicts de Teacher dans le suivi des missions et dans le chat.',
+    input: 'Un refus ou un renvoi en file pouvait compter comme un progrès et garder un emplacement actif à tort.',
+    before: 'Le suivi interprétait la persistance du verdict comme une avancée du plan.',
+    after: 'Lire le verdict et le statut persisté. Rapprocher la mission, la commande, la version et le cycle avant de décrire un avis.',
+    rationale: 'Une révision peut conserver sa place en préparation. Seule la mission effectivement remise en file libère cette place.',
+    tests: ['tests/gen2/max2-local-teacher-review.test.mjs'],
+    tags: ['max2','teacher','local-only','regression'],
+    validated: true,
+    quality: 1,
+    created_at: 1797785508022
+  }),
+  Object.freeze({
     id: 'codex-max2-chat-verrou-20261220',
     source: 'codex',
     domain: 'autonomy',

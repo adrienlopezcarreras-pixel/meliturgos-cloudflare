@@ -1,6 +1,8 @@
 // These descriptions explain conditions only. They never describe a live
 // operation, command, remedy or receipt as already observed.
 const diagnosticMeanings=new Map([
+ ['MAX2_LOCAL_TEACHER_REJECTED','Un refus de Teacher clôt la tentative. Vérifier le périmètre et le test attendu avant toute nouvelle proposition.'],
+ ['MAX2_LOCAL_TEACHER_REVISION_REQUIRED','Teacher demande une révision du plan. La prochaine inspection doit prendre en compte son avis.'],
  ['MAX2_CONTENTION_RETRY_EXHAUSTED','Après cinq tentatives de réservation du poste, la demande reste sans envoi. Vérifier les reçus et la disponibilité du poste avant de reprendre.'],
  ['MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED','Teacher doit examiner la version courante sous le mandat en vigueur. Un ancien avis ne suffit pas.'],
  ['MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','Il faut rapprocher le reçu de Teacher de la mission, de la version et du mandat.'],
@@ -35,16 +37,19 @@ export function max2DiagnosticQuestion(text) {
   return meaning?{code,meaning}:null;
 }
 
-// Only currentMax2Decision can correlate the cycle with the active
-// mission, control version and freshness window. Never promote a
+// Match an active mission or the last correlated Teacher review.
+// Never promote a
 // diagnostic from text, documentation or an old watchdog row.
 export function explainCitedMax2Diagnostic(text,result,answer){
   const cited=max2DiagnosticQuestion(text);
   if(!cited)return answer;
   const work=result?.work;
-  const confirmed=work?.coordination&&work.max2?.runtime_enabled===true&&
+  const last=work?.max2?.teacher_decision;
+  const correlated=work?.active_jobs?.length===1&&work.coordination||
+    work?.active_jobs?.length===0&&last?.code===cited.code&&last.message&&last.at===Date.parse(work.watchdog?.last_tick_at);
+  const confirmed=correlated&&work.max2?.runtime_enabled===true&&
     result.control?.paused===false&&result.control.max_autonomy===true&&result.control.owner_stopped!==true&&
-    work.active_jobs?.length===1&&work.watchdog?.last_block_reason===cited.code&&
+    work.watchdog?.last_block_reason===cited.code&&
     Number.isFinite(Date.parse(work.watchdog.last_tick_at));
   if(confirmed)return answer;
   return 'Code cité · '+cited.code+'\n'+cited.meaning+

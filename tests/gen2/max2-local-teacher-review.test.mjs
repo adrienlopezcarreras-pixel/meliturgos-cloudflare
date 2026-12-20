@@ -1,3 +1,4 @@
+import {registerTeacherDecisionTests} from '../helpers/max2-teacher-decision.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createTeacherReviewRequest} from '../../src/teachers/teacher-request.js';
@@ -1525,6 +1526,9 @@ test('heartbeat admits a single verified CORE incident '+(rotate?'and keeps its 
  assert.equal(f.dispatches(),1);
  const approved=await f.canonical.get(link.job_id);
  if(badPlan==='ASK'){
+  assert.equal(review.progress.active_jobs,1);
+  assert.equal(review.progress.block_reason,'MAX2_LOCAL_TEACHER_REVISION_REQUIRED');
+  assert.equal(review.advanced,false);
   assert.equal(approved.status,'PLANNING');
   assert.equal(approved.result_json.teacher_bridge,null);
   assert.equal(approved.result_json.last_teacher_review.verdict,'NEEDS_CHANGES');
@@ -2691,3 +2695,5 @@ test('isolated earlier inference permits one plan archive under eight simultaneo
  assert.equal(saved.status,'QUEUED');
  assert.equal(f.dispatches(),1);
 },proofSetup));
+
+registerTeacherDecisionTests(fixture,candidate);

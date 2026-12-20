@@ -1,6 +1,7 @@
 import {authorizedPackage} from './max2-candidate-qualification.js';
 import {readCoreSupervision} from '../diagnostics/core-supervision.js';
-import {currentMax2Decision,max2Decision} from './max2-coordination.js';
+import {getAutonomyControl} from './autonomy-control.js';
+import {currentMax2Decision,currentTeacherDecision,max2Decision} from './max2-coordination.js';
 // Shared owner API and chat projection. Reads cannot grant, claim or retry
 // work. A queued command, saved plan or prepared package is not delivery.
 import {buildAutonomyActivity} from './autonomy-activity.js';
@@ -133,11 +134,15 @@ export async function buildExecutionActivity(env,options={}){
  if(env?.MEL_AUTONOMY_ENGINE!=='MAX2_ONLY')return activity;
  const job=activity.jobs.find(j=>j.queue_state==='ACTIVE'&&j.requested_by==='mel-autonomy');
  const repo=options.repository||new D1DevJobRepository(env.DB);
- const [pc,raw]=await Promise.all([
+ const recent=!job&&['MAX2_LOCAL_TEACHER_REJECTED','MAX2_LOCAL_TEACHER_REVISION_REQUIRED'].includes(activity.watchdog?.last_block_reason)&&
+  activity.jobs.find(row=>row.id===activity.watchdog.last_job_id&&row.requested_by==='mel-autonomy'&&['FAILED','QUEUED'].includes(row.status));
+ const observed=job||recent;
+ const [pc,raw,control]=await Promise.all([
   readMax2LocalAdmission(env),
-  job&&typeof repo.get==='function'?Promise.resolve().then(()=>repo.get(job.id)).catch(()=>null):null
+  observed&&typeof repo.get==='function'?Promise.resolve().then(()=>repo.get(observed.id)).catch(()=>null):null,
+  recent?getAutonomyControl(env.DB).catch(()=>null):null
  ]);
- const access=raw?.status==='TEACHER_APPROVED'&&!activity.control?.paused?
+ const access=job&&raw?.status==='TEACHER_APPROVED'&&!activity.control?.paused?
   await readMax2OwnerCutover(env.DB,raw,{now,required:true}):null;
  const ready=pc.ok===true;
  activity.execution_policy={required_path:'LOCAL_ONLY',companion:'required',companion_tasks:ready?'active':'waiting',
@@ -147,6 +152,11 @@ export async function buildExecutionActivity(env,options={}){
  activity.max2={local_ready:ready,package_enabled:env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED==='true'||
   Boolean(access?.allowed&&raw&&await authorizedPackage(env,access,raw,now)),
   runtime_enabled:env.MEL_MAX2_RUNTIME_ENABLED==='true'&&env.MEL_MAX2_LOCAL_RUNTIME_ENABLED==='true'};
+ if(recent&&control&&control.updated_at===activity.control?.updated_at&&raw?.id===recent.id&&
+    raw.status===recent.status&&raw.updated_at===recent.updated_at){
+  const review=currentTeacherDecision(raw,control,activity.watchdog,now);
+  if(review)activity.max2.teacher_decision=review;
+ }
  const decision=currentMax2Decision(job,activity.control,activity.watchdog,now);
  if(decision&&raw?.id===job.id&&raw.status===job.status&&raw.updated_at===job.updated_at) activity.coordination=decision;
  const detail=localMissionStage({activity,job,raw,access,now});

@@ -336,7 +336,14 @@ export function formatVerifiedAutonomyRuntimeResponse(result, { fallback = '', o
       lines.push(awaitingOwnerLaunch?'MAX2 est en pause depuis la mise à jour. La nouvelle version attend un lancement propriétaire.':'MAX2 est en pause. Aucune reprise automatique n’est engagée.');
     } else if(control.max_autonomy!==true) lines.push('MAX2 est désactivé.');
     else if(!max2.runtime_enabled)lines.push('Le moteur MAX2 est désactivé sur cette version.');
-    else if(!job)lines.push('MAX2 est activé. Je ne vois aucune mission active.');
+    else if(!job){
+      const last=max2.teacher_decision;
+      const confirmed=jobs?.length===0&&last?.message&&last.code===result.work.watchdog?.last_block_reason&&
+        last.at===Date.parse(result.work.watchdog.last_tick_at)&&control.owner_stopped!==true;
+      if(confirmed)lines.push('Dernier avis · '+last.code+'. '+last.message);
+      else if(jobs?.length>1)lines.push('Je vois plusieurs missions actives. Je ne peux pas isoler une seule étape.');
+      else lines.push('MAX2 est activé. Je ne vois aucune mission active.');
+    }
     else {
       const name=/^(?:ROADMAP-PROOF-)?(?:GEN2|MEL)-[A-Z0-9-]{1,44}$/.test(job.roadmap_id||'')?job.roadmap_id:'mission en cours';
       lines.push('MAX2 · '+name+' · '+(coordination?.blocked?'bloqué':'suivi actif')+'.');

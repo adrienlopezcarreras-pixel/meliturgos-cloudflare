@@ -266,6 +266,10 @@ export function parseLocalTeacherVerdict(text){
   if(!r||Array.isArray(r)||Object.keys(r).sort().join(',')!=='feedback,verdict'||
     !['APPROVE_PLAN','NEEDS_CHANGES','REJECT'].includes(r.verdict)||
     typeof r.feedback!=='string'||r.feedback.trim().length<20||r.feedback.length>400)return null;
+  // JSON.parse keeps only the last occurrence, even for escaped keys.
+  // The two required fields are strings. Once all strings are removed
+  // there must be exactly two property separators in the entire object.
+  if(payload.replace(/"(?:[^"\\]|\\.)*"/g,'').split(':').length!==3)return null;
   return {verdict:r.verdict,feedback:r.feedback.trim()};
  }catch{return null;}
 }
