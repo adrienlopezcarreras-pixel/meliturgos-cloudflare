@@ -1121,39 +1121,8 @@ test('a parseable local approval cannot override an incomplete Teacher generatio
 
 // Real Work-DAG persistence with synthetic, pinned localhost results. An
 // archived planning pair is not a quality verdict or a candidate package.
-async function completedPlans(f,j,variant){
- const {WorkDagRunner,workMissionReceipt}=await import('../../src/work/work-dag.js');
- const {dag,ops,messages,deviceId,shape}=await planInputs(f,j);
- const journal=[];
- let saved;
- const store={save:async d=>saved=await signWorkDagCheckpoint(d),load:async()=>saved};
- const runner=new WorkDagRunner({store,executors:{TASK:async node=>{
-  const i=journal.length,op=ops[i],created=Date.now()-6000+2000*i,deadline=created+110000;
-  const prefix=variant==='next'?'next-':'';
-  const commandId=prefix+'planned-'+i,sessionId=prefix+'session-'+i;
-  const payload={model:op.model,model_digest:op.modelDigest,messages,max_tokens:f.policy.modelSpecs[i].outputLimit,
-   local_only:true,temperature:0,required_compute_profile:'light',owner_inference_deadline_ms:deadline,...shape};
-  const plan=JSON.stringify({schema:'mel.sovereignty.local-command/v1',owner_authorized:true,internal_executor:true,
-   steps:[{id:'sovereignty-1',action:'sovereignty.ai.invoke',payload}]});
-  const result=JSON.stringify({outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',
-   ollama_cloud_disabled:true,model:op.model,model_digest:op.modelDigest,text:'synthetic local response '+i,
-   done_reason:variant==='truncated'&&i===1?'length':'stop'}]});
-  const resultDigest=await planSha256(result);
-  await f.db.prepare('INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at,claimed_at,finished_at,result_json) VALUES(?,?,?,?,?,?,?,?,?)')
-   .bind(commandId,deviceId,sessionId,plan,variant==='running'&&i===1?'RUNNING':'SUCCEEDED',created,created+10,created+1000,
-    variant==='modified'&&i===1?result+' ':result).run();
-  journal.push({schema:'mel.max2.local-receipt/v1',operationId:op.operationId,nodeId:node.id,deviceId,commandId,sessionId,
-   leaseOwner:f.lease,planDigest:await planSha256(plan),deadlineAt:deadline});
-  return {artifacts:[{type:'MAX2_RECEIPT',lane:'LOCAL_ONLY',receiptId:op.operationId,resultDigest}],resultDigest};
- }}});
- const work=await runner.run(dag,{maxSteps:variant==='partial'?1:2});
- if(variant!=='partial')assert.equal((await workMissionReceipt(work)).status,'COMPLETED');
- if(variant==='duplicate')journal[1].commandId=journal[0].commandId;
- if(variant==='tamper')work.goal='changed';
- const extra=variant==='implementation'?{max2_implementation_intent:{}}:variant==='proposal'?{implementation_proposal:{status:'READY'}}:{};
- await f.canonical.update(j.id,{result_json:{...j.result_json,...extra,work_dag:work,max2_local_journal:journal}},{expected:j});
- return {work,journal};
-}
+import {planningPairFixture} from '../helpers/max2-planning-pairs.mjs';
+const completedPlans=planningPairFixture({planInputs,rotatedApproval,fixture});
 for(const v of [5,6,7])test('a new Worker and owner can archive a completed planning pair V'+v+' without publishing, replaying or changing commands',()=>fixture(async f=>{
  let prior;
  const {out,job,old}=await rotatedApproval(f,{mutate:async(f,j)=>{prior=await completedPlans(f,j);}});
@@ -1183,7 +1152,7 @@ test('no change to a completed plan on STOP, current version, unbound evidence, 
 
 // Run the scheduler across real SQLite claims and simulated isolated local reviews.
 // A second owner launch may invalidate an approval before the first PLAN is sent.
-for(const stage of ['approved','planned','tampered','stop','failed-then-planned','failed-tampered'])test('second-pass Teacher reinspection after a release: '+stage,()=>fixture(async f=>{
+for(const stage of ['approved','planned','tampered','stop','failed-then-planned','failed-tampered','mixed-planned','mixed-tampered'])test('second-pass Teacher reinspection after a release: '+stage,()=>fixture(async f=>{
  const {readFileSync}=await import('node:fs');
  const {currentRoadmap}=await import('../../src/evolution/autonomy-supervisor.js');
  const {runAutonomyRuntimeTick}=await import('../../src/evolution/autonomy-runtime-core.js');
@@ -1191,7 +1160,8 @@ for(const stage of ['approved','planned','tampered','stop','failed-then-planned'
  const {consumeMax2OneClickIntent}=await import('../../src/evolution/max2-one-click-consumer.js');
  const preflight=prepareLocalDevelopmentRequest({goal:objective,context:{job_id:f.job.id}});
  await f.canonical.update(f.job.id,{plan_json:{...f.job.plan_json,preflight}},{expected:f.job});
- const {out,job,next}=await rotatedApproval(f,{mutate:async(f,j)=>stage.startsWith('failed-')?failedPlan(f,j):completedPlans(f,j)});
+ const revoke=({db})=>db.prepare("UPDATE computer_commands SET error_code='SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED' WHERE id='planned-1'").run();
+ const {out,job,next}=await rotatedApproval(f,{mutate:async(f,j)=>stage.startsWith('failed-')?failedPlan(f,j):completedPlans(f,j,stage.startsWith('mixed-')?revoke:null)});
  assert.equal(out?.kind,'LOCAL_TEACHER_STALE_ARCHIVED');
  assert.equal(job.result_json.autonomy_queue_pass.round,2);
  const item=currentRoadmap().find(i=>i.id===job.optional_context.roadmap_id);
@@ -1221,6 +1191,7 @@ for(const stage of ['approved','planned','tampered','stop','failed-then-planned'
  assert.equal(f.dispatches(),2);
  if(stage!=='approved'){
   await completedPlans({...f,control:next},reviewed,'next');
+  if(stage==='mixed-tampered')await f.db.prepare("UPDATE computer_commands SET error_code='ALTERED' WHERE id='planned-1'").run();
   if(stage==='failed-tampered')await f.db.prepare("UPDATE computer_commands SET error_code='ALTERED' WHERE id='failed-plan-1'").run();
   if(stage==='tampered')await f.db.prepare("UPDATE computer_commands SET result_json='{}' WHERE id='planned-0'").run();
  }
@@ -1233,7 +1204,7 @@ for(const stage of ['approved','planned','tampered','stop','failed-then-planned'
  await f.db.prepare("UPDATE dev_bridge_state SET status=?,last_seen=?,metadata_json=? WHERE bridge_id='mel-autonomy-control'")
   .bind(stage==='stop'?'PAUSED':'MAX_AUTONOMY',now,JSON.stringify(control)).run();
  Object.assign(f.env,{MEL_DEPLOYED_GIT_SHA:head,MEL_CANONICAL_CANDIDATE_SHA:head});
- if(stage==='stop'||stage==='tampered'||stage==='failed-tampered'){
+ if(stage==='stop'||stage==='tampered'||stage==='failed-tampered'||stage==='mixed-tampered'){
   const repo=f.canonical.scopeAutonomyRuntimeWrites({owner:f.lease,controlVersion:now});
   const result=await retireStaleMax2LocalTeacherApproval({env:f.env,job:prior,repository:repo,runtimeLeaseOwner:f.lease});
   assert.equal(result,null);
@@ -1248,6 +1219,7 @@ for(const stage of ['approved','planned','tampered','stop','failed-then-planned'
  const archives=resumed.result_json.max2_local_planning_archive;
  assert.equal(archives.length,stage==='approved'?1:2);
  assert.deepEqual(archives[0],job.result_json.max2_local_planning_archive[0]);
+ if(stage==='mixed-planned')assert.equal(archives[0].schema,'mel.max2.interrupted-pair-archive/v1');
  if(stage==='failed-then-planned')assert.equal(archives[0].schema,'mel.max2.failed-planning-archive/v1');
  if(stage==='planned'||stage==='failed-then-planned')assert.deepEqual(archives[1].workDag,prior.result_json.work_dag);
  assert.deepEqual(resumed.result_json.max2_local_teacher_receipts,prior.result_json.max2_local_teacher_receipts);

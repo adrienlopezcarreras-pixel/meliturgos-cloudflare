@@ -397,3 +397,11 @@ Une réparation du registre peut ne dépendre d’aucun objectif de la feuille d
 Le contrôle de lancement relit la tâche complète, vérifie son origine et sa génération dans le registre, recalcule son identifiant et rapproche la demande de la commande locale terminée, du plan et du refus. Seule cette tentative peut alors être comptée dans `quarantined_repair_count`. Elle reste dans `historical_failed_count` et garde le statut `FAILED`. Aucune réussite, autorisation ou livraison ne découle de cet isolement. Une tâche non identifiée ou une preuve incomplète continue de bloquer le lancement.
 
 Le diagnostic D1 fournit les nombres de tâches sans objectif par origine, de demandes encore liées et de refus. Ces compteurs orientent l’enquête. Le rapprochement du reçu est effectué séparément par le moteur.
+
+### Premier résultat local confirmé et deuxième calcul interrompu
+
+Pour les plans locaux V5 à V7, une deuxième commande prise en charge peut échouer après que MAX2 a conservé le premier résultat. Le plan de travail garde alors une étape en cours. MAX2 exige une nouvelle version du Worker et un nouveau mandat valide pour retirer cette ancienne approbation. Il conserve les deux commandes et vérifie leur ordre, les sessions, les entrées, la preuve du premier résultat et le code terminal de la deuxième commande.
+
+Seuls les échecs terminaux confirmés `SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE` et `SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED` sont reconnus dans cette situation. La révocation ne prouve pas sa cause. Une commande en cours, un retrait du consentement local, une preuve altérée ou un arrêt propriétaire empêchent la reprise. Le traitement ne renvoie aucune des deux commandes.
+
+L’archive `mel.max2.interrupted-pair-archive/v1` conserve le point de reprise et les deux preuves. L’approbation devient caduque. Le plan reste non livré. Une nouvelle inspection du Teacher doit précéder toute nouvelle demande et les contrôles de publication restent applicables.

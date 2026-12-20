@@ -374,6 +374,8 @@ export async function inspectRetirableMax2FailedPlanning(options={}){
  if(!isRetirableMax2FailedPlanning(options.job))return null;
  return inspectPlanningArchive(options);
 }
+const interruptedPairSchema='mel.max2.interrupted-pair-archive/v1';
+const interruptedPairReason='PLANNING_SECOND_COMMAND_FAILED_WORKER_AND_OWNER_ROTATED';
 async function inspectPlanningArchive({env,db,job,policy,old,isolation,now=Date.now()}){
  try{
   const purpose=max2RetirementPurpose(job),completed=purpose==='retire-completed-planning';
@@ -411,6 +413,7 @@ async function inspectPlanningArchive({env,db,job,policy,old,isolation,now=Date.
    return {schema:'mel.max2.unsubmitted-planning-archive/v1',jobId:job.id,
     sourceRevision:job.updated_at,workDag:d,localJournal:[]};
   }
+  const interrupted=!completed&&j.max2_local_journal.length===2;
   const proofs=[];
   for(const [i,r] of j.max2_local_journal.entries()){
    const n=d.nodes[i];
@@ -418,8 +421,13 @@ async function inspectPlanningArchive({env,db,job,policy,old,isolation,now=Date.
       !id(r.leaseOwner)||!digest(r.planDigest)||!Number.isSafeInteger(r.deadlineAt))return null;
    const row=await db.prepare('SELECT status,session_id,plan_json,result_json,created_at,claimed_at,finished_at,error_code FROM computer_commands WHERE id=? AND device_id=? LIMIT 1')
     .bind(r.commandId,r.deviceId).first();
-   if((completed?row?.status!=='SUCCEEDED'||row.error_code!=null:
-       row?.status!=='FAILED'||row.error_code!=='SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE')||
+   const success=completed||interrupted&&i===0;
+   // An owner revocation is terminal evidence only. It never authorizes
+   // another call. A new review requires a new Worker AND a new grant.
+   const terminal=row?.status==='FAILED'&&(row.error_code==='SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE'||
+     interrupted&&i===1&&row.error_code==='SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED');
+   if((success?row?.status!=='SUCCEEDED'||row.error_code!=null:!terminal)||
+      (i>0&&row.created_at<proofs[i-1].finishedAt)||
       row.session_id!==r.sessionId||!Number.isSafeInteger(row.created_at)||row.created_at<=0||
       !Number.isSafeInteger(row.claimed_at)||row.claimed_at<row.created_at||
       !Number.isSafeInteger(row.finished_at)||row.finished_at<row.claimed_at||row.finished_at>now||
@@ -445,12 +453,11 @@ async function inspectPlanningArchive({env,db,job,policy,old,isolation,now=Date.
     if(op.requestDigest!==s.requestDigest||(node.id===r.nodeId&&op.operationId!==r.operationId))return null;
    }
    const resultDigest=typeof row.result_json==='string'?await planSha256(row.result_json):null;
-   if(completed){
+   if(success){
     const result=JSON.parse(row.result_json);
     if(!resultDigest||!evaluateOptionalAiResultProof({plan,result}).ok||
        !isMax2LocalOutputComplete(result.outputs[0],p.max_tokens)||
-       result.outputs[0].network_scope!=='localhost-only'||result.outputs[0].model_digest!==p.model_digest||
-       (i>0&&row.created_at<proofs[i-1].finishedAt))return null;
+       result.outputs[0].network_scope!=='localhost-only'||result.outputs[0].model_digest!==p.model_digest)return null;
     const artifact={type:'MAX2_RECEIPT',lane:'LOCAL_ONLY',receiptId:r.operationId,resultDigest};
     if(n.result.resultDigest!==resultDigest||!same(n.artifacts,[artifact])||
        !same(n.result.artifacts,n.artifacts)||!same(d.artifacts[i],{node_id:n.id,artifact}))return null;
@@ -458,9 +465,9 @@ async function inspectPlanningArchive({env,db,job,policy,old,isolation,now=Date.
    proofs.push({status:row.status,errorCode:row.error_code,createdAt:row.created_at,
     claimedAt:row.claimed_at,finishedAt:row.finished_at,resultDigest});
   }
-  return {schema:completed?'mel.max2.completed-planning-archive/v1':'mel.max2.failed-planning-archive/v1',
+  return {schema:interrupted?interruptedPairSchema:completed?'mel.max2.completed-planning-archive/v1':'mel.max2.failed-planning-archive/v1',
    jobId:job.id,sourceRevision:job.updated_at,workDag:d,localJournal:j.max2_local_journal,
-   ...(completed?{proofs}:{proof:proofs[0]})};
+   ...(completed||interrupted?{proofs}:{proof:proofs[0]})};
  }catch{return null;}
 }
 
@@ -497,7 +504,8 @@ async function verifyPriorPlanning({env,job,policy,old}){
 }
 async function verifyOnePlanningArchive({env,job,policy,old,a,auth}){
  const j=job.result_json;
- const failed=a?.schema==='mel.max2.failed-planning-archive/v1';
+ const interrupted=a?.schema===interruptedPairSchema;
+ const failed=interrupted||a?.schema==='mel.max2.failed-planning-archive/v1';
  const unsubmitted=a?.schema==='mel.max2.unsubmitted-planning-archive/v1';
  if((!failed&&!unsubmitted&&a?.schema!=='mel.max2.completed-planning-archive/v1')||
     a.jobId!==job.id||!Number.isSafeInteger(a.sourceRevision)||a.sourceRevision<=0||a.sourceRevision>=job.updated_at||
@@ -505,7 +513,7 @@ async function verifyOnePlanningArchive({env,job,policy,old,a,auth}){
     auth.teacherRequestId===j.teacher_bridge.request.request_id)return false;
  const entries=j.teacher_bridge_history?.filter(h=>h?.request?.request_id===auth.teacherRequestId);
  const version=entries?.[0]?.request?.spec?.local_planning_prompt_version??1;
- const reason=unsubmitted?'PLANNING_UNSUBMITTED_WORKER_AND_OWNER_ROTATED':failed?'PLANNING_V'+version+'_PINNED_INCOMPLETE_OWNER_GRANT_ROTATED':'PLANNING_PAIR_WORKER_AND_OWNER_ROTATED';
+ const reason=interrupted?interruptedPairReason:unsubmitted?'PLANNING_UNSUBMITTED_WORKER_AND_OWNER_ROTATED':failed?'PLANNING_V'+version+'_PINNED_INCOMPLETE_OWNER_GRANT_ROTATED':'PLANNING_PAIR_WORKER_AND_OWNER_ROTATED';
  if(entries?.length!==1||entries[0].status!=='STALE'||entries[0].stale_reason!==reason)return false;
  const past={...job,updated_at:a.sourceRevision,result_json:{...j,teacher_bridge:{...entries[0],status:'ANSWERED'},
   work_dag:a.workDag,max2_local_journal:a.localJournal,max2_local_planning_archive:[]}};
@@ -544,8 +552,9 @@ export async function retireStaleMax2LocalTeacherApproval({env,job,repository,ru
    return wait('MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE');
   // A current completed pair stays intact even on a renewed owner grant.
   const unsubmitted=purpose==='retire-unsubmitted-planning';
-  if((completed||unsubmitted)&&old.workerSha===intent.workerSha)return null;
-  const reason=transportChanged?transportReason:unsubmitted?'PLANNING_UNSUBMITTED_WORKER_AND_OWNER_ROTATED':completed?'PLANNING_PAIR_WORKER_AND_OWNER_ROTATED':planning?'PLANNING_V'+(r.spec.local_planning_prompt_version??1)+'_PINNED_INCOMPLETE_OWNER_GRANT_ROTATED':'TEACHER_APPROVAL_OWNER_GRANT_ROTATED';
+  const interrupted=purpose==='retire-failed-planning'&&result.max2_local_journal.length===2;
+  if((completed||unsubmitted||interrupted)&&old.workerSha===intent.workerSha)return null;
+  const reason=interrupted?interruptedPairReason:transportChanged?transportReason:unsubmitted?'PLANNING_UNSUBMITTED_WORKER_AND_OWNER_ROTATED':completed?'PLANNING_PAIR_WORKER_AND_OWNER_ROTATED':planning?'PLANNING_V'+(r.spec.local_planning_prompt_version??1)+'_PINNED_INCOMPLETE_OWNER_GRANT_ROTATED':'TEACHER_APPROVAL_OWNER_GRANT_ROTATED';
   const isolation={};
   const planningArchive=planning?await inspectPlanningArchive({env,db,job,policy,old,isolation}):null;
   if(planning&&!planningArchive)return null;

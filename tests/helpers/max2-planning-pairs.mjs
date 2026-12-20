@@ -1,0 +1,106 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {planSha256} from '../../src/portability/atomic-dispatch.mjs';
+import {signWorkDagCheckpoint} from '../../src/work/work-dag.js';
+
+export function planningPairFixture({planInputs,rotatedApproval,fixture}){
+async function completedPlans(f,j,variant){
+ const {WorkDagRunner,workMissionReceipt}=await import('../../src/work/work-dag.js');
+ const {dag,ops,messages,deviceId,shape}=await planInputs(f,j);
+ const journal=[];
+ let saved;
+ const store={save:async d=>saved=await signWorkDagCheckpoint(d),load:async()=>saved};
+ const runner=new WorkDagRunner({store,executors:{TASK:async node=>{
+  const i=journal.length,op=ops[i],created=Date.now()-6000+2000*i,deadline=created+110000;
+  const prefix=variant==='next'?'next-':'';
+  const commandId=prefix+'planned-'+i,sessionId=prefix+'session-'+i;
+  const payload={model:op.model,model_digest:op.modelDigest,messages,max_tokens:f.policy.modelSpecs[i].outputLimit,
+   local_only:true,temperature:0,required_compute_profile:'light',owner_inference_deadline_ms:deadline,...shape};
+  const plan=JSON.stringify({schema:'mel.sovereignty.local-command/v1',owner_authorized:true,internal_executor:true,
+   steps:[{id:'sovereignty-1',action:'sovereignty.ai.invoke',payload}]});
+  const result=JSON.stringify({outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',
+   ollama_cloud_disabled:true,model:op.model,model_digest:op.modelDigest,text:'synthetic local response '+i,
+   done_reason:variant==='truncated'&&i===1?'length':'stop'}]});
+  const resultDigest=await planSha256(result);
+  await f.db.prepare('INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at,claimed_at,finished_at,result_json) VALUES(?,?,?,?,?,?,?,?,?)')
+   .bind(commandId,deviceId,sessionId,plan,variant==='running'&&i===1?'RUNNING':'SUCCEEDED',created,created+10,created+1000,
+    variant==='modified'&&i===1?result+' ':result).run();
+  journal.push({schema:'mel.max2.local-receipt/v1',operationId:op.operationId,nodeId:node.id,deviceId,commandId,sessionId,
+   leaseOwner:f.lease,planDigest:await planSha256(plan),deadlineAt:deadline});
+  if(i===1&&typeof variant==='function'){
+   await f.db.prepare("UPDATE computer_commands SET status='FAILED',error_code='SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE',result_json=NULL WHERE id=?").bind(commandId).run();
+   throw Object.assign(Error('pending review'),{code:'WORK_DAG_DEFERRED'});
+  }
+  return {artifacts:[{type:'MAX2_RECEIPT',lane:'LOCAL_ONLY',receiptId:op.operationId,resultDigest}],resultDigest};
+ }}});
+ let work;
+ if(typeof variant==='function'){
+  const checkpoint=await runner.run(dag,{maxSteps:1});
+  await assert.rejects(runner.run(checkpoint,{maxSteps:1,deferIdempotent:true}),{code:'WORK_DAG_DEFERRED'});
+  work=saved;
+  assert.deepEqual(work.audit.map(r=>r.event),['WORK_DAG_CREATED','WORK_NODE_STARTED','WORK_NODE_COMPLETED','WORK_DAG_YIELDED_FOR_RESUME','WORK_NODE_STARTED']);
+  assert.deepEqual(work.nodes.map(n=>n.status),['COMPLETED','RUNNING']);
+  await variant({work,journal,db:f.db});
+ }else{
+  work=await runner.run(dag,{maxSteps:variant==='partial'?1:2});
+  if(variant!=='partial')assert.equal((await workMissionReceipt(work)).status,'COMPLETED');
+ }
+ if(variant==='duplicate')journal[1].commandId=journal[0].commandId;
+ if(variant==='tamper')work.goal='changed';
+ const extra=variant==='implementation'?{max2_implementation_intent:{}}:variant==='proposal'?{implementation_proposal:{status:'READY'}}:{};
+ await f.canonical.update(j.id,{result_json:{...j.result_json,...extra,work_dag:work,max2_local_journal:journal}},{expected:j});
+ return {work,journal};
+}
+const configuration=v=>({runtimeGenerated:true,correctedPrompt:true,paired:v===6,proofTask:v===7,planningVersion:v});
+for(const code of ['SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE','SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED'])
+for(const v of [5,6,7])test('mixed plan V'+v+' '+code+' retains both receipts and requires a new review after a terminal second reply',()=>fixture(async f=>{
+ let history;
+ const {out,job}=await rotatedApproval(f,{mutate:async(f,j)=>{history=await completedPlans(f,j,({db})=>db.prepare("UPDATE computer_commands SET error_code=? WHERE id='planned-1'").bind(code).run());}});
+ assert.equal(out?.kind,'LOCAL_TEACHER_STALE_ARCHIVED',JSON.stringify(out));
+ assert.equal(out.releaseAuthorized,false);
+ assert.equal(out.cloudFallbackAllowed,false);
+ assert.equal(job.status,'QUEUED');
+ const [archive]=job.result_json.max2_local_planning_archive;
+ assert.equal(archive.schema,'mel.max2.interrupted-pair-archive/v1');
+ assert.deepEqual(archive.workDag,history.work);
+ assert.deepEqual(archive.localJournal,history.journal);
+ assert.deepEqual(archive.proofs.map(p=>p.status),['SUCCEEDED','FAILED']);
+ assert.equal(archive.proofs[1].errorCode,code);
+ assert.equal(archive.proofs[0].resultDigest,history.work.nodes[0].result.resultDigest);
+ assert.equal(job.result_json.work_dag,null);
+ assert.equal(job.result_json.teacher_bridge,null);
+ assert.equal(job.result_json.implementation_proposal,undefined);
+ assert.equal(f.dispatches(),1);
+ assert.equal((await f.db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n,3);
+},configuration(v)));
+test('mixed plan retains the active checkpoint on STOP, absent or invalid terminal evidence and prior approval',async()=>{
+ for(const [name,mutate,options={}] of [
+  ['stop',null,{stop:true}],['same worker',null,{sameWorker:true}],['grant',null,{rotate:false}],
+  ['first tampered',({db})=>db.prepare("UPDATE computer_commands SET result_json='{}' WHERE id='planned-0'").run()],
+  ['local consent',({db})=>db.prepare("UPDATE computer_commands SET error_code='SOVEREIGNTY_AI_LOCAL_CONSENT_REVOKED' WHERE id='planned-1'").run()],
+  ['failure type',({db})=>db.prepare("UPDATE computer_commands SET error_code='OTHER' WHERE id='planned-1'").run()],
+  ['session',({db})=>db.prepare("UPDATE computer_commands SET session_id='other' WHERE id='planned-1'").run()],
+  ['unresolved',({db})=>db.prepare("UPDATE computer_commands SET status='RUNNING',finished_at=NULL WHERE id='planned-1'").run()],
+  ['not claimed',({db})=>db.prepare("UPDATE computer_commands SET claimed_at=NULL WHERE id='planned-1'").run()],
+  ['overlap',({db})=>db.prepare("UPDATE computer_commands SET created_at=(SELECT created_at FROM computer_commands WHERE id='planned-0') WHERE id='planned-1'").run()],
+  ['same command',({journal})=>{journal[1].commandId=journal[0].commandId;}],
+  ['first digest',({journal})=>{journal[0].planDigest='0'.repeat(64);}],
+  ['second digest',({journal})=>{journal[1].planDigest='0'.repeat(64);}],
+  ['different node',({journal})=>{journal[1].nodeId='max2-plan-1';}],
+  ['no execution log',async({work})=>{
+   work.audit.splice(2,1);Object.assign(work,await signWorkDagCheckpoint(work));
+  }],
+  ['DAG changed',({work})=>{work.goal='changed';}],
+ ]){
+  await fixture(async f=>{
+   const {out,job}=await rotatedApproval(f,{...options,mutate:async(f,j)=>completedPlans(f,j,mutate||(()=>{}))});
+   assert.equal(out,null,name);
+   assert.equal(job.status,'TEACHER_APPROVED',name);
+   assert.equal(job.result_json.max2_local_journal.length,2,name);
+   assert.equal(job.result_json.work_dag.status,'RUNNING',name);
+   assert.equal(f.dispatches(),1,name);
+  },configuration(7));
+ }
+});
+return completedPlans;
+}
