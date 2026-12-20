@@ -132,6 +132,39 @@ test('two activity panels share a bounded poll and recover after an outage witho
  poll();assert.equal(timers.size,0);assert.equal(requests.length,5);
 });
 
+test('MAX2 activity explains fresh CPU and RAM refusals without publishing device metadata',async t=>{
+ const {ensureCompanionSovereigntyTables}=await import('../../src/portability/companion-sovereignty-executor.js');
+ const DB=sqliteD1();t.after(()=>DB.close());
+ const repository=new D1DevJobRepository(DB);
+ await ensureCompanionSovereigntyTables(DB);
+ const env={DB,MEL_AUTONOMY_ENGINE:'MAX2_ONLY'};
+ const now=Date.now();
+ const device={engine_heartbeat_at:now,engine_version:'1.5.50',max2_observed_cpu_guard_contract:'v3',
+  remote_access_enabled:true,local_only_ollama_contract:'v1',local_only_model_digest_contract:'v1',
+  local_compute_enabled:true,local_compute_profile:'balanced'};
+ await DB.prepare('INSERT INTO computer_devices(id,token_hash,name,platform,capabilities,allowed_apps,halted,created_at,last_seen_at,metadata) VALUES(?,?,?,?,?,?,?,?,?,?)')
+  .bind('pc-test','fixture','pc','windows','[]','[]',0,now,now,'{}').run();
+ async function report(sample,engine={}){
+  const telemetry={observed_at:now,cpu_percent:79.9,free_ram_mb:4096,on_battery:false,user_busy:false,
+   gpu_available:false,active_jobs:0,private_note:'sensitive_value',...sample};
+  await DB.prepare('UPDATE computer_devices SET metadata=? WHERE id=?')
+   .bind(JSON.stringify({...device,...engine,local_compute_telemetry:telemetry}),'pc-test').run();
+  const {pc_executor:pc}=await buildExecutionActivity(env,{repository,now});
+  assert.doesNotMatch(JSON.stringify(pc),/sensitive_value|pc-test/);
+  return pc;
+ }
+ const ready=await report({});
+ assert.equal(ready.local_coder,true);
+ assert.equal(ready.max2_resource_notice,undefined);
+ assert.match((await report({cpu_percent:80})).max2_resource_notice,/80 %.*80 %/);
+ assert.match((await report({free_ram_mb:4095})).max2_resource_notice,/4095 Mio.*4096 Mio/);
+ assert.match((await report({cpu_percent:74.5},{engine_version:'1.5.49',max2_observed_cpu_guard_contract:'v2',
+  local_compute_profile:'light'})).max2_resource_notice,/74,5 %.*70 %/);
+ assert.equal((await report({cpu_percent:95,observed_at:now-60000})).max2_resource_notice,undefined);
+ assert.equal((await report({cpu_percent:120})).max2_resource_notice,undefined);
+ assert.equal((await report({free_ram_mb:-1})).max2_resource_notice,undefined);
+});
+
 test('the PC indicator needs both a connected executor and a ready local coder',async()=>{
  const {onRequestGet}=await import('../../src/pages/full-interface-v2.js');
  const {runInNewContext}=await import('node:vm');
@@ -150,6 +183,11 @@ test('the PC indicator needs both a connected executor and a ready local coder',
  assert.match(button.title,/Équilibré 35 %/);
  render({online:true,local_coder:false,local_coder_reason:'PC_CPU_BUSY'});
  assert.match(label.textContent,/en attente/);
+ render({online:true,local_coder:false,local_coder_reason:'PC_CPU_BUSY',max2_resource_notice:'CPU à 82 %'});
+ assert.match(button.title,/82 %/);
+ render({online:true,local_coder:false,local_coder_reason:'INSUFFICIENT_FREE_RAM',max2_resource_notice:'1200 Mio libres'});
+ assert.match(label.textContent,/en attente/);
+ assert.match(button.title,/1200 Mio/);
  assert.equal(button['aria-pressed'],'false');
  render({online:true,local_coder:false,max2_profile_update:true});
  assert.match(button.title,/1\.5\.50/);
@@ -254,6 +292,8 @@ test('Activity prioritizes an owner pause and never blames the current mission f
   assert.doesNotMatch(pause,visible);
  }
  const current=render(activity);
+ const pressure=render({...activity,pc_executor:{max2_resource_notice:'Charge totale du PC à 82 %.'}});
+ assert.match(pressure,/Charge totale du PC à 82 %/);
  assert.match(current,/MAX2 local · en attente/i);
  assert.doesNotMatch(current,/progression et autorisation à vérifier/);
  assert.match(current,/Planification terminée/);
@@ -261,6 +301,16 @@ test('Activity prioritizes an owner pause and never blames the current mission f
  assert.doesNotMatch(stale,/MAX2_LOCAL_PLANNING_ONLY_COMPLETE/);
  const paused=render({...activity,control:{paused:true,reason:'OWNER_STOP'},survival:{active:true}});
  assert.match(paused,/En pause/);
+ for(const status of ['LEASE_BUSY','BLOCKED','WAITING_EXTERNAL']){
+  const watchdog={...activity.watchdog,status,tripped:true,consecutive_stalls:53,counters:{blocked_ticks:53}};
+  const stopped=render({...activity,control:{paused:true,reason:'owner-stop'},watchdog});
+  assert.match(stopped,/PAUSED/);
+  assert.match(stopped,/53 cycles bloqués/);
+  assert.doesNotMatch(stopped,/LEASE_BUSY|BLOCKED|WAITING_EXTERNAL|bloqué après|Le bail|rendu le bail|MAX2_LOCAL_PLANNING/);
+  const cancelled=render({...activity,activity_list_epoch:f.now+1,watchdog,jobs:[]});
+  assert.match(cancelled,/prochain cycle/);
+  assert.doesNotMatch(cancelled,/LEASE_BUSY|BLOCKED|WAITING_EXTERNAL|bloqué après|Le bail|rendu le bail|MAX2_LOCAL_PLANNING/);
+ }
  assert.doesNotMatch(paused,/elle décide tout|MAX2_LOCAL_PLANNING_ONLY_COMPLETE|MAX2 local · en attente/);
  const release=render({...activity,control:{paused:true,reason:'predeploy-release-safety',max_remembered:true}});
  assert.doesNotMatch(release,/puis MAX reprend|levée automatiquement/);

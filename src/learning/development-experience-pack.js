@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-pause-et-chronologie-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Afficher une décision du propriétaire même si aucun cycle supplémentaire ne se produit.',
+    input: 'Les réponses du contrôle, de la liste de travaux et du dernier cycle peuvent arriver dans un ordre différent.',
+    before: 'Attendre un nouveau cycle pour remplacer un ancien blocage et conserver le même diagnostic après une annulation.',
+    after: 'Suivre séparément la révision du contrôle, la date d’annulation et celle du cycle. Afficher la pause confirmée en priorité, écarter les lectures périmées et conserver les compteurs historiques.',
+    rationale: 'La suspension peut précisément empêcher le prochain cycle. Un compteur historique ne décrit pas une mission active.',
+    tests: ['tests/full-interface-max2-feedback.test.mjs','tests/gen2/max2-activity.test.mjs','tests/professor-activity-panel.test.mjs'],
+    tags: ['max2','activity','owner-stop','ordering'],
+    validated: false,
+    quality: 1,
+    created_at: 1797803121881
+  }),
+  Object.freeze({
     id: 'codex-max2-profile-commande-20261220',
     source: 'codex',
     domain: 'autonomy',

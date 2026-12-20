@@ -42,8 +42,10 @@ test('both activity controls share a single confirmation and can be used again a
  const desktop=make(),mobile=make(),status=make(),other=make();
  const lookup={'#melClearActivity':desktop,'#mobileClearActivity':mobile,'#activityResetResult':status,'#mobileAutonomyFeedback':other};
  let agree=false,confirmations=0,posts=0,resolve;
+ const updates=[];
  const code=source.slice(source.indexOf('async function clearActivityList('),source.indexOf('async function loadWork(){'));
  runInNewContext(code,{qs:key=>lookup[key],desktopPanel:{hidden:true},
+   syncCycleFeedback:(...args)=>updates.push(args),
    window:{confirm(text){confirmations++;assert.match(text,/Annuler tous les travaux ouverts/);return agree}},
    jfetch:async(url,opts)=>{
      assert.equal(url,'/api/gen2/autonomy/activity/reset');assert.equal(opts.method,'POST');
@@ -56,16 +58,19 @@ test('both activity controls share a single confirmation and can be used again a
  assert.ok(desktop.disabled&&mobile.disabled);
  await mobile.onclick();
  assert.equal(confirmations,2);
- resolve({ok:true,reset:{ok:true,cancelled_active:2}});
+ const activity={control:{paused:true},watchdog:{status:'BLOCKED'}};
+ resolve({ok:true,reset:{ok:true,cancelled_active:2,epoch:55},activity});
  await pending;
  assert.equal(posts,1);
  assert.equal(status.textContent,'2 travaux annulés.');
+ assert.deepEqual(updates,[[activity.watchdog,activity.control,55]]);
  assert.ok(!desktop.disabled&&!mobile.disabled);
  const uncertain=mobile.onclick();
  resolve({ok:true});
  await uncertain;
  assert.match(other.textContent,/non confirmée/);
  assert.equal(posts,2);
+ assert.equal(updates.length,1);
  assert.ok(!desktop.disabled&&!mobile.disabled);
 });
 

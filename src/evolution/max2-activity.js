@@ -127,6 +127,18 @@ export function localMissionStage({activity,job,raw,access,now}){
   stage('INTENT','Demande de code préparée. Son envoi reste à confirmer.');
 }
 
+// Display only the measured quantities used by admission. Never forward the
+// device row, unvalidated telemetry, or an earlier successful sample.
+function resourceNotice({ok,code,detail}){
+ if(ok!==false||!detail)return null;
+ const {cpu_percent:cpu,threshold_percent:limit,free_ram_mb:free,required_ram_mb:required}=detail;
+ if(code==='PC_CPU_BUSY'&&[70,80].includes(limit)&&Number.isFinite(cpu)&&cpu>=limit&&cpu<=100)
+  return 'Charge totale du PC à '+String(cpu).replace('.',',')+' %. MAX2 attend une mesure sous '+limit+' %.';
+ if(code==='INSUFFICIENT_FREE_RAM'&&Number.isSafeInteger(free)&&free>=0&&Number.isSafeInteger(required)&&free<required)
+  return 'Mémoire disponible de '+free+' Mio. Le profil demande au moins '+required+' Mio libres.';
+ return null;
+}
+
 export async function buildExecutionActivity(env,options={}){
  const now=options.now??Date.now();
  const [activity,supervision]=await Promise.all([buildAutonomyActivity(env,{...options,now}),readCoreSupervision(env?.DB,now,env?.MEL_DEPLOYED_GIT_SHA)]);
@@ -145,10 +157,12 @@ export async function buildExecutionActivity(env,options={}){
  const access=job&&raw?.status==='TEACHER_APPROVED'&&!activity.control?.paused?
   await readMax2OwnerCutover(env.DB,raw,{now,required:true}):null;
  const ready=pc.ok===true;
+ const notice=resourceNotice(pc);
  activity.execution_policy={required_path:'LOCAL_ONLY',companion:'required',companion_tasks:ready?'active':'waiting',
   companion_proofs:ready?'available':'unconfirmed',blocks_progress:!ready};
  activity.pc_executor={...activity.pc_executor,required:true,role:'local_inference',
   local_coder:ready,local_coder_reason:ready?null:pc.code,
+  ...(notice?{max2_resource_notice:notice}:{}),
   ...(ready?{max2_profile:pc.profile}:pc.detail==='OWNER_PROFILE_NOT_LIGHT'?{max2_profile_update:true}:{}),
   proofs:ready?'available':'unconfirmed'};
  activity.max2={local_ready:ready,package_enabled:env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED==='true'||

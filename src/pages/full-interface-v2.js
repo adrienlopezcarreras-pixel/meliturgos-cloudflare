@@ -1832,7 +1832,7 @@ async function loadAutonomy(){
     if(typeof melUpdateRepairStatus==='function')melUpdateRepairStatus(d?.supervision?.followup);
     const waiting=renderAutonomy(d);
     const wd=d?.progress_watchdog||{};
-    if(typeof syncCycleFeedback==='function')syncCycleFeedback(wd);
+    if(typeof syncCycleFeedback==='function')syncCycleFeedback(wd,d?.control,d?.activity_list_epoch);
     const blockers=Array.isArray(d?.readiness?.blockers)?d.readiness.blockers:[];
     qs('#autonomyNote').textContent=d?.control?.paused===true?'Autonomie en pause.':waiting||(
       wd?.status==='BLOCKED'?'MAX2 bloqué. Voir le diagnostic dans Activité.':wd?.tripped===true
@@ -1886,26 +1886,42 @@ function autonomyCycleFeedback(label,tick){
   if(waiting)return label+' : bloqué / en attente'+(detail?' ('+detail+')':'');
   return label+' : aucune progression confirmée'+(detail?' ('+detail+')':'');
 }
-// Keep the acknowledgement of a manual cycle only until a newer cycle
-// is observed. A different action always owns its own feedback.
+// Pause, cancellation and heartbeat have separate clocks. A delayed poll
+// must never restore the incident of a previous owner decision.
 const cycleFeedbackNodes=new WeakMap();
 function rememberCycleFeedback(node,snapshot){
-  if(node)cycleFeedbackNodes.set(node,{at:Date.parse(snapshot?.progress_watchdog?.last_tick_at)||0,text:node.textContent});
+  if(!node)return;
+  const wd=snapshot?.progress_watchdog;
+  cycleFeedbackNodes.set(node,{at:Date.parse(wd?.last_tick_at)||0,text:node.textContent,controlAt:0,epoch:0,paused:false});
+  syncCycleFeedback(wd,snapshot?.control,snapshot?.activity_list_epoch);
 }
-function syncCycleFeedback(wd){
-  const at=Date.parse(wd?.last_tick_at);
-  if(!Number.isFinite(at))return;
+function syncCycleFeedback(wd,control,resetEpoch){
+  const tick=Date.parse(wd?.last_tick_at)||0;
+  const revision=Number.isSafeInteger(control?.updated_at)?control.updated_at:0;
   for(const id of ['#melFullFeedback','#mobileAutonomyFeedback']){
     const node=qs(id),prior=cycleFeedbackNodes.get(node);
-    if(!prior||at<=prior.at)continue;
+    if(!prior)continue;
     if(node.textContent!==prior.text){cycleFeedbackNodes.delete(node);continue}
-    const status=wd.status;
+    if(control&&revision<prior.controlAt)continue;
+    const controlAt=Math.max(prior.controlAt,revision);
+    const epoch=Math.max(prior.epoch,Number.isSafeInteger(resetEpoch)?resetEpoch:0);
+    const paused=typeof control?.paused==='boolean'?control.paused:prior.paused;
+    const at=Math.max(prior.at,tick);
+    const next={at,controlAt,epoch,paused,text:prior.text};
+    const waiting=Math.max(epoch,controlAt)>at;
+    if(!paused&&!waiting&&tick<=prior.at&&!prior.paused){
+      cycleFeedbackNodes.set(node,next);
+      continue;
+    }
+    const status=paused?'PAUSED':waiting||tick<at?'PENDING':wd?.status;
     const label=status==='PAUSED'?'en pause':status==='DISABLED'?'désactivé':
+      status==='PENDING'?'en attente du prochain cycle':
       status==='ADVANCING'?'progression mesurée':status==='BLOCKED'?'bloqué':
       status==='WAITING_EXTERNAL'?'en attente':'étape à vérifier';
     const reason=['BLOCKED','WAITING_EXTERNAL'].includes(status)&&/^[A-Z][A-Z0-9_]{2,94}$/.test(wd.last_block_reason||'')?' · '+wd.last_block_reason:'';
-    node.textContent='Dernier cycle MAX2 · '+label+reason;
-    cycleFeedbackNodes.set(node,{at,text:node.textContent});
+    next.text=(paused||status==='PENDING'?'MAX2 · ':'Dernier cycle MAX2 · ')+label+reason;
+    if(next.text!==prior.text)node.textContent=next.text;
+    cycleFeedbackNodes.set(node,next);
   }
 }
 // A layout change can expose another button for the same operation.
@@ -1946,7 +1962,7 @@ function renderPcMode(pc){
   if(!button)return;
   const on=pc?.online===true&&pc?.local_coder===true;
   const waiting=!pc||pc.online==null||(pc.online===true&&
-    ['COMPUTE_TELEMETRY_STALE','COMPUTE_TELEMETRY_MISSING','COMPUTE_BUSY','PC_CPU_BUSY'].includes(pc.local_coder_reason));
+    ['COMPUTE_TELEMETRY_STALE','COMPUTE_TELEMETRY_MISSING','COMPUTE_BUSY','PC_CPU_BUSY','INSUFFICIENT_FREE_RAM'].includes(pc.local_coder_reason));
   const profiles={light:'Léger 15 %',balanced:'Équilibré 35 %',performance:'Performances 60 %'};
   const profile=Object.hasOwn(profiles,pc?.max2_profile)?profiles[pc.max2_profile]:'';
   button.classList.toggle('pc-on',on);
@@ -1954,7 +1970,7 @@ function renderPcMode(pc){
   const dot=qs('#pcModeDot');if(dot)dot.className='dot '+(on?'good':waiting?'warn':'bad');
   const label=qs('#pcModeLabel');if(label)label.textContent=on?'Mode PC : vert':waiting?'Mode PC en attente':'Mode PC : rouge';
   button.title=on?(profile?profile+' · ':'')+'PC disponible, exécution IPC et Ollama à confirmer par une preuve de travail.':
-    waiting?(pc?.local_coder_reason==='COMPUTE_BUSY'?'Calcul en cours.':'Nouvelle mesure du PC attendue.') :
+    waiting?(pc?.max2_resource_notice||(pc?.local_coder_reason==='COMPUTE_BUSY'?'Calcul en cours.':'Nouvelle mesure du PC attendue.')) :
     pc?.max2_profile_update?'Moteur Windows 1.5.50 avec contrat MAX2 v3 requis pour ce profil.':
     pc?.role==='local_inference'&&pc.local_coder===true?'Modèle local disponible. Connexion du pont d’exécution à confirmer.':('Mode PC arrêté'+(pc?.local_coder_reason?' : '+pc.local_coder_reason:pc?.online===false?' : Companion hors ligne':''));
 }
@@ -1969,10 +1985,13 @@ function activityMarkup(a){
   const active=Array.isArray(a.jobs)?a.jobs.filter(job=>job.queue_state==='ACTIVE'):[];
   const selected=active.length===1?active[0]:null;
   const at=Date.parse(wd.last_tick_at),now=Date.now();
-  const current=selected?.id&&selected.requested_by==='mel-autonomy'&&wd.last_job_id===selected.id&&
+  const awaitingCycle=Math.max(Number(a.activity_list_epoch||0),Number(c.updated_at||0))>(at||0);
+  const live=!c.paused&&!awaitingCycle;
+  const current=live&&selected?.id&&selected.requested_by==='mel-autonomy'&&wd.last_job_id===selected.id&&
     wd.last_job_status===selected.status&&Number.isSafeInteger(selected.updated_at)&&
     at>=selected.updated_at&&at>=Number(c.updated_at||0)&&at<=now&&now-at<=900000;
-  const showReason=!c.paused&&(!a.max2||current);
+  const showReason=live&&(!a.max2||current);
+  const guard=c.paused?'PAUSED':awaitingCycle?'En attente du prochain cycle':wd.status||'—';
   let mode='Autonomie supervisée (chaque plan attend ta validation)';
   if(c.paused){
     if(c.reason==='NEW_RELEASE_AWAITING_OWNER_LAUNCH')mode='⏸ Nouvelle version en attente de ton autorisation. Utilise « Lancer MAX2 ».';
@@ -1981,7 +2000,7 @@ function activityMarkup(a){
     else mode='⏸ En pause'+(c.reason==='OWNER_STOP'?' à ta demande':c.reason?' ('+c.reason+')':'');
   }else if(a.survival?.active===true)mode='⚡ Mode survie. Un message dans le chat permet de revenir au mode normal.';
   else if(c.max_autonomy){
-    if(wd.tripped||(current&&wd.status==='BLOCKED'))mode='⚡ MAX2 local · bloqué';
+    if((live&&wd.tripped)||(current&&wd.status==='BLOCKED'))mode='⚡ MAX2 local · bloqué';
     else if(current&&wd.status==='WAITING_EXTERNAL')mode='⚡ MAX2 local · en attente';
     else if(current&&wd.status==='ADVANCING'&&Date.parse(wd.last_advanced_at)===at)mode='⚡ MAX2 local · progression mesurée';
     else mode='⚡ MAX2 local · progression à confirmer';
@@ -1994,9 +2013,9 @@ function activityMarkup(a){
   let h=activitySection('Mode',
     '<div><b>'+esc(mode)+'</b></div>'
     +(a.max2?'<div class="act-kv"><strong>Modèles locaux uniquement</strong> · '+(a.max2.runtime_enabled?'moteur configuré':'moteur désactivé')+' · '+preparation+'</div>':'')
-    +'<div class="act-kv">Garde-fou de progression : <b>'+esc(wd.status||'—')+'</b>'+(wd.tripped?' · <span class="act-bad">bloqué après '+esc(wd.consecutive_stalls??'?')+' cycles sans progrès</span>':'')+'</div>'
+    +'<div class="act-kv">Garde-fou de progression : <b>'+esc(guard)+'</b>'+(live&&wd.tripped?' · <span class="act-bad">bloqué après '+esc(wd.consecutive_stalls??'?')+' cycles sans progrès</span>':'')+'</div>'
     +'<div class="act-kv">Dernier cycle : '+esc(wd.last_tick_at?activityTime(Date.parse(wd.last_tick_at)):'—')+' · dernière étape : '+esc(wd.last_advanced_at?activityTime(Date.parse(wd.last_advanced_at)):'aucune mesurée')+' · dernière livraison : '+esc(wd.last_delivered_at?activityTime(Date.parse(wd.last_delivered_at)):'aucune')+'</div>'
-    +(wd.status==='LEASE_BUSY'
+    +(live&&wd.status==='LEASE_BUSY'
       ?(wd.last_advanced_at
         ?'<div class="act-kv">Le cycle précédent n’a pas encore rendu le bail. Les travaux suivants attendent.</div>'
         :'<div class="act-kv">Le bail est pris, mais aucune étape n’a été écrite. Les travaux en file ne sont pas encore partis.</div>')
@@ -2004,6 +2023,7 @@ function activityMarkup(a){
     +'<div class="act-kv">Compteurs MAX : '+esc(wc.jobs_created??'—')+' créés · '+esc(wc.jobs_completed??'—')+' terminés · '+esc(wc.blocked_ticks??'—')+' cycles bloqués</div>'
     +(a.max2?'<div class="act-kv">'+(a.max2.local_ready?(pc?.online===true?'PC disponible pour une demande locale.'+
         (pc.max2_profile==='balanced'?' Équilibré · 35 %':pc.max2_profile==='performance'?' Performances · 60 %':pc.max2_profile==='light'?' Léger · 15 %':''):'Modèle local disponible. Connexion du pont d’exécution à confirmer.'):
+       pc?.max2_resource_notice?esc(pc.max2_resource_notice):
        pc?.max2_profile_update?'Ce profil nécessite le moteur Windows 1.5.50 avec le contrat MAX2 v3. Les commandes restent en attente.':'PC indisponible pour le modèle local. '+esc(pc?.local_coder_reason||'Vérification en attente.'))+'</div>':
       '<div class="act-kv">PC exécuteur : '+(pc?(pc.online?'en ligne':'hors ligne'):'—')
       +(pc?.local_coder?' · codeur local prêt':(pc?.local_coder_reason?' · codeur local arrêté ('+esc(pc.local_coder_reason)+')':''))+'</div>')
@@ -2130,7 +2150,7 @@ async function showActivity(panel){
       const d=await fetchJsonWithTimeout('/api/gen2/autonomy/activity',{},12000);
       if(generation!==activityRequest)return;
       if(!d?.ok)throw Error('ACTIVITY_UNAVAILABLE');
-      if(typeof syncCycleFeedback==='function')syncCycleFeedback(d.watchdog);
+      if(typeof syncCycleFeedback==='function')syncCycleFeedback(d.watchdog,d.control,d.activity_list_epoch);
       for(const panel of panels()){renderPcMode(d?.pc_executor);renderActivityPanel(panel,d)}
     }catch{
       if(generation!==activityRequest)return;
@@ -2235,6 +2255,7 @@ async function clearActivityList(button){
     if(reply?.ok!==true||reply.reset?.ok!==true||!Number.isSafeInteger(n)||n<0)throw Error('RESET_UNCONFIRMED');
     confirmed=true;
     notify(n===0?'Aucun travail ouvert à annuler.':n===1?'Un travail annulé.':n+' travaux annulés.');
+    if(typeof syncCycleFeedback==='function')syncCycleFeedback(reply.activity?.watchdog,reply.activity?.control,reply.reset.epoch);
     if(desktopPanel&&!desktopPanel.hidden){
       desktopPanel.scrollTop=0;
       await showActivity(qs('#desktopActivityBody'));

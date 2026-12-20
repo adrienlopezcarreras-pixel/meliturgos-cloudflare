@@ -1,5 +1,8 @@
 # MEL — Index d’expérience développement
 
+- `codex-max2-pause-et-chronologie-20261220` — distinguer la décision du propriétaire, l’annulation des travaux et le dernier cycle.
+- `codex-max2-profile-commande-20261220` — conserver le profil d’origine de la commande et vérifier le réglage avant et pendant le calcul.
+
 - `codex-max2-ordre-evenements-code-20261220` — protéger la dernière réponse de Code contre les arrivées tardives de l’historique.
 - `codex-max2-reservation-sans-envoi-20261220` — comptabiliser les réservations expirées et les exécutions réelles de Teacher séparément, sans rejouer une commande.
 - `codex-max2-reprise-reparation-core-20261220` — réexaminer une réparation active ou suspendue après trois réponses locales incomplètes, sans double traitement.
