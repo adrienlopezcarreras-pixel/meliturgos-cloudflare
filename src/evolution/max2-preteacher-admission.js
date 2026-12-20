@@ -179,7 +179,11 @@ function preparable(job, purpose) {
     isMax2LocalTeacherRequest(job)&&!job.result_json.last_teacher_review&&!job.result_json.dev_bridge&&
     !job.result_json.bridge_package&&!job.result_json.teacher_handoff&&!job.patch_json&&
     !job.files_json?.length&&!job.tests_json?.length;
-  const stage = parked ? true : purpose === 'verify' ? job?.status === 'PLANNING' :
+  // Admission for inspection only. A priority repair deferred by a real
+  // candidate change must additionally prove its request and every failed
+  // command before the runtime can reclaim the vacant slot.
+  const deferred=purpose==='reinspect-core'&&isDeferredCoreTeacher(job);
+  const stage = parked || deferred ? true : purpose === 'verify' ? job?.status === 'PLANNING' :
     purpose === 'verify-claim' || purpose === 'claim' ? job?.status === 'QUEUED' :
     purpose === 'mirror' ? job?.status === 'WAITING_TEACHER' &&
       job.result_json?.teacher_bridge?.status === 'WAITING_TEACHER' &&
@@ -254,4 +258,18 @@ export async function inspectMax2PreTeacherAdmission({
       jobRevision: current.updated_at, workerSha: sha, ownerControlVersion: before.version,
       inferenceAllowed: false, developmentAllowed: false, releaseAuthorized: false };
   } catch { return wait('MAX2_PRETEACHER_AUTHORITY_UNAVAILABLE'); }
+}
+
+export function isDeferredCoreTeacher(job){
+ const j=job?.result_json,p=j?.autonomy_queue_pass,d=j?.dependency_wait;
+ const last=Array.isArray(j?.teacher_bridge_history)?j.teacher_bridge_history.at(-1):null;
+ const rev=job?.plan_json?.revision;
+ return job?.requested_by==='mel-autonomy'&&job.optional_context?.source==='error-ledger'&&
+  (job.status==='QUEUED'&&d==null||job.status==='WAITING_DEPENDENCY'&&d?.previous_status==='QUEUED'&&d.reason==='ROADMAP_PRIORITY_ABSOLUTE')&&
+  p?.passive===true&&p.round===2&&p.previous_status==='WAITING_TEACHER'&&Number.isSafeInteger(p.deferred_at)&&p.deferred_at>0&&!p.resumed_at&&
+  j.teacher_bridge===null&&!j.teacher_reinspection&&last?.status==='STALE'&&last.stale_reason==='CANDIDATE_SHA_DRIFT'&&
+  last.request?.spec?.local_planning_prompt_version===6&&rev?.reason==='TEACHER_REQUEST_STALE_SHA'&&
+  rev.previous_request_id===last.request.request_id&&rev.previous_target_sha===last.request.target_sha&&
+  SHA.test(last.current_candidate_sha||'')&&last.current_candidate_sha!==rev.previous_target_sha&&rev.current_candidate_sha===last.current_candidate_sha&&
+  Array.isArray(j.max2_local_teacher_retry_archive)&&j.max2_local_teacher_retry_archive.length>=2;
 }

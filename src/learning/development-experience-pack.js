@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-reprise-reparation-core-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Reprendre une revue Teacher incomplète sur une réparation prioritaire de CORE.',
+    input: 'Après trois sorties incomplètes, la réparation reste active ou passe derrière les missions qu’elle devait débloquer au changement de version.',
+    before: 'Attendre la même réponse ou traiter une réparation suspendue comme une dépendance ordinaire.',
+    after: 'Recouper les trois commandes avec la même revue, vérifier la génération de l’incident et réserver une seule nouvelle inspection avec une consigne raccourcie.',
+    rationale: 'Un changement de version ne prouve aucune amélioration de méthode. Chaque tentative conserve sa preuve et la nouvelle lecture reste soumise au mandat courant.',
+    tests: ['tests/gen2/max2-local-teacher-review.test.mjs'],
+    tags: ['max2','teacher','core','recovery'],
+    validated: true,
+    quality: 1,
+    created_at: 1797768509144
+  }),
+  Object.freeze({
     id: 'codex-max2-preuve-apres-preparation-20261220',
     source: 'codex',
     domain: 'autonomy',

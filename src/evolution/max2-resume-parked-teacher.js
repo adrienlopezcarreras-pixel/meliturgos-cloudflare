@@ -3,7 +3,7 @@ import {planSha256} from '../portability/atomic-dispatch.mjs';
 import {createGitHubCodeReader} from '../capabilities/github-code-capabilities.js';
 import {readAutonomyControl} from './autonomy-control.js';
 import {readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
-import {inspectMax2PreTeacherAdmission} from './max2-preteacher-admission.js';
+import {inspectMax2PreTeacherAdmission,isDeferredCoreTeacher} from './max2-preteacher-admission.js';
 import {readMax2LocalReadiness} from './max2-local-only-policy.js';
 import {SINGLE_FLIGHT_AUTONOMY_JOB_SQL} from './provider-exhaustion-rotation.js';
 import {buildLocalTeacherMessages,localTeacherEnabled,matchesPinnedIncomplete,max2LocalTeacherReadinessBlock} from './max2-local-teacher-review.js';
@@ -110,5 +110,100 @@ export async function resumeParkedTeacher({env,runtimeLeaseOwner,signal,fetchImp
   const saved=await repository.get(job.id);
   if(saved?.status!=='QUEUED'||saved.updated_at!==updated||!same(saved.result_json,next))return null;
   return {id:job.id,status:'QUEUED',strategy,releaseAuthorized:false,requiresFreshInspection:true};
+ }catch{return null;}
+}
+
+// A CORE repair occupies the active slot and has no roadmap dependency to
+// park against. After the same three terminal proofs as a parked review,
+// keep that exact slot for ONE new inspection. Do not waive an approval,
+// create a new job, submit a command or change the prior retry counter.
+export async function reinspectExhaustedCoreTeacher({env,job,runtimeLeaseOwner,signal,fetchImpl=fetch}={}){
+ const deferred=isDeferredCoreTeacher(job);
+ const j=job?.result_json,history=j?.teacher_bridge_history??[];
+ const b=deferred?history.at(-1):j?.teacher_bridge,r=b?.request;
+ const review=deferred?{...job,status:'WAITING_TEACHER',result_json:{...j,teacher_bridge:b}}:job;
+ if(review?.status!=='WAITING_TEACHER'||job.optional_context?.source!=='error-ledger'||
+    (!deferred&&b?.status!=='WAITING_TEACHER')||b?.review!=null||r?.spec?.local_planning_prompt_version!==6||
+    !localTeacherEnabled(env)||!['true','PINNED_INCOMPLETE'].includes(env.MEL_MAX2_TEACHER_PARK_EXHAUSTED)||
+    !Array.isArray(j.max2_local_teacher_retry_archive)||j.max2_local_teacher_retry_archive.length<2||
+    !Array.isArray(history)||history.length>=(deferred?21:20)||history.filter(h=>h?.request?.request_id===r.request_id).length!==(deferred?1:0)||
+    j.teacher_reinspection||(!deferred&&j.dependency_wait)||j.max2_implementation_intent||j.max2_local_journal?.length||
+    j.max2_provider_journal?.length||j.max2_repair_revision||(!deferred&&j.autonomy_queue_pass)||j.dev_bridge||j.teacher_handoff||
+    j.last_teacher_handoff||j.bridge_package||j.bridge_preparation_attempt||j.candidate_ci_failure||j.council_review||
+    job.patch_json||job.files_json?.length||job.tests_json?.length||signal?.aborted)return null;
+ try{
+  const {verifiedIncidentContract}=await import('./core-repair.js');
+  const {isBoundedIncidentPlan}=await import('./max2-local-plan-json.js');
+  const db=env.DB,now=Date.now(),repository=new D1DevJobRepository(db);
+  if(!isBoundedIncidentPlan(review)||!await verifiedIncidentContract(db,job,{requirePriority:true}))return null;
+  const control=await readAutonomyControl(db),intent=control.max2_one_click_intent,policy=readMax2OneClickPolicy(env);
+  if(!max2OneClickIntentMatches(intent,control,policy,now))return null;
+  const valid=async()=>{
+   const a=await inspectMax2PreTeacherAdmission({env,repository,job,runtimeLeaseOwner,signal,purpose:deferred?'reinspect-core':'mirror'});
+   return a.allowed&&a.workerSha===intent.workerSha&&a.ownerControlVersion===intent.ownerControlVersion;
+  };
+  if(!await valid())return null;
+  const spec=policy.modelSpecs[0],change=await shorterReview(db,review,spec,now);
+  if(change?.evidence.length!==3)return null;
+  const submitted=j.max2_local_teacher_receipts.find(x=>x.requestId===r.request_id);
+  const old=submitted.identity;
+  // The candidate may have moved ahead of the installed Worker while the
+  // earlier review ran. All three records must pin that same pair. This
+  // permits retiring failures only, never adopting a verdict from the pair.
+  const current=!deferred&&old.workerSha===r.target_sha&&old.workerSha===intent.workerSha&&
+   old.ownerControlVersion===intent.ownerControlVersion;
+  const rotated=old.workerSha!==intent.workerSha&&old.ownerControlVersion<intent.ownerControlVersion;
+  if(!current&&!rotated)return null;
+  const previous=j.max2_local_teacher_retry_archive.filter(a=>a.receipt.requestId===r.request_id);
+  if(!previous.every(a=>same(a.receipt.identity,old))||
+     change.evidence.some(({row},i,all)=>i>0&&row.created_at<all[i-1].row.finished_at))return null;
+  const repo=String(env.MEL_GITHUB_REPOSITORY||'adrienlopezcarreras-pixel/meliturgos-cloudflare');
+  if(r.candidate?.repository!==repo||r.candidate.branch!=='candidate/mel-clean-autonomy')return null;
+  const head=await createGitHubCodeReader({repository:repo,branch:r.candidate.branch,token:String(env.MEL_GITHUB_TOKEN||''),fetchImpl}).head();
+  if(head.remote_verified!==true||head.sha!==intent.workerSha||signal?.aborted)return null;
+  const raw=await db.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first();
+  const ledger=await db.prepare("SELECT e.fingerprint,e.repairs,s.request_json FROM mel_error_ledger e "+
+   "JOIN mel_error_repair_snapshot s ON s.fingerprint=e.fingerprint AND s.generation=e.repairs "+
+   "WHERE e.status='QUEUED' AND e.job_id=? LIMIT 1").bind(job.id).first();
+  if(!ledger||!same(JSON.parse(raw.metadata_json).max2_one_click_intent,intent)||
+     !await verifiedIncidentContract(db,job,{requirePriority:true})||!await valid())return null;
+  const at=new Date().toISOString(),reason='TEACHER_CORE_PINNED_INCOMPLETE_EXHAUSTED';
+  const next={...j,teacher_bridge:null,teacher_bridge_history:deferred?history:[...history,{...b,status:'STALE',
+   stale_at:at,stale_reason:reason,current_candidate_sha:head.sha}],
+   teacher_reinspection:{schema:'mel.max2.teacher-reinspection/v1',strategy,previous_input:change.inputDigest,
+    reason:'PINNED_INCOMPLETE',at:now}};
+  if(deferred){
+   next.autonomy_queue_pass={...j.autonomy_queue_pass,passive:false,resumed_at:now};
+   if(j.dependency_wait)next.teacher_reinspection.prior_wait=j.dependency_wait;
+   delete next.dependency_wait;
+  }
+  const plan={...job.plan_json,revision:{requested_at:at,previous_request_id:r.request_id,
+   previous_target_sha:r.target_sha,current_candidate_sha:head.sha,reason,reuse_council_preflight:true}};
+  const updated=Math.max(job.updated_at+1,Date.now());
+  const scoped=repository.scopeAutonomyRuntimeWrites({owner:runtimeLeaseOwner,controlVersion:intent.ownerControlVersion,signal});
+  const result=await scoped.prepareRuntimeMutation(`UPDATE dev_jobs SET status='PLANNING',updated_at=?,result_json=?,plan_json=?,error=NULL
+   WHERE id=? AND status=? AND requested_by='mel-autonomy' AND updated_at=?
+    AND result_json=? AND plan_json=? AND optional_context=? AND goal IS ?
+    AND COALESCE(files_json,'[]')=? AND COALESCE(tests_json,'[]')=? AND COALESCE(patch_json,'null')=?
+    AND ${deferred?'NOT EXISTS':'id='}(${SINGLE_FLIGHT_AUTONOMY_JOB_SQL})
+    AND EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control' AND metadata_json=?)
+    AND ${clock}<? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0
+      AND json_extract(metadata,'$.remote_access_enabled')=1 AND json_extract(metadata,'$.local_compute_enabled')=1
+      AND json_extract(metadata,'$.local_compute_profile')='light')
+    AND EXISTS (SELECT 1 FROM mel_error_ledger e JOIN mel_error_repair_snapshot s
+      ON s.fingerprint=e.fingerprint AND s.generation=e.repairs
+      WHERE e.job_id=dev_jobs.id AND e.status='QUEUED' AND e.fingerprint=? AND e.repairs=? AND s.request_json=?
+       AND e.fingerprint=e.source||'|'||e.code)
+    AND ${change.evidence.map(()=>terminal).join(' AND ')}`)
+   .bind(updated,JSON.stringify(next),JSON.stringify(plan),job.id,job.status,job.updated_at,JSON.stringify(j),
+    JSON.stringify(job.plan_json),JSON.stringify(job.optional_context),job.goal,
+    JSON.stringify(job.files_json||[]),JSON.stringify(job.tests_json||[]),JSON.stringify(job.patch_json??null),
+    raw.metadata_json,intent.expiresAt,spec.deviceId,ledger.fingerprint,ledger.repairs,ledger.request_json,
+    ...change.evidence.flatMap(({commandId,row})=>[commandId,spec.deviceId,row.session_id,row.plan_json,row.result_json,row.created_at,row.claimed_at,row.finished_at])).run();
+  if(result?.meta?.changes!==1||result.success===false)return null;
+  const saved=await repository.get(job.id);
+  if(saved?.status!=='PLANNING'||saved.updated_at!==updated||!same(saved.result_json,next)||!same(saved.plan_json,plan))return null;
+  return {handled:true,kind:'LOCAL_TEACHER_STALE_ARCHIVED',code:'MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED',advanced:true,
+   releaseAuthorized:false,cloudFallbackAllowed:false};
  }catch{return null;}
 }
