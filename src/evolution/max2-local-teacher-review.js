@@ -330,7 +330,7 @@ export async function verifyHistoricalTeacherRefusal(env,job){
  return verifyLocalTeacherReceipt({env,job,intent:identity,policy:{modelSpecs:[spec]}},'REJECT');
 }
 
-async function verifyLocalTeacherReceipt({env,job,intent,policy},expected){
+async function verifyLocalTeacherReceipt({env,job,intent,policy},expected,snapshot=null){
  try{
   if(!localTeacherEnabled(env)||!isMax2LocalTeacherRequest(job))return false;
   const bridge=job.result_json.teacher_bridge,request=bridge.request,review=bridge.review;
@@ -364,7 +364,9 @@ async function verifyLocalTeacherReceipt({env,job,intent,policy},expected){
      !same(p.messages,messages)||p.max_tokens!==spec.outputLimit||p.owner_inference_deadline_ms!==record.deadlineAt||
      evaluateOptionalAiResultProof({plan,result}).ok!==true||!isMax2LocalOutputComplete(result.outputs[0],spec.outputLimit))return false;
   const answer=parseLocalTeacherVerdict(result.outputs[0].text);
-  return answer?.verdict===expected&&answer.feedback===review.feedback;
+  if(answer?.verdict!==expected||answer.feedback!==review.feedback)return false;
+  if(snapshot)snapshot.teacher={...row,commandId:record.commandId};
+  return true;
  }catch{return false;}
 }
 
@@ -409,6 +411,10 @@ async function inspectPlanningArchive({env,db,job,policy,old,isolation,now=Date.
     const checked=await inspectPriorIsolation({env,policy,device,command:command.found,created:d.created_at,revision:job.updated_at,now});
     if(!checked||!isolation)return wait('MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED');
     isolation.guard={...checked,slotRaw:slot.state_json};
+   }else if(isolation){
+    // Both observations must agree. Check the same facts once more in
+    // the UPDATE, where a new reservation can no longer slip past them.
+    isolation.empty={device,slotRaw:slot.state_json,created:d.created_at};
    }
    return {schema:'mel.max2.unsubmitted-planning-archive/v1',jobId:job.id,
     sourceRevision:job.updated_at,workDag:d,localJournal:[]};
@@ -560,7 +566,9 @@ export async function retireStaleMax2LocalTeacherApproval({env,job,repository,ru
   if(planning&&!planningArchive)return null;
   if(unsubmitted&&planningArchive?.kind==='WAIT')return planningArchive;
   if(!await verifyPriorPlanning({env,job,policy,old}))return null;
-  if(!await verifyMax2LocalTeacherApprovalReceipt({env,job,intent:{workerSha:old.workerSha,ownerControlVersion:old.ownerControlVersion},policy}))return null;
+  const canonical={env,job,intent:{workerSha:old.workerSha,ownerControlVersion:old.ownerControlVersion},policy};
+  const verified={};
+  if(job.status!=='TEACHER_APPROVED'||!await verifyLocalTeacherReceipt(canonical,'APPROVE_PLAN',verified))return null;
   const admission=await inspectMax2PreTeacherAdmission({env,repository,job,runtimeLeaseOwner,signal,purpose});
   const holder=await db.prepare(SINGLE_FLIGHT_AUTONOMY_JOB_SQL).first();
   const fresh=await readAutonomyControl(db);
@@ -601,7 +609,8 @@ export async function retireStaleMax2LocalTeacherApproval({env,job,repository,ru
   const patch={status,result_json:next,plan_json:plan,error:null};
   const saved=isolation.guard?
    await archiveAfterPriorIsolation({env,job,patch,intent,leaseOwner:runtimeLeaseOwner,signal,guard:isolation.guard}):
-   await repository.update(job.id,patch,{expected:job});
+   await repository.update(job.id,patch,{expected:job,
+    ...(isolation.empty?{unsubmittedPlan:{...isolation.empty,teacher:verified.teacher,expiresAt:intent.expiresAt}}:{})});
   if(saved?.status!==status||saved.result_json?.teacher_bridge!==null||
      !same(saved.result_json[field],records)||!same(saved.result_json.teacher_bridge_history.at(-1),archived)||
      (planningArchive&&(saved.result_json.work_dag!==null||!same(saved.result_json.max2_local_journal,[])||

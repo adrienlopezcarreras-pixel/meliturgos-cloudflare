@@ -290,6 +290,11 @@ test('CORE speaks on a real stage, a wait and a blocked receipt without leaking 
  const [first]=read();
  assert.match(first.title,/GEN2-30/);assert.match(first.text,/Teacher/);assert.match(first.text,/prochain cycle/i);
  assert.match(first.expert_question,/reçu/);assert.doesNotMatch(JSON.stringify(first),/PRIVATE|SECRET_JOB/);
+ assert.doesNotMatch(first.expert_question,/plan sans commande/);
+ active.result_json={max2_local_journal:[{commandId:'PRIVATE'},{commandId:'SECRET_JOB'}]};
+ const question=read()[0].expert_question;
+ assert.match(question,/déjà des reçus/);assert.match(question,/sans rejouer/);
+ assert.doesNotMatch(question,/PRIVATE|SECRET_JOB/);
  watchdog.last_tick_at=new Date(now).toISOString();assert.equal(read()[0].key,first.key);
  watchdog.last_block_reason='MAX2_LOCAL_COMMAND_IN_PROGRESS';
  const [pending]=read();assert.match(pending.text,/commande/i);assert.notEqual(pending.key,first.key);

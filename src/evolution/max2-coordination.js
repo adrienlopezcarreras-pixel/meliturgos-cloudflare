@@ -213,7 +213,7 @@ const expertQuestions = new Map([
   ['MAX2_INCIDENT_PLAN_DECISION_AND_TEMPLATE','Comment résoudre ce double refus ? Exiger la décision de modifier le code, retirer les exemples à recopier et vérifier les neuf champs sur les deux réponses.'],
   ['MAX2_INCIDENT_PLAN_TEMPLATE','Comment résoudre ce défaut de planification locale ? Retirer le gabarit de la prochaine consigne écrite et vérifier le changement proposé et son test.'],
   ['MAX2_INCIDENT_PLAN_CONTENT','Comment résoudre ce défaut de planification locale ? Tester les bornes de chaque champ, les instructions contradictoires et la présence d’un nouveau cas de régression.'],
-  ['MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','Comment vérifier un reçu local lié à une version antérieure, archiver un plan sans commande et recommencer la revue sans double exécution ?'],
+  ['MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','Comment vérifier le reçu Teacher d’une ancienne version, contrôler les commandes du plan et reprendre sa revue sans double exécution ?'],
   ['MAX2_LOCAL_TERMINAL_FAILURE','Un modèle local a échoué après la prise en charge de sa commande. Comment distinguer une réponse tronquée d’un contrat JSON invalide sans renvoyer la commande ?'],
   ['MAX2_PLANNING_QUALITY_NOT_PROVEN','Deux modèles locaux doivent produire un plan JSON court et vérifiable. Comment traiter des plans insuffisants en respectant un budget de 256 jetons ?'],
   ['MENTOR_JSON_INVALID','Comment distinguer une réponse JSON incomplète d’un objet JSON complet mais hors schéma, sans accepter de réparation ambiguë ?'],
@@ -221,8 +221,11 @@ const expertQuestions = new Map([
   ['MENTOR_UNINSPECTED_EDIT','Comment borner une modification aux lignes réellement inspectées et rejeter une zone ambiguë ?'],
   ['MENTOR_TEST_REQUIRED','Comment construire un test de régression qui échoue sur la version initiale et préserve les cas déjà valides ?'],
 ]);
-export function expertQuestion(code){
-  const question=expertQuestions.get(code);
+export function expertQuestion(code,job=null){
+  const journal=job?.result_json?.max2_local_journal;
+  const question=code==='MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED'&&Array.isArray(journal)&&journal.length>0
+    ? 'Le journal du plan contient déjà des reçus. Comment vérifier chaque commande et le reçu Teacher de la version précédente, puis reprendre la revue sans rejouer une commande ?'
+    : expertQuestions.get(code);
   return question?question+' Propose une méthode locale, un cas négatif et un critère vérifiable de réussite.':null;
 }
 
@@ -418,7 +421,7 @@ export function coreMessages({control,access,council,watchdog,active,jobs=[],sup
   if(decision) {
     const at=Date.parse(watchdog.last_tick_at);
     const recorded=watchdog.coordination?.repair_recorded===true && max2RepairDetail(watchdog.last_block_reason);
-    const draft=expertQuestion(watchdog.last_block_reason);
+    const draft=expertQuestion(watchdog.last_block_reason,active);
     const ongoing=incident?.state==='BLOCKED'&&incident.job_id===active.id&&incident.job_status===active.status&&
       incident.reason===watchdog.last_block_reason&&Number.isSafeInteger(incident.since)&&incident.since>0&&
       incident.since<=at&&incident.at===at&&Number.isSafeInteger(incident.observations)&&incident.observations>0;
