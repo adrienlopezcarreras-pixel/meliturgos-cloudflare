@@ -1,4 +1,4 @@
-import { signWorkDagCheckpoint, validateWorkDag, verifyWorkDag } from './work-dag.js';
+import { decodeLegacyWorkDraft, signWorkDagCheckpoint, validateWorkDag, verifyWorkDag } from './work-dag.js';
 
 const MAX_RECORD_BYTES = 900_000;
 
@@ -74,8 +74,22 @@ export class D1WorkDagStore {
       throw workError('WORK_DAG_STORE_CORRUPT');
     }
     if (dag?.id !== this.dagId) throw workError('WORK_DAG_STORE_ID_MISMATCH');
-    await verifyWorkDag(dag);
-    return dag;
+    try {
+      await verifyWorkDag(dag);
+      return dag;
+    } catch (error) {
+      if (error?.code !== 'WORK_DAG_INTEGRITY_MISMATCH' || row.record_json.length > MAX_RECORD_BYTES
+          || JSON.stringify(dag) !== row.record_json) throw error;
+      const decoded = await decodeLegacyWorkDraft(dag);
+      if (!decoded) throw error;
+      // The late read also fences a concurrent update. A different row
+      // or divergent queue index cannot authorize this historical view.
+      const current = await this.db.prepare(`SELECT record_json FROM work_dags WHERE id=?
+        AND job_id=? AND status=? AND created_at=? AND updated_at=?`)
+        .bind(this.dagId, dag.job_id, dag.status, dag.created_at, dag.updated_at).first();
+      if (current?.record_json !== row.record_json) throw error;
+      return decoded;
+    }
   }
 
   // Creation must never replace a running or completed DAG, even when two

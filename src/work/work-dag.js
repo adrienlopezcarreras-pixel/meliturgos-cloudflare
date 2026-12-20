@@ -117,6 +117,46 @@ export async function verifyWorkDag(dag) {
   return true;
 }
 
+// Before JSON normalization (5f80334c7), Augmentio.fanOut always produced
+// an own testsPassed property. Neither its winner nor its ranked copies
+// kept that key in JSON when the adapter returned no test verdict. Decode
+// only that representation in the separate general Work store. This is
+// never used by the MAX2, Teacher or Bridge receipt verifiers.
+export async function decodeLegacyWorkDraft(dag) {
+  if (Object.hasOwn(dag, 'max2_authority') || dag.nodes.some(node => node.kind === 'TEACHER')
+      || !Number.isSafeInteger(dag.updated_at) || dag.updated_at >= Date.UTC(2026, 11, 20, 10, 12, 10)
+      || !Number.isSafeInteger(dag.created_at) || dag.created_at <= 0 || dag.created_at > dag.updated_at
+      || !Array.isArray(dag.audit) || !Array.isArray(dag.artifacts)) return null;
+  const { integrity_sha256, ...stored } = dag;
+  // Do not accept extra fields that the historical sanitizer would omit
+  // or truncate. All the original JSON must have been covered.
+  if (!/^[a-f0-9]{64}$/.test(integrity_sha256) || stable(stored) !== stable(unsignedDag(dag))) return null;
+  const restored = structuredClone(dag);
+  let decoded = false;
+  for (const node of restored.nodes) {
+    if (node.kind !== 'AUGMENTIO' || node.status !== 'COMPLETED') continue;
+    const { best, candidates } = node.result || {};
+    if (!Array.isArray(candidates) || !candidates.length || candidates.length > 12
+        || !best?.text || best.text !== candidates[0]?.text || best.adapterId !== candidates[0]?.adapterId
+        || !restored.audit.some(a => a?.event === 'WORK_NODE_COMPLETED' && a.node_id === node.id)
+        || !restored.artifacts.some(a => a?.node_id === node.id && a.artifact?.kind === 'work_draft_section'
+          && a.artifact.node_id === node.id && a.artifact.text === best.text)) return null;
+    for (const result of [best, ...candidates]) {
+      if (!result?.adapterId || !result.model || !result.provider || typeof result.text !== 'string'
+          || !result.text || !Number.isFinite(result.tournamentScore)) return null;
+      if (!Object.hasOwn(result, 'testsPassed')) {
+        result.testsPassed = undefined;
+        decoded = true;
+      }
+    }
+  }
+  if (!decoded) return null;
+  // One defined legacy decoding, one unchanged digest. Never synthesize
+  // a verdict, re-sign, or write this object back during a read.
+  await verifyWorkDag(restored);
+  return restored;
+}
+
 function assertNoCycles(nodes) {
   const byId = new Map(nodes.map((node) => [node.id, node]));
   const visiting = new Set();
