@@ -51,9 +51,20 @@ export class D1WorkDagStore {
     }
   }
 
-  async load() {
-    await this.init();
-    const row = await this.db.prepare('SELECT record_json FROM work_dags WHERE id=?').bind(this.dagId).first();
+  async load({ readOnly = false } = {}) {
+    if (!readOnly) await this.init();
+    let row;
+    try {
+      row = await this.db.prepare('SELECT record_json FROM work_dags WHERE id=?').bind(this.dagId).first();
+    } catch (error) {
+      // Only a confirmed virgin store is empty. Connection errors and
+      // incompatible schemas must remain visible to the caller.
+      if (readOnly && /no such table: (?:main\.)?work_dags\b/i.test(error?.message || '')) {
+        const table = await this.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='work_dags' LIMIT 1").first();
+        if (table === null) return null;
+      }
+      throw error;
+    }
     if (row === null) return null;
     if (!row || typeof row !== 'object') throw workError('WORK_DAG_STATUS_INVALID');
     let dag;

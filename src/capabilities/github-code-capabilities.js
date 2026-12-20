@@ -226,6 +226,32 @@ export function createGitHubCodeReader({ repository, branch = DEFAULT_BRANCH, to
 
   // Planning-only immutable snapshot. No caller may treat this as proof that
   // the mutable candidate branch is still current for writing or promotion.
+  // Positive import existence only, never source text or evidence of
+  // absence. Resolve the immutable commit to its exact tree before reuse.
+  async function approvedImportIndex() {
+    if (!pinned) throw Object.assign(Error('CODE_APPROVED_SNAPSHOT_PIN_REQUIRED'),{code:'CODE_APPROVED_SNAPSHOT_PIN_REQUIRED'});
+    const get=async (path,limit)=>{
+      const response=await fetchImpl(api(path),{headers:headers(token),redirect:'error'});
+      if(response.status!==200)throw githubError(response,'CODE_APPROVED_PATH_UNAVAILABLE');
+      return JSON.parse(await boundedText(response,limit));
+    };
+    const commit=await get('git/commits/'+pinned,512_000);
+    const treeSha=commit?.tree?.sha;
+    if(commit?.sha!==pinned||typeof treeSha!=='string'||!/^[a-f0-9]{40}$/.test(treeSha))return null;
+    const tree=await get('git/trees/'+treeSha+'?recursive=1',4_000_000);
+    if(tree?.sha!==treeSha||tree.truncated!==false||!Array.isArray(tree.tree))return null;
+    const seen=new Set(),paths=new Set();
+    for(const entry of tree.tree){
+      if(typeof entry?.path!=='string'||seen.has(entry.path))return null;
+      seen.add(entry.path);
+      if(entry.type==='blob'&&['100644','100755'].includes(entry.mode)&&
+         typeof entry.sha==='string'&&/^[a-f0-9]{40}$/.test(entry.sha)&&
+         Number.isSafeInteger(entry.size)&&entry.size>=0&&entry.size<=MAX_FILE_BYTES&&
+         /\.(?:[cm]?js|json)$/.test(entry.path))paths.add(entry.path);
+    }
+    return path=>paths.has(safePath(path));
+  }
+
   async function approvedSnapshot() {
     if (!pinned) throw Object.assign(new Error('CODE_APPROVED_SNAPSHOT_PIN_REQUIRED'), {code:'CODE_APPROVED_SNAPSHOT_PIN_REQUIRED'});
     const response = await fetchImpl(api('commits/' + encodeURIComponent(pinned)), {headers:headers(token)});
@@ -335,7 +361,7 @@ export function createGitHubCodeReader({ repository, branch = DEFAULT_BRANCH, to
     }
   }
   const paths = async () => (await tree()).files.map(x => x.path);
-  return { read, search, head, approvedSnapshot, health, paths, repository: repo, branch: ref, content_ref: contentRef, pinned_sha: pinned || null };
+  return { read, search, head, approvedSnapshot, approvedImportIndex, health, paths, repository: repo, branch: ref, content_ref: contentRef, pinned_sha: pinned || null };
 }
 
 // MEL-CHAT-04: the chat capability cites the exact lines a full read covered

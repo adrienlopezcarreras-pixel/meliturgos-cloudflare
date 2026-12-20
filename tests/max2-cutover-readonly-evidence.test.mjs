@@ -527,3 +527,23 @@ test('latest completed audit exposes fixed tool outcomes only and cannot authori
   await assert.rejects(readStressObservation(()=>{throw Error('CUTOVER_READ_ONLY_UNPROVEN');}),/CUTOVER_READ_ONLY_UNPROVEN/);
  }finally{db.close();}
 });
+
+test('checkpoint diagnosis leaves corrupted contents in D1, excludes raw details and never repairs a digest',async()=>{
+ const {DatabaseSync}=await import('node:sqlite');
+ const {WORK_CHECKPOINT_SQL,readWorkCheckpointShape}=await import('../scripts/read-max2-cutover-evidence.mjs');
+ assert.match(WORK_CHECKPOINT_SQL,/^SELECT /);
+ assert.doesNotMatch(WORK_CHECKPOINT_SQL,/\b(?:INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|ATTACH|REPLACE|PRAGMA)\b|;/i);
+ const audit={state:'OBSERVED',completed_at:123,tools:{'work.status':'WORK_DAG_INTEGRITY_MISMATCH'}};
+ const db=new DatabaseSync(':memory:');
+ try{
+  db.exec('CREATE TABLE work_dags(id TEXT,job_id TEXT,status TEXT,updated_at INTEGER,record_json TEXT)');
+  const read=(sql,params)=>db.prepare(sql).all(...params);
+  assert.equal(await readWorkCheckpointShape(()=>assert.fail(),{}),null);
+  const state={id:'private',job_id:'private-job',schema:'mel.work-dag',version:1,updated_at:120,status:'COMPLETED',integrity_sha256:'a'.repeat(64),nodes:[{kind:'AUGMENTIO'}]};
+  db.prepare('INSERT INTO work_dags VALUES (?,?,?,?,?)').run(state.id,state.job_id,state.status,state.updated_at,JSON.stringify(state));
+  assert.deepEqual(await readWorkCheckpointShape(read,audit),{state:'LATEST_INDEX_ONLY',phase:'COMPLETED',shape:'MODEL',timing:'PREDATES_CHECK'});
+  db.exec("UPDATE work_dags SET updated_at=130,status='private',record_json='malformed'");
+  assert.deepEqual(await readWorkCheckpointShape(read,audit),{state:'LATEST_INDEX_ONLY',phase:'UNKNOWN',shape:'CORRUPT',timing:'CHANGED_SINCE_CHECK'});
+  assert.deepEqual(await readWorkCheckpointShape(()=>[{phase:'RUNNING',shape:'private',timing:'PREDATES_CHECK'}],audit),{state:'UNVERIFIED'});
+ }finally{db.close();}
+});

@@ -1,5 +1,5 @@
 import {MAX2_LOCAL_MESSAGE_LIMIT} from './max2-local-only-contract.js';
-import {incidentLearningQuestionText} from './max2-incident-learning.js';
+import {incidentLearningQuestionText,proofPlanIssue} from './max2-incident-learning.js';
 import {isMax2ReceiptMission} from './max2-owner-cutover.js';
 import { objectiveVerificationProfile } from './objective-verification-profiles.js';
 import { codeContractForRoadmapJob } from '../roadmap/roadmap-code-contracts.js';
@@ -891,6 +891,7 @@ export async function inspectApprovedMax2PlanningEvidence({env,job,authority,fet
   // Do not repair by calling the legacy fanout. An invalid result remains a
   // wait, pending a separately approved bounded repair.
   const bounded=local&&isBoundedIncidentPlan(current);
+  const proofPlan=local&&bridge.request.spec?.local_planning_prompt_version===7;
   let refusal;
   const problems=new Set();
   for(const candidate of evidence.candidates){
@@ -961,6 +962,10 @@ export async function inspectApprovedMax2PlanningEvidence({env,job,authority,fet
     return {...result,proposalPersisted:true,proposal:saved};
    }catch(error){
     if(!['IMPLEMENTATION_QUALITY_CONTRACT_MISSING','IMPLEMENTATION_UNPROVABLE_VERIFY_EXISTING'].includes(error?.code))throw error;
+    if(proofPlan){
+     const issue=proofPlanIssue(candidate.text,code.files.map(f=>f.path));
+     if(issue)problems.add(issue);
+    }
     if(bounded){
      const reason=incidentPlanIssue(candidate.text,code.files);
      refusal??=reason;
@@ -975,6 +980,12 @@ export async function inspectApprovedMax2PlanningEvidence({env,job,authority,fet
      }
     }
    }
+  }
+  // Classify only after both candidates have been checked. A rejected
+  // first response must never hide a valid second one.
+  if(proofPlan&&problems.size){
+   if(problems.has('LENGTH')&&problems.has('EMPTY'))return fail('MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY');
+   return fail('MAX2_INCIDENT_PLAN_'+problems.values().next().value);
   }
   if(refusal==='MAX2_INCIDENT_PLAN_CONTENT'&&problems.size)
    return fail('MAX2_INCIDENT_PLAN_'+(problems.size===2?'LENGTH_AND_EMPTY':[...problems][0]));

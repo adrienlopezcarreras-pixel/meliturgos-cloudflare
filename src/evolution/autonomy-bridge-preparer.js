@@ -663,7 +663,8 @@ async function generateMax2Implementation({env,repository,current,authority,impl
    ...(local?{promptVersion:current.result_json.teacher_bridge.request?.spec?.local_coder_prompt_version,
     planningVersion:current.result_json.teacher_bridge.request?.spec?.local_planning_prompt_version,
     feedback:current.result_json.teacher_bridge.request?.spec?.local_coder_feedback}:{})});
- const inputs={messages:[{role:'user',content:request.prompt}],max_tokens:spec.outputLimit};
+ const messages=local&&request.proofTarget&&request.messages?request.messages:[{role:'user',content:request.prompt}];
+ const inputs={messages,max_tokens:spec.outputLimit};
  const args={...authority,nodeId:'max2-implement-1',jobRevision:current.updated_at,model:spec.model,inputs};
  let operation,runStep;
  if(local){
@@ -702,7 +703,7 @@ async function generateMax2Implementation({env,repository,current,authority,impl
  if(local&&(result.modelDigest!==spec.modelDigest||result.operationId!==intent.receiptId))return wait('MAX2_CODE_LOCAL_PROOF_REQUIRED');
  // Only the authoritative, pinned contents endpoint may prove absence.
  // Transient failures leave the existing receipt intact and fail closed.
- const pathExists=createMax2ApprovedPathExists({...code,token:String(env?.MEL_GITHUB_TOKEN||''),pinnedSha:code.candidate_sha,fetchImpl});
+ const pathExists=createMax2ApprovedPathExists({...code,indexImports:local&&Boolean(request.proofTarget),token:String(env?.MEL_GITHUB_TOKEN||''),pinnedSha:code.candidate_sha,fetchImpl});
  const observe=async error=>{
   if(!local||request.promptVersion!==2||current.result_json.bridge_preparation)return;
   // Learning is best-effort. Losing the observation must never turn an

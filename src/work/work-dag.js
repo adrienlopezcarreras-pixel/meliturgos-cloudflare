@@ -95,7 +95,10 @@ function checkActiveJob(job) {
 }
 
 async function signDag(dag) {
-  const unsigned = unsignedDag(dag);
+  // D1 stores JSON. Omitted object properties and null array positions
+  // must be identical before hashing and after a persisted checkpoint reload.
+  // Never apply this normalization to verify or re-sign an existing record.
+  const unsigned = JSON.parse(JSON.stringify(unsignedDag(dag)));
   return { ...unsigned, integrity_sha256: await sha256(stable(unsigned)) };
 }
 

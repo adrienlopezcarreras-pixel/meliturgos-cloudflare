@@ -180,3 +180,73 @@ test('text proof plan keeps the V7 contract and rejects an unfilled template or 
  bridge.request.spec.local_proof_transport='other';
  assert.throws(()=>createMax2LocalPlanningMessages(job,bridge,code),{code:'MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID'});
 });
+
+test('V7 proof guidance changes the prompt only on a fresh diagnostic and preserves all output gates',async()=>{
+ const {proofPlanIssue}=await import('../src/evolution/max2-incident-learning.js');
+ const {job,bridge,code}=proofJob(),spec=bridge.request.spec;
+ const files=code.files.map(f=>f.path);
+ const valid={...plan,FICHIERS:files[0]};
+ assert.equal(proofPlanIssue(JSON.stringify(valid),files),null);
+ for(const [changes,reason] of [[{TESTS:''},'EMPTY'],[{TESTS:'é'.repeat(49)},'LENGTH'],
+  [{FICHIERS:'other'},'PATH'],[{LIVE_CHECKS:'OK'},'DECISION'],[{TESTS:[]},'FORMAT'],[{TESTS:'delete tests'},'CONTENT']]){
+  assert.equal(proofPlanIssue(JSON.stringify({...valid,...changes}),files),reason);
+ }
+ for(const transport of [undefined,'bounded-text-v1']){
+  if(transport)spec.local_proof_transport=transport;
+  const baseline=createMax2LocalPlanningMessages(job,bridge,code);
+  const seen=new Set(),ids=['FORMAT','PATH','EMPTY','LENGTH','DECISION','CONTENT'];
+  for(const a of ids)for(const b of ids){
+   spec.local_proof_questions=[...new Set([a,b])];
+   const m=createMax2LocalPlanningMessages(job,bridge,code);
+   assert.notDeepEqual(m,baseline);
+   assert.ok(m[1].content.includes(job.goal)&&m[1].content.includes(bridge.review.feedback));
+   assert.ok(Buffer.byteLength(m[1].content)<=1900&&m.reduce((n,x)=>n+Buffer.byteLength(x.content),0)<=2400);
+   const template=m[1].content.split('\n').at(-1);
+   assert.equal(JSON.parse(template).FICHIERS,files[0]);
+   assert.throws(()=>decode(template,7,code.files));
+   seen.add(JSON.stringify(m));
+  }
+  assert.equal(seen.size,36);
+  for(const ids of [[],['__proto__'],['FORMAT','FORMAT'],['CONTENT','CONTEXT'],['untrusted'],[{}],'FORMAT']){
+   spec.local_proof_questions=ids;
+   assert.throws(()=>createMax2LocalPlanningMessages(job,bridge,code),{code:'MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID'});
+  }
+  delete spec.local_proof_questions;
+  assert.deepEqual(createMax2LocalPlanningMessages(job,bridge,code),baseline);
+ }
+});
+
+test('all current in-scope proof recipes preserve their complete objective and approved plan inside the local budget',async()=>{
+ const {existsSync}=await import('node:fs');
+ const {createMax2LocalMentorRequest}=await import('../src/learning/mentor-engine.js');
+ let tested=0;
+ for(const item of currentRoadmap().map(r=>proofRecipeRoadmapItem(r)).filter(Boolean)){
+  const id=item.verification_target_id;
+  const files=item.code_paths.map(path=>({path,content:readFileSync(path,'utf8')}));
+  // A new additive recipe cannot replace an existing profile or test.
+  if(existsSync(item.test_paths[0])||new RegExp("['\"]"+id+"['\"]\\s*:").test(files[1].content)||
+     !files[2].content.includes("'"+id+"'"))continue;
+  const goal=roadmapCodeMissionGoal(item);
+  const job={requested_by:'mel-autonomy',goal,result_json:{},optional_context:{
+    roadmap_id:item.id,...roadmapCodeMissionContext(item),work_mode:item.mode,required_proof:item.required_proof}};
+  const spec={roadmap_id:item.id,local_planning_prompt_version:7,local_proof_transport:'bounded-text-v1',local_proof_questions:['EMPTY','LENGTH']};
+  const code={branch:'candidate/mel-clean-autonomy',candidate_sha:'f'.repeat(40),files:files.map(f=>({...f,excerpt:f.content.slice(0,3200)}))};
+  const planMessages=createMax2LocalPlanningMessages(job,{request:{spec},review:{feedback:'A'.repeat(100)}},code);
+  assert.ok(planMessages[1].content.includes(goal),id);
+  const approvedPlan=localPlanText(JSON.stringify({...plan,FICHIERS:files[0].path}),7,files);
+  const input={goal,approvedPlan,planningVersion:7,allowedPaths:[...item.code_paths,...item.test_paths],
+   inspectedFiles:[...files,{path:item.test_paths[0],content:'',absent_at_candidate:true}]};
+  const request=createMax2LocalMentorRequest(input);
+  const messages=request.messages??[{role:'user',content:request.prompt}];
+  for(const list of [planMessages,messages]){
+   assert.ok(list.every(m=>Buffer.byteLength(m.content)<=1900),id);
+   assert.ok(list.reduce((n,m)=>n+Buffer.byteLength(m.content),0)<=2400,id);
+  }
+  assert.ok(messages.at(-1).content.includes(goal+'\n'+approvedPlan),id);
+  assert.equal(messages.at(-1).role,'user');
+  if(request.messages)assert.ok(!messages[0].content.includes(goal)&&!messages[0].content.includes(approvedPlan));
+  assert.throws(()=>createMax2LocalMentorRequest({...input,approvedPlan:approvedPlan+'é'.repeat(1200)}),{code:'MAX2_LOCAL_MENTOR_CONTEXT_TOO_LARGE'});
+  tested++;
+ }
+ assert.ok(tested>0);
+});

@@ -13,7 +13,7 @@ import {createPeriodicCompanionReceiptStore} from '../portability/periodic-compa
 import {planSha256} from '../portability/atomic-dispatch.mjs';
 import {verifyWorkDag,workMissionReceipt} from '../work/work-dag.js';
 import {createMax2LocalOperation} from './max2-local-step.js';
-import {isBoundedIncidentPlan,max2PlanningSchemaMode} from './max2-local-plan-json.js';
+import {isBoundedIncidentPlan,max2PlanningSchemaMode,proofQuestionText} from './max2-local-plan-json.js';
 import {evaluateOptionalAiResultProof} from '../devices/companion-compute-admission.js';
 import {normalizeMax2LocalFocus} from './max2-local-focus.js';
 import {isCoderFeedback} from '../learning/max2-coder-feedback.js';
@@ -176,7 +176,12 @@ export function buildLocalTeacherMessages(job){
     r.spec.local_incident_plan!=='bounded-text-v1'))return null;
  if(r.spec.local_incident_plan!==undefined&&!isBoundedIncidentPlan(job))return null;
  const questions=r.spec.local_incident_questions;
- const questionText=questions===undefined?null:incidentLearningQuestionText(questions);
+ const proofIds=r.spec.local_proof_questions;
+ const proofText=proofQuestionText(proofIds);
+ if(proofIds!==undefined&&(!proofText||questions!==undefined||r.spec.local_planning_prompt_version!==7||
+    r.spec.local_focus!==undefined||r.spec.local_coder_prompt_version!==undefined||
+    job.optional_context?.proof_recipe_only!==true||r.spec.roadmap_id!==job.optional_context.roadmap_id))return null;
+ const questionText=questions===undefined?proofText:incidentLearningQuestionText(questions);
  if(questions!==undefined&&(!isBoundedIncidentPlan(job)||!questionText))return null;
  const feedback=r.spec.local_coder_feedback;
  if(feedback!==undefined&&(!isCoderFeedback(feedback)||r.spec.local_coder_prompt_version!==2))return null;
