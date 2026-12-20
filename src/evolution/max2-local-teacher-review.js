@@ -1,3 +1,5 @@
+import {D1DevJobRepository} from '../dev/d1-dev-job-repository.js';
+import {exactUnsubmittedTeacher,teacherSlot} from './max2-teacher-reservation.js';
 import {incidentLearningQuestionText} from './max2-incident-learning.js';
 // A review-only local Teacher lane. A one-click intent permits this bounded
 // review, not a cutover, implementation, publication, or production mutation.
@@ -37,13 +39,15 @@ export function isMax2TeacherPreExecutionFailure(reason,proof){
   Number.isSafeInteger(proof.createdAt)&&proof.createdAt>0&&
   Number.isSafeInteger(proof.finishedAt)&&proof.finishedAt>=proof.createdAt&&preExecutionCodes.has(proof.errorCode);
 }
-export function max2TeacherRetryBudget(archive,requestId,reason,proof){
+export function max2TeacherRetryBudget(archive,requestId,reason,proof,unsubmitted=new Set()){
  const relevant=archive.filter(a=>a?.receipt?.requestId===requestId);
- const pre=relevant.filter(a=>isMax2TeacherPreExecutionFailure(a.reason,a.proof)).length;
+ const pre=relevant.filter(a=>unsubmitted.has(a)||isMax2TeacherPreExecutionFailure(a.reason,a.proof)).length;
  const execution=relevant.length-pre;
  // In the absence of a verified pre-execution proof use the original budget.
- return {allowed:archive.length<maxArchiveEntries&&execution<maxRetriesPerRequest&&
-   (!isMax2TeacherPreExecutionFailure(reason,proof)||pre<maxPreExecutionRetriesPerRequest),
+ const reservation=reason==='NOT_SUBMITTED'&&unsubmitted.has(proof);
+ return {allowed:archive.length<maxArchiveEntries&&
+   (reservation?execution<=maxRetriesPerRequest:execution<maxRetriesPerRequest)&&
+   (!(reservation||isMax2TeacherPreExecutionFailure(reason,proof))||pre<maxPreExecutionRetriesPerRequest),
    preExecutionRetries:pre,executionRetries:execution};
 }
 const maxArchiveEntries=16;
@@ -702,7 +706,28 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
   // A retry is a new bounded review, never a replay of the old command.
   // Only an exact terminal row or an atomic NOT_SUBMITTED receipt can retire
   // a binding. The owner/lease CAS and next-tick PC readiness still apply.
-  async function archiveRetry(j,record,reason,proof){
+  function sameReview(record){
+   const old=record?.identity;
+   return record?.schema==='mel.max2.local-teacher-receipt/v1'&&record.requestId===identity.requestId&&
+    record.requestDigest===requestDigest&&id(record.commandId)&&id(record.sessionId)&&digest(record.planDigest)&&
+    exactSha(old?.workerSha)&&Number.isSafeInteger(old.ownerControlVersion)&&old.ownerControlVersion>0&&
+    (same(old,identity)||old.ownerControlVersion<identity.ownerControlVersion&&
+      ['jobId','requestId','candidateSha','model','modelDigest','deviceId','inputDigest'].every(k=>old[k]===identity[k]));
+  }
+  async function preDispatchProofs(archive){
+   const verified=new Set();
+   for(const a of archive){
+    const p=a?.proof,r=a?.receipt;
+    if(a?.schema!=='mel.max2.local-teacher-retry/v1'||a.reason!=='NOT_SUBMITTED'||
+       p?.schema!=='mel.max2.teacher-reservation/v1'||!sameReview(r)||!exactUnsubmittedTeacher(p.reservation,r)||
+       p.reservation.settled_at!==p.settledAt||!Number.isSafeInteger(a.archivedAt)||a.archivedAt<p.settledAt||
+       a.archivedAt>Date.now()||await planSha256(JSON.stringify(p.reservation))!==p.receiptDigest||
+       archive.filter(x=>x?.receipt?.commandId===r.commandId).length!==1)continue;
+    if(!await db.prepare("SELECT id FROM computer_commands WHERE id=? LIMIT 1").bind(r.commandId).first())verified.add(a);
+   }
+   return verified;
+  }
+  async function archiveRetry(j,record,reason,proof,rawSlot=null){
    if(!await authorized(j))return wait('MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED');
    const fresh=await current();
    if(fresh.j.updated_at!==j.updated_at||!same(fresh.record,record))return wait('MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED');
@@ -712,7 +737,9 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
    const accountingArchive=await Promise.all(fresh.archive.map(entry=>
      entry?.receipt?.requestId===identity.requestId?
        recoverArchivedTeacherExpiry({db,entry,identity,requestDigest}):entry));
-   const budget=max2TeacherRetryBudget(accountingArchive,identity.requestId,reason,proof);
+   const absent=await preDispatchProofs(accountingArchive);
+   if(rawSlot!==null)absent.add(proof);
+   const budget=max2TeacherRetryBudget(accountingArchive,identity.requestId,reason,proof,absent);
    if(!budget.allowed){
     // Production parks only a proven incomplete local response. Never
     // release a pending, unknown or ambiguous command as a failed review.
@@ -733,6 +760,29 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
    const archived={schema:'mel.max2.local-teacher-retry/v1',receipt:record,reason,proof,archivedAt:Date.now()};
    const next={...j.result_json,[field]:fresh.records.filter(r=>r.commandId!==record.commandId),
       [archiveField]:[...fresh.archive,archived]};
+   if(rawSlot!==null){
+    // Commit the archive only while the identical slot still proves the
+    // absence of the command on every device. Do not clear the shared slot.
+    const canonical=new D1DevJobRepository(db);
+    const scoped=canonical.scopeAutonomyRuntimeWrites({owner:runtimeLeaseOwner,controlVersion:identity.ownerControlVersion,signal});
+    const controlRow=await db.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first();
+    if(!same(JSON.parse(controlRow.metadata_json).max2_one_click_intent,intent)||!await authorized(j))return wait('MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED');
+    const changedAt=Math.max(Date.now(),j.updated_at+1);
+    const written=await scoped.prepareRuntimeMutation(`UPDATE dev_jobs SET result_json=?,updated_at=?
+      WHERE id=? AND requested_by='mel-autonomy' AND status='WAITING_TEACHER' AND updated_at=?
+       AND result_json=? AND plan_json=? AND optional_context=? AND goal IS ?
+       AND id=(${SINGLE_FLIGHT_AUTONOMY_JOB_SQL})
+       AND EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control' AND metadata_json=?)
+       AND EXISTS (SELECT 1 FROM mel_sovereignty_runtime_state WHERE id=? AND state_json=?)
+       AND NOT EXISTS (SELECT 1 FROM computer_commands WHERE id=?)
+       AND (CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))<?`)
+      .bind(JSON.stringify(next),changedAt,j.id,j.updated_at,JSON.stringify(j.result_json),JSON.stringify(j.plan_json),
+        JSON.stringify(j.optional_context),j.goal,controlRow.metadata_json,teacherSlot,rawSlot,record.commandId,intent.expiresAt).run();
+    const saved=await canonical.get(j.id);
+    if(written?.meta?.changes!==1||written.success===false||saved?.status!=='WAITING_TEACHER'||
+       saved.updated_at!==changedAt||!same(saved.result_json,next))return wait('MAX2_LOCAL_TEACHER_ARCHIVE_UNVERIFIED');
+    return {...wait('MAX2_LOCAL_TEACHER_NOT_SUBMITTED_ARCHIVED'),kind:'LOCAL_TEACHER_RETRY_ARCHIVED'};
+   }
    const saved=await repository.update(j.id,{result_json:next},{expected:j});
    if(saved?.status!=='WAITING_TEACHER'||!same(saved.result_json?.[archiveField]?.at(-1),archived)||
       saved.result_json?.[field]?.some(r=>r.commandId===record.commandId))
@@ -782,6 +832,17 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
     .bind(record.commandId,spec.deviceId).first();
    const retirement=await retireExhaustedV1(j,record,row);
    if(retirement)return retirement;
+   if(!row){
+    // A grant rotation invalidates any verdict. It cannot turn a proven
+    // unused reservation into an execution or a right to resend that ID.
+    if(!sameReview(record))return wait('MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED');
+    const raw=await db.prepare('SELECT state_json FROM mel_sovereignty_runtime_state WHERE id=?').bind(teacherSlot).first();
+    const s=JSON.parse(raw?.state_json||'null');
+    if(exactUnsubmittedTeacher(s,record)&&!await db.prepare('SELECT id FROM computer_commands WHERE id=? LIMIT 1').bind(record.commandId).first())
+     return archiveRetry(j,record,'NOT_SUBMITTED',{schema:'mel.max2.teacher-reservation/v1',settledAt:s.settled_at,
+       receiptDigest:await planSha256(raw.state_json),reservation:s},raw.state_json);
+    return wait('MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN');
+   }
    // An exact-SHA release revokes the previous grant. It cannot turn a
    // historical response into an approval under the new grant. Only a
    // proven never-claimed, terminal expiry may be retired under freshly
@@ -805,22 +866,6 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
     if(!head)return wait('MAX2_LOCAL_TEACHER_CANDIDATE_UNVERIFIED');
     if(head!==identity.candidateSha)return archiveStale(j,head);
     return archiveRetry(j,record,verified.reason,verified.proof);
-   }
-   if(!row){
-    // Expired RESERVED can prove no queue insertion; mere absence cannot.
-    const raw=await db.prepare('SELECT state_json FROM mel_sovereignty_runtime_state WHERE id=?')
-      .bind('companion-ai-prevalidation:remote-receipt').first();
-    const s=JSON.parse(raw?.state_json||'null');
-    if(s?.schema==='mel.ai.remote-receipt/v1'&&s.status==='SETTLED'&&s.dispatch_phase==='RESERVED'&&
-       s.source_sha===identity.workerSha&&s.receipt?.command_id===record.commandId&&
-       s.receipt?.device_id===spec.deviceId&&s.receipt?.action==='sovereignty.ai.invoke'&&
-       s.receipt?.deadline_at===record.deadlineAt&&s.diagnosis?.command_id===record.commandId&&
-       s.diagnosis?.device_id===spec.deviceId&&s.diagnosis?.outcome==='NOT_SUBMITTED'&&
-       s.diagnosis?.reason==='EXPIRED_RESERVATION_NOT_DISPATCHED'&&
-       Number.isSafeInteger(s.settled_at)&&s.settled_at>=record.deadlineAt&&
-       !await db.prepare('SELECT id FROM computer_commands WHERE id=? LIMIT 1').bind(record.commandId).first())
-      return archiveRetry(j,record,'NOT_SUBMITTED',{settledAt:s.settled_at,receiptDigest:await planSha256(raw.state_json)});
-    return wait('MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN');
    }
    if(row.session_id!==record.sessionId||typeof row.plan_json!=='string'||
       await planSha256(row.plan_json)!==record.planDigest)return wait('MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN');

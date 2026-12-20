@@ -253,6 +253,11 @@ test('Teacher activity distinguishes pending, unavailable proof and an exhausted
   ['MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN',true,/inconnu/],
   ['MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED',true,/rapprocher/],
   ['MAX2_LOCAL_TEACHER_RETRY_LIMIT',true,/limite/],
+  ['MAX2_LOCAL_TEACHER_NOT_SUBMITTED_ARCHIVED',false,/avant l’envoi à Teacher/],
+  ['INSUFFICIENT_FREE_RAM',false,/mémoire/],['PC_CPU_BUSY',false,/processeur/],
+  ['LOCAL_AI_ENGINE_OFFLINE',false,/hors ligne/],['LOCAL_AI_COMPUTE_BUSY',false,/occupé/],
+  ['COMPUTE_TELEMETRY_STALE',false,/mesure/],['PC_PRIORITY',false,/priorité/],
+  ['LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE',false,/léger/],
  ]){
   w.last_block_reason=code;
   const stage=localMissionStage(f);

@@ -56,7 +56,7 @@ async function melChatFetch(payload, { firstByteMs = 120000, idleMs = 105000, si
       LOCAL_MODEL_FAILED:'Le modèle du PC a échoué. Vérifie le moteur local dans Companion.',
       LOCAL_ONLY_TOOL_UNAVAILABLE:'Cet outil ne peut pas répondre avec le seul modèle du PC.',
       LOCAL_ONLY_ACTION_UNAVAILABLE:'Cette action ne prend pas en charge le mode local.',
-      LOCAL_ONLY_ADAPTER_UNAVAILABLE:'Ce modèle distant ne peut pas fonctionner en mode local.',
+      LOCAL_ONLY_ADAPTER_UNAVAILABLE:'Cet adaptateur LoRA exige un accès distant. Désactive UNCENSORED pour continuer avec le modèle local.',
       LOCAL_ONLY_PARALLEL_UNAVAILABLE:'Le mode local ne prend pas en charge la comparaison de modèles.',
       STREAM_INTERRUPTED:'La connexion a été interrompue avant la réponse.',
       STREAM_EMPTY_RESPONSE:'Le modèle a terminé sans fournir de texte.',

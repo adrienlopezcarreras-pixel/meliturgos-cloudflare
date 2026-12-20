@@ -70,6 +70,21 @@ rule('CHECK_PUBLICATION', true, 'Le paquet ne correspond pas aux preuves enregis
   'MAX2_BRIDGE_RECEIPT_UNVERIFIED','MAX2_LOCAL_PUBLICATION_PROOF_INVALID');
 rule('RECONCILE', true, 'Résultat non vérifié. Je conserve la réservation et je dois rapprocher la commande de son reçu avant toute suite.',
   'MAX2_LOCAL_OUTCOME_UNKNOWN', 'MAX2_LOCAL_RESULT_UNVERIFIED', 'MAX2_LOCAL_FAILED_WITHOUT_RECORDED_CLAIM');
+rule('WAIT_FOR_PC', false, 'La mémoire libre du PC est insuffisante. Je la vérifierai à nouveau au prochain cycle avant de lancer le modèle local.',
+  'INSUFFICIENT_FREE_RAM','LOCAL_AI_INSUFFICIENT_FREE_RAM');
+rule('WAIT_FOR_PC', false, 'Le processeur du PC est trop sollicité. Je contrôlerai sa charge au prochain cycle.',
+  'PC_CPU_BUSY','LOCAL_AI_PC_CPU_BUSY');
+rule('WAIT_FOR_PC', false, 'Un autre calcul occupe le poste. Je vérifierai au prochain cycle si le moteur local est encore occupé.',
+  'COMPUTE_BUSY','LOCAL_AI_COMPUTE_BUSY');
+rule('WAIT_FOR_PC', false, 'Le PC donne la priorité à ton activité. Je vérifierai au prochain cycle si le calcul local peut reprendre.',
+  'PC_PRIORITY','LOCAL_AI_PC_PRIORITY');
+rule('WAIT_FOR_PC', false, 'Le moteur local est hors ligne. Je contrôlerai sa disponibilité au prochain cycle.',
+  'LOCAL_AI_ENGINE_OFFLINE');
+rule('WAIT_FOR_PC', false, 'Le poste ne confirme pas le profil léger requis. Je revérifierai ce profil avant de lancer le modèle.',
+  'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE');
+rule('WAIT_FOR_PC', false, 'Je n’ai pas de mesure récente et valide des ressources du PC. Je vérifierai la prochaine mesure avant de lancer le modèle.',
+  'COMPUTE_TELEMETRY_STALE','COMPUTE_TELEMETRY_MISSING','COMPUTE_TELEMETRY_INVALID',
+  'LOCAL_AI_COMPUTE_TELEMETRY_STALE','LOCAL_AI_COMPUTE_TELEMETRY_MISSING','LOCAL_AI_COMPUTE_TELEMETRY_INVALID');
 rule('WAIT_FOR_PC', false, 'J’attends les ressources du PC. Le prochain cycle vérifiera à nouveau leur disponibilité.',
   'MAX2_LOCAL_TEACHER_COMPUTE_WAIT', 'MAX2_LOCAL_COMMAND_COMPUTE_WAIT','MAX2_LOCAL_COMPUTE_WAIT');
 rule('REINSPECT', true, 'Le PC ne déclare pas le format de plan demandé. Il faut faire valider par Teacher un nouveau plan JSON compatible avant tout envoi.',
@@ -89,6 +104,8 @@ rule('FOLLOW_COMMAND', false, 'J’ai remis la mission en file après trois rép
   'MAX2_PARKED_TEACHER_REINSPECTION_QUEUED');
 rule('CHECK_TEACHER', true, 'La limite de tentatives de Teacher est atteinte. Je conserve l’historique. Une nouvelle stratégie vérifiable est nécessaire.',
   'MAX2_LOCAL_TEACHER_RETRY_LIMIT');
+rule('FOLLOW_COMMAND', false, 'La réservation a expiré avant l’envoi à Teacher. J’ai conservé la preuve. Au prochain cycle, je vérifierai la version, le mandat et la disponibilité du PC avant une nouvelle demande.',
+  'MAX2_LOCAL_TEACHER_NOT_SUBMITTED_ARCHIVED');
 rule('FOLLOW_COMMAND', false, 'La commande de Teacher a expiré avant sa prise en charge. Je vérifie son reçu et le nombre de tentatives restantes.',
   'MAX2_LOCAL_TEACHER_EXPIRED_NOT_CLAIMED');
 rule('FOLLOW_COMMAND', false, 'Commande enregistrée. Je vérifie son état au prochain cycle sans la renvoyer.',

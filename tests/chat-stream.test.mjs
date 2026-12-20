@@ -721,3 +721,15 @@ test('native chat checks a number before delivering JSON and streamed answers',a
   }
   assert.deepEqual([calls,network],[2,0]);
 });
+
+test('LOCAL_ONLY LoRA refusal tells the owner how to return to the local model without a fallback request',async()=>{
+ const {MEL_CHAT_STREAM_SOURCE}=await import('../src/pages/mel-chat-stream.js');
+ let calls=0;
+ const actual=vm.runInNewContext(MEL_CHAT_STREAM_SOURCE+'\nmelChatFetch({text:"fixture",lora_mode:"uncensored"})',{
+  AbortController,setTimeout,clearTimeout,fetch:async()=>{
+   calls++;
+   return Response.json({ok:false,code:'LOCAL_ONLY_ADAPTER_UNAVAILABLE'},{status:409});
+  }});
+ await assert.rejects(actual,/LoRA.*UNCENSORED.*local.*LOCAL_ONLY_ADAPTER_UNAVAILABLE/);
+ assert.equal(calls,1);
+});

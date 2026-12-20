@@ -1,5 +1,7 @@
 # MEL — Index d’expérience développement
 
+- `codex-max2-ordre-evenements-code-20261220` — protéger la dernière réponse de Code contre les arrivées tardives de l’historique.
+- `codex-max2-reservation-sans-envoi-20261220` — comptabiliser les réservations expirées et les exécutions réelles de Teacher séparément, sans rejouer une commande.
 - `codex-max2-reprise-reparation-core-20261220` — réexaminer une réparation active ou suspendue après trois réponses locales incomplètes, sans double traitement.
 - `codex-max2-preuve-apres-preparation-20261220` — distinguer le paquet préparé, la version distante et la qualification indépendante sans répéter la génération.
 - `codex-work-lecture-brouillon-historique-20261220` — relire le brouillon Work avec son empreinte historique sans attribuer un résultat de test absent ni rejouer le modèle.

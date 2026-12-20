@@ -579,6 +579,15 @@ test('watchdog correlates one fresh observation with the same mission and phase 
   assert.deepEqual(await see(),unknown);
   put(JSON.stringify(row));
   assert.deepEqual(await see(),{state:'OBSERVED',status:'BLOCKED',tick_at:now,reason:'MAX2_INCIDENT_PLAN_CONTENT'});
+  for(const reason of ['PC_PRIORITY','PC_CPU_BUSY','INSUFFICIENT_FREE_RAM','LOCAL_AI_ENGINE_OFFLINE',
+    'MAX2_LOCAL_TEACHER_NOT_SUBMITTED_ARCHIVED','MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN',
+    'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE','COMPUTE_TELEMETRY_STALE','LOCAL_AI_COMPUTE_BUSY']){
+   db.prepare('UPDATE dev_bridge_state SET metadata_json=?').run(JSON.stringify({...row,last_block_reason:reason}));
+   assert.equal((await see()).reason,reason);
+   db.prepare('UPDATE dev_bridge_state SET metadata_json=?').run(JSON.stringify({...row,last_block_reason:reason+'_PRIVATE'}));
+   assert.equal((await see()).reason,'UNCLASSIFIED');
+  }
+  db.prepare('UPDATE dev_bridge_state SET metadata_json=?').run(JSON.stringify(row));
   for(const view of [{...job,id:'other'},{...job,status:'WAITING_TEACHER'},{...job,updated_at:now+1}])
    assert.deepEqual(await see(view),unknown);
   for(const ts of [now-1,now+180001])assert.deepEqual(await see(job,ts),unknown);
@@ -611,14 +620,14 @@ test('waiting Teacher diagnosis follows only its current receipt and never expos
   steps:[{action:'sovereignty.ai.invoke',payload}]};
  const r={schema:'mel.max2.local-teacher-receipt/v1',requestId:request.request_id,identity,deadlineAt:100100,
   requestDigest:await digest(request),planDigest:await digest(plan),commandId:'PRIVATE_COMMAND',sessionId:'PRIVATE_SESSION'};
- const run=async(records,changes={})=>{
+ const run=async(records,changes={},reservation=null)=>{
   const result={teacher_bridge:{request},max2_local_journal:[],max2_local_teacher_receipts:records};
   const row={id:'job-1',requested_by:'mel-autonomy',status:'WAITING_TEACHER',created_at:100,updated_at:120,
    result_json:JSON.stringify(result),files_json:'[]',tests_json:'[]'};
   const command={status:'FAILED',session_id:r.sessionId,plan_json:JSON.stringify(plan),
    error_code:'SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE',created_at:100,claimed_at:110,finished_at:120,...changes};
   const out=await readMax2CutoverEvidence({...base,executionPolicy:'LOCAL_ONLY',
-   fetchImpl:transport({activeMissionRows:[row],aiCommandRow:command})});
+   fetchImpl:transport({activeMissionRows:[row],aiCommandRow:reservation?null:command,aiReceiptRaw:JSON.stringify(reservation)})});
   assert.equal(out.ok,true);assert.doesNotMatch(JSON.stringify(out),/PRIVATE_/);
   const proof=out.active_mission.local_receipt_diagnosis;
   assert.equal(proof.replay_safe,false);
@@ -636,6 +645,15 @@ test('waiting Teacher diagnosis follows only its current receipt and never expos
    assert.equal((await run([r],{error_code:code})).failure_code,code);
    assert.equal((await run([r],{error_code:code+'_PRIVATE_SUFFIX'})).failure_code,'UNCLASSIFIED_LOCAL_FAILURE');
  }
+ const reservation={schema:'mel.ai.remote-receipt/v1',status:'SETTLED',dispatch_phase:'RESERVED',source_sha:identity.workerSha,
+  receipt:{command_id:r.commandId,device_id:identity.deviceId,action:'sovereignty.ai.invoke',prepared_at:100,deadline_at:r.deadlineAt},
+  diagnosis:{command_id:r.commandId,device_id:identity.deviceId,status:'NOT_SUBMITTED',outcome:'NOT_SUBMITTED',
+   reason:'EXPIRED_RESERVATION_NOT_DISPATCHED',replay_safe:false},settled_at:r.deadlineAt};
+ assert.deepEqual(await run([r],{},reservation),{state:'OBSERVED',step:'TEACHER',status:'NOT_SUBMITTED',claimed:false,
+  failure_code:'EXPIRED_RESERVATION_NOT_DISPATCHED',replay_safe:false});
+ for(const change of [{status:'PREPARED'},{dispatch_phase:'DISPATCHING'},{settled_at:0},{output:'PRIVATE_OUTPUT'},
+  {source_sha:'7'.repeat(40)},{diagnosis:{...reservation.diagnosis,command_id:'another'}}])
+  assert.equal((await run([r],{},{...reservation,...change})).state,'UNKNOWN');
  assert.equal((await run([previous])).state,'EMPTY');
  for(const records of [[r,r],[{...r,requestDigest:'f'.repeat(64)}],
   ...['jobId','model','modelDigest','inputDigest','candidateSha','requestId'].map(key=>[{...r,identity:{...identity,[key]:'bad'}}])]){

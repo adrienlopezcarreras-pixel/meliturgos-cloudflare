@@ -270,3 +270,13 @@ Lorsqu’une revue de plan V6 échoue trois fois, le diagnostic des reçus déci
 4. Le cycle se termine en `PLANNING` sans exécuter de commande. Le cycle suivant relit le code et génère une demande distincte. L’historique conserve les reçus et toutes les tentatives antérieures. L’épuisement du format raccourci ne déclenche aucun nouveau changement de format automatique.
 
 Les scénarios `EXHAUST` de `tests/gen2/max2-local-teacher-review.test.mjs` couvrent aussi la concurrence de huit reprises, la modification d’une preuve pendant la lecture de la branche, le changement de génération, la perte du mandat et la présence d’une autre mission. Ils utilisent SQLite et des réponses contrôlées. La qualification du poste exige ses propres reçus.
+
+## Réservation expirée avant remise au poste
+
+Le compte rendu en lecture seule peut signaler `NOT_SUBMITTED` pour Teacher. Il faut une réservation `RESERVED` clôturée en `SETTLED` pour le même mandat historique, la même commande, le même appareil et la même échéance. Le motif attendu est `EXPIRED_RESERVATION_NOT_DISPATCHED`. L’absence de commande doit être confirmée sur tous les appareils. Une commande ambiguë, une réservation encore ouverte ou une date future interdit cette conclusion.
+
+MAX2 conserve la preuve limitée et son empreinte dans le journal de la revue. Il ne modifie ni le registre partagé ni les commandes. Une écriture conditionnelle vérifie encore le reçu exact, la mission, le mandat en cours, le bail et l’absence de commande. Une rotation de version impose toujours une nouvelle lecture de la branche avant exécution.
+
+Le compteur de reprise avant exécution est partagé avec les refus temporaires déjà reconnus. Il autorise au plus quatre reprises pour la même revue. Les trois tentatives du modèle restent bornées. Une archive historique dépourvue de la preuve vérifiable reste imputée au compteur conservateur. L’archivage du non-envoi ne compte ni comme avis de Teacher ni comme avancement du développement.
+
+La fenêtre d’activité explique ce qui a expiré et ce que MEL vérifiera au prochain cycle. La revue ne peut reprendre qu’après une nouvelle admission. Elle reçoit alors un nouvel identifiant de commande. Aucun renvoi de l’ancienne commande n’est autorisé.

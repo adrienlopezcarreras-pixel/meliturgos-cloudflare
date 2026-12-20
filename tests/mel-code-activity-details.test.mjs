@@ -67,7 +67,7 @@ async function historyPanel(t,data){
  await w.melCodeRefreshActivity();
  assert.equal(w.readFailed,false);
  const entries=()=>[...qs('#melCodeLiveEvents').children];
- return {entries,refresh:()=>w.melCodeRefreshActivity()};
+ return {entries,record:event=>w.melCodeLiveRecord(event),refresh:()=>w.melCodeRefreshActivity()};
 }
 const meta=node=>node.querySelector('.mel-code-live-meta').textContent;
 
@@ -133,4 +133,24 @@ test('the code history distinguishes a finished planning-only mandate from an in
  job.max2_blocked=false;job.status_text='Planification locale · 1/2 réponses enregistrées.';
  await panel.refresh();
  assert.match(meta(row),/en attente$/);
+});
+
+test('late MAX history cannot cover the current Code receipt or move an open detail',async t=>{
+ const panel=await historyPanel(t,{});
+ const emit=(id,at,label=id)=>panel.record({id,at,label,detail:{event:id},status:'done',source:'server',snapshot:true});
+ const keys=()=>panel.entries().map(row=>row.dataset.eventKey);
+ panel.record({id:'live',label:'Dernière réponse de MEL',detail:'Détail',source:'server',status:'done'});
+ emit('past',1700000000000);
+ emit('older','2020-05-01T10:00:00Z');
+ emit('missing',undefined);
+ assert.deepEqual(keys(),['missing','older','past','live']);
+ const open=panel.entries()[2];
+ open.querySelector('details').open=true;
+ emit('past',Date.now()+1000,'Détail mis à jour');
+ assert.equal(panel.entries()[2],open);
+ assert.equal(open.querySelector('details').open,true);
+ open.querySelector('details').open=false;
+ emit('past',Date.now()+2000,'Étape suivante');
+ assert.deepEqual(keys(),['missing','older','live','past']);
+ assert.equal(panel.entries().length,4);
 });
