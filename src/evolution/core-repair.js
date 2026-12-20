@@ -55,15 +55,19 @@ async function linkedIncident(db,job) {
   }catch{return null;}
 }
 
-export async function verifiedCoreRepair(db,job) {
-  const row=await linkedIncident(db,job);
+function priorityRepair(row,job) {
   return Boolean(row&&(row.source==='core/tool'&&isPriorityReaderRepair(row.code,row.request,job.optional_context)||
     row.source==='core/chat'&&row.code==='CHAT_FAILED'||
     row.source==='max2/local'&&max2RepairDetail(row.code)));
 }
 
-export async function verifiedIncidentContract(db,job){
+export async function verifiedCoreRepair(db,job) {
+  return priorityRepair(await linkedIncident(db,job),job);
+}
+
+export async function verifiedIncidentContract(db,job,{requirePriority=false}={}){
   const row=await linkedIncident(db,job);
+  if(requirePriority&&!priorityRepair(row,job))return null;
   if(!row||JSON.stringify(row.request.inspectionPaths)!==JSON.stringify(job.optional_context.inspection_paths))return null;
   const {incidentContract}=await import('./max2-roadmap-focus.js');
   return incidentContract(job);
