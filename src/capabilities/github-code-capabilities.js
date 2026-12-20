@@ -345,7 +345,15 @@ export function createGitHubCodeReader({ repository, branch = DEFAULT_BRANCH, to
     throw githubError(listResponse || commitResponse || refResponse || { status: 0 }, 'CODE_HEAD_READ_FAILED');
   }
 
-  async function health() {
+  // The reader is request scoped. Share only concurrent probes for the same
+  // repository/ref. A later check must be able to observe an outage or recovery.
+  let healthInFlight=null;
+  function health() {
+    if (!healthInFlight) healthInFlight=probeHealth().finally(()=>{healthInFlight=null;});
+    return healthInFlight;
+  }
+
+  async function probeHealth() {
     try {
       const response = await fetchImpl(api('git/ref/heads/' + ref.split('/').map(encodeURIComponent).join('/')), { headers: headers(token) });
       if (response.ok) return 'ONLINE';

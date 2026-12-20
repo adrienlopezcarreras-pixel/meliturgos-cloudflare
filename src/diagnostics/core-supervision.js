@@ -1,3 +1,4 @@
+import {readCoreReaderCheck} from './core-reader-check.js';
 // Summarize the existing cron, audit and repair lanes. Nothing in this
 // observer invokes a capability, changes owner control or approves a repair.
 import {deploymentObservation,observeDevelopment,developmentMessage} from './core-development.js';
@@ -202,13 +203,16 @@ async function readRepairs(db){
     "WHERE status IN ('OPEN','QUEUED')").first();
   return valid(row?.pending)&&valid(row.linked)?{pending:row.pending,linked:row.linked}:null;
 }
-export async function readCoreSupervision(db,now=Date.now()) {
+export async function readCoreSupervision(db,now=Date.now(),workerSha) {
   if(!db?.prepare) return null;
   const [cycles,repairs,lesson]=await Promise.all([readCycles(db,now).catch(()=>null),readRepairs(db).catch(()=>null),readCoreLesson(db,now).catch(()=>null)]);
   if(!cycles) return null;
   const report={cycles,repairs};
   const minute=cycles.minute, tools=minute.tools;
   const lines=[];
+  const compiled=typeof MEL_DEPLOYED_GIT_SHA!=='undefined'?MEL_DEPLOYED_GIT_SHA:'';
+  const sample=await readCoreReaderCheck(db,now,workerSha||compiled).catch(()=>null);
+  if(sample){report.code_sample=sample;lines.push(sample.text);}
   const followup=await readToolsInRepair(db,now,minute.checks,minute.workEvidence).catch(()=>null);
   if(followup)report.followup=followup;
   if(minute.status!=='OBSERVED') lines.push(minute.status==='STALE'?'Le dernier cycle de surveillance date de plus de trois minutes. État actuel inconnu.':'Je n’ai pas de relevé récent du cycle minute.');

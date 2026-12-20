@@ -1,11 +1,16 @@
 // A V7 proof is an additive proposal, never evidence of runtime success.
-// Paths, the two insertions, review scope and test target come from the
+// Paths, insertions, review scope and test target come from the
 // inspected contract. A proposal still needs the normal syntax/import,
 // Council, isolated tests and independent publication gates.
 import {parse} from 'acorn';
+import {flattenRoadmap} from '../roadmap/master-roadmap.js';
+import {ROADMAP_PROOF_SOURCES} from '../roadmap/roadmap-truth.js';
+import {proofRecipeRoadmapItem} from '../roadmap/proof-recipe-contracts.js';
+import {roadmapCodeMissionGoal} from '../evolution/roadmap-code-missions.js';
 import {MAX2_LOCAL_MESSAGE_LIMIT} from '../evolution/max2-local-only-contract.js';
 const src=['src/capabilities/default-bus.js','src/roadmap/runtime-recertification.js','src/roadmap/roadmap-truth.js'];
 const anchors=['  const bus = new CapabilityBus({ audit });','export const ROADMAP_RECERTIFICATION_PROFILES = Object.freeze({'];
+const codeSourceAnchor='const CODE_RECERTIFICATION_SOURCES = Object.freeze({';
 function invalid(code='MAX2_PROOF_SCOPE_INVALID'){throw Object.assign(Error(code),{code});}
 export function proofEditRequest({goal,approvedPlan,allowedPaths,files,inScope}){
  const id=/^\[ROADMAP-PROOF-((?:GEN2|MEL)-[A-Z0-9-]{1,70})\] /.exec(goal)?.[1];
@@ -15,15 +20,25 @@ export function proofEditRequest({goal,approvedPlan,allowedPaths,files,inScope})
  if(allowedPaths.length!==4||files.length!==4||paths.some(path=>!allowedPaths.includes(path)||!files.some(f=>f.path===path))||
     inScope.find(f=>f.path===paths[3])?.absent_at_candidate!==true)invalid();
  const ordered=paths.map(path=>files.find(f=>f.path===path));
- if(ordered[3].content!==''||!ordered[2].content.includes("'"+id+"'")||
-    new RegExp("['\"]"+id+"['\"]\\s*:").test(ordered[1].content))invalid();
- const visible=anchors.map((content,i)=>{
+ const assigned=new RegExp("['\"]"+id+"['\"]\\s*:");
+ if(ordered[3].content!==''||assigned.test(ordered[1].content))invalid();
+ // proofRecipeContract also admits registered code and test paths. For
+ // these parents the absence of an entry in the truth file is expected.
+ // Rebuild the entire goal from the registry, never from supplied paths.
+ const insertSource=!Object.hasOwn(ROADMAP_PROOF_SOURCES,id);
+ if(insertSource){
+  const parent=flattenRoadmap().find(item=>item.id===id);
+  if(!parent?.code_paths?.length||!parent.test_paths?.length||assigned.test(ordered[2].content)||
+     goal!==roadmapCodeMissionGoal(proofRecipeRoadmapItem(parent)))invalid();
+ }else if(!assigned.test(ordered[2].content))invalid();
+ const targets=insertSource?[...anchors,codeSourceAnchor]:anchors;
+ const visible=targets.map((content,i)=>{
   const f=ordered[i],at=f.content.indexOf(content);
   if(at<0||f.content.indexOf(content,at+1)>=0||!f.content.split(/\r?\n/).includes(content))invalid();
   return {path:f.path,content};
  });
  visible.push({...ordered[3]});
- const instructions=[...anchors,
+ const instructions=[...targets,
   'JSON only {"id":"name.verify","handler":"async input=>{...}","test":"..."}',
   'Read-only audit. input={}, env available. Throw on missing evidence. No side effects.',
   'New node:test module in tests/ imports ../src/capabilities/default-bus.js. Assert success and refusal.'].join('\n');
@@ -79,12 +94,14 @@ export function proofEdits(raw,request){
     !/\breturn\b/.test(handler)||!/\b(?:if|throw)\b|\?/.test(handler)||!/\b(?:input|env)\b/.test(handler.slice(fn.body.start-1))||
     !test.includes(id)||!test.includes('../src/capabilities/default-bus.js')||!/\btest\s*\(/.test(test)||
     (test.match(/\bassert[.(]/g)||[]).length<2||request.files[0].content.includes(id))fail();
- const [bus,profiles,newTest]=request.visible;
+ const [bus,profiles,source]=request.visible;
+ const newTest=request.visible.at(-1);
  const definition={id,name:id,category:'diagnostic',version:'1.0.0',provider:'core',description:'Audit '+request.proofTarget,
    input_schema:{type:'object',additionalProperties:false},output_schema:{type:'object'},risk:'LOW',permissions:[],health:'HEALTHY',enabled:true};
  return {tests:['test'],edits:[
   {path:bus.path,find:bus.content,replace:bus.content+'\n  bus.discover('+JSON.stringify(definition)+', ('+handler+'\n));'},
   {path:profiles.path,find:profiles.content,replace:profiles.content+'\n  "'+request.proofTarget+'": "'+id+'",'},
+  ...(source.path===src[2]?[{path:source.path,find:codeSourceAnchor,replace:codeSourceAnchor+'\n  "'+request.proofTarget+'": { capabilities: ["'+id+'"] },'}]:[]),
   {path:newTest.path,find:'',replace:test},
  ]};
 }

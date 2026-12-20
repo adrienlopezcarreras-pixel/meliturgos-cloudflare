@@ -1,5 +1,35 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-preuve-parent-inscrit-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Préparer une recette MAX2 pour un point défini par ses chemins de code et de test.',
+    input: 'La roadmap admet des sources de preuve explicites et des contrats de code enregistrés.',
+    before: 'Le préparateur bloquait la création de la première recette quand il ne trouvait pas déjà le point dans le fichier de preuves.',
+    after: 'Reconstruire la mission complète depuis le contrat, vérifier les fichiers inspectés et relier le profil à une preuve contrôlée sur la version déployée.',
+    rationale: 'La création du diagnostic et la preuve du comportement du point parent sont deux étapes distinctes.',
+    tests: ['tests/max2-registered-proof.test.mjs','tests/active-mission-diagnostics.test.mjs'],
+    tags: ['max2','roadmap','evidence','local-only'],
+    validated: true,
+    quality: 1,
+    created_at: 1797776944033
+  }),
+  Object.freeze({
+    id: 'codex-max2-preuve-lecture-chat-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Contrôler automatiquement et à la demande les outils de lecture du code.',
+    input: 'Les lecteurs GitHub peuvent être déclarés dégradés avant la première observation de la requête.',
+    before: 'Une explication générale du registre laissait incertain l’accès réel à la version déployée.',
+    after: 'Comparer la ligne lue et la ligne retrouvée par la recherche sur le même fichier et la même révision. Contrôler séparément le dépôt en direct. Écarter toute mesure dont le mandat a changé avant son enregistrement.',
+    rationale: 'Conserver la portée du test. Une recherche partielle et des métadonnées en cache ne prouvent pas la disponibilité du dépôt.',
+    tests: ['tests/core-reader-check.test.mjs','tests/chat-code-diagnostic.test.mjs','tests/code-access-current.test.mjs'],
+    tags: ['max2','chat','github','evidence'],
+    validated: true,
+    quality: 1,
+    created_at: 1797776244969
+  }),
+  Object.freeze({
     id: 'codex-max2-transport-teacher-20261220',
     source: 'codex',
     domain: 'autonomy',

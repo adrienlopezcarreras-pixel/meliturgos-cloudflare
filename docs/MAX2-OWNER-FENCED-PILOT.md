@@ -309,3 +309,25 @@ Le superviseur vérifie l’identité de la demande, le mandat de la version, le
 La reprise aboutit au plus à une demande de revue locale `WAITING_TEACHER`. Elle ne délègue ni le calcul, ni la publication. Le suivi dans le chat vérifie le dernier cycle et le reçu du même dossier. Un arrêt, une annulation, un changement d’objectif ou de version invalide une écriture en cours.
 
 Les scénarios de `tests/gen2/max2-owner-preflight-resume.test.mjs` couvrent la coupure, la concurrence et les changements avant écriture sur SQLite. La vérification en exploitation doit suivre le reçu et la décision de Teacher séparément.
+
+### Vérifier la lecture depuis le chat
+
+La demande « Vérifie ton accès au code » déclenche un contrôle borné à un fichier. Pour vérifier aussi la lecture de l’historique des exécutions, demander « Vérifie ton accès au code et les workflows GitHub ». Le contrôle requiert une session autorisée. Il utilise le bus existant et ne lance aucun modèle.
+
+MEL compare la déclaration de `classifySemanticOwnerIntent` dans `src/evolution/semantic-intent.js` à la ligne renvoyée par la recherche. Les deux lectures doivent viser la révision déployée et le dépôt configuré. Le diagnostic exige une recherche complète sur ce fichier et la lecture directe des métadonnées du même dépôt. Une liste d’exécutions ne certifie aucun déploiement.
+
+Le chat renvoie la portée du contrôle, la ligne et des reçus sans extrait de code. Une réponse partielle, un instantané ou un délai dépassé reste explicite. Ce test ponctuel ne change ni les statuts globaux du registre ni le mandat de MAX. Les appels simultanés du même lecteur partagent la sonde de santé jusqu’à sa réponse. La lecture suivante redemande une mesure.
+
+### Contrôle automatique de CORE
+
+Le cycle minute vérifie si le contrôle du fichier de référence est dû. Il nécessite un MAX2 local actif, une version déployée identique à la version autorisée et un dépôt public identifié. CORE réserve une seule lecture dans D1. Le résultat est visible dans la supervision pendant trente minutes au plus. Une lecture incomplète peut être retentée après dix minutes. Une réservation interrompue expire après deux minutes. Un arrêt ou une entrée en maintenance invalide l’enregistrement en cours.
+
+Le journal des capacités reçoit les résultats des trois appels. La synthèse conserve la révision, le numéro du mandat et les indicateurs de concordance. Elle ne contient ni le fichier ni la question du propriétaire. La vérification ne modifie aucun objectif de la roadmap. Voir aussi la directive de compatibilité des modèles dans `docs/WORKERS_AI_DEPRECATION_20261106.md`.
+
+### Recette d’un objectif déjà décrit par un contrat de code
+
+Le préparateur V7 distingue un objectif qui possède une source de preuve et un objectif dont le contrat référence seulement des fichiers de code et de test. Pour ce deuxième cas, il reconstruit l’objectif complet depuis la roadmap. Il vérifie que le test manque sur la candidate, que le profil est libre et que le fichier des preuves contient une seule zone prévue pour cette inscription. Un identifiant cité dans un commentaire ne suffit pas.
+
+La proposition relie le même diagnostic au bus, au profil de vérification et à la source de preuve. Elle inclut sa régression. Cette préparation ne donne aucune autorisation de publication. Après les revues et tests requis, la vérification exige une mission terminée et son événement d’audit sur la révision déployée. Une erreur ultérieure demeure visible. Les exigences de recette matérielle et d’activation des modèles restent distinctes.
+
+La lecture des deux plans V7 expose uniquement des catégories de diagnostic pour une mission et des reçus concordants. La catégorie `REVIEW` indique que la structure permet une revue. La décision appartient toujours au validateur du moteur.

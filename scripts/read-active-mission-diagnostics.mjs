@@ -82,7 +82,7 @@ const checkpointColumns = Object.entries(planChecks).map(([key,predicate]) =>
   "CASE WHEN status='TEACHER_APPROVED' AND json_type(result_json,'$.work_dag')='object' THEN ("+predicate+") END AS check_"+key
 ).join(',\n ');
 
-// Read only a shape label from a completed bounded incident. The database
+// Read only a shape label from a completed incident or V7 proof plan. The database
 // never sends response bytes, field values, command ids or session ids.
 // This projection explains likely causes. Only the runtime validates plans.
 const shapes = new Set(['FORMAT','FIELDS','DECISION','PATH','BLANK','LENGTH','PLACEHOLDER','MULTILINE','TEMPLATE','MARKUP','REVIEW']);
@@ -91,8 +91,18 @@ const planShapeColumns = [0,1].map(i=>{
   const text="trim(json_extract(c.result_json,'$.outputs[0].text'),char(9,10,13,32))";
   const stripped="CASE WHEN lower(substr("+text+",1,7))=char(96,96,96)||'json' AND substr("+text+",-3)=char(96,96,96) THEN substr("+text+",8,length("+text+")-10) ELSE "+text+" END";
   return `CASE WHEN status='TEACHER_APPROVED' AND json_extract(result_json,'$.work_dag.status')='COMPLETED'
-    AND json_extract(result_json,'$.teacher_bridge.request.spec.local_incident_plan') IN ('implement-v1','bounded-text-v1')
-    AND json_extract(optional_context,'$.source')='error-ledger'
+    AND ((json_extract(result_json,'$.teacher_bridge.request.spec.local_incident_plan') IN ('implement-v1','bounded-text-v1')
+          AND json_extract(optional_context,'$.source')='error-ledger')
+      OR (requested_by='mel-autonomy'
+          AND json_extract(result_json,'$.teacher_bridge.request.spec.local_planning_prompt_version')=7
+          AND json_type(result_json,'$.teacher_bridge.request.spec.local_focus') IS NULL
+          AND json_type(result_json,'$.teacher_bridge.request.spec.local_incident_plan') IS NULL
+          AND json_extract(result_json,'$.teacher_bridge.request.spec.roadmap_id')=json_extract(optional_context,'$.roadmap_id')
+          AND json_type(optional_context,'$.proof_recipe_only')='true'
+          AND json_extract(optional_context,'$.work_mode')='IMPLEMENT'
+          AND json_extract(optional_context,'$.required_proof')='DIFF_TESTS_EXACT_SHA_CI'
+          AND json_extract(optional_context,'$.roadmap_id')='ROADMAP-PROOF-'||json_extract(optional_context,'$.verification_target_id')
+          AND json_extract(optional_context,'$.code_paths[0]')='src/capabilities/default-bus.js'))
     AND ${receipt('schema')}='mel.max2.local-receipt/v1' AND ${receipt('nodeId')}='max2-plan-${i+1}'
     THEN (SELECT CASE
       WHEN body IS NULL OR length(body)>4000 OR NOT json_valid(body) THEN 'FORMAT'
@@ -100,7 +110,10 @@ const planShapeColumns = [0,1].map(i=>{
         (SELECT count(DISTINCT key) FROM json_each(body) WHERE type='text' AND key IN
           ('DECISION','FICHIERS','CHANGEMENTS','REUTILISATION','TESTS','RISQUES','ROLLBACK','CRITERES_DE_FIN','LIVE_CHECKS'))!=9 THEN 'FIELDS'
       WHEN json_extract(body,'$.DECISION')!='IMPLEMENT' OR json_extract(body,'$.LIVE_CHECKS')!='' THEN 'DECISION'
-      WHEN json_extract(body,'$.FICHIERS') IS NOT json_extract(dev_jobs.result_json,'$.teacher_bridge.request.spec.local_focus.ranges[0].path') THEN 'PATH'
+      WHEN json_extract(body,'$.FICHIERS') IS NOT CASE
+        WHEN json_extract(dev_jobs.result_json,'$.teacher_bridge.request.spec.local_planning_prompt_version')=7
+          THEN json_extract(dev_jobs.optional_context,'$.code_paths[0]')
+        ELSE json_extract(dev_jobs.result_json,'$.teacher_bridge.request.spec.local_focus.ranges[0].path') END THEN 'PATH'
       WHEN EXISTS(SELECT 1 FROM json_each(body) WHERE key!='LIVE_CHECKS' AND trim(value)='') THEN 'BLANK'
       WHEN EXISTS(SELECT 1 FROM json_each(body) WHERE key!='FICHIERS' AND length(value)>48) THEN 'LENGTH'
       WHEN EXISTS(SELECT 1 FROM json_each(body) WHERE lower(trim(value)) IN
