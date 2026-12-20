@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-preuve-copiee-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Faire suivre par CORE les rejets du code de vérification V7.',
+    input: 'Après un plan recevable, le petit modèle local a rendu les trois champs du gabarit inchangés.',
+    before: 'Le refus de la recette ne créait aucune mission de correction. Des mots dans les commentaires pouvaient imiter du code.',
+    after: 'Reconnaître le gabarit, analyser la structure du code et du test, demander une inspection ciblée et dédupliquée.',
+    rationale: 'Une vérification syntaxique ne prouve ni le comportement, ni le déploiement, ni la réussite de la mission.',
+    tests: ['tests/max2-registered-proof.test.mjs','tests/error-ledger.test.mjs'],
+    tags: ['max2','core','local-only','regression'],
+    validated: true,
+    quality: 1,
+    created_at: 1797782190007
+  }),
+  Object.freeze({
     id: 'codex-max2-refus-plans-20261220',
     source: 'codex',
     domain: 'autonomy',

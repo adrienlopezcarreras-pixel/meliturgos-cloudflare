@@ -301,3 +301,50 @@ test('incident plan refusals guide CORE and use only the planner and its regress
   assert.deepEqual(tasks[0].inspectionPaths,['src/evolution/max2-local-plan-json.js','src/evolution/autonomy-implementation-planner.js','tests/autonomy-implementation-planner.test.mjs']);
  }
 });
+
+test('CORE routes a rejected proof to the recipe generator once and never resubmits the command',async t=>{
+ const {deriveDevelopmentJobId}=await import('../src/evolution/development-request-identity.js');
+ const {verifiedIncidentContract}=await import('../src/evolution/core-repair.js');
+ const {selectLocalCodeFocus}=await import('../src/evolution/max2-roadmap-focus.js');
+ const {recordAutonomyProgressWatchdog:observe}=await import('../src/evolution/autonomy-progress-watchdog.js');
+ const {max2Decision,expertQuestion,max2RepairDetail}=await import('../src/evolution/max2-coordination.js');
+ for(const code of ['MAX2_PROOF_TEMPLATE_COPIED','MAX2_PROOF_EDITS_INVALID','MAX2_PROOF_SCOPE_INVALID']){
+  const db=sqliteD1({maintenanceFence:true});
+  t.after(()=>db.close());
+  const tasks=[];
+  const enqueue=async options=>{tasks.push(options);return {job_id:await deriveDevelopmentJobId(options)};};
+  const tick={max2:{kind:'WAIT',code,message:'SECRET'},progress:{waiting_external:true,
+   work_remaining:true,block_reason:code,job_id:'proof',job_status:'TEACHER_APPROVED'}};
+  assert.ok(expertQuestion(code)&&max2RepairDetail(code));
+  assert.equal(max2Decision(code).replay,false);
+  await observe(db,tick,{maxAutonomy:false,now:T});
+  await observe(db,{...tick,max2:{code:'OTHER'}},{maxAutonomy:true,now:T+1});
+  await queueErrorRepairs(db,{enqueue,now:T+2,coreOnly:true});
+  assert.equal(tasks.length,0);
+  for(let i=0;i<36;i++){
+   const now=T+60000*(i+1);
+   const state=await observe(db,tick,{maxAutonomy:true,now});
+   assert.equal(state.coordination?.repair_recorded,true);
+   await queueErrorRepairs(db,{enqueue,now,coreOnly:true});
+  }
+  assert.equal(tasks.length,1);
+  assert.deepEqual(tasks[0].inspectionPaths,['src/learning/max2-proof-edits.js','src/learning/mentor-engine.js','tests/max2-registered-proof.test.mjs']);
+  assert.ok(tasks[0].goal.includes(code));
+  assert.doesNotMatch(JSON.stringify(tasks),/SECRET/);
+  const event=await db.prepare('SELECT code,count,status FROM mel_error_ledger').first();
+  assert.equal(event.code,code);
+  assert.equal(event.count,1);
+  const req=tasks[0],job={id:await deriveDevelopmentJobId(req),requested_by:req.requestedBy,goal:req.goal,
+   optional_context:{inspection_paths:req.inspectionPaths,roadmap_id:null,source:req.source,priority:req.priority,request_key:req.requestKey.replace(/[^a-zA-Z0-9._:-]+/g,'-'),
+    candidate_branch_only:true,zero_added_cost:true,rule:'AI_COUNCIL_BEFORE_CODE'}};
+  const contract=await verifiedIncidentContract(db,job,{requirePriority:true});
+  assert.deepEqual(contract?.test_paths,[req.inspectionPaths[2]]);
+  const files=await Promise.all(req.inspectionPaths.map(async path=>({path,content:await readFile(new URL('../'+path,import.meta.url),'utf8')})));
+  const focus=await selectLocalCodeFocus({job,candidateSha:'b'.repeat(40),files});
+  assert.deepEqual(focus?.ranges.map(r=>r.path),[req.inspectionPaths[0],req.inspectionPaths[2]]);
+  const changed=structuredClone(job);
+  changed.optional_context.inspection_paths[0]='src/other.js';
+  assert.equal(await verifiedIncidentContract(db,changed,{requirePriority:true}),null);
+
+ }
+});

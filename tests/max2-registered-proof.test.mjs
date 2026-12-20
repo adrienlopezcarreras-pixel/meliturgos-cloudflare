@@ -98,6 +98,26 @@ test('fixture',async()=>{
     fence(raw.replace('{','{"id":"other.verify",')), fence(raw).replace('json','js')]){
     await assert.rejects(() => validate(body), {code:'MAX2_PROOF_EDITS_INVALID'});
   }
+  const copy={id:'name.verify',handler:'async input=>{...}',test:'...'};
+  for(const sample of [copy,...Object.entries(copy).map(([k,v])=>({...JSON.parse(raw),[k]:v}))]){
+    for(const body of [JSON.stringify(sample),fence(JSON.stringify(sample))]){
+      await assert.rejects(()=>validate(body), {code:'MAX2_PROOF_TEMPLATE_COPIED'});
+    }
+  }
+  for(const body of [JSON.stringify(copy)+' trailing',JSON.stringify(copy).replace('{','{"test":"other",')]){
+    await assert.rejects(()=>validate(body),{code:'MAX2_PROOF_EDITS_INVALID'});
+  }
+  const fake=JSON.parse(raw);
+  for(const patch of [
+    {handler:'async input=>{/* if (!env.DB) throw */ return {ok:true}}'},
+    {handler:'async input=>{const unused=()=>{if(!env.DB)throw Error()};return {ok:true}}'},
+    {handler:'async input=>{if(true) return {ok:true};/* input */}'},
+    {handler:'async input=>{const data={env:1};if(data.env)return {ok:true}}'},
+    {test:fake.test.replace("assert.equal(typeof bus.execute,'function');","").replace("test('fixture',async()=>{","test('outer',()=>test('fixture',async()=>{").replace(/}\);$/,'}));')},
+    {test:"// ../src/capabilities/default-bus.js fixture.registered.verify test( assert.ok() assert.ok()"},
+    {test:fake.test.replace('assert.notEqual','//assert.notEqual')},
+    {test:fake.test.replace("assert.equal(typeof bus.execute,'function');","'assert.equal()';")},
+  ])await assert.rejects(()=>validate(JSON.stringify({...fake,...patch})),{code:'MAX2_PROOF_EDITS_INVALID'});
   const compact = prepare(widePlan(parent));
   const other = await validateMax2MentorResponse({raw,request:compact,pathExists:async path=>existsSync(new URL(path,root))});
   assert.deepEqual(other.changes, result.changes);
