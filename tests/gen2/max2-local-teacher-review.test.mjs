@@ -926,7 +926,7 @@ test('corrected V2 review keeps the same exhausted attempt cap',()=>fixture(asyn
  const saved=await f.canonical.get(j.id);assert.equal(saved.status,'WAITING_TEACHER');
  assert.deepEqual(saved.result_json.teacher_bridge_history,history);assert.equal(f.dispatches(),3);
  },{pinnedIncomplete:true}));
-async function rotatedApproval(f,{stop=false,mutate=null,rotate=true,sameWorker=false}={}){
+async function rotatedApproval(f,{stop=false,mutate=null,rotate=true,sameWorker=false,observers=1}={}){
  const review=await f.run();
  assert.equal(review.kind,'LOCAL_TEACHER_REVIEW_RECORDED',JSON.stringify(review));
  let job=await f.canonical.get(f.job.id);
@@ -941,8 +941,8 @@ async function rotatedApproval(f,{stop=false,mutate=null,rotate=true,sameWorker=
  }
  if(mutate){await mutate(f,job);job=await f.canonical.get(f.job.id);}
  const repository=rotate?f.canonical.scopeAutonomyRuntimeWrites({owner:f.lease,controlVersion:at}):f.repository;
- const out=await retireStaleMax2LocalTeacherApproval({env:f.env,job,repository,runtimeLeaseOwner:f.lease});
- return {out,old,job:await f.canonical.get(job.id),next};
+ const results=await Promise.all(Array.from({length:observers},()=>retireStaleMax2LocalTeacherApproval({env:f.env,job,repository,runtimeLeaseOwner:f.lease})));
+ return {out:results[0],results,old,job:await f.canonical.get(job.id),next};
 }
 test('rotated exact owner grant archives verified successful Teacher review without transferring its authority',()=>fixture(async f=>{
  const {out,old,job,next}=await rotatedApproval(f);
@@ -1786,6 +1786,8 @@ async function checkpointBeforeDispatch(f,j,variant){
  return work;
 }
 const proofSetup={runtimeGenerated:true,correctedPrompt:true,proofTask:true,planningVersion:7};
+import {registerUnsubmittedPlanTests} from '../helpers/max2-unsubmitted-plan.mjs';
+registerUnsubmittedPlanTests({fixture,proofSetup,rotatedApproval,checkpointBeforeDispatch});
 for(const variant of ['prepared','started'])test('rotate an obsolete V7 '+variant+' checkpoint before local submission, preserving Teacher and never replaying',()=>fixture(async f=>{
  let dag;
  const {out,job,old}=await rotatedApproval(f,{mutate:async(f,j)=>{dag=await checkpointBeforeDispatch(f,j,variant);}});

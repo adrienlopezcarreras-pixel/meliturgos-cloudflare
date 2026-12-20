@@ -1,3 +1,4 @@
+import {planCommandConflictSql} from '../evolution/max2-plan-command-history.js';
 import { isMax2ReceiptMission,verifyMax2BridgeAuthorization } from '../evolution/max2-owner-cutover.js';
 import {MAX_AUTONOMOUS_REPAIR_ATTEMPTS} from '../evolution/autonomy-repair-policy.js';
 import { MAX_ACTIVE_REVENUE_JOBS } from '../revenue/revenue-queue-policy.js';
@@ -666,7 +667,7 @@ export class D1DevJobRepository {
     return counts;
   }
 
-  async update(id, patch, { expected = null } = {}) {
+  async update(id, patch, { expected = null, unsubmittedPlan = null } = {}) {
     await this.init();
     // In-memory CAS must re-read and compare without an intervening await.
     // The fence compares the stored text itself: a re-serialized JSON differs
@@ -708,8 +709,27 @@ export class D1DevJobRepository {
       this.memory.set(id, n);
       return n;
     }
-    const write = await this.prepareRuntimeMutation('UPDATE dev_jobs SET goal=?,optional_context=?,updated_at=?,status=?,plan_json=?,files_json=?,patch_json=?,tests_json=?,result_json=?,candidate_branch=?,approval_status=?,error=? WHERE id=? AND (status IS NULL OR status<>\'CANCELLED\') AND updated_at=? AND status IS ? AND COALESCE(result_json,\'null\')=? AND COALESCE(plan_json,\'null\')=?')
-      .bind(n.goal, JSON.stringify(n.optional_context), n.updated_at, n.status, JSON.stringify(n.plan_json), JSON.stringify(n.files_json || []), JSON.stringify(n.patch_json), JSON.stringify(n.tests_json || []), JSON.stringify(n.result_json), n.candidate_branch, n.approval_status, n.error, id, raw.updated_at, raw.status, raw.result_json ?? 'null', raw.plan_json ?? 'null')
+    // The job CAS alone cannot observe writes to the remote receipt or
+    // device command tables. Retiring a never-submitted plan requires all
+    // three predicates to hold at the same instant, on the same connection.
+    const empty = unsubmittedPlan;
+    if (empty && (!this[runtimeWriteAuthority] || !expected || j.status !== 'TEACHER_APPROVED'
+        || j.requested_by !== 'mel-autonomy' || !['PLANNING','QUEUED'].includes(n.status)
+        || empty.device !== j.result_json?.work_dag?.nodes?.[0]?.payload?.deviceId
+        || empty.created !== j.result_json?.work_dag?.created_at)) throw conflict();
+    const noDispatch = empty ? ` AND id=(${SINGLE_FLIGHT_AUTONOMY_JOB_SQL})
+      AND ?>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)
+      AND EXISTS(SELECT 1 FROM mel_sovereignty_runtime_state
+        WHERE id='companion-ai-prevalidation:remote-receipt' AND state_json=?)
+      AND EXISTS(SELECT 1 FROM computer_commands WHERE id=? AND device_id=? AND session_id=?
+        AND status='SUCCEEDED' AND error_code IS NULL AND created_at=? AND finished_at=? AND plan_json=? AND result_json=?)
+      AND NOT EXISTS(${planCommandConflictSql})` : '';
+    const write = await this.prepareRuntimeMutation('UPDATE dev_jobs SET goal=?,optional_context=?,updated_at=?,status=?,plan_json=?,files_json=?,patch_json=?,tests_json=?,result_json=?,candidate_branch=?,approval_status=?,error=? WHERE id=? AND (status IS NULL OR status<>\'CANCELLED\') AND updated_at=? AND status IS ? AND COALESCE(result_json,\'null\')=? AND COALESCE(plan_json,\'null\')=?' + noDispatch)
+      .bind(n.goal, JSON.stringify(n.optional_context), n.updated_at, n.status, JSON.stringify(n.plan_json), JSON.stringify(n.files_json || []), JSON.stringify(n.patch_json), JSON.stringify(n.tests_json || []), JSON.stringify(n.result_json), n.candidate_branch, n.approval_status, n.error, id, raw.updated_at, raw.status, raw.result_json ?? 'null', raw.plan_json ?? 'null',
+        ...(empty ? [empty.expiresAt,empty.slotRaw,
+          empty.teacher.commandId,empty.device,empty.teacher.session_id,empty.teacher.created_at,empty.teacher.finished_at,
+          empty.teacher.plan_json,empty.teacher.result_json,
+          empty.device,empty.created,n.updated_at,empty.created,j.updated_at] : []))
       .run();
     if (write.meta?.changes === 0) throw conflict();
     const updated = await this.get(id);

@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-empty-plan-commit-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Sécuriser la réinspection d’un plan local sans commande après changement de version.',
+    input: 'Une commande ou une réservation tardive pouvait apparaître entre la dernière observation et l’archivage du plan.',
+    before: 'Le seul contrôle de concurrence sur la mission ne couvrait pas les écritures des autres tables.',
+    after: 'Vérifier ensemble le reçu Teacher, la réservation, les commandes, la mission et le mandat dans la mise à jour.',
+    rationale: 'La revue antérieure reste une preuve historique. Seule une nouvelle inspection peut produire un avis applicable à la version active.',
+    tests: ['tests/gen2/max2-local-teacher-review.test.mjs','tests/core-supervision.test.mjs'],
+    tags: ['max2','teacher','recovery','concurrency'],
+    validated: true,
+    quality: 1,
+    created_at: 1797792269939
+  }),
+  Object.freeze({
     id: 'codex-max2-second-planner-terminal-20261220',
     source: 'codex',
     domain: 'autonomy',
