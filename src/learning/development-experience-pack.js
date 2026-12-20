@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-teacher-repos-cpu-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Reprendre une revue Teacher interrompue par la protection CPU du PC.',
+    input: 'La commande avait été prise en charge puis interrompue avec SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED.',
+    before: 'La limite de tentatives masquait la cause et une mesure antérieure à la coupure suffisait pour relancer Teacher.',
+    after: 'Compter chaque commande prise en charge, attendre une mesure après le repos et conserver la marge du profil léger. Après épuisement, libérer la file. Vérifier les trois reçus, la nouvelle version, le mandat et le bail avant de planifier une seule inspection plus courte.',
+    rationale: 'Un refus avant exécution et une coupure pendant le calcul appellent des reprises différentes. La mise au repos et la remise en file ne prouvent aucun progrès sur le code.',
+    tests: ['tests/gen2/max2-local-teacher-review.test.mjs','tests/gen2/max2-activity.test.mjs','tests/max2-cutover-readonly-evidence.test.mjs'],
+    tags: ['max2','teacher','cpu','retry','reinspection'],
+    validated: true,
+    quality: 1,
+    created_at: 1797770846860
+  }),
+  Object.freeze({
     id: 'codex-max2-ordre-evenements-code-20261220',
     source: 'codex',
     domain: 'autonomy',

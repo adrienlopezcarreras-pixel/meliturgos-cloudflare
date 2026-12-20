@@ -2,7 +2,7 @@
 // Reuses the existing MEL green PC marker and canonical Companion consent.
 import { readMax2OneClickPolicy } from './max2-one-click-policy.js';
 import { localPcModelReady } from '../models/local-pc-model.js';
-import { getOwnerCompanionComputeReadiness,supportsMax2ObservedCpuGuard } from '../devices/companion-compute-admission.js';
+import { COMPANION_COMPUTE_PROFILES,getOwnerCompanionComputeReadiness,supportsMax2ObservedCpuGuard } from '../devices/companion-compute-admission.js';
 
 // The same 20-second observation horizon as the Companion owner status.
 const receiptVetoStates=new Set(['receipt_pending','execution_intent_pending','local_slot_quarantined',
@@ -48,7 +48,7 @@ export function isMax2LocalMission(env, job) {
     (journal != null && (!Array.isArray(journal) || journal.length > 0));
 }
 
-export async function readMax2LocalReadiness(env, { requirePinnedModel = false } = {}) {
+export async function readMax2LocalReadiness(env, { requirePinnedModel = false, cpuRecoveryAfter = null } = {}) {
   const wait = (code, detail) => ({ ok: false, code, ...(detail ? { detail } : {}) });
   if (!env?.DB?.prepare) return wait('MAX2_LOCAL_CANONICAL_DB_REQUIRED');
   try {
@@ -86,6 +86,17 @@ export async function readMax2LocalReadiness(env, { requirePinnedModel = false }
       return lightWait('CPU_AT_OR_ABOVE_TARGET');
     if (metadata.local_compute_telemetry.active_jobs !== 0)
       return lightWait('IDLE_SLOT_NOT_CONFIRMED');
+    // After an actual CPU abort require a new observation beyond the
+    // cooldown and leave room for the full light profile below the PC limit.
+    // This can only restrict admission. The native guard still runs.
+    if (cpuRecoveryAfter !== null) {
+      const t = metadata.local_compute_telemetry;
+      if (!Number.isSafeInteger(cpuRecoveryAfter) || cpuRecoveryAfter <= 0 ||
+          !Number.isSafeInteger(t.observed_at) || t.observed_at < cpuRecoveryAfter ||
+          t.observed_at > Date.now() ||
+          t.cpu_percent + COMPANION_COMPUTE_PROFILES.light.cpu_percent >= 70)
+        return wait('MAX2_LOCAL_TEACHER_CPU_COOLDOWN');
+    }
     return { ok: true, device_id: ready.device_id, profile: decision.effective_profile,
       gpu_consent: decision.gpu_consent, execution_policy: 'LOCAL_ONLY' };
   } catch {

@@ -1149,7 +1149,7 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
     const resumed=await resumeParkedTeacher({env,runtimeLeaseOwner,signal:runtimeSignal,fetchImpl,
       epochMs:activityEpoch,eligible:row=>supervisor.canReinspectTeacher(row,stateBefore)});
     if(resumed){
-      const code='MAX2_PARKED_TEACHER_REINSPECTION_QUEUED';
+      const code=resumed.cpuRecovery?'MAX2_TEACHER_CPU_REINSPECTION_QUEUED':'MAX2_PARKED_TEACHER_REINSPECTION_QUEUED';
       return {ok:true,status:code,advanced:false,job:resumed,
         progress:{advanced:false,events:[],work_remaining:true,waiting_external:true,
           block_reason:code,job_id:resumed.id,job_status:resumed.status},

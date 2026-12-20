@@ -121,7 +121,14 @@ async function matchesExpiredHistoricalPending({row,record,identity,requestDiges
 
 // A failed V1 generation is eligible for retirement only with exact terminal
 // command evidence. Never reclassify it as an unclaimed attempt or approval.
-export async function matchesPinnedIncomplete({db,record,identity,requestDigest,proof,now,evidence}){
+const cpuGuard='SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED';
+export function matchesPinnedIncomplete(options){
+ return matchesClaimedFailure(options,'SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE');
+}
+export function matchesTeacherCpuAbort(options){
+ return matchesClaimedFailure(options,cpuGuard);
+}
+async function matchesClaimedFailure({db,record,identity,requestDigest,proof,now,evidence},expected){
  try{
   const old=record?.identity;
   if(record?.schema!=='mel.max2.local-teacher-receipt/v1'||record.requestId!==identity.requestId||
@@ -130,7 +137,8 @@ export async function matchesPinnedIncomplete({db,record,identity,requestDigest,
      !['jobId','requestId','candidateSha','model','modelDigest','deviceId','inputDigest'].every(k=>old[k]===identity[k]))return false;
   const row=await db.prepare('SELECT status,session_id,plan_json,result_json,created_at,claimed_at,finished_at,error_code FROM computer_commands WHERE id=? AND device_id=? LIMIT 1')
    .bind(record.commandId,identity.deviceId).first();
-  if(row?.status!=='FAILED'||row.error_code!=='SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE'||
+  if(row?.status!=='FAILED'||row.error_code!==expected||
+     (expected===cpuGuard&&(row.result_json!==null&&row.result_json!=='null'||proof&&proof.errorCode!==cpuGuard))||
      row.session_id!==record.sessionId||!Number.isSafeInteger(row.created_at)||row.created_at<=0||
      !Number.isSafeInteger(row.claimed_at)||row.claimed_at<row.created_at||
      !Number.isSafeInteger(row.finished_at)||row.finished_at<row.claimed_at||row.finished_at>now||
@@ -604,6 +612,7 @@ async function requeueInvalidInspection({env,job,repository,runtimeLeaseOwner,si
 // Keep owner-fence failures distinct from device/model/CPU readiness failures.
 // Only bounded diagnostic codes are exposed; no device metadata or model payload.
 const max2LocalTeacherReadinessCodes=new Set([
+ 'MAX2_LOCAL_TEACHER_CPU_COOLDOWN',
  'MAX2_LOCAL_CANONICAL_DB_REQUIRED','MAX2_LOCAL_PC_NOT_READY','MAX2_LOCAL_DEVICE_UNVERIFIED',
  'COMPANION_REMOTE_ACCESS_DISABLED','MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED',
  'LOCAL_AI_STRICT_ENGINE_REQUIRED','LOCAL_AI_MODEL_DIGEST_ENGINE_REQUIRED',
@@ -692,10 +701,18 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
    if(saved?.status!==reinspectionStatus(j)||saved.result_json?.teacher_bridge!==null)return wait('MAX2_LOCAL_TEACHER_STALE_WRITE_UNVERIFIED');
    return {...wait('MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED'),kind:'LOCAL_TEACHER_STALE_ARCHIVED',advanced:true};
   }
+  const pressureRecovery=env.MEL_MAX2_TEACHER_CPU_RECOVERY==='COOLDOWN_AND_ROTATE';
+  function recoveryAfter(j){
+   if(!pressureRecovery)return null;
+   const failures=(j.result_json[archiveField]??[]).filter(a=>a?.receipt?.requestId===identity.requestId&&
+     a.reason==='TERMINAL_FAILURE'&&a.proof?.errorCode===cpuGuard);
+   const last=failures.at(-1)?.proof.finishedAt;
+   return failures.length?last+(failures.length===1?60000:120000):null;
+  }
   async function readyState(j){
    if(signal?.aborted)return {ok:false,code:'MAX2_LOCAL_TEACHER_ABORTED'};
    if(!await authorized(j))return {ok:false,code:'MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED'};
-   const local=await readMax2LocalReadiness(env,{requirePinnedModel:true});
+   const local=await readMax2LocalReadiness(env,{requirePinnedModel:true,cpuRecoveryAfter:recoveryAfter(j)});
    const code=max2LocalTeacherReadinessBlock({authorized:true,readiness:local,expectedDeviceId:spec.deviceId});
    return {ok:code===null,code};
   }
@@ -740,21 +757,26 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
    const absent=await preDispatchProofs(accountingArchive);
    if(rawSlot!==null)absent.add(proof);
    const budget=max2TeacherRetryBudget(accountingArchive,identity.requestId,reason,proof,absent);
+   const pressure=pressureRecovery&&reason==='TERMINAL_FAILURE'&&proof?.errorCode===cpuGuard;
+   if(pressure&&!await matchesTeacherCpuAbort({db,record,identity,requestDigest,proof,now:Date.now()}))
+    return wait('MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN');
    if(!budget.allowed){
-    // Production parks only a proven incomplete local response. Never
+    // CPU cancellation consumed a real attempt. An exhausted roadmap review
+    // may yield the queue, but cannot resubmit or gain another attempt. Never
     // release a pending, unknown or ambiguous command as a failed review.
     const mode=env.MEL_MAX2_TEACHER_PARK_EXHAUSTED;
     const mayPark=mode==='true'||(mode==='PINNED_INCOMPLETE'&&reason==='TERMINAL_FAILURE'&&
-      await matchesPinnedIncomplete({db,record,identity,requestDigest,proof,now:Date.now()}));
+      (pressure||await matchesPinnedIncomplete({db,record,identity,requestDigest,proof,now:Date.now()})));
     if(!mayPark||reason!=='TERMINAL_FAILURE'||
        !Number.isSafeInteger(proof?.finishedAt)||j.requested_by!=='mel-autonomy'||
        !j.optional_context?.roadmap_id)return wait('MAX2_LOCAL_TEACHER_RETRY_LIMIT');
     const parked={...j.result_json,dependency_wait:{previous_status:'WAITING_TEACHER',
       reason:'MAX2_LOCAL_TEACHER_RETRY_LIMIT',prerequisites:[],observed_at:new Date().toISOString(),
-      teacher_command_id:record.commandId,teacher_request_id:identity.requestId}};
+      ...(pressure?{cpu_guard:true}:{}),teacher_command_id:record.commandId,teacher_request_id:identity.requestId}};
     const saved=await repository.update(j.id,{status:'WAITING_DEPENDENCY',result_json:parked},{expected:j});
     if(saved?.status!=='WAITING_DEPENDENCY'||!same(saved.result_json?.dependency_wait,parked.dependency_wait)||
        !same(saved.result_json?.[field],fresh.records))return wait('MAX2_LOCAL_TEACHER_PARK_UNVERIFIED');
+    if(pressure)return {...wait('MAX2_LOCAL_TEACHER_CPU_PARKED'),kind:'LOCAL_TEACHER_PARKED'};
     return {...wait('MAX2_LOCAL_TEACHER_RETRY_LIMIT'),kind:'LOCAL_TEACHER_PARKED',advanced:true};
    }
    const archived={schema:'mel.max2.local-teacher-retry/v1',receipt:record,reason,proof,archivedAt:Date.now()};
@@ -787,6 +809,7 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
    if(saved?.status!=='WAITING_TEACHER'||!same(saved.result_json?.[archiveField]?.at(-1),archived)||
       saved.result_json?.[field]?.some(r=>r.commandId===record.commandId))
      return wait('MAX2_LOCAL_TEACHER_ARCHIVE_UNVERIFIED');
+   if(pressure)return {...wait('MAX2_LOCAL_TEACHER_CPU_COOLDOWN'),kind:'LOCAL_TEACHER_RETRY_ARCHIVED'};
    return {...wait('MAX2_LOCAL_TEACHER_RETRY_READY'),kind:'LOCAL_TEACHER_RETRY_ARCHIVED',advanced:true};
   }
   // A corrected prompt is a new canonical inspection, not another attempt
@@ -903,7 +926,8 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
        (!Number.isSafeInteger(row.claimed_at)||row.claimed_at<row.created_at||row.claimed_at>row.finished_at)))
       return wait('MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN');
     return archiveRetry(j,record,'TERMINAL_FAILURE',{createdAt:row.created_at,claimedAt:row.claimed_at,finishedAt:row.finished_at,
-     ...(row.claimed_at===null&&preExecutionCodes.has(row.error_code)?{errorCode:row.error_code}:{})});
+     ...((row.claimed_at===null&&preExecutionCodes.has(row.error_code))||
+         (pressureRecovery&&row.claimed_at!==null&&row.error_code===cpuGuard)?{errorCode:row.error_code}:{})});
    }
    if(row.finished_at>=record.deadlineAt)return wait('MAX2_LOCAL_TEACHER_RESULT_UNVERIFIED');
    let result;try{result=JSON.parse(row.result_json);}catch{return wait('MAX2_LOCAL_TEACHER_RESULT_UNVERIFIED');}

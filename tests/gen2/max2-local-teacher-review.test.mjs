@@ -145,7 +145,7 @@ test('existing in-budget Teacher inputs stay identical and oversized mandatory e
  r.objective='"'.repeat(1500);
  assert.equal(buildLocalTeacherMessages(j),null);
 });
-async function fixture(fn,{throughCode=false,badPlan=null,planningFixture=false,stop=false,head=candidate,withIntent=true,response=answer,outputFields={},terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null,receiptSlotBusy=false,missingLaunchSha=false,pinnedIncomplete=false,correctedPrompt=false,runtimeGenerated=false,paired=false,pairedId='MEL-LIFE-01',proofTask=false,planningVersion=undefined,repairRequired=false}={}){
+async function fixture(fn,{cpuFailureAt=0,throughCode=false,badPlan=null,planningFixture=false,stop=false,head=candidate,withIntent=true,response=answer,outputFields={},terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null,receiptSlotBusy=false,missingLaunchSha=false,pinnedIncomplete=false,correctedPrompt=false,runtimeGenerated=false,paired=false,pairedId='MEL-LIFE-01',proofTask=false,planningVersion=undefined,repairRequired=false}={}){
  const db=sqliteD1();
  try{
   const at=Date.now(),canonical=new D1DevJobRepository(db),j=waiting();
@@ -326,6 +326,8 @@ async function fixture(fn,{throughCode=false,badPlan=null,planningFixture=false,
       .bind(firstFailure&&dispatches===1?'FAILED':terminalStatus,JSON.stringify(output),Date.now(),row.id).run();
     if(pinnedIncomplete||(badPlan?.startsWith('EXHAUST')&&(dispatches<=3||badPlan==='EXHAUST_AGAIN')))await db.prepare("UPDATE computer_commands SET status='FAILED',claimed_at=created_at,result_json='null',error_code=? WHERE id=?")
       .bind('SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE',row.id).run();
+    if(cpuFailureAt===dispatches)await db.prepare("UPDATE computer_commands SET status='FAILED',claimed_at=created_at,result_json='null',error_code='SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED' WHERE id=?")
+      .bind(row.id).run();
     if(driftAfterDispatch)head='f'.repeat(40);
    }
    return result;
@@ -2405,3 +2407,108 @@ test('Teacher reservation archive cannot replenish attempts with a stale or alte
  assert.equal((await f.run()).code,'MAX2_LOCAL_TEACHER_RETRY_LIMIT');
  assert.equal(f.dispatches(),1);
 },{terminalStatus:'FAILED'}));
+
+import {max2TeacherRetryBudget} from '../../src/evolution/max2-local-teacher-review.js';
+const cpuGuard='SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED';
+const pressureMode={MEL_MAX2_TEACHER_CPU_RECOVERY:'COOLDOWN_AND_ROTATE',MEL_MAX2_TEACHER_PARK_EXHAUSTED:'PINNED_INCOMPLETE'};
+async function sampleCpu(f,observedAt,cpu){
+ await f.db.prepare("UPDATE computer_devices SET last_seen_at=?,metadata=json_set(metadata,'$.engine_heartbeat_at',?,'$.local_compute_telemetry.observed_at',?,'$.local_compute_telemetry.cpu_percent',?) WHERE id='pc-1'")
+  .bind(observedAt,observedAt,observedAt,cpu).run();
+}
+test('Teacher CPU overload is charged once, backs off and waits for a new idle observation before another command',()=>fixture(async f=>{
+ Object.assign(f.env,pressureMode);
+ const first=await f.run();
+ assert.equal(first.code,'MAX2_LOCAL_TEACHER_CPU_COOLDOWN');
+ assert.equal(first.advanced,false);
+ const archive=(await f.canonical.get(f.job.id)).result_json.max2_local_teacher_retry_archive;
+ assert.equal(archive[0].proof.errorCode,cpuGuard);
+ assert.ok(archive[0].proof.claimedAt);
+ assert.equal(max2TeacherRetryBudget(archive,archive[0].receipt.requestId,'TERMINAL_FAILURE',{}).executionRetries,1);
+ for(let i=0;i<5;i++)assert.equal((await f.run()).code,'MAX2_LOCAL_TEACHER_CPU_COOLDOWN');
+ assert.equal(f.dispatches(),1);
+ const clock=Date.now,after=archive[0].proof.finishedAt+61000;
+ try{
+  Date.now=()=>after;
+  for(const [sample,value] of [[after-2000,11],[after,55],[after,69]]){
+   await sampleCpu(f,sample,value);
+   assert.equal((await f.run()).code,'MAX2_LOCAL_TEACHER_CPU_COOLDOWN');
+   assert.equal(f.dispatches(),1);
+  }
+  await sampleCpu(f,after,31);
+  const next=await f.run();
+  assert.equal(next.kind,'LOCAL_TEACHER_REVIEW_RECORDED',JSON.stringify(next));
+  assert.equal(f.dispatches(),2);
+  const refreshed=await f.canonical.get(f.job.id);
+  assert.notEqual(refreshed.result_json.max2_local_teacher_receipts[0].commandId,archive[0].receipt.commandId);
+  assert.deepEqual(refreshed.result_json.max2_local_teacher_retry_archive,archive);
+ }finally{Date.now=clock;}
+},{cpuFailureAt:1,correctedPrompt:true,runtimeGenerated:true}));
+
+test('Teacher CPU exhaustion can rotate after a verified abort, never on a mutated receipt or a lost mandate',async()=>{
+ for(const mode of ['changed','stop','off','new']){
+  await fixture(async f=>{
+   Object.assign(f.env,pressureMode);
+   if(mode==='off')delete f.env.MEL_MAX2_TEACHER_CPU_RECOVERY;
+   for(let i=0;i<2;i++)assert.equal((await f.run()).kind,'LOCAL_TEACHER_RETRY_ARCHIVED');
+   const last=await f.run();
+   if(mode==='off'){
+    assert.equal(last.code,'MAX2_LOCAL_TEACHER_RETRY_LIMIT');return;
+   }
+   assert.equal(last.kind,'LOCAL_TEACHER_PARKED',JSON.stringify(last));
+   assert.equal(last.code,'MAX2_LOCAL_TEACHER_CPU_PARKED');
+   assert.equal(last.advanced,false);
+   const parked=await f.canonical.get(f.job.id),j=parked.result_json;
+   assert.equal(parked.status,'WAITING_DEPENDENCY');
+   assert.equal(j.dependency_wait.cpu_guard,true);
+   assert.equal(j.max2_local_teacher_retry_archive.length,2);
+   assert.equal(await resume(f),null);
+   const clock=Date.now,time=clock()+121000;
+   try{
+    Date.now=()=>time;
+    await sampleCpu(f,time,12);
+    assert.equal(await resume(f),null,'prior runtime lease is expired');
+    f.lease='next-cpu-recovery-tick';
+    assert.equal((await tryAcquireAutonomyRuntimeLease({db:f.db,owner:f.lease,now:time})).acquired,true);
+    const out=await resume(f,async()=>{
+     if(mode==='changed')await f.db.prepare("UPDATE computer_commands SET error_code='UNKNOWN' WHERE id=?")
+      .bind(j.dependency_wait.teacher_command_id).run();
+     if(mode==='stop')await f.db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.paused',json('true')) WHERE bridge_id='mel-autonomy-control'").run();
+     return freshCandidate();
+    });
+    const after=await f.canonical.get(f.job.id);
+    assert.deepEqual(after.result_json.max2_local_teacher_receipts,j.max2_local_teacher_receipts);
+    assert.deepEqual(after.result_json.max2_local_teacher_retry_archive,j.max2_local_teacher_retry_archive);
+    if(mode==='new'){
+     assert.equal(out?.status,'QUEUED');
+     assert.equal(out?.cpuRecovery,true);
+     assert.equal(after.result_json.teacher_reinspection.reason,'CPU_GUARD');
+     assert.equal(after.result_json.teacher_reinspection.strategy,'compact-feedback-v1');
+     assert.equal(await resume(f),null);
+    }else{
+     assert.equal(out,null);
+     assert.equal(after.status,'WAITING_DEPENDENCY');
+    }
+    assert.equal(f.dispatches(),3);
+   }finally{Date.now=clock;}
+  },{cpuFailureAt:3,pinnedIncomplete:true,correctedPrompt:true});
+ }
+});
+
+test('Teacher CPU event before the last incomplete response stays attributable on rotation',()=>fixture(async f=>{
+ Object.assign(f.env,pressureMode);
+ assert.equal((await f.run()).code,'MAX2_LOCAL_TEACHER_CPU_COOLDOWN');
+ const clock=Date.now,t=clock()+61000;
+ try{
+  Date.now=()=>t;await sampleCpu(f,t,14);
+  assert.equal((await f.run()).kind,'LOCAL_TEACHER_RETRY_ARCHIVED');
+  assert.equal((await f.run()).kind,'LOCAL_TEACHER_PARKED');
+  assert.equal(await resume(f),null);
+  Date.now=()=>t+121000;await sampleCpu(f,t+121000,14);
+  f.lease='next-recovery';
+  assert.equal((await tryAcquireAutonomyRuntimeLease({db:f.db,owner:f.lease})).acquired,true);
+  const resumed=await resume(f);
+  assert.equal(resumed?.cpuRecovery,true);
+  assert.equal(resumed.status,'QUEUED');
+  assert.equal(f.dispatches(),3);
+ }finally{Date.now=clock;}
+},{cpuFailureAt:1,pinnedIncomplete:true,correctedPrompt:true}));

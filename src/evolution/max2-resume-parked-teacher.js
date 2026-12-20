@@ -6,7 +6,7 @@ import {readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click
 import {inspectMax2PreTeacherAdmission,isDeferredCoreTeacher} from './max2-preteacher-admission.js';
 import {readMax2LocalReadiness} from './max2-local-only-policy.js';
 import {SINGLE_FLIGHT_AUTONOMY_JOB_SQL} from './provider-exhaustion-rotation.js';
-import {buildLocalTeacherMessages,localTeacherEnabled,matchesPinnedIncomplete,max2LocalTeacherReadinessBlock} from './max2-local-teacher-review.js';
+import {buildLocalTeacherMessages,localTeacherEnabled,matchesPinnedIncomplete,matchesTeacherCpuAbort,max2LocalTeacherReadinessBlock} from './max2-local-teacher-review.js';
 import {proposeParkedTeacherReinspection} from './max2-parked-teacher-reinspection-plan.js';
 
 const strategy='compact-feedback-v1';
@@ -15,7 +15,7 @@ const clock="(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%
 
 // A newer SHA alone is never a strategy. Only use the shorter format once,
 // after checking the exact three failed model responses against their inputs.
-async function shorterReview(db,job,spec,now){
+async function shorterReview(db,job,spec,now,cpuRecovery=false){
  const j=job.result_json,b=j.teacher_bridge,r=b.request;
  if(r.version!==2||r.provenance.source!=='MEL_RUNTIME_CRON'||b.evidence.runtime_generated!==true||
     r.spec.local_teacher_prompt_version!==2||r.spec.local_teacher_reinspection!==undefined||
@@ -36,13 +36,17 @@ async function shorterReview(db,job,spec,now){
   model:spec.model,modelDigest:spec.modelDigest,deviceId:spec.deviceId,inputDigest};
  const requestDigest=await planSha256(JSON.stringify(r)),evidence=[];
  for(const a of [...prior,{receipt:matches[0]}]){
-  if(!await matchesPinnedIncomplete({db,record:a.receipt,identity,requestDigest,now,proof:a.proof,evidence}))return null;
+  const cpu=cpuRecovery&&(!a.proof?j.dependency_wait.cpu_guard===true:a.proof.errorCode==='SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED');
+  const verify=cpu?matchesTeacherCpuAbort:matchesPinnedIncomplete;
+  if(!await verify({db,record:a.receipt,identity,requestDigest,now,proof:a.proof,evidence}))return null;
  }
+ if(cpuRecovery&&(!prior.every(a=>same(a.receipt.identity,matches[0].identity))||
+   evidence.some(({row},i,all)=>i>0&&row.created_at<all[i-1].row.finished_at)))return null;
  return {inputDigest,evidence};
 }
 
 const terminal=`EXISTS (SELECT 1 FROM computer_commands c WHERE c.id=? AND c.device_id=? AND c.session_id=?
- AND c.status='FAILED' AND c.error_code='SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE'
+ AND c.status='FAILED' AND c.error_code=?
  AND c.plan_json=? AND c.result_json IS ? AND c.created_at=? AND c.claimed_at=? AND c.finished_at=?)`;
 
 // Called only when ordinary selection yielded no job. Rotation never creates
@@ -72,7 +76,10 @@ export async function resumeParkedTeacher({env,runtimeLeaseOwner,signal,fetchImp
   const repo=String(env.MEL_GITHUB_REPOSITORY||'adrienlopezcarreras-pixel/meliturgos-cloudflare');
   if(!job.optional_context?.roadmap_id||r.candidate.repository!==repo||r.candidate.branch!=='candidate/mel-clean-autonomy'||
      r.target_sha===intent.workerSha||(j.autonomy_queue_pass!=null&&j.autonomy_queue_pass.round!==1)||j.dependency_wait.prerequisites?.length!==0)return null;
-  const change=await shorterReview(db,job,spec,now);
+  const cpuRecovery=j.dependency_wait.cpu_guard===true||j.max2_local_teacher_retry_archive?.some(a=>
+    a?.receipt?.requestId===r.request_id&&a?.proof?.errorCode==='SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED')===true;
+  if(cpuRecovery&&env.MEL_MAX2_TEACHER_CPU_RECOVERY!=='COOLDOWN_AND_ROTATE')return null;
+  const change=await shorterReview(db,job,spec,now,cpuRecovery);
   if(change?.evidence.length!==3)return null;
   const head=await createGitHubCodeReader({repository:repo,branch:r.candidate.branch,token:String(env.MEL_GITHUB_TOKEN||''),fetchImpl}).head();
   if(head.remote_verified!==true||head.sha!==intent.workerSha)return null;
@@ -81,13 +88,14 @@ export async function resumeParkedTeacher({env,runtimeLeaseOwner,signal,fetchImp
   const raw=await db.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first();
   const c=JSON.parse(raw.metadata_json);
   if(!same(c.max2_one_click_intent,intent)||!max2OneClickIntentMatches(intent,c,policy))return null;
-  const readiness=await readMax2LocalReadiness(env,{requirePinnedModel:true});
+  const cpuRecoveryAfter=cpuRecovery?change.evidence.at(-1).row.finished_at+120000:null;
+  const readiness=await readMax2LocalReadiness(env,{requirePinnedModel:true,cpuRecoveryAfter});
   if(max2LocalTeacherReadinessBlock({authorized:true,readiness,expectedDeviceId:spec.deviceId})||signal?.aborted)return null;
   const next={...j,teacher_bridge:null,
    autonomy_queue_pass:{passive:true,round:2,previous_status:'WAITING_DEPENDENCY',deferred_at:now},
    teacher_bridge_history:[...(j.teacher_bridge_history||[]),plan.archivedBridge],
    teacher_reinspection:{schema:'mel.max2.teacher-reinspection/v1',strategy,previous_input:change.inputDigest,
-    reason:'PINNED_INCOMPLETE',prior_wait:j.dependency_wait,at:now}};
+    reason:cpuRecovery?'CPU_GUARD':'PINNED_INCOMPLETE',prior_wait:j.dependency_wait,at:now}};
   delete next.dependency_wait;
   const updated=Math.max(job.updated_at+1,Date.now());
   const scoped=repository.scopeAutonomyRuntimeWrites({owner:runtimeLeaseOwner,controlVersion:intent.ownerControlVersion,signal});
@@ -105,11 +113,11 @@ export async function resumeParkedTeacher({env,runtimeLeaseOwner,signal,fetchImp
     job.id,job.updated_at,JSON.stringify(j),JSON.stringify(job.plan_json),JSON.stringify(job.optional_context),job.goal,
     JSON.stringify(job.files_json||[]),JSON.stringify(job.tests_json||[]),JSON.stringify(job.patch_json??null),
     raw.metadata_json,intent.expiresAt,spec.deviceId,
-    ...change.evidence.flatMap(({commandId,row})=>[commandId,spec.deviceId,row.session_id,row.plan_json,row.result_json,row.created_at,row.claimed_at,row.finished_at])).run();
+    ...change.evidence.flatMap(({commandId,row})=>[commandId,spec.deviceId,row.session_id,row.error_code,row.plan_json,row.result_json,row.created_at,row.claimed_at,row.finished_at])).run();
   if(result?.meta?.changes!==1||result.success===false)return null;
   const saved=await repository.get(job.id);
   if(saved?.status!=='QUEUED'||saved.updated_at!==updated||!same(saved.result_json,next))return null;
-  return {id:job.id,status:'QUEUED',strategy,releaseAuthorized:false,requiresFreshInspection:true};
+  return {id:job.id,status:'QUEUED',strategy,...(cpuRecovery?{cpuRecovery:true}:{}),releaseAuthorized:false,requiresFreshInspection:true};
  }catch{return null;}
 }
 
@@ -199,7 +207,7 @@ export async function reinspectExhaustedCoreTeacher({env,job,runtimeLeaseOwner,s
     JSON.stringify(job.plan_json),JSON.stringify(job.optional_context),job.goal,
     JSON.stringify(job.files_json||[]),JSON.stringify(job.tests_json||[]),JSON.stringify(job.patch_json??null),
     raw.metadata_json,intent.expiresAt,spec.deviceId,ledger.fingerprint,ledger.repairs,ledger.request_json,
-    ...change.evidence.flatMap(({commandId,row})=>[commandId,spec.deviceId,row.session_id,row.plan_json,row.result_json,row.created_at,row.claimed_at,row.finished_at])).run();
+    ...change.evidence.flatMap(({commandId,row})=>[commandId,spec.deviceId,row.session_id,row.error_code,row.plan_json,row.result_json,row.created_at,row.claimed_at,row.finished_at])).run();
   if(result?.meta?.changes!==1||result.success===false)return null;
   const saved=await repository.get(job.id);
   if(saved?.status!=='PLANNING'||saved.updated_at!==updated||!same(saved.result_json,next)||!same(saved.plan_json,plan))return null;
