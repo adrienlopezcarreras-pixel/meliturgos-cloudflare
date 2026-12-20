@@ -1767,6 +1767,13 @@ test('heartbeat admits a single verified CORE incident '+(badPlan==='REJECT'?'an
  response:badPlan==='REJECT'?{verdict:'REJECT',feedback:'The plan needs an isolated negative regression test.'}:answer}));
 
 async function checkpointBeforeDispatch(f,j,variant){
+ // D1 uses max(wall time, previous revision + 1). The fixture creates
+ // two separate heartbeats back to back. Start the new one strictly after
+ // the approved job revision so the clock fence can reach the write race.
+ const limit=performance.now()+1000;
+ while(Date.now()<=j.updated_at&&performance.now()<limit)
+  await new Promise(resolve=>setTimeout(resolve,1));
+ assert.ok(Date.now()>j.updated_at,'fixture must start after the previous revision');
  const {dag}=await planInputs(f,j);
  if(variant!=='prepared'){
   dag.nodes[0].attempts=1;dag.nodes[0].status='RUNNING';
