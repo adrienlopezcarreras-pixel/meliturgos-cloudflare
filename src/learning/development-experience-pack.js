@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-second-planner-terminal-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Reprendre un plan local interrompu après le premier résultat.',
+    input: 'La première réponse a été vérifiée. Le second calcul a été pris en charge puis arrêté et le plan reste en cours.',
+    before: 'La reprise reconnaissait un premier échec ou deux réponses complètes.',
+    after: 'Vérifier séparément les deux reçus, archiver le premier résultat et le second échec, puis faire réinspecter la mission après un changement de version et de mandat.',
+    rationale: 'Une révocation clôt la commande concernée. Elle ne permet jamais sa répétition ni la publication du travail.',
+    tests: ['tests/gen2/max2-local-teacher-review.test.mjs'],
+    tags: ['max2','teacher','local','recovery'],
+    validated: true,
+    quality: 1,
+    created_at: 1797790614905
+  }),
+  Object.freeze({
     id: 'codex-max2-chat-parcours-20261220',
     source: 'codex',
     domain: 'autonomy',

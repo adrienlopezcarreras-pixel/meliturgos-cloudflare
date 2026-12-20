@@ -136,24 +136,42 @@ function retirablePlanShape(job,completed,unsubmitted=false){
   if(version===7&&(paired||!isMax2ProofPlan(job)||spec.roadmap_id!==job.optional_context.roadmap_id))return false;
   if(version===6&&(!paired||j.verify_existing_rejection?.repair_required))return false;
  }
+ // A locally claimed second planner can terminate before its RUNNING
+ // checkpoint is reconciled. The first receipt must remain fully proven.
+ // This shape only admits a read. Both commands are reverified separately.
+ const interrupted=!completed&&!unsubmitted&&version!==undefined&&Array.isArray(r)&&r.length===2;
+ if(interrupted){
+  const events=d?.audit;
+  if(!Array.isArray(events)||![4,5].includes(events.length)||events[0]?.event!=='WORK_DAG_CREATED'||
+     events[1]?.event!=='WORK_NODE_STARTED'||events[1].node_id!=='max2-plan-1'||events[1].attempt!==1||
+     events[2]?.event!=='WORK_NODE_COMPLETED'||events[2].node_id!=='max2-plan-1'||events[2].artifact_count!==1||
+     (events.length===5&&events[3]?.event!=='WORK_DAG_YIELDED_FOR_RESUME')||
+     events.at(-1)?.event!=='WORK_NODE_STARTED'||events.at(-1).node_id!=='max2-plan-2'||events.at(-1).attempt!==1||
+     !events.every(e=>Number.isSafeInteger(e?.at)&&e.at>0&&e.at<=job.updated_at))return false;
+ }
+ const done=completed?2:interrupted?1:0;
+ const dispatched=completed||interrupted?2:unsubmitted?0:1;
  const prior=j?.max2_local_planning_archive??[];
  const resumed=completed&&hasResumedMax2TeacherSlot(job)&&Array.isArray(prior)&&prior.length===1&&
-    ['mel.max2.completed-planning-archive/v1','mel.max2.failed-planning-archive/v1','mel.max2.unsubmitted-planning-archive/v1'].includes(prior[0]?.schema)&&prior[0].jobId===job.id;
+    ['mel.max2.completed-planning-archive/v1','mel.max2.failed-planning-archive/v1','mel.max2.interrupted-pair-archive/v1','mel.max2.unsubmitted-planning-archive/v1'].includes(prior[0]?.schema)&&prior[0].jobId===job.id;
  if(!j||!Array.isArray(prior)||(prior.length&&!resumed&&!((unsubmitted||completed)&&hasRetainedIncidentSlot(job)))||
     !d||d.status!==(completed?'COMPLETED':'RUNNING')||d.job_id!==job.id||d.candidate_branch!=='candidate/mel-clean-autonomy'||
     d.candidate_sha!==b?.request?.target_sha||d.max2_execution_policy!=='LOCAL_ONLY'||
     d.max2_authority?.schema!=='mel.max2.dag-authority/v1'||d.max2_authority?.executionPolicy!=='LOCAL_ONLY'||
     d.max2_authority?.jobId!==job.id||d.max2_authority?.candidateSha!==d.candidate_sha||
     d.max2_authority?.teacherRequestId!==b?.request?.request_id||
-    (!unsubmitted&&(!Array.isArray(r)||r.length!==(completed?2:1)||r.some((item,i)=>item?.nodeId!=='max2-plan-'+(i+1))))||
-    !Array.isArray(d.nodes)||d.nodes.length!==2||!Array.isArray(d.artifacts)||d.artifacts.length!==(completed?2:0))return false;
- if(completed&&['commandId','operationId','sessionId'].some(key=>r[0][key]===r[1][key]))return false;
- if(!d.nodes.every((n,i)=>n?.id==='max2-plan-'+(i+1)&&n.kind==='TASK'&&n.idempotent===true&&
-    (completed?n.status==='COMPLETED'&&n.attempts===1&&n.result!=null:
-     n.status===(i===0&&(!unsubmitted||started)?'RUNNING':'PENDING')&&n.attempts===(i===0&&(!unsubmitted||started)?1:0)&&n.result==null)&&
+    (!unsubmitted&&(!Array.isArray(r)||r.length!==dispatched||r.some((item,i)=>item?.nodeId!=='max2-plan-'+(i+1))))||
+    !Array.isArray(d.nodes)||d.nodes.length!==2||!Array.isArray(d.artifacts)||d.artifacts.length!==done)return false;
+ if(dispatched===2&&['commandId','operationId','sessionId'].some(key=>r[0][key]===r[1][key]))return false;
+ if(!d.nodes.every((n,i)=>{
+   const running=i===done&&(!unsubmitted||started);
+   return n?.id==='max2-plan-'+(i+1)&&n.kind==='TASK'&&n.idempotent===true&&
+    (i<done?n.status==='COMPLETED'&&n.attempts===1&&n.result!=null:
+     n.status===(running?'RUNNING':'PENDING')&&n.attempts===(running?1:0)&&n.result==null)&&
     n.error==null&&n.teacher_request==null&&n.teacher_review==null&&!n.local_receipt&&
-    Array.isArray(n.depends_on)&&n.depends_on.length===0&&Array.isArray(n.artifacts)&&n.artifacts.length===(completed?1:0)&&
-    n.payload?.schema==='mel.max2.receipt-step/v1'&&n.payload.phase==='PLAN'&&n.payload.policy==='LOCAL_ONLY'))return false;
+    Array.isArray(n.depends_on)&&n.depends_on.length===0&&Array.isArray(n.artifacts)&&n.artifacts.length===(i<done?1:0)&&
+    n.payload?.schema==='mel.max2.receipt-step/v1'&&n.payload.phase==='PLAN'&&n.payload.policy==='LOCAL_ONLY';
+ }))return false;
  // Reuse every existing prohibition on implementation, other receipts,
  // repair, handoff, patches and tests without moving the real checkpoint.
  return isRetirableMax2LocalApproval({...job,result_json:{...j,work_dag:null,max2_local_journal:[]}});
