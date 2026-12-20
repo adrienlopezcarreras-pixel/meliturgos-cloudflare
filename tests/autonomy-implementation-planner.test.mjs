@@ -797,14 +797,14 @@ test('local planning requires two distinct pinned local artifacts without reserv
  }
 });
 
-for(const [runtimePilot,focused,version,paired,invalidCode] of [[false,false],[true,false],[true,true],[true,false,3],[true,false,4],[true,false,5],[true,true,5,true],[true,true,5,true,true]])test(invalidCode?'MAX2 local validation failure teaches once, never retries the same command or builds a package':'MAX2 LOCAL_ONLY '+(version?'V'+version+' ':'')+(runtimePilot?'owner-fenced runtime':'candidate')+(focused?' exact focus':'')+' generates and publishes a bounded Bridge package using three durable local receipts, never cloud',async()=>{
+for(const [runtimePilot,focused,version,paired,invalidCode] of [[false,false],[true,false],[true,true],[true,false,3],[true,false,4],[true,false,5],[true,true,5,true],[true,true,5,true,true],[true,false,7],[true,false,7,false,true]])test(invalidCode&&version===7?'V7 guided proof rejects both incomplete plans, retains receipts and never executes the coder':invalidCode?'MAX2 local validation failure teaches once, never retries the same command or builds a package':'MAX2 LOCAL_ONLY '+(version?'V'+version+' ':'')+(runtimePilot?'owner-fenced runtime':'candidate')+(focused?' exact focus':'')+' generates and publishes a bounded Bridge package using three durable local receipts, never cloud',async()=>{
  const db=sqliteD1();
  try{
   const {roadmapCodeContract,roadmapContractRevision}=await import('../src/roadmap/roadmap-code-contracts.js');
   const {ensureCompanionSovereigntyTables}=await import('../src/portability/companion-sovereignty-executor.js');
   const {evaluateQueuedOptionalComputeClaim}=await import('../src/devices/companion-compute-admission.js');
   const f=fixture({db}),branch='candidate/mel-clean-autonomy',workerSha='a'.repeat(40),t=Date.now();
-  const roadmap='MEL-AUDIT-07',contract=roadmapCodeContract(roadmap);
+  const proof=version===7,roadmap=proof?'ROADMAP-PROOF-MEL-MEDIA-02':'MEL-AUDIT-07',contract=roadmapCodeContract(roadmap);
   const codePath=contract.code_paths[0],testPath=contract.test_paths[0];
   const initial=await approvedJob(f.repository,{candidateBranch:branch});
   const {planSha256}=await import('../src/portability/atomic-dispatch.mjs');
@@ -819,8 +819,23 @@ for(const [runtimePilot,focused,version,paired,invalidCode] of [[false,false],[t
   const teacher=structuredClone(initial.result_json.teacher_bridge);
   if(version)teacher.request.spec={...teacher.request.spec,local_planning_prompt_version:version};
   if(focused){teacher.request.spec={local_focus:localFocus,...(paired?{local_coder_prompt_version:2,local_planning_prompt_version:5}:{})};teacher.evidence.inspection_files=[codePath,testPath];}
-  const job=await f.repository.update(initial.id,{goal:'[MEL-AUDIT-07] fix boolean and regression',
-   optional_context:{roadmap_id:roadmap,roadmap_contract_revision:roadmapContractRevision(roadmap),priority:'P0'},
+  let proofContext,proofGoal,readProofFile;
+  if(proof){
+   const {proofRecipeRoadmapItem}=await import('../src/roadmap/proof-recipe-contracts.js');
+   const {roadmapCodeMissionContext,roadmapCodeMissionGoal}=await import('../src/evolution/roadmap-code-missions.js');
+   const {currentRoadmap}=await import('../src/evolution/autonomy-supervisor.js');
+   const item=proofRecipeRoadmapItem(currentRoadmap().find(item=>item.id==='MEL-MEDIA-02'));
+   proofGoal=roadmapCodeMissionGoal(item);
+   const {readFileSync}=await import('node:fs');
+   readProofFile=path=>{
+    if(!/^(?:src|scripts)\/[A-Za-z0-9._/-]+\.m?js$/.test(path)||path.includes('..'))return null;
+    try{return readFileSync(path);}catch{return null;}
+   };
+   proofContext={...roadmapCodeMissionContext(item),work_mode:item.mode,required_proof:item.required_proof};
+   Object.assign(teacher.request.spec,{roadmap_id:roadmap,local_proof_transport:'bounded-text-v1',local_proof_questions:['EMPTY','LENGTH']});
+  }
+  const job=await f.repository.update(initial.id,{goal:proofGoal??'['+roadmap+'] fix boolean and regression',
+   optional_context:{roadmap_id:roadmap,roadmap_contract_revision:roadmapContractRevision(roadmap),priority:'P0',...proofContext},
    ...(focused||version?{result_json:{...initial.result_json,teacher_bridge:teacher}}:{})});
   const a={model:'local-a:1b',modelDigest:'d'.repeat(64),deviceId:'pc-1',outputLimit:512};
   const b={...a,model:'local-b:1b',modelDigest:'e'.repeat(64)};
@@ -863,10 +878,18 @@ for(const [runtimePilot,focused,version,paired,invalidCode] of [[false,false],[t
     assert.equal(payload.local_only,true);assert.equal(payload.required_compute_profile,'light');
     assert.equal((await f.repository.get(job.id)).result_json.max2_local_journal.filter(x=>x.commandId===row.id).length,1);
     calls.push(payload.model);
-    const isCoder=paired?payload.messages.length===1:payload.messages[0].content.includes('PLAN APPROUVÉ:');
+    const isCoder=proof?payload.messages.some(m=>m.content.includes('name.verify')):paired?payload.messages.length===1:payload.messages[0].content.includes('PLAN APPROUVÉ:');
+    if(proof&&isCoder){
+     assert.deepEqual(payload.messages.map(m=>m.role),['system','user']);
+     assert.ok(!payload.messages[0].content.includes(proofGoal));
+     assert.ok(payload.messages[1].content.startsWith(proofGoal+'\nDECISION: IMPLEMENT'));
+     assert.ok(payload.messages.every(m=>Buffer.byteLength(m.content)<=1900));
+     assert.ok(payload.messages.reduce((n,m)=>n+Buffer.byteLength(m.content),0)<=2400);
+    }
     if(version&&!isCoder){
      assert.deepEqual(payload.messages.map(m=>m.role),['system','user']);
-     assert.match(payload.messages[0].content,/CRITERES_DE_FIN/);
+     assert.match(payload.messages[proof?1:0].content,/CRITERES_DE_FIN/);
+     if(proof)assert.match(payload.messages[0].content,/six fields.*48 characters/);
      assert.equal(payload.temperature,0);
     }
     if(focused){
@@ -874,14 +897,19 @@ for(const [runtimePilot,focused,version,paired,invalidCode] of [[false,false],[t
      if(paired)assert.ok(payload.messages.at(-1).content.includes(sourceLine)&&payload.messages.at(-1).content.includes(testLine));
      else assert.ok(payload.messages[0].content.includes(isCoder?'EXTRAITS PARTIELS AUTORISÉS':'L101-L101'));
     }
-    const text=(isCoder&&paired)?JSON.stringify({find:'return true;',replace:invalidCode?'return + ;':'return false;',add:'assert.equal(actual(),false);'}):
+    const text=(isCoder&&proof)?JSON.stringify({
+      id:'media.fixture.verify',
+      handler:"async input=>{if(!env?.MEDIA_FIXTURE)throw Error('MISSING');return {ok:true};}",
+      test:`import test from 'node:test';import assert from 'node:assert/strict';import {createDefaultCapabilityBus} from '../src/capabilities/default-bus.js';
+test('media.fixture.verify',async()=>{const id='media.fixture.verify';assert.equal((await createDefaultCapabilityBus({env:{MEDIA_FIXTURE:true}}).execute(id,{})).ok,true);await assert.rejects(createDefaultCapabilityBus({env:{}}).execute(id,{}));});`
+     }):(isCoder&&paired)?JSON.stringify({find:'return true;',replace:invalidCode?'return + ;':'return false;',add:'assert.equal(actual(),false);'}):
      isCoder?JSON.stringify({summary:'Fix boolean',edits:[
       {path:codePath,find:'return true;',replace:'return false;'},
       ...(focused?[{path:testPath,find:'actual(),true',replace:'actual(),false'}]:
        [{path:testPath,find:'',replace:'import test from "node:test"; import assert from "node:assert/strict"; import { candidateRuntime as actual } from "../'+codePath+'"; test("fixture regression",()=>assert.equal(actual(),false));'}])
      ],tests:['test']}):
-     version?(payload.model===a.model?'{}':JSON.stringify({
-      DECISION:'IMPLEMENT',FICHIERS:codePath+', '+testPath,CHANGEMENTS:'Correct boolean return',
+     version?(payload.model===a.model&&!(proof&&invalidCode)?'{}':JSON.stringify({
+      DECISION:'IMPLEMENT',FICHIERS:proof?codePath:codePath+', '+testPath,CHANGEMENTS:proof&&invalidCode?(payload.model===a.model?'':'x'.repeat(49)):'Correct boolean return',
       REUTILISATION:'Keep candidateRuntime',TESTS:'Check false return',RISQUES:'Caller assumes true',
       ROLLBACK:'Restore previous return value',CRITERES_DE_FIN:'Boolean regression passes',LIVE_CHECKS:''
      })):
@@ -895,6 +923,16 @@ for(const [runtimePilot,focused,version,paired,invalidCode] of [[false,false],[t
   };
   const fetchImpl=url=>{
    const target=String(url);
+   if(proof&&target.includes('/commits/'+HEAD_SHA))return Promise.resolve(Response.json({sha:HEAD_SHA}));
+   if(proof&&target.includes('/contents/')){
+    const path=decodeURIComponent(new URL(target).pathname.split('/contents/')[1]);
+    const bytes=readProofFile(path);
+    return Promise.resolve(bytes?Response.json({type:'file',path,sha:'a'.repeat(40),size:bytes.length,encoding:'base64',content:bytes.toString('base64')}):new Response('absent',{status:404}));
+   }
+   if(proof&&target.startsWith('https://raw.githubusercontent.com/')){
+    const bytes=readProofFile(target.split('/'+HEAD_SHA+'/').at(-1));
+    return Promise.resolve(bytes?new Response(bytes):new Response('absent',{status:404}));
+   }
    if(target.startsWith('https://raw.githubusercontent.com/')&&target.endsWith('/prepared/'+roadmap+'.json'))return Promise.resolve(new Response('missing',{status:404}));
    if(focused&&target.startsWith('https://raw.githubusercontent.com/')){
     const path=Object.keys(sourceFiles).find(p=>target.endsWith('/'+p));
@@ -919,8 +957,18 @@ for(const [runtimePilot,focused,version,paired,invalidCode] of [[false,false],[t
   }
   let done;
   for(let i=0;i<8;i++){done=await run();if(done.kind==='MAX2_BRIDGE_PACKAGE_PREPARED')break;
+   if(invalidCode&&proof&&done.code==='MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY'){
+    assert.equal((await run()).code,done.code);
+    const rejected=await f.repository.get(job.id);
+    assert.equal(rejected.result_json.max2_local_journal.length,2);
+    assert.equal(rejected.result_json.implementation_proposal,undefined);
+    assert.equal(rejected.result_json.bridge_preparation,undefined);
+    assert.deepEqual(calls,[a.model,b.model]);assert.equal(cloudCalls,0);
+    return;
+   }
    if(invalidCode&&done.code==='MENTOR_CODE_SYNTAX_INVALID')break;
    assert.ok(done.kind!=='WAIT'||done.code==='MAX2_PREPARED_BRIDGE_PACKAGE_REQUIRED',JSON.stringify(done));}
+  assert.ok(!(proof&&invalidCode),'rejected plans must stop before coding');
   if(paired){
    const {previousCoderFeedback}=await import('../src/learning/max2-coder-feedback.js');
    const nextJob={...job,id:'next-independent-job'};
@@ -992,6 +1040,13 @@ for(const [runtimePilot,focused,version,paired,invalidCode] of [[false,false],[t
    assert.equal(await f.repository.claimPrepared(job.id),null);
    await db.prepare('UPDATE computer_commands SET result_json=? WHERE id=?').bind(row.result_json,receipt.commandId).run();
    assert.equal((await verifyMax2BridgeAuthorization(db,terminal)).localProofVerified,true);
+   if(proof){
+    assert.deepEqual(terminal.files_json.map(f=>f.path),[codePath,contract.code_paths[1],testPath]);
+    assert.match(terminal.files_json[1].content,/"MEL-MEDIA-02": "media.fixture.verify"/);
+    assert.deepEqual(calls,[a.model,b.model,a.model]);
+    assert.equal(cloudCalls,0);
+    return; // the following CI repair fixture uses an existing two-file target
+   }
    const {inspectMax2RepairEvidence}=await import('../src/evolution/max2-repair-evidence.js');
    const failedSha='b'.repeat(40);
    const executedTests=[{name:'test',command:'test',passed:false,executed:true,error:'Regression failed'}];

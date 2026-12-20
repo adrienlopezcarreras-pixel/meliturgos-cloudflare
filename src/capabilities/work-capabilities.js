@@ -824,7 +824,7 @@ export function registerWorkCapabilities(bus, { db } = {}) {
     risk: 'LOW', permissions: [], health, enabled: true,
   }, async (input, context) => {
     assertDb(db);
-    const dag = await new D1WorkDagStore(db, input.id).load();
+    const dag = await new D1WorkDagStore(db, input.id).load({ readOnly: true });
     const missing = checkCreationProbe(context, input.id, dag);
     if (missing) return missing;
     if (dag === null) throw workError('WORK_DAG_NOT_FOUND');
@@ -843,7 +843,7 @@ export function registerWorkCapabilities(bus, { db } = {}) {
     risk: 'LOW', permissions: [], health, enabled: true,
   }, async (input) => {
     assertDb(db);
-    const dag = await new D1WorkDagStore(db, input.id).load();
+    const dag = await new D1WorkDagStore(db, input.id).load({ readOnly: true });
     if (!dag) throw workError('WORK_DAG_NOT_FOUND');
     if (input.section_offset !== undefined || input.section_limit !== undefined) {
       // Page the complete collection of persisted drafts, never a page of

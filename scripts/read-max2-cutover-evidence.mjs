@@ -295,6 +295,32 @@ export async function readStressObservation(select){
  return {state:'OBSERVED',completed_at:rows[0].completed_at,tools:Object.fromEntries(rows.map(r=>[r.tool,r.outcome]))};
 }
 
+// Look only at the shape of the same kind of row used for work.list. The
+// record and its stored fingerprint never leave D1. No recovery authority.
+export const WORK_CHECKPOINT_SQL=`SELECT CASE WHEN status IN ('RUNNING','WAITING','COMPLETED','BLOCKED') THEN status ELSE 'UNKNOWN' END AS phase,
+ CASE WHEN json_valid(record_json)=0 THEN 'CORRUPT'
+ WHEN json_extract(record_json,'$.schema') IS NOT 'mel.work-dag' OR json_extract(record_json,'$.version') IS NOT 1 THEN 'OTHER_SCHEMA'
+ WHEN json_extract(record_json,'$.id') IS NOT id OR json_extract(record_json,'$.job_id') IS NOT job_id
+ OR json_extract(record_json,'$.status') IS NOT status OR json_extract(record_json,'$.updated_at') IS NOT updated_at THEN 'INDEX_MISMATCH'
+ WHEN json_type(record_json,'$.integrity_sha256') IS NOT 'text' OR length(json_extract(record_json,'$.integrity_sha256'))<>64 THEN 'INVALID_DIGEST_SHAPE'
+ WHEN json_array_length(record_json,'$.nodes')>100 OR json_array_length(record_json,'$.artifacts')>100 OR json_array_length(record_json,'$.audit')>100 THEN 'LARGE'
+ WHEN EXISTS (SELECT 1 FROM json_each(record_json,'$.nodes') WHERE json_extract(value,'$.kind')='AUGMENTIO') THEN 'MODEL'
+ WHEN EXISTS (SELECT 1 FROM json_each(record_json,'$.nodes') WHERE json_extract(value,'$.kind')='TEACHER') THEN 'TEACHER'
+ ELSE 'STANDARD' END AS shape,
+ CASE WHEN updated_at<=? THEN 'PREDATES_CHECK' ELSE 'CHANGED_SINCE_CHECK' END AS timing
+ FROM work_dags ORDER BY updated_at DESC LIMIT 1`;
+export async function readWorkCheckpointShape(select,stress){
+ if(stress?.state!=='OBSERVED'||!['work.status','work.artifacts'].some(id=>stress.tools?.[id]==='WORK_DAG_INTEGRITY_MISMATCH'))return null;
+ try{
+  const rows=await select(WORK_CHECKPOINT_SQL,[stress.completed_at]),r=rows?.[0];
+  if(rows?.length===1&&['RUNNING','WAITING','COMPLETED','BLOCKED','UNKNOWN'].includes(r?.phase)&&
+     ['CORRUPT','OTHER_SCHEMA','INDEX_MISMATCH','INVALID_DIGEST_SHAPE','LARGE','MODEL','TEACHER','STANDARD'].includes(r.shape)&&
+     ['PREDATES_CHECK','CHANGED_SINCE_CHECK'].includes(r.timing))
+    return {state:'LATEST_INDEX_ONLY',phase:r.phase,shape:r.shape,timing:r.timing};
+ }catch(error){if(error?.message==='CUTOVER_READ_ONLY_UNPROVEN')throw error;}
+ return {state:'UNVERIFIED'};
+}
+
 export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fetchImpl=fetch,executionPolicy='METERED_CLOUD'}={}){
  if(!['METERED_CLOUD','LOCAL_ONLY'].includes(executionPolicy))return wait('CUTOVER_DIAGNOSTIC_POLICY_INVALID');
  const localOnly=executionPolicy==='LOCAL_ONLY';
@@ -355,6 +381,7 @@ export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fet
   const secondRuntime=await runtimeSnapshot(effectiveCap);
   const secondSlots=await receiptSlotSnapshot(select,before.deployed_sha);
   const last_completed_stress=await readStressObservation(select);
+  const work_checkpoint_shape=await readWorkCheckpointShape(select,last_completed_stress);
   const controlAfter=await readAutonomyD1Evidence({...access,databaseId});
   if(!controlAfter.ok)return wait('CUTOVER_OWNER_CONTROL_UNPROVEN');
   if(JSON.stringify(ownerSnapshot(control))!==JSON.stringify(ownerSnapshot(controlAfter)))return wait('CUTOVER_OWNER_CONTROL_CHANGED');
@@ -376,7 +403,7 @@ export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fet
   if(secondRuntime.checkpoint.state==='INVALID')blockers.push('AUTONOMY_CHECKPOINT_INVALID');
   if(!uint(control.owner_control_version)||control.owner_control_version===0||control.launch_approved_sha!==after.deployed_sha)blockers.push('OWNER_EXACT_SHA_APPROVAL_UNPROVEN');
   const receipt_slot_observation=JSON.stringify(firstSlots)===JSON.stringify(secondSlots)?secondSlots:{state:'CHANGED_DURING_OBSERVATION',slots:[]};
-  const report={ok:true,schema,receipt_slot_observation,last_completed_stress,diagnostic_policy:executionPolicy,proof_source:'live-cloudflare-and-d1-readonly',deployed_sha:after.deployed_sha,cloudflare_version_id:after.cloudflare_version_id,cutover:second,owner_control:ownerSnapshot(controlAfter),active_mission:secondMission,runtime_state:secondRuntime,rows_written:0,activation_authorized:false,blockers,observed_at:after.observed_at};
+  const report={ok:true,schema,receipt_slot_observation,last_completed_stress,work_checkpoint_shape,diagnostic_policy:executionPolicy,proof_source:'live-cloudflare-and-d1-readonly',deployed_sha:after.deployed_sha,cloudflare_version_id:after.cloudflare_version_id,cutover:second,owner_control:ownerSnapshot(controlAfter),active_mission:secondMission,runtime_state:secondRuntime,rows_written:0,activation_authorized:false,blockers,observed_at:after.observed_at};
   // Preserve the v1 cloud view for existing consumers. Never infer the actual
   // selected PC policy or local hardware readiness from Cloudflare telemetry.
   report.admission_preflight=evaluateMax2RuntimeAdmissionPreflight(report);

@@ -4116,4 +4116,19 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     quality: 1,
     created_at: 1797757605693
   }),
+  Object.freeze({
+    id: 'codex-max2-preuve-budget-contexte-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Faire passer un objectif de preuve du plan local au codeur sans altérer les reçus.',
+    input: 'Les deux modèles ont répondu, mais le plan est refusé ou le codeur atteint sa limite de contexte.',
+    before: 'Relancer la même consigne ou raccourcir arbitrairement l’objectif.',
+    after: 'Relire les deux réponses archivées et leurs empreintes. Transmettre uniquement les causes vérifiées à Teacher. Mesurer les octets du mandat et du plan avant envoi. Si nécessaire, séparer les règles constantes des données et revérifier les deux limites. Refuser toute troncature de l’objectif ou du plan.',
+    rationale: 'Une commande réussie ne valide pas son plan. Un plan validé doit encore tenir avec les contraintes du codeur.',
+    tests: ['tests/autonomy-implementation-planner.test.mjs','tests/max2-local-plan-json.test.mjs','tests/gen2/max2-local-teacher-review.test.mjs'],
+    tags: ['max2','teacher','local-only','context'],
+    validated: true,
+    quality: 1,
+    created_at: 1797760106804
+  }),
 ]);

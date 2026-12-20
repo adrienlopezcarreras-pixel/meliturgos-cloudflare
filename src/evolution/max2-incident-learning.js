@@ -1,7 +1,8 @@
 // Diagnostic only. Learn from signed historical evidence; never authorize a
 // new operation or transfer a previous approval. No raw model output is copied
 // into an instruction, Teacher request or user-visible question.
-import {decodeMax2LocalPlanJson,incidentPlanIssue} from './max2-local-plan-json.js';
+import {codeContractForRoadmapJob} from '../roadmap/roadmap-code-contracts.js';
+import {decodeMax2LocalPlanJson,incidentPlanIssue,isMax2ProofPlan} from './max2-local-plan-json.js';
 import {planSha256} from '../portability/atomic-dispatch.mjs';
 
 const questions=Object.freeze({
@@ -41,6 +42,64 @@ export function incidentLearningQuestionText(ids){
  if(!validIncidentLearningQuestions(ids))return null;
  return ids.map(id=>questions[id]).join(' ');
 }
+// A proof recipe has no paired local_focus. Only the archived Teacher's exact
+// inspection may supply file names. Neither model text nor a task description
+// can select a target or become a future instruction.
+export async function collectProofLearningQuestions(db,job){
+ if(!isMax2ProofPlan(job))return null;
+ const j=job.result_json,archives=j?.max2_local_planning_archive;
+ if(!Array.isArray(archives))return null;
+ const pair=archives.at(-1),dag=pair?.workDag,authority=dag?.max2_authority;
+ if(pair?.schema!=='mel.max2.completed-planning-archive/v1'||pair.jobId!==job.id||
+    dag?.job_id!==job.id||dag.status!=='COMPLETED'||!Array.isArray(dag.nodes)||dag.nodes.length!==2||
+    authority?.jobId!==job.id||authority.executionPolicy!=='LOCAL_ONLY'||!authority.teacherRequestId||
+    !/^[a-f0-9]{40}$/.test(dag.candidate_sha)||authority.candidateSha!==dag.candidate_sha||
+    !Array.isArray(pair.localJournal)||pair.localJournal.length!==2||!Array.isArray(pair.proofs)||pair.proofs.length!==2||
+    !Array.isArray(j.teacher_bridge_history))return null;
+ const history=j.teacher_bridge_history.filter(h=>h?.request?.request_id===authority.teacherRequestId);
+ const old=history[0],r=old?.request,i=r?.inspection;
+ if(history.length!==1||old.status!=='STALE'||old.stale_reason!=='PLANNING_PAIR_WORKER_AND_OWNER_ROTATED'||
+    r.spec?.local_planning_prompt_version!==7||r.spec.roadmap_id!==job.optional_context.roadmap_id||
+    r.target_sha!==dag.candidate_sha||r.candidate?.sha!==r.target_sha||!r.candidate.repository||
+    i?.status!=='COMPLETE'||i.candidate_remote_verified!==true||i.candidate_sha!==r.target_sha||
+    !Array.isArray(i.evidence))return null;
+ const contract=codeContractForRoadmapJob(job);
+ const paths=i.evidence.filter(e=>e?.kind==='CODE_READ'&&e.repository===r.candidate.repository&&
+   e.branch===r.target_sha&&Number.isSafeInteger(e.bytes)&&e.bytes>0&&
+   [...contract.code_paths,...contract.test_paths].includes(e.path)).map(e=>e.path);
+ if(!paths.length)return null;
+ try{
+  const ids=new Set(),commands=new Set(),sessions=new Set();
+  for(const [index,receipt] of pair.localJournal.entries()){
+   const node=dag.nodes[index],proof=pair.proofs[index];
+   if(!receipt?.commandId||!receipt.deviceId||!receipt.sessionId||commands.has(receipt.commandId)||sessions.has(receipt.sessionId)||
+      node.id!=='max2-plan-'+(index+1)||receipt.nodeId!==node.id||node.status!=='COMPLETED'||
+      receipt.deviceId!==node.payload?.deviceId||proof?.status!=='SUCCEEDED'||proof.errorCode!==null||
+      proof.resultDigest!==node.result?.resultDigest)return null;
+   commands.add(receipt.commandId);sessions.add(receipt.sessionId);
+   const row=await db.prepare('SELECT status,session_id,result_json FROM computer_commands WHERE id=? AND device_id=? LIMIT 1')
+    .bind(receipt.commandId,receipt.deviceId).first();
+   if(row?.status!=='SUCCEEDED'||row.session_id!==receipt.sessionId||typeof row.result_json!=='string'||
+      await planSha256(row.result_json)!==proof.resultDigest)return null;
+   const outputs=JSON.parse(row.result_json)?.outputs;
+   if(!Array.isArray(outputs)||outputs.length!==1||typeof outputs[0]?.text!=='string')return null;
+   const issue=proofPlanIssue(outputs[0].text,paths);
+   if(!issue)return null; // A valid alternative is not a rejected pair.
+   ids.add(issue);
+  }
+  return [...ids];
+ }catch{return null;}
+}
+
+export function proofPlanIssue(raw,paths){
+ const files=paths.map(path=>({path}));
+ try{decodeMax2LocalPlanJson(raw,7,files);return null;}catch{}
+ let target;
+ try{target=JSON.parse(raw.trim().replace(/^```json\s*([\s\S]*?)\s*```$/i,'$1')).FICHIERS;}catch{return 'FORMAT';}
+ const [id]=incidentLearningQuestionIds(raw,paths.includes(target)?target:paths[0]);
+ return id==='CONTEXT'?'CONTENT':id;
+}
+
 export async function collectIncidentLearningQuestions(db,job){
  const result=job?.result_json;
  const archives=result?.max2_local_planning_archive;

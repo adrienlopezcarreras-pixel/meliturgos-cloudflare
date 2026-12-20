@@ -187,6 +187,7 @@ async function fixture(fn,{badPlan=null,planningFixture=false,stop=false,head=ca
    const item=proofRecipeRoadmapItem({id:'GEN2-16',title:'Module Lab',priority:'P0'});
    context={roadmap_id:item.id,...roadmapCodeMissionContext(item),work_mode:item.mode,required_proof:item.required_proof};
    j.result_json.teacher_bridge.request.spec.roadmap_id=item.id;
+   j.result_json.teacher_bridge.request.inspection.evidence=item.code_paths.map(path=>({kind:'CODE_READ',path,repository:'owner/repo',branch:candidate,bytes:120}));
   }
   if(planningVersion!==undefined)j.result_json.teacher_bridge.request.spec.local_planning_prompt_version=planningVersion;
   if(repairRequired)j.result_json.verify_existing_rejection={repair_required:true};
@@ -1924,3 +1925,42 @@ test('CORE describes parked reinspection without announcing delivery or replay',
  assert.match(row.message,/relire le code/);
  assert.match(row.message,/Aucun plan/);
 });
+
+test('two archived V7 results teach the next Teacher without replay or lending approval',()=>fixture(async f=>{
+ const {collectProofLearningQuestions}=await import('../../src/evolution/max2-incident-learning.js');
+ const {out,job}=await rotatedApproval(f,{mutate:async(f,j)=>{await completedPlans(f,j);}});
+ assert.equal(out.kind,'LOCAL_TEACHER_STALE_ARCHIVED');
+ const ids=await collectProofLearningQuestions(f.db,job);
+ assert.deepEqual(ids,['FORMAT']);
+ const review=waiting(),spec=review.result_json.teacher_bridge.request.spec;
+ review.optional_context=job.optional_context;
+ Object.assign(spec,{roadmap_id:job.optional_context.roadmap_id,local_teacher_prompt_version:2,local_planning_prompt_version:7});
+ const plain=buildLocalTeacherMessages(review);
+ spec.local_proof_questions=ids;
+ const newer=buildLocalTeacherMessages(review);
+ assert.ok(newer);assert.notDeepEqual(newer,plain);
+ assert.match(newer[0].content,/nine JSON/);
+ assert.doesNotMatch(JSON.stringify(newer),/synthetic local response/);
+ for(const invalid of [[],['FORMAT','FORMAT'],['CONTEXT'],['PATH','UNTRUSTED'],['FORMAT','PATH','EMPTY']]){
+  spec.local_proof_questions=invalid;
+  assert.equal(buildLocalTeacherMessages(review),null);
+ }
+ spec.local_proof_questions=ids;spec.local_planning_prompt_version=6;
+ assert.equal(buildLocalTeacherMessages(review),null);
+ for(const mutate of [
+  (p,j)=>j.teacher_bridge_history[0].request.inspection.evidence=[],
+  (p,j)=>j.teacher_bridge_history[0].request.inspection.candidate_remote_verified=false,
+  (p,j)=>j.teacher_bridge_history[0].request.inspection.evidence.forEach(e=>{e.branch='wrong';}),
+  p=>p.jobId='another',p=>p.localJournal.reverse(),p=>p.proofs[1].resultDigest='1'.repeat(64),
+  p=>p.localJournal[1].commandId=p.localJournal[0].commandId,p=>p.workDag.status='RUNNING',
+  p=>p.proofs[1].status='FAILED',p=>p.workDag.nodes[1].result.resultDigest='2'.repeat(64),
+  p=>p.localJournal[1].sessionId='different'
+ ]){
+  const copy=structuredClone(job),j=copy.result_json;
+  mutate(j.max2_local_planning_archive[0],j);
+  assert.equal(await collectProofLearningQuestions(f.db,copy),null);
+ }
+ await f.db.prepare("UPDATE computer_commands SET result_json='{}' WHERE id='planned-1'").run();
+ assert.equal(await collectProofLearningQuestions(f.db,job),null);
+ assert.equal(f.dispatches(),1);
+},{runtimeGenerated:true,correctedPrompt:true,proofTask:true,planningVersion:7}));
