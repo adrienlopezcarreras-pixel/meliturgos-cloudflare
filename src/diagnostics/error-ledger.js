@@ -32,17 +32,22 @@ export function errorFingerprint(source, code) {
 
 // covered: the error already has its own repair path (self-audit streak →
 // Council → MAX); the ledger keeps it visible without a second task.
-export async function recordError(db, { source, code, detail = '', now = Date.now(), covered = false } = {}) {
+export async function recordError(db, { source, code, detail = '', now = Date.now(), covered = false, episodeSince } = {}) {
   if (!db?.prepare || !source || !code) return null;
   await ensureSchema(db);
   const fingerprint = errorFingerprint(source, code);
+  // Two observers can see the same wait before either writes its watchdog.
+  // Count one occurrence per episode even across concurrent D1 writers.
+  const since = source === 'max2/local' && Number.isSafeInteger(episodeSince)
+    && episodeSince > 0 && episodeSince <= now ? episodeSince : null;
   await db.prepare(`INSERT INTO mel_error_ledger (fingerprint, source, code, detail, count, first_seen, last_seen, status)
     VALUES (?, ?, ?, ?, 1, ?, ?, ?)
     ON CONFLICT(fingerprint) DO UPDATE SET count = count + 1,
       first_seen = MIN(first_seen, excluded.first_seen),
       detail = CASE WHEN excluded.last_seen > last_seen THEN excluded.detail ELSE detail END,
-      last_seen = MAX(last_seen, excluded.last_seen)`)
-    .bind(fingerprint, clean(source, 160), clean(code, 120), clean(detail, 300), now, now, covered ? 'COVERED' : 'OPEN').run();
+      last_seen = MAX(last_seen, excluded.last_seen)
+    WHERE ? IS NULL OR last_seen < ?`)
+    .bind(fingerprint, clean(source, 160), clean(code, 120), clean(detail, 300), now, now, covered ? 'COVERED' : 'OPEN', since, since).run();
   return fingerprint;
 }
 
@@ -198,6 +203,12 @@ export async function queueErrorRepairs(db, { enqueue, now = Date.now(), limit =
         'src/evolution/max2-local-plan-json.js','src/evolution/autonomy-implementation-planner.js','tests/autonomy-implementation-planner.test.mjs',
       ]}:row.source==='max2/local'&&['MAX2_PROOF_TEMPLATE_COPIED','MAX2_PROOF_EDITS_INVALID','MAX2_PROOF_SCOPE_INVALID'].includes(row.code)?{inspectionPaths:[
         'src/learning/max2-proof-edits.js','src/learning/mentor-engine.js','tests/max2-registered-proof.test.mjs',
+      ]}:row.source==='max2/local'&&row.code==='MAX2_CONTENTION_RETRY_EXHAUSTED'?{inspectionPaths:[
+        'src/portability/periodic-companion-receipt-store.js','src/evolution/max2-local-step.js','tests/gen2/periodic-atomic-dispatch-d1.test.mjs',
+      ]}:row.source==='max2/local'&&row.code==='MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED'?{inspectionPaths:[
+        'src/evolution/max2-plan-command-history.js','src/evolution/max2-local-teacher-review.js','tests/gen2/max2-local-teacher-review.test.mjs',
+      ]}:row.source==='max2/local'&&row.code==='MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE'?{inspectionPaths:[
+        'src/evolution/max2-local-plan-json.js','src/evolution/max2-local-teacher-review.js','tests/gen2/max2-local-teacher-review.test.mjs',
       ]}:row.source==='max2/local'&&row.code==='MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED'?{inspectionPaths:[
         'src/evolution/max2-local-teacher-review.js','src/evolution/max2-preteacher-admission.js','tests/gen2/max2-local-teacher-review.test.mjs',
       ]}:row.source==='max2/local' ? {inspectionPaths:[

@@ -131,17 +131,24 @@ export async function recordAutonomyProgressWatchdog(db = null, tick = {}, {
   // Keep the episode without presenting the old job as the current holder.
   const prior=previous.incident;
   const sameMission=Boolean(progress.job_id&&progress.job_id===(previous.status==='LEASE_BUSY'?prior?.job_id:previous.last_job_id));
-  const repeated=blocked&&sameMission&&prior?.state==='BLOCKED'&&prior.reason===explicitBlock&&
+  const repeated=blocked&&sameMission&&prior?.state==='BLOCKED'&&prior.job_id===progress.job_id&&prior.reason===explicitBlock&&
     prior.job_status===progress.job_status&&Number.isSafeInteger(prior.since)&&prior.since>0&&
     Number.isSafeInteger(prior.at)&&prior.at>=prior.since&&prior.at<=now;
+  // A repeated observation at the same instant is not another data point.
+  const observations=repeated?safeCount(prior.observations)+(prior.at===now?0:1):1;
+  const since=repeated?prior.since:now;
   const isolated=explicitBlock==='MAX2_LOCAL_INFERENCE_ISOLATED'&&tick.status===explicitBlock&&
     tick.max2?.code===explicitBlock&&tick.max2.kind==='WAIT'&&tick.max2.replayAllowed===false&&
     !advanced&&waitingExternal&&workRemaining&&!progress.job_id;
   const isolatedAt=isolated?now:previous.last_isolation_at;
   // On the first mismatch the scheduler tries the receipt-specific recovery.
   // A second identical refusal switches to an isolated regression investigation.
+  // A transient wait is not a failed command. Three distinct observations
+  // over at least a minute can open a separate investigation, never a replay.
+  const persistentWait = ['MAX2_CONTENTION_RETRY_EXHAUSTED','MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED',
+    'MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE'].includes(explicitBlock);
   const detail = blocked && (explicitBlock!=='MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED'||repeated) &&
-    max2RepairDetail(explicitBlock);
+    (!persistentWait || (observations>=3 && now-since>=60_000)) && max2RepairDetail(explicitBlock);
   if(!repeated&&!advanced&&workRemaining&&progress.job_id&&!leaseBusy&&
      (previous.last_job_id!==progress.job_id||previous.last_block_reason!==explicitBlock)){
     const kind=detail?'COMMAND_FAILED':coordination?.decision==='WAIT_FOR_PC'?'LOCAL_WAIT':
@@ -149,18 +156,20 @@ export async function recordAutonomyProgressWatchdog(db = null, tick = {}, {
       blocked||!waitingExternal?'BLOCKED':null;
     if(kind)await rememberLesson(db,kind,{now});
   }
-  if (detail && progress.job_status === 'TEACHER_APPROVED') {
+  if (detail && (progress.job_status === 'TEACHER_APPROVED' || (persistentWait && progress.job_status === 'WAITING_TEACHER'))) {
     const seen = repeated && prior.repair_recorded===true;
     coordination.repair_recorded = seen || Boolean(await recordError(db, {
-      source:'max2/local',code:explicitBlock,detail,now,
+      source:'max2/local',code:explicitBlock,detail,now,episodeSince:since,
     }).catch(()=>null));
   }
+  // A busy lease is a missing sample. A contradictory receipt is a break
+  // in the series and must not validate the previous diagnosis.
+  const contradiction=waitingExternal&&explicitBlock&&tick.max2?.code&&tick.max2.code!==explicitBlock;
   const incident=blocked&&progress.job_id?{
-    state:'BLOCKED',at:now,since:repeated?prior.since:now,
-    observations:repeated?safeCount(prior.observations)+1:1,
+    state:'BLOCKED',at:now,since,observations,
     job_id:progress.job_id,job_status:progress.job_status,reason:explicitBlock,
     repair_recorded:coordination.repair_recorded===true,
-  }:(leaseBusy||sameMission)&&prior?prior:null;
+  }:(leaseBusy||(sameMission&&!contradiction))&&prior?prior:null;
   let feedback=incident;
   if(incident&&advanced&&sameMission&&now>=incident.at){
     const step=events.includes('JOB_COMPLETED')?'COMPLETED':

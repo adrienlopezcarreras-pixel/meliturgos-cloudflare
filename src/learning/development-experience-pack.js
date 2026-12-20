@@ -30,6 +30,21 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     created_at: 1797785508022
   }),
   Object.freeze({
+    id: 'codex-max2-contention-enquete-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Distinguer une attente locale passagère d’un défaut récurrent et préparer sa reproduction.',
+    input: 'Les réservations en concurrence et les commandes de plan non rapprochées pouvaient conserver la même alerte à chaque cycle.',
+    before: 'Le suivi ne sélectionnait ni le code de réservation ni la régression qui vérifie la commande incertaine.',
+    after: 'Rapprocher les observations de la même mission et du même état avant de créer une enquête unique sur le code et son test.',
+    rationale: 'Une reprise de lecture ne vaut pas une nouvelle observation. La mission séparée ne peut ni envoyer de commande ni valider un ancien reçu.',
+    tests: ['tests/error-ledger.test.mjs','tests/max-progress-watchdog.test.mjs','tests/core-supervision.test.mjs'],
+    tags: ['max2','contention','teacher','local-only','regression'],
+    validated: true,
+    quality: 1,
+    created_at: 1797788286071
+  }),
+  Object.freeze({
     id: 'codex-max2-chat-verrou-20261220',
     source: 'codex',
     domain: 'autonomy',
