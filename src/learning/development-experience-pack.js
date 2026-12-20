@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-reprise-chat-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Reprendre la préparation d’une demande du chat interrompue pendant la lecture du dépôt.',
+    input: 'Après une perte de connexion, la file contient encore une demande du chat et les vérifications locales sans avis de Teacher.',
+    before: 'Le superviseur la renvoyait au contrôle des missions internes qui refusait son origine à chaque cycle.',
+    after: 'Conserver son identité, relire la candidate sous le bail courant et enregistrer une seule demande de revue. Donner leur tour aux autres dossiers pendant le délai de reprise.',
+    rationale: 'Comparer le dossier et le mandat dans la transaction finale. Une revue en attente ne donne aucun droit de coder ou de publier.',
+    tests: ['tests/gen2/max2-owner-preflight-resume.test.mjs','tests/evolution-chat-gap-e2e.test.mjs'],
+    tags: ['max2','chat','rollback','recovery'],
+    validated: true,
+    quality: 1,
+    created_at: 1797773636382
+  }),
+  Object.freeze({
     id: 'codex-max2-isolation-avant-plan-20261220',
     source: 'codex',
     domain: 'autonomy',

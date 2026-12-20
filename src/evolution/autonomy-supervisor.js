@@ -368,7 +368,7 @@ export async function listAutonomySchedulerJobs(repository) {
 }
 
 export class AutonomySupervisor {
-  constructor({ repository, roadmap = currentRoadmap(), runtimeTruth = null, evolutionLoader = null, epochMs = 0, onlyJobId = null, singleFlight = true, quickWinsFirst = true, skipRuntimeRecertification = false } = {}) {
+  constructor({ repository, ownerPreflightReady = null, roadmap = currentRoadmap(), runtimeTruth = null, evolutionLoader = null, epochMs = 0, onlyJobId = null, singleFlight = true, quickWinsFirst = true, skipRuntimeRecertification = false } = {}) {
     if (!repository || typeof repository.list !== 'function' || typeof repository.create !== 'function') {
       throw Object.assign(new Error('AUTONOMY_JOB_REPOSITORY_REQUIRED'), { code: 'AUTONOMY_JOB_REPOSITORY_REQUIRED' });
     }
@@ -378,6 +378,7 @@ export class AutonomySupervisor {
     this.epochMs = Number(epochMs) || 0;
     this.onlyJobId = onlyJobId ? String(onlyJobId) : null;
     this.singleFlight = singleFlight === true;
+    this.ownerPreflightReady = ownerPreflightReady;
     this.quickWinsFirst = quickWinsFirst === true;
     this.skipRuntimeRecertification = skipRuntimeRecertification === true;
     if (evolutionLoader !== null && typeof evolutionLoader !== 'function') throw new Error('EVOLUTION_QUEUE_INVALID_LOADER');
@@ -697,7 +698,18 @@ export class AutonomySupervisor {
     const selectableJobs = (this.singleFlight && activeInternal
       ? current.active.filter(job => job.requested_by !== 'mel-autonomy' || job.id === activeInternal.id)
       : current.active).filter(job => !isSecondPassQueued(job));
-    const actionable = selectActionableAutonomyJob(selectableJobs, { epochMs: this.epochMs, roadmap: this.roadmap, completedIds: current.completedIds, verifiedIds: current.verifiedDependencyIds });
+    // Preserve absolute roadmap priority and the active internal slot. Ignore
+    // malformed identities and cooling requests without hiding them from state.
+    let eligible=selectableJobs;
+    if (this.ownerPreflightReady) {
+      eligible=selectableJobs.filter(job=>job.requested_by!=='owner-chat');
+      if (!activeInternal && !unfinishedRoadmap.length) {
+        const owners=selectableJobs.filter(job=>job.requested_by==='owner-chat');
+        const ready=await Promise.all(owners.map(this.ownerPreflightReady));
+        eligible.push(...owners.filter((_,index)=>ready[index]));
+      }
+    }
+    const actionable = selectActionableAutonomyJob(eligible, { epochMs: this.epochMs, roadmap: this.roadmap, completedIds: current.completedIds, verifiedIds: current.verifiedDependencyIds });
     if (this.singleFlight && activeInternal && actionable?.requested_by !== 'owner-chat') {
       // COMMITTED means the candidate was committed, not necessarily that the
       // release passed live verification. D1's admission fence still sees this
@@ -879,6 +891,12 @@ export class AutonomySupervisor {
             ? { job_id: waiting.id, status: 'ROADMAP_PREREQUISITES_PENDING' }
             : { status: 'ROADMAP_OBJECTIVES_UNVERIFIED', remaining_count: outstanding.length },
         };
+      }
+      if(this.ownerPreflightReady && !passiveOwner) {
+        const pending=current.active.find(job=>job.requested_by==='owner-chat');
+        if(pending)return {created:false,job:null,next:null,complete:false,
+          external_progress:{job_id:pending.id,status:pending.plan_json?.chat_preflight_retry?.after>Date.now()
+            ?'MAX2_OWNER_CHAT_RETRY_PENDING':'MAX2_OWNER_CHAT_PREFLIGHT_INELIGIBLE'}};
       }
       return { created: false, job: passiveOwner, next: null, complete: !passiveOwner && current.evolution?.status !== 'UNAVAILABLE', evolution: current.evolution };
     }

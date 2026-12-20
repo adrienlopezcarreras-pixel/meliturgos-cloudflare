@@ -1,3 +1,4 @@
+import { deriveDevelopmentJobId } from './development-request-identity.js';
 import {isBoundedIncidentPlan,isMax2ProofPlan} from './max2-local-plan-json.js';
 // Read-only admission for preparation of a local Teacher request.
 // This is NOT a cutover grant, an inference permission, or a release gate.
@@ -204,9 +205,43 @@ function preparable(job, purpose) {
 // pass its canonical repository, and claim QUEUED jobs through its existing
 // atomic claim first. Call again immediately before any guarded write;
 // use the repository's existing expected-revision CAS. No writes here.
-export async function inspectMax2PreTeacherAdmission({
+export function inspectMax2PreTeacherAdmission(args) {
+  return inspectPreparation(args, false);
+}
+
+// Re-enter only the original, unimplemented, supervised chat request.
+// A chat request never acquires the identity or rights of an internal job.
+export function pendingOwnerPreflight(job) {
+  const c=job?.optional_context;
+  return job?.requested_by==='owner-chat' && /^owner-chat-[a-f0-9]{32}$/.test(job.id) &&
+    ['QUEUED','COUNCIL_COMPLETE'].includes(job.status) && job.approval_status==='PENDING' &&
+    c?.source==='owner-chat' && c.candidate_branch_only===true && c.zero_added_cost===true &&
+    c.rule==='AI_COUNCIL_BEFORE_CODE' && !c.work_mode && !c.roadmap_id &&
+    typeof job.goal==='string' && job.goal.trim().length>0 && job.goal.length<=4000 &&
+    !job.candidate_branch && job.patch_json==null && Array.isArray(job.files_json) && !job.files_json.length &&
+    Array.isArray(job.tests_json) && !job.tests_json.length && !isMax2ReceiptMission(job) &&
+    !Object.keys(job.result_json||{}).length &&
+    Object.keys(job.plan_json||{}).every(k=>['max2_execution_policy','preflight','module_lab','chat_preflight_retry'].includes(k)) &&
+    (!job.plan_json?.preflight || job.plan_json.max2_execution_policy==='LOCAL_ONLY' &&
+      job.plan_json.preflight.execution_policy==='LOCAL_ONLY' &&
+      job.plan_json.preflight.provider_invocation_attempted===false &&
+      job.plan_json.preflight.cloud_fallback_allowed===false &&
+      job.plan_json.preflight.council?.degraded===true && job.plan_json.preflight.council.development_allowed===false);
+}
+export async function matchesOwnerPreflight(job) {
+  const c=job?.optional_context;
+  return pendingOwnerPreflight(job) && job.id===await deriveDevelopmentJobId({
+    requestedBy:'owner-chat',source:'owner-chat',conversationId:c.conversation_id,
+    requestKey:c.request_key,goal:job.goal});
+}
+export async function inspectOwnerPreflightResume(args) {
+  if (!await matchesOwnerPreflight(args?.job)) return wait('MAX2_OWNER_CHAT_PREFLIGHT_INELIGIBLE');
+  return inspectPreparation({...args,purpose:'owner-preflight'},true);
+}
+async function inspectPreparation({
   env, repository, job, runtimeLeaseOwner, signal, purpose = 'prepare', now = Date.now
-} = {}) {
+} = {}, ownerResume) {
+  const eligible = ownerResume ? pendingOwnerPreflight : preparable;
   if (signal?.aborted) return wait('MAX2_PRETEACHER_ABORTED');
   if (env?.MEL_AUTONOMY_ENGINE !== 'MAX2_ONLY' ||
       env?.MEL_MAX2_RUNTIME_ENABLED !== 'true' ||
@@ -219,7 +254,7 @@ export async function inspectMax2PreTeacherAdmission({
   if (!sha) return wait('MAX2_PRETEACHER_WORKER_SHA_REQUIRED');
   if (!env?.DB?.prepare || !repository?.get)
     return wait('MAX2_PRETEACHER_CANONICAL_REPOSITORY_REQUIRED');
-  if (!preparable(job, purpose)) {
+  if (!eligible(job, purpose)) {
     if (job?.optional_context?.work_mode === 'VERIFY_RUNTIME')
       return wait('MAX2_PRETEACHER_RUNTIME_VERIFICATION_REQUIRED');
     if (isMax2ReceiptMission(job))
@@ -237,7 +272,8 @@ export async function inspectMax2PreTeacherAdmission({
     if (!await verifyMax2AutonomyLeaseFence({ db: env.DB, owner: runtimeLeaseOwner, now: now() }))
       return wait('MAX2_PRETEACHER_LEASE_REQUIRED');
     const current = await repository.get(job.id);
-    if (!preparable(current, purpose) || current.id !== job.id ||
+    if (!eligible(current, purpose) || current.id !== job.id ||
+        (ownerResume && current.goal !== job.goal) ||
         current.updated_at !== job.updated_at || current.status !== job.status ||
         JSON.stringify(current.optional_context) !== JSON.stringify(job.optional_context) ||
         JSON.stringify(current.plan_json) !== JSON.stringify(job.plan_json) ||
@@ -253,7 +289,7 @@ export async function inspectMax2PreTeacherAdmission({
         env.MEL_MAX2_RUNTIME_ENABLED !== 'true' ||
         env.MEL_MAX2_LOCAL_RUNTIME_ENABLED !== 'true' || deployedSha(env) !== sha)
       return wait('MAX2_PRETEACHER_DISABLED');
-    return { allowed: true, code: purpose === 'verify' || purpose === 'verify-claim' ? 'MAX2_RUNTIME_VERIFICATION_ONLY' : 'MAX2_PRETEACHER_PREPARATION_ONLY',
+    return { allowed: true, code: ownerResume ? 'MAX2_OWNER_CHAT_PREFLIGHT_ONLY' : purpose === 'verify' || purpose === 'verify-claim' ? 'MAX2_RUNTIME_VERIFICATION_ONLY' : 'MAX2_PRETEACHER_PREPARATION_ONLY',
       executionPolicy: 'LOCAL_ONLY', jobId: current.id,
       jobRevision: current.updated_at, workerSha: sha, ownerControlVersion: before.version,
       inferenceAllowed: false, developmentAllowed: false, releaseAuthorized: false };
