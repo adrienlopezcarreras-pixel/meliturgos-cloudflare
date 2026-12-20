@@ -13,6 +13,7 @@ import { createGen2Runtime } from '../core/orchestrator/gen2-runtime.js';
 import { buildContext, localMemoryNote } from '../core/orchestrator/context-builder.js';
 import { activeMemoryWindow } from '../memory/active-memory-window.js';
 import { createConversationService } from '../conversations/conversation-service.js';
+import { melReplyOutcome } from '../chat/reply-outcome.js';
 import { requireAuth, isReleaseSmokeRequest } from '../core/security.js';
 import { approvedCapabilitiesFromRequest } from '../security/approval-gates.js';
 import { runtimeCapabilityPermissions } from '../security/runtime-permissions.js';
@@ -1866,12 +1867,20 @@ export async function handleNativeChat(request, env, options = {}) {
     } catch { recent = []; }
   }
   const clientMessageId = String(body.client_message_id || body.message_id || '').replace(/[^a-zA-Z0-9_.:-]/g, '').slice(0, 80);
-  if (service && clientMessageId) {
+  if (service) {
     const archiveMessage = service.archiveMessage.bind(service);
-    service.archiveMessage = (input = {}) => archiveMessage({
-      ...input,
-      metadata: { ...(input.metadata && typeof input.metadata === 'object' ? input.metadata : {}), client_message_id: clientMessageId },
-    });
+    const mode = professorRoute ? body.intent_context.requested_mode
+      : body.intent_context?.surface === 'mel-normal' ? 'normal' : null;
+    service.archiveMessage = (input = {}) => {
+      const metadata = { ...input.metadata, ...(mode ? {mode} : {}),
+        ...(clientMessageId ? {client_message_id:clientMessageId} : {}) };
+      if (input.role === 'assistant' && metadata.streamed === true) {
+        metadata.outcome = melReplyOutcome(metadata);
+      }
+      return archiveMessage({ ...input, metadata });
+    };
+  }
+  if (service && clientMessageId) {
     // Completed connected reads replay their durable answer. This uses the
     // existing archive, without claiming at-most-once execution before commit.
     const connected = body.capability?.id ? body.capability : inferConnectedDataCapability(text);
@@ -1881,8 +1890,11 @@ export async function handleNativeChat(request, env, options = {}) {
       catch { return chatResult({ ok:false, code:'CHAT_REPLAY_LOOKUP_FAILED' }, { status:503, headers:{ 'cache-control':'no-store' } }); }
       if (archivedTurn) {
         if (archivedTurn.user.content !== text) return chatResult({ ok:false, code:'CLIENT_MESSAGE_ID_CONFLICT' }, { status:409, headers:{ 'cache-control':'no-store' } });
+        const meta = archivedTurn.assistant.metadata || {};
+        const outcome = melReplyOutcome(meta);
         return chatResult({
-          ok:true, text:archivedTurn.assistant.content,
+          ok:outcome === 'RESULT', outcome, text:archivedTurn.assistant.content,
+          ...(['code','conversation','normal'].includes(meta.mode) ? {mode:meta.mode} : {}),
           model:archivedTurn.assistant.model || 'archived-connected-read', provider:'mel',
           response_mode:'archived-connected-read', replayed:true, archive_saved:true,
           capability_used:[], tool_results:[],
@@ -1920,7 +1932,7 @@ export async function handleNativeChat(request, env, options = {}) {
     try {
       const userWrite = await service.archiveMessage({conversationId, deviceId, role:'user', content:text, timestamp:Date.now(), provenance:userProvenance, metadata:userMetadata});
       if (userWrite?.conflict) return conflict();
-      await service.archiveMessage({conversationId, deviceId, role:'assistant', content:answer, model:'d1-statistics', timestamp:Date.now()+1, provenance:'native-chat:conversation-count'});
+      await service.archiveMessage({conversationId, deviceId, role:'assistant', content:answer, model:'d1-statistics', timestamp:Date.now()+1, provenance:'native-chat:conversation-count', metadata:{outcome:'RESULT'}});
       // A concurrent retry may have observed a different count. Report only
       // the answer that actually won the immutable archive key.
       if (clientMessageId) {
@@ -2528,6 +2540,7 @@ export async function handleNativeChat(request, env, options = {}) {
           provenance:'native-chat:autonomy-runtime',
           metadata:{
             capability: autonomyRuntimeObservedRow.capability,
+            outcome:melReplyOutcome({operation_ok:runtimeResult.ok}),
             runtime_status: runtimeResult.status || null,
             advanced: runtimeResult.advanced === true,
             response_grounding: 'deterministic-autonomy-runtime',
@@ -2718,7 +2731,7 @@ export async function handleNativeChat(request, env, options = {}) {
         await service.archiveMessage({
           conversationId, deviceId, role:'assistant', content:responseText, timestamp:Date.now()+1,
           provenance:'native-chat:capability-receipt', metadata:{
-            ...analysis, receipts:rows.map(row => ({ capability:row.capability, status:row.status, error_code:row.error || null })),
+            outcome:melReplyOutcome(receipt), ...analysis, receipts:rows.map(row => ({ capability:row.capability, status:row.status, error_code:row.error || null })),
           },
         });
         archiveSaved = true;
@@ -3508,7 +3521,7 @@ export async function handleNativeChat(request, env, options = {}) {
   if (service) {
     try {
       await service.archiveMessage({ conversationId, deviceId, role: 'user', content: text, capabilitiesUsed: capabilitiesUsed.length ? capabilitiesUsed : null, timestamp: Date.now(), provenance: userProvenance, metadata: userMetadata });
-      await service.archiveMessage({ conversationId, deviceId, role: 'assistant', content: responseText, model: ai.model, capabilitiesUsed: capabilitiesUsed.length ? capabilitiesUsed : null, timestamp: Date.now() + 1, provenance: automaticCouncilAccepted ? 'native-chat:council-recovery' : (ai.augmentio_used ? 'native-chat:augmentio' : 'native-chat'), metadata: { lora_mode:requireLora ? 'uncensored' : 'automatic', active_lora:(chatLoraReceipt(activeAdapter, ai) || qwen3LoraReceipt(requestedQwen3, ai)), ...responseMedia, ...(ai.inference_unavailable ? { analysis_available:false,analysis_error:'CHAT_INFERENCE_FAILED' } : {}), ...(automaticCouncilAccepted ? { council_recovery:true, xp_gain:Number(automaticCouncilXp.xp_gain || 0) } : {}) } });
+      await service.archiveMessage({ conversationId, deviceId, role: 'assistant', content: responseText, model: ai.model, capabilitiesUsed: capabilitiesUsed.length ? capabilitiesUsed : null, timestamp: Date.now() + 1, provenance: automaticCouncilAccepted ? 'native-chat:council-recovery' : (ai.augmentio_used ? 'native-chat:augmentio' : 'native-chat'), metadata: { outcome:melReplyOutcome({response_truncated:ai.truncated}), lora_mode:requireLora ? 'uncensored' : 'automatic', active_lora:(chatLoraReceipt(activeAdapter, ai) || qwen3LoraReceipt(requestedQwen3, ai)), ...responseMedia, ...(ai.inference_unavailable ? { analysis_available:false,analysis_error:'CHAT_INFERENCE_FAILED' } : {}), ...(automaticCouncilAccepted ? { council_recovery:true, xp_gain:Number(automaticCouncilXp.xp_gain || 0) } : {}) } });
       archiveSaved = true;
     } catch { archiveSaved = false; }
   }
