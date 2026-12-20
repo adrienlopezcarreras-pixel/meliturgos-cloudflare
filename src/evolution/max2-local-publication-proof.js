@@ -1,6 +1,6 @@
 // Read-only independent join of candidate publication to persisted local
 // command records. This is NOT a live execution or release qualification.
-import { isMax2LocalOutputComplete } from './max2-local-only-contract.js';
+import { completedMax2LocalCommand,isMax2LocalOutputComplete } from './max2-local-only-contract.js';
 import {verifyWorkDag} from '../work/work-dag.js';
 import {planSha256} from '../portability/atomic-dispatch.mjs';
 import {evaluateOptionalAiResultProof} from '../devices/companion-compute-admission.js';
@@ -46,13 +46,12 @@ export async function verifyMax2LocalPublicationReceipts(db,job,grant){
    if(!rec||rec.schema!=='mel.max2.local-receipt/v1'||rec.deviceId!==spec.deviceId||
       !id(rec.commandId)||!id(rec.sessionId)||!id(rec.leaseOwner)||!digest(rec.planDigest)||!Number.isSafeInteger(rec.deadlineAt)||
       expected?.receiptId!==rec.operationId||expected?.commandId!==rec.commandId||!digest(expected?.resultDigest))return null;
-   const row=await db.prepare('SELECT status,session_id,plan_json,result_json,created_at,finished_at FROM computer_commands WHERE id=? AND device_id=? LIMIT 1')
+   const row=await db.prepare('SELECT status,session_id,plan_json,result_json,error_code,created_at,claimed_at,finished_at FROM computer_commands WHERE id=? AND device_id=? LIMIT 1')
     .bind(rec.commandId,spec.deviceId).first();
    if(!row||row.status!=='SUCCEEDED'||row.session_id!==rec.sessionId||
       typeof row.plan_json!=='string'||typeof row.result_json!=='string'||
       await planSha256(row.plan_json)!==rec.planDigest||await planSha256(row.result_json)!==expected.resultDigest||
-      !Number.isSafeInteger(row.created_at)||row.created_at<=0||!Number.isSafeInteger(row.finished_at)||
-      row.finished_at<row.created_at||row.finished_at>=rec.deadlineAt||
+      !completedMax2LocalCommand(row,rec.deadlineAt)||
       row.created_at<grant.approvedAt||row.finished_at>=grant.expiresAt)return null;
    const plan=JSON.parse(row.plan_json),result=JSON.parse(row.result_json),step=plan.steps?.[0],payload=step?.payload;
    if(plan.schema!=='mel.sovereignty.local-command/v1'||plan.owner_authorized!==true||plan.internal_executor!==true||

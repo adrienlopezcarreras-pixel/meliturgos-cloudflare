@@ -48,7 +48,7 @@ const checkpointColumns = Object.entries(planChecks).map(([key,predicate]) =>
 // Read only a shape label from a completed bounded incident. The database
 // never sends response bytes, field values, command ids or session ids.
 // This projection explains likely causes. Only the runtime validates plans.
-const shapes = new Set(['FORMAT','FIELDS','DECISION','PATH','BLANK','LENGTH','PLACEHOLDER','MULTILINE','REVIEW']);
+const shapes = new Set(['FORMAT','FIELDS','DECISION','PATH','BLANK','LENGTH','PLACEHOLDER','MULTILINE','TEMPLATE','MARKUP','REVIEW']);
 const planShapeColumns = [0,1].map(i=>{
   const receipt=key=>"json_extract(dev_jobs.result_json,'$.max2_local_journal["+i+"]."+key+"')";
   const text="trim(json_extract(c.result_json,'$.outputs[0].text'),char(9,10,13,32))";
@@ -69,6 +69,13 @@ const planShapeColumns = [0,1].map(i=>{
       WHEN EXISTS(SELECT 1 FROM json_each(body) WHERE lower(trim(value)) IN
         ('none','null','n/a','na','-','...','todo','no','non','aucun','aucune','false','tbd','sans objet')) THEN 'PLACEHOLDER'
       WHEN EXISTS(SELECT 1 FROM json_each(body) WHERE instr(value,char(10)) OR instr(value,char(13))) THEN 'MULTILINE'
+      WHEN json_extract(dev_jobs.result_json,'$.teacher_bridge.request.spec.local_incident_format')='compact-v2'
+        AND EXISTS(SELECT 1 FROM json_each(body) WHERE instr(lower(value),'<fix cause>') OR
+        instr(lower(value),'<input expected>') OR instr(lower(value),'<acceptance check>') OR
+        instr(lower(value),'<existing function>') OR instr(lower(value),'<undo step>') OR
+        instr(lower(value),'<specific risk>')) THEN 'TEMPLATE'
+      WHEN json_extract(dev_jobs.result_json,'$.teacher_bridge.request.spec.local_incident_format')='compact-v2'
+        AND EXISTS(SELECT 1 FROM json_each(body) WHERE value GLOB '*<?*>*') THEN 'MARKUP'
       ELSE 'REVIEW' END
       FROM (SELECT CASE WHEN json_valid(c.result_json) THEN ${stripped} END AS body FROM computer_commands c
         WHERE c.id=${receipt('commandId')} AND c.device_id=${receipt('deviceId')} AND c.session_id=${receipt('sessionId')}

@@ -123,7 +123,7 @@ test('the interrupted plan projection only returns fixed checks and keeps uncert
 
 test('completed incident projects only bounded plan labels, tied to the exact device, session and command',async t=>{
  const db=sqliteD1();t.after(()=>db.close());await missionTables(db);
- const spec={local_incident_plan:'bounded-text-v1',local_focus:{ranges:[{path:'PRIVATE_SOURCE'}]}};
+ const spec={local_incident_plan:'bounded-text-v1',local_incident_format:'compact-v2',local_focus:{ranges:[{path:'PRIVATE_SOURCE'}]}};
  const journal=[1,2].map(n=>({schema:'mel.max2.local-receipt/v1',nodeId:'max2-plan-'+n,deviceId:'PRIVATE_DEVICE',
   sessionId:'PRIVATE_SESSION'+n,commandId:'PRIVATE_COMMAND'+n}));
  const job={teacher_bridge:{request:{spec}},max2_local_journal:journal,work_dag:{status:'COMPLETED'}};
@@ -136,6 +136,9 @@ test('completed incident projects only bounded plan labels, tied to the exact de
   .bind(r.commandId,r.deviceId,'SUCCEEDED',0,1,'{}',r.sessionId,result(JSON.stringify(plan))).run();
  for(const [patch,expected] of [[{CHANGEMENTS:'A'.repeat(49)},'LENGTH'],[{TESTS:' '},'BLANK'],[{RISQUES:'None'},'PLACEHOLDER'],
    [{TESTS:'A\nB'},'MULTILINE'],[{FICHIERS:'OTHER_PRIVATE'},'PATH'],[{LIVE_CHECKS:'yes'},'DECISION'],[{TESTS:[]},'FIELDS'],
+   [{RISQUES:'<specific risk>'},'TEMPLATE'],[{CHANGEMENTS:'<fix cause>'},'TEMPLATE'],
+   [JSON.stringify({...plan,TESTS:'<input expected>'}).replace('<','\\u003c'),'TEMPLATE'],
+   [{CHANGEMENTS:'<other private markup>'},'MARKUP'],
    ['not-json','FORMAT'],['```json\n'+JSON.stringify(plan)+'\n```','REVIEW']]){
   await db.prepare('UPDATE computer_commands SET result_json=? WHERE id=?')
    .bind(result(typeof patch==='string'?patch:JSON.stringify({...plan,...patch})),journal[0].commandId).run();

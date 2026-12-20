@@ -916,7 +916,7 @@ test('media.fixture.verify',async()=>{const id='media.fixture.verify';assert.equ
      'DECISION: IMPLEMENT\nFICHIERS: '+codePath+', '+testPath+'\nCHANGEMENTS: correction minimale\nREUTILISATION: conserver le runtime\nTESTS: node --test\nRISQUES: régression\nROLLBACK: revert\nCRITERES_DE_FIN: CI verte';
     const result={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',ollama_cloud_disabled:true,
      model:payload.model,model_digest:payload.model_digest,text}]};
-    await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',result_json=?,finished_at=? WHERE id=?")
+    await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',claimed_at=created_at,result_json=?,finished_at=? WHERE id=?")
      .bind(JSON.stringify(result),Date.now(),row.id).run();
    }
    return out;
@@ -1032,6 +1032,14 @@ test('media.fixture.verify',async()=>{const id='media.fixture.verify';assert.equ
   assert.equal(calls.length,3);assert.equal(cloudCalls,0);
   if(runtimePilot){
    assert.equal(await f.repository.claimPrepared(job.id),null);
+   for(const [index,entry] of terminal.result_json.max2_local_journal.entries()){
+    await db.prepare('UPDATE computer_commands SET claimed_at=NULL WHERE id=?').bind(entry.commandId).run();
+    const missing=await verifyMax2BridgeAuthorization(db,terminal);
+    assert.equal(missing.code,index===2?'MAX2_LOCAL_IMPLEMENTATION_RECEIPT_INVALID':'MAX2_LOCAL_PLANNING_RECEIPT_INVALID');
+    assert.equal(missing.localProofVerified,undefined);
+    await db.prepare('UPDATE computer_commands SET claimed_at=created_at WHERE id=?').bind(entry.commandId).run();
+   }
+   assert.equal((await verifyMax2BridgeAuthorization(db,terminal)).localProofVerified,true);
    const receipt=terminal.result_json.max2_local_journal[2];
    const row=await db.prepare('SELECT result_json FROM computer_commands WHERE id=?').bind(receipt.commandId).first();
    const changed=JSON.parse(row.result_json);changed.outputs[0].text+=' tampered';

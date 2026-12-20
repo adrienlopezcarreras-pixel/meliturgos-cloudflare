@@ -43,7 +43,7 @@ async function fixture(fn){
     const persisted=await repository.get(job.id);
     assert.equal(persisted.result_json.max2_local_journal.filter(receipt=>receipt.commandId===row.id).length,1);
     const output={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',ollama_cloud_disabled:true,model:plan.steps[0].payload.model,...(plan.steps[0].payload.model_digest!==undefined?{model_digest:plan.steps[0].payload.model_digest}:{}),text:'fixture answer'}]};
-    await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',result_json=?,finished_at=? WHERE id=?")
+    await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',claimed_at=created_at,result_json=?,finished_at=? WHERE id=?")
       .bind(JSON.stringify(output),Date.now(),row.id).run();
    }
    return result;
@@ -440,5 +440,26 @@ test('stored partial MAX2 results are not candidate proof and do not dispatch ag
  const complete=await update({ok:true,done:true,done_reason:'stop',eval_count:64,truncated:false});
  assert.equal(complete.kind,'MAX2_LOCAL_RESULT_OBSERVED');
  assert.equal(complete.text,valid.text);
+ assert.equal(dispatches(),1);
+}));
+
+test('a SUCCEEDED plan requires a consistent recorded claim and cannot be replayed after a contradictory receipt',()=>fixture(async({run,dispatches,db})=>{
+ const result=await run();
+ assert.equal(result.kind,'MAX2_LOCAL_RESULT_OBSERVED');
+ const id=result.commandId;
+ const original=await db.prepare('SELECT created_at,finished_at FROM computer_commands WHERE id=?').bind(id).first();
+ for(const claim of [null,original.created_at-1,original.finished_at+1]){
+  await db.prepare('UPDATE computer_commands SET claimed_at=? WHERE id=?').bind(claim,id).run();
+  const observations=await Promise.all(Array.from({length:16},()=>run()));
+  for(const observed of observations){
+   assert.equal(observed.code,'MAX2_LOCAL_RESULT_UNVERIFIED');
+   assert.equal(observed.text,undefined);
+  }
+  assert.equal(dispatches(),1);
+ }
+ await db.prepare("UPDATE computer_commands SET claimed_at=created_at,error_code='CONFLICT' WHERE id=?").bind(id).run();
+ assert.equal((await run()).code,'MAX2_LOCAL_RESULT_UNVERIFIED');
+ await db.prepare('UPDATE computer_commands SET error_code=NULL WHERE id=?').bind(id).run();
+ assert.equal((await run()).resultDigest,result.resultDigest);
  assert.equal(dispatches(),1);
 }));

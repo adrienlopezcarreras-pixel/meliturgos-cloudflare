@@ -2,7 +2,7 @@
 // receipts. The caller must own the existing autonomy lease and provide a
 // fresh, authoritative async fence check; never infer permission from a lab
 // preflight, or create a parallel dispatcher.
-import { isMax2LocalOutputComplete } from './max2-local-only-contract.js';
+import { completedMax2LocalCommand,isMax2LocalOutputComplete } from './max2-local-only-contract.js';
 import { isMax2LocalOnly, readMax2LocalReadiness } from './max2-local-only-policy.js';
 import { WorkDagRunner, verifyWorkDag } from '../work/work-dag.js';
 import { assertMax2MeteredRuntimeBindings } from './max2-runtime-binding-guard.js';
@@ -104,14 +104,14 @@ export async function runMax2BoundedWorkDag({
           !receipt.command_id || !receipt.device_id || !receipt.session_id ||
           !/^[a-f0-9]{64}$/.test(receipt.plan_sha256 || ''))
         fail('MAX2_LOCAL_RECEIPT_UNVERIFIED');
-      const row = await env.DB.prepare('SELECT status,session_id,plan_json,result_json,finished_at FROM computer_commands WHERE id=? AND device_id=? LIMIT 1')
+      const row = await env.DB.prepare('SELECT status,session_id,plan_json,result_json,error_code,created_at,claimed_at,finished_at FROM computer_commands WHERE id=? AND device_id=? LIMIT 1')
         .bind(receipt.command_id,receipt.device_id).first();
       if (!row || row.status !== 'SUCCEEDED')
         fail('MAX2_LOCAL_RECEIPT_PENDING_RECONCILIATION');
       if (row.session_id !== receipt.session_id || typeof row.plan_json !== 'string' ||
           await planSha256(row.plan_json) !== receipt.plan_sha256 ||
-          !Number.isSafeInteger(row.finished_at) || row.finished_at < receipt.prepared_at ||
-          row.finished_at > receipt.deadline_at)
+          !completedMax2LocalCommand(row,receipt.deadline_at) ||
+          !Number.isSafeInteger(receipt.prepared_at) || row.created_at < receipt.prepared_at)
         fail('MAX2_LOCAL_RECEIPT_UNVERIFIED');
       let plan, output;
       try {

@@ -49,6 +49,17 @@ export function classifyMax2LocalReceipt(op, receipt) {
     cloudFallbackAllowed:false,activationAuthorized:false};
 }
 
+// Planning and independent publication must agree on the physical
+// command's lifecycle. A missing claim is not permission to submit again.
+export function completedMax2LocalCommand(row,deadline,now=Date.now()){
+  return row?.status==='SUCCEEDED'&&row.error_code===null&&
+    Number.isSafeInteger(row.created_at)&&row.created_at>0&&
+    Number.isSafeInteger(row.claimed_at)&&row.claimed_at>=row.created_at&&
+    Number.isSafeInteger(row.finished_at)&&row.finished_at>=row.claimed_at&&
+    Number.isSafeInteger(now)&&row.finished_at<=now&&
+    Number.isSafeInteger(deadline)&&row.finished_at<deadline&&deadline<=row.created_at+120000;
+}
+
 // A successful queue entry does not prove the model finished. Older local
 // receipts omit completion fields. Once supplied, every field must agree.
 // The caller independently checks transport, text, model and provenance.
