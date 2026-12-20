@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-preuve-apres-preparation-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Distinguer la préparation du paquet de sa qualification indépendante.',
+    input: 'Les cycles suivants relisent les sources alors que le paquet est déjà enregistré et le motif d’attente reste vide.',
+    before: 'Reconstruire la proposition à chaque cycle et perdre un changement de branche si le transport de secours répond.',
+    after: 'Vérifier la branche à distance, respecter toute divergence confirmée, contrôler la mission et les reçus indépendamment et signaler la qualification encore nécessaire.',
+    rationale: 'La préparation constitue un seul progrès. Une révision installée ne permet pas de déduire la version actuelle de la branche. Une observation ne donne aucune autorité de publier.',
+    tests: ['tests/gen2/max2-local-teacher-review.test.mjs','tests/github-code-head-fallback.test.mjs'],
+    tags: ['max2','bridge','github','proof'],
+    validated: true,
+    quality: 1,
+    created_at: 1797766739283
+  }),
+  Object.freeze({
     id: 'codex-work-lecture-brouillon-historique-20261220',
     source: 'codex',
     domain: 'execution-governance',

@@ -216,6 +216,16 @@ function assertTeacherApprovedHead(head, bridge) {
   return approvedSha;
 }
 
+// Observation of a persisted candidate is read-only. Check the current
+// branch instead of a historical snapshot, even during immutable planning.
+export async function inspectMax2PackageHead(env, bridge, fetchImpl) {
+  const { config, reader } = codeReader(env, fetchImpl, bridge);
+  assertTeacherApprovedBranch(config, bridge);
+  const head = await readApprovedHead(reader, bridge);
+  if (head.remote_verified !== true) throw new Error('MAX2_LOCAL_PACKAGE_HEAD_UNCONFIRMED');
+  return head.sha;
+}
+
 async function readApprovedHead(reader, bridge, { movedCode = 'TEACHER_APPROVAL_CANDIDATE_SHA_STALE' } = {}) {
   try {
     const head = await reader.head();

@@ -312,15 +312,19 @@ export function createGitHubCodeReader({ repository, branch = DEFAULT_BRANCH, to
     // CODE_HEAD_READ_FAILED. Git's smart-HTTP ref advertisement has no such
     // quota and is the same source of truth for a public repository.
     if (!/^[0-9a-f]{40}$/i.test(ref)) {
+      let advertised;
       try {
         const adv = await fetchImpl(`https://github.com/${repo}.git/info/refs?service=git-upload-pack`, { headers: { 'user-agent': 'git/2.45 meliturgos-code-reader' } });
         if (adv?.ok) {
           const body = await adv.text();
           const escaped = ref.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
           const match = body.match(new RegExp('([0-9a-f]{40}) refs/heads/' + escaped + '(?:\\u0000|\\n|$)'));
-          if (match) return checked(match[1], 'git-smart-http');
+          advertised = match?.[1];
         }
       } catch {}
+      // A transport failure can use an immutable snapshot. A different
+      // branch head is positive evidence and must reach the caller.
+      if (advertised) return checked(advertised, 'git-smart-http');
     }
 
     // The Worker preview is itself immutable evidence of the exact candidate

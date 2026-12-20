@@ -1,14 +1,14 @@
 import {authorizedPackage} from './max2-candidate-qualification.js';
 // Existing runtime calls this only for its selected canonical job. No new
 // scheduler, endpoint, lease, provider meter or production deployment.
-import { readMax2OwnerCutover,isMax2ReceiptMission,refreshExpiredMax2OwnerCutover } from './max2-owner-cutover.js';
+import { verifyMax2BridgeAuthorization,readMax2OwnerCutover,isMax2ReceiptMission,refreshExpiredMax2OwnerCutover } from './max2-owner-cutover.js';
 import {inspectMax2RepairEvidence} from './max2-repair-evidence.js';
 import { verifyMax2AutonomyLeaseFence } from './max2-runtime-lease-fence.js';
 import { readMax2OneClickPolicy } from './max2-one-click-policy.js';
 import { isMax2LocalMission, readMax2LocalReadiness } from './max2-local-only-policy.js';
 import {isMax2LocalTeacherApproval} from './max2-preteacher-admission.js';
 import { localPcModelReady } from '../models/local-pc-model.js';
-import { runApprovedMax2MissionTick } from './autonomy-bridge-preparer.js';
+import { reusablePackage,runApprovedMax2MissionTick } from './autonomy-bridge-preparer.js';
 import { D1DevJobRepository } from '../dev/d1-dev-job-repository.js';
 // A review at the end of a planning-only grant has no external response
 // pending. Expose only a reason code. Never forward the model output.
@@ -82,9 +82,10 @@ export async function runMax2RuntimeHandoff({env,job,runtimeLeaseOwner,signal,fe
  if(!localGrant&&await local())return wait('MAX2_LOCAL_INDEPENDENT_ADAPTER_PROOF_REQUIRED');
  const repository=new D1DevJobRepository(env.DB);
  const same=JSON.stringify(grant);
- const verify=async()=>{
+ const verify=async(expected=null)=>{
   if(signal?.aborted||env.MEL_MAX2_RUNTIME_ENABLED!=='true'||buildSha(env)!==grant.workerSha||!await verifyMax2AutonomyLeaseFence({db:env.DB,owner:leaseOwner})||(localGrant&&env.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true')||(grant.repairRevisionDigest!==undefined&&env.MEL_MAX2_REPAIR_RUNTIME_ENABLED!=='true'))return false;
   const current=await repository.get(job.id);
+  if(expected && JSON.stringify(current)!==JSON.stringify(expected))return false;
   if(!localGrant&&await local(current))return false;
   if(only&&grant.repairRevisionDigest===undefined&&!isMax2LocalTeacherApproval(current))return false;
   const live=await readMax2OwnerCutover(env.DB,current);
@@ -93,9 +94,36 @@ export async function runMax2RuntimeHandoff({env,job,runtimeLeaseOwner,signal,fe
  if(!await verify())return wait('MAX2_RUNTIME_AUTHORITY_REQUIRED');
  const authority={jobId:grant.jobId,candidateSha:grant.candidateSha,workerSha,ownerControlVersion:grant.ownerControlVersion,
   teacherRequestId:grant.teacherRequestId,leaseOwner,executionPolicy:grant.executionPolicy,
-  ...(localGrant?{localPublication,modelSpecs:grant.modelSpecs,implementationSpec:grant.implementationSpec}:{}),verifyOwnerCutover:verify,
-  verifyRuntimeFence:verify,signal};
+  ...(localGrant?{localPublication,modelSpecs:grant.modelSpecs,implementationSpec:grant.implementationSpec}:{}),verifyOwnerCutover:()=>verify(),
+  verifyRuntimeFence:()=>verify(),signal};
  const before=await repository.get(job.id);
+ // The local package already exists. Only observe the current release and
+ // independent receipt check. This path can only wait, never enqueue,
+ // authorize, claim, apply or rebuild a package. A future dispatch must
+ // perform its own full validation, regardless of this diagnosis.
+ if(localPublication&&before?.result_json?.bridge_preparation?.status==='READY'){
+  let reason=null;
+  try{
+   const {inspectMax2PackageHead}=await import('./autonomy-implementation-planner.js');
+   const head=await inspectMax2PackageHead(env,before.result_json.teacher_bridge,fetchImpl);
+   if(head!==grant.candidateSha)reason='TEACHER_APPROVAL_CANDIDATE_SHA_STALE';
+  }catch(error){
+   reason=error?.code==='TEACHER_APPROVAL_CANDIDATE_SHA_STALE'?error.code:'MAX2_LOCAL_PACKAGE_HEAD_UNCONFIRMED';
+  }
+  if(!await verify(before))return wait('MAX2_RUNTIME_AUTHORITY_REQUIRED');
+  if(reason)return wait(reason);
+  const proof=await verifyMax2BridgeAuthorization(env.DB,before,{requireLocal:true});
+  if(!await verify(before))return wait('MAX2_RUNTIME_AUTHORITY_REQUIRED');
+  if(proof?.allowed!==false||proof.localProofVerified!==true||
+     proof.code!=='MAX2_LOCAL_BRIDGE_LIVE_QUALIFICATION_REQUIRED')
+   return wait('MAX2_LOCAL_PUBLICATION_PROOF_INVALID');
+  const implementation=before.result_json.implementation_proposal;
+  const bridgePreparation=reusablePackage(before,implementation);
+  if(!bridgePreparation)return wait('MAX2_LOCAL_PUBLICATION_PROOF_INVALID');
+  // Keep the existing read-back contract. Reuse never counts as new
+  // progress, and the explicit wait code reaches CORE and the watchdog.
+  return {...wait(proof.code),kind:'MAX2_BRIDGE_PACKAGE_PREPARED',implementation,bridgePreparation};
+ }
  // The default local pilot is evidence-only. Explicit local publication
  // can prepare candidate bytes but never claim, apply or deploy them.
  const result=localGrant&&!localPublication?await (await import('./autonomy-implementation-planner.js')).runApprovedMax2PlanningTick({

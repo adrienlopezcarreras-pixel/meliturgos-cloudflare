@@ -219,7 +219,7 @@ const progressReasons=new Set([
  'MAX2_PLANNING_PUBLICATION_FENCE_REQUIRED','MAX2_PLANNING_PUBLICATION_CONFLICT',
  'MAX2_PLANNING_PUBLICATION_UNCONFIRMED','MAX2_PLANNING_INSPECTION_UNCONFIRMED',
  'MAX2_LOCAL_MENTOR_CONTEXT_TOO_LARGE','MAX2_LOCAL_PLANNING_ONLY_COMPLETE',
- 'MAX2_LOCAL_PUBLICATION_DISABLED','MAX2_LOCAL_PUBLICATION_PROOF_INVALID',
+ 'MAX2_LOCAL_PUBLICATION_DISABLED','MAX2_LOCAL_PUBLICATION_PROOF_INVALID','MAX2_LOCAL_PACKAGE_HEAD_UNCONFIRMED',
  'MAX2_LOCAL_BRIDGE_LIVE_QUALIFICATION_REQUIRED','MAX2_LOCAL_BRIDGE_PUBLICATION_NOT_QUALIFIED',
  'MAX2_LOCAL_COMPUTE_WAIT','MAX2_LOCAL_TEACHER_COMPUTE_WAIT','MAX2_LOCAL_TEACHER_RETRY_LIMIT',
  'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED',
@@ -274,19 +274,38 @@ const localFailureCodes=new Set([
 async function localReceiptDiagnosis(select,row){
  let result;
  try{result=parseMissionColumn(row.result_json,{},'object');}catch{return null;}
- const records=result.max2_local_journal;
- if(records===undefined)return null;
  const unknown=reason=>({state:'UNKNOWN',reason,replay_safe:false});
- if(!Array.isArray(records)||records.length>32)return unknown('JOURNAL_INVALID');
- const nodes=new Set(),commands=new Set();
- for(const r of records){
-  if(r?.schema!=='mel.max2.local-receipt/v1'||!localId(r.nodeId)||!/^local-[a-f0-9]{64}$/.test(r.operationId??'')||
-    !localId(r.deviceId)||!localId(r.commandId)||!localId(r.sessionId)||!sha64(r.planDigest)||!uint(r.deadlineAt)||r.deadlineAt===0||
-    nodes.has(r.nodeId)||commands.has(r.commandId))return unknown('JOURNAL_INVALID');
-  nodes.add(r.nodeId);commands.add(r.commandId);
+ const teacher=row.status==='WAITING_TEACHER'&&result.max2_local_teacher_receipts!==undefined;
+ let r;
+ if(teacher){
+  const request=result.teacher_bridge?.request,records=result.max2_local_teacher_receipts;
+  if(!localId(request?.request_id)||!sha(request.target_sha)||!Array.isArray(records)||records.length>8)
+   return unknown('JOURNAL_INVALID');
+  const current=records.filter(entry=>entry?.requestId===request.request_id);
+  if(!current.length)return {state:'EMPTY',replay_safe:false};
+  const item=current[0],identity=item.identity;
+  if(current.length!==1||item.schema!=='mel.max2.local-teacher-receipt/v1'||
+     identity?.jobId!==row.id||identity.requestId!==request.request_id||identity.candidateSha!==request.target_sha||
+     !sha(identity.workerSha)||!uint(identity.ownerControlVersion)||!identity.ownerControlVersion||
+     !localId(identity.deviceId)||!localId(item.commandId)||!localId(item.sessionId)||!uint(item.deadlineAt)||
+     !sha64(item.planDigest)||!sha64(identity.inputDigest)||!sha64(identity.modelDigest)||
+     typeof identity.model!=='string'||!identity.model||await sha256Json(request)!==item.requestDigest)
+   return unknown('JOURNAL_INVALID');
+  r={...item,deviceId:identity.deviceId};
+ }else{
+  const records=result.max2_local_journal;
+  if(records===undefined)return null;
+  if(!Array.isArray(records)||records.length>32)return unknown('JOURNAL_INVALID');
+  const nodes=new Set(),commands=new Set();
+  for(const r of records){
+   if(r?.schema!=='mel.max2.local-receipt/v1'||!localId(r.nodeId)||!/^local-[a-f0-9]{64}$/.test(r.operationId??'')||
+     !localId(r.deviceId)||!localId(r.commandId)||!localId(r.sessionId)||!sha64(r.planDigest)||!uint(r.deadlineAt)||r.deadlineAt===0||
+     nodes.has(r.nodeId)||commands.has(r.commandId))return unknown('JOURNAL_INVALID');
+   nodes.add(r.nodeId);commands.add(r.commandId);
+  }
+  // Inspect only the latest bound command; the outer snapshot reads it twice.
+  r=records.at(-1);
  }
- // Inspect only the latest bound command; the outer snapshot reads it twice.
- const r=records.at(-1);
  if(!r)return {state:'EMPTY',replay_safe:false};
  const rows=await select(LOCAL_COMMAND_SQL,[r.commandId,r.deviceId]);
  if(rows.length!==1)return unknown('COMMAND_NOT_UNIQUE');
@@ -297,6 +316,10 @@ async function localReceiptDiagnosis(select,row){
  if(p?.schema!=='mel.sovereignty.local-command/v1'||p.owner_authorized!==true||p.internal_executor!==true||
    !Array.isArray(p.steps)||p.steps.length!==1||step?.action!=='sovereignty.ai.invoke'||payload?.local_only!==true||
    payload.required_compute_profile!=='light'||payload.owner_inference_deadline_ms!==r.deadlineAt)return unknown('PLAN_INVALID');
+ if(teacher&&(payload.model!==r.identity.model||payload.model_digest!==r.identity.modelDigest||
+    !Array.isArray(payload.messages)||!uint(payload.max_tokens)||!payload.max_tokens||
+    await sha256Json({messages:payload.messages,max_tokens:payload.max_tokens})!==r.identity.inputDigest||
+    r.deadlineAt<=c.created_at||r.deadlineAt>c.created_at+120000))return unknown('PLAN_INVALID');
  if(!uint(c.created_at)||c.created_at===0||!['PENDING','CLAIMED','RUNNING','FAILED','SUCCEEDED'].includes(c.status))return unknown('COMMAND_STATE_INVALID');
  if(c.status==='SUCCEEDED'&&!completedMax2LocalCommand(c,r.deadlineAt))return unknown('COMMAND_STATE_INVALID');
  const terminal=['FAILED','SUCCEEDED'].includes(c.status);
@@ -304,7 +327,7 @@ async function localReceiptDiagnosis(select,row){
  if(c.claimed_at!==null&&(!uint(c.claimed_at)||c.claimed_at<c.created_at||(terminal&&c.claimed_at>c.finished_at)))return unknown('COMMAND_STATE_INVALID');
  // Project only fixed labels after correlation. A journal entry cannot
  // establish that a command is reusable or that a grant is current.
- const stage=r.nodeId==='max2-plan-1'?'FIRST_PLAN':r.nodeId==='max2-plan-2'?'SECOND_PLAN':
+ const stage=teacher?'TEACHER':r.nodeId==='max2-plan-1'?'FIRST_PLAN':r.nodeId==='max2-plan-2'?'SECOND_PLAN':
   r.nodeId==='max2-implement-1'?'IMPLEMENTATION':'OTHER';
  const spec=result.teacher_bridge?.request?.spec,v=spec?.local_planning_prompt_version;
  const version=[5,6,7].includes(v)?v:spec&&typeof spec==='object'&&!Array.isArray(spec)&&v===undefined?'LEGACY':'UNKNOWN';

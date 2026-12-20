@@ -62,6 +62,8 @@ rule('CHECK_TEACHER', true, 'Le plan a reçu un avis favorable, mais le reçu Te
   'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED');
 rule('PLAN_ONLY', true, 'Le mandat se termine au plan. La préparation de code reste désactivée.',
   'MAX2_LOCAL_PLANNING_ONLY_COMPLETE', 'MAX2_LOCAL_PUBLICATION_DISABLED');
+rule('CHECK_PUBLICATION', true, 'Je conserve le paquet. Je dois relire la version candidate avant de confirmer que la revue reste valable.',
+  'MAX2_LOCAL_PACKAGE_HEAD_UNCONFIRMED');
 rule('QUALIFY_CANDIDATE', true, 'Le pont attend une qualification indépendante sur le poste réel. Je dois vérifier les reçus des deux plans, le code, les tests et la version candidate avant de publier.',
   'MAX2_LOCAL_BRIDGE_LIVE_QUALIFICATION_REQUIRED','MAX2_LOCAL_BRIDGE_PUBLICATION_NOT_QUALIFIED');
 rule('CHECK_PUBLICATION', true, 'Le paquet ne correspond pas aux preuves enregistrées. La publication reste suspendue jusqu’à une vérification du contenu et des tests.',
