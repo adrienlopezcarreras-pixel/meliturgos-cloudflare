@@ -1,3 +1,4 @@
+import { fetchWithoutRedirect } from '../core/fetch-without-redirect.js';
 import { createMailOAuthRuntime } from '../connectors/mail-oauth-runtime.js';
 
 const GRAPH = 'https://graph.microsoft.com/v1.0';
@@ -86,7 +87,7 @@ async function requestJson(fetchImpl, token, url, {
   if (!token) throw capError(code.replace(/_FAILED$/, '') + '_AUTH_REQUIRED', 503);
   let response;
   try {
-    response = await fetchImpl(url, {
+    response = await fetchWithoutRedirect(fetchImpl, url, {
       method,
       headers: {
         authorization: 'Bearer ' + token,
@@ -95,7 +96,6 @@ async function requestJson(fetchImpl, token, url, {
         ...headers,
       },
       body: body === undefined ? undefined : JSON.stringify(body),
-      redirect: 'error',
       signal: signal || AbortSignal.timeout(10000),
     });
   } catch (cause) {
@@ -463,7 +463,7 @@ export function registerMicrosoftWorkspaceCapabilities(bus, {
     const url = GRAPH + '/me/drive/root:/' + path + ':/content';
     let response;
     try {
-      response = await fetchImpl(url, {
+      response = await fetchWithoutRedirect(fetchImpl, url, {
         method: 'PUT',
         headers: {
           authorization: 'Bearer ' + token,
@@ -471,7 +471,6 @@ export function registerMicrosoftWorkspaceCapabilities(bus, {
           'content-type': 'text/plain; charset=utf-8',
         },
         body,
-        redirect: 'error',
         signal: context?.signal || AbortSignal.timeout(15000),
       });
     } catch (cause) {

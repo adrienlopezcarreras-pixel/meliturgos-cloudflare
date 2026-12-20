@@ -210,7 +210,7 @@ test('credentialed HTTP chat calls forbid automatic redirects to a different end
   });
   const result = await adapter.invoke({ input: 'private prompt' });
   assert.equal(result.text, 'valid answer');
-  assert.equal(observed.options.redirect, 'error');
+  assert.equal(observed.options.redirect, 'manual');
   assert.equal(observed.options.headers.authorization, 'Bearer test-secret');
   assert.match(observed.options.body, /private prompt/);
 });
@@ -226,7 +226,7 @@ test('Gemini calls forbid redirects even when API key is carried separately', as
   });
   const result = await adapter.invoke({ input: 'private Gemini prompt' });
   assert.equal(result.text, 'Gemini answer');
-  assert.equal(observed.options.redirect, 'error');
+  assert.equal(observed.options.redirect, 'manual');
   assert.equal(observed.options.headers['x-goog-api-key'], 'test-gemini-key');
 });
 
@@ -237,7 +237,7 @@ test('HTTP AI adapter fails rather than retrying after a rejected redirect', asy
     endpoint: 'https://provider.example/api/chat',
     fetchImpl: async (_url, options) => {
       calls += 1;
-      assert.equal(options.redirect, 'error');
+      assert.equal(options.redirect, 'manual');
       throw new TypeError('redirect not allowed');
     },
   });

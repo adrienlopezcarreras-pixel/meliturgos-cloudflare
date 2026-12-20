@@ -1,3 +1,4 @@
+import { fetchWithoutRedirect } from '../core/fetch-without-redirect.js';
 import { createGoogleOAuthRuntime } from '../connectors/google-oauth-runtime.js';
 
 const PEOPLE_API = 'https://people.googleapis.com/v1';
@@ -43,7 +44,7 @@ async function request(fetchImpl, token, url, {
   if (!token) throw capError(code.replace(/_FAILED$/, '') + '_AUTH_REQUIRED', 503);
   let response;
   try {
-    response = await fetchImpl(url, {
+    response = await fetchWithoutRedirect(fetchImpl, url, {
       method,
       headers: {
         authorization: 'Bearer ' + token,
@@ -51,7 +52,6 @@ async function request(fetchImpl, token, url, {
         ...(body === undefined ? {} : { 'content-type': 'application/json' }),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
-      redirect: 'error',
       signal: signal || AbortSignal.timeout(10000),
     });
   } catch (cause) {

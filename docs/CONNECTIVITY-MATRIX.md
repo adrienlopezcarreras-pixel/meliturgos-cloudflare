@@ -1,5 +1,7 @@
 # Connectivity matrix
 
+The local Worker test `tests/mel-connector-transport-workerd.test.mjs` replaces outbound responses while keeping the native request implementation. It exercises connector probes, Web and WordPress reads, Google and Microsoft read adapters, and two model adapters. It checks that redirects cannot forward a request and that LOCAL_ONLY prevents both model calls. This test provides no evidence of live credentials, mail delivery, remote inference or a production write. The existing permission and approval requirements still apply.
+
 `npm run test:connections` is MOCK and deterministic. `node scripts/test-connections.mjs --real` performs fixed read-only probes only when credentials exist. Values are never printed.
 
 | Connector | IMPLEMENTATION | CONTRACT | MOCK_TEST | REAL_TEST | AUTH_REQUIRED | OPENHANDS_TASK |

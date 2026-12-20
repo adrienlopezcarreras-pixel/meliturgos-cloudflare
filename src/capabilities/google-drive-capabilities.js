@@ -1,3 +1,4 @@
+import { fetchWithoutRedirect } from '../core/fetch-without-redirect.js';
 import { buildDriveUpload } from './drive-file-body.js';
 import { createGoogleOAuthRuntime } from '../connectors/google-oauth-runtime.js';
 
@@ -139,7 +140,7 @@ async function request(fetchImpl, token, url, {
   if (!token) throw capError(code.replace(/_FAILED$/, '') + '_AUTH_REQUIRED', 503);
   let response;
   try {
-    response = await fetchImpl(url, {
+    response = await fetchWithoutRedirect(fetchImpl, url, {
       method,
       headers: {
         authorization: 'Bearer ' + token,
@@ -148,7 +149,6 @@ async function request(fetchImpl, token, url, {
         ...headers,
       },
       body: body === undefined ? undefined : JSON.stringify(body),
-      redirect: 'error',
       signal: signal || AbortSignal.timeout(15000),
     });
   } catch (cause) {
@@ -194,7 +194,7 @@ async function requestRaw(fetchImpl, token, url, {
   if (!token) throw capError(code.replace(/_FAILED$/, '') + '_AUTH_REQUIRED', 503);
   let response;
   try {
-    response = await fetchImpl(url, {
+    response = await fetchWithoutRedirect(fetchImpl, url, {
       method,
       headers: {
         authorization: 'Bearer ' + token,
@@ -202,7 +202,6 @@ async function requestRaw(fetchImpl, token, url, {
         'content-type': contentType || 'application/octet-stream',
       },
       body,
-      redirect: 'error',
       signal: signal || AbortSignal.timeout(30000),
     });
   } catch (cause) {

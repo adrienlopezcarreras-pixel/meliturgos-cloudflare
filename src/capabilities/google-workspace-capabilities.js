@@ -1,3 +1,4 @@
+import { fetchWithoutRedirect } from '../core/fetch-without-redirect.js';
 const GMAIL_API = 'https://gmail.googleapis.com/gmail/v1/users/me';
 const GMAIL_SEARCH_METADATA_MAX = 10;
 const CALENDAR_API = 'https://www.googleapis.com/calendar/v3';
@@ -83,7 +84,7 @@ async function requestJson(fetchImpl, token, url, { method = 'GET', body, code =
   if (!token) throw error(code.replace(/_FAILED$/, '') + '_AUTH_REQUIRED', 503);
   let response;
   try {
-    response = await fetchImpl(url, {
+    response = await fetchWithoutRedirect(fetchImpl, url, {
       method,
       headers: {
         authorization: 'Bearer ' + token,
@@ -91,7 +92,6 @@ async function requestJson(fetchImpl, token, url, { method = 'GET', body, code =
         ...(body === undefined ? {} : { 'content-type': 'application/json' }),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
-      redirect: 'error',
       signal: signal || AbortSignal.timeout(10000),
     });
   } catch (cause) {

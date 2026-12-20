@@ -72,7 +72,7 @@ test('managed OAuth probe uses only the injected owner vault access token', asyn
   assert.equal(calls.length, 1);
   assert.equal(calls[0][0], def.probe);
   assert.equal(calls[0][1].headers.authorization, 'Bearer fixture-access-token');
-  assert.equal(calls[0][1].redirect, 'error');
+  assert.equal(calls[0][1].redirect, 'manual');
   assert.equal(report.AUTH_VALID, 'YES');
   assert.equal(report.STATUS, 'CONNECTED');
   assert.doesNotMatch(JSON.stringify(report), /fixture-access-token|fixture-client-config/);

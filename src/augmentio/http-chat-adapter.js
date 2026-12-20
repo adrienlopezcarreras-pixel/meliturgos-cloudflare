@@ -1,3 +1,4 @@
+import { fetchWithoutRedirect } from '../core/fetch-without-redirect.js';
 import { finiteCost } from './zero-euro-governor.js';
 import { ProviderAdapter } from './provider-adapter.js';
 import { requiresLocalInference, assertRemoteInferenceAllowed } from './inference-policy.js';
@@ -100,11 +101,10 @@ export function createGeminiChatAdapter({
         ...(context?.system?{systemInstruction:{parts:[{text:String(context.system)}]}}:{}),
         ...(maxTokens>0?{generationConfig:{maxOutputTokens:Math.max(1,Math.min(8192,maxTokens))}}:{}),
       };
-      const response=await fetchImpl(target,{
+      const response=await fetchWithoutRedirect(fetchImpl, target,{
         method:'POST',
         // Redirects can silently forward prompts or bearer credentials to a
         // different origin (or downgrade to plaintext). Fail closed.
-        redirect:'error',
         headers:{'content-type':'application/json','x-goog-api-key':secret},
         body:JSON.stringify(payload),
         signal,
@@ -164,11 +164,10 @@ export function createHttpChatAdapter({
       if(signal?.aborted) throw Object.assign(new Error('PROVIDER_ABORTED'),{code:'PROVIDER_ABORTED'});
       assertRemoteInferenceAllowed(env,context);
       if(secretEnv && !secret) throw Object.assign(new Error('HTTP_CHAT_SECRET_REQUIRED'),{code:'HTTP_CHAT_SECRET_REQUIRED',status:503});
-      const response=await fetchImpl(target,{
+      const response=await fetchWithoutRedirect(fetchImpl, target,{
         method:'POST',
         // Redirects can silently forward prompts or bearer credentials to a
         // different origin (or downgrade to plaintext). Fail closed.
-        redirect:'error',
         headers:{
           'content-type':'application/json',
           ...(secret?{authorization:`Bearer ${secret}`}:{}),
