@@ -47,6 +47,9 @@ export function decodeMax2LocalPlanJson(raw,version,files){
    const actions=[value.CHANGEMENTS,value.REUTILISATION,value.TESTS,value.CRITERES_DE_FIN];
    if(actions.some(weakensExistingTests)||actions.some(t=>/^(?:\.{2,}|…)$/.test(t.trim())))fail();
    if(files.some(f=>f?.path===value.TESTS.trim()))fail();
+   // The pinned local models also return standalone Chinese placeholders.
+   // Preserve legitimate phrases containing the same characters.
+   if(actions.concat(value.RISQUES,value.ROLLBACK).some(v=>/^(?:无|無|暂无|暫無|没有|沒有|不适用|不適用|无风险|無風險)[。.!！]?$/u.test(v.trim())))fail();
   }
   const placeholder=/^(?:yes|no|none|null|true|false|n[/]?a|oui|non|aucune?|néant|sans objet|tbd|todo|[-.]+)[.!]?$/iu;
   if(schema.required.some(k=>k!=='LIVE_CHECKS'&&placeholder.test(value[k].trim())))fail();
@@ -158,7 +161,9 @@ export function compactIncidentIssue(raw,format){
   const value=JSON.parse(raw.trim().replace(/^`{3}json\s*([\s\S]*?)\s*`{3}$/i,'$1'));
   const hints=/<(?:fix cause|existing function|input expected|specific risk|undo step|acceptance check)>/i;
   const values=fields.map(k=>value?.[k]).filter(x=>typeof x==='string');
-  if(values.some(v=>hints.test(v)))return 'TEMPLATE';
+  // Models also strip the brackets and echo the label as their entire answer.
+  const bare=/^(?:fix cause|existing function|input expected|specific risk|undo step|acceptance check)$/i;
+  if(values.some(v=>hints.test(v)||bare.test(v.trim())))return 'TEMPLATE';
   const markup=/<[^<>\r\n]{1,48}>/;
   if(markup.test(raw)||values.some(v=>markup.test(v)))return 'CONTENT';
  }catch{ /* The structured decoder rejects malformed JSON. */ }

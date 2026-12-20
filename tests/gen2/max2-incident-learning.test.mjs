@@ -108,6 +108,10 @@ test('template diagnosis follows decoded content and stays inside the approved c
   assert.equal(compactIncidentIssue(value,undefined),null);
  }
  assert.equal(compactIncidentIssue(text.replace('input expected','private other text'),'compact-v2'),'CONTENT');
+ for(const hint of ['fix cause','existing function','input expected','specific risk','undo step','acceptance check']){
+  assert.equal(compactIncidentIssue(JSON.stringify({...plan,TESTS:' '+hint.toUpperCase()+' '}),'compact-v2'),'TEMPLATE');
+ }
+ assert.equal(compactIncidentIssue(JSON.stringify({...plan,TESTS:'Missing input expected to fail'}),'compact-v2'),null);
  const code='MAX2_INCIDENT_PLAN_TEMPLATE';
  assert.equal(max2Decision(code).replay,false);
  assert.match(max2Decision(code).message,/gabarit/);
@@ -118,4 +122,15 @@ test('template diagnosis follows decoded content and stays inside the approved c
   optional_context:{source:'error-ledger',roadmap_id:null,candidate_branch_only:true,zero_added_cost:true},
   result_json:{teacher_bridge:{request:{spec}}}};
  assert.match(activeLesson(job),/gabarit/);
+});
+
+test('a schema-conforming plan still needs a substantive risk and rollback across local model languages',async()=>{
+ const {decodeMax2LocalPlanJson:parse}=await import('../../src/evolution/max2-local-plan-json.js');
+ for(const version of [6,7]){
+  const files=[{path},{path:'tests/example.test.mjs'}];
+  for(const key of ['RISQUES','ROLLBACK','TESTS'])for(const word of ['无','無','暂无','不适用。','没有','無風險','None','aucun']){
+   assert.throws(()=>parse(JSON.stringify({...plan,[key]:word}),version,files),{code:'IMPLEMENTATION_QUALITY_CONTRACT_MISSING'});
+  }
+  assert.ok(parse(JSON.stringify({...plan,RISQUES:'无法读取文件'}),version,files).includes('无法读取文件'));
+ }
 });

@@ -583,7 +583,7 @@ test('watchdog correlates one fresh observation with the same mission and phase 
     'MAX2_LOCAL_TEACHER_CPU_COOLDOWN','MAX2_LOCAL_TEACHER_CPU_PARKED',
     'MAX2_TEACHER_CPU_REINSPECTION_QUEUED','MAX2_PARKED_TEACHER_REINSPECTION_QUEUED',
     'MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE','MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE',
-    'MAX2_PROOF_SCOPE_INVALID','MAX2_PROOF_EDITS_INVALID',
+    'MAX2_PROOF_SCOPE_INVALID','MAX2_PROOF_EDITS_INVALID','MAX2_INCIDENT_PLAN_DECISION_AND_TEMPLATE',
     'MAX2_LOCAL_TEACHER_NOT_SUBMITTED_ARCHIVED','MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN',
     'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE','COMPUTE_TELEMETRY_STALE','LOCAL_AI_COMPUTE_BUSY']){
    db.prepare('UPDATE dev_bridge_state SET metadata_json=?').run(JSON.stringify({...row,last_block_reason:reason}));
@@ -737,4 +737,33 @@ test('the LOCAL_ONLY report joins prepared packages twice without trusting stale
  assert.equal((await read('LOCAL_ONLY',0,true)).code,'CUTOVER_MISSION_CHANGED');
  assert.equal((await read('METERED_CLOUD')).active_mission.local_package_receipts,undefined);
  assert.equal(reads,0);
+});
+
+test('LOCAL_ONLY projects a recent single-file check in the same live epoch, never source, an activation or a broad test result',async()=>{
+ const {CODE_SAMPLE_SQL}=await import('../scripts/read-max2-cutover-evidence.mjs');
+ assert.match(CODE_SAMPLE_SQL,/^SELECT last_seen,status,metadata_json FROM dev_bridge_state WHERE bridge_id=\? LIMIT 1$/);
+ const t=Date.now()-50;
+ const flags={read:true,pinned:true,matching_line:true,search_complete:true,repository_live:true};
+ const observe=async(data={},row={},opts={})=>{
+  const inner=transport(opts);let reads=0;
+  const report=await readMax2CutoverEvidence({...base,executionPolicy:'LOCAL_ONLY',fetchImpl:async(url,init)=>{
+   if(init.body&&JSON.parse(init.body).sql===CODE_SAMPLE_SQL){
+    reads++;assert.deepEqual(JSON.parse(init.body).params,['runtime-watchdog:core:code-sample']);
+    const metadata_json=JSON.stringify({...flags,worker:sha,version:1,source:'PRIVATE',...data});
+    return Response.json({success:true,result:[{success:true,meta:{rows_written:0},results:[{metadata_json,last_seen:t,status:'MATCHED',...row}]}]});
+   }
+   return inner(url,init);
+  }});
+  assert.equal(reads,1);assert.equal(report.activation_authorized,false);
+  assert.doesNotMatch(JSON.stringify(report),/PRIVATE/);
+  return report.core_reader_sample;
+ };
+ assert.deepEqual(await observe(),{at:t,state:'MATCHED',scope:'single-file',...flags});
+ assert.deepEqual(await observe({matching_line:false},{status:'INCOMPLETE'}),{at:t,state:'INCOMPLETE',scope:'single-file',...flags,matching_line:false});
+ for(const args of [[{worker:'b'.repeat(40)}],[{version:2}],[{read:1}],[{pinned:false}],
+  [{},{status:'CHECKING'}],[{},{status:'INCOMPLETE'}],[{},{last_seen:t-1800000}],
+  [{},{last_seen:t+60000}],[{},{metadata_json:'PRIVATE'}],[{},{},{paused:true}],[{},{},{approvedSha:'b'.repeat(40)}]]){
+  assert.deepEqual(await observe(...args),{state:'UNVERIFIED'});
+ }
+ assert.equal((await readMax2CutoverEvidence({...base,fetchImpl:transport()})).core_reader_sample,undefined);
 });

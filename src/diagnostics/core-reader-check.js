@@ -1,12 +1,11 @@
+import {key,validSha,ttl,fresh,sameScope,projectReaderSample} from './core-reader-sample.js';
 import {readAutonomyControl,autonomyControlCasValues,AUTONOMY_CONTROL_CAS_PREDICATE} from '../evolution/autonomy-control.js';
 import {MAINTENANCE_FENCE_ID} from '../maintenance/maintenance-gate.js';
 import {diagnoseChatCodeAccess} from '../api/chat-code-diagnostic.js';
 
 // One public reference file, no user text and no model. A positive sample
 // can never mark a capability or a roadmap objective as globally verified.
-const key='runtime-watchdog:core:code-sample';
 const repo='adrienlopezcarreras-pixel/meliturgos-cloudflare';
-const validSha=value=>typeof value==='string'&&/^[a-f0-9]{40}$/.test(value);
 const active=(control,worker)=>control?.paused===false&&control.max_autonomy===true&&
   !control.owner_stopped&&!control.repair&&!control.repair_invalid&&control.launch_approved_sha===worker&&
   Number.isSafeInteger(control.owner_control_version)&&control.owner_control_version>0&&
@@ -18,15 +17,7 @@ const check="EXISTS(SELECT 1 FROM dev_bridge_state WHERE "+AUTONOMY_CONTROL_CAS_
   " AND (status='MAX_AUTONOMY' OR json_extract(metadata_json,'$.max_autonomy')=1 OR json_extract(metadata_json,'$.owner_override')=1)) "+
   "AND NOT EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND upper(status) NOT IN ('CLEAR','RUNNING'))";
 const bind=control=>[...autonomyControlCasValues(control),control.owner_control_version,control.launch_approved_sha,control.launch_gate_digest,MAINTENANCE_FENCE_ID];
-const ttl=status=>status==='MATCHED'?1800000:status==='CHECKING'?120000:600000;
 const load=db=>db.prepare('SELECT last_seen,status,metadata_json FROM dev_bridge_state WHERE bridge_id=?').bind(key).first();
-const fresh=(row,now)=>Number.isSafeInteger(row?.last_seen)&&row.last_seen>0&&row.last_seen<=now&&now-row.last_seen<ttl(row.status);
-function sameScope(row,worker,control){
- try{
-  const data=JSON.parse(row.metadata_json);
-  return data?.worker===worker&&data.version===control.owner_control_version;
- }catch{return false;}
-}
 
 // Called by the scheduled handler only. Reserve once across duplicate cron
 // invocations. Expired reservations can retry these fixed GETs after a crash.
@@ -69,10 +60,9 @@ export async function readCoreReaderCheck(db,now,worker){
  const row=await load(db);
  if(!fresh(row,now)||!['MATCHED','INCOMPLETE'].includes(row.status))return null;
  const control=await readAutonomyControl(db);
- if(!active(control,worker)||!sameScope(row,worker,control))return null;
- const proof=JSON.parse(row.metadata_json);
- const bits=[proof.read,proof.pinned,proof.matching_line,proof.search_complete,proof.repository_live];
- if(!bits.every(f=>typeof f==='boolean')||bits.every(Boolean)!==(row.status==='MATCHED'))return null;
+ if(!active(control,worker))return null;
+ const proof=projectReaderSample(row,now,worker,control);
+ if(!proof)return null;
  const detail=!proof.read?'Lecture du fichier non confirmée.':!proof.pinned?'Révision du code non confirmée.':
   !proof.matching_line||!proof.search_complete?'Recherche incomplète sur ce fichier.':
   !proof.repository_live?'Accès direct au dépôt non confirmé.':'Lecture et recherche concordantes sur le fichier de référence.';

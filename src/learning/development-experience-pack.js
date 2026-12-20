@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-refus-plans-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Distinguer deux causes de refus et orienter la prochaine inspection vers le plan.',
+    input: 'Une décision incompatible et une réponse qui recopie le gabarit peuvent coexister.',
+    before: 'Un seul motif remontait à CORE. Le registre associait la copie du gabarit au transport des commandes.',
+    after: 'Conserver les deux reçus, signaler les deux motifs, faire examiner le plan et son test. Refuser les indications recopiées et les réponses vides en plusieurs langues.',
+    rationale: 'Deux réponses reçues peuvent être inutilisables. Seule une réponse qui satisfait tous les contrôles peut alimenter le codeur.',
+    tests: ['tests/gen2/max2-incident-learning.test.mjs','tests/gen2/max2-local-teacher-review.test.mjs','tests/error-ledger.test.mjs'],
+    tags: ['max2','teacher','local-only','learning'],
+    validated: true,
+    quality: 1,
+    created_at: 1797779193842
+  }),
+  Object.freeze({
     id: 'codex-max2-accessibilite-activite-20261220',
     source: 'codex',
     domain: 'autonomy',
