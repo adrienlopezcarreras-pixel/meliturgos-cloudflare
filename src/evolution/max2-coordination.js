@@ -102,6 +102,12 @@ rule('RECONCILE', true, 'Je dois rapprocher le journal de Teacher, la commande e
   'MAX2_LOCAL_TEACHER_PARK_UNVERIFIED');
 rule('FOLLOW_COMMAND', false, 'J’ai remis la mission en file après trois réponses locales incomplètes. Je vais relire le code et demander à Teacher un avis plus court. Aucun plan n’est encore validé.',
   'MAX2_PARKED_TEACHER_REINSPECTION_QUEUED');
+rule('FOLLOW_COMMAND', false, 'Le PC a interrompu Teacher pour protéger le processeur. J’attends une nouvelle mesure après une à deux minutes de repos avant de vérifier le mandat et les tentatives restantes.',
+  'MAX2_LOCAL_TEACHER_CPU_COOLDOWN');
+rule('FOLLOW_COMMAND', false, 'Le processeur a atteint la limite pendant la dernière tentative de Teacher. J’ai conservé les reçus et libéré la file pour une autre mission.',
+  'MAX2_LOCAL_TEACHER_CPU_PARKED');
+rule('FOLLOW_COMMAND', false, 'La charge du PC a baissé. J’ai remis la mission en file pour une nouvelle inspection avec un avis plus court. Aucun plan n’est encore validé.',
+  'MAX2_TEACHER_CPU_REINSPECTION_QUEUED');
 rule('CHECK_TEACHER', true, 'La limite de tentatives de Teacher est atteinte. Je conserve l’historique. Une nouvelle stratégie vérifiable est nécessaire.',
   'MAX2_LOCAL_TEACHER_RETRY_LIMIT');
 rule('FOLLOW_COMMAND', false, 'La réservation a expiré avant l’envoi à Teacher. J’ai conservé la preuve. Au prochain cycle, je vérifierai la version, le mandat et la disponibilité du PC avant une nouvelle demande.',

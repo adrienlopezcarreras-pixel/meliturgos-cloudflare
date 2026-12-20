@@ -41,6 +41,30 @@ for (const [label, condition] of Object.entries({
 })) {
   planChecks[label] = "EXISTS(SELECT 1 FROM computer_commands c WHERE c.device_id=json_extract(dev_jobs.result_json,'$.work_dag.nodes[0].payload.deviceId') AND c.status IN ('PENDING','CLAIMED','RUNNING') AND ("+condition+"))";
 }
+// Correlate on one row. Independent EXISTS flags could otherwise turn
+// old UI work plus a later model call into a fictitious old inference.
+// Timing is diagnostic only. It cannot prove a command did not run.
+const localDeadline = `CASE WHEN json_valid(c.plan_json) THEN
+ CASE WHEN json_extract(c.plan_json,'$.steps[0].action')='sovereignty.ai.invoke'
+  AND json_type(c.plan_json,'$.steps[0].payload.model_digest')='text'
+  AND json_type(c.plan_json,'$.steps[0].payload.owner_inference_deadline_ms')='integer'
+ THEN json_extract(c.plan_json,'$.steps[0].payload.owner_inference_deadline_ms') END END`;
+const start = "json_extract(dev_jobs.result_json,'$.work_dag.created_at')";
+const now = "(unixepoch('now')*1000)";
+for (const state of ['PENDING','CLAIMED','RUNNING']) {
+  for (const [label,condition] of Object.entries({
+    before: 'c.created_at>0 AND c.created_at<'+start,
+    during: 'c.created_at BETWEEN '+start+' AND dev_jobs.updated_at',
+    after: 'c.created_at>dev_jobs.updated_at',
+    expired_local: '('+localDeadline+')<='+now,
+    live_local: '('+localDeadline+')>'+now,
+    other: '('+localDeadline+') IS NULL'
+  })) {
+    planChecks['conflict_'+state.toLowerCase()+'_'+label] =
+      "EXISTS(SELECT 1 FROM computer_commands c WHERE c.device_id=json_extract(dev_jobs.result_json,'$.work_dag.nodes[0].payload.deviceId')"+
+      " AND c.status='"+state+"' AND ("+historicalDeviceCommandSql+")=0 AND ("+condition+"))";
+  }
+}
 const checkpointColumns = Object.entries(planChecks).map(([key,predicate]) =>
   "CASE WHEN status='TEACHER_APPROVED' AND json_type(result_json,'$.work_dag')='object' THEN ("+predicate+") END AS check_"+key
 ).join(',\n ');

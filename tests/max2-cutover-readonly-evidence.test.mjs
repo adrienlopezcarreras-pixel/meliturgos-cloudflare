@@ -580,6 +580,8 @@ test('watchdog correlates one fresh observation with the same mission and phase 
   put(JSON.stringify(row));
   assert.deepEqual(await see(),{state:'OBSERVED',status:'BLOCKED',tick_at:now,reason:'MAX2_INCIDENT_PLAN_CONTENT'});
   for(const reason of ['PC_PRIORITY','PC_CPU_BUSY','INSUFFICIENT_FREE_RAM','LOCAL_AI_ENGINE_OFFLINE',
+    'MAX2_LOCAL_TEACHER_CPU_COOLDOWN','MAX2_LOCAL_TEACHER_CPU_PARKED',
+    'MAX2_TEACHER_CPU_REINSPECTION_QUEUED','MAX2_PARKED_TEACHER_REINSPECTION_QUEUED',
     'MAX2_LOCAL_TEACHER_NOT_SUBMITTED_ARCHIVED','MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN',
     'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE','COMPUTE_TELEMETRY_STALE','LOCAL_AI_COMPUTE_BUSY']){
    db.prepare('UPDATE dev_bridge_state SET metadata_json=?').run(JSON.stringify({...row,last_block_reason:reason}));
@@ -660,4 +662,44 @@ test('waiting Teacher diagnosis follows only its current receipt and never expos
   assert.equal((await run(records)).state,'UNKNOWN');
  }
  assert.equal((await run([r],{session_id:'other'})).state,'UNKNOWN');
+});
+
+test('fresh local diagnostic discards running heartbeat reads and returns only a new stable pair',async()=>{
+ const {readStableLocalEvidence}=await import('../scripts/read-max2-cutover-evidence.mjs');
+ const activeMissionRows=[{id:'job-1',created_at:100,updated_at:120,status:'PLANNING',requested_by:'mel-autonomy',candidate_branch:'candidate/mel-clean-autonomy'}];
+ for(const opts of [{runtimeChanged:true},{activeMissionRows,missionChanged:true}]){
+  let fetchImpl=transport(opts),starts=0;
+  const delays=[];
+  const result=await readStableLocalEvidence({...base,executionPolicy:'LOCAL_ONLY',fetchImpl:(url,init)=>{
+   if(url.endsWith('/deployments'))starts++;
+   return fetchImpl(url,init);
+  }},ms=>{delays.push(ms);fetchImpl=transport({phase:'DRAINING'});});
+  assert.equal(result.ok,true,JSON.stringify(result));
+  assert.equal(starts,8); // four independent deployment observations per complete attempt
+  assert.deepEqual(delays,[1500]);
+  assert.equal(result.cutover.phase,'DRAINING');
+  assert.equal(result.active_mission,null);
+  assert.equal(result.rows_written,0);
+  assert.equal(result.activation_authorized,false);
+  assert.deepEqual(result.observation_retries,[opts.runtimeChanged?'CUTOVER_RUNTIME_STATE_CHANGED':'CUTOVER_MISSION_CHANGED']);
+ }
+});
+test('fresh local diagnostic stops at two retries and never retries a control, version, meter or write conflict',async()=>{
+ const {readStableLocalEvidence}=await import('../scripts/read-max2-cutover-evidence.mjs');
+ const run=async(opts,policy='LOCAL_ONLY')=>{
+  let fetchImpl=transport(opts);const delays=[];
+  const proof=await readStableLocalEvidence({...base,executionPolicy:policy,fetchImpl:(...args)=>fetchImpl(...args)},
+   ms=>{delays.push(ms);fetchImpl=transport(opts);});
+  assert.equal(proof.ok,false);
+  assert.equal(proof.activation_authorized,false);
+  return {proof,delays};
+ };
+ const moved=await run({runtimeChanged:true});
+ assert.equal(moved.proof.code,'CUTOVER_RUNTIME_STATE_CHANGED');
+ assert.deepEqual(moved.delays,[1500,3000]);
+ assert.equal(moved.proof.observation_retries.length,2);
+ for(const opts of [{ownerChanged:true},{changed:true},{stateChanged:true},{writes:1},{partialSchema:true}]){
+  assert.deepEqual((await run(opts)).delays,[]);
+ }
+ assert.deepEqual((await run({runtimeChanged:true},'METERED_CLOUD')).delays,[]);
 });

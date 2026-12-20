@@ -218,6 +218,8 @@ const progressReasons=new Set([
  'MAX2_LOCAL_TEACHER_NOT_SUBMITTED_ARCHIVED','MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN',
  'MAX2_LOCAL_TEACHER_COMMAND_PENDING','MAX2_LOCAL_TEACHER_EXPIRED_NOT_CLAIMED','MAX2_LOCAL_TEACHER_DEVICE_MISMATCH',
  'MAX2_LOCAL_TEACHER_OWNER_INTENT_REQUIRED','MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED','MAX2_LOCAL_TEACHER_RETRY_READY',
+ 'MAX2_LOCAL_TEACHER_CPU_COOLDOWN','MAX2_LOCAL_TEACHER_CPU_PARKED','MAX2_TEACHER_CPU_REINSPECTION_QUEUED',
+ 'MAX2_PARKED_TEACHER_REINSPECTION_QUEUED',
  'MAX2_LOCAL_TEACHER_CANDIDATE_UNVERIFIED','MAX2_LOCAL_TEACHER_ARCHIVE_UNVERIFIED',
  'MAX2_LOCAL_TEACHER_DISPATCH_UNCONFIRMED',
  'PC_PRIORITY','LOCAL_AI_PC_PRIORITY','INSUFFICIENT_FREE_RAM','LOCAL_AI_INSUFFICIENT_FREE_RAM',
@@ -532,12 +534,27 @@ export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fet
   return report;
  }catch(e){return wait(String(e?.code||'').startsWith('MAX2_WORKER_')?'EFFECTIVE_BACKGROUND_CAP_UNVERIFIED':['CUTOVER_SCHEMA_INCOMPLETE','CUTOVER_STATE_INVALID','CUTOVER_ORPHAN_RECEIPTS','CUTOVER_QUERY_UNAVAILABLE','CUTOVER_READ_ONLY_UNPROVEN','MAX2_MISSION_INVALID','MAX2_MISSION_AMBIGUOUS','MAX2_LEASE_INVALID','MAX2_MAINTENANCE_INVALID','MAX2_BUDGET_SCHEMA_INVALID','MAX2_BUDGET_INVALID','MAX2_CHECKPOINT_INVALID','MAX2_RECEIPT_SLOT_EVIDENCE_INVALID'].includes(e?.message)?e.message:'CUTOVER_OBSERVATION_UNAVAILABLE');}
 }
+
+// CLI observation only. A periodic heartbeat can split the two reads. Throw
+// away both and start from production identity, never from partial evidence.
+// Control and deployment changes always stop the current diagnostic.
+export async function readStableLocalEvidence(options,pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))){
+ const retries=[];
+ for(;;){
+  const proof=await readMax2CutoverEvidence(options);
+  if(options?.executionPolicy!=='LOCAL_ONLY'||proof.ok||retries.length>=2||
+     !['CUTOVER_MISSION_CHANGED','CUTOVER_RUNTIME_STATE_CHANGED'].includes(proof.code))
+   return retries.length?{...proof,observation_retries:retries}:proof;
+  retries.push(proof.code);
+  await pause(1500*retries.length);
+ }
+}
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  let proof;
  try{
   const {unstable_readConfig}=await import('wrangler');
   const config=unstable_readConfig({config:'wrangler.jsonc'});
-  proof=await readMax2CutoverEvidence({accountId:process.env.CLOUDFLARE_ACCOUNT_ID,apiToken:process.env.MAX2_CLOUDFLARE_READONLY_TOKEN,databaseId:config.d1_databases?.find(x=>x.binding==='DB')?.database_id,executionPolicy:process.argv.includes('--local-only')?'LOCAL_ONLY':'METERED_CLOUD'});
+  proof=await readStableLocalEvidence({accountId:process.env.CLOUDFLARE_ACCOUNT_ID,apiToken:process.env.MAX2_CLOUDFLARE_READONLY_TOKEN,databaseId:config.d1_databases?.find(x=>x.binding==='DB')?.database_id,executionPolicy:process.argv.includes('--local-only')?'LOCAL_ONLY':'METERED_CLOUD'});
  }catch{proof=wait('CUTOVER_CONFIGURATION_UNAVAILABLE');}
  console.log(JSON.stringify(proof,null,2));
  if(!proof.ok)process.exitCode=1;

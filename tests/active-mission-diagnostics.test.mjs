@@ -113,11 +113,36 @@ test('the interrupted plan projection only returns fixed checks and keeps uncert
  await db.prepare("UPDATE computer_commands SET status='PENDING',created_at=2 WHERE status='CLAIMED'").run();
  const earlier=await load();assert.equal(earlier.earlier,true);assert.equal(earlier.idle,false);assert.equal(earlier.pending,true);
  assert.equal(earlier.unresolved,true);
+ assert.equal(earlier.conflict_pending_before,true);
+ assert.equal(earlier.conflict_running_after,false);
+ assert.equal(later.conflict_claimed_after,true);
+ assert.equal(bad.conflict_claimed_during,true);
+ assert.equal(first.conflict_pending_before,false);
  const at=Date.now();
  await db.prepare('UPDATE dev_jobs SET result_json=json_set(result_json,?,?),updated_at=?').bind('$.work_dag.created_at',at-10000,at).run();
  const update=plan=>db.prepare("UPDATE computer_commands SET status='RUNNING',created_at=?,plan_json=? WHERE id='PRIVATE_NEW'").bind(at-3600000,plan).run();
  await update('{"steps":[{"action":"ui.snapshot"}]}');
  const old=await load();assert.equal(old.idle,false);assert.equal(old.unresolved,false);
+ assert.equal(old.conflict_running_before,false);
+ const payload={model_digest:'PRIVATE_MODEL',owner_inference_deadline_ms:at-10000};
+ const local=JSON.stringify({steps:[{action:'sovereignty.ai.invoke',payload}]});
+ await db.prepare('INSERT INTO computer_commands(id,device_id,status,created_at,finished_at,plan_json) VALUES(?,?,?,?,?,?)')
+  .bind('PRIVATE_LOCAL',deviceId,'PENDING',at-120000,null,local).run();
+ const mixed=await load();
+ assert.equal(mixed.conflict_pending_before,true);
+ assert.equal(mixed.conflict_running_before,false,'independent old UI work is not a model conflict');
+ assert.equal(mixed.conflict_pending_expired_local,true);
+ assert.equal(mixed.conflict_running_expired_local,false);
+ assert.equal(mixed.conflict_pending_other,false);
+ await db.prepare("UPDATE computer_commands SET status='RUNNING',created_at=?,plan_json=? WHERE id='PRIVATE_LOCAL'")
+  .bind(at+1,JSON.stringify({steps:[{action:'sovereignty.ai.invoke',payload:{...payload,owner_inference_deadline_ms:at+90000}}]})).run();
+ const next=await load();
+ assert.equal(next.conflict_running_after,true);
+ assert.equal(next.conflict_running_expired_local,false);
+ assert.equal(next.conflict_running_live_local,true);
+ assert.equal(next.conflict_pending_before,false);
+ await db.prepare("UPDATE computer_commands SET status='SUCCEEDED' WHERE id='PRIVATE_LOCAL'").run();
+ assert.equal((await load()).conflict_running_after,false);
  await update('{');const invalid=await load();assert.equal(invalid.malformed,true);assert.equal(invalid.unresolved,true);
 });
 
