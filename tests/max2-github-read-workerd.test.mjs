@@ -39,7 +39,7 @@ test('CORE and MAX2 can inspect the pinned GitHub repository from workerd withou
     'diagnostics/core-development','diagnostics/core-reader-sample','evolution/max2-approved-path-existence',
     'platform/github-action-relay','platform/cloudflare-api-relay'];
   const mf=new Miniflare(convertV4MiniflareOptions({
-    compatibilityDate:config.compatibility_date,compatibilityFlags:config.compatibility_flags,
+    cf:false,compatibilityDate:config.compatibility_date,compatibilityFlags:config.compatibility_flags,
     modules:[{type:'ESModule',path:'fixture.js',contents:script},...files.map(name=>{
       const path='src/'+name+'.js';
       return {type:'ESModule',path,contents:read(path)};
