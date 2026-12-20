@@ -234,3 +234,11 @@ Une correction prioritaire vérifiée qui a conservé son créneau peut faire r�
 ### Taille des consignes de correction locale
 
 Teacher reçoit les questions issues des reçus antérieurs. Si répéter ces questions dans le plan dépasse la limite de 2 400 caractères de l’opération locale, MAX2 conserve leurs catégories vérifiées et les conseils de Teacher. Il abrège uniquement les consignes système de ce plan. L’objectif, les extraits et le retour de Teacher restent entiers. La limite de 1 900 octets du contexte reste indépendante. Une demande déjà admissible conserve ses messages et son empreinte. Ce mécanisme ne relance aucune commande.
+
+### Incidents de lecture suivis par CORE
+
+Le cycle minute distingue les erreurs de lecture, de recherche, de métadonnées GitHub et de workflows. Pour les deux lectures Work, un même échec d’intégrité alimente une seule correction du mécanisme de sauvegarde. Chaque appel échoué reste compté. Une réussite sur un autre travail ne certifie aucune restauration.
+
+La priorité de correction exige une opération en échec, un motif reconnu pour cette opération, une génération liée au registre et les chemins exacts de son contrat. Les motifs reconnus concernent le contenu du code, les réponses incohérentes du dépôt ou des workflows et l’intégrité du point de reprise Work. Aucun texte d’exception, chemin fourni par l’appelant ou contenu du travail ne sert à fixer ces chemins. Un refus, un état initial dégradé ou une panne générique n’accorde aucune priorité supplémentaire.
+
+La mission vise le code et son test en isolation. Le point de reprise reste protégé. Toute reprise du travail concerné exige une preuve d’intégrité valide. Les règles de bail, d’arrêt, de revue Teacher et du Council restent applicables.

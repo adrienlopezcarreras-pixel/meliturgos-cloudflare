@@ -342,3 +342,4 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 - `codex-max2-isolation-inference-20261220` — Vérifier séparément l’arrêt d’une inférence et son résultat avant d’isoler un reçu. Bloquer les demandes identiques.
 - `codex-max2-inspection-source-20261220` — vérifier la portée et les lectures avant de conclure à l’absence de code.
 - `codex-max2-preuve-budget-contexte-20261220` — relire les rejets des plans de preuve et conserver le mandat complet dans le budget du codeur local.
+- `codex-core-incident-de-lecture-20261220` — relier les incidents aux contrôles communs de lecture et vérifier la cible avant clôture.

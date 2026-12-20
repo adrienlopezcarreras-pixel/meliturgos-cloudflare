@@ -1964,3 +1964,52 @@ test('two archived V7 results teach the next Teacher without replay or lending a
  assert.equal(await collectProofLearningQuestions(f.db,job),null);
  assert.equal(f.dispatches(),1);
 },{runtimeGenerated:true,correctedPrompt:true,proofTask:true,planningVersion:7}));
+
+for(const [tool,failure,expected,testPath] of [
+ ['work.status','WORK_DAG_INTEGRITY_MISMATCH','TOOL_WORK_INTEGRITY_FAILED','tests/work-capabilities-truth.test.mjs'],
+ ['code.read','CODE_CONTENT_UNVERIFIED','TOOL_CODE_CONTENT_FAILED','tests/code-access-recovery.test.mjs'],
+ ['github.repository.read','GITHUB_REPOSITORY_READ_INVALID_RESPONSE','TOOL_GITHUB_REPOSITORY_RESPONSE_FAILED','tests/gen2/platform-read-capabilities.test.mjs'],
+ ['github.actions.runs.read','GITHUB_ACTIONS_READ_INVALID_RESPONSE','TOOL_GITHUB_ACTIONS_RESPONSE_FAILED','tests/gen2/platform-read-capabilities.test.mjs'],
+])test('CORE reader repair follows a real audit cursor, lease and queue into MAX2: '+tool,()=>fixture(async f=>{
+ const {admitCoreRepair,verifiedCoreRepair,verifiedIncidentContract}=await import('../../src/evolution/core-repair.js');
+ const {createCoreObserver}=await import('../../src/diagnostics/core-supervision.js');
+ const {readToolsInRepair}=await import('../../src/diagnostics/core-tool-incidents.js');
+ const {AutonomySupervisor}=await import('../../src/evolution/autonomy-supervisor.js');
+ const {db,env}=f;
+ const at=Date.now()-4000;
+ await db.prepare('CREATE TABLE IF NOT EXISTS audit_logs(id INTEGER PRIMARY KEY,action TEXT,timestamp INTEGER,details_json TEXT,created_at INTEGER)').run();
+ const heartbeat=time=>createCoreObserver(env,{cron:'* * * * *',scheduledTime:time},()=>time).persist();
+ const audit=(capability,status,error_code)=>db.prepare("INSERT INTO audit_logs(action,timestamp,details_json,created_at) VALUES('capability_bus',?,?,?)")
+   .bind(at,JSON.stringify({capability,status,error_code,path:'PRIVATE',reason:'PRIVATE'}),at).run();
+ await heartbeat(at-1);
+ await audit(tool,'DENIED',failure);
+ await audit(tool,'FAILED',failure);
+ if(tool==='work.status')await audit('work.artifacts','FAILED',failure);
+ const saves=await Promise.all([heartbeat(at),heartbeat(at)]);
+ assert.equal(saves.filter(Boolean).length,1);
+ const ledger=()=>db.prepare("SELECT code,count,detail,status,job_id FROM mel_error_ledger WHERE source='core/tool'").first();
+ const issue=await ledger();
+ assert.equal(issue.code,expected);
+ assert.equal(issue.count,tool==='work.status'?2:1);
+ assert.doesNotMatch(issue.detail,/PRIVATE/);
+ const opts={env,owner:f.lease,workerSha:env.MEL_DEPLOYED_GIT_SHA,version:f.control.owner_control_version};
+ assert.equal(await admitCoreRepair({...opts,owner:'not-the-owner'}),'NOT_AUTHORIZED');
+ assert.equal(await admitCoreRepair(opts),'PENDING');
+ await f.canonical.update(f.job.id,{status:'FAILED'},{expected:f.job});
+ await Promise.all([admitCoreRepair(opts),admitCoreRepair(opts)]);
+ const link=await ledger();
+ assert.equal(link.status,'QUEUED');
+ const fresh=await f.canonical.get(link.job_id);
+ assert.equal(await verifiedCoreRepair(db,fresh),true);
+ assert.equal(await verifiedCoreRepair(db,{...fresh,optional_context:{...fresh.optional_context,inspection_paths:['src/router.js',testPath]}}),false);
+ assert.deepEqual((await verifiedIncidentContract(db,fresh)).test_paths,[testPath]);
+ assert.doesNotMatch(fresh.goal,/PRIVATE/);
+ const selected=await new AutonomySupervisor({repository:f.repository,roadmap:[{id:'GEN2-17',title:'Another',status:'PLANNED',priority:'P0',depends_on:[]}]}).ensureNextJob();
+ assert.equal(selected.job?.id,fresh.id);
+ const notices=await readToolsInRepair(db,Date.now()+1000);
+ assert.equal(notices.length,1);
+ assert.equal(notices[0].stage,'QUEUED');
+ assert.doesNotMatch(JSON.stringify(notices),/PRIVATE/);
+ assert.equal(f.dispatches(),0);
+ assert.equal((await db.prepare("SELECT COUNT(*) n FROM dev_jobs WHERE id LIKE 'error-ledger-%'").first()).n,1);
+}));

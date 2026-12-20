@@ -3,6 +3,7 @@
 import {deploymentObservation,observeDevelopment,developmentMessage} from './core-development.js';
 import {readCoreLesson} from './core-learning.js';
 import {toolAreas,toolIncident,incidentWrites,probeWork,readToolsInRepair,workEvidence,trackWork,checkCompletedReads} from './core-tool-incidents.js';
+import {readerErrorSql} from './core-reader-incidents.js';
 import {recordError} from './error-ledger.js';
 
 const prefix = 'runtime-watchdog:core:';
@@ -40,7 +41,7 @@ async function toolPage(db, previous, incidents,at) {
   const initialized=last>0||(previous?.cursor===0&&(previous.observed===true||previous.initialized===true));
   const order=initialized?'ASC':'DESC';
   const {results}=await db.prepare("SELECT id, timestamp AS occurred, CASE WHEN json_valid(details_json) THEN json_extract(details_json,'$.status') END AS status, "+
-    "CASE WHEN json_valid(details_json) THEN json_extract(details_json,'$.capability') END AS capability "+
+    "CASE WHEN json_valid(details_json) THEN json_extract(details_json,'$.capability') END AS capability, "+readerErrorSql+' '+
     "FROM audit_logs WHERE action='capability_bus' AND id>? ORDER BY id "+order+" LIMIT ?").bind(last,limit+1).all();
   if (!Array.isArray(results)) throw Error('AUDIT_UNAVAILABLE');
   const page=results.slice(0,limit);
@@ -63,7 +64,7 @@ async function toolPage(db, previous, incidents,at) {
       // On the first scan, old history is useful for counts but must never
       // manufacture new incidents on deployment.
       if(initialized||(valid(row.occurred)&&row.occurred<=at+60000&&at-row.occurred<=180000)){
-        const code=toolIncident(row.capability);
+        const code=toolIncident(row.capability,row.reader_error);
         incidents.set(code,(incidents.get(code)||0)+1);
       }
     }

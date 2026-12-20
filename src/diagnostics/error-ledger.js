@@ -1,3 +1,4 @@
+import {readerPaths,readerEvidence} from './core-reader-incidents.js';
 import { deriveDevelopmentJobId } from '../evolution/development-request-identity.js';
 
 // Owner golden rule (26/10): every error, wherever it happens in MEL, becomes a
@@ -182,14 +183,14 @@ export async function queueErrorRepairs(db, { enqueue, now = Date.now(), limit =
       priority: 'P0',
       // Pin the first inspection to the affected code and its regression,
       // never a path or a command derived from an exception's text.
-      ...(row.source==='core/tool'?{inspectionPaths:
+      ...(row.source==='core/tool'?{inspectionPaths:readerPaths(row.code)??(
         ['TOOL_WORK_OPEN_FAILED','TOOL_WORK_LIST_FAILED'].includes(row.code)?[
         'src/capabilities/work-introspection-capabilities.js','src/work/d1-work-dag-store.js','tests/work-introspection-capabilities.test.mjs',
       ]:row.code.startsWith('TOOL_WORK_')?[
         'src/capabilities/work-capabilities.js','src/work/d1-work-dag-store.js','tests/core-supervision.test.mjs',
       ]:[
         'src/core/orchestrator/gen2-runtime.js','src/capabilities/default-bus.js','tests/core-supervision.test.mjs',
-      ]}:row.source==='core/chat'&&row.code==='CHAT_FAILED'?{inspectionPaths:[
+      ])}:row.source==='core/chat'&&row.code==='CHAT_FAILED'?{inspectionPaths:[
         'src/api/native-chat.js','src/api/chat-stream.js','tests/core-supervision.test.mjs',
       ]}:row.source==='max2/local'&&/^(?:MAX2_PLANNING_QUALITY_NOT_PROVEN|MAX2_INCIDENT_PLAN_(?:FORMAT|PATH|CONTEXT|CONTENT|DECISION|EMPTY|LENGTH|LENGTH_AND_EMPTY))$/.test(row.code)?{inspectionPaths:[
         'src/evolution/max2-local-plan-json.js','src/evolution/autonomy-implementation-planner.js','tests/autonomy-implementation-planner.test.mjs',
@@ -200,7 +201,8 @@ export async function queueErrorRepairs(db, { enqueue, now = Date.now(), limit =
       ]} : row.source.startsWith('scheduled ') ? {inspectionPaths:[
         'src/index.js','src/diagnostics/core-supervision.js','tests/core-supervision.test.mjs',
       ]} : {}),
-      evidence: { fingerprint: row.fingerprint, count: row.count, first_seen: row.first_seen, last_seen: row.last_seen },
+      evidence: { fingerprint: row.fingerprint, count: row.count, first_seen: row.first_seen, last_seen: row.last_seen,
+        ...(row.source==='core/tool'?readerEvidence(row.code):{}) },
     });
     if (!request) continue;
     const result = await enqueue(request).catch(error => ({ error: clean(error?.code || error?.message, 120) }));
