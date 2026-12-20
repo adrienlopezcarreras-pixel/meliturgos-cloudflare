@@ -1,5 +1,35 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-ordre-evenements-code-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Garder visible le dernier événement de Code pendant le chargement de l’historique.',
+    input: 'Une réponse tardive de la file plaçait trois événements plus anciens après le reçu du chat.',
+    before: 'Ajouter chaque événement à la fin selon son ordre de réception et déplacer ainsi la dernière réponse.',
+    after: 'Trier sur la date observée, réserver le début aux dates inconnues et ne pas déplacer un détail ouvert.',
+    rationale: 'La position du défilement seule ne garantit pas la visibilité du reçu. Mesurer aussi la place de l’événement et du résumé avec un historique déjà chargé.',
+    tests: ['tests/mel-code-activity-details.test.mjs','tests/professor-live-activity.test.mjs'],
+    tags: ['max2','activity','chat','ordering'],
+    validated: true,
+    quality: 1,
+    created_at: 1797769853953
+  }),
+  Object.freeze({
+    id: 'codex-max2-reservation-sans-envoi-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Séparer la reprise des réservations expirées des tentatives de revue du modèle.',
+    input: 'Après deux archives, une réservation sans commande consommait la dernière tentative de Teacher.',
+    before: 'Facturer la réservation comme une sortie du modèle ou déduire une absence d’envoi de la seule absence de ligne.',
+    after: 'Vérifier la clôture de la réservation exacte et contrôler dans la même écriture le mandat, le bail, la mission, la réservation et l’absence de commande sur tout poste.',
+    rationale: 'La reprise avant envoi possède sa propre limite. Elle ne prouve aucun progrès métier, ne valide aucun plan et ne permet jamais de réutiliser un identifiant de commande.',
+    tests: ['tests/gen2/max2-local-teacher-review.test.mjs','tests/max2-cutover-readonly-evidence.test.mjs','tests/gen2/max2-activity.test.mjs'],
+    tags: ['max2','teacher','reservation','recovery'],
+    validated: true,
+    quality: 1,
+    created_at: 1797769275178
+  }),
+  Object.freeze({
     id: 'codex-max2-reprise-reparation-core-20261220',
     source: 'codex',
     domain: 'autonomy',

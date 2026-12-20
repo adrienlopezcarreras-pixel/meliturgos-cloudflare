@@ -1,4 +1,5 @@
 // Operator diagnostic only: no DDL, mutation, provider invocation or launch grant.
+import {exactUnsubmittedTeacher} from '../src/evolution/max2-teacher-reservation.js';
 import {completedMax2LocalCommand} from '../src/evolution/max2-local-only-contract.js';
 import {pathToFileURL} from 'node:url';
 import {planSha256} from '../src/portability/atomic-dispatch.mjs';
@@ -214,6 +215,16 @@ async function sanitizeActiveMission(rows){
 // does not prove that the planner accepted it. Only read an observation for
 // the same holder, status and revision interval between the two snapshots.
 const progressReasons=new Set([
+ 'MAX2_LOCAL_TEACHER_NOT_SUBMITTED_ARCHIVED','MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN',
+ 'MAX2_LOCAL_TEACHER_COMMAND_PENDING','MAX2_LOCAL_TEACHER_EXPIRED_NOT_CLAIMED','MAX2_LOCAL_TEACHER_DEVICE_MISMATCH',
+ 'MAX2_LOCAL_TEACHER_OWNER_INTENT_REQUIRED','MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED','MAX2_LOCAL_TEACHER_RETRY_READY',
+ 'MAX2_LOCAL_TEACHER_CANDIDATE_UNVERIFIED','MAX2_LOCAL_TEACHER_ARCHIVE_UNVERIFIED',
+ 'MAX2_LOCAL_TEACHER_DISPATCH_UNCONFIRMED',
+ 'PC_PRIORITY','LOCAL_AI_PC_PRIORITY','INSUFFICIENT_FREE_RAM','LOCAL_AI_INSUFFICIENT_FREE_RAM',
+ 'PC_CPU_BUSY','LOCAL_AI_PC_CPU_BUSY','COMPUTE_BUSY','LOCAL_AI_COMPUTE_BUSY','LOCAL_AI_ENGINE_OFFLINE',
+ 'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE','COMPANION_OFFLINE_OR_NOT_AUTHORIZED','LOCAL_COMPUTE_DISABLED',
+ 'COMPUTE_TELEMETRY_STALE','COMPUTE_TELEMETRY_MISSING','COMPUTE_TELEMETRY_INVALID',
+ 'LOCAL_AI_COMPUTE_TELEMETRY_STALE','LOCAL_AI_COMPUTE_TELEMETRY_MISSING','LOCAL_AI_COMPUTE_TELEMETRY_INVALID',
  'ROADMAP_PRIORITY_ABSOLUTE','ROADMAP_PREREQUISITES_PENDING','AUTONOMY_SINGLE_FLIGHT_BUSY',
  'MAX_STALL_REASON_UNREPORTED','MAX2_CONTENTION_RETRY_EXHAUSTED','MAX2_PLANNING_QUALITY_NOT_PROVEN',
  'MAX2_PLANNING_PUBLICATION_FENCE_REQUIRED','MAX2_PLANNING_PUBLICATION_CONFLICT',
@@ -323,6 +334,16 @@ async function localReceiptDiagnosis(select,row){
  }
  if(!r)return {state:'EMPTY',replay_safe:false};
  const rows=await select(LOCAL_COMMAND_SQL,[r.commandId,r.deviceId]);
+ if(teacher&&!rows.length){
+  // Observe the exact settled slot and global absence in one read. A
+  // command found on a different device also rules out this conclusion.
+  const receipts=await select("SELECT state_json FROM mel_sovereignty_runtime_state WHERE id='companion-ai-prevalidation:remote-receipt' AND NOT EXISTS (SELECT 1 FROM computer_commands WHERE id=?) LIMIT 1",[r.commandId]);
+  let settlement;
+  try{settlement=receipts.length===1?JSON.parse(receipts[0].state_json):null;}catch{}
+  if(!exactUnsubmittedTeacher(settlement,r))return unknown('RESERVATION_UNVERIFIED');
+  return {state:'OBSERVED',step:'TEACHER',status:'NOT_SUBMITTED',claimed:false,
+   failure_code:'EXPIRED_RESERVATION_NOT_DISPATCHED',replay_safe:false};
+ }
  if(rows.length!==1)return unknown('COMMAND_NOT_UNIQUE');
  const c=rows[0];
  if(c.session_id!==r.sessionId||typeof c.plan_json!=='string'||await planSha256(c.plan_json)!==r.planDigest)return unknown('RECEIPT_CORRELATION_MISMATCH');

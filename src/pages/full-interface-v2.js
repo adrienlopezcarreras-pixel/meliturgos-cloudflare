@@ -822,7 +822,16 @@ function melCodeLiveRecord(event){
   let node=[...host.children].find(row=>row.dataset.eventKey===key);
   if(!node){node=document.createElement('div');node.dataset.eventKey=key}
   const opened=node.querySelector('details')?.open===true;
-  if(!opened)host.appendChild(node);
+  // A refresh can finish after a live chat receipt. Order historical
+  // entries by the reported time and keep an open detail in place.
+  if(!opened){
+    const value=Number(event?.at);
+    const at=event?.snapshot?(Number.isFinite(value)?value:Date.parse(String(event.at||''))):Date.now();
+    const order=Number.isFinite(at)&&at>0?at:0;
+    node.dataset.eventTime=String(order);
+    const next=[...host.children].find(row=>row!==node&&Number(row.dataset.eventTime)>order);
+    host.insertBefore(node,next||null);
+  }
   const status=['done','failed','running','blocked','queued','unknown','interrupted'].includes(event?.status)?event.status:'running';
   node.className='mel-code-live-event mel-code-live-'+status;
   const icon=status==='done'?'✓':status==='failed'?'✗':status==='blocked'?'⛔':status==='queued'?'◷':status==='unknown'?'?':status==='interrupted'?'■':'⏳';
