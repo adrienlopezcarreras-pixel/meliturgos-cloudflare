@@ -4,7 +4,6 @@
 import {readAutonomyControl} from './autonomy-control.js';
 import {readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
 import {isMax2LocalTeacherRequest} from './max2-preteacher-admission.js';
-import {buildLocalTeacherMessages} from './max2-local-teacher-review.js';
 import {verifyMax2AutonomyLeaseFence} from './max2-runtime-lease-fence.js';
 import {AUTONOMY_RUNTIME_LEASE_KEY} from './autonomy-runtime-lease.js';
 import {SINGLE_FLIGHT_AUTONOMY_JOB_SQL} from './provider-exhaustion-rotation.js';
@@ -54,6 +53,9 @@ export async function readMax2LocalTeacherCommandClaimFence({env,row,plan,now=Da
   const job={...raw,optional_context:JSON.parse(raw.optional_context||'null'),plan_json:JSON.parse(raw.plan_json),result_json:result},bridge=result.teacher_bridge;
   if(!isMax2LocalTeacherRequest(job)||bridge?.status!=='WAITING_TEACHER'||bridge.review!=null)
    return denied('MAX2_LOCAL_TEACHER_REQUEST_INVALID');
+  // Status reads and ordinary commands do not inspect code. Load the parser
+  // only for a bound Teacher review. A failed import denies the claim.
+  const {buildLocalTeacherMessages}=await import('./max2-local-teacher-review.js');
   const request=bridge.request,rec=records.find(r=>r.commandId===row.id),messages=buildLocalTeacherMessages(job);
   // The parsed owner authority and the CAS row MUST describe the same
   // snapshot. An owner STOP between those reads must never be treated as
