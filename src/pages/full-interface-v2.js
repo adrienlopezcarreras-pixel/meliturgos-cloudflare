@@ -321,11 +321,11 @@ function apiErrorMessage(payload,status){
   if(code==='LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE'){
     const reason=payload?.reason_detail;
     const message=reason==='CPU_AT_OR_ABOVE_TARGET'?'CPU à 15 % ou plus : MAX2 attend une mesure strictement inférieure à 15 %.':
-      reason==='OWNER_PROFILE_NOT_LIGHT'?'Sélectionner le profil léger sur le PC autorisé.':
+      reason==='OWNER_PROFILE_NOT_LIGHT'?'Ce moteur Windows accepte uniquement le profil léger. Les autres profils exigent le moteur MAX2 1.5.50 avec le contrat v3.':
       reason==='EFFECTIVE_PROFILE_NOT_LIGHT'?'Le profil effectif du PC ne correspond pas au profil léger.':
       reason==='CPU_SAMPLE_INVALID'?'Mesure CPU absente ou invalide : attendre une télémétrie valide.':
       reason==='IDLE_SLOT_NOT_CONFIRMED'?'Un créneau local inactif doit être confirmé.':
-      'Profil léger indisponible : vérifier le PC et sa télémétrie.';
+      'Profil local indisponible. Je vérifierai la prochaine mesure.';
     return 'MAX2 local en attente : '+message+' Aucun repli distant.';
   }
   if(code==='AUTONOMY_LAUNCH_GATE_BLOCKED'){
@@ -1634,7 +1634,7 @@ function max2LocalAdmissionText(admission){
     return 'Admission locale : métadonnées compatibles · aucune exécution Ollama démontrée.';
   if(admission.local_readiness!=='WAIT')return 'Admission locale : état non vérifiable.';
   const details={CPU_AT_OR_ABOVE_TARGET:'CPU à 15 % ou plus',CPU_SAMPLE_INVALID:'mesure CPU invalide',
-    OWNER_PROFILE_NOT_LIGHT:'profil propriétaire non léger',EFFECTIVE_PROFILE_NOT_LIGHT:'profil effectif non léger',
+    OWNER_PROFILE_NOT_LIGHT:'les profils Équilibré et Performances nécessitent le moteur Windows 1.5.50 avec le contrat MAX2 v3',EFFECTIVE_PROFILE_NOT_LIGHT:'profil effectif non léger',
     IDLE_SLOT_NOT_CONFIRMED:'créneau inactif non confirmé'};
   const reasons={MAX2_LOCAL_CANONICAL_DB_REQUIRED:'base canonique indisponible',LOCAL_COMPUTE_DISABLED:'calcul local désactivé',
     COMPUTE_TELEMETRY_STALE:'télémétrie périmée',LOCAL_AI_STRICT_ENGINE_REQUIRED:'moteur local strict requis',
@@ -1648,10 +1648,11 @@ function max2LocalAdmissionText(admission){
     COMPUTE_PROFILE_DISABLED:'profil de calcul désactivé',COMPANION_UNAVAILABLE:'Companion indisponible',
     PC_PRIORITY:'priorité au PC ou alimentation sur batterie',INSUFFICIENT_FREE_RAM:'mémoire disponible insuffisante',
     COMPUTE_BUSY:'créneau de calcul occupé',COMPUTE_TELEMETRY_MISSING:'télémétrie absente',
-    COMPUTE_TELEMETRY_INVALID:'télémétrie invalide',PC_CPU_BUSY:'CPU à 70 % ou plus selon le seuil de priorité Companion'};
+    COMPUTE_TELEMETRY_INVALID:'télémétrie invalide',PC_CPU_BUSY:[70,80].includes(admission.reason_detail?.threshold_percent)
+      ?'charge CPU au seuil de '+admission.reason_detail.threshold_percent+' % ou plus':'charge CPU trop élevée'};
   const known=(map,key)=>typeof key==='string'&&Object.hasOwn(map,key)?map[key]:null;
   const detail=admission.reason==='LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE'
-    ?known(details,admission.reason_detail)||'profil léger indisponible'
+    ?known(details,admission.reason_detail)||'profil local indisponible'
     :known(reasons,admission.reason)||'motif non classifié';
   return 'Admission locale en attente : '+detail+' · aucun repli distant.';
 }
@@ -1944,11 +1945,17 @@ function renderPcMode(pc){
   const button=qs('#pcMode');
   if(!button)return;
   const on=pc?.online===true&&pc?.local_coder===true;
+  const waiting=!pc||pc.online==null||(pc.online===true&&
+    ['COMPUTE_TELEMETRY_STALE','COMPUTE_TELEMETRY_MISSING','COMPUTE_BUSY','PC_CPU_BUSY'].includes(pc.local_coder_reason));
+  const profiles={light:'Léger 15 %',balanced:'Équilibré 35 %',performance:'Performances 60 %'};
+  const profile=Object.hasOwn(profiles,pc?.max2_profile)?profiles[pc.max2_profile]:'';
   button.classList.toggle('pc-on',on);
   button.setAttribute('aria-pressed',on?'true':'false');
-  const dot=qs('#pcModeDot');if(dot)dot.className='dot '+(on?'good':'bad');
-  const label=qs('#pcModeLabel');if(label)label.textContent=on?'Mode PC : vert':'Mode PC : rouge';
-  button.title=on?'PC disponible, exécution IPC et Ollama à confirmer par une preuve de travail.':
+  const dot=qs('#pcModeDot');if(dot)dot.className='dot '+(on?'good':waiting?'warn':'bad');
+  const label=qs('#pcModeLabel');if(label)label.textContent=on?'Mode PC : vert':waiting?'Mode PC en attente':'Mode PC : rouge';
+  button.title=on?(profile?profile+' · ':'')+'PC disponible, exécution IPC et Ollama à confirmer par une preuve de travail.':
+    waiting?(pc?.local_coder_reason==='COMPUTE_BUSY'?'Calcul en cours.':'Nouvelle mesure du PC attendue.') :
+    pc?.max2_profile_update?'Moteur Windows 1.5.50 avec contrat MAX2 v3 requis pour ce profil.':
     pc?.role==='local_inference'&&pc.local_coder===true?'Modèle local disponible. Connexion du pont d’exécution à confirmer.':('Mode PC arrêté'+(pc?.local_coder_reason?' : '+pc.local_coder_reason:pc?.online===false?' : Companion hors ligne':''));
 }
 async function refreshPcMode(){
@@ -1995,7 +2002,9 @@ function activityMarkup(a){
         :'<div class="act-kv">Le bail est pris, mais aucune étape n’a été écrite. Les travaux en file ne sont pas encore partis.</div>')
       :(showReason&&wd.last_block_reason?'<div class="act-kv">Raison du blocage : '+esc(wd.last_block_reason)+'</div>':''))
     +'<div class="act-kv">Compteurs MAX : '+esc(wc.jobs_created??'—')+' créés · '+esc(wc.jobs_completed??'—')+' terminés · '+esc(wc.blocked_ticks??'—')+' cycles bloqués</div>'
-    +(a.max2?'<div class="act-kv">'+(a.max2.local_ready?(pc?.online===true?'PC disponible pour une demande locale.':'Modèle local disponible. Connexion du pont d’exécution à confirmer.'):'PC indisponible pour le modèle local. '+esc(pc?.local_coder_reason||'Vérification en attente.'))+'</div>':
+    +(a.max2?'<div class="act-kv">'+(a.max2.local_ready?(pc?.online===true?'PC disponible pour une demande locale.'+
+        (pc.max2_profile==='balanced'?' Équilibré · 35 %':pc.max2_profile==='performance'?' Performances · 60 %':pc.max2_profile==='light'?' Léger · 15 %':''):'Modèle local disponible. Connexion du pont d’exécution à confirmer.'):
+       pc?.max2_profile_update?'Ce profil nécessite le moteur Windows 1.5.50 avec le contrat MAX2 v3. Les commandes restent en attente.':'PC indisponible pour le modèle local. '+esc(pc?.local_coder_reason||'Vérification en attente.'))+'</div>':
       '<div class="act-kv">PC exécuteur : '+(pc?(pc.online?'en ligne':'hors ligne'):'—')
       +(pc?.local_coder?' · codeur local prêt':(pc?.local_coder_reason?' · codeur local arrêté ('+esc(pc.local_coder_reason)+')':''))+'</div>')
     +(c.launch_approved_sha?'<div class="act-kv">Version autorisée : '+esc(String(c.launch_approved_sha).slice(0,12))+'</div>':''));

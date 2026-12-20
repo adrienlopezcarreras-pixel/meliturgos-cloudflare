@@ -138,14 +138,23 @@ test('the PC indicator needs both a connected executor and a ready local coder',
  const page=await (await onRequestGet()).text();
  const start=page.indexOf('function renderPcMode(');
  const button={classList:{toggle(){}},setAttribute(k,v){this[k]=v;}};
+ const label={};
  const render=runInNewContext('('+page.slice(start,page.indexOf('async function refreshPcMode',start))+')',
-   {qs:k=>k==='#pcMode'?button:null});
+   {qs:k=>k==='#pcMode'?button:k==='#pcModeLabel'?label:null});
  for(const online of [true,false])for(const local_coder of [true,false]){
   render({online,local_coder,role:'local_inference'});
   assert.equal(button['aria-pressed'],String(online&&local_coder));
   if(!online&&local_coder)assert.match(button.title,/pont d’exécution à confirmer/);
  }
+ render({online:true,local_coder:true,max2_profile:'balanced'});
+ assert.match(button.title,/Équilibré 35 %/);
+ render({online:true,local_coder:false,local_coder_reason:'PC_CPU_BUSY'});
+ assert.match(label.textContent,/en attente/);
+ assert.equal(button['aria-pressed'],'false');
+ render({online:true,local_coder:false,max2_profile_update:true});
+ assert.match(button.title,/1\.5\.50/);
  render(null);
+ assert.match(label.textContent,/en attente/);
  assert.equal(button['aria-pressed'],'false');
 });
 
@@ -274,7 +283,7 @@ test('Teacher activity distinguishes pending, unavailable proof and an exhausted
   ['INSUFFICIENT_FREE_RAM',false,/mémoire/],['PC_CPU_BUSY',false,/processeur/],
   ['LOCAL_AI_ENGINE_OFFLINE',false,/hors ligne/],['LOCAL_AI_COMPUTE_BUSY',false,/occupé/],
   ['COMPUTE_TELEMETRY_STALE',false,/mesure/],['PC_PRIORITY',false,/priorité/],
-  ['LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE',false,/léger/],
+  ['LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE',false,/Équilibré et Performances.*MAX2 v3/],
  ]){
   w.last_block_reason=code;
   const stage=localMissionStage(f);

@@ -1,3 +1,4 @@
+import {isMax2Profile} from '../devices/companion-compute-admission.js';
 import {planSha256} from '../portability/atomic-dispatch.mjs';
 
 // Read-only prerequisite for recovery. A terminal receipt is not a new
@@ -31,7 +32,7 @@ export async function verifyParkedTeacherTerminal({db,job,now=Date.now()}={}){
   const plan=JSON.parse(row.plan_json),step=plan.steps?.[0],p=step?.payload;
   return plan.schema==='mel.sovereignty.local-command/v1'&&plan.owner_authorized===true&&
     plan.internal_executor===true&&plan.steps?.length===1&&step.action==='sovereignty.ai.invoke'&&
-    p?.local_only===true&&p.required_compute_profile==='light'&&p.model===r.identity.model&&
+    p?.local_only===true&&isMax2Profile(p.required_compute_profile)&&p.model===r.identity.model&&
     p.model_digest===r.identity.modelDigest&&p.owner_inference_deadline_ms===r.deadlineAt&&
     await planSha256(JSON.stringify({messages:p.messages,max_tokens:p.max_tokens}))===r.identity.inputDigest;
  }catch{return false;}

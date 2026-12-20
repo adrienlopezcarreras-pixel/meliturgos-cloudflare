@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.49"
+$Version = "1.5.50"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -2382,7 +2382,7 @@ function Send-Heartbeat {
     engine_version = $Version
     local_only_ollama_contract = 'v1'
     local_only_model_digest_contract = 'v1'
-    max2_observed_cpu_guard_contract = 'v2'
+    max2_observed_cpu_guard_contract = 'v3'
     max2_structured_plan_contract = 'v1'
     engine_heartbeat_at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     windows_session_id = [int][System.Diagnostics.Process]::GetCurrentProcess().SessionId
@@ -4217,7 +4217,7 @@ function Get-SovereigntyLocalAiState {
   param([switch]$NoBootstrap,[string]$Profile="light",[switch]$RequireLocalOnly,
     [string]$PinnedModel="",[string]$PinnedDigest="")
   $pinned = -not [string]::IsNullOrWhiteSpace($PinnedDigest) -or -not [string]::IsNullOrWhiteSpace($PinnedModel)
-  if ($pinned -and (-not $NoBootstrap -or -not $RequireLocalOnly -or $Profile -cne "light" -or
+  if ($pinned -and (-not $NoBootstrap -or -not $RequireLocalOnly -or $Profile -cnotin @("light","balanced","performance") -or
       $PinnedModel -cnotmatch '^[A-Za-z0-9_.:/-]{1,120}$' -or $PinnedModel -match 'cloud' -or
       $PinnedDigest -cnotmatch '^[a-f0-9]{64}$')) {
     throw "SOVEREIGNTY_AI_PINNED_MODEL_INVALID"
@@ -4374,11 +4374,15 @@ function Invoke-OllamaWithCooperativeCancel([string]$uri,[string]$json,[int]$tim
     $cpuBaseline = $null
     $nextCpuCheck = 0L
     if ($guardLightCpu) {
-      if ($profile -cne "light") { throw "LOCAL_COMPUTE_REQUIRED_LIGHT_PROFILE_UNAVAILABLE" }
+      # Only a strict MAX2 command with a live authority check may use v3.
+      $pinnedMax2 = $strictLocal -and -not [string]::IsNullOrWhiteSpace($commandId)
+      if ($profile -cnotin @("light","balanced","performance") -or ($profile -cne "light" -and -not $pinnedMax2)) {
+        throw "LOCAL_COMPUTE_REQUIRED_LIGHT_PROFILE_UNAVAILABLE"
+      }
       $cpuBaseline = Read-Max2CpuCounters
       Start-Sleep -Milliseconds 300
       $current = Read-Max2CpuCounters
-      Assert-Max2LightCpuSample $cpuBaseline $current
+      Assert-Max2LightCpuSample $cpuBaseline $current $pinnedMax2
       $cpuBaseline = $current
       # The extra sampling interval must not extend previously observed
       # owner authority or cloud-disable evidence across the POST boundary.
@@ -4418,7 +4422,7 @@ function Invoke-OllamaWithCooperativeCancel([string]$uri,[string]$json,[int]$tim
       if ($guardLightCpu -and $nowMs -ge $nextCpuCheck) {
         try {
           $current = Read-Max2CpuCounters
-          Assert-Max2LightCpuSample $cpuBaseline $current
+          Assert-Max2LightCpuSample $cpuBaseline $current $pinnedMax2
           $cpuBaseline = $current
         } catch { $cts.Cancel(); throw }
         $nextCpuCheck = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + 300
@@ -4448,7 +4452,7 @@ function Invoke-OllamaWithCooperativeCancel([string]$uri,[string]$json,[int]$tim
       if ($guardLightCpu) {
         # Reject an unmeasurable or overloaded final interval. This does not
         # prove that Ollama stopped when HTTP cancellation was requested.
-        try { Assert-Max2LightCpuSample $cpuBaseline (Read-Max2CpuCounters) }
+        try { Assert-Max2LightCpuSample $cpuBaseline (Read-Max2CpuCounters) $pinnedMax2 }
         catch { $cts.Cancel(); throw }
       }
       return ConvertFrom-Json -InputObject $responseText
@@ -4468,7 +4472,7 @@ function Read-Max2CpuCounters {
   } catch { throw "SOVEREIGNTY_AI_LOCAL_CPU_SAMPLE_UNAVAILABLE" }
 }
 
-function Assert-Max2LightCpuSample($previous,$current) {
+function Assert-Max2LightCpuSample($previous,$current,[bool]$pinnedMax2=$false) {
   if ($null -eq $previous -or $null -eq $current -or $previous.Count -ne 3 -or $current.Count -ne 3) {
     throw "SOVEREIGNTY_AI_LOCAL_CPU_SAMPLE_UNAVAILABLE"
   }
@@ -4479,9 +4483,10 @@ function Assert-Max2LightCpuSample($previous,$current) {
   if ($idle -lt 0 -or $kernel -lt 0 -or $user -lt 0 -or $total -le 0 -or $idle -gt $total) {
     throw "SOVEREIGNTY_AI_LOCAL_CPU_SAMPLE_UNAVAILABLE"
   }
-  # Kernel ticks include idle. Use the existing Companion-wide PC priority
-  # overload threshold; LIGHT thread budget remains separate from total CPU.
-  if ((100.0 * ($total - $idle) / $total) -ge 70.0) {
+  # Kernel ticks include idle. The total load guard is independent of
+  # the selected thread budget. Other callers keep their original ceiling.
+  $load = 100.0 * ($total - $idle) / $total
+  if (($pinnedMax2 -and $load -ge 80.0) -or (-not $pinnedMax2 -and $load -ge 70.0)) {
     throw "SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED"
   }
 }
@@ -4491,12 +4496,19 @@ function Assert-SovereigntyAiPreflight([string]$operation,$payload,[string]$prof
   # Older direct owner commands without deadlines retain their existing
   # behavior, while server-originated jobs always carry a bounded deadline.
   if ($operation -ne "invoke") { return }
-  # MAX2 may request the existing light profile, never elevate the saved
-  # owner profile. Recheck both before bootstrap and before local inference.
+  # Pin the owner's exact profile. Broader profiles require the MAX2
+  # local-only model digest and cannot be requested by generic chat.
   if ($null -ne $payload -and $payload.PSObject.Properties.Name -contains "required_compute_profile") {
-    if ([string]$payload.required_compute_profile -cne "light" -or $profile -cne "light") {
+    if ($payload.required_compute_profile -isnot [string] -or $payload.required_compute_profile -cne $profile -or
+        $profile -cnotin @("light","balanced","performance") -or
+        ($profile -cne "light" -and ($null -eq $payload.PSObject.Properties['local_only'] -or
+         $payload.local_only -isnot [bool] -or -not $payload.local_only -or
+         $null -eq $payload.PSObject.Properties['model_digest'] -or $payload.model_digest -isnot [string] -or
+         $payload.model_digest -cnotmatch '^[a-f0-9]{64}$'))) {
       throw "LOCAL_COMPUTE_REQUIRED_LIGHT_PROFILE_UNAVAILABLE"
     }
+  } elseif ($profile -cne "light" -and $null -ne $payload -and $null -ne $payload.PSObject.Properties['model_digest']) {
+    throw "LOCAL_COMPUTE_REQUIRED_LIGHT_PROFILE_UNAVAILABLE"
   }
   $deadline = 0L
   try { $deadline = [long]$payload.owner_inference_deadline_ms } catch {}
@@ -4579,7 +4591,7 @@ function Perform-SovereigntyAi([string]$operation,$payload,[string]$commandId=""
       $timeout = switch ($profile) { "light" { 35 } "balanced" { 60 } default { 80 } }
       $max2Format = @{}
       if ($null -ne $payload.PSObject.Properties['schema_mode']) {
-        if ([string]$payload.schema_mode -cne 'implement-v1' -or -not $pinnedDigest -or -not $strictLocal -or $profile -cne 'light') { throw 'MAX2_STRUCTURED_PLAN_MODE_INVALID' }
+        if ([string]$payload.schema_mode -cne 'implement-v1' -or -not $pinnedDigest -or -not $strictLocal -or $profile -cnotin @('light','balanced','performance')) { throw 'MAX2_STRUCTURED_PLAN_MODE_INVALID' }
         $keys = @('DECISION','FICHIERS','CHANGEMENTS','REUTILISATION','TESTS','RISQUES','ROLLBACK','CRITERES_DE_FIN','LIVE_CHECKS')
         $props = @{}
         foreach ($key in $keys) { $props[$key] = @{type='string'}; if ($key -notin @('DECISION','FICHIERS','LIVE_CHECKS')) { $props[$key].maxLength=48 } }

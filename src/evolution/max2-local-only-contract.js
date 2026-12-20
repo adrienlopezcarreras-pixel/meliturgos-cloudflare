@@ -1,3 +1,4 @@
+import {COMPANION_COMPUTE_PROFILES, isMax2Profile, supportsMax2OwnerProfiles} from '../devices/companion-compute-admission.js';
 // Isolated MAX2 LOCAL_ONLY inference contract. Not wired to the scheduler.
 // The caller supplies the authenticated local Companion/Ollama transport.
 // No env, cloud binding, generic provider pool, or fallback is accepted.
@@ -21,15 +22,17 @@ export function evaluateMax2LocalAdmission(op, proof, now = Date.now()) {
       proof.jobId !== op.jobId || proof.candidateSha !== op.candidateSha ||
       proof.canonicalHolder !== true || proof.leaseValid !== true ||
       proof.maintenanceClear !== true) return wait('MAX2_LOCAL_FENCE_BLOCKED');
-  if (proof.localComputeEnabled !== true || proof.profile !== 'light' ||
+  const v3=matches(op.modelDigest,/^[a-f0-9]{64}$/)&&supportsMax2OwnerProfiles({
+    engine_version:proof.engineVersion,max2_observed_cpu_guard_contract:proof.observedCpuGuard});
+  if (proof.localComputeEnabled !== true || !isMax2Profile(proof.profile) || (!v3 && proof.profile !== 'light') ||
       proof.backend !== 'ollama-localhost' || proof.authenticated !== true ||
       proof.activeJobs !== 0 || !Number.isFinite(proof.cpuPercent) ||
-      proof.cpuPercent < 0 || proof.cpuPercent >= (proof.observedCpuGuard === 'v2' ? 70 : 15) ||
+      proof.cpuPercent < 0 || proof.cpuPercent >= (v3 ? 80 : proof.observedCpuGuard === 'v2' ? 70 : 15) ||
       !Number.isSafeInteger(proof.observedAt) || !Number.isSafeInteger(now) ||
       proof.observedAt <= 0 || proof.observedAt > now || now-proof.observedAt > 10000 ||
       typeof proof.gpuAuthorized !== 'boolean') return wait('MAX2_LOCAL_COMPUTE_WAIT');
   return {kind:'LOCAL_ADMISSION_VALIDATED',cloudFallbackAllowed:false,
-    activationAuthorized:false,cpuTargetPercent:15,gpuAllowed:proof.gpuAuthorized};
+    activationAuthorized:false,cpuTargetPercent:COMPANION_COMPUTE_PROFILES[proof.profile].cpu_percent,gpuAllowed:proof.gpuAuthorized};
 }
 // A local timeout is not proof of no execution. This function is deliberately
 // passive and cannot dispatch, release, or change an owner control.

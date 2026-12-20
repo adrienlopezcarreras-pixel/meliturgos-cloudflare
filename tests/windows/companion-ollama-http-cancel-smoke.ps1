@@ -22,9 +22,10 @@ public sealed class MelMockOllama : IDisposable {
     public readonly int Port;
     public byte[] RequestBody;
     public string RequestHeaders;
-    public MelMockOllama(int delayMs) {
+    public MelMockOllama(int delayMs) : this(delayMs,0) {}
+    public MelMockOllama(int delayMs,int port) {
         latency=delayMs;
-        listener=new TcpListener(IPAddress.Loopback,0);
+        listener=new TcpListener(IPAddress.Loopback,port);
         listener.Start();
         Port=((IPEndPoint)listener.LocalEndpoint).Port;
         worker=new Thread(Serve);
@@ -195,3 +196,58 @@ try {
  if($jsonServer.RequestHeaders -notmatch 'Content-Type: application/json; charset=utf-8'){throw 'UTF8_CONTENT_TYPE_MISSING'}
 } finally {$jsonServer.Dispose()}
 Write-Output 'MEL JSON POST preserves accents and emoji over real loopback HTTP'
+
+# MAX2 v3 only. Exercise the real preflight and HTTP helper against loopback,
+# without a server account, download, external connection or owner settings.
+$preflightEnd=$source.IndexOf('function Perform-SovereigntyAi(',$end)
+if($preflightEnd -le $end){throw 'MAX2_PREFLIGHT_NOT_FOUND'}
+Invoke-Expression $source.Substring($end,$preflightEnd-$end)
+function Assert-OllamaCloudDisabled {}
+function Assert-ActiveRemoteCommand([string]$commandId) {
+  if($commandId -cne 'fixture-max2'){throw 'UNEXPECTED_COMMAND_ID'}
+}
+function Get-LocalComputeProfile {
+  $script:Reads++
+  if($script:ChangeAt -and $script:Reads -ge $script:ChangeAt){return 'light'}
+  return $script:SelectedSetting
+}
+function Invoke-PinnedTest([int]$idle,[int]$delay=25) {
+  $script:CpuSampleIndex=0
+  $script:Reads=0
+  $script:CpuSamples=@(,@(0L,0L,0L);,@($idle,100L,0L);,@(($idle*2),200L,0L);,@(($idle*3),300L,0L))
+  # Bind the sole strict endpoint before invoking the transport. If a
+  # service already owns it, the fixture fails before making any request.
+  $server=[MelMockOllama]::new($delay,11434)
+  try {
+    return Invoke-OllamaWithCooperativeCancel -uri ("http://127.0.0.1:"+$server.Port+"/api/chat") -json '{"model":"mock","stream":false}' -timeoutSec 6 -profile $script:SelectedSetting -gpuConsent $false -deadlineMs ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()+5000) -guardLightCpu $true -strictLocal $true -commandId 'fixture-max2'
+  } finally {
+    $script:Posted=$null -ne $server.RequestHeaders
+    $server.Dispose()
+  }
+}
+$script:Reads=0
+$script:ChangeAt=0
+foreach($name in @('light','balanced','performance')){
+  $script:SelectedSetting=$name
+  $payload=[pscustomobject]@{required_compute_profile=$name;local_only=$true;model_digest=('a'*64);owner_inference_deadline_ms=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()+5000}
+  Assert-SovereigntyAiPreflight 'invoke' $payload $name
+  if((Invoke-PinnedTest 21).message.content -ne 'MOCK_OK'){throw 'MAX2_LOAD_79_REFUSED'}
+  ExpectCode 'SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED' {Invoke-PinnedTest 20}
+  if($script:Posted){throw 'MAX2_LOAD_80_REQUEST_SENT'}
+  $payload.required_compute_profile=if($name -eq 'light'){'balanced'}else{'light'}
+  ExpectCode 'LOCAL_COMPUTE_REQUIRED_LIGHT_PROFILE_UNAVAILABLE' {Assert-SovereigntyAiPreflight 'invoke' $payload $name}
+  if($name -ne 'light'){
+    $payload.required_compute_profile=$name
+    $payload.local_only=$false
+    ExpectCode 'LOCAL_COMPUTE_REQUIRED_LIGHT_PROFILE_UNAVAILABLE' {Assert-SovereigntyAiPreflight 'invoke' $payload $name}
+    $payload.local_only=$true
+    $payload.model_digest='bad'
+    ExpectCode 'LOCAL_COMPUTE_REQUIRED_LIGHT_PROFILE_UNAVAILABLE' {Assert-SovereigntyAiPreflight 'invoke' $payload $name}
+  }
+}
+$script:ChangeAt=2
+ExpectCode 'SOVEREIGNTY_AI_LOCAL_CONSENT_REVOKED' {Invoke-PinnedTest 21}
+if($script:Posted){throw 'MAX2_PROFILE_CHANGED_REQUEST_SENT'}
+$script:ChangeAt=3
+ExpectCode 'SOVEREIGNTY_AI_LOCAL_CONSENT_REVOKED' {Invoke-PinnedTest 21 1600}
+Write-Output 'MAX2 v3 profiles and consent PASS (synthetic only)'

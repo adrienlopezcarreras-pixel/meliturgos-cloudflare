@@ -3,7 +3,7 @@
 import { completedMax2LocalCommand,isMax2LocalOutputComplete } from './max2-local-only-contract.js';
 import {verifyWorkDag} from '../work/work-dag.js';
 import {planSha256} from '../portability/atomic-dispatch.mjs';
-import {evaluateOptionalAiResultProof} from '../devices/companion-compute-admission.js';
+import {isMax2Profile, evaluateOptionalAiResultProof} from '../devices/companion-compute-admission.js';
 import {createMax2LocalOperation} from './max2-local-step.js';
 import {canonicalProofResponse,localPlanText} from './max2-local-plan-json.js';
 
@@ -56,7 +56,7 @@ export async function verifyMax2LocalPublicationReceipts(db,job,grant){
    const plan=JSON.parse(row.plan_json),result=JSON.parse(row.result_json),step=plan.steps?.[0],payload=step?.payload;
    if(plan.schema!=='mel.sovereignty.local-command/v1'||plan.owner_authorized!==true||plan.internal_executor!==true||
       plan.steps?.length!==1||step.action!=='sovereignty.ai.invoke'||payload?.model!==spec.model||
-      payload.model_digest!==spec.modelDigest||payload.local_only!==true||payload.required_compute_profile!=='light'||
+      payload.model_digest!==spec.modelDigest||payload.local_only!==true||!isMax2Profile(payload.required_compute_profile)||
       payload.max_tokens!==spec.outputLimit||payload.owner_inference_deadline_ms!==rec.deadlineAt||
       !evaluateOptionalAiResultProof({plan,result}).ok||!isMax2LocalOutputComplete(result.outputs[0],payload.max_tokens)||
       result.outputs[0].network_scope!=='localhost-only')return null;

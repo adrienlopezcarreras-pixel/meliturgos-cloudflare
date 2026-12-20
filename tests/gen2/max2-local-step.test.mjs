@@ -477,3 +477,25 @@ test('MAX2 heartbeat during the last SQL check expires at 35s and never accepts 
   assert.equal((await db.prepare(sql).bind(age).first())?.permitted===1,allowed,'age '+age);
  }
 }));
+
+for(const profile of ['light','balanced','performance'])test('v3 '+profile+' persists the exact profile once across an owner setting change',()=>fixture(async({run,db,metadata,args,dispatches})=>{
+ Object.assign(metadata,{engine_version:'1.5.50',max2_observed_cpu_guard_contract:'v3',
+  local_only_model_digest_contract:'v1',local_compute_profile:profile,max2_structured_plan_contract:'v1'});
+ metadata.local_compute_telemetry.cpu_percent=79.9;
+ const save=()=>db.prepare('UPDATE computer_devices SET metadata=? WHERE id=?').bind(JSON.stringify(metadata),'pc-1').run();
+ await save();
+ const operation=await createMax2LocalOperation({...args,modelDigest:'d'.repeat(64)});
+ const result=await run({operation});
+ assert.equal(result.kind,'MAX2_LOCAL_RESULT_OBSERVED',JSON.stringify(result));
+ const row=await db.prepare('SELECT plan_json FROM computer_commands WHERE id=?').bind(result.commandId).first();
+ const plan=JSON.parse(row.plan_json);
+ assert.equal(plan.steps[0].payload.required_compute_profile,profile);
+ metadata.local_compute_profile=profile==='light'?'performance':'light';
+ await save();
+ assert.equal(evaluateQueuedOptionalComputeClaim({plan,device:{halted:0,metadata}}).ok,false);
+ assert.equal((await run({operation})).resultDigest,result.resultDigest,'read historical evidence, never resend');
+ plan.steps[0].payload.required_compute_profile=metadata.local_compute_profile;
+ await db.prepare('UPDATE computer_commands SET plan_json=? WHERE id=?').bind(JSON.stringify(plan),result.commandId).run();
+ assert.equal((await run({operation})).code,'MAX2_LOCAL_OUTCOME_UNKNOWN');
+ assert.equal(dispatches(),1);
+}));

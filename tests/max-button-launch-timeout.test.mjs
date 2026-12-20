@@ -30,7 +30,7 @@ test('MAX2 local readiness errors explain the exact known blocker and never echo
   const apiErrorMessage=new Function(fn+'\nreturn apiErrorMessage;')();
   const explain=reason_detail=>apiErrorMessage({code:'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE',reason_detail},409);
   assert.match(explain('CPU_AT_OR_ABOVE_TARGET'),/strictement inférieure à 15 %/);
-  assert.match(explain('OWNER_PROFILE_NOT_LIGHT'),/Sélectionner le profil léger/);
+  assert.match(explain('OWNER_PROFILE_NOT_LIGHT'),/profil léger.*1\.5\.50/);
   assert.match(explain('EFFECTIVE_PROFILE_NOT_LIGHT'),/profil effectif/);
   assert.match(explain('CPU_SAMPLE_INVALID'),/Mesure CPU absente ou invalide/);
   assert.match(explain('IDLE_SLOT_NOT_CONFIRMED'),/créneau local inactif/);

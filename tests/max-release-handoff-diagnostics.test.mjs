@@ -98,6 +98,13 @@ test('MAX2 release preflight log reports allowlisted WAIT reasons without privat
  const cpu=execute({...base,reason:'PC_CPU_BUSY',reason_detail:{
   cpu_percent:72.4,threshold_percent:70,device_id:'PRIVATE_DEVICE',raw:'PRIVATE_TELEMETRY'}});
  assert.deepEqual(cpu.reason_detail,{cpu_percent:72.4,threshold_percent:70});
+ const high={cpu_percent:80,threshold_percent:80};
+ assert.deepEqual(execute({...base,reason:'PC_CPU_BUSY',reason_detail:high}).reason_detail,high);
+ for(const [profile,cpu_target_percent] of [['light',15],['balanced',35],['performance',60]]){
+  const ready={...base,local_readiness:'READY',reason:'LOCAL_ADMISSION_METADATA_READY',profile,cpu_target_percent};
+  assert.equal(execute(ready).state,'READY');
+  assert.throws(()=>execute({...ready,cpu_target_percent:cpu_target_percent+1}),/PREFLIGHT_INVALID/);
+ }
  assert.doesNotMatch(JSON.stringify(cpu),/PRIVATE_DEVICE|PRIVATE_TELEMETRY/);
  for(const detail of [
   {cpu_percent:-1,threshold_percent:70},
@@ -124,8 +131,8 @@ test('MAX2 release preflight log reports allowlisted WAIT reasons without privat
  for(const reason of ['private-token-abc','LOCAL_ADMISSION_METADATA_READY',undefined]){
   const r=execute({...base,reason});assert.equal(r.reason,'UNCLASSIFIED_WAIT_REASON');assert.doesNotMatch(JSON.stringify(r),/private-token-abc/);
  }
- assert.equal(execute({...base,local_readiness:'READY',reason:'LOCAL_ADMISSION_METADATA_READY'}).reason,'LOCAL_ADMISSION_METADATA_READY');
- assert.equal(execute({...base,local_readiness:'READY',reason:'private-token-abc'}).reason,'UNCLASSIFIED_READY_REASON');
+ assert.equal(execute({...base,profile:'light',local_readiness:'READY',reason:'LOCAL_ADMISSION_METADATA_READY'}).reason,'LOCAL_ADMISSION_METADATA_READY');
+ assert.equal(execute({...base,profile:'light',local_readiness:'READY',reason:'private-token-abc'}).reason,'UNCLASSIFIED_READY_REASON');
  assert.throws(()=>execute({...base,reason:'LOCAL_COMPUTE_DISABLED',deployed_sha:'b'.repeat(40)}),/MAX2_LOCAL_RELEASE_PREFLIGHT_INVALID/);
  assert.throws(()=>execute({...base,reason:'LOCAL_COMPUTE_DISABLED',provider_invocation_attempted:true}),/MAX2_LOCAL_RELEASE_PREFLIGHT_INVALID/);
 });

@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-profile-commande-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Distinguer le budget du modèle de la limite de charge totale du poste.',
+    input: 'Le propriétaire change son profil entre la préparation, la prise en charge et le retour du modèle.',
+    before: 'Une vérification limitée au profil initial refuse des modes légitimes et peut laisser passer un changement tardif.',
+    after: 'Vérifier la version et le contrat du moteur. Lier le réglage exact au plan, le relire avant la prise en charge et pendant le calcul. Vérifier les reçus historiques avec leurs propres empreintes sans rejouer la commande.',
+    rationale: 'Un réglage de ressources modifie les calculs futurs. Il ne rend pas une ancienne commande réutilisable et ne change pas la preuve de son résultat.',
+    tests: ['tests/gen2/companion-compute-claim-safety.test.mjs','tests/gen2/max2-local-step.test.mjs','tests/gen2/max2-local-teacher-review.test.mjs'],
+    tags: ['max2','local-only','profiles','receipts'],
+    validated: false,
+    quality: 1,
+    created_at: 1797801848719
+  }),
+  Object.freeze({
     id: 'codex-max2-expiration-non-reclamee-20261220',
     source: 'codex',
     domain: 'autonomy',

@@ -166,3 +166,30 @@ test('legacy Ollama producer uses an existing exact grant and real claim/result 
   assert.equal(await count(),1);
  } finally { DB.close(); }
 });
+
+test('MAX2 profile and CPU matrix isolates v3 from legacy and ordinary compute', async()=>{
+ const {runningHeartbeatValid}=await import('../../src/evolution/max2-running-heartbeat.js');
+ const profiles=['light','balanced','performance'];
+ let cases=0;
+ for(const [guard,version,threshold] of [['v1','1.5.45',15],['v2','1.5.49',70],['v3','1.5.50',80]]){
+  for(const actual of profiles)for(const required of [...profiles,'off','toString']){
+   const payload={required_compute_profile:required,local_only:true,model_digest:'a'.repeat(64),owner_inference_deadline_ms:now+110000};
+   const p={...plan,internal_executor:true,owner_authorized:true,steps:[{action:'sovereignty.ai.invoke',payload}]};
+   const metadata={...device.metadata,engine_version:version,max2_observed_cpu_guard_contract:guard,
+    local_only_ollama_contract:'v1',local_only_model_digest_contract:'v1',remote_access_enabled:true,local_compute_profile:actual};
+   const eligible=actual===required&&(guard==='v3'||actual==='light');
+   assert.equal(runningHeartbeatValid(metadata,now,now,required),eligible);
+   for(let tenth=0;tenth<=1000;tenth++){
+    const cpu_percent=tenth/10;
+    metadata.local_compute_telemetry={...telemetry,cpu_percent};
+    const pc={halted:0,metadata};
+    const observed=check({plan:p,device:pc,now});
+    assert.equal(observed.ok,eligible&&cpu_percent<threshold,JSON.stringify({actual,required,guard,cpu_percent}));
+    assert.equal(isTransientPinnedLocalAiClaimDelay({plan:p,device:pc,code:observed.code,now}),eligible&&cpu_percent>=threshold);
+    assert.equal(check({plan,device:pc,now}).ok,cpu_percent<70,'ordinary compute must keep its own limit');
+    cases++;
+   }
+  }
+ }
+ assert.equal(cases,45045);
+});

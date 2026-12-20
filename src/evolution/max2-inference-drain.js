@@ -1,3 +1,5 @@
+import {readMax2ArchiveProfile, MAX2_ARCHIVE_PROFILE_SQL} from './max2-running-heartbeat.js';
+import {isMax2Profile} from '../devices/companion-compute-admission.js';
 import {otherPlanCommandConflictSql} from './max2-plan-command-history.js';
 import {SINGLE_FLIGHT_AUTONOMY_JOB_SQL} from './provider-exhaustion-rotation.js';
 import {D1DevJobRepository} from '../dev/d1-dev-job-repository.js';
@@ -66,7 +68,7 @@ async function readInference(db,state,policy){
  const plan=JSON.parse(row.plan_json),step=plan.steps?.[0],p=step?.payload;
  if(plan.schema!=='mel.sovereignty.local-command/v1'||plan.owner_authorized!==true||
     plan.internal_executor!==true||!Array.isArray(plan.steps)||plan.steps.length!==1||
-    step?.action!==r.action||p?.local_only!==true||p.required_compute_profile!=='light'||
+    step?.action!==r.action||p?.local_only!==true||!isMax2Profile(p.required_compute_profile)||
     p.owner_inference_deadline_ms!==r.deadline_at||p.temperature!==0||
     !policy.modelSpecs.some(s=>s.deviceId===r.device_id&&s.model===p.model&&s.modelDigest===p.model_digest)||
     !Array.isArray(p.messages)||!p.messages.length||!p.messages.every(m=>typeof m?.role==='string'&&typeof m.content==='string')||
@@ -129,6 +131,8 @@ export async function isolateDrainedInference({env,leaseOwner,signal}={}){
   if(!prior?.key)return false;
   const proof=await readDrain(env,r,now);
   if(!proof||signal?.aborted)return false;
+  const liveProfile=await readMax2ArchiveProfile(db,r.device_id);
+  if(!liveProfile||signal?.aborted)return false;
   const archive={schema:'mel.max2.isolated-inference/v1',original:state,observed:proof.observation,
     outcome:'UNKNOWN',replay_safe:false,proof_command:proof.id,isolated_at:Date.now()};
   const result=await db.prepare(`UPDATE mel_sovereignty_runtime_state SET id=?,state_json=?,updated_at=${clock}
@@ -142,7 +146,7 @@ export async function isolateDrainedInference({env,leaseOwner,signal}={}){
      AND resource=? AND device_id=? AND status='ACTIVE' AND expires_at>${clock} AND revoked_at IS NULL)
     AND EXISTS (SELECT 1 FROM computer_devices d WHERE d.id=? AND ${consent}
      AND json_extract(metadata,'$.local_compute_enabled')=1
-     AND json_extract(metadata,'$.local_compute_profile')='light' AND json_extract(metadata,'$.command_queue_diag.state')='idle'
+     AND ${MAX2_ARCHIVE_PROFILE_SQL} AND json_extract(metadata,'$.command_queue_diag.state')='idle'
      AND json_extract(metadata,'$.command_queue_diag.received_at') BETWEEN ${clock}-20000 AND ${clock}
      AND json_extract(metadata,'$.command_queue_diag.received_at')>?)
     AND EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control' AND status=? AND metadata_json=?)
@@ -151,7 +155,7 @@ export async function isolateDrainedInference({env,leaseOwner,signal}={}){
    .bind(prior.key,JSON.stringify(archive),slot,stored.state_json,prior.key,
      r.command_id,r.device_id,state.session_id,prior.plan_json,r.prepared_at,prior.claimed_at,
      proof.owner,proof.key,r.device_id,proof.id,proof.plan_json,proof.result,proof.created_at,proof.claimed_at,proof.finished_at,
-     proof.grant,proof.owner,r.device_id,r.device_id,r.device_id,proof.finished_at,
+     proof.grant,proof.owner,r.device_id,r.device_id,r.device_id,...liveProfile,proof.finished_at,
      owner.status,owner.metadata_json,intent.expiresAt,AUTONOMY_RUNTIME_LEASE_KEY,'LEASED:'+leaseOwner,MAINTENANCE_FENCE_ID).run();
   return result?.success===true&&result.meta?.changes===1;
  }catch{return false;}
@@ -210,6 +214,8 @@ export async function archiveAfterPriorIsolation({env,job,patch,intent,leaseOwne
   if((job.result_json.autonomy_queue_pass?.round??1)!==1)return null;
   result.autonomy_queue_pass={passive:true,round:2,deferred_at:updated,previous_status:'TEACHER_APPROVED'};
  }
+ const liveProfile=await readMax2ArchiveProfile(db,r.device_id);
+ if(!liveProfile||signal?.aborted)return null;
  const canonical=new D1DevJobRepository(db);
  const scoped=canonical.scopeAutonomyRuntimeWrites({owner:leaseOwner,controlVersion:intent.ownerControlVersion,signal});
  const written=await scoped.prepareRuntimeMutation(`UPDATE dev_jobs SET status=?,updated_at=?,result_json=?,plan_json=?,error=NULL
@@ -231,7 +237,7 @@ export async function archiveAfterPriorIsolation({env,job,patch,intent,leaseOwne
    AND EXISTS(SELECT 1 FROM permission_grants WHERE grant_id=? AND owner_id=? AND scope='companion:powershell'
     AND resource=? AND device_id=? AND status='ACTIVE' AND expires_at>${clock} AND revoked_at IS NULL)
    AND EXISTS(SELECT 1 FROM computer_devices d WHERE d.id=? AND ${consent}
-    AND json_extract(metadata,'$.local_compute_enabled')=1 AND json_extract(metadata,'$.local_compute_profile')='light')`)
+    AND json_extract(metadata,'$.local_compute_enabled')=1 AND ${MAX2_ARCHIVE_PROFILE_SQL})`)
   .bind(patch.status,updated,JSON.stringify(result),JSON.stringify(patch.plan_json),job.id,job.updated_at,
     JSON.stringify(job.result_json),JSON.stringify(job.plan_json),JSON.stringify(job.optional_context),job.goal,
     JSON.stringify(job.files_json||[]),JSON.stringify(job.tests_json||[]),JSON.stringify(job.patch_json??null),
@@ -239,7 +245,7 @@ export async function archiveAfterPriorIsolation({env,job,patch,intent,leaseOwne
     r.command_id,r.device_id,session,r.prepared_at,prior.claimed_at,prior.plan_json,
     r.device_id,r.command_id,created,now,created,job.updated_at,
     proof.owner,proof.key,r.device_id,proof.id,proof.plan_json,proof.result,proof.created_at,proof.claimed_at,proof.finished_at,
-    proof.grant,proof.owner,r.device_id,r.device_id,r.device_id).run();
+    proof.grant,proof.owner,r.device_id,r.device_id,r.device_id,...liveProfile).run();
  if(written?.success===false||written?.meta?.changes!==1)return null;
  const saved=await canonical.get(job.id);
  if(saved?.updated_at!==updated||JSON.stringify(saved.result_json)!==JSON.stringify(result)||

@@ -1,3 +1,4 @@
+import {isMax2Profile} from '../src/devices/companion-compute-admission.js';
 // Operator diagnostic only: no DDL, mutation, provider invocation or launch grant.
 import {key as readerKey,projectReaderSample} from '../src/diagnostics/core-reader-sample.js';
 import {exactUnsubmittedTeacher} from '../src/evolution/max2-teacher-reservation.js';
@@ -414,7 +415,7 @@ async function localReceiptDiagnosis(select,row){
  const step=p?.steps?.[0],payload=step?.payload;
  if(p?.schema!=='mel.sovereignty.local-command/v1'||p.owner_authorized!==true||p.internal_executor!==true||
    !Array.isArray(p.steps)||p.steps.length!==1||step?.action!=='sovereignty.ai.invoke'||payload?.local_only!==true||
-   payload.required_compute_profile!=='light'||payload.owner_inference_deadline_ms!==r.deadlineAt)return unknown('PLAN_INVALID');
+   !isMax2Profile(payload.required_compute_profile)||payload.owner_inference_deadline_ms!==r.deadlineAt)return unknown('PLAN_INVALID');
  if(teacher&&(payload.model!==r.identity.model||payload.model_digest!==r.identity.modelDigest||
     !Array.isArray(payload.messages)||!uint(payload.max_tokens)||!payload.max_tokens||
     await sha256Json({messages:payload.messages,max_tokens:payload.max_tokens})!==r.identity.inputDigest||
