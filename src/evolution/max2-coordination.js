@@ -40,6 +40,8 @@ const rules = new Map();
 function rule(decision, blocked, message, ...codes) {
   for (const code of codes) rules.set(code, {decision, blocked, message, replay:false});
 }
+rule('WAIT_FOR_SLOT', true, 'Après cinq tentatives, je n’ai pas pu réserver le poste. Aucune commande envoyée pour cette demande. Au prochain cycle autorisé, je vérifierai les reçus et reprendrai si la place est libre.',
+  'MAX2_CONTENTION_RETRY_EXHAUSTED');
 rule('KEEP_RECEIPT', true, 'La commande a échoué. Je conserve son reçu et je bloque le renvoi. Une nouvelle tentative exige une revue et un mandat valides.',
   'MAX2_LOCAL_TERMINAL_FAILURE');
 rule('KEEP_RECEIPT', true, 'Une commande du poste reste à rapprocher du plan. Je vérifierai son état au prochain cycle. Aucune commande ne sera renvoyée pendant ce contrôle.',

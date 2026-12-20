@@ -168,6 +168,8 @@ test('a matching Teacher receipt block takes precedence over the generic grant m
  const block=localMissionStage(f);
  assert.equal(block.phase,'BLOCKED');assert.equal(block.blocked,true);
  assert.match(block.message,/reçu Teacher/i);assert.match(block.message,/inspection/i);
+ w.last_block_reason='MAX2_CONTENTION_RETRY_EXHAUSTED';
+ assert.match(localMissionStage(f).message,/Aucune commande envoyée/);
  w.last_block_reason='MAX2_LOCAL_TERMINAL_FAILURE';
  assert.match(localMissionStage(f).message,/échoué/);
  w.last_job_id='other';assert.equal(localMissionStage(f).phase,'GRANT');

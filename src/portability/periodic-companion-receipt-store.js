@@ -255,7 +255,11 @@ export function createPeriodicCompanionReceiptStore(db,authority){
               if(accepted)break;
               // Reconcile immediately after contention, before sleeping, so an
               // expired reservation is not left blocking the next scheduler tick.
-              await recoverAllOutstanding();
+              const recovery=await recoverAllOutstanding();
+              // A verified settlement changes the admission conditions.
+              // Use the next bounded CAS now, without consuming the heartbeat
+              // deadline on a stale backoff. Never bypass the peer fence.
+              if(recovery?.ok===true&&recovery.receipt_status==='SETTLED')continue;
               if(attempt<=CONTENTION_BACKOFF_MS.length){
                 await waitForContentionRetry(CONTENTION_BACKOFF_MS[attempt-1],signal);
                 throwIfAborted(signal);

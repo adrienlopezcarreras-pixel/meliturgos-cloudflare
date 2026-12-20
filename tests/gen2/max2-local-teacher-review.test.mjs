@@ -323,6 +323,19 @@ test('local Teacher retries only pre-admission receipt contention and preserves 
   .bind('companion-source-control-prevalidation:remote-receipt').first();
  assert.ok(held,'the competing receipt remains untouched');
  assert.equal((await f.db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n,0);
+ // Simulate time passing for the competing lease only. Keep the row
+ // and let the normal next cycle prove absence and settle it by CAS.
+ const state=JSON.parse(held.state_json);
+ state.receipt.prepared_at=Date.now()-120000;
+ state.receipt.deadline_at=Date.now()-10000;
+ await f.db.prepare('UPDATE mel_sovereignty_runtime_state SET state_json=? WHERE state_json=?')
+  .bind(JSON.stringify(state),held.state_json).run();
+ const next=await f.run();
+ assert.equal(next.kind,'LOCAL_TEACHER_REVIEW_RECORDED',JSON.stringify(next));
+ assert.equal(f.dispatches(),1);
+ assert.equal((await f.canonical.get(f.job.id)).status,'TEACHER_APPROVED');
+ await f.run();
+ assert.equal(f.dispatches(),1);
 },{receiptSlotBusy:true}));
 
 test('native Teacher claim SQL fails closed on owner STOP after positive precheck',()=>fixture(async f=>{
