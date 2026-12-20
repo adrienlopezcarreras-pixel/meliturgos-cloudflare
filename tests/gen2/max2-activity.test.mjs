@@ -151,6 +151,7 @@ test('MAX2 activity explains fresh CPU and RAM refusals without publishing devic
    .bind(JSON.stringify({...device,...engine,local_compute_telemetry:telemetry}),'pc-test').run();
   const {pc_executor:pc,max2}=await buildExecutionActivity(env,{repository,now});
   assert.doesNotMatch(JSON.stringify({pc,max2}),/sensitive_value|pc-test/);
+  assert.equal(max2.executor_online,pc.online);
   return pc;
  }
  const ready=await report({});
@@ -174,7 +175,7 @@ test('MAX2 chat keeps measured PC conditions separate from a past or paused miss
    watchdog:{last_block_reason:'MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED',last_tick_at:new Date().toISOString()}
   }
  },{operation:'status',...options});
- for(const options of [{},{nextMission:true},{incidentKey:'repair-current'}]){
+ for(const options of [{},{nextMission:true},{incidentKey:'repair-current'},{max2Read:'pc'},{max2Read:'diagnostic'}]){
   const answer=report(sample,options);
   assert.match(answer,/pause/);
   assert.match(answer,/82,5 %.*80 %/);

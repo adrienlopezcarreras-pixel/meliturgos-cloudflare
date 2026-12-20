@@ -428,6 +428,8 @@ The isolated claim matrix exercises 45,045 combinations. Teacher, SQLite, receip
 
 Une question sur `MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED` demande une explication et la lecture du cycle. Après une pause ou un changement de mission, le code cité garde sa définition sans être présenté comme un blocage actif. Aucune commande ne part du chat pour effectuer ce diagnostic. Un profil de nouveau disponible exige toujours le reçu d’exécution.
 
+Une question ciblée sur la couleur du mode PC affiche la mesure utile et la pause éventuelle. Un profil disponible peut coexister avec un voyant rouge lorsque le pont d’exécution n’a pas confirmé sa présence dans la dernière minute. Le chat reprend la même observation que le voyant et indique la source de la lecture. Le bilan de supervision reste accessible avec « Diagnostic de MAX2 ».
+
 ### Lecture du dépôt depuis le Worker
 
 Le runtime Cloudflare refuse `redirect: 'error'` à la construction de la requête. Les lecteurs GitHub de CORE et MAX2 emploient `manual` et rejettent les redirections. Un instantané du relais conserve sa provenance. Seule une lecture directe du bon dépôt peut confirmer `repository_live`.

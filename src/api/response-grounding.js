@@ -330,6 +330,18 @@ export function formatVerifiedAutonomyRuntimeResponse(result, { fallback = '', o
   if (operation==='status' && result.work?.max2) {
     const {max2,coordination,supervision,active_jobs:jobs,waiting}=result.work;
     const job=jobs?.length===1?jobs[0]:null;
+    // Keep the measured PC decision in the visible part of a short chat.
+    // A compatible profile by itself cannot lift a stop or prove progress.
+    if(max2Read==='pc'){
+      lines.push(max2PcStatus(max2)||'La disponibilité du PC pour une nouvelle demande reste à confirmer.');
+      if(max2.executor_online===false)lines.push('Connexion du pont d’exécution non confirmée. Le mode PC reste rouge.');
+      else if(max2.executor_online===true&&max2.local_ready===true)lines.push('Le mode PC est vert au dernier contrôle.');
+      if(control.paused===true||control.owner_stopped===true)
+        lines.push(awaitingOwnerLaunch?'MAX2 est en pause depuis la mise à jour. La reprise attend ton accord.':'MAX2 est en pause. Aucune reprise engagée.');
+      else if(control.max_autonomy!==true||!max2.runtime_enabled)lines.push('MAX2 est désactivé.');
+      else if(max2.local_ready===true&&coordination?.blocked&&coordination.message)lines.push(coordination.message);
+      return lines.join('\n');
+    }
     if(max2Read==='process'||max2Read==='platform'){
       lines.push('CORE suit mes missions et les incidents à chaque cycle. MAX2 prend une mission, inspecte le code de la version candidate et soumet le plan à Teacher. Après validation, les modèles locaux préparent la modification et ses tests.');
       lines.push('Je vérifie les reçus avant de poursuivre. Si le résultat d’une commande est incertain, je recherche son reçu pour éviter de l’exécuter deux fois. Une publication protégée exige les tests réussis, la revue du Council et le mandat correspondant.');
@@ -371,6 +383,7 @@ export function formatVerifiedAutonomyRuntimeResponse(result, { fallback = '', o
     if(pc)lines.push(pc);
     else if(!max2.local_ready)lines.push('La disponibilité du PC pour une nouvelle demande reste à confirmer.');
     if(result.work.access?.message)lines.push(result.work.access.message);
+    if(max2Read==='diagnostic')return lines.join('\n');
     const reviews=result.work.council;
     if(reviews===null)lines.push('État du Council indisponible.');
     else if(Array.isArray(reviews)){
