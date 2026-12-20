@@ -102,5 +102,34 @@ test('mixed plan retains the active checkpoint on STOP, absent or invalid termin
   },configuration(7));
  }
 });
+
+for(const [field,sql,complete] of [
+ ['Teacher result',"UPDATE computer_commands SET result_json='null' WHERE id NOT IN ('planned-0','planned-1')"],
+ ['first output',"UPDATE computer_commands SET result_json='{}' WHERE id='planned-0'"],
+ ['second status',"UPDATE computer_commands SET status='RUNNING',finished_at=NULL WHERE id='planned-1'"],
+ ['second failure',"UPDATE computer_commands SET error_code=NULL WHERE id='planned-1'"],
+ ['second session',"UPDATE computer_commands SET session_id='other' WHERE id='planned-1'"],
+ ['second claim',"UPDATE computer_commands SET claimed_at=NULL WHERE id='planned-1'"],
+ ['completed pair',"UPDATE computer_commands SET plan_json='{}' WHERE id='planned-1'",true],
+]){
+ test('changed '+field+' at archive commit preserves the previous checkpoint',()=>fixture(async f=>{
+  let raced=false;
+  const {out,job}=await rotatedApproval(f,{mutate:async(f,j)=>{
+   await completedPlans(f,j,complete?undefined:()=>{});
+   const before=f.db.prepare.bind(f.db);
+   f.db.prepare=statement=>{
+    if(!raced&&statement.startsWith('UPDATE dev_jobs SET'))raced=before(sql).runSync().meta.changes===1;
+    return before(statement);
+   };
+  }});
+  assert.equal(raced,true);
+  assert.notEqual(out?.advanced,true);
+  assert.equal(job.status,'TEACHER_APPROVED');
+  assert.equal(job.result_json.max2_local_planning_archive,undefined);
+  assert.equal(job.result_json.max2_local_journal.length,2);
+  assert.equal(job.result_json.work_dag.status,complete?'COMPLETED':'RUNNING');
+  assert.equal(f.dispatches(),1);
+ },configuration(7)));
+}
 return completedPlans;
 }

@@ -667,7 +667,7 @@ export class D1DevJobRepository {
     return counts;
   }
 
-  async update(id, patch, { expected = null, unsubmittedPlan = null } = {}) {
+  async update(id, patch, { expected = null, unsubmittedPlan = null, submittedPlan = null } = {}) {
     await this.init();
     // In-memory CAS must re-read and compare without an intervening await.
     // The fence compares the stored text itself: a re-serialized JSON differs
@@ -717,6 +717,26 @@ export class D1DevJobRepository {
         || j.requested_by !== 'mel-autonomy' || !['PLANNING','QUEUED'].includes(n.status)
         || empty.device !== j.result_json?.work_dag?.nodes?.[0]?.payload?.deviceId
         || empty.created !== j.result_json?.work_dag?.created_at)) throw conflict();
+    // A terminal result can change after the second inspection without
+    // touching dev_jobs. Bind every observed row to the very same archive
+    // write. No retry, command or unverified archive on a mismatched receipt.
+    const committed = submittedPlan;
+    const journal = j.result_json?.max2_local_journal;
+    if (committed && (empty || !this[runtimeWriteAuthority] || !expected || j.status !== 'TEACHER_APPROVED'
+        || j.requested_by !== 'mel-autonomy' || !['PLANNING','QUEUED'].includes(n.status)
+        || !Number.isSafeInteger(committed.expiresAt) || !Array.isArray(journal) || ![1,2].includes(journal.length)
+        || !Array.isArray(committed.commands) || committed.commands.length !== journal.length
+        || committed.teacher?.status !== 'SUCCEEDED'
+        || committed.teacher.commandId !== j.result_json?.teacher_bridge?.review?.provenance?.command_id
+        || committed.commands.some((row,i)=>row.commandId !== journal[i].commandId
+          || row.deviceId !== journal[i].deviceId || row.session_id !== journal[i].sessionId
+          || !['FAILED','SUCCEEDED'].includes(row.status)))) throw conflict();
+    const rows = committed ? [committed.teacher,...committed.commands] : [];
+    const exactResults = committed ? ` AND id=(${SINGLE_FLIGHT_AUTONOMY_JOB_SQL})
+      AND ?>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)` +
+      ` AND EXISTS(SELECT 1 FROM computer_commands WHERE id=? AND device_id=? AND session_id=?
+        AND status=? AND error_code IS ? AND created_at=? AND claimed_at IS ? AND finished_at=?
+        AND plan_json=? AND result_json IS ?)`.repeat(rows.length) : '';
     const noDispatch = empty ? ` AND id=(${SINGLE_FLIGHT_AUTONOMY_JOB_SQL})
       AND ?>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)
       AND EXISTS(SELECT 1 FROM mel_sovereignty_runtime_state
@@ -724,12 +744,14 @@ export class D1DevJobRepository {
       AND EXISTS(SELECT 1 FROM computer_commands WHERE id=? AND device_id=? AND session_id=?
         AND status='SUCCEEDED' AND error_code IS NULL AND created_at=? AND finished_at=? AND plan_json=? AND result_json=?)
       AND NOT EXISTS(${planCommandConflictSql})` : '';
-    const write = await this.prepareRuntimeMutation('UPDATE dev_jobs SET goal=?,optional_context=?,updated_at=?,status=?,plan_json=?,files_json=?,patch_json=?,tests_json=?,result_json=?,candidate_branch=?,approval_status=?,error=? WHERE id=? AND (status IS NULL OR status<>\'CANCELLED\') AND updated_at=? AND status IS ? AND COALESCE(result_json,\'null\')=? AND COALESCE(plan_json,\'null\')=?' + noDispatch)
+    const write = await this.prepareRuntimeMutation('UPDATE dev_jobs SET goal=?,optional_context=?,updated_at=?,status=?,plan_json=?,files_json=?,patch_json=?,tests_json=?,result_json=?,candidate_branch=?,approval_status=?,error=? WHERE id=? AND (status IS NULL OR status<>\'CANCELLED\') AND updated_at=? AND status IS ? AND COALESCE(result_json,\'null\')=? AND COALESCE(plan_json,\'null\')=?' + noDispatch + exactResults)
       .bind(n.goal, JSON.stringify(n.optional_context), n.updated_at, n.status, JSON.stringify(n.plan_json), JSON.stringify(n.files_json || []), JSON.stringify(n.patch_json), JSON.stringify(n.tests_json || []), JSON.stringify(n.result_json), n.candidate_branch, n.approval_status, n.error, id, raw.updated_at, raw.status, raw.result_json ?? 'null', raw.plan_json ?? 'null',
         ...(empty ? [empty.expiresAt,empty.slotRaw,
           empty.teacher.commandId,empty.device,empty.teacher.session_id,empty.teacher.created_at,empty.teacher.finished_at,
           empty.teacher.plan_json,empty.teacher.result_json,
-          empty.device,empty.created,n.updated_at,empty.created,j.updated_at] : []))
+          empty.device,empty.created,n.updated_at,empty.created,j.updated_at] : []),
+        ...(committed ? [committed.expiresAt,...rows.flatMap(row=>[row.commandId,row.deviceId,row.session_id,
+          row.status,row.error_code,row.created_at,row.claimed_at,row.finished_at,row.plan_json,row.result_json])] : []))
       .run();
     if (write.meta?.changes === 0) throw conflict();
     const updated = await this.get(id);
