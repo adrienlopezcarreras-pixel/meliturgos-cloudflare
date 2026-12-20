@@ -6,7 +6,7 @@ import { errorFingerprint, queueErrorRepairs, recordError } from '../src/diagnos
 
 const T = Date.parse('2026-10-26T07:20:00Z');
 async function repairJob(db, id, status, updatedAt = T) {
-  await db.prepare('CREATE TABLE IF NOT EXISTS dev_jobs (id TEXT PRIMARY KEY, status TEXT NOT NULL, updated_at INTEGER NOT NULL, goal TEXT, requested_by TEXT, optional_context TEXT)').run();
+  await db.prepare('CREATE TABLE IF NOT EXISTS dev_jobs (id TEXT PRIMARY KEY, status TEXT NOT NULL, updated_at INTEGER NOT NULL, error TEXT, goal TEXT, requested_by TEXT, optional_context TEXT)').run();
   await db.prepare('INSERT INTO dev_jobs(id,status,updated_at) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,updated_at=excluded.updated_at').bind(id,status,updatedAt).run();
 }
 

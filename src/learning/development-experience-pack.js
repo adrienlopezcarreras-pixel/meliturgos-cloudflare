@@ -15,6 +15,21 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     created_at: 1797783510000
   }),
   Object.freeze({
+    id: 'codex-max2-refus-registre-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Isoler une tentative de réparation refusée par Teacher sans perdre sa preuve.',
+    input: 'Une réparation interne sans objectif de feuille de route bloquait le lancement des versions suivantes.',
+    before: 'Le contrôle classait le refus explicite avec les échecs sans origine et le registre pouvait rejouer la demande.',
+    after: 'Vérifier la génération, le plan local et le reçu de refus. Conserver la tentative en échec et empêcher sa réouverture automatique.',
+    rationale: 'Un refus prouvé clôt une tentative. Un reçu manquant ou incohérent doit continuer à bloquer le lancement.',
+    tests: ['tests/gen2/max2-local-teacher-review.test.mjs','tests/d1-retention.test.mjs','tests/held-mission-diagnostics.test.mjs'],
+    tags: ['max2','teacher','local-only','regression'],
+    validated: true,
+    quality: 1,
+    created_at: 1797786525546
+  }),
+  Object.freeze({
     id: 'codex-max2-preuve-copiee-20261220',
     source: 'codex',
     domain: 'autonomy',

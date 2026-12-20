@@ -55,6 +55,23 @@ async function linkedIncident(db,job) {
   }catch{return null;}
 }
 
+// D1 compact lists intentionally omit the Teacher request. Re-read just
+// the failed candidate and require both independent links before counting
+// it as terminal, quarantined work. Never synthesize a roadmap objective.
+export async function isQuarantinedTeacherRepair(env,summary){
+ try{
+  if(!env?.DB?.prepare||summary?.status!=='FAILED'||summary.requested_by!=='mel-autonomy'||
+     summary.error!=='TEACHER_REJECT'||summary.optional_context?.source!=='error-ledger'||
+     summary.optional_context.roadmap_id||!/^error-ledger-[a-f0-9]{32}$/.test(summary.id))return false;
+  const job=await new D1DevJobRepository(env.DB).get(summary.id);
+  if(!job||job.updated_at!==summary.updated_at||job.goal!==summary.goal||
+     job.optional_context?.request_key!==summary.optional_context.request_key||
+     !await linkedIncident(env.DB,job))return false;
+  const {verifyHistoricalTeacherRefusal}=await import('./max2-local-teacher-review.js');
+  return await verifyHistoricalTeacherRefusal(env,job);
+ }catch{return false;}
+}
+
 function priorityRepair(row,job) {
   return Boolean(row&&(row.source==='core/tool'&&isPriorityReaderRepair(row.code,row.request,job.optional_context)||
     row.source==='core/chat'&&row.code==='CHAT_FAILED'||

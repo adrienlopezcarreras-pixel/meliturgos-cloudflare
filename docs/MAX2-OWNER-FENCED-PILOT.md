@@ -373,3 +373,11 @@ Pour une nouvelle inspection locale après deux refus vérifiés, le Teacher re�
 Les neuf clés courtes désignent les mêmes champs. Aucune valeur ne vient du logiciel. Un doublon, un mélange des deux formats, un chemin différent ou une décision de vérification seule sont refusés. L’analyse, la sélection et la relecture indépendante du paquet utilisent le même décodage. Le diagnostic SQL renvoie uniquement des catégories. `REVIEW` signifie que la vérification du contenu reste nécessaire.
 
 Un plan recevable déclenche au plus la suite permise par son mandat. Le code, les contrôles de comportement, le Council et la publication gardent leurs propres exigences. Les essais locaux avec modèles ou les tests à réponses contrôlées ne qualifient aucune livraison réelle.
+
+### Échec d’une réparation refusée par Teacher
+
+Une réparation du registre peut ne dépendre d’aucun objectif de la feuille de route. Un refus explicite de Teacher ferme cette tentative. Même après un jour et de nouvelles occurrences, le registre conserve son lien et sa demande figée. La rotation hebdomadaire des données préserve le dossier nécessaire à la vérification.
+
+Le contrôle de lancement relit la tâche complète, vérifie son origine et sa génération dans le registre, recalcule son identifiant et rapproche la demande de la commande locale terminée, du plan et du refus. Seule cette tentative peut alors être comptée dans `quarantined_repair_count`. Elle reste dans `historical_failed_count` et garde le statut `FAILED`. Aucune réussite, autorisation ou livraison ne découle de cet isolement. Une tâche non identifiée ou une preuve incomplète continue de bloquer le lancement.
+
+Le diagnostic D1 fournit les nombres de tâches sans objectif par origine, de demandes encore liées et de refus. Ces compteurs orientent l’enquête. Le rapprochement du reçu est effectué séparément par le moteur.
