@@ -16,7 +16,7 @@ import {createPeriodicCompanionReceiptStore} from '../portability/periodic-compa
 import {planSha256} from '../portability/atomic-dispatch.mjs';
 import {verifyWorkDag,workMissionReceipt} from '../work/work-dag.js';
 import {createMax2LocalOperation} from './max2-local-step.js';
-import {needsBoundedPlanReview,isBoundedIncidentPlan,max2PlanningSchemaMode,proofQuestionText} from './max2-local-plan-json.js';
+import {validProofFields,needsBoundedPlanReview,isBoundedIncidentPlan,max2PlanningSchemaMode,proofQuestionText} from './max2-local-plan-json.js';
 import {evaluateOptionalAiResultProof} from '../devices/companion-compute-admission.js';
 import {normalizeMax2LocalFocus} from './max2-local-focus.js';
 import {isCoderFeedback} from '../learning/max2-coder-feedback.js';
@@ -192,6 +192,7 @@ export function buildLocalTeacherMessages(job){
  const questions=r.spec.local_incident_questions;
  const proofIds=r.spec.local_proof_questions;
  const proofText=proofQuestionText(proofIds);
+ if(!validProofFields(r.spec))return null;
  if(proofIds!==undefined&&(!proofText||questions!==undefined||r.spec.local_planning_prompt_version!==7||
     r.spec.local_focus!==undefined||r.spec.local_coder_prompt_version!==undefined||
     job.optional_context?.proof_recipe_only!==true||r.spec.roadmap_id!==job.optional_context.roadmap_id))return null;
@@ -223,7 +224,7 @@ export function buildLocalTeacherMessages(job){
  // characters while its entire objective still fits this existing bound.
  // Only compact optional inspected paths; preserve the full objective, exact
  // candidate SHA and prior review. Never silently trim the goal.
- const encodeEvidence=paths=>JSON.stringify({objective:r.objective,sha:r.target_sha,inspectedFiles:paths,...(reviewed?{reviewedRanges:reviewed}:{}),...(r.spec.local_proof_transport?{proofTransport:r.spec.local_proof_transport}:{}),...(r.spec.local_incident_format?{incidentFormat:r.spec.local_incident_format}:{}),...(r.spec.local_incident_plan?{incidentPlan:r.spec.local_incident_plan}:{}),...(feedback?{previousCoderIssue:feedback}:{}),...(previous?{previousReview:previous}:{})});
+ const encodeEvidence=paths=>JSON.stringify({objective:r.objective,sha:r.target_sha,inspectedFiles:paths,...(reviewed?{reviewedRanges:reviewed}:{}),...(r.spec.local_proof_transport?{proofTransport:r.spec.local_proof_transport}:{}),...(r.spec.local_proof_format?{proofFormat:r.spec.local_proof_format}:{}),...(r.spec.local_incident_format?{incidentFormat:r.spec.local_incident_format}:{}),...(r.spec.local_incident_plan?{incidentPlan:r.spec.local_incident_plan}:{}),...(feedback?{previousCoderIssue:feedback}:{}),...(previous?{previousReview:previous}:{})});
  let evidence=encodeEvidence(files.slice(0,6));
  if(evidence.length>2000){
   if(reviewed)return null;

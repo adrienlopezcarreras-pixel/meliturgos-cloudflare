@@ -723,7 +723,7 @@ export async function prepareApprovedImplementationProposal({ env, repository, j
 // The light Companion context is bounded. Never silently truncate mission
 // goals, approval feedback or inspected excerpts to force them into a model.
 import {localEditPrompt} from './max2-local-focus.js';
-import {boundedPlanTemplate,compactIncidentIssue,isBoundedIncidentPlan,incidentPlanInstruction,incidentPlanIssue,decodeMax2LocalPlanJson,createMax2ProofPlanMessages,createMax2FocusedPlanInstruction,createMax2LocalPlanInstruction,localPlanText,max2PlanningSchemaMode} from './max2-local-plan-json.js';
+import {canonicalProofResponse,boundedPlanTemplate,compactIncidentIssue,isBoundedIncidentPlan,incidentPlanInstruction,incidentPlanIssue,decodeMax2LocalPlanJson,createMax2ProofPlanMessages,createMax2FocusedPlanInstruction,createMax2LocalPlanInstruction,localPlanText,max2PlanningSchemaMode} from './max2-local-plan-json.js';
 export function createMax2LocalPlanningMessages(job,bridge,code){
  const version=bridge?.request?.spec?.local_planning_prompt_version;
  const concise="Return only 8 short lines (9 for VERIFY_EXISTING), max 120 words. DECISION: IMPLEMENT or VERIFY_EXISTING. FICHIERS:, CHANGEMENTS:, REUTILISATION:, TESTS:, RISQUES:, ROLLBACK:, CRITERES_DE_FIN: each nonempty, one line. VERIFY_EXISTING adds LIVE_CHECKS: and missing proof. No prose or code.";
@@ -737,6 +737,8 @@ export function createMax2LocalPlanningMessages(job,bridge,code){
     !Array.isArray(code.files)||!code.files.length||code.files.length>MAX_FILES||
     !code.files.every(f=>typeof f.path==='string'&&typeof f.excerpt==='string'))
    fail('MAX2_LOCAL_PLANNING_CONTEXT_REQUIRED');
+ if(version!==7&&bridge?.request?.spec?.local_proof_format!==undefined)
+  fail('MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID');
  if(version===7)return createMax2ProofPlanMessages(job,bridge,code);
  const system='You are a software planner. Output a short JSON object only. Keys: DECISION,FICHIERS,CHANGEMENTS,REUTILISATION,TESTS,RISQUES,ROLLBACK,CRITERES_DE_FIN,LIVE_CHECKS. Each value a short string. DECISION is IMPLEMENT or VERIFY_EXISTING based on evidence. Never omit keys. VERIFY_EXISTING requires objective-bound checks and no code change.';
  const compactSystem='Output one compact JSON object, no markdown or code. Required string keys: DECISION,FICHIERS,CHANGEMENTS,REUTILISATION,TESTS,RISQUES,ROLLBACK,CRITERES_DE_FIN,LIVE_CHECKS. Keep the whole answer under 65 words apart from exact paths and check IDs. Use short concrete phrases. DECISION: IMPLEMENT or VERIFY_EXISTING based on evidence. LIVE_CHECKS: empty for IMPLEMENT; otherwise objective-bound checks and missing proof. Never invent evidence.';
@@ -913,6 +915,7 @@ export async function inspectApprovedMax2PlanningEvidence({env,job,authority,fet
   const problems=new Set();
   const rejected=new Set();
   for(const candidate of evidence.candidates){
+   const response=proofPlan?canonicalProofResponse(candidate.text,bridge.request.spec):candidate.text;
    try{
     // A correction cannot become an unproven "already implemented" claim.
     // Keep all V6 checks. Also validate the constrained implementation shape
@@ -926,7 +929,7 @@ export async function inspectApprovedMax2PlanningEvidence({env,job,authority,fet
       continue;
      }
     }
-    const text=requireProvableImplementationDecision(implementationDecisionGoal(current),local?localPlanText(candidate.text,bridge.request.spec?.local_planning_prompt_version,code.files):candidate.text);
+    const text=requireProvableImplementationDecision(implementationDecisionGoal(current),local?localPlanText(response,bridge.request.spec?.local_planning_prompt_version,code.files):candidate.text);
     if(local&&!/^DECISION:\s*(IMPLEMENT|VERIFY_EXISTING)\s*$/im.test(text))continue;
     // An approved local objective must fit the code request as well as the
     // planner. Prefer the next independently receipted plan over truncation.
@@ -985,7 +988,7 @@ export async function inspectApprovedMax2PlanningEvidence({env,job,authority,fet
    }catch(error){
     if(!['IMPLEMENTATION_QUALITY_CONTRACT_MISSING','IMPLEMENTATION_UNPROVABLE_VERIFY_EXISTING'].includes(error?.code))throw error;
     if(proofPlan){
-     const issue=proofPlanIssue(candidate.text,code.files.map(f=>f.path));
+     const issue=proofPlanIssue(response,code.files.map(f=>f.path));
      if(issue)problems.add(issue);
     }
     if(bounded){

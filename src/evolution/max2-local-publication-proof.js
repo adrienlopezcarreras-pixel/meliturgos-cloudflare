@@ -5,7 +5,7 @@ import {verifyWorkDag} from '../work/work-dag.js';
 import {planSha256} from '../portability/atomic-dispatch.mjs';
 import {evaluateOptionalAiResultProof} from '../devices/companion-compute-admission.js';
 import {createMax2LocalOperation} from './max2-local-step.js';
-import {localPlanText} from './max2-local-plan-json.js';
+import {canonicalProofResponse,localPlanText} from './max2-local-plan-json.js';
 
 const invalid=code=>({ok:false,code,releaseAuthorized:false,cloudConsumptionVerified:false});
 const digest=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -81,7 +81,8 @@ export async function verifyMax2LocalPublicationReceipts(db,job,grant){
    // observe() verifies both raw hashes before decoding the selected response.
    if(p.selected?.provider==='ollama-localhost'&&p.selected.model===spec.model){
     try{
-     chosen=p.selected.text===localPlanText(value,j.teacher_bridge?.request?.spec?.local_planning_prompt_version,p.inspected_files);
+     const spec=j.teacher_bridge?.request?.spec;
+     chosen=p.selected.text===localPlanText(canonicalProofResponse(value,spec),spec?.local_planning_prompt_version,p.inspected_files);
     }catch{return invalid('MAX2_LOCAL_SELECTED_PLAN_INVALID');}
    }
   }

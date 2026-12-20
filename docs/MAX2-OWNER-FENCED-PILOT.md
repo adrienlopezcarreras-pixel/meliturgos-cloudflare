@@ -365,3 +365,11 @@ Le plan et la fonction proposée sont deux étapes distinctes. Si le codeur renv
 Lorsqu’une mission validée par Teacher rencontre ce refus, un défaut de format ou un périmètre invalide, le suivi de progression peut enregistrer une seule demande de correction par incident ouvert. CORE propose l’inspection du générateur de recettes, du validateur et du test de régression. Le reçu original est conservé. La demande suit le circuit de vérification habituel. Le test en isolation, le contrôle du Council sur les livraisons de MEL et la preuve sur la version déployée restent nécessaires.
 
 Le diagnostic en lecture seule conserve dix lignes. Les phases de planification, d’attente de Teacher, de revue terminée et de correction passent avant les travaux en file ou en attente de dépendance. Ce classement ne change ni la file ni les priorités d’admission.
+
+### Deux réponses V7 refusées pour champ vide ou trop long
+
+Pour une nouvelle inspection locale après deux refus vérifiés, le Teacher reçoit les motifs et le format `short-en-v1` si le transport est `bounded-text-v1` et que ces motifs incluent `EMPTY` ou `LENGTH`. Les anciens mandats conservent leur encodage. MAX2 ne modifie aucun reçu déjà enregistré.
+
+Les neuf clés courtes désignent les mêmes champs. Aucune valeur ne vient du logiciel. Un doublon, un mélange des deux formats, un chemin différent ou une décision de vérification seule sont refusés. L’analyse, la sélection et la relecture indépendante du paquet utilisent le même décodage. Le diagnostic SQL renvoie uniquement des catégories. `REVIEW` signifie que la vérification du contenu reste nécessaire.
+
+Un plan recevable déclenche au plus la suite permise par son mandat. Le code, les contrôles de comportement, le Council et la publication gardent leurs propres exigences. Les essais locaux avec modèles ou les tests à réponses contrôlées ne qualifient aucune livraison réelle.

@@ -213,6 +213,21 @@ test('V7 projects labels for a matching proof contract and completed receipts on
   return [row.plan_shape_1,row.plan_shape_2];
  };
  assert.deepEqual(await read(),['REVIEW','PATH']);
+ Object.assign(spec,{local_proof_format:'short-en-v1',local_proof_transport:'bounded-text-v1',local_proof_questions:['LENGTH','EMPTY']});
+ await db.prepare('UPDATE dev_jobs SET result_json=?').bind(JSON.stringify(job)).run();
+ assert.deepEqual(await read(),['FIELDS','FIELDS']);
+ const record=async(i,fields={})=>{
+   const text=JSON.stringify({decision:'IMPLEMENT',path,live_checks:'',fix:'PRIVATE_CHANGE',reuse:'Reuse audit',
+    test:'Reject missing input',risk:'Missing receipt',rollback:'Revert diff',acceptance:'Both tests pass',...fields});
+   await db.prepare('UPDATE computer_commands SET result_json=? WHERE id=?')
+    .bind(JSON.stringify({outputs:[{text}]}),journal[i].commandId).run();
+ };
+ await record(0,{test:''});await record(1,{fix:'x'.repeat(49)});
+ assert.deepEqual(await read(),['BLANK','LENGTH']);
+ await record(0,{live_checks:'invented'});await record(1,{path:'PRIVATE_WRONG'});
+ assert.deepEqual(await read(),['DECISION','PATH']);
+ await record(0);await record(1,{risk:'none'});
+ assert.deepEqual(await read(),['REVIEW','PLACEHOLDER']);
  for(const patch of [{proof_recipe_only:1},{verification_target_id:'GEN2-01'},{code_paths:['other']},{work_mode:'VERIFY_RUNTIME'}])
    assert.deepEqual(await read(patch),[null,null]);
  await db.prepare("UPDATE computer_commands SET status='FAILED'").run();

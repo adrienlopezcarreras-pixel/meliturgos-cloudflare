@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-champs-courts-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Adapter le plan V7 aux réponses incomplètes des petits modèles locaux.',
+    input: 'Les deux reçus de planification indiquent un champ vide ou une réponse trop longue.',
+    before: 'La relance demandait toujours les mêmes noms longs, même en cas de double rejet.',
+    after: 'Proposer au Teacher un format à neuf clés courtes et conserver chaque valeur exacte. Relire le reçu original avant toute suite.',
+    rationale: 'La conformité du plan se teste indépendamment de la qualité du code, de son exécution et de la livraison.',
+    tests: ['tests/max2-local-plan-json.test.mjs','tests/autonomy-implementation-planner.test.mjs','tests/active-mission-diagnostics.test.mjs'],
+    tags: ['max2','teacher','local-only','regression'],
+    validated: true,
+    quality: 1,
+    created_at: 1797783510000
+  }),
+  Object.freeze({
     id: 'codex-max2-preuve-copiee-20261220',
     source: 'codex',
     domain: 'autonomy',
