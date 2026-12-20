@@ -705,3 +705,36 @@ test('fresh local diagnostic stops at two retries and never retries a control, v
  }
  assert.deepEqual((await run({runtimeChanged:true},'METERED_CLOUD')).delays,[]);
 });
+
+test('the LOCAL_ONLY report joins prepared packages twice without trusting stale authority or exposing response data', async()=>{
+ const result={work_dag:{max2_authority:{workerSha:sha,executionPolicy:'LOCAL_ONLY'}},max2_local_journal:[],
+   bridge_preparation:{status:'READY',candidate_branch:'candidate/mel-clean-autonomy'},
+   implementation_proposal:{selected:{text:'PRIVATE_PLAN'},candidate_branch:'candidate/mel-clean-autonomy'}};
+ const row={id:'job-1',created_at:100,updated_at:120,status:'TEACHER_APPROVED',requested_by:'mel-autonomy',
+   candidate_branch:null,result_json:JSON.stringify(result),files_json:'[]',tests_json:'[]'};
+ const inner=transport({activeMissionRows:[row]});
+ let reads=0;
+ const read=async (executionPolicy,writes=0,changed=false)=>{
+  reads=0;
+  const fetchImpl=async(url,init)=>{
+   if(url.endsWith('/query')){
+    const {sql,params}=JSON.parse(init.body);
+    if(sql==='SELECT status,last_seen,metadata_json FROM dev_bridge_state WHERE bridge_id=?'){
+     assert.deepEqual(params,['mel-autonomy-control']);reads++;
+     const control={status:'PAUSED',last_seen:10,metadata_json:JSON.stringify({private:'PRIVATE_CONTROL'})};
+     return Response.json({success:true,result:[{success:true,results:changed&&reads===2?[]:[control],meta:{rows_written:writes}}]});
+    }
+   }
+   return inner(url,init);
+  };
+  return readMax2CutoverEvidence({...base,executionPolicy,fetchImpl});
+ };
+ const report=await read('LOCAL_ONLY');
+ assert.equal(reads,2);
+ assert.deepEqual(report.active_mission.local_package_receipts,{state:'UNVERIFIED',reason:'MAX2_OWNER_CUTOVER_REQUIRED',release_authorized:false,live_qualified:false});
+ assert.doesNotMatch(JSON.stringify(report),/PRIVATE|metadata_json/);
+ assert.equal((await read('LOCAL_ONLY',1)).code,'CUTOVER_READ_ONLY_UNPROVEN');
+ assert.equal((await read('LOCAL_ONLY',0,true)).code,'CUTOVER_MISSION_CHANGED');
+ assert.equal((await read('METERED_CLOUD')).active_mission.local_package_receipts,undefined);
+ assert.equal(reads,0);
+});

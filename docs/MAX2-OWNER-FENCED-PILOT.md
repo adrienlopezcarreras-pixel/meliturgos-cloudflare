@@ -169,7 +169,11 @@ Une panne de liste Work déclenche une lecture réduite en base. CORE ne rejoue 
 
 ## Instrumentation V7 dans la limite locale
 
-Le contrat V7 conserve intégralement le but et le plan. Le contexte de génération se limite à deux points d’insertion uniques, dans le bus et le registre des profils, et au fichier de test absent sur la révision inspectée. Une cible déjà inscrite, un test existant, une absence non confirmée, une ambiguïté ou un dépassement de 1 900 octets arrêtent la préparation. La source de vérité du parent reste en lecture seule.
+Le contrat V7 conserve intégralement le but et le plan. Il vérifie les lignes d’insertion uniques du bus et du registre des profils et l’absence du fichier de test. Une source de vérité existante reste en lecture seule. La première inscription d’un parent défini uniquement par un contrat de code utilise aussi la zone dédiée décrite plus bas.
+
+La version compacte intervient uniquement si les formats existants dépassent la limite locale. Elle sépare les instructions fixes, le but et le plan en trois messages. Chaque message doit tenir dans 1 900 octets et l’ensemble dans 2 400 octets. Les suffixes utilisés pour les insertions doivent être uniques dans leurs fichiers et correspondre aux lignes complètes inspectées. Ces deux formats doivent produire les mêmes fichiers. Un dépassement résiduel, une ambiguïté ou une absence de test non confirmée bloquent la préparation.
+
+Le codeur peut rendre un objet JSON brut ou un seul bloc Markdown étiqueté JSON. Le décodeur conserve le reçu original. Un commentaire extérieur, plusieurs blocs ou des clés dupliquées invalident la proposition.
 
 La sortie locale est une proposition de code non fiable. Le serveur reconstruit les modifications additives et analyse les imports JavaScript, en excluant les exemples de code dans les chaînes de caractères. Les contrôles de structure ne prouvent ni l’innocuité ni la valeur du test. La revue du Council et l’exécution isolée des régressions sont nécessaires. Seule une vérification ultérieure du parent sur la version déployée peut le certifier.
 
@@ -331,3 +335,9 @@ Le préparateur V7 distingue un objectif qui possède une source de preuve et un
 La proposition relie le même diagnostic au bus, au profil de vérification et à la source de preuve. Elle inclut sa régression. Cette préparation ne donne aucune autorisation de publication. Après les revues et tests requis, la vérification exige une mission terminée et son événement d’audit sur la révision déployée. Une erreur ultérieure demeure visible. Les exigences de recette matérielle et d’activation des modèles restent distinctes.
 
 La lecture des deux plans V7 expose uniquement des catégories de diagnostic pour une mission et des reçus concordants. La catégorie `REVIEW` indique que la structure permet une revue. La décision appartient toujours au validateur du moteur.
+
+### Contre-vérification du paquet dans le diagnostic local
+
+Pour une mission active au paquet prêt, le diagnostic en lecture seule relit le mandat et les commandes originales sur chacun de ses deux relevés. Il exécute le vérificateur de production avec deux requêtes SELECT autorisées. Les réponses et le mandat restent dans la mémoire de l'exécution. Le rapport indique seulement le résultat, le nombre de reçus concordants ou une cause de rejet connue. Un changement entre relevés invalide le diagnostic.
+
+`RECEIPTS_MATCH` confirme la correspondance des deux plans et, pour une génération locale, de la troisième commande de code. Il ne prouve ni l’exécution des tests, ni le coût mesuré, ni la qualification indépendante du poste. Les champs `live_qualified` et `release_authorized` restent faux.

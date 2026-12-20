@@ -797,14 +797,15 @@ test('local planning requires two distinct pinned local artifacts without reserv
  }
 });
 
-for(const [runtimePilot,focused,version,paired,invalidCode] of [[false,false],[true,false],[true,true],[true,false,3],[true,false,4],[true,false,5],[true,true,5,true],[true,true,5,true,true],[true,false,7],[true,false,7,false,true]])test(invalidCode&&version===7?'V7 guided proof rejects both incomplete plans, retains receipts and never executes the coder':invalidCode?'MAX2 local validation failure teaches once, never retries the same command or builds a package':'MAX2 LOCAL_ONLY '+(version?'V'+version+' ':'')+(runtimePilot?'owner-fenced runtime':'candidate')+(focused?' exact focus':'')+' generates and publishes a bounded Bridge package using three durable local receipts, never cloud',async()=>{
+for(const [runtimePilot,focused,version,paired,invalidCode,wide] of [[false,false],[true,false],[true,true],[true,false,3],[true,false,4],[true,false,5],[true,true,5,true],[true,true,5,true,true],[true,false,7],[true,false,7,false,true],[true,false,7,false,false,true]])test(wide?'V7 transports an accented plan for a registered parent and verifies all four output files':invalidCode&&version===7?'V7 guided proof rejects both incomplete plans, retains receipts and never executes the coder':invalidCode?'MAX2 local validation failure teaches once, never retries the same command or builds a package':'MAX2 LOCAL_ONLY '+(version?'V'+version+' ':'')+(runtimePilot?'owner-fenced runtime':'candidate')+(focused?' exact focus':'')+' generates and publishes a bounded Bridge package using three durable local receipts, never cloud',async()=>{
  const db=sqliteD1();
  try{
   const {roadmapCodeContract,roadmapContractRevision}=await import('../src/roadmap/roadmap-code-contracts.js');
   const {ensureCompanionSovereigntyTables}=await import('../src/portability/companion-sovereignty-executor.js');
   const {evaluateQueuedOptionalComputeClaim}=await import('../src/devices/companion-compute-admission.js');
   const f=fixture({db}),branch='candidate/mel-clean-autonomy',workerSha='a'.repeat(40),t=Date.now();
-  const proof=version===7,roadmap=proof?'ROADMAP-PROOF-MEL-MEDIA-02':'MEL-AUDIT-07',contract=roadmapCodeContract(roadmap);
+  const parentId=wide?'MEL-UI-AUDIT-06':'MEL-MEDIA-02';
+  const proof=version===7,roadmap=proof?'ROADMAP-PROOF-'+parentId:'MEL-AUDIT-07',contract=roadmapCodeContract(roadmap);
   const codePath=contract.code_paths[0],testPath=contract.test_paths[0];
   const initial=await approvedJob(f.repository,{candidateBranch:branch});
   const {planSha256}=await import('../src/portability/atomic-dispatch.mjs');
@@ -824,7 +825,7 @@ for(const [runtimePilot,focused,version,paired,invalidCode] of [[false,false],[t
    const {proofRecipeRoadmapItem}=await import('../src/roadmap/proof-recipe-contracts.js');
    const {roadmapCodeMissionContext,roadmapCodeMissionGoal}=await import('../src/evolution/roadmap-code-missions.js');
    const {currentRoadmap}=await import('../src/evolution/autonomy-supervisor.js');
-   const item=proofRecipeRoadmapItem(currentRoadmap().find(item=>item.id==='MEL-MEDIA-02'));
+   const item=proofRecipeRoadmapItem(currentRoadmap().find(item=>item.id===parentId));
    proofGoal=roadmapCodeMissionGoal(item);
    const {readFileSync}=await import('node:fs');
    readProofFile=path=>{
@@ -880,9 +881,9 @@ for(const [runtimePilot,focused,version,paired,invalidCode] of [[false,false],[t
     calls.push(payload.model);
     const isCoder=proof?payload.messages.some(m=>m.content.includes('name.verify')):paired?payload.messages.length===1:payload.messages[0].content.includes('PLAN APPROUVÉ:');
     if(proof&&isCoder){
-     assert.deepEqual(payload.messages.map(m=>m.role),['system','user']);
+     assert.deepEqual(payload.messages.map(m=>m.role),wide?['system','user','user']:['system','user']);
      assert.ok(!payload.messages[0].content.includes(proofGoal));
-     assert.ok(payload.messages[1].content.startsWith(proofGoal+'\nDECISION: IMPLEMENT'));
+     assert.ok(payload.messages.slice(1).map(m=>m.content).join('\n').startsWith(proofGoal+'\nDECISION: IMPLEMENT'));
      assert.ok(payload.messages.every(m=>Buffer.byteLength(m.content)<=1900));
      assert.ok(payload.messages.reduce((n,m)=>n+Buffer.byteLength(m.content),0)<=2400);
     }
@@ -911,7 +912,9 @@ test('media.fixture.verify',async()=>{const id='media.fixture.verify';assert.equ
      version?(payload.model===a.model&&!(proof&&invalidCode)?'{}':JSON.stringify({
       DECISION:'IMPLEMENT',FICHIERS:proof?codePath:codePath+', '+testPath,CHANGEMENTS:proof&&invalidCode?(payload.model===a.model?'':'x'.repeat(49)):'Correct boolean return',
       REUTILISATION:'Keep candidateRuntime',TESTS:'Check false return',RISQUES:'Caller assumes true',
-      ROLLBACK:'Restore previous return value',CRITERES_DE_FIN:'Boolean regression passes',LIVE_CHECKS:''
+      ROLLBACK:'Restore previous return value',CRITERES_DE_FIN:'Boolean regression passes',LIVE_CHECKS:'',
+      ...(wide?Object.fromEntries(['CHANGEMENTS','REUTILISATION','TESTS','RISQUES','CRITERES_DE_FIN']
+        .map((key,i)=>[key,'case '+i+' '+'é'.repeat(41)])):{})
      })):
      'DECISION: IMPLEMENT\nFICHIERS: '+codePath+', '+testPath+'\nCHANGEMENTS: correction minimale\nREUTILISATION: conserver le runtime\nTESTS: node --test\nRISQUES: régression\nROLLBACK: revert\nCRITERES_DE_FIN: CI verte';
     const result={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',ollama_cloud_disabled:true,
@@ -1049,8 +1052,31 @@ test('media.fixture.verify',async()=>{const id='media.fixture.verify';assert.equ
    await db.prepare('UPDATE computer_commands SET result_json=? WHERE id=?').bind(row.result_json,receipt.commandId).run();
    assert.equal((await verifyMax2BridgeAuthorization(db,terminal)).localProofVerified,true);
    if(proof){
-    assert.deepEqual(terminal.files_json.map(f=>f.path),[codePath,contract.code_paths[1],testPath]);
-    assert.match(terminal.files_json[1].content,/"MEL-MEDIA-02": "media.fixture.verify"/);
+    assert.deepEqual(terminal.files_json.map(f=>f.path),wide?[...contract.code_paths,testPath]:[codePath,contract.code_paths[1],testPath]);
+    if(wide){
+     const {inspectLocalPackageReceipts}=await import('../scripts/read-max2-cutover-evidence.mjs');
+     const select=async(sql,params)=>{
+      assert.match(sql,/^SELECT /);
+      assert.doesNotMatch(sql,/;|\b(?:UPDATE|INSERT|DELETE|REPLACE|DROP|ALTER|PRAGMA)\b/i);
+      return (await db.prepare(sql).bind(...params).all()).results;
+     };
+     const row={...terminal};
+     for(const key of ['result_json','files_json','tests_json'])row[key]=JSON.stringify(row[key]);
+     const check=(reader=select,sha=workerSha)=>inspectLocalPackageReceipts(reader,row,sha);
+     assert.deepEqual(await check(),{state:'RECEIPTS_MATCH',receipt_count:3,release_authorized:false,live_qualified:false});
+     assert.equal((await check(select,'d'.repeat(40))).state,'UNVERIFIED');
+     const damaged=await check(async(sql,params)=>{
+      const rows=await select(sql,params);
+      if(sql.includes('computer_commands'))rows[0].result_json+=' ';
+      return rows;
+     });
+     assert.equal(damaged.reason,'MAX2_LOCAL_PLANNING_RECEIPT_INVALID');
+     assert.equal((await check(async()=>[])).state,'UNVERIFIED');
+     assert.deepEqual(await check(async()=>{throw Error('PRIVATE')}),{state:'UNVERIFIED',release_authorized:false,live_qualified:false});
+     await assert.rejects(check(async()=>{throw Error('CUTOVER_READ_ONLY_UNPROVEN')}),/CUTOVER_READ_ONLY_UNPROVEN/);
+    }
+    if(wide)assert.ok(terminal.files_json[2].content.includes('"MEL-UI-AUDIT-06": { capabilities: ["media.fixture.verify"] }'));
+    assert.ok(terminal.files_json[1].content.includes('"'+parentId+'": "media.fixture.verify"'));
     assert.deepEqual(calls,[a.model,b.model,a.model]);
     assert.equal(cloudCalls,0);
     return; // the following CI repair fixture uses an existing two-file target
