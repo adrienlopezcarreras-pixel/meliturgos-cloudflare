@@ -10,9 +10,9 @@ import {AUTONOMY_RUNTIME_LEASE_KEY} from './autonomy-runtime-lease.js';
 import {SINGLE_FLIGHT_AUTONOMY_JOB_SQL} from './provider-exhaustion-rotation.js';
 import {MAINTENANCE_FENCE_ID} from '../maintenance/maintenance-gate.js';
 import {planSha256} from '../portability/atomic-dispatch.mjs';
-import {evaluateQueuedOptionalComputeClaim,supportsMax2ObservedCpuGuard} from '../devices/companion-compute-admission.js';
+import {evaluateQueuedOptionalComputeClaim} from '../devices/companion-compute-admission.js';
 
-const NOW_SQL="(CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER))";
+import {MAX2_DEVICE_NOW_SQL as NOW_SQL,readMax2PinnedDevice,runningHeartbeatValid,MAX2_RUNNING_BEAT_SQL} from './max2-running-heartbeat.js';
 const sha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
 const digest=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,180}$/.test(v);
@@ -100,8 +100,7 @@ export async function readMax2LocalTeacherCommandClaimFence({env,row,plan,now=Da
      !Number.isSafeInteger(lease.last_seen)||lease.last_seen<=now||
      !controlRow||controlRow.metadata_json==null)
    return denied('MAX2_LOCAL_TEACHER_LEASE_REQUIRED');
-  const device=await db.prepare('SELECT id,platform,halted,metadata FROM computer_devices WHERE id=? LIMIT 1')
-   .bind(row.device_id).first();
+  const device=await readMax2PinnedDevice(db,row.device_id);
   const metadata=JSON.parse(device?.metadata||'{}');
   if(device?.platform!=='windows'||Number(device.halted)!==0||
      metadata.remote_access_enabled!==true)
@@ -112,11 +111,7 @@ export async function readMax2LocalTeacherCommandClaimFence({env,row,plan,now=Da
   }else{
    // A running inference consumes the only light slot. Do not require
    // active_jobs=0 after the claim, but continue to verify owner consent.
-   const beat=metadata.engine_heartbeat_at;
-   if(metadata.local_compute_enabled!==true||metadata.local_compute_profile!=='light'||
-      metadata.local_only_ollama_contract!=='v1'||metadata.local_only_model_digest_contract!=='v1'||
-      !supportsMax2ObservedCpuGuard(metadata)||!Number.isSafeInteger(beat)||
-      beat>now||now-beat>=35000)
+   if(!runningHeartbeatValid(metadata,device.observed_at,now))
     return denied('MAX2_LOCAL_TEACHER_DEVICE_UNAVAILABLE');
   }
   // SQL CAS closes the gap between the above reads and the native claim.
@@ -124,6 +119,7 @@ export async function readMax2LocalTeacherCommandClaimFence({env,row,plan,now=Da
   // disabled remote control or maintenance pause makes the UPDATE select zero.
   const sql=' AND plan_json=? AND session_id=?'+
    ' AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND metadata=?)'+
+   (mode==='running'?MAX2_RUNNING_BEAT_SQL:'')+
    ' AND EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=? AND last_seen=? AND metadata_json=?)'+
    ' AND ?>'+NOW_SQL+' AND ?>'+NOW_SQL+
    ' AND EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=? AND last_seen=? AND metadata_json=? AND last_seen>'+NOW_SQL+')'+
@@ -131,7 +127,7 @@ export async function readMax2LocalTeacherCommandClaimFence({env,row,plan,now=Da
    " AND EXISTS (SELECT 1 FROM dev_jobs WHERE id=? AND status='WAITING_TEACHER' AND updated_at=? AND result_json=? AND plan_json=? AND optional_context IS ?)"+
    ' AND ?=('+SINGLE_FLIGHT_AUTONOMY_JOB_SQL+')';
   return {matched:true,ok:true,required:true,sql,bindings:[
-   row.plan_json,row.session_id,row.device_id,device.metadata,
+   row.plan_json,row.session_id,row.device_id,device.metadata,...(mode==='running'?[metadata.engine_heartbeat_at]:[]),
    'mel-autonomy-control',controlRow.status,controlRow.last_seen,controlRow.metadata_json,
    intent.expiresAt,rec.deadlineAt,
    AUTONOMY_RUNTIME_LEASE_KEY,lease.status,lease.last_seen,lease.metadata_json,MAINTENANCE_FENCE_ID,

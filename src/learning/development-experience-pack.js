@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-heartbeat-lecture-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Contrôler le signal de vie d’un poste pendant une inférence locale.',
+    input: 'Le poste actualise son signal entre le début du contrôle et la lecture de ses métadonnées.',
+    before: 'Comparer le signal à l’heure de démarrage de la requête peut faire refuser un poste actif.',
+    after: 'Lire les métadonnées et leur heure de lecture dans la même requête SQL. Vérifier de nouveau la fraîcheur au moment de la décision, avec le même poste, le même mandat et le même reçu.',
+    rationale: 'La lecture peut être plus récente que le début du contrôle. Un signal futur, expiré ou modifié et un arrêt du propriétaire doivent toujours bloquer la commande.',
+    tests: ['tests/gen2/max2-local-step.test.mjs','tests/gen2/max2-local-teacher-review.test.mjs'],
+    tags: ['max2','heartbeat','teacher','local-only'],
+    validated: true,
+    quality: 1,
+    created_at: 1797793446099
+  }),
+  Object.freeze({
     id: 'codex-max2-empty-plan-commit-20261220',
     source: 'codex',
     domain: 'autonomy',
