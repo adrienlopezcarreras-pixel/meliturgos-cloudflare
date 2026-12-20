@@ -133,21 +133,78 @@ function claimsCompletion(text) {
   return /\b(?:c['’]est\s+fait|c['’]est\s+termin[ée]|termin[ée]|fini|d[ée]ploy[ée]\s+en\s+prod(?:uction)?|en\s+production)\b/i.test(text);
 }
 
-function successfulCodeEvidence(toolResults=[]) {
-  const rows=Array.isArray(toolResults)?toolResults:[];
-  for(let i=rows.length-1;i>=0;i--){
-    const row=rows[i];
-    if(row?.status!=='SUCCEEDED') continue;
-    if(!['code.read','code.search','code.integrity'].includes(String(row?.capability||''))) continue;
-    const r=row.result||{};
-    return {
-      capability:String(row.capability),
-      path:r.path||r.file||null,
-      branch:r.branch||r.self_code?.branch||null,
-      head:r.head||r.self_code?.commit||null,
-    };
+// A successful bus call, an inspected revision and visible file content are
+// different observations. Never promote discovery health or deployment metadata.
+export function codeObservation(row) {
+  const id = row?.capability;
+  if (!['code.read', 'code.search', 'code.integrity'].includes(id)) return null;
+  const r = row.result || {};
+  if (row.status !== 'SUCCEEDED' || r.ok === false || r.error) return { kind:'FAILED' };
+  const sha = value => typeof value === 'string' && /^[a-f0-9]{40}$/i.test(value) ? value : null;
+  if (id === 'code.integrity') {
+    if ((r.status != null && r.status !== 'PASS') || r.head_matches === false ||
+        (r.failures != null && (!Array.isArray(r.failures) || r.failures.length))) {
+      return { kind:'FAILED', code:'CODE_INTEGRITY_NOT_VERIFIED' };
+    }
+    return sha(r.head) && typeof r.branch === 'string' && r.branch.trim()
+      ? { kind:'REVISION', head:r.head, branch:r.branch }
+      : { kind:'UNCONFIRMED' };
   }
-  return null;
+  const head = sha(r.source_ref);
+  if (id === 'code.search') {
+    if (!Array.isArray(r.matches)) return { kind:'UNCONFIRMED' };
+    if (r.searched_files === 0 && (r.failed_files > 0 || r.tree_complete === false)) {
+      return { kind:'FAILED', code:'CODE_SEARCH_NO_READABLE_SOURCE' };
+    }
+    if (!Number.isSafeInteger(r.searched_files) || r.searched_files < 1) return { kind:'NO_SOURCE' };
+    return { kind:'SEARCH', head, count:r.searched_files, partial:r.search_complete !== true ||
+      r.tree_complete === false || r.failed_files > 0 || r.skipped_large_files > 0 || r.limit_reached === true };
+  }
+  const path = typeof r.path === 'string' && r.path.trim();
+  const lines = Number.isSafeInteger(r.start_line) && r.start_line > 0 &&
+    Number.isSafeInteger(r.end_line) && r.end_line >= r.start_line;
+  if (!path || (typeof r.content !== 'string' && !(lines && head))) return { kind:'UNCONFIRMED' };
+  return { kind:'READ', path, head, partial:r.partial === true || r.content_truncated === true ||
+    (lines && (r.start_line !== 1 || r.end_line < r.total_lines)) || typeof r.content !== 'string' };
+}
+
+// A failed retry supersedes earlier success for this reader only.
+export function currentCodeObservations(rows) {
+  const superseded = new Set();
+  const results = [];
+  if (!Array.isArray(rows)) return results;
+  for (let i=rows.length-1; i>=0; i--) {
+    const row = rows[i];
+    if (superseded.has(row?.capability)) continue;
+    const evidence = codeObservation(row);
+    if (!evidence) continue;
+    results.push({ row, evidence });
+    if (!['READ','SEARCH'].includes(evidence.kind)) superseded.add(row.capability);
+  }
+  return results;
+}
+
+function codeAccessAnswer(codeAccess, toolResults) {
+  const rows = currentCodeObservations(toolResults);
+  const proof = rows.find(({evidence:e}) => e.kind === 'READ' || e.kind === 'SEARCH')?.evidence
+    || rows.find(({evidence:e}) => e.kind === 'REVISION')?.evidence;
+  if (!proof) {
+    const declared = codeAccess?.available === true ? 'La capacité d’accès au code est déclarée disponible' : 'L’accès au code reste à vérifier';
+    const reason = rows.some(({evidence:e}) => e.kind === 'FAILED')
+      ? 'Le dernier contrôle d’au moins un outil a échoué.'
+      : 'Le manifeste seul ne permet pas de diagnostiquer une panne.';
+    return declared + ', mais aucune exécution réussie ne confirme une lecture du code pour cette requête. ' +
+      reason + ' La prochaine étape consiste à vérifier un fichier précis à la révision déployée.';
+  }
+  const revision = proof.head ? ' (SHA ' + proof.head.slice(0,8) + ')' : '';
+  if (proof.kind === 'REVISION') {
+    return 'Oui, j’ai accès à mon dépôt/code MEL. J’ai vérifié la branche ' + proof.branch + revision +
+      '. Ce contrôle de révision ne prouve pas la lecture du contenu d’un fichier.';
+  }
+  const scope = proof.kind === 'READ'
+    ? (proof.partial ? 'Lecture partielle du fichier ' : 'Lecture du fichier ') + proof.path
+    : 'Recherche ' + (proof.partial ? 'partielle ' : '') + 'dans ' + proof.count + (proof.count === 1 ? ' fichier' : ' fichiers');
+  return 'Oui, j’ai accès au code MEL. ' + scope + revision + '. Ce résultat porte uniquement sur cette consultation.';
 }
 
 function latestFailure(toolResults=[]) {
@@ -264,16 +321,13 @@ export function finalizeEvidenceAlignedResponse({
   requireD1ExecutionReceipts=false,
 }={}) {
   let out=stripMetaPreamble(text);
-  const codeEvidence=successfulCodeEvidence(toolResults);
-
-  if(asksCodeAccess(userText) && codeAccess?.available===true && deniesCodeAccess(out)){
-    const proof=[];
-    if(codeEvidence?.path) proof.push(`fichier ${codeEvidence.path}`);
-    if(codeEvidence?.branch) proof.push(`branche ${codeEvidence.branch}`);
-    if(codeEvidence?.head) proof.push(`SHA ${String(codeEvidence.head).slice(0,8)}`);
-    out=codeEvidence
-      ? `Oui, j’ai accès à mon dépôt/code MEL via mes capacités code${proof.length ? ` ; cette requête a vérifié ${proof.join(', ')}` : ''}. Une lecture précise n’est affirmée que lorsqu’un outil code l’a réellement exécutée sur la cible demandée.`
-      : 'La capacité d’accès au code est déclarée disponible, mais aucune exécution réussie de lecture du dépôt n’est prouvée pour cette requête. Je ne peux donc pas certifier une lecture effective maintenant.';
+  // Keep multi-part audits intact. Ground simple questions in the receipts
+  // even when a model confidently misinterprets a discovery-time DEGRADED.
+  if (asksCodeAccess(userText) && codeAccess) {
+    const general = /^(?:est[- ]ce que\s+)?(?:(?:tu as|as[- ]tu)\s+acc[eè]s\s+(?:[aà]|au)|(?:tu peux|peux[- ]tu)\s+(?:lire|voir|inspecter))\s+(?:(?:ton|le|mon|du)\s+)?(?:code(?: source)?|d[ée]p[ôo]t|repo)(?:\s+mel)?\s*[?!.]*$/i.test(cleanText(userText));
+    if (general || (codeAccess.available === true && deniesCodeAccess(out))) {
+      out = codeAccessAnswer(codeAccess, toolResults);
+    }
   }
 
   if(developmentQueued && claimsCompletion(out)){
@@ -285,7 +339,7 @@ export function finalizeEvidenceAlignedResponse({
   // A model-generated claim is not a GitHub/Cloudflare receipt. Chat may
   // describe a completed PR or deployment only when this turn has verifiable
   // evidence; a queued evolution job and generic tool success do not qualify.
-  const claimsRepoDelivery = /(?:\bPR\s*#?\d+\b[^\n.]{0,100}(?:fusionn[ée]e?|d[ée]ploy[ée]e?|cr[ée][ée]e?)|\b(?:PR|pull request)\b[^\n.]{0,100}(?:fusionn[ée]e?|d[ée]ploy[ée]e?)|\bd[ée]ploiement\b[^\n.]{0,80}(?:r[ée]ussi|effectu[ée]|termin[ée]))/i.test(out);
+  const claimsRepoDelivery = /(?:\bPR\s*#?\d+\b[^\n.]{0,100}(?:fusionn[ée]e?|d[ée]ploy[ée]e?|cr[ée][ée]e?)|\b(?:PR|pull request)(?![\p{L}\p{M}\p{N}_])[^\n.]{0,100}(?:fusionn[ée]e?|d[ée]ploy[ée]e?)|\bd[ée]ploiement\b[^\n.]{0,80}(?:r[ée]ussi|effectu[ée]|termin[ée]))/iu.test(out);
   const hasReleaseReceipt = (Array.isArray(toolResults) ? toolResults : []).some(row => {
     if (row?.status !== 'SUCCEEDED') return false;
     const r = row.result || {};
