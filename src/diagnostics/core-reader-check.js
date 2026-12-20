@@ -1,4 +1,4 @@
-import {key,validSha,ttl,fresh,sameScope,projectReaderSample} from './core-reader-sample.js';
+import {key,validSha,ttl,fresh,sameScope,projectReaderSample,repositoryIssueText} from './core-reader-sample.js';
 import {readAutonomyControl,autonomyControlCasValues,AUTONOMY_CONTROL_CAS_PREDICATE} from '../evolution/autonomy-control.js';
 import {MAINTENANCE_FENCE_ID} from '../maintenance/maintenance-gate.js';
 import {diagnoseChatCodeAccess} from '../api/chat-code-diagnostic.js';
@@ -42,11 +42,11 @@ export async function checkCoreReaders(env,createBus,now=Date.now){
  const result=await diagnoseChatCodeAccess({bus:createBus(),env,context:{
    owner:env.MELITURGOS_USER||'owner',permissions:[],approvedCapabilities:[],requestId:crypto.randomUUID()
  }});
- const {verified,read,pinned,matching_line,search_complete,repository_live}=result.summary;
+ const {verified,read,pinned,matching_line,search_complete,repository_live,repository_issue,repository_snapshot}=result.summary;
  const at=now();
  if(at<start||at-start>=ttl('CHECKING'))return 'EXPIRED';
  const status=verified?'MATCHED':'INCOMPLETE';
- const record={...scope,read,pinned,matching_line,search_complete,repository_live};
+ const record={...scope,read,pinned,matching_line,search_complete,repository_live,repository_issue,repository_snapshot};
  const saved=await db.prepare('UPDATE dev_bridge_state SET last_seen=?,status=?,metadata_json=? '+
    "WHERE bridge_id=? AND last_seen=? AND status='CHECKING' AND metadata_json=? AND "+check)
    .bind(at,status,JSON.stringify(record),key,start,reservation,...bind(control)).run();
@@ -65,7 +65,9 @@ export async function readCoreReaderCheck(db,now,worker){
  if(!proof)return null;
  const detail=!proof.read?'Lecture du fichier non confirmée.':!proof.pinned?'Révision du code non confirmée.':
   !proof.matching_line||!proof.search_complete?'Recherche incomplète sur ce fichier.':
-  !proof.repository_live?'Accès direct au dépôt non confirmé.':'Lecture et recherche concordantes sur le fichier de référence.';
+  !proof.repository_live?(repositoryIssueText(proof.repository_issue)||'Accès direct au dépôt non confirmé.')+
+   (proof.repository_snapshot?' Les métadonnées disponibles viennent d’un instantané.':''):
+   'Lecture et recherche concordantes sur le fichier de référence.';
  return {at:row.last_seen,matched:row.status==='MATCHED',scope:'single-file',
    text:'Accès au code · '+worker.slice(0,10)+' · '+new Date(row.last_seen).toISOString().slice(11,16)+' UTC. '+detail+
    (row.status==='INCOMPLETE'?' Prochain contrôle automatique après dix minutes si MAX2 reste actif.':'')};

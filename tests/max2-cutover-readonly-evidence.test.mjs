@@ -761,6 +761,11 @@ test('LOCAL_ONLY projects a recent single-file check in the same live epoch, nev
   return report.core_reader_sample;
  };
  assert.deepEqual(await observe(),{at:t,state:'MATCHED',scope:'single-file',...flags});
+ assert.deepEqual(await observe({repository_live:false,repository_issue:'RATE_LIMIT',repository_snapshot:true},{status:'INCOMPLETE'}),
+  {at:t,state:'INCOMPLETE',scope:'single-file',...flags,repository_live:false,repository_issue:'RATE_LIMIT',repository_snapshot:true});
+ assert.deepEqual(await observe({repository_issue:'PRIVATE',repository_snapshot:true}),{at:t,state:'MATCHED',scope:'single-file',...flags});
+ assert.deepEqual(await observe({repository_live:false,repository_issue:'PRIVATE',repository_snapshot:'PRIVATE'},{status:'INCOMPLETE'}),
+  {at:t,state:'INCOMPLETE',scope:'single-file',...flags,repository_live:false});
  assert.deepEqual(await observe({matching_line:false},{status:'INCOMPLETE'}),{at:t,state:'INCOMPLETE',scope:'single-file',...flags,matching_line:false});
  for(const args of [[{worker:'b'.repeat(40)}],[{version:2}],[{read:1}],[{pinned:false}],
   [{},{status:'CHECKING'}],[{},{status:'INCOMPLETE'}],[{},{last_seen:t-1800000}],
