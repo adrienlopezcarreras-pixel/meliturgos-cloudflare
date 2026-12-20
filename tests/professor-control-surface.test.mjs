@@ -232,3 +232,78 @@ test('connections UI isolates Google reconfiguration from the other provider car
   assert.match(source,/Google doit être reconfiguré, mais les autres connexions restent indépendantes/);
   assert.match(source,/details\.open=true/);
 });
+
+// Extract the actual panel functions and control only the network and DOM.
+// A slow request stays unresolved until the test explicitly releases it.
+function skillsHarness(page){
+  const waits={};
+  const defer=key=>{
+    let resolve,reject;
+    const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});
+    (waits[key]??=[]).push({resolve,reject});
+    return promise;
+  };
+  const views=new Map();
+  const qs=id=>{
+    if(!views.has(id))views.set(id,{textContent:'',appendChild(){}});
+    return views.get(id);
+  };
+  qs('#skillsLearningState').textContent='VÉRIFICATION…';
+  const fetch=url=>defer(url==='/api/learning/progress'?'xp':'registry');
+  const source=page.slice(page.indexOf('function finiteMetric('),page.indexOf('function setMetric('))+
+    page.slice(page.indexOf('async function loadActiveSkillRegistry('),page.indexOf("qs('#refreshSkills').onclick="));
+  const document={createDocumentFragment:()=>({appendChild(){}}),createElement:()=>({})};
+  const load=new Function('qs','jfetch','loadCapabilitiesData','document','renderCapabilitySummary','esc',
+    source+'\nreturn loadSkills;')(qs,fetch,()=>defer('health'),document,()=>{},String);
+  return {load,waits,view:id=>qs('#skills'+id).textContent,flush:()=>new Promise(r=>setTimeout(r,0))};
+}
+
+test('Skills shows a refused registry without waiting for health or XP and keeps the later XP',async()=>{
+  const {load,waits,view,flush}=skillsHarness(await read('src/pages/full-interface-v2.js'));
+  const all=load(true);
+  waits.registry[0].reject(new Error('Lecture refusée'));
+  await flush();
+  assert.equal(view('LearningState'),'REGISTRE INDISPONIBLE');
+  assert.match(view('LearnedList'),/Lecture refusée/);
+  assert.equal(view('Learned'),'—');
+  waits.xp[0].resolve({xp:18});
+  await flush();
+  assert.equal(view('Xp'),'18');
+  assert.equal(view('LearningState'),'REGISTRE INDISPONIBLE');
+  waits.health[0].resolve({capabilities:[]});
+  assert.deepEqual(await all,[]);
+});
+
+test('Skills renders the registry immediately and ignores superseded replies',async()=>{
+  const {load,waits,view,flush}=skillsHarness(await read('src/pages/full-interface-v2.js'));
+  const stale=load(true),fresh=load(true);
+  waits.registry[1].resolve({result:[{state:'verified',name:'test',evidence:[{status:'pass'}]},{state:'pending'}]});
+  await flush();
+  assert.equal(view('LearningState'),'VÉRIFIÉ · 1 ACTIVE');
+  waits.xp[1].resolve({xp:42});
+  await flush();
+  assert.match(view('LearningSummary'),/42 XP/);
+  waits.health[1].reject(new Error('indisponible'));
+  await assert.rejects(fresh,/indisponible/);
+  waits.health[0].resolve({capabilities:[]});
+  waits.registry[0].reject(new Error('ancienne requête'));
+  waits.xp[0].resolve({xp:1});
+  await stale;
+  await flush();
+  assert.equal(view('LearningState'),'VÉRIFIÉ · 1 ACTIVE');
+  assert.equal(view('Xp'),'42');
+});
+
+test('Skills shows health even when both independent reads are still pending',async()=>{
+  const {load,waits,view,flush}=skillsHarness(await read('src/pages/full-interface-v2.js'));
+  const all=load(true);
+  waits.health[0].resolve({capabilities:[]});
+  await flush();
+  assert.equal(view('List'),'Aucune capacité enregistrée.');
+  waits.xp[0].reject(new Error('XP indisponible'));
+  waits.registry[0].resolve({result:[]});
+  await all;
+  await flush();
+  assert.equal(view('Xp'),'—');
+  assert.equal(view('LearningState'),'VÉRIFIÉ · 0 ACTIVES');
+});

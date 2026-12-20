@@ -1240,31 +1240,47 @@ function renderLearnedSkills(rows,learning){
   if(!verified.length)list.textContent='Aucune compétence apprise active et vérifiée dans le Skill Registry. Les XP témoignent de la progression, pas de l’activation d’un adaptateur ou d’une compétence.';
   return verified;
 }
+// A denied registry, slow XP or slow capability audit must never hold the
+// other two views in their loading state. Only the newest panel may render.
+async function loadLearnedSkillsPanel(version){
+  const summary=qs('#skillsLearningSummary'),list=qs('#skillsLearnedList'),state=qs('#skillsLearningState');
+  const xpMetric=qs('#skillsXp'),total=qs('#skillsLearned');
+  if(state){state.textContent='VÉRIFICATION…';state.className='tag warn'}
+  if(summary)summary.textContent='Lecture du Skill Registry et de l’XP…';
+  if(list)list.textContent='Lecture du Skill Registry…';
+  if(total)total.textContent='—';
+  if(xpMetric)xpMetric.textContent='—';
+  let learning=null,rows=null;
+  const progress=jfetch('/api/learning/progress').then(data=>{
+    if(version!==skillsReadVersion||data?.ok===false)return;
+    learning=data;
+    const xp=finiteMetric(data?.xp);
+    if(xpMetric)xpMetric.textContent=xp===null?'—':xp.toLocaleString('fr-FR');
+    if(rows!==null)renderLearnedSkills(rows,learning);
+  });
+  const registry=loadActiveSkillRegistry().then(result=>{
+    if(version!==skillsReadVersion)return;
+    rows=result;
+    renderLearnedSkills(rows,learning);
+  }).catch(error=>{
+    if(version!==skillsReadVersion)return;
+    rows=null;
+    if(total)total.textContent='—';
+    if(state){state.textContent='REGISTRE INDISPONIBLE';state.className='tag bad'}
+    if(summary)summary.textContent='Les compétences actives restent à vérifier.';
+    if(list)list.textContent='Registre indisponible · '+String(error?.message||'Lecture impossible');
+  });
+  await Promise.allSettled([registry,progress]);
+}
 async function loadSkills(force=false){
   const version=++skillsReadVersion;
-  const box=qs('#skillsList'),learnedBox=qs('#skillsLearnedList');box.textContent='Vérification de la santé réelle…';if(learnedBox)learnedBox.textContent='Lecture du Skill Registry…';
+  const box=qs('#skillsList');box.textContent='Vérification de la santé réelle…';
+  const learned=loadLearnedSkillsPanel(version);
   try{
-    const [d,skillResult,learningResult]=await Promise.allSettled([
-      loadCapabilitiesData(force),
-      loadActiveSkillRegistry(),
-      jfetch('/api/learning/progress')
-    ]);
+    const data=await loadCapabilitiesData(force);
     if(version!==skillsReadVersion)return [];
-    // The active skill registry and XP do not depend on the health endpoint.
-    const learning=learningResult.status==='fulfilled'&&learningResult.value?.ok!==false?learningResult.value:null;
-    if(skillResult.status==='fulfilled')renderLearnedSkills(skillResult.value,learning);
-    else{
-      const learnedMetric=qs('#skillsLearned'),xpMetric=qs('#skillsXp'),xp=finiteMetric(learning?.xp);
-      if(learnedMetric)learnedMetric.textContent='—';
-      if(xpMetric)xpMetric.textContent=xp===null?'—':xp.toLocaleString('fr-FR');
-      const state=qs('#skillsLearningState'),summary=qs('#skillsLearningSummary');
-      if(state){state.textContent='REGISTRE INDISPONIBLE';state.className='tag bad'}
-      if(summary)summary.textContent='Les compétences actives restent à vérifier.';
-      if(learnedBox)learnedBox.textContent='Registre indisponible · '+String(skillResult.reason?.message||'Lecture impossible');
-    }
-    if(d.status!=='fulfilled')throw d.reason;
-    if(d.value?.ok===false||!Array.isArray(d.value?.capabilities))throw Error('Réponse des capacités invalide');
-    const caps=d.value.capabilities;
+    if(data?.ok===false||!Array.isArray(data?.capabilities))throw Error('Réponse des capacités invalide');
+    const caps=data.capabilities;
     renderCapabilitySummary(caps);
     const counts={healthy:0,protected:0,degraded:0,waiting:0,unavailable:0,failed:0},providers={};
     for(const skill of caps){
@@ -1288,7 +1304,8 @@ async function loadSkills(force=false){
       fragment.appendChild(el);
     }
     box.appendChild(fragment);if(!caps.length)box.textContent='Aucune capacité enregistrée.';
-    return caps;
+    await learned;
+    return version===skillsReadVersion?caps:[];
   }catch(e){
     if(version!==skillsReadVersion)return [];
     for(const key of ['Healthy','Protected','Degraded','Waiting','Unavailable','Failed','ProviderSummary']){
