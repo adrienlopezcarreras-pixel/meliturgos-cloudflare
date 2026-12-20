@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {codeChatTransport} from './helpers/code-chat-transport.mjs';
 import assert from 'node:assert/strict';
 import worker from '../src/index.js';
 import {sqliteD1} from './helpers/sqlite-d1.mjs';
@@ -15,7 +16,10 @@ async function fixture(t){
 }
 for(const mode of ['conversation','code'])test('an explanatory status read answers every question through inference, mode='+mode,async t=>{
  const {DB,metadata}=await fixture(t);const calls=[];
- const response=await worker.fetch(request('Explique pourquoi MAX est bloqué et pourquoi les images ne sont pas affichées',mode),{DB,MELITURGOS_USER:'fixture',MELITURGOS_PASSWORD:'local-only',AI:{async run(model,input){calls.push({model,input});return {response:explanation};}}});
+ const env={DB,MELITURGOS_USER:'fixture',MELITURGOS_PASSWORD:'local-only',AI:{async run(model,input){calls.push({model,input});return {response:explanation};}}};
+ const local=mode==='code'?await codeChatTransport(env,explanation):null;
+ const response=await worker.fetch(request('Explique pourquoi MAX est bloqué et pourquoi les images ne sont pas affichées',mode),env);
+ if(local){assert.equal(calls.length,0);calls.push(...(await local()).map(input=>({input})));assert.equal(calls.length,1);}
  const result=await response.json();assert.equal(response.status,200,JSON.stringify(result));assert.ok(calls.length>0);
  assert.match(result.text,/Je distingue deux vérifications/);assert.match(result.text,/chargement dans le navigateur/);
  assert.match(result.text,/État d’autonomie vérifié/);assert.match(result.text,/MAX est activé/);

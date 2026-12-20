@@ -1,3 +1,4 @@
+import {codeChatTransport} from './helpers/code-chat-transport.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
@@ -394,7 +395,7 @@ test('Professor streaming keeps Code and Conversation on distinct primaries with
 test('native Professor streams Conversation and returns verified Code NDJSON without changing Normal', async () => {
   const DB = sqliteD1();
   const normalModel = '@cf/test/normal-configured';
-  const codeModel = '@cf/google/gemma-4-26b-a4b-it';
+  const codeModel = 'pc:qwen2.5-coder:7b';
   const chatModel = '@cf/openai/gpt-oss-120b';
   const called = [];
   const env = { DB, MEL_STREAM_MODEL: normalModel, AI: {
@@ -409,7 +410,7 @@ test('native Professor streams Conversation and returns verified Code NDJSON wit
       body: JSON.stringify({
         text: 'Raconte un souvenir fictif en une phrase.',
         conversation_id: 'role-stream-' + suffix,
-        stream: true, use_companion_compute: false,
+        stream: true, use_companion_compute: suffix === 'code',
         ...(intent_context ? { intent_context } : {}),
       }),
     }), env, { authorized: true });
@@ -433,11 +434,12 @@ test('native Professor streams Conversation and returns verified Code NDJSON wit
   try {
     assert.equal(await send('normal'), normalModel);
     assert.equal(await send('assistant', { surface: 'mel-full', role: 'assistant', requested_mode: 'conversation' }), chatModel);
+    const requests=await codeChatTransport(env,'Réponse vérifiée.');
     assert.equal(await send('code', { surface: 'mel-full', role: 'developer', requested_mode: 'code' }), codeModel);
+    assert.equal((await requests()).length,1);
     assert.deepEqual(called, [
       { model:normalModel, streaming:true },
       { model:chatModel, streaming:true },
-      { model:codeModel, streaming:true },
     ]);
   } finally {
     DB.close?.();
@@ -511,13 +513,15 @@ test('an advisory plan streams through the real chat with one inference and no a
  assert.match(events.filter(event=>event.type==='delta').map(event=>event.text).join(''),/5\. Mesurer/);
 });
 
-test('a question about seeing future development targets stays conversational in Code mode',async()=>{
+test('a question about seeing future development targets stays conversational in Code mode',async t=>{
  let calls=0;
- const response=await handleNativeChat(new Request('https://mel.example/api/chat',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({text:"on doit commencer à développer la mini et l'apk pour pouvoir les utiliser, tu les vois ?",stream:true,use_companion_compute:false,intent_context:{surface:'mel-full',role:'developer',requested_mode:'code'}})}),{
-  AI:{async run(_model,input){calls++;assert.equal(input.stream,true);return sse(['Parles-tu des fichiers du dépôt ou des appareils connectés ?']);}}
- },{authorized:true});
+ const DB=sqliteD1();t.after(()=>DB.close());
+ const env={DB,AI:{async run(){calls++;throw Error('UNEXPECTED_INFERENCE');}}};
+ const requests=await codeChatTransport(env,'Parles-tu des fichiers du dépôt ou des appareils connectés ?');
+ const response=await handleNativeChat(new Request('https://mel.example/api/chat',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({text:"on doit commencer à développer la mini et l'apk pour pouvoir les utiliser, tu les vois ?",stream:true,use_companion_compute:true,intent_context:{surface:'mel-full',role:'developer',requested_mode:'code'}})}),env,{authorized:true});
  assert.equal(response.status,200);const events=await readNdjson(response);
- assert.equal(calls,1,'no action planner or development preclassification');assert.equal(events.at(-1).type,'done');
+ assert.equal((await requests()).length,1);
+ assert.equal(calls,0,'no action planner or development preclassification');assert.equal(events.at(-1).type,'done');
  assert.match(events.filter(e=>e.type==='delta').map(e=>e.text).join(''),/fichiers du dépôt/);
 });
 

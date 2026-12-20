@@ -45,6 +45,21 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     created_at: 1797787509086
   }),
   Object.freeze({
+    id: 'codex-max2-chat-code-exclusif-20261220',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Garantir le choix du modèle de code et le diagnostic de MAX.',
+    input: 'Un message de suivi pouvait partir au modèle généraliste ou déclencher une recherche Web.',
+    before: 'Le rôle pilotait le premier modèle sans couvrir toutes les reprises ni la préférence du poste.',
+    after: 'Fixer le modèle avant la classification, contrôler le reçu du poste et interroger le statut réel pour un diagnostic ciblé.',
+    rationale: 'Un reçu manquant ou différent ne confirme pas le choix du modèle. La supervision reste lisible hors ligne.',
+    tests: ['tests/professor-code-only.test.mjs','tests/core-supervision.test.mjs'],
+    tags: ['max2','chat','local','regression'],
+    validated: true,
+    quality: 1,
+    created_at: 1797791816551
+  }),
+  Object.freeze({
     id: 'codex-max2-chat-parcours-repris-20261220',
     source: 'codex',
     domain: 'autonomy',

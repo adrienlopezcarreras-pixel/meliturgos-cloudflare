@@ -35,9 +35,9 @@ test('the official removal inventory is excluded from all selectable catalogs, e
   assert.deepEqual(stale.modelsByCapability('CODE'), []);
 });
 
-test('both Professor Code paths prefer a current CODE model with a measured tariff', () => {
+test('Professor Code stays local while the independent CODE registry retains the current tariff', () => {
   const code = resolveProfessorChatInferenceRoute({ surface:'mel-full', requested_mode:'code', role:'developer' });
-  assert.equal(code.model, active);
+  assert.equal(code.model, 'qwen2.5-coder:7b');
   assert.ok(standardRegistry.get(active).capabilities.includes('CODE'));
   const usage = { prompt_tokens:1000, completion_tokens:1000 };
   assert.equal(measureTextNeurons(active, usage), 36.364);

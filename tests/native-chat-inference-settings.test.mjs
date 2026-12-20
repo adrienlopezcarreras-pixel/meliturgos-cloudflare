@@ -167,17 +167,19 @@ test('Professor Code and Conversation use distinct existing model primaries whil
   assert.notEqual(conversation.model, code.model, 'Code model must differ from Conversation model');
   const { standardRegistry } = await import('../src/models/ModelRegistry.js');
   assert.ok(standardRegistry.getByCapabilities(conversation.task).some(row => row.id === conversation.model));
-  assert.ok(standardRegistry.getByCapabilities(code.task).some(row => row.id === code.model));
+  assert.equal(code.model,'qwen2.5-coder:7b');
+  // Other callers of the registry can still request CODE independently of chat.
+  const registryCode={task:'CODE',model:standardRegistry.getByCapabilities('CODE')[0].id};
   const observed = [];
   const env = { AI: { run: async model => { observed.push(model); return { response: 'ok' }; } } };
-  for (const route of [conversation, code]) {
+  for (const route of [conversation, registryCode]) {
     const result = await runNativeInference({
       env, messages: [{ role: 'user', content: 'bonjour' }], text: 'bonjour',
       taskOverride: route.task, preferredModel: route.model, parallel: false,
     });
     assert.equal(result.model, route.model);
   }
-  assert.deepEqual(observed, [conversation.model, code.model]);
+  assert.deepEqual(observed, [conversation.model, registryCode.model]);
 });
 
 test('Professor Code uses developer prompt only on explicit role; Normal remains conversational', async () => {
@@ -204,7 +206,9 @@ test('truncated responses preserve Professor Code/Conversation model family whil
   assert.deepEqual(resolveContinuationInferenceRoute({ professorRoute:conversation }), { task:'GENERAL', model:conversation.model });
   assert.deepEqual(resolveContinuationInferenceRoute({ professorRoute:normal }), { task:'REASONING', model:null });
   assert.deepEqual(resolveContinuationInferenceRoute({ professorRoute:code, previousModel:'@cf/google/gemma-4-26b-a4b-it' }),
-    { task:'CODE', model:'@cf/google/gemma-4-26b-a4b-it' });
+    { task:'CODE', model:code.model });
   assert.deepEqual(resolveContinuationInferenceRoute({ voiceReply:true, professorRoute:code }),
+    { task:'CODE', model:code.model });
+  assert.deepEqual(resolveContinuationInferenceRoute({ voiceReply:true, professorRoute:conversation }),
     { task:'FAST', model:'@cf/zai-org/glm-4.7-flash' });
 });

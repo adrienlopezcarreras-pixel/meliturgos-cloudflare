@@ -1,9 +1,15 @@
 import { localPcModelReady } from '../models/local-pc-model.js';
 
+// The Professor toolbar is a model selection, not a hint. Apply it
+// before semantic intent, optional inference or adapter selection.
+export function professorCodeMode(context) {
+  return context?.surface==='mel-full' && context.requested_mode==='code';
+}
+
 // This is a veto on cloud inference, never an authorization to run on a PC.
 // The Companion checks the grant, device and opt-in again at admission.
 export function localChatRequired(env, body = {}) {
-  return env?.MEL_INFERENCE === 'LOCAL_ONLY' || env?.MEL_INFERENCE === 'local-pc'
+  return professorCodeMode(body?.intent_context) || env?.MEL_INFERENCE === 'LOCAL_ONLY' || env?.MEL_INFERENCE === 'local-pc'
     || env?.AI?.__melLocalPc === true || body.use_companion_compute === true
     || (body.stream === true && body.prefer_companion_compute === true
         && body.use_companion_compute !== false && body.lora_mode !== 'uncensored');

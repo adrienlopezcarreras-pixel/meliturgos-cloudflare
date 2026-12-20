@@ -202,7 +202,7 @@ test('Professor holds Code on the PC across queue drain and cancels automatic co
   release();
   await active;
   await next();
-  assert.deepEqual(calls,[['First','code',undefined,'automatic'],['On the PC','code',true,'automatic']]);
+  assert.deepEqual(calls,[['First','code',true,'automatic'],['On the PC','code',true,'automatic']]);
 });
 
 test('blocked session storage does not prevent deliberate local selection',async t=>{
