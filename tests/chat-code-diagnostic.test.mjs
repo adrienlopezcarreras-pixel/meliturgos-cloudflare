@@ -127,7 +127,7 @@ test('do not certify a stale ref, an unrelated repository, an incomplete result 
    ['code.read',{repository:'other/repo'}],['code.search',{source_ref:'main'}],
    ['code.search',{failed_files:1}],['code.search',{matches:[]}],
    ['code.search',{matches:[{path,line:2,excerpt:'different'}]}],
-   ['github.repository.read',{transport:'relay'}],['github.repository.read',{ok:false}],
+   ['github.repository.read',{snapshot_at:'2026-10-01T07:00:00Z'}],['github.repository.read',{transport:'relay'}],['github.repository.read',{ok:false}],
    ['github.repository.read',{full_name:'other/repo'}]]){
    const report=await probe({...base,[id]:{...base[id],...change}});
    assert.equal(report.summary.verified,false,id+' '+Object.keys(change));
