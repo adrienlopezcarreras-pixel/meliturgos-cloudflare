@@ -62,3 +62,13 @@ Le workflow `.github/workflows/companion-windows-runtime-ci.yml` exécute ce tes
 Le retry ne couvre pas les erreurs de lecture, les reçus incohérents, les refus de garde, les refus postérieurs à l'admission ni les réponses incertaines. Aucun timeout, `executed=null`, reçu absent ou contradictoire ne déclenche de rejeu. Une fois la réservation D1 acquise, le comportement existant de corrélation et de réconciliation du reçu reste inchangé.
 
 Le retry natif concerne le verrou de cycle partagé du Companion ; il n'ajoute pas de deuxième mutex, ne réserve aucun créneau et ne modifie ni STOP/HALT, ni les grants, ni le consentement Owner/Teacher, ni les gardes LOCAL_ONLY, ni l'authentification, ni la validation du reçu terminal. Le test CI Windows est une qualification du code source sur runner ; il ne constitue pas à lui seul une qualification physique du Companion installé ni une release signée/déployée.
+
+## Inférence locale isolée après preuve d’arrêt
+
+Une inférence déjà prise en charge peut perdre son résultat et occuper le créneau de toutes les missions. Le délai, un compteur à zéro, une file libre ou le succès d’une autre commande ne prouvent pas son arrêt.
+
+Pour cette situation, MEL peut examiner une observation Windows indépendante, effectuée depuis le canal du propriétaire déjà autorisé. Le diagnostic utilise la clé retournée par `localDrainKey` et la lecture exacte définie par `expectedDrainProbe`. L’exécution de ce diagnostic exige l’autorisation PowerShell du poste. Le heartbeat ne lance aucune commande PowerShell. Le vérificateur accepte uniquement un redémarrage postérieur à l’échéance ou l’absence de processus Ollama antérieurs, après cinq minutes de marge. Une simple absence de modèle chargé ne suffit pas.
+
+Le cycle MAX2 d’une nouvelle version vérifie le mandat courant, le bail, le poste, le modèle local épinglé, la commande, la session, l’empreinte du plan et la preuve du poste. Il déplace le seul reçu concerné dans le même registre par une écriture conditionnelle. Il ne modifie ni la commande, ni les missions, ni le verdict Teacher. L’état au moment de l’isolement reste UNKNOWN. Le canal du résultat original reste ouvert. Une arrivée avant l’écriture annule l’isolement. Après l’écriture le reçu conservé décrit la situation à cette date, sans anticiper une réponse tardive.
+
+Le cycle se termine sans progression métier. Au cycle suivant, une demande différente doit satisfaire l’admission complète. La même suite de messages reste bloquée même avec de nouveaux identifiants. Le retour arrière logiciel ne supprime pas les preuves. Une restauration doit préserver le contrôle de non-rejeu des demandes isolées.

@@ -336,3 +336,7 @@ Chronologie technique et éditoriale datée : `.agents/WEEKLY_HANDOFF_20260927.m
 - `codex-pc-context-vram-20261217` — Adapter le contexte local à la taille encodée et mesurer séparément le chargement et la génération.
 
 - `codex-max2-zero-euro-exact-amounts-20261218` — Conserver le montant exact et l’identité du modèle de la configuration jusqu’à la requête. Tests dans `tests/augmentio-http-chat-adapter.test.mjs`.
+
+## Expérience du 20 décembre 2026
+
+- `codex-max2-isolation-inference-20261220` — Vérifier séparément l’arrêt d’une inférence et son résultat avant d’isoler un reçu. Bloquer les demandes identiques.

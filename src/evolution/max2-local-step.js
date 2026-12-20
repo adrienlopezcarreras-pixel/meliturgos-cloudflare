@@ -120,7 +120,7 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
   if(initial.job.updated_at!==op.jobRevision)return wait('MAX2_LOCAL_REVISION_CHANGED');
   if(!await localReady())return wait(localBlock);
   const store=createPeriodicCompanionReceiptStore(db,'ai');
-  const heldSlot=await store.checkMax2Slot();
+  const heldSlot=await store.checkMax2Slot(payload.messages);
   if(heldSlot)return wait(heldSlot);
   const execute=store.createExecutor({DB:db},{sourceSha:op.workerSha,deviceId:op.deviceId,timeoutMs:MAX2_LOCAL_INFERENCE_TIMEOUT_MS,
    retryPreAdmissionContention:true,
