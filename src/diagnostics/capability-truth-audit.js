@@ -1,3 +1,4 @@
+import { ISOLATED_CONTRACT_SAMPLES } from './isolated-contract-samples.js';
 import { createPortableMemorySnapshot } from '../memory/portable-export.js';
 
 async function sampleRead(runtime, context, id, input = {}) {
@@ -54,6 +55,7 @@ function auditPatrimonyExport() {
 }
 
 const SAFE_SAMPLES = Object.freeze({
+  ...ISOLATED_CONTRACT_SAMPLES,
   echo: { value: 'capability-audit' },
   // Pure provider-neutral dry-run: all adapters and contracts are invented
   // in-memory. No provider is called, nothing is migrated or activated.

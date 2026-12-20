@@ -1,3 +1,4 @@
+import { ISOLATED_CONTRACT_SAMPLES } from '../src/diagnostics/isolated-contract-samples.js';
 import fs from 'node:fs/promises';
 
 const BASE_URL = String(process.env.MEL_PROOF_BASE_URL || 'https://meliturgos.adrien-lopezcarreras.workers.dev').replace(/\/$/, '');
@@ -69,6 +70,8 @@ export function summarizeStressCoverage(result) {
   // Export ONLY sanitized aggregate reason codes, never IDs, inputs, results,
   // provider messages, stack traces or user content.
   const rows = result?.report?.capabilities;
+  // A subset of runtime_tested, not additional production integrations.
+  const isolated = new Set();
   let reasonCounts = null;
   let runtimeTestedByDomain = null;
   let runtimeUnverifiedByDomain = null;
@@ -95,6 +98,8 @@ export function summarizeStressCoverage(result) {
       const domain = classifyDomain(row?.id);
       if (row?.truth_status === 'EXISTANT_ET_TESTE') {
         inspectedRuntimeCount += 1;
+        if (typeof row.id === 'string' && Object.hasOwn(ISOLATED_CONTRACT_SAMPLES, row.id)
+            && row.tested_now === true && row.execution?.ok === true) isolated.add(row.id);
         testedByDomain[domain] = (testedByDomain[domain] || 0) + 1;
         continue;
       }
@@ -124,6 +129,7 @@ export function summarizeStressCoverage(result) {
     inspected_contracts: contractInspected,
     valid_contracts: contractValid,
     runtime_tested: executed,
+    in_memory_contract_checks_passed: reasonCounts === null ? null : isolated.size,
     runtime_unverified: pending,
     reason_breakdown_available: reasonCounts !== null,
     runtime_unverified_reasons: reasonCounts,
