@@ -134,6 +134,9 @@ try{
     record(path,'navigation:'+view,'visible browser pointer click','Requested section visible',result.active,clicked&&result.active===view?'PASS':'FAIL','browser-results.json');
    }
    await pointerClick('#nav [data-view="chat"]');await pointerClick('#melRoleCode');await pause(100);
+   const codeAlone=await evaluate("document.querySelector('#melRoleCode').getAttribute('aria-pressed')==='true'&&document.querySelector('#melRoleStatus').getClientRects().length>0&&document.querySelector('#chatLoraMode').getClientRects().length===0&&document.querySelector('#melLocalChat').getClientRects().length===0");
+   record(path,'chat:code-only','select Code','Only the PC coder is offered',codeAlone,codeAlone?'PASS':'FAIL','browser-results.json');
+   await pointerClick('#melRoleAssistant');
    const loraClicked=await pointerClick('#chatLoraMode');
    const loraSelected=await evaluate("document.querySelector('#chatLoraMode').value==='uncensored'&&document.querySelector('#chatLoraMode').getAttribute('aria-pressed')==='true'");
    record(path,'chat:lora-mode-pointer','real pointer click on bottom chat button','Explicit required-LoRA mode selected',loraSelected,loraClicked&&loraSelected?'PASS':'FAIL','browser-results.json');
@@ -150,6 +153,7 @@ try{
    await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
    const loraDisabled=await evaluate("document.querySelector('#chatLoraMode').value==='automatic'&&document.querySelector('#chatLoraMode').getAttribute('aria-pressed')==='false'");
    record(path,'chat:lora-keyboard','Enter on focused mode button','Automatic mode restored without submitting another message',loraDisabled,loraDisabled?'PASS':'FAIL','browser-results.json');
+   await pointerClick('#melRoleCode');
    const compact=await evaluate("document.querySelector('#melCodeLivePanel').classList.contains('is-collapsed')&&document.querySelector('#melCodeLiveCollapse').getAttribute('aria-expanded')==='false'");
    record(path,'activity:compact-default','open approved Code surface','Starts compact until explicit expansion',compact,compact?'PASS':'FAIL','browser-results.json');
    await pointerClick('#melCodeLiveCollapse');
