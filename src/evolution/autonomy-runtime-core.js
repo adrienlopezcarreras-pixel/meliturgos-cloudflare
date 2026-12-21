@@ -565,6 +565,7 @@ function requestedInspectionQueries(job) {
 
 import {previousCoderFeedback} from '../learning/max2-coder-feedback.js';
 import {INCIDENT_FIELDS_FORMAT,isMax2ProofPlan} from './max2-local-plan-json.js';
+import {roadmapPlanFormat} from './max2-roadmap-plan.js';
 import {codeContractForRoadmapJob} from '../roadmap/roadmap-code-contracts.js';
 import {initialLocalContract,selectLocalCodeFocus} from './max2-roadmap-focus.js';
 
@@ -815,6 +816,7 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
   const proofQuestions=proofPlan?await collectProofLearningQuestions(env.DB,current):null;
   const learningQuestions=incidentPlan?await collectIncidentLearningQuestions(env.DB,current):null;
   const transport=incidentPlan||proofPlan?await (await import('./max2-local-plan-json.js')).localPlanTransport(env):null;
+  const roadmapFormat=productionLocalOnly&&localFocus&&!incidentPlan&&!proofPlan&&roadmapPlanFormat(current,localFocus);
   const request = createTeacherReviewRequest({
     goal: current.goal,
     council: preflight.council,
@@ -837,6 +839,7 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
        local_planning_prompt_version:proofPlan?7:
         localFocus&&!current.result_json?.verify_existing_rejection?.repair_required&&!current.result_json?.max2_repair_revision?6:5} : {}),
       ...(localFocus ? {local_focus:localFocus,local_coder_prompt_version:2} : {}),
+      ...(roadmapFormat?{local_roadmap_format:roadmapFormat}:{}),
       ...(incidentPlan?{local_incident_plan:transport}:{}),
       ...(learningQuestions?{local_incident_questions:learningQuestions}:{}),
       ...(proofQuestions?{local_proof_questions:proofQuestions}:{}),

@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-plan-local-paire-revue-20261221',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Distinguer un calcul réussi sur le PC de la qualité du plan remis au codeur.',
+    input: 'Les deux commandes ont réussi, mais le plan reste inexploitable.',
+    before: 'Redemander au modèle le chemin déjà examiné et des contrôles externes sans rapport avec une modification locale.',
+    after: 'Lier le format à une revue de la paire source et test. Si le contrat exige une modification sans vérification externe, demander une décision et six éléments à chaque modèle. Relire la réponse brute séparément à la préparation et à la vérification du paquet.',
+    rationale: 'Deux réponses incomplètes ne forment pas une preuve. Les reçus existants doivent rester vérifiables avec leur format initial.',
+    tests: ['tests/max2-roadmap-plan.test.mjs','tests/gen2/max2-focused-planning.test.mjs'],
+    tags: ['max2','local','planning','receipts'],
+    validated: true,
+    quality: 1,
+    created_at: 1797872700000
+  }),
+  Object.freeze({
     id: 'codex-max2-continuite-decision-et-recus-20261221',
     source: 'codex',
     domain: 'autonomy',
