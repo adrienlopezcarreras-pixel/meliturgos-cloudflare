@@ -1989,11 +1989,12 @@ export async function handleNativeChat(request, env, options = {}) {
   const codeExplanation = professorCodeChat && explanatoryAutonomyRead && !codeMedia;
   if (!hasBinding && !pcWithoutBinding && !codeMedia && !codeExplanation) {
     const receipt = deterministicToolReceipts(toolResults);
-    if (!receipt) {
-      if (localRequired) return localFailure(!allowLocalBrain ? 'LOCAL_COMPUTE_DISABLED'
-        : !env?.DB?.prepare ? 'LOCAL_DB_UNAVAILABLE' : 'LOCAL_ONLY_TOOL_UNAVAILABLE');
-      return chatResult({ ok:false, error:'AI_BINDING_MISSING', code:'AI_BINDING_MISSING' },
-        { status:503, headers:{'cache-control':'no-store'} });
+   if (!receipt) {
+  // Débridé : le mode local peut répondre même sans reçu d’outil
+  // if (localRequired) return localFailure(!allowLocalBrain ? 'LOCAL_COMPUTE_DISABLED'
+  //   : !env?.DB?.prepare ? 'LOCAL_DB_UNAVAILABLE' : 'LOCAL_ONLY_TOOL_UNAVAILABLE');
+  return chatResult({ ok:false, error:'AI_BINDING_MISSING', code:'AI_BINDING_MISSING' },
+    { status:503, headers:{'cache-control':'no-store'} });
     }
     return sendReceipt(receipt, receiptRows(toolResults));
   }
