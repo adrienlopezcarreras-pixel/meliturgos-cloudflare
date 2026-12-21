@@ -466,8 +466,22 @@ ambiguë et bloquent la transition. L’écriture compare ensuite le texte exact
 relu, y compris les listes de fichiers et de tests et le correctif. Toute
 modification concurrente impose une nouvelle lecture.
 
-Si une commande est en attente, prise en charge ou en cours d’exécution,
-`MAX2_TEACHER_PROOF_TURN_DEVICE_BUSY` conserve le créneau de Teacher.
+Seul le mandat vérifié désigne le PC de cette mission. Une commande d’un
+autre poste enregistré ne bloque pas ce test en mémoire. Les reçus partagés
+restent contrôlés sur tous les postes. Une inscription inconnue, une commande
+en attente, prise en charge ou en cours sur le PC désigné conserve le créneau
+de Teacher avec `MAX2_TEACHER_PROOF_TURN_DEVICE_BUSY`.
+
+Pour ce test uniquement, une ancienne ligne `RUNNING` peut être distinguée
+d’une exécution en cours. La création et toute prise en charge doivent précéder
+la mission et dater d’au moins dix minutes. Le plan doit satisfaire le contrôle
+des commandes indépendantes, sans étape de modèle ni clé en double. Le PC
+doit toujours être autorisé et avoir signalé une file libre dans les vingt
+dernières secondes. La transition revérifie ces conditions dans son écriture.
+Elle ne modifie aucune commande et ne rend aucun poste disponible pour un envoi.
+
+Le voyant indique la version nécessaire quand le PC est connecté mais que
+son moteur ne prend pas en charge le profil choisi. Il reste inactif.
 Un reçu distant incertain impose un rapprochement. L’absence de confirmation
 de l’écriture reste signalée par `MAX2_LOCAL_TEACHER_PARK_UNVERIFIED`.
 Le contrôle suivant relit la file. Il ne relance aucune commande incertaine.

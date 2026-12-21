@@ -229,4 +229,81 @@ export function registerTeacherProofTurnTests({fixture,sha,candidate}){
    },{manualClaims:true});
   }
  });
+ const addCommand=async(f,{device='pc-1',status='RUNNING',action='ui.snapshot',ago=3600000,raw,claimed=null}={})=>{
+  const plan=raw??JSON.stringify({steps:[{action}]});
+  await f.db.prepare("INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at,claimed_at) VALUES('outside',?,'other',?,?,?,?)")
+    .bind(device,plan,status,Date.now()-ago,claimed).run();
+ };
+ const idleQueue=(f,state='idle',at=Date.now())=>f.db.prepare("UPDATE computer_devices SET metadata=json_set(metadata,'$.command_queue_diag',json(?)) WHERE id='pc-1'")
+   .bind(JSON.stringify({state,received_at:at})).run();
+ const otherDevice=f=>f.db.prepare("INSERT INTO computer_devices(id,token_hash,name,platform,capabilities,allowed_apps,halted,created_at,last_seen_at,metadata) VALUES('pc-2','test2','two','windows','[]','[]',0,1,1,'{}')").run();
+ for(const kind of ['different registered PC','independent history on an idle PC']){
+  test('proof turn verifies only the in-memory recipe with '+kind,()=>fixture(async f=>{
+   const {tick,read,truth}=await setup(f);
+   const before=await read();
+   if(kind==='different registered PC'){
+    await otherDevice(f);
+    await addCommand(f,{device:'pc-2',status:'CLAIMED',ago:1});
+   }else{
+    await idleQueue(f);
+    await addCommand(f,{claimed:Date.now()-3500000});
+   }
+   const command=()=>f.db.prepare("SELECT * FROM computer_commands WHERE id='outside'").first();
+   const prior=await command();
+   assert.equal((await tick()).max2?.code,'MAX2_TEACHER_PROOF_TURN_RESERVED');
+   assert.equal((await tick()).runtime_recertification?.status,'VERIFIED');
+   assert.equal((await truth()).items[id].truth,'VERIFIED_LIVE');
+   assert.equal((await tick()).max2?.code,'MAX2_TEACHER_PROOF_TURN_RETURNED');
+   assert.deepEqual((await read()).result_json.teacher_bridge,before.result_json.teacher_bridge);
+   assert.deepEqual(await command(),prior);
+   assert.equal(f.dispatches(),0);
+  },{manualClaims:true}));
+ }
+ test('proof turn keeps ambiguous histories, missing registrations and active work fenced',async()=>{
+  for(const [name,opts] of Object.entries({
+   missing:{device:'unknown'},empty:{device:' '},recent:{ago:0},future:{ago:-60000},claimedNow:{claimed:Date.now()},
+   claimed:{status:'CLAIMED'},pending:{status:'PENDING'},model:{action:'sovereignty.ai.generate'},
+   mixed:{raw:'{"steps":[{"action":"ui.snapshot"},{"action":"sovereignty.ai.plan"}]}'},
+   digest:{raw:'{"steps":[{"action":"custom","payload":{"model_digest":"x"}}]}'},
+   duplicate:{raw:'{"steps":[{"action":"ui.snapshot","action":"sovereignty.ai.generate"}]}'},
+   invalid:{raw:'not-json'},noSteps:{raw:'{}'},stale:{},later:{},busy:{},missingDiag:{},slot:{device:'pc-2'}
+  }))await fixture(async f=>{
+   const {tick,read}=await setup(f);
+   const before=await read();
+   if(name!=='missingDiag')await idleQueue(f,name==='busy'?'receipt_pending':'idle',Date.now()+(name==='stale'?-30000:name==='later'?50000:0));
+   if(name==='slot'){
+    await otherDevice(f);
+    await f.db.prepare("INSERT INTO mel_sovereignty_runtime_state VALUES('companion-ai-prevalidation:remote-receipt','{}',1)").run();
+   }
+   await addCommand(f,opts);
+   const out=await tick();
+   assert.notEqual(out.max2?.code,'MAX2_TEACHER_PROOF_TURN_RESERVED',name);
+   assert.deepEqual(await read(),before,name);
+   assert.equal(f.dispatches(),0,name);
+  },{manualClaims:true});
+ });
+ test('proof turn checks the idle queue and the registration again in the write',async()=>{
+  for(const mode of ['registration','idle','created','taken'])await fixture(async f=>{
+   const {tick,read}=await setup(f);
+   const before=await read();
+   await idleQueue(f);
+   await otherDevice(f);
+   await addCommand(f,{device:mode==='registration'?'pc-2':'pc-1'});
+   const original=f.db.prepare.bind(f.db);
+   let hit=false;
+   f.db.prepare=sql=>{
+    if(!hit&&sql.startsWith('UPDATE dev_jobs SET status=?,result_json=?,updated_at=?')&&sql.includes('computer_commands')){
+     const change={registration:"UPDATE computer_commands SET device_id='unknown'",idle:"UPDATE computer_devices SET metadata=json_set(metadata,'$.command_queue_diag.state','receipt_pending') WHERE id='pc-1'",
+      created:"UPDATE dev_jobs SET created_at=created_at-1",taken:"UPDATE computer_commands SET status='CLAIMED'"};
+     hit=original(change[mode]).runSync().meta.changes===1;
+    }
+    return original(sql);
+   };
+   const out=await tick();
+   assert.ok(hit,mode);
+   assert.equal(out.max2?.code,'MAX2_LOCAL_TEACHER_PARK_UNVERIFIED',mode);
+   assert.deepEqual((await read()).result_json,before.result_json);
+   assert.equal(f.dispatches(),0);
+  },{manualClaims:true});
+ });
 }

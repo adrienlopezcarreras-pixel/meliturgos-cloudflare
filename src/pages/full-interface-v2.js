@@ -1973,10 +1973,11 @@ function renderPcMode(pc){
   button.classList.toggle('pc-on',on);
   button.setAttribute('aria-pressed',on?'true':'false');
   const dot=qs('#pcModeDot');if(dot)dot.className='dot '+(on?'good':waiting?'warn':'bad');
-  const label=qs('#pcModeLabel');if(label)label.textContent=on?'Mode PC : vert':waiting?'Mode PC en attente':'Mode PC : rouge';
+  const needsUpdate=pc?.online===true&&pc.max2_profile_update===true;
+  const label=qs('#pcModeLabel');if(label)label.textContent=on?'Mode PC : vert':waiting?'Mode PC en attente':needsUpdate?'PC · 1.5.50 requise':'Mode PC : rouge';
   button.title=on?(profile?profile+' · ':'')+'PC disponible, exécution IPC et Ollama à confirmer par une preuve de travail.':
     waiting?(pc?.max2_resource_notice||(pc?.local_coder_reason==='COMPUTE_BUSY'?'Calcul en cours.':'Nouvelle mesure du PC attendue.')) :
-    pc?.max2_profile_update?'Moteur Windows 1.5.50 avec contrat MAX2 v3 requis pour ce profil.':
+    needsUpdate?'PC connecté. Pour 35 % et 60 %, MAX2 exige le moteur Windows signé 1.5.50 ou ultérieur avec le contrat v3. Profil conservé.':
     pc?.role==='local_inference'&&pc.local_coder===true?'Modèle local disponible. Connexion du pont d’exécution à confirmer.':('Mode PC arrêté'+(pc?.local_coder_reason?' : '+pc.local_coder_reason:pc?.online===false?' : Companion hors ligne':''));
 }
 async function refreshPcMode(){

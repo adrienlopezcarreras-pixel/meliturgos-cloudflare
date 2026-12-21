@@ -1,12 +1,34 @@
 // A resource wait can yield the single slot to the scheduled, in-memory
 // correction benchmark. Neither transition executes a command or a review.
 import {D1DevJobRepository} from '../dev/d1-dev-job-repository.js';
+import {MAX2_DEVICE_NOW_SQL} from './max2-running-heartbeat.js';
+import {historicalProofCommandSql} from './max2-plan-command-history.js';
 import {deployedSha,inspectMax2PreTeacherAdmission} from './max2-preteacher-admission.js';
 import {max2OneClickIntentMatches,readMax2OneClickPolicy} from './max2-one-click-policy.js';
 import {readAutonomyControl} from './autonomy-control.js';
 import {singleFlightAutonomyMission,SINGLE_FLIGHT_AUTONOMY_JOB_SQL,isSecondPassQueued} from './provider-exhaustion-rotation.js';
 
-const activeCommand=`EXISTS (SELECT 1 FROM computer_commands WHERE status IN ('PENDING','CLAIMED','RUNNING'))`;
+// Scope only the isolated software check. Keep receipts global. Unknown
+// registrations and any uncertainty on the pinned device retain Teacher.
+const activeCommand=`EXISTS (
+ SELECT 1 FROM computer_commands c LEFT JOIN computer_devices p ON p.id=c.device_id
+ WHERE c.status IN ('PENDING','CLAIMED','RUNNING') AND CASE
+  WHEN p.id IS NULL OR typeof(c.device_id)<>'text' OR length(c.device_id) NOT BETWEEN 1 AND 180
+    OR c.device_id GLOB '*[^A-Za-z0-9_.:-]*' OR instr(c.device_id,char(0))<>0 THEN 1
+  WHEN c.device_id<>? THEN 0
+  WHEN (${historicalProofCommandSql})<>1 OR NOT json_valid(p.metadata) THEN 1
+  WHEN EXISTS (SELECT 1 FROM json_tree(c.plan_json) part
+    GROUP BY part.parent,part.key HAVING count(*)>1) THEN 1
+  WHEN p.halted=0 AND lower(p.platform)='windows'
+    AND json_type(p.metadata,'$.remote_access_enabled')='true'
+    AND json_extract(p.metadata,'$.association_archived_at') IS NULL
+    AND json_extract(p.metadata,'$.command_queue_diag.state')='idle'
+    AND json_type(p.metadata,'$.command_queue_diag.received_at')='integer'
+    AND ${MAX2_DEVICE_NOW_SQL}-json_extract(p.metadata,'$.command_queue_diag.received_at') BETWEEN 0 AND 20000
+    AND (c.claimed_at IS NULL OR (typeof(c.claimed_at)='integer'
+      AND c.claimed_at>=c.created_at AND c.claimed_at<dev_jobs.created_at
+      AND c.claimed_at<=${MAX2_DEVICE_NOW_SQL}-600000)) THEN 0
+  ELSE 1 END)`;
 const unsettledReceipt=`EXISTS (SELECT 1 FROM mel_sovereignty_runtime_state WHERE id GLOB 'companion-*-prevalidation:remote-receipt'
     AND CASE WHEN json_valid(state_json) THEN
       json_extract(state_json,'$.status') IS NOT 'SETTLED' OR
@@ -86,7 +108,8 @@ export async function teacherProofTurn({env,state,truth,supervisor,job,waitCode,
  if(!untouched(job)||signal?.aborted)return denied('MAX2_LOCAL_TEACHER_PARK_UNVERIFIED');
  const db=env.DB,repository=new D1DevJobRepository(db);
  const control=await readAutonomyControl(db),intent=control.max2_one_click_intent;
- if(!max2OneClickIntentMatches(intent,control,readMax2OneClickPolicy(env)))return denied('MAX2_LOCAL_TEACHER_OWNER_INTENT_REQUIRED');
+ const policy=readMax2OneClickPolicy(env);
+ if(!max2OneClickIntentMatches(intent,control,policy))return denied('MAX2_LOCAL_TEACHER_OWNER_INTENT_REQUIRED');
  const raw=await db.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first();
  if(!same(JSON.parse(raw?.metadata_json||'{}').max2_one_click_intent,intent))return denied('MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED');
  const admission=await inspectMax2PreTeacherAdmission({env,job,repository,signal,runtimeLeaseOwner,
@@ -106,11 +129,12 @@ export async function teacherProofTurn({env,state,truth,supervisor,job,waitCode,
  const status=returning?'WAITING_TEACHER':'WAITING_DEPENDENCY';
  // Read the same text that D1 will compare. A parsed copy alone cannot
  // reproduce escapes or whitespace written by an earlier release.
+ const device=returning?[]:[policy.implementationSpec.deviceId];
  const checks=returning?'0 AS unsettled,0 AS busy':
   `${unsettledReceipt} AS unsettled,${activeCommand} AS busy`;
  const row=await db.prepare(`SELECT result_json,plan_json,optional_context,files_json,tests_json,patch_json,${checks}
-  FROM dev_jobs WHERE id=? AND requested_by='mel-autonomy' AND status=? AND updated_at=? AND goal IS ?`)
-  .bind(job.id,job.status,job.updated_at,job.goal).first();
+  FROM dev_jobs WHERE id=? AND requested_by='mel-autonomy' AND status=? AND updated_at=? AND created_at=? AND goal IS ?`)
+  .bind(...device,job.id,job.status,job.updated_at,job.created_at,job.goal).first();
  if(!snapshotMatches(row,job))return report(job,'MAX2_PRETEACHER_JOB_CHANGED');
  if(row.unsettled===1)return report(job,'MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED');
  if(row.busy===1)return report(job,'MAX2_TEACHER_PROOF_TURN_DEVICE_BUSY');
@@ -119,14 +143,14 @@ export async function teacherProofTurn({env,state,truth,supervisor,job,waitCode,
  const slot=returning?`NOT EXISTS (${SINGLE_FLIGHT_AUTONOMY_JOB_SQL})`:`id=(${SINGLE_FLIGHT_AUTONOMY_JOB_SQL})
   AND NOT ${unsettledReceipt} AND NOT ${activeCommand}`;
  const saved=await scoped.prepareRuntimeMutation(`UPDATE dev_jobs SET status=?,result_json=?,updated_at=?
-  WHERE id=? AND requested_by='mel-autonomy' AND status=? AND updated_at=?
+  WHERE id=? AND requested_by='mel-autonomy' AND status=? AND updated_at=? AND created_at=?
    AND result_json=? AND plan_json=? AND optional_context=? AND goal IS ?
    AND files_json IS ? AND tests_json IS ? AND patch_json IS ?
    AND EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control' AND metadata_json=?)
-   AND (CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))<?
-   AND ${slot}`).bind(status,JSON.stringify(result),at,job.id,job.status,job.updated_at,
+   AND ${MAX2_DEVICE_NOW_SQL}<?
+   AND ${slot}`).bind(status,JSON.stringify(result),at,job.id,job.status,job.updated_at,job.created_at,
     row.result_json,row.plan_json,row.optional_context,job.goal,
-    row.files_json,row.tests_json,row.patch_json,raw.metadata_json,intent.expiresAt).run();
+    row.files_json,row.tests_json,row.patch_json,raw.metadata_json,intent.expiresAt,...device).run();
  const after=await repository.get(job.id);
  const confirmed=saved?.meta?.changes===1&&after?.status===status&&after.updated_at===at&&same(after.result_json,result);
  const code=!confirmed?'MAX2_LOCAL_TEACHER_PARK_UNVERIFIED':returning?'MAX2_TEACHER_PROOF_TURN_RETURNED':'MAX2_TEACHER_PROOF_TURN_RESERVED';
