@@ -193,8 +193,9 @@ const planShapeColumns = [0,1].map(i=>{
         '无','無','暂无','暫無','没有','沒有','不适用','不適用','无风险','無風險')) THEN 'PLACEHOLDER'
       WHEN EXISTS(SELECT 1 FROM json_each(body) WHERE instr(value,char(10)) OR instr(value,char(13))) THEN 'MULTILINE'
       WHEN json_extract(dev_jobs.result_json,'$.teacher_bridge.request.spec.local_incident_format')='fields-v3'
-        AND EXISTS(SELECT 1 FROM json_each(body) WHERE key IN ('CHANGEMENTS','REUTILISATION','TESTS','RISQUES','ROLLBACK','CRITERES_DE_FIN')
-          AND upper(trim(value)) IN ('DECISION','FICHIERS','CHANGEMENTS','REUTILISATION','TESTS','RISQUES','ROLLBACK','CRITERES_DE_FIN','LIVE_CHECKS')) THEN 'TEMPLATE'
+        AND (SELECT count(DISTINCT upper(trim(value)))=1 OR max(upper(trim(value)) IN
+          ('DECISION','FICHIERS','CHANGEMENTS','REUTILISATION','TESTS','RISQUES','ROLLBACK','CRITERES_DE_FIN','LIVE_CHECKS','STRING','PLACEHOLDER','?'))
+          FROM json_each(body) WHERE key IN ('CHANGEMENTS','REUTILISATION','TESTS','RISQUES','ROLLBACK','CRITERES_DE_FIN')) THEN 'TEMPLATE'
       WHEN json_extract(dev_jobs.result_json,'$.teacher_bridge.request.spec.local_incident_format') IN ('compact-v2','fields-v3')
         AND EXISTS(SELECT 1 FROM json_each(body) WHERE instr(lower(value),'<fix cause>') OR
         instr(lower(value),'<input expected>') OR instr(lower(value),'<acceptance check>') OR

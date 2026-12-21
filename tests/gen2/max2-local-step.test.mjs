@@ -499,3 +499,22 @@ for(const profile of ['light','balanced','performance'])test('v3 '+profile+' per
  assert.equal((await run({operation})).code,'MAX2_LOCAL_OUTCOME_UNKNOWN');
  assert.equal(dispatches(),1);
 }));
+
+test('pinned plan failure distinguishes an incomplete output, another failure and an uncertain result',()=>fixture(async({run,db,metadata,args,dispatches})=>{
+ const operation=await createMax2LocalOperation({...args,modelDigest:'d'.repeat(64)});
+ metadata.local_only_model_digest_contract='v1';
+ metadata.engine_version='1.5.45';
+ await db.prepare('UPDATE computer_devices SET metadata=? WHERE id=?').bind(JSON.stringify(metadata),'pc-1').run();
+ const first=await run({operation});
+ assert.equal(first.kind,'MAX2_LOCAL_RESULT_OBSERVED');
+ await db.prepare("UPDATE computer_commands SET status='FAILED',error_code='SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE',result_json=NULL WHERE id=?").bind(first.commandId).run();
+ const incomplete=await run({operation});
+ assert.equal(incomplete.code,'MAX2_LOCAL_PLAN_RESULT_INCOMPLETE');
+ assert.equal(incomplete.replayAllowed,false);
+ await db.prepare("UPDATE computer_commands SET error_code='OTHER' WHERE id=?").bind(first.commandId).run();
+ const failed=await run({operation});
+ assert.equal(failed.code,'MAX2_LOCAL_TERMINAL_FAILURE');
+ await db.prepare("UPDATE computer_commands SET error_code='SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE',finished_at=NULL WHERE id=?").bind(first.commandId).run();
+ assert.equal((await run({operation})).code,'MAX2_LOCAL_OUTCOME_UNKNOWN');
+ assert.equal(dispatches(),1);
+}));

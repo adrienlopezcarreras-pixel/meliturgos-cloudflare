@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-cible-code-et-test-incident-20261221',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Trouver le contrôle responsable et un test relatif au même incident dans une fenêtre de contexte réduite.',
+    input: 'La lecture du journal et le comptage des reçus dominaient la condition qui produit le code exact de l’échec.',
+    before: 'Sélectionner principalement par mots communs entre le rapport, le code et les assertions.',
+    after: 'Chercher la chaîne exacte dans les instructions et les assertions des fichiers autorisés. Privilégier la paire correspondante qui respecte le budget. Tester aussi les commentaires et les noms voisins.',
+    rationale: 'Deux extraits bien délimités et vérifiés peuvent encore concerner une autre cause. Le signal précis du registre sert au classement sans ouvrir de chemin supplémentaire.',
+    tests: ['tests/gen2/max2-structural-focus.test.mjs','tests/gen2/max2-local-step.test.mjs'],
+    tags: ['max2','incident','focus','regression'],
+    validated: false,
+    quality: 1,
+    created_at: 1797855287607
+  }),
+  Object.freeze({
     id: 'codex-max2-paire-refusee-plan-interrompu-20261221',
     source: 'codex',
     domain: 'autonomy',

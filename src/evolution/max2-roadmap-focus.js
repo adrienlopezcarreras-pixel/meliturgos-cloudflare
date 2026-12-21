@@ -142,14 +142,20 @@ function localImportAliases(path,block){
 // Only expand into complete siblings of the selected statement. Crossing
 // into the next block can give the model a header without an implementation,
 // or move an assertion into a different test. All locations remain original.
-function statementAnchors(paths,files,terms,maxBytes,test,focusSymbols,missionId,imports=[]){
+function statementAnchors(paths,files,terms,maxBytes,test,focusSymbols,missionId,imports=[],incidentCode){
  const candidates=[];
  for(const path of paths){
   const matches=files.filter(f=>f.path===path);
   if(matches.length!==1||typeof matches[0].content!=='string'||matches[0].content.length>200_000)continue;
   const {content}=matches[0],lines=content.split('\n');
   let root;
-  try{root=parse(content,{ecmaVersion:'latest',sourceType:'module',locations:true});}catch{continue;}
+  // Only rank exact string tokens in the inspected statement. Comments,
+  // similar names and error codes in the incident detail are not evidence.
+  const markers=[];
+  const onToken=incidentCode?token=>{
+   if(token.type.label==='string'&&token.value===incidentCode)markers.push(token.start);
+  }:undefined;
+  try{root=parse(content,{ecmaVersion:'latest',sourceType:'module',locations:true,onToken});}catch{continue;}
   const checks=test?new Set(regressionAnchors(content).map(r=>r.text)):null;
   const labeled=new WeakSet(),enclosing=new WeakMap();
   const exports=new Map();
@@ -195,6 +201,7 @@ function statementAnchors(paths,files,terms,maxBytes,test,focusSymbols,missionId
      const guard=part.type==='IfStatement'&&!part.alternate&&part.consequent.type==='ReturnStatement';
      return {startLine:start.line,endLine:end.line,text,called,target,exported,guard,declared:declaration.id?.name,
       ownScope:declaration.type==='FunctionDeclaration'||declaration.type==='ClassDeclaration',
+      incident:markers.some(pos=>pos>=part.start&&pos<part.end),
       check:checks?.has(content.slice(part.start,part.end))};
     });
     for(const [index,unit] of siblings.entries()){
@@ -208,7 +215,7 @@ function statementAnchors(paths,files,terms,maxBytes,test,focusSymbols,missionId
      // Preserve matching exports through the bounded shortlist. Attribute
      // the actual score only to the test that imported this implementation.
      const linked=unit.exported&&imports.some(t=>t.path===path&&t.name===unit.exported);
-     candidates.push({path,lines,index,siblings,score,symbols,names,linked,
+     candidates.push({path,lines,index,siblings,score,symbols,names,linked,incident:unit.incident,
       exported:unit.exported,target:unit.target,
       called:unit.called,declared:unit.declared,enclosing:enclosing.get(node)});
     }
@@ -219,7 +226,7 @@ function statementAnchors(paths,files,terms,maxBytes,test,focusSymbols,missionId
    }
   }
  }
- candidates.sort((a,b)=>b.score-a.score||paths.indexOf(a.path)-paths.indexOf(b.path)||
+ candidates.sort((a,b)=>Number(b.incident)-Number(a.incident)||b.score-a.score||paths.indexOf(a.path)-paths.indexOf(b.path)||
   a.siblings[a.index].startLine-b.siblings[b.index].startLine);
  const ranked=candidates.slice(0,24);
  // Keep the original choices if the imported pair cannot fit together.
@@ -259,6 +266,10 @@ export async function selectLocalCodeFocus({job,candidateSha,files,feedback}){
  if(!c||!Array.isArray(files)||!job.goal)return null;
  const id=job.optional_context.roadmap_id;
  const missionId=job.goal.startsWith('['+id+'] ')?id:null;
+ // The ledger freezes this header before admission. This hint can rank
+ // existing candidates only. It never supplies a path or expands the budget.
+ const incidentCode=job.optional_context.source==='error-ledger'
+  ?/^Corriger l’erreur (MAX2_[A-Z0-9_]{1,90}) sur max2\/local \(/.exec(job.goal)?.[1]:undefined;
  const terms=words([c.title,...c.acceptance,...(c.focus_symbols||[]),job.goal].join(' '));
  // Reserve space for a concrete model plan. Actual messages are checked again
  // after Teacher feedback and after planning. No signed input is shortened.
@@ -270,9 +281,9 @@ export async function selectLocalCodeFocus({job,candidateSha,files,feedback}){
  // Retain the line-based fallback for an incomplete module or a contract
  // whose smallest complete statement exceeds the transport budget.
  for(const select of [statementAnchors,anchors]){
-  const tests=select(c.test_paths.filter(p=>/^tests\/.+\.test\.mjs$/.test(p)),files,terms,room,true,c.focus_symbols||[],missionId);
+  const tests=select(c.test_paths.filter(p=>/^tests\/.+\.test\.mjs$/.test(p)),files,terms,room,true,c.focus_symbols||[],missionId,[],incidentCode);
   const imports=tests.map(b=>b.target).filter(Boolean);
-  const code=select(c.code_paths.filter(isLocalFocusCodePath),files,terms,room,false,c.focus_symbols||[],null,imports);
+  const code=select(c.code_paths.filter(isLocalFocusCodePath),files,terms,room,false,c.focus_symbols||[],null,imports,incidentCode);
   for(const a of code)for(const b of tests){
    let score=a.score+b.score;
    if(a.declared&&named.has(a.declared))score+=32;
@@ -282,10 +293,11 @@ export async function selectLocalCodeFocus({job,candidateSha,files,feedback}){
    else if(b.called&&a.enclosing===b.called)score+=16;
    if(a.names)for(const name of b.names)if(a.names.has(name))score+=8;
    for(const word of b.symbols)if(a.symbols.has(word))score+=2;
-   if(best&&score<=best.score)continue;
+   const matches=Number(!!a.incident)+Number(!!b.incident);
+   if(best&&(matches<best.matches||matches===best.matches&&score<=best.score))continue;
    const pair=[view(a),view(b)];
    if(!fits(pair)||!pair.every(v=>unique(files.find(f=>f.path===v.path).content,v.content)))continue;
-   best={score,pair,anchors:[a,b],leadGuard:imported&&a.siblings[a.index].guard};
+   best={score,matches,pair,anchors:[a,b],leadGuard:imported&&a.siblings[a.index].guard};
   }
   if(best)break;
  }

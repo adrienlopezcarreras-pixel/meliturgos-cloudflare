@@ -170,6 +170,16 @@ test('first CORE plan exposes keys without fill-in values and leaves every prior
   assert.equal(compactIncidentIssue(raw,'fields-v3'),'TEMPLATE');
   assert.deepEqual(incidentLearningQuestionIds(raw,path,'fields-v3'),['TEMPLATE']);
  }
+ for(const token of ['string',' Placeholder ','?', '  StRiNg  ']){
+  const raw=JSON.stringify({...plan,REUTILISATION:token});
+  assert.equal(compactIncidentIssue(raw,'fields-v3'),'TEMPLATE');
+  assert.equal(compactIncidentIssue(raw,'compact-v2'),null);
+ }
+ const echo={...plan};
+ for(const k of ['CHANGEMENTS','REUTILISATION','TESTS','RISQUES','ROLLBACK','CRITERES_DE_FIN'])echo[k]='generic answer';
+ echo.TESTS=' Generic Answer ';
+ assert.deepEqual(incidentLearningQuestionIds(JSON.stringify(echo),path,'fields-v3'),['TEMPLATE']);
+ assert.equal(compactIncidentIssue(JSON.stringify({...plan,TESTS:'Invalid string rejected'}),'fields-v3'),null);
  assert.equal(compactIncidentIssue(JSON.stringify(plan),'fields-v3'),null);
  assert.equal(compactIncidentIssue(JSON.stringify({...plan,TESTS:'Expired tests rejected'}),'fields-v3'),null);
  spec.local_incident_plan='implement-v1';

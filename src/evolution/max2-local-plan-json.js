@@ -206,9 +206,13 @@ export function compactIncidentIssue(raw,format){
   // Models also strip the brackets and echo the label as their entire answer.
   const bare=/^(?:fix cause|existing function|input expected|specific risk|undo step|acceptance check)$/i;
   if(values.some(v=>hints.test(v)||bare.test(v.trim())))return 'TEMPLATE';
-  // A field name echoed verbatim is not a proposed change or a test.
-  if(format===INCIDENT_FIELDS_FORMAT&&fields.slice(2,-1).some(k=>
-     typeof value?.[k]==='string'&&fields.includes(value[k].trim().toUpperCase())))return 'TEMPLATE';
+  // A syntactically valid answer can repeat a type name, or the same
+  // value for the change, regression, risk and all other details.
+  if(format===INCIDENT_FIELDS_FORMAT){
+   const details=fields.slice(2,-1).map(k=>typeof value?.[k]==='string'?value[k].trim().toUpperCase():null);
+   if(details.some(v=>fields.includes(v)||['STRING','PLACEHOLDER','?'].includes(v))||
+      (details[0]&&new Set(details).size===1))return 'TEMPLATE';
+  }
   const markup=/<[^<>\r\n]{1,48}>/;
   if(markup.test(raw)||values.some(v=>markup.test(v)))return 'CONTENT';
  }catch{ /* The structured decoder rejects malformed JSON. */ }
