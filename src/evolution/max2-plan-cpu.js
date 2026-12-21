@@ -1,0 +1,52 @@
+// An empty native CPU abort proves that this idempotent PLAN produced no
+// answer. Never replace a code command, an unclaimed or a partial response.
+import {isEmptyTeacherCpuAbort} from './max2-teacher-cpu-receipt.js';
+import {readMax2OwnerCutover} from './max2-owner-cutover.js';
+import {readMax2LocalReadiness} from './max2-local-only-policy.js';
+import {verifyWorkDag} from '../work/work-dag.js';
+import {planSha256} from '../portability/atomic-dispatch.mjs';
+import {isMax2Profile} from '../devices/companion-compute-admission.js';
+
+export const PLAN_CPU_WAIT='MAX2_LOCAL_PLAN_CPU_COOLDOWN';
+const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+
+export async function inspectCpuPlanAbort({env,job,record,op,payload,row,now}){
+ if(op.phase!=='PLAN'||op.policy!=='LOCAL_ONLY'||!op.modelDigest||!isEmptyTeacherCpuAbort(row)||
+    row.finished_at>now||row.finished_at>=record.deadlineAt||record.deadlineAt>row.created_at+120000||
+    record.sessionId!==row.session_id||record.operationId!==op.operationId||record.nodeId!==op.nodeId||
+    record.deviceId!==op.deviceId||await planSha256(row.plan_json)!==record.planDigest)return null;
+ const j=job.result_json, dag=j.work_dag, a=dag?.max2_authority, node=dag?.nodes?.find(n=>n.id===op.nodeId);
+ if(job.id!==op.jobId||job.status!=='TEACHER_APPROVED'||
+    job.requested_by!=='mel-autonomy'||j.implementation_proposal||j.max2_implementation_intent||
+    j.bridge_preparation||j.dev_bridge||j.repair_cycle||j.max2_repair_revision||
+    dag?.status!=='RUNNING'||dag.job_id!==op.jobId||dag.candidate_sha!==op.candidateSha||
+    !/^max2-plan-[12]$/.test(op.nodeId)||dag.nodes.length!==2||node?.idempotent!==true||
+    node.status!=='RUNNING'||node.payload?.requestDigest!==op.requestDigest||node.payload.phase!=='PLAN'||
+    a?.executionPolicy!=='LOCAL_ONLY'||['workerSha','candidateSha','jobId','ownerControlVersion','teacherRequestId']
+     .some(k=>a[k]!==op[k])||!same(j.max2_local_journal?.at(-1),record)||!await verifyWorkDag(dag))return null;
+ const plan=JSON.parse(row.plan_json),s=plan.steps?.[0],p=s?.payload;
+ if(plan.schema!=='mel.sovereignty.local-command/v1'||plan.owner_authorized!==true||plan.internal_executor!==true||
+    plan.steps?.length!==1||s.action!=='sovereignty.ai.invoke'||p?.local_only!==true||
+    p.temperature!==0||p.model!==op.model||p.model_digest!==op.modelDigest||
+    !isMax2Profile(p.required_compute_profile)||p.owner_inference_deadline_ms!==record.deadlineAt||
+    p.max_tokens!==payload.max_tokens||p.schema_mode!==payload.schema_mode||!same(p.messages,payload.messages))return null;
+ const auth=await readMax2OwnerCutover(env.DB,job,{required:true,now}),g=auth.grant;
+ const spec=g?.modelSpecs?.[op.nodeId==='max2-plan-1'?0:1];
+ if(!auth.allowed||g.executionPolicy!=='LOCAL_ONLY'||g.repairRevisionDigest!==undefined||
+    ['workerSha','candidateSha','jobId','ownerControlVersion','teacherRequestId'].some(k=>g[k]!==op[k])||
+    spec?.model!==op.model||spec.modelDigest!==op.modelDigest||spec.deviceId!==op.deviceId)return null;
+ const history=j.max2_plan_cpu_archive??[];
+ if(!Array.isArray(history)||history.some(h=>!h?.receipt?.commandId||h.receipt.commandId===record.commandId))return null;
+ const count=history.filter(h=>h.receipt.operationId===record.operationId).length;
+ const after=row.finished_at+Math.min(15,2**Math.min(count,4))*60000;
+ const command={...row,commandId:record.commandId,deviceId:record.deviceId};
+ return {after,command,control:auth.controlRow.metadata_json,expiresAt:g.expiresAt,
+  entry:{receipt:record,errorCode:row.error_code,createdAt:row.created_at,claimedAt:row.claimed_at,
+   finishedAt:row.finished_at,replaySafe:false,teacherRequestId:op.teacherRequestId}};
+}
+
+export async function cpuPlanReady(env,op,after,now){
+ if(now<after)return false;
+ const ready=await readMax2LocalReadiness(env,{requirePinnedModel:true,cpuRecoveryAfter:after});
+ return ready.ok&&ready.device_id===op.deviceId;
+}

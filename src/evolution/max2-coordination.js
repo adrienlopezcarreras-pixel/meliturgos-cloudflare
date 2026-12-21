@@ -125,6 +125,8 @@ rule('FOLLOW_COMMAND', false, 'J’ai remis la même demande en attente de Teach
   'MAX2_TEACHER_PROOF_TURN_RETURNED');
 rule('FOLLOW_COMMAND', false, 'Le PC a interrompu Teacher pour protéger le processeur. J’attends une nouvelle mesure après une à deux minutes de repos avant de vérifier le mandat et les tentatives restantes.',
   'MAX2_LOCAL_TEACHER_CPU_COOLDOWN');
+rule('FOLLOW_COMMAND', false, 'Le PC a interrompu le calcul du plan pour protéger le processeur. Je conserve le reçu. Après une à quinze minutes de repos, je vérifierai la charge et le mandat avant une nouvelle tentative de cette étape.',
+  'MAX2_LOCAL_PLAN_CPU_COOLDOWN');
 rule('FOLLOW_COMMAND', false, 'Le processeur a atteint la limite pendant la dernière tentative de Teacher. J’ai conservé les reçus et libéré la file pour une autre mission.',
   'MAX2_LOCAL_TEACHER_CPU_PARKED');
 rule('FOLLOW_COMMAND', false, 'La charge du PC a baissé. J’ai remis la mission en file pour une nouvelle inspection avec un avis plus court. Aucun plan n’est encore validé.',

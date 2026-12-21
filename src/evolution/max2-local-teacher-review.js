@@ -491,7 +491,8 @@ async function inspectPlanningArchive({env,db,job,policy,old,isolation,now=Date.
     expiredFirstPlan(row,r,d,j.teacher_bridge.request.spec.local_planning_prompt_version);
    // An owner revocation is terminal evidence only. It never authorizes
    // another call. A new review requires a new Worker AND a new grant.
-   const terminal=row?.status==='FAILED'&&(expired||row.error_code==='SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE'||
+   const cpuAbort=isEmptyTeacherCpuAbort(row)&&[5,6,7].includes(j.teacher_bridge.request.spec.local_planning_prompt_version);
+   const terminal=row?.status==='FAILED'&&(expired||cpuAbort||row.error_code==='SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE'||
      interrupted&&i===1&&row.error_code==='SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED');
    if((success?row?.status!=='SUCCEEDED'||row.error_code!=null:!terminal)||
       (i>0&&row.created_at<proofs[i-1].finishedAt)||
@@ -534,7 +535,7 @@ async function inspectPlanningArchive({env,db,job,policy,old,isolation,now=Date.
    if(isolation)(isolation.commands??=[]).push({...row,commandId:r.commandId,deviceId:r.deviceId});
    proofs.push({status:row.status,errorCode:row.error_code,createdAt:row.created_at,
     claimedAt:row.claimed_at,finishedAt:row.finished_at,resultDigest,
-    ...(expired?{expiredBeforeClaim:true,replaySafe:false}:{})});
+    ...(cpuAbort?{cpuAbort:true,replaySafe:false}:{}),...(expired?{expiredBeforeClaim:true,replaySafe:false}:{})});
   }
   return {schema:interrupted?interruptedPairSchema:completed?'mel.max2.completed-planning-archive/v1':'mel.max2.failed-planning-archive/v1',
    jobId:job.id,sourceRevision:job.updated_at,workDag:d,localJournal:j.max2_local_journal,
@@ -590,7 +591,7 @@ async function verifyOnePlanningArchive({env,job,policy,old,a,auth,priorProof}){
     auth.teacherRequestId===j.teacher_bridge.request.request_id)return false;
  const entries=j.teacher_bridge_history?.filter(h=>h?.request?.request_id===auth.teacherRequestId);
  const version=entries?.[0]?.request?.spec?.local_planning_prompt_version??1;
- const reason=a?.proof?.expiredBeforeClaim===true?expiredFirstReason:interrupted?interruptedPairReason:unsubmitted?'PLANNING_UNSUBMITTED_WORKER_AND_OWNER_ROTATED':failed?'PLANNING_V'+version+'_PINNED_INCOMPLETE_OWNER_GRANT_ROTATED':'PLANNING_PAIR_WORKER_AND_OWNER_ROTATED';
+ const reason=a?.proof?.cpuAbort===true?'PLANNING_FIRST_CPU_ABORT_WORKER_AND_OWNER_ROTATED':a?.proof?.expiredBeforeClaim===true?expiredFirstReason:interrupted?interruptedPairReason:unsubmitted?'PLANNING_UNSUBMITTED_WORKER_AND_OWNER_ROTATED':failed?'PLANNING_V'+version+'_PINNED_INCOMPLETE_OWNER_GRANT_ROTATED':'PLANNING_PAIR_WORKER_AND_OWNER_ROTATED';
  if(entries?.length!==1||entries[0].status!=='STALE'||entries[0].stale_reason!==reason)return false;
  const past={...job,updated_at:a.sourceRevision,result_json:{...j,teacher_bridge:{...entries[0],status:'ANSWERED'},
   work_dag:a.workDag,max2_local_journal:a.localJournal,max2_local_planning_archive:[]}};
@@ -662,8 +663,8 @@ export async function retireStaleMax2LocalTeacherApproval({env,job,repository,ru
   const isolation={};
   const planningArchive=planning?await inspectPlanningArchive({env,db,job,policy,old,isolation}):null;
   const expired=planningArchive?.proof?.expiredBeforeClaim===true;
-  if(expired&&old.workerSha===intent.workerSha)return null;
-  const reason=expired?expiredFirstReason:interrupted?interruptedPairReason:transportChanged?transportReason:unsubmitted?'PLANNING_UNSUBMITTED_WORKER_AND_OWNER_ROTATED':completed?'PLANNING_PAIR_WORKER_AND_OWNER_ROTATED':planning?'PLANNING_V'+(r.spec.local_planning_prompt_version??1)+'_PINNED_INCOMPLETE_OWNER_GRANT_ROTATED':'TEACHER_APPROVAL_OWNER_GRANT_ROTATED';
+  if((expired||planningArchive?.proof?.cpuAbort)&&old.workerSha===intent.workerSha)return null;
+  const reason=planningArchive?.proof?.cpuAbort?'PLANNING_FIRST_CPU_ABORT_WORKER_AND_OWNER_ROTATED':expired?expiredFirstReason:interrupted?interruptedPairReason:transportChanged?transportReason:unsubmitted?'PLANNING_UNSUBMITTED_WORKER_AND_OWNER_ROTATED':completed?'PLANNING_PAIR_WORKER_AND_OWNER_ROTATED':planning?'PLANNING_V'+(r.spec.local_planning_prompt_version??1)+'_PINNED_INCOMPLETE_OWNER_GRANT_ROTATED':'TEACHER_APPROVAL_OWNER_GRANT_ROTATED';
   if(planning&&!planningArchive)return null;
   if(unsubmitted&&planningArchive?.kind==='WAIT')return planningArchive;
   // A new release may supersede an incomplete first calculation after
