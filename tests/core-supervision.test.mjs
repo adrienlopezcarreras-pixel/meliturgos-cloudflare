@@ -632,6 +632,8 @@ test('CORE explains an adapted local plan once per request, never copies a promp
  assert.equal(lesson(),undefined);
  spec.local_proof_transport='bounded-text-v1';
  assert.match(lesson().text,/neuf clés courtes.*encore vérifier/);
+ Object.assign(spec,{local_proof_format:'keys-en-v2',local_proof_result:'ok-v1',local_proof_questions:['FORMAT','EMPTY']});
+ assert.match(lesson().text,/neuf champs JSON.*champs obligatoires.*sans cases vides.*vérifier/);
  spec.local_proof_format='PRIVATE';
  assert.equal(lesson(),undefined);
  delete spec.local_proof_format;
@@ -728,6 +730,10 @@ test('MAX2 report and French clarifications are read-only and use the latest mat
  const proposal=await ask('Que signifie MAX2_PROOF_TEMPLATE_COPIED ?');
  assert.match(proposal,/gabarit/);
  assert.match(proposal,/ne confirme pas ce code/);
+ await observe('MAX2_INCIDENT_PLAN_FORMAT_AND_EMPTY');
+ const mixed=await ask('Pourquoi MAX2_INCIDENT_PLAN_FORMAT_AND_EMPTY ?');
+ assert.match(mixed,/JSON.*champ.*vide/i);
+ assert.doesNotMatch(mixed,/PRIVATE/);
  await observe('MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY');
  const retry=await ask('Comment résoudre MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY ?');
  assert.match(retry,/Dernier cycle observé .*MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY/);

@@ -19,7 +19,7 @@ async function completedPlans(f,j,variant){
   const plan=JSON.stringify({schema:'mel.sovereignty.local-command/v1',owner_authorized:true,internal_executor:true,
    steps:[{id:'sovereignty-1',action:'sovereignty.ai.invoke',payload}]});
   const result=JSON.stringify({outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',
-   ollama_cloud_disabled:true,model:op.model,model_digest:op.modelDigest,text:'synthetic local response '+i,
+   ollama_cloud_disabled:true,model:op.model,model_digest:op.modelDigest,text:Array.isArray(variant)?variant[i]:'synthetic local response '+i,
    done_reason:variant==='truncated'&&i===1?'length':'stop'}]});
   const resultDigest=await planSha256(result);
   await f.db.prepare('INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at,claimed_at,finished_at,result_json) VALUES(?,?,?,?,?,?,?,?,?)')
@@ -104,6 +104,9 @@ test('mixed plan retains the active checkpoint on STOP, absent or invalid termin
 });
 
 for(const [field,sql,complete] of [
+ ['owner intent',"UPDATE dev_bridge_state SET metadata_json=json_remove(metadata_json,'$.max2_one_click_intent') WHERE bridge_id='mel-autonomy-control'",true],
+ ['job purpose',"UPDATE dev_jobs SET goal='different purpose'",true],
+ ['job scope',"UPDATE dev_jobs SET optional_context='{}'",true],
  ['Teacher result',"UPDATE computer_commands SET result_json='null' WHERE id NOT IN ('planned-0','planned-1')"],
  ['first output',"UPDATE computer_commands SET result_json='{}' WHERE id='planned-0'"],
  ['second status',"UPDATE computer_commands SET status='RUNNING',finished_at=NULL WHERE id='planned-1'"],

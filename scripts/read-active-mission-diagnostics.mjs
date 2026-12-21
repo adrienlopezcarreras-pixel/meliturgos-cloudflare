@@ -127,7 +127,8 @@ const planShapeColumns = [0,1].map(i=>{
   const text="trim(json_extract(c.result_json,'$.outputs[0].text'),char(9,10,13,32))";
   const stripped="CASE WHEN lower(substr("+text+",1,7))=char(96,96,96)||'json' AND substr("+text+",-3)=char(96,96,96) THEN substr("+text+",8,length("+text+")-10) ELSE "+text+" END";
   const field=key=>"json_extract(dev_jobs.result_json,'$.teacher_bridge.request.spec."+key+"')";
-  const short="("+field('local_proof_format')+"='short-en-v1' AND "+field('local_planning_prompt_version')+
+  const short="(("+field('local_proof_format')+"='short-en-v1' OR ("+field('local_proof_format')+
+    "='keys-en-v2' AND "+field('local_proof_result')+"='ok-v1')) AND "+field('local_planning_prompt_version')+
     "=7 AND "+field('local_proof_transport')+"='bounded-text-v1')";
   const pick=(old,key)=>"json_extract(body,CASE WHEN "+short+" THEN '$."+key+"' ELSE '$."+old+"' END)";
   return `CASE WHEN status='TEACHER_APPROVED' AND json_extract(result_json,'$.work_dag.status')='COMPLETED'

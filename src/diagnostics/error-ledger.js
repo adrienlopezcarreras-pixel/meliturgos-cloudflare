@@ -199,7 +199,7 @@ export async function queueErrorRepairs(db, { enqueue, now = Date.now(), limit =
         'src/core/orchestrator/gen2-runtime.js','src/capabilities/default-bus.js','tests/core-supervision.test.mjs',
       ])}:row.source==='core/chat'&&row.code==='CHAT_FAILED'?{inspectionPaths:[
         'src/api/native-chat.js','src/api/chat-stream.js','tests/core-supervision.test.mjs',
-      ]}:row.source==='max2/local'&&/^(?:MAX2_PLANNING_QUALITY_NOT_PROVEN|MAX2_INCIDENT_PLAN_(?:FORMAT|PATH|CONTEXT|CONTENT|DECISION|TEMPLATE|DECISION_AND_TEMPLATE|EMPTY|LENGTH|LENGTH_AND_EMPTY))$/.test(row.code)?{inspectionPaths:[
+      ]}:row.source==='max2/local'&&/^(?:MAX2_PLANNING_QUALITY_NOT_PROVEN|MAX2_INCIDENT_PLAN_(?:FORMAT|FORMAT_AND_EMPTY|PATH|CONTEXT|CONTENT|DECISION|TEMPLATE|DECISION_AND_TEMPLATE|EMPTY|LENGTH|LENGTH_AND_EMPTY))$/.test(row.code)?{inspectionPaths:[
         'src/evolution/max2-local-plan-json.js','src/evolution/autonomy-implementation-planner.js','tests/autonomy-implementation-planner.test.mjs',
       ]}:row.source==='max2/local'&&['MAX2_PROOF_TEMPLATE_COPIED','MAX2_PROOF_EDITS_INVALID','MAX2_PROOF_SCOPE_INVALID'].includes(row.code)?{inspectionPaths:[
         'src/learning/max2-proof-edits.js','src/learning/mentor-engine.js','tests/max2-registered-proof.test.mjs',

@@ -91,6 +91,8 @@ rule('WAIT_FOR_PC', false, 'Je n’ai pas de mesure récente et valide des resso
   'LOCAL_AI_COMPUTE_TELEMETRY_STALE','LOCAL_AI_COMPUTE_TELEMETRY_MISSING','LOCAL_AI_COMPUTE_TELEMETRY_INVALID');
 rule('WAIT_FOR_PC', false, 'J’attends les ressources du PC. Le prochain cycle vérifiera à nouveau leur disponibilité.',
   'MAX2_LOCAL_TEACHER_COMPUTE_WAIT', 'MAX2_LOCAL_COMMAND_COMPUTE_WAIT','MAX2_LOCAL_COMPUTE_WAIT');
+rule('REINSPECT', true, 'La lecture du fichier cible est incomplète. Je dois vérifier le chemin et la révision avant la revue de Teacher.',
+  'MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE');
 rule('REINSPECT', true, 'Le PC ne déclare pas le format de plan demandé. Il faut faire valider par Teacher un nouveau plan JSON compatible avant tout envoi.',
   'MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE');
 rule('REINSPECT', true, 'La recette ne correspond pas au contrat vérifié. Je dois comparer le point parent, les fichiers inspectés et le test attendu avant une nouvelle revue.',
@@ -136,6 +138,9 @@ rule('FOLLOW_COMMAND', false, 'La commande de Teacher a expiré avant sa prise e
   'MAX2_LOCAL_TEACHER_EXPIRED_NOT_CLAIMED');
 rule('FOLLOW_COMMAND', false, 'Commande enregistrée. Je vérifie son état au prochain cycle sans la renvoyer.',
   'MAX2_LOCAL_PENDING_CLAIM','MAX2_LOCAL_COMMAND_IN_PROGRESS','MAX2_LOCAL_TEACHER_COMMAND_PENDING');
+const mixedPlanDetail='Vérifier les neuf champs JSON dans une même réponse. Retirer les cases vides de la consigne et tester le refus des deux plans.';
+rule('REVIEW_FORMAT',true,'Les deux commandes ont abouti. Un plan ne respecte pas le format JSON et l’autre laisse un champ obligatoire vide. Je conserve les deux reçus. Une nouvelle revue autorisée doit vérifier un plan complet sans combiner les réponses.',
+  'MAX2_INCIDENT_PLAN_FORMAT_AND_EMPTY');
 rule('REVIEW_FORMAT',true,'Le plan reçu est illisible ou incomplet. La prochaine revue doit imposer les neuf champs JSON et une réponse plus courte. Je conserve les reçus sans renvoi.',
   'MAX2_INCIDENT_PLAN_FORMAT');
 rule('REVIEW_PATH',true,'Le plan cite un autre fichier. Il faut reprendre le chemin exact de la source examinée par Teacher et conserver le test associé. Je conserve les reçus sans renvoi.',
@@ -174,11 +179,14 @@ export function max2RepairDetail(code) {
       return 'Reproduire les réservations concurrentes, vérifier le rapprochement des réservations expirées et tester la reprise sans double envoi. Ne jamais effacer un reçu pour libérer le poste.';
     case 'MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED':
       return 'Comparer les preuves de fin de commande et la portée du plan. Tester en isolation les reçus absents, contradictoires et arrivés en retard, sans rejouer la commande.';
+    case 'MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE':
+      return 'Vérifier le chemin du fichier cible et le commit de la candidate. Tester une lecture vide puis la reprise avec une preuve complète.';
     case 'MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE':
       return 'Comparer le format de plan et les capacités déclarées du poste. Tester la réinspection sur un transport compatible sans transférer un ancien accord.';
     case 'MAX2_PROOF_TEMPLATE_COPIED':return 'Reproduire la copie des champs du modèle de recette. Exiger une fonction et un test complets. Vérifier le refus des champs factices.';
     case 'MAX2_PROOF_EDITS_INVALID':return 'Vérifier le JSON, le booléen ok et le test de la même capacité avec et sans preuve. Distinguer une erreur d’autorisation du refus attendu. Reproduire le rejet sans rejouer la commande.';
     case 'MAX2_PROOF_SCOPE_INVALID':return 'Comparer la recette au contrat du point parent. Vérifier les fichiers, les emplacements et le refus des ajouts hors périmètre.';
+    case 'MAX2_INCIDENT_PLAN_FORMAT_AND_EMPTY':return mixedPlanDetail;
     case 'MAX2_INCIDENT_PLAN_FORMAT':return 'Contrôler la fin de réponse, les neuf champs et les types imposés. Tester une réponse tronquée.';
     case 'MAX2_INCIDENT_PLAN_PATH':return 'Vérifier la copie du chemin source approuvé et le rejet du fichier de test comme cible de code.';
     case 'MAX2_INCIDENT_PLAN_DECISION':return 'Vérifier que le plan de correction demande un changement et ne déclare pas un résultat sans preuve.';
@@ -210,7 +218,9 @@ const expertQuestions = new Map([
   ['MAX2_PROOF_EDITS_INVALID','Comment isoler le défaut de la fonction ou du test proposé sans modifier le reçu ?'],
   ['MAX2_PROOF_SCOPE_INVALID','Comment vérifier le périmètre de la recette et son contrat parent avant de générer le code ?'],
   ['MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE','Comment sélectionner un transport JSON compatible avec les capacités déclarées du poste et obtenir une nouvelle validation Teacher sans réutiliser un ancien mandat ?'],
+  ['MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE','Comment vérifier que la revue utilise le fichier cible du contrat à la révision attendue et refuse une lecture vide ou générique ?'],
   ['MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED','Comment vérifier la reprise d’une inspection Teacher après archivage du plan obsolète sans double exécution ?'],
+  ['MAX2_INCIDENT_PLAN_FORMAT_AND_EMPTY','Comment résoudre ce double refus de planification locale ? '+mixedPlanDetail],
   ['MAX2_INCIDENT_PLAN_FORMAT','Comment résoudre ce défaut de planification locale ? Contrôler la fin de réponse, les neuf champs et les types imposés. Tester une réponse tronquée.'],
   ['MAX2_INCIDENT_PLAN_PATH','Comment résoudre ce défaut de planification locale ? Vérifier la copie du chemin source approuvé et le rejet du fichier de test comme cible de code.'],
   ['MAX2_INCIDENT_PLAN_DECISION','Comment résoudre ce défaut de planification locale ? Vérifier que le plan de correction demande un changement et ne déclare pas un résultat sans preuve.'],
@@ -263,7 +273,8 @@ export function activeLesson(job){
     }else if(!isBoundedIncidentPlan(job)||!validIncidentLearningQuestions(incident))return null;
     const checks=(proof??incident).map(id=>planningChecks.get(id));
     if(!checks.every(Boolean))return null;
-    const detail=proof&&spec.local_proof_format==='short-en-v1'
+    const detail=proof&&spec.local_proof_format==='keys-en-v2'
+      ?' La nouvelle consigne demande les six détails sans cases vides à recopier.':proof&&spec.local_proof_format==='short-en-v1'
       ?' La nouvelle demande utilise neuf clés courtes sans modifier les réponses archivées.':'';
     return 'J’ai adapté la demande de plan pour '+checks.join(' et ')+'.'+detail+' Je dois encore vérifier le résultat.';
   }

@@ -382,9 +382,13 @@ Les tests du Teacher local utilisent SQLite et des réponses de poste simulées.
 
 Une réponse qui répète une clé JSON est ambiguë, même sous deux écritures Unicode équivalentes. La revue et la contre-vérification du reçu la refusent. Seule la procédure existante de reprise bornée peut s’appliquer. La ponctuation et les citations dans les conseils de Teacher restent admises.
 
-### Deux réponses V7 refusées pour champ vide ou trop long
+### Reprise après deux réponses V7 refusées
 
-Pour une nouvelle inspection locale après deux refus vérifiés, le Teacher reçoit les motifs et le format `short-en-v1` si le transport est `bounded-text-v1` et que ces motifs incluent `EMPTY` ou `LENGTH`. Les anciens mandats conservent leur encodage. MAX2 ne modifie aucun reçu déjà enregistré.
+Pour une recette de preuve, la revue exige la lecture du premier fichier du contrat sur le dépôt et le commit de la candidate. Si la lecture échoue, MAX2 attend une nouvelle lecture avant de solliciter Teacher. Les nouvelles demandes V7 sur le transport `bounded-text-v1` utilisent `keys-en-v2`. La consigne précise les six champs à renseigner sans montrer de réponses vides. Les formats précédents, dont `short-en-v1`, restent liés à leurs demandes d’origine.
+
+Après deux refus de contenu confirmés sur une première paire sans consigne corrective, MAX2 peut conserver une seule fois la place de la mission pour une nouvelle revue. Cette reprise exige une nouvelle version du Worker et un nouveau mandat valide. Le rapprochement porte sur le Teacher, les deux commandes terminées et leurs résultats. Une réponse recevable, une commande incertaine, un changement de contrôle pendant l’écriture ou un arrêt du propriétaire excluent cette priorité. Une seconde paire refusée repasse par la file ordinaire.
+
+Pour les anciennes revues limitées aux fichiers généraux, seuls les défauts de format ou de champ vide peuvent être déduits des deux reçus. Les nouvelles consignes utilisent des catégories fermées. Elles ne reprennent aucune instruction des anciennes réponses. La nouvelle inspection et son accord restent obligatoires.
 
 Les neuf clés courtes désignent les mêmes champs. Aucune valeur ne vient du logiciel. Un doublon, un mélange des deux formats, un chemin différent ou une décision de vérification seule sont refusés. L’analyse, la sélection et la relecture indépendante du paquet utilisent le même décodage. Le diagnostic SQL renvoie uniquement des catégories. `REVIEW` signifie que la vérification du contenu reste nécessaire.
 

@@ -44,9 +44,21 @@ export function incidentLearningQuestionText(ids){
  if(!validIncidentLearningQuestions(ids))return null;
  return ids.map(id=>questions[id]).join(' ');
 }
-// A proof recipe has no paired local_focus. Only the archived Teacher's exact
-// inspection may supply file names. Neither model text nor a task description
-// can select a target or become a future instruction.
+// Older text requests inspected generic roadmap files. Without a verified
+// target only a syntax failure or a missing required value can be learned.
+// Do not accept a path, validate a proposal or infer any file access here.
+function legacyShapeIssue(raw){
+ let plan;
+ try{plan=JSON.parse(raw.trim().replace(/^`{3}json\s*([\s\S]*?)\s*`{3}$/i,'$1'));}
+ catch{return 'FORMAT';}
+ if(!plan||typeof plan!=='object'||Array.isArray(plan))return 'FORMAT';
+ const keys=['CHANGEMENTS','REUTILISATION','TESTS','RISQUES','ROLLBACK','CRITERES_DE_FIN'];
+ if(!keys.every(k=>typeof plan[k]==='string'))return 'FORMAT';
+ return keys.some(k=>!plan[k].trim())?'EMPTY':null;
+}
+
+// Only the archived Teacher's exact inspection may supply file names.
+// Model text and task descriptions cannot become future instructions.
 export async function collectProofLearningQuestions(db,job){
  if(!isMax2ProofPlan(job))return null;
  const j=job.result_json,archives=j?.max2_local_planning_archive;
@@ -66,10 +78,13 @@ export async function collectProofLearningQuestions(db,job){
     i?.status!=='COMPLETE'||i.candidate_remote_verified!==true||i.candidate_sha!==r.target_sha||
     !Array.isArray(i.evidence))return null;
  const contract=codeContractForRoadmapJob(job);
- const paths=i.evidence.filter(e=>e?.kind==='CODE_READ'&&e.repository===r.candidate.repository&&
-   e.branch===r.target_sha&&Number.isSafeInteger(e.bytes)&&e.bytes>0&&
-   [...contract.code_paths,...contract.test_paths].includes(e.path)).map(e=>e.path);
- if(!paths.length)return null;
+ const reads=i.evidence.filter(e=>e?.kind==='CODE_READ'&&e.repository===r.candidate.repository&&
+   e.branch===r.target_sha&&Number.isSafeInteger(e.bytes)&&e.bytes>0).map(e=>e.path);
+ const paths=reads.filter(path=>[...contract.code_paths,...contract.test_paths].includes(path));
+ const legacy=!paths.length&&r.spec.local_proof_transport==='bounded-text-v1'&&
+  r.spec.local_proof_format===undefined&&r.spec.local_proof_result==='ok-v1'&&
+  reads.some(path=>['src/evaluation/capability-watch-runtime.js','src/roadmap/master-roadmap.js'].includes(path));
+ if(!paths.length&&!legacy)return null;
  try{
   const ids=new Set(),commands=new Set(),sessions=new Set();
   for(const [index,receipt] of pair.localJournal.entries()){
@@ -85,7 +100,7 @@ export async function collectProofLearningQuestions(db,job){
       await planSha256(row.result_json)!==proof.resultDigest)return null;
    const outputs=JSON.parse(row.result_json)?.outputs;
    if(!Array.isArray(outputs)||outputs.length!==1||typeof outputs[0]?.text!=='string')return null;
-   const issue=proofPlanIssue(canonicalProofResponse(outputs[0].text,r.spec),paths);
+   const issue=legacy?legacyShapeIssue(outputs[0].text):proofPlanIssue(canonicalProofResponse(outputs[0].text,r.spec),paths);
    if(!issue)return null; // A valid alternative is not a rejected pair.
    ids.add(issue);
   }

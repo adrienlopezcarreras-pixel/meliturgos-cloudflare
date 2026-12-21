@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-preuve-cible-et-refus-20261221',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Reprendre une recette après deux réponses locales inutilisables.',
+    input: 'Les commandes ont abouti. Une réponse ne respecte pas le format et une autre laisse un champ vide. La revue précédente portait sur des fichiers généraux.',
+    before: 'Redemander le même formulaire sans relire la cible ni distinguer les motifs de refus.',
+    after: 'Rapprocher les deux reçus de leurs commandes. Sous un nouveau mandat sur la version suivante, conserver la place une fois et faire relire le fichier cible. Transmettre uniquement les catégories de défauts et exiger un plan complet.',
+    rationale: 'Une lecture générale permet de constater une erreur de forme. Elle ne prouve rien sur le fichier à modifier. Un reçu incertain interdit toute répétition.',
+    tests: ['tests/gen2/max2-local-teacher-review.test.mjs','tests/helpers/max2-proof-recovery.mjs','tests/max2-local-plan-json.test.mjs'],
+    tags: ['max2','teacher','proof','recovery'],
+    validated: false,
+    quality: 1,
+    created_at: 1797834323948
+  }),
+  Object.freeze({
     id: 'codex-max2-perimetre-file-20261221',
     source: 'codex',
     domain: 'autonomy',

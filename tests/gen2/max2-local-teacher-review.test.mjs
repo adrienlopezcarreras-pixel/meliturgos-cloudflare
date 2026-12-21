@@ -142,7 +142,9 @@ async function fixture(fn,{manualClaims=false,ownerProfile=null,cpuFailureAt=0,t
    const item=proofRecipeRoadmapItem({id:'GEN2-16',title:'Module Lab',priority:'P0'});
    context={roadmap_id:item.id,...roadmapCodeMissionContext(item),work_mode:item.mode,required_proof:item.required_proof};
    j.result_json.teacher_bridge.request.spec.roadmap_id=item.id;
-   j.result_json.teacher_bridge.request.inspection.evidence=item.code_paths.map(path=>({kind:'CODE_READ',path,repository:'owner/repo',branch:candidate,bytes:120}));
+   if(proofTask==='text'||proofTask==='generic-text')Object.assign(j.result_json.teacher_bridge.request.spec,{
+    local_proof_transport:'bounded-text-v1',local_proof_result:'ok-v1'});
+   j.result_json.teacher_bridge.request.inspection.evidence=(proofTask==='generic-text'?['src/evaluation/capability-watch-runtime.js','src/roadmap/master-roadmap.js']:item.code_paths).map(path=>({kind:'CODE_READ',path,repository:'owner/repo',branch:candidate,bytes:120}));
   }
   if(planningVersion!==undefined)j.result_json.teacher_bridge.request.spec.local_planning_prompt_version=planningVersion;
   if(repairRequired)j.result_json.verify_existing_rejection={repair_required:true};
@@ -176,7 +178,7 @@ async function fixture(fn,{manualClaims=false,ownerProfile=null,cpuFailureAt=0,t
   const metadata={engine_heartbeat_at:at,engine_version:'1.5.46',max2_observed_cpu_guard_contract:'v2',
    remote_access_enabled:true,local_only_ollama_contract:'v1',local_only_model_digest_contract:'v1',
    // A historical structured proof must start with a device that actually accepts it.
-   ...((planningFixture&&badPlan!=='TEXT'||proofTask&&planningVersion===7)?{max2_structured_plan_contract:'v1'}:{}),
+   ...((planningFixture&&badPlan!=='TEXT'||proofTask===true&&planningVersion===7)?{max2_structured_plan_contract:'v1'}:{}),
    local_compute_enabled:true,local_compute_profile:'light',local_compute_gpu_enabled:false,
    ...(ownerProfile?{engine_version:'1.5.50',max2_observed_cpu_guard_contract:'v3',local_compute_profile:ownerProfile}:{}),
    local_compute_telemetry:{observed_at:at,cpu_percent:ownerProfile?79:35,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:false,active_jobs:0}};
@@ -1078,6 +1080,8 @@ test('a parseable local approval cannot override an incomplete Teacher generatio
 // archived planning pair is not a quality verdict or a candidate package.
 import {planningPairFixture} from '../helpers/max2-planning-pairs.mjs';
 const completedPlans=planningPairFixture({planInputs,rotatedApproval,fixture});
+import {registerProofRecovery} from '../helpers/max2-proof-recovery.mjs';
+registerProofRecovery({fixture,rotatedApproval,completedPlans});
 for(const v of [5,6,7])test('a new Worker and owner can archive a completed planning pair V'+v+' without publishing, replaying or changing commands',()=>fixture(async f=>{
  let prior;
  const {out,job,old}=await rotatedApproval(f,{mutate:async(f,j)=>{prior=await completedPlans(f,j);}});

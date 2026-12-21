@@ -725,6 +725,8 @@ export class D1DevJobRepository {
     const journal = j.result_json?.max2_local_journal;
     if (committed && (empty || !this[runtimeWriteAuthority] || !expected || j.status !== 'TEACHER_APPROVED'
         || j.requested_by !== 'mel-autonomy' || !['PLANNING','QUEUED'].includes(n.status)
+        || typeof committed.control !== 'string' || j.goal !== expected.goal
+        || JSON.stringify(j.optional_context) !== JSON.stringify(expected.optional_context)
         || !Number.isSafeInteger(committed.expiresAt) || !Array.isArray(journal) || ![1,2].includes(journal.length)
         || !Array.isArray(committed.commands) || committed.commands.length !== journal.length
         || committed.teacher?.status !== 'SUCCEEDED'
@@ -748,7 +750,7 @@ export class D1DevJobRepository {
       ` AND EXISTS(SELECT 1 FROM computer_commands WHERE id=? AND device_id=? AND session_id=?
         AND status=? AND error_code IS ? AND created_at=? AND claimed_at IS ? AND finished_at=?
         AND plan_json=? AND result_json IS ?)`.repeat(rows.length) : '';
-    const exactOwner = expiredTeacher ?
+    const exactOwner = expiredTeacher || committed ?
       ` AND requested_by='mel-autonomy' AND goal IS ? AND optional_context IS ?
         AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control' AND metadata_json=?)` : '';
     const noDispatch = empty ? ` AND id=(${SINGLE_FLIGHT_AUTONOMY_JOB_SQL})
@@ -764,7 +766,7 @@ export class D1DevJobRepository {
           empty.teacher.commandId,empty.device,empty.teacher.session_id,empty.teacher.created_at,empty.teacher.finished_at,
           empty.teacher.plan_json,empty.teacher.result_json,
           empty.device,empty.created,n.updated_at,empty.created,j.updated_at] : []),
-        ...(expiredTeacher ? [raw.goal,raw.optional_context,expiredTeacher.control] : []),
+        ...(exactOwner ? [raw.goal,raw.optional_context,(expiredTeacher || committed).control] : []),
         ...(rows.length ? [(committed || expiredTeacher).expiresAt,...rows.flatMap(row=>[row.commandId,row.deviceId,row.session_id,
           row.status,row.error_code,row.created_at,row.claimed_at,row.finished_at,row.plan_json,row.result_json])] : []))
       .run();

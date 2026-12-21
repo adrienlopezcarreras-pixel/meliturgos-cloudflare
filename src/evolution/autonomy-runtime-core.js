@@ -565,6 +565,7 @@ function requestedInspectionQueries(job) {
 
 import {previousCoderFeedback} from '../learning/max2-coder-feedback.js';
 import {isMax2ProofPlan} from './max2-local-plan-json.js';
+import {codeContractForRoadmapJob} from '../roadmap/roadmap-code-contracts.js';
 import {initialLocalContract,selectLocalCodeFocus} from './max2-roadmap-focus.js';
 
 async function inspectCandidateCode(env, job, { fetchImpl = fetch, minimal = false, localContract = null } = {}) {
@@ -635,7 +636,10 @@ async function inspectCandidateCodeUnbounded(env, job, { fetchImpl = fetch, mini
     }
   }
 
-  const requestedPaths = requestedInspectionPaths(job);
+  // V7 has no paired local_focus. Read the actual recipe targets before
+  // Teacher instead of collecting only the two generic roadmap files.
+  const proofPaths=minimal&&isMax2ProofPlan(job)?codeContractForRoadmapJob(job).code_paths:[];
+  const requestedPaths = [...proofPaths,...requestedInspectionPaths(job)];
   const contractPaths=localContract?[...localContract.code_paths,...localContract.test_paths]:[];
   const contractFiles=[];
   const inspectionFiles = minimal
@@ -799,14 +803,15 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
   const { repository: repoName, branch } = codeConfig(env);
   // A search hit or an empty read is not sufficient for a local Teacher.
   // Leave the job in preparation instead of persisting an unusable request.
-  if (reviewOnly && !hasUsableMax2TeacherInspection(inspection,repoName,inspection.candidate_sha)) {
+  const proofPlan=productionLocalOnly&&!localFocus&&isMax2ProofPlan(current);
+  const requiredPath=proofPlan?codeContractForRoadmapJob(current).code_paths[0]:undefined;
+  if (reviewOnly && !hasUsableMax2TeacherInspection(inspection,repoName,inspection.candidate_sha,requiredPath)) {
     throw Object.assign(new Error('MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'),{code:'MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'});
   }
   if (ownerLocal && inspection.candidate_head_after!==inspection.candidate_sha)
     throw Object.assign(new Error('MAX2_CANDIDATE_HEAD_CHANGED'),{code:'MAX2_CANDIDATE_HEAD_CHANGED'});
   const incidentPlan=productionLocalOnly&&localFocus&&current.optional_context?.source==='error-ledger'&&
     !current.result_json?.verify_existing_rejection?.repair_required&&!current.result_json?.max2_repair_revision;
-  const proofPlan=productionLocalOnly&&!localFocus&&isMax2ProofPlan(current);
   const proofQuestions=proofPlan?await collectProofLearningQuestions(env.DB,current):null;
   const learningQuestions=incidentPlan?await collectIncidentLearningQuestions(env.DB,current):null;
   const transport=incidentPlan||proofPlan?await (await import('./max2-local-plan-json.js')).localPlanTransport(env):null;
@@ -837,9 +842,7 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
       ...(proofQuestions?{local_proof_questions:proofQuestions}:{}),
       ...(incidentPlan&&transport==='bounded-text-v1'?{local_incident_format:'compact-v2'}:{}),
       ...(proofPlan?{local_proof_result:'ok-v1'}:{}),
-      ...(proofPlan&&transport==='bounded-text-v1'?{local_proof_transport:transport}:{}),
-      ...(proofPlan&&transport==='bounded-text-v1'&&proofQuestions?.some(q=>q==='LENGTH'||q==='EMPTY')
-        ?{local_proof_format:'short-en-v1'}:{}),
+      ...(proofPlan&&transport==='bounded-text-v1'?{local_proof_transport:transport,local_proof_format:'keys-en-v2'}:{}),
       ...(localFocus&&feedback ? {local_coder_feedback:feedback} : {}),
       next: reviewOnly ? 'Review only; implementation requires a separate exact owner cutover.' : 'ChatGPT Teacher reviews repository evidence and may implement the smallest tested candidate change.',
     },
@@ -1006,6 +1009,11 @@ async function prepareMax2TeacherFromScheduler({env,job,runtimeLeaseOwner,signal
     if (error?.code === 'CODE_HEAD_READ_FAILED') {
       signal?.throwIfAborted();
       return wait('MAX2_CANDIDATE_HEAD_UNAVAILABLE');
+    }
+    if(isMax2ProofPlan(job)&&['MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE','AUTONOMY_CODE_INSPECTION_FAILED',
+       'CODE_INSPECTION_TIMEOUT'].includes(error?.code)){
+      signal?.throwIfAborted();
+      return wait('MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE');
     }
     throw error;
   }
