@@ -145,6 +145,13 @@ export function registerTeacherProofTurnTests({fixture,sha,candidate}){
   const races=[
    "UPDATE dev_bridge_state SET status='PAUSED' WHERE bridge_id='mel-autonomy-control'",
    "UPDATE dev_bridge_state SET last_seen=0 WHERE bridge_id='runtime-lease:autonomy-heartbeat'",
+   "UPDATE dev_jobs SET result_json=' '||result_json",
+   "UPDATE dev_jobs SET tests_json='[1]'",
+   "UPDATE dev_jobs SET files_json='[1]'",
+   "UPDATE dev_jobs SET patch_json='{}'",
+   "UPDATE dev_jobs SET optional_context=json_set(optional_context,'$.changed',1)",
+   "UPDATE dev_jobs SET plan_json=json_set(plan_json,'$.changed',1)",
+   "INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at) VALUES('taken','pc-1','s','{}','CLAIMED',1)",
    "UPDATE dev_jobs SET status='CANCELLED' WHERE status='WAITING_TEACHER'",
    "UPDATE dev_jobs SET result_json=json_set(result_json,'$.max2_local_teacher_receipts',json('[{}]'))",
    "INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at) VALUES('uncertain','pc-1','s','{}','RUNNING',1)",
@@ -167,5 +174,59 @@ export function registerTeacherProofTurnTests({fixture,sha,candidate}){
    assert.notEqual((await read()).status,'WAITING_DEPENDENCY');
    assert.equal(f.dispatches(),0);
   });
+ });
+ test('proof turn uses the stored JSON snapshot through both transitions, without losing the request',()=>fixture(async f=>{
+  const {tick,read,truth}=await setup(f);
+  const reformat=async job=>{
+   // Different writers use pretty printing and escaped Unicode.
+   const encode=x=>JSON.stringify(x,null,1).replace(/T/g,'\\u0054');
+   const {result_json,plan_json,optional_context}=job;
+   await f.db.prepare("UPDATE dev_jobs SET result_json=?,plan_json=?,optional_context=?,files_json=?" +
+      ",tests_json=? WHERE id=?")
+    .bind(...[result_json,plan_json,optional_context].map(encode),'[ ]','[ ]',job.id).run();
+   assert.deepEqual(await read(),job);
+  };
+  const initial=await read();
+  await reformat(initial);
+  assert.equal((await tick()).max2?.code,'MAX2_TEACHER_PROOF_TURN_RESERVED');
+  await reformat(await read());
+  assert.equal((await tick()).runtime_recertification?.status,'VERIFIED');
+  assert.equal((await tick()).max2?.code,'MAX2_TEACHER_PROOF_TURN_RETURNED');
+  assert.equal((await truth()).items[id].truth,'VERIFIED_LIVE');
+  assert.deepEqual((await read()).result_json.teacher_bridge,initial.result_json.teacher_bridge);
+  assert.equal(f.dispatches(),0);
+ },{runtimeGenerated:true,correctedPrompt:true,proofTask:true,planningVersion:7}));
+ test('proof turn refuses ambiguous duplicate payload keys even when parsing hides the change',()=>fixture(async f=>{
+  const {tick,read}=await setup(f);
+  const original=await read();
+  const encoded=JSON.stringify(original.result_json);
+  const duplicate='{"teacher_bridge":{"status":"REJECTED"},'+encoded.slice(1);
+  await f.db.prepare('UPDATE dev_jobs SET result_json=? WHERE id=?').bind(duplicate,original.id).run();
+  assert.deepEqual(await read(),original);
+  const out=await tick();
+  assert.notEqual(out.max2?.code,'MAX2_TEACHER_PROOF_TURN_RESERVED');
+  assert.equal((await read()).status,'WAITING_TEACHER');
+  assert.equal((await f.db.prepare('SELECT result_json FROM dev_jobs WHERE id=?').bind(original.id).first()).result_json,duplicate);
+  assert.equal(f.dispatches(),0);
+ }));
+ test('proof turn detects an outstanding device command, then accepts a fresh observation after settlement',async()=>{
+  for(const status of ['CLAIMED','RUNNING','PENDING']){
+   await fixture(async f=>{
+    const {tick,read}=await setup(f);
+    const before=await read();
+    await f.db.prepare("INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at) VALUES('ongoing','pc-1','s','{}',?,1)").bind(status).run();
+    const out=await tick();
+    assert.equal(out.max2?.code,'MAX2_TEACHER_PROOF_TURN_DEVICE_BUSY',status);
+    assert.deepEqual(await read(),before);
+    const commands=await f.db.prepare('SELECT id,status FROM computer_commands').all();
+    assert.deepEqual(commands.results.map(c=>[c.id,c.status]),[['ongoing',status]]);
+    assert.equal(out.advanced,false);
+    assert.equal(max2Decision(out.max2.code).replay,false);
+    assert.match(max2DiagnosticQuestion(out.max2.code).meaning,/commande/);
+    await f.db.prepare("UPDATE computer_commands SET status='FAILED',finished_at=2 WHERE id='ongoing'").run();
+    assert.equal((await tick()).max2?.code,'MAX2_TEACHER_PROOF_TURN_RESERVED');
+    assert.equal(f.dispatches(),0);
+   },{manualClaims:true});
+  }
  });
 }

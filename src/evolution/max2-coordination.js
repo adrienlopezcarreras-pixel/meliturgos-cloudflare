@@ -109,7 +109,11 @@ rule('RECONCILE', true, 'Je dois rapprocher le journal de Teacher, la commande e
   'MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED','MAX2_LOCAL_TEACHER_RECEIPT_ABSENT',
   'MAX2_LOCAL_TEACHER_RECEIPT_RECONCILIATION_REQUIRED','MAX2_LOCAL_TEACHER_RESULT_UNVERIFIED',
   'MAX2_LOCAL_TEACHER_ARCHIVE_UNVERIFIED','MAX2_LOCAL_TEACHER_PERSISTENCE_UNVERIFIED',
+  'MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED');
+rule('RECONCILE', true, 'Je n’ai pas pu confirmer la mise en attente de la mission. Je vais relire la file, le mandat et les reçus sans renvoyer de commande.',
   'MAX2_LOCAL_TEACHER_PARK_UNVERIFIED');
+rule('WAIT_FOR_PC', false, 'Le profil du PC bloque la revue. Une commande attend son résultat. Je conserve la demande Teacher et je vérifierai la file avant le test logiciel.',
+  'MAX2_TEACHER_PROOF_TURN_DEVICE_BUSY');
 rule('FOLLOW_COMMAND', false, 'J’ai remis la mission en file après trois réponses locales incomplètes. Je vais relire le code et demander à Teacher un avis plus court. Aucun plan n’est encore validé.',
   'MAX2_PARKED_TEACHER_REINSPECTION_QUEUED');
 rule('FOLLOW_COMMAND', false, 'Le profil du PC bloque la revue. J’ai conservé la demande Teacher pour laisser passer le test de la boucle de correction sur cette version. Le résultat reste à vérifier.',
