@@ -1,3 +1,4 @@
+import {awaitCandidateRelease,reviewAfterCpuStops,checkCpuRecovery} from '../helpers/max2-core-teacher-recovery.mjs';
 import {registerTeacherCpuReceiptTests} from "../helpers/max2-teacher-cpu-receipts.mjs";
 import {registerTeacherFormatTests} from '../helpers/max2-teacher-format.mjs';
 import {registerTeacherExpiryTests} from '../helpers/max2-teacher-expiry.mjs';
@@ -289,6 +290,9 @@ async function fixture(fn,{manualClaims=false,ownerProfile=null,cpuFailureAt=0,t
       .bind(firstFailure&&dispatches===1?'FAILED':terminalStatus,JSON.stringify(output),Date.now(),row.id).run();
     if(pinnedIncomplete||(badPlan?.startsWith('EXHAUST')&&(dispatches<=3||badPlan==='EXHAUST_AGAIN')))await db.prepare("UPDATE computer_commands SET status='FAILED',claimed_at=created_at,result_json='null',error_code=? WHERE id=?")
       .bind('SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE',row.id).run();
+    if(badPlan==='EXHAUST_CPU_TICKS'&&dispatches<=3)
+     await db.prepare("UPDATE computer_commands SET status='FAILED',claimed_at=created_at,result_json=?,error_code=? WHERE id=?")
+      .bind('{"outputs":[]}',cpuGuard,row.id).run();
     if(cpuFailureAt===dispatches)await db.prepare("UPDATE computer_commands SET status='FAILED',claimed_at=created_at,result_json='null',error_code='SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED' WHERE id=?")
       .bind(row.id).run();
     if(driftAfterDispatch)head='f'.repeat(40);
@@ -1211,7 +1215,8 @@ for(const [rotate,code,badPlan,throughCode] of [
  [false,'MAX2_LOCAL_TERMINAL_FAILURE','TRANSPORT_BEFORE_REVIEW'],[false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','TRANSPORT_BEFORE_GRANT'],
  [false,'MAX2_LOCAL_TERMINAL_FAILURE','MIGRATE'],[false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','TAMPER'],
  [false,'MAX2_LOCAL_TERMINAL_FAILURE','ASK'],[false,'MAX2_LOCAL_TERMINAL_FAILURE','REVISE'],[false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','REVISE'],
- ...['EXHAUST','EXHAUST_AGAIN','EXHAUST_DISABLED','EXHAUST_PROOF','EXHAUST_LEDGER','EXHAUST_STOP','EXHAUST_ROTATED','EXHAUST_RACE','EXHAUST_PARALLEL','EXHAUST_DRIFT','EXHAUST_DRIFT_PROOF','EXHAUST_DRIFT_WAIT','EXHAUST_DRIFT_BUSY','EXHAUST_DRIFT_PREVIEW'].map(key=>[false,'MAX2_LOCAL_TERMINAL_FAILURE',key]),
+ ...['EXHAUST','EXHAUST_CPU','EXHAUST_CPU_TICKS','EXHAUST_CPU_EARLY','EXHAUST_CPU_RACE','EXHAUST_CPU_STOP','EXHAUST_AGAIN','EXHAUST_DISABLED','EXHAUST_PROOF','EXHAUST_LEDGER','EXHAUST_STOP','EXHAUST_ROTATED','EXHAUST_RACE','EXHAUST_PARALLEL','EXHAUST_DRIFT','EXHAUST_DRIFT_PROOF','EXHAUST_DRIFT_WAIT','EXHAUST_DRIFT_BUSY','EXHAUST_DRIFT_PREVIEW'].map(key=>[false,'MAX2_LOCAL_TERMINAL_FAILURE',key]),
+ [false,'MAX2_LOCAL_TERMINAL_FAILURE','CANDIDATE_AHEAD'],
  [false,'MAX2_LOCAL_TERMINAL_FAILURE','TEMPLATE'],[false,'MAX2_LOCAL_TERMINAL_FAILURE','TEMPLATE',true],
  [false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','ORDER'],[false,'MAX2_LOCAL_TERMINAL_FAILURE','ALTER']])
 test('heartbeat admits a single verified CORE incident '+(badPlan==='REJECT'?'and quarantines a refusal ':rotate?'and keeps its slot through a release ':'and prepares local code ')+code+(badPlan?' '+badPlan:'')+(throughCode?' through package':''),()=>fixture(async f=>{
@@ -1276,11 +1281,20 @@ test('heartbeat admits a single verified CORE incident '+(badPlan==='REJECT'?'an
   return Response.json({type:'file',sha:'f'.repeat(40),content:readFileSync(path).toString('base64')});
  };
  const tick=()=>runAutonomyRuntimeTick(f.env,{repository:f.repository,epochMs:0,runtimeLeaseOwner:f.lease,fetchImpl,roadmap:[{id:'GEN2-17',status:'PLANNED',title:'Another',priority:'P0'}]});
- if(badPlan==='EXHAUST_DRIFT_PREVIEW')opts.workerSha='9'.repeat(40);
+ if(badPlan==='EXHAUST_DRIFT_PREVIEW'||badPlan==='CANDIDATE_AHEAD')opts.workerSha='9'.repeat(40);
  const step=await tick();
  assert.equal(step.max2?.kind,'TEACHER_REQUEST_QUEUED',JSON.stringify(step.max2||step.progress));
  assert.ok(inspected.includes(code==='MAX2_LOCAL_TERMINAL_FAILURE'?'src/evolution/max2-local-step.js':'src/evolution/max2-local-teacher-review.js'));
  f.expectReceiptFor(fresh.id);
+ if(badPlan==='EXHAUST_DRIFT_PREVIEW'){
+  // Planning-only reviews can still inspect an ahead-of-Worker revision.
+  // Preserve the historical mixed pair for the signed release below.
+  const planning={...control,reason:'owner-local-planning-17'};
+  delete planning.max2_candidate_authorization;
+  await db.prepare("UPDATE dev_bridge_state SET metadata_json=? WHERE bridge_id='mel-autonomy-control'")
+   .bind(JSON.stringify(planning)).run();
+ }
+ if(badPlan==='CANDIDATE_AHEAD')return awaitCandidateRelease({f,fresh,tick,control,opts});
  if(badPlan?.startsWith('TRANSPORT_')){
   const read=()=>f.canonical.get(fresh.id);
   const control=async()=>JSON.parse((await db.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first()).metadata_json);
@@ -1317,6 +1331,7 @@ test('heartbeat admits a single verified CORE incident '+(badPlan==='REJECT'?'an
   assert.equal(f.dispatches(),sent+3);
   return;
  }
+ if(badPlan==='EXHAUST_CPU_TICKS')return reviewAfterCpuStops({f,fresh,tick,pressureMode,sampleCpu});
  if(badPlan?.startsWith('EXHAUST')){
   const read=()=>f.canonical.get(fresh.id);
   for(let i=0;i<2;i++){
@@ -1329,10 +1344,20 @@ test('heartbeat admits a single verified CORE incident '+(badPlan==='REJECT'?'an
   const held=await tick();
   assert.equal(held.max2.code,'MAX2_LOCAL_TEACHER_RETRY_LIMIT',JSON.stringify(held.max2));
   assert.equal(f.dispatches(),3);
+  if(badPlan==='EXHAUST_CPU_EARLY'){
+   const previous=await read(),result=structuredClone(previous.result_json);
+   const item=result.max2_local_teacher_retry_archive[0];
+   item.proof.errorCode=cpuGuard;
+   await db.prepare("UPDATE computer_commands SET error_code=?,result_json=? WHERE id=?")
+    .bind(cpuGuard,'{"outputs":[]}',item.receipt.commandId).run();
+   await f.canonical.update(fresh.id,{result_json:result},{expected:previous});
+  }
   const old=await read(),r=old.result_json,archive=r.max2_local_teacher_retry_archive;
   assert.equal(archive.length,2);
   assert.equal(r.max2_local_teacher_receipts.length,1);
   if(badPlan!=='EXHAUST_DISABLED')env.MEL_MAX2_TEACHER_PARK_EXHAUSTED='PINNED_INCOMPLETE';
+  if(badPlan.startsWith('EXHAUST_CPU'))return checkCpuRecovery({f,badPlan,old,read,fetchImpl,pressureMode,sampleCpu,
+   whenHead:callback=>{onHead=callback;}});
   if(badPlan==='EXHAUST_PROOF')
    await db.prepare("UPDATE computer_commands SET error_code='OTHER' WHERE id=?").bind(archive[0].receipt.commandId).run();
   if(badPlan==='EXHAUST_LEDGER')

@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-core-reprise-charge-20261221',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Éviter une revue inutilisable pendant une livraison et reprendre après trois interruptions vérifiées.',
+    input: 'La candidate peut devancer le Worker. Une mission de correction CORE peut aussi épuiser ses tentatives à cause de la charge CPU.',
+    before: 'Consommer une revue locale sur une version non couverte ou immobiliser une correction malgré trois échecs terminaux connus.',
+    after: 'Rapprocher tout reçu existant en premier. Sous mandat de préparation de code, attendre la concordance des versions avant le premier envoi. Après trois échecs dont un arrêt CPU, vérifier les trois commandes, laisser deux minutes de repos et exiger une mesure récente avant une seule nouvelle inspection plus courte.',
+    rationale: 'Séparer la disponibilité du PC, la version autorisée et la preuve d’exécution. Une attente ne valide aucune étape et la réinspection conserve le registre des tentatives.',
+    tests: ['tests/gen2/max2-local-teacher-review.test.mjs','tests/gen2/max2-activity.test.mjs','tests/helpers/max2-core-teacher-recovery.mjs'],
+    tags: ['max2','core','teacher','cpu','candidate'],
+    validated: false,
+    quality: 1,
+    created_at: 1797847506850
+  }),
+  Object.freeze({
     id: 'codex-max2-cpu-enveloppe-vide-20261221',
     source: 'codex',
     domain: 'autonomy',

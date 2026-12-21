@@ -638,3 +638,25 @@ inspection. Sur la même candidate, le cycle archive la tentative si le
 plafond le permet. Il ne valide aucun plan et ne renvoie aucune commande.
 Les deux cas sont exercés sur SQLite avec des changements simultanés
 dans `tests/helpers/max2-teacher-expiry.mjs`, depuis la suite Teacher.
+
+## Revue locale pendant une livraison et après une interruption CPU
+
+Sous mandat signé de préparation d’une candidate, Teacher ne lance aucune
+nouvelle inférence si la branche vérifiée et le Worker autorisé diffèrent.
+Le code `MAX2_LOCAL_TEACHER_RELEASE_PENDING` indique une attente de version.
+Chaque cycle relit la branche et le mandat. Une commande existante est
+toujours rapprochée avant ce contrôle. Un changement supplémentaire de la
+branche invalide la demande. Quand les versions concordent, la demande
+encore valable peut partir après les contrôles normaux du poste et du bail.
+
+Pour une correction CORE, trois échecs terminaux dont une interruption CPU
+peuvent déclencher une seule revue plus courte. Le mode
+`MEL_MAX2_TEACHER_CPU_RECOVERY=COOLDOWN_AND_ROTATE` et la reprise Teacher
+doivent être actifs. Les trois commandes doivent appartenir à la même
+demande et être distinctes, ordonnées, sans sortie et vérifiables.
+Deux minutes après la dernière fin, une nouvelle mesure de charge doit
+autoriser la reprise. La mission revient en planification. La nouvelle
+inspection, l’avis de Teacher et la préparation du travail sont des étapes
+séparées. Une commande incertaine, un changement de preuve ou un arrêt
+du propriétaire interdisent cette reprise. Aucun droit de publication
+supplémentaire ne résulte de ces contrôles.

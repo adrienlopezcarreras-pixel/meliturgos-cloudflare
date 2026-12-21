@@ -1,3 +1,4 @@
+import {candidateLaunch} from './max2-candidate-qualification.js';
 import {teacherCpuGuard as cpuGuard,isEmptyTeacherCpuAbort} from './max2-teacher-cpu-receipt.js';
 import {inspectPriorIsolation,archiveAfterPriorIsolation} from './max2-inference-drain.js';
 import {D1DevJobRepository} from '../dev/d1-dev-job-repository.js';
@@ -1152,6 +1153,12 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
   const head=await readHead();
   if(!head)return wait('MAX2_LOCAL_TEACHER_CANDIDATE_UNVERIFIED');
   if(head!==identity.candidateSha)return archiveStale(initial.j,head);
+  // The signed candidate scope can consume only a verdict for the active
+  // Worker. An inspected candidate can move ahead during release CI. Keep
+  // the exact request, and let the next tick recheck the grant and HEAD.
+  // Existing commands always go through observe() above, even during drift.
+  if(identity.candidateSha!==identity.workerSha&&candidateLaunch(env,control))
+    return wait('MAX2_LOCAL_TEACHER_RELEASE_PENDING');
   // A reserved Teacher command must be reconciled first. Do not spend a
   // review on an untouched plan the paired device could no longer accept.
   if(!initial.archive.some(r=>r?.receipt?.requestId===identity.requestId)&&

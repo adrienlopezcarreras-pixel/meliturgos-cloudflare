@@ -1,0 +1,130 @@
+import assert from 'node:assert/strict';
+import {tryAcquireAutonomyRuntimeLease} from '../../src/evolution/autonomy-runtime-lease.js';
+import {makeMax2OneClickIntent} from '../../src/evolution/max2-one-click-policy.js';
+import {reinspectExhaustedCoreTeacher} from '../../src/evolution/max2-resume-parked-teacher.js';
+import {teacherCpuGuard as cpuGuard} from '../../src/evolution/max2-teacher-cpu-receipt.js';
+
+// Keep the main regression file within the same full-file read limit
+// enforced for CORE when it inspects its own Teacher incident contract.
+export async function awaitCandidateRelease({f,fresh,tick,control,opts}){
+ const {env,db}=f;
+  const pending=await f.canonical.get(fresh.id);
+  assert.equal(pending.result_json.teacher_bridge.request.target_sha,opts.workerSha);
+  for(let i=0;i<22;i++){
+   const waiting=await tick();
+   assert.equal(waiting.max2?.code,'MAX2_LOCAL_TEACHER_RELEASE_PENDING',JSON.stringify(waiting.max2));
+   assert.equal(waiting.advanced,false);
+   assert.equal(waiting.progress.waiting_external,true);
+   assert.equal(waiting.max2.cloudFallbackAllowed,false);
+   assert.equal(waiting.max2.releaseAuthorized,false);
+  }
+  assert.equal(f.dispatches(),0);
+  assert.deepEqual(await f.canonical.get(fresh.id),pending);
+  const now=Date.now(),head=opts.workerSha;
+  const aligned={...control,reason:'owner-candidate-package-18',updated_at:now,owner_control_version:now,launch_approved_sha:head,
+   max2_candidate_authorization:{...control.max2_candidate_authorization,run:18,workerSha:head,ownerControlVersion:now}};
+  aligned.max2_one_click_intent=makeMax2OneClickIntent(f.policy,aligned,now);
+  await db.prepare("UPDATE dev_bridge_state SET last_seen=?,metadata_json=? WHERE bridge_id='mel-autonomy-control'")
+   .bind(now,JSON.stringify(aligned)).run();
+  Object.assign(env,{MEL_DEPLOYED_GIT_SHA:head,MEL_CANONICAL_CANDIDATE_SHA:head});
+  const resumed=await tick();
+  assert.equal(resumed.max2?.kind,'LOCAL_TEACHER_REVIEW_RECORDED',JSON.stringify(resumed.max2));
+  const approved=await f.canonical.get(fresh.id);
+  assert.equal(approved.status,'TEACHER_APPROVED');
+  assert.equal(approved.result_json.max2_local_teacher_receipts[0].identity.workerSha,head);
+  assert.equal(approved.result_json.max2_local_teacher_receipts[0].identity.ownerControlVersion,now);
+  assert.equal((await tick()).max2?.kind,'MAX2_DAG_PREPARED');
+  assert.equal(f.dispatches(),1);
+}
+
+export async function reviewAfterCpuStops({f,fresh,tick,pressureMode,sampleCpu}){
+ const {env,db}=f;
+  Object.assign(env,pressureMode);
+  const read=()=>f.canonical.get(fresh.id);
+  const clock=Date.now;
+  let time=clock();
+  try{
+   for(let i=1;i<=3;i++){
+    const attempt=await tick();
+    assert.equal(attempt.max2?.code,i===3?'MAX2_LOCAL_TEACHER_RETRY_LIMIT':'MAX2_LOCAL_TEACHER_CPU_COOLDOWN',JSON.stringify(attempt.max2));
+    assert.equal(f.dispatches(),i);
+    const paused=await tick();
+    assert.equal(paused.max2?.code,'MAX2_LOCAL_TEACHER_CPU_COOLDOWN',JSON.stringify(paused.max2));
+    assert.equal(f.dispatches(),i);
+    time+=121000;
+    Date.now=()=>time;
+    f.lease='core-reinspection-'+i;
+    assert.equal((await tryAcquireAutonomyRuntimeLease({db,owner:f.lease,now:time})).acquired,true);
+    await sampleCpu(f,time,12);
+   }
+   const before=await read();
+   const advance=await tick();
+   assert.equal(advance.max2?.code,'MAX2_TEACHER_CPU_REINSPECTION_QUEUED',JSON.stringify(advance.max2));
+   assert.equal((await read()).status,'PLANNING');
+   assert.equal((await tick()).max2?.kind,'TEACHER_REQUEST_QUEUED');
+   const compact=await read();
+   assert.equal(compact.result_json.teacher_bridge.request.spec.local_teacher_reinspection,'compact-feedback-v1');
+   assert.notEqual(compact.result_json.teacher_bridge.request.request_id,before.result_json.teacher_bridge.request.request_id);
+   assert.deepEqual(compact.result_json.max2_local_teacher_retry_archive,before.result_json.max2_local_teacher_retry_archive);
+   assert.equal(f.dispatches(),3);
+   const answer=await tick();
+   assert.equal(answer.max2?.kind,'LOCAL_TEACHER_REVIEW_RECORDED',JSON.stringify(answer.max2));
+   assert.equal((await read()).status,'TEACHER_APPROVED');
+   assert.equal((await tick()).max2?.kind,'MAX2_DAG_PREPARED');
+   assert.equal(f.dispatches(),4);
+  }finally{Date.now=clock;}
+}
+
+export async function checkCpuRecovery({f,badPlan,old,read,fetchImpl,pressureMode,sampleCpu,whenHead}){
+ const {env,db}=f,r=old.result_json,archive=r.max2_local_teacher_retry_archive;
+   // An interrupted model call consumed an attempt. Only the original
+   // command row and a fresh, quiet CPU sample allow a shorter review.
+   const id=badPlan==='EXHAUST_CPU_EARLY'?archive[0].receipt.commandId:r.max2_local_teacher_receipts[0].commandId;
+   const update=value=>db.prepare("UPDATE computer_commands SET error_code=?,result_json=? WHERE id=?")
+    .bind('SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED',value,id).run();
+   await update('{"outputs":[]}');
+   const inspect=()=>reinspectExhaustedCoreTeacher({env,job:old,runtimeLeaseOwner:f.lease,fetchImpl});
+   assert.equal(await inspect(),null,'opt-in is mandatory');
+   Object.assign(env,pressureMode);
+   const clock=Date.now;
+   try{
+    assert.equal((await inspect())?.code,'MAX2_LOCAL_TEACHER_CPU_COOLDOWN');
+    const t=clock()+121000;
+    Date.now=()=>t;
+    f.lease='core-cpu-recovery';
+    assert.equal((await tryAcquireAutonomyRuntimeLease({db,owner:f.lease,now:t})).acquired,true);
+    await sampleCpu(f,t,63);
+    assert.equal((await inspect())?.code,'MAX2_LOCAL_TEACHER_CPU_COOLDOWN');
+    await sampleCpu(f,t,12);
+    await update('{"outputs":[{}]}');
+    assert.equal(await inspect(),null);
+    await update('{"outputs":[]}');
+    assert.deepEqual(await read(),old);
+    const priorId=archive[1].receipt.commandId;
+    const setPrior=value=>db.prepare('UPDATE computer_commands SET result_json=? WHERE id=?').bind(value,priorId).run();
+    await setPrior('{"outputs":[1]}');
+    assert.equal(await inspect(),null,'a different claimed response must not be discarded');
+    await setPrior('null');
+    if(badPlan==='EXHAUST_CPU_STOP'||badPlan==='EXHAUST_CPU_RACE'){
+     whenHead(async()=>{
+      if(badPlan==='EXHAUST_CPU_STOP')
+       await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.paused',json('true')) WHERE bridge_id='mel-autonomy-control'").run();
+      else await update('{"outputs":[1]}');
+     });
+     assert.equal(await inspect(),null);
+     assert.deepEqual(await read(),old);
+     assert.equal(f.dispatches(),3);
+     return;
+    }
+    const results=await Promise.all(Array.from({length:6},inspect));
+    assert.equal(results.filter(x=>x?.advanced).length,1);
+    assert.equal(results.find(x=>x?.advanced).code,'MAX2_TEACHER_CPU_REINSPECTION_QUEUED');
+    const queued=await read();
+    assert.equal(queued.status,'PLANNING');
+    assert.equal(queued.result_json.teacher_reinspection.reason,'CPU_GUARD');
+    assert.equal(queued.result_json.teacher_reinspection.strategy,'compact-feedback-v1');
+    assert.deepEqual(queued.result_json.max2_local_teacher_retry_archive,archive);
+    assert.deepEqual(queued.result_json.max2_local_teacher_receipts,r.max2_local_teacher_receipts);
+    assert.equal(f.dispatches(),3);
+   }finally{Date.now=clock;}
+}

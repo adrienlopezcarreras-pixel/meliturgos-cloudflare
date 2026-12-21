@@ -374,3 +374,19 @@ test('Teacher activity distinguishes pending, unavailable proof and an exhausted
  w.last_job_id='other';
  assert.equal(localMissionStage(f).phase,'TEACHER');
 });
+
+test('a version mismatch before Teacher is an external wait, not an instruction to retry or a PC fault',async()=>{
+ const f=state(),code='MAX2_LOCAL_TEACHER_RELEASE_PENDING';
+ f.job.status=f.raw.status='WAITING_TEACHER';
+ f.activity.watchdog={last_tick_at:new Date(f.now).toISOString(),last_job_id:f.job.id,
+  last_job_status:f.job.status,last_block_reason:code};
+ const shown=localMissionStage(f);
+ assert.equal(shown.blocked,false);
+ assert.match(shown.message,/version candidate/i);
+ assert.match(shown.message,/mandat/);
+ const {max2Decision,max2RepairDetail}=await import('../../src/evolution/max2-coordination.js');
+ assert.equal(max2Decision(code).replay,false);
+ assert.equal(max2RepairDetail(code),null);
+ const {explainCitedMax2Diagnostic}=await import('../../src/evolution/max2-chat-diagnostic.js');
+ assert.match(explainCitedMax2Diagnostic(code,null,'État indisponible.'),/version candidate/i);
+});
