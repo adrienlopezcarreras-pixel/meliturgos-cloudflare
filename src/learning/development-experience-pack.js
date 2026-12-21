@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-preuve-bus-20261221',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Produire une vérification logicielle dont les deux cas atteignent réellement la capacité sur le bus.',
+    input: 'Le bus exige un acteur même avec zéro permission. Son schéma objet refuse les champs non déclarés.',
+    before: 'Compter deux assertions dans le fichier. Confondre AUTH_REQUIRED avec un refus métier ou omettre le champ ok du schéma de sortie.',
+    after: 'Déclarer ok comme booléen obligatoire. Utiliser un acteur de test sans permission et la même capacité avec et sans preuve. Contrôler la cause du refus. Exécuter le contrat sur le bus isolé et rapprocher le reçu de son audit et de sa révision.',
+    rationale: 'Un refus avant exécution ne teste pas le diagnostic. Un objet sans propriété déclarée peut rejeter toute réponse utile.',
+    tests: ['tests/max2-registered-proof.test.mjs','tests/gen2/max2-reviewed-boundaries.test.mjs'],
+    tags: ['max2','capabilities','regression','local-only'],
+    validated: false,
+    quality: 1,
+    created_at: 1797815801638
+  }),
+  Object.freeze({
     id: 'codex-max2-preuve-pendant-attente-20261221',
     source: 'codex',
     domain: 'autonomy',

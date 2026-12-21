@@ -1,5 +1,6 @@
 # MEL — Index d’expérience développement
 
+- `codex-max2-preuve-bus-20261221` — exécuter le diagnostic avec son schéma réel et distinguer un refus métier d’une erreur de contexte du test.
 - `codex-max2-preuve-pendant-attente-20261221` — exécuter un contrôle logiciel pendant une attente de profil et rendre la place à la même demande Teacher.
 - `codex-workers-fetch-recepteur-20261220` — appeler le client HTTP natif sans le lier au connecteur et contrôler le service de sortie dans workerd.
 - `codex-max2-admission-et-diagnostic-20261220` — distinguer la décision du poste, le dernier cycle de la mission et le code cité dans le chat.

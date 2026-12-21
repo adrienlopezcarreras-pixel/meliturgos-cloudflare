@@ -206,8 +206,8 @@ for(const [id,title] of [['GEN2-30','Computer Use abstraction'],['GEN2-16','Modu
   assert.throws(()=>createMax2LocalMentorRequest({...input,inspectedFiles}));
  }
  const accept=payload=>validateMax2MentorResponse({raw:JSON.stringify(payload),request,pathExists:async p=>readFile(new URL("../../"+p,import.meta.url)).then(()=>true,()=>false)});
- const candidate={id:'fixture.audit.verify',handler:"async input=>{if(!input.flag)return {ok:false};return {ok:Boolean(input.flag)};}",
-  test:"import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport {createDefaultCapabilityBus} from '../src/capabilities/default-bus.js';\ntest('reject missing flag',async()=>{const bus=createDefaultCapabilityBus({});assert.notEqual((await bus.execute('fixture.audit.verify',{})).ok,true);assert.equal(typeof bus.execute,'function');});"};
+ const candidate={id:'fixture.audit.verify',handler:"async input=>{if(!env?.flag)return {ok:false};return {ok:Boolean(env.flag)};}",
+  test:"import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport {createDefaultCapabilityBus} from '../src/capabilities/default-bus.js';\ntest('check flag',async()=>{const id='fixture.audit.verify';const bus=createDefaultCapabilityBus({env:{flag:true}});assert.ok((await bus.execute(id,{})).ok);assert.equal((await createDefaultCapabilityBus({}).execute(id,{})).ok,false);});"};
  for(const bad of [{id:'invalid'},{test:''},{handler:'async input=>{return {ok:true}}'},{handler:'async input=>true'},{bus:'return true'},{test:'test(1)'},{changes:[]},{path:'src/unapproved.js'}])await assert.rejects(()=>accept({...candidate,...bad}));
  await assert.rejects(()=>accept({...candidate,test:"import '../src/unavailable-proof-import.js';\n"+candidate.test}),/MENTOR_MISSING_IMPORT/);
  const out=await accept(candidate);

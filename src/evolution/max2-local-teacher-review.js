@@ -183,7 +183,9 @@ export function buildLocalTeacherMessages(job){
     typeof r.objective!=='string'||!r.objective.trim())return null;
  let files=usableTeacherPaths(i,r.candidate.repository,r.target_sha);
  if(!files.length)return null;
- if(r.spec.local_proof_transport!==undefined&&(r.spec.local_proof_transport!=='bounded-text-v1'||
+ if((r.spec.local_proof_transport!==undefined||r.spec.local_proof_result!==undefined)&&(
+    r.spec.local_proof_transport!==undefined&&r.spec.local_proof_transport!=='bounded-text-v1'||
+    r.spec.local_proof_result!==undefined&&r.spec.local_proof_result!=='ok-v1'||
     r.spec.local_planning_prompt_version!==7||r.spec.local_focus!==undefined||r.spec.local_coder_prompt_version!==undefined||
     job.optional_context?.proof_recipe_only!==true||r.spec.roadmap_id!==job.optional_context.roadmap_id))return null;
  if(r.spec.local_incident_format!==undefined&&(r.spec.local_incident_format!=='compact-v2'||
@@ -224,7 +226,7 @@ export function buildLocalTeacherMessages(job){
  // characters while its entire objective still fits this existing bound.
  // Only compact optional inspected paths; preserve the full objective, exact
  // candidate SHA and prior review. Never silently trim the goal.
- const encodeEvidence=paths=>JSON.stringify({objective:r.objective,sha:r.target_sha,inspectedFiles:paths,...(reviewed?{reviewedRanges:reviewed}:{}),...(r.spec.local_proof_transport?{proofTransport:r.spec.local_proof_transport}:{}),...(r.spec.local_proof_format?{proofFormat:r.spec.local_proof_format}:{}),...(r.spec.local_incident_format?{incidentFormat:r.spec.local_incident_format}:{}),...(r.spec.local_incident_plan?{incidentPlan:r.spec.local_incident_plan}:{}),...(feedback?{previousCoderIssue:feedback}:{}),...(previous?{previousReview:previous}:{})});
+ const encodeEvidence=paths=>JSON.stringify({objective:r.objective,sha:r.target_sha,inspectedFiles:paths,...(reviewed?{reviewedRanges:reviewed}:{}),...(r.spec.local_proof_transport?{proofTransport:r.spec.local_proof_transport}:{}),...(r.spec.local_proof_result?{proofResult:r.spec.local_proof_result}:{}),...(r.spec.local_proof_format?{proofFormat:r.spec.local_proof_format}:{}),...(r.spec.local_incident_format?{incidentFormat:r.spec.local_incident_format}:{}),...(r.spec.local_incident_plan?{incidentPlan:r.spec.local_incident_plan}:{}),...(feedback?{previousCoderIssue:feedback}:{}),...(previous?{previousReview:previous}:{})});
  let evidence=encodeEvidence(files.slice(0,6));
  if(evidence.length>2000){
   if(reviewed)return null;

@@ -467,3 +467,32 @@ Ne jamais reconstituer un avis ni rejouer une commande depuis un message du chat
 Les scénarios de régression sont enregistrés dans
 `tests/gen2/max2-local-teacher-review.test.mjs` via
 `tests/helpers/max2-teacher-proof-turn.mjs`.
+
+## Contrat V7 des tests produits par le codeur
+
+Les nouvelles revues de recettes logicielles indiquent `local_proof_result=ok-v1`.
+Teacher voit ce choix et le codeur reçoit le contrat de sortie. L’absence de
+cette option conserve le texte des demandes historiques. Aucun ancien reçu
+ne reçoit une nouvelle empreinte ni un nouvel avis.
+
+Le diagnostic prend un objet vide et doit vérifier les preuves disponibles
+dans son environnement. Sa sortie inclut uniquement le booléen obligatoire
+`ok`. Le nouveau test exerce cette même capacité avec des données distinctes
+de réussite et de refus. Le contrôle structurel accepte les appels directs
+au bus dans des tests asynchrones Node, y compris via des constantes locales.
+Il rejette notamment un test désactivé, une assertion sans rapport ou une
+promesse de refus que le test n’attend pas.
+
+Dans le seul module de test neuf, le générateur complète un troisième
+argument absent par `{owner:'max2-test',permissions:[]}` sur les appels
+reconnus. Un contexte explicite reste intact. Le test doit aussi passer
+une seconde analyse sans aucune retouche. Le code de production ne reçoit
+aucun droit. Les règles de sécurité et les autorisations du bus restent
+identiques.
+
+Le contrôle structurel ne peut pas démontrer la validité métier d’un test.
+L’essai de référence utilise la définition produite et une fonction écrite
+pour le test sur le bus réel avec SQLite en mémoire. Il vérifie le passage
+dans la fonction, le refus attendu, l’audit et l’invalidation sur changement
+de version ou d’événement. Les propositions d’un modèle restent soumises aux
+tests isolés de la candidate, à la revue et aux contrôles de publication.

@@ -2151,6 +2151,13 @@ test('two archived V7 results teach the next Teacher without replay or lending a
  review.optional_context=job.optional_context;
  Object.assign(spec,{roadmap_id:job.optional_context.roadmap_id,local_teacher_prompt_version:2,local_planning_prompt_version:7});
  const plain=buildLocalTeacherMessages(review);
+ spec.local_proof_result='ok-v1';
+ const reviewed=buildLocalTeacherMessages(review);
+ assert.equal(JSON.parse(reviewed[1].content).proofResult,'ok-v1');
+ spec.local_proof_result='unknown';
+ assert.equal(buildLocalTeacherMessages(review),null);
+ delete spec.local_proof_result;
+ assert.deepEqual(buildLocalTeacherMessages(review),plain);
  spec.local_proof_questions=ids;
  const newer=buildLocalTeacherMessages(review);
  assert.ok(newer);assert.notDeepEqual(newer,plain);

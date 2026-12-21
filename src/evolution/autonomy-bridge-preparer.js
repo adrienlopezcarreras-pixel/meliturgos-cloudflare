@@ -662,6 +662,7 @@ async function generateMax2Implementation({env,repository,current,authority,impl
    inspectedFiles,allowedPaths,...(visibleFiles?{visibleFiles}:{}),
    ...(local?{promptVersion:current.result_json.teacher_bridge.request?.spec?.local_coder_prompt_version,
     planningVersion:current.result_json.teacher_bridge.request?.spec?.local_planning_prompt_version,
+    proofResult:current.result_json.teacher_bridge.request?.spec?.local_proof_result,
     feedback:current.result_json.teacher_bridge.request?.spec?.local_coder_feedback}:{})});
  const messages=local&&request.proofTarget&&request.messages?request.messages:[{role:'user',content:request.prompt}];
  const inputs={messages,max_tokens:spec.outputLimit};
