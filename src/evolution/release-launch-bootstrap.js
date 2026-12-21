@@ -1103,6 +1103,19 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
     }, { status: tick?.ok === false ? 409 : 200, headers: { 'cache-control': 'no-store' } });
   }
 
+  // The deep proof runs while the backup binder holds the scheduler.
+  // Read an existing hold without emitting the final restart signal. A
+  // missing hold still requires the ordinary authenticated pause below.
+  if (phase === 'pause' && primaryAuthorized && max2OnlyRuntime(env) &&
+      request.headers.get('x-mel-release-stage') === 'before-proofs') {
+    const held = await readControl(env.DB);
+    if (held?.paused === true && held.max_autonomy === false && held.max_remembered === true &&
+        held.source === 'release-predeploy-binder' && held.reason === 'predeploy-release-safety' &&
+        held.max2_continuity?.deliveryRun && continuousLocalPolicy(held)) {
+      return releasePauseResponse(held);
+    }
+  }
+
   // A deployment may inherit RUNNING/MAX control state from the previous SHA.
   // While the owner is present, force the new release into PAUSED. Only the
   // owner-authenticated Resume/MAX endpoint may approve and start this SHA.
@@ -1113,16 +1126,7 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
   let releaseControl = null;
   if (phase === 'pause' || phase === 'all') {
     try {
-      // An authenticated release asks for a pause twice. At the first
-      // call retain the existing binder hold. Only the final call marks
-      // the release ready for a verified restart by the scheduler.
-      const preliminary=phase==='pause'&&primaryAuthorized&&max2OnlyRuntime(env)&&
-        request.headers.get('x-mel-release-stage')==='before-proofs';
-      const held=preliminary?await readControl(env.DB):null;
-      const keepHold=held?.paused===true&&held.max_autonomy===false&&held.max_remembered===true&&
-        held.source==='release-predeploy-binder'&&held.reason==='predeploy-release-safety'&&
-        held.max2_continuity?.deliveryRun&&continuousLocalPolicy(held);
-      releaseControl = keepHold?held:await setControl(env?.DB, releaseAutonomyPatch(survival.active === true && !max2OnlyRuntime(env)));
+      releaseControl = await setControl(env?.DB, releaseAutonomyPatch(survival.active === true && !max2OnlyRuntime(env)));
     } catch (error) {
       // Preserve fail-closed semantics and report only known conflict codes.
       const codes = new Set(['AUTONOMY_CONTROL_CHANGED','AUTONOMY_ROLLBACK_IN_PROGRESS',
@@ -1717,20 +1721,7 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
     }, { status: ok ? 200 : 500, headers: { 'cache-control': 'no-store' } });
   }
 
-  if (phase === 'pause') {
-    const paused = releaseControl?.paused === true;
-    const maxDisabled = releaseControl?.max_autonomy === false;
-    return Response.json({
-      ok: paused && maxDisabled,
-      status: paused && maxDisabled ? 'RELEASE_PAUSED' : 'RELEASE_PAUSE_FAILED',
-      phase,
-      paused,
-      max_autonomy: releaseControl?.max_autonomy === true,
-      control_status: releaseControl?.status || null,
-      autonomy_started: false,
-      owner_launch_required: true,
-    }, { status: paused && maxDisabled ? 200 : 409, headers: { 'cache-control': 'no-store' } });
-  }
+  if (phase === 'pause') return releasePauseResponse(releaseControl);
 
   if (phase === 'backup') {
     let existing = null;
@@ -1902,3 +1893,18 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
 
 export const __launchBootstrapTest = Object.freeze({
   runConnectionProof, equalToken, safeReadiness, requestPhase, exactShaReusableAlternative });
+
+function releasePauseResponse(releaseControl) {
+  const paused = releaseControl?.paused === true;
+  const maxDisabled = releaseControl?.max_autonomy === false;
+  return Response.json({
+    ok: paused && maxDisabled,
+    status: paused && maxDisabled ? 'RELEASE_PAUSED' : 'RELEASE_PAUSE_FAILED',
+    phase: 'pause',
+    paused,
+    max_autonomy: releaseControl?.max_autonomy === true,
+    control_status: releaseControl?.status || null,
+    autonomy_started: false,
+    owner_launch_required: true,
+  }, { status: paused && maxDisabled ? 200 : 409, headers: { 'cache-control': 'no-store' } });
+}
