@@ -1,5 +1,6 @@
 # MEL — Index d’expérience développement
 
+- `codex-ci-observation-livraison-20261221` — exiger les exécutions exactes, leurs étapes, leurs pièces et leur ordre temporel pour constater une CI avant déploiement.
 - `codex-max2-preuves-cumulatives-20261221` — conserver les preuves métier initiales et éviter de rejouer un diagnostic auxiliaire déjà vérifié sur la version active.
 - `codex-max2-preuve-bus-20261221` — exécuter le diagnostic avec son schéma réel et distinguer un refus métier d’une erreur de contexte du test.
 - `codex-max2-preuve-pendant-attente-20261221` — exécuter un contrôle logiciel pendant une attente de profil et rendre la place à la même demande Teacher.

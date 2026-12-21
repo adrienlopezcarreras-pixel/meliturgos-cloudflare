@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-ci-observation-livraison-20261221',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Contrôler la sécurité et la chronologie de la livraison active depuis CORE.',
+    input: 'La lecture de la liste des exécutions réussit. La suite de tests peut concerner un autre commit ou avoir abouti après la livraison.',
+    before: 'Assimiler le succès du lecteur GitHub à la validation de la suite et des dépendances de la version utilisée.',
+    after: 'Vérifier le dépôt, les branches, les révisions, les tentatives, les étapes et les pièces de la CI. Comparer la fin de la CI au début de la mise en production. Rapprocher le reçu de son propre événement audité. Laisser la preuve ouverte au moindre doute.',
+    rationale: 'La capacité de consulter un historique ne démontre ni ce qui a été testé ni dans quel ordre les opérations se sont déroulées.',
+    tests: ['tests/core-release-evidence.test.mjs','tests/core-reader-check.test.mjs'],
+    tags: ['max2','ci','audit','release'],
+    validated: false,
+    quality: 1,
+    created_at: 1797819762090
+  }),
+  Object.freeze({
     id: 'codex-max2-preuves-cumulatives-20261221',
     source: 'codex',
     domain: 'autonomy',

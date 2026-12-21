@@ -9,7 +9,7 @@ import {roadmapCodeMissionGoal} from '../src/evolution/roadmap-code-missions.js'
 import {decodeMax2LocalPlanJson} from '../src/evolution/max2-local-plan-json.js';
 import {createMax2LocalMentorRequest as prepare, validateMax2MentorResponse} from '../src/learning/mentor-engine.js';
 
-import {copyFileSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {pathToFileURL} from 'node:url';
@@ -17,6 +17,16 @@ import {sqliteD1} from './helpers/sqlite-d1.mjs';
 import {D1DevJobRepository} from '../src/dev/d1-dev-job-repository.js';
 
 const root = new URL('../', import.meta.url);
+function isolatedRoadmap(t){
+  const base=mkdtempSync(join(tmpdir(),'max2-profiles-'));
+  t.after(()=>rmSync(base,{recursive:true,force:true}));
+  mkdirSync(join(base,'diagnostics'));
+  for(const name of ['core-reader-sample.js','core-release-evidence.js'])
+    copyFileSync(new URL('src/diagnostics/'+name,root),join(base,'diagnostics',name));
+  const dir=join(base,'roadmap');
+  mkdirSync(dir);
+  return dir;
+}
 const roadmap = flattenRoadmap();
 const parent = roadmap.find(row => row.id === 'MEL-UI-AUDIT-01');
 function inputs(row) {
@@ -147,8 +157,7 @@ test('fixture',async()=>{
   const compact = prepare(widePlan(parent));
   const other = await validateMax2MentorResponse({raw,request:compact,pathExists:async path=>existsSync(new URL(path,root))});
   assert.deepEqual(other.changes, result.changes);
-  const dir = mkdtempSync(join(tmpdir(), 'max2-parent-'));
-  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  const dir=isolatedRoadmap(t);
   writeFileSync(join(dir,'package.json'), '{"type":"module"}');
   for (const name of ['proof-recipe-contracts','roadmap-code-contracts','roadmap-code-acceptance']) {
     copyFileSync(new URL('src/roadmap/'+name+'.js', root), join(dir,name+'.js'));
@@ -231,8 +240,7 @@ test('fixture',async()=>{
 });`
   });
   const result=await validateMax2MentorResponse({raw,request,pathExists:async path=>existsSync(new URL(path,root))});
-  const dir=mkdtempSync(join(tmpdir(),'max2-supplementary-'));
-  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const dir=isolatedRoadmap(t);
   writeFileSync(join(dir,'package.json'),'{"type":"module"}');
   for(const name of ['proof-recipe-contracts','roadmap-code-contracts','roadmap-code-acceptance','roadmap-truth'])
     copyFileSync(new URL('src/roadmap/'+name+'.js',root),join(dir,name+'.js'));
@@ -318,8 +326,7 @@ test('one SQL join checks all supplementary profiles without sharing proof acros
   const rows=roadmap.filter(row=>ROADMAP_PROOF_SOURCES[row.id] && !ROADMAP_RECERTIFICATION_PROFILES[row.id] &&
     proofRecipeRoadmapItem(row) && inputs(row).inspectedFiles[3].absent_at_candidate);
   assert.ok(rows.some(r=>r.id==='GEN2-06'));
-  const dir=mkdtempSync(join(tmpdir(),'max2-profiles-'));
-  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const dir=isolatedRoadmap(t);
   writeFileSync(join(dir,'package.json'),'{"type":"module"}');
   for(const name of ['proof-recipe-contracts','roadmap-code-contracts','roadmap-code-acceptance','roadmap-truth'])
     copyFileSync(new URL('src/roadmap/'+name+'.js',root),join(dir,name+'.js'));

@@ -1,3 +1,5 @@
+import {readAuditedCi} from '../diagnostics/core-release-evidence.js';
+import {key as readerKey} from '../diagnostics/core-reader-sample.js';
 // Vérité de la roadmap : chaque élément « DONE_VERIFIED » est confronté aux
 // exécutions réelles en production des capacités qui le prouvent.
 //
@@ -342,6 +344,12 @@ export async function computeRoadmapTruth(db, phases, { now = Date.now(), deploy
   const compiled = typeof MEL_DEPLOYED_GIT_SHA !== 'undefined' ? MEL_DEPLOYED_GIT_SHA : '';
   const sha = String(compiled || deployedSha).toLowerCase();
   const ids = new Set((Array.isArray(phases) ? phases : []).flatMap(p => Array.isArray(p?.items) ? p.items.map(r => r.id) : []));
+  if(ids.has('MEL-SEC-03')||ids.has('MEL-REL-02')){
+    const cap='github.actions.runs.read',prior=evidence.capabilities.get(cap);
+    const ci=prior?.ok>0?await readAuditedCi(db,readerKey,sha,now,since):null;
+    evidence.capabilities.set(cap,{...prior,ok:ci?1:0,last_ok:ci?.at??null,
+      ...(ci?{deployed_sha:sha,ci_run_id:ci.ci_id,release_run_id:ci.release_id}:{})});
+  }
   await bindRuntimeReceipts(db, evidence, now, sha, ids);
   const items = {};
   const counts = Object.fromEntries(Object.values(ROADMAP_TRUTH).map(k => [k, 0]));
