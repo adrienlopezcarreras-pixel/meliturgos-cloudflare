@@ -30,7 +30,7 @@ export async function consumeMax2OneClickIntent({env,job,runtimeLeaseOwner,signa
   }
   const bridge=current.result_json.teacher_bridge;
   const candidateScope=candidateLaunch(env,control);
-  if((control.max2_candidate_authorization||control.reason?.startsWith('owner-candidate-package-'))&&!candidateScope)
+  if((control.max2_continuity?.deliveryRun||control.max2_candidate_authorization||control.reason?.startsWith('owner-candidate-package-'))&&!candidateScope)
     return wait('MAX2_LOCAL_PUBLICATION_DISABLED');
   if(candidateScope&&(bridge.request.target_sha!==workerSha||bridge.request.candidate.sha!==workerSha))
     return wait('MAX2_LOCAL_APPROVED_RELEASE_PENDING');

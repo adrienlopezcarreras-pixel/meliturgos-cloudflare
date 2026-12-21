@@ -1,3 +1,4 @@
+import {councilIndex,localCritique} from './max2-validation-council.js';
 import {authorizedPackage} from './max2-candidate-qualification.js';
 // Read-only admission and atomic claim fence for pinned MAX2 Ollama commands.
 // Generic/unpinned Companion commands retain their existing admission policy.
@@ -50,14 +51,15 @@ export async function readMax2LocalCommandClaimFence({env,row,plan,now=Date.now(
   const worker=String(env.MEL_DEPLOYED_GIT_SHA||(typeof MEL_DEPLOYED_GIT_SHA!=='undefined'?MEL_DEPLOYED_GIT_SHA:'')).toLowerCase();
   if(worker!==g.workerSha)return reject();
   const raw=await db.prepare('SELECT id,status,requested_by,updated_at,result_json FROM dev_jobs WHERE id=?').bind(g.jobId).first();
-  if(!raw||raw.status!=='TEACHER_APPROVED'||typeof raw.result_json!=='string')return reject();
+  if(!raw||!['TEACHER_APPROVED','REPAIR_REQUIRED'].includes(raw.status)||typeof raw.result_json!=='string')return reject();
   const j=JSON.parse(raw.result_json),job={...raw,result_json:j};
   const auth=await readMax2OwnerCutover(db,job,{now,required:true});
   if(!auth.allowed||JSON.stringify(auth.grant)!==JSON.stringify(g)||
      auth.controlRow.status!==control.status||auth.controlRow.last_seen!==control.last_seen||
      auth.controlRow.metadata_json!==control.metadata_json)return reject();
   if(g.localPublication===true&&!await authorizedPackage(env,auth,job,now))return reject('MAX2_LOCAL_PUBLICATION_DISABLED');
-  const records=j.max2_local_journal;
+  const council=raw.status==='REPAIR_REQUIRED';
+  const records=council?j.max2_council_journal:j.max2_local_journal;
   if(!Array.isArray(records)||records.length>32)return reject();
   const matches=records.filter(x=>x?.commandId===row.id);
   if(matches.length!==1)return reject();
@@ -74,7 +76,17 @@ export async function readMax2LocalCommandClaimFence({env,row,plan,now=Date.now(
      dag.candidate_sha!==g.candidateSha||!await verifyWorkDag(dag))return reject();
   let spec,phase,requestDigest;
   const ix=dag.nodes.findIndex(n=>n.id===record.nodeId);
-  if(ix>=0){
+  if(council){
+   const index=councilIndex(record.nodeId);
+   const messages=localCritique(job,JSON.parse(control.metadata_json),index);
+   if(!messages||JSON.stringify(p.messages)!==JSON.stringify(messages)||p.schema_mode!==undefined||
+      p.temperature!==0||dag.status!=='COMPLETED'||records[index]!==record)return reject();
+   spec=g.modelSpecs[index];phase='PLAN';
+   requestDigest=(await createMax2LocalOperation({jobId:g.jobId,nodeId:record.nodeId,candidateSha:g.candidateSha,
+    ownerControlVersion:g.ownerControlVersion,phase,policy:'LOCAL_ONLY',jobRevision:raw.updated_at,
+    workerSha:g.workerSha,teacherRequestId:g.teacherRequestId,deviceId:spec.deviceId,model:spec.model,
+    modelDigest:spec.modelDigest,inputs:{messages,max_tokens:spec.outputLimit}})).requestDigest;
+  }else if(ix>=0){
    const n=dag.nodes[ix],v=n.payload;
    spec=g.modelSpecs[ix];phase='PLAN';requestDigest=v?.requestDigest;
    if(dag.nodes.length!==2||n.status!=='RUNNING'||v?.schema!=='mel.max2.receipt-step/v1'||
@@ -128,11 +140,11 @@ export async function readMax2LocalCommandClaimFence({env,row,plan,now=Date.now(
    ' AND ?>'+NOW_SQL+' AND ?>'+NOW_SQL+
    ' AND EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=? AND last_seen=? AND metadata_json=? AND last_seen>'+NOW_SQL+')'+
    " AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND COALESCE(UPPER(status),'') NOT IN ('CLEAR','RUNNING'))"+
-   " AND EXISTS (SELECT 1 FROM dev_jobs WHERE id=? AND status='TEACHER_APPROVED' AND updated_at=? AND result_json=?)"+
+   " AND EXISTS (SELECT 1 FROM dev_jobs WHERE id=? AND status=? AND updated_at=? AND result_json=?)"+
    ' AND ?=('+SINGLE_FLIGHT_AUTONOMY_JOB_SQL+')';
   return {ok:true,required:true,sql,bindings:[row.plan_json,row.session_id,row.device_id,device.metadata,...(mode==='running'?[metadata.engine_heartbeat_at]:[]),
    'mel-autonomy-control',control.status,control.last_seen,control.metadata_json,g.expiresAt,record.deadlineAt,
    AUTONOMY_RUNTIME_LEASE_KEY,lease.status,lease.last_seen,lease.metadata_json,MAINTENANCE_FENCE_ID,
-   raw.id,raw.updated_at,raw.result_json,raw.id]};
+   raw.id,raw.status,raw.updated_at,raw.result_json,raw.id]};
  }catch{return reject();}
 }

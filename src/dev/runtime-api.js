@@ -136,6 +136,7 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
 
   const bridge = path.startsWith('/api/dev-bridge');
   // Only the cloud bridge workflow's claim/result calls may use OIDC.
+  let bridgeIdentity=null;
   const oidcBridge = bridge && isOidcBridgeCall(request);
   if (bridge && !oidcBridge) {
     const denied = authorizeDevBridge(request, env || {});
@@ -153,6 +154,7 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
         allowedWorkflows: ['gen2-42-apply-ready-bridge.yml'],
         allowedEvents: ['workflow_dispatch'],
       });
+      bridgeIdentity=oidc.identity;
       if (!oidc.ok) return Response.json({ error: oidc.code || 'BRIDGE_AUTH_REQUIRED', code: oidc.code || 'BRIDGE_AUTH_REQUIRED' }, { status: oidc.status || 401, headers: { 'cache-control': 'no-store' } });
     }
     const body = await request.json().catch(() => ({}));
@@ -368,7 +370,7 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
         const candidateJob = await repo.get(requestedJobId);
         if (isDedicatedMelWorkJob(candidateJob)) return Response.json({ job: null, code: 'MEL_WORK_DEDICATED_ROUTE_REQUIRED' }, { status: 409 });
         if(requireLocal&&candidateJob?.requested_by==='mel-autonomy'){
-          const authority=await verifyMax2BridgeAuthorization(env.DB,candidateJob,{requireLocal});
+          const authority=await verifyMax2BridgeAuthorization(env.DB,candidateJob,{requireLocal,env:oidcBridge?env:null});
           if(!authority.allowed)return Response.json({job:null,code:authority.code||'MAX2_BRIDGE_AUTHORITY_REVOKED'},{status:409});
         }
         if (await isCouncilRejectedPackage(candidateJob, candidateJob?.files_json))
@@ -383,7 +385,7 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
           { job: null, code: 'LOCAL_FALLBACK_NOT_AUTHORIZED_OR_CLOUD_AVAILABLE' }, { status: 409 });
       }
       const job = requestedJobId && typeof repo.claimPrepared === 'function'
-        ? await repo.claimPrepared(requestedJobId,{requireLocal})
+        ? await repo.claimPrepared(requestedJobId,{requireLocal,env:oidcBridge?env:null})
         : await repo.claim({requireLocal});
       if (!job) {
         return Response.json(
@@ -418,7 +420,7 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
         return Response.json({ ok: false, code: 'PRECOMMIT_JOB_NOT_CLAIMED_READY' }, { status: 409 });
       const requireLocal=env?.MEL_AUTONOMY_ENGINE==='MAX2_ONLY';
       if(isMax2ReceiptMission(job)||(requireLocal&&job.requested_by==='mel-autonomy')){
-        const authority=await verifyMax2BridgeAuthorization(env.DB,job,{requireLocal});
+        const authority=await verifyMax2BridgeAuthorization(env.DB,job,{requireLocal,env:oidcBridge?env:null});
         if(!authority.allowed)return Response.json({ok:false,code:authority.code==='MAX2_LEGACY_BRIDGE_RETIRED'?authority.code:'MAX2_BRIDGE_AUTHORITY_REVOKED'},{status:409});
       }
       if (job.requested_by === 'mel-autonomy') {
@@ -441,6 +443,20 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
       const job = await repo.get(body.job_id);
       requireValue(job, 'JOB_NOT_FOUND', 404);
       requireValue(!isDedicatedMelWorkJob(job), 'MEL_WORK_DEDICATED_ROUTE_REQUIRED', 409);
+      // A late result must never replace a new review or a later test.
+      const prior=job.result_json?.max2_delivery_result;
+      const previousRun=prior?.run??job.result_json?.max2_validation?.run;
+      if(previousRun&&bridgeIdentity?.run_id===previousRun){
+        return Response.json({ok:true,id:job.id,status:job.status,already_recorded:true});
+      }
+      if(prior||job.result_json?.max2_validation&&job.status!=='CLAIMED')
+        return Response.json({ok:false,code:'MAX2_BRIDGE_RESULT_NOT_CURRENT'},{status:409});
+      if(job.status==='CLAIMED'&&isMax2ReceiptMission(job)){
+        const control=await getAutonomyControl(env.DB);
+        if(control.max2_continuity?.deliveryRun&&(!oidcBridge||bridgeIdentity.run_id!==body.result_json?.github_run_id||
+           bridgeIdentity.sha!==control.launch_approved_sha||control.max2_cutover?.jobId!==job.id))
+          return Response.json({ok:false,code:'MAX2_BRIDGE_RESULT_NOT_CURRENT'},{status:409});
+      }
       let submitted = body.result_json || body.result || null;
       if (body.status === 'READY_FOR_REVIEW' && !submitted) {
         submitted = (body.tests || body.tests_json || body.diff_summary)
@@ -451,6 +467,12 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
       const normalizedBody = { ...body, result_json: submitted || {} };
       const tests = normalizeBridgeTests(normalizedBody, job.tests_json);
       const mergedResult = mergeBridgeResult(job, normalizedBody);
+      let validated=null;
+      if(oidcBridge&&isMax2ReceiptMission(job)&&job.status==='CLAIMED'){
+        const {deliveryResult}=await import('../evolution/max2-delivery.js');
+        validated=await deliveryResult({env,job,bridge:mergedResult.dev_bridge,identity:bridgeIdentity});
+        if(validated)mergedResult.max2_delivery_result=validated;
+      }
       const effectiveStatus = mergedResult.dev_bridge?.status || String(body.status || job.status || '').slice(0, 80) || job.status;
       const patch = {
         status: effectiveStatus,
@@ -465,7 +487,12 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
         },
         error: body.error ? String(body.error).slice(0, 500) : null,
       };
-      const updated = await repo.update(job.id, patch);
+      const updated = await repo.update(job.id, patch,validated?{expected:job}:undefined);
+      if(validated?.decision==='ASK_LOCAL_COUNCIL'){
+        // REPAIR_REQUIRED retains the single mission slot. Its failed package
+        // is not claimable. Keep the approved local reviewers available.
+        return Response.json({...updated,validation:'ASK_LOCAL_COUNCIL'});
+      }
       // The owner wants ONE roadmap mission at a time. A failed autonomous
       // Bridge must pause the runtime before any further mission is admitted.
       // Do not override an owner STOP or a concurrent owner resume: CAS binds

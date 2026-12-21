@@ -702,3 +702,14 @@ Une première paire refusée puis une réponse incomplète peuvent conduire à u
 MAX2 vérifie à nouveau les trois avis de Teacher, les quatre ou cinq commandes de plan et les données de l’incident. L’écriture D1 compare les reçus bruts, la version du registre et la demande enregistrée, sous contrôle du mandat et du verrou de la mission. Une commande en cours, un résultat ambigu, une preuve modifiée ou un arrêt du propriétaire empêchent le report.
 
 Le code `MAX2_LOCAL_PLAN_DEFERRED` indique que la mission conserve son identifiant et ses archives au second passage. Aucun calcul ne repart pendant cette transition. Les autres missions peuvent obtenir leur propre inspection au cycle suivant. La correction reste à prouver. Une réponse valable dans la paire exclut le motif de double refus.
+
+### Mandat de livraison et validation du code
+
+Le propriétaire peut signer `DELIVER_LOCAL_MAX2` dans le workflow de lancement local après une publication vérifiée. Le choix reste actif jusqu’à son arrêt. Les options de planification et de brouillon conservent leurs limites initiales. Le mandat de livraison est attaché aux modèles locaux, au poste, au contrôle du propriétaire et à la version approuvée. Un changement de version exige une nouvelle lecture de l’état du déploiement, puis une revue Teacher adaptée. L’arrêt invalide la décision.
+
+* Le pont revalide les commandes locales, le poste, la mission et Teacher. Une seule prise de commande est permise. Les tests de syntaxe et la suite demandée doivent réellement s’exécuter.
+* En cas de succès, la promotion vérifie le reçu du pont GitHub, la révision exacte de la candidate, sa CI et le contrôle propriétaire. Aucun avis du Council n’est enregistré pour cette voie. Les contrôles de sauvegarde et de publication restent applicables.
+* Un échec de test confirmé avant application déclenche une consultation de deux modèles locaux du Council. Chaque modèle reçoit les catégories de tests, sans journaux privés. Seule une catégorie de correction entre dans la revue suivante. La révision rejetée reste archivée. La même mission repasse par Teacher, la préparation du code et les tests, dans la limite de réparation existante.
+* Un résultat absent, une interruption de transport ou un échec de publication ne prouvent pas un échec de test. Vérifier le reçu avant toute autre tentative. Une CI rouge après application reste gérée par le traitement des échecs de candidate.
+
+Les tests isolés utilisent SQLite et des réponses modèles contrôlées. Ils vérifient le protocole et ne prouvent aucune livraison réelle du poste.

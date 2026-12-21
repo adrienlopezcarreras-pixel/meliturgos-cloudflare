@@ -20,7 +20,7 @@ on:
         required: true
         type: string
       confirm:
-        description: START_LOCAL_MAX2 for planning, PREPARE_LOCAL_MAX2_CANDIDATE for one locally verified draft. No application or release.
+        description: START_LOCAL_MAX2 for a plan, PREPARE_LOCAL_MAX2_CANDIDATE for a draft, DELIVER_LOCAL_MAX2 for ongoing local missions through tested delivery until STOP.
         required: true
         type: string
 permissions:
@@ -32,7 +32,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   launch:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.run_attempt == 1 && (inputs.confirm == 'START_LOCAL_MAX2' || inputs.confirm == 'PREPARE_LOCAL_MAX2_CANDIDATE') && inputs.sha == github.sha
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.run_attempt == 1 && (inputs.confirm == 'START_LOCAL_MAX2' || inputs.confirm == 'PREPARE_LOCAL_MAX2_CANDIDATE' || inputs.confirm == 'DELIVER_LOCAL_MAX2') && inputs.sha == github.sha
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     steps:
@@ -58,6 +58,7 @@ jobs:
           curl -fsS --max-time 15 "$base/control" |
             jq -e --argjson v "$OWNER_VERSION" --argjson r "$REVISION" '.paused==true and .max_autonomy==false and .source=="release-launch-bootstrap" and .reason=="NEW_RELEASE_AWAITING_OWNER_LAUNCH" and .owner_control_version==$v and .updated_at==$r' >/dev/null
           case "$OWNER_CHOICE" in
+            DELIVER_LOCAL_MAX2) scope=mel-max2-owner-delivery; prepare=true ;;
             START_LOCAL_MAX2) scope=mel-max2-owner-local; prepare=false ;;
             PREPARE_LOCAL_MAX2_CANDIDATE) scope=mel-max2-owner-package; prepare=true ;;
             *) exit 1 ;;
@@ -77,4 +78,7 @@ jobs:
           curl -fsS --max-time 15 "$base/control" |
             jq -e --arg sha "$TARGET_SHA" '.max_autonomy==true and .paused==false and .owner_stopped==false and .launch_approved_sha==$sha'
           test "$http" = 200
+          if [[ "$OWNER_CHOICE" == 'DELIVER_LOCAL_MAX2' ]]; then
+            jq -e '.delivery_until_stop==true' "$out"
+          fi
           jq -e --arg sha "$TARGET_SHA" --argjson prepare "$prepare" '.ok==true and .sha==$sha and .scope=="LOCAL_ONLY" and .local_publication==false and ((.candidate_preparation//false)==$prepare) and .advanced==false' "$out"

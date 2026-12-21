@@ -188,7 +188,7 @@ export async function refreshExpiredMax2OwnerCutover(db,job,{env,now=Date.now(),
 async function hash(value){return [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value))))].map(b=>b.toString(16).padStart(2,'0')).join('');}
 // Bridge publication is not permission to apply code. Check the same
 // persisted approval and exact bytes at dispatch, atomic claim and precommit.
-export async function verifyMax2BridgeAuthorization(db,job,{now=Date.now(),requireLocal=false}={}){
+export async function verifyMax2BridgeAuthorization(db,job,{now=Date.now(),requireLocal=false,env=null}={}){
  if(!isMax2ReceiptMission(job)){
   if(requireLocal&&job?.requested_by==='mel-autonomy')return {allowed:false,selected:true,code:'MAX2_LEGACY_BRIDGE_RETIRED'};
   return {allowed:true,selected:false};
@@ -214,7 +214,12 @@ export async function verifyMax2BridgeAuthorization(db,job,{now=Date.now(),requi
    const {verifyMax2LocalPublicationReceipts}=await import('./max2-local-publication-proof.js');
    const localProof=await verifyMax2LocalPublicationReceipts(db,job,g);
    if(!localProof.ok)return {selected:true,allowed:false,code:localProof.code};
-   // Even verified candidate bytes are not a live qualification or release.
+   if(requireLocal&&env?.DB===db){
+    const {qualifyDeliveryBridge}=await import('./max2-candidate-qualification.js');
+    if(await qualifyDeliveryBridge(env,auth,job,now))
+     return {...auth,localProofVerified:true,delivery:true,releaseAuthorized:false};
+   }
+   // A historical one-draft authorization still stops here.
    return {selected:true,allowed:false,code:'MAX2_LOCAL_BRIDGE_LIVE_QUALIFICATION_REQUIRED',localProofVerified:true};
   }
   return auth;

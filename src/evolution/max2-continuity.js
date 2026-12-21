@@ -44,8 +44,13 @@ export async function advanceCompletedLocalMission({env,control,owner,signal,now
       grant.launchGateDigest!==control.launch_gate_digest||control.max2_one_click_review?.jobId!==grant.jobId)return control;
   const job=await env.DB.prepare('SELECT id,status,updated_at FROM dev_jobs WHERE id=?').bind(grant.jobId).first();
   if(!job||!['COMPLETED','DONE_VERIFIED'].includes(job.status)||signal?.aborted)return control;
+  if(control.max2_continuity?.deliveryRun){
+    const {deliveryProjection}=await import('./max2-delivery.js');
+    const active=await deliveryProjection(env,control);
+    if(active.max2_delivery==='AWAIT_EXACT_CI')return control;
+  }
   const next={...control,updated_at:Math.max(now,control.updated_at+1),
-    max2_continuity:{schema:'mel.max2.continuity/v1',ownerVersion:control.owner_control_version,policy}};
+    max2_continuity:{...control.max2_continuity,schema:'mel.max2.continuity/v1',ownerVersion:control.owner_control_version,policy}};
   delete next.max2_cutover;
   delete next.max2_one_click_review;
   delete next.max2_candidate_authorization;

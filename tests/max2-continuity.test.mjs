@@ -71,3 +71,28 @@ test('a live Worker change rechecks the exact version, and a different PC cannot
  f.env.MEL_MAX2_ONE_CLICK_LOCAL_MODELS=f.env.MEL_MAX2_ONE_CLICK_LOCAL_MODELS.replace('test-pc','other-pc');
  assert.equal((await f.resume(live,()=>assert.fail())).updated_at,live.updated_at);
 });
+
+test('signed delivery survives a verified release until a concurrent owner stop',async t=>{
+ const f=await fixture(t);
+ f.env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED='OWNER_SIGNED_CANDIDATE';
+ const {candidateLaunch}=await import('../src/evolution/max2-candidate-qualification.js');
+ assert.equal(candidateLaunch(f.env,f.launch),null);
+ const hold=await f.pause('release-launch-bootstrap','NEW_RELEASE_AWAITING_OWNER_LAUNCH');
+ const c=await setOwnerMaxAutonomy(f.env.DB,{source:'owner-release-command',reason:'owner-delivery-14',
+  expected_updated_at:hold.updated_at,enabled:true,paused:false,launch_approved_sha:sha,launch_gate_digest:digest,max2_one_click_policy:f.policy});
+ assert.equal(candidateLaunch(f.env,c)?.deliveryRun,14);
+ await f.pause('release-predeploy-binder','predeploy-release-safety');
+ f.env.MEL_DEPLOYED_GIT_SHA=nextSha;
+ const paused=await f.pause('release-launch-bootstrap','NEW_RELEASE_AWAITING_OWNER_LAUNCH');
+ assert.equal(candidateLaunch(f.env,paused),null);
+ const results=await Promise.all(Array.from({length:8},()=>f.resume(paused)));
+ const scope=candidateLaunch(f.env,await f.read());
+ assert.equal(scope?.workerSha,nextSha);
+ assert.equal(scope.deliveryRun,14);
+ assert.equal(scope.decisionAt,c.owner_control_version);
+ assert.ok(results.every(row=>row.owner_control_version===scope.ownerControlVersion));
+ assert.equal(candidateLaunch(f.env,c),null);
+ await f.stop();
+ assert.equal(candidateLaunch(f.env,await f.read()),null);
+ assert.equal((await f.read()).max2_continuity,undefined);
+});

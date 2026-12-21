@@ -30,6 +30,8 @@ export function max2Access(env,control,now=Date.now()) {
     (env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED==='true'||(signed&&cut.candidateSha===deployed&&
       JSON.stringify(control.max2_one_click_review?.candidateScope)===JSON.stringify(signed)));
   const scope=candidate?'CANDIDATE':planning&&signed?'CANDIDATE_PENDING':'PLAN';
+  if(signed?.deliveryRun&&(candidate||planning))return {scope,expires,delivery:true,
+    message:observation+' Je peux préparer le code, le faire tester et poursuivre la livraison après validation. Je sollicite le Council en cas d’échec.'};
   const message=scope==='CANDIDATE_PENDING'?'Une proposition locale est autorisée sous réserve de vérifier Teacher et la version du code.':
     scope==='PLAN'?'Mon mandat local couvre la planification et la préparation de code.':'Mon mandat couvre la préparation locale de code sous contrôle Teacher. Le pont de publication reste à qualifier.';
   return {scope,expires,message:observation+' '+message+' Je ne peux pas autoriser seule une mise en production.'};
@@ -123,6 +125,12 @@ rule('FOLLOW_COMMAND', false, 'Le profil du PC bloque la revue. J’ai conservé
   'MAX2_TEACHER_PROOF_TURN_RESERVED');
 rule('FOLLOW_COMMAND', false, 'J’ai remis la même demande en attente de Teacher. Je vérifierai le PC avant tout envoi. Le résultat du test logiciel est suivi séparément.',
   'MAX2_TEACHER_PROOF_TURN_RETURNED');
+rule('FOLLOW_COMMAND', false, 'Le paquet local est prêt. Le pont doit appliquer les changements sur la candidate et vérifier les tests avant toute livraison.',
+  'MAX2_LOCAL_BRIDGE_VALIDATION_PENDING');
+rule('FOLLOW_COMMAND', false, 'Un test a échoué. Les modèles du Council local examinent la cause. Le paquet refusé reste hors production.',
+  'MAX2_LOCAL_COUNCIL_WAIT');
+rule('FOLLOW_COMMAND', false, 'Le Council local a rendu ses avis. Je reprends la même mission avec une nouvelle revue Teacher et de nouveaux tests.',
+  'MAX2_LOCAL_COUNCIL_REVIEWED');
 rule('FOLLOW_COMMAND', false, 'Le PC a interrompu Teacher pour protéger le processeur. J’attends une nouvelle mesure après une à deux minutes de repos avant de vérifier le mandat et les tentatives restantes.',
   'MAX2_LOCAL_TEACHER_CPU_COOLDOWN');
 rule('FOLLOW_COMMAND', false, 'Le PC a interrompu le calcul du plan pour protéger le processeur. Je conserve le reçu. Après une à quinze minutes de repos, je vérifierai la charge et le mandat avant une nouvelle tentative de cette étape.',
@@ -391,7 +399,7 @@ function missionNotice({access,active,control,watchdog,now}){
  const tick=currentCycle(active,control,watchdog,now);
  const stage=stages.has(active.status)?active.status:'PENDING';
  const phase=tick===null?'VERIFY':watchdog.status==='ADVANCING'?'STEP':'WAIT';
- const scope=access.scope==='PLAN'?' Mon mandat actuel couvre la planification et la préparation de code.':
+ const scope=access.delivery?' Mon mandat couvre le code, les tests et la livraison après validation.':access.scope==='PLAN'?' Mon mandat actuel couvre la planification et la préparation de code.':
    access.scope==='CANDIDATE_PENDING'?' Je peux ensuite préparer une proposition locale après vérification du mandat.':
    ' Mon mandat permet une proposition locale. Les tests et la publication restent à vérifier.';
  const text=phase==='VERIFY'?'La mission est enregistrée. Je n’ai pas de cycle récent qui confirme son état actuel.':

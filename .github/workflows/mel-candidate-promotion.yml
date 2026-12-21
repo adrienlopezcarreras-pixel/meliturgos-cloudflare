@@ -186,6 +186,7 @@ jobs:
           # Candidate strictly ahead of main: MEL has work waiting for promotion.
           CONTROL="$(curl --silent --show-error --max-time 20 "$CONTROL_URL" || echo '{}')"
           MAX="$(printf '%s' "$CONTROL" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{let j={};try{j=JSON.parse(s)}catch{};process.stdout.write(j.max_autonomy===true&&j.paused!==true?"true":"false")})')"
+          DELIVERY="$(jq -er '.max2_delivery // "LEGACY"' <<< "$CONTROL")" || exit 1
           AHEAD="$(git rev-list --count "$MAIN..$CAND")"
           if [ "$MAX" != "true" ]; then
             echo "::notice title=MEL candidate::$AHEAD commit(s) of MEL wait for promotion (MAX off or paused)."
@@ -195,6 +196,29 @@ jobs:
           OK="$(printf '%s' "$RUNS" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const r=JSON.parse(s||"[]");process.stdout.write(r.some(x=>x.s==="completed"&&x.c==="success")?"success":r.some(x=>x.s!=="completed")?"running":"none")})')"
           if [ "$OK" = "running" ]; then echo "FULL_CANDIDATE_CI_RUNNING $CAND"; exit 0; fi
           if [ "$OK" != "success" ]; then echo "FULL_CANDIDATE_CI_REQUESTED $CAND http=$(dispatch_ci)"; exit 0; fi
+          if [ "$DELIVERY" != "LEGACY" ]; then
+            # A signed MAX2 mission requires a matching bridge report and the
+            # latest full suite on its actual candidate, never a prior green run.
+            [ "$DELIVERY" = AWAIT_EXACT_CI ] || { echo "MAX2_VALIDATION_PENDING"; exit 0; }
+            [ "$AHEAD" = 1 ] && [ "$(git rev-parse "$CAND^")" = "$MAIN" ] || exit 1
+            jq -e --arg h "$CAND" --arg b "$MAIN" '
+              .max2_validated_candidate==$h and .launch_approved_sha==$b and
+              .owner_stopped==false and .paused==false and .max_autonomy==true and
+              (.max2_bridge_run|type=="number" and .>0)' <<< "$CONTROL" >/dev/null || exit 1
+            BRIDGE_RUN="$(jq -r '.max2_bridge_run' <<< "$CONTROL")"
+            [[ "$BRIDGE_RUN" =~ ^[1-9][0-9]*$ ]] || exit 1
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BRIDGE_RUN" |
+              jq -e --arg base "$MAIN" --arg repo "$GITHUB_REPOSITORY" '
+                .path==".github/workflows/gen2-42-apply-ready-bridge.yml" and .event=="workflow_dispatch" and
+                .repository.full_name==$repo and .head_branch=="main" and .head_sha==$base and
+                .status=="completed" and .conclusion=="success"' >/dev/null || exit 1
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/full-candidate-ci.yml/runs?head_sha=$CAND&branch=candidate%2Fmel-clean-autonomy&per_page=20" |
+              jq -e --arg head "$CAND" --arg repo "$GITHUB_REPOSITORY" '
+                .workflow_runs | max_by(.run_number) |
+                .head_sha==$head and .head_branch=="candidate/mel-clean-autonomy" and
+                .repository.full_name==$repo and .head_repository.full_name==$repo and
+                .path==".github/workflows/full-candidate-ci.yml" and .status=="completed" and .conclusion=="success"' >/dev/null || exit 1
+          fi
           # Candidate ahead only by syncs/reverts: no content to review. The Council
           # refuses an empty diff (COUNCIL_REVIEW_INPUT_INVALID), which used to
           # freeze promotion forever. Fast-forward main; no code changes.
@@ -209,6 +233,7 @@ jobs:
                       fi
             exit 0
           fi
+          if [ "$DELIVERY" = "LEGACY" ]; then
           TOKEN="$(curl -fsSL -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=meliturgos-worker" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).value||""))')"
           # Never send a truncated diff to Council. Pipe-to-head under
           # pipefail can also raise SIGPIPE and prevent any review at all.
@@ -254,6 +279,17 @@ jobs:
             exit 0
           fi
                     if [ "$DECISION" != "APPROVED" ]; then echo "::warning title=MEL candidate::Council $DECISION for $CAND - not promoted."; exit 0; fi
+          else
+            # Keep validation, STOP and version checks. Never record a Council
+            # approval for a successful autonomous delivery that did not ask it.
+            test "$(git ls-remote --refs origin "refs/heads/$CANDIDATE" | cut -f1)" = "$CAND"
+            curl --fail --silent --show-error --max-time 20 "$CONTROL_URL" |
+              jq -e --arg h "$CAND" --argjson before "$CONTROL" '
+                .max2_delivery=="AWAIT_EXACT_CI" and .max2_validated_candidate==$h and
+                .owner_control_version==$before.owner_control_version and .max2_bridge_run==$before.max2_bridge_run and
+                .owner_stopped==false and .paused==false and .max_autonomy==true' >/dev/null || exit 1
+            echo "MAX2_TESTS_AND_EXACT_CI_VERIFIED $CAND"
+          fi
           if ! owner_max_still_authorizes_promotion; then exit 0; fi
           git -c http.https://github.com/.extraheader= push "https://x-access-token:${MEL_WORKFLOW_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$CAND:refs/heads/main"
           echo "::notice title=MEL promoted::main $MAIN -> $CAND ($AHEAD commit(s), full-candidate-ci green). Production release follows within the hour."

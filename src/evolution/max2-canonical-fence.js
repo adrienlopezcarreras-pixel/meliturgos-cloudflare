@@ -1,6 +1,7 @@
 // Shared candidate authority fence. This reads the existing owner control,
 // runtime lease, canonical holder and exact Teacher approval. It cannot grant
 // cutover or acquire a second lease. Runtime callback must prove the live SHA.
+import {councilIndex,failureContext} from './max2-validation-council.js';
 import { verifyMax2AutonomyLeaseFence } from './max2-runtime-lease-fence.js';
 import { SINGLE_FLIGHT_AUTONOMY_JOB_SQL } from './provider-exhaustion-rotation.js';
 import { readAutonomyControl } from './autonomy-control.js';
@@ -25,7 +26,8 @@ export function createMax2CanonicalFence({db,repository,leaseOwner,operation:op,
     if(holder?.id!==op.jobId)return false;
     const job=await repository.get(op.jobId);
     const bridge=job?.result_json?.teacher_bridge;
-    if(job?.requested_by!=='mel-autonomy'||job.status!=='TEACHER_APPROVED'||
+    const council=councilIndex(op.nodeId)>=0;
+    if(job?.requested_by!=='mel-autonomy'||(council?!failureContext(job,metadata):job.status!=='TEACHER_APPROVED')||
        bridge?.status!=='ANSWERED'||bridge.review?.development_allowed!==true||
        bridge.review?.verdict!=='APPROVE_PLAN'||
        bridge.review?.request_id!==op.teacherRequestId||bridge.request?.request_id!==op.teacherRequestId||

@@ -6,7 +6,7 @@ import { isMax2ReceiptMission,verifyMax2BridgeAuthorization } from './max2-owner
 // candidate commit exists, without asking the PC to redo its work.
 
 import { D1GitHubActionRelayStore } from '../platform/github-action-relay.js';
-import { isPreparedDevBridgeJob, isUnappliedReadyReviewJob } from '../dev/d1-dev-job-repository.js';
+import { D1DevJobRepository, isPreparedDevBridgeJob, isUnappliedReadyReviewJob } from '../dev/d1-dev-job-repository.js';
 
 export const CLOUD_BRIDGE_WORKFLOW = 'gen2-42-apply-ready-bridge.yml';
 const REDISPATCH_MS = 30 * 60 * 1000;
@@ -30,7 +30,7 @@ export async function localBridgeFallbackAllowed(env, job, { now = Date.now() } 
     && metadata.package_created_at === prep.created_at && metadata.candidate_sha === prep.candidate_sha;
 }
 
-export async function readyJobsFromD1(db,{requireLocal=false}={}) {
+export async function readyJobsFromD1(db,{requireLocal=false,env=null}={}) {
   try {
     const rows = (await db.prepare(`SELECT id,status,requested_by,result_json,files_json,tests_json FROM dev_jobs
       WHERE json_extract(result_json,'$.bridge_preparation.status')='READY'
@@ -48,7 +48,11 @@ export async function readyJobsFromD1(db,{requireLocal=false}={}) {
         };
         // CODEX: dispatch and atomic claim share one eligibility predicate.
         if (isPreparedDevBridgeJob(job) || isUnappliedReadyReviewJob(job)) {
-          if((requireLocal||isMax2ReceiptMission(job))&&!(await verifyMax2BridgeAuthorization(db,job,{requireLocal})).allowed)continue;
+          if(requireLocal||isMax2ReceiptMission(job)){
+            const full=requireLocal&&env?.DB===db?await new D1DevJobRepository(db).get(job.id):job;
+            if(!full||full.status!==job.status||JSON.stringify(full.result_json)!==JSON.stringify(job.result_json)||
+              !(await verifyMax2BridgeAuthorization(db,full,{requireLocal,env})).allowed)continue;
+          }
           ready.push({ id: job.id, status: job.status, package_created_at: job.result_json.bridge_preparation.created_at, candidate_sha: job.result_json.bridge_preparation.candidate_sha });
         }
       } catch { /* Malformed metadata cannot authorize a publication. */ }
@@ -87,7 +91,7 @@ export async function maybeDispatchCloudBridge(env, tick, { now = Date.now(), re
   // [ChatGPT-GPT6 / MEL-CODE-MAX-HANDOFF] D1, not a stale MAX tick,
   // decides which Teacher-approved package is eligible for cloud execution.
   // A previously queued job cannot starve a second independent READY job.
-  const candidates = await readyJobsFromD1(db,{requireLocal:env?.MEL_AUTONOMY_ENGINE==='MAX2_ONLY'});
+  const candidates = await readyJobsFromD1(db,{requireLocal:env?.MEL_AUTONOMY_ENGINE==='MAX2_ONLY',env});
   if (!candidates.length) return { status: 'SKIPPED_NOT_READY' };
   const store = relay || new D1GitHubActionRelayStore(db);
   let job = null, key = '', last = null, packageAt = 0;
