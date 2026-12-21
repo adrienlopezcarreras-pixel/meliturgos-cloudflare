@@ -271,7 +271,6 @@ function assertPlanQualityContract(value) {
   // }
   return text;
 }
-}
 
 async function collectCodeContext(env, job, bridge, { fetchImpl = fetch,localOnly=false } = {}) {
   const { config, reader } = codeReader(env, fetchImpl, bridge);
