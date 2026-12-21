@@ -163,6 +163,16 @@ La proposition porte sur une mission locale, dans la durée du mandat initial, a
 
 ## Suivi des incidents des outils
 
+### Vérification locale du garde-fou de coût
+
+Pour MEL-AUG-02, le diagnostic isolé relit la preuve de coût publiée dans D1. La ligne doit être vérifiée et l’autorisation doit rester valide pour au moins un modèle de code actif du registre. Toute preuve expirée, révoquée ou liée à un autre modèle entraîne un refus. Le diagnostic utilise les mêmes identités et le même garde-fou que le moteur d’exécution. Il vérifie une acceptation et sept motifs de refus, puis exige un reçu d’audit lié à la mission. Il ne crée aucun fournisseur et n’effectue aucune inférence.
+
+Ce contrôle porte uniquement sur la politique de coût. MEL-AUG-01 exige toujours sa propre preuve d’exécution. En mode `LOCAL_ONLY`, les outils multimédias Workers AI restent indisponibles, y compris si un composant en a conservé une référence avant le changement de mode. Les outils locaux gardent leur fonctionnement.
+
+### Registre des corrections
+
+Quand deux commandes aboutissent avec des plans inutilisables, CORE conserve le motif de refus. Le chat et le panneau d’objectif reprennent la même décision. Le registre conserve la consigne de test détaillée sans recopier la réponse des modèles. Les cycles répétés d’un même incident ne créent aucune nouvelle commande.
+
 À chaque cycle minute, CORE lit une page du journal. Les statuts FAILED alimentent le registre par famille et par opération Work connue. Un refus ne devient pas une autorisation. L’écriture du registre et la progression du curseur partagent une transaction D1. Une erreur de sauvegarde laisse la page à reprendre. La lecture initiale ne transforme pas les incidents anciens en nouvelles demandes.
 
 Une panne de liste Work déclenche une lecture réduite en base. CORE ne rejoue jamais la commande d’origine. Une lecture réussie ne démontre pas la résolution. Le chat et Activité rapprochent la fiche et la mission, y compris après redémarrage. « Corrige le » en réponse à la fiche relit le registre. Le traitement passe par la file existante et dépend de son mandat. Un avis du Council, une mission terminée ou un cycle sans erreur ne certifient pas une correction en production.

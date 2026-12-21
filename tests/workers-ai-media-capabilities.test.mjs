@@ -9,6 +9,7 @@ import {
   WORKERS_AI_TRANSCRIPTION_MODEL,
   WORKERS_AI_TTS_MODEL,
   createWorkersAiZeroCostMediaCapabilities,
+  inspectWorkersAiMediaMissingReasons,
   transcribeAudioBytes,
 } from '../src/media/workers-ai-media-capabilities.js';
 import {
@@ -97,6 +98,23 @@ function fixture({ proofJson, run, toMarkdown = null, browser = false } = {}) {
   };
   return { env, writes, calls: () => calls };
 }
+
+test('LOCAL_ONLY keeps Workers AI media unbound and rejects an adapter retained before isolation', async () => {
+  const f=fixture({proofJson:proof([WORKERS_AI_TRANSCRIPTION_MODEL,WORKERS_AI_VISION_MODEL]),
+    run:async()=>{throw Error('UNEXPECTED_INFERENCE');}});
+  const retained=createWorkersAiZeroCostMediaCapabilities(f.env)['media.audio.transcribe'];
+  assert.equal(typeof retained,'function');
+  f.env.MEL_INFERENCE='LOCAL_ONLY';
+  Object.defineProperty(f.env,'AI',{get(){throw Error('UNEXPECTED_BINDING');}});
+  const code='LOCAL_ONLY_CLOUD_INFERENCE_DENIED';
+  assert.equal(inspectWorkersAiMediaMissingReasons(f.env)['media.audio.transcribe'],code);
+  const fresh=createWorkersAiZeroCostMediaCapabilities(f.env);
+  assert.equal(fresh['media.audio.transcribe'],undefined);
+  assert.equal(fresh['media.image.analyze'],undefined);
+  await assert.rejects(transcribeAudioBytes(f.env,new Uint8Array([1,2])),{code});
+  await assert.rejects(retained({bytes:new Uint8Array([1,2])}),{code});
+  assert.equal(f.calls(),0);
+});
 
 test('Workers AI media adapters stay absent without a fresh exact-model zero-cost proof', async () => {
   const f = fixture({

@@ -8,6 +8,9 @@ import { flattenRoadmap } from '../src/roadmap/master-roadmap.js';
 import { withRuntimeRecertification, executeRuntimeRecertification, isAcceptedRuntimeRecertificationJob } from '../src/roadmap/runtime-recertification.js';
 import { computeRoadmapTruth } from '../src/roadmap/roadmap-truth.js';
 import { AutonomySupervisor } from '../src/evolution/autonomy-supervisor.js';
+import { AUTONOMY_RUNTIME_LEASE_KEY } from '../src/evolution/autonomy-runtime-lease.js';
+import { runAutonomyRuntimeTick } from '../src/evolution/autonomy-runtime-core.js';
+import { ZERO_COST_PROOF_STORE_KEY } from '../src/augmentio/zero-cost-proof-store.js';
 const capability = 'policy.zero-euro-governor.verify';
 function environment() {
   const issued = Date.now() - 60_000;
@@ -75,6 +78,89 @@ test('only a fresh audited exact-deployment policy result certifies AUG-02', asy
   assert.equal(proof.external_acceptance_verified, false);
 });
 
+async function localPolicy(t,variant) {
+  const {db,repository,job,env:base}=await runtimeFixture(t);
+  const proof=JSON.parse(base.MEL_WORKERS_AI_ZERO_COST_PROOF_JSON);
+  const at=Date.now(),expiry=at+120000,owner='policy-proof',sha=base.MEL_DEPLOYED_GIT_SHA;
+  const save=(id,ts,status,metadata)=>db.prepare(
+    'INSERT OR REPLACE INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,?,?)')
+    .bind(id,ts,status,JSON.stringify(metadata)).run();
+  await save('mel-autonomy-control',at,'MAX_AUTONOMY',{paused:false,max_autonomy:true,owner_stopped:false,
+    owner_control_version:at,launch_approved_sha:sha,launch_gate_digest:'b'.repeat(64),source:'owner-ui',updated_at:at});
+  await save(AUTONOMY_RUNTIME_LEASE_KEY,expiry,'LEASED:'+owner,{kind:'AUTONOMY_RUNTIME_LEASE',expires_at:expiry});
+  if(variant==='expired'){
+    proof.verified_at=new Date(at-7200000).toISOString();
+    proof.expires_at=new Date(at-3600000).toISOString();
+  }
+  if(variant==='other-model')proof.models=['not-the-registered-model'];
+  if(variant==='billing')proof.free_overage_behavior='BILL';
+  if(variant!=='absent')await save(ZERO_COST_PROOF_STORE_KEY,at,variant==='unverified'?'PENDING':'VERIFIED',{workers_ai:proof});
+  const env={DB:db,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_MAX2_RUNTIME_ENABLED:'true',
+    MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true',MEL_DEPLOYED_GIT_SHA:sha,MEL_INFERENCE:'LOCAL_ONLY'};
+  if(variant==='isolated')delete env.MEL_INFERENCE;
+  let touched=0;
+  const denied=()=>{touched++;throw Error('UNEXPECTED_ACCESS');};
+  for(const key of ['AI','MEL_CLOUD_AI','MEL_WORKERS_AI_ZERO_COST_PROOF_JSON'])
+    Object.defineProperty(env,key,{get:denied});
+  const run=()=>runAutonomyRuntimeTick(env,{repository,epochMs:0,onlyJobId:job.id,runtimeLeaseOwner:owner,
+    roadmap:[{id:'MEL-AUG-02',title:'Zero-Euro Governor',status:'RECERTIFICATION_REQUIRED',mode:'VERIFY_RUNTIME',priority:'P0'}],
+    fetchImpl:denied});
+  t.after(()=>assert.equal(touched,0));
+  return {run,db,env};
+}
+
+for(const variant of ['current','isolated','absent','unverified','expired','other-model','billing']){
+  test('MAX2 isolated budget proof '+variant+' uses only verified stored policy evidence',async t=>{
+    const {db,run}=await localPolicy(t,variant);
+    const state=()=>db.prepare('SELECT * FROM dev_bridge_state WHERE bridge_id=?').bind(ZERO_COST_PROOF_STORE_KEY).first();
+    const before=await state();
+    const result=await run();
+    const accepted=variant==='current'||variant==='isolated';
+    assert.equal(result.runtime_recertification?.status,accepted?'VERIFIED':'FAILED',JSON.stringify(result.progress));
+    assert.equal(result.job.status,accepted?'COMPLETED':'FAILED');
+    assert.equal(result.max2.releaseAuthorized,false);
+    assert.deepEqual(await state(),before);
+    const truth=await computeRoadmapTruth(db,[{items:[historical()]}]);
+    assert.equal(truth.items['MEL-AUG-02'].truth==='VERIFIED_LIVE',accepted);
+    if(accepted)assert.equal(result.job.result_json.runtime_recertification.external_acceptance_verified,false);
+    else assert.equal(result.runtime_recertification.code,'ZERO_EURO_RUNTIME_PROOF_REQUIRED');
+  });
+}
+
+test('MAX2 isolated budget proof validates the governor and rereads the same bus after revocation',async t=>{
+  const {db,env}=await localPolicy(t,'current');
+  const bus=createDefaultCapabilityBus({env});
+  const check=()=>bus.execute(capability,{},{owner:'proof',permissions:[]});
+  assert.deepEqual(await check(),{ok:true,negative_checks:7,authorized_providers:1});
+  const original=ZeroEuroGovernor.prototype.evaluate;
+  try{
+    ZeroEuroGovernor.prototype.evaluate=function(candidate){
+      return candidate.id?.endsWith('-identity-probe')?{allowed:true,code:'ZERO_EURO_ALLOWED'}:original.call(this,candidate);
+    };
+    await assert.rejects(check(),{code:'ZERO_EURO_RUNTIME_GUARD_FAILED'});
+  }finally{ZeroEuroGovernor.prototype.evaluate=original;}
+  await db.prepare("UPDATE dev_bridge_state SET status='REVOKED' WHERE bridge_id=?").bind(ZERO_COST_PROOF_STORE_KEY).run();
+  await assert.rejects(check(),{code:'ZERO_EURO_RUNTIME_PROOF_REQUIRED'});
+});
+
+test('AUG-02 rejects a positive receipt missing a refusal or a registered provider',async t=>{
+  for(const counts of [{},{negative_checks:6,authorized_providers:1},{negative_checks:7,authorized_providers:0}]){
+    const f=await runtimeFixture(t);
+    const {createGen2Runtime}=await import('../src/core/orchestrator/gen2-runtime.js');
+    const result=await executeRuntimeRecertification(f.env,f.repository,f.job,{
+      createRuntime:({env})=>{
+        const runtime=createGen2Runtime({env});
+        const execute=runtime.bus.executeDetailed.bind(runtime.bus);
+        runtime.bus.executeDetailed=async(...args)=>({...await execute(...args),output:{ok:true,...counts}});
+        return runtime;
+      },
+    });
+    assert.equal(result.status,'FAILED');
+    assert.equal(result.code,'ZERO_EURO_RUNTIME_GUARD_FAILED');
+    assert.equal(isAcceptedRuntimeRecertificationJob(result.job),false);
+  }
+});
+
 test('the existing scheduler parks obsolete recipe work and admits only its parent verification', async t => {
   const f = await runtimeFixture(t);
   await f.repository.update(f.job.id, { status: 'CANCELLED' });
@@ -96,7 +182,6 @@ test('the existing scheduler parks obsolete recipe work and admits only its pare
 test('fresh canonical D1 proof replaces an expired deployment proof without changing policy', async t => {
   const f = await runtimeFixture(t);
   const fresh = JSON.parse(f.env.MEL_WORKERS_AI_ZERO_COST_PROOF_JSON);
-  const { ZERO_COST_PROOF_STORE_KEY } = await import('../src/augmentio/zero-cost-proof-store.js');
   await f.db.prepare('INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,?,?)')
     .bind(ZERO_COST_PROOF_STORE_KEY, Date.now(), 'VERIFIED', JSON.stringify({ workers_ai: fresh })).run();
   f.env.MEL_WORKERS_AI_ZERO_COST_PROOF_JSON = '{}';

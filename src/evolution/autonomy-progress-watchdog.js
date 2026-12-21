@@ -151,7 +151,7 @@ export async function recordAutonomyProgressWatchdog(db = null, tick = {}, {
     (!persistentWait || (observations>=3 && now-since>=60_000)) && max2RepairDetail(explicitBlock);
   if(!repeated&&!advanced&&workRemaining&&progress.job_id&&!leaseBusy&&
      (previous.last_job_id!==progress.job_id||previous.last_block_reason!==explicitBlock)){
-    const kind=detail?'COMMAND_FAILED':coordination?.decision==='WAIT_FOR_PC'?'LOCAL_WAIT':
+    const kind=detail?explicitBlock:coordination?.decision==='WAIT_FOR_PC'?'LOCAL_WAIT':
       ['CHECK_TEACHER','REINSPECT','REVIEW'].includes(coordination?.decision)?'PLAN_REVIEW':
       blocked||!waitingExternal?'BLOCKED':null;
     if(kind)await rememberLesson(db,kind,{now});

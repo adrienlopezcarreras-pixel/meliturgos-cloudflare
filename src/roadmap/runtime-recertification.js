@@ -163,6 +163,9 @@ export async function executeRuntimeRecertification(env, repository, job, { crea
       throw Object.assign(new Error('ROADMAP_RECERTIFICATION_UNSAFE_RECIPE'), { code: 'ROADMAP_RECERTIFICATION_UNSAFE_RECIPE' });
     const result = await bus.executeDetailed(capability, {}, { owner: 'mel-autonomy', permissions: [], requestId: job.id });
     if (result.output?.ok !== true) throw Object.assign(new Error('ROADMAP_RECERTIFICATION_RESULT_NOT_VERIFIED'), { code: 'ROADMAP_RECERTIFICATION_RESULT_NOT_VERIFIED' });
+    if (id === 'MEL-AUG-02' && (result.output.negative_checks !== 7 ||
+        !Number.isSafeInteger(result.output.authorized_providers) || result.output.authorized_providers < 1))
+      throw Object.assign(new Error('ZERO_EURO_RUNTIME_GUARD_FAILED'), {code:'ZERO_EURO_RUNTIME_GUARD_FAILED'});
     if (id === 'GEN2-22' && (result.output.scope !== 'local-receipts' ||
         result.output.source_sha !== sha || result.output.matching_transcript !== true))
       throw Object.assign(new Error('VOICE_PROOF_UNBOUND'), {code:'VOICE_PROOF_UNBOUND'});

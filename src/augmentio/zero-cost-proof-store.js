@@ -25,6 +25,18 @@ function validBrowserProof(proof, now) {
   return Boolean(browserRunZeroCostProvenance({ MEL_BROWSER_RUN_ZERO_COST_PROOF_JSON: proof }, { now }));
 }
 
+// An isolated diagnostic can inspect the published policy record. It cannot
+// refresh the record, construct a provider or delegate an inference.
+export async function readWorkersPolicyEvidence(db) {
+  if (!db?.prepare) return null;
+  try {
+    const row = await db.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id=? AND status='VERIFIED'")
+      .bind(ZERO_COST_PROOF_STORE_KEY).first();
+    const proof = object(row?.metadata_json)?.workers_ai;
+    return validWorkersProof(proof, Date.now()) ? proof : null;
+  } catch { return null; }
+}
+
 // Only the existing privileged Cloudflare workflow writes this document. D1
 // stores evidence, never a bypass: the same one-hour validators still decide
 // whether each provider/model may run. A read failure retains the env proof,

@@ -58,15 +58,20 @@ class RuntimeProviderPool extends ProviderPool {
   }
 }
 
+// Shared model identities for registration and read-only policy checks.
+// The descriptors have no provider binding, credentials or invocation path.
+export function workersAiRegistryEntries(registry = standardRegistry) {
+  return registry.list()
+    .filter((model) => model.enabled !== false)
+    .filter((model) => model.provider === 'workers-ai')
+    .map(model => ({ model, adapterId: `workers-ai:${model.id}`, modelId: model.model_id || model.id }));
+}
+
 export function createDefaultAugmentioPool(env, { registry = standardRegistry } = {}) {
   if (requiresLocalInference(env)) return new ProviderPool();
   const bindings = [];
-  const adapters = registry.list()
-    .filter((model) => model.enabled !== false)
-    .filter((model) => model.provider === 'workers-ai')
-    .map((model) => {
-      const adapterId = `workers-ai:${model.id}`;
-      const modelId = model.model_id || model.id;
+  const adapters = workersAiRegistryEntries(registry)
+    .map(({ model, adapterId, modelId }) => {
       const adapter = createWorkersAIAdapter({
         env,
         id: adapterId,
