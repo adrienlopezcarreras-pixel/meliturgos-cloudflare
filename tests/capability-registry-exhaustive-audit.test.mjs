@@ -96,7 +96,14 @@ test('isolated diagnostics run through actual handlers without invoking live ser
   const audit = await auditRuntimeCapabilities(runtime, {
     deep: true, context: context(), recordIds: ids,
   });
-  assert.equal(ids.length, 17);
+  assert.equal(ids.length, 28);
+  for (const id of [
+    'evolution.proof-loop.verify', 'identity.portability.verify',
+    'continuity.life-contingency.verify', 'audit.development.verify',
+    'audit.domain-findings.verify', 'audit.architecture-report.verify',
+    'audit.core-clock.verify', 'audit.new-model.verify', 'audit.outcome-loop.verify',
+    'autonomy.runtime-lease.verify', 'backup.isolated-restore.verify',
+  ]) assert.ok(ids.includes(id), id);
   assert.deepEqual(executed, ids);
   assert.deepEqual(external, []);
   for (const row of audit.capabilities) {
@@ -122,6 +129,7 @@ test('isolated diagnostics run through actual handlers without invoking live ser
 });
 
 test('isolated diagnostics keep the risk gates and never authorize a suffix or a live action', async () => {
+  const runtime = offlineRuntime();
   const entries = [
     ['models.registry.verify', 'HIGH'],
     ['context.long-decisions.verify', 'LOW', true],
@@ -135,6 +143,7 @@ test('isolated diagnostics keep the risk gates and never authorize a suffix or a
   const calls = [];
   const bus = {
     list: () => entries.map(([id, risk, approval = false]) => ({
+      ...(Object.hasOwn(ISOLATED_CONTRACT_SAMPLES, id) ? runtime.bus.describe(id) : {}),
       id, risk, approval: { required: approval }, enabled: true, health: 'HEALTHY',
     })),
     contract: () => ({ valid: true }),
@@ -147,4 +156,38 @@ test('isolated diagnostics keep the risk gates and never authorize a suffix or a
   const metrics = summarizeStressCoverage({ report: audit, progress: { total: entries.length } });
   assert.equal(metrics.in_memory_contract_checks_passed, 0);
   assert.equal(metrics.runtime_tested, 0);
+});
+
+test('isolated diagnostics cannot inherit modified contracts or a caller’s privileges', async () => {
+  const runtime = offlineRuntime();
+  const id = 'memory.exchange-sync.verify';
+  const record = runtime.bus.describe(id);
+  const run = async (change, valid = true, sample = ISOLATED_CONTRACT_SAMPLES[id], receipt = {}) => {
+    const calls = [];
+    const bus = {
+      list: () => [{ ...record, ...change }],
+      contract: () => ({ valid }),
+      execute: async (_, input, ctx) => { calls.push([input, ctx.permissions]); return receipt; },
+    };
+    const report = await auditRuntimeCapabilities({ bus }, {
+      deep: true, samples: { [id]: sample }, context: { ...context(), permissions: ['work.write'] },
+    });
+    return { row: report.capabilities[0], calls };
+  };
+  for (const args of [
+    [{ provider: 'external' }], [{ category: 'work' }], [{ version: '2.0.0' }],
+    [{ permissions: ['work.write'] }], [{ output_schema: {} }], [{ input_schema: {} }],
+    [{}, false], [{}, true, { live: true }], [{}, true, () => { throw Error('must not run'); }],
+  ]) {
+    const { row, calls } = await run(...args);
+    assert.deepEqual(calls, []);
+    assert.equal(row.auto_execution_blocked, 'ISOLATED_CONTRACT_CHANGED');
+    assert.notEqual(row.truth_status, 'EXISTANT_ET_TESTE');
+  }
+  for (const missing of [{}, { ok: 'true' }, null, [], true]) {
+    const { row, calls } = await run({}, true, undefined, missing);
+    assert.deepEqual(calls, [[{}, []]]);
+    assert.equal(row.execution?.code, 'ISOLATED_RECEIPT_INVALID');
+    assert.notEqual(row.truth_status, 'EXISTANT_ET_TESTE');
+  }
 });

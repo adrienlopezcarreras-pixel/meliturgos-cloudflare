@@ -314,6 +314,23 @@ Le tableau d’activité ne compte plus un échec archivé comme une étape réu
 - Lancer `node --test tests/max-progress-watchdog.test.mjs tests/active-mission-diagnostics.test.mjs tests/max2-cutover-readonly-evidence.test.mjs` pour vérifier la mesure du progrès et la confidentialité des diagnostics.
 - En production, rapprocher la version déployée du rapport de stress et du diagnostic en lecture seule. La validité d’un contrat et l’exécution réelle de l’outil sont deux mesures distinctes. La qualification indépendante du poste reste obligatoire avant toute application par le Bridge.
 
+### Diagnostic isolé et preuve de livraison
+
+Le rapport de stress indique combien de contrôles en mémoire ont réussi
+dans `in_memory_contract_checks_passed`. Ce nombre est déjà compris dans
+`runtime_tested`. Les 28 contrôles autorisés couvrent notamment la boucle de
+correction, la reprise du bail, la restauration isolée et les audits de CORE.
+Ils ne certifient ni le poste, ni une restauration réelle, ni une publication.
+Un changement de fournisseur, de version, de permissions ou d’entrée impose
+un nouvel examen avant exécution automatique.
+
+Exécuter `node --test tests/gen2/offline-capability-stress.test.mjs tests/capability-registry-exhaustive-audit.test.mjs`.
+Avec une base de test et sa révision, le test de la boucle peut réussir tandis
+que MEL-EVOL-03 reste sans preuve de mission. Sans révision, le diagnostic
+refuse de certifier la boucle, même au deuxième passage. Seul le reçu
+indépendant du travail MAX2 et son événement durable sur la révision
+concernée permettent de confirmer cet objectif.
+
 ### Reprise d’une demande de développement du chat
 
 Une coupure pendant la lecture de la candidate peut laisser une demande du chat dans la file ou au stade `COUNCIL_COMPLETE`. En mode local, ce dernier état enregistre les vérifications préliminaires. Le champ `development_allowed` reste faux. Au prochain tour admissible, le superviseur reprend la préparation de la demande d’origine. La feuille de route et la mission interne active gardent leur priorité.
