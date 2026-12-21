@@ -11,6 +11,7 @@ import {readMax2OwnerCutover} from './max2-owner-cutover.js';
 import {readMax2LocalAdmission} from './max2-local-only-policy.js';
 
 const diagnostics=new Map([
+ ['MAX2_INCIDENT_PLAN_FORMAT_AND_EMPTY',max2Decision('MAX2_INCIDENT_PLAN_FORMAT_AND_EMPTY').message],
  ['MAX2_INCIDENT_PLAN_FORMAT',max2Decision('MAX2_INCIDENT_PLAN_FORMAT').message],
  ['MAX2_INCIDENT_PLAN_PATH',max2Decision('MAX2_INCIDENT_PLAN_PATH').message],
  ['MAX2_INCIDENT_PLAN_DECISION',max2Decision('MAX2_INCIDENT_PLAN_DECISION').message],
@@ -21,6 +22,7 @@ const diagnostics=new Map([
  ['MAX2_INCIDENT_PLAN_TEMPLATE',max2Decision('MAX2_INCIDENT_PLAN_TEMPLATE').message],
  ['MAX2_INCIDENT_PLAN_CONTENT',max2Decision('MAX2_INCIDENT_PLAN_CONTENT').message],
  ['MAX2_INCIDENT_PLAN_CONTEXT',max2Decision('MAX2_INCIDENT_PLAN_CONTEXT').message],
+ ['MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE','Lecture du fichier cible incomplète. Je dois relire ce fichier sur la version candidate avant la revue de Teacher.'],
  ['MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE','Le PC ne déclare pas le format de plan demandé. Teacher doit valider une nouvelle demande compatible.'],
  ['MAX2_PLANNING_QUALITY_NOT_PROVEN','Aucun plan local ne satisfait les critères de la mission. Les réponses sont conservées pour vérification.'],
  ['MAX2_PARKED_TEACHER_REINSPECTION_QUEUED',max2Decision('MAX2_PARKED_TEACHER_REINSPECTION_QUEUED').message],

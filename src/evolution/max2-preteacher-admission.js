@@ -109,6 +109,21 @@ export function hasRetainedIncidentSlot(job){
   prior[0]?.schema==='mel.max2.completed-planning-archive/v1'&&prior.every(a=>a?.jobId===job.id&&
    ['mel.max2.completed-planning-archive/v1','mel.max2.unsubmitted-planning-archive/v1'].includes(a.schema));
 }
+// A rejected pair can retain the already occupied slot for one new
+// inspection. This shape only permits the historical receipt checks below
+// the scheduler lease. It cannot claim a queue entry or authorize a model.
+export function hasRetainedProofSlot(job){
+ const j=job?.result_json,prior=j?.max2_local_planning_archive;
+ const resumed=hasResumedMax2TeacherSlot(job);
+ if(job?.status!=='TEACHER_APPROVED'||(!resumed&&j?.autonomy_queue_pass!=null)||
+    !Array.isArray(prior)||prior.length!==(resumed?2:1)||!isMax2ProofPlan(job))return false;
+ const first=prior[0],request=first?.workDag?.max2_authority?.teacherRequestId;
+ if(!request||first.schema!=='mel.max2.completed-planning-archive/v1'||first.jobId!==job.id||
+    !Array.isArray(j.teacher_bridge_history))return false;
+ const spec=j.teacher_bridge_history.find(h=>h?.request?.request_id===request)?.request?.spec;
+ return spec?.local_planning_prompt_version===7&&spec.local_proof_transport==='bounded-text-v1'&&
+   spec.local_proof_questions===undefined;
+}
 // A signed checkpoint may precede beforeDispatch. Neither STARTED nor
 // the absence of a receipt proves execution. Recheck the slot and D1 below
 // the lease before replacing any of these three disjoint shapes.
@@ -154,7 +169,8 @@ function retirablePlanShape(job,completed,unsubmitted=false){
  const prior=j?.max2_local_planning_archive??[];
  const resumed=completed&&hasResumedMax2TeacherSlot(job)&&Array.isArray(prior)&&prior.length===1&&
     ['mel.max2.completed-planning-archive/v1','mel.max2.failed-planning-archive/v1','mel.max2.interrupted-pair-archive/v1','mel.max2.unsubmitted-planning-archive/v1'].includes(prior[0]?.schema)&&prior[0].jobId===job.id;
- if(!j||!Array.isArray(prior)||(prior.length&&!resumed&&!((unsubmitted||completed)&&hasRetainedIncidentSlot(job)))||
+ if(!j||!Array.isArray(prior)||(prior.length&&!resumed&&!hasRetainedProofSlot(job)&&
+    !((unsubmitted||completed)&&hasRetainedIncidentSlot(job)))||
     !d||d.status!==(completed?'COMPLETED':'RUNNING')||d.job_id!==job.id||d.candidate_branch!=='candidate/mel-clean-autonomy'||
     d.candidate_sha!==b?.request?.target_sha||d.max2_execution_policy!=='LOCAL_ONLY'||
     d.max2_authority?.schema!=='mel.max2.dag-authority/v1'||d.max2_authority?.executionPolicy!=='LOCAL_ONLY'||

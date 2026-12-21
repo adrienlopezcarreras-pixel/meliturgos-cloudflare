@@ -1,19 +1,20 @@
 import {inspectPriorIsolation,archiveAfterPriorIsolation} from './max2-inference-drain.js';
 import {D1DevJobRepository} from '../dev/d1-dev-job-repository.js';
 import {exactUnsubmittedTeacher,teacherSlot} from './max2-teacher-reservation.js';
-import {incidentLearningQuestionText} from './max2-incident-learning.js';
+import {collectProofLearningQuestions,incidentLearningQuestionText} from './max2-incident-learning.js';
 // A review-only local Teacher lane. A one-click intent permits this bounded
 // review, not a cutover, implementation, publication, or production mutation.
 import { isMax2LocalOutputComplete } from './max2-local-only-contract.js';
 import {planCommandForReviewSql} from './max2-plan-command-history.js';
 import {readAutonomyControl} from './autonomy-control.js';
 import {readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
-import {hasRetainedIncidentSlot,hasResumedMax2TeacherSlot,inspectMax2PreTeacherAdmission,isMax2LocalTeacherRequest,isRetirableMax2LocalApproval,isRetirableMax2FailedPlanning,max2RetirementPurpose} from './max2-preteacher-admission.js';
+import {hasRetainedIncidentSlot,hasRetainedProofSlot,hasResumedMax2TeacherSlot,inspectMax2PreTeacherAdmission,isMax2LocalTeacherRequest,isRetirableMax2LocalApproval,isRetirableMax2FailedPlanning,max2RetirementPurpose} from './max2-preteacher-admission.js';
 import {readMax2LocalReadiness,MAX2_LOCAL_INFERENCE_TIMEOUT_MS} from './max2-local-only-policy.js';
 import {SINGLE_FLIGHT_AUTONOMY_JOB_SQL} from './provider-exhaustion-rotation.js';
 import {createGitHubCodeReader} from '../capabilities/github-code-capabilities.js';
 import {createPeriodicCompanionReceiptStore} from '../portability/periodic-companion-receipt-store.js';
 import {planSha256} from '../portability/atomic-dispatch.mjs';
+import {codeContractForRoadmapJob} from '../roadmap/roadmap-code-contracts.js';
 import {verifyWorkDag,workMissionReceipt} from '../work/work-dag.js';
 import {createMax2LocalOperation} from './max2-local-step.js';
 import {validProofFields,needsBoundedPlanReview,isBoundedIncidentPlan,max2PlanningSchemaMode,proofQuestionText} from './max2-local-plan-json.js';
@@ -170,9 +171,10 @@ function usableTeacherPaths(inspection,repository,sha){
    typeof e.path==='string'&&e.path.length<=180&&e.repository===repository&&
    e.branch===sha&&Number.isSafeInteger(e.bytes)&&e.bytes>0).map(e=>e.path);
 }
-export function hasUsableMax2TeacherInspection(inspection,repository,sha){
+export function hasUsableMax2TeacherInspection(inspection,repository,sha,requiredPath){
  return exactSha(sha)&&inspection?.status==='COMPLETE'&&inspection.candidate_sha===sha&&
-   inspection.candidate_remote_verified===true&&usableTeacherPaths(inspection,repository,sha).length>0;
+   inspection.candidate_remote_verified===true&&usableTeacherPaths(inspection,repository,sha)
+    .some(path=>requiredPath===undefined||path===requiredPath);
 }
 
 // Review the actual persisted inspection and objective. Do not equate this
@@ -188,6 +190,8 @@ export function buildLocalTeacherMessages(job){
     typeof r.objective!=='string'||!r.objective.trim())return null;
  let files=usableTeacherPaths(i,r.candidate.repository,r.target_sha);
  if(!files.length)return null;
+ const primary=r.spec.local_proof_format==='keys-en-v2'?codeContractForRoadmapJob(job)?.code_paths?.[0]:null;
+ if(r.spec.local_proof_format==='keys-en-v2'&&(!primary||files[0]!==primary))return null;
  if((r.spec.local_proof_transport!==undefined||r.spec.local_proof_result!==undefined)&&(
     r.spec.local_proof_transport!==undefined&&r.spec.local_proof_transport!=='bounded-text-v1'||
     r.spec.local_proof_result!==undefined&&r.spec.local_proof_result!=='ok-v1'||
@@ -241,7 +245,7 @@ export function buildLocalTeacherMessages(job){
    if(selected.includes(path))continue;
    if(encodeEvidence([...selected,path]).length<=2000)selected.push(path);
   }
-  if(!selected.length)return null;
+  if(!selected.length||primary&&selected[0]!==primary)return null;
   evidence=encodeEvidence(selected);
  }
  // The version is persisted in the request, so existing signed receipts keep
@@ -512,7 +516,11 @@ async function verifyPriorPlanning({env,job,policy,old}){
  const j=job.result_json,prior=j.max2_local_planning_archive??[];
  if(!Array.isArray(prior))return false;
  if(!prior.length)return true;
- if(!hasResumedMax2TeacherSlot(job)){
+ if(hasRetainedProofSlot(job)){
+  // Verify that the first two independent outputs really were rejected.
+  // Every earlier Teacher and command is rechecked in order below.
+  if(!await collectProofLearningQuestions(env.DB,{...job,result_json:{...j,max2_local_planning_archive:[prior[0]]}}))return false;
+ }else if(!hasResumedMax2TeacherSlot(job)){
   if(!hasRetainedIncidentSlot(job)||!['retire-unsubmitted-planning','retire-completed-planning','retire-local-approval'].includes(max2RetirementPurpose(job)))return false;
   const {verifiedCoreRepair,verifiedIncidentContract}=await import('./core-repair.js');
   if(!await verifiedCoreRepair(env.DB,job)||!await verifiedIncidentContract(env.DB,job))return false;
@@ -632,15 +640,26 @@ export async function retireStaleMax2LocalTeacherApproval({env,job,repository,ru
   // QUEUED would demote it to a passive retry behind the entire roadmap.
   // Preserve only this slot. The next tick must re-inspect and re-authorize.
   if(transportChanged&&!await needsBoundedPlanReview(env,job))return wait('MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE');
-  const keep=transportChanged||job.optional_context?.source==='error-ledger'&&
-   await (await import('./core-repair.js')).verifiedCoreRepair(db,job);
+  // One immediate review on the *new* Worker and owner intent only. A
+  // copied template is not success. A valid alternative, uncertain receipt
+  // or already guided request never qualifies. The write below compares
+  // the original Teacher and both terminal commands, including raw results.
+  const reconsider=completed&&archives.length===1&&result.autonomy_queue_pass==null&&
+   r.spec.local_proof_transport==='bounded-text-v1'&&r.spec.local_proof_questions===undefined&&
+   await collectProofLearningQuestions(db,{...job,result_json:next});
+  const keep=transportChanged||reconsider||job.optional_context?.source==='error-ledger'&&
+    await (await import('./core-repair.js')).verifiedCoreRepair(db,job);
+  const controlRow=planning&&!unsubmitted?await db.prepare(
+   "SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first():null;
+  if(planning&&!unsubmitted&&(!same(JSON.parse(controlRow?.metadata_json||'{}').max2_one_click_intent,intent)||
+     !max2OneClickIntentMatches(intent,fresh,readMax2OneClickPolicy(env))))return null;
   if(signal?.aborted)return null;
   const status=keep?'PLANNING':reinspectionStatus(job);
   const patch={status,result_json:next,plan_json:plan,error:null};
   const saved=isolation.guard?
    await archiveAfterPriorIsolation({env,job,patch,intent,leaseOwner:runtimeLeaseOwner,signal,guard:isolation.guard}):
    await repository.update(job.id,patch,{expected:job,
-    ...(planning&&!unsubmitted?{submittedPlan:{commands:isolation.commands,teacher:verified.teacher,expiresAt:intent.expiresAt}}:{}),
+    ...(planning&&!unsubmitted?{submittedPlan:{commands:isolation.commands,teacher:verified.teacher,expiresAt:intent.expiresAt,control:controlRow.metadata_json}}:{}),
     ...(isolation.empty?{unsubmittedPlan:{...isolation.empty,teacher:verified.teacher,expiresAt:intent.expiresAt}}:{})});
   if(saved?.status!==status||saved.result_json?.teacher_bridge!==null||
      !same(saved.result_json[field],records)||!same(saved.result_json.teacher_bridge_history.at(-1),archived)||

@@ -240,6 +240,22 @@ test('all current in-scope proof recipes preserve their complete objective and a
   assert.match(compact[1].content,/"decision":"IMPLEMENT","live_checks":"","path":/);
   assert.ok(compact.every(m=>Buffer.byteLength(m.content)<=1900),id);
   assert.ok(compact.reduce((sum,m)=>sum+Buffer.byteLength(m.content),0)<=2400,id);
+  const current={...spec,local_proof_format:'keys-en-v2',local_proof_result:'ok-v1'};
+  for(const local_proof_questions of [undefined,['FORMAT','EMPTY'],['PATH','DECISION'],['CONTENT','LENGTH']]){
+   const next=createMax2LocalPlanningMessages(job,{request:{spec:{...current,local_proof_questions}},review:{feedback:'é'.repeat(100)}},code);
+   assert.ok(next[1].content.includes(goal)&&next[1].content.includes('é'.repeat(100)),id);
+   assert.ok(next[1].content.includes('"path":'+JSON.stringify(files[0].path)),id);
+   assert.doesNotMatch(next[0].content,/FICHIERS|LIVE_CHECKS/);
+   assert.doesNotMatch(next[1].content,/"(fix|reuse|test|risk|rollback|acceptance)":""/);
+   assert.ok(next.every(m=>Buffer.byteLength(m.content)<=1900),id);
+   assert.ok(next.reduce((n,m)=>n+Buffer.byteLength(m.content),0)<=2400,id);
+  }
+  assert.throws(()=>createMax2LocalPlanningMessages(job,{request:{spec:current}},{...code,files:code.files.slice(1)}),
+   {code:'MAX2_LOCAL_PLANNING_CONTEXT_REQUIRED'});
+  for(const patch of [{local_proof_result:undefined},{local_proof_transport:undefined},{local_proof_questions:[]},
+   {local_incident_format:null},{local_incident_plan:true},{local_planning_prompt_version:6}]){
+   assert.throws(()=>createMax2LocalPlanningMessages(job,{request:{spec:{...current,...patch}}},code),{code:'MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID'});
+  }
   for(const patch of [{local_proof_format:'other'},{local_proof_transport:undefined},{local_proof_questions:undefined},
    {local_incident_format:null},{local_incident_plan:false},{local_incident_questions:[]},{local_planning_prompt_version:6},
    {local_proof_questions:['PATH']},{local_proof_questions:['EMPTY','EMPTY']}]){
@@ -272,6 +288,11 @@ test('alternate field names never supply a missing value or alter an archived re
  const raw=JSON.stringify(payload),fields=Object.keys(payload);
  const check=str=>decode(convert(str,spec),7,[{path}]);
  const expected=check(raw);
+ const keys={...spec,roadmap_id:'ROADMAP-PROOF-GEN2-16',local_proof_questions:undefined,
+  local_proof_result:'ok-v1',local_proof_format:'keys-en-v2'};
+ assert.equal(convert(raw,keys),convert(raw,spec));
+ for(const body of [raw.replace('default-bus','other'),raw.replace('{','{"\\u0066ix":"evil",'),raw+raw,
+  raw.replace('"fix"', '"CHANGEMENTS"'),JSON.stringify({...payload,reuse:undefined})])assert.equal(convert(body,keys),null);
  assert.ok(expected.includes('TESTS: '+payload.test));
  assert.equal(convert(raw,{}),raw);
  assert.equal(check('```json\n'+raw+'\n```'),expected);

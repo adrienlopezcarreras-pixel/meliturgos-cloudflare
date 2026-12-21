@@ -224,6 +224,9 @@ test('V7 projects labels for a matching proof contract and completed receipts on
  };
  await record(0,{test:''});await record(1,{fix:'x'.repeat(49)});
  assert.deepEqual(await read(),['BLANK','LENGTH']);
+ Object.assign(spec,{local_proof_format:'keys-en-v2',local_proof_result:'ok-v1',local_proof_questions:['FORMAT','EMPTY']});
+ await db.prepare('UPDATE dev_jobs SET result_json=?').bind(JSON.stringify(job)).run();
+ assert.deepEqual(await read(),['BLANK','LENGTH']);
  await record(0,{live_checks:'invented'});await record(1,{path:'PRIVATE_WRONG'});
  assert.deepEqual(await read(),['DECISION','PATH']);
  await record(0);await record(1,{risk:'none'});
