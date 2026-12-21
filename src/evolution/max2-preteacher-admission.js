@@ -11,7 +11,7 @@ const DIGEST = /^[a-f0-9]{64}$/;
 const STAGES = new Set(['PLANNING', 'COUNCIL_COMPLETE']);
 const wait = code => ({ allowed: false, code, executionPolicy: 'LOCAL_ONLY',
   inferenceAllowed: false, developmentAllowed: false, releaseAuthorized: false });
-function deployedSha(env) {
+export function deployedSha(env) {
   try {
     const sha = String(env?.MEL_DEPLOYED_GIT_SHA ||
       (typeof MEL_DEPLOYED_GIT_SHA !== 'undefined' ? MEL_DEPLOYED_GIT_SHA : '')).toLowerCase();
@@ -191,8 +191,9 @@ function preparable(job, purpose) {
   if (verification && (!Object.hasOwn(ROADMAP_RECERTIFICATION_PROFILES,job?.optional_context?.roadmap_id || '') ||
       job?.result_json?.runtime_recertification || job?.result_json?.dev_bridge || job?.result_json?.bridge_package ||
       job?.result_json?.teacher_handoff || job?.patch_json || (job?.files_json?.length || 0) > 0)) return false;
-  const parked=purpose==='reinspect-parked'&&job?.status==='WAITING_DEPENDENCY'&&
-    job.result_json?.dependency_wait?.reason==='MAX2_LOCAL_TEACHER_RETRY_LIMIT'&&
+  const parked=job?.status==='WAITING_DEPENDENCY'&&
+    (purpose==='reinspect-parked'&&job.result_json?.dependency_wait?.reason==='MAX2_LOCAL_TEACHER_RETRY_LIMIT'||
+     purpose==='return-proof-turn'&&job.result_json?.dependency_wait?.reason==='MAX2_TEACHER_PROOF_TURN')&&
     job.result_json.dependency_wait.previous_status==='WAITING_TEACHER'&&
     job.result_json.teacher_bridge?.status==='WAITING_TEACHER'&&!job.result_json.teacher_bridge.review&&
     isMax2LocalTeacherRequest(job)&&!job.result_json.last_teacher_review&&!job.result_json.dev_bridge&&

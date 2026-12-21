@@ -915,7 +915,7 @@ export class D1DevJobRepository {
     if (expected && (expected.updated_at !== job.updated_at || expected.status !== job.status)) return null;
     // Teacher transport recovery requires its own verified reconciliation.
     // Generic roadmap prerequisite resumption must not clear that wait.
-    if (job.result_json?.dependency_wait?.reason === 'MAX2_LOCAL_TEACHER_RETRY_LIMIT') return null;
+    if (['MAX2_LOCAL_TEACHER_RETRY_LIMIT','MAX2_TEACHER_PROOF_TURN'].includes(job.result_json?.dependency_wait?.reason)) return null;
     const prior = String(job.result_json?.dependency_wait?.previous_status || '');
     if (!['QUEUED','TEACHER_APPROVED','WAITING_TEACHER','COUNCIL_COMPLETE','REPAIR_REQUIRED'].includes(prior)) return null;
     const result = { ...(job.result_json || {}) };

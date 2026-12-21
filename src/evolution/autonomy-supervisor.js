@@ -511,13 +511,17 @@ export class AutonomySupervisor {
     };
   }
 
-  canReinspectTeacher(job, state) {
+  teacherObjectiveEligible(job, state) {
     const id = roadmapIdFromJob(job), item = firstRoadmapById(this.roadmap).get(id);
     return Boolean(item && !isVerifiedRoadmap(item) && !state.completedIds.includes(id) &&
       !state.verifiedDependencyIds.includes(id) && !BLOCKED_ROADMAP.has(String(item.status || '').toUpperCase()) &&
-      !createSoftwarePrerequisiteChecker(this.roadmap, state.verifiedDependencyIds)(item).length &&
+      !createSoftwarePrerequisiteChecker(this.roadmap, state.verifiedDependencyIds)(item).length);
+  }
+
+  canReinspectTeacher(job, state) {
+    return this.teacherObjectiveEligible(job,state) &&
       state.waiting.some(row => row.id === job.id && row.updated_at === job.updated_at) &&
-      !state.active.some(row => roadmapIdFromJob(row) === id));
+      !state.active.some(row => roadmapIdFromJob(row) === roadmapIdFromJob(job));
   }
 
   async ensureNextJob() {

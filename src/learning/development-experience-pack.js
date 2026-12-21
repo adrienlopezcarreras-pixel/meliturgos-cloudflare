@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-preuve-pendant-attente-20261221',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Maintenir une vérification logicielle pendant une attente de profil du PC.',
+    input: 'La revue locale attend le profil du poste, sans commande. Le prochain contrôle de la roadmap teste la boucle de correction sur le Worker.',
+    before: 'Conserver le créneau pendant toute l’attente du PC ou compter la remise en file comme un progrès.',
+    after: 'Vérifier la demande intacte, le mandat, le bail et les reçus au moment de céder la place. Laisser le prochain cycle exécuter le seul contrôle prévu. Relire le reçu et son audit sur la version déployée. Rendre la place à la même demande, y compris si le test échoue.',
+    rationale: 'Le test logiciel ne dépend pas du modèle. La réservation et la restitution ne prouvent ni un correctif ni un avis de Teacher.',
+    tests: ['tests/gen2/max2-local-teacher-review.test.mjs','tests/roadmap-recertification-mel-evol-03.test.mjs'],
+    tags: ['max2','teacher','roadmap','local-only'],
+    validated: false,
+    quality: 1,
+    created_at: 1797814595488
+  }),
+  Object.freeze({
     id: 'codex-workers-fetch-recepteur-20261220',
     source: 'codex',
     domain: 'workers-network-verification',

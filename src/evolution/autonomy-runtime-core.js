@@ -1,4 +1,5 @@
 import {resumeParkedTeacher,reinspectExhaustedCoreTeacher} from './max2-resume-parked-teacher.js';
+import {teacherProofTurn} from './max2-teacher-proof-turn.js';
 import {isolateDrainedInference} from './max2-inference-drain.js';
 import {collectIncidentLearningQuestions,collectProofLearningQuestions} from './max2-incident-learning.js';
 import { runMax2RuntimeHandoff, max2OnlyRuntime, max2OnlyDisabledReason } from './max2-runtime-handoff.js';
@@ -1192,6 +1193,13 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
   }
   }
   const stateBefore = await supervisor.state();
+  const allowProofTurn=only&&maxAutonomy&&!repairOnly&&!onlyJobId&&runtimeLeaseOwner&&localTeacherEnabled(env);
+  const proofTurn=(job,waitCode)=>teacherProofTurn({env,state:stateBefore,truth:runtimeTruth,supervisor,
+    job,waitCode,runtimeLeaseOwner,signal:runtimeSignal});
+  if(allowProofTurn&&stateBefore.waiting.some(row=>row.result_json?.dependency_wait?.reason==='MAX2_TEACHER_PROOF_TURN')){
+    const restored=await proofTurn();
+    if(restored)return restored;
+  }
   globalThis.__melTickStage = 'ensure-next-job';
   // The old runtime may already have archived a stale Teacher request
   // before the new Worker was available. Reconcile only an exact priority
@@ -1294,6 +1302,10 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
   if(job){
     const prepare=job.requested_by==='owner-chat'?resumeOwnerPreflight:prepareMax2TeacherFromScheduler;
     const preparation=only?await prepare({env,job,runtimeLeaseOwner,signal:runtimeSignal,fetchImpl}):null;
+    if(allowProofTurn&&preparation?.kind==='WAIT'&&job.status==='WAITING_TEACHER'){
+      const reserved=await proofTurn(job,preparation.code);
+      if(reserved)return reserved;
+    }
     // A one-click intent is consumed once, against the selected canonical
     // mission, by this same lease holder. No new scheduler or automatic enable.
     let delegation=null;
