@@ -1,5 +1,6 @@
 # MEL — Index d’expérience développement
 
+- `codex-max2-preuve-integree-20261221` — identifier le moteur chargé par l’hôte et qualifier la variante avec ses propres empreintes, son journal et ses preuves avant toute signature.
 - `codex-max2-reprise-format-taille-20261221` — conserver les deux motifs de refus et utiliser une consigne dont la copie seule échoue au contrôle des neuf champs.
 - `codex-max2-chat-readable-20261221` — exécuter le lecteur de MAX2 sur les octets réels des fichiers du contrat. Diviser les modules trop grands et préserver les exports et les limites de lecture.
 - `codex-max2-consigne-verdict-20261221` — changer le format de réponse après un verdict illisible, conserver les preuves examinées et reconstruire la consigne exacte à la vérification.
