@@ -5,6 +5,7 @@ import {signWorkDagCheckpoint} from '../../src/work/work-dag.js';
 
 export function registerExpiredPlanTests({fixture,rotatedApproval,failedPlan}){
  const options={runtimeGenerated:true,correctedPrompt:true,paired:true,planningVersion:6};
+ const native='SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED';
  const expiry='COMPANION_SOVEREIGNTY_TIMEOUT';
  async function checkpoint(f,j,{code=expiry,change='',late=false}={}){
   const {dag,journal}=await failedPlan(f,j);
@@ -20,8 +21,9 @@ export function registerExpiredPlanTests({fixture,rotatedApproval,failedPlan}){
   if(change==='history')dag.audit.pop();
   if(change==='digest')target.planDigest='0'.repeat(64);
   await f.db.prepare("UPDATE computer_commands SET error_code=?,claimed_at=?,created_at=?,finished_at=?,plan_json=?,result_json=? WHERE id=?")
-   .bind(code,change==='claimed'?created+1:null,created,target.deadlineAt-(change==='early'?1:0),raw,
-    change==='result'?'{}':null,target.commandId).run();
+   .bind(code,change==='claimed'?created+1:change==='after'?target.deadlineAt:code===native&&change!=='missing'?created+98400:null,
+    created,target.deadlineAt+(change==='early'?-1:code===native?329:0),raw,
+    change==='result'?'{"outputs":[{"text":"partial"}]}':code===native?'{"outputs":[]}':null,target.commandId).run();
   const current=await f.canonical.get(j.id);
   const work=await signWorkDagCheckpoint(dag);
   await f.canonical.update(j.id,{result_json:{...current.result_json,work_dag:work,max2_local_journal:journal}},{expected:current});
@@ -33,6 +35,30 @@ export function registerExpiredPlanTests({fixture,rotatedApproval,failedPlan}){
     return before(sql);
    };
   }
+ }
+ for(const v of [5,6,7]){
+  test('claimed plan deadline retires an empty native failure exactly once V'+v,()=>fixture(async f=>{
+   const {job,results}=await rotatedApproval(f,{observers:8,mutate:(f,j)=>checkpoint(f,j,{code:native})});
+   assert.equal(results.filter(r=>r?.advanced===true).length,1);
+   assert.equal(job.status,'QUEUED');
+   const [archive]=job.result_json.max2_local_planning_archive;
+   assert.equal(archive.proof.deadlineAfterClaim,true);
+   assert.equal(archive.proof.expiredBeforeClaim,undefined);
+   assert.equal(archive.proof.errorCode,native);
+   assert.equal(archive.proof.replaySafe,false);
+   assert.ok(archive.proof.claimedAt<archive.localJournal[0].deadlineAt);
+   assert.equal(f.dispatches(),1);
+  },{...options,planningVersion:v,paired:v===6,proofTask:v===7}));
+ }
+ for(const change of ['missing','early','after','result','history','digest','stop','same','race']){
+  test('claimed plan deadline rejects '+change,()=>fixture(async f=>{
+   const {job,out}=await rotatedApproval(f,{sameWorker:change==='same',stop:change==='stop',
+    mutate:(f,j)=>checkpoint(f,j,{code:native,change,late:change==='race'})});
+   assert.notEqual(out?.advanced,true);
+   assert.equal(job.status,'TEACHER_APPROVED');
+   assert.equal(job.result_json.max2_local_planning_archive,undefined);
+   assert.equal(f.dispatches(),1);
+  },options));
  }
  for(const code of [expiry,'COMPANION_PERIODIC_RECEIPT_EXPIRED']){
   test('expired pending first plan retains terminal evidence once and dispatches nothing '+code,()=>fixture(async f=>{

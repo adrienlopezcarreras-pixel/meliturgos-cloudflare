@@ -1,7 +1,7 @@
 // An empty native CPU abort proves that this idempotent PLAN produced no
 // answer. A never-claimed timeout requires separate proof and a separate
 // archive. Both use the same lease, telemetry, backoff and atomic write.
-import {expiredPlanStep} from './max2-plan-expiry.js';
+import {expiredPlanStep,deadlinePlanStep} from './max2-plan-expiry.js';
 import {isEmptyTeacherCpuAbort} from './max2-teacher-cpu-receipt.js';
 import {readMax2OwnerCutover} from './max2-owner-cutover.js';
 import {readMax2LocalReadiness} from './max2-local-only-policy.js';
@@ -9,15 +9,17 @@ import {verifyWorkDag} from '../work/work-dag.js';
 import {planSha256} from '../portability/atomic-dispatch.mjs';
 import {isMax2Profile} from '../devices/companion-compute-admission.js';
 
+export const PLAN_DEADLINE_WAIT='MAX2_LOCAL_PLAN_DEADLINE_COOLDOWN';
 export const PLAN_EXPIRY_WAIT='MAX2_LOCAL_PLAN_EXPIRED_BEFORE_CLAIM';
 export const PLAN_CPU_WAIT='MAX2_LOCAL_PLAN_CPU_COOLDOWN';
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 
 export async function inspectCpuPlanAbort({env,job,record,op,payload,row,now}){
- const expired=expiredPlanStep(row,record,job.result_json?.work_dag,
-  job.result_json?.teacher_bridge?.request?.spec?.local_planning_prompt_version);
+ const version=job.result_json?.teacher_bridge?.request?.spec?.local_planning_prompt_version;
+ const expired=expiredPlanStep(row,record,job.result_json?.work_dag,version);
+ const deadline=deadlinePlanStep(row,record,job.result_json?.work_dag,version);
  if(op.phase!=='PLAN'||op.policy!=='LOCAL_ONLY'||!op.modelDigest||
-    (!expired&&(!isEmptyTeacherCpuAbort(row)||row.finished_at>=record.deadlineAt))||
+    (!expired&&!deadline&&(!isEmptyTeacherCpuAbort(row)||row.finished_at>=record.deadlineAt))||
     row.finished_at>now||record.deadlineAt>row.created_at+120000||
     record.sessionId!==row.session_id||record.operationId!==op.operationId||record.nodeId!==op.nodeId||
     record.deviceId!==op.deviceId||await planSha256(row.plan_json)!==record.planDigest)return null;
@@ -41,14 +43,14 @@ export async function inspectCpuPlanAbort({env,job,record,op,payload,row,now}){
  if(!auth.allowed||g.executionPolicy!=='LOCAL_ONLY'||g.repairRevisionDigest!==undefined||
     ['workerSha','candidateSha','jobId','ownerControlVersion','teacherRequestId'].some(k=>g[k]!==op[k])||
     spec?.model!==op.model||spec.modelDigest!==op.modelDigest||spec.deviceId!==op.deviceId)return null;
- const archive=expired?'max2_plan_expiry_archive':'max2_plan_cpu_archive';
+ const archive=deadline?'max2_plan_deadline_archive':expired?'max2_plan_expiry_archive':'max2_plan_cpu_archive';
  const history=j[archive]??[];
  if(!Array.isArray(history)||history.some(h=>!h?.receipt?.commandId||h.receipt.commandId===record.commandId))return null;
  const count=history.filter(h=>h.receipt.operationId===record.operationId).length;
  const after=row.finished_at+Math.min(15,2**Math.min(count,4))*60000;
  const command={...row,commandId:record.commandId,deviceId:record.deviceId};
  return {after,command,archive,control:auth.controlRow.metadata_json,expiresAt:g.expiresAt,
-  entry:{receipt:record,...(expired?{expiredBeforeClaim:true}:{}),errorCode:row.error_code,createdAt:row.created_at,claimedAt:row.claimed_at,
+  entry:{receipt:record,...(deadline?{deadlineAfterClaim:true}:{}),...(expired?{expiredBeforeClaim:true}:{}),errorCode:row.error_code,createdAt:row.created_at,claimedAt:row.claimed_at,
    finishedAt:row.finished_at,replaySafe:false,teacherRequestId:op.teacherRequestId}};
 }
 

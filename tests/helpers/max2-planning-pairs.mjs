@@ -165,6 +165,21 @@ async function expiredSecond({work,journal,db},fault,code){
  if(fault==='first')await db.prepare("UPDATE computer_commands SET result_json='{}' WHERE id=?").bind(journal[0].commandId).run();
  if(fault==='digest')receipt.planDigest='0'.repeat(64);
 }
+for(const version of [5,6,7]){
+ test('claimed plan deadline on second calculation preserves the completed answer V'+version,()=>fixture(async f=>{
+  const code='SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED';
+  const {job,results}=await rotatedApproval(f,{observers:8,mutate:(f,j)=>completedPlans(f,j,args=>expiredSecond(args,'claimed',code))});
+  assert.equal(results.filter(r=>r?.advanced===true).length,1);
+  assert.equal(job.status,'QUEUED');
+  const [a]=job.result_json.max2_local_planning_archive;
+  assert.deepEqual(a.proofs.map(x=>x.status),['SUCCEEDED','FAILED']);
+  assert.equal(a.proofs[0].resultDigest,a.workDag.nodes[0].result.resultDigest);
+  assert.equal(a.proofs[1].deadlineAfterClaim,true);
+  assert.equal(a.proofs[1].replaySafe,false);
+  assert.equal(a.proofs[1].errorCode,code);
+  assert.equal(f.dispatches(),1);
+ },configuration(version)));
+}
 for(const v of [5,6,7])for(const code of ['COMPANION_SOVEREIGNTY_TIMEOUT','COMPANION_PERIODIC_RECEIPT_EXPIRED']){
  test('expired second plan after release preserves first receipt V'+v+' '+code,()=>fixture(async f=>{
   const {job,results}=await rotatedApproval(f,{observers:8,mutate:(f,j)=>completedPlans(f,j,args=>expiredSecond(args,null,code))});

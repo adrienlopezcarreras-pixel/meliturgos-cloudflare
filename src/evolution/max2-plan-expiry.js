@@ -1,3 +1,17 @@
+import {hasEmptyTeacherOutput} from './max2-teacher-cpu-receipt.js';
+
+// A native failure after claim is different from an executor timeout.
+// The prior command stays terminal. Only a separate, idempotent PLAN
+// inference is eligible after the signed work history is verified.
+export function claimedPlanDeadline(row,record){
+ return row?.status==='FAILED'&&row.error_code==='SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED'&&
+  hasEmptyTeacherOutput(row)&&Number.isSafeInteger(row.created_at)&&row.created_at>0&&
+  Number.isSafeInteger(row.claimed_at)&&row.claimed_at>=row.created_at&&
+  Number.isSafeInteger(record?.deadlineAt)&&row.claimed_at<record.deadlineAt&&
+  record.deadlineAt<=row.created_at+120000&&Number.isSafeInteger(row.finished_at)&&
+  row.finished_at>=record.deadlineAt&&/^max2-plan-[12]$/.test(record.nodeId);
+}
+
 // Both executor expiry paths atomically retire a PENDING command. Neither
 // a missing claim nor a timestamp by itself is evidence of non-execution.
 export function unclaimedPlanExpiry(row,record){
@@ -10,7 +24,15 @@ export function unclaimedPlanExpiry(row,record){
 }
 
 export function expiredPlanStep(row,record,dag,version){
- if(!unclaimedPlanExpiry(row,record)||![5,6,7].includes(version)||!Array.isArray(dag?.audit))return false;
+ return unclaimedPlanExpiry(row,record)&&hasPlanHistory(row,record,dag,version);
+}
+
+export function deadlinePlanStep(row,record,dag,version){
+ return claimedPlanDeadline(row,record)&&hasPlanHistory(row,record,dag,version);
+}
+
+function hasPlanHistory(row,record,dag,version){
+ if(![5,6,7].includes(version)||!Array.isArray(dag?.audit))return false;
  const a=dag.audit, start=a[0],last=a.at(-1),second=record.nodeId==='max2-plan-2';
  if(second){
   if(![4,5].includes(a.length)||a[1]?.event!=='WORK_NODE_STARTED'||a[1].node_id!=='max2-plan-1'||a[1].attempt!==1||
