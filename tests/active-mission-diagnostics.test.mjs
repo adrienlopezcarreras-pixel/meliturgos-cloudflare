@@ -81,6 +81,28 @@ async function missionTables(db) {
   await db.prepare('CREATE TABLE mel_sovereignty_runtime_state(id TEXT,state_json TEXT)').run();
 }
 
+test('Teacher diagnostic limits retry reasons to the current review and never returns archived content',async t=>{
+ const db=sqliteD1();t.after(()=>db.close());await missionTables(db);
+ const row={teacher_bridge:{request:{request_id:'PRIVATE_CURRENT'}},max2_local_teacher_retry_archive:[]};
+ const sample=async entry=>{
+  row.max2_local_teacher_retry_archive.push(entry);
+  await db.prepare('INSERT OR REPLACE INTO dev_jobs(rowid,id,status,requested_by,optional_context,result_json,created_at) VALUES(1,?,?,?,?,?,?)')
+   .bind('PRIVATE_JOB','WAITING_TEACHER','mel-autonomy','{}',JSON.stringify(row),1).run();
+  const raw=(await db.prepare(ACTIVE_MISSION_DIAGNOSTIC_SQL).all()).results;
+  const safe=sanitizeActiveMissions(raw).jobs[0];
+  assert.doesNotMatch(JSON.stringify(safe),/PRIVATE/);
+  return safe.teacher_last_retry;
+ };
+ const entry={schema:'mel.max2.local-teacher-retry/v1',receipt:{requestId:'PRIVATE_CURRENT'},proof:{private:'PRIVATE'}};
+ for(const reason of ['INVALID_VERDICT','TERMINAL_FAILURE','NOT_SUBMITTED']){
+  assert.equal(await sample({...entry,reason}),reason);
+ }
+ assert.equal(await sample({...entry,reason:'PRIVATE_MESSAGE'}),null);
+ assert.equal(await sample({...entry,receipt:{requestId:'PRIVATE_PRIOR'},reason:'INVALID_VERDICT'}),null);
+ assert.equal(await sample({...entry,schema:'other',reason:'INVALID_VERDICT'}),null);
+ assert.equal(sanitizeActiveMissions([{teacher_last_retry:'PRIVATE_MESSAGE'}]).jobs[0].teacher_last_retry,null);
+});
+
 test('the interrupted plan projection only returns fixed checks and keeps uncertain receipts unknown',async t=>{
  const db=sqliteD1();t.after(()=>db.close());await missionTables(db);
  const deviceId='PRIVATE_DEVICE',modelDigest='PRIVATE_DIGEST';
@@ -227,6 +249,10 @@ test('V7 projects labels for a matching proof contract and completed receipts on
  Object.assign(spec,{local_proof_format:'keys-en-v2',local_proof_result:'ok-v1',local_proof_questions:['FORMAT','EMPTY']});
  await db.prepare('UPDATE dev_jobs SET result_json=?').bind(JSON.stringify(job)).run();
  assert.deepEqual(await read(),['BLANK','LENGTH']);
+ Object.assign(spec,{local_proof_format:'keys-en-v3',local_proof_questions:['LENGTH','FORMAT']});
+ await db.prepare('UPDATE dev_jobs SET result_json=?').bind(JSON.stringify(job)).run();
+ await record(0,{test:'é'.repeat(49)});await record(1,{acceptance:undefined});
+ assert.deepEqual(await read(),['LENGTH','FIELDS']);
  await record(0,{live_checks:'invented'});await record(1,{path:'PRIVATE_WRONG'});
  assert.deepEqual(await read(),['DECISION','PATH']);
  await record(0);await record(1,{risk:'none'});

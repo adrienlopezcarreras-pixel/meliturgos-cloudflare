@@ -1,3 +1,4 @@
+import {registerTeacherFormatTests} from '../helpers/max2-teacher-format.mjs';
 import {registerTeacherExpiryTests} from '../helpers/max2-teacher-expiry.mjs';
 import {registerTeacherClaimTests} from '../helpers/max2-teacher-claims.mjs';
 import {registerTeacherProofTurnTests} from '../helpers/max2-teacher-proof-turn.mjs';
@@ -445,18 +446,7 @@ test('a proven terminal failure is archived; the next tick uses a different comm
  assert.notEqual(next.result_json.max2_local_teacher_receipts[0].commandId,old.receipt.commandId);
  assert.deepEqual(next.result_json.max2_local_teacher_retry_archive[0],old);
 },{firstFailure:true}));
-test('verified malformed responses have a bounded retry budget and never approve',()=>fixture(async f=>{
- for(let i=0;i<2;i++){
-  const out=await f.run();
-  assert.equal(out.kind,'LOCAL_TEACHER_RETRY_ARCHIVED',JSON.stringify(out));
- }
- const stop=await f.run();
- assert.equal(stop.code,'MAX2_LOCAL_TEACHER_RETRY_LIMIT',JSON.stringify(stop));
- assert.equal(f.dispatches(),3);
- assert.equal((await f.run()).code,'MAX2_LOCAL_TEACHER_RETRY_LIMIT');
- assert.equal(f.dispatches(),3);
- assert.equal((await f.canonical.get(f.job.id)).status,'WAITING_TEACHER');
-},{response:{verdict:'UNKNOWN',feedback:'No valid verdict from the model.'}}));
+registerTeacherFormatTests({fixture,answer});
 
 test('real Teacher request constructor retains only a boolean security assertion and keeps secrets redacted',()=>{
  const j=waiting(),b=j.result_json.teacher_bridge,r=b.request;

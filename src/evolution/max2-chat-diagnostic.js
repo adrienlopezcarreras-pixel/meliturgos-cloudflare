@@ -1,6 +1,8 @@
 // These descriptions explain conditions only. They never describe a live
 // operation, command, remedy or receipt as already observed.
 const diagnosticMeanings=new Map([
+ ['MAX2_LOCAL_TEACHER_VERDICT_FORMAT_RETRY','La réponse locale ne respecte pas le format du verdict. La prochaine revue doit préciser les deux champs JSON sans modifier les preuves ni accorder de validation.'],
+ ['MAX2_LOCAL_TEACHER_RETRY_READY','La dernière tentative est archivée. Vérifier le motif et la disponibilité du PC avant une nouvelle revue. Ce code ne vaut pas approbation.'],
  ['MAX2_TEACHER_PROOF_TURN_DEVICE_BUSY','Le profil retarde Teacher et une commande attend encore son résultat. La revue garde sa place. Le prochain cycle vérifiera la file avant le test logiciel.'],
  ['MAX2_LOCAL_TEACHER_PARK_UNVERIFIED','Le passage de la mission en attente reste incertain. Vérifier la file, le mandat et les reçus de commande sans rejouer la demande.'],
  ['MAX2_TEACHER_PROOF_TURN_RESERVED','Une attente du PC peut laisser passer le test logiciel de la boucle de correction. La demande de revue reste conservée.'],
@@ -28,6 +30,7 @@ const diagnosticMeanings=new Map([
  ['MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY','Les plans contiennent un champ trop long et un champ vide. La nouvelle inspection doit vérifier six champs de 48 caractères maximum chacun.'],
  ['MAX2_INCIDENT_PLAN_LENGTH','Un champ dépasse la limite de 48 caractères. Demander une réponse plus courte sans tronquer le reçu.'],
  ['MAX2_INCIDENT_PLAN_EMPTY','Un champ obligatoire est vide. Vérifier que les six détails sont renseignés dans une même réponse.'],
+ ['MAX2_INCIDENT_PLAN_FORMAT_AND_LENGTH','Un plan ne respecte pas le format JSON et un autre contient un détail de plus de 48 caractères. Vérifier les neuf champs dans une seule réponse sans les tronquer.'],
  ['MAX2_INCIDENT_PLAN_FORMAT_AND_EMPTY','Un plan ne respecte pas le format JSON et un autre laisse un champ obligatoire vide. Demander les six détails sans cases vides à recopier. Aucun des deux plans ne suffit pour écrire du code.'],
  ['MAX2_INCIDENT_PLAN_FORMAT','Le format du plan est invalide. Vérifier les neuf champs attendus dans une seule réponse JSON.'],
  ['MAX2_INCIDENT_PLAN_PATH','Le chemin du plan doit correspondre au fichier inspecté par Teacher.'],

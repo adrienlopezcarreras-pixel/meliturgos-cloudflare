@@ -1,5 +1,8 @@
 # MEL — Index d’expérience développement
 
+- `codex-max2-reprise-format-taille-20261221` — conserver les deux motifs de refus et utiliser une consigne dont la copie seule échoue au contrôle des neuf champs.
+- `codex-max2-chat-readable-20261221` — exécuter le lecteur de MAX2 sur les octets réels des fichiers du contrat. Diviser les modules trop grands et préserver les exports et les limites de lecture.
+- `codex-max2-consigne-verdict-20261221` — changer le format de réponse après un verdict illisible, conserver les preuves examinées et reconstruire la consigne exacte à la vérification.
 - `codex-max2-perimetre-stress-20261221` — rattacher chaque contrôle automatique à sa version, à son fournisseur et à son entrée immuable. Vérifier que le succès isolé laisse la preuve de mission à produire.
 - `codex-max2-cause-et-message-20261221` — distinguer le succès de la commande de la validité de sa réponse dans le registre et dans les deux vues du chat.
 - `codex-max2-preuve-cout-en-isolation-20261221` — vérifier le coût avec la preuve publiée et les identités du registre sans construire de fournisseur dans le diagnostic local.

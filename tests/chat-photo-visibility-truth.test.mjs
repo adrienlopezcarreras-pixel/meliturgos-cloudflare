@@ -21,7 +21,12 @@ test('explicit public photo requests are researched, not guessed by the base cha
 test('native chat does not turn an unexecuted tool JSON into an apparent answer or invent a delivered image', async () => {
   const native = await source('src/api/native-chat.js');
   assert.match(native, /inferPublicImageLookup\(activeTaskText\)/);
-  assert.match(native, /Aucune photo affichable n.a été obtenue/);
+  assert.match(native, /withOfficialVisual\(qualityGuardedResponseText, activeTaskText, toolResults\)/);
+  const { withOfficialVisual } = await import('../src/api/native-chat-evidence.js');
+  const answer = withOfficialVisual('![Proposition](https://invalid.example/photo.png)',
+    'montre moi une photo du pape', [{ capability: 'web.images.search', status: 'SUCCEEDED', result: { images: [] } }]);
+  assert.match(answer, /Aucune photo affichable n.a été obtenue/);
+  assert.doesNotMatch(answer, /invalid\.example/);
   assert.match(native, /Aucun appel d.outil non exécuté ne sera présenté comme un résultat/);
   assert.match(native, /validatedPictureUrl\(toolResults\)/);
   assert.doesNotMatch(native, /Le JSON d.appel d.outil n.est pas une réponse/);

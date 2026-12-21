@@ -203,6 +203,14 @@ test('V7 proof guidance changes the prompt only on a fresh diagnostic and preser
    assert.ok(Buffer.byteLength(m[1].content)<=1900&&m.reduce((n,x)=>n+Buffer.byteLength(x.content),0)<=2400);
    const template=m[1].content.split('\n').at(-1);
    assert.equal(JSON.parse(template).FICHIERS,files[0]);
+   if(transport){
+    const {canonicalProofResponse}=await import('../src/evolution/max2-local-plan-json.js');
+    const retry={...spec,local_proof_result:'ok-v1',local_proof_format:'keys-en-v3'};
+    const fresh=createMax2LocalPlanningMessages(job,{request:{spec:retry},review:bridge.review},code);
+    assert.ok(fresh.reduce((n,x)=>n+Buffer.byteLength(x.content),0)<=2400);
+    assert.equal(canonicalProofResponse(fresh[1].content.split('\n').at(-1),retry),null);
+    assert.deepEqual(createMax2LocalPlanningMessages(job,bridge,code),m);
+   }
    assert.throws(()=>decode(template,7,code.files));
    seen.add(JSON.stringify(m));
   }
@@ -241,6 +249,16 @@ test('all current in-scope proof recipes preserve their complete objective and a
   assert.ok(compact.every(m=>Buffer.byteLength(m.content)<=1900),id);
   assert.ok(compact.reduce((sum,m)=>sum+Buffer.byteLength(m.content),0)<=2400,id);
   const current={...spec,local_proof_format:'keys-en-v2',local_proof_result:'ok-v1'};
+  const retry={...current,local_proof_format:'keys-en-v3',local_proof_questions:['LENGTH','FORMAT']};
+  const revised=createMax2LocalPlanningMessages(job,{request:{spec:retry},review:{feedback:'é'.repeat(100)}},code);
+  assert.ok(revised[1].content.includes(goal)&&revised[1].content.includes('é'.repeat(100)),id);
+  const skeleton=JSON.parse(revised[1].content.split('\n').at(-1));
+  assert.deepEqual(skeleton,{decision:'IMPLEMENT',path:files[0].path,live_checks:'',fix:null,reuse:null,
+   test:null,risk:null,rollback:null,acceptance:null});
+  assert.ok(revised.every(m=>Buffer.byteLength(m.content)<=1900),id);
+  assert.ok(revised.reduce((n,m)=>n+Buffer.byteLength(m.content),0)<=2400,id);
+  assert.throws(()=>createMax2LocalPlanningMessages(job,{request:{spec:{...retry,local_proof_questions:undefined}}},code),
+   {code:'MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID'});
   for(const local_proof_questions of [undefined,['FORMAT','EMPTY'],['PATH','DECISION'],['CONTENT','LENGTH']]){
    const next=createMax2LocalPlanningMessages(job,{request:{spec:{...current,local_proof_questions}},review:{feedback:'é'.repeat(100)}},code);
    assert.ok(next[1].content.includes(goal)&&next[1].content.includes('é'.repeat(100)),id);
@@ -291,6 +309,15 @@ test('alternate field names never supply a missing value or alter an archived re
  const keys={...spec,roadmap_id:'ROADMAP-PROOF-GEN2-16',local_proof_questions:undefined,
   local_proof_result:'ok-v1',local_proof_format:'keys-en-v2'};
  assert.equal(convert(raw,keys),convert(raw,spec));
+ const retry={...keys,local_proof_format:'keys-en-v3',local_proof_questions:['LENGTH','FORMAT']};
+ assert.equal(convert(raw,retry),convert(raw,keys));
+ for(const field of ['fix','test','risk','reuse','acceptance','rollback']){
+  const body=v=>JSON.stringify({...payload,[field]:v});
+  assert.equal(convert(body(null),retry),null);
+  for(const v of ['null','','é'.repeat(49)])assert.throws(()=>decode(convert(body(v),retry),7,[{path}]));
+ }
+ assert.equal(convert(raw.replace('default-bus','other'),retry),null);
+ assert.equal(convert(raw,{...retry,local_proof_questions:['PRIVATE']}),null);
  for(const body of [raw.replace('default-bus','other'),raw.replace('{','{"\\u0066ix":"evil",'),raw+raw,
   raw.replace('"fix"', '"CHANGEMENTS"'),JSON.stringify({...payload,reuse:undefined})])assert.equal(convert(body,keys),null);
  assert.ok(expected.includes('TESTS: '+payload.test));

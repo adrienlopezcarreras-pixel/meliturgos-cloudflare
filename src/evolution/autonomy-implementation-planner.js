@@ -1010,6 +1010,7 @@ export async function inspectApprovedMax2PlanningEvidence({env,job,authority,fet
   // Classify only after both candidates have been checked. A rejected
   // first response must never hide a valid second one.
   if(proofPlan&&problems.size){
+   if(problems.has('FORMAT')&&problems.has('LENGTH'))return fail('MAX2_INCIDENT_PLAN_FORMAT_AND_LENGTH');
    if(problems.has('FORMAT')&&problems.has('EMPTY'))return fail('MAX2_INCIDENT_PLAN_FORMAT_AND_EMPTY');
    if(problems.has('LENGTH')&&problems.has('EMPTY'))return fail('MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY');
    return fail('MAX2_INCIDENT_PLAN_'+problems.values().next().value);

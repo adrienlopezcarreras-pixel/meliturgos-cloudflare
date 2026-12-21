@@ -634,6 +634,8 @@ test('CORE explains an adapted local plan once per request, never copies a promp
  assert.match(lesson().text,/neuf clés courtes.*encore vérifier/);
  Object.assign(spec,{local_proof_format:'keys-en-v2',local_proof_result:'ok-v1',local_proof_questions:['FORMAT','EMPTY']});
  assert.match(lesson().text,/neuf champs JSON.*champs obligatoires.*sans cases vides.*vérifier/);
+ Object.assign(spec,{local_proof_format:'keys-en-v3',local_proof_questions:['FORMAT','LENGTH']});
+ assert.match(lesson().text,/neuf champs JSON.*48 caractères.*six réponses courtes.*vérifier/);
  spec.local_proof_format='PRIVATE';
  assert.equal(lesson(),undefined);
  delete spec.local_proof_format;
@@ -741,6 +743,12 @@ test('MAX2 report and French clarifications are read-only and use the latest mat
  const mixed=await ask('Pourquoi MAX2_INCIDENT_PLAN_FORMAT_AND_EMPTY ?');
  assert.match(mixed,/JSON.*champ.*vide/i);
  assert.doesNotMatch(mixed,/PRIVATE/);
+ await observe('MAX2_INCIDENT_PLAN_FORMAT_AND_LENGTH');
+ const combined=await readCoreLesson(DB);
+ assert.match(combined.text,/deux commandes ont abouti.*JSON.*48/i);
+ assert.ok(combined.text.length<=160);
+ assert.doesNotMatch(combined.text,/PRIVATE|commande a échoué/);
+ assert.match(await ask('Pourquoi MAX2_INCIDENT_PLAN_FORMAT_AND_LENGTH ?'),/JSON.*48/);
  await observe('MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY');
  const retry=await ask('Comment résoudre MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY ?');
  assert.match(retry,/Dernier cycle observé .*MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY/);
@@ -837,6 +845,7 @@ test('only a standalone diagnostic requests a MAX2 read, never a launch or a mod
  const {max2DiagnosticQuestion}=await import('../src/evolution/max2-chat-diagnostic.js');
  const {directMelSupervisionRead, inferAutonomyControlIntent}=await import('../src/evolution/chat-intent.js');
  const examples=['MAX2_CONTENTION_RETRY_EXHAUSTED','MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED',
+  'MAX2_LOCAL_TEACHER_VERDICT_FORMAT_RETRY','MAX2_LOCAL_TEACHER_RETRY_READY',
   'MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED','MAX2_LOCAL_TEACHER_RECEIPT_ABSENT',
   'MAX2_LOCAL_TEACHER_RECEIPT_RECONCILIATION_REQUIRED','MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN',
   'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE','MAX2_LOCAL_TEACHER_CPU_COOLDOWN','MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED',
