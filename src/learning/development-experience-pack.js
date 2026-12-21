@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-expiration-plan-sans-prise-20261221',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Reprendre un calcul de plan expiré avant sa prise en charge par le poste local.',
+    input: 'Une première réponse existe. La demande suivante porte une échéance et un reçu terminal.',
+    before: 'La file conserve la deuxième commande expirée et les cycles suivants restent bloqués.',
+    after: 'Vérifier le plan signé, la chronologie, la fin après échéance, le motif exact et l’absence de prise en charge et de résultat. Conserver la réponse précédente. À version constante, lier un nouvel identifiant sous le mandat et le verrou courants après temporisation. Si la version change, archiver la paire vérifiée et demander une nouvelle revue.',
+    rationale: 'Un délai seul ne prouve rien. Une prise en charge tardive, un résultat partiel ou un arrêt doivent empêcher une autre exécution.',
+    tests: ['tests/gen2/max2-local-teacher-review.test.mjs'],
+    tags: ['max2','local','planning','receipts'],
+    validated: true,
+    quality: 1,
+    created_at: 1797881340000
+  }),
+  Object.freeze({
     id: 'codex-max2-validation-puis-conseil-20261221',
     source: 'codex',
     domain: 'autonomy',

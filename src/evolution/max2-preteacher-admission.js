@@ -154,7 +154,7 @@ function retirablePlanShape(job,completed,unsubmitted=false){
   if(version===7&&(paired||!isMax2ProofPlan(job)||spec.roadmap_id!==job.optional_context.roadmap_id))return false;
   if(version===6&&(!paired||j.verify_existing_rejection?.repair_required))return false;
  }
- // A locally claimed second planner can terminate before its RUNNING
+ // A second planner can expire unclaimed or terminate before its RUNNING
  // checkpoint is reconciled. The first receipt must remain fully proven.
  // This shape only admits a read. Both commands are reverified separately.
  const interrupted=!completed&&!unsubmitted&&version!==undefined&&Array.isArray(r)&&r.length===2;
@@ -170,7 +170,7 @@ function retirablePlanShape(job,completed,unsubmitted=false){
  const done=completed?2:interrupted?1:0;
  const dispatched=completed||interrupted?2:unsubmitted?0:1;
  const prior=j?.max2_local_planning_archive??[];
- const resumed=completed&&hasResumedMax2TeacherSlot(job)&&Array.isArray(prior)&&prior.length===1&&
+ const resumed=(completed||interrupted)&&hasResumedMax2TeacherSlot(job)&&Array.isArray(prior)&&prior.length===1&&
     ['mel.max2.completed-planning-archive/v1','mel.max2.failed-planning-archive/v1','mel.max2.interrupted-pair-archive/v1','mel.max2.unsubmitted-planning-archive/v1'].includes(prior[0]?.schema)&&prior[0].jobId===job.id;
  // A rejected pair may be followed by one incomplete replacement.
  // A further failure can only yield the slot, never start another call.

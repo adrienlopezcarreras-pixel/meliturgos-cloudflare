@@ -5,6 +5,8 @@ import {signWorkDagCheckpoint} from '../../src/work/work-dag.js';
 
 export function planningPairFixture({planInputs,rotatedApproval,fixture}){
 async function completedPlans(f,j,variant){
+ const expired=variant==='next-expired';
+ if(expired)variant=args=>expiredSecond(args,null,'COMPANION_SOVEREIGNTY_TIMEOUT');
  const {WorkDagRunner,workMissionReceipt}=await import('../../src/work/work-dag.js');
  const {dag,ops,messages,deviceId,shape}=await planInputs(f,j);
  const journal=[];
@@ -12,7 +14,7 @@ async function completedPlans(f,j,variant){
  const store={save:async d=>saved=await signWorkDagCheckpoint(d),load:async()=>saved};
  const runner=new WorkDagRunner({store,executors:{TASK:async node=>{
   const i=journal.length,op=ops[i],created=Date.now()-6000+2000*i,deadline=created+110000;
-  const prefix=variant==='next'?'next-':'';
+  const prefix=expired||variant==='next'?'next-':'';
   const commandId=prefix+'planned-'+i,sessionId=prefix+'session-'+i;
   const payload={model:op.model,model_digest:op.modelDigest,messages,max_tokens:f.policy.modelSpecs[i].outputLimit,
    local_only:true,temperature:0,required_compute_profile:'light',owner_inference_deadline_ms:deadline,...shape};
@@ -138,6 +140,56 @@ for(const [field,sql,complete] of [
   assert.equal(job.result_json.work_dag.status,complete?'COMPLETED':'RUNNING');
   assert.equal(f.dispatches(),1);
  },configuration(7)));
+}
+
+// Use the real pair checkpoint. Both models must be tied to the same input.
+// Only the second pending row crosses the executor's absolute deadline.
+async function expiredSecond({work,journal,db},fault,code){
+ const receipt=journal[1], now=Date.now();
+ for(const event of work.audit)event.at-=125000;
+ work.created_at-=125000;
+ for(const [i,r] of journal.entries()){
+  const row=await db.prepare("SELECT plan_json FROM computer_commands WHERE id=?").bind(r.commandId).first();
+  const plan=JSON.parse(row.plan_json);
+  const created=now-120000+i*3000;
+  r.deadlineAt=created+110000;
+  plan.steps[0].payload.owner_inference_deadline_ms=r.deadlineAt;
+  const raw=JSON.stringify(plan);
+  r.planDigest=await planSha256(raw);
+  await db.prepare('UPDATE computer_commands SET plan_json=?,created_at=?,claimed_at=?,finished_at=?,error_code=? WHERE id=?')
+   .bind(raw,created,i&&fault!=='claimed'?null:created+1,i?r.deadlineAt-(fault==='early'?1:0):created+1000,
+    i?code:null,r.commandId).run();
+ }
+ Object.assign(work,await signWorkDagCheckpoint(work));
+ if(fault==='nonempty')await db.prepare("UPDATE computer_commands SET result_json='{}' WHERE id=?").bind(receipt.commandId).run();
+ if(fault==='first')await db.prepare("UPDATE computer_commands SET result_json='{}' WHERE id=?").bind(journal[0].commandId).run();
+ if(fault==='digest')receipt.planDigest='0'.repeat(64);
+}
+for(const v of [5,6,7])for(const code of ['COMPANION_SOVEREIGNTY_TIMEOUT','COMPANION_PERIODIC_RECEIPT_EXPIRED']){
+ test('expired second plan after release preserves first receipt V'+v+' '+code,()=>fixture(async f=>{
+  const {job,results}=await rotatedApproval(f,{observers:8,mutate:(f,j)=>completedPlans(f,j,args=>expiredSecond(args,null,code))});
+  assert.equal(results.filter(r=>r?.advanced===true).length,1);
+  assert.equal(job.status,'QUEUED');
+  const [a]=job.result_json.max2_local_planning_archive;
+  assert.deepEqual(a.proofs.map(x=>x.status),['SUCCEEDED','FAILED']);
+  assert.equal(a.proofs[0].resultDigest,a.workDag.nodes[0].result.resultDigest);
+  assert.equal(a.proofs[1].expiredBeforeClaim,true);
+  assert.equal(a.proofs[1].replaySafe,false);
+  assert.equal(a.proofs[1].errorCode,code);
+  assert.equal(a.proofs[1].claimedAt,null);
+  assert.equal(f.dispatches(),1);
+ },configuration(v)));
+}
+for(const fault of ['claimed','early','nonempty','digest','first','cancelled','same','stop']){
+ test('expired second plan refuses '+fault,()=>fixture(async f=>{
+  const code=fault==='cancelled'?'COMPANION_SOVEREIGNTY_CANCELLED':'COMPANION_SOVEREIGNTY_TIMEOUT';
+  const {out,job}=await rotatedApproval(f,{sameWorker:fault==='same',stop:fault==='stop',
+   mutate:(f,j)=>completedPlans(f,j,args=>expiredSecond(args,fault,code))});
+  assert.notEqual(out?.advanced,true);
+  assert.equal(job.status,'TEACHER_APPROVED');
+  assert.equal(job.result_json.max2_local_journal.length,2);
+  assert.equal(f.dispatches(),1);
+ },configuration(6)));
 }
 return completedPlans;
 }

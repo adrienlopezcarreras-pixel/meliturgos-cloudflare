@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 
-export async function finishPlanAttempt({env,db,row,plan,delivery,dispatches,readMax2LocalCommandClaimFence}){
+export async function finishPlanAttempt({env,db,row,plan,delivery,expiry,dispatches,readMax2LocalCommandClaimFence}){
  const p=plan.steps[0].payload;
+ if(expiry&&dispatches===5){
+  // Simulate the executor's conditional timeout without a native claim.
+  await db.prepare("UPDATE computer_commands SET status='FAILED',error_code='COMPANION_SOVEREIGNTY_TIMEOUT',finished_at=? WHERE id=? AND status='PENDING' AND claimed_at IS NULL AND result_json IS NULL")
+   .bind(p.owner_inference_deadline_ms,row.id).run();
+  return;
+ }
  const fence=await readMax2LocalCommandClaimFence({env,row,plan,now:Date.now()});
  assert.ok(fence.ok&&fence.required);
  const claim=await db.prepare("SELECT id FROM computer_commands WHERE id=? AND device_id=? AND status='PENDING'"+fence.sql)
@@ -28,16 +34,25 @@ export async function finishPlanAttempt({env,db,row,plan,delivery,dispatches,rea
 export async function checkCpuPlanRecovery({f,tick,read,stage}){
  let last;
  for(let i=0;i<5&&f.dispatches()<5;i++)last=await tick();
- assert.equal(last.max2.code,'MAX2_LOCAL_PLAN_CPU_COOLDOWN',JSON.stringify(last.max2));
+ const expiry=stage.startsWith('cpu-expiry');
+ const cooldown=expiry?'MAX2_LOCAL_PLAN_EXPIRED_BEFORE_CLAIM':'MAX2_LOCAL_PLAN_CPU_COOLDOWN';
+ if(!expiry)assert.equal(last.max2.code,cooldown,JSON.stringify(last.max2));
  assert.equal(f.dispatches(),5);
  const before=(await read()).result_json.max2_local_journal;
  const [first,failed]=before;
- const refused=await tick();
- assert.equal(refused.max2.code,'MAX2_LOCAL_PLAN_CPU_COOLDOWN',JSON.stringify(refused.max2));
- assert.equal(f.dispatches(),5);
  const real=Date.now;
  try{
-  Date.now=()=>real()+62000;
+  if(expiry){
+   const {tryAcquireAutonomyRuntimeLease,releaseAutonomyRuntimeLease}=await import('../../src/evolution/autonomy-runtime-lease.js');
+   await releaseAutonomyRuntimeLease({db:f.db,owner:f.lease});
+   Date.now=()=>failed.deadlineAt+1;
+   f.lease='new-expiry-lease';
+   assert.equal((await tryAcquireAutonomyRuntimeLease({db:f.db,owner:f.lease,now:Date.now()})).acquired,true);
+  }
+  const refused=await tick();
+  assert.equal(refused.max2.code,cooldown,JSON.stringify(refused.max2));
+  assert.equal(f.dispatches(),5);
+  Date.now=()=>expiry?failed.deadlineAt+62000:real()+62000;
   const sample=async cpu=>{
    const m=JSON.parse((await f.db.prepare("SELECT metadata FROM computer_devices WHERE id='pc-1'").first()).metadata);
    m.engine_heartbeat_at=Date.now();
@@ -45,7 +60,7 @@ export async function checkCpuPlanRecovery({f,tick,read,stage}){
    await f.db.prepare("UPDATE computer_devices SET metadata=?,last_seen_at=? WHERE id='pc-1'").bind(JSON.stringify(m),Date.now()).run();
   };
   await sample(64);
-  assert.equal((await tick()).max2.code,'MAX2_LOCAL_PLAN_CPU_COOLDOWN');
+  assert.equal((await tick()).max2.code,cooldown);
   assert.equal(f.dispatches(),5);
   await sample(12);
   if(stage==='cpu-stop'){
@@ -53,7 +68,7 @@ export async function checkCpuPlanRecovery({f,tick,read,stage}){
    await f.db.prepare("UPDATE dev_bridge_state SET status='PAUSED',metadata_json=? WHERE bridge_id='mel-autonomy-control'")
     .bind(JSON.stringify({...JSON.parse(raw.metadata_json),paused:true,owner_stopped:true,max_autonomy:false})).run();
   }
-  if(stage==='cpu-race'){
+  if(stage.endsWith('-race')){
    const prepare=f.db.prepare.bind(f.db);
    let raced=false;
    f.db.prepare=sql=>{
@@ -64,14 +79,14 @@ export async function checkCpuPlanRecovery({f,tick,read,stage}){
     // Advance only the polling deadline after a failed compare-and-swap.
     // The transport must still observe the absent, never-dispatched ID.
     if(raced&&sql.startsWith('SELECT status,result_json,error_code')&&sql.includes('computer_commands'))
-     Date.now=()=>real()+200000;
+     Date.now=()=>real()+(expiry?400000:200000);
     return prepare(sql);
    };
    await tick();
    assert.equal(raced,true);
   }else await tick();
   const after=(await read()).result_json;
-  if(stage!=='cpu-plan'){
+  if(stage!=='cpu-plan'&&stage!=='cpu-expiry'){
    assert.deepEqual(after.max2_local_journal,before);
    assert.equal(f.dispatches(),5);
    return;
@@ -79,8 +94,14 @@ export async function checkCpuPlanRecovery({f,tick,read,stage}){
   assert.equal(f.dispatches(),6);
   assert.deepEqual(after.max2_local_journal[0],first);
   assert.notEqual(after.max2_local_journal[1].commandId,failed.commandId);
-  assert.deepEqual(after.max2_plan_cpu_archive[0].receipt,failed);
-  assert.equal(after.max2_plan_cpu_archive[0].replaySafe,false);
+  const archive=expiry?after.max2_plan_expiry_archive:after.max2_plan_cpu_archive;
+  assert.deepEqual(archive[0].receipt,failed);
+  assert.equal(archive[0].replaySafe,false);
+  if(expiry){
+   assert.equal(archive[0].expiredBeforeClaim,true);
+   assert.equal(archive[0].errorCode,'COMPANION_SOVEREIGNTY_TIMEOUT');
+   assert.equal(archive[0].claimedAt,null);
+  }
   assert.equal((await f.db.prepare("SELECT status FROM computer_commands WHERE id=?").bind(failed.commandId).first()).status,'FAILED');
   await tick();
   assert.equal(f.dispatches(),6);

@@ -7,7 +7,8 @@ import { evaluateOptionalAiResultProof,isMax2Profile,getOwnerCompanionComputeRea
 import { createMax2CanonicalFence } from './max2-canonical-fence.js';
 import { MAX2_LOCAL_INFERENCE_TIMEOUT_MS } from './max2-local-only-policy.js';
 import { completedMax2LocalCommand,MAX2_LOCAL_MESSAGE_LIMIT,validateMax2LocalOperation,evaluateMax2LocalAdmission,isMax2LocalOutputComplete } from './max2-local-only-contract.js';
-import {PLAN_CPU_WAIT,inspectCpuPlanAbort,cpuPlanReady} from './max2-plan-cpu.js';
+import {unclaimedPlanExpiry} from './max2-plan-expiry.js';
+import {PLAN_EXPIRY_WAIT,PLAN_CPU_WAIT,inspectCpuPlanAbort,cpuPlanReady} from './max2-plan-cpu.js';
 import {isEmptyTeacherCpuAbort} from './max2-teacher-cpu-receipt.js';
 const wait=code=>({kind:'WAIT',code,replayAllowed:false,cloudFallbackAllowed:false,activationAuthorized:false});
 const sha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
@@ -95,11 +96,11 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
     if(['RUNNING','CLAIMED'].includes(row.status)&&row.finished_at===null)
      return wait('MAX2_LOCAL_COMMAND_IN_PROGRESS');
     if(row.status==='FAILED'&&Number.isSafeInteger(row.finished_at)&&row.finished_at>=row.created_at){
-     if(row.claimed_at===null)return wait('MAX2_LOCAL_FAILED_WITHOUT_RECORDED_CLAIM');
-     if(inspectAbort&&op.phase==='PLAN'&&isEmptyTeacherCpuAbort(row)){
+     if(inspectAbort&&op.phase==='PLAN'&&(isEmptyTeacherCpuAbort(row)||unclaimedPlanExpiry(row,record))){
       cpuAbort=await inspectCpuPlanAbort({env,job,record,op,payload,row,now:now()});
-      if(cpuAbort)return wait(PLAN_CPU_WAIT);
+      if(cpuAbort)return wait(cpuAbort.entry.expiredBeforeClaim?PLAN_EXPIRY_WAIT:PLAN_CPU_WAIT);
      }
+     if(row.claimed_at===null)return wait('MAX2_LOCAL_FAILED_WITHOUT_RECORDED_CLAIM');
      if(Number.isSafeInteger(row.claimed_at)&&row.claimed_at>=row.created_at&&row.claimed_at<=row.finished_at)
       return wait(op.phase==='PLAN'&&op.modelDigest&&row.error_code==='SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE'?
        'MAX2_LOCAL_PLAN_RESULT_INCOMPLETE':'MAX2_LOCAL_TERMINAL_FAILURE');
@@ -158,7 +159,7 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
      const {D1DevJobRepository}=await import('../dev/d1-dev-job-repository.js');
      const scoped=new D1DevJobRepository(db).scopeAutonomyRuntimeWrites({owner:leaseOwner,controlVersion:op.ownerControlVersion,signal});
      await scoped.update(op.jobId,{result_json:{...job.result_json,[field]:[...records.slice(0,-1),next],
-      max2_plan_cpu_archive:[...(job.result_json.max2_plan_cpu_archive??[]),cpuAbort.entry]}},
+      [cpuAbort.archive]:[...(job.result_json[cpuAbort.archive]??[]),cpuAbort.entry]}},
       {expected:job,cpuPlan:cpuAbort});
     }else await repository.update(op.jobId,{result_json:{...job.result_json,[field]:[...records,next]}},{expected:job});
     const saved=(await current()).record;

@@ -205,7 +205,7 @@ async function fixture(fn,{manualClaims=false,ownerProfile=null,cpuFailureAt=0,t
     dispatches++;const plan=JSON.parse(row.plan_json);
     // Controlled local outputs only after the actual native claim SQL passes.
     if(planningCpu&&dispatches>=4){
-     await finishPlanAttempt({env,db,row,plan,delivery:planningCpu==='delivery',dispatches,readMax2LocalCommandClaimFence});
+     await finishPlanAttempt({env,db,row,plan,delivery:planningCpu==='delivery',expiry:planningCpu==='expiry',dispatches,readMax2LocalCommandClaimFence});
      continue;
     }
     if(throughCode&&dispatches===11){
@@ -1127,7 +1127,7 @@ test('no change to a completed plan on STOP, current version, unbound evidence, 
 
 // Run the scheduler across real SQLite claims and simulated isolated local reviews.
 // A second owner launch may invalidate an approval before the first PLAN is sent.
-for(const stage of ['approved','planned','roadmap-goal','cpu-plan','cpu-delivery','cpu-stop','cpu-race','tampered','stop','failed-then-planned','failed-tampered','mixed-planned','mixed-tampered'])test('second-pass Teacher reinspection after a release: '+stage,()=>fixture(async f=>{
+for(const stage of ['approved','planned','resumed-expiry','roadmap-goal','cpu-plan','cpu-expiry','cpu-expiry-race','cpu-delivery','cpu-stop','cpu-race','tampered','stop','failed-then-planned','failed-tampered','mixed-planned','mixed-tampered'])test('second-pass Teacher reinspection after a release: '+stage,()=>fixture(async f=>{
  const cpu=stage.startsWith('cpu-');
  const {readFileSync}=await import('node:fs');
  const {currentRoadmap}=await import('../../src/evolution/autonomy-supervisor.js');
@@ -1180,7 +1180,7 @@ for(const stage of ['approved','planned','roadmap-goal','cpu-plan','cpu-delivery
  assert.equal(reviewed.result_json.autonomy_queue_pass.passive,false);
  assert.equal(f.dispatches(),2);
  if(stage!=='approved'){
-  await completedPlans({...f,control:next},reviewed,'next');
+  await completedPlans({...f,control:next},reviewed,stage==='resumed-expiry'?'next-expired':'next');
   if(stage==='mixed-tampered')await f.db.prepare("UPDATE computer_commands SET error_code='ALTERED' WHERE id='planned-1'").run();
   if(stage==='failed-tampered')await f.db.prepare("UPDATE computer_commands SET error_code='ALTERED' WHERE id='failed-plan-1'").run();
   if(stage==='tampered')await f.db.prepare("UPDATE computer_commands SET result_json='{}' WHERE id='planned-0'").run();
@@ -1213,6 +1213,7 @@ for(const stage of ['approved','planned','roadmap-goal','cpu-plan','cpu-delivery
  assert.deepEqual(resumed.result_json.autonomy_queue_pass,reviewed.result_json.autonomy_queue_pass);
  const archives=resumed.result_json.max2_local_planning_archive;
  assert.equal(archives.length,stage==='approved'?1:2);
+ if(stage==='resumed-expiry')assert.equal(archives[1].proofs[1].expiredBeforeClaim,true);
  assert.deepEqual(archives[0],job.result_json.max2_local_planning_archive[0]);
  if(stage==='mixed-planned')assert.equal(archives[0].schema,'mel.max2.interrupted-pair-archive/v1');
  if(stage==='failed-then-planned')assert.equal(archives[0].schema,'mel.max2.failed-planning-archive/v1');
@@ -1231,7 +1232,7 @@ for(const stage of ['approved','planned','roadmap-goal','cpu-plan','cpu-delivery
  if(stage==='cpu-delivery')return checkTestBridge({f,tick,read});
  if(cpu)await checkCpuPlanRecovery({f,tick,read,stage});
 },{runtimeGenerated:true,correctedPrompt:true,paired:true,pairedId:'MEL-UI-AUDIT-03',planningVersion:6,
- pairedMission:stage==='roadmap-goal'||stage.startsWith('cpu-'),planningCpu:stage==='cpu-delivery'?'delivery':stage.startsWith('cpu-'),
+ pairedMission:stage==='roadmap-goal'||stage.startsWith('cpu-'),planningCpu:stage==='cpu-delivery'?'delivery':stage.startsWith('cpu-expiry')?'expiry':stage.startsWith('cpu-'),
  claimAudit:stage!=='roadmap-goal'?null:async ({db,matches})=>{
   const {id,goal}=await db.prepare("SELECT id,goal FROM dev_jobs WHERE status='WAITING_TEACHER'").first();
   await db.prepare('UPDATE dev_jobs SET goal=? WHERE id=?').bind(goal+' changed',id).run();

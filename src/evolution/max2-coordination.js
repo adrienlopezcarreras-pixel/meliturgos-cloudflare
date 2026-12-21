@@ -133,6 +133,8 @@ rule('FOLLOW_COMMAND', false, 'Le Council local a rendu ses avis. Je reprends la
   'MAX2_LOCAL_COUNCIL_REVIEWED');
 rule('FOLLOW_COMMAND', false, 'Le PC a interrompu Teacher pour protéger le processeur. J’attends une nouvelle mesure après une à deux minutes de repos avant de vérifier le mandat et les tentatives restantes.',
   'MAX2_LOCAL_TEACHER_CPU_COOLDOWN');
+rule('FOLLOW_COMMAND', false, 'Le délai a expiré avant la prise en charge par le PC. Je garde les réponses reçues et je recontrôle le poste avant de redemander uniquement le calcul manquant.',
+  'MAX2_LOCAL_PLAN_EXPIRED_BEFORE_CLAIM');
 rule('FOLLOW_COMMAND', false, 'Le PC a interrompu le calcul du plan pour protéger le processeur. Je conserve le reçu. Après une à quinze minutes de repos, je vérifierai la charge et le mandat avant une nouvelle tentative de cette étape.',
   'MAX2_LOCAL_PLAN_CPU_COOLDOWN');
 rule('FOLLOW_COMMAND', false, 'Le processeur a atteint la limite pendant la dernière tentative de Teacher. J’ai conservé les reçus et libéré la file pour une autre mission.',
