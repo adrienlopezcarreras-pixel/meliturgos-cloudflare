@@ -68,9 +68,9 @@ test('guided plans preserve signed evidence and fit the executor at both exact l
  const operation=messages=>seal({jobId:job.id,nodeId:'max2-plan-1',candidateSha:sha,ownerControlVersion:2,phase:'PLAN',
   policy:'LOCAL_ONLY',jobRevision:4,workerSha:sha,teacherRequestId:'review',deviceId:'pc',model:'local',inputs:{messages,max_tokens:256}});
  const ids=['EMPTY','LENGTH','CONTENT','CONTEXT','DECISION','PATH','FORMAT','TEMPLATE'];
- for(const mode of ['implement-v1','bounded-text-v1','compact-v2']){
-  spec.local_incident_plan=mode==='compact-v2'?'bounded-text-v1':mode;
-  if(mode==='compact-v2')spec.local_incident_format=mode;
+ for(const mode of ['implement-v1','bounded-text-v1','compact-v2','fields-v3']){
+  spec.local_incident_plan=mode==='compact-v2'||mode==='fields-v3'?'bounded-text-v1':mode;
+  if(mode==='compact-v2'||mode==='fields-v3')spec.local_incident_format=mode;
   for(const first of ids)for(const second of ids){
    const questions=first===second?[first]:[first,second];
    spec.local_incident_questions=questions;
@@ -133,4 +133,48 @@ test('a schema-conforming plan still needs a substantive risk and rollback acros
   }
   assert.ok(parse(JSON.stringify({...plan,RISQUES:'无法读取文件'}),version,files).includes('无法读取文件'));
  }
+});
+
+test('first CORE plan exposes keys without fill-in values and leaves every prior signed compact request unchanged',async()=>{
+ const {createMax2LocalPlanningMessages:build}=await import('../../src/evolution/autonomy-implementation-planner.js');
+ const {compactIncidentIssue}=await import('../../src/evolution/max2-local-plan-json.js');
+ const sha='a'.repeat(40),local_focus={ranges:[{},{}]};
+ const files=[{path,startLine:1,endLine:3,excerpt:'check(input)'},{path:'tests/example.test.mjs',startLine:5,endLine:6,excerpt:'reject(null)'}];
+ const code={branch:'candidate/mel-clean-autonomy',candidate_sha:sha,local_focus,files};
+ const spec={local_planning_prompt_version:6,local_coder_prompt_version:2,roadmap_id:null,local_focus,local_incident_plan:'bounded-text-v1',local_incident_format:'compact-v2'};
+ const bridge={request:{spec},review:{feedback:'Check the missing input.'}};
+ const job={goal:'Reject an invalid input.',requested_by:'mel-autonomy',id:'error-ledger-'+'c'.repeat(32),
+  result_json:{teacher_bridge:bridge},optional_context:{source:'error-ledger',roadmap_id:null,candidate_branch_only:true,zero_added_cost:true}};
+ // Sealed before the new format, from the exact messages above.
+ for(const [questions,digest] of [
+  [undefined,'ded49de6b68d0c666f29384ed3a0c2bda83caa6fc95a7b843e856e618533ed9b'],
+  [['PATH'],'79cf94fa32ffd42b9e21d91cdf32e1d5ac2fa326952c215a63f22abdb3882dee'],
+  [['TEMPLATE'],'1880b8f64cfd897fd0e5a23831690ab94996b6384cfadfd6fe6200ab8527985b']]){
+  spec.local_incident_questions=questions;
+  assert.equal(await planSha256(JSON.stringify(build(job,bridge,code))),digest);
+ }
+ spec.local_incident_format='fields-v3';
+ for(const questions of [undefined,['PATH'],['FORMAT','TEMPLATE']]){
+  spec.local_incident_questions=questions;
+  const [system,input]=build(job,bridge,code);
+  assert.match(system.content,/DECISION=IMPLEMENT/);
+  assert.match(system.content,/input.*expected result/);
+  assert.match(system.content,/LIVE_CHECKS.*empty/);
+  assert.match(system.content,/never claim a test ran/i);
+  assert.doesNotMatch(input.content,/<[^>]*>|"CHANGEMENTS"|fill each|fill all blanks/i);
+  for(const item of [path,job.goal,bridge.review.feedback,sha,...files.map(f=>f.excerpt),Object.keys(plan).join(',')])
+   assert.ok(input.content.includes(item),item);
+ }
+ for(const v of ['<fix cause>','input expected','TESTS','tests','  CHANGEMENTS ']){
+  const raw=JSON.stringify({...plan,TESTS:v});
+  assert.equal(compactIncidentIssue(raw,'fields-v3'),'TEMPLATE');
+  assert.deepEqual(incidentLearningQuestionIds(raw,path,'fields-v3'),['TEMPLATE']);
+ }
+ assert.equal(compactIncidentIssue(JSON.stringify(plan),'fields-v3'),null);
+ assert.equal(compactIncidentIssue(JSON.stringify({...plan,TESTS:'Expired tests rejected'}),'fields-v3'),null);
+ spec.local_incident_plan='implement-v1';
+ assert.throws(()=>build(job,bridge,code),/MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID/);
+ spec.local_incident_plan='bounded-text-v1';
+ spec.local_incident_format='fields-v9';
+ assert.throws(()=>build(job,bridge,code),/MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID/);
 });

@@ -106,8 +106,10 @@ export function hasRetainedIncidentSlot(job){
  const j=job?.result_json,prior=j?.max2_local_planning_archive;
  return job?.status==='TEACHER_APPROVED'&&j?.autonomy_queue_pass==null&&isBoundedIncidentPlan(job)&&
   Array.isArray(prior)&&prior.length>=1&&prior.length<=3&&
-  prior[0]?.schema==='mel.max2.completed-planning-archive/v1'&&prior.every(a=>a?.jobId===job.id&&
-   ['mel.max2.completed-planning-archive/v1','mel.max2.unsubmitted-planning-archive/v1'].includes(a.schema));
+  prior[0]?.schema==='mel.max2.completed-planning-archive/v1'&&prior.every((a,i)=>a?.jobId===job.id&&
+   (['mel.max2.completed-planning-archive/v1','mel.max2.unsubmitted-planning-archive/v1'].includes(a.schema)||
+    i===1&&a.schema==='mel.max2.failed-planning-archive/v1'&&a.proof?.status==='FAILED'&&
+    a.proof.errorCode==='SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE'));
 }
 // A rejected pair can retain the already occupied slot for one new
 // inspection. This shape only permits the historical receipt checks below
@@ -169,8 +171,12 @@ function retirablePlanShape(job,completed,unsubmitted=false){
  const prior=j?.max2_local_planning_archive??[];
  const resumed=completed&&hasResumedMax2TeacherSlot(job)&&Array.isArray(prior)&&prior.length===1&&
     ['mel.max2.completed-planning-archive/v1','mel.max2.failed-planning-archive/v1','mel.max2.interrupted-pair-archive/v1','mel.max2.unsubmitted-planning-archive/v1'].includes(prior[0]?.schema)&&prior[0].jobId===job.id;
+ // Only the first replacement after one rejected CORE pair may present
+ // this single failed command for verification. The shape grants no retry.
+ const afterPair=!completed&&!unsubmitted&&!interrupted&&version===6&&
+   spec.local_incident_plan==='bounded-text-v1'&&prior.length===1;
  if(!j||!Array.isArray(prior)||(prior.length&&!resumed&&!hasRetainedProofSlot(job)&&
-    !((unsubmitted||completed)&&hasRetainedIncidentSlot(job)))||
+    !((unsubmitted||completed||afterPair)&&hasRetainedIncidentSlot(job)))||
     !d||d.status!==(completed?'COMPLETED':'RUNNING')||d.job_id!==job.id||d.candidate_branch!=='candidate/mel-clean-autonomy'||
     d.candidate_sha!==b?.request?.target_sha||d.max2_execution_policy!=='LOCAL_ONLY'||
     d.max2_authority?.schema!=='mel.max2.dag-authority/v1'||d.max2_authority?.executionPolicy!=='LOCAL_ONLY'||

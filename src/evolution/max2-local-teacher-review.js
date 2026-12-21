@@ -1,9 +1,9 @@
 import {candidateLaunch} from './max2-candidate-qualification.js';
-import {teacherCpuGuard as cpuGuard,isEmptyTeacherCpuAbort} from './max2-teacher-cpu-receipt.js';
+import {teacherCpuGuard as cpuGuard,hasEmptyTeacherOutput,isEmptyTeacherCpuAbort} from './max2-teacher-cpu-receipt.js';
 import {inspectPriorIsolation,archiveAfterPriorIsolation} from './max2-inference-drain.js';
 import {D1DevJobRepository} from '../dev/d1-dev-job-repository.js';
 import {exactUnsubmittedTeacher,teacherSlot} from './max2-teacher-reservation.js';
-import {collectProofLearningQuestions,incidentLearningQuestionText} from './max2-incident-learning.js';
+import {collectIncidentLearningQuestions,collectProofLearningQuestions,incidentLearningQuestionText} from './max2-incident-learning.js';
 // A review-only local Teacher lane. A one-click intent permits this bounded
 // review, not a cutover, implementation, publication, or production mutation.
 import { isMax2LocalOutputComplete } from './max2-local-only-contract.js';
@@ -19,7 +19,7 @@ import {planSha256} from '../portability/atomic-dispatch.mjs';
 import {codeContractForRoadmapJob} from '../roadmap/roadmap-code-contracts.js';
 import {verifyWorkDag,workMissionReceipt} from '../work/work-dag.js';
 import {createMax2LocalOperation} from './max2-local-step.js';
-import {validProofFields,requiresProofTarget,needsBoundedPlanReview,isBoundedIncidentPlan,max2PlanningSchemaMode,proofQuestionText} from './max2-local-plan-json.js';
+import {isTextIncidentFormat,validProofFields,requiresProofTarget,needsBoundedPlanReview,isBoundedIncidentPlan,max2PlanningSchemaMode,proofQuestionText} from './max2-local-plan-json.js';
 import {isMax2Profile, evaluateOptionalAiResultProof} from '../devices/companion-compute-admission.js';
 import {normalizeMax2LocalFocus} from './max2-local-focus.js';
 import {isCoderFeedback} from '../learning/max2-coder-feedback.js';
@@ -221,7 +221,7 @@ export function buildLocalTeacherMessages(job){
     r.spec.local_proof_result!==undefined&&r.spec.local_proof_result!=='ok-v1'||
     r.spec.local_planning_prompt_version!==7||r.spec.local_focus!==undefined||r.spec.local_coder_prompt_version!==undefined||
     job.optional_context?.proof_recipe_only!==true||r.spec.roadmap_id!==job.optional_context.roadmap_id))return null;
- if(r.spec.local_incident_format!==undefined&&(r.spec.local_incident_format!=='compact-v2'||
+ if(r.spec.local_incident_format!==undefined&&(!isTextIncidentFormat(r.spec.local_incident_format)||
     r.spec.local_incident_plan!=='bounded-text-v1'))return null;
  if(r.spec.local_incident_plan!==undefined&&!isBoundedIncidentPlan(job))return null;
  const questions=r.spec.local_incident_questions;
@@ -543,7 +543,7 @@ async function inspectPlanningArchive({env,db,job,policy,old,isolation,now=Date.
 // A completed pair can follow either a failed plan or an earlier pair after a
 // mission and a later release invalidated its new grant. Keep the first
 // checkpoint byte-for-byte. Never trust a stored status or hash by itself.
-async function verifyPriorPlanning({env,job,policy,old}){
+async function verifyPriorPlanning({env,job,policy,old,priorProof}){
  const j=job.result_json,prior=j.max2_local_planning_archive??[];
  if(!Array.isArray(prior))return false;
  if(!prior.length)return true;
@@ -552,7 +552,7 @@ async function verifyPriorPlanning({env,job,policy,old}){
   // Every earlier Teacher and command is rechecked in order below.
   if(!await collectProofLearningQuestions(env.DB,{...job,result_json:{...j,max2_local_planning_archive:[prior[0]]}}))return false;
  }else if(!hasResumedMax2TeacherSlot(job)){
-  if(!hasRetainedIncidentSlot(job)||!['retire-unsubmitted-planning','retire-completed-planning','retire-local-approval'].includes(max2RetirementPurpose(job)))return false;
+  if(!hasRetainedIncidentSlot(job)||!['retire-failed-planning','retire-unsubmitted-planning','retire-completed-planning','retire-local-approval'].includes(max2RetirementPurpose(job)))return false;
   const {verifiedCoreRepair,verifiedIncidentContract}=await import('./core-repair.js');
   if(!await verifiedCoreRepair(env.DB,job)||!await verifiedIncidentContract(env.DB,job))return false;
  }else if(prior.length!==1)return false;
@@ -569,13 +569,13 @@ async function verifyPriorPlanning({env,job,policy,old}){
    if(!id(r[key])||seen.has(r[key]))return false;
    seen.add(r[key]);
   }
-  if(!await verifyOnePlanningArchive({env,job,policy,old,a:archive,auth}))return false;
+  if(!await verifyOnePlanningArchive({env,job,policy,old,a:archive,auth,priorProof}))return false;
   workers.add(auth.workerSha);requests.add(auth.teacherRequestId);
   revision=archive.sourceRevision;version=auth.ownerControlVersion;
  }
  return true;
 }
-async function verifyOnePlanningArchive({env,job,policy,old,a,auth}){
+async function verifyOnePlanningArchive({env,job,policy,old,a,auth,priorProof}){
  const j=job.result_json;
  const interrupted=a?.schema===interruptedPairSchema;
  const failed=interrupted||a?.schema==='mel.max2.failed-planning-archive/v1';
@@ -591,8 +591,8 @@ async function verifyOnePlanningArchive({env,job,policy,old,a,auth}){
  const past={...job,updated_at:a.sourceRevision,result_json:{...j,teacher_bridge:{...entries[0],status:'ANSWERED'},
   work_dag:a.workDag,max2_local_journal:a.localJournal,max2_local_planning_archive:[]}};
  if(max2RetirementPurpose(past)!==(unsubmitted?'retire-unsubmitted-planning':failed?'retire-failed-planning':'retire-completed-planning')||
-    !await verifyMax2LocalTeacherApprovalReceipt({env,job:past,intent:auth,policy}))return false;
- return same(await inspectPlanningArchive({db:env.DB,job:past,policy,old:auth}),a);
+    past.status!=='TEACHER_APPROVED'||!await verifyLocalTeacherReceipt({env,job:past,intent:auth,policy},'APPROVE_PLAN',priorProof))return false;
+ return same(await inspectPlanningArchive({db:env.DB,job:past,policy,old:auth,isolation:priorProof}),a);
 }
 
 // D1 assigns round 3 to a second requeue. That round is deliberately
@@ -662,7 +662,15 @@ export async function retireStaleMax2LocalTeacherApproval({env,job,repository,ru
   const reason=expired?expiredFirstReason:interrupted?interruptedPairReason:transportChanged?transportReason:unsubmitted?'PLANNING_UNSUBMITTED_WORKER_AND_OWNER_ROTATED':completed?'PLANNING_PAIR_WORKER_AND_OWNER_ROTATED':planning?'PLANNING_V'+(r.spec.local_planning_prompt_version??1)+'_PINNED_INCOMPLETE_OWNER_GRANT_ROTATED':'TEACHER_APPROVAL_OWNER_GRANT_ROTATED';
   if(planning&&!planningArchive)return null;
   if(unsubmitted&&planningArchive?.kind==='WAIT')return planningArchive;
-  if(!await verifyPriorPlanning({env,job,policy,old}))return null;
+  // A new release may supersede an incomplete first calculation after
+  // a rejected pair. Require both prior answers and their Teacher, a
+  // different Worker and owner grant, and a terminal, empty result.
+  const afterPair=purpose==='retire-failed-planning'&&hasRetainedIncidentSlot(job);
+  if(afterPair&&(old.workerSha===intent.workerSha||result.max2_local_planning_archive.length!==1||
+     planningArchive.proof?.errorCode!=='SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE'||
+     !hasEmptyTeacherOutput(isolation.commands?.[0])||!await collectIncidentLearningQuestions(db,job)))return null;
+  const priorProof=afterPair?{}:undefined;
+  if(!await verifyPriorPlanning({env,job,policy,old,priorProof}))return null;
   const canonical={env,job,intent:{workerSha:old.workerSha,ownerControlVersion:old.ownerControlVersion},policy};
   const verified={};
   if(job.status!=='TEACHER_APPROVED'||!await verifyLocalTeacherReceipt(canonical,'APPROVE_PLAN',verified))return null;
@@ -688,7 +696,9 @@ export async function retireStaleMax2LocalTeacherApproval({env,job,repository,ru
    if(unsubmitted&&checked?.kind==='WAIT')return checked;
    if(!same(checked,planningArchive))return null;
   }
-  if(!await verifyPriorPlanning({env,job,policy,old})||signal?.aborted)return null;
+  const confirmed=afterPair?{}:undefined;
+  if(!await verifyPriorPlanning({env,job,policy,old,priorProof:confirmed})||signal?.aborted)return null;
+  if(afterPair&&(!same(priorProof,confirmed)||!confirmed.teacher||confirmed.commands?.length!==2))return null;
   const archives=planningArchive?[...(result.max2_local_planning_archive??[]),planningArchive]:result.max2_local_planning_archive;
   const full=records.length===8;
   if(full&&(planning||sameGrant||old.workerSha===intent.workerSha||
@@ -725,7 +735,8 @@ export async function retireStaleMax2LocalTeacherApproval({env,job,repository,ru
    await repository.update(job.id,patch,{expected:job,
     ...(full?{retiredApproval:{command:verified.teacher,expiresAt:intent.expiresAt,
      control:autonomyControlCasValues(fresh,{exact:true})[4]}}:{}),
-    ...(planning&&!unsubmitted?{submittedPlan:{commands:isolation.commands,teacher:verified.teacher,expiresAt:intent.expiresAt,control:controlRow.metadata_json}}:{}),
+    ...(planning&&!unsubmitted?{submittedPlan:{commands:isolation.commands,teacher:verified.teacher,
+      priorProof:confirmed,expiresAt:intent.expiresAt,control:controlRow.metadata_json}}:{}),
     ...(isolation.empty?{unsubmittedPlan:{...isolation.empty,teacher:verified.teacher,expiresAt:intent.expiresAt}}:{})});
   if(saved?.status!==status||saved.result_json?.teacher_bridge!==null||
      !same(saved.result_json[field],retained)||!same(saved.result_json.teacher_bridge_history.at(-1),archived)||

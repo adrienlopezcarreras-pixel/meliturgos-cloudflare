@@ -1,5 +1,35 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-paire-refusee-plan-interrompu-20261221',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Reprendre une correction après deux plans refusés puis une réponse locale incomplète.',
+    input: 'Le reçu de Teacher existe. Une seconde revue a produit une seule commande terminée en échec, après une paire sans plan exploitable.',
+    before: 'Redemander un reçu de Teacher existant ou garder une erreur terminale sans distinguer le résultat incomplet.',
+    after: 'Vérifier deux avis, trois commandes et le registre de correction sous un nouveau mandat et une nouvelle version. Archiver les preuves ensemble et faire réinspecter la mission sans rejouer la commande.',
+    rationale: 'La preuve terminale permet de distinguer cet échec des résultats incertains. Si une preuve change ou que le propriétaire arrête la boucle, la reprise doit échouer sans mutation.',
+    tests: ['tests/gen2/max2-local-teacher-review.test.mjs','tests/helpers/max2-core-teacher-recovery.mjs','tests/gen2/max2-activity.test.mjs','tests/autonomy-ui-control.test.mjs'],
+    tags: ['max2','teacher','planning','regression'],
+    validated: false,
+    quality: 1,
+    created_at: 1797854009030
+  }),
+  Object.freeze({
+    id: 'codex-max2-prevenir-copie-au-premier-plan-20261221',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Prévenir les réponses recopiées dès la première planification locale de correction.',
+    input: 'Les deux modèles ont répondu avec succès au transport texte. Chacun a reproduit une valeur donnée en exemple.',
+    before: 'Attendre deux réponses inutilisables pour retirer les valeurs du formulaire.',
+    after: 'Présenter les clés sans contenu à copier dès la première revue. Refuser les clés répétées comme réponse. Lier cette consigne à un nouveau format et vérifier les empreintes antérieures sur des cas fixes.',
+    rationale: 'La prévention s’applique aux nouvelles missions. Un changement de consigne rétroactif empêcherait la vérification des preuves déjà enregistrées.',
+    tests: ['tests/gen2/max2-incident-learning.test.mjs','tests/gen2/max2-local-teacher-review.test.mjs','tests/active-mission-diagnostics.test.mjs'],
+    tags: ['max2','teacher','planning','regression'],
+    validated: false,
+    quality: 1,
+    created_at: 1797851862273
+  }),
+  Object.freeze({
     id: 'codex-max2-rotation-journal-et-preuves-20261221',
     source: 'codex',
     domain: 'autonomy',
