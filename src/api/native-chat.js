@@ -1,3 +1,72 @@
+import {
+  CHAT_CAPABILITIES,
+  inferNativeComputerCapability,
+  inferNegativeFeedbackCouncilRecovery,
+  isPersonalProfileRecall,
+  inferNativeExecutionCapability,
+  inferNativeSelfActivityCapability,
+  inferNativeCodeCapability,
+  inferExplicitRegisteredCapability,
+  inferChatGPTHistoryCapability,
+  inferDirectCurrentWebCapability,
+  inferSafeCouncilRecoveryRetry,
+  shouldRetrieveArchiveRecall,
+  standaloneCodeExercise,
+  conversationCapabilities
+} from './native-chat-intents.js';
+export {
+  inferChatGPTHistoryCapability,
+  isPersonalProfileRecall,
+  shouldRetrieveArchiveRecall,
+  inferNegativeFeedbackCouncilRecovery,
+  inferSafeCouncilRecoveryRetry,
+  inferNativeCodeCapability,
+  inferExplicitRegisteredCapability,
+  inferNativeExecutionCapability,
+  inferNativeSelfActivityCapability,
+  inferNativeComputerCapability
+} from './native-chat-intents.js';
+import {
+  responseAdmitsUncertainty,
+  actionLikeRequest,
+  inferPublicImageLookup,
+  buildRuntimeCapabilityManifest,
+  summarizeToolResult,
+  applyCapabilityExecutionEvidence,
+  loadOperationalExperience,
+  codeAccessTruth,
+  codeReadEvidenceAnswer,
+  withOfficialVisual,
+  stripTextToolCalls,
+  hasVisibleImage,
+  validatedPictureUrl
+} from './native-chat-evidence.js';
+export {
+  buildRuntimeCapabilityManifest,
+  stripTextToolCalls,
+  applyCapabilityExecutionEvidence,
+  codeAccessTruth,
+  codeReadEvidenceAnswer,
+  selectRelevantOperationalExperience,
+  summarizeToolResult,
+  inferPublicImageLookup
+} from './native-chat-evidence.js';
+import {
+  inferConnectedDataCapability,
+  inferConnectedReadPlan,
+  receiptRows,
+  mediaReceipt,
+  deterministicToolReceipts,
+  connectorReadsFactualAnswer
+} from './native-chat-connectors.js';
+export {
+  inferConnectedDataCapability,
+  inferConnectedReadPlan,
+  uncertainWriteReceipt,
+  deterministicToolReceipts,
+  connectorReadsFactualAnswer
+} from './native-chat-connectors.js';
+
 import {codeDiagnosticIntent,diagnoseChatCodeAccess} from './chat-code-diagnostic.js';
 import {observeReply,lessonForConversation} from '../diagnostics/core-learning.js';
 import { isRoadmapStatusQuestion, roadmapChatStatus } from '../diagnostics/roadmap-chat.js';
@@ -23,11 +92,11 @@ import { D1ModelPerformanceStore } from '../models/model-performance-store.js';
 import { buildMelIdentityPrompt, MEL_OPERATIONAL_IDENTITY } from '../identity/mel-persona.js';
 import { getMelThemeContract } from '../identity/mel-theme-persona.js';
 import { buildMelOperatingManualPrompt, formatRegisteredCapabilityInventory } from '../identity/mel-operating-manual.js';
-import { classifyCapabilityTruth, declaredImplementationStatus } from '../diagnostics/capability-truth-audit.js';
+import { classifyCapabilityTruth } from '../diagnostics/capability-truth-audit.js';
 import { LearningEngine } from '../learning/learning-engine.js';
 import { MentorMemoryRepository } from '../learning/mentor-memory.js';
 import { recordLearningXpCheckpoint } from '../learning/xp-journal.js';
-import { MEL_RUNTIME_OPERATING_EXPERIENCE } from '../learning/runtime-operating-experience.js';
+
 import { stripInternalCounters } from './chat-sanitization.js';
 import { formatPersonalProfileRecall, retrieveContext, retrievePersonalProfileContext } from '../core/orchestrator/conversation-context.js';
 import { isMelWorkKickoff, startMelWorkKickoff } from '../work/mel-work-kickoff.js';
@@ -38,34 +107,48 @@ import { explainCitedMax2Diagnostic } from '../evolution/max2-chat-diagnostic.js
 import { isMaxModeMention, max2ReadKind, directMelSupervisionRead, isMelOperationalIdentityQuestion, asksNextMission, incidentFollowup } from '../evolution/chat-intent.js';
 import { enqueueOwnerDevelopmentRequest } from '../evolution/owner-development-queue.js';
 import { formatVerifiedSelfStateResponse, formatVerifiedCapabilityAuditResponse, formatCommunicationAuditResponse, formatVerifiedAutonomyActivityResponse, formatVerifiedDevBridgeStatusResponse, formatVerifiedAutonomyRuntimeResponse, MAX_MODE_EXPLANATION } from './response-grounding.js';
-import { codeObservation, currentCodeObservations, buildResponseQualityInstruction, extractSubRequests, formatIntegerAnswer, requestedIntegerResult, finalizeEvidenceAlignedResponse, inferResponseMode, latestUserCorrection } from './response-quality.js';
+import {
+  buildResponseQualityInstruction,
+  extractSubRequests,
+  formatIntegerAnswer,
+  requestedIntegerResult,
+  finalizeEvidenceAlignedResponse,
+  inferResponseMode,
+  latestUserCorrection
+} from './response-quality.js';
 import { buildConversationFocusInstruction, deriveConversationFocus } from './conversation-focus.js';
 import { loadConversationFocusState, saveConversationFocusState } from './conversation-focus-store.js';
 import { assessResponseQuality, enforceResponseQuality, persistResponseQualityEvent, replaceUnusableResponse, UNUSABLE_RESPONSE_CODES } from './response-quality-audit.js';
 import { inferKnowledgeCapability } from './knowledge-intent.js';
-import { plainChatMayStream, streamChatResponse, createToolLeakFilter } from './chat-stream.js';
+import { plainChatMayStream, streamChatResponse } from './chat-stream.js';
 import { instrumentBus } from './chat-progress.js';
 import { runLocalPcModel, localPcModelReady, chooseLocalModel, LOCAL_PC_CODER_MODEL } from '../models/local-pc-model.js';
 import { veniceConfigured, runVeniceInference } from '../models/venice-uncensored.js';
 import { rankedStreamModels } from '../models/model-tournament.js';
 import { runComputerAgent, streamComputerAgent } from '../devices/computer-agent.js';
 import { inferComputerAgentGoal } from '../devices/computer-agent-intent.js';
-import { calendarReadRequested, parisTimeWindow } from './assistant-time.js';
-import { CONNECTED_READ_PAGES, describeReadPage } from '../chat/connected-read-summary.js';
+
+import { CONNECTED_READ_PAGES } from '../chat/connected-read-summary.js';
 import { privateConnectedDataRequest } from './connected-data-intent.js';
 import { comparisonContext } from '../augmentio/request-signal.js';
 import { createChatDeadline, hasChatBudget, runChatComparison, comparisonFailure, chatDeadlineError, COUNCIL_RECOVERY_MIN_REMAINING_MS, CONTINUATION_MIN_REMAINING_MS, FALLBACK_ATTEMPT_MIN_REMAINING_MS } from './chat-deadline.js';
 import { inferCurrentFactVerificationPolicy, hasAuthoritativeCurrentFactEvidence, currentFactReliabilityInstruction } from './current-fact-reliability.js';
 import { buildPresentationInstruction, inferPresentationProfile } from '../presentation/presentation-skill.js';
-import { connectorHealthCode } from './tool-failure-details.js';
-import { executeLeakedReads, isToolProtocolExampleRequest, missingCapabilityShouldBeLearned, parseAgentAction, responseIsBareToolCall, runAgentToolLoop, stripLeakedToolCalls, toolFailureDetails, wantsAgentTools } from './agent-tools.js';
+
+import {
+  executeLeakedReads,
+  isToolProtocolExampleRequest,
+  missingCapabilityShouldBeLearned,
+  responseIsBareToolCall,
+  runAgentToolLoop,
+  stripLeakedToolCalls,
+  toolFailureDetails,
+  wantsAgentTools
+} from './agent-tools.js';
 
 // Beyond this length a chat message is treated as an instruction (see handleNativeChat).
 export const INSTRUCTION_PROMPT_CHARS = 280;
 
-// What MEL really is and can do, stated in every chat turn: without it the
-// model describes a bare text model ("no web, no PC, no persistence").
-const CHAT_CAPABILITIES = 'CE QUE TU ES VRAIMENT : MEL dispose d’outils réels selon le manifeste runtime : recherche web publique, stockage D1, MEL Companion Windows, MEL WORK et tâches planifiées. Code déclaré ne signifie pas service externe vérifié : seules les exécutions et leurs états le prouvent.';
 export const MEL_REAL_CAPABILITIES = [
   CHAT_CAPABILITIES,
   'MEL WORK est automatique : découverte Taskmarket, brouillons D1, tâches planifiées, soumission via Companion et publications site MEL/dev.to/Bluesky selon connexions. Vérifie les cycles réels ; distingue toujours brouillon, tentative, soumission et paiement.',
@@ -212,876 +295,6 @@ export function formatVerifiedMelWorkReadiness({ selfState, selfError, companion
   }
   lines.push('Diagnostic en lecture seule : aucun cycle rémunéré n’a été lancé ici. Le statut « PRÊTE pour une mission réelle » exige la preuve du cycle dans MEL WORK, pas une liste de secrets.');
   return lines.join('\n\n');
-}
-
-export function inferChatGPTHistoryCapability(text) {
-  const value = String(text || '').trim();
-  if (!value) return null;
-  const explicit = /\b(?:chat\s*collector|collector|historique\s+chatgpt|archives?\s+chatgpt|anciennes?\s+(?:discussions?|conversations?)|dans\s+(?:nos|mes)\s+(?:discussions?|conversations?)|qu['’]est[- ]?ce\s+qu['’]on\s+avait|qu['’]est[- ]?ce\s+que\s+j['’]avais|on\s+avait\s+d[ée]cid[ée]|rappelle[- ]?moi\s+ce\s+qu['’]on)\b/i.test(value);
-  if (!explicit) return null;
-  return { id: 'chatgpt.history.search', input: { query: value, limit: 12 } };
-}
-
-export function isPersonalProfileRecall(text) {
-  const value = String(text || '').trim();
-  if (!value) return false;
-  const normalized = value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-  if (/\b(?:que sais[- ]?tu (?:de|sur) moi|ce que tu sais (?:de|sur) moi|dis[- ]?moi ce que tu sais (?:de|sur) moi|tu (?:me )?connais|qui je suis|mon profil|profil (?:personnel|complet)|a mon sujet|sur moi|ton createur|de ton createur|moi ton createur)\b/.test(normalized)) return true;
-
-  const personalSignals = [
-    /\b(?:comment je m['’]?appelle|quel est mon nom|mon prenom|mon nom)\b/,
-    /\b(?:ou je vis|ou j['’]?habite|mon lieu de vie|ma ville|mon village)\b/,
-    /\b(?:ma femme|mon epouse|mon mari|mes enfants|mon fils|ma fille|ma famille)\b/,
-    /\b(?:ce que j['’]?aime|j['’]?aime dans la vie|mes gouts|mes preferences|ce que je prefere)\b/,
-    /\b(?:mes metiers|mon metier|mes professions|ma profession|mon travail|mon parcours professionnel|j['’]?ai travaille)\b/,
-    /\b(?:mes projets|mon projet|mes activites|mon activite|ce que je fais)\b/,
-  ];
-  const signalCount = personalSignals.reduce((count, pattern) => count + (pattern.test(normalized) ? 1 : 0), 0);
-  const asksPersonalFact = /\?|\b(?:comment|ou|quel|quelle|quels|quelles|qu['’]?est[- ]?ce|est[- ]?ce que|sais[- ]?tu)\b/.test(normalized);
-  return signalCount >= 2 || (signalCount >= 1 && asksPersonalFact);
-}
-
-export function shouldRetrieveArchiveRecall(text) {
-  const value = String(text || '').trim();
-  if (!value) return false;
-  if (/\b(?:souviens[- ]?toi|rappelle[- ]?moi|m[ée]moire|historique|anciennes?\s+conversations?|qu['’]est[- ]?ce\s+que\s+tu\s+sais)\b/i.test(value)) return true;
-  if (value.length <= 100 && /^(?:ok|oui|non|go|maj|avance|continue|reprends?|fais[- ]?le|vas[- ]?y|et\s+maintenant|et\s+l[àa]|comme\s+ça|celle[- ]?l[àa]|celui[- ]?l[àa]|ça|ca|ceci|cela)[ ?.!,…]*$/i.test(value)) return false;
-  const tokens = (value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().match(/[a-z0-9]{4,}/g) || [])
-    .filter(x => !/^(?:avec|pour|dans|cette|cela|comme|mais|plus|faire|peux|veux|dois|tout|tous|toute|toutes|quoi|comment|alors|encore)$/.test(x));
-  return new Set(tokens).size >= 2;
-}
-
-function extractCodePath(value) {
-  return String(value || '').match(/((?:src|tests|\.github|\.agents)\/[A-Za-z0-9_./-]+\.(?:js|mjs|cjs|ts|tsx|jsx|json|md|txt|yml|yaml|toml|css|html|sql|sh|ps1)|worker\.js|package\.json|wrangler\.jsonc)/i)?.[1] || null;
-}
-
-function recentText(recent = []) {
-  return (Array.isArray(recent) ? recent : []).slice(-8).map(row => String(row?.content || '')).join('\n');
-}
-
-function normalizedFeedbackText(value) {
-  return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
-}
-
-function previousConversationPair(recent = []) {
-  const rows = Array.isArray(recent) ? recent : [];
-  let assistantIndex = -1;
-  for (let i = rows.length - 1; i >= 0; i -= 1) {
-    if (String(rows[i]?.role || '').toLowerCase() === 'assistant' && String(rows[i]?.content || '').trim()) {
-      assistantIndex = i;
-      break;
-    }
-  }
-  if (assistantIndex < 0) return null;
-
-  let userIndex = -1;
-  for (let i = assistantIndex - 1; i >= 0; i -= 1) {
-    if (String(rows[i]?.role || '').toLowerCase() === 'user' && String(rows[i]?.content || '').trim()) {
-      userIndex = i;
-      break;
-    }
-  }
-  if (userIndex < 0) return null;
-
-  return {
-    original_request: String(rows[userIndex].content || '').trim(),
-    failed_response: String(rows[assistantIndex].content || '').trim(),
-  };
-}
-
-export function inferNegativeFeedbackCouncilRecovery(text, recent = []) {
-  const normalized = normalizedFeedbackText(text).replace(/[.!?,;:…]+$/g, '').trim();
-  if (!normalized) return null;
-
-  const pair = previousConversationPair(recent);
-  if (!pair) return null;
-
-  const strongFailure = /^(?:tu n[' ]?y arrives? pas|tu n[' ]?arrives? pas|ca ne marche pas|cela ne marche pas|ça ne marche pas|ce n[' ]?est pas ca|ce n[' ]?est pas ça|non ce n[' ]?est pas ca|non ce n[' ]?est pas ça|non ca ne marche pas|non ça ne marche pas|tu as echoue|tu as échoué|echec|échec|rate|raté|reessaie|réessaie|corrige|non recommence|recommence)(?:\b|$)/i.test(String(text || '').trim());
-  const simpleNegative = /^(?:non|nop|nope)$/.test(normalized);
-  if (!strongFailure && !simpleNegative) return null;
-
-  // A bare "non" is commonly an answer to a question. Do not launch an
-  // expensive recovery council when MEL's immediately previous turn was itself
-  // asking the owner a question. Explicit failure wording still wins.
-  if (simpleNegative && /\?\s*$/.test(pair.failed_response)) return null;
-
-  return {
-    trigger: strongFailure ? 'EXPLICIT_NEGATIVE_FEEDBACK' : 'BARE_NEGATIVE_FEEDBACK',
-    feedback: String(text || '').trim().slice(0, 2000),
-    original_request: pair.original_request.slice(0, 12000),
-    failed_response: pair.failed_response.slice(0, 12000),
-  };
-}
-
-function inferCapabilityForRecovery(text, recent = [], intentContext = {}) {
-  const value = String(text || '').trim();
-  if (!value) return null;
-  if (suppliedProgrammingExample(value)) return inferNativeCodeCapability(value, recent);
-  if (isMelWorkReadinessQuestion(value)) return {id:'self.state',input:{}};
-  const personalProfileIntent = isPersonalProfileRecall(value);
-  return inferNativeExecutionCapability(value, recent)
-    || inferNativeSelfActivityCapability(value)
-    || inferNativeComputerCapability(value)
-    || (!personalProfileIntent ? inferChatGPTHistoryCapability(value) : null)
-    || inferDirectCurrentWebCapability(value, intentContext)
-    || inferKnowledgeCapability(value)
-    || inferNativeCodeCapability(value, recent);
-}
-
-const SAFE_COUNCIL_RECOVERY_RETRY_CAPABILITIES = new Set([
-  'capability.audit',
-  'capability.audit.status',
-  'autonomy.bridge.status',
-  'autonomy.activity',
-  'self.state',
-  'conversation.audit',
-  'code.read',
-  'code.search',
-  'code.integrity',
-  'web.research',
-  'chatgpt.history.search',
-]);
-
-export function inferSafeCouncilRecoveryRetry(recovery, recent = [], intentContext = {}) {
-  if (!recovery?.original_request) return null;
-  const inferred = inferCapabilityForRecovery(recovery.original_request, recent, intentContext);
-  if (!inferred?.id || !SAFE_COUNCIL_RECOVERY_RETRY_CAPABILITIES.has(String(inferred.id))) return null;
-  return inferred;
-}
-
-function extractNativeSearchQuery(value) {
-  const source = String(value || '').trim();
-  const quoted = source.match(/[`'"]([^`'"]{2,120})[`'"]/);
-  if (quoted) return quoted[1];
-
-  const afterVerb = source.match(/(?:cherche|chercher|recherche|trouve|trouver|localise|localiser|search|find)\s+(?:dans\s+)?(?:ton|le|du|les)?\s*(?:code|sources?|repo|d[ée]p[ôo]t|github)?\s*[:,-]?\s*(.{2,160})/i);
-  const tail = afterVerb?.[1]?.replace(/[?.!]+$/g, '').trim() || source;
-  const symbols = tail.match(/\b[A-Za-z_$][A-Za-z0-9_$.-]{2,}\b/g) || [];
-  const ignored = /^(?:cherche|chercher|recherche|trouve|trouver|localise|localiser|search|find|dans|ton|elle|faire|avec|cela|comment|pourquoi|code|source|sources|fichier|fonction|classe|module|github|repo|repository|depot|dépôt|defined|where|used|utilise|utilisee|définie|definie|est|où)$/i;
-  const filtered = symbols.filter(symbol => !ignored.test(symbol));
-  const codeLike = filtered.filter(symbol => /[A-Z_$]/.test(symbol.slice(1)) || /[_.$-]/.test(symbol)).at(-1);
-  return String(codeLike || filtered.at(-1) || tail || 'MELITURGOS').slice(0, 300);
-}
-
-// Writing a standalone example is distinct from inspecting MEL's sources.
-// Repository paths, live inspection, edits and compound actions keep their
-// existing capability routing, permission checks and evidence requirements.
-function standaloneCodeExercise(input) {
-  const value = input.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
-  if (extractCodePath(input) || /\b(?:repo|repository|depot|github|gitlab|branche|fichier|file|projet|module|sources?|mel|ton code|tes fonctions|code\.(?:read|search)|cherche|recherche|trouve|inspecte|lis|ouvre|search|read|open|modifie|patch|corrige|teste|verifie|execute|lance|deploie|publie|installe)\b/.test(value)) return false;
-  return /\b(?:ecris|ecrire|donne|montre|propose|genere|redige|write|show|give)\b/.test(value)
-    && /\b(?:fonction|function|methode|class|classe|script|exemple|example|code|algorithme)\b/.test(value)
-    && /\b(?:python|javascript|typescript|java|ruby|rust|golang|php|sql|html|css|bash|swift|kotlin|csharp|c\+\+|c#)(?!\w)/.test(value);
-}
-
-function conversationCapabilities(full, brief) {
-  if (!brief) return full;
-  return CHAT_CAPABILITIES + ' Ne demande jamais de secret, de jeton ou de clé. Ne confirme aucune action sans preuve.';
-}
-
-export function inferNativeCodeCapability(text, recent = []) {
-  const value = String(text || '').trim();
-  if (!value || (isToolProtocolExampleRequest(value) && /\bcode\.(?:read|search|integrity)\b/i.test(value))) return null;
-  const history = recentText(recent);
-  const contextual = `${history}\n${value}`;
-  const pathNow = extractCodePath(value);
-  if (!pathNow && suppliedProgrammingExample(value)
-      && !/\b(?:repo|repository|github|d[ée]p[ôo]t)\b/i.test(value)) return null;
-  const talksCodeNow = /\b(code|source|repo|repository|d[ée]p[ôo]t|github|fichier|fonction|classe|module|branche|branch)\b/i.test(value);
-  const talksCodeRecently = /\b(code|source|repo|repository|d[ée]p[ôo]t|github|fichier|fonction|classe|module|branche|branch)\b/i.test(history);
-  const asksRead = /\b(lis|lire|ouvre|ouvrir|affiche|montre|read|open|contenu)\b/i.test(value);
-  const asksSearch = /\b(cherche|chercher|recherche|trouve|trouver|localise|localiser|search|find)\b/i.test(value);
-  const asksAccess = /\b(acc[eè]s|acc[eè]der|capable\s+d['’]acc[eè]der|voir|inspecte|inspecter|analyse|analyser)\b/i.test(value);
-  const asksIntegrity = /\b(int[ée]grit[ée]|integrity|v[ée]rifie(?:r)?|contr[ôo]le(?:r)?|coh[ée]rence|code\s+sain|code\s+propre|sources?\s+propres?)\b/i.test(value)
-    && /\b(code|source|repo|repository|d[ée]p[ôo]t|github|fichier|branche|branch)\b/i.test(contextual);
-  const followUpAccess = talksCodeRecently && /\b(?:y\s+acc[eè]der|y\s+as[- ]?tu\s+acc[eè]s|tu\s+y\s+as\s+acc[eè]s|toujours\s+acc[eè]s|vraiment\s+acc[eè]s|ce\s+code|ce\s+repo|ce\s+d[ée]p[ôo]t|le\s+lire|le\s+voir|l['’]inspecter|tu\s+m['’]as\s+dit[^.!?]{0,80}(?:acc[eè]s|code|repo|d[ée]p[ôo]t)|tu\s+as\s+dit[^.!?]{0,80}(?:acc[eè]s|code|repo|d[ée]p[ôo]t))\b/i.test(value);
-  if (!talksCodeNow && !pathNow && !followUpAccess && !asksIntegrity) return null;
-  if (!asksSearch && !asksIntegrity && !followUpAccess && standaloneCodeExercise(value)) return null;
-  const path = pathNow || (followUpAccess ? extractCodePath(history) : null);
-  if (asksIntegrity) return { id: 'code.integrity', input: {} };
-  if (path && (asksRead || asksAccess || followUpAccess || /\b(?:explique|diagnostique|comprends)\b/i.test(value))) {
-    const range = value.match(/\b(?:lignes?|lines?)\s+(\d+)(?:\s*(?:[àa]|-|–|to|through)\s*(\d+))?/i);
-    return {id:'code.read', input:{path, ...(range ? {start_line:Number(range[1]), ...(range[2] ? {end_line:Number(range[2])} : {})} : {})}};
-  }
-  if (asksSearch) {
-    return {
-      id: 'code.search',
-      input: {
-        query: extractNativeSearchQuery(value),
-        ...(path ? { path } : {}),
-      },
-    };
-  }
-  // Never invent a source target. Access/read questions without an explicit or
-  // resolvable repository path are answered from capability truth, not by
-  // silently reading a default file such as src/router.js.
-  if (asksAccess || asksRead || followUpAccess) return null;
-  return { id: 'code.search', input: { query: extractNativeSearchQuery(value) } };
-}
-
-
-/**
- * Let the owner address any actually registered low-risk tool by its exact id.
- * This is a chat routing convenience, not a second executor or permission gate:
- * input, authorization, health and output are still checked by CapabilityBus.
- * Never infer a mutation from a vague conversational sentence.
- */
-export function inferExplicitRegisteredCapability(text, runtime) {
-  const value = String(text || '').trim();
-  const match = value.match(/^(?:utilise|exécute|execute|lance|appelle|teste)\s+(?:(?:la|le)\s+|l['’])?(?:capabilit[eé]|capability|comp[eé]tence|outil)\s+[`"']?([a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)+)[`"']?(?:\s+(?:avec|input|param[eè]tres?)\s+(\{[\s\S]*\}))?\s*$/i);
-  if (!match || !runtime?.bus?.describe) return null;
-  let record;
-  try { record = runtime.bus.describe(match[1]); } catch { return null; }
-  // General text cannot opt in to sensitive work; structured capability calls
-  // and the existing explicit approvals handle those cases instead.
-  if (record?.enabled !== true || String(record?.risk).toUpperCase() !== 'LOW' || record?.approval?.required === true) return null;
-  let input = {};
-  if (match[2]) {
-    try { input = JSON.parse(match[2]); } catch { return null; }
-    if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
-  }
-  return { id: String(record.id), input, execution_intent: 'EXPLICIT_REGISTERED_CAPABILITY' };
-}
-
-export function inferNativeExecutionCapability(text, recent = []) {
-  const value = String(text || '').trim();
-  if (!value) return null;
-  const normalized = value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-
-  // A cap-stress-* ID is a durable D1 job, NOT a GitHub Actions run id.
-  // Resolve elliptical link requests from the immediately preceding exchange,
-  // then read the exact job through capability.audit.status instead of
-  // allowing a model to invent an /actions/runs/<uuid> URL.
-  const linkQuestion = /\b(?:lien|url|adresse)\b/.test(normalized)
-    && /\b(?:donne|montre|quel|quelle|exact|ouvre|voir|trouve|retrouve|envoie|as[- ]tu)\b/.test(normalized);
-  const directJob = value.match(/\bcap-stress-[a-f0-9-]{20,}\b/i)?.[0] || null;
-  const recentAssistant = Array.isArray(recent)
-    ? recent.slice(-3).reverse().find(row => String(row?.role || '') === 'assistant' && /\bcap-stress-[a-f0-9-]{20,}\b/i.test(String(row?.content || '')))
-    : null;
-  const referencedJob = directJob || String(recentAssistant?.content || '').match(/\bcap-stress-[a-f0-9-]{20,}\b/i)?.[0] || null;
-  if (linkQuestion && referencedJob) {
-    return {
-      id: 'capability.audit.status',
-      input: { job_id: referencedJob },
-      execution_intent: 'GLOBAL_CAPABILITY_STRESS_LINK',
-    };
-  }
-
-  const bridgeSubject = /\b(?:dev\s*bridge|bridge\s+local|poller|packages?\s+ready|paquets?\s+ready)\b/.test(normalized);
-  const bridgeAction = /\b(?:verifi(?:e|er)|inspect(?:e|er)|controle(?:r)?|etat|statut|poll(?:e|er)?|consomm(?:e|er)|claim(?:e|er)?)\b/.test(normalized);
-  if (bridgeSubject && bridgeAction) {
-    return {
-      id: 'autonomy.bridge.status',
-      input: { limit: 20 },
-      execution_intent: 'DEV_BRIDGE_LIVE_INSPECTION',
-    };
-  }
-
-  const stressStatus = /\b(?:statut|progression|rapport|resultat|resultats|ou\s+en\s+est|ou\s+en\s+sont).*\b(?:stress\s*test|stresstest|stress-test|audit\s+global)\b/.test(normalized)
-    || /\b(?:stress\s*test|stresstest|stress-test|audit\s+global).*\b(?:statut|progression|rapport|resultat|resultats|termine|fini)\b/.test(normalized);
-  // Elliptical updates belong to the latest actual conversation subject, not
-  // the model's guess from remembered figures. Only specialize when the last
-  // assistant reply explicitly concerns the persistent capability stress.
-  const briefUpdate = /^(?:maj|mise\s+a\s+jour|update|du\s+nouveau|des\s+nouvelles|alors)[\s.!?]*$/.test(normalized.trim());
-  const latestAssistant = briefUpdate && Array.isArray(recent)
-    ? recent.slice().reverse().find(row => row?.role === 'assistant')
-    : null;
-  const lastSubject = String(latestAssistant?.content || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-  const stressFollowup = briefUpdate && /\b(?:stress[- ]?test|stresstest|audit\s+(?:global|persistant)|cap-stress-[a-f0-9-]{20,})\b/.test(lastSubject);
-  if (stressStatus || stressFollowup) {
-    const recentJob = stressFollowup ? String(latestAssistant?.content || '').match(/\bcap-stress-[a-f0-9-]{20,}\b/i) : null;
-    const jobMatch = value.match(/\bcap-stress-[a-f0-9-]{20,}\b/i) || recentJob;
-    return {
-      id: 'capability.audit.status',
-      input: jobMatch ? { job_id: jobMatch[0] } : {},
-      execution_intent: 'GLOBAL_CAPABILITY_STRESS_STATUS',
-    };
-  }
-
-  const globalStress = /\b(?:stress\s*test|stresstest|stress-test|audit(?:e|er)?\s+(?:global|complet|toutes?\s+(?:tes|les)\s+capacites)|test(?:e|er)?\s+toutes?\s+(?:tes|les)\s+capacites|verifi(?:e|er)\s+que\s+tout\s+fonctionne|verifi(?:e|er)\s+toutes?\s+(?:tes|les)\s+capacites)\b/.test(normalized);
-  if (!globalStress) return null;
-
-  return {
-    id: 'capability.audit',
-    input: { deep: true },
-    execution_intent: 'GLOBAL_CAPABILITY_STRESS_TEST',
-  };
-}
-
-export function inferNativeSelfActivityCapability(text) {
-  const value = String(text || '').trim();
-  if (!value) return null;
-  const normalized = value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-  const direct = /\b(?:tu as fait quoi|qu['’]?as[- ]?tu fait|qu['’]?est[- ]?ce que tu as fait|qu['’]?est ce que tu as fait|ce que tu as fait|ton activite recente|tes travaux recents|ton travail recent)\b/.test(normalized);
-  const autonomyContext = /\b(?:max|autonom|roadmap|job|travail|activite|evolution|ledger)\b/.test(normalized);
-  // A question about what MEL did, not the bare words « activité » / « travaux » (which also appear in ordinary requests).
-  const activityQuestion = /\b(?:fait quoi|as[- ]?tu fait|tu as fait|travaille sur quoi|avanc(?:e|es|er) sur quoi|ton activite|tes travaux)\b/.test(normalized);
-  if (!direct && !(autonomyContext && activityQuestion)) return null;
-  return { id: 'autonomy.activity', input: { limit: 30 } };
-}
-
-export function inferNativeComputerCapability(text) {
-  const value=String(text||'').trim();
-  if(!value)return null;
-  const computer=/\b(?:pc|ordinateur|bureau|écran|ecran|windows)\b/i.test(value);
-  const status=/(?:état|etat|statut|connecté|connecte|en ligne|hors ligne|disponible)/i.test(value);
-  // A connected Windows PC may be the target of an explicit screenshot.
-  // Do not let the incidental word connected swallow the capture command.
-  if(computer&&/\b(?:capture|screenshot|photo|montre|affiche|regarde)\b/i.test(value)&&/\b(?:écran|ecran|bureau|pc|ordinateur)\b/i.test(value)){
-    return {id:'computer.quick',input:{kind:'screenshot'}};
-  }
-  if(computer&&status)return {id:'computer.status',input:{}};
-
-  const open=value.match(/\b(?:ouvre|ouvrir|lance|lancer|démarre|demarre)\s+(?:le\s+|la\s+|l['’])?(bloc[- ]?notes|notepad|calculatrice|calculator|explorateur|explorer|edge|msedge|firefox|chrome)\b/i);
-  if(open){
-    const key=open[1].toLowerCase().replace(/\s+/g,'-');
-    const apps={'bloc-notes':'notepad','blocnotes':'notepad','notepad':'notepad','calculatrice':'calculator','calculator':'calculator','explorateur':'explorer','explorer':'explorer','edge':'msedge','msedge':'msedge','firefox':'firefox','chrome':'chrome'};
-    return {id:'computer.quick',input:{kind:'open_app',app:apps[key]||apps[open[1].toLowerCase()]||key,approve_sensitive:true}};
-  }
-
-  if(computer){
-    const typed=value.match(/(?:^|\s)(?:écris|ecris|tape|saisis|inscris)\s+(.+?)[.!?]*$/i);
-    if(typed&&typed[1]?.trim()){
-      const targetSuffix=/\s+(?:sur|dans)\s+(?:(?:le|la|mon|ma|mes)\s+|l['’])?(?:pc|ordinateur|bureau|windows|fenêtre|fenetre)\s*$/i;
-      const requestedText=typed[1].trim().replace(targetSuffix,'').trim();
-      if(requestedText)return {id:'computer.quick',input:{kind:'type_text',text:requestedText.slice(0,4096),approve_sensitive:true}};
-    }
-
-    const key=value.match(/\b(?:appuie|presse)\s+(?:sur\s+)?(?:la\s+touche\s+)?(entrée|entree|enter|tab|tabulation|ctrl\+l|alt\+tab)\b/i);
-    if(key){
-      const map={'entrée':'ENTER','entree':'ENTER','enter':'ENTER','tab':'TAB','tabulation':'TAB','ctrl+l':'CTRL+L','alt+tab':'ALT+TAB'};
-      return {id:'computer.quick',input:{kind:'press_key',key:map[key[1].toLowerCase()]||key[1].toUpperCase()}};
-    }
-
-    if(/\b(?:descends|défile\s+vers\s+le\s+bas|defile\s+vers\s+le\s+bas|scroll\s+down)\b/i.test(value))return {id:'computer.quick',input:{kind:'scroll',delta_y:-240}};
-    if(/\b(?:remonte|défile\s+vers\s+le\s+haut|defile\s+vers\s+le\s+haut|scroll\s+up)\b/i.test(value))return {id:'computer.quick',input:{kind:'scroll',delta_y:240}};
-  }
-  return null;
-}
-
-export function buildRuntimeCapabilityManifest(runtime) {
-  if (!runtime?.bus) return [];
-  // Discovery is a projection of the canonical registry, never a connector
-  // health sweep. The selected tool gets its own live preflight in bus.execute;
-  // dedicated diagnostic capabilities own full health audits.
-  return runtime.bus.list().map(row => ({
-    id: String(row.id),
-    name: String(row.name || row.id || '').slice(0, 160),
-    category: String(row.category || String(row.id || '').split('.')[0] || 'other').slice(0, 80),
-    description: String(row.description || '').slice(0, 320),
-    status: classifyCapabilityTruth(row, null),
-    implementation_status: declaredImplementationStatus(row),
-    health: String(row.health || 'UNKNOWN'),
-    enabled: row.enabled !== false,
-    provider: String(row.provider || 'internal'),
-    risk: String(row.risk || 'unknown'),
-    permissions: Array.isArray(row.permissions) ? row.permissions.slice(0, 12) : [],
-    tested_now: false,
-    last_execution: null,
-  }));
-}
-
-// A model sometimes writes its tool call as text ({"name":"d1.query",…})
-// instead of calling it; the owner then saw raw JSON (weekly chat audit,
-// 2026-10-24). Remove it, and say so when nothing else was answered.
-export function stripTextToolCalls(text) {
-  const raw = String(text ?? '');
-  const filter = createToolLeakFilter();
-  const kept = (filter.push(raw) + filter.flush()).trim();
-  if (!filter.dropped) return raw;
-  return kept || 'Je n’ai pas pu exécuter l’outil nécessaire pour répondre : la demande n’a pas abouti. Reformule ou relance pour que je réessaie.';
-}
-
-const codeReaders = new Set(['code.read', 'code.search', 'code.integrity', 'github.repository.read']);
-
-export function applyCapabilityExecutionEvidence(manifest = [], toolResults = [], runtime) {
-  const latest = new Map();
-  for (const result of Array.isArray(toolResults) ? toolResults : []) {
-    const id = String(result?.capability || '');
-    if (id) latest.set(id, result);
-  }
-  return (Array.isArray(manifest) ? manifest : []).map((row) => {
-    const result = latest.get(String(row?.id || ''));
-    if (!result) return row;
-    const observation = codeObservation(result);
-    const execution = result.status === 'SUCCEEDED' && observation?.kind !== 'FAILED' && result.result?.ok !== false
-      ? { ok: true }
-      : { ok: false, code: observation?.code || String(result.error || 'CAPABILITY_FAILED') };
-    // A first execution may probe the provider after the discovery snapshot.
-    let health = row.health;
-    if (codeReaders.has(row.id) && runtime?.bus?.describe) {
-      try { health = runtime.bus.describe(row.id)?.health || health; }
-      catch { /* Preserve discovery if the reader was unregistered. */ }
-    }
-    const record = {
-      enabled: row.enabled !== false,
-      health,
-      implementation_status: row.implementation_status,
-    };
-    return {
-      ...row,
-      health,
-      status: classifyCapabilityTruth(record, execution),
-      tested_now: true,
-      ...(observation ? { code_observation:observation.kind, partial:observation.partial === true } : {}),
-      last_execution: execution.ok
-        ? { status: 'SUCCEEDED' }
-        : { status: 'FAILED', code: execution.code },
-    };
-  });
-}
-
-export function codeAccessTruth(manifest = []) {
-  const rows = (Array.isArray(manifest) ? manifest : []).filter(row => codeReaders.has(String(row?.id || '')));
-  const blocked = new Set(['BLOCKED', 'BLOCKED_EXTERNAL', 'NOT_IMPLEMENTED', 'STUB']);
-  const available = rows.filter(row => row.id !== 'github.repository.read' && row.enabled !== false
-    && !blocked.has(String(row.status || '').toUpperCase())
-    && !['OFFLINE', 'UNAVAILABLE'].includes(String(row.health || '').toUpperCase())
-    && row.status !== 'EXISTANT_MAIS_ECHEC_RUNTIME');
-  return {
-    available: available.length > 0,
-    source_observed: rows.some(row => row.tested_now === true && row.last_execution?.status === 'SUCCEEDED'
-      && ['READ','SEARCH'].includes(row.code_observation)),
-    capabilities: rows.map(row => ({
-      id: String(row?.id || ''),
-      status: String(row?.status || 'UNKNOWN'),
-      health: String(row?.health || 'UNKNOWN'),
-      tested_now: row?.tested_now === true,
-      observation: row.code_observation || null,
-      partial: row.partial === true,
-    })),
-  };
-}
-
-// Completed source reads remain evidence when inference is unavailable. This
-// is a receipt, never a diagnosis or a diff inferred from a single snapshot.
-export function codeReadEvidenceAnswer(rows = []) {
-  const lines=[];
-  const notices=[];
-  for(const {row,evidence} of currentCodeObservations(rows).filter(({row})=>row.capability!=='code.integrity').slice(0,4).reverse()){
-    const result=row.result||{};
-    const ref=evidence.head?' · SHA '+evidence.head:'';
-    if(evidence.kind==='READ'){
-      const range=Number.isInteger(result.start_line)&&!result.content_truncated?' · lignes '+result.start_line+'–'+(result.end_line||result.start_line):'';
-      lines.push('Lecture : '+evidence.path+range+ref+(evidence.partial?' · lecture partielle':'')+(result.content_truncated?' (extrait abrégé pour le chat)':''));
-    } else if(evidence.code==='CODE_SEARCH_NO_READABLE_SOURCE'){
-      notices.push('Je n’ai pu lire aucun fichier. Je dois vérifier l’accès au dépôt et réessayer la lecture ciblée avant de conclure.');
-    } else if(evidence.kind==='NO_SOURCE'){
-      notices.push('Aucune lecture de fichier confirmée. '+result.matches.length+' extrait(s) signalé(s).');
-    } else if(evidence.kind==='SEARCH'){
-      if(evidence.partial)lines.push('Recherche partielle. Des fichiers restent à vérifier.');
-      lines.push('Recherche effectuée'+ref+' : '+result.matches.length+' extrait(s) retourné(s), dans une recherche bornée.');
-      for(const match of result.matches.slice(0,5))if(typeof match?.path==='string')lines.push('Source : '+match.path+(Number.isInteger(match.line)?' · ligne '+match.line:''));
-    }
-  }
-  if(!lines.length)return notices.join('\n')||null;
-  lines.push(...notices);
-  return 'Éléments de mon code effectivement consultés :\n'+lines.join('\n')+'\n\nCes lectures ne prouvent pas les changements depuis une version précédente, ni une cause de panne. Aucun diagnostic, test ou correctif n’est validé pour ce tour.';
-}
-
-export function selectRelevantOperationalExperience(goal, corrections = [], contextual = [], limit = 12) {
-  const text = String(goal || '').toLowerCase();
-  const terms = [...new Set(text.split(/[^\p{L}\p{N}_-]+/u).filter(x => x.length >= 4))].slice(0, 24);
-  const criticalIds = new Set([
-    'bootstrap-canonical-cleanup-handoff-20260916',
-    'bootstrap-mandatory-xp-checkpoint-20260916',
-    'bootstrap-runtime-path-authority-20260918',
-    'bootstrap-post-pass-reconcile-adapt-20260918',
-    'bootstrap-code-access-capability-truth-20260918',
-    'bootstrap-continuous-experience-read-20260918',
-  ]);
-  const merged = [];
-  for (const row of [...(Array.isArray(contextual) ? contextual : []), ...(Array.isArray(corrections) ? corrections : [])]) {
-    const id = String(row?.id || '');
-    if (!id || merged.some(x => String(x?.id || '') === id)) continue;
-    merged.push(row);
-  }
-  const scored = merged.map(row => {
-    const tests = Array.isArray(row?.tests) ? row.tests : [];
-    const hay = [row?.id, row?.domain, row?.task, row?.input, row?.after, row?.rationale, row?.lesson, ...tests, ...(row?.tags || [])].join(' ').toLowerCase();
-    const relevance = terms.reduce((n, term) => n + (hay.includes(term) ? 2 : 0), 0);
-    const critical = criticalIds.has(String(row?.id || '')) ? 100 : 0;
-    const validated = row?.validated === false ? -20 : 5;
-    const tags = Array.isArray(row?.tags) ? row.tags : [];
-    const learnedCorrection = row?.validated === true && critical === 0 && relevance >= 4
-      && (tags.includes('verified-repair') || /^(?:repair|teacher):/.test(String(row?.id || '')));
-    return { row, score: critical + relevance + validated, learnedCorrection };
-  }).sort((a,b) => b.score - a.score);
-  const cap = Math.max(1, Math.min(20, Number(limit) || 12));
-  const picked = scored.slice(0, cap);
-  // Standing rules stay. A matching validated repair replaces the least relevant
-  // non-critical row so a later similar failure can reuse the proven method.
-  const learned = scored.find(item => item.learnedCorrection);
-  if (learned && !picked.includes(learned)) {
-    let index = -1;
-    for (let i = picked.length - 1; i >= 0; i -= 1) {
-      if (!criticalIds.has(String(picked[i].row?.id || ''))) { index = i; break; }
-    }
-    if (index >= 0) picked[index] = learned;
-  }
-  return picked.map(x => x.row);
-}
-
-async function loadOperationalExperience(env, goal) {
-  const memory = new MentorMemoryRepository(env?.DB || null);
-  const engine = new LearningEngine({ memory });
-  let corrections = [];
-  let contextual = [];
-  try { corrections = await engine.corrections({ limit: 500 }); } catch {}
-  try {
-    const ctx = await memory.experienceContext(goal, { limit: 8 });
-    contextual = [...(ctx?.validated || []), ...(ctx?.observations || [])];
-  } catch {}
-  return selectRelevantOperationalExperience(goal, [...MEL_RUNTIME_OPERATING_EXPERIENCE, ...corrections], contextual, 12);
-}
-
-export function summarizeToolResult(result) {
-  try {
-    const summary = JSON.parse(JSON.stringify(result, (_k, value) => {
-      if (typeof value === 'string' && value.length > 12000) return value.slice(0,6000) + '\n[TRUNCATED_MIDDLE]\n' + value.slice(-6000);
-      return value;
-    }));
-    if (typeof result?.content === 'string' && result.content.length > 12000 && typeof result.path === 'string') {
-      summary.content_truncated = true;
-      summary.partial = true;
-    }
-    return summary;
-  } catch { return { error: 'TOOL_RESULT_SERIALIZATION_FAILED' }; }
-}
-
-function asksForPicture(userText) {
-  const asked = String(userText || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-  return /\b(?:photo|image|portrait)\b/.test(asked.replace(/\bpapae\b/g, 'pape'));
-}
-
-export function inferPublicImageLookup(text) {
-  const inferred = inferChatMediaCapability(text);
-  return inferred?.id === 'web.images.search' ? inferred : null;
-}
-
-function validatedPictureUrl(toolResults) {
-  const evidence = (toolResults || []).find(row => ['web.research','web.images.search'].includes(row?.capability) && row?.status === 'SUCCEEDED');
-  const sources = Array.isArray(evidence?.result?.sources) ? evidence.result.sources : [];
-  return sources.map(source => String(source?.image_url || '')).find(url => /^https:\/\//.test(url) && !/\.svg(?:$|\?)/i.test(url)) || '';
-}
-
-
-function hasVisibleImage(text, image) {
-  let fence = null;
-  const visible = [];
-  for (const line of String(text || '').split('\n')) {
-    const marker = line.match(/^\s*(`{3,}|~{3,})/);
-    if (marker) {
-      if (!fence) fence = marker[1];
-      else if (marker[1][0] === fence[0] && marker[1].length >= fence.length) fence = null;
-      continue;
-    }
-    if (!fence) visible.push(line.replace(/`[^`\n]*`/g, ''));
-  }
-  return [...visible.join('\n').matchAll(/!\[[^\]\n]*\]\((https:\/\/[^)\s]+)\)/g)]
-    .some(match => match[1] === image);
-}
-
-function withOfficialVisual(responseText, userText, toolResults) {
-  if (!inferPublicImageLookup(userText)) return responseText;
-  const evidence=(toolResults||[]).find(row=>row.capability==='web.images.search');
-  if(!evidence)return responseText;
-  if(evidence.status!=='SUCCEEDED')return 'La recherche d’images a échoué : '+String(evidence.error||'IMAGE_PROVIDER_FAILED')+'. Tu peux réessayer la recherche.';
-  const images=Array.isArray(evidence.result?.images)?evidence.result.images:[];
-  if(!images.length){
-    const source=evidence.result?.sources?.find(row=>/^https:\/\//.test(String(row.url||'')));
-    return 'Aucune photo affichable n’a été obtenue ('+String(evidence.result?.code||'IMAGE_SEARCH_EMPTY')+').'+(source?'\n\n[Consulter la source]('+source.url+')':' Tu peux préciser le sujet ou réessayer.');
-  }
-  // Keep requested explanations, but only provider-confirmed URLs may create
-  // media or citations here. A generated URL is not retrieval evidence.
-  const wantsExplanation=/\b(?:explique|expliquer|compare|comparer|d[ée]cris|d[ée]crire|r[ée]sume|r[ée]sumer|pr[ée]sente|pr[ée]senter)\b/i.test(userText);
-  const explanation=wantsExplanation?stripLeakedToolCalls(responseText).replace(/!\[[^\]]*\]\([^)]*\)/g,'').replace(/\[([^\]]*)\]\([^)]*\)/g,'$1').replace(/https?:\/\/\S+/g,'').trim().slice(0,6000):'';
-  // A provider title is evidence metadata, not conversation text.
-  // Preserve each link but answer with a natural, source-backed caption.
-  // When the official Vatican page supplies the portrait itself, its exact
-  // matching title can identify the sitter without guessing from a URL.
-  const officialPortraitSource=(Array.isArray(evidence.result?.sources)?evidence.result.sources:[]).find(source=>{
-    try {
-      const url=new URL(String(source?.url||''));
-      return (url.hostname==='vatican.va'||url.hostname.endsWith('.vatican.va'))
-        && String(source?.image_url||'')===String(images[0]?.url||'');
-    } catch { return false; }
-  });
-  const officialTitleName=String(officialPortraitSource?.title||'')
-    .match(/\b(?:L[ée]on|Leo|Fran[çc]ois|Beno[iî]t|Jean-Paul|Pie)\s+[IVX]{1,6}\b/i)?.[0]||'';
-  const identity=String(evidence.result?.official_identity||officialTitleName)
-    .replace(/[\[\]<>\x60*_{}()#!~|]/g,'').trim().slice(0,80);
-  const intro=identity
-    ? 'Voici '+(images.length===1?'une photo':'des photos')+' du pape '+identity+'.'
-    : 'Voici '+(images.length===1?'une photo':'des photos')+' correspondant à ta demande.';
-  return (explanation?explanation+'\n\n':'')+intro+'\n\n'+images.map((image,index)=>'![Photo '+(index+1)+']('+image.url+')\n\n[Source '+(index+1)+']('+image.source_url+')').join('\n\n');
-}
-
-function responseAdmitsUncertainty(value) {
-  return /\b(?:je\s+ne\s+sais\s+pas|je\s+n['’]?ai\s+pas\s+la\s+r[ée]ponse|je\s+ne\s+peux\s+pas\s+(?:r[ée]pondre|faire|ex[ée]cuter|lancer)|je\s+n['’]?arrive\s+pas\s+[àa]|impossible\s+pour\s+moi|aucun\s+chemin\s+d['’]?action|je\s+ne\s+sais\s+pas\s+comment)\b/i.test(String(value || ''));
-}
-
-function actionLikeRequest(value) {
-  return /\b(?:fais|faire|lance|lancer|ex[ée]cute|ex[ée]cuter|envoie|envoyer|ouvre|ouvrir|cr[ée]e|cr[ée]er|modifie|modifier|corrige|corriger|r[ée]pare|r[ée]parer|d[ée]ploie|d[ée]ployer|teste|tester|v[ée]rifie|v[ée]rifier|mets?\s+[àa]\s+jour|continue|avance)\b/i.test(String(value || ''));
-}
-
-
-// Extract quantities only immediately before the mail noun. Dates, references
-// and invoice numbers in the search term must remain searchable.
-const MAIL_QUANTITY = /\b([1-9]\d{0,2}|deux|trois|quatre|cinq|six|sept|huit|neuf|dix)(?=\s+(?:(?:derniers?|nouveaux|r[ée]cents?)\s+)?(?:mails?|e-?mails?|courriels?|messages?)\b)/i;
-const MAIL_COUNTS = { deux:2, trois:3, quatre:4, cinq:5, six:6, sept:7, huit:8, neuf:9, dix:10 };
-function mailReadLimit(text, maximum) {
-  const quantity = text.match(MAIL_QUANTITY)?.[1]?.toLowerCase();
-  return quantity ? Math.min(maximum, MAIL_COUNTS[quantity] || Number(quantity)) : maximum;
-}
-
-function mailSendRequested(text) {
-  return /\b(?:envoie|envoyer|send)\b[\s\S]*\b(?:mails?|e-?mails?|messages?|courriels?)\b/i.test(text);
-}
-
-function connectedSearchQuery(value, providerPattern) {
-  const raw = String(value || '').trim();
-  const stripped = raw
-    .replace(MAIL_QUANTITY, ' ')
-    .replace(/\b(cherche|recherche|trouve|montre|liste|lis|regarde|affiche)[- ]moi\b/gi, ' ')
-    .replace(providerPattern, ' ')
-    .replace(/\b(?:cherche|recherche|trouve|montre|liste|lis|regarde|affiche|donne[- ]moi|dans|sur|de|des|du|la|le|les|un|une|mes|mon|ma|contacts?|google|mails?|e-?mails?|courriels?|messages?|fichiers?|documents?|sites?|bo[iî]te|r[ée]ception|stp|s['’]il\s+te\s+pla[iî]t)\b/gi, ' ')
-    .replace(/[?!.,;:]+/g, ' ')
-    .replace(/(?:^|\s)(?:ai[- ]je|j['’]ai|est[- ]ce\s+que|y\s+a[- ]t[- ]il|quels?|quelles?|sont|re[çc]us?|non\s+lus?|nouveaux|nouvelles?|derniers?|derni[eè]res?|r[ée]cents?|r[ée]centes?)(?=\s|$)/gi, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return stripped.length >= 2 ? stripped.slice(0, 300) : '';
-}
-
-function connectedUnreadRequested(raw) {
-  return /\b(?:non[\s-]+lu(?:e)?s?|unread)\b/i.test(raw);
-}
-
-function withoutConnectedUnread(raw) {
-  return raw.replace(/\b(?:non[\s-]+lu(?:e)?s?|unread)\b/gi, ' ');
-}
-
-function gmailConnectedQuery(query, unread, defaultQuery) {
-  if (!unread) return query || defaultQuery;
-  return query ? (query.startsWith('is:unread ') ? query : 'is:unread ' + query) : 'is:unread newer_than:14d';
-}
-
-export function inferConnectedDataCapability(value) {
-  const raw = String(value || '').trim();
-  if (!raw || !privateConnectedDataRequest(raw)) return null;
-
-  const emailSend = /\b(?:envoie|envoyer|send)\b[\s\S]*\b(?:mail|email|message)\b/i.test(raw);
-  if (!emailSend && mailSendRequested(raw)) return null;
-  if (emailSend) {
-    const address = raw.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0] || '';
-    const subject = raw.match(/\b(?:objet|sujet)\s*[:=-]\s*([^\n]+?)(?=\s+\b(?:message|corps)\s*[:=-]|$)/i)?.[1]?.trim() || '';
-    const body = raw.match(/\b(?:message|corps)\s*[:=-]\s*([\s\S]+)$/i)?.[1]?.trim() || '';
-    if (address && subject && body) {
-      const outlook = /\b(?:outlook|msn|hotmail|live\.com)\b/i.test(raw);
-      return {
-        id: outlook ? 'outlook.messages.send' : 'gmail.messages.send',
-        input: { to: [address], subject: subject.slice(0, 998), body: body.slice(0, 100000) },
-        execution_intent: 'CONNECTED_DATA_MUTATION',
-      };
-    }
-    // An incomplete mutation request must never degrade into a read/search
-    // operation. Ask the model to clarify the missing fields instead.
-    return null;
-  }
-
-  if (/\b(?:outlook|msn|hotmail|live\.com)\b/i.test(raw)) {
-    const unreadOnly = connectedUnreadRequested(raw);
-    const query = connectedSearchQuery(withoutConnectedUnread(raw),
-      /\b(?:outlook|msn|hotmail|live\.com)\b/gi);
-    return { id: 'outlook.messages.search', input: { ...(query ? { query } : {}), ...(unreadOnly ? { unread_only: true } : {}), limit: mailReadLimit(raw, 20) } };
-  }
-  if (/\bgmail\b/i.test(raw)) {
-    const query = connectedSearchQuery(withoutConnectedUnread(raw), /\bgmail\b/gi);
-    return { id: 'gmail.messages.search', input: { query: gmailConnectedQuery(query, connectedUnreadRequested(raw), 'newer_than:30d'), limit: mailReadLimit(raw, 20) } };
-  }
-  if (calendarReadRequested(raw)) {
-    return { id: 'calendar.events.read', input: { ...parisTimeWindow(raw), limit: 20 } };
-  }
-  if (/\b(?:contacts?|carnet\s+d['’]adresses|r[ée]pertoire)\b/i.test(raw)
-      && /\b(?:mes|mon|dans|google|contacts?|carnet|r[ée]pertoire)\b/i.test(raw)) {
-    const query = connectedSearchQuery(raw, /\b(?:google\s+contacts|mes\s+contacts|mon\s+carnet\s+d['’]adresses|contacts?)\b/gi);
-    return query
-      ? { id: 'contacts.search', input: { query, limit: 20 } }
-      : { id: 'contacts.list', input: { limit: 20 } };
-  }
-  if (/\b(?:google\s+tasks|mes\s+t[âa]ches?)\b/i.test(raw)) {
-    return { id: 'tasks.tasklists.read', input: { limit: 20 } };
-  }
-  if (/\bonedrive\b/i.test(raw)) {
-    const wantsSearch = /\b(?:cherche|recherche|trouve)\b/i.test(raw);
-    const query = connectedSearchQuery(raw, /\bonedrive\b/gi);
-    return wantsSearch && query
-      ? { id: 'onedrive.files.search', input: { query, limit: 20 } }
-      : { id: 'onedrive.files.list', input: { limit: 20 } };
-  }
-  if (/\b(?:google\s+drive|mon\s+drive|drive)\b/i.test(raw)) {
-    const wantsSearch = /\b(?:cherche|recherche|trouve)\b/i.test(raw);
-    const query = connectedSearchQuery(raw, /\b(?:google\s+|mon\s+)?drive\b/gi);
-    return wantsSearch && query
-      ? { id: 'drive.files.search', input: { query, limit: 20 } }
-      : { id: 'drive.files.list', input: { limit: 20 } };
-  }
-  // Mail without a named provider: Gmail is the connected Google account.
-  if (/\b(?:mails?|e-?mails?|courriels?|messages?|bo[iî]te\s+(?:mail|de\s+r[ée]ception)|messagerie)\b/i.test(raw)) {
-    const query = connectedSearchQuery(withoutConnectedUnread(raw), /\b(?:gmail|derniers?|derni[eè]res?|r[ée]cents?|nouveaux)\b/gi);
-    return { id: 'gmail.messages.search', input: { query: gmailConnectedQuery(query, connectedUnreadRequested(raw), 'newer_than:7d'), limit: mailReadLimit(raw, 15) } };
-  }
-  return null;
-}
-
-
-export function inferConnectedReadPlan(value) {
-  const raw = String(value || '').trim();
-  if (!privateConnectedDataRequest(raw) || mailSendRequested(raw)) return [];
-  const single = inferConnectedDataCapability(raw);
-  if (single?.execution_intent === 'CONNECTED_DATA_MUTATION') return [];
-  const plan = [];
-  const outlookRequested = /\b(?:outlook|msn|hotmail|live\.com)\b/i.test(raw);
-  const onedriveRequested = /\bonedrive\b/i.test(raw);
-  const commonProviderQuery = connectedSearchQuery(
-    withoutConnectedUnread(raw),
-    /\b(?:gmail|outlook|msn|hotmail|live\.com|onedrive|(?:google\s+|mon\s+)?drive)\b/gi,
-  ).replace(/\b(?:et|puis)\b/gi, ' ').replace(/\s+/g, ' ').trim();
-  const genericMailRequest = /\b(?:mails?|e-?mails?|courriels?|messages?|bo[iî]te\s+(?:mail|de\s+r[ée]ception))\b/i.test(raw)
-    && !outlookRequested;
-  if (/\bgmail\b/i.test(raw) || genericMailRequest) {
-    const carried = single?.id === 'gmail.messages.search'
-      ? String(single.input?.query || '').trim()
-      : commonProviderQuery;
-    const unread = connectedUnreadRequested(raw);
-    const leftoverInstruction = !carried
-      || /\b(?:agenda|calendrier|calendar|drive|pipedream|outlook|onedrive|[ée]v[ée]nements?|fichiers?)\b/i.test(carried);
-    plan.push({
-      id: 'gmail.messages.search',
-      input: { query: gmailConnectedQuery(leftoverInstruction ? '' : carried, unread, 'in:inbox'), limit: mailReadLimit(raw, 5) },
-    });
-  }
-  if (outlookRequested) {
-    const unreadOnly = connectedUnreadRequested(raw);
-    plan.push({
-      id: 'outlook.messages.search',
-      input: { ...(commonProviderQuery ? { query: commonProviderQuery } : {}), ...(unreadOnly ? { unread_only: true } : {}), limit: mailReadLimit(raw, 5) },
-    });
-  }
-  if (/\b(?:google\s+agenda|google\s+calendar|agenda|calendrier|calendar)\b/i.test(raw)) {
-    plan.push({ id: 'calendar.events.read', input: { ...parisTimeWindow(raw), limit: 5 } });
-  }
-  if (/\b(?:google\s+contacts|contacts?\s+google|mes\s+contacts|mon\s+carnet\s+d['’]adresses(?:\s+google)?)\b/i.test(raw)) {
-    const query = single?.id === 'contacts.search' ? String(single.input?.query || '').trim() : '';
-    plan.push(query
-      ? { id: 'contacts.search', input: { query, limit: 5 } }
-      : { id: 'contacts.list', input: { limit: 5 } });
-  }
-  if (/\b(?:google|mon)\s+drive\b/i.test(raw)) {
-    const explicitJointSearch = /\b(?:cherche|recherche|trouve)\b/i.test(raw) && commonProviderQuery;
-    plan.push(explicitJointSearch
-      ? { id: 'drive.files.search', input: { query: commonProviderQuery, limit: 5 } }
-      : { id: 'drive.files.list', input: { limit: 5 } });
-  }
-  if (onedriveRequested) {
-    plan.push(commonProviderQuery
-      ? { id: 'onedrive.files.search', input: { query: commonProviderQuery, limit: 5 } }
-      : { id: 'onedrive.files.list', input: { limit: 5 } });
-  }
-  const unique = [];
-  const seen = new Set();
-  for (const step of plan) {
-    if (seen.has(step.id)) continue;
-    seen.add(step.id);
-    unique.push(step);
-  }
-  return unique.length >= 2 ? unique : [];
-}
-
-export function uncertainWriteReceipt(row) {
-  if (row?.status !== 'FAILED' || row.action_may_have_run !== true) return '';
-  const id = row.partial_creation === true && typeof row.created_file_id === 'string'
-    && /^[A-Za-z0-9_-]{1,500}$/.test(row.created_file_id) ? row.created_file_id : '';
-  return ' — opération potentiellement exécutée : ne pas relancer sans vérifier son état.'
-    + (row.partial_creation === true ? ' Création partielle confirmée.' : '')
-    + (id ? ' Identifiant de la ressource : ' + id + '.' : '');
-}
-
-// The bus can complete a call that only *requested* work. Preserve the
-// observed result without upgrading an acknowledgement to a completed job.
-function receiptRows(toolResults) {
-  return (Array.isArray(toolResults) ? toolResults : []).filter(Boolean).map(row => {
-    const capability = /^[a-zA-Z0-9._:-]{1,160}$/.test(String(row.capability || ''))
-      ? String(row.capability) : 'unknown';
-    const state = String(row.result?.status || '').toUpperCase();
-    let status = row.status;
-    if (status === 'SUCCEEDED') {
-      if (row.result?.ok === false || ['FAILED','REJECTED','BLOCKED','CANCELLED','CANCELED','EXPIRED'].includes(state)) {
-        status = 'FAILED';
-      } else if (['QUEUED','ACCEPTED','PENDING','RUNNING','PROCESSING','IN_PROGRESS'].includes(state)) {
-        status = 'QUEUED';
-      }
-    }
-    const normalized = { ...row, capability, status };
-    if (status === 'FAILED') {
-      const error = String(row.error || row.result?.code || 'CAPABILITY_FAILED');
-      normalized.error = /^[A-Z][A-Z0-9_]{0,159}$/.test(error) ? error : 'CAPABILITY_FAILED';
-    }
-    return normalized;
-  });
-}
-
-const mediaReceipt = row => /^(?:media\.|web\.(?:images|media)\.|image\.|video\.|audio\.)/i.test(row.capability)
-  || ['media','images','attachments','artifacts'].some(key => Array.isArray(row.result?.[key]) && row.result[key].length > 0);
-
-export function deterministicToolReceipts(toolResults = []) {
-  const rows = receiptRows(toolResults);
-  if (!rows.length) return null;
-  const succeeded = rows.every(row => row.status === 'SUCCEEDED');
-  const failed = rows.every(row => row.status === 'FAILED');
-  const queued = rows.some(row => row.status === 'QUEUED');
-  const lines = rows.map(row => {
-    const id = String(row.capability);
-    if (row.status === 'QUEUED') return 'Compétence ' + id + ' mise en attente : exécution non confirmée.';
-    if (row.status === 'SUCCEEDED') {
-      if(id==='model.council')return 'Le Council a répondu. Cet avis ne prouve ni une modification du code ni la résolution de l’incident.';
-      // Multi-connector receipts preserve status without copying private records into the transcript.
-      if (rows.length > 1 || row.status_only || mediaReceipt(row)
-        || /^(?:gmail|calendar|contacts|drive|outlook|onedrive|mail|files|tasks|computer|memory|secrets)\./i.test(id)) {
-        const partial = row.result?.has_more === true || row.result?.incomplete_search === true || row.result?.content_truncated === true;
-        const message = (rows.length === 1 && describeReadPage(row)) || 'Compétence ' + id + ' exécutée et vérifiée par le bus.';
-        return message + (partial ? ' Résultats partiels.' : '');
-      }
-      const data = JSON.stringify(row.result ?? null);
-      return 'Compétence ' + id + ' exécutée et vérifiée par le bus. Résultat :\n'
-        + data.slice(0, 7000) + (data.length > 7000 ? '\n[Résultat abrégé, données structurées dans tool_results]' : '');
-    }
-    const health = row.error === 'CAPABILITY_UNAVAILABLE' && connectorHealthCode(row.health_code);
-    if (health) {
-      const cause = health.endsWith('_REQUIRED') ? 'Vérifie la connexion du compte.' : 'Vérifie la disponibilité du service.';
-      return 'Lecture impossible pour ' + id + '. ' + cause + ' (' + health + ')' + uncertainWriteReceipt(row);
-    }
-    return 'La compétence ' + id + ' n’a pas été exécutée avec succès : '
-      + String(row.error || 'CAPABILITY_FAILED') + '.' + uncertainWriteReceipt(row);
-  });
-  const status = succeeded ? 200 : failed ? 502 : queued && rows.every(row => ['QUEUED','SUCCEEDED'].includes(row.status)) ? 202 : 207;
-  return { ok:succeeded, status, text:lines.join('\n\n') };
-}
-
-export function connectorReadsFactualAnswer(toolResults = []) {
-  const rows = (Array.isArray(toolResults) ? toolResults : []).filter(row => /^(gmail\.|calendar\.|contacts\.|drive\.|outlook\.|onedrive\.|mail\.|files\.|tasks\.)/.test(String(row?.capability || '')));
-  if (!rows.length) return '';
-  const lines = rows.map(row => {
-    const state = row.status === 'SUCCEEDED' ? 'exécuté' : 'échec';
-    const diagnostics = [row.error || 'erreur', connectorHealthCode(row.health_code), row.native_code, row.fallback_code].filter(Boolean);
-    const why = row.status === 'FAILED' ? ' — ' + diagnostics.map(code => String(code).slice(0, 160)).join(' ; ') : '';
-    const partial = row.status === 'SUCCEEDED' && (row.result?.has_more === true ||
-      row.result?.incomplete_search === true || row.result?.content_truncated === true);
-    const page = describeReadPage(row);
-    if (page) return page + (partial ? ' — résultats partiels' : '');
-    return row.capability + ' : ' + state + why + (partial ? ' — résultats partiels' : '') + uncertainWriteReceipt(row);
-  });
-  return 'Lectures connectées, sans recopier le contenu privé :\n' + lines.join('\n');
 }
 
 export function shouldEscalateNativeChatToCouncil({
@@ -1707,30 +920,6 @@ async function runNativeInferenceCore({ env, messages, text, signal, parallel = 
   // A fallback is permitted only through the approved Qwen3 service, never
   // an unrelated model from the generic cloud router.
   return runQwen3LoraInference({env, active:qwenAdapter, messages, deadlineAt});
-}
-
-function inferDirectCurrentWebCapability(text, intentContext = {}) {
-  const value = String(text || '').trim();
-  if (!value || privateConnectedDataRequest(value)) return null;
-  // A continuation has no current fact to look up.
-  if (/^(?:et\s+)?maintenant[ ?.!,…]*$/i.test(value)) return null;
-  if (/\b(?:mes\s+(?:mails?|emails?|fichiers?|documents?|photos?|messages?|contacts?|calendriers?|agendas?)|gmail|outlook|onedrive|google\s+drive|agenda|calendrier)\b/i.test(value)) return null;
-
-  const verificationPolicy = inferCurrentFactVerificationPolicy(value);
-  const currentInfo = Boolean(verificationPolicy) || /\b(?:m[ée]t[ée]o|quel\s+temps|temp[ée]rature|pluie|vent|pr[ée]visions?|actualit[ée]s?|news|aujourd['’]hui|demain|ce\s+soir|maintenant|actuellement|en\s+ce\s+moment|derni[eè]res?\s+(?:infos?|nouvelles?|donn[ée]es?)|latest|r[ée]cent(?:e|es|s)?|prix|tarif|cours|cotation|bourse|bitcoin|crypto|taux\s+de\s+change|horaires?|ouvert|ouverte|fermeture|trafic|score|r[ée]sultat|classement|programme|disponibilit[ée]|disponible|date\s+de\s+sortie|pr[ée]sident\s+actuel|ministre\s+actuel|maire\s+actuel|pdg\s+actuel|ceo\s+actuel)\b/i.test(value);
-  const nearbyInfo = /\b(?:pr[eè]s\s+de\s+moi|proche\s+de\s+moi|[àa]\s+proximit[ée]|aux\s+alentours|le\s+plus\s+proche|la\s+plus\s+proche|restaurants?|pizzerias?|pharmacies?|caf[ée]s?|stations?\s+service|supermarch[ée]s?|magasins?)\b/i.test(value);
-  const knowledgeRequest=inferKnowledgeCapability(value);
-  const publicResearch=knowledgeRequest?.id==='knowledge.research' && knowledgeRequest.input?.save_file!==true && knowledgeRequest.input?.remember!==true;
-  if (!currentInfo && !nearbyInfo && !publicResearch) return null;
-
-  const approximateLocation = String(intentContext?.approximate_location || '').trim().slice(0, 240);
-  const query = publicResearch && !currentInfo && !nearbyInfo ? knowledgeRequest.input.query : nearbyInfo && approximateLocation
-    ? `${value} — zone réseau approximative: ${approximateLocation}`
-    : value;
-  const input = { query: query.slice(0, 2000), depth: 2 };
-  if (verificationPolicy?.preferred_domains?.length) input.domains = verificationPolicy.preferred_domains.slice(0, 3);
-  if (verificationPolicy?.official_seed_urls?.length) input.seed_urls = verificationPolicy.official_seed_urls.slice(0, 6);
-  return { id: 'web.research', input };
 }
 
 export async function handleNativeChat(request, env, options = {}) {

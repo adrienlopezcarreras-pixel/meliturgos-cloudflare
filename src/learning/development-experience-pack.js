@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-chat-readable-20261221',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Garder les sources des missions de réparation lisibles intégralement par MAX2.',
+    input: 'Le fichier principal du chat et les nouveaux tests de Teacher pouvaient dépasser la limite de lecture complète du dépôt.',
+    before: 'Vérifier que le fichier existe ou qu’une recherche retrouve une ligne.',
+    after: 'Rejouer les chemins du registre des incidents avec les vrais octets des fichiers et le lecteur de production. Extraire les responsabilités indépendantes. Comparer les déclarations, les exports publics et les scénarios fonctionnels.',
+    rationale: 'Une plage consultable ne prouve pas la disponibilité de la source entière. Le test doit détecter une croissance excessive sans contourner la limite de lecture.',
+    tests: ['tests/max2-chat-source-contract.test.mjs','tests/chat-photo-visibility-truth.test.mjs'],
+    tags: ['max2','chat','github','inspection'],
+    validated: false,
+    quality: 1,
+    created_at: 1797839055000
+  }),
+  Object.freeze({
     id: 'codex-max2-consigne-verdict-20261221',
     source: 'codex',
     domain: 'autonomy',
