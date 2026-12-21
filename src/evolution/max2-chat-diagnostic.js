@@ -17,6 +17,8 @@ const diagnosticMeanings=new Map([
  ['MAX2_LOCAL_TEACHER_RECEIPT_RECONCILIATION_REQUIRED','Le reçu doit correspondre à la commande initiale et à sa version. Aucune répétition tant que le résultat reste incertain.'],
  ['MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN','Le résultat de Teacher est incertain. Rechercher la réponse à la commande initiale avant tout nouvel envoi.'],
  ['MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED','Le journal du poste signale une commande à vérifier. Il faut retrouver son reçu avant de lancer un autre calcul.'],
+ ['MAX2_LOCAL_APPROVED_RELEASE_PENDING','La version candidate et la version autorisée diffèrent après la revue. MAX2 conserve le reçu, contrôle la branche et le mandat, puis demande une nouvelle revue pour la nouvelle version.'],
+ ['MAX2_LOCAL_APPROVED_HEAD_UNCONFIRMED','La branche candidate reste à vérifier. MAX2 conserve le reçu de Teacher et attend de confirmer la version avant de lancer le plan.'],
  ['MAX2_LOCAL_TEACHER_RELEASE_PENDING','La version candidate et la version autorisée diffèrent. La demande reste en attente. MAX2 vérifie leur concordance et le mandat avant de lancer Teacher.'],
  ['MAX2_LOCAL_TEACHER_CPU_COOLDOWN','Après une interruption pour charge excessive, attendre la fin du délai de repos et une nouvelle mesure du processeur.'],
  ['LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE','Le contrôle du profil local a échoué. Vérifier la version du moteur, le profil effectif, la mesure CPU et la disponibilité du poste.'],

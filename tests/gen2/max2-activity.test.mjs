@@ -390,3 +390,30 @@ test('a version mismatch before Teacher is an external wait, not an instruction 
  const {explainCitedMax2Diagnostic}=await import('../../src/evolution/max2-chat-diagnostic.js');
  assert.match(explainCitedMax2Diagnostic(code,null,'État indisponible.'),/version candidate/i);
 });
+
+test('after Teacher, the UI distinguishes a changed version from a missing head without claiming a PC fault',async()=>{
+ const {max2Decision,max2RepairDetail}=await import('../../src/evolution/max2-coordination.js');
+ const {explainCitedMax2Diagnostic}=await import('../../src/evolution/max2-chat-diagnostic.js');
+ for(const [code,description] of [
+  ['MAX2_LOCAL_APPROVED_RELEASE_PENDING',/version candidate/i],
+  ['MAX2_LOCAL_APPROVED_HEAD_UNCONFIRMED',/branche candidate/i]
+ ]){
+  const f=state();
+  f.access={allowed:false,code:'MAX2_OWNER_CUTOVER_REQUIRED'};
+  f.activity.watchdog={status:'WAITING_EXTERNAL',last_tick_at:new Date(f.now).toISOString(),
+    last_job_id:f.job.id,last_job_status:f.job.status,last_block_reason:code};
+  const shown=localMissionStage(f);
+  assert.equal(shown.blocked,false);
+  assert.match(shown.message,description);
+  assert.match(shown.message,/reçu/);
+  const decision=max2Decision(code);
+  assert.equal(decision.blocked,false);
+  assert.equal(decision.replay,false);
+  assert.equal(max2RepairDetail(code),null);
+  assert.match(explainCitedMax2Diagnostic(code,null,'État indisponible.'),description);
+  f.activity.watchdog.last_job_id='other';
+  assert.equal(localMissionStage(f).phase,'GRANT');
+  f.activity.control.paused=true;
+  assert.equal(localMissionStage(f),null);
+ }
+});

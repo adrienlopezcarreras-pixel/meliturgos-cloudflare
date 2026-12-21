@@ -1,5 +1,35 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-rotation-journal-et-preuves-20261221',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Préserver chaque reçu et les contrôles de publication pendant des changements de version répétés.',
+    input: 'La neuvième revue est bloquée après huit versions. Une preuve de sauvegarde peut recevoir plusieurs refus temporaires avant que le serveur se stabilise.',
+    before: 'Épuiser le journal actif avant le premier plan et répéter une sauvegarde sans distinguer le refus de la perte de réponse.',
+    after: 'Ranger le reçu vérifié avec la revue périmée par écriture atomique. Attendre la propagation après un refus explicite et arrêter les envois si le transport est incertain. Vérifier les paquets préparés contre le nouveau code.',
+    rationale: 'Séparer la capacité du journal actif de la conservation des preuves et distinguer un refus explicite d’une exécution au résultat inconnu.',
+    tests: ['tests/gen2/max2-local-teacher-review.test.mjs','tests/helpers/max2-core-teacher-recovery.mjs','tests/max2-release-backup-propagation.test.mjs','tests/finalize-paused-release-rollback.test.mjs','tests/prepared-mission-packages.test.mjs'],
+    tags: ['max2','teacher','receipt','release'],
+    validated: false,
+    quality: 1,
+    created_at: 1797850397406
+  }),
+  Object.freeze({
+    id: 'codex-max2-avant-mandat-recu-actif-20261221',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Gérer le déplacement de la branche après la revue de Teacher et avant le premier plan.',
+    input: 'Une livraison peut devancer le serveur pendant que la mission attend de la mémoire. Plusieurs reçus sont conservés pour une même mission.',
+    before: 'Consommer le mandat sur une version dépassée puis compter un blocage à chaque cycle. Lire le premier reçu dans le diagnostic.',
+    after: 'Vérifier la branche avant de consommer le mandat et comparer la ligne de contrôle intégrale à l’écriture. Distinguer une version en attente et un accès impossible. Reprendre après concordance ou demander une nouvelle revue sous la nouvelle autorisation. Rapprocher uniquement le reçu de la demande active.',
+    rationale: 'Un reçu historique ne valide pas la nouvelle version. Une indisponibilité du dépôt ne prouve aucun changement. Une commande incertaine garde ses contrôles propres.',
+    tests: ['tests/gen2/max2-local-teacher-review.test.mjs','tests/gen2/max2-activity.test.mjs','tests/active-mission-diagnostics.test.mjs','tests/helpers/max2-core-teacher-recovery.mjs'],
+    tags: ['max2','core','teacher','candidate','receipt'],
+    validated: false,
+    quality: 1,
+    created_at: 1797849219022
+  }),
+  Object.freeze({
     id: 'codex-max2-core-reprise-charge-20261221',
     source: 'codex',
     domain: 'autonomy',

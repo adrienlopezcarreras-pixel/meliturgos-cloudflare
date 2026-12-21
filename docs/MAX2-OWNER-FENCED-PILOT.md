@@ -660,3 +660,19 @@ inspection, l’avis de Teacher et la préparation du travail sont des étapes
 séparées. Une commande incertaine, un changement de preuve ou un arrêt
 du propriétaire interdisent cette reprise. Aucun droit de publication
 supplémentaire ne résulte de ces contrôles.
+
+### Changement de version pendant une revue locale
+
+Pour une mission de préparation de code sous mandat signé, le dépôt, le serveur autorisé et la cible de la revue doivent désigner la même version. MAX2 rapproche d’abord toute commande déjà enregistrée. Une lecture du dépôt ne suffit jamais à autoriser l’exécution.
+
+- Avant la première demande à Teacher, `MAX2_LOCAL_TEACHER_RELEASE_PENDING` conserve la demande tant que la version candidate diffère de la version autorisée.
+- Après l’avis de Teacher, `MAX2_LOCAL_APPROVED_RELEASE_PENDING` indique une divergence de versions. Si MAX2 la constate avant la conversion du mandat en autorisation de planification, il conserve le mandat. Il revérifie aussi l’état complet du contrôle propriétaire au moment de cette conversion.
+- `MAX2_LOCAL_APPROVED_HEAD_UNCONFIRMED` signale une lecture distante non concluante. MAX2 réessaie la lecture au prochain cycle admissible. Il ne lance aucune commande de plan sur cette seule observation.
+
+Si la branche revient sur la version approuvée, les vérifications ordinaires reprennent. Si une nouvelle version est déployée et autorisée, la réinspection vérifie et archive l’ancien avis avant une nouvelle revue. Le diagnostic rapproche la demande active d’un seul reçu parmi les reçus conservés. Une comparaison absente reste inconnue.
+
+Un plan déjà engagé, une commande au résultat incertain et un paquet préparé conservent leurs contrôles de rapprochement propres. Une attente de version ne compte ni comme une exécution ratée ni comme un progrès. La qualification indépendante du poste et les contrôles de livraison restent requis.
+
+Lorsque huit reçus sont déjà présents, seule une approbation devenue obsolète lors d’un changement de serveur et de mandat peut être rangée avec sa revue. Cette opération concerne une mission sans plan commencé. Elle compare la réponse de Teacher, la commande, la session, l’état de la mission et le contrôle propriétaire lors de la même écriture. Si l’historique est incomplet, MAX2 conserve le journal actif. La limite de huit entrées actives et la limite de vingt avis historiques restent en vigueur.
+
+Pendant une publication, la preuve de sauvegarde conserve trois tentatives au maximum. Un refus explicite de l’authentification temporaire entraîne une attente de 15 puis 45 secondes. Une interruption de transport interrompt la séquence. Après un retour arrière, une divergence entre les lectures de version autorise une dernière vérification complète avant tout accès à D1. Un changement après cette première preuve stable bloque toujours la finalisation.

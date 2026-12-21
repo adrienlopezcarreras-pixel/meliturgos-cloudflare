@@ -1322,7 +1322,7 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
     let delegation=null;
     if(only&&!preparation&&job.status==='TEACHER_APPROVED'){
       const {consumeMax2OneClickIntent}=await import('./max2-one-click-consumer.js');
-      delegation=await consumeMax2OneClickIntent({env,job,runtimeLeaseOwner,signal:runtimeSignal});
+      delegation=await consumeMax2OneClickIntent({env,job,runtimeLeaseOwner,signal:runtimeSignal,fetchImpl});
     }
     const pilot=preparation||await runMax2RuntimeHandoff({env,job,runtimeLeaseOwner,signal:runtimeSignal,fetchImpl});
     // A pending delegation waiting for RAM, CPU or a valid lease is not a

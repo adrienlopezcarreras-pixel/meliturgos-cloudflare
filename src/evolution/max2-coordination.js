@@ -172,6 +172,10 @@ export function max2Decision(code) {
 }
 rule('FOLLOW_COMMAND', false, 'La version candidate diffère de celle autorisée pour le code. Je conserve la demande et je revérifie le dépôt et le mandat à chaque cycle avant de solliciter Teacher.',
   'MAX2_LOCAL_TEACHER_RELEASE_PENDING');
+rule('FOLLOW_COMMAND', false, 'La version candidate a changé après la revue. Je conserve le reçu et je revérifie le dépôt et le mandat à chaque cycle. Une nouvelle version autorisée devra repasser devant Teacher avant le code.',
+  'MAX2_LOCAL_APPROVED_RELEASE_PENDING');
+rule('FOLLOW_COMMAND', false, 'Je ne peux pas confirmer la version de la branche candidate. Je conserve le reçu de Teacher et je revérifierai le dépôt avant de lancer le plan.',
+  'MAX2_LOCAL_APPROVED_HEAD_UNCONFIRMED');
 rule('REINSPECT', true, 'Le code a changé depuis la validation de Teacher. Je bloque l’ancien plan. Il faut relire la version courante avant de produire du code.',
   'TEACHER_APPROVAL_CANDIDATE_SHA_STALE');
 rule('REQUIRE_EVIDENCE', true, 'La preuve audio est incomplète. Il faut associer une synthèse locale et sa transcription vérifiée avant de valider cet objectif.',

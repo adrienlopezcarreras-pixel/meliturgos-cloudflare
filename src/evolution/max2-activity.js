@@ -72,6 +72,9 @@ export function localMissionStage({activity,job,raw,access,now}){
  const tick=Date.parse(w.last_tick_at);
  const current=w.last_job_id===job.id&&w.last_job_status===job.status&&Number.isFinite(tick)&&
     tick>=job.updated_at&&tick>=Number(activity.control.updated_at||0)&&tick<=now&&now-tick<=900000;
+ if(current&&job.status==='TEACHER_APPROVED'&&
+    ['MAX2_LOCAL_APPROVED_RELEASE_PENDING','MAX2_LOCAL_APPROVED_HEAD_UNCONFIRMED'].includes(w.last_block_reason))
+  return stage('TEACHER',max2Decision(w.last_block_reason).message);
  if(current && w.last_block_reason==='TEACHER_APPROVAL_CANDIDATE_SHA_STALE')
   return stage('BLOCKED',max2Decision(w.last_block_reason).message,true);
  if(current&&diagnostics.has(w.last_block_reason))

@@ -1,4 +1,4 @@
-import {awaitCandidateRelease,reviewAfterCpuStops,checkCpuRecovery} from '../helpers/max2-core-teacher-recovery.mjs';
+import {fullTeacherHistory,changedAfterApproval,awaitCandidateRelease,reviewAfterCpuStops,checkCpuRecovery} from '../helpers/max2-core-teacher-recovery.mjs';
 import {registerTeacherCpuReceiptTests} from "../helpers/max2-teacher-cpu-receipts.mjs";
 import {registerTeacherFormatTests} from '../helpers/max2-teacher-format.mjs';
 import {registerTeacherExpiryTests} from '../helpers/max2-teacher-expiry.mjs';
@@ -1217,6 +1217,8 @@ for(const [rotate,code,badPlan,throughCode] of [
  [false,'MAX2_LOCAL_TERMINAL_FAILURE','ASK'],[false,'MAX2_LOCAL_TERMINAL_FAILURE','REVISE'],[false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','REVISE'],
  ...['EXHAUST','EXHAUST_CPU','EXHAUST_CPU_TICKS','EXHAUST_CPU_EARLY','EXHAUST_CPU_RACE','EXHAUST_CPU_STOP','EXHAUST_AGAIN','EXHAUST_DISABLED','EXHAUST_PROOF','EXHAUST_LEDGER','EXHAUST_STOP','EXHAUST_ROTATED','EXHAUST_RACE','EXHAUST_PARALLEL','EXHAUST_DRIFT','EXHAUST_DRIFT_PROOF','EXHAUST_DRIFT_WAIT','EXHAUST_DRIFT_BUSY','EXHAUST_DRIFT_PREVIEW'].map(key=>[false,'MAX2_LOCAL_TERMINAL_FAILURE',key]),
  [false,'MAX2_LOCAL_TERMINAL_FAILURE','CANDIDATE_AHEAD'],
+ ...['ROLL','STOP','GAP','COMMAND'].map(m=>[false,'MAX2_LOCAL_TERMINAL_FAILURE','HISTORY_'+m]),
+ ...['ROTATE','STOP','RACE','RETURN','OFFLINE'].map(m=>[false,'MAX2_LOCAL_TERMINAL_FAILURE','APPROVED_HEAD_'+m]),
  [false,'MAX2_LOCAL_TERMINAL_FAILURE','TEMPLATE'],[false,'MAX2_LOCAL_TERMINAL_FAILURE','TEMPLATE',true],
  [false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','ORDER'],[false,'MAX2_LOCAL_TERMINAL_FAILURE','ALTER']])
 test('heartbeat admits a single verified CORE incident '+(badPlan==='REJECT'?'and quarantines a refusal ':rotate?'and keeps its slot through a release ':'and prepares local code ')+code+(badPlan?' '+badPlan:'')+(throughCode?' through package':''),()=>fixture(async f=>{
@@ -1475,6 +1477,9 @@ test('heartbeat admits a single verified CORE incident '+(badPlan==='REJECT'?'an
  assert.equal(review.max2?.kind,'LOCAL_TEACHER_REVIEW_RECORDED',JSON.stringify(review.max2||review.progress));
  assert.equal(f.dispatches(),1);
  const approved=await f.canonical.get(link.job_id);
+ if(badPlan?.startsWith('HISTORY_'))return fullTeacherHistory({scenario:badPlan,f,approved,control,tick,opts});
+ if(badPlan?.startsWith('APPROVED_HEAD_'))return changedAfterApproval({scenario:badPlan,f,approved,control,tick,opts,
+  move:v=>{moved=v;},interleave:callback=>{onHead=callback;}});
  if(badPlan==='REJECT')return verifyRejectedRepairQuarantine(f,approved);
  if(badPlan==='ASK'){
   assert.equal(review.progress.active_jobs,1);
@@ -1739,7 +1744,7 @@ test('heartbeat admits a single verified CORE incident '+(badPlan==='REJECT'?'an
  assert.equal(proposed.result_json.bridge_preparation??null,null);
  if(badPlan==='FIRST')assert.equal(proposed.result_json.implementation_proposal.selected.model,
    proposed.result_json.work_dag.nodes[1].payload.model);
-},{runtimeGenerated:true,planningFixture:!badPlan?.startsWith('EXHAUST'),badPlan,throughCode,
+},{runtimeGenerated:true,planningFixture:!/^(?:EXHAUST|HISTORY_|APPROVED_HEAD_)/.test(badPlan),badPlan,throughCode,
  response:badPlan==='REJECT'?{verdict:'REJECT',feedback:'The plan needs an isolated negative regression test.'}:answer}));
 
 async function checkpointBeforeDispatch(f,j,variant){
@@ -1825,7 +1830,10 @@ test('independent owner scope binds one local package after verified Teacher onl
  const result=await f.run();
  assert.equal(result.kind,'LOCAL_TEACHER_REVIEW_RECORDED',JSON.stringify(result));
  const job=await f.canonical.get(f.job.id);
- const run=()=>consumeLocalScope({env,job,runtimeLeaseOwner:f.lease});
+ const run=()=>consumeLocalScope({env,job,runtimeLeaseOwner:f.lease,fetchImpl:async url=>{
+  assert.match(String(url),/git\/ref\/heads\/candidate\/mel-clean-autonomy$/);
+  return Response.json({object:{sha:candidate}});
+ }});
  const approved=await run();
  assert.equal(approved.ok,true,JSON.stringify(approved));
  const selected=await readLocalScope(db,job);

@@ -8,7 +8,7 @@ import {collectProofLearningQuestions,incidentLearningQuestionText} from './max2
 // review, not a cutover, implementation, publication, or production mutation.
 import { isMax2LocalOutputComplete } from './max2-local-only-contract.js';
 import {planCommandForReviewSql} from './max2-plan-command-history.js';
-import {readAutonomyControl} from './autonomy-control.js';
+import {readAutonomyControl,autonomyControlCasValues} from './autonomy-control.js';
 import {readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
 import {hasRetainedIncidentSlot,hasRetainedProofSlot,hasResumedMax2TeacherSlot,inspectMax2PreTeacherAdmission,isMax2LocalTeacherRequest,isRetirableMax2LocalApproval,isRetirableMax2FailedPlanning,max2RetirementPurpose} from './max2-preteacher-admission.js';
 import {readMax2LocalReadiness,MAX2_LOCAL_INFERENCE_TIMEOUT_MS} from './max2-local-only-policy.js';
@@ -602,6 +602,34 @@ function reinspectionStatus(job){
  return hasResumedMax2TeacherSlot(job)?'PLANNING':'QUEUED';
 }
 
+// A full evidence journal must not strand a new release. Only an untouched
+// approval whose exact signed answer was just verified can move with its
+// review. Keep all other records in place. Never evict by age or by index.
+function canArchiveFullApproval(job,records,history,record){
+ const j=job.result_json;
+ if(j.work_dag!=null||j.max2_implementation_intent!=null||
+    ![j.max2_local_planning_archive,j.max2_local_journal].every(a=>a==null||(Array.isArray(a)&&a.length===0)))return false;
+ const seen=new Set(),commands=new Set();
+ for(const r of records){
+  if(!id(r?.requestId)||!id(r.commandId)||r.identity?.jobId!==job.id||r.identity.requestId!==r.requestId||
+     seen.has(r.requestId)||commands.has(r.commandId))return false;
+  seen.add(r.requestId);commands.add(r.commandId);
+  if(r===record)continue;
+  const prior=history.filter(h=>h?.request?.request_id===r.requestId);
+  if(prior.length!==1||prior[0].status!=='STALE'||prior[0].local_teacher_receipt!=null||
+     prior[0].review?.request_id!==r.requestId||prior[0].review?.provenance?.command_id!==r.commandId)return false;
+ }
+ for(const h of history){
+  const r=h?.local_teacher_receipt;
+  if(r==null)continue;
+  if(!id(r.requestId)||!id(r.commandId)||seen.has(r.requestId)||commands.has(r.commandId)||
+     h.status!=='STALE'||h.request?.request_id!==r.requestId||h.review?.provenance?.command_id!==r.commandId||
+     r.identity?.jobId!==job.id)return false;
+  seen.add(r.requestId);commands.add(r.commandId);
+ }
+ return true;
+}
+
 // Historical verification is used ONLY to archive an obsolete approval.
 // Never transfer a successful verdict to a new Worker or owner grant.
 export async function retireStaleMax2LocalTeacherApproval({env,job,repository,runtimeLeaseOwner,signal}={}){
@@ -662,8 +690,13 @@ export async function retireStaleMax2LocalTeacherApproval({env,job,repository,ru
   }
   if(!await verifyPriorPlanning({env,job,policy,old})||signal?.aborted)return null;
   const archives=planningArchive?[...(result.max2_local_planning_archive??[]),planningArchive]:result.max2_local_planning_archive;
-  const archived={...b,status:'STALE',stale_at:at,stale_reason:reason,previous_last_teacher_review:result.last_teacher_review??null};
-  const next={...result,teacher_bridge:null,last_teacher_review:null,teacher_bridge_history:[...history,archived],
+  const full=records.length===8;
+  if(full&&(planning||sameGrant||old.workerSha===intent.workerSha||
+    !canArchiveFullApproval(job,records,history,matches[0])))return wait('MAX2_LOCAL_TEACHER_JOURNAL_FULL');
+  const retained=full?records.filter(r=>r!==matches[0]):records;
+  const archived={...b,status:'STALE',stale_at:at,stale_reason:reason,previous_last_teacher_review:result.last_teacher_review??null,
+   ...(full?{local_teacher_receipt:matches[0]}:{})};
+  const next={...result,[field]:retained,teacher_bridge:null,last_teacher_review:null,teacher_bridge_history:[...history,archived],
    ...(planningArchive?{work_dag:null,max2_local_journal:[],max2_local_planning_archive:archives}:{})};
   const plan={...job.plan_json,revision:{requested_at:at,previous_request_id:r.request_id,
    previous_target_sha:r.target_sha,reason,reuse_council_preflight:true}};
@@ -690,10 +723,12 @@ export async function retireStaleMax2LocalTeacherApproval({env,job,repository,ru
   const saved=isolation.guard?
    await archiveAfterPriorIsolation({env,job,patch,intent,leaseOwner:runtimeLeaseOwner,signal,guard:isolation.guard}):
    await repository.update(job.id,patch,{expected:job,
+    ...(full?{retiredApproval:{command:verified.teacher,expiresAt:intent.expiresAt,
+     control:autonomyControlCasValues(fresh,{exact:true})[4]}}:{}),
     ...(planning&&!unsubmitted?{submittedPlan:{commands:isolation.commands,teacher:verified.teacher,expiresAt:intent.expiresAt,control:controlRow.metadata_json}}:{}),
     ...(isolation.empty?{unsubmittedPlan:{...isolation.empty,teacher:verified.teacher,expiresAt:intent.expiresAt}}:{})});
   if(saved?.status!==status||saved.result_json?.teacher_bridge!==null||
-     !same(saved.result_json[field],records)||!same(saved.result_json.teacher_bridge_history.at(-1),archived)||
+     !same(saved.result_json[field],retained)||!same(saved.result_json.teacher_bridge_history.at(-1),archived)||
      (planningArchive&&(saved.result_json.work_dag!==null||!same(saved.result_json.max2_local_journal,[])||
       !same(saved.result_json.max2_local_planning_archive,archives))))
     return wait('MAX2_LOCAL_TEACHER_STALE_WRITE_UNVERIFIED');
@@ -814,6 +849,8 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
   async function current(){
    const j=await repository.get(job.id),records=j?.result_json?.[field]??[];
    if(!Array.isArray(records)||records.length>8)throw Error('MAX2_LOCAL_TEACHER_JOURNAL_INVALID');
+   if(j.result_json.teacher_bridge_history?.some(h=>h?.local_teacher_receipt?.requestId===identity.requestId))
+    throw Error('MAX2_LOCAL_TEACHER_JOURNAL_CONFLICT');
    const matches=records.filter(r=>r?.requestId===identity.requestId);
    if(matches.length>1)throw Error('MAX2_LOCAL_TEACHER_JOURNAL_CONFLICT');
    const archive=j?.result_json?.[archiveField]??[];
