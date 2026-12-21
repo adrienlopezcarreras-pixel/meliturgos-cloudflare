@@ -67,7 +67,11 @@ function max2LocalTeacherDispatchFailure(result){
 // Historical archive entries predate errorCode. Recover accounting only from
 // the exact immutable command row; never rewrite an archived receipt or infer
 // a terminal outcome from an absent row. This does not grant execution.
-export async function recoverArchivedTeacherExpiry({db,entry,identity,requestDigest}={}){
+// The executor and the periodic receipt store use different terminal codes
+// for the same conditional write on PENDING. They retain the original retry
+// budget. A cancellation or a revoked mandate is never an expiry.
+const executorExpiry=new Set(['COMPANION_SOVEREIGNTY_TIMEOUT','COMPANION_PERIODIC_RECEIPT_EXPIRED']);
+export async function recoverArchivedTeacherExpiry({db,entry,identity,requestDigest,snapshot}={}){
  try{
   const record=entry?.receipt,proof=entry?.proof,old=record?.identity;
   if(entry?.schema!=='mel.max2.local-teacher-retry/v1'||entry.reason!=='TERMINAL_FAILURE'||
@@ -80,12 +84,12 @@ export async function recoverArchivedTeacherExpiry({db,entry,identity,requestDig
     return entry;
   const row=await db.prepare('SELECT status,session_id,plan_json,result_json,created_at,claimed_at,finished_at,error_code FROM computer_commands WHERE id=? AND device_id=? LIMIT 1')
    .bind(record.commandId,identity.deviceId).first();
-  if(row?.status!=='FAILED'||row.error_code!=='MAX2_LOCAL_TEACHER_EXPIRED_NOT_CLAIMED'||
+  if(row?.status!=='FAILED'||(row.error_code!=='MAX2_LOCAL_TEACHER_EXPIRED_NOT_CLAIMED'&&!executorExpiry.has(row.error_code))||
      row.session_id!==record.sessionId||row.claimed_at!==null||row.result_json!==null||
      row.created_at!==proof.createdAt||row.finished_at!==proof.finishedAt||
      !Number.isSafeInteger(row.created_at)||row.created_at<=0||
      record.deadlineAt<=row.created_at||record.deadlineAt>row.created_at+120000||
-     !Number.isSafeInteger(row.finished_at)||row.finished_at<record.deadlineAt||
+     !Number.isSafeInteger(row.finished_at)||row.finished_at<record.deadlineAt||row.finished_at>Date.now()||
      typeof row.plan_json!=='string'||await planSha256(row.plan_json)!==record.planDigest)return entry;
   const plan=JSON.parse(row.plan_json),step=plan.steps?.[0],p=step?.payload;
   if(plan.schema!=='mel.sovereignty.local-command/v1'||plan.owner_authorized!==true||plan.internal_executor!==true||
@@ -93,6 +97,7 @@ export async function recoverArchivedTeacherExpiry({db,entry,identity,requestDig
      !isMax2Profile(p.required_compute_profile)||p.model!==identity.model||p.model_digest!==identity.modelDigest||
      p.owner_inference_deadline_ms!==record.deadlineAt||
      await planSha256(JSON.stringify({messages:p.messages,max_tokens:p.max_tokens}))!==identity.inputDigest)return entry;
+  if(snapshot)snapshot.row=row;
   return {...entry,proof:{...proof,errorCode:row.error_code}};
  }catch{return entry;}
 }
@@ -386,7 +391,7 @@ const expiredFirstReason='PLANNING_FIRST_COMMAND_EXPIRED_WORKER_AND_OWNER_ROTATE
 // preserves that refusal and never turns it into permission to reissue.
 function expiredFirstPlan(row,receipt,dag,version){
  if(![5,6,7].includes(version)||row?.status!=='FAILED'||row.claimed_at!==null||row.result_json!==null||
-    !['COMPANION_SOVEREIGNTY_TIMEOUT','COMPANION_PERIODIC_RECEIPT_EXPIRED'].includes(row.error_code)||
+    !executorExpiry.has(row.error_code)||
     !Number.isSafeInteger(row.created_at)||!Number.isSafeInteger(row.finished_at)||
     !Number.isSafeInteger(receipt?.deadlineAt)||row.created_at>=receipt.deadlineAt||
     row.finished_at<receipt.deadlineAt||!Array.isArray(dag?.audit)||dag.audit.length!==2)return false;
@@ -782,7 +787,7 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
    return head.remote_verified===true&&exactSha(head.sha)?head.sha:null;
   }
   async function candidateHead(){return await readHead()===identity.candidateSha;}
-  async function archiveStale(j,head){
+  async function archiveStale(j,head,expiredTeacher=null){
    if(!exactSha(head)||head===identity.candidateSha||!await authorized(j))return wait('MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED');
    const result={...j.result_json},plan={...j.plan_json};
    const history=Array.isArray(result.teacher_bridge_history)?result.teacher_bridge_history:[];
@@ -793,7 +798,7 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
    result.teacher_bridge=null;
    plan.revision={requested_at:at,previous_request_id:identity.requestId,previous_target_sha:identity.candidateSha,
      current_candidate_sha:head,reason:'TEACHER_REQUEST_STALE_SHA',reuse_council_preflight:true};
-   const saved=await repository.update(j.id,{status:reinspectionStatus(j),result_json:result,plan_json:plan,error:null},{expected:j});
+   const saved=await repository.update(j.id,{status:reinspectionStatus(j),result_json:result,plan_json:plan,error:null},{expected:j,expiredTeacher});
    if(saved?.status!==reinspectionStatus(j)||saved.result_json?.teacher_bridge!==null)return wait('MAX2_LOCAL_TEACHER_STALE_WRITE_UNVERIFIED');
    return {...wait('MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED'),kind:'LOCAL_TEACHER_STALE_ARCHIVED',advanced:true};
   }
@@ -841,7 +846,7 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
    }
    return verified;
   }
-  async function archiveRetry(j,record,reason,proof,rawSlot=null){
+  async function archiveRetry(j,record,reason,proof,rawSlot=null,expiredTeacher=null){
    if(!await authorized(j))return wait('MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED');
    const fresh=await current();
    if(fresh.j.updated_at!==j.updated_at||!same(fresh.record,record))return wait('MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED');
@@ -870,7 +875,7 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
     const parked={...j.result_json,dependency_wait:{previous_status:'WAITING_TEACHER',
       reason:'MAX2_LOCAL_TEACHER_RETRY_LIMIT',prerequisites:[],observed_at:new Date().toISOString(),
       ...(pressure?{cpu_guard:true}:{}),teacher_command_id:record.commandId,teacher_request_id:identity.requestId}};
-    const saved=await repository.update(j.id,{status:'WAITING_DEPENDENCY',result_json:parked},{expected:j});
+    const saved=await repository.update(j.id,{status:'WAITING_DEPENDENCY',result_json:parked},{expected:j,expiredTeacher});
     if(saved?.status!=='WAITING_DEPENDENCY'||!same(saved.result_json?.dependency_wait,parked.dependency_wait)||
        !same(saved.result_json?.[field],fresh.records))return wait('MAX2_LOCAL_TEACHER_PARK_UNVERIFIED');
     if(pressure)return {...wait('MAX2_LOCAL_TEACHER_CPU_PARKED'),kind:'LOCAL_TEACHER_PARKED'};
@@ -902,7 +907,7 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
        saved.updated_at!==changedAt||!same(saved.result_json,next))return wait('MAX2_LOCAL_TEACHER_ARCHIVE_UNVERIFIED');
     return {...wait('MAX2_LOCAL_TEACHER_NOT_SUBMITTED_ARCHIVED'),kind:'LOCAL_TEACHER_RETRY_ARCHIVED'};
    }
-   const saved=await repository.update(j.id,{result_json:next},{expected:j});
+   const saved=await repository.update(j.id,{result_json:next},{expected:j,expiredTeacher});
    if(saved?.status!=='WAITING_TEACHER'||!same(saved.result_json?.[archiveField]?.at(-1),archived)||
       saved.result_json?.[field]?.some(r=>r.commandId===record.commandId))
      return wait('MAX2_LOCAL_TEACHER_ARCHIVE_UNVERIFIED');
@@ -980,12 +985,21 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
      return wait('MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED');
     const entry={schema:'mel.max2.local-teacher-retry/v1',receipt:record,reason:'TERMINAL_FAILURE',
       proof:{createdAt:row.created_at,claimedAt:row.claimed_at,finishedAt:row.finished_at}};
-    const verified=await recoverArchivedTeacherExpiry({db,entry,identity,requestDigest});
-    if(verified===entry)return wait('MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED');
+    const snapshot={};
+    const verified=await recoverArchivedTeacherExpiry({db,entry,identity,requestDigest,snapshot});
+    if(verified===entry||!same(row,snapshot.row)||record.identity.ownerControlVersion>identity.ownerControlVersion)
+     return wait('MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED');
+    const controlRow=await db.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first();
+    if(!same(JSON.parse(controlRow.metadata_json).max2_one_click_intent,intent))
+     return wait('MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED');
+    // Bind both paths to the exact terminal command at commit. A candidate
+    // change cannot make a late claim, a changed plan or owner stop harmless.
+    const expiredTeacher={command:{...row,commandId:record.commandId,deviceId:identity.deviceId},
+     expiresAt:intent.expiresAt,control:controlRow.metadata_json};
     const head=await readHead();
     if(!head)return wait('MAX2_LOCAL_TEACHER_CANDIDATE_UNVERIFIED');
-    if(head!==identity.candidateSha)return archiveStale(j,head);
-    return archiveRetry(j,record,verified.reason,verified.proof);
+    if(head!==identity.candidateSha)return archiveStale(j,head,expiredTeacher);
+    return archiveRetry(j,record,verified.reason,verified.proof,null,expiredTeacher);
    }
    if(row.session_id!==record.sessionId||typeof row.plan_json!=='string'||
       await planSha256(row.plan_json)!==record.planDigest)return wait('MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN');
@@ -1062,7 +1076,7 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
   }
   const initial=await current();
   if(!await authorized(initial.j))return wait('MAX2_LOCAL_TEACHER_AUTHORITY_REQUIRED');
-  if(initial.record)return observe();
+  if(initial.record)return await observe();
   if(initial.records.length>=8)return wait('MAX2_LOCAL_TEACHER_JOURNAL_FULL');
   const head=await readHead();
   if(!head)return wait('MAX2_LOCAL_TEACHER_CANDIDATE_UNVERIFIED');
@@ -1097,7 +1111,7 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
   // been durably queued even when the acknowledgement was lost. Reconcile
   // that exact command; never create a second command here.
   const afterDispatch=await current();
-  if(afterDispatch.record)return observe();
+  if(afterDispatch.record)return await observe();
   if(dispatched?.ok!==true)return wait(max2LocalTeacherDispatchFailure(dispatched));
   return wait('MAX2_LOCAL_TEACHER_RECEIPT_RECONCILIATION_REQUIRED');
  }catch{return wait('MAX2_LOCAL_TEACHER_RECONCILIATION_REQUIRED');}

@@ -524,3 +524,25 @@ Pour chaque révision, le reçu doit identifier la suite complète sur la branch
 GitHub classe les demandes par date de création. La lecture accepte une liste complète de cinq exécutions au plus, avec un seul succès par workflow. Une autre demande peut uniquement avoir été annulée avant la fin de ce succès sur la même branche et la même révision. Une tentative encore ouverte, une erreur ou une chronologie ambiguë laissent la preuve en attente.
 
 Un reçu sans événement du bus, une révision différente ou un arrêt pendant le contrôle empêchent de valider la preuve. La consultation se fait en lecture seule. Elle ne modifie ni le mandat de MAX2 ni les exigences du Council. Voir également [la directive sur les modèles](WORKERS_AI_DEPRECATION_20261106.md).
+
+### Reçu Teacher après un changement de mandat
+
+Le moteur, l’exécuteur de la commande et le contrôle périodique peuvent
+chacun être le premier à constater une expiration avant prise en charge.
+Les trois codes reconnus sont `MAX2_LOCAL_TEACHER_EXPIRED_NOT_CLAIMED`,
+`COMPANION_SOVEREIGNTY_TIMEOUT` et `COMPANION_PERIODIC_RECEIPT_EXPIRED`.
+Les deux derniers conservent le plafond habituel de deux reprises.
+
+Pour rapprocher une ancienne commande, Teacher exige le statut terminal
+`FAILED`, une échéance atteinte, une prise en charge et un résultat tous deux
+absents, et une correspondance exacte du poste, de la session, de la mission,
+du modèle, de la demande et du plan. Une annulation reste distincte.
+L’écriture D1 revérifie la même ligne de commande, le mandat et la mission
+en même temps que le bail. Un changement pendant la lecture empêche
+l’archivage. Un nouveau contrôle doit alors repartir des données courantes.
+
+Si la candidate a changé, Teacher conserve le reçu et demande une nouvelle
+inspection. Sur la même candidate, le cycle archive la tentative si le
+plafond le permet. Il ne valide aucun plan et ne renvoie aucune commande.
+Les deux cas sont exercés sur SQLite avec des changements simultanés
+dans `tests/helpers/max2-teacher-expiry.mjs`, depuis la suite Teacher.

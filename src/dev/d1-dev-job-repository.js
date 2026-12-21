@@ -667,7 +667,7 @@ export class D1DevJobRepository {
     return counts;
   }
 
-  async update(id, patch, { expected = null, unsubmittedPlan = null, submittedPlan = null } = {}) {
+  async update(id, patch, { expected = null, unsubmittedPlan = null, submittedPlan = null, expiredTeacher = null } = {}) {
     await this.init();
     // In-memory CAS must re-read and compare without an intervening await.
     // The fence compares the stored text itself: a re-serialized JSON differs
@@ -683,6 +683,7 @@ export class D1DevJobRepository {
     // their read. Never silently retry a stale full-row patch against new state.
     const snapshot = expected || j;
     const conflict = () => Object.assign(new Error('JOB_UPDATE_CONFLICT'), { code: 'JOB_UPDATE_CONFLICT' });
+    if (expiredTeacher && !this.db) throw conflict();
     if (snapshot.id !== id || snapshot.updated_at !== j.updated_at
         || snapshot.status !== j.status
         || JSON.stringify(snapshot.result_json) !== JSON.stringify(j.result_json)
@@ -731,12 +732,25 @@ export class D1DevJobRepository {
         || committed.commands.some((row,i)=>row.commandId !== journal[i].commandId
           || row.deviceId !== journal[i].deviceId || row.session_id !== journal[i].sessionId
           || !['FAILED','SUCCEEDED'].includes(row.status)))) throw conflict();
-    const rows = committed ? [committed.teacher,...committed.commands] : [];
-    const exactResults = committed ? ` AND id=(${SINGLE_FLIGHT_AUTONOMY_JOB_SQL})
+    const expiry = expiredTeacher?.command;
+    if (expiredTeacher && (empty || committed || !this[runtimeWriteAuthority] || !expected ||
+        j.status !== 'WAITING_TEACHER' || j.requested_by !== 'mel-autonomy' || j.goal !== expected.goal ||
+        JSON.stringify(j.optional_context) !== JSON.stringify(expected.optional_context) ||
+        !['WAITING_TEACHER','WAITING_DEPENDENCY','PLANNING','QUEUED'].includes(n.status) ||
+        !Number.isSafeInteger(expiredTeacher.expiresAt) || typeof expiredTeacher.control !== 'string' ||
+        expiry?.status !== 'FAILED' || expiry.claimed_at !== null || expiry.result_json !== null ||
+        !j.result_json?.max2_local_teacher_receipts?.some(r =>
+          r.commandId === expiry.commandId && r.sessionId === expiry.session_id && r.identity?.deviceId === expiry.deviceId &&
+          r.requestId === j.result_json.teacher_bridge?.request?.request_id))) throw conflict();
+    const rows = committed ? [committed.teacher,...committed.commands] : expiry ? [expiry] : [];
+    const exactResults = rows.length ? ` AND id=(${SINGLE_FLIGHT_AUTONOMY_JOB_SQL})
       AND ?>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)` +
       ` AND EXISTS(SELECT 1 FROM computer_commands WHERE id=? AND device_id=? AND session_id=?
         AND status=? AND error_code IS ? AND created_at=? AND claimed_at IS ? AND finished_at=?
         AND plan_json=? AND result_json IS ?)`.repeat(rows.length) : '';
+    const exactOwner = expiredTeacher ?
+      ` AND requested_by='mel-autonomy' AND goal IS ? AND optional_context IS ?
+        AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control' AND metadata_json=?)` : '';
     const noDispatch = empty ? ` AND id=(${SINGLE_FLIGHT_AUTONOMY_JOB_SQL})
       AND ?>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)
       AND EXISTS(SELECT 1 FROM mel_sovereignty_runtime_state
@@ -744,13 +758,14 @@ export class D1DevJobRepository {
       AND EXISTS(SELECT 1 FROM computer_commands WHERE id=? AND device_id=? AND session_id=?
         AND status='SUCCEEDED' AND error_code IS NULL AND created_at=? AND finished_at=? AND plan_json=? AND result_json=?)
       AND NOT EXISTS(${planCommandConflictSql})` : '';
-    const write = await this.prepareRuntimeMutation('UPDATE dev_jobs SET goal=?,optional_context=?,updated_at=?,status=?,plan_json=?,files_json=?,patch_json=?,tests_json=?,result_json=?,candidate_branch=?,approval_status=?,error=? WHERE id=? AND (status IS NULL OR status<>\'CANCELLED\') AND updated_at=? AND status IS ? AND COALESCE(result_json,\'null\')=? AND COALESCE(plan_json,\'null\')=?' + noDispatch + exactResults)
+    const write = await this.prepareRuntimeMutation('UPDATE dev_jobs SET goal=?,optional_context=?,updated_at=?,status=?,plan_json=?,files_json=?,patch_json=?,tests_json=?,result_json=?,candidate_branch=?,approval_status=?,error=? WHERE id=? AND (status IS NULL OR status<>\'CANCELLED\') AND updated_at=? AND status IS ? AND COALESCE(result_json,\'null\')=? AND COALESCE(plan_json,\'null\')=?' + noDispatch + exactOwner + exactResults)
       .bind(n.goal, JSON.stringify(n.optional_context), n.updated_at, n.status, JSON.stringify(n.plan_json), JSON.stringify(n.files_json || []), JSON.stringify(n.patch_json), JSON.stringify(n.tests_json || []), JSON.stringify(n.result_json), n.candidate_branch, n.approval_status, n.error, id, raw.updated_at, raw.status, raw.result_json ?? 'null', raw.plan_json ?? 'null',
         ...(empty ? [empty.expiresAt,empty.slotRaw,
           empty.teacher.commandId,empty.device,empty.teacher.session_id,empty.teacher.created_at,empty.teacher.finished_at,
           empty.teacher.plan_json,empty.teacher.result_json,
           empty.device,empty.created,n.updated_at,empty.created,j.updated_at] : []),
-        ...(committed ? [committed.expiresAt,...rows.flatMap(row=>[row.commandId,row.deviceId,row.session_id,
+        ...(expiredTeacher ? [raw.goal,raw.optional_context,expiredTeacher.control] : []),
+        ...(rows.length ? [(committed || expiredTeacher).expiresAt,...rows.flatMap(row=>[row.commandId,row.deviceId,row.session_id,
           row.status,row.error_code,row.created_at,row.claimed_at,row.finished_at,row.plan_json,row.result_json])] : []))
       .run();
     if (write.meta?.changes === 0) throw conflict();
