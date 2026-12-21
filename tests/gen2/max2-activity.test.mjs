@@ -313,13 +313,13 @@ test('Activity prioritizes an owner pause and never blames the current mission f
    status:'WAITING_EXTERNAL',last_block_reason:'MAX2_LOCAL_PLANNING_ONLY_COMPLETE'}};
  const {formatVerifiedAutonomyRuntimeResponse:answer}=await import('../../src/api/response-grounding.js');
  for(const [scope,visible,reply] of [['CANDIDATE_PENDING',/attente de Teacher/,/revue Teacher/],
-   ['PLAN',/limité à la planification/,/distinct du plan/],['OBSERVE',/mandat de préparation à vérifier/,/confirmer le mandat/]]){
+   ['PLAN',/plan en cours de contrôle/,/plan est en cours de contrôle/],['OBSERVE',/démarrage du codeur à vérifier/,/confirmer le démarrage du codeur/]]){
   const control={...activity.control,max2_scope:scope};
   const text=render({...activity,control});
   assert.match(text,visible);
   const chat=answer({control,work:{max2:activity.max2,access:{scope}}},{operation:'status'});
   assert.match(chat,reply);
-  for(const output of [text,chat])assert.doesNotMatch(output,/préparation (du|de) code (est )?désactivée/);
+  for(const output of [text,chat])assert.doesNotMatch(output,/préparation (du|de) code (est )?désactivée|mandat limité|mandat distinct|code livré/i);
   const pause=render({...activity,control:{...control,paused:true}});
   assert.match(pause,/préparation du code en pause/);
   assert.doesNotMatch(pause,visible);

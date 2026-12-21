@@ -1533,7 +1533,7 @@ function max2ProgressWait(state,control,runtime,watchdog,now=Date.now()){
      tick>=Number(control.updated_at||0)){
     switch(watchdog.last_block_reason){
       case 'MAX2_LOCAL_PLANNING_ONLY_COMPLETE':
-        if(grant?.localPublication===false)return 'Planification terminée. Le mandat se limite au plan. Aucun code préparé.';
+        if(grant?.localPublication===false)return 'Planification terminée. La préparation du code attend la liaison du paquet à cette mission.';
         break;
       case 'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED':
         return 'Le reçu Teacher ne correspond pas au mandat actuel. Une vérification ou une nouvelle inspection est nécessaire.';
@@ -2021,8 +2021,8 @@ function activityMarkup(a){
   const preparation=c.paused?'préparation du code en pause':
     !a.max2?.runtime_enabled||!c.max_autonomy?'préparation du code désactivée':
     c.max2_scope==='CANDIDATE_PENDING'?'proposition locale en attente de Teacher et du contrôle de version':
-    c.max2_scope==='PLAN'?'mandat limité à la planification':
-    a.max2.package_enabled?'préparation du code soumise au mandat':'mandat de préparation à vérifier';
+    c.max2_scope==='PLAN'?'plan en cours de contrôle':
+    a.max2.package_enabled?'préparation du code disponible':'démarrage du codeur à vérifier';
   let h=activitySection('Mode',
     '<div><b>'+esc(mode)+'</b></div>'
     +(a.max2?'<div class="act-kv"><strong>Modèles locaux uniquement</strong> · '+(a.max2.runtime_enabled?'moteur configuré':'moteur désactivé')+' · '+preparation+'</div>':'')

@@ -6,7 +6,7 @@
 import { normalizeMax2CutoverRequest,normalizeMax2OwnerCutover,sealMax2OwnerCutover,canAuthorizeMax2Pilot,canAuthorizeMax2RepairPilot,max2CutoverClockExpiredOnly } from './max2-owner-cutover.js';
 import { migrate } from '../persistence/migrations.js';
 import {isMax2LocalTeacherApproval} from './max2-preteacher-admission.js';
-import {makeMax2OneClickIntent,normalizeMax2OneClickIntent,max2OneClickIntentMatches} from './max2-one-click-policy.js';
+import {normalizeMax2OneClickPolicy,makeMax2OneClickIntent,normalizeMax2OneClickIntent,max2OneClickIntentMatches} from './max2-one-click-policy.js';
 
 const storedCas = Symbol('autonomy-control-stored-cas');
 export function autonomyControlCasValues(control, {exact = false} = {}) {
@@ -24,8 +24,11 @@ const CONTROL_ID = 'mel-autonomy-control';
 export const AUTONOMY_CONTROL_CAS_PREDICATE = "bridge_id=? AND last_seen=? AND status=? AND json_extract(metadata_json,'$.source') IS ?";
 
 export function isReleaseAutonomyPause(control) {
-  // DÉBRIDÉ : on ne considère plus les pauses de release comme bloquantes permanentes
-  return false;
+  // Classify transient deployment records for readback and automatic
+  // restoration. This classification never cancels the owner's choice.
+  if(control?.paused!==true)return false;
+  return (['release-predeploy-binder','release-launch-bootstrap'].includes(control.source) && control.reason==='predeploy-release-safety')
+    || (control.source==='release-launch-bootstrap' && control.reason==='NEW_RELEASE_AWAITING_OWNER_LAUNCH');
 }
 
 export function postReleaseMax2Pause(control){
@@ -87,13 +90,30 @@ export function isLegacyOwnerMaxStop(control) {
 
 // A paused MAX2 grant is bound to the previous Worker SHA. A release must
 // not restore the generic MAX switch as if it were a new MAX2 grant.
+// Keep only the owner's choice of local models over releases. A job,
+// Teacher verdict, lease, candidate grant and command are never transferred.
+export function continuousLocalPolicy(control) {
+  if(!control||control.owner_stopped===true||control.repair||control.repair_invalid||
+     control.max2_release_reauthorization_required||!Number.isSafeInteger(control.owner_control_version))return null;
+  const preference=control.max2_continuity;
+  if(preference?.ownerVersion===control.owner_control_version && preference.schema==='mel.max2.continuity/v1')
+    return normalizeMax2OneClickPolicy(preference.policy);
+  // Migrate an existing authenticated UI choice at its first transition.
+  if(control.source!=='owner-ui-launch-gate'||!control.max_autonomy||control.paused)return null;
+  const evidence=control.max2_one_click_intent||control.max2_one_click_review;
+  if(!evidence||evidence.workerSha!==control.launch_approved_sha||
+     evidence.launchGateDigest!==control.launch_gate_digest||evidence.ownerControlVersion!==control.owner_control_version)return null;
+  return normalizeMax2OneClickPolicy(evidence.policy);
+}
+
 export function requiresMax2ReleaseReauthorization(control) {
-  // DÉBRIDÉ : plus de réautorisation forcée sur nouvelle version
-  return false;
+  // Never infer revocation just because the Worker changed. Preserve
+  // a pre-existing revoked/invalid control across mixed-version rollbacks.
+  return control?.max2_release_reauthorization_required === true;
 }
 
 export function shouldResumeAfterRollback(control) {
-  return !requiresMax2ReleaseReauthorization(control) && isRollbackAutonomyPause(control) && control?.max_remembered === true;
+  return !isOwnerAutonomyStop(control) && !requiresMax2ReleaseReauthorization(control) && isRollbackAutonomyPause(control) && control?.max_remembered === true;
 }
 
 // The owner asked for one rule: MAX comes back by itself after any pause that
@@ -228,6 +248,7 @@ export async function readAutonomyControl(db, { memoryState = null } = {}) {
     launch_approved_sha: /^[a-f0-9]{40}$/i.test(String(metadata.launch_approved_sha || '')) ? String(metadata.launch_approved_sha).toLowerCase() : null,
     launch_approved_at: metadata.launch_approved_at || null,
     launch_gate_digest: /^[a-f0-9]{64}$/i.test(String(metadata.launch_gate_digest || '')) ? String(metadata.launch_gate_digest).toLowerCase() : null,
+    ...(metadata.max2_continuity?.schema==='mel.max2.continuity/v1' ? {max2_continuity:metadata.max2_continuity} : {}),
     ...(metadata.max2_cutover ? {max2_cutover:normalizeMax2OwnerCutover(metadata.max2_cutover)} : {}),
     ...(metadata.max2_candidate_authorization ? {max2_candidate_authorization:metadata.max2_candidate_authorization} : {}),
     ...(metadata.max2_one_click_intent ? {max2_one_click_intent:normalizeMax2OneClickIntent(metadata.max2_one_click_intent)} : {}),
@@ -301,7 +322,8 @@ export async function setAutonomyControl(db, {
     ? max_autonomy
     : (typeof owner_override === 'boolean' ? owner_override : current.max_autonomy === true);
   const nextMax = nextPaused ? false : requestedMax;
-  const max2Reauth = requiresMax2ReleaseReauthorization(current) || (releasePause && (current.max2_cutover != null || current.max2_one_click_intent != null));
+  const continuing=continuousLocalPolicy(current);
+  const max2Reauth = requiresMax2ReleaseReauthorization(current) || (releasePause && !continuing && (current.max2_cutover != null || current.max2_one_click_intent != null));
   if (max2Reauth && !ownerActor && !nextPaused) {
     throw Object.assign(new Error('MAX2_RELEASE_REAUTHORIZATION_REQUIRED'), {code:'MAX2_RELEASE_REAUTHORIZATION_REQUIRED',status:409});
   }
@@ -388,19 +410,30 @@ export async function setAutonomyControl(db, {
     const intent=makeMax2OneClickIntent(max2_one_click_policy,next);
     const explicitLocalRelease=source==='owner-release-command' && /^owner-(?:local-launch|candidate-package)-[1-9][0-9]*$/.test(reason) &&
       postReleaseMax2Pause(current);
-    if(!db||(source!=='owner-ui-launch-gate'&&!explicitLocalRelease)||expected_updated_at===undefined||
-       max2_cutover_request!==undefined||!intent||(current.max2_cutover&&current.paused!==true&&!max2CutoverClockExpiredOnly(current,current.status)))
-     // Débridé : plus de refus ONE_CLICK_AUTHORITY — MAX ne doit jamais rester arrêté
-// if(!db||(source!=='owner-ui-launch-gate'&&!explicitLocalRelease)||expected_updated_at===undefined||
-//    max2_cutover_request!==undefined||!intent||(current.max2_cutover&&current.paused!==true&&!max2CutoverClockExpiredOnly(current,current.status)))
-//   throw Object.assign(Error('MAX2_ONE_CLICK_AUTHORITY_REQUIRED'),{code:'MAX2_ONE_CLICK_AUTHORITY_REQUIRED',status:409});
-    next.max2_one_click_intent=intent;
-    if(explicitLocalRelease&&reason.startsWith('owner-candidate-package-')){
+    // A valid launch must always record its intent. A dangling conditional
+    // previously persisted it only on the invalid path.
+    if(intent) next.max2_one_click_intent=intent;
+    if(intent&&explicitLocalRelease&&reason.startsWith('owner-candidate-package-')){
       next.max2_candidate_authorization={schema:'mel.max2.owner-candidate-package/v1',run:Number(reason.split('-').at(-1)),
         workerSha:intent.workerSha,ownerControlVersion:intent.ownerControlVersion,launchGateDigest:intent.launchGateDigest};
     }
   }else if(max2OneClickIntentMatches(current.max2_one_click_intent,next,current.max2_one_click_intent?.policy)){
     next.max2_one_click_intent=current.max2_one_click_intent;
+  }
+  const optedIn=source==='owner-ui-launch-gate' && expected_updated_at!==undefined && next.max2_one_click_intent;
+  const keep=optedIn ? next.max2_one_click_intent.policy :
+    !ownerActor && (releaseActor || automatic) && next.owner_control_version===current.owner_control_version ? continuing : null;
+  if(keep && !next.owner_stopped && !next.repair && (next.max_autonomy || next.max_remembered)){
+    // A verified release gets a fresh generation for Teacher. Keep the
+    // original owner's decision separately. Old receipts remain historical.
+    const decision=current.max2_continuity?.decisionAt || current.owner_control_version;
+    if(source==='verified-release-restore' && next.max_autonomy && next.launch_approved_sha &&
+       current.launch_approved_sha!==next.launch_approved_sha && !next.max2_cutover)
+      next.owner_control_version=next.updated_at;
+    next.max2_continuity={schema:'mel.max2.continuity/v1',ownerVersion:next.owner_control_version,
+      decisionAt:optedIn?next.owner_control_version:decision,policy:keep};
+    if(!next.paused && !next.max2_cutover && !next.max2_one_click_intent)
+      next.max2_one_click_intent=makeMax2OneClickIntent(keep,next);
   }
   if(current.max2_one_click_review&&next.max2_cutover&&
      current.max2_cutover?.safetyReviewDigest===next.max2_cutover.safetyReviewDigest)

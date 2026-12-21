@@ -286,6 +286,30 @@ export function formatVerifiedAutonomyRuntimeResponse(result, { fallback = '', o
     : 'le contrôle d’autonomie n’est pas en pause';
   const lines = [];
 
+  if (operation === 'status' && max2Read === 'mandate') {
+    const {access, coordination, active_jobs:jobs} = result.work || {};
+    const goal = 'Mon objectif est de mener la mission entière du plan aux tests et à la vérification de la livraison.';
+    if (control.owner_stopped === true || control.paused === true)
+      return goal + (control.owner_stopped === true ? ' L’arrêt propriétaire est actif.' : ' MAX2 est en pause.') +
+        ' Je conserve le suivi de la mission. Le contrôle MAX2 permet de reprendre.';
+    lines.push(goal);
+    if (jobs?.length === 1 && coordination?.message) lines.push(coordination.message);
+    const expires = access?.expires;
+    if (control.max_autonomy === false) lines.push('MAX2 est désactivé.');
+    else if (access?.scope === 'OBSERVE') lines.push('Le suivi du mandat est actif. La liaison avec la commande locale reste à vérifier.');
+    else if (access?.message) lines.push(access.message);
+    else lines.push('Le dernier relevé ne permet pas de confirmer l’étape en cours du mandat.');
+    if (Number.isSafeInteger(expires) && expires > 0 && expires <= 8640000000000000)
+      lines.push('Échéance technique enregistrée · ' + new Date(expires).toISOString().slice(0,16).replace('T',' ') + ' UTC.');
+    if (jobs?.length === 1 && coordination?.blocked && result.work.watchdog?.last_block_reason === 'TEACHER_APPROVAL_CANDIDATE_SHA_STALE')
+      lines.push('La revue vise une ancienne version. Prochaine étape · relire la version candidate et faire réexaminer le plan par Teacher, sans rejouer la commande.');
+    if (jobs?.length === 1 && !coordination?.message && jobs[0]?.max2_stage && jobs[0]?.status_text)
+      lines.push(jobs[0].status_text);
+    if (!jobs?.length && !access?.message)
+      lines.push('Le détail du mandat se trouve dans « Options expertes MAX2 », puis « Mandat local Teacher MAX2 ».');
+    return lines.join('\n');
+  }
+
   if(operation==='status'&&incidentKey){
     const work=result.work, report=work?.supervision, entries=report?.followup;
     const notice=Array.isArray(entries)?entries.find(n=>n.key===incidentKey):null;
@@ -376,8 +400,8 @@ export function formatVerifiedAutonomyRuntimeResponse(result, { fallback = '', o
     if(!max2.package_enabled&&control.paused===false&&control.max_autonomy===true&&max2.runtime_enabled&&!result.work.access?.message){
       const scope=result.work.access?.scope;
       if(scope==='CANDIDATE_PENDING')lines.push('La préparation locale attend la revue Teacher et la vérification de la version.');
-      else if(scope==='PLAN')lines.push('La préparation du code nécessite un mandat distinct du plan.');
-      else lines.push('Je ne peux pas confirmer le mandat de préparation du code pour cette mission.');
+      else if(scope==='PLAN')lines.push('Le plan est en cours de contrôle. La préparation du code reste à vérifier.');
+      else lines.push('Je ne peux pas confirmer le démarrage du codeur pour cette mission.');
     }
     const pc=max2PcStatus(max2);
     if(pc)lines.push(pc);

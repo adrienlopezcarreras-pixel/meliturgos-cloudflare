@@ -209,3 +209,24 @@ test('prior device goes offline between consent and execution without authorizin
  assert.equal((await f.run()).code,'MAX2_ONE_CLICK_INTENT_REQUIRED');
  assert.deepEqual(await f.snapshot(),before);
 });
+
+test('completed work frees the next local mission once, a pending execution retains its receipt',async t=>{
+ const {advanceCompletedLocalMission}=await import('../../src/evolution/max2-continuity.js');
+ const {readAutonomyControl}=await import('../../src/evolution/autonomy-control.js');
+ const f=await fixture(); t.after(()=>f.db.close());
+ assert.equal((await f.run()).ok,true);
+ f.env.MEL_MAX2_LOCAL_TEACHER_ENABLED='true';
+ const control=await readAutonomyControl(f.db);
+ const release=owner=>advanceCompletedLocalMission({env:f.env,control,owner});
+ assert.ok((await release('lease-1')).max2_cutover);
+ await f.db.prepare('UPDATE dev_jobs SET status=? WHERE id=?').bind('COMPLETED',f.job.id).run();
+ assert.ok((await release('wrong')).max2_cutover);
+ const all=await Promise.all(Array.from({length:8},()=>release('lease-1')));
+ const after=await readAutonomyControl(f.db);
+ assert.ok(all.every(x=>x.updated_at===after.updated_at));
+ assert.equal(after.max2_cutover,undefined);
+ assert.equal(after.max2_one_click_review,undefined);
+ assert.equal(after.max2_one_click_intent.workerSha,sha);
+ assert.equal(after.owner_control_version,control.owner_control_version);
+ assert.equal((await f.db.prepare('SELECT count(*) n FROM dev_jobs').first()).n,1);
+});

@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-continuite-decision-et-recus-20261221',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Reprendre une file locale après une livraison ou une fin de mission sans exécuter deux fois une commande.',
+    input: 'La préférence du propriétaire reste active alors que la fenêtre de calcul ou la version de travail a changé.',
+    before: 'Confondre la durée de la décision, celle de la revue technique et celle des reçus de la mission précédente.',
+    after: 'Conserver séparément le choix du propriétaire et la génération de la revue. Vérifier la révision active, le poste et les modèles. Renouveler la même mission par écriture conditionnelle, puis libérer son créneau après son état terminal sans transmettre ses reçus à la suivante. Vérifier encore le contrôle après une opération asynchrone.',
+    rationale: 'Un arrêt simultané doit gagner. Une autorisation de planifier ne prouve ni la préparation du code ni sa livraison.',
+    tests: ['tests/max2-continuity.test.mjs','tests/gen2/max2-one-click.test.mjs','tests/helpers/max2-candidate-renewal.mjs'],
+    tags: ['max2','local','continuity','receipts'],
+    validated: true,
+    quality: 1,
+    created_at: 1797868683922
+  }),
+  Object.freeze({
     id: 'codex-max2-report-atomique-apres-echec-repete-20261221',
     source: 'codex',
     domain: 'autonomy',

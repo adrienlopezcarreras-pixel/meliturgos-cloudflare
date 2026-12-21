@@ -55,7 +55,7 @@ export async function runMax2RuntimeHandoff({env,job,runtimeLeaseOwner,signal,fe
     job?.status==='TEACHER_APPROVED'&&isMax2LocalTeacherApproval(job)&&readMax2OneClickPolicy(env)){
   const pc=await readMax2LocalReadiness(env,{requirePinnedModel:true}).catch(()=>null);
   if(pc?.ok&&!signal?.aborted){
-   const refreshed=await refreshExpiredMax2OwnerCutover(env.DB,job,{leaseOwner:runtimeLeaseOwner,deviceId:pc.device_id,
+   const refreshed=await refreshExpiredMax2OwnerCutover(env.DB,job,{env,leaseOwner:runtimeLeaseOwner,deviceId:pc.device_id,
     workerSha:buildSha(env),policy:readMax2OneClickPolicy(env),signal});
    if(refreshed.ok)selection=await readMax2OwnerCutover(env.DB,job,{required:true});
   }

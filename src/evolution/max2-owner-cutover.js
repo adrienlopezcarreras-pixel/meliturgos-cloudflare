@@ -142,7 +142,7 @@ export async function readMax2OwnerCutover(db,job,{now=Date.now(),required=false
 }
 // Same job, same owner authority, new 120-minute window at most. Never a new
 // mission, model, SHA or publication right. The PC must still be the paired device.
-export async function refreshExpiredMax2OwnerCutover(db,job,{now=Date.now(),leaseOwner,deviceId,workerSha,policy,signal}={}){
+export async function refreshExpiredMax2OwnerCutover(db,job,{env,now=Date.now(),leaseOwner,deviceId,workerSha,policy,signal}={}){
  const fail=code=>({ok:false,code});
  if(signal?.aborted||job?.status!=='TEACHER_APPROVED'||!Number.isSafeInteger(job.updated_at)||!policy||!workerSha)return fail('MAX2_RUNTIME_AUTHORITY_REQUIRED');
  if(!db?.prepare||!job?.id||typeof leaseOwner!=='string'||!leaseOwner.trim()||typeof deviceId!=='string'||!deviceId)return fail('MAX2_OWNER_CUTOVER_EXPIRED_OR_REVOKED');
@@ -158,7 +158,13 @@ export async function refreshExpiredMax2OwnerCutover(db,job,{now=Date.now(),leas
  // Only an existing one-click delegation can resume automatically. A manual
  // approval keeps the explicit time limit chosen by its owner.
  const review=raw.max2_one_click_review;
- if(review?.schema!=='mel.max2.one-click-review/v1'||grant.localPublication||grant.workerSha!==workerSha||
+ // A signed package keeps precisely its original mission. The same
+ // compare-and-swap below protects both clocks from concurrent heartbeats.
+ if(grant.localPublication){
+  const {signedPackageReviewMatches}=await import('./max2-candidate-qualification.js');
+  if(!await signedPackageReviewMatches(env,raw,grant,job))return fail('MAX2_RUNTIME_AUTHORITY_REQUIRED');
+ }
+ if(review?.schema!=='mel.max2.one-click-review/v1'||grant.workerSha!==workerSha||
     review.workerSha!==workerSha||review.jobId!==job.id||review.ownerControlVersion!==grant.ownerControlVersion||
     review.launchGateDigest!==grant.launchGateDigest||review.candidateSha!==grant.candidateSha||
     review.teacherRequestId!==grant.teacherRequestId||await hash(review)!==grant.safetyReviewDigest||

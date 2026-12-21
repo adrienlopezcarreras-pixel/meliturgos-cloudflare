@@ -1094,6 +1094,10 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
     if (applied.applied !== true) throw Object.assign(new Error(applied.reason || 'SURVIVAL_RESUME_FAILED'), { code: applied.reason || 'SURVIVAL_RESUME_FAILED' });
   }
 
+  if(only && env?.DB && !control.owner_stopped && (control.max_remembered || control.max_autonomy)){
+    const {resumeLocalSchedule}=await import('./max2-continuity.js');
+    control=await resumeLocalSchedule({env,control,repository,sha:deployedCandidateSha(env),prepare:options.prepareLaunch});
+  }
   if (control.paused) {
     if (control.reason === 'predeploy-release-safety') {
       await applyLifeCountermeasure('MAX_PAUSED_BY_SAFETY', {}).catch(() => null);
@@ -1332,6 +1336,12 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
             work_remaining: null, block_reason: 'AUTONOMY_CONTROL_CHANGED' } };
       }
       control = current;
+      if(only && control.max_autonomy && control.max2_cutover){
+        const {advanceCompletedLocalMission}=await import('./max2-continuity.js');
+        control=await advanceCompletedLocalMission({env,control,owner,signal:invocation.signal});
+        if(control.paused || control.owner_stopped || ownerControlVersion(current)!==ownerControlVersion(control))
+          return {ok:false,status:'AUTONOMY_CONTROL_CHANGED',paused:control.paused,advanced:false,control};
+      }
     }
     invocation.signal.throwIfAborted();
     const leasedRepository = env?.DB

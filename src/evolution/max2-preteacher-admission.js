@@ -26,6 +26,11 @@ async function controlSnapshot(db, sha) {
     raw.owner_stopped === true ||          // on garde seulement l’arrêt propriétaire
     raw.repair != null || raw.repair_invalid === true)
   return null;
+  // A read of a different generation must not reserve this mission. The
+  // scheduler reconciles the live binding before it retries the read.
+  if(raw.paused || raw.max_autonomy!==true || raw.max2_cutover || raw.max2_release_reauthorization_required ||
+     raw.launch_approved_sha!==sha || !DIGEST.test(raw.launch_gate_digest||'') ||
+     !Number.isSafeInteger(raw.owner_control_version) || raw.owner_control_version<=0) return null;
   return { version: raw.owner_control_version, lastSeen: row.last_seen,
     status: row.status, metadata: row.metadata_json };
 }

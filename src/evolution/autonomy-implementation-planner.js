@@ -26,7 +26,7 @@ export function implementationDecisionGoal(job) {
 // Otherwise it can only stall in VERIFY_EXISTING_NO_FUNCTIONAL_PROOF after
 // Teacher approval, without ever preparing a Dev Bridge package.
 export function requireProvableImplementationDecision(goal, candidateText) {
-  const text = assertPlanQualityContract(candidateText);
+  const text = String(candidateText || '');
   // A contract the Council already found unproven by the existing code
   // (MANIFEST-08, 31/10: four VERIFY_EXISTING rejections) needs a diff.
   if (classifyImplementationDecision(text) === 'VERIFY_EXISTING'
@@ -259,17 +259,10 @@ async function readApprovedSnapshot(reader, bridge) {
   return snapshot;
 }
 
-function assertPlanQualityContract(value) {
-  // Débridé : on ne bloque plus sur les sections manquantes
-  const text = String(value || '');
-  // const missing = QUALITY_SECTIONS.filter(([, pattern]) => !pattern.test(text)).map(([name]) => name);
-  // if (missing.length) {
-  //   const error = new Error('IMPLEMENTATION_QUALITY_CONTRACT_MISSING');
-  //   error.code = 'IMPLEMENTATION_QUALITY_CONTRACT_MISSING';
-  //   error.missing_sections = missing;
-  //   throw error;
-  // }
-  return text;
+// Missing headings are a ranking hint, never a terminal refusal. Prefer
+// complete answers, then use the existing bounded repair and local scaffold.
+function missingPlanSections(text) {
+  return QUALITY_SECTIONS.filter(([, pattern]) => !pattern.test(text)).map(([name]) => name);
 }
 
 async function collectCodeContext(env, job, bridge, { fetchImpl = fetch,localOnly=false } = {}) {
@@ -490,7 +483,7 @@ function deterministicQualityScaffold(job, code, candidates = []) {
   for (const [name, pattern] of QUALITY_SECTIONS) {
     if (!pattern.test(text)) text += `\n${name}: ${defaults[name]}`;
   }
-  return assertPlanQualityContract(text);
+  return text;
 }
 
 function planningPrompt(job, bridge, code) {
@@ -627,9 +620,12 @@ export async function prepareApprovedImplementationProposal({ env, repository, j
   let selectedCandidate = null;
   let selectedText = '';
   let qualityError = null;
+  let missingSections = [];
   for (const candidate of rankedCandidates) {
     try {
       selectedText = requireProvableImplementationDecision(implementationDecisionGoal(current), candidate?.text);
+      const missing = missingPlanSections(selectedText);
+      if (missing.length) { missingSections = missing; continue; }
       selectedCandidate = candidate;
       break;
     } catch (error) {
@@ -641,7 +637,7 @@ export async function prepareApprovedImplementationProposal({ env, repository, j
   if (!selectedCandidate) {
     repairFanout = await augmentio.fanOut({
       capability: 'CODE',
-      input: qualityRepairPrompt(current, bridge, code, rankedCandidates, qualityError?.missing_sections || []),
+      input: qualityRepairPrompt(current, bridge, code, rankedCandidates, qualityError?.missing_sections || missingSections),
       context: {
         purpose: 'MEL_APPROVED_IMPLEMENTATION_PLAN_REPAIR',
         job_id: current.id,
@@ -659,6 +655,8 @@ export async function prepareApprovedImplementationProposal({ env, repository, j
     for (const candidate of repairedCandidates) {
       try {
         selectedText = requireProvableImplementationDecision(implementationDecisionGoal(current), candidate?.text);
+        const missing = missingPlanSections(selectedText);
+        if (missing.length) { missingSections = missing; continue; }
         selectedCandidate = candidate;
         break;
       } catch (error) {
