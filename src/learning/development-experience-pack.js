@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-perimetre-stress-20261221',
+    source: 'codex',
+    domain: 'diagnostics',
+    task: 'Étendre un test de charge aux diagnostics de CORE sans lui donner de droits supplémentaires.',
+    input: 'Un identifiant autorisé peut changer de fournisseur ou de contrat. La présence d’une base impose aussi une identité de déploiement pour la boucle d’évolution.',
+    before: 'Se fier au nom du contrôle et au retour sans exception.',
+    after: 'Vérifier le fournisseur, la version, les permissions et l’entrée immuable avant exécution. Exiger un reçu explicite. Reprendre le test avec et sans révision en contrôlant séparément la vérité de la feuille de route.',
+    rationale: 'Un contrôle en mémoire est un sous-ensemble des tests exécutés. Son succès ne prouve aucune livraison, son échec doit rester visible après reprise.',
+    tests: ['tests/capability-registry-exhaustive-audit.test.mjs','tests/gen2/offline-capability-stress.test.mjs'],
+    tags: ['max2','stress','local-only','diagnostics'],
+    validated: false,
+    quality: 1,
+    created_at: 1797836799202
+  }),
+  Object.freeze({
     id: 'codex-max2-cause-et-message-20261221',
     source: 'codex',
     domain: 'autonomy',

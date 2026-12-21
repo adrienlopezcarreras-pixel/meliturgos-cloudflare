@@ -4,11 +4,14 @@ import { sqliteD1 } from '../helpers/sqlite-d1.mjs';
 import { migrate } from '../../src/persistence/migrations.js';
 import { prepareGen2 } from '../../src/persistence/gen2-schema.js';
 import { createGen2Runtime } from '../../src/core/orchestrator/gen2-runtime.js';
+import { computeRoadmapTruth } from '../../src/roadmap/roadmap-truth.js';
+import { flattenRoadmap } from '../../src/roadmap/master-roadmap.js';
+import { summarizeStressCoverage } from '../../scripts/persistent-capability-stress-live-proof.mjs';
 import {
   startPersistentCapabilityStress, resumeActivePersistentCapabilityStress,
 } from '../../src/diagnostics/persistent-capability-stress.js';
 
-test('strict offline MEL stress resumes the real registry with migrated memory and zero outbound attempts', async t => {
+async function offlineStress(t, revision) {
   const db = sqliteD1({ maintenanceFence:true });
   t.after(() => db.close());
   await migrate(db);
@@ -18,7 +21,7 @@ test('strict offline MEL stress resumes the real registry with migrated memory a
   const outgoing = t.mock.method(globalThis, 'fetch', async () => { throw new Error('OFFLINE_NO_NETWORK'); });
   const env = {
     DB:db, MELITURGOS_USER:'isolated-owner', MEL_INFERENCE:'LOCAL_ONLY',
-    MEL_GITHUB_FETCH:outgoing, READ_ONLY:true,
+    MEL_GITHUB_FETCH:outgoing, READ_ONLY:true, MEL_DEPLOYED_GIT_SHA:revision,
   };
   const context = { owner:env.MELITURGOS_USER, permissions:[] };
   const { bus } = createGen2Runtime({ env });
@@ -40,10 +43,23 @@ test('strict offline MEL stress resumes the real registry with migrated memory a
     steps++;
   }
   assert.equal(outgoing.mock.callCount(), 0);
+  const item = flattenRoadmap().find(row => row.id === 'MEL-EVOL-03');
+  const truth = await computeRoadmapTruth(db, [{ items:[item] }], { deployedSha:revision });
+  // An isolated success still lacks the MAX2 job receipt. A failed
+  // verification must remain visible as a broken capability.
+  assert.equal(truth.items[item.id].truth, revision ? 'UNPROVEN' : 'BROKEN');
+  return { job, ids, steps };
+}
+
+test('strict offline MEL stress resumes the real registry with migrated memory and zero outbound attempts', async t => {
+  // Synthetic Worker identity scoped to this temporary SQLite database.
+  const { job, ids, steps } = await offlineStress(t, 'a'.repeat(40));
   assert.equal(job.status, 'COMPLETE', JSON.stringify(job.summary.remaining_runtime_failures || job.error));
   assert.equal(job.summary.strict_passed, true);
   assert.deepEqual(job.report.capabilities.map(row => row.id), ids);
   assert.equal(job.report.contracts.valid, ids.length);
+  const coverage = summarizeStressCoverage({ report:job.report, progress:{ total:ids.length } });
+  assert.equal(coverage.in_memory_contract_checks_passed, 28);
   for (const id of ['memory.retrieve','memory.consolidate','work.open','system.bindings']) {
     assert.equal(job.report.capabilities.find(row => row.id === id)?.execution?.ok, true, id);
   }
@@ -51,4 +67,14 @@ test('strict offline MEL stress resumes the real registry with migrated memory a
   assert.ok(job.report.capabilities.filter(row => row.auto_execution_blocked).every(row => !row.tested_now));
   assert.doesNotMatch(JSON.stringify(job), /private offline sentinel/);
   t.diagnostic(JSON.stringify({ steps, total:ids.length, counts:job.report.counts }));
+});
+
+test('a database without a deployment identity cannot certify the evolution loop, even after retry', async t => {
+  const { job } = await offlineStress(t, '');
+  assert.equal(job.status, 'COMPLETE_WITH_FAILURES');
+  assert.equal(job.summary.strict_passed, false);
+  assert.deepEqual(job.summary.remaining_runtime_failures, ['evolution.proof-loop.verify']);
+  const row = job.report.capabilities.find(r => r.id === 'evolution.proof-loop.verify');
+  assert.equal(row.execution?.code, 'EVOLUTION_PROOF_DEPLOYMENT_REQUIRED');
+  assert.equal(row.truth_status, 'EXISTANT_MAIS_ECHEC_RUNTIME');
 });

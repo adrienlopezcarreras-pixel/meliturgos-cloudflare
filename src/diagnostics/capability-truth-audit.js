@@ -1,4 +1,4 @@
-import { ISOLATED_CONTRACT_SAMPLES } from './isolated-contract-samples.js';
+import { ISOLATED_CONTRACT_SAMPLES, matchesIsolatedContract } from './isolated-contract-samples.js';
 import { createPortableMemorySnapshot } from '../memory/portable-export.js';
 
 async function sampleRead(runtime, context, id, input = {}) {
@@ -561,7 +561,9 @@ export async function auditRuntimeCapabilities(runtime, {
     for (let offset = 0; offset < records.length; offset += healthConcurrency) {
       await Promise.all(records.slice(offset, offset + healthConcurrency).map(async (record, localIndex) => {
         const index = offset + localIndex;
-        if (!costAllowed(record.id, samples?.[record.id], provenZeroCost)) {
+        if ((Object.hasOwn(ISOLATED_CONTRACT_SAMPLES, record.id)
+            && !matchesIsolatedContract(record, samples?.[record.id]))
+            || !costAllowed(record.id, samples?.[record.id], provenZeroCost)) {
           refreshed[index] = { ...record, health_refresh_verified: null };
           return;
         }
@@ -630,6 +632,11 @@ export async function auditRuntimeCapabilities(runtime, {
       declared,
       costApproved,
     });
+    const isolated = Object.hasOwn(ISOLATED_CONTRACT_SAMPLES, record.id);
+    if (deep && blockedReason == null && isolated
+        && (contract?.valid !== true || !matchesIsolatedContract(record, sample))) {
+      blockedReason = 'ISOLATED_CONTRACT_CHANGED';
+    }
     if (deep && blockedReason == null && typeof sample === 'function') {
       try {
         const sampleTimeoutMs = Math.max(50, Math.min(60_000, Number(executionTimeoutMs) || 15_000));
@@ -664,7 +671,7 @@ export async function auditRuntimeCapabilities(runtime, {
         const result = await Promise.race([
           runtime.bus.execute(record.id, sample, {
             owner: context.owner || 'capability-audit',
-            permissions: context.permissions || [],
+            permissions: isolated ? [] : context.permissions || [],
             requestId: context.requestId || crypto.randomUUID(),
           }),
           new Promise((_, reject) => {
@@ -678,7 +685,15 @@ export async function auditRuntimeCapabilities(runtime, {
         // The bus validates the output schema, not whether an explicit
         // { ok:false } is a successful functional result. Never count that
         // response as an executed-and-verified capability.
-        if (result && typeof result === 'object' && result.ok === false) {
+        if (isolated && (!result || typeof result !== 'object' || Array.isArray(result)
+            || !Object.hasOwn(result, 'ok') || typeof result.ok !== 'boolean')) {
+          execution = {
+            ok: false,
+            code: 'ISOLATED_RECEIPT_INVALID',
+            result_type: Array.isArray(result) ? 'array' : typeof result,
+            duration_ms: Math.max(0, Date.now() - executionStartedAt),
+          };
+        } else if (result && typeof result === 'object' && result.ok === false) {
           execution = {
             ok: false,
             code: 'CAPABILITY_RETURNED_NOT_OK',
