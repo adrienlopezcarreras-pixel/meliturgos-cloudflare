@@ -668,7 +668,7 @@ export class D1DevJobRepository {
     return counts;
   }
 
-  async update(id, patch, { expected = null, unsubmittedPlan = null, submittedPlan = null, expiredTeacher = null, cpuTeacher = null, retiredApproval = null } = {}) {
+  async update(id, patch, { expected = null, unsubmittedPlan = null, submittedPlan = null, expiredTeacher = null, cpuTeacher = null, cpuPlan = null, retiredApproval = null } = {}) {
     await this.init();
     // In-memory CAS must re-read and compare without an intervening await.
     // The fence compares the stored text itself: a re-serialized JSON differs
@@ -764,7 +764,18 @@ export class D1DevJobRepository {
           JSON.stringify(records.filter(r => r.commandId !== row.commandId)) !== JSON.stringify(n.result_json.max2_local_teacher_receipts))
         throw conflict();
     }
-    const guard = committed || terminalTeacher || retiredApproval;
+    if(cpuPlan){
+      const row=cpuPlan.command,old=journal?.at(-1),fresh=n.result_json?.max2_local_journal?.at(-1);
+      if(!this[runtimeWriteAuthority]||!expected||empty||committed||terminalTeacher||retiredApproval||
+         j.requested_by!=='mel-autonomy'||j.status!=='TEACHER_APPROVED'||n.status!==j.status||
+         j.goal!==expected.goal||JSON.stringify(j.optional_context)!==JSON.stringify(expected.optional_context)||
+         !Number.isSafeInteger(cpuPlan.expiresAt)||typeof cpuPlan.control!=='string'||
+         !isEmptyTeacherCpuAbort(row)||row.commandId!==old?.commandId||row.deviceId!==old.deviceId||
+         row.session_id!==old.sessionId||!/^max2-plan-[12]$/.test(old.nodeId)||
+         fresh?.operationId!==old.operationId||fresh.commandId===old.commandId||fresh.sessionId===old.sessionId||
+         JSON.stringify(n.result_json.max2_plan_cpu_archive?.at(-1)?.receipt)!==JSON.stringify(old))throw conflict();
+    }
+    const guard = committed || terminalTeacher || retiredApproval || cpuPlan;
     const rows = committed ? [committed.teacher,...committed.commands] : guard ? [guard.command] : [];
     // Bind the previous rejected pair to the same write as the incomplete
     // replacement. Never accept a stale earlier result between reads.

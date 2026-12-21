@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-reprise-plan-cpu-20261221',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Reprendre une étape de planification interrompue par la limite du processeur.',
+    input: 'Le PC a terminé une première réponse puis a interrompu le second calcul sans résultat.',
+    before: 'Bloquer la mission entière ou répéter les deux calculs.',
+    after: 'Vérifier la commande, la cause CPU, la prise en charge et la fin sans réponse. Garder la première réponse. Après un délai progressif et une nouvelle mesure, vérifier la mission et le mandat. Archiver le reçu et réserver un nouvel identifiant pour le seul calcul interrompu dans une écriture conditionnelle.',
+    rationale: 'Si le reçu change, si le propriétaire arrête ou si une réponse partielle existe, le calcul ne doit pas être renvoyé. Un changement de version exige une nouvelle revue.',
+    tests: ['tests/gen2/max2-local-teacher-review.test.mjs','tests/helpers/max2-plan-cpu.mjs','tests/helpers/max2-planning-pairs.mjs'],
+    tags: ['max2','local','planning','receipts'],
+    validated: true,
+    quality: 1,
+    created_at: 1797877620000
+  }),
+  Object.freeze({
     id: 'codex-max2-plan-local-paire-revue-20261221',
     source: 'codex',
     domain: 'autonomy',

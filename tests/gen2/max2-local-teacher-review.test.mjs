@@ -1,3 +1,4 @@
+import {finishPlanAttempt,checkCpuPlanRecovery} from '../helpers/max2-plan-cpu.mjs';
 import {afterPair,pairCases,pairReply,fullTeacherHistory,changedAfterApproval,awaitCandidateRelease,reviewAfterCpuStops,checkCpuRecovery} from '../helpers/max2-core-teacher-recovery.mjs';
 import {registerTeacherCpuReceiptTests} from "../helpers/max2-teacher-cpu-receipts.mjs";
 import {registerTeacherFormatTests} from '../helpers/max2-teacher-format.mjs';
@@ -104,7 +105,7 @@ test('existing in-budget Teacher inputs stay identical and oversized mandatory e
  r.objective='"'.repeat(1500);
  assert.equal(buildLocalTeacherMessages(j),null);
 });
-async function fixture(fn,{manualClaims=false,ownerProfile=null,cpuFailureAt=0,throughCode=false,badPlan=null,planningFixture=false,stop=false,head=candidate,withIntent=true,response=answer,outputFields={},terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null,receiptSlotBusy=false,missingLaunchSha=false,pinnedIncomplete=false,correctedPrompt=false,runtimeGenerated=false,paired=false,pairedId='MEL-LIFE-01',pairedMission=false,proofTask=false,planningVersion=undefined,repairRequired=false}={}){
+async function fixture(fn,{manualClaims=false,ownerProfile=null,cpuFailureAt=0,throughCode=false,badPlan=null,planningFixture=false,stop=false,head=candidate,withIntent=true,response=answer,outputFields={},terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null,receiptSlotBusy=false,missingLaunchSha=false,pinnedIncomplete=false,correctedPrompt=false,runtimeGenerated=false,paired=false,pairedId='MEL-LIFE-01',pairedMission=false,planningCpu=false,proofTask=false,planningVersion=undefined,repairRequired=false}={}){
  const db=sqliteD1();
  try{
   const at=Date.now(),canonical=new D1DevJobRepository(db),j=waiting();
@@ -203,6 +204,10 @@ async function fixture(fn,{manualClaims=false,ownerProfile=null,cpuFailureAt=0,t
    for(const row of rows){
     dispatches++;const plan=JSON.parse(row.plan_json);
     // Controlled local outputs only after the actual native claim SQL passes.
+    if(planningCpu&&dispatches>=4){
+     await finishPlanAttempt({env,db,row,plan,dispatches,readMax2LocalCommandClaimFence});
+     continue;
+    }
     if(throughCode&&dispatches===11){
      const payload=plan.steps[0].payload;
      const fence=await readMax2LocalCommandClaimFence({env,row,plan,now:Date.now()});
@@ -1122,7 +1127,8 @@ test('no change to a completed plan on STOP, current version, unbound evidence, 
 
 // Run the scheduler across real SQLite claims and simulated isolated local reviews.
 // A second owner launch may invalidate an approval before the first PLAN is sent.
-for(const stage of ['approved','planned','roadmap-goal','tampered','stop','failed-then-planned','failed-tampered','mixed-planned','mixed-tampered'])test('second-pass Teacher reinspection after a release: '+stage,()=>fixture(async f=>{
+for(const stage of ['approved','planned','roadmap-goal','cpu-plan','cpu-stop','cpu-race','tampered','stop','failed-then-planned','failed-tampered','mixed-planned','mixed-tampered'])test('second-pass Teacher reinspection after a release: '+stage,()=>fixture(async f=>{
+ const cpu=stage.startsWith('cpu-');
  const {readFileSync}=await import('node:fs');
  const {currentRoadmap}=await import('../../src/evolution/autonomy-supervisor.js');
  const {runAutonomyRuntimeTick}=await import('../../src/evolution/autonomy-runtime-core.js');
@@ -1141,6 +1147,15 @@ for(const stage of ['approved','planned','roadmap-goal','tampered','stop','faile
   const url=String(input);
   if(url.includes('/git/ref/heads/'))return Response.json({object:{sha:head}});
   if(url.includes('/commits/'))return Response.json({sha:head});
+  if(cpu){
+   const path=new URL(url).pathname.split('/contents/')[1];
+   if(path&&/^(src|tests|scripts)\/[a-zA-Z0-9._\/-]+$/.test(path)&&!path.includes('..')&&url.endsWith('?ref='+head)){
+    try{
+     const content=readFileSync(path);
+     return Response.json({type:'file',path,sha:'a'.repeat(40),size:content.length,encoding:'base64',content:content.toString('base64')});
+    }catch{}
+   }
+  }
   const path=paths.find(p=>url.endsWith('/contents/'+p+'?ref='+head));
   if(path)return Response.json({type:'file',sha:'f'.repeat(40),content:readFileSync(path).toString('base64')});
   return new Response('',{status:404});
@@ -1208,8 +1223,9 @@ for(const stage of ['approved','planned','roadmap-goal','tampered','stop','faile
  assert.equal(result.ok,true,JSON.stringify(result));
  assert.equal(f.dispatches(),3);
  assert.equal(fresh.result_json.implementation_proposal,undefined);
+ if(cpu)await checkCpuPlanRecovery({f,tick,read,stage});
 },{runtimeGenerated:true,correctedPrompt:true,paired:true,pairedId:'MEL-UI-AUDIT-03',planningVersion:6,
- pairedMission:stage==='roadmap-goal',
+ pairedMission:stage==='roadmap-goal'||stage.startsWith('cpu-'),planningCpu:stage.startsWith('cpu-'),
  claimAudit:stage!=='roadmap-goal'?null:async ({db,matches})=>{
   const {id,goal}=await db.prepare("SELECT id,goal FROM dev_jobs WHERE status='WAITING_TEACHER'").first();
   await db.prepare('UPDATE dev_jobs SET goal=? WHERE id=?').bind(goal+' changed',id).run();

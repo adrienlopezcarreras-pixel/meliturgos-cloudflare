@@ -7,6 +7,8 @@ import { evaluateOptionalAiResultProof,isMax2Profile,getOwnerCompanionComputeRea
 import { createMax2CanonicalFence } from './max2-canonical-fence.js';
 import { MAX2_LOCAL_INFERENCE_TIMEOUT_MS } from './max2-local-only-policy.js';
 import { completedMax2LocalCommand,MAX2_LOCAL_MESSAGE_LIMIT,validateMax2LocalOperation,evaluateMax2LocalAdmission,isMax2LocalOutputComplete } from './max2-local-only-contract.js';
+import {PLAN_CPU_WAIT,inspectCpuPlanAbort,cpuPlanReady} from './max2-plan-cpu.js';
+import {isEmptyTeacherCpuAbort} from './max2-teacher-cpu-receipt.js';
 const wait=code=>({kind:'WAIT',code,replayAllowed:false,cloudFallbackAllowed:false,activationAuthorized:false});
 const sha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,180}$/.test(v);
@@ -41,7 +43,7 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
   const db=env.DB;
   const fence=createMax2CanonicalFence({db,repository,leaseOwner,operation:op,verifyOwnerCutover,verifyRuntimeFence,signal,now});
   let localBlock='MAX2_LOCAL_COMPUTE_WAIT';
-  let requiredProfile;
+  let requiredProfile, cpuAbort;
   async function localReady(){
    if(!await fence())return false;
    const d=await db.prepare('SELECT id,platform,halted,last_seen_at,metadata FROM computer_devices WHERE id=? LIMIT 1').bind(op.deviceId).first();
@@ -71,9 +73,9 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
    if(found.length>1)throw Error('MAX2_LOCAL_JOURNAL_CONFLICT');
    return {job,records,record:found[0]};
   }
-  async function observe(){
+  async function observe(inspectAbort=false){
    if(!await fence())return wait('MAX2_LOCAL_FENCE_BLOCKED');
-   const {record}=await current();
+   const {job,record}=await current();
    if(!record)return wait('MAX2_LOCAL_RECEIPT_ABSENT');
    if(record.schema!=='mel.max2.local-receipt/v1'||record.operationId!==op.operationId||record.deviceId!==op.deviceId||!id(record.commandId)||
       !Number.isSafeInteger(record.deadlineAt)||record.deadlineAt<=0||
@@ -93,6 +95,10 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
      return wait('MAX2_LOCAL_COMMAND_IN_PROGRESS');
     if(row.status==='FAILED'&&Number.isSafeInteger(row.finished_at)&&row.finished_at>=row.created_at){
      if(row.claimed_at===null)return wait('MAX2_LOCAL_FAILED_WITHOUT_RECORDED_CLAIM');
+     if(inspectAbort&&op.phase==='PLAN'&&isEmptyTeacherCpuAbort(row)){
+      cpuAbort=await inspectCpuPlanAbort({env,job,record,op,payload,row,now:now()});
+      if(cpuAbort)return wait(PLAN_CPU_WAIT);
+     }
      if(Number.isSafeInteger(row.claimed_at)&&row.claimed_at>=row.created_at&&row.claimed_at<=row.finished_at)
       return wait(op.phase==='PLAN'&&op.modelDigest&&row.error_code==='SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE'?
        'MAX2_LOCAL_PLAN_RESULT_INCOMPLETE':'MAX2_LOCAL_TERMINAL_FAILURE');
@@ -120,7 +126,10 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
   // Read-only evidence consumers must never reach the queue preparation.
   if(observeOnly===true)return observe();
   const initial=await current();
-  if(initial.record)return observe();
+  if(initial.record){
+   const observed=await observe(true);
+   if(!cpuAbort||!await cpuPlanReady(env,op,cpuAbort.after,now()))return observed;
+  }
   if(initial.job.updated_at!==op.jobRevision)return wait('MAX2_LOCAL_REVISION_CHANGED');
   if(!await localReady())return wait(localBlock);
   const store=createPeriodicCompanionReceiptStore(db,'ai');
@@ -134,14 +143,25 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
     if(p?.model!==op.model||p.model_digest!==op.modelDigest||p.local_only!==true||p.required_compute_profile!==requiredProfile||
        JSON.stringify(p.messages)!==JSON.stringify(payload.messages)||p.max_tokens!==payload.max_tokens||p.schema_mode!==payload.schema_mode)return false;
     const {job,records,record}=await current();
-    if(record||records.length>=32||job.updated_at!==op.jobRevision)return false;
+    if(records.length>=32||job.updated_at!==op.jobRevision)return false;
+    if(cpuAbort){
+     if(JSON.stringify(record)!==JSON.stringify(cpuAbort.entry.receipt)||sessionId===record.sessionId||
+        receipt.command_id===record.commandId||!await cpuPlanReady(env,op,cpuAbort.after,now())||!await fence())return false;
+    }else if(record)return false;
     const next={schema:'mel.max2.local-receipt/v1',operationId:op.operationId,nodeId:op.nodeId,deviceId:op.deviceId,
       commandId:receipt.command_id,sessionId,planDigest:await planSha256(planJson),deadlineAt:receipt.deadline_at,
       ...(op.modelDigest!==undefined?{leaseOwner}:{})};
-    await repository.update(op.jobId,{result_json:{...job.result_json,[field]:[...records,next]}},{expected:job});
+    if(cpuAbort){
+     // The old record remains active until the new command is bound. The
+     // UPDATE compares the exact failed result, control, mission and lease.
+     const {D1DevJobRepository}=await import('../dev/d1-dev-job-repository.js');
+     const scoped=new D1DevJobRepository(db).scopeAutonomyRuntimeWrites({owner:leaseOwner,controlVersion:op.ownerControlVersion,signal});
+     await scoped.update(op.jobId,{result_json:{...job.result_json,[field]:[...records.slice(0,-1),next],
+      max2_plan_cpu_archive:[...(job.result_json.max2_plan_cpu_archive??[]),cpuAbort.entry]}},
+      {expected:job,cpuPlan:cpuAbort});
+    }else await repository.update(op.jobId,{result_json:{...job.result_json,[field]:[...records,next]}},{expected:job});
     const saved=(await current()).record;
-    // Once a durable command binding exists, never create another command
-    // for the node, including an unknown or unacknowledged queue write.
+    // Never replace an uncertain command. The new ID must already be durable.
     return JSON.stringify(saved)===JSON.stringify(next)&&await localReady();
    }});
   const dispatched=await execute({capability:'sovereignty.ai',action:'invoke',signal,
@@ -153,6 +173,6 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
    return {...wait('MAX2_CONTENTION_RETRY_EXHAUSTED'),executionOutcome:'NOT_SUBMITTED',
     attempts:dispatched.attempts,acquisitionAttemptIds:dispatched.acquisition_attempt_ids,
     commandId:dispatched.command_id,deviceReported:false};
-  return observe();
+  return observe(true);
  }catch{return wait('MAX2_LOCAL_STEP_UNCONFIRMED');}
 }

@@ -52,7 +52,7 @@ async function completedPlans(f,j,variant){
  return {work,journal};
 }
 const configuration=v=>({runtimeGenerated:true,correctedPrompt:true,paired:v===6,proofTask:v===7,planningVersion:v});
-for(const code of ['SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE','SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED'])
+for(const code of ['SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE','SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED','SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED'])
 for(const v of [5,6,7])test('mixed plan V'+v+' '+code+' retains both receipts and requires a new review after a terminal second reply',()=>fixture(async f=>{
  let history;
  const {out,job}=await rotatedApproval(f,{mutate:async(f,j)=>{history=await completedPlans(f,j,({db})=>db.prepare("UPDATE computer_commands SET error_code=? WHERE id='planned-1'").bind(code).run());}});
@@ -66,6 +66,10 @@ for(const v of [5,6,7])test('mixed plan V'+v+' '+code+' retains both receipts an
  assert.deepEqual(archive.localJournal,history.journal);
  assert.deepEqual(archive.proofs.map(p=>p.status),['SUCCEEDED','FAILED']);
  assert.equal(archive.proofs[1].errorCode,code);
+ if(code==='SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED'){
+  assert.equal(archive.proofs[1].cpuAbort,true);
+  assert.equal(archive.proofs[1].replaySafe,false);
+ }
  assert.equal(archive.proofs[0].resultDigest,history.work.nodes[0].result.resultDigest);
  assert.equal(job.result_json.work_dag,null);
  assert.equal(job.result_json.teacher_bridge,null);
@@ -78,6 +82,7 @@ test('mixed plan retains the active checkpoint on STOP, absent or invalid termin
   ['stop',null,{stop:true}],['same worker',null,{sameWorker:true}],['grant',null,{rotate:false}],
   ['first tampered',({db})=>db.prepare("UPDATE computer_commands SET result_json='{}' WHERE id='planned-0'").run()],
   ['local consent',({db})=>db.prepare("UPDATE computer_commands SET error_code='SOVEREIGNTY_AI_LOCAL_CONSENT_REVOKED' WHERE id='planned-1'").run()],
+  ['cpu partial',({db})=>db.prepare("UPDATE computer_commands SET error_code='SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED',result_json='{}' WHERE id='planned-1'").run()],
   ['failure type',({db})=>db.prepare("UPDATE computer_commands SET error_code='OTHER' WHERE id='planned-1'").run()],
   ['session',({db})=>db.prepare("UPDATE computer_commands SET session_id='other' WHERE id='planned-1'").run()],
   ['unresolved',({db})=>db.prepare("UPDATE computer_commands SET status='RUNNING',finished_at=NULL WHERE id='planned-1'").run()],
