@@ -1,3 +1,4 @@
+import {expiredPlanStep} from '../evolution/max2-plan-expiry.js';
 import {isEmptyTeacherCpuAbort} from '../evolution/max2-teacher-cpu-receipt.js';
 import {planCommandConflictSql} from '../evolution/max2-plan-command-history.js';
 import { isMax2ReceiptMission,verifyMax2BridgeAuthorization } from '../evolution/max2-owner-cutover.js';
@@ -770,10 +771,14 @@ export class D1DevJobRepository {
          j.requested_by!=='mel-autonomy'||j.status!=='TEACHER_APPROVED'||n.status!==j.status||
          j.goal!==expected.goal||JSON.stringify(j.optional_context)!==JSON.stringify(expected.optional_context)||
          !Number.isSafeInteger(cpuPlan.expiresAt)||typeof cpuPlan.control!=='string'||
-         !isEmptyTeacherCpuAbort(row)||row.commandId!==old?.commandId||row.deviceId!==old.deviceId||
+         !(cpuPlan.archive==='max2_plan_expiry_archive'?
+           expiredPlanStep(row,old,j.result_json.work_dag,j.result_json.teacher_bridge?.request?.spec?.local_planning_prompt_version):
+           cpuPlan.archive==='max2_plan_cpu_archive'&&isEmptyTeacherCpuAbort(row))||
+         row.commandId!==old?.commandId||row.deviceId!==old.deviceId||
          row.session_id!==old.sessionId||!/^max2-plan-[12]$/.test(old.nodeId)||
          fresh?.operationId!==old.operationId||fresh.commandId===old.commandId||fresh.sessionId===old.sessionId||
-         JSON.stringify(n.result_json.max2_plan_cpu_archive?.at(-1)?.receipt)!==JSON.stringify(old))throw conflict();
+         JSON.stringify(cpuPlan.entry?.receipt)!==JSON.stringify(old)||
+         JSON.stringify(n.result_json[cpuPlan.archive])!==JSON.stringify([...(j.result_json[cpuPlan.archive]??[]),cpuPlan.entry]))throw conflict();
     }
     const guard = committed || terminalTeacher || retiredApproval || cpuPlan;
     const rows = committed ? [committed.teacher,...committed.commands] : guard ? [guard.command] : [];

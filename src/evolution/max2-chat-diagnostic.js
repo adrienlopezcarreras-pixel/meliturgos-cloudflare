@@ -20,6 +20,7 @@ const diagnosticMeanings=new Map([
  ['MAX2_LOCAL_APPROVED_RELEASE_PENDING','La version candidate et la version autorisée diffèrent après la revue. MAX2 conserve le reçu, contrôle la branche et le mandat, puis demande une nouvelle revue pour la nouvelle version.'],
  ['MAX2_LOCAL_APPROVED_HEAD_UNCONFIRMED','La branche candidate reste à vérifier. MAX2 conserve le reçu de Teacher et attend de confirmer la version avant de lancer le plan.'],
  ['MAX2_LOCAL_TEACHER_RELEASE_PENDING','La version candidate et la version autorisée diffèrent. La demande reste en attente. MAX2 vérifie leur concordance et le mandat avant de lancer Teacher.'],
+ ['MAX2_LOCAL_PLAN_EXPIRED_BEFORE_CLAIM','Le PC n’a pas pris ce calcul à temps. Je garde le reçu expiré et je vérifie le poste avant une nouvelle demande.'],
  ['MAX2_LOCAL_PLAN_CPU_COOLDOWN','Le PC a interrompu le calcul du plan. MAX2 garde les réponses déjà reçues et vérifie la charge et le mandat avant de reprendre le calcul interrompu.'],
  ['MAX2_LOCAL_TEACHER_CPU_COOLDOWN','Après une interruption pour charge excessive, attendre la fin du délai de repos et une nouvelle mesure du processeur.'],
  ['LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE','Le contrôle du profil local a échoué. Vérifier la version du moteur, le profil effectif, la mesure CPU et la disponibilité du poste.'],

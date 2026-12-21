@@ -1,3 +1,4 @@
+import {expiredPlanStep} from './max2-plan-expiry.js';
 import {candidateLaunch} from './max2-candidate-qualification.js';
 import {reviewedRoadmapPlan} from './max2-roadmap-plan.js';
 import {teacherCpuGuard as cpuGuard,hasEmptyTeacherOutput,isEmptyTeacherCpuAbort} from './max2-teacher-cpu-receipt.js';
@@ -423,20 +424,6 @@ export async function inspectRetirableMax2FailedPlanning(options={}){
 const interruptedPairSchema='mel.max2.interrupted-pair-archive/v1';
 const interruptedPairReason='PLANNING_SECOND_COMMAND_FAILED_WORKER_AND_OWNER_ROTATED';
 const expiredFirstReason='PLANNING_FIRST_COMMAND_EXPIRED_WORKER_AND_OWNER_ROTATED';
-// These two terminal writes are conditional on PENDING and an unclaimed,
-// unfinished command. A missing claim alone proves nothing. An archive
-// preserves that refusal and never turns it into permission to reissue.
-function expiredFirstPlan(row,receipt,dag,version){
- if(![5,6,7].includes(version)||row?.status!=='FAILED'||row.claimed_at!==null||row.result_json!==null||
-    !executorExpiry.has(row.error_code)||
-    !Number.isSafeInteger(row.created_at)||!Number.isSafeInteger(row.finished_at)||
-    !Number.isSafeInteger(receipt?.deadlineAt)||row.created_at>=receipt.deadlineAt||
-    row.finished_at<receipt.deadlineAt||!Array.isArray(dag?.audit)||dag.audit.length!==2)return false;
- const [start,node]=dag.audit;
- return start?.event==='WORK_DAG_CREATED'&&node?.event==='WORK_NODE_STARTED'&&
-  node.node_id==='max2-plan-1'&&node.attempt===1&&Number.isSafeInteger(start.at)&&start.at>0&&
-  Number.isSafeInteger(node.at)&&node.at>=start.at&&node.at<=row.created_at&&dag.created_at<=row.created_at;
-}
 async function inspectPlanningArchive({env,db,job,policy,old,isolation,now=Date.now()}){
  try{
   const purpose=max2RetirementPurpose(job),completed=purpose==='retire-completed-planning';
@@ -487,11 +474,16 @@ async function inspectPlanningArchive({env,db,job,policy,old,isolation,now=Date.
    const row=await db.prepare('SELECT status,session_id,plan_json,result_json,created_at,claimed_at,finished_at,error_code FROM computer_commands WHERE id=? AND device_id=? LIMIT 1')
     .bind(r.commandId,r.deviceId).first();
    const success=completed||interrupted&&i===0;
-   const expired=!success&&!interrupted&&i===0&&j.max2_local_journal.length===1&&
-    expiredFirstPlan(row,r,d,j.teacher_bridge.request.spec.local_planning_prompt_version);
+   const expired=!success&&i===j.max2_local_journal.length-1&&r.nodeId===n.id&&
+    expiredPlanStep(row,r,d,j.teacher_bridge.request.spec.local_planning_prompt_version);
    // An owner revocation is terminal evidence only. It never authorizes
    // another call. A new review requires a new Worker AND a new grant.
    const cpuAbort=isEmptyTeacherCpuAbort(row)&&[5,6,7].includes(j.teacher_bridge.request.spec.local_planning_prompt_version);
+   // A resumed pair with prior evidence can be retired here only when
+   // the second calculation demonstrably never started. Preserve both
+   // journals and reverify the previous Teacher and pair on both reads.
+   if(interrupted&&i===1&&hasResumedMax2TeacherSlot(job)&&
+      j.max2_local_planning_archive?.length&&!hasRetainedProofSlot(job)&&!expired)return null;
    const terminal=row?.status==='FAILED'&&(expired||cpuAbort||row.error_code==='SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE'||
      interrupted&&i===1&&row.error_code==='SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED');
    if((success?row?.status!=='SUCCEEDED'||row.error_code!=null:!terminal)||
