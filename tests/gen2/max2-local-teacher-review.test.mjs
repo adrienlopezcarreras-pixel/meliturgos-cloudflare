@@ -205,7 +205,7 @@ async function fixture(fn,{manualClaims=false,ownerProfile=null,cpuFailureAt=0,t
     dispatches++;const plan=JSON.parse(row.plan_json);
     // Controlled local outputs only after the actual native claim SQL passes.
     if(planningCpu&&dispatches>=4){
-     await finishPlanAttempt({env,db,row,plan,delivery:planningCpu==='delivery',expiry:planningCpu==='expiry',deadline:planningCpu==='deadline',dispatches,readMax2LocalCommandClaimFence});
+     await finishPlanAttempt({env,db,row,plan,delivery:planningCpu==='delivery'||planningCpu==='incomplete',incomplete:planningCpu==='incomplete',expiry:planningCpu==='expiry',deadline:planningCpu==='deadline',dispatches,readMax2LocalCommandClaimFence});
      continue;
     }
     if(throughCode&&dispatches===11){
@@ -1100,7 +1100,7 @@ test('no change to a completed plan on STOP, current version, unbound evidence, 
 
 // Run the scheduler across real SQLite claims and simulated isolated local reviews.
 // A second owner launch may invalidate an approval before the first PLAN is sent.
-for(const stage of ['approved','planned','resumed-expiry','roadmap-goal','cpu-plan','cpu-expiry','cpu-expiry-race','cpu-deadline','cpu-deadline-race','cpu-deadline-stop','cpu-delivery','cpu-delivery-heartbeat','cpu-stop','cpu-race','tampered','stop','failed-then-planned','failed-tampered','mixed-planned','mixed-tampered'])test('second-pass Teacher reinspection after a release: '+stage,()=>fixture(async f=>{
+for(const stage of ['approved','planned','resumed-expiry','roadmap-goal','cpu-plan','cpu-expiry','cpu-expiry-race','cpu-deadline','cpu-deadline-race','cpu-deadline-stop','cpu-delivery-incomplete','cpu-delivery-incomplete-release','cpu-delivery','cpu-delivery-heartbeat','cpu-stop','cpu-race','tampered','stop','failed-then-planned','failed-tampered','mixed-planned','mixed-tampered'])test('second-pass Teacher reinspection after a release: '+stage,()=>fixture(async f=>{
  const cpu=stage.startsWith('cpu-');
  const {readFileSync}=await import('node:fs');
  const {currentRoadmap}=await import('../../src/evolution/autonomy-supervisor.js');
@@ -1164,7 +1164,7 @@ for(const stage of ['approved','planned','resumed-expiry','roadmap-goal','cpu-pl
  const control={...next,owner_control_version:now,launch_approved_sha:head,updated_at:now};
  if(stage.startsWith('cpu-delivery')){
   Object.assign(f.env,{MEL_MAX2_LOCAL_PUBLICATION_ENABLED:'OWNER_SIGNED_CANDIDATE',MEL_TEACHER_BRANCH:'candidate/mel-clean-autonomy'});
-  control.source='owner-release-command';control.reason='owner-delivery-17';
+  control.max_remembered=true;control.source='owner-release-command';control.reason='owner-delivery-17';
   control.max2_continuity={schema:'mel.max2.continuity/v1',ownerVersion:now,decisionAt:now,deliveryRun:17,policy:f.policy};
  }
  control.max2_one_click_intent=makeMax2OneClickIntent(f.policy,control,now);
@@ -1202,12 +1202,16 @@ for(const stage of ['approved','planned','resumed-expiry','roadmap-goal','cpu-pl
  assert.equal(result.ok,true,JSON.stringify(result));
  assert.equal(f.dispatches(),3);
  assert.equal(fresh.result_json.implementation_proposal,undefined);
+ if(stage.startsWith('cpu-delivery-incomplete')){
+  const {checkIncomplete}=await import('../helpers/max2-incomplete-code.mjs');
+  return checkIncomplete({f,tick,read,stage,move:sha=>{head=sha;}});
+ }
  if(stage.startsWith('cpu-delivery'))return checkTestBridge({f,tick,read,heartbeat:stage.endsWith('heartbeat')?
   async()=>{const {runAutonomyRuntimeTick:heartbeat}=await import('../../src/evolution/autonomy-runtime.js');
    return heartbeat(f.env,{repository:f.canonical,epochMs:0,fetchImpl,roadmap});}:null});
  if(cpu)await checkCpuPlanRecovery({f,tick,read,stage});
 },{runtimeGenerated:true,correctedPrompt:true,paired:true,pairedId:'MEL-UI-AUDIT-03',planningVersion:6,
- pairedMission:stage==='roadmap-goal'||stage.startsWith('cpu-'),planningCpu:stage.startsWith('cpu-delivery')?'delivery':stage.startsWith('cpu-expiry')?'expiry':stage.startsWith('cpu-deadline')?'deadline':stage.startsWith('cpu-'),
+ pairedMission:stage==='roadmap-goal'||stage.startsWith('cpu-'),planningCpu:stage.startsWith('cpu-delivery-incomplete')?'incomplete':stage.startsWith('cpu-delivery')?'delivery':stage.startsWith('cpu-expiry')?'expiry':stage.startsWith('cpu-deadline')?'deadline':stage.startsWith('cpu-'),
  claimAudit:stage!=='roadmap-goal'?null:async ({db,matches})=>{
   const {id,goal}=await db.prepare("SELECT id,goal FROM dev_jobs WHERE status='WAITING_TEACHER'").first();
   await db.prepare('UPDATE dev_jobs SET goal=? WHERE id=?').bind(goal+' changed',id).run();

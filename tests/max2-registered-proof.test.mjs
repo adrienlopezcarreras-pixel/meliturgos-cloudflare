@@ -456,3 +456,31 @@ test('V7 exercises the actual proposed contract on the real bus with an authored
     await assert.rejects(()=>run(module.replace(context,actor)),{code:'MAX2_PROOF_EDITS_INVALID'});
   await assert.rejects(()=>run(module.replace('execute(id,{}','execute(id,{extra:true}')),{code:'MAX2_PROOF_EDITS_INVALID'});
 });
+
+test('compact V7 code keeps both tests and the normal proposal validator for GEN2-06',async()=>{
+ const {compactProofMessages,expandProofFixture}=await import('../src/learning/max2-compact-proof.js');
+ const input=inputs(roadmap.find(r=>r.id==='GEN2-06'));
+ const request=prepare({...input,proofResult:'ok-v1'});
+ const messages=compactProofMessages(request,input.goal,input.approvedPlan);
+ assert.equal(messages[1].content,input.goal);
+ assert.equal(messages[2].content,input.approvedPlan);
+ assert.match(messages[0].content,/two keys/);
+ assert.ok(messages.reduce((n,x)=>n+Buffer.byteLength(x.content),0)<=2400);
+ const model={handler:'async input=>{if(!env.history?.length)throw Error("EMPTY");return {ok:env.history.some(row=>row.id==="a")}}',
+  fixture:{history:[{id:'a'}]}};
+ const raw=expandProofFixture(JSON.stringify(model),request);
+ const pathExists=async path=>existsSync(new URL(path,root));
+ const proposal=await validateMax2MentorResponse({raw,request,pathExists});
+ const regression=proposal.changes.find(x=>x.path===input.allowedPaths.at(-1)).content;
+ assert.ok(regression.includes('assert.deepEqual')&&regression.includes('await assert.rejects'));
+ assert.equal((regression.match(/owner:'max2-test'/g)||[]).length,2);
+ for(const body of ['{}',JSON.stringify({...model,fixture:{}}),JSON.stringify({...model,edits:[]}),
+    '{"handler":"x","fixture":{"__proto__":{}}}', '{"handler":"x","handler":"a","fixture":{"v":1}}']){
+  assert.throws(()=>expandProofFixture(body,request),{code:'MAX2_PROOF_EDITS_INVALID'});
+ }
+ for(const handler of ['async input=>{return {ok:true}}','not JS']){
+  await assert.rejects(validateMax2MentorResponse({
+   raw:expandProofFixture(JSON.stringify({...model,handler}),request),request,pathExists
+  }),{code:'MAX2_PROOF_EDITS_INVALID'});
+ }
+});
