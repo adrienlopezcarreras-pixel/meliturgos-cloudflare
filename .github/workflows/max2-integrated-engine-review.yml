@@ -1,0 +1,130 @@
+name: MAX2 integrated engine review
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/max2-integrated-engine-review.yml'
+      - 'scripts/windows/prepare_integrated_max2.py'
+      - 'tests/windows/test_integrated_max2.py'
+
+permissions:
+  contents: read
+
+jobs:
+  unsigned-review:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      UPSTREAM: d9adc28db73a275d89596a99ceee67e4eb2a6202
+      RECIPE: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.UPSTREAM }}
+          path: upstream
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.RECIPE }}
+          path: review
+          persist-credentials: false
+      - name: Verify source and negative cases
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git -C upstream rev-parse HEAD) -cne $env:UPSTREAM -or (git -C review rev-parse HEAD) -cne $env:RECIPE) {
+            throw 'Unexpected revision'
+          }
+          $env:MAX2_REVIEW_SOURCE = (Resolve-Path upstream).Path
+          python -IB review/tests/windows/test_integrated_max2.py
+          if ($LASTEXITCODE) { throw 'Preflight tests failed' }
+      - name: Compare independent reconstruction and scan both inputs
+        env:
+          HOSTED: ${{ runner.environment }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = 'MEL-Computer-Companion.ps1'
+          $root = Join-Path $env:LOCALAPPDATA ('MEL-Integrated-Review-' + [guid]::NewGuid().ToString('N'))
+          $stage = Join-Path $root 'stage'
+          $engine = Join-Path $stage $name
+          $manifest = Join-Path $root 'external-signing-stage.json'
+          $archive = Join-Path $root 'integrated-review.zip'
+          function Digest([string]$File) { (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant() }
+
+          # Ephemeral hosted runner only. Increase protection before writing the candidate.
+          if ($env:HOSTED -ne 'github-hosted') { throw 'Hosted runner required' }
+          Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction Stop
+          $drive = [IO.Path]::GetPathRoot($root)
+          if ($drive -ieq 'D:\') { throw 'Cannot use the workspace drive for scanning' }
+          foreach ($entry in @((Get-MpPreference).ExclusionPath)) {
+            if ($entry -ieq $drive) { Remove-MpPreference -ExclusionPath $entry -ErrorAction Stop }
+          }
+          $deadline = [DateTime]::UtcNow.AddSeconds(45)
+          do {
+            $status = Get-MpComputerStatus
+            if ($status.RealTimeProtectionEnabled -and $status.OnAccessProtectionEnabled) { break }
+            Start-Sleep -Seconds 2
+          } while ([DateTime]::UtcNow -lt $deadline)
+          if (!$status.RealTimeProtectionEnabled -or !$status.OnAccessProtectionEnabled) { throw 'Defender unavailable' }
+
+          $source = (Resolve-Path "upstream/assets/$name").Path
+          if ((Digest $source) -cne '7447b769f3c82ff1822b4d9e8e8da70bac5f1f5e2c04a81b96b81323ad8bacaa') {
+            throw 'Upstream mismatch'
+          }
+          $utf8 = [Text.UTF8Encoding]::new($false, $true)
+          $raw = $utf8.GetString([IO.File]::ReadAllBytes($source))
+          $expected = $raw.Replace('LOCALAPPDATA "MEL"', 'LOCALAPPDATA "VIA ONE\Companion"').Replace('"MEL\Sovereignty"', '"VIA ONE\Companion\Sovereignty"')
+          python -IB review/scripts/windows/prepare_integrated_max2.py prepare --root "$root" --repo upstream
+          if ($LASTEXITCODE) { throw 'Isolated preparation failed' }
+          if (!$utf8.GetString([IO.File]::ReadAllBytes($engine)).Equals($expected, [StringComparison]::Ordinal) -or
+              (Digest $engine) -cne 'aa2efe79a8596473e1d16a2c90c1e00553b955571206cb07f535362572c7de88' -or
+              (Digest $manifest) -cne '152e1ff77fbafd00f7abb01a50fb5e2f16611be96356d02ef8d666c3bf0520d8' -or
+              (Digest $archive) -cne '94c1db03b050526f300af5d4a29a8d5f5c754f215fbd6ba4786718db34105e20') {
+            throw 'Independent comparison failed'
+          }
+          $tokens = $errors = $null
+          [void][Management.Automation.Language.Parser]::ParseFile($engine, [ref]$tokens, [ref]$errors)
+          if ($errors.Count -ne 0 -or (Get-AuthenticodeSignature -LiteralPath $engine).Status -ne 'NotSigned') {
+            throw 'Expected an unsigned, parseable source'
+          }
+          # Read the original Git blob without newline conversion. Never run the engine.
+          python -IB -c "import pathlib,subprocess; pathlib.Path('scanner.ps1').write_bytes(subprocess.check_output(['git','-C','upstream','--no-replace-objects','cat-file','blob','HEAD:scripts/windows/scan-release-defender.ps1']))"
+          if ($LASTEXITCODE -or (Digest ./scanner.ps1) -cne '82d261eb7778d1fcb88cbeb8f8e8d85490918849a567d31b263dd15f179e4379') {
+            throw 'Unexpected scan script'
+          }
+          New-Item -ItemType Directory -Path evidence | Out-Null
+          $scan = Join-Path $env:GITHUB_WORKSPACE 'evidence/unsigned-defender.json'
+          ./scanner.ps1 -StagePath $stage -ArchivePath $archive -SourceSha $env:RECIPE -Version '1.5.50' -EvidencePath $scan
+          $receipt = Get-Content -Raw -LiteralPath $scan | ConvertFrom-Json
+          if ($receipt.result -cne 'CLEAN' -or $receipt.source_sha -cne $env:RECIPE -or
+              $receipt.package.archive_sha256 -cne (Digest $archive) -or $receipt.package.stage_file_count -ne 1 -or
+              @($receipt.scans | Where-Object status -ceq 'COMPLETED').Count -ne 2) {
+            throw 'Incomplete pre-signing evidence'
+          }
+          python -IB review/scripts/windows/prepare_integrated_max2.py verify --root "$root" --repo upstream
+          if ($LASTEXITCODE) { throw 'Unexpected scan input change' }
+          Copy-Item -LiteralPath $manifest,(Join-Path $root 'integrated.diff') -Destination evidence
+          [ordered]@{
+            upstream = $env:UPSTREAM
+            recipe = $env:RECIPE
+            run = $env:GITHUB_RUN_ID
+            engine_sha256 = Digest $engine
+            manifest_sha256 = Digest $manifest
+            scanner_sha256 = Digest ./scanner.ps1
+            receipt_sha256 = Digest $scan
+            independent_security_approved = $false
+            signed = $false
+            release_approved = $false
+          } | ConvertTo-Json | Set-Content -Encoding utf8NoBOM evidence/review.json
+      - name: Retain reports only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: max2-integrated-1550-unsigned-review
+          if-no-files-found: error
+          path: |
+            evidence/review.json
+            evidence/unsigned-defender.json
+            evidence/external-signing-stage.json
+            evidence/integrated.diff

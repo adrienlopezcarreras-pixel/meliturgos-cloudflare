@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-preuve-integree-20261221',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Qualifier séparément un moteur MAX2 intégré à un hôte.',
+    input: 'Le moteur autonome et la variante intégrée portent la même version. Les chemins de configuration et du journal diffèrent.',
+    before: 'Se fier à la version annoncée par le bureau ou au manifeste du moteur autonome.',
+    after: 'Identifier le parent et les octets chargés. Reproduire les seuls écarts de chemins. Vérifier la réversibilité, le manifeste propre à la variante et les entrées de contrôle avant et après analyse.',
+    rationale: 'Une preuve de préparation ne vaut ni accord de signature ni levée du gel de publication. Conserver le journal de l’hôte évite les rejeux incertains.',
+    tests: ['tests/windows/test_integrated_max2.py'],
+    tags: ['max2','windows','provenance','receipts'],
+    validated: false,
+    quality: 1,
+    created_at: 1797842580000
+  }),
+  Object.freeze({
     id: 'codex-max2-reprise-format-taille-20261221',
     source: 'codex',
     domain: 'autonomy',
