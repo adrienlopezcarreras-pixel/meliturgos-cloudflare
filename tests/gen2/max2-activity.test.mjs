@@ -213,6 +213,14 @@ test('the PC indicator needs both a connected executor and a ready local coder',
  assert.equal(button['aria-pressed'],'false');
  render({online:true,local_coder:false,max2_profile_update:true});
  assert.match(button.title,/1\.5\.50/);
+ assert.match(label.textContent,/1\.5\.50/);
+ assert.equal(button['aria-pressed'],'false');
+ assert.match(button.title,/35 %.*60 %/);
+ render({online:false,local_coder:false,max2_profile_update:true});
+ assert.doesNotMatch(label.textContent,/1\.5\.50/);
+ assert.match(button.title,/hors ligne/);
+ render({online:true,local_coder:false,local_coder_reason:'COMPUTE_BUSY',max2_profile_update:true});
+ assert.match(label.textContent,/en attente/);
  render(null);
  assert.match(label.textContent,/en attente/);
  assert.equal(button['aria-pressed'],'false');

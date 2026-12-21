@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-perimetre-file-20261221',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Sélectionner un contrôle isolé quand plusieurs postes partagent une base de commandes.',
+    input: 'Une commande prise en charge sur un autre poste enregistré bloque un contrôle en mémoire, alors que le poste autorisé est libre.',
+    before: 'Confondre la file de chaque poste avec les reçus de coordination communs.',
+    after: 'Déduire le poste du mandat vérifié, conserver les blocages communs et contrôler à nouveau les inscriptions et la fraîcheur de la file dans l’écriture. Conserver toute commande incertaine.',
+    rationale: 'Le périmètre du contrôle dépend de la ressource. Un test en mémoire ne donne aucune autorisation de libérer une commande ni de solliciter un poste.',
+    tests: ['tests/gen2/max2-local-teacher-review.test.mjs','tests/helpers/max2-teacher-proof-turn.mjs'],
+    tags: ['max2','teacher','queue','devices'],
+    validated: false,
+    quality: 1,
+    created_at: 1797829803666
+  }),
+  Object.freeze({
     id: 'codex-max2-lecture-et-ecriture-json-20261221',
     source: 'codex',
     domain: 'autonomy',

@@ -32,3 +32,8 @@ export const otherPlanCommandConflictSql = conflicts(true);
 // Same read-only classification for the bounded active-mission diagnostic.
 export const historicalDeviceCommandSql = independent(
  "json_extract(dev_jobs.result_json,'$.work_dag.created_at')", "(unixepoch('now')*1000)");
+
+// The software proof turn precedes the DAG. Use the actual mission's creation
+// time and the database clock. This is not permission to dispatch on the PC.
+export const historicalProofCommandSql = independent(
+ "dev_jobs.created_at", "(unixepoch('now')*1000)");

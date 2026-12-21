@@ -1,5 +1,6 @@
 # MEL — Index d’expérience développement
 
+- `codex-max2-perimetre-file-20261221` — distinguer la file du poste autorisé des reçus partagés pour une vérification en mémoire.
 - `codex-max2-lecture-et-ecriture-json-20261221` — distinguer la mise en forme du JSON de son contenu, rejeter les clés ambiguës et comparer à l’écriture les octets relus.
 - `codex-max2-expiration-concurrente-20261221` — distinguer les expirations produites par plusieurs services et comparer le reçu comme le mandat au moment de l’archivage.
 - `codex-ci-observation-livraison-20261221` — exiger les exécutions exactes, leurs étapes, leurs pièces et leur ordre temporel pour constater une CI avant déploiement.
