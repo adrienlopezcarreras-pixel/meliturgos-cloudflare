@@ -1,4 +1,4 @@
-import { isCurrentRuntimeRecertificationJob, withRuntimeRecertification } from '../roadmap/runtime-recertification.js';
+import { awaitingOriginalReceipts, isCurrentRuntimeRecertificationJob, withRuntimeRecertification } from '../roadmap/runtime-recertification.js';
 import { computeRoadmapTruth } from '../roadmap/roadmap-truth.js';
 import { isAcceptedRoadmapCodeJob } from '../roadmap/roadmap-code-acceptance.js';
 import { singleFlightAutonomyMission } from './provider-exhaustion-rotation.js';
@@ -136,10 +136,12 @@ export function jobPipeline(job, truth = null, now = Date.now()) {
   const r = obj(job?.result_json);
   if (job?.optional_context?.work_mode === 'VERIFY_RUNTIME') {
     const verified = isCurrentRuntimeRecertificationJob({ ...job, result_json: r }, truth, { now });
+    const pending = awaitingOriginalReceipts({ ...job, result_json: r }, truth, { now });
     return [
       { key: 'chosen', label: 'Recette logicielle sélectionnée', done: true, state: 'done' },
-      { key: 'runtime-proof', label: 'Exécution et reçu runtime audité', done: verified,
-        state: verified ? 'done' : ['FAILED','COMPLETED'].includes(status) ? 'blocked' : 'current' },
+      { key: 'runtime-proof', label: 'Exécution et reçu runtime audité', done: verified || pending,
+        state: verified || pending ? 'done' : ['FAILED','COMPLETED'].includes(status) ? 'blocked' : 'current' },
+      ...(pending ? [{key:'original-proof',label:'Preuves du fonctionnement initial',done:false,state:'blocked'}] : []),
     ];
   }
   const review = currentTeacherReview(job) || {};
@@ -263,6 +265,7 @@ export function describeJob(job, now = Date.now(), truth = null) {
     status,
     status_text: job?.optional_context?.work_mode === 'VERIFY_RUNTIME'
       ? (isCurrentRuntimeRecertificationJob({ ...job, result_json: r }, truth, { now }) ? 'Recette logicielle validée avec reçu runtime récent.'
+        : awaitingOriginalReceipts({ ...job, result_json: r }, truth, { now }) ? 'Diagnostic réussi sur cette version. Il manque encore des preuves du fonctionnement initial. Je relirai les reçus au prochain cycle.'
         : status === 'COMPLETED' ? 'Reçu historique. Vérification du déploiement actuel requise.'
         : status === 'FAILED' ? 'Recette non validée : voir le diagnostic.' : 'Recertification logicielle en attente ou en cours.')
       : r.council_review?.decision === 'REJECTED' && r.council_review?.mode === 'VERIFY_EXISTING'
