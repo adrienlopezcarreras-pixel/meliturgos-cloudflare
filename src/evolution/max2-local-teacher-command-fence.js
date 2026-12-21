@@ -37,7 +37,8 @@ export async function readMax2LocalTeacherCommandClaimFence({env,row,plan,now=Da
  try{
   const holder=await db.prepare(SINGLE_FLIGHT_AUTONOMY_JOB_SQL).first();
   if(!id(holder?.id))return unbound();
-  const raw=await db.prepare('SELECT id,status,requested_by,updated_at,optional_context,plan_json,result_json FROM dev_jobs WHERE id=? LIMIT 1')
+  // The reviewed roadmap format binds the goal. Read and fence the same value.
+  const raw=await db.prepare('SELECT id,status,requested_by,goal,updated_at,optional_context,plan_json,result_json FROM dev_jobs WHERE id=? LIMIT 1')
    .bind(holder.id).first();
   if(!raw||typeof raw.result_json!=='string')return unbound();
   const result=JSON.parse(raw.result_json),records=result?.max2_local_teacher_receipts;
@@ -126,13 +127,13 @@ export async function readMax2LocalTeacherCommandClaimFence({env,row,plan,now=Da
    ' AND ?>'+NOW_SQL+' AND ?>'+NOW_SQL+
    ' AND EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=? AND last_seen=? AND metadata_json=? AND last_seen>'+NOW_SQL+')'+
    " AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND COALESCE(UPPER(status),'') NOT IN ('CLEAR','RUNNING'))"+
-   " AND EXISTS (SELECT 1 FROM dev_jobs WHERE id=? AND status='WAITING_TEACHER' AND updated_at=? AND result_json=? AND plan_json=? AND optional_context IS ?)"+
+   " AND EXISTS (SELECT 1 FROM dev_jobs WHERE id=? AND status='WAITING_TEACHER' AND updated_at=? AND result_json=? AND plan_json=? AND optional_context IS ? AND goal IS ?)"+
    ' AND ?=('+SINGLE_FLIGHT_AUTONOMY_JOB_SQL+')';
   return {matched:true,ok:true,required:true,sql,bindings:[
    row.plan_json,row.session_id,row.device_id,device.metadata,...(mode==='running'?[metadata.engine_heartbeat_at]:[]),
    'mel-autonomy-control',controlRow.status,controlRow.last_seen,controlRow.metadata_json,
    intent.expiresAt,rec.deadlineAt,
    AUTONOMY_RUNTIME_LEASE_KEY,lease.status,lease.last_seen,lease.metadata_json,MAINTENANCE_FENCE_ID,
-   raw.id,raw.updated_at,raw.result_json,raw.plan_json,raw.optional_context??null,raw.id]};
+   raw.id,raw.updated_at,raw.result_json,raw.plan_json,raw.optional_context??null,raw.goal??null,raw.id]};
  }catch{return denied('MAX2_LOCAL_TEACHER_CLAIM_UNVERIFIED');}
 }
