@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-predeploy-mandat-local-20261221',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Préserver la décision de livraison locale pendant une sauvegarde de déploiement.',
+    input: 'Le propriétaire a signé une décision continue. Le contrôle contient encore une intention ou une revue liée à la version active.',
+    before: 'La sauvegarde conservait une autorisation de commande dans un état en pause. Le lecteur de la nouvelle version y voyait une révocation.',
+    after: 'Vérifier la décision, la politique locale et la liaison avec la version avant de mettre en pause. Retirer les autorisations de commande périmées lors de la même écriture conditionnelle. Attendre la validation de la nouvelle version avant de reprendre.',
+    rationale: 'Seule la décision du propriétaire reste applicable entre deux versions. Un arrêt concurrent doit toujours prévaloir.',
+    tests: ['tests/max2-continuity.test.mjs','tests/release-max-recovery.test.mjs','tests/predeploy-backup-binder.test.mjs'],
+    tags: ['max2','local','release','continuity'],
+    validated: true,
+    quality: 1,
+    created_at: 1797883950000
+  }),
+  Object.freeze({
     id: 'codex-max2-expiration-plan-sans-prise-20261221',
     source: 'codex',
     domain: 'autonomy',

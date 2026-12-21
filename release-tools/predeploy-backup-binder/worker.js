@@ -1,4 +1,6 @@
-import { isReleaseAutonomyPause, rememberedReleaseMax } from '../../src/evolution/autonomy-control.js';
+import { max2OneClickIntentMatches } from '../../src/evolution/max2-one-click-policy.js';
+import { normalizeMax2OwnerCutover } from '../../src/evolution/max2-owner-cutover.js';
+import { continuousLocalPolicy, isReleaseAutonomyPause, rememberedReleaseMax } from '../../src/evolution/autonomy-control.js';
 const SHA40=/^[a-f0-9]{40}$/i;
 const SHA64=/^[a-f0-9]{64}$/i;
 const SYSTEM_BACKUP_PREFIX='backups/system/';
@@ -219,6 +221,34 @@ function autonomyMetadata(raw){
   try{return raw?JSON.parse(raw):{};}catch{return {};}
 }
 
+// The predeploy writer runs before the new Worker. A paused row containing
+// an old command authority is interpreted as revoked by the next reader.
+// Retain only the prior signed local decision. Never promote a generic
+// switch, an invalid grant or an owner stop to a continuing mandate.
+async function canCarryLocalDecision(c,now){
+  const policy=continuousLocalPolicy(c),decision=c.max2_continuity;
+  if(!policy||c.paused||c.max_autonomy!==true||c.max2_candidate_authorization||
+     decision?.schema!=='mel.max2.continuity/v1'||!Number.isSafeInteger(decision.deliveryRun)||decision.deliveryRun<1||
+     !Number.isSafeInteger(decision.decisionAt)||decision.decisionAt<=0||
+     decision.ownerVersion!==c.owner_control_version||decision.decisionAt>decision.ownerVersion||
+     !SHA40.test(c.launch_approved_sha)||!SHA64.test(c.launch_gate_digest))return false;
+  if(!c.max2_cutover)return !c.max2_one_click_review&&
+    max2OneClickIntentMatches(c.max2_one_click_intent,c,policy,now);
+  const grant=normalizeMax2OwnerCutover(c.max2_cutover),review=c.max2_one_click_review;
+  const scope=review?.candidateScope;
+  if(!grant||c.max2_one_click_intent||grant.repairRevisionDigest||grant.executionPolicy!=='LOCAL_ONLY'||
+     review?.schema!=='mel.max2.one-click-review/v1'||scope?.schema!=='mel.max2.owner-delivery/v1'||
+     scope.deliveryRun!==decision.deliveryRun||scope.decisionAt!==decision.decisionAt||
+     JSON.stringify(review.policy)!==JSON.stringify(policy)||grant.jobId!==review.jobId||
+     grant.teacherRequestId!==review.teacherRequestId||review.candidateSha!==grant.candidateSha||
+     grant.candidateSha!==c.launch_approved_sha||!grant.localPublication||
+     JSON.stringify(grant.modelSpecs)!==JSON.stringify(policy.modelSpecs)||
+     JSON.stringify(grant.implementationSpec)!==JSON.stringify(policy.implementationSpec)||
+     grant.safetyReviewDigest!==await sha256Hex(JSON.stringify(review)))return false;
+  return [scope,review,grant].every(x=>x.workerSha===c.launch_approved_sha&&
+    x.ownerControlVersion===decision.ownerVersion&&x.launchGateDigest===c.launch_gate_digest);
+}
+
 async function pauseAutonomyForRelease(db){
   await db.prepare(`CREATE TABLE IF NOT EXISTS dev_bridge_state (
     bridge_id TEXT PRIMARY KEY,
@@ -234,7 +264,8 @@ async function pauseAutonomyForRelease(db){
   const previous={...metadata,paused:String(current?.status||'').toUpperCase()==='PAUSED'||metadata.paused===true};
   const protectedPause=previous.paused&&!isReleaseAutonomyPause(previous);
   const maxAutonomy=!protectedPause&&(rememberedReleaseMax(previous)||metadata?.max_autonomy===true||metadata?.owner_override===true||String(current?.status||'').toUpperCase()==='MAX_AUTONOMY');
-  const max2Reauth=metadata.max2_release_reauthorization_required===true||metadata.max2_cutover!=null;
+  const carry=current?.status==='MAX_AUTONOMY'&&await canCarryLocalDecision(previous,now);
+  const max2Reauth=metadata.max2_release_reauthorization_required===true||(!carry&&metadata.max2_cutover!=null);
   const next={
     ...metadata,
     ...(max2Reauth?{max2_release_reauthorization_required:true,owner_stopped:true}:{}),
@@ -247,6 +278,11 @@ async function pauseAutonomyForRelease(db){
     source:protectedPause?previous.source:'release-predeploy-binder',
     reason:protectedPause?previous.reason:'predeploy-release-safety',
   };
+  if(carry){
+    delete next.max2_one_click_intent;
+    delete next.max2_one_click_review;
+    delete next.max2_cutover;
+  }
   const written=await db.prepare(`
     INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json)
     VALUES(?,?,?,?)

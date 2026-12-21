@@ -1,4 +1,8 @@
 import test from 'node:test';
+import {createHash} from 'node:crypto';
+import {preparePredeployRelease} from '../release-tools/predeploy-backup-binder/worker.js';
+import {candidateLaunch} from '../src/evolution/max2-candidate-qualification.js';
+import {sealMax2OwnerCutover} from '../src/evolution/max2-owner-cutover.js';
 import assert from 'node:assert/strict';
 import {sqliteD1} from './helpers/sqlite-d1.mjs';
 import {getAutonomyControl,setOwnerMaxAutonomy,setAutonomyControl} from '../src/evolution/autonomy-control.js';
@@ -96,3 +100,84 @@ test('signed delivery survives a verified release until a concurrent owner stop'
  assert.equal(candidateLaunch(f.env,await f.read()),null);
  assert.equal((await f.read()).max2_continuity,undefined);
 });
+
+for(const mode of ['pending','bound','stop','damaged','revoked','changed-owner','other-review','changed-receipt','other-grant-device','pause-race','other-device']){
+ test('actual backup binder and release preserve only a current delivery decision '+mode,async t=>{
+  const f=await fixture(t),db=f.env.DB;
+  f.env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED='OWNER_SIGNED_CANDIDATE';
+  const hold=await f.pause('release-launch-bootstrap','NEW_RELEASE_AWAITING_OWNER_LAUNCH');
+  const c=await setOwnerMaxAutonomy(db,{source:'owner-release-command',reason:'owner-delivery-29',
+   expected_updated_at:hold.updated_at,enabled:true,paused:false,launch_approved_sha:sha,launch_gate_digest:digest,max2_one_click_policy:f.policy});
+  const scope=candidateLaunch(f.env,c);
+  assert.equal(scope?.deliveryRun,29);
+  if(['bound','damaged','other-review','changed-receipt','other-grant-device'].includes(mode)){
+   const review={schema:'mel.max2.one-click-review/v1',jobId:'proof',policy:f.policy,workerSha:sha,
+    ownerControlVersion:c.owner_control_version,launchGateDigest:digest,teacherRequestId:'review',candidateSha:sha,
+    candidateScope:scope,jobRevision:31,teacherReviewDigest:'3'.repeat(64)};
+   const safetyReviewDigest=createHash('sha256').update(JSON.stringify(review)).digest('hex');
+   const grant=sealMax2OwnerCutover({...f.policy,workerSha:sha,candidateSha:sha,jobId:review.jobId,
+    teacherRequestId:review.teacherRequestId,safetyReviewDigest,localPublication:true},c);
+   assert.ok(grant);
+   c.max2_cutover=grant;
+   c.max2_one_click_review=review;
+   if(mode==='changed-receipt')review.jobRevision++;
+   if(mode==='other-grant-device')grant.implementationSpec.deviceId='unrelated';
+   delete c.max2_one_click_intent;
+   if(mode==='damaged')delete c.max2_cutover.teacherRequestId;
+   if(mode==='other-review')c.max2_one_click_review.jobId='different';
+  }
+  if(mode==='revoked')c.max2_release_reauthorization_required=true;
+  if(mode==='changed-owner')c.owner_control_version++;
+  await db.prepare("UPDATE dev_bridge_state SET metadata_json=? WHERE bridge_id='mel-autonomy-control'").bind(JSON.stringify(c)).run();
+  if(mode==='stop')await f.stop();
+  const bind=()=>preparePredeployRelease({DB:db,MEDIA_BUCKET:{head:async()=>null}});
+  if(mode==='pause-race'){
+   const prepare=db.prepare.bind(db);let stop;
+   db.prepare=sql=>{
+    if(!stop&&sql.includes('INSERT INTO dev_bridge_state')&&sql.includes('ON CONFLICT')){
+     db.prepare=prepare;
+     stop=f.stop();
+     const stmt=prepare(sql),actual=stmt.bind.bind(stmt);
+     stmt.bind=(...args)=>{const bound=actual(...args);return {run:async()=>{await stop;return bound.run();}}};
+     return stmt;
+    }
+    return prepare(sql);
+   };
+   await assert.rejects(bind(),/PREDEPLOY_AUTONOMY_CONTROL_CHANGED/);
+   assert.equal((await f.read()).owner_stopped,true);
+   return;
+  }
+  await bind();
+  const during=await f.read();
+  assert.equal(during.paused,true);
+  assert.equal(candidateLaunch(f.env,during),null);
+  if(['pending','bound','other-device'].includes(mode)){
+   assert.equal(during.max_remembered,true);
+   assert.notEqual(during.max2_release_reauthorization_required,true);
+   assert.equal(during.max2_cutover,undefined);
+   assert.equal(during.max2_one_click_intent,undefined);
+   assert.equal(during.max2_one_click_review,undefined);
+   await bind();
+  }
+  f.env.MEL_DEPLOYED_GIT_SHA=nextSha;
+  if(mode==='other-device')f.env.MEL_MAX2_ONE_CLICK_LOCAL_MODELS=f.env.MEL_MAX2_ONE_CLICK_LOCAL_MODELS.replace('test-pc','other-pc');
+  const paused=await f.pause('release-launch-bootstrap','NEW_RELEASE_AWAITING_OWNER_LAUNCH');
+  if(!['pending','bound'].includes(mode)){
+   await f.resume(paused,()=>assert.fail('an invalid signal cannot authorize launch'));
+   assert.equal((await f.read()).paused,true);return;
+  }
+  await f.resume(paused,async()=>({ok:true,readiness:{launch_ready:true,candidate_sha:sha,gate_digest:digest}}));
+  assert.equal((await f.read()).paused,true);
+  await Promise.all(Array.from({length:8},()=>f.resume(paused)));
+  const live=await f.read();
+  assert.equal(live.paused,false);
+  assert.equal(live.launch_approved_sha,nextSha);
+  assert.equal(candidateLaunch(f.env,live)?.deliveryRun,29);
+  assert.equal(live.max2_continuity.decisionAt,scope.decisionAt);
+  assert.ok(live.owner_control_version>scope.ownerControlVersion);
+  assert.ok(max2OneClickIntentMatches(live.max2_one_click_intent,live,f.policy));
+  assert.equal(live.max2_cutover,undefined);
+  await f.stop();await bind();
+  assert.equal((await f.read()).owner_stopped,true);
+ });
+}
