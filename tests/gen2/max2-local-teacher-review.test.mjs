@@ -1,4 +1,4 @@
-import {fullTeacherHistory,changedAfterApproval,awaitCandidateRelease,reviewAfterCpuStops,checkCpuRecovery} from '../helpers/max2-core-teacher-recovery.mjs';
+import {afterPair,pairCases,pairReply,fullTeacherHistory,changedAfterApproval,awaitCandidateRelease,reviewAfterCpuStops,checkCpuRecovery} from '../helpers/max2-core-teacher-recovery.mjs';
 import {registerTeacherCpuReceiptTests} from "../helpers/max2-teacher-cpu-receipts.mjs";
 import {registerTeacherFormatTests} from '../helpers/max2-teacher-format.mjs';
 import {registerTeacherExpiryTests} from '../helpers/max2-teacher-expiry.mjs';
@@ -182,7 +182,7 @@ async function fixture(fn,{manualClaims=false,ownerProfile=null,cpuFailureAt=0,t
   const metadata={engine_heartbeat_at:at,engine_version:'1.5.46',max2_observed_cpu_guard_contract:'v2',
    remote_access_enabled:true,local_only_ollama_contract:'v1',local_only_model_digest_contract:'v1',
    // A historical structured proof must start with a device that actually accepts it.
-   ...((planningFixture&&badPlan!=='TEXT'||proofTask===true&&planningVersion===7)?{max2_structured_plan_contract:'v1'}:{}),
+   ...((planningFixture&&badPlan!=='TEXT'&&!badPlan?.startsWith('PAIR_')||proofTask===true&&planningVersion===7)?{max2_structured_plan_contract:'v1'}:{}),
    local_compute_enabled:true,local_compute_profile:'light',local_compute_gpu_enabled:false,
    ...(ownerProfile?{engine_version:'1.5.50',max2_observed_cpu_guard_contract:'v3',local_compute_profile:ownerProfile}:{}),
    local_compute_telemetry:{observed_at:at,cpu_percent:ownerProfile?79:35,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:false,active_jobs:0}};
@@ -215,8 +215,12 @@ async function fixture(fn,{manualClaims=false,ownerProfile=null,cpuFailureAt=0,t
       .bind(JSON.stringify(answer),Date.now(),row.id).run();
      continue;
     }
+    const pair=badPlan?.startsWith('PAIR_');
+    if(pair&&[2,3,5,7,8].includes(dispatches)){
+     await pairReply({env,db,row,plan,dispatches,job:await canonical.get(receiptJobId)});continue;
+    }
     const boundedReview=badPlan==='TRANSPORT_BEFORE_GRANT';
-    if(planningFixture&&badPlan!=='ASK'&&(boundedReview?[3,4]:[2,3,6,7,9,10]).includes(dispatches)){
+    if(planningFixture&&!pair&&badPlan!=='ASK'&&(boundedReview?[3,4]:[2,3,6,7,9,10]).includes(dispatches)){
      const repeated=['REVISE','ALTER','ORDER','TEMPLATE'].includes(badPlan);
      assert.ok(dispatches<=3||boundedReview||badPlan==='MIGRATE'||repeated);
      const payload=plan.steps[0].payload;
@@ -1217,6 +1221,7 @@ for(const [rotate,code,badPlan,throughCode] of [
  [false,'MAX2_LOCAL_TERMINAL_FAILURE','MIGRATE'],[false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','TAMPER'],
  [false,'MAX2_LOCAL_TERMINAL_FAILURE','ASK'],[false,'MAX2_LOCAL_TERMINAL_FAILURE','REVISE'],[false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','REVISE'],
  ...['EXHAUST','EXHAUST_CPU','EXHAUST_CPU_TICKS','EXHAUST_CPU_EARLY','EXHAUST_CPU_RACE','EXHAUST_CPU_STOP','EXHAUST_AGAIN','EXHAUST_DISABLED','EXHAUST_PROOF','EXHAUST_LEDGER','EXHAUST_STOP','EXHAUST_ROTATED','EXHAUST_RACE','EXHAUST_PARALLEL','EXHAUST_DRIFT','EXHAUST_DRIFT_PROOF','EXHAUST_DRIFT_WAIT','EXHAUST_DRIFT_BUSY','EXHAUST_DRIFT_PREVIEW'].map(key=>[false,'MAX2_LOCAL_TERMINAL_FAILURE',key]),
+ ...pairCases,
  [false,'MAX2_LOCAL_TERMINAL_FAILURE','CANDIDATE_AHEAD'],
  ...['ROLL','STOP','GAP','COMMAND'].map(m=>[false,'MAX2_LOCAL_TERMINAL_FAILURE','HISTORY_'+m]),
  ...['ROTATE','STOP','RACE','RETURN','OFFLINE'].map(m=>[false,'MAX2_LOCAL_TERMINAL_FAILURE','APPROVED_HEAD_'+m]),
@@ -1478,6 +1483,7 @@ test('heartbeat admits a single verified CORE incident '+(badPlan==='REJECT'?'an
  assert.equal(review.max2?.kind,'LOCAL_TEACHER_REVIEW_RECORDED',JSON.stringify(review.max2||review.progress));
  assert.equal(f.dispatches(),1);
  const approved=await f.canonical.get(link.job_id);
+ if(badPlan?.startsWith('PAIR_'))return afterPair({f,badPlan,approved,opts,tick,fetchImpl});
  if(badPlan?.startsWith('HISTORY_'))return fullTeacherHistory({scenario:badPlan,f,approved,control,tick,opts});
  if(badPlan?.startsWith('APPROVED_HEAD_'))return changedAfterApproval({scenario:badPlan,f,approved,control,tick,opts,
   move:v=>{moved=v;},interleave:callback=>{onHead=callback;}});

@@ -25,6 +25,7 @@ const diagnosticMeanings=new Map([
  ['MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE','Il manque la lecture du fichier cible sur la version candidate. Vérifier son chemin et sa révision avant de soumettre la demande à Teacher.'],
  ['MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE','Le poste ne confirme pas le format du plan. Vérifier le format accepté avant de demander une nouvelle inspection.'],
  ['MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED','Une commande du poste reste à rapprocher du plan. Vérifier son reçu avant tout nouvel envoi.'],
+ ['MAX2_LOCAL_PLAN_RESULT_INCOMPLETE','La commande de plan est terminée avec une réponse incomplète. Vérifier le modèle, le signal de fin, la version et le mandat avant une nouvelle revue de Teacher. Aucun renvoi de cette commande.'],
  ['MAX2_LOCAL_TERMINAL_FAILURE','La commande locale a échoué. Vérifier le reçu et la cause avant de préparer une autre tentative sous mandat.'],
  ['MAX2_LOCAL_BRIDGE_LIVE_QUALIFICATION_REQUIRED','Un paquet peut être préparé sans être qualifié. Son application attend une vérification indépendante sur le poste réel.'],
  ['MAX2_PROOF_TEMPLATE_COPIED','Le codeur a renvoyé un élément du gabarit. La proposition doit contenir une fonction et un test exécutables.'],

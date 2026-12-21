@@ -52,6 +52,8 @@ rule('WAIT_FOR_SLOT', true, 'Après cinq tentatives, je n’ai pas pu réserver 
   'MAX2_CONTENTION_RETRY_EXHAUSTED');
 rule('KEEP_RECEIPT', true, 'La commande a échoué. Je conserve son reçu et je bloque le renvoi. Une nouvelle tentative exige une revue et un mandat valides.',
   'MAX2_LOCAL_TERMINAL_FAILURE');
+rule('KEEP_RECEIPT', true, 'La réponse du modèle au plan est incomplète. Je conserve le reçu sans renvoyer la commande. Je vérifierai la version, le mandat et la revue de Teacher avant une nouvelle demande.',
+  'MAX2_LOCAL_PLAN_RESULT_INCOMPLETE');
 rule('KEEP_RECEIPT', true, 'Une commande du poste reste à rapprocher du plan. Je vérifierai son état au prochain cycle. Aucune commande ne sera renvoyée pendant ce contrôle.',
   'MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED');
 rule('KEEP_RECEIPT', true, 'Un reçu local reste en attente de vérification. Je le rapproche de la commande à chaque cycle sans la renvoyer.',
@@ -211,6 +213,8 @@ export function max2RepairDetail(code) {
     case 'MAX2_INCIDENT_PLAN_CONTENT':return 'Tester les bornes de chaque champ, les instructions contradictoires et la présence d’un nouveau cas de régression.';
     case 'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED':
       return 'Après deux contrôles infructueux, reproduire la rotation du mandat avant envoi local. Inspecter le journal et les bornes de reprise. Conserver les reçus et demander une nouvelle revue sans transférer un avis.';
+    case 'MAX2_LOCAL_PLAN_RESULT_INCOMPLETE':
+      return 'Vérifier le modèle local et son signal de fin. Tester la réponse incomplète après deux plans refusés et la reprise avec une nouvelle revue sans rejouer la commande.';
     case 'MAX2_LOCAL_TERMINAL_FAILURE':
       return 'Vérifier le reçu de la commande locale et le contrat de réponse du modèle. Reproduire en isolation, corriger si le défaut est logiciel et tester sans rejouer la commande.';
     case 'MAX2_PLANNING_QUALITY_NOT_PROVEN':
@@ -245,6 +249,7 @@ const expertQuestions = new Map([
   ['MAX2_INCIDENT_PLAN_TEMPLATE','Comment résoudre ce défaut de planification locale ? Retirer le gabarit de la prochaine consigne écrite et vérifier le changement proposé et son test.'],
   ['MAX2_INCIDENT_PLAN_CONTENT','Comment résoudre ce défaut de planification locale ? Tester les bornes de chaque champ, les instructions contradictoires et la présence d’un nouveau cas de régression.'],
   ['MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','Comment vérifier le reçu Teacher d’une ancienne version, contrôler les commandes du plan et reprendre sa revue sans double exécution ?'],
+  ['MAX2_LOCAL_PLAN_RESULT_INCOMPLETE','Comment vérifier le modèle et la fin de réponse avant une nouvelle revue locale après une paire refusée ?'],
   ['MAX2_LOCAL_TERMINAL_FAILURE','Un modèle local a échoué après la prise en charge de sa commande. Comment distinguer une réponse tronquée d’un contrat JSON invalide sans renvoyer la commande ?'],
   ['MAX2_PLANNING_QUALITY_NOT_PROVEN','Deux modèles locaux doivent produire un plan JSON court et vérifiable. Comment traiter des plans insuffisants en respectant un budget de 256 jetons ?'],
   ['MENTOR_JSON_INVALID','Comment distinguer une réponse JSON incomplète d’un objet JSON complet mais hors schéma, sans accepter de réparation ambiguë ?'],

@@ -766,6 +766,18 @@ export class D1DevJobRepository {
     }
     const guard = committed || terminalTeacher || retiredApproval;
     const rows = committed ? [committed.teacher,...committed.commands] : guard ? [guard.command] : [];
+    // Bind the previous rejected pair to the same write as the incomplete
+    // replacement. Never accept a stale earlier result between reads.
+    if (committed?.priorProof) {
+      const pair = j.result_json.max2_local_planning_archive;
+      const {teacher,commands} = committed.priorProof;
+      if (pair?.length !== 1 || pair[0]?.localJournal?.length !== 2 ||
+          teacher?.status !== 'SUCCEEDED' || !Array.isArray(commands) || commands.length !== 2 ||
+          commands.some((c,i)=>c.status!=='SUCCEEDED'||c.commandId!==pair[0].localJournal[i].commandId||
+            c.session_id!==pair[0].localJournal[i].sessionId||c.deviceId!==pair[0].localJournal[i].deviceId)) throw conflict();
+      rows.push(teacher,...commands);
+      if (new Set(rows.map(c=>c.commandId)).size!==rows.length) throw conflict();
+    }
     const exactResults = rows.length ? ` AND id=(${SINGLE_FLIGHT_AUTONOMY_JOB_SQL})
       AND ?>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)` +
       ` AND EXISTS(SELECT 1 FROM computer_commands WHERE id=? AND device_id=? AND session_id=?

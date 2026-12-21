@@ -1526,6 +1526,9 @@ function max2ProgressWait(state,control,runtime,watchdog,now=Date.now()){
   if(current&&status==='WAITING_EXTERNAL'&&active.status==='WAITING_TEACHER'&&
      watchdog.last_block_reason==='MAX2_LOCAL_TEACHER_DEVICE_MISMATCH')
     return 'Teacher attend le PC autorisé. Vérifie son association.';
+  if(current&&['BLOCKED','WAITING_EXTERNAL'].includes(status)&&active.status==='TEACHER_APPROVED'&&
+     tick>=Number(control.updated_at||0)&&watchdog.last_block_reason==='MAX2_LOCAL_PLAN_RESULT_INCOMPLETE')
+    return 'Réponse de plan incomplète. Reçu conservé. Une nouvelle revue de Teacher est nécessaire avant une autre demande.';
   if(current&&status==='WAITING_EXTERNAL'&&active.status==='TEACHER_APPROVED'&&
      tick>=Number(control.updated_at||0)){
     switch(watchdog.last_block_reason){

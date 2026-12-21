@@ -379,6 +379,7 @@ test('MAX2 names the local planning limit, a rejected plan and a missing Teacher
     ['MAX2_PLANNING_QUALITY_NOT_PROVEN',/aucun plan.*critères/i],
     ['MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED',/reçu Teacher.*inspection/i],
     ['MAX2_LOCAL_TERMINAL_FAILURE',/commande locale.*échoué/i],
+    ['MAX2_LOCAL_PLAN_RESULT_INCOMPLETE',/plan incomplète.*reçu.*Teacher/i],
   ]){
     const progress_watchdog=await recordAutonomyProgressWatchdog(null,{progress:{
       advanced:false,job_id:'mission-1',job_status:'TEACHER_APPROVED',work_remaining:true,
@@ -398,6 +399,13 @@ test('MAX2 names the local planning limit, a rejected plan and a missing Teacher
       assert.doesNotMatch(JSON.stringify(stale),expected);
       assert.doesNotMatch(JSON.stringify(stale),/private text/);
       assert.equal(qs('#max2LaunchFeedback').textContent,'');
+    }
+    if(reason==='MAX2_LOCAL_PLAN_RESULT_INCOMPLETE'){
+      const blocked={...progress_watchdog,status:'BLOCKED'};
+      const stalled=await show({control,progress_watchdog:blocked});
+      assert.match(stalled.autonomyNote,expected);
+      const old=await show({control,progress_watchdog:{...blocked,last_job_id:'previous'}});
+      assert.doesNotMatch(JSON.stringify(old),expected);
     }
     if(reason==='MAX2_LOCAL_PLANNING_ONLY_COMPLETE'){
       const changed=await show({control:{...control,max2_cutover:{...grant,localPublication:true}},progress_watchdog});
