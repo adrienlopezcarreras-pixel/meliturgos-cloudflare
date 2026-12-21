@@ -130,6 +130,17 @@ export async function runMax2RuntimeHandoff({env,job,runtimeLeaseOwner,signal,fe
    env,job:before,authority,modelSpecs:grant.modelSpecs,fetchImpl,persistProposal:false
  }):await runApprovedMax2MissionTick({env,job:before,authority,modelSpecs:grant.modelSpecs,implementationSpec:grant.implementationSpec,fetchImpl});
  const after=await repository.get(job.id);
+ // A release can also move after consumption. Only classify a wait
+ // before any plan or command, with the exact same job and authority.
+ // A package or a started plan retains its specific reconciliation rules.
+ if(localPublication&&result?.kind==='WAIT'&&result.code==='TEACHER_APPROVAL_CANDIDATE_SHA_STALE'&&
+    grant.candidateSha===workerSha&&before?.result_json?.work_dag==null&&
+    before.result_json.max2_local_journal==null&&before.result_json.max2_implementation_intent==null&&
+    before.result_json.implementation_proposal==null&&before.result_json.bridge_preparation==null&&
+    before.updated_at===after?.updated_at&&JSON.stringify(before.result_json)===JSON.stringify(after.result_json)){
+  if(!await verify(before))return wait('MAX2_RUNTIME_AUTHORITY_REQUIRED');
+  return wait('MAX2_LOCAL_APPROVED_RELEASE_PENDING');
+ }
  const progress=j=>JSON.stringify([j?.result_json?.work_dag?.integrity_sha256,
    j?.result_json?.implementation_proposal?.max2_receipt_proof,j?.result_json?.max2_implementation_intent,
    j?.result_json?.max2_provider_journal?.map(r=>r.resultDigest),j?.result_json?.max2_local_journal?.map(r=>r.operationId),j?.result_json?.bridge_preparation?.max2_receipt_proof]);

@@ -128,3 +128,65 @@ export async function checkCpuRecovery({f,badPlan,old,read,fetchImpl,pressureMod
     assert.equal(f.dispatches(),3);
    }finally{Date.now=clock;}
 }
+
+// A candidate may change while the PC is busy, after the approval but
+// before the first plan. Never spend the signed intent on a known old head.
+export async function changedAfterApproval({scenario,f,approved,control,tick,opts,move,interleave}){
+ const {db,env}=f;
+ const read=()=>f.canonical.get(approved.id);
+ const state=async()=>JSON.parse((await db.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first()).metadata_json);
+ const before=await state();
+ assert.ok(before.max2_one_click_intent);
+ const race=scenario==='APPROVED_HEAD_RACE';
+ const offline=scenario==='APPROVED_HEAD_OFFLINE';
+ const stop=scenario==='APPROVED_HEAD_STOP';
+ const head='7'.repeat(40);
+ if(race||stop){
+  let reads=0;
+  interleave(async()=>{
+   if(++reads===1&&stop)await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.paused',json('true'),'$.owner_stopped',json('true')) WHERE bridge_id='mel-autonomy-control'").run();
+   if(reads===2&&race)opts.workerSha=head;
+  });
+ }else if(offline)move('offline');
+ else opts.workerSha=head;
+ for(let i=0;i<(scenario==='APPROVED_HEAD_ROTATE'?22:1);i++){
+  const step=await tick();
+  assert.equal(step.advanced,false);
+  if(!stop)assert.equal(step.max2?.code,offline?'MAX2_LOCAL_APPROVED_HEAD_UNCONFIRMED':'MAX2_LOCAL_APPROVED_RELEASE_PENDING',JSON.stringify(step.max2));
+  assert.equal(f.dispatches(),1);
+  assert.deepEqual(await read(),approved);
+ }
+ if(stop){
+  const stopped=await state();
+  assert.equal(stopped.owner_stopped,true);
+  assert.deepEqual(stopped.max2_one_click_intent,before.max2_one_click_intent);
+  return;
+ }
+ if(!race)assert.deepEqual(await state(),before);
+ if(scenario!=='APPROVED_HEAD_ROTATE'){
+  move(false);
+  opts.workerSha=before.launch_approved_sha;
+  const aligned=await tick();
+  assert.equal(aligned.max2?.kind,'MAX2_DAG_PREPARED',JSON.stringify(aligned.max2));
+  assert.equal(f.dispatches(),1);
+  return;
+ }
+ const now=Date.now();
+ const aligned={...control,reason:'owner-candidate-package-18',updated_at:now,owner_control_version:now,launch_approved_sha:head,
+   max2_candidate_authorization:{...control.max2_candidate_authorization,run:18,workerSha:head,ownerControlVersion:now}};
+ aligned.max2_one_click_intent=makeMax2OneClickIntent(f.policy,aligned,now);
+ await db.prepare("UPDATE dev_bridge_state SET last_seen=?,metadata_json=? WHERE bridge_id='mel-autonomy-control'")
+  .bind(now,JSON.stringify(aligned)).run();
+ Object.assign(env,{MEL_DEPLOYED_GIT_SHA:head,MEL_CANONICAL_CANDIDATE_SHA:head});
+ assert.equal((await tick()).max2?.kind,'LOCAL_TEACHER_STALE_ARCHIVED');
+ assert.equal((await read()).status,'PLANNING');
+ assert.equal((await tick()).max2?.kind,'TEACHER_REQUEST_QUEUED');
+ assert.equal(f.dispatches(),1);
+ assert.equal((await tick()).max2?.kind,'LOCAL_TEACHER_REVIEW_RECORDED');
+ const [prior,current]= (await read()).result_json.max2_local_teacher_receipts;
+ assert.deepEqual(prior,approved.result_json.max2_local_teacher_receipts[0]);
+ assert.equal(current.identity.workerSha,head);
+ assert.notEqual(current.commandId,prior.commandId);
+ assert.equal((await tick()).max2?.kind,'MAX2_DAG_PREPARED');
+ assert.equal(f.dispatches(),2);
+}

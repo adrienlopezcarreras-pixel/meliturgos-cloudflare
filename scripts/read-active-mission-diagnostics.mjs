@@ -3,23 +3,51 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { ROTATABLE_PROVIDER_EXHAUSTION_SQL } from '../src/evolution/provider-exhaustion-rotation.js';
 
+// A revision change keeps earlier receipts. Resolve the one for the current
+// request before comparing fields, as verifyLocalTeacherReceipt does. A second
+// match invalidates the association even when only one identity looks right.
+const activeTeacher = `CASE WHEN
+  json_type(d.result_json,'$.max2_local_teacher_receipts')='array'
+  AND json_array_length(d.result_json,'$.max2_local_teacher_receipts') BETWEEN 1 AND 8
+  AND json_type(d.result_json,'$.teacher_bridge.request.request_id')='text'
+  AND length(trim(json_extract(d.result_json,'$.teacher_bridge.request.request_id'))) BETWEEN 1 AND 180
+ THEN (SELECT CASE WHEN count(*)=1 THEN max(CASE WHEN
+    json_type(t.value,'$.identity')='object'
+    AND (json_type(t.value,'$.identity.jobId') IS NULL OR json_extract(t.value,'$.identity.jobId')=d.id)
+    AND (json_type(t.value,'$.identity.requestId') IS NULL OR json_extract(t.value,'$.identity.requestId')=json_extract(t.value,'$.requestId'))
+    AND (json_type(t.value,'$.identity.candidateSha') IS NULL OR json_extract(t.value,'$.identity.candidateSha')=json_extract(d.result_json,'$.teacher_bridge.request.target_sha'))
+    AND (json_type(t.value,'$.schema') IS NULL OR (
+      json_extract(t.value,'$.schema')='mel.max2.local-teacher-receipt/v1'
+      AND json_type(t.value,'$.identity.jobId')='text' AND json_type(t.value,'$.identity.requestId')='text'
+      AND json_type(t.value,'$.identity.candidateSha')='text' AND json_type(t.value,'$.sessionId')='text'))
+    THEN t.value END) END
+    FROM json_each(d.result_json,'$.max2_local_teacher_receipts') t
+    WHERE CASE WHEN t.type='object' THEN json_extract(t.value,'$.requestId')=json_extract(d.result_json,'$.teacher_bridge.request.request_id') END)
+ END`;
+
 // These predicates only explain the observed checkpoint. They never authorize
 // retirement, which also requires signed bytes, a live lease and an atomic write.
 const planChecks = {
   review: "json_extract(result_json,'$.teacher_bridge.review.verdict')='APPROVE_PLAN' AND json_extract(result_json,'$.teacher_bridge.evidence.runtime_generated')=1",
   target: "json_extract(result_json,'$.teacher_bridge.request.spec.roadmap_id')=json_extract(optional_context,'$.roadmap_id')",
-  teacher: "json_extract(result_json,'$.teacher_bridge.request.request_id')=json_extract(result_json,'$.max2_local_teacher_receipts[0].requestId')",
+  teacher: "json_extract(result_json,'$.teacher_bridge.request.request_id')=json_extract(dev_jobs.active_teacher,'$.requestId')",
   authority: "json_extract(result_json,'$.work_dag.max2_authority.teacherRequestId')=json_extract(result_json,'$.teacher_bridge.request.request_id') AND json_extract(result_json,'$.work_dag.max2_authority.jobId')=dev_jobs.id",
-  worker: "json_extract(result_json,'$.work_dag.max2_authority.workerSha')=json_extract(result_json,'$.max2_local_teacher_receipts[0].identity.workerSha')",
-  owner: "json_extract(result_json,'$.work_dag.max2_authority.ownerControlVersion')=json_extract(result_json,'$.max2_local_teacher_receipts[0].identity.ownerControlVersion')",
-  model: "json_extract(result_json,'$.work_dag.nodes[0].payload.modelDigest')=json_extract(result_json,'$.max2_local_teacher_receipts[0].identity.modelDigest')",
-  device: "json_extract(result_json,'$.work_dag.nodes[0].payload.deviceId')=json_extract(result_json,'$.work_dag.nodes[1].payload.deviceId') AND json_extract(result_json,'$.work_dag.nodes[0].payload.deviceId')=json_extract(result_json,'$.max2_local_teacher_receipts[0].identity.deviceId')",
+  worker: "json_extract(result_json,'$.work_dag.max2_authority.workerSha')=json_extract(dev_jobs.active_teacher,'$.identity.workerSha')",
+  owner: "json_extract(result_json,'$.work_dag.max2_authority.ownerControlVersion')=json_extract(dev_jobs.active_teacher,'$.identity.ownerControlVersion')",
+  model: "json_extract(result_json,'$.work_dag.nodes[0].payload.modelDigest')=json_extract(dev_jobs.active_teacher,'$.identity.modelDigest')",
+  device: "json_extract(result_json,'$.work_dag.nodes[0].payload.deviceId')=json_extract(result_json,'$.work_dag.nodes[1].payload.deviceId') AND json_extract(result_json,'$.work_dag.nodes[0].payload.deviceId')=json_extract(dev_jobs.active_teacher,'$.identity.deviceId')",
   started: "json_extract(result_json,'$.work_dag.audit[1].event')='WORK_NODE_STARTED' AND json_extract(result_json,'$.work_dag.audit[1].node_id')='max2-plan-1' AND json_extract(result_json,'$.work_dag.audit[1].attempt')=1 AND json_extract(result_json,'$.work_dag.audit[1].kind')='TASK'",
   clock: "json_extract(result_json,'$.work_dag.created_at')<=dev_jobs.updated_at AND json_extract(result_json,'$.work_dag.audit[1].at')<=dev_jobs.updated_at",
   digests: "length(json_extract(result_json,'$.work_dag.nodes[0].payload.requestDigest'))=64 AND length(json_extract(result_json,'$.work_dag.nodes[1].payload.requestDigest'))=64",
   history: "COALESCE(json_array_length(result_json,'$.teacher_bridge_history'),0)<20 AND NOT EXISTS(SELECT 1 FROM json_each(dev_jobs.result_json,'$.teacher_bridge_history') h WHERE json_extract(h.value,'$.request.request_id')=json_extract(dev_jobs.result_json,'$.teacher_bridge.request.request_id'))",
   clean: ['teacher_handoff','last_teacher_handoff','dev_bridge','bridge_package','autonomy_completion','council_review','implementation_proposal','bridge_preparation','bridge_preparation_attempt','mentor_proposal_checkpoint','candidate_ci_failure','repair_cycle','runtime_retry','max2_implementation_intent'].map(key=>"json_extract(result_json,'$."+key+"') IS NULL").join(' AND '),
-  command: "EXISTS(SELECT 1 FROM computer_commands c WHERE c.id=json_extract(dev_jobs.result_json,'$.max2_local_teacher_receipts[0].commandId') AND c.device_id=json_extract(dev_jobs.result_json,'$.max2_local_teacher_receipts[0].identity.deviceId') AND c.status='SUCCEEDED' AND c.finished_at<json_extract(dev_jobs.result_json,'$.max2_local_teacher_receipts[0].deadlineAt'))",
+  command: `EXISTS(SELECT 1 FROM computer_commands c WHERE c.id=json_extract(dev_jobs.active_teacher,'$.commandId')
+    AND c.device_id=json_extract(dev_jobs.active_teacher,'$.identity.deviceId')
+    AND (json_type(dev_jobs.active_teacher,'$.sessionId') IS NULL OR
+      (length(trim(c.session_id))>0 AND c.session_id=json_extract(dev_jobs.active_teacher,'$.sessionId')))
+    AND c.status='SUCCEEDED' AND c.error_code IS NULL AND c.finished_at>=c.created_at
+    AND json_type(dev_jobs.active_teacher,'$.deadlineAt')='integer'
+    AND c.finished_at<json_extract(dev_jobs.active_teacher,'$.deadlineAt'))`,
   slot: "EXISTS(SELECT 1 FROM mel_sovereignty_runtime_state s WHERE s.id='companion-ai-prevalidation:remote-receipt' AND json_extract(s.state_json,'$.schema')='mel.ai.remote-receipt/v1' AND json_extract(s.state_json,'$.status')='SETTLED' AND json_extract(s.state_json,'$.diagnosis.outcome') IN ('SUCCEEDED','FAILED','NOT_SUBMITTED') AND json_extract(s.state_json,'$.diagnosis.device_id')=json_extract(s.state_json,'$.receipt.device_id') AND json_extract(s.state_json,'$.diagnosis.command_id')=json_extract(s.state_json,'$.receipt.command_id'))",
   idle: "NOT EXISTS(SELECT 1 FROM computer_commands c WHERE c.device_id=json_extract(dev_jobs.result_json,'$.work_dag.nodes[0].payload.deviceId') AND c.status IN ('PENDING','CLAIMED','RUNNING'))",
   clear: "NOT EXISTS(SELECT 1 FROM computer_commands c WHERE c.device_id=json_extract(dev_jobs.result_json,'$.work_dag.nodes[0].payload.deviceId') AND c.created_at BETWEEN json_extract(dev_jobs.result_json,'$.work_dag.created_at') AND dev_jobs.updated_at AND (CASE WHEN json_valid(c.plan_json) THEN json_extract(c.plan_json,'$.steps[0].payload.model_digest') IS NOT NULL ELSE 1 END))",
@@ -178,6 +206,14 @@ const planShapeColumns = [0,1].map(i=>{
           AND c.status='SUCCEEDED' LIMIT 1)) END AS plan_shape_${i+1}`;
 }).join(',\n ');
 
+// Bound the mission set before resolving the active receipt. The second
+// LIMIT with OFFSET keeps SQLite from flattening this lookup into each
+// correlated command scan. Keep the final order deterministic as well.
+const missionOrder = `ORDER BY CASE WHEN status IN ('CLAIMED','READY_FOR_REVIEW','COMMITTED') THEN 0
+   WHEN status='TEACHER_APPROVED' THEN 1
+   WHEN status IN ('WAITING_TEACHER','PLANNING','COUNCIL_COMPLETE','REPAIR_REQUIRED') THEN 2
+   ELSE 3 END, created_at DESC, id`;
+
 // Fixed bounded SELECT. Never fetch job goals, file bodies, provider responses,
 // raw result_json or the context string; only export identifier/status scalars and bounded validator codes.
 export const ACTIVE_MISSION_DIAGNOSTIC_SQL = `SELECT status,
@@ -227,13 +263,13 @@ export const ACTIVE_MISSION_DIAGNOSTIC_SQL = `SELECT status,
         WHERE json_valid(value) LIMIT 8)) AS mentor_failures,
  json_extract(result_json,'$.autonomy_queue_pass.passive') AS passive_queue,
  json_extract(result_json,'$.autonomy_queue_pass.round') AS queue_round
- FROM dev_jobs WHERE requested_by='mel-autonomy'
- AND status IN ('QUEUED','PLANNING','CLAIMED','TEACHER_APPROVED','WAITING_TEACHER',
+ FROM (SELECT d.*, ${activeTeacher} AS active_teacher
+   FROM (SELECT id,status,requested_by,optional_context,result_json,candidate_branch,created_at,updated_at
+     FROM dev_jobs WHERE requested_by='mel-autonomy' AND status IN ('QUEUED','PLANNING','CLAIMED','TEACHER_APPROVED','WAITING_TEACHER',
    'COUNCIL_COMPLETE','READY_FOR_REVIEW','COMMITTED','WAITING_DEPENDENCY','REPAIR_REQUIRED')
- ORDER BY CASE WHEN status IN ('CLAIMED','READY_FOR_REVIEW','COMMITTED') THEN 0
-   WHEN status='TEACHER_APPROVED' THEN 1
-   WHEN status IN ('WAITING_TEACHER','PLANNING','COUNCIL_COMPLETE','REPAIR_REQUIRED') THEN 2
-   ELSE 3 END, created_at DESC, id LIMIT 10`;
+     ${missionOrder} LIMIT 10) d
+   LIMIT 10 OFFSET 0) AS dev_jobs
+ ${missionOrder} LIMIT 10`;
 
 export function sanitizeActiveMissions(rows) {
   const token = value => value == null ? null : /^[A-Z][A-Z0-9_:.-]{0,99}$/.test(String(value)) ? value : 'UNSTRUCTURED_VALUE_REDACTED';
@@ -268,7 +304,7 @@ export function sanitizeActiveMissions(rows) {
           const value=row['check_'+key];
           return [key,value===1?true:value===0?false:null];
         })) : null,
-      journal_present:row.journal_present===1,plan_matches_target:row.plan_matches_target===1,
+      journal_present:row.journal_present===1,plan_matches_target:row.plan_matches_target===1?true:row.plan_matches_target===0?false:null,
       phase: /^[a-z_]{1,30}$/.test(String(row.phase || '')) ? row.phase : null,
       ...Object.fromEntries(['attempts','max_attempts','retry_after','queue_round'].map(key => [key, count(row[key])])),
       ...Object.fromEntries(['exhausted','context_present','context_matches','admission_rotatable','passive_queue'].map(key => [key, row[key] === 1])),

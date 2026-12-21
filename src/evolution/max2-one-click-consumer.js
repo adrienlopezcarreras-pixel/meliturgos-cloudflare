@@ -13,7 +13,7 @@ import {AUTONOMY_RUNTIME_LEASE_KEY} from './autonomy-runtime-lease.js';
 import {MAINTENANCE_FENCE_ID} from '../maintenance/maintenance-gate.js';
 const wait=code=>({ok:false,code});
 const hash=async v=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(v)))),b=>b.toString(16).padStart(2,'0')).join('');
-export async function consumeMax2OneClickIntent({env,job,runtimeLeaseOwner,signal,now=Date.now}={}){
+export async function consumeMax2OneClickIntent({env,job,runtimeLeaseOwner,signal,fetchImpl=fetch,now=Date.now}={}){
  try{
   const policy=readMax2OneClickPolicy(env),db=env?.DB;
   if(!policy||!db?.prepare||signal?.aborted||!job?.id)return wait('MAX2_ONE_CLICK_UNAVAILABLE');
@@ -33,7 +33,7 @@ export async function consumeMax2OneClickIntent({env,job,runtimeLeaseOwner,signa
   if((control.max2_candidate_authorization||control.reason?.startsWith('owner-candidate-package-'))&&!candidateScope)
     return wait('MAX2_LOCAL_PUBLICATION_DISABLED');
   if(candidateScope&&(bridge.request.target_sha!==workerSha||bridge.request.candidate.sha!==workerSha))
-    return wait('TEACHER_APPROVAL_CANDIDATE_SHA_STALE');
+    return wait('MAX2_LOCAL_APPROVED_RELEASE_PENDING');
   // This is a digest of a real machine-checked review, not a human signature.
   const review={schema:'mel.max2.one-click-review/v1',policy,workerSha,launchGateDigest:intent.launchGateDigest,
     ownerControlVersion:intent.ownerControlVersion,jobId:current.id,jobRevision:current.updated_at,
@@ -55,6 +55,21 @@ export async function consumeMax2OneClickIntent({env,job,runtimeLeaseOwner,signa
   const transport=" AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND platform='windows' AND halted=0 AND json_extract(metadata,'$.max2_structured_plan_contract')='v1')";
   if(structured&&!await db.prepare("SELECT 1 AS ok WHERE 1"+transport).bind(local.device_id).first())
     return wait('MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE');
+  // A signed release can move between Teacher approval and the first
+  // planning tick (e.g. while the PC lacks RAM). Keep the one-shot intent
+  // intact until a fresh remote head matches. The planner still rechecks
+  // independently after the grant write, including during inspection.
+  if(candidateScope){
+   try{
+    const {inspectMax2PackageHead}=await import('./autonomy-implementation-planner.js');
+    const head=await inspectMax2PackageHead(env,bridge,fetchImpl);
+    if(head!==workerSha)return wait('MAX2_LOCAL_APPROVED_HEAD_UNCONFIRMED');
+   }catch(error){
+    const changed=error?.code==='TEACHER_APPROVAL_CANDIDATE_SHA_STALE'&&
+     error.approved_candidate_sha===workerSha&&/^[a-f0-9]{40}$/.test(error.current_candidate_sha)&&error.current_candidate_sha!==workerSha;
+    return wait(changed?'MAX2_LOCAL_APPROVED_RELEASE_PENDING':'MAX2_LOCAL_APPROVED_HEAD_UNCONFIRMED');
+   }
+  }
   const at=now();
   if(signal?.aborted||!max2OneClickIntentMatches(intent,control,readMax2OneClickPolicy(env),at)||
      !await verifyMax2AutonomyLeaseFence({db,owner:runtimeLeaseOwner,now:at}))return wait('MAX2_ONE_CLICK_FENCE_CHANGED');
@@ -64,11 +79,11 @@ export async function consumeMax2OneClickIntent({env,job,runtimeLeaseOwner,signa
   const updatedAt=Math.max(at,Number(control.updated_at)+1);
   const next={...control,updated_at:updatedAt,max2_cutover:grant,max2_one_click_review:review};
   delete next.max2_one_click_intent;
-  const sql='UPDATE dev_bridge_state SET last_seen=?,status=?,metadata_json=? WHERE '+AUTONOMY_CONTROL_CAS_PREDICATE+
+  const sql='UPDATE dev_bridge_state SET last_seen=?,status=?,metadata_json=? WHERE '+AUTONOMY_CONTROL_CAS_PREDICATE+' AND metadata_json=?'+
     " AND EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=? AND last_seen>?)"+
     " AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND upper(status) NOT IN ('CLEAR','RUNNING'))"+
     " AND EXISTS (SELECT 1 FROM dev_jobs WHERE id=? AND status='TEACHER_APPROVED' AND updated_at=? AND result_json=? AND plan_json IS ? AND optional_context IS ?)"+(structured?transport:"");
-  const result=await db.prepare(sql).bind(updatedAt,next.status,JSON.stringify(next),...autonomyControlCasValues(control),
+  const result=await db.prepare(sql).bind(updatedAt,next.status,JSON.stringify(next),...autonomyControlCasValues(control,{exact:true}),
     AUTONOMY_RUNTIME_LEASE_KEY,'LEASED:'+runtimeLeaseOwner,at,MAINTENANCE_FENCE_ID,current.id,row.updated_at,row.result_json,row.plan_json,row.optional_context??null,...(structured?[local.device_id]:[])).run();
   if(Number(result?.meta?.changes??result?.changes??0)!==1)return wait('MAX2_ONE_CLICK_FENCE_CHANGED');
   return {ok:true,code:'MAX2_ONE_CLICK_GRANT_RECORDED'};

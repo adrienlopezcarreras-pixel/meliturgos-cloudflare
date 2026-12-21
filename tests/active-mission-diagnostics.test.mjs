@@ -325,3 +325,80 @@ test('the two planner receipts report distinct observations, independent of olde
  }
  assert.ok(Buffer.byteLength(ACTIVE_MISSION_DIAGNOSTIC_SQL)<100000);
 });
+
+test('checkpoint follows exactly the active Teacher request after a rotation and never uses an archived command',async t=>{
+ const db=sqliteD1();t.after(()=>db.close());await missionTables(db);
+ const id='PRIVATE_JOB',deviceId='PRIVATE_DEVICE',requestId='PRIVATE_CURRENT',modelDigest='PRIVATE_MODEL',workerSha='a'.repeat(40);
+ const current={schema:'mel.max2.local-teacher-receipt/v1',requestId,commandId:'PRIVATE_COMMAND',deadlineAt:10,sessionId:'PRIVATE_SESSION',
+  identity:{jobId:id,requestId,deviceId,workerSha,ownerControlVersion:3,modelDigest,candidateSha:workerSha}};
+ const old={requestId:'PRIVATE_OLD',commandId:'PRIVATE_PRIOR',deadlineAt:9,
+  identity:{deviceId:'PRIVATE_OTHER',workerSha:'b'.repeat(40),ownerControlVersion:2,modelDigest:'PRIVATE_PREVIOUS'}};
+ const inspect=async(receipts,prepared=true)=>{
+  const result={teacher_bridge:{request:{request_id:requestId,target_sha:workerSha}},
+    ...(prepared?{work_dag:{status:'RUNNING',candidate_sha:workerSha,nodes:[{payload:{deviceId,modelDigest}},{payload:{deviceId}}],
+       max2_authority:{workerSha,ownerControlVersion:3,jobId:id,teacherRequestId:requestId}}}:{}),
+    max2_local_teacher_receipts:receipts};
+  await db.prepare('INSERT OR REPLACE INTO dev_jobs(rowid,id,status,requested_by,optional_context,result_json,created_at,updated_at) VALUES(1,?,?,?,?,?,?,?)')
+    .bind(id,'TEACHER_APPROVED','mel-autonomy','{}',JSON.stringify(result),1,6).run();
+  const raw=await db.prepare(ACTIVE_MISSION_DIAGNOSTIC_SQL).first();
+  const safe=sanitizeActiveMissions([raw]).jobs[0];
+  assert.doesNotMatch(JSON.stringify({raw,safe}),/PRIVATE/);
+  return safe;
+ };
+ await db.prepare("INSERT INTO computer_commands(id,device_id,status,created_at,finished_at,plan_json,session_id) VALUES(?,?,'SUCCEEDED',0,1,'{}',?)")
+   .bind(current.commandId,deviceId,current.sessionId).run();
+ for(const records of [[old,current],[current,old],[null,42,'PRIVATE_TEXT',current],[...Array(7).fill(old),current]]){
+  const checks=(await inspect(records)).checkpoint_checks;
+  for(const key of ['teacher','authority','worker','owner','device','model','command'])assert.equal(checks[key],true,key);
+ }
+ assert.equal((await inspect([old,current],false)).plan_matches_target,null);
+ for(const records of [[old],[current,current],[current,{...current,commandId:'PRIVATE_OTHER'}],[],[current,{...old,requestId}],
+    [...Array(8).fill(old),current],{one:current},null,[{...current,schema:'other'}],[{...current,identity:null}],
+    [{...current,identity:{...current.identity,candidateSha:old.identity.workerSha}}],
+    [{...current,identity:{...current.identity,requestId:old.requestId}}],
+    [{...current,identity:{...current.identity,jobId:'PRIVATE_DIFFERENT'}}]]){
+  const checks=(await inspect(records)).checkpoint_checks;
+  for(const key of ['teacher','worker','owner','device','model','command'])assert.notEqual(checks[key],true,key);
+ }
+ const mismatched=(await inspect([old,{...current,sessionId:'PRIVATE_CHANGED'}])).checkpoint_checks;
+ assert.equal(mismatched.command,false);
+ for(const change of ["error_code='FAILED'","error_code=NULL,finished_at=10","finished_at=-1","status='CLAIMED',finished_at=NULL"]){
+  await db.prepare('UPDATE computer_commands SET '+change).run();
+  assert.equal((await inspect([old,current])).checkpoint_checks.command,false);
+ }
+ for(const invalid of [null,'1',true,42,undefined]){
+  assert.equal(sanitizeActiveMissions([{plan_matches_target:invalid}]).jobs[0].plan_matches_target,null);
+ }
+ assert.equal(sanitizeActiveMissions([{plan_matches_target:0}]).jobs[0].plan_matches_target,false);
+});
+
+test('mission cap preserves execution priority across many reviews and ignores other owners',async t=>{
+ const db=sqliteD1();t.after(()=>db.close());await missionTables(db);
+ const add=async(i,status,owner='mel-autonomy')=>{
+  const id='PRIVATE_JOB'+i,requestId='PRIVATE_REQUEST'+i,identity={jobId:id,requestId};
+  const receipts=Array.from({length:8},(_,j)=>({requestId:i%8===j?requestId:'old'+j,identity}));
+  if(i%3===0)receipts[(i+1)%8]={requestId,identity};
+  const result={teacher_bridge:{request:{request_id:requestId}},max2_local_teacher_receipts:receipts,
+    work_dag:{status:'RUNNING'}};
+  await db.prepare('INSERT INTO dev_jobs VALUES(?,?,?,null,?,?,?,?)')
+   .bind(id,status,owner,JSON.stringify({roadmap_id:'GEN2-'+i}),JSON.stringify(result),i,i+5).run();
+ };
+ for(let i=10;i<110;i++)await add(i,'TEACHER_APPROVED');
+ await add(1,'CLAIMED');
+ await add(2,'COMMITTED');
+ await add(111,'CLAIMED','owner-chat');
+ await add(112,'CANCELLED');
+ const count=async()=>db.prepare('SELECT total_changes() n').first();
+ const before=await count();
+ const rows=(await db.prepare(ACTIVE_MISSION_DIAGNOSTIC_SQL).all()).results;
+ assert.equal(rows.length,10);
+ assert.doesNotMatch(JSON.stringify(rows),/PRIVATE/);
+ assert.deepEqual(rows.slice(0,2).map(r=>r.status),['COMMITTED','CLAIMED']);
+ for(const [k,row] of rows.slice(2).entries()){
+  const i=109-k;
+  assert.equal(row.roadmap_id,'GEN2-'+i);
+  assert.equal(row.teacher_receipts,8);
+  assert.equal(row.check_teacher===1,i%3!==0);
+ }
+ assert.deepEqual(await count(),before);
+});

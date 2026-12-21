@@ -4,8 +4,15 @@ import {isMax2LocalTeacherApproval} from './max2-preteacher-admission.js';
 import {makeMax2OneClickIntent,normalizeMax2OneClickIntent,max2OneClickIntentMatches} from './max2-one-click-policy.js';
 
 const storedCas = Symbol('autonomy-control-stored-cas');
-export function autonomyControlCasValues(control) {
-  return control[storedCas] || [CONTROL_ID, Number(control.updated_at), control.status, control.source];
+export function autonomyControlCasValues(control, {exact = false} = {}) {
+  const values = control[storedCas];
+  // A grant can span a network read. Bind the original metadata bytes
+  // as well, even if a concurrent stop retained the same timestamp.
+  if (exact) {
+    if (typeof values?.[4] !== 'string') throw new Error('CONTROL_SNAPSHOT_REQUIRED');
+    return values.slice();
+  }
+  return values?.slice(0, 4) || [CONTROL_ID, Number(control.updated_at), control.status, control.source];
 }
 
 const CONTROL_ID = 'mel-autonomy-control';
@@ -223,7 +230,7 @@ export async function readAutonomyControl(db, { memoryState = null } = {}) {
     ...(metadata.max2_one_click_review?.schema==='mel.max2.one-click-review/v1' ? {max2_one_click_review:metadata.max2_one_click_review} : {}),
     ...(metadata.max2_release_reauthorization_required === true || (paused && (metadata.max2_cutover != null || metadata.max2_one_click_intent != null)) || (metadata.max2_cutover != null && !normalizeMax2OwnerCutover(metadata.max2_cutover)) ? { max2_release_reauthorization_required: true } : {}),
   };
-  Object.defineProperty(control, storedCas, { value: [CONTROL_ID, row.last_seen, row.status, metadata.source ?? null] });
+  Object.defineProperty(control, storedCas, { value: [CONTROL_ID, row.last_seen, row.status, metadata.source ?? null, row.metadata_json] });
   return control;
 }
 
