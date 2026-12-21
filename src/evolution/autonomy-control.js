@@ -420,7 +420,12 @@ export async function setAutonomyControl(db, {
   }else if(max2OneClickIntentMatches(current.max2_one_click_intent,next,current.max2_one_click_intent?.policy)){
     next.max2_one_click_intent=current.max2_one_click_intent;
   }
-  const optedIn=source==='owner-ui-launch-gate' && expected_updated_at!==undefined && next.max2_one_click_intent;
+  // A separate owner-signed OIDC audience selects ongoing delivery. Never
+  // reinterpret a historical draft, a generic MAX switch or a chat message.
+  const ownerDelivery=source==='owner-release-command'&&postReleaseMax2Pause(current)&&
+    /^owner-delivery-[1-9]\d{0,15}$/.test(reason)?Number(reason.split('-').at(-1)):null;
+  const optedIn=(source==='owner-ui-launch-gate'||Number.isSafeInteger(ownerDelivery)) &&
+    expected_updated_at!==undefined && next.max2_one_click_intent;
   const keep=optedIn ? next.max2_one_click_intent.policy :
     !ownerActor && (releaseActor || automatic) && next.owner_control_version===current.owner_control_version ? continuing : null;
   if(keep && !next.owner_stopped && !next.repair && (next.max_autonomy || next.max_remembered)){
@@ -430,8 +435,10 @@ export async function setAutonomyControl(db, {
     if(source==='verified-release-restore' && next.max_autonomy && next.launch_approved_sha &&
        current.launch_approved_sha!==next.launch_approved_sha && !next.max2_cutover)
       next.owner_control_version=next.updated_at;
+    const deliveryRun=optedIn?ownerDelivery:current.max2_continuity?.deliveryRun;
     next.max2_continuity={schema:'mel.max2.continuity/v1',ownerVersion:next.owner_control_version,
-      decisionAt:optedIn?next.owner_control_version:decision,policy:keep};
+      decisionAt:optedIn?next.owner_control_version:decision,policy:keep,
+      ...(Number.isSafeInteger(deliveryRun)&&deliveryRun>0?{deliveryRun}:{})};
     if(!next.paused && !next.max2_cutover && !next.max2_one_click_intent)
       next.max2_one_click_intent=makeMax2OneClickIntent(keep,next);
   }

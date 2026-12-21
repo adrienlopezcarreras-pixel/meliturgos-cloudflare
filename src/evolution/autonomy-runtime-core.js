@@ -563,7 +563,7 @@ function requestedInspectionQueries(job) {
   return [...new Set(values.map(value => String(value || '').trim().slice(0, 240)).filter(Boolean))].slice(0, 10);
 }
 
-import {previousCoderFeedback} from '../learning/max2-coder-feedback.js';
+import {isCoderFeedback,previousCoderFeedback} from '../learning/max2-coder-feedback.js';
 import {INCIDENT_FIELDS_FORMAT,isMax2ProofPlan} from './max2-local-plan-json.js';
 import {roadmapPlanFormat} from './max2-roadmap-plan.js';
 import {codeContractForRoadmapJob} from '../roadmap/roadmap-code-contracts.js';
@@ -683,7 +683,8 @@ async function inspectCandidateCodeUnbounded(env, job, { fetchImpl = fetch, mini
   const headAfterSha = /^[0-9a-f]{40}$/i.test(String(headAfter?.sha || ''))
     ? String(headAfter.sha).toLowerCase()
     : null;
-  const feedback=localContract?await previousCoderFeedback(env.DB,job).catch(()=>null):null;
+  const advice=job.result_json?.max2_validation?.feedback;
+  const feedback=localContract?(isCoderFeedback(advice)?advice:await previousCoderFeedback(env.DB,job).catch(()=>null)):null;
   const localFocus=localContract?await selectLocalCodeFocus({job,candidateSha:snapshotSha,files:contractFiles,feedback:feedback||undefined}):null;
   return {
     localFocus,feedback,

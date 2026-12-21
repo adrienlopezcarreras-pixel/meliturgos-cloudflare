@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-export async function finishPlanAttempt({env,db,row,plan,dispatches,readMax2LocalCommandClaimFence}){
+export async function finishPlanAttempt({env,db,row,plan,delivery,dispatches,readMax2LocalCommandClaimFence}){
  const p=plan.steps[0].payload;
  const fence=await readMax2LocalCommandClaimFence({env,row,plan,now:Date.now()});
  assert.ok(fence.ok&&fence.required);
@@ -8,15 +8,17 @@ export async function finishPlanAttempt({env,db,row,plan,dispatches,readMax2Loca
   .bind(row.id,row.device_id,...fence.bindings).first();
  assert.equal(claim?.id,row.id);
  assert.equal(p.local_only,true);
- assert.match(p.messages[0].content,/seven string keys/);
- if(dispatches===5){
+ if(!delivery||dispatches<6)assert.match(p.messages[0].content,/seven string keys/);
+ if(!delivery&&dispatches===5){
   await db.prepare("UPDATE computer_commands SET status='FAILED',error_code='SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED',result_json=?,claimed_at=created_at,finished_at=? WHERE id=?")
    .bind('{"outputs":[]}',Date.now(),row.id).run();
   return;
  }
  const answer={decision:'IMPLEMENT',fix:'preserve panel events',reuse:'existing list',test:'reopen keeps two',
   risk:'duplicate rows',rollback:'revert diff',acceptance:'two distinct events'};
- const text=JSON.stringify(dispatches===4?{decision:'IMPLEMENT'}:answer);
+ if(delivery&&dispatches>6)assert.match(p.messages[0].content,/MAX2 local Council/);
+ const text=delivery&&dispatches>6?'REGRESSION':JSON.stringify(dispatches===4?{decision:'IMPLEMENT'}:delivery&&dispatches===6?
+  {find:'blocked === true',replace:'blocked === true || blocked === 1',add:"assert.equal(receipt({blocked:1}).status,'BLOCKED');"}:answer);
  const result={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',
   ollama_cloud_disabled:true,model:p.model,model_digest:p.model_digest,text}]};
  await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',result_json=?,claimed_at=created_at,finished_at=? WHERE id=?")
@@ -84,4 +86,63 @@ export async function checkCpuPlanRecovery({f,tick,read,stage}){
   assert.equal(f.dispatches(),6);
   assert.equal((await read()).result_json.work_dag.status,'COMPLETED');
  }finally{Date.now=real;}
+}
+
+export async function checkTestBridge({f,tick,read}){
+ const {verifyMax2BridgeAuthorization:check}=await import('../../src/evolution/max2-owner-cutover.js');
+ const {readyJobsFromD1}=await import('../../src/evolution/cloud-bridge-dispatch.js');
+ const {db,env}=f,opts={requireLocal:true,env};
+ const steps=[];
+ for(let i=0;i<9;i++){
+  const result=await tick();
+  steps.push(result.max2?.code||result.max2?.kind||result.progress?.block_reason);
+  if(result.max2?.code==='MAX2_LOCAL_BRIDGE_VALIDATION_PENDING')break;
+ }
+ assert.equal(steps.at(-1),'MAX2_LOCAL_BRIDGE_VALIDATION_PENDING',JSON.stringify(steps));
+ const job=await read();
+ assert.equal(f.dispatches(),6);
+ assert.equal((await check(db,job,{requireLocal:true})).allowed,false);
+ assert.equal((await check(db,{...job,files_json:[]},opts)).allowed,false);
+ assert.equal((await check(db,job,opts)).delivery,true);
+ assert.equal((await readyJobsFromD1(db,opts))[0]?.id,job.id);
+ const claimed=await f.canonical.claimPrepared(job.id,opts);
+ assert.equal(claimed?.status,'CLAIMED');
+ assert.equal(await f.canonical.claimPrepared(job.id,opts),null);
+ assert.equal((await check(db,claimed,opts)).delivery,true);
+ const {deliveryResult}=await import('../../src/evolution/max2-delivery.js');
+ const bridge={status:'REPAIR_REQUIRED',mode:'GITHUB_CLOUD_BRIDGE',github_run_id:27,needs_repair:true,applied_files:[],
+  candidate_branch:'candidate/mel-clean-autonomy',candidate_sha:env.MEL_DEPLOYED_GIT_SHA,tests:[{executed:true,passed:false,exit_code:1,command:'test'}]};
+ const identity={sha:bridge.candidate_sha,run_id:27,ref:'refs/heads/main'};
+ const green={...bridge,needs_repair:false,candidate_sha:'8'.repeat(40),applied_files:claimed.files_json.map(f=>f.path),
+  tests:['check','test'].map(command=>({command,executed:true,passed:true,exit_code:0})),status:'READY_FOR_REVIEW'};
+ const passed=await deliveryResult({env,job:claimed,bridge:green,identity});
+ assert.equal(passed?.decision,'AWAIT_EXACT_CI');
+ for(const patch of [{candidate_sha:identity.sha},{tests:[]},{tests:green.tests.slice(1)},{applied_files:['different']},
+  {tests:green.tests.map(t=>({...t,executed:false}))},{tests:green.tests.map(t=>({...t,exit_code:1}))}]){
+  assert.equal(await deliveryResult({env,job:claimed,bridge:{...green,...patch},identity}),null);
+ }
+ const receipt=await deliveryResult({env,job:claimed,bridge,identity});
+ assert.equal(receipt?.decision,'ASK_LOCAL_COUNCIL');
+ assert.equal(await deliveryResult({env,job:claimed,bridge,identity:{...identity,run_id:28}}),null);
+ await db.prepare("UPDATE dev_bridge_state SET status='PAUSED' WHERE bridge_id='mel-autonomy-control'").run();
+ assert.equal((await check(db,claimed,opts)).allowed,false);
+ assert.equal(f.dispatches(),6);
+ await db.prepare("UPDATE dev_bridge_state SET status='MAX_AUTONOMY' WHERE bridge_id='mel-autonomy-control'").run();
+ await f.canonical.update(job.id,{status:'REPAIR_REQUIRED',result_json:{...claimed.result_json,dev_bridge:bridge,max2_delivery_result:receipt},
+  tests_json:bridge.tests},{expected:claimed});
+ const log=[];
+ for(let i=0;i<3;i++){
+  const result=await tick();
+  const after=await read();
+  log.push([result.max2?.code,result.progress?.block_reason,after.status,f.dispatches()]);
+  if(after.status==='PLANNING')break;
+ }
+ assert.equal(f.dispatches(),8,JSON.stringify(log));
+ const fixed=await read();
+ assert.equal(fixed.status,'PLANNING',JSON.stringify(log));
+ assert.equal(fixed.result_json.max2_validation.feedback,'REGRESSION');
+ const a=await db.prepare('SELECT metadata_json FROM dev_bridge_state WHERE bridge_id=?').bind(fixed.result_json.max2_validation.archive).first();
+ assert.deepEqual(JSON.parse(a.metadata_json).job.files_json,claimed.files_json);
+ assert.equal((await tick()).max2.kind,'TEACHER_REQUEST_QUEUED');
+ assert.equal((await read()).result_json.teacher_bridge.request.spec.local_coder_feedback,'REGRESSION');
 }

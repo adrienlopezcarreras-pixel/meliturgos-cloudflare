@@ -12,7 +12,7 @@ import {isEmptyTeacherCpuAbort} from './max2-teacher-cpu-receipt.js';
 const wait=code=>({kind:'WAIT',code,replayAllowed:false,cloudFallbackAllowed:false,activationAuthorized:false});
 const sha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,180}$/.test(v);
-const field='max2_local_journal';
+import {councilIndex} from './max2-validation-council.js';
 const modelDigestValid=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 
 export async function createMax2LocalOperation(args={}){
@@ -40,6 +40,7 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
   const payload=structuredClone(inputs);
   const op=await createMax2LocalOperation({...operation,inputs:payload});
   if(op.operationId!==operation.operationId)return wait('MAX2_LOCAL_OPERATION_MISMATCH');
+  const field=councilIndex(op.nodeId)>=0?'max2_council_journal':'max2_local_journal';
   const db=env.DB;
   const fence=createMax2CanonicalFence({db,repository,leaseOwner,operation:op,verifyOwnerCutover,verifyRuntimeFence,signal,now});
   let localBlock='MAX2_LOCAL_COMPUTE_WAIT';

@@ -61,6 +61,11 @@ export async function runMax2RuntimeHandoff({env,job,runtimeLeaseOwner,signal,fe
   }
  }
  if(!selection.allowed)return wait(localRequired&&env.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true'?'MAX2_LOCAL_RUNTIME_DISABLED':selection.code);
+ if(job.status==='REPAIR_REQUIRED'&&job.result_json?.max2_delivery_result?.decision==='ASK_LOCAL_COUNCIL'){
+  const {consultValidationCouncil}=await import('./max2-validation-council.js');
+  const advice=await consultValidationCouncil({env,job,runtimeLeaseOwner,signal,selection});
+  if(advice)return advice;
+ }
  if(isMax2ReceiptMission(job)&&(job.status==='REPAIR_REQUIRED'||
     (job.status==='READY_FOR_REVIEW'&&job.result_json?.dev_bridge?.needs_repair===true)||
     (job.status==='FAILED'&&(job.result_json?.candidate_ci_failure||job.result_json?.repair_cycle))))
@@ -112,8 +117,14 @@ export async function runMax2RuntimeHandoff({env,job,runtimeLeaseOwner,signal,fe
   }
   if(!await verify(before))return wait('MAX2_RUNTIME_AUTHORITY_REQUIRED');
   if(reason)return wait(reason);
-  const proof=await verifyMax2BridgeAuthorization(env.DB,before,{requireLocal:true});
+  const proof=await verifyMax2BridgeAuthorization(env.DB,before,{requireLocal:true,env});
   if(!await verify(before))return wait('MAX2_RUNTIME_AUTHORITY_REQUIRED');
+  if(proof?.allowed===true&&proof.delivery===true&&proof.localProofVerified===true){
+   const implementation=before.result_json.implementation_proposal;
+   const bridgePreparation=reusablePackage(before,implementation);
+   if(!bridgePreparation)return wait('MAX2_LOCAL_PUBLICATION_PROOF_INVALID');
+   return {...wait('MAX2_LOCAL_BRIDGE_VALIDATION_PENDING'),kind:'MAX2_BRIDGE_PACKAGE_PREPARED',implementation,bridgePreparation};
+  }
   if(proof?.allowed!==false||proof.localProofVerified!==true||
      proof.code!=='MAX2_LOCAL_BRIDGE_LIVE_QUALIFICATION_REQUIRED')
    return wait('MAX2_LOCAL_PUBLICATION_PROOF_INVALID');

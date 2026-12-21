@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-validation-puis-conseil-20261221',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Distinguer validation, échec de test et résultat inconnu pour un paquet local.',
+    input: 'La préparation locale est terminée. Le pont rapporte le résultat de la validation.',
+    before: 'Redemander une revue après un succès ou interrompre toute la file pour un seul test en échec.',
+    after: 'Vérifier le mandat signé, le reçu du pont et le SHA. En cas de succès, vérifier la CI de cette candidate. Après un test exécuté en échec sans application, solliciter deux modèles locaux, archiver les preuves et reprendre la même mission avec Teacher. Maintenir les commandes incertaines en observation.',
+    rationale: 'Une absence de reçu ne prouve aucun échec. La correction doit repasser la validation et rester révocable.',
+    tests: ['tests/core-supervision.test.mjs','tests/gen2/max2-local-teacher-review.test.mjs','tests/max2-continuity.test.mjs'],
+    tags: ['max2','local','council','validation'],
+    validated: true,
+    quality: 1,
+    created_at: 1797879060000
+  }),
+  Object.freeze({
     id: 'codex-max2-reprise-plan-cpu-20261221',
     source: 'codex',
     domain: 'autonomy',

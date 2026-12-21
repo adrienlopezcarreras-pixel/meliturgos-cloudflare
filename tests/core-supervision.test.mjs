@@ -259,6 +259,23 @@ test('manual owner launch requires a signed exact release, respects STOP and can
  assert.equal(grant.max2_one_click_intent.policy.localPublication,false);
  assert.equal(grant.max2_cutover,undefined);
  assert.equal((await call(special,prepare)).status,409);
+ const deliver={...input,confirm:'DELIVER_LOCAL_MAX2'};
+ const delivery=await sign({aud:['mel-max2-owner-delivery',sha,input.owner_version,input.revision].join('.')});
+ await set({});
+ assert.equal((await call(special,deliver)).status,403);
+ assert.equal((await call(delivery,prepare)).status,403);
+ assert.equal((await call(token,deliver)).status,403);
+ await set({source:'owner-ui',reason:'owner-stop'});
+ assert.equal((await call(delivery,deliver)).status,409);
+ await set({});
+ const allowed=await call(delivery,deliver);
+ assert.equal(allowed.status,200);
+ assert.equal((await allowed.json()).delivery_until_stop,true);
+ const live=JSON.parse((await DB.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first()).metadata_json);
+ assert.equal(live.max2_continuity.deliveryRun,123);
+ assert.equal(live.max2_continuity.ownerVersion,live.owner_control_version);
+ assert.equal(live.max2_cutover,undefined);
+ assert.equal((await call(delivery,deliver)).status,409);
 });
 
 test('a knowledge gap produces a local redacted question and only recognized Mentor categories',()=>{

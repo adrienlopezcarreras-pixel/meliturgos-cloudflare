@@ -1253,7 +1253,7 @@ export class D1DevJobRepository {
    * This is used by the cloud fallback so it can never race the local bridge:
    * whichever executor changes TEACHER_APPROVED -> CLAIMED first owns the job.
    */
-  async claimPrepared(id,{requireLocal=false}={}) {
+  async claimPrepared(id,{requireLocal=false,env=null}={}) {
     await this.init();
     const job = await this.get(id);
     const approved = isPreparedDevBridgeJob(job);
@@ -1261,7 +1261,7 @@ export class D1DevJobRepository {
     if (!approved && !unapplied) return null;
     const pilot=isMax2ReceiptMission(job);
     const needsAuthority=pilot||(requireLocal&&job.requested_by==='mel-autonomy');
-    const authority=needsAuthority?await verifyMax2BridgeAuthorization(this.db,job,{requireLocal}):null;
+    const authority=needsAuthority?await verifyMax2BridgeAuthorization(this.db,job,{requireLocal,env}):null;
     if(needsAuthority&&!authority?.allowed)return null;
     const expected = approved ? 'TEACHER_APPROVED' : 'READY_FOR_REVIEW';
 

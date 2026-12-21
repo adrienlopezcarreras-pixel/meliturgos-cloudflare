@@ -63,6 +63,7 @@ const diagnostics=new Map([
  ['MAX2_LOCAL_PUBLICATION_DISABLED','La préparation locale du paquet est désactivée sur cette version.'],
  ['MAX2_LOCAL_PACKAGE_HEAD_UNCONFIRMED',max2Decision('MAX2_LOCAL_PACKAGE_HEAD_UNCONFIRMED').message],
  ['MAX2_LOCAL_PUBLICATION_PROOF_INVALID',max2Decision('MAX2_LOCAL_PUBLICATION_PROOF_INVALID').message],
+ ['MAX2_LOCAL_BRIDGE_VALIDATION_PENDING',max2Decision('MAX2_LOCAL_BRIDGE_VALIDATION_PENDING').message],
  ['MAX2_LOCAL_BRIDGE_LIVE_QUALIFICATION_REQUIRED','Le paquet attend une qualification indépendante sur le poste réel.'],
  ['MAX2_LOCAL_TEACHER_COMPUTE_WAIT','Teacher attend des ressources sur le PC.'],
  ['MAX2_LOCAL_COMMAND_COMPUTE_WAIT','Le modèle local attend des ressources sur le PC.']
