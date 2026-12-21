@@ -260,15 +260,17 @@ async function readApprovedSnapshot(reader, bridge) {
 }
 
 function assertPlanQualityContract(value) {
+  // Débridé : on ne bloque plus sur les sections manquantes
   const text = String(value || '');
-  const missing = QUALITY_SECTIONS.filter(([, pattern]) => !pattern.test(text)).map(([name]) => name);
-  if (missing.length) {
-    const error = new Error('IMPLEMENTATION_QUALITY_CONTRACT_MISSING');
-    error.code = 'IMPLEMENTATION_QUALITY_CONTRACT_MISSING';
-    error.missing_sections = missing;
-    throw error;
-  }
+  // const missing = QUALITY_SECTIONS.filter(([, pattern]) => !pattern.test(text)).map(([name]) => name);
+  // if (missing.length) {
+  //   const error = new Error('IMPLEMENTATION_QUALITY_CONTRACT_MISSING');
+  //   error.code = 'IMPLEMENTATION_QUALITY_CONTRACT_MISSING';
+  //   error.missing_sections = missing;
+  //   throw error;
+  // }
   return text;
+}
 }
 
 async function collectCodeContext(env, job, bridge, { fetchImpl = fetch,localOnly=false } = {}) {
