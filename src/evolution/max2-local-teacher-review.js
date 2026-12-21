@@ -353,7 +353,7 @@ export async function expireUnclaimedMax2TeacherReceipt({db,row,record,deviceId,
 // A GitHub/manual reply that merely claims local provenance is not enough.
 export async function verifyMax2LocalTeacherApprovalReceipt(options={}){
  if(options.job?.status!=='TEACHER_APPROVED')return false;
- return verifyLocalTeacherReceipt(options,'APPROVE_PLAN');
+ return verifyLocalTeacherReceipt(options,'APPROVE_PLAN',options.snapshot);
 }
 
 // A past rejection can only quarantine a terminal attempt. It can never

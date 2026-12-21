@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-export async function finishPlanAttempt({env,db,row,plan,delivery,expiry,deadline,dispatches,readMax2LocalCommandClaimFence}){
+export async function finishPlanAttempt({env,db,row,plan,delivery,incomplete,expiry,deadline,dispatches,readMax2LocalCommandClaimFence}){
  const p=plan.steps[0].payload;
  if(expiry&&dispatches===5){
   // Simulate the executor's conditional timeout without a native claim.
@@ -14,6 +14,11 @@ export async function finishPlanAttempt({env,db,row,plan,delivery,expiry,deadlin
   .bind(row.id,row.device_id,...fence.bindings).first();
  assert.equal(claim?.id,row.id);
  assert.equal(p.local_only,true);
+ if(incomplete&&dispatches===6){
+  await db.prepare("UPDATE computer_commands SET status='FAILED',error_code='SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE',result_json=?,claimed_at=created_at,finished_at=? WHERE id=?")
+   .bind('{"outputs":[]}',Date.now(),row.id).run();
+  return;
+ }
  if(!delivery||dispatches<6)assert.match(p.messages[0].content,/seven string keys/);
  if(deadline&&dispatches===5){
   await db.prepare("UPDATE computer_commands SET status='FAILED',error_code='SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED',result_json=?,claimed_at=created_at+1,finished_at=? WHERE id=?")

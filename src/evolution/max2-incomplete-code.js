@@ -1,0 +1,132 @@
+// A failed, empty Ollama inference is evidence of no generated patch.
+// Archive it and request a different, smaller task under a new review.
+// No command, model invocation or bridge mutation is permitted here.
+import {planSha256} from '../portability/atomic-dispatch.mjs';
+import {isMax2Profile} from '../devices/companion-compute-admission.js';
+import {verifyWorkDag} from '../work/work-dag.js';
+import {AUTONOMY_RUNTIME_LEASE_KEY} from './autonomy-runtime-lease.js';
+import {MAINTENANCE_FENCE_ID} from '../maintenance/maintenance-gate.js';
+import {SINGLE_FLIGHT_AUTONOMY_JOB_SQL} from './provider-exhaustion-rotation.js';
+import {isMax2LocalTeacherApproval} from './max2-preteacher-admission.js';
+import {verifyMax2LocalTeacherApprovalReceipt} from './max2-local-teacher-review.js';
+import {createMax2LocalOperation} from './max2-local-step.js';
+import {candidateLaunch,signedPackageReviewMatches} from './max2-candidate-qualification.js';
+import {makeMax2OneClickIntent,readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
+import {hasEmptyTeacherOutput} from './max2-teacher-cpu-receipt.js';
+import {MAX_AUTONOMOUS_REPAIR_ATTEMPTS} from './autonomy-repair-policy.js';
+
+const errorCode='SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE';
+const node='max2-implement-1';
+const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const time=n=>Number.isSafeInteger(n)&&n>0;
+const readCommand='SELECT status,session_id,plan_json,result_json,error_code,created_at,claimed_at,finished_at FROM computer_commands WHERE id=? AND device_id=?';
+const commandFence=' AND EXISTS(SELECT 1 FROM computer_commands WHERE id=? AND device_id=? AND status=? AND session_id=? AND plan_json=? AND result_json IS ? AND error_code IS ? AND created_at=? AND claimed_at IS ? AND finished_at=?)';
+
+async function verifyInference(db,job,policy){
+ const j=job.result_json,p=j.implementation_proposal,i=j.max2_implementation_intent;
+ const dag=j.work_dag,a=dag?.max2_authority,proof=p?.max2_receipt_proof,records=j.max2_local_journal;
+ const request=j.teacher_bridge.request;
+ if(!isMax2LocalTeacherApproval(job)||request.provenance?.source!=='MEL_RUNTIME_CRON'||
+    ![6,7].includes(request.spec?.local_planning_prompt_version)||j.teacher_bridge.evidence?.runtime_generated!==true||
+    a?.executionPolicy!=='LOCAL_ONLY'||a.jobId!==job.id||a.teacherRequestId!==request.request_id||
+    a.workerSha!==a.candidateSha||a.candidateSha!==request.target_sha||!time(a.ownerControlVersion)||
+    dag.job_id!==job.id||dag.candidate_sha!==a.candidateSha||dag.status!=='COMPLETED'||dag.nodes.length!==2||
+    proof?.executionPolicy!=='LOCAL_ONLY'||proof.dagDigest!==dag.integrity_sha256||proof.dagId!==dag.id||
+    proof.receipts.length!==2||p.status!=='READY'||p.candidate_sha!==a.candidateSha||
+    p.teacher_request_id!==request.request_id||p.candidate_write_performed!==false||p.production_touched!==false||
+    i?.schema!=='mel.max2.implementation-intent/v1'||i.executionPolicy!=='LOCAL_ONLY'||i.nodeId!==node||
+    i.planDigest!==await planSha256(JSON.stringify(p))||records?.length!==3||
+    new Set(records.map(r=>r.commandId)).size!==3||!await verifyWorkDag(dag))return null;
+ const bindings=[];
+ for(const [index,r] of records.entries()){
+  const coder=index===2,spec=coder?policy.implementationSpec:policy.modelSpecs[index];
+  const n=coder?null:dag.nodes[index],q=coder?i:proof.receipts[index];
+  if(r.nodeId!==(coder?node:'max2-plan-'+(index+1))||r.schema!=='mel.max2.local-receipt/v1'||
+     !r.commandId||!r.sessionId||!r.leaseOwner||r.deviceId!==spec.deviceId||!time(r.deadlineAt)||
+     q.receiptId!==r.operationId||q.model!==spec.model||q.modelDigest!==spec.modelDigest||
+     (coder?(q.deviceId!==spec.deviceId||q.outputLimit!==spec.outputLimit):
+       (n.id!==r.nodeId||n.status!=='COMPLETED'||n.result?.resultDigest!==q.resultDigest||q.nodeId!==r.nodeId||q.commandId!==r.commandId)))return null;
+  const x=await db.prepare(readCommand).bind(r.commandId,r.deviceId).first();
+  if(!x||x.session_id!==r.sessionId||!time(x.created_at)||!time(x.claimed_at)||!time(x.finished_at)||
+     x.created_at>x.claimed_at||x.claimed_at>x.finished_at||x.finished_at>=r.deadlineAt||
+     r.deadlineAt>x.created_at+120000||x.finished_at>Date.now()||
+     await planSha256(x.plan_json)!==r.planDigest)return null;
+  if(coder){
+   if(x.status!=='FAILED'||x.error_code!==errorCode||!hasEmptyTeacherOutput(x))return null;
+  }else if(x.status!=='SUCCEEDED'||x.error_code!=null||typeof x.result_json!=='string'||
+    await planSha256(x.result_json)!==q.resultDigest)return null;
+  const plan=JSON.parse(x.plan_json),s=plan.steps?.[0],v=s?.payload;
+  if(plan.schema!=='mel.sovereignty.local-command/v1'||plan.owner_authorized!==true||plan.internal_executor!==true||
+     plan.steps?.length!==1||s.action!=='sovereignty.ai.invoke'||v?.local_only!==true||
+     !isMax2Profile(v.required_compute_profile)||v.model!==spec.model||v.model_digest!==spec.modelDigest||
+     v.owner_inference_deadline_ms!==r.deadlineAt||v.max_tokens!==spec.outputLimit||v.temperature!==0)return null;
+  const op=await createMax2LocalOperation({...a,jobRevision:job.updated_at,nodeId:r.nodeId,phase:coder?'IMPLEMENT':'PLAN',
+   deviceId:r.deviceId,model:v.model,modelDigest:v.model_digest,policy:'LOCAL_ONLY',
+   inputs:{messages:v.messages,max_tokens:v.max_tokens,...(v.schema_mode!==undefined?{schema_mode:v.schema_mode}:{})}});
+  if(op.operationId!==r.operationId||op.requestDigest!==(coder?i.requestDigest:n.payload.requestDigest))return null;
+  bindings.push(r.commandId,r.deviceId,x.status,x.session_id,x.plan_json,x.result_json,x.error_code,x.created_at,x.claimed_at,x.finished_at);
+ }
+ return {a,bindings};
+}
+
+export async function recoverIncompleteCode({env,job,runtimeLeaseOwner:owner,signal}){
+ const db=env.DB,j=job?.result_json;
+ if(signal?.aborted||!owner||job?.status!=='TEACHER_APPROVED'||job.requested_by!=='mel-autonomy'||
+    !job.optional_context?.roadmap_id||job.optional_context.work_mode==='VERIFY_RUNTIME'||
+    j?.max2_local_journal?.at(-1)?.nodeId!==node||j.bridge_preparation||j.bridge_preparation_attempt||
+    j.dev_bridge||j.bridge_package||j.max2_delivery_result||j.candidate_ci_failure||j.max2_repair_revision||
+    j.repair_cycle||j.max2_council_journal||j.mentor_proposal_checkpoint||j.council_review||j.autonomy_completion||j.teacher_handoff||
+    j.last_teacher_handoff||job.patch_json||!same(job.files_json,[])||!same(job.tests_json,[]))return null;
+ const last=j.max2_local_journal.at(-1),count=j.max2_code_recovery?.attempt??0;
+ if(!Number.isSafeInteger(count)||count<0||count>=MAX_AUTONOMOUS_REPAIR_ATTEMPTS)return null;
+ const end=await db.prepare(readCommand).bind(last.commandId,last.deviceId).first();
+ if(end?.status!=='FAILED'||end.error_code!==errorCode||!hasEmptyTeacherOutput(end))return null;
+ const row=await db.prepare("SELECT last_seen,status,metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first();
+ const c=JSON.parse(row.metadata_json),scope=candidateLaunch(env,c),policy=readMax2OneClickPolicy(env);
+ if(!scope?.deliveryRun||!policy||!c.max_remembered||c.owner_stopped||c.repair_invalid)return null;
+ const verified=await verifyInference(db,job,policy);
+ if(!verified)return null;
+ const {a,bindings}=verified;
+ if(a.ownerControlVersion<scope.decisionAt||a.ownerControlVersion>scope.ownerControlVersion)return null;
+ if(c.max2_cutover){
+  if(c.max2_cutover.ownerControlVersion!==a.ownerControlVersion||
+     !await signedPackageReviewMatches(env,c,c.max2_cutover,job))return null;
+ }else if(c.max2_one_click_review||a.ownerControlVersion>=scope.ownerControlVersion||
+  !max2OneClickIntentMatches(c.max2_one_click_intent,c,policy))return null;
+ const snapshot={};
+ if(!await verifyMax2LocalTeacherApprovalReceipt({env,job,policy,intent:a,snapshot}))return null;
+ const t=snapshot.teacher;
+ if(!t||j.max2_local_journal.some(r=>r.commandId===t.commandId))return null;
+ bindings.push(t.commandId,t.deviceId,t.status,t.session_id,t.plan_json,t.result_json,t.error_code,t.created_at,t.claimed_at,t.finished_at);
+ const key='max2-incomplete-code:'+await planSha256(JSON.stringify([job.id,last.commandId,last.planDigest]));
+ const now=Math.max(Date.now(),job.updated_at+1,c.updated_at+1);
+ const next={...c,updated_at:now};
+ delete next.max2_cutover;
+ delete next.max2_one_click_review;
+ next.max2_one_click_intent=makeMax2OneClickIntent(policy,next,now);
+ if(!next.max2_one_click_intent||signal?.aborted)return null;
+ const result=JSON.stringify({autonomy_queue_pass:j.autonomy_queue_pass,max2_validation:j.max2_validation,
+  max2_code_recovery:{archive:key,attempt:count+1,reason:errorCode,previous_request:a.teacherRequestId}});
+ const archive=JSON.stringify({event:crypto.randomUUID(),job,reason:errorCode,deliveryRun:scope.deliveryRun,replaySafe:false});
+ const guard=" AND status='TEACHER_APPROVED' AND requested_by='mel-autonomy' AND id=("+SINGLE_FLIGHT_AUTONOMY_JOB_SQL+")"+
+   " AND updated_at=? AND goal=? AND json(result_json)=json(?) AND json(files_json)=json('[]') AND json(tests_json)=json('[]')"+
+   " AND json(optional_context) IS json(?) AND json(plan_json) IS json(?) AND COALESCE(patch_json,'null')='null'"+
+   " AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control' AND status=? AND last_seen=? AND metadata_json=?)"+
+   " AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=? AND last_seen>?)"+
+   " AND NOT EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND COALESCE(upper(status),'') NOT IN ('CLEAR','RUNNING'))"+commandFence.repeat(4);
+ const archiveRow=db.prepare("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) SELECT ?,?,'INCOMPLETE',? WHERE EXISTS(SELECT 1 FROM dev_jobs WHERE id=?"+guard+")")
+  .bind(key,now,archive,job.id,job.updated_at,job.goal,JSON.stringify(j),JSON.stringify(job.optional_context),
+   job.plan_json==null?null:JSON.stringify(job.plan_json),row.status,row.last_seen,row.metadata_json,
+   AUTONOMY_RUNTIME_LEASE_KEY,'LEASED:'+owner,now,MAINTENANCE_FENCE_ID,...bindings);
+ const reopen=db.prepare("UPDATE dev_jobs SET status='PLANNING',result_json=?,updated_at=?,error=NULL,plan_json=? WHERE id=? AND updated_at=?"+
+  " AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND last_seen=? AND status='INCOMPLETE' AND metadata_json=?)")
+  .bind(result,now,JSON.stringify({max2_execution_policy:'LOCAL_ONLY'}),job.id,job.updated_at,key,now,archive);
+ const release=db.prepare("UPDATE dev_bridge_state SET last_seen=?,metadata_json=? WHERE bridge_id='mel-autonomy-control' AND metadata_json=?"+
+  " AND EXISTS(SELECT 1 FROM dev_jobs WHERE id=? AND updated_at=? AND status='PLANNING' AND result_json=?)")
+  .bind(now,JSON.stringify(next),row.metadata_json,job.id,now,result);
+ if(signal?.aborted)return null;
+ const written=await db.batch([archiveRow,reopen,release]);
+ if(written.length!==3||!written.every(x=>x.meta?.changes===1))return null;
+ return {handled:true,kind:'LOCAL_CODE_FAILURE_ARCHIVED',code:'MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED',
+  advanced:true,releaseAuthorized:false,cloudFallbackAllowed:false};
+}

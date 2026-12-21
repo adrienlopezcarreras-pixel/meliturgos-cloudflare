@@ -683,7 +683,7 @@ async function inspectCandidateCodeUnbounded(env, job, { fetchImpl = fetch, mini
   const headAfterSha = /^[0-9a-f]{40}$/i.test(String(headAfter?.sha || ''))
     ? String(headAfter.sha).toLowerCase()
     : null;
-  const advice=job.result_json?.max2_validation?.feedback;
+  const advice=job.result_json?.max2_code_recovery?'FORMAT':job.result_json?.max2_validation?.feedback;
   const feedback=localContract?(isCoderFeedback(advice)?advice:await previousCoderFeedback(env.DB,job).catch(()=>null)):null;
   const localFocus=localContract?await selectLocalCodeFocus({job,candidateSha:snapshotSha,files:contractFiles,feedback:feedback||undefined}):null;
   return {
@@ -846,6 +846,8 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
       ...(proofQuestions?{local_proof_questions:proofQuestions}:{}),
       ...(incidentPlan&&transport==='bounded-text-v1'?{local_incident_format:INCIDENT_FIELDS_FORMAT}:{}),
       ...(proofPlan?{local_proof_result:'ok-v1'}:{}),
+      ...(proofPlan&&env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED==='OWNER_SIGNED_CANDIDATE'
+        ?{local_proof_code:'handler-fixture-v1'}:{}),
       ...(proofPlan&&transport==='bounded-text-v1'?{local_proof_transport:transport,local_proof_format:proofQuestions?'keys-en-v3':'keys-en-v2'}:{}),
       ...(localFocus&&feedback ? {local_coder_feedback:feedback} : {}),
       next: reviewOnly ? 'Review only; implementation requires a separate exact owner cutover.' : 'ChatGPT Teacher reviews repository evidence and may implement the smallest tested candidate change.',
@@ -938,6 +940,11 @@ async function prepareMax2TeacherFromScheduler({env,job,runtimeLeaseOwner,signal
   const wait = code => ({handled:true,kind:'WAIT',code,advanced:false,
     releaseAuthorized:false,cloudFallbackAllowed:false});
   if(job?.status==='TEACHER_APPROVED'&&localTeacherEnabled(env)){
+    if(job.result_json?.max2_implementation_intent && job.result_json?.max2_local_journal?.length===3){
+      const {recoverIncompleteCode}=await import('./max2-incomplete-code.js');
+      const reopened=await recoverIncompleteCode({env,job,runtimeLeaseOwner,signal}).catch(()=>null);
+      if(reopened)return reopened;
+    }
     const canonical=new D1DevJobRepository(env?.DB);
     const admission=await inspectMax2PreTeacherAdmission({env,repository:canonical,job,runtimeLeaseOwner,signal,purpose:max2RetirementPurpose(job)});
     if(admission.allowed){

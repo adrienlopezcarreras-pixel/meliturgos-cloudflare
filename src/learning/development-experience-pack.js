@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-code-incomplet-et-test-compact-20261221',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Reprendre une génération de code interrompue sans répéter la commande ni réutiliser son autorisation.',
+    input: 'Le calcul local du code a échoué avec une sortie vide après deux résultats de planification valides.',
+    before: 'Le reçu terminal restait attaché au codeur et chaque cycle répétait le même diagnostic.',
+    after: 'Vérifier ensemble la décision de livraison, la revue, les deux calculs et la sortie vide. Archiver les preuves et demander une nouvelle revue sous verrou. Pour les recettes, réserver les jetons du codeur à la fonction et aux données du test. Construire les assertions positive et négative puis appliquer les validateurs habituels.',
+    rationale: 'Une réponse partielle doit rester en observation. La génération du cadre de test réduit le volume demandé au modèle sans transformer son résultat en preuve de réussite.',
+    tests: ['tests/gen2/max2-local-teacher-review.test.mjs','tests/max2-registered-proof.test.mjs'],
+    tags: ['max2','local','implementation','receipts'],
+    validated: true,
+    quality: 1,
+    created_at: 1797892980000
+  }),
+  Object.freeze({
     id: 'codex-max2-cycle-reel-priorite-et-livraison-20261221',
     source: 'codex',
     domain: 'autonomy',

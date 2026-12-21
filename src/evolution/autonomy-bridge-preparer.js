@@ -664,7 +664,10 @@ async function generateMax2Implementation({env,repository,current,authority,impl
     planningVersion:current.result_json.teacher_bridge.request?.spec?.local_planning_prompt_version,
     proofResult:current.result_json.teacher_bridge.request?.spec?.local_proof_result,
     feedback:current.result_json.teacher_bridge.request?.spec?.local_coder_feedback}:{})});
- const messages=local&&request.proofTarget&&request.messages?request.messages:[{role:'user',content:request.prompt}];
+ const compact=local&&request.proofTarget&&current.result_json.teacher_bridge.request.spec.local_proof_code==='handler-fixture-v1'
+  ?await import('../learning/max2-compact-proof.js'):null;
+ const messages=compact?compact.compactProofMessages(request,current.goal,current.result_json.implementation_proposal.selected.text):
+  local&&request.proofTarget&&request.messages?request.messages:[{role:'user',content:request.prompt}];
  const inputs={messages,max_tokens:spec.outputLimit};
  const args={...authority,nodeId:'max2-implement-1',jobRevision:current.updated_at,model:spec.model,inputs};
  let operation,runStep;
@@ -713,7 +716,8 @@ async function generateMax2Implementation({env,repository,current,authority,impl
  };
  let proposal;
  try{
-  proposal=await validateMax2MentorResponse({raw:result.text,request,pathExists,provenance:{
+  const raw=compact?compact.expandProofFixture(result.text,request):result.text;
+  proposal=await validateMax2MentorResponse({raw,request,pathExists,provenance:{
    source:'max2-receipt-code',model:operation.model,receiptId:local?result.operationId:result.receiptId,resultDigest:result.resultDigest,
    ...(local?{executionPolicy:'LOCAL_ONLY',modelDigest:result.modelDigest,commandId:result.commandId}:{})}});
   if(incident){
