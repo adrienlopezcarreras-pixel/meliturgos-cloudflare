@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-report-atomique-apres-echec-repete-20261221',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Libérer la file après plusieurs échecs locaux vérifiés sans autoriser de rejeu.',
+    input: 'Un incident prioritaire conserve sa place après une paire rejetée et un plan interrompu. Une nouvelle interruption bloque les autres missions.',
+    before: 'Relire la mission et le dernier reçu alors que le registre, son instantané et les commandes antérieures peuvent encore changer.',
+    after: 'Après changement de version et de mandat, vérifier toute la chaîne de reçus et la génération du registre dans la même écriture conditionnelle. Regrouper les paramètres des longues chaînes pour rester sous la limite D1. Reporter au second passage sans compter de livraison.',
+    rationale: 'Le changement de file exige une preuve stable de chaque échec. La mission suivante doit obtenir sa propre revue sans réutiliser celle du travail reporté.',
+    tests: ['tests/gen2/max2-local-teacher-review.test.mjs','tests/full-interface-max2-feedback.test.mjs'],
+    tags: ['max2','d1','queue','receipts'],
+    validated: false,
+    quality: 1,
+    created_at: 1797856902611
+  }),
+  Object.freeze({
     id: 'codex-max2-cible-code-et-test-incident-20261221',
     source: 'codex',
     domain: 'autonomy',

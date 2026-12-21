@@ -220,7 +220,7 @@ async function fixture(fn,{manualClaims=false,ownerProfile=null,cpuFailureAt=0,t
     }
     const pair=badPlan?.startsWith('PAIR_');
     if(pair&&[2,3,5,7,8].includes(dispatches)){
-     await pairReply({env,db,row,plan,dispatches,job:await canonical.get(receiptJobId)});continue;
+     await pairReply({env,db,row,plan,dispatches,badPlan,job:await canonical.get(receiptJobId)});continue;
     }
     const boundedReview=badPlan==='TRANSPORT_BEFORE_GRANT';
     if(planningFixture&&!pair&&badPlan!=='ASK'&&(boundedReview?[3,4]:[2,3,6,7,9,10]).includes(dispatches)){
@@ -1282,7 +1282,7 @@ test('heartbeat admits a single verified CORE incident '+(badPlan==='REJECT'?'an
   const path=fresh.optional_context.inspection_paths.find(p=>url.endsWith('/contents/'+p+'?ref='+opts.workerSha));
   if(!path){
     const p=new URL(url).pathname.split('/contents/')[1];
-    if(throughCode&&p&&/^(src|tests)\/[a-zA-Z0-9._\/-]+$/.test(p)&&!p.includes('..')&&url.endsWith('?ref='+opts.workerSha)){
+    if((throughCode||badPlan?.startsWith('PAIR_YIELD_'))&&p&&/^(src|tests)\/[a-zA-Z0-9._\/-]+$/.test(p)&&!p.includes('..')&&url.endsWith('?ref='+opts.workerSha)){
       const content=readFileSync(p);
       return Response.json({type:'file',path:p,sha:'a'.repeat(40),size:content.length,encoding:'base64',content:content.toString('base64')});
     }

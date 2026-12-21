@@ -1887,6 +1887,8 @@ function autonomyCycleFeedback(label,tick){
   const reason=tick?.progress?.block_reason||tick?.max2?.code||'';
   const status=tick?.status||tick?.job?.status||'';
   const detail=reason||status;
+  if(reason==='MAX2_LOCAL_PLAN_DEFERRED'&&tick?.max2?.kind==='LOCAL_TEACHER_PARKED')
+    return label+' · Plan reporté au second passage. Reçus conservés, aucune commande renvoyée.';
   if(reason==='MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED'&&tick?.max2?.kind==='LOCAL_TEACHER_STALE_ARCHIVED')
     return label+' · Ancienne inspection archivée. Nouvelle revue Teacher à vérifier.';
   const waiting=tick?.paused===true||tick?.max2?.kind==='WAIT'||Boolean(tick?.progress?.block_reason)||/DISABLED|BLOCKED|REQUIRED|FAILED|EXHAUSTED/.test(String(status));
@@ -1928,6 +1930,8 @@ function syncCycleFeedback(wd,control,resetEpoch){
       status==='WAITING_EXTERNAL'?'en attente':'étape à vérifier';
     const reason=['BLOCKED','WAITING_EXTERNAL'].includes(status)&&/^[A-Z][A-Z0-9_]{2,94}$/.test(wd.last_block_reason||'')?' · '+wd.last_block_reason:'';
     next.text=(paused||status==='PENDING'?'MAX2 · ':'Dernier cycle MAX2 · ')+label+reason;
+    if(reason===' · MAX2_LOCAL_PLAN_DEFERRED')
+      next.text='Dernier cycle MAX2 · Plan reporté au second passage. Les autres missions peuvent avancer.';
     if(next.text!==prior.text)node.textContent=next.text;
     cycleFeedbackNodes.set(node,next);
   }

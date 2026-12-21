@@ -171,10 +171,11 @@ function retirablePlanShape(job,completed,unsubmitted=false){
  const prior=j?.max2_local_planning_archive??[];
  const resumed=completed&&hasResumedMax2TeacherSlot(job)&&Array.isArray(prior)&&prior.length===1&&
     ['mel.max2.completed-planning-archive/v1','mel.max2.failed-planning-archive/v1','mel.max2.interrupted-pair-archive/v1','mel.max2.unsubmitted-planning-archive/v1'].includes(prior[0]?.schema)&&prior[0].jobId===job.id;
- // Only the first replacement after one rejected CORE pair may present
- // this single failed command for verification. The shape grants no retry.
+ // A rejected pair may be followed by one incomplete replacement.
+ // A further failure can only yield the slot, never start another call.
  const afterPair=!completed&&!unsubmitted&&!interrupted&&version===6&&
-   spec.local_incident_plan==='bounded-text-v1'&&prior.length===1;
+   spec.local_incident_plan==='bounded-text-v1'&&
+   (prior.length===1||prior.length===2&&prior[1]?.schema==='mel.max2.failed-planning-archive/v1');
  if(!j||!Array.isArray(prior)||(prior.length&&!resumed&&!hasRetainedProofSlot(job)&&
     !((unsubmitted||completed||afterPair)&&hasRetainedIncidentSlot(job)))||
     !d||d.status!==(completed?'COMPLETED':'RUNNING')||d.job_id!==job.id||d.candidate_branch!=='candidate/mel-clean-autonomy'||

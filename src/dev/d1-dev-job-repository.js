@@ -768,21 +768,48 @@ export class D1DevJobRepository {
     const rows = committed ? [committed.teacher,...committed.commands] : guard ? [guard.command] : [];
     // Bind the previous rejected pair to the same write as the incomplete
     // replacement. Never accept a stale earlier result between reads.
+    const ledger=committed?.priorProof?.ledger;
     if (committed?.priorProof) {
-      const pair = j.result_json.max2_local_planning_archive;
-      const {teacher,commands} = committed.priorProof;
-      if (pair?.length !== 1 || pair[0]?.localJournal?.length !== 2 ||
-          teacher?.status !== 'SUCCEEDED' || !Array.isArray(commands) || commands.length !== 2 ||
-          commands.some((c,i)=>c.status!=='SUCCEEDED'||c.commandId!==pair[0].localJournal[i].commandId||
-            c.session_id!==pair[0].localJournal[i].sessionId||c.deviceId!==pair[0].localJournal[i].deviceId)) throw conflict();
-      rows.push(teacher,...commands);
+      if (!ledger||!Number.isSafeInteger(ledger.repairs)||ledger.repairs<1||typeof ledger.request_json!=='string') throw conflict();
+      const archives=j.result_json.max2_local_planning_archive;
+      const chain=committed.priorProof.chain??[committed.priorProof];
+      if (!Array.isArray(chain)||chain.length!==archives?.length||![1,2].includes(chain.length)) throw conflict();
+      for (const [k,proof] of chain.entries()) {
+        const {teacher,commands}=proof, archive=archives[k], journal=archive?.localJournal;
+        const request=archive?.workDag?.max2_authority?.teacherRequestId;
+        const reviews=j.result_json.teacher_bridge_history?.filter(h=>h.request?.request_id===request);
+        if (!request||reviews?.length!==1||teacher?.status!=='SUCCEEDED'||
+            teacher.commandId!==reviews[0].review?.provenance?.command_id||
+            journal?.length!==2-k||!Array.isArray(commands)||commands.length!==journal.length||
+            commands.some((c,i)=>c.status!==(k?'FAILED':'SUCCEEDED')||c.commandId!==journal[i].commandId||
+              c.session_id!==journal[i].sessionId||c.deviceId!==journal[i].deviceId)) throw conflict();
+        rows.push(teacher,...commands);
+      }
       if (new Set(rows.map(c=>c.commandId)).size!==rows.length) throw conflict();
     }
+    // Eight receipts plus the lease and job CAS exceed D1's 100 parameter
+    // limit. Bind the larger set once, comparing the original strings
+    // without parsing, trimming or re-encoding any plan or result.
+    const packed=rows.length>5;
+    const checks=rows.map(row=>[row.commandId,row.deviceId,row.session_id,
+      row.status,row.error_code,row.created_at,row.claimed_at,row.finished_at,row.plan_json,row.result_json]);
+    const exactChain=` AND (SELECT count(*) FROM json_each(?) x JOIN computer_commands c
+      ON c.id=json_extract(x.value,'$[0]') AND c.device_id=json_extract(x.value,'$[1]')
+      AND c.session_id=json_extract(x.value,'$[2]') AND c.status=json_extract(x.value,'$[3]')
+      AND c.error_code IS json_extract(x.value,'$[4]') AND c.created_at=json_extract(x.value,'$[5]')
+      AND c.claimed_at IS json_extract(x.value,'$[6]') AND c.finished_at=json_extract(x.value,'$[7]')
+      AND c.plan_json=json_extract(x.value,'$[8]') AND c.result_json IS json_extract(x.value,'$[9]'))=?`;
     const exactResults = rows.length ? ` AND id=(${SINGLE_FLIGHT_AUTONOMY_JOB_SQL})
       AND ?>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)` +
-      ` AND EXISTS(SELECT 1 FROM computer_commands WHERE id=? AND device_id=? AND session_id=?
+      (packed?exactChain:` AND EXISTS(SELECT 1 FROM computer_commands WHERE id=? AND device_id=? AND session_id=?
         AND status=? AND error_code IS ? AND created_at=? AND claimed_at IS ? AND finished_at=?
-        AND plan_json=? AND result_json IS ?)`.repeat(rows.length) : '';
+        AND plan_json=? AND result_json IS ?)`.repeat(rows.length)) : '';
+    // The incident and the immutable generation snapshot must still
+    // designate this job at the instant we release its execution slot.
+    const exactLedger=ledger?` AND EXISTS (SELECT 1 FROM mel_error_ledger e
+      JOIN mel_error_repair_snapshot s ON s.fingerprint=e.fingerprint AND s.generation=e.repairs
+      WHERE e.job_id=dev_jobs.id AND e.status='QUEUED' AND e.source=? AND e.code=?
+        AND e.fingerprint=? AND e.repairs=? AND s.request_json=?)`:'';
     const exactOwner = guard ?
       ` AND requested_by='mel-autonomy' AND goal IS ? AND optional_context IS ?
         AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control' AND metadata_json=?)` : '';
@@ -793,15 +820,15 @@ export class D1DevJobRepository {
       AND EXISTS(SELECT 1 FROM computer_commands WHERE id=? AND device_id=? AND session_id=?
         AND status='SUCCEEDED' AND error_code IS NULL AND created_at=? AND finished_at=? AND plan_json=? AND result_json=?)
       AND NOT EXISTS(${planCommandConflictSql})` : '';
-    const write = await this.prepareRuntimeMutation('UPDATE dev_jobs SET goal=?,optional_context=?,updated_at=?,status=?,plan_json=?,files_json=?,patch_json=?,tests_json=?,result_json=?,candidate_branch=?,approval_status=?,error=? WHERE id=? AND (status IS NULL OR status<>\'CANCELLED\') AND updated_at=? AND status IS ? AND COALESCE(result_json,\'null\')=? AND COALESCE(plan_json,\'null\')=?' + noDispatch + exactOwner + exactResults)
+    const write = await this.prepareRuntimeMutation('UPDATE dev_jobs SET goal=?,optional_context=?,updated_at=?,status=?,plan_json=?,files_json=?,patch_json=?,tests_json=?,result_json=?,candidate_branch=?,approval_status=?,error=? WHERE id=? AND (status IS NULL OR status<>\'CANCELLED\') AND updated_at=? AND status IS ? AND COALESCE(result_json,\'null\')=? AND COALESCE(plan_json,\'null\')=?' + noDispatch + exactOwner + exactLedger + exactResults)
       .bind(n.goal, JSON.stringify(n.optional_context), n.updated_at, n.status, JSON.stringify(n.plan_json), JSON.stringify(n.files_json || []), JSON.stringify(n.patch_json), JSON.stringify(n.tests_json || []), JSON.stringify(n.result_json), n.candidate_branch, n.approval_status, n.error, id, raw.updated_at, raw.status, raw.result_json ?? 'null', raw.plan_json ?? 'null',
         ...(empty ? [empty.expiresAt,empty.slotRaw,
           empty.teacher.commandId,empty.device,empty.teacher.session_id,empty.teacher.created_at,empty.teacher.finished_at,
           empty.teacher.plan_json,empty.teacher.result_json,
           empty.device,empty.created,n.updated_at,empty.created,j.updated_at] : []),
         ...(exactOwner ? [raw.goal,raw.optional_context,guard.control] : []),
-        ...(rows.length ? [guard.expiresAt,...rows.flatMap(row=>[row.commandId,row.deviceId,row.session_id,
-          row.status,row.error_code,row.created_at,row.claimed_at,row.finished_at,row.plan_json,row.result_json])] : []))
+        ...(ledger?[ledger.source,ledger.code,ledger.fingerprint,ledger.repairs,ledger.request_json]:[]),
+        ...(rows.length ? [guard.expiresAt,...(packed?[JSON.stringify(checks),checks.length]:checks.flat())] : []))
       .run();
     if (write.meta?.changes === 0) throw conflict();
     const updated = await this.get(id);
