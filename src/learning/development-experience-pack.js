@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-expiration-concurrente-20261221',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Rapprocher après une reprise la preuve d’expiration d’une commande locale de Teacher.',
+    input: 'Plusieurs services peuvent clore la même commande avant sa prise en charge. Le premier à écrire détermine le code terminal.',
+    before: 'Reconnaître uniquement le code écrit par Teacher et laisser les autres expirations exactes en attente indéfinie.',
+    after: 'Vérifier les conditions de chaque écriture terminale, exclure toute annulation et comparer la ligne de commande et le mandat dans la transaction qui archive la tentative. Préserver les plafonds et exiger une nouvelle inspection si la cible a changé.',
+    rationale: 'Une preuve lue avant la consultation du dépôt peut avoir changé au moment de modifier la mission.',
+    tests: ['tests/gen2/max2-local-teacher-review.test.mjs','tests/helpers/max2-teacher-expiry.mjs'],
+    tags: ['max2','teacher','expiry','atomicity'],
+    validated: false,
+    quality: 1,
+    created_at: 1797823418835
+  }),
+  Object.freeze({
     id: 'codex-ci-observation-livraison-20261221',
     source: 'codex',
     domain: 'autonomy',
