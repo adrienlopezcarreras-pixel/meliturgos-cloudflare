@@ -722,9 +722,9 @@ export async function retireStaleMax2LocalTeacherApproval({env,job,repository,ru
    ...(planningArchive?{work_dag:null,max2_local_journal:[],max2_local_planning_archive:archives}:{})};
   const plan={...job.plan_json,revision:{requested_at:at,previous_request_id:r.request_id,
    previous_target_sha:r.target_sha,reason,reuse_council_preflight:true}};
-  // A verified priority incident already holds the single execution slot.
-  // QUEUED would demote it to a passive retry behind the entire roadmap.
-  // Preserve only this slot. The next tick must re-inspect and re-authorize.
+  // A delivery schedule returns a retired incident to the queue only
+  // after verifying and archiving its old work. A one-off repair keeps
+  // its slot. The next tick must re-inspect and re-authorize.
   if(transportChanged&&!await needsBoundedPlanReview(env,job))return wait('MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE');
   // One immediate review on the *new* Worker and owner intent only. A
   // copied template is not success. A valid alternative, uncertain receipt
@@ -733,7 +733,7 @@ export async function retireStaleMax2LocalTeacherApproval({env,job,repository,ru
   const reconsider=completed&&archives.length===1&&result.autonomy_queue_pass==null&&
    r.spec.local_proof_transport==='bounded-text-v1'&&r.spec.local_proof_questions===undefined&&
    await collectProofLearningQuestions(db,{...job,result_json:next});
-  const keep=transportChanged||reconsider||job.optional_context?.source==='error-ledger'&&
+  const keep=transportChanged||reconsider||!control.max2_continuity?.deliveryRun&&job.optional_context?.source==='error-ledger'&&
     await (await import('./core-repair.js')).verifiedCoreRepair(db,job);
   const controlRow=planning&&!unsubmitted?await db.prepare(
    "SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first():null;

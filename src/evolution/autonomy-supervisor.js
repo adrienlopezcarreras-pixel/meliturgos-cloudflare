@@ -604,10 +604,22 @@ export class AutonomySupervisor {
         row.optional_context?.source==='error-ledger' && !isSecondPassQueued(row));
       const priorityRepair = candidate?.optional_context?.source==='error-ledger' &&
         await (await import('./core-repair.js')).verifiedCoreRepair(this.repository.db,candidate);
-      if (!holder && priorityRepair)
-        return {created:false,job:candidate,next:current.next,complete:false};
+      if (!holder && priorityRepair) {
+        // With continuous delivery, an idle slot belongs to an eligible
+        // roadmap item first. A verified incident keeps its evidence and
+        // waits through the ordinary dependency path. Never displace a holder.
+        const {readAutonomyControl,continuousLocalPolicy}=await import('./autonomy-control.js');
+        const c=await readAutonomyControl(this.repository.db);
+        const roadmapTurn=c.max_autonomy&&!c.paused&&c.max2_continuity?.deliveryRun&&
+          continuousLocalPolicy(c)&&(current.next||current.active.some(row=>{
+            const item=roadmapById.get(roadmapIdFromJob(row));
+            return row.status==='QUEUED'&&item&&!isVerifiedRoadmap(item)&&
+              !BLOCKED_ROADMAP.has(item.status)&&!unmet(item).length;
+          }));
+        if(!roadmapTurn)return {created:false,job:candidate,next:current.next,complete:false};
+      }
       const lower = current.active.find(job => job.requested_by === 'mel-autonomy'
-        && !(priorityRepair && holder.id===job.id)
+        && !(priorityRepair && holder?.id===job.id)
         && !roadmapById.has(roadmapIdFromJob(job))
         && ['QUEUED','TEACHER_APPROVED','WAITING_TEACHER','COUNCIL_COMPLETE','REPAIR_REQUIRED'].includes(job.status)
         && !['RUNNING','IN_PROGRESS','CLAIMED','READY_FOR_REVIEW'].includes(job.result_json?.dev_bridge?.status));

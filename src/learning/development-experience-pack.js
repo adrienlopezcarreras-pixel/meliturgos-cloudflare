@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-cycle-reel-priorite-et-livraison-20261221',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Tester le cycle complet de livraison locale, y compris les transitions de version et la reprise après échec.',
+    input: 'La préparation de la publication et sa clôture appelaient la même pause. Le cycle pouvait prendre un incident avant un objectif disponible.',
+    before: 'Une reprise prématurée interrompait une nouvelle mission. Le contrôle général des réparations interceptait aussi les tests échoués avant leur analyse.',
+    after: 'Conserver la pause technique durant les preuves, reprendre après leur clôture et servir la feuille de route en premier. Rattacher un échec de test attesté à sa livraison pour consulter le Council local puis reprendre la revue.',
+    rationale: 'Un test du cycle entier vérifie que les décisions des composants restent applicables ensemble et que la pause du propriétaire prévaut.',
+    tests: ['tests/max2-continuity.test.mjs','tests/gen2/max2-local-teacher-review.test.mjs'],
+    tags: ['max2','local','roadmap','delivery'],
+    validated: true,
+    quality: 1,
+    created_at: 1797887400000
+  }),
+  Object.freeze({
     id: 'codex-max2-fin-calcul-local-apres-prise-20261221',
     source: 'codex',
     domain: 'autonomy',
