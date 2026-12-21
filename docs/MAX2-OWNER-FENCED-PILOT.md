@@ -514,3 +514,13 @@ La suite `tests/max2-registered-proof.test.mjs` exerce cette transition sur
 le bus avec SQLite en mémoire et vérifie les associations par objectif dans
 une seule requête. Les profils de ce test sont temporaires. Aucun appel de
 production ni reçu de matériel ne résulte de ces essais.
+
+### Vérification des objectifs MEL-SEC-03 et MEL-REL-02
+
+Après une lecture concordante du fichier de référence, CORE vérifie la CI de la révision déployée. Le contrôle réutilise la réservation de lecture, limitée à une observation par demi-heure après un succès. Il effectue au plus cinq lectures supplémentaires sur le dépôt GitHub configuré, sans texte du chat ni appel de modèle.
+
+Pour chaque révision, le reçu doit identifier la suite complète sur la branche candidate, les étapes de sécurité et les deux pièces GitHub non expirées, puis la publication depuis main. La CI doit avoir réussi avant le début de la mise en production. CORE compare les métadonnées des pièces et les résultats des étapes. La vérification du contenu des archives reste à la charge de la procédure de publication. Les lectures ordinaires de l’historique ne valident aucun de ces deux objectifs.
+
+GitHub classe les demandes par date de création. La lecture accepte une liste complète de cinq exécutions au plus, avec un seul succès par workflow. Une autre demande peut uniquement avoir été annulée avant la fin de ce succès sur la même branche et la même révision. Une tentative encore ouverte, une erreur ou une chronologie ambiguë laissent la preuve en attente.
+
+Un reçu sans événement du bus, une révision différente ou un arrêt pendant le contrôle empêchent de valider la preuve. La consultation se fait en lecture seule. Elle ne modifie ni le mandat de MAX2 ni les exigences du Council. Voir également [la directive sur les modèles](WORKERS_AI_DEPRECATION_20261106.md).

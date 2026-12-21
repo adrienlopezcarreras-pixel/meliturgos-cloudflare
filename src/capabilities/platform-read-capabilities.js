@@ -1,3 +1,4 @@
+import {inspectDeployedCi} from '../diagnostics/core-release-evidence.js';
 import { D1CloudflareApiRelayStore } from '../platform/cloudflare-api-relay.js';
 import { D1GitHubActionRelayStore } from '../platform/github-action-relay.js';
 import { classifyRepositoryIssue } from '../diagnostics/core-reader-sample.js';
@@ -291,12 +292,12 @@ export function registerPlatformReadCapabilities(bus, { env = {}, fetchImpl = fe
     id: 'github.actions.runs.read',
     name: 'GitHub Actions runs',
     category: 'development',
-    version: '1.0.0',
+    version: '1.1.0',
     provider: 'github',
-    description: 'Reads a bounded list of workflow runs for the single configured MELITURGOS GitHub repository.',
+    description: 'Reads a bounded list of workflow runs for the configured repository or verifies the deployed candidate and its release.',
     input_schema: {
       type: 'object',
-      properties: { limit: { type: 'integer', minimum: 1, maximum: MAX_LIST } },
+      properties: { deployed_candidate: { type:'boolean' }, limit: { type: 'integer', minimum: 1, maximum: MAX_LIST } },
       additionalProperties: false,
     },
     output_schema: { type: 'object', additionalProperties: true },
@@ -304,11 +305,26 @@ export function registerPlatformReadCapabilities(bus, { env = {}, fetchImpl = fe
     permissions: [],
     health: githubRepository ? 'DEGRADED' : 'UNAVAILABLE',
     enabled: true,
-    healthcheck: async () => probeHealth(
-      () => githubRunsBody(1),
+    reuse_read_probe: true,
+    healthcheck: async scope => probeHealth(
+      () => {
+        const input=scope?.input;
+        const observation=input?.deployed_candidate===true
+          ? inspectDeployedCi(githubRepository,env.MEL_DEPLOYED_GIT_SHA||
+              (typeof MEL_DEPLOYED_GIT_SHA!=='undefined'?MEL_DEPLOYED_GIT_SHA:''),
+              path=>requestJson(fetchImpl,GITHUB_API+'/repos/'+repositoryPath(githubRepository)+path,
+                {token:githubToken,code:'GITHUB_ACTIONS_READ_FAILED'}))
+          : githubRunsBody(1);
+        if(input?.deployed_candidate===true)scope.observation=observation;
+        return observation;
+      },
       githubRepository ? '' : 'GITHUB_REPOSITORY_NOT_CONFIGURED',
     ),
-  }, async input => {
+  }, async (input,context,scope) => {
+    if(input.deployed_candidate===true){
+      if(!scope?.observation)throw capabilityError('CANDIDATE_CI_EVIDENCE_INCOMPLETE');
+      return scope.observation;
+    }
     const count = limit(input.limit);
     const { body, transport, snapshot_at } = await githubRunsBody(count);
     const runs = (Array.isArray(body.workflow_runs) ? body.workflow_runs : []).slice(0, count).map(row => ({

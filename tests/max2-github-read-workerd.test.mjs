@@ -36,7 +36,7 @@ test('CORE and MAX2 can inspect the pinned GitHub repository from workerd withou
   `;
   const files=['capabilities/capability-bus','capabilities/platform-read-capabilities','capabilities/github-code-capabilities',
     'security/approval-gates','security/permissions','security/validation','core/contracts',
-    'diagnostics/core-development','diagnostics/core-reader-sample','evolution/max2-approved-path-existence',
+    'diagnostics/core-development','diagnostics/core-release-evidence','diagnostics/core-reader-sample','evolution/max2-approved-path-existence',
     'platform/github-action-relay','platform/cloudflare-api-relay'];
   const mf=new Miniflare(convertV4MiniflareOptions({
     cf:false,compatibilityDate:config.compatibility_date,compatibilityFlags:config.compatibility_flags,

@@ -155,7 +155,7 @@ test('MAX2 and Worker transport lessons load once and only qualify for training 
   const engine=new LearningEngine({memory:new MemoryStub()});
   const corrections=await engine.corrections({limit:500});
   const bundle=await engine.trainingBundle({minQuality:0.95,limit:500});
-  for(const id of ['codex-max2-preuves-cumulatives-20261221','codex-max2-preuve-bus-20261221','codex-max2-preuve-pendant-attente-20261221','codex-max2-pause-et-chronologie-20261220','codex-max2-profile-commande-20261220',
+  for(const id of ['codex-ci-observation-livraison-20261221','codex-max2-preuves-cumulatives-20261221','codex-max2-preuve-bus-20261221','codex-max2-preuve-pendant-attente-20261221','codex-max2-pause-et-chronologie-20261220','codex-max2-profile-commande-20261220',
     'codex-max2-admission-et-diagnostic-20261220','codex-workers-fetch-recepteur-20261220']){
     const lesson=DEVELOPMENT_EXPERIENCE_PACK.find(item=>item.id===id);
     assert.equal(validateAgentExperience(lesson).ok,true);
