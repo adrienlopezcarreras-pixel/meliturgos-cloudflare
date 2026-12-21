@@ -149,3 +149,13 @@ test('no retry after the first stable proof, including after a write',async()=>{
   assert.equal(f.counts().writes,driftAt===3?0:1);
  }
 });
+
+test('mixed edge identity after the first three waits must converge before any database access',async()=>{
+ const f=propagation((type,i)=>type==='sha'&&i<9&&i%2===1?failedSha:undefined);
+ const result=await finalizePausedReleaseRollback(f.args);
+ assert.equal(result.status,'PAUSED_ROLLBACK_FINALIZED');
+ assert.deepEqual(f.waits,[2000,4000,8000,16000]);
+ assert.equal(f.access.slice(0,f.access.indexOf('SELECT')).filter(x=>x==='wait').length,4);
+ assert.equal(f.counts().writes,1);
+ assert.equal(f.state().max_autonomy,false);
+});

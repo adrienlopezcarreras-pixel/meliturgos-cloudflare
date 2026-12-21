@@ -204,22 +204,42 @@ node -e 'const d=require("./production-launch-pause.json"); if(d?.ok!==true||d?.
 
 BACKUP_READY=0
 for BACKUP_ATTEMPT in $(seq 1 3); do
-  BACKUP_CODE="$(curl --silent --show-error --max-time 180 \
+  if ! BACKUP_CODE="$(curl --silent --show-error --max-time 180 \
     --header "x-mel-launch-bootstrap: ${BOOTSTRAP_TOKEN}" \
     --header "content-type: application/json" \
     --data '{"phase":"backup"}' \
     --output production-launch-backup.json \
     --write-out '%{http_code}' \
-    "${BASE_URL}/api/internal/release-launch-bootstrap" || true)"
+    "${BASE_URL}/api/internal/release-launch-bootstrap")"; then
+    echo 'Launch backup transport unconfirmed. Stop before another request.'
+    break
+  fi
   if [ "$BACKUP_CODE" = "200" ]; then
     BACKUP_READY=1
     break
   fi
   echo "Launch backup phase attempt ${BACKUP_ATTEMPT}/3 returned HTTP ${BACKUP_CODE}."
-  if [ -s production-launch-backup.json ]; then
-    node -e 'const fs=require("fs"); const raw=fs.readFileSync("production-launch-backup.json","utf8"); try { const d=JSON.parse(raw); console.log(JSON.stringify({status:d?.status||null,backup:d?.backup||null},null,2)); } catch { console.log(JSON.stringify({transient_non_json_response:raw.slice(0,240)})); }'
+  # Retry only a known pre-handler denial or an explicit failed backup.
+  # A timeout may already have reached the handler. Never echo its body.
+  if [ "$BACKUP_ATTEMPT" = 3 ] || [ ! -s production-launch-backup.json ]; then break; fi
+  if ! node - "$BACKUP_CODE" <<'NODE'
+const fs = require('node:fs');
+try {
+  const d = JSON.parse(fs.readFileSync('production-launch-backup.json', 'utf8'));
+  const refused = process.argv[2] === '401' && d?.ok === false &&
+    d.code === 'BOOTSTRAP_AUTH_REQUIRED' && Object.keys(d).length === 2;
+  const failed = process.argv[2] === '503' && d?.ok === false &&
+    d.phase === 'backup' && d.backup?.ok === false && d.autonomy_started === false;
+  process.exitCode = refused || failed ? 0 : 1;
+} catch { process.exitCode = 1; }
+NODE
+  then break; fi
+  if [ "$BACKUP_CODE" = 401 ]; then
+    # Worker propagation may take longer than two five-second intervals.
+    if [ "$BACKUP_ATTEMPT" = 1 ]; then sleep 15; else sleep 45; fi
+  else
+    sleep 5
   fi
-  sleep 5
 done
 test "$BACKUP_READY" = "1"
 node -e 'const d=require("./production-launch-backup.json"); if(d?.ok!==true||d?.backup?.ok!==true) throw new Error("PRODUCTION_RELEASE_BACKUP_FAILED"); console.log("Production release backup phase passed: "+String(d?.backup?.status||d?.status||"OK"));'

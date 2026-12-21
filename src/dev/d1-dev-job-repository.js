@@ -668,7 +668,7 @@ export class D1DevJobRepository {
     return counts;
   }
 
-  async update(id, patch, { expected = null, unsubmittedPlan = null, submittedPlan = null, expiredTeacher = null, cpuTeacher = null } = {}) {
+  async update(id, patch, { expected = null, unsubmittedPlan = null, submittedPlan = null, expiredTeacher = null, cpuTeacher = null, retiredApproval = null } = {}) {
     await this.init();
     // In-memory CAS must re-read and compare without an intervening await.
     // The fence compares the stored text itself: a re-serialized JSON differs
@@ -685,7 +685,7 @@ export class D1DevJobRepository {
     const snapshot = expected || j;
     const conflict = () => Object.assign(new Error('JOB_UPDATE_CONFLICT'), { code: 'JOB_UPDATE_CONFLICT' });
     const terminalTeacher = expiredTeacher || cpuTeacher;
-    if ((expiredTeacher && cpuTeacher) || (terminalTeacher && !this.db)) throw conflict();
+    if ((expiredTeacher && cpuTeacher) || ((terminalTeacher || retiredApproval) && !this.db)) throw conflict();
     if (snapshot.id !== id || snapshot.updated_at !== j.updated_at
         || snapshot.status !== j.status
         || JSON.stringify(snapshot.result_json) !== JSON.stringify(j.result_json)
@@ -747,13 +747,31 @@ export class D1DevJobRepository {
         !j.result_json?.max2_local_teacher_receipts?.some(r =>
           r.commandId === terminal.commandId && r.sessionId === terminal.session_id && r.identity?.deviceId === terminal.deviceId &&
           r.requestId === j.result_json.teacher_bridge?.request?.request_id))) throw conflict();
-    const rows = committed ? [committed.teacher,...committed.commands] : terminal ? [terminal] : [];
+    if (retiredApproval) {
+      const row = retiredApproval.command;
+      const records = j.result_json?.max2_local_teacher_receipts;
+      const moved = n.result_json?.teacher_bridge_history?.at(-1)?.local_teacher_receipt;
+      if (empty || committed || terminalTeacher || !this[runtimeWriteAuthority] || !expected ||
+          j.status !== 'TEACHER_APPROVED' || j.requested_by !== 'mel-autonomy' || j.goal !== expected.goal ||
+          JSON.stringify(j.optional_context) !== JSON.stringify(expected.optional_context) ||
+          !['PLANNING','QUEUED'].includes(n.status) || n.result_json?.teacher_bridge !== null ||
+          !Number.isSafeInteger(retiredApproval.expiresAt) || typeof retiredApproval.control !== 'string' ||
+          row?.status !== 'SUCCEEDED' || row.error_code != null || row.commandId !== moved?.commandId ||
+          row.deviceId !== moved?.identity?.deviceId || row.session_id !== moved?.sessionId ||
+          moved?.requestId !== j.result_json?.teacher_bridge?.request?.request_id ||
+          !Array.isArray(records) || records.length !== 8 || !records.some(r => JSON.stringify(r) === JSON.stringify(moved)) ||
+          n.result_json.max2_local_teacher_receipts?.length !== 7 ||
+          JSON.stringify(records.filter(r => r.commandId !== row.commandId)) !== JSON.stringify(n.result_json.max2_local_teacher_receipts))
+        throw conflict();
+    }
+    const guard = committed || terminalTeacher || retiredApproval;
+    const rows = committed ? [committed.teacher,...committed.commands] : guard ? [guard.command] : [];
     const exactResults = rows.length ? ` AND id=(${SINGLE_FLIGHT_AUTONOMY_JOB_SQL})
       AND ?>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)` +
       ` AND EXISTS(SELECT 1 FROM computer_commands WHERE id=? AND device_id=? AND session_id=?
         AND status=? AND error_code IS ? AND created_at=? AND claimed_at IS ? AND finished_at=?
         AND plan_json=? AND result_json IS ?)`.repeat(rows.length) : '';
-    const exactOwner = terminalTeacher || committed ?
+    const exactOwner = guard ?
       ` AND requested_by='mel-autonomy' AND goal IS ? AND optional_context IS ?
         AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control' AND metadata_json=?)` : '';
     const noDispatch = empty ? ` AND id=(${SINGLE_FLIGHT_AUTONOMY_JOB_SQL})
@@ -769,8 +787,8 @@ export class D1DevJobRepository {
           empty.teacher.commandId,empty.device,empty.teacher.session_id,empty.teacher.created_at,empty.teacher.finished_at,
           empty.teacher.plan_json,empty.teacher.result_json,
           empty.device,empty.created,n.updated_at,empty.created,j.updated_at] : []),
-        ...(exactOwner ? [raw.goal,raw.optional_context,(terminalTeacher || committed).control] : []),
-        ...(rows.length ? [(committed || terminalTeacher).expiresAt,...rows.flatMap(row=>[row.commandId,row.deviceId,row.session_id,
+        ...(exactOwner ? [raw.goal,raw.optional_context,guard.control] : []),
+        ...(rows.length ? [guard.expiresAt,...rows.flatMap(row=>[row.commandId,row.deviceId,row.session_id,
           row.status,row.error_code,row.created_at,row.claimed_at,row.finished_at,row.plan_json,row.result_json])] : []))
       .run();
     if (write.meta?.changes === 0) throw conflict();

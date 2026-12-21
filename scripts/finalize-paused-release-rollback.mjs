@@ -38,6 +38,13 @@ async function liveRollbackObservation({settle,wait,...inputs}){
      if(!mayWait()||proof.cloudflare_version_id!==settle.restoredVersion||
         proof.deployed_sha!==settle.failedSha)return proof;
    }catch(error){
+     // A mixed pair can persist while the restored Worker propagates.
+     // Permit one final complete read before the first D1 access only.
+     // Stable wrong versions, denials and post-write drift still stop.
+     if(settle&&attempt===SETTLE_DELAYS.length&&!deadline.aborted&&error?.code==='PRODUCTION_OBSERVATION_CHANGED'){
+       await wait(16000);
+       continue;
+     }
      if(!mayWait()||!TRANSIENT.has(error?.code))throw observationFailure(error);
    }
    await wait(delay);

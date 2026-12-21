@@ -190,3 +190,63 @@ export async function changedAfterApproval({scenario,f,approved,control,tick,opt
  assert.equal((await tick()).max2?.kind,'MAX2_DAG_PREPARED');
  assert.equal(f.dispatches(),2);
 }
+
+// A mission can cross several releases before the first plan is even
+// submitted. Keep the eight-entry active bound and retain every receipt.
+export async function fullTeacherHistory({f,approved,control,tick,opts,scenario}){
+ const {db,env}=f,read=()=>f.canonical.get(approved.id);
+ const receipts=[...approved.result_json.max2_local_teacher_receipts];
+ for(let n=1;n<=9;n++){
+  const head=n.toString(16).repeat(40),now=Date.now();
+  const next={...control,reason:'owner-candidate-package-'+(17+n),updated_at:now,owner_control_version:now,launch_approved_sha:head,
+   max2_candidate_authorization:{...control.max2_candidate_authorization,run:17+n,workerSha:head,ownerControlVersion:now}};
+  next.max2_one_click_intent=makeMax2OneClickIntent(f.policy,next,now);
+  await db.prepare("UPDATE dev_bridge_state SET last_seen=?,metadata_json=? WHERE bridge_id='mel-autonomy-control'")
+   .bind(now,JSON.stringify(next)).run();
+  Object.assign(env,{MEL_DEPLOYED_GIT_SHA:head,MEL_CANONICAL_CANDIDATE_SHA:head});
+  opts.workerSha=head;
+  if(n===8&&scenario!=='HISTORY_ROLL'){
+   const prior=await read(),last=receipts.at(-1),prepare=db.prepare.bind(db);
+   let fired=false;
+   if(scenario==='HISTORY_GAP'){
+    await prepare("UPDATE dev_jobs SET result_json=json_remove(result_json,'$.teacher_bridge_history[0]') WHERE id=?")
+     .bind(prior.id).run();
+   }else{
+    db.prepare=sql=>{
+     if(!fired&&sql.startsWith('UPDATE dev_jobs SET')&&sql.includes('computer_commands')){
+      const stmt=scenario==='HISTORY_STOP'?
+        prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.owner_stopped',json('true')) WHERE bridge_id='mel-autonomy-control'"):
+        prepare("UPDATE computer_commands SET result_json='null' WHERE id=?").bind(last.commandId);
+      fired=stmt.runSync().meta.changes===1;
+     }
+     return prepare(sql);
+    };
+   }
+   const snapshot=await read();
+   assert.notEqual((await tick()).advanced,true);
+   if(scenario!=='HISTORY_GAP')assert.ok(fired);
+   assert.deepEqual(await read(),snapshot);
+   assert.equal(f.dispatches(),n);
+   return;
+  }
+  for(const kind of ['LOCAL_TEACHER_STALE_ARCHIVED','TEACHER_REQUEST_QUEUED','LOCAL_TEACHER_REVIEW_RECORDED']){
+   const step=await tick();
+   assert.equal(step.max2?.kind,kind,n+' '+kind+' '+JSON.stringify(step.max2));
+  }
+  const r=(await read()).result_json,live=r.max2_local_teacher_receipts,archived=r.teacher_bridge_history;
+  assert.equal(live.length,Math.min(n+1,8));
+  assert.equal(archived.length,n);
+  const latest=live.at(-1);
+  assert.equal(latest.identity.workerSha,head);
+  assert.ok(!receipts.some(h=>h.commandId===latest.commandId));
+  receipts.push(latest);
+  for(const receipt of receipts){
+   const evidence=[...live,...archived.map(h=>h.local_teacher_receipt)].filter(v=>v?.requestId===receipt.requestId);
+   assert.deepEqual(evidence,[receipt]);
+  }
+  assert.equal(f.dispatches(),n+1);
+ }
+ const done=await tick();
+ assert.equal(done.max2?.kind,'MAX2_DAG_PREPARED',JSON.stringify(done.max2));
+ assert.equal(f.dispatches(),10);
+}
