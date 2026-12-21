@@ -1,8 +1,8 @@
 # Companion Windows — security incident containment
 
-Status: RELEASE HOLD — malware detection not resolved.
+Status: HISTORICAL INCIDENT — owner reports vendor false-positive confirmation; no blanket hold on unrelated development or server deployments. Windows artifacts remain subject to release-specific qualification.
 
-A Windows endpoint reported Trojan:Win32/Cloxer on an installed Companion executable and a reference copy. Do not assume a false positive, reuse quarantined files, suppress Defender, add exclusions, or sign a replacement solely because its bytes match a manifest.
+A Windows endpoint previously reported Trojan:Win32/Cloxer on an installed Companion executable and a reference copy. On 2026-12-21 the owner reported vendor confirmation that the historical detection was a false positive; no written vendor disposition was reviewed here. This historical alert is not a new finding against a different version and does not by itself block unrelated work. Do not reuse quarantined files, suppress Defender, add exclusions, or sign a replacement solely because its bytes match a manifest.
 
 ## Independent qualification
 
@@ -49,8 +49,10 @@ change during scanning block the artifact upload. Signed releases also
 re-verify Authenticode on every executable and PowerShell file before the
 scan. The sanitized scan receipt is retained beside the build artifacts.
 
-This automated scan is necessary but does not close this incident. A clean
-Defender result is not malware clearance, an Authenticode signature is not
-malware clearance, and the independent source/build-provenance review above
-is still required. The RELEASE HOLD remains in force until that separate
-review and final signed-byte scan evidence are complete.
+This automated scan is necessary for Windows package qualification. A clean
+Defender result and Authenticode signature are not substitutes for provenance
+review. The historical alert no longer imposes a blanket project-wide hold.
+Each Windows release must still satisfy its own independent review and final
+signed-byte scan requirements before publication or installation. A new
+malware detection or failed qualification blocks the affected release only;
+continue unrelated development and server work under their existing gates.
