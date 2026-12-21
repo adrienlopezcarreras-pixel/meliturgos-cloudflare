@@ -118,7 +118,7 @@ export async function checkCpuPlanRecovery({f,tick,read,stage}){
  }finally{Date.now=real;}
 }
 
-export async function checkTestBridge({f,tick,read}){
+export async function checkTestBridge({f,tick,read,heartbeat}){
  const {verifyMax2BridgeAuthorization:check}=await import('../../src/evolution/max2-owner-cutover.js');
  const {readyJobsFromD1}=await import('../../src/evolution/cloud-bridge-dispatch.js');
  const {db,env}=f,opts={requireLocal:true,env};
@@ -160,11 +160,16 @@ export async function checkTestBridge({f,tick,read}){
  await db.prepare("UPDATE dev_bridge_state SET status='MAX_AUTONOMY' WHERE bridge_id='mel-autonomy-control'").run();
  await f.canonical.update(job.id,{status:'REPAIR_REQUIRED',result_json:{...claimed.result_json,dev_bridge:bridge,max2_delivery_result:receipt},
   tests_json:bridge.tests},{expected:claimed});
+ if(heartbeat){
+  const {releaseAutonomyRuntimeLease}=await import('../../src/evolution/autonomy-runtime-lease.js');
+  await releaseAutonomyRuntimeLease({db,owner:f.lease});
+  tick=heartbeat;
+ }
  const log=[];
  for(let i=0;i<3;i++){
   const result=await tick();
   const after=await read();
-  log.push([result.max2?.code,result.progress?.block_reason,after.status,f.dispatches()]);
+  log.push([result.status,result.max2?.code,result.progress?.block_reason,after.status,f.dispatches()]);
   if(after.status==='PLANNING')break;
  }
  assert.equal(f.dispatches(),8,JSON.stringify(log));

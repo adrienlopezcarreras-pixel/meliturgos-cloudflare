@@ -1377,10 +1377,20 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
       const held = (await listAutonomySchedulerJobs(repository)).find(job=>job.requested_by==='mel-autonomy'
         && jobActivityTimestamp(job)>=epochMs && job.status==='REPAIR_REQUIRED');
       invocation.signal.throwIfAborted();
-      if (held && (only||isMax2ReceiptMission(held)))return {status:'MAX2_REPAIR_REAUTHORIZATION_REQUIRED',paused:false,advanced:false,control,
+      // A verified, pre-application test failure belongs to the existing
+      // local delivery. Let the same lease reach the Council handoff below.
+      // The scheduler snapshot may omit the result, so re-read the full row.
+      let validationRepair=false;
+      if(only&&held&&held.id===control.max2_cutover?.jobId&&control.max2_continuity?.deliveryRun){
+        const {failureContext}=await import('./max2-validation-council.js');
+        const fresh=await repository.get(held.id);
+        validationRepair=Boolean(fresh&&fresh.updated_at===held.updated_at&&failureContext(fresh,control));
+        invocation.signal.throwIfAborted();
+      }
+      if (held && !validationRepair && (only||isMax2ReceiptMission(held)))return {status:'MAX2_REPAIR_REAUTHORIZATION_REQUIRED',paused:false,advanced:false,control,
         max2_repair_evidence:await inspectMax2RepairEvidence(held),progress:{advanced:false,events:[],work_remaining:true,waiting_external:true,active_jobs:1,job_id:held.id,
           job_status:held.status,block_reason:'MAX2_REPAIR_REAUTHORIZATION_REQUIRED'}};
-      if (held) { control=await beginAutomaticRepair(env.DB,held,control,{memoryState:options.autonomyControlState||null});repair=repairLane(control); }
+      if (held&&!validationRepair) { control=await beginAutomaticRepair(env.DB,held,control,{memoryState:options.autonomyControlState||null});repair=repairLane(control); }
     }
     if (only && !budgetWait && !repair && control.max_autonomy===true && !control.paused &&
         control.max2_one_click_intent && !control.max2_cutover && !invocation.signal.aborted) {

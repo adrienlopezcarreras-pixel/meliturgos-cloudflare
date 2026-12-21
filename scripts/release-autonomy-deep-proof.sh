@@ -185,6 +185,7 @@ for PAUSE_ATTEMPT in $(seq 1 12); do
   PAUSE_CODE="$(curl --silent --show-error --max-time 30 \
     --header "x-mel-launch-bootstrap: ${BOOTSTRAP_TOKEN}" \
     --header "content-type: application/json" \
+    --header "x-mel-release-stage: before-proofs" \
     --data '{"phase":"pause"}' \
     --output production-launch-pause.json \
     --write-out '%{http_code}' \

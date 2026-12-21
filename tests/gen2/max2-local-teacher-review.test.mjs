@@ -1127,7 +1127,7 @@ test('no change to a completed plan on STOP, current version, unbound evidence, 
 
 // Run the scheduler across real SQLite claims and simulated isolated local reviews.
 // A second owner launch may invalidate an approval before the first PLAN is sent.
-for(const stage of ['approved','planned','resumed-expiry','roadmap-goal','cpu-plan','cpu-expiry','cpu-expiry-race','cpu-deadline','cpu-deadline-race','cpu-deadline-stop','cpu-delivery','cpu-stop','cpu-race','tampered','stop','failed-then-planned','failed-tampered','mixed-planned','mixed-tampered'])test('second-pass Teacher reinspection after a release: '+stage,()=>fixture(async f=>{
+for(const stage of ['approved','planned','resumed-expiry','roadmap-goal','cpu-plan','cpu-expiry','cpu-expiry-race','cpu-deadline','cpu-deadline-race','cpu-deadline-stop','cpu-delivery','cpu-delivery-heartbeat','cpu-stop','cpu-race','tampered','stop','failed-then-planned','failed-tampered','mixed-planned','mixed-tampered'])test('second-pass Teacher reinspection after a release: '+stage,()=>fixture(async f=>{
  const cpu=stage.startsWith('cpu-');
  const {readFileSync}=await import('node:fs');
  const {currentRoadmap}=await import('../../src/evolution/autonomy-supervisor.js');
@@ -1189,7 +1189,7 @@ for(const stage of ['approved','planned','resumed-expiry','roadmap-goal','cpu-pl
  head='9'.repeat(40);
  const now=Math.max(Date.now(),next.owner_control_version+1);
  const control={...next,owner_control_version:now,launch_approved_sha:head,updated_at:now};
- if(stage==='cpu-delivery'){
+ if(stage.startsWith('cpu-delivery')){
   Object.assign(f.env,{MEL_MAX2_LOCAL_PUBLICATION_ENABLED:'OWNER_SIGNED_CANDIDATE',MEL_TEACHER_BRANCH:'candidate/mel-clean-autonomy'});
   control.source='owner-release-command';control.reason='owner-delivery-17';
   control.max2_continuity={schema:'mel.max2.continuity/v1',ownerVersion:now,decisionAt:now,deliveryRun:17,policy:f.policy};
@@ -1229,10 +1229,12 @@ for(const stage of ['approved','planned','resumed-expiry','roadmap-goal','cpu-pl
  assert.equal(result.ok,true,JSON.stringify(result));
  assert.equal(f.dispatches(),3);
  assert.equal(fresh.result_json.implementation_proposal,undefined);
- if(stage==='cpu-delivery')return checkTestBridge({f,tick,read});
+ if(stage.startsWith('cpu-delivery'))return checkTestBridge({f,tick,read,heartbeat:stage.endsWith('heartbeat')?
+  async()=>{const {runAutonomyRuntimeTick:heartbeat}=await import('../../src/evolution/autonomy-runtime.js');
+   return heartbeat(f.env,{repository:f.canonical,epochMs:0,fetchImpl,roadmap});}:null});
  if(cpu)await checkCpuPlanRecovery({f,tick,read,stage});
 },{runtimeGenerated:true,correctedPrompt:true,paired:true,pairedId:'MEL-UI-AUDIT-03',planningVersion:6,
- pairedMission:stage==='roadmap-goal'||stage.startsWith('cpu-'),planningCpu:stage==='cpu-delivery'?'delivery':stage.startsWith('cpu-expiry')?'expiry':stage.startsWith('cpu-deadline')?'deadline':stage.startsWith('cpu-'),
+ pairedMission:stage==='roadmap-goal'||stage.startsWith('cpu-'),planningCpu:stage.startsWith('cpu-delivery')?'delivery':stage.startsWith('cpu-expiry')?'expiry':stage.startsWith('cpu-deadline')?'deadline':stage.startsWith('cpu-'),
  claimAudit:stage!=='roadmap-goal'?null:async ({db,matches})=>{
   const {id,goal}=await db.prepare("SELECT id,goal FROM dev_jobs WHERE status='WAITING_TEACHER'").first();
   await db.prepare('UPDATE dev_jobs SET goal=? WHERE id=?').bind(goal+' changed',id).run();
@@ -1259,6 +1261,7 @@ for(const [planningVersion,variant] of [[5,'ok'],[7,'ok'],[7,'missingMode']])
 import {verifyRejectedRepairQuarantine} from '../helpers/max2-rejected-repair.mjs';
 for(const [rotate,code,badPlan,throughCode] of [
  [false,'MAX2_LOCAL_TERMINAL_FAILURE','REJECT'],
+ [true,'MAX2_LOCAL_TERMINAL_FAILURE','SIGNED_ROTATE'],
  [true,'MAX2_LOCAL_TERMINAL_FAILURE'],[true,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED'],
  [false,'MAX2_LOCAL_TERMINAL_FAILURE'],[false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED'],
  [false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','PATH'],[false,'MAX2_LOCAL_TERMINAL_FAILURE','FIRST'],
@@ -1268,12 +1271,12 @@ for(const [rotate,code,badPlan,throughCode] of [
  [false,'MAX2_LOCAL_TERMINAL_FAILURE','ASK'],[false,'MAX2_LOCAL_TERMINAL_FAILURE','REVISE'],[false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','REVISE'],
  ...['EXHAUST','EXHAUST_CPU','EXHAUST_CPU_TICKS','EXHAUST_CPU_EARLY','EXHAUST_CPU_RACE','EXHAUST_CPU_STOP','EXHAUST_AGAIN','EXHAUST_DISABLED','EXHAUST_PROOF','EXHAUST_LEDGER','EXHAUST_STOP','EXHAUST_ROTATED','EXHAUST_RACE','EXHAUST_PARALLEL','EXHAUST_DRIFT','EXHAUST_DRIFT_PROOF','EXHAUST_DRIFT_WAIT','EXHAUST_DRIFT_BUSY','EXHAUST_DRIFT_PREVIEW'].map(key=>[false,'MAX2_LOCAL_TERMINAL_FAILURE',key]),
  ...pairCases,
- [false,'MAX2_LOCAL_TERMINAL_FAILURE','CANDIDATE_AHEAD'],
+ [false,'MAX2_LOCAL_TERMINAL_FAILURE','CANDIDATE_AHEAD'],[false,'MAX2_LOCAL_TERMINAL_FAILURE','SIGNED_ROADMAP'],
  ...['ROLL','STOP','GAP','COMMAND'].map(m=>[false,'MAX2_LOCAL_TERMINAL_FAILURE','HISTORY_'+m]),
  ...['ROTATE','STOP','RACE','RETURN','OFFLINE'].map(m=>[false,'MAX2_LOCAL_TERMINAL_FAILURE','APPROVED_HEAD_'+m]),
  [false,'MAX2_LOCAL_TERMINAL_FAILURE','TEMPLATE'],[false,'MAX2_LOCAL_TERMINAL_FAILURE','TEMPLATE',true],
  [false,'MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','ORDER'],[false,'MAX2_LOCAL_TERMINAL_FAILURE','ALTER']])
-test('heartbeat admits a single verified CORE incident '+(badPlan==='REJECT'?'and quarantines a refusal ':rotate?'and keeps its slot through a release ':'and prepares local code ')+code+(badPlan?' '+badPlan:'')+(throughCode?' through package':''),()=>fixture(async f=>{
+test('heartbeat admits a single verified CORE incident '+(badPlan==='REJECT'?'and quarantines a refusal ':badPlan==='SIGNED_ROTATE'?'and queues it after release ':badPlan==='SIGNED_ROADMAP'?'behind the roadmap ':rotate?'and keeps its slot through a release ':'and prepares local code ')+code+(badPlan?' '+badPlan:'')+(throughCode?' through package':''),()=>fixture(async f=>{
  const {admitCoreRepair,verifiedCoreRepair}=await import('../../src/evolution/core-repair.js');
  const {recordAutonomyProgressWatchdog}=await import('../../src/evolution/autonomy-progress-watchdog.js');
  const {AutonomySupervisor}=await import('../../src/evolution/autonomy-supervisor.js');
@@ -1307,6 +1310,20 @@ test('heartbeat admits a single verified CORE incident '+(badPlan==='REJECT'?'an
  assert.equal(await verifiedCoreRepair(f.db,{...fresh,goal:'replace'}),false);
  assert.equal(await admitCoreRepair(opts),'NO_PENDING_REPAIR');
  assert.equal((await f.db.prepare("SELECT COUNT(*) n FROM dev_jobs WHERE id LIKE 'error-ledger-%'").first()).n,1);
+ if(badPlan==='SIGNED_ROADMAP'){
+  delete control.max2_candidate_authorization;
+  control.reason='owner-delivery-17';
+  control.max2_continuity={schema:'mel.max2.continuity/v1',ownerVersion:opts.version,decisionAt:opts.version,deliveryRun:17,policy:f.policy};
+  await db.prepare("UPDATE dev_bridge_state SET metadata_json=? WHERE bridge_id='mel-autonomy-control'").bind(JSON.stringify(control)).run();
+  const roadmap=[{id:'GEN2-17',title:'Another',status:'PLANNED',priority:'P0',depends_on:[]}];
+  const result=await new AutonomySupervisor({repository:f.repository,roadmap}).ensureNextJob();
+  assert.equal(result.job?.optional_context?.roadmap_id,'GEN2-17',JSON.stringify(result.external_progress));
+  const lower=await f.canonical.get(fresh.id);
+  assert.equal(lower.status,'WAITING_DEPENDENCY');
+  assert.equal(lower.result_json.dependency_wait.reason,'ROADMAP_PRIORITY_ABSOLUTE');
+  assert.equal(f.dispatches(),0);
+  return;
+ }
  const picked=await new AutonomySupervisor({repository:f.repository,roadmap:[{id:'GEN2-17',title:'Another',status:'PLANNED',priority:'P0',depends_on:[]}]}).ensureNextJob();
  assert.equal(picked.job?.id,fresh.id,JSON.stringify(picked.external_progress));
  assert.equal(f.dispatches(),0);
@@ -1557,9 +1574,15 @@ test('heartbeat admits a single verified CORE incident '+(badPlan==='REJECT'?'an
  }
  assert.equal(approved.status,'TEACHER_APPROVED');
  if(rotate){
+  if(badPlan==='SIGNED_ROTATE')await checkpointBeforeDispatch(f,approved,'prepared');
   const now=Date.now(),head='7'.repeat(40);
   const next={...control,updated_at:now,owner_control_version:now,launch_approved_sha:head,
    max2_candidate_authorization:{...control.max2_candidate_authorization,run:18,workerSha:head,ownerControlVersion:now}};
+  if(badPlan==='SIGNED_ROTATE'){
+   next.reason='owner-delivery-17';
+   delete next.max2_candidate_authorization;
+   next.max2_continuity={schema:'mel.max2.continuity/v1',ownerVersion:now,decisionAt:now,deliveryRun:17,policy:f.policy};
+  }
   next.max2_one_click_intent=makeMax2OneClickIntent(f.policy,next,now);
   await db.prepare("UPDATE dev_bridge_state SET last_seen=?,metadata_json=? WHERE bridge_id='mel-autonomy-control'")
    .bind(now,JSON.stringify(next)).run();
@@ -1569,10 +1592,15 @@ test('heartbeat admits a single verified CORE incident '+(badPlan==='REJECT'?'an
    roadmap:[{id:'GEN2-17',status:'PLANNED',title:'Another',priority:'P0'}]});
   assert.equal((await afterRelease()).max2?.kind,'LOCAL_TEACHER_STALE_ARCHIVED');
   const held=await f.canonical.get(link.job_id);
-  assert.equal(held.status,'PLANNING');
+  assert.equal(held.status,badPlan==='SIGNED_ROTATE'?'QUEUED':'PLANNING');
   assert.equal(held.result_json.teacher_bridge,null);
   assert.deepEqual(held.result_json.max2_local_teacher_receipts,approved.result_json.max2_local_teacher_receipts);
   assert.equal(held.result_json.teacher_bridge_history.at(-1).request.request_id,approved.result_json.teacher_bridge.request.request_id);
+  if(badPlan==='SIGNED_ROTATE'){
+   assert.equal(held.result_json.work_dag,null);
+   assert.equal(f.dispatches(),1);
+   return;
+  }
   assert.equal((await afterRelease()).max2?.kind,'TEACHER_REQUEST_QUEUED');
   const pending=await f.canonical.get(link.job_id);
   assert.equal(pending.status,'WAITING_TEACHER');

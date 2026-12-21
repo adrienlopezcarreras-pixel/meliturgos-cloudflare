@@ -181,3 +181,39 @@ for(const mode of ['pending','bound','stop','damaged','revoked','changed-owner',
   assert.equal((await f.read()).owner_stopped,true);
  });
 }
+
+test('preliminary release proof cannot start MAX before the final release pause',async t=>{
+ const {readFile}=await import('node:fs/promises');
+ const script=await readFile(new URL('../scripts/release-autonomy-deep-proof.sh',import.meta.url),'utf8');
+ assert.ok(script.includes('x-mel-release-stage: before-proofs'));
+ const {maybeHandleReleaseLaunchBootstrap}=await import('../src/evolution/release-launch-bootstrap.js');
+ const f=await fixture(t),db=f.env.DB;
+ const token='a'.repeat(64);
+ f.env.MEL_LAUNCH_BOOTSTRAP_TOKEN=token;
+ f.env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED='OWNER_SIGNED_CANDIDATE';
+ const hold=await f.pause('release-launch-bootstrap','NEW_RELEASE_AWAITING_OWNER_LAUNCH');
+ await setOwnerMaxAutonomy(db,{source:'owner-release-command',reason:'owner-delivery-29',
+  expected_updated_at:hold.updated_at,enabled:true,paused:false,launch_approved_sha:sha,launch_gate_digest:digest,max2_one_click_policy:f.policy});
+ await preparePredeployRelease({DB:db,MEDIA_BUCKET:{head:async()=>null}});
+ const pending=await f.read();
+ f.env.MEL_DEPLOYED_GIT_SHA=nextSha;
+ const phase=async preliminary=>{
+  const result=await maybeHandleReleaseLaunchBootstrap(new Request('https://mel.test/api/internal/release-launch-bootstrap',{
+   method:'POST',headers:{'x-mel-launch-bootstrap':token,'content-type':'application/json',
+    ...(preliminary?{'x-mel-release-stage':'before-proofs'}:{})},body:JSON.stringify({phase:'pause'})}),f.env);
+  assert.equal(result.status,200);
+  assert.equal((await result.json()).status,'RELEASE_PAUSED');
+ };
+ await phase(true);await phase(true);
+ const still=await f.read();
+ assert.equal(still.updated_at,pending.updated_at);
+ assert.equal(still.source,'release-predeploy-binder');
+ await f.resume(still,()=>assert.fail('preliminary proof never starts a mission'));
+ await phase(false);
+ const ready=await f.read();
+ assert.equal(ready.source,'release-launch-bootstrap');
+ await f.resume(ready);
+ assert.equal(candidateLaunch(f.env,await f.read())?.deliveryRun,29);
+ await f.stop();await phase(true);await phase(false);
+ assert.equal((await f.read()).owner_stopped,true);
+});
