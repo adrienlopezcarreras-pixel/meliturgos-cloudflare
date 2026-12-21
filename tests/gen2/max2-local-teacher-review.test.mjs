@@ -204,10 +204,13 @@ async function fixture(fn,{manualClaims=false,ownerProfile=null,cpuFailureAt=0,t
       .bind(row.id,row.device_id,...fence.bindings).first();
      assert.equal(claim?.id,row.id);
      assert.equal(payload.local_only,true);
+     const context=payload.messages.at(-1).content;
+     assert.ok(context.includes('MAX2_LOCAL_TERMINAL_FAILURE'));
+     assert.ok(!context.includes('records.length>32'));
      const text=JSON.stringify({
-      find:"if(!job||!Array.isArray(records)||records.length>32)",
-      replace:"if(!job||!Array.isArray(records)||records.length>32||records.some(r=>!r?.commandId))",
-      add:"assert.ok(persisted.result_json.max2_local_journal.every(r=>r.commandId));"
+      find:"row.claimed_at<=row.finished_at",
+      replace:"row.claimed_at<=row.finished_at&&row.finished_at<=record.deadlineAt",
+      add:"assert.equal(failed.replayAllowed,false);"
      });
      const answer={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',
       ollama_cloud_disabled:true,model:payload.model,model_digest:payload.model_digest,text}]};

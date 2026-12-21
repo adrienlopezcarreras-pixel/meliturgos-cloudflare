@@ -169,3 +169,43 @@ test('select the imported function only from the literal relative module of this
  }
  assert.notEqual((await pick(binding,regression.replace('read(', 'obj.read(')))[0].content,actual);
 });
+
+import {max2RepairDetail} from '../../src/evolution/max2-coordination.js';
+const incidentJob=(code,inspection_paths)=>({
+ id:'error-ledger-'+'a'.repeat(32),requested_by:'mel-autonomy',result_json:{},
+ optional_context:{source:'error-ledger',priority:'P0',rule:'AI_COUNCIL_BEFORE_CODE',inspection_paths,
+   candidate_branch_only:true,zero_added_cost:true,roadmap_id:null},
+ goal:'Corriger l’erreur '+code+' sur max2/local (1 occurrence(s), dernière : 2026-12-21T11:41:00.000Z). Détail : '+
+   max2RepairDetail(code)+'. Trouver la cause, corriger, ajouter un test qui reproduit l’erreur, prouver qu’elle ne revient pas.'
+});
+for(const code of ['MAX2_LOCAL_TERMINAL_FAILURE','MAX2_LOCAL_PLAN_RESULT_INCOMPLETE']){
+ test('CORE pairs a reported failure with its own guard and negative test '+code,async()=>{
+  const paths=['src/evolution/max2-local-step.js','src/evolution/max2-local-plan-json.js','tests/gen2/max2-local-step.test.mjs'];
+  const job=incidentJob(code,paths);
+  const files=paths.map(path=>({path,content:readFileSync(path,'utf8')}));
+  const focus=await selectLocalCodeFocus({job,candidateSha,files});
+  const [guard,check]=await inspectMax2LocalFocus(focus,files);
+  assert.ok(guard.content.includes("'"+code+"'"),guard.content);
+  assert.ok(guard.content.includes('row.claimed_at'));
+  assert.ok(check.content.includes(".code,'"+code+"'"),check.content);
+  assert.deepEqual(focus,await selectLocalCodeFocus({job,candidateSha,files:files.toReversed()}));
+ });
+}
+
+test('CORE ignores comments, substrings and quoted errors in the incident detail',async()=>{
+ const code='MAX2_LOCAL_TERMINAL_FAILURE',paths=['src/step.js','tests/step.test.mjs'];
+ const job=incidentJob(code,paths);
+ job.goal+=" MAX2_LOCAL_OTHER";
+ const files=[{path:paths[0],content:[
+  "function distract(){", " return 'MAX2_LOCAL_TERMINAL_FAILURE_OTHER'; // 'MAX2_LOCAL_TERMINAL_FAILURE'", "}",
+  "function other(){"," return 'MAX2_LOCAL_OTHER';","}",
+  "function resolve(){"," return 'MAX2_LOCAL_TERMINAL_FAILURE';","}"
+ ].join('\n')},{path:paths[1],content:[
+   "assert.equal(distract(),'MAX2_LOCAL_TERMINAL_FAILURE_OTHER');",
+   "assert.equal(other(),'MAX2_LOCAL_OTHER');",
+   "assert.equal(resolve(),'MAX2_LOCAL_TERMINAL_FAILURE');"
+ ].join('\n')}];
+ const [guard,check]=await inspectMax2LocalFocus(await selectLocalCodeFocus({job,candidateSha,files}),files);
+ assert.match(guard.content,/return 'MAX2_LOCAL_TERMINAL_FAILURE';/);
+ assert.match(check.content,/equal\(resolve\(/);
+});

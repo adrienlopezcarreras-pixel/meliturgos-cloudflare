@@ -193,6 +193,10 @@ for(const format of ['compact-v2','fields-v3'])test(format+' completed incident 
  for(const [patch,expected] of [[{CHANGEMENTS:'A'.repeat(49)},'LENGTH'],[{TESTS:' '},'BLANK'],[{RISQUES:'None'},'PLACEHOLDER'],[{RISQUES:'无'},'PLACEHOLDER'],
    [{TESTS:'A\nB'},'MULTILINE'],[{FICHIERS:'OTHER_PRIVATE'},'PATH'],[{LIVE_CHECKS:'yes'},'DECISION'],[{TESTS:[]},'FIELDS'],
    [{TESTS:'  TESTS  '},format==='fields-v3'?'TEMPLATE':'REVIEW'],
+   [{TESTS:'  StRiNg  '},format==='fields-v3'?'TEMPLATE':'REVIEW'],
+   [{TESTS:'Invalid string rejected'},'REVIEW'],
+   [Object.fromEntries(['CHANGEMENTS','REUTILISATION','TESTS','RISQUES','ROLLBACK','CRITERES_DE_FIN']
+     .map(k=>[k,k==='TESTS'?' General fix ':'general fix'])),format==='fields-v3'?'TEMPLATE':'REVIEW'],
    [{RISQUES:'<specific risk>'},'TEMPLATE'],[{RISQUES:'specific risk'},'TEMPLATE'],[{CHANGEMENTS:'<fix cause>'},'TEMPLATE'],
    [JSON.stringify({...plan,TESTS:'<input expected>'}).replace('<','\\u003c'),'TEMPLATE'],
    [{CHANGEMENTS:'<other private markup>'},'MARKUP'],
