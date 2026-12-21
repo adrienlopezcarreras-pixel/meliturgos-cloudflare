@@ -837,6 +837,7 @@ test('only a standalone diagnostic requests a MAX2 read, never a launch or a mod
  const {max2DiagnosticQuestion}=await import('../src/evolution/max2-chat-diagnostic.js');
  const {directMelSupervisionRead, inferAutonomyControlIntent}=await import('../src/evolution/chat-intent.js');
  const examples=['MAX2_CONTENTION_RETRY_EXHAUSTED','MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED',
+  'MAX2_LOCAL_TEACHER_VERDICT_FORMAT_RETRY','MAX2_LOCAL_TEACHER_RETRY_READY',
   'MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED','MAX2_LOCAL_TEACHER_RECEIPT_ABSENT',
   'MAX2_LOCAL_TEACHER_RECEIPT_RECONCILIATION_REQUIRED','MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN',
   'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE','MAX2_LOCAL_TEACHER_CPU_COOLDOWN','MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED',

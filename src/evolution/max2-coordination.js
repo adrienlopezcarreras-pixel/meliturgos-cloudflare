@@ -130,6 +130,8 @@ rule('FOLLOW_COMMAND', false, 'La charge du PC a baissé. J’ai remis la missio
   'MAX2_TEACHER_CPU_REINSPECTION_QUEUED');
 rule('CHECK_TEACHER', true, 'La limite de tentatives de Teacher est atteinte. Je conserve l’historique. Une nouvelle stratégie vérifiable est nécessaire.',
   'MAX2_LOCAL_TEACHER_RETRY_LIMIT');
+rule('FOLLOW_COMMAND', false, 'Le PC a répondu. Le format du verdict de Teacher est invalide, aucun plan validé. J’ai conservé le reçu et adapté la consigne de réponse. Je revérifierai la version, le mandat et le PC avant la prochaine tentative.',
+  'MAX2_LOCAL_TEACHER_VERDICT_FORMAT_RETRY');
 rule('FOLLOW_COMMAND', false, 'La tentative de Teacher est archivée, aucun plan validé. Je vérifierai le mandat, la version et le PC avant une nouvelle demande.',
   'MAX2_LOCAL_TEACHER_RETRY_READY');
 rule('FOLLOW_COMMAND', false, 'La réservation a expiré avant l’envoi à Teacher. J’ai conservé la preuve. Au prochain cycle, je vérifierai la version, le mandat et la disponibilité du PC avant une nouvelle demande.',

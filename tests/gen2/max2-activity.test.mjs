@@ -356,6 +356,7 @@ test('Teacher activity distinguishes pending, unavailable proof and an exhausted
   ['MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED',true,/rapprocher/],
   ['MAX2_LOCAL_TEACHER_RETRY_LIMIT',true,/limite/],
   ['MAX2_LOCAL_TEACHER_RETRY_READY',false,/aucun plan validé/i],
+  ['MAX2_LOCAL_TEACHER_VERDICT_FORMAT_RETRY',false,/format.*verdict.*aucun plan validé/i],
   ['MAX2_LOCAL_TEACHER_CPU_COOLDOWN',false,/processeur/],
   ['MAX2_LOCAL_TEACHER_CPU_PARKED',false,/autre mission/],
   ['MAX2_TEACHER_CPU_REINSPECTION_QUEUED',false,/plus court/],

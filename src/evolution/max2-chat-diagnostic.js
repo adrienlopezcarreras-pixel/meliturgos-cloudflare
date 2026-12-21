@@ -1,6 +1,8 @@
 // These descriptions explain conditions only. They never describe a live
 // operation, command, remedy or receipt as already observed.
 const diagnosticMeanings=new Map([
+ ['MAX2_LOCAL_TEACHER_VERDICT_FORMAT_RETRY','La réponse locale ne respecte pas le format du verdict. La prochaine revue doit préciser les deux champs JSON sans modifier les preuves ni accorder de validation.'],
+ ['MAX2_LOCAL_TEACHER_RETRY_READY','La dernière tentative est archivée. Vérifier le motif et la disponibilité du PC avant une nouvelle revue. Ce code ne vaut pas approbation.'],
  ['MAX2_TEACHER_PROOF_TURN_DEVICE_BUSY','Le profil retarde Teacher et une commande attend encore son résultat. La revue garde sa place. Le prochain cycle vérifiera la file avant le test logiciel.'],
  ['MAX2_LOCAL_TEACHER_PARK_UNVERIFIED','Le passage de la mission en attente reste incertain. Vérifier la file, le mandat et les reçus de commande sans rejouer la demande.'],
  ['MAX2_TEACHER_PROOF_TURN_RESERVED','Une attente du PC peut laisser passer le test logiciel de la boucle de correction. La demande de revue reste conservée.'],

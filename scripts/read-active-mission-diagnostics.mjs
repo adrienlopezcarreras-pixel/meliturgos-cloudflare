@@ -203,6 +203,15 @@ export const ACTIVE_MISSION_DIAGNOSTIC_SQL = `SELECT status,
  json_extract(result_json,'$.work_dag.nodes[1].status') AS plan_second,
  json_array_length(result_json,'$.work_dag.audit') AS plan_events,
  json_array_length(result_json,'$.max2_local_teacher_receipts') AS teacher_receipts,
+ CASE WHEN json_extract(result_json,'$.max2_local_teacher_retry_archive[#-1].schema')='mel.max2.local-teacher-retry/v1'
+   AND json_type(result_json,'$.teacher_bridge.request.request_id')='text'
+   AND length(json_extract(result_json,'$.teacher_bridge.request.request_id')) BETWEEN 1 AND 180
+   AND json_extract(result_json,'$.max2_local_teacher_retry_archive[#-1].receipt.requestId')
+    =json_extract(result_json,'$.teacher_bridge.request.request_id')
+   THEN CASE json_extract(result_json,'$.max2_local_teacher_retry_archive[#-1].reason')
+    WHEN 'TERMINAL_FAILURE' THEN 'TERMINAL_FAILURE'
+    WHEN 'INVALID_VERDICT' THEN 'INVALID_VERDICT'
+    WHEN 'NOT_SUBMITTED' THEN 'NOT_SUBMITTED' END END AS teacher_last_retry,
  json_array_length(result_json,'$.max2_local_planning_archive') AS plan_archives,
  json_array_length(result_json,'$.max2_local_journal') AS plan_receipts,
  json_type(result_json,'$.max2_local_journal') IS NOT NULL AS journal_present,
@@ -241,6 +250,8 @@ export function sanitizeActiveMissions(rows) {
       roadmap_id: /^(?:ROADMAP-PROOF-)?(?:GEN2|MEL)-[A-Z0-9-]{1,70}$/.test(String(row.roadmap_id || '')) ? row.roadmap_id : null,
       ...Object.fromEntries(['status','work_mode','deferral_code','teacher_status','bridge_status','proposal_status','package_status'].map(key => [key, token(row[key])])),
       mentor_failures: failures(row.mentor_failures),
+      teacher_last_retry:['TERMINAL_FAILURE','INVALID_VERDICT','NOT_SUBMITTED'].includes(row.teacher_last_retry)
+        ? row.teacher_last_retry : null,
       ...Object.fromEntries(['plan_command_1','plan_command_2'].map(key=>[key,
         row.status==='TEACHER_APPROVED'&&['RUNNING','COMPLETED','FAILED','BLOCKED'].includes(row.plan_status)&&
           observedPlanStates.has(row[key])?row[key]:null])),

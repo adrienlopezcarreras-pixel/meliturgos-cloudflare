@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-consigne-verdict-20261221',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Récupérer une revue locale après une réponse complète dont le verdict est invalide.',
+    input: 'Une commande réussie peut rendre une décision impossible à interpréter. À température nulle, répéter la consigne peut reproduire la même erreur.',
+    before: 'Relancer la même instruction avec une autre identité de commande et annoncer une reprise générique.',
+    after: 'Conserver la réponse rejetée hors de la consigne. Enregistrer un choix de format borné dans le reçu archivé, conserver le dossier et le budget de la revue. Reconstituer les octets à la prise en charge puis à la vérification.',
+    rationale: 'La correction du format ne dicte aucun verdict. Une réponse négative conserve sa portée et une ancienne archive reste vérifiable avec son instruction originale.',
+    tests: ['tests/gen2/max2-local-teacher-review.test.mjs','tests/active-mission-diagnostics.test.mjs'],
+    tags: ['max2','teacher','local-only','receipts'],
+    validated: false,
+    quality: 1,
+    created_at: 1797838366507
+  }),
+  Object.freeze({
     id: 'codex-max2-perimetre-stress-20261221',
     source: 'codex',
     domain: 'diagnostics',

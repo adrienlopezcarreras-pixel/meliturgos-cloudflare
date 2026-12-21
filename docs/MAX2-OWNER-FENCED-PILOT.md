@@ -314,6 +314,25 @@ Le tableau d’activité ne compte plus un échec archivé comme une étape réu
 - Lancer `node --test tests/max-progress-watchdog.test.mjs tests/active-mission-diagnostics.test.mjs tests/max2-cutover-readonly-evidence.test.mjs` pour vérifier la mesure du progrès et la confidentialité des diagnostics.
 - En production, rapprocher la version déployée du rapport de stress et du diagnostic en lecture seule. La validité d’un contrat et l’exécution réelle de l’outil sont deux mesures distinctes. La qualification indépendante du poste reste obligatoire avant toute application par le Bridge.
 
+### Réponse de Teacher impossible à lire
+
+Quand le poste a terminé la commande et que la réponse complète ne respecte
+pas le contrat de verdict, MAX2 archive le reçu avec le motif
+`INVALID_VERDICT`. Sur les nouvelles tentatives de la consigne V2, le code
+`MAX2_LOCAL_TEACHER_VERDICT_FORMAT_RETRY` indique que Teacher reverra
+les mêmes éléments avec une consigne de sortie différente.
+
+Au premier refus, la consigne précise les deux clés JSON et les valeurs permises.
+Au second, elle demande une ligne avec le motif avant la décision. Le texte
+rejeté ne retourne jamais dans la consigne. Les deux reprises utilisent le
+budget existant. Une ancienne archive sans indicateur conserve le format initial.
+Le nouveau reçu doit correspondre aux octets de la consigne utilisée.
+
+Le relevé des missions expose `teacher_last_retry` pour la dernière archive
+de la revue en cours. `TERMINAL_FAILURE` décrit un échec de commande et
+`NOT_SUBMITTED` une réservation jamais envoyée. Une valeur absente ne permet
+aucune déduction sur la commande. Aucun de ces états ne vaut approbation.
+
 ### Diagnostic isolé et preuve de livraison
 
 Le rapport de stress indique combien de contrôles en mémoire ont réussi
