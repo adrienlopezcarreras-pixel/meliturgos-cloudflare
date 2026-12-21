@@ -1,3 +1,4 @@
+import {registerTeacherCpuReceiptTests} from "../helpers/max2-teacher-cpu-receipts.mjs";
 import {registerTeacherFormatTests} from '../helpers/max2-teacher-format.mjs';
 import {registerTeacherExpiryTests} from '../helpers/max2-teacher-expiry.mjs';
 import {registerTeacherClaimTests} from '../helpers/max2-teacher-claims.mjs';
@@ -36,6 +37,7 @@ function waiting(){
 }
 registerTeacherClaimTests({fixture,sha,model,modelDigest});
 registerTeacherExpiryTests({fixture,candidate});
+registerTeacherCpuReceiptTests({fixture,candidate});
 registerTeacherProofTurnTests({fixture,sha,candidate});
 test('local Teacher requires exact inspected candidate and cannot accept bare or embellished approval',()=>{
  const j=waiting();assert.ok(buildLocalTeacherMessages(j));

@@ -1,3 +1,4 @@
+import {teacherCpuGuard as cpuGuard,isEmptyTeacherCpuAbort} from './max2-teacher-cpu-receipt.js';
 import {inspectPriorIsolation,archiveAfterPriorIsolation} from './max2-inference-drain.js';
 import {D1DevJobRepository} from '../dev/d1-dev-job-repository.js';
 import {exactUnsubmittedTeacher,teacherSlot} from './max2-teacher-reservation.js';
@@ -129,7 +130,6 @@ async function matchesExpiredHistoricalPending({row,record,identity,requestDiges
 
 // A failed V1 generation is eligible for retirement only with exact terminal
 // command evidence. Never reclassify it as an unclaimed attempt or approval.
-const cpuGuard='SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED';
 export function matchesPinnedIncomplete(options){
  return matchesClaimedFailure(options,'SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE');
 }
@@ -146,7 +146,7 @@ async function matchesClaimedFailure({db,record,identity,requestDigest,proof,now
   const row=await db.prepare('SELECT status,session_id,plan_json,result_json,created_at,claimed_at,finished_at,error_code FROM computer_commands WHERE id=? AND device_id=? LIMIT 1')
    .bind(record.commandId,identity.deviceId).first();
   if(row?.status!=='FAILED'||row.error_code!==expected||
-     (expected===cpuGuard&&(row.result_json!==null&&row.result_json!=='null'||proof&&proof.errorCode!==cpuGuard))||
+     (expected===cpuGuard&&(!isEmptyTeacherCpuAbort(row)||proof&&proof.errorCode!==cpuGuard))||
      row.session_id!==record.sessionId||!Number.isSafeInteger(row.created_at)||row.created_at<=0||
      !Number.isSafeInteger(row.claimed_at)||row.claimed_at<row.created_at||
      !Number.isSafeInteger(row.finished_at)||row.finished_at<row.claimed_at||row.finished_at>now||
@@ -837,7 +837,7 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
    return head.remote_verified===true&&exactSha(head.sha)?head.sha:null;
   }
   async function candidateHead(){return await readHead()===identity.candidateSha;}
-  async function archiveStale(j,head,expiredTeacher=null){
+  async function archiveStale(j,head,terminalGuard=null){
    if(!exactSha(head)||head===identity.candidateSha||!await authorized(j))return wait('MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED');
    const result={...j.result_json},plan={...j.plan_json};
    const history=Array.isArray(result.teacher_bridge_history)?result.teacher_bridge_history:[];
@@ -848,7 +848,7 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
    result.teacher_bridge=null;
    plan.revision={requested_at:at,previous_request_id:identity.requestId,previous_target_sha:identity.candidateSha,
      current_candidate_sha:head,reason:'TEACHER_REQUEST_STALE_SHA',reuse_council_preflight:true};
-   const saved=await repository.update(j.id,{status:reinspectionStatus(j),result_json:result,plan_json:plan,error:null},{expected:j,expiredTeacher});
+   const saved=await repository.update(j.id,{status:reinspectionStatus(j),result_json:result,plan_json:plan,error:null},{expected:j,...terminalGuard});
    if(saved?.status!==reinspectionStatus(j)||saved.result_json?.teacher_bridge!==null)return wait('MAX2_LOCAL_TEACHER_STALE_WRITE_UNVERIFIED');
    return {...wait('MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED'),kind:'LOCAL_TEACHER_STALE_ARCHIVED',advanced:true};
   }
@@ -896,7 +896,7 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
    }
    return verified;
   }
-  async function archiveRetry(j,record,reason,proof,rawSlot=null,expiredTeacher=null){
+  async function archiveRetry(j,record,reason,proof,rawSlot=null,terminalGuard=null){
    if(!await authorized(j))return wait('MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED');
    const fresh=await current();
    if(fresh.j.updated_at!==j.updated_at||!same(fresh.record,record))return wait('MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED');
@@ -925,7 +925,7 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
     const parked={...j.result_json,dependency_wait:{previous_status:'WAITING_TEACHER',
       reason:'MAX2_LOCAL_TEACHER_RETRY_LIMIT',prerequisites:[],observed_at:new Date().toISOString(),
       ...(pressure?{cpu_guard:true}:{}),teacher_command_id:record.commandId,teacher_request_id:identity.requestId}};
-    const saved=await repository.update(j.id,{status:'WAITING_DEPENDENCY',result_json:parked},{expected:j,expiredTeacher});
+    const saved=await repository.update(j.id,{status:'WAITING_DEPENDENCY',result_json:parked},{expected:j,...terminalGuard});
     if(saved?.status!=='WAITING_DEPENDENCY'||!same(saved.result_json?.dependency_wait,parked.dependency_wait)||
        !same(saved.result_json?.[field],fresh.records))return wait('MAX2_LOCAL_TEACHER_PARK_UNVERIFIED');
     if(pressure)return {...wait('MAX2_LOCAL_TEACHER_CPU_PARKED'),kind:'LOCAL_TEACHER_PARKED'};
@@ -962,7 +962,7 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
        saved.updated_at!==changedAt||!same(saved.result_json,next))return wait('MAX2_LOCAL_TEACHER_ARCHIVE_UNVERIFIED');
     return {...wait('MAX2_LOCAL_TEACHER_NOT_SUBMITTED_ARCHIVED'),kind:'LOCAL_TEACHER_RETRY_ARCHIVED'};
    }
-   const saved=await repository.update(j.id,{result_json:next},{expected:j,expiredTeacher});
+   const saved=await repository.update(j.id,{result_json:next},{expected:j,...terminalGuard});
    if(saved?.status!=='WAITING_TEACHER'||!same(saved.result_json?.[archiveField]?.at(-1),archived)||
       saved.result_json?.[field]?.some(r=>r.commandId===record.commandId))
      return wait('MAX2_LOCAL_TEACHER_ARCHIVE_UNVERIFIED');
@@ -1024,11 +1024,27 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
        receiptDigest:await planSha256(raw.state_json),reservation:s},raw.state_json);
     return wait('MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN');
    }
-   // An exact-SHA release revokes the previous grant. It cannot turn a
-   // historical response into an approval under the new grant. Only a
-   // proven never-claimed, terminal expiry may be retired under freshly
-   // authorized control, with its original receipt and bounded budget.
-   if(!same(record.identity,identity)){
+   // A confirmed CPU failure consumes an execution attempt. A newer
+   // grant can retire the old failure, never adopt an old verdict. Check
+   // the exact receipt again in the same SQL write as owner and job state.
+   const rotated=!same(record.identity,identity);
+   if(pressureRecovery&&row?.status==='FAILED'&&row.error_code===cpuGuard){
+    const proof={createdAt:row.created_at,claimedAt:row.claimed_at,finishedAt:row.finished_at,errorCode:cpuGuard};
+    const evidence=[];
+    if(!sameReview(record)||!await matchesTeacherCpuAbort({db,record,identity,requestDigest,proof,now:Date.now(),evidence})||
+       !same(row,evidence[0]?.row))
+     return wait(rotated?'MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED':'MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN');
+    const controlRow=await db.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first();
+    if(!same(JSON.parse(controlRow.metadata_json).max2_one_click_intent,intent))
+     return wait('MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED');
+    const guard={cpuTeacher:{command:{...row,commandId:record.commandId,deviceId:identity.deviceId},
+     expiresAt:intent.expiresAt,control:controlRow.metadata_json}};
+    const head=await readHead();
+    if(!head)return wait('MAX2_LOCAL_TEACHER_CANDIDATE_UNVERIFIED');
+    if(head!==identity.candidateSha)return archiveStale(j,head,guard);
+    return archiveRetry(j,record,'TERMINAL_FAILURE',proof,null,guard);
+   }
+   if(rotated){
     // An expired pending command from the preceding grant may otherwise remain
     // permanently unverified. Settle only its exact never-claimed row, then
     // reconcile the terminal expiry under the existing bounded budget next tick.
@@ -1054,8 +1070,8 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
      expiresAt:intent.expiresAt,control:controlRow.metadata_json};
     const head=await readHead();
     if(!head)return wait('MAX2_LOCAL_TEACHER_CANDIDATE_UNVERIFIED');
-    if(head!==identity.candidateSha)return archiveStale(j,head,expiredTeacher);
-    return archiveRetry(j,record,verified.reason,verified.proof,null,expiredTeacher);
+    if(head!==identity.candidateSha)return archiveStale(j,head,{expiredTeacher});
+    return archiveRetry(j,record,verified.reason,verified.proof,null,{expiredTeacher});
    }
    if(row.session_id!==record.sessionId||typeof row.plan_json!=='string'||
       await planSha256(row.plan_json)!==record.planDigest)return wait('MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN');
@@ -1093,8 +1109,7 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
        (!Number.isSafeInteger(row.claimed_at)||row.claimed_at<row.created_at||row.claimed_at>row.finished_at)))
       return wait('MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN');
     return archiveRetry(j,record,'TERMINAL_FAILURE',{createdAt:row.created_at,claimedAt:row.claimed_at,finishedAt:row.finished_at,
-     ...((row.claimed_at===null&&preExecutionCodes.has(row.error_code))||
-         (pressureRecovery&&row.claimed_at!==null&&row.error_code===cpuGuard)?{errorCode:row.error_code}:{})});
+     ...(row.claimed_at===null&&preExecutionCodes.has(row.error_code)?{errorCode:row.error_code}:{})});
    }
    if(row.finished_at>=record.deadlineAt)return wait('MAX2_LOCAL_TEACHER_RESULT_UNVERIFIED');
    let result;try{result=JSON.parse(row.result_json);}catch{return wait('MAX2_LOCAL_TEACHER_RESULT_UNVERIFIED');}

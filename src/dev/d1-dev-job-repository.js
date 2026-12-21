@@ -1,3 +1,4 @@
+import {isEmptyTeacherCpuAbort} from '../evolution/max2-teacher-cpu-receipt.js';
 import {planCommandConflictSql} from '../evolution/max2-plan-command-history.js';
 import { isMax2ReceiptMission,verifyMax2BridgeAuthorization } from '../evolution/max2-owner-cutover.js';
 import {MAX_AUTONOMOUS_REPAIR_ATTEMPTS} from '../evolution/autonomy-repair-policy.js';
@@ -667,7 +668,7 @@ export class D1DevJobRepository {
     return counts;
   }
 
-  async update(id, patch, { expected = null, unsubmittedPlan = null, submittedPlan = null, expiredTeacher = null } = {}) {
+  async update(id, patch, { expected = null, unsubmittedPlan = null, submittedPlan = null, expiredTeacher = null, cpuTeacher = null } = {}) {
     await this.init();
     // In-memory CAS must re-read and compare without an intervening await.
     // The fence compares the stored text itself: a re-serialized JSON differs
@@ -683,7 +684,8 @@ export class D1DevJobRepository {
     // their read. Never silently retry a stale full-row patch against new state.
     const snapshot = expected || j;
     const conflict = () => Object.assign(new Error('JOB_UPDATE_CONFLICT'), { code: 'JOB_UPDATE_CONFLICT' });
-    if (expiredTeacher && !this.db) throw conflict();
+    const terminalTeacher = expiredTeacher || cpuTeacher;
+    if ((expiredTeacher && cpuTeacher) || (terminalTeacher && !this.db)) throw conflict();
     if (snapshot.id !== id || snapshot.updated_at !== j.updated_at
         || snapshot.status !== j.status
         || JSON.stringify(snapshot.result_json) !== JSON.stringify(j.result_json)
@@ -734,23 +736,24 @@ export class D1DevJobRepository {
         || committed.commands.some((row,i)=>row.commandId !== journal[i].commandId
           || row.deviceId !== journal[i].deviceId || row.session_id !== journal[i].sessionId
           || !['FAILED','SUCCEEDED'].includes(row.status)))) throw conflict();
-    const expiry = expiredTeacher?.command;
-    if (expiredTeacher && (empty || committed || !this[runtimeWriteAuthority] || !expected ||
+    const terminal = terminalTeacher?.command;
+    if (terminalTeacher && (empty || committed || !this[runtimeWriteAuthority] || !expected ||
         j.status !== 'WAITING_TEACHER' || j.requested_by !== 'mel-autonomy' || j.goal !== expected.goal ||
         JSON.stringify(j.optional_context) !== JSON.stringify(expected.optional_context) ||
         !['WAITING_TEACHER','WAITING_DEPENDENCY','PLANNING','QUEUED'].includes(n.status) ||
-        !Number.isSafeInteger(expiredTeacher.expiresAt) || typeof expiredTeacher.control !== 'string' ||
-        expiry?.status !== 'FAILED' || expiry.claimed_at !== null || expiry.result_json !== null ||
+        !Number.isSafeInteger(terminalTeacher.expiresAt) || typeof terminalTeacher.control !== 'string' ||
+        (cpuTeacher ? !isEmptyTeacherCpuAbort(terminal) :
+          terminal?.status !== 'FAILED' || terminal.claimed_at !== null || terminal.result_json !== null) ||
         !j.result_json?.max2_local_teacher_receipts?.some(r =>
-          r.commandId === expiry.commandId && r.sessionId === expiry.session_id && r.identity?.deviceId === expiry.deviceId &&
+          r.commandId === terminal.commandId && r.sessionId === terminal.session_id && r.identity?.deviceId === terminal.deviceId &&
           r.requestId === j.result_json.teacher_bridge?.request?.request_id))) throw conflict();
-    const rows = committed ? [committed.teacher,...committed.commands] : expiry ? [expiry] : [];
+    const rows = committed ? [committed.teacher,...committed.commands] : terminal ? [terminal] : [];
     const exactResults = rows.length ? ` AND id=(${SINGLE_FLIGHT_AUTONOMY_JOB_SQL})
       AND ?>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)` +
       ` AND EXISTS(SELECT 1 FROM computer_commands WHERE id=? AND device_id=? AND session_id=?
         AND status=? AND error_code IS ? AND created_at=? AND claimed_at IS ? AND finished_at=?
         AND plan_json=? AND result_json IS ?)`.repeat(rows.length) : '';
-    const exactOwner = expiredTeacher || committed ?
+    const exactOwner = terminalTeacher || committed ?
       ` AND requested_by='mel-autonomy' AND goal IS ? AND optional_context IS ?
         AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control' AND metadata_json=?)` : '';
     const noDispatch = empty ? ` AND id=(${SINGLE_FLIGHT_AUTONOMY_JOB_SQL})
@@ -766,8 +769,8 @@ export class D1DevJobRepository {
           empty.teacher.commandId,empty.device,empty.teacher.session_id,empty.teacher.created_at,empty.teacher.finished_at,
           empty.teacher.plan_json,empty.teacher.result_json,
           empty.device,empty.created,n.updated_at,empty.created,j.updated_at] : []),
-        ...(exactOwner ? [raw.goal,raw.optional_context,(expiredTeacher || committed).control] : []),
-        ...(rows.length ? [(committed || expiredTeacher).expiresAt,...rows.flatMap(row=>[row.commandId,row.deviceId,row.session_id,
+        ...(exactOwner ? [raw.goal,raw.optional_context,(terminalTeacher || committed).control] : []),
+        ...(rows.length ? [(committed || terminalTeacher).expiresAt,...rows.flatMap(row=>[row.commandId,row.deviceId,row.session_id,
           row.status,row.error_code,row.created_at,row.claimed_at,row.finished_at,row.plan_json,row.result_json])] : []))
       .run();
     if (write.meta?.changes === 0) throw conflict();

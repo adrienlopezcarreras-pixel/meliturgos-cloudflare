@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-cpu-enveloppe-vide-20261221',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Rapprocher un arrêt CPU de Teacher après une mise à jour.',
+    input: 'Le moteur Windows interrompt la seule étape avant de publier une sortie. Sa réponse contient un tableau outputs vide.',
+    before: 'Attendre indéfiniment une issue inconnue faute de reconnaître la forme exacte du reçu transmis par le poste.',
+    after: 'Vérifier ensemble la commande échouée, le code CPU, le tableau vide canonique, les horodatages, la session et le plan. Revalider ces octets et le mandat à l’écriture. Décompter la tentative et respecter le délai ou demander une inspection sur la nouvelle révision.',
+    rationale: 'Un résultat vide seul ne prouve rien. Une commande exécutée ne devient jamais une réservation inutilisée. Conserver les réponses ambiguës sans les rejouer.',
+    tests: ['tests/gen2/max2-local-teacher-review.test.mjs'],
+    tags: ['max2','teacher','cpu','receipts'],
+    validated: false,
+    quality: 1,
+    created_at: 1797846117425
+  }),
+  Object.freeze({
     id: 'codex-max2-preuve-integree-20261221',
     source: 'codex',
     domain: 'autonomy',
