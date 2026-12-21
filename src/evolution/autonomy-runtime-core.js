@@ -564,7 +564,7 @@ function requestedInspectionQueries(job) {
 }
 
 import {previousCoderFeedback} from '../learning/max2-coder-feedback.js';
-import {isMax2ProofPlan} from './max2-local-plan-json.js';
+import {INCIDENT_FIELDS_FORMAT,isMax2ProofPlan} from './max2-local-plan-json.js';
 import {codeContractForRoadmapJob} from '../roadmap/roadmap-code-contracts.js';
 import {initialLocalContract,selectLocalCodeFocus} from './max2-roadmap-focus.js';
 
@@ -840,7 +840,7 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
       ...(incidentPlan?{local_incident_plan:transport}:{}),
       ...(learningQuestions?{local_incident_questions:learningQuestions}:{}),
       ...(proofQuestions?{local_proof_questions:proofQuestions}:{}),
-      ...(incidentPlan&&transport==='bounded-text-v1'?{local_incident_format:'compact-v2'}:{}),
+      ...(incidentPlan&&transport==='bounded-text-v1'?{local_incident_format:INCIDENT_FIELDS_FORMAT}:{}),
       ...(proofPlan?{local_proof_result:'ok-v1'}:{}),
       ...(proofPlan&&transport==='bounded-text-v1'?{local_proof_transport:transport,local_proof_format:proofQuestions?'keys-en-v3':'keys-en-v2'}:{}),
       ...(localFocus&&feedback ? {local_coder_feedback:feedback} : {}),

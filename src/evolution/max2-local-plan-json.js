@@ -188,10 +188,17 @@ export function incidentPlanInstruction({short=false}={}){
   'No invented evidence. Required keys in order: '+fields.join(', ')+'.';
 }
 
+// Bind new prompts to the Teacher request. Replaying a historical receipt
+// for verification must reproduce the old input byte for byte.
+export const INCIDENT_FIELDS_FORMAT='fields-v3';
+export function isTextIncidentFormat(format){
+ return format==='compact-v2'||format===INCIDENT_FIELDS_FORMAT;
+}
+
 // Check decoded strings as well as literal text. Only a known prompt
 // hint establishes template copying. Other markup stays untrusted.
 export function compactIncidentIssue(raw,format){
- if(format!=='compact-v2'||typeof raw!=='string'||raw.length>4000)return null;
+ if(!isTextIncidentFormat(format)||typeof raw!=='string'||raw.length>4000)return null;
  try{
   const value=JSON.parse(raw.trim().replace(/^`{3}json\s*([\s\S]*?)\s*`{3}$/i,'$1'));
   const hints=/<(?:fix cause|existing function|input expected|specific risk|undo step|acceptance check)>/i;
@@ -199,6 +206,9 @@ export function compactIncidentIssue(raw,format){
   // Models also strip the brackets and echo the label as their entire answer.
   const bare=/^(?:fix cause|existing function|input expected|specific risk|undo step|acceptance check)$/i;
   if(values.some(v=>hints.test(v)||bare.test(v.trim())))return 'TEMPLATE';
+  // A field name echoed verbatim is not a proposed change or a test.
+  if(format===INCIDENT_FIELDS_FORMAT&&fields.slice(2,-1).some(k=>
+     typeof value?.[k]==='string'&&fields.includes(value[k].trim().toUpperCase())))return 'TEMPLATE';
   const markup=/<[^<>\r\n]{1,48}>/;
   if(markup.test(raw)||values.some(v=>markup.test(v)))return 'CONTENT';
  }catch{ /* The structured decoder rejects malformed JSON. */ }

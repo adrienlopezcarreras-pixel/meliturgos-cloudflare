@@ -192,13 +192,16 @@ const planShapeColumns = [0,1].map(i=>{
         ('none','null','n/a','na','-','...','todo','no','non','aucun','aucune','false','tbd','sans objet',
         '无','無','暂无','暫無','没有','沒有','不适用','不適用','无风险','無風險')) THEN 'PLACEHOLDER'
       WHEN EXISTS(SELECT 1 FROM json_each(body) WHERE instr(value,char(10)) OR instr(value,char(13))) THEN 'MULTILINE'
-      WHEN json_extract(dev_jobs.result_json,'$.teacher_bridge.request.spec.local_incident_format')='compact-v2'
+      WHEN json_extract(dev_jobs.result_json,'$.teacher_bridge.request.spec.local_incident_format')='fields-v3'
+        AND EXISTS(SELECT 1 FROM json_each(body) WHERE key IN ('CHANGEMENTS','REUTILISATION','TESTS','RISQUES','ROLLBACK','CRITERES_DE_FIN')
+          AND upper(trim(value)) IN ('DECISION','FICHIERS','CHANGEMENTS','REUTILISATION','TESTS','RISQUES','ROLLBACK','CRITERES_DE_FIN','LIVE_CHECKS')) THEN 'TEMPLATE'
+      WHEN json_extract(dev_jobs.result_json,'$.teacher_bridge.request.spec.local_incident_format') IN ('compact-v2','fields-v3')
         AND EXISTS(SELECT 1 FROM json_each(body) WHERE instr(lower(value),'<fix cause>') OR
         instr(lower(value),'<input expected>') OR instr(lower(value),'<acceptance check>') OR
         instr(lower(value),'<existing function>') OR instr(lower(value),'<undo step>') OR
         instr(lower(value),'<specific risk>') OR
         lower(trim(value)) IN ('fix cause','existing function','input expected','specific risk','undo step','acceptance check')) THEN 'TEMPLATE'
-      WHEN json_extract(dev_jobs.result_json,'$.teacher_bridge.request.spec.local_incident_format')='compact-v2'
+      WHEN json_extract(dev_jobs.result_json,'$.teacher_bridge.request.spec.local_incident_format') IN ('compact-v2','fields-v3')
         AND EXISTS(SELECT 1 FROM json_each(body) WHERE value GLOB '*<?*>*') THEN 'MARKUP'
       ELSE 'REVIEW' END
       FROM (SELECT CASE WHEN json_valid(c.result_json) THEN ${stripped} END AS body FROM computer_commands c

@@ -19,7 +19,7 @@ import {planSha256} from '../portability/atomic-dispatch.mjs';
 import {codeContractForRoadmapJob} from '../roadmap/roadmap-code-contracts.js';
 import {verifyWorkDag,workMissionReceipt} from '../work/work-dag.js';
 import {createMax2LocalOperation} from './max2-local-step.js';
-import {validProofFields,requiresProofTarget,needsBoundedPlanReview,isBoundedIncidentPlan,max2PlanningSchemaMode,proofQuestionText} from './max2-local-plan-json.js';
+import {isTextIncidentFormat,validProofFields,requiresProofTarget,needsBoundedPlanReview,isBoundedIncidentPlan,max2PlanningSchemaMode,proofQuestionText} from './max2-local-plan-json.js';
 import {isMax2Profile, evaluateOptionalAiResultProof} from '../devices/companion-compute-admission.js';
 import {normalizeMax2LocalFocus} from './max2-local-focus.js';
 import {isCoderFeedback} from '../learning/max2-coder-feedback.js';
@@ -221,7 +221,7 @@ export function buildLocalTeacherMessages(job){
     r.spec.local_proof_result!==undefined&&r.spec.local_proof_result!=='ok-v1'||
     r.spec.local_planning_prompt_version!==7||r.spec.local_focus!==undefined||r.spec.local_coder_prompt_version!==undefined||
     job.optional_context?.proof_recipe_only!==true||r.spec.roadmap_id!==job.optional_context.roadmap_id))return null;
- if(r.spec.local_incident_format!==undefined&&(r.spec.local_incident_format!=='compact-v2'||
+ if(r.spec.local_incident_format!==undefined&&(!isTextIncidentFormat(r.spec.local_incident_format)||
     r.spec.local_incident_plan!=='bounded-text-v1'))return null;
  if(r.spec.local_incident_plan!==undefined&&!isBoundedIncidentPlan(job))return null;
  const questions=r.spec.local_incident_questions;

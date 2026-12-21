@@ -177,9 +177,9 @@ test('the interrupted plan projection only returns fixed checks and keeps uncert
  await update('{');const invalid=await load();assert.equal(invalid.malformed,true);assert.equal(invalid.unresolved,true);
 });
 
-test('completed incident projects only bounded plan labels, tied to the exact device, session and command',async t=>{
+for(const format of ['compact-v2','fields-v3'])test(format+' completed incident projects only bounded plan labels, tied to the exact device, session and command',async t=>{
  const db=sqliteD1();t.after(()=>db.close());await missionTables(db);
- const spec={local_incident_plan:'bounded-text-v1',local_incident_format:'compact-v2',local_focus:{ranges:[{path:'PRIVATE_SOURCE'}]}};
+ const spec={local_incident_plan:'bounded-text-v1',local_incident_format:format,local_focus:{ranges:[{path:'PRIVATE_SOURCE'}]}};
  const journal=[1,2].map(n=>({schema:'mel.max2.local-receipt/v1',nodeId:'max2-plan-'+n,deviceId:'PRIVATE_DEVICE',
   sessionId:'PRIVATE_SESSION'+n,commandId:'PRIVATE_COMMAND'+n}));
  const job={teacher_bridge:{request:{spec}},max2_local_journal:journal,work_dag:{status:'COMPLETED'}};
@@ -192,6 +192,7 @@ test('completed incident projects only bounded plan labels, tied to the exact de
   .bind(r.commandId,r.deviceId,'SUCCEEDED',0,1,'{}',r.sessionId,result(JSON.stringify(plan))).run();
  for(const [patch,expected] of [[{CHANGEMENTS:'A'.repeat(49)},'LENGTH'],[{TESTS:' '},'BLANK'],[{RISQUES:'None'},'PLACEHOLDER'],[{RISQUES:'无'},'PLACEHOLDER'],
    [{TESTS:'A\nB'},'MULTILINE'],[{FICHIERS:'OTHER_PRIVATE'},'PATH'],[{LIVE_CHECKS:'yes'},'DECISION'],[{TESTS:[]},'FIELDS'],
+   [{TESTS:'  TESTS  '},format==='fields-v3'?'TEMPLATE':'REVIEW'],
    [{RISQUES:'<specific risk>'},'TEMPLATE'],[{RISQUES:'specific risk'},'TEMPLATE'],[{CHANGEMENTS:'<fix cause>'},'TEMPLATE'],
    [JSON.stringify({...plan,TESTS:'<input expected>'}).replace('<','\\u003c'),'TEMPLATE'],
    [{CHANGEMENTS:'<other private markup>'},'MARKUP'],

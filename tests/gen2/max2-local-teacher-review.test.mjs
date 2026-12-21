@@ -232,9 +232,10 @@ async function fixture(fn,{manualClaims=false,ownerProfile=null,cpuFailureAt=0,t
      assert.equal(payload.schema_mode,textPlan?undefined:'implement-v1');
      assert.match(payload.messages[0].content,/DECISION=IMPLEMENT/);
      if(textPlan){
-      if(badPlan==='TEMPLATE'&&dispatches>=9){
+      if(approved.result_json.teacher_bridge.request.spec.local_incident_format==='fields-v3'||badPlan==='TEMPLATE'&&dispatches>=9){
        assert.doesNotMatch(payload.messages[1].content,/<specific risk>|<fix cause>|<input expected>/);
        assert.match(payload.messages[0].content,/without a template/i);
+       assert.match(payload.messages[1].content,/DECISION,FICHIERS,CHANGEMENTS,REUTILISATION,TESTS,RISQUES,ROLLBACK,CRITERES_DE_FIN,LIVE_CHECKS/);
        assert.ok(payload.messages[1].content.includes(ranges[0].path));
       }else{
       const template=JSON.parse(payload.messages[1].content.split('\n').at(-1));
@@ -1620,6 +1621,7 @@ test('heartbeat admits a single verified CORE incident '+(badPlan==='REJECT'?'an
   await expect('TEACHER_REQUEST_QUEUED');
   assert.equal((await read()).result_json.teacher_bridge.request.spec.local_incident_plan,'bounded-text-v1');
   assert.deepEqual((await read()).result_json.teacher_bridge.request.spec.local_incident_questions,['PATH']);
+  assert.equal((await read()).result_json.teacher_bridge.request.spec.local_incident_format,'fields-v3');
   assert.match(buildLocalTeacherMessages(await read())[0].content,/Which inspected source path must be copied exactly/);
   await expect('LOCAL_TEACHER_REVIEW_RECORDED');
   await expect('MAX2_DAG_PREPARED');
@@ -1653,7 +1655,7 @@ test('heartbeat admits a single verified CORE incident '+(badPlan==='REJECT'?'an
    assert.deepEqual(next.max2_local_planning_archive[2].localJournal,original.result_json.max2_local_journal);
    assert.deepEqual(next.max2_local_teacher_receipts,original.result_json.max2_local_teacher_receipts);
    await expect('TEACHER_REQUEST_QUEUED');
-   assert.equal((await read()).result_json.teacher_bridge.request.spec.local_incident_format,'compact-v2');
+   assert.equal((await read()).result_json.teacher_bridge.request.spec.local_incident_format,'fields-v3');
    if(badPlan==='TEMPLATE'){
     assert.deepEqual((await read()).result_json.teacher_bridge.request.spec.local_incident_questions,throughCode?['DECISION','TEMPLATE']:['TEMPLATE']);
     assert.match(buildLocalTeacherMessages(await read())[0].content,/without copying/i);
