@@ -6,6 +6,7 @@ import {planSha256} from '../portability/atomic-dispatch.mjs';
 import {isMax2Profile, evaluateOptionalAiResultProof} from '../devices/companion-compute-admission.js';
 import {createMax2LocalOperation} from './max2-local-step.js';
 import {canonicalProofResponse,localPlanText} from './max2-local-plan-json.js';
+import {roadmapPlanResponse} from './max2-roadmap-plan.js';
 
 const invalid=code=>({ok:false,code,releaseAuthorized:false,cloudConsumptionVerified:false});
 const digest=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -82,7 +83,9 @@ export async function verifyMax2LocalPublicationReceipts(db,job,grant){
    if(p.selected?.provider==='ollama-localhost'&&p.selected.model===spec.model){
     try{
      const spec=j.teacher_bridge?.request?.spec;
-     chosen=p.selected.text===localPlanText(canonicalProofResponse(value,spec),spec?.local_planning_prompt_version,p.inspected_files);
+     const response=spec?.local_roadmap_format===undefined?canonicalProofResponse(value,spec):
+      roadmapPlanResponse(value,job,spec,p.inspected_files);
+     chosen=p.selected.text===localPlanText(response,spec?.local_planning_prompt_version,p.inspected_files);
     }catch{return invalid('MAX2_LOCAL_SELECTED_PLAN_INVALID');}
    }
   }

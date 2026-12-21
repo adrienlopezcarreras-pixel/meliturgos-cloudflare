@@ -1,4 +1,5 @@
 import {candidateLaunch} from './max2-candidate-qualification.js';
+import {reviewedRoadmapPlan} from './max2-roadmap-plan.js';
 import {teacherCpuGuard as cpuGuard,hasEmptyTeacherOutput,isEmptyTeacherCpuAbort} from './max2-teacher-cpu-receipt.js';
 import {inspectPriorIsolation,archiveAfterPriorIsolation} from './max2-inference-drain.js';
 import {D1DevJobRepository} from '../dev/d1-dev-job-repository.js';
@@ -228,6 +229,7 @@ export function buildLocalTeacherMessages(job){
  const proofIds=r.spec.local_proof_questions;
  const proofText=proofQuestionText(proofIds);
  if(!validProofFields(r.spec))return null;
+ if(r.spec.local_roadmap_format!==undefined&&!reviewedRoadmapPlan(job,r.spec))return null;
  if(proofIds!==undefined&&(!proofText||questions!==undefined||r.spec.local_planning_prompt_version!==7||
     r.spec.local_focus!==undefined||r.spec.local_coder_prompt_version!==undefined||
     job.optional_context?.proof_recipe_only!==true||r.spec.roadmap_id!==job.optional_context.roadmap_id))return null;
@@ -259,7 +261,7 @@ export function buildLocalTeacherMessages(job){
  // characters while its entire objective still fits this existing bound.
  // Only compact optional inspected paths; preserve the full objective, exact
  // candidate SHA and prior review. Never silently trim the goal.
- const encodeEvidence=paths=>JSON.stringify({objective:r.objective,sha:r.target_sha,inspectedFiles:paths,...(reviewed?{reviewedRanges:reviewed}:{}),...(r.spec.local_proof_transport?{proofTransport:r.spec.local_proof_transport}:{}),...(r.spec.local_proof_result?{proofResult:r.spec.local_proof_result}:{}),...(r.spec.local_proof_format?{proofFormat:r.spec.local_proof_format}:{}),...(r.spec.local_incident_format?{incidentFormat:r.spec.local_incident_format}:{}),...(r.spec.local_incident_plan?{incidentPlan:r.spec.local_incident_plan}:{}),...(feedback?{previousCoderIssue:feedback}:{}),...(previous?{previousReview:previous}:{})});
+ const encodeEvidence=paths=>JSON.stringify({objective:r.objective,sha:r.target_sha,inspectedFiles:paths,...(reviewed?{reviewedRanges:reviewed}:{}),...(r.spec.local_roadmap_format?{roadmapFormat:r.spec.local_roadmap_format}:{}),...(r.spec.local_proof_transport?{proofTransport:r.spec.local_proof_transport}:{}),...(r.spec.local_proof_result?{proofResult:r.spec.local_proof_result}:{}),...(r.spec.local_proof_format?{proofFormat:r.spec.local_proof_format}:{}),...(r.spec.local_incident_format?{incidentFormat:r.spec.local_incident_format}:{}),...(r.spec.local_incident_plan?{incidentPlan:r.spec.local_incident_plan}:{}),...(feedback?{previousCoderIssue:feedback}:{}),...(previous?{previousReview:previous}:{})});
  let evidence=encodeEvidence(files.slice(0,6));
  if(evidence.length>2000){
   if(reviewed)return null;

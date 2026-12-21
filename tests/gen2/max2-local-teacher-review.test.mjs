@@ -104,7 +104,7 @@ test('existing in-budget Teacher inputs stay identical and oversized mandatory e
  r.objective='"'.repeat(1500);
  assert.equal(buildLocalTeacherMessages(j),null);
 });
-async function fixture(fn,{manualClaims=false,ownerProfile=null,cpuFailureAt=0,throughCode=false,badPlan=null,planningFixture=false,stop=false,head=candidate,withIntent=true,response=answer,outputFields={},terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null,receiptSlotBusy=false,missingLaunchSha=false,pinnedIncomplete=false,correctedPrompt=false,runtimeGenerated=false,paired=false,pairedId='MEL-LIFE-01',proofTask=false,planningVersion=undefined,repairRequired=false}={}){
+async function fixture(fn,{manualClaims=false,ownerProfile=null,cpuFailureAt=0,throughCode=false,badPlan=null,planningFixture=false,stop=false,head=candidate,withIntent=true,response=answer,outputFields={},terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null,receiptSlotBusy=false,missingLaunchSha=false,pinnedIncomplete=false,correctedPrompt=false,runtimeGenerated=false,paired=false,pairedId='MEL-LIFE-01',pairedMission=false,proofTask=false,planningVersion=undefined,repairRequired=false}={}){
  const db=sqliteD1();
  try{
   const at=Date.now(),canonical=new D1DevJobRepository(db),j=waiting();
@@ -134,6 +134,13 @@ async function fixture(fn,{manualClaims=false,ownerProfile=null,cpuFailureAt=0,t
    const {roadmapCodeContract,roadmapContractRevision}=await import('../../src/roadmap/roadmap-code-contracts.js');
    const id=pairedId,contract=roadmapCodeContract(id),request=j.result_json.teacher_bridge.request;
    context={roadmap_id:id,roadmap_contract_revision:roadmapContractRevision(id)};
+   if(pairedMission){
+    const {currentRoadmap}=await import('../../src/evolution/autonomy-supervisor.js');
+    const {roadmapCodeMissionGoal,roadmapCodeMissionContext}=await import('../../src/evolution/roadmap-code-missions.js');
+    const item=currentRoadmap().find(item=>item.id===id);
+    request.objective=j.goal=roadmapCodeMissionGoal(item);
+    context={roadmap_id:id,...roadmapCodeMissionContext(item),work_mode:item.mode,required_proof:item.required_proof};
+   }
    const paths=[contract.code_paths[0],contract.test_paths[0]];
    request.inspection.evidence=paths.map(path=>({kind:'CODE_READ',path,repository:'owner/repo',branch:candidate,bytes:48}));
    request.spec={...request.spec,roadmap_id:id,local_coder_prompt_version:2,local_planning_prompt_version:5,
@@ -152,7 +159,7 @@ async function fixture(fn,{manualClaims=false,ownerProfile=null,cpuFailureAt=0,t
   }
   if(planningVersion!==undefined)j.result_json.teacher_bridge.request.spec.local_planning_prompt_version=planningVersion;
   if(repairRequired)j.result_json.verify_existing_rejection={repair_required:true};
-  const created=await canonical.create({id:j.id,requested_by:'mel-autonomy',goal:objective,optional_context:context});
+  const created=await canonical.create({id:j.id,requested_by:'mel-autonomy',goal:j.goal,optional_context:context});
   const job=await canonical.update(j.id,{status:j.status,plan_json:j.plan_json,result_json:j.result_json},{expected:created});
   const env={DB:db,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true',
    MEL_MAX2_LOCAL_TEACHER_ENABLED:'true',MEL_DEPLOYED_GIT_SHA:sha,MEL_GITHUB_REPOSITORY:'owner/repo',
@@ -1115,13 +1122,13 @@ test('no change to a completed plan on STOP, current version, unbound evidence, 
 
 // Run the scheduler across real SQLite claims and simulated isolated local reviews.
 // A second owner launch may invalidate an approval before the first PLAN is sent.
-for(const stage of ['approved','planned','tampered','stop','failed-then-planned','failed-tampered','mixed-planned','mixed-tampered'])test('second-pass Teacher reinspection after a release: '+stage,()=>fixture(async f=>{
+for(const stage of ['approved','planned','roadmap-goal','tampered','stop','failed-then-planned','failed-tampered','mixed-planned','mixed-tampered'])test('second-pass Teacher reinspection after a release: '+stage,()=>fixture(async f=>{
  const {readFileSync}=await import('node:fs');
  const {currentRoadmap}=await import('../../src/evolution/autonomy-supervisor.js');
  const {runAutonomyRuntimeTick}=await import('../../src/evolution/autonomy-runtime-core.js');
  const {prepareLocalDevelopmentRequest}=await import('../../src/evolution/development-preflight.js');
  const {consumeMax2OneClickIntent}=await import('../../src/evolution/max2-one-click-consumer.js');
- const preflight=prepareLocalDevelopmentRequest({goal:objective,context:{job_id:f.job.id}});
+ const preflight=prepareLocalDevelopmentRequest({goal:f.job.goal,context:{job_id:f.job.id}});
  await f.canonical.update(f.job.id,{plan_json:{...f.job.plan_json,preflight}},{expected:f.job});
  const revoke=({db})=>db.prepare("UPDATE computer_commands SET error_code='SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED' WHERE id='planned-1'").run();
  const {out,job,next}=await rotatedApproval(f,{mutate:async(f,j)=>stage.startsWith('failed-')?failedPlan(f,j):completedPlans(f,j,stage.startsWith('mixed-')?revoke:null)});
@@ -1150,6 +1157,11 @@ for(const stage of ['approved','planned','tampered','stop','failed-then-planned'
  assert.equal((await tick()).max2?.kind,'TEACHER_REQUEST_QUEUED');
  assert.equal((await tick()).max2?.kind,'LOCAL_TEACHER_REVIEW_RECORDED');
  const reviewed=await read();
+ if(stage==='roadmap-goal'){
+  const spec=reviewed.result_json.teacher_bridge.request.spec;
+  assert.equal(spec.local_roadmap_format,'implement-fields-v1');
+  assert.equal(spec.objective,f.job.goal);
+ }
  assert.equal(reviewed.result_json.autonomy_queue_pass.passive,false);
  assert.equal(f.dispatches(),2);
  if(stage!=='approved'){
@@ -1196,7 +1208,15 @@ for(const stage of ['approved','planned','tampered','stop','failed-then-planned'
  assert.equal(result.ok,true,JSON.stringify(result));
  assert.equal(f.dispatches(),3);
  assert.equal(fresh.result_json.implementation_proposal,undefined);
-},{runtimeGenerated:true,correctedPrompt:true,paired:true,pairedId:'MEL-UI-AUDIT-03',planningVersion:6}));
+},{runtimeGenerated:true,correctedPrompt:true,paired:true,pairedId:'MEL-UI-AUDIT-03',planningVersion:6,
+ pairedMission:stage==='roadmap-goal',
+ claimAudit:stage!=='roadmap-goal'?null:async ({db,matches})=>{
+  const {id,goal}=await db.prepare("SELECT id,goal FROM dev_jobs WHERE status='WAITING_TEACHER'").first();
+  await db.prepare('UPDATE dev_jobs SET goal=? WHERE id=?').bind(goal+' changed',id).run();
+  assert.ok(!await matches(),'a changed goal cannot claim the original command');
+  await db.prepare('UPDATE dev_jobs SET goal=? WHERE id=?').bind(goal,id).run();
+  assert.ok(await matches());
+ }}));
 
 for(const [planningVersion,variant] of [[5,'ok'],[7,'ok'],[7,'missingMode']])
  test('exact proof mission preserves incomplete first plan V'+planningVersion+' '+variant,()=>fixture(async f=>{

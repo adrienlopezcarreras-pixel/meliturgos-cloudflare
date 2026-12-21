@@ -142,6 +142,11 @@ rule('FOLLOW_COMMAND', false, 'La commande de Teacher a expiré avant sa prise e
 rule('FOLLOW_COMMAND', false, 'Commande enregistrée. Je vérifie son état au prochain cycle sans la renvoyer.',
   'MAX2_LOCAL_PENDING_CLAIM','MAX2_LOCAL_COMMAND_IN_PROGRESS','MAX2_LOCAL_TEACHER_COMMAND_PENDING');
 const shapeAndLengthDetail='Tester une clé absente et un détail de 49 caractères. Exiger les neuf champs JSON et limiter chaque détail à 48 caractères sans le tronquer.';
+rule('REVIEW_FORMAT',true,'Je ne peux pas lire le JSON reçu. Je conserve les réponses pour vérifier le format et la fin du texte.','MAX2_ROADMAP_PLAN_FORMAT');
+rule('REVIEW_FORMAT',true,'Le plan reçu doit préciser la décision et six éléments dans une seule réponse. Je conserve chaque reçu séparément.','MAX2_ROADMAP_PLAN_FIELDS');
+rule('REVIEW_CONTENT',true,'La réponse ne fournit pas un plan exploitable. Je dois vérifier le changement décrit et son test sans remplir les champs manquants.','MAX2_ROADMAP_PLAN_CONTENT');
+rule('REVIEW_CONTENT',true,'Le plan et les extraits dépassent la capacité du codeur local. Je conserve les reçus pour une revue plus ciblée.','MAX2_ROADMAP_PLAN_CONTEXT');
+rule('REVIEW_PATH',true,'La cible ne correspond pas au fichier examiné par Teacher. Je dois vérifier la version et les deux extraits.','MAX2_ROADMAP_PLAN_SCOPE');
 rule('REVIEW_FORMAT',true,'Les deux commandes ont abouti. Un plan ne respecte pas le format JSON. Dans l’autre, un détail dépasse 48 caractères. Je conserve chaque réponse.',
   'MAX2_INCIDENT_PLAN_FORMAT_AND_LENGTH');
 const mixedPlanDetail='Vérifier les neuf champs JSON dans une même réponse. Retirer les cases vides de la consigne et tester le refus des deux plans.';
@@ -216,6 +221,14 @@ export function max2RepairDetail(code) {
       return 'Vérifier le modèle local et son signal de fin. Tester la réponse incomplète après deux plans refusés et la reprise avec une nouvelle revue sans rejouer la commande.';
     case 'MAX2_LOCAL_TERMINAL_FAILURE':
       return 'Vérifier le reçu de la commande locale et le contrat de réponse du modèle. Reproduire en isolation, corriger si le défaut est logiciel et tester sans rejouer la commande.';
+    case 'MAX2_ROADMAP_PLAN_FORMAT':
+    case 'MAX2_ROADMAP_PLAN_FIELDS':
+    case 'MAX2_ROADMAP_PLAN_CONTENT':
+      return 'Contrôler la décision et les six champs du plan local sur chaque réponse séparément. Conserver les deux reçus et tester une réponse tronquée.';
+    case 'MAX2_ROADMAP_PLAN_CONTEXT':
+      return 'Mesurer les octets du plan et des extraits de code. Ajuster le périmètre avant la prochaine revue sans tronquer une réponse signée.';
+    case 'MAX2_ROADMAP_PLAN_SCOPE':
+      return 'Vérifier le contrat de la mission, la version de Teacher et les chemins du code et du test avant de préparer une proposition.';
     case 'MAX2_PLANNING_QUALITY_NOT_PROVEN':
       return 'Reproduire le rejet des plans locaux. Vérifier le format et les critères du plan sans assouplir la validation.';
     case 'MENTOR_JSON_INVALID':

@@ -45,7 +45,7 @@ test('pending delegation is bounded by exact owner control, SHA, gate, policy an
 });
 async function fixture({cpu=10,ram=8192,teacher=true,lease='lease-1',stop=false,engineVersion='1.5.45',cpuGuard='v1'}={}){
  const now=Date.now()-50,db=sqliteD1({maintenanceFence:true});
- await db.prepare('CREATE TABLE dev_jobs (id TEXT PRIMARY KEY,status TEXT,requested_by TEXT,updated_at INTEGER,plan_json TEXT,result_json TEXT,optional_context TEXT)').run();
+ await db.prepare('CREATE TABLE dev_jobs (id TEXT PRIMARY KEY,status TEXT,requested_by TEXT,updated_at INTEGER,plan_json TEXT,result_json TEXT,optional_context TEXT,goal TEXT)').run();
  await db.prepare('CREATE TABLE computer_devices(id TEXT PRIMARY KEY,platform TEXT,halted INTEGER,last_seen_at INTEGER,metadata TEXT)').run();
  const env=envFor({DB:db}),control=owner(now),policy=readMax2OneClickPolicy(env);
  control.max2_one_click_intent=makeMax2OneClickIntent(policy,control,now);
@@ -55,14 +55,14 @@ async function fixture({cpu=10,ram=8192,teacher=true,lease='lease-1',stop=false,
   spec:{execution_policy:'LOCAL_ONLY',code_generation_allowed:false},council:{status:'DEGRADED',development_allowed:false}},
   evidence:{execution_policy:'LOCAL_ONLY',candidate_sha:candidate},
   review:{request_id:'teacher-1',target_sha:candidate,verdict:'APPROVE_PLAN',development_allowed:true}};
- const job={id:'job-1',status:'TEACHER_APPROVED',requested_by:'mel-autonomy',updated_at:now,
+ const job={id:'job-1',goal:'Exercise claim CAS',status:'TEACHER_APPROVED',requested_by:'mel-autonomy',updated_at:now,
   plan_json:{max2_execution_policy:'LOCAL_ONLY',preflight:{execution_policy:'LOCAL_ONLY',provider_invocation_attempted:false,
    cloud_fallback_allowed:false,council:{degraded:true,development_allowed:false}}},result_json:{teacher_bridge:bridge}};
  const insert=async(id,status,lastSeen,meta)=>db.prepare('INSERT INTO dev_bridge_state VALUES(?,?,?,?)').bind(id,lastSeen,status,JSON.stringify(meta)).run();
  await insert('mel-autonomy-control',control.status,now,control);
  await insert(AUTONOMY_RUNTIME_LEASE_KEY,'LEASED:'+lease,now+60000,{kind:'AUTONOMY_RUNTIME_LEASE',expires_at:now+60000});
  await insert(MAINTENANCE_FENCE_ID,'CLEAR',now,{});
- await db.prepare('INSERT INTO dev_jobs VALUES(?,?,?,?,?,?,NULL)').bind(job.id,job.status,job.requested_by,now,JSON.stringify(job.plan_json),JSON.stringify(job.result_json)).run();
+ await db.prepare('INSERT INTO dev_jobs VALUES(?,?,?,?,?,?,NULL,?)').bind(job.id,job.status,job.requested_by,now,JSON.stringify(job.plan_json),JSON.stringify(job.result_json),job.goal).run();
  const metadata={remote_access_enabled:true,local_compute_enabled:true,local_compute_profile:'light',
   local_only_ollama_contract:'v1',local_only_model_digest_contract:'v1',engine_version:engineVersion,
   max2_observed_cpu_guard_contract:cpuGuard,engine_heartbeat_at:now,

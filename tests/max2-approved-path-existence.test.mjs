@@ -74,3 +74,23 @@ test('unverified import trees never suppress pinned file errors',async()=>{
   assert.equal(reads,1,variant);
  }
 });
+
+test('large imported UI module is checked at the approved SHA without granting a full code read',async()=>{
+ const path='src/pages/full-interface-v2.js';
+ const {readFile}=await import('node:fs/promises');
+ const {createGitHubCodeReader}=await import('../src/capabilities/github-code-capabilities.js');
+ const content=await readFile(new URL('../'+path,import.meta.url));
+ const bytes=content.length>180000?content:Buffer.concat([content,Buffer.from('\n// padded\n'.repeat(17000))]);
+ const file={type:'file',path,sha:'a'.repeat(40),encoding:'base64',size:bytes.length,content:bytes.toString('base64')};
+ const options=body=>({repository:'owner/repo',pinnedSha:sha,fetchImpl:async(url,init)=>{
+  assert.equal(new URL(url).origin,'https://api.github.com');
+  assert.equal(init.redirect,'manual');
+  assert.ok(url.endsWith('/contents/'+path+'?ref='+sha));
+  return Response.json(body);
+ }});
+ assert.equal(await createMax2ApprovedPathExists(options(file))(path),true);
+ await assert.rejects(createGitHubCodeReader(options(file)).read(path),{code:'CODE_FILE_TOO_LARGE'});
+ for(const patch of [{size:bytes.length-1},{path:'src/wrong.js'},{content:'not base64'}])
+  await assert.rejects(createMax2ApprovedPathExists(options({...file,...patch}))(path),{code:'CODE_CONTENT_UNVERIFIED'});
+ await assert.rejects(createMax2ApprovedPathExists(options({...file,size:1000001}))(path),{code:'CODE_FILE_TOO_LARGE'});
+});

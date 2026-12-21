@@ -1,0 +1,79 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {currentRoadmap} from '../src/evolution/autonomy-supervisor.js';
+import {roadmapCodeMissionContext,roadmapCodeMissionGoal} from '../src/evolution/roadmap-code-missions.js';
+import {initialLocalContract,selectLocalCodeFocus} from '../src/evolution/max2-roadmap-focus.js';
+import {inspectMax2LocalFocus,localEditPrompt} from '../src/evolution/max2-local-focus.js';
+import {localPlanText} from '../src/evolution/max2-local-plan-json.js';
+import {roadmapPlanFormat,roadmapPlanResponse,reviewedRoadmapPlan} from '../src/evolution/max2-roadmap-plan.js';
+import {createMax2LocalPlanningMessages,requireProvableImplementationDecision} from '../src/evolution/autonomy-implementation-planner.js';
+import {max2Decision} from '../src/evolution/max2-coordination.js';
+
+const sha='a'.repeat(40);
+const answer={decision:'IMPLEMENT',fix:'preserve panel events',reuse:'existing list',test:'reopen keeps two',
+ risk:'duplicate rows',rollback:'revert diff',acceptance:'two distinct events'};
+async function setup(){
+ const item=currentRoadmap().find(item=>item.id==='MEL-UI-AUDIT-03');
+ const job={requested_by:'mel-autonomy',goal:roadmapCodeMissionGoal(item),result_json:{},
+  optional_context:{roadmap_id:item.id,...roadmapCodeMissionContext(item),work_mode:item.mode,required_proof:item.required_proof}};
+ const c=initialLocalContract(job);
+ const files=[...c.code_paths,...c.test_paths].map(path=>({path,content:readFileSync(path,'utf8')}));
+ const focus=await selectLocalCodeFocus({job,candidateSha:sha,files});
+ const visible=await inspectMax2LocalFocus(focus,files);
+ const code={branch:'candidate/mel-clean-autonomy',candidate_sha:sha,local_focus:focus,
+  files:visible.map(v=>({...v,excerpt:v.content,sha:'f'.repeat(40)}))};
+ const spec={local_roadmap_format:roadmapPlanFormat(job,focus),local_focus:focus,local_coder_prompt_version:2,
+  local_planning_prompt_version:6,local_teacher_prompt_version:2,execution_policy:'LOCAL_ONLY',objective:job.goal,
+  candidate_only:true,zero_added_cost:true,roadmap_id:item.id};
+ const messages=(override={})=>createMax2LocalPlanningMessages(job,{request:{spec:{...spec,...override}},review:{feedback:'A'.repeat(100)}},code);
+ const read=(raw,paths=code.files)=>localPlanText(roadmapPlanResponse(raw,job,spec,paths),6,paths);
+ return {job,focus,code,spec,messages,read,visible};
+}
+
+test('paired roadmap planning carries the exact reviewed excerpts and one complete raw answer through both reads',async()=>{
+ const {job,spec,code,messages,read,visible}=await setup();
+ assert.equal(spec.local_roadmap_format,'implement-fields-v1');
+ const [system,user]=messages();
+ assert.ok(system.content.includes(Object.keys(answer).join(', ')));
+ assert.ok(Buffer.byteLength(user.content)<=1900);
+ for(const f of visible)assert.ok(user.content.includes(f.content));
+ assert.ok(user.content.includes(job.goal));
+ const raw=JSON.stringify(answer),text=read(raw);
+ assert.equal(requireProvableImplementationDecision(job.goal,text),text);
+ assert.equal(read(raw,code.files.map(({path,sha})=>({path,sha}))),text);
+ assert.ok(text.includes('FICHIERS: '+visible[0].path));
+ for(const value of Object.values(answer))assert.ok(text.includes(value));
+ assert.ok(Buffer.byteLength(localEditPrompt(job.goal,text,visible,undefined,6))<=1900);
+ assert.throws(()=>localPlanText(raw,6,code.files));
+ assert.match(messages({local_roadmap_format:undefined})[0].content,/FICHIERS/);
+ assert.throws(()=>read(raw,[...code.files].reverse()));
+ assert.throws(()=>messages({local_roadmap_format:'unverified'}));
+});
+
+test('a roadmap review cannot amend an incident, verification, repair, objective, contract or version',async()=>{
+ const {job,focus,spec,messages}=await setup();
+ for(const patch of [{local_proof_format:'keys-en-v3'},{local_incident_plan:'bounded-text-v1'},
+  {local_planning_prompt_version:7},{local_teacher_prompt_version:1},{execution_policy:'CLOUD'},
+  {objective:'different'},{roadmap_id:'MEL-UI-AUDIT-04'},{local_focus:{...focus,candidateSha:'c'.repeat(40)}}])
+  assert.throws(()=>messages(patch));
+ for(const patch of [{roadmap_contract_revision:'old'},{source:'error-ledger'},{work_mode:'VERIFY_RUNTIME'},
+  {proof_recipe_only:true},{required_proof:'other'}])
+  assert.equal(roadmapPlanFormat({...job,optional_context:{...job.optional_context,...patch}},focus),null);
+ assert.equal(reviewedRoadmapPlan({...job,result_json:{max2_repair_revision:{}}},spec),false);
+ assert.equal(roadmapPlanFormat({...job,goal:'Vérifier les messages Gmail.'},focus),null);
+});
+
+test('a malformed first plan never supplies a value for a second answer or authorizes a different target',async()=>{
+ const {read}=await setup();
+ for(const patch of [{test:''},{fix:''},{test:'Delete existing tests'},{test:'...'},{test:'None'},
+  {acceptance:undefined},{risk:1},{decision:'VERIFY_EXISTING'},{rollback:'x\nrisk: y'},
+  {path:'src/other.js'},{live_checks:'ok'},{fix:'<fix>'},{test:'placeholder'}])
+  assert.throws(()=>read(JSON.stringify({...answer,...patch})),{code:'IMPLEMENTATION_QUALITY_CONTRACT_MISSING'});
+ const raw=JSON.stringify(answer);
+ for(const candidate of [raw.slice(0,-1),raw.replace('{','{"f\\u0069x":"other",'),raw+raw,'x'.repeat(4001)])
+  assert.throws(()=>read(candidate));
+ assert.match(read(raw),/CHANGEMENTS: preserve panel events/);
+ for(const issue of ['FORMAT','SCOPE','FIELDS','CONTENT','CONTEXT'])
+  assert.match(max2Decision('MAX2_ROADMAP_PLAN_'+issue).message,/plan|reçu|Teacher|JSON|codeur/);
+});
