@@ -66,11 +66,19 @@ export function discoverMax2MandateMission(state) {
     return wait('Réparation MAX2 en cours ou état de réparation invalide. Vérifier la réconciliation avant toute nouvelle autorisation.');
   if(control?.max2_cutover)
     return wait('Mandat MAX2 déjà présent. Vérifier son état ; ne pas créer un second mandat.');
-  // Bloquages de réautorisation / Lancer MAX2 / SHA retirés pour autonomie maximale
+  // The dialog observes the running scheduler. A manual duplicate is
+  // unnecessary while the Worker is refreshing its own evidence.
+  if(control?.owner_stopped===true)
+    return wait('Arrêt propriétaire actif. Lancement MAX propriétaire requis pour reprendre le mandat.');
+  if(control?.paused===true||control?.max_autonomy===false)
+    return wait('Actualisation du mandat en cours. MAX2 conserve la mission.',true);
+  if(control?.max2_release_reauthorization_required)
+    return wait('Rapprochement du mandat en cours. Lancer MAX2 une seconde fois est inutile.',true);
   if(state.runtime_configuration?.sha_match!==true)
     return wait('SHA du Worker déployé non confirmé. Vérifier la version active avant toute autorisation propriétaire.');
   const deployedSha=state.runtime_configuration?.deployed_sha;
-  // Bloquages de réautorisation / Lancer MAX2 / SHA retirés pour autonomie maximale
+  if(!deployedSha || deployedSha!==control?.launch_approved_sha)
+    return wait('Synchronisation du mandat avec la version déployée. Actualisation automatique.',true);
   if(control.max2_one_click_intent)
     return wait('Une demande de lancement MAX2 est déjà enregistrée. Suis la mission dans Activité. Aucune seconde autorisation à saisir ici.');
   if(admission?.local_readiness==='WAIT'){
@@ -173,7 +181,7 @@ export function matchesMax2MandateReadback(state,request) {
   if(state?.ok!==true||state.runtime_configuration?.engine!=='MAX2_ONLY'||
     state.runtime_configuration?.sha_match!==true||control?.paused!==false||
     control.max_autonomy!==true||control.owner_stopped===true||control.repair||
-    control.repair_invalid)return false;
+    control.repair_invalid||control.max2_release_reauthorization_required)return false;
   return matchesMax2MandateReceipt({ok:true,persisted:true,control},request);
 }
 

@@ -15,7 +15,7 @@ export { providerRetryContext } from './provider-exhaustion-rotation.js';
 export function autonomyQueueCategory(job) {
   const source = String(job?.optional_context?.source || job?.source || '').toLowerCase();
   // Débridé : roadmap en premier, erreurs et veille après
-  if (source === 'error-ledger' || String(job?.id || '').startsWith('error-ledger-')) return 2;
+  if (source === 'error-ledger' || String(job?.id || '').startsWith('error-ledger-')) return 1; // après 0 (roadmap), avant la veille
   if (source.includes('watch') || source.includes('discovery') || source.includes('veille')) return 2;
   return 0;  // roadmap (et le reste) en priorité haute
 }

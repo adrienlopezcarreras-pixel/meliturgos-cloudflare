@@ -60,6 +60,14 @@ export function asksNextMission(text,context){
    /^(?:pas{1,3}e? a la suivante|la suivante|poursuis avec la suivante)$/.test(v);
 }
 
+// Advance the selected mission via the scheduler. No new development job,
+// second authority or override of a pause is implied by a chat command.
+function asksMax2MissionExecution(text) {
+  const v=normalizedControlText(text).replace(/^(?:mel|stp)[ ,]+/,'').replace(/[.! ]+$/,'');
+  return /^(?:max2?[, ]+)?(?:termine|finis|poursuis|continue|reprends|execute|fais) (?:toute )?(?:la|cette|ta) mission(?: (?:de )?max2?)?(?: en cours)?(?: complete| de a a z| jusqu['’]au bout)?$/.test(v) && /\bmax2?\b/.test(v)
+    || /^(?:(?:max2?[, ]+)?(?:prends|charge|demarre|enchaine sur) (?:une nouvelle|la prochaine|la nouvelle|la) mission(?: suivante)?(?: (?:de )?max2?)?)$/.test(v) && /\bmax2?\b/.test(v);
+}
+
 // Owner order to leave a blocked roadmap mission and continue the next open one.
 // This is not permission to cancel a receipt, skip proof, resume after OWNER_STOP, or launch.
 export function asksAdvancePastBlocked(text){
@@ -101,6 +109,13 @@ export function max2ReadKind(text){
   if(max2DiagnosticQuestion(text))return 'diagnostic';
   const v=normalizedControlText(text).replace(/^(?:mel|stp)[ ,]+/,'').replace(/[?!. ]+$/,'');
   if(!v||v.length>140)return null;
+  // Read the current mission and its technical evidence. A chat message
+  // is never a substitute for an execution receipt.
+  if (/^mandat (?:complet |max2? )?pour (?:faire|terminer) (?:toute )?la mission(?: de a a z)?$/.test(v)
+      || /^(?:(?:donne|accorde|montre|affiche|verifie|confirme)(?:[- ]moi)? )?(?:(?:tous |tout )?(?:les?|des?|un) )?mandats?(?: complet| local| local teacher)?(?: a| de| pour)? (?:le mode )?max2?(?: tout le temps)?$/.test(v)
+      || /^(?:(?:je veux|il faut) que )?max2? (?:a|ait|aie|doit avoir|a[- ]t[- ]il) (?:tou[st]? les mandats|le mandat complet)(?: tout le temps| en permanence)?$/.test(v)
+      || /^(?:quels? (?:sont les )?mandats? (?:a|a recu|pour|de) max2?|max2? a[- ]t[- ]il le mandat complet)$/.test(v)
+      || /^(?:tu (?:as |a )?|je te donne |max2? a )le mandat complet pour (?:terminer|temriner|finir|faire|mener a bien) (?:la ?|cette |chaque |toute la )mission(?: complete| de a a z)?$/.test(v)) return 'mandate';
   if(operationalDiagnosis(v))return 'report';
   if(/^pourquoi (?:le )?mode pc (?:(?:est(?:-il)? |reste |passe (?:au |en )?)(?:rouge|orange|en attente)|n['’]est(?:-il)? (?:pas|plus) vert)$/.test(v)||
      /^pourquoi max2? (?:ne (?:fonctionne|marche|demarre) (?:pas|plus)|reste bloque|est bloque) (?:a (?:15|35|60) ?%|(?:avec|sur) le profil (?:leger|equilibre|performances?))$/.test(v))return 'pc';
@@ -143,6 +158,7 @@ export function inferAutonomyControlIntent(text, context = '') {
   const normalized = normalizedControlText(value);
   const max2 = /\bmax2\b/.test(normalized);
   const namedMax = max2 || isMaxModeMention(value) || /^(?:continue|reprends?|relance|arrete|pause|reactive) (?:pas )?max[.!]*$/.test(normalized);
+  if (asksMax2MissionExecution(value)) return {id:'autonomy.tick',input:{}};
   if (directMelSupervisionRead(value) || (namedMax && /\b(?:ne|pas|jamais|sans|aucun|evite)\b/.test(normalized)))
     return { id:'autonomy.status', input:{} };
   if (/^(?:(?:mel|stp)[ ,]+)?(?:relance|redemarre|debloque|reprends?) (?:la file (?:de )?)?max2?[.!]*$/.test(normalized))
@@ -357,7 +373,7 @@ export async function injectEvolutionPreflightCapability(request, env = {}) {
     || knowledgeFirst.input?.save_file === true
     || knowledgeFirst.input?.remember === true
   );
-  if (asksAdvancePastBlocked(text)) {
+  if (asksAdvancePastBlocked(text) || asksMax2MissionExecution(text)) {
     // Queue advance only. The tick still refuses OWNER_STOP, pause, LOCAL_ONLY and budget gates.
     routeDeterministic(body, {id:'autonomy.tick',input:{}}, 'AUTONOMY_CONTROL');
   } else if (directMelSupervisionRead(text)||asksNextMission(text,body.intent_context)||incidentFollowup(text,body.intent_context)) {

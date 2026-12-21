@@ -55,6 +55,10 @@ async function melChatFetch(payload, { firstByteMs = 120000, idleMs = 105000, si
     return typeof value==='string' && /^[A-Z][A-Z0-9_]{0,89}$/.test(value) ? value : 'STREAM_FAILED';
   }
   function chatErrorText(code) {
+    // Older Workers can still return this during a rolling release. Never
+    // resubmit an ambiguous action or imply the user must switch to cloud.
+    if (code === 'LOCAL_ONLY_ACTION_UNAVAILABLE')
+      return 'La version du serveur qui a traité ce message n’a pas confirmé le résultat. Consulte Activité pour vérifier la mission avant tout nouvel envoi.';
     const messages = {
       CLIENT_MESSAGE_ID_CONFLICT:'Ce numéro de message est déjà utilisé. L’échange précédent est conservé. Reformule la question avant de la renvoyer.',
       COMPANION_OFFLINE_OR_NOT_AUTHORIZED:'Le PC est hors ligne ou non autorisé. Vérifie la connexion et les autorisations de Companion.',
@@ -63,7 +67,6 @@ async function melChatFetch(payload, { firstByteMs = 120000, idleMs = 105000, si
       LOCAL_MODEL_EMPTY:'Le modèle du PC a terminé sans renvoyer de texte.',
       LOCAL_MODEL_FAILED:'Le modèle du PC a échoué. Vérifie le moteur local dans Companion.',
       LOCAL_ONLY_TOOL_UNAVAILABLE:'Cet outil ne peut pas répondre avec le seul modèle du PC.',
-      LOCAL_ONLY_ACTION_UNAVAILABLE:'Cette action ne prend pas en charge le mode local.',
       LOCAL_ONLY_ADAPTER_UNAVAILABLE:'Cet adaptateur LoRA exige un accès distant. Désactive UNCENSORED pour continuer avec le modèle local.',
       LOCAL_ONLY_PARALLEL_UNAVAILABLE:'Le mode local ne prend pas en charge la comparaison de modèles.',
       STREAM_INTERRUPTED:'La connexion a été interrompue avant la réponse.',

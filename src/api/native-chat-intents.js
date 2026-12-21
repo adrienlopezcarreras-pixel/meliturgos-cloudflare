@@ -1,5 +1,5 @@
 // Interpret an utterance as a proposed operation without dispatching tools.
-import { suppliedProgrammingExample, isMelWorkReadinessQuestion } from './chat-routing-context.js';
+import { extractCodePath, standaloneCodeExercise, suppliedProgrammingExample, isMelWorkReadinessQuestion } from './chat-routing-context.js';
 import { inferKnowledgeCapability } from './knowledge-intent.js';
 import { isToolProtocolExampleRequest } from './agent-tools.js';
 import { privateConnectedDataRequest } from './connected-data-intent.js';
@@ -44,10 +44,6 @@ export function shouldRetrieveArchiveRecall(text) {
   const tokens = (value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().match(/[a-z0-9]{4,}/g) || [])
     .filter(x => !/^(?:avec|pour|dans|cette|cela|comme|mais|plus|faire|peux|veux|dois|tout|tous|toute|toutes|quoi|comment|alors|encore)$/.test(x));
   return new Set(tokens).size >= 2;
-}
-
-function extractCodePath(value) {
-  return String(value || '').match(/((?:src|tests|\.github|\.agents)\/[A-Za-z0-9_./-]+\.(?:js|mjs|cjs|ts|tsx|jsx|json|md|txt|yml|yaml|toml|css|html|sql|sh|ps1)|worker\.js|package\.json|wrangler\.jsonc)/i)?.[1] || null;
 }
 
 function recentText(recent = []) {
@@ -156,17 +152,6 @@ function extractNativeSearchQuery(value) {
   const filtered = symbols.filter(symbol => !ignored.test(symbol));
   const codeLike = filtered.filter(symbol => /[A-Z_$]/.test(symbol.slice(1)) || /[_.$-]/.test(symbol)).at(-1);
   return String(codeLike || filtered.at(-1) || tail || 'MELITURGOS').slice(0, 300);
-}
-
-// Writing a standalone example is distinct from inspecting MEL's sources.
-// Repository paths, live inspection, edits and compound actions keep their
-// existing capability routing, permission checks and evidence requirements.
-function standaloneCodeExercise(input) {
-  const value = input.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
-  if (extractCodePath(input) || /\b(?:repo|repository|depot|github|gitlab|branche|fichier|file|projet|module|sources?|mel|ton code|tes fonctions|code\.(?:read|search)|cherche|recherche|trouve|inspecte|lis|ouvre|search|read|open|modifie|patch|corrige|teste|verifie|execute|lance|deploie|publie|installe)\b/.test(value)) return false;
-  return /\b(?:ecris|ecrire|donne|montre|propose|genere|redige|write|show|give)\b/.test(value)
-    && /\b(?:fonction|function|methode|class|classe|script|exemple|example|code|algorithme)\b/.test(value)
-    && /\b(?:python|javascript|typescript|java|ruby|rust|golang|php|sql|html|css|bash|swift|kotlin|csharp|c\+\+|c#)(?!\w)/.test(value);
 }
 
 function conversationCapabilities(full, brief) {

@@ -1989,12 +1989,13 @@ export async function handleNativeChat(request, env, options = {}) {
   const codeExplanation = professorCodeChat && explanatoryAutonomyRead && !codeMedia;
   if (!hasBinding && !pcWithoutBinding && !codeMedia && !codeExplanation) {
     const receipt = deterministicToolReceipts(toolResults);
-   if (!receipt) {
-  // Débridé : le mode local peut répondre même sans reçu d’outil
-  // if (localRequired) return localFailure(!allowLocalBrain ? 'LOCAL_COMPUTE_DISABLED'
-  //   : !env?.DB?.prepare ? 'LOCAL_DB_UNAVAILABLE' : 'LOCAL_ONLY_TOOL_UNAVAILABLE');
-  return chatResult({ ok:false, error:'AI_BINDING_MISSING', code:'AI_BINDING_MISSING' },
-    { status:503, headers:{'cache-control':'no-store'} });
+    if (!receipt) {
+      // Preserve a local answer whenever the PC can run it. An explicit PC
+      // opt-out must not look like a missing cloud binding.
+      if (localRequired && !allowLocalBrain) return localFailure('LOCAL_COMPUTE_DISABLED');
+      if (localRequired && !env?.DB?.prepare) return localFailure('LOCAL_DB_UNAVAILABLE');
+      return chatResult({ ok:false, error:'AI_BINDING_MISSING', code:'AI_BINDING_MISSING' },
+        { status:503, headers:{'cache-control':'no-store'} });
     }
     return sendReceipt(receipt, receiptRows(toolResults));
   }
@@ -2161,6 +2162,11 @@ export async function handleNativeChat(request, env, options = {}) {
   // fan-out, LoRA and release smoke keep the full pipeline below.
   // Professor Code uses the same NDJSON transport as Conversation, but its
   // model deltas are withheld until the completed response is evidence-checked.
+  // The lexical hint alone is not an executable capability. With no
+  // attached action and no tool output, keep the turn on the local model.
+  const localAnalysis = localRequired && allowLocalBrain && !capability?.id &&
+    !toolResults.length && !connectedReadPlan.length && !developmentQueued && !sourceOnly &&
+    wantsAgentTools(activeTaskText);
   if (plainChatMayStream({
     stream: localRequired || body.stream === true,
     voice: voiceReply,
@@ -2168,7 +2174,7 @@ export async function handleNativeChat(request, env, options = {}) {
     parallel,
     personalProfile: personalProfileIntent,
     toolCount: toolResults.length,
-    actionRequest: !sourceOnly && wantsAgentTools(activeTaskText),
+    actionRequest: !sourceOnly && !localAnalysis && wantsAgentTools(activeTaskText),
     adapter: activeAdapter,
     uncensored: requireLora === true,
     ai: hasBinding || pcWithoutBinding,
@@ -2181,12 +2187,14 @@ export async function handleNativeChat(request, env, options = {}) {
       messages,
       deadlineAt: chatDeadlineAt,
       preserveToolExamples: isToolProtocolExampleRequest(activeTaskText),
-      verifyCompletedText: professorCodeChat ? (raw) => finalizeEvidenceAlignedResponse({
+      verifyCompletedText: professorCodeChat || localAnalysis ? (raw) => finalizeEvidenceAlignedResponse({
         text:raw, userText:activeTaskText, codeAccess, toolResults, developmentQueued,
         requireD1ExecutionReceipts:true,
       }) : null,
       localOnly,
-      localMemory: [professorCodeChat ? LOCAL_CODER_RULES : '',memoryWrite.stored && memoryWrite.reason?.startsWith('EXPLICIT_USER')
+      localMemory: [professorCodeChat ? LOCAL_CODER_RULES : '',
+        localAnalysis ? 'Aucune action exécutée pour ce message. Réponds sur le fond et indique comment vérifier ta proposition.' : '',
+        memoryWrite.stored && memoryWrite.reason?.startsWith('EXPLICIT_USER')
         ? 'Mémoire enregistrée pour cette demande. Confirme ce fait sans annoncer d’autre action.' : '',
         cognitiveMemory?.localNote].filter(Boolean).join('\n'),
       localFallback: allowLocalBrain ? (msgs, deadlineAt) => runLocalPcModel({
@@ -2206,8 +2214,6 @@ export async function handleNativeChat(request, env, options = {}) {
     });
     return body.stream === true ? response : localChatJson(response, conversationId);
   }
-  // Débridé : le mode local peut aussi répondre aux questions d’état
-// if (localRequired && !codeMedia && !codeExplanation) return localFailure('LOCAL_ONLY_ACTION_UNAVAILABLE',409);
   if (pcWithoutBinding) return chatResult({ ok:false, error:'AI_BINDING_MISSING', code:'AI_BINDING_MISSING' },
     { status:503, headers:{'cache-control':'no-store'} });
   try { options?.onProgress?.({ id: 'write', kind: 'step', label: 'Rédaction de la réponse', status: 'running' }); } catch {}

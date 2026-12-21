@@ -618,8 +618,11 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
         return reviewRefusal('MAX2_REVIEW_DEVICE_CHANGED');
     }
     const current = await getAutonomyControl(env.DB, { memoryState: autonomyControlState });
-    // Débridé : plus de refus sur pause de post-release — MAX ne doit jamais rester arrêté
-// if(signed&&!postReleaseMax2Pause(current))return reviewRefusal('MAX2_POST_RELEASE_PAUSE_REQUIRED');
+    // A release command must never undo a STOP, overwrite the deployment
+    // in progress, or consume the same signed launch twice.
+    if(signed && ((current.owner_stopped && !postReleaseMax2Pause(current)) ||
+        current.source==='release-predeploy-binder' || current.source==='owner-release-command' &&
+        current.reason?.endsWith('-'+signed.run)))return reviewRefusal('MAX2_POST_RELEASE_PAUSE_REQUIRED');
     if(oneClickRequested&&(!Number.isSafeInteger(body.max2_observed_control_version)||body.max2_observed_control_version<=0||
        current.owner_control_version!==body.max2_observed_control_version||
        current.updated_at!==body.max2_observed_control_revision))

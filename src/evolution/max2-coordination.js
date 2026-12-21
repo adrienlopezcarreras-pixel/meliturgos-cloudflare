@@ -19,7 +19,7 @@ export function max2Access(env,control,now=Date.now()) {
     return wait('Le moteur local doit être activé sur la version déployée.');
   const cut=normalizeMax2OwnerCutover(control.max2_cutover);
   const intent=control.max2_one_click_intent;
-  const planning=max2OneClickIntentMatches(intent,control,readMax2OneClickPolicy(env),now);
+  const planning=intent?.workerSha===deployed&&max2OneClickIntentMatches(intent,control,readMax2OneClickPolicy(env),now);
   const mission=cut && cut.workerSha===deployed && cut.ownerControlVersion===control.owner_control_version &&
     cut.launchGateDigest===control.launch_gate_digest && cut.approvedAt<=now && now<cut.expiresAt &&
     cut.executionPolicy==='LOCAL_ONLY' && !control.repair_invalid;
@@ -29,7 +29,7 @@ export function max2Access(env,control,now=Date.now()) {
   const candidate=mission&&cut.localPublication===true&&
     (env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED==='true'||(signed&&cut.candidateSha===deployed&&
       JSON.stringify(control.max2_one_click_review?.candidateScope)===JSON.stringify(signed)));
-  const scope=candidate?'CANDIDATE':planning?'CANDIDATE_PENDING':'PLAN';
+  const scope=candidate?'CANDIDATE':planning&&signed?'CANDIDATE_PENDING':'PLAN';
   const message=scope==='CANDIDATE_PENDING'?'Une proposition locale est autorisée sous réserve de vérifier Teacher et la version du code.':
     scope==='PLAN'?'Mon mandat local couvre la planification et la préparation de code.':'Mon mandat couvre la préparation locale de code sous contrôle Teacher. Le pont de publication reste à qualifier.';
   return {scope,expires,message:observation+' '+message+' Je ne peux pas autoriser seule une mise en production.'};

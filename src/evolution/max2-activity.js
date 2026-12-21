@@ -94,9 +94,9 @@ export function localMissionStage({activity,job,raw,access,now}){
   return null;
  }
  if(!access?.allowed){
-  if(access?.code==='MAX2_OWNER_CUTOVER_EXPIRED_OR_REVOKED')return stage('GRANT','Le mandat a expiré ou a été retiré. La mission attend une nouvelle autorisation.',true);
-  if(access?.code==='MAX2_OWNER_CUTOVER_REQUIRED')return stage('GRANT','Teacher a validé le plan. Le mandat local de cette mission reste à confirmer.',true);
-  return stage('REFRESH','Impossible de vérifier le mandat de cette mission.');
+  if(access?.code==='MAX2_OWNER_CUTOVER_EXPIRED_OR_REVOKED')return stage('GRANT',access.expiredOnly?'La fenêtre de calcul est terminée. Le prochain cycle vérifiera la possibilité de reprendre cette mission.':'La liaison de la mission a expiré ou a été révoquée. Le dernier reçu reste conservé.',true);
+  if(access?.code==='MAX2_OWNER_CUTOVER_REQUIRED')return stage('GRANT','Teacher a validé le plan. Il reste à rattacher sa revue à la version et au poste actifs.',true);
+  return stage('REFRESH','Le dernier état de la mission est indisponible.');
  }
  const grant=access.grant;
  if(grant?.executionPolicy!=='LOCAL_ONLY')return null;
@@ -115,11 +115,11 @@ export function localMissionStage({activity,job,raw,access,now}){
     n.artifacts[0]?.type==='MAX2_RECEIPT'&&n.artifacts[0].lane==='LOCAL_ONLY'&&
     records.some(v=>v?.nodeId===n.id&&v.operationId&&v.operationId===n.artifacts[0].receiptId)).length;
    if(count===2&&current&&w.last_block_reason==='MAX2_LOCAL_PLANNING_ONLY_COMPLETE')
-    return stage('EVIDENCE','Planification terminée · 2/2 réponses vérifiées. Le mandat se limite au plan. Aucun code préparé.',true);
+    return stage('EVIDENCE','Planification terminée · 2/2 réponses vérifiées. La préparation du code attend la liaison du paquet à cette mission.',true);
    return stage('EVIDENCE','Planification locale · '+count+'/2 réponses enregistrées. '+
-    (count===2?'Le mandat ne permet pas de préparer le code.':'Le mandat couvre uniquement le plan.'),count===2);
+    (count===2?'Les réponses doivent être contrôlées avant le passage au codeur.':'Le codeur attend les deux réponses.'),count===2);
   }
-  return stage('EVIDENCE','Le mandat se limite à la planification locale. La création du paquet de code nécessite une autorisation distincte.');
+  return stage('EVIDENCE','Planification locale. La préparation du code reste à vérifier sur cette version.');
  }
  if(!activity.max2.package_enabled)return stage('CONFIGURATION',diagnostics.get('MAX2_LOCAL_PUBLICATION_DISABLED'),true);
  const plan=r.implementation_proposal;

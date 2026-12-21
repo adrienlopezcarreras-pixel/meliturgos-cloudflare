@@ -37,11 +37,21 @@ export async function authorizedPackage(env,selection,job,now=Date.now()){
  if(selection?.allowed!==true||g?.localPublication!==true||g.executionPolicy!=='LOCAL_ONLY')return false;
  // Existing explicitly enabled manual pilot installations keep their own policy.
  if(env?.MEL_MAX2_LOCAL_PUBLICATION_ENABLED==='true')return true;
+ if(g.approvedAt>now||now>=g.expiresAt)return false;
  try{
-  const control=JSON.parse(selection.controlRow.metadata_json),scope=candidateLaunch(env,control);
+  return await signedPackageReviewMatches(env,JSON.parse(selection.controlRow.metadata_json),g,job);
+ }catch{return false;}
+}
+
+// Verify the original signed scope independently of its runtime clock.
+// This alone is not permission to execute a command or publish a change.
+export async function signedPackageReviewMatches(env,control,g,job){
+ try{
+  if(g?.localPublication!==true||g.executionPolicy!=='LOCAL_ONLY')return false;
+  const scope=candidateLaunch(env,control);
   const r=control.max2_one_click_review,p=readMax2OneClickPolicy(env),b=job.result_json.teacher_bridge;
   if(!scope||!p||control.max2_one_click_intent!=null||g.repairRevisionDigest!==undefined||
-     g.approvedAt>now||now>=g.expiresAt||g.expiresAt-g.approvedAt!==p.ttlMinutes*60000||
+     g.expiresAt-g.approvedAt!==p.ttlMinutes*60000||
      r?.schema!=='mel.max2.one-click-review/v1'||!same(r.candidateScope,scope)||!same(r.policy,p)||
      r.workerSha!==scope.workerSha||r.ownerControlVersion!==scope.ownerControlVersion||
      r.launchGateDigest!==scope.launchGateDigest||r.jobId!==job.id||r.teacherRequestId!==b.request.request_id||
