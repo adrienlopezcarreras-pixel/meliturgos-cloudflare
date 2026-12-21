@@ -11,6 +11,10 @@ test('MAX2 cycle feedback follows a newer watchdog, preserves other actions and 
   const desktop={},mobile={};
   const api=runInNewContext(source.slice(start,end)+'\n({autonomyCycleFeedback,rememberCycleFeedback,syncCycleFeedback})',
     {qs:selector=>selector==='#melFullFeedback'?desktop:mobile});
+  const deferred=api.autonomyCycleFeedback('Cycle MEL',{advanced:false,max2:{kind:'LOCAL_TEACHER_PARKED',code:'MAX2_LOCAL_PLAN_DEFERRED'}});
+  assert.match(deferred,/second passage.*conservés.*aucune commande/);
+  assert.doesNotMatch(deferred,/progression|terminé|réussi/);
+  assert.doesNotMatch(api.autonomyCycleFeedback('Cycle MEL',{max2:{kind:'WAIT',code:'MAX2_LOCAL_PLAN_DEFERRED'}}),/second passage/);
   const tick={advanced:true,max2:{kind:'LOCAL_TEACHER_STALE_ARCHIVED',code:'MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED'}};
   const at=n=>new Date(100000+n).toISOString();
   for(const node of [desktop,mobile]){
@@ -30,7 +34,10 @@ test('MAX2 cycle feedback follows a newer watchdog, preserves other actions and 
   assert.doesNotMatch(desktop.textContent,/PRIVATE|PLAN_COMMAND/);
   update(4,null,'ADVANCING');
   assert.match(desktop.textContent,/progression/i);
-  update(5,null,'PAUSED');
+  update(5,'MAX2_LOCAL_PLAN_DEFERRED','WAITING_EXTERNAL');
+  assert.match(desktop.textContent,/second passage.*missions peuvent avancer/);
+  update(6,'MAX2_LOCAL_PLAN_DEFERRED','PAUSED');
+  assert.doesNotMatch(desktop.textContent,/second passage/);
   assert.match(desktop.textContent,/pause/i);
   assert.doesNotMatch(desktop.textContent,/progression/i);
 });

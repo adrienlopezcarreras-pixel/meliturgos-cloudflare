@@ -254,12 +254,13 @@ export async function fullTeacherHistory({f,approved,control,tick,opts,scenario}
 import {readMax2LocalCommandClaimFence} from '../../src/evolution/max2-local-command-fence.js';
 import {retireStaleMax2LocalTeacherApproval} from '../../src/evolution/max2-local-teacher-review.js';
 
-export const pairCases=['RESUME','STOP','SAME','OLD','LATE','LATE_HISTORY','LATE_REVIEW','RUNNING','OUTPUT','SESSION','ERROR','LEDGER']
+export const pairCases=['RESUME','STOP','SAME','OLD','LATE','LATE_HISTORY','LATE_REVIEW','RUNNING','OUTPUT','SESSION','ERROR','LEDGER',
+ ...['INCOMPLETE','TEMPLATE','BUSY','STOP','CONTENT','GRANT','ALTERNATIVE','LEDGER_RACE','SNAPSHOT_RACE','RACE_0','RACE_1','RACE_2','RACE_3','RACE_4','RACE_5','RACE_6','RACE_7'].map(k=>'YIELD_'+k)]
  .map(n=>[false,'MAX2_LOCAL_TERMINAL_FAILURE','PAIR_'+n]);
 
 // Controlled local outcomes after the real command and claim fences.
 // Commands 2 and 3 echo the prompt, 5 is incomplete, 7 and 8 are fresh.
-export async function pairReply({env,db,row,plan,dispatches,job}){
+export async function pairReply({env,db,row,plan,dispatches,badPlan,job}){
  const fence=await readMax2LocalCommandClaimFence({env,row,plan,now:Date.now()});
  assert.ok(fence.ok&&fence.required);
  const claim=await db.prepare("SELECT id FROM computer_commands WHERE id=? AND device_id=? AND status='PENDING'"+fence.sql)
@@ -268,13 +269,16 @@ export async function pairReply({env,db,row,plan,dispatches,job}){
  const p=plan.steps[0].payload;
  assert.equal(p.local_only,true);
  assert.equal(p.schema_mode,undefined);
- if(dispatches===5){
+ const repeat=badPlan.startsWith('PAIR_YIELD_');
+ const alternate=badPlan==='PAIR_YIELD_ALTERNATIVE';
+ const refused=badPlan==='PAIR_YIELD_TEMPLATE'||badPlan.startsWith('PAIR_YIELD_RACE');
+ if(dispatches===5||repeat&&!refused&&!alternate&&dispatches===7){
   await db.prepare("UPDATE computer_commands SET status='FAILED',error_code='SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE',claimed_at=created_at,finished_at=?,result_json=? WHERE id=?")
    .bind(Date.now(),'{"outputs":[]}',row.id).run();
   return;
  }
  const source=job.result_json.teacher_bridge.request.spec.local_focus.ranges[0].path;
- const text=JSON.stringify({DECISION:'IMPLEMENT',FICHIERS:source,CHANGEMENTS:dispatches<4?'<fix cause>':'Detect stale receipts',
+ const text=JSON.stringify({DECISION:'IMPLEMENT',FICHIERS:source,CHANGEMENTS:dispatches<4||refused||alternate&&dispatches===7?'<fix cause>':'Detect stale receipts',
   REUTILISATION:'Reuse admission checks',TESTS:'Reject stale receipts',RISQUES:'Stale plan',ROLLBACK:'Revert change',
   CRITERES_DE_FIN:'Regression passes',LIVE_CHECKS:''});
  const output={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',
@@ -344,7 +348,7 @@ export async function afterPair({f,badPlan,approved,opts,tick,fetchImpl}){
   const st=db.prepare(changes[badPlan]);
   await (badPlan==='PAIR_STOP'?st:st.bind(badPlan==='PAIR_OLD'?pair[0].commandId:badPlan==='PAIR_LEDGER'?approved.id:id)).run();
  }
- if(badPlan!=='PAIR_RESUME'){
+ if(badPlan!=='PAIR_RESUME'&&!badPlan.startsWith('PAIR_YIELD_')){
   const repo=canonical.scopeAutonomyRuntimeWrites({owner:f.lease,controlVersion:version});
   let raced=false;
   const update=repo.update.bind(repo);
@@ -376,6 +380,9 @@ export async function afterPair({f,badPlan,approved,opts,tick,fetchImpl}){
  assert.deepEqual(spec.local_incident_questions,['TEMPLATE']);
  await expect('LOCAL_TEACHER_REVIEW_RECORDED');
  await expect('MAX2_DAG_PREPARED');
+ if(badPlan.startsWith('PAIR_YIELD_')){
+  return repeatAfterReinspection({f,badPlan,rotate,cycle,read,approved,first,interrupted});
+ }
  await expect('MAX2_DAG_STEP_PERSISTED');
  await cycle();
  const fresh=(await read()).result_json;
@@ -383,4 +390,91 @@ export async function afterPair({f,badPlan,approved,opts,tick,fetchImpl}){
  assert.equal(fresh.max2_local_journal.length,2);
  assert.equal(f.dispatches(),8);
  assert.equal(new Set([...pair,...j.max2_local_journal,...fresh.max2_local_journal].map(x=>x.commandId)).size,5);
+}
+
+// A third plan that is unusable must yield to the first sweep. The next
+// owner grant cannot replay an old command or adopt the old Teacher.
+async function repeatAfterReinspection({f,badPlan,rotate,cycle,read,approved,first,interrupted}){
+ const {db,env,canonical}=f;
+ const mode=badPlan.slice('PAIR_YIELD_'.length);
+ const paired=mode==='TEMPLATE'||mode.startsWith('RACE_');
+ await cycle();
+ if(mode==='ALTERNATIVE'){
+  await cycle();
+  const ready=await read();
+  assert.equal(ready.result_json.work_dag.status,'COMPLETED');
+  assert.equal(ready.result_json.max2_local_journal.length,2);
+  assert.equal(f.dispatches(),8);
+  const version=await rotate(9);
+  const repository=canonical.scopeAutonomyRuntimeWrites({owner:f.lease,controlVersion:version});
+  const result=await retireStaleMax2LocalTeacherApproval({env,job:ready,repository,runtimeLeaseOwner:f.lease});
+  assert.notEqual(result?.code,'MAX2_LOCAL_PLAN_DEFERRED');
+  assert.notEqual((await read()).status,'QUEUED');
+  assert.equal(f.dispatches(),8);
+  return;
+ }
+ if(paired)assert.equal((await cycle()).max2.code,'MAX2_INCIDENT_PLAN_TEMPLATE');
+ const held=await read(),last=held.result_json;
+ const rows=[first,interrupted,held].flatMap(({result_json:r})=>[
+  r.teacher_bridge.review.provenance.command_id,...r.max2_local_journal.map(c=>c.commandId)]);
+ assert.equal(new Set(rows).size,paired?8:7);
+ for(let i=0;i<2;i++){
+  const out=await cycle();
+  assert.equal(out.max2.code,paired?'MAX2_INCIDENT_PLAN_TEMPLATE':'MAX2_LOCAL_PLAN_RESULT_INCOMPLETE');
+  assert.equal(out.advanced,false);
+ }
+ assert.deepEqual(await read(),held);
+ const version=await rotate(mode==='GRANT'?8:9);
+ if(mode==='BUSY')await db.prepare("UPDATE computer_commands SET status='RUNNING',finished_at=NULL WHERE id=?").bind(rows.at(-1)).run();
+ if(mode==='CONTENT')await db.prepare("UPDATE computer_commands SET result_json='{}' WHERE id=?").bind(rows.at(-1)).run();
+ if(mode==='STOP')await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.paused',1) WHERE bridge_id='mel-autonomy-control'").run();
+ if(mode.startsWith('RACE_')||mode.endsWith('_RACE')){
+  const repo=canonical.scopeAutonomyRuntimeWrites({owner:f.lease,controlVersion:version});
+  const update=repo.update.bind(repo);
+  let raced=false;
+  repo.update=async(...args)=>{
+   raced=true;
+   if(mode==='LEDGER_RACE')await db.prepare("UPDATE mel_error_ledger SET repairs=repairs+1 WHERE job_id=?").bind(approved.id).run();
+   else if(mode==='SNAPSHOT_RACE')await db.prepare("UPDATE mel_error_repair_snapshot SET request_json=request_json||' '").run();
+   else await db.prepare("UPDATE computer_commands SET result_json='{}' WHERE id=?").bind(rows[Number(mode.at(-1))]).run();
+   return update(...args);
+  };
+  const out=await retireStaleMax2LocalTeacherApproval({env,job:held,repository:repo,runtimeLeaseOwner:f.lease});
+  assert.equal(raced,true);
+  assert.notEqual(out?.kind,'LOCAL_TEACHER_STALE_ARCHIVED');
+  assert.deepEqual(await read(),held);
+ }else if(!['INCOMPLETE','TEMPLATE'].includes(mode)){
+  const repo=canonical.scopeAutonomyRuntimeWrites({owner:f.lease,controlVersion:version});
+  const out=await retireStaleMax2LocalTeacherApproval({env,job:held,repository:repo,runtimeLeaseOwner:f.lease});
+  assert.notEqual(out?.kind,'LOCAL_TEACHER_STALE_ARCHIVED');
+  assert.deepEqual(await read(),held);
+ }else{
+  const out=await cycle();
+  assert.equal(out.max2?.code,'MAX2_LOCAL_PLAN_DEFERRED',JSON.stringify(out.max2));
+  assert.equal(out.advanced,false);
+  assert.equal(out.max2.releaseAuthorized,false);
+  const {max2Decision}=await import('../../src/evolution/max2-coordination.js');
+  const decision=max2Decision(out.max2.code);
+  assert.equal(decision.replay,false);
+  assert.match(decision.message,/reçus.*second passage/);
+  assert.equal(out.progress.active_jobs,0);
+  const saved=await read(),r=saved.result_json;
+  assert.equal(saved.status,'QUEUED');
+  assert.equal(saved.id,approved.id);
+  assert.equal(r.autonomy_queue_pass.round,2);
+  assert.equal(r.autonomy_queue_pass.passive,true);
+  assert.equal(r.max2_local_planning_archive.length,3);
+  assert.deepEqual(r.max2_local_planning_archive.slice(0,2),last.max2_local_planning_archive);
+  assert.deepEqual(r.max2_local_planning_archive[2].localJournal,last.max2_local_journal);
+  assert.deepEqual(r.max2_local_teacher_receipts,last.max2_local_teacher_receipts);
+  assert.equal(r.teacher_bridge,null);
+  assert.equal(r.work_dag,null);
+  assert.deepEqual(r.max2_local_journal,[]);
+  const next=await cycle();
+  assert.ok(next.progress?.job_id&&next.progress.job_id!==approved.id,JSON.stringify(next.progress));
+  assert.equal(next.max2?.kind,'TEACHER_REQUEST_QUEUED');
+  assert.equal((await canonical.get(next.progress.job_id)).optional_context.roadmap_id,'GEN2-17');
+  assert.deepEqual((await read()).result_json.max2_local_planning_archive,r.max2_local_planning_archive);
+ }
+ assert.equal(f.dispatches(),rows.length);
 }

@@ -694,3 +694,11 @@ Après changement de version déployée et renouvellement du mandat, MAX2 vérif
 Pour une correction prioritaire du registre de CORE, le sélecteur cherche le code d’erreur exact de l’en-tête dans les chaînes JavaScript des fichiers déjà retenus. Il privilégie la condition concernée et une assertion qui mentionne le même code. Un commentaire, une sous-chaîne ou une mention dans le détail de l’incident n’établissent aucune correspondance. Les chemins revus, la taille du contexte et les empreintes des extraits restent obligatoires. Sans correspondance exploitable, le classement structurel existant reste disponible. Le classement ne prouve pas à lui seul la cause du défaut.
 
 Vérifier cette sélection avec les tests de `tests/gen2/max2-structural-focus.test.mjs` et la relecture des reçus avec `tests/gen2/max2-local-step.test.mjs`. Une réponse JSON composée de noms de types ou d’une même expression répétée pour les six détails du plan est refusée sous `fields-v3`. Le diagnostic en lecture seule signale aussi cette recopie. Le format historique des requêtes enregistrées reste inchangé.
+
+### Après plusieurs plans inutilisables pour un même incident CORE
+
+Une première paire refusée puis une réponse incomplète peuvent conduire à une nouvelle revue. Si le premier calcul de cette troisième revue se termine à nouveau sans réponse complète, ou si les deux réponses sont refusées, la mission peut céder sa place à une autre. Cette transition exige une nouvelle version autorisée et un nouveau mandat. Un simple heartbeat ne crée aucune autorisation.
+
+MAX2 vérifie à nouveau les trois avis de Teacher, les quatre ou cinq commandes de plan et les données de l’incident. L’écriture D1 compare les reçus bruts, la version du registre et la demande enregistrée, sous contrôle du mandat et du verrou de la mission. Une commande en cours, un résultat ambigu, une preuve modifiée ou un arrêt du propriétaire empêchent le report.
+
+Le code `MAX2_LOCAL_PLAN_DEFERRED` indique que la mission conserve son identifiant et ses archives au second passage. Aucun calcul ne repart pendant cette transition. Les autres missions peuvent obtenir leur propre inspection au cycle suivant. La correction reste à prouver. Une réponse valable dans la paire exclut le motif de double refus.

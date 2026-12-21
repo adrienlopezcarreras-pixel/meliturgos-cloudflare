@@ -34,7 +34,7 @@ export async function admitCoreRepair({env,owner,signal,workerSha,version}) {
 
 // Admission priority and permission to inspect a repair are different.
 // Both require the current durable generation, not an error-ledger label.
-async function linkedIncident(db,job) {
+async function linkedIncident(db,job,snapshot) {
   const ctx=job?.optional_context;
   if (!db?.prepare || job?.requested_by!=='mel-autonomy'||ctx?.source!=='error-ledger'||
       ctx.priority!=='P0'||ctx.candidate_branch_only!==true||ctx.zero_added_cost!==true||
@@ -51,6 +51,7 @@ async function linkedIncident(db,job) {
        request.requestKey!=='error-ledger:'+row.fingerprint+':'+row.repairs||
        ctx.request_key!==request.requestKey.replace(/[^a-zA-Z0-9._:-]+/g,'-').slice(0,200)||
        request.goal!==job.goal||job.id!==await deriveDevelopmentJobId(request))return null;
+    if(snapshot)snapshot.ledger={...row};
     return {source:row.source,code:row.code,request};
   }catch{return null;}
 }
@@ -82,8 +83,8 @@ export async function verifiedCoreRepair(db,job) {
   return priorityRepair(await linkedIncident(db,job),job);
 }
 
-export async function verifiedIncidentContract(db,job,{requirePriority=false}={}){
-  const row=await linkedIncident(db,job);
+export async function verifiedIncidentContract(db,job,{requirePriority=false,snapshot}={}){
+  const row=await linkedIncident(db,job,snapshot);
   if(requirePriority&&!priorityRepair(row,job))return null;
   if(!row||JSON.stringify(row.request.inspectionPaths)!==JSON.stringify(job.optional_context.inspection_paths))return null;
   const {incidentContract}=await import('./max2-roadmap-focus.js');

@@ -54,6 +54,8 @@ rule('KEEP_RECEIPT', true, 'La commande a échoué. Je conserve son reçu et je 
   'MAX2_LOCAL_TERMINAL_FAILURE');
 rule('KEEP_RECEIPT', true, 'La réponse du modèle au plan est incomplète. Je conserve le reçu sans renvoyer la commande. Je vérifierai la version, le mandat et la revue de Teacher avant une nouvelle demande.',
   'MAX2_LOCAL_PLAN_RESULT_INCOMPLETE');
+rule('KEEP_RECEIPT', false, 'Aucun plan utilisable après plusieurs revues. J’ai conservé les reçus et remis la mission au second passage. Je vérifierai les autres missions avant toute nouvelle revue.',
+  'MAX2_LOCAL_PLAN_DEFERRED');
 rule('KEEP_RECEIPT', true, 'Une commande du poste reste à rapprocher du plan. Je vérifierai son état au prochain cycle. Aucune commande ne sera renvoyée pendant ce contrôle.',
   'MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED');
 rule('KEEP_RECEIPT', true, 'Un reçu local reste en attente de vérification. Je le rapproche de la commande à chaque cycle sans la renvoyer.',
