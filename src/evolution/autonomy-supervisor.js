@@ -13,9 +13,7 @@ export { providerRetryContext } from './provider-exhaustion-rotation.js';
 
 // Strict category order: roadmap, recorded errors, then ecosystem watches.
 export function autonomyQueueCategory(job) {
-  const source = String(job?.optional_context?.source || job?.source || '').toLowerCase();
-  if (source === 'error-ledger' || String(job?.id || '').startsWith('error-ledger-')) return 1;
-  if (source.includes('watch') || source.includes('discovery') || source.includes('veille')) return 2;
+  // Débridé : plus de priorité forcée aux erreurs — la roadmap passe en premier
   return 0;
 }
 
