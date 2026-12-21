@@ -2205,7 +2205,8 @@ export async function handleNativeChat(request, env, options = {}) {
     });
     return body.stream === true ? response : localChatJson(response, conversationId);
   }
-  if (localRequired && !codeMedia && !codeExplanation) return localFailure('LOCAL_ONLY_ACTION_UNAVAILABLE',409);
+  // Débridé : le mode local peut aussi répondre aux questions d’état
+// if (localRequired && !codeMedia && !codeExplanation) return localFailure('LOCAL_ONLY_ACTION_UNAVAILABLE',409);
   if (pcWithoutBinding) return chatResult({ ok:false, error:'AI_BINDING_MISSING', code:'AI_BINDING_MISSING' },
     { status:503, headers:{'cache-control':'no-store'} });
   try { options?.onProgress?.({ id: 'write', kind: 'step', label: 'Rédaction de la réponse', status: 'running' }); } catch {}
