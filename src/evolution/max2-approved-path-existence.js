@@ -20,7 +20,10 @@ export function createMax2ApprovedPathExists(options={}){
    index??=reader.approvedImportIndex().catch(()=>null);
    if((await index)?.(path))return true;
   }
-  try{await reader.read(path);return true;}
+  // Import resolution needs existence only. A single pinned line still
+  // verifies the source bytes and path, without requiring the whole module
+  // to fit in the much smaller full-text inspection budget.
+  try{await reader.read(path,{start_line:1,end_line:1});return true;}
   catch(error){
    if(error?.code!=='CODE_READ_FAILED'||error.status!==404)throw error;
    await reader.approvedSnapshot();
