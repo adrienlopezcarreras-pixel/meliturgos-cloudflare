@@ -173,7 +173,7 @@ export function matchesMax2MandateReadback(state,request) {
   if(state?.ok!==true||state.runtime_configuration?.engine!=='MAX2_ONLY'||
     state.runtime_configuration?.sha_match!==true||control?.paused!==false||
     control.max_autonomy!==true||control.owner_stopped===true||control.repair||
-    control.repair_invalid||/* reauthorization check removed */)return false;
+    control.repair_invalid)return false;
   return matchesMax2MandateReceipt({ok:true,persisted:true,control},request);
 }
 
