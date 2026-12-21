@@ -435,3 +435,35 @@ Une question ciblée sur la couleur du mode PC affiche la mesure utile et la pau
 Le runtime Cloudflare refuse `redirect: 'error'` à la construction de la requête. Les lecteurs GitHub de CORE et MAX2 emploient `manual` et rejettent les redirections. Un instantané du relais conserve sa provenance. Seule une lecture directe du bon dépôt peut confirmer `repository_live`.
 
 Le test `tests/max2-github-read-workerd.test.mjs` exécute les lecteurs et le bus de capacités dans workerd avec des réponses HTTP contrôlées. Il vérifie le dépôt, les exécutions GitHub, la branche et les fichiers à la révision inspectée. Seule une réponse 404 de l’API sur un chemin épinglé, suivie d’une confirmation du commit, peut établir son absence. Le contrôle en production reste distinct et porte sur la révision déployée.
+
+## Revue en attente du profil et contrôle de la boucle de correction
+
+Le créneau unique peut passer temporairement de Teacher à `MEL-EVOL-03`.
+Le déclencheur est un refus de profil avant envoi, pour une mission interne
+de la roadmap encore admissible. La prochaine tâche choisie par l’ordonnanceur
+doit déjà être `evolution.proof-loop.verify` avec une preuve manquante sur
+la version courante. Une demande ciblée du propriétaire, une réparation
+prioritaire ou une commande incertaine ne cèdent pas leur place.
+
+1. Le cycle conserve la demande, le plan et la version de la mission. La
+   transition vers `WAITING_DEPENDENCY` vérifie dans la même écriture le
+   propriétaire, le bail, la révision du travail et les commandes en cours.
+   `MAX2_TEACHER_PROOF_TURN_RESERVED` ne compte aucun progrès.
+2. Le cycle suivant utilise le circuit ordinaire `VERIFY_RUNTIME`. Seul le
+   rapprochement du reçu et de son événement d’audit sur la version déployée
+   établit la preuve logicielle. Cette preuve couvre le test de correction
+   en mémoire et ne qualifie ni le PC ni une publication autonome.
+3. Après la tentative, ou après cinq minutes sans admission, la même demande
+   retrouve le créneau libre sous contrôle du mandat et des prérequis.
+   `MAX2_TEACHER_PROOF_TURN_RETURNED` ne vaut aucun avis de Teacher.
+   L’envoi éventuel exige un nouveau cycle et le contrôle habituel du PC.
+   Un marqueur limite cette cession à une fois par mission et version.
+
+La pause propriétaire reste prioritaire. Pour un retour arrière planifié,
+attendre la restitution du créneau avant de revenir au Worker précédent.
+En cas de doute, conserver la pause et la ligne D1 entière pour rapprochement.
+Ne jamais reconstituer un avis ni rejouer une commande depuis un message du chat.
+
+Les scénarios de régression sont enregistrés dans
+`tests/gen2/max2-local-teacher-review.test.mjs` via
+`tests/helpers/max2-teacher-proof-turn.mjs`.

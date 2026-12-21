@@ -1,4 +1,5 @@
 import {registerTeacherClaimTests} from '../helpers/max2-teacher-claims.mjs';
+import {registerTeacherProofTurnTests} from '../helpers/max2-teacher-proof-turn.mjs';
 import {registerTeacherDecisionTests} from '../helpers/max2-teacher-decision.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -32,6 +33,7 @@ function waiting(){
   evidence:{execution_policy:'LOCAL_ONLY',candidate_sha:candidate}}}};
 }
 registerTeacherClaimTests({fixture,sha,model,modelDigest});
+registerTeacherProofTurnTests({fixture,sha,candidate});
 test('local Teacher requires exact inspected candidate and cannot accept bare or embellished approval',()=>{
  const j=waiting();assert.ok(buildLocalTeacherMessages(j));
  for(const mutate of [x=>x.result_json.teacher_bridge.request.inspection.candidate_remote_verified=false,

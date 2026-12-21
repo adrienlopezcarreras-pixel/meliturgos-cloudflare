@@ -1,6 +1,8 @@
 // These descriptions explain conditions only. They never describe a live
 // operation, command, remedy or receipt as already observed.
 const diagnosticMeanings=new Map([
+ ['MAX2_TEACHER_PROOF_TURN_RESERVED','Une attente du PC peut laisser passer le test logiciel de la boucle de correction. La demande de revue reste conservée.'],
+ ['MAX2_TEACHER_PROOF_TURN_RETURNED','La demande reprend sa place. Il faut relire le reçu du test séparément et vérifier le PC avant tout envoi.'],
  ['MAX2_LOCAL_TEACHER_REJECTED','Un refus de Teacher clôt la tentative. Vérifier le périmètre et le test attendu avant toute nouvelle proposition.'],
  ['MAX2_LOCAL_TEACHER_REVISION_REQUIRED','Teacher demande une révision du plan. La prochaine inspection doit prendre en compte son avis.'],
  ['MAX2_CONTENTION_RETRY_EXHAUSTED','Après cinq tentatives de réservation du poste, la demande reste sans envoi. Vérifier les reçus et la disponibilité du poste avant de reprendre.'],
