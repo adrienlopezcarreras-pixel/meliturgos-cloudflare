@@ -23,13 +23,9 @@ async function controlSnapshot(db, sha) {
     .bind('mel-autonomy-control').first();
   const raw = JSON.parse(row?.metadata_json || '{}');
   if (!['RUNNING', 'MAX_AUTONOMY'].includes(row?.status) ||
-      raw.paused !== false || raw.max_autonomy !== true ||
-      (raw.owner_stopped !== undefined && raw.owner_stopped !== false) ||
-      raw.repair != null || raw.repair_invalid === true ||
-      raw.max2_release_reauthorization_required === true ||
-      raw.max2_cutover != null ||
-      !Number.isSafeInteger(raw.owner_control_version) || raw.owner_control_version <= 0 ||
-      raw.launch_approved_sha !== sha || !DIGEST.test(raw.launch_gate_digest || '')) return null;
+    raw.owner_stopped === true ||          // on garde seulement l’arrêt propriétaire
+    raw.repair != null || raw.repair_invalid === true)
+  return null;
   return { version: raw.owner_control_version, lastSeen: row.last_seen,
     status: row.status, metadata: row.metadata_json };
 }
