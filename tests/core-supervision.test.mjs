@@ -634,6 +634,8 @@ test('CORE explains an adapted local plan once per request, never copies a promp
  assert.match(lesson().text,/neuf clés courtes.*encore vérifier/);
  Object.assign(spec,{local_proof_format:'keys-en-v2',local_proof_result:'ok-v1',local_proof_questions:['FORMAT','EMPTY']});
  assert.match(lesson().text,/neuf champs JSON.*champs obligatoires.*sans cases vides.*vérifier/);
+ Object.assign(spec,{local_proof_format:'keys-en-v3',local_proof_questions:['FORMAT','LENGTH']});
+ assert.match(lesson().text,/neuf champs JSON.*48 caractères.*six réponses courtes.*vérifier/);
  spec.local_proof_format='PRIVATE';
  assert.equal(lesson(),undefined);
  delete spec.local_proof_format;
@@ -741,6 +743,12 @@ test('MAX2 report and French clarifications are read-only and use the latest mat
  const mixed=await ask('Pourquoi MAX2_INCIDENT_PLAN_FORMAT_AND_EMPTY ?');
  assert.match(mixed,/JSON.*champ.*vide/i);
  assert.doesNotMatch(mixed,/PRIVATE/);
+ await observe('MAX2_INCIDENT_PLAN_FORMAT_AND_LENGTH');
+ const combined=await readCoreLesson(DB);
+ assert.match(combined.text,/deux commandes ont abouti.*JSON.*48/i);
+ assert.ok(combined.text.length<=160);
+ assert.doesNotMatch(combined.text,/PRIVATE|commande a échoué/);
+ assert.match(await ask('Pourquoi MAX2_INCIDENT_PLAN_FORMAT_AND_LENGTH ?'),/JSON.*48/);
  await observe('MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY');
  const retry=await ask('Comment résoudre MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY ?');
  assert.match(retry,/Dernier cycle observé .*MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY/);

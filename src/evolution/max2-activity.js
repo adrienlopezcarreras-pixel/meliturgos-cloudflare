@@ -11,6 +11,7 @@ import {readMax2OwnerCutover} from './max2-owner-cutover.js';
 import {readMax2LocalAdmission} from './max2-local-only-policy.js';
 
 const diagnostics=new Map([
+ ['MAX2_INCIDENT_PLAN_FORMAT_AND_LENGTH',max2Decision('MAX2_INCIDENT_PLAN_FORMAT_AND_LENGTH').message],
  ['MAX2_INCIDENT_PLAN_FORMAT_AND_EMPTY',max2Decision('MAX2_INCIDENT_PLAN_FORMAT_AND_EMPTY').message],
  ['MAX2_INCIDENT_PLAN_FORMAT',max2Decision('MAX2_INCIDENT_PLAN_FORMAT').message],
  ['MAX2_INCIDENT_PLAN_PATH',max2Decision('MAX2_INCIDENT_PLAN_PATH').message],

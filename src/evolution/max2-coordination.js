@@ -140,6 +140,9 @@ rule('FOLLOW_COMMAND', false, 'La commande de Teacher a expiré avant sa prise e
   'MAX2_LOCAL_TEACHER_EXPIRED_NOT_CLAIMED');
 rule('FOLLOW_COMMAND', false, 'Commande enregistrée. Je vérifie son état au prochain cycle sans la renvoyer.',
   'MAX2_LOCAL_PENDING_CLAIM','MAX2_LOCAL_COMMAND_IN_PROGRESS','MAX2_LOCAL_TEACHER_COMMAND_PENDING');
+const shapeAndLengthDetail='Tester une clé absente et un détail de 49 caractères. Exiger les neuf champs JSON et limiter chaque détail à 48 caractères sans le tronquer.';
+rule('REVIEW_FORMAT',true,'Les deux commandes ont abouti. Un plan ne respecte pas le format JSON. Dans l’autre, un détail dépasse 48 caractères. Je conserve chaque réponse.',
+  'MAX2_INCIDENT_PLAN_FORMAT_AND_LENGTH');
 const mixedPlanDetail='Vérifier les neuf champs JSON dans une même réponse. Retirer les cases vides de la consigne et tester le refus des deux plans.';
 rule('REVIEW_FORMAT',true,'Les deux commandes ont abouti. JSON invalide dans un plan, champ obligatoire vide dans l’autre. Je dois vérifier les neuf champs JSON dans une seule réponse.',
   'MAX2_INCIDENT_PLAN_FORMAT_AND_EMPTY');
@@ -188,6 +191,7 @@ export function max2RepairDetail(code) {
     case 'MAX2_PROOF_TEMPLATE_COPIED':return 'Reproduire la copie des champs du modèle de recette. Exiger une fonction et un test complets. Vérifier le refus des champs factices.';
     case 'MAX2_PROOF_EDITS_INVALID':return 'Vérifier le JSON, le booléen ok et le test de la même capacité avec et sans preuve. Distinguer une erreur d’autorisation du refus attendu. Reproduire le rejet sans rejouer la commande.';
     case 'MAX2_PROOF_SCOPE_INVALID':return 'Comparer la recette au contrat du point parent. Vérifier les fichiers, les emplacements et le refus des ajouts hors périmètre.';
+    case 'MAX2_INCIDENT_PLAN_FORMAT_AND_LENGTH':return shapeAndLengthDetail;
     case 'MAX2_INCIDENT_PLAN_FORMAT_AND_EMPTY':return mixedPlanDetail;
     case 'MAX2_INCIDENT_PLAN_FORMAT':return 'Contrôler la fin de réponse, les neuf champs et les types imposés. Tester une réponse tronquée.';
     case 'MAX2_INCIDENT_PLAN_PATH':return 'Vérifier la copie du chemin source approuvé et le rejet du fichier de test comme cible de code.';
@@ -222,6 +226,7 @@ const expertQuestions = new Map([
   ['MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE','Comment sélectionner un transport JSON compatible avec les capacités déclarées du poste et obtenir une nouvelle validation Teacher sans réutiliser un ancien mandat ?'],
   ['MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE','Comment vérifier que la revue utilise le fichier cible du contrat à la révision attendue et refuse une lecture vide ou générique ?'],
   ['MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED','Comment vérifier la reprise d’une inspection Teacher après archivage du plan obsolète sans double exécution ?'],
+  ['MAX2_INCIDENT_PLAN_FORMAT_AND_LENGTH','Comment corriger ces deux réponses ? '+shapeAndLengthDetail],
   ['MAX2_INCIDENT_PLAN_FORMAT_AND_EMPTY','Comment résoudre ce double refus de planification locale ? '+mixedPlanDetail],
   ['MAX2_INCIDENT_PLAN_FORMAT','Comment résoudre ce défaut de planification locale ? Contrôler la fin de réponse, les neuf champs et les types imposés. Tester une réponse tronquée.'],
   ['MAX2_INCIDENT_PLAN_PATH','Comment résoudre ce défaut de planification locale ? Vérifier la copie du chemin source approuvé et le rejet du fichier de test comme cible de code.'],
@@ -275,7 +280,8 @@ export function activeLesson(job){
     }else if(!isBoundedIncidentPlan(job)||!validIncidentLearningQuestions(incident))return null;
     const checks=(proof??incident).map(id=>planningChecks.get(id));
     if(!checks.every(Boolean))return null;
-    const detail=proof&&spec.local_proof_format==='keys-en-v2'
+    const detail=proof&&spec.local_proof_format==='keys-en-v3'
+      ?' La nouvelle consigne présente les neuf champs et exige six réponses courtes.':proof&&spec.local_proof_format==='keys-en-v2'
       ?' La nouvelle consigne demande les six détails sans cases vides à recopier.':proof&&spec.local_proof_format==='short-en-v1'
       ?' La nouvelle demande utilise neuf clés courtes sans modifier les réponses archivées.':'';
     return 'J’ai adapté la demande de plan pour '+checks.join(' et ')+'.'+detail+' Je dois encore vérifier le résultat.';

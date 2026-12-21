@@ -58,10 +58,10 @@ export function registerProofRecovery({fixture,rotatedApproval,completedPlans}){
    assert.notEqual(request.request_id,old.teacher_bridge.request.request_id);
    assert.equal(request.target_sha,head);
    assert.ok(request.inspection.evidence.some(e=>e.kind==='CODE_READ'&&e.path===item.code_paths[0]&&e.bytes>0&&e.branch===head));
-   assert.equal(request.spec.local_proof_format,'keys-en-v2');
+   assert.equal(request.spec.local_proof_format,'keys-en-v3');
    assert.deepEqual(request.spec.local_proof_questions,['FORMAT','EMPTY']);
    const messages=buildLocalTeacherMessages(fresh);
-   assert.equal(JSON.parse(messages[1].content).proofFormat,'keys-en-v2');
+   assert.equal(JSON.parse(messages[1].content).proofFormat,'keys-en-v3');
    assert.equal(JSON.parse(messages[1].content).inspectedFiles[0],item.code_paths[0]);
    const other=structuredClone(fresh);
    other.result_json.teacher_bridge.request.inspection.evidence.shift();

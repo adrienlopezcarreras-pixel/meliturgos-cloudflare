@@ -314,6 +314,20 @@ Le tableau d’activité ne compte plus un échec archivé comme une étape réu
 - Lancer `node --test tests/max-progress-watchdog.test.mjs tests/active-mission-diagnostics.test.mjs tests/max2-cutover-readonly-evidence.test.mjs` pour vérifier la mesure du progrès et la confidentialité des diagnostics.
 - En production, rapprocher la version déployée du rapport de stress et du diagnostic en lecture seule. La validité d’un contrat et l’exécution réelle de l’outil sont deux mesures distinctes. La qualification indépendante du poste reste obligatoire avant toute application par le Bridge.
 
+### Nouvelle revue après refus des deux plans
+
+Le code MAX2_INCIDENT_PLAN_FORMAT_AND_LENGTH indique deux défauts distincts.
+Une réponse ne respecte pas le format demandé et un détail de l’autre dépasse
+48 caractères. Les reçus des deux commandes restent disponibles. Aucun texte
+ne peut être raccourci ou recomposé à partir de ces deux réponses.
+
+Après archivage vérifié et nouvelle autorisation, la revue V7 sur le transport
+texte présente toutes les clés au modèle si des motifs de refus ont été prouvés.
+Le format keys-en-v3 utilise six valeurs nulles à remplacer par des chaînes.
+Une copie du gabarit échoue donc au contrôle. Chaque réponse doit satisfaire
+seule les contrôles existants. La consigne appartient à la nouvelle revue.
+Les anciennes consignes restent reproductibles pour la vérification des reçus.
+
 ### Réponse de Teacher impossible à lire
 
 Quand le poste a terminé la commande et que la réponse complète ne respecte

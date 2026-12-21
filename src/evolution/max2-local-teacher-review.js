@@ -17,7 +17,7 @@ import {planSha256} from '../portability/atomic-dispatch.mjs';
 import {codeContractForRoadmapJob} from '../roadmap/roadmap-code-contracts.js';
 import {verifyWorkDag,workMissionReceipt} from '../work/work-dag.js';
 import {createMax2LocalOperation} from './max2-local-step.js';
-import {validProofFields,needsBoundedPlanReview,isBoundedIncidentPlan,max2PlanningSchemaMode,proofQuestionText} from './max2-local-plan-json.js';
+import {validProofFields,requiresProofTarget,needsBoundedPlanReview,isBoundedIncidentPlan,max2PlanningSchemaMode,proofQuestionText} from './max2-local-plan-json.js';
 import {isMax2Profile, evaluateOptionalAiResultProof} from '../devices/companion-compute-admission.js';
 import {normalizeMax2LocalFocus} from './max2-local-focus.js';
 import {isCoderFeedback} from '../learning/max2-coder-feedback.js';
@@ -213,8 +213,8 @@ export function buildLocalTeacherMessages(job){
     typeof r.objective!=='string'||!r.objective.trim())return null;
  let files=usableTeacherPaths(i,r.candidate.repository,r.target_sha);
  if(!files.length)return null;
- const primary=r.spec.local_proof_format==='keys-en-v2'?codeContractForRoadmapJob(job)?.code_paths?.[0]:null;
- if(r.spec.local_proof_format==='keys-en-v2'&&(!primary||files[0]!==primary))return null;
+ const primary=requiresProofTarget(r.spec)?codeContractForRoadmapJob(job)?.code_paths?.[0]:null;
+ if(requiresProofTarget(r.spec)&&(!primary||files[0]!==primary))return null;
  if((r.spec.local_proof_transport!==undefined||r.spec.local_proof_result!==undefined)&&(
     r.spec.local_proof_transport!==undefined&&r.spec.local_proof_transport!=='bounded-text-v1'||
     r.spec.local_proof_result!==undefined&&r.spec.local_proof_result!=='ok-v1'||

@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-reprise-format-taille-20261221',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Reprendre une revue de plan après deux refus de contenu différents.',
+    input: 'Le premier plan dépasse la taille autorisée. Le second ne porte pas les neuf champs requis.',
+    before: 'Conserver seulement la première cause et redemander les clés séparément du texte à produire.',
+    after: 'Présenter les deux causes. Lier une nouvelle consigne à la prochaine revue. Montrer les neuf clés en marquant les six détails par un type invalide qui doit être remplacé par le modèle.',
+    rationale: 'Un gabarit recopié doit rester invalide. Les deux reçus antérieurs ne permettent ni de combiner les textes ni de renouveler un mandat.',
+    tests: ['tests/autonomy-implementation-planner.test.mjs','tests/max2-local-plan-json.test.mjs','tests/core-supervision.test.mjs'],
+    tags: ['max2','local-only','planning','receipts'],
+    validated: false,
+    quality: 1,
+    created_at: 1797840270000
+  }),
+  Object.freeze({
     id: 'codex-max2-chat-readable-20261221',
     source: 'codex',
     domain: 'autonomy',

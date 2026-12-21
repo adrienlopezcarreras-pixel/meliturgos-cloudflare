@@ -30,6 +30,7 @@ const diagnosticMeanings=new Map([
  ['MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY','Les plans contiennent un champ trop long et un champ vide. La nouvelle inspection doit vérifier six champs de 48 caractères maximum chacun.'],
  ['MAX2_INCIDENT_PLAN_LENGTH','Un champ dépasse la limite de 48 caractères. Demander une réponse plus courte sans tronquer le reçu.'],
  ['MAX2_INCIDENT_PLAN_EMPTY','Un champ obligatoire est vide. Vérifier que les six détails sont renseignés dans une même réponse.'],
+ ['MAX2_INCIDENT_PLAN_FORMAT_AND_LENGTH','Un plan ne respecte pas le format JSON et un autre contient un détail de plus de 48 caractères. Vérifier les neuf champs dans une seule réponse sans les tronquer.'],
  ['MAX2_INCIDENT_PLAN_FORMAT_AND_EMPTY','Un plan ne respecte pas le format JSON et un autre laisse un champ obligatoire vide. Demander les six détails sans cases vides à recopier. Aucun des deux plans ne suffit pour écrire du code.'],
  ['MAX2_INCIDENT_PLAN_FORMAT','Le format du plan est invalide. Vérifier les neuf champs attendus dans une seule réponse JSON.'],
  ['MAX2_INCIDENT_PLAN_PATH','Le chemin du plan doit correspondre au fichier inspecté par Teacher.'],
