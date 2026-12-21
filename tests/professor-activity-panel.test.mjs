@@ -82,3 +82,43 @@ test('phone composer keeps send and stop side by side and reserves the full widt
     assert.ok(phone.includes('#chatForm #'+id+'{grid-area:'+area),id);
   }
 });
+
+test('the chat activity control opens, refreshes and restores focus on a narrow screen',async()=>{
+  const doc={body:{},addEventListener(key,fn){this[key]=fn},querySelector(){return null}};
+  const narrow={matches:true,addEventListener(key,fn){this[key]=fn}};
+  const control=()=>({isConnected:true,focus(){doc.activeElement=this},getClientRects(){return [1]},setAttribute(k,v){this[k]=v}});
+  const trigger=control(),close=control(),notice=control(),panel={hidden:true,contains:el=>el===close};
+  const code=source.slice(source.indexOf('function bindDesktopActivity('),source.indexOf('\nbindDesktopActivity(qs,'));
+  const bind=runInNewContext('('+code+')');
+  let loads=0;
+  bind(s=>s==='#melFullActivity'?trigger:close,panel,doc,narrow,async()=>{loads++});
+  for(const from of [trigger,notice]){
+    doc.activeElement=from;
+    await trigger.onclick();
+    assert.equal(panel.hidden,false);
+    assert.equal(trigger['aria-expanded'],'true');
+    assert.equal(doc.activeElement,close);
+    close.onclick();
+    assert.equal(panel.hidden,true);
+    assert.equal(trigger['aria-expanded'],'false');
+    assert.equal(doc.activeElement,from);
+  }
+  assert.equal(loads,2);
+  assert.doesNotMatch(source,/\.autonomy-activity-panel\s*\{\s*display:\s*none\s*!important/);
+});
+
+test('collapsed history distinguishes a successful diagnostic from proof of the original behavior',()=>{
+  const start=source.indexOf('function activityTime(');
+  const render=runInNewContext(source.slice(start,source.indexOf('let activityTimer',start))+';activityMarkup',
+    {esc:String,finiteMetric:n=>Number.isFinite(n)?n:null});
+  const summary=(pipeline,status='COMPLETED')=>{
+    const html=render({ok:true,jobs:[{id:'proof',status,pipeline}]});
+    return html.match(/data-activity-job="proof"[^>]*><summary>(.*?)<\/summary>/)[1];
+  };
+  const missing={key:'original-proof',state:'blocked'};
+  assert.match(summary([missing]),/Diagnostic réussi · preuves manquantes/);
+  assert.doesNotMatch(summary([missing]),/COMPLETED/);
+  assert.match(summary([missing],'FAILED'),/FAILED/);
+  assert.match(summary([{...missing,state:'done'}]),/COMPLETED/);
+  assert.match(summary([{key:'unrelated',state:'blocked'}]),/COMPLETED/);
+});

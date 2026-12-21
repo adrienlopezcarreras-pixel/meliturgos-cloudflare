@@ -88,7 +88,15 @@ html body{background-image:radial-gradient(circle at 82% 12%,rgba(34,211,238,.13
 #desktopActivityPanel :focus-visible{outline:2px solid #7dd3fc;outline-offset:2px}
 @media(max-width:1200px){html{scroll-padding-bottom:calc(118px + env(safe-area-inset-bottom))}}
 #melFullFeedback{font-size:.85rem;color:#bae6fd;align-self:center;flex:1 1 100%;min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere}.autonomy-activity-head{display:flex;align-items:center;justify-content:space-between;gap:10px}.autonomy-activity-body{margin-top:10px}.nav button.mobile-more-nav,.mobile-more-menu{display:none}.learning-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:13px}.learning-actions .muted{flex:1 1 100%}#skillsHealthSummary{grid-template-columns:repeat(4,minmax(0,1fr))}
-@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:.001ms!important}}@media(max-width:960px){#skillsHealthSummary{grid-template-columns:1fr 1fr}html body{background-attachment:scroll!important}.canonical-autonomy-controls{display:none!important}.nav button[data-view="skills"],.nav button[data-view="roadmap"],.nav button[data-view="computer"],.nav button[data-view="terminal"],.nav button[data-view="lora"],.nav button[data-view="diagnostics"],.nav button[data-view="meeting"],.nav button[data-view="development"],.nav button[data-view="connections"]{display:none!important}.mobile-more-nav{display:flex!important}.nav .nav-entry{font-size:.78rem!important;min-width:76px!important}.mobile-more-menu{position:fixed;left:8px;right:8px;bottom:calc(79px + env(safe-area-inset-bottom));z-index:45;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;padding:10px;border:1px solid var(--line);border-radius:15px;background:rgba(3,9,18,.98);box-shadow:0 18px 58px rgba(0,0,0,.55)}.mobile-more-menu:not([hidden]){display:grid}.mobile-more-menu button,.mobile-more-menu a.nav-link{width:100%;min-height:46px;display:flex;align-items:center;justify-content:center;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:rgba(255,255,255,.035);color:#cbd5e1;text-decoration:none}.mobile-more-menu a.nav-link:hover,.mobile-more-menu a.nav-link:focus-visible{background:rgba(96,165,250,.12);color:white}.mobile-watch-link{grid-column:1/-1;width:100%}.autonomy-activity-panel{display:none!important}.cap-help-item,.cap-chip,.cap-help-state{font-size:.78rem!important}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:.001ms!important}}@media(max-width:960px){#skillsHealthSummary{grid-template-columns:1fr 1fr}html body{background-attachment:scroll!important}.canonical-autonomy-controls{display:none!important}.nav button[data-view="skills"],.nav button[data-view="roadmap"],.nav button[data-view="computer"],.nav button[data-view="terminal"],.nav button[data-view="lora"],.nav button[data-view="diagnostics"],.nav button[data-view="meeting"],.nav button[data-view="development"],.nav button[data-view="connections"]{display:none!important}.mobile-more-nav{display:flex!important}.nav .nav-entry{font-size:.78rem!important;min-width:76px!important}.mobile-more-menu{position:fixed;left:8px;right:8px;bottom:calc(79px + env(safe-area-inset-bottom));z-index:45;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;padding:10px;border:1px solid var(--line);border-radius:15px;background:rgba(3,9,18,.98);box-shadow:0 18px 58px rgba(0,0,0,.55)}.mobile-more-menu:not([hidden]){display:grid}.mobile-more-menu button,.mobile-more-menu a.nav-link{width:100%;min-height:46px;display:flex;align-items:center;justify-content:center;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:rgba(255,255,255,.035);color:#cbd5e1;text-decoration:none}.mobile-more-menu a.nav-link:hover,.mobile-more-menu a.nav-link:focus-visible{background:rgba(96,165,250,.12);color:white}.mobile-watch-link{grid-column:1/-1;width:100%}.cap-help-item,.cap-chip,.cap-help-state{font-size:.78rem!important}}
+@media(max-width:1200px){
+  .autonomy-activity-panel{top:calc(10px + env(safe-area-inset-top));right:12px;max-height:calc(100dvh - 130px - env(safe-area-inset-top) - env(safe-area-inset-bottom))!important;overflow-wrap:anywhere}
+}
+@media(max-width:560px){
+  .autonomy-activity-head{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px}
+  #desktopActivityClose{grid-column:2;grid-row:1}
+  #melClearActivity{grid-column:1/-1;margin:0}
+}
 ${CHAT_RICH_RENDERER_CSS}
 .nav-hint{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}.advanced-controls summary{cursor:pointer;list-style:none;padding:10px 12px;border-radius:12px;color:var(--muted,#9aa4b2)}.advanced-controls[open] summary{color:inherit}.advanced-controls{margin-left:auto}.advanced-controls[open] .canonical-autonomy-controls{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}@media(min-width:1201px){.nav .nav-entry{justify-content:flex-start!important;text-align:left!important;padding-left:16px!important}.nav .nav-entry .ico{flex:0 0 22px}}/* Simple navigation: everyday views stay visible, technical ones live under « Plus ». */.nav button[data-view="skills"],.nav button[data-view="roadmap"],.nav button[data-view="meeting"],.nav button[data-view="development"],.nav button[data-view="lora"],.nav button[data-view="connections"],.nav button[data-view="diagnostics"]{display:none!important}.nav button[data-view="computer"],.nav button[data-view="terminal"],.nav button.mobile-more-nav{display:flex!important}@media(min-width:1201px){.nav button.mobile-more-nav{color:var(--muted)}.mobile-more-menu:not([hidden]){display:grid!important;position:static!important;grid-template-columns:1fr!important;gap:2px!important;margin:2px 0 0!important;padding:0!important;box-shadow:none!important;background:transparent!important;border:0!important}.mobile-more-menu button{justify-content:flex-start!important;padding-left:49px!important;min-height:36px!important;border:0!important;background:transparent!important;font-size:.92rem}.mobile-more-menu button:hover{background:rgba(96,165,250,.12)!important}}[data-panel="chat"]>.section-title{display:none!important}.mobile-more-menu .more-overview{display:none!important}@media(max-width:1200px){.nav button[data-view="overview"]{display:none!important}.mobile-more-menu .more-overview{display:flex!important}.nav .nav-entry{min-width:0!important;flex:1 1 0!important;padding:7px 3px!important}}
 /* The objective tracker belongs to Professor chat, not Normal or the floating Code activity panel. */
@@ -1721,12 +1729,9 @@ function showCoreMessages(messages,observedAt){
     const open=document.createElement('button');
     open.type='button';open.textContent='Voir l’activité';
     open.onclick=()=>{
-      const desktop=qs('#melFullActivity');
-      const button=desktop?.getClientRects().length?desktop:qs('#mobileActivityAutonomy');
-      const panel=button===desktop?desktopPanel:qs('#mobileActivityPanel');
-      if(button!==desktop)show('overview');
-      if(!panel||panel.hidden)button?.click();
-      if(panel)requestAnimationFrame(()=>panel.scrollIntoView({block:'nearest'}));
+      // The chat trigger can be in a collapsed details. Its panel is independent.
+      if(desktopPanel?.hidden)qs('#melFullActivity')?.click();
+      else if(desktopPanel)qs('#desktopActivityClose')?.focus({preventScroll:true});
     };
     if(item.key.startsWith('council-')&&ownerCouncil){
       open.textContent='Voir le Council';
@@ -2064,8 +2069,10 @@ function activityMarkup(a){
     '<div class="act-kv">'+Object.entries(by).map(([k,v])=>esc(k)+' : '+esc(v)).join(' · ')+'</div>'+queuedSlot
     +'<div class="act-queue-columns" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:12px"><div><strong>En cours ('+executing.length+'/1)</strong>'+(executing.length?'': '<div class="muted">Aucune mission en exécution</div>')+executing.map(j=>'<div class="act-kv">'+esc(j.roadmap_id||j.id)+' · '+esc(j.status)+'</div>').join('')+'</div><div><details class="act-waiting-passive"><summary><strong>À venir ('+fmtN(a.counts?.waiting)+')</strong></summary><div class="muted">File passive : aucun appel IA, aucun jeton, aucun retry.</div>'+awaiting.map(j=>'<div class="act-kv">'+esc(j.roadmap_id||j.id)+' · '+esc(j.status)+'</div>').join('')+'</details>'+passiveRoadmapPanel+'</div></div>'
     +(!jobsKnown?'<div class="muted">Historique d’activité non chargé.</div>':!a.jobs.length?'<div class="muted">Aucune activité récente observée.</div>':'')+(a.jobs||[]).filter(j=>j.queue_state!=='WAITING').slice(0,12).map(j=>{
+      const needsOriginal=j.status==='COMPLETED'&&(j.pipeline||[]).some(s=>s.key==='original-proof'&&s.state==='blocked');
+      const status=needsOriginal?'Diagnostic réussi · preuves manquantes':j.status;
       const steps=(j.pipeline||[]).map(s=>'<span class="act-step act-'+esc(s.state)+'" title="'+esc(s.label)+'">'+(s.state==='done'?'✓':s.state==='current'?'▶':s.state==='blocked'?'✕':'·')+' '+esc(s.label)+'</span>').join('');
-      return '<details class="act-job" data-activity-job="'+esc(j.id||'')+'"'+(['TEACHER_APPROVED','CLAIMED','APPLIED','TESTING','WAITING_TEACHER','PLANNING'].includes(j.status)?' open':'')+'><summary><b>'+esc(j.roadmap_id||j.id)+'</b> · '+esc(j.queue_state==='WAITING'?'EN ATTENTE'+(j.priority_penalty>0?' · priorité réduite':''):j.status)+' · <span class="muted">'+esc(j.origin)+' · màj '+esc(activityTime(j.updated_at))+'</span></summary>'
+      return '<details class="act-job" data-activity-job="'+esc(j.id||'')+'"'+(['TEACHER_APPROVED','CLAIMED','APPLIED','TESTING','WAITING_TEACHER','PLANNING'].includes(j.status)?' open':'')+'><summary><b>'+esc(j.roadmap_id||j.id)+'</b> · '+esc(status)+' · <span class="muted">'+esc(j.origin)+' · màj '+esc(activityTime(j.updated_at))+'</span></summary>'
         +'<div class="act-kv">'+esc(j.status_text)+'</div>'
         +'<div class="act-goal">'+esc(j.goal||'')+'</div>'
         +'<div class="act-steps">'+steps+'</div>'
@@ -2223,7 +2230,6 @@ function bindDesktopActivity(qs,panel,doc,narrow,refresh){
   }
   trigger.onclick=async()=>{
     if(!panel.hidden)return hide();
-    if(narrow?.matches)return;
     previous=doc.activeElement===doc.body?trigger:doc.activeElement;
     panel.hidden=false;
     trigger.setAttribute('aria-expanded','true');
