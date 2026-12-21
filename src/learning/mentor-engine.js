@@ -1128,7 +1128,7 @@ import {isLocalFocusCodePath,localEditPrompt} from '../evolution/max2-local-focu
 // Small LOCAL_ONLY coding tasks use the same exact-edit validator as MAX2.
 // Do not truncate goal, approval, scope, or source to make a task appear to
 // fit. Larger tasks require a new bounded, owner-reviewed decomposition.
-export function createMax2LocalMentorRequest({goal,approvedPlan,inspectedFiles,allowedPaths,visibleFiles,promptVersion,feedback,planningVersion}={}){
+export function createMax2LocalMentorRequest({goal,approvedPlan,inspectedFiles,allowedPaths,visibleFiles,promptVersion,feedback,planningVersion,proofResult}={}){
  const fail=code=>{throw Object.assign(Error(code),{code});};
  if(typeof goal!=='string'||!goal.trim()||typeof approvedPlan!=='string'||!approvedPlan.trim()||
     !Array.isArray(allowedPaths)||!allowedPaths.length||!Array.isArray(inspectedFiles))
@@ -1145,9 +1145,10 @@ export function createMax2LocalMentorRequest({goal,approvedPlan,inspectedFiles,a
     !files.some(f=>(paired?isLocalFocusCodePath(f.path):/^src\/.+\.m?js$/.test(f.path))&&f.content.trim())||
     !files.some(f=>/^tests\/.+\.test\.mjs$/.test(f.path)))
    fail('MAX2_LOCAL_MENTOR_SOURCE_SCOPE_REQUIRED');
+ if(proofResult!==undefined&&(planningVersion!==7||proofResult!=='ok-v1'))fail('MAX2_PROOF_SCOPE_INVALID');
  if(planningVersion===7){
    if(paired||visibleFiles!==undefined||feedback!==undefined)fail('MAX2_PROOF_SCOPE_INVALID');
-   return proofEditRequest({goal,approvedPlan,allowedPaths,files,inScope});
+   return proofEditRequest({goal,approvedPlan,allowedPaths,files,inScope,proofResult});
  }
  const focused=visibleFiles!==undefined;
  if(focused&&(!Array.isArray(visibleFiles)||visibleFiles.length!==files.length||

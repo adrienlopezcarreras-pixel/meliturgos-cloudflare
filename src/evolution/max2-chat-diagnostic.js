@@ -20,7 +20,7 @@ const diagnosticMeanings=new Map([
  ['MAX2_LOCAL_TERMINAL_FAILURE','La commande locale a échoué. Vérifier le reçu et la cause avant de préparer une autre tentative sous mandat.'],
  ['MAX2_LOCAL_BRIDGE_LIVE_QUALIFICATION_REQUIRED','Un paquet peut être préparé sans être qualifié. Son application attend une vérification indépendante sur le poste réel.'],
  ['MAX2_PROOF_TEMPLATE_COPIED','Le codeur a renvoyé un élément du gabarit. La proposition doit contenir une fonction et un test exécutables.'],
- ['MAX2_PROOF_EDITS_INVALID','La modification proposée ne respecte pas le format, la structure de la fonction ou celle du test. Il faut vérifier ces trois éléments.'],
+ ['MAX2_PROOF_EDITS_INVALID','La modification proposée ne respecte pas le format, la structure de la fonction ou celle du test. Vérifier la sortie ok et les deux appels à la même capacité, avec et sans preuve.'],
  ['MAX2_PROOF_SCOPE_INVALID','Il faut comparer les fichiers et les emplacements du changement au contrat de la mission.'],
  ['MAX2_INCIDENT_PLAN_LENGTH_AND_EMPTY','Les plans contiennent un champ trop long et un champ vide. La nouvelle inspection doit vérifier six champs de 48 caractères maximum chacun.'],
  ['MAX2_INCIDENT_PLAN_LENGTH','Un champ dépasse la limite de 48 caractères. Demander une réponse plus courte sans tronquer le reçu.'],

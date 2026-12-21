@@ -53,6 +53,8 @@ test('V7 prepares the registered roadmap and protects tests and profiles already
 
 test('V7 rejects invented parents, rewritten contracts, missing anchors and pre-existing targets', () => {
   const input = inputs(parent);
+  for(const patch of [{proofResult:'other'},{proofResult:'ok-v1',planningVersion:6}])
+    assert.throws(()=>prepare({...input,...patch}),{code:'MAX2_PROOF_SCOPE_INVALID'});
   const reject = change => {
     const copy = structuredClone(input);
     change(copy);
@@ -75,14 +77,14 @@ test('the proposed source needs a completed verification and its matching audit 
   const capability = 'fixture.registered.verify';
   const raw = JSON.stringify({
     id: capability,
-    handler: 'async input=>{if(!env.DB)throw Error("MISSING_DB");return {ok:Boolean(env.DB)};}',
+    handler: 'async input=>{if(!env?.DB)throw Error("MISSING_DB");return {ok:Boolean(env.DB)};}',
     test: `import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createDefaultCapabilityBus} from '../src/capabilities/default-bus.js';
 test('fixture',async()=>{
- const bus=createDefaultCapabilityBus({});
- assert.notEqual((await bus.execute('fixture.registered.verify',{})).ok,true);
- assert.equal(typeof bus.execute,'function');
+ const bus=createDefaultCapabilityBus({env:{DB:{}}});
+ assert.equal((await bus.execute('fixture.registered.verify',{})).ok,true);
+ await assert.rejects(createDefaultCapabilityBus({}).execute('fixture.registered.verify',{}),/MISSING_DB/);
 });`
   });
   const result = await validateMax2MentorResponse({
@@ -109,14 +111,38 @@ test('fixture',async()=>{
   }
   const fake=JSON.parse(raw);
   for(const patch of [
+    {handler:'async input=>{if(!env?.flag)throw Error();return {ok:"true"}}'},
+    {handler:'async input=>{if(!env?.flag)throw Error();return {value:true}}'},
+    {handler:'async input=>{if(!env?.flag)throw Error();return {ok:true,other:true}}'},
+    {handler:'async input=>{if(!env?.flag)throw Error();return {ok:false}}'},
+    {handler:'async input=>{if(!input.flag)return {ok:false};return {ok:true}}'},
+    {handler:'async input=>{if(!env?.flag)throw Error();return true}'},
     {handler:'async input=>{/* if (!env.DB) throw */ return {ok:true}}'},
     {handler:'async input=>{const unused=()=>{if(!env.DB)throw Error()};return {ok:true}}'},
     {handler:'async input=>{if(true) return {ok:true};/* input */}'},
     {handler:'async input=>{const data={env:1};if(data.env)return {ok:true}}'},
-    {test:fake.test.replace("assert.equal(typeof bus.execute,'function');","").replace("test('fixture',async()=>{","test('outer',()=>test('fixture',async()=>{").replace(/}\);$/,'}));')},
+    {test:fake.test.replace("test('fixture',async()=>{","test('outer',()=>test('fixture',async()=>{").replace(/}\);$/,'}));')},
+    {test:fake.test.replace("await assert.rejects(createDefaultCapabilityBus({}).execute('fixture.registered.verify',{}),/MISSING_DB/);","'assert.rejects()';")},
+    {test:fake.test.replace("assert.equal","//assert.equal")},
+    {test:fake.test.replace("await assert.rejects","//await assert.rejects")},
+    {test:fake.test.replace("await assert.rejects","assert.rejects")},
+    {test:fake.test.replace("await assert.rejects","if(false)await assert.rejects")},
+    {test:fake.test.replace("await assert.rejects","return; await assert.rejects")},
+    {test:fake.test.replace("await assert.rejects","const unused=async()=>await assert.rejects")},
+    {test:fake.test.replace("createDefaultCapabilityBus({}).execute","bus.execute")},
+    {test:fake.test.replace("fixture.registered.verify","other.capability")},
+    {test:fake.test.replace("node:test","./not-a-runner.js")},
+    {test:fake.test.replace("node:assert/strict","./not-an-assertion.js")},
+    {test:fake.test.replace("test('fixture'","test.skip('fixture'")},
+    {test:fake.test.replace("'fixture',async","'fixture',{skip:true},async")},
+    {test:fake.test.replace("assert.equal((await bus.execute('fixture.registered.verify',{})).ok,true);","assert.ok(true);")},
+    {test:fake.test.replace("assert.equal((await bus.execute('fixture.registered.verify',{})).ok,true);","assert.equal(typeof bus.execute,'function');")},
+    {test:fake.test.replace("async()=>{","async()=>{const assert={equal(){},rejects(){}};")},
+    {test:fake.test.replace("createDefaultCapabilityBus({}).execute('fixture.registered.verify',{})","Promise.reject(Error('MISSING_DB'))")},
+    {test:fake.test.replace("assert.equal((await bus.execute('fixture.registered.verify',{})).ok,true);","assert.notEqual((await bus.execute('fixture.registered.verify',{})).ok,true);")},
+    {test:fake.test.replace("createDefaultCapabilityBus({}).execute('fixture.registered.verify',{})","createDefaultCapabilityBus({}).execute('another.handler',{})")},
+    {test:fake.test.replace("const bus=createDefaultCapabilityBus({env:{DB:{}}});","const bus={execute:async()=>({ok:true})};")},
     {test:"// ../src/capabilities/default-bus.js fixture.registered.verify test( assert.ok() assert.ok()"},
-    {test:fake.test.replace('assert.notEqual','//assert.notEqual')},
-    {test:fake.test.replace("assert.equal(typeof bus.execute,'function');","'assert.equal()';")},
   ])await assert.rejects(()=>validate(JSON.stringify({...fake,...patch})),{code:'MAX2_PROOF_EDITS_INVALID'});
   const compact = prepare(widePlan(parent));
   const other = await validateMax2MentorResponse({raw,request:compact,pathExists:async path=>existsSync(new URL(path,root))});
@@ -156,6 +182,37 @@ test('fixture',async()=>{
   assert.notEqual(await read('b'.repeat(40)), 'VERIFIED_LIVE');
   await audit('FAILED');
   assert.equal(await read(), 'BROKEN');
+
+  // Cross the real bus, owner checks, audit sink and recertification on a
+  // separate DB. The descriptor is data. The fixture handler is authored here.
+  const DB=sqliteD1({maintenanceFence:true});
+  t.after(()=>DB.close());
+  await DB.prepare('CREATE TABLE audit_logs(id INTEGER PRIMARY KEY,timestamp INTEGER,action TEXT,path TEXT,details_json TEXT,client_ip TEXT,user_agent TEXT,request_method TEXT,response_status INTEGER,error_message TEXT,duration_ms INTEGER,created_at INTEGER)').run();
+  await DB.prepare('INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,?,?)')
+    .bind('mel-autonomy-control',Date.now(),'MAX_AUTONOMY',JSON.stringify({paused:false,max_autonomy:true,owner_control_version:1})).run();
+  const liveRepo=new D1DevJobRepository(DB);
+  const queued=await liveRepo.create({id:'audited-check',requested_by:'mel-autonomy',goal:'verify registered parent',
+    optional_context:{roadmap_id:parent.id,work_mode:'VERIFY_RUNTIME'}});
+  const planning=await liveRepo.update(queued.id,{status:'PLANNING'},{expected:queued});
+  const {executeRuntimeRecertification}=await import(pathToFileURL(join(dir,'runtime-recertification.js')));
+  const {createGen2Runtime}=await import('../src/core/orchestrator/gen2-runtime.js');
+  const env={DB,MEL_DEPLOYED_GIT_SHA:sha};
+  const runtime=createGen2Runtime({env});
+  const marker='bus.discover({"id":"fixture.registered.verify"';
+  const descriptor=result.changes[0].content.split(marker)[1]?.split(', (async input=>')[0];
+  const definition=JSON.parse('{"id":"fixture.registered.verify"'+descriptor);
+  const fixture=async input=>{if(!env?.DB)throw Error("MISSING_DB");return {ok:Boolean(env.DB)};};
+  assert.equal(fixture.toString(),JSON.parse(raw).handler);
+  runtime.bus.discover(definition,fixture);
+  const receipt=await executeRuntimeRecertification(env,liveRepo,planning,{createRuntime:async()=>runtime});
+  assert.equal(receipt.status,'VERIFIED',receipt.code);
+  const check=async deployedSha=>(await computeRoadmapTruth(DB,[{items:[parent]}],{deployedSha})).items[parent.id];
+  assert.equal((await check(sha)).truth,'VERIFIED_LIVE');
+  assert.equal((await check(sha)).proofs[0].job_id,queued.id);
+  assert.notEqual((await check('b'.repeat(40))).truth,'VERIFIED_LIVE');
+  await DB.prepare("UPDATE audit_logs SET details_json=json_set(details_json,'$.event_id',?) WHERE id=?")
+    .bind(crypto.randomUUID(),receipt.job.result_json.runtime_recertification.audit_id).run();
+  assert.notEqual((await check(sha)).truth,'VERIFIED_LIVE');
 });
 
 function widePlan(row, letter='é') {
@@ -173,6 +230,13 @@ test('multibyte V7 plans retain every byte of the goal, the decision and the ins
     const input = widePlan(row);
     if (!input.inspectedFiles[3].absent_at_candidate) continue;
     const request = prepare(input);
+    const upgraded=prepare({...input,proofResult:'ok-v1'});
+    assert.match(upgraded.prompt,/ok:boolean/);
+    const parts=upgraded.messages??[{content:upgraded.prompt}];
+    assert.ok(parts.every(m=>Buffer.byteLength(m.content)<=1900),row.id);
+    assert.ok(parts.reduce((n,m)=>n+Buffer.byteLength(m.content),0)<=2400,row.id);
+    assert.ok(upgraded.prompt.includes(input.goal)&&upgraded.prompt.includes(input.approvedPlan));
+    assert.deepEqual(prepare(input),request,'historical messages must be stable');
     const messages = request.messages || [{role:'user', content:request.prompt}];
     assert.ok(messages.every(m => Buffer.byteLength(m.content) <= 1900), row.id);
     assert.ok(messages.reduce((n,m)=>n+Buffer.byteLength(m.content),0) <= 2400);
@@ -193,4 +257,51 @@ test('V7 rejects an oversized contract and an ambiguous compact insertion point'
   const request = widePlan(parent);
   request.inspectedFiles[0].content += '\n// { audit });';
   assert.throws(()=>prepare(request), {code:'MAX2_PROOF_SCOPE_INVALID'});
+});
+
+test('V7 exercises the actual proposed contract on the real bus with an authored positive and negative fixture',async()=>{
+  // The only executable JS here is the test author's own function. Model
+  // responses go to the parser and are never evaluated in this process.
+  const {createDefaultCapabilityBus:factory}=await import('../src/capabilities/default-bus.js');
+  const seen=[];
+  const handlerFor=env=>async input=>{
+    if(!env?.evidence)throw Error('MISSING_EVIDENCE');
+    return {ok:env.evidence===true};
+  };
+  const createDefaultCapabilityBus=({env}={})=>{
+    const bus=factory({env,audit:async event=>seen.push(event.status)});
+    bus.discover(definition,handlerFor(env));
+    return bus;
+  };
+  const check=async()=>{
+    const id='fixture.case.verify';
+    const hit=await createDefaultCapabilityBus({env:{evidence:true}}).execute(id,{},{owner:'max2-test',permissions:[]});
+    assert.deepStrictEqual(hit,{ok:true});
+    await assert.rejects(()=>createDefaultCapabilityBus().execute(id,{},{owner:'max2-test',permissions:[]}),/MISSING_EVIDENCE/);
+  };
+  const module="import {test} from 'node:test';import {strict as assert} from 'node:assert';"+
+    "import {createDefaultCapabilityBus} from '../src/capabilities/default-bus.js';test('verify',"+check.toString()+");";
+  const request=prepare(inputs(parent));
+  const run=source=>validateMax2MentorResponse({
+    raw:JSON.stringify({id:'fixture.case.verify',handler:handlerFor().toString(),test:source}),request,
+    pathExists:async path=>existsSync(new URL(path,root))
+  });
+  const prepared=await run(module);
+  assert.equal(prepared.changes.at(-1).content.trimStart(),module);
+  const marker='bus.discover({"id":"fixture.case.verify"';
+  const descriptor=prepared.changes[0].content.split(marker)[1]?.split(', (async input=>')[0];
+  const definition=JSON.parse('{"id":"fixture.case.verify"'+descriptor);
+  await check();
+  assert.deepEqual(seen,['STARTED','SUCCEEDED','STARTED','FAILED']);
+  const {validate}=await import('../src/security/validation.js');
+  for(const [output,code] of [[{},'MISSING_FIELD'],[{ok:'true'},'INVALID_TYPE'],[{ok:true,other:1},'UNKNOWN_FIELD']])
+    assert.throws(()=>validate(output,definition.output_schema),{code});
+  await assert.rejects(()=>run(module.replace('hit,{ok:true}','hit,{ok:false}')),{code:'MAX2_PROOF_EDITS_INVALID'});
+  const context="{owner:'max2-test',permissions:[]}";
+  const missing=module.replaceAll(','+context,'');
+  assert.equal((await run(missing)).changes.at(-1).content.trimStart(),module);
+  assert.equal((await run(missing.replace("test('verify'","test('vérifié 🎯'"))).changes.at(-1).content.trimStart(),module.replace("test('verify'","test('vérifié 🎯'"));
+  for(const actor of ['{}',"{owner:''}","{owner:'max2-test',permissions:['write']}","{owner:'test',...ctx}","undefined"])
+    await assert.rejects(()=>run(module.replace(context,actor)),{code:'MAX2_PROOF_EDITS_INVALID'});
+  await assert.rejects(()=>run(module.replace('execute(id,{}','execute(id,{extra:true}')),{code:'MAX2_PROOF_EDITS_INVALID'});
 });

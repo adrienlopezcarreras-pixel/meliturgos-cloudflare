@@ -835,6 +835,7 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
       ...(learningQuestions?{local_incident_questions:learningQuestions}:{}),
       ...(proofQuestions?{local_proof_questions:proofQuestions}:{}),
       ...(incidentPlan&&transport==='bounded-text-v1'?{local_incident_format:'compact-v2'}:{}),
+      ...(proofPlan?{local_proof_result:'ok-v1'}:{}),
       ...(proofPlan&&transport==='bounded-text-v1'?{local_proof_transport:transport}:{}),
       ...(proofPlan&&transport==='bounded-text-v1'&&proofQuestions?.some(q=>q==='LENGTH'||q==='EMPTY')
         ?{local_proof_format:'short-en-v1'}:{}),

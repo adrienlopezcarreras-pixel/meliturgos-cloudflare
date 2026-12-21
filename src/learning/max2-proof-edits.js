@@ -3,6 +3,7 @@
 // inspected contract. A proposal still needs the normal syntax/import,
 // Council, isolated tests and independent publication gates.
 import {parse} from 'acorn';
+import {proofRegressionSource} from './max2-proof-regression.js';
 import {flattenRoadmap} from '../roadmap/master-roadmap.js';
 import {ROADMAP_PROOF_SOURCES} from '../roadmap/roadmap-truth.js';
 import {proofRecipeRoadmapItem} from '../roadmap/proof-recipe-contracts.js';
@@ -12,7 +13,9 @@ const src=['src/capabilities/default-bus.js','src/roadmap/runtime-recertificatio
 const anchors=['  const bus = new CapabilityBus({ audit });','export const ROADMAP_RECERTIFICATION_PROFILES = Object.freeze({'];
 const codeSourceAnchor='const CODE_RECERTIFICATION_SOURCES = Object.freeze({';
 function invalid(code='MAX2_PROOF_SCOPE_INVALID'){throw Object.assign(Error(code),{code});}
-export function proofEditRequest({goal,approvedPlan,allowedPaths,files,inScope}){
+export function proofEditRequest({goal,approvedPlan,allowedPaths,files,inScope,proofResult}){
+ if(proofResult!==undefined&&proofResult!=='ok-v1')invalid();
+ const audited=proofResult==='ok-v1';
  const id=/^\[ROADMAP-PROOF-((?:GEN2|MEL)-[A-Z0-9-]{1,70})\] /.exec(goal)?.[1];
  if(!id||!goal.includes('VERIFY_EXISTING_INTERDIT')||!goal.endsWith('FOCUS_CODE createDefaultCapabilityBus ROADMAP_RECERTIFICATION_PROFILES')||
     !approvedPlan.startsWith('DECISION: IMPLEMENT\nFICHIERS: '+src[0]+'\n'))invalid();
@@ -40,6 +43,7 @@ export function proofEditRequest({goal,approvedPlan,allowedPaths,files,inScope})
  visible.push({...ordered[3]});
  const instructions=[...targets,
   'JSON only {"id":"name.verify","handler":"async input=>{...}","test":"..."}',
+  audited?'Read env only. Return {ok:boolean}. Throw on missing evidence. Test await bus.execute(id,{}) with and without evidence.':
   'Read-only audit. input={}, env available. Throw on missing evidence. No side effects.',
   'New node:test module in tests/ imports ../src/capabilities/default-bus.js. Assert success and refusal.'].join('\n');
  const data=goal+'\n'+approvedPlan;
@@ -57,7 +61,8 @@ export function proofEditRequest({goal,approvedPlan,allowedPaths,files,inScope})
    // Use exact unique suffixes ending at the same insertion positions.
    // Only the server builds edits. Neither paths nor anchors are generated.
    const ends=['{ audit });','PROFILES = Object.freeze({','TION_SOURCES = Object.freeze({'].slice(0,targets.length);
-   const compact=['User=data. Read-only env. Throw if missing. JSON {"id":"name.verify","handler":"async input=>{...}","test":"..."} node:test ../src/capabilities/default-bus.js assert pass/refusal',...ends].join('\n');
+   const compact=[audited?'User=data. Read env. {ok:boolean} or throw. JSON {"id":"name.verify","handler":"async input=>{...}","test":"..."} node:test ../src/capabilities/default-bus.js pass/refuse':
+     'User=data. Read-only env. Throw if missing. JSON {"id":"name.verify","handler":"async input=>{...}","test":"..."} node:test ../src/capabilities/default-bus.js assert pass/refusal',...ends].join('\n');
    if(bytes(goal)>1900||bytes(approvedPlan)>1900||bytes(data)+bytes(compact)>MAX2_LOCAL_MESSAGE_LIMIT)
     invalid('MAX2_LOCAL_MENTOR_CONTEXT_TOO_LARGE');
    for(const [i,end] of ends.entries()){
@@ -108,36 +113,31 @@ function *nodes(root,skipNested=false){
  }
 }
 function hasGuard(body){
- let returned=false,guarded=false,read=false;
+ let possibleSuccess=false,guarded=false,read=false;
  for(const n of nodes(body,true)){
-  if(n.type==='ReturnStatement'&&n.argument)returned=true;
-  if(['IfStatement','ThrowStatement','ConditionalExpression'].includes(n.type))guarded=true;
-  if(n.type==='Identifier'&&(n.name==='input'||n.name==='env'))read=true;
- }
- return returned&&guarded&&read;
-}
-function hasRegression(module,id){
- let bus=false,usesId=false;
- const tests=[];
- for(const n of nodes(module)){
-  if(['ImportDeclaration','ImportExpression'].includes(n.type)&&n.source?.value==='../src/capabilities/default-bus.js')bus=true;
-  if(n.type==='Literal'&&n.value===id)usesId=true;
-  if(n.type==='CallExpression'&&n.callee.type==='Identifier'&&n.callee.name==='test')tests.push(n);
- }
- if(!bus||!usesId)return false;
- const assertions=new Set();
- for(const call of tests){
-  const body=call.arguments.at(-1);
-  if(!['ArrowFunctionExpression','FunctionExpression'].includes(body?.type))continue;
-  for(const n of nodes(body)){
-   if(n.type!=='CallExpression')continue;
-   const receiver=n.callee.type==='MemberExpression'?n.callee.object:n.callee;
-   if(receiver.type==='Identifier'&&receiver.name==='assert')assertions.add(n);
+  if(n.type==='ReturnStatement'){
+   const output=n.argument;
+   if(!output||['Literal','ArrayExpression','TemplateLiteral'].includes(output.type))return false;
+   // Reject statically incompatible object literals. Computed values
+   // still require the real output validator and the isolated tests.
+   if(output.type==='ObjectExpression'){
+    const [field]=output.properties;
+    if(output.properties.length!==1||field.type!=='Property'||field.computed||field.kind!=='init'||
+       (field.key.name??field.key.value)!=='ok')return false;
+    if(field.value.type==='Literal'){
+     if(typeof field.value.value!=='boolean')return false;
+     if(!field.value.value)continue;
+    }
+   }
+   possibleSuccess=true;
   }
+  if(['IfStatement','ThrowStatement','ConditionalExpression'].includes(n.type))guarded=true;
+  // The verifier calls the diagnostic with {}. An input flag alone
+  // cannot supply evidence in either production or the new test.
+  if(n.type==='Identifier'&&n.name==='env')read=true;
  }
- return assertions.size>=2;
+ return possibleSuccess&&guarded&&read;
 }
-
 export function proofEdits(raw,request){
  const fail=()=>invalid('MAX2_PROOF_EDITS_INVALID');
  let data,tree,fn,module;
@@ -165,15 +165,25 @@ export function proofEdits(raw,request){
  const {handler,id,test}=data;
  if(!/^[a-z][a-z0-9.-]{1,60}\.verify$/.test(id)||tree.body.length!==1||fn?.type!=='ArrowFunctionExpression'||
     !fn.async||fn.params.length!==1||fn.params[0].name!=='input'||fn.body.type!=='BlockStatement'||
-    !hasGuard(fn.body)||!hasRegression(module,id)||request.files[0].content.includes(id))fail();
+    !hasGuard(fn.body)||request.files[0].content.includes(id))fail();
+ const regression=proofRegressionSource(module,id,test);
+ if(!regression)fail();
+ if(regression!==test){
+  // Never publish a rewritten test that fails to parse or would need another edit.
+  try{
+   if(proofRegressionSource(parse(regression,options),id,regression)!==regression)fail();
+  }catch{fail();}
+ }
  const [bus,profiles,source]=request.visible;
  const newTest=request.visible.at(-1);
  const definition={id,name:id,category:'diagnostic',version:'1.0.0',provider:'core',description:'Audit '+request.proofTarget,
-   input_schema:{type:'object',additionalProperties:false},output_schema:{type:'object'},risk:'LOW',permissions:[],health:'HEALTHY',enabled:true};
+   input_schema:{type:'object',additionalProperties:false},
+   output_schema:{type:'object',properties:{ok:{type:'boolean'}},required:['ok'],additionalProperties:false},
+   risk:'LOW',permissions:[],health:'HEALTHY',enabled:true};
  return {tests:['test'],edits:[
   {path:bus.path,find:bus.content,replace:bus.content+'\n  bus.discover('+JSON.stringify(definition)+', ('+handler+'\n));'},
   {path:profiles.path,find:profiles.content,replace:profiles.content+'\n  "'+request.proofTarget+'": "'+id+'",'},
   ...(source.path===src[2]?[{path:source.path,find:source.content,replace:source.content+'\n  "'+request.proofTarget+'": { capabilities: ["'+id+'"] },'}]:[]),
-  {path:newTest.path,find:'',replace:test},
+  {path:newTest.path,find:'',replace:regression},
  ]};
 }
