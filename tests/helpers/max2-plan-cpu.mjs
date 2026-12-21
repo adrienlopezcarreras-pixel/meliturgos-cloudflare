@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-export async function finishPlanAttempt({env,db,row,plan,delivery,expiry,dispatches,readMax2LocalCommandClaimFence}){
+export async function finishPlanAttempt({env,db,row,plan,delivery,expiry,deadline,dispatches,readMax2LocalCommandClaimFence}){
  const p=plan.steps[0].payload;
  if(expiry&&dispatches===5){
   // Simulate the executor's conditional timeout without a native claim.
@@ -15,6 +15,11 @@ export async function finishPlanAttempt({env,db,row,plan,delivery,expiry,dispatc
  assert.equal(claim?.id,row.id);
  assert.equal(p.local_only,true);
  if(!delivery||dispatches<6)assert.match(p.messages[0].content,/seven string keys/);
+ if(deadline&&dispatches===5){
+  await db.prepare("UPDATE computer_commands SET status='FAILED',error_code='SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED',result_json=?,claimed_at=created_at+1,finished_at=? WHERE id=?")
+   .bind('{"outputs":[]}',p.owner_inference_deadline_ms+329,row.id).run();
+  return;
+ }
  if(!delivery&&dispatches===5){
   await db.prepare("UPDATE computer_commands SET status='FAILED',error_code='SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED',result_json=?,claimed_at=created_at,finished_at=? WHERE id=?")
    .bind('{"outputs":[]}',Date.now(),row.id).run();
@@ -34,8 +39,8 @@ export async function finishPlanAttempt({env,db,row,plan,delivery,expiry,dispatc
 export async function checkCpuPlanRecovery({f,tick,read,stage}){
  let last;
  for(let i=0;i<5&&f.dispatches()<5;i++)last=await tick();
- const expiry=stage.startsWith('cpu-expiry');
- const cooldown=expiry?'MAX2_LOCAL_PLAN_EXPIRED_BEFORE_CLAIM':'MAX2_LOCAL_PLAN_CPU_COOLDOWN';
+ const deadline=stage.startsWith('cpu-deadline'),expiry=deadline||stage.startsWith('cpu-expiry');
+ const cooldown=deadline?'MAX2_LOCAL_PLAN_DEADLINE_COOLDOWN':expiry?'MAX2_LOCAL_PLAN_EXPIRED_BEFORE_CLAIM':'MAX2_LOCAL_PLAN_CPU_COOLDOWN';
  if(!expiry)assert.equal(last.max2.code,cooldown,JSON.stringify(last.max2));
  assert.equal(f.dispatches(),5);
  const before=(await read()).result_json.max2_local_journal;
@@ -45,7 +50,7 @@ export async function checkCpuPlanRecovery({f,tick,read,stage}){
   if(expiry){
    const {tryAcquireAutonomyRuntimeLease,releaseAutonomyRuntimeLease}=await import('../../src/evolution/autonomy-runtime-lease.js');
    await releaseAutonomyRuntimeLease({db:f.db,owner:f.lease});
-   Date.now=()=>failed.deadlineAt+1;
+   Date.now=()=>failed.deadlineAt+500;
    f.lease='new-expiry-lease';
    assert.equal((await tryAcquireAutonomyRuntimeLease({db:f.db,owner:f.lease,now:Date.now()})).acquired,true);
   }
@@ -63,7 +68,7 @@ export async function checkCpuPlanRecovery({f,tick,read,stage}){
   assert.equal((await tick()).max2.code,cooldown);
   assert.equal(f.dispatches(),5);
   await sample(12);
-  if(stage==='cpu-stop'){
+  if(stage.endsWith('-stop')){
    const raw=await f.db.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first();
    await f.db.prepare("UPDATE dev_bridge_state SET status='PAUSED',metadata_json=? WHERE bridge_id='mel-autonomy-control'")
     .bind(JSON.stringify({...JSON.parse(raw.metadata_json),paused:true,owner_stopped:true,max_autonomy:false})).run();
@@ -86,7 +91,7 @@ export async function checkCpuPlanRecovery({f,tick,read,stage}){
    assert.equal(raced,true);
   }else await tick();
   const after=(await read()).result_json;
-  if(stage!=='cpu-plan'&&stage!=='cpu-expiry'){
+  if(stage!=='cpu-plan'&&stage!=='cpu-expiry'&&stage!=='cpu-deadline'){
    assert.deepEqual(after.max2_local_journal,before);
    assert.equal(f.dispatches(),5);
    return;
@@ -94,10 +99,14 @@ export async function checkCpuPlanRecovery({f,tick,read,stage}){
   assert.equal(f.dispatches(),6);
   assert.deepEqual(after.max2_local_journal[0],first);
   assert.notEqual(after.max2_local_journal[1].commandId,failed.commandId);
-  const archive=expiry?after.max2_plan_expiry_archive:after.max2_plan_cpu_archive;
+  const archive=deadline?after.max2_plan_deadline_archive:expiry?after.max2_plan_expiry_archive:after.max2_plan_cpu_archive;
   assert.deepEqual(archive[0].receipt,failed);
   assert.equal(archive[0].replaySafe,false);
-  if(expiry){
+  if(deadline){
+   assert.equal(archive[0].deadlineAfterClaim,true);
+   assert.equal(archive[0].errorCode,'SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED');
+   assert.ok(archive[0].claimedAt>0);
+  }else if(expiry){
    assert.equal(archive[0].expiredBeforeClaim,true);
    assert.equal(archive[0].errorCode,'COMPANION_SOVEREIGNTY_TIMEOUT');
    assert.equal(archive[0].claimedAt,null);

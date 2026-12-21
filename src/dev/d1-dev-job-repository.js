@@ -1,4 +1,4 @@
-import {expiredPlanStep} from '../evolution/max2-plan-expiry.js';
+import {expiredPlanStep,deadlinePlanStep} from '../evolution/max2-plan-expiry.js';
 import {isEmptyTeacherCpuAbort} from '../evolution/max2-teacher-cpu-receipt.js';
 import {planCommandConflictSql} from '../evolution/max2-plan-command-history.js';
 import { isMax2ReceiptMission,verifyMax2BridgeAuthorization } from '../evolution/max2-owner-cutover.js';
@@ -771,7 +771,9 @@ export class D1DevJobRepository {
          j.requested_by!=='mel-autonomy'||j.status!=='TEACHER_APPROVED'||n.status!==j.status||
          j.goal!==expected.goal||JSON.stringify(j.optional_context)!==JSON.stringify(expected.optional_context)||
          !Number.isSafeInteger(cpuPlan.expiresAt)||typeof cpuPlan.control!=='string'||
-         !(cpuPlan.archive==='max2_plan_expiry_archive'?
+         !(cpuPlan.archive==='max2_plan_deadline_archive'?
+           cpuPlan.entry?.deadlineAfterClaim===true&&deadlinePlanStep(row,old,j.result_json.work_dag,j.result_json.teacher_bridge?.request?.spec?.local_planning_prompt_version):
+           cpuPlan.archive==='max2_plan_expiry_archive'?
            expiredPlanStep(row,old,j.result_json.work_dag,j.result_json.teacher_bridge?.request?.spec?.local_planning_prompt_version):
            cpuPlan.archive==='max2_plan_cpu_archive'&&isEmptyTeacherCpuAbort(row))||
          row.commandId!==old?.commandId||row.deviceId!==old.deviceId||

@@ -7,8 +7,8 @@ import { evaluateOptionalAiResultProof,isMax2Profile,getOwnerCompanionComputeRea
 import { createMax2CanonicalFence } from './max2-canonical-fence.js';
 import { MAX2_LOCAL_INFERENCE_TIMEOUT_MS } from './max2-local-only-policy.js';
 import { completedMax2LocalCommand,MAX2_LOCAL_MESSAGE_LIMIT,validateMax2LocalOperation,evaluateMax2LocalAdmission,isMax2LocalOutputComplete } from './max2-local-only-contract.js';
-import {unclaimedPlanExpiry} from './max2-plan-expiry.js';
-import {PLAN_EXPIRY_WAIT,PLAN_CPU_WAIT,inspectCpuPlanAbort,cpuPlanReady} from './max2-plan-cpu.js';
+import {unclaimedPlanExpiry,claimedPlanDeadline} from './max2-plan-expiry.js';
+import {PLAN_DEADLINE_WAIT,PLAN_EXPIRY_WAIT,PLAN_CPU_WAIT,inspectCpuPlanAbort,cpuPlanReady} from './max2-plan-cpu.js';
 import {isEmptyTeacherCpuAbort} from './max2-teacher-cpu-receipt.js';
 const wait=code=>({kind:'WAIT',code,replayAllowed:false,cloudFallbackAllowed:false,activationAuthorized:false});
 const sha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
@@ -96,9 +96,9 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
     if(['RUNNING','CLAIMED'].includes(row.status)&&row.finished_at===null)
      return wait('MAX2_LOCAL_COMMAND_IN_PROGRESS');
     if(row.status==='FAILED'&&Number.isSafeInteger(row.finished_at)&&row.finished_at>=row.created_at){
-     if(inspectAbort&&op.phase==='PLAN'&&(isEmptyTeacherCpuAbort(row)||unclaimedPlanExpiry(row,record))){
+     if(inspectAbort&&op.phase==='PLAN'&&(isEmptyTeacherCpuAbort(row)||unclaimedPlanExpiry(row,record)||claimedPlanDeadline(row,record))){
       cpuAbort=await inspectCpuPlanAbort({env,job,record,op,payload,row,now:now()});
-      if(cpuAbort)return wait(cpuAbort.entry.expiredBeforeClaim?PLAN_EXPIRY_WAIT:PLAN_CPU_WAIT);
+      if(cpuAbort)return wait(cpuAbort.entry.deadlineAfterClaim?PLAN_DEADLINE_WAIT:cpuAbort.entry.expiredBeforeClaim?PLAN_EXPIRY_WAIT:PLAN_CPU_WAIT);
      }
      if(row.claimed_at===null)return wait('MAX2_LOCAL_FAILED_WITHOUT_RECORDED_CLAIM');
      if(Number.isSafeInteger(row.claimed_at)&&row.claimed_at>=row.created_at&&row.claimed_at<=row.finished_at)

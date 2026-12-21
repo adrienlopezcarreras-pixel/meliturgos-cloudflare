@@ -41,6 +41,7 @@ const diagnostics=new Map([
  ['MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED',max2Decision('MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED').message],
  ['MAX2_LOCAL_TEACHER_RECEIPT_REQUIRED','Le reçu Teacher ne permet pas de poursuivre avec le mandat actuel. Une nouvelle inspection ou la vérification du reçu est nécessaire.'],
  ['MAX2_LOCAL_PLAN_EXPIRED_BEFORE_CLAIM',max2Decision('MAX2_LOCAL_PLAN_EXPIRED_BEFORE_CLAIM').message],
+ ['MAX2_LOCAL_PLAN_DEADLINE_COOLDOWN',max2Decision('MAX2_LOCAL_PLAN_DEADLINE_COOLDOWN').message],
  ['MAX2_LOCAL_PLAN_CPU_COOLDOWN',max2Decision('MAX2_LOCAL_PLAN_CPU_COOLDOWN').message],
  ['MAX2_LOCAL_PLAN_RESULT_INCOMPLETE',max2Decision('MAX2_LOCAL_PLAN_RESULT_INCOMPLETE').message],
  ['MAX2_LOCAL_TERMINAL_FAILURE','La commande locale a échoué. MAX2 conserve le reçu et bloque toute répétition automatique de la commande.'],
