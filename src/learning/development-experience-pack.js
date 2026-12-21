@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-preuves-cumulatives-20261221',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Distinguer le diagnostic ajouté par MAX2 des preuves métier qui existaient déjà.',
+    input: 'Un diagnostic supplémentaire a réussi sur la version déployée. Une capacité ou une action du contrat initial reste sans reçu.',
+    before: 'Fermer le point parent à partir du diagnostic seul ou relancer ce diagnostic pour tenter de remplir une autre obligation.',
+    after: 'Rattacher le reçu à sa mission et à son événement audité sur la version active. Conserver les preuves initiales. Suspendre la répétition du diagnostic réussi et relire les obligations manquantes avant de débloquer les dépendances.',
+    rationale: 'Une mesure auxiliaire permet de tester une partie du comportement. Elle ne démontre ni les autres opérations ni une exécution physique.',
+    tests: ['tests/max2-registered-proof.test.mjs','tests/roadmap-runtime-recertification.test.mjs'],
+    tags: ['max2','roadmap','receipts','local-only'],
+    validated: false,
+    quality: 1,
+    created_at: 1797816985667
+  }),
+  Object.freeze({
     id: 'codex-max2-preuve-bus-20261221',
     source: 'codex',
     domain: 'autonomy',

@@ -1,4 +1,4 @@
-import { isCurrentRuntimeRecertificationJob } from '../roadmap/runtime-recertification.js';
+import { awaitingOriginalReceipts, isCurrentRuntimeRecertificationJob } from '../roadmap/runtime-recertification.js';
 import { ROADMAP_RETIRED_IDS } from '../roadmap/roadmap-code-contracts.js';
 import { isAcceptedRoadmapCodeJob } from '../roadmap/roadmap-code-acceptance.js';
 import { roadmapCodeMissionContext, roadmapCodeMissionGoal, refreshRoadmapCodeMissions } from './roadmap-code-missions.js';
@@ -481,7 +481,11 @@ export class AutonomySupervisor {
       && job.result_json?.dependency_wait?.reason === 'MAX2_LOCAL_TEACHER_RETRY_LIMIT')
       .map(roadmapIdFromJob).filter(Boolean);
     const blockedIds = [...new Set([...explicitlyBlockedIds, ...retryExhaustedIds, ...teacherBlockedIds])];
-    const selectionActiveIds = [...new Set([...activeIds, ...teacherBlockedIds])];
+    // The post-verification snapshot can still hold the old runnable roadmap.
+    // Do not immediately schedule the same successful diagnostic again.
+    const awaitingReceipts = jobs.filter(j => recertificationIds.has(roadmapIdFromJob(j))
+      && awaitingOriginalReceipts(j, runtimeTruth)).map(roadmapIdFromJob);
+    const selectionActiveIds = [...new Set([...activeIds, ...teacherBlockedIds, ...awaitingReceipts])];
     let next = selectNextAutonomyItem({
       roadmap: this.roadmap,
       completedIds,

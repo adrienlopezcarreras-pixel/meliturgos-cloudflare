@@ -215,6 +215,150 @@ test('fixture',async()=>{
   assert.notEqual((await check(sha)).truth,'VERIFIED_LIVE');
 });
 
+test('a V7 diagnostic cannot replace the original receipts or unlock dependents from its own success',async t=>{
+  const row=roadmap.find(r=>r.id==='GEN2-06');
+  const request=prepare({...inputs(row),proofResult:'ok-v1'});
+  const capability='fixture.supplementary.verify';
+  const raw=JSON.stringify({
+    id:capability,handler:'async input=>{if(!env?.DB)throw Error("MISSING_DB");return {ok:Boolean(env.DB)};}',
+    test:`import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createDefaultCapabilityBus} from '../src/capabilities/default-bus.js';
+test('fixture',async()=>{
+ const bus=createDefaultCapabilityBus({env:{DB:{}}});
+ assert.equal((await bus.execute('fixture.supplementary.verify',{})).ok,true);
+ await assert.rejects(createDefaultCapabilityBus({}).execute('fixture.supplementary.verify',{}),/MISSING_DB/);
+});`
+  });
+  const result=await validateMax2MentorResponse({raw,request,pathExists:async path=>existsSync(new URL(path,root))});
+  const dir=mkdtempSync(join(tmpdir(),'max2-supplementary-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  writeFileSync(join(dir,'package.json'),'{"type":"module"}');
+  for(const name of ['proof-recipe-contracts','roadmap-code-contracts','roadmap-code-acceptance','roadmap-truth'])
+    copyFileSync(new URL('src/roadmap/'+name+'.js',root),join(dir,name+'.js'));
+  // Only the deterministic profile insertion is loaded. Neither the handler
+  // nor the proposed test is evaluated. An independent fixture runs the bus.
+  const profile=result.changes.find(c=>c.path==='src/roadmap/runtime-recertification.js');
+  const control=new URL('src/evolution/autonomy-control.js',root).href;
+  writeFileSync(join(dir,'runtime-recertification.js'),profile.content.replace('../evolution/autonomy-control.js',control));
+  const {computeRoadmapTruth}=await import(pathToFileURL(join(dir,'roadmap-truth.js')));
+  const {isCurrentRuntimeRecertificationJob:accepted,executeRuntimeRecertification:execute,
+    withRuntimeRecertification:plan,readPlannedEvolutionTruth:reload}=await import(pathToFileURL(join(dir,'runtime-recertification.js')));
+  const DB=sqliteD1({maintenanceFence:true});
+  t.after(()=>DB.close());
+  const repo=new D1DevJobRepository(DB);
+  await repo.init();
+  await DB.prepare('INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,?,?)')
+    .bind('mel-autonomy-control',Date.now(),'MAX_AUTONOMY',JSON.stringify({paused:false,max_autonomy:true,owner_control_version:1})).run();
+  const queued=await repo.create({id:'extra-proof',requested_by:'mel-autonomy',goal:'verify registered parent',
+    optional_context:{roadmap_id:row.id,work_mode:'VERIFY_RUNTIME'}});
+  const planning=await repo.update(queued.id,{status:'PLANNING'},{expected:queued});
+  const {createGen2Runtime}=await import('../src/core/orchestrator/gen2-runtime.js');
+  const sha='a'.repeat(40),env={DB,MEL_DEPLOYED_GIT_SHA:sha};
+  const runtime=createGen2Runtime({env});
+  const marker='bus.discover({"id":"fixture.supplementary.verify"';
+  const descriptor=result.changes[0].content.split(marker)[1]?.split(', (async input=>')[0];
+  const definition=JSON.parse('{"id":"fixture.supplementary.verify"'+descriptor);
+  const fixture=async input=>{if(!env?.DB)throw Error("MISSING_DB");return {ok:Boolean(env.DB)};};
+  assert.equal(fixture.toString(),JSON.parse(raw).handler);
+  runtime.bus.discover(definition,fixture);
+  const receipt=await execute(env,repo,planning,{createRuntime:async()=>runtime});
+  assert.equal(receipt.status,'VERIFIED',receipt.code);
+  const read=async (deployedSha=sha)=>computeRoadmapTruth(DB,[{items:[row]}],{deployedSha});
+  const pending=await read();
+  assert.equal(accepted(receipt.job,pending),false,'diagnostic alone must not certify conversation access');
+  assert.equal(accepted(receipt.job,null),false);
+  assert.equal(pending.items[row.id].truth,'PARTIAL_LIVE');
+  assert.equal(plan([row],pending)[0].status,'BLOCKED_EXTERNAL','do not replay a successful diagnostic to manufacture absent receipts');
+  // Use the isolated profile in the real supervisor and activity projection.
+  const load=async file=>{
+    const url=new URL('src/evolution/'+file+'.js',root);
+    const content=readFileSync(url,'utf8').replace(/from '(\.\.?\/[^']+)'/g,(_,name)=>
+      "from '"+(name==='../roadmap/runtime-recertification.js'?'./runtime-recertification.js':new URL(name,url).href)+"'");
+    const path=join(dir,file+'.js');
+    writeFileSync(path,content);
+    return import(pathToFileURL(path));
+  };
+  const {AutonomySupervisor}=await load('autonomy-supervisor');
+  const {describeJob,jobPipeline}=await load('autonomy-activity');
+  const before=plan([{...row,depends_on:[]}],{available:true,items:{[row.id]:{truth:'UNPROVEN'}}});
+  const supervisor=new AutonomySupervisor({repository:repo,roadmap:before});
+  const blocked=await supervisor.state({runtimeTruth:pending});
+  assert.equal(blocked.next,null);
+  assert.deepEqual(blocked.outstandingRoadmapIds,[row.id]);
+  assert.ok(!blocked.completedIds.includes(row.id) && !blocked.verifiedDependencyIds.includes(row.id));
+  assert.match(describeJob(receipt.job,Date.now(),pending).status_text,/Diagnostic réussi/);
+  assert.equal(jobPipeline(receipt.job,pending).at(-1).state,'blocked');
+  const audit=(id,status='SUCCEEDED')=>DB.prepare('INSERT INTO audit_logs(timestamp,action,details_json,created_at) VALUES(?,?,?,?)')
+    .bind(Date.now(),'capability_bus',JSON.stringify({capability:id,status,event_id:crypto.randomUUID()}),Date.now()).run();
+  await audit('conversation.list');
+  assert.equal(accepted(receipt.job,await read()),false);
+  await audit('conversation.get');
+  const good=await reload(env,[{id:row.id,mode:'VERIFY_RUNTIME'}]);
+  assert.equal(accepted(receipt.job,good),true);
+  assert.equal(good.items[row.id].truth,'VERIFIED_LIVE');
+  const verified=await supervisor.state({runtimeTruth:good});
+  assert.ok(verified.completedIds.includes(row.id) && verified.verifiedDependencyIds.includes(row.id));
+  assert.ok(jobPipeline(receipt.job,good).every(step=>step.done));
+  assert.deepEqual(good.items[row.id].proofs.map(p=>p.id).sort(),['conversation.get','conversation.list',capability]);
+  assert.equal(accepted({...receipt.job,id:'different'},good),false);
+  const moved=await read('b'.repeat(40));
+  assert.equal(accepted(receipt.job,moved),false);
+  assert.equal(moved.items[row.id].truth,'PARTIAL_LIVE');
+  assert.equal(plan([row],moved)[0].mode,'VERIFY_RUNTIME');
+  assert.equal((await supervisor.state({runtimeTruth:moved})).next?.id,row.id);
+  await audit('conversation.list','FAILED');
+  assert.equal(accepted(receipt.job,await read()),false);
+  await DB.prepare("UPDATE audit_logs SET details_json=json_set(details_json,'$.event_id',?) WHERE id=?")
+    .bind(crypto.randomUUID(),receipt.job.result_json.runtime_recertification.audit_id).run();
+  assert.equal(plan([row],await read())[0].mode,'VERIFY_RUNTIME');
+});
+
+test('one SQL join checks all supplementary profiles without sharing proof across parents',async t=>{
+  const rows=roadmap.filter(row=>ROADMAP_PROOF_SOURCES[row.id] && !ROADMAP_RECERTIFICATION_PROFILES[row.id] &&
+    proofRecipeRoadmapItem(row) && inputs(row).inspectedFiles[3].absent_at_candidate);
+  assert.ok(rows.some(r=>r.id==='GEN2-06'));
+  const dir=mkdtempSync(join(tmpdir(),'max2-profiles-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  writeFileSync(join(dir,'package.json'),'{"type":"module"}');
+  for(const name of ['proof-recipe-contracts','roadmap-code-contracts','roadmap-code-acceptance','roadmap-truth'])
+    copyFileSync(new URL('src/roadmap/'+name+'.js',root),join(dir,name+'.js'));
+  const control=new URL('src/evolution/autonomy-control.js',root).href;
+  const file=readFileSync(new URL('src/roadmap/runtime-recertification.js',root),'utf8');
+  const anchor='export const ROADMAP_RECERTIFICATION_PROFILES = Object.freeze({';
+  const tools=rows.map((r,i)=>'fixture.extra.'+i+'.verify');
+  const assignments=rows.map((r,i)=>JSON.stringify(r.id)+':'+JSON.stringify(tools[i])+',').join('\n');
+  writeFileSync(join(dir,'runtime-recertification.js'),file.replace('../evolution/autonomy-control.js',control).replace(anchor,anchor+'\n'+assignments));
+  const {computeRoadmapTruth}=await import(pathToFileURL(join(dir,'roadmap-truth.js')));
+  const DB=sqliteD1(),repo=new D1DevJobRepository(DB);
+  t.after(()=>DB.close());
+  await repo.init();
+  const sha='a'.repeat(40),at=Date.now();
+  for(const [i,row] of rows.entries()){
+    const execution_id=crypto.randomUUID(),capability=tools[i];
+    const audit=await DB.prepare('INSERT INTO audit_logs(timestamp,action,details_json,created_at) VALUES(?,?,?,?)')
+      .bind(at,'capability_bus',JSON.stringify({capability,status:'SUCCEEDED',event_id:execution_id}),at).run();
+    const job=await repo.create({id:'extra-'+i,requested_by:'mel-autonomy',goal:'test software verification',
+      optional_context:{roadmap_id:row.id,work_mode:'VERIFY_RUNTIME'}});
+    const proof={schema:'mel.roadmap-runtime-recertification/v1',status:'VERIFIED',revision:'2026-11-06-runtime-v1',
+      roadmap_id:row.id,capability,deployed_sha:i%4===0?'b'.repeat(40):sha,execution_id:i%4===1?crypto.randomUUID():execution_id,
+      audit_id:audit.meta.last_row_id,at,external_acceptance_verified:false};
+    await repo.update(job.id,{status:i%4===2?'FAILED':'COMPLETED',result_json:{runtime_recertification:proof}});
+  }
+  const prepare=DB.prepare.bind(DB);
+  let joins=0;
+  DB.prepare=sql=>{if(sql.includes('JOIN audit_logs a ON')) joins++;return prepare(sql);};
+  const result=await computeRoadmapTruth(DB,[{items:rows}],{deployedSha:sha});
+  assert.equal(joins,1);
+  for(const [i,row] of rows.entries()){
+    const item=result.items[row.id],source=ROADMAP_PROOF_SOURCES[row.id];
+    assert.deepEqual(item.proofs.map(p=>p.id),[tools[i],...(source.capabilities||[]),
+      ...(source.requiredCapabilities||[]),...(source.computerActions||[])],row.id);
+    assert.equal(item.proofs[0].job_id,i%4===3?'extra-'+i:undefined,row.id);
+    assert.equal(item.truth,i%4===3?'PARTIAL_LIVE':'UNPROVEN',row.id);
+  }
+});
+
 function widePlan(row, letter='é') {
   const request = inputs(row);
   const fields = ['CHANGEMENTS','REUTILISATION','TESTS','RISQUES','ROLLBACK','CRITERES_DE_FIN'];

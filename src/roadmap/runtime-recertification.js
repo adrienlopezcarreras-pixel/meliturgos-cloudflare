@@ -1,4 +1,4 @@
-import { ROADMAP_TRUTH_WINDOW_MS, computeRoadmapTruth, REVISION_BOUND_RECERTIFICATIONS } from './roadmap-truth.js';
+import { ROADMAP_TRUTH_WINDOW_MS, ROADMAP_PROOF_SOURCES, computeRoadmapTruth, REVISION_BOUND_RECERTIFICATIONS } from './roadmap-truth.js';
 import { getAutonomyControl } from '../evolution/autonomy-control.js';
 import { proofRecipeRoadmapItem } from './proof-recipe-contracts.js';
 
@@ -48,6 +48,34 @@ export const ROADMAP_RECERTIFICATION_PROFILES = Object.freeze({
 });
 export const ROADMAP_RECERTIFICATION_REVISION = '2026-11-06-runtime-v1';
 
+// A V7 recipe for an already instrumented parent introduces an independent
+// diagnostic. Keep the original capability and device receipts mandatory.
+export function supplementaryDiagnostic(id) {
+  const tool = Object.hasOwn(ROADMAP_RECERTIFICATION_PROFILES, id) && ROADMAP_RECERTIFICATION_PROFILES[id];
+  const source = ROADMAP_PROOF_SOURCES[id];
+  return tool && source && !source.capabilities?.includes(tool) ? tool : null;
+}
+
+export function requiresRuntimeReceipt(id) {
+  return REVISION_BOUND_RECERTIFICATIONS.includes(id) || Boolean(supplementaryDiagnostic(id));
+}
+
+function hasCurrentDiagnostic(item, capability, job = null) {
+  return Array.isArray(item?.proofs) && item.proofs.some(p =>
+    p?.proof_scope === 'SOFTWARE_RUNTIME_RECERTIFICATION' && p.id === capability &&
+    p.ok > 0 && !(p.ko > 0 && Number(p.last_ko || 0) >= Number(p.last_ok || 0)) &&
+    Boolean(p.job_id) && /^[a-f0-9]{40}$/.test(p.deployed_sha) &&
+    (!job || (p.job_id === job.id && p.deployed_sha === job.result_json.runtime_recertification.deployed_sha)));
+}
+
+export function awaitingOriginalReceipts(job, truth, {now = Date.now()} = {}) {
+  if (truth?.available !== true || !isAcceptedRuntimeRecertificationJob(job, {now})) return false;
+  const id = job.optional_context.roadmap_id;
+  const item = truth.items?.[id];
+  return item?.truth === 'PARTIAL_LIVE' && Boolean(supplementaryDiagnostic(id)) &&
+    hasCurrentDiagnostic(item, job.result_json.runtime_recertification.capability, job);
+}
+
 export function withRuntimeRecertification(roadmap, truth, { acceptedCodeIds = [] } = {}) {
   if (truth?.available !== true) return roadmap;
   const codeDelivered = new Set(acceptedCodeIds);
@@ -63,6 +91,12 @@ export function withRuntimeRecertification(roadmap, truth, { acceptedCodeIds = [
       proof_recipe_mission_id: recipe?.id || null,
       required_proof: 'RUNTIME_RECEIPT_REQUIRED',
       next: 'Recette de vérification à implémenter avant toute recertification. La mission auxiliaire ne certifie pas ce point; ne pas appeler un outil arbitraire ni déduire une preuve du statut historique.' };
+    }
+    if (truth.items?.[item.id]?.truth === 'PARTIAL_LIVE' && supplementaryDiagnostic(item.id) &&
+        hasCurrentDiagnostic(truth.items[item.id], capability)) {
+      return { ...item, status: 'BLOCKED_EXTERNAL', mode: 'VERIFY_RUNTIME', recertification_only: true,
+        required_proof: 'ORIGINAL_RUNTIME_RECEIPTS_REQUIRED', verification_capability: capability,
+        next: 'Diagnostic vérifié sur cette version. Les preuves du fonctionnement initial restent incomplètes. Le prochain cycle relira les reçus sans rejouer le diagnostic.' };
     }
     return { ...item, status: 'RECERTIFICATION_REQUIRED', mode: 'VERIFY_RUNTIME', recertification_only: true,
       required_proof: 'AUDITED_EXACT_DEPLOYMENT_RUNTIME_RESULT',
@@ -91,7 +125,7 @@ export function isAcceptedRuntimeRecertificationJob(job, { now = Date.now() } = 
 // A retained verification plan can outlive both its release and its last
 // successful run. Re-read only the diagnostics bound to a deployment.
 export async function readPlannedEvolutionTruth(env, roadmap) {
-  const items = roadmap?.filter(row => REVISION_BOUND_RECERTIFICATIONS.includes(row?.id) && row.mode === 'VERIFY_RUNTIME');
+  const items = roadmap?.filter(row => requiresRuntimeReceipt(row?.id) && row.mode === 'VERIFY_RUNTIME');
   if (!items?.length || !env?.DB) return null;
   return computeRoadmapTruth(env.DB, [{ items }], { deployedSha: env.MEL_DEPLOYED_GIT_SHA });
 }
@@ -102,11 +136,10 @@ export async function readPlannedEvolutionTruth(env, roadmap) {
 export function isCurrentRuntimeRecertificationJob(job, truth, { now = Date.now() } = {}) {
   if (!isAcceptedRuntimeRecertificationJob(job, { now })) return false;
   const receipt = job.result_json.runtime_recertification;
-  if (!REVISION_BOUND_RECERTIFICATIONS.includes(receipt.roadmap_id)) return true;
+  if (!requiresRuntimeReceipt(receipt.roadmap_id)) return true;
   const item = truth?.items?.[receipt.roadmap_id];
   return Boolean(job.id) && truth?.available === true && item?.truth === 'VERIFIED_LIVE'
-    && Array.isArray(item.proofs) && item.proofs.some(p => p?.proof_scope === 'SOFTWARE_RUNTIME_RECERTIFICATION'
-      && p.id === receipt.capability && p.job_id === job.id && p.deployed_sha === receipt.deployed_sha);
+    && hasCurrentDiagnostic(item, receipt.capability, job);
 }
 
 export async function executeRuntimeRecertification(env, repository, job, { createRuntime = null, now = Date.now() } = {}) {

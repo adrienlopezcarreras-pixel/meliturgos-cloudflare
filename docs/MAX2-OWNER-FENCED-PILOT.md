@@ -496,3 +496,21 @@ pour le test sur le bus réel avec SQLite en mémoire. Il vérifie le passage
 dans la fonction, le refus attendu, l’audit et l’invalidation sur changement
 de version ou d’événement. Les propositions d’un modèle restent soumises aux
 tests isolés de la candidate, à la revue et aux contrôles de publication.
+
+### Quand une recette V7 complète une preuve existante
+
+Une vérification peut réussir alors que l’objectif reste incomplet. Pour
+`GEN2-06`, il faut encore des exécutions réussies de `conversation.list`
+et `conversation.get`. Une nouvelle recette doit fournir en plus un reçu
+lié au déploiement actif, à la mission terminée et à son événement d’audit.
+
+L’activité distingue l’exécution réussie et les reçus encore attendus.
+Le superviseur laisse ces dépendances fermées et peut choisir une autre
+mission. Il relit les preuves au cycle suivant sans réexécuter le diagnostic
+tant que son reçu reste valide. Une nouvelle révision, un audit non concordant
+ou un échec ultérieur obligent à recontrôler la preuve concernée.
+
+La suite `tests/max2-registered-proof.test.mjs` exerce cette transition sur
+le bus avec SQLite en mémoire et vérifie les associations par objectif dans
+une seule requête. Les profils de ce test sont temporaires. Aucun appel de
+production ni reçu de matériel ne résulte de ces essais.

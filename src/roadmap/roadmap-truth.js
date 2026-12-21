@@ -266,6 +266,7 @@ export function classifyRoadmapItem(itemId, evidence) {
     return { truth: ROADMAP_TRUTH.DECLARED, proofs: [] };
   }
   const proofs = [
+    ...(evidence.supplementary?.has(itemId) ? [evidence.supplementary.get(itemId)] : []),
     ...[...(source.capabilities || []), ...(source.requiredCapabilities || [])].map(id => ({ kind: 'capability', id, ...(evidence.capabilities.get(id) || { ok: 0, ko: 0, last_ok: null, last_ko: null, error: null }) })),
     ...(source.computerActions || []).map(id => ({ kind: 'computer', id, ...(evidence.computer.get(id) || { ok: 0, ko: 0, last_ok: null, last_ko: null, error: null }) })),
   ];
@@ -284,33 +285,54 @@ export function classifyRoadmapItem(itemId, evidence) {
 // A direct diagnostic, including an isolated probe, is not an autonomy
 // receipt. Count this loop only when a completed mission and its exact
 // successful audit event agree. Keep later failures visible.
-async function bindRuntimeReceipt(db, capabilities, now, deployedSha, id) {
-  const capability = ROADMAP_PROOF_SOURCES[id].capabilities[0];
-  const raw = capabilities.get(capability);
-  if (!raw?.ok) return;
-  capabilities.set(capability, {...raw,ok:0,last_ok:null});
-  if (!/^[a-f0-9]{40}$/.test(deployedSha)) return;
+async function bindRuntimeReceipts(db, evidence, now, deployedSha, ids) {
+  const { supplementaryDiagnostic, isAcceptedRuntimeRecertificationJob } = await import('./runtime-recertification.js');
+  const targets = new Map();
+  evidence.supplementary = new Map();
+  for (const id of ids) {
+    const extra = supplementaryDiagnostic(id);
+    if (!extra && !REVISION_BOUND_RECERTIFICATIONS.includes(id)) continue;
+    const tool = extra || ROADMAP_PROOF_SOURCES[id].capabilities[0];
+    const raw = evidence.capabilities.get(tool);
+    const pending = {ko:0, last_ko:null, error:null, ...raw, ok:0, last_ok:null};
+    const set = extra
+      ? value => evidence.supplementary.set(id, {kind:'capability', id:tool, ...value})
+      : value => evidence.capabilities.set(tool, value);
+    set(pending);
+    if (raw?.ok) targets.set(id, {tool, pending, set});
+  }
+  if (!targets.size || !/^[a-f0-9]{40}$/.test(deployedSha)) return;
+  // One bounded join per snapshot, even after many recipes have been added.
+  // Partition before checking the revision: never fall back to an older
+  // result when the newest joined receipt belongs to a different deployment.
+  const requested = Object.fromEntries([...targets].map(([id,t]) => [id, t.tool]));
+  let rows;
   try {
-    const row = await db.prepare(
-      "SELECT j.id,j.status,j.requested_by,j.optional_context,j.result_json,a.created_at FROM dev_jobs j " +
-      "JOIN audit_logs a ON a.id=json_extract(j.result_json,'$.runtime_recertification.audit_id') " +
+    rows = await db.prepare(
+      "WITH latest AS (SELECT j.id,j.status,j.requested_by,j.optional_context,a.created_at," +
+      "json_extract(j.result_json,'$.runtime_recertification') AS receipt," +
+      "ROW_NUMBER() OVER (PARTITION BY d.key ORDER BY a.created_at DESC,a.id DESC,j.id DESC) AS position " +
+      "FROM dev_jobs j JOIN audit_logs a ON a.id=json_extract(j.result_json,'$.runtime_recertification.audit_id') " +
+      "JOIN json_each(?) d ON d.key=json_extract(j.optional_context,'$.roadmap_id') " +
       "WHERE j.status='COMPLETED' AND j.requested_by='mel-autonomy' AND j.updated_at>=? " +
-      "AND json_valid(j.optional_context) AND json_extract(j.optional_context,'$.roadmap_id')=? " +
-      "AND json_valid(j.result_json) AND a.action='capability_bus' AND json_valid(a.details_json) " +
+      "AND json_valid(j.optional_context) AND json_valid(j.result_json) AND a.action='capability_bus' AND json_valid(a.details_json) " +
       "AND json_extract(a.details_json,'$.event_id')=json_extract(j.result_json,'$.runtime_recertification.execution_id') " +
-      "AND json_extract(a.details_json,'$.capability')=? AND json_extract(a.details_json,'$.status')='SUCCEEDED' " +
-      "AND a.created_at>=json_extract(j.result_json,'$.runtime_recertification.at') AND a.created_at<=? " +
-      "ORDER BY a.created_at DESC LIMIT 1"
-    ).bind(now-ROADMAP_TRUTH_WINDOW_MS,id,capability,now).first();
-    if (!row) return;
-    const job = {...row,optional_context:JSON.parse(row.optional_context),result_json:JSON.parse(row.result_json)};
-    const {isAcceptedRuntimeRecertificationJob} = await import('./runtime-recertification.js');
-    if (!isAcceptedRuntimeRecertificationJob(job,{now})) return;
-    const sha = job.result_json.runtime_recertification.deployed_sha;
-    if (deployedSha!==sha) return;
-    capabilities.set(capability, {...raw,ok:1,last_ok:Number(row.created_at),deployed_sha:sha,
-      job_id:job.id,proof_scope:'SOFTWARE_RUNTIME_RECERTIFICATION',external_acceptance_verified:false});
-  } catch { /* Missing tables or invalid evidence leave the objective unproven. */ }
+      "AND json_extract(a.details_json,'$.capability')=d.value AND json_extract(a.details_json,'$.status')='SUCCEEDED' " +
+      "AND a.created_at>=json_extract(j.result_json,'$.runtime_recertification.at') AND a.created_at<=?) " +
+      "SELECT * FROM latest WHERE position=1"
+    ).bind(JSON.stringify(requested),now-ROADMAP_TRUTH_WINDOW_MS,now).all();
+  } catch { return; } // All requested receipts remain unproven.
+  for (const row of rows?.results || []) {
+    try {
+      const receipt = JSON.parse(row.receipt);
+      const job = {...row, optional_context:JSON.parse(row.optional_context), result_json:{runtime_recertification:receipt}};
+      if (!isAcceptedRuntimeRecertificationJob(job,{now}) || receipt.deployed_sha !== deployedSha) continue;
+      const target = targets.get(receipt.roadmap_id);
+      if (!target || target.tool !== receipt.capability) continue;
+      target.set({...target.pending, ok:1, last_ok:Number(row.created_at), deployed_sha:deployedSha,
+        job_id:job.id, proof_scope:'SOFTWARE_RUNTIME_RECERTIFICATION', external_acceptance_verified:false});
+    } catch { /* An unreadable row must not invalidate unrelated receipts. */ }
+  }
 }
 
 export async function computeRoadmapTruth(db, phases, { now = Date.now(), deployedSha = '' } = {}) {
@@ -318,8 +340,9 @@ export async function computeRoadmapTruth(db, phases, { now = Date.now(), deploy
   const since = now - ROADMAP_TRUTH_WINDOW_MS;
   const evidence = { capabilities: await capabilityEvidence(db, since), computer: await computerEvidence(db, since), delivered: await deliveredRoadmapEvidence(db, since) };
   const compiled = typeof MEL_DEPLOYED_GIT_SHA !== 'undefined' ? MEL_DEPLOYED_GIT_SHA : '';
-  for (const id of REVISION_BOUND_RECERTIFICATIONS)
-    await bindRuntimeReceipt(db, evidence.capabilities, now, String(compiled || deployedSha).toLowerCase(),id);
+  const sha = String(compiled || deployedSha).toLowerCase();
+  const ids = new Set((Array.isArray(phases) ? phases : []).flatMap(p => Array.isArray(p?.items) ? p.items.map(r => r.id) : []));
+  await bindRuntimeReceipts(db, evidence, now, sha, ids);
   const items = {};
   const counts = Object.fromEntries(Object.values(ROADMAP_TRUTH).map(k => [k, 0]));
   let total = 0;
