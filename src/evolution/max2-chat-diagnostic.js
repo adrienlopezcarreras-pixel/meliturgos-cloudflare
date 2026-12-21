@@ -1,6 +1,8 @@
 // These descriptions explain conditions only. They never describe a live
 // operation, command, remedy or receipt as already observed.
 const diagnosticMeanings=new Map([
+ ['MAX2_TEACHER_PROOF_TURN_DEVICE_BUSY','Le profil retarde Teacher et une commande attend encore son résultat. La revue garde sa place. Le prochain cycle vérifiera la file avant le test logiciel.'],
+ ['MAX2_LOCAL_TEACHER_PARK_UNVERIFIED','Le passage de la mission en attente reste incertain. Vérifier la file, le mandat et les reçus de commande sans rejouer la demande.'],
  ['MAX2_TEACHER_PROOF_TURN_RESERVED','Une attente du PC peut laisser passer le test logiciel de la boucle de correction. La demande de revue reste conservée.'],
  ['MAX2_TEACHER_PROOF_TURN_RETURNED','La demande reprend sa place. Il faut relire le reçu du test séparément et vérifier le PC avant tout envoi.'],
  ['MAX2_LOCAL_TEACHER_REJECTED','Un refus de Teacher clôt la tentative. Vérifier le périmètre et le test attendu avant toute nouvelle proposition.'],

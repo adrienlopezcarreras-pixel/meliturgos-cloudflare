@@ -459,6 +459,20 @@ prioritaire ou une commande incertaine ne cèdent pas leur place.
    L’envoi éventuel exige un nouveau cycle et le contrôle habituel du PC.
    Un marqueur limite cette cession à une fois par mission et version.
 
+Au moment de la cession et du retour, le plan est comparé au contenu
+enregistré. Les espaces de mise en forme et les chaînes Unicode échappées
+peuvent varier entre deux versions. Des clés en double rendent la lecture
+ambiguë et bloquent la transition. L’écriture compare ensuite le texte exact
+relu, y compris les listes de fichiers et de tests et le correctif. Toute
+modification concurrente impose une nouvelle lecture.
+
+Si une commande est en attente, prise en charge ou en cours d’exécution,
+`MAX2_TEACHER_PROOF_TURN_DEVICE_BUSY` conserve le créneau de Teacher.
+Un reçu distant incertain impose un rapprochement. L’absence de confirmation
+de l’écriture reste signalée par `MAX2_LOCAL_TEACHER_PARK_UNVERIFIED`.
+Le contrôle suivant relit la file. Il ne relance aucune commande incertaine.
+Aucun de ces états ne change le profil du poste ou sa version.
+
 La pause propriétaire reste prioritaire. Pour un retour arrière planifié,
 attendre la restitution du créneau avant de revenir au Worker précédent.
 En cas de doute, conserver la pause et la ligne D1 entière pour rapprochement.

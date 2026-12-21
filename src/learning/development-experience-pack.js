@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-lecture-et-ecriture-json-20261221',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Transférer un créneau entre deux étapes quand plusieurs services écrivent les missions.',
+    input: 'Un service stocke du JSON indenté ou échappé. Le suivant reconstruit un texte compact avant de comparer la ligne.',
+    before: 'Une mission inchangée peut bloquer la file. Une comparaison limitée aux objets décodés peut masquer une clé répétée.',
+    after: 'Vérifier le contenu sans accepter les clés en double, puis comparer le texte relu dans la même écriture que le mandat, le bail et les états des commandes, y compris la prise en charge avant exécution.',
+    rationale: 'La lecture établit le sens et la comparaison atomique protège la révision. Une modification même discrète après lecture impose un nouveau contrôle.',
+    tests: ['tests/gen2/max2-local-teacher-review.test.mjs','tests/helpers/max2-teacher-proof-turn.mjs'],
+    tags: ['max2','teacher','json','atomicity'],
+    validated: false,
+    quality: 1,
+    created_at: 1797826649701
+  }),
+  Object.freeze({
     id: 'codex-max2-expiration-concurrente-20261221',
     source: 'codex',
     domain: 'autonomy',

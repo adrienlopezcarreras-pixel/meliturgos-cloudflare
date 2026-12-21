@@ -100,7 +100,7 @@ test('existing in-budget Teacher inputs stay identical and oversized mandatory e
  r.objective='"'.repeat(1500);
  assert.equal(buildLocalTeacherMessages(j),null);
 });
-async function fixture(fn,{ownerProfile=null,cpuFailureAt=0,throughCode=false,badPlan=null,planningFixture=false,stop=false,head=candidate,withIntent=true,response=answer,outputFields={},terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null,receiptSlotBusy=false,missingLaunchSha=false,pinnedIncomplete=false,correctedPrompt=false,runtimeGenerated=false,paired=false,pairedId='MEL-LIFE-01',proofTask=false,planningVersion=undefined,repairRequired=false}={}){
+async function fixture(fn,{manualClaims=false,ownerProfile=null,cpuFailureAt=0,throughCode=false,badPlan=null,planningFixture=false,stop=false,head=candidate,withIntent=true,response=answer,outputFields={},terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null,receiptSlotBusy=false,missingLaunchSha=false,pinnedIncomplete=false,correctedPrompt=false,runtimeGenerated=false,paired=false,pairedId='MEL-LIFE-01',proofTask=false,planningVersion=undefined,repairRequired=false}={}){
  const db=sqliteD1();
  try{
   const at=Date.now(),canonical=new D1DevJobRepository(db),j=waiting();
@@ -184,7 +184,7 @@ async function fixture(fn,{ownerProfile=null,cpuFailureAt=0,throughCode=false,ba
    .bind('pc-1','fixture','pc','windows','[]','[]',0,at,at,JSON.stringify(metadata)).run();
   let receiptJobId=j.id;
   let dispatches=0;const batch=db.batch.bind(db);
-  db.batch=async statements=>{
+  if(!manualClaims)db.batch=async statements=>{
    const result=await batch(statements);
    const rows=(await db.prepare("SELECT * FROM computer_commands WHERE status='PENDING'").all()).results;
    for(const row of rows){

@@ -6,6 +6,34 @@ import {max2OneClickIntentMatches,readMax2OneClickPolicy} from './max2-one-click
 import {readAutonomyControl} from './autonomy-control.js';
 import {singleFlightAutonomyMission,SINGLE_FLIGHT_AUTONOMY_JOB_SQL,isSecondPassQueued} from './provider-exhaustion-rotation.js';
 
+const activeCommand=`EXISTS (SELECT 1 FROM computer_commands WHERE status IN ('PENDING','CLAIMED','RUNNING'))`;
+const unsettledReceipt=`EXISTS (SELECT 1 FROM mel_sovereignty_runtime_state WHERE id GLOB 'companion-*-prevalidation:remote-receipt'
+    AND CASE WHEN json_valid(state_json) THEN
+      json_extract(state_json,'$.status') IS NOT 'SETTLED' OR
+      COALESCE(json_extract(state_json,'$.diagnosis.outcome'),'') NOT IN ('SUCCEEDED','FAILED','NOT_SUBMITTED') OR
+      json_type(state_json,'$.receipt.command_id') IS NOT 'text' OR
+      json_extract(state_json,'$.receipt.command_id') IS NOT json_extract(state_json,'$.diagnosis.command_id') OR
+      json_type(state_json,'$.receipt.device_id') IS NOT 'text' OR
+      json_extract(state_json,'$.receipt.device_id') IS NOT json_extract(state_json,'$.diagnosis.device_id')
+    ELSE 1 END)`;
+// Accept whitespace and escaped strings without allowing JSON.parse to
+// conceal duplicate fields. Common compact rows need no extra parsing.
+function sameStoredValue(raw,value){
+ const expected=JSON.stringify(value);
+ if(typeof raw!=='string')return false;
+ if(raw===expected)return true;
+ try{
+  if(JSON.stringify(JSON.parse(raw))!==expected)return false;
+  return raw.replace(/"(?:[^"\\]|\\.)*"|[ \r\n\t]+/g,token=>
+   token[0]==='"'?JSON.stringify(JSON.parse(token)):'')===expected;
+ }catch{return false;}
+}
+function snapshotMatches(row,job){
+ return row&&['result_json','plan_json','optional_context'].every(key=>sameStoredValue(row[key],job[key]))&&
+  sameStoredValue(row.files_json??'[]',[])&&sameStoredValue(row.tests_json??'[]',[])&&
+  sameStoredValue(row.patch_json??'null',null);
+}
+
 const reason='MAX2_TEACHER_PROOF_TURN';
 const proofId='MEL-EVOL-03';
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -76,26 +104,29 @@ export async function teacherProofTurn({env,state,truth,supervisor,job,waitCode,
    teacher_request_id:result.teacher_bridge.request.request_id,observed_at:new Date(at).toISOString()};
  }
  const status=returning?'WAITING_TEACHER':'WAITING_DEPENDENCY';
+ // Read the same text that D1 will compare. A parsed copy alone cannot
+ // reproduce escapes or whitespace written by an earlier release.
+ const checks=returning?'0 AS unsettled,0 AS busy':
+  `${unsettledReceipt} AS unsettled,${activeCommand} AS busy`;
+ const row=await db.prepare(`SELECT result_json,plan_json,optional_context,files_json,tests_json,patch_json,${checks}
+  FROM dev_jobs WHERE id=? AND requested_by='mel-autonomy' AND status=? AND updated_at=? AND goal IS ?`)
+  .bind(job.id,job.status,job.updated_at,job.goal).first();
+ if(!snapshotMatches(row,job))return report(job,'MAX2_PRETEACHER_JOB_CHANGED');
+ if(row.unsettled===1)return report(job,'MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED');
+ if(row.busy===1)return report(job,'MAX2_TEACHER_PROOF_TURN_DEVICE_BUSY');
+ // These diagnostics are observations, never a lock. Check the same
+ // predicates in the write even after a clear snapshot.
  const slot=returning?`NOT EXISTS (${SINGLE_FLIGHT_AUTONOMY_JOB_SQL})`:`id=(${SINGLE_FLIGHT_AUTONOMY_JOB_SQL})
-  AND NOT EXISTS (SELECT 1 FROM mel_sovereignty_runtime_state WHERE id GLOB 'companion-*-prevalidation:remote-receipt'
-    AND CASE WHEN json_valid(state_json) THEN
-      json_extract(state_json,'$.status') IS NOT 'SETTLED' OR
-      COALESCE(json_extract(state_json,'$.diagnosis.outcome'),'') NOT IN ('SUCCEEDED','FAILED','NOT_SUBMITTED') OR
-      json_type(state_json,'$.receipt.command_id') IS NOT 'text' OR
-      json_extract(state_json,'$.receipt.command_id') IS NOT json_extract(state_json,'$.diagnosis.command_id') OR
-      json_type(state_json,'$.receipt.device_id') IS NOT 'text' OR
-      json_extract(state_json,'$.receipt.device_id') IS NOT json_extract(state_json,'$.diagnosis.device_id')
-    ELSE 1 END)
-  AND NOT EXISTS (SELECT 1 FROM computer_commands WHERE status IN ('PENDING','RUNNING'))`;
+  AND NOT ${unsettledReceipt} AND NOT ${activeCommand}`;
  const saved=await scoped.prepareRuntimeMutation(`UPDATE dev_jobs SET status=?,result_json=?,updated_at=?
   WHERE id=? AND requested_by='mel-autonomy' AND status=? AND updated_at=?
    AND result_json=? AND plan_json=? AND optional_context=? AND goal IS ?
-   AND COALESCE(files_json,'[]')='[]' AND COALESCE(tests_json,'[]')='[]' AND COALESCE(patch_json,'null')='null'
+   AND files_json IS ? AND tests_json IS ? AND patch_json IS ?
    AND EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control' AND metadata_json=?)
    AND (CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))<?
    AND ${slot}`).bind(status,JSON.stringify(result),at,job.id,job.status,job.updated_at,
-    JSON.stringify(job.result_json),JSON.stringify(job.plan_json),JSON.stringify(job.optional_context),job.goal,
-    raw.metadata_json,intent.expiresAt).run();
+    row.result_json,row.plan_json,row.optional_context,job.goal,
+    row.files_json,row.tests_json,row.patch_json,raw.metadata_json,intent.expiresAt).run();
  const after=await repository.get(job.id);
  const confirmed=saved?.meta?.changes===1&&after?.status===status&&after.updated_at===at&&same(after.result_json,result);
  const code=!confirmed?'MAX2_LOCAL_TEACHER_PARK_UNVERIFIED':returning?'MAX2_TEACHER_PROOF_TURN_RETURNED':'MAX2_TEACHER_PROOF_TURN_RESERVED';
