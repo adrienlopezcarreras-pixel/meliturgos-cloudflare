@@ -1,5 +1,6 @@
 # MEL — Index d’expérience développement
 
+- `codex-max2-core-reprise-charge-20261221` — attendre le bon mandat avant une revue de code et prendre en compte les arrêts CPU attestés dans la reprise des corrections CORE.
 - `codex-max2-cpu-enveloppe-vide-20261221` — reconnaître le résultat vide exact envoyé par Windows après un arrêt CPU et revérifier la commande et le mandat au moment de l’archivage.
 - `codex-max2-preuve-integree-20261221` — identifier le moteur chargé par l’hôte et qualifier la variante avec ses propres empreintes, son journal et ses preuves avant toute signature.
 - `codex-max2-reprise-format-taille-20261221` — conserver les deux motifs de refus et utiliser une consigne dont la copie seule échoue au contrôle des neuf champs.

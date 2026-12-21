@@ -170,6 +170,8 @@ export function max2Decision(code) {
   const row = rules.get(code);
   return row ? {...row} : null;
 }
+rule('FOLLOW_COMMAND', false, 'La version candidate diffère de celle autorisée pour le code. Je conserve la demande et je revérifie le dépôt et le mandat à chaque cycle avant de solliciter Teacher.',
+  'MAX2_LOCAL_TEACHER_RELEASE_PENDING');
 rule('REINSPECT', true, 'Le code a changé depuis la validation de Teacher. Je bloque l’ancien plan. Il faut relire la version courante avant de produire du code.',
   'TEACHER_APPROVAL_CANDIDATE_SHA_STALE');
 rule('REQUIRE_EVIDENCE', true, 'La preuve audio est incomplète. Il faut associer une synthèse locale et sa transcription vérifiée avant de valider cet objectif.',

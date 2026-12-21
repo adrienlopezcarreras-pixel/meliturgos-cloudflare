@@ -1,3 +1,4 @@
+import {teacherCpuGuard,hasEmptyTeacherOutput} from './max2-teacher-cpu-receipt.js';
 import {readMax2ArchiveProfile, MAX2_ARCHIVE_PROFILE_SQL} from './max2-running-heartbeat.js';
 import {D1DevJobRepository} from '../dev/d1-dev-job-repository.js';
 import {planSha256} from '../portability/atomic-dispatch.mjs';
@@ -16,7 +17,7 @@ const clock="(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%
 
 // A newer SHA alone is never a strategy. Only use the shorter format once,
 // after checking the exact three failed model responses against their inputs.
-async function shorterReview(db,job,spec,now,cpuRecovery=false){
+async function shorterReview(db,job,spec,now,cpuRecovery=false,lastCpu=job.result_json.dependency_wait?.cpu_guard===true){
  const j=job.result_json,b=j.teacher_bridge,r=b.request;
  if(r.version!==2||r.provenance.source!=='MEL_RUNTIME_CRON'||b.evidence.runtime_generated!==true||
     r.spec.local_teacher_prompt_version!==2||r.spec.local_teacher_reinspection!==undefined||
@@ -37,7 +38,7 @@ async function shorterReview(db,job,spec,now,cpuRecovery=false){
   model:spec.model,modelDigest:spec.modelDigest,deviceId:spec.deviceId,inputDigest};
  const requestDigest=await planSha256(JSON.stringify(r)),evidence=[];
  for(const a of [...prior,{receipt:matches[0]}]){
-  const cpu=cpuRecovery&&(!a.proof?j.dependency_wait.cpu_guard===true:a.proof.errorCode==='SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED');
+  const cpu=cpuRecovery&&(!a.proof?lastCpu:a.proof.errorCode===teacherCpuGuard);
   const verify=cpu?matchesTeacherCpuAbort:matchesPinnedIncomplete;
   if(!await verify({db,record:a.receipt,identity,requestDigest,now,proof:a.proof,evidence}))return null;
  }
@@ -78,10 +79,10 @@ export async function resumeParkedTeacher({env,runtimeLeaseOwner,signal,fetchImp
   if(!job.optional_context?.roadmap_id||r.candidate.repository!==repo||r.candidate.branch!=='candidate/mel-clean-autonomy'||
      r.target_sha===intent.workerSha||(j.autonomy_queue_pass!=null&&j.autonomy_queue_pass.round!==1)||j.dependency_wait.prerequisites?.length!==0)return null;
   const cpuRecovery=j.dependency_wait.cpu_guard===true||j.max2_local_teacher_retry_archive?.some(a=>
-    a?.receipt?.requestId===r.request_id&&a?.proof?.errorCode==='SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED')===true;
+    a?.receipt?.requestId===r.request_id&&a?.proof?.errorCode===teacherCpuGuard)===true;
   if(cpuRecovery&&env.MEL_MAX2_TEACHER_CPU_RECOVERY!=='COOLDOWN_AND_ROTATE')return null;
   const change=await shorterReview(db,job,spec,now,cpuRecovery);
-  if(change?.evidence.length!==3)return null;
+  if(change?.evidence.length!==3||(cpuRecovery&&change.evidence.some(({row})=>!hasEmptyTeacherOutput(row))))return null;
   const head=await createGitHubCodeReader({repository:repo,branch:r.candidate.branch,token:String(env.MEL_GITHUB_TOKEN||''),fetchImpl}).head();
   if(head.remote_verified!==true||head.sha!==intent.workerSha)return null;
   const plan=await proposeParkedTeacherReinspection({db,job,verifiedCandidateSha:head.sha,now});
@@ -154,9 +155,21 @@ export async function reinspectExhaustedCoreTeacher({env,job,runtimeLeaseOwner,s
    return a.allowed&&a.workerSha===intent.workerSha&&a.ownerControlVersion===intent.ownerControlVersion;
   };
   if(!await valid())return null;
-  const spec=policy.modelSpecs[0],change=await shorterReview(db,review,spec,now);
-  if(change?.evidence.length!==3)return null;
+  const spec=policy.modelSpecs[0];
   const submitted=j.max2_local_teacher_receipts.find(x=>x.requestId===r.request_id);
+  if(!submitted)return null;
+  // CORE keeps the slot rather than parking against a roadmap item. The
+  // final CPU abort has not been archived and has no dependency_wait flag.
+  // Read only the discriminator here. shorterReview re-reads all three
+  // complete proofs and the terminal rows are pinned at the SQL write.
+  const allowCpu=env.MEL_MAX2_TEACHER_CPU_RECOVERY==='COOLDOWN_AND_ROTATE';
+  const lastCpu=allowCpu&&(await db.prepare("SELECT error_code FROM computer_commands WHERE id=? AND device_id=? AND status='FAILED'")
+   .bind(submitted.commandId,spec.deviceId).first())?.error_code===teacherCpuGuard;
+  const cpuRecovery=lastCpu||j.max2_local_teacher_retry_archive.some(a=>
+   a.receipt.requestId===r.request_id&&a.proof?.errorCode===teacherCpuGuard);
+  if(cpuRecovery&&!allowCpu)return null;
+  const change=await shorterReview(db,review,spec,now,cpuRecovery,lastCpu);
+  if(change?.evidence.length!==3||(cpuRecovery&&change.evidence.some(({row})=>!hasEmptyTeacherOutput(row))))return null;
   const old=submitted.identity;
   // The candidate may have moved ahead of the installed Worker while the
   // earlier review ran. All three records must pin that same pair. This
@@ -178,13 +191,20 @@ export async function reinspectExhaustedCoreTeacher({env,job,runtimeLeaseOwner,s
    "WHERE e.status='QUEUED' AND e.job_id=? LIMIT 1").bind(job.id).first();
   if(!ledger||!same(JSON.parse(raw.metadata_json).max2_one_click_intent,intent)||
      !await verifiedIncidentContract(db,job,{requirePriority:true})||!await valid())return null;
+  let readiness;
+  if(cpuRecovery){
+   const cpuRecoveryAfter=change.evidence.at(-1).row.finished_at+120000;
+   readiness=await readMax2LocalReadiness(env,{requirePinnedModel:true,cpuRecoveryAfter});
+   const code=max2LocalTeacherReadinessBlock({authorized:true,readiness,expectedDeviceId:spec.deviceId});
+   if(code)return deferred||signal?.aborted?null:{handled:true,kind:'WAIT',code,advanced:false,releaseAuthorized:false,cloudFallbackAllowed:false};
+  }
   const liveProfile=await readMax2ArchiveProfile(db,spec.deviceId);
-  if(!liveProfile||signal?.aborted)return null;
-  const at=new Date().toISOString(),reason='TEACHER_CORE_PINNED_INCOMPLETE_EXHAUSTED';
+  if(!liveProfile||(cpuRecovery&&liveProfile[0]!==readiness.profile)||signal?.aborted)return null;
+  const at=new Date().toISOString(),reason=cpuRecovery?'TEACHER_CORE_CPU_GUARD_EXHAUSTED':'TEACHER_CORE_PINNED_INCOMPLETE_EXHAUSTED';
   const next={...j,teacher_bridge:null,teacher_bridge_history:deferred?history:[...history,{...b,status:'STALE',
    stale_at:at,stale_reason:reason,current_candidate_sha:head.sha}],
    teacher_reinspection:{schema:'mel.max2.teacher-reinspection/v1',strategy,previous_input:change.inputDigest,
-    reason:'PINNED_INCOMPLETE',at:now}};
+    reason:cpuRecovery?'CPU_GUARD':'PINNED_INCOMPLETE',at:now}};
   if(deferred){
    next.autonomy_queue_pass={...j.autonomy_queue_pass,passive:false,resumed_at:now};
    if(j.dependency_wait)next.teacher_reinspection.prior_wait=j.dependency_wait;
@@ -216,7 +236,8 @@ export async function reinspectExhaustedCoreTeacher({env,job,runtimeLeaseOwner,s
   if(result?.meta?.changes!==1||result.success===false)return null;
   const saved=await repository.get(job.id);
   if(saved?.status!=='PLANNING'||saved.updated_at!==updated||!same(saved.result_json,next)||!same(saved.plan_json,plan))return null;
-  return {handled:true,kind:'LOCAL_TEACHER_STALE_ARCHIVED',code:'MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED',advanced:true,
+  return {handled:true,kind:'LOCAL_TEACHER_STALE_ARCHIVED',
+   code:cpuRecovery?'MAX2_TEACHER_CPU_REINSPECTION_QUEUED':'MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED',advanced:true,
    releaseAuthorized:false,cloudFallbackAllowed:false};
  }catch{return null;}
 }
