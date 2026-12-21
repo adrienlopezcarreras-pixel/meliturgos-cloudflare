@@ -1,5 +1,7 @@
 # MEL — Index d’expérience développement
 
+- `codex-max2-cause-et-message-20261221` — distinguer le succès de la commande de la validité de sa réponse dans le registre et dans les deux vues du chat.
+- `codex-max2-preuve-cout-en-isolation-20261221` — vérifier le coût avec la preuve publiée et les identités du registre sans construire de fournisseur dans le diagnostic local.
 - `codex-max2-preuve-cible-et-refus-20261221` — exiger la lecture du fichier cible avant la revue et distinguer deux refus de contenu d’une incertitude sur l’exécution.
 - `codex-max2-perimetre-file-20261221` — distinguer la file du poste autorisé des reçus partagés pour une vérification en mémoire.
 - `codex-max2-lecture-et-ecriture-json-20261221` — distinguer la mise en forme du JSON de son contenu, rejeter les clés ambiguës et comparer à l’écriture les octets relus.

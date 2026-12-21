@@ -1,5 +1,35 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-cause-et-message-20261221',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Expliquer le refus de deux plans sans contredire le panneau de diagnostic.',
+    input: 'Les commandes ont abouti, avec un format incorrect et un champ vide. Le chat déclarait un échec de commande.',
+    before: 'Assimiler toute consigne de réparation à une panne de transport.',
+    after: 'Conserver le code reconnu, relire la décision correspondante et séparer le résumé affiché de la consigne de vérification.',
+    rationale: 'Le transport réussi et le résultat inutilisable demandent des corrections différentes. Une nouvelle observation du même incident ne doit pas provoquer un nouvel envoi.',
+    tests: ['tests/core-supervision.test.mjs'],
+    tags: ['max2','chat','diagnostic'],
+    validated: false,
+    quality: 1,
+    created_at: 1797835627000
+  }),
+  Object.freeze({
+    id: 'codex-max2-preuve-cout-en-isolation-20261221',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Contrôler la politique de coût sans exposer de moteur distant au diagnostic local.',
+    input: 'La vérification du garde-fou exigeait la présence du moteur que le planificateur isolait. La découverte des outils multimédias lisait aussi cette liaison.',
+    before: 'Construire un fournisseur pour vérifier le droit de le solliciter.',
+    after: 'Relire la preuve publiée à chaque vérification, valider sa fraîcheur et son identité contre les modèles actifs, puis vérifier les sept refus du garde-fou. Respecter le mode local dès la découverte et avant chaque appel.',
+    rationale: 'La décision du garde-fou peut être testée sans inférence. Un résultat positif ne démontre ni disponibilité du fournisseur ni droit de l’appeler en mode local.',
+    tests: ['tests/roadmap-recertification-mel-aug-02.test.mjs','tests/workers-ai-media-capabilities.test.mjs'],
+    tags: ['max2','augmentio','governor','local-only'],
+    validated: false,
+    quality: 1,
+    created_at: 1797835212252
+  }),
+  Object.freeze({
     id: 'codex-max2-preuve-cible-et-refus-20261221',
     source: 'codex',
     domain: 'autonomy',

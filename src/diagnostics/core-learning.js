@@ -1,6 +1,7 @@
 // Operational lessons only. Never store a reply, prompt, exception, tool
 // parameter or external instruction as a rule or as a development objective.
 import {recordError} from './error-ledger.js';
+import {max2Decision,max2RepairDetail} from '../evolution/max2-coordination.js';
 
 const lessons=new Map([
  ['KNOWLEDGE_GAP',['Je n’ai pas pu établir une réponse.','Vérifier les sources locales disponibles. Si la preuve manque, poser une question précise et ne rien inventer.']],
@@ -12,6 +13,13 @@ const lessons=new Map([
  ['PLAN_REVIEW',['La planification demande une nouvelle vérification.','Comparer le reçu de Teacher à la version active et conserver les preuves avant toute reprise.']],
  ['COMMAND_FAILED',['Une commande a échoué.','Reproduire la panne en isolation et vérifier la correction avant toute nouvelle exécution.']],
 ]);
+function lessonRule(kind){
+ const fixed=lessons.get(kind);
+ if(fixed)return fixed;
+ // Only use the two closed catalogues. Never display text from the ledger.
+ const decision=max2Decision(kind),repair=max2RepairDetail(kind);
+ return decision?.blocked===true&&repair?[decision.message,repair]:null;
+}
 export function replyLesson(payload={}){
  if(!payload||payload.approval_required||payload.pending===true)return null;
  if(payload.truncated===true||payload.response_truncated===true)return 'INCOMPLETE_REPLY';
@@ -35,7 +43,7 @@ export function lessonForConversation(recent){
  return kind?'En cas de difficulté comparable, '+lessons.get(kind)[1]:'';
 }
 export async function rememberLesson(db,kind,{now=Date.now(),technical=false}={}){
- const rule=lessons.get(kind);
+ const rule=lessonRule(kind);
  if(!rule||!db?.prepare)return null;
  // A textual declaration can change guidance only. Only a verified
  // technical failure can open a software correction in the existing queue.
@@ -53,8 +61,10 @@ export function observeReply(db,payload,{waitUntil,releaseSmoke=false,technical=
 export async function readCoreLesson(db,now=Date.now()){
  const row=await db.prepare("SELECT source,code,last_seen,first_seen,count FROM mel_error_ledger WHERE source IN ('core/chat','core/lesson') AND last_seen BETWEEN ? AND ? ORDER BY last_seen DESC,code LIMIT 1")
   .bind(now-86400000,now).first();
- const rule=lessons.get(row?.code);
+ const rule=lessonRule(row?.code);
  if(!rule||![row.first_seen,row.last_seen,row.count].every(n=>Number.isSafeInteger(n)&&n>0)||row.first_seen>row.last_seen||row.last_seen>now)return null;
  return {at:row.last_seen,key:'learn-'+row.code+'-'+row.first_seen+'-'+Math.floor(row.last_seen/3600000),
-  title:'Ce que je dois améliorer',text:rule[0]+' J’ai enregistré la consigne suivante. '+rule[1]+' Le résultat reste à vérifier.'};
+  title:'Ce que je dois améliorer',text:lessons.has(row.code)
+   ?rule[0]+' J’ai enregistré la consigne suivante. '+rule[1]+' Le résultat reste à vérifier.'
+   :rule[0]};
 }

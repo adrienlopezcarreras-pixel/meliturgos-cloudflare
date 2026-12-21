@@ -139,7 +139,7 @@ rule('FOLLOW_COMMAND', false, 'La commande de Teacher a expiré avant sa prise e
 rule('FOLLOW_COMMAND', false, 'Commande enregistrée. Je vérifie son état au prochain cycle sans la renvoyer.',
   'MAX2_LOCAL_PENDING_CLAIM','MAX2_LOCAL_COMMAND_IN_PROGRESS','MAX2_LOCAL_TEACHER_COMMAND_PENDING');
 const mixedPlanDetail='Vérifier les neuf champs JSON dans une même réponse. Retirer les cases vides de la consigne et tester le refus des deux plans.';
-rule('REVIEW_FORMAT',true,'Les deux commandes ont abouti. Un plan ne respecte pas le format JSON et l’autre laisse un champ obligatoire vide. Je conserve les deux reçus. Une nouvelle revue autorisée doit vérifier un plan complet sans combiner les réponses.',
+rule('REVIEW_FORMAT',true,'Les deux commandes ont abouti. JSON invalide dans un plan, champ obligatoire vide dans l’autre. Je dois vérifier les neuf champs JSON dans une seule réponse.',
   'MAX2_INCIDENT_PLAN_FORMAT_AND_EMPTY');
 rule('REVIEW_FORMAT',true,'Le plan reçu est illisible ou incomplet. La prochaine revue doit imposer les neuf champs JSON et une réponse plus courte. Je conserve les reçus sans renvoi.',
   'MAX2_INCIDENT_PLAN_FORMAT');

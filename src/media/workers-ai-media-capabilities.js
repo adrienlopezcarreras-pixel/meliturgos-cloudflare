@@ -1,4 +1,5 @@
 import { workersAiRuntimeZeroCostProvenance } from '../augmentio/workers-ai-zero-cost-proof.js';
+import { requiresLocalInference, assertRemoteInferenceAllowed } from '../augmentio/inference-policy.js';
 import { createEnvMediaVaultCodec } from './media-vault-crypto.js';
 import { browserRunZeroCostProvenance } from './browser-run-zero-cost-proof.js';
 
@@ -90,7 +91,7 @@ async function imageInputData(env, input = {}) {
 }
 
 function aiReady(env, adapterId, modelId) {
-  return Boolean(env?.AI?.run && freshZeroCostProof(env, adapterId, modelId));
+  return !requiresLocalInference(env) && Boolean(env?.AI?.run && freshZeroCostProof(env, adapterId, modelId));
 }
 
 async function videoInputData(env, input = {}) {
@@ -184,6 +185,7 @@ async function sha256Hex(bytes) {
 }
 
 function freshZeroCostProof(env, adapterId, modelId) {
+  assertRemoteInferenceAllowed(env);
   return workersAiRuntimeZeroCostProvenance(env, { adapterId, modelId });
 }
 
@@ -197,7 +199,7 @@ export function mediaStorageReady(env = {}) {
 }
 
 function adapterReady(env, adapterId, modelId) {
-  return Boolean(env?.AI?.run && mediaStorageReady(env) && freshZeroCostProof(env, adapterId, modelId));
+  return !requiresLocalInference(env) && Boolean(env?.AI?.run && mediaStorageReady(env) && freshZeroCostProof(env, adapterId, modelId));
 }
 
 export async function storePrivateArtifact(env, bytesInput, {
@@ -292,6 +294,7 @@ async function imageAnalyze(env, input = {}) {
   const mime = imageInput.mime;
   const prompt = clean(input?.prompt || input?.question || 'Analyse cette image précisément. Décris les éléments visibles, le texte lisible, les relations spatiales et les incertitudes. N’invente rien.', 6000);
 
+  assertRemoteInferenceAllowed(env);
   const result = await env.AI.run(WORKERS_AI_VISION_MODEL, {
     task: 'query',
     image: `data:${mime};base64,${bytesBase64(bytes)}`,
@@ -462,6 +465,7 @@ async function generatedImageBytes(result) {
 
 function runFluxImage(env, form, waitForCapacity = false) {
   const packed = new Response(form);
+  assertRemoteInferenceAllowed(env);
   return env.AI.run(WORKERS_AI_IMAGE_MODEL, {
     multipart: {
       body: packed.body,
@@ -562,6 +566,7 @@ async function audioSynthesize(env, input = {}) {
     encoding: 'mp3',
     ...(speaker ? { speaker } : {}),
   };
+  assertRemoteInferenceAllowed(env);
   const result = await env.AI.run(WORKERS_AI_TTS_MODEL, request, { returnRawResponse: true });
   const normalized = await responseBytes(result);
   if (!normalized.bytes.byteLength) throw mediaError('WORKERS_AI_TTS_OUTPUT_EMPTY', 502);
@@ -599,6 +604,7 @@ export async function transcribeAudioBytes(env, bytesInput, options = {}) {
   const task = clean(options.task || 'transcribe', 16).toLowerCase() === 'translate'
     ? 'translate'
     : 'transcribe';
+  assertRemoteInferenceAllowed(env);
   const result = await env.AI.run(WORKERS_AI_TRANSCRIPTION_MODEL, {
     audio: bytesBase64(bytes),
     task,
@@ -868,7 +874,8 @@ async function audioTranscribe(env, input = {}) {
  * Does not imply that runtime inference has been performed successfully.
  */
 export function inspectWorkersAiMediaMissingReasons(env = {}) {
-  const ai=typeof env?.AI?.run === 'function';
+  const local=requiresLocalInference(env);
+  const ai=!local && typeof env?.AI?.run === 'function';
   const vault=mediaStorageReady(env);
   const browser=browserMediaReady(env);
   const free=(adapter,model)=>Boolean(ai && freshZeroCostProof(env,adapter,model));
@@ -878,6 +885,7 @@ export function inspectWorkersAiMediaMissingReasons(env = {}) {
   const tts=free(TTS_ADAPTER_ID,WORKERS_AI_TTS_MODEL);
   const whisper=free(TRANSCRIPTION_ADAPTER_ID,WORKERS_AI_TRANSCRIPTION_MODEL);
   const missing=(requiresAi,freeProof,storage,companion)=>{
+    if(requiresAi&&local)return 'LOCAL_ONLY_CLOUD_INFERENCE_DENIED';
     if(requiresAi&&!ai)return 'MEDIA_AI_BINDING_MISSING';
     if(requiresAi&&!freeProof)return 'MEDIA_ZERO_COST_MODEL_PROOF_MISSING';
     if(storage&&!vault)return 'MEDIA_VAULT_CONFIGURATION_MISSING';

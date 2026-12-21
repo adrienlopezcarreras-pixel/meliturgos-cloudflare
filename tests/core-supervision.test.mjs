@@ -731,6 +731,13 @@ test('MAX2 report and French clarifications are read-only and use the latest mat
  assert.match(proposal,/gabarit/);
  assert.match(proposal,/ne confirme pas ce code/);
  await observe('MAX2_INCIDENT_PLAN_FORMAT_AND_EMPTY');
+ const lesson=await readCoreLesson(DB);
+ assert.match(lesson.text,/deux commandes ont abouti.*JSON.*champ obligatoire vide/i);
+ assert.match(lesson.text,/neuf champs JSON/);
+ assert.ok(lesson.text.length<=160);
+ assert.doesNotMatch(lesson.text,/commande a échoué|PRIVATE/);
+ await observe('MAX2_INCIDENT_PLAN_FORMAT_AND_EMPTY');
+ assert.deepEqual(await readCoreLesson(DB),lesson);
  const mixed=await ask('Pourquoi MAX2_INCIDENT_PLAN_FORMAT_AND_EMPTY ?');
  assert.match(mixed,/JSON.*champ.*vide/i);
  assert.doesNotMatch(mixed,/PRIVATE/);
