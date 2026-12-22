@@ -189,3 +189,13 @@ test('first CORE plan exposes keys without fill-in values and leaves every prior
  spec.local_incident_format='fields-v9';
  assert.throws(()=>build(job,bridge,code),/MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID/);
 });
+
+ test('cross-mission learning rejects invalid device and clock before querying history',async()=>{
+ const {preferLabelledProofPlan}=await import('../../src/evolution/max2-incident-learning.js');
+ let queries=0;
+ const db={prepare(){queries++;throw new Error('unexpected history query');}};
+ for(const [device,now] of [[null,1],['',1],['   ',1],[42,1],['pc',0],['pc',-1],['pc',NaN],['pc',1.5]]){
+  assert.equal(await preferLabelledProofPlan(db,device,now),false);
+ }
+ assert.equal(queries,0);
+});
