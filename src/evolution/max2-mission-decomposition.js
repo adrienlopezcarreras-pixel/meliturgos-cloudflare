@@ -368,3 +368,35 @@ export async function inspectMax2DecompositionPlanningTick({ env, job, authority
     return wait('MAX2_DECOMPOSITION_PLANNING_UNCONFIRMED');
   }
 }
+
+// Persist the selected proposal as an inert checkpoint. The original receipt
+// DAG stays intact; semantic approval and dispatch are separate operations.
+export async function publishMax2DecompositionPlanningTick({ env, job, authority, modelSpecs } = {}) {
+  const wait = code => ({ kind: 'WAIT', code, activationAuthorized: false, releaseAuthorized: false, cloudFallbackAllowed: false });
+  if (!env?.DB || !job?.id || authority?.jobId !== job.id || authority.missionDecomposition !== true ||
+      authority.executionPolicy !== 'LOCAL_ONLY' || typeof authority.verifyOwnerCutover !== 'function' ||
+      typeof authority.verifyRuntimeFence !== 'function') return wait('MAX2_DECOMPOSITION_AUTHORITY_REQUIRED');
+  try {
+    const { D1DevJobRepository } = await import('../dev/d1-dev-job-repository.js');
+    const repository = new D1DevJobRepository(env.DB);
+    const fence = async () => await authority.verifyOwnerCutover() && await authority.verifyRuntimeFence();
+    const candidateSha = authority.candidateSha;
+    const existing = await loadMax2MissionDecomposition({ repository, jobId: job.id, candidateSha, fence });
+    if (existing) return { ...wait('MAX2_DECOMPOSITION_SEMANTIC_REVIEW_REQUIRED'), dagId: existing.id };
+    const current = await repository.get(job.id);
+    const bridge = current?.result_json?.teacher_bridge;
+    if (current?.status !== 'TEACHER_APPROVED' || bridge?.status !== 'ANSWERED' ||
+        bridge.review?.verdict !== 'APPROVE_PLAN' || bridge.review?.development_allowed !== true ||
+        bridge.request?.request_id !== authority.teacherRequestId || bridge.review?.request_id !== authority.teacherRequestId)
+      return wait('MAX2_DECOMPOSITION_TEACHER_APPROVAL_REQUIRED');
+    const proposal = await inspectMax2DecompositionPlanningTick({ env, job: current, authority, modelSpecs });
+    if (proposal.kind !== 'MAX2_DECOMPOSITION_PROPOSAL_OBSERVED') return proposal;
+    const dag = createMax2MissionDecompositionDag({ id: 'max2-decomposition-' + current.id + '-' + candidateSha,
+      jobId: current.id, goal: current.goal, candidateBranch: current.candidate_branch, candidateSha, tasks: proposal.tasks });
+    const saved = await persistMax2MissionDecomposition({ repository, dag, fence });
+    return { ...wait('MAX2_DECOMPOSITION_SEMANTIC_REVIEW_REQUIRED'), kind: 'MAX2_DECOMPOSITION_PREPARED', dagId: saved.id };
+  } catch (error) {
+    return wait(typeof error?.code === 'string' && /^MAX2_DECOMPOSITION_[A-Z_]+$/.test(error.code)
+      ? error.code : 'MAX2_DECOMPOSITION_PUBLICATION_UNCONFIRMED');
+  }
+}
