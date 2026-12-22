@@ -158,12 +158,13 @@ async function matchesClaimedFailure({db,record,identity,requestDigest,proof,now
      typeof row.plan_json!=='string'||await planSha256(row.plan_json)!==record.planDigest)return false;
   if(proof&&(proof.createdAt!==row.created_at||proof.claimedAt!==row.claimed_at||proof.finishedAt!==row.finished_at))return false;
   const plan=JSON.parse(row.plan_json),step=plan.steps?.[0],p=step?.payload;
-  if(evidence)evidence.push({commandId:record.commandId,row});
-  return plan.schema==='mel.sovereignty.local-command/v1'&&plan.owner_authorized===true&&plan.internal_executor===true&&
+  const verified=plan.schema==='mel.sovereignty.local-command/v1'&&plan.owner_authorized===true&&plan.internal_executor===true&&
      plan.steps?.length===1&&step.action==='sovereignty.ai.invoke'&&p?.local_only===true&&
      isMax2Profile(p.required_compute_profile)&&p.model===identity.model&&p.model_digest===identity.modelDigest&&
      p.owner_inference_deadline_ms===record.deadlineAt&&
      await planSha256(JSON.stringify({messages:p.messages,max_tokens:p.max_tokens}))===identity.inputDigest;
+  if(verified&&evidence)evidence.push({commandId:record.commandId,row});
+  return verified;
  }catch{return false;}
 }
 
