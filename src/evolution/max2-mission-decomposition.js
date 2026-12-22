@@ -412,6 +412,7 @@ export async function publishMax2DecompositionPlanningTick({ env, job, authority
 // Review the exact persisted initial checkpoint, not a mutable model answer.
 // Teacher must assess scope coverage, dependency correctness and proof quality.
 export async function createMax2DecompositionReviewRequest(dag) {
+  dag = structuredClone(dag);
   await verifyWorkDag(dag);
   if (dag.nodes.some(n => n.kind !== 'TASK' || n.idempotent !== false))
     throw Object.assign(new Error('MAX2_DECOMPOSITION_REVIEW_CHECKPOINT_INVALID'), { code: 'MAX2_DECOMPOSITION_REVIEW_CHECKPOINT_INVALID' });
