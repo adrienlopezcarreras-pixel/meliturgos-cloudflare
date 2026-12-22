@@ -156,3 +156,26 @@ test('comparable rejection history can change the implementation model', async (
   assert.equal((await selectAdaptiveLocalModel({ ...args, telemetry: { cpu_percent: 40 }, coderIssueStats: reversed })).model, LOCAL_PC_MODEL);
   assert.equal((await selectAdaptiveLocalModel({ ...args, telemetry: { cpu_percent: 70 } })).ok, false);
 });
+
+test('pinned eligibility precedes adaptive ranking and never bypasses CPU restrictions', async () => {
+  const readiness = { ok: true, execution_policy: 'LOCAL_ONLY', device_id: 'pc-1', profile: 'light', adaptive_telemetry: { cpu_percent: 10 } };
+  const general = { model: LOCAL_PC_MODEL, deviceId: 'pc-1', modelDigest: 'a'.repeat(64) };
+  const coder = { ...general, model: LOCAL_PC_CODER_MODEL, modelDigest: 'b'.repeat(64) };
+  const args = { readiness, phase: 'IMPLEMENT' };
+  for (const modelSpecs of [[general], [general, coder, { ...coder }], [general, { ...coder, deviceId: 'pc-2' }]]) {
+    const result = await recommendPinnedAdaptiveModel({ ...args, modelSpecs });
+    assert.equal(result.ok, true);
+    assert.equal(result.model, general.model);
+    assert.equal(result.modelDigest, general.modelDigest);
+  }
+  for (const modelSpecs of [[], [coder, { ...coder }]]) {
+    const result = await recommendPinnedAdaptiveModel({ ...args, modelSpecs });
+    assert.equal(result.ok, false);
+    assert.equal(result.code, 'MAX2_ADAPTIVE_MODEL_NOT_PINNED');
+    assert.equal(result.cloudFallbackAllowed, false);
+  }
+  const blocked = await recommendPinnedAdaptiveModel({ ...args, modelSpecs: [coder],
+    readiness: { ...readiness, adaptive_telemetry: { cpu_percent: 40 } } });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.cloudFallbackAllowed, false);
+});
