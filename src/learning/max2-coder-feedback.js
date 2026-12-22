@@ -151,3 +151,21 @@ export async function readPinnedVerifiedCoderSuccesses(db,specs){
  }
  return counts;
 }
+
+// Bind a learning receipt to the exact published package provenance before
+// the completion reconciler may attribute CI success to a local coder.
+export function matchesCoderPublication(job,evidence){
+ const result=job?.result_json,prep=result?.bridge_preparation;
+ const intent=result?.max2_implementation_intent,provenance=prep?.mentor?.provenance;
+ const publication=prep?.max2_receipt_proof;
+ return !!evidence&&prep?.status==='READY'&&intent?.schema==='mel.max2.implementation-intent/v1'&&
+  intent.executionPolicy==='LOCAL_ONLY'&&intent.receiptId===evidence.operationId&&
+  intent.model===evidence.model&&intent.modelDigest===evidence.modelDigest&&
+  provenance?.source==='max2-receipt-code'&&provenance.executionPolicy==='LOCAL_ONLY'&&
+  provenance.receiptId===evidence.operationId&&provenance.resultDigest===evidence.resultDigest&&
+  provenance.modelDigest===evidence.modelDigest&&prep.candidate_sha===evidence.baseCandidateSha&&
+  prep.candidate_branch===evidence.candidateBranch&&publication?.schema==='mel.max2.bridge-publication/v1'&&
+  digest(publication.planDigest)&&publication.planDigest===intent.planDigest&&
+  digest(publication.packageDigest)&&publication.packageDigest===provenance.package_sha256&&
+  digest(publication.publicationDigest);
+}
