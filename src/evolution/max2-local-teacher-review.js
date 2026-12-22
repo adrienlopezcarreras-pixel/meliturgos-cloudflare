@@ -302,10 +302,14 @@ export function buildLocalTeacherMessages(job){
  // Unknown future versions must not silently reconstruct a different prompt.
  if(latestFormatProof?.guidanceVersion!==undefined&&latestFormatProof.guidanceVersion!==1)return null;
  const correction=teacherOutputCorrection(latestFormatProof?.formatFailure);
+ // New requests may explicitly opt into the initial production contract.
+ const contractVersion=r.spec?.local_teacher_contract_version;
+ if(contractVersion!==undefined&&(contractVersion!==1||version!==2))return null;
+ const initialMethod=contractVersion===1?' Check objective, candidate scope and testable acceptance in that order. Before replying, verify both JSON fields and give one actionable missing criterion if any.':'';
  // New diagnostic-bearing retries also teach the review method, without
  // altering the prompt for legacy receipts or changing the verdict schema.
  const reviewMethod=correction?' Compare the objective, scope and acceptance evidence. If a criterion is missing, name the missing criterion and a concrete next step in feedback.':'';
- return [{role:'system',content:system+correction+reviewMethod+(questionText?' MEL asks: '+questionText+' Answer in feedback with specific guidance; if evidence is missing, name what to inspect.':'')},
+ return [{role:'system',content:system+initialMethod+correction+reviewMethod+(questionText?' MEL asks: '+questionText+' Answer in feedback with specific guidance; if evidence is missing, name what to inspect.':'')},
  {role:'user',content:evidence}];
 }
 export function parseLocalTeacherVerdict(text){
