@@ -416,3 +416,28 @@ export async function createMax2DecompositionReviewRequest(dag) {
     dagId: dag.id, dagDigest: dag.integrity_sha256, goal: dag.goal, tasks,
     requiredChecks: ['MISSION_SCOPE_COVERED', 'NO_SCOPE_EXPANSION', 'DEPENDENCIES_CORRECT', 'ACCEPTANCE_VERIFIABLE'] };
 }
+
+// A semantic approval is bound to the initial checkpoint and verified by
+// the canonical Teacher adapter. A model's self-reported verdict is insufficient.
+export async function verifyMax2DecompositionReview({ dag, review, verifyTeacherReview, fence } = {}) {
+  const fail = code => { throw Object.assign(new Error(code), { code }); };
+  if (typeof fence !== 'function' || typeof verifyTeacherReview !== 'function' || !await fence())
+    fail('MAX2_DECOMPOSITION_REVIEW_AUTHORITY_REQUIRED');
+  const request = await createMax2DecompositionReviewRequest(dag);
+  const proof = structuredClone(review);
+  if (!proof || proof.schema !== 'mel.max2.decomposition-review-answer/v1' ||
+      proof.jobId !== request.jobId || proof.candidateSha !== request.candidateSha ||
+      proof.dagId !== request.dagId || proof.dagDigest !== request.dagDigest ||
+      proof.verdict !== 'APPROVE_DECOMPOSITION' ||
+      typeof proof.receiptId !== 'string' || !/^[a-zA-Z0-9_.:-]{1,180}$/.test(proof.receiptId) ||
+      typeof proof.resultDigest !== 'string' || !/^[a-f0-9]{64}$/.test(proof.resultDigest) ||
+      !Array.isArray(proof.passedChecks) || proof.passedChecks.length !== request.requiredChecks.length ||
+      new Set(proof.passedChecks).size !== request.requiredChecks.length ||
+      !request.requiredChecks.every(check => proof.passedChecks.includes(check)))
+    fail('MAX2_DECOMPOSITION_REVIEW_REJECTED');
+  if (await verifyTeacherReview({ request: structuredClone(request), review: structuredClone(proof) }) !== true || !await fence())
+    fail('MAX2_DECOMPOSITION_REVIEW_UNVERIFIED');
+  return { jobId: request.jobId, candidateSha: request.candidateSha, dagId: request.dagId,
+    dagDigest: request.dagDigest, receiptId: proof.receiptId, resultDigest: proof.resultDigest,
+    passedChecks: [...request.requiredChecks], executionAuthorized: false };
+}
