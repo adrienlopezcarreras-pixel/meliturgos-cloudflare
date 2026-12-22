@@ -137,11 +137,11 @@ export async function rememberVerifiedCoderOutcome({db,job,operationId,candidate
  try{e=JSON.parse(observation.evidence_json);}catch{return false;}
  if(e?.schema!==schema||e.operationId!==operationId||e.issue!=='PARSED'||e.validation?.validated!==false||
     !digest(e.resultDigest)||!digest(e.modelDigest)||![LOCAL_PC_MODEL,LOCAL_PC_CODER_MODEL].includes(e.model))return false;
- const evidence={schema:'mel.max2.verified-coder-outcome/v1',operationId,model:e.model,modelDigest:e.modelDigest,
-  resultDigest:e.resultDigest,baseCandidateSha:e.baseCandidateSha,candidateSha:initialCandidate.sha,candidateBranch:initialCandidate.branch,runId:initialCandidate.runId};
+ const evidence=Object.freeze({schema:'mel.max2.verified-coder-outcome/v1',operationId,model:e.model,modelDigest:e.modelDigest,
+  resultDigest:e.resultDigest,baseCandidateSha:e.baseCandidateSha,candidateSha:initialCandidate.sha,candidateBranch:initialCandidate.branch,runId:initialCandidate.runId});
  if(!proofStillBound())return false;
  if(typeof evidence.baseCandidateSha!=='string'||!/^[a-f0-9]{40}$/.test(evidence.baseCandidateSha)||evidence.baseCandidateSha===evidence.candidateSha)return false;
- if(await verify(Object.freeze({...evidence}))!==true)return false;
+ if(await verify(evidence)!==true)return false;
  // Do not attribute a receipt if the caller changed the mission during verification.
  if(!missionStillBound())return false;
  if(!proofStillBound())return false;
