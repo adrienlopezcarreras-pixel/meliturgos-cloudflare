@@ -1105,6 +1105,10 @@ async function prepareMax2TeacherFromScheduler({env,job,runtimeLeaseOwner,signal
       signal?.throwIfAborted();
       return wait('MAX2_CANDIDATE_HEAD_UNAVAILABLE');
     }
+    if(isMax2ProofPlan(job)&&['MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED','MAX2_LOCAL_PROOF_MEMORY_UNAVAILABLE'].includes(error?.code)){
+      signal?.throwIfAborted();
+      return wait(error.code);
+    }
     if(isMax2ProofPlan(job)&&['MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE','AUTONOMY_CODE_INSPECTION_FAILED',
        'CODE_INSPECTION_TIMEOUT'].includes(error?.code)){
       signal?.throwIfAborted();
