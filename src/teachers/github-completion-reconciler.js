@@ -508,6 +508,10 @@ export async function reconcileRuntimeCompletions({ repository, env = {}, fetchI
       if(job.result_json.max2_implementation_intent?.executionPolicy==='LOCAL_ONLY'&&
          completion.request_id===record.request_id&&completion.ci?.run_id===record.ci_run_id){
         try{
+          const operationId=job.result_json.max2_implementation_intent.receiptId;
+          if(typeof operationId!=='string'||!/^local-[a-f0-9]{64}$/.test(operationId)||!env.DB?.prepare)continue;
+          const existing=await env.DB.prepare('SELECT id FROM mentor_lessons WHERE id=? LIMIT 1').bind('max2-verified-'+operationId).first();
+          if(existing)continue;
           const ci=await verifyCompletionEvidence(record,env,{fetchImpl});
           await collectVerifiedMax2CoderLearning({repository,env,job,record,ci});
         }catch{/* Retry only on a later verified completion record. */}
