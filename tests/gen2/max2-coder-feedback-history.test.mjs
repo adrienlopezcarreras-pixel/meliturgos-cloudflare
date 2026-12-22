@@ -85,6 +85,8 @@ test('verified outcomes require independent verification and are idempotent',asy
  const verify=async evidence=>{
   verifiedEvidence=evidence;
   assert.equal(Object.isFrozen(evidence),true);
+  assert.throws(()=>{evidence.runId=999;},TypeError);
+  assert.equal(evidence.runId,proof.run_id);
   assert.equal(evidence.operationId,operationId);
   assert.equal(evidence.model,e.model);
   assert.equal(evidence.modelDigest,e.modelDigest);
