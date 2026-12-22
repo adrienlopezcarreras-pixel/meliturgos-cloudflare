@@ -127,3 +127,26 @@ export async function rememberVerifiedCoderOutcome({db,job,operationId,candidate
   .bind('max2-verified-'+operationId,job.id,key,kind,'VERIFIED_CI',JSON.stringify(evidence),'VERIFIED_CI',0,'[]',Date.now()).run();
  return result?.meta?.changes===1;
 }
+
+// Count only persisted, independently verified outcomes for exact pinned models.
+// A parser observation is deliberately excluded from this success counter.
+export async function readPinnedVerifiedCoderSuccesses(db,specs){
+ const counts=new Map();
+ if(!db?.prepare||!Array.isArray(specs))return counts;
+ const rows=await db.prepare('SELECT id,evidence_json FROM mentor_lessons WHERE kind=? AND outcome=? ORDER BY created_at DESC,id DESC LIMIT 200')
+  .bind(kind,'VERIFIED_CI').all();
+ const seen=new Set();
+ for(const row of rows.results||[]){
+  let e;
+  try{e=JSON.parse(row.evidence_json);}catch{continue;}
+  if(e?.schema!=='mel.max2.verified-coder-outcome/v1'||!/^local-[a-f0-9]{64}$/.test(e.operationId)||
+     row.id!=='max2-verified-'+e.operationId||seen.has(e.operationId)||!digest(e.resultDigest)||!digest(e.modelDigest)||
+     !/^[a-f0-9]{40}$/.test(e.candidateSha)||typeof e.candidateBranch!=='string'||!e.candidateBranch.startsWith('candidate/')||
+     e.candidateBranch.length<=10||!Number.isSafeInteger(e.runId)||e.runId<=0||
+     ![LOCAL_PC_MODEL,LOCAL_PC_CODER_MODEL].includes(e.model))continue;
+  if(specs.filter(s=>s?.model===e.model&&s.modelDigest===e.modelDigest).length!==1)continue;
+  seen.add(e.operationId);
+  counts.set(e.model,(counts.get(e.model)||0)+1);
+ }
+ return counts;
+}
