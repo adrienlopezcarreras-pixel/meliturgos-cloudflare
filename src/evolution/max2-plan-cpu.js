@@ -49,7 +49,7 @@ export async function inspectCpuPlanAbort({env,job,record,op,payload,row,now}){
     p.max_tokens!==payload.max_tokens||p.schema_mode!==payload.schema_mode||!same(p.messages,payload.messages))return null;
  const auth=await readMax2OwnerCutover(env.DB,job,{required:true,now}),g=auth.grant;
  const spec=g?.modelSpecs?.[op.nodeId==='max2-plan-1'?0:1];
- if(!auth.allowed||g.executionPolicy!=='LOCAL_ONLY'||g.repairRevisionDigest!==undefined||
+ if(!auth.allowed||!g||typeof auth.controlRow?.metadata_json!=='string'||g.executionPolicy!=='LOCAL_ONLY'||g.repairRevisionDigest!==undefined||
     ['workerSha','candidateSha','jobId','ownerControlVersion','teacherRequestId'].some(k=>g[k]!==op[k])||
     spec?.model!==op.model||spec.modelDigest!==op.modelDigest||spec.deviceId!==op.deviceId)return null;
  const archive=deadline?'max2_plan_deadline_archive':expired?'max2_plan_expiry_archive':'max2_plan_cpu_archive';
