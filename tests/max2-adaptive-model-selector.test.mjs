@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { estimateMissionComplexity, assessLocalResources, selectAdaptiveLocalModel } from '../src/evolution/max2-adaptive-model-selector.js';
+import { estimateMissionComplexity, assessLocalResources, selectAdaptiveLocalModel, recommendPinnedAdaptiveModel } from '../src/evolution/max2-adaptive-model-selector.js';
 import { LOCAL_PC_MODEL, LOCAL_PC_CODER_MODEL } from '../src/models/local-pc-model.js';
 
 test('complexity rises with code signals and length', () => {
@@ -98,4 +98,18 @@ test('ranking cannot introduce an external model', async () => {
   const result = await selectAdaptiveLocalModel({ phase: 'IMPLEMENT', telemetry: { cpu_percent: 10 }, performanceStore: { async rank() { return [{ id: 'external-model' }]; } } });
   assert.equal(result.model, LOCAL_PC_CODER_MODEL);
   assert.equal(result.activationAuthorized, false);
+});
+
+test('adaptive recommendation preserves the exact owner model pin', async () => {
+  const readiness = { ok: true, execution_policy: 'LOCAL_ONLY', device_id: 'pc-1', profile: 'light', adaptive_telemetry: { cpu_percent: 10 } };
+  const spec = { model: LOCAL_PC_CODER_MODEL, deviceId: 'pc-1', modelDigest: 'a'.repeat(64) };
+  const result = await recommendPinnedAdaptiveModel({ readiness, modelSpecs: [spec], phase: 'IMPLEMENT' });
+  assert.equal(result.ok, true);
+  assert.equal(result.modelDigest, spec.modelDigest);
+  assert.equal(result.deviceId, spec.deviceId);
+  assert.equal(result.activationAuthorized, false);
+  for (const invalid of [{ ...spec, deviceId: 'pc-2' }, { ...spec, modelDigest: 'invalid' }]) {
+    assert.equal((await recommendPinnedAdaptiveModel({ readiness, modelSpecs: [invalid], phase: 'IMPLEMENT' })).ok, false);
+  }
+  assert.equal((await recommendPinnedAdaptiveModel({ readiness: { ...readiness, ok: false }, modelSpecs: [spec], phase: 'IMPLEMENT' })).ok, false);
 });
