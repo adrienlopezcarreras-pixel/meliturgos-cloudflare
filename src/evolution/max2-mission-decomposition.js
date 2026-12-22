@@ -513,12 +513,12 @@ export async function createMax2DecompositionTeacherMessages(dag) {
 // contract. The verifier must bind the exact messages, Teacher identity and
 // original receipt; this function never treats raw text as authorization.
 export async function inspectMax2DecompositionTeacherReceipt({ dag, receipt, verifyReceipt, fence } = {}) {
+  const dagSnapshot = structuredClone(dag);
+  receipt = structuredClone(receipt);
   const fail = code => { throw Object.assign(new Error(code), { code }); };
   if (typeof verifyReceipt !== 'function' || typeof fence !== 'function' || !await fence())
     fail('MAX2_DECOMPOSITION_REVIEW_AUTHORITY_REQUIRED');
-  const receiptSnapshot = structuredClone(receipt);
-  const { request, messages } = await createMax2DecompositionTeacherMessages(dag);
-  receipt = receiptSnapshot;
+  const { request, messages } = await createMax2DecompositionTeacherMessages(dagSnapshot);
   if (!receipt || typeof receipt.text !== 'string' ||
       !['APPROVE_DECOMPOSITION','REJECT_DECOMPOSITION'].includes(receipt.text.trim()) ||
       typeof receipt.receiptId !== 'string' || !/^[a-zA-Z0-9_.:-]{1,180}$/.test(receipt.receiptId) ||
