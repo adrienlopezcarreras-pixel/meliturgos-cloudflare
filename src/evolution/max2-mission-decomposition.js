@@ -516,7 +516,9 @@ export async function inspectMax2DecompositionTeacherReceipt({ dag, receipt, ver
   const fail = code => { throw Object.assign(new Error(code), { code }); };
   if (typeof verifyReceipt !== 'function' || typeof fence !== 'function' || !await fence())
     fail('MAX2_DECOMPOSITION_REVIEW_AUTHORITY_REQUIRED');
+  const receiptSnapshot = structuredClone(receipt);
   const { request, messages } = await createMax2DecompositionTeacherMessages(dag);
+  receipt = receiptSnapshot;
   if (!receipt || typeof receipt.text !== 'string' ||
       !['APPROVE_DECOMPOSITION','REJECT_DECOMPOSITION'].includes(receipt.text.trim()) ||
       typeof receipt.receiptId !== 'string' || !/^[a-zA-Z0-9_.:-]{1,180}$/.test(receipt.receiptId) ||
