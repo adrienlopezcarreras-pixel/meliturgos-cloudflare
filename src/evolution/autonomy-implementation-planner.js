@@ -742,7 +742,7 @@ export function createMax2LocalPlanningMessages(job,bridge,code){
  if(bridge?.request?.spec?.local_roadmap_format!==undefined){
   const wire=roadmapPlanMessages(job,bridge,code);
   if(!wire)fail('MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID');
-  if(new TextEncoder().encode(wire.data).length>1900||wire.instruction.length+wire.data.length>MAX2_LOCAL_MESSAGE_LIMIT)
+  if(new TextEncoder().encode(wire.data).length>1900||new TextEncoder().encode(wire.instruction+wire.data).length>MAX2_LOCAL_MESSAGE_LIMIT)
    fail('MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE');
   return [{role:'system',content:wire.instruction},{role:'user',content:wire.data}];
  }
@@ -780,11 +780,12 @@ export function createMax2LocalPlanningMessages(job,bridge,code){
   // Preserve every sealable request byte for byte. Only an over-budget
   // guided plan can omit the duplicate questions already sent to Teacher.
   // The short labels come from the same validated, closed vocabulary.
-  if(questionText&&system.length+content.length>MAX2_LOCAL_MESSAGE_LIMIT){
+  if(questionText&&new TextEncoder().encode(system+content).length>MAX2_LOCAL_MESSAGE_LIMIT){
    const rules=fieldsOnly?guided:noTemplate?plain:format?compact:incidentPlanInstruction({short:true});
    system=rules+' Apply Teacher guidance on '+questions.join(' and ')+'.';
-   if(system.length+content.length>MAX2_LOCAL_MESSAGE_LIMIT)fail('MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE');
+   if(new TextEncoder().encode(system+content).length>MAX2_LOCAL_MESSAGE_LIMIT)fail('MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE');
   }
+  if(new TextEncoder().encode(system+content).length>MAX2_LOCAL_MESSAGE_LIMIT)fail('MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE');
   return [{role:'system',content:system},user];
  };
  const liveChecks=objectiveLiveChecks(job.goal).join(', ');
