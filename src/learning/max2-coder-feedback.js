@@ -5,6 +5,7 @@ import {MentorMemoryRepository,MAX2_CODER_OBSERVATION as kind} from './mentor-me
 import {roadmapContractRevision,codeContractForRoadmapJob} from '../roadmap/roadmap-code-contracts.js';
 import {LOCAL_PC_MODEL,LOCAL_PC_CODER_MODEL} from '../models/local-pc-model.js';
 import {planSha256} from '../portability/atomic-dispatch.mjs';
+import {normalizeOllamaPerformanceEvidence} from '../portability/companion-local-ai-adapter.js';
 
 const schema='mel.max2.coder-observation/v1';
 const digest=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -42,10 +43,18 @@ export async function rememberCoderResult({db,job,operation,result,error,verify}
   .bind(result.commandId,operation.deviceId).first();
  if(command?.status!=='SUCCEEDED'||typeof command.result_json!=='string'||
     await planSha256(command.result_json)!==result.resultDigest||await verify()!==true)return false;
+ // Derive metrics from the hashed command bytes, never caller-supplied metrics.
+ let performance=null;
+ try{
+  const output=JSON.parse(command.result_json)?.outputs?.[0];
+  if(output?.model===operation.model&&output.model_digest===operation.modelDigest&&result.model===operation.model)
+   performance=normalizeOllamaPerformanceEvidence(output.inference_metrics);
+ }catch{/* No metrics from unreadable evidence. */}
  const memory=new MentorMemoryRepository(db);
  await memory.remember({id,job_id:job.id,kind,goal:key,lesson:issue,outcome:'OBSERVED',tags:['max2','local-only'],
   evidence:{schema,operationId:result.operationId,resultDigest:result.resultDigest,modelDigest:result.modelDigest,
    ...([LOCAL_PC_MODEL,LOCAL_PC_CODER_MODEL].includes(operation.model)&&result.model===operation.model?{model:operation.model}:{}),
+   ...(performance?{performance}:{}),
    issue,baseCandidateSha:operation.candidateSha,validation:{validated:false}}});
  return true;
 }
