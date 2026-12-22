@@ -67,8 +67,9 @@ export async function consumeMax2OneClickIntent({env,job,runtimeLeaseOwner,signa
   if(adaptiveEnabled){
    try{
     const {readPinnedCoderIssueStats,readPinnedVerifiedCoderSuccesses}=await import('../learning/max2-coder-feedback.js');
-    coderIssueStats=await readPinnedCoderIssueStats(db,policy.modelSpecs);
-    verifiedCoderSuccesses=await readPinnedVerifiedCoderSuccesses(db,policy.modelSpecs);
+    const observationWindow=new Map();
+    coderIssueStats=await readPinnedCoderIssueStats(db,policy.modelSpecs,observationWindow);
+    verifiedCoderSuccesses=await readPinnedVerifiedCoderSuccesses(db,policy.modelSpecs,observationWindow);
    }catch{/* Missing history is not evidence of success or failure. */}
   }
   const adaptiveSnapshot=local.adaptive_telemetry;
