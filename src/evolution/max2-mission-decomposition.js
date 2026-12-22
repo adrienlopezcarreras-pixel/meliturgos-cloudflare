@@ -399,8 +399,7 @@ export async function publishMax2DecompositionPlanningTick({ env, job, authority
     const existing = await loadMax2MissionDecomposition({ repository, jobId: job.id, candidateSha, fence });
     if (existing) {
       const current = await repository.get(job.id);
-      if (current?.result_json?.max2_decomposition_review)
-        return wait('MAX2_DECOMPOSITION_EXECUTION_PENDING');
+      const approval = current?.result_json?.max2_decomposition_review;
       const { validateMax2LocalModelSpecs } = await import('./autonomy-implementation-planner.js');
       if (!validateMax2LocalModelSpecs(modelSpecs) || JSON.stringify(modelSpecs) !== JSON.stringify(authority.modelSpecs))
         return wait('MAX2_DECOMPOSITION_MODEL_GRANT_MISMATCH');
@@ -416,7 +415,7 @@ export async function publishMax2DecompositionPlanningTick({ env, job, authority
         teacherRequestId: authority.teacherRequestId, jobRevision: current.updated_at,
         nodeId: 'max2-decomposition-review', phase: 'PLAN', policy: 'LOCAL_ONLY',
         model: spec.model, modelDigest: spec.modelDigest, deviceId: spec.deviceId, inputs });
-      const observed = await runMax2LocalCandidateStep({ ...authority, env, repository, operation, inputs });
+      const observed = await runMax2LocalCandidateStep({ ...authority, env, repository, operation, inputs, observeOnly: Boolean(approval) });
       if (observed.kind !== 'MAX2_LOCAL_RESULT_OBSERVED') return wait(observed.code || 'MAX2_DECOMPOSITION_REVIEW_PENDING');
       const readReceipt = () => runMax2LocalCandidateStep({ ...authority, env, repository, operation, inputs, observeOnly: true });
       const receiptFrom = result => ({ text: result.text, receiptId: result.commandId,
@@ -437,6 +436,14 @@ export async function publishMax2DecompositionPlanningTick({ env, job, authority
         const verified = await inspectMax2DecompositionTeacherReceipt({ dag: existing, receipt: receiptFrom(fresh), verifyReceipt, fence });
         return request.planDigest === verified.planDigest && JSON.stringify(verified) === JSON.stringify(proof);
       };
+      if (approval) {
+        const verified = await verifyMax2DecompositionReview({ dag: existing, review: approval.review, verifyTeacherReview, fence });
+        if (approval.planDigest !== verified.planDigest || approval.receiptId !== verified.receiptId ||
+            approval.resultDigest !== verified.resultDigest || approval.transportRequestDigest !== verified.transportRequestDigest ||
+            approval.transportPlanDigest !== verified.transportPlanDigest)
+          return wait('MAX2_DECOMPOSITION_REVIEW_UNVERIFIED');
+        return wait('MAX2_DECOMPOSITION_EXECUTION_PENDING');
+      }
       await persistMax2DecompositionReview({ repository, jobId: job.id, candidateSha, fence, review, verifyTeacherReview });
       return { ...wait('MAX2_DECOMPOSITION_EXECUTION_PENDING'), kind: 'MAX2_DECOMPOSITION_REVIEW_APPROVED' };
     }
