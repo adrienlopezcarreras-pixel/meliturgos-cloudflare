@@ -1,5 +1,6 @@
 // Internal candidate-only policy. No provider, schema installation, or write.
 // Reuses the existing MEL green PC marker and canonical Companion consent.
+import { recommendPinnedAdaptiveModel } from './max2-adaptive-model-selector.js';
 import { readMax2OneClickPolicy } from './max2-one-click-policy.js';
 import { localPcModelReady } from '../models/local-pc-model.js';
 import { COMPANION_COMPUTE_PROFILES,getOwnerCompanionComputeReadiness,supportsMax2ObservedCpuGuard,supportsMax2OwnerProfiles,max2CpuThreshold } from '../devices/companion-compute-admission.js';
@@ -119,6 +120,14 @@ export async function readMax2LocalAdmission(env) {
 
 // Release observation is deliberately separate from cloud Council proof.
 // This is admission metadata only, not a local model invocation or usage proof.
+export async function readMax2AdaptiveRecommendation(env, mission = {}) {
+  const ready = await readMax2LocalAdmission(env);
+  if (!ready.ok) return { ...ready, activationAuthorized: false };
+  const policy = readMax2OneClickPolicy(env);
+  if (!policy) return { ok: false, code: 'MAX2_ONE_CLICK_POLICY_UNAVAILABLE', activationAuthorized: false };
+  return recommendPinnedAdaptiveModel({ ...mission, readiness: ready, modelSpecs: policy.modelSpecs });
+}
+
 export async function readMax2LocalReleasePreflight(env) {
   const ready = await readMax2LocalAdmission(env);
   return {
