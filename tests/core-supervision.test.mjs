@@ -592,6 +592,8 @@ test('Teacher reinspection and transport failures expose bounded recovery advice
   ['MAX2_LOCAL_TEACHER_STALE_WRITE_UNVERIFIED','RECONCILE'],
   ['MAX2_LOCAL_TEACHER_RECONCILIATION_REQUIRED','RECONCILE'],
   ['MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE','REINSPECT'],
+  ['MAX2_LOCAL_MENTOR_CONTEXT_TOO_LARGE','REINSPECT'],
+  ['MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE','REINSPECT'],
  ]){
   assert.equal(max2Decision(code)?.decision,decision);
   assert.equal(max2Decision(code)?.blocked,true);
