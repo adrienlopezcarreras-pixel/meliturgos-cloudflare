@@ -64,3 +64,25 @@ export async function previousCoderFeedback(db,job){
     !/^local-[a-f0-9]{64}$/.test(e.operationId)||row.id!=='max2-coder-'+e.operationId||!isCoderFeedback(e.issue))return null;
  return e.issue;
 }
+
+// Bounded read-only history: one persisted observation per operation.
+// PARSED is not a verified success and must not enter this negative count.
+export async function countPinnedCoderIssues(db,specs){
+ const counts=new Map();
+ if(!db?.prepare||!Array.isArray(specs))return counts;
+ const rows=await db.prepare('SELECT id,evidence_json FROM mentor_lessons WHERE kind=? AND outcome=? ORDER BY created_at DESC,id DESC LIMIT 200')
+  .bind(kind,'OBSERVED').all();
+ const seen=new Set();
+ for(const row of rows.results||[]){
+  let e;
+  try{e=JSON.parse(row.evidence_json);}catch{continue;}
+  if(e?.schema!==schema||e.validation?.validated!==false||!digest(e.resultDigest)||!digest(e.modelDigest)||
+     !/^local-[a-f0-9]{64}$/.test(e.operationId)||row.id!=='max2-coder-'+e.operationId||
+     seen.has(e.operationId)||!isCoderFeedback(e.issue))continue;
+  const matches=specs.filter(s=>s.model===e.model&&s.modelDigest===e.modelDigest);
+  if(matches.length!==1||![LOCAL_PC_MODEL,LOCAL_PC_CODER_MODEL].includes(e.model))continue;
+  seen.add(e.operationId);
+  counts.set(e.model,(counts.get(e.model)||0)+1);
+ }
+ return counts;
+}
