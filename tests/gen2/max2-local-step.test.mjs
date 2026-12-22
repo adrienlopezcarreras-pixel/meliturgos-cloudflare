@@ -548,6 +548,15 @@ test('pinned plan failure distinguishes an incomplete output, another failure an
  await db.prepare("UPDATE computer_commands SET error_code='OTHER' WHERE id=?").bind(first.commandId).run();
  const failed=await run({operation});
  assert.equal(failed.code,'MAX2_LOCAL_TERMINAL_FAILURE');
+ await db.prepare("UPDATE computer_commands SET error_code='SOVEREIGNTY_AI_OWNER_AUTHORITY_CHECK_UNAVAILABLE' WHERE id=?").bind(first.commandId).run();
+ for(const observeOnly of [true,false]){
+  const unavailable=await run({operation,observeOnly});
+  assert.equal(unavailable.code,'MAX2_LOCAL_AUTHORITY_CHECK_UNAVAILABLE');
+  assert.equal(unavailable.replayAllowed,false);
+  assert.equal(unavailable.cloudFallbackAllowed,false);
+  assert.equal(unavailable.activationAuthorized,false);
+ }
+ assert.equal(dispatches(),1);
  await db.prepare("UPDATE computer_commands SET error_code='SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE',finished_at=NULL WHERE id=?").bind(first.commandId).run();
  assert.equal((await run({operation})).code,'MAX2_LOCAL_OUTCOME_UNKNOWN');
  assert.equal(dispatches(),1);
