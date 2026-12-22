@@ -39,7 +39,7 @@ test('verified outcomes require independent verification and are idempotent',asy
  const job={id:'job',requested_by:'mel-autonomy',optional_context:{roadmap_id:id,roadmap_contract_revision:revision}};
  const candidate={sha:'b'.repeat(40),branch:'candidate/learning'};
  const proof={verified:true,workflow:'full-candidate-ci',conclusion:'success',run_id:42,head_sha:candidate.sha,head_branch:candidate.branch};
- const e={schema:'mel.max2.coder-observation/v1',operationId,model:LOCAL_PC_MODEL,modelDigest:'c'.repeat(64),resultDigest:'d'.repeat(64),issue:'PARSED',validation:{validated:false}};
+ const e={schema:'mel.max2.coder-observation/v1',operationId,model:LOCAL_PC_MODEL,modelDigest:'c'.repeat(64),resultDigest:'d'.repeat(64),baseCandidateSha:'e'.repeat(40),issue:'PARSED',validation:{validated:false}};
  let stored=null;
  const db={prepare(sql){return {bind(...args){return {
   first:async()=>({job_id:job.id,goal:id+'@'+revision,evidence_json:JSON.stringify(e)}),
@@ -51,7 +51,14 @@ test('verified outcomes require independent verification and are idempotent',asy
  e.issue='SYNTAX';
  assert.equal(await rememberVerifiedCoderOutcome({...input,verify:async()=>true}),false);
  e.issue='PARSED';
- const verify=async evidence=>evidence.candidateSha===candidate.sha&&evidence.resultDigest===e.resultDigest;
+ const verify=async evidence=>evidence.candidateSha===candidate.sha&&evidence.resultDigest===e.resultDigest&&evidence.baseCandidateSha===e.baseCandidateSha;
+ const base=e.baseCandidateSha;
+ for(const invalid of [undefined,'invalid',candidate.sha]){
+  e.baseCandidateSha=invalid;
+  assert.equal(await rememberVerifiedCoderOutcome({...input,verify}),false);
+  assert.equal(stored,null);
+ }
+ e.baseCandidateSha=base;
  assert.equal(await rememberVerifiedCoderOutcome({...input,verify}),true);
  assert.equal(stored[0],'max2-verified-'+operationId);
  assert.equal(stored[6],'VERIFIED_CI');
