@@ -200,3 +200,20 @@ test('real SQLite ignores corrupt and parsed history before selecting actionable
   assert.equal(await previousCoderFeedback(db,job),null);
  }finally{db.close();}
 });
+
+test('real SQLite verified learning insertion requires unchanged observation at write time',async()=>{
+ const db=sqliteD1();
+ try{
+  await db.prepare('CREATE TABLE mentor_lessons (id TEXT PRIMARY KEY,job_id TEXT,goal TEXT,kind TEXT,lesson TEXT,evidence_json TEXT,outcome TEXT,score INTEGER,tags_json TEXT,created_at INTEGER)').run();
+  const id='MEL-FOUNDER-02',revision=roadmapContractRevision(id),operationId='local-'+'a'.repeat(64);
+  const job={id:'job',requested_by:'mel-autonomy',optional_context:{roadmap_id:id,roadmap_contract_revision:revision}};
+  const candidate={sha:'b'.repeat(40),branch:'candidate/learning'};
+  const proof={verified:true,workflow:'full-candidate-ci',conclusion:'success',run_id:42,head_sha:candidate.sha,head_branch:candidate.branch};
+  const e={schema:'mel.max2.coder-observation/v1',operationId,model:LOCAL_PC_MODEL,modelDigest:'c'.repeat(64),resultDigest:'d'.repeat(64),baseCandidateSha:'e'.repeat(40),issue:'PARSED',validation:{validated:false}};
+  const observationId='max2-coder-'+operationId;
+  await db.prepare('INSERT INTO mentor_lessons (id,job_id,goal,kind,outcome,evidence_json) VALUES (?,?,?,?,?,?)').bind(observationId,job.id,id+'@'+revision,'MAX2_CODER_OBSERVATION','OBSERVED',JSON.stringify(e)).run();
+  const racingDb={prepare(sql){const stmt=db.prepare(sql);if(!sql.startsWith('INSERT OR IGNORE'))return stmt;return {bind(...args){stmt.bind(...args);return {async run(){await db.prepare('DELETE FROM mentor_lessons WHERE id=?').bind(observationId).run();return stmt.run();}};}};}};
+  assert.equal(await rememberVerifiedCoderOutcome({db:racingDb,job,operationId,candidate,proof,verify:async()=>true}),false);
+  assert.equal(await db.prepare('SELECT id FROM mentor_lessons WHERE id=?').bind('max2-verified-'+operationId).first(),null);
+ }finally{db.close();}
+});
