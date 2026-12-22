@@ -242,9 +242,10 @@ export async function rejectedProofPlanFormats(db,job,candidateSha){
 
 
  // Pure selection: never return a rejected format; null means review required.
-export function selectProofRetryFormat({rejectedLines=false,rejectedDetails=false,rejectedGuided=false,preferLines=false,hasQuestions=false}={}){
+export function selectProofRetryFormat({rejectedLines=false,rejectedDetails=false,rejectedGuided=false,preferLines=false,hasQuestions=false,linesAdmissible=preferLines||rejectedDetails}={}){
  if(rejectedLines&&rejectedDetails)return !rejectedGuided&&hasQuestions?'keys-en-v3':null;
  if(rejectedLines)return hasQuestions?'details-en-v4':null;
- if(rejectedDetails)return 'details-en-v5';
- return preferLines?'details-en-v5':hasQuestions?'details-en-v4':null;
+ if(rejectedDetails)return linesAdmissible?'details-en-v5':!rejectedGuided&&hasQuestions?'keys-en-v3':null;
+ if(preferLines&&linesAdmissible)return 'details-en-v5';
+ return hasQuestions?'details-en-v4':linesAdmissible?'details-en-v5':null;
 }
