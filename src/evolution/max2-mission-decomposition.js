@@ -399,7 +399,7 @@ export async function publishMax2DecompositionPlanningTick({ env, job, authority
     const existing = await loadMax2MissionDecomposition({ repository, jobId: job.id, candidateSha, fence });
     if (existing) {
       // Diagnose the persisted plan without granting execution authority.
-      const review = await createMax2DecompositionReviewRequest(existing);
+      const { request: review } = await createMax2DecompositionTeacherMessages(existing);
       if (!await fence()) return wait('MAX2_DECOMPOSITION_AUTHORITY_REQUIRED');
       return { ...wait('MAX2_DECOMPOSITION_SEMANTIC_REVIEW_REQUIRED'), dagId: existing.id,
         planDigest: review.planDigest };
