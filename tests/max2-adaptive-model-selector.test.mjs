@@ -211,3 +211,15 @@ test('complexity changes the selected pinned model under identical medium CPU lo
     assert.equal(result.activationAuthorized, false);
   }
 });
+
+
+test('adaptive resource checks reject invalid Companion observations', async () => {
+  const telemetry = { cpu_percent: 10, free_ram_mb: 2048, active_jobs: 0, observed_at: Date.now(), gpu_available: false };
+  assert.equal((await selectAdaptiveLocalModel({ phase: 'IMPLEMENT', telemetry })).ok, true);
+  for (const invalid of [{ free_ram_mb: 2047 }, { free_ram_mb: null }, { free_ram_mb: '4096' }, { active_jobs: 1 }, { active_jobs: -1 }, { active_jobs: '0' }, { observed_at: Date.now() - 11000 }, { observed_at: Date.now() + 60000 }, { observed_at: null }]) {
+    const result = await selectAdaptiveLocalModel({ phase: 'IMPLEMENT', telemetry: { ...telemetry, ...invalid } });
+    assert.equal(result.ok, false, JSON.stringify(invalid));
+    assert.equal(result.code, 'MAX2_LOCAL_RESOURCES_INSUFFICIENT');
+    assert.equal(result.cloudFallbackAllowed, false);
+  }
+});
