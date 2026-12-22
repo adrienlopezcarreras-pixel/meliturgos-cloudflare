@@ -452,12 +452,12 @@ export async function verifyMax2DecompositionReview({ dag, review, verifyTeacher
 // Store the independently verified semantic approval separately from the DAG.
 // A CAS conflict or changed initial checkpoint requires a fresh review.
 export async function persistMax2DecompositionReview({ repository, jobId, candidateSha, fence, review, verifyTeacherReview } = {}) {
+  const reviewSnapshot = structuredClone(review);
   const fail = code => { throw Object.assign(new Error(code), { code }); };
   const dag = await loadMax2MissionDecomposition({ repository, jobId, candidateSha, fence });
   if (!dag) fail('MAX2_DECOMPOSITION_CHECKPOINT_REQUIRED');
   if (dag.status !== WORK_DAG_STATUS.RUNNING || dag.nodes.some(n => n.status !== WORK_NODE_STATUS.PENDING || n.attempts !== 0))
     fail('MAX2_DECOMPOSITION_INITIAL_CHECKPOINT_REQUIRED');
-  const reviewSnapshot = structuredClone(review);
   const approval = await verifyMax2DecompositionReview({ dag, review: reviewSnapshot, verifyTeacherReview, fence });
   const job = await repository.get(jobId);
   if (!job || job.status === 'CANCELLED' || job.goal !== dag.goal ||
