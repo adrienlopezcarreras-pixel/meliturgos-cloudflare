@@ -144,7 +144,7 @@ export async function loadMax2MissionDecomposition({ repository, jobId, candidat
 
 // Reserve exactly one ready task before dispatch. No completion or retry
 // can be inferred from this checkpoint; an interrupted reservation blocks.
-export async function reserveMax2DecompositionTask({ repository, jobId, candidateSha, fence, nodeId } = {}) {
+export async function reserveMax2DecompositionTask({ repository, jobId, candidateSha, fence, nodeId, verifyTeacherReview } = {}) {
   const fail = code => { throw Object.assign(new Error(code), { code }); };
   const dag = await loadMax2MissionDecomposition({ repository, jobId, candidateSha, fence });
   if (!dag) fail('MAX2_DECOMPOSITION_CHECKPOINT_REQUIRED');
@@ -156,6 +156,16 @@ export async function reserveMax2DecompositionTask({ repository, jobId, candidat
       job.result_json?.teacher_bridge?.request?.candidate?.sha !== candidateSha ||
       job.result_json?.max2_mission_decomposition?.integrity_sha256 !== dag.integrity_sha256)
     fail('MAX2_DECOMPOSITION_CHECKPOINT_CONFLICT');
+  const approval = job.result_json?.max2_decomposition_review;
+  // Until a stable plan digest is introduced, approve the exact initial
+  // checkpoint only. Subsequent reservations fail closed rather than reuse
+  // an approval for a different checkpoint.
+  if (approval?.schema !== 'mel.max2.decomposition-approval/v1' ||
+      approval.dagDigest !== dag.integrity_sha256 || typeof verifyTeacherReview !== 'function')
+    fail('MAX2_DECOMPOSITION_REVIEW_REQUIRED');
+  const verified = await verifyMax2DecompositionReview({ dag, review: approval.review, verifyTeacherReview, fence });
+  if (verified.receiptId !== approval.receiptId || verified.resultDigest !== approval.resultDigest)
+    fail('MAX2_DECOMPOSITION_REVIEW_CONFLICT');
   const node = dag.nodes.find(n => n.id === nodeId);
   node.status = WORK_NODE_STATUS.RUNNING;
   node.attempts = 1;
