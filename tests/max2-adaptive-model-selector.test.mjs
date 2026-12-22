@@ -113,3 +113,21 @@ test('adaptive recommendation preserves the exact owner model pin', async () => 
   }
   assert.equal((await recommendPinnedAdaptiveModel({ readiness: { ...readiness, ok: false }, modelSpecs: [spec], phase: 'IMPLEMENT' })).ok, false);
 });
+
+test('adaptive renewal preserves the reviewed owner pin and rejects substitutions', async () => {
+  const { matchesOneClickImplementationPin } = await import('../src/evolution/max2-owner-cutover.js');
+  const a = { model: LOCAL_PC_MODEL, modelDigest: 'a'.repeat(64), deviceId: 'pc-1', outputLimit: 256 };
+  const b = { ...a, model: LOCAL_PC_CODER_MODEL, modelDigest: 'b'.repeat(64) };
+  const policy = { adaptiveImplementation: true, modelSpecs: [a, b], implementationSpec: b };
+  const review = { selectedImplementationSpec: a };
+  const grant = { implementationSpec: a, localPublication: false };
+  assert.equal(matchesOneClickImplementationPin(policy, review, grant), true);
+  for (const altered of [b, { ...a, modelDigest: b.modelDigest }, { ...a, deviceId: 'pc-2' }, { ...a, outputLimit: 512 }]) {
+    assert.equal(matchesOneClickImplementationPin(policy, review, { ...grant, implementationSpec: altered }), false);
+  }
+  assert.equal(matchesOneClickImplementationPin(policy, {}, grant), false);
+  assert.equal(matchesOneClickImplementationPin(policy, review, { ...grant, localPublication: true }), false);
+  assert.equal(matchesOneClickImplementationPin({ ...policy, adaptiveImplementation: false }, review, grant), false);
+  assert.equal(matchesOneClickImplementationPin({ ...policy, adaptiveImplementation: false }, {}, { implementationSpec: b }), true);
+  assert.equal(matchesOneClickImplementationPin(policy, {}, { implementationSpec: b, localPublication: true }), true);
+});
