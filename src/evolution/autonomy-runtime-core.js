@@ -665,7 +665,9 @@ async function inspectCandidateCodeUnbounded(env, job, { fetchImpl = fetch, mini
           const part = await snapshotReader.read(path, {start_line:next,end_line:next+199});
           if (part.path !== path || part.repository !== repository ||
               part.branch !== snapshotSha || part.source_ref !== snapshotSha ||
-              !part.sha || typeof part.content !== 'string' ||
+              typeof part.sha !== 'string' || !part.sha.trim() || typeof part.content !== 'string' ||
+              !Number.isSafeInteger(part.end_line) ||
+              part.partial !== (part.start_line > 1 || part.end_line < part.total_lines) ||
               part.start_line !== next || !Number.isSafeInteger(part.total_lines) ||
               part.end_line !== Math.min(next+199,part.total_lines) ||
               part.end_line < next ||
