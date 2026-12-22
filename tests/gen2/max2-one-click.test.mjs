@@ -7,7 +7,8 @@ import {AUTONOMY_RUNTIME_LEASE_KEY} from '../../src/evolution/autonomy-runtime-l
 import {MAINTENANCE_FENCE_ID} from '../../src/maintenance/maintenance-gate.js';
 import {sqliteD1} from '../helpers/sqlite-d1.mjs';
 const sha='a'.repeat(40),candidate='b'.repeat(40),digest='c'.repeat(64);
-const models=[{model:'qwen2.5:1.5b',modelDigest:'d'.repeat(64)},{model:'qwen2.5-coder:1.5b',modelDigest:'e'.repeat(64)}];
+import {LOCAL_PC_MODEL,LOCAL_PC_CODER_MODEL} from '../../src/models/local-pc-model.js';
+const models=[{model:LOCAL_PC_MODEL,modelDigest:'d'.repeat(64)},{model:LOCAL_PC_CODER_MODEL,modelDigest:'e'.repeat(64)}];
 const envFor=(overrides={})=>({MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true',
  MEL_DEPLOYED_GIT_SHA:sha,MEL_MAX2_ONE_CLICK_LOCAL_MODELS:JSON.stringify({deviceId:'pc',models}),...overrides});
 const owner=now=>({paused:false,max_autonomy:true,owner_control_version:now,updated_at:now,
