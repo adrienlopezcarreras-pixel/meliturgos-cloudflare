@@ -142,6 +142,28 @@ test('owner UI keeps event wiring out of inline HTML attributes', () => {
   assert.equal(/<button\b[^>]*\bonclick\s*=/.test(source), false);
 });
 
+test('next mission control follows the activity cancellation button on desktop and mobile', async () => {
+  const { runInNewContext } = await import('node:vm');
+  const start = source.indexOf('function placeNextMission()');
+  const end = source.indexOf('\nplaceNextMission();', start);
+  assert.ok(start >= 0 && end > start);
+  const nextMission = {};
+  const placements = [];
+  const missionMobile = { matches: false };
+  const anchors = {
+    '#melClearActivity': { before: button => placements.push(['desktop', button]) },
+    '#mobileClearActivity': { before: button => placements.push(['mobile', button]) },
+  };
+  const place = runInNewContext(source.slice(start, end) + '\nplaceNextMission',
+    { nextMission, missionMobile, qs: selector => anchors[selector] });
+  place();
+  missionMobile.matches = true;
+  place();
+  assert.deepEqual(placements, [['desktop', nextMission], ['mobile', nextMission]]);
+  assert.match(source, /missionMobile\.addEventListener\('change',placeNextMission\)/);
+  assert.ok(source.includes("qs(missionMobile.matches?'#mobileAutonomyFeedback':'#activityResetResult')"));
+});
+
 test('cloud quota banner does not describe a pause of local MAX', async () => {
   const { runInNewContext } = await import('node:vm');
   const handler = source.split('\n').find(line => line.startsWith('async function loadNeuronBudget()'));

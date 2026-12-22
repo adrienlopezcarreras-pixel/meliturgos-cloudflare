@@ -310,6 +310,10 @@ async function pauseAutonomyForRelease(db){
     max_autonomy:storedMeta?.max_autonomy===true,
     max_remembered:storedMeta?.max_remembered===true,
     max2_release_reauthorization_required:storedMeta?.max2_release_reauthorization_required===true,
+    max2_continuity_preserved:storedMeta?.max_remembered===true &&
+      storedMeta?.max2_candidate_authorization==null && storedMeta?.max2_cutover==null &&
+      storedMeta?.max2_one_click_intent==null && storedMeta?.max2_one_click_review==null &&
+      Boolean(continuousLocalPolicy(storedMeta)),
     source:'release-predeploy-binder',
   };
 }

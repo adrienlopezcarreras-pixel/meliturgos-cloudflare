@@ -85,8 +85,10 @@ html body{background-image:radial-gradient(circle at 82% 12%,rgba(34,211,238,.13
 .canonical-autonomy-controls{display:flex;gap:7px;align-items:center;flex-wrap:wrap;grid-column:1/-1}.canonical-autonomy-controls .button,.canonical-autonomy-controls button{min-height:42px;font-weight:800}.canonical-autonomy-controls .max-active{background:#b91c1c}.canonical-watch-link{background:linear-gradient(135deg,#0f766e,#155e75)}
 .autonomy-activity-panel{position:fixed;right:18px;top:82px;z-index:95;width:min(520px,calc(100vw - 24px));max-height:72vh;overflow:auto;border:1px solid var(--line);border-radius:17px;padding:14px;background:rgba(3,9,18,.98);box-shadow:0 24px 80px rgba(0,0,0,.55)}.autonomy-activity-panel[hidden]{display:none}.act-sec{margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,.08)}.act-title{font-weight:800;margin-bottom:6px;color:#bae6fd}.act-kv{margin-top:4px;font-size:.86rem;line-height:1.35}.act-goal{margin:6px 0;font-size:.86rem;color:#cbd5e1}.act-job{margin-top:8px;padding:8px 10px;border:1px solid rgba(255,255,255,.08);border-radius:12px;background:rgba(255,255,255,.02)}.act-job summary{cursor:pointer}.act-steps{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}.act-step{font-size:.76rem;padding:3px 7px;border-radius:999px;border:1px solid rgba(255,255,255,.1)}.act-done{background:rgba(34,197,94,.14);color:#bbf7d0}.act-current{background:rgba(59,130,246,.2);color:#dbeafe;border-color:#3b82f6}.act-blocked{background:rgba(239,68,68,.2);color:#fecaca}.act-todo{opacity:.55}.act-ev{margin-top:6px;font-size:.84rem;line-height:1.35}.act-bad{color:#fca5a5}.act-warn{color:#fcd34d}.act-foot{margin-top:12px;font-size:.78rem}.autonomy-activity-panel{width:min(760px,calc(100vw - 24px))!important;max-height:min(84vh,calc(100dvh - 100px))!important;overscroll-behavior:contain}
 .autonomy-activity-head{position:sticky;top:-14px;z-index:3;flex-wrap:wrap;background:#070e19;padding:10px 0;margin-top:-10px;border-bottom:1px solid var(--line)}
+.autonomy-activity-head>strong{flex-basis:100%}
+#desktopActivityPanel #melFullNextMission{margin-left:auto}
 #desktopActivityClose{min-width:44px;min-height:44px;margin-left:0}
-#melClearActivity{margin-left:auto;color:#fecaca}
+#melClearActivity{margin-left:0;color:#fecaca}
 #desktopActivityPanel :focus-visible{outline:2px solid #7dd3fc;outline-offset:2px}
 @media(max-width:1200px){html{scroll-padding-bottom:calc(118px + env(safe-area-inset-bottom))}}
 #melFullFeedback{font-size:.85rem;color:#bae6fd;align-self:center;flex:1 1 100%;min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere}.autonomy-activity-head{display:flex;align-items:center;justify-content:space-between;gap:10px}.autonomy-activity-body{margin-top:10px}.nav button.mobile-more-nav,.mobile-more-menu{display:none}.learning-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:13px}.learning-actions .muted{flex:1 1 100%}#skillsHealthSummary{grid-template-columns:repeat(4,minmax(0,1fr))}
@@ -2241,10 +2243,18 @@ async function showActivity(panel){
 }
 const mobilePause=qs('#mobilePauseAutonomy'),mobileStart=qs('#mobileStartCycle'),mobileActivity=qs('#mobileActivityAutonomy');
 const nextMission=qs('#melFullNextMission'),deleteMission=qs('#melFullDeleteMission');
+const missionMobile=window.matchMedia('(max-width:960px)');
+function placeNextMission(){
+  const anchor=qs(missionMobile.matches?'#mobileClearActivity':'#melClearActivity');
+  if(nextMission&&anchor)anchor.before(nextMission);
+}
+placeNextMission();
+if(missionMobile.addEventListener)missionMobile.addEventListener('change',placeNextMission);
+else missionMobile.addListener(placeNextMission);
 
 if(mobilePause)mobilePause.onclick=()=>autonomyAction(mobilePause,autonomyControl.paused===true?'/api/gen2/autonomy/resume':'/api/gen2/autonomy/pause',autonomyControl.paused===true?{}:{reason:'owner-mobile-standby'},autonomyControl.paused===true?'Reprise de MEL':'Mise en pause').catch(()=>{});
 if(mobileStart)mobileStart.onclick=()=>autonomyAction(mobileStart,'/api/gen2/autonomy/tick',{},'Cycle MEL').catch(()=>{});
-if(nextMission)nextMission.onclick=()=>autonomyAction(nextMission,'/api/gen2/autonomy/next-mission',{},'Mission suivante',qs('#nextMissionFeedback')).catch(()=>{});
+if(nextMission)nextMission.onclick=()=>autonomyAction(nextMission,'/api/gen2/autonomy/next-mission',{},'Mission suivante',qs(missionMobile.matches?'#mobileAutonomyFeedback':'#activityResetResult')).catch(()=>{});
 if(deleteMission)deleteMission.onclick=()=>{if(!window.confirm('Annuler définitivement cette mission et la retirer de la file ? Sa trace d’audit sera conservée.'))return;return autonomyAction(deleteMission,'/api/gen2/autonomy/delete-mission',{},'Suppression de la mission',qs('#nextMissionFeedback')).catch(()=>{})};
 if(mobileActivity)mobileActivity.onclick=async()=>{const panel=qs('#mobileActivityPanel');if(!panel)return;if(!panel.hidden){panel.hidden=true;return}panel.hidden=false;await showActivity(panel)};
 const topMax=qs('#melFullMax'),topCycle=qs('#melFullCycle'),topPause=qs('#melFullStop'),desktopPanel=qs('#desktopActivityPanel');

@@ -22,11 +22,9 @@ export function continuousDeliveryPolicy(env,control){
 
 export async function resumeLocalSchedule({env,control,sha,repository,prepare}){
   if(!localPolicy(env,control)||!/^[a-f0-9]{40}$/.test(sha)||control.owner_stopped)return control;
-  const release=control.paused && control.max_remembered && control.source==='release-launch-bootstrap' &&
-    control.reason==='NEW_RELEASE_AWAITING_OWNER_LAUNCH';
   const live=!control.paused && control.max_autonomy;
-  // Never compete with a deployment that is still swapping its Worker.
-  if(!release&&!live)return control;
+  // Only the release workflow can lift its hold after its production proofs.
+  if(!live)return control;
   const same=sha===control.launch_approved_sha;
   if(live && same && (control.max2_cutover || control.max2_one_click_intent?.expiresAt>Date.now()))return control;
   const launch=prepare || (await import('./launch-readiness.js')).prepareAutonomyLaunch;

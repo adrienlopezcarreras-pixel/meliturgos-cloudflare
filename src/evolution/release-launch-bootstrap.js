@@ -11,10 +11,11 @@ import {
   prepareAutonomyLaunchBackup,
   prepareAutonomyLaunchCodeSync,
 } from './launch-readiness.js';
-import { continuousLocalPolicy, setAutonomyControl, getAutonomyControl, isReleaseAutonomyPause, ownerControlVersion, requiresMax2ReleaseReauthorization } from './autonomy-control.js';
+import { continuousLocalPolicy, setAutonomyControl, getAutonomyControl, isReleaseAutonomyPause, isRollbackAutonomyPause, ownerControlVersion, requiresMax2ReleaseReauthorization } from './autonomy-control.js';
 import { readMax2LocalReleasePreflight } from './max2-local-only-policy.js';
 import { max2OnlyRuntime } from './max2-runtime-handoff.js';
 import { localPolicy } from './max2-continuity.js';
+import { max2OneClickIntentMatches } from './max2-one-click-policy.js';
 import { D1SkillRegistryStore } from './d1-skill-registry-store.js';
 import { SkillRegistry } from './skill-registry.js';
 import { D1PluginVersionStore } from '../plugins/d1-version-store.js';
@@ -56,7 +57,7 @@ const SAFE_LOCAL_PC_DIAGNOSTICS = new Set([
   'LOCAL_CHECK_FAILED',
   'LOCAL_UNAVAILABLE',
 ]);
-const PHASES = new Set(['all', 'identity', 'max2-local-preflight', 'pause', 'backup', 'code-sync', 'readiness', 'sovereignty-proof', 'skill-registry-proof', 'plugin-sdk-proof', 'evolution-ledger-proof', 'agent-automation-proof', 'provider-escape-proof', 'long-context-proof', 'capability-watch-proof', 'connection-proof', 'media-proof', 'gen2-42-runtime-tick', 'gen2-42-owner-max', 'release-rollback-restore', 'verified-repair-complete']);
+const PHASES = new Set(['all', 'identity', 'max2-local-preflight', 'pause', 'backup', 'code-sync', 'readiness', 'sovereignty-proof', 'skill-registry-proof', 'plugin-sdk-proof', 'evolution-ledger-proof', 'agent-automation-proof', 'provider-escape-proof', 'long-context-proof', 'capability-watch-proof', 'connection-proof', 'media-proof', 'gen2-42-runtime-tick', 'gen2-42-owner-max', 'release-rollback-restore', 'max2-rollback-resume', 'verified-repair-complete']);
 
 function exactDeployedSha(env = {}) {
   const direct = String(env?.MEL_DEPLOYED_GIT_SHA || '').trim().toLowerCase();
@@ -450,7 +451,8 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
         allowedEvents: ['schedule', 'workflow_dispatch'],
       })
     : { ok: false };
-  const rollbackOidc = phase === 'release-rollback-restore'
+  const rollbackPhase = phase === 'release-rollback-restore' || phase === 'max2-rollback-resume';
+  const rollbackOidc = rollbackPhase
     ? await authorizeOidc(request, env, {
         allowedWorkflows: ['deploy-cloudflare-release.yml'],
         allowedWorkflowBranches: [...new Set(['main', exactDeployedBranch(env)].filter(Boolean))],
@@ -471,8 +473,47 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
   if (gen2Authorized && !primaryAuthorized && phase !== 'gen2-42-runtime-tick') {
     return Response.json({ ok: false, code: 'BOOTSTRAP_SCOPE_DENIED' }, { status: 403, headers: { 'cache-control': 'no-store' } });
   }
-  if (rollbackAuthorized && !primaryAuthorized && phase !== 'release-rollback-restore') {
+  if (rollbackAuthorized && !primaryAuthorized && !rollbackPhase) {
     return Response.json({ ok: false, code: 'BOOTSTRAP_SCOPE_DENIED' }, { status: 403, headers: { 'cache-control': 'no-store' } });
+  }
+
+  if (phase === 'max2-rollback-resume') {
+    if (!rollbackAuthorized) return Response.json({ok:false,code:'ROLLBACK_OIDC_REQUIRED'}, {status:401});
+    const deployedSha=exactDeployedSha(env);
+    const expectedSha=String(url.searchParams.get('expected_sha')||'').trim().toLowerCase();
+    const expectedOwnerVersion=Number(url.searchParams.get('owner_control_version'));
+    if (!max2OnlyRuntime(env) || !/^[0-9a-f]{40}$/.test(expectedSha) || deployedSha!==expectedSha ||
+        !Number.isSafeInteger(expectedOwnerVersion) || expectedOwnerVersion<=0 || !env?.DB)
+      return Response.json({ok:false,code:'MAX2_ROLLBACK_IDENTITY_INVALID'}, {status:409});
+    const before=await readControl(env.DB);
+    const policy=localPolicy(env,before);
+    if (!policy || ownerControlVersion(before)!==expectedOwnerVersion || before.max2_candidate_authorization)
+      return Response.json({ok:false,code:'MAX2_ROLLBACK_OWNER_CHOICE_CHANGED'}, {status:409});
+    if (before.paused===false && before.max_autonomy===true && before.source==='release-rollback-restore' &&
+        before.launch_approved_sha===deployedSha && max2OneClickIntentMatches(before.max2_one_click_intent,before,policy))
+      return Response.json({ok:true,status:'MAX2_ROLLBACK_ALREADY_RESUMED',paused:false,max_autonomy:true,autonomy_started:false});
+    if (!isRollbackAutonomyPause(before) || before.max_remembered!==true || before.max2_cutover ||
+        before.max2_one_click_intent || before.max2_one_click_review)
+      return Response.json({ok:false,code:'MAX2_ROLLBACK_CONTROL_NOT_RESUMABLE'}, {status:409});
+    const prepared=await prepare(env);
+    const digest=preparednessDigest(prepared?.readiness);
+    if (prepared?.ok!==true || prepared?.readiness?.launch_ready!==true ||
+        prepared.readiness.candidate_sha!==deployedSha || !digest)
+      return Response.json({ok:false,code:'MAX2_ROLLBACK_READINESS_BLOCKED'}, {status:409});
+    let restored;
+    try {
+      restored=await setControl(env.DB,{paused:false,max_autonomy:true,source:'release-rollback-restore',
+        reason:'restore-predeploy-autonomy-state',expected_updated_at:before.updated_at,
+        launch_approved_sha:deployedSha,launch_approved_at:prepared.readiness.evaluated_at||new Date().toISOString(),
+        launch_gate_digest:digest});
+    } catch (error) {
+      if (error?.code!=='AUTONOMY_CONTROL_CHANGED') throw error;
+      return Response.json({ok:false,code:'MAX2_ROLLBACK_CONTROL_CHANGED'}, {status:409});
+    }
+    if (restored.paused || !restored.max_autonomy || restored.launch_approved_sha!==deployedSha ||
+        !max2OneClickIntentMatches(restored.max2_one_click_intent,restored,policy))
+      return Response.json({ok:false,code:'MAX2_ROLLBACK_RESTORE_NOT_PERSISTED'}, {status:409});
+    return Response.json({ok:true,status:'MAX2_ROLLBACK_RESUMED',paused:false,max_autonomy:true,autonomy_started:false});
   }
 
   if (phase === 'release-rollback-restore') {
