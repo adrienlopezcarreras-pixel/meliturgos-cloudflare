@@ -195,6 +195,7 @@ test('cycle feedback separates runtime veto, no progress and reported progress',
     'Cycle MEL : progression signalée (REQUEST_RECORDED)');
   assert.equal(feedback(label, undefined), 'Cycle MEL : aucune progression confirmée');
   assert.ok(source.includes("if(feedback)feedback.textContent=autonomyCycleFeedback(label,d?.tick)"));
+  assert.ok(source.includes("d?.mission_request==='RUNTIME_TICK'"), 'manual mission requests show the real cycle result');
   assert.match(source, /exécution IPC et Ollama à confirmer par une preuve de travail/);
 });
 

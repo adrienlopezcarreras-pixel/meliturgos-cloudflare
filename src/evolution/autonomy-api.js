@@ -396,6 +396,14 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
       ? await repo.listActiveAutonomyJobs()
       : await repo.list({ full: true });
     const current = activeAutonomyMission(jobs);
+    if (!current && isNextMission) {
+      const tick = await runAutonomyRuntimeTick(env, {
+        repository: repo, fetchImpl, autonomyControlState, roadmap, ownerLeaseWaitMs: 90_000,
+      });
+      const state = await getAutonomyState(env, { repository: repo, autonomyControlState, roadmap });
+      return Response.json({ ok: true, mission_request: 'RUNTIME_TICK', tick, state },
+        { headers: { 'cache-control': 'no-store' } });
+    }
     if (!current || current.requested_by !== 'mel-autonomy')
       return Response.json({ ok: false, code: 'NO_ACTIVE_ROADMAP_MISSION' }, { status: 409, headers: { 'cache-control': 'no-store' } });
 

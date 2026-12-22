@@ -150,6 +150,75 @@ test('autonomy routes enforce method contracts', async () => {
   assert.equal(unauthenticatedDeleteMission.status, 401);
 });
 
+test('owner can request a real runtime cycle when no mission is active', async () => {
+  const f = fixture();
+  const response = await maybeHandleAutonomyApi(
+    new Request('http://mel/api/gen2/autonomy/next-mission', {
+      method: 'POST',
+      headers: { authorization: authHeader() },
+    }),
+    f.env,
+    {
+      repository: f.repository,
+      fetchImpl: f.fetchImpl,
+      roadmap: TEST_ROADMAP,
+      autonomyControlState: { control: { paused: false, max_autonomy: true, owner_stopped: false } },
+    },
+  );
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.mission_request, 'RUNTIME_TICK');
+  assert.equal(body.tick.ensured.created, true);
+  assert.equal(body.tick.job.roadmap_id, FIRST_AUTONOMY_ID);
+  assert.equal(body.tick.job.status, 'TEACHER_APPROVED');
+  assert.ok(f.aiCalls.length >= 2, 'the real runtime must retain Council-first admission');
+});
+
+test('an idle manual mission request reports a disabled MAX2 runtime without scheduling work', async () => {
+  const f = fixture();
+  f.env.MEL_AUTONOMY_ENGINE = 'MAX2_ONLY';
+  const response = await maybeHandleAutonomyApi(
+    new Request('http://mel/api/gen2/autonomy/next-mission', {
+      method: 'POST',
+      headers: { authorization: authHeader() },
+    }),
+    f.env,
+    {
+      repository: f.repository,
+      fetchImpl: f.fetchImpl,
+      roadmap: TEST_ROADMAP,
+      autonomyControlState: { control: { paused: false, max_autonomy: true, owner_stopped: false } },
+    },
+  );
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.mission_request, 'RUNTIME_TICK');
+  assert.equal(body.tick.progress?.block_reason || body.tick.status, 'MAX2_RUNTIME_DISABLED');
+  assert.equal((await f.repository.list()).length, 0);
+  assert.equal(f.aiCalls.length, 0);
+});
+
+test('an idle manual mission request cannot bypass owner pause', async () => {
+  const f = fixture();
+  const response = await maybeHandleAutonomyApi(
+    new Request('http://mel/api/gen2/autonomy/next-mission', {
+      method: 'POST',
+      headers: { authorization: authHeader() },
+    }),
+    f.env,
+    {
+      repository: f.repository,
+      fetchImpl: f.fetchImpl,
+      roadmap: TEST_ROADMAP,
+      autonomyControlState: { control: { paused: true, max_autonomy: false, owner_stopped: true } },
+    },
+  );
+  assert.equal(response.status, 409);
+  assert.equal((await response.json()).code, 'AUTONOMY_PAUSED');
+  assert.equal((await f.repository.list()).length, 0);
+  assert.equal(f.aiCalls.length, 0);
+});
+
 test('owner can defer a safe roadmap mission and persistently select the next one', async () => {
   const f = fixture();
   const created = await f.repository.create({
