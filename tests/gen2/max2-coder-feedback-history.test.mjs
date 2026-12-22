@@ -215,5 +215,9 @@ test('real SQLite verified learning insertion requires unchanged observation at 
   const racingDb={prepare(sql){const stmt=db.prepare(sql);if(!sql.startsWith('INSERT OR IGNORE'))return stmt;return {bind(...args){stmt.bind(...args);return {async run(){await db.prepare('DELETE FROM mentor_lessons WHERE id=?').bind(observationId).run();return stmt.run();}};}};}};
   assert.equal(await rememberVerifiedCoderOutcome({db:racingDb,job,operationId,candidate,proof,verify:async()=>true}),false);
   assert.equal(await db.prepare('SELECT id FROM mentor_lessons WHERE id=?').bind('max2-verified-'+operationId).first(),null);
+  await db.prepare('INSERT INTO mentor_lessons (id,job_id,goal,kind,outcome,evidence_json) VALUES (?,?,?,?,?,?)').bind(observationId,job.id,id+'@'+revision,'MAX2_CODER_OBSERVATION','OBSERVED',JSON.stringify(e)).run();
+  assert.equal(await rememberVerifiedCoderOutcome({db,job,operationId,candidate,proof,verify:async()=>true}),true);
+  assert.equal(await rememberVerifiedCoderOutcome({db,job,operationId,candidate,proof,verify:async()=>true}),false);
+  assert.equal((await db.prepare('SELECT outcome FROM mentor_lessons WHERE id=?').bind('max2-verified-'+operationId).first()).outcome,'VERIFIED_CI');
  }finally{db.close();}
 });
