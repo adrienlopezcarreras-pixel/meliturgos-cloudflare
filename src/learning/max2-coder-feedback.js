@@ -94,3 +94,15 @@ export async function countPinnedCoderIssues(db,specs){
  const stats=await readPinnedCoderIssueStats(db,specs);
  return new Map([...stats].filter(([,v])=>v.rejections>0).map(([model,v])=>[model,v.rejections]));
 }
+
+// A successful parser observation is not a successful implementation.
+// A caller must independently verify the candidate CI receipt before using
+// this predicate; it only checks the binding to the observed candidate.
+export function matchesVerifiedCoderCandidateCi(candidate,proof){
+ return typeof candidate?.sha==='string'&&/^[a-f0-9]{40}$/.test(candidate.sha)&&
+  typeof candidate.branch==='string'&&candidate.branch.startsWith('candidate/')&&
+  candidate.branch.length>'candidate/'.length&&proof?.verified===true&&
+  proof.workflow==='full-candidate-ci'&&proof.conclusion==='success'&&
+  Number.isSafeInteger(proof.run_id)&&proof.run_id>0&&
+  proof.head_sha===candidate.sha&&proof.head_branch===candidate.branch;
+}
