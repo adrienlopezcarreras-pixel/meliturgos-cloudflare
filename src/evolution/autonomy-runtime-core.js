@@ -883,7 +883,7 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
     ?selectProofRetryFormat({rejectedLines,rejectedDetails,rejectedGuided,preferLines:learned||retryLines,hasQuestions,linesAdmissible})
     :null;
   if(proofPlan&&retryStrategy&&(!selectedFormat&&(transport==='bounded-text-v1'||rejectedLines||rejectedDetails||rejectedGuided))){
-    throw Object.assign(new Error('MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED'),{code:'MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED'});
+    throw Object.assign(new Error('MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED'),{code:'MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED',candidateSha:inspection.candidate_sha});
   }
   const roadmapFormat=productionLocalOnly&&localFocus&&!incidentPlan&&!proofPlan&&roadmapPlanFormat(current,localFocus);
   const request = createTeacherReviewRequest({
@@ -1107,6 +1107,16 @@ async function prepareMax2TeacherFromScheduler({env,job,runtimeLeaseOwner,signal
     }
     if(isMax2ProofPlan(job)&&['MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED','MAX2_LOCAL_PROOF_MEMORY_UNAVAILABLE'].includes(error?.code)){
       signal?.throwIfAborted();
+      if(error.code==='MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED'&&/^[a-f0-9]{40}$/.test(error.candidateSha||'')){
+        const prior=job.result_json?.max2_strategy_block;
+        if(prior?.candidateSha!==error.candidateSha||prior?.code!==error.code){
+          await recheck(job);
+          await repository.update(job.id,{result_json:{...job.result_json,max2_strategy_block:{
+            code:error.code,candidateSha:error.candidateSha,roadmapId:job.optional_context?.roadmap_id,
+            blockedAt:Date.now(),replay:false
+          }}},{expected:job});
+        }
+      }
       return wait(error.code);
     }
     if(isMax2ProofPlan(job)&&['MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE','AUTONOMY_CODE_INSPECTION_FAILED',
