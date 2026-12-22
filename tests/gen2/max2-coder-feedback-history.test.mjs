@@ -59,6 +59,11 @@ test('verified outcomes require independent verification and are idempotent',asy
  assert.equal(await rememberVerifiedCoderOutcome({...input,verify:async()=>assert.fail('foreign contract must not verify')}),false);
  observationGoal=id+'@'+revision;
  assert.equal(stored,null);
+ const originalOperation=e.operationId;
+ e.operationId='local-'+'f'.repeat(64);
+ assert.equal(await rememberVerifiedCoderOutcome({...input,verify:async()=>assert.fail('foreign operation must not verify')}),false);
+ e.operationId=originalOperation;
+ assert.equal(stored,null);
  assert.equal(await rememberVerifiedCoderOutcome({...input,verify:async()=>false}),false);
  assert.equal(stored,null);
  e.issue='SYNTAX';
