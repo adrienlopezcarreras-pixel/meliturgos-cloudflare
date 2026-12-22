@@ -309,3 +309,30 @@ test('unavailable proof strategy memory requires blocked review without replay',
  assert.equal(result.blocked,true);
  assert.equal(result.replay,false);
 });
+
+
+test('proof retry selection never chooses a rejected or inadmissible format',async()=>{
+ const {selectProofRetryFormat}=await import('../../src/evolution/max2-incident-learning.js');
+ for(let mask=0;mask<64;mask++){
+  const [rejectedLines,rejectedDetails,rejectedGuided,preferLines,hasQuestions,linesAdmissible]=
+   Array.from({length:6},(_,i)=>Boolean(mask&(1<<i)));
+  const input={rejectedLines,rejectedDetails,rejectedGuided,preferLines,hasQuestions,linesAdmissible};
+  const selected=selectProofRetryFormat(input);
+  const admissible=[
+   !rejectedLines&&linesAdmissible?'details-en-v5':null,
+   !rejectedDetails&&hasQuestions?'details-en-v4':null,
+   !rejectedGuided&&hasQuestions?'keys-en-v3':null
+  ].filter(Boolean);
+  assert.ok(selected===null||admissible.includes(selected),JSON.stringify(input));
+  assert.equal(selected===null,admissible.length===0,JSON.stringify(input));
+ }
+});
+
+test('proof retries advance through three distinct formats and stop',async()=>{
+ const {selectProofRetryFormat}=await import('../../src/evolution/max2-incident-learning.js');
+ const context={hasQuestions:true,linesAdmissible:true};
+ assert.equal(selectProofRetryFormat(context),'details-en-v4');
+ assert.equal(selectProofRetryFormat({...context,rejectedDetails:true}),'details-en-v5');
+ assert.equal(selectProofRetryFormat({...context,rejectedDetails:true,rejectedLines:true}),'keys-en-v3');
+ assert.equal(selectProofRetryFormat({...context,rejectedDetails:true,rejectedLines:true,rejectedGuided:true}),null);
+});
