@@ -57,6 +57,7 @@ export function isMax2LocalTeacherRequest(job) {
 export function isMax2LocalTeacherApproval(job) {
   const b=job?.result_json?.teacher_bridge;
   return isMax2LocalTeacherRequest(job) && b.status==='ANSWERED' &&
+    b.request.spec?.strategy_recovery_review===undefined &&
     b.review?.request_id===b.request.request_id &&
     b.review?.target_sha===b.request.target_sha &&
     b.review?.verdict==='APPROVE_PLAN' && b.review?.development_allowed===true;
