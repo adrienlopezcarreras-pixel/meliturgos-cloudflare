@@ -42,7 +42,7 @@ test('verified outcomes require independent verification and are idempotent',asy
  const e={schema:'mel.max2.coder-observation/v1',operationId,model:LOCAL_PC_MODEL,modelDigest:'c'.repeat(64),resultDigest:'d'.repeat(64),baseCandidateSha:'e'.repeat(40),issue:'PARSED',validation:{validated:false}};
  let stored=null;
  const db={prepare(sql){return {bind(...args){return {
-  first:async()=>({job_id:job.id,goal:id+'@'+revision,evidence_json:JSON.stringify(e)}),
+  first:async()=>sql.startsWith('SELECT id FROM')?(stored?{id:stored[0]}:null):({job_id:job.id,goal:id+'@'+revision,evidence_json:JSON.stringify(e)}),
   run:async()=>{assert.match(sql,/INSERT OR IGNORE/);if(stored)return {meta:{changes:0}};stored=args;return {meta:{changes:1}};}
  };}};}};
  const input={db,job,operationId,candidate,proof};
@@ -62,7 +62,7 @@ test('verified outcomes require independent verification and are idempotent',asy
  assert.equal(await rememberVerifiedCoderOutcome({...input,verify}),true);
  assert.equal(stored[0],'max2-verified-'+operationId);
  assert.equal(stored[6],'VERIFIED_CI');
- assert.equal(await rememberVerifiedCoderOutcome({...input,verify}),false);
+ assert.equal(await rememberVerifiedCoderOutcome({...input,verify:async()=>{assert.fail('duplicate must not reverify');}}),false);
 });
 
 test('verified history excludes duplicate, unchanged and unpinned outcomes',async()=>{
