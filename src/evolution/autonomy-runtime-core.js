@@ -1,7 +1,7 @@
 import {resumeParkedTeacher,reinspectExhaustedCoreTeacher} from './max2-resume-parked-teacher.js';
 import {teacherProofTurn} from './max2-teacher-proof-turn.js';
 import {isolateDrainedInference} from './max2-inference-drain.js';
-import {collectIncidentLearningQuestions,collectProofLearningQuestions,preferLabelledProofPlan,rejectedLabelledProofPlan,rejectedProofPlanFormat,rejectedProofPlanFormats,selectProofRetryFormat} from './max2-incident-learning.js';
+import {collectIncidentLearningQuestions,collectProofLearningQuestions,preferLabelledProofPlan,rejectedLabelledProofPlan,rejectedProofPlanFormat,rejectedProofPlanFormats,selectProofRetryFormat,proofStrategyRecoveryProposal} from './max2-incident-learning.js';
 import { runMax2RuntimeHandoff, max2OnlyRuntime, max2OnlyDisabledReason } from './max2-runtime-handoff.js';
 import {isMax2ReceiptMission} from './max2-owner-cutover.js';
 import {inspectMax2RepairEvidence} from './max2-repair-evidence.js';
@@ -1117,12 +1117,19 @@ async function prepareMax2TeacherFromScheduler({env,job,runtimeLeaseOwner,signal
       signal?.throwIfAborted();
       if(error.code==='MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED'&&/^[a-f0-9]{40}$/.test(error.candidateSha||'')){
         const prior=job.result_json?.max2_strategy_block;
-        if(prior?.candidateSha!==error.candidateSha||prior?.code!==error.code){
+        const roadmapId=job.optional_context?.roadmap_id;
+        const sameBlock=prior?.candidateSha===error.candidateSha&&prior?.code===error.code&&prior?.roadmapId===roadmapId;
+        const block=sameBlock?prior:{
+          code:error.code,candidateSha:error.candidateSha,roadmapId,
+          blockedAt:Date.now(),replay:false
+        };
+        const proposal=proofStrategyRecoveryProposal(block);
+        const previous=job.result_json?.max2_strategy_recovery;
+        if(!sameBlock||(!previous&&proposal)){
           await recheck(job);
-          await repository.update(job.id,{result_json:{...job.result_json,max2_strategy_block:{
-            code:error.code,candidateSha:error.candidateSha,roadmapId:job.optional_context?.roadmap_id,
-            blockedAt:Date.now(),replay:false
-          }}},{expected:job});
+          await repository.update(job.id,{result_json:{...job.result_json,max2_strategy_block:block,
+            max2_strategy_recovery:proposal
+          }},{expected:job});
         }
       }
       return wait(error.code);
