@@ -100,6 +100,7 @@ test('verified outcomes require independent verification and are idempotent',asy
  assert.equal(await rememberVerifiedCoderOutcome({...input,verify}),true);
  assert.equal(stored[0],'max2-verified-'+operationId);
  assert.equal(stored[6],'VERIFIED_CI');
+ assert.deepEqual(JSON.parse(stored[5]),{schema:'mel.max2.verified-coder-outcome/v1',operationId,model:e.model,modelDigest:e.modelDigest,resultDigest:e.resultDigest,baseCandidateSha:e.baseCandidateSha,candidateSha:candidate.sha,candidateBranch:candidate.branch,runId:proof.run_id});
  assert.equal(await rememberVerifiedCoderOutcome({...input,verify:async()=>{assert.fail('duplicate must not reverify');}}),false);
 });
 
