@@ -149,16 +149,17 @@ const planCommandColumns = [0,1].map(i=>{
 // Read only a shape label from a completed incident or V7 proof plan. The database
 // never sends response bytes, field values, command ids or session ids.
 // This projection explains likely causes. Only the runtime validates plans.
-const shapes = new Set(['FORMAT','FIELDS','DECISION','PATH','BLANK','LENGTH','PLACEHOLDER','MULTILINE','TEMPLATE','MARKUP','REVIEW']);
+const shapes = new Set(['FORMAT','FIELDS','DECISION','PATH','BLANK','LENGTH','PLACEHOLDER','MULTILINE','TEMPLATE','MARKUP','REVIEW','TEXT']);
 const planShapeColumns = [0,1].map(i=>{
   const receipt=key=>"json_extract(dev_jobs.result_json,'$.max2_local_journal["+i+"]."+key+"')";
   const text="trim(json_extract(c.result_json,'$.outputs[0].text'),char(9,10,13,32))";
   const stripped="CASE WHEN lower(substr("+text+",1,7))=char(96,96,96)||'json' AND substr("+text+",-3)=char(96,96,96) THEN substr("+text+",8,length("+text+")-10) ELSE "+text+" END";
   const field=key=>"json_extract(dev_jobs.result_json,'$.teacher_bridge.request.spec."+key+"')";
   const short="(("+field('local_proof_format')+"='short-en-v1' OR ("+field('local_proof_format')+
-    " IN ('keys-en-v2','keys-en-v3','details-en-v4') AND "+field('local_proof_result')+"='ok-v1')) AND "+field('local_planning_prompt_version')+
+    " IN ('keys-en-v2','keys-en-v3','details-en-v4','details-en-v5') AND "+field('local_proof_result')+"='ok-v1')) AND "+field('local_planning_prompt_version')+
     "=7 AND "+field('local_proof_transport')+"='bounded-text-v1')";
-  const details="("+field('local_proof_format')+" IS 'details-en-v4')";
+  const lines="("+field('local_proof_format')+" IS 'details-en-v5')";
+  const details="("+field('local_proof_format')+" IS 'details-en-v4' OR "+lines+")";
   const count="(CASE WHEN "+details+" THEN 6 ELSE 9 END)";
   const pick=(old,key)=>"json_extract(body,CASE WHEN "+short+" THEN '$."+key+"' ELSE '$."+old+"' END)";
   return `CASE WHEN status='TEACHER_APPROVED' AND json_extract(result_json,'$.work_dag.status')='COMPLETED'
@@ -176,6 +177,8 @@ const planShapeColumns = [0,1].map(i=>{
           AND json_extract(optional_context,'$.code_paths[0]')='src/capabilities/default-bus.js'))
     AND ${receipt('schema')}='mel.max2.local-receipt/v1' AND ${receipt('nodeId')}='max2-plan-${i+1}'
     THEN (SELECT CASE
+      WHEN ${lines} AND ${short} AND length(body)<=4000 AND NOT json_valid(body)
+        AND length(body)-length(replace(body,char(10),''))=5 THEN 'TEXT'
       WHEN body IS NULL OR length(body)>4000 OR NOT json_valid(body) THEN 'FORMAT'
       WHEN ${field('local_proof_format')} IS NOT NULL AND COALESCE(${short},0)=0 THEN 'FIELDS'
       WHEN json_type(body)!='object' OR (SELECT count(*) FROM json_each(body))!=${count} OR
@@ -191,7 +194,8 @@ const planShapeColumns = [0,1].map(i=>{
           THEN json_extract(dev_jobs.optional_context,'$.code_paths[0]')
         ELSE json_extract(dev_jobs.result_json,'$.teacher_bridge.request.spec.local_focus.ranges[0].path') END THEN 'PATH'
       WHEN EXISTS(SELECT 1 FROM json_each(body) WHERE key NOT IN ('LIVE_CHECKS','live_checks') AND trim(value)='') THEN 'BLANK'
-      WHEN EXISTS(SELECT 1 FROM json_each(body) WHERE key NOT IN ('FICHIERS','path') AND length(value)>48) THEN 'LENGTH'
+      WHEN ${lines} AND (SELECT max(length(value))>96 OR sum(length(value))>288 FROM json_each(body)) THEN 'LENGTH'
+      WHEN NOT ${lines} AND EXISTS(SELECT 1 FROM json_each(body) WHERE key NOT IN ('FICHIERS','path') AND length(value)>48) THEN 'LENGTH'
       WHEN EXISTS(SELECT 1 FROM json_each(body) WHERE lower(trim(value)) IN
         ('none','null','n/a','na','-','...','todo','no','non','aucun','aucune','false','tbd','sans objet',
         '无','無','暂无','暫無','没有','沒有','不适用','不適用','无风险','無風險')) THEN 'PLACEHOLDER'

@@ -21,16 +21,18 @@ const plan={decision:'IMPLEMENT',path:item.code_paths[0],live_checks:'',fix:'che
  test:'reject missing entries',risk:'empty archive',rollback:'revert changes',acceptance:'two cases pass'};
 const valid={handler:'async input=>{if(!env.history?.length)throw Error("EMPTY");return {ok:env.history.length>0}}',fixture:{history:[1]}};
 const {decision,path,live_checks,...details}=plan;
+const labels=Object.entries({...details,test:'Reject a missing entry when the local history is empty'}).map(([k,v])=>k+': '+v).join('\n');
 const nativePlan={DECISION:decision,FICHIERS:path,LIVE_CHECKS:live_checks,CHANGEMENTS:details.fix,
  REUTILISATION:details.reuse,TESTS:details.test,RISQUES:details.risk,ROLLBACK:details.rollback,CRITERES_DE_FIN:details.acceptance};
 function planningReply(n,mode){
+ if((n===9||n===10)&&mode==='plan pair')return labels;
  if(n===6)return mode==='plan native'?{...nativePlan,FICHIERS:'src/wrong.js'}:{...plan,path:'src/wrong.js'};
  if(n===7)return mode==='plan native'?{...nativePlan,TESTS:''}:mode==='plan valid'?plan:{...plan,test:''};
  if(n===9||n===10)return mode==='plan repeat'?{...details,risk:''}:details;
  if(n===11||n===8&&mode==='plan valid')return {check:'env.history?.length > 0',fixture:{history:[1]}};
 }
 export function registerCodeRejection({fixture,sha}){
- for(const mode of ['in place','after release','yield','interrupt','exhausted','plan pair','plan native','plan valid','plan repeat',...Object.keys(interruptions)])test('V7 code rejection reopens only a confirmed invalid proposal '+mode,()=>fixture(async f=>{
+ for(const mode of ['in place','after release','yield','interrupt','exhausted','plan pair','plan native','plan valid','plan repeat','learned',...Object.keys(interruptions)])test('V7 code rejection reopens only a confirmed invalid proposal '+mode,()=>fixture(async f=>{
   const rotate=mode==='after release'||mode==='unclaimed'||mode==='cancelledAfterRelease';
   const {db,env,control,canonical,job}=f;
   let head=sha;
@@ -87,10 +89,29 @@ export function registerCodeRejection({fixture,sha}){
    }finally{db.prepare=prepare;}
   };
   let last;
+  if(mode==='learned'){
+   const {preferLabelledProofPlan}=await import('../../src/evolution/max2-incident-learning.js');
+   const now=Date.now();
+   const record=(n,id,deviceId='pc-1',at=now)=>db.prepare("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,'REJECTED',?)")
+    .bind('max2-rejected-plan:'+String(n).padStart(64,'0'),at,JSON.stringify({reason:'MAX2_LOCAL_PROOF_PAIR_REJECTED',replaySafe:false,
+     job:{requested_by:'mel-autonomy',optional_context:{roadmap_id:'ROADMAP-PROOF-'+id,proof_recipe_only:true},
+     result_json:{teacher_bridge:{request:{spec:{local_planning_prompt_version:7}}},max2_local_journal:[{},{deviceId,nodeId:'max2-plan-2'}]}}})).run();
+   await record(1,'GEN2-30');await record(2,'GEN2-30');await record(3,'GEN2-31','other');
+   await record(4,'GEN2-31','pc-1',now-86400000);
+   assert.equal(await preferLabelledProofPlan(db,'pc-1',now),false);
+   assert.equal(f.dispatches(),0);
+   await record(5,'GEN2-31');
+   assert.equal(await preferLabelledProofPlan(db,'pc-1',now),true);
+  }
   for(let n=0;n<10&&f.dispatches()<4;n++)last=await tick();
   assert.equal(f.dispatches(),4,JSON.stringify(last.max2||last.progress));
   const pending=await read(),j=pending.result_json,rec=j.max2_local_journal.at(-1);
   assert.equal(j.teacher_bridge.request.spec.local_proof_code,'handler-fixture-v1');
+  if(mode==='learned'){
+   assert.equal(j.teacher_bridge.request.spec.local_proof_format,'details-en-v5');
+   assert.equal(j.teacher_bridge.request.spec.local_proof_questions,undefined);
+   assert.ok(!JSON.stringify(j.teacher_bridge.request).includes('GEN2-31'));
+  }
   const row=async()=>db.prepare('SELECT * FROM computer_commands WHERE id=?').bind(rec.commandId).first();
   const original=await row(),result=JSON.parse(original.result_json);
   const c=JSON.parse((await db.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first()).metadata_json);
@@ -209,7 +230,7 @@ export function registerCodeRejection({fixture,sha}){
     const req=(await read()).result_json.teacher_bridge.request;
     assert.notEqual(req.request_id,fresh.request_id);
     assert.equal(req.target_sha,head);
-    assert.equal(req.spec.local_proof_format,'details-en-v4');
+    assert.equal(req.spec.local_proof_format,mode==='plan native'?'details-en-v4':'details-en-v5');
     assert.equal(req.spec.local_proof_path,item.code_paths[0]);
     assert.equal(req.spec.local_proof_code,'check-fixture-v2');
     assert.equal(f.dispatches(),7);
@@ -316,7 +337,7 @@ export function registerCodeRejection({fixture,sha}){
   assert.equal(corrected.result_json.max2_council_journal,undefined);
   }finally{cleanup();}
  },{runtimeGenerated:true,correctedPrompt:true,proofTask:'text',planningVersion:7,
-    replyToCode:n=>mode.startsWith('plan ')&&n>=6?planningReply(n,mode):[2,3].includes(n%4)?plan:n%4!==0?null:
+    replyToCode:n=>mode.startsWith('plan ')&&n>=6?planningReply(n,mode):[2,3].includes(n%4)?(mode==='learned'?labels:plan):n%4!==0?null:
       n===8&&!['yield','interrupt','exhausted'].includes(mode)?{check:'env.history?.length > 0',fixture:{history:[1]}}:
       n===12&&mode==='yield'?['env.history?.length > 0',{history:[1]}]:
       {handler:'async input=>{return {ok:true}}',fixture:{history:[1]}}}));

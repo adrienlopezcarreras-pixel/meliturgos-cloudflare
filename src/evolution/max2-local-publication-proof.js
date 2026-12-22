@@ -85,7 +85,7 @@ export async function verifyMax2LocalPublicationReceipts(db,job,grant){
      const spec=j.teacher_bridge?.request?.spec;
      const response=spec?.local_roadmap_format===undefined?canonicalProofResponse(value,spec):
       roadmapPlanResponse(value,job,spec,p.inspected_files);
-     chosen=p.selected.text===localPlanText(response,spec?.local_planning_prompt_version,p.inspected_files);
+     chosen=p.selected.text===localPlanText(response,spec?.local_planning_prompt_version,p.inspected_files,spec);
     }catch{return invalid('MAX2_LOCAL_SELECTED_PLAN_INVALID');}
    }
   }

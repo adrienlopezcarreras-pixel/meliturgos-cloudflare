@@ -1,7 +1,7 @@
 import {resumeParkedTeacher,reinspectExhaustedCoreTeacher} from './max2-resume-parked-teacher.js';
 import {teacherProofTurn} from './max2-teacher-proof-turn.js';
 import {isolateDrainedInference} from './max2-inference-drain.js';
-import {collectIncidentLearningQuestions,collectProofLearningQuestions} from './max2-incident-learning.js';
+import {collectIncidentLearningQuestions,collectProofLearningQuestions,preferLabelledProofPlan} from './max2-incident-learning.js';
 import { runMax2RuntimeHandoff, max2OnlyRuntime, max2OnlyDisabledReason } from './max2-runtime-handoff.js';
 import {isMax2ReceiptMission} from './max2-owner-cutover.js';
 import {inspectMax2RepairEvidence} from './max2-repair-evidence.js';
@@ -564,7 +564,7 @@ function requestedInspectionQueries(job) {
 }
 
 import {isCoderFeedback,previousCoderFeedback} from '../learning/max2-coder-feedback.js';
-import {INCIDENT_FIELDS_FORMAT,isMax2ProofPlan,PROOF_DETAILS,proofQuestionText,localPlanTransport} from './max2-local-plan-json.js';
+import {INCIDENT_FIELDS_FORMAT,isMax2ProofPlan,PROOF_DETAILS,PROOF_SHORT_LINES,proofQuestionText,localPlanTransport} from './max2-local-plan-json.js';
 import {roadmapPlanFormat} from './max2-roadmap-plan.js';
 import {codeContractForRoadmapJob} from '../roadmap/roadmap-code-contracts.js';
 import {initialLocalContract,selectLocalCodeFocus} from './max2-roadmap-focus.js';
@@ -817,8 +817,11 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
   const issues=proofPlan&&current.result_json?.max2_plan_recovery?.issues;
   const retryDetails=!!proofQuestionText(issues,PROOF_DETAILS);
   const proofQuestions=retryDetails?issues:proofPlan?await collectProofLearningQuestions(env.DB,current):null;
+  const learned=proofPlan&&!proofQuestions&&env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED==='OWNER_SIGNED_CANDIDATE'&&
+    await preferLabelledProofPlan(env.DB,(await import('./max2-one-click-policy.js')).readMax2OneClickPolicy(env)?.implementationSpec?.deviceId,Date.now());
+  const detailFormat=learned||retryDetails&&issues.some(id=>id==='FORMAT'||id==='LENGTH')?PROOF_SHORT_LINES:PROOF_DETAILS;
   const learningQuestions=incidentPlan?await collectIncidentLearningQuestions(env.DB,current):null;
-  const transport=incidentPlan||proofPlan?await localPlanTransport(env,Date.now(),retryDetails):null;
+  const transport=incidentPlan||proofPlan?await localPlanTransport(env,Date.now(),retryDetails||learned):null;
   const roadmapFormat=productionLocalOnly&&localFocus&&!incidentPlan&&!proofPlan&&roadmapPlanFormat(current,localFocus);
   const request = createTeacherReviewRequest({
     goal: current.goal,
@@ -854,7 +857,7 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
            'pair-v3':current.result_json?.max2_code_recovery?.attempt>=1?
            'check-fixture-v2':'handler-fixture-v1'}:{}),
       ...(proofPlan&&transport==='bounded-text-v1'?{local_proof_transport:transport,
-        ...(retryDetails?{local_proof_format:PROOF_DETAILS,local_proof_path:requiredPath}:
+        ...(retryDetails||learned?{local_proof_format:detailFormat,local_proof_path:requiredPath}:
           {local_proof_format:proofQuestions?'keys-en-v3':'keys-en-v2'})}:{}),
       ...(localFocus&&feedback ? {local_coder_feedback:feedback} : {}),
       next: reviewOnly ? 'Review only; implementation requires a separate exact owner cutover.' : 'ChatGPT Teacher reviews repository evidence and may implement the smallest tested candidate change.',

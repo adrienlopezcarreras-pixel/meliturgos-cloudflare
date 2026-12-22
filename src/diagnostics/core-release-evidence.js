@@ -31,6 +31,10 @@ export async function inspectDeployedCi(repo,sha,get){
     ['push','workflow_dispatch'].includes(x.event)&&x.name===name&&x.path==='.github/workflows/'+name+'.yml'&&
     x.repository?.full_name===repo&&positive(x.repository.id)&&x.head_repository?.full_name===repo&&x.head_repository.id===x.repository.id);
   }
+  // The new Worker may start its first heartbeat while its own deployment
+  // is finishing. This observation is never a successful release receipt.
+  if(name==='deploy-cloudflare-release'&&runs.length===1&&runs[0].status==='in_progress'&&runs[0].conclusion===null)
+   check(false,'CANDIDATE_RELEASE_IN_PROGRESS');
   const passed=runs.filter(green);
   check(passed.length===1,'CANDIDATE_CI_RUN_NOT_GREEN');
   const x=passed[0];

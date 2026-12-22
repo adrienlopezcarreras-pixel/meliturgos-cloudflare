@@ -30,11 +30,16 @@ export async function checkCoreReaders(env,createBus,now=Date.now){
  const control=await readAutonomyControl(db);
  if(!active(control,worker))return 'SKIPPED';
  const prior=await load(db),start=now();
- if(!Number.isSafeInteger(start)||start<1||prior&&(prior.last_seen>=start||
-    fresh(prior,start)&&sameScope(prior,worker,control)))return 'SKIPPED';
+ if(!Number.isSafeInteger(start)||start<1||prior?.last_seen>=start)return 'SKIPPED';
+ // Reuse the normal reservation, owner epoch and evidence checks. Only
+ // the first observation of a pending release gets an early follow-up.
+ const same=prior&&sameScope(prior,worker,control);
+ const followUp=same&&prior.status==='MATCHED'&&fresh(prior,start)&&
+  start-prior.last_seen>=120000&&JSON.parse(prior.metadata_json).ci_issue==='PUBLISHING';
+ if(same&&fresh(prior,start)&&!followUp)return 'SKIPPED';
  const scope={worker,version:control.owner_control_version};
  // Retain a same-epoch audited receipt during this short, fenced refresh.
- const priorCi=prior?.status==='MATCHED'&&sameScope(prior,worker,control)?JSON.parse(prior.metadata_json).ci:null;
+ const priorCi=prior?.status==='MATCHED'&&same?JSON.parse(prior.metadata_json).ci:null;
  const reservation=JSON.stringify({...scope,nonce:crypto.randomUUID(),...(priorCi?{ci:priorCi}:{})});
  const claimed=await db.prepare(
   "INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) SELECT ?,?,'CHECKING',? WHERE "+check+
@@ -56,6 +61,7 @@ export async function checkCoreReaders(env,createBus,now=Date.now){
    if(!ci)ci_issue='AUDIT';
   }catch(error){
    ci_issue=({
+    CANDIDATE_RELEASE_IN_PROGRESS:followUp?'RUN':'PUBLISHING',
     CANDIDATE_CI_RUN_NOT_GREEN:'RUN',CANDIDATE_CI_ORDER_UNPROVEN:'ORDER',
     CANDIDATE_CI_ARTIFACT_UNVERIFIED:'ARTIFACT',CANDIDATE_CI_EVIDENCE_INCOMPLETE:'EVIDENCE'
    })[error?.code];
@@ -90,6 +96,7 @@ export async function readCoreReaderCheck(db,now,worker){
  const ci=proof.state==='MATCHED'?await readAuditedCi(db,key,worker,now,row.last_seen-120001):null;
  const ciIssue=JSON.parse(row.metadata_json).ci_issue;
  const issues={
+  PUBLISHING:'La publication de cette version est encore en cours.',
   RUN:'Une exécution de CI ou de publication attend encore un résultat positif.',
   ORDER:'Je ne peux pas confirmer que la CI a réussi avant la mise en production.',
   ARTIFACT:'Une pièce de la CI est périmée ou ne correspond pas à cette version.',
@@ -101,6 +108,8 @@ export async function readCoreReaderCheck(db,now,worker){
  return {at:row.last_seen,matched:row.status==='MATCHED',scope:'single-file',
    text:'Accès au code · '+worker.slice(0,10)+' · '+new Date(row.last_seen).toISOString().slice(11,16)+' UTC. '+detail+
    (ci?' CI #'+ci.ci_id+' validée avant le déploiement #'+ci.release_id+'. Tests et attestation des dépendances présents.':
-     proof.state==='MATCHED'?' '+failure+' Je revérifierai au prochain contrôle du code si MAX2 reste actif.':'')+
+     proof.state==='MATCHED'?' '+failure+(ciIssue==='PUBLISHING'?
+       ' Je relirai les preuves après deux minutes si MAX2 reste actif.':
+       ' Je revérifierai au prochain contrôle du code si MAX2 reste actif.'):'')+
    (row.status==='INCOMPLETE'?' Prochain contrôle automatique après dix minutes si MAX2 reste actif.':'')};
 }

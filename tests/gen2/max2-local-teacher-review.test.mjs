@@ -214,7 +214,7 @@ async function fixture(fn,{replyToCode=null,manualClaims=false,ownerProfile=null
       .bind(row.id,row.device_id,...fence.bindings).first();
      assert.equal(claim?.id,row.id);
      const result={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',
-      ollama_cloud_disabled:true,model:payload.model,model_digest:payload.model_digest,text:JSON.stringify(reply)}]};
+      ollama_cloud_disabled:true,model:payload.model,model_digest:payload.model_digest,text:typeof reply==='string'?reply:JSON.stringify(reply)}]};
      await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',result_json=?,claimed_at=created_at,finished_at=? WHERE id=?")
       .bind(JSON.stringify(result),Date.now(),row.id).run();
      continue;
