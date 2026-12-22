@@ -115,7 +115,7 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
       (op.modelDigest===undefined&&plan.steps[0].payload.required_compute_profile!=='light')||
       JSON.stringify(plan.steps[0].payload?.messages)!==JSON.stringify(payload.messages)||
       plan.steps[0].payload?.schema_mode!==payload.schema_mode||plan.steps[0].payload?.max_tokens!==payload.max_tokens||plan.steps[0].payload?.owner_inference_deadline_ms!==record.deadlineAt||
-      !completedMax2LocalCommand(row,record.deadlineAt)||
+      !completedMax2LocalCommand(row,record.deadlineAt,now())||
       evaluateOptionalAiResultProof({plan,result}).ok!==true||!isMax2LocalOutputComplete(result.outputs[0],payload.max_tokens)||
       result.outputs[0].network_scope!=='localhost-only'||
       (op.modelDigest!==undefined&&result.outputs[0].model_digest!==op.modelDigest))return wait('MAX2_LOCAL_RESULT_UNVERIFIED');
