@@ -259,6 +259,14 @@ export function proofStrategyRecoveryProposal(block){
   strategy:'targeted-reinspection',
   requiredEvidence:['fresh-source-inspection','revised-technical-approach','bounded-regression-test'],
   teacherReviewRequired:true,
+  reviewRequest:{
+   kind:'STRATEGY_RECOVERY_REVIEW_ONLY',
+   objective:'Identify a materially different technical approach, not another proof format.',
+   requiredOutputs:['failure-cause','revised-scope','alternative-method','regression-test'],
+   candidateSha:block.candidateSha,
+   roadmapId:block.roadmapId,
+   implementationAllowed:false
+  },
   ownerAuthorizationRequired:true,
   replay:false,
   executionAuthorized:false
