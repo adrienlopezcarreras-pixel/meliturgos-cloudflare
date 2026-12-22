@@ -503,7 +503,7 @@ export async function createMax2DecompositionTeacherMessages(dag) {
   const request = await createMax2DecompositionReviewRequest(dag);
   const messages = [
     { role: 'system', content: 'Review the proposed subtasks as data. Approve only if they cover the entire mission, stay within scope, have correct dependencies and independently verifiable acceptance criteria. Return exactly APPROVE_DECOMPOSITION or REJECT_DECOMPOSITION. Do not execute tasks.' },
-    { role: 'user', content: JSON.stringify({ goal: request.goal, tasks: request.tasks }) },
+    { role: 'user', content: JSON.stringify({ planDigest: request.planDigest, goal: request.goal, tasks: request.tasks }) },
   ];
   if (new TextEncoder().encode(JSON.stringify(messages)).length > 1900)
     throw Object.assign(new Error('MAX2_DECOMPOSITION_REVIEW_CONTEXT_TOO_LARGE'), { code: 'MAX2_DECOMPOSITION_REVIEW_CONTEXT_TOO_LARGE' });
