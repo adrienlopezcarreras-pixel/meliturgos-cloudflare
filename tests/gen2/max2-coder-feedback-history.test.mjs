@@ -42,12 +42,16 @@ test('verified outcomes require independent verification and are idempotent',asy
  const candidate={sha:'b'.repeat(40),branch:'candidate/learning'};
  const proof={verified:true,workflow:'full-candidate-ci',conclusion:'success',run_id:42,head_sha:candidate.sha,head_branch:candidate.branch};
  const e={schema:'mel.max2.coder-observation/v1',operationId,model:LOCAL_PC_MODEL,modelDigest:'c'.repeat(64),resultDigest:'d'.repeat(64),baseCandidateSha:'e'.repeat(40),issue:'PARSED',validation:{validated:false}};
- let stored=null;
+ let stored=null, observationPresent=true;
  const db={prepare(sql){return {bind(...args){return {
-  first:async()=>sql.startsWith('SELECT id FROM')?(stored?{id:stored[0]}:null):({job_id:job.id,goal:id+'@'+revision,evidence_json:JSON.stringify(e)}),
+  first:async()=>sql.startsWith('SELECT id FROM')?(stored?{id:stored[0]}:null):(observationPresent?{job_id:job.id,goal:id+'@'+revision,evidence_json:JSON.stringify(e)}:null),
   run:async()=>{assert.match(sql,/INSERT OR IGNORE/);if(stored)return {meta:{changes:0}};stored=args;return {meta:{changes:1}};}
  };}};}};
  const input={db,job,operationId,candidate,proof};
+ observationPresent=false;
+ assert.equal(await rememberVerifiedCoderOutcome({...input,verify:async()=>assert.fail('missing observation must not verify')}),false);
+ assert.equal(stored,null);
+ observationPresent=true;
  assert.equal(await rememberVerifiedCoderOutcome({...input,verify:async()=>false}),false);
  assert.equal(stored,null);
  e.issue='SYNTAX';
