@@ -781,6 +781,11 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
   if (current.result_json?.teacher_bridge?.status === 'ANSWERED') {
     const council=fenced&&productionLocalOnly&&isMax2ProofPlan(current)?proofStrategyCouncilProposal(current):null;
     if(council){
+      // An unchanged, already persisted proposal is waiting for an independent quorum.
+      // Do not repeatedly spend the inspection budget while that prerequisite is absent.
+      if(JSON.stringify(current.result_json.max2_strategy_council)===JSON.stringify(council))
+        throw Object.assign(new Error('MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED'),{
+          code:'MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED',candidateSha:council.candidateSha});
       const inspection=await inspectCandidateCode(env,current,{fetchImpl,minimal:true,localContract:initialLocalContract(current)});
       signal?.throwIfAborted();
       await admitLocal(current);
