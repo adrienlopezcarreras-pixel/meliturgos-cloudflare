@@ -1,7 +1,7 @@
 import {resumeParkedTeacher,reinspectExhaustedCoreTeacher} from './max2-resume-parked-teacher.js';
 import {teacherProofTurn} from './max2-teacher-proof-turn.js';
 import {isolateDrainedInference} from './max2-inference-drain.js';
-import {collectIncidentLearningQuestions,collectProofLearningQuestions,preferLabelledProofPlan,rejectedLabelledProofPlan,rejectedProofPlanFormat} from './max2-incident-learning.js';
+import {collectIncidentLearningQuestions,collectProofLearningQuestions,preferLabelledProofPlan,rejectedLabelledProofPlan,rejectedProofPlanFormat,rejectedProofPlanFormats} from './max2-incident-learning.js';
 import { runMax2RuntimeHandoff, max2OnlyRuntime, max2OnlyDisabledReason } from './max2-runtime-handoff.js';
 import {isMax2ReceiptMission} from './max2-owner-cutover.js';
 import {inspectMax2RepairEvidence} from './max2-repair-evidence.js';
@@ -867,9 +867,10 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
   const proofQuestions=retryDetails?issues:proofPlan?await collectProofLearningQuestions(env.DB,current):null;
   const learned=proofPlan&&!proofQuestions&&env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED==='OWNER_SIGNED_CANDIDATE'&&
     await preferLabelledProofPlan(env.DB,(await import('./max2-one-click-policy.js')).readMax2OneClickPolicy(env)?.implementationSpec?.deviceId,Date.now());
-  const rejectedLines=proofPlan&&await rejectedLabelledProofPlan(env.DB,current);
+  const rejectedFormats=proofPlan?await rejectedProofPlanFormats(env.DB,current,inspection.candidate_sha):[];
+  const rejectedLines=proofPlan&&(rejectedFormats.includes(PROOF_SHORT_LINES)||await rejectedLabelledProofPlan(env.DB,current));
   const retryLines=retryDetails&&issues.some(id=>id==='FORMAT'||id==='LENGTH');
-  const rejectedDetails=proofPlan&&!rejectedLines&&await rejectedProofPlanFormat(env.DB,current,PROOF_DETAILS);
+  const rejectedDetails=proofPlan&&(rejectedFormats.includes(PROOF_DETAILS)||await rejectedProofPlanFormat(env.DB,current,PROOF_DETAILS));
   const detailFormat=(learned||retryLines||rejectedDetails)&&!rejectedLines?PROOF_SHORT_LINES:PROOF_DETAILS;
   const learningQuestions=incidentPlan?await collectIncidentLearningQuestions(env.DB,current):null;
   const transport=incidentPlan||proofPlan?await localPlanTransport(env,Date.now(),retryDetails||learned||rejectedLines||rejectedDetails):null;
