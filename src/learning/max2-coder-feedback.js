@@ -3,6 +3,7 @@
 // is still an observation, never a verified solution or execution grant.
 import {MentorMemoryRepository,MAX2_CODER_OBSERVATION as kind} from './mentor-memory.js';
 import {roadmapContractRevision,codeContractForRoadmapJob} from '../roadmap/roadmap-code-contracts.js';
+import {LOCAL_PC_MODEL,LOCAL_PC_CODER_MODEL} from '../models/local-pc-model.js';
 import {planSha256} from '../portability/atomic-dispatch.mjs';
 
 const schema='mel.max2.coder-observation/v1';
@@ -44,6 +45,7 @@ export async function rememberCoderResult({db,job,operation,result,error,verify}
  const memory=new MentorMemoryRepository(db);
  await memory.remember({id,job_id:job.id,kind,goal:key,lesson:issue,outcome:'OBSERVED',tags:['max2','local-only'],
   evidence:{schema,operationId:result.operationId,resultDigest:result.resultDigest,modelDigest:result.modelDigest,
+   ...([LOCAL_PC_MODEL,LOCAL_PC_CODER_MODEL].includes(operation.model)&&result.model===operation.model?{model:operation.model}:{}),
    issue,validation:{validated:false}}});
  return true;
 }
