@@ -179,3 +179,19 @@ test('pinned eligibility precedes adaptive ranking and never bypasses CPU restri
   assert.equal(blocked.ok, false);
   assert.equal(blocked.cloudFallbackAllowed, false);
 });
+
+test('verified learning breaks comparable local coder ties without granting authority',async()=>{
+ const coderIssueStats=new Map([[LOCAL_PC_CODER_MODEL,{observations:8,rejections:1}],[LOCAL_PC_MODEL,{observations:8,rejections:1}]]);
+ const verifiedCoderSuccesses=new Map([[LOCAL_PC_CODER_MODEL,1],[LOCAL_PC_MODEL,4]]);
+ const input={phase:'IMPLEMENT',telemetry:{cpu_percent:10},profile:'light',coderIssueStats,verifiedCoderSuccesses};
+ const learned=await selectAdaptiveLocalModel(input);
+ assert.equal(learned.model,LOCAL_PC_MODEL);
+ assert.equal(learned.activationAuthorized,false);
+ assert.equal(learned.cloudFallbackAllowed,false);
+ assert.equal((await selectAdaptiveLocalModel({...input,verifiedCoderSuccesses:null})).model,LOCAL_PC_CODER_MODEL);
+ assert.equal((await selectAdaptiveLocalModel({...input,eligibleModelIds:[LOCAL_PC_CODER_MODEL]})).model,LOCAL_PC_CODER_MODEL);
+ assert.equal((await selectAdaptiveLocalModel({...input,telemetry:{cpu_percent:90}})).ok,false);
+ for(const n of [3,8,-1,NaN]){
+  assert.equal((await selectAdaptiveLocalModel({...input,verifiedCoderSuccesses:new Map([[LOCAL_PC_CODER_MODEL,1],[LOCAL_PC_MODEL,n]])})).model,LOCAL_PC_CODER_MODEL);
+ }
+});
