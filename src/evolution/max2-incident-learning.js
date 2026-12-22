@@ -273,6 +273,27 @@ export function proofStrategyRecoveryProposal(block){
  };
 }
 
+// A Teacher recommendation is untrusted diagnostic evidence, not an
+// executable instruction. Council must evaluate it against fresh source.
+export function proofStrategyCouncilProposal(job){
+ const result=job?.result_json,block=result?.max2_strategy_block;
+ const record=result?.max2_strategy_recovery_review,review=record?.review;
+ const request=result?.teacher_bridge?.request;
+ if(!proofStrategyRecoveryProposal(block)||block.roadmapId!==job.optional_context?.roadmap_id||
+    record?.targetSha!==block.candidateSha||record?.roadmapId!==block.roadmapId||
+    record?.executionAuthorized!==false||record?.replay!==false||
+    request?.spec?.strategy_recovery_review?.kind!=='STRATEGY_RECOVERY_REVIEW_ONLY'||
+    request.target_sha!==block.candidateSha||request.request_id!==record.requestId||
+    review?.request_id!==record.requestId||review?.target_sha!==block.candidateSha||
+    review?.development_allowed!==false||!['APPROVE_PLAN','NEEDS_CHANGES','REJECT'].includes(review?.verdict)||
+    typeof review.feedback!=='string'||!review.feedback.trim()||review.feedback.length>400)return null;
+ return {schema:'mel.max2.strategy-council-review/v1',candidateSha:block.candidateSha,
+  roadmapId:block.roadmapId,teacherRequestId:record.requestId,
+  recommendation:{verdict:review.verdict,feedback:review.feedback},
+  requiredChecks:['fresh-inspection','materially-different-method','regression-test','owner-authority'],
+  executionAuthorized:false,replay:false};
+}
+
  // Pure selection: never return a rejected format; null means review required.
 export function selectProofRetryFormat({rejectedLines=false,rejectedDetails=false,rejectedGuided=false,preferLines=false,hasQuestions=false,linesAdmissible=preferLines||rejectedDetails}={}){
  if(rejectedLines&&rejectedDetails)return !rejectedGuided&&hasQuestions?'keys-en-v3':null;
