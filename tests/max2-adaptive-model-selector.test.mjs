@@ -223,3 +223,25 @@ test('adaptive resource checks reject invalid Companion observations', async () 
     assert.equal(result.cloudFallbackAllowed, false);
   }
 });
+
+
+test('pinned adaptive recommendation rejects partial canonical resource snapshots', async () => {
+  const snapshot = { cpu_percent: 10, free_ram_mb: 4096, active_jobs: 0, observed_at: Date.now(), gpu_available: false };
+  const readiness = { ok: true, execution_policy: 'LOCAL_ONLY', device_id: 'pc-1', profile: 'light', adaptive_telemetry: snapshot };
+  const modelSpecs = [{ model: LOCAL_PC_CODER_MODEL, deviceId: 'pc-1', modelDigest: 'a'.repeat(64) }];
+  const recommend = adaptive_telemetry => recommendPinnedAdaptiveModel({ readiness: { ...readiness, adaptive_telemetry }, modelSpecs, phase: 'IMPLEMENT' });
+  assert.equal((await recommend(snapshot)).ok, true);
+  for (const key of ['free_ram_mb', 'active_jobs', 'observed_at', 'gpu_available']) {
+    const partial = { ...snapshot };
+    delete partial[key];
+    const result = await recommend(partial);
+    assert.equal(result.ok, false, key);
+    assert.equal(result.cloudFallbackAllowed, false);
+    assert.equal(result.activationAuthorized, false);
+  }
+  for (const gpu_available of [null, 0, 'false']) {
+    const result = await recommend({ ...snapshot, gpu_available });
+    assert.equal(result.ok, false);
+    assert.equal(result.cloudFallbackAllowed, false);
+  }
+});
