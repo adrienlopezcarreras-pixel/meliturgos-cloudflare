@@ -75,6 +75,7 @@ export async function inspectCpuPlanAbort({env,job,record,op,payload,row,now}){
 
 export async function cpuPlanReady(env,op,after,now){
  if(!Number.isSafeInteger(now)||!Number.isSafeInteger(after)||after<=0||now<after)return false;
+ if(typeof op?.deviceId!=='string'||!op.deviceId.trim())return false;
  const ready=await readMax2LocalReadiness(env,{requirePinnedModel:true,cpuRecoveryAfter:after});
- return ready.ok===true&&typeof op?.deviceId==='string'&&op.deviceId.trim().length>0&&ready.device_id===op.deviceId;
+ return ready?.ok===true&&ready.device_id===op.deviceId;
 }
