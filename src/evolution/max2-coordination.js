@@ -1,4 +1,4 @@
-import {isBoundedIncidentPlan,proofQuestionText,validProofFields} from './max2-local-plan-json.js';
+import {isBoundedIncidentPlan,proofQuestionText,validProofFields,PROOF_DETAILS} from './max2-local-plan-json.js';
 import {validIncidentLearningQuestions} from './max2-incident-learning.js';
 import {candidateLaunch} from './max2-candidate-qualification.js';
 // CORE's interpretation of MAX2 receipts. No decision here can authorize a
@@ -57,6 +57,8 @@ rule('KEEP_RECEIPT', true, 'La réponse du modèle au plan est incomplète. Je c
   'MAX2_LOCAL_PLAN_RESULT_INCOMPLETE');
 rule('KEEP_RECEIPT', false, 'Aucun plan utilisable après plusieurs revues. J’ai conservé les reçus et remis la mission au second passage. Je vérifierai les autres missions avant toute nouvelle revue.',
   'MAX2_LOCAL_PLAN_DEFERRED');
+rule('KEEP_RECEIPT', false, 'Les plans proposés restent invalides. Je garde la mission ouverte avec ses reçus et je passe aux autres objectifs disponibles.',
+  'MAX2_LOCAL_PLAN_RETRY_LIMIT');
 rule('KEEP_RECEIPT', false, 'Le plan est validé mais plusieurs essais de code ont échoué. J’ai conservé les reçus et remis la mission au second passage. Les autres objectifs peuvent avancer.',
   'MAX2_LOCAL_CODE_DEFERRED');
 rule('KEEP_RECEIPT', false, 'Les essais de code sont épuisés pour cette mission. Elle reste ouverte avec ses reçus. La place est libre pour une autre mission.',
@@ -321,9 +323,11 @@ export function activeLesson(job){
          spec.local_focus!==undefined||spec.local_coder_prompt_version!==undefined||
          job.optional_context?.proof_recipe_only!==true||!spec.roadmap_id||spec.roadmap_id!==job.optional_context.roadmap_id)return null;
     }else if(!isBoundedIncidentPlan(job)||!validIncidentLearningQuestions(incident))return null;
-    const checks=(proof??incident).map(id=>planningChecks.get(id));
+    const checks=(proof??incident).map(id=>id==='FORMAT'&&spec.local_proof_format===PROOF_DETAILS?
+      'fournir les six détails du plan':planningChecks.get(id));
     if(!checks.every(Boolean))return null;
-    const detail=proof&&spec.local_proof_format==='keys-en-v3'
+    const detail=proof&&spec.local_proof_format===PROOF_DETAILS
+      ?' Le chemin vient de la revue de Teacher. Je demande au modèle les six détails du plan, dont le cas de test et le résultat attendu.':proof&&spec.local_proof_format==='keys-en-v3'
       ?' La nouvelle consigne présente les neuf champs et exige six réponses courtes.':proof&&spec.local_proof_format==='keys-en-v2'
       ?' La nouvelle consigne demande les six détails sans cases vides à recopier.':proof&&spec.local_proof_format==='short-en-v1'
       ?' La nouvelle demande utilise neuf clés courtes sans modifier les réponses archivées.':'';
@@ -408,6 +412,11 @@ const codeInterruptions=new Map([
 ]);
 function codeReviewNotice(active){
  const j=active.result_json,r=j?.max2_code_recovery;
+ const plan=j?.max2_plan_recovery;
+ if(plan?.reason==='MAX2_LOCAL_PROOF_PAIR_REJECTED'&&plan.archived_at===active.updated_at&&
+    active.status==='PLANNING'&&!j.teacher_bridge&&!j.bridge_preparation&&!j.max2_local_journal&&
+    /^max2-rejected-plan:[a-f0-9]{64}$/.test(plan.archive||'')&&proofQuestionText(plan.issues))
+  return 'J’ai vérifié et archivé deux plans inutilisables. Je reprends la revue avec Teacher pour fixer le fichier à modifier et demander les six détails du plan. Je n’ai renvoyé aucune commande.';
  if(active.status!=='PLANNING'||!r||j.teacher_bridge||j.bridge_preparation||j.max2_local_journal||
     !Number.isSafeInteger(r.attempt)||r.attempt<1||r.exhausted||!r.previous_request||
     !/^max2-incomplete-code:[a-f0-9]{64}$/.test(r.archive||'')||!codeInterruptions.has(r.reason))return null;

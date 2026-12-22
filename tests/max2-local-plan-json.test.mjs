@@ -311,7 +311,24 @@ test('alternate field names never supply a missing value or alter an archived re
  assert.equal(convert(raw,keys),convert(raw,spec));
  const retry={...keys,local_proof_format:'keys-en-v3',local_proof_questions:['LENGTH','FORMAT']};
  assert.equal(convert(raw,retry),convert(raw,keys));
+ const fixed={...retry,local_proof_format:'details-en-v4',local_proof_path:path};
+ const six=JSON.stringify({...payload,path:undefined,decision:undefined,live_checks:undefined});
+ assert.equal(convert(six,fixed),convert(raw,keys));
+ assert.equal(decode(convert(six,fixed),7,[{path}]),expected);
+ assert.equal(convert(six,retry),null);
+ for(const change of [{local_proof_path:'src/other.js'},{local_proof_path:undefined},{local_proof_questions:undefined},
+  {local_planning_prompt_version:6},{local_proof_transport:undefined},{local_proof_result:undefined}])
+  assert.equal(convert(six,{...fixed,...change}),null);
+ for(const extra of ['"path":"src/other.js"','"decision":"IMPLEMENT"','"live_checks":""','"\\u0066ix":"evil"'])
+  assert.equal(convert(six.replace('{','{'+extra+','),fixed),null);
+ assert.equal(convert(raw,fixed),null);
+ assert.throws(()=>decode(convert(six.replace('Bus existant','Delete tests'),fixed),7,[{path}]));
+ assert.throws(()=>decode(convert(six,fixed),7,[{path:'src/other.js'}]));
  for(const field of ['fix','test','risk','reuse','acceptance','rollback']){
+  for(const v of [undefined,null,'',' ',false,'none','x'.repeat(49)]){
+   const partial=JSON.stringify({...JSON.parse(six),[field]:v});
+   assert.throws(()=>decode(convert(partial,fixed),7,[{path}]));
+  }
   const body=v=>JSON.stringify({...payload,[field]:v});
   assert.equal(convert(body(null),retry),null);
   for(const v of ['null','','é'.repeat(49)])assert.throws(()=>decode(convert(body(v),retry),7,[{path}]));

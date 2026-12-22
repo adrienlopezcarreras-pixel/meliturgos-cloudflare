@@ -564,7 +564,7 @@ function requestedInspectionQueries(job) {
 }
 
 import {isCoderFeedback,previousCoderFeedback} from '../learning/max2-coder-feedback.js';
-import {INCIDENT_FIELDS_FORMAT,isMax2ProofPlan} from './max2-local-plan-json.js';
+import {INCIDENT_FIELDS_FORMAT,isMax2ProofPlan,PROOF_DETAILS,proofQuestionText,localPlanTransport} from './max2-local-plan-json.js';
 import {roadmapPlanFormat} from './max2-roadmap-plan.js';
 import {codeContractForRoadmapJob} from '../roadmap/roadmap-code-contracts.js';
 import {initialLocalContract,selectLocalCodeFocus} from './max2-roadmap-focus.js';
@@ -814,9 +814,11 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
     throw Object.assign(new Error('MAX2_CANDIDATE_HEAD_CHANGED'),{code:'MAX2_CANDIDATE_HEAD_CHANGED'});
   const incidentPlan=productionLocalOnly&&localFocus&&current.optional_context?.source==='error-ledger'&&
     !current.result_json?.verify_existing_rejection?.repair_required&&!current.result_json?.max2_repair_revision;
-  const proofQuestions=proofPlan?await collectProofLearningQuestions(env.DB,current):null;
+  const issues=proofPlan&&current.result_json?.max2_plan_recovery?.issues;
+  const retryDetails=!!proofQuestionText(issues,PROOF_DETAILS);
+  const proofQuestions=retryDetails?issues:proofPlan?await collectProofLearningQuestions(env.DB,current):null;
   const learningQuestions=incidentPlan?await collectIncidentLearningQuestions(env.DB,current):null;
-  const transport=incidentPlan||proofPlan?await (await import('./max2-local-plan-json.js')).localPlanTransport(env):null;
+  const transport=incidentPlan||proofPlan?await localPlanTransport(env,Date.now(),retryDetails):null;
   const roadmapFormat=productionLocalOnly&&localFocus&&!incidentPlan&&!proofPlan&&roadmapPlanFormat(current,localFocus);
   const request = createTeacherReviewRequest({
     goal: current.goal,
@@ -851,7 +853,9 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
            current.result_json.autonomy_queue_pass.passive===false&&current.result_json.max2_code_recovery?.attempt>=2?
            'pair-v3':current.result_json?.max2_code_recovery?.attempt>=1?
            'check-fixture-v2':'handler-fixture-v1'}:{}),
-      ...(proofPlan&&transport==='bounded-text-v1'?{local_proof_transport:transport,local_proof_format:proofQuestions?'keys-en-v3':'keys-en-v2'}:{}),
+      ...(proofPlan&&transport==='bounded-text-v1'?{local_proof_transport:transport,
+        ...(retryDetails?{local_proof_format:PROOF_DETAILS,local_proof_path:requiredPath}:
+          {local_proof_format:proofQuestions?'keys-en-v3':'keys-en-v2'})}:{}),
       ...(localFocus&&feedback ? {local_coder_feedback:feedback} : {}),
       next: reviewOnly ? 'Review only; implementation requires a separate exact owner cutover.' : 'ChatGPT Teacher reviews repository evidence and may implement the smallest tested candidate change.',
     },
@@ -943,6 +947,11 @@ async function prepareMax2TeacherFromScheduler({env,job,runtimeLeaseOwner,signal
   const wait = code => ({handled:true,kind:'WAIT',code,advanced:false,
     releaseAuthorized:false,cloudFallbackAllowed:false});
   if(job?.status==='TEACHER_APPROVED'&&localTeacherEnabled(env)){
+    if(job.result_json?.work_dag?.status==='COMPLETED'&&job.result_json?.max2_local_journal?.length===2&&isMax2ProofPlan(job)){
+      const {recoverRejectedPlan}=await import('./max2-incomplete-code.js');
+      const reopened=await recoverRejectedPlan({env,job,runtimeLeaseOwner,signal}).catch(()=>null);
+      if(reopened)return reopened;
+    }
     if(job.result_json?.max2_implementation_intent && job.result_json?.max2_local_journal?.length===3){
       const {recoverIncompleteCode}=await import('./max2-incomplete-code.js');
       const reopened=await recoverIncompleteCode({env,job,runtimeLeaseOwner,signal}).catch(()=>null);

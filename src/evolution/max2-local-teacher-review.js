@@ -5,7 +5,7 @@ import {teacherCpuGuard as cpuGuard,hasEmptyTeacherOutput,isEmptyTeacherCpuAbort
 import {inspectPriorIsolation,archiveAfterPriorIsolation} from './max2-inference-drain.js';
 import {D1DevJobRepository} from '../dev/d1-dev-job-repository.js';
 import {exactUnsubmittedTeacher,teacherSlot} from './max2-teacher-reservation.js';
-import {collectIncidentLearningQuestions,collectProofLearningQuestions,incidentLearningQuestionText} from './max2-incident-learning.js';
+import {collectIncidentLearningQuestions,collectProofLearningQuestions,incidentLearningQuestionText,proofPlanIssue} from './max2-incident-learning.js';
 // A review-only local Teacher lane. A one-click intent permits this bounded
 // review, not a cutover, implementation, publication, or production mutation.
 import { isMax2LocalOutputComplete } from './max2-local-only-contract.js';
@@ -21,7 +21,7 @@ import {planSha256} from '../portability/atomic-dispatch.mjs';
 import {codeContractForRoadmapJob} from '../roadmap/roadmap-code-contracts.js';
 import {verifyWorkDag,workMissionReceipt} from '../work/work-dag.js';
 import {createMax2LocalOperation} from './max2-local-step.js';
-import {isTextIncidentFormat,validProofFields,requiresProofTarget,needsBoundedPlanReview,isBoundedIncidentPlan,max2PlanningSchemaMode,proofQuestionText} from './max2-local-plan-json.js';
+import {isTextIncidentFormat,validProofFields,requiresProofTarget,needsBoundedPlanReview,isBoundedIncidentPlan,max2PlanningSchemaMode,proofQuestionText,isMax2ProofPlan,canonicalProofResponse} from './max2-local-plan-json.js';
 import {isMax2Profile, evaluateOptionalAiResultProof} from '../devices/companion-compute-admission.js';
 import {normalizeMax2LocalFocus} from './max2-local-focus.js';
 import {isCoderFeedback} from '../learning/max2-coder-feedback.js';
@@ -228,7 +228,7 @@ export function buildLocalTeacherMessages(job){
  if(r.spec.local_incident_plan!==undefined&&!isBoundedIncidentPlan(job))return null;
  const questions=r.spec.local_incident_questions;
  const proofIds=r.spec.local_proof_questions;
- const proofText=proofQuestionText(proofIds);
+ const proofText=proofQuestionText(proofIds,r.spec.local_proof_format);
  if(!validProofFields(r.spec))return null;
  if(r.spec.local_roadmap_format!==undefined&&!reviewedRoadmapPlan(job,r.spec))return null;
  if(proofIds!==undefined&&(!proofText||questions!==undefined||r.spec.local_planning_prompt_version!==7||
@@ -536,6 +536,35 @@ async function inspectPlanningArchive({env,db,job,policy,old,isolation,now=Date.
    jobId:job.id,sourceRevision:job.updated_at,workDag:d,localJournal:j.max2_local_journal,
    ...(completed||interrupted?{proofs}:{proof:proofs[0]})};
  }catch{return null;}
+}
+
+// Read-only evidence for a new review. A successful command can contain
+// an invalid plan. Never retire a valid alternative, even when it came
+// second, and never trust the watchdog's last error as proof.
+export async function inspectRejectedProofPair({env,job,policy}){
+ const j=job.result_json,r=j.teacher_bridge?.request,spec=r?.spec,old=j.work_dag?.max2_authority;
+ if(!isMax2ProofPlan(job)||spec?.local_planning_prompt_version!==7||spec.local_proof_result!=='ok-v1'||
+    r.candidate?.sha!==old?.workerSha||max2RetirementPurpose(job)!=='retire-completed-planning'||
+    !validProofFields(spec)||!old||j.max2_local_planning_archive?.length>1)return null;
+ const {code_paths,test_paths}=codeContractForRoadmapJob(job);
+ if(!hasUsableMax2TeacherInspection(r.inspection,r.candidate.repository,r.target_sha,code_paths[0]))return null;
+ const isolation={};
+ const pair=await inspectPlanningArchive({env,db:env.DB,job,policy,old,isolation});
+ if(pair?.proofs?.length!==2||isolation.commands?.length!==2)return null;
+ const issues=new Set();
+ for(const row of isolation.commands){
+  const {outputs}=JSON.parse(row.result_json);
+  if(outputs?.length!==1||typeof outputs[0]?.text!=='string'||!outputs[0].text.trim())return null;
+  const response=canonicalProofResponse(outputs[0].text,spec);
+  const issue=proofPlanIssue(response,[...code_paths,...test_paths]);
+  if(!issue)return null;
+  issues.add(issue);
+ }
+ const priorProof={};
+ if(!await verifyPriorPlanning({env,job,policy,old,priorProof}))return null;
+ const commands=[...isolation.commands];
+ if(priorProof.teacher)commands.push(priorProof.teacher,...(priorProof.commands||[]));
+ return {a:old,commands,issues:[...issues],digest:await planSha256(JSON.stringify(pair.proofs))};
 }
 
 // A completed pair can follow either a failed plan or an earlier pair after a

@@ -156,8 +156,10 @@ const planShapeColumns = [0,1].map(i=>{
   const stripped="CASE WHEN lower(substr("+text+",1,7))=char(96,96,96)||'json' AND substr("+text+",-3)=char(96,96,96) THEN substr("+text+",8,length("+text+")-10) ELSE "+text+" END";
   const field=key=>"json_extract(dev_jobs.result_json,'$.teacher_bridge.request.spec."+key+"')";
   const short="(("+field('local_proof_format')+"='short-en-v1' OR ("+field('local_proof_format')+
-    " IN ('keys-en-v2','keys-en-v3') AND "+field('local_proof_result')+"='ok-v1')) AND "+field('local_planning_prompt_version')+
+    " IN ('keys-en-v2','keys-en-v3','details-en-v4') AND "+field('local_proof_result')+"='ok-v1')) AND "+field('local_planning_prompt_version')+
     "=7 AND "+field('local_proof_transport')+"='bounded-text-v1')";
+  const details="("+field('local_proof_format')+" IS 'details-en-v4')";
+  const count="(CASE WHEN "+details+" THEN 6 ELSE 9 END)";
   const pick=(old,key)=>"json_extract(body,CASE WHEN "+short+" THEN '$."+key+"' ELSE '$."+old+"' END)";
   return `CASE WHEN status='TEACHER_APPROVED' AND json_extract(result_json,'$.work_dag.status')='COMPLETED'
     AND ((json_extract(result_json,'$.teacher_bridge.request.spec.local_incident_plan') IN ('implement-v1','bounded-text-v1')
@@ -176,13 +178,15 @@ const planShapeColumns = [0,1].map(i=>{
     THEN (SELECT CASE
       WHEN body IS NULL OR length(body)>4000 OR NOT json_valid(body) THEN 'FORMAT'
       WHEN ${field('local_proof_format')} IS NOT NULL AND COALESCE(${short},0)=0 THEN 'FIELDS'
-      WHEN json_type(body)!='object' OR (SELECT count(*) FROM json_each(body))!=9 OR
-        (SELECT count(DISTINCT key) FROM json_each(body) WHERE type='text' AND CASE WHEN ${short}
+      WHEN json_type(body)!='object' OR (SELECT count(*) FROM json_each(body))!=${count} OR
+        (SELECT count(DISTINCT key) FROM json_each(body) WHERE type='text' AND CASE
+          WHEN ${details} THEN key IN ('fix','reuse','test','risk','rollback','acceptance')
+          WHEN ${short}
           THEN key IN ('decision','path','fix','reuse','test','risk','rollback','acceptance','live_checks')
           ELSE key IN ('DECISION','FICHIERS','CHANGEMENTS','REUTILISATION','TESTS','RISQUES','ROLLBACK','CRITERES_DE_FIN','LIVE_CHECKS')
-        END)!=9 THEN 'FIELDS'
-      WHEN ${pick('DECISION','decision')}!='IMPLEMENT' OR ${pick('LIVE_CHECKS','live_checks')}!='' THEN 'DECISION'
-      WHEN ${pick('FICHIERS','path')} IS NOT CASE
+        END)!=${count} THEN 'FIELDS'
+      WHEN NOT ${details} AND (${pick('DECISION','decision')}!='IMPLEMENT' OR ${pick('LIVE_CHECKS','live_checks')}!='') THEN 'DECISION'
+      WHEN (CASE WHEN ${details} THEN ${field('local_proof_path')} ELSE ${pick('FICHIERS','path')} END) IS NOT CASE
         WHEN json_extract(dev_jobs.result_json,'$.teacher_bridge.request.spec.local_planning_prompt_version')=7
           THEN json_extract(dev_jobs.optional_context,'$.code_paths[0]')
         ELSE json_extract(dev_jobs.result_json,'$.teacher_bridge.request.spec.local_focus.ranges[0].path') END THEN 'PATH'

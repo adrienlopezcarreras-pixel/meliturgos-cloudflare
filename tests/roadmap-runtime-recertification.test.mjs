@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
 import { D1DevJobRepository } from '../src/dev/d1-dev-job-repository.js';
 import { createGen2Runtime } from '../src/core/orchestrator/gen2-runtime.js';
 import { flattenRoadmap } from '../src/roadmap/master-roadmap.js';
 import { ROADMAP_PROOF_SOURCES, computeRoadmapTruth, ROADMAP_TRUTH_WINDOW_MS } from '../src/roadmap/roadmap-truth.js';
-import { ROADMAP_RECERTIFICATION_PROFILES, withRuntimeRecertification, executeRuntimeRecertification, isAcceptedRuntimeRecertificationJob } from '../src/roadmap/runtime-recertification.js';
+import { ROADMAP_RECERTIFICATION_PROFILES, withRuntimeRecertification, executeRuntimeRecertification, isAcceptedRuntimeRecertificationJob,
+  requiresRuntimeReceipt, supplementaryDiagnostic } from '../src/roadmap/runtime-recertification.js';
 import { AutonomySupervisor } from '../src/evolution/autonomy-supervisor.js';
 import { describeJob } from '../src/evolution/autonomy-activity.js';
 import { runAutonomyRuntimeTick, autonomyWorkRemaining } from '../src/evolution/autonomy-runtime-core.js';
@@ -49,14 +51,32 @@ test('orange historical software becomes verification work, while physical and u
   assert.equal(withRuntimeRecertification(items,{available:false}),items);
 });
 
-test('every allowlisted recipe is a registered no-argument core diagnostic with the existing exact proof mapping',async()=>{
+test('every allowlisted recipe is a registered no-argument core diagnostic with the existing exact proof mapping',async t=>{
   const {bus}=createGen2Runtime({env:{}});
+  const {db}=await fixture(t);
+  const installed=Object.keys(ROADMAP_RECERTIFICATION_PROFILES).map(id=>({id}));
+  const truth=await computeRoadmapTruth(db,[{items:installed}],{deployedSha:sha});
+  assert.deepEqual(ROADMAP_PROOF_SOURCES['GEN2-30'].computerActions,['pointer.click','keyboard.type','ui.snapshot']);
   for(const [id,capability] of Object.entries(ROADMAP_RECERTIFICATION_PROFILES)){
-    assert.deepEqual(ROADMAP_PROOF_SOURCES[id].capabilities,[capability]);
+    const source=ROADMAP_PROOF_SOURCES[id];
+    const generated=capability==='roadmap.'+id.toLowerCase()+'.verify';
+    const extra=supplementaryDiagnostic(id);
+    if(extra){
+      assert.ok(generated,id);
+      assert.equal(extra,capability);
+      assert.ok(source.capabilities?.length||source.computerActions?.length||source.requiredCapabilities?.length,id);
+    }else assert.deepEqual(source.capabilities,[capability],id);
+    assert.deepEqual(truth.items[id].proofs.map(p=>p.id),[...(extra?[extra]:[]),
+      ...(source.capabilities||[]),...(source.requiredCapabilities||[]),...(source.computerActions||[])],id);
+    assert.equal(truth.items[id].truth,'UNPROVEN',id);
     const record=bus.describe(capability);
     assert.equal(record.provider,'core',capability);assert.equal(record.category,'diagnostic',capability);
     assert.equal(record.risk,'LOW',capability);assert.deepEqual(record.permissions,[],capability);
-    if (['memory.contradiction.provenance.verify','memory.unified-operational.verify','windows.companion-live.verify','cloudflare.canary-rollback.verify','media.local-voice-roundtrip.verify'].includes(capability)) {
+    if (generated) {
+      assert.ok(requiresRuntimeReceipt(id),id);
+      assert.ok(readFileSync(new URL('./roadmap-recertification-'+id.toLowerCase()+'.test.mjs',import.meta.url),'utf8').includes(capability));
+      await assert.rejects(()=>bus.execute(capability,{},{owner:'test',permissions:[]}),Error,capability);
+    } else if (['memory.contradiction.provenance.verify','memory.unified-operational.verify','windows.companion-live.verify','cloudflare.canary-rollback.verify','media.local-voice-roundtrip.verify'].includes(capability)) {
       await assert.rejects(() => bus.execute(capability,{}, {owner:'test',permissions:[]}), error => /^[A-Z_]*DB_UNAVAILABLE$/.test(error.code));
     } else if (capability === 'code.pinned-read.verify') {
       await assert.rejects(() => bus.execute(capability,{}, {owner:'test',permissions:[]}), { code: 'CODE_PROOF_DEPLOYMENT_REQUIRED' });

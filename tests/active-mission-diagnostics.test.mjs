@@ -262,6 +262,14 @@ test('V7 projects labels for a matching proof contract and completed receipts on
  assert.deepEqual(await read(),['DECISION','PATH']);
  await record(0);await record(1,{risk:'none'});
  assert.deepEqual(await read(),['REVIEW','PLACEHOLDER']);
+ Object.assign(spec,{local_proof_format:'details-en-v4',local_proof_path:path});
+ await db.prepare('UPDATE dev_jobs SET result_json=?').bind(JSON.stringify(job)).run();
+ assert.deepEqual(await read(),['FIELDS','FIELDS']);
+ const six={decision:undefined,path:undefined,live_checks:undefined};
+ await record(0,six);await record(1,{...six,reuse:''});
+ assert.deepEqual(await read(),['REVIEW','BLANK']);
+ await record(1,{...six,path:'PRIVATE_WRONG'});
+ assert.deepEqual(await read(),['REVIEW','FIELDS']);
  for(const patch of [{proof_recipe_only:1},{verification_target_id:'GEN2-01'},{code_paths:['other']},{work_mode:'VERIFY_RUNTIME'}])
    assert.deepEqual(await read(patch),[null,null]);
  await db.prepare("UPDATE computer_commands SET status='FAILED'").run();

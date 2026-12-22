@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {existsSync, readFileSync} from 'node:fs';
 import {flattenRoadmap} from '../src/roadmap/master-roadmap.js';
 import {ROADMAP_PROOF_SOURCES} from '../src/roadmap/roadmap-truth.js';
-import {ROADMAP_RECERTIFICATION_PROFILES} from '../src/roadmap/runtime-recertification.js';
+import {ROADMAP_RECERTIFICATION_PROFILES,supplementaryDiagnostic} from '../src/roadmap/runtime-recertification.js';
 import {proofRecipeRoadmapItem} from '../src/roadmap/proof-recipe-contracts.js';
 import {roadmapCodeMissionGoal} from '../src/evolution/roadmap-code-missions.js';
 import {decodeMax2LocalPlanJson} from '../src/evolution/max2-local-plan-json.js';
@@ -15,6 +15,7 @@ import {tmpdir} from 'node:os';
 import {pathToFileURL} from 'node:url';
 import {sqliteD1} from './helpers/sqlite-d1.mjs';
 import {D1DevJobRepository} from '../src/dev/d1-dev-job-repository.js';
+import {beforeRecipe} from './helpers/max2-before-recipe.mjs';
 
 const root = new URL('../', import.meta.url);
 function isolatedRoadmap(t){
@@ -29,12 +30,13 @@ function isolatedRoadmap(t){
 }
 const roadmap = flattenRoadmap();
 const parent = roadmap.find(row => row.id === 'MEL-UI-AUDIT-01');
-function inputs(row) {
+function inputs(row, {initial=false}={}) {
   const item = proofRecipeRoadmapItem(row);
   const allowedPaths = [...item.code_paths, ...item.test_paths];
   const inspectedFiles = allowedPaths.map(path => {
     const file = new URL(path, root);
-    return existsSync(file) ? {path, content:readFileSync(file, 'utf8')} : {path, content:'', absent_at_candidate:true};
+    const content=existsSync(file) ? (initial ? beforeRecipe(row.id,path) : readFileSync(file,'utf8')) : null;
+    return content===null ? {path, content:'', absent_at_candidate:true} : {path,content};
   });
   const approvedPlan = decodeMax2LocalPlanJson(JSON.stringify({
     DECISION:'IMPLEMENT', FICHIERS:allowedPaths[0], CHANGEMENTS:'audit behavior',
@@ -226,7 +228,7 @@ test('fixture',async()=>{
 
 test('a V7 diagnostic cannot replace the original receipts or unlock dependents from its own success',async t=>{
   const row=roadmap.find(r=>r.id==='GEN2-06');
-  const request=prepare({...inputs(row),proofResult:'ok-v1'});
+  const request=prepare({...inputs(row,{initial:true}),proofResult:'ok-v1'});
   const capability='fixture.supplementary.verify';
   const raw=JSON.stringify({
     id:capability,handler:'async input=>{if(!env?.DB)throw Error("MISSING_DB");return {ok:Boolean(env.DB)};}',
@@ -323,8 +325,9 @@ test('fixture',async()=>{
 });
 
 test('one SQL join checks all supplementary profiles without sharing proof across parents',async t=>{
-  const rows=roadmap.filter(row=>ROADMAP_PROOF_SOURCES[row.id] && !ROADMAP_RECERTIFICATION_PROFILES[row.id] &&
-    proofRecipeRoadmapItem(row) && inputs(row).inspectedFiles[3].absent_at_candidate);
+  const rows=roadmap.filter(row=>ROADMAP_PROOF_SOURCES[row.id] && proofRecipeRoadmapItem(row) &&
+    (supplementaryDiagnostic(row.id) ||
+    (!ROADMAP_RECERTIFICATION_PROFILES[row.id] && inputs(row).inspectedFiles[3].absent_at_candidate)));
   assert.ok(rows.some(r=>r.id==='GEN2-06'));
   const dir=isolatedRoadmap(t);
   writeFileSync(join(dir,'package.json'),'{"type":"module"}');
@@ -333,8 +336,8 @@ test('one SQL join checks all supplementary profiles without sharing proof acros
   const control=new URL('src/evolution/autonomy-control.js',root).href;
   const file=readFileSync(new URL('src/roadmap/runtime-recertification.js',root),'utf8');
   const anchor='export const ROADMAP_RECERTIFICATION_PROFILES = Object.freeze({';
-  const tools=rows.map((r,i)=>'fixture.extra.'+i+'.verify');
-  const assignments=rows.map((r,i)=>JSON.stringify(r.id)+':'+JSON.stringify(tools[i])+',').join('\n');
+  const tools=rows.map((r,i)=>ROADMAP_RECERTIFICATION_PROFILES[r.id]||'fixture.extra.'+i+'.verify');
+  const assignments=rows.map((r,i)=>ROADMAP_RECERTIFICATION_PROFILES[r.id]?'':JSON.stringify(r.id)+':'+JSON.stringify(tools[i])+',').join('\n');
   writeFileSync(join(dir,'runtime-recertification.js'),file.replace('../evolution/autonomy-control.js',control).replace(anchor,anchor+'\n'+assignments));
   const {computeRoadmapTruth}=await import(pathToFileURL(join(dir,'roadmap-truth.js')));
   const DB=sqliteD1(),repo=new D1DevJobRepository(DB);
@@ -459,7 +462,7 @@ test('V7 exercises the actual proposed contract on the real bus with an authored
 
 test('compact V7 code keeps both tests and the normal proposal validator for GEN2-06',async()=>{
  const {compactProofMessages,expandProofFixture}=await import('../src/learning/max2-compact-proof.js');
- const input=inputs(roadmap.find(r=>r.id==='GEN2-06'));
+ const input=inputs(roadmap.find(r=>r.id==='GEN2-06'),{initial:true});
  const request=prepare({...input,proofResult:'ok-v1'});
  const messages=compactProofMessages(request,input.goal,input.approvedPlan);
  assert.equal(messages[1].content,input.goal);
@@ -488,7 +491,7 @@ test('compact V7 code keeps both tests and the normal proposal validator for GEN
 test('a reviewed V7 repair can provide a predicate but cannot supply test code or an unguarded success',async()=>{
  const {compactProofMessages,expandProofFixture}=await import('../src/learning/max2-compact-proof.js');
  const {validateProofSource}=await import('../src/learning/max2-proof-edits.js');
- const input=inputs(roadmap.find(r=>r.id==='GEN2-06'));
+ const input=inputs(roadmap.find(r=>r.id==='GEN2-06'),{initial:true});
  const request=prepare({...input,proofResult:'ok-v1'});
  const format='check-fixture-v2';
  const messages=compactProofMessages(request,input.goal,input.approvedPlan,format);
@@ -521,7 +524,7 @@ test('a reviewed V7 repair can provide a predicate but cannot supply test code o
 test('a second-pass pair stays scoped to its new review and preserves the exact predicate and both tests',async()=>{
  const {compactProofMessages,expandProofFixture}=await import('../src/learning/max2-compact-proof.js');
  const {validateProofSource}=await import('../src/learning/max2-proof-edits.js');
- const input=inputs(roadmap.find(r=>r.id==='GEN2-06'));
+ const input=inputs(roadmap.find(r=>r.id==='GEN2-06'),{initial:true});
  const request=prepare({...input,proofResult:'ok-v1'});
  const messages=compactProofMessages(request,input.goal,input.approvedPlan,'pair-v3');
  assert.match(messages[0].content,/JSON array of length 2/);

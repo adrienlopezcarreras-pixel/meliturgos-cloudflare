@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { flattenRoadmap } from '../src/roadmap/master-roadmap.js';
-import { withRuntimeRecertification } from '../src/roadmap/runtime-recertification.js';
-import { proofRecipeMissionId } from '../src/roadmap/proof-recipe-contracts.js';
+import { ROADMAP_RECERTIFICATION_PROFILES, withRuntimeRecertification } from '../src/roadmap/runtime-recertification.js';
+import { proofRecipeMissionId, proofRecipeRoadmapItem } from '../src/roadmap/proof-recipe-contracts.js';
 import { roadmapCodeContract, assertRoadmapCodeChanges } from '../src/roadmap/roadmap-code-contracts.js';
 import { buildPassiveRoadmapCatalog } from '../src/evolution/autonomy-activity.js';
 import { AutonomySupervisor } from '../src/evolution/autonomy-supervisor.js';
@@ -36,8 +36,13 @@ test('the passive catalog counts current evidence rather than historic DONE decl
   const catalog=buildPassiveRoadmapCatalog(rows,[],{truth});
   assert.equal(catalog.total,2);assert.equal(catalog.verified,1);assert.equal(catalog.remaining,1);
   assert.equal(catalog.items[0].id,'GEN2-06');
-  assert.equal(catalog.items[0].state,'PROOF_RECIPE_REQUIRED');
-  assert.equal(catalog.items[0].proof_recipe_mission.certifies_parent,false);
+  if(ROADMAP_RECERTIFICATION_PROFILES['GEN2-06']){
+    assert.equal(catalog.items[0].state,'READY_FOR_RUNTIME_VERIFICATION');
+    assert.equal(catalog.items[0].proof_recipe_mission,null);
+  }else{
+    assert.equal(catalog.items[0].state,'PROOF_RECIPE_REQUIRED');
+    assert.equal(catalog.items[0].proof_recipe_mission.certifies_parent,false);
+  }
   const unavailable=buildPassiveRoadmapCatalog(rows,[],{truth:{available:false}});
   assert.equal(unavailable.verified,0);assert.equal(unavailable.items[0].state,'PROOF_STATUS_UNAVAILABLE');
 });
@@ -45,7 +50,21 @@ test('the passive catalog counts current evidence rather than historic DONE decl
 test('the real scheduler admits one recipe mission, keeps its target unverified and preserves scope', async t => {
   const db=sqliteD1({maintenanceFence:true});t.after(()=>db.close());
   const repository=new D1DevJobRepository(db), original=flattenRoadmap().find(row=>row.id==='GEN2-06');
-  const roadmap=withRuntimeRecertification([original],unproven([original]));
+  const actual=withRuntimeRecertification([original],unproven([original]));
+  const installed=ROADMAP_RECERTIFICATION_PROFILES[original.id];
+  if(installed){
+    assert.equal(actual.length,1);
+    assert.equal(actual[0].mode,'VERIFY_RUNTIME');
+    assert.equal(actual[0].verification_capability,installed);
+    const isolated=sqliteD1({maintenanceFence:true});t.after(()=>isolated.close());
+    const current=new AutonomySupervisor({repository:new D1DevJobRepository(isolated),roadmap:actual});
+    const admission=await current.ensureNextJob();
+    assert.equal(admission.job.optional_context.roadmap_id,original.id);
+    assert.equal(admission.job.optional_context.work_mode,'VERIFY_RUNTIME');
+    assert.equal((await current.state()).completedIds.includes(original.id),false);
+  }
+  // Keep the first installation and its scope checks exercised after delivery.
+  const roadmap=installed?[proofRecipeRoadmapItem(original)]:actual;
   const supervisor=new AutonomySupervisor({repository,roadmap});
   const first=await supervisor.ensureNextJob();
   assert.equal(first.created,true);
