@@ -81,7 +81,9 @@ test('verified outcomes require independent verification and are idempotent',asy
  assert.equal(await rememberVerifiedCoderOutcome({...input,verify:async()=>assert.fail('unknown model must not verify')}),false);
  e.model=originalModel;
  assert.equal(stored,null);
+ let verifiedEvidence;
  const verify=async evidence=>{
+  verifiedEvidence=evidence;
   assert.equal(Object.isFrozen(evidence),true);
   assert.equal(evidence.operationId,operationId);
   assert.equal(evidence.model,e.model);
@@ -113,6 +115,7 @@ test('verified outcomes require independent verification and are idempotent',asy
  assert.equal(await rememberVerifiedCoderOutcome({...input,verify}),true);
  assert.equal(stored[0],'max2-verified-'+operationId);
  assert.equal(stored[6],'VERIFIED_CI');
+ assert.equal(stored[5],JSON.stringify(verifiedEvidence));
  assert.equal(stored[1],job.id);
  assert.equal(stored[2],id+'@'+revision);
  assert.equal(stored[3],'MAX2_CODER_OBSERVATION');
