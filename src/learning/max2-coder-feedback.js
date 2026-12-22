@@ -127,6 +127,8 @@ export async function rememberVerifiedCoderOutcome({db,job,operationId,candidate
   resultDigest:e.resultDigest,baseCandidateSha:e.baseCandidateSha,candidateSha:candidate.sha,candidateBranch:candidate.branch,runId:proof.run_id};
  if(typeof evidence.baseCandidateSha!=='string'||!/^[a-f0-9]{40}$/.test(evidence.baseCandidateSha)||evidence.baseCandidateSha===evidence.candidateSha)return false;
  if(await verify(Object.freeze({...evidence}))!==true)return false;
+ // Do not attribute a receipt if the caller changed the mission during verification.
+ if(job.id!==observation.job_id||contractKey(job)!==key)return false;
  const result=await db.prepare('INSERT OR IGNORE INTO mentor_lessons (id,job_id,goal,kind,lesson,evidence_json,outcome,score,tags_json,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)')
   .bind('max2-verified-'+operationId,job.id,key,kind,'VERIFIED_CI',JSON.stringify(evidence),'VERIFIED_CI',0,'[]',Date.now()).run();
  return result?.meta?.changes===1;
