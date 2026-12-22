@@ -580,13 +580,13 @@ async function inspectCandidateCode(env, job, { fetchImpl = fetch, minimal = fal
   let timer;
   try {
     return await Promise.race([
-      inspectCandidateCodeUnbounded(env,job,{fetchImpl:scopedFetch,minimal,localContract}),
+      inspectCandidateCodeUnbounded(env,job,{fetchImpl:scopedFetch,minimal,localContract,signal:controller.signal}),
       new Promise((_,reject)=>{timer=setTimeout(()=>{controller.abort(error);reject(error);},budget);}),
     ]);
   } finally {clearTimeout(timer);}
 }
 
-async function inspectCandidateCodeUnbounded(env, job, { fetchImpl = fetch, minimal = false, localContract = null } = {}) {
+async function inspectCandidateCodeUnbounded(env, job, { fetchImpl = fetch, minimal = false, localContract = null, signal } = {}) {
   const { repository, branch } = codeConfig(env);
   const deployedSha = deployedInspectionSha(env);
   const inspectionRef = resolveAutonomyInspectionRef(env, branch);
@@ -651,6 +651,7 @@ async function inspectCandidateCodeUnbounded(env, job, { fetchImpl = fetch, mini
       ])].slice(0, 3)
     : [...new Set([...INSPECTION_FILES, ...requestedPaths])];
   for (const path of new Set([...contractPaths,...inspectionFiles])) {
+    signal?.throwIfAborted();
     try {
       let file;
       try {
@@ -662,7 +663,9 @@ async function inspectCandidateCodeUnbounded(env, job, { fetchImpl = fetch, mini
         const chunks = [];
         let first, next = 1, bytes = 0;
         for (let attempt = 0; attempt < 20; attempt++) {
+          signal?.throwIfAborted();
           const part = await snapshotReader.read(path, {start_line:next,end_line:next+199});
+          signal?.throwIfAborted();
           if (part.path !== path || part.repository !== repository ||
               part.branch !== snapshotSha || part.source_ref !== snapshotSha ||
               typeof part.sha !== 'string' || !part.sha.trim() || typeof part.content !== 'string' ||
@@ -701,6 +704,7 @@ async function inspectCandidateCodeUnbounded(env, job, { fetchImpl = fetch, mini
     }
   }
 
+  signal?.throwIfAborted();
   const successful = evidence.filter((item) => item.kind === 'CODE_READ' || (item.kind === 'CODE_SEARCH' && item.matches?.length));
   if (!successful.length) {
     throw Object.assign(new Error('AUTONOMY_CODE_INSPECTION_FAILED'), { code: 'AUTONOMY_CODE_INSPECTION_FAILED' });
