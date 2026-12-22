@@ -792,7 +792,8 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
       signal?.throwIfAborted();
       await admitLocal(current);
       if(inspection.candidate_sha!==council.candidateSha||inspection.candidate_head_after!==council.candidateSha||
-         !hasUsableMax2TeacherInspection(inspection,codeConfig(env).repository,council.candidateSha,codeContractForRoadmapJob(current).code_paths[0]))
+         ![...contract.code_paths,...contract.test_paths].every(path=>
+           hasUsableMax2TeacherInspection(inspection,codeConfig(env).repository,council.candidateSha,path)))
         throw Object.assign(new Error('MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'),{code:'MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'});
       throw Object.assign(new Error('MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED'),{
         code:'MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED',candidateSha:council.candidateSha});
