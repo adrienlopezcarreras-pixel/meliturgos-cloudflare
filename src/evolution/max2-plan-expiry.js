@@ -47,6 +47,6 @@ function hasPlanHistory(row,record,dag,version){
     (a.length===5&&a[3]?.event!=='WORK_DAG_YIELDED_FOR_RESUME'))return false;
  }else if(a.length!==2)return false;
  return start?.event==='WORK_DAG_CREATED'&&last?.event==='WORK_NODE_STARTED'&&
-  last.node_id===record.nodeId&&last.attempt===1&&dag.created_at<=row.created_at&&
+  last.node_id===record.nodeId&&last.attempt===1&&Number.isSafeInteger(dag.created_at)&&dag.created_at>0&&dag.created_at<=start.at&&dag.created_at<=row.created_at&&
   a.every((e,i)=>Number.isSafeInteger(e?.at)&&e.at>0&&e.at<=row.created_at&&(!i||e.at>=a[i-1].at));
 }
