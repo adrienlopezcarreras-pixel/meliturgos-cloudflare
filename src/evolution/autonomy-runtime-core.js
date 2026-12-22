@@ -871,6 +871,9 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
   const rejectedLines=proofPlan&&(rejectedFormats.includes(PROOF_SHORT_LINES)||await rejectedLabelledProofPlan(env.DB,current));
   const retryLines=retryDetails&&issues.some(id=>id==='FORMAT'||id==='LENGTH');
   const rejectedDetails=proofPlan&&(rejectedFormats.includes(PROOF_DETAILS)||await rejectedProofPlanFormat(env.DB,current,PROOF_DETAILS));
+  if(rejectedLines&&rejectedDetails){
+    throw Object.assign(new Error('MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED'),{code:'MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED'});
+  }
   const detailFormat=(learned||retryLines||rejectedDetails)&&!rejectedLines?PROOF_SHORT_LINES:PROOF_DETAILS;
   const learningQuestions=incidentPlan?await collectIncidentLearningQuestions(env.DB,current):null;
   const transport=incidentPlan||proofPlan?await localPlanTransport(env,Date.now(),retryDetails||learned||rejectedLines||rejectedDetails):null;
