@@ -647,3 +647,30 @@ export async function advanceMax2DecompositionTask({ repository, jobId, candidat
       ? 'MAX2_DECOMPOSITION_GLOBAL_VALIDATION_REQUIRED' : 'MAX2_DECOMPOSITION_NEXT_TASK_PENDING',
     releaseAuthorized: false };
 }
+
+
+// Global validation is distinct from task completion and never grants release.
+// CORE must independently verify the exact ordered set of task receipts.
+export async function validateMax2DecompositionCompletion({ repository, jobId, candidateSha, fence,
+  verifyGlobalEvidence } = {}) {
+  const wait = code => ({ kind: 'WAIT', code, releaseAuthorized: false });
+  if (typeof verifyGlobalEvidence !== 'function') return wait('MAX2_DECOMPOSITION_GLOBAL_VERIFIER_REQUIRED');
+  const dag = await loadMax2MissionDecomposition({ repository, jobId, candidateSha, fence });
+  if (!dag || dag.status !== WORK_DAG_STATUS.COMPLETED ||
+      dag.nodes.some(n => n.status !== WORK_NODE_STATUS.COMPLETED || n.attempts !== 1))
+    return wait('MAX2_DECOMPOSITION_GLOBAL_INCOMPLETE');
+  const receipts = dag.nodes.map(n => ({ nodeId: n.id, receiptId: n.result?.receiptId,
+    resultDigest: n.result?.resultDigest }));
+  if (receipts.some(r => typeof r.receiptId !== 'string' || !/^[a-zA-Z0-9_.:-]{1,180}$/.test(r.receiptId) ||
+      typeof r.resultDigest !== 'string' || !/^[a-f0-9]{64}$/.test(r.resultDigest)) ||
+      new Set(receipts.map(r => r.receiptId)).size !== receipts.length)
+    return wait('MAX2_DECOMPOSITION_GLOBAL_EVIDENCE_INVALID');
+  const request = { jobId, candidateSha, dagId: dag.id, planDigest: await max2DecompositionPlanDigest(dag),
+    checkpointDigest: dag.integrity_sha256, receipts };
+  if (!await fence() || await verifyGlobalEvidence(structuredClone(request)) !== true || !await fence())
+    return wait('MAX2_DECOMPOSITION_GLOBAL_UNVERIFIED');
+  const current = await loadMax2MissionDecomposition({ repository, jobId, candidateSha, fence });
+  if (current?.integrity_sha256 !== request.checkpointDigest)
+    return wait('MAX2_DECOMPOSITION_CHECKPOINT_CONFLICT');
+  return { kind: 'MAX2_DECOMPOSITION_GLOBAL_VERIFIED', ...request, releaseAuthorized: false };
+}
