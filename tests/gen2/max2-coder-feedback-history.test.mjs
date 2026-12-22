@@ -219,9 +219,11 @@ test('real SQLite verified learning insertion requires unchanged observation at 
    ['SELECT job_id,goal,evidence_json',()=>{candidate.branch='candidate/changed';proof.head_branch=candidate.branch;},()=>{candidate.branch='candidate/learning';proof.head_branch=candidate.branch;}],
    ['SELECT job_id,goal,evidence_json',()=>{job.optional_context.roadmap_contract_revision='changed';},()=>{job.optional_context.roadmap_contract_revision=revision;}]
   ]){
-   const changingDb={prepare(sql){const stmt=db.prepare(sql);if(!sql.startsWith(prefix))return stmt;return {bind(...args){stmt.bind(...args);return {async first(){const row=await stmt.first();mutate();return row;}};}};}};
+   let observationReads=0;
+   const changingDb={prepare(sql){if(sql.startsWith('SELECT job_id,goal,evidence_json'))observationReads++;const stmt=db.prepare(sql);if(!sql.startsWith(prefix))return stmt;return {bind(...args){stmt.bind(...args);return {async first(){const row=await stmt.first();mutate();return row;}};}};}};
    try{assert.equal(await rememberVerifiedCoderOutcome({db:changingDb,job,operationId,candidate,proof,verify:async()=>assert.fail('changed mission must not verify')}),false);}
    finally{restore();}
+   assert.equal(observationReads,prefix==='SELECT id FROM'?0:1);
   }
   let reads=0;
   const mutatingDb={prepare(sql){const stmt=db.prepare(sql);if(!sql.startsWith('SELECT job_id,goal,evidence_json'))return stmt;return {bind(...args){stmt.bind(...args);return {async first(){const row=await stmt.first();if(++reads===2)proof.run_id=43;return row;}};}};}};
