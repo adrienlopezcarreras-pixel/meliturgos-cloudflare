@@ -51,6 +51,7 @@ export async function selectAdaptiveLocalModel({
   profile = 'light',
   performanceStore = null,
   task = null,
+  coderIssueStats = null,
 } = {}) {
   const complexity = estimateMissionComplexity(messages, phase);
   const resources = assessLocalResources(telemetry, profile);
@@ -92,6 +93,24 @@ export async function selectAdaptiveLocalModel({
       }
     } catch {
       // Keep static preference on store failure.
+    }
+  }
+
+  // Only comparable validator observations can override the historical prior.
+  // PARSED is not a functional success; this measures rejection risk only.
+  if (wantedCap === 'CODE' && candidates.length > 1 && coderIssueStats instanceof Map) {
+    const rate = id => {
+      const s = coderIssueStats.get(id);
+      return Number.isSafeInteger(s?.observations) && s.observations >= 5 &&
+        Number.isSafeInteger(s.rejections) && s.rejections >= 0 && s.rejections <= s.observations
+        ? (s.rejections + 1) / (s.observations + 2) : null;
+    };
+    const baseline = rate(selected);
+    if (baseline !== null) {
+      for (const candidate of candidates) {
+        const alternative = rate(candidate.id);
+        if (alternative !== null && baseline - alternative >= 0.25) selected = candidate.id;
+      }
     }
   }
 
