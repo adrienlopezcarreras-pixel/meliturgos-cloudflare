@@ -685,7 +685,8 @@ async function inspectCandidateCodeUnbounded(env, job, { fetchImpl = fetch, mini
     : null;
   const advice=job.result_json?.max2_code_recovery?'FORMAT':job.result_json?.max2_validation?.feedback;
   const feedback=localContract?(isCoderFeedback(advice)?advice:await previousCoderFeedback(env.DB,job).catch(()=>null)):null;
-  const localFocus=localContract?await selectLocalCodeFocus({job,candidateSha:snapshotSha,files:contractFiles,feedback:feedback||undefined}):null;
+  const localFocus=localContract?await selectLocalCodeFocus({job,candidateSha:snapshotSha,files:contractFiles,feedback:feedback||undefined,
+    productionContract:env.MEL_MAX2_TEACHER_PRODUCTION_CONTRACT==='v1'?1:undefined}):null;
   return {
     localFocus,feedback,
     status: 'COMPLETE',
