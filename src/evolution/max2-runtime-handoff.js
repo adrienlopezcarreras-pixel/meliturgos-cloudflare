@@ -105,6 +105,12 @@ export async function runMax2RuntimeHandoff({env,job,runtimeLeaseOwner,signal,fe
   ...(localGrant?{localPublication,modelSpecs:grant.modelSpecs,implementationSpec:grant.implementationSpec}:{}),
   verifyOwnerCutover:verifyGrant,verifyRuntimeFence:verifyGrant,signal};
  const before=await repository.get(job.id);
+ // An explicitly delegated decomposition must not silently fall through
+ // to the ordinary whole-mission planner before its receipt route is ready.
+ if(grant.missionDecomposition===true){
+  if(!localGrant||!await verify(before))return wait('MAX2_RUNTIME_AUTHORITY_REQUIRED');
+  return wait('MAX2_DECOMPOSITION_LOCAL_RECEIPT_ROUTE_REQUIRED');
+ }
  // The local package already exists. Only observe the current release and
  // independent receipt check. This path can only wait, never enqueue,
  // authorize, claim, apply or rebuild a package. A future dispatch must
