@@ -286,3 +286,26 @@ export async function inspectMax2DecompositionReceipt({ jobId, candidateSha, goa
   return { jobId, candidateSha, receiptId: proof.receiptId, resultDigest: proof.resultDigest,
     tasks: decodeMax2DecompositionProposal(proof.text), executionAuthorized: false };
 }
+
+// Candidate-only orchestration: consume an already receipted local proposal
+// and persist its initial checkpoint. No model invocation or task dispatch.
+export async function prepareMax2DecompositionCheckpoint({ repository, jobId, candidateSha, fence, receipt, verifyReceipt } = {}) {
+  const fail = code => { throw Object.assign(new Error(code), { code }); };
+  if (!repository?.get || typeof fence !== 'function' || !await fence())
+    fail('MAX2_DECOMPOSITION_AUTHORITY_REQUIRED');
+  const existing = await loadMax2MissionDecomposition({ repository, jobId, candidateSha, fence });
+  if (existing) return { kind: 'MAX2_DECOMPOSITION_ALREADY_PREPARED', dag: existing, executionAuthorized: false };
+  const job = await repository.get(jobId);
+  const bridge = job?.result_json?.teacher_bridge;
+  if (!job || job.status !== 'TEACHER_APPROVED' || bridge?.status !== 'ANSWERED' ||
+      bridge.review?.verdict !== 'APPROVE_PLAN' || bridge.review?.development_allowed !== true ||
+      !bridge.request?.request_id || bridge.review?.request_id !== bridge.request.request_id ||
+      bridge.request?.candidate?.sha !== candidateSha ||
+      bridge.request?.candidate?.branch !== job.candidate_branch)
+    fail('MAX2_DECOMPOSITION_TEACHER_APPROVAL_REQUIRED');
+  const proposal = await inspectMax2DecompositionReceipt({ jobId, candidateSha, goal: job.goal, receipt, fence, verifyReceipt });
+  const dag = createMax2MissionDecompositionDag({ id: 'max2-decomposition-' + jobId + '-' + candidateSha,
+    jobId, goal: job.goal, candidateBranch: job.candidate_branch, candidateSha, tasks: proposal.tasks });
+  const saved = await persistMax2MissionDecomposition({ repository, dag, fence });
+  return { kind: 'MAX2_DECOMPOSITION_PREPARED', dag: saved, executionAuthorized: false };
+}
