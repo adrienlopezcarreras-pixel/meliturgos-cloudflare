@@ -392,8 +392,9 @@ export async function publishMax2DecompositionPlanningTick({ env, job, authority
       typeof authority.verifyRuntimeFence !== 'function') return wait('MAX2_DECOMPOSITION_AUTHORITY_REQUIRED');
   try {
     const { D1DevJobRepository } = await import('../dev/d1-dev-job-repository.js');
-    const repository = new D1DevJobRepository(env.DB);
-    const fence = async () => await authority.verifyOwnerCutover() && await authority.verifyRuntimeFence();
+    const repository = new D1DevJobRepository(env.DB).scopeAutonomyRuntimeWrites({
+      owner: authority.leaseOwner, controlVersion: authority.ownerControlVersion, signal: authority.signal });
+    const fence = async () => !authority.signal?.aborted && await authority.verifyOwnerCutover() && await authority.verifyRuntimeFence();
     const candidateSha = authority.candidateSha;
     const existing = await loadMax2MissionDecomposition({ repository, jobId: job.id, candidateSha, fence });
     if (existing) {
