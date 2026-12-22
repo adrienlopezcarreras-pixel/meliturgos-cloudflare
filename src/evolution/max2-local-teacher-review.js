@@ -487,7 +487,7 @@ async function inspectPlanningArchive({env,db,job,policy,old,isolation,controlLo
    if(interrupted&&i===1&&hasResumedMax2TeacherSlot(job)&&
       j.max2_local_planning_archive?.length&&!hasRetainedProofSlot(job)&&!expired&&!deadline)return null;
    const terminal=row?.status==='FAILED'&&(expired||deadline||cpuAbort||row.error_code==='SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE'||
-     (interrupted&&i===1||controlLoss&&lastFailed)&&row.error_code==='SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED');
+     (interrupted&&i===1||controlLoss&&lastFailed)&&['SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED','SOVEREIGNTY_AI_OWNER_AUTHORITY_CHECK_UNAVAILABLE'].includes(row.error_code));
    if((success?row?.status!=='SUCCEEDED'||row.error_code!=null:!terminal)||
       (i>0&&row.created_at<proofs[i-1].finishedAt)||
       row.session_id!==r.sessionId||!Number.isSafeInteger(row.created_at)||row.created_at<=0||
@@ -549,7 +549,7 @@ export async function inspectInterruptedPlan({env,job,policy}){
  const archive=await inspectPlanningArchive({env,db:env.DB,job,policy,old,isolation,controlLoss:true});
  const commands=isolation.commands,last=commands?.at(-1);
  if(!archive||commands?.length!==j.max2_local_journal.length||
-    last?.status!=='FAILED'||last.error_code!=='SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED'||
+    last?.status!=='FAILED'||!['SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED','SOVEREIGNTY_AI_OWNER_AUTHORITY_CHECK_UNAVAILABLE'].includes(last.error_code)||
     !hasEmptyTeacherOutput(last))return null;
  return {a:old,commands};
 }
