@@ -780,8 +780,16 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
   }
   if (current.result_json?.teacher_bridge?.status === 'ANSWERED') {
     const council=fenced&&productionLocalOnly&&isMax2ProofPlan(current)?proofStrategyCouncilProposal(current):null;
-    if(council)throw Object.assign(new Error('MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED'),{
-      code:'MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED',candidateSha:council.candidateSha});
+    if(council){
+      const inspection=await inspectCandidateCode(env,current,{fetchImpl,minimal:true,localContract:initialLocalContract(current)});
+      signal?.throwIfAborted();
+      await admitLocal(current);
+      if(inspection.candidate_sha!==council.candidateSha||inspection.candidate_head_after!==council.candidateSha||
+         !hasUsableMax2TeacherInspection(inspection,codeConfig(env).repository,council.candidateSha,codeContractForRoadmapJob(current).code_paths[0]))
+        throw Object.assign(new Error('MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'),{code:'MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'});
+      throw Object.assign(new Error('MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED'),{
+        code:'MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED',candidateSha:council.candidateSha});
+    }
     return current.result_json.teacher_bridge;
   }
 
