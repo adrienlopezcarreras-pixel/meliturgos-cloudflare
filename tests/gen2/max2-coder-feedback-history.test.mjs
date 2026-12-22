@@ -72,7 +72,7 @@ test('verified history excludes duplicate, unchanged and unpinned outcomes',asyn
  const evidence={schema:'mel.max2.verified-coder-outcome/v1',operationId,model:LOCAL_PC_MODEL,modelDigest,
   resultDigest:'c'.repeat(64),baseCandidateSha:'d'.repeat(40),candidateSha:'e'.repeat(40),candidateBranch:'candidate/learning',runId:42};
  const row=(e)=>({id:'max2-verified-'+e.operationId,evidence_json:JSON.stringify(e)});
- const rows=[row(evidence),row(evidence),row({...evidence,operationId:'local-'+'9'.repeat(64)}),row({...evidence,operationId:'local-'+'f'.repeat(64),baseCandidateSha:evidence.candidateSha}),
+ const rows=[row(evidence),row(evidence),row({...evidence,operationId:'local-'+'9'.repeat(64)}),row({...evidence,operationId:'local-'+'8'.repeat(64),runId:43}),row({...evidence,operationId:'local-'+'f'.repeat(64),baseCandidateSha:evidence.candidateSha}),
   row({...evidence,operationId:'local-'+'1'.repeat(64),modelDigest:'2'.repeat(64)}),
   row({...evidence,operationId:'local-'+'3'.repeat(64),baseCandidateSha:undefined})];
  const db={prepare(sql){assert.match(sql,/LIMIT 200/);return {bind(kind,outcome){assert.equal(outcome,'VERIFIED_CI');return {all:async()=>({results:rows})};}};}};
@@ -97,7 +97,7 @@ test('persisted verified history can influence the next local implementation rec
  const modelDigest='b'.repeat(64);
  const rows=Array.from({length:4},(_,i)=>{
   const operationId='local-'+String(i+1).repeat(64);
-  return {id:'max2-verified-'+operationId,evidence_json:JSON.stringify({schema:'mel.max2.verified-coder-outcome/v1',operationId,model:LOCAL_PC_MODEL,modelDigest,resultDigest:'c'.repeat(64),baseCandidateSha:'d'.repeat(40),candidateSha:'e'.repeat(40),candidateBranch:'candidate/learning',runId:i+1})};
+  return {id:'max2-verified-'+operationId,evidence_json:JSON.stringify({schema:'mel.max2.verified-coder-outcome/v1',operationId,model:LOCAL_PC_MODEL,modelDigest,resultDigest:'c'.repeat(64),baseCandidateSha:'d'.repeat(40),candidateSha:(i+1).toString(16).padStart(40,'0'),candidateBranch:'candidate/learning',runId:i+1})};
  });
  const db={prepare(){return {bind(){return {all:async()=>({results:rows})};}};}};
  const verifiedCoderSuccesses=await readPinnedVerifiedCoderSuccesses(db,[{model:LOCAL_PC_MODEL,modelDigest}]);
