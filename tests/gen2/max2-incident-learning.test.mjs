@@ -336,3 +336,25 @@ test('proof retries advance through three distinct formats and stop',async()=>{
  assert.equal(selectProofRetryFormat({...context,rejectedDetails:true,rejectedLines:true}),'keys-en-v3');
  assert.equal(selectProofRetryFormat({...context,rejectedDetails:true,rejectedLines:true,rejectedGuided:true}),null);
 });
+
+
+test('technical recovery proposal is candidate-scoped and never grants execution',async()=>{
+ const {proofStrategyRecoveryProposal}=await import('../../src/evolution/max2-incident-learning.js');
+ const block={code:'MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED',candidateSha:'a'.repeat(40),roadmapId:'ROADMAP-PROOF-1'};
+ const proposal=proofStrategyRecoveryProposal(block);
+ assert.equal(proposal.candidateSha,block.candidateSha);
+ assert.equal(proposal.roadmapId,block.roadmapId);
+ assert.equal(proposal.executionAuthorized,false);
+ assert.equal(proposal.replay,false);
+ assert.equal(proposal.teacherReviewRequired,true);
+ assert.equal(proposal.ownerAuthorizationRequired,true);
+ assert.equal(proposal.reviewRequest.kind,'STRATEGY_RECOVERY_REVIEW_ONLY');
+ assert.equal(proposal.reviewRequest.implementationAllowed,false);
+ assert.equal(proposal.reviewRequest.candidateSha,block.candidateSha);
+ assert.equal(proposal.reviewRequest.roadmapId,block.roadmapId);
+ assert.deepEqual(proposal.reviewRequest.requiredOutputs,['failure-cause','revised-scope','alternative-method','regression-test']);
+ assert.deepEqual(proofStrategyRecoveryProposal(block),proposal);
+ for(const invalid of [null,{...block,candidateSha:'invalid'},{...block,roadmapId:''},{...block,code:'MAX2_LOCAL_PROOF_MEMORY_UNAVAILABLE'}]){
+  assert.equal(proofStrategyRecoveryProposal(invalid),null);
+ }
+});
