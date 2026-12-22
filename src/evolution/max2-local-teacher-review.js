@@ -173,7 +173,10 @@ export function localTeacherEnabled(env){return env?.MEL_AUTONOMY_ENGINE==='MAX2
 function usableTeacherPaths(inspection,repository,sha){
  return (Array.isArray(inspection?.evidence)?inspection.evidence:[]).filter(e=>e?.kind==='CODE_READ'&&
    typeof e.path==='string'&&e.path.length<=180&&e.repository===repository&&
-   e.branch===sha&&Number.isSafeInteger(e.bytes)&&e.bytes>0).map(e=>e.path);
+   e.branch===sha&&Number.isSafeInteger(e.bytes)&&e.bytes>0&&
+   (e.read_mode===undefined||(e.read_mode==='segmented'&&e.start_line===1&&
+    Number.isSafeInteger(e.total_lines)&&e.total_lines>0&&e.total_lines<=4000&&
+    e.end_line===e.total_lines&&e.bytes<=1_000_000))).map(e=>e.path);
 }
 export function hasUsableMax2TeacherInspection(inspection,repository,sha,requiredPath){
  return exactSha(sha)&&inspection?.status==='COMPLETE'&&inspection.candidate_sha===sha&&
