@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {previousCoderFeedback,matchesVerifiedCoderCandidateCi,rememberVerifiedCoderOutcome,readPinnedVerifiedCoderSuccesses} from '../../src/learning/max2-coder-feedback.js';
+import {previousCoderFeedback,matchesVerifiedCoderCandidateCi,rememberVerifiedCoderOutcome,readPinnedVerifiedCoderSuccesses,matchesCoderPublication} from '../../src/learning/max2-coder-feedback.js';
 import {roadmapContractRevision} from '../../src/roadmap/roadmap-code-contracts.js';
 
 test('current mission observations do not hide earlier coder feedback', async () => {
@@ -77,4 +77,14 @@ test('verified history excludes duplicate, unchanged and unpinned outcomes',asyn
  const specs=[{model:LOCAL_PC_MODEL,modelDigest}];
  assert.deepEqual(await readPinnedVerifiedCoderSuccesses(db,specs),new Map([[LOCAL_PC_MODEL,1]]));
  assert.equal((await readPinnedVerifiedCoderSuccesses(db,[])).size,0);
+});
+
+test('learning attribution requires the exact local publication provenance',()=>{
+ const evidence={operationId:'local-'+'a'.repeat(64),model:LOCAL_PC_MODEL,modelDigest:'b'.repeat(64),resultDigest:'c'.repeat(64),baseCandidateSha:'d'.repeat(40),candidateBranch:'candidate/learning'};
+ const planDigest='e'.repeat(64),packageDigest='f'.repeat(64);
+ const job={result_json:{max2_implementation_intent:{schema:'mel.max2.implementation-intent/v1',executionPolicy:'LOCAL_ONLY',receiptId:evidence.operationId,model:evidence.model,modelDigest:evidence.modelDigest,planDigest},bridge_preparation:{status:'READY',candidate_sha:evidence.baseCandidateSha,candidate_branch:evidence.candidateBranch,mentor:{provenance:{source:'max2-receipt-code',executionPolicy:'LOCAL_ONLY',receiptId:evidence.operationId,resultDigest:evidence.resultDigest,modelDigest:evidence.modelDigest,package_sha256:packageDigest}},max2_receipt_proof:{schema:'mel.max2.bridge-publication/v1',planDigest,packageDigest,publicationDigest:'1'.repeat(64)}}}};
+ assert.equal(matchesCoderPublication(job,evidence),true);
+ for(const mutate of [j=>j.max2_implementation_intent.receiptId='other',j=>j.max2_implementation_intent.executionPolicy='CLOUD',j=>j.bridge_preparation.mentor.provenance.resultDigest='2'.repeat(64),j=>j.bridge_preparation.max2_receipt_proof.packageDigest='3'.repeat(64),j=>j.bridge_preparation.candidate_sha='4'.repeat(40),j=>delete j.bridge_preparation.max2_receipt_proof]){
+  const copy=structuredClone(job);mutate(copy.result_json);assert.equal(matchesCoderPublication(copy,evidence),false);
+ }
 });
