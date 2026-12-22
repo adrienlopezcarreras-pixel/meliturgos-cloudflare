@@ -49,8 +49,10 @@ test('verified outcomes require independent verification and are idempotent',asy
   run:async()=>{assert.match(sql,/INSERT OR IGNORE/);if(stored)return {meta:{changes:0}};stored=args;return {meta:{changes:1}};}
  };}};}};
  const input={db,job,operationId,candidate,proof};
+ let forbiddenVerificationCalls=0;
+ const forbiddenVerifier=async()=>{forbiddenVerificationCalls++;return false;};
  observationPresent=false;
- assert.equal(await rememberVerifiedCoderOutcome({...input,verify:async()=>assert.fail('missing observation must not verify')}),false);
+ assert.equal(await rememberVerifiedCoderOutcome({...input,verify:forbiddenVerifier}),false);
  assert.equal(stored,null);
  observationPresent=true;
  for(const invalid of [[JSON.stringify(e)],null,123,'{broken']){
@@ -62,21 +64,21 @@ test('verified outcomes require independent verification and are idempotent',asy
  assert.equal(stored,null);
  rawObservation=undefined;
  observationJob='other-job';
- assert.equal(await rememberVerifiedCoderOutcome({...input,verify:async()=>assert.fail('foreign job must not verify')}),false);
+ assert.equal(await rememberVerifiedCoderOutcome({...input,verify:forbiddenVerifier}),false);
  observationJob=job.id;
  observationGoal='other-contract';
- assert.equal(await rememberVerifiedCoderOutcome({...input,verify:async()=>assert.fail('foreign contract must not verify')}),false);
+ assert.equal(await rememberVerifiedCoderOutcome({...input,verify:forbiddenVerifier}),false);
  observationGoal=id+'@'+revision;
  assert.equal(stored,null);
  const originalOperation=e.operationId;
  e.operationId='local-'+'f'.repeat(64);
- assert.equal(await rememberVerifiedCoderOutcome({...input,verify:async()=>assert.fail('foreign operation must not verify')}),false);
+ assert.equal(await rememberVerifiedCoderOutcome({...input,verify:forbiddenVerifier}),false);
  e.operationId=originalOperation;
  assert.equal(stored,null);
  for(const field of ['modelDigest','resultDigest']){
   const original=e[field];
   e[field]='invalid';
-  assert.equal(await rememberVerifiedCoderOutcome({...input,verify:async()=>assert.fail('invalid digest must not verify')}),false);
+  assert.equal(await rememberVerifiedCoderOutcome({...input,verify:forbiddenVerifier}),false);
   e[field]=original;
  }
  assert.equal(stored,null);
@@ -87,7 +89,7 @@ test('verified outcomes require independent verification and are idempotent',asy
  e.issue='PARSED';
  const originalModel=e.model;
  e.model='unapproved-model';
- assert.equal(await rememberVerifiedCoderOutcome({...input,verify:async()=>assert.fail('unknown model must not verify')}),false);
+ assert.equal(await rememberVerifiedCoderOutcome({...input,verify:forbiddenVerifier}),false);
  e.model=originalModel;
  assert.equal(stored,null);
  let verifiedEvidence;
@@ -133,6 +135,7 @@ test('verified outcomes require independent verification and are idempotent',asy
  assert.equal(stored,null);
  assert.equal(await rememberVerifiedCoderOutcome({...input,verify}),true);
  assert.equal(stored[0],'max2-verified-'+operationId);
+ assert.equal(forbiddenVerificationCalls,0);
  assert.equal(stored[6],'VERIFIED_CI');
  assert.equal(stored[5],JSON.stringify(verifiedEvidence));
  assert.equal(stored[1],job.id);
@@ -243,7 +246,7 @@ test('real SQLite verified learning insertion requires unchanged observation at 
   ]){
    let observationReads=0;
    const changingDb={prepare(sql){if(sql.startsWith('SELECT job_id,goal,evidence_json'))observationReads++;const stmt=db.prepare(sql);if(!sql.startsWith(prefix))return stmt;return {bind(...args){stmt.bind(...args);return {async first(){const row=await stmt.first();mutate();return row;}};}};}};
-   try{assert.equal(await rememberVerifiedCoderOutcome({db:changingDb,job,operationId,candidate,proof,verify:async()=>assert.fail('changed mission must not verify')}),false);}
+   try{assert.equal(await rememberVerifiedCoderOutcome({db:changingDb,job,operationId,candidate,proof,verify:forbiddenVerifier}),false);}
    finally{restore();}
    assert.equal(observationReads,prefix==='SELECT id FROM'?0:1);
   }
