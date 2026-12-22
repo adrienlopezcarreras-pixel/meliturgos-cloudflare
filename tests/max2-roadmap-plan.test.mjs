@@ -7,7 +7,7 @@ import {initialLocalContract,selectLocalCodeFocus} from '../src/evolution/max2-r
 import {inspectMax2LocalFocus,localEditPrompt} from '../src/evolution/max2-local-focus.js';
 import {localPlanText} from '../src/evolution/max2-local-plan-json.js';
 import {roadmapPlanFormat,roadmapPlanResponse,reviewedRoadmapPlan} from '../src/evolution/max2-roadmap-plan.js';
-import {rankGoalPaths,createMax2LocalPlanningMessages,requireProvableImplementationDecision} from '../src/evolution/autonomy-implementation-planner.js';
+import {inspectionGoalTerms,rankGoalPaths,createMax2LocalPlanningMessages,requireProvableImplementationDecision} from '../src/evolution/autonomy-implementation-planner.js';
 import {max2CoderProductionMessages} from '../src/evolution/autonomy-bridge-preparer.js';
 import {max2Decision} from '../src/evolution/max2-coordination.js';
 
@@ -182,4 +182,10 @@ test('goal localization recognizes camelCase source filenames',()=>{
  const paths=['src/evolution/localModelSelection.js','src/evolution/backup.js'];
  assert.deepEqual(rankGoalPaths('modèle',paths),[paths[0]]);
  assert.deepEqual(rankGoalPaths('modèle',paths.reverse()),['src/evolution/localModelSelection.js']);
+});
+
+test('inspection recognizes decomposed French accents without reading appended manifest',()=>{
+ const goal='Décomposition du modèle et récupération';
+ assert.deepEqual(inspectionGoalTerms({goal:goal.normalize('NFD')}),inspectionGoalTerms({goal}));
+ assert.deepEqual(inspectionGoalTerms({goal:'modèle | OBJECTIF sauvegarde'}),['model']);
 });
