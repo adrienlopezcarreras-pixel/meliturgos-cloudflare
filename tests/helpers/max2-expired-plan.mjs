@@ -22,7 +22,7 @@ export function registerExpiredPlanTests({fixture,rotatedApproval,failedPlan}){
   if(change==='digest')target.planDigest='0'.repeat(64);
   await f.db.prepare("UPDATE computer_commands SET error_code=?,claimed_at=?,created_at=?,finished_at=?,plan_json=?,result_json=? WHERE id=?")
    .bind(code,change==='claimed'?created+1:change==='after'?target.deadlineAt:code===native&&change!=='missing'?created+98400:null,
-    created,target.deadlineAt+(change==='future'?86400000:change==='early'?-1:code===native?329:0),raw,
+    change==='invalid creation'?0:change==='creation after deadline'?target.deadlineAt+1:created,target.deadlineAt+(change==='future'?86400000:change==='early'?-1:code===native?329:0),raw,
     change==='result'?'{"outputs":[{"text":"partial"}]}':code===native?'{"outputs":[]}':null,target.commandId).run();
   const current=await f.canonical.get(j.id);
   const work=await signWorkDagCheckpoint(dag);
@@ -50,7 +50,7 @@ export function registerExpiredPlanTests({fixture,rotatedApproval,failedPlan}){
    assert.equal(f.dispatches(),1);
   },{...options,planningVersion:v,paired:v===6,proofTask:v===7}));
  }
- for(const change of ['missing','early','future','after','result','history','digest','stop','same','race']){
+ for(const change of ['invalid creation','creation after deadline','missing','early','future','after','result','history','digest','stop','same','race']){
   test('claimed plan deadline rejects '+change,()=>fixture(async f=>{
    const {job,out}=await rotatedApproval(f,{sameWorker:change==='same',stop:change==='stop',
     mutate:(f,j)=>checkpoint(f,j,{code:native,change,late:change==='race'})});
@@ -80,7 +80,7 @@ export function registerExpiredPlanTests({fixture,rotatedApproval,failedPlan}){
   },options));
  }
  for(const [name,extra,rotation] of [
-  ['claimed',{change:'claimed'}],['future',{change:'future'}],['early',{change:'early'}],['result',{change:'result'}],
+  ['invalid creation',{change:'invalid creation'}],['creation after deadline',{change:'creation after deadline'}],['claimed',{change:'claimed'}],['future',{change:'future'}],['early',{change:'early'}],['result',{change:'result'}],
   ['missing event',{change:'history'}],['digest',{change:'digest'}],['race',{late:true}],
   ['cancellation',{code:'COMPANION_SOVEREIGNTY_CANCELLED'}],['unknown',{code:expiry+'_UNKNOWN'}],
   ['same Worker',{},{sameWorker:true}],['same grant',{},{rotate:false}],['STOP',{},{stop:true}]
