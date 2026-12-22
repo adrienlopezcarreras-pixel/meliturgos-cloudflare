@@ -481,3 +481,18 @@ export async function persistMax2DecompositionReview({ repository, jobId, candid
     fail('MAX2_DECOMPOSITION_REVIEW_UNCONFIRMED');
   return structuredClone(saved);
 }
+
+// Immutable semantic identity: execution status, attempts, receipts and
+// timestamps must not change the approved plan. Scope or task edits must.
+export async function max2DecompositionPlanDigest(dag) {
+  await verifyWorkDag(dag);
+  if (dag.nodes.some(n => n.kind !== 'TASK' || n.idempotent !== false))
+    throw Object.assign(new Error('MAX2_DECOMPOSITION_BINDING_INVALID'), { code: 'MAX2_DECOMPOSITION_BINDING_INVALID' });
+  const tasks = validateMax2MissionDecomposition(dag.nodes.map(n => ({
+    id: n.id, depends_on: n.depends_on, goal: n.payload?.goal, acceptance: n.payload?.acceptance,
+  })));
+  const plan = { schema: 'mel.max2.decomposition-plan/v1', jobId: dag.job_id, dagId: dag.id,
+    candidateBranch: dag.candidate_branch, candidateSha: dag.candidate_sha, goal: dag.goal, tasks };
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(plan)));
+  return [...new Uint8Array(bytes)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
