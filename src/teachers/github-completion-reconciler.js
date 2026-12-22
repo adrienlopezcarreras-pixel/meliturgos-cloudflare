@@ -625,7 +625,29 @@ export async function reconcileRuntimeCompletions({ repository, env = {}, fetchI
       // Later records in this pass must see the persisted completion too.
       // Do not suppress a retry until the write has actually succeeded.
       byId.set(updated.id, updated);
+      // Learning is best-effort and cannot change the completion verdict.
+      let coderLearning=false;
+      if(codeAcceptance&&proposal.decision!=='VERIFY_EXISTING'&&updated.status==='COMPLETED'){
+        try{
+          const {rememberVerifiedCoderOutcome,matchesCoderPublication}=await import('../learning/max2-coder-feedback.js');
+          coderLearning=await rememberVerifiedCoderOutcome({
+            db:env.DB,job:updated,operationId:updated.result_json?.max2_implementation_intent?.receiptId,
+            candidate:{sha:record.candidate_sha,branch:record.candidate_branch},proof:ci,
+            verify:async evidence=>{
+              const fresh=await repository.get(updated.id);
+              const bridge=fresh?.result_json?.dev_bridge;
+              const completion=fresh?.result_json?.autonomy_completion;
+              return fresh?.status==='COMPLETED'&&completion?.status==='VERIFIED'&&
+                completion.request_id===record.request_id&&completion.candidate_sha===evidence.candidateSha&&
+                bridge?.candidate_sha===evidence.candidateSha&&bridge.candidate_branch===evidence.candidateBranch&&
+                fresh.result_json.bridge_preparation?.teacher_request_id===record.request_id&&
+                matchesCoderPublication(fresh,evidence);
+            },
+          });
+        }catch{/* No verified observation is recorded on learning failure. */}
+      }
       completed.push({
+        max2_coder_learning:coderLearning,
         job_id: updated.id,
         request_id: record.request_id,
         candidate_sha: record.candidate_sha,
