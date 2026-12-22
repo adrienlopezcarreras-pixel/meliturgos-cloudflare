@@ -103,7 +103,8 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
      if(row.claimed_at===null)return wait('MAX2_LOCAL_FAILED_WITHOUT_RECORDED_CLAIM');
      if(Number.isSafeInteger(row.claimed_at)&&row.claimed_at>=row.created_at&&row.claimed_at<=row.finished_at)
       return wait(op.phase==='PLAN'&&op.modelDigest&&row.error_code==='SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE'?
-       'MAX2_LOCAL_PLAN_RESULT_INCOMPLETE':'MAX2_LOCAL_TERMINAL_FAILURE');
+       'MAX2_LOCAL_PLAN_RESULT_INCOMPLETE':row.error_code==='SOVEREIGNTY_AI_OWNER_AUTHORITY_CHECK_UNAVAILABLE'?
+       'MAX2_LOCAL_AUTHORITY_CHECK_UNAVAILABLE':'MAX2_LOCAL_TERMINAL_FAILURE');
     }
     return wait('MAX2_LOCAL_OUTCOME_UNKNOWN');
    }
