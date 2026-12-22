@@ -906,6 +906,11 @@ for(const [runtimePilot,focused,version,paired,invalidCode,wide,shortProof] of [
     assert.equal(payload.model_digest,expectedPin.modelDigest);
     assert.equal(row.device_id,expectedPin.deviceId);
     const isCoder=proof?payload.messages.some(m=>m.content.includes('name.verify')):paired?payload.messages.length===1:payload.messages[0].content.includes('PLAN APPROUVÉ:');
+    if(adaptiveFixture&&isCoder){
+     assert.equal(payload.model,implementationSpec.model,'adaptive implementation dispatch must retain the grant pin');
+     assert.equal(payload.model_digest,implementationSpec.modelDigest);
+     assert.equal(row.device_id,implementationSpec.deviceId);
+    }
     if(proof&&isCoder){
      assert.deepEqual(payload.messages.map(m=>m.role),wide?['system','user','user']:['system','user']);
      assert.ok(!payload.messages[0].content.includes(proofGoal));
