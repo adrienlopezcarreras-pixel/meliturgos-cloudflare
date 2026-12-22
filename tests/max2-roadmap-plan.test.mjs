@@ -29,8 +29,21 @@ async function setup(){
   candidate_only:true,zero_added_cost:true,roadmap_id:item.id};
  const messages=(override={})=>createMax2LocalPlanningMessages(job,{request:{spec:{...spec,...override}},review:{feedback:'A'.repeat(100)}},code);
  const read=(raw,paths=code.files)=>localPlanText(roadmapPlanResponse(raw,job,spec,paths),6,paths);
- return {job,focus,code,spec,messages,read,visible};
+ return {job,focus,code,spec,messages,read,visible,files};
 }
+
+test('production focus reserves space without changing the authorized source and test contract',async()=>{
+ const {job,focus,files}=await setup();
+ const guided=await selectLocalCodeFocus({job,candidateSha:sha,files,productionContract:1});
+ assert.ok(guided);
+ const visible=await inspectMax2LocalFocus(guided,files);
+ const original=await inspectMax2LocalFocus(focus,files);
+ const size=views=>Buffer.byteLength(localEditPrompt('','',views));
+ assert.ok(size(visible)<=1900-Buffer.byteLength(job.goal)-340-64);
+ assert.ok(size(original)<=1900-Buffer.byteLength(job.goal)-340);
+ assert.deepEqual(await selectLocalCodeFocus({job,candidateSha:sha,files,productionContract:1}),guided);
+ assert.equal(await selectLocalCodeFocus({job,candidateSha:sha,files,productionContract:999}),null);
+});
 
 test('paired roadmap planning carries the exact reviewed excerpts and one complete raw answer through both reads',async()=>{
  const {job,spec,code,messages,read,visible}=await setup();
