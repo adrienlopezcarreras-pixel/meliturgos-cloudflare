@@ -861,6 +861,34 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
   if(proofPlan&&strategyBlock?.code==='MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED'&&
      strategyBlock.candidateSha===inspection.candidate_sha&&
      strategyBlock.roadmapId===current.optional_context?.roadmap_id){
+    const recovery=proofStrategyRecoveryProposal(strategyBlock);
+    const prior=current.result_json?.max2_strategy_recovery_review;
+    const existing=current.result_json?.teacher_bridge?.request?.spec?.strategy_recovery_review;
+    if(reviewOnly&&fenced&&localTeacherEnabled(env)&&recovery&&
+       current.result_json?.max2_strategy_recovery?.candidateSha===strategyBlock.candidateSha&&
+       current.result_json?.max2_strategy_recovery?.roadmapId===strategyBlock.roadmapId&&
+       !(prior?.targetSha===strategyBlock.candidateSha&&prior?.roadmapId===strategyBlock.roadmapId)&&
+       !(existing?.candidateSha===strategyBlock.candidateSha&&existing?.roadmapId===strategyBlock.roadmapId)&&
+       inspection.candidate_head_after===inspection.candidate_sha&&
+       hasUsableMax2TeacherInspection(inspection,repoName,inspection.candidate_sha,requiredPath)){
+      const request=createTeacherReviewRequest({
+        goal:current.goal,council:preflight.council,inspection,
+        spec:{roadmap_id:strategyBlock.roadmapId,candidate_only:true,zero_added_cost:true,
+          execution_policy:'LOCAL_ONLY',code_generation_allowed:false,local_teacher_prompt_version:2,
+          strategy_recovery_review:recovery.reviewRequest},
+        candidate:{repository:repoName,branch,sha:inspection.candidate_sha},
+        patchSummary:'Diagnostic strategy review only; no implementation or replay.',
+        security:{candidate_only:true,no_secret_exposure:true,no_destructive_d1:true,zero_added_cost:true,production_deploy_allowed:false},
+        provenance:{source:'MEL_RUNTIME_CRON',job_id:current.id,roadmap_id:strategyBlock.roadmapId,
+          repository:repoName,branch,candidate_sha:inspection.candidate_sha}
+      });
+      signal?.throwIfAborted();
+      await admitLocal(current);
+      return queueRuntimeTeacherRequest(repository,current.id,request,{
+        runtime_generated:true,execution_policy:'LOCAL_ONLY',candidate_sha:inspection.candidate_sha,
+        inspection_files:inspection.evidence.filter(item=>item.kind==='CODE_READ').map(item=>item.path)
+      },{expected:current,beforeWrite:admitLocal});
+    }
     throw Object.assign(new Error(strategyBlock.code),{code:strategyBlock.code,candidateSha:inspection.candidate_sha});
   }
   if (reviewOnly && !hasUsableMax2TeacherInspection(inspection,repoName,inspection.candidate_sha,requiredPath)) {
