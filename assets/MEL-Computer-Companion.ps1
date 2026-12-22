@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.50"
+$Version = "1.5.51"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -4368,7 +4368,11 @@ function Invoke-OllamaWithCooperativeCancel([string]$uri,[string]$json,[int]$tim
     if ($strictLocal) { Assert-OllamaCloudDisabled }
     if ($commandId) {
       try { Assert-ActiveRemoteCommand $commandId }
-      catch { $cts.Cancel(); throw "SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED" }
+      catch {
+          $cts.Cancel()
+          if ($_.Exception.Message -eq "COMPUTER_CONTROL_CHECK_UNAVAILABLE") { throw "SOVEREIGNTY_AI_OWNER_AUTHORITY_CHECK_UNAVAILABLE" }
+          throw "SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED"
+        }
     }
     if ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $endMs) { throw "SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED" }
     $cpuBaseline = $null
@@ -4389,7 +4393,11 @@ function Invoke-OllamaWithCooperativeCancel([string]$uri,[string]$json,[int]$tim
       if ($strictLocal) { Assert-OllamaCloudDisabled }
       if ($commandId) {
         try { Assert-ActiveRemoteCommand $commandId }
-        catch { $cts.Cancel(); throw "SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED" }
+        catch {
+          $cts.Cancel()
+          if ($_.Exception.Message -eq "COMPUTER_CONTROL_CHECK_UNAVAILABLE") { throw "SOVEREIGNTY_AI_OWNER_AUTHORITY_CHECK_UNAVAILABLE" }
+          throw "SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED"
+        }
       }
       # Recheck after the preflight sample; do not send after consent or expiry.
       if ((Get-LocalComputeProfile) -ne $profile -or (Get-LocalGpuConsent) -ne $gpuConsent) {
@@ -4416,7 +4424,11 @@ function Invoke-OllamaWithCooperativeCancel([string]$uri,[string]$json,[int]$tim
       }
       if ($commandId -and $nowMs -ge $nextAuthorityCheck) {
         try { Assert-ActiveRemoteCommand $commandId }
-        catch { $cts.Cancel(); throw "SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED" }
+        catch {
+          $cts.Cancel()
+          if ($_.Exception.Message -eq "COMPUTER_CONTROL_CHECK_UNAVAILABLE") { throw "SOVEREIGNTY_AI_OWNER_AUTHORITY_CHECK_UNAVAILABLE" }
+          throw "SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED"
+        }
         $nextAuthorityCheck = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + 2000
       }
       if ($guardLightCpu -and $nowMs -ge $nextCpuCheck) {
@@ -4435,7 +4447,11 @@ function Invoke-OllamaWithCooperativeCancel([string]$uri,[string]$json,[int]$tim
       $responseText = $httpResponse.Content.ReadAsStringAsync().GetAwaiter().GetResult()
       if ($commandId) {
         try { Assert-ActiveRemoteCommand $commandId }
-        catch { $cts.Cancel(); throw "SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED" }
+        catch {
+          $cts.Cancel()
+          if ($_.Exception.Message -eq "COMPUTER_CONTROL_CHECK_UNAVAILABLE") { throw "SOVEREIGNTY_AI_OWNER_AUTHORITY_CHECK_UNAVAILABLE" }
+          throw "SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED"
+        }
       }
       # The network task may finish between two 300ms polls. A completed
       # HTTP request must not bypass the same owner and deadline checks.
@@ -5163,6 +5179,7 @@ function Assert-ActiveRemoteCommand([string]$commandId) {
   } catch {
     throw "COMPUTER_CONTROL_CHECK_UNAVAILABLE"
   }
+  if ($state.code -eq "MAX2_LOCAL_COMMAND_AUTHORITY_CHECK_UNAVAILABLE") { throw "COMPUTER_CONTROL_CHECK_UNAVAILABLE" }
   if ($state.ok -ne $true -or $state.permitted -ne $true) {
     throw "COMPUTER_REMOTE_COMMAND_REVOKED"
   }
