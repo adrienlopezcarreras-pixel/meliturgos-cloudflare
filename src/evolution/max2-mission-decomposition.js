@@ -157,11 +157,9 @@ export async function reserveMax2DecompositionTask({ repository, jobId, candidat
       job.result_json?.max2_mission_decomposition?.integrity_sha256 !== dag.integrity_sha256)
     fail('MAX2_DECOMPOSITION_CHECKPOINT_CONFLICT');
   const approval = job.result_json?.max2_decomposition_review;
-  // Until a stable plan digest is introduced, approve the exact initial
-  // checkpoint only. Subsequent reservations fail closed rather than reuse
-  // an approval for a different checkpoint.
-  if (approval?.schema !== 'mel.max2.decomposition-approval/v1' ||
-      approval.dagDigest !== dag.integrity_sha256 || typeof verifyTeacherReview !== 'function')
+  // Reverify the immutable plan approval before every reservation.
+  if (approval?.schema !== 'mel.max2.decomposition-approval/v2' ||
+      approval.planDigest !== await max2DecompositionPlanDigest(dag) || typeof verifyTeacherReview !== 'function')
     fail('MAX2_DECOMPOSITION_REVIEW_REQUIRED');
   const verified = await verifyMax2DecompositionReview({ dag, review: approval.review, verifyTeacherReview, fence });
   if (verified.receiptId !== approval.receiptId || verified.resultDigest !== approval.resultDigest)
@@ -415,15 +413,13 @@ export async function publishMax2DecompositionPlanningTick({ env, job, authority
 // Teacher must assess scope coverage, dependency correctness and proof quality.
 export async function createMax2DecompositionReviewRequest(dag) {
   await verifyWorkDag(dag);
-  if (dag.status !== WORK_DAG_STATUS.RUNNING ||
-      dag.nodes.some(n => n.kind !== 'TASK' || n.idempotent !== false ||
-        n.status !== WORK_NODE_STATUS.PENDING || n.attempts !== 0))
+  if (dag.nodes.some(n => n.kind !== 'TASK' || n.idempotent !== false))
     throw Object.assign(new Error('MAX2_DECOMPOSITION_REVIEW_CHECKPOINT_INVALID'), { code: 'MAX2_DECOMPOSITION_REVIEW_CHECKPOINT_INVALID' });
   const tasks = validateMax2MissionDecomposition(dag.nodes.map(n => ({
     id: n.id, depends_on: n.depends_on, goal: n.payload?.goal, acceptance: n.payload?.acceptance,
   })));
-  return { schema: 'mel.max2.decomposition-review/v1', jobId: dag.job_id, candidateSha: dag.candidate_sha,
-    dagId: dag.id, dagDigest: dag.integrity_sha256, goal: dag.goal, tasks,
+  return { schema: 'mel.max2.decomposition-review/v2', jobId: dag.job_id, candidateSha: dag.candidate_sha,
+    dagId: dag.id, planDigest: await max2DecompositionPlanDigest(dag), goal: dag.goal, tasks,
     requiredChecks: ['MISSION_SCOPE_COVERED', 'NO_SCOPE_EXPANSION', 'DEPENDENCIES_CORRECT', 'ACCEPTANCE_VERIFIABLE'] };
 }
 
@@ -435,9 +431,9 @@ export async function verifyMax2DecompositionReview({ dag, review, verifyTeacher
     fail('MAX2_DECOMPOSITION_REVIEW_AUTHORITY_REQUIRED');
   const request = await createMax2DecompositionReviewRequest(dag);
   const proof = structuredClone(review);
-  if (!proof || proof.schema !== 'mel.max2.decomposition-review-answer/v1' ||
+  if (!proof || proof.schema !== 'mel.max2.decomposition-review-answer/v2' ||
       proof.jobId !== request.jobId || proof.candidateSha !== request.candidateSha ||
-      proof.dagId !== request.dagId || proof.dagDigest !== request.dagDigest ||
+      proof.dagId !== request.dagId || proof.planDigest !== request.planDigest ||
       proof.verdict !== 'APPROVE_DECOMPOSITION' ||
       typeof proof.receiptId !== 'string' || !/^[a-zA-Z0-9_.:-]{1,180}$/.test(proof.receiptId) ||
       typeof proof.resultDigest !== 'string' || !/^[a-f0-9]{64}$/.test(proof.resultDigest) ||
@@ -448,7 +444,7 @@ export async function verifyMax2DecompositionReview({ dag, review, verifyTeacher
   if (await verifyTeacherReview({ request: structuredClone(request), review: structuredClone(proof) }) !== true || !await fence())
     fail('MAX2_DECOMPOSITION_REVIEW_UNVERIFIED');
   return { jobId: request.jobId, candidateSha: request.candidateSha, dagId: request.dagId,
-    dagDigest: request.dagDigest, receiptId: proof.receiptId, resultDigest: proof.resultDigest,
+    planDigest: request.planDigest, receiptId: proof.receiptId, resultDigest: proof.resultDigest,
     passedChecks: [...request.requiredChecks], executionAuthorized: false };
 }
 
@@ -458,6 +454,8 @@ export async function persistMax2DecompositionReview({ repository, jobId, candid
   const fail = code => { throw Object.assign(new Error(code), { code }); };
   const dag = await loadMax2MissionDecomposition({ repository, jobId, candidateSha, fence });
   if (!dag) fail('MAX2_DECOMPOSITION_CHECKPOINT_REQUIRED');
+  if (dag.status !== WORK_DAG_STATUS.RUNNING || dag.nodes.some(n => n.status !== WORK_NODE_STATUS.PENDING || n.attempts !== 0))
+    fail('MAX2_DECOMPOSITION_INITIAL_CHECKPOINT_REQUIRED');
   const approval = await verifyMax2DecompositionReview({ dag, review, verifyTeacherReview, fence });
   const job = await repository.get(jobId);
   if (!job || job.status === 'CANCELLED' || job.goal !== dag.goal ||
@@ -466,7 +464,7 @@ export async function persistMax2DecompositionReview({ repository, jobId, candid
       job.result_json?.max2_mission_decomposition?.integrity_sha256 !== dag.integrity_sha256)
     fail('MAX2_DECOMPOSITION_CHECKPOINT_CONFLICT');
   const previous = job.result_json.max2_decomposition_review;
-  const record = { schema: 'mel.max2.decomposition-approval/v1', ...approval, review: structuredClone(review) };
+  const record = { schema: 'mel.max2.decomposition-approval/v2', ...approval, review: structuredClone(review) };
   if (previous) {
     if (JSON.stringify(previous) !== JSON.stringify(record) || !await fence())
       fail('MAX2_DECOMPOSITION_REVIEW_CONFLICT');
