@@ -177,3 +177,9 @@ test('coder production contract preserves evidence and enforces UTF-8 transport 
  }
  assert.deepEqual(rankGoalPaths('modèles',paths,1),['src/evolution/models.js']);
 });
+
+test('goal localization recognizes camelCase source filenames',()=>{
+ const paths=['src/evolution/localModelSelection.js','src/evolution/backup.js'];
+ assert.deepEqual(rankGoalPaths('modèle',paths),[paths[0]]);
+ assert.deepEqual(rankGoalPaths('modèle',paths.reverse()),['src/evolution/localModelSelection.js']);
+});
