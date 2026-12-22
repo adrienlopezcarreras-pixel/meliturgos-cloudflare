@@ -41,6 +41,8 @@ registerTeacherClaimTests({fixture,sha,model,modelDigest});
 registerTeacherExpiryTests({fixture,candidate});
 registerTeacherCpuReceiptTests({fixture,candidate});
 registerTeacherProofTurnTests({fixture,sha,candidate});
+import {registerCodeRejection} from '../helpers/max2-code-rejection.mjs';
+registerCodeRejection({fixture,sha});
 test('local Teacher requires exact inspected candidate and cannot accept bare or embellished approval',()=>{
  const j=waiting();assert.ok(buildLocalTeacherMessages(j));
  for(const mutate of [x=>x.result_json.teacher_bridge.request.inspection.candidate_remote_verified=false,
@@ -105,7 +107,7 @@ test('existing in-budget Teacher inputs stay identical and oversized mandatory e
  r.objective='"'.repeat(1500);
  assert.equal(buildLocalTeacherMessages(j),null);
 });
-async function fixture(fn,{manualClaims=false,ownerProfile=null,cpuFailureAt=0,throughCode=false,badPlan=null,planningFixture=false,stop=false,head=candidate,withIntent=true,response=answer,outputFields={},terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null,receiptSlotBusy=false,missingLaunchSha=false,pinnedIncomplete=false,correctedPrompt=false,runtimeGenerated=false,paired=false,pairedId='MEL-LIFE-01',pairedMission=false,planningCpu=false,proofTask=false,planningVersion=undefined,repairRequired=false}={}){
+async function fixture(fn,{replyToCode=null,manualClaims=false,ownerProfile=null,cpuFailureAt=0,throughCode=false,badPlan=null,planningFixture=false,stop=false,head=candidate,withIntent=true,response=answer,outputFields={},terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false,redacted=false,stripped=false,receipt=false,archivedRetry=false,alreadyRequeued=false,missingBridge=false,bridgeState=null,existingReview=false,missingRequest=false,missingCandidate=false,incompleteInspection=false,claimAudit=null,receiptSlotBusy=false,missingLaunchSha=false,pinnedIncomplete=false,correctedPrompt=false,runtimeGenerated=false,paired=false,pairedId='MEL-LIFE-01',pairedMission=false,planningCpu=false,proofTask=false,planningVersion=undefined,repairRequired=false}={}){
  const db=sqliteD1();
  try{
   const at=Date.now(),canonical=new D1DevJobRepository(db),j=waiting();
@@ -204,6 +206,19 @@ async function fixture(fn,{manualClaims=false,ownerProfile=null,cpuFailureAt=0,t
    for(const row of rows){
     dispatches++;const plan=JSON.parse(row.plan_json);
     // Controlled local outputs only after the actual native claim SQL passes.
+    const reply=replyToCode?.(dispatches);
+    if(reply){
+     const payload=plan.steps[0].payload,fence=await readMax2LocalCommandClaimFence({env,row,plan,now:Date.now()});
+     assert.ok(fence.ok&&fence.required);
+     const claim=await db.prepare("SELECT id FROM computer_commands WHERE id=? AND device_id=? AND status='PENDING'"+fence.sql)
+      .bind(row.id,row.device_id,...fence.bindings).first();
+     assert.equal(claim?.id,row.id);
+     const result={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',
+      ollama_cloud_disabled:true,model:payload.model,model_digest:payload.model_digest,text:JSON.stringify(reply)}]};
+     await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',result_json=?,claimed_at=created_at,finished_at=? WHERE id=?")
+      .bind(JSON.stringify(result),Date.now(),row.id).run();
+     continue;
+    }
     if(planningCpu&&dispatches>=4){
      await finishPlanAttempt({env,db,row,plan,delivery:planningCpu==='delivery'||planningCpu==='incomplete',incomplete:planningCpu==='incomplete',expiry:planningCpu==='expiry',deadline:planningCpu==='deadline',dispatches,readMax2LocalCommandClaimFence});
      continue;
