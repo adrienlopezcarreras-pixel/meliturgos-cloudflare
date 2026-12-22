@@ -208,3 +208,34 @@ export async function completeMax2DecompositionTask({ repository, jobId, candida
   await verifyWorkDag(saved);
   return structuredClone(saved);
 }
+
+// Record uncertainty without claiming that the external action failed or
+// succeeded. Recovery must reconcile the original attempt before any retry.
+export async function blockMax2DecompositionTask({ repository, jobId, candidateSha, fence, nodeId, reason } = {}) {
+  const fail = code => { throw Object.assign(new Error(code), { code }); };
+  if (!['EXECUTION_UNCONFIRMED', 'VERIFICATION_REJECTED', 'EXECUTION_INTERRUPTED'].includes(reason))
+    fail('MAX2_DECOMPOSITION_BLOCK_REASON_INVALID');
+  const dag = await loadMax2MissionDecomposition({ repository, jobId, candidateSha, fence });
+  const node = dag?.nodes.find(n => n.id === nodeId);
+  if (!node || node.status !== WORK_NODE_STATUS.RUNNING || node.attempts !== 1)
+    fail('MAX2_DECOMPOSITION_TASK_NOT_RUNNING');
+  const job = await repository.get(jobId);
+  if (!job || job.status === 'CANCELLED' || job.goal !== dag.goal ||
+      job.candidate_branch !== dag.candidate_branch ||
+      job.result_json?.teacher_bridge?.request?.candidate?.sha !== candidateSha ||
+      job.result_json?.max2_mission_decomposition?.integrity_sha256 !== dag.integrity_sha256)
+    fail('MAX2_DECOMPOSITION_CHECKPOINT_CONFLICT');
+  node.status = WORK_NODE_STATUS.BLOCKED;
+  node.error = { code: reason };
+  dag.status = WORK_DAG_STATUS.BLOCKED;
+  dag.audit = [...dag.audit, { event: 'MAX2_DECOMPOSITION_TASK_BLOCKED', node_id: nodeId, reason, at: Date.now() }];
+  const signed = await signWorkDagCheckpoint(dag);
+  if (!await fence()) fail('MAX2_DECOMPOSITION_AUTHORITY_REQUIRED');
+  const updated = await repository.update(jobId, { result_json: { ...job.result_json,
+    max2_mission_decomposition: signed } }, { expected: job });
+  const saved = updated?.result_json?.max2_mission_decomposition;
+  if (updated?.status === 'CANCELLED' || saved?.integrity_sha256 !== signed.integrity_sha256 || !await fence())
+    fail('MAX2_DECOMPOSITION_CHECKPOINT_UNCONFIRMED');
+  await verifyWorkDag(saved);
+  return structuredClone(saved);
+}
