@@ -53,8 +53,12 @@ test('verified outcomes require independent verification and are idempotent',asy
  assert.equal(await rememberVerifiedCoderOutcome({...input,verify:async()=>assert.fail('missing observation must not verify')}),false);
  assert.equal(stored,null);
  observationPresent=true;
- rawObservation=[JSON.stringify(e)];
- assert.equal(await rememberVerifiedCoderOutcome({...input,verify:async()=>{throw new Error('must not verify');}}),false);
+ for(const invalid of [[JSON.stringify(e)],null,123,'{broken']){
+  rawObservation=invalid;
+  let calls=0;
+  assert.equal(await rememberVerifiedCoderOutcome({...input,verify:async()=>{calls++;return true;}}),false);
+  assert.equal(calls,0);
+ }
  assert.equal(stored,null);
  rawObservation=undefined;
  observationJob='other-job';
