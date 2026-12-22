@@ -28,6 +28,7 @@ const diagnosticMeanings=new Map([
  ['MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE','Il manque la lecture du fichier cible sur la version candidate. Vérifier son chemin et sa révision avant de soumettre la demande à Teacher.'],
  ['MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE','Le poste ne confirme pas le format du plan. Vérifier le format accepté avant de demander une nouvelle inspection.'],
  ['MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED','Une commande du poste reste à rapprocher du plan. Vérifier son reçu avant tout nouvel envoi.'],
+ ['MAX2_LOCAL_CONTROL_INTERRUPTED','Le PC n’a pas confirmé le contrôle pendant le calcul. Reçus archivés, mission reportée sans renvoi de commande. Nouvelle revue Teacher avant toute autre tentative.'],
  ['MAX2_LOCAL_PLAN_DEFERRED','Plusieurs revues sans plan exploitable. Mission reportée au second passage, reçus conservés. Une autre mission peut avancer. Aucun renvoi de commande.'],
  ['MAX2_LOCAL_PLAN_RETRY_LIMIT','Les plans successifs sont restés invalides. La mission reste ouverte avec les reçus archivés. Une autre mission peut avancer.'],
  ['MAX2_LOCAL_CODE_DEFERRED','Le plan a été validé mais le code reste inutilisable après plusieurs tentatives. La mission reste ouverte pour le second passage. Les autres objectifs peuvent avancer.'],
@@ -94,6 +95,17 @@ export function max2DiagnosticQuestion(text) {
     .replace(/[?!. ]+$/,'').replace(/^`([a-z0-9_]+)`$/,'$1').toUpperCase();
   const meaning=diagnosticMeanings.get(code);
   return meaning?{code,meaning}:null;
+}
+
+// A model response is never evidence of a maintenance lock.
+export async function maintenanceDiagnostic(db,answer){
+ const {readMaintenanceFence}=await import('../maintenance/maintenance-gate.js');
+ const gate=await readMaintenanceFence(db);
+ const state=gate.paused===false?'Le serveur confirme qu’aucune maintenance ne bloque MEL.':
+  gate.reason==='MAINTENANCE_IN_PROGRESS'?'Une maintenance est en cours. La reprise attend sa clôture vérifiée.':
+  gate.reason==='EXPIRED_MAINTENANCE_REQUIRES_RECOVERY'?'La maintenance a expiré. Il reste à vérifier le résultat de l’opération avant la reprise.':
+  'Je ne peux pas confirmer l’état de maintenance du serveur.';
+ return state+'\n\n'+answer;
 }
 
 // Match an active mission or the last correlated Teacher review.

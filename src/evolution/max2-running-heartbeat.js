@@ -6,9 +6,24 @@ const freshnessMs=35_000;
 // A new heartbeat can commit while the earlier grant/lease queries are running.
 // Timestamp the device snapshot in its own SELECT. Keep the original request
 // time as an additional expiry bound, never as proof of a later heartbeat.
-export function readMax2PinnedDevice(db,deviceId){
+export function pinnedDeviceQuery(db,deviceId){
  return db.prepare('SELECT id,platform,halted,metadata,'+MAX2_DEVICE_NOW_SQL+
-  ' AS observed_at FROM computer_devices WHERE id=? LIMIT 1').bind(deviceId).first();
+  ' AS observed_at FROM computer_devices WHERE id=? LIMIT 1').bind(deviceId);
+}
+
+export function readMax2PinnedDevice(db,deviceId){
+ return pinnedDeviceQuery(db,deviceId).first();
+}
+
+// A renewal extends only last_seen. Keep both the original live deadline
+// and the exact owner + acquisition metadata. A claim still needs byte-for-
+// byte equality, even if a renewal occurred just before its UPDATE.
+export function commandLeaseSql(mode){
+ const now=MAX2_DEVICE_NOW_SQL;
+ const expiry=mode==='running'
+  ?"typeof(last_seen)='integer' AND last_seen>=? AND metadata_json=? AND ?>"+now
+  :'last_seen=? AND metadata_json=? AND last_seen>'+now;
+ return ' AND EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=? AND '+expiry+')';
 }
 
 export function runningHeartbeatValid(metadata,observedAt,startedAt,requiredProfile='light'){

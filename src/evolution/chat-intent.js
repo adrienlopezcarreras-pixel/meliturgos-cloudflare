@@ -116,6 +116,7 @@ export function max2ReadKind(text){
       || /^(?:(?:je veux|il faut) que )?max2? (?:a|ait|aie|doit avoir|a[- ]t[- ]il) (?:tou[st]? les mandats|le mandat complet)(?: tout le temps| en permanence)?$/.test(v)
       || /^(?:quels? (?:sont les )?mandats? (?:a|a recu|pour|de) max2?|max2? a[- ]t[- ]il le mandat complet)$/.test(v)
       || /^(?:tu (?:as |a )?|je te donne |max2? a )le mandat complet pour (?:terminer|temriner|finir|faire|mener a bien) (?:la ?|cette |chaque |toute la )mission(?: complete| de a a z)?$/.test(v)) return 'mandate';
+  if(/^(?:(?:pourquoi|pourqoi|poutuquoi|poutuqoi|poutuqoui|poutquoi) (?:c['’]est|ca|max2? est|tu es) bloque[e]?|(?:pourquoi )?(?:es[- ]tu|tu es|mel est|max2? est) en (?:mode (?:de )?)?maintenance|c['’]est quoi (?:le )?mode (?:de )?maintenance|(?:si je veux te faire |comment (?:te faire )?)?sortir du ?mode (?:de )?maintenance(?:,? je fais comment)?|(?:sors|sort)(?:[- ]la)? du ?mode (?:de )?maintenance|tu as acces a tout,? mode (?:de )?maintenance ou pas)$/.test(v))return 'diagnostic';
   if(operationalDiagnosis(v))return 'report';
   if(/^pourquoi (?:le )?mode pc (?:(?:est(?:-il)? |reste |passe (?:au |en )?)(?:rouge|orange|en attente)|n['’]est(?:-il)? (?:pas|plus) vert)$/.test(v)||
      /^pourquoi max2? (?:ne (?:fonctionne|marche|demarre) (?:pas|plus)|reste bloque|est bloque) (?:a (?:15|35|60) ?%|(?:avec|sur) le profil (?:leger|equilibre|performances?))$/.test(v))return 'pc';

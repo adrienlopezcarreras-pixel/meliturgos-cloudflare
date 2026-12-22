@@ -1893,6 +1893,8 @@ function autonomyCycleFeedback(label,tick){
     return label+' · Tentative Teacher archivée. Je revérifierai le PC et la version au prochain cycle. Aucun plan validé.';
   if(tick?.paused!==true&&tick?.max2?.kind==='LOCAL_PLAN_REJECTION_ARCHIVED'&&reason==='MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED')
     return label+' · Deux plans rejetés et archivés. Nouvelle revue Teacher avant de demander un autre plan.';
+  if(tick?.paused!==true&&tick?.max2?.kind==='LOCAL_TEACHER_PARKED'&&reason==='MAX2_LOCAL_CONTROL_INTERRUPTED')
+    return label+' · Contrôle PC interrompu. Reçus archivés, mission reportée sans renvoi de commande.';
   if(tick?.paused!==true&&tick?.max2?.kind==='LOCAL_TEACHER_PARKED'&&reason==='MAX2_LOCAL_PLAN_RETRY_LIMIT')
     return label+' · Essais de plan épuisés pour cette mission. Les reçus sont conservés et la place est libre.';
   if(tick?.paused!==true&&reason==='MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED'&&
@@ -1947,6 +1949,8 @@ function syncCycleFeedback(wd,control,resetEpoch){
     next.text=(paused||status==='PENDING'?'MAX2 · ':'Dernier cycle MAX2 · ')+label+reason;
     if(['NO_PROGRESS','BLOCKED','WAITING_EXTERNAL'].includes(status)&&wd.last_block_reason==='AUTONOMY_TICK_TIMEOUT')
       next.text=autonomyCycleFeedback('Dernier cycle MAX2',{progress:{block_reason:wd.last_block_reason}});
+    if(reason===' · MAX2_LOCAL_CONTROL_INTERRUPTED')
+      next.text=autonomyCycleFeedback('Dernier cycle MAX2',{max2:{kind:'LOCAL_TEACHER_PARKED',code:wd.last_block_reason}});
     if(reason===' · MAX2_LOCAL_PLAN_DEFERRED')
       next.text='Dernier cycle MAX2 · Plan reporté au second passage. Les autres missions peuvent avancer.';
     if(reason===' · MAX2_LOCAL_PLAN_RETRY_LIMIT')

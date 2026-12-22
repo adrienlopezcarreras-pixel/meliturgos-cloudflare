@@ -51,6 +51,7 @@ test('MAX2 cycle feedback follows a newer watchdog, preserves other actions and 
   update(7,'AUTONOMY_TICK_TIMEOUT','NO_PROGRESS');
   assert.match(desktop.textContent,/Délai du cycle dépassé.*reçus/);
   const cases=[
+    ['MAX2_LOCAL_CONTROL_INTERRUPTED','LOCAL_TEACHER_PARKED',/Contrôle PC interrompu.*sans renvoi/],
     ['MAX2_LOCAL_PLAN_RETRY_LIMIT','LOCAL_TEACHER_PARKED',/essais de plan épuisés/i],
     ['AUTONOMY_TICK_TIMEOUT','TICK_TIMEOUT',/Délai du cycle dépassé.*reçus/],
     ['MAX2_LOCAL_TEACHER_RETRY_READY','LOCAL_TEACHER_RETRY_ARCHIVED',/prochain cycle.*aucun plan validé/i],

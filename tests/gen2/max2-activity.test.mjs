@@ -426,3 +426,16 @@ test('after Teacher, the UI distinguishes a changed version from a missing head 
   assert.equal(localMissionStage(f),null);
  }
 });
+
+test('short French diagnostics consult the maintenance fence and retain the actual blocker',async()=>{
+ const {inferAutonomyControlIntent}=await import('../../src/evolution/chat-intent.js');
+ const {maintenanceDiagnostic}=await import('../../src/evolution/max2-chat-diagnostic.js');
+ for(const q of ["poutuquoi c'est bloqué ?","pourquoi c’est bloqué ?","c'est quoi le mode maintenance ?",
+    'tu as accès à tout, mode maintenance ou pas','si je veux te faire sortir du mode maintenance je fais comment ?'])
+  assert.deepEqual(inferAutonomyControlIntent(q),{id:'autonomy.status',input:{}},q);
+ const db=row=>({prepare:()=>({bind:()=>({first:async()=>row})})});
+ const why='MAX2_LOCAL_TERMINAL_FAILURE';
+ assert.match(await maintenanceDiagnostic(db(null),why),/aucune maintenance.*\n\nMAX2_LOCAL_TERMINAL_FAILURE/);
+ assert.match(await maintenanceDiagnostic(db({status:'PAUSED',metadata_json:JSON.stringify({lease_id:'test',expires_at:Date.now()+60000})}),why),/maintenance est en cours/);
+ assert.match(await maintenanceDiagnostic(null,why),/ne peux pas confirmer/);
+});

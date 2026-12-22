@@ -21,13 +21,27 @@ export async function assertRunningHeartbeat({env,db,row,plan,fence}){
  await new Promise(resolve=>setTimeout(resolve,25));
  assert.ok(Date.now()>now);
  await setBeat(Date.now());
- const live=await read();
+ const batch=db.batch;
+ let rounds=0,live;
+ db.batch=async statements=>{rounds++;assert.equal(statements.length,5);return batch.call(db,statements);};
+ try{live=await read();}finally{db.batch=batch;}
+ assert.equal(rounds,1);
  assert.equal(live.ok,true,live.code);
  assert.equal((await permitted(live))?.id,row.id);
  const command={...row,status:'RUNNING'};
  const check=proof=>runningCommandPermitted(db,command,plan,proof);
  assert.equal(await check(live),true);
  assert.equal(await check(fence),false,'a claim cannot authorize an ongoing command');
+ const key='runtime-lease:autonomy-heartbeat';
+ const lease=await db.prepare("SELECT * FROM dev_bridge_state WHERE bridge_id=?").bind(key).first();
+ const change=(ms,status=lease.status,raw=lease.metadata_json)=>db.prepare("UPDATE dev_bridge_state SET last_seen=?,status=?,metadata_json=? WHERE bridge_id=?")
+  .bind(lease.last_seen+ms,status,raw,key).run();
+ await change(30000);
+ assert.equal(await check(live),true,'same acquisition renewed');
+ await change(-1);assert.equal(await check(live),false);
+ await change(30000,'LEASED:replacement');assert.equal(await check(live),false);
+ await change(30000,lease.status,'{}');assert.equal(await check(live),false);
+ await change(0);
  const original=JSON.stringify(live.bindings);
  // Reproduce a heartbeat committed AFTER building the running fence. Both
  // a Teacher command and a plan command exercise this shared fixture.

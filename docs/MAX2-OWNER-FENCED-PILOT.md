@@ -462,7 +462,13 @@ Le contrôle de lancement relit la tâche complète, vérifie son origine et sa 
 
 Le diagnostic D1 fournit les nombres de tâches sans objectif par origine, de demandes encore liées et de refus. Ces compteurs orientent l’enquête. Le rapprochement du reçu est effectué séparément par le moteur.
 
-### Premier résultat local confirmé et deuxième calcul interrompu
+### Contrôle du PC interrompu en cours de mission
+
+Le client Windows classe un refus et une erreur réseau du contrôle dans la même catégorie. Le Worker lit la mission, le mandat, le verrou, la maintenance et le poste dans une transaction D1. La vérification finale couvre les mêmes valeurs. Une prolongation du même verrou est recevable uniquement si son échéance initiale reste valide.
+
+Pour une mission de livraison sous mandat signé encore valide, un échec terminal de ce contrôle sans sortie permet de rendre la place après un nouveau signal valide du PC libre. La transaction archive le dossier et les preuves, retire la délégation de cette tentative et remet la mission au second passage. Elle ne renvoie aucune commande. Toute nouvelle tentative demande une nouvelle revue. Une pause, un retrait de consentement, une sortie partielle ou un résultat incertain excluent cette opération. La conversation consulte séparément l’état réel de maintenance.
+
+### Premier résultat local confirmé et deuxième calcul interrompu après changement de version
 
 Pour les plans locaux V5 à V7, une deuxième commande prise en charge peut échouer après que MAX2 a conservé le premier résultat. Le plan de travail garde alors une étape en cours. MAX2 exige une nouvelle version du Worker et un nouveau mandat valide pour retirer cette ancienne approbation. Il conserve les deux commandes et vérifie leur ordre, les sessions, les entrées, la preuve du premier résultat et le code terminal de la deuxième commande.
 

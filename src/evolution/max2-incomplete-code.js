@@ -10,7 +10,7 @@ import {AUTONOMY_RUNTIME_LEASE_KEY} from './autonomy-runtime-lease.js';
 import {MAINTENANCE_FENCE_ID} from '../maintenance/maintenance-gate.js';
 import {SINGLE_FLIGHT_AUTONOMY_JOB_SQL} from './provider-exhaustion-rotation.js';
 import {hasResumedMax2TeacherSlot,isMax2LocalTeacherApproval} from './max2-preteacher-admission.js';
-import {verifyMax2LocalTeacherApprovalReceipt,inspectRejectedProofPair} from './max2-local-teacher-review.js';
+import {verifyMax2LocalTeacherApprovalReceipt,inspectRejectedProofPair,inspectInterruptedPlan} from './max2-local-teacher-review.js';
 import {createMax2LocalOperation} from './max2-local-step.js';
 import {candidateLaunch,signedPackageReviewMatches} from './max2-candidate-qualification.js';
 import {makeMax2OneClickIntent,readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
@@ -18,6 +18,11 @@ import {hasEmptyTeacherOutput,isEmptyTeacherCpuAbort,teacherCpuGuard} from './ma
 import {claimedInferenceDeadline,unclaimedInferenceExpiry} from './max2-plan-expiry.js';
 import {MAX_AUTONOMOUS_REPAIR_ATTEMPTS} from './autonomy-repair-policy.js';
 
+import {max2OwnerCutoverFromRow} from './max2-owner-cutover.js';
+import {MAX2_DEVICE_NOW_SQL,readMax2PinnedDevice,runningHeartbeatValid,MAX2_RUNNING_BEAT_SQL} from './max2-running-heartbeat.js';
+import {hasFreshMax2CompanionReceiptVeto} from './max2-local-only-policy.js';
+
+const controlFailure='SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED';
 const errorCode='SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE';
 const cancelledBeforeClaim='COMPANION_SOVEREIGNTY_CANCELLED';
 const terminalCodes=new Set([errorCode,teacherCpuGuard,'SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED',
@@ -74,7 +79,7 @@ async function rejectedProof(job,row,record){
  return null;
 }
 
-async function verifyInference(db,job,policy,end){
+async function verifyInference(db,job,policy,end,park=false){
  const j=job.result_json,p=j.implementation_proposal,i=j.max2_implementation_intent;
  const dag=j.work_dag,a=dag?.max2_authority,proof=p?.max2_receipt_proof,records=j.max2_local_journal;
  const request=j.teacher_bridge.request;
@@ -104,7 +109,7 @@ async function verifyInference(db,job,policy,end){
      r.deadlineAt>x.created_at+120000||x.finished_at>Date.now()||
      await planSha256(x.plan_json)!==r.planDigest)return null;
   if(coder&&!same(x,end))return null;
-  if(coder&&emptyGeneration(x,r))interruption=x.error_code;
+  if(coder&&(emptyGeneration(x,r)||park&&emptyControlFailure(x,r)))interruption=x.error_code;
   else if(!time(x.claimed_at)||x.created_at>x.claimed_at||x.claimed_at>x.finished_at||
      x.finished_at>=r.deadlineAt)return null;
   if(coder){
@@ -154,26 +159,54 @@ async function priorFailure(db,job,planning){
  return [hint.archive,row.last_seen,row.status,row.metadata_json];
 }
 
+// The PC cannot distinguish a timeout of /control-state from a refusal.
+// A confirmed empty failure may only yield the slot. Never restore its
+// operation, infer physical quiescence, or use it to authorize any work.
+function emptyControlFailure(x,r){
+ return x?.status==='FAILED'&&x.error_code===controlFailure&&hasEmptyTeacherOutput(x)&&
+  time(x.created_at)&&time(x.claimed_at)&&time(x.finished_at)&&time(r.deadlineAt)&&
+  x.created_at<=x.claimed_at&&x.claimed_at<=x.finished_at&&x.finished_at<=Date.now()&&
+  x.finished_at<r.deadlineAt&&r.deadlineAt<=x.created_at+120000;
+}
+async function liveAfterInterruption(db,job,row,last,end){
+ const auth=await max2OwnerCutoverFromRow(row,job,{required:true});
+ if(!auth.allowed||auth.grant.localPublication!==true)return null;
+ const device=await readMax2PinnedDevice(db,last.deviceId);
+ if(device?.platform!=='windows'||device.halted!==0)return null;
+ const meta=JSON.parse(device.metadata),profile=JSON.parse(end.plan_json).steps[0].payload.required_compute_profile;
+ if(meta.engine_heartbeat_at<=end.finished_at||meta.remote_access_enabled!==true||
+    !runningHeartbeatValid(meta,device.observed_at,Date.now(),profile)||hasFreshMax2CompanionReceiptVeto(meta)||
+    meta.local_compute_telemetry?.active_jobs!==0)return null;
+ return [last.deviceId,device.metadata,meta.engine_heartbeat_at,auth.grant.expiresAt,last.deviceId];
+}
+const liveGuard=" AND EXISTS(SELECT 1 FROM computer_devices WHERE id=? AND platform='windows' AND halted=0 AND metadata=?)"+
+ MAX2_RUNNING_BEAT_SQL+' AND ?>'+MAX2_DEVICE_NOW_SQL+
+ " AND NOT EXISTS(SELECT 1 FROM computer_commands WHERE device_id=? AND status IN ('PENDING','CLAIMED','RUNNING'))";
+
+export const parkInterruptedPlan=options=>recoverBeforePackage(options,true,true);
 export const recoverIncompleteCode=options=>recoverBeforePackage(options,false);
 export const recoverRejectedPlan=options=>recoverBeforePackage(options,true);
 
-async function recoverBeforePackage({env,job,runtimeLeaseOwner:owner,signal},planning){
+async function recoverBeforePackage({env,job,runtimeLeaseOwner:owner,signal},planning,interruptedPlan=false){
  const db=env.DB,j=job?.result_json;
  if(signal?.aborted||!owner||job?.status!=='TEACHER_APPROVED'||job.requested_by!=='mel-autonomy'||
     !job.optional_context?.roadmap_id||job.optional_context.work_mode==='VERIFY_RUNTIME'||
-    j?.max2_local_journal?.at(-1)?.nodeId!==(planning?'max2-plan-2':node)||j.bridge_preparation||j.bridge_preparation_attempt||
+    !j?.max2_local_journal?.length||
+    (!interruptedPlan&&j.max2_local_journal.at(-1).nodeId!==(planning?'max2-plan-2':node))||j.bridge_preparation||j.bridge_preparation_attempt||
     j.dev_bridge||j.bridge_package||j.max2_delivery_result||j.candidate_ci_failure||j.max2_repair_revision||
     j.repair_cycle||j.max2_council_journal||j.mentor_proposal_checkpoint||j.council_review||j.autonomy_completion||j.teacher_handoff||
     j.last_teacher_handoff||job.patch_json||!same(job.files_json,[])||!same(job.tests_json,[]))return null;
  const last=j.max2_local_journal.at(-1),count=j[recoveryField(planning)]?.attempt??0;
  if(!Number.isSafeInteger(count)||count<0||count>MAX_AUTONOMOUS_REPAIR_ATTEMPTS)return null;
  const pass=j.autonomy_queue_pass;
- const exhausted=count===MAX_AUTONOMOUS_REPAIR_ATTEMPTS;
- const defer=count>0&&(!pass||pass.round===1||exhausted);
- if(defer&&pass&&pass.round!==1&&!hasResumedMax2TeacherSlot(job))return null;
  let end;
- if(!planning){
-  end=await db.prepare(readCommand).bind(last.commandId,last.deviceId).first();
+ if(!planning||interruptedPlan)end=await db.prepare(readCommand).bind(last.commandId,last.deviceId).first();
+ const park=emptyControlFailure(end,last);
+ if(interruptedPlan&&!park)return null;
+ const exhausted=!park&&count===MAX_AUTONOMOUS_REPAIR_ATTEMPTS;
+ const defer=park||count>0&&(!pass||pass.round===1||exhausted);
+ if(defer&&pass&&pass.round!==1&&!hasResumedMax2TeacherSlot(job))return null;
+ if(!planning&&!park){
   if(end?.status==='SUCCEEDED'){
    if(!job.optional_context.proof_recipe_only||!j.teacher_bridge?.request?.spec?.local_proof_code)return null;
   }else if(!emptyGeneration(end,last))return null;
@@ -181,14 +214,19 @@ async function recoverBeforePackage({env,job,runtimeLeaseOwner:owner,signal},pla
  const row=await db.prepare("SELECT last_seen,status,metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first();
  const c=JSON.parse(row.metadata_json),scope=candidateLaunch(env,c),policy=readMax2OneClickPolicy(env);
  if(!scope?.deliveryRun||!policy||!c.max_remembered||c.owner_stopped||c.repair_invalid)return null;
- const verified=planning?await inspectRejectedProofPair({env,job,policy}):await verifyInference(db,job,policy,end);
+ const verified=interruptedPlan?await inspectInterruptedPlan({env,job,policy}):
+  planning?await inspectRejectedProofPair({env,job,policy}):await verifyInference(db,job,policy,end,park);
  if(!verified)return null;
  const {a,rejection}=verified;
  const bindings=planning?verified.commands.flatMap(x=>[x.commandId,x.deviceId,x.status,x.session_id,x.plan_json,
   x.result_json,x.error_code,x.created_at,x.claimed_at,x.finished_at]):verified.bindings;
- const reason=planning?planReason:rejection?.reason??verified.interruption;
+ if(interruptedPlan){
+  const final=verified.commands.at(-1);
+  if(!Object.keys(end).every(k=>final[k]===end[k]))return null;
+ }
+ const reason=park?controlFailure:planning?planReason:rejection?.reason??verified.interruption;
  if(!reason)return null;
- const needsPrior=defer||planning&&count>0;
+ const needsPrior=!park&&(defer||planning&&count>0);
  const prior=needsPrior?await priorFailure(db,job,planning):null;
  if(needsPrior&&!prior)return null;
  if(a.ownerControlVersion<scope.decisionAt||a.ownerControlVersion>scope.ownerControlVersion)return null;
@@ -197,12 +235,14 @@ async function recoverBeforePackage({env,job,runtimeLeaseOwner:owner,signal},pla
      !await signedPackageReviewMatches(env,c,c.max2_cutover,job))return null;
  }else if(c.max2_one_click_review||a.ownerControlVersion>=scope.ownerControlVersion||
   !max2OneClickIntentMatches(c.max2_one_click_intent,c,policy))return null;
+ const live=park?await liveAfterInterruption(db,job,row,last,end):null;
+ if(park&&!live)return null;
  const snapshot={};
  if(!await verifyMax2LocalTeacherApprovalReceipt({env,job,policy,intent:a,snapshot}))return null;
  const t=snapshot.teacher;
  if(!t||j.max2_local_journal.some(r=>r.commandId===t.commandId))return null;
  bindings.push(t.commandId,t.deviceId,t.status,t.session_id,t.plan_json,t.result_json,t.error_code,t.created_at,t.claimed_at,t.finished_at);
- const key=archivePrefix(planning)+await planSha256(JSON.stringify([job.id,last.commandId,last.planDigest]));
+ const key=(park?'max2-control-interruption:':archivePrefix(planning))+await planSha256(JSON.stringify([job.id,last.commandId,last.planDigest]));
  const now=Math.max(Date.now(),job.updated_at+1,c.updated_at+1);
  const next={...c,updated_at:now};
  delete next.max2_cutover;
@@ -216,7 +256,11 @@ async function recoverBeforePackage({env,job,runtimeLeaseOwner:owner,signal},pla
  const queue=defer?{passive:true,round:exhausted?3:2,deferred_at:now,previous_status:job.status}:pass;
  // Keep independent failure histories. A planning error must not reset
  // the coding strategy, and a code retry must keep its corrected format.
- const result=JSON.stringify({autonomy_queue_pass:queue,max2_validation:j.max2_validation,
+ const result=JSON.stringify(park?{
+  autonomy_queue_pass:queue,max2_validation:j.max2_validation,max2_plan_recovery:j.max2_plan_recovery,
+  max2_code_recovery:j.max2_code_recovery,max2_control_interruption:{
+   archive:key,archived_at:now,previous_request:a.teacherRequestId,step:last.nodeId,replaySafe:false}
+ }:{autonomy_queue_pass:queue,max2_validation:j.max2_validation,
   [recoveryField(!planning)]:j[recoveryField(!planning)],
   [recoveryField(planning)]:{archive:key,attempt:exhausted?count:count+1,reason,previous_request:a.teacherRequestId,
    ...(exhausted?{exhausted:true}:{}),
@@ -228,12 +272,12 @@ async function recoverBeforePackage({env,job,runtimeLeaseOwner:owner,signal},pla
    " AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control' AND status=? AND last_seen=? AND metadata_json=?)"+
    " AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=? AND last_seen>?)"+
    " AND NOT EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND COALESCE(upper(status),'') NOT IN ('CLEAR','RUNNING'))"+commandFence.repeat(bindings.length/10);
- const state=planning||rejection?'REJECTED':'INCOMPLETE';
+ const state=park?'INTERRUPTED':planning||rejection?'REJECTED':'INCOMPLETE';
  const priorGuard=prior?' AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND last_seen=? AND status=? AND metadata_json=?)':'';
- const archiveRow=db.prepare("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM dev_jobs WHERE id=?"+guard+priorGuard+")")
+ const archiveRow=db.prepare("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM dev_jobs WHERE id=?"+guard+priorGuard+(park?liveGuard:'')+")")
   .bind(key,now,state,archive,job.id,job.updated_at,job.goal,JSON.stringify(j),JSON.stringify(job.optional_context),
    job.plan_json==null?null:JSON.stringify(job.plan_json),row.status,row.last_seen,row.metadata_json,
-   AUTONOMY_RUNTIME_LEASE_KEY,'LEASED:'+owner,now,MAINTENANCE_FENCE_ID,...bindings,...(prior||[]));
+   AUTONOMY_RUNTIME_LEASE_KEY,'LEASED:'+owner,now,MAINTENANCE_FENCE_ID,...bindings,...(prior||[]),...(live||[]));
  const reopen=db.prepare("UPDATE dev_jobs SET status=?,result_json=?,updated_at=?,error=NULL,plan_json=? WHERE id=? AND updated_at=?"+
   " AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND last_seen=? AND status=? AND metadata_json=?)")
   .bind(status,result,now,JSON.stringify({max2_execution_policy:'LOCAL_ONLY'}),job.id,job.updated_at,key,now,state,archive);
@@ -243,6 +287,8 @@ async function recoverBeforePackage({env,job,runtimeLeaseOwner:owner,signal},pla
  if(signal?.aborted)return null;
  const written=await db.batch([archiveRow,reopen,release]);
  if(written.length!==3||!written.every(x=>x.meta?.changes===1))return null;
+ if(park)return {handled:true,kind:'LOCAL_TEACHER_PARKED',code:'MAX2_LOCAL_CONTROL_INTERRUPTED',
+  advanced:false,releaseAuthorized:false,cloudFallbackAllowed:false};
  if(planning)return {handled:true,kind:defer?'LOCAL_TEACHER_PARKED':'LOCAL_PLAN_REJECTION_ARCHIVED',
   code:defer?(exhausted?'MAX2_LOCAL_PLAN_RETRY_LIMIT':'MAX2_LOCAL_PLAN_DEFERRED'):'MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED',
   advanced:!defer,releaseAuthorized:false,cloudFallbackAllowed:false};
