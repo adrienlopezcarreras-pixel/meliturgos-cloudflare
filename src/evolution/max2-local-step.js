@@ -124,7 +124,7 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
    const resultDigest=await planSha256(row.result_json);
    if(!await fence())return wait('MAX2_LOCAL_FENCE_BLOCKED');
    return {kind:'MAX2_LOCAL_RESULT_OBSERVED',operationId:op.operationId,commandId:record.commandId,
-    resultDigest,text:result.outputs[0].text,model:op.model,...(op.modelDigest!==undefined?{modelDigest:op.modelDigest}:{}),replayAllowed:false,
+    requestDigest:op.requestDigest,planDigest:record.planDigest,resultDigest,text:result.outputs[0].text,model:op.model,...(op.modelDigest!==undefined?{modelDigest:op.modelDigest}:{}),replayAllowed:false,
     cloudFallbackAllowed:false,cloudConsumptionVerified:false,activationAuthorized:false};
   }
   if(!await fence())return wait('MAX2_LOCAL_FENCE_BLOCKED');
