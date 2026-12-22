@@ -283,7 +283,8 @@ export function proofStrategyCouncilProposal(job){
     record?.targetSha!==block.candidateSha||record?.roadmapId!==block.roadmapId||
     record?.executionAuthorized!==false||record?.replay!==false||
     request?.spec?.strategy_recovery_review?.kind!=='STRATEGY_RECOVERY_REVIEW_ONLY'||
-    request.target_sha!==block.candidateSha||request.request_id!==record.requestId||
+    result.teacher_bridge.status!=='ANSWERED'||typeof record.requestId!=='string'||!record.requestId||
+    request.provenance?.job_id!==job.id||request.target_sha!==block.candidateSha||request.request_id!==record.requestId||
     review?.request_id!==record.requestId||review?.target_sha!==block.candidateSha||
     review?.development_allowed!==false||!['APPROVE_PLAN','NEEDS_CHANGES','REJECT'].includes(review?.verdict)||
     typeof review.feedback!=='string'||!review.feedback.trim()||review.feedback.length>400)return null;
