@@ -72,7 +72,7 @@ test('verified history excludes duplicate, unchanged and unpinned outcomes',asyn
  const evidence={schema:'mel.max2.verified-coder-outcome/v1',operationId,model:LOCAL_PC_MODEL,modelDigest,
   resultDigest:'c'.repeat(64),baseCandidateSha:'d'.repeat(40),candidateSha:'e'.repeat(40),candidateBranch:'candidate/learning',runId:42};
  const row=(e)=>({id:'max2-verified-'+e.operationId,evidence_json:JSON.stringify(e)});
- const rows=[row(evidence),row(evidence),row({...evidence,operationId:'local-'+'9'.repeat(64)}),row({...evidence,operationId:'local-'+'8'.repeat(64),runId:43}),row({...evidence,operationId:'local-'+'f'.repeat(64),baseCandidateSha:evidence.candidateSha}),
+ const rows=[row(evidence),row(evidence),row({...evidence,operationId:'local-'+'9'.repeat(64),candidateSha:'7'.repeat(40)}),row({...evidence,operationId:'local-'+'8'.repeat(64),runId:43}),row({...evidence,operationId:'local-'+'f'.repeat(64),baseCandidateSha:evidence.candidateSha}),
   row({...evidence,operationId:'local-'+'1'.repeat(64),modelDigest:'2'.repeat(64)}),
   row({...evidence,operationId:'local-'+'3'.repeat(64),baseCandidateSha:undefined})];
  const db={prepare(sql){assert.match(sql,/LIMIT 200/);return {bind(kind,outcome){assert.equal(outcome,'VERIFIED_CI');return {all:async()=>({results:rows})};}};}};
