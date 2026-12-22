@@ -146,7 +146,7 @@ export async function readPinnedVerifiedCoderSuccesses(db,specs){
   if(e?.schema!=='mel.max2.verified-coder-outcome/v1'||!/^local-[a-f0-9]{64}$/.test(e.operationId)||
      row.id!=='max2-verified-'+e.operationId||seen.has(e.operationId)||!digest(e.resultDigest)||!digest(e.modelDigest)||
      typeof e.baseCandidateSha!=='string'||!/^[a-f0-9]{40}$/.test(e.baseCandidateSha)||e.baseCandidateSha===e.candidateSha||
-     !/^[a-f0-9]{40}$/.test(e.candidateSha)||typeof e.candidateBranch!=='string'||!e.candidateBranch.startsWith('candidate/')||
+     typeof e.candidateSha!=='string'||!/^[a-f0-9]{40}$/.test(e.candidateSha)||typeof e.candidateBranch!=='string'||!e.candidateBranch.startsWith('candidate/')||
      e.candidateBranch.length<=10||!Number.isSafeInteger(e.runId)||e.runId<=0||
      ![LOCAL_PC_MODEL,LOCAL_PC_CODER_MODEL].includes(e.model))continue;
   const matches=specs.filter(s=>s?.model===e.model);
