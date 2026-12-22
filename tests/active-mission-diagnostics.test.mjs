@@ -270,6 +270,14 @@ test('V7 projects labels for a matching proof contract and completed receipts on
  assert.deepEqual(await read(),['REVIEW','BLANK']);
  await record(1,{...six,path:'PRIVATE_WRONG'});
  assert.deepEqual(await read(),['REVIEW','FIELDS']);
+ Object.assign(spec,{local_proof_format:'details-en-v5'});
+ await db.prepare('UPDATE dev_jobs SET result_json=?').bind(JSON.stringify(job)).run();
+ await record(0,{...six,test:'é'.repeat(65)});await record(1,{...six,risk:'X'.repeat(97)});
+ assert.deepEqual(await read(),['REVIEW','LENGTH']);
+ const text='fix: PRIVATE_CHANGE\nreuse: existing\ntest: case fails\nrisk: input\nrollback: revert\nacceptance: pass';
+ await db.prepare('UPDATE computer_commands SET result_json=? WHERE id=?')
+   .bind(JSON.stringify({outputs:[{text}]}),journal[0].commandId).run();
+ assert.deepEqual(await read(),['TEXT','LENGTH']);
  for(const patch of [{proof_recipe_only:1},{verification_target_id:'GEN2-01'},{code_paths:['other']},{work_mode:'VERIFY_RUNTIME'}])
    assert.deepEqual(await read(patch),[null,null]);
  await db.prepare("UPDATE computer_commands SET status='FAILED'").run();

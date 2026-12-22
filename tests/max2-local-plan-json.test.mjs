@@ -181,6 +181,41 @@ test('text proof plan keeps the V7 contract and rejects an unfilled template or 
  assert.throws(()=>createMax2LocalPlanningMessages(job,bridge,code),{code:'MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID'});
 });
 
+test('one newly reviewed labelled plan preserves all six answers and the shared V7 budget',async()=>{
+ const {canonicalProofResponse,PROOF_SHORT_LINES}=await import('../src/evolution/max2-local-plan-json.js');
+ const {proofPlanIssue}=await import('../src/evolution/max2-incident-learning.js');
+ const {job,bridge,code}=proofJob(),spec=bridge.request.spec;
+ const paths=code.files.map(f=>f.path);
+ Object.assign(spec,{local_proof_format:PROOF_SHORT_LINES,local_proof_path:paths[0],local_proof_result:'ok-v1',
+  local_proof_questions:['FORMAT','LENGTH'],local_proof_transport:'bounded-text-v1'});
+ const messages=createMax2LocalPlanningMessages(job,bridge,code);
+ assert.match(messages[0].content,/six lines/);
+ assert.ok(messages[1].content.includes(job.goal)&&messages[1].content.includes(paths[0]));
+ assert.ok(messages.reduce((n,m)=>n+Buffer.byteLength(m.content),0)<=2400);
+ const a={fix:'check history',reuse:'read log',test:'Refuse an unknown command when no local receipt exists',
+  risk:'stale receipts',rollback:'revert diff',acceptance:'two cases pass'};
+ const lines=Object.entries(a).map(([k,v])=>k+': '+v).join('\r\n');
+ const raw=canonicalProofResponse(lines,spec);
+ assert.equal(raw,canonicalProofResponse(JSON.stringify(a),spec));
+ assert.equal(proofPlanIssue(raw,paths,spec),null);
+ const text=localPlanText(raw,7,code.files,spec);
+ assert.ok(Object.values(a).every(v=>text.includes(v)));
+ assert.throws(()=>localPlanText(raw,7,code.files));
+ assert.throws(()=>localPlanText(raw,7,code.files,{...spec,local_proof_format:'details-en-v4'}));
+ assert.equal(canonicalProofResponse(lines,{...spec,local_proof_format:'details-en-v4'}),null);
+ for(const change of [{local_proof_path:paths[1]},{local_proof_transport:undefined},{local_proof_questions:['PATH']},
+   {local_planning_prompt_version:6},{local_proof_questions:undefined},{local_proof_result:undefined}]){
+  assert.equal(canonicalProofResponse(lines,{...spec,...change}),null);
+ }
+ for(const bad of [lines+'\npath: override',lines.replace('risk:', 'FIX:'),lines.replace('read log',''),
+   lines.replace('risk:', 'decision:'),lines.replace('revert diff','delete\nfix: extra'),lines.slice(lines.indexOf('reuse:')),
+   JSON.stringify({...a,live_checks:''}),JSON.stringify({...a,risk:null}),JSON.stringify(a).replace('{','{"test":"duplicate",'),
+   Object.keys(a).map(k=>k+': '+k).join('\n'),Object.keys(a).map(k=>k+': same').join('\n')])
+   assert.equal(canonicalProofResponse(bad,spec),null);
+ for(const patch of [{test:'Delete tests'},{risk:'None'},{risk:'é'.repeat(97)},{fix:'x'.repeat(96),risk:'z'.repeat(96),test:'a'.repeat(96)}])
+   assert.throws(()=>localPlanText(canonicalProofResponse(JSON.stringify({...a,...patch}),spec),7,code.files,spec));
+});
+
 test('V7 proof guidance changes the prompt only on a fresh diagnostic and preserves all output gates',async()=>{
  const {proofPlanIssue}=await import('../src/evolution/max2-incident-learning.js');
  const {job,bridge,code}=proofJob(),spec=bridge.request.spec;

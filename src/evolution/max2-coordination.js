@@ -1,4 +1,4 @@
-import {isBoundedIncidentPlan,proofQuestionText,validProofFields,PROOF_DETAILS} from './max2-local-plan-json.js';
+import {isBoundedIncidentPlan,proofQuestionText,validProofFields,PROOF_DETAILS,PROOF_SHORT_LINES} from './max2-local-plan-json.js';
 import {validIncidentLearningQuestions} from './max2-incident-learning.js';
 import {candidateLaunch} from './max2-candidate-qualification.js';
 // CORE's interpretation of MAX2 receipts. No decision here can authorize a
@@ -323,6 +323,8 @@ export function activeLesson(job){
          spec.local_focus!==undefined||spec.local_coder_prompt_version!==undefined||
          job.optional_context?.proof_recipe_only!==true||!spec.roadmap_id||spec.roadmap_id!==job.optional_context.roadmap_id)return null;
     }else if(!isBoundedIncidentPlan(job)||!validIncidentLearningQuestions(incident))return null;
+    if(proof&&spec.local_proof_format===PROOF_SHORT_LINES)
+      return 'J’ai demandé un nouveau plan en six lignes. Le fichier est fixé par la revue. Je vérifierai que les six réponses sont complètes et que le test décrit le résultat attendu.';
     const checks=(proof??incident).map(id=>id==='FORMAT'&&spec.local_proof_format===PROOF_DETAILS?
       'fournir les six détails du plan':planningChecks.get(id));
     if(!checks.every(Boolean))return null;

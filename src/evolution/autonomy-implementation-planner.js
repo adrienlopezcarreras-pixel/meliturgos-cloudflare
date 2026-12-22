@@ -942,7 +942,7 @@ export async function inspectApprovedMax2PlanningEvidence({env,job,authority,fet
       continue;
      }
     }
-    const text=requireProvableImplementationDecision(implementationDecisionGoal(current),local?localPlanText(response,bridge.request.spec?.local_planning_prompt_version,code.files):candidate.text);
+    const text=requireProvableImplementationDecision(implementationDecisionGoal(current),local?localPlanText(response,bridge.request.spec?.local_planning_prompt_version,code.files,bridge.request.spec):candidate.text);
     if(local&&!/^DECISION:\s*(IMPLEMENT|VERIFY_EXISTING)\s*$/im.test(text))continue;
     // An approved local objective must fit the code request as well as the
     // planner. Prefer the next independently receipted plan over truncation.
@@ -1003,7 +1003,7 @@ export async function inspectApprovedMax2PlanningEvidence({env,job,authority,fet
     if(!['IMPLEMENTATION_QUALITY_CONTRACT_MISSING','IMPLEMENTATION_UNPROVABLE_VERIFY_EXISTING'].includes(error?.code))throw error;
     if(roadmapPlan)refusal??='MAX2_ROADMAP_PLAN_'+(error.roadmapIssue||'CONTENT');
     if(proofPlan){
-     const issue=proofPlanIssue(response,code.files.map(f=>f.path));
+     const issue=proofPlanIssue(response,code.files.map(f=>f.path),bridge.request.spec);
      if(issue)problems.add(issue);
     }
     if(bounded){

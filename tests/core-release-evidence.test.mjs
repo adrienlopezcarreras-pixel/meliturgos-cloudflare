@@ -4,6 +4,7 @@ import {sqliteD1} from './helpers/sqlite-d1.mjs';
 import {createGen2Runtime} from '../src/core/orchestrator/gen2-runtime.js';
 import {checkCoreReaders,readCoreReaderCheck} from '../src/diagnostics/core-reader-check.js';
 import {computeRoadmapTruth} from '../src/roadmap/roadmap-truth.js';
+import {key} from '../src/diagnostics/core-reader-sample.js';
 
 const sha='a'.repeat(40),other='b'.repeat(40),repo='adrienlopezcarreras-pixel/meliturgos-cloudflare';
 const tool='github.actions.runs.read',branch='candidate/mel-clean-autonomy';
@@ -74,6 +75,50 @@ test('a successful history lookup alone proves neither security nor pre-deploy C
  const recent=await f.runtime().execute(tool,{limit:1},{owner:'fixture',permissions:[]});
  assert.equal(recent.runs[0].id,81);
  assert.equal(await f.count(),0);
+});
+
+const ageSample=(f,ms)=>f.DB.prepare('UPDATE dev_bridge_state SET last_seen=? WHERE bridge_id=?')
+ .bind(Date.now()-ms,key).run();
+test('a running release is checked again after two minutes and needs both exact receipts',async t=>{
+ const f=await fixture(t);
+ Object.assign(f.deploy,{status:'in_progress',conclusion:null});
+ assert.equal(await f.tick(),'MATCHED');
+ assert.equal(await f.count(),0);
+ assert.match((await f.read()).text,/deux minutes/);
+ const reads=f.calls.length;
+ await ageSample(f,100000);
+ assert.equal(await f.tick(),'SKIPPED');
+ assert.equal(f.calls.length,reads);
+ Object.assign(f.deploy,green);
+ await ageSample(f,120001);
+ assert.deepEqual((await Promise.all([f.tick(),f.tick()])).sort(),['MATCHED','SKIPPED']);
+ assert.equal(f.calls.length,reads+5);
+ assert.equal(await f.count(),2);
+ assert.equal(await f.count(other),0);
+ assert.match((await f.read()).text,/CI #81.*#82/);
+ await ageSample(f,130000);
+ assert.equal(await f.tick(),'SKIPPED');
+});
+
+test('an unfinished release has one early read only and cannot override STOP or a failed release',async t=>{
+ for(const scenario of ['pending','failed','stop','wrong-sha','artifact']){
+  const f=await fixture(t);
+  if(scenario==='artifact')f.artifacts[0].expired=true;
+  else if(scenario==='failed')f.deploy.conclusion='failure';
+  else Object.assign(f.deploy,{status:'in_progress',conclusion:null});
+  if(scenario==='wrong-sha')f.deploy.head_sha=other;
+  assert.equal(await f.tick(),'MATCHED');
+  if(scenario==='stop')await f.write({owner_stopped:true});
+  await ageSample(f,130000);
+  if(scenario==='pending'){
+    assert.equal(await f.tick(),'MATCHED');
+    await ageSample(f,130000);
+  }
+  const reads=f.calls.length;
+  assert.equal(await f.tick(),'SKIPPED',scenario);
+  assert.equal(f.calls.length,reads);
+  assert.equal(await f.count(),0);
+ }
 });
 test('one live check links both receipts to the active build, deployment chronology and bus event',async t=>{
  const f=await fixture(t);

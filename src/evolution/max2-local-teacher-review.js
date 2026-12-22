@@ -556,7 +556,7 @@ export async function inspectRejectedProofPair({env,job,policy}){
   const {outputs}=JSON.parse(row.result_json);
   if(outputs?.length!==1||typeof outputs[0]?.text!=='string'||!outputs[0].text.trim())return null;
   const response=canonicalProofResponse(outputs[0].text,spec);
-  const issue=proofPlanIssue(response,[...code_paths,...test_paths]);
+  const issue=proofPlanIssue(response,[...code_paths,...test_paths],spec);
   if(!issue)return null;
   issues.add(issue);
  }

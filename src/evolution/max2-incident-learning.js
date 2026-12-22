@@ -5,6 +5,30 @@ import {codeContractForRoadmapJob} from '../roadmap/roadmap-code-contracts.js';
 import {canonicalProofResponse,compactIncidentIssue,decodeMax2LocalPlanJson,incidentPlanIssue,isMax2ProofPlan} from './max2-local-plan-json.js';
 import {planSha256} from '../portability/atomic-dispatch.mjs';
 
+// Only the choice of wire format is shared between missions. The same
+// device must have rejected two pairs for different targets in the last day.
+// Never load a model response, device command or an old grant into a prompt.
+export async function preferLabelledProofPlan(db,device,now){
+ if(!device||!Number.isSafeInteger(now))return false;
+ try{
+  const row=await db.prepare(`SELECT count(DISTINCT target) AS targets FROM (
+    SELECT json_extract(metadata_json,'$.job.optional_context.roadmap_id') AS target
+    FROM dev_bridge_state WHERE bridge_id GLOB 'max2-rejected-plan:*'
+      AND status='REJECTED' AND last_seen>? AND last_seen<=? AND json_valid(metadata_json)
+      AND json_extract(metadata_json,'$.reason')='MAX2_LOCAL_PROOF_PAIR_REJECTED'
+      AND json_type(metadata_json,'$.replaySafe')='false'
+      AND json_extract(metadata_json,'$.job.requested_by')='mel-autonomy'
+      AND json_type(metadata_json,'$.job.optional_context.proof_recipe_only')='true'
+      AND json_extract(metadata_json,'$.job.result_json.max2_local_journal[1].deviceId')=?
+      AND json_extract(metadata_json,'$.job.result_json.max2_local_journal[1].nodeId')='max2-plan-2'
+      AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_planning_prompt_version')=7
+      AND coalesce(json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_proof_format'),'') NOT IN ('details-en-v4','details-en-v5')
+    ORDER BY last_seen DESC LIMIT 12) WHERE target GLOB 'ROADMAP-PROOF-*'`)
+   .bind(now-86400000,now,device).first();
+  return row?.targets>=2;
+ }catch{return false;}
+}
+
 const questions=Object.freeze({
  TEMPLATE:'Which concrete fix and new test express the observed fault without copying any prompt hints?',
  FORMAT:'How should the plan encode all required fields as valid JSON?',
@@ -100,7 +124,7 @@ export async function collectProofLearningQuestions(db,job){
       await planSha256(row.result_json)!==proof.resultDigest)return null;
    const outputs=JSON.parse(row.result_json)?.outputs;
    if(!Array.isArray(outputs)||outputs.length!==1||typeof outputs[0]?.text!=='string')return null;
-   const issue=legacy?legacyShapeIssue(outputs[0].text):proofPlanIssue(canonicalProofResponse(outputs[0].text,r.spec),paths);
+   const issue=legacy?legacyShapeIssue(outputs[0].text):proofPlanIssue(canonicalProofResponse(outputs[0].text,r.spec),paths,r.spec);
    if(!issue)return null; // A valid alternative is not a rejected pair.
    ids.add(issue);
   }
@@ -108,9 +132,9 @@ export async function collectProofLearningQuestions(db,job){
  }catch{return null;}
 }
 
-export function proofPlanIssue(raw,paths){
+export function proofPlanIssue(raw,paths,spec){
  const files=paths.map(path=>({path}));
- try{decodeMax2LocalPlanJson(raw,7,files);return null;}catch{}
+ try{decodeMax2LocalPlanJson(raw,7,files,spec);return null;}catch{}
  let target;
  try{target=JSON.parse(raw.trim().replace(/^```json\s*([\s\S]*?)\s*```$/i,'$1')).FICHIERS;}catch{return 'FORMAT';}
  const [id]=incidentLearningQuestionIds(raw,paths.includes(target)?target:paths[0]);
