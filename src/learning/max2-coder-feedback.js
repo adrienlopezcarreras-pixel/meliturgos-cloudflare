@@ -79,8 +79,9 @@ export async function readPinnedCoderIssueStats(db,specs){
   if(e?.schema!==schema||e.validation?.validated!==false||!digest(e.resultDigest)||!digest(e.modelDigest)||
      !/^local-[a-f0-9]{64}$/.test(e.operationId)||row.id!=='max2-coder-'+e.operationId||
      seen.has(e.operationId)||(e.issue!=='PARSED'&&!isCoderFeedback(e.issue)))continue;
-  const matches=specs.filter(s=>s.model===e.model&&s.modelDigest===e.modelDigest);
-  if(matches.length!==1||![LOCAL_PC_MODEL,LOCAL_PC_CODER_MODEL].includes(e.model))continue;
+  const matches=specs.filter(s=>s?.model===e.model);
+  // Counters are keyed by model name; ambiguous digest pins cannot be pooled.
+  if(matches.length!==1||matches[0].modelDigest!==e.modelDigest||![LOCAL_PC_MODEL,LOCAL_PC_CODER_MODEL].includes(e.model))continue;
   seen.add(e.operationId);
   const stats=counts.get(e.model)||{observations:0,rejections:0};
   stats.observations++;
@@ -148,7 +149,8 @@ export async function readPinnedVerifiedCoderSuccesses(db,specs){
      !/^[a-f0-9]{40}$/.test(e.candidateSha)||typeof e.candidateBranch!=='string'||!e.candidateBranch.startsWith('candidate/')||
      e.candidateBranch.length<=10||!Number.isSafeInteger(e.runId)||e.runId<=0||
      ![LOCAL_PC_MODEL,LOCAL_PC_CODER_MODEL].includes(e.model))continue;
-  if(specs.filter(s=>s?.model===e.model&&s.modelDigest===e.modelDigest).length!==1)continue;
+  const matches=specs.filter(s=>s?.model===e.model);
+  if(matches.length!==1||matches[0].modelDigest!==e.modelDigest)continue;
   if(seenRuns.has(e.runId))continue;
   seen.add(e.operationId);
   seenRuns.add(e.runId);
