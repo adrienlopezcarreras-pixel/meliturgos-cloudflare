@@ -123,3 +123,21 @@ test('Teacher transport prompt binds immutable plan digest', async () => {
   assert.equal(JSON.parse(messages[1].content).planDigest,request.planDigest);
   assert.equal(request.planDigest,await max2DecompositionPlanDigest(dag));
 });
+
+test('Teacher approval cannot change during asynchronous authority check', async () => {
+  const dag = await signWorkDagCheckpoint(createMax2MissionDecompositionDag({
+    id:'dag-1',jobId:'job-1',goal:'Implement A and B',candidateBranch:'candidate/mel-clean-autonomy',
+    candidateSha:'a'.repeat(40),tasks:[task('a'),task('b',['a'])],
+  }));
+  const request = await createMax2DecompositionReviewRequest(dag);
+  const review = {schema:'mel.max2.decomposition-review-answer/v2',jobId:request.jobId,
+    candidateSha:request.candidateSha,dagId:request.dagId,planDigest:request.planDigest,
+    verdict:'REJECT_DECOMPOSITION',receiptId:'teacher-1',resultDigest:'b'.repeat(64),
+    passedChecks:request.requiredChecks};
+  let verified = false;
+  await assert.rejects(verifyMax2DecompositionReview({dag,review,
+    fence:async()=>{review.verdict='APPROVE_DECOMPOSITION';return true;},
+    verifyTeacherReview:async()=>{verified=true;return true;}}),
+    {code:'MAX2_DECOMPOSITION_REVIEW_REJECTED'});
+  assert.equal(verified,false);
+});
