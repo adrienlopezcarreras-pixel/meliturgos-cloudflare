@@ -111,7 +111,7 @@ const MIN_SOVEREIGN_AI_ENGINE_VERSION="1.4.1";
 // the PC is told to refresh itself (engine_update_required). Bump it together
 // with $Version in assets/MEL-Computer-Companion.ps1 whenever the engine changes,
 // otherwise installed Companions keep the old engine forever.
-export const CURRENT_COMPANION_ENGINE_VERSION="1.5.50";
+export const CURRENT_COMPANION_ENGINE_VERSION="1.5.51";
 
 function versionAtLeast(actual,required){
  const a=String(actual||"").match(/^\d+(?:\.\d+){0,3}/)?.[0]?.split(".").map(Number)||[];
@@ -1496,7 +1496,7 @@ async function controlState(request,env,a,url){
    const fence=await readMax2LocalCommandClaimFence({env,row:command,plan,mode:'running'});
    const live=await runningCommandPermitted(env.DB,command,plan,fence);
    if(!live)return json({ok:true,permitted:false,code:fence.code||"MAX2_LOCAL_COMMAND_AUTHORITY_REQUIRED"});
-  }catch{return json({ok:true,permitted:false,code:"MAX2_LOCAL_COMMAND_AUTHORITY_REQUIRED"});}
+  }catch{return json({ok:true,permitted:false,code:"MAX2_LOCAL_COMMAND_AUTHORITY_CHECK_UNAVAILABLE"});}
  }
  if(requiresPowerShellPermission(plan)){
   const grant=await checkPowerShellGrant(env,a.device.id,plan);

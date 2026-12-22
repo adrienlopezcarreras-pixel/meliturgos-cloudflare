@@ -56,6 +56,26 @@ test('local Teacher requires exact inspected candidate and cannot accept bare or
   JSON.stringify({...answer,publish:true}),JSON.stringify({...answer,verdict:'APPROVED'})])
    assert.equal(parseLocalTeacherVerdict(bad),null);
 });
+test('initial Teacher production contract is explicit, deterministic and preserves evidence',()=>{
+ const j=waiting(),spec=j.result_json.teacher_bridge.request.spec;
+ spec.local_teacher_prompt_version=2;
+ const legacy=buildLocalTeacherMessages(j);
+ assert.ok(legacy);
+ spec.local_teacher_contract_version=1;
+ const guided=buildLocalTeacherMessages(j);
+ assert.ok(guided);
+ assert.deepEqual(guided[1],legacy[1]);
+ assert.match(guided[0].content,/Check objective, candidate scope and testable acceptance in that order/);
+ assert.match(guided[0].content,/verify both JSON fields/);
+ assert.deepEqual(buildLocalTeacherMessages(structuredClone(j)),guided);
+ spec.local_teacher_contract_version=999;
+ assert.equal(buildLocalTeacherMessages(j),null);
+ spec.local_teacher_contract_version=1;
+ delete spec.local_teacher_prompt_version;
+ assert.equal(buildLocalTeacherMessages(j),null);
+ delete spec.local_teacher_contract_version;
+ assert.ok(buildLocalTeacherMessages(j));
+});
 test('local Ollama JSON fenced verdicts are accepted only without surrounding commentary',()=>{
  for(const prefix of ['```json\n','```JSON\r\n','```\n']){
   const wrapped=prefix+JSON.stringify(answer)+'\n```';
@@ -2696,3 +2716,7 @@ test('Teacher heartbeat during the running command check uses the device read ti
 
 import {registerExpiredPlanTests} from '../helpers/max2-expired-plan.mjs';
 registerExpiredPlanTests({fixture,rotatedApproval,failedPlan});
+
+
+import {registerTeacherInspectionRegressions} from '../helpers/max2-teacher-inspection-regressions.mjs';
+registerTeacherInspectionRegressions({fixture,waiting,sha,candidate});

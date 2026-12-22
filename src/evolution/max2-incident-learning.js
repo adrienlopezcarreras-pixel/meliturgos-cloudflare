@@ -1,3 +1,4 @@
+import {hasValidMax2InspectionCoverage} from './max2-inspection-evidence.js';
 // Diagnostic only. Learn from signed historical evidence; never authorize a
 // new operation or transfer a previous approval. No raw model output is copied
 // into an instruction, Teacher request or user-visible question.
@@ -9,7 +10,7 @@ import {planSha256} from '../portability/atomic-dispatch.mjs';
 // device must have rejected two pairs for different targets in the last day.
 // Never load a model response, device command or an old grant into a prompt.
 export async function preferLabelledProofPlan(db,device,now){
- if(!device||!Number.isSafeInteger(now))return false;
+ if(typeof device!=='string'||!device.trim()||!Number.isSafeInteger(now)||now<=0)return false;
  try{
   const row=await db.prepare(`SELECT count(DISTINCT target) AS targets FROM (
     SELECT json_extract(metadata_json,'$.job.optional_context.roadmap_id') AS target
@@ -23,9 +24,10 @@ export async function preferLabelledProofPlan(db,device,now){
       AND json_extract(metadata_json,'$.job.result_json.max2_local_journal[1].nodeId')='max2-plan-2'
       AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_planning_prompt_version')=7
       AND coalesce(json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_proof_format'),'') NOT IN ('details-en-v4','details-en-v5')
+      AND json_extract(metadata_json,'$.job.result_json.max2_local_journal[0].deviceId')=?
     ORDER BY last_seen DESC LIMIT 12) WHERE target GLOB 'ROADMAP-PROOF-*'`)
-   .bind(now-86400000,now,device).first();
-  return row?.targets>=2;
+   .bind(now-86400000,now,device,device).first();
+  return Number.isSafeInteger(row?.targets)&&row.targets>=2&&row.targets<=12;
  }catch{return false;}
 }
 
@@ -33,9 +35,15 @@ export async function preferLabelledProofPlan(db,device,now){
 // for this job. Read only the shape flag, including archives made before
 // rollout. This changes presentation on a NEW Teacher request only.
 export async function rejectedLabelledProofPlan(db,job){
+ return rejectedProofPlanFormat(db,job,'details-en-v5');
+}
+
+export async function rejectedProofPlanFormat(db,job,format){
+ if(!['details-en-v4','details-en-v5'].includes(format))return false;
  const hint=job?.result_json?.max2_plan_recovery;
- if(hint?.reason!=='MAX2_LOCAL_PROOF_PAIR_REJECTED'||!hint.previous_request||
-    !/^max2-rejected-plan:[a-f0-9]{64}$/.test(hint.archive)||!job?.id||
+ if(hint?.reason!=='MAX2_LOCAL_PROOF_PAIR_REJECTED'||typeof hint.previous_request!=='string'||!hint.previous_request.trim()||
+    typeof hint.archive!=='string'||!/^max2-rejected-plan:[a-f0-9]{64}$/.test(hint.archive)||
+    !Number.isSafeInteger(hint.archived_at)||hint.archived_at<=0||!job?.id||
     job.requested_by!=='mel-autonomy'||job.optional_context?.proof_recipe_only!==true)return false;
  try{
   const match=await db.prepare(`SELECT 1 AS rejected FROM dev_bridge_state
@@ -46,10 +54,10 @@ export async function rejectedLabelledProofPlan(db,job){
     AND json_extract(metadata_json,'$.job.requested_by')='mel-autonomy'
     AND json_extract(metadata_json,'$.job.optional_context.roadmap_id')=?
     AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.request_id')=?
-    AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_proof_format')='details-en-v5'
+    AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_proof_format')=?
     AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_planning_prompt_version')=7
     AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_proof_transport')='bounded-text-v1'
-    LIMIT 1`).bind(hint.archive,hint.archived_at,job.id,job.optional_context.roadmap_id,hint.previous_request).first();
+    LIMIT 1`).bind(hint.archive,hint.archived_at,job.id,job.optional_context.roadmap_id,hint.previous_request,format).first();
   return match?.rejected===1;
  }catch{return false;}
 }
@@ -128,7 +136,7 @@ export async function collectProofLearningQuestions(db,job){
     !Array.isArray(i.evidence))return null;
  const contract=codeContractForRoadmapJob(job);
  const reads=i.evidence.filter(e=>e?.kind==='CODE_READ'&&e.repository===r.candidate.repository&&
-   e.branch===r.target_sha&&Number.isSafeInteger(e.bytes)&&e.bytes>0).map(e=>e.path);
+   e.branch===r.target_sha&&hasValidMax2InspectionCoverage(e)).map(e=>e.path);
  const paths=reads.filter(path=>[...contract.code_paths,...contract.test_paths].includes(path));
  const legacy=!paths.length&&r.spec.local_proof_transport==='bounded-text-v1'&&
   r.spec.local_proof_format===undefined&&r.spec.local_proof_result==='ok-v1'&&
@@ -138,7 +146,7 @@ export async function collectProofLearningQuestions(db,job){
   const ids=new Set(),commands=new Set(),sessions=new Set();
   for(const [index,receipt] of pair.localJournal.entries()){
    const node=dag.nodes[index],proof=pair.proofs[index];
-   if(!receipt?.commandId||!receipt.deviceId||!receipt.sessionId||commands.has(receipt.commandId)||sessions.has(receipt.sessionId)||
+   if(receipt?.schema!=='mel.max2.local-receipt/v1'||!receipt.commandId||!receipt.deviceId||!receipt.sessionId||commands.has(receipt.commandId)||sessions.has(receipt.sessionId)||
       node.id!=='max2-plan-'+(index+1)||receipt.nodeId!==node.id||node.status!=='COMPLETED'||
       receipt.deviceId!==node.payload?.deviceId||proof?.status!=='SUCCEEDED'||proof.errorCode!==null||
       proof.resultDigest!==node.result?.resultDigest)return null;
@@ -206,4 +214,93 @@ export async function collectIncidentLearningQuestions(db,job){
   }
   return [...new Set(ids)];
  }catch{return null;}
+}
+
+
+ // Cumulative rejection evidence is scoped to the exact job, roadmap and candidate.
+export async function rejectedProofPlanFormats(db,job,candidateSha){
+ if(job?.requested_by!=='mel-autonomy'||job.optional_context?.proof_recipe_only!==true||
+    typeof job.id!=='string'||!job.id||typeof job.optional_context.roadmap_id!=='string'||
+    typeof candidateSha!=='string'||! /^[a-f0-9]{40}$/.test(candidateSha))return [];
+ try{
+  const result=await db.prepare(`SELECT DISTINCT json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_proof_format') AS format
+   FROM dev_bridge_state WHERE bridge_id GLOB 'max2-rejected-plan:*' AND status='REJECTED' AND json_valid(metadata_json)
+    AND json_extract(metadata_json,'$.reason')='MAX2_LOCAL_PROOF_PAIR_REJECTED'
+    AND json_type(metadata_json,'$.replaySafe')='false'
+    AND json_extract(metadata_json,'$.job.id')=?
+    AND json_extract(metadata_json,'$.job.requested_by')='mel-autonomy'
+    AND json_type(metadata_json,'$.job.optional_context.proof_recipe_only')='true'
+    AND json_extract(metadata_json,'$.job.optional_context.roadmap_id')=?
+    AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.target_sha')=?
+    AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_planning_prompt_version')=7
+    AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_proof_transport')='bounded-text-v1'
+    AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_proof_format') IN ('details-en-v4','details-en-v5','keys-en-v3')`)
+   .bind(job.id,job.optional_context.roadmap_id,candidateSha).all();
+  if(result?.success===false||!Array.isArray(result?.results))throw new Error('Invalid rejection history result');
+  return [...new Set(result.results.map(row=>row.format).filter(format=>['details-en-v4','details-en-v5','keys-en-v3'].includes(format)))];
+ }catch{
+  // Without durable rejection evidence, a retry cannot be proven safe.
+  throw Object.assign(new Error('MAX2_LOCAL_PROOF_MEMORY_UNAVAILABLE'),{code:'MAX2_LOCAL_PROOF_MEMORY_UNAVAILABLE'});
+ }
+}
+
+
+// A recovery proposal is diagnostic only: it cannot clear a block or grant
+// execution. A fresh Teacher review must establish a different method.
+export function proofStrategyRecoveryProposal(block){
+ if(block?.code!=='MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED'||
+    !/^[a-f0-9]{40}$/.test(block.candidateSha||'')||
+    typeof block.roadmapId!=='string'||!block.roadmapId.trim())return null;
+ return {
+  schema:'mel.max2.strategy-recovery/v1',
+  candidateSha:block.candidateSha,
+  roadmapId:block.roadmapId,
+  decision:'REVIEW',
+  strategy:'targeted-reinspection',
+  requiredEvidence:['fresh-source-inspection','revised-technical-approach','bounded-regression-test'],
+  teacherReviewRequired:true,
+  reviewRequest:{
+   kind:'STRATEGY_RECOVERY_REVIEW_ONLY',
+   objective:'Identify a materially different technical approach, not another proof format.',
+   requiredOutputs:['failure-cause','revised-scope','alternative-method','regression-test'],
+   candidateSha:block.candidateSha,
+   roadmapId:block.roadmapId,
+   implementationAllowed:false
+  },
+  ownerAuthorizationRequired:true,
+  replay:false,
+  executionAuthorized:false
+ };
+}
+
+// A Teacher recommendation is untrusted diagnostic evidence, not an
+// executable instruction. Council must evaluate it against fresh source.
+export function proofStrategyCouncilProposal(job){
+ const result=job?.result_json,block=result?.max2_strategy_block;
+ const record=result?.max2_strategy_recovery_review,review=record?.review;
+ const request=result?.teacher_bridge?.request;
+ if(!proofStrategyRecoveryProposal(block)||block.roadmapId!==job.optional_context?.roadmap_id||
+    record?.targetSha!==block.candidateSha||record?.roadmapId!==block.roadmapId||
+    record?.executionAuthorized!==false||record?.replay!==false||
+    request?.spec?.strategy_recovery_review?.kind!=='STRATEGY_RECOVERY_REVIEW_ONLY'||
+    result.teacher_bridge.status!=='ANSWERED'||typeof record.requestId!=='string'||!record.requestId.trim()||
+    JSON.stringify(result.teacher_bridge.review)!==JSON.stringify(review)||
+    request.provenance?.job_id!==job.id||request.target_sha!==block.candidateSha||request.request_id!==record.requestId||
+    review?.request_id!==record.requestId||review?.target_sha!==block.candidateSha||
+    review?.development_allowed!==false||!['APPROVE_PLAN','NEEDS_CHANGES','REJECT'].includes(review?.verdict)||
+    typeof review.feedback!=='string'||!review.feedback.trim()||review.feedback.length>400)return null;
+ return {schema:'mel.max2.strategy-council-review/v1',candidateSha:block.candidateSha,
+  roadmapId:block.roadmapId,teacherRequestId:record.requestId,
+  recommendation:{verdict:review.verdict,feedback:review.feedback},
+  requiredChecks:['fresh-inspection','materially-different-method','regression-test','owner-authority'],
+  executionAuthorized:false,replay:false};
+}
+
+ // Pure selection: never return a rejected format; null means review required.
+export function selectProofRetryFormat({rejectedLines=false,rejectedDetails=false,rejectedGuided=false,preferLines=false,hasQuestions=false,linesAdmissible=preferLines||rejectedDetails}={}){
+ if(rejectedLines&&rejectedDetails)return !rejectedGuided&&hasQuestions?'keys-en-v3':null;
+ if(rejectedLines)return hasQuestions?'details-en-v4':null;
+ if(rejectedDetails)return linesAdmissible?'details-en-v5':!rejectedGuided&&hasQuestions?'keys-en-v3':null;
+ if(preferLines&&linesAdmissible)return 'details-en-v5';
+ return hasQuestions?'details-en-v4':linesAdmissible?'details-en-v5':null;
 }

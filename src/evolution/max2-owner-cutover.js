@@ -18,6 +18,7 @@ const localSpec=v=>({model:v.model,modelDigest:v.modelDigest,deviceId:v.deviceId
 function common(v){
  if(!(v&&exact(v.jobId,ID)&&exact(v.candidateSha,SHA)&&exact(v.workerSha,SHA)&&exact(v.teacherRequestId,ID)&&
  exact(v.safetyReviewDigest,DIGEST)&&Array.isArray(v.modelSpecs)&&v.modelSpecs.length===2))return false;
+ if(v.missionDecomposition!==undefined&&(typeof v.missionDecomposition!=='boolean'||v.executionPolicy!=='LOCAL_ONLY'))return false;
  if(v.executionPolicy==='LOCAL_ONLY')return (v.repairRevisionDigest===undefined||exact(v.repairRevisionDigest,DIGEST))&&(v.localPublication===undefined||typeof v.localPublication==='boolean')&&v.modelSpecs.every(isMax2LocalModelSpec)&&isMax2LocalModelSpec(v.implementationSpec)&&
  v.modelSpecs[0].model.toLowerCase()!==v.modelSpecs[1].model.toLowerCase()&&v.modelSpecs[0].modelDigest!==v.modelSpecs[1].modelDigest&&
  v.modelSpecs[0].deviceId===v.modelSpecs[1].deviceId&&v.modelSpecs[0].deviceId===v.implementationSpec.deviceId;
@@ -27,7 +28,7 @@ function common(v){
 }
 function fields(v){const map=v.executionPolicy==='LOCAL_ONLY'?localSpec:spec;
  return {jobId:v.jobId,candidateSha:v.candidateSha,workerSha:v.workerSha,teacherRequestId:v.teacherRequestId,
- safetyReviewDigest:v.safetyReviewDigest,executionPolicy:v.executionPolicy,...(v.repairRevisionDigest!==undefined?{repairRevisionDigest:v.repairRevisionDigest}:{}),...(v.executionPolicy==='LOCAL_ONLY'?{localPublication:v.localPublication===true}:{}),modelSpecs:v.modelSpecs.map(map),implementationSpec:map(v.implementationSpec)};}
+ safetyReviewDigest:v.safetyReviewDigest,executionPolicy:v.executionPolicy,...(v.missionDecomposition===true?{missionDecomposition:true}:{}),...(v.repairRevisionDigest!==undefined?{repairRevisionDigest:v.repairRevisionDigest}:{}),...(v.executionPolicy==='LOCAL_ONLY'?{localPublication:v.localPublication===true}:{}),modelSpecs:v.modelSpecs.map(map),implementationSpec:map(v.implementationSpec)};}
 export function normalizeMax2CutoverRequest(v){
  if(v?.schema!=='mel.max2.cutover-request/v1'||v.confirm!==true||!common(v)||!Number.isSafeInteger(v.ttlMinutes)||v.ttlMinutes<5||v.ttlMinutes>120)return null;
  return {...fields(v),ttlMinutes:v.ttlMinutes};
@@ -177,7 +178,7 @@ export async function refreshExpiredMax2OwnerCutover(db,job,{env,now=Date.now(),
     review.launchGateDigest!==grant.launchGateDigest||review.candidateSha!==grant.candidateSha||
     review.teacherRequestId!==grant.teacherRequestId||await hash(review)!==grant.safetyReviewDigest||
     JSON.stringify(review.policy)!==JSON.stringify(policy)||JSON.stringify(policy.modelSpecs)!==JSON.stringify(grant.modelSpecs)||
-    JSON.stringify(policy.implementationSpec)!==JSON.stringify(grant.implementationSpec)||signal?.aborted)
+    !matchesOneClickImplementationPin(policy,review,grant)||signal?.aborted)
     return fail('MAX2_RUNTIME_AUTHORITY_REQUIRED');
  const span=grant.expiresAt-grant.approvedAt;
  const nextGrant=normalizeMax2OwnerCutover({...grant,approvedAt:now,expiresAt:now+span});
@@ -192,6 +193,18 @@ export async function refreshExpiredMax2OwnerCutover(db,job,{env,now=Date.now(),
     AUTONOMY_RUNTIME_LEASE_KEY,'LEASED:'+leaseOwner,now,MAINTENANCE_FENCE_ID,job.id,job.updated_at).run();
  if(Number(result?.meta?.changes??result?.changes??0)!==1)return fail('MAX2_OWNER_CUTOVER_EXPIRED_OR_REVOKED');
  return {ok:true,grant:nextGrant};
+}
+// Renewal preserves the exact reviewed pin; it never runs the selector again.
+export function matchesOneClickImplementationPin(policy,review,grant){
+ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+ if(!policy||!review||!grant)return false;
+ if((policy.missionDecomposition===true)!==(grant.missionDecomposition===true))return false;
+ const selected=review.selectedImplementationSpec;
+ if(policy.adaptiveImplementation===true&&!grant.localPublication){
+  return isMax2LocalModelSpec(selected)&&Array.isArray(policy.modelSpecs)&&
+   policy.modelSpecs.some(s=>same(s,selected))&&same(selected,grant.implementationSpec);
+ }
+ return selected===undefined&&same(policy.implementationSpec,grant.implementationSpec);
 }
 async function hash(value){return [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value))))].map(b=>b.toString(16).padStart(2,'0')).join('');}
 // Bridge publication is not permission to apply code. Check the same

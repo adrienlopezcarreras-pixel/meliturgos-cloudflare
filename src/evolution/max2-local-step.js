@@ -3,6 +3,7 @@
 // scheduler or automatic fallback. Physical zero-cost proof remains separate.
 import { createPeriodicCompanionReceiptStore } from '../portability/periodic-companion-receipt-store.js';
 import { planSha256 } from '../portability/atomic-dispatch.mjs';
+import { normalizeOllamaPerformanceEvidence } from '../portability/companion-local-ai-adapter.js';
 import { evaluateOptionalAiResultProof,isMax2Profile,getOwnerCompanionComputeReadiness,supportsMax2ObservedCpuGuard } from '../devices/companion-compute-admission.js';
 import { createMax2CanonicalFence } from './max2-canonical-fence.js';
 import { MAX2_LOCAL_INFERENCE_TIMEOUT_MS } from './max2-local-only-policy.js';
@@ -17,7 +18,9 @@ import {councilIndex} from './max2-validation-council.js';
 const modelDigestValid=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 
 export async function createMax2LocalOperation(args={}){
- const {jobId,nodeId,candidateSha,ownerControlVersion,phase,policy,jobRevision,workerSha,teacherRequestId,deviceId,model,modelDigest,inputs}=args;
+ const {jobId,nodeId,candidateSha,ownerControlVersion,phase,policy,jobRevision,workerSha,teacherRequestId,deviceId,model,modelDigest}=args;
+ // Clone only the operation payload, never runtime bindings or callbacks.
+ const inputs=structuredClone(args.inputs);
  const base={jobId,nodeId,candidateSha,ownerControlVersion,phase,policy};
  if(validateMax2LocalOperation(base).kind==='WAIT'||!sha(workerSha)||!id(teacherRequestId)||!id(deviceId)||
     typeof model!=='string'||!/^[A-Za-z0-9_.:/-]{1,120}$/.test(model)||/cloud/i.test(model)||
@@ -25,7 +28,7 @@ export async function createMax2LocalOperation(args={}){
     !Number.isSafeInteger(jobRevision)||jobRevision<=0||
     !inputs||!Array.isArray(inputs.messages)||!inputs.messages.length||inputs.messages.length>8||
     !inputs.messages.every(m=>m&&['system','assistant','user'].includes(m.role)&&typeof m.content==='string'&&m.content.trim()&&Object.keys(m).every(k=>['role','content'].includes(k)))||
-    inputs.messages.reduce((n,m)=>n+m.content.length,0)>MAX2_LOCAL_MESSAGE_LIMIT||
+    inputs.messages.reduce((n,m)=>n+new TextEncoder().encode(m.content).length,0)>MAX2_LOCAL_MESSAGE_LIMIT||
     !Number.isSafeInteger(inputs.max_tokens)||inputs.max_tokens<1||inputs.max_tokens>512||
     (inputs.schema_mode!==undefined&&(phase!=='PLAN'||inputs.schema_mode!=='implement-v1'))||Object.keys(inputs).some(k=>!['messages','max_tokens','schema_mode'].includes(k)))throw Error('MAX2_LOCAL_OPERATION_INVALID');
  const requestDigest=await planSha256(JSON.stringify({model,...(modelDigest!==undefined?{modelDigest}:{}),messages:inputs.messages.map(m=>({role:m.role,content:m.content})),max_tokens:inputs.max_tokens,...(inputs.schema_mode!==undefined?{schema_mode:inputs.schema_mode}:{})}));
@@ -39,8 +42,9 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
     typeof verifyOwnerCutover!=='function'||typeof verifyRuntimeFence!=='function')return wait('MAX2_LOCAL_AUTHORITY_REQUIRED');
  try{
   const payload=structuredClone(inputs);
-  const op=await createMax2LocalOperation({...operation,inputs:payload});
-  if(op.operationId!==operation.operationId)return wait('MAX2_LOCAL_OPERATION_MISMATCH');
+  const operationSnapshot=structuredClone(operation);
+  const op=await createMax2LocalOperation({...operationSnapshot,inputs:payload});
+  if(op.operationId!==operationSnapshot?.operationId)return wait('MAX2_LOCAL_OPERATION_MISMATCH');
   const field=councilIndex(op.nodeId)>=0?'max2_council_journal':'max2_local_journal';
   const db=env.DB;
   const fence=createMax2CanonicalFence({db,repository,leaseOwner,operation:op,verifyOwnerCutover,verifyRuntimeFence,signal,now});
@@ -95,15 +99,17 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
      return wait('MAX2_LOCAL_PENDING_CLAIM');
     if(['RUNNING','CLAIMED'].includes(row.status)&&row.finished_at===null)
      return wait('MAX2_LOCAL_COMMAND_IN_PROGRESS');
-    if(row.status==='FAILED'&&Number.isSafeInteger(row.finished_at)&&row.finished_at>=row.created_at){
-     if(inspectAbort&&op.phase==='PLAN'&&(isEmptyTeacherCpuAbort(row)||unclaimedPlanExpiry(row,record)||claimedPlanDeadline(row,record))){
-      cpuAbort=await inspectCpuPlanAbort({env,job,record,op,payload,row,now:now()});
+    const observedAt=now();
+    if(row.status==='FAILED'&&Number.isSafeInteger(observedAt)&&Number.isSafeInteger(row.finished_at)&&row.finished_at>=row.created_at&&row.finished_at<=observedAt){
+     if(inspectAbort&&op.phase==='PLAN'&&(isEmptyTeacherCpuAbort(row)||unclaimedPlanExpiry(row,record,observedAt)||claimedPlanDeadline(row,record,observedAt))){
+      cpuAbort=await inspectCpuPlanAbort({env,job,record,op,payload,row,now:observedAt});
       if(cpuAbort)return wait(cpuAbort.entry.deadlineAfterClaim?PLAN_DEADLINE_WAIT:cpuAbort.entry.expiredBeforeClaim?PLAN_EXPIRY_WAIT:PLAN_CPU_WAIT);
      }
      if(row.claimed_at===null)return wait('MAX2_LOCAL_FAILED_WITHOUT_RECORDED_CLAIM');
      if(Number.isSafeInteger(row.claimed_at)&&row.claimed_at>=row.created_at&&row.claimed_at<=row.finished_at)
       return wait(op.phase==='PLAN'&&op.modelDigest&&row.error_code==='SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE'?
-       'MAX2_LOCAL_PLAN_RESULT_INCOMPLETE':'MAX2_LOCAL_TERMINAL_FAILURE');
+       'MAX2_LOCAL_PLAN_RESULT_INCOMPLETE':row.error_code==='SOVEREIGNTY_AI_OWNER_AUTHORITY_CHECK_UNAVAILABLE'?
+       'MAX2_LOCAL_AUTHORITY_CHECK_UNAVAILABLE':'MAX2_LOCAL_TERMINAL_FAILURE');
     }
     return wait('MAX2_LOCAL_OUTCOME_UNKNOWN');
    }
@@ -114,14 +120,16 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
       (op.modelDigest===undefined&&plan.steps[0].payload.required_compute_profile!=='light')||
       JSON.stringify(plan.steps[0].payload?.messages)!==JSON.stringify(payload.messages)||
       plan.steps[0].payload?.schema_mode!==payload.schema_mode||plan.steps[0].payload?.max_tokens!==payload.max_tokens||plan.steps[0].payload?.owner_inference_deadline_ms!==record.deadlineAt||
-      !completedMax2LocalCommand(row,record.deadlineAt)||
+      !completedMax2LocalCommand(row,record.deadlineAt,now())||
       evaluateOptionalAiResultProof({plan,result}).ok!==true||!isMax2LocalOutputComplete(result.outputs[0],payload.max_tokens)||
       result.outputs[0].network_scope!=='localhost-only'||
       (op.modelDigest!==undefined&&result.outputs[0].model_digest!==op.modelDigest))return wait('MAX2_LOCAL_RESULT_UNVERIFIED');
    const resultDigest=await planSha256(row.result_json);
+   const performance=normalizeOllamaPerformanceEvidence(result.outputs[0].inference_metrics);
    if(!await fence())return wait('MAX2_LOCAL_FENCE_BLOCKED');
    return {kind:'MAX2_LOCAL_RESULT_OBSERVED',operationId:op.operationId,commandId:record.commandId,
-    resultDigest,text:result.outputs[0].text,model:op.model,...(op.modelDigest!==undefined?{modelDigest:op.modelDigest}:{}),replayAllowed:false,
+    requestDigest:op.requestDigest,planDigest:record.planDigest,resultDigest,text:result.outputs[0].text,model:op.model,...(op.modelDigest!==undefined?{modelDigest:op.modelDigest}:{}),replayAllowed:false,
+    ...(performance?{performance}:{}),
     cloudFallbackAllowed:false,cloudConsumptionVerified:false,activationAuthorized:false};
   }
   if(!await fence())return wait('MAX2_LOCAL_FENCE_BLOCKED');

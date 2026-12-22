@@ -7,6 +7,7 @@ import {readAutonomyControl,autonomyControlCasValues,AUTONOMY_CONTROL_CAS_PREDIC
 import {readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
 import {isMax2LocalTeacherApproval} from './max2-preteacher-admission.js';
 import {canAuthorizeMax2Pilot,normalizeMax2CutoverRequest,sealMax2OwnerCutover} from './max2-owner-cutover.js';
+import {recommendPinnedAdaptiveModel} from './max2-adaptive-model-selector.js';
 import {readMax2LocalReadiness} from './max2-local-only-policy.js';
 import {verifyMax2AutonomyLeaseFence} from './max2-runtime-lease-fence.js';
 import {AUTONOMY_RUNTIME_LEASE_KEY} from './autonomy-runtime-lease.js';
@@ -34,18 +35,6 @@ export async function consumeMax2OneClickIntent({env,job,runtimeLeaseOwner,signa
     return wait('MAX2_LOCAL_PUBLICATION_DISABLED');
   if(candidateScope&&(bridge.request.target_sha!==workerSha||bridge.request.candidate.sha!==workerSha))
     return wait('MAX2_LOCAL_APPROVED_RELEASE_PENDING');
-  // This is a digest of a real machine-checked review, not a human signature.
-  const review={schema:'mel.max2.one-click-review/v1',policy,workerSha,launchGateDigest:intent.launchGateDigest,
-    ownerControlVersion:intent.ownerControlVersion,jobId:current.id,jobRevision:current.updated_at,
-    candidateSha:bridge.request.candidate.sha,teacherRequestId:bridge.request.request_id,
-    ...(candidateScope?{candidateScope}:{}),
-    teacherReviewDigest:await hash({request:bridge.request,review:bridge.review,evidence:bridge.evidence})};
-  const safetyReviewDigest=await hash(review);
-  const request=normalizeMax2CutoverRequest({schema:'mel.max2.cutover-request/v1',confirm:true,
-    jobId:review.jobId,workerSha,candidateSha:review.candidateSha,teacherRequestId:review.teacherRequestId,
-    safetyReviewDigest,executionPolicy:'LOCAL_ONLY',localPublication:Boolean(candidateScope),modelSpecs:policy.modelSpecs,
-    implementationSpec:policy.implementationSpec,ttlMinutes:policy.ttlMinutes});
-  if(!request||!canAuthorizeMax2Pilot(current,request))return wait('MAX2_ONE_CLICK_EXACT_REVIEW_REQUIRED');
   const local=await readMax2LocalReadiness(env,{requirePinnedModel:true});
   if(!local.ok)return wait(local.code);
   if(local.device_id!==policy.implementationSpec.deviceId)return wait('MAX2_REVIEW_DEVICE_CHANGED');
@@ -70,6 +59,39 @@ export async function consumeMax2OneClickIntent({env,job,runtimeLeaseOwner,signa
     return wait(changed?'MAX2_LOCAL_APPROVED_RELEASE_PENDING':'MAX2_LOCAL_APPROVED_HEAD_UNCONFIRMED');
    }
   }
+  // Select before sealing a new grant; signed publication scopes retain their fixed model.
+  const adaptiveEnabled=policy.adaptiveImplementation===true&&!candidateScope;
+  // Generic performance rows are keyed by model name and task, not digest.
+  // Only pinned outcome evidence may influence an owner-authorized selection.
+  let coderIssueStats=null,verifiedCoderSuccesses=null;
+  if(adaptiveEnabled){
+   try{
+    const {readPinnedCoderIssueStats,readPinnedVerifiedCoderSuccesses}=await import('../learning/max2-coder-feedback.js');
+    const observationWindow=new Map();
+    coderIssueStats=await readPinnedCoderIssueStats(db,policy.modelSpecs,observationWindow);
+    verifiedCoderSuccesses=await readPinnedVerifiedCoderSuccesses(db,policy.modelSpecs,observationWindow);
+   }catch{/* Missing history is not evidence of success or failure. */}
+  }
+  const adaptiveSnapshot=local.adaptive_telemetry;
+  if(adaptiveEnabled&&(!['cpu_percent','free_ram_mb','active_jobs','observed_at','gpu_available'].every(key=>Object.hasOwn(adaptiveSnapshot??{},key))))return wait('MAX2_ADAPTIVE_IMPLEMENTATION_UNAVAILABLE');
+  const adaptive=await recommendPinnedAdaptiveModel({readiness:local,modelSpecs:policy.modelSpecs,
+    phase:'IMPLEMENT',coderIssueStats,verifiedCoderSuccesses,messages:[{role:'user',content:String(current.goal||'')}]});
+  const implementationSpec=adaptiveEnabled?policy.modelSpecs.find(s=>adaptive.ok&&s.model===adaptive.model&&s.modelDigest===adaptive.modelDigest&&s.deviceId===adaptive.deviceId):policy.implementationSpec;
+  if(!implementationSpec)return wait('MAX2_ADAPTIVE_IMPLEMENTATION_UNAVAILABLE');
+  // This is a digest of a real machine-checked review, not a human signature.
+  const review={schema:'mel.max2.one-click-review/v1',policy,workerSha,launchGateDigest:intent.launchGateDigest,
+    ownerControlVersion:intent.ownerControlVersion,jobId:current.id,jobRevision:current.updated_at,
+    candidateSha:bridge.request.candidate.sha,teacherRequestId:bridge.request.request_id,
+    ...(candidateScope?{candidateScope}:{}),
+    ...(adaptiveEnabled?{selectedImplementationSpec:implementationSpec}:{}),
+    teacherReviewDigest:await hash({request:bridge.request,review:bridge.review,evidence:bridge.evidence})};
+  const safetyReviewDigest=await hash(review);
+  const request=normalizeMax2CutoverRequest({schema:'mel.max2.cutover-request/v1',confirm:true,
+    jobId:review.jobId,workerSha,candidateSha:review.candidateSha,teacherRequestId:review.teacherRequestId,
+    safetyReviewDigest,executionPolicy:'LOCAL_ONLY',localPublication:Boolean(candidateScope),
+    ...(policy.missionDecomposition===true?{missionDecomposition:true}:{}),modelSpecs:policy.modelSpecs,
+    implementationSpec,ttlMinutes:policy.ttlMinutes});
+  if(!request||!canAuthorizeMax2Pilot(current,request))return wait('MAX2_ONE_CLICK_EXACT_REVIEW_REQUIRED');
   const at=now();
   if(signal?.aborted||!max2OneClickIntentMatches(intent,control,readMax2OneClickPolicy(env),at)||
      !await verifyMax2AutonomyLeaseFence({db,owner:runtimeLeaseOwner,now:at}))return wait('MAX2_ONE_CLICK_FENCE_CHANGED');
@@ -86,6 +108,7 @@ export async function consumeMax2OneClickIntent({env,job,runtimeLeaseOwner,signa
   const result=await db.prepare(sql).bind(updatedAt,next.status,JSON.stringify(next),...autonomyControlCasValues(control,{exact:true}),
     AUTONOMY_RUNTIME_LEASE_KEY,'LEASED:'+runtimeLeaseOwner,at,MAINTENANCE_FENCE_ID,current.id,row.updated_at,row.result_json,row.plan_json,row.optional_context??null,row.goal??null,...(structured?[local.device_id]:[])).run();
   if(Number(result?.meta?.changes??result?.changes??0)!==1)return wait('MAX2_ONE_CLICK_FENCE_CHANGED');
-  return {ok:true,code:'MAX2_ONE_CLICK_GRANT_RECORDED'};
+  return {ok:true,code:'MAX2_ONE_CLICK_GRANT_RECORDED',adaptiveRecommendation:adaptive.ok?
+    {model:adaptive.model,complexity:adaptive.complexity,activationAuthorized:adaptiveEnabled}:null};
  }catch{return wait('MAX2_ONE_CLICK_RECONCILIATION_REQUIRED');}
 }

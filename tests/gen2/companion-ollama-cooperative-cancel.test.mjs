@@ -97,3 +97,14 @@ test('the CPU preflight interval cannot extend owner authority across the POST b
  assert.match(after,/SOVEREIGNTY_AI_LOCAL_CONSENT_REVOKED/);
  assert.match(after,/SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED/);
 });
+
+ test('unavailable authority checks remain fail-closed and retain their diagnostic',()=>{
+ const start=src.indexOf('function Invoke-OllamaWithCooperativeCancel(');
+ const end=src.indexOf('function Read-Max2CpuCounters',start);
+ const piece=src.slice(start,end);
+ const guards=[...piece.matchAll(/catch \{\s*\$cts\.Cancel\(\)\s*if \(\$_\.Exception\.Message -eq "COMPUTER_CONTROL_CHECK_UNAVAILABLE"\) \{ throw "SOVEREIGNTY_AI_OWNER_AUTHORITY_CHECK_UNAVAILABLE" \}\s*throw "SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED"/g)];
+ assert.equal(guards.length,4);
+ const control=src.slice(src.indexOf('function Assert-ActiveRemoteCommand('),src.indexOf('function Assert-LocalRemoteAccess {'));
+ assert.match(control,/MAX2_LOCAL_COMMAND_AUTHORITY_CHECK_UNAVAILABLE/);
+ assert.match(control,/COMPUTER_CONTROL_CHECK_UNAVAILABLE/);
+ });

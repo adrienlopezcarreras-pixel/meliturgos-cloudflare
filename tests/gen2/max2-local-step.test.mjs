@@ -412,6 +412,7 @@ test('MAX2 distinguishes exact claim wait and terminal failure without replay or
   ['CLAIMED','created_at',null,'MAX2_LOCAL_COMMAND_IN_PROGRESS'],
   ['FAILED',null,'created_at','MAX2_LOCAL_FAILED_WITHOUT_RECORDED_CLAIM'],
   ['FAILED','created_at','created_at','MAX2_LOCAL_TERMINAL_FAILURE'],
+  ['FAILED','created_at','created_at+86400000','MAX2_LOCAL_OUTCOME_UNKNOWN'],
   ['FAILED',null,null,'MAX2_LOCAL_OUTCOME_UNKNOWN']
  ]){
   await db.prepare(`UPDATE computer_commands SET status=?,claimed_at=${claimed??'NULL'},finished_at=${finished??'NULL'} WHERE id=?`).bind(status,id).run();
@@ -547,7 +548,98 @@ test('pinned plan failure distinguishes an incomplete output, another failure an
  await db.prepare("UPDATE computer_commands SET error_code='OTHER' WHERE id=?").bind(first.commandId).run();
  const failed=await run({operation});
  assert.equal(failed.code,'MAX2_LOCAL_TERMINAL_FAILURE');
+ await db.prepare("UPDATE computer_commands SET error_code='SOVEREIGNTY_AI_OWNER_AUTHORITY_CHECK_UNAVAILABLE' WHERE id=?").bind(first.commandId).run();
+ for(const observeOnly of [true,false]){
+  const unavailable=await run({operation,observeOnly});
+  assert.equal(unavailable.code,'MAX2_LOCAL_AUTHORITY_CHECK_UNAVAILABLE');
+  assert.equal(unavailable.replayAllowed,false);
+  assert.equal(unavailable.cloudFallbackAllowed,false);
+  assert.equal(unavailable.activationAuthorized,false);
+ }
+ assert.equal(dispatches(),1);
  await db.prepare("UPDATE computer_commands SET error_code='SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE',finished_at=NULL WHERE id=?").bind(first.commandId).run();
  assert.equal((await run({operation})).code,'MAX2_LOCAL_OUTCOME_UNKNOWN');
+ assert.equal(dispatches(),1);
+}));
+
+ test('local operation enforces the UTF-8 context budget across messages before dispatch',()=>fixture(async({args,run,dispatches,db})=>{
+ const payload=(n)=>({...inputs,messages:[{role:'system',content:'é'.repeat(500)},{role:'user',content:'é'.repeat(n)}]});
+ const exact=payload(700);
+ assert.equal(new TextEncoder().encode(exact.messages.map(m=>m.content).join('')).length,2400);
+ await createMax2LocalOperation({...args,inputs:exact});
+ const oversized=payload(701);
+ await assert.rejects(createMax2LocalOperation({...args,inputs:oversized}),/MAX2_LOCAL_OPERATION_INVALID/);
+ const result=await run({inputs:oversized});
+ assert.equal(result.kind,'WAIT');
+ assert.equal(result.replayAllowed,false);
+ assert.equal(dispatches(),0);
+ assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n,0);
+}));
+
+
+test('CPU recovery rejects incomplete evidence without touching storage',async()=>{
+ const {inspectCpuPlanAbort}=await import('../../src/evolution/max2-plan-cpu.js');
+ const valid={now:1,job:{result_json:{}},record:{},op:{},payload:{},row:{plan_json:'{}'}};
+ for(const key of ['job','record','op','payload','row']){
+  assert.equal(await inspectCpuPlanAbort({...valid,[key]:null}),null,key);
+ }
+ for(const plan_json of [null,undefined,42,{}]){
+  assert.equal(await inspectCpuPlanAbort({...valid,row:{plan_json}}),null);
+ }
+});
+
+
+test('French autonomy goals locate relevant English source paths',async()=>{
+ const {rankGoalPaths}=await import('../../src/evolution/autonomy-implementation-planner.js');
+ const paths=['src/work/work-dag.js','src/evolution/passive-state-recovery.js','src/evolution/autonomy-implementation-planner.js','src/evolution/max2-incident-learning.js','src/dev/unrelated.js'];
+ for(const [goal,path] of [['décomposition','src/work/work-dag.js'],['récupération','src/evolution/passive-state-recovery.js'],['planification','src/evolution/autonomy-implementation-planner.js'],['apprentissage','src/evolution/max2-incident-learning.js']]){
+  assert.equal(rankGoalPaths(goal,paths,1)[0],path,goal);
+ }
+});
+
+test('pinned implementation in progress cannot be replaced by a different model or digest',()=>fixture(async({run,db,metadata,args,dispatches,repository})=>{
+ metadata.local_only_model_digest_contract='v1';
+ await db.prepare('UPDATE computer_devices SET metadata=? WHERE id=?').bind(JSON.stringify(metadata),'pc-1').run();
+ const pinned=await createMax2LocalOperation({...args,nodeId:'max2-implement-1',phase:'IMPLEMENT',modelDigest:'d'.repeat(64)});
+ const result=await run({operation:pinned});
+ assert.equal(result.kind,'MAX2_LOCAL_RESULT_OBSERVED',JSON.stringify(result));
+ const row=await db.prepare('SELECT result_json,finished_at FROM computer_commands WHERE id=?').bind(result.commandId).first();
+ await db.prepare("UPDATE computer_commands SET status='RUNNING',finished_at=NULL,result_json=NULL WHERE id=?").bind(result.commandId).run();
+ const before=await repository.get(args.jobId);
+ assert.equal((await run({operation:pinned})).code,'MAX2_LOCAL_COMMAND_IN_PROGRESS');
+ for(const patch of [{model:'qwen2.5-coder:1.5b'},{modelDigest:'e'.repeat(64)}]){
+  const replacement=await createMax2LocalOperation({...args,nodeId:pinned.nodeId,phase:'IMPLEMENT',modelDigest:pinned.modelDigest,...patch});
+  const blocked=await run({operation:replacement});
+  assert.equal(blocked.code,'MAX2_LOCAL_RECEIPT_MISMATCH');
+  assert.equal(blocked.replayAllowed,false);
+  assert.equal(blocked.cloudFallbackAllowed,false);
+ }
+ assert.deepEqual(await repository.get(args.jobId),before);
+ await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',finished_at=?,result_json=? WHERE id=?").bind(row.finished_at,row.result_json,result.commandId).run();
+ const resumed=await run({operation:pinned});
+ assert.equal(resumed.resultDigest,result.resultDigest);
+ assert.equal(resumed.modelDigest,pinned.modelDigest);
+ assert.equal(dispatches(),1);
+ assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n,1);
+}));
+
+test('verified local receipt exposes only normalized inference metrics',()=>fixture(async({run,db,dispatches})=>{
+ const initial=await run();assert.equal(initial.kind,'MAX2_LOCAL_RESULT_OBSERVED');
+ assert.equal(initial.performance,undefined);
+ const row=await db.prepare('SELECT result_json FROM computer_commands WHERE id=?').bind(initial.commandId).first();
+ const value=JSON.parse(row.result_json);
+ value.outputs[0].inference_metrics={output_tokens:24,eval_duration_ns:1200000000,tokens_per_second:20,gpu_evidence:'OLLAMA_VRAM_RESIDENCY_REPORTED',gpu_vram_bytes:2147483648};
+ const update=()=>db.prepare('UPDATE computer_commands SET result_json=? WHERE id=?').bind(JSON.stringify(value),initial.commandId).run();
+ await update();
+ const observed=await run();assert.equal(observed.kind,'MAX2_LOCAL_RESULT_OBSERVED');
+ assert.deepEqual(observed.performance,value.outputs[0].inference_metrics);
+ value.outputs[0].inference_metrics.gpu_vram_bytes=-1;
+ await update();
+ const invalid=await run();assert.equal(invalid.performance.gpu_evidence,'UNVERIFIED');
+ assert.equal(invalid.performance.gpu_vram_bytes,null);
+ value.outputs[0].ollama_cloud_disabled=false;
+ await update();
+ const blocked=await run();assert.equal(blocked.code,'MAX2_LOCAL_RESULT_UNVERIFIED');
+ assert.equal(blocked.performance,undefined);
  assert.equal(dispatches(),1);
 }));

@@ -132,6 +132,21 @@ export async function applyRuntimeTeacherReply(repository, reply, {localOnly=fal
   };
 
   if(beforeWrite)await beforeWrite(job);
+  if(state.request.spec?.strategy_recovery_review?.kind==='STRATEGY_RECOVERY_REVIEW_ONLY'){
+    const block=result.max2_strategy_block;
+    const recovery=result.max2_strategy_recovery;
+    if(block?.code!=='MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED'||
+       block.candidateSha!==review.target_sha||block.roadmapId!==job.optional_context?.roadmap_id||
+       recovery?.candidateSha!==block.candidateSha||recovery?.roadmapId!==block.roadmapId||
+       recovery.executionAuthorized!==false||recovery.replay!==false||
+       recovery.teacherReviewRequired!==true||review.development_allowed!==false)
+      throw Object.assign(new Error('MAX2_STRATEGY_RECOVERY_CONTEXT_MISMATCH'),{code:'MAX2_STRATEGY_RECOVERY_CONTEXT_MISMATCH',status:409});
+    result.teacher_bridge=answeredState;
+    result.max2_strategy_recovery_review={requestId,targetSha:review.target_sha,
+      roadmapId:block.roadmapId,review:clean(review),executionAuthorized:false,replay:false};
+    const updated=await repository.update(job.id,{status:'PLANNING',result_json:result},{expected:job});
+    return {job:updated,state:answeredState,duplicate:false,revision_required:false,terminal:false};
+  }
   if (review.development_allowed) {
     result.teacher_bridge = answeredState;
     result.last_teacher_review = clean({

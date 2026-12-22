@@ -157,15 +157,16 @@ export function registerCodeRejection({fixture,sha}){
   if(mode==='learned'||mode==='plan switch'){
    const {preferLabelledProofPlan}=await import('../../src/evolution/max2-incident-learning.js');
    const now=Date.now();
-   const record=(n,id,deviceId='pc-1',at=now)=>db.prepare("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,'REJECTED',?)")
+   const record=(n,id,deviceId='pc-1',at=now,firstDeviceId=deviceId)=>db.prepare("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,'REJECTED',?)")
     .bind('max2-rejected-plan:'+String(n).padStart(64,'0'),at,JSON.stringify({reason:'MAX2_LOCAL_PROOF_PAIR_REJECTED',replaySafe:false,
      job:{requested_by:'mel-autonomy',optional_context:{roadmap_id:'ROADMAP-PROOF-'+id,proof_recipe_only:true},
-     result_json:{teacher_bridge:{request:{spec:{local_planning_prompt_version:7}}},max2_local_journal:[{},{deviceId,nodeId:'max2-plan-2'}]}}})).run();
+     result_json:{teacher_bridge:{request:{spec:{local_planning_prompt_version:7}}},max2_local_journal:[{deviceId:firstDeviceId,nodeId:'max2-plan-1'},{deviceId,nodeId:'max2-plan-2'}]}}})).run();
    await record(1,'GEN2-30');await record(2,'GEN2-30');await record(3,'GEN2-31','other');
    await record(4,'GEN2-31','pc-1',now-86400000);
+   await record(5,'GEN2-32','pc-1',now,'other');
    assert.equal(await preferLabelledProofPlan(db,'pc-1',now),false);
    assert.equal(f.dispatches(),0);
-   await record(5,'GEN2-31');
+   await record(6,'GEN2-31');
    assert.equal(await preferLabelledProofPlan(db,'pc-1',now),true);
   }
   for(let n=0;n<10&&f.dispatches()<4;n++)last=await tick();

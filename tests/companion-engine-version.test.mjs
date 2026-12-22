@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { CURRENT_COMPANION_ENGINE_VERSION } from '../src/devices/computer-companion-api.js';
 
-test('the Companion 1.5.50 release version is pinned', () => {
-  assert.equal(CURRENT_COMPANION_ENGINE_VERSION, '1.5.50');
+test('the Companion 1.5.51 release version is pinned', () => {
+  assert.equal(CURRENT_COMPANION_ENGINE_VERSION, '1.5.51');
 });
 
 test('the served Companion engine announces the version the server expects', async () => {

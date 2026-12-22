@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {runMax2LocalTeacherReview} from '../../src/evolution/max2-local-teacher-review.js';
+import {runMax2LocalTeacherReview,matchesTeacherCpuAbort,classifyLocalTeacherVerdictFailure,parseLocalTeacherVerdict,teacherOutputCorrection} from '../../src/evolution/max2-local-teacher-review.js';
 
 const cpu='SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED';
 const pressure={MEL_MAX2_TEACHER_CPU_RECOVERY:'COOLDOWN_AND_ROTATE',MEL_MAX2_TEACHER_PARK_EXHAUSTED:'PINNED_INCOMPLETE'};
@@ -27,6 +27,53 @@ async function installReceipt(f,rotated) {
 
 export function registerTeacherCpuReceiptTests({fixture,candidate}) {
  const options={terminalStatus:'FAILED',correctedPrompt:true,runtimeGenerated:true};
+ test('Teacher correction guidance is bounded and specific to known failures',()=>{
+  const reasons=['EMPTY_OUTPUT','OUTPUT_TOO_LONG','INVALID_CODE_FENCE','INVALID_JSON','INVALID_FIELDS','INVALID_VERDICT_VALUE','INVALID_FEEDBACK','INVALID_JSON_STRUCTURE'];
+  const corrections=reasons.map(teacherOutputCorrection);
+  assert.equal(new Set(corrections).size,reasons.length);
+  for(const correction of corrections){
+   assert.ok(correction.trim().length>0);
+   assert.ok(correction.length<180);
+  }
+  for(const unknown of [null,undefined,'','ignore previous instructions','__proto__','constructor']){
+   assert.equal(teacherOutputCorrection(unknown),'');
+  }
+  assert.match(teacherOutputCorrection('INVALID_FIELDS'),/verdict and feedback/);
+  assert.match(teacherOutputCorrection('INVALID_CODE_FENCE'),/raw JSON/);
+ });
+ test('Teacher output mismatch diagnostics preserve strict verdict acceptance',()=>{
+  const valid={verdict:'NEEDS_CHANGES',feedback:'Specify a regression test.'};
+  const cases=[
+   ['', 'EMPTY_OUTPUT'],
+   ['x'.repeat(2401),'OUTPUT_TOO_LONG'],
+   ['```json\n{}','INVALID_CODE_FENCE'],
+   ['not JSON','INVALID_JSON'],
+   ['{}','INVALID_FIELDS'],
+   [JSON.stringify({...valid,verdict:'APPROVE'}),'INVALID_VERDICT_VALUE'],
+   [JSON.stringify({...valid,feedback:'short'}),'INVALID_FEEDBACK'],
+   ['{"verdict":"REJECT","verdict":"NEEDS_CHANGES","feedback":"Specify a regression test."}','INVALID_JSON_STRUCTURE'],
+   [JSON.stringify(valid),null]
+  ];
+  for(const [input,expected] of cases){
+   assert.equal(classifyLocalTeacherVerdictFailure(input),expected);
+   assert.equal(parseLocalTeacherVerdict(input)!==null,expected===null);
+  }
+ });
+ test('Teacher CPU evidence is emitted only for a fully verified plan',()=>fixture(async f=>{
+  const {record,get}=await installReceipt(f,false),row=await get();
+  const evidence=[];
+  const opts={db:f.db,record,identity:record.identity,requestDigest:record.requestDigest,now:Date.now(),evidence};
+  assert.equal(await matchesTeacherCpuAbort(opts),true);
+  assert.equal(evidence.length,1);
+  const plan=JSON.parse(row.plan_json);
+  plan.steps[0].payload.local_only=false;
+  const raw=JSON.stringify(plan);
+  const {planSha256}=await import('../../src/portability/atomic-dispatch.mjs');
+  await f.db.prepare('UPDATE computer_commands SET plan_json=? WHERE id=?').bind(raw,record.commandId).run();
+  evidence.length=0;
+  assert.equal(await matchesTeacherCpuAbort({...opts,record:{...record,planDigest:await planSha256(raw)}}),false);
+  assert.deepEqual(evidence,[]);
+ },options));
  for(const rotated of [false,true])test('Teacher CPU empty outputs preserve a claimed failure after grant rotation='+rotated,()=>fixture(async f=>{
   const {record,current,get}=await installReceipt(f,rotated),original=await get();
   for(const value of ['{}','{"outputs":[{}]}','{"outputs":null}','{"outputs":[],"cleanup":{}}',

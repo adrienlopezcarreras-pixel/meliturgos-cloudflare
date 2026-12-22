@@ -12,13 +12,15 @@ export function normalizeMax2OneClickPolicy(v){
    v.reviewPolicy!=='CANONICAL_LAUNCH_GATE_AND_LOCAL_TEACHER_V1'||v.ttlMinutes!==120||
    !Array.isArray(v.modelSpecs)||v.modelSpecs.length!==2||
    ![...v.modelSpecs,v.implementationSpec].every(isMax2LocalModelSpec))return null;
+ if(v.missionDecomposition!==undefined&&typeof v.missionDecomposition!=='boolean')return null;
+ if(v.adaptiveImplementation!==undefined&&typeof v.adaptiveImplementation!=='boolean')return null;
  const [a,b]=v.modelSpecs,c=v.implementationSpec;
  if(a.model.toLowerCase()===b.model.toLowerCase()||a.modelDigest===b.modelDigest||
    a.deviceId!==b.deviceId||a.deviceId!==c.deviceId||[a,b,c].some(s=>s.outputLimit!==256)||
    c.model!==b.model||c.modelDigest!==b.modelDigest)return null;
  const spec=s=>({model:s.model,modelDigest:s.modelDigest,deviceId:s.deviceId,outputLimit:s.outputLimit});
  return {schema:policySchema,executionPolicy:'LOCAL_ONLY',localPublication:false,
-  reviewPolicy:v.reviewPolicy,ttlMinutes:120,modelSpecs:[spec(a),spec(b)],implementationSpec:spec(c)};
+  reviewPolicy:v.reviewPolicy,ttlMinutes:120,...(v.adaptiveImplementation===true?{adaptiveImplementation:true}:{}),...(v.missionDecomposition===true?{missionDecomposition:true}:{}),modelSpecs:[spec(a),spec(b)],implementationSpec:spec(c)};
 }
 export function readMax2OneClickPolicy(env){
  if(env?.MEL_AUTONOMY_ENGINE!=='MAX2_ONLY'||env.MEL_MAX2_RUNTIME_ENABLED!=='true'||
@@ -28,12 +30,14 @@ export function readMax2OneClickPolicy(env){
   if(!c||!Array.isArray(c.models)||c.models.length!==2)return null;
   // A private binding is explicit and fixed. Never resolve arbitrary env keys,
   // use a browser value, or silently supersede an existing inline pin.
+  if(c.missionDecomposition!==undefined&&typeof c.missionDecomposition!=='boolean')return null;
+  if(c.adaptiveImplementation!==undefined&&typeof c.adaptiveImplementation!=='boolean')return null;
   const bound=Object.hasOwn(c,'deviceBinding');
   if(bound&&(c.deviceBinding!=='MEL_MAX2_ONE_CLICK_DEVICE_ID'||Object.hasOwn(c,'deviceId')))return null;
   const deviceId=bound?env.MEL_MAX2_ONE_CLICK_DEVICE_ID:c.deviceId;
   const specs=c.models.map(m=>({model:m?.model,modelDigest:m?.modelDigest,deviceId,outputLimit:256}));
   return normalizeMax2OneClickPolicy({schema:policySchema,executionPolicy:'LOCAL_ONLY',localPublication:false,
-   reviewPolicy:'CANONICAL_LAUNCH_GATE_AND_LOCAL_TEACHER_V1',ttlMinutes:120,modelSpecs:specs,implementationSpec:specs[1]});
+   reviewPolicy:'CANONICAL_LAUNCH_GATE_AND_LOCAL_TEACHER_V1',ttlMinutes:120,adaptiveImplementation:c.adaptiveImplementation,missionDecomposition:c.missionDecomposition,modelSpecs:specs,implementationSpec:specs[1]});
  }catch{return null;}
 }
 export function normalizeMax2OneClickIntent(v){

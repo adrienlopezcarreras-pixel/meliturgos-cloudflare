@@ -1,5 +1,6 @@
 // Internal candidate-only policy. No provider, schema installation, or write.
 // Reuses the existing MEL green PC marker and canonical Companion consent.
+import { recommendPinnedAdaptiveModel } from './max2-adaptive-model-selector.js';
 import { readMax2OneClickPolicy } from './max2-one-click-policy.js';
 import { localPcModelReady } from '../models/local-pc-model.js';
 import { COMPANION_COMPUTE_PROFILES,getOwnerCompanionComputeReadiness,supportsMax2ObservedCpuGuard,supportsMax2OwnerProfiles,max2CpuThreshold } from '../devices/companion-compute-admission.js';
@@ -98,7 +99,15 @@ export async function readMax2LocalReadiness(env, { requirePinnedModel = false, 
         return wait('MAX2_LOCAL_TEACHER_CPU_COOLDOWN');
     }
     return { ok: true, device_id: ready.device_id, profile: decision.effective_profile,
-      gpu_consent: decision.gpu_consent, execution_policy: 'LOCAL_ONLY' };
+      gpu_consent: decision.gpu_consent, execution_policy: 'LOCAL_ONLY',
+      ...(requirePinnedModel ? { adaptive_telemetry: {
+        cpu_percent: metadata.local_compute_telemetry.cpu_percent,
+        free_ram_mb: metadata.local_compute_telemetry.free_ram_mb,
+        active_jobs: metadata.local_compute_telemetry.active_jobs,
+        observed_at: metadata.local_compute_telemetry.observed_at,
+        gpu_available: metadata.local_compute_telemetry.gpu_available,
+        cpu_threshold_percent: max2CpuThreshold(ownerProfiles ? metadata : null),
+      } } : {}) };
   } catch {
     return wait('MAX2_LOCAL_READINESS_UNAVAILABLE');
   }
@@ -116,10 +125,23 @@ export async function readMax2LocalAdmission(env) {
   return ready;
 }
 
+// Advisory recommendation only; never grants execution.
+export async function readMax2AdaptiveRecommendation(env, mission = {}) {
+  return recommendFromAdmission(env, await readMax2LocalAdmission(env), mission);
+}
+
+async function recommendFromAdmission(env, ready, mission = {}) {
+  if (!ready.ok) return { ...ready, activationAuthorized: false };
+  const policy = readMax2OneClickPolicy(env);
+  if (!policy) return { ok: false, code: 'MAX2_ONE_CLICK_POLICY_UNAVAILABLE', activationAuthorized: false };
+  return recommendPinnedAdaptiveModel({ ...mission, readiness: ready, modelSpecs: policy.modelSpecs });
+}
+
 // Release observation is deliberately separate from cloud Council proof.
 // This is admission metadata only, not a local model invocation or usage proof.
 export async function readMax2LocalReleasePreflight(env) {
   const ready = await readMax2LocalAdmission(env);
+  const adaptive = ready.ok ? await recommendFromAdmission(env, ready) : null;
   return {
     schema: 'mel.max2.local-release-preflight/v1',
     // Preserve the request-marker semantics of the existing release proof.
@@ -129,6 +151,7 @@ export async function readMax2LocalReleasePreflight(env) {
     local_readiness: ready.ok ? 'READY' : 'WAIT',
     reason: ready.ok ? 'LOCAL_ADMISSION_METADATA_READY' : ready.code,
     reason_detail: ready.detail ?? null,
+    adaptive_recommendation: adaptive?.ok ? { model: adaptive.model, complexity: adaptive.complexity, activation_authorized: false } : null,
     profile: ready.ok ? ready.profile : null,
     cpu_target_percent: ready.ok ? COMPANION_COMPUTE_PROFILES[ready.profile].cpu_percent : 15,
     cloud_invocation_allowed: false,

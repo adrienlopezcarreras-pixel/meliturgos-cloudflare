@@ -139,17 +139,26 @@ const GOAL_TERMS = [
   ['capacité', 'capability'],
   ['ledger', 'ledger'],
   ['mel work', 'work'],
+  ['planification', 'planner'],
+  ['décomposition', 'dag'],
+  ['récupération', 'recovery'],
+  ['apprentissage', 'learning'],
+  ['modèle', 'model'],
+  ['stratégie', 'strategy'],
+  ['échec', 'retry'],
+  ['strategy', 'strategy'],
+  ['retry', 'retry'],
 ];
 
 const PATH_STOPWORDS = new Set(['avec', 'sans', 'dans', 'pour', 'sont', 'une', 'des', 'les', 'aucun', 'aucune', 'chaque', 'seulement', 'jamais', 'prouver', 'preuve', 'reelle', 'reel', 'doit', 'faire', 'mel', 'manifeste', 'priorite', 'supervise', 'supervisee', 'travail', 'travaux']);
 // Roadmap text is French, source paths are English.
-const PATH_SYNONYMS = Object.freeze({ restau: ['restor', 'backup'], sauveg: ['backup'], veille: ['watch', 'ecosys'], decouv: ['discov'], compet: ['capabi', 'skill'], capaci: ['capabi'], livrab: ['artifa', 'delive'], memoir: ['memory'], journa: ['ledger'] });
+const PATH_SYNONYMS = Object.freeze({ planif: ['planne', 'planni'], decomp: ['dag', 'decomp'], recupe: ['recove'], appren: ['learni'], strate: ['strate'], echec: ['retry', 'failur', 'fail', 'faile'], echecs: ['retry', 'failur', 'fail', 'faile'], modele: ['model', 'models'], model: ['model', 'models'], restau: ['restor', 'backup'], sauveg: ['backup'], veille: ['watch', 'ecosys'], decouv: ['discov'], compet: ['capabi', 'skill'], capaci: ['capabi'], livrab: ['artifa', 'delive'], memoir: ['memory'], journa: ['ledger'] });
 const stemOf = word => word.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().slice(0, 6);
 
 // Localization first (Agentless): rank repository source paths by the roadmap
 // item's own words so the mentor sees the code it must change, not fallbacks.
 export function rankGoalPaths(goal, paths = [], limit = 2) {
-  const subject = String(goal || '').replace(/\s*\|\s*OBJECTIF\s[\s\S]*$/, '').replace(/^\[[^\]]*\]/, '');
+  const subject = String(goal || '').normalize('NFC').replace(/\s*\|\s*OBJECTIF\s[\s\S]*$/, '').replace(/^\[[^\]]*\]/, '');
   const stems = [...new Set((subject.match(/[\p{L}_]{4,}/gu) || [])
     .map(word => word.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase())
     .filter(word => !PATH_STOPWORDS.has(word))
@@ -159,7 +168,7 @@ export function rankGoalPaths(goal, paths = [], limit = 2) {
   return (Array.isArray(paths) ? paths : [])
     .filter(path => /^src\/.+\.(?:m?js)$/.test(path))
     .map(path => {
-      const tokens = path.toLowerCase().split(/[\/._-]+/).filter(token => token.length >= 4).map(stemOf);
+      const tokens = path.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[\s\/._-]+/).filter(token => token.length >= 4 || token === 'dag').map(stemOf);
       return { path, score: stems.filter(stem => tokens.includes(stem)).length };
     })
     .filter(row => row.score > 0)
@@ -170,7 +179,7 @@ export function rankGoalPaths(goal, paths = [], limit = 2) {
 
 export function inspectionGoalTerms(job) {
   // The appended manifest status list is not part of this item's subject.
-  const text = String(job?.goal || '').replace(/\s*\|\s*OBJECTIF\s[\s\S]*$/, '').toLowerCase();
+  const text = String(job?.goal || '').replace(/\s*\|\s*OBJECTIF\s[\s\S]*$/, '').normalize('NFC').toLowerCase();
   const terms = [];
   for (const [needle, term] of GOAL_TERMS) {
     if (text.includes(needle) && !terms.includes(term)) terms.push(term);
@@ -742,9 +751,18 @@ export function createMax2LocalPlanningMessages(job,bridge,code){
  if(bridge?.request?.spec?.local_roadmap_format!==undefined){
   const wire=roadmapPlanMessages(job,bridge,code);
   if(!wire)fail('MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID');
-  if(new TextEncoder().encode(wire.data).length>1900||wire.instruction.length+wire.data.length>MAX2_LOCAL_MESSAGE_LIMIT)
+  if(new TextEncoder().encode(wire.data).length>1900||new TextEncoder().encode(wire.instruction+wire.data).length>MAX2_LOCAL_MESSAGE_LIMIT)
    fail('MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE');
-  return [{role:'system',content:wire.instruction},{role:'user',content:wire.data}];
+  const contract=bridge.request.spec.local_teacher_contract_version;
+  if(contract!==undefined&&contract!==1)fail('MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID');
+  const method=contract===1?' Identify the cause from inspected evidence, propose the smallest scoped change, and specify a regression input and expected result. Check all required fields before replying.':'';
+  let guidedInstruction=wire.instruction+method;
+  // Only compact the new teaching suffix; keep the reviewed evidence and
+  // required output contract intact.
+  if(contract===1&&new TextEncoder().encode(guidedInstruction+wire.data).length>MAX2_LOCAL_MESSAGE_LIMIT)
+   guidedInstruction=wire.instruction+' Check cause, scope, regression input and expected result.';
+  if(new TextEncoder().encode(guidedInstruction+wire.data).length>MAX2_LOCAL_MESSAGE_LIMIT)fail('MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE');
+  return [{role:'system',content:guidedInstruction},{role:'user',content:wire.data}];
  }
  if(version===7)return createMax2ProofPlanMessages(job,bridge,code);
  const system='You are a software planner. Output a short JSON object only. Keys: DECISION,FICHIERS,CHANGEMENTS,REUTILISATION,TESTS,RISQUES,ROLLBACK,CRITERES_DE_FIN,LIVE_CHECKS. Each value a short string. DECISION is IMPLEMENT or VERIFY_EXISTING based on evidence. Never omit keys. VERIFY_EXISTING requires objective-bound checks and no code change.';
@@ -780,11 +798,12 @@ export function createMax2LocalPlanningMessages(job,bridge,code){
   // Preserve every sealable request byte for byte. Only an over-budget
   // guided plan can omit the duplicate questions already sent to Teacher.
   // The short labels come from the same validated, closed vocabulary.
-  if(questionText&&system.length+content.length>MAX2_LOCAL_MESSAGE_LIMIT){
+  if(questionText&&new TextEncoder().encode(system+content).length>MAX2_LOCAL_MESSAGE_LIMIT){
    const rules=fieldsOnly?guided:noTemplate?plain:format?compact:incidentPlanInstruction({short:true});
    system=rules+' Apply Teacher guidance on '+questions.join(' and ')+'.';
-   if(system.length+content.length>MAX2_LOCAL_MESSAGE_LIMIT)fail('MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE');
+   if(new TextEncoder().encode(system+content).length>MAX2_LOCAL_MESSAGE_LIMIT)fail('MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE');
   }
+  if(new TextEncoder().encode(system+content).length>MAX2_LOCAL_MESSAGE_LIMIT)fail('MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE');
   return [{role:'system',content:system},user];
  };
  const liveChecks=objectiveLiveChecks(job.goal).join(', ');

@@ -53,6 +53,8 @@ rule('KEEP_RECEIPT', true, 'Le cycle a dépassé son délai. Au prochain cycle, 
   'AUTONOMY_TICK_TIMEOUT');
 rule('KEEP_RECEIPT', true, 'La commande a échoué. Je conserve son reçu et je bloque le renvoi. Une nouvelle tentative exige une revue et un mandat valides.',
   'MAX2_LOCAL_TERMINAL_FAILURE');
+rule('KEEP_RECEIPT', true, 'La vérification de l’autorité est indisponible. Conserver le reçu, vérifier la connexion et le mandat avant toute nouvelle demande. Aucun rejeu.',
+  'MAX2_LOCAL_AUTHORITY_CHECK_UNAVAILABLE');
 rule('KEEP_RECEIPT', true, 'La réponse du modèle au plan est incomplète. Je conserve le reçu sans renvoyer la commande. Je vérifierai la version, le mandat et la revue de Teacher avant une nouvelle demande.',
   'MAX2_LOCAL_PLAN_RESULT_INCOMPLETE');
 rule('KEEP_RECEIPT', false, 'Le PC n’a pas confirmé le contrôle pendant le calcul. J’ai archivé les reçus sans renvoyer la commande. La mission reste au second passage avec une nouvelle revue Teacher. La file est libre.',
@@ -71,6 +73,12 @@ rule('KEEP_RECEIPT', true, 'Un reçu local reste en attente de vérification. Je
   'MAX2_LOCAL_RECEIPT_SLOT_PENDING');
 rule('KEEP_RECEIPT', true, 'J’ai rapproché le reçu local de la commande terminée. Au prochain cycle, je revérifie le mandat et le plan sans rejouer la commande.',
   'MAX2_LOCAL_RECEIPT_SLOT_RECONCILED');
+rule('REVIEW',true,'Aucun format de plan admissible ne reste sur cette version candidate. Je conserve les preuves et bloque leur rejeu. Une stratégie différente doit être validée avant toute nouvelle demande.',
+  'MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED');
+rule('REVIEW',true,'La mémoire des stratégies rejetées est indisponible. Je bloque le rejeu jusqu’à vérification de cet historique et du mandat en vigueur.',
+  'MAX2_LOCAL_PROOF_MEMORY_UNAVAILABLE');
+rule('REVIEW',true,'Le Council local ne dispose pas d’un quorum indépendant qualifié. La revue stratégique reste en attente, sans rejeu ni recours au cloud.',
+  'MAX2_STRATEGY_COUNCIL_LOCAL_QUORUM_REQUIRED');
 rule('REVIEW',true,'Teacher a refusé le plan. Cette tentative est close. Il faut revoir le périmètre et le test attendu avant toute autre proposition.',
   'MAX2_LOCAL_TEACHER_REJECTED');
 rule('REVIEW',true,'Teacher demande une révision du plan. Son avis doit être repris dans la prochaine inspection. Le code reste en attente.',
@@ -104,6 +112,8 @@ rule('WAIT_FOR_PC', false, 'Je n’ai pas de mesure récente et valide des resso
   'LOCAL_AI_COMPUTE_TELEMETRY_STALE','LOCAL_AI_COMPUTE_TELEMETRY_MISSING','LOCAL_AI_COMPUTE_TELEMETRY_INVALID');
 rule('WAIT_FOR_PC', false, 'J’attends les ressources du PC. Le prochain cycle vérifiera à nouveau leur disponibilité.',
   'MAX2_LOCAL_TEACHER_COMPUTE_WAIT', 'MAX2_LOCAL_COMMAND_COMPUTE_WAIT','MAX2_LOCAL_COMPUTE_WAIT');
+rule('REINSPECT', true, 'Le contexte dépasse la capacité du modèle. Revoir un périmètre plus petit avec Teacher, conserver les preuves et ne pas renvoyer la même commande.',
+  'MAX2_LOCAL_MENTOR_CONTEXT_TOO_LARGE','MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE');
 rule('REINSPECT', true, 'La lecture du fichier cible est incomplète. Je dois vérifier le chemin et la révision avant la revue de Teacher.',
   'MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE');
 rule('REINSPECT', true, 'Le PC ne déclare pas le format de plan demandé. Il faut faire valider par Teacher un nouveau plan JSON compatible avant tout envoi.',

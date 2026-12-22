@@ -7,7 +7,8 @@ import {AUTONOMY_RUNTIME_LEASE_KEY} from '../../src/evolution/autonomy-runtime-l
 import {MAINTENANCE_FENCE_ID} from '../../src/maintenance/maintenance-gate.js';
 import {sqliteD1} from '../helpers/sqlite-d1.mjs';
 const sha='a'.repeat(40),candidate='b'.repeat(40),digest='c'.repeat(64);
-const models=[{model:'qwen2.5:1.5b',modelDigest:'d'.repeat(64)},{model:'qwen2.5-coder:1.5b',modelDigest:'e'.repeat(64)}];
+import {LOCAL_PC_MODEL,LOCAL_PC_CODER_MODEL} from '../../src/models/local-pc-model.js';
+const models=[{model:LOCAL_PC_MODEL,modelDigest:'d'.repeat(64)},{model:LOCAL_PC_CODER_MODEL,modelDigest:'e'.repeat(64)}];
 const envFor=(overrides={})=>({MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true',
  MEL_DEPLOYED_GIT_SHA:sha,MEL_MAX2_ONE_CLICK_LOCAL_MODELS:JSON.stringify({deviceId:'pc',models}),...overrides});
 const owner=now=>({paused:false,max_autonomy:true,owner_control_version:now,updated_at:now,
@@ -43,11 +44,11 @@ test('pending delegation is bounded by exact owner control, SHA, gate, policy an
  assert.equal(max2OneClickIntentMatches(i,c,p,i.expiresAt),false);
  assert.equal(max2OneClickIntentMatches(i,c,{...p,localPublication:true},now),false);
 });
-async function fixture({cpu=10,ram=8192,teacher=true,lease='lease-1',stop=false,engineVersion='1.5.45',cpuGuard='v1'}={}){
+async function fixture({cpu=10,ram=8192,teacher=true,lease='lease-1',stop=false,engineVersion='1.5.45',cpuGuard='v1',adaptive=false}={}){
  const now=Date.now()-50,db=sqliteD1({maintenanceFence:true});
  await db.prepare('CREATE TABLE dev_jobs (id TEXT PRIMARY KEY,status TEXT,requested_by TEXT,updated_at INTEGER,plan_json TEXT,result_json TEXT,optional_context TEXT,goal TEXT)').run();
  await db.prepare('CREATE TABLE computer_devices(id TEXT PRIMARY KEY,platform TEXT,halted INTEGER,last_seen_at INTEGER,metadata TEXT)').run();
- const env=envFor({DB:db}),control=owner(now),policy=readMax2OneClickPolicy(env);
+ const env=envFor({DB:db,...(adaptive?{MEL_MAX2_ONE_CLICK_LOCAL_MODELS:JSON.stringify({deviceId:'pc',models,adaptiveImplementation:true})}:{})}),control=owner(now),policy=readMax2OneClickPolicy(env);
  control.max2_one_click_intent=makeMax2OneClickIntent(policy,control,now);
  if(stop){control.paused=true;control.owner_stopped=true;}
  const bridge={status:teacher?'ANSWERED':'WAITING_TEACHER',request:{type:'MEL_TEACHER_REVIEW_REQUEST',request_id:'teacher-1',
@@ -229,4 +230,70 @@ test('completed work frees the next local mission once, a pending execution reta
  assert.equal(after.max2_one_click_intent.workerSha,sha);
  assert.equal(after.owner_control_version,control.owner_control_version);
  assert.equal((await f.db.prepare('SELECT count(*) n FROM dev_jobs').first()).n,1);
+});
+
+ test('adaptive one-click rejects incomplete hardware telemetry without consuming owner intent',async()=>{
+ for(const field of ['cpu_percent','free_ram_mb','active_jobs','observed_at','gpu_available']){
+  const f=await fixture({adaptive:true});try{
+   assert.equal(readMax2OneClickPolicy(f.env).adaptiveImplementation,true);
+   const row=await f.db.prepare('SELECT metadata FROM computer_devices WHERE id=?').bind('pc').first();
+   const metadata=JSON.parse(row.metadata);delete metadata.local_compute_telemetry[field];
+   await f.db.prepare('UPDATE computer_devices SET metadata=? WHERE id=?').bind(JSON.stringify(metadata),'pc').run();
+   const before=await f.snapshot();assert.equal((await f.run()).ok,false,field);
+   assert.deepEqual(await f.snapshot(),before,field);
+  }finally{f.db.close();}
+ }
+});
+
+test('adaptive one-click persists the exact selected model in review and grant',async()=>{
+ const f=await fixture({adaptive:true});try{
+  const policy=readMax2OneClickPolicy(f.env);
+  assert.equal(policy.adaptiveImplementation,true);
+  const result=await f.run();assert.equal(result.ok,true,JSON.stringify(result));
+  const saved=await f.snapshot();
+  assert.equal(saved.max2_one_click_intent,undefined);
+  assert.deepEqual(saved.max2_one_click_review.selectedImplementationSpec,policy.implementationSpec);
+  assert.deepEqual(saved.max2_cutover.implementationSpec,policy.implementationSpec);
+  assert.equal(saved.max2_cutover.executionPolicy,'LOCAL_ONLY');
+  assert.equal(saved.max2_cutover.localPublication,false);
+  assert.equal((await readMax2OwnerCutover(f.db,f.job)).allowed,true);
+  assert.equal((await f.run()).ok,false);
+  assert.deepEqual(await f.snapshot(),saved);
+ }finally{f.db.close();}
+});
+
+test('expired adaptive grant renewal preserves the reviewed pin',async()=>{
+ const f=await fixture({adaptive:true});try{
+  const result=await f.run();assert.equal(result.ok,true,JSON.stringify(result));
+  const saved=await f.snapshot(),g=saved.max2_cutover,now=Date.now();
+  const pin=saved.max2_one_click_review.selectedImplementationSpec;
+  assert.deepEqual(g.implementationSpec,pin);
+  g.approvedAt=now-120*60000;g.expiresAt=now;
+  await f.db.prepare('UPDATE dev_bridge_state SET metadata_json=? WHERE bridge_id=?').bind(JSON.stringify(saved),'mel-autonomy-control').run();
+  const renewed=await refreshExpiredMax2OwnerCutover(f.db,f.job,{now,workerSha:sha,policy:readMax2OneClickPolicy(f.env),leaseOwner:'lease-1',deviceId:'pc'});
+  assert.equal(renewed.ok,true,JSON.stringify(renewed));
+  const after=await f.snapshot();
+  assert.deepEqual(after.max2_cutover,{...g,approvedAt:now,expiresAt:now+120*60000});
+  assert.deepEqual(after.max2_cutover.implementationSpec,pin);
+  assert.deepEqual(after.max2_one_click_review,saved.max2_one_click_review);
+ }finally{f.db.close();}
+});
+
+test('adaptive renewal rejects substituted implementation pins without changing stored authority',async()=>{
+ for(const substitution of ['model','digest','device']){
+  const f=await fixture({adaptive:true});try{
+   assert.equal((await f.run()).ok,true);
+   const saved=await f.snapshot(),g=saved.max2_cutover,now=Date.now();
+   const policy=readMax2OneClickPolicy(f.env);
+   g.approvedAt=now-120*60000;g.expiresAt=now;
+   const original=g.implementationSpec;
+   g.implementationSpec=substitution==='model'?policy.modelSpecs.find(s=>s.model!==original.model):
+    {...original,...(substitution==='digest'?{modelDigest:'f'.repeat(64)}:{deviceId:'other-pc'})};
+   await f.db.prepare('UPDATE dev_bridge_state SET metadata_json=? WHERE bridge_id=?').bind(JSON.stringify(saved),'mel-autonomy-control').run();
+   const before=await f.snapshot();
+   const result=await refreshExpiredMax2OwnerCutover(f.db,f.job,{now,workerSha:sha,policy,leaseOwner:'lease-1',deviceId:'pc'});
+   assert.equal(result.ok,false,substitution);
+   assert.deepEqual(await f.snapshot(),before,substitution);
+  }finally{f.db.close();}
+ }
 });

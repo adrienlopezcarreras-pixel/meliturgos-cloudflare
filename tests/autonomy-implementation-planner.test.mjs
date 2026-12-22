@@ -844,9 +844,24 @@ for(const [runtimePilot,focused,version,paired,invalidCode,wide,shortProof] of [
   const job=await f.repository.update(initial.id,{goal:proofGoal??'['+roadmap+'] fix boolean and regression',
    optional_context:{roadmap_id:roadmap,roadmap_contract_revision:roadmapContractRevision(roadmap),priority:'P0',...proofContext},
    ...(focused||version?{result_json:{...initial.result_json,teacher_bridge:teacher}}:{})});
-  const a={model:'local-a:1b',modelDigest:'d'.repeat(64),deviceId:'pc-1',outputLimit:512};
-  const b={...a,model:'local-b:1b',modelDigest:'e'.repeat(64)};
-  const modelSpecs=[a,b],implementationSpec=a;
+  const adaptiveFixture=runtimePilot&&!focused&&!version;
+  const {LOCAL_PC_MODEL,LOCAL_PC_CODER_MODEL}=await import('../src/models/local-pc-model.js');
+  const a={model:adaptiveFixture?LOCAL_PC_MODEL:'local-a:1b',modelDigest:'d'.repeat(64),deviceId:'pc-1',outputLimit:512};
+  const b={...a,model:adaptiveFixture?LOCAL_PC_CODER_MODEL:'local-b:1b',modelDigest:'e'.repeat(64)};
+  const modelSpecs=[a,b];
+  let implementationSpec=a;
+  if(adaptiveFixture){
+   const {recommendPinnedAdaptiveModel}=await import('../src/evolution/max2-adaptive-model-selector.js');
+   const readiness={ok:true,execution_policy:'LOCAL_ONLY',device_id:'pc-1',profile:'light',
+    adaptive_telemetry:{cpu_percent:5,free_ram_mb:8192,active_jobs:0,observed_at:Date.now(),gpu_available:false}};
+   const args={readiness,modelSpecs,phase:'IMPLEMENT',messages:[{role:'user',content:job.goal}]};
+   assert.equal((await recommendPinnedAdaptiveModel(args)).model,b.model);
+   const coderIssueStats=new Map([[a.model,{observations:10,rejections:0}],[b.model,{observations:10,rejections:10}]]);
+   const selected=await recommendPinnedAdaptiveModel({...args,coderIssueStats});
+   assert.equal(selected.ok,true);
+   implementationSpec=modelSpecs.find(s=>s.model===selected.model&&s.modelDigest===selected.modelDigest&&s.deviceId===selected.deviceId);
+   assert.deepEqual(implementationSpec,a);
+  }
   let ownerControlVersion=1;
   if(runtimePilot){
    const launch={enabled:true,paused:false,source:'owner-ui-launch-gate',launch_approved_sha:workerSha,
@@ -858,6 +873,7 @@ for(const [runtimePilot,focused,version,paired,invalidCode,wide,shortProof] of [
    const granted=await setOwnerMaxAutonomy(db,{...launch,expected_updated_at:active.updated_at,max2_cutover_request:request});
    ownerControlVersion=granted.owner_control_version;
    assert.equal(granted.max2_cutover.localPublication,true);
+   if(adaptiveFixture)assert.deepEqual(granted.max2_cutover.implementationSpec,implementationSpec);
    // Control CAS timestamps are monotonic and may be one millisecond ahead
    // of the current wall clock. Do not weaken the production grant fence.
    const clockWait=Math.max(0,granted.max2_cutover.approvedAt-Date.now());
@@ -885,7 +901,16 @@ for(const [runtimePilot,focused,version,paired,invalidCode,wide,shortProof] of [
     assert.equal(payload.local_only,true);assert.equal(payload.required_compute_profile,'light');
     assert.equal((await f.repository.get(job.id)).result_json.max2_local_journal.filter(x=>x.commandId===row.id).length,1);
     calls.push(payload.model);
+    const expectedPin=modelSpecs.find(spec=>spec.model===payload.model);
+    assert.ok(expectedPin,'command must use an approved model');
+    assert.equal(payload.model_digest,expectedPin.modelDigest);
+    assert.equal(row.device_id,expectedPin.deviceId);
     const isCoder=proof?payload.messages.some(m=>m.content.includes('name.verify')):paired?payload.messages.length===1:payload.messages[0].content.includes('PLAN APPROUVÉ:');
+    if(adaptiveFixture&&isCoder){
+     assert.equal(payload.model,implementationSpec.model,'adaptive implementation dispatch must retain the grant pin');
+     assert.equal(payload.model_digest,implementationSpec.modelDigest);
+     assert.equal(row.device_id,implementationSpec.deviceId);
+    }
     if(proof&&isCoder){
      assert.deepEqual(payload.messages.map(m=>m.role),wide?['system','user','user']:['system','user']);
      assert.ok(!payload.messages[0].content.includes(proofGoal));
@@ -1045,6 +1070,30 @@ test('media.fixture.verify',async()=>{const id='media.fixture.verify';assert.equ
   }
   assert.equal(terminal.result_json.max2_provider_journal,undefined);
   assert.equal(terminal.result_json.max2_local_journal.length,3);
+  if(adaptiveFixture){
+   const receipt=terminal.result_json.max2_local_journal[2];
+   assert.equal(receipt.deviceId,implementationSpec.deviceId);
+   assert.match(receipt.operationId,/^local-[a-f0-9]{64}$/);
+   const command=await db.prepare('SELECT device_id,plan_json,result_json FROM computer_commands WHERE id=?').bind(receipt.commandId).first();
+   assert.equal(command.device_id,implementationSpec.deviceId);
+   const payload=JSON.parse(command.plan_json).steps[0].payload;
+   const output=JSON.parse(command.result_json).outputs[0];
+   assert.equal(payload.model,implementationSpec.model);
+   assert.equal(payload.model_digest,implementationSpec.modelDigest);
+   assert.equal(output.model,implementationSpec.model);
+   assert.equal(output.model_digest,implementationSpec.modelDigest);
+   const requestDigest=await planSha256(JSON.stringify({model:implementationSpec.model,modelDigest:implementationSpec.modelDigest,
+    messages:payload.messages.map(m=>({role:m.role,content:m.content})),max_tokens:payload.max_tokens}));
+   const identity={jobId:job.id,nodeId:'max2-implement-1',candidateSha:HEAD_SHA,ownerControlVersion,phase:'IMPLEMENT',policy:'LOCAL_ONLY',
+    workerSha,teacherRequestId:'approved-request',deviceId:implementationSpec.deviceId,model:implementationSpec.model,
+    modelDigest:implementationSpec.modelDigest,requestDigest};
+   assert.equal(receipt.operationId,'local-'+await planSha256(JSON.stringify(identity)));
+   for(const changed of [{...identity,model:b.model},{...identity,modelDigest:b.modelDigest},{...identity,deviceId:'pc-2'}]){
+    assert.notEqual(receipt.operationId,'local-'+await planSha256(JSON.stringify(changed)));
+   }
+   assert.equal(terminal.result_json.bridge_preparation.mentor.provenance.model,implementationSpec.model);
+   assert.equal(terminal.result_json.bridge_preparation.mentor.provenance.modelDigest,implementationSpec.modelDigest);
+  }
   assert.equal(terminal.result_json.bridge_preparation.mentor.provenance.executionPolicy,'LOCAL_ONLY');
   assert.equal(terminal.result_json.bridge_preparation.production_deploy_allowed,false);
   const auth=await verifyMax2BridgeAuthorization(db,terminal);
@@ -1052,6 +1101,24 @@ test('media.fixture.verify',async()=>{const id='media.fixture.verify';assert.equ
   if(runtimePilot){
    assert.equal(auth.code,'MAX2_LOCAL_BRIDGE_LIVE_QUALIFICATION_REQUIRED',JSON.stringify(auth));
    assert.equal(auth.localProofVerified,true);
+  }
+  if(adaptiveFixture){
+   const {recommendPinnedAdaptiveModel}=await import('../src/evolution/max2-adaptive-model-selector.js');
+   const fresh=await recommendPinnedAdaptiveModel({phase:'IMPLEMENT',modelSpecs,
+    readiness:{ok:true,execution_policy:'LOCAL_ONLY',device_id:'pc-1',profile:'light',
+     adaptive_telemetry:{cpu_percent:5,free_ram_mb:8192,active_jobs:0,observed_at:Date.now(),gpu_available:false}}});
+   assert.equal(fresh.model,b.model);
+   assert.notEqual(fresh.model,implementationSpec.model);
+   // A new advisory preference must not replace the already journaled grant.
+   const before=structuredClone(terminal.result_json.max2_local_journal);
+   const resumed=await run();
+   assert.equal(resumed.kind,'MAX2_BRIDGE_PACKAGE_PREPARED');
+   assert.equal(resumed.package.reused,true);
+   const after=await f.repository.get(job.id);
+   assert.deepEqual(after.result_json.max2_local_journal,before);
+   assert.equal(after.result_json.bridge_preparation.mentor.provenance.model,implementationSpec.model);
+   assert.equal(after.result_json.bridge_preparation.mentor.provenance.modelDigest,implementationSpec.modelDigest);
+   assert.equal(calls.length,3);
   }
   const replay=await run();assert.equal(replay.kind,'MAX2_BRIDGE_PACKAGE_PREPARED',JSON.stringify(replay));
   assert.equal(replay.package.reused,true);assert.deepEqual(await f.repository.get(job.id),terminal);
@@ -1068,6 +1135,19 @@ test('media.fixture.verify',async()=>{const id='media.fixture.verify';assert.equ
    assert.equal((await verifyMax2BridgeAuthorization(db,terminal)).localProofVerified,true);
    const receipt=terminal.result_json.max2_local_journal[2];
    const row=await db.prepare('SELECT result_json FROM computer_commands WHERE id=?').bind(receipt.commandId).first();
+   if(adaptiveFixture){
+    for(const patch of [{model:b.model},{model_digest:b.modelDigest}]){
+     const altered=JSON.parse(row.result_json);
+     Object.assign(altered.outputs[0],patch);
+     await db.prepare('UPDATE computer_commands SET result_json=? WHERE id=?').bind(JSON.stringify(altered),receipt.commandId).run();
+     const rejected=await verifyMax2BridgeAuthorization(db,terminal);
+     assert.equal(rejected.code,'MAX2_LOCAL_IMPLEMENTATION_RECEIPT_INVALID');
+     assert.equal(rejected.localProofVerified,undefined);
+     assert.equal(await f.repository.claimPrepared(job.id),null);
+     await db.prepare('UPDATE computer_commands SET result_json=? WHERE id=?').bind(row.result_json,receipt.commandId).run();
+     assert.equal((await verifyMax2BridgeAuthorization(db,terminal)).localProofVerified,true);
+    }
+   }
    const changed=JSON.parse(row.result_json);changed.outputs[0].text+=' tampered';
    await db.prepare('UPDATE computer_commands SET result_json=? WHERE id=?').bind(JSON.stringify(changed),receipt.commandId).run();
    assert.equal((await verifyMax2BridgeAuthorization(db,terminal)).code,'MAX2_LOCAL_IMPLEMENTATION_RECEIPT_INVALID');

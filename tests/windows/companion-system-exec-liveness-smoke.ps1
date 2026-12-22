@@ -91,6 +91,15 @@ $script:MelExitRequested=$false
 @{remote_access_enabled=$true;allowed_apps=@('powershell')}|ConvertTo-Json -Compress|Set-Content -Encoding UTF8 -LiteralPath $localGrantPath
 function Headers { return @{Authorization='fixture-only'} }
 function Invoke-RestMethod { param([string]$Uri,[string]$Method,$Headers,[int]$TimeoutSec); return @{ok=$true;permitted=$true} }
+# Real strict-mode authority helper: legacy success and typed server outage.
+Assert-ActiveRemoteCommand 'legacy-authority-fixture'
+function Invoke-RestMethod { param([string]$Uri,[string]$Method,$Headers,[int]$TimeoutSec); return [pscustomobject]@{ok=$false;permitted=$false;code='MAX2_LOCAL_COMMAND_AUTHORITY_CHECK_UNAVAILABLE'} }
+$typedUnavailable=$false
+try { Assert-ActiveRemoteCommand 'typed-outage-fixture' }
+catch { if($_.Exception.Message -ne 'COMPUTER_CONTROL_CHECK_UNAVAILABLE'){throw};$typedUnavailable=$true }
+if(-not $typedUnavailable){throw 'TYPED_AUTHORITY_OUTAGE_NOT_REJECTED'}
+Write-Host 'PASS: legacy authority response and typed outage preserve strict-mode compatibility.'
+function Invoke-RestMethod { param([string]$Uri,[string]$Method,$Headers,[int]$TimeoutSec); return @{ok=$true;permitted=$true} }
 $childPowerShell=(Join-Path $PSHOME 'powershell.exe').Replace("'", "''")
 $childCommand='Start-Sleep -Seconds 30'
 $childEncoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($childCommand))

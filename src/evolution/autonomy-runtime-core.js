@@ -1,7 +1,7 @@
 import {resumeParkedTeacher,reinspectExhaustedCoreTeacher} from './max2-resume-parked-teacher.js';
 import {teacherProofTurn} from './max2-teacher-proof-turn.js';
 import {isolateDrainedInference} from './max2-inference-drain.js';
-import {collectIncidentLearningQuestions,collectProofLearningQuestions,preferLabelledProofPlan,rejectedLabelledProofPlan} from './max2-incident-learning.js';
+import {collectIncidentLearningQuestions,collectProofLearningQuestions,preferLabelledProofPlan,rejectedLabelledProofPlan,rejectedProofPlanFormat,rejectedProofPlanFormats,selectProofRetryFormat,proofStrategyRecoveryProposal,proofStrategyCouncilProposal} from './max2-incident-learning.js';
 import { runMax2RuntimeHandoff, max2OnlyRuntime, max2OnlyDisabledReason } from './max2-runtime-handoff.js';
 import {isMax2ReceiptMission} from './max2-owner-cutover.js';
 import {inspectMax2RepairEvidence} from './max2-repair-evidence.js';
@@ -580,13 +580,13 @@ async function inspectCandidateCode(env, job, { fetchImpl = fetch, minimal = fal
   let timer;
   try {
     return await Promise.race([
-      inspectCandidateCodeUnbounded(env,job,{fetchImpl:scopedFetch,minimal,localContract}),
+      inspectCandidateCodeUnbounded(env,job,{fetchImpl:scopedFetch,minimal,localContract,signal:controller.signal}),
       new Promise((_,reject)=>{timer=setTimeout(()=>{controller.abort(error);reject(error);},budget);}),
     ]);
   } finally {clearTimeout(timer);}
 }
 
-async function inspectCandidateCodeUnbounded(env, job, { fetchImpl = fetch, minimal = false, localContract = null } = {}) {
+async function inspectCandidateCodeUnbounded(env, job, { fetchImpl = fetch, minimal = false, localContract = null, signal } = {}) {
   const { repository, branch } = codeConfig(env);
   const deployedSha = deployedInspectionSha(env);
   const inspectionRef = resolveAutonomyInspectionRef(env, branch);
@@ -624,7 +624,9 @@ async function inspectCandidateCodeUnbounded(env, job, { fetchImpl = fetch, mini
   const inspectionQueries = minimal ? [] : requestedInspectionQueries(job);
   for (const query of inspectionQueries) {
     try {
+      signal?.throwIfAborted();
       const search = await snapshotReader.search({ query });
+      signal?.throwIfAborted();
       evidence.push({
         kind: 'CODE_SEARCH',
         query,
@@ -633,6 +635,7 @@ async function inspectCandidateCodeUnbounded(env, job, { fetchImpl = fetch, mini
         matches: search.matches.slice(0, 8),
       });
     } catch (error) {
+      signal?.throwIfAborted();
       evidence.push({ kind: 'CODE_SEARCH_FAILED', query, code: error?.code || error?.message || 'UNKNOWN' });
     }
   }
@@ -651,8 +654,47 @@ async function inspectCandidateCodeUnbounded(env, job, { fetchImpl = fetch, mini
       ])].slice(0, 3)
     : [...new Set([...INSPECTION_FILES, ...requestedPaths])];
   for (const path of new Set([...contractPaths,...inspectionFiles])) {
+    signal?.throwIfAborted();
     try {
-      const file = await snapshotReader.read(path);
+      let file;
+      try {
+        file = await snapshotReader.read(path);
+      } catch (error) {
+        if (error?.code !== 'CODE_FILE_TOO_LARGE') throw error;
+        // Only reconstruct a fully covered immutable snapshot. Bound both
+        // requests and aggregate bytes; partial evidence is never CODE_READ.
+        const chunks = [];
+        let first, next = 1, bytes = 0;
+        for (let attempt = 0; attempt < 20; attempt++) {
+          signal?.throwIfAborted();
+          const part = await snapshotReader.read(path, {start_line:next,end_line:next+199});
+          signal?.throwIfAborted();
+          if (part.path !== path || part.repository !== repository ||
+              part.branch !== snapshotSha || part.source_ref !== snapshotSha ||
+              typeof part.sha !== 'string' || !part.sha.trim() || typeof part.content !== 'string' ||
+              !Number.isSafeInteger(part.end_line) ||
+              part.partial !== (part.start_line > 1 || part.end_line < part.total_lines) ||
+              part.start_line !== next || !Number.isSafeInteger(part.total_lines) ||
+              part.end_line !== Math.min(next+199,part.total_lines) ||
+              part.end_line < next ||
+              part.content.split('\n').length !== part.end_line-next+1 ||
+              (first && (part.sha !== first.sha || part.total_lines !== first.total_lines))) throw error;
+          first ??= part;
+          bytes += new TextEncoder().encode(part.content).length + (chunks.length ? 1 : 0);
+          if (bytes > 1_000_000) throw error;
+          chunks.push(part.content);
+          next = part.end_line+1;
+          if (part.end_line === part.total_lines) {
+            file = {...first,content:chunks.join('\n'),partial:false,end_line:part.total_lines};
+            break;
+          }
+        }
+        if (!file) throw error;
+      }
+      signal?.throwIfAborted();
+      // A reconstructed source has normalized line endings. Record its
+      // coverage explicitly without claiming byte-identical blob content.
+      const segmented = Number.isSafeInteger(file.total_lines) && file.partial === false;
       if(contractPaths.includes(path)&&file.path===path&&file.branch===snapshotSha&&file.repository===repository){
         contractFiles.push({path,content:file.content});
       }
@@ -661,14 +703,17 @@ async function inspectCandidateCodeUnbounded(env, job, { fetchImpl = fetch, mini
         path: file.path,
         sha: file.sha || '',
         bytes: new TextEncoder().encode(file.content || '').length,
+        ...(segmented ? {read_mode:'segmented',start_line:1,end_line:file.total_lines,total_lines:file.total_lines} : {}),
         branch: file.branch,
         repository: file.repository,
       });
     } catch (error) {
+      signal?.throwIfAborted();
       evidence.push({ kind: 'CODE_READ_FAILED', path, code: error?.code || error?.message || 'UNKNOWN' });
     }
   }
 
+  signal?.throwIfAborted();
   const successful = evidence.filter((item) => item.kind === 'CODE_READ' || (item.kind === 'CODE_SEARCH' && item.matches?.length));
   if (!successful.length) {
     throw Object.assign(new Error('AUTONOMY_CODE_INSPECTION_FAILED'), { code: 'AUTONOMY_CODE_INSPECTION_FAILED' });
@@ -680,12 +725,15 @@ async function inspectCandidateCodeUnbounded(env, job, { fetchImpl = fetch, mini
     // The immutable snapshot remains valid evidence even if a later freshness
     // probe is temporarily unavailable. Approval remains bound to snapshotSha.
   }
+  signal?.throwIfAborted();
   const headAfterSha = /^[0-9a-f]{40}$/i.test(String(headAfter?.sha || ''))
     ? String(headAfter.sha).toLowerCase()
     : null;
   const advice=job.result_json?.max2_code_recovery?'FORMAT':job.result_json?.max2_validation?.feedback;
   const feedback=localContract?(isCoderFeedback(advice)?advice:await previousCoderFeedback(env.DB,job).catch(()=>null)):null;
-  const localFocus=localContract?await selectLocalCodeFocus({job,candidateSha:snapshotSha,files:contractFiles,feedback:feedback||undefined}):null;
+  const localFocus=localContract?await selectLocalCodeFocus({job,candidateSha:snapshotSha,files:contractFiles,feedback:feedback||undefined,
+    productionContract:env.MEL_MAX2_TEACHER_PRODUCTION_CONTRACT==='v1'?1:undefined}):null;
+  signal?.throwIfAborted();
   return {
     localFocus,feedback,
     status: 'COMPLETE',
@@ -730,7 +778,56 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
     }
     return { ...current.result_json.teacher_bridge, reused: true };
   }
-  if (current.result_json?.teacher_bridge?.status === 'ANSWERED') return current.result_json.teacher_bridge;
+  if (current.result_json?.teacher_bridge?.status === 'ANSWERED') {
+    const council=fenced&&productionLocalOnly&&isMax2ProofPlan(current)?proofStrategyCouncilProposal(current):null;
+    if(council){
+      // An unchanged, already persisted proposal is waiting for an independent quorum.
+      // Do not repeatedly spend the inspection budget while that prerequisite is absent.
+      const alreadyInspected=JSON.stringify(current.result_json.max2_strategy_council)===JSON.stringify(council);
+      {
+        const {repository:repoName,branch}=codeConfig(env);
+        const head=await createGitHubCodeReader({repository:repoName,branch:resolveAutonomyInspectionRef(env,branch),
+          token:String(env?.MEL_GITHUB_TOKEN||''),fetchImpl}).head();
+        signal?.throwIfAborted();
+        await admitLocal(current);
+        if(head?.remote_verified!==true||! /^[a-f0-9]{40}$/.test(head.sha||''))
+          throw Object.assign(new Error('MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'),{code:'MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'});
+        if(head.sha!==council.candidateSha){
+          const result=current.result_json,history=result.teacher_bridge_history??[];
+          if(!Array.isArray(history)||history.length>=20)
+            throw Object.assign(new Error('MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'),{code:'MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'});
+          const archived={...result.teacher_bridge,status:'STALE',stale_at:new Date().toISOString(),
+            stale_reason:'STRATEGY_CANDIDATE_SHA_DRIFT',current_candidate_sha:head.sha,
+            strategy_recovery_review:result.max2_strategy_recovery_review,strategy_council:result.max2_strategy_council??null,
+            strategy_block:result.max2_strategy_block,strategy_recovery:result.max2_strategy_recovery??null};
+          const saved=await repository.update(current.id,{result_json:{...result,teacher_bridge:null,
+            max2_strategy_recovery_review:null,max2_strategy_council:null,
+            teacher_bridge_history:[...history,archived]}},{expected:current});
+          if(saved?.result_json?.teacher_bridge!==null||saved.result_json.max2_strategy_recovery_review!==null||
+             saved.result_json.max2_strategy_council!==null||
+             JSON.stringify(saved.result_json.teacher_bridge_history)!==JSON.stringify([...history,archived]))
+            throw Object.assign(new Error('MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'),{code:'MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'});
+          throw Object.assign(new Error('MAX2_STRATEGY_CANDIDATE_REINSPECTION_REQUIRED'),{code:'MAX2_STRATEGY_CANDIDATE_REINSPECTION_REQUIRED'});
+        }
+        if(alreadyInspected)throw Object.assign(new Error('MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED'),{
+          code:'MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED',candidateSha:council.candidateSha});
+      }
+      const contract=codeContractForRoadmapJob(current);
+      if(!contract.code_paths.length||!contract.test_paths.length)
+        throw Object.assign(new Error('MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'),{code:'MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'});
+      // Recovery must inspect regression targets as well as implementation paths.
+      const inspection=await inspectCandidateCode(env,current,{fetchImpl,minimal:true,localContract:contract});
+      signal?.throwIfAborted();
+      await admitLocal(current);
+      if(inspection.candidate_sha!==council.candidateSha||inspection.candidate_head_after!==council.candidateSha||
+         ![...contract.code_paths,...contract.test_paths].every(path=>
+           hasUsableMax2TeacherInspection(inspection,codeConfig(env).repository,council.candidateSha,path)))
+        throw Object.assign(new Error('MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'),{code:'MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'});
+      throw Object.assign(new Error('MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED'),{
+        code:'MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED',candidateSha:council.candidateSha});
+    }
+    return current.result_json.teacher_bridge;
+  }
 
   const priorReview = current.result_json?.last_teacher_review || null;
   const localOnly = productionLocalOnly || isMax2LocalMission(env, current);
@@ -807,6 +904,41 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
   // Leave the job in preparation instead of persisting an unusable request.
   const proofPlan=productionLocalOnly&&!localFocus&&isMax2ProofPlan(current);
   const requiredPath=proofPlan?codeContractForRoadmapJob(current).code_paths[0]:undefined;
+  const strategyBlock=current.result_json?.max2_strategy_block;
+  // A persisted exhaustion is not a new attempt budget. Only a different
+  // inspected candidate or roadmap can leave this exact blocked context.
+  if(proofPlan&&strategyBlock?.code==='MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED'&&
+     strategyBlock.candidateSha===inspection.candidate_sha&&
+     strategyBlock.roadmapId===current.optional_context?.roadmap_id){
+    const recovery=proofStrategyRecoveryProposal(strategyBlock);
+    const prior=current.result_json?.max2_strategy_recovery_review;
+    const existing=current.result_json?.teacher_bridge?.request?.spec?.strategy_recovery_review;
+    if(reviewOnly&&fenced&&localTeacherEnabled(env)&&recovery&&
+       JSON.stringify(current.result_json?.max2_strategy_recovery)===JSON.stringify(recovery)&&
+       !(prior?.targetSha===strategyBlock.candidateSha&&prior?.roadmapId===strategyBlock.roadmapId)&&
+       !(existing?.candidateSha===strategyBlock.candidateSha&&existing?.roadmapId===strategyBlock.roadmapId)&&
+       inspection.candidate_head_after===inspection.candidate_sha&&
+       hasUsableMax2TeacherInspection(inspection,repoName,inspection.candidate_sha,requiredPath)){
+      const request=createTeacherReviewRequest({
+        goal:current.goal,council:preflight.council,inspection,
+        spec:{roadmap_id:strategyBlock.roadmapId,candidate_only:true,zero_added_cost:true,
+          execution_policy:'LOCAL_ONLY',code_generation_allowed:false,local_teacher_prompt_version:2,
+          strategy_recovery_review:recovery.reviewRequest},
+        candidate:{repository:repoName,branch,sha:inspection.candidate_sha},
+        patchSummary:'Diagnostic strategy review only; no implementation or replay.',
+        security:{candidate_only:true,no_secret_exposure:true,no_destructive_d1:true,zero_added_cost:true,production_deploy_allowed:false},
+        provenance:{source:'MEL_RUNTIME_CRON',job_id:current.id,roadmap_id:strategyBlock.roadmapId,
+          repository:repoName,branch,candidate_sha:inspection.candidate_sha}
+      });
+      signal?.throwIfAborted();
+      await admitLocal(current);
+      return queueRuntimeTeacherRequest(repository,current.id,request,{
+        runtime_generated:true,execution_policy:'LOCAL_ONLY',candidate_sha:inspection.candidate_sha,
+        inspection_files:inspection.evidence.filter(item=>item.kind==='CODE_READ').map(item=>item.path)
+      },{expected:current,beforeWrite:admitLocal});
+    }
+    throw Object.assign(new Error(strategyBlock.code),{code:strategyBlock.code,candidateSha:inspection.candidate_sha});
+  }
   if (reviewOnly && !hasUsableMax2TeacherInspection(inspection,repoName,inspection.candidate_sha,requiredPath)) {
     throw Object.assign(new Error('MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'),{code:'MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'});
   }
@@ -819,11 +951,24 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
   const proofQuestions=retryDetails?issues:proofPlan?await collectProofLearningQuestions(env.DB,current):null;
   const learned=proofPlan&&!proofQuestions&&env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED==='OWNER_SIGNED_CANDIDATE'&&
     await preferLabelledProofPlan(env.DB,(await import('./max2-one-click-policy.js')).readMax2OneClickPolicy(env)?.implementationSpec?.deviceId,Date.now());
-  const retryLines=retryDetails&&issues.some(id=>id==='FORMAT'||id==='LENGTH')&&
-    !await rejectedLabelledProofPlan(env.DB,current);
-  const detailFormat=learned||retryLines?PROOF_SHORT_LINES:PROOF_DETAILS;
+  const rejectedFormats=proofPlan?await rejectedProofPlanFormats(env.DB,current,inspection.candidate_sha):[];
+  const rejectedLines=proofPlan&&(rejectedFormats.includes(PROOF_SHORT_LINES)||await rejectedLabelledProofPlan(env.DB,current));
+  const retryLines=retryDetails&&issues.some(id=>id==='FORMAT'||id==='LENGTH');
+  const rejectedDetails=proofPlan&&(rejectedFormats.includes(PROOF_DETAILS)||await rejectedProofPlanFormat(env.DB,current,PROOF_DETAILS));
+  const rejectedGuided=proofPlan&&rejectedFormats.includes('keys-en-v3');
+  const retryStrategy=retryDetails||learned||rejectedLines||rejectedDetails||rejectedGuided;
   const learningQuestions=incidentPlan?await collectIncidentLearningQuestions(env.DB,current):null;
-  const transport=incidentPlan||proofPlan?await localPlanTransport(env,Date.now(),retryDetails||learned):null;
+  const transport=incidentPlan||proofPlan?await localPlanTransport(env,Date.now(),retryStrategy):null;
+  const hasQuestions=!!proofQuestionText(proofQuestions);
+  const linesAdmissible=proofQuestions
+    ?hasQuestions&&proofQuestions.some(id=>id==='FORMAT'||id==='LENGTH')
+    :env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED==='OWNER_SIGNED_CANDIDATE';
+  const selectedFormat=proofPlan&&retryStrategy&&transport==='bounded-text-v1'
+    ?selectProofRetryFormat({rejectedLines,rejectedDetails,rejectedGuided,preferLines:learned||retryLines,hasQuestions,linesAdmissible})
+    :null;
+  if(proofPlan&&retryStrategy&&(!selectedFormat&&(transport==='bounded-text-v1'||rejectedLines||rejectedDetails||rejectedGuided))){
+    throw Object.assign(new Error('MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED'),{code:'MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED',candidateSha:inspection.candidate_sha});
+  }
   const roadmapFormat=productionLocalOnly&&localFocus&&!incidentPlan&&!proofPlan&&roadmapPlanFormat(current,localFocus);
   const request = createTeacherReviewRequest({
     goal: current.goal,
@@ -842,6 +987,7 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
       } : null,
       ...(ownerLocal ? {execution_policy:'LOCAL_ONLY',code_generation_allowed:false} : {}),
       ...(productionLocalOnly ? {execution_policy:'LOCAL_ONLY',code_generation_allowed:false,local_teacher_prompt_version:2,
+       ...(env.MEL_MAX2_TEACHER_PRODUCTION_CONTRACT==='v1'?{local_teacher_contract_version:1}:{}),
        ...(current.result_json?.teacher_reinspection?.strategy==='compact-feedback-v1'
          ?{local_teacher_reinspection:'compact-feedback-v1'}:{}),
        local_planning_prompt_version:proofPlan?7:
@@ -859,7 +1005,7 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
            'pair-v3':current.result_json?.max2_code_recovery?.attempt>=1?
            'check-fixture-v2':'handler-fixture-v1'}:{}),
       ...(proofPlan&&transport==='bounded-text-v1'?{local_proof_transport:transport,
-        ...(retryDetails||learned?{local_proof_format:detailFormat,local_proof_path:requiredPath}:
+        ...(selectedFormat?{local_proof_format:selectedFormat,...(selectedFormat==='keys-en-v3'?{}:{local_proof_path:requiredPath})}:
           {local_proof_format:proofQuestions?'keys-en-v3':'keys-en-v2'})}:{}),
       ...(localFocus&&feedback ? {local_coder_feedback:feedback} : {}),
       next: reviewOnly ? 'Review only; implementation requires a separate exact owner cutover.' : 'ChatGPT Teacher reviews repository evidence and may implement the smallest tested candidate change.',
@@ -1042,6 +1188,58 @@ async function prepareMax2TeacherFromScheduler({env,job,runtimeLeaseOwner,signal
     if (error?.code === 'CODE_HEAD_READ_FAILED') {
       signal?.throwIfAborted();
       return wait('MAX2_CANDIDATE_HEAD_UNAVAILABLE');
+    }
+    if(isMax2ProofPlan(job)&&['MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED','MAX2_LOCAL_PROOF_MEMORY_UNAVAILABLE'].includes(error?.code)){
+      signal?.throwIfAborted();
+      if(error.code==='MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED'&&/^[a-f0-9]{40}$/.test(error.candidateSha||'')){
+        const prior=job.result_json?.max2_strategy_block;
+        const roadmapId=job.optional_context?.roadmap_id;
+        const sameBlock=prior?.candidateSha===error.candidateSha&&prior?.code===error.code&&prior?.roadmapId===roadmapId;
+        const block=sameBlock?prior:{
+          code:error.code,candidateSha:error.candidateSha,roadmapId,
+          blockedAt:Date.now(),replay:false
+        };
+        const proposal=proofStrategyRecoveryProposal(block);
+        const previous=job.result_json?.max2_strategy_recovery;
+        let recovery=previous;
+        if(!sameBlock||JSON.stringify(previous)!==JSON.stringify(proposal)){
+          await recheck(job);
+          const saved=await repository.update(job.id,{result_json:{...job.result_json,max2_strategy_block:block,
+            max2_strategy_recovery:proposal
+          }},{expected:job});
+          recovery=saved?.result_json?.max2_strategy_recovery;
+        }
+        // Expose only a correlated, non-authorizing proposal to supervision.
+        // This is not a Teacher approval or a request to execute a plan.
+        if(recovery?.schema==='mel.max2.strategy-recovery/v1'&&
+           recovery.candidateSha===block.candidateSha&&recovery.roadmapId===block.roadmapId&&
+           recovery.executionAuthorized===false&&recovery.replay===false&&recovery.teacherReviewRequired===true){
+          const council=sameBlock?proofStrategyCouncilProposal(job):null;
+          if(council){
+            const previousCouncil=job.result_json?.max2_strategy_council;
+            if(JSON.stringify(previousCouncil)!==JSON.stringify(council)){
+              const latest=await canonical.get(job.id);
+              if(!latest||JSON.stringify(proofStrategyCouncilProposal(latest))!==JSON.stringify(council))
+                return wait(error.code);
+              await recheck(latest);
+              const saved=await repository.update(latest.id,{result_json:{...latest.result_json,
+                max2_strategy_council:council}},{expected:latest});
+              if(JSON.stringify(saved?.result_json?.max2_strategy_council)!==JSON.stringify(council))
+                return wait(error.code);
+            }
+            // The local-only Council has no qualified independent quorum.
+            // Never route this diagnostic through the legacy cloud Council.
+            return {...wait('MAX2_STRATEGY_COUNCIL_LOCAL_QUORUM_REQUIRED'),
+              strategyRecovery:proposal,strategyCouncil:council};
+          }
+          return {...wait(error.code),strategyRecovery:proposal};
+        }
+      }
+      return wait(error.code);
+    }
+    if(isMax2ProofPlan(job)&&error?.code==='MAX2_STRATEGY_CANDIDATE_REINSPECTION_REQUIRED'){
+      signal?.throwIfAborted();
+      return {...wait('MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED'),kind:'LOCAL_TEACHER_STALE_ARCHIVED',advanced:true};
     }
     if(isMax2ProofPlan(job)&&['MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE','AUTONOMY_CODE_INSPECTION_FAILED',
        'CODE_INSPECTION_TIMEOUT'].includes(error?.code)){
@@ -1369,7 +1567,8 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
       const current=await jobRepository.get(job.id),state=await supervisor.state();
       // Saving a refusal is a durable observation. It neither approves
       // planning nor keeps a failed or passively queued mission active.
-      const review=pilot.kind==='LOCAL_TEACHER_REVIEW_RECORDED';
+      const review=pilot.kind==='LOCAL_TEACHER_REVIEW_RECORDED'&&
+        current?.result_json?.teacher_bridge?.request?.spec?.strategy_recovery_review?.kind!=='STRATEGY_RECOVERY_REVIEW_ONLY';
       const reviewCode=review&&pilot.verdict==='REJECT'?'MAX2_LOCAL_TEACHER_REJECTED':
         review&&pilot.verdict==='NEEDS_CHANGES'?'MAX2_LOCAL_TEACHER_REVISION_REQUIRED':null;
       const code=reviewCode||pilot.code;
@@ -1394,6 +1593,8 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
         reconciliation,candidate_ci:candidateCI,completions,ensured:{created:ensured.created,next:ensured.next||null},
         job:{id:job.id,status:current?.status||job.status,goal:job.goal,roadmap_id:job.optional_context?.roadmap_id||null},
         ...(pilot.teacher?{teacher:pilot.teacher}:{}),...(pilot.teacherMirror?{teacher_mirror:pilot.teacherMirror}:{}),
+        ...(pilot.strategyRecovery?{strategy_recovery:pilot.strategyRecovery}:{}),
+        ...(pilot.strategyCouncil?{strategy_council:pilot.strategyCouncil}:{}),
         implementation:pilot.implementation?{status:pilot.implementation.status}:null,bridge_preparation:pilot.bridgePreparation?{
           status:pilot.bridgePreparation.status,reused:pilot.bridgePreparation.reused===true,candidate_sha:pilot.bridgePreparation.candidate_sha,
           candidate_branch:pilot.bridgePreparation.candidate_branch,files:pilot.bridgePreparation.files,tests:pilot.bridgePreparation.tests}:null,

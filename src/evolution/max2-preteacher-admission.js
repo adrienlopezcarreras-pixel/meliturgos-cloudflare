@@ -1,3 +1,4 @@
+import {proofStrategyCouncilProposal} from './max2-incident-learning.js';
 import { deriveDevelopmentJobId } from './development-request-identity.js';
 import {isBoundedIncidentPlan,isMax2ProofPlan} from './max2-local-plan-json.js';
 // Read-only admission for preparation of a local Teacher request.
@@ -57,6 +58,7 @@ export function isMax2LocalTeacherRequest(job) {
 export function isMax2LocalTeacherApproval(job) {
   const b=job?.result_json?.teacher_bridge;
   return isMax2LocalTeacherRequest(job) && b.status==='ANSWERED' &&
+    b.request.spec?.strategy_recovery_review===undefined &&
     b.review?.request_id===b.request.request_id &&
     b.review?.target_sha===b.request.target_sha &&
     b.review?.verdict==='APPROVE_PLAN' && b.review?.development_allowed===true;
@@ -227,6 +229,8 @@ function preparable(job, purpose) {
   // candidate change must additionally prove its request and every failed
   // command before the runtime can reclaim the vacant slot.
   const deferred=purpose==='reinspect-core'&&isDeferredCoreTeacher(job);
+  const strategicReview=purpose==='prepare'&&job?.status==='PLANNING'&&isMax2ProofPlan(job)&&
+    isMax2LocalTeacherRequest(job)&&Boolean(proofStrategyCouncilProposal(job));
   const stage = parked || deferred ? true : purpose === 'verify' ? job?.status === 'PLANNING' :
     purpose === 'verify-claim' || purpose === 'claim' ? job?.status === 'QUEUED' :
     purpose === 'mirror' ? job?.status === 'WAITING_TEACHER' &&
@@ -238,7 +242,7 @@ function preparable(job, purpose) {
   return typeof job?.id === 'string' && job.id.length > 0 &&
     job.requested_by === 'mel-autonomy' && stage &&
     (verification ? job.optional_context?.work_mode === 'VERIFY_RUNTIME' : job.optional_context?.work_mode !== 'VERIFY_RUNTIME') &&
-    (parked || purpose === 'mirror' || purpose === 'retire' || purpose === 'retire-local-approval' || !job.result_json?.teacher_bridge) && !isMax2ReceiptMission(job) &&
+    (strategicReview || parked || purpose === 'mirror' || purpose === 'retire' || purpose === 'retire-local-approval' || !job.result_json?.teacher_bridge) && !isMax2ReceiptMission(job) &&
     !job.result_json?.work_dag && !job.result_json?.implementation_proposal &&
     !job.result_json?.bridge_preparation && !job.result_json?.repair_cycle &&
     !job.result_json?.runtime_retry;

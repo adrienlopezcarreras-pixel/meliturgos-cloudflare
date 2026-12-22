@@ -34,6 +34,7 @@ const diagnosticMeanings=new Map([
  ['MAX2_LOCAL_CODE_DEFERRED','Le plan a été validé mais le code reste inutilisable après plusieurs tentatives. La mission reste ouverte pour le second passage. Les autres objectifs peuvent avancer.'],
  ['MAX2_LOCAL_CODE_RETRY_LIMIT','Les essais de code sont épuisés pour cette mission. Les reçus sont archivés et la place est libre pour un autre objectif.'],
  ['MAX2_LOCAL_PLAN_RESULT_INCOMPLETE','La commande de plan est terminée avec une réponse incomplète. Vérifier le modèle, le signal de fin, la version et le mandat avant une nouvelle revue de Teacher. Aucun renvoi de cette commande.'],
+ ['MAX2_LOCAL_AUTHORITY_CHECK_UNAVAILABLE','La vérification de l’autorité est indisponible. Vérifier la connexion et le mandat. Aucun rejeu de la commande.'],
  ['MAX2_LOCAL_TERMINAL_FAILURE','La commande locale a échoué. Vérifier le reçu et la cause avant de préparer une autre tentative sous mandat.'],
  ['MAX2_LOCAL_BRIDGE_VALIDATION_PENDING','Paquet qualifié pour les tests. La livraison attend les résultats du pont et de la CI de la candidate.'],
  ['MAX2_LOCAL_COUNCIL_WAIT','Un test a échoué. Les modèles du Council local doivent examiner le résultat avant une nouvelle revue.'],

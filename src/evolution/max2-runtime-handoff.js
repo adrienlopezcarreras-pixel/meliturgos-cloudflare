@@ -105,6 +105,26 @@ export async function runMax2RuntimeHandoff({env,job,runtimeLeaseOwner,signal,fe
   ...(localGrant?{localPublication,modelSpecs:grant.modelSpecs,implementationSpec:grant.implementationSpec}:{}),
   verifyOwnerCutover:verifyGrant,verifyRuntimeFence:verifyGrant,signal};
  const before=await repository.get(job.id);
+ // An explicitly delegated decomposition must not silently fall through
+ // to the ordinary whole-mission planner before its receipt route is ready.
+ if(grant.missionDecomposition===true){
+  if(!localGrant||!await verify(before))return wait('MAX2_RUNTIME_AUTHORITY_REQUIRED');
+  const decompositionAuthority={...authority,missionDecomposition:true};
+  const options={env,job:before,authority:decompositionAuthority,modelSpecs:grant.modelSpecs};
+  const {runMax2DecompositionPlanningTick,publishMax2DecompositionPlanningTick}=await import('./max2-mission-decomposition.js');
+  const existing=before?.result_json?.max2_mission_decomposition;
+  const result=existing||before?.result_json?.work_dag?.status==='COMPLETED'
+   ?await publishMax2DecompositionPlanningTick(options)
+   :await runMax2DecompositionPlanningTick(options);
+  const after=await repository.get(job.id);
+  if(!await verify())return wait('MAX2_RUNTIME_AUTHORITY_REQUIRED');
+  const progress=j=>JSON.stringify([j?.result_json?.work_dag?.integrity_sha256,
+   j?.result_json?.max2_mission_decomposition?.integrity_sha256,
+   j?.result_json?.max2_decomposition_review?.planDigest,
+   j?.result_json?.max2_decomposition_review?.receiptId]);
+  return {...wait(result.code||'MAX2_DECOMPOSITION_PLANNING_PENDING'),kind:result.kind,
+   advanced:progress(before)!==progress(after),releaseAuthorized:false,cloudFallbackAllowed:false};
+ }
  // The local package already exists. Only observe the current release and
  // independent receipt check. This path can only wait, never enqueue,
  // authorize, claim, apply or rebuild a package. A future dispatch must

@@ -14,6 +14,19 @@ const MAX_FILES = 8;
 const MAX_SOURCE = 200_000;
 const ALLOWED_TESTS = new Set(['test', 'test:mel', 'test:integration', 'test:acceptance', 'test:smoke', 'test:mvp', 'test:routes']);
 
+// Pure reconstruction of the reviewed v1 coder prompt.
+export function max2CoderProductionMessages(messages,request,productionContract){
+ if(productionContract!==undefined&&productionContract!==1)return null;
+ if(productionContract!==1||request.proofTarget||request.promptVersion!==2)return messages;
+ const guided=messages.map(m=>m.role==='user'?{...m,content:'Use the approved plan. Check exact find text, scoped replacement and a regression assertion with expected result before returning JSON.\n'+m.content}:m);
+ const bytes=list=>list.reduce((total,m)=>total+new TextEncoder().encode(m.content).length,0);
+ if(bytes(guided)<=1900)return guided;
+ // Preserve all reviewed evidence. A smaller fixed instruction can fit
+ // where the full teaching instruction would unnecessarily block a job.
+ const compact=messages.map(m=>m.role==='user'?{...m,content:'Check exact edit and regression result. JSON only.\n'+m.content}:m);
+ return bytes(compact)<=1900?compact:null;
+}
+
 function requireTeacherApproved(job) {
   const bridge = job?.result_json?.teacher_bridge;
   const review = bridge?.review;
@@ -669,7 +682,13 @@ async function generateMax2Implementation({env,repository,current,authority,impl
   ?await import('../learning/max2-compact-proof.js'):null;
  const messages=compact?compact.compactProofMessages(request,current.goal,current.result_json.implementation_proposal.selected.text,format):
   local&&request.proofTarget&&request.messages?request.messages:[{role:'user',content:request.prompt}];
- const inputs={messages,max_tokens:spec.outputLimit};
+ const productionContract=local?current.result_json.teacher_bridge.request?.spec?.local_teacher_contract_version:undefined;
+ if(productionContract!==undefined&&productionContract!==1)return wait('MAX2_IMPLEMENTATION_CONTRACT_REQUIRED');
+ // Bind guidance to the persisted review, not the current environment.
+ // Keep proof-only transports unchanged and never truncate inspected evidence.
+ const guidedMessages=max2CoderProductionMessages(messages,request,productionContract);
+ if(!guidedMessages)return wait('MAX2_LOCAL_MENTOR_CONTEXT_TOO_LARGE');
+ const inputs={messages:guidedMessages,max_tokens:spec.outputLimit};
  const args={...authority,nodeId:'max2-implement-1',jobRevision:current.updated_at,model:spec.model,inputs};
  let operation,runStep;
  if(local){

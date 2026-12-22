@@ -31,6 +31,7 @@ test('questions use only exact archived terminal result bytes and never copy unt
  assert.deepEqual(ids,['PATH','EMPTY']);
  assert.doesNotMatch(incidentLearningQuestionText(ids),/untrusted content/);
  for(const mutate of [
+  a=>delete a.localJournal[0].schema,a=>a.localJournal[1].schema='unknown/v1',
   a=>a.localJournal.reverse(),a=>a.localJournal[1].commandId='c0',a=>a.localJournal[1].sessionId='s0',
   a=>a.workDag.max2_authority.jobId='other',a=>a.workDag.status='RUNNING',
   a=>a.workDag.nodes[1].result.resultDigest=a.proofs[0].resultDigest,
@@ -77,8 +78,8 @@ test('guided plans preserve signed evidence and fit the executor at both exact l
    files[0].excerpt='return approved;';
    const small=build(job,bridge,code);
    assert.ok(small[0].content.includes(incidentLearningQuestionText(questions)));
-   // Keep every previously sealable byte, including a request of exactly 2,400 characters.
-   files[0].excerpt+='x'.repeat(2400-small[0].content.length-small[1].content.length);
+   // Keep every previously sealable byte, including a request of exactly 2,400 UTF-8 bytes.
+   files[0].excerpt+='x'.repeat(2400-Buffer.byteLength(small[0].content)-Buffer.byteLength(small[1].content));
    const exact=build(job,bridge,code);
    assert.equal(exact[0].content,small[0].content);
    await operation(exact);
@@ -187,4 +188,212 @@ test('first CORE plan exposes keys without fill-in values and leaves every prior
  spec.local_incident_plan='bounded-text-v1';
  spec.local_incident_format='fields-v9';
  assert.throws(()=>build(job,bridge,code),/MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID/);
+});
+
+ test('cross-mission learning rejects invalid device and clock before querying history',async()=>{
+ const {preferLabelledProofPlan}=await import('../../src/evolution/max2-incident-learning.js');
+ let queries=0;
+ const db={prepare(){queries++;throw new Error('unexpected history query');}};
+ for(const [device,now] of [[null,1],['',1],['   ',1],[42,1],['pc',0],['pc',-1],['pc',NaN],['pc',1.5]]){
+  assert.equal(await preferLabelledProofPlan(db,device,now),false);
+ }
+ assert.equal(queries,0);
+});
+
+
+test('strategy exclusion requires a valid archived rejection timestamp',async()=>{
+ const {rejectedLabelledProofPlan}=await import('../../src/evolution/max2-incident-learning.js');
+ const job={id:'job',requested_by:'mel-autonomy',optional_context:{proof_recipe_only:true,roadmap_id:'ROADMAP-PROOF-1'},
+  result_json:{max2_plan_recovery:{reason:'MAX2_LOCAL_PROOF_PAIR_REJECTED',previous_request:'old',archive:'max2-rejected-plan:'+'a'.repeat(64)}}};
+ let queries=0;
+ const db={prepare(){queries++;return {bind(...args){assert.equal(args[1],123);return {first:async()=>({rejected:1})};}}}};
+ for(const value of [undefined,null,0,-1,1.5,NaN,Infinity,'123']){
+  job.result_json.max2_plan_recovery.archived_at=value;
+  assert.equal(await rejectedLabelledProofPlan(db,job),false);
+ }
+ assert.equal(queries,0);
+ job.result_json.max2_plan_recovery.archived_at=123;
+ assert.equal(await rejectedLabelledProofPlan(db,job),true);
+ assert.equal(queries,1);
+});
+
+
+test('cross-mission strategy preference binds both receipts to the same device',async()=>{
+ const {preferLabelledProofPlan}=await import('../../src/evolution/max2-incident-learning.js');
+ const now=86400001;
+ const db={prepare(sql){
+  assert.match(sql,/max2_local_journal\[0\]\.deviceId'\)=\?/);
+  assert.match(sql,/max2_local_journal\[1\]\.deviceId'\)=\?/);
+  return {bind(...args){
+   assert.deepEqual(args,[1,now,'pc','pc']);
+   return {first:async()=>({targets:2})};
+  }};
+ }};
+ assert.equal(await preferLabelledProofPlan(db,'pc',now),true);
+});
+
+
+test('historical strategy preference requires a bounded integer count of distinct failed targets',async()=>{
+ const {preferLabelledProofPlan}=await import('../../src/evolution/max2-incident-learning.js');
+ for(const [targets,expected] of [[0,false],[1,false],[2,true],[12,true],[13,false],['2',false],[2.5,false],[NaN,false],[Infinity,false],[null,false]]){
+  const db={prepare(){return {bind(){return {first:async()=>({targets})};}}}};
+  assert.equal(await preferLabelledProofPlan(db,'pc',86400001),expected);
+ }
+});
+
+
+test('strategy rejection lookup distinguishes the two supported formats',async()=>{
+ const {rejectedProofPlanFormat}=await import('../../src/evolution/max2-incident-learning.js');
+ const job={id:'job',requested_by:'mel-autonomy',optional_context:{proof_recipe_only:true,roadmap_id:'ROADMAP-PROOF-1'},
+  result_json:{max2_plan_recovery:{reason:'MAX2_LOCAL_PROOF_PAIR_REJECTED',previous_request:'old',archive:'max2-rejected-plan:'+'a'.repeat(64),archived_at:123}}};
+ let queries=0;
+ const db={prepare(){queries++;return {bind(...args){return {first:async()=>args.at(-1)==='details-en-v4'?{rejected:1}:null};}}}};
+ assert.equal(await rejectedProofPlanFormat(db,job,'details-en-v4'),true);
+ assert.equal(await rejectedProofPlanFormat(db,job,'details-en-v5'),false);
+ assert.equal(await rejectedProofPlanFormat(db,job,'unknown'),false);
+ assert.equal(queries,2);
+});
+
+
+test('exhausted proof strategies require blocked review and never authorize replay',async()=>{
+ const {max2Decision}=await import('../../src/evolution/max2-coordination.js');
+ const result=max2Decision('MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED');
+ assert.equal(result.decision,'REVIEW');
+ assert.equal(result.blocked,true);
+ assert.equal(result.replay,false);
+});
+
+
+test('cumulative strategy history is scoped to the exact candidate and deduplicated',async()=>{
+ const {rejectedProofPlanFormats}=await import('../../src/evolution/max2-incident-learning.js');
+ const job={id:'job',requested_by:'mel-autonomy',optional_context:{proof_recipe_only:true,roadmap_id:'ROADMAP-PROOF-1'}};
+ const sha='a'.repeat(40);
+ let queries=0;
+ const db={prepare(sql){
+  queries++;
+  assert.match(sql,/request\.target_sha/);
+  assert.match(sql,/replaySafe/);
+  return {bind(...args){
+   assert.deepEqual(args,['job','ROADMAP-PROOF-1',sha]);
+   return {all:async()=>({results:[{format:'details-en-v4'},{format:'details-en-v5'},{format:'details-en-v4'},{format:'unknown'}]})};
+  }};
+ }};
+ assert.deepEqual(await rejectedProofPlanFormats(db,job,sha),['details-en-v4','details-en-v5']);
+ assert.deepEqual(await rejectedProofPlanFormats(db,job,'invalid'),[]);
+ assert.deepEqual(await rejectedProofPlanFormats(db,{...job,requested_by:'other'},sha),[]);
+ assert.equal(queries,1);
+});
+
+
+test('unavailable cumulative proof history fails closed instead of returning empty history',async()=>{
+ const {rejectedProofPlanFormats}=await import('../../src/evolution/max2-incident-learning.js');
+ const job={id:'job',requested_by:'mel-autonomy',optional_context:{proof_recipe_only:true,roadmap_id:'ROADMAP-PROOF-1'}};
+ const sha='a'.repeat(40);
+ const dbFor=all=>({prepare(){return {bind(){return {all};}}}});
+ for(const db of [
+  {prepare(){throw new Error('database unavailable');}},
+  dbFor(async()=>{throw new Error('query failed');}),
+  dbFor(async()=>({success:false,results:[]})),
+  dbFor(async()=>({success:true})),
+  dbFor(async()=>null)
+ ]){
+  await assert.rejects(()=>rejectedProofPlanFormats(db,job,sha),{code:'MAX2_LOCAL_PROOF_MEMORY_UNAVAILABLE'});
+ }
+ assert.deepEqual(await rejectedProofPlanFormats(dbFor(async()=>({success:true,results:[]})),job,sha),[]);
+});
+
+test('unavailable proof strategy memory requires blocked review without replay',async()=>{
+ const {max2Decision}=await import('../../src/evolution/max2-coordination.js');
+ const result=max2Decision('MAX2_LOCAL_PROOF_MEMORY_UNAVAILABLE');
+ assert.equal(result.decision,'REVIEW');
+ assert.equal(result.blocked,true);
+ assert.equal(result.replay,false);
+});
+
+
+test('proof retry selection never chooses a rejected or inadmissible format',async()=>{
+ const {selectProofRetryFormat}=await import('../../src/evolution/max2-incident-learning.js');
+ for(let mask=0;mask<64;mask++){
+  const [rejectedLines,rejectedDetails,rejectedGuided,preferLines,hasQuestions,linesAdmissible]=
+   Array.from({length:6},(_,i)=>Boolean(mask&(1<<i)));
+  const input={rejectedLines,rejectedDetails,rejectedGuided,preferLines,hasQuestions,linesAdmissible};
+  const selected=selectProofRetryFormat(input);
+  const admissible=[
+   !rejectedLines&&linesAdmissible?'details-en-v5':null,
+   !rejectedDetails&&hasQuestions?'details-en-v4':null,
+   !rejectedGuided&&hasQuestions?'keys-en-v3':null
+  ].filter(Boolean);
+  assert.ok(selected===null||admissible.includes(selected),JSON.stringify(input));
+  assert.equal(selected===null,admissible.length===0,JSON.stringify(input));
+ }
+});
+
+test('proof retries advance through three distinct formats and stop',async()=>{
+ const {selectProofRetryFormat}=await import('../../src/evolution/max2-incident-learning.js');
+ const context={hasQuestions:true,linesAdmissible:true};
+ assert.equal(selectProofRetryFormat(context),'details-en-v4');
+ assert.equal(selectProofRetryFormat({...context,rejectedDetails:true}),'details-en-v5');
+ assert.equal(selectProofRetryFormat({...context,rejectedDetails:true,rejectedLines:true}),'keys-en-v3');
+ assert.equal(selectProofRetryFormat({...context,rejectedDetails:true,rejectedLines:true,rejectedGuided:true}),null);
+});
+
+
+test('technical recovery proposal is candidate-scoped and never grants execution',async()=>{
+ const {proofStrategyRecoveryProposal}=await import('../../src/evolution/max2-incident-learning.js');
+ const block={code:'MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED',candidateSha:'a'.repeat(40),roadmapId:'ROADMAP-PROOF-1'};
+ const proposal=proofStrategyRecoveryProposal(block);
+ assert.equal(proposal.candidateSha,block.candidateSha);
+ assert.equal(proposal.roadmapId,block.roadmapId);
+ assert.equal(proposal.executionAuthorized,false);
+ assert.equal(proposal.replay,false);
+ assert.equal(proposal.teacherReviewRequired,true);
+ assert.equal(proposal.ownerAuthorizationRequired,true);
+ assert.equal(proposal.reviewRequest.kind,'STRATEGY_RECOVERY_REVIEW_ONLY');
+ assert.equal(proposal.reviewRequest.implementationAllowed,false);
+ assert.equal(proposal.reviewRequest.candidateSha,block.candidateSha);
+ assert.equal(proposal.reviewRequest.roadmapId,block.roadmapId);
+ assert.deepEqual(proposal.reviewRequest.requiredOutputs,['failure-cause','revised-scope','alternative-method','regression-test']);
+ assert.deepEqual(proofStrategyRecoveryProposal(block),proposal);
+ for(const invalid of [null,{...block,candidateSha:'invalid'},{...block,roadmapId:''},{...block,roadmapId:' \t '},{...block,code:'MAX2_LOCAL_PROOF_MEMORY_UNAVAILABLE'}]){
+  assert.equal(proofStrategyRecoveryProposal(invalid),null);
+ }
+});
+
+
+test('Council recovery requires an answered Teacher receipt bound to the exact job',async()=>{
+ const {proofStrategyCouncilProposal}=await import('../../src/evolution/max2-incident-learning.js');
+ const sha='a'.repeat(40),roadmapId='ROADMAP-PROOF-1',requestId='review-1';
+ const job={id:'job-1',optional_context:{roadmap_id:roadmapId},result_json:{
+  max2_strategy_block:{code:'MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED',candidateSha:sha,roadmapId},
+  max2_strategy_recovery_review:{targetSha:sha,roadmapId,requestId,executionAuthorized:false,replay:false,
+   review:{request_id:requestId,target_sha:sha,development_allowed:false,verdict:'NEEDS_CHANGES',feedback:'Inspect the failing guard and isolate its regression.'}},
+  teacher_bridge:{status:'ANSWERED',request:{request_id:requestId,target_sha:sha,provenance:{job_id:'job-1'},
+   spec:{strategy_recovery_review:{kind:'STRATEGY_RECOVERY_REVIEW_ONLY'}}}}
+ }};
+ job.result_json.teacher_bridge.review=structuredClone(job.result_json.max2_strategy_recovery_review.review);
+ const proposal=proofStrategyCouncilProposal(job);
+ assert.equal(proposal.teacherRequestId,requestId);
+ const mismatched=structuredClone(job);
+ mismatched.result_json.teacher_bridge.review.feedback='Different recommendation';
+ assert.equal(proofStrategyCouncilProposal(mismatched),null);
+ assert.equal(proposal.executionAuthorized,false);
+ assert.equal(proposal.replay,false);
+ for(const mutate of [
+  j=>{j.id='other';},
+  j=>{j.result_json.teacher_bridge.status='WAITING_TEACHER';},
+  j=>{j.result_json.max2_strategy_recovery_review.review.development_allowed=true;},
+  j=>{j.result_json.max2_strategy_recovery_review.targetSha='b'.repeat(40);},
+  j=>{j.result_json.max2_strategy_recovery_review.requestId='';}
+ ]){
+  const copy=structuredClone(job);mutate(copy);
+  assert.equal(proofStrategyCouncilProposal(copy),null);
+ }
+});
+
+test('missing independent local Council quorum blocks replay',async()=>{
+ const {max2Decision}=await import('../../src/evolution/max2-coordination.js');
+ const result=max2Decision('MAX2_STRATEGY_COUNCIL_LOCAL_QUORUM_REQUIRED');
+ assert.equal(result.decision,'REVIEW');
+ assert.equal(result.blocked,true);
+ assert.equal(result.replay,false);
 });

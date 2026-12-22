@@ -909,3 +909,76 @@ test('FOUNDER-02 a stale planning result cannot discard a Bridge claim taken dur
   assert.equal((await repository.get(first.job.id)).result_json.bridge_preparation_attempt, undefined);
   assert.equal((await repository.list()).length, 1);
 });
+
+
+test('Teacher recovers a large immutable source only after complete bounded coverage', async () => {
+  for (const mode of ['complete', 'drift', 'oversized', 'too-many-lines']) {
+    const drift = mode === 'drift';
+    const oversized = mode === 'oversized';
+    const tooManyLines = mode === 'too-many-lines';
+    const fixture = runtimeFixture();
+    const path = 'AUTONOMY_STATE.json';
+    const source = Array.from({length: tooManyLines ? 4001 : oversized ? 2001 : 401}, () => 'x'.repeat(tooManyLines ? 50 : 500)).join('\n');
+    let reads = 0;
+    const fetchImpl = async (url, options) => {
+      const target = String(url);
+      if (target.includes('/contents/' + path + '?ref=' + CANDIDATE_HEAD_SHA)) {
+        reads++;
+        return Response.json({type:'file',path,size:Buffer.byteLength(source),
+          sha:(drift && reads >= 3 ? 'e' : 'd').repeat(40),
+          encoding:'base64',content:Buffer.from(source).toString('base64')});
+      }
+      return fixture.fetchImpl(url, options);
+    };
+    const result = await runAutonomyRuntimeTick(fixture.env, {fetchImpl,repository:fixture.repository});
+    assert.equal(result.job.status, 'WAITING_TEACHER');
+    const stored = await fixture.repository.get(result.job.id);
+    const evidence = stored.result_json.teacher_bridge.request.inspection.evidence;
+    const entry = evidence.find(item => item.path === path && item.kind.startsWith('CODE_READ'));
+    assert.ok(entry);
+    assert.equal(entry.kind, drift || oversized || tooManyLines ? 'CODE_READ_FAILED' : 'CODE_READ');
+    if (drift || oversized || tooManyLines) assert.equal(entry.code, 'CODE_FILE_TOO_LARGE');
+    else {
+      assert.equal(entry.bytes, Buffer.byteLength(source));
+      assert.equal(entry.branch, CANDIDATE_HEAD_SHA);
+      assert.equal(entry.read_mode, 'segmented');
+      assert.equal(entry.start_line, 1);
+      assert.equal(entry.end_line, 401);
+      assert.equal(entry.total_lines, 401);
+    }
+    assert.equal(reads, tooManyLines ? 21 : oversized ? 2 : drift ? 3 : 4);
+  }
+});
+
+
+test('segmented Teacher inspection timeout cannot persist a late request', async () => {
+  const fixture = runtimeFixture();
+  const first = await runAutonomyRuntimeTick(fixture.env,{fetchImpl:fixture.fetchImpl,repository:fixture.repository});
+  const previous = await fixture.repository.get(first.job.id);
+  const job = await fixture.repository.create({id:'segmented-inspection-timeout',requested_by:'owner-chat',goal:'inspect existing code'});
+  await fixture.repository.update(job.id,{plan_json:{preflight:previous.plan_json.preflight}});
+  fixture.env.MEL_AUTONOMY_INSPECTION_BUDGET_MS=500;
+  const path='AUTONOMY_STATE.json';
+  const source=Array.from({length:401},()=> 'x'.repeat(500)).join('\n');
+  let reads=0, signal, resume;
+  const response=()=>Response.json({type:'file',path,size:Buffer.byteLength(source),
+    sha:'d'.repeat(40),encoding:'base64',content:Buffer.from(source).toString('base64')});
+  await assert.rejects(prepareAutonomyTeacherRequest({env:fixture.env,repository:fixture.repository,job,
+    fetchImpl:async(url,options)=>{
+      if(String(url).includes('/contents/'+path+'?ref='+CANDIDATE_HEAD_SHA)){
+        reads++;
+        if(reads===2){
+          signal=options.signal;
+          return new Promise(resolve=>{resume=()=>resolve(response());});
+        }
+        return response();
+      }
+      return fixture.fetchImpl(url,options);
+    }}),{code:'CODE_INSPECTION_TIMEOUT'});
+  assert.equal(reads,2);
+  assert.equal(signal.aborted,true);
+  resume();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(reads,2);
+  assert.equal((await fixture.repository.get(job.id)).result_json?.teacher_bridge,undefined);
+});
