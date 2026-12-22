@@ -260,3 +260,20 @@ test('adaptive one-click persists the exact selected model in review and grant',
   assert.deepEqual(await f.snapshot(),saved);
  }finally{f.db.close();}
 });
+
+test('expired adaptive grant renewal preserves the reviewed pin',async()=>{
+ const f=await fixture({adaptive:true});try{
+  const result=await f.run();assert.equal(result.ok,true,JSON.stringify(result));
+  const saved=await f.snapshot(),g=saved.max2_cutover,now=Date.now();
+  const pin=saved.max2_one_click_review.selectedImplementationSpec;
+  assert.deepEqual(g.implementationSpec,pin);
+  g.approvedAt=now-120*60000;g.expiresAt=now;
+  await f.db.prepare('UPDATE dev_bridge_state SET metadata_json=? WHERE bridge_id=?').bind(JSON.stringify(saved),'mel-autonomy-control').run();
+  const renewed=await refreshExpiredMax2OwnerCutover(f.db,f.job,{now,workerSha:sha,policy:readMax2OneClickPolicy(f.env),leaseOwner:'lease-1',deviceId:'pc'});
+  assert.equal(renewed.ok,true,JSON.stringify(renewed));
+  const after=await f.snapshot();
+  assert.deepEqual(after.max2_cutover,{...g,approvedAt:now,expiresAt:now+120*60000});
+  assert.deepEqual(after.max2_cutover.implementationSpec,pin);
+  assert.deepEqual(after.max2_one_click_review,saved.max2_one_click_review);
+ }finally{f.db.close();}
+});
