@@ -250,7 +250,7 @@ export async function rejectedProofPlanFormats(db,job,candidateSha){
 export function proofStrategyRecoveryProposal(block){
  if(block?.code!=='MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED'||
     !/^[a-f0-9]{40}$/.test(block.candidateSha||'')||
-    typeof block.roadmapId!=='string'||!block.roadmapId)return null;
+    typeof block.roadmapId!=='string'||!block.roadmapId.trim())return null;
  return {
   schema:'mel.max2.strategy-recovery/v1',
   candidateSha:block.candidateSha,
