@@ -484,3 +484,36 @@ test('compact V7 code keeps both tests and the normal proposal validator for GEN
   }),{code:'MAX2_PROOF_EDITS_INVALID'});
  }
 });
+
+test('a reviewed V7 repair can provide a predicate but cannot supply test code or an unguarded success',async()=>{
+ const {compactProofMessages,expandProofFixture}=await import('../src/learning/max2-compact-proof.js');
+ const {validateProofSource}=await import('../src/learning/max2-proof-edits.js');
+ const input=inputs(roadmap.find(r=>r.id==='GEN2-06'));
+ const request=prepare({...input,proofResult:'ok-v1'});
+ const format='check-fixture-v2';
+ const messages=compactProofMessages(request,input.goal,input.approvedPlan,format);
+ assert.match(messages[0].content,/Previous proposal failed validation/);
+ assert.equal(messages[1].content,input.goal);
+ assert.ok(messages.reduce((n,x)=>n+Buffer.byteLength(x.content),0)<=2400);
+ const fixture={history:[{id:'a'}]};
+ const expand=check=>expandProofFixture(JSON.stringify({check,fixture}),request,format);
+ for(const check of ['env.history?.length > 0','env.history && env.history[0].id === "a"']){
+  const raw=expand(check);
+  const compiled=validateProofSource(raw);
+  assert.match(compiled.handler,/EVIDENCE_MISSING/);
+  assert.ok(compiled.handler.includes(check));
+  assert.equal((compiled.regression.match(/owner:'max2-test'/g)||[]).length,2);
+  assert.ok(compiled.regression.includes('assert.deepEqual')&&compiled.regression.includes('await assert.rejects'));
+  const proposal=await validateMax2MentorResponse({raw,request,pathExists:async p=>existsSync(new URL(p,root))});
+  assert.equal(proposal.changes.at(-1).path,input.allowedPaths.at(-1));
+ }
+ for(const check of ['true','env','env.history || true','env.history = 1','env.history++','env.history()',
+  'env.constructor','env["__proto__"]','env.history[process.exit()]','env.history) ; throw 1; (true','env.foo;eval("test")']){
+  assert.throws(()=>expand(check),{code:'MAX2_PROOF_EDITS_INVALID'});
+ }
+ const raw=JSON.stringify({check:'env.history',fixture});
+ assert.throws(()=>expandProofFixture(raw,request),{code:'MAX2_PROOF_EDITS_INVALID'});
+ assert.throws(()=>expandProofFixture(raw,request,'unknown'),{code:'MAX2_PROOF_EDITS_INVALID'});
+ assert.throws(()=>expandProofFixture(JSON.stringify({check:'env.x',fixture,test:'bad'}),request,format),
+  {code:'MAX2_PROOF_EDITS_INVALID'});
+});

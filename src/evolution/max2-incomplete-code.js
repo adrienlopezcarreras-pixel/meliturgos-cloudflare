@@ -1,8 +1,10 @@
-// A failed, empty Ollama inference is evidence of no generated patch.
+// Only a proven empty inference or a reproducible structural rejection of
+// the exact signed V7 output may restart a generation without a package.
 // Archive it and request a different, smaller task under a new review.
 // No command, model invocation or bridge mutation is permitted here.
 import {planSha256} from '../portability/atomic-dispatch.mjs';
-import {isMax2Profile} from '../devices/companion-compute-admission.js';
+import {completedMax2LocalCommand,isMax2LocalOutputComplete} from './max2-local-only-contract.js';
+import {evaluateOptionalAiResultProof,isMax2Profile} from '../devices/companion-compute-admission.js';
 import {verifyWorkDag} from '../work/work-dag.js';
 import {AUTONOMY_RUNTIME_LEASE_KEY} from './autonomy-runtime-lease.js';
 import {MAINTENANCE_FENCE_ID} from '../maintenance/maintenance-gate.js';
@@ -22,6 +24,36 @@ const time=n=>Number.isSafeInteger(n)&&n>0;
 const readCommand='SELECT status,session_id,plan_json,result_json,error_code,created_at,claimed_at,finished_at FROM computer_commands WHERE id=? AND device_id=?';
 const commandFence=' AND EXISTS(SELECT 1 FROM computer_commands WHERE id=? AND device_id=? AND status=? AND session_id=? AND plan_json=? AND result_json IS ? AND error_code IS ? AND created_at=? AND claimed_at IS ? AND finished_at=?)';
 
+// A successful local command is not necessarily a usable edit. Replay only
+// the pure parser on its immutable text. Do not fetch a mutable path, run
+// generated code, accept a stored error label or salvage partial replies.
+async function rejectedProof(job,row,record){
+ try{
+  const c=job.optional_context,j=job.result_json,spec=j.teacher_bridge.request.spec;
+  const target=c.verification_target_id,format=spec.local_proof_code;
+  if(c.proof_recipe_only!==true||c.work_mode!=='IMPLEMENT'||c.required_proof!=='DIFF_TESTS_EXACT_SHA_CI'||
+     !target||c.roadmap_id!=='ROADMAP-PROOF-'+target||spec.roadmap_id!==c.roadmap_id||
+     spec.local_planning_prompt_version!==7||spec.local_proof_result!=='ok-v1'||
+     !completedMax2LocalCommand(row,record.deadlineAt))return null;
+  const {compactCodeFormat,compactProofMessages,expandProofFixture}=await import('../learning/max2-compact-proof.js');
+  const {validateProofSource}=await import('../learning/max2-proof-edits.js');
+  if(!compactCodeFormat(format))return null;
+  const plan=JSON.parse(row.plan_json),result=JSON.parse(row.result_json),v=plan.steps[0].payload,out=result.outputs[0];
+  const request={proofTarget:target};
+  if(result.outputs.length!==1||typeof out.text!=='string'||!out.text.trim()||v.schema_mode!==undefined||
+     out.model_digest!==v.model_digest||out.network_scope!=='localhost-only'||
+     !isMax2LocalOutputComplete(out,v.max_tokens)||evaluateOptionalAiResultProof({plan,result}).ok!==true||
+     !same(v.messages,compactProofMessages(request,job.goal,j.implementation_proposal.selected.text,format)))return null;
+  try{
+   validateProofSource(expandProofFixture(out.text,request,format));
+  }catch(e){
+   if(['MAX2_PROOF_EDITS_INVALID','MAX2_PROOF_TEMPLATE_COPIED'].includes(e?.code))
+    return {reason:e.code,digest:await planSha256(row.result_json)};
+  }
+ }catch{ /* Ambiguous, unsupported or corrupted evidence stays untouched. */ }
+ return null;
+}
+
 async function verifyInference(db,job,policy){
  const j=job.result_json,p=j.implementation_proposal,i=j.max2_implementation_intent;
  const dag=j.work_dag,a=dag?.max2_authority,proof=p?.max2_receipt_proof,records=j.max2_local_journal;
@@ -38,6 +70,7 @@ async function verifyInference(db,job,policy){
     i.planDigest!==await planSha256(JSON.stringify(p))||records?.length!==3||
     new Set(records.map(r=>r.commandId)).size!==3||!await verifyWorkDag(dag))return null;
  const bindings=[];
+ let rejection=null;
  for(const [index,r] of records.entries()){
   const coder=index===2,spec=coder?policy.implementationSpec:policy.modelSpecs[index];
   const n=coder?null:dag.nodes[index],q=coder?i:proof.receipts[index];
@@ -52,7 +85,10 @@ async function verifyInference(db,job,policy){
      r.deadlineAt>x.created_at+120000||x.finished_at>Date.now()||
      await planSha256(x.plan_json)!==r.planDigest)return null;
   if(coder){
-   if(x.status!=='FAILED'||x.error_code!==errorCode||!hasEmptyTeacherOutput(x))return null;
+   if(x.status==='SUCCEEDED'){
+    rejection=await rejectedProof(job,x,r);
+    if(!rejection)return null;
+   }else if(x.status!=='FAILED'||x.error_code!==errorCode||!hasEmptyTeacherOutput(x))return null;
   }else if(x.status!=='SUCCEEDED'||x.error_code!=null||typeof x.result_json!=='string'||
     await planSha256(x.result_json)!==q.resultDigest)return null;
   const plan=JSON.parse(x.plan_json),s=plan.steps?.[0],v=s?.payload;
@@ -66,7 +102,7 @@ async function verifyInference(db,job,policy){
   if(op.operationId!==r.operationId||op.requestDigest!==(coder?i.requestDigest:n.payload.requestDigest))return null;
   bindings.push(r.commandId,r.deviceId,x.status,x.session_id,x.plan_json,x.result_json,x.error_code,x.created_at,x.claimed_at,x.finished_at);
  }
- return {a,bindings};
+ return {a,bindings,rejection};
 }
 
 export async function recoverIncompleteCode({env,job,runtimeLeaseOwner:owner,signal}){
@@ -80,13 +116,16 @@ export async function recoverIncompleteCode({env,job,runtimeLeaseOwner:owner,sig
  const last=j.max2_local_journal.at(-1),count=j.max2_code_recovery?.attempt??0;
  if(!Number.isSafeInteger(count)||count<0||count>=MAX_AUTONOMOUS_REPAIR_ATTEMPTS)return null;
  const end=await db.prepare(readCommand).bind(last.commandId,last.deviceId).first();
- if(end?.status!=='FAILED'||end.error_code!==errorCode||!hasEmptyTeacherOutput(end))return null;
+ if(end?.status==='SUCCEEDED'){
+  if(!job.optional_context.proof_recipe_only||!j.teacher_bridge?.request?.spec?.local_proof_code)return null;
+ }else if(end?.status!=='FAILED'||end.error_code!==errorCode||!hasEmptyTeacherOutput(end))return null;
  const row=await db.prepare("SELECT last_seen,status,metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first();
  const c=JSON.parse(row.metadata_json),scope=candidateLaunch(env,c),policy=readMax2OneClickPolicy(env);
  if(!scope?.deliveryRun||!policy||!c.max_remembered||c.owner_stopped||c.repair_invalid)return null;
  const verified=await verifyInference(db,job,policy);
  if(!verified)return null;
- const {a,bindings}=verified;
+ const {a,bindings,rejection}=verified;
+ const reason=rejection?.reason??errorCode;
  if(a.ownerControlVersion<scope.decisionAt||a.ownerControlVersion>scope.ownerControlVersion)return null;
  if(c.max2_cutover){
   if(c.max2_cutover.ownerControlVersion!==a.ownerControlVersion||
@@ -106,27 +145,29 @@ export async function recoverIncompleteCode({env,job,runtimeLeaseOwner:owner,sig
  next.max2_one_click_intent=makeMax2OneClickIntent(policy,next,now);
  if(!next.max2_one_click_intent||signal?.aborted)return null;
  const result=JSON.stringify({autonomy_queue_pass:j.autonomy_queue_pass,max2_validation:j.max2_validation,
-  max2_code_recovery:{archive:key,attempt:count+1,reason:errorCode,previous_request:a.teacherRequestId}});
- const archive=JSON.stringify({event:crypto.randomUUID(),job,reason:errorCode,deliveryRun:scope.deliveryRun,replaySafe:false});
+  max2_code_recovery:{archive:key,attempt:count+1,reason,previous_request:a.teacherRequestId,
+   ...(rejection||j.max2_code_recovery?.rejected_proof?{rejected_proof:true}:{})}});
+ const archive=JSON.stringify({event:crypto.randomUUID(),job,reason,resultDigest:rejection?.digest,deliveryRun:scope.deliveryRun,replaySafe:false});
  const guard=" AND status='TEACHER_APPROVED' AND requested_by='mel-autonomy' AND id=("+SINGLE_FLIGHT_AUTONOMY_JOB_SQL+")"+
    " AND updated_at=? AND goal=? AND json(result_json)=json(?) AND json(files_json)=json('[]') AND json(tests_json)=json('[]')"+
    " AND json(optional_context) IS json(?) AND json(plan_json) IS json(?) AND COALESCE(patch_json,'null')='null'"+
    " AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control' AND status=? AND last_seen=? AND metadata_json=?)"+
    " AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=? AND last_seen>?)"+
    " AND NOT EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND COALESCE(upper(status),'') NOT IN ('CLEAR','RUNNING'))"+commandFence.repeat(4);
- const archiveRow=db.prepare("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) SELECT ?,?,'INCOMPLETE',? WHERE EXISTS(SELECT 1 FROM dev_jobs WHERE id=?"+guard+")")
-  .bind(key,now,archive,job.id,job.updated_at,job.goal,JSON.stringify(j),JSON.stringify(job.optional_context),
+ const state=rejection?'REJECTED':'INCOMPLETE';
+ const archiveRow=db.prepare("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM dev_jobs WHERE id=?"+guard+")")
+  .bind(key,now,state,archive,job.id,job.updated_at,job.goal,JSON.stringify(j),JSON.stringify(job.optional_context),
    job.plan_json==null?null:JSON.stringify(job.plan_json),row.status,row.last_seen,row.metadata_json,
    AUTONOMY_RUNTIME_LEASE_KEY,'LEASED:'+owner,now,MAINTENANCE_FENCE_ID,...bindings);
  const reopen=db.prepare("UPDATE dev_jobs SET status='PLANNING',result_json=?,updated_at=?,error=NULL,plan_json=? WHERE id=? AND updated_at=?"+
-  " AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND last_seen=? AND status='INCOMPLETE' AND metadata_json=?)")
-  .bind(result,now,JSON.stringify({max2_execution_policy:'LOCAL_ONLY'}),job.id,job.updated_at,key,now,archive);
+  " AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND last_seen=? AND status=? AND metadata_json=?)")
+  .bind(result,now,JSON.stringify({max2_execution_policy:'LOCAL_ONLY'}),job.id,job.updated_at,key,now,state,archive);
  const release=db.prepare("UPDATE dev_bridge_state SET last_seen=?,metadata_json=? WHERE bridge_id='mel-autonomy-control' AND metadata_json=?"+
   " AND EXISTS(SELECT 1 FROM dev_jobs WHERE id=? AND updated_at=? AND status='PLANNING' AND result_json=?)")
   .bind(now,JSON.stringify(next),row.metadata_json,job.id,now,result);
  if(signal?.aborted)return null;
  const written=await db.batch([archiveRow,reopen,release]);
  if(written.length!==3||!written.every(x=>x.meta?.changes===1))return null;
- return {handled:true,kind:'LOCAL_CODE_FAILURE_ARCHIVED',code:'MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED',
+ return {handled:true,kind:rejection?'LOCAL_CODE_REJECTION_ARCHIVED':'LOCAL_CODE_FAILURE_ARCHIVED',code:'MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED',
   advanced:true,releaseAuthorized:false,cloudFallbackAllowed:false};
 }

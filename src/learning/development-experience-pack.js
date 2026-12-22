@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-refus-structurel-sortie-locale-20261222',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Séparer la fin du calcul local, la validité du code produit et la réussite des tests.',
+    input: 'Le modèle a terminé normalement et le validateur de la recette a refusé la structure de sa réponse.',
+    before: 'Une commande réussie conservait une proposition inutilisable sans nouvelle revue.',
+    after: 'Reproduire le refus avec le même analyseur sur la réponse dont la provenance a été vérifiée. Sous verrou, archiver le refus et demander une nouvelle revue qui réduit la tâche à une condition et aux données du test. Garder les contrôles du paquet et les tests indépendants.',
+    rationale: 'Un refus reproductible du format peut guider une correction. Une réponse complète et valable ou une provenance incertaine ne justifie aucune relance.',
+    tests: ['tests/helpers/max2-code-rejection.mjs','tests/max2-registered-proof.test.mjs'],
+    tags: ['max2','local','validation','receipts'],
+    validated: true,
+    quality: 1,
+    created_at: 1797897625802
+  }),
+  Object.freeze({
     id: 'codex-max2-code-incomplet-et-test-compact-20261221',
     source: 'codex',
     domain: 'autonomy',

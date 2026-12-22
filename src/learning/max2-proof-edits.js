@@ -138,7 +138,9 @@ function hasGuard(body){
  }
  return possibleSuccess&&guarded&&read;
 }
-export function proofEdits(raw,request){
+// Reusable, source-independent rejection check. It cannot grant an edit,
+// infer the state of a repository, execute a model reply or approve a test.
+export function validateProofSource(raw){
  const fail=()=>invalid('MAX2_PROOF_EDITS_INVALID');
  let data,tree,fn,module;
  const options={ecmaVersion:'latest',sourceType:'module'};
@@ -165,7 +167,7 @@ export function proofEdits(raw,request){
  const {handler,id,test}=data;
  if(!/^[a-z][a-z0-9.-]{1,60}\.verify$/.test(id)||tree.body.length!==1||fn?.type!=='ArrowFunctionExpression'||
     !fn.async||fn.params.length!==1||fn.params[0].name!=='input'||fn.body.type!=='BlockStatement'||
-    !hasGuard(fn.body)||request.files[0].content.includes(id))fail();
+    !hasGuard(fn.body))fail();
  const regression=proofRegressionSource(module,id,test);
  if(!regression)fail();
  if(regression!==test){
@@ -174,6 +176,11 @@ export function proofEdits(raw,request){
    if(proofRegressionSource(parse(regression,options),id,regression)!==regression)fail();
   }catch{fail();}
  }
+ return {handler,id,regression};
+}
+export function proofEdits(raw,request){
+ const {handler,id,regression}=validateProofSource(raw);
+ if(request.files[0].content.includes(id))invalid('MAX2_PROOF_EDITS_INVALID');
  const [bus,profiles,source]=request.visible;
  const newTest=request.visible.at(-1);
  const definition={id,name:id,category:'diagnostic',version:'1.0.0',provider:'core',description:'Audit '+request.proofTarget,
