@@ -362,3 +362,16 @@ test('renewal keeps reviewed adaptive pin despite changed recommendation', async
   assert.equal(matchesOneClickImplementationPin(policy, review, { implementationSpec: selectedImplementationSpec, localPublication: false }), true);
   assert.equal(matchesOneClickImplementationPin(policy, review, { implementationSpec: b, localPublication: false }), false);
 });
+
+test('GPU availability never proves GPU execution or relaxes adaptive CPU and RAM admission', () => {
+  const base = { cpu_percent: 5, free_ram_mb: 4096, active_jobs: 0, observed_at: Date.now() };
+  for (const gpu_available of [true, false, undefined, 'true']) {
+    const telemetry = { ...base, gpu_available };
+    const result = assessLocalResources(telemetry, 'light');
+    assert.equal(result.gpuAvailable, typeof gpu_available === 'boolean' ? gpu_available : null);
+    assert.equal(result.gpuComputeProven, false);
+    assert.equal(result.available, true);
+    assert.equal(assessLocalResources({ ...telemetry, cpu_percent: 55 }, 'light').available, false);
+    assert.equal(assessLocalResources({ ...telemetry, free_ram_mb: 2047 }, 'light').available, false);
+  }
+});
