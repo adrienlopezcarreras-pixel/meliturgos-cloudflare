@@ -265,3 +265,24 @@ export function decodeMax2DecompositionProposal(text) {
       Array.isArray(task) || Object.keys(task).some(key => !['id', 'goal', 'acceptance', 'depends_on'].includes(key)))) fail();
   return validateMax2MissionDecomposition(tasks);
 }
+
+// Consume a separately authorized local planning receipt, never raw model
+// output from an arbitrary caller. This prepares a proposal only.
+export async function inspectMax2DecompositionReceipt({ jobId, candidateSha, goal, receipt, fence, verifyReceipt } = {}) {
+  const fail = code => { throw Object.assign(new Error(code), { code }); };
+  if (typeof jobId !== 'string' || !jobId.trim() || typeof candidateSha !== 'string' ||
+      !/^[a-f0-9]{40}$/.test(candidateSha) || typeof fence !== 'function' ||
+      typeof verifyReceipt !== 'function' || !await fence())
+    fail('MAX2_DECOMPOSITION_AUTHORITY_REQUIRED');
+  const messages = createMax2DecompositionMessages(goal);
+  if (!receipt || typeof receipt.text !== 'string' || receipt.text.length > 40000 ||
+      typeof receipt.receiptId !== 'string' || !/^[a-zA-Z0-9_.:-]{1,180}$/.test(receipt.receiptId) ||
+      typeof receipt.resultDigest !== 'string' || !/^[a-f0-9]{64}$/.test(receipt.resultDigest))
+    fail('MAX2_DECOMPOSITION_EVIDENCE_REQUIRED');
+  const proof = { text: receipt.text, receiptId: receipt.receiptId, resultDigest: receipt.resultDigest };
+  if (await verifyReceipt({ jobId, candidateSha, executionPolicy: 'LOCAL_ONLY',
+      messages: structuredClone(messages), receipt: structuredClone(proof) }) !== true || !await fence())
+    fail('MAX2_DECOMPOSITION_EVIDENCE_REJECTED');
+  return { jobId, candidateSha, receiptId: proof.receiptId, resultDigest: proof.resultDigest,
+    tasks: decodeMax2DecompositionProposal(proof.text), executionAuthorized: false };
+}
