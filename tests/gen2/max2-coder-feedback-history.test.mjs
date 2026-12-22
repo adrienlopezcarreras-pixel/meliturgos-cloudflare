@@ -120,7 +120,7 @@ test('real SQLite ignores corrupt and parsed history before selecting actionable
   const insert=(rowId,jobId,evidence,created)=>db.prepare('INSERT INTO mentor_lessons VALUES (?,?,?,?,?,?,?)').bind(rowId,jobId,id+'@'+revision,'MAX2_CODER_OBSERVATION','OBSERVED',evidence,created).run();
   await insert('max2-coder-'+operationId,'previous',JSON.stringify(e),1);
   await insert('max2-coder-local-'+'4'.repeat(64),'other',JSON.stringify({...e,operationId:'local-'+'4'.repeat(64),issue:'PARSED'}),2);
-  await insert('corrupt','other','{broken',3);
+  await insert('max2-coder-local-'+'c'.repeat(64),'other','{broken',3);
   await insert('max2-coder-local-'+'5'.repeat(64),'current',JSON.stringify({...e,operationId:'local-'+'5'.repeat(64)}),4);
   await insert('max2-coder-local-'+'6'.repeat(64),'other',JSON.stringify({...e,operationId:'local-'+'6'.repeat(64),schema:'unknown/v2'}),5);
   await insert('max2-coder-local-'+'7'.repeat(64),'',JSON.stringify({...e,operationId:'local-'+'7'.repeat(64)}),6);
