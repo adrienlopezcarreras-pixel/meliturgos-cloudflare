@@ -456,7 +456,8 @@ export async function persistMax2DecompositionReview({ repository, jobId, candid
   if (!dag) fail('MAX2_DECOMPOSITION_CHECKPOINT_REQUIRED');
   if (dag.status !== WORK_DAG_STATUS.RUNNING || dag.nodes.some(n => n.status !== WORK_NODE_STATUS.PENDING || n.attempts !== 0))
     fail('MAX2_DECOMPOSITION_INITIAL_CHECKPOINT_REQUIRED');
-  const approval = await verifyMax2DecompositionReview({ dag, review, verifyTeacherReview, fence });
+  const reviewSnapshot = structuredClone(review);
+  const approval = await verifyMax2DecompositionReview({ dag, review: reviewSnapshot, verifyTeacherReview, fence });
   const job = await repository.get(jobId);
   if (!job || job.status === 'CANCELLED' || job.goal !== dag.goal ||
       job.candidate_branch !== dag.candidate_branch ||
@@ -464,7 +465,7 @@ export async function persistMax2DecompositionReview({ repository, jobId, candid
       job.result_json?.max2_mission_decomposition?.integrity_sha256 !== dag.integrity_sha256)
     fail('MAX2_DECOMPOSITION_CHECKPOINT_CONFLICT');
   const previous = job.result_json.max2_decomposition_review;
-  const record = { schema: 'mel.max2.decomposition-approval/v2', ...approval, review: structuredClone(review) };
+  const record = { schema: 'mel.max2.decomposition-approval/v2', ...approval, review: reviewSnapshot };
   if (previous) {
     if (JSON.stringify(previous) !== JSON.stringify(record) || !await fence())
       fail('MAX2_DECOMPOSITION_REVIEW_CONFLICT');
