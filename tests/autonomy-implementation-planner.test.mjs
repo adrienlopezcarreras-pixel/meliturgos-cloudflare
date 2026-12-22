@@ -1112,6 +1112,19 @@ test('media.fixture.verify',async()=>{const id='media.fixture.verify';assert.equ
    assert.equal((await verifyMax2BridgeAuthorization(db,terminal)).localProofVerified,true);
    const receipt=terminal.result_json.max2_local_journal[2];
    const row=await db.prepare('SELECT result_json FROM computer_commands WHERE id=?').bind(receipt.commandId).first();
+   if(adaptiveFixture){
+    for(const patch of [{model:b.model},{model_digest:b.modelDigest}]){
+     const altered=JSON.parse(row.result_json);
+     Object.assign(altered.outputs[0],patch);
+     await db.prepare('UPDATE computer_commands SET result_json=? WHERE id=?').bind(JSON.stringify(altered),receipt.commandId).run();
+     const rejected=await verifyMax2BridgeAuthorization(db,terminal);
+     assert.equal(rejected.code,'MAX2_LOCAL_IMPLEMENTATION_RECEIPT_INVALID');
+     assert.equal(rejected.localProofVerified,undefined);
+     assert.equal(await f.repository.claimPrepared(job.id),null);
+     await db.prepare('UPDATE computer_commands SET result_json=? WHERE id=?').bind(row.result_json,receipt.commandId).run();
+     assert.equal((await verifyMax2BridgeAuthorization(db,terminal)).localProofVerified,true);
+    }
+   }
    const changed=JSON.parse(row.result_json);changed.outputs[0].text+=' tampered';
    await db.prepare('UPDATE computer_commands SET result_json=? WHERE id=?').bind(JSON.stringify(changed),receipt.commandId).run();
    assert.equal((await verifyMax2BridgeAuthorization(db,terminal)).code,'MAX2_LOCAL_IMPLEMENTATION_RECEIPT_INVALID');
