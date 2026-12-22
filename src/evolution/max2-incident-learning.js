@@ -24,8 +24,9 @@ export async function preferLabelledProofPlan(db,device,now){
       AND json_extract(metadata_json,'$.job.result_json.max2_local_journal[1].nodeId')='max2-plan-2'
       AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_planning_prompt_version')=7
       AND coalesce(json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_proof_format'),'') NOT IN ('details-en-v4','details-en-v5')
+      AND json_extract(metadata_json,'$.job.result_json.max2_local_journal[0].deviceId')=?
     ORDER BY last_seen DESC LIMIT 12) WHERE target GLOB 'ROADMAP-PROOF-*'`)
-   .bind(now-86400000,now,device).first();
+   .bind(now-86400000,now,device,device).first();
   return row?.targets>=2;
  }catch{return false;}
 }
