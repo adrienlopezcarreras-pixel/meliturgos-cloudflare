@@ -116,9 +116,10 @@ export async function rememberVerifiedCoderOutcome({db,job,operationId,candidate
  if(!db?.prepare||!key||typeof jobId!=='string'||!jobId||typeof operationId!=='string'||!/^local-[a-f0-9]{64}$/.test(operationId)||
     !matchesVerifiedCoderCandidateCi(candidate,proof)||typeof verify!=='function')return false;
  const initialCandidate={sha:candidate.sha,branch:candidate.branch,runId:proof.run_id};
+ const proofStillBound=()=>matchesVerifiedCoderCandidateCi(candidate,proof)&&candidate.sha===initialCandidate.sha&&candidate.branch===initialCandidate.branch&&proof.run_id===initialCandidate.runId;
  const existing=await db.prepare('SELECT id FROM mentor_lessons WHERE id=? LIMIT 1').bind('max2-verified-'+operationId).first();
  if(existing||job.id!==jobId||contractKey(job)!==key)return false;
- if(!matchesVerifiedCoderCandidateCi(candidate,proof)||candidate.sha!==initialCandidate.sha||candidate.branch!==initialCandidate.branch||proof.run_id!==initialCandidate.runId)return false;
+ if(!proofStillBound())return false;
  const observation=await db.prepare('SELECT job_id,goal,evidence_json FROM mentor_lessons WHERE id=? AND kind=? AND outcome=? LIMIT 1')
   .bind('max2-coder-'+operationId,kind,'OBSERVED').first();
  if(!observation||observation.job_id!==jobId||job.id!==jobId||observation.goal!==key||contractKey(job)!==key)return false;
@@ -128,17 +129,17 @@ export async function rememberVerifiedCoderOutcome({db,job,operationId,candidate
     !digest(e.resultDigest)||!digest(e.modelDigest)||![LOCAL_PC_MODEL,LOCAL_PC_CODER_MODEL].includes(e.model))return false;
  const evidence={schema:'mel.max2.verified-coder-outcome/v1',operationId,model:e.model,modelDigest:e.modelDigest,
   resultDigest:e.resultDigest,baseCandidateSha:e.baseCandidateSha,candidateSha:candidate.sha,candidateBranch:candidate.branch,runId:proof.run_id};
- if(!matchesVerifiedCoderCandidateCi(candidate,proof)||evidence.candidateSha!==initialCandidate.sha||evidence.candidateBranch!==initialCandidate.branch||evidence.runId!==initialCandidate.runId)return false;
+ if(!proofStillBound()||evidence.candidateSha!==initialCandidate.sha||evidence.candidateBranch!==initialCandidate.branch||evidence.runId!==initialCandidate.runId)return false;
  if(typeof evidence.baseCandidateSha!=='string'||!/^[a-f0-9]{40}$/.test(evidence.baseCandidateSha)||evidence.baseCandidateSha===evidence.candidateSha)return false;
  if(await verify(Object.freeze({...evidence}))!==true)return false;
  // Do not attribute a receipt if the caller changed the mission during verification.
  if(job.id!==observation.job_id||contractKey(job)!==key)return false;
- if(!matchesVerifiedCoderCandidateCi(candidate,proof)||candidate.sha!==evidence.candidateSha||candidate.branch!==evidence.candidateBranch||proof.run_id!==evidence.runId)return false;
+ if(!proofStillBound())return false;
  const current=await db.prepare('SELECT job_id,goal,evidence_json FROM mentor_lessons WHERE id=? AND kind=? AND outcome=? LIMIT 1')
   .bind('max2-coder-'+operationId,kind,'OBSERVED').first();
  if(!current||current.job_id!==observation.job_id||current.goal!==key||current.evidence_json!==observation.evidence_json)return false;
  if(job.id!==observation.job_id||contractKey(job)!==key)return false;
- if(!matchesVerifiedCoderCandidateCi(candidate,proof)||candidate.sha!==evidence.candidateSha||candidate.branch!==evidence.candidateBranch||proof.run_id!==evidence.runId)return false;
+ if(!proofStillBound())return false;
  const result=await db.prepare('INSERT OR IGNORE INTO mentor_lessons (id,job_id,goal,kind,lesson,evidence_json,outcome,score,tags_json,created_at) SELECT ?,?,?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM mentor_lessons WHERE id=? AND kind=? AND outcome=? AND job_id=? AND goal=? AND evidence_json=?)')
   .bind('max2-verified-'+operationId,jobId,key,kind,'VERIFIED_CI',JSON.stringify(evidence),'VERIFIED_CI',0,'[]',Date.now(), 'max2-coder-'+operationId,kind,'OBSERVED',observation.job_id,key,observation.evidence_json).run();
  return result?.meta?.changes===1;
