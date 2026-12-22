@@ -324,3 +324,22 @@ test('verified outcome lead must remain material as observation count grows', as
     assert.equal(result.cloudFallbackAllowed, false);
   }
 });
+
+
+test('rejection history cannot override selection with severely imbalanced samples', async () => {
+  for (const [coderCount, generalCount, expected] of [
+    [100, 5, LOCAL_PC_CODER_MODEL], [5, 100, LOCAL_PC_CODER_MODEL],
+    [50, 24, LOCAL_PC_CODER_MODEL], [24, 50, LOCAL_PC_CODER_MODEL],
+    [50, 25, LOCAL_PC_MODEL], [25, 50, LOCAL_PC_MODEL],
+    [100, 80, LOCAL_PC_MODEL], [100, 100, LOCAL_PC_MODEL],
+  ]) {
+    const coderIssueStats = new Map([
+      [LOCAL_PC_CODER_MODEL, { observations: coderCount, rejections: coderCount }],
+      [LOCAL_PC_MODEL, { observations: generalCount, rejections: 0 }],
+    ]);
+    const result = await selectAdaptiveLocalModel({ phase: 'IMPLEMENT', telemetry: { cpu_percent: 5 }, coderIssueStats });
+    assert.equal(result.ok, true);
+    assert.equal(result.model, expected, JSON.stringify({ coderCount, generalCount }));
+    assert.equal(result.cloudFallbackAllowed, false);
+  }
+});
