@@ -7,6 +7,7 @@ import {readAutonomyControl,autonomyControlCasValues,AUTONOMY_CONTROL_CAS_PREDIC
 import {readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
 import {isMax2LocalTeacherApproval} from './max2-preteacher-admission.js';
 import {canAuthorizeMax2Pilot,normalizeMax2CutoverRequest,sealMax2OwnerCutover} from './max2-owner-cutover.js';
+import {recommendPinnedAdaptiveModel} from './max2-adaptive-model-selector.js';
 import {readMax2LocalReadiness} from './max2-local-only-policy.js';
 import {verifyMax2AutonomyLeaseFence} from './max2-runtime-lease-fence.js';
 import {AUTONOMY_RUNTIME_LEASE_KEY} from './autonomy-runtime-lease.js';
@@ -70,6 +71,9 @@ export async function consumeMax2OneClickIntent({env,job,runtimeLeaseOwner,signa
     return wait(changed?'MAX2_LOCAL_APPROVED_RELEASE_PENDING':'MAX2_LOCAL_APPROVED_HEAD_UNCONFIRMED');
    }
   }
+  // Advisory only: the signed intent still fixes the grant's model ordering.
+  const adaptive=await recommendPinnedAdaptiveModel({readiness:local,modelSpecs:policy.modelSpecs,
+    phase:'IMPLEMENT',messages:[{role:'user',content:String(current.goal||'')}]});
   const at=now();
   if(signal?.aborted||!max2OneClickIntentMatches(intent,control,readMax2OneClickPolicy(env),at)||
      !await verifyMax2AutonomyLeaseFence({db,owner:runtimeLeaseOwner,now:at}))return wait('MAX2_ONE_CLICK_FENCE_CHANGED');
@@ -86,6 +90,7 @@ export async function consumeMax2OneClickIntent({env,job,runtimeLeaseOwner,signa
   const result=await db.prepare(sql).bind(updatedAt,next.status,JSON.stringify(next),...autonomyControlCasValues(control,{exact:true}),
     AUTONOMY_RUNTIME_LEASE_KEY,'LEASED:'+runtimeLeaseOwner,at,MAINTENANCE_FENCE_ID,current.id,row.updated_at,row.result_json,row.plan_json,row.optional_context??null,row.goal??null,...(structured?[local.device_id]:[])).run();
   if(Number(result?.meta?.changes??result?.changes??0)!==1)return wait('MAX2_ONE_CLICK_FENCE_CHANGED');
-  return {ok:true,code:'MAX2_ONE_CLICK_GRANT_RECORDED'};
+  return {ok:true,code:'MAX2_ONE_CLICK_GRANT_RECORDED',adaptiveRecommendation:adaptive.ok?
+    {model:adaptive.model,complexity:adaptive.complexity,activationAuthorized:false}:null};
  }catch{return wait('MAX2_ONE_CLICK_RECONCILIATION_REQUIRED');}
 }
