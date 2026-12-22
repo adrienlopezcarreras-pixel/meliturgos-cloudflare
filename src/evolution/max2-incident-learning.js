@@ -139,7 +139,7 @@ export async function collectProofLearningQuestions(db,job){
   const ids=new Set(),commands=new Set(),sessions=new Set();
   for(const [index,receipt] of pair.localJournal.entries()){
    const node=dag.nodes[index],proof=pair.proofs[index];
-   if(!receipt?.commandId||!receipt.deviceId||!receipt.sessionId||commands.has(receipt.commandId)||sessions.has(receipt.sessionId)||
+   if(receipt?.schema!=='mel.max2.local-receipt/v1'||!receipt.commandId||!receipt.deviceId||!receipt.sessionId||commands.has(receipt.commandId)||sessions.has(receipt.sessionId)||
       node.id!=='max2-plan-'+(index+1)||receipt.nodeId!==node.id||node.status!=='COMPLETED'||
       receipt.deviceId!==node.payload?.deviceId||proof?.status!=='SUCCEEDED'||proof.errorCode!==null||
       proof.resultDigest!==node.result?.resultDigest)return null;
