@@ -73,8 +73,10 @@ rule('KEEP_RECEIPT', true, 'Un reçu local reste en attente de vérification. Je
   'MAX2_LOCAL_RECEIPT_SLOT_PENDING');
 rule('KEEP_RECEIPT', true, 'J’ai rapproché le reçu local de la commande terminée. Au prochain cycle, je revérifie le mandat et le plan sans rejouer la commande.',
   'MAX2_LOCAL_RECEIPT_SLOT_RECONCILED');
-rule('REVIEW',true,'Les deux formats de plan ont échoué sur cette version candidate. Je conserve les preuves et bloque leur rejeu. Une stratégie différente doit être validée avant toute nouvelle demande.',
+rule('REVIEW',true,'Aucun format de plan admissible ne reste sur cette version candidate. Je conserve les preuves et bloque leur rejeu. Une stratégie différente doit être validée avant toute nouvelle demande.',
   'MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED');
+rule('REVIEW',true,'La mémoire des stratégies rejetées est indisponible. Je bloque le rejeu jusqu’à vérification de cet historique et du mandat en vigueur.',
+  'MAX2_LOCAL_PROOF_MEMORY_UNAVAILABLE');
 rule('REVIEW',true,'Teacher a refusé le plan. Cette tentative est close. Il faut revoir le périmètre et le test attendu avant toute autre proposition.',
   'MAX2_LOCAL_TEACHER_REJECTED');
 rule('REVIEW',true,'Teacher demande une révision du plan. Son avis doit être repris dans la prochaine inspection. Le code reste en attente.',
