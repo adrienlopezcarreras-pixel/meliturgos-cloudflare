@@ -915,7 +915,7 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
            'pair-v3':current.result_json?.max2_code_recovery?.attempt>=1?
            'check-fixture-v2':'handler-fixture-v1'}:{}),
       ...(proofPlan&&transport==='bounded-text-v1'?{local_proof_transport:transport,
-        ...(guidedFallback?{local_proof_format:'keys-en-v3'}:retryDetails||learned||rejectedLines||rejectedDetails?{local_proof_format:detailFormat,local_proof_path:requiredPath}:
+        ...(guidedFallback?{local_proof_format:'keys-en-v3'}:retryDetails||learned||rejectedLines||rejectedDetails||rejectedGuided?{local_proof_format:detailFormat,local_proof_path:requiredPath}:
           {local_proof_format:proofQuestions?'keys-en-v3':'keys-en-v2'})}:{}),
       ...(localFocus&&feedback ? {local_coder_feedback:feedback} : {}),
       next: reviewOnly ? 'Review only; implementation requires a separate exact owner cutover.' : 'ChatGPT Teacher reviews repository evidence and may implement the smallest tested candidate change.',
