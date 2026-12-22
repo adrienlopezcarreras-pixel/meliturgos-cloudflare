@@ -7,7 +7,6 @@ import {readAutonomyControl,autonomyControlCasValues,AUTONOMY_CONTROL_CAS_PREDIC
 import {readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
 import {isMax2LocalTeacherApproval} from './max2-preteacher-admission.js';
 import {canAuthorizeMax2Pilot,normalizeMax2CutoverRequest,sealMax2OwnerCutover} from './max2-owner-cutover.js';
-import {D1ModelPerformanceStore} from '../models/model-performance-store.js';
 import {recommendPinnedAdaptiveModel} from './max2-adaptive-model-selector.js';
 import {readMax2LocalReadiness} from './max2-local-only-policy.js';
 import {verifyMax2AutonomyLeaseFence} from './max2-runtime-lease-fence.js';
@@ -62,6 +61,8 @@ export async function consumeMax2OneClickIntent({env,job,runtimeLeaseOwner,signa
   }
   // Select before sealing a new grant; signed publication scopes retain their fixed model.
   const adaptiveEnabled=policy.adaptiveImplementation===true&&!candidateScope;
+  // Generic performance rows are keyed by model name and task, not digest.
+  // Only pinned outcome evidence may influence an owner-authorized selection.
   let coderIssueStats=null,verifiedCoderSuccesses=null;
   if(adaptiveEnabled){
    try{
@@ -71,7 +72,7 @@ export async function consumeMax2OneClickIntent({env,job,runtimeLeaseOwner,signa
    }catch{/* Missing history is not evidence of success or failure. */}
   }
   const adaptive=await recommendPinnedAdaptiveModel({readiness:local,modelSpecs:policy.modelSpecs,
-    phase:'IMPLEMENT',coderIssueStats,verifiedCoderSuccesses,performanceStore:new D1ModelPerformanceStore(db),messages:[{role:'user',content:String(current.goal||'')}]});
+    phase:'IMPLEMENT',coderIssueStats,verifiedCoderSuccesses,messages:[{role:'user',content:String(current.goal||'')}]});
   const implementationSpec=adaptiveEnabled?policy.modelSpecs.find(s=>adaptive.ok&&s.model===adaptive.model&&s.modelDigest===adaptive.modelDigest&&s.deviceId===adaptive.deviceId):policy.implementationSpec;
   if(!implementationSpec)return wait('MAX2_ADAPTIVE_IMPLEMENTATION_UNAVAILABLE');
   // This is a digest of a real machine-checked review, not a human signature.
