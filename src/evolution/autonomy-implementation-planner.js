@@ -152,7 +152,7 @@ const GOAL_TERMS = [
 
 const PATH_STOPWORDS = new Set(['avec', 'sans', 'dans', 'pour', 'sont', 'une', 'des', 'les', 'aucun', 'aucune', 'chaque', 'seulement', 'jamais', 'prouver', 'preuve', 'reelle', 'reel', 'doit', 'faire', 'mel', 'manifeste', 'priorite', 'supervise', 'supervisee', 'travail', 'travaux']);
 // Roadmap text is French, source paths are English.
-const PATH_SYNONYMS = Object.freeze({ planif: ['planne', 'planni'], decomp: ['dag', 'decomp'], recupe: ['recove'], appren: ['learni'], modele: ['model', 'models'], model: ['model', 'models'], restau: ['restor', 'backup'], sauveg: ['backup'], veille: ['watch', 'ecosys'], decouv: ['discov'], compet: ['capabi', 'skill'], capaci: ['capabi'], livrab: ['artifa', 'delive'], memoir: ['memory'], journa: ['ledger'] });
+const PATH_SYNONYMS = Object.freeze({ planif: ['planne', 'planni'], decomp: ['dag', 'decomp'], recupe: ['recove'], appren: ['learni'], strate: ['strate'], echec: ['retry', 'failur'], echecs: ['retry', 'failur'], modele: ['model', 'models'], model: ['model', 'models'], restau: ['restor', 'backup'], sauveg: ['backup'], veille: ['watch', 'ecosys'], decouv: ['discov'], compet: ['capabi', 'skill'], capaci: ['capabi'], livrab: ['artifa', 'delive'], memoir: ['memory'], journa: ['ledger'] });
 const stemOf = word => word.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().slice(0, 6);
 
 // Localization first (Agentless): rank repository source paths by the roadmap
