@@ -78,6 +78,11 @@ export async function checkCpuPlanRecovery({f,tick,read,stage}){
   assert.equal((await tick()).max2.code,cooldown);
   assert.equal(f.dispatches(),5);
   await sample(12);
+  const {cpuPlanReady}=await import('../../src/evolution/max2-plan-cpu.js');
+  const now=Date.now();
+  for(const deviceId of [undefined,null,'','   ','other-device']){
+   assert.equal(await cpuPlanReady(f.env,{deviceId},now-1,now),false);
+  }
   if(stage.endsWith('-stop')){
    const raw=await f.db.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first();
    await f.db.prepare("UPDATE dev_bridge_state SET status='PAUSED',metadata_json=? WHERE bridge_id='mel-autonomy-control'")
