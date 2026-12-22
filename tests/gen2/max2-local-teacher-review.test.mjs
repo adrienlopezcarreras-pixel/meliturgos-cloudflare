@@ -2769,11 +2769,12 @@ test('Teacher accepts only complete bounded segmented inspection evidence',()=>{
 test('shared inspection coverage preserves legacy evidence and exact segment bounds',()=>{
  const valid={read_mode:'segmented',start_line:1,end_line:4000,total_lines:4000,bytes:1000000};
  assert.equal(hasValidMax2InspectionCoverage(valid),true);
+ assert.equal(hasValidMax2InspectionCoverage({...valid,partial:false}),true);
  assert.equal(hasValidMax2InspectionCoverage({bytes:1}),true);
  for(const invalid of [null,undefined,{}, {bytes:0},{bytes:-1},{bytes:1.5},{bytes:'1'},
   {...valid,bytes:1000001},{...valid,total_lines:4001,end_line:4001},
   {...valid,start_line:2},{...valid,end_line:3999},{...valid,read_mode:null},
-  {...valid,partial:true},{...valid,read_mode:undefined},{bytes:100,partial:true},
+  {...valid,partial:true},{...valid,partial:null},{...valid,partial:0},{...valid,partial:'false'},{...valid,read_mode:undefined},{bytes:100,partial:true},
   {bytes:100,start_line:1},{bytes:100,end_line:1},{bytes:100,total_lines:1}]){
   assert.equal(hasValidMax2InspectionCoverage(invalid),false);
  }
