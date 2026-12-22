@@ -275,7 +275,8 @@ test('coder observation persists metrics from hashed command bytes, not caller m
  const {planSha256}=await import('../../src/portability/atomic-dispatch.mjs');
  const db=sqliteD1();try{
   await db.prepare('CREATE TABLE IF NOT EXISTS mentor_lessons (id TEXT PRIMARY KEY,job_id TEXT,goal TEXT,kind TEXT,lesson TEXT,evidence_json TEXT,outcome TEXT,score INTEGER,tags_json TEXT,created_at INTEGER)').run();
-  await db.prepare('CREATE TABLE IF NOT EXISTS computer_commands (id TEXT PRIMARY KEY,device_id TEXT,status TEXT,result_json TEXT)').run();
+  const {MentorMemoryRepository}=await import('../../src/learning/mentor-memory.js');
+  await new MentorMemoryRepository(db).init();
   const id='MEL-FOUNDER-02',job={id:'job-metrics',requested_by:'mel-autonomy',optional_context:{roadmap_id:id,roadmap_contract_revision:roadmapContractRevision(id)},result_json:{teacher_bridge:{request:{spec:{local_coder_prompt_version:2}}}}};
   const operation={jobId:job.id,nodeId:'max2-implement-1',phase:'IMPLEMENT',policy:'LOCAL_ONLY',operationId:'local-'+'a'.repeat(64),model:LOCAL_PC_MODEL,modelDigest:'b'.repeat(64),deviceId:'pc',candidateSha:'c'.repeat(40)};
   const metrics={output_tokens:24,eval_duration_ns:1200000000,tokens_per_second:20,gpu_evidence:'UNVERIFIED',gpu_vram_bytes:null};
