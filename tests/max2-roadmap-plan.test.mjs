@@ -8,6 +8,7 @@ import {inspectMax2LocalFocus,localEditPrompt} from '../src/evolution/max2-local
 import {localPlanText} from '../src/evolution/max2-local-plan-json.js';
 import {roadmapPlanFormat,roadmapPlanResponse,reviewedRoadmapPlan} from '../src/evolution/max2-roadmap-plan.js';
 import {createMax2LocalPlanningMessages,requireProvableImplementationDecision} from '../src/evolution/autonomy-implementation-planner.js';
+import {max2CoderProductionMessages} from '../src/evolution/autonomy-bridge-preparer.js';
 import {max2Decision} from '../src/evolution/max2-coordination.js';
 
 const sha='a'.repeat(40);
@@ -91,4 +92,21 @@ test('a malformed first plan never supplies a value for a second answer or autho
  assert.match(read(raw),/CHANGEMENTS: preserve panel events/);
  for(const issue of ['FORMAT','SCOPE','FIELDS','CONTENT','CONTEXT'])
   assert.match(max2Decision('MAX2_ROADMAP_PLAN_'+issue).message,/plan|reçu|Teacher|JSON|codeur/);
+});
+
+test('coder production contract preserves evidence and enforces UTF-8 transport limits',()=>{
+ const messages=[{role:'system',content:'Existing instructions'},{role:'user',content:'Approved plan and exact source'}];
+ const request={promptVersion:2};
+ const guided=max2CoderProductionMessages(messages,request,1);
+ assert.ok(guided);
+ assert.deepEqual(guided[0],messages[0]);
+ assert.ok(guided[1].content.endsWith(messages[1].content));
+ assert.match(guided[1].content,/regression assertion with expected result/);
+ assert.deepEqual(max2CoderProductionMessages(structuredClone(messages),request,1),guided);
+ assert.equal(max2CoderProductionMessages(messages,request,undefined),messages);
+ assert.equal(max2CoderProductionMessages(messages,{...request,proofTarget:true},1),messages);
+ assert.equal(max2CoderProductionMessages(messages,{promptVersion:1},1),messages);
+ assert.equal(max2CoderProductionMessages(messages,request,999),null);
+ assert.equal(max2CoderProductionMessages([{role:'user',content:'é'.repeat(950)}],request,1),null);
+ assert.equal(messages[1].content,'Approved plan and exact source');
 });
