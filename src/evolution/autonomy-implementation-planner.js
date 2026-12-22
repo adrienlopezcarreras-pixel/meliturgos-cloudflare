@@ -747,7 +747,11 @@ export function createMax2LocalPlanningMessages(job,bridge,code){
   const contract=bridge.request.spec.local_teacher_contract_version;
   if(contract!==undefined&&contract!==1)fail('MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID');
   const method=contract===1?' Identify the cause from inspected evidence, propose the smallest scoped change, and specify a regression input and expected result. Check all required fields before replying.':'';
-  const guidedInstruction=wire.instruction+method;
+  let guidedInstruction=wire.instruction+method;
+  // Only compact the new teaching suffix; keep the reviewed evidence and
+  // required output contract intact.
+  if(contract===1&&new TextEncoder().encode(guidedInstruction+wire.data).length>MAX2_LOCAL_MESSAGE_LIMIT)
+   guidedInstruction=wire.instruction+' Check cause, scope, regression input and expected result.';
   if(new TextEncoder().encode(guidedInstruction+wire.data).length>MAX2_LOCAL_MESSAGE_LIMIT)fail('MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE');
   return [{role:'system',content:guidedInstruction},{role:'user',content:wire.data}];
  }
