@@ -451,6 +451,8 @@ export async function verifyMax2DecompositionReview({ dag, review, verifyTeacher
     fail('MAX2_DECOMPOSITION_REVIEW_UNVERIFIED');
   return { jobId: request.jobId, candidateSha: request.candidateSha, dagId: request.dagId,
     planDigest: request.planDigest, receiptId: proof.receiptId, resultDigest: proof.resultDigest,
+    ...(proof.transportRequestDigest !== undefined ? { transportRequestDigest: proof.transportRequestDigest } : {}),
+    ...(proof.transportPlanDigest !== undefined ? { transportPlanDigest: proof.transportPlanDigest } : {}),
     passedChecks: [...request.requiredChecks], executionAuthorized: false };
 }
 
