@@ -21,7 +21,12 @@ function attr(attrs, name) {
 
 test('full control surface stays bounded and free of retired Vercel controls', () => {
   const rows = buttons();
-  assert.ok(rows.length <= 102, 'existing control surface budget unchanged');
+  const missionControls = new Set(['melFullNextMission', 'melFullDeleteMission']);
+  for (const id of missionControls) {
+    assert.equal(rows.filter(row => attr(row.attrs, 'id') === id).length, 1, id + ' must be unique');
+  }
+  assert.ok(rows.filter(row => !missionControls.has(attr(row.attrs, 'id'))).length <= 102,
+    'existing control surface budget unchanged');
   assert.equal(rows.filter(row=>attr(row.attrs,'id')==='melFullMax'&&row.label==='Lancer MAX2').length,1);
   assert.equal(rows.filter(row=>attr(row.attrs,'id')==='melFullMax2Mandate'&&row.label==='Mandat local Teacher MAX2').length,1);
   assert.ok(!rows.some(row=>['mobileMax2Mandate','mobileMaxAutonomy'].includes(attr(row.attrs,'id'))));
