@@ -215,3 +215,27 @@ export async function collectIncidentLearningQuestions(db,job){
   return [...new Set(ids)];
  }catch{return null;}
 }
+
+
+ // Cumulative rejection evidence is scoped to the exact job, roadmap and candidate.
+export async function rejectedProofPlanFormats(db,job,candidateSha){
+ if(job?.requested_by!=='mel-autonomy'||job.optional_context?.proof_recipe_only!==true||
+    typeof job.id!=='string'||!job.id||typeof job.optional_context.roadmap_id!=='string'||
+    typeof candidateSha!=='string'||! /^[a-f0-9]{40}$/.test(candidateSha))return [];
+ try{
+  const result=await db.prepare(`SELECT DISTINCT json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_proof_format') AS format
+   FROM dev_bridge_state WHERE bridge_id GLOB 'max2-rejected-plan:*' AND status='REJECTED' AND json_valid(metadata_json)
+    AND json_extract(metadata_json,'$.reason')='MAX2_LOCAL_PROOF_PAIR_REJECTED'
+    AND json_type(metadata_json,'$.replaySafe')='false'
+    AND json_extract(metadata_json,'$.job.id')=?
+    AND json_extract(metadata_json,'$.job.requested_by')='mel-autonomy'
+    AND json_type(metadata_json,'$.job.optional_context.proof_recipe_only')='true'
+    AND json_extract(metadata_json,'$.job.optional_context.roadmap_id')=?
+    AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.target_sha')=?
+    AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_planning_prompt_version')=7
+    AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_proof_transport')='bounded-text-v1'
+    AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_proof_format') IN ('details-en-v4','details-en-v5')`)
+   .bind(job.id,job.optional_context.roadmap_id,candidateSha).all();
+  return [...new Set((result.results||[]).map(row=>row.format).filter(format=>['details-en-v4','details-en-v5'].includes(format)))];
+ }catch{return [];}
+}
