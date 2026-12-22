@@ -354,7 +354,7 @@ test('technical recovery proposal is candidate-scoped and never grants execution
  assert.equal(proposal.reviewRequest.roadmapId,block.roadmapId);
  assert.deepEqual(proposal.reviewRequest.requiredOutputs,['failure-cause','revised-scope','alternative-method','regression-test']);
  assert.deepEqual(proofStrategyRecoveryProposal(block),proposal);
- for(const invalid of [null,{...block,candidateSha:'invalid'},{...block,roadmapId:''},{...block,code:'MAX2_LOCAL_PROOF_MEMORY_UNAVAILABLE'}]){
+ for(const invalid of [null,{...block,candidateSha:'invalid'},{...block,roadmapId:''},{...block,roadmapId:' \t '},{...block,code:'MAX2_LOCAL_PROOF_MEMORY_UNAVAILABLE'}]){
   assert.equal(proofStrategyRecoveryProposal(invalid),null);
  }
 });
