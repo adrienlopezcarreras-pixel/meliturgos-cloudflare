@@ -786,7 +786,9 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
       if(JSON.stringify(current.result_json.max2_strategy_council)===JSON.stringify(council))
         throw Object.assign(new Error('MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED'),{
           code:'MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED',candidateSha:council.candidateSha});
-      const inspection=await inspectCandidateCode(env,current,{fetchImpl,minimal:true,localContract:initialLocalContract(current)});
+      const contract=codeContractForRoadmapJob(current);
+      // Recovery must inspect regression targets as well as implementation paths.
+      const inspection=await inspectCandidateCode(env,current,{fetchImpl,minimal:true,localContract:contract});
       signal?.throwIfAborted();
       await admitLocal(current);
       if(inspection.candidate_sha!==council.candidateSha||inspection.candidate_head_after!==council.candidateSha||
