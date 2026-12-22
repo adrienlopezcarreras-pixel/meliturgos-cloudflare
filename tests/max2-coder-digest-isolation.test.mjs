@@ -69,3 +69,16 @@ test('verified outcome reader deduplicates operations and CI runs', async () => 
   const db = { prepare() { return { bind() { return { async all() { return { results: rows }; } }; } }; } };
   assert.equal((await readPinnedVerifiedCoderSuccesses(db, [pin])).get(pin.model), 2);
 });
+
+test('verified candidate SHA cannot be counted twice across distinct operations and CI runs', async () => {
+  const pin = { model: LOCAL_PC_CODER_MODEL, modelDigest: 'a'.repeat(64) };
+  const make = (n, candidateSha) => {
+    const operationId = 'local-' + n.toString(16).padStart(64, '0');
+    return { id: 'max2-verified-' + operationId, evidence_json: JSON.stringify({ ...pin, operationId,
+      schema: 'mel.max2.verified-coder-outcome/v1', resultDigest: 'c'.repeat(64), baseCandidateSha: 'd'.repeat(40),
+      candidateSha, candidateBranch: 'candidate/test', runId: n }) };
+  };
+  const rows = [make(1, 'e'.repeat(40)), make(2, 'e'.repeat(40)), make(3, 'f'.repeat(40))];
+  const db = { prepare() { return { bind() { return { async all() { return { results: rows }; } }; } }; } };
+  assert.equal((await readPinnedVerifiedCoderSuccesses(db, [pin])).get(pin.model), 2);
+});
