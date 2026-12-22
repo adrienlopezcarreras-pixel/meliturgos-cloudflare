@@ -61,7 +61,7 @@ export async function previousCoderFeedback(db,job){
  let e;
  try{e=JSON.parse(row.evidence_json);}catch{return null;}
  if(e?.schema!==schema||e.validation?.validated!==false||!digest(e.modelDigest)||!digest(e.resultDigest)||
-    !/^local-[a-f0-9]{64}$/.test(e.operationId)||row.id!=='max2-coder-'+e.operationId||!isCoderFeedback(e.issue))return null;
+    (typeof e.operationId!=='string'||!/^local-[a-f0-9]{64}$/.test(e.operationId))||row.id!=='max2-coder-'+e.operationId||!isCoderFeedback(e.issue))return null;
  return e.issue;
 }
 
@@ -77,7 +77,7 @@ export async function readPinnedCoderIssueStats(db,specs){
   let e;
   try{e=JSON.parse(row.evidence_json);}catch{continue;}
   if(e?.schema!==schema||e.validation?.validated!==false||!digest(e.resultDigest)||!digest(e.modelDigest)||
-     !/^local-[a-f0-9]{64}$/.test(e.operationId)||row.id!=='max2-coder-'+e.operationId||
+     (typeof e.operationId!=='string'||!/^local-[a-f0-9]{64}$/.test(e.operationId))||row.id!=='max2-coder-'+e.operationId||
      seen.has(e.operationId)||(e.issue!=='PARSED'&&!isCoderFeedback(e.issue)))continue;
   const matches=specs.filter(s=>s?.model===e.model);
   // Counters are keyed by model name; ambiguous digest pins cannot be pooled.
@@ -143,7 +143,7 @@ export async function readPinnedVerifiedCoderSuccesses(db,specs){
  for(const row of rows.results||[]){
   let e;
   try{e=JSON.parse(row.evidence_json);}catch{continue;}
-  if(e?.schema!=='mel.max2.verified-coder-outcome/v1'||typeof e.operationId!=='string'||!/^local-[a-f0-9]{64}$/.test(e.operationId)||
+  if(e?.schema!=='mel.max2.verified-coder-outcome/v1'||typeof e.operationId!=='string'||(typeof e.operationId!=='string'||!/^local-[a-f0-9]{64}$/.test(e.operationId))||
      row.id!=='max2-verified-'+e.operationId||seen.has(e.operationId)||!digest(e.resultDigest)||!digest(e.modelDigest)||
      typeof e.baseCandidateSha!=='string'||!/^[a-f0-9]{40}$/.test(e.baseCandidateSha)||e.baseCandidateSha===e.candidateSha||
      typeof e.candidateSha!=='string'||typeof e.candidateSha!=='string'||!/^[a-f0-9]{40}$/.test(e.candidateSha)||typeof e.candidateBranch!=='string'||!e.candidateBranch.startsWith('candidate/')||
