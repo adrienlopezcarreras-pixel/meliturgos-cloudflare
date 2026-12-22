@@ -39,10 +39,14 @@ export function assessLocalResources(telemetry = {}, profile = 'light') {
   const limits = COMPANION_COMPUTE_PROFILES[profile === 'standard' ? 'light' : profile];
   const requiredRamMb = profileOk ? limits.ram_mb + 1024 : Infinity;
   // Retain the conservative historical CPU ceiling and reserve the
-  // selected profile's budget below the legacy PC-priority limit (70%).
-  // Do not assume the newer 80% owner contract without explicit evidence.
+  // selected profile's budget below the admitted PC-priority limit.
+  // Legacy advisory snapshots default to the stricter 70% limit.
   const cpuBudgetPercent = profileOk ? limits.cpu_percent : Infinity;
-  const cpuOk = cpuFinite && cpu < 55 && cpu + cpuBudgetPercent < 70;
+  const thresholdSupplied = Object.hasOwn(telemetry ?? {}, 'cpu_threshold_percent');
+  const cpuThresholdPercent = thresholdSupplied ? telemetry.cpu_threshold_percent : 70;
+  const thresholdOk = cpuThresholdPercent === 70 || cpuThresholdPercent === 80;
+  const cpuOk = cpuFinite && cpu < 55 && thresholdOk &&
+    cpu + cpuBudgetPercent < cpuThresholdPercent;
   // Companion admission already checks these observations. Recheck supplied
   // values here so stale or inconsistent snapshots cannot guide selection.
   const ramOk = !Object.hasOwn(telemetry ?? {}, 'free_ram_mb') ||
@@ -58,6 +62,8 @@ export function assessLocalResources(telemetry = {}, profile = 'light') {
     ramOk,
     requiredRamMb,
     cpuBudgetPercent,
+    cpuThresholdPercent,
+    thresholdOk,
     idleOk,
     freshOk,
     cpuOk,
