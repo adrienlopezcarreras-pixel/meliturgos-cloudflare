@@ -2772,7 +2772,9 @@ test('shared inspection coverage preserves legacy evidence and exact segment bou
  assert.equal(hasValidMax2InspectionCoverage({bytes:1}),true);
  for(const invalid of [null,undefined,{}, {bytes:0},{bytes:-1},{bytes:1.5},{bytes:'1'},
   {...valid,bytes:1000001},{...valid,total_lines:4001,end_line:4001},
-  {...valid,start_line:2},{...valid,end_line:3999},{...valid,read_mode:null}]){
+  {...valid,start_line:2},{...valid,end_line:3999},{...valid,read_mode:null},
+  {...valid,partial:true},{...valid,read_mode:undefined},{bytes:100,partial:true},
+  {bytes:100,start_line:1},{bytes:100,end_line:1},{bytes:100,total_lines:1}]){
   assert.equal(hasValidMax2InspectionCoverage(invalid),false);
  }
 });
