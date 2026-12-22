@@ -400,3 +400,19 @@ export async function publishMax2DecompositionPlanningTick({ env, job, authority
       ? error.code : 'MAX2_DECOMPOSITION_PUBLICATION_UNCONFIRMED');
   }
 }
+
+// Review the exact persisted initial checkpoint, not a mutable model answer.
+// Teacher must assess scope coverage, dependency correctness and proof quality.
+export async function createMax2DecompositionReviewRequest(dag) {
+  await verifyWorkDag(dag);
+  if (dag.status !== WORK_DAG_STATUS.RUNNING ||
+      dag.nodes.some(n => n.kind !== 'TASK' || n.idempotent !== false ||
+        n.status !== WORK_NODE_STATUS.PENDING || n.attempts !== 0))
+    throw Object.assign(new Error('MAX2_DECOMPOSITION_REVIEW_CHECKPOINT_INVALID'), { code: 'MAX2_DECOMPOSITION_REVIEW_CHECKPOINT_INVALID' });
+  const tasks = validateMax2MissionDecomposition(dag.nodes.map(n => ({
+    id: n.id, depends_on: n.depends_on, goal: n.payload?.goal, acceptance: n.payload?.acceptance,
+  })));
+  return { schema: 'mel.max2.decomposition-review/v1', jobId: dag.job_id, candidateSha: dag.candidate_sha,
+    dagId: dag.id, dagDigest: dag.integrity_sha256, goal: dag.goal, tasks,
+    requiredChecks: ['MISSION_SCOPE_COVERED', 'NO_SCOPE_EXPANSION', 'DEPENDENCIES_CORRECT', 'ACCEPTANCE_VERIFIABLE'] };
+}
