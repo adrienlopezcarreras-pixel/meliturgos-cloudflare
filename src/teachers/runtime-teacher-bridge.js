@@ -138,7 +138,8 @@ export async function applyRuntimeTeacherReply(repository, reply, {localOnly=fal
     if(block?.code!=='MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED'||
        block.candidateSha!==review.target_sha||block.roadmapId!==job.optional_context?.roadmap_id||
        recovery?.candidateSha!==block.candidateSha||recovery?.roadmapId!==block.roadmapId||
-       recovery.executionAuthorized!==false||review.development_allowed!==false)
+       recovery.executionAuthorized!==false||recovery.replay!==false||
+       recovery.teacherReviewRequired!==true||review.development_allowed!==false)
       throw Object.assign(new Error('MAX2_STRATEGY_RECOVERY_CONTEXT_MISMATCH'),{code:'MAX2_STRATEGY_RECOVERY_CONTEXT_MISMATCH',status:409});
     result.teacher_bridge=answeredState;
     result.max2_strategy_recovery_review={requestId,targetSha:review.target_sha,
