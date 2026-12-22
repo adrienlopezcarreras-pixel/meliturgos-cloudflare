@@ -1,7 +1,7 @@
 import {resumeParkedTeacher,reinspectExhaustedCoreTeacher} from './max2-resume-parked-teacher.js';
 import {teacherProofTurn} from './max2-teacher-proof-turn.js';
 import {isolateDrainedInference} from './max2-inference-drain.js';
-import {collectIncidentLearningQuestions,collectProofLearningQuestions,preferLabelledProofPlan,rejectedLabelledProofPlan,rejectedProofPlanFormat,rejectedProofPlanFormats} from './max2-incident-learning.js';
+import {collectIncidentLearningQuestions,collectProofLearningQuestions,preferLabelledProofPlan,rejectedLabelledProofPlan,rejectedProofPlanFormat,rejectedProofPlanFormats,selectProofRetryFormat} from './max2-incident-learning.js';
 import { runMax2RuntimeHandoff, max2OnlyRuntime, max2OnlyDisabledReason } from './max2-runtime-handoff.js';
 import {isMax2ReceiptMission} from './max2-owner-cutover.js';
 import {inspectMax2RepairEvidence} from './max2-repair-evidence.js';
@@ -872,13 +872,19 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
   const retryLines=retryDetails&&issues.some(id=>id==='FORMAT'||id==='LENGTH');
   const rejectedDetails=proofPlan&&(rejectedFormats.includes(PROOF_DETAILS)||await rejectedProofPlanFormat(env.DB,current,PROOF_DETAILS));
   const rejectedGuided=proofPlan&&rejectedFormats.includes('keys-en-v3');
-  const guidedFallback=rejectedLines&&rejectedDetails&&!rejectedGuided&&!!proofQuestionText(proofQuestions);
-  if(rejectedLines&&rejectedDetails&&!guidedFallback){
+  const retryStrategy=retryDetails||learned||rejectedLines||rejectedDetails||rejectedGuided;
+  const learningQuestions=incidentPlan?await collectIncidentLearningQuestions(env.DB,current):null;
+  const transport=incidentPlan||proofPlan?await localPlanTransport(env,Date.now(),retryStrategy):null;
+  const hasQuestions=!!proofQuestionText(proofQuestions);
+  const linesAdmissible=proofQuestions
+    ?hasQuestions&&proofQuestions.some(id=>id==='FORMAT'||id==='LENGTH')
+    :env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED==='OWNER_SIGNED_CANDIDATE';
+  const selectedFormat=proofPlan&&retryStrategy&&transport==='bounded-text-v1'
+    ?selectProofRetryFormat({rejectedLines,rejectedDetails,rejectedGuided,preferLines:learned||retryLines,hasQuestions,linesAdmissible})
+    :null;
+  if(proofPlan&&retryStrategy&&(!selectedFormat&&(transport==='bounded-text-v1'||rejectedLines||rejectedDetails||rejectedGuided))){
     throw Object.assign(new Error('MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED'),{code:'MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED'});
   }
-  const detailFormat=(learned||retryLines||rejectedDetails)&&!rejectedLines?PROOF_SHORT_LINES:PROOF_DETAILS;
-  const learningQuestions=incidentPlan?await collectIncidentLearningQuestions(env.DB,current):null;
-  const transport=incidentPlan||proofPlan?await localPlanTransport(env,Date.now(),retryDetails||learned||rejectedLines||rejectedDetails||rejectedGuided):null;
   const roadmapFormat=productionLocalOnly&&localFocus&&!incidentPlan&&!proofPlan&&roadmapPlanFormat(current,localFocus);
   const request = createTeacherReviewRequest({
     goal: current.goal,
@@ -915,7 +921,7 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
            'pair-v3':current.result_json?.max2_code_recovery?.attempt>=1?
            'check-fixture-v2':'handler-fixture-v1'}:{}),
       ...(proofPlan&&transport==='bounded-text-v1'?{local_proof_transport:transport,
-        ...(guidedFallback?{local_proof_format:'keys-en-v3'}:retryDetails||learned||rejectedLines||rejectedDetails||rejectedGuided?{local_proof_format:detailFormat,local_proof_path:requiredPath}:
+        ...(selectedFormat?{local_proof_format:selectedFormat,...(selectedFormat==='keys-en-v3'?{}:{local_proof_path:requiredPath})}:
           {local_proof_format:proofQuestions?'keys-en-v3':'keys-en-v2'})}:{}),
       ...(localFocus&&feedback ? {local_coder_feedback:feedback} : {}),
       next: reviewOnly ? 'Review only; implementation requires a separate exact owner cutover.' : 'ChatGPT Teacher reviews repository evidence and may implement the smallest tested candidate change.',
