@@ -2696,3 +2696,31 @@ test('Teacher heartbeat during the running command check uses the device read ti
 
 import {registerExpiredPlanTests} from '../helpers/max2-expired-plan.mjs';
 registerExpiredPlanTests({fixture,rotatedApproval,failedPlan});
+
+
+test('impossible terminal Teacher timestamps cannot archive or authorize a replacement',async()=>{
+ for(const fault of ['future-finish','zero-created']){
+  await fixture(async f=>{
+   assert.equal((await f.run()).kind,'LOCAL_TEACHER_RETRY_ARCHIVED');
+   const j=await f.canonical.get(f.job.id);
+   const record=j.result_json.max2_local_teacher_retry_archive[0].receipt;
+   if(fault==='future-finish'){
+    await f.db.prepare('UPDATE computer_commands SET finished_at=? WHERE id=?').bind(Date.now()+60000,record.commandId).run();
+   }else{
+    await f.db.prepare('UPDATE computer_commands SET created_at=0 WHERE id=?').bind(record.commandId).run();
+   }
+   await f.canonical.update(j.id,{result_json:{...j.result_json,max2_local_teacher_receipts:[record],max2_local_teacher_retry_archive:[]}},{expected:j});
+   for(let i=0;i<2;i++){
+    const result=await f.run();
+    assert.equal(result.code,'MAX2_LOCAL_TEACHER_RESULT_UNVERIFIED');
+    assert.equal(result.advanced,false);
+    assert.equal(result.releaseAuthorized,false);
+   }
+   const saved=await f.canonical.get(j.id);
+   assert.equal(saved.status,'WAITING_TEACHER');
+   assert.deepEqual(saved.result_json.max2_local_teacher_receipts,[record]);
+   assert.deepEqual(saved.result_json.max2_local_teacher_retry_archive,[]);
+   assert.equal(f.dispatches(),1);
+  },{terminalStatus:'FAILED'});
+ }
+});
