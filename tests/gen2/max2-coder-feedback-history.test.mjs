@@ -88,3 +88,21 @@ test('learning attribution requires the exact local publication provenance',()=>
   const copy=structuredClone(job);mutate(copy.result_json);assert.equal(matchesCoderPublication(copy,evidence),false);
  }
 });
+
+import {selectAdaptiveLocalModel} from '../../src/evolution/max2-adaptive-model-selector.js';
+import {LOCAL_PC_CODER_MODEL} from '../../src/models/local-pc-model.js';
+test('persisted verified history can influence the next local implementation recommendation',async()=>{
+ const modelDigest='b'.repeat(64);
+ const rows=Array.from({length:4},(_,i)=>{
+  const operationId='local-'+String(i+1).repeat(64);
+  return {id:'max2-verified-'+operationId,evidence_json:JSON.stringify({schema:'mel.max2.verified-coder-outcome/v1',operationId,model:LOCAL_PC_MODEL,modelDigest,resultDigest:'c'.repeat(64),baseCandidateSha:'d'.repeat(40),candidateSha:'e'.repeat(40),candidateBranch:'candidate/learning',runId:i+1})};
+ });
+ const db={prepare(){return {bind(){return {all:async()=>({results:rows})};}};}};
+ const verifiedCoderSuccesses=await readPinnedVerifiedCoderSuccesses(db,[{model:LOCAL_PC_MODEL,modelDigest}]);
+ const coderIssueStats=new Map([[LOCAL_PC_MODEL,{observations:8,rejections:1}],[LOCAL_PC_CODER_MODEL,{observations:8,rejections:1}]]);
+ const input={phase:'IMPLEMENT',telemetry:{cpu_percent:10},coderIssueStats};
+ assert.equal((await selectAdaptiveLocalModel(input)).model,LOCAL_PC_CODER_MODEL);
+ const learned=await selectAdaptiveLocalModel({...input,verifiedCoderSuccesses});
+ assert.equal(learned.model,LOCAL_PC_MODEL);
+ assert.equal(learned.activationAuthorized,false);
+});
