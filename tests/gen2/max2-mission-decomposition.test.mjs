@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { validateMax2MissionDecomposition, createMax2DecompositionMessages, decodeMax2DecompositionProposal, assessMax2MissionComplexity, proposeMax2MissionDecomposition } from '../../src/evolution/max2-mission-decomposition.js';
+import { validateMax2MissionDecomposition, createMax2DecompositionMessages, decodeMax2DecompositionProposal, assessMax2MissionComplexity, proposeMax2MissionDecomposition, inspectMax2DecompositionReceipt } from '../../src/evolution/max2-mission-decomposition.js';
 
 const task = (id, depends_on = []) => ({ id, depends_on, goal: 'Implement '+id, acceptance: 'Verify '+id });
 test('accepts a bounded decomposition without mutating its input', () => {
@@ -55,4 +55,26 @@ test('decoder rejects non-JSON and unauthorized fields before DAG construction',
   assert.deepEqual(decodeMax2DecompositionProposal(JSON.stringify(tasks)),validateMax2MissionDecomposition(tasks));
   for (const text of ['not JSON',JSON.stringify({tasks}),JSON.stringify([tasks[0],{...tasks[1],grant:true}])])
     assert.throws(()=>decodeMax2DecompositionProposal(text), {code:'MAX2_DECOMPOSITION_RESPONSE_INVALID'});
+});
+
+test('local receipt admission binds mission, candidate and exact prompt without dispatch authority', async () => {
+  const goal = 'Implement A and B';
+  const candidateSha = 'a'.repeat(40);
+  const receipt = {receiptId:'receipt-1',resultDigest:'b'.repeat(64),text:JSON.stringify([task('a'),task('b',['a'])])};
+  const options = {jobId:'job-1',candidateSha,goal,receipt,fence:async()=>true};
+  const result = await inspectMax2DecompositionReceipt({...options,verifyReceipt:async input=>{
+    assert.equal(input.jobId,'job-1');
+    assert.equal(input.candidateSha,candidateSha);
+    assert.equal(input.executionPolicy,'LOCAL_ONLY');
+    assert.deepEqual(input.messages,createMax2DecompositionMessages(goal));
+    assert.deepEqual(input.receipt,receipt);
+    return true;
+  }});
+  assert.equal(result.executionAuthorized,false);
+  assert.equal(result.tasks.length,2);
+  await assert.rejects(inspectMax2DecompositionReceipt({...options,verifyReceipt:async()=>false}),
+    {code:'MAX2_DECOMPOSITION_EVIDENCE_REJECTED'});
+  let calls=0;
+  await assert.rejects(inspectMax2DecompositionReceipt({...options,fence:async()=>++calls===1,verifyReceipt:async()=>true}),
+    {code:'MAX2_DECOMPOSITION_EVIDENCE_REJECTED'});
 });
