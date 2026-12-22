@@ -110,3 +110,16 @@ test('semantic approval survives checkpoint transitions but not plan edits', asy
   await assert.rejects(verifyMax2DecompositionReview({...options,dag:checkpoint,verifyTeacherReview:async()=>false}),
     {code:'MAX2_DECOMPOSITION_REVIEW_UNVERIFIED'});
 });
+
+import { createMax2DecompositionTeacherMessages } from '../../src/evolution/max2-mission-decomposition.js';
+
+test('Teacher transport prompt binds immutable plan digest', async () => {
+  const dag = await signWorkDagCheckpoint(createMax2MissionDecompositionDag({
+    id:'dag-1',jobId:'job-1',goal:'Implement A and B',candidateBranch:'candidate/mel-clean-autonomy',
+    candidateSha:'a'.repeat(40),tasks:[task('a'),task('b',['a'])],
+  }));
+  const {request,messages} = await createMax2DecompositionTeacherMessages(dag);
+  assert.equal(messages[1].role,'user');
+  assert.equal(JSON.parse(messages[1].content).planDigest,request.planDigest);
+  assert.equal(request.planDigest,await max2DecompositionPlanDigest(dag));
+});
