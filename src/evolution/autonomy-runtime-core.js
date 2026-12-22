@@ -1,7 +1,7 @@
 import {resumeParkedTeacher,reinspectExhaustedCoreTeacher} from './max2-resume-parked-teacher.js';
 import {teacherProofTurn} from './max2-teacher-proof-turn.js';
 import {isolateDrainedInference} from './max2-inference-drain.js';
-import {collectIncidentLearningQuestions,collectProofLearningQuestions,preferLabelledProofPlan,rejectedLabelledProofPlan,rejectedProofPlanFormat,rejectedProofPlanFormats,selectProofRetryFormat,proofStrategyRecoveryProposal} from './max2-incident-learning.js';
+import {collectIncidentLearningQuestions,collectProofLearningQuestions,preferLabelledProofPlan,rejectedLabelledProofPlan,rejectedProofPlanFormat,rejectedProofPlanFormats,selectProofRetryFormat,proofStrategyRecoveryProposal,proofStrategyCouncilProposal} from './max2-incident-learning.js';
 import { runMax2RuntimeHandoff, max2OnlyRuntime, max2OnlyDisabledReason } from './max2-runtime-handoff.js';
 import {isMax2ReceiptMission} from './max2-owner-cutover.js';
 import {inspectMax2RepairEvidence} from './max2-repair-evidence.js';
@@ -1166,6 +1166,22 @@ async function prepareMax2TeacherFromScheduler({env,job,runtimeLeaseOwner,signal
         if(recovery?.schema==='mel.max2.strategy-recovery/v1'&&
            recovery.candidateSha===block.candidateSha&&recovery.roadmapId===block.roadmapId&&
            recovery.executionAuthorized===false&&recovery.replay===false&&recovery.teacherReviewRequired===true){
+          const council=sameBlock?proofStrategyCouncilProposal(job):null;
+          if(council){
+            const previousCouncil=job.result_json?.max2_strategy_council;
+            if(!previousCouncil||previousCouncil.teacherRequestId!==council.teacherRequestId||
+               previousCouncil.candidateSha!==council.candidateSha||previousCouncil.roadmapId!==council.roadmapId){
+              const latest=await canonical.get(job.id);
+              if(!latest||JSON.stringify(proofStrategyCouncilProposal(latest))!==JSON.stringify(council))
+                return wait(error.code);
+              await recheck(latest);
+              const saved=await repository.update(latest.id,{result_json:{...latest.result_json,
+                max2_strategy_council:council}},{expected:latest});
+              if(JSON.stringify(saved?.result_json?.max2_strategy_council)!==JSON.stringify(council))
+                return wait(error.code);
+            }
+            return {...wait(error.code),strategyRecovery:proposal,strategyCouncil:council};
+          }
           return {...wait(error.code),strategyRecovery:proposal};
         }
       }
