@@ -283,3 +283,29 @@ test('cumulative strategy history is scoped to the exact candidate and deduplica
  assert.deepEqual(await rejectedProofPlanFormats(db,{...job,requested_by:'other'},sha),[]);
  assert.equal(queries,1);
 });
+
+
+test('unavailable cumulative proof history fails closed instead of returning empty history',async()=>{
+ const {rejectedProofPlanFormats}=await import('../../src/evolution/max2-incident-learning.js');
+ const job={id:'job',requested_by:'mel-autonomy',optional_context:{proof_recipe_only:true,roadmap_id:'ROADMAP-PROOF-1'}};
+ const sha='a'.repeat(40);
+ const dbFor=all=>({prepare(){return {bind(){return {all};}}}});
+ for(const db of [
+  {prepare(){throw new Error('database unavailable');}},
+  dbFor(async()=>{throw new Error('query failed');}),
+  dbFor(async()=>({success:false,results:[]})),
+  dbFor(async()=>({success:true})),
+  dbFor(async()=>null)
+ ]){
+  await assert.rejects(()=>rejectedProofPlanFormats(db,job,sha),{code:'MAX2_LOCAL_PROOF_MEMORY_UNAVAILABLE'});
+ }
+ assert.deepEqual(await rejectedProofPlanFormats(dbFor(async()=>({success:true,results:[]})),job,sha),[]);
+});
+
+test('unavailable proof strategy memory requires blocked review without replay',async()=>{
+ const {max2Decision}=await import('../../src/evolution/max2-coordination.js');
+ const result=max2Decision('MAX2_LOCAL_PROOF_MEMORY_UNAVAILABLE');
+ assert.equal(result.decision,'REVIEW');
+ assert.equal(result.blocked,true);
+ assert.equal(result.replay,false);
+});
