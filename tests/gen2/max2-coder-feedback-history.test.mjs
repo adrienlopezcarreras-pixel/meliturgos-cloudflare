@@ -114,6 +114,8 @@ test('verified outcomes require independent verification and are idempotent',asy
   target[field]=original;
   assert.equal(stored,null);
  }
+ assert.equal(await rememberVerifiedCoderOutcome({...input,verify:async()=>({verified:true})}),false);
+ assert.equal(stored,null);
  assert.equal(await rememberVerifiedCoderOutcome({...input,verify}),true);
  assert.equal(stored[0],'max2-verified-'+operationId);
  assert.equal(stored[6],'VERIFIED_CI');
