@@ -106,6 +106,8 @@ rule('WAIT_FOR_PC', false, 'Je n’ai pas de mesure récente et valide des resso
   'LOCAL_AI_COMPUTE_TELEMETRY_STALE','LOCAL_AI_COMPUTE_TELEMETRY_MISSING','LOCAL_AI_COMPUTE_TELEMETRY_INVALID');
 rule('WAIT_FOR_PC', false, 'J’attends les ressources du PC. Le prochain cycle vérifiera à nouveau leur disponibilité.',
   'MAX2_LOCAL_TEACHER_COMPUTE_WAIT', 'MAX2_LOCAL_COMMAND_COMPUTE_WAIT','MAX2_LOCAL_COMPUTE_WAIT');
+rule('REINSPECT', true, 'Le contexte dépasse la capacité du modèle. Revoir un périmètre plus petit avec Teacher, conserver les preuves et ne pas renvoyer la même commande.',
+  'MAX2_LOCAL_MENTOR_CONTEXT_TOO_LARGE','MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE');
 rule('REINSPECT', true, 'La lecture du fichier cible est incomplète. Je dois vérifier le chemin et la révision avant la revue de Teacher.',
   'MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE');
 rule('REINSPECT', true, 'Le PC ne déclare pas le format de plan demandé. Il faut faire valider par Teacher un nouveau plan JSON compatible avant tout envoi.',
