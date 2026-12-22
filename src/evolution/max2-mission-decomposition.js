@@ -184,6 +184,7 @@ export async function reserveMax2DecompositionTask({ repository, jobId, candidat
 // Record a verified result only through an independently supplied verifier.
 // The production caller must bind that verifier to Teacher and actual receipts.
 export async function completeMax2DecompositionTask({ repository, jobId, candidateSha, fence, nodeId, evidence, verifyEvidence } = {}) {
+  evidence = structuredClone(evidence);
   const fail = code => { throw Object.assign(new Error(code), { code }); };
   const dag = await loadMax2MissionDecomposition({ repository, jobId, candidateSha, fence });
   const node = dag?.nodes.find(n => n.id === nodeId);
