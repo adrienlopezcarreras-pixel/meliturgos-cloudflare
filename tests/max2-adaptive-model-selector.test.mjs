@@ -308,3 +308,19 @@ test('verified functional outcomes influence adaptive selection only with compar
   unequal.set(LOCAL_PC_MODEL, { observations: 11, rejections: 1 });
   assert.equal((await selectAdaptiveLocalModel({ ...args, coderIssueStats: unequal, verifiedCoderSuccesses: successes(4) })).model, LOCAL_PC_CODER_MODEL);
 });
+
+
+test('verified outcome lead must remain material as observation count grows', async () => {
+  for (const [observations, lead, expected] of [
+    [10, 2, LOCAL_PC_CODER_MODEL], [10, 3, LOCAL_PC_MODEL],
+    [20, 3, LOCAL_PC_CODER_MODEL], [20, 5, LOCAL_PC_MODEL],
+    [100, 3, LOCAL_PC_CODER_MODEL], [100, 24, LOCAL_PC_CODER_MODEL], [100, 25, LOCAL_PC_MODEL],
+  ]) {
+    const coderIssueStats = new Map([LOCAL_PC_MODEL, LOCAL_PC_CODER_MODEL].map(id => [id, { observations, rejections: 0 }]));
+    const verifiedCoderSuccesses = new Map([[LOCAL_PC_CODER_MODEL, 1], [LOCAL_PC_MODEL, 1 + lead]]);
+    const result = await selectAdaptiveLocalModel({ phase: 'IMPLEMENT', telemetry: { cpu_percent: 5 }, coderIssueStats, verifiedCoderSuccesses });
+    assert.equal(result.ok, true);
+    assert.equal(result.model, expected, JSON.stringify({ observations, lead }));
+    assert.equal(result.cloudFallbackAllowed, false);
+  }
+});
