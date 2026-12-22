@@ -370,8 +370,12 @@ test('Council recovery requires an answered Teacher receipt bound to the exact j
   teacher_bridge:{status:'ANSWERED',request:{request_id:requestId,target_sha:sha,provenance:{job_id:'job-1'},
    spec:{strategy_recovery_review:{kind:'STRATEGY_RECOVERY_REVIEW_ONLY'}}}}
  }};
+ job.result_json.teacher_bridge.review=structuredClone(job.result_json.max2_strategy_recovery_review.review);
  const proposal=proofStrategyCouncilProposal(job);
  assert.equal(proposal.teacherRequestId,requestId);
+ const mismatched=structuredClone(job);
+ mismatched.result_json.teacher_bridge.review.feedback='Different recommendation';
+ assert.equal(proofStrategyCouncilProposal(mismatched),null);
  assert.equal(proposal.executionAuthorized,false);
  assert.equal(proposal.replay,false);
  for(const mutate of [
