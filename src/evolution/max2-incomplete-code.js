@@ -10,7 +10,7 @@ import {AUTONOMY_RUNTIME_LEASE_KEY} from './autonomy-runtime-lease.js';
 import {MAINTENANCE_FENCE_ID} from '../maintenance/maintenance-gate.js';
 import {SINGLE_FLIGHT_AUTONOMY_JOB_SQL} from './provider-exhaustion-rotation.js';
 import {hasResumedMax2TeacherSlot,isMax2LocalTeacherApproval} from './max2-preteacher-admission.js';
-import {verifyMax2LocalTeacherApprovalReceipt} from './max2-local-teacher-review.js';
+import {verifyMax2LocalTeacherApprovalReceipt,inspectRejectedProofPair} from './max2-local-teacher-review.js';
 import {createMax2LocalOperation} from './max2-local-step.js';
 import {candidateLaunch,signedPackageReviewMatches} from './max2-candidate-qualification.js';
 import {makeMax2OneClickIntent,readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
@@ -131,54 +131,66 @@ async function verifyInference(db,job,policy,end){
 // A retry counter is not evidence that an earlier generation failed. Bind
 // the previous immutable archive to this mission and compare it again in
 // the transaction that yields the slot. Never fetch or replay model output.
-async function priorCodeFailure(db,job){
- const hint=job.result_json.max2_code_recovery;
- if(!/^max2-incomplete-code:[a-f0-9]{64}$/.test(hint.archive||''))return null;
+const planReason='MAX2_LOCAL_PROOF_PAIR_REJECTED';
+const recoveryField=planning=>planning?'max2_plan_recovery':'max2_code_recovery';
+const archivePrefix=planning=>planning?'max2-rejected-plan:':'max2-incomplete-code:';
+async function priorFailure(db,job,planning){
+ const field=recoveryField(planning),hint=job.result_json[field],prefix=archivePrefix(planning);
+ if(!hint.archive?.startsWith(prefix)||!/^[a-f0-9]{64}$/.test(hint.archive.slice(prefix.length)))return null;
  const row=await db.prepare('SELECT last_seen,status,metadata_json FROM dev_bridge_state WHERE bridge_id=?').bind(hint.archive).first();
  if(!row||!['INCOMPLETE','REJECTED'].includes(row.status))return null;
  const previous=JSON.parse(row.metadata_json),prior=previous.job,old=prior?.result_json;
  const receipt=old?.max2_local_journal?.at(-1);
  if(!time(row.last_seen)||previous.replaySafe!==false||previous.reason!==hint.reason||
-    (row.status==='INCOMPLETE'?!terminalCodes.has(hint.reason):
-      !['MAX2_PROOF_EDITS_INVALID','MAX2_PROOF_TEMPLATE_COPIED'].includes(hint.reason)||!/^[a-f0-9]{64}$/.test(previous.resultDigest))||
+    (row.status==='INCOMPLETE'?planning||!terminalCodes.has(hint.reason):
+      !(planning?[planReason]:['MAX2_PROOF_EDITS_INVALID','MAX2_PROOF_TEMPLATE_COPIED']).includes(hint.reason)||!/^[a-f0-9]{64}$/.test(previous.resultDigest))||
     prior?.id!==job.id||prior.requested_by!==job.requested_by||prior.status!=='TEACHER_APPROVED'||
     prior.optional_context?.roadmap_id!==job.optional_context.roadmap_id||
-    (old?.max2_code_recovery?.attempt??0)!==hint.attempt-1||
+    (old?.[field]?.attempt??0)!==hint.attempt-1||
     !hint.previous_request||old.teacher_bridge?.request?.request_id!==hint.previous_request||
     hint.previous_request===job.result_json.teacher_bridge.request.request_id||
-    receipt?.nodeId!==node||receipt.commandId===job.result_json.max2_local_journal.at(-1).commandId||
-    hint.archive!=='max2-incomplete-code:'+await planSha256(JSON.stringify([job.id,receipt.commandId,receipt.planDigest])))return null;
+    receipt?.nodeId!==(planning?'max2-plan-2':node)||receipt.commandId===job.result_json.max2_local_journal.at(-1).commandId||
+    hint.archive!==prefix+await planSha256(JSON.stringify([job.id,receipt.commandId,receipt.planDigest])))return null;
  return [hint.archive,row.last_seen,row.status,row.metadata_json];
 }
 
-export async function recoverIncompleteCode({env,job,runtimeLeaseOwner:owner,signal}){
+export const recoverIncompleteCode=options=>recoverBeforePackage(options,false);
+export const recoverRejectedPlan=options=>recoverBeforePackage(options,true);
+
+async function recoverBeforePackage({env,job,runtimeLeaseOwner:owner,signal},planning){
  const db=env.DB,j=job?.result_json;
  if(signal?.aborted||!owner||job?.status!=='TEACHER_APPROVED'||job.requested_by!=='mel-autonomy'||
     !job.optional_context?.roadmap_id||job.optional_context.work_mode==='VERIFY_RUNTIME'||
-    j?.max2_local_journal?.at(-1)?.nodeId!==node||j.bridge_preparation||j.bridge_preparation_attempt||
+    j?.max2_local_journal?.at(-1)?.nodeId!==(planning?'max2-plan-2':node)||j.bridge_preparation||j.bridge_preparation_attempt||
     j.dev_bridge||j.bridge_package||j.max2_delivery_result||j.candidate_ci_failure||j.max2_repair_revision||
     j.repair_cycle||j.max2_council_journal||j.mentor_proposal_checkpoint||j.council_review||j.autonomy_completion||j.teacher_handoff||
     j.last_teacher_handoff||job.patch_json||!same(job.files_json,[])||!same(job.tests_json,[]))return null;
- const last=j.max2_local_journal.at(-1),count=j.max2_code_recovery?.attempt??0;
+ const last=j.max2_local_journal.at(-1),count=j[recoveryField(planning)]?.attempt??0;
  if(!Number.isSafeInteger(count)||count<0||count>MAX_AUTONOMOUS_REPAIR_ATTEMPTS)return null;
  const pass=j.autonomy_queue_pass;
  const exhausted=count===MAX_AUTONOMOUS_REPAIR_ATTEMPTS;
  const defer=count>0&&(!pass||pass.round===1||exhausted);
  if(defer&&pass&&pass.round!==1&&!hasResumedMax2TeacherSlot(job))return null;
- const end=await db.prepare(readCommand).bind(last.commandId,last.deviceId).first();
- if(end?.status==='SUCCEEDED'){
-  if(!job.optional_context.proof_recipe_only||!j.teacher_bridge?.request?.spec?.local_proof_code)return null;
- }else if(!emptyGeneration(end,last))return null;
+ let end;
+ if(!planning){
+  end=await db.prepare(readCommand).bind(last.commandId,last.deviceId).first();
+  if(end?.status==='SUCCEEDED'){
+   if(!job.optional_context.proof_recipe_only||!j.teacher_bridge?.request?.spec?.local_proof_code)return null;
+  }else if(!emptyGeneration(end,last))return null;
+ }
  const row=await db.prepare("SELECT last_seen,status,metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first();
  const c=JSON.parse(row.metadata_json),scope=candidateLaunch(env,c),policy=readMax2OneClickPolicy(env);
  if(!scope?.deliveryRun||!policy||!c.max_remembered||c.owner_stopped||c.repair_invalid)return null;
- const verified=await verifyInference(db,job,policy,end);
+ const verified=planning?await inspectRejectedProofPair({env,job,policy}):await verifyInference(db,job,policy,end);
  if(!verified)return null;
- const {a,bindings,rejection}=verified;
- const reason=rejection?.reason??verified.interruption;
+ const {a,rejection}=verified;
+ const bindings=planning?verified.commands.flatMap(x=>[x.commandId,x.deviceId,x.status,x.session_id,x.plan_json,
+  x.result_json,x.error_code,x.created_at,x.claimed_at,x.finished_at]):verified.bindings;
+ const reason=planning?planReason:rejection?.reason??verified.interruption;
  if(!reason)return null;
- const prior=defer?await priorCodeFailure(db,job):null;
- if(defer&&!prior)return null;
+ const needsPrior=defer||planning&&count>0;
+ const prior=needsPrior?await priorFailure(db,job,planning):null;
+ if(needsPrior&&!prior)return null;
  if(a.ownerControlVersion<scope.decisionAt||a.ownerControlVersion>scope.ownerControlVersion)return null;
  if(c.max2_cutover){
   if(c.max2_cutover.ownerControlVersion!==a.ownerControlVersion||
@@ -190,7 +202,7 @@ export async function recoverIncompleteCode({env,job,runtimeLeaseOwner:owner,sig
  const t=snapshot.teacher;
  if(!t||j.max2_local_journal.some(r=>r.commandId===t.commandId))return null;
  bindings.push(t.commandId,t.deviceId,t.status,t.session_id,t.plan_json,t.result_json,t.error_code,t.created_at,t.claimed_at,t.finished_at);
- const key='max2-incomplete-code:'+await planSha256(JSON.stringify([job.id,last.commandId,last.planDigest]));
+ const key=archivePrefix(planning)+await planSha256(JSON.stringify([job.id,last.commandId,last.planDigest]));
  const now=Math.max(Date.now(),job.updated_at+1,c.updated_at+1);
  const next={...c,updated_at:now};
  delete next.max2_cutover;
@@ -202,18 +214,21 @@ export async function recoverIncompleteCode({env,job,runtimeLeaseOwner:owner,sig
  // As in the canonical queue, a spent round is retained, never auto-claimed.
  const status=defer?'QUEUED':'PLANNING';
  const queue=defer?{passive:true,round:exhausted?3:2,deferred_at:now,previous_status:job.status}:pass;
+ // Keep independent failure histories. A planning error must not reset
+ // the coding strategy, and a code retry must keep its corrected format.
  const result=JSON.stringify({autonomy_queue_pass:queue,max2_validation:j.max2_validation,
-  max2_code_recovery:{archive:key,attempt:exhausted?count:count+1,reason,previous_request:a.teacherRequestId,
+  [recoveryField(!planning)]:j[recoveryField(!planning)],
+  [recoveryField(planning)]:{archive:key,attempt:exhausted?count:count+1,reason,previous_request:a.teacherRequestId,
    ...(exhausted?{exhausted:true}:{}),
-   ...(rejection||j.max2_code_recovery?.rejected_proof?{rejected_proof:true}:{})}});
- const archive=JSON.stringify({event:crypto.randomUUID(),job,reason,resultDigest:rejection?.digest,deliveryRun:scope.deliveryRun,replaySafe:false});
+   ...(planning?{issues:verified.issues,archived_at:now}:rejection||j.max2_code_recovery?.rejected_proof?{rejected_proof:true}:{})}});
+ const archive=JSON.stringify({event:crypto.randomUUID(),job,reason,resultDigest:planning?verified.digest:rejection?.digest,deliveryRun:scope.deliveryRun,replaySafe:false});
  const guard=" AND status='TEACHER_APPROVED' AND requested_by='mel-autonomy' AND id=("+SINGLE_FLIGHT_AUTONOMY_JOB_SQL+")"+
    " AND updated_at=? AND goal=? AND json(result_json)=json(?) AND json(files_json)=json('[]') AND json(tests_json)=json('[]')"+
    " AND json(optional_context) IS json(?) AND json(plan_json) IS json(?) AND COALESCE(patch_json,'null')='null'"+
    " AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control' AND status=? AND last_seen=? AND metadata_json=?)"+
    " AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=? AND last_seen>?)"+
-   " AND NOT EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND COALESCE(upper(status),'') NOT IN ('CLEAR','RUNNING'))"+commandFence.repeat(4);
- const state=rejection?'REJECTED':'INCOMPLETE';
+   " AND NOT EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND COALESCE(upper(status),'') NOT IN ('CLEAR','RUNNING'))"+commandFence.repeat(bindings.length/10);
+ const state=planning||rejection?'REJECTED':'INCOMPLETE';
  const priorGuard=prior?' AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND last_seen=? AND status=? AND metadata_json=?)':'';
  const archiveRow=db.prepare("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM dev_jobs WHERE id=?"+guard+priorGuard+")")
   .bind(key,now,state,archive,job.id,job.updated_at,job.goal,JSON.stringify(j),JSON.stringify(job.optional_context),
@@ -228,6 +243,9 @@ export async function recoverIncompleteCode({env,job,runtimeLeaseOwner:owner,sig
  if(signal?.aborted)return null;
  const written=await db.batch([archiveRow,reopen,release]);
  if(written.length!==3||!written.every(x=>x.meta?.changes===1))return null;
+ if(planning)return {handled:true,kind:defer?'LOCAL_TEACHER_PARKED':'LOCAL_PLAN_REJECTION_ARCHIVED',
+  code:defer?(exhausted?'MAX2_LOCAL_PLAN_RETRY_LIMIT':'MAX2_LOCAL_PLAN_DEFERRED'):'MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED',
+  advanced:!defer,releaseAuthorized:false,cloudFallbackAllowed:false};
  if(defer)return {handled:true,kind:'LOCAL_CODE_DEFERRED',code:exhausted?'MAX2_LOCAL_CODE_RETRY_LIMIT':'MAX2_LOCAL_CODE_DEFERRED',
   advanced:false,releaseAuthorized:false,cloudFallbackAllowed:false};
  return {handled:true,kind:rejection?'LOCAL_CODE_REJECTION_ARCHIVED':'LOCAL_CODE_FAILURE_ARCHIVED',code:'MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED',

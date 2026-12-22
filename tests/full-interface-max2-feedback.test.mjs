@@ -16,6 +16,9 @@ test('MAX2 cycle feedback follows a newer watchdog, preserves other actions and 
   assert.doesNotMatch(deferred,/progression|terminé|réussi/);
   assert.doesNotMatch(api.autonomyCycleFeedback('Cycle MEL',{max2:{kind:'WAIT',code:'MAX2_LOCAL_PLAN_DEFERRED'}}),/second passage/);
   const tick={advanced:true,max2:{kind:'LOCAL_TEACHER_STALE_ARCHIVED',code:'MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED'}};
+  const pair={...tick,max2:{...tick.max2,kind:'LOCAL_PLAN_REJECTION_ARCHIVED'}};
+  assert.match(api.autonomyCycleFeedback('Cycle MEL',pair),/Deux plans rejetés et archivés.*Teacher/);
+  assert.doesNotMatch(api.autonomyCycleFeedback('Cycle MEL',{...pair,paused:true}),/plans rejetés/);
   for(const kind of ['LOCAL_CODE_REJECTION_ARCHIVED','LOCAL_CODE_FAILURE_ARCHIVED']){
     const archived={...tick,max2:{...tick.max2,kind}};
     assert.match(api.autonomyCycleFeedback('Cycle MEL',archived),/code archivé.*sans renvoi/);
@@ -48,6 +51,7 @@ test('MAX2 cycle feedback follows a newer watchdog, preserves other actions and 
   update(7,'AUTONOMY_TICK_TIMEOUT','NO_PROGRESS');
   assert.match(desktop.textContent,/Délai du cycle dépassé.*reçus/);
   const cases=[
+    ['MAX2_LOCAL_PLAN_RETRY_LIMIT','LOCAL_TEACHER_PARKED',/essais de plan épuisés/i],
     ['AUTONOMY_TICK_TIMEOUT','TICK_TIMEOUT',/Délai du cycle dépassé.*reçus/],
     ['MAX2_LOCAL_TEACHER_RETRY_READY','LOCAL_TEACHER_RETRY_ARCHIVED',/prochain cycle.*aucun plan validé/i],
     ['MAX2_LOCAL_CODE_DEFERRED','LOCAL_CODE_DEFERRED',/code à revoir au second passage/i],

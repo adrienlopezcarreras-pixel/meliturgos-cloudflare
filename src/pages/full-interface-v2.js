@@ -1891,6 +1891,10 @@ function autonomyCycleFeedback(label,tick){
     return label+' · Délai du cycle dépassé. Je vérifierai les reçus au prochain cycle avant de reprendre.';
   if(tick?.paused!==true&&tick?.max2?.kind==='LOCAL_TEACHER_RETRY_ARCHIVED'&&reason==='MAX2_LOCAL_TEACHER_RETRY_READY')
     return label+' · Tentative Teacher archivée. Je revérifierai le PC et la version au prochain cycle. Aucun plan validé.';
+  if(tick?.paused!==true&&tick?.max2?.kind==='LOCAL_PLAN_REJECTION_ARCHIVED'&&reason==='MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED')
+    return label+' · Deux plans rejetés et archivés. Nouvelle revue Teacher avant de demander un autre plan.';
+  if(tick?.paused!==true&&tick?.max2?.kind==='LOCAL_TEACHER_PARKED'&&reason==='MAX2_LOCAL_PLAN_RETRY_LIMIT')
+    return label+' · Essais de plan épuisés pour cette mission. Les reçus sont conservés et la place est libre.';
   if(tick?.paused!==true&&reason==='MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED'&&
      ['LOCAL_CODE_FAILURE_ARCHIVED','LOCAL_CODE_REJECTION_ARCHIVED'].includes(tick?.max2?.kind))
     return label+' · Essai de code archivé. Reprise de la revue Teacher sans renvoi de commande.';
@@ -1945,6 +1949,8 @@ function syncCycleFeedback(wd,control,resetEpoch){
       next.text=autonomyCycleFeedback('Dernier cycle MAX2',{progress:{block_reason:wd.last_block_reason}});
     if(reason===' · MAX2_LOCAL_PLAN_DEFERRED')
       next.text='Dernier cycle MAX2 · Plan reporté au second passage. Les autres missions peuvent avancer.';
+    if(reason===' · MAX2_LOCAL_PLAN_RETRY_LIMIT')
+      next.text='Dernier cycle MAX2 · Essais de plan épuisés pour cette mission. Les reçus sont conservés et la place est libre.';
     if(reason===' · MAX2_LOCAL_TEACHER_RETRY_READY')
       next.text='Dernier cycle MAX2 · Nouvelle revue Teacher à préparer au prochain cycle. Aucun plan validé.';
     if(reason===' · MAX2_LOCAL_CODE_DEFERRED')
@@ -2023,6 +2029,9 @@ function activityMarkup(a){
     wd.last_job_status===selected.status&&Number.isSafeInteger(selected.updated_at)&&
     at>=selected.updated_at&&at>=Number(c.updated_at||0)&&at<=now&&now-at<=900000;
   const showReason=live&&(!a.max2||current);
+  const reasonLabel=wd.status==='WAITING_EXTERNAL'&&!wd.tripped?
+    (wd.last_block_reason==='MAX2_LOCAL_TEACHER_RETRY_READY'?'Nouvelle revue Teacher prévue au prochain cycle · ':'En attente · '):
+    wd.status==='BLOCKED'||wd.tripped?'Raison du blocage · ':'Dernier état · ';
   const guard=c.paused?'PAUSED':awaitingCycle?'En attente du prochain cycle':wd.status||'—';
   let mode='Autonomie supervisée (chaque plan attend ta validation)';
   if(c.paused){
@@ -2051,7 +2060,7 @@ function activityMarkup(a){
       ?(wd.last_advanced_at
         ?'<div class="act-kv">Le cycle précédent n’a pas encore rendu le bail. Les travaux suivants attendent.</div>'
         :'<div class="act-kv">Le bail est pris, mais aucune étape n’a été écrite. Les travaux en file ne sont pas encore partis.</div>')
-      :(showReason&&wd.last_block_reason?'<div class="act-kv">Raison du blocage : '+esc(wd.last_block_reason)+'</div>':''))
+      :(showReason&&wd.last_block_reason?'<div class="act-kv">'+reasonLabel+esc(wd.last_block_reason)+'</div>':''))
     +'<div class="act-kv">Compteurs MAX : '+esc(wc.jobs_created??'—')+' créés · '+esc(wc.jobs_completed??'—')+' terminés · '+esc(wc.blocked_ticks??'—')+' cycles bloqués</div>'
     +(a.max2?'<div class="act-kv">'+(a.max2.local_ready?(pc?.online===true?'PC disponible pour une demande locale.'+
         (pc.max2_profile==='balanced'?' Équilibré · 35 %':pc.max2_profile==='performance'?' Performances · 60 %':pc.max2_profile==='light'?' Léger · 15 %':''):'Modèle local disponible. Connexion du pont d’exécution à confirmer.'):

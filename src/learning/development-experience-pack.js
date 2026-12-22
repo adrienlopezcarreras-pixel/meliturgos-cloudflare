@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-parametres-du-plan-revu-20261222',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Reprendre deux plans locaux invalides sans dépendre d’un changement de version.',
+    input: 'Les commandes ont réussi mais les deux réponses échouent aux contrôles. Un chemin est erroné et un détail manque.',
+    before: 'Attendre une autre version et demander aux modèles de recopier les paramètres imposés par la mission.',
+    after: 'Vérifier séparément les deux reçus et garder toute réponse valable. Après deux rejets, archiver les preuves sous contrôle du mandat et demander une nouvelle revue. Fixer le chemin inspecté dans le contrat et exiger du modèle les six détails complets dans une seule réponse.',
+    rationale: 'Séparer les paramètres vérifiés des choix à produire évite les erreurs de copie. Une réponse incertaine, un retrait du mandat ou une modification concurrente doit empêcher la reprise.',
+    tests: ['tests/helpers/max2-code-rejection.mjs','tests/max2-local-plan-json.test.mjs','tests/active-mission-diagnostics.test.mjs'],
+    tags: ['max2','planning','receipts','teacher'],
+    validated: true,
+    quality: 1,
+    created_at: 1797914521278
+  }),
+  Object.freeze({
     id: 'codex-max2-controle-d1-par-etape-20261222',
     source: 'codex',
     domain: 'autonomy',

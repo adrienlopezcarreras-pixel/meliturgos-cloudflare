@@ -9,7 +9,7 @@ import {prepareLocalDevelopmentRequest} from '../../src/evolution/development-pr
 import {proofRecipeRoadmapItem} from '../../src/roadmap/proof-recipe-contracts.js';
 import {roadmapCodeMissionGoal,roadmapCodeMissionContext} from '../../src/evolution/roadmap-code-missions.js';
 import {makeMax2OneClickIntent} from '../../src/evolution/max2-one-click-policy.js';
-import {recoverIncompleteCode} from '../../src/evolution/max2-incomplete-code.js';
+import {recoverIncompleteCode,recoverRejectedPlan} from '../../src/evolution/max2-incomplete-code.js';
 import {coreMessages} from '../../src/evolution/max2-coordination.js';
 import {singleFlightAutonomyMission} from '../../src/evolution/provider-exhaustion-rotation.js';
 import {AutonomySupervisor} from '../../src/evolution/autonomy-supervisor.js';
@@ -19,8 +19,17 @@ const item=proofRecipeRoadmapItem({id:'GEN2-06',title:'Conversation Service',pri
 const plan={decision:'IMPLEMENT',path:item.code_paths[0],live_checks:'',fix:'check history',reuse:'conversation service',
  test:'reject missing entries',risk:'empty archive',rollback:'revert changes',acceptance:'two cases pass'};
 const valid={handler:'async input=>{if(!env.history?.length)throw Error("EMPTY");return {ok:env.history.length>0}}',fixture:{history:[1]}};
+const {decision,path,live_checks,...details}=plan;
+const nativePlan={DECISION:decision,FICHIERS:path,LIVE_CHECKS:live_checks,CHANGEMENTS:details.fix,
+ REUTILISATION:details.reuse,TESTS:details.test,RISQUES:details.risk,ROLLBACK:details.rollback,CRITERES_DE_FIN:details.acceptance};
+function planningReply(n,mode){
+ if(n===6)return mode==='plan native'?{...nativePlan,FICHIERS:'src/wrong.js'}:{...plan,path:'src/wrong.js'};
+ if(n===7)return mode==='plan native'?{...nativePlan,TESTS:''}:mode==='plan valid'?plan:{...plan,test:''};
+ if(n===9||n===10)return mode==='plan repeat'?{...details,risk:''}:details;
+ if(n===11||n===8&&mode==='plan valid')return {check:'env.history?.length > 0',fixture:{history:[1]}};
+}
 export function registerCodeRejection({fixture,sha}){
- for(const mode of ['in place','after release','yield','interrupt','exhausted',...Object.keys(interruptions)])test('V7 code rejection reopens only a confirmed invalid proposal '+mode,()=>fixture(async f=>{
+ for(const mode of ['in place','after release','yield','interrupt','exhausted','plan pair','plan native','plan valid','plan repeat',...Object.keys(interruptions)])test('V7 code rejection reopens only a confirmed invalid proposal '+mode,()=>fixture(async f=>{
   const rotate=mode==='after release'||mode==='unclaimed'||mode==='cancelledAfterRelease';
   const {db,env,control,canonical,job}=f;
   let head=sha;
@@ -136,12 +145,80 @@ export function registerCodeRejection({fixture,sha}){
   assert.deepEqual(await row(),initial);
   assert.equal(await attempt(),null);
   assert.equal(f.dispatches(),4);
+  if(mode==='plan native')await db.prepare("UPDATE computer_devices SET metadata=json_set(metadata,'$.max2_structured_plan_contract','v1') WHERE id='pc-1'").run();
   assert.equal((await tick()).max2?.kind,'TEACHER_REQUEST_QUEUED');
   const fresh=(await read()).result_json.teacher_bridge.request;
   assert.notEqual(fresh.request_id,j.teacher_bridge.request.request_id);
   assert.equal(fresh.target_sha,head);
   assert.equal(fresh.spec.local_proof_code,'check-fixture-v2');
   assert.equal(f.dispatches(),4);
+  if(mode.startsWith('plan ')){
+   for(let n=0;n<12&&(await read()).result_json.work_dag?.status!=='COMPLETED';n++)last=await tick();
+   const pair=await read(),p=pair.result_json;
+   assert.equal(f.dispatches(),7,JSON.stringify(last.max2||last.progress));
+   const retry=()=>recoverRejectedPlan({env,job:pair,runtimeLeaseOwner:f.lease});
+   const current=JSON.parse((await db.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first()).metadata_json);
+   const rows=async()=>db.prepare('SELECT * FROM computer_commands ORDER BY id').all();
+   const old=await rows();
+   if(mode==='plan valid'){
+    assert.equal(await retry(),null);
+    assert.deepEqual(await rows(),old);
+   }else{
+    await write({...current,owner_stopped:true,paused:true,max_autonomy:false});
+    assert.equal(await retry(),null);
+    await write(current);
+    if(mode==='plan native'){
+     head='7'.repeat(40);
+     const v=Math.max(current.owner_control_version+1,Date.now());
+     delete current.max2_cutover;delete current.max2_one_click_review;
+     Object.assign(current,{launch_approved_sha:head,updated_at:v,owner_control_version:v,source:'verified-release-restore',reason:'owner-max-autonomy'});
+     current.max2_continuity.ownerVersion=v;
+     current.max2_one_click_intent=makeMax2OneClickIntent(f.policy,current,v);
+     await write(current);
+     Object.assign(env,{MEL_DEPLOYED_GIT_SHA:head,MEL_CANONICAL_CANDIDATE_SHA:head});
+    }
+    const cmd=p.max2_local_journal[1].commandId;
+    const replace=value=>db.prepare('UPDATE computer_commands SET result_json=? WHERE id=?').bind(value,cmd).run();
+    const raw=old.results.find(r=>r.id===cmd).result_json;
+    const batch=db.batch;
+    let raced=false;
+    db.batch=async statements=>{
+     if(statements.length===3){raced=true;await replace('{}');}
+     return batch.call(db,statements);
+    };
+    try{assert.equal(await retry(),null);assert.ok(raced);}
+    finally{db.batch=batch;await replace(raw);}
+    assert.deepEqual(await read(),pair);
+    const resume=await tick();
+    assert.equal(resume.max2?.kind,'LOCAL_PLAN_REJECTION_ARCHIVED',JSON.stringify(resume.max2||resume.progress));
+    const reset=await read(),hint=reset.result_json.max2_plan_recovery;
+    assert.equal(reset.status,'PLANNING');
+    assert.equal(hint.attempt,1);
+    assert.deepEqual(reset.result_json.max2_code_recovery,recovery);
+    const watch=await recordAutonomyProgressWatchdog(db,resume,{maxAutonomy:true,now:reset.updated_at+1});
+    const messages=coreMessages({control:current,access:{scope:'CANDIDATE_PENDING',delivery:true},active:reset,watchdog:watch,now:reset.updated_at+2});
+    assert.match(messages.map(m=>m.text).join(' '),/archivé deux plans.*Teacher/);
+    assert.equal(await retry(),null);
+    assert.deepEqual(await rows(),old);
+    const snap=await db.prepare('SELECT metadata_json FROM dev_bridge_state WHERE bridge_id=?').bind(hint.archive).first();
+    assert.deepEqual(JSON.parse(snap.metadata_json).job.result_json,p);
+    assert.equal((await tick()).max2?.kind,'TEACHER_REQUEST_QUEUED');
+    const req=(await read()).result_json.teacher_bridge.request;
+    assert.notEqual(req.request_id,fresh.request_id);
+    assert.equal(req.target_sha,head);
+    assert.equal(req.spec.local_proof_format,'details-en-v4');
+    assert.equal(req.spec.local_proof_path,item.code_paths[0]);
+    assert.equal(req.spec.local_proof_code,'check-fixture-v2');
+    assert.equal(f.dispatches(),7);
+    if(mode==='plan repeat'){
+     for(let n=0;n<12&&(await read()).status!=='QUEUED';n++)last=await tick();
+     assert.equal(last.max2?.code,'MAX2_LOCAL_PLAN_DEFERRED',JSON.stringify(last.max2||last.progress));
+     assert.equal(f.dispatches(),10);
+     assert.equal((await read()).result_json.autonomy_queue_pass.passive,true);
+     return;
+    }
+   }
+  }
   const repeat=['yield','interrupt','exhausted'].includes(mode);
   if(repeat){
    for(let n=0;n<12&&f.dispatches()<8;n++)last=await tick();
@@ -227,7 +304,7 @@ export function registerCodeRejection({fixture,sha}){
   for(let n=0;n<12&&!(await read()).result_json.bridge_preparation;n++)last=await tick();
   const corrected=await read();
   assert.equal(corrected.result_json.bridge_preparation?.status,'READY',JSON.stringify(last.max2||last.progress));
-  assert.equal(f.dispatches(),repeat?12:8);
+  assert.equal(f.dispatches(),repeat?12:['plan pair','plan native'].includes(mode)?11:8);
   assert.notEqual(corrected.result_json.max2_local_journal.at(-1).commandId,rec.commandId);
   assert.deepEqual(await row(),initial);
   assert.equal(corrected.id,job.id);
@@ -236,7 +313,7 @@ export function registerCodeRejection({fixture,sha}){
   assert.equal(corrected.result_json.max2_council_journal,undefined);
   }finally{cleanup();}
  },{runtimeGenerated:true,correctedPrompt:true,proofTask:'text',planningVersion:7,
-    replyToCode:n=>[2,3].includes(n%4)?plan:n%4!==0?null:
+    replyToCode:n=>mode.startsWith('plan ')&&n>=6?planningReply(n,mode):[2,3].includes(n%4)?plan:n%4!==0?null:
       n===8&&!['yield','interrupt','exhausted'].includes(mode)?{check:'env.history?.length > 0',fixture:{history:[1]}}:
       n===12&&mode==='yield'?['env.history?.length > 0',{history:[1]}]:
       {handler:'async input=>{return {ok:true}}',fixture:{history:[1]}}}));

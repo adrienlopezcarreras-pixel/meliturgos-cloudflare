@@ -311,6 +311,12 @@ test('Activity prioritizes an owner pause and never blames the current mission f
   control:{paused:false,max_autonomy:true},max2:{runtime_enabled:true,package_enabled:false},
   watchdog:{last_job_id:f.job.id,last_job_status:f.job.status,last_tick_at:new Date(f.now).toISOString(),
    status:'WAITING_EXTERNAL',last_block_reason:'MAX2_LOCAL_PLANNING_ONLY_COMPLETE'}};
+ const ready={...activity.watchdog,last_block_reason:'MAX2_LOCAL_TEACHER_RETRY_READY'};
+ const pending=render({...activity,watchdog:ready});
+ assert.match(pending,/Nouvelle revue Teacher prévue au prochain cycle · MAX2_LOCAL_TEACHER_RETRY_READY/);
+ assert.doesNotMatch(pending,/Raison du blocage/);
+ assert.match(render({...activity,watchdog:{...ready,status:'BLOCKED',last_block_reason:'MAX2_LOCAL_TERMINAL_FAILURE'}}),
+   /Raison du blocage · MAX2_LOCAL_TERMINAL_FAILURE/);
  const {formatVerifiedAutonomyRuntimeResponse:answer}=await import('../../src/api/response-grounding.js');
  for(const [scope,visible,reply] of [['CANDIDATE_PENDING',/attente de Teacher/,/revue Teacher/],
    ['PLAN',/plan en cours de contrôle/,/plan est en cours de contrôle/],['OBSERVE',/démarrage du codeur à vérifier/,/confirmer le démarrage du codeur/]]){
