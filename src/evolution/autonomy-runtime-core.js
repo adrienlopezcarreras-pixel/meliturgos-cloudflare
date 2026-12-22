@@ -803,7 +803,9 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
           const saved=await repository.update(current.id,{result_json:{...result,teacher_bridge:null,
             max2_strategy_recovery_review:null,max2_strategy_council:null,
             teacher_bridge_history:[...history,archived]}},{expected:current});
-          if(saved?.result_json?.teacher_bridge!==null||JSON.stringify(saved.result_json.teacher_bridge_history?.at(-1))!==JSON.stringify(archived))
+          if(saved?.result_json?.teacher_bridge!==null||saved.result_json.max2_strategy_recovery_review!==null||
+             saved.result_json.max2_strategy_council!==null||
+             JSON.stringify(saved.result_json.teacher_bridge_history)!==JSON.stringify([...history,archived]))
             throw Object.assign(new Error('MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'),{code:'MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'});
           throw Object.assign(new Error('MAX2_STRATEGY_CANDIDATE_REINSPECTION_REQUIRED'),{code:'MAX2_STRATEGY_CANDIDATE_REINSPECTION_REQUIRED'});
         }
