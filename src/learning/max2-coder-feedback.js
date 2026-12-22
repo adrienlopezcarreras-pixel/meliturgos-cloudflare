@@ -93,7 +93,7 @@ export async function readPinnedCoderIssueStats(db,specs,observationWindow=null)
   if(matches.length!==1||matches[0].modelDigest!==e.modelDigest||![LOCAL_PC_MODEL,LOCAL_PC_CODER_MODEL].includes(e.model))continue;
   seen.add(e.operationId);
   const stats=counts.get(e.model)||{observations:0,rejections:0};
-  if(observationWindow instanceof Map&&e.issue==='PARSED')observationWindow.set(e.operationId,{model:e.model,modelDigest:e.modelDigest,resultDigest:e.resultDigest});
+  if(observationWindow instanceof Map&&e.issue==='PARSED')observationWindow.set(e.operationId,{model:e.model,modelDigest:e.modelDigest,resultDigest:e.resultDigest,performance:normalizeOllamaPerformanceEvidence(e.performance)});
   stats.observations++;
   if(isCoderFeedback(e.issue))stats.rejections++;
   counts.set(e.model,stats);
@@ -204,4 +204,25 @@ export function matchesCoderPublication(job,evidence){
   digest(publication.planDigest)&&publication.planDigest===intent.planDigest&&
   digest(publication.packageDigest)&&publication.packageDigest===provenance.package_sha256&&
   digest(publication.publicationDigest);
+}
+
+// Advisory performance only, using the same bounded parsed observation window.
+// Never pool different model digests or treat residency as GPU capacity.
+export async function readPinnedCoderPerformance(db,specs){
+ const window=new Map(), samples=new Map();
+ await readPinnedCoderIssueStats(db,specs,window);
+ for(const e of window.values()){
+  const p=e.performance;
+  if(!p||!(p.output_tokens>0)||!(p.eval_duration_ns>0))continue;
+  const rate=p.output_tokens/(p.eval_duration_ns/1e9);
+  if(!Number.isFinite(rate)||rate<=0||rate>1e6)continue;
+  const entry=samples.get(e.model)||{modelDigest:e.modelDigest,rates:[],gpuResidencySamples:0};
+  entry.rates.push(rate);
+  if(p.gpu_evidence==='OLLAMA_VRAM_RESIDENCY_REPORTED')entry.gpuResidencySamples++;
+  samples.set(e.model,entry);
+ }
+ return new Map([...samples].map(([model,e])=>{
+  const rates=e.rates.sort((a,b)=>a-b),mid=Math.floor(rates.length/2);
+  return [model,{modelDigest:e.modelDigest,observations:rates.length,medianTokensPerSecond:rates.length%2?rates[mid]:(rates[mid-1]+rates[mid])/2,gpuResidencySamples:e.gpuResidencySamples}];
+ }));
 }
