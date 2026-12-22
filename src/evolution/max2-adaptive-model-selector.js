@@ -33,9 +33,21 @@ export function assessLocalResources(telemetry = {}, profile = 'light') {
   const cpuFinite = Number.isFinite(cpu) && cpu >= 0;
   const cpuOk = cpuFinite && cpu < 55;
   const profileOk = profile === 'light' || profile === 'standard';
+  // Companion admission already checks these observations. Recheck supplied
+  // values here so stale or inconsistent snapshots cannot guide selection.
+  const ramOk = !Object.hasOwn(telemetry ?? {}, 'free_ram_mb') ||
+    (Number.isFinite(telemetry.free_ram_mb) && telemetry.free_ram_mb >= 2048);
+  const idleOk = !Object.hasOwn(telemetry ?? {}, 'active_jobs') || telemetry.active_jobs === 0;
+  const now = Date.now();
+  const freshOk = !Object.hasOwn(telemetry ?? {}, 'observed_at') ||
+    (Number.isFinite(telemetry.observed_at) && telemetry.observed_at <= now &&
+      now - telemetry.observed_at <= 10000);
   const load = !cpuOk ? 'high' : cpu < 25 ? 'low' : 'medium';
   return Object.freeze({
-    available: cpuOk && profileOk,
+    available: cpuOk && profileOk && ramOk && idleOk && freshOk,
+    ramOk,
+    idleOk,
+    freshOk,
     cpuOk,
     profileOk,
     load,
