@@ -275,7 +275,11 @@ export async function selectLocalCodeFocus({job,candidateSha,files,feedback,prod
  // after Teacher feedback and after planning. No signed input is shortened.
  // Reserve the compact teaching suffix for new reviewed missions only.
  if(productionContract!==undefined&&productionContract!==1)return null;
- const teachingReserve=productionContract===1?64:0;
+ // A recorded code recovery attempt is a reason to leave more room for
+ // corrective guidance on the next inspection, not to expand edit scope.
+ const attempt=job.result_json?.max2_code_recovery?.attempt;
+ const recoveryReserve=Number.isSafeInteger(attempt)&&attempt>0?Math.min(attempt,3)*48:0;
+ const teachingReserve=productionContract===1?64+recoveryReserve:0;
  const room=1900-bytes(job.goal)-(job.optional_context.source==='error-ledger'?630:340)-teachingReserve;
  if(room<=0)return null;
  const named=new Set(job.goal.match(/[A-Za-z_$][\w$]{3,}/g)||[]);
