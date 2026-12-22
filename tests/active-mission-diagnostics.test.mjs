@@ -366,6 +366,7 @@ test('the two planner receipts report distinct observations, independent of olde
   assert.equal((await read())[1],expected);
  };
  await change("error_code='SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED'","OWNER_AUTHORITY_REVOKED");
+ await change("error_code='SOVEREIGNTY_AI_OWNER_AUTHORITY_CHECK_UNAVAILABLE'","AUTHORITY_CHECK_UNAVAILABLE");
  await change("error_code='PRIVATE'","REPORTED_FAILURE");
  await change("claimed_at=NULL","NO_RECORDED_CLAIM");
  await change("status='PENDING',finished_at=NULL,error_code=NULL,result_json=NULL","PENDING");
