@@ -261,7 +261,7 @@ function unique(file,text){
  const at=file.indexOf(text);
  return at>=0&&file.indexOf(text,at+1)<0;
 }
-export async function selectLocalCodeFocus({job,candidateSha,files,feedback}){
+export async function selectLocalCodeFocus({job,candidateSha,files,feedback,productionContract}){
  const c=initialLocalContract(job);
  if(!c||!Array.isArray(files)||!job.goal)return null;
  const id=job.optional_context.roadmap_id;
@@ -273,7 +273,10 @@ export async function selectLocalCodeFocus({job,candidateSha,files,feedback}){
  const terms=words([c.title,...c.acceptance,...(c.focus_symbols||[]),job.goal].join(' '));
  // Reserve space for a concrete model plan. Actual messages are checked again
  // after Teacher feedback and after planning. No signed input is shortened.
- const room=1900-bytes(job.goal)-(job.optional_context.source==='error-ledger'?630:340);
+ // Reserve the compact teaching suffix for new reviewed missions only.
+ if(productionContract!==undefined&&productionContract!==1)return null;
+ const teachingReserve=productionContract===1?64:0;
+ const room=1900-bytes(job.goal)-(job.optional_context.source==='error-ledger'?630:340)-teachingReserve;
  if(room<=0)return null;
  const named=new Set(job.goal.match(/[A-Za-z_$][\w$]{3,}/g)||[]);
  const fits=pair=>bytes(localEditPrompt('','',pair,feedback))<=room;
