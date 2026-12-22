@@ -725,6 +725,7 @@ async function inspectCandidateCodeUnbounded(env, job, { fetchImpl = fetch, mini
     // The immutable snapshot remains valid evidence even if a later freshness
     // probe is temporarily unavailable. Approval remains bound to snapshotSha.
   }
+  signal?.throwIfAborted();
   const headAfterSha = /^[0-9a-f]{40}$/i.test(String(headAfter?.sha || ''))
     ? String(headAfter.sha).toLowerCase()
     : null;
@@ -732,6 +733,7 @@ async function inspectCandidateCodeUnbounded(env, job, { fetchImpl = fetch, mini
   const feedback=localContract?(isCoderFeedback(advice)?advice:await previousCoderFeedback(env.DB,job).catch(()=>null)):null;
   const localFocus=localContract?await selectLocalCodeFocus({job,candidateSha:snapshotSha,files:contractFiles,feedback:feedback||undefined,
     productionContract:env.MEL_MAX2_TEACHER_PRODUCTION_CONTRACT==='v1'?1:undefined}):null;
+  signal?.throwIfAborted();
   return {
     localFocus,feedback,
     status: 'COMPLETE',
