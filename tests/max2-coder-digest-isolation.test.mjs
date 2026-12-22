@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readPinnedCoderIssueStats, readPinnedVerifiedCoderSuccesses } from '../src/learning/max2-coder-feedback.js';
-import { LOCAL_PC_CODER_MODEL } from '../src/models/local-pc-model.js';
+import { LOCAL_PC_MODEL, LOCAL_PC_CODER_MODEL } from '../src/models/local-pc-model.js';
 
 test('persistent coder outcomes cannot pool distinct digests of the same model', async () => {
   const model = LOCAL_PC_CODER_MODEL;
@@ -22,4 +22,29 @@ test('persistent coder outcomes cannot pool distinct digests of the same model',
     assert.equal((await readPinnedCoderIssueStats(db, ambiguous)).size, 0);
     assert.equal((await readPinnedVerifiedCoderSuccesses(db, ambiguous)).size, 0);
   }
+});
+
+
+test('persisted pinned observations drive the actual adaptive recommendation', async () => {
+  const { recommendPinnedAdaptiveModel } = await import('../src/evolution/max2-adaptive-model-selector.js');
+  const modelSpecs = [LOCAL_PC_CODER_MODEL, LOCAL_PC_MODEL].map((model, i) => ({ model, modelDigest: (i ? 'b' : 'a').repeat(64), deviceId: 'pc-1' }));
+  const rows = [];
+  for (const [i, spec] of modelSpecs.entries()) for (let j = 0; j < 10; j++) {
+    const operationId = 'local-' + (i * 10 + j + 1).toString(16).padStart(64, '0');
+    rows.push({ id: 'max2-coder-' + operationId, evidence_json: JSON.stringify({ ...spec, operationId, resultDigest: 'c'.repeat(64), schema: 'mel.max2.coder-observation/v1', issue: i === 0 ? 'SYNTAX' : 'PARSED', validation: { validated: false } }) });
+  }
+  const db = { prepare() { return { bind() { return { async all() { return { results: [...rows, ...rows] }; } }; } }; } };
+  const coderIssueStats = await readPinnedCoderIssueStats(db, modelSpecs);
+  assert.deepEqual(coderIssueStats.get(LOCAL_PC_CODER_MODEL), { observations: 10, rejections: 10 });
+  assert.deepEqual(coderIssueStats.get(LOCAL_PC_MODEL), { observations: 10, rejections: 0 });
+  const readiness = { ok: true, execution_policy: 'LOCAL_ONLY', device_id: 'pc-1', profile: 'light', adaptive_telemetry: { cpu_percent: 5, free_ram_mb: 4096, active_jobs: 0, observed_at: Date.now(), gpu_available: false } };
+  const args = { readiness, modelSpecs, phase: 'IMPLEMENT' };
+  assert.equal((await recommendPinnedAdaptiveModel(args)).model, LOCAL_PC_CODER_MODEL);
+  const selected = await recommendPinnedAdaptiveModel({ ...args, coderIssueStats });
+  assert.equal(selected.ok, true);
+  assert.equal(selected.model, LOCAL_PC_MODEL);
+  assert.equal(selected.modelDigest, modelSpecs[1].modelDigest);
+  assert.equal(selected.deviceId, 'pc-1');
+  assert.equal(selected.cloudFallbackAllowed, false);
+  assert.equal(selected.activationAuthorized, false);
 });
