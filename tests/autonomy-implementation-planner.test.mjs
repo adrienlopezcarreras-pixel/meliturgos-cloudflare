@@ -873,6 +873,7 @@ for(const [runtimePilot,focused,version,paired,invalidCode,wide,shortProof] of [
    const granted=await setOwnerMaxAutonomy(db,{...launch,expected_updated_at:active.updated_at,max2_cutover_request:request});
    ownerControlVersion=granted.owner_control_version;
    assert.equal(granted.max2_cutover.localPublication,true);
+   if(adaptiveFixture)assert.deepEqual(granted.max2_cutover.implementationSpec,implementationSpec);
    // Control CAS timestamps are monotonic and may be one millisecond ahead
    // of the current wall clock. Do not weaken the production grant fence.
    const clockWait=Math.max(0,granted.max2_cutover.approvedAt-Date.now());
@@ -1064,6 +1065,21 @@ test('media.fixture.verify',async()=>{const id='media.fixture.verify';assert.equ
   }
   assert.equal(terminal.result_json.max2_provider_journal,undefined);
   assert.equal(terminal.result_json.max2_local_journal.length,3);
+  if(adaptiveFixture){
+   const receipt=terminal.result_json.max2_local_journal[2];
+   assert.equal(receipt.deviceId,implementationSpec.deviceId);
+   assert.match(receipt.operationId,/^local-[a-f0-9]{64}$/);
+   const command=await db.prepare('SELECT device_id,plan_json,result_json FROM computer_commands WHERE id=?').bind(receipt.commandId).first();
+   assert.equal(command.device_id,implementationSpec.deviceId);
+   const payload=JSON.parse(command.plan_json).steps[0].payload;
+   const output=JSON.parse(command.result_json).outputs[0];
+   assert.equal(payload.model,implementationSpec.model);
+   assert.equal(payload.model_digest,implementationSpec.modelDigest);
+   assert.equal(output.model,implementationSpec.model);
+   assert.equal(output.model_digest,implementationSpec.modelDigest);
+   assert.equal(terminal.result_json.bridge_preparation.mentor.provenance.model,implementationSpec.model);
+   assert.equal(terminal.result_json.bridge_preparation.mentor.provenance.modelDigest,implementationSpec.modelDigest);
+  }
   assert.equal(terminal.result_json.bridge_preparation.mentor.provenance.executionPolicy,'LOCAL_ONLY');
   assert.equal(terminal.result_json.bridge_preparation.production_deploy_allowed,false);
   const auth=await verifyMax2BridgeAuthorization(db,terminal);
