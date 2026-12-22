@@ -39,7 +39,7 @@ export async function inspectCpuPlanAbort({env,job,record,op,payload,row,now}){
  if(!plan||typeof plan!=='object'||Array.isArray(plan))return null;
  const s=plan.steps?.[0],p=s?.payload;
  if(plan.schema!=='mel.sovereignty.local-command/v1'||plan.owner_authorized!==true||plan.internal_executor!==true||
-    plan.steps?.length!==1||s.action!=='sovereignty.ai.invoke'||p?.local_only!==true||
+    !Array.isArray(plan.steps)||plan.steps.length!==1||s?.action!=='sovereignty.ai.invoke'||p?.local_only!==true||
     p.temperature!==0||p.model!==op.model||p.model_digest!==op.modelDigest||
     !isMax2Profile(p.required_compute_profile)||p.owner_inference_deadline_ms!==record.deadlineAt||
     p.max_tokens!==payload.max_tokens||p.schema_mode!==payload.schema_mode||!same(p.messages,payload.messages))return null;
