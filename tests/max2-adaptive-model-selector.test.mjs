@@ -82,3 +82,13 @@ test('uses performance store ranking when provided', async () => {
   // Ranking reversed the list; first after reverse should be the second original, but only one for GENERAL.
   assert.equal(result.model, LOCAL_PC_MODEL);
 });
+
+test('rejects malformed CPU telemetry without authorizing fallback', async () => {
+  for (const cpu of [null, undefined, '', '0', false, true, NaN, Infinity, -1, 55]) {
+    const result = await selectAdaptiveLocalModel({ telemetry: { cpu_percent: cpu } });
+    assert.equal(result.ok, false);
+    assert.equal(result.code, 'MAX2_LOCAL_RESOURCES_INSUFFICIENT');
+    assert.equal(result.cloudFallbackAllowed, false);
+  }
+  assert.equal(assessLocalResources({ cpu_percent: 0 }).available, true);
+});
