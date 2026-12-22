@@ -443,6 +443,10 @@ export async function verifyMax2DecompositionReview({ dag, review, verifyTeacher
       new Set(proof.passedChecks).size !== request.requiredChecks.length ||
       !request.requiredChecks.every(check => proof.passedChecks.includes(check)))
     fail('MAX2_DECOMPOSITION_REVIEW_REJECTED');
+  for (const key of ['transportRequestDigest', 'transportPlanDigest']) {
+    if (proof[key] !== undefined && (typeof proof[key] !== 'string' || !/^[a-f0-9]{64}$/.test(proof[key])))
+      fail('MAX2_DECOMPOSITION_REVIEW_REJECTED');
+  }
   if (await verifyTeacherReview({ request: structuredClone(request), review: structuredClone(proof) }) !== true || !await fence())
     fail('MAX2_DECOMPOSITION_REVIEW_UNVERIFIED');
   return { jobId: request.jobId, candidateSha: request.candidateSha, dagId: request.dagId,
