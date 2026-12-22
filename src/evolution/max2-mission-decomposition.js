@@ -199,9 +199,10 @@ export async function completeMax2DecompositionTask({ repository, jobId, candida
       typeof evidence.resultDigest !== 'string' || !/^[a-f0-9]{64}$/.test(evidence.resultDigest))
     fail('MAX2_DECOMPOSITION_EVIDENCE_REQUIRED');
   const proof = { receiptId: evidence.receiptId, resultDigest: evidence.resultDigest };
+  const planDigest = await max2DecompositionPlanDigest(dag);
   if (!await fence()) fail('MAX2_DECOMPOSITION_AUTHORITY_REQUIRED');
   if (dag.nodes.some(n => n.result?.receiptId === proof.receiptId) ||
-      await verifyEvidence({ jobId, candidateSha, dagId: dag.id, planDigest: await max2DecompositionPlanDigest(dag),
+      await verifyEvidence({ jobId, candidateSha, dagId: dag.id, planDigest,
         node: structuredClone(node), evidence: structuredClone(proof) }) !== true)
     fail('MAX2_DECOMPOSITION_EVIDENCE_REJECTED');
   const job = await repository.get(jobId);
