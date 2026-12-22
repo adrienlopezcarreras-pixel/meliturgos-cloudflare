@@ -20,7 +20,9 @@ export async function inspectCpuPlanAbort({env,job,record,op,payload,row,now}){
  const version=job.result_json?.teacher_bridge?.request?.spec?.local_planning_prompt_version;
  const expired=expiredPlanStep(row,record,job.result_json?.work_dag,version,now);
  const deadline=deadlinePlanStep(row,record,job.result_json?.work_dag,version,now);
- if(op.phase!=='PLAN'||op.policy!=='LOCAL_ONLY'||!op.modelDigest||
+ if(!Number.isSafeInteger(record.deadlineAt)||!Number.isSafeInteger(row.created_at)||row.created_at<=0||
+    record.deadlineAt<=row.created_at||!Number.isSafeInteger(row.finished_at)||row.finished_at<row.created_at||
+    op.phase!=='PLAN'||op.policy!=='LOCAL_ONLY'||!op.modelDigest||
     (!expired&&!deadline&&(!isEmptyTeacherCpuAbort(row)||row.finished_at>=record.deadlineAt))||
     row.finished_at>now||record.deadlineAt>row.created_at+120000||
     record.sessionId!==row.session_id||record.operationId!==op.operationId||record.nodeId!==op.nodeId||
