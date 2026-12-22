@@ -199,3 +199,20 @@ test('first CORE plan exposes keys without fill-in values and leaves every prior
  }
  assert.equal(queries,0);
 });
+
+
+test('strategy exclusion requires a valid archived rejection timestamp',async()=>{
+ const {rejectedLabelledProofPlan}=await import('../../src/evolution/max2-incident-learning.js');
+ const job={id:'job',requested_by:'mel-autonomy',optional_context:{proof_recipe_only:true,roadmap_id:'ROADMAP-PROOF-1'},
+  result_json:{max2_plan_recovery:{reason:'MAX2_LOCAL_PROOF_PAIR_REJECTED',previous_request:'old',archive:'max2-rejected-plan:'+'a'.repeat(64)}}};
+ let queries=0;
+ const db={prepare(){queries++;return {bind(...args){assert.equal(args[1],123);return {first:async()=>({rejected:1})};}}}};
+ for(const value of [undefined,null,0,-1,1.5,NaN,Infinity,'123']){
+  job.result_json.max2_plan_recovery.archived_at=value;
+  assert.equal(await rejectedLabelledProofPlan(db,job),false);
+ }
+ assert.equal(queries,0);
+ job.result_json.max2_plan_recovery.archived_at=123;
+ assert.equal(await rejectedLabelledProofPlan(db,job),true);
+ assert.equal(queries,1);
+});
