@@ -2,6 +2,7 @@ import test from 'node:test';
 import {simulateCoderInterruption,interruptions} from './max2-code-interruption.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync,statSync} from 'node:fs';
+import {beforeRecipe} from './max2-before-recipe.mjs';
 import {posix} from 'node:path';
 import {proofImports} from '../../src/learning/max2-proof-edits.js';
 import {runAutonomyRuntimeTick} from '../../src/evolution/autonomy-runtime-core.js';
@@ -58,9 +59,11 @@ export function registerCodeRejection({fixture,sha}){
    if(url.pathname.includes('/commits/'))return Response.json({sha:head});
    if(path&&/^(src|tests)\/[a-zA-Z0-9._\/-]+$/.test(path)&&!path.includes('..')&&url.searchParams.get('ref')===head){
     try{
-     const content=readFileSync(path);
+     const fixtureContent=beforeRecipe(item.verification_target_id,path);
+     if(fixtureContent===null)return new Response('',{status:404});
+     const content=Buffer.from(fixtureContent);
      return Response.json({type:'file',path,sha:'a'.repeat(40),size:content.length,encoding:'base64',content:content.toString('base64')});
-    }catch{}
+    }catch(error){if(error.code!=='ENOENT')throw error;}
    }
    return new Response('',{status:404});
   };

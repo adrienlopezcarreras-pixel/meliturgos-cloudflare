@@ -174,6 +174,7 @@ test('distinguish repeated addition from a sum, with no prescribed output',()=>{
 });
 
 import {readFile} from 'node:fs/promises';
+import {beforeRecipe} from '../helpers/max2-before-recipe.mjs';
 import {proofRecipeRoadmapItem} from '../../src/roadmap/proof-recipe-contracts.js';
 import {roadmapCodeMissionGoal} from '../../src/evolution/roadmap-code-missions.js';
 import {validateMax2MentorResponse} from '../../src/learning/mentor-engine.js';
@@ -183,7 +184,7 @@ async function proofCase(id,title){
  const item=proofRecipeRoadmapItem({id,title});
  const goal=roadmapCodeMissionGoal(item);
  const allowedPaths=[...item.code_paths,...item.test_paths];
- const inspectedFiles=await Promise.all(item.code_paths.map(async path=>({path,content:await readFile(new URL('../../'+path,import.meta.url),'utf8')})));
+ const inspectedFiles=item.code_paths.map(path=>({path,content:beforeRecipe(id,path)}));
  inspectedFiles.push({path:item.test_paths[0],content:'',absent_at_candidate:true});
  const approvedPlan=decodeMax2LocalPlanJson(JSON.stringify({DECISION:'IMPLEMENT',FICHIERS:allowedPaths[0],
   CHANGEMENTS:'add read-only proof',REUTILISATION:'existing audit bus',TESTS:'check invalid action',RISQUES:'no side effects',
@@ -212,6 +213,10 @@ for(const [id,title] of [['GEN2-30','Computer Use abstraction'],['GEN2-16','Modu
  await assert.rejects(()=>accept({...candidate,test:"import '../src/unavailable-proof-import.js';\n"+candidate.test}),/MENTOR_MISSING_IMPORT/);
  const out=await accept(candidate);
  assert.deepEqual(out.changes.map(c=>c.path),[input.allowedPaths[0],input.allowedPaths[1],input.allowedPaths[3]]);
+ // Even if the new test has not propagated yet, the profile alone forbids another registration.
+ const registered=structuredClone(input);
+ registered.inspectedFiles[1].content=out.changes[1].content;
+ assert.throws(()=>createMax2LocalMentorRequest(registered),{code:'MAX2_PROOF_SCOPE_INVALID'});
  for(const [i,anchor] of request.visible.slice(0,2).entries()){
    assert.ok(out.changes[i].content.includes(anchor.content));
    assert.ok(out.changes[i].content.endsWith(input.inspectedFiles[i].content.split(anchor.content)[1]));

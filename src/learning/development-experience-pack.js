@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-verification-apres-enregistrement-20261222',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Tester une extension de la feuille de route avant et après son enregistrement.',
+    input: 'Le test produit par la mission réussit seul. La suite intégrée suppose encore que le contrôle est absent ou remplace la preuve initiale.',
+    before: 'Exécuter uniquement la proposition isolée et rejouer le premier ajout sur un registre déjà modifié.',
+    after: 'Reconstituer en mémoire le cas initial. Vérifier séparément le registre installé, le refus du doublon et le cumul des preuves du diagnostic et du parent. Tester sans preuve puis avec les reçus complets.',
+    rationale: 'La réussite du diagnostic ne certifie ni les actions du poste ni les capacités du parent. Leurs preuves restent nécessaires après installation.',
+    tests: ['tests/max2-registered-proof.test.mjs','tests/roadmap-runtime-recertification.test.mjs','tests/gen2/max2-reviewed-boundaries.test.mjs'],
+    tags: ['max2','roadmap','receipts','regression'],
+    validated: true,
+    quality: 1,
+    created_at: 1797915690800
+  }),
+  Object.freeze({
     id: 'codex-max2-parametres-du-plan-revu-20261222',
     source: 'codex',
     domain: 'autonomy',
