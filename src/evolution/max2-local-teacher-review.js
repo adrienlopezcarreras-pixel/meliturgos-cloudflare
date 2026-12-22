@@ -310,7 +310,12 @@ export function buildLocalTeacherMessages(job){
  // New diagnostic-bearing retries also teach the review method, without
  // altering the prompt for legacy receipts or changing the verdict schema.
  const reviewMethod=correction?' Compare the objective, scope and acceptance evidence. If a criterion is missing, name the missing criterion and a concrete next step in feedback.':'';
- return [{role:'system',content:system+initialMethod+correction+reviewMethod+(questionText?' MEL asks: '+questionText+' Answer in feedback with specific guidance; if evidence is missing, name what to inspect.':'')},
+ const recovery=r.spec?.strategy_recovery_review;
+ if(recovery!==undefined&&(recovery?.kind!=='STRATEGY_RECOVERY_REVIEW_ONLY'||version!==2||
+    recovery.candidateSha!==r.target_sha||recovery.roadmapId!==job.optional_context?.roadmap_id||
+    recovery.implementationAllowed!==false))return null;
+ const recoveryMethod=recovery?' Strategy recovery only: prior proof formats are exhausted. In feedback name a different technical method and a concrete regression check, not another output format. If evidence is insufficient, name the targeted inspection needed. No execution authorization.':'';
+ return [{role:'system',content:system+initialMethod+correction+reviewMethod+recoveryMethod+(questionText?' MEL asks: '+questionText+' Answer in feedback with specific guidance; if evidence is missing, name what to inspect.':'')},
  {role:'user',content:evidence}];
 }
 export function parseLocalTeacherVerdict(text){
