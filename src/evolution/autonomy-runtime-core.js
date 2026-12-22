@@ -865,8 +865,7 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
     const prior=current.result_json?.max2_strategy_recovery_review;
     const existing=current.result_json?.teacher_bridge?.request?.spec?.strategy_recovery_review;
     if(reviewOnly&&fenced&&localTeacherEnabled(env)&&recovery&&
-       current.result_json?.max2_strategy_recovery?.candidateSha===strategyBlock.candidateSha&&
-       current.result_json?.max2_strategy_recovery?.roadmapId===strategyBlock.roadmapId&&
+       JSON.stringify(current.result_json?.max2_strategy_recovery)===JSON.stringify(recovery)&&
        !(prior?.targetSha===strategyBlock.candidateSha&&prior?.roadmapId===strategyBlock.roadmapId)&&
        !(existing?.candidateSha===strategyBlock.candidateSha&&existing?.roadmapId===strategyBlock.roadmapId)&&
        inspection.candidate_head_after===inspection.candidate_sha&&
