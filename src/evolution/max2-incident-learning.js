@@ -35,6 +35,11 @@ export async function preferLabelledProofPlan(db,device,now){
 // for this job. Read only the shape flag, including archives made before
 // rollout. This changes presentation on a NEW Teacher request only.
 export async function rejectedLabelledProofPlan(db,job){
+ return rejectedProofPlanFormat(db,job,'details-en-v5');
+}
+
+export async function rejectedProofPlanFormat(db,job,format){
+ if(!['details-en-v4','details-en-v5'].includes(format))return false;
  const hint=job?.result_json?.max2_plan_recovery;
  if(hint?.reason!=='MAX2_LOCAL_PROOF_PAIR_REJECTED'||typeof hint.previous_request!=='string'||!hint.previous_request.trim()||
     typeof hint.archive!=='string'||!/^max2-rejected-plan:[a-f0-9]{64}$/.test(hint.archive)||
@@ -49,10 +54,10 @@ export async function rejectedLabelledProofPlan(db,job){
     AND json_extract(metadata_json,'$.job.requested_by')='mel-autonomy'
     AND json_extract(metadata_json,'$.job.optional_context.roadmap_id')=?
     AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.request_id')=?
-    AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_proof_format')='details-en-v5'
+    AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_proof_format')=?
     AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_planning_prompt_version')=7
     AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_proof_transport')='bounded-text-v1'
-    LIMIT 1`).bind(hint.archive,hint.archived_at,job.id,job.optional_context.roadmap_id,hint.previous_request).first();
+    LIMIT 1`).bind(hint.archive,hint.archived_at,job.id,job.optional_context.roadmap_id,hint.previous_request,format).first();
   return match?.rejected===1;
  }catch{return false;}
 }
