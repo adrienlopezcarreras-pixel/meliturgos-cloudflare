@@ -844,9 +844,24 @@ for(const [runtimePilot,focused,version,paired,invalidCode,wide,shortProof] of [
   const job=await f.repository.update(initial.id,{goal:proofGoal??'['+roadmap+'] fix boolean and regression',
    optional_context:{roadmap_id:roadmap,roadmap_contract_revision:roadmapContractRevision(roadmap),priority:'P0',...proofContext},
    ...(focused||version?{result_json:{...initial.result_json,teacher_bridge:teacher}}:{})});
-  const a={model:'local-a:1b',modelDigest:'d'.repeat(64),deviceId:'pc-1',outputLimit:512};
-  const b={...a,model:'local-b:1b',modelDigest:'e'.repeat(64)};
-  const modelSpecs=[a,b],implementationSpec=a;
+  const adaptiveFixture=runtimePilot&&!focused&&!version;
+  const {LOCAL_PC_MODEL,LOCAL_PC_CODER_MODEL}=await import('../src/models/local-pc-model.js');
+  const a={model:adaptiveFixture?LOCAL_PC_MODEL:'local-a:1b',modelDigest:'d'.repeat(64),deviceId:'pc-1',outputLimit:512};
+  const b={...a,model:adaptiveFixture?LOCAL_PC_CODER_MODEL:'local-b:1b',modelDigest:'e'.repeat(64)};
+  const modelSpecs=[a,b];
+  let implementationSpec=a;
+  if(adaptiveFixture){
+   const {recommendPinnedAdaptiveModel}=await import('../src/evolution/max2-adaptive-model-selector.js');
+   const readiness={ok:true,execution_policy:'LOCAL_ONLY',device_id:'pc-1',profile:'light',
+    adaptive_telemetry:{cpu_percent:5,free_ram_mb:8192,active_jobs:0,observed_at:Date.now(),gpu_available:false}};
+   const args={readiness,modelSpecs,phase:'IMPLEMENT',messages:[{role:'user',content:job.goal}]};
+   assert.equal((await recommendPinnedAdaptiveModel(args)).model,b.model);
+   const coderIssueStats=new Map([[a.model,{observations:10,rejections:0}],[b.model,{observations:10,rejections:10}]]);
+   const selected=await recommendPinnedAdaptiveModel({...args,coderIssueStats});
+   assert.equal(selected.ok,true);
+   implementationSpec=modelSpecs.find(s=>s.model===selected.model&&s.modelDigest===selected.modelDigest&&s.deviceId===selected.deviceId);
+   assert.deepEqual(implementationSpec,a);
+  }
   let ownerControlVersion=1;
   if(runtimePilot){
    const launch={enabled:true,paused:false,source:'owner-ui-launch-gate',launch_approved_sha:workerSha,
