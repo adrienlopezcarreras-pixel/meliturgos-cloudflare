@@ -220,6 +220,7 @@ test('real SQLite verified learning insertion requires unchanged observation at 
   assert.equal(await rememberVerifiedCoderOutcome({db,job,operationId,candidate,proof,verify:async()=>true}),false);
   assert.equal((await db.prepare('SELECT outcome FROM mentor_lessons WHERE id=?').bind('max2-verified-'+operationId).first()).outcome,'VERIFIED_CI');
   assert.deepEqual(await readPinnedVerifiedCoderSuccesses(db,[{model:LOCAL_PC_MODEL,modelDigest:e.modelDigest}]),new Map([[LOCAL_PC_MODEL,1]]));
+  assert.equal((await readPinnedVerifiedCoderSuccesses(db,[{model:LOCAL_PC_MODEL,modelDigest:e.modelDigest},{model:LOCAL_PC_MODEL,modelDigest:'f'.repeat(64)}])).size,0);
   assert.equal((await readPinnedVerifiedCoderSuccesses(db,[{model:LOCAL_PC_MODEL,modelDigest:'f'.repeat(64)}])).size,0);
  }finally{db.close();}
 });
