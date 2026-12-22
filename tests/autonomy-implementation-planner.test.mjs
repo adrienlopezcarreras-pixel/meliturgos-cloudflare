@@ -885,6 +885,10 @@ for(const [runtimePilot,focused,version,paired,invalidCode,wide,shortProof] of [
     assert.equal(payload.local_only,true);assert.equal(payload.required_compute_profile,'light');
     assert.equal((await f.repository.get(job.id)).result_json.max2_local_journal.filter(x=>x.commandId===row.id).length,1);
     calls.push(payload.model);
+    const expectedPin=modelSpecs.find(spec=>spec.model===payload.model);
+    assert.ok(expectedPin,'command must use an approved model');
+    assert.equal(payload.model_digest,expectedPin.modelDigest);
+    assert.equal(row.device_id,expectedPin.deviceId);
     const isCoder=proof?payload.messages.some(m=>m.content.includes('name.verify')):paired?payload.messages.length===1:payload.messages[0].content.includes('PLAN APPROUVÉ:');
     if(proof&&isCoder){
      assert.deepEqual(payload.messages.map(m=>m.role),wide?['system','user','user']:['system','user']);
