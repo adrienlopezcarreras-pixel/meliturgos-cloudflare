@@ -1,4 +1,4 @@
-import { createWorkDag, validateWorkDag } from '../work/work-dag.js';
+import { createWorkDag, validateWorkDag, verifyWorkDag, WORK_NODE_STATUS, WORK_DAG_STATUS } from '../work/work-dag.js';
 
 // Validate untrusted decomposition proposals before any execution or grant.
 // This is a pure admission check, not an authorization or completion proof.
@@ -69,4 +69,20 @@ export function createMax2MissionDecompositionDag({ id, jobId, goal, candidateBr
     payload: { goal: task.goal, acceptance: task.acceptance },
   }));
   return createWorkDag({ id, jobId, goal, candidateBranch, candidateSha, nodes });
+}
+
+// Read-only selection from an integrity-checked checkpoint. A ready node
+// is not a dispatch grant; the canonical lease must still be checked.
+export async function nextMax2DecompositionTask(dag) {
+  await verifyWorkDag(dag);
+  if (![WORK_DAG_STATUS.RUNNING, WORK_DAG_STATUS.WAITING].includes(dag.status)) return null;
+  if (dag.nodes.some(node => ![WORK_NODE_STATUS.PENDING, WORK_NODE_STATUS.COMPLETED].includes(node.status))) return null;
+  validateMax2MissionDecomposition(dag.nodes.map(node => ({
+    id: node.id, depends_on: node.depends_on, goal: node.payload?.goal, acceptance: node.payload?.acceptance,
+  })));
+  if (dag.nodes.some(node => node.kind !== 'TASK' || node.idempotent !== false)) return null;
+  const completed = new Set(dag.nodes.filter(node => node.status === WORK_NODE_STATUS.COMPLETED).map(node => node.id));
+  const next = dag.nodes.find(node => node.status === WORK_NODE_STATUS.PENDING &&
+    node.attempts === 0 && node.depends_on.every(id => completed.has(id)));
+  return next ? structuredClone(next) : null;
 }
