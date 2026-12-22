@@ -17,7 +17,7 @@ import {councilIndex} from './max2-validation-council.js';
 const modelDigestValid=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 
 export async function createMax2LocalOperation(args={}){
- const {jobId,nodeId,candidateSha,ownerControlVersion,phase,policy,jobRevision,workerSha,teacherRequestId,deviceId,model,modelDigest,inputs}=args;
+ const {jobId,nodeId,candidateSha,ownerControlVersion,phase,policy,jobRevision,workerSha,teacherRequestId,deviceId,model,modelDigest,inputs}=structuredClone(args);
  const base={jobId,nodeId,candidateSha,ownerControlVersion,phase,policy};
  if(validateMax2LocalOperation(base).kind==='WAIT'||!sha(workerSha)||!id(teacherRequestId)||!id(deviceId)||
     typeof model!=='string'||!/^[A-Za-z0-9_.:/-]{1,120}$/.test(model)||/cloud/i.test(model)||
