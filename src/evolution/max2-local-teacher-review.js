@@ -1203,7 +1203,7 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
     // Elapsed time alone cannot authorize a replacement command.
     return wait(Date.now()>=record.deadlineAt?'MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN':'MAX2_LOCAL_TEACHER_COMMAND_PENDING');
    }
-   if(!Number.isSafeInteger(row.created_at)||!Number.isSafeInteger(row.finished_at)||row.finished_at<row.created_at)
+   if(!Number.isSafeInteger(row.created_at)||row.created_at<=0||!Number.isSafeInteger(row.finished_at)||row.finished_at<row.created_at||row.finished_at>Date.now())
     return wait('MAX2_LOCAL_TEACHER_RESULT_UNVERIFIED');
    const plan=JSON.parse(row.plan_json),p=plan.steps?.[0]?.payload;
    if(plan.schema!=='mel.sovereignty.local-command/v1'||plan.owner_authorized!==true||plan.internal_executor!==true||
