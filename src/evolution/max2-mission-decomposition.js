@@ -1,4 +1,4 @@
-import { validateWorkDag } from '../work/work-dag.js';
+import { createWorkDag, validateWorkDag } from '../work/work-dag.js';
 
 // Validate untrusted decomposition proposals before any execution or grant.
 // This is a pure admission check, not an authorization or completion proof.
@@ -54,4 +54,19 @@ export function proposeMax2MissionDecomposition(objectiveChecks) {
       depends_on: index === 0 ? [] : ['mission-' + index] });
   }
   return validateMax2MissionDecomposition(tasks);
+}
+
+// Construct a separate pending checkpoint; never overwrite the canonical
+// receipt DAG or dispatch a task here. Execution requires its own authority.
+export function createMax2MissionDecompositionDag({ id, jobId, goal, candidateBranch, candidateSha, tasks } = {}) {
+  if (typeof id !== 'string' || !id.trim() || typeof jobId !== 'string' || !jobId.trim()
+      || typeof goal !== 'string' || !goal.trim() || goal.length > 4000
+      || typeof candidateBranch !== 'string' || !candidateBranch.startsWith('candidate/')
+      || typeof candidateSha !== 'string' || !/^[a-f0-9]{40}$/i.test(candidateSha))
+    throw Object.assign(new Error('MAX2_DECOMPOSITION_BINDING_INVALID'), { code: 'MAX2_DECOMPOSITION_BINDING_INVALID' });
+  const nodes = validateMax2MissionDecomposition(tasks).map(task => ({
+    id: task.id, kind: 'TASK', depends_on: task.depends_on, idempotent: false,
+    payload: { goal: task.goal, acceptance: task.acceptance },
+  }));
+  return createWorkDag({ id, jobId, goal, candidateBranch, candidateSha, nodes });
 }
