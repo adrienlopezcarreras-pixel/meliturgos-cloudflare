@@ -5179,7 +5179,7 @@ function Assert-ActiveRemoteCommand([string]$commandId) {
   } catch {
     throw "COMPUTER_CONTROL_CHECK_UNAVAILABLE"
   }
-  if ($state.code -eq "MAX2_LOCAL_COMMAND_AUTHORITY_CHECK_UNAVAILABLE") { throw "COMPUTER_CONTROL_CHECK_UNAVAILABLE" }
+  if ($null -ne $state -and $null -ne $state.PSObject.Properties["code"] -and $state.code -eq "MAX2_LOCAL_COMMAND_AUTHORITY_CHECK_UNAVAILABLE") { throw "COMPUTER_CONTROL_CHECK_UNAVAILABLE" }
   if ($state.ok -ne $true -or $state.permitted -ne $true) {
     throw "COMPUTER_REMOTE_COMMAND_REVOKED"
   }
