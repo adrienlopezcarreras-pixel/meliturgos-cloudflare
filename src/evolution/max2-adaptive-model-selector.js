@@ -176,7 +176,10 @@ export async function selectAdaptiveLocalModel({
       const alternative = comparable(candidate.id);
       if (alternative && alternative.observations === baseline.observations &&
           alternative.risk <= baseline.risk && baseline.risk - alternative.risk < MAX2_ADAPTIVE_EVIDENCE_LIMITS.rejectionRiskMargin &&
-          alternative.n >= baseline.n + MAX2_ADAPTIVE_EVIDENCE_LIMITS.minimumVerifiedSuccessLead) selected = candidate.id;
+          alternative.n >= baseline.n + MAX2_ADAPTIVE_EVIDENCE_LIMITS.minimumVerifiedSuccessLead &&
+          // A fixed count lead becomes negligible as the sample grows.
+          // Require a material lead in verified outcomes per observation too.
+          (alternative.n - baseline.n) / baseline.observations >= MAX2_ADAPTIVE_EVIDENCE_LIMITS.rejectionRiskMargin) selected = candidate.id;
     }
   }
 
