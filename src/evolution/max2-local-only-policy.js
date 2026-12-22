@@ -118,8 +118,7 @@ export async function readMax2LocalAdmission(env) {
   return ready;
 }
 
-// Release observation is deliberately separate from cloud Council proof.
-// This is admission metadata only, not a local model invocation or usage proof.
+// Advisory recommendation only; never grants execution.
 export async function readMax2AdaptiveRecommendation(env, mission = {}) {
   const ready = await readMax2LocalAdmission(env);
   if (!ready.ok) return { ...ready, activationAuthorized: false };
@@ -128,8 +127,11 @@ export async function readMax2AdaptiveRecommendation(env, mission = {}) {
   return recommendPinnedAdaptiveModel({ ...mission, readiness: ready, modelSpecs: policy.modelSpecs });
 }
 
+// Release observation is deliberately separate from cloud Council proof.
+// This is admission metadata only, not a local model invocation or usage proof.
 export async function readMax2LocalReleasePreflight(env) {
   const ready = await readMax2LocalAdmission(env);
+  const adaptive = ready.ok ? await readMax2AdaptiveRecommendation(env) : null;
   return {
     schema: 'mel.max2.local-release-preflight/v1',
     // Preserve the request-marker semantics of the existing release proof.
@@ -139,6 +141,7 @@ export async function readMax2LocalReleasePreflight(env) {
     local_readiness: ready.ok ? 'READY' : 'WAIT',
     reason: ready.ok ? 'LOCAL_ADMISSION_METADATA_READY' : ready.code,
     reason_detail: ready.detail ?? null,
+    adaptive_recommendation: adaptive?.ok ? { model: adaptive.model, complexity: adaptive.complexity, activation_authorized: false } : null,
     profile: ready.ok ? ready.profile : null,
     cpu_target_percent: ready.ok ? COMPANION_COMPUTE_PROFILES[ready.profile].cpu_percent : 15,
     cloud_invocation_allowed: false,
