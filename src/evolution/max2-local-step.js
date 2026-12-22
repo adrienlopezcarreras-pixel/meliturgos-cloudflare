@@ -25,7 +25,7 @@ export async function createMax2LocalOperation(args={}){
     !Number.isSafeInteger(jobRevision)||jobRevision<=0||
     !inputs||!Array.isArray(inputs.messages)||!inputs.messages.length||inputs.messages.length>8||
     !inputs.messages.every(m=>m&&['system','assistant','user'].includes(m.role)&&typeof m.content==='string'&&m.content.trim()&&Object.keys(m).every(k=>['role','content'].includes(k)))||
-    inputs.messages.reduce((n,m)=>n+m.content.length,0)>MAX2_LOCAL_MESSAGE_LIMIT||
+    inputs.messages.reduce((n,m)=>n+new TextEncoder().encode(m.content).length,0)>MAX2_LOCAL_MESSAGE_LIMIT||
     !Number.isSafeInteger(inputs.max_tokens)||inputs.max_tokens<1||inputs.max_tokens>512||
     (inputs.schema_mode!==undefined&&(phase!=='PLAN'||inputs.schema_mode!=='implement-v1'))||Object.keys(inputs).some(k=>!['messages','max_tokens','schema_mode'].includes(k)))throw Error('MAX2_LOCAL_OPERATION_INVALID');
  const requestDigest=await planSha256(JSON.stringify({model,...(modelDigest!==undefined?{modelDigest}:{}),messages:inputs.messages.map(m=>({role:m.role,content:m.content})),max_tokens:inputs.max_tokens,...(inputs.schema_mode!==undefined?{schema_mode:inputs.schema_mode}:{})}));
