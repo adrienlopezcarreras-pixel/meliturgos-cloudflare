@@ -262,3 +262,24 @@ test('exhausted proof strategies require blocked review and never authorize repl
  assert.equal(result.blocked,true);
  assert.equal(result.replay,false);
 });
+
+
+test('cumulative strategy history is scoped to the exact candidate and deduplicated',async()=>{
+ const {rejectedProofPlanFormats}=await import('../../src/evolution/max2-incident-learning.js');
+ const job={id:'job',requested_by:'mel-autonomy',optional_context:{proof_recipe_only:true,roadmap_id:'ROADMAP-PROOF-1'}};
+ const sha='a'.repeat(40);
+ let queries=0;
+ const db={prepare(sql){
+  queries++;
+  assert.match(sql,/request\.target_sha/);
+  assert.match(sql,/replaySafe/);
+  return {bind(...args){
+   assert.deepEqual(args,['job','ROADMAP-PROOF-1',sha]);
+   return {all:async()=>({results:[{format:'details-en-v4'},{format:'details-en-v5'},{format:'details-en-v4'},{format:'unknown'}]})};
+  }};
+ }};
+ assert.deepEqual(await rejectedProofPlanFormats(db,job,sha),['details-en-v4','details-en-v5']);
+ assert.deepEqual(await rejectedProofPlanFormats(db,job,'invalid'),[]);
+ assert.deepEqual(await rejectedProofPlanFormats(db,{...job,requested_by:'other'},sha),[]);
+ assert.equal(queries,1);
+});
