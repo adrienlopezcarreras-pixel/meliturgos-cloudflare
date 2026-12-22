@@ -141,3 +141,32 @@ export async function loadMax2MissionDecomposition({ repository, jobId, candidat
   if (!await fence()) fail('MAX2_DECOMPOSITION_AUTHORITY_REQUIRED');
   return structuredClone(dag);
 }
+
+// Reserve exactly one ready task before dispatch. No completion or retry
+// can be inferred from this checkpoint; an interrupted reservation blocks.
+export async function reserveMax2DecompositionTask({ repository, jobId, candidateSha, fence, nodeId } = {}) {
+  const fail = code => { throw Object.assign(new Error(code), { code }); };
+  const dag = await loadMax2MissionDecomposition({ repository, jobId, candidateSha, fence });
+  if (!dag) fail('MAX2_DECOMPOSITION_CHECKPOINT_REQUIRED');
+  const next = await nextMax2DecompositionTask(dag);
+  if (!next || next.id !== nodeId) fail('MAX2_DECOMPOSITION_TASK_NOT_READY');
+  const job = await repository.get(jobId);
+  if (!job || job.status === 'CANCELLED' || job.goal !== dag.goal ||
+      job.candidate_branch !== dag.candidate_branch ||
+      job.result_json?.teacher_bridge?.request?.candidate?.sha !== candidateSha ||
+      job.result_json?.max2_mission_decomposition?.integrity_sha256 !== dag.integrity_sha256)
+    fail('MAX2_DECOMPOSITION_CHECKPOINT_CONFLICT');
+  const node = dag.nodes.find(n => n.id === nodeId);
+  node.status = WORK_NODE_STATUS.RUNNING;
+  node.attempts = 1;
+  dag.audit = [...dag.audit, { event: 'MAX2_DECOMPOSITION_TASK_RESERVED', node_id: nodeId, at: Date.now() }];
+  const signed = await signWorkDagCheckpoint(dag);
+  if (!await fence()) fail('MAX2_DECOMPOSITION_AUTHORITY_REQUIRED');
+  const updated = await repository.update(jobId, { result_json: { ...job.result_json,
+    max2_mission_decomposition: signed } }, { expected: job });
+  const saved = updated?.result_json?.max2_mission_decomposition;
+  if (updated?.status === 'CANCELLED' || saved?.integrity_sha256 !== signed.integrity_sha256 || !await fence())
+    fail('MAX2_DECOMPOSITION_CHECKPOINT_UNCONFIRMED');
+  await verifyWorkDag(saved);
+  return structuredClone(saved);
+}
