@@ -101,6 +101,87 @@ test('signed delivery survives a verified release until a concurrent owner stop'
  assert.equal((await f.read()).max2_continuity,undefined);
 });
 
+test('public release gate preserves a signed delivery decision through the real binder and exact-SHA restore',async t=>{
+ const {maybeHandleAutonomyApi}=await import('../src/evolution/autonomy-api.js');
+ const {maybeHandleReleaseLaunchBootstrap}=await import('../src/evolution/release-launch-bootstrap.js');
+ const f=await fixture(t),db=f.env.DB;
+ f.env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED='OWNER_SIGNED_CANDIDATE';
+ f.env.MEL_LAUNCH_BOOTSTRAP_TOKEN='a'.repeat(64);
+ const hold=await f.pause('release-launch-bootstrap','NEW_RELEASE_AWAITING_OWNER_LAUNCH');
+ const owner=await setOwnerMaxAutonomy(db,{source:'owner-release-command',reason:'owner-delivery-29',
+  expected_updated_at:hold.updated_at,enabled:true,paused:false,launch_approved_sha:sha,launch_gate_digest:digest,max2_one_click_policy:f.policy});
+ const publicControl=async()=>await (await maybeHandleAutonomyApi(
+  new Request('https://mel.test/api/gen2/autonomy/control'),f.env)).json();
+ assert.equal((await publicControl()).max2_release_reauthorization_required,false);
+ const binder=await preparePredeployRelease({DB:db,MEDIA_BUCKET:{head:async()=>null}});
+ assert.equal(binder.autonomy.max2_release_reauthorization_required,false);
+ assert.equal((await publicControl()).max2_release_reauthorization_required,false);
+ f.env.MEL_DEPLOYED_GIT_SHA=nextSha;
+ const ready=await f.pause('release-launch-bootstrap','NEW_RELEASE_AWAITING_OWNER_LAUNCH');
+ assert.equal((await publicControl()).max2_release_reauthorization_required,false);
+ let ticks=0;
+ const restore=()=>maybeHandleReleaseLaunchBootstrap(new Request(
+  `https://mel.test/api/internal/release-launch-bootstrap?release_restore=true&verified_control_version=${ready.updated_at}&release_owner_control_version=${owner.owner_control_version}`,
+  {method:'POST',headers:{'x-mel-launch-bootstrap':f.env.MEL_LAUNCH_BOOTSTRAP_TOKEN,'content-type':'application/json'},
+   body:JSON.stringify({phase:'gen2-42-owner-max'})}),f.env,
+  {prepare:f.prepare,runAutonomyTick:async()=>{ticks++;return {ok:true};}});
+ const response=await restore();
+ assert.equal(response.status,200,JSON.stringify(await response.clone().json()));
+ assert.equal(ticks,1);
+ const live=await f.read();
+ assert.equal(live.paused,false);
+ assert.equal(candidateLaunch(f.env,live)?.deliveryRun,29);
+ assert.equal(live.max2_one_click_intent.workerSha,nextSha);
+ assert.equal(live.max2_cutover,undefined);
+ await f.stop();
+ assert.equal((await publicControl()).max2_release_reauthorization_required,true);
+});
+
+test('release continuity fails closed for changed model policy and missing exact gate digest',async t=>{
+ const {maybeHandleAutonomyApi}=await import('../src/evolution/autonomy-api.js');
+ const {maybeHandleReleaseLaunchBootstrap}=await import('../src/evolution/release-launch-bootstrap.js');
+ const f=await fixture(t),db=f.env.DB;
+ f.env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED='OWNER_SIGNED_CANDIDATE';
+ f.env.MEL_LAUNCH_BOOTSTRAP_TOKEN='a'.repeat(64);
+ const hold=await f.pause('release-launch-bootstrap','NEW_RELEASE_AWAITING_OWNER_LAUNCH');
+ const owner=await setOwnerMaxAutonomy(db,{source:'owner-release-command',reason:'owner-delivery-29',
+  expected_updated_at:hold.updated_at,enabled:true,paused:false,launch_approved_sha:sha,launch_gate_digest:digest,max2_one_click_policy:f.policy});
+ await preparePredeployRelease({DB:db,MEDIA_BUCKET:{head:async()=>null}});
+ f.env.MEL_DEPLOYED_GIT_SHA=nextSha;
+ const ready=await f.pause('release-launch-bootstrap','NEW_RELEASE_AWAITING_OWNER_LAUNCH');
+ const endpoint=`https://mel.test/api/internal/release-launch-bootstrap?release_restore=true&verified_control_version=${ready.updated_at}&release_owner_control_version=${owner.owner_control_version}`;
+ let ticks=0;
+ const restore=prepare=>maybeHandleReleaseLaunchBootstrap(new Request(endpoint,{method:'POST',
+  headers:{'x-mel-launch-bootstrap':f.env.MEL_LAUNCH_BOOTSTRAP_TOKEN,'content-type':'application/json'},
+  body:JSON.stringify({phase:'gen2-42-owner-max'})}),f.env,{prepare,runAutonomyTick:async()=>{ticks++;return {ok:true};}});
+ f.env.MEL_MAX2_ONE_CLICK_LOCAL_MODELS=f.env.MEL_MAX2_ONE_CLICK_LOCAL_MODELS.replace('test-pc','other-pc');
+ const publicState=await (await maybeHandleAutonomyApi(new Request('https://mel.test/api/gen2/autonomy/control'),f.env)).json();
+ assert.equal(publicState.max2_release_reauthorization_required,true);
+ const changed=await restore(()=>assert.fail('mismatched policy cannot prepare'));
+ assert.equal((await changed.json()).restore_skipped,true);
+ f.env.MEL_MAX2_ONE_CLICK_LOCAL_MODELS=f.env.MEL_MAX2_ONE_CLICK_LOCAL_MODELS.replace('other-pc','test-pc');
+ const noDigest=await restore(async()=>({ok:true,readiness:{launch_ready:true,candidate_sha:nextSha}}));
+ assert.equal(noDigest.status,409);
+ assert.equal(ticks,0);
+ assert.equal((await f.read()).paused,true);
+});
+
+test('predeploy binder keeps the control revision monotonic when the stored clock is ahead',async t=>{
+ const f=await fixture(t),db=f.env.DB;
+ f.env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED='OWNER_SIGNED_CANDIDATE';
+ const hold=await f.pause('release-launch-bootstrap','NEW_RELEASE_AWAITING_OWNER_LAUNCH');
+ const owner=await setOwnerMaxAutonomy(db,{source:'owner-release-command',reason:'owner-delivery-29',
+  expected_updated_at:hold.updated_at,enabled:true,paused:false,launch_approved_sha:sha,launch_gate_digest:digest,max2_one_click_policy:f.policy});
+ const future=Date.now()+60_000;
+ await db.prepare("UPDATE dev_bridge_state SET last_seen=?,metadata_json=json_set(metadata_json,'$.updated_at',?) WHERE bridge_id='mel-autonomy-control'")
+  .bind(future,future).run();
+ await preparePredeployRelease({DB:db,MEDIA_BUCKET:{head:async()=>null}});
+ const paused=await f.read();
+ assert.ok(paused.updated_at>future);
+ assert.equal(paused.owner_control_version,owner.owner_control_version);
+ assert.equal(paused.max_remembered,true);
+});
+
 for(const mode of ['pending','bound','stop','damaged','revoked','changed-owner','other-review','changed-receipt','other-grant-device','pause-race','other-device']){
  test('actual backup binder and release preserve only a current delivery decision '+mode,async t=>{
   const f=await fixture(t),db=f.env.DB;

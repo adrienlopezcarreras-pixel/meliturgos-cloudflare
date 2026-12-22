@@ -16,7 +16,7 @@ import { MEL_DUAL_LORA_TRAINING_MARKUP } from './dual-lora-training-plan.js';
 import { WORKSHOP_MODE_SWITCH_CSS } from './workshop-landing.js';
 import { MAX2_MANDATE_MARKUP, MAX2_MANDATE_SOURCE } from './max2-owner-mandate-ui.js';
 
-const NEXT_MISSION_MARKUP = '<div class="actions" aria-label="Mission MAX2"><button id="melFullNextMission" type="button" title="Met en attente la mission actuelle sans l’annuler, puis sélectionne la prochaine mission éligible.">Passer à la mission suivante</button><button id="melFullDeleteMission" type="button" title="Annule la mission et la retire de la file sans effacer sa trace d’audit.">Supprimer la mission</button><span id="nextMissionFeedback" role="status" aria-live="polite"></span></div>';
+const NEXT_MISSION_MARKUP = '<div class="actions" aria-label="Mission MAX2"><button id="melFullNextMission" type="button" title="Met en attente la mission actuelle si possible, ou demande un cycle si aucune mission ne travaille.">Passer à la mission suivante</button><button id="melFullDeleteMission" type="button" title="Annule la mission et la retire de la file sans effacer sa trace d’audit.">Supprimer la mission</button><span id="nextMissionFeedback" role="status" aria-live="polite"></span></div>';
 
 /** MEL full-control center v2. Contemporary, mobile-first, backed by real APIs. */
 export async function onRequestGet() {
@@ -1983,7 +1983,7 @@ async function autonomyAction(button,url,body,label,feedback=qs('#mobileAutonomy
       const on=observed?.control?.max_autonomy;
       const text=typeof on!=='boolean'?'État inconnu, relecture nécessaire':on?'MAX2 autorisé : attente des preuves locales et Teacher.':'MAX2 arrêté';
       if(feedback)feedback.textContent=text;
-    }else if(String(url).includes('/api/gen2/autonomy/tick')){if(feedback)feedback.textContent=autonomyCycleFeedback(label,d?.tick);
+    }else if(String(url).includes('/api/gen2/autonomy/tick')||d?.mission_request==='RUNTIME_TICK'){if(feedback)feedback.textContent=autonomyCycleFeedback(label,d?.tick);
       if(typeof rememberCycleFeedback==='function')rememberCycleFeedback(feedback,observed);
     }else{const st=d?.tick?.status||d?.tick?.job?.status||d?.control?.status||'';if(feedback)feedback.textContent=label+' : OK'+(st?' ('+st+')':'')}if(qs('#desktopActivityPanel')&&!qs('#desktopActivityPanel').hidden)showActivity(qs('#desktopActivityBody'));return d;
   }catch(e){

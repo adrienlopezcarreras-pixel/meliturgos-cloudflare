@@ -14,6 +14,7 @@ import {
 import { continuousLocalPolicy, setAutonomyControl, getAutonomyControl, isReleaseAutonomyPause, ownerControlVersion, requiresMax2ReleaseReauthorization } from './autonomy-control.js';
 import { readMax2LocalReleasePreflight } from './max2-local-only-policy.js';
 import { max2OnlyRuntime } from './max2-runtime-handoff.js';
+import { localPolicy } from './max2-continuity.js';
 import { D1SkillRegistryStore } from './d1-skill-registry-store.js';
 import { SkillRegistry } from './skill-registry.js';
 import { D1PluginVersionStore } from '../plugins/d1-version-store.js';
@@ -946,7 +947,7 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
         {status:409,headers:{'cache-control':'no-store'}});
     const continuing=releaseRestore && max2OnlyRuntime(env) && beforeRestore?.max_remembered===true &&
       beforeRestore.source==='release-launch-bootstrap' && beforeRestore.reason==='NEW_RELEASE_AWAITING_OWNER_LAUNCH' &&
-      continuousLocalPolicy(beforeRestore);
+      localPolicy(env,beforeRestore);
     if (releaseRestore && ((max2OnlyRuntime(env) && !continuing) || requiresMax2ReleaseReauthorization(beforeRestore) || beforeRestore?.max2_cutover != null)) {
       return Response.json({ok:true,status:'RELEASE_OWNER_CONTROL_PRESERVED',restore_skipped:true,
         restore_skip_reasons:['MAX2_RELEASE_REAUTHORIZATION_REQUIRED'],
@@ -1007,7 +1008,8 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
     const readiness = safeReadiness(prepared?.readiness);
     const approvedSha = String(prepared?.readiness?.candidate_sha || readiness.candidate_sha || '').trim().toLowerCase();
     if (prepared?.ok !== true || readiness.launch_ready !== true || !/^[0-9a-f]{40}$/.test(approvedSha)
-      || (releaseRestore && approvedSha !== exactDeployedSha(env))) {
+      || (releaseRestore && approvedSha !== exactDeployedSha(env))
+      || (continuing && !preparednessDigest(prepared?.readiness))) {
       return Response.json({
         ok: false,
         code: 'GEN2_42_OWNER_MAX_LAUNCH_GATE_BLOCKED',

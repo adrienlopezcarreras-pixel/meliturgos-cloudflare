@@ -17,6 +17,7 @@ import { readAutonomyControl,postReleaseMax2Pause } from './autonomy-control.js'
 import { canAuthorizeMax2Pilot, max2CutoverClockExpiredOnly } from './max2-owner-cutover.js';
 import { isMax2CanonicalJobId } from './max2-canonical-mission.js';
 import {readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
+import {continuousDeliveryPolicy} from './max2-continuity.js';
 import { isMax2LocalTeacherApproval } from './max2-preteacher-admission.js';
 import { readMax2LocalReadiness, readMax2LocalReleasePreflight } from './max2-local-only-policy.js';
 import { getAutonomyReadiness } from './autonomy-readiness.js';
@@ -248,7 +249,8 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
       owner_control_version: control.owner_control_version,
       max_remembered: control.max_remembered === true,
       ...(control.max2_continuity?.deliveryRun?await (await import('./max2-delivery.js')).deliveryProjection(env,control):{}),
-      max2_release_reauthorization_required: max2OnlyRuntime(env) || control.max2_release_reauthorization_required === true || control.max2_cutover != null,
+      max2_release_reauthorization_required: control.max2_release_reauthorization_required === true ||
+        ((max2OnlyRuntime(env) || control.max2_cutover != null) && !continuousDeliveryPolicy(env,control)),
       owner_stopped: isOwnerAutonomyStop(control),
       repairing: Boolean(control.repair) && !control.repair_invalid,
       repair_state_invalid: control.repair_invalid === true,
@@ -396,6 +398,14 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
       ? await repo.listActiveAutonomyJobs()
       : await repo.list({ full: true });
     const current = activeAutonomyMission(jobs);
+    if (!current && isNextMission) {
+      const tick = await runAutonomyRuntimeTick(env, {
+        repository: repo, fetchImpl, autonomyControlState, roadmap, ownerLeaseWaitMs: 90_000,
+      });
+      const state = await getAutonomyState(env, { repository: repo, autonomyControlState, roadmap });
+      return Response.json({ ok: true, mission_request: 'RUNTIME_TICK', tick, state },
+        { headers: { 'cache-control': 'no-store' } });
+    }
     if (!current || current.requested_by !== 'mel-autonomy')
       return Response.json({ ok: false, code: 'NO_ACTIVE_ROADMAP_MISSION' }, { status: 409, headers: { 'cache-control': 'no-store' } });
 

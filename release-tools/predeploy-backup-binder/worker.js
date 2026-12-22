@@ -261,6 +261,8 @@ async function pauseAutonomyForRelease(db){
   ).bind(AUTONOMY_CONTROL_ID).first();
   const metadata=autonomyMetadata(current?.metadata_json);
   const now=Date.now();
+  const revision=Math.max(now,Number(current?.last_seen||0)+1,
+    Number(metadata.updated_at||0)+1,Number(metadata.owner_control_version||0)+1);
   const previous={...metadata,paused:String(current?.status||'').toUpperCase()==='PAUSED'||metadata.paused===true};
   const protectedPause=previous.paused&&!isReleaseAutonomyPause(previous);
   const maxAutonomy=!protectedPause&&(rememberedReleaseMax(previous)||metadata?.max_autonomy===true||metadata?.owner_override===true||String(current?.status||'').toUpperCase()==='MAX_AUTONOMY');
@@ -274,7 +276,7 @@ async function pauseAutonomyForRelease(db){
     max_remembered:!max2Reauth&&maxAutonomy,
     owner_override:false,
     status:'PAUSED',
-    updated_at:now,
+    updated_at:revision,
     source:protectedPause?previous.source:'release-predeploy-binder',
     reason:protectedPause?previous.reason:'predeploy-release-safety',
   };
@@ -291,7 +293,7 @@ async function pauseAutonomyForRelease(db){
       status=excluded.status,
       metadata_json=excluded.metadata_json
     WHERE dev_bridge_state.metadata_json=? AND dev_bridge_state.last_seen=?
-  `).bind(AUTONOMY_CONTROL_ID,now,'PAUSED',JSON.stringify(next),current?.metadata_json??'',current?.last_seen??0).run();
+  `).bind(AUTONOMY_CONTROL_ID,revision,'PAUSED',JSON.stringify(next),current?.metadata_json??'',current?.last_seen??0).run();
   if(Number(written?.meta?.changes??written?.changes??-1)===0){
     throw new Error('PREDEPLOY_AUTONOMY_CONTROL_CHANGED');
   }
