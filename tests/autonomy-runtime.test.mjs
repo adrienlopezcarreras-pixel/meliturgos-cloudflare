@@ -941,6 +941,10 @@ test('Teacher recovers a large immutable source only after complete bounded cove
     else {
       assert.equal(entry.bytes, Buffer.byteLength(source));
       assert.equal(entry.branch, CANDIDATE_HEAD_SHA);
+      assert.equal(entry.read_mode, 'segmented');
+      assert.equal(entry.start_line, 1);
+      assert.equal(entry.end_line, 401);
+      assert.equal(entry.total_lines, 401);
     }
     assert.equal(reads, tooManyLines ? 21 : oversized ? 2 : drift ? 3 : 4);
   }
