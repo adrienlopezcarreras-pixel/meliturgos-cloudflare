@@ -398,11 +398,26 @@ export async function publishMax2DecompositionPlanningTick({ env, job, authority
     const candidateSha = authority.candidateSha;
     const existing = await loadMax2MissionDecomposition({ repository, jobId: job.id, candidateSha, fence });
     if (existing) {
-      // Diagnose the persisted plan without granting execution authority.
-      const { request: review } = await createMax2DecompositionTeacherMessages(existing);
-      if (!await fence()) return wait('MAX2_DECOMPOSITION_AUTHORITY_REQUIRED');
-      return { ...wait('MAX2_DECOMPOSITION_SEMANTIC_REVIEW_REQUIRED'), dagId: existing.id,
-        planDigest: review.planDigest };
+      const current = await repository.get(job.id);
+      if (current?.result_json?.max2_decomposition_review)
+        return wait('MAX2_DECOMPOSITION_EXECUTION_PENDING');
+      const { validateMax2LocalModelSpecs } = await import('./autonomy-implementation-planner.js');
+      if (!validateMax2LocalModelSpecs(modelSpecs) || JSON.stringify(modelSpecs) !== JSON.stringify(authority.modelSpecs))
+        return wait('MAX2_DECOMPOSITION_MODEL_GRANT_MISMATCH');
+      const { messages } = await createMax2DecompositionTeacherMessages(existing);
+      const spec = modelSpecs[0];
+      const inputs = { messages, max_tokens: spec.outputLimit };
+      const { createMax2LocalOperation, runMax2LocalCandidateStep } = await import('./max2-local-step.js');
+      if (!await fence() || current?.status !== 'TEACHER_APPROVED' ||
+          current.result_json?.max2_mission_decomposition?.integrity_sha256 !== existing.integrity_sha256)
+        return wait('MAX2_DECOMPOSITION_AUTHORITY_REQUIRED');
+      const operation = await createMax2LocalOperation({ ...authority, jobRevision: current.updated_at,
+        nodeId: 'max2-decomposition-review', phase: 'PLAN', policy: 'LOCAL_ONLY',
+        model: spec.model, modelDigest: spec.modelDigest, deviceId: spec.deviceId, inputs,
+        verifyOwnerCutover: undefined, verifyRuntimeFence: undefined, signal: undefined });
+      const observed = await runMax2LocalCandidateStep({ ...authority, env, repository, operation, inputs });
+      if (observed.kind !== 'MAX2_LOCAL_RESULT_OBSERVED') return wait(observed.code || 'MAX2_DECOMPOSITION_REVIEW_PENDING');
+      return wait('MAX2_DECOMPOSITION_REVIEW_RECEIPT_OBSERVED');
     }
     const current = await repository.get(job.id);
     const bridge = current?.result_json?.teacher_bridge;
