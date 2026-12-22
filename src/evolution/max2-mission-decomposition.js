@@ -37,3 +37,21 @@ export function assessMax2MissionComplexity({ paths = [], objectives = [], verif
   if (signals.verificationTargets >= 3) reasons.push('MULTIPLE_VERIFICATION_TARGETS');
   return { decompositionRecommended: reasons.length > 0, signals, reasons };
 }
+
+// Generate a conservative sequential proposal from explicit objective/check
+// pairs. No inferred permissions, execution, or fabricated acceptance tests.
+export function proposeMax2MissionDecomposition(objectiveChecks) {
+  const fail = () => { throw Object.assign(new Error('MAX2_DECOMPOSITION_OBJECTIVES_INVALID'), { code: 'MAX2_DECOMPOSITION_OBJECTIVES_INVALID' }); };
+  if (!Array.isArray(objectiveChecks) || objectiveChecks.length < 2 || objectiveChecks.length > 16) fail();
+  const seen = new Set();
+  const tasks = [];
+  for (const [index, item] of objectiveChecks.entries()) {
+    if (!item || typeof item.goal !== 'string' || typeof item.acceptance !== 'string') fail();
+    const goal = item.goal.trim();
+    if (!goal || seen.has(goal)) fail();
+    seen.add(goal);
+    tasks.push({ id: 'mission-' + (index + 1), goal, acceptance: item.acceptance,
+      depends_on: index === 0 ? [] : ['mission-' + index] });
+  }
+  return validateMax2MissionDecomposition(tasks);
+}
