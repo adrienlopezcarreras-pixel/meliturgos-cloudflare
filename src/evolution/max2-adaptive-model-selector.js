@@ -80,7 +80,10 @@ export async function selectAdaptiveLocalModel({
         candidates.map(c => ({ id: c.id, cost: 0, priority: 0 })),
         wantedCap,
       );
-      if (Array.isArray(ranked) && ranked[0]?.id) selected = ranked[0].id;
+      if (Array.isArray(ranked)) {
+        const eligible = ranked.find(entry => candidates.some(candidate => candidate.id === entry?.id));
+        if (eligible) selected = eligible.id;
+      }
     } catch {
       // Keep static preference on store failure.
     }
