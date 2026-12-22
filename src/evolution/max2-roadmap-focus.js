@@ -321,7 +321,8 @@ export async function selectLocalCodeFocus({job,candidateSha,files,feedback,prod
    if(best.leadGuard&&i===0&&direction<0)continue;
    const next=extend(best.anchors[i],v,direction,i===1);
    if(!next||next.content.length>room)continue;
-   if(fits(pair.map((p,j)=>i===j?next:p))){pair[i]=next;advanced=true;}
+   if(unique(files.find(f=>f.path===next.path).content,next.content)&&
+      fits(pair.map((p,j)=>i===j?next:p))){pair[i]=next;advanced=true;}
   }
  }
  const ranges=await Promise.all(pair.map(async({content,...v})=>({...v,excerptSha256:await planSha256(content)})));
