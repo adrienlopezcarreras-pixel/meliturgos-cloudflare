@@ -1154,7 +1154,7 @@ async function prepareMax2TeacherFromScheduler({env,job,runtimeLeaseOwner,signal
         const proposal=proofStrategyRecoveryProposal(block);
         const previous=job.result_json?.max2_strategy_recovery;
         let recovery=previous;
-        if(!sameBlock||(!previous&&proposal)){
+        if(!sameBlock||JSON.stringify(previous)!==JSON.stringify(proposal)){
           await recheck(job);
           const saved=await repository.update(job.id,{result_json:{...job.result_json,max2_strategy_block:block,
             max2_strategy_recovery:proposal
