@@ -246,7 +246,8 @@ test('real SQLite verified learning insertion requires unchanged observation at 
   ]){
    let observationReads=0;
    const changingDb={prepare(sql){if(sql.startsWith('SELECT job_id,goal,evidence_json'))observationReads++;const stmt=db.prepare(sql);if(!sql.startsWith(prefix))return stmt;return {bind(...args){stmt.bind(...args);return {async first(){const row=await stmt.first();mutate();return row;}};}};}};
-   try{assert.equal(await rememberVerifiedCoderOutcome({db:changingDb,job,operationId,candidate,proof,verify:forbiddenVerifier}),false);}
+   let verificationCalls=0;
+   try{assert.equal(await rememberVerifiedCoderOutcome({db:changingDb,job,operationId,candidate,proof,verify:async()=>{verificationCalls++;return false;}}),false);assert.equal(verificationCalls,0);}
    finally{restore();}
    assert.equal(observationReads,prefix==='SELECT id FROM'?0:1);
   }
