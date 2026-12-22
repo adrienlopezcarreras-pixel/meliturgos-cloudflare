@@ -652,7 +652,37 @@ async function inspectCandidateCodeUnbounded(env, job, { fetchImpl = fetch, mini
     : [...new Set([...INSPECTION_FILES, ...requestedPaths])];
   for (const path of new Set([...contractPaths,...inspectionFiles])) {
     try {
-      const file = await snapshotReader.read(path);
+      let file;
+      try {
+        file = await snapshotReader.read(path);
+      } catch (error) {
+        if (error?.code !== 'CODE_FILE_TOO_LARGE') throw error;
+        // Only reconstruct a fully covered immutable snapshot. Bound both
+        // requests and aggregate bytes; partial evidence is never CODE_READ.
+        const chunks = [];
+        let first, next = 1, bytes = 0;
+        for (let attempt = 0; attempt < 20; attempt++) {
+          const part = await snapshotReader.read(path, {start_line:next,end_line:next+199});
+          if (part.path !== path || part.repository !== repository ||
+              part.branch !== snapshotSha || part.source_ref !== snapshotSha ||
+              !part.sha || typeof part.content !== 'string' ||
+              part.start_line !== next || !Number.isSafeInteger(part.total_lines) ||
+              part.end_line !== Math.min(next+199,part.total_lines) ||
+              part.end_line < next ||
+              part.content.split('\n').length !== part.end_line-next+1 ||
+              (first && (part.sha !== first.sha || part.total_lines !== first.total_lines))) throw error;
+          first ??= part;
+          bytes += new TextEncoder().encode(part.content).length + (chunks.length ? 1 : 0);
+          if (bytes > 1_000_000) throw error;
+          chunks.push(part.content);
+          next = part.end_line+1;
+          if (part.end_line === part.total_lines) {
+            file = {...first,content:chunks.join('\n'),partial:false,end_line:part.total_lines};
+            break;
+          }
+        }
+        if (!file) throw error;
+      }
       if(contractPaths.includes(path)&&file.path===path&&file.branch===snapshotSha&&file.repository===repository){
         contractFiles.push({path,content:file.content});
       }
