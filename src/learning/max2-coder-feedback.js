@@ -46,7 +46,7 @@ export async function rememberCoderResult({db,job,operation,result,error,verify}
  await memory.remember({id,job_id:job.id,kind,goal:key,lesson:issue,outcome:'OBSERVED',tags:['max2','local-only'],
   evidence:{schema,operationId:result.operationId,resultDigest:result.resultDigest,modelDigest:result.modelDigest,
    ...([LOCAL_PC_MODEL,LOCAL_PC_CODER_MODEL].includes(operation.model)&&result.model===operation.model?{model:operation.model}:{}),
-   issue,validation:{validated:false}}});
+   issue,baseCandidateSha:operation.candidateSha,validation:{validated:false}}});
  return true;
 }
 
@@ -121,7 +121,8 @@ export async function rememberVerifiedCoderOutcome({db,job,operationId,candidate
  if(e?.schema!==schema||e.operationId!==operationId||e.issue!=='PARSED'||e.validation?.validated!==false||
     !digest(e.resultDigest)||!digest(e.modelDigest)||![LOCAL_PC_MODEL,LOCAL_PC_CODER_MODEL].includes(e.model))return false;
  const evidence={schema:'mel.max2.verified-coder-outcome/v1',operationId,model:e.model,modelDigest:e.modelDigest,
-  resultDigest:e.resultDigest,candidateSha:candidate.sha,candidateBranch:candidate.branch,runId:proof.run_id};
+  resultDigest:e.resultDigest,baseCandidateSha:e.baseCandidateSha,candidateSha:candidate.sha,candidateBranch:candidate.branch,runId:proof.run_id};
+ if(typeof evidence.baseCandidateSha!=='string'||!/^[a-f0-9]{40}$/.test(evidence.baseCandidateSha)||evidence.baseCandidateSha===evidence.candidateSha)return false;
  if(await verify(Object.freeze({...evidence}))!==true)return false;
  const result=await db.prepare('INSERT OR IGNORE INTO mentor_lessons (id,job_id,goal,kind,lesson,evidence_json,outcome,score,tags_json,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)')
   .bind('max2-verified-'+operationId,job.id,key,kind,'VERIFIED_CI',JSON.stringify(evidence),'VERIFIED_CI',0,'[]',Date.now()).run();
