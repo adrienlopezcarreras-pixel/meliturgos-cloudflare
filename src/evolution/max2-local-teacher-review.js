@@ -313,7 +313,10 @@ export function buildLocalTeacherMessages(job){
  const recovery=r.spec?.strategy_recovery_review;
  if(recovery!==undefined&&(recovery?.kind!=='STRATEGY_RECOVERY_REVIEW_ONLY'||version!==2||
     recovery.candidateSha!==r.target_sha||recovery.roadmapId!==job.optional_context?.roadmap_id||
-    recovery.implementationAllowed!==false))return null;
+    recovery.implementationAllowed!==false||
+    job.result_json?.max2_strategy_block?.code!=='MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED'||
+    job.result_json.max2_strategy_block.candidateSha!==r.target_sha||
+    job.result_json.max2_strategy_block.roadmapId!==recovery.roadmapId))return null;
  const recoveryMethod=recovery?' Strategy recovery only: prior proof formats are exhausted. In feedback name a different technical method and a concrete regression check, not another output format. If evidence is insufficient, name the targeted inspection needed. No execution authorization.':'';
  return [{role:'system',content:system+initialMethod+correction+reviewMethod+recoveryMethod+(questionText?' MEL asks: '+questionText+' Answer in feedback with specific guidance; if evidence is missing, name what to inspect.':'')},
  {role:'user',content:evidence}];
