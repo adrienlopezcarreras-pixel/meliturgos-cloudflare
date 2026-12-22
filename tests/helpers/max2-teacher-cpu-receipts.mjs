@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {runMax2LocalTeacherReview} from '../../src/evolution/max2-local-teacher-review.js';
+import {runMax2LocalTeacherReview,matchesTeacherCpuAbort} from '../../src/evolution/max2-local-teacher-review.js';
 
 const cpu='SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED';
 const pressure={MEL_MAX2_TEACHER_CPU_RECOVERY:'COOLDOWN_AND_ROTATE',MEL_MAX2_TEACHER_PARK_EXHAUSTED:'PINNED_INCOMPLETE'};
@@ -27,6 +27,21 @@ async function installReceipt(f,rotated) {
 
 export function registerTeacherCpuReceiptTests({fixture,candidate}) {
  const options={terminalStatus:'FAILED',correctedPrompt:true,runtimeGenerated:true};
+ test('Teacher CPU evidence is emitted only for a fully verified plan',()=>fixture(async f=>{
+  const {record,get}=await installReceipt(f,false),row=await get();
+  const evidence=[];
+  const opts={db:f.db,record,identity:record.identity,requestDigest:record.requestDigest,now:Date.now(),evidence};
+  assert.equal(await matchesTeacherCpuAbort(opts),true);
+  assert.equal(evidence.length,1);
+  const plan=JSON.parse(row.plan_json);
+  plan.steps[0].payload.local_only=false;
+  const raw=JSON.stringify(plan);
+  const {planSha256}=await import('../../src/portability/atomic-dispatch.mjs');
+  await f.db.prepare('UPDATE computer_commands SET plan_json=? WHERE id=?').bind(raw,record.commandId).run();
+  evidence.length=0;
+  assert.equal(await matchesTeacherCpuAbort({...opts,record:{...record,planDigest:await planSha256(raw)}}),false);
+  assert.deepEqual(evidence,[]);
+ },options));
  for(const rotated of [false,true])test('Teacher CPU empty outputs preserve a claimed failure after grant rotation='+rotated,()=>fixture(async f=>{
   const {record,current,get}=await installReceipt(f,rotated),original=await get();
   for(const value of ['{}','{"outputs":[{}]}','{"outputs":null}','{"outputs":[],"cleanup":{}}',
