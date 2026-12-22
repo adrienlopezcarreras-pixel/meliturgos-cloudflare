@@ -608,3 +608,42 @@ export async function inspectMax2DecompositionTeacherReceipt({ dag, receipt, ver
     ...(proof.planDigest !== undefined ? { transportPlanDigest: proof.planDigest } : {}),
     passedChecks: verdict === 'APPROVE_DECOMPOSITION' ? [...request.requiredChecks] : [] };
 }
+
+
+// Advance one reserved task using independently authorized execution adapters.
+// A later tick only reconciles an existing attempt; it never dispatches it again.
+export async function advanceMax2DecompositionTask({ repository, jobId, candidateSha, fence,
+  verifyTeacherReview, dispatch, observe, verifyEvidence } = {}) {
+  const wait = code => ({ kind: 'WAIT', code, releaseAuthorized: false });
+  if ([dispatch, observe, verifyEvidence, verifyTeacherReview].some(fn => typeof fn !== 'function'))
+    return wait('MAX2_DECOMPOSITION_EXECUTION_ADAPTER_REQUIRED');
+  const binding = { repository, jobId, candidateSha, fence };
+  const dag = await loadMax2MissionDecomposition(binding);
+  if (!dag) return wait('MAX2_DECOMPOSITION_CHECKPOINT_REQUIRED');
+  if (dag.status === WORK_DAG_STATUS.COMPLETED)
+    return wait('MAX2_DECOMPOSITION_GLOBAL_VALIDATION_REQUIRED');
+  const active = dag.nodes.filter(n => n.status === WORK_NODE_STATUS.RUNNING ||
+    n.status === WORK_NODE_STATUS.BLOCKED);
+  if (active.length > 1) return wait('MAX2_DECOMPOSITION_CHECKPOINT_CONFLICT');
+  let node = active[0];
+  let checkpoint = dag;
+  let fresh = false;
+  if (!node) {
+    node = await nextMax2DecompositionTask(dag);
+    if (!node) return wait('MAX2_DECOMPOSITION_TASK_NOT_READY');
+    checkpoint = await reserveMax2DecompositionTask({ ...binding, nodeId: node.id, verifyTeacherReview });
+    node = checkpoint.nodes.find(n => n.id === node.id);
+    fresh = true;
+  }
+  const input = { jobId, candidateSha, dagId: checkpoint.id,
+    planDigest: await max2DecompositionPlanDigest(checkpoint), node: structuredClone(node) };
+  if (!await fence()) return wait('MAX2_DECOMPOSITION_AUTHORITY_REQUIRED');
+  // Adapter exceptions leave the durable reservation intact for observation.
+  const evidence = await (fresh ? dispatch : observe)(input);
+  if (!evidence) return wait('MAX2_DECOMPOSITION_EXECUTION_UNCONFIRMED');
+  const saved = await completeMax2DecompositionTask({ ...binding, nodeId: node.id, evidence, verifyEvidence });
+  return { kind: 'MAX2_DECOMPOSITION_TASK_VERIFIED', nodeId: node.id,
+    code: saved.status === WORK_DAG_STATUS.COMPLETED
+      ? 'MAX2_DECOMPOSITION_GLOBAL_VALIDATION_REQUIRED' : 'MAX2_DECOMPOSITION_NEXT_TASK_PENDING',
+    releaseAuthorized: false };
+}
