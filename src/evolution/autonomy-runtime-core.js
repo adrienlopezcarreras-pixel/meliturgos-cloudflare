@@ -789,8 +789,19 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
           token:String(env?.MEL_GITHUB_TOKEN||''),fetchImpl}).head();
         signal?.throwIfAborted();
         await admitLocal(current);
-        if(head?.remote_verified!==true||head.sha!==council.candidateSha)
+        if(head?.remote_verified!==true||! /^[a-f0-9]{40}$/.test(head.sha||''))
           throw Object.assign(new Error('MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'),{code:'MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'});
+        if(head.sha!==council.candidateSha){
+          const result=current.result_json,history=result.teacher_bridge_history??[];
+          if(!Array.isArray(history)||history.length>=20)
+            throw Object.assign(new Error('MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'),{code:'MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'});
+          const archived={...result.teacher_bridge,status:'STALE',stale_reason:'STRATEGY_CANDIDATE_SHA_DRIFT',current_candidate_sha:head.sha};
+          const saved=await repository.update(current.id,{result_json:{...result,teacher_bridge:null,
+            teacher_bridge_history:[...history,archived]}},{expected:current});
+          if(saved?.result_json?.teacher_bridge!==null||JSON.stringify(saved.result_json.teacher_bridge_history?.at(-1))!==JSON.stringify(archived))
+            throw Object.assign(new Error('MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'),{code:'MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'});
+          throw Object.assign(new Error('MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'),{code:'MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'});
+        }
         throw Object.assign(new Error('MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED'),{
           code:'MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED',candidateSha:council.candidateSha});
       }
