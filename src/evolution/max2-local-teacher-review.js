@@ -299,7 +299,10 @@ export function buildLocalTeacherMessages(job){
  const latestFormatFailure=formatRetry?(job.result_json[archiveField]??[]).filter(a=>
    a?.receipt?.requestId===r.request_id&&a.formatRetry===formatRetry).at(-1)?.proof?.formatFailure:null;
  const correction=teacherOutputCorrection(latestFormatFailure);
- return [{role:'system',content:system+correction+(questionText?' MEL asks: '+questionText+' Answer in feedback with specific guidance; if evidence is missing, name what to inspect.':'')},
+ // New diagnostic-bearing retries also teach the review method, without
+ // altering the prompt for legacy receipts or changing the verdict schema.
+ const reviewMethod=correction?' Compare the objective, scope and acceptance evidence. If a criterion is missing, name the missing criterion and a concrete next step in feedback.':'';
+ return [{role:'system',content:system+correction+reviewMethod+(questionText?' MEL asks: '+questionText+' Answer in feedback with specific guidance; if evidence is missing, name what to inspect.':'')},
  {role:'user',content:evidence}];
 }
 export function parseLocalTeacherVerdict(text){
