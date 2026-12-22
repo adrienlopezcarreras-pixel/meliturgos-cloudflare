@@ -143,7 +143,7 @@ export async function readPinnedVerifiedCoderSuccesses(db,specs){
  for(const row of rows.results||[]){
   let e;
   try{e=JSON.parse(row.evidence_json);}catch{continue;}
-  if(e?.schema!=='mel.max2.verified-coder-outcome/v1'||!/^local-[a-f0-9]{64}$/.test(e.operationId)||
+  if(e?.schema!=='mel.max2.verified-coder-outcome/v1'||typeof e.operationId!=='string'||!/^local-[a-f0-9]{64}$/.test(e.operationId)||
      row.id!=='max2-verified-'+e.operationId||seen.has(e.operationId)||!digest(e.resultDigest)||!digest(e.modelDigest)||
      typeof e.baseCandidateSha!=='string'||!/^[a-f0-9]{40}$/.test(e.baseCandidateSha)||e.baseCandidateSha===e.candidateSha||
      typeof e.candidateSha!=='string'||typeof e.candidateSha!=='string'||!/^[a-f0-9]{40}$/.test(e.candidateSha)||typeof e.candidateBranch!=='string'||!e.candidateBranch.startsWith('candidate/')||
