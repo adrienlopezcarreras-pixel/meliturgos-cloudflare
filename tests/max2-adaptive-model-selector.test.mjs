@@ -67,19 +67,20 @@ test('refuses selection when resources are insufficient', async () => {
 
 test('uses performance store ranking when provided', async () => {
   const store = {
-    async rank(models) {
+    async rank(models, capability) {
+      assert.equal(capability, 'CODE');
+      assert.deepEqual(models.map(m => m.id), [LOCAL_PC_CODER_MODEL, LOCAL_PC_MODEL]);
       return models.slice().reverse();
     },
   };
   const result = await selectAdaptiveLocalModel({
     messages: [{ role: 'user', content: 'plan' }],
-    phase: 'PLAN',
+    phase: 'IMPLEMENT',
     telemetry: { cpu_percent: 10 },
     profile: 'light',
     performanceStore: store,
   });
   assert.equal(result.ok, true);
-  // Ranking reversed the list; first after reverse should be the second original, but only one for GENERAL.
   assert.equal(result.model, LOCAL_PC_MODEL);
 });
 
@@ -91,4 +92,10 @@ test('rejects malformed CPU telemetry without authorizing fallback', async () =>
     assert.equal(result.cloudFallbackAllowed, false);
   }
   assert.equal(assessLocalResources({ cpu_percent: 0 }).available, true);
+});
+
+test('ranking cannot introduce an external model', async () => {
+  const result = await selectAdaptiveLocalModel({ phase: 'IMPLEMENT', telemetry: { cpu_percent: 10 }, performanceStore: { async rank() { return [{ id: 'external-model' }]; } } });
+  assert.equal(result.model, LOCAL_PC_CODER_MODEL);
+  assert.equal(result.activationAuthorized, false);
 });
