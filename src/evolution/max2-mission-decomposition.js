@@ -542,5 +542,7 @@ export async function inspectMax2DecompositionTeacherReceipt({ dag, receipt, ver
   return { schema: 'mel.max2.decomposition-review-answer/v2', jobId: request.jobId,
     candidateSha: request.candidateSha, dagId: request.dagId, planDigest: request.planDigest,
     verdict, receiptId: proof.receiptId, resultDigest: proof.resultDigest,
+    ...(proof.requestDigest !== undefined ? { transportRequestDigest: proof.requestDigest } : {}),
+    ...(proof.planDigest !== undefined ? { transportPlanDigest: proof.planDigest } : {}),
     passedChecks: verdict === 'APPROVE_DECOMPOSITION' ? [...request.requiredChecks] : [] };
 }
