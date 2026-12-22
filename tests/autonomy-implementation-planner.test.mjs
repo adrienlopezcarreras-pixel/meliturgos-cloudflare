@@ -1097,6 +1097,24 @@ test('media.fixture.verify',async()=>{const id='media.fixture.verify';assert.equ
    assert.equal(auth.code,'MAX2_LOCAL_BRIDGE_LIVE_QUALIFICATION_REQUIRED',JSON.stringify(auth));
    assert.equal(auth.localProofVerified,true);
   }
+  if(adaptiveFixture){
+   const {recommendPinnedAdaptiveModel}=await import('../src/evolution/max2-adaptive-model-selector.js');
+   const fresh=await recommendPinnedAdaptiveModel({phase:'IMPLEMENT',modelSpecs,
+    readiness:{ok:true,execution_policy:'LOCAL_ONLY',device_id:'pc-1',profile:'light',
+     adaptive_telemetry:{cpu_percent:5,free_ram_mb:8192,active_jobs:0,observed_at:Date.now(),gpu_available:false}}});
+   assert.equal(fresh.model,b.model);
+   assert.notEqual(fresh.model,implementationSpec.model);
+   // A new advisory preference must not replace the already journaled grant.
+   const before=structuredClone(terminal.result_json.max2_local_journal);
+   const resumed=await run();
+   assert.equal(resumed.kind,'MAX2_BRIDGE_PACKAGE_PREPARED');
+   assert.equal(resumed.package.reused,true);
+   const after=await f.repository.get(job.id);
+   assert.deepEqual(after.result_json.max2_local_journal,before);
+   assert.equal(after.result_json.bridge_preparation.mentor.provenance.model,implementationSpec.model);
+   assert.equal(after.result_json.bridge_preparation.mentor.provenance.modelDigest,implementationSpec.modelDigest);
+   assert.equal(calls.length,3);
+  }
   const replay=await run();assert.equal(replay.kind,'MAX2_BRIDGE_PACKAGE_PREPARED',JSON.stringify(replay));
   assert.equal(replay.package.reused,true);assert.deepEqual(await f.repository.get(job.id),terminal);
   assert.equal(calls.length,3);assert.equal(cloudCalls,0);
