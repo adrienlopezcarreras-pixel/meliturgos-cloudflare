@@ -61,7 +61,11 @@ test('verified outcome reader deduplicates operations and CI runs', async () => 
   const evidence = JSON.parse(malformed.evidence_json);
   evidence.candidateSha = ['e'.repeat(40)];
   malformed.evidence_json = JSON.stringify(evidence);
-  const rows = [first, first, make(2, 1), make(3, 2), make(4, 0), malformed];
+  const malformedOperation = make(6, 4);
+  const operationEvidence = JSON.parse(malformedOperation.evidence_json);
+  operationEvidence.operationId = [operationEvidence.operationId];
+  malformedOperation.evidence_json = JSON.stringify(operationEvidence);
+  const rows = [first, first, make(2, 1), make(3, 2), make(4, 0), malformed, malformedOperation];
   const db = { prepare() { return { bind() { return { async all() { return { results: rows }; } }; } }; } };
   assert.equal((await readPinnedVerifiedCoderSuccesses(db, [pin])).get(pin.model), 2);
 });
