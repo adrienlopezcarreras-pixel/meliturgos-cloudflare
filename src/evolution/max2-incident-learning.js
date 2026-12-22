@@ -239,3 +239,12 @@ export async function rejectedProofPlanFormats(db,job,candidateSha){
   return [...new Set((result.results||[]).map(row=>row.format).filter(format=>['details-en-v4','details-en-v5','keys-en-v3'].includes(format)))];
  }catch{return [];}
 }
+
+
+ // Pure selection: never return a rejected format; null means review required.
+export function selectProofRetryFormat({rejectedLines=false,rejectedDetails=false,rejectedGuided=false,preferLines=false,hasQuestions=false}={}){
+ if(rejectedLines&&rejectedDetails)return !rejectedGuided&&hasQuestions?'keys-en-v3':null;
+ if(rejectedLines)return hasQuestions?'details-en-v4':null;
+ if(rejectedDetails)return 'details-en-v5';
+ return preferLines?'details-en-v5':hasQuestions?'details-en-v4':null;
+}
