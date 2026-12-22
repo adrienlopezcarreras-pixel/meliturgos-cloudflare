@@ -867,11 +867,11 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
   const proofQuestions=retryDetails?issues:proofPlan?await collectProofLearningQuestions(env.DB,current):null;
   const learned=proofPlan&&!proofQuestions&&env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED==='OWNER_SIGNED_CANDIDATE'&&
     await preferLabelledProofPlan(env.DB,(await import('./max2-one-click-policy.js')).readMax2OneClickPolicy(env)?.implementationSpec?.deviceId,Date.now());
-  const rejectedLines=(learned||retryDetails)&&await rejectedLabelledProofPlan(env.DB,current);
+  const rejectedLines=proofPlan&&await rejectedLabelledProofPlan(env.DB,current);
   const retryLines=retryDetails&&issues.some(id=>id==='FORMAT'||id==='LENGTH');
   const detailFormat=(learned||retryLines)&&!rejectedLines?PROOF_SHORT_LINES:PROOF_DETAILS;
   const learningQuestions=incidentPlan?await collectIncidentLearningQuestions(env.DB,current):null;
-  const transport=incidentPlan||proofPlan?await localPlanTransport(env,Date.now(),retryDetails||learned):null;
+  const transport=incidentPlan||proofPlan?await localPlanTransport(env,Date.now(),retryDetails||learned||rejectedLines):null;
   const roadmapFormat=productionLocalOnly&&localFocus&&!incidentPlan&&!proofPlan&&roadmapPlanFormat(current,localFocus);
   const request = createTeacherReviewRequest({
     goal: current.goal,
@@ -908,7 +908,7 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
            'pair-v3':current.result_json?.max2_code_recovery?.attempt>=1?
            'check-fixture-v2':'handler-fixture-v1'}:{}),
       ...(proofPlan&&transport==='bounded-text-v1'?{local_proof_transport:transport,
-        ...(retryDetails||learned?{local_proof_format:detailFormat,local_proof_path:requiredPath}:
+        ...(retryDetails||learned||rejectedLines?{local_proof_format:detailFormat,local_proof_path:requiredPath}:
           {local_proof_format:proofQuestions?'keys-en-v3':'keys-en-v2'})}:{}),
       ...(localFocus&&feedback ? {local_coder_feedback:feedback} : {}),
       next: reviewOnly ? 'Review only; implementation requires a separate exact owner cutover.' : 'ChatGPT Teacher reviews repository evidence and may implement the smallest tested candidate change.',
