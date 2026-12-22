@@ -240,3 +240,16 @@ test('historical strategy preference requires a bounded integer count of distinc
   assert.equal(await preferLabelledProofPlan(db,'pc',86400001),expected);
  }
 });
+
+
+test('strategy rejection lookup distinguishes the two supported formats',async()=>{
+ const {rejectedProofPlanFormat}=await import('../../src/evolution/max2-incident-learning.js');
+ const job={id:'job',requested_by:'mel-autonomy',optional_context:{proof_recipe_only:true,roadmap_id:'ROADMAP-PROOF-1'},
+  result_json:{max2_plan_recovery:{reason:'MAX2_LOCAL_PROOF_PAIR_REJECTED',previous_request:'old',archive:'max2-rejected-plan:'+'a'.repeat(64),archived_at:123}}};
+ let queries=0;
+ const db={prepare(){queries++;return {bind(...args){return {first:async()=>args.at(-1)==='details-en-v4'?{rejected:1}:null};}}}};
+ assert.equal(await rejectedProofPlanFormat(db,job,'details-en-v4'),true);
+ assert.equal(await rejectedProofPlanFormat(db,job,'details-en-v5'),false);
+ assert.equal(await rejectedProofPlanFormat(db,job,'unknown'),false);
+ assert.equal(queries,2);
+});
