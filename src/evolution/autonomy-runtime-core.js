@@ -624,7 +624,9 @@ async function inspectCandidateCodeUnbounded(env, job, { fetchImpl = fetch, mini
   const inspectionQueries = minimal ? [] : requestedInspectionQueries(job);
   for (const query of inspectionQueries) {
     try {
+      signal?.throwIfAborted();
       const search = await snapshotReader.search({ query });
+      signal?.throwIfAborted();
       evidence.push({
         kind: 'CODE_SEARCH',
         query,
@@ -633,6 +635,7 @@ async function inspectCandidateCodeUnbounded(env, job, { fetchImpl = fetch, mini
         matches: search.matches.slice(0, 8),
       });
     } catch (error) {
+      signal?.throwIfAborted();
       evidence.push({ kind: 'CODE_SEARCH_FAILED', query, code: error?.code || error?.message || 'UNKNOWN' });
     }
   }
