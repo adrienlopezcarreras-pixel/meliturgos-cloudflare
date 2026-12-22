@@ -39,8 +39,9 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
     typeof verifyOwnerCutover!=='function'||typeof verifyRuntimeFence!=='function')return wait('MAX2_LOCAL_AUTHORITY_REQUIRED');
  try{
   const payload=structuredClone(inputs);
-  const op=await createMax2LocalOperation({...operation,inputs:payload});
-  if(op.operationId!==operation.operationId)return wait('MAX2_LOCAL_OPERATION_MISMATCH');
+  const operationSnapshot=structuredClone(operation);
+  const op=await createMax2LocalOperation({...operationSnapshot,inputs:payload});
+  if(op.operationId!==operationSnapshot?.operationId)return wait('MAX2_LOCAL_OPERATION_MISMATCH');
   const field=councilIndex(op.nodeId)>=0?'max2_council_journal':'max2_local_journal';
   const db=env.DB;
   const fence=createMax2CanonicalFence({db,repository,leaseOwner,operation:op,verifyOwnerCutover,verifyRuntimeFence,signal,now});
