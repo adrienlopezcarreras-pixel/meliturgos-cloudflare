@@ -36,6 +36,17 @@ test('a format repair binds a fresh local verdict without replacing the evidence
   assert.deepEqual(first[1],second[1]);
   assert.notEqual(first[0].content,second[0].content);
   assert.doesNotMatch(JSON.stringify(second),/Untrusted output/);
+  const proof=retry.result_json.max2_local_teacher_retry_archive[0].proof;
+  assert.equal(proof.formatFailure,'INVALID_VERDICT_VALUE');
+  assert.equal(proof.guidanceVersion,1);
+  assert.match(second[0].content,/Copy one permitted verdict literally/);
+  assert.match(second[0].content,/concrete next step/);
+  const legacy=structuredClone(retry);
+  delete legacy.result_json.max2_local_teacher_retry_archive[0].proof.guidanceVersion;
+  assert.deepEqual(buildLocalTeacherMessages(legacy),second);
+  const future=structuredClone(retry);
+  future.result_json.max2_local_teacher_retry_archive[0].proof.guidanceVersion=999;
+  assert.equal(buildLocalTeacherMessages(future),null);
   const old=structuredClone(retry);
   delete old.result_json.max2_local_teacher_retry_archive[0].formatRetry;
   assert.deepEqual(buildLocalTeacherMessages(old),first);
