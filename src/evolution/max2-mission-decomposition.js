@@ -177,8 +177,11 @@ export async function completeMax2DecompositionTask({ repository, jobId, candida
   const fail = code => { throw Object.assign(new Error(code), { code }); };
   const dag = await loadMax2MissionDecomposition({ repository, jobId, candidateSha, fence });
   const node = dag?.nodes.find(n => n.id === nodeId);
-  if (!node || node.status !== WORK_NODE_STATUS.RUNNING || node.attempts !== 1 ||
-      dag.nodes.filter(n => n.status === WORK_NODE_STATUS.RUNNING).length !== 1)
+  const reconciling = node?.status === WORK_NODE_STATUS.BLOCKED && dag?.status === WORK_DAG_STATUS.BLOCKED &&
+    ['EXECUTION_UNCONFIRMED', 'VERIFICATION_REJECTED', 'EXECUTION_INTERRUPTED'].includes(node.error?.code);
+  if (!node || node.attempts !== 1 ||
+      (!reconciling && node.status !== WORK_NODE_STATUS.RUNNING) ||
+      dag.nodes.some(n => n.id !== nodeId && ![WORK_NODE_STATUS.PENDING, WORK_NODE_STATUS.COMPLETED].includes(n.status)))
     fail('MAX2_DECOMPOSITION_TASK_NOT_RUNNING');
   if (typeof verifyEvidence !== 'function' || typeof evidence?.receiptId !== 'string' ||
       !/^[a-zA-Z0-9_.:-]{1,180}$/.test(evidence.receiptId) ||
@@ -196,7 +199,9 @@ export async function completeMax2DecompositionTask({ repository, jobId, candida
     fail('MAX2_DECOMPOSITION_CHECKPOINT_CONFLICT');
   node.status = WORK_NODE_STATUS.COMPLETED;
   node.result = proof;
-  dag.audit = [...dag.audit, { event: 'MAX2_DECOMPOSITION_TASK_VERIFIED', node_id: nodeId, at: Date.now() }];
+  node.error = null;
+  if (reconciling) dag.status = WORK_DAG_STATUS.RUNNING;
+  dag.audit = [...dag.audit, { event: reconciling ? 'MAX2_DECOMPOSITION_TASK_RECONCILED' : 'MAX2_DECOMPOSITION_TASK_VERIFIED', node_id: nodeId, at: Date.now() }];
   if (dag.nodes.every(n => n.status === WORK_NODE_STATUS.COMPLETED)) dag.status = WORK_DAG_STATUS.COMPLETED;
   const signed = await signWorkDagCheckpoint(dag);
   if (!await fence()) fail('MAX2_DECOMPOSITION_AUTHORITY_REQUIRED');
