@@ -231,3 +231,12 @@ test('cross-mission strategy preference binds both receipts to the same device',
  }};
  assert.equal(await preferLabelledProofPlan(db,'pc',now),true);
 });
+
+
+test('historical strategy preference requires a bounded integer count of distinct failed targets',async()=>{
+ const {preferLabelledProofPlan}=await import('../../src/evolution/max2-incident-learning.js');
+ for(const [targets,expected] of [[0,false],[1,false],[2,true],[12,true],[13,false],['2',false],[2.5,false],[NaN,false],[Infinity,false],[null,false]]){
+  const db={prepare(){return {bind(){return {first:async()=>({targets})};}}}};
+  assert.equal(await preferLabelledProofPlan(db,'pc',86400001),expected);
+ }
+});
