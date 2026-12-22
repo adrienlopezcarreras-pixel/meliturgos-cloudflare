@@ -336,3 +336,35 @@ export async function runMax2DecompositionPlanningTick({ env, job, authority, mo
     return wait('MAX2_DECOMPOSITION_PLANNING_UNCONFIRMED');
   }
 }
+
+// Select only from the canonical receipt observer, never from a caller's
+// claimed evidence object. Invalid first proposals cannot hide a valid second.
+export async function inspectMax2DecompositionPlanningTick({ env, job, authority, modelSpecs } = {}) {
+  const wait = code => ({ kind: 'WAIT', code, activationAuthorized: false, releaseAuthorized: false, cloudFallbackAllowed: false });
+  if (!job?.id || authority?.jobId !== job.id || authority.executionPolicy !== 'LOCAL_ONLY' ||
+      authority.missionDecomposition !== true || typeof authority.verifyOwnerCutover !== 'function' ||
+      typeof authority.verifyRuntimeFence !== 'function') return wait('MAX2_DECOMPOSITION_AUTHORITY_REQUIRED');
+  try {
+    const { validateMax2LocalModelSpecs } = await import('./autonomy-implementation-planner.js');
+    if (!validateMax2LocalModelSpecs(modelSpecs) || JSON.stringify(modelSpecs) !== JSON.stringify(authority.modelSpecs))
+      return wait('MAX2_DECOMPOSITION_MODEL_GRANT_MISMATCH');
+    const messages = createMax2DecompositionMessages(job.goal);
+    const inputsByNode = Object.fromEntries(modelSpecs.map((s,i) => ['max2-decompose-' + (i+1), { messages, max_tokens: s.outputLimit }]));
+    const { runMax2CandidateDag } = await import('./max2-candidate-dag.js');
+    const observed = await runMax2CandidateDag({ ...authority, env, inputsByNode,
+      planningEvidenceOnly: true, expectedPlanningMessages: messages });
+    if (observed.kind !== 'MAX2_LOCAL_PLANNING_EVIDENCE_OBSERVED') return observed;
+    for (const candidate of observed.candidates) {
+      let tasks;
+      try { tasks = decodeMax2DecompositionProposal(candidate.text); } catch { continue; }
+      if (!await authority.verifyOwnerCutover() || !await authority.verifyRuntimeFence())
+        return wait('MAX2_DECOMPOSITION_AUTHORITY_REQUIRED');
+      return { kind: 'MAX2_DECOMPOSITION_PROPOSAL_OBSERVED', jobId: job.id, candidateSha: authority.candidateSha,
+        selected: { receiptId: candidate.receiptId, resultDigest: candidate.resultDigest, modelDigest: candidate.modelDigest },
+        tasks, activationAuthorized: false, releaseAuthorized: false, cloudFallbackAllowed: false };
+    }
+    return wait('MAX2_DECOMPOSITION_PROPOSAL_INVALID');
+  } catch {
+    return wait('MAX2_DECOMPOSITION_PLANNING_UNCONFIRMED');
+  }
+}
