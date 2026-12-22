@@ -507,3 +507,27 @@ export async function createMax2DecompositionTeacherMessages(dag) {
     throw Object.assign(new Error('MAX2_DECOMPOSITION_REVIEW_CONTEXT_TOO_LARGE'), { code: 'MAX2_DECOMPOSITION_REVIEW_CONTEXT_TOO_LARGE' });
   return { request, messages };
 }
+
+// Convert a verified Teacher transport observation into the semantic review
+// contract. The verifier must bind the exact messages, Teacher identity and
+// original receipt; this function never treats raw text as authorization.
+export async function inspectMax2DecompositionTeacherReceipt({ dag, receipt, verifyReceipt, fence } = {}) {
+  const fail = code => { throw Object.assign(new Error(code), { code }); };
+  if (typeof verifyReceipt !== 'function' || typeof fence !== 'function' || !await fence())
+    fail('MAX2_DECOMPOSITION_REVIEW_AUTHORITY_REQUIRED');
+  const { request, messages } = await createMax2DecompositionTeacherMessages(dag);
+  if (!receipt || typeof receipt.text !== 'string' ||
+      !['APPROVE_DECOMPOSITION','REJECT_DECOMPOSITION'].includes(receipt.text.trim()) ||
+      typeof receipt.receiptId !== 'string' || !/^[a-zA-Z0-9_.:-]{1,180}$/.test(receipt.receiptId) ||
+      typeof receipt.resultDigest !== 'string' || !/^[a-f0-9]{64}$/.test(receipt.resultDigest))
+    fail('MAX2_DECOMPOSITION_REVIEW_REJECTED');
+  const proof = { text: receipt.text, receiptId: receipt.receiptId, resultDigest: receipt.resultDigest };
+  if (await verifyReceipt({ request: structuredClone(request), messages: structuredClone(messages),
+      receipt: structuredClone(proof), executionPolicy: 'LOCAL_ONLY' }) !== true || !await fence())
+    fail('MAX2_DECOMPOSITION_REVIEW_UNVERIFIED');
+  const verdict = proof.text.trim();
+  return { schema: 'mel.max2.decomposition-review-answer/v2', jobId: request.jobId,
+    candidateSha: request.candidateSha, dagId: request.dagId, planDigest: request.planDigest,
+    verdict, receiptId: proof.receiptId, resultDigest: proof.resultDigest,
+    passedChecks: verdict === 'APPROVE_DECOMPOSITION' ? [...request.requiredChecks] : [] };
+}
