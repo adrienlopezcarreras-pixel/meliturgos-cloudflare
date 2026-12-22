@@ -49,6 +49,8 @@ rule('KEEP_RECEIPT', true, 'Une commande déjà prise en charge a dépassé son 
   'MAX2_LOCAL_CLAIM_OVERDUE');
 rule('WAIT_FOR_SLOT', true, 'Après cinq tentatives, je n’ai pas pu réserver le poste. Aucune commande envoyée pour cette demande. Au prochain cycle autorisé, je vérifierai les reçus et reprendrai si la place est libre.',
   'MAX2_CONTENTION_RETRY_EXHAUSTED');
+rule('KEEP_RECEIPT', true, 'Le cycle a dépassé son délai. Au prochain cycle, je vérifierai la dernière étape et les reçus du PC avant de reprendre. Je ne renverrai aucune commande dont le résultat reste incertain.',
+  'AUTONOMY_TICK_TIMEOUT');
 rule('KEEP_RECEIPT', true, 'La commande a échoué. Je conserve son reçu et je bloque le renvoi. Une nouvelle tentative exige une revue et un mandat valides.',
   'MAX2_LOCAL_TERMINAL_FAILURE');
 rule('KEEP_RECEIPT', true, 'La réponse du modèle au plan est incomplète. Je conserve le reçu sans renvoyer la commande. Je vérifierai la version, le mandat et la revue de Teacher avant une nouvelle demande.',
@@ -394,6 +396,24 @@ const stages=new Map([
  ['REPAIR_REQUIRED','La vérification demande une correction. Je conserve le résultat pour la reprise.'],
  ['WAITING_DEPENDENCY','La mission attend une dépendance. Je dois en vérifier la disponibilité.'],
 ]);
+const codeInterruptions=new Map([
+ ['SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED','Le PC a interrompu la génération du code à cause de la charge du processeur.'],
+ ['SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED','Le PC a dépassé le délai pendant la génération du code.'],
+ ['COMPANION_SOVEREIGNTY_TIMEOUT','La demande de code a expiré avant que le PC la prenne en charge.'],
+ ['COMPANION_SOVEREIGNTY_CANCELLED','Le serveur a annulé la demande de code avant sa prise en charge par le PC.'],
+ ['COMPANION_PERIODIC_RECEIPT_EXPIRED','La demande de code a expiré avant que le PC la prenne en charge.'],
+ ['SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE','Le PC a interrompu la génération avant de confirmer une réponse complète.'],
+ ['MAX2_PROOF_EDITS_INVALID','La proposition de code a échoué au contrôle de structure.'],
+ ['MAX2_PROOF_TEMPLATE_COPIED','Le modèle a copié l’exemple sans fournir de solution.'],
+]);
+function codeReviewNotice(active){
+ const j=active.result_json,r=j?.max2_code_recovery;
+ if(active.status!=='PLANNING'||!r||j.teacher_bridge||j.bridge_preparation||j.max2_local_journal||
+    !Number.isSafeInteger(r.attempt)||r.attempt<1||r.exhausted||!r.previous_request||
+    !/^max2-incomplete-code:[a-f0-9]{64}$/.test(r.archive||'')||!codeInterruptions.has(r.reason))return null;
+ return codeInterruptions.get(r.reason)+' J’ai archivé le reçu. Je reprends la revue avec Teacher sans renvoyer la commande.'+
+   (r.attempt===1&&active.optional_context?.proof_recipe_only===true?' Je demanderai une réponse plus courte.':'');
+}
 function missionNotice({access,active,control,watchdog,now}){
  if(!access||!watchdog||!control?.max_autonomy||control.paused!==false||control.owner_stopped||
     !['PLAN','CANDIDATE','CANDIDATE_PENDING'].includes(access.scope))return null;
@@ -415,7 +435,7 @@ function missionNotice({access,active,control,watchdog,now}){
   stage==='COUNCIL_COMPLETE' && active.plan_json?.preflight?.execution_policy==='LOCAL_ONLY' &&
     active.plan_json.preflight.council?.development_allowed===false ?
     'Les vérifications locales sont enregistrées. Le Council n’a pas validé le développement. Je dois encore vérifier le code et préparer la revue Teacher.' :
-  (stages.get(stage)||'Un changement a été enregistré. Je vérifie la prochaine étape.');
+  (codeReviewNotice(active)||stages.get(stage)||'Un changement a été enregistré. Je vérifie la prochaine étape.');
  return {at:tick??Math.max(version,active.updated_at),key:['stage',version,active.updated_at,stage,phase].join('-'),
   title:title(roadmapLabel(active)),text:text+scope};
 }

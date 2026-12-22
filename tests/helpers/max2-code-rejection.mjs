@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {simulateCoderInterruption,interruptions} from './max2-code-interruption.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync,statSync} from 'node:fs';
 import {posix} from 'node:path';
@@ -19,8 +20,8 @@ const plan={decision:'IMPLEMENT',path:item.code_paths[0],live_checks:'',fix:'che
  test:'reject missing entries',risk:'empty archive',rollback:'revert changes',acceptance:'two cases pass'};
 const valid={handler:'async input=>{if(!env.history?.length)throw Error("EMPTY");return {ok:env.history.length>0}}',fixture:{history:[1]}};
 export function registerCodeRejection({fixture,sha}){
- for(const mode of ['in place','after release','yield','interrupt','exhausted'])test('V7 code rejection reopens only a confirmed invalid proposal '+mode,()=>fixture(async f=>{
-  const rotate=mode==='after release';
+ for(const mode of ['in place','after release','yield','interrupt','exhausted',...Object.keys(interruptions)])test('V7 code rejection reopens only a confirmed invalid proposal '+mode,()=>fixture(async f=>{
+  const rotate=mode==='after release'||mode==='unclaimed'||mode==='cancelledAfterRelease';
   const {db,env,control,canonical,job}=f;
   let head=sha;
   const goal=roadmapCodeMissionGoal(item);
@@ -60,7 +61,18 @@ export function registerCodeRejection({fixture,sha}){
    const at=Date.now();
    await db.prepare("UPDATE computer_devices SET last_seen_at=?,metadata=json_set(metadata,'$.engine_heartbeat_at',?,'$.local_compute_telemetry.observed_at',?) WHERE id='pc-1'")
     .bind(at,at,at).run();
-   return runAutonomyRuntimeTick(env,{repository:canonical,epochMs:0,runtimeLeaseOwner:f.lease,fetchImpl,roadmap});
+   const advance=()=>runAutonomyRuntimeTick(env,{repository:canonical,epochMs:0,runtimeLeaseOwner:f.lease,fetchImpl,roadmap});
+   if(mode!=='in place')return advance();
+   // A single heartbeat used to prepare up to 1,755 statements. Count on
+   // the isolated SQLite adapter, independently of host timing or CPU load.
+   let statements=0;
+   const prepare=db.prepare;
+   db.prepare=function(sql){statements++;return prepare.call(this,sql);};
+   try{
+    const result=await advance();
+    assert.ok(statements<500,`${result.max2?.kind}: ${statements} SQL preparations in one heartbeat`);
+    return result;
+   }finally{db.prepare=prepare;}
   };
   let last;
   for(let n=0;n<10&&f.dispatches()<4;n++)last=await tick();
@@ -87,20 +99,41 @@ export function registerCodeRejection({fixture,sha}){
    assert.equal(await attempt(),null);
   }
   await update(original.result_json);
+  const failure=interruptions[mode];
+  const cleanup=failure?await simulateCoderInterruption({db,rec,mode,attempt,original,lease:f.lease}):()=>{};
+  try{
+  const initial=failure?await row():original;
+  if(failure){
+   const batch=db.batch;
+   let raced=false;
+   db.batch=async statements=>{
+    if(statements.length===3){raced=true;await update('{"outputs":[{"text":"late"}]}');}
+    return batch.call(db,statements);
+   };
+   try{assert.equal(await attempt(),null);assert.ok(raced);}
+   finally{db.batch=batch;await update(initial.result_json);}
+   assert.equal(await db.prepare("SELECT bridge_id FROM dev_bridge_state WHERE bridge_id LIKE 'max2-incomplete-code:%'").first(),null);
+  }
   await write({...c,owner_stopped:true,paused:true,max_autonomy:false});
   assert.equal(await attempt(),null);
   await write(c);
   assert.deepEqual(await read(),pending);
   const out=await tick();
-  assert.equal(out.max2?.kind,'LOCAL_CODE_REJECTION_ARCHIVED',JSON.stringify(out.max2));
+  assert.equal(out.max2?.kind,failure?'LOCAL_CODE_FAILURE_ARCHIVED':'LOCAL_CODE_REJECTION_ARCHIVED',JSON.stringify(out.max2));
   const saved=await read(),recovery=saved.result_json.max2_code_recovery;
   assert.equal(saved.id,job.id);
   assert.equal(saved.status,'PLANNING');
-  assert.equal(recovery.reason,'MAX2_PROOF_EDITS_INVALID');
+  assert.equal(recovery.reason,failure||'MAX2_PROOF_EDITS_INVALID');
   const archived=await db.prepare('SELECT * FROM dev_bridge_state WHERE bridge_id=?').bind(recovery.archive).first();
-  assert.equal(archived.status,'REJECTED');
+  assert.equal(archived.status,failure?'INCOMPLETE':'REJECTED');
   assert.deepEqual(JSON.parse(archived.metadata_json).job.result_json,j);
-  assert.deepEqual(await row(),original);
+  const timestamp=saved.updated_at+1;
+  const status=await recordAutonomyProgressWatchdog(db,out,{maxAutonomy:true,now:timestamp});
+  const notice=control=>coreMessages({control,access:{scope:'CANDIDATE_PENDING',delivery:true},
+    active:saved,watchdog:status,now:timestamp+1}).map(m=>m.text).join(' ');
+  assert.match(notice(c),/archivé le reçu.*sans renvoyer.*plus courte/);
+  assert.doesNotMatch(notice({...c,paused:true,owner_stopped:true}),/archivé le reçu/);
+  assert.deepEqual(await row(),initial);
   assert.equal(await attempt(),null);
   assert.equal(f.dispatches(),4);
   assert.equal((await tick()).max2?.kind,'TEACHER_REQUEST_QUEUED');
@@ -187,7 +220,7 @@ export function registerCodeRejection({fixture,sha}){
     assert.equal(nextTask.job?.roadmap_id,other.id,JSON.stringify(nextTask.progress));
     assert.equal(f.dispatches(),36);
     assert.equal((await read()).status,'QUEUED');
-    assert.deepEqual(await row(),original);
+    assert.deepEqual(await row(),initial);
     return;
    }
   }
@@ -196,11 +229,12 @@ export function registerCodeRejection({fixture,sha}){
   assert.equal(corrected.result_json.bridge_preparation?.status,'READY',JSON.stringify(last.max2||last.progress));
   assert.equal(f.dispatches(),repeat?12:8);
   assert.notEqual(corrected.result_json.max2_local_journal.at(-1).commandId,rec.commandId);
-  assert.deepEqual(await row(),original);
+  assert.deepEqual(await row(),initial);
   assert.equal(corrected.id,job.id);
   assert.equal(corrected.result_json.dev_bridge,undefined);
   assert.equal(corrected.result_json.max2_delivery_result,undefined);
   assert.equal(corrected.result_json.max2_council_journal,undefined);
+  }finally{cleanup();}
  },{runtimeGenerated:true,correctedPrompt:true,proofTask:'text',planningVersion:7,
     replyToCode:n=>[2,3].includes(n%4)?plan:n%4!==0?null:
       n===8&&!['yield','interrupt','exhausted'].includes(mode)?{check:'env.history?.length > 0',fixture:{history:[1]}}:

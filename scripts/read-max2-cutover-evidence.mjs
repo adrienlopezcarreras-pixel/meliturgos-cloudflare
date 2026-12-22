@@ -218,6 +218,7 @@ async function sanitizeActiveMission(rows){
 // does not prove that the planner accepted it. Only read an observation for
 // the same holder, status and revision interval between the two snapshots.
 const progressReasons=new Set([
+ 'AUTONOMY_TICK_TIMEOUT',
  'MAX2_LOCAL_CODE_DEFERRED','MAX2_LOCAL_CODE_RETRY_LIMIT','MAX2_LOCAL_BRIDGE_VALIDATION_PENDING',
  'MAX2_LOCAL_PENDING_CLAIM','MAX2_IMPLEMENTATION_INTENT_CHANGED','MAX2_IMPLEMENTATION_PREPARATION_UNCONFIRMED',
  'MAX2_IMPLEMENTATION_RECONCILIATION_REQUIRED','MAX2_BRIDGE_FENCE_LOST','MAX2_BRIDGE_PREPARATION_UNCONFIRMED',

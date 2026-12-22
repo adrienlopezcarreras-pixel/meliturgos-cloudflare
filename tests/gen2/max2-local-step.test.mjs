@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {sqliteD1} from '../helpers/sqlite-d1.mjs';
 import {D1DevJobRepository} from '../../src/dev/d1-dev-job-repository.js';
+import {createMax2CanonicalFence} from '../../src/evolution/max2-canonical-fence.js';
+import {AUTONOMY_RUNTIME_LEASE_KEY} from '../../src/evolution/autonomy-runtime-lease.js';
+import {MAINTENANCE_FENCE_ID} from '../../src/maintenance/maintenance-gate.js';
 import {ensureCompanionSovereigntyTables} from '../../src/portability/companion-sovereignty-executor.js';
 import {tryAcquireAutonomyRuntimeLease} from '../../src/evolution/autonomy-runtime-lease.js';
 import {createMax2LocalOperation,runMax2LocalCandidateStep} from '../../src/evolution/max2-local-step.js';
@@ -53,6 +56,36 @@ async function fixture(fn){
   await fn({run,db,repository,operation,metadata,dispatches:()=>dispatches,args});
  }finally{db.close();}
 }
+test('one fresh canonical read retains STOP, maintenance, lease and holder checks without leaking control into job',()=>fixture(async({db,repository,operation,dispatches})=>{
+ const original=await repository.get(operation.jobId);
+ const rows=await repository.readMax2FenceRows(operation.jobId,{canonical:true});
+ assert.deepEqual(rows.job,{...original});
+ let reads=0,grants=0,steps=0;
+ const prepare=db.prepare.bind(db);
+ db.prepare=sql=>{reads++;return prepare(sql);};
+ const fence=createMax2CanonicalFence({db,repository,operation,leaseOwner:'local-test',
+  verifyOwnerCutover:async()=>{grants++;return true;},verifyRuntimeFence:async()=>{steps++;return true;}});
+ assert.equal(await fence(),true);
+ assert.deepEqual([reads,grants,steps],[1,1,1]);
+ const stop=value=>prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.owner_stopped',json(?)) WHERE bridge_id='mel-autonomy-control'").bind(value).run();
+ await stop('true');
+ assert.equal(await fence(),false);
+ await stop('false');
+ await prepare("INSERT INTO dev_bridge_state(bridge_id,status,last_seen,metadata_json) VALUES(?,'PAUSED',1,'{}')").bind(MAINTENANCE_FENCE_ID).run();
+ assert.equal(await fence(),false);
+ await prepare("UPDATE dev_bridge_state SET status='CLEAR' WHERE bridge_id=?").bind(MAINTENANCE_FENCE_ID).run();
+ assert.equal(await fence(),true);
+ await prepare("UPDATE dev_jobs SET requested_by='test' WHERE id=?").bind(operation.jobId).run();
+ assert.equal(await fence(),false);
+ await prepare("UPDATE dev_jobs SET requested_by='mel-autonomy' WHERE id=?").bind(operation.jobId).run();
+ await prepare("UPDATE dev_bridge_state SET status='LEASED:other' WHERE bridge_id=?").bind(AUTONOMY_RUNTIME_LEASE_KEY).run();
+ assert.equal(await fence(),false);
+ await prepare("UPDATE dev_bridge_state SET status='LEASED:local-test',last_seen=1 WHERE bridge_id=?").bind(AUTONOMY_RUNTIME_LEASE_KEY).run();
+ assert.equal(await fence(),false);
+ await prepare('DELETE FROM dev_bridge_state WHERE bridge_id=?').bind(AUTONOMY_RUNTIME_LEASE_KEY).run();
+ assert.equal(await fence(),false);
+ assert.deepEqual([reads,grants,steps,dispatches()],[8,2,2,0]);
+}));
 test('local candidate binds durable receipt before atomic Companion dispatch and reuses result without replay',()=>fixture(async({run,dispatches,db})=>{
  const result=await run();
  assert.equal(result.kind,'MAX2_LOCAL_RESULT_OBSERVED',JSON.stringify(result));

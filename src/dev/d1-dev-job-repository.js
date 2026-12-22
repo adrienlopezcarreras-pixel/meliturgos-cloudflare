@@ -5,6 +5,7 @@ import { isMax2ReceiptMission,verifyMax2BridgeAuthorization } from '../evolution
 import {MAX_AUTONOMOUS_REPAIR_ATTEMPTS} from '../evolution/autonomy-repair-policy.js';
 import { MAX_ACTIVE_REVENUE_JOBS } from '../revenue/revenue-queue-policy.js';
 import { MAINTENANCE_FENCE_ID } from '../maintenance/maintenance-gate.js';
+import { AUTONOMY_RUNTIME_LEASE_KEY } from '../evolution/autonomy-runtime-lease.js';
 import { migrate } from '../persistence/migrations.js';
 import { createDevJobCheckpoint, verifyDevJobCheckpoint } from './dev-job-checkpoint.js';
 import { D1EvolutionLedger } from '../evolution/evolution-ledger.js';
@@ -573,6 +574,31 @@ export class D1DevJobRepository {
     return this.db
       ? this._row(await this.db.prepare('SELECT * FROM dev_jobs WHERE id=?').bind(id).first())
       : this.memory.get(id) || null;
+  }
+
+  // One new SQLite snapshot per fence, never reused across operations. The
+  // canonical selector stays identical to the one used at claim time.
+  async readMax2FenceRows(id, { canonical = false } = {}) {
+    await this.init();
+    const row = await this.db.prepare(`SELECT j.*,
+      l.status AS lease_status,l.last_seen AS lease_until,l.metadata_json AS lease_json,
+      m.bridge_id AS maintenance_id,m.status AS maintenance_status,
+      c.status AS control_status,c.last_seen AS control_seen,c.metadata_json AS control_json
+      FROM dev_jobs j
+      JOIN dev_bridge_state l ON l.bridge_id=?
+      JOIN dev_bridge_state c ON c.bridge_id='mel-autonomy-control'
+      LEFT JOIN dev_bridge_state m ON m.bridge_id=?
+      WHERE j.id=? ${canonical ? `AND j.id=(${SINGLE_FLIGHT_AUTONOMY_JOB_SQL})` : ''}`)
+      .bind(AUTONOMY_RUNTIME_LEASE_KEY, MAINTENANCE_FENCE_ID, id).first();
+    if (!row || row.id !== id) return null;
+    const { lease_status, lease_until, lease_json, maintenance_id, maintenance_status,
+      control_status, control_seen, control_json, ...job } = row;
+    return {
+      job: this._row(job),
+      lease: { status: lease_status, last_seen: lease_until, metadata_json: lease_json },
+      maintenance: maintenance_id === null ? null : { status: maintenance_status },
+      control: { status: control_status, last_seen: control_seen, metadata_json: control_json },
+    };
   }
 
   // Every heartbeat lists jobs several times. Full rows of the last 100 jobs

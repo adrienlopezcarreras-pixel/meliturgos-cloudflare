@@ -15,19 +15,24 @@ export async function verifyMax2AutonomyLeaseFence({ db, owner, now = Date.now()
       db.prepare('SELECT status FROM dev_bridge_state WHERE bridge_id=?')
         .bind(MAINTENANCE_FENCE_ID).first(),
     ]);
+    return validMax2LeaseRows({lease,maintenance,owner,now});
+  } catch {
+    return false;
+  }
+}
+
+export function validMax2LeaseRows({lease,maintenance,owner,now}) {
+    if (typeof owner !== 'string' || !owner.trim() || !Number.isSafeInteger(now) || now <= 0) return false;
     if (!lease || lease.status !== `LEASED:${owner}`) return false;
     if (!Number.isSafeInteger(lease.last_seen) || lease.last_seen <= now) return false;
     let metadata;
     try { metadata = JSON.parse(lease.metadata_json || '{}'); } catch { return false; }
-    if (metadata.kind !== 'AUTONOMY_RUNTIME_LEASE' ||
+    if (metadata?.kind !== 'AUTONOMY_RUNTIME_LEASE' ||
         !Number.isSafeInteger(metadata.expires_at) ||
         metadata.expires_at <= 0 ||
         metadata.expires_at > lease.last_seen) return false;
     if (maintenance && !['CLEAR', 'RUNNING'].includes(String(maintenance.status || '').toUpperCase())) return false;
     return true;
-  } catch {
-    return false;
-  }
 }
 
 export function createMax2AutonomyLeaseFence({ db, owner, now = Date.now } = {}) {

@@ -16,6 +16,11 @@ test('MAX2 cycle feedback follows a newer watchdog, preserves other actions and 
   assert.doesNotMatch(deferred,/progression|terminé|réussi/);
   assert.doesNotMatch(api.autonomyCycleFeedback('Cycle MEL',{max2:{kind:'WAIT',code:'MAX2_LOCAL_PLAN_DEFERRED'}}),/second passage/);
   const tick={advanced:true,max2:{kind:'LOCAL_TEACHER_STALE_ARCHIVED',code:'MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED'}};
+  for(const kind of ['LOCAL_CODE_REJECTION_ARCHIVED','LOCAL_CODE_FAILURE_ARCHIVED']){
+    const archived={...tick,max2:{...tick.max2,kind}};
+    assert.match(api.autonomyCycleFeedback('Cycle MEL',archived),/code archivé.*sans renvoi/);
+    assert.doesNotMatch(api.autonomyCycleFeedback('Cycle MEL',{...archived,paused:true}),/code archivé/);
+  }
   const at=n=>new Date(100000+n).toISOString();
   for(const node of [desktop,mobile]){
     node.textContent=api.autonomyCycleFeedback('Cycle MEL',tick);
@@ -40,12 +45,15 @@ test('MAX2 cycle feedback follows a newer watchdog, preserves other actions and 
   assert.doesNotMatch(desktop.textContent,/second passage/);
   assert.match(desktop.textContent,/pause/i);
   assert.doesNotMatch(desktop.textContent,/progression/i);
+  update(7,'AUTONOMY_TICK_TIMEOUT','NO_PROGRESS');
+  assert.match(desktop.textContent,/Délai du cycle dépassé.*reçus/);
   const cases=[
+    ['AUTONOMY_TICK_TIMEOUT','TICK_TIMEOUT',/Délai du cycle dépassé.*reçus/],
     ['MAX2_LOCAL_TEACHER_RETRY_READY','LOCAL_TEACHER_RETRY_ARCHIVED',/prochain cycle.*aucun plan validé/i],
     ['MAX2_LOCAL_CODE_DEFERRED','LOCAL_CODE_DEFERRED',/code à revoir au second passage/i],
     ['MAX2_LOCAL_CODE_RETRY_LIMIT','LOCAL_CODE_DEFERRED',/essais de code épuisés/i],
   ];
-  let step=6;
+  let step=7;
   for(const [code,kind,words] of cases){
     assert.match(api.autonomyCycleFeedback('Cycle MEL',{max2:{kind,code}}),words);
     assert.doesNotMatch(api.autonomyCycleFeedback('Cycle MEL',{paused:true,max2:{kind,code}}),words);
