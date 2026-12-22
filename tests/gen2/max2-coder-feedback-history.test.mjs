@@ -124,6 +124,9 @@ test('real SQLite ignores corrupt and parsed history before selecting actionable
   await insert('current','current',JSON.stringify(e),4);
   await insert('incompatible','other',JSON.stringify({...e,schema:'unknown/v2'}),5);
   await insert('missing-job','',JSON.stringify(e),6);
+  await insert('validated','other',JSON.stringify({...e,validation:{validated:true}}),7);
+  await insert('missing-validation','other',JSON.stringify({...e,validation:undefined}),8);
+  await insert('numeric-validation','other',JSON.stringify({...e,validation:{validated:0}}),9);
   assert.equal(await previousCoderFeedback(db,job),'SYNTAX');
   await db.prepare('DELETE FROM mentor_lessons WHERE id=?').bind('max2-coder-'+operationId).run();
   assert.equal(await previousCoderFeedback(db,job),null);
