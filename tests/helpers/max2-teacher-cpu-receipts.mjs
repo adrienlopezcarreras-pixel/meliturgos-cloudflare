@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {runMax2LocalTeacherReview,matchesTeacherCpuAbort} from '../../src/evolution/max2-local-teacher-review.js';
+import {runMax2LocalTeacherReview,matchesTeacherCpuAbort,classifyLocalTeacherVerdictFailure,parseLocalTeacherVerdict} from '../../src/evolution/max2-local-teacher-review.js';
 
 const cpu='SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED';
 const pressure={MEL_MAX2_TEACHER_CPU_RECOVERY:'COOLDOWN_AND_ROTATE',MEL_MAX2_TEACHER_PARK_EXHAUSTED:'PINNED_INCOMPLETE'};
@@ -27,6 +27,24 @@ async function installReceipt(f,rotated) {
 
 export function registerTeacherCpuReceiptTests({fixture,candidate}) {
  const options={terminalStatus:'FAILED',correctedPrompt:true,runtimeGenerated:true};
+ test('Teacher output mismatch diagnostics preserve strict verdict acceptance',()=>{
+  const valid={verdict:'NEEDS_CHANGES',feedback:'Specify a regression test.'};
+  const cases=[
+   ['', 'EMPTY_OUTPUT'],
+   ['x'.repeat(2401),'OUTPUT_TOO_LONG'],
+   ['```json\n{}','INVALID_CODE_FENCE'],
+   ['not JSON','INVALID_JSON'],
+   ['{}','INVALID_FIELDS'],
+   [JSON.stringify({...valid,verdict:'APPROVE'}),'INVALID_VERDICT_VALUE'],
+   [JSON.stringify({...valid,feedback:'short'}),'INVALID_FEEDBACK'],
+   ['{"verdict":"REJECT","verdict":"NEEDS_CHANGES","feedback":"Specify a regression test."}','INVALID_JSON_STRUCTURE'],
+   [JSON.stringify(valid),null]
+  ];
+  for(const [input,expected] of cases){
+   assert.equal(classifyLocalTeacherVerdictFailure(input),expected);
+   assert.equal(parseLocalTeacherVerdict(input)!==null,expected===null);
+  }
+ });
  test('Teacher CPU evidence is emitted only for a fully verified plan',()=>fixture(async f=>{
   const {record,get}=await installReceipt(f,false),row=await get();
   const evidence=[];
