@@ -7,6 +7,13 @@ import { LOCAL_PC_MODEL, LOCAL_PC_CODER_MODEL } from '../models/local-pc-model.j
 
 import { COMPANION_COMPUTE_PROFILES, isMax2Profile } from '../devices/companion-compute-admission.js';
 
+// Conservative policy thresholds, not a statistical significance claim.
+export const MAX2_ADAPTIVE_EVIDENCE_LIMITS = Object.freeze({
+  minimumObservations: 5,
+  rejectionRiskMargin: 0.25,
+  minimumVerifiedSuccessLead: 3,
+});
+
 const KNOWN_LOCAL = Object.freeze([
   { id: LOCAL_PC_MODEL, caps: ['GENERAL', 'REASONING'], demand: 1 },
   { id: LOCAL_PC_CODER_MODEL, caps: ['CODE'], demand: 1 },
@@ -140,7 +147,7 @@ export async function selectAdaptiveLocalModel({
   if (wantedCap === 'CODE' && candidates.length > 1 && coderIssueStats instanceof Map) {
     const rate = id => {
       const s = coderIssueStats.get(id);
-      return Number.isSafeInteger(s?.observations) && s.observations >= 5 &&
+      return Number.isSafeInteger(s?.observations) && s.observations >= MAX2_ADAPTIVE_EVIDENCE_LIMITS.minimumObservations &&
         Number.isSafeInteger(s.rejections) && s.rejections >= 0 && s.rejections <= s.observations
         ? (s.rejections + 1) / (s.observations + 2) : null;
     };
@@ -148,7 +155,7 @@ export async function selectAdaptiveLocalModel({
     if (baseline !== null) {
       for (const candidate of candidates) {
         const alternative = rate(candidate.id);
-        if (alternative !== null && baseline - alternative >= 0.25) selected = candidate.id;
+        if (alternative !== null && baseline - alternative >= MAX2_ADAPTIVE_EVIDENCE_LIMITS.rejectionRiskMargin) selected = candidate.id;
       }
     }
   }
@@ -159,7 +166,7 @@ export async function selectAdaptiveLocalModel({
     const comparable = id => {
       const s = coderIssueStats.get(id);
       const n = verifiedCoderSuccesses.get(id) ?? 0;
-      return Number.isSafeInteger(s?.observations) && s.observations >= 5 &&
+      return Number.isSafeInteger(s?.observations) && s.observations >= MAX2_ADAPTIVE_EVIDENCE_LIMITS.minimumObservations &&
         Number.isSafeInteger(s.rejections) && s.rejections >= 0 && s.rejections <= s.observations &&
         Number.isSafeInteger(n) && n >= 0 && n <= s.observations - s.rejections
         ? { risk: (s.rejections + 1) / (s.observations + 2), n, observations: s.observations } : null;
@@ -168,8 +175,8 @@ export async function selectAdaptiveLocalModel({
     if (baseline) for (const candidate of candidates) {
       const alternative = comparable(candidate.id);
       if (alternative && alternative.observations === baseline.observations &&
-          alternative.risk <= baseline.risk && baseline.risk - alternative.risk < 0.25 &&
-          alternative.n >= baseline.n + 3) selected = candidate.id;
+          alternative.risk <= baseline.risk && baseline.risk - alternative.risk < MAX2_ADAPTIVE_EVIDENCE_LIMITS.rejectionRiskMargin &&
+          alternative.n >= baseline.n + MAX2_ADAPTIVE_EVIDENCE_LIMITS.minimumVerifiedSuccessLead) selected = candidate.id;
     }
   }
 
