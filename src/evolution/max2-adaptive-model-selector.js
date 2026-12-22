@@ -68,8 +68,14 @@ export async function selectAdaptiveLocalModel({
   const wantedCap = (phase === 'IMPLEMENT' || /\b(code|implement|patch|coder)/i.test(String(task || '')))
     ? 'CODE'
     : 'GENERAL';
+  // Both local models can handle code; prefer the specialist by default.
   let candidates = KNOWN_LOCAL.filter(m => m.caps.includes(wantedCap));
-  if (!candidates.length) candidates = KNOWN_LOCAL.filter(m => m.caps.includes('GENERAL'));
+  if (wantedCap === 'CODE') {
+    candidates = [...candidates, ...KNOWN_LOCAL.filter(m => m.caps.includes('GENERAL'))];
+  }
+  if (resources.load !== 'low' && complexity !== 'high') {
+    candidates = candidates.filter(m => m.id !== LOCAL_PC_CODER_MODEL);
+  }
 
   let selected = candidates[0]?.id || LOCAL_PC_MODEL;
 
