@@ -78,3 +78,35 @@ test('local receipt admission binds mission, candidate and exact prompt without 
   await assert.rejects(inspectMax2DecompositionReceipt({...options,fence:async()=>++calls===1,verifyReceipt:async()=>true}),
     {code:'MAX2_DECOMPOSITION_EVIDENCE_REJECTED'});
 });
+
+import { createMax2MissionDecompositionDag, max2DecompositionPlanDigest,
+  createMax2DecompositionReviewRequest, verifyMax2DecompositionReview } from '../../src/evolution/max2-mission-decomposition.js';
+import { signWorkDagCheckpoint } from '../../src/work/work-dag.js';
+
+test('semantic approval survives checkpoint transitions but not plan edits', async () => {
+  const initial = await signWorkDagCheckpoint(createMax2MissionDecompositionDag({
+    id:'dag-1',jobId:'job-1',goal:'Implement A and B',candidateBranch:'candidate/mel-clean-autonomy',
+    candidateSha:'a'.repeat(40),tasks:[task('a'),task('b',['a'])],
+  }));
+  const request = await createMax2DecompositionReviewRequest(initial);
+  const review = {schema:'mel.max2.decomposition-review-answer/v2',jobId:request.jobId,
+    candidateSha:request.candidateSha,dagId:request.dagId,planDigest:request.planDigest,
+    verdict:'APPROVE_DECOMPOSITION',receiptId:'teacher-1',resultDigest:'b'.repeat(64),
+    passedChecks:request.requiredChecks};
+  const progressed = structuredClone(initial);
+  progressed.nodes[0].status='COMPLETED';
+  progressed.nodes[0].attempts=1;
+  progressed.nodes[0].result={receiptId:'execution-1',resultDigest:'c'.repeat(64)};
+  const checkpoint = await signWorkDagCheckpoint(progressed);
+  assert.notEqual(checkpoint.integrity_sha256,initial.integrity_sha256);
+  assert.equal(await max2DecompositionPlanDigest(checkpoint),request.planDigest);
+  const options = {review,fence:async()=>true,verifyTeacherReview:async()=>true};
+  assert.equal((await verifyMax2DecompositionReview({...options,dag:checkpoint})).planDigest,request.planDigest);
+  const edited = structuredClone(checkpoint);
+  edited.nodes[1].payload.acceptance='Different acceptance';
+  const changed = await signWorkDagCheckpoint(edited);
+  assert.notEqual(await max2DecompositionPlanDigest(changed),request.planDigest);
+  await assert.rejects(verifyMax2DecompositionReview({...options,dag:changed}),{code:'MAX2_DECOMPOSITION_REVIEW_REJECTED'});
+  await assert.rejects(verifyMax2DecompositionReview({...options,dag:checkpoint,verifyTeacherReview:async()=>false}),
+    {code:'MAX2_DECOMPOSITION_REVIEW_UNVERIFIED'});
+});
