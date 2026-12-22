@@ -42,9 +42,10 @@ test('verified outcomes require independent verification and are idempotent',asy
  const candidate={sha:'b'.repeat(40),branch:'candidate/learning'};
  const proof={verified:true,workflow:'full-candidate-ci',conclusion:'success',run_id:42,head_sha:candidate.sha,head_branch:candidate.branch};
  const e={schema:'mel.max2.coder-observation/v1',operationId,model:LOCAL_PC_MODEL,modelDigest:'c'.repeat(64),resultDigest:'d'.repeat(64),baseCandidateSha:'e'.repeat(40),issue:'PARSED',validation:{validated:false}};
+ let rawObservation;
  let stored=null, observationPresent=true, observationJob=job.id, observationGoal=id+'@'+revision;
  const db={prepare(sql){return {bind(...args){return {
-  first:async()=>sql.startsWith('SELECT id FROM')?(stored?{id:stored[0]}:null):(observationPresent?{job_id:observationJob,goal:observationGoal,evidence_json:JSON.stringify(e)}:null),
+  first:async()=>sql.startsWith('SELECT id FROM')?(stored?{id:stored[0]}:null):(observationPresent?{job_id:observationJob,goal:observationGoal,evidence_json:rawObservation===undefined?JSON.stringify(e):rawObservation}:null),
   run:async()=>{assert.match(sql,/INSERT OR IGNORE/);if(stored)return {meta:{changes:0}};stored=args;return {meta:{changes:1}};}
  };}};}};
  const input={db,job,operationId,candidate,proof};
@@ -52,6 +53,10 @@ test('verified outcomes require independent verification and are idempotent',asy
  assert.equal(await rememberVerifiedCoderOutcome({...input,verify:async()=>assert.fail('missing observation must not verify')}),false);
  assert.equal(stored,null);
  observationPresent=true;
+ rawObservation=[JSON.stringify(e)];
+ assert.equal(await rememberVerifiedCoderOutcome({...input,verify:async()=>{throw new Error('must not verify');}}),false);
+ assert.equal(stored,null);
+ rawObservation=undefined;
  observationJob='other-job';
  assert.equal(await rememberVerifiedCoderOutcome({...input,verify:async()=>assert.fail('foreign job must not verify')}),false);
  observationJob=job.id;
