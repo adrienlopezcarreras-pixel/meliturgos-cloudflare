@@ -131,3 +131,28 @@ test('adaptive renewal preserves the reviewed owner pin and rejects substitution
   assert.equal(matchesOneClickImplementationPin({ ...policy, adaptiveImplementation: false }, {}, { implementationSpec: b }), true);
   assert.equal(matchesOneClickImplementationPin(policy, {}, { implementationSpec: b, localPublication: true }), true);
 });
+
+test('comparable rejection history can change the implementation model', async () => {
+  const stats = new Map([
+    [LOCAL_PC_CODER_MODEL, { observations: 10, rejections: 9 }],
+    [LOCAL_PC_MODEL, { observations: 10, rejections: 1 }],
+  ]);
+  const args = { phase: 'IMPLEMENT', telemetry: { cpu_percent: 10 }, coderIssueStats: stats };
+  assert.equal((await selectAdaptiveLocalModel(args)).model, LOCAL_PC_MODEL);
+  for (const insufficient of [
+    { observations: 4, rejections: 0 },
+    { observations: 10, rejections: -1 },
+    { observations: 10, rejections: 11 },
+    { observations: 10, rejections: 8 },
+  ]) {
+    const changed = new Map(stats);
+    changed.set(LOCAL_PC_MODEL, insufficient);
+    assert.equal((await selectAdaptiveLocalModel({ ...args, coderIssueStats: changed })).model, LOCAL_PC_CODER_MODEL);
+  }
+  const reversed = new Map([
+    [LOCAL_PC_CODER_MODEL, { observations: 10, rejections: 0 }],
+    [LOCAL_PC_MODEL, { observations: 10, rejections: 10 }],
+  ]);
+  assert.equal((await selectAdaptiveLocalModel({ ...args, telemetry: { cpu_percent: 40 }, coderIssueStats: reversed })).model, LOCAL_PC_MODEL);
+  assert.equal((await selectAdaptiveLocalModel({ ...args, telemetry: { cpu_percent: 70 } })).ok, false);
+});
