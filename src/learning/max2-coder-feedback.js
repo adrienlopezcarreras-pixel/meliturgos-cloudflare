@@ -111,7 +111,7 @@ export function matchesVerifiedCoderCandidateCi(candidate,proof){
 // verify must recheck the operation-to-candidate binding and remote CI evidence.
 export async function rememberVerifiedCoderOutcome({db,job,operationId,candidate,proof,verify}={}){
  const key=contractKey(job);
- if(!db?.prepare||!key||!job.id||!/^local-[a-f0-9]{64}$/.test(operationId)||
+ if(!db?.prepare||!key||!job.id||typeof operationId!=='string'||!/^local-[a-f0-9]{64}$/.test(operationId)||
     !matchesVerifiedCoderCandidateCi(candidate,proof)||typeof verify!=='function')return false;
  const observation=await db.prepare('SELECT job_id,goal,evidence_json FROM mentor_lessons WHERE id=? AND kind=? AND outcome=? LIMIT 1')
   .bind('max2-coder-'+operationId,kind,'OBSERVED').first();
@@ -142,6 +142,7 @@ export async function readPinnedVerifiedCoderSuccesses(db,specs){
   try{e=JSON.parse(row.evidence_json);}catch{continue;}
   if(e?.schema!=='mel.max2.verified-coder-outcome/v1'||!/^local-[a-f0-9]{64}$/.test(e.operationId)||
      row.id!=='max2-verified-'+e.operationId||seen.has(e.operationId)||!digest(e.resultDigest)||!digest(e.modelDigest)||
+     typeof e.baseCandidateSha!=='string'||!/^[a-f0-9]{40}$/.test(e.baseCandidateSha)||e.baseCandidateSha===e.candidateSha||
      !/^[a-f0-9]{40}$/.test(e.candidateSha)||typeof e.candidateBranch!=='string'||!e.candidateBranch.startsWith('candidate/')||
      e.candidateBranch.length<=10||!Number.isSafeInteger(e.runId)||e.runId<=0||
      ![LOCAL_PC_MODEL,LOCAL_PC_CODER_MODEL].includes(e.model))continue;
