@@ -871,7 +871,8 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
   const rejectedLines=proofPlan&&(rejectedFormats.includes(PROOF_SHORT_LINES)||await rejectedLabelledProofPlan(env.DB,current));
   const retryLines=retryDetails&&issues.some(id=>id==='FORMAT'||id==='LENGTH');
   const rejectedDetails=proofPlan&&(rejectedFormats.includes(PROOF_DETAILS)||await rejectedProofPlanFormat(env.DB,current,PROOF_DETAILS));
-  if(rejectedLines&&rejectedDetails){
+  const guidedFallback=rejectedLines&&rejectedDetails&&!rejectedFormats.includes('keys-en-v3')&&!!proofQuestionText(proofQuestions);
+  if(rejectedLines&&rejectedDetails&&!guidedFallback){
     throw Object.assign(new Error('MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED'),{code:'MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED'});
   }
   const detailFormat=(learned||retryLines||rejectedDetails)&&!rejectedLines?PROOF_SHORT_LINES:PROOF_DETAILS;
@@ -913,7 +914,7 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
            'pair-v3':current.result_json?.max2_code_recovery?.attempt>=1?
            'check-fixture-v2':'handler-fixture-v1'}:{}),
       ...(proofPlan&&transport==='bounded-text-v1'?{local_proof_transport:transport,
-        ...(retryDetails||learned||rejectedLines||rejectedDetails?{local_proof_format:detailFormat,local_proof_path:requiredPath}:
+        ...(guidedFallback?{local_proof_format:'keys-en-v3'}:retryDetails||learned||rejectedLines||rejectedDetails?{local_proof_format:detailFormat,local_proof_path:requiredPath}:
           {local_proof_format:proofQuestions?'keys-en-v3':'keys-en-v2'})}:{}),
       ...(localFocus&&feedback ? {local_coder_feedback:feedback} : {}),
       next: reviewOnly ? 'Review only; implementation requires a separate exact owner cutover.' : 'ChatGPT Teacher reviews repository evidence and may implement the smallest tested candidate change.',
