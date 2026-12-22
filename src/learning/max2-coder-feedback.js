@@ -55,7 +55,7 @@ export async function rememberCoderResult({db,job,operation,result,error,verify}
 export async function previousCoderFeedback(db,job){
  const key=contractKey(job);
  if(!key||!db?.prepare)return null;
- const row=await db.prepare('SELECT id,job_id,evidence_json FROM mentor_lessons WHERE kind=? AND goal=? AND outcome=? AND job_id<>? ORDER BY created_at DESC,id DESC LIMIT 1')
+ const row=await db.prepare('SELECT id,job_id,evidence_json FROM mentor_lessons WHERE kind=? AND goal=? AND outcome=? AND job_id<>? AND json_valid(evidence_json) AND json_extract(evidence_json,\'$.issue\') IN (\'SYNTAX\',\'API\',\'SEARCH\',\'REGRESSION\',\'NO_CHANGE\',\'FORMAT\') ORDER BY created_at DESC,id DESC LIMIT 1')
   .bind(kind,key,'OBSERVED',job.id).first();
  if(!row||!row.job_id||row.job_id===job.id)return null;
  let e;
