@@ -19,7 +19,12 @@ export function max2CoderProductionMessages(messages,request,productionContract)
  if(productionContract!==undefined&&productionContract!==1)return null;
  if(productionContract!==1||request.proofTarget||request.promptVersion!==2)return messages;
  const guided=messages.map(m=>m.role==='user'?{...m,content:'Use the approved plan. Check exact find text, scoped replacement and a regression assertion with expected result before returning JSON.\n'+m.content}:m);
- return guided.reduce((bytes,m)=>bytes+new TextEncoder().encode(m.content).length,0)>1900?null:guided;
+ const bytes=list=>list.reduce((total,m)=>total+new TextEncoder().encode(m.content).length,0);
+ if(bytes(guided)<=1900)return guided;
+ // Preserve all reviewed evidence. A smaller fixed instruction can fit
+ // where the full teaching instruction would unnecessarily block a job.
+ const compact=messages.map(m=>m.role==='user'?{...m,content:'Check exact edit and regression result. JSON only.\n'+m.content}:m);
+ return bytes(compact)<=1900?compact:null;
 }
 
 function requireTeacherApproved(job) {
