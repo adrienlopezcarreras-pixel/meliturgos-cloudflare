@@ -98,7 +98,8 @@ export async function readMax2LocalReadiness(env, { requirePinnedModel = false, 
         return wait('MAX2_LOCAL_TEACHER_CPU_COOLDOWN');
     }
     return { ok: true, device_id: ready.device_id, profile: decision.effective_profile,
-      gpu_consent: decision.gpu_consent, execution_policy: 'LOCAL_ONLY' };
+      gpu_consent: decision.gpu_consent, execution_policy: 'LOCAL_ONLY',
+      ...(requirePinnedModel ? { adaptive_telemetry: { cpu_percent: metadata.local_compute_telemetry.cpu_percent } } : {}) };
   } catch {
     return wait('MAX2_LOCAL_READINESS_UNAVAILABLE');
   }
