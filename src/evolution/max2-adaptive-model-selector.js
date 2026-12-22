@@ -28,7 +28,8 @@ export function estimateMissionComplexity(messages = [], phase = 'PLAN') {
 }
 
 export function assessLocalResources(telemetry = {}, profile = 'light') {
-  const cpu = Number(telemetry?.cpu_percent);
+  const rawCpu = telemetry?.cpu_percent;
+  const cpu = typeof rawCpu === 'number' ? rawCpu : NaN;
   const cpuFinite = Number.isFinite(cpu) && cpu >= 0;
   const cpuOk = cpuFinite && cpu < 55;
   const profileOk = profile === 'light' || profile === 'standard';
