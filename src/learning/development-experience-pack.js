@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-controle-pendant-rafraichissement-20261222',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Distinguer une actualisation de télémétrie d’une révocation pendant une inférence.',
+    input: 'Le PC envoie un signal de vie entre la lecture des métadonnées et le contrôle SQL final d’une commande déjà démarrée.',
+    before: 'Interpréter toute différence de métadonnées comme une perte de mandat, même si seules les observations du poste ont changé.',
+    after: 'Si le dernier contrôle ne retrouve plus la ligne, relire le même poste une fois. Vérifier la stricte progression du signal et les paramètres inchangés. Refaire le contrôle SQL avec les nouvelles observations et tous les critères initiaux, sans relancer la commande.',
+    rationale: 'Un signal actuel ne peut ni remplacer le consentement, ni prolonger le verrou, ni effacer un arrêt. Reproduire la concurrence sur Teacher et sur le planificateur.',
+    tests: ['tests/gen2/max2-local-step.test.mjs','tests/gen2/max2-local-teacher-review.test.mjs'],
+    tags: ['max2','heartbeat','concurrency','teacher'],
+    validated: true,
+    quality: 1,
+    created_at: 1797924923000,
+  }),
+  Object.freeze({
     id: 'codex-max2-preference-et-echec-local-20261222',
     source: 'codex',
     domain: 'autonomy',

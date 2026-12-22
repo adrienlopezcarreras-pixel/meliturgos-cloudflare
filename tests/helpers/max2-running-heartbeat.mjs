@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {runningCommandPermitted} from '../../src/evolution/max2-running-heartbeat.js';
 import {readMax2LocalCommandClaimFence} from '../../src/evolution/max2-local-command-fence.js';
 
 // The caller has already checked the pending claim. Only the scoped command
@@ -23,7 +24,26 @@ export async function assertRunningHeartbeat({env,db,row,plan,fence}){
  const live=await read();
  assert.equal(live.ok,true,live.code);
  assert.equal((await permitted(live))?.id,row.id);
+ const command={...row,status:'RUNNING'};
+ const check=proof=>runningCommandPermitted(db,command,plan,proof);
+ assert.equal(await check(live),true);
+ assert.equal(await check(fence),false,'a claim cannot authorize an ongoing command');
+ const original=JSON.stringify(live.bindings);
+ // Reproduce a heartbeat committed AFTER building the running fence. Both
+ // a Teacher command and a plan command exercise this shared fixture.
+ await new Promise(resolve=>setTimeout(resolve,5));
+ const later=Date.now();
+ await setBeat(later,{engine_direct_heartbeat_at:later,command_queue_diag:{state:'executing',received_at:later}});
+ assert.equal(await permitted(live),null,'the original SQL snapshot really missed');
+ assert.equal(await check(live),true,'fresh telemetry alone can be reread');
+ assert.equal(JSON.stringify(live.bindings),original);
+ for(const change of [{remote_access_enabled:false},{local_compute_enabled:false},
+    {local_compute_profile:'off'},{local_control_grant:'withdrawn'},{unrecognized_setting:1}]){
+  await setBeat(later,change);
+  assert.equal(await check(live),false);
+ }
  await setBeat(Date.now()+60000);
+ assert.equal(await check(live),false);
  assert.equal((await read()).ok,false);
  assert.equal(await permitted(live),null);
  await setBeat(Date.now()-35000);
@@ -35,6 +55,9 @@ export async function assertRunningHeartbeat({env,db,row,plan,fence}){
  assert.equal(again.ok,true);
  await db.prepare("UPDATE dev_bridge_state SET status='PAUSED' WHERE bridge_id='mel-autonomy-control'").run();
  assert.equal(await permitted(again),null);
+ await new Promise(resolve=>setTimeout(resolve,5));
+ await setBeat(Date.now());
+ assert.equal(await check(again),false,'a newer heartbeat cannot override an owner stop');
  assert.equal((await read()).ok,false);
  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands WHERE id=?').bind(row.id).first()).n,1);
 }
