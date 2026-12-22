@@ -253,3 +253,12 @@ test('strategy rejection lookup distinguishes the two supported formats',async()
  assert.equal(await rejectedProofPlanFormat(db,job,'unknown'),false);
  assert.equal(queries,2);
 });
+
+
+test('exhausted proof strategies require blocked review and never authorize replay',async()=>{
+ const {max2Decision}=await import('../../src/evolution/max2-coordination.js');
+ const result=max2Decision('MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED');
+ assert.equal(result.decision,'REVIEW');
+ assert.equal(result.blocked,true);
+ assert.equal(result.replay,false);
+});
