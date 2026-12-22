@@ -1,28 +1,16 @@
 name: MAX2 owner local launch
-run-name: MAX2 local · owner request for ${{ inputs.sha }}
+run-name: MAX2 local · owner request for ${{ inputs.confirm }}
 on:
   workflow_dispatch:
     inputs:
-      sha:
-        description: Exact SHA of the deployed and verified release
-        required: true
-        type: string
-      revision:
-        description: Observed control revision after deployment
-        required: true
-        type: string
-      owner_version:
-        description: Observed owner control version after deployment
-        required: true
-        type: string
-      release_run:
-        description: Successful production deployment run ID for this revision
-        required: true
-        type: string
       confirm:
-        description: START_LOCAL_MAX2 for a plan, PREPARE_LOCAL_MAX2_CANDIDATE for a draft, DELIVER_LOCAL_MAX2 for ongoing local missions through tested delivery until STOP.
+        description: Choose the owner mandate. DELIVER_LOCAL_MAX2 continues local missions through tested delivery until STOP.
         required: true
-        type: string
+        type: choice
+        options:
+          - START_LOCAL_MAX2
+          - PREPARE_LOCAL_MAX2_CANDIDATE
+          - DELIVER_LOCAL_MAX2
 permissions:
   contents: read
   actions: read
@@ -32,7 +20,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   launch:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.run_attempt == 1 && (inputs.confirm == 'START_LOCAL_MAX2' || inputs.confirm == 'PREPARE_LOCAL_MAX2_CANDIDATE' || inputs.confirm == 'DELIVER_LOCAL_MAX2') && inputs.sha == github.sha
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.run_attempt == 1 && (inputs.confirm == 'START_LOCAL_MAX2' || inputs.confirm == 'PREPARE_LOCAL_MAX2_CANDIDATE' || inputs.confirm == 'DELIVER_LOCAL_MAX2')
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     steps:
@@ -41,22 +29,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           OWNER_CHOICE: ${{ inputs.confirm }}
-          TARGET_SHA: ${{ inputs.sha }}
-          REVISION: ${{ inputs.revision }}
-          OWNER_VERSION: ${{ inputs.owner_version }}
-          RELEASE_RUN: ${{ inputs.release_run }}
         run: |
           set -euo pipefail
+          TARGET_SHA="$GITHUB_SHA"
           [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$TARGET_SHA" == "$GITHUB_SHA" && "$GITHUB_ACTOR" == "$GITHUB_REPOSITORY_OWNER" ]]
-          [[ "$REVISION" =~ ^[1-9][0-9]{9,14}$ && "$OWNER_VERSION" =~ ^[1-9][0-9]{9,14}$ && "$RELEASE_RUN" =~ ^[1-9][0-9]*$ ]]
+          RELEASE_RUN="$(gh run list --workflow deploy-cloudflare-release.yml --commit "$TARGET_SHA" --status success \
+            --json databaseId,headSha --limit 100 |
+            jq -er --arg sha "$TARGET_SHA" '[.[] | select(.headSha==$sha)] | first | .databaseId | select(type=="number" and .>0)')"
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RELEASE_RUN" |
             jq -e --arg sha "$TARGET_SHA" '.head_sha==$sha and .path==".github/workflows/deploy-cloudflare-release.yml" and .status=="completed" and .conclusion=="success"' >/dev/null
           for ref in main candidate/mel-clean-autonomy release/mel-hardware-v0.1.0; do
             test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$ref" --jq '.object.sha')" = "$TARGET_SHA"
           done
           base=https://meliturgos.adrien-lopezcarreras.workers.dev/api/gen2/autonomy
-          curl -fsS --max-time 15 "$base/control" |
-            jq -e --argjson v "$OWNER_VERSION" --argjson r "$REVISION" '.paused==true and .max_autonomy==false and .source=="release-launch-bootstrap" and .reason=="NEW_RELEASE_AWAITING_OWNER_LAUNCH" and .owner_control_version==$v and .updated_at==$r' >/dev/null
+          control="$RUNNER_TEMP/max2-owner-control.json"
+          curl -fsS --max-time 15 "$base/control" --output "$control"
+          REVISION="$(jq -er '.updated_at | select(type=="number" and .>0)' "$control")"
+          OWNER_VERSION="$(jq -er '.owner_control_version | select(type=="number" and .>0)' "$control")"
+          jq -e --argjson v "$OWNER_VERSION" --argjson r "$REVISION" \
+            '.paused==true and .max_autonomy==false and .source=="release-launch-bootstrap" and .reason=="NEW_RELEASE_AWAITING_OWNER_LAUNCH" and .owner_control_version==$v and .updated_at==$r' "$control" >/dev/null
           case "$OWNER_CHOICE" in
             DELIVER_LOCAL_MAX2) scope=mel-max2-owner-delivery; prepare=true ;;
             START_LOCAL_MAX2) scope=mel-max2-owner-local; prepare=false ;;

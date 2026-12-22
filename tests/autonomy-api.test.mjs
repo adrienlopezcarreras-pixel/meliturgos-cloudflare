@@ -5,7 +5,7 @@ import { D1DevJobRepository } from '../src/dev/d1-dev-job-repository.js';
 import { maybeHandleAutonomyApi } from '../src/evolution/autonomy-api.js';
 import { MAX2_CANONICAL_JOB_ID } from '../src/evolution/max2-canonical-mission.js';
 import { max2OnlyDisabledReason } from '../src/evolution/max2-runtime-handoff.js';
-import { selectNextAutonomyItem } from '../src/evolution/autonomy-supervisor.js';
+import { AutonomySupervisor, selectNextAutonomyItem } from '../src/evolution/autonomy-supervisor.js';
 
 process.env.MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS = '1';
 
@@ -130,6 +130,186 @@ test('autonomy routes enforce method contracts', async () => {
     { repository: f.repository, roadmap: TEST_ROADMAP },
   );
   assert.equal(wrongTick.status, 405);
+  const wrongNextMission = await maybeHandleAutonomyApi(
+    new Request('http://mel/api/gen2/autonomy/next-mission', { headers: { authorization: authHeader() } }),
+    f.env,
+    { repository: f.repository, roadmap: TEST_ROADMAP },
+  );
+  assert.equal(wrongNextMission.status, 405);
+  const unauthenticatedNextMission = await maybeHandleAutonomyApi(
+    new Request('http://mel/api/gen2/autonomy/next-mission', { method: 'POST' }),
+    f.env,
+    { repository: f.repository, roadmap: TEST_ROADMAP },
+  );
+  assert.equal(unauthenticatedNextMission.status, 401);
+  const unauthenticatedDeleteMission = await maybeHandleAutonomyApi(
+    new Request('http://mel/api/gen2/autonomy/delete-mission', { method: 'POST' }),
+    f.env,
+    { repository: f.repository, roadmap: TEST_ROADMAP },
+  );
+  assert.equal(unauthenticatedDeleteMission.status, 401);
+});
+
+test('owner can defer a safe roadmap mission and persistently select the next one', async () => {
+  const f = fixture();
+  const created = await f.repository.create({
+    id: 'autonomy-next-mission-1',
+    requested_by: 'mel-autonomy',
+    goal: 'Private mission goal',
+    optional_context: { roadmap_id: 'TEST-API-01' },
+  });
+  await f.repository.update(created.id, {
+    status: 'TEACHER_APPROVED',
+    result_json: { preserved_receipt: { digest: 'verified-fixture' }, teacher_bridge: { status: 'ANSWERED' } },
+  }, { expected: created });
+
+  const response = await maybeHandleAutonomyApi(
+    new Request('http://mel/api/gen2/autonomy/next-mission', {
+      method: 'POST',
+      headers: { authorization: authHeader() },
+    }),
+    f.env,
+    {
+      repository: f.repository,
+      fetchImpl: f.fetchImpl,
+      roadmap: TEST_ROADMAP,
+      autonomyControlState: { control: { paused: false, max_autonomy: true, owner_stopped: false } },
+    },
+  );
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.tick.status, 'MISSION_SKIPPED');
+  assert.equal(body.tick.mission_job_id, created.id);
+  assert.equal(body.tick.next_roadmap_id, 'TEST-API-02');
+  const skipped = await f.repository.get(created.id);
+  assert.equal(skipped.status, 'QUEUED');
+  assert.equal(skipped.result_json.preserved_receipt.digest, 'verified-fixture');
+  assert.equal(skipped.result_json.autonomy_owner_skip.previous_status, 'TEACHER_APPROVED');
+  assert.equal(skipped.result_json.autonomy_queue_pass.passive, true);
+  assert.equal(skipped.result_json.autonomy_queue_pass.round, 2);
+  assert.equal(body.state.waiting_jobs.some(job => job.id === created.id), true);
+  assert.equal(f.aiCalls.length, 0, 'selection must not invoke a model or execute the next mission');
+});
+
+test('delete mission cancels it without erasing its trace or restarting it', async () => {
+  const f = fixture();
+  const created = await f.repository.create({
+    id: 'autonomy-delete-mission-1',
+    requested_by: 'mel-autonomy',
+    goal: 'Private mission goal',
+    optional_context: { roadmap_id: 'TEST-API-01' },
+  });
+  await f.repository.update(created.id, {
+    status: 'TEACHER_APPROVED',
+    result_json: { preserved_receipt: { digest: 'verified-fixture' }, teacher_bridge: { status: 'ANSWERED' } },
+  }, { expected: created });
+
+  const response = await maybeHandleAutonomyApi(
+    new Request('http://mel/api/gen2/autonomy/delete-mission', {
+      method: 'POST',
+      headers: { authorization: authHeader() },
+    }),
+    f.env,
+    {
+      repository: f.repository,
+      fetchImpl: f.fetchImpl,
+      roadmap: TEST_ROADMAP,
+      autonomyControlState: { control: { paused: false, max_autonomy: true, owner_stopped: false, owner_control_version: 12 } },
+    },
+  );
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.tick.status, 'MISSION_CANCELLED');
+  assert.equal(body.tick.mission_job_id, created.id);
+  assert.equal(body.tick.next_roadmap_id, 'TEST-API-02');
+  const cancelled = await f.repository.get(created.id);
+  assert.equal(cancelled.status, 'CANCELLED');
+  assert.equal(cancelled.result_json.preserved_receipt.digest, 'verified-fixture');
+  assert.equal(cancelled.result_json.autonomy_owner_cancel.schema, 'mel.autonomy-owner-cancel/v1');
+  assert.equal(cancelled.result_json.autonomy_owner_cancel.owner_control_version, 12);
+  assert.equal(f.aiCalls.length, 0, 'cancellation must not invoke a model or execute another mission');
+});
+
+test('owner-cancelled roadmap missions remain excluded after the activity epoch changes', async t => {
+  const { sqliteD1 } = await import('./helpers/sqlite-d1.mjs');
+  const DB = sqliteD1();
+  t.after(() => DB.close());
+  const repository = new D1DevJobRepository(DB);
+  const created = await repository.create({
+    id: 'autonomy-cancelled-old-epoch',
+    requested_by: 'mel-autonomy',
+    goal: 'Private mission goal',
+    optional_context: { roadmap_id: 'TEST-API-01' },
+  });
+  const approved = await repository.update(created.id, {
+    status: 'TEACHER_APPROVED',
+    result_json: { teacher_bridge: { status: 'ANSWERED' } },
+  }, { expected: created });
+  const cancelledAt = Date.now();
+  await repository.update(created.id, {
+    status: 'CANCELLED',
+    result_json: { ...approved.result_json, autonomy_owner_cancel: {
+      schema: 'mel.autonomy-owner-cancel/v1',
+      cancelled_at: cancelledAt,
+      previous_status: 'TEACHER_APPROVED',
+      owner_control_version: 12,
+    } },
+  }, { expected: approved });
+
+  const freshEpoch = new AutonomySupervisor({
+    repository,
+    roadmap: TEST_ROADMAP,
+    epochMs: Date.now() + 10_000,
+  });
+  const state = await freshEpoch.state();
+  assert.equal(state.next.id, 'TEST-API-02');
+  assert.equal((await repository.listOwnerCancelledAutonomyJobs()).length, 1);
+});
+
+test('owner cannot defer a mission while Companion execution is active or autonomy is paused', async () => {
+  const f = fixture();
+  const created = await f.repository.create({
+    id: 'autonomy-next-mission-running',
+    requested_by: 'mel-autonomy',
+    goal: 'Private mission goal',
+    optional_context: { roadmap_id: 'TEST-API-01' },
+  });
+  await f.repository.update(created.id, {
+    status: 'PLANNING',
+    result_json: { dev_bridge: { status: 'RUNNING' } },
+  }, { expected: created });
+  const control = { control: { paused: false, max_autonomy: true, owner_stopped: false } };
+  const request = (path = 'next-mission') => new Request(`http://mel/api/gen2/autonomy/${path}`, {
+    method: 'POST',
+    headers: { authorization: authHeader() },
+  });
+
+  const executing = await maybeHandleAutonomyApi(request(), f.env, {
+    repository: f.repository,
+    roadmap: TEST_ROADMAP,
+    autonomyControlState: control,
+  });
+  assert.equal(executing.status, 409);
+  assert.equal((await executing.json()).code, 'AUTONOMY_MISSION_NOT_SAFE_TO_SKIP');
+  assert.equal((await f.repository.get(created.id)).status, 'PLANNING');
+
+  const executingDelete = await maybeHandleAutonomyApi(request('delete-mission'), f.env, {
+    repository: f.repository,
+    roadmap: TEST_ROADMAP,
+    autonomyControlState: control,
+  });
+  assert.equal(executingDelete.status, 409);
+  assert.equal((await executingDelete.json()).code, 'AUTONOMY_MISSION_NOT_SAFE_TO_CANCEL');
+  assert.equal((await f.repository.get(created.id)).status, 'PLANNING');
+
+  const paused = await maybeHandleAutonomyApi(request(), f.env, {
+    repository: f.repository,
+    roadmap: TEST_ROADMAP,
+    autonomyControlState: { control: { paused: true, max_autonomy: false, owner_stopped: true } },
+  });
+  assert.equal(paused.status, 409);
+  assert.equal((await paused.json()).code, 'AUTONOMY_PAUSED');
+  assert.equal((await f.repository.get(created.id)).status, 'PLANNING');
 });
 
 test('MAX activation reports an already active control without starting another cycle', async () => {

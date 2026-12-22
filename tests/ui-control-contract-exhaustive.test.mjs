@@ -113,7 +113,7 @@ test('full-mode canonical controls and navigation all have a click path', async 
     'chatCapRefresh','chatSend','resumeLatestChat','refreshSkills','multiRun','workCreate','workRefresh',
     'memoryRefresh','chatgptStatusRefresh','chatgptImport','freeLoraRefresh',
     'codeSelfCheck','diagCaps','diagRoadmap','diagAug',
-    'melFullMax','melFullCycle','melFullStop','melFullActivity','desktopActivityClose',
+    'melFullMax','melFullCycle','melFullNextMission','melFullDeleteMission','melFullStop','melFullActivity','desktopActivityClose',
     'melRunBenchmark','melPrepareLora','mobileMoreNav',
   ];
   for (const id of ids) {
@@ -124,6 +124,10 @@ test('full-mode canonical controls and navigation all have a click path', async 
   assert.match(source, /qsa\('\[data-jump\]'\)\.forEach\(b=>b\.onclick=/);
   assert.match(source, /href="\/veille"/);
   assert.match(source, /Mettre MEL en pause/);
+  assert.match(source, /Passer à la mission suivante/);
+  assert.match(source, /\/api\/gen2\/autonomy\/next-mission/);
+  assert.match(source, /Supprimer la mission/);
+  assert.match(source, /\/api\/gen2\/autonomy\/delete-mission/);
   assert.match(source, /Veille des capacités/);
   assert.match(source, /freeAgenticColab/);
   assert.match(source, /agenticLink\.href=d\.agentic_colab_url/);

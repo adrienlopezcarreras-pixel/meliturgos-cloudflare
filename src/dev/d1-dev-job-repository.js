@@ -634,6 +634,27 @@ export class D1DevJobRepository {
     return ((await this.db.prepare(AUTONOMY_ACCEPTANCE_LIST_SQL).all()).results || []).map(row => this._row(row));
   }
 
+  async listOwnerCancelledAutonomyJobs() {
+    await this.init();
+    const schema = 'mel.autonomy-owner-cancel/v1';
+    if (!this.db) return [...this.memory.values()].filter(job => job.requested_by === 'mel-autonomy'
+      && job.status === 'CANCELLED' && job.result_json?.autonomy_owner_cancel?.schema === schema);
+    const rows = (await this.db.prepare(`SELECT id,optional_context FROM dev_jobs
+      WHERE requested_by='mel-autonomy' AND status='CANCELLED' AND json_valid(result_json)
+        AND json_extract(result_json,'$.autonomy_owner_cancel.schema')=?`)
+      .bind(schema).all()).results || [];
+    return rows.map(row => {
+      const decoded = this._row({ optional_context: row.optional_context });
+      return {
+        ...row,
+        optional_context: decoded.optional_context,
+        requested_by: 'mel-autonomy',
+        status: 'CANCELLED',
+        result_json: { autonomy_owner_cancel: { schema } },
+      };
+    });
+  }
+
   // Three read-only views in one D1 transaction: the same compact historical
   // proof, recent UI window and complete active rows, without a network round
   // trip between them. Never cache the returned snapshot across scheduler calls.

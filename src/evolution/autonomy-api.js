@@ -219,6 +219,8 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
   const isPublicControl = url.pathname === '/api/gen2/autonomy/control';
   const isState = url.pathname === '/api/gen2/autonomy/state' || url.pathname === '/api/gen2/autonomy/status';
   const isTick = url.pathname === '/api/gen2/autonomy/tick';
+  const isNextMission = url.pathname === '/api/gen2/autonomy/next-mission';
+  const isDeleteMission = url.pathname === '/api/gen2/autonomy/delete-mission';
   const isPause = url.pathname === '/api/gen2/autonomy/pause';
   const isResume = url.pathname === '/api/gen2/autonomy/resume';
   const ownerDispatch = url.pathname === '/api/gen2/autonomy/owner-local-launch';
@@ -231,7 +233,7 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
   const isActivityReset = url.pathname === '/api/gen2/autonomy/activity/reset';
   const isMaintenanceInspect = url.pathname === '/api/gen2/autonomy/maintenance/inspect';
   const isCouncilOwner = url.pathname === '/api/gen2/autonomy/council-owner-approval';
-  if (!isPublicControl && !isState && !isActivity && !isActivityReset && !isMaintenanceInspect && !isCouncilOwner && !isTick && !isPause && !isResume && !isMax && !isMax2Repair && !isLaunchReadiness && !isLaunchPrepare && !isSovereignty) return null;
+  if (!isPublicControl && !isState && !isActivity && !isActivityReset && !isMaintenanceInspect && !isCouncilOwner && !isTick && !isNextMission && !isDeleteMission && !isPause && !isResume && !isMax && !isMax2Repair && !isLaunchReadiness && !isLaunchPrepare && !isSovereignty) return null;
 
   if (isPublicControl) {
     if (request.method !== 'GET') return Response.json({ ok: false, code: 'METHOD_NOT_ALLOWED' }, { status: 405, headers: { allow: 'GET' } });
@@ -381,6 +383,83 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
     if (request.method !== 'POST') return Response.json({ ok: false, code: 'METHOD_NOT_ALLOWED' }, { status: 405, headers: { allow: 'POST' } });
     const reset = await resetAutonomyActivityList(env.DB);
     return Response.json({ ok: true, reset, activity: await buildExecutionActivity(env, { repository }) }, { headers: { 'cache-control': 'no-store' } });
+  }
+
+  if (isNextMission || isDeleteMission) {
+    if (request.method !== 'POST') return Response.json({ ok: false, code: 'METHOD_NOT_ALLOWED' }, { status: 405, headers: { allow: 'POST' } });
+    const repo = repository || new D1DevJobRepository(env.DB);
+    const control = await getAutonomyControl(env.DB, { memoryState: autonomyControlState });
+    if (control.paused !== false || isOwnerAutonomyStop(control))
+      return Response.json({ ok: false, code: 'AUTONOMY_PAUSED' }, { status: 409, headers: { 'cache-control': 'no-store' } });
+
+    const jobs = typeof repo.listActiveAutonomyJobs === 'function'
+      ? await repo.listActiveAutonomyJobs()
+      : await repo.list({ full: true });
+    const current = activeAutonomyMission(jobs);
+    if (!current || current.requested_by !== 'mel-autonomy')
+      return Response.json({ ok: false, code: 'NO_ACTIVE_ROADMAP_MISSION' }, { status: 409, headers: { 'cache-control': 'no-store' } });
+
+    const status = String(current.status || '').toUpperCase();
+    const bridgeStatus = String(current.result_json?.dev_bridge?.status || '').toUpperCase();
+    const teacherStatus = String(current.result_json?.teacher_bridge?.status || '').toUpperCase();
+    const bridgeHandoffStarted = current.result_json?.bridge_preparation?.status === 'READY'
+      || current.result_json?.dev_bridge != null;
+    if (!['PLANNING', 'COUNCIL_COMPLETE', 'TEACHER_APPROVED', 'REPAIR_REQUIRED'].includes(status)
+        || ['RUNNING', 'IN_PROGRESS', 'CLAIMED', 'READY_FOR_REVIEW'].includes(bridgeStatus)
+        || ['WAITING_TEACHER', 'PENDING', 'REQUESTED'].includes(teacherStatus)
+        || bridgeHandoffStarted) {
+      return Response.json({
+        ok: false,
+        code: isDeleteMission ? 'AUTONOMY_MISSION_NOT_SAFE_TO_CANCEL' : 'AUTONOMY_MISSION_NOT_SAFE_TO_SKIP',
+      }, { status: 409, headers: { 'cache-control': 'no-store' } });
+    }
+
+    const changedAt = Date.now();
+    const marker = isDeleteMission ? {
+      autonomy_owner_cancel: {
+        schema: 'mel.autonomy-owner-cancel/v1',
+        cancelled_at: changedAt,
+        previous_status: status,
+        owner_control_version: control.owner_control_version,
+      },
+    } : {
+      autonomy_owner_skip: {
+        schema: 'mel.autonomy-owner-skip/v1',
+        skipped_at: changedAt,
+        previous_status: status,
+      },
+    };
+    const nextStatus = isDeleteMission ? 'CANCELLED' : 'QUEUED';
+    let updatedMission;
+    try {
+      updatedMission = await repo.update(current.id, {
+        status: nextStatus,
+        result_json: {
+          ...(current.result_json || {}),
+          ...marker,
+        },
+      }, { expected: current });
+    } catch (error) {
+      if (error?.code !== 'JOB_UPDATE_CONFLICT') throw error;
+      return Response.json({ ok: false, code: 'AUTONOMY_MISSION_CHANGED' }, { status: 409, headers: { 'cache-control': 'no-store' } });
+    }
+    const markerName = isDeleteMission ? 'autonomy_owner_cancel' : 'autonomy_owner_skip';
+    const timestampName = isDeleteMission ? 'cancelled_at' : 'skipped_at';
+    if (updatedMission?.status !== nextStatus || updatedMission.result_json?.[markerName]?.[timestampName] !== changedAt)
+      return Response.json({ ok: false, code: 'AUTONOMY_MISSION_CHANGED' }, { status: 409, headers: { 'cache-control': 'no-store' } });
+    const ensured = await new AutonomySupervisor({ repository: repo, ...(roadmap ? { roadmap } : {}) }).ensureNextJob();
+    const state = await getAutonomyState(env, { repository: repo, autonomyControlState, roadmap });
+    return Response.json({
+      ok: true,
+      tick: {
+        status: isDeleteMission ? 'MISSION_CANCELLED' : 'MISSION_SKIPPED',
+        mission_job_id: updatedMission.id,
+        next_job_id: ensured.job?.id || null,
+        next_roadmap_id: ensured.job?.optional_context?.roadmap_id || ensured.next?.id || null,
+        next_status: ensured.job?.status || null,
+      },
+      state,
+    }, { headers: { 'cache-control': 'no-store' } });
   }
 
   // A PC-only Council approval waits for the owner (owner rule 21/10/2026).

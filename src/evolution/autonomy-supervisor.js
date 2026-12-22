@@ -361,7 +361,9 @@ export async function listAutonomySchedulerJobs(repository) {
     ? await repository.listActiveAutonomyJobs() : [];
   const accepted = snapshot ? snapshot.accepted : typeof repository.listAutonomyAcceptanceJobs === 'function'
     ? await repository.listAutonomyAcceptanceJobs() : [];
-  const byId = new Map(accepted.map(job => [job.id, job]));
+  const ownerCancelled = typeof repository.listOwnerCancelledAutonomyJobs === 'function'
+    ? await repository.listOwnerCancelledAutonomyJobs() : [];
+  const byId = new Map([...accepted, ...ownerCancelled].map(job => [job.id, job]));
   // Retain the richer current row when it is already in the recent window.
   for (const job of recent) byId.set(job.id, job);
   for (const job of active) byId.set(job.id, job);
@@ -458,6 +460,11 @@ export class AutonomySupervisor {
       .filter((job) => String(job.status || '').toUpperCase() === 'FAILED' && job?.result_json?.autonomy_blocked === true)
       .map(roadmapIdFromJob)
       .filter(Boolean);
+    const ownerCancelledIds = jobs
+      .filter(job => String(job.status || '').toUpperCase() === 'CANCELLED'
+        && job?.result_json?.autonomy_owner_cancel?.schema === 'mel.autonomy-owner-cancel/v1')
+      .map(roadmapIdFromJob)
+      .filter(Boolean);
     const failedAttemptsByRoadmap = new Map();
     for (const job of supervisedJobs) {
       if (job?.requested_by !== 'mel-autonomy') continue;
@@ -481,7 +488,7 @@ export class AutonomySupervisor {
     const teacherBlockedIds = waiting.filter(job => job.requested_by === 'mel-autonomy'
       && job.result_json?.dependency_wait?.reason === 'MAX2_LOCAL_TEACHER_RETRY_LIMIT')
       .map(roadmapIdFromJob).filter(Boolean);
-    const blockedIds = [...new Set([...explicitlyBlockedIds, ...retryExhaustedIds, ...teacherBlockedIds])];
+    const blockedIds = [...new Set([...explicitlyBlockedIds, ...retryExhaustedIds, ...teacherBlockedIds, ...ownerCancelledIds])];
     // The post-verification snapshot can still hold the old runnable roadmap.
     // Do not immediately schedule the same successful diagnostic again.
     const awaitingReceipts = jobs.filter(j => recertificationIds.has(roadmapIdFromJob(j))
