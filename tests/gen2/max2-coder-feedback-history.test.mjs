@@ -115,6 +115,10 @@ test('verified outcomes require independent verification and are idempotent',asy
   assert.equal(stored,null);
  }
  assert.equal(await rememberVerifiedCoderOutcome({...input,verify:async()=>({verified:true})}),false);
+ for(const verify of [()=>{throw new Error('sync failure');},async()=>{throw new Error('async failure');}]){
+  assert.equal(await rememberVerifiedCoderOutcome({...input,verify}),false);
+  assert.equal(stored,null);
+ }
  assert.equal(stored,null);
  assert.equal(await rememberVerifiedCoderOutcome({...input,verify}),true);
  assert.equal(stored[0],'max2-verified-'+operationId);
