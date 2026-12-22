@@ -2744,3 +2744,22 @@ test('impossible terminal Teacher timestamps cannot archive or authorize a repla
   },{terminalStatus:'FAILED'});
  }
 });
+
+
+test('Teacher accepts only complete bounded segmented inspection evidence',()=>{
+ const j=waiting(),i=j.result_json.teacher_bridge.request.inspection;
+ const e=i.evidence[0];
+ Object.assign(e,{read_mode:'segmented',start_line:1,end_line:401,total_lines:401,bytes:200900});
+ assert.equal(hasUsableMax2TeacherInspection(i,'owner/repo',candidate,'src/test.js'),true);
+ assert.ok(buildLocalTeacherMessages(j));
+ for(const patch of [
+  {start_line:2},{end_line:400},{total_lines:402},{total_lines:4001,end_line:4001},
+  {total_lines:0,end_line:0},{bytes:1000001},{read_mode:'unknown'},
+  {total_lines:'401'},{branch:sha},{repository:'other/repo'}
+ ]){
+  const bad=structuredClone(j),inspection=bad.result_json.teacher_bridge.request.inspection;
+  Object.assign(inspection.evidence[0],patch);
+  assert.equal(hasUsableMax2TeacherInspection(inspection,'owner/repo',candidate,'src/test.js'),false);
+  assert.equal(buildLocalTeacherMessages(bad),null);
+ }
+});
