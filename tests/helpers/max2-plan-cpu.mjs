@@ -54,6 +54,11 @@ export async function checkCpuPlanRecovery({f,tick,read,stage}){
  try{
   if(expiry){
    const {tryAcquireAutonomyRuntimeLease,releaseAutonomyRuntimeLease}=await import('../../src/evolution/autonomy-runtime-lease.js');
+   // A simulated future terminal receipt is not yet recovery evidence.
+   const premature=await tick();
+   assert.notEqual(premature.max2?.code,cooldown);
+   assert.equal(f.dispatches(),5);
+   assert.deepEqual((await read()).result_json.max2_local_journal,before);
    await releaseAutonomyRuntimeLease({db:f.db,owner:f.lease});
    Date.now=()=>failed.deadlineAt+500;
    f.lease='new-expiry-lease';
