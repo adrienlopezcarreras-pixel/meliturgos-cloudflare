@@ -1,4 +1,4 @@
-import { createWorkDag, validateWorkDag, verifyWorkDag, WORK_NODE_STATUS, WORK_DAG_STATUS } from '../work/work-dag.js';
+import { createWorkDag, validateWorkDag, signWorkDagCheckpoint, verifyWorkDag, WORK_NODE_STATUS, WORK_DAG_STATUS } from '../work/work-dag.js';
 
 // Validate untrusted decomposition proposals before any execution or grant.
 // This is a pure admission check, not an authorization or completion proof.
@@ -85,4 +85,33 @@ export async function nextMax2DecompositionTask(dag) {
   const next = dag.nodes.find(node => node.status === WORK_NODE_STATUS.PENDING &&
     node.attempts === 0 && node.depends_on.every(id => completed.has(id)));
   return next ? structuredClone(next) : null;
+}
+
+// Persist only an initial, pending decomposition under a separate key.
+// The caller supplies the canonical authority fence; CAS protects the job.
+export async function persistMax2MissionDecomposition({ repository, dag, fence } = {}) {
+  const fail = code => { throw Object.assign(new Error(code), { code }); };
+  if (!repository?.get || !repository?.update || typeof fence !== 'function' || !await fence())
+    fail('MAX2_DECOMPOSITION_AUTHORITY_REQUIRED');
+  validateWorkDag(dag);
+  if (dag.status !== WORK_DAG_STATUS.RUNNING || dag.nodes.some(n => n.status !== WORK_NODE_STATUS.PENDING || n.attempts !== 0))
+    fail('MAX2_DECOMPOSITION_INITIAL_CHECKPOINT_REQUIRED');
+  const initial = createMax2MissionDecompositionDag({ id: dag.id, jobId: dag.job_id, goal: dag.goal,
+    candidateBranch: dag.candidate_branch, candidateSha: dag.candidate_sha,
+    tasks: dag.nodes.map(n => ({ id: n.id, depends_on: n.depends_on, goal: n.payload?.goal, acceptance: n.payload?.acceptance })) });
+  const job = await repository.get(dag.job_id);
+  if (!job || job.id !== dag.job_id || job.status === 'CANCELLED' || job.goal !== dag.goal ||
+      job.candidate_branch !== dag.candidate_branch ||
+      job.result_json?.teacher_bridge?.request?.candidate?.sha !== dag.candidate_sha)
+    fail('MAX2_DECOMPOSITION_BINDING_INVALID');
+  if (job.result_json?.max2_mission_decomposition) fail('MAX2_DECOMPOSITION_CHECKPOINT_EXISTS');
+  const signed = await signWorkDagCheckpoint(initial);
+  if (!await fence()) fail('MAX2_DECOMPOSITION_AUTHORITY_REQUIRED');
+  const updated = await repository.update(job.id, { result_json: { ...job.result_json,
+    max2_mission_decomposition: signed } }, { expected: job });
+  const saved = updated?.result_json?.max2_mission_decomposition;
+  if (updated?.status === 'CANCELLED' || saved?.integrity_sha256 !== signed.integrity_sha256 || !await fence())
+    fail('MAX2_DECOMPOSITION_CHECKPOINT_UNCONFIRMED');
+  await verifyWorkDag(saved);
+  return structuredClone(saved);
 }
