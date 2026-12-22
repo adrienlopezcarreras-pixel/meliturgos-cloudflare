@@ -108,5 +108,15 @@ test('coder production contract preserves evidence and enforces UTF-8 transport 
  assert.equal(max2CoderProductionMessages(messages,{promptVersion:1},1),messages);
  assert.equal(max2CoderProductionMessages(messages,request,999),null);
  assert.equal(max2CoderProductionMessages([{role:'user',content:'é'.repeat(950)}],request,1),null);
+ const split=[{role:'system',content:'é'.repeat(500)},{role:'user',content:'x'.repeat(850)}];
+ assert.ok(split.every(m=>Buffer.byteLength(m.content)<1900));
+ assert.equal(max2CoderProductionMessages(split,request,1),null);
+ const overhead=Buffer.byteLength(guided[1].content)-Buffer.byteLength(messages[1].content);
+ const exact=[{role:'system',content:'x'.repeat(500)},{role:'user',content:'y'.repeat(1400-overhead)}];
+ const atLimit=max2CoderProductionMessages(exact,request,1);
+ assert.ok(atLimit);
+ assert.equal(atLimit.reduce((n,m)=>n+Buffer.byteLength(m.content),0),1900);
+ exact[1].content+='z';
+ assert.equal(max2CoderProductionMessages(exact,request,1),null);
  assert.equal(messages[1].content,'Approved plan and exact source');
 });
