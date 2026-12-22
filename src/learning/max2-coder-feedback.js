@@ -134,8 +134,8 @@ export async function rememberVerifiedCoderOutcome({db,job,operationId,candidate
   .bind('max2-coder-'+operationId,kind,'OBSERVED').first();
  if(!current||current.job_id!==observation.job_id||current.goal!==key||current.evidence_json!==observation.evidence_json)return false;
  if(job.id!==observation.job_id||contractKey(job)!==key)return false;
- const result=await db.prepare('INSERT OR IGNORE INTO mentor_lessons (id,job_id,goal,kind,lesson,evidence_json,outcome,score,tags_json,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)')
-  .bind('max2-verified-'+operationId,job.id,key,kind,'VERIFIED_CI',JSON.stringify(evidence),'VERIFIED_CI',0,'[]',Date.now()).run();
+ const result=await db.prepare('INSERT OR IGNORE INTO mentor_lessons (id,job_id,goal,kind,lesson,evidence_json,outcome,score,tags_json,created_at) SELECT ?,?,?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM mentor_lessons WHERE id=? AND kind=? AND outcome=? AND job_id=? AND goal=? AND evidence_json=?)')
+  .bind('max2-verified-'+operationId,job.id,key,kind,'VERIFIED_CI',JSON.stringify(evidence),'VERIFIED_CI',0,'[]',Date.now(), 'max2-coder-'+operationId,kind,'OBSERVED',observation.job_id,key,observation.evidence_json).run();
  return result?.meta?.changes===1;
 }
 
