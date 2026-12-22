@@ -108,3 +108,22 @@ test('persisted verified history can influence the next local implementation rec
  assert.equal(learned.model,LOCAL_PC_MODEL);
  assert.equal(learned.activationAuthorized,false);
 });
+
+import {sqliteD1} from '../helpers/sqlite-d1.mjs';
+test('real SQLite ignores corrupt and parsed history before selecting actionable feedback',async()=>{
+ const db=sqliteD1();
+ try{
+  await db.prepare('CREATE TABLE mentor_lessons (id TEXT PRIMARY KEY, job_id TEXT, goal TEXT, kind TEXT, outcome TEXT, evidence_json TEXT, created_at INTEGER)').run();
+  const id='MEL-FOUNDER-02',revision=roadmapContractRevision(id),operationId='local-'+'a'.repeat(64);
+  const job={id:'current',requested_by:'mel-autonomy',optional_context:{roadmap_id:id,roadmap_contract_revision:revision}};
+  const e={schema:'mel.max2.coder-observation/v1',operationId,resultDigest:'b'.repeat(64),modelDigest:'c'.repeat(64),issue:'SYNTAX',validation:{validated:false}};
+  const insert=(rowId,jobId,evidence,created)=>db.prepare('INSERT INTO mentor_lessons VALUES (?,?,?,?,?,?,?)').bind(rowId,jobId,id+'@'+revision,'MAX2_CODER_OBSERVATION','OBSERVED',evidence,created).run();
+  await insert('max2-coder-'+operationId,'previous',JSON.stringify(e),1);
+  await insert('parsed','other',JSON.stringify({...e,issue:'PARSED'}),2);
+  await insert('corrupt','other','{broken',3);
+  await insert('current','current',JSON.stringify(e),4);
+  assert.equal(await previousCoderFeedback(db,job),'SYNTAX');
+  await db.prepare('DELETE FROM mentor_lessons WHERE id=?').bind('max2-coder-'+operationId).run();
+  assert.equal(await previousCoderFeedback(db,job),null);
+ }finally{db.close();}
+});
