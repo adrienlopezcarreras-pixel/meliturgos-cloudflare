@@ -25,7 +25,9 @@ export async function inspectCpuPlanAbort({env,job,record,op,payload,row,now}){
     row.finished_at>now||record.deadlineAt>row.created_at+120000||
     record.sessionId!==row.session_id||record.operationId!==op.operationId||record.nodeId!==op.nodeId||
     record.deviceId!==op.deviceId||await planSha256(row.plan_json)!==record.planDigest)return null;
- const j=job.result_json, dag=j.work_dag, a=dag?.max2_authority, node=dag?.nodes?.find(n=>n.id===op.nodeId);
+ const j=job.result_json, dag=j.work_dag, a=dag?.max2_authority;
+ if(!Array.isArray(dag?.nodes)||!Array.isArray(j.max2_local_journal))return null;
+ const node=dag.nodes.find(n=>n?.id===op.nodeId);
  if(job.id!==op.jobId||job.status!=='TEACHER_APPROVED'||
     job.requested_by!=='mel-autonomy'||j.implementation_proposal||j.max2_implementation_intent||
     j.bridge_preparation||j.dev_bridge||j.repair_cycle||j.max2_repair_revision||
