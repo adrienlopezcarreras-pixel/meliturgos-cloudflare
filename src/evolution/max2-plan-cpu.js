@@ -15,9 +15,10 @@ export const PLAN_CPU_WAIT='MAX2_LOCAL_PLAN_CPU_COOLDOWN';
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 
 export async function inspectCpuPlanAbort({env,job,record,op,payload,row,now}){
+ if(!Number.isSafeInteger(now)||now<=0)return null;
  const version=job.result_json?.teacher_bridge?.request?.spec?.local_planning_prompt_version;
- const expired=expiredPlanStep(row,record,job.result_json?.work_dag,version);
- const deadline=deadlinePlanStep(row,record,job.result_json?.work_dag,version);
+ const expired=expiredPlanStep(row,record,job.result_json?.work_dag,version,now);
+ const deadline=deadlinePlanStep(row,record,job.result_json?.work_dag,version,now);
  if(op.phase!=='PLAN'||op.policy!=='LOCAL_ONLY'||!op.modelDigest||
     (!expired&&!deadline&&(!isEmptyTeacherCpuAbort(row)||row.finished_at>=record.deadlineAt))||
     row.finished_at>now||record.deadlineAt>row.created_at+120000||
@@ -55,7 +56,7 @@ export async function inspectCpuPlanAbort({env,job,record,op,payload,row,now}){
 }
 
 export async function cpuPlanReady(env,op,after,now){
- if(now<after)return false;
+ if(!Number.isSafeInteger(now)||!Number.isSafeInteger(after)||after<=0||now<after)return false;
  const ready=await readMax2LocalReadiness(env,{requirePinnedModel:true,cpuRecoveryAfter:after});
  return ready.ok&&ready.device_id===op.deviceId;
 }
