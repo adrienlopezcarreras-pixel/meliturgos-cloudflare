@@ -155,7 +155,14 @@ export async function selectAdaptiveLocalModel({
     if (baseline !== null) {
       for (const candidate of candidates) {
         const alternative = rate(candidate.id);
-        if (alternative !== null && baseline - alternative >= MAX2_ADAPTIVE_EVIDENCE_LIMITS.rejectionRiskMargin) selected = candidate.id;
+        // Unequal histories may be compared, but a tiny sample must not
+        // override a much larger history solely on its smoothed point estimate.
+        const baselineCount = coderIssueStats.get(selected)?.observations;
+        const alternativeCount = coderIssueStats.get(candidate.id)?.observations;
+        const comparableSize = Math.min(baselineCount, alternativeCount) * 2 >=
+          Math.max(baselineCount, alternativeCount);
+        if (alternative !== null && comparableSize &&
+            baseline - alternative >= MAX2_ADAPTIVE_EVIDENCE_LIMITS.rejectionRiskMargin) selected = candidate.id;
       }
     }
   }
