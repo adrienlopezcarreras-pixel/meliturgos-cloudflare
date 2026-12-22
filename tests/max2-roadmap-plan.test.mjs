@@ -108,7 +108,7 @@ test('coder production contract preserves evidence and enforces UTF-8 transport 
  assert.equal(max2CoderProductionMessages(messages,{promptVersion:1},1),messages);
  assert.equal(max2CoderProductionMessages(messages,request,999),null);
  assert.equal(max2CoderProductionMessages([{role:'user',content:'é'.repeat(950)}],request,1),null);
- const split=[{role:'system',content:'é'.repeat(500)},{role:'user',content:'x'.repeat(850)}];
+ const split=[{role:'system',content:'é'.repeat(500)},{role:'user',content:'x'.repeat(890)}];
  assert.ok(split.every(m=>Buffer.byteLength(m.content)<1900));
  assert.equal(max2CoderProductionMessages(split,request,1),null);
  const overhead=Buffer.byteLength(guided[1].content)-Buffer.byteLength(messages[1].content);
@@ -116,6 +116,16 @@ test('coder production contract preserves evidence and enforces UTF-8 transport 
  const atLimit=max2CoderProductionMessages(exact,request,1);
  assert.ok(atLimit);
  assert.equal(atLimit.reduce((n,m)=>n+Buffer.byteLength(m.content),0),1900);
+ exact[1].content+='z';
+ const compact=max2CoderProductionMessages(exact,request,1);
+ assert.ok(compact);
+ assert.match(compact[1].content,/^Check exact edit and regression result/);
+ assert.ok(compact[1].content.endsWith(exact[1].content));
+ const compactOverhead=Buffer.byteLength(compact[1].content)-Buffer.byteLength(exact[1].content);
+ exact[1].content='y'.repeat(1400-compactOverhead);
+ const compactLimit=max2CoderProductionMessages(exact,request,1);
+ assert.ok(compactLimit);
+ assert.equal(compactLimit.reduce((n,m)=>n+Buffer.byteLength(m.content),0),1900);
  exact[1].content+='z';
  assert.equal(max2CoderProductionMessages(exact,request,1),null);
  assert.equal(messages[1].content,'Approved plan and exact source');
