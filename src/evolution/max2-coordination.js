@@ -77,6 +77,8 @@ rule('REVIEW',true,'Aucun format de plan admissible ne reste sur cette version c
   'MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED');
 rule('REVIEW',true,'La mémoire des stratégies rejetées est indisponible. Je bloque le rejeu jusqu’à vérification de cet historique et du mandat en vigueur.',
   'MAX2_LOCAL_PROOF_MEMORY_UNAVAILABLE');
+rule('REVIEW',true,'Le Council local ne dispose pas d’un quorum indépendant qualifié. La revue stratégique reste en attente, sans rejeu ni recours au cloud.',
+  'MAX2_STRATEGY_COUNCIL_LOCAL_QUORUM_REQUIRED');
 rule('REVIEW',true,'Teacher a refusé le plan. Cette tentative est close. Il faut revoir le périmètre et le test attendu avant toute autre proposition.',
   'MAX2_LOCAL_TEACHER_REJECTED');
 rule('REVIEW',true,'Teacher demande une révision du plan. Son avis doit être repris dans la prochaine inspection. Le code reste en attente.',
