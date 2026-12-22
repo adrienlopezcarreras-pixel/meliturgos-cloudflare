@@ -168,5 +168,5 @@ export async function readMax2LocalCommandClaimFence({env,row,plan,now=Date.now(
    'mel-autonomy-control',control.status,control.last_seen,control.metadata_json,g.expiresAt,record.deadlineAt,
    AUTONOMY_RUNTIME_LEASE_KEY,lease.status,lease.last_seen,lease.metadata_json,...(mode==='running'?[lease.last_seen]:[]),MAINTENANCE_FENCE_ID,
    raw.id,raw.status,raw.updated_at,raw.result_json,raw.id]};
- }catch{return reject();}
+ }catch{return reject('MAX2_LOCAL_COMMAND_AUTHORITY_CHECK_UNAVAILABLE');}
 }
