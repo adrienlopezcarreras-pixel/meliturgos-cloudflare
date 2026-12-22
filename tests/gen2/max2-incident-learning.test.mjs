@@ -358,3 +358,38 @@ test('technical recovery proposal is candidate-scoped and never grants execution
   assert.equal(proofStrategyRecoveryProposal(invalid),null);
  }
 });
+
+
+test('Council recovery requires an answered Teacher receipt bound to the exact job',async()=>{
+ const {proofStrategyCouncilProposal}=await import('../../src/evolution/max2-incident-learning.js');
+ const sha='a'.repeat(40),roadmapId='ROADMAP-PROOF-1',requestId='review-1';
+ const job={id:'job-1',optional_context:{roadmap_id:roadmapId},result_json:{
+  max2_strategy_block:{code:'MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED',candidateSha:sha,roadmapId},
+  max2_strategy_recovery_review:{targetSha:sha,roadmapId,requestId,executionAuthorized:false,replay:false,
+   review:{request_id:requestId,target_sha:sha,development_allowed:false,verdict:'NEEDS_CHANGES',feedback:'Inspect the failing guard and isolate its regression.'}},
+  teacher_bridge:{status:'ANSWERED',request:{request_id:requestId,target_sha:sha,provenance:{job_id:'job-1'},
+   spec:{strategy_recovery_review:{kind:'STRATEGY_RECOVERY_REVIEW_ONLY'}}}}
+ }};
+ const proposal=proofStrategyCouncilProposal(job);
+ assert.equal(proposal.teacherRequestId,requestId);
+ assert.equal(proposal.executionAuthorized,false);
+ assert.equal(proposal.replay,false);
+ for(const mutate of [
+  j=>{j.id='other';},
+  j=>{j.result_json.teacher_bridge.status='WAITING_TEACHER';},
+  j=>{j.result_json.max2_strategy_recovery_review.review.development_allowed=true;},
+  j=>{j.result_json.max2_strategy_recovery_review.targetSha='b'.repeat(40);},
+  j=>{j.result_json.max2_strategy_recovery_review.requestId='';}
+ ]){
+  const copy=structuredClone(job);mutate(copy);
+  assert.equal(proofStrategyCouncilProposal(copy),null);
+ }
+});
+
+test('missing independent local Council quorum blocks replay',async()=>{
+ const {max2Decision}=await import('../../src/evolution/max2-coordination.js');
+ const result=max2Decision('MAX2_STRATEGY_COUNCIL_LOCAL_QUORUM_REQUIRED');
+ assert.equal(result.decision,'REVIEW');
+ assert.equal(result.blocked,true);
+ assert.equal(result.replay,false);
+});
