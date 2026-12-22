@@ -142,6 +142,7 @@ export async function rememberVerifiedCoderOutcome({db,job,operationId,candidate
  if(!proofStillBound())return false;
  if(typeof evidence.baseCandidateSha!=='string'||!/^[a-f0-9]{40}$/.test(evidence.baseCandidateSha)||evidence.baseCandidateSha===evidence.candidateSha)return false;
  if(await verify(evidence)!==true)return false;
+ const verifiedEvidenceJson=JSON.stringify(evidence);
  // Do not attribute a receipt if the caller changed the mission during verification.
  if(!missionStillBound())return false;
  if(!proofStillBound())return false;
@@ -151,7 +152,7 @@ export async function rememberVerifiedCoderOutcome({db,job,operationId,candidate
  if(!missionStillBound())return false;
  if(!proofStillBound())return false;
  const result=await db.prepare('INSERT OR IGNORE INTO mentor_lessons (id,job_id,goal,kind,lesson,evidence_json,outcome,score,tags_json,created_at) SELECT ?,?,?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM mentor_lessons WHERE id=? AND kind=? AND outcome=? AND job_id=? AND goal=? AND evidence_json=?)')
-  .bind('max2-verified-'+operationId,jobId,key,kind,'VERIFIED_CI',JSON.stringify(evidence),'VERIFIED_CI',0,'[]',Date.now(), 'max2-coder-'+operationId,kind,'OBSERVED',observation.job_id,key,observation.evidence_json).run();
+  .bind('max2-verified-'+operationId,jobId,key,kind,'VERIFIED_CI',verifiedEvidenceJson,'VERIFIED_CI',0,'[]',Date.now(), 'max2-coder-'+operationId,kind,'OBSERVED',observation.job_id,key,observation.evidence_json).run();
  return result?.meta?.changes===1;
 }
 
