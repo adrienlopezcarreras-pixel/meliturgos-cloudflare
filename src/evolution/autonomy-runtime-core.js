@@ -1519,7 +1519,8 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
       const current=await jobRepository.get(job.id),state=await supervisor.state();
       // Saving a refusal is a durable observation. It neither approves
       // planning nor keeps a failed or passively queued mission active.
-      const review=pilot.kind==='LOCAL_TEACHER_REVIEW_RECORDED';
+      const review=pilot.kind==='LOCAL_TEACHER_REVIEW_RECORDED'&&
+        current?.result_json?.teacher_bridge?.request?.spec?.strategy_recovery_review?.kind!=='STRATEGY_RECOVERY_REVIEW_ONLY';
       const reviewCode=review&&pilot.verdict==='REJECT'?'MAX2_LOCAL_TEACHER_REJECTED':
         review&&pilot.verdict==='NEEDS_CHANGES'?'MAX2_LOCAL_TEACHER_REVISION_REQUIRED':null;
       const code=reviewCode||pilot.code;
