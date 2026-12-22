@@ -855,6 +855,14 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
   // Leave the job in preparation instead of persisting an unusable request.
   const proofPlan=productionLocalOnly&&!localFocus&&isMax2ProofPlan(current);
   const requiredPath=proofPlan?codeContractForRoadmapJob(current).code_paths[0]:undefined;
+  const strategyBlock=current.result_json?.max2_strategy_block;
+  // A persisted exhaustion is not a new attempt budget. Only a different
+  // inspected candidate or roadmap can leave this exact blocked context.
+  if(proofPlan&&strategyBlock?.code==='MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED'&&
+     strategyBlock.candidateSha===inspection.candidate_sha&&
+     strategyBlock.roadmapId===current.optional_context?.roadmap_id){
+    throw Object.assign(new Error(strategyBlock.code),{code:strategyBlock.code,candidateSha:inspection.candidate_sha});
+  }
   if (reviewOnly && !hasUsableMax2TeacherInspection(inspection,repoName,inspection.candidate_sha,requiredPath)) {
     throw Object.assign(new Error('MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'),{code:'MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'});
   }
