@@ -236,8 +236,12 @@ export async function rejectedProofPlanFormats(db,job,candidateSha){
     AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_proof_transport')='bounded-text-v1'
     AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_proof_format') IN ('details-en-v4','details-en-v5','keys-en-v3')`)
    .bind(job.id,job.optional_context.roadmap_id,candidateSha).all();
-  return [...new Set((result.results||[]).map(row=>row.format).filter(format=>['details-en-v4','details-en-v5','keys-en-v3'].includes(format)))];
- }catch{return [];}
+  if(result?.success===false||!Array.isArray(result?.results))throw new Error('Invalid rejection history result');
+  return [...new Set(result.results.map(row=>row.format).filter(format=>['details-en-v4','details-en-v5','keys-en-v3'].includes(format)))];
+ }catch{
+  // Without durable rejection evidence, a retry cannot be proven safe.
+  throw Object.assign(new Error('MAX2_LOCAL_PROOF_MEMORY_UNAVAILABLE'),{code:'MAX2_LOCAL_PROOF_MEMORY_UNAVAILABLE'});
+ }
 }
 
 
