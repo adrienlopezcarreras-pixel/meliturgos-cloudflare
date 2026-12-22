@@ -179,6 +179,17 @@ export async function recommendPinnedAdaptiveModel({ readiness, modelSpecs, ...m
   if (readiness?.ok !== true || readiness.execution_policy !== 'LOCAL_ONLY' || !Array.isArray(modelSpecs)) {
     return { ok: false, code: 'MAX2_ADAPTIVE_ADMISSION_REQUIRED', activationAuthorized: false };
   }
+  // Canonical admission supplies a full snapshot. Reject partial snapshots
+  // rather than treating missing observations as healthy. CPU-only legacy
+  // advisory callers remain compatible until their contracts are migrated.
+  const snapshot = readiness.adaptive_telemetry;
+  const fields = ['free_ram_mb', 'active_jobs', 'observed_at', 'gpu_available'];
+  if (fields.some(key => Object.hasOwn(snapshot ?? {}, key)) &&
+      (!fields.every(key => Object.hasOwn(snapshot ?? {}, key)) ||
+       typeof snapshot.gpu_available !== 'boolean')) {
+    return { ok: false, code: 'MAX2_LOCAL_RESOURCES_INSUFFICIENT',
+      localOnly: true, cloudFallbackAllowed: false, activationAuthorized: false };
+  }
   const eligibleModelIds = KNOWN_LOCAL.map(m => m.id).filter(model =>
     modelSpecs.filter(spec => spec?.model === model && spec.deviceId === readiness.device_id &&
       typeof spec.modelDigest === 'string' && /^[a-f0-9]{64}$/.test(spec.modelDigest)).length === 1);
