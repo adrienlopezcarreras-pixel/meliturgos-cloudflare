@@ -16,6 +16,7 @@ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 
 export async function inspectCpuPlanAbort({env,job,record,op,payload,row,now}){
  if(!Number.isSafeInteger(now)||now<=0)return null;
+ if(!job?.result_json||!record||!op||!payload||!row||typeof row.plan_json!=='string')return null;
  const version=job.result_json?.teacher_bridge?.request?.spec?.local_planning_prompt_version;
  const expired=expiredPlanStep(row,record,job.result_json?.work_dag,version,now);
  const deadline=deadlinePlanStep(row,record,job.result_json?.work_dag,version,now);
