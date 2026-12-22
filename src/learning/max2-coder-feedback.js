@@ -121,7 +121,7 @@ export function matchesVerifiedCoderCandidateCi(candidate,proof){
 // Keep verified outcomes separate from parser observations and generic prompt memory.
 // verify must recheck the operation-to-candidate binding and remote CI evidence.
 export async function rememberVerifiedCoderOutcome({db,job,operationId,candidate,proof,verify}={}){
- const key=contractKey(job),jobId=job?.id;
+ const jobId=job?.id,key=contractKey(job);
  if(!db?.prepare||!key||typeof jobId!=='string'||!jobId||typeof operationId!=='string'||!/^local-[a-f0-9]{64}$/.test(operationId)||
     !matchesVerifiedCoderCandidateCi(candidate,proof)||typeof verify!=='function')return false;
  const initialCandidate=Object.freeze({__proto__:null,sha:candidate.sha,branch:candidate.branch,runId:proof.run_id});
