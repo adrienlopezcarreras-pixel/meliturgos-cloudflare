@@ -5,6 +5,8 @@
 // Never authorizes cloud fallback, never grants execution, LOCAL_ONLY only.
 import { LOCAL_PC_MODEL, LOCAL_PC_CODER_MODEL } from '../models/local-pc-model.js';
 
+import { COMPANION_COMPUTE_PROFILES, isMax2Profile } from '../devices/companion-compute-admission.js';
+
 const KNOWN_LOCAL = Object.freeze([
   { id: LOCAL_PC_MODEL, caps: ['GENERAL', 'REASONING'], demand: 1 },
   { id: LOCAL_PC_CODER_MODEL, caps: ['CODE'], demand: 1 },
@@ -32,11 +34,14 @@ export function assessLocalResources(telemetry = {}, profile = 'light') {
   const cpu = typeof rawCpu === 'number' ? rawCpu : NaN;
   const cpuFinite = Number.isFinite(cpu) && cpu >= 0;
   const cpuOk = cpuFinite && cpu < 55;
-  const profileOk = profile === 'light' || profile === 'standard';
+  const profileOk = isMax2Profile(profile) || profile === 'standard';
+  // Standard is a legacy advisory alias; use the light floor for it.
+  const limits = COMPANION_COMPUTE_PROFILES[profile === 'standard' ? 'light' : profile];
+  const requiredRamMb = profileOk ? limits.ram_mb + 1024 : Infinity;
   // Companion admission already checks these observations. Recheck supplied
   // values here so stale or inconsistent snapshots cannot guide selection.
   const ramOk = !Object.hasOwn(telemetry ?? {}, 'free_ram_mb') ||
-    (Number.isFinite(telemetry.free_ram_mb) && telemetry.free_ram_mb >= 2048);
+    (Number.isFinite(telemetry.free_ram_mb) && telemetry.free_ram_mb >= requiredRamMb);
   const idleOk = !Object.hasOwn(telemetry ?? {}, 'active_jobs') || telemetry.active_jobs === 0;
   const now = Date.now();
   const freshOk = !Object.hasOwn(telemetry ?? {}, 'observed_at') ||
@@ -46,6 +51,7 @@ export function assessLocalResources(telemetry = {}, profile = 'light') {
   return Object.freeze({
     available: cpuOk && profileOk && ramOk && idleOk && freshOk,
     ramOk,
+    requiredRamMb,
     idleOk,
     freshOk,
     cpuOk,
