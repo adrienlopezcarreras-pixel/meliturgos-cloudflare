@@ -119,14 +119,14 @@ test('real SQLite ignores corrupt and parsed history before selecting actionable
   const e={schema:'mel.max2.coder-observation/v1',operationId,resultDigest:'b'.repeat(64),modelDigest:'c'.repeat(64),issue:'SYNTAX',validation:{validated:false}};
   const insert=(rowId,jobId,evidence,created)=>db.prepare('INSERT INTO mentor_lessons VALUES (?,?,?,?,?,?,?)').bind(rowId,jobId,id+'@'+revision,'MAX2_CODER_OBSERVATION','OBSERVED',evidence,created).run();
   await insert('max2-coder-'+operationId,'previous',JSON.stringify(e),1);
-  await insert('parsed','other',JSON.stringify({...e,issue:'PARSED'}),2);
+  await insert('max2-coder-local-'+'4'.repeat(64),'other',JSON.stringify({...e,operationId:'local-'+'4'.repeat(64),issue:'PARSED'}),2);
   await insert('corrupt','other','{broken',3);
-  await insert('current','current',JSON.stringify(e),4);
-  await insert('incompatible','other',JSON.stringify({...e,schema:'unknown/v2'}),5);
-  await insert('missing-job','',JSON.stringify(e),6);
-  await insert('validated','other',JSON.stringify({...e,validation:{validated:true}}),7);
-  await insert('missing-validation','other',JSON.stringify({...e,validation:undefined}),8);
-  await insert('numeric-validation','other',JSON.stringify({...e,validation:{validated:0}}),9);
+  await insert('max2-coder-local-'+'5'.repeat(64),'current',JSON.stringify({...e,operationId:'local-'+'5'.repeat(64)}),4);
+  await insert('max2-coder-local-'+'6'.repeat(64),'other',JSON.stringify({...e,operationId:'local-'+'6'.repeat(64),schema:'unknown/v2'}),5);
+  await insert('max2-coder-local-'+'7'.repeat(64),'',JSON.stringify({...e,operationId:'local-'+'7'.repeat(64)}),6);
+  await insert('max2-coder-local-'+'8'.repeat(64),'other',JSON.stringify({...e,operationId:'local-'+'8'.repeat(64),validation:{validated:true}}),7);
+  await insert('max2-coder-local-'+'9'.repeat(64),'other',JSON.stringify({...e,operationId:'local-'+'9'.repeat(64),validation:undefined}),8);
+  await insert('max2-coder-local-'+'b'.repeat(64),'other',JSON.stringify({...e,operationId:'local-'+'b'.repeat(64),validation:{validated:0}}),9);
   await insert('max2-coder-local-'+'f'.repeat(64),'other',JSON.stringify(e),10);
   for(const [i,invalid] of ['local-short','local-'+'G'.repeat(64),'local-'+'a'.repeat(63)].entries()){
    await insert('max2-coder-'+invalid,'other',JSON.stringify({...e,operationId:invalid}),11+i);
