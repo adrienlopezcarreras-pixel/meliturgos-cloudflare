@@ -162,7 +162,9 @@ export async function reserveMax2DecompositionTask({ repository, jobId, candidat
       approval.planDigest !== await max2DecompositionPlanDigest(dag) || typeof verifyTeacherReview !== 'function')
     fail('MAX2_DECOMPOSITION_REVIEW_REQUIRED');
   const verified = await verifyMax2DecompositionReview({ dag, review: approval.review, verifyTeacherReview, fence });
-  if (verified.receiptId !== approval.receiptId || verified.resultDigest !== approval.resultDigest)
+  if (verified.receiptId !== approval.receiptId || verified.resultDigest !== approval.resultDigest ||
+      verified.transportRequestDigest !== approval.transportRequestDigest ||
+      verified.transportPlanDigest !== approval.transportPlanDigest)
     fail('MAX2_DECOMPOSITION_REVIEW_CONFLICT');
   const node = dag.nodes.find(n => n.id === nodeId);
   node.status = WORK_NODE_STATUS.RUNNING;
