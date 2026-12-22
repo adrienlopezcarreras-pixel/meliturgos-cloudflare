@@ -19,7 +19,7 @@ export function max2CoderProductionMessages(messages,request,productionContract)
  if(productionContract!==undefined&&productionContract!==1)return null;
  if(productionContract!==1||request.proofTarget||request.promptVersion!==2)return messages;
  const guided=messages.map(m=>m.role==='user'?{...m,content:'Use the approved plan. Check exact find text, scoped replacement and a regression assertion with expected result before returning JSON.\n'+m.content}:m);
- return guided.some(m=>new TextEncoder().encode(m.content).length>1900)?null:guided;
+ return guided.reduce((bytes,m)=>bytes+new TextEncoder().encode(m.content).length,0)>1900?null:guided;
 }
 
 function requireTeacherApproved(job) {
