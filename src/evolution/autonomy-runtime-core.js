@@ -1180,7 +1180,10 @@ async function prepareMax2TeacherFromScheduler({env,job,runtimeLeaseOwner,signal
               if(JSON.stringify(saved?.result_json?.max2_strategy_council)!==JSON.stringify(council))
                 return wait(error.code);
             }
-            return {...wait(error.code),strategyRecovery:proposal,strategyCouncil:council};
+            // The local-only Council has no qualified independent quorum.
+            // Never route this diagnostic through the legacy cloud Council.
+            return {...wait('MAX2_STRATEGY_COUNCIL_LOCAL_QUORUM_REQUIRED'),
+              strategyRecovery:proposal,strategyCouncil:council};
           }
           return {...wait(error.code),strategyRecovery:proposal};
         }
