@@ -75,7 +75,8 @@ test('verified history excludes duplicate, unchanged and unpinned outcomes',asyn
  const rows=[row(evidence),row(evidence),row({...evidence,operationId:'local-'+'9'.repeat(64),candidateSha:'7'.repeat(40)}),row({...evidence,operationId:'local-'+'8'.repeat(64),runId:43}),row({...evidence,operationId:'local-'+'f'.repeat(64),baseCandidateSha:evidence.candidateSha}),
   row({...evidence,operationId:'local-'+'1'.repeat(64),modelDigest:'2'.repeat(64)}),
   row({...evidence,operationId:'local-'+'3'.repeat(64),baseCandidateSha:undefined}),
-  row({...evidence,operationId:'local-'+'6'.repeat(64),candidateSha:['7'.repeat(40)],runId:44})];
+  row({...evidence,operationId:'local-'+'6'.repeat(64),candidateSha:['7'.repeat(40)],runId:44}),
+  row({...evidence,operationId:['local-'+'a'.repeat(64)],candidateSha:'8'.repeat(40),runId:45})];
  const db={prepare(sql){assert.match(sql,/LIMIT 200/);return {bind(kind,outcome){assert.equal(outcome,'VERIFIED_CI');return {all:async()=>({results:rows})};}};}};
  const specs=[{model:LOCAL_PC_MODEL,modelDigest}];
  assert.deepEqual(await readPinnedVerifiedCoderSuccesses(db,specs),new Map([[LOCAL_PC_MODEL,1]]));
