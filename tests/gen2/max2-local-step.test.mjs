@@ -412,6 +412,7 @@ test('MAX2 distinguishes exact claim wait and terminal failure without replay or
   ['CLAIMED','created_at',null,'MAX2_LOCAL_COMMAND_IN_PROGRESS'],
   ['FAILED',null,'created_at','MAX2_LOCAL_FAILED_WITHOUT_RECORDED_CLAIM'],
   ['FAILED','created_at','created_at','MAX2_LOCAL_TERMINAL_FAILURE'],
+  ['FAILED','created_at','created_at+86400000','MAX2_LOCAL_OUTCOME_UNKNOWN'],
   ['FAILED',null,null,'MAX2_LOCAL_OUTCOME_UNKNOWN']
  ]){
   await db.prepare(`UPDATE computer_commands SET status=?,claimed_at=${claimed??'NULL'},finished_at=${finished??'NULL'} WHERE id=?`).bind(status,id).run();
