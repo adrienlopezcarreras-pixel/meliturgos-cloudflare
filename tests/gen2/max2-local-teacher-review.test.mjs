@@ -1,3 +1,4 @@
+import {hasValidMax2InspectionCoverage} from '../../src/evolution/max2-inspection-evidence.js';
 import {finishPlanAttempt,checkCpuPlanRecovery,checkTestBridge} from '../helpers/max2-plan-cpu.mjs';
 import {afterPair,pairCases,pairReply,fullTeacherHistory,changedAfterApproval,awaitCandidateRelease,reviewAfterCpuStops,checkCpuRecovery} from '../helpers/max2-core-teacher-recovery.mjs';
 import {registerTeacherCpuReceiptTests} from "../helpers/max2-teacher-cpu-receipts.mjs";
@@ -2761,5 +2762,17 @@ test('Teacher accepts only complete bounded segmented inspection evidence',()=>{
   Object.assign(inspection.evidence[0],patch);
   assert.equal(hasUsableMax2TeacherInspection(inspection,'owner/repo',candidate,'src/test.js'),false);
   assert.equal(buildLocalTeacherMessages(bad),null);
+ }
+});
+
+
+test('shared inspection coverage preserves legacy evidence and exact segment bounds',()=>{
+ const valid={read_mode:'segmented',start_line:1,end_line:4000,total_lines:4000,bytes:1000000};
+ assert.equal(hasValidMax2InspectionCoverage(valid),true);
+ assert.equal(hasValidMax2InspectionCoverage({bytes:1}),true);
+ for(const invalid of [null,undefined,{}, {bytes:0},{bytes:-1},{bytes:1.5},{bytes:'1'},
+  {...valid,bytes:1000001},{...valid,total_lines:4001,end_line:4001},
+  {...valid,start_line:2},{...valid,end_line:3999},{...valid,read_mode:null}]){
+  assert.equal(hasValidMax2InspectionCoverage(invalid),false);
  }
 });
