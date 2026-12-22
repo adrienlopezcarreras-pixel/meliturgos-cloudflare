@@ -155,3 +155,49 @@ test('Teacher receipt cannot change during asynchronous authority check', async 
   assert.equal(result.verdict,'REJECT_DECOMPOSITION');
   assert.deepEqual(result.passedChecks,[]);
 });
+
+
+import { advanceMax2DecompositionTask } from '../../src/evolution/max2-mission-decomposition.js';
+
+test('subtask tick reserves once, reconciles after interruption and advances dependencies', async () => {
+  const jobId = 'job-execution';
+  const candidateSha = 'a'.repeat(40);
+  const goal = 'Implement A and B';
+  const candidateBranch = 'candidate/mel-clean-autonomy';
+  const dag = await signWorkDagCheckpoint(createMax2MissionDecompositionDag({
+    id:'dag-execution', jobId, goal, candidateBranch, candidateSha, tasks:[task('a'),task('b',['a'])],
+  }));
+  const request = await createMax2DecompositionReviewRequest(dag);
+  const review = {schema:'mel.max2.decomposition-review-answer/v2',jobId,candidateSha,
+    dagId:dag.id,planDigest:request.planDigest,verdict:'APPROVE_DECOMPOSITION',
+    receiptId:'teacher-1',resultDigest:'b'.repeat(64),passedChecks:request.requiredChecks};
+  let row = {id:jobId,status:'TEACHER_APPROVED',goal,candidate_branch:candidateBranch,result_json:{
+    teacher_bridge:{request:{candidate:{sha:candidateSha}}},
+    max2_mission_decomposition:dag,
+    max2_decomposition_review:{schema:'mel.max2.decomposition-approval/v2',planDigest:request.planDigest,
+      receiptId:review.receiptId,resultDigest:review.resultDigest,review},
+  }};
+  const repository = {
+    get:async()=>structuredClone(row),
+    update:async(id,patch,{expected})=>{
+      assert.equal(id,jobId);
+      assert.deepEqual(expected,row);
+      row={...row,...structuredClone(patch)};
+      return structuredClone(row);
+    },
+  };
+  const dispatched=[], observed=[];
+  const evidence = node => ({receiptId:'receipt-'+node.id,resultDigest:'c'.repeat(64)});
+  const options = {repository,jobId,candidateSha,fence:async()=>true,verifyTeacherReview:async()=>true,
+    dispatch:async({node})=>{dispatched.push(node.id);if(node.id==='a')throw Error('interrupted');return evidence(node);},
+    observe:async({node})=>{observed.push(node.id);return evidence(node);},
+    verifyEvidence:async({node,evidence:proof})=>proof.receiptId==='receipt-'+node.id};
+  await assert.rejects(advanceMax2DecompositionTask(options),/interrupted/);
+  assert.equal(row.result_json.max2_mission_decomposition.nodes[0].status,'RUNNING');
+  assert.equal((await advanceMax2DecompositionTask(options)).code,'MAX2_DECOMPOSITION_NEXT_TASK_PENDING');
+  assert.equal((await advanceMax2DecompositionTask(options)).code,'MAX2_DECOMPOSITION_GLOBAL_VALIDATION_REQUIRED');
+  assert.equal((await advanceMax2DecompositionTask(options)).code,'MAX2_DECOMPOSITION_GLOBAL_VALIDATION_REQUIRED');
+  assert.deepEqual(dispatched,['a','b']);
+  assert.deepEqual(observed,['a']);
+  assert.equal(row.result_json.max2_mission_decomposition.status,'COMPLETED');
+});
