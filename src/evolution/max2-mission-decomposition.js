@@ -20,3 +20,20 @@ export function validateMax2MissionDecomposition(tasks) {
     job_id: 'decomposition-validation', nodes });
   return nodes;
 }
+
+// Structural signals only: long prose alone is not evidence of complexity.
+// The caller must supply inspected scope and explicit verification targets.
+export function assessMax2MissionComplexity({ paths = [], objectives = [], verificationTargets = [] } = {}) {
+  const count = values => {
+    if (!Array.isArray(values) || values.length > 100 ||
+        values.some(value => typeof value !== 'string' || !value.trim() || value.length > 1000))
+      throw Object.assign(new Error('MAX2_COMPLEXITY_INPUT_INVALID'), { code: 'MAX2_COMPLEXITY_INPUT_INVALID' });
+    return new Set(values.map(value => value.trim())).size;
+  };
+  const signals = { paths: count(paths), objectives: count(objectives), verificationTargets: count(verificationTargets) };
+  const reasons = [];
+  if (signals.paths >= 3) reasons.push('MULTI_FILE_SCOPE');
+  if (signals.objectives >= 2) reasons.push('MULTIPLE_OBJECTIVES');
+  if (signals.verificationTargets >= 3) reasons.push('MULTIPLE_VERIFICATION_TARGETS');
+  return { decompositionRecommended: reasons.length > 0, signals, reasons };
+}
