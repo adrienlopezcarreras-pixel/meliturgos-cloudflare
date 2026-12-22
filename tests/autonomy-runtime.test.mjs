@@ -912,10 +912,12 @@ test('FOUNDER-02 a stale planning result cannot discard a Bridge claim taken dur
 
 
 test('Teacher recovers a large immutable source only after complete bounded coverage', async () => {
-  for (const drift of [false, true]) {
+  for (const mode of ['complete', 'drift', 'oversized']) {
+    const drift = mode === 'drift';
+    const oversized = mode === 'oversized';
     const fixture = runtimeFixture();
     const path = 'AUTONOMY_STATE.json';
-    const source = Array.from({length: 401}, () => 'x'.repeat(500)).join('\n');
+    const source = Array.from({length: oversized ? 2001 : 401}, () => 'x'.repeat(500)).join('\n');
     let reads = 0;
     const fetchImpl = async (url, options) => {
       const target = String(url);
@@ -933,12 +935,12 @@ test('Teacher recovers a large immutable source only after complete bounded cove
     const evidence = stored.result_json.teacher_bridge.request.inspection.evidence;
     const entry = evidence.find(item => item.path === path && item.kind.startsWith('CODE_READ'));
     assert.ok(entry);
-    assert.equal(entry.kind, drift ? 'CODE_READ_FAILED' : 'CODE_READ');
-    if (drift) assert.equal(entry.code, 'CODE_FILE_TOO_LARGE');
+    assert.equal(entry.kind, drift || oversized ? 'CODE_READ_FAILED' : 'CODE_READ');
+    if (drift || oversized) assert.equal(entry.code, 'CODE_FILE_TOO_LARGE');
     else {
       assert.equal(entry.bytes, Buffer.byteLength(source));
       assert.equal(entry.branch, CANDIDATE_HEAD_SHA);
     }
-    assert.equal(reads, drift ? 3 : 4);
+    assert.equal(reads, oversized ? 2 : drift ? 3 : 4);
   }
 });
