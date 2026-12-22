@@ -688,6 +688,7 @@ async function inspectCandidateCodeUnbounded(env, job, { fetchImpl = fetch, mini
         }
         if (!file) throw error;
       }
+      signal?.throwIfAborted();
       if(contractPaths.includes(path)&&file.path===path&&file.branch===snapshotSha&&file.repository===repository){
         contractFiles.push({path,content:file.content});
       }
@@ -700,6 +701,7 @@ async function inspectCandidateCodeUnbounded(env, job, { fetchImpl = fetch, mini
         repository: file.repository,
       });
     } catch (error) {
+      signal?.throwIfAborted();
       evidence.push({ kind: 'CODE_READ_FAILED', path, code: error?.code || error?.message || 'UNKNOWN' });
     }
   }
