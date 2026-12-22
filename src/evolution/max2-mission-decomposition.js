@@ -426,11 +426,12 @@ export async function createMax2DecompositionReviewRequest(dag) {
 // A semantic approval is bound to the initial checkpoint and verified by
 // the canonical Teacher adapter. A model's self-reported verdict is insufficient.
 export async function verifyMax2DecompositionReview({ dag, review, verifyTeacherReview, fence } = {}) {
+  const dagSnapshot = structuredClone(dag);
+  const proof = structuredClone(review);
   const fail = code => { throw Object.assign(new Error(code), { code }); };
   if (typeof fence !== 'function' || typeof verifyTeacherReview !== 'function' || !await fence())
     fail('MAX2_DECOMPOSITION_REVIEW_AUTHORITY_REQUIRED');
-  const request = await createMax2DecompositionReviewRequest(dag);
-  const proof = structuredClone(review);
+  const request = await createMax2DecompositionReviewRequest(dagSnapshot);
   if (!proof || proof.schema !== 'mel.max2.decomposition-review-answer/v2' ||
       proof.jobId !== request.jobId || proof.candidateSha !== request.candidateSha ||
       proof.dagId !== request.dagId || proof.planDigest !== request.planDigest ||
