@@ -783,7 +783,8 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
     if(council){
       // An unchanged, already persisted proposal is waiting for an independent quorum.
       // Do not repeatedly spend the inspection budget while that prerequisite is absent.
-      if(JSON.stringify(current.result_json.max2_strategy_council)===JSON.stringify(council)){
+      const alreadyInspected=JSON.stringify(current.result_json.max2_strategy_council)===JSON.stringify(council);
+      {
         const {repository:repoName,branch}=codeConfig(env);
         const head=await createGitHubCodeReader({repository:repoName,branch:resolveAutonomyInspectionRef(env,branch),
           token:String(env?.MEL_GITHUB_TOKEN||''),fetchImpl}).head();
@@ -802,7 +803,7 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
             throw Object.assign(new Error('MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'),{code:'MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'});
           throw Object.assign(new Error('MAX2_STRATEGY_CANDIDATE_REINSPECTION_REQUIRED'),{code:'MAX2_STRATEGY_CANDIDATE_REINSPECTION_REQUIRED'});
         }
-        throw Object.assign(new Error('MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED'),{
+        if(alreadyInspected)throw Object.assign(new Error('MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED'),{
           code:'MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED',candidateSha:council.candidateSha});
       }
       const contract=codeContractForRoadmapJob(current);
