@@ -115,7 +115,7 @@ const checkpointColumns = Object.entries(planChecks).map(([key,predicate]) =>
 // the two planning slots separately. Labels describe stored observations,
 // never a verified result, an idle device or permission to replay.
 const observedPlanStates = new Set(['UNCONFIRMED','PENDING','CLAIMED','RUNNING',
-  'REPORTED_SUCCESS','NO_RECORDED_CLAIM','PINNED_INCOMPLETE','OWNER_AUTHORITY_REVOKED','REPORTED_FAILURE']);
+  'REPORTED_SUCCESS','NO_RECORDED_CLAIM','PINNED_INCOMPLETE','OWNER_AUTHORITY_REVOKED','AUTHORITY_CHECK_UNAVAILABLE','REPORTED_FAILURE']);
 const planCommandColumns = [0,1].map(i=>{
   const field=(root,key)=>"json_extract(dev_jobs.result_json,'$."+root+"["+i+"]."+key+"')";
   const receipt=key=>field('max2_local_journal',key);
@@ -142,6 +142,7 @@ const planCommandColumns = [0,1].map(i=>{
         WHEN c.status='SUCCEEDED' AND c.error_code IS NULL THEN 'REPORTED_SUCCESS'
         WHEN c.status='FAILED' AND c.error_code='SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE' THEN 'PINNED_INCOMPLETE'
         WHEN c.status='FAILED' AND c.error_code='SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED' THEN 'OWNER_AUTHORITY_REVOKED'
+        WHEN c.status='FAILED' AND c.error_code='SOVEREIGNTY_AI_OWNER_AUTHORITY_CHECK_UNAVAILABLE' THEN 'AUTHORITY_CHECK_UNAVAILABLE'
         WHEN c.status='FAILED' THEN 'REPORTED_FAILURE' END
       END FROM computer_commands c WHERE c.id=${receipt('commandId')} AND c.device_id=${receipt('deviceId')}
        AND c.session_id=${receipt('sessionId')}),'UNCONFIRMED') END AS plan_command_${i+1}`;
