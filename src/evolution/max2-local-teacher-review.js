@@ -425,7 +425,7 @@ const interruptedPairSchema='mel.max2.interrupted-pair-archive/v1';
 const interruptedPairReason='PLANNING_SECOND_COMMAND_FAILED_WORKER_AND_OWNER_ROTATED';
 const deadlineFirstReason='PLANNING_FIRST_NATIVE_DEADLINE_WORKER_AND_OWNER_ROTATED';
 const expiredFirstReason='PLANNING_FIRST_COMMAND_EXPIRED_WORKER_AND_OWNER_ROTATED';
-async function inspectPlanningArchive({env,db,job,policy,old,isolation,now=Date.now()}){
+async function inspectPlanningArchive({env,db,job,policy,old,isolation,controlLoss=false,now=Date.now()}){
  try{
   const purpose=max2RetirementPurpose(job),completed=purpose==='retire-completed-planning';
   const unsubmitted=purpose==='retire-unsubmitted-planning';
@@ -478,8 +478,8 @@ async function inspectPlanningArchive({env,db,job,policy,old,isolation,now=Date.
    const lastFailed=!success&&i===j.max2_local_journal.length-1&&r.nodeId===n.id;
    const expired=lastFailed&&expiredPlanStep(row,r,d,j.teacher_bridge.request.spec.local_planning_prompt_version);
    const deadline=lastFailed&&deadlinePlanStep(row,r,d,j.teacher_bridge.request.spec.local_planning_prompt_version);
-   // An owner revocation is terminal evidence only. It never authorizes
-   // another call. A new review requires a new Worker AND a new grant.
+   // A native control error never authorizes another call. The dedicated
+   // passive handoff below can also inspect the first empty termination.
    const cpuAbort=isEmptyTeacherCpuAbort(row)&&[5,6,7].includes(j.teacher_bridge.request.spec.local_planning_prompt_version);
    // A resumed pair with prior evidence can be retired here only when
    // an unclaimed expiry or an empty native deadline is proven.
@@ -487,7 +487,7 @@ async function inspectPlanningArchive({env,db,job,policy,old,isolation,now=Date.
    if(interrupted&&i===1&&hasResumedMax2TeacherSlot(job)&&
       j.max2_local_planning_archive?.length&&!hasRetainedProofSlot(job)&&!expired&&!deadline)return null;
    const terminal=row?.status==='FAILED'&&(expired||deadline||cpuAbort||row.error_code==='SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE'||
-     interrupted&&i===1&&row.error_code==='SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED');
+     (interrupted&&i===1||controlLoss&&lastFailed)&&row.error_code==='SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED');
    if((success?row?.status!=='SUCCEEDED'||row.error_code!=null:!terminal)||
       (i>0&&row.created_at<proofs[i-1].finishedAt)||
       row.session_id!==r.sessionId||!Number.isSafeInteger(row.created_at)||row.created_at<=0||
@@ -536,6 +536,22 @@ async function inspectPlanningArchive({env,db,job,policy,old,isolation,now=Date.
    jobId:job.id,sourceRevision:job.updated_at,workDag:d,localJournal:j.max2_local_journal,
    ...(completed||interrupted?{proofs}:{proof:proofs[0]})};
  }catch{return null;}
+}
+
+// The PC maps both an explicit refusal and a failed control request to
+// this terminal code. Reconstruct the signed journal. This is evidence
+// for parking a mission only, never for replay or a successful plan.
+export async function inspectInterruptedPlan({env,job,policy}){
+ const j=job.result_json,old=j.work_dag?.max2_authority;
+ if(!old||!isRetirableMax2FailedPlanning(job)||j.max2_local_planning_archive?.length||
+    ![5,6,7].includes(j.teacher_bridge.request.spec.local_planning_prompt_version))return null;
+ const isolation={};
+ const archive=await inspectPlanningArchive({env,db:env.DB,job,policy,old,isolation,controlLoss:true});
+ const commands=isolation.commands,last=commands?.at(-1);
+ if(!archive||commands?.length!==j.max2_local_journal.length||
+    last?.status!=='FAILED'||last.error_code!=='SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED'||
+    !hasEmptyTeacherOutput(last))return null;
+ return {a:old,commands};
 }
 
 // Read-only evidence for a new review. A successful command can contain

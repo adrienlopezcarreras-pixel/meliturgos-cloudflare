@@ -1,17 +1,17 @@
 // Exact-receipt native claim path for a preliminary local Teacher verdict.
 // This permission is narrower than MAX2 implementation cutover. The pinned
 // device command never grants code generation, deployment, or a new owner intent.
-import {readAutonomyControl} from './autonomy-control.js';
+import {readAutonomyControl,autonomyControlFromRow} from './autonomy-control.js';
 import {readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
 import {isMax2LocalTeacherRequest} from './max2-preteacher-admission.js';
-import {verifyMax2AutonomyLeaseFence} from './max2-runtime-lease-fence.js';
+import {verifyMax2AutonomyLeaseFence,validMax2LeaseRows} from './max2-runtime-lease-fence.js';
 import {AUTONOMY_RUNTIME_LEASE_KEY} from './autonomy-runtime-lease.js';
 import {SINGLE_FLIGHT_AUTONOMY_JOB_SQL} from './provider-exhaustion-rotation.js';
 import {MAINTENANCE_FENCE_ID} from '../maintenance/maintenance-gate.js';
 import {planSha256} from '../portability/atomic-dispatch.mjs';
 import {isMax2Profile, evaluateQueuedOptionalComputeClaim} from '../devices/companion-compute-admission.js';
 
-import {MAX2_DEVICE_NOW_SQL as NOW_SQL,readMax2PinnedDevice,runningHeartbeatValid,MAX2_RUNNING_BEAT_SQL} from './max2-running-heartbeat.js';
+import {MAX2_DEVICE_NOW_SQL as NOW_SQL,commandLeaseSql,readMax2PinnedDevice,runningHeartbeatValid,MAX2_RUNNING_BEAT_SQL} from './max2-running-heartbeat.js';
 const sha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
 const digest=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,180}$/.test(v);
@@ -31,14 +31,15 @@ export function max2LocalTeacherComputeClaimCode(compute){
 // The only discovery key is the single-flight canonical job and its durable
 // receipt. Neither an untrusted plan field nor a guessed device id can select
 // another mission or upgrade a candidate-generation permission.
-export async function readMax2LocalTeacherCommandClaimFence({env,row,plan,now=Date.now(),mode='claim'}={}){
+export async function readMax2LocalTeacherCommandClaimFence({env,row,plan,now=Date.now(),mode='claim',live=null}={}){
  const db=env?.DB;
  if(!db?.prepare)return unbound();
  try{
-  const holder=await db.prepare(SINGLE_FLIGHT_AUTONOMY_JOB_SQL).first();
+  if(live&&mode!=='running')return denied('MAX2_LOCAL_TEACHER_AUTHORITY_REQUIRED');
+  const holder=live?live.raw:await db.prepare(SINGLE_FLIGHT_AUTONOMY_JOB_SQL).first();
   if(!id(holder?.id))return unbound();
   // The reviewed roadmap format binds the goal. Read and fence the same value.
-  const raw=await db.prepare('SELECT id,status,requested_by,goal,updated_at,optional_context,plan_json,result_json FROM dev_jobs WHERE id=? LIMIT 1')
+  const raw=live?live.raw:await db.prepare('SELECT id,status,requested_by,goal,updated_at,optional_context,plan_json,result_json FROM dev_jobs WHERE id=? LIMIT 1')
    .bind(holder.id).first();
   if(!raw||typeof raw.result_json!=='string')return unbound();
   const result=JSON.parse(raw.result_json),records=result?.max2_local_teacher_receipts;
@@ -61,9 +62,9 @@ export async function readMax2LocalTeacherCommandClaimFence({env,row,plan,now=Da
   // The parsed owner authority and the CAS row MUST describe the same
   // snapshot. An owner STOP between those reads must never be treated as
   // newly-authorized metadata simply because the SQL predicate is fresh.
-  const controlBefore=await db.prepare('SELECT status,last_seen,metadata_json FROM dev_bridge_state WHERE bridge_id=?')
+  const controlBefore=live?live.control:await db.prepare('SELECT status,last_seen,metadata_json FROM dev_bridge_state WHERE bridge_id=?')
    .bind('mel-autonomy-control').first();
-  const policy=readMax2OneClickPolicy(env),control=await readAutonomyControl(db),intent=control.max2_one_click_intent;
+  const policy=readMax2OneClickPolicy(env),control=live?autonomyControlFromRow(controlBefore):await readAutonomyControl(db),intent=control.max2_one_click_intent;
   if(!messages||!policy||!max2OneClickIntentMatches(intent,control,policy,now))
    return denied('MAX2_LOCAL_TEACHER_OWNER_INTENT_REQUIRED');
   const spec=policy.modelSpecs[0],worker=String(env.MEL_DEPLOYED_GIT_SHA||
@@ -92,18 +93,18 @@ export async function readMax2LocalTeacherCommandClaimFence({env,row,plan,now=Da
      !same(p.messages,messages)||Object.keys(p).sort().join(',')!==
       'local_only,max_tokens,messages,model,model_digest,owner_inference_deadline_ms,required_compute_profile,temperature')
    return denied('MAX2_LOCAL_TEACHER_PLAN_INVALID');
-  const controlRow=await db.prepare('SELECT status,last_seen,metadata_json FROM dev_bridge_state WHERE bridge_id=?')
+  const controlRow=live?live.control:await db.prepare('SELECT status,last_seen,metadata_json FROM dev_bridge_state WHERE bridge_id=?')
    .bind('mel-autonomy-control').first();
   if(!same(controlBefore,controlRow))
    return denied('MAX2_LOCAL_TEACHER_OWNER_AUTHORITY_CHANGED');
-  const lease=await db.prepare('SELECT status,last_seen,metadata_json FROM dev_bridge_state WHERE bridge_id=?')
+  const lease=live?live.lease:await db.prepare('SELECT status,last_seen,metadata_json FROM dev_bridge_state WHERE bridge_id=?')
    .bind(AUTONOMY_RUNTIME_LEASE_KEY).first();
   const owner=typeof lease?.status==='string'&&lease.status.startsWith('LEASED:')?lease.status.slice(7):'';
-  if(!owner||!await verifyMax2AutonomyLeaseFence({db,owner,now})||
+  if(!owner||!(live?validMax2LeaseRows({...live,owner,now}):await verifyMax2AutonomyLeaseFence({db,owner,now}))||
      !Number.isSafeInteger(lease.last_seen)||lease.last_seen<=now||
      !controlRow||controlRow.metadata_json==null)
    return denied('MAX2_LOCAL_TEACHER_LEASE_REQUIRED');
-  const device=await readMax2PinnedDevice(db,row.device_id);
+  const device=live?live.device:await readMax2PinnedDevice(db,row.device_id);
   const metadata=JSON.parse(device?.metadata||'{}');
   if(device?.platform!=='windows'||Number(device.halted)!==0||
      metadata.remote_access_enabled!==true)
@@ -125,7 +126,7 @@ export async function readMax2LocalTeacherCommandClaimFence({env,row,plan,now=Da
    (mode==='running'?MAX2_RUNNING_BEAT_SQL:'')+
    ' AND EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=? AND last_seen=? AND metadata_json=?)'+
    ' AND ?>'+NOW_SQL+' AND ?>'+NOW_SQL+
-   ' AND EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=? AND last_seen=? AND metadata_json=? AND last_seen>'+NOW_SQL+')'+
+   commandLeaseSql(mode)+
    " AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND COALESCE(UPPER(status),'') NOT IN ('CLEAR','RUNNING'))"+
    " AND EXISTS (SELECT 1 FROM dev_jobs WHERE id=? AND status='WAITING_TEACHER' AND updated_at=? AND result_json=? AND plan_json=? AND optional_context IS ? AND goal IS ?)"+
    ' AND ?=('+SINGLE_FLIGHT_AUTONOMY_JOB_SQL+')';
@@ -133,7 +134,7 @@ export async function readMax2LocalTeacherCommandClaimFence({env,row,plan,now=Da
    row.plan_json,row.session_id,row.device_id,device.metadata,...(mode==='running'?[metadata.engine_heartbeat_at]:[]),
    'mel-autonomy-control',controlRow.status,controlRow.last_seen,controlRow.metadata_json,
    intent.expiresAt,rec.deadlineAt,
-   AUTONOMY_RUNTIME_LEASE_KEY,lease.status,lease.last_seen,lease.metadata_json,MAINTENANCE_FENCE_ID,
+   AUTONOMY_RUNTIME_LEASE_KEY,lease.status,lease.last_seen,lease.metadata_json,...(mode==='running'?[lease.last_seen]:[]),MAINTENANCE_FENCE_ID,
    raw.id,raw.updated_at,raw.result_json,raw.plan_json,raw.optional_context??null,raw.goal??null,raw.id]};
  }catch{return denied('MAX2_LOCAL_TEACHER_CLAIM_UNVERIFIED');}
 }

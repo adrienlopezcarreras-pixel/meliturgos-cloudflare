@@ -952,6 +952,11 @@ async function prepareMax2TeacherFromScheduler({env,job,runtimeLeaseOwner,signal
   const wait = code => ({handled:true,kind:'WAIT',code,advanced:false,
     releaseAuthorized:false,cloudFallbackAllowed:false});
   if(job?.status==='TEACHER_APPROVED'&&localTeacherEnabled(env)){
+    if(job.result_json?.work_dag?.status==='RUNNING'&&job.result_json?.max2_local_journal?.length){
+      const {parkInterruptedPlan}=await import('./max2-incomplete-code.js');
+      const parked=await parkInterruptedPlan({env,job,runtimeLeaseOwner,signal}).catch(()=>null);
+      if(parked)return parked;
+    }
     if(job.result_json?.work_dag?.status==='COMPLETED'&&job.result_json?.max2_local_journal?.length===2&&isMax2ProofPlan(job)){
       const {recoverRejectedPlan}=await import('./max2-incomplete-code.js');
       const reopened=await recoverRejectedPlan({env,job,runtimeLeaseOwner,signal}).catch(()=>null);

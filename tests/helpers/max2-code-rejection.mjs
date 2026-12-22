@@ -33,7 +33,7 @@ function planningReply(n,mode){
  if(n===11||n===8&&mode==='plan valid')return {check:'env.history?.length > 0',fixture:{history:[1]}};
 }
 export function registerCodeRejection({fixture,sha}){
- for(const mode of ['in place','after release','yield','interrupt','exhausted','plan pair','plan native','plan valid','plan repeat','plan switch','learned',...Object.keys(interruptions)])test('V7 code rejection reopens only a confirmed invalid proposal '+mode,()=>fixture(async f=>{
+ for(const mode of ['in place','after release','yield','interrupt','exhausted','plan pair','plan native','plan valid','plan repeat','plan switch','learned','control first','control second','control coder',...Object.keys(interruptions)])test('V7 code rejection reopens only a confirmed invalid proposal '+mode,()=>fixture(async f=>{
   const rotate=mode==='after release'||mode==='unclaimed'||mode==='cancelledAfterRelease';
   const {db,env,control,canonical,job}=f;
   let head=sha;
@@ -90,6 +90,70 @@ export function registerCodeRejection({fixture,sha}){
    }finally{db.prepare=prepare;}
   };
   let last;
+  if(mode.startsWith('control ')){
+   const turn={'control first':2,'control second':3,'control coder':4}[mode];
+   const failure='SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED';
+   const batch=db.batch;
+   let id;
+   db.batch=async statements=>{
+    const result=await batch.call(db,statements);
+    if(!id&&f.dispatches()===turn){
+     id=(await read()).result_json.max2_local_journal.at(-1).commandId;
+     await db.prepare("UPDATE computer_commands SET status='FAILED',error_code=?,result_json=? WHERE id=?")
+      .bind(failure,'{"outputs":[]}',id).run();
+    }
+    return result;
+   };
+   try{for(let n=0;n<12&&!id;n++)await tick();}finally{db.batch=batch;}
+   assert.ok(id);
+   const before=await read();
+   assert.equal(before.status,'TEACHER_APPROVED');
+   const {parkInterruptedPlan}=await import('../../src/evolution/max2-incomplete-code.js');
+   const attempt=()=> (turn===4?recoverIncompleteCode:parkInterruptedPlan)({env,job:before,runtimeLeaseOwner:f.lease});
+   const current=JSON.parse((await db.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first()).metadata_json);
+   await new Promise(resolve=>setTimeout(resolve,5));
+   await db.prepare("UPDATE computer_devices SET metadata=json_set(metadata,'$.engine_heartbeat_at',?)").bind(Date.now()).run();
+   await write({...current,paused:true,owner_stopped:true});
+   assert.equal(await attempt(),null);
+   await write(current);
+   const alter=(code,body)=>db.prepare("UPDATE computer_commands SET error_code=?,result_json=? WHERE id=?").bind(code,body,id).run();
+   await alter('SOVEREIGNTY_AI_LOCAL_CONSENT_REVOKED',null);assert.equal(await attempt(),null);
+   await alter(failure,'{"outputs":[{}]}');assert.equal(await attempt(),null);
+   await alter(failure,'{"outputs":[]}');
+   const rows=()=>db.prepare('SELECT * FROM computer_commands ORDER BY id').all();
+   const old=await rows();
+   if(turn===3){
+    let raced=false;
+    db.batch=async commands=>{
+     if(commands.length===3){raced=true;await write({...current,paused:true,owner_stopped:true});}
+     return batch.call(db,commands);
+    };
+    try{assert.equal(await attempt(),null);assert.ok(raced);}
+    finally{db.batch=batch;await write(current);}
+    assert.deepEqual(await read(),before);
+   }
+   if(turn===2){
+    const raced=await Promise.all([attempt(),attempt()]);
+    assert.equal(raced.filter(x=>x?.code==='MAX2_LOCAL_CONTROL_INTERRUPTED').length,1);
+   }else{
+    const out=await tick();
+    assert.equal(out.max2?.code,'MAX2_LOCAL_CONTROL_INTERRUPTED',JSON.stringify(out.max2||out.progress));
+    assert.equal(out.progress.active_jobs,0);
+   }
+   const parked=await read();
+   assert.equal(parked.status,'QUEUED');
+   assert.equal(parked.result_json.autonomy_queue_pass.passive,true);
+   const ref=parked.result_json.max2_control_interruption;
+   assert.equal(ref.replaySafe,false);
+   const saved=await db.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id=? AND status='INTERRUPTED'").bind(ref.archive).first();
+   assert.deepEqual(JSON.parse(saved.metadata_json).job.result_json,before.result_json);
+   assert.equal(await attempt(),null);
+   assert.deepEqual(await rows(),old);
+   const other=proofRecipeRoadmapItem({id:'GEN2-16',title:'Module Lab',priority:'P0'});
+   assert.equal((await tick([item,other])).job?.roadmap_id,other.id);
+   assert.equal(f.dispatches(),turn);
+   return;
+  }
   if(mode==='learned'||mode==='plan switch'){
    const {preferLabelledProofPlan}=await import('../../src/evolution/max2-incident-learning.js');
    const now=Date.now();

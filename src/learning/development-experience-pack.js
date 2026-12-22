@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-controle-interrompu-et-file-20261222',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Distinguer la fin d’une commande de la suspension du service.',
+    input: 'Le client emploie la même erreur pour un refus et un échec réseau. Le propriétaire conserve son mandat et plusieurs missions attendent.',
+    before: 'Déduire une maintenance globale du seul message client et retenir la file sur une tentative terminée.',
+    after: 'Lire séparément la maintenance. Rapprocher la commande terminale vide et le dossier signé, vérifier le poste après cet échec, puis archiver la tentative et libérer la file en une transaction. Exiger une nouvelle revue avant tout calcul.',
+    rationale: 'La cause d’une interruption est incertaine même si sa fin est prouvée. Un arrêt concurrent doit annuler la transition sans perdre le reçu.',
+    tests: ['tests/gen2/max2-local-teacher-review.test.mjs','tests/gen2/max2-local-step.test.mjs','tests/gen2/max2-activity.test.mjs'],
+    tags: ['max2','concurrency','maintenance','receipts'],
+    validated: true,
+    quality: 1,
+    created_at: 1797930246597,
+  }),
+  Object.freeze({
     id: 'codex-max2-controle-pendant-rafraichissement-20261222',
     source: 'codex',
     domain: 'autonomy',

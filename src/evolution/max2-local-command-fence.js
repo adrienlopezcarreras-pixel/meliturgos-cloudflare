@@ -4,9 +4,9 @@ import {authorizedPackage} from './max2-candidate-qualification.js';
 // Generic/unpinned Companion commands retain their existing admission policy.
 // A candidate receipt is not a grant; a queued command cannot survive owner
 // revocation, lease loss, candidate changes or a local opt-out.
-import {normalizeMax2OwnerCutover,readMax2OwnerCutover} from './max2-owner-cutover.js';
+import {normalizeMax2OwnerCutover,readMax2OwnerCutover,max2OwnerCutoverFromRow} from './max2-owner-cutover.js';
 import {AUTONOMY_RUNTIME_LEASE_KEY} from './autonomy-runtime-lease.js';
-import {verifyMax2AutonomyLeaseFence} from './max2-runtime-lease-fence.js';
+import {verifyMax2AutonomyLeaseFence,validMax2LeaseRows} from './max2-runtime-lease-fence.js';
 import {SINGLE_FLIGHT_AUTONOMY_JOB_SQL} from './provider-exhaustion-rotation.js';
 import {MAINTENANCE_FENCE_ID} from '../maintenance/maintenance-gate.js';
 import {planSha256} from '../portability/atomic-dispatch.mjs';
@@ -15,10 +15,28 @@ import {readMax2LocalTeacherCommandClaimFence} from './max2-local-teacher-comman
 import {createMax2LocalOperation} from './max2-local-step.js';
 import {isMax2Profile, evaluateQueuedOptionalComputeClaim,isTransientPinnedLocalAiClaimDelay} from '../devices/companion-compute-admission.js';
 
-import {MAX2_DEVICE_NOW_SQL as NOW_SQL,readMax2PinnedDevice,runningHeartbeatValid,MAX2_RUNNING_BEAT_SQL} from './max2-running-heartbeat.js';
+import {MAX2_DEVICE_NOW_SQL as NOW_SQL,commandLeaseSql,pinnedDeviceQuery,readMax2PinnedDevice,runningHeartbeatValid,MAX2_RUNNING_BEAT_SQL} from './max2-running-heartbeat.js';
 const reject=(code='MAX2_LOCAL_COMMAND_AUTHORITY_REQUIRED')=>({ok:false,code,sql:'',bindings:[]});
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,180}$/.test(v);
 const digest=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+
+// The native control request times out after five seconds. Read all five
+// dependencies in one D1 transaction, with the job selected by the same
+// single-flight SQL as the final check. No positive snapshot is cached.
+async function runningSnapshot(db,deviceId){
+ const state='SELECT status,last_seen,metadata_json FROM dev_bridge_state WHERE bridge_id=?';
+ const rows=await db.batch([
+  db.prepare('SELECT id,status,requested_by,goal,updated_at,optional_context,plan_json,result_json FROM dev_jobs WHERE id=('+SINGLE_FLIGHT_AUTONOMY_JOB_SQL+')'),
+  db.prepare(state).bind('mel-autonomy-control'),
+  db.prepare(state).bind(AUTONOMY_RUNTIME_LEASE_KEY),
+  db.prepare('SELECT status FROM dev_bridge_state WHERE bridge_id=?').bind(MAINTENANCE_FENCE_ID),
+  pinnedDeviceQuery(db,deviceId),
+ ]);
+ if(rows.length!==5||rows.some((r,i)=>r.success===false||!Array.isArray(r.results)||
+    r.results.length>1||(i!==3&&r.results.length!==1)))throw Error('MAX2_CONTROL_SNAPSHOT_INCOMPLETE');
+ const [raw,control,lease,maintenance,device]=rows.map(r=>r.results[0]);
+ return {raw,control,lease,maintenance,device};
+}
 
 export function isMax2PinnedCommand(plan){
  return Array.isArray(plan?.steps)&&plan.steps.some(s=>s?.action==='sovereignty.ai.invoke'&&
@@ -41,19 +59,21 @@ export async function readMax2LocalCommandClaimFence({env,row,plan,now=Date.now(
      !Number.isSafeInteger(p.owner_inference_deadline_ms)||p.owner_inference_deadline_ms<=now)
    return reject('MAX2_LOCAL_COMMAND_INVALID');
   // A preliminary local Teacher verdict precedes, and cannot require, an implementation cutover.
-  const teacher=await readMax2LocalTeacherCommandClaimFence({env,row,plan,now,mode});
+  const live=mode==='running'&&typeof db.batch==='function'?await runningSnapshot(db,row.device_id):null;
+  const teacher=await readMax2LocalTeacherCommandClaimFence({env,row,plan,now,mode,live});
   if(teacher.matched)return teacher;
-  const control=await db.prepare('SELECT status,last_seen,metadata_json FROM dev_bridge_state WHERE bridge_id=?')
+  const control=live?live.control:await db.prepare('SELECT status,last_seen,metadata_json FROM dev_bridge_state WHERE bridge_id=?')
    .bind('mel-autonomy-control').first();
   const g=normalizeMax2OwnerCutover(JSON.parse(control?.metadata_json||'{}').max2_cutover);
   if(!g||g.executionPolicy!=='LOCAL_ONLY')return reject();
   if(g.repairRevisionDigest!==undefined&&env.MEL_MAX2_REPAIR_RUNTIME_ENABLED!=='true')return reject('MAX2_REPAIR_RUNTIME_DISABLED');
   const worker=String(env.MEL_DEPLOYED_GIT_SHA||(typeof MEL_DEPLOYED_GIT_SHA!=='undefined'?MEL_DEPLOYED_GIT_SHA:'')).toLowerCase();
   if(worker!==g.workerSha)return reject();
-  const raw=await db.prepare('SELECT id,status,requested_by,updated_at,result_json FROM dev_jobs WHERE id=?').bind(g.jobId).first();
-  if(!raw||!['TEACHER_APPROVED','REPAIR_REQUIRED'].includes(raw.status)||typeof raw.result_json!=='string')return reject();
+  const raw=live?live.raw:await db.prepare('SELECT id,status,requested_by,updated_at,result_json FROM dev_jobs WHERE id=?').bind(g.jobId).first();
+  if(!raw||raw.id!==g.jobId||!['TEACHER_APPROVED','REPAIR_REQUIRED'].includes(raw.status)||typeof raw.result_json!=='string')return reject();
   const j=JSON.parse(raw.result_json),job={...raw,result_json:j};
-  const auth=await readMax2OwnerCutover(db,job,{now,required:true});
+  const auth=live?await max2OwnerCutoverFromRow(control,job,{now,required:true}):
+   await readMax2OwnerCutover(db,job,{now,required:true});
   if(!auth.allowed||JSON.stringify(auth.grant)!==JSON.stringify(g)||
      auth.controlRow.status!==control.status||auth.controlRow.last_seen!==control.last_seen||
      auth.controlRow.metadata_json!==control.metadata_json)return reject();
@@ -111,12 +131,14 @@ export async function readMax2LocalCommandClaimFence({env,row,plan,now=Date.now(
    workerSha:g.workerSha,teacherRequestId:g.teacherRequestId,deviceId:spec.deviceId,model:spec.model,
    modelDigest:spec.modelDigest,inputs:{messages:p.messages,max_tokens:p.max_tokens,...(p.schema_mode!==undefined?{schema_mode:p.schema_mode}:{})}});
   if(op.operationId!==record.operationId||op.requestDigest!==requestDigest)return reject();
-  if((await db.prepare(SINGLE_FLIGHT_AUTONOMY_JOB_SQL).first())?.id!==g.jobId||
+  if(live){
+   if(!validMax2LeaseRows({...live,owner:record.leaseOwner,now}))return reject();
+  }else if((await db.prepare(SINGLE_FLIGHT_AUTONOMY_JOB_SQL).first())?.id!==g.jobId||
      !await verifyMax2AutonomyLeaseFence({db,owner:record.leaseOwner,now}))return reject();
-  const lease=await db.prepare('SELECT status,last_seen,metadata_json FROM dev_bridge_state WHERE bridge_id=?')
+  const lease=live?live.lease:await db.prepare('SELECT status,last_seen,metadata_json FROM dev_bridge_state WHERE bridge_id=?')
    .bind(AUTONOMY_RUNTIME_LEASE_KEY).first();
   if(lease?.status!=='LEASED:'+record.leaseOwner||lease.last_seen<=now)return reject();
-  const device=await readMax2PinnedDevice(db,row.device_id);
+  const device=live?live.device:await readMax2PinnedDevice(db,row.device_id);
   const metadata=JSON.parse(device?.metadata||'{}');
   if(device?.platform!=='windows'||Number(device.halted)!==0||metadata.remote_access_enabled!==true)
    return reject('MAX2_LOCAL_COMMAND_COMPUTE_UNAVAILABLE');
@@ -138,13 +160,13 @@ export async function readMax2LocalCommandClaimFence({env,row,plan,now=Date.now(
    (mode==='running'?MAX2_RUNNING_BEAT_SQL:'')+
    ' AND EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=? AND last_seen=? AND metadata_json=?)'+
    ' AND ?>'+NOW_SQL+' AND ?>'+NOW_SQL+
-   ' AND EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=? AND last_seen=? AND metadata_json=? AND last_seen>'+NOW_SQL+')'+
+   commandLeaseSql(mode)+
    " AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND COALESCE(UPPER(status),'') NOT IN ('CLEAR','RUNNING'))"+
    " AND EXISTS (SELECT 1 FROM dev_jobs WHERE id=? AND status=? AND updated_at=? AND result_json=?)"+
    ' AND ?=('+SINGLE_FLIGHT_AUTONOMY_JOB_SQL+')';
   return {ok:true,required:true,sql,bindings:[row.plan_json,row.session_id,row.device_id,device.metadata,...(mode==='running'?[metadata.engine_heartbeat_at]:[]),
    'mel-autonomy-control',control.status,control.last_seen,control.metadata_json,g.expiresAt,record.deadlineAt,
-   AUTONOMY_RUNTIME_LEASE_KEY,lease.status,lease.last_seen,lease.metadata_json,MAINTENANCE_FENCE_ID,
+   AUTONOMY_RUNTIME_LEASE_KEY,lease.status,lease.last_seen,lease.metadata_json,...(mode==='running'?[lease.last_seen]:[]),MAINTENANCE_FENCE_ID,
    raw.id,raw.status,raw.updated_at,raw.result_json,raw.id]};
  }catch{return reject();}
 }

@@ -55,6 +55,8 @@ rule('KEEP_RECEIPT', true, 'La commande a échoué. Je conserve son reçu et je 
   'MAX2_LOCAL_TERMINAL_FAILURE');
 rule('KEEP_RECEIPT', true, 'La réponse du modèle au plan est incomplète. Je conserve le reçu sans renvoyer la commande. Je vérifierai la version, le mandat et la revue de Teacher avant une nouvelle demande.',
   'MAX2_LOCAL_PLAN_RESULT_INCOMPLETE');
+rule('KEEP_RECEIPT', false, 'Le PC n’a pas confirmé le contrôle pendant le calcul. J’ai archivé les reçus sans renvoyer la commande. La mission reste au second passage avec une nouvelle revue Teacher. La file est libre.',
+  'MAX2_LOCAL_CONTROL_INTERRUPTED');
 rule('KEEP_RECEIPT', false, 'Aucun plan utilisable après plusieurs revues. J’ai conservé les reçus et remis la mission au second passage. Je vérifierai les autres missions avant toute nouvelle revue.',
   'MAX2_LOCAL_PLAN_DEFERRED');
 rule('KEEP_RECEIPT', false, 'Les plans proposés restent invalides. Je garde la mission ouverte avec ses reçus et je passe aux autres objectifs disponibles.',
@@ -498,6 +500,11 @@ export function coreMessages({control,access,council,watchdog,active,jobs=[],sup
      (pass.round===2&&!recovery.exhausted&&watchdog.last_block_reason==='MAX2_LOCAL_CODE_DEFERRED'||
       pass.round===3&&recovery.exhausted===true&&watchdog.last_block_reason==='MAX2_LOCAL_CODE_RETRY_LIMIT'))
     messages.push({at:codeAt,key:'code-deferred-'+pass.deferred_at,title:title(roadmapLabel(row)),
+      text:max2Decision(watchdog.last_block_reason).message});
+  const loss=row?.result_json?.max2_control_interruption;
+  if(deferred&&pass.round===2&&watchdog.last_block_reason==='MAX2_LOCAL_CONTROL_INTERRUPTED'&&
+     loss?.archived_at===pass.deferred_at&&loss.replaySafe===false&&/^max2-control-interruption:[a-f0-9]{64}$/.test(loss.archive))
+    messages.push({at:codeAt,key:'control-interrupted-'+pass.deferred_at,title:title(roadmapLabel(row)),
       text:max2Decision(watchdog.last_block_reason).message});
   const plan=row?.result_json?.max2_plan_recovery;
   if(deferred&&Number.isSafeInteger(plan?.attempt)&&plan.attempt>=2&&
