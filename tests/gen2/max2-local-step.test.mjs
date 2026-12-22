@@ -561,3 +561,17 @@ test('pinned plan failure distinguishes an incomplete output, another failure an
  assert.equal((await run({operation})).code,'MAX2_LOCAL_OUTCOME_UNKNOWN');
  assert.equal(dispatches(),1);
 }));
+
+ test('local operation enforces the UTF-8 context budget across messages before dispatch',()=>fixture(async({args,run,dispatches,db})=>{
+ const payload=(n)=>({...inputs,messages:[{role:'system',content:'é'.repeat(500)},{role:'user',content:'é'.repeat(n)}]});
+ const exact=payload(700);
+ assert.equal(new TextEncoder().encode(exact.messages.map(m=>m.content).join('')).length,2400);
+ await createMax2LocalOperation({...args,inputs:exact});
+ const oversized=payload(701);
+ await assert.rejects(createMax2LocalOperation({...args,inputs:oversized}),/MAX2_LOCAL_OPERATION_INVALID/);
+ const result=await run({inputs:oversized});
+ assert.equal(result.kind,'WAIT');
+ assert.equal(result.replayAllowed,false);
+ assert.equal(dispatches(),0);
+ assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n,0);
+}));
