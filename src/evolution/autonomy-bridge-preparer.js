@@ -14,6 +14,14 @@ const MAX_FILES = 8;
 const MAX_SOURCE = 200_000;
 const ALLOWED_TESTS = new Set(['test', 'test:mel', 'test:integration', 'test:acceptance', 'test:smoke', 'test:mvp', 'test:routes']);
 
+// Pure reconstruction of the reviewed v1 coder prompt.
+export function max2CoderProductionMessages(messages,request,productionContract){
+ if(productionContract!==undefined&&productionContract!==1)return null;
+ if(productionContract!==1||request.proofTarget||request.promptVersion!==2)return messages;
+ const guided=messages.map(m=>m.role==='user'?{...m,content:'Use the approved plan. Check exact find text, scoped replacement and a regression assertion with expected result before returning JSON.\n'+m.content}:m);
+ return guided.some(m=>new TextEncoder().encode(m.content).length>1900)?null:guided;
+}
+
 function requireTeacherApproved(job) {
   const bridge = job?.result_json?.teacher_bridge;
   const review = bridge?.review;
@@ -673,10 +681,8 @@ async function generateMax2Implementation({env,repository,current,authority,impl
  if(productionContract!==undefined&&productionContract!==1)return wait('MAX2_IMPLEMENTATION_CONTRACT_REQUIRED');
  // Bind guidance to the persisted review, not the current environment.
  // Keep proof-only transports unchanged and never truncate inspected evidence.
- const guidedMessages=productionContract===1&&!request.proofTarget&&request.promptVersion===2?
-  messages.map(m=>m.role==='user'?{...m,content:'Use the approved plan. Check exact find text, scoped replacement and a regression assertion with expected result before returning JSON.\n'+m.content}:m):messages;
- if(guidedMessages!==messages&&guidedMessages.some(m=>new TextEncoder().encode(m.content).length>1900))
-  return wait('MAX2_LOCAL_MENTOR_CONTEXT_TOO_LARGE');
+ const guidedMessages=max2CoderProductionMessages(messages,request,productionContract);
+ if(!guidedMessages)return wait('MAX2_LOCAL_MENTOR_CONTEXT_TOO_LARGE');
  const inputs={messages:guidedMessages,max_tokens:spec.outputLimit};
  const args={...authority,nodeId:'max2-implement-1',jobRevision:current.updated_at,model:spec.model,inputs};
  let operation,runStep;
