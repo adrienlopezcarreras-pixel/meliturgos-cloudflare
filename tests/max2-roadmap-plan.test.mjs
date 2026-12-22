@@ -38,6 +38,12 @@ test('production focus reserves space without changing the authorized source and
  assert.ok(guided);
  const visible=await inspectMax2LocalFocus(guided,files);
  const original=await inspectMax2LocalFocus(focus,files);
+ for(const excerpt of [...visible,...original]){
+  const source=files.find(f=>f.path===excerpt.path).content;
+  const first=source.indexOf(excerpt.content);
+  assert.ok(first>=0);
+  assert.equal(source.indexOf(excerpt.content,first+1),-1);
+ }
  const size=views=>Buffer.byteLength(localEditPrompt('','',views));
  assert.ok(size(visible)<=1900-Buffer.byteLength(job.goal)-340-64);
  assert.ok(size(original)<=1900-Buffer.byteLength(job.goal)-340);
