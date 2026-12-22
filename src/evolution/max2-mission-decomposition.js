@@ -441,3 +441,33 @@ export async function verifyMax2DecompositionReview({ dag, review, verifyTeacher
     dagDigest: request.dagDigest, receiptId: proof.receiptId, resultDigest: proof.resultDigest,
     passedChecks: [...request.requiredChecks], executionAuthorized: false };
 }
+
+// Store the independently verified semantic approval separately from the DAG.
+// A CAS conflict or changed initial checkpoint requires a fresh review.
+export async function persistMax2DecompositionReview({ repository, jobId, candidateSha, fence, review, verifyTeacherReview } = {}) {
+  const fail = code => { throw Object.assign(new Error(code), { code }); };
+  const dag = await loadMax2MissionDecomposition({ repository, jobId, candidateSha, fence });
+  if (!dag) fail('MAX2_DECOMPOSITION_CHECKPOINT_REQUIRED');
+  const approval = await verifyMax2DecompositionReview({ dag, review, verifyTeacherReview, fence });
+  const job = await repository.get(jobId);
+  if (!job || job.status === 'CANCELLED' || job.goal !== dag.goal ||
+      job.candidate_branch !== dag.candidate_branch ||
+      job.result_json?.teacher_bridge?.request?.candidate?.sha !== candidateSha ||
+      job.result_json?.max2_mission_decomposition?.integrity_sha256 !== dag.integrity_sha256)
+    fail('MAX2_DECOMPOSITION_CHECKPOINT_CONFLICT');
+  const previous = job.result_json.max2_decomposition_review;
+  const record = { schema: 'mel.max2.decomposition-approval/v1', ...approval, review: structuredClone(review) };
+  if (previous) {
+    if (JSON.stringify(previous) !== JSON.stringify(record) || !await fence())
+      fail('MAX2_DECOMPOSITION_REVIEW_CONFLICT');
+    return structuredClone(previous);
+  }
+  if (!await fence()) fail('MAX2_DECOMPOSITION_AUTHORITY_REQUIRED');
+  const updated = await repository.update(jobId, { result_json: { ...job.result_json,
+    max2_decomposition_review: record } }, { expected: job });
+  const saved = updated?.result_json?.max2_decomposition_review;
+  if (updated?.status === 'CANCELLED' || JSON.stringify(saved) !== JSON.stringify(record) ||
+      updated?.result_json?.max2_mission_decomposition?.integrity_sha256 !== dag.integrity_sha256 || !await fence())
+    fail('MAX2_DECOMPOSITION_REVIEW_UNCONFIRMED');
+  return structuredClone(saved);
+}
