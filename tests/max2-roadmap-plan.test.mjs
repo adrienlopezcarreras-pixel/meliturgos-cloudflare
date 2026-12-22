@@ -171,7 +171,7 @@ test('coder production contract preserves evidence and enforces UTF-8 transport 
 
  test('French model objectives locate English model source paths',()=>{
  const paths=['src/evolution/model-selection.js','src/evolution/models.js','src/evolution/backup.js','tests/model.test.mjs'];
- for(const goal of ['Sélection du modèle','Sélection des modèles','SELECTION DES MODELES']){
+ for(const goal of ['Sélection du modèle','Sélection des modèles','SELECTION DES MODELES','modèles'.normalize('NFD')]){
   const ranked=rankGoalPaths(goal,paths);
   assert.deepEqual(new Set(ranked),new Set(paths.slice(0,2)));
  }
