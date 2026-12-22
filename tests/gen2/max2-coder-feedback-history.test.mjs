@@ -130,6 +130,7 @@ test('real SQLite ignores corrupt and parsed history before selecting actionable
   await insert('max2-coder-local-'+'9'.repeat(64),'other',JSON.stringify({...e,operationId:'local-'+'9'.repeat(64),validation:undefined}),8);
   await insert('max2-coder-local-'+'b'.repeat(64),'other',JSON.stringify({...e,operationId:'local-'+'b'.repeat(64),validation:{validated:0}}),9);
   await insert('max2-coder-local-'+'f'.repeat(64),'other',JSON.stringify(e),10);
+  await insert('max2-coder-local-'+'e'.repeat(64),'other',JSON.stringify({...e,operationId:['local-'+'e'.repeat(64)]}),19);
   for(const [i,invalid] of ['local-short','local-'+'G'.repeat(64),'local-'+'a'.repeat(63)].entries()){
    await insert('max2-coder-'+invalid,'other',JSON.stringify({...e,operationId:invalid}),11+i);
   }
