@@ -4,10 +4,20 @@ import {readMax2OneClickPolicy,makeMax2OneClickIntent} from './max2-one-click-po
 import {AUTONOMY_RUNTIME_LEASE_KEY} from './autonomy-runtime-lease.js';
 import {MAINTENANCE_FENCE_ID} from '../maintenance/maintenance-gate.js';
 
-function localPolicy(env,control){
+export function localPolicy(env,control){
   if(env?.MEL_AUTONOMY_ENGINE!=='MAX2_ONLY'||env.MEL_MAX2_LOCAL_TEACHER_ENABLED!=='true')return null;
   const stored=continuousLocalPolicy(control);
   return stored && JSON.stringify(stored)===JSON.stringify(readMax2OneClickPolicy(env)) ? stored : null;
+}
+
+export function continuousDeliveryPolicy(env,control){
+  const policy=localPolicy(env,control),decision=control?.max2_continuity;
+  if(!policy||decision?.schema!=='mel.max2.continuity/v1'||
+     !Number.isSafeInteger(decision.deliveryRun)||decision.deliveryRun<1||
+     !Number.isSafeInteger(decision.decisionAt)||decision.decisionAt<=0||
+     decision.ownerVersion!==control.owner_control_version||decision.decisionAt>decision.ownerVersion||
+     control.max2_candidate_authorization)return null;
+  return policy;
 }
 
 export async function resumeLocalSchedule({env,control,sha,repository,prepare}){
