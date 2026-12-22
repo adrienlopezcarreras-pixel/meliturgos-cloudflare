@@ -71,6 +71,8 @@ export async function consumeMax2OneClickIntent({env,job,runtimeLeaseOwner,signa
     verifiedCoderSuccesses=await readPinnedVerifiedCoderSuccesses(db,policy.modelSpecs);
    }catch{/* Missing history is not evidence of success or failure. */}
   }
+  const adaptiveSnapshot=local.adaptive_telemetry;
+  if(adaptiveEnabled&&(!['cpu_percent','free_ram_mb','active_jobs','observed_at','gpu_available'].every(key=>Object.hasOwn(adaptiveSnapshot??{},key))))return wait('MAX2_ADAPTIVE_IMPLEMENTATION_UNAVAILABLE');
   const adaptive=await recommendPinnedAdaptiveModel({readiness:local,modelSpecs:policy.modelSpecs,
     phase:'IMPLEMENT',coderIssueStats,verifiedCoderSuccesses,messages:[{role:'user',content:String(current.goal||'')}]});
   const implementationSpec=adaptiveEnabled?policy.modelSpecs.find(s=>adaptive.ok&&s.model===adaptive.model&&s.modelDigest===adaptive.modelDigest&&s.deviceId===adaptive.deviceId):policy.implementationSpec;
