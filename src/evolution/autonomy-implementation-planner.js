@@ -744,7 +744,12 @@ export function createMax2LocalPlanningMessages(job,bridge,code){
   if(!wire)fail('MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID');
   if(new TextEncoder().encode(wire.data).length>1900||new TextEncoder().encode(wire.instruction+wire.data).length>MAX2_LOCAL_MESSAGE_LIMIT)
    fail('MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE');
-  return [{role:'system',content:wire.instruction},{role:'user',content:wire.data}];
+  const contract=bridge.request.spec.local_teacher_contract_version;
+  if(contract!==undefined&&contract!==1)fail('MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID');
+  const method=contract===1?' Identify the cause from inspected evidence, propose the smallest scoped change, and specify a regression input and expected result. Check all required fields before replying.':'';
+  const guidedInstruction=wire.instruction+method;
+  if(new TextEncoder().encode(guidedInstruction+wire.data).length>MAX2_LOCAL_MESSAGE_LIMIT)fail('MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE');
+  return [{role:'system',content:guidedInstruction},{role:'user',content:wire.data}];
  }
  if(version===7)return createMax2ProofPlanMessages(job,bridge,code);
  const system='You are a software planner. Output a short JSON object only. Keys: DECISION,FICHIERS,CHANGEMENTS,REUTILISATION,TESTS,RISQUES,ROLLBACK,CRITERES_DE_FIN,LIVE_CHECKS. Each value a short string. DECISION is IMPLEMENT or VERIFY_EXISTING based on evidence. Never omit keys. VERIFY_EXISTING requires objective-bound checks and no code change.';
