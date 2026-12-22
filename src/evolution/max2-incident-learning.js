@@ -27,7 +27,7 @@ export async function preferLabelledProofPlan(db,device,now){
       AND json_extract(metadata_json,'$.job.result_json.max2_local_journal[0].deviceId')=?
     ORDER BY last_seen DESC LIMIT 12) WHERE target GLOB 'ROADMAP-PROOF-*'`)
    .bind(now-86400000,now,device,device).first();
-  return row?.targets>=2;
+  return Number.isSafeInteger(row?.targets)&&row.targets>=2&&row.targets<=12;
  }catch{return false;}
 }
 
