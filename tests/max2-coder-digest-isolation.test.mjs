@@ -57,7 +57,11 @@ test('verified outcome reader deduplicates operations and CI runs', async () => 
     return { id: 'max2-verified-' + operationId, evidence_json: JSON.stringify({ ...pin, operationId, schema: 'mel.max2.verified-coder-outcome/v1', resultDigest: 'c'.repeat(64), baseCandidateSha: 'd'.repeat(40), candidateSha: 'e'.repeat(40), candidateBranch: 'candidate/test', runId }) };
   };
   const first = make(1, 1);
-  const rows = [first, first, make(2, 1), make(3, 2), make(4, 0)];
+  const malformed = make(5, 3);
+  const evidence = JSON.parse(malformed.evidence_json);
+  evidence.candidateSha = ['e'.repeat(40)];
+  malformed.evidence_json = JSON.stringify(evidence);
+  const rows = [first, first, make(2, 1), make(3, 2), make(4, 0), malformed];
   const db = { prepare() { return { bind() { return { async all() { return { results: rows }; } }; } }; } };
   assert.equal((await readPinnedVerifiedCoderSuccesses(db, [pin])).get(pin.model), 2);
 });
