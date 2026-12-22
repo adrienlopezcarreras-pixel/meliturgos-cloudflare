@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {previousCoderFeedback,matchesVerifiedCoderCandidateCi,rememberVerifiedCoderOutcome} from '../../src/learning/max2-coder-feedback.js';
+import {previousCoderFeedback,matchesVerifiedCoderCandidateCi,rememberVerifiedCoderOutcome,readPinnedVerifiedCoderSuccesses} from '../../src/learning/max2-coder-feedback.js';
 import {roadmapContractRevision} from '../../src/roadmap/roadmap-code-contracts.js';
 
 test('current mission observations do not hide earlier coder feedback', async () => {
@@ -63,4 +63,18 @@ test('verified outcomes require independent verification and are idempotent',asy
  assert.equal(stored[0],'max2-verified-'+operationId);
  assert.equal(stored[6],'VERIFIED_CI');
  assert.equal(await rememberVerifiedCoderOutcome({...input,verify}),false);
+});
+
+test('verified history excludes duplicate, unchanged and unpinned outcomes',async()=>{
+ const operationId='local-'+'a'.repeat(64),modelDigest='b'.repeat(64);
+ const evidence={schema:'mel.max2.verified-coder-outcome/v1',operationId,model:LOCAL_PC_MODEL,modelDigest,
+  resultDigest:'c'.repeat(64),baseCandidateSha:'d'.repeat(40),candidateSha:'e'.repeat(40),candidateBranch:'candidate/learning',runId:42};
+ const row=(e)=>({id:'max2-verified-'+e.operationId,evidence_json:JSON.stringify(e)});
+ const rows=[row(evidence),row(evidence),row({...evidence,operationId:'local-'+'f'.repeat(64),baseCandidateSha:evidence.candidateSha}),
+  row({...evidence,operationId:'local-'+'1'.repeat(64),modelDigest:'2'.repeat(64)}),
+  row({...evidence,operationId:'local-'+'3'.repeat(64),baseCandidateSha:undefined})];
+ const db={prepare(sql){assert.match(sql,/LIMIT 200/);return {bind(kind,outcome){assert.equal(outcome,'VERIFIED_CI');return {all:async()=>({results:rows})};}};}};
+ const specs=[{model:LOCAL_PC_MODEL,modelDigest}];
+ assert.deepEqual(await readPinnedVerifiedCoderSuccesses(db,specs),new Map([[LOCAL_PC_MODEL,1]]));
+ assert.equal((await readPinnedVerifiedCoderSuccesses(db,[])).size,0);
 });
