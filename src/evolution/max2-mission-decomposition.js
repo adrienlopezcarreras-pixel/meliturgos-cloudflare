@@ -485,6 +485,7 @@ export async function persistMax2DecompositionReview({ repository, jobId, candid
 // Immutable semantic identity: execution status, attempts, receipts and
 // timestamps must not change the approved plan. Scope or task edits must.
 export async function max2DecompositionPlanDigest(dag) {
+  dag = structuredClone(dag);
   await verifyWorkDag(dag);
   if (dag.nodes.some(n => n.kind !== 'TASK' || n.idempotent !== false))
     throw Object.assign(new Error('MAX2_DECOMPOSITION_BINDING_INVALID'), { code: 'MAX2_DECOMPOSITION_BINDING_INVALID' });
