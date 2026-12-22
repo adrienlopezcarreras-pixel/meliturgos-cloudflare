@@ -245,6 +245,26 @@ export async function rejectedProofPlanFormats(db,job,candidateSha){
 }
 
 
+// A recovery proposal is diagnostic only: it cannot clear a block or grant
+// execution. A fresh Teacher review must establish a different method.
+export function proofStrategyRecoveryProposal(block){
+ if(block?.code!=='MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED'||
+    !/^[a-f0-9]{40}$/.test(block.candidateSha||'')||
+    typeof block.roadmapId!=='string'||!block.roadmapId)return null;
+ return {
+  schema:'mel.max2.strategy-recovery/v1',
+  candidateSha:block.candidateSha,
+  roadmapId:block.roadmapId,
+  decision:'REVIEW',
+  strategy:'targeted-reinspection',
+  requiredEvidence:['fresh-source-inspection','revised-technical-approach','bounded-regression-test'],
+  teacherReviewRequired:true,
+  ownerAuthorizationRequired:true,
+  replay:false,
+  executionAuthorized:false
+ };
+}
+
  // Pure selection: never return a rejected format; null means review required.
 export function selectProofRetryFormat({rejectedLines=false,rejectedDetails=false,rejectedGuided=false,preferLines=false,hasQuestions=false,linesAdmissible=preferLines||rejectedDetails}={}){
  if(rejectedLines&&rejectedDetails)return !rejectedGuided&&hasQuestions?'keys-en-v3':null;
