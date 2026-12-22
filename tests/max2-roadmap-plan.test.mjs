@@ -51,6 +51,21 @@ test('paired roadmap planning carries the exact reviewed excerpts and one comple
  assert.throws(()=>messages({local_roadmap_format:'unverified'}));
 });
 
+test('versioned roadmap production guidance retains reviewed evidence and rejects unknown versions',async()=>{
+ const {messages}=await setup();
+ const legacy=messages();
+ assert.throws(()=>messages({local_teacher_contract_version:999}),{code:'MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID'});
+ // The guided prompt must either fit the existing transport or fail closed.
+ let guided;
+ try{guided=messages({local_teacher_contract_version:1});}
+ catch(error){assert.equal(error.code,'MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE');return;}
+ assert.deepEqual(guided[1],legacy[1]);
+ assert.match(guided[0].content,/regression input and expected result/);
+ assert.match(guided[0].content,/Check all required fields/);
+ assert.deepEqual(messages({local_teacher_contract_version:1}),guided);
+ assert.deepEqual(messages(),legacy);
+});
+
 test('a roadmap review cannot amend an incident, verification, repair, objective, contract or version',async()=>{
  const {job,focus,spec,messages}=await setup();
  for(const patch of [{local_proof_format:'keys-en-v3'},{local_incident_plan:'bounded-text-v1'},
