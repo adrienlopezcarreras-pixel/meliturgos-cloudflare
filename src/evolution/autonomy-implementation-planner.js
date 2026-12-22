@@ -139,6 +139,11 @@ const GOAL_TERMS = [
   ['capacité', 'capability'],
   ['ledger', 'ledger'],
   ['mel work', 'work'],
+  ['planification', 'planner'],
+  ['décomposition', 'dag'],
+  ['récupération', 'recovery'],
+  ['apprentissage', 'learning'],
+  ['modèle', 'model'],
 ];
 
 const PATH_STOPWORDS = new Set(['avec', 'sans', 'dans', 'pour', 'sont', 'une', 'des', 'les', 'aucun', 'aucune', 'chaque', 'seulement', 'jamais', 'prouver', 'preuve', 'reelle', 'reel', 'doit', 'faire', 'mel', 'manifeste', 'priorite', 'supervise', 'supervisee', 'travail', 'travaux']);
