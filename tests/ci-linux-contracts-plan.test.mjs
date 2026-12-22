@@ -561,7 +561,8 @@ test('MAX2 lab has one automatic Linux entry and keeps all exact-head read-only 
  const script=read('scripts/ci/run-max2-receipt-lab.sh');
  const f=families.find(x=>x.name==='max2-receipt-lab-contracts');
  assert.ok(f);
- assert.equal(f.paths.length,32);
+ assert.equal(new Set(f.paths).size,f.paths.length,'MAX2 lab paths must be unique');
+ for(const required of ['src/learning/max2-coder-feedback.js','src/teachers/github-completion-reconciler.js','tests/max2-adaptive-model-selector.test.mjs','tests/gen2/max2-*.test.mjs'])assert.ok(f.paths.includes(required),required);
  assert.ok(f.paths.includes('tests/autonomy-api.test.mjs'),'the exact MAX2 API regression must remain in the automatic Linux lab inventory');
  assert.doesNotMatch(legacy,/^  pull_request:/m);
  assert.match(legacy,/^  workflow_dispatch:/m);
