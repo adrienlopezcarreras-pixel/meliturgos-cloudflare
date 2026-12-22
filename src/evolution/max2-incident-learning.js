@@ -1,3 +1,4 @@
+import {hasValidMax2InspectionCoverage} from './max2-inspection-evidence.js';
 // Diagnostic only. Learn from signed historical evidence; never authorize a
 // new operation or transfer a previous approval. No raw model output is copied
 // into an instruction, Teacher request or user-visible question.
@@ -128,10 +129,7 @@ export async function collectProofLearningQuestions(db,job){
     !Array.isArray(i.evidence))return null;
  const contract=codeContractForRoadmapJob(job);
  const reads=i.evidence.filter(e=>e?.kind==='CODE_READ'&&e.repository===r.candidate.repository&&
-   e.branch===r.target_sha&&Number.isSafeInteger(e.bytes)&&e.bytes>0&&
-   (e.read_mode===undefined||(e.read_mode==='segmented'&&e.start_line===1&&
-    Number.isSafeInteger(e.total_lines)&&e.total_lines>0&&e.total_lines<=4000&&
-    e.end_line===e.total_lines&&e.bytes<=1_000_000))).map(e=>e.path);
+   e.branch===r.target_sha&&hasValidMax2InspectionCoverage(e)).map(e=>e.path);
  const paths=reads.filter(path=>[...contract.code_paths,...contract.test_paths].includes(path));
  const legacy=!paths.length&&r.spec.local_proof_transport==='bounded-text-v1'&&
   r.spec.local_proof_format===undefined&&r.spec.local_proof_result==='ok-v1'&&
