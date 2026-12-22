@@ -177,7 +177,7 @@ export async function refreshExpiredMax2OwnerCutover(db,job,{env,now=Date.now(),
     review.launchGateDigest!==grant.launchGateDigest||review.candidateSha!==grant.candidateSha||
     review.teacherRequestId!==grant.teacherRequestId||await hash(review)!==grant.safetyReviewDigest||
     JSON.stringify(review.policy)!==JSON.stringify(policy)||JSON.stringify(policy.modelSpecs)!==JSON.stringify(grant.modelSpecs)||
-    JSON.stringify(policy.implementationSpec)!==JSON.stringify(grant.implementationSpec)||signal?.aborted)
+    !matchesOneClickImplementationPin(policy,review,grant)||signal?.aborted)
     return fail('MAX2_RUNTIME_AUTHORITY_REQUIRED');
  const span=grant.expiresAt-grant.approvedAt;
  const nextGrant=normalizeMax2OwnerCutover({...grant,approvedAt:now,expiresAt:now+span});
@@ -192,6 +192,17 @@ export async function refreshExpiredMax2OwnerCutover(db,job,{env,now=Date.now(),
     AUTONOMY_RUNTIME_LEASE_KEY,'LEASED:'+leaseOwner,now,MAINTENANCE_FENCE_ID,job.id,job.updated_at).run();
  if(Number(result?.meta?.changes??result?.changes??0)!==1)return fail('MAX2_OWNER_CUTOVER_EXPIRED_OR_REVOKED');
  return {ok:true,grant:nextGrant};
+}
+// Renewal preserves the exact reviewed pin; it never runs the selector again.
+export function matchesOneClickImplementationPin(policy,review,grant){
+ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+ if(!policy||!review||!grant)return false;
+ const selected=review.selectedImplementationSpec;
+ if(policy.adaptiveImplementation===true&&!grant.localPublication){
+  return isMax2LocalModelSpec(selected)&&Array.isArray(policy.modelSpecs)&&
+   policy.modelSpecs.some(s=>same(s,selected))&&same(selected,grant.implementationSpec);
+ }
+ return selected===undefined&&same(policy.implementationSpec,grant.implementationSpec);
 }
 async function hash(value){return [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value))))].map(b=>b.toString(16).padStart(2,'0')).join('');}
 // Bridge publication is not permission to apply code. Check the same
