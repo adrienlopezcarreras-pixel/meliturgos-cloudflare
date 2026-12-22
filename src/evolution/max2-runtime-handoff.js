@@ -1,9 +1,9 @@
 import {authorizedPackage} from './max2-candidate-qualification.js';
 // Existing runtime calls this only for its selected canonical job. No new
 // scheduler, endpoint, lease, provider meter or production deployment.
-import { verifyMax2BridgeAuthorization,readMax2OwnerCutover,isMax2ReceiptMission,refreshExpiredMax2OwnerCutover } from './max2-owner-cutover.js';
+import { verifyMax2BridgeAuthorization,readMax2OwnerCutover,max2OwnerCutoverFromRow,isMax2ReceiptMission,refreshExpiredMax2OwnerCutover } from './max2-owner-cutover.js';
 import {inspectMax2RepairEvidence} from './max2-repair-evidence.js';
-import { verifyMax2AutonomyLeaseFence } from './max2-runtime-lease-fence.js';
+import { validMax2LeaseRows } from './max2-runtime-lease-fence.js';
 import { readMax2OneClickPolicy } from './max2-one-click-policy.js';
 import { isMax2LocalMission, readMax2LocalReadiness } from './max2-local-only-policy.js';
 import {isMax2LocalTeacherApproval} from './max2-preteacher-admission.js';
@@ -88,19 +88,22 @@ export async function runMax2RuntimeHandoff({env,job,runtimeLeaseOwner,signal,fe
  const repository=new D1DevJobRepository(env.DB);
  const same=JSON.stringify(grant);
  const verify=async(expected=null)=>{
-  if(signal?.aborted||env.MEL_MAX2_RUNTIME_ENABLED!=='true'||buildSha(env)!==grant.workerSha||!await verifyMax2AutonomyLeaseFence({db:env.DB,owner:leaseOwner})||(localGrant&&env.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true')||(grant.repairRevisionDigest!==undefined&&env.MEL_MAX2_REPAIR_RUNTIME_ENABLED!=='true'))return false;
-  const current=await repository.get(job.id);
+  if(signal?.aborted||env.MEL_MAX2_RUNTIME_ENABLED!=='true'||buildSha(env)!==grant.workerSha||(localGrant&&env.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true')||(grant.repairRevisionDigest!==undefined&&env.MEL_MAX2_REPAIR_RUNTIME_ENABLED!=='true'))return false;
+  const rows=await repository.readMax2FenceRows(job.id).catch(()=>null);
+  if(!rows||signal?.aborted||!validMax2LeaseRows({...rows,owner:leaseOwner,now:Date.now()}))return false;
+  const current=rows.job;
   if(expected && JSON.stringify(current)!==JSON.stringify(expected))return false;
   if(!localGrant&&await local(current))return false;
   if(only&&grant.repairRevisionDigest===undefined&&!isMax2LocalTeacherApproval(current))return false;
-  const live=await readMax2OwnerCutover(env.DB,current);
+  const live=await max2OwnerCutoverFromRow(rows.control,current);
   return live.allowed&&JSON.stringify(live.grant)===same&&(!localPublication||await authorizedPackage(env,live,current));
  };
  if(!await verify())return wait('MAX2_RUNTIME_AUTHORITY_REQUIRED');
+ const verifyGrant=()=>verify();
  const authority={jobId:grant.jobId,candidateSha:grant.candidateSha,workerSha,ownerControlVersion:grant.ownerControlVersion,
   teacherRequestId:grant.teacherRequestId,leaseOwner,executionPolicy:grant.executionPolicy,
-  ...(localGrant?{localPublication,modelSpecs:grant.modelSpecs,implementationSpec:grant.implementationSpec}:{}),verifyOwnerCutover:()=>verify(),
-  verifyRuntimeFence:()=>verify(),signal};
+  ...(localGrant?{localPublication,modelSpecs:grant.modelSpecs,implementationSpec:grant.implementationSpec}:{}),
+  verifyOwnerCutover:verifyGrant,verifyRuntimeFence:verifyGrant,signal};
  const before=await repository.get(job.id);
  // The local package already exists. Only observe the current release and
  // independent receipt check. This path can only wait, never enqueue,

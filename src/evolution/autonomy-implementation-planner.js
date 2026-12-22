@@ -1079,6 +1079,11 @@ export async function runApprovedMax2PlanningTick({env,job,authority,modelSpecs,
   const options={...authority,env};
   const prepared=await prepareMax2ReceiptDag({...options,steps});
   if(prepared.kind!=='MAX2_DAG_ALREADY_PREPARED')return prepared;
+  // A completed local plan has no step to dispatch. The inspector reads the
+  // signed DAG and both original device receipts again in observation mode.
+  // Running the executor first would repeat that full check twice more.
+  if(local&&authority.localPublication===true&&current.result_json?.work_dag?.status==='COMPLETED')
+   return inspectApprovedMax2PlanningEvidence({env,job,authority,fetchImpl,persistProposal});
   const inputsByNode=Object.fromEntries(steps.map(s=>[s.nodeId,s.inputs]));
   const result=await runMax2CandidateDag({...options,inputsByNode});
   if(result.kind!=='MAX2_DAG_RECEIPT_OBSERVED')return result;

@@ -849,7 +849,7 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
       ...(proofPlan&&env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED==='OWNER_SIGNED_CANDIDATE'
         ?{local_proof_code:current.result_json?.autonomy_queue_pass?.round===2&&
            current.result_json.autonomy_queue_pass.passive===false&&current.result_json.max2_code_recovery?.attempt>=2?
-           'pair-v3':current.result_json?.max2_code_recovery?.rejected_proof===true?
+           'pair-v3':current.result_json?.max2_code_recovery?.attempt>=1?
            'check-fixture-v2':'handler-fixture-v1'}:{}),
       ...(proofPlan&&transport==='bounded-text-v1'?{local_proof_transport:transport,local_proof_format:proofQuestions?'keys-en-v3':'keys-en-v2'}:{}),
       ...(localFocus&&feedback ? {local_coder_feedback:feedback} : {}),

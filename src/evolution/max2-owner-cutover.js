@@ -121,11 +121,19 @@ export function max2CutoverClockExpiredOnly(raw,rowStatus,now=Date.now()){
  return authority&&!raw.max2_release_reauthorization_required&&now>=grant.expiresAt;
 }
 export async function readMax2OwnerCutover(db,job,{now=Date.now(),required=false}={}){
- const marked=isMax2ReceiptMission(job);
- const wait=(code,selected=marked||required)=>({selected,allowed:false,code});
- if(!job?.id||!db?.prepare)return wait('MAX2_CONTROL_UNAVAILABLE');
+ const unavailable={selected:isMax2ReceiptMission(job)||required,allowed:false,code:'MAX2_CONTROL_UNAVAILABLE'};
+ if(!job?.id||!db?.prepare)return unavailable;
  try{
   const row=await db.prepare('SELECT status,last_seen,metadata_json FROM dev_bridge_state WHERE bridge_id=?').bind('mel-autonomy-control').first();
+  return await max2OwnerCutoverFromRow(row,job,{now,required});
+ }catch{return unavailable;}
+}
+
+export async function max2OwnerCutoverFromRow(row,job,{now=Date.now(),required=false}={}){
+ const marked=isMax2ReceiptMission(job);
+ const wait=(code,selected=marked||required)=>({selected,allowed:false,code});
+ if(!job?.id)return wait('MAX2_CONTROL_UNAVAILABLE');
+ try{
   const raw=JSON.parse(row?.metadata_json||'{}'),stored=raw.max2_cutover;
   // An explicitly required MAX2 handoff must never return the legacy lane.
   const selected=required||marked||stored?.jobId===job.id;

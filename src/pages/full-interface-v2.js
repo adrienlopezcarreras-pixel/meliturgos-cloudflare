@@ -1887,8 +1887,13 @@ function autonomyCycleFeedback(label,tick){
   const reason=tick?.progress?.block_reason||tick?.max2?.code||'';
   const status=tick?.status||tick?.job?.status||'';
   const detail=reason||status;
+  if(tick?.paused!==true&&reason==='AUTONOMY_TICK_TIMEOUT')
+    return label+' · Délai du cycle dépassé. Je vérifierai les reçus au prochain cycle avant de reprendre.';
   if(tick?.paused!==true&&tick?.max2?.kind==='LOCAL_TEACHER_RETRY_ARCHIVED'&&reason==='MAX2_LOCAL_TEACHER_RETRY_READY')
     return label+' · Tentative Teacher archivée. Je revérifierai le PC et la version au prochain cycle. Aucun plan validé.';
+  if(tick?.paused!==true&&reason==='MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED'&&
+     ['LOCAL_CODE_FAILURE_ARCHIVED','LOCAL_CODE_REJECTION_ARCHIVED'].includes(tick?.max2?.kind))
+    return label+' · Essai de code archivé. Reprise de la revue Teacher sans renvoi de commande.';
   if(tick?.paused!==true&&tick?.max2?.kind==='LOCAL_CODE_DEFERRED'){
     if(reason==='MAX2_LOCAL_CODE_DEFERRED')return label+' · Code à revoir au second passage. Les autres missions peuvent avancer.';
     if(reason==='MAX2_LOCAL_CODE_RETRY_LIMIT')return label+' · Essais de code épuisés pour cette mission. Les reçus sont conservés et la place est libre.';
@@ -1936,6 +1941,8 @@ function syncCycleFeedback(wd,control,resetEpoch){
       status==='WAITING_EXTERNAL'?'en attente':'étape à vérifier';
     const reason=['BLOCKED','WAITING_EXTERNAL'].includes(status)&&/^[A-Z][A-Z0-9_]{2,94}$/.test(wd.last_block_reason||'')?' · '+wd.last_block_reason:'';
     next.text=(paused||status==='PENDING'?'MAX2 · ':'Dernier cycle MAX2 · ')+label+reason;
+    if(['NO_PROGRESS','BLOCKED','WAITING_EXTERNAL'].includes(status)&&wd.last_block_reason==='AUTONOMY_TICK_TIMEOUT')
+      next.text=autonomyCycleFeedback('Dernier cycle MAX2',{progress:{block_reason:wd.last_block_reason}});
     if(reason===' · MAX2_LOCAL_PLAN_DEFERRED')
       next.text='Dernier cycle MAX2 · Plan reporté au second passage. Les autres missions peuvent avancer.';
     if(reason===' · MAX2_LOCAL_TEACHER_RETRY_READY')

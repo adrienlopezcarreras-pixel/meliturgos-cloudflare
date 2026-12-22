@@ -1,5 +1,35 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-controle-d1-par-etape-20261222',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Réduire les allers-retours D1 quand la génération locale dépasse la durée du cycle.',
+    input: 'Après les deux plans, le cycle expire pendant la préparation du code et les cycles suivants rencontrent un verrou occupé.',
+    before: 'Relire séparément le verrou, la maintenance, le mandat et la mission dans chaque contrôle imbriqué, puis parcourir plusieurs fois un plan terminé.',
+    after: 'Mesurer les requêtes par cycle. Lire les données liées dans une seule requête à chaque contrôle. Vérifier les deux reçus du plan terminé en observation et tester un arrêt entre deux lectures.',
+    rationale: 'Une lecture fraîche et cohérente limite les délais tout en détectant le retrait du mandat. Un cache partagé entre étapes risquerait de masquer un arrêt.',
+    tests: ['tests/gen2/max2-local-step.test.mjs','tests/helpers/max2-code-rejection.mjs','tests/max2-cutover-readonly-evidence.test.mjs'],
+    tags: ['max2','d1','latency','heartbeat'],
+    validated: true,
+    quality: 1,
+    created_at: 1797910073293
+  }),
+  Object.freeze({
+    id: 'codex-max2-interruption-du-codeur-20261222',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Reprendre une génération de code interrompue après deux réponses de planification.',
+    input: 'Le dernier calcul est terminal. La demande a pu être annulée ou expirer avant prise. Après prise, le délai ou la charge du PC peuvent interrompre la génération.',
+    before: 'Limiter la reprise des incidents de calcul aux nœuds de planification et laisser une génération sans sortie occuper la file.',
+    after: 'Vérifier la phase exacte, la commande, ses horaires et sa sortie vide. Rapprocher les quatre reçus, la mission et le mandat dans la transaction qui conserve la preuve. Solliciter une nouvelle revue, avec une réponse plus courte pour les recettes. Laisser toute réponse partielle ou incertaine intacte.',
+    rationale: 'Un délai local écoulé ne prouve ni la fin du calcul ni son absence. Une nouvelle revue garde les échecs précédents dans le budget et empêche de rejouer une commande ambiguë.',
+    tests: ['tests/helpers/max2-code-interruption.mjs','tests/helpers/max2-code-rejection.mjs','tests/full-interface-max2-feedback.test.mjs'],
+    tags: ['max2','local','generation','receipts'],
+    validated: true,
+    quality: 1,
+    created_at: 1797909225847
+  }),
+  Object.freeze({
     id: 'codex-max2-second-passage-code-local-20261222',
     source: 'codex',
     domain: 'autonomy',

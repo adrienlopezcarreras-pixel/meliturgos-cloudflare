@@ -222,6 +222,10 @@ export async function readAutonomyControl(db, { memoryState = null } = {}) {
   const row = await db.prepare('SELECT status,last_seen,metadata_json FROM dev_bridge_state WHERE bridge_id=?')
     .bind(CONTROL_ID)
     .first();
+  return autonomyControlFromRow(row);
+}
+
+export function autonomyControlFromRow(row) {
   if (!row) return defaultControl({ paused: true, source: 'default-d1-fail-closed', reason: 'OWNER_ENABLE_REQUIRED' });
 
   const metadata = parseMetadata(row.metadata_json);

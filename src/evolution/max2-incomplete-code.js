@@ -14,13 +14,33 @@ import {verifyMax2LocalTeacherApprovalReceipt} from './max2-local-teacher-review
 import {createMax2LocalOperation} from './max2-local-step.js';
 import {candidateLaunch,signedPackageReviewMatches} from './max2-candidate-qualification.js';
 import {makeMax2OneClickIntent,readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
-import {hasEmptyTeacherOutput} from './max2-teacher-cpu-receipt.js';
+import {hasEmptyTeacherOutput,isEmptyTeacherCpuAbort,teacherCpuGuard} from './max2-teacher-cpu-receipt.js';
+import {claimedInferenceDeadline,unclaimedInferenceExpiry} from './max2-plan-expiry.js';
 import {MAX_AUTONOMOUS_REPAIR_ATTEMPTS} from './autonomy-repair-policy.js';
 
 const errorCode='SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE';
+const cancelledBeforeClaim='COMPANION_SOVEREIGNTY_CANCELLED';
+const terminalCodes=new Set([errorCode,teacherCpuGuard,'SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED',
+ cancelledBeforeClaim,'COMPANION_SOVEREIGNTY_TIMEOUT','COMPANION_PERIODIC_RECEIPT_EXPIRED']);
 const node='max2-implement-1';
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const time=n=>Number.isSafeInteger(n)&&n>0;
+// Only an inference before a patch exists. A deadline on the clock, an
+// unknown outcome or an empty response alone never retires a command.
+function emptyGeneration(x,r){
+ if(r?.nodeId!==node||x?.status!=='FAILED'||!terminalCodes.has(x.error_code)||
+    !time(x.finished_at)||x.finished_at>Date.now()||!time(r.deadlineAt))return false;
+ // The executor can revoke a still-PENDING inference when the tick aborts.
+ // This is a separate proof from expiry. Never accept a claimed command,
+ // serialized output (even "null"), or a cancellation of a planning step.
+ if(x.error_code===cancelledBeforeClaim)
+  return x.claimed_at===null&&x.result_json===null&&time(x.created_at)&&
+   x.created_at<=x.finished_at&&x.finished_at<r.deadlineAt&&r.deadlineAt<=x.created_at+120000;
+ if(unclaimedInferenceExpiry(x,r)||claimedInferenceDeadline(x,r))return true;
+ return x.finished_at<r.deadlineAt&&(isEmptyTeacherCpuAbort(x)||
+   x.error_code===errorCode&&hasEmptyTeacherOutput(x)&&time(x.created_at)&&time(x.claimed_at)&&
+   x.created_at<=x.claimed_at&&x.claimed_at<=x.finished_at);
+}
 const readCommand='SELECT status,session_id,plan_json,result_json,error_code,created_at,claimed_at,finished_at FROM computer_commands WHERE id=? AND device_id=?';
 const commandFence=' AND EXISTS(SELECT 1 FROM computer_commands WHERE id=? AND device_id=? AND status=? AND session_id=? AND plan_json=? AND result_json IS ? AND error_code IS ? AND created_at=? AND claimed_at IS ? AND finished_at=?)';
 
@@ -54,7 +74,7 @@ async function rejectedProof(job,row,record){
  return null;
 }
 
-async function verifyInference(db,job,policy){
+async function verifyInference(db,job,policy,end){
  const j=job.result_json,p=j.implementation_proposal,i=j.max2_implementation_intent;
  const dag=j.work_dag,a=dag?.max2_authority,proof=p?.max2_receipt_proof,records=j.max2_local_journal;
  const request=j.teacher_bridge.request;
@@ -70,7 +90,7 @@ async function verifyInference(db,job,policy){
     i.planDigest!==await planSha256(JSON.stringify(p))||records?.length!==3||
     new Set(records.map(r=>r.commandId)).size!==3||!await verifyWorkDag(dag))return null;
  const bindings=[];
- let rejection=null;
+ let rejection=null,interruption=null;
  for(const [index,r] of records.entries()){
   const coder=index===2,spec=coder?policy.implementationSpec:policy.modelSpecs[index];
   const n=coder?null:dag.nodes[index],q=coder?i:proof.receipts[index];
@@ -80,15 +100,18 @@ async function verifyInference(db,job,policy){
      (coder?(q.deviceId!==spec.deviceId||q.outputLimit!==spec.outputLimit):
        (n.id!==r.nodeId||n.status!=='COMPLETED'||n.result?.resultDigest!==q.resultDigest||q.nodeId!==r.nodeId||q.commandId!==r.commandId)))return null;
   const x=await db.prepare(readCommand).bind(r.commandId,r.deviceId).first();
-  if(!x||x.session_id!==r.sessionId||!time(x.created_at)||!time(x.claimed_at)||!time(x.finished_at)||
-     x.created_at>x.claimed_at||x.claimed_at>x.finished_at||x.finished_at>=r.deadlineAt||
+  if(!x||x.session_id!==r.sessionId||!time(x.created_at)||!time(x.finished_at)||
      r.deadlineAt>x.created_at+120000||x.finished_at>Date.now()||
      await planSha256(x.plan_json)!==r.planDigest)return null;
+  if(coder&&!same(x,end))return null;
+  if(coder&&emptyGeneration(x,r))interruption=x.error_code;
+  else if(!time(x.claimed_at)||x.created_at>x.claimed_at||x.claimed_at>x.finished_at||
+     x.finished_at>=r.deadlineAt)return null;
   if(coder){
    if(x.status==='SUCCEEDED'){
     rejection=await rejectedProof(job,x,r);
     if(!rejection)return null;
-   }else if(x.status!=='FAILED'||x.error_code!==errorCode||!hasEmptyTeacherOutput(x))return null;
+   }else if(!interruption)return null;
   }else if(x.status!=='SUCCEEDED'||x.error_code!=null||typeof x.result_json!=='string'||
     await planSha256(x.result_json)!==q.resultDigest)return null;
   const plan=JSON.parse(x.plan_json),s=plan.steps?.[0],v=s?.payload;
@@ -102,7 +125,7 @@ async function verifyInference(db,job,policy){
   if(op.operationId!==r.operationId||op.requestDigest!==(coder?i.requestDigest:n.payload.requestDigest))return null;
   bindings.push(r.commandId,r.deviceId,x.status,x.session_id,x.plan_json,x.result_json,x.error_code,x.created_at,x.claimed_at,x.finished_at);
  }
- return {a,bindings,rejection};
+ return {a,bindings,rejection,interruption};
 }
 
 // A retry counter is not evidence that an earlier generation failed. Bind
@@ -116,7 +139,7 @@ async function priorCodeFailure(db,job){
  const previous=JSON.parse(row.metadata_json),prior=previous.job,old=prior?.result_json;
  const receipt=old?.max2_local_journal?.at(-1);
  if(!time(row.last_seen)||previous.replaySafe!==false||previous.reason!==hint.reason||
-    (row.status==='INCOMPLETE'?hint.reason!==errorCode:
+    (row.status==='INCOMPLETE'?!terminalCodes.has(hint.reason):
       !['MAX2_PROOF_EDITS_INVALID','MAX2_PROOF_TEMPLATE_COPIED'].includes(hint.reason)||!/^[a-f0-9]{64}$/.test(previous.resultDigest))||
     prior?.id!==job.id||prior.requested_by!==job.requested_by||prior.status!=='TEACHER_APPROVED'||
     prior.optional_context?.roadmap_id!==job.optional_context.roadmap_id||
@@ -145,14 +168,15 @@ export async function recoverIncompleteCode({env,job,runtimeLeaseOwner:owner,sig
  const end=await db.prepare(readCommand).bind(last.commandId,last.deviceId).first();
  if(end?.status==='SUCCEEDED'){
   if(!job.optional_context.proof_recipe_only||!j.teacher_bridge?.request?.spec?.local_proof_code)return null;
- }else if(end?.status!=='FAILED'||end.error_code!==errorCode||!hasEmptyTeacherOutput(end))return null;
+ }else if(!emptyGeneration(end,last))return null;
  const row=await db.prepare("SELECT last_seen,status,metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first();
  const c=JSON.parse(row.metadata_json),scope=candidateLaunch(env,c),policy=readMax2OneClickPolicy(env);
  if(!scope?.deliveryRun||!policy||!c.max_remembered||c.owner_stopped||c.repair_invalid)return null;
- const verified=await verifyInference(db,job,policy);
+ const verified=await verifyInference(db,job,policy,end);
  if(!verified)return null;
  const {a,bindings,rejection}=verified;
- const reason=rejection?.reason??errorCode;
+ const reason=rejection?.reason??verified.interruption;
+ if(!reason)return null;
  const prior=defer?await priorCodeFailure(db,job):null;
  if(defer&&!prior)return null;
  if(a.ownerControlVersion<scope.decisionAt||a.ownerControlVersion>scope.ownerControlVersion)return null;
