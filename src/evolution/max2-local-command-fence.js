@@ -106,6 +106,22 @@ export async function readMax2LocalCommandClaimFence({env,row,plan,now=Date.now(
     ownerControlVersion:g.ownerControlVersion,phase,policy:'LOCAL_ONLY',jobRevision:raw.updated_at,
     workerSha:g.workerSha,teacherRequestId:g.teacherRequestId,deviceId:spec.deviceId,model:spec.model,
     modelDigest:spec.modelDigest,inputs:{messages,max_tokens:spec.outputLimit}})).requestDigest;
+  }else if(record.nodeId==='max2-decomposition-review'){
+   if(g.missionDecomposition!==true||dag.status!=='COMPLETED'||
+      !dag.nodes.every(n=>n.status==='COMPLETED')||j.max2_decomposition_review||
+      p.schema_mode!==undefined||p.temperature!==0)return reject();
+   const decomposition=j.max2_mission_decomposition;
+   if(decomposition?.job_id!==g.jobId||decomposition.candidate_sha!==g.candidateSha||
+      decomposition.candidate_branch!==dag.candidate_branch||decomposition.status!=='RUNNING'||
+      !decomposition.nodes?.every(n=>n.status==='PENDING'&&n.attempts===0))return reject();
+   const {createMax2DecompositionTeacherMessages}=await import('./max2-mission-decomposition.js');
+   const {messages}=await createMax2DecompositionTeacherMessages(decomposition);
+   if(JSON.stringify(p.messages)!==JSON.stringify(messages))return reject();
+   spec=g.modelSpecs[0];phase='PLAN';
+   requestDigest=(await createMax2LocalOperation({jobId:g.jobId,nodeId:record.nodeId,candidateSha:g.candidateSha,
+    ownerControlVersion:g.ownerControlVersion,phase,policy:'LOCAL_ONLY',jobRevision:raw.updated_at,
+    workerSha:g.workerSha,teacherRequestId:g.teacherRequestId,deviceId:spec.deviceId,model:spec.model,
+    modelDigest:spec.modelDigest,inputs:{messages,max_tokens:spec.outputLimit}})).requestDigest;
   }else if(ix>=0){
    const n=dag.nodes[ix],v=n.payload;
    spec=g.modelSpecs[ix];phase='PLAN';requestDigest=v?.requestDigest;
