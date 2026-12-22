@@ -44,6 +44,7 @@ const diagnostics=new Map([
  ['MAX2_LOCAL_PLAN_DEADLINE_COOLDOWN',max2Decision('MAX2_LOCAL_PLAN_DEADLINE_COOLDOWN').message],
  ['MAX2_LOCAL_PLAN_CPU_COOLDOWN',max2Decision('MAX2_LOCAL_PLAN_CPU_COOLDOWN').message],
  ['MAX2_LOCAL_PLAN_RESULT_INCOMPLETE',max2Decision('MAX2_LOCAL_PLAN_RESULT_INCOMPLETE').message],
+ ['MAX2_LOCAL_AUTHORITY_CHECK_UNAVAILABLE',max2Decision('MAX2_LOCAL_AUTHORITY_CHECK_UNAVAILABLE').message],
  ['MAX2_LOCAL_TERMINAL_FAILURE','La commande locale a échoué. MAX2 conserve le reçu et bloque toute répétition automatique de la commande.'],
  ['MAX2_LOCAL_TEACHER_DEVICE_MISMATCH','Teacher attend le PC autorisé. Vérifie son association.'],
  ['MAX2_REVIEW_DEVICE_CHANGED','Le PC connecté ne correspond pas au PC autorisé. Vérifie son association.'],
