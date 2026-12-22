@@ -972,8 +972,10 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
    if(!pressureRecovery)return null;
    const failures=(j.result_json[archiveField]??[]).filter(a=>a?.receipt?.requestId===identity.requestId&&
      a.reason==='TERMINAL_FAILURE'&&a.proof?.errorCode===cpuGuard);
-   const last=failures.at(-1)?.proof.finishedAt;
-   return failures.length?last+(failures.length===1?60000:120000):null;
+   const verifiedTimes=failures.map(a=>a.proof.finishedAt).filter(t=>Number.isSafeInteger(t)&&t>0&&t<=Date.now());
+   if(!verifiedTimes.length)return null;
+   const last=Math.max(...verifiedTimes);
+   return last+(verifiedTimes.length===1?60000:120000);
   }
   async function readyState(j){
    if(signal?.aborted)return {ok:false,code:'MAX2_LOCAL_TEACHER_ABORTED'};
