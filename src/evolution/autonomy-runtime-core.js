@@ -1169,8 +1169,7 @@ async function prepareMax2TeacherFromScheduler({env,job,runtimeLeaseOwner,signal
           const council=sameBlock?proofStrategyCouncilProposal(job):null;
           if(council){
             const previousCouncil=job.result_json?.max2_strategy_council;
-            if(!previousCouncil||previousCouncil.teacherRequestId!==council.teacherRequestId||
-               previousCouncil.candidateSha!==council.candidateSha||previousCouncil.roadmapId!==council.roadmapId){
+            if(JSON.stringify(previousCouncil)!==JSON.stringify(council)){
               const latest=await canonical.get(job.id);
               if(!latest||JSON.stringify(proofStrategyCouncilProposal(latest))!==JSON.stringify(council))
                 return wait(error.code);
