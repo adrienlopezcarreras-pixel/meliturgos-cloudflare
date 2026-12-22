@@ -292,3 +292,19 @@ test('adaptive CPU threshold honors admitted contract without accepting arbitrar
     assert.equal(result.cloudFallbackAllowed, false);
   }
 });
+
+
+test('verified functional outcomes influence adaptive selection only with comparable observations', async () => {
+  const coderIssueStats = new Map([[LOCAL_PC_CODER_MODEL, { observations: 10, rejections: 1 }], [LOCAL_PC_MODEL, { observations: 10, rejections: 1 }]]);
+  const args = { phase: 'IMPLEMENT', telemetry: { cpu_percent: 5 }, coderIssueStats };
+  assert.equal((await selectAdaptiveLocalModel(args)).model, LOCAL_PC_CODER_MODEL);
+  const successes = n => new Map([[LOCAL_PC_CODER_MODEL, 1], [LOCAL_PC_MODEL, n]]);
+  assert.equal((await selectAdaptiveLocalModel({ ...args, verifiedCoderSuccesses: successes(4) })).model, LOCAL_PC_MODEL);
+  for (const n of [0, 3, 10, -1, 4.5]) {
+    assert.equal((await selectAdaptiveLocalModel({ ...args, verifiedCoderSuccesses: successes(n) })).model, LOCAL_PC_CODER_MODEL);
+  }
+  assert.equal((await selectAdaptiveLocalModel({ ...args, verifiedCoderSuccesses: successes(4), eligibleModelIds: [LOCAL_PC_CODER_MODEL] })).model, LOCAL_PC_CODER_MODEL);
+  const unequal = new Map(coderIssueStats);
+  unequal.set(LOCAL_PC_MODEL, { observations: 11, rejections: 1 });
+  assert.equal((await selectAdaptiveLocalModel({ ...args, coderIssueStats: unequal, verifiedCoderSuccesses: successes(4) })).model, LOCAL_PC_CODER_MODEL);
+});
