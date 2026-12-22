@@ -234,8 +234,8 @@ export async function rejectedProofPlanFormats(db,job,candidateSha){
     AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.target_sha')=?
     AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_planning_prompt_version')=7
     AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_proof_transport')='bounded-text-v1'
-    AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_proof_format') IN ('details-en-v4','details-en-v5')`)
+    AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_proof_format') IN ('details-en-v4','details-en-v5','keys-en-v3')`)
    .bind(job.id,job.optional_context.roadmap_id,candidateSha).all();
-  return [...new Set((result.results||[]).map(row=>row.format).filter(format=>['details-en-v4','details-en-v5'].includes(format)))];
+  return [...new Set((result.results||[]).map(row=>row.format).filter(format=>['details-en-v4','details-en-v5','keys-en-v3'].includes(format)))];
  }catch{return [];}
 }
