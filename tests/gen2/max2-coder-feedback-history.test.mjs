@@ -64,6 +64,13 @@ test('verified outcomes require independent verification and are idempotent',asy
  assert.equal(await rememberVerifiedCoderOutcome({...input,verify:async()=>assert.fail('foreign operation must not verify')}),false);
  e.operationId=originalOperation;
  assert.equal(stored,null);
+ for(const field of ['modelDigest','resultDigest']){
+  const original=e[field];
+  e[field]='invalid';
+  assert.equal(await rememberVerifiedCoderOutcome({...input,verify:async()=>assert.fail('invalid digest must not verify')}),false);
+  e[field]=original;
+ }
+ assert.equal(stored,null);
  assert.equal(await rememberVerifiedCoderOutcome({...input,verify:async()=>false}),false);
  assert.equal(stored,null);
  e.issue='SYNTAX';
