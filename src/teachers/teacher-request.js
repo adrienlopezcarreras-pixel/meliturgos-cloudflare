@@ -173,7 +173,8 @@ export function applyTeacherReview(request, review = {}) {
     request_id: request.request_id,
     target_sha: requestSha,
     verdict,
-    development_allowed: verdict === 'APPROVE_PLAN',
+    // Strategy recovery reviews are diagnostic, never implementation grants.
+    development_allowed: verdict === 'APPROVE_PLAN' && request.spec?.strategy_recovery_review?.kind !== 'STRATEGY_RECOVERY_REVIEW_ONLY',
     feedback: safeValue(review.feedback || ''),
     evidence: safeValue(review.evidence || []),
     provenance: safeValue({ ...(review.provenance || { teacher: 'external-teacher' }), target_sha: requestSha }),
