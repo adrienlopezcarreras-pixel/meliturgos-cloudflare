@@ -54,7 +54,7 @@ test('verified outcome reader deduplicates operations and CI runs', async () => 
   const pin = { model: LOCAL_PC_CODER_MODEL, modelDigest: 'a'.repeat(64) };
   const make = (n, runId) => {
     const operationId = 'local-' + String(n).repeat(64);
-    return { id: 'max2-verified-' + operationId, evidence_json: JSON.stringify({ ...pin, operationId, schema: 'mel.max2.verified-coder-outcome/v1', resultDigest: 'c'.repeat(64), baseCandidateSha: 'd'.repeat(40), candidateSha: 'e'.repeat(40), candidateBranch: 'candidate/test', runId }) };
+    return { id: 'max2-verified-' + operationId, evidence_json: JSON.stringify({ ...pin, operationId, schema: 'mel.max2.verified-coder-outcome/v1', resultDigest: 'c'.repeat(64), baseCandidateSha: 'd'.repeat(40), candidateSha: n.toString(16).padStart(40, '0'), candidateBranch: 'candidate/test', runId }) };
   };
   const first = make(1, 1);
   const malformed = make(5, 3);
