@@ -49,7 +49,7 @@ export async function rejectedLabelledProofPlan(db,job){
     AND json_extract(metadata_json,'$.job.requested_by')='mel-autonomy'
     AND json_extract(metadata_json,'$.job.optional_context.roadmap_id')=?
     AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.request_id')=?
-    AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_proof_format') IN ('details-en-v4','details-en-v5')
+    AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_proof_format')='details-en-v5'
     AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_planning_prompt_version')=7
     AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_proof_transport')='bounded-text-v1'
     LIMIT 1`).bind(hint.archive,hint.archived_at,job.id,job.optional_context.roadmap_id,hint.previous_request).first();
