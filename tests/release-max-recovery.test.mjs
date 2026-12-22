@@ -34,6 +34,23 @@ test('release workflow retains predeploy MAX intent only through a technical pau
  assert.equal(rememberedReleaseMax({paused:true,source:'owner-ui',reason:'owner-emergency-stop',max_remembered:true}),false);
 });
 
+test('MAX2 rollback resumes only after stable version proof and then requests a runtime tick',()=>{
+ const workflow=readFileSync(new URL('../.github/workflows/deploy-cloudflare-release.yml',import.meta.url),'utf8');
+ const rollback=workflow.slice(workflow.indexOf('      - name: Automatic rollback on failed production verification'));
+ const positions=[
+  'npx wrangler rollback "${PREVIOUS_CLOUDFLARE_VERSION_ID}"',
+  'node scripts/read-production-provenance.mjs > rollback-production-provenance.json',
+  "d.cloudflare_version_id!==process.env.PREVIOUS_CLOUDFLARE_VERSION_ID",
+  "'{\"phase\":\"max2-rollback-resume\"}'",
+  'owner_control_version=${PREDEPLOY_OWNER_CONTROL_VERSION}',
+  'actions/workflows/gen2-42-runtime-tick.yml/dispatches',
+ ].map(marker=>rollback.indexOf(marker));
+ assert.ok(positions.every((position,index)=>position>=0 && (!index || position>positions[index-1])));
+ assert.match(rollback,/PREDEPLOY_MAX2_CONTINUITY:-false/);
+ assert.match(rollback,/MAX2_ROLLBACK_ALREADY_RESUMED/);
+ assert.match(rollback,/MAX2 continuity could not be verified or resumed/);
+});
+
 test('successful verified release restores previously active MAX on the gated deployed SHA',()=>usingDb(async db=>{
  await owner(db);await pause(db);await pause(db,true);
  const stopped=await getAutonomyControl(db);

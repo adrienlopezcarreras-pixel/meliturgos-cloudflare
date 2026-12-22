@@ -141,6 +141,7 @@ test('public release gate preserves a signed delivery decision through the real 
  assert.equal((await publicControl()).max2_release_reauthorization_required,false);
  const binder=await preparePredeployRelease({DB:db,MEDIA_BUCKET:{head:async()=>null}});
  assert.equal(binder.autonomy.max2_release_reauthorization_required,false);
+ assert.equal(binder.autonomy.max2_continuity_preserved,true);
  assert.equal((await publicControl()).max2_release_reauthorization_required,false);
  f.env.MEL_DEPLOYED_GIT_SHA=nextSha;
  const ready=await f.pause('release-launch-bootstrap','NEW_RELEASE_AWAITING_OWNER_LAUNCH');
@@ -161,6 +162,72 @@ test('public release gate preserves a signed delivery decision through the real 
  assert.equal(live.max2_cutover,undefined);
  await f.stop();
  assert.equal((await publicControl()).max2_release_reauthorization_required,true);
+});
+
+for(const mode of ['resume','wrong-sha','wrong-owner','missing-digest','owner-stop','changed-policy','no-oidc']){
+ test('rollback resumes only the unchanged local owner decision: '+mode,async t=>{
+  const {maybeHandleReleaseLaunchBootstrap}=await import('../src/evolution/release-launch-bootstrap.js');
+  const f=await fixture(t),db=f.env.DB;
+  f.env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED='OWNER_SIGNED_CANDIDATE';
+  f.env.MEL_LAUNCH_BOOTSTRAP_TOKEN='a'.repeat(64);
+  const hold=await f.pause('release-launch-bootstrap','NEW_RELEASE_AWAITING_OWNER_LAUNCH');
+  const owner=await setOwnerMaxAutonomy(db,{source:'owner-release-command',reason:'owner-delivery-29',
+   expected_updated_at:hold.updated_at,enabled:true,paused:false,launch_approved_sha:sha,launch_gate_digest:digest,max2_one_click_policy:f.policy});
+  const binder=await preparePredeployRelease({DB:db,MEDIA_BUCKET:{head:async()=>null}});
+  assert.equal(binder.autonomy.max2_continuity_preserved,true);
+  await f.pause('release-rollback-restore','restore-predeploy-autonomy-state');
+  if(mode==='changed-policy')f.env.MEL_MAX2_ONE_CLICK_LOCAL_MODELS=f.env.MEL_MAX2_ONE_CLICK_LOCAL_MODELS.replace('test-pc','other-pc');
+  let prepares=0;
+  const invoke=()=>maybeHandleReleaseLaunchBootstrap(new Request(
+   `https://mel.test/api/internal/release-launch-bootstrap?expected_sha=${mode==='wrong-sha'?nextSha:sha}&owner_control_version=${owner.owner_control_version+(mode==='wrong-owner'?1:0)}`,
+   {method:'POST',headers:{'x-mel-github-oidc':'fixture','x-mel-launch-bootstrap':f.env.MEL_LAUNCH_BOOTSTRAP_TOKEN,'content-type':'application/json'},
+    body:JSON.stringify({phase:'max2-rollback-resume'})}),f.env,
+   {authorizeOidc:async()=>({ok:mode!=='no-oidc'}),prepare:async()=>{
+    prepares++;
+    if(mode==='owner-stop')await f.stop();
+    return {ok:true,readiness:{launch_ready:true,candidate_sha:sha,...(mode==='missing-digest'?{}:{gate_digest:digest})}};
+   },runAutonomyTick:()=>assert.fail('rollback must not dispatch duplicate work')});
+  const response=await invoke();
+  if(mode==='resume'){
+   assert.equal(response.status,200);
+   assert.equal((await response.json()).status,'MAX2_ROLLBACK_RESUMED');
+   const live=await f.read();
+   assert.equal(live.paused,false);
+   assert.equal(live.launch_approved_sha,sha);
+   assert.equal(candidateLaunch(f.env,live)?.deliveryRun,29);
+   assert.ok(max2OneClickIntentMatches(live.max2_one_click_intent,live,f.policy));
+   assert.equal((await (await invoke()).json()).status,'MAX2_ROLLBACK_ALREADY_RESUMED');
+   assert.equal(prepares,1);
+  }else{
+   assert.notEqual(response.status,200);
+   assert.equal((await f.read()).paused,true);
+   if(['wrong-sha','wrong-owner','changed-policy','no-oidc'].includes(mode))assert.equal(prepares,0);
+   if(mode==='owner-stop')assert.equal((await f.read()).owner_stopped,true);
+  }
+ });
+}
+
+test('concurrent rollback resume attempts claim the preserved decision once',async t=>{
+ const {maybeHandleReleaseLaunchBootstrap}=await import('../src/evolution/release-launch-bootstrap.js');
+ const f=await fixture(t),db=f.env.DB;
+ f.env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED='OWNER_SIGNED_CANDIDATE';
+ const hold=await f.pause('release-launch-bootstrap','NEW_RELEASE_AWAITING_OWNER_LAUNCH');
+ const owner=await setOwnerMaxAutonomy(db,{source:'owner-release-command',reason:'owner-delivery-29',
+  expected_updated_at:hold.updated_at,enabled:true,paused:false,launch_approved_sha:sha,launch_gate_digest:digest,max2_one_click_policy:f.policy});
+ await preparePredeployRelease({DB:db,MEDIA_BUCKET:{head:async()=>null}});
+ await f.pause('release-rollback-restore','restore-predeploy-autonomy-state');
+ let count=0,release;
+ const ready=new Promise(resolve=>{release=resolve;});
+ const prepare=async()=>{if(++count===2)release();await ready;return f.prepare();};
+ const invoke=()=>maybeHandleReleaseLaunchBootstrap(new Request(
+  `https://mel.test/api/internal/release-launch-bootstrap?expected_sha=${sha}&owner_control_version=${owner.owner_control_version}`,
+  {method:'POST',headers:{'x-mel-github-oidc':'fixture','content-type':'application/json'},
+   body:JSON.stringify({phase:'max2-rollback-resume'})}),f.env,{authorizeOidc:async()=>({ok:true}),prepare});
+ const responses=await Promise.all([invoke(),invoke()]);
+ assert.deepEqual(responses.map(r=>r.status).sort(),[200,409]);
+ const live=await f.read();
+ assert.equal(candidateLaunch(f.env,live)?.deliveryRun,29);
+ assert.ok(max2OneClickIntentMatches(live.max2_one_click_intent,live,f.policy));
 });
 
 test('release continuity fails closed for changed model policy and missing exact gate digest',async t=>{
