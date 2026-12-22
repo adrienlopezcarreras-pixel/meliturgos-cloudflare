@@ -154,7 +154,7 @@ const stemOf = word => word.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toL
 // Localization first (Agentless): rank repository source paths by the roadmap
 // item's own words so the mentor sees the code it must change, not fallbacks.
 export function rankGoalPaths(goal, paths = [], limit = 2) {
-  const subject = String(goal || '').replace(/\s*\|\s*OBJECTIF\s[\s\S]*$/, '').replace(/^\[[^\]]*\]/, '');
+  const subject = String(goal || '').normalize('NFC').replace(/\s*\|\s*OBJECTIF\s[\s\S]*$/, '').replace(/^\[[^\]]*\]/, '');
   const stems = [...new Set((subject.match(/[\p{L}_]{4,}/gu) || [])
     .map(word => word.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase())
     .filter(word => !PATH_STOPWORDS.has(word))
