@@ -106,3 +106,24 @@ export function matchesVerifiedCoderCandidateCi(candidate,proof){
   Number.isSafeInteger(proof.run_id)&&proof.run_id>0&&
   proof.head_sha===candidate.sha&&proof.head_branch===candidate.branch;
 }
+
+// Keep verified outcomes separate from parser observations and generic prompt memory.
+// verify must recheck the operation-to-candidate binding and remote CI evidence.
+export async function rememberVerifiedCoderOutcome({db,job,operationId,candidate,proof,verify}={}){
+ const key=contractKey(job);
+ if(!db?.prepare||!key||!job.id||!/^local-[a-f0-9]{64}$/.test(operationId)||
+    !matchesVerifiedCoderCandidateCi(candidate,proof)||typeof verify!=='function')return false;
+ const observation=await db.prepare('SELECT job_id,goal,evidence_json FROM mentor_lessons WHERE id=? AND kind=? AND outcome=? LIMIT 1')
+  .bind('max2-coder-'+operationId,kind,'OBSERVED').first();
+ if(observation?.job_id!==job.id||observation.goal!==key)return false;
+ let e;
+ try{e=JSON.parse(observation.evidence_json);}catch{return false;}
+ if(e?.schema!==schema||e.operationId!==operationId||e.issue!=='PARSED'||e.validation?.validated!==false||
+    !digest(e.resultDigest)||!digest(e.modelDigest)||![LOCAL_PC_MODEL,LOCAL_PC_CODER_MODEL].includes(e.model))return false;
+ const evidence={schema:'mel.max2.verified-coder-outcome/v1',operationId,model:e.model,modelDigest:e.modelDigest,
+  resultDigest:e.resultDigest,candidateSha:candidate.sha,candidateBranch:candidate.branch,runId:proof.run_id};
+ if(await verify(Object.freeze({...evidence}))!==true)return false;
+ const result=await db.prepare('INSERT OR IGNORE INTO mentor_lessons (id,job_id,goal,kind,lesson,evidence_json,outcome,score,tags_json,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)')
+  .bind('max2-verified-'+operationId,job.id,key,kind,'VERIFIED_CI',JSON.stringify(evidence),'VERIFIED_CI',0,'[]',Date.now()).run();
+ return result?.meta?.changes===1;
+}
