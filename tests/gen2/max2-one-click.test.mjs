@@ -243,3 +243,20 @@ test('completed work frees the next local mission once, a pending execution reta
   }finally{f.db.close();}
  }
 });
+
+test('adaptive one-click persists the exact selected model in review and grant',async()=>{
+ const f=await fixture({adaptive:true});try{
+  const policy=readMax2OneClickPolicy(f.env);
+  assert.equal(policy.adaptiveImplementation,true);
+  const result=await f.run();assert.equal(result.ok,true,JSON.stringify(result));
+  const saved=await f.snapshot();
+  assert.equal(saved.max2_one_click_intent,undefined);
+  assert.deepEqual(saved.max2_one_click_review.selectedImplementationSpec,policy.implementationSpec);
+  assert.deepEqual(saved.max2_cutover.implementationSpec,policy.implementationSpec);
+  assert.equal(saved.max2_cutover.executionPolicy,'LOCAL_ONLY');
+  assert.equal(saved.max2_cutover.localPublication,false);
+  assert.equal((await readMax2OwnerCutover(f.db,f.job)).allowed,true);
+  assert.equal((await f.run()).ok,false);
+  assert.deepEqual(await f.snapshot(),saved);
+ }finally{f.db.close();}
+});
