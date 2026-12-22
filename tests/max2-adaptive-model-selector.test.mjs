@@ -195,3 +195,19 @@ test('verified learning breaks comparable local coder ties without granting auth
   assert.equal((await selectAdaptiveLocalModel({...input,verifiedCoderSuccesses:new Map([[LOCAL_PC_CODER_MODEL,1],[LOCAL_PC_MODEL,n]])})).model,LOCAL_PC_CODER_MODEL);
  }
 });
+
+
+test('complexity changes the selected pinned model under identical medium CPU load', async () => {
+  const readiness = { ok: true, execution_policy: 'LOCAL_ONLY', device_id: 'pc-1', profile: 'light', adaptive_telemetry: { cpu_percent: 40 } };
+  const general = { model: LOCAL_PC_MODEL, deviceId: 'pc-1', modelDigest: 'a'.repeat(64) };
+  const coder = { ...general, model: LOCAL_PC_CODER_MODEL, modelDigest: 'b'.repeat(64) };
+  for (const [content, expected] of [['small patch', general], ['function ' + 'x'.repeat(1300), coder]]) {
+    const result = await recommendPinnedAdaptiveModel({ readiness, modelSpecs: [general, coder], phase: 'IMPLEMENT', messages: [{ role: 'user', content }] });
+    assert.equal(result.ok, true);
+    assert.equal(result.model, expected.model);
+    assert.equal(result.modelDigest, expected.modelDigest);
+    assert.equal(result.deviceId, expected.deviceId);
+    assert.equal(result.cloudFallbackAllowed, false);
+    assert.equal(result.activationAuthorized, false);
+  }
+});
