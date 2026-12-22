@@ -26,19 +26,44 @@ async function fixture(t){
  const stop=()=>setOwnerMaxAutonomy(DB,{enabled:false,paused:true,source:'owner-ui',reason:'owner-stop'});
  const prepare=async()=>({ok:true,readiness:{launch_ready:true,candidate_sha:env.MEL_DEPLOYED_GIT_SHA,gate_digest:'f'.repeat(64)}});
  const resume=(control,fn=prepare)=>resumeLocalSchedule({env,sha:env.MEL_DEPLOYED_GIT_SHA,control,prepare:fn});
- return {env,launch,stop,pause,prepare,resume,policy,read:()=>getAutonomyControl(DB)};
+ const restore=async(control,fn=prepare)=>{
+  const {maybeHandleReleaseLaunchBootstrap}=await import('../src/evolution/release-launch-bootstrap.js');
+  env.MEL_LAUNCH_BOOTSTRAP_TOKEN='a'.repeat(64);
+  return maybeHandleReleaseLaunchBootstrap(new Request(
+   `https://mel.test/api/internal/release-launch-bootstrap?release_restore=true&verified_control_version=${control.updated_at}&release_owner_control_version=${control.owner_control_version}`,
+   {method:'POST',headers:{'x-mel-launch-bootstrap':env.MEL_LAUNCH_BOOTSTRAP_TOKEN,'content-type':'application/json'},
+    body:JSON.stringify({phase:'gen2-42-owner-max'})}),env,{prepare:fn,runAutonomyTick:async()=>({ok:true})});
+ };
+ return {env,launch,stop,pause,prepare,resume,restore,policy,read:()=>getAutonomyControl(DB)};
 }
 
-for(const deployed of [sha,nextSha])test('owner schedule resumes once after verified release '+deployed[0],async t=>{
+test('scheduled ticks cannot resume a release while production proofs are unfinished',async t=>{
+ const f=await fixture(t);
+ await f.pause('release-predeploy-binder','predeploy-release-safety');
+ f.env.MEL_DEPLOYED_GIT_SHA=nextSha;
+ const held=await f.pause('release-launch-bootstrap','NEW_RELEASE_AWAITING_OWNER_LAUNCH');
+ let preparations=0;
+ const result=await f.resume(held,async()=>{preparations++;return f.prepare();});
+ assert.equal(preparations,0);
+ assert.equal(result.paused,true);
+ assert.equal((await f.read()).max_autonomy,false);
+ const tick=await runAutonomyRuntimeTick(f.env,{prepareLaunch:async()=>{preparations++;return f.prepare();}});
+ assert.equal(tick.paused,true);
+ assert.equal(tick.advanced,false);
+ assert.equal(preparations,0);
+});
+
+for(const deployed of [sha,nextSha])test('verified release restores the owner schedule once '+deployed[0],async t=>{
  const f=await fixture(t);
  const before=await f.pause('release-predeploy-binder','predeploy-release-safety');
  assert.equal(before.max_remembered,true);
  assert.equal((await f.resume(before,()=>assert.fail())).paused,true);
  f.env.MEL_DEPLOYED_GIT_SHA=deployed;
  const held=await f.pause('release-launch-bootstrap','NEW_RELEASE_AWAITING_OWNER_LAUNCH');
- assert.equal((await f.resume(held,async()=>({ok:false}))).paused,true);
- const results=await Promise.all(Array.from({length:8},()=>f.resume(held)));
+ assert.equal((await f.restore(held,async()=>({ok:false}))).status,409);
+ assert.equal((await f.restore(held)).status,200);
  const live=await f.read();
+ const results=await Promise.all(Array.from({length:8},()=>f.resume(live)));
  assert.ok(results.every(c=>c.updated_at===live.updated_at));
  assert.equal(live.paused,false);
  assert.equal(live.max_autonomy,true);
@@ -54,8 +79,8 @@ for(const deployed of [sha,nextSha])test('owner schedule resumes once after veri
 
 test('a click on Stop during readiness wins and every subsequent tick stays stopped',async t=>{
  const f=await fixture(t);
- const hold=await f.pause('release-launch-bootstrap','NEW_RELEASE_AWAITING_OWNER_LAUNCH');
- const stopped=await f.resume(hold,async()=>{await f.stop();return f.prepare();});
+ f.env.MEL_DEPLOYED_GIT_SHA=nextSha;
+ const stopped=await f.resume(f.launch,async()=>{await f.stop();return f.prepare();});
  assert.equal(stopped.owner_stopped,true);
  assert.equal(stopped.max2_continuity,undefined);
  for(let i=0;i<4;i++){
@@ -89,7 +114,8 @@ test('signed delivery survives a verified release until a concurrent owner stop'
  f.env.MEL_DEPLOYED_GIT_SHA=nextSha;
  const paused=await f.pause('release-launch-bootstrap','NEW_RELEASE_AWAITING_OWNER_LAUNCH');
  assert.equal(candidateLaunch(f.env,paused),null);
- const results=await Promise.all(Array.from({length:8},()=>f.resume(paused)));
+ assert.equal((await f.restore(paused)).status,200);
+ const results=await Promise.all(Array.from({length:8},async()=>f.resume(await f.read())));
  const scope=candidateLaunch(f.env,await f.read());
  assert.equal(scope?.workerSha,nextSha);
  assert.equal(scope.deliveryRun,14);
@@ -247,9 +273,10 @@ for(const mode of ['pending','bound','stop','damaged','revoked','changed-owner',
    await f.resume(paused,()=>assert.fail('an invalid signal cannot authorize launch'));
    assert.equal((await f.read()).paused,true);return;
   }
-  await f.resume(paused,async()=>({ok:true,readiness:{launch_ready:true,candidate_sha:sha,gate_digest:digest}}));
+  assert.equal((await f.restore(paused,async()=>({ok:true,readiness:{launch_ready:true,candidate_sha:sha,gate_digest:digest}}))).status,409);
   assert.equal((await f.read()).paused,true);
-  await Promise.all(Array.from({length:8},()=>f.resume(paused)));
+  assert.equal((await f.restore(paused)).status,200);
+  await Promise.all(Array.from({length:8},async()=>f.resume(await f.read())));
   const live=await f.read();
   assert.equal(live.paused,false);
   assert.equal(live.launch_approved_sha,nextSha);
@@ -293,7 +320,7 @@ test('preliminary release proof cannot start MAX before the final release pause'
  await phase(false);
  const ready=await f.read();
  assert.equal(ready.source,'release-launch-bootstrap');
- await f.resume(ready);
+ assert.equal((await f.restore(ready)).status,200);
  assert.equal(candidateLaunch(f.env,await f.read())?.deliveryRun,29);
  await f.stop();await phase(true);await phase(false);
  assert.equal((await f.read()).owner_stopped,true);
