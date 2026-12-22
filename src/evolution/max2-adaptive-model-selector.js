@@ -66,6 +66,9 @@ export function assessLocalResources(telemetry = {}, profile = 'light') {
   const load = !cpuOk ? 'high' : cpu < 25 ? 'low' : 'medium';
   return Object.freeze({
     available: cpuOk && profileOk && ramOk && idleOk && freshOk,
+    // Presence is not consent, VRAM capacity, or proof of GPU execution.
+    gpuAvailable: typeof telemetry?.gpu_available === 'boolean' ? telemetry.gpu_available : null,
+    gpuComputeProven: false,
     ramOk,
     requiredRamMb,
     cpuBudgetPercent,
