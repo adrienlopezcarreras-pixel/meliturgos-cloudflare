@@ -175,7 +175,7 @@ export function rankGoalPaths(goal, paths = [], limit = 2) {
 
 export function inspectionGoalTerms(job) {
   // The appended manifest status list is not part of this item's subject.
-  const text = String(job?.goal || '').replace(/\s*\|\s*OBJECTIF\s[\s\S]*$/, '').toLowerCase();
+  const text = String(job?.goal || '').replace(/\s*\|\s*OBJECTIF\s[\s\S]*$/, '').normalize('NFC').toLowerCase();
   const terms = [];
   for (const [needle, term] of GOAL_TERMS) {
     if (text.includes(needle) && !terms.includes(term)) terms.push(term);
