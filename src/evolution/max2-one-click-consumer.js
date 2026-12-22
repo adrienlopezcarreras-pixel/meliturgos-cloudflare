@@ -83,7 +83,8 @@ export async function consumeMax2OneClickIntent({env,job,runtimeLeaseOwner,signa
   const safetyReviewDigest=await hash(review);
   const request=normalizeMax2CutoverRequest({schema:'mel.max2.cutover-request/v1',confirm:true,
     jobId:review.jobId,workerSha,candidateSha:review.candidateSha,teacherRequestId:review.teacherRequestId,
-    safetyReviewDigest,executionPolicy:'LOCAL_ONLY',localPublication:Boolean(candidateScope),modelSpecs:policy.modelSpecs,
+    safetyReviewDigest,executionPolicy:'LOCAL_ONLY',localPublication:Boolean(candidateScope),
+    ...(policy.missionDecomposition===true?{missionDecomposition:true}:{}),modelSpecs:policy.modelSpecs,
     implementationSpec,ttlMinutes:policy.ttlMinutes});
   if(!request||!canAuthorizeMax2Pilot(current,request))return wait('MAX2_ONE_CLICK_EXACT_REVIEW_REQUIRED');
   const at=now();
