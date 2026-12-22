@@ -622,3 +622,24 @@ test('pinned implementation in progress cannot be replaced by a different model 
  assert.equal(dispatches(),1);
  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n,1);
 }));
+
+test('verified local receipt exposes only normalized inference metrics',()=>fixture(async({run,db,dispatches})=>{
+ const initial=await run();assert.equal(initial.kind,'MAX2_LOCAL_RESULT_OBSERVED');
+ assert.equal(initial.performance,undefined);
+ const row=await db.prepare('SELECT result_json FROM computer_commands WHERE id=?').bind(initial.commandId).first();
+ const value=JSON.parse(row.result_json);
+ value.outputs[0].inference_metrics={output_tokens:24,eval_duration_ns:1200000000,tokens_per_second:20,gpu_evidence:'OLLAMA_VRAM_RESIDENCY_REPORTED',gpu_vram_bytes:2147483648};
+ const update=()=>db.prepare('UPDATE computer_commands SET result_json=? WHERE id=?').bind(JSON.stringify(value),initial.commandId).run();
+ await update();
+ const observed=await run();assert.equal(observed.kind,'MAX2_LOCAL_RESULT_OBSERVED');
+ assert.deepEqual(observed.performance,value.outputs[0].inference_metrics);
+ value.outputs[0].inference_metrics.gpu_vram_bytes=-1;
+ await update();
+ const invalid=await run();assert.equal(invalid.performance.gpu_evidence,'UNVERIFIED');
+ assert.equal(invalid.performance.gpu_vram_bytes,null);
+ value.outputs[0].ollama_cloud_disabled=false;
+ await update();
+ const blocked=await run();assert.equal(blocked.code,'MAX2_LOCAL_RESULT_UNVERIFIED');
+ assert.equal(blocked.performance,undefined);
+ assert.equal(dispatches(),1);
+}));
