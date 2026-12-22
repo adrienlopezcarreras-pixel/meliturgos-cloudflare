@@ -1496,7 +1496,7 @@ async function controlState(request,env,a,url){
    const fence=await readMax2LocalCommandClaimFence({env,row:command,plan,mode:'running'});
    const live=await runningCommandPermitted(env.DB,command,plan,fence);
    if(!live)return json({ok:true,permitted:false,code:fence.code||"MAX2_LOCAL_COMMAND_AUTHORITY_REQUIRED"});
-  }catch{return json({ok:true,permitted:false,code:"MAX2_LOCAL_COMMAND_AUTHORITY_REQUIRED"});}
+  }catch{return json({ok:true,permitted:false,code:"MAX2_LOCAL_COMMAND_AUTHORITY_CHECK_UNAVAILABLE"});}
  }
  if(requiresPowerShellPermission(plan)){
   const grant=await checkPowerShellGrant(env,a.device.id,plan);
