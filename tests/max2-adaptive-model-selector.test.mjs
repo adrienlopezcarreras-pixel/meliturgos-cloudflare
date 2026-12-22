@@ -274,3 +274,21 @@ test('adaptive CPU admission reserves the canonical profile budget', async () =>
     }
   }
 });
+
+
+test('adaptive CPU threshold honors admitted contract without accepting arbitrary limits', async () => {
+  const base = { free_ram_mb: 8192, active_jobs: 0, observed_at: Date.now(), gpu_available: false };
+  for (const [profile, cpu_percent, boundary] of [['balanced', 40, 45], ['performance', 15, 20]]) {
+    const telemetry = { ...base, cpu_percent };
+    assert.equal(assessLocalResources(telemetry, profile).available, false);
+    assert.equal(assessLocalResources({ ...telemetry, cpu_threshold_percent: 70 }, profile).available, false);
+    assert.equal(assessLocalResources({ ...telemetry, cpu_threshold_percent: 80 }, profile).available, true);
+    assert.equal(assessLocalResources({ ...telemetry, cpu_percent: boundary, cpu_threshold_percent: 80 }, profile).available, false);
+  }
+  assert.equal(assessLocalResources({ ...base, cpu_percent: 55, cpu_threshold_percent: 80 }, 'light').available, false);
+  for (const cpu_threshold_percent of [null, undefined, '80', 75, 100, NaN, Infinity]) {
+    const result = await selectAdaptiveLocalModel({ telemetry: { ...base, cpu_percent: 5, cpu_threshold_percent } });
+    assert.equal(result.ok, false);
+    assert.equal(result.cloudFallbackAllowed, false);
+  }
+});
