@@ -31,6 +31,7 @@ test('questions use only exact archived terminal result bytes and never copy unt
  assert.deepEqual(ids,['PATH','EMPTY']);
  assert.doesNotMatch(incidentLearningQuestionText(ids),/untrusted content/);
  for(const mutate of [
+  a=>delete a.localJournal[0].schema,a=>a.localJournal[1].schema='unknown/v1',
   a=>a.localJournal.reverse(),a=>a.localJournal[1].commandId='c0',a=>a.localJournal[1].sessionId='s0',
   a=>a.workDag.max2_authority.jobId='other',a=>a.workDag.status='RUNNING',
   a=>a.workDag.nodes[1].result.resultDigest=a.proofs[0].resultDigest,
