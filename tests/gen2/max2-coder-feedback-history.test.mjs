@@ -10,11 +10,13 @@ test('current mission observations do not hide earlier coder feedback', async ()
  const evidence_json=JSON.stringify({schema:'mel.max2.coder-observation/v1',operationId,
   resultDigest:'b'.repeat(64),modelDigest:'c'.repeat(64),issue:'SYNTAX',validation:{validated:false}});
  const rows=['current','previous'].map(job_id=>({id:'max2-coder-'+operationId,job_id,evidence_json}));
+ const parsed={...rows[1],job_id:'recent',evidence_json:JSON.stringify({...JSON.parse(evidence_json),issue:'PARSED'})};
+ rows.splice(1,0,parsed);
  const db={prepare(sql){
   return {bind(kind,goal,outcome,excluded){
    assert.equal(goal,id+'@'+revision);
    assert.equal(outcome,'OBSERVED');
-   return {first:async()=>rows.find(row=>!sql.includes('job_id<>?')||row.job_id!==excluded)};
+   return {first:async()=>rows.find(row=>(!sql.includes('job_id<>?')||row.job_id!==excluded)&&(!sql.includes('json_extract')||JSON.parse(row.evidence_json).issue!=='PARSED'))};
   }};
  }};
  assert.equal(await previousCoderFeedback(db,job),'SYNTAX');
