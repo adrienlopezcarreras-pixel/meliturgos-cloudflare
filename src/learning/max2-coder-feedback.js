@@ -165,7 +165,7 @@ export function matchesCoderPublication(job,evidence){
   intent.executionPolicy==='LOCAL_ONLY'&&intent.receiptId===evidence.operationId&&
   intent.model===evidence.model&&intent.modelDigest===evidence.modelDigest&&
   provenance?.source==='max2-receipt-code'&&provenance.executionPolicy==='LOCAL_ONLY'&&
-  provenance.receiptId===evidence.operationId&&provenance.resultDigest===evidence.resultDigest&&
+  provenance.receiptId===evidence.operationId&&provenance.model===evidence.model&&provenance.resultDigest===evidence.resultDigest&&
   provenance.modelDigest===evidence.modelDigest&&prep.candidate_sha===evidence.baseCandidateSha&&
   prep.candidate_branch===evidence.candidateBranch&&publication?.schema==='mel.max2.bridge-publication/v1'&&
   digest(publication.planDigest)&&publication.planDigest===intent.planDigest&&
