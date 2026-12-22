@@ -1314,7 +1314,10 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
    const storedReview=recoveryOnly?saved?.result_json?.max2_strategy_recovery_review?.review:
     answer.verdict==='REJECT'?saved?.result_json?.teacher_bridge?.review:saved?.result_json?.last_teacher_review;
    if(recoveryOnly&&(storedReview?.development_allowed!==false||
-      saved?.result_json?.max2_strategy_recovery_review?.executionAuthorized!==false))
+      saved?.result_json?.max2_strategy_recovery_review?.executionAuthorized!==false||
+      saved?.result_json?.max2_strategy_recovery_review?.replay!==false||
+      saved?.result_json?.max2_strategy_recovery_review?.targetSha!==identity.candidateSha||
+      saved?.result_json?.max2_strategy_recovery_review?.requestId!==identity.requestId))
     return wait('MAX2_LOCAL_TEACHER_PERSISTENCE_UNVERIFIED');
    if(applied.duplicate||saved?.status!==expectedStatus||storedReview?.request_id!==identity.requestId||
       storedReview?.verdict!==answer.verdict)return wait('MAX2_LOCAL_TEACHER_PERSISTENCE_UNVERIFIED');
