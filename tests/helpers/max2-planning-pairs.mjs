@@ -54,7 +54,7 @@ async function completedPlans(f,j,variant){
  return {work,journal};
 }
 const configuration=v=>({runtimeGenerated:true,correctedPrompt:true,paired:v===6,proofTask:v===7,planningVersion:v});
-for(const code of ['SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE','SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED','SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED'])
+for(const code of ['SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE','SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED','SOVEREIGNTY_AI_OWNER_AUTHORITY_CHECK_UNAVAILABLE','SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED'])
 for(const v of [5,6,7])test('mixed plan V'+v+' '+code+' retains both receipts and requires a new review after a terminal second reply',()=>fixture(async f=>{
  let history;
  const {out,job}=await rotatedApproval(f,{mutate:async(f,j)=>{history=await completedPlans(f,j,({db})=>db.prepare("UPDATE computer_commands SET error_code=? WHERE id='planned-1'").bind(code).run());}});
