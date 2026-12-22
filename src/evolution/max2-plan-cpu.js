@@ -50,7 +50,7 @@ export async function inspectCpuPlanAbort({env,job,record,op,payload,row,now}){
  const previous=new Set(),seen=new Set();
  for(const key of archives){
   const entries=j[key]??[];
-  if(!Array.isArray(entries)||entries.some(h=>!h?.receipt?.commandId||h.receipt.commandId===record.commandId))return null;
+  if(!Array.isArray(entries)||entries.some(h=>typeof h?.receipt?.commandId!=='string'||!h.receipt.commandId.trim()||typeof h.receipt.operationId!=='string'||!h.receipt.operationId.trim()||h.receipt.commandId===record.commandId))return null;
   for(const h of entries){
    if(seen.has(h.receipt.commandId))return null;
    seen.add(h.receipt.commandId);
