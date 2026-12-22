@@ -692,6 +692,9 @@ async function inspectCandidateCodeUnbounded(env, job, { fetchImpl = fetch, mini
         if (!file) throw error;
       }
       signal?.throwIfAborted();
+      // A reconstructed source has normalized line endings. Record its
+      // coverage explicitly without claiming byte-identical blob content.
+      const segmented = Number.isSafeInteger(file.total_lines) && file.partial === false;
       if(contractPaths.includes(path)&&file.path===path&&file.branch===snapshotSha&&file.repository===repository){
         contractFiles.push({path,content:file.content});
       }
@@ -700,6 +703,7 @@ async function inspectCandidateCodeUnbounded(env, job, { fetchImpl = fetch, mini
         path: file.path,
         sha: file.sha || '',
         bytes: new TextEncoder().encode(file.content || '').length,
+        ...(segmented ? {read_mode:'segmented',start_line:1,end_line:file.total_lines,total_lines:file.total_lines} : {}),
         branch: file.branch,
         repository: file.repository,
       });
