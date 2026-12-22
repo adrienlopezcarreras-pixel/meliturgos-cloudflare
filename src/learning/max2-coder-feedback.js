@@ -118,7 +118,7 @@ export async function rememberVerifiedCoderOutcome({db,job,operationId,candidate
  if(existing||job.id!==jobId||contractKey(job)!==key)return false;
  const observation=await db.prepare('SELECT job_id,goal,evidence_json FROM mentor_lessons WHERE id=? AND kind=? AND outcome=? LIMIT 1')
   .bind('max2-coder-'+operationId,kind,'OBSERVED').first();
- if(!observation||observation.job_id!==jobId||job.id!==jobId||observation.goal!==key)return false;
+ if(!observation||observation.job_id!==jobId||job.id!==jobId||observation.goal!==key||contractKey(job)!==key)return false;
  let e;
  try{e=JSON.parse(observation.evidence_json);}catch{return false;}
  if(e?.schema!==schema||e.operationId!==operationId||e.issue!=='PARSED'||e.validation?.validated!==false||
