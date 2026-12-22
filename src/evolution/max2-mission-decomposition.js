@@ -115,3 +115,29 @@ export async function persistMax2MissionDecomposition({ repository, dag, fence }
   await verifyWorkDag(saved);
   return structuredClone(saved);
 }
+
+// Reload without dispatch or repair. A stale candidate or lost lease must
+// never turn a persisted checkpoint into a new execution authorization.
+export async function loadMax2MissionDecomposition({ repository, jobId, candidateSha, fence } = {}) {
+  const fail = code => { throw Object.assign(new Error(code), { code }); };
+  if (!repository?.get || typeof jobId !== 'string' || !jobId.trim() ||
+      typeof candidateSha !== 'string' || !/^[a-f0-9]{40}$/i.test(candidateSha) ||
+      typeof fence !== 'function' || !await fence()) fail('MAX2_DECOMPOSITION_AUTHORITY_REQUIRED');
+  const job = await repository.get(jobId);
+  if (!job || job.id !== jobId || job.status === 'CANCELLED' ||
+      job.result_json?.teacher_bridge?.request?.candidate?.sha !== candidateSha)
+    fail('MAX2_DECOMPOSITION_BINDING_INVALID');
+  const dag = job.result_json?.max2_mission_decomposition;
+  if (!dag) {
+    if (!await fence()) fail('MAX2_DECOMPOSITION_AUTHORITY_REQUIRED');
+    return null;
+  }
+  await verifyWorkDag(dag);
+  if (dag.job_id !== jobId || dag.goal !== job.goal || dag.candidate_branch !== job.candidate_branch ||
+      dag.candidate_sha !== candidateSha || dag.nodes.some(n => n.kind !== 'TASK' || n.idempotent !== false))
+    fail('MAX2_DECOMPOSITION_BINDING_INVALID');
+  validateMax2MissionDecomposition(dag.nodes.map(n => ({ id: n.id, depends_on: n.depends_on,
+    goal: n.payload?.goal, acceptance: n.payload?.acceptance })));
+  if (!await fence()) fail('MAX2_DECOMPOSITION_AUTHORITY_REQUIRED');
+  return structuredClone(dag);
+}
