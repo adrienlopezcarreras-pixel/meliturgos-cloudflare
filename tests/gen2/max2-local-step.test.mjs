@@ -587,3 +587,12 @@ test('CPU recovery rejects incomplete evidence without touching storage',async()
   assert.equal(await inspectCpuPlanAbort({...valid,row:{plan_json}}),null);
  }
 });
+
+
+test('French autonomy goals locate relevant English source paths',async()=>{
+ const {rankGoalPaths}=await import('../../src/evolution/autonomy-implementation-planner.js');
+ const paths=['src/work/work-dag.js','src/evolution/passive-state-recovery.js','src/evolution/autonomy-implementation-planner.js','src/evolution/max2-incident-learning.js','src/dev/unrelated.js'];
+ for(const [goal,path] of [['décomposition','src/work/work-dag.js'],['récupération','src/evolution/passive-state-recovery.js'],['planification','src/evolution/autonomy-implementation-planner.js'],['apprentissage','src/evolution/max2-incident-learning.js']]){
+  assert.equal(rankGoalPaths(goal,paths,1)[0],path,goal);
+ }
+});
