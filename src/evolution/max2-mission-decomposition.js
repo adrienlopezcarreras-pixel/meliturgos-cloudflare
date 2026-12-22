@@ -639,7 +639,9 @@ export async function advanceMax2DecompositionTask({ repository, jobId, candidat
     planDigest: await max2DecompositionPlanDigest(checkpoint), node: structuredClone(node) };
   if (!await fence()) return wait('MAX2_DECOMPOSITION_AUTHORITY_REQUIRED');
   // Adapter exceptions leave the durable reservation intact for observation.
-  const evidence = await (fresh ? dispatch : observe)(input);
+  // Never expose the same mutable input to the verifier or repository.
+  const evidence = await (fresh ? dispatch : observe)(structuredClone(input));
+  if (!await fence()) return wait('MAX2_DECOMPOSITION_AUTHORITY_REQUIRED');
   if (!evidence) return wait('MAX2_DECOMPOSITION_EXECUTION_UNCONFIRMED');
   const saved = await completeMax2DecompositionTask({ ...binding, nodeId: node.id, evidence, verifyEvidence });
   return { kind: 'MAX2_DECOMPOSITION_TASK_VERIFIED', nodeId: node.id,
