@@ -1494,6 +1494,7 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
         reconciliation,candidate_ci:candidateCI,completions,ensured:{created:ensured.created,next:ensured.next||null},
         job:{id:job.id,status:current?.status||job.status,goal:job.goal,roadmap_id:job.optional_context?.roadmap_id||null},
         ...(pilot.teacher?{teacher:pilot.teacher}:{}),...(pilot.teacherMirror?{teacher_mirror:pilot.teacherMirror}:{}),
+        ...(pilot.strategyRecovery?{strategy_recovery:pilot.strategyRecovery}:{}),
         implementation:pilot.implementation?{status:pilot.implementation.status}:null,bridge_preparation:pilot.bridgePreparation?{
           status:pilot.bridgePreparation.status,reused:pilot.bridgePreparation.reused===true,candidate_sha:pilot.bridgePreparation.candidate_sha,
           candidate_branch:pilot.bridgePreparation.candidate_branch,files:pilot.bridgePreparation.files,tests:pilot.bridgePreparation.tests}:null,
