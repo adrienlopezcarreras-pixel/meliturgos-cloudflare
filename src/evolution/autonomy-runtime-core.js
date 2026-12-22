@@ -796,7 +796,9 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
           const result=current.result_json,history=result.teacher_bridge_history??[];
           if(!Array.isArray(history)||history.length>=20)
             throw Object.assign(new Error('MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'),{code:'MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'});
-          const archived={...result.teacher_bridge,status:'STALE',stale_reason:'STRATEGY_CANDIDATE_SHA_DRIFT',current_candidate_sha:head.sha};
+          const archived={...result.teacher_bridge,status:'STALE',stale_at:new Date().toISOString(),
+            stale_reason:'STRATEGY_CANDIDATE_SHA_DRIFT',current_candidate_sha:head.sha,
+            strategy_recovery_review:result.max2_strategy_recovery_review,strategy_council:result.max2_strategy_council??null};
           const saved=await repository.update(current.id,{result_json:{...result,teacher_bridge:null,
             teacher_bridge_history:[...history,archived]}},{expected:current});
           if(saved?.result_json?.teacher_bridge!==null||JSON.stringify(saved.result_json.teacher_bridge_history?.at(-1))!==JSON.stringify(archived))
