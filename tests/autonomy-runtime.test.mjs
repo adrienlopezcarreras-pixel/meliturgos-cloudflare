@@ -945,3 +945,36 @@ test('Teacher recovers a large immutable source only after complete bounded cove
     assert.equal(reads, tooManyLines ? 21 : oversized ? 2 : drift ? 3 : 4);
   }
 });
+
+
+test('segmented Teacher inspection timeout cannot persist a late request', async () => {
+  const fixture = runtimeFixture();
+  const first = await runAutonomyRuntimeTick(fixture.env,{fetchImpl:fixture.fetchImpl,repository:fixture.repository});
+  const previous = await fixture.repository.get(first.job.id);
+  const job = await fixture.repository.create({id:'segmented-inspection-timeout',requested_by:'owner-chat',goal:'inspect existing code'});
+  await fixture.repository.update(job.id,{plan_json:{preflight:previous.plan_json.preflight}});
+  fixture.env.MEL_AUTONOMY_INSPECTION_BUDGET_MS=500;
+  const path='AUTONOMY_STATE.json';
+  const source=Array.from({length:401},()=> 'x'.repeat(500)).join('\n');
+  let reads=0, signal, resume;
+  const response=()=>Response.json({type:'file',path,size:Buffer.byteLength(source),
+    sha:'d'.repeat(40),encoding:'base64',content:Buffer.from(source).toString('base64')});
+  await assert.rejects(prepareAutonomyTeacherRequest({env:fixture.env,repository:fixture.repository,job,
+    fetchImpl:async(url,options)=>{
+      if(String(url).includes('/contents/'+path+'?ref='+CANDIDATE_HEAD_SHA)){
+        reads++;
+        if(reads===2){
+          signal=options.signal;
+          return new Promise(resolve=>{resume=()=>resolve(response());});
+        }
+        return response();
+      }
+      return fixture.fetchImpl(url,options);
+    }}),{code:'CODE_INSPECTION_TIMEOUT'});
+  assert.equal(reads,2);
+  assert.equal(signal.aborted,true);
+  resume();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(reads,2);
+  assert.equal((await fixture.repository.get(job.id)).result_json?.teacher_bridge,undefined);
+});
