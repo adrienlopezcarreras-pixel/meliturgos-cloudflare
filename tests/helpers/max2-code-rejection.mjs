@@ -25,6 +25,7 @@ const labels=Object.entries({...details,test:'Reject a missing entry when the lo
 const nativePlan={DECISION:decision,FICHIERS:path,LIVE_CHECKS:live_checks,CHANGEMENTS:details.fix,
  REUTILISATION:details.reuse,TESTS:details.test,RISQUES:details.risk,ROLLBACK:details.rollback,CRITERES_DE_FIN:details.acceptance};
 function planningReply(n,mode){
+ if((n===6||n===7)&&mode==='plan switch')return labels.replace('risk:', 'reuse:');
  if((n===9||n===10)&&mode==='plan pair')return labels;
  if(n===6)return mode==='plan native'?{...nativePlan,FICHIERS:'src/wrong.js'}:{...plan,path:'src/wrong.js'};
  if(n===7)return mode==='plan native'?{...nativePlan,TESTS:''}:mode==='plan valid'?plan:{...plan,test:''};
@@ -32,7 +33,7 @@ function planningReply(n,mode){
  if(n===11||n===8&&mode==='plan valid')return {check:'env.history?.length > 0',fixture:{history:[1]}};
 }
 export function registerCodeRejection({fixture,sha}){
- for(const mode of ['in place','after release','yield','interrupt','exhausted','plan pair','plan native','plan valid','plan repeat','learned',...Object.keys(interruptions)])test('V7 code rejection reopens only a confirmed invalid proposal '+mode,()=>fixture(async f=>{
+ for(const mode of ['in place','after release','yield','interrupt','exhausted','plan pair','plan native','plan valid','plan repeat','plan switch','learned',...Object.keys(interruptions)])test('V7 code rejection reopens only a confirmed invalid proposal '+mode,()=>fixture(async f=>{
   const rotate=mode==='after release'||mode==='unclaimed'||mode==='cancelledAfterRelease';
   const {db,env,control,canonical,job}=f;
   let head=sha;
@@ -89,7 +90,7 @@ export function registerCodeRejection({fixture,sha}){
    }finally{db.prepare=prepare;}
   };
   let last;
-  if(mode==='learned'){
+  if(mode==='learned'||mode==='plan switch'){
    const {preferLabelledProofPlan}=await import('../../src/evolution/max2-incident-learning.js');
    const now=Date.now();
    const record=(n,id,deviceId='pc-1',at=now)=>db.prepare("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,'REJECTED',?)")
@@ -107,7 +108,7 @@ export function registerCodeRejection({fixture,sha}){
   assert.equal(f.dispatches(),4,JSON.stringify(last.max2||last.progress));
   const pending=await read(),j=pending.result_json,rec=j.max2_local_journal.at(-1);
   assert.equal(j.teacher_bridge.request.spec.local_proof_code,'handler-fixture-v1');
-  if(mode==='learned'){
+  if(mode==='learned'||mode==='plan switch'){
    assert.equal(j.teacher_bridge.request.spec.local_proof_format,'details-en-v5');
    assert.equal(j.teacher_bridge.request.spec.local_proof_questions,undefined);
    assert.ok(!JSON.stringify(j.teacher_bridge.request).includes('GEN2-31'));
@@ -230,7 +231,17 @@ export function registerCodeRejection({fixture,sha}){
     const req=(await read()).result_json.teacher_bridge.request;
     assert.notEqual(req.request_id,fresh.request_id);
     assert.equal(req.target_sha,head);
-    assert.equal(req.spec.local_proof_format,mode==='plan native'?'details-en-v4':'details-en-v5');
+    if(mode==='plan switch'){
+     assert.equal(fresh.spec.local_proof_format,'details-en-v5');
+     assert.deepEqual(hint.issues,['FORMAT']);
+     const {rejectedLabelledProofPlan}=await import('../../src/evolution/max2-incident-learning.js');
+     assert.equal(await rejectedLabelledProofPlan(db,reset),true);
+     assert.equal(await rejectedLabelledProofPlan(db,{...reset,id:'different'}),false);
+     for(const change of [{previous_request:'wrong'},{archived_at:hint.archived_at-1},{archive:'other'}])
+      assert.equal(await rejectedLabelledProofPlan(db,{...reset,result_json:{...reset.result_json,max2_plan_recovery:{...hint,...change}}}),false);
+     assert.match(messages.map(m=>m.text).join(' '),/format de réponse invalide/);
+    }
+    assert.equal(req.spec.local_proof_format,['plan native','plan switch'].includes(mode)?'details-en-v4':'details-en-v5');
     assert.equal(req.spec.local_proof_path,item.code_paths[0]);
     assert.equal(req.spec.local_proof_code,'check-fixture-v2');
     assert.equal(f.dispatches(),7);
@@ -238,7 +249,21 @@ export function registerCodeRejection({fixture,sha}){
      for(let n=0;n<12&&(await read()).status!=='QUEUED';n++)last=await tick();
      assert.equal(last.max2?.code,'MAX2_LOCAL_PLAN_DEFERRED',JSON.stringify(last.max2||last.progress));
      assert.equal(f.dispatches(),10);
-     assert.equal((await read()).result_json.autonomy_queue_pass.passive,true);
+     const parked=await read();
+     assert.equal(parked.result_json.autonomy_queue_pass.passive,true);
+     const watchdog=await recordAutonomyProgressWatchdog(db,last,{maxAutonomy:true,now:parked.updated_at+1});
+     const latest=JSON.parse((await db.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first()).metadata_json);
+     const notices=(control=latest)=>coreMessages({control,jobs:[parked],watchdog,now:parked.updated_at+10})
+      .filter(m=>m.key.startsWith('plan-deferred-'));
+     assert.equal(notices().length,1);
+     assert.match(notices()[0].text,/format de réponse invalide.*second passage/);
+     assert.equal(notices({...latest,owner_stopped:true}).length,0);
+     const plan=parked.result_json.max2_plan_recovery;
+     plan.issues=['PRIVATE'];
+     assert.equal(notices().length,0);
+     plan.issues=['LENGTH'];
+     plan.archived_at--;
+     assert.equal(notices().length,0);
      return;
     }
    }
@@ -328,7 +353,7 @@ export function registerCodeRejection({fixture,sha}){
   for(let n=0;n<12&&!(await read()).result_json.bridge_preparation;n++)last=await tick();
   const corrected=await read();
   assert.equal(corrected.result_json.bridge_preparation?.status,'READY',JSON.stringify(last.max2||last.progress));
-  assert.equal(f.dispatches(),repeat?12:['plan pair','plan native'].includes(mode)?11:8);
+  assert.equal(f.dispatches(),repeat?12:['plan pair','plan native','plan switch'].includes(mode)?11:8);
   assert.notEqual(corrected.result_json.max2_local_journal.at(-1).commandId,rec.commandId);
   assert.deepEqual(await row(),initial);
   assert.equal(corrected.id,job.id);
@@ -337,7 +362,7 @@ export function registerCodeRejection({fixture,sha}){
   assert.equal(corrected.result_json.max2_council_journal,undefined);
   }finally{cleanup();}
  },{runtimeGenerated:true,correctedPrompt:true,proofTask:'text',planningVersion:7,
-    replyToCode:n=>mode.startsWith('plan ')&&n>=6?planningReply(n,mode):[2,3].includes(n%4)?(mode==='learned'?labels:plan):n%4!==0?null:
+    replyToCode:n=>mode.startsWith('plan ')&&n>=6?planningReply(n,mode):[2,3].includes(n%4)?(mode==='learned'||mode==='plan switch'?labels:plan):n%4!==0?null:
       n===8&&!['yield','interrupt','exhausted'].includes(mode)?{check:'env.history?.length > 0',fixture:{history:[1]}}:
       n===12&&mode==='yield'?['env.history?.length > 0',{history:[1]}]:
       {handler:'async input=>{return {ok:true}}',fixture:{history:[1]}}}));

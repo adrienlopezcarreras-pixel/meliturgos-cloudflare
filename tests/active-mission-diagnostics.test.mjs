@@ -38,6 +38,41 @@ test('active diagnostics cap rows and discard raw strings, identifiers and unexp
 });
 
 
+test('plan and code refusal classes survive a new review without including previous prompts or receipts',async t=>{
+ const db=sqliteD1();t.after(()=>db.close());await missionTables(db);
+ const result={
+  max2_plan_recovery:{reason:'MAX2_LOCAL_PROOF_PAIR_REJECTED',issues:['FORMAT','LENGTH'],attempt:2,
+    previous_request:'PRIVATE_REQUEST',archive:'max2-rejected-plan:'+'a'.repeat(64)},
+  max2_code_recovery:{reason:'MAX2_PROOF_EDITS_INVALID',attempt:1,archive:'max2-incomplete-code:'+'b'.repeat(64)},
+  teacher_bridge:{request:{spec:{local_proof_format:'details-en-v4',objective:'PRIVATE_GOAL'}}},
+ };
+ await db.prepare("INSERT INTO dev_jobs(id,status,requested_by,optional_context,result_json,created_at) VALUES('PRIVATE_JOB','QUEUED','mel-autonomy','{}',?,1)")
+  .bind(JSON.stringify(result)).run();
+ const read=async()=>{
+  const [row]=(await db.prepare(ACTIVE_MISSION_DIAGNOSTIC_SQL).all()).results;
+  assert.doesNotMatch(JSON.stringify(row),/PRIVATE|[ab]{64}/);
+  const [safe]=sanitizeActiveMissions([row]).jobs;
+  return [safe.plan_format,safe.plan_issue_1,safe.plan_issue_2,safe.plan_retry,safe.code_failure,safe.code_retry];
+ };
+ const expected=['details-en-v4','FORMAT','LENGTH',2,'MAX2_PROOF_EDITS_INVALID',1];
+ assert.deepEqual(await read(),expected);
+ await db.prepare("UPDATE dev_jobs SET status='WAITING_TEACHER'").run();
+ assert.deepEqual(await read(),expected);
+ result.max2_plan_recovery.issues=['PRIVATE'];
+ result.max2_code_recovery.reason='PRIVATE';
+ result.teacher_bridge.request.spec.local_proof_format='PRIVATE';
+ const save=()=>db.prepare('UPDATE dev_jobs SET result_json=?').bind(JSON.stringify(result)).run();
+ await save();
+ assert.deepEqual(await read(),[null,null,null,2,null,1]);
+ result.max2_plan_recovery.archive='max2-rejected-plan:'+'x'.repeat(64);
+ result.max2_code_recovery.attempt=9;
+ await save();
+ assert.deepEqual(await read(),Array(6).fill(null));
+ const [fake]=sanitizeActiveMissions([{plan_format:'PRIVATE',plan_issue_1:'PRIVATE',plan_issue_2:['FORMAT'],
+  code_failure:'PRIVATE',plan_retry:1.5,code_retry:'1'}]).jobs;
+ for(const key of ['plan_format','plan_issue_1','plan_issue_2','code_failure','plan_retry','code_retry'])assert.equal(fake[key],null);
+});
+
 test('Mentor diagnostics expose bounded validator codes and stages, never replies or rejection detail', async t => {
   const db = sqliteD1(); t.after(() => db.close());
   await missionTables(db);

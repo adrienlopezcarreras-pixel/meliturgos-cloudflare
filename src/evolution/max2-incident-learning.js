@@ -29,6 +29,31 @@ export async function preferLabelledProofPlan(db,device,now){
  }catch{return false;}
 }
 
+// A cross-mission preference must not repeat the very format which failed
+// for this job. Read only the shape flag, including archives made before
+// rollout. This changes presentation on a NEW Teacher request only.
+export async function rejectedLabelledProofPlan(db,job){
+ const hint=job?.result_json?.max2_plan_recovery;
+ if(hint?.reason!=='MAX2_LOCAL_PROOF_PAIR_REJECTED'||!hint.previous_request||
+    !/^max2-rejected-plan:[a-f0-9]{64}$/.test(hint.archive)||!job?.id||
+    job.requested_by!=='mel-autonomy'||job.optional_context?.proof_recipe_only!==true)return false;
+ try{
+  const match=await db.prepare(`SELECT 1 AS rejected FROM dev_bridge_state
+   WHERE bridge_id=? AND status='REJECTED' AND last_seen=? AND json_valid(metadata_json)
+    AND json_extract(metadata_json,'$.reason')='MAX2_LOCAL_PROOF_PAIR_REJECTED'
+    AND json_type(metadata_json,'$.replaySafe')='false'
+    AND json_extract(metadata_json,'$.job.id')=?
+    AND json_extract(metadata_json,'$.job.requested_by')='mel-autonomy'
+    AND json_extract(metadata_json,'$.job.optional_context.roadmap_id')=?
+    AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.request_id')=?
+    AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_proof_format')='details-en-v5'
+    AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_planning_prompt_version')=7
+    AND json_extract(metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_proof_transport')='bounded-text-v1'
+    LIMIT 1`).bind(hint.archive,hint.archived_at,job.id,job.optional_context.roadmap_id,hint.previous_request).first();
+  return match?.rejected===1;
+ }catch{return false;}
+}
+
 const questions=Object.freeze({
  TEMPLATE:'Which concrete fix and new test express the observed fault without copying any prompt hints?',
  FORMAT:'How should the plan encode all required fields as valid JSON?',

@@ -412,13 +412,24 @@ const codeInterruptions=new Map([
  ['MAX2_PROOF_EDITS_INVALID','La proposition de code a échoué au contrôle de structure.'],
  ['MAX2_PROOF_TEMPLATE_COPIED','Le modèle a copié l’exemple sans fournir de solution.'],
 ]);
+// Report only closed categories from the recovery record for this exact
+// transition. No failed prompt, command receipt or free-form reason is shown.
+const planIssues=new Map([
+ ['FORMAT','format de réponse invalide'],['LENGTH','réponse trop longue'],
+ ['PATH','fichier différent du fichier inspecté'],['DECISION','décision incompatible'],
+ ['CONTENT','contenu insuffisant'],['EMPTY','champ obligatoire vide'],
+]);
+function planReviewDetail(row){
+ const plan=row?.result_json?.max2_plan_recovery;
+ if(plan?.reason!=='MAX2_LOCAL_PROOF_PAIR_REJECTED'||plan.archived_at!==row.updated_at||
+    !/^max2-rejected-plan:[a-f0-9]{64}$/.test(plan.archive||'')||!proofQuestionText(plan.issues))return null;
+ return 'Motif'+(plan.issues.length===1?'':'s')+' du refus — '+plan.issues.map(id=>planIssues.get(id)).join(' et ')+'.';
+}
 function codeReviewNotice(active){
  const j=active.result_json,r=j?.max2_code_recovery;
- const plan=j?.max2_plan_recovery;
- if(plan?.reason==='MAX2_LOCAL_PROOF_PAIR_REJECTED'&&plan.archived_at===active.updated_at&&
-    active.status==='PLANNING'&&!j.teacher_bridge&&!j.bridge_preparation&&!j.max2_local_journal&&
-    /^max2-rejected-plan:[a-f0-9]{64}$/.test(plan.archive||'')&&proofQuestionText(plan.issues))
-  return 'J’ai vérifié et archivé deux plans inutilisables. Je reprends la revue avec Teacher pour fixer le fichier à modifier et demander les six détails du plan. Je n’ai renvoyé aucune commande.';
+ const detail=planReviewDetail(active);
+ if(detail&&active.status==='PLANNING'&&!j.teacher_bridge&&!j.bridge_preparation&&!j.max2_local_journal)
+  return 'J’ai vérifié et archivé deux plans inutilisables. '+detail+' Je reprends la revue avec Teacher pour demander les six détails du plan. Je n’ai renvoyé aucune commande.';
  if(active.status!=='PLANNING'||!r||j.teacher_bridge||j.bridge_preparation||j.max2_local_journal||
     !Number.isSafeInteger(r.attempt)||r.attempt<1||r.exhausted||!r.previous_request||
     !/^max2-incomplete-code:[a-f0-9]{64}$/.test(r.archive||'')||!codeInterruptions.has(r.reason))return null;
@@ -480,13 +491,22 @@ export function coreMessages({control,access,council,watchdog,active,jobs=[],sup
   const row=!active&&Array.isArray(jobs)&&jobs.find(j=>j?.id===watchdog?.last_job_id);
   const pass=row?.result_json?.autonomy_queue_pass, recovery=row?.result_json?.max2_code_recovery;
   const codeAt=currentCycle(row,control,watchdog,now);
-  if(codeAt!==null&&control.owner_stopped!==true&&codeAt>=control.owner_control_version&&
+  const deferred=codeAt!==null&&control.owner_stopped!==true&&codeAt>=control.owner_control_version&&
      row.status==='QUEUED'&&pass?.passive===true&&pass.previous_status==='TEACHER_APPROVED'&&
-     pass.deferred_at===row.updated_at&&recovery?.attempt>=2&&
+     pass.deferred_at===row.updated_at;
+  if(deferred&&recovery?.attempt>=2&&
      (pass.round===2&&!recovery.exhausted&&watchdog.last_block_reason==='MAX2_LOCAL_CODE_DEFERRED'||
       pass.round===3&&recovery.exhausted===true&&watchdog.last_block_reason==='MAX2_LOCAL_CODE_RETRY_LIMIT'))
     messages.push({at:codeAt,key:'code-deferred-'+pass.deferred_at,title:title(roadmapLabel(row)),
       text:max2Decision(watchdog.last_block_reason).message});
+  const plan=row?.result_json?.max2_plan_recovery;
+  if(deferred&&Number.isSafeInteger(plan?.attempt)&&plan.attempt>=2&&
+     (pass.round===2&&!plan.exhausted&&watchdog.last_block_reason==='MAX2_LOCAL_PLAN_DEFERRED'||
+      pass.round===3&&plan.exhausted===true&&watchdog.last_block_reason==='MAX2_LOCAL_PLAN_RETRY_LIMIT')){
+    const detail=planReviewDetail(row);
+    if(detail)messages.push({at:codeAt,key:'plan-deferred-'+pass.deferred_at,title:title(roadmapLabel(row)),
+      text:detail+' '+max2Decision(watchdog.last_block_reason).message});
+  }
   const review=currentTeacherDecision(row,control,watchdog,now);
   if(review)messages.push({at:review.at,key:'teacher-decision-'+row.updated_at,title:title(roadmapLabel(row)),text:review.message});
   // The slot selector deliberately excludes QUEUED. Verify that the exact
@@ -540,7 +560,7 @@ export function coreMessages({control,access,council,watchdog,active,jobs=[],sup
       ...(draft?{expert_question:draft}:{}),
       text:message+(recorded?' J’ai inscrit une investigation séparée au registre des corrections. La mise en file et le résultat restent à vérifier.':'')});
   }else{
-    const update=!chatNotice&&queuedAt===null&&missionNotice({access,active,control,watchdog,now});
+    const update=!chatNotice&&!deferred&&queuedAt===null&&missionNotice({access,active,control,watchdog,now});
     if(update)messages.push(update);
   }
   if(lesson&&Number.isSafeInteger(active.updated_at)&&control?.paused===false&&control.max_autonomy===true&&control.owner_stopped!==true){

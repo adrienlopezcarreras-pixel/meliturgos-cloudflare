@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-preference-et-echec-local-20261222',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Distinguer la préférence de format du poste du dernier échec de la mission.',
+    input: 'Après deux refus sur le même objectif, le format appris sur d’autres objectifs peut reproduire le blocage.',
+    before: 'Redemander systématiquement le format préféré du poste et perdre le motif du refus lorsque la mission change de phase.',
+    after: 'Rapprocher le dernier refus du même objectif de sa revue archivée. Si les six lignes ont échoué, demander six valeurs JSON à la prochaine revue. Conserver les motifs du plan séparés de ceux du code, sans exposer de réponse.',
+    rationale: 'Une préférence collective aide au premier essai. La preuve propre à la mission permet ensuite de changer de méthode sans modifier les reçus signés ni réutiliser une autorisation.',
+    tests: ['tests/helpers/max2-code-rejection.mjs','tests/active-mission-diagnostics.test.mjs'],
+    tags: ['max2','planning','receipts','teacher'],
+    validated: true,
+    quality: 1,
+    created_at: 1797924527000,
+  }),
+  Object.freeze({
     id: 'codex-max2-apprentissage-format-local-20261222',
     source: 'codex',
     domain: 'autonomy',

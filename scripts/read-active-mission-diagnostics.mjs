@@ -1,3 +1,4 @@
+import { MAX_AUTONOMOUS_REPAIR_ATTEMPTS } from '../src/evolution/autonomy-repair-policy.js';
 import { historicalDeviceCommandSql } from '../src/evolution/max2-plan-command-history.js';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -150,6 +151,37 @@ const planCommandColumns = [0,1].map(i=>{
 // never sends response bytes, field values, command ids or session ids.
 // This projection explains likely causes. Only the runtime validates plans.
 const shapes = new Set(['FORMAT','FIELDS','DECISION','PATH','BLANK','LENGTH','PLACEHOLDER','MULTILINE','TEMPLATE','MARKUP','REVIEW','TEXT']);
+// The journal disappears on a new review. Project the last rejection
+// separately for each phase, even on a passive job. Never export arbitrary
+// row values, previous requests, archive keys or response bytes.
+const lastFailureLabels={
+  plan_format:['short-en-v1','keys-en-v2','keys-en-v3','details-en-v4','details-en-v5'],
+  plan_issue_1:['FORMAT','EMPTY','PATH','LENGTH','CONTENT','DECISION'],
+  code_failure:['MAX2_PROOF_EDITS_INVALID','MAX2_PROOF_TEMPLATE_COPIED',
+    'SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE','SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED',
+    'SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED','COMPANION_SOVEREIGNTY_CANCELLED',
+    'COMPANION_SOVEREIGNTY_TIMEOUT','COMPANION_PERIODIC_RECEIPT_EXPIRED'],
+};
+lastFailureLabels.plan_issue_2=lastFailureLabels.plan_issue_1;
+const observedLabel=(key,path)=>"CASE json_extract(result_json,'$."+path+"') "+
+  lastFailureLabels[key].map(label=>"WHEN '"+label+"' THEN '"+label+"'").join(' ')+" END";
+const recoveryColumns=['plan','code'].map(phase=>{
+  const field='max2_'+phase+'_recovery';
+  const prefix=phase==='plan'?'max2-rejected-plan:':'max2-incomplete-code:';
+  const get=path=>"json_extract(result_json,'$."+field+"."+path+"')";
+  const archive=get('archive');
+  const bound="json_type(result_json,'$."+field+".attempt')='integer' AND "+get('attempt')+" BETWEEN 1 AND "+MAX_AUTONOMOUS_REPAIR_ATTEMPTS+
+    " AND "+archive+" GLOB '"+prefix+"*' AND length("+archive+")="+(prefix.length+64)+
+    " AND substr("+archive+","+(prefix.length+1)+") NOT GLOB '*[^a-f0-9]*'";
+  const condition=phase==='plan'?bound+" AND "+get('reason')+"='MAX2_LOCAL_PROOF_PAIR_REJECTED'"+
+    " AND json_array_length(result_json,'$.max2_plan_recovery.issues') BETWEEN 1 AND 2":bound;
+  const project=(expression,column)=>"CASE WHEN "+condition+" THEN "+expression+" END AS "+column;
+  return [project(get('attempt'),phase+'_retry'),...(phase==='plan'?[0,1].map(i=>{
+    const key='plan_issue_'+(i+1);
+    return project(observedLabel(key,field+'.issues['+i+']'),key);
+  }):[project(observedLabel('code_failure',field+'.reason'),'code_failure')])].join(', ');
+}).join(', ');
+
 const planShapeColumns = [0,1].map(i=>{
   const receipt=key=>"json_extract(dev_jobs.result_json,'$.max2_local_journal["+i+"]."+key+"')";
   const text="trim(json_extract(c.result_json,'$.outputs[0].text'),char(9,10,13,32))";
@@ -246,6 +278,8 @@ export const ACTIVE_MISSION_DIAGNOSTIC_SQL = `SELECT status,
  CASE WHEN ${ROTATABLE_PROVIDER_EXHAUSTION_SQL} THEN 1 ELSE 0 END AS admission_rotatable,
  json_extract(result_json,'$.teacher_bridge.status') AS teacher_status,
  json_extract(result_json,'$.teacher_bridge.request.spec.local_planning_prompt_version') AS plan_version,
+ ${observedLabel('plan_format','teacher_bridge.request.spec.local_proof_format')} AS plan_format,
+ ${recoveryColumns},
  json_extract(result_json,'$.work_dag.status') AS plan_status,
  json_extract(result_json,'$.work_dag.nodes[0].status') AS plan_first,
  json_extract(result_json,'$.work_dag.nodes[1].status') AS plan_second,
@@ -305,6 +339,10 @@ export function sanitizeActiveMissions(rows) {
           observedPlanStates.has(row[key])?row[key]:null])),
       ...Object.fromEntries(['plan_shape_1','plan_shape_2'].map(key=>[key,
         row.status==='TEACHER_APPROVED'&&row.plan_status==='COMPLETED'&&shapes.has(row[key])?row[key]:null])),
+      ...Object.fromEntries(Object.entries(lastFailureLabels).map(([key,allowed])=>
+        [key,allowed.includes(row[key])?row[key]:null])),
+      ...Object.fromEntries(['plan_retry','code_retry'].map(key=>[key,
+        Number.isSafeInteger(row[key])&&row[key]>=1&&row[key]<=MAX_AUTONOMOUS_REPAIR_ATTEMPTS?row[key]:null])),
       plan_version: [5,6,7].includes(row.plan_version)?row.plan_version:null,
       ...Object.fromEntries(['plan_status','plan_first','plan_second'].map(key => [key,
         ['PENDING','RUNNING','COMPLETED','BLOCKED','FAILED'].includes(row[key])?row[key]:null])),
