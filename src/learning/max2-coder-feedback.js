@@ -144,6 +144,7 @@ export async function rememberVerifiedCoderOutcome({db,job,operationId,candidate
  let verifiedEvidenceJson;
  try{
   verifiedEvidenceJson=JSON.stringify(evidence);
+  if(typeof verifiedEvidenceJson!=='string'||!verifiedEvidenceJson)return false;
   if(await verify(evidence)!==true||JSON.stringify(evidence)!==verifiedEvidenceJson)return false;
  }catch{return false;}
  // Do not attribute a receipt if the caller changed the mission during verification.
