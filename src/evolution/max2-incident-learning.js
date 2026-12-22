@@ -37,7 +37,7 @@ export async function preferLabelledProofPlan(db,device,now){
 export async function rejectedLabelledProofPlan(db,job){
  const hint=job?.result_json?.max2_plan_recovery;
  if(hint?.reason!=='MAX2_LOCAL_PROOF_PAIR_REJECTED'||typeof hint.previous_request!=='string'||!hint.previous_request.trim()||
-    !/^max2-rejected-plan:[a-f0-9]{64}$/.test(hint.archive)||
+    typeof hint.archive!=='string'||!/^max2-rejected-plan:[a-f0-9]{64}$/.test(hint.archive)||
     !Number.isSafeInteger(hint.archived_at)||hint.archived_at<=0||!job?.id||
     job.requested_by!=='mel-autonomy'||job.optional_context?.proof_recipe_only!==true)return false;
  try{
