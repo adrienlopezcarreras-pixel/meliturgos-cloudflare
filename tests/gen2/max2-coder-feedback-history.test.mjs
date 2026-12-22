@@ -281,7 +281,7 @@ test('coder observation persists metrics from hashed command bytes, not caller m
   const operation={jobId:job.id,nodeId:'max2-implement-1',phase:'IMPLEMENT',policy:'LOCAL_ONLY',operationId:'local-'+'a'.repeat(64),model:LOCAL_PC_MODEL,modelDigest:'b'.repeat(64),deviceId:'pc',candidateSha:'c'.repeat(40)};
   const metrics={output_tokens:24,eval_duration_ns:1200000000,tokens_per_second:20,gpu_evidence:'UNVERIFIED',gpu_vram_bytes:null};
   const bytes=JSON.stringify({outputs:[{model:operation.model,model_digest:operation.modelDigest,inference_metrics:metrics}]});
-  await db.prepare('INSERT INTO computer_commands (id,device_id,status,result_json) VALUES (?,?,?,?)').bind('metrics-command','pc','SUCCEEDED',bytes).run();
+  await db.prepare('INSERT INTO computer_commands (id,device_id,session_id,plan_json,status,created_at,result_json) VALUES (?,?,?,?,?,?,?)').bind('metrics-command','pc','metrics-session','{}','SUCCEEDED',Date.now(),bytes).run();
   const result={kind:'MAX2_LOCAL_RESULT_OBSERVED',replayAllowed:false,cloudFallbackAllowed:false,operationId:operation.operationId,model:operation.model,modelDigest:operation.modelDigest,commandId:'metrics-command',resultDigest:await planSha256(bytes),performance:{tokens_per_second:999}};
   assert.equal(await rememberCoderResult({db,job,operation,result,verify:async()=>true}),true);
   const row=await db.prepare('SELECT evidence_json,outcome FROM mentor_lessons WHERE id=?').bind('max2-coder-'+operation.operationId).first();
