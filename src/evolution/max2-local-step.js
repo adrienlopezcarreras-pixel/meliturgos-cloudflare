@@ -95,9 +95,10 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
      return wait('MAX2_LOCAL_PENDING_CLAIM');
     if(['RUNNING','CLAIMED'].includes(row.status)&&row.finished_at===null)
      return wait('MAX2_LOCAL_COMMAND_IN_PROGRESS');
-    if(row.status==='FAILED'&&Number.isSafeInteger(row.finished_at)&&row.finished_at>=row.created_at&&row.finished_at<=now()){
-     if(inspectAbort&&op.phase==='PLAN'&&(isEmptyTeacherCpuAbort(row)||unclaimedPlanExpiry(row,record)||claimedPlanDeadline(row,record))){
-      cpuAbort=await inspectCpuPlanAbort({env,job,record,op,payload,row,now:now()});
+    const observedAt=now();
+    if(row.status==='FAILED'&&Number.isSafeInteger(observedAt)&&Number.isSafeInteger(row.finished_at)&&row.finished_at>=row.created_at&&row.finished_at<=observedAt){
+     if(inspectAbort&&op.phase==='PLAN'&&(isEmptyTeacherCpuAbort(row)||unclaimedPlanExpiry(row,record,observedAt)||claimedPlanDeadline(row,record,observedAt))){
+      cpuAbort=await inspectCpuPlanAbort({env,job,record,op,payload,row,now:observedAt});
       if(cpuAbort)return wait(cpuAbort.entry.deadlineAfterClaim?PLAN_DEADLINE_WAIT:cpuAbort.entry.expiredBeforeClaim?PLAN_EXPIRY_WAIT:PLAN_CPU_WAIT);
      }
      if(row.claimed_at===null)return wait('MAX2_LOCAL_FAILED_WITHOUT_RECORDED_CLAIM');
