@@ -909,3 +909,36 @@ test('FOUNDER-02 a stale planning result cannot discard a Bridge claim taken dur
   assert.equal((await repository.get(first.job.id)).result_json.bridge_preparation_attempt, undefined);
   assert.equal((await repository.list()).length, 1);
 });
+
+
+test('Teacher recovers a large immutable source only after complete bounded coverage', async () => {
+  for (const drift of [false, true]) {
+    const fixture = runtimeFixture();
+    const path = 'AUTONOMY_STATE.json';
+    const source = Array.from({length: 401}, () => 'x'.repeat(500)).join('\n');
+    let reads = 0;
+    const fetchImpl = async (url, options) => {
+      const target = String(url);
+      if (target.includes('/contents/' + path + '?ref=' + CANDIDATE_HEAD_SHA)) {
+        reads++;
+        return Response.json({type:'file',path,size:Buffer.byteLength(source),
+          sha:(drift && reads >= 3 ? 'e' : 'd').repeat(40),
+          encoding:'base64',content:Buffer.from(source).toString('base64')});
+      }
+      return fixture.fetchImpl(url, options);
+    };
+    const result = await runAutonomyRuntimeTick(fixture.env, {fetchImpl,repository:fixture.repository});
+    assert.equal(result.job.status, 'WAITING_TEACHER');
+    const stored = await fixture.repository.get(result.job.id);
+    const evidence = stored.result_json.teacher_bridge.request.inspection.evidence;
+    const entry = evidence.find(item => item.path === path && item.kind.startsWith('CODE_READ'));
+    assert.ok(entry);
+    assert.equal(entry.kind, drift ? 'CODE_READ_FAILED' : 'CODE_READ');
+    if (drift) assert.equal(entry.code, 'CODE_FILE_TOO_LARGE');
+    else {
+      assert.equal(entry.bytes, Buffer.byteLength(source));
+      assert.equal(entry.branch, CANDIDATE_HEAD_SHA);
+    }
+    assert.equal(reads, drift ? 3 : 4);
+  }
+});
