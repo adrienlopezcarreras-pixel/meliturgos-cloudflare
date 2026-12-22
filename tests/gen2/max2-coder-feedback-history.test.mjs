@@ -76,6 +76,11 @@ test('verified outcomes require independent verification and are idempotent',asy
  e.issue='SYNTAX';
  assert.equal(await rememberVerifiedCoderOutcome({...input,verify:async()=>true}),false);
  e.issue='PARSED';
+ const originalModel=e.model;
+ e.model='unapproved-model';
+ assert.equal(await rememberVerifiedCoderOutcome({...input,verify:async()=>assert.fail('unknown model must not verify')}),false);
+ e.model=originalModel;
+ assert.equal(stored,null);
  const verify=async evidence=>evidence.candidateSha===candidate.sha&&evidence.resultDigest===e.resultDigest&&evidence.baseCandidateSha===e.baseCandidateSha;
  const base=e.baseCandidateSha;
  for(const invalid of [undefined,'invalid',candidate.sha]){
