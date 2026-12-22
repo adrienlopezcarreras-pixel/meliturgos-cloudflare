@@ -141,3 +141,17 @@ test('Teacher approval cannot change during asynchronous authority check', async
     {code:'MAX2_DECOMPOSITION_REVIEW_REJECTED'});
   assert.equal(verified,false);
 });
+
+import { inspectMax2DecompositionTeacherReceipt } from '../../src/evolution/max2-mission-decomposition.js';
+test('Teacher receipt cannot change during asynchronous authority check', async () => {
+  const dag = await signWorkDagCheckpoint(createMax2MissionDecompositionDag({
+    id:'dag-1',jobId:'job-1',goal:'Implement A and B',candidateBranch:'candidate/mel-clean-autonomy',
+    candidateSha:'a'.repeat(40),tasks:[task('a'),task('b',['a'])],
+  }));
+  const receipt = {text:'REJECT_DECOMPOSITION',receiptId:'teacher-1',resultDigest:'b'.repeat(64)};
+  const result = await inspectMax2DecompositionTeacherReceipt({dag,receipt,
+    fence:async()=>{receipt.text='APPROVE_DECOMPOSITION';return true;},
+    verifyReceipt:async input=>{assert.equal(input.receipt.text,'REJECT_DECOMPOSITION');return true;}});
+  assert.equal(result.verdict,'REJECT_DECOMPOSITION');
+  assert.deepEqual(result.passedChecks,[]);
+});
