@@ -131,8 +131,8 @@ test('real SQLite ignores corrupt and parsed history before selecting actionable
   for(const [i,invalid] of ['local-short','local-'+'G'.repeat(64),'local-'+'a'.repeat(63)].entries()){
    await insert('max2-coder-'+invalid,'other',JSON.stringify({...e,operationId:invalid}),11+i);
   }
-  for(const [i,patch] of [{modelDigest:'bad'},{resultDigest:'G'.repeat(64)},{resultDigest:null}].entries()){
-   const operationId='local-'+String(i+1).repeat(64);
+  for(const [i,patch] of [{modelDigest:'bad'},{resultDigest:'G'.repeat(64)},{resultDigest:null},{modelDigest:123},{resultDigest:['a'.repeat(60)]}].entries()){
+   const operationId='local-'+(i+12).toString(16).padStart(64,'0');
    await insert('max2-coder-'+operationId,'other',JSON.stringify({...e,...patch,operationId}),20+i);
   }
   assert.equal(await previousCoderFeedback(db,job),'SYNTAX');
