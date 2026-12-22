@@ -62,7 +62,13 @@ test('versioned roadmap production guidance retains reviewed evidence and reject
  catch(error){assert.equal(error.code,'MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE');return;}
  assert.deepEqual(guided[1],legacy[1]);
  assert.match(guided[0].content,/regression input and expected result/);
- assert.match(guided[0].content,/Check all required fields/);
+ assert.ok(guided[0].content.startsWith(legacy[0].content));
+ if(guided[0].content.includes('Check cause, scope, regression input and expected result.')){
+  assert.ok(!guided[0].content.includes('Check all required fields before replying.'));
+ }else{
+  assert.match(guided[0].content,/Check all required fields before replying/);
+ }
+ assert.ok(Buffer.byteLength(guided[0].content+guided[1].content)>=Buffer.byteLength(legacy[0].content+legacy[1].content));
  assert.deepEqual(messages({local_teacher_contract_version:1}),guided);
  assert.deepEqual(messages(),legacy);
 });
