@@ -40,6 +40,20 @@ test('MAX2 cycle feedback follows a newer watchdog, preserves other actions and 
   assert.doesNotMatch(desktop.textContent,/second passage/);
   assert.match(desktop.textContent,/pause/i);
   assert.doesNotMatch(desktop.textContent,/progression/i);
+  const cases=[
+    ['MAX2_LOCAL_TEACHER_RETRY_READY','LOCAL_TEACHER_RETRY_ARCHIVED',/prochain cycle.*aucun plan validé/i],
+    ['MAX2_LOCAL_CODE_DEFERRED','LOCAL_CODE_DEFERRED',/code à revoir au second passage/i],
+    ['MAX2_LOCAL_CODE_RETRY_LIMIT','LOCAL_CODE_DEFERRED',/essais de code épuisés/i],
+  ];
+  let step=6;
+  for(const [code,kind,words] of cases){
+    assert.match(api.autonomyCycleFeedback('Cycle MEL',{max2:{kind,code}}),words);
+    assert.doesNotMatch(api.autonomyCycleFeedback('Cycle MEL',{paused:true,max2:{kind,code}}),words);
+    update(++step,code,'WAITING_EXTERNAL');
+    assert.match(desktop.textContent,words);
+    update(++step,code,'PAUSED');
+    assert.doesNotMatch(desktop.textContent,words);
+  }
 });
 
 test('pause and cancellation supersede old Teacher feedback even when the heartbeat has not moved',async()=>{

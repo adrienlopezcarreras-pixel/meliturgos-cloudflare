@@ -1887,6 +1887,12 @@ function autonomyCycleFeedback(label,tick){
   const reason=tick?.progress?.block_reason||tick?.max2?.code||'';
   const status=tick?.status||tick?.job?.status||'';
   const detail=reason||status;
+  if(tick?.paused!==true&&tick?.max2?.kind==='LOCAL_TEACHER_RETRY_ARCHIVED'&&reason==='MAX2_LOCAL_TEACHER_RETRY_READY')
+    return label+' · Tentative Teacher archivée. Je revérifierai le PC et la version au prochain cycle. Aucun plan validé.';
+  if(tick?.paused!==true&&tick?.max2?.kind==='LOCAL_CODE_DEFERRED'){
+    if(reason==='MAX2_LOCAL_CODE_DEFERRED')return label+' · Code à revoir au second passage. Les autres missions peuvent avancer.';
+    if(reason==='MAX2_LOCAL_CODE_RETRY_LIMIT')return label+' · Essais de code épuisés pour cette mission. Les reçus sont conservés et la place est libre.';
+  }
   if(reason==='MAX2_LOCAL_PLAN_DEFERRED'&&tick?.max2?.kind==='LOCAL_TEACHER_PARKED')
     return label+' · Plan reporté au second passage. Reçus conservés, aucune commande renvoyée.';
   if(reason==='MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED'&&tick?.max2?.kind==='LOCAL_TEACHER_STALE_ARCHIVED')
@@ -1932,6 +1938,12 @@ function syncCycleFeedback(wd,control,resetEpoch){
     next.text=(paused||status==='PENDING'?'MAX2 · ':'Dernier cycle MAX2 · ')+label+reason;
     if(reason===' · MAX2_LOCAL_PLAN_DEFERRED')
       next.text='Dernier cycle MAX2 · Plan reporté au second passage. Les autres missions peuvent avancer.';
+    if(reason===' · MAX2_LOCAL_TEACHER_RETRY_READY')
+      next.text='Dernier cycle MAX2 · Nouvelle revue Teacher à préparer au prochain cycle. Aucun plan validé.';
+    if(reason===' · MAX2_LOCAL_CODE_DEFERRED')
+      next.text='Dernier cycle MAX2 · Code à revoir au second passage. Les autres missions peuvent avancer.';
+    if(reason===' · MAX2_LOCAL_CODE_RETRY_LIMIT')
+      next.text='Dernier cycle MAX2 · Essais de code épuisés pour cette mission. Les reçus sont conservés et la place est libre.';
     if(next.text!==prior.text)node.textContent=next.text;
     cycleFeedbackNodes.set(node,next);
   }

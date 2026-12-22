@@ -517,3 +517,25 @@ test('a reviewed V7 repair can provide a predicate but cannot supply test code o
  assert.throws(()=>expandProofFixture(JSON.stringify({check:'env.x',fixture,test:'bad'}),request,format),
   {code:'MAX2_PROOF_EDITS_INVALID'});
 });
+
+test('a second-pass pair stays scoped to its new review and preserves the exact predicate and both tests',async()=>{
+ const {compactProofMessages,expandProofFixture}=await import('../src/learning/max2-compact-proof.js');
+ const {validateProofSource}=await import('../src/learning/max2-proof-edits.js');
+ const input=inputs(roadmap.find(r=>r.id==='GEN2-06'));
+ const request=prepare({...input,proofResult:'ok-v1'});
+ const messages=compactProofMessages(request,input.goal,input.approvedPlan,'pair-v3');
+ assert.match(messages[0].content,/JSON array of length 2/);
+ assert.deepEqual(messages.slice(1).map(x=>x.content),[input.goal,input.approvedPlan]);
+ assert.ok(messages.reduce((n,x)=>n+Buffer.byteLength(x.content),0)<=2400);
+ const check='env.history?.length > 0',fixture={history:[{id:'a'}]};
+ const encode=(value,format='pair-v3')=>expandProofFixture(JSON.stringify(value),request,format);
+ const raw=encode([check,fixture]);
+ assert.equal(raw,encode({check,fixture},'check-fixture-v2'));
+ assert.match(validateProofSource(raw).regression,/await assert.rejects/);
+ for(const invalid of [{check,fixture},[check],[check,fixture,'extra'],['true',fixture],['env.history()',fixture],
+    [check,{}],[null,fixture],[check,[]],[check,{constructor:1}]]){
+  assert.throws(()=>encode(invalid),{code:'MAX2_PROOF_EDITS_INVALID'});
+ }
+ for(const old of ['handler-fixture-v1','check-fixture-v2'])
+  assert.throws(()=>encode([check,fixture],old),{code:'MAX2_PROOF_EDITS_INVALID'});
+});

@@ -9,7 +9,7 @@ import {verifyWorkDag} from '../work/work-dag.js';
 import {AUTONOMY_RUNTIME_LEASE_KEY} from './autonomy-runtime-lease.js';
 import {MAINTENANCE_FENCE_ID} from '../maintenance/maintenance-gate.js';
 import {SINGLE_FLIGHT_AUTONOMY_JOB_SQL} from './provider-exhaustion-rotation.js';
-import {isMax2LocalTeacherApproval} from './max2-preteacher-admission.js';
+import {hasResumedMax2TeacherSlot,isMax2LocalTeacherApproval} from './max2-preteacher-admission.js';
 import {verifyMax2LocalTeacherApprovalReceipt} from './max2-local-teacher-review.js';
 import {createMax2LocalOperation} from './max2-local-step.js';
 import {candidateLaunch,signedPackageReviewMatches} from './max2-candidate-qualification.js';
@@ -105,6 +105,29 @@ async function verifyInference(db,job,policy){
  return {a,bindings,rejection};
 }
 
+// A retry counter is not evidence that an earlier generation failed. Bind
+// the previous immutable archive to this mission and compare it again in
+// the transaction that yields the slot. Never fetch or replay model output.
+async function priorCodeFailure(db,job){
+ const hint=job.result_json.max2_code_recovery;
+ if(!/^max2-incomplete-code:[a-f0-9]{64}$/.test(hint.archive||''))return null;
+ const row=await db.prepare('SELECT last_seen,status,metadata_json FROM dev_bridge_state WHERE bridge_id=?').bind(hint.archive).first();
+ if(!row||!['INCOMPLETE','REJECTED'].includes(row.status))return null;
+ const previous=JSON.parse(row.metadata_json),prior=previous.job,old=prior?.result_json;
+ const receipt=old?.max2_local_journal?.at(-1);
+ if(!time(row.last_seen)||previous.replaySafe!==false||previous.reason!==hint.reason||
+    (row.status==='INCOMPLETE'?hint.reason!==errorCode:
+      !['MAX2_PROOF_EDITS_INVALID','MAX2_PROOF_TEMPLATE_COPIED'].includes(hint.reason)||!/^[a-f0-9]{64}$/.test(previous.resultDigest))||
+    prior?.id!==job.id||prior.requested_by!==job.requested_by||prior.status!=='TEACHER_APPROVED'||
+    prior.optional_context?.roadmap_id!==job.optional_context.roadmap_id||
+    (old?.max2_code_recovery?.attempt??0)!==hint.attempt-1||
+    !hint.previous_request||old.teacher_bridge?.request?.request_id!==hint.previous_request||
+    hint.previous_request===job.result_json.teacher_bridge.request.request_id||
+    receipt?.nodeId!==node||receipt.commandId===job.result_json.max2_local_journal.at(-1).commandId||
+    hint.archive!=='max2-incomplete-code:'+await planSha256(JSON.stringify([job.id,receipt.commandId,receipt.planDigest])))return null;
+ return [hint.archive,row.last_seen,row.status,row.metadata_json];
+}
+
 export async function recoverIncompleteCode({env,job,runtimeLeaseOwner:owner,signal}){
  const db=env.DB,j=job?.result_json;
  if(signal?.aborted||!owner||job?.status!=='TEACHER_APPROVED'||job.requested_by!=='mel-autonomy'||
@@ -114,7 +137,11 @@ export async function recoverIncompleteCode({env,job,runtimeLeaseOwner:owner,sig
     j.repair_cycle||j.max2_council_journal||j.mentor_proposal_checkpoint||j.council_review||j.autonomy_completion||j.teacher_handoff||
     j.last_teacher_handoff||job.patch_json||!same(job.files_json,[])||!same(job.tests_json,[]))return null;
  const last=j.max2_local_journal.at(-1),count=j.max2_code_recovery?.attempt??0;
- if(!Number.isSafeInteger(count)||count<0||count>=MAX_AUTONOMOUS_REPAIR_ATTEMPTS)return null;
+ if(!Number.isSafeInteger(count)||count<0||count>MAX_AUTONOMOUS_REPAIR_ATTEMPTS)return null;
+ const pass=j.autonomy_queue_pass;
+ const exhausted=count===MAX_AUTONOMOUS_REPAIR_ATTEMPTS;
+ const defer=count>0&&(!pass||pass.round===1||exhausted);
+ if(defer&&pass&&pass.round!==1&&!hasResumedMax2TeacherSlot(job))return null;
  const end=await db.prepare(readCommand).bind(last.commandId,last.deviceId).first();
  if(end?.status==='SUCCEEDED'){
   if(!job.optional_context.proof_recipe_only||!j.teacher_bridge?.request?.spec?.local_proof_code)return null;
@@ -126,6 +153,8 @@ export async function recoverIncompleteCode({env,job,runtimeLeaseOwner:owner,sig
  if(!verified)return null;
  const {a,bindings,rejection}=verified;
  const reason=rejection?.reason??errorCode;
+ const prior=defer?await priorCodeFailure(db,job):null;
+ if(defer&&!prior)return null;
  if(a.ownerControlVersion<scope.decisionAt||a.ownerControlVersion>scope.ownerControlVersion)return null;
  if(c.max2_cutover){
   if(c.max2_cutover.ownerControlVersion!==a.ownerControlVersion||
@@ -144,8 +173,14 @@ export async function recoverIncompleteCode({env,job,runtimeLeaseOwner:owner,sig
  delete next.max2_one_click_review;
  next.max2_one_click_intent=makeMax2OneClickIntent(policy,next,now);
  if(!next.max2_one_click_intent||signal?.aborted)return null;
- const result=JSON.stringify({autonomy_queue_pass:j.autonomy_queue_pass,max2_validation:j.max2_validation,
-  max2_code_recovery:{archive:key,attempt:count+1,reason,previous_request:a.teacherRequestId,
+ // First failure gets a fresh review immediately. Repeated failure yields
+ // to first-pass work. A resumed second pass keeps the original budget.
+ // As in the canonical queue, a spent round is retained, never auto-claimed.
+ const status=defer?'QUEUED':'PLANNING';
+ const queue=defer?{passive:true,round:exhausted?3:2,deferred_at:now,previous_status:job.status}:pass;
+ const result=JSON.stringify({autonomy_queue_pass:queue,max2_validation:j.max2_validation,
+  max2_code_recovery:{archive:key,attempt:exhausted?count:count+1,reason,previous_request:a.teacherRequestId,
+   ...(exhausted?{exhausted:true}:{}),
    ...(rejection||j.max2_code_recovery?.rejected_proof?{rejected_proof:true}:{})}});
  const archive=JSON.stringify({event:crypto.randomUUID(),job,reason,resultDigest:rejection?.digest,deliveryRun:scope.deliveryRun,replaySafe:false});
  const guard=" AND status='TEACHER_APPROVED' AND requested_by='mel-autonomy' AND id=("+SINGLE_FLIGHT_AUTONOMY_JOB_SQL+")"+
@@ -155,19 +190,22 @@ export async function recoverIncompleteCode({env,job,runtimeLeaseOwner:owner,sig
    " AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=? AND last_seen>?)"+
    " AND NOT EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND COALESCE(upper(status),'') NOT IN ('CLEAR','RUNNING'))"+commandFence.repeat(4);
  const state=rejection?'REJECTED':'INCOMPLETE';
- const archiveRow=db.prepare("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM dev_jobs WHERE id=?"+guard+")")
+ const priorGuard=prior?' AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND last_seen=? AND status=? AND metadata_json=?)':'';
+ const archiveRow=db.prepare("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM dev_jobs WHERE id=?"+guard+priorGuard+")")
   .bind(key,now,state,archive,job.id,job.updated_at,job.goal,JSON.stringify(j),JSON.stringify(job.optional_context),
    job.plan_json==null?null:JSON.stringify(job.plan_json),row.status,row.last_seen,row.metadata_json,
-   AUTONOMY_RUNTIME_LEASE_KEY,'LEASED:'+owner,now,MAINTENANCE_FENCE_ID,...bindings);
- const reopen=db.prepare("UPDATE dev_jobs SET status='PLANNING',result_json=?,updated_at=?,error=NULL,plan_json=? WHERE id=? AND updated_at=?"+
+   AUTONOMY_RUNTIME_LEASE_KEY,'LEASED:'+owner,now,MAINTENANCE_FENCE_ID,...bindings,...(prior||[]));
+ const reopen=db.prepare("UPDATE dev_jobs SET status=?,result_json=?,updated_at=?,error=NULL,plan_json=? WHERE id=? AND updated_at=?"+
   " AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND last_seen=? AND status=? AND metadata_json=?)")
-  .bind(result,now,JSON.stringify({max2_execution_policy:'LOCAL_ONLY'}),job.id,job.updated_at,key,now,state,archive);
+  .bind(status,result,now,JSON.stringify({max2_execution_policy:'LOCAL_ONLY'}),job.id,job.updated_at,key,now,state,archive);
  const release=db.prepare("UPDATE dev_bridge_state SET last_seen=?,metadata_json=? WHERE bridge_id='mel-autonomy-control' AND metadata_json=?"+
-  " AND EXISTS(SELECT 1 FROM dev_jobs WHERE id=? AND updated_at=? AND status='PLANNING' AND result_json=?)")
-  .bind(now,JSON.stringify(next),row.metadata_json,job.id,now,result);
+  " AND EXISTS(SELECT 1 FROM dev_jobs WHERE id=? AND updated_at=? AND status=? AND result_json=?)")
+  .bind(now,JSON.stringify(next),row.metadata_json,job.id,now,status,result);
  if(signal?.aborted)return null;
  const written=await db.batch([archiveRow,reopen,release]);
  if(written.length!==3||!written.every(x=>x.meta?.changes===1))return null;
+ if(defer)return {handled:true,kind:'LOCAL_CODE_DEFERRED',code:exhausted?'MAX2_LOCAL_CODE_RETRY_LIMIT':'MAX2_LOCAL_CODE_DEFERRED',
+  advanced:false,releaseAuthorized:false,cloudFallbackAllowed:false};
  return {handled:true,kind:rejection?'LOCAL_CODE_REJECTION_ARCHIVED':'LOCAL_CODE_FAILURE_ARCHIVED',code:'MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED',
   advanced:true,releaseAuthorized:false,cloudFallbackAllowed:false};
 }

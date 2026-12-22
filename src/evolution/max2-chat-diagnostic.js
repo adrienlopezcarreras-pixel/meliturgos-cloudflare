@@ -29,6 +29,8 @@ const diagnosticMeanings=new Map([
  ['MAX2_LOCAL_PLAN_TRANSPORT_UNAVAILABLE','Le poste ne confirme pas le format du plan. Vérifier le format accepté avant de demander une nouvelle inspection.'],
  ['MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED','Une commande du poste reste à rapprocher du plan. Vérifier son reçu avant tout nouvel envoi.'],
  ['MAX2_LOCAL_PLAN_DEFERRED','Plusieurs revues sans plan exploitable. Mission reportée au second passage, reçus conservés. Une autre mission peut avancer. Aucun renvoi de commande.'],
+ ['MAX2_LOCAL_CODE_DEFERRED','Le plan a été validé mais le code reste inutilisable après plusieurs tentatives. La mission reste ouverte pour le second passage. Les autres objectifs peuvent avancer.'],
+ ['MAX2_LOCAL_CODE_RETRY_LIMIT','Les essais de code sont épuisés pour cette mission. Les reçus sont archivés et la place est libre pour un autre objectif.'],
  ['MAX2_LOCAL_PLAN_RESULT_INCOMPLETE','La commande de plan est terminée avec une réponse incomplète. Vérifier le modèle, le signal de fin, la version et le mandat avant une nouvelle revue de Teacher. Aucun renvoi de cette commande.'],
  ['MAX2_LOCAL_TERMINAL_FAILURE','La commande locale a échoué. Vérifier le reçu et la cause avant de préparer une autre tentative sous mandat.'],
  ['MAX2_LOCAL_BRIDGE_VALIDATION_PENDING','Paquet qualifié pour les tests. La livraison attend les résultats du pont et de la CI de la candidate.'],

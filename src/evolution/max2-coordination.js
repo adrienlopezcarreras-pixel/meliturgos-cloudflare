@@ -55,6 +55,10 @@ rule('KEEP_RECEIPT', true, 'La réponse du modèle au plan est incomplète. Je c
   'MAX2_LOCAL_PLAN_RESULT_INCOMPLETE');
 rule('KEEP_RECEIPT', false, 'Aucun plan utilisable après plusieurs revues. J’ai conservé les reçus et remis la mission au second passage. Je vérifierai les autres missions avant toute nouvelle revue.',
   'MAX2_LOCAL_PLAN_DEFERRED');
+rule('KEEP_RECEIPT', false, 'Le plan est validé mais plusieurs essais de code ont échoué. J’ai conservé les reçus et remis la mission au second passage. Les autres objectifs peuvent avancer.',
+  'MAX2_LOCAL_CODE_DEFERRED');
+rule('KEEP_RECEIPT', false, 'Les essais de code sont épuisés pour cette mission. Elle reste ouverte avec ses reçus. La place est libre pour une autre mission.',
+  'MAX2_LOCAL_CODE_RETRY_LIMIT');
 rule('KEEP_RECEIPT', true, 'Une commande du poste reste à rapprocher du plan. Je vérifierai son état au prochain cycle. Aucune commande ne sera renvoyée pendant ce contrôle.',
   'MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED');
 rule('KEEP_RECEIPT', true, 'Un reçu local reste en attente de vérification. Je le rapproche de la commande à chaque cycle sans la renvoyer.',
@@ -443,6 +447,15 @@ export function coreMessages({control,access,council,watchdog,active,jobs=[],sup
   const chatNotice=!active && ownerPreflightNotice(jobs,control,watchdog,now);
   if(chatNotice)messages.push(chatNotice);
   const row=!active&&Array.isArray(jobs)&&jobs.find(j=>j?.id===watchdog?.last_job_id);
+  const pass=row?.result_json?.autonomy_queue_pass, recovery=row?.result_json?.max2_code_recovery;
+  const codeAt=currentCycle(row,control,watchdog,now);
+  if(codeAt!==null&&control.owner_stopped!==true&&codeAt>=control.owner_control_version&&
+     row.status==='QUEUED'&&pass?.passive===true&&pass.previous_status==='TEACHER_APPROVED'&&
+     pass.deferred_at===row.updated_at&&recovery?.attempt>=2&&
+     (pass.round===2&&!recovery.exhausted&&watchdog.last_block_reason==='MAX2_LOCAL_CODE_DEFERRED'||
+      pass.round===3&&recovery.exhausted===true&&watchdog.last_block_reason==='MAX2_LOCAL_CODE_RETRY_LIMIT'))
+    messages.push({at:codeAt,key:'code-deferred-'+pass.deferred_at,title:title(roadmapLabel(row)),
+      text:max2Decision(watchdog.last_block_reason).message});
   const review=currentTeacherDecision(row,control,watchdog,now);
   if(review)messages.push({at:review.at,key:'teacher-decision-'+row.updated_at,title:title(roadmapLabel(row)),text:review.message});
   // The slot selector deliberately excludes QUEUED. Verify that the exact
