@@ -596,3 +596,29 @@ test('French autonomy goals locate relevant English source paths',async()=>{
   assert.equal(rankGoalPaths(goal,paths,1)[0],path,goal);
  }
 });
+
+test('pinned implementation in progress cannot be replaced by a different model or digest',()=>fixture(async({run,db,metadata,args,dispatches,repository})=>{
+ metadata.local_only_model_digest_contract='v1';
+ await db.prepare('UPDATE computer_devices SET metadata=? WHERE id=?').bind(JSON.stringify(metadata),'pc-1').run();
+ const pinned=await createMax2LocalOperation({...args,nodeId:'max2-implement-1',phase:'IMPLEMENT',modelDigest:'d'.repeat(64)});
+ const result=await run({operation:pinned});
+ assert.equal(result.kind,'MAX2_LOCAL_RESULT_OBSERVED',JSON.stringify(result));
+ const row=await db.prepare('SELECT result_json,finished_at FROM computer_commands WHERE id=?').bind(result.commandId).first();
+ await db.prepare("UPDATE computer_commands SET status='RUNNING',finished_at=NULL,result_json=NULL WHERE id=?").bind(result.commandId).run();
+ const before=await repository.get(args.jobId);
+ assert.equal((await run({operation:pinned})).code,'MAX2_LOCAL_COMMAND_IN_PROGRESS');
+ for(const patch of [{model:'qwen2.5-coder:1.5b'},{modelDigest:'e'.repeat(64)}]){
+  const replacement=await createMax2LocalOperation({...args,nodeId:pinned.nodeId,phase:'IMPLEMENT',modelDigest:pinned.modelDigest,...patch});
+  const blocked=await run({operation:replacement});
+  assert.equal(blocked.code,'MAX2_LOCAL_RECEIPT_MISMATCH');
+  assert.equal(blocked.replayAllowed,false);
+  assert.equal(blocked.cloudFallbackAllowed,false);
+ }
+ assert.deepEqual(await repository.get(args.jobId),before);
+ await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',finished_at=?,result_json=? WHERE id=?").bind(row.finished_at,row.result_json,result.commandId).run();
+ const resumed=await run({operation:pinned});
+ assert.equal(resumed.resultDigest,result.resultDigest);
+ assert.equal(resumed.modelDigest,pinned.modelDigest);
+ assert.equal(dispatches(),1);
+ assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n,1);
+}));
