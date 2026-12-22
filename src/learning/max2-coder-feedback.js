@@ -138,7 +138,7 @@ export async function readPinnedVerifiedCoderSuccesses(db,specs){
  if(!db?.prepare||!Array.isArray(specs))return counts;
  const rows=await db.prepare('SELECT id,evidence_json FROM mentor_lessons WHERE kind=? AND outcome=? ORDER BY created_at DESC,id DESC LIMIT 200')
   .bind(kind,'VERIFIED_CI').all();
- const seen=new Set();
+ const seen=new Set(),seenRuns=new Set();
  for(const row of rows.results||[]){
   let e;
   try{e=JSON.parse(row.evidence_json);}catch{continue;}
@@ -149,7 +149,9 @@ export async function readPinnedVerifiedCoderSuccesses(db,specs){
      e.candidateBranch.length<=10||!Number.isSafeInteger(e.runId)||e.runId<=0||
      ![LOCAL_PC_MODEL,LOCAL_PC_CODER_MODEL].includes(e.model))continue;
   if(specs.filter(s=>s?.model===e.model&&s.modelDigest===e.modelDigest).length!==1)continue;
+  if(seenRuns.has(e.runId))continue;
   seen.add(e.operationId);
+  seenRuns.add(e.runId);
   counts.set(e.model,(counts.get(e.model)||0)+1);
  }
  return counts;
