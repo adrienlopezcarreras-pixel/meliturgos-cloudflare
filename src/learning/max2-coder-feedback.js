@@ -111,14 +111,14 @@ export function matchesVerifiedCoderCandidateCi(candidate,proof){
 // Keep verified outcomes separate from parser observations and generic prompt memory.
 // verify must recheck the operation-to-candidate binding and remote CI evidence.
 export async function rememberVerifiedCoderOutcome({db,job,operationId,candidate,proof,verify}={}){
- const key=contractKey(job);
- if(!db?.prepare||!key||!job.id||typeof operationId!=='string'||!/^local-[a-f0-9]{64}$/.test(operationId)||
+ const key=contractKey(job),jobId=job?.id;
+ if(!db?.prepare||!key||typeof jobId!=='string'||!jobId||typeof operationId!=='string'||!/^local-[a-f0-9]{64}$/.test(operationId)||
     !matchesVerifiedCoderCandidateCi(candidate,proof)||typeof verify!=='function')return false;
  const existing=await db.prepare('SELECT id FROM mentor_lessons WHERE id=? LIMIT 1').bind('max2-verified-'+operationId).first();
  if(existing)return false;
  const observation=await db.prepare('SELECT job_id,goal,evidence_json FROM mentor_lessons WHERE id=? AND kind=? AND outcome=? LIMIT 1')
   .bind('max2-coder-'+operationId,kind,'OBSERVED').first();
- if(!observation||observation.job_id!==job.id||observation.goal!==key)return false;
+ if(!observation||observation.job_id!==jobId||job.id!==jobId||observation.goal!==key)return false;
  let e;
  try{e=JSON.parse(observation.evidence_json);}catch{return false;}
  if(e?.schema!==schema||e.operationId!==operationId||e.issue!=='PARSED'||e.validation?.validated!==false||
@@ -136,7 +136,7 @@ export async function rememberVerifiedCoderOutcome({db,job,operationId,candidate
  if(job.id!==observation.job_id||contractKey(job)!==key)return false;
  if(!matchesVerifiedCoderCandidateCi(candidate,proof)||candidate.sha!==evidence.candidateSha||candidate.branch!==evidence.candidateBranch||proof.run_id!==evidence.runId)return false;
  const result=await db.prepare('INSERT OR IGNORE INTO mentor_lessons (id,job_id,goal,kind,lesson,evidence_json,outcome,score,tags_json,created_at) SELECT ?,?,?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM mentor_lessons WHERE id=? AND kind=? AND outcome=? AND job_id=? AND goal=? AND evidence_json=?)')
-  .bind('max2-verified-'+operationId,job.id,key,kind,'VERIFIED_CI',JSON.stringify(evidence),'VERIFIED_CI',0,'[]',Date.now(), 'max2-coder-'+operationId,kind,'OBSERVED',observation.job_id,key,observation.evidence_json).run();
+  .bind('max2-verified-'+operationId,jobId,key,kind,'VERIFIED_CI',JSON.stringify(evidence),'VERIFIED_CI',0,'[]',Date.now(), 'max2-coder-'+operationId,kind,'OBSERVED',observation.job_id,key,observation.evidence_json).run();
  return result?.meta?.changes===1;
 }
 
