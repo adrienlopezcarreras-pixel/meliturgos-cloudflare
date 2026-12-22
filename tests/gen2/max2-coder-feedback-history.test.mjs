@@ -104,6 +104,12 @@ test('verified outcomes require independent verification and are idempotent',asy
  assert.equal(await rememberVerifiedCoderOutcome({...input,verify:async()=>{job.optional_context.roadmap_contract_revision='changed';return true;}}),false);
  job.optional_context.roadmap_contract_revision=revision;
  assert.equal(stored,null);
+ for(const [target,field,value] of [[proof,'run_id',43],[proof,'verified',false],[candidate,'sha','9'.repeat(40)],[candidate,'branch','candidate/changed']]){
+  const original=target[field];
+  assert.equal(await rememberVerifiedCoderOutcome({...input,verify:async()=>{target[field]=value;return true;}}),false);
+  target[field]=original;
+  assert.equal(stored,null);
+ }
  assert.equal(await rememberVerifiedCoderOutcome({...input,verify}),true);
  assert.equal(stored[0],'max2-verified-'+operationId);
  assert.equal(stored[6],'VERIFIED_CI');
