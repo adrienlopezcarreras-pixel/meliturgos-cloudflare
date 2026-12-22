@@ -1273,7 +1273,7 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
    if(evaluateOptionalAiResultProof({plan,result}).ok!==true||!isMax2LocalOutputComplete(result.outputs[0],spec.outputLimit))
     return wait('MAX2_LOCAL_TEACHER_RESULT_UNVERIFIED');
    const answer=parseLocalTeacherVerdict(result.outputs[0].text);
-   if(!answer)return archiveRetry(j,record,'INVALID_VERDICT',{finishedAt:row.finished_at,resultDigest:await planSha256(row.result_json),formatFailure:classifyLocalTeacherVerdictFailure(result.outputs[0].text)});
+   if(!answer)return archiveRetry(j,record,'INVALID_VERDICT',{finishedAt:row.finished_at,resultDigest:await planSha256(row.result_json),formatFailure:classifyLocalTeacherVerdictFailure(result.outputs[0].text),guidanceVersion:1});
    if(!await authorized(j))return wait('MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED');
    const resultDigest=await planSha256(row.result_json);
    // Use the existing exact-review transition with the scoped canonical repo;
