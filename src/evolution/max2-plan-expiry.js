@@ -7,13 +7,13 @@ export function claimedPlanDeadline(row,record){
  return /^max2-plan-[12]$/.test(record?.nodeId)&&claimedInferenceDeadline(row,record);
 }
 
-export function claimedInferenceDeadline(row,record){
+export function claimedInferenceDeadline(row,record,now=Date.now()){
  return row?.status==='FAILED'&&row.error_code==='SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED'&&
   hasEmptyTeacherOutput(row)&&Number.isSafeInteger(row.created_at)&&row.created_at>0&&
   Number.isSafeInteger(row.claimed_at)&&row.claimed_at>=row.created_at&&
   Number.isSafeInteger(record?.deadlineAt)&&row.claimed_at<record.deadlineAt&&
   record.deadlineAt<=row.created_at+120000&&Number.isSafeInteger(row.finished_at)&&
-  row.finished_at>=record.deadlineAt;
+  row.finished_at>=record.deadlineAt&&Number.isSafeInteger(now)&&row.finished_at<=now;
 }
 
 // Both executor expiry paths atomically retire a PENDING command. Neither
@@ -22,12 +22,12 @@ export function unclaimedPlanExpiry(row,record){
  return /^max2-plan-[12]$/.test(record?.nodeId)&&unclaimedInferenceExpiry(row,record);
 }
 
-export function unclaimedInferenceExpiry(row,record){
+export function unclaimedInferenceExpiry(row,record,now=Date.now()){
  return row?.status==='FAILED'&&row.claimed_at===null&&row.result_json===null&&
   ['COMPANION_SOVEREIGNTY_TIMEOUT','COMPANION_PERIODIC_RECEIPT_EXPIRED'].includes(row.error_code)&&
   Number.isSafeInteger(row.created_at)&&row.created_at>0&&Number.isSafeInteger(row.finished_at)&&
   Number.isSafeInteger(record?.deadlineAt)&&record.deadlineAt>row.created_at&&
-  record.deadlineAt<=row.created_at+120000&&row.finished_at>=record.deadlineAt;
+  record.deadlineAt<=row.created_at+120000&&row.finished_at>=record.deadlineAt&&Number.isSafeInteger(now)&&row.finished_at<=now;
 }
 
 export function expiredPlanStep(row,record,dag,version){
