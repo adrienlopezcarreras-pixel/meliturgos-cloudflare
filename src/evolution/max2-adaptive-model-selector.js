@@ -52,6 +52,7 @@ export async function selectAdaptiveLocalModel({
   performanceStore = null,
   task = null,
   coderIssueStats = null,
+  eligibleModelIds = null,
 } = {}) {
   const complexity = estimateMissionComplexity(messages, phase);
   const resources = assessLocalResources(telemetry, profile);
@@ -78,7 +79,14 @@ export async function selectAdaptiveLocalModel({
     candidates = candidates.filter(m => m.id !== LOCAL_PC_CODER_MODEL);
   }
 
-  let selected = candidates[0]?.id || LOCAL_PC_MODEL;
+  if (eligibleModelIds !== null) {
+    candidates = candidates.filter(m => Array.isArray(eligibleModelIds) && eligibleModelIds.includes(m.id));
+  }
+  if (!candidates.length) return Object.freeze({
+    ok: false, code: 'MAX2_ADAPTIVE_MODEL_NOT_PINNED', complexity, resources,
+    localOnly: true, cloudFallbackAllowed: false, activationAuthorized: false,
+  });
+  let selected = candidates[0].id;
 
   // Prefer measured performance when the store can rank.
   if (performanceStore && typeof performanceStore.rank === 'function' && candidates.length > 1) {
@@ -138,7 +146,10 @@ export async function recommendPinnedAdaptiveModel({ readiness, modelSpecs, ...m
   if (readiness?.ok !== true || readiness.execution_policy !== 'LOCAL_ONLY' || !Array.isArray(modelSpecs)) {
     return { ok: false, code: 'MAX2_ADAPTIVE_ADMISSION_REQUIRED', activationAuthorized: false };
   }
-  const recommendation = await selectAdaptiveLocalModel({ ...mission, telemetry: readiness.adaptive_telemetry, profile: readiness.profile });
+  const eligibleModelIds = KNOWN_LOCAL.map(m => m.id).filter(model =>
+    modelSpecs.filter(spec => spec?.model === model && spec.deviceId === readiness.device_id &&
+      typeof spec.modelDigest === 'string' && /^[a-f0-9]{64}$/.test(spec.modelDigest)).length === 1);
+  const recommendation = await selectAdaptiveLocalModel({ ...mission, eligibleModelIds, telemetry: readiness.adaptive_telemetry, profile: readiness.profile });
   if (!recommendation.ok) return recommendation;
   const matches = modelSpecs.filter(spec => spec?.model === recommendation.model && spec.deviceId === readiness.device_id && typeof spec.modelDigest === 'string' && /^[a-f0-9]{64}$/.test(spec.modelDigest));
   if (matches.length !== 1) return { ok: false, code: 'MAX2_ADAPTIVE_MODEL_NOT_PINNED', activationAuthorized: false };
