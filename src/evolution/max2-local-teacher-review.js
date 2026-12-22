@@ -1299,8 +1299,9 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
     const {verifiedCoreRepair,verifiedIncidentContract}=await import('./core-repair.js');
     return await verifiedCoreRepair(db,latest)&&Boolean(await verifiedIncidentContract(db,latest));
    };
-   const retainLocalRevisionSlot=answer.verdict==='NEEDS_CHANGES'&&await canRetainRevision(j);
-   if(answer.verdict==='NEEDS_CHANGES'&&(j.result_json.teacher_bridge_history??[]).length>=20)return wait('MAX2_LOCAL_TEACHER_HISTORY_FULL');
+   const recoveryOnly=request.spec?.strategy_recovery_review?.kind==='STRATEGY_RECOVERY_REVIEW_ONLY';
+   const retainLocalRevisionSlot=!recoveryOnly&&answer.verdict==='NEEDS_CHANGES'&&await canRetainRevision(j);
+   if(!recoveryOnly&&answer.verdict==='NEEDS_CHANGES'&&(j.result_json.teacher_bridge_history??[]).length>=20)return wait('MAX2_LOCAL_TEACHER_HISTORY_FULL');
    const applied=await applyRuntimeTeacherReply(scoped,{request_id:identity.requestId,target_sha:identity.candidateSha,
       ...answer,evidence:['LOCAL_ONLY','PRELIMINARY_PLAN_REVIEW',resultDigest],
       provenance:{teacher:'MAX2_LOCAL_OLLAMA',command_id:record.commandId,model:spec.model,
@@ -1309,7 +1310,6 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
        (retainLocalRevisionSlot&&!await canRetainRevision(latest)))
         throw Error('MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED');}});
    const saved=await repository.get(j.id);
-   const recoveryOnly=request.spec?.strategy_recovery_review?.kind==='STRATEGY_RECOVERY_REVIEW_ONLY';
    const expectedStatus=recoveryOnly?'PLANNING':answer.verdict==='APPROVE_PLAN'?'TEACHER_APPROVED':answer.verdict==='NEEDS_CHANGES'?(retainLocalRevisionSlot?'PLANNING':'QUEUED'):'FAILED';
    const storedReview=recoveryOnly?saved?.result_json?.max2_strategy_recovery_review?.review:
     answer.verdict==='REJECT'?saved?.result_json?.teacher_bridge?.review:saved?.result_json?.last_teacher_review;
