@@ -212,6 +212,14 @@ test('real SQLite verified learning insertion requires unchanged observation at 
   const e={schema:'mel.max2.coder-observation/v1',operationId,model:LOCAL_PC_MODEL,modelDigest:'c'.repeat(64),resultDigest:'d'.repeat(64),baseCandidateSha:'e'.repeat(40),issue:'PARSED',validation:{validated:false}};
   const observationId='max2-coder-'+operationId;
   await db.prepare('INSERT INTO mentor_lessons (id,job_id,goal,kind,outcome,evidence_json) VALUES (?,?,?,?,?,?)').bind(observationId,job.id,id+'@'+revision,'MAX2_CODER_OBSERVATION','OBSERVED',JSON.stringify(e)).run();
+  for(const [prefix,mutate,restore] of [
+   ['SELECT id FROM',()=>{job.id='changed';},()=>{job.id='job';}],
+   ['SELECT job_id,goal,evidence_json',()=>{job.optional_context.roadmap_contract_revision='changed';},()=>{job.optional_context.roadmap_contract_revision=revision;}]
+  ]){
+   const changingDb={prepare(sql){const stmt=db.prepare(sql);if(!sql.startsWith(prefix))return stmt;return {bind(...args){stmt.bind(...args);return {async first(){const row=await stmt.first();mutate();return row;}};}};}};
+   try{assert.equal(await rememberVerifiedCoderOutcome({db:changingDb,job,operationId,candidate,proof,verify:async()=>assert.fail('changed mission must not verify')}),false);}
+   finally{restore();}
+  }
   let reads=0;
   const mutatingDb={prepare(sql){const stmt=db.prepare(sql);if(!sql.startsWith('SELECT job_id,goal,evidence_json'))return stmt;return {bind(...args){stmt.bind(...args);return {async first(){const row=await stmt.first();if(++reads===2)proof.run_id=43;return row;}};}};}};
   assert.equal(await rememberVerifiedCoderOutcome({db:mutatingDb,job,operationId,candidate,proof,verify:async()=>true}),false);
