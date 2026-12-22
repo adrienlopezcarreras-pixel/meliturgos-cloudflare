@@ -106,6 +106,7 @@ export async function readMax2LocalReadiness(env, { requirePinnedModel = false, 
         active_jobs: metadata.local_compute_telemetry.active_jobs,
         observed_at: metadata.local_compute_telemetry.observed_at,
         gpu_available: metadata.local_compute_telemetry.gpu_available,
+        cpu_threshold_percent: max2CpuThreshold(ownerProfiles ? metadata : null),
       } } : {}) };
   } catch {
     return wait('MAX2_LOCAL_READINESS_UNAVAILABLE');
