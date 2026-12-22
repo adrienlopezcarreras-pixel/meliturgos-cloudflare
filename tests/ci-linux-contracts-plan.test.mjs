@@ -844,3 +844,11 @@ test('isolated OAuth bootstrap regression qualifies on PR and candidate without 
  for(const path of ['src/companion-auth/index.js','wrangler.jsonc','wrangler.companion-auth.jsonc','package-lock.json','scripts/check-companion-auth-deploy.mjs'])assert.ok(patterns.some(p=>pathMatches(p,path)),path);
  assert.match(read('.github/workflows/full-candidate-ci.yml'),/npm test/);
 });
+
+test('autonomous learning changes select the MAX2 receipt lab',()=>{
+ for(const path of ['src/learning/max2-coder-feedback.js','src/teachers/github-completion-reconciler.js','tests/max2-adaptive-model-selector.test.mjs','tests/gen2/max2-coder-feedback-history.test.mjs']){
+  const plan=select([path]);
+  assert.ok(plan.families.includes('max2-receipt-lab-contracts'),path);
+  assert.equal(plan.max2Lab,true,path);
+ }
+});
