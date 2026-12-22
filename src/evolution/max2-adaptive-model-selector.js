@@ -112,3 +112,16 @@ export async function selectAdaptiveLocalModel({
     activationAuthorized: false,
   });
 }
+
+// Advisory only: resolve a recommendation against existing owner-pinned specs.
+// Never rewrite a grant or manufacture a model digest.
+export async function recommendPinnedAdaptiveModel({ readiness, modelSpecs, ...mission } = {}) {
+  if (readiness?.ok !== true || readiness.execution_policy !== 'LOCAL_ONLY' || !Array.isArray(modelSpecs)) {
+    return { ok: false, code: 'MAX2_ADAPTIVE_ADMISSION_REQUIRED', activationAuthorized: false };
+  }
+  const recommendation = await selectAdaptiveLocalModel({ ...mission, telemetry: readiness.adaptive_telemetry, profile: readiness.profile });
+  if (!recommendation.ok) return recommendation;
+  const matches = modelSpecs.filter(spec => spec?.model === recommendation.model && spec.deviceId === readiness.device_id && typeof spec.modelDigest === 'string' && /^[a-f0-9]{64}$/.test(spec.modelDigest));
+  if (matches.length !== 1) return { ok: false, code: 'MAX2_ADAPTIVE_MODEL_NOT_PINNED', activationAuthorized: false };
+  return { ...recommendation, modelDigest: matches[0].modelDigest, deviceId: matches[0].deviceId };
+}
