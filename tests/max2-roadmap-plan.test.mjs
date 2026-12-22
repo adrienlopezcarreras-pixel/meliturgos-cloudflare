@@ -43,6 +43,19 @@ test('production focus reserves space without changing the authorized source and
  assert.ok(size(original)<=1900-Buffer.byteLength(job.goal)-340);
  assert.deepEqual(await selectLocalCodeFocus({job,candidateSha:sha,files,productionContract:1}),guided);
  assert.equal(await selectLocalCodeFocus({job,candidateSha:sha,files,productionContract:999}),null);
+ for(const attempt of [1,2,3,99]){
+  const retry={...job,result_json:{...job.result_json,max2_code_recovery:{attempt}}};
+  const selected=await selectLocalCodeFocus({job:retry,candidateSha:sha,files,productionContract:1});
+  if(selected){
+   const excerpts=await inspectMax2LocalFocus(selected,files);
+   assert.ok(size(excerpts)<=1900-Buffer.byteLength(job.goal)-340-64-Math.min(attempt,3)*48);
+  }
+  assert.deepEqual(await selectLocalCodeFocus({job:retry,candidateSha:sha,files}),focus);
+ }
+ const retry=attempt=>({...job,result_json:{...job.result_json,max2_code_recovery:{attempt}}});
+ const select=attempt=>selectLocalCodeFocus({job:retry(attempt),candidateSha:sha,files,productionContract:1});
+ assert.deepEqual(await select(3),await select(99));
+ assert.deepEqual(await select(-1),guided);
 });
 
 test('paired roadmap planning carries the exact reviewed excerpts and one complete raw answer through both reads',async()=>{
