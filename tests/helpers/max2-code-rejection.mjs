@@ -9,13 +9,18 @@ import {proofRecipeRoadmapItem} from '../../src/roadmap/proof-recipe-contracts.j
 import {roadmapCodeMissionGoal,roadmapCodeMissionContext} from '../../src/evolution/roadmap-code-missions.js';
 import {makeMax2OneClickIntent} from '../../src/evolution/max2-one-click-policy.js';
 import {recoverIncompleteCode} from '../../src/evolution/max2-incomplete-code.js';
+import {coreMessages} from '../../src/evolution/max2-coordination.js';
+import {singleFlightAutonomyMission} from '../../src/evolution/provider-exhaustion-rotation.js';
+import {AutonomySupervisor} from '../../src/evolution/autonomy-supervisor.js';
+import {recordAutonomyProgressWatchdog} from '../../src/evolution/autonomy-progress-watchdog.js';
 
 const item=proofRecipeRoadmapItem({id:'GEN2-06',title:'Conversation Service',priority:'P0'});
 const plan={decision:'IMPLEMENT',path:item.code_paths[0],live_checks:'',fix:'check history',reuse:'conversation service',
  test:'reject missing entries',risk:'empty archive',rollback:'revert changes',acceptance:'two cases pass'};
 const valid={handler:'async input=>{if(!env.history?.length)throw Error("EMPTY");return {ok:env.history.length>0}}',fixture:{history:[1]}};
 export function registerCodeRejection({fixture,sha}){
- for(const rotate of [false,true])test('V7 code rejection reopens only a confirmed invalid proposal '+(rotate?'after release':'in place'),()=>fixture(async f=>{
+ for(const mode of ['in place','after release','yield','interrupt','exhausted'])test('V7 code rejection reopens only a confirmed invalid proposal '+mode,()=>fixture(async f=>{
+  const rotate=mode==='after release';
   const {db,env,control,canonical,job}=f;
   let head=sha;
   const goal=roadmapCodeMissionGoal(item);
@@ -49,7 +54,14 @@ export function registerCodeRejection({fixture,sha}){
    }
    return new Response('',{status:404});
   };
-  const tick=()=>runAutonomyRuntimeTick(env,{repository:canonical,epochMs:0,runtimeLeaseOwner:f.lease,fetchImpl,roadmap:[item]});
+  const tick=async(roadmap=[item])=>{
+   // The long budget test spans multiple telemetry windows. Emulate a
+   // fresh idle heartbeat on each tick, without changing production limits.
+   const at=Date.now();
+   await db.prepare("UPDATE computer_devices SET last_seen_at=?,metadata=json_set(metadata,'$.engine_heartbeat_at',?,'$.local_compute_telemetry.observed_at',?) WHERE id='pc-1'")
+    .bind(at,at,at).run();
+   return runAutonomyRuntimeTick(env,{repository:canonical,epochMs:0,runtimeLeaseOwner:f.lease,fetchImpl,roadmap});
+  };
   let last;
   for(let n=0;n<10&&f.dispatches()<4;n++)last=await tick();
   assert.equal(f.dispatches(),4,JSON.stringify(last.max2||last.progress));
@@ -97,10 +109,92 @@ export function registerCodeRejection({fixture,sha}){
   assert.equal(fresh.target_sha,head);
   assert.equal(fresh.spec.local_proof_code,'check-fixture-v2');
   assert.equal(f.dispatches(),4);
+  const repeat=['yield','interrupt','exhausted'].includes(mode);
+  if(repeat){
+   for(let n=0;n<12&&f.dispatches()<8;n++)last=await tick();
+   assert.equal(f.dispatches(),8,JSON.stringify(last.max2||last.progress));
+   const current=await read();
+   assert.equal(current.result_json.max2_code_recovery.attempt,1);
+   if(mode==='interrupt'){
+    const code=current.result_json.max2_local_journal.at(-1);
+    await db.prepare("UPDATE computer_commands SET status='FAILED',error_code='SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE',result_json=NULL WHERE id=?")
+      .bind(code.commandId).run();
+   }
+   const retry=()=>recoverIncompleteCode({env,job:current,runtimeLeaseOwner:f.lease});
+   const nowControl=JSON.parse((await db.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first()).metadata_json);
+   await write({...nowControl,owner_stopped:true,paused:true,max_autonomy:false});
+   assert.equal(await retry(),null);
+   await write(nowControl);
+   // Mutate the previous archive only after verification, before the CAS.
+   const change=raw=>db.prepare('UPDATE dev_bridge_state SET metadata_json=? WHERE bridge_id=?').bind(raw,recovery.archive).run();
+   const originalBatch=db.batch;
+   let changed=false;
+   db.batch=async statements=>{
+    if(statements.length===3){changed=true;await change('{}');}
+    return originalBatch.call(db,statements);
+   };
+   try{assert.equal(await retry(),null);assert.ok(changed);}
+   finally{db.batch=originalBatch;await change(archived.metadata_json);}
+   assert.deepEqual(await read(),current);
+   const out=await tick(),parked=await read();
+   assert.equal(out.max2?.code,'MAX2_LOCAL_CODE_DEFERRED',JSON.stringify(out.max2||out.progress));
+   assert.equal(out.progress.active_jobs,0);
+   assert.equal(parked.status,'QUEUED');
+   assert.equal(parked.result_json.autonomy_queue_pass.round,2);
+   assert.equal(parked.result_json.autonomy_queue_pass.passive,true);
+   assert.equal(parked.result_json.max2_code_recovery.attempt,2);
+   assert.notEqual(parked.result_json.max2_code_recovery.archive,recovery.archive);
+   assert.equal(parked.result_json.teacher_bridge,undefined);
+   assert.equal(singleFlightAutonomyMission([parked])?.id,undefined);
+   assert.equal(f.dispatches(),8);
+   assert.equal(await retry(),null);
+   const released=JSON.parse((await db.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first()).metadata_json);
+   assert.equal(released.max2_cutover,undefined);
+   assert.ok(released.max2_one_click_intent);
+   const watchdog=await recordAutonomyProgressWatchdog(db,out,{maxAutonomy:true,now:parked.updated_at+1});
+   assert.equal(watchdog.last_block_reason,'MAX2_LOCAL_CODE_DEFERRED');
+   assert.equal(watchdog.status,'WAITING_EXTERNAL');
+   const notices=control=>coreMessages({control,jobs:[parked],watchdog,now:parked.updated_at+10}).filter(m=>m.key.startsWith('code-deferred-'));
+   assert.equal(notices(released).length,1);
+   assert.equal(notices({...released,owner_stopped:true}).length,0);
+   watchdog.last_job_id='other';
+   assert.equal(notices(released).length,0);
+   const other=proofRecipeRoadmapItem({id:'GEN2-16',title:'Module Lab',priority:'P0'});
+   const supervisor=new AutonomySupervisor({repository:canonical,roadmap:[item,other]});
+   assert.equal((await supervisor.state()).next?.id,other.id);
+   if(mode==='interrupt'){
+    const turn=await tick([item,other]);
+    assert.equal(turn.job?.roadmap_id,other.id,JSON.stringify(turn.progress));
+    assert.equal(f.dispatches(),8);
+    assert.deepEqual(await read(),parked);
+    return;
+   }
+   assert.equal((await tick()).max2?.kind,'TEACHER_REQUEST_QUEUED');
+   const next=await read();
+   assert.equal(next.result_json.autonomy_queue_pass.passive,false);
+   assert.equal(next.result_json.teacher_bridge.request.spec.local_proof_code,'pair-v3');
+   assert.notEqual(next.result_json.teacher_bridge.request.request_id,fresh.request_id);
+   if(mode==='exhausted'){
+    for(let n=0;n<85&&(await read()).status!=='QUEUED';n++)last=await tick();
+    const spent=await read();
+    assert.equal(spent.result_json.max2_code_recovery.exhausted,true,JSON.stringify(last.max2||last.progress));
+    assert.equal(spent.result_json.autonomy_queue_pass.round,3);
+    assert.equal(spent.status,'QUEUED');
+    assert.equal(f.dispatches(),36);
+    assert.equal(await canonical.resumeSecondPassQueued(spent.id,{expected:spent}),null);
+    assert.equal((await supervisor.state()).next?.id,other.id);
+    const nextTask=await tick([item,other]);
+    assert.equal(nextTask.job?.roadmap_id,other.id,JSON.stringify(nextTask.progress));
+    assert.equal(f.dispatches(),36);
+    assert.equal((await read()).status,'QUEUED');
+    assert.deepEqual(await row(),original);
+    return;
+   }
+  }
   for(let n=0;n<12&&!(await read()).result_json.bridge_preparation;n++)last=await tick();
   const corrected=await read();
   assert.equal(corrected.result_json.bridge_preparation?.status,'READY',JSON.stringify(last.max2||last.progress));
-  assert.equal(f.dispatches(),8);
+  assert.equal(f.dispatches(),repeat?12:8);
   assert.notEqual(corrected.result_json.max2_local_journal.at(-1).commandId,rec.commandId);
   assert.deepEqual(await row(),original);
   assert.equal(corrected.id,job.id);
@@ -108,5 +202,8 @@ export function registerCodeRejection({fixture,sha}){
   assert.equal(corrected.result_json.max2_delivery_result,undefined);
   assert.equal(corrected.result_json.max2_council_journal,undefined);
  },{runtimeGenerated:true,correctedPrompt:true,proofTask:'text',planningVersion:7,
-    replyToCode:n=>[2,3,6,7].includes(n)?plan:n===8?{check:'env.history?.length > 0',fixture:{history:[1]}}:n===4?{handler:'async input=>{return {ok:true}}',fixture:{history:[1]}}:null}));
+    replyToCode:n=>[2,3].includes(n%4)?plan:n%4!==0?null:
+      n===8&&!['yield','interrupt','exhausted'].includes(mode)?{check:'env.history?.length > 0',fixture:{history:[1]}}:
+      n===12&&mode==='yield'?['env.history?.length > 0',{history:[1]}]:
+      {handler:'async input=>{return {ok:true}}',fixture:{history:[1]}}}));
 }

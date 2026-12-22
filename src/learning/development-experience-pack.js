@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-max2-second-passage-code-local-20261222',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Libérer la file quand le plan aboutit mais que le code échoue à plusieurs reprises.',
+    input: 'La même mission reprend sa planification après chaque génération inutilisable. Les autres objectifs attendent.',
+    before: 'Relancer immédiatement la revue à chaque échec jusqu’à épuiser les essais de code sur la seule mission active.',
+    after: 'Après une première reprise, vérifier le reçu terminal et l’archive précédente dans la transaction qui libère la place. Conserver la mission ouverte. Au second passage, demander une nouvelle revue et une réponse plus courte sans modifier les anciens reçus ni réinitialiser les essais.',
+    rationale: 'Une nouvelle génération demande une revue distincte. Un report libère la file sans prouver une livraison. Un arrêt concurrent ou une modification de preuve doit annuler le report.',
+    tests: ['tests/helpers/max2-code-rejection.mjs','tests/max2-registered-proof.test.mjs','tests/full-interface-max2-feedback.test.mjs'],
+    tags: ['max2','local','queue','receipts'],
+    validated: true,
+    quality: 1,
+    created_at: 1797904917241
+  }),
+  Object.freeze({
     id: 'codex-max2-refus-structurel-sortie-locale-20261222',
     source: 'codex',
     domain: 'autonomy',
