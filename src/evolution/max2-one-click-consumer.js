@@ -62,15 +62,16 @@ export async function consumeMax2OneClickIntent({env,job,runtimeLeaseOwner,signa
   }
   // Select before sealing a new grant; signed publication scopes retain their fixed model.
   const adaptiveEnabled=policy.adaptiveImplementation===true&&!candidateScope;
-  let coderIssueStats=null;
+  let coderIssueStats=null,verifiedCoderSuccesses=null;
   if(adaptiveEnabled){
    try{
-    const {readPinnedCoderIssueStats}=await import('../learning/max2-coder-feedback.js');
+    const {readPinnedCoderIssueStats,readPinnedVerifiedCoderSuccesses}=await import('../learning/max2-coder-feedback.js');
     coderIssueStats=await readPinnedCoderIssueStats(db,policy.modelSpecs);
+    verifiedCoderSuccesses=await readPinnedVerifiedCoderSuccesses(db,policy.modelSpecs);
    }catch{/* Missing history is not evidence of success or failure. */}
   }
   const adaptive=await recommendPinnedAdaptiveModel({readiness:local,modelSpecs:policy.modelSpecs,
-    phase:'IMPLEMENT',coderIssueStats,performanceStore:new D1ModelPerformanceStore(db),messages:[{role:'user',content:String(current.goal||'')}]});
+    phase:'IMPLEMENT',coderIssueStats,verifiedCoderSuccesses,performanceStore:new D1ModelPerformanceStore(db),messages:[{role:'user',content:String(current.goal||'')}]});
   const implementationSpec=adaptiveEnabled?policy.modelSpecs.find(s=>adaptive.ok&&s.model===adaptive.model&&s.modelDigest===adaptive.modelDigest&&s.deviceId===adaptive.deviceId):policy.implementationSpec;
   if(!implementationSpec)return wait('MAX2_ADAPTIVE_IMPLEMENTATION_UNAVAILABLE');
   // This is a digest of a real machine-checked review, not a human signature.
