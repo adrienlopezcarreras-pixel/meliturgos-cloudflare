@@ -1125,11 +1125,20 @@ async function prepareMax2TeacherFromScheduler({env,job,runtimeLeaseOwner,signal
         };
         const proposal=proofStrategyRecoveryProposal(block);
         const previous=job.result_json?.max2_strategy_recovery;
+        let recovery=previous;
         if(!sameBlock||(!previous&&proposal)){
           await recheck(job);
-          await repository.update(job.id,{result_json:{...job.result_json,max2_strategy_block:block,
+          const saved=await repository.update(job.id,{result_json:{...job.result_json,max2_strategy_block:block,
             max2_strategy_recovery:proposal
           }},{expected:job});
+          recovery=saved?.result_json?.max2_strategy_recovery;
+        }
+        // Expose only a correlated, non-authorizing proposal to supervision.
+        // This is not a Teacher approval or a request to execute a plan.
+        if(recovery?.schema==='mel.max2.strategy-recovery/v1'&&
+           recovery.candidateSha===block.candidateSha&&recovery.roadmapId===block.roadmapId&&
+           recovery.executionAuthorized===false&&recovery.replay===false&&recovery.teacherReviewRequired===true){
+          return {...wait(error.code),strategyRecovery:proposal};
         }
       }
       return wait(error.code);
