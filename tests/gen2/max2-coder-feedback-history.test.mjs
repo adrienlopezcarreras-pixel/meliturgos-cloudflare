@@ -212,6 +212,11 @@ test('real SQLite verified learning insertion requires unchanged observation at 
   const e={schema:'mel.max2.coder-observation/v1',operationId,model:LOCAL_PC_MODEL,modelDigest:'c'.repeat(64),resultDigest:'d'.repeat(64),baseCandidateSha:'e'.repeat(40),issue:'PARSED',validation:{validated:false}};
   const observationId='max2-coder-'+operationId;
   await db.prepare('INSERT INTO mentor_lessons (id,job_id,goal,kind,outcome,evidence_json) VALUES (?,?,?,?,?,?)').bind(observationId,job.id,id+'@'+revision,'MAX2_CODER_OBSERVATION','OBSERVED',JSON.stringify(e)).run();
+  let reads=0;
+  const mutatingDb={prepare(sql){const stmt=db.prepare(sql);if(!sql.startsWith('SELECT job_id,goal,evidence_json'))return stmt;return {bind(...args){stmt.bind(...args);return {async first(){const row=await stmt.first();if(++reads===2)proof.run_id=43;return row;}};}};}};
+  assert.equal(await rememberVerifiedCoderOutcome({db:mutatingDb,job,operationId,candidate,proof,verify:async()=>true}),false);
+  assert.equal(reads,2);
+  proof.run_id=42;
   const racingDb={prepare(sql){const stmt=db.prepare(sql);if(!sql.startsWith('INSERT OR IGNORE'))return stmt;return {bind(...args){stmt.bind(...args);return {async run(){await db.prepare('DELETE FROM mentor_lessons WHERE id=?').bind(observationId).run();return stmt.run();}};}};}};
   assert.equal(await rememberVerifiedCoderOutcome({db:racingDb,job,operationId,candidate,proof,verify:async()=>true}),false);
   assert.equal(await db.prepare('SELECT id FROM mentor_lessons WHERE id=?').bind('max2-verified-'+operationId).first(),null);
