@@ -164,7 +164,7 @@ export function rankGoalPaths(goal, paths = [], limit = 2) {
   return (Array.isArray(paths) ? paths : [])
     .filter(path => /^src\/.+\.(?:m?js)$/.test(path))
     .map(path => {
-      const tokens = path.toLowerCase().split(/[\/._-]+/).filter(token => token.length >= 4).map(stemOf);
+      const tokens = path.toLowerCase().split(/[\/._-]+/).filter(token => token.length >= 4 || token === 'dag').map(stemOf);
       return { path, score: stems.filter(stem => tokens.includes(stem)).length };
     })
     .filter(row => row.score > 0)
