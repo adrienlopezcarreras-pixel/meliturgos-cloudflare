@@ -528,6 +528,13 @@ export async function inspectMax2DecompositionTeacherReceipt({ dag, receipt, ver
       typeof receipt.resultDigest !== 'string' || !/^[a-f0-9]{64}$/.test(receipt.resultDigest))
     fail('MAX2_DECOMPOSITION_REVIEW_REJECTED');
   const proof = { text: receipt.text, receiptId: receipt.receiptId, resultDigest: receipt.resultDigest };
+  // Preserve transport provenance for the independent receipt verifier.
+  for (const key of ['requestDigest', 'planDigest']) {
+    if (receipt[key] === undefined) continue;
+    if (typeof receipt[key] !== 'string' || !/^[a-f0-9]{64}$/.test(receipt[key]))
+      fail('MAX2_DECOMPOSITION_REVIEW_REJECTED');
+    proof[key] = receipt[key];
+  }
   if (await verifyReceipt({ request: structuredClone(request), messages: structuredClone(messages),
       receipt: structuredClone(proof), executionPolicy: 'LOCAL_ONLY' }) !== true || !await fence())
     fail('MAX2_DECOMPOSITION_REVIEW_UNVERIFIED');
