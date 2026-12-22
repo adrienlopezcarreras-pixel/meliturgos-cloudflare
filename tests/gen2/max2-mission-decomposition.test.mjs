@@ -200,4 +200,17 @@ test('subtask tick reserves once, reconciles after interruption and advances dep
   assert.deepEqual(dispatched,['a','b']);
   assert.deepEqual(observed,['a']);
   assert.equal(row.result_json.max2_mission_decomposition.status,'COMPLETED');
+  const { validateMax2DecompositionCompletion } = await import('../../src/evolution/max2-mission-decomposition.js');
+  const binding = {repository,jobId,candidateSha,fence:async()=>true};
+  assert.equal((await validateMax2DecompositionCompletion(binding)).code,'MAX2_DECOMPOSITION_GLOBAL_VERIFIER_REQUIRED');
+  assert.equal((await validateMax2DecompositionCompletion({...binding,verifyGlobalEvidence:async()=>false})).code,
+    'MAX2_DECOMPOSITION_GLOBAL_UNVERIFIED');
+  const verified = await validateMax2DecompositionCompletion({...binding,verifyGlobalEvidence:async proof=>{
+    assert.equal(proof.planDigest,request.planDigest);
+    assert.deepEqual(proof.receipts.map(r=>r.receiptId),['receipt-a','receipt-b']);
+    assert.equal(proof.checkpointDigest,row.result_json.max2_mission_decomposition.integrity_sha256);
+    return true;
+  }});
+  assert.equal(verified.kind,'MAX2_DECOMPOSITION_GLOBAL_VERIFIED');
+  assert.equal(verified.releaseAuthorized,false);
 });
