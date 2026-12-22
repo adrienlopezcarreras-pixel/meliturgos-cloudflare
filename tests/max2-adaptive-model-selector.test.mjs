@@ -245,3 +245,17 @@ test('pinned adaptive recommendation rejects partial canonical resource snapshot
     assert.equal(result.cloudFallbackAllowed, false);
   }
 });
+
+
+test('adaptive RAM admission follows canonical Companion profile boundaries', () => {
+  for (const [profile, minimum] of [['light', 2048], ['balanced', 4096], ['performance', 7168], ['standard', 2048]]) {
+    const telemetry = { cpu_percent: 10, active_jobs: 0, observed_at: Date.now(), gpu_available: false };
+    const admitted = assessLocalResources({ ...telemetry, free_ram_mb: minimum }, profile);
+    assert.equal(admitted.available, true, profile);
+    assert.equal(admitted.requiredRamMb, minimum);
+    assert.equal(assessLocalResources({ ...telemetry, free_ram_mb: minimum - 1 }, profile).available, false, profile);
+  }
+  for (const profile of ['off', 'unknown', '__proto__']) {
+    assert.equal(assessLocalResources({ cpu_percent: 10, free_ram_mb: 65536 }, profile).available, false);
+  }
+});
