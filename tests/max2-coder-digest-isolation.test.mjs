@@ -48,3 +48,16 @@ test('persisted pinned observations drive the actual adaptive recommendation', a
   assert.equal(selected.cloudFallbackAllowed, false);
   assert.equal(selected.activationAuthorized, false);
 });
+
+
+test('verified outcome reader deduplicates operations and CI runs', async () => {
+  const pin = { model: LOCAL_PC_CODER_MODEL, modelDigest: 'a'.repeat(64) };
+  const make = (n, runId) => {
+    const operationId = 'local-' + String(n).repeat(64);
+    return { id: 'max2-verified-' + operationId, evidence_json: JSON.stringify({ ...pin, operationId, schema: 'mel.max2.verified-coder-outcome/v1', resultDigest: 'c'.repeat(64), baseCandidateSha: 'd'.repeat(40), candidateSha: 'e'.repeat(40), candidateBranch: 'candidate/test', runId }) };
+  };
+  const first = make(1, 1);
+  const rows = [first, first, make(2, 1), make(3, 2), make(4, 0)];
+  const db = { prepare() { return { bind() { return { async all() { return { results: rows }; } }; } }; } };
+  assert.equal((await readPinnedVerifiedCoderSuccesses(db, [pin])).get(pin.model), 2);
+});
