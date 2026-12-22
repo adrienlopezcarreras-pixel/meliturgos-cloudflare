@@ -127,6 +127,7 @@ export async function rememberVerifiedCoderOutcome({db,job,operationId,candidate
  const initialCandidate=Object.freeze({__proto__:null,sha:candidate.sha,branch:candidate.branch,runId:proof.run_id});
  const missionStillBound=()=>job.id===jobId&&contractKey(job)===key;
  const proofStillBound=()=>matchesVerifiedCoderCandidateCi(candidate,proof)&&candidate.sha===initialCandidate.sha&&candidate.branch===initialCandidate.branch&&proof.run_id===initialCandidate.runId;
+ if(!missionStillBound()||!proofStillBound())return false;
  const existing=await db.prepare('SELECT id FROM mentor_lessons WHERE id=? LIMIT 1').bind('max2-verified-'+operationId).first();
  if(existing||!missionStillBound())return false;
  if(!proofStillBound())return false;
