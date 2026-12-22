@@ -118,6 +118,7 @@ export async function rememberVerifiedCoderOutcome({db,job,operationId,candidate
  const initialCandidate={sha:candidate.sha,branch:candidate.branch,runId:proof.run_id};
  const existing=await db.prepare('SELECT id FROM mentor_lessons WHERE id=? LIMIT 1').bind('max2-verified-'+operationId).first();
  if(existing||job.id!==jobId||contractKey(job)!==key)return false;
+ if(!matchesVerifiedCoderCandidateCi(candidate,proof)||candidate.sha!==initialCandidate.sha||candidate.branch!==initialCandidate.branch||proof.run_id!==initialCandidate.runId)return false;
  const observation=await db.prepare('SELECT job_id,goal,evidence_json FROM mentor_lessons WHERE id=? AND kind=? AND outcome=? LIMIT 1')
   .bind('max2-coder-'+operationId,kind,'OBSERVED').first();
  if(!observation||observation.job_id!==jobId||job.id!==jobId||observation.goal!==key||contractKey(job)!==key)return false;
