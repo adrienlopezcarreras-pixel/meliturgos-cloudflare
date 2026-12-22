@@ -33,7 +33,10 @@ export async function inspectCpuPlanAbort({env,job,record,op,payload,row,now}){
     node.status!=='RUNNING'||node.payload?.requestDigest!==op.requestDigest||node.payload.phase!=='PLAN'||
     a?.executionPolicy!=='LOCAL_ONLY'||['workerSha','candidateSha','jobId','ownerControlVersion','teacherRequestId']
      .some(k=>a[k]!==op[k])||!same(j.max2_local_journal?.at(-1),record)||!await verifyWorkDag(dag))return null;
- const plan=JSON.parse(row.plan_json),s=plan.steps?.[0],p=s?.payload;
+ let plan;
+ try { plan=JSON.parse(row.plan_json); } catch { return null; }
+ if(!plan||typeof plan!=='object'||Array.isArray(plan))return null;
+ const s=plan.steps?.[0],p=s?.payload;
  if(plan.schema!=='mel.sovereignty.local-command/v1'||plan.owner_authorized!==true||plan.internal_executor!==true||
     plan.steps?.length!==1||s.action!=='sovereignty.ai.invoke'||p?.local_only!==true||
     p.temperature!==0||p.model!==op.model||p.model_digest!==op.modelDigest||
