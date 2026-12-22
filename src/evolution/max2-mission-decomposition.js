@@ -411,10 +411,11 @@ export async function publishMax2DecompositionPlanningTick({ env, job, authority
       if (!await fence() || current?.status !== 'TEACHER_APPROVED' ||
           current.result_json?.max2_mission_decomposition?.integrity_sha256 !== existing.integrity_sha256)
         return wait('MAX2_DECOMPOSITION_AUTHORITY_REQUIRED');
-      const operation = await createMax2LocalOperation({ ...authority, jobRevision: current.updated_at,
+      const operation = await createMax2LocalOperation({ jobId: job.id, candidateSha,
+        workerSha: authority.workerSha, ownerControlVersion: authority.ownerControlVersion,
+        teacherRequestId: authority.teacherRequestId, jobRevision: current.updated_at,
         nodeId: 'max2-decomposition-review', phase: 'PLAN', policy: 'LOCAL_ONLY',
-        model: spec.model, modelDigest: spec.modelDigest, deviceId: spec.deviceId, inputs,
-        verifyOwnerCutover: undefined, verifyRuntimeFence: undefined, signal: undefined });
+        model: spec.model, modelDigest: spec.modelDigest, deviceId: spec.deviceId, inputs });
       const observed = await runMax2LocalCandidateStep({ ...authority, env, repository, operation, inputs });
       if (observed.kind !== 'MAX2_LOCAL_RESULT_OBSERVED') return wait(observed.code || 'MAX2_DECOMPOSITION_REVIEW_PENDING');
       const readReceipt = () => runMax2LocalCandidateStep({ ...authority, env, repository, operation, inputs, observeOnly: true });
