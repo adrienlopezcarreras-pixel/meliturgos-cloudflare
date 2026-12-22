@@ -141,8 +141,8 @@ export async function rememberVerifiedCoderOutcome({db,job,operationId,candidate
   resultDigest:e.resultDigest,baseCandidateSha:e.baseCandidateSha,candidateSha:initialCandidate.sha,candidateBranch:initialCandidate.branch,runId:initialCandidate.runId});
  if(!proofStillBound())return false;
  if(typeof evidence.baseCandidateSha!=='string'||!/^[a-f0-9]{40}$/.test(evidence.baseCandidateSha)||evidence.baseCandidateSha===evidence.candidateSha)return false;
- if(await verify(evidence)!==true)return false;
  const verifiedEvidenceJson=JSON.stringify(evidence);
+ if(await verify(evidence)!==true)return false;
  // Do not attribute a receipt if the caller changed the mission during verification.
  if(!missionStillBound())return false;
  if(!proofStillBound())return false;
