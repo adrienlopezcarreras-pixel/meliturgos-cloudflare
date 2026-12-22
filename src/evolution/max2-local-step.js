@@ -3,6 +3,7 @@
 // scheduler or automatic fallback. Physical zero-cost proof remains separate.
 import { createPeriodicCompanionReceiptStore } from '../portability/periodic-companion-receipt-store.js';
 import { planSha256 } from '../portability/atomic-dispatch.mjs';
+import { normalizeOllamaPerformanceEvidence } from '../portability/companion-local-ai-adapter.js';
 import { evaluateOptionalAiResultProof,isMax2Profile,getOwnerCompanionComputeReadiness,supportsMax2ObservedCpuGuard } from '../devices/companion-compute-admission.js';
 import { createMax2CanonicalFence } from './max2-canonical-fence.js';
 import { MAX2_LOCAL_INFERENCE_TIMEOUT_MS } from './max2-local-only-policy.js';
@@ -122,9 +123,11 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
       result.outputs[0].network_scope!=='localhost-only'||
       (op.modelDigest!==undefined&&result.outputs[0].model_digest!==op.modelDigest))return wait('MAX2_LOCAL_RESULT_UNVERIFIED');
    const resultDigest=await planSha256(row.result_json);
+   const performance=normalizeOllamaPerformanceEvidence(result.outputs[0].inference_metrics);
    if(!await fence())return wait('MAX2_LOCAL_FENCE_BLOCKED');
    return {kind:'MAX2_LOCAL_RESULT_OBSERVED',operationId:op.operationId,commandId:record.commandId,
     requestDigest:op.requestDigest,planDigest:record.planDigest,resultDigest,text:result.outputs[0].text,model:op.model,...(op.modelDigest!==undefined?{modelDigest:op.modelDigest}:{}),replayAllowed:false,
+    ...(performance?{performance}:{}),
     cloudFallbackAllowed:false,cloudConsumptionVerified:false,activationAuthorized:false};
   }
   if(!await fence())return wait('MAX2_LOCAL_FENCE_BLOCKED');
