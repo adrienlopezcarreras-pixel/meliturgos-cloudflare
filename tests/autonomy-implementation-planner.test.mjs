@@ -1077,6 +1077,15 @@ test('media.fixture.verify',async()=>{const id='media.fixture.verify';assert.equ
    assert.equal(payload.model_digest,implementationSpec.modelDigest);
    assert.equal(output.model,implementationSpec.model);
    assert.equal(output.model_digest,implementationSpec.modelDigest);
+   const requestDigest=await planSha256(JSON.stringify({model:implementationSpec.model,modelDigest:implementationSpec.modelDigest,
+    messages:payload.messages.map(m=>({role:m.role,content:m.content})),max_tokens:payload.max_tokens}));
+   const identity={jobId:job.id,nodeId:'max2-implement-1',candidateSha:HEAD_SHA,ownerControlVersion,phase:'IMPLEMENT',policy:'LOCAL_ONLY',
+    workerSha,teacherRequestId:'approved-request',deviceId:implementationSpec.deviceId,model:implementationSpec.model,
+    modelDigest:implementationSpec.modelDigest,requestDigest};
+   assert.equal(receipt.operationId,'local-'+await planSha256(JSON.stringify(identity)));
+   for(const changed of [{...identity,model:b.model},{...identity,modelDigest:b.modelDigest},{...identity,deviceId:'pc-2'}]){
+    assert.notEqual(receipt.operationId,'local-'+await planSha256(JSON.stringify(changed)));
+   }
    assert.equal(terminal.result_json.bridge_preparation.mentor.provenance.model,implementationSpec.model);
    assert.equal(terminal.result_json.bridge_preparation.mentor.provenance.modelDigest,implementationSpec.modelDigest);
   }
