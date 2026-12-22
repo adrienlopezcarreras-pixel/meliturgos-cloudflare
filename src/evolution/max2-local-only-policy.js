@@ -120,7 +120,10 @@ export async function readMax2LocalAdmission(env) {
 
 // Advisory recommendation only; never grants execution.
 export async function readMax2AdaptiveRecommendation(env, mission = {}) {
-  const ready = await readMax2LocalAdmission(env);
+  return recommendFromAdmission(env, await readMax2LocalAdmission(env), mission);
+}
+
+async function recommendFromAdmission(env, ready, mission = {}) {
   if (!ready.ok) return { ...ready, activationAuthorized: false };
   const policy = readMax2OneClickPolicy(env);
   if (!policy) return { ok: false, code: 'MAX2_ONE_CLICK_POLICY_UNAVAILABLE', activationAuthorized: false };
@@ -131,7 +134,7 @@ export async function readMax2AdaptiveRecommendation(env, mission = {}) {
 // This is admission metadata only, not a local model invocation or usage proof.
 export async function readMax2LocalReleasePreflight(env) {
   const ready = await readMax2LocalAdmission(env);
-  const adaptive = ready.ok ? await readMax2AdaptiveRecommendation(env) : null;
+  const adaptive = ready.ok ? await recommendFromAdmission(env, ready) : null;
   return {
     schema: 'mel.max2.local-release-preflight/v1',
     // Preserve the request-marker semantics of the existing release proof.
