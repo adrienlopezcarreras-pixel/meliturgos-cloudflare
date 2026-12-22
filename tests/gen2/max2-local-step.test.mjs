@@ -575,3 +575,15 @@ test('pinned plan failure distinguishes an incomplete output, another failure an
  assert.equal(dispatches(),0);
  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n,0);
 }));
+
+
+test('CPU recovery rejects incomplete evidence without touching storage',async()=>{
+ const {inspectCpuPlanAbort}=await import('../../src/evolution/max2-plan-cpu.js');
+ const valid={now:1,job:{result_json:{}},record:{},op:{},payload:{},row:{plan_json:'{}'}};
+ for(const key of ['job','record','op','payload','row']){
+  assert.equal(await inspectCpuPlanAbort({...valid,[key]:null}),null,key);
+ }
+ for(const plan_json of [null,undefined,42,{}]){
+  assert.equal(await inspectCpuPlanAbort({...valid,row:{plan_json}}),null);
+ }
+});
