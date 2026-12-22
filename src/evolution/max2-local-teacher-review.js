@@ -1304,8 +1304,13 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
        (retainLocalRevisionSlot&&!await canRetainRevision(latest)))
         throw Error('MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED');}});
    const saved=await repository.get(j.id);
-   const expectedStatus=answer.verdict==='APPROVE_PLAN'?'TEACHER_APPROVED':answer.verdict==='NEEDS_CHANGES'?(retainLocalRevisionSlot?'PLANNING':'QUEUED'):'FAILED';
-   const storedReview=answer.verdict==='REJECT'?saved?.result_json?.teacher_bridge?.review:saved?.result_json?.last_teacher_review;
+   const recoveryOnly=request.spec?.strategy_recovery_review?.kind==='STRATEGY_RECOVERY_REVIEW_ONLY';
+   const expectedStatus=recoveryOnly?'PLANNING':answer.verdict==='APPROVE_PLAN'?'TEACHER_APPROVED':answer.verdict==='NEEDS_CHANGES'?(retainLocalRevisionSlot?'PLANNING':'QUEUED'):'FAILED';
+   const storedReview=recoveryOnly?saved?.result_json?.max2_strategy_recovery_review?.review:
+    answer.verdict==='REJECT'?saved?.result_json?.teacher_bridge?.review:saved?.result_json?.last_teacher_review;
+   if(recoveryOnly&&(storedReview?.development_allowed!==false||
+      saved?.result_json?.max2_strategy_recovery_review?.executionAuthorized!==false))
+    return wait('MAX2_LOCAL_TEACHER_PERSISTENCE_UNVERIFIED');
    if(applied.duplicate||saved?.status!==expectedStatus||storedReview?.request_id!==identity.requestId||
       storedReview?.verdict!==answer.verdict)return wait('MAX2_LOCAL_TEACHER_PERSISTENCE_UNVERIFIED');
    return {...wait('MAX2_LOCAL_TEACHER_REVIEW_RECORDED'),kind:'LOCAL_TEACHER_REVIEW_RECORDED',advanced:true,verdict:answer.verdict};
