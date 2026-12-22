@@ -1,0 +1,84 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { estimateMissionComplexity, assessLocalResources, selectAdaptiveLocalModel } from '../src/evolution/max2-adaptive-model-selector.js';
+import { LOCAL_PC_MODEL, LOCAL_PC_CODER_MODEL } from '../src/models/local-pc-model.js';
+
+test('complexity rises with code signals and length', () => {
+  assert.equal(estimateMissionComplexity([{ role: 'user', content: 'hello' }], 'PLAN'), 'low');
+  assert.equal(estimateMissionComplexity([{ role: 'user', content: 'function add(a,b){return a+b}' }], 'IMPLEMENT'), 'low');
+  const longCode = 'function ' + 'x'.repeat(500) + ' import export ``` src/';
+  assert.equal(estimateMissionComplexity([{ role: 'user', content: longCode }], 'IMPLEMENT'), 'medium');
+  assert.equal(estimateMissionComplexity([{ role: 'user', content: 'x'.repeat(2000) + ' why how reason' }], 'PLAN'), 'high');
+});
+
+test('resources are insufficient when CPU is high or profile invalid', () => {
+  assert.equal(assessLocalResources({ cpu_percent: 70 }, 'light').available, false);
+  assert.equal(assessLocalResources({ cpu_percent: 20 }, 'light').available, true);
+  assert.equal(assessLocalResources({ cpu_percent: 20 }, 'unknown').available, false);
+  assert.equal(assessLocalResources({ cpu_percent: 10 }, 'light').load, 'low');
+});
+
+test('selects general model for low complexity when resources allow', async () => {
+  const result = await selectAdaptiveLocalModel({
+    messages: [{ role: 'user', content: 'continue the plan' }],
+    phase: 'PLAN',
+    telemetry: { cpu_percent: 15 },
+    profile: 'light',
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.model, LOCAL_PC_MODEL);
+  assert.equal(result.localOnly, true);
+  assert.equal(result.cloudFallbackAllowed, false);
+});
+
+test('selects coder model for IMPLEMENT phase when load is low', async () => {
+  const result = await selectAdaptiveLocalModel({
+    messages: [{ role: 'user', content: 'implement the function' }],
+    phase: 'IMPLEMENT',
+    telemetry: { cpu_percent: 10 },
+    profile: 'light',
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.model, LOCAL_PC_CODER_MODEL);
+});
+
+test('falls back to general model under medium load for non-high complexity', async () => {
+  const result = await selectAdaptiveLocalModel({
+    messages: [{ role: 'user', content: 'small patch' }],
+    phase: 'IMPLEMENT',
+    telemetry: { cpu_percent: 40 },
+    profile: 'light',
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.model, LOCAL_PC_MODEL);
+});
+
+test('refuses selection when resources are insufficient', async () => {
+  const result = await selectAdaptiveLocalModel({
+    messages: [{ role: 'user', content: 'code something' }],
+    phase: 'IMPLEMENT',
+    telemetry: { cpu_percent: 80 },
+    profile: 'light',
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'MAX2_LOCAL_RESOURCES_INSUFFICIENT');
+  assert.equal(result.cloudFallbackAllowed, false);
+});
+
+test('uses performance store ranking when provided', async () => {
+  const store = {
+    async rank(models) {
+      return models.slice().reverse();
+    },
+  };
+  const result = await selectAdaptiveLocalModel({
+    messages: [{ role: 'user', content: 'plan' }],
+    phase: 'PLAN',
+    telemetry: { cpu_percent: 10 },
+    profile: 'light',
+    performanceStore: store,
+  });
+  assert.equal(result.ok, true);
+  // Ranking reversed the list; first after reverse should be the second original, but only one for GENERAL.
+  assert.equal(result.model, LOCAL_PC_MODEL);
+});
