@@ -100,7 +100,13 @@ export async function readMax2LocalReadiness(env, { requirePinnedModel = false, 
     }
     return { ok: true, device_id: ready.device_id, profile: decision.effective_profile,
       gpu_consent: decision.gpu_consent, execution_policy: 'LOCAL_ONLY',
-      ...(requirePinnedModel ? { adaptive_telemetry: { cpu_percent: metadata.local_compute_telemetry.cpu_percent } } : {}) };
+      ...(requirePinnedModel ? { adaptive_telemetry: {
+        cpu_percent: metadata.local_compute_telemetry.cpu_percent,
+        free_ram_mb: metadata.local_compute_telemetry.free_ram_mb,
+        active_jobs: metadata.local_compute_telemetry.active_jobs,
+        observed_at: metadata.local_compute_telemetry.observed_at,
+        gpu_available: metadata.local_compute_telemetry.gpu_available,
+      } } : {}) };
   } catch {
     return wait('MAX2_LOCAL_READINESS_UNAVAILABLE');
   }
