@@ -97,6 +97,13 @@ test('verified outcomes require independent verification and are idempotent',asy
   assert.equal(stored,null);
  }
  e.baseCandidateSha=base;
+ const originalJobId=job.id;
+ assert.equal(await rememberVerifiedCoderOutcome({...input,verify:async()=>{job.id='changed';return true;}}),false);
+ job.id=originalJobId;
+ assert.equal(stored,null);
+ assert.equal(await rememberVerifiedCoderOutcome({...input,verify:async()=>{job.optional_context.roadmap_contract_revision='changed';return true;}}),false);
+ job.optional_context.roadmap_contract_revision=revision;
+ assert.equal(stored,null);
  assert.equal(await rememberVerifiedCoderOutcome({...input,verify}),true);
  assert.equal(stored[0],'max2-verified-'+operationId);
  assert.equal(stored[6],'VERIFIED_CI');
