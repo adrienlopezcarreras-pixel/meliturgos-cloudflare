@@ -778,7 +778,12 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
     }
     return { ...current.result_json.teacher_bridge, reused: true };
   }
-  if (current.result_json?.teacher_bridge?.status === 'ANSWERED') return current.result_json.teacher_bridge;
+  if (current.result_json?.teacher_bridge?.status === 'ANSWERED') {
+    const council=proofStrategyCouncilProposal(current);
+    if(council)throw Object.assign(new Error('MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED'),{
+      code:'MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED',candidateSha:council.candidateSha});
+    return current.result_json.teacher_bridge;
+  }
 
   const priorReview = current.result_json?.last_teacher_review || null;
   const localOnly = productionLocalOnly || isMax2LocalMission(env, current);
