@@ -216,3 +216,18 @@ test('strategy exclusion requires a valid archived rejection timestamp',async()=
  assert.equal(await rejectedLabelledProofPlan(db,job),true);
  assert.equal(queries,1);
 });
+
+
+test('cross-mission strategy preference binds both receipts to the same device',async()=>{
+ const {preferLabelledProofPlan}=await import('../../src/evolution/max2-incident-learning.js');
+ const now=86400001;
+ const db={prepare(sql){
+  assert.match(sql,/max2_local_journal\[0\]\.deviceId'\)=\?/);
+  assert.match(sql,/max2_local_journal\[1\]\.deviceId'\)=\?/);
+  return {bind(...args){
+   assert.deepEqual(args,[1,now,'pc','pc']);
+   return {first:async()=>({targets:2})};
+  }};
+ }};
+ assert.equal(await preferLabelledProofPlan(db,'pc',now),true);
+});
