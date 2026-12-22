@@ -170,3 +170,41 @@ export async function reserveMax2DecompositionTask({ repository, jobId, candidat
   await verifyWorkDag(saved);
   return structuredClone(saved);
 }
+
+// Record a verified result only through an independently supplied verifier.
+// The production caller must bind that verifier to Teacher and actual receipts.
+export async function completeMax2DecompositionTask({ repository, jobId, candidateSha, fence, nodeId, evidence, verifyEvidence } = {}) {
+  const fail = code => { throw Object.assign(new Error(code), { code }); };
+  const dag = await loadMax2MissionDecomposition({ repository, jobId, candidateSha, fence });
+  const node = dag?.nodes.find(n => n.id === nodeId);
+  if (!node || node.status !== WORK_NODE_STATUS.RUNNING || node.attempts !== 1 ||
+      dag.nodes.filter(n => n.status === WORK_NODE_STATUS.RUNNING).length !== 1)
+    fail('MAX2_DECOMPOSITION_TASK_NOT_RUNNING');
+  if (typeof verifyEvidence !== 'function' || typeof evidence?.receiptId !== 'string' ||
+      !/^[a-zA-Z0-9_.:-]{1,180}$/.test(evidence.receiptId) ||
+      typeof evidence.resultDigest !== 'string' || !/^[a-f0-9]{64}$/.test(evidence.resultDigest))
+    fail('MAX2_DECOMPOSITION_EVIDENCE_REQUIRED');
+  const proof = { receiptId: evidence.receiptId, resultDigest: evidence.resultDigest };
+  if (dag.nodes.some(n => n.result?.receiptId === proof.receiptId) ||
+      await verifyEvidence({ jobId, candidateSha, dagId: dag.id, node: structuredClone(node), evidence: structuredClone(proof) }) !== true)
+    fail('MAX2_DECOMPOSITION_EVIDENCE_REJECTED');
+  const job = await repository.get(jobId);
+  if (!job || job.status === 'CANCELLED' || job.goal !== dag.goal ||
+      job.candidate_branch !== dag.candidate_branch ||
+      job.result_json?.teacher_bridge?.request?.candidate?.sha !== candidateSha ||
+      job.result_json?.max2_mission_decomposition?.integrity_sha256 !== dag.integrity_sha256)
+    fail('MAX2_DECOMPOSITION_CHECKPOINT_CONFLICT');
+  node.status = WORK_NODE_STATUS.COMPLETED;
+  node.result = proof;
+  dag.audit = [...dag.audit, { event: 'MAX2_DECOMPOSITION_TASK_VERIFIED', node_id: nodeId, at: Date.now() }];
+  if (dag.nodes.every(n => n.status === WORK_NODE_STATUS.COMPLETED)) dag.status = WORK_DAG_STATUS.COMPLETED;
+  const signed = await signWorkDagCheckpoint(dag);
+  if (!await fence()) fail('MAX2_DECOMPOSITION_AUTHORITY_REQUIRED');
+  const updated = await repository.update(jobId, { result_json: { ...job.result_json,
+    max2_mission_decomposition: signed } }, { expected: job });
+  const saved = updated?.result_json?.max2_mission_decomposition;
+  if (updated?.status === 'CANCELLED' || saved?.integrity_sha256 !== signed.integrity_sha256 || !await fence())
+    fail('MAX2_DECOMPOSITION_CHECKPOINT_UNCONFIRMED');
+  await verifyWorkDag(saved);
+  return structuredClone(saved);
+}
