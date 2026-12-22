@@ -140,6 +140,26 @@ test('a plan or package step advances MAX but only a completion counts as a deli
   assert.equal(later.last_delivered_at,new Date(2000).toISOString());
 });
 
+test('pause and disable retain the last observed delivery while clearing session counters', async()=>{
+  const {sqliteD1}=await import('./helpers/sqlite-d1.mjs');
+  const db=sqliteD1();
+  try {
+    await db.prepare('CREATE TABLE dev_bridge_state(bridge_id TEXT PRIMARY KEY,last_seen INTEGER,status TEXT,metadata_json TEXT)').run();
+    const tick={advanced:true,progress:{advanced:true,events:['JOB_COMPLETED'],job_id:'delivered-job'}};
+    await recordAutonomyProgressWatchdog(db,tick,{maxAutonomy:true,now:1000});
+    for (const [status,now] of [['PAUSED',2000],['DISABLED',3000]]) {
+      const state=await resetAutonomyProgressWatchdog(db,{status,now});
+      assert.equal(state.status,status);
+      assert.equal(state.last_delivered_at,new Date(1000).toISOString());
+      assert.equal(state.last_delivery_id,'delivered-job');
+      assert.equal(state.counters.jobs_completed,0);
+    }
+    const stale=await resetAutonomyProgressWatchdog(db,{status:'PAUSED',now:500});
+    assert.equal(stale.status,'DISABLED');
+    assert.equal(stale.last_delivered_at,new Date(1000).toISOString());
+  } finally { db.close(); }
+});
+
 
 test('reasonless stalled ticks record an explicit diagnostic without inventing progress', async()=>{
   const db=new MemoryD1();

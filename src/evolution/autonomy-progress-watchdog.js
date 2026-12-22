@@ -91,9 +91,18 @@ export async function resetAutonomyProgressWatchdog(db = null, {
     ON CONFLICT(bridge_id) DO UPDATE SET
       last_seen=excluded.last_seen,
       status=excluded.status,
-      metadata_json=excluded.metadata_json
+      metadata_json=json_set(excluded.metadata_json,
+        '$.last_delivered_at', json_extract(CASE WHEN json_valid(dev_bridge_state.metadata_json)
+          THEN dev_bridge_state.metadata_json ELSE '{}' END, '$.last_delivered_at'),
+        '$.last_delivery_id', json_extract(CASE WHEN json_valid(dev_bridge_state.metadata_json)
+          THEN dev_bridge_state.metadata_json ELSE '{}' END, '$.last_delivery_id'))
+    WHERE dev_bridge_state.last_seen IS NULL OR dev_bridge_state.last_seen <= excluded.last_seen
   `).bind(WATCHDOG_KEY, now, status, JSON.stringify(state)).run();
-  return state;
+  const saved = await db.prepare('SELECT status,metadata_json,last_seen FROM dev_bridge_state WHERE bridge_id=?')
+    .bind(WATCHDOG_KEY).first();
+  if (!saved) throw new Error('MAX_WATCHDOG_RESET_UNVERIFIED');
+  return { ...normalize(parseMetadata(saved.metadata_json)),
+    status: String(saved.status), last_seen: Number(saved.last_seen || 0) || null };
 }
 
 export async function recordAutonomyProgressWatchdog(db = null, tick = {}, {
