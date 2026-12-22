@@ -163,10 +163,10 @@ export function registerCodeRejection({fixture,sha}){
      result_json:{teacher_bridge:{request:{spec:{local_planning_prompt_version:7}}},max2_local_journal:[{deviceId:firstDeviceId,nodeId:'max2-plan-1'},{deviceId,nodeId:'max2-plan-2'}]}}})).run();
    await record(1,'GEN2-30');await record(2,'GEN2-30');await record(3,'GEN2-31','other');
    await record(4,'GEN2-31','pc-1',now-86400000);
-   await record(6,'GEN2-31','pc-1',now,'other');
+   await record(5,'GEN2-32','pc-1',now,'other');
    assert.equal(await preferLabelledProofPlan(db,'pc-1',now),false);
    assert.equal(f.dispatches(),0);
-   await record(5,'GEN2-31');
+   await record(6,'GEN2-31');
    assert.equal(await preferLabelledProofPlan(db,'pc-1',now),true);
   }
   for(let n=0;n<10&&f.dispatches()<4;n++)last=await tick();
