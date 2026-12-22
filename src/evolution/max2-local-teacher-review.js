@@ -320,6 +320,24 @@ export function parseLocalTeacherVerdict(text){
  }catch{return null;}
 }
 
+// Diagnostic only: never persist raw model output or relax verdict validation.
+export function classifyLocalTeacherVerdictFailure(text){
+ if(parseLocalTeacherVerdict(text))return null;
+ if(typeof text!=='string'||!text.trim())return 'EMPTY_OUTPUT';
+ if(text.length>2400)return 'OUTPUT_TOO_LONG';
+ let payload=text.trim();
+ if(payload.startsWith('```')){
+  const fenced=/^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i.exec(payload);
+  if(!fenced)return 'INVALID_CODE_FENCE';
+  payload=fenced[1].trim();
+ }
+ let value;try{value=JSON.parse(payload);}catch{return 'INVALID_JSON';}
+ if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).sort().join(',')!=='feedback,verdict')return 'INVALID_FIELDS';
+ if(!['APPROVE_PLAN','NEEDS_CHANGES','REJECT'].includes(value.verdict))return 'INVALID_VERDICT_VALUE';
+ if(typeof value.feedback!=='string'||value.feedback.trim().length<20||value.feedback.length>400)return 'INVALID_FEEDBACK';
+ return 'INVALID_JSON_STRUCTURE';
+}
+
 // Retire only a provably never-claimed, deadline-expired local Teacher command.
 // This is an atomic PENDING -> FAILED transition, never a cancelled RUNNING job,
 // a speculative result, or a retry of an execution with an unknown outcome.
@@ -1233,7 +1251,7 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
    if(evaluateOptionalAiResultProof({plan,result}).ok!==true||!isMax2LocalOutputComplete(result.outputs[0],spec.outputLimit))
     return wait('MAX2_LOCAL_TEACHER_RESULT_UNVERIFIED');
    const answer=parseLocalTeacherVerdict(result.outputs[0].text);
-   if(!answer)return archiveRetry(j,record,'INVALID_VERDICT',{finishedAt:row.finished_at,resultDigest:await planSha256(row.result_json)});
+   if(!answer)return archiveRetry(j,record,'INVALID_VERDICT',{finishedAt:row.finished_at,resultDigest:await planSha256(row.result_json),formatFailure:classifyLocalTeacherVerdictFailure(result.outputs[0].text)});
    if(!await authorized(j))return wait('MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED');
    const resultDigest=await planSha256(row.result_json);
    // Use the existing exact-review transition with the scoped canonical repo;
