@@ -787,12 +787,13 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
         throw Object.assign(new Error('MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED'),{
           code:'MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED',candidateSha:council.candidateSha});
       const contract=codeContractForRoadmapJob(current);
+      if(!contract.code_paths.length||!contract.test_paths.length)
+        throw Object.assign(new Error('MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'),{code:'MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'});
       // Recovery must inspect regression targets as well as implementation paths.
       const inspection=await inspectCandidateCode(env,current,{fetchImpl,minimal:true,localContract:contract});
       signal?.throwIfAborted();
       await admitLocal(current);
       if(inspection.candidate_sha!==council.candidateSha||inspection.candidate_head_after!==council.candidateSha||
-         !contract.code_paths.length||!contract.test_paths.length||
          ![...contract.code_paths,...contract.test_paths].every(path=>
            hasUsableMax2TeacherInspection(inspection,codeConfig(env).repository,council.candidateSha,path)))
         throw Object.assign(new Error('MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'),{code:'MAX2_LOCAL_TEACHER_CODE_EVIDENCE_INCOMPLETE'});
