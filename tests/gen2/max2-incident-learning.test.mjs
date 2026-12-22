@@ -77,8 +77,8 @@ test('guided plans preserve signed evidence and fit the executor at both exact l
    files[0].excerpt='return approved;';
    const small=build(job,bridge,code);
    assert.ok(small[0].content.includes(incidentLearningQuestionText(questions)));
-   // Keep every previously sealable byte, including a request of exactly 2,400 characters.
-   files[0].excerpt+='x'.repeat(2400-small[0].content.length-small[1].content.length);
+   // Keep every previously sealable byte, including a request of exactly 2,400 UTF-8 bytes.
+   files[0].excerpt+='x'.repeat(2400-Buffer.byteLength(small[0].content)-Buffer.byteLength(small[1].content));
    const exact=build(job,bridge,code);
    assert.equal(exact[0].content,small[0].content);
    await operation(exact);
