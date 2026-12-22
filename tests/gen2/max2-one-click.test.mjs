@@ -277,3 +277,22 @@ test('expired adaptive grant renewal preserves the reviewed pin',async()=>{
   assert.deepEqual(after.max2_one_click_review,saved.max2_one_click_review);
  }finally{f.db.close();}
 });
+
+test('adaptive renewal rejects substituted implementation pins without changing stored authority',async()=>{
+ for(const substitution of ['model','digest','device']){
+  const f=await fixture({adaptive:true});try{
+   assert.equal((await f.run()).ok,true);
+   const saved=await f.snapshot(),g=saved.max2_cutover,now=Date.now();
+   const policy=readMax2OneClickPolicy(f.env);
+   g.approvedAt=now-120*60000;g.expiresAt=now;
+   const original=g.implementationSpec;
+   g.implementationSpec=substitution==='model'?policy.modelSpecs.find(s=>s.model!==original.model):
+    {...original,...(substitution==='digest'?{modelDigest:'f'.repeat(64)}:{deviceId:'other-pc'})};
+   await f.db.prepare('UPDATE dev_bridge_state SET metadata_json=? WHERE bridge_id=?').bind(JSON.stringify(saved),'mel-autonomy-control').run();
+   const before=await f.snapshot();
+   const result=await refreshExpiredMax2OwnerCutover(f.db,f.job,{now,workerSha:sha,policy,leaseOwner:'lease-1',deviceId:'pc'});
+   assert.equal(result.ok,false,substitution);
+   assert.deepEqual(await f.snapshot(),before,substitution);
+  }finally{f.db.close();}
+ }
+});
