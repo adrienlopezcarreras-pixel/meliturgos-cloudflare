@@ -81,7 +81,15 @@ test('verified outcomes require independent verification and are idempotent',asy
  assert.equal(await rememberVerifiedCoderOutcome({...input,verify:async()=>assert.fail('unknown model must not verify')}),false);
  e.model=originalModel;
  assert.equal(stored,null);
- const verify=async evidence=>evidence.candidateSha===candidate.sha&&evidence.resultDigest===e.resultDigest&&evidence.baseCandidateSha===e.baseCandidateSha;
+ const verify=async evidence=>{
+  assert.equal(Object.isFrozen(evidence),true);
+  assert.equal(evidence.operationId,operationId);
+  assert.equal(evidence.model,e.model);
+  assert.equal(evidence.modelDigest,e.modelDigest);
+  assert.equal(evidence.candidateBranch,candidate.branch);
+  assert.equal(evidence.runId,proof.run_id);
+  return evidence.candidateSha===candidate.sha&&evidence.resultDigest===e.resultDigest&&evidence.baseCandidateSha===e.baseCandidateSha;
+ };
  const base=e.baseCandidateSha;
  for(const invalid of [undefined,'invalid',candidate.sha]){
   e.baseCandidateSha=invalid;
