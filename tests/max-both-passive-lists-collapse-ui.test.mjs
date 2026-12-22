@@ -7,8 +7,13 @@ const source = await readFile(new URL('../src/pages/full-interface-v2.js', impor
 const start = source.indexOf('function renderActivityPanel(panel,activity){');
 const end = source.indexOf('\nasync function showActivity(panel){',start);
 assert.ok(start>=0 && end>start);
+const renderedTimelines=[];
 const render = runInNewContext('('+source.slice(start,end)+')', {
-  activityMarkup: () => '<details class="act-waiting-passive"><summary>À venir (12)</summary><div>12 missions</div></details><details class="act-roadmap-passive"><summary>Objectifs roadmap à venir (23)</summary><div>23 objectifs</div></details>'
+  activityTimelineState:new WeakMap(),
+  activityMarkup: activity => {
+    renderedTimelines.push(activity?.timeline);
+    return '<details class="act-waiting-passive"><summary>À venir (12)</summary><div>12 missions</div></details><details class="act-roadmap-passive"><summary>Objectifs roadmap à venir (23)</summary><div>23 objectifs</div></details>';
+  }
 });
 function panel() {
   let html = '', nodes = {};
@@ -44,6 +49,18 @@ test('independent expansion survives polling and new panels start collapsed',()=
   const fresh=panel();render(fresh,{});
   assert.equal(fresh.querySelector('.act-waiting-passive').open,false);
   assert.equal(fresh.querySelector('.act-roadmap-passive').open,false);
+});
+test('the activity journal merges refreshes and resets only when its epoch changes',()=>{
+  const p=panel();
+  const first={evolution_id:'mission-1',stage:'JOB_CREATED',status:'QUEUED',at:30,stage_text:'Création'};
+  const updated={evolution_id:'mission-2',stage:'JOB_UPDATED',status:'PLANNING',at:20,stage_text:'Planification'};
+  render(p,{ok:true,activity_list_epoch:10,timeline:[first,updated]});
+  render(p,{ok:true,activity_list_epoch:10,timeline:[{...updated,repeat:2},{evolution_id:'mission-3',stage:'JOB_UPDATED',status:'RUNNING',at:40,stage_text:'Exécution'}]});
+  const merged=renderedTimelines.at(-1);
+  assert.deepEqual(Array.from(merged,row=>row.evolution_id),['mission-3','mission-1','mission-2']);
+  assert.equal(merged.find(row=>row.evolution_id==='mission-2').repeat,2);
+  render(p,{ok:true,activity_list_epoch:11,timeline:[{evolution_id:'fresh',stage:'JOB_CREATED',status:'QUEUED',at:50}]});
+  assert.deepEqual(Array.from(renderedTimelines.at(-1),row=>row.evolution_id),['fresh']);
 });
 
 function activityList(){

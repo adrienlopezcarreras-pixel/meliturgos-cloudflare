@@ -2134,7 +2134,28 @@ function activityMarkup(a){
   return h+'<div class="muted act-foot">Lu dans la D1 de production à '+esc(activityTime(Date.parse(a.observed_at)))+' · actualisation automatique toutes les 15 s.</div>';
 }
 let activityTimer=null,activityRequest=0;
+const activityTimelineState=new WeakMap();
 function renderActivityPanel(panel,activity){
+  if(activity?.ok===true){
+    const timelineKey=row=>{
+      const identity=row?.evolution_id||row?.job_id;
+      return [identity||'',row?.stage||'',row?.status||'',row?.detail||'',
+        identity?'':(row?.at??row?.occurred_at??row?.stage_text??'')].join('\u0000');
+    };
+    const epoch=activity.activity_list_epoch??null;
+    const previous=activityTimelineState.get(panel);
+    const rows=new Map();
+    if(previous?.epoch===epoch){
+      for(const row of previous.rows)rows.set(timelineKey(row),row);
+    }
+    for(const row of Array.isArray(activity.timeline)?activity.timeline:[]){
+      rows.set(timelineKey(row),row);
+    }
+    const timeline=[...rows.values()].sort((a,b)=>
+      Number(b.at??b.occurred_at??0)-Number(a.at??a.occurred_at??0));
+    activityTimelineState.set(panel,{epoch,rows:timeline});
+    activity={...activity,timeline};
+  }
   // Preserve only the disclosures of this panel and this exact mission.
   // A roadmap label can be shared by successive jobs. Never key by position
   // or turn an untrusted ID into a CSS selector.
