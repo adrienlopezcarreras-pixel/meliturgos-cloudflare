@@ -47,7 +47,15 @@ export async function inspectCpuPlanAbort({env,job,record,op,payload,row,now}){
  const archive=deadline?'max2_plan_deadline_archive':expired?'max2_plan_expiry_archive':'max2_plan_cpu_archive';
  const history=j[archive]??[];
  if(!Array.isArray(history)||history.some(h=>!h?.receipt?.commandId||h.receipt.commandId===record.commandId))return null;
- const count=history.filter(h=>h.receipt.operationId===record.operationId).length;
+ // A change of failure category must not reset the same operation's backoff.
+ const archives=['max2_plan_deadline_archive','max2_plan_expiry_archive','max2_plan_cpu_archive'];
+ const previous=new Set();
+ for(const key of archives){
+  const entries=j[key]??[];
+  if(!Array.isArray(entries)||entries.some(h=>!h?.receipt?.commandId||h.receipt.commandId===record.commandId))return null;
+  for(const h of entries)if(h.receipt.operationId===record.operationId)previous.add(h.receipt.commandId);
+ }
+ const count=previous.size;
  const after=row.finished_at+Math.min(15,2**Math.min(count,4))*60000;
  const command={...row,commandId:record.commandId,deviceId:record.deviceId};
  return {after,command,archive,control:auth.controlRow.metadata_json,expiresAt:g.expiresAt,
