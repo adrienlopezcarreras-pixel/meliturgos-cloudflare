@@ -30,7 +30,10 @@ function fakePanel() {
   };
 }
 
-const render = runInNewContext('(' + helper + ')', { activityMarkup: () => markup });
+const render = runInNewContext('(' + helper + ')', {
+  activityTimelineState: new WeakMap(),
+  activityMarkup: () => markup,
+});
 
 test('MAX roadmap is collapsed by default while all 39 items remain in the markup', () => {
   assert.ok(source.includes(":'<details class=\"act-roadmap-passive\"><summary>"),
