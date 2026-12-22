@@ -10,7 +10,7 @@ import {planSha256} from '../portability/atomic-dispatch.mjs';
 // device must have rejected two pairs for different targets in the last day.
 // Never load a model response, device command or an old grant into a prompt.
 export async function preferLabelledProofPlan(db,device,now){
- if(!device||!Number.isSafeInteger(now))return false;
+ if(typeof device!=='string'||!device.trim()||!Number.isSafeInteger(now)||now<=0)return false;
  try{
   const row=await db.prepare(`SELECT count(DISTINCT target) AS targets FROM (
     SELECT json_extract(metadata_json,'$.job.optional_context.roadmap_id') AS target
