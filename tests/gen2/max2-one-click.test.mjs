@@ -43,11 +43,11 @@ test('pending delegation is bounded by exact owner control, SHA, gate, policy an
  assert.equal(max2OneClickIntentMatches(i,c,p,i.expiresAt),false);
  assert.equal(max2OneClickIntentMatches(i,c,{...p,localPublication:true},now),false);
 });
-async function fixture({cpu=10,ram=8192,teacher=true,lease='lease-1',stop=false,engineVersion='1.5.45',cpuGuard='v1'}={}){
+async function fixture({cpu=10,ram=8192,teacher=true,lease='lease-1',stop=false,engineVersion='1.5.45',cpuGuard='v1',adaptive=false}={}){
  const now=Date.now()-50,db=sqliteD1({maintenanceFence:true});
  await db.prepare('CREATE TABLE dev_jobs (id TEXT PRIMARY KEY,status TEXT,requested_by TEXT,updated_at INTEGER,plan_json TEXT,result_json TEXT,optional_context TEXT,goal TEXT)').run();
  await db.prepare('CREATE TABLE computer_devices(id TEXT PRIMARY KEY,platform TEXT,halted INTEGER,last_seen_at INTEGER,metadata TEXT)').run();
- const env=envFor({DB:db}),control=owner(now),policy=readMax2OneClickPolicy(env);
+ const env=envFor({DB:db,...(adaptive?{MEL_MAX2_ONE_CLICK_LOCAL_MODELS:JSON.stringify({deviceId:'pc',models,adaptiveImplementation:true})}:{})}),control=owner(now),policy=readMax2OneClickPolicy(env);
  control.max2_one_click_intent=makeMax2OneClickIntent(policy,control,now);
  if(stop){control.paused=true;control.owner_stopped=true;}
  const bridge={status:teacher?'ANSWERED':'WAITING_TEACHER',request:{type:'MEL_TEACHER_REVIEW_REQUEST',request_id:'teacher-1',
@@ -229,4 +229,17 @@ test('completed work frees the next local mission once, a pending execution reta
  assert.equal(after.max2_one_click_intent.workerSha,sha);
  assert.equal(after.owner_control_version,control.owner_control_version);
  assert.equal((await f.db.prepare('SELECT count(*) n FROM dev_jobs').first()).n,1);
+});
+
+ test('adaptive one-click rejects incomplete hardware telemetry without consuming owner intent',async()=>{
+ for(const field of ['cpu_percent','free_ram_mb','active_jobs','observed_at','gpu_available']){
+  const f=await fixture({adaptive:true});try{
+   assert.equal(readMax2OneClickPolicy(f.env).adaptiveImplementation,true);
+   const row=await f.db.prepare('SELECT metadata FROM computer_devices WHERE id=?').bind('pc').first();
+   const metadata=JSON.parse(row.metadata);delete metadata.local_compute_telemetry[field];
+   await f.db.prepare('UPDATE computer_devices SET metadata=? WHERE id=?').bind(JSON.stringify(metadata),'pc').run();
+   const before=await f.snapshot();assert.equal((await f.run()).ok,false,field);
+   assert.deepEqual(await f.snapshot(),before,field);
+  }finally{f.db.close();}
+ }
 });
