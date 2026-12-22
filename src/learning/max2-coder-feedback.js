@@ -67,7 +67,7 @@ export async function previousCoderFeedback(db,job){
 
 // Bounded read-only history: one persisted observation per operation.
 // PARSED contributes only to the observation denominator, never to verified success.
-export async function readPinnedCoderIssueStats(db,specs){
+export async function readPinnedCoderIssueStats(db,specs,observationWindow=null){
  const counts=new Map();
  if(!db?.prepare||!Array.isArray(specs))return counts;
  const rows=await db.prepare('SELECT id,evidence_json FROM mentor_lessons WHERE kind=? AND outcome=? ORDER BY created_at DESC,id DESC LIMIT 200')
@@ -84,6 +84,7 @@ export async function readPinnedCoderIssueStats(db,specs){
   if(matches.length!==1||matches[0].modelDigest!==e.modelDigest||![LOCAL_PC_MODEL,LOCAL_PC_CODER_MODEL].includes(e.model))continue;
   seen.add(e.operationId);
   const stats=counts.get(e.model)||{observations:0,rejections:0};
+  if(observationWindow instanceof Map&&e.issue==='PARSED')observationWindow.set(e.operationId,{model:e.model,modelDigest:e.modelDigest,resultDigest:e.resultDigest});
   stats.observations++;
   if(isCoderFeedback(e.issue))stats.rejections++;
   counts.set(e.model,stats);
@@ -142,7 +143,7 @@ export async function rememberVerifiedCoderOutcome({db,job,operationId,candidate
 
 // Count only persisted, independently verified outcomes for exact pinned models.
 // A parser observation is deliberately excluded from this success counter.
-export async function readPinnedVerifiedCoderSuccesses(db,specs){
+export async function readPinnedVerifiedCoderSuccesses(db,specs,observationWindow=null){
  const counts=new Map();
  if(!db?.prepare||!Array.isArray(specs))return counts;
  const rows=await db.prepare('SELECT id,evidence_json FROM mentor_lessons WHERE kind=? AND outcome=? ORDER BY created_at DESC,id DESC LIMIT 200')
@@ -159,6 +160,10 @@ export async function readPinnedVerifiedCoderSuccesses(db,specs){
      ![LOCAL_PC_MODEL,LOCAL_PC_CODER_MODEL].includes(e.model))continue;
   const matches=specs.filter(s=>s?.model===e.model);
   if(matches.length!==1||matches[0].modelDigest!==e.modelDigest)continue;
+  if(observationWindow instanceof Map){
+   const observed=observationWindow.get(e.operationId);
+   if(!observed||observed.model!==e.model||observed.modelDigest!==e.modelDigest||observed.resultDigest!==e.resultDigest)continue;
+  }
   if(seenRuns.has(e.runId)||seenCandidates.has(e.candidateSha))continue;
   seenCandidates.add(e.candidateSha);
   seen.add(e.operationId);
