@@ -128,8 +128,8 @@ export async function rememberVerifiedCoderOutcome({db,job,operationId,candidate
  if(e?.schema!==schema||e.operationId!==operationId||e.issue!=='PARSED'||e.validation?.validated!==false||
     !digest(e.resultDigest)||!digest(e.modelDigest)||![LOCAL_PC_MODEL,LOCAL_PC_CODER_MODEL].includes(e.model))return false;
  const evidence={schema:'mel.max2.verified-coder-outcome/v1',operationId,model:e.model,modelDigest:e.modelDigest,
-  resultDigest:e.resultDigest,baseCandidateSha:e.baseCandidateSha,candidateSha:candidate.sha,candidateBranch:candidate.branch,runId:proof.run_id};
- if(!proofStillBound()||evidence.candidateSha!==initialCandidate.sha||evidence.candidateBranch!==initialCandidate.branch||evidence.runId!==initialCandidate.runId)return false;
+  resultDigest:e.resultDigest,baseCandidateSha:e.baseCandidateSha,candidateSha:initialCandidate.sha,candidateBranch:initialCandidate.branch,runId:initialCandidate.runId};
+ if(!proofStillBound())return false;
  if(typeof evidence.baseCandidateSha!=='string'||!/^[a-f0-9]{40}$/.test(evidence.baseCandidateSha)||evidence.baseCandidateSha===evidence.candidateSha)return false;
  if(await verify(Object.freeze({...evidence}))!==true)return false;
  // Do not attribute a receipt if the caller changed the mission during verification.
