@@ -842,6 +842,7 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
       } : null,
       ...(ownerLocal ? {execution_policy:'LOCAL_ONLY',code_generation_allowed:false} : {}),
       ...(productionLocalOnly ? {execution_policy:'LOCAL_ONLY',code_generation_allowed:false,local_teacher_prompt_version:2,
+       ...(env.MEL_MAX2_TEACHER_PRODUCTION_CONTRACT==='v1'?{local_teacher_contract_version:1}:{}),
        ...(current.result_json?.teacher_reinspection?.strategy==='compact-feedback-v1'
          ?{local_teacher_reinspection:'compact-feedback-v1'}:{}),
        local_planning_prompt_version:proofPlan?7:
