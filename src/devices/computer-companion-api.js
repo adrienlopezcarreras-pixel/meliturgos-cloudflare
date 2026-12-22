@@ -8,6 +8,7 @@ import { authorizeGitHubActionsOidcRequest } from "../security/github-actions-oi
 import { evaluateComputerUsePlan } from "./computer-use.js";
 import { getVerifiedShardVaultCodeArchive } from "../continuity/shardvault-runtime.js";
 import { isLocalSovereigntyAction } from "../portability/local-sovereignty-actions.js";
+import {runningCommandPermitted} from "../evolution/max2-running-heartbeat.js";
 import {isMax2PinnedCommand,readMax2LocalCommandClaimFence} from "../evolution/max2-local-command-fence.js";
 import {
  evaluateMeasuredOptionalCompute,
@@ -1493,8 +1494,7 @@ async function controlState(request,env,a,url){
   if(command.status!=="RUNNING")return json({ok:true,permitted:false,code:"COMPUTER_CONTROL_COMMAND_NOT_RUNNING"});
   try{
    const fence=await readMax2LocalCommandClaimFence({env,row:command,plan,mode:'running'});
-   const live=fence.ok&&await env.DB.prepare("SELECT id FROM computer_commands WHERE id=? AND device_id=? AND status='RUNNING'"+fence.sql)
-    .bind(id,a.device.id,...fence.bindings).first();
+   const live=await runningCommandPermitted(env.DB,command,plan,fence);
    if(!live)return json({ok:true,permitted:false,code:fence.code||"MAX2_LOCAL_COMMAND_AUTHORITY_REQUIRED"});
   }catch{return json({ok:true,permitted:false,code:"MAX2_LOCAL_COMMAND_AUTHORITY_REQUIRED"});}
  }
