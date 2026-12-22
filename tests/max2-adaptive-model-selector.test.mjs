@@ -343,3 +343,22 @@ test('rejection history cannot override selection with severely imbalanced sampl
     assert.equal(result.cloudFallbackAllowed, false);
   }
 });
+
+
+test('renewal keeps reviewed adaptive pin despite changed recommendation', async () => {
+  const { matchesOneClickImplementationPin } = await import('../src/evolution/max2-owner-cutover.js');
+  const a = { model: LOCAL_PC_MODEL, modelDigest: 'a'.repeat(64), deviceId: 'pc-1', outputLimit: 256 };
+  const b = { ...a, model: LOCAL_PC_CODER_MODEL, modelDigest: 'b'.repeat(64) };
+  const policy = { adaptiveImplementation: true, modelSpecs: [a, b], implementationSpec: b };
+  const readiness = { ok: true, execution_policy: 'LOCAL_ONLY', device_id: 'pc-1', profile: 'light', adaptive_telemetry: { cpu_percent: 5, free_ram_mb: 4096, active_jobs: 0, observed_at: Date.now(), gpu_available: false } };
+  const args = { readiness, modelSpecs: policy.modelSpecs, phase: 'IMPLEMENT' };
+  const coderIssueStats = new Map([[a.model, { observations: 10, rejections: 0 }], [b.model, { observations: 10, rejections: 10 }]]);
+  const initial = await recommendPinnedAdaptiveModel({ ...args, coderIssueStats });
+  assert.equal(initial.model, a.model);
+  const selectedImplementationSpec = policy.modelSpecs.find(s => s.model === initial.model && s.modelDigest === initial.modelDigest && s.deviceId === initial.deviceId);
+  const review = { selectedImplementationSpec };
+  const later = await recommendPinnedAdaptiveModel(args);
+  assert.equal(later.model, b.model);
+  assert.equal(matchesOneClickImplementationPin(policy, review, { implementationSpec: selectedImplementationSpec, localPublication: false }), true);
+  assert.equal(matchesOneClickImplementationPin(policy, review, { implementationSpec: b, localPublication: false }), false);
+});
