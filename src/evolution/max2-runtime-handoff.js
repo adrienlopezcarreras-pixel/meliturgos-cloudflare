@@ -119,7 +119,9 @@ export async function runMax2RuntimeHandoff({env,job,runtimeLeaseOwner,signal,fe
   const after=await repository.get(job.id);
   if(!await verify())return wait('MAX2_RUNTIME_AUTHORITY_REQUIRED');
   const progress=j=>JSON.stringify([j?.result_json?.work_dag?.integrity_sha256,
-   j?.result_json?.max2_mission_decomposition?.integrity_sha256]);
+   j?.result_json?.max2_mission_decomposition?.integrity_sha256,
+   j?.result_json?.max2_decomposition_review?.planDigest,
+   j?.result_json?.max2_decomposition_review?.receiptId]);
   return {...wait(result.code||'MAX2_DECOMPOSITION_PLANNING_PENDING'),kind:result.kind,
    advanced:progress(before)!==progress(after),releaseAuthorized:false,cloudFallbackAllowed:false};
  }
