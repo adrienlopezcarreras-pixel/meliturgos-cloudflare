@@ -53,6 +53,8 @@ rule('KEEP_RECEIPT', true, 'Le cycle a dépassé son délai. Au prochain cycle, 
   'AUTONOMY_TICK_TIMEOUT');
 rule('KEEP_RECEIPT', true, 'La commande a échoué. Je conserve son reçu et je bloque le renvoi. Une nouvelle tentative exige une revue et un mandat valides.',
   'MAX2_LOCAL_TERMINAL_FAILURE');
+rule('KEEP_RECEIPT', true, 'La vérification de l’autorité est indisponible. Conserver le reçu, vérifier la connexion et le mandat avant toute nouvelle demande. Aucun rejeu.',
+  'MAX2_LOCAL_AUTHORITY_CHECK_UNAVAILABLE');
 rule('KEEP_RECEIPT', true, 'La réponse du modèle au plan est incomplète. Je conserve le reçu sans renvoyer la commande. Je vérifierai la version, le mandat et la revue de Teacher avant une nouvelle demande.',
   'MAX2_LOCAL_PLAN_RESULT_INCOMPLETE');
 rule('KEEP_RECEIPT', false, 'Le PC n’a pas confirmé le contrôle pendant le calcul. J’ai archivé les reçus sans renvoyer la commande. La mission reste au second passage avec une nouvelle revue Teacher. La file est libre.',
