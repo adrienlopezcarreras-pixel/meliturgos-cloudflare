@@ -396,7 +396,13 @@ export async function publishMax2DecompositionPlanningTick({ env, job, authority
     const fence = async () => await authority.verifyOwnerCutover() && await authority.verifyRuntimeFence();
     const candidateSha = authority.candidateSha;
     const existing = await loadMax2MissionDecomposition({ repository, jobId: job.id, candidateSha, fence });
-    if (existing) return { ...wait('MAX2_DECOMPOSITION_SEMANTIC_REVIEW_REQUIRED'), dagId: existing.id };
+    if (existing) {
+      // Diagnose the persisted plan without granting execution authority.
+      const review = await createMax2DecompositionReviewRequest(existing);
+      if (!await fence()) return wait('MAX2_DECOMPOSITION_AUTHORITY_REQUIRED');
+      return { ...wait('MAX2_DECOMPOSITION_SEMANTIC_REVIEW_REQUIRED'), dagId: existing.id,
+        planDigest: review.planDigest };
+    }
     const current = await repository.get(job.id);
     const bridge = current?.result_json?.teacher_bridge;
     if (current?.status !== 'TEACHER_APPROVED' || bridge?.status !== 'ANSWERED' ||
