@@ -7,7 +7,7 @@ import {initialLocalContract,selectLocalCodeFocus} from '../src/evolution/max2-r
 import {inspectMax2LocalFocus,localEditPrompt} from '../src/evolution/max2-local-focus.js';
 import {localPlanText} from '../src/evolution/max2-local-plan-json.js';
 import {roadmapPlanFormat,roadmapPlanResponse,reviewedRoadmapPlan} from '../src/evolution/max2-roadmap-plan.js';
-import {createMax2LocalPlanningMessages,requireProvableImplementationDecision} from '../src/evolution/autonomy-implementation-planner.js';
+import {rankGoalPaths,createMax2LocalPlanningMessages,requireProvableImplementationDecision} from '../src/evolution/autonomy-implementation-planner.js';
 import {max2CoderProductionMessages} from '../src/evolution/autonomy-bridge-preparer.js';
 import {max2Decision} from '../src/evolution/max2-coordination.js';
 
@@ -161,4 +161,13 @@ test('coder production contract preserves evidence and enforces UTF-8 transport 
  exact[1].content+='z';
  assert.equal(max2CoderProductionMessages(exact,request,1),null);
  assert.equal(messages[1].content,'Approved plan and exact source');
+});
+
+ test('French model objectives locate English model source paths',()=>{
+ const paths=['src/evolution/model-selection.js','src/evolution/models.js','src/evolution/backup.js','tests/model.test.mjs'];
+ for(const goal of ['Sélection du modèle','Sélection des modèles','SELECTION DES MODELES']){
+  const ranked=rankGoalPaths(goal,paths);
+  assert.deepEqual(new Set(ranked),new Set(paths.slice(0,2)));
+ }
+ assert.deepEqual(rankGoalPaths('modèles',paths,1),['src/evolution/models.js']);
 });
