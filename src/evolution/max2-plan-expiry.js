@@ -3,8 +3,8 @@ import {hasEmptyTeacherOutput} from './max2-teacher-cpu-receipt.js';
 // A native failure after claim is different from an executor timeout.
 // These shared checks describe a terminal receipt, not a retry grant.
 // Each caller still has to prove its own node and signed work history.
-export function claimedPlanDeadline(row,record){
- return /^max2-plan-[12]$/.test(record?.nodeId)&&claimedInferenceDeadline(row,record);
+export function claimedPlanDeadline(row,record,now=Date.now()){
+ return /^max2-plan-[12]$/.test(record?.nodeId)&&claimedInferenceDeadline(row,record,now);
 }
 
 export function claimedInferenceDeadline(row,record,now=Date.now()){
@@ -18,8 +18,8 @@ export function claimedInferenceDeadline(row,record,now=Date.now()){
 
 // Both executor expiry paths atomically retire a PENDING command. Neither
 // a missing claim nor a timestamp by itself is evidence of non-execution.
-export function unclaimedPlanExpiry(row,record){
- return /^max2-plan-[12]$/.test(record?.nodeId)&&unclaimedInferenceExpiry(row,record);
+export function unclaimedPlanExpiry(row,record,now=Date.now()){
+ return /^max2-plan-[12]$/.test(record?.nodeId)&&unclaimedInferenceExpiry(row,record,now);
 }
 
 export function unclaimedInferenceExpiry(row,record,now=Date.now()){
@@ -30,12 +30,12 @@ export function unclaimedInferenceExpiry(row,record,now=Date.now()){
   record.deadlineAt<=row.created_at+120000&&row.finished_at>=record.deadlineAt&&Number.isSafeInteger(now)&&row.finished_at<=now;
 }
 
-export function expiredPlanStep(row,record,dag,version){
- return unclaimedPlanExpiry(row,record)&&hasPlanHistory(row,record,dag,version);
+export function expiredPlanStep(row,record,dag,version,now=Date.now()){
+ return unclaimedPlanExpiry(row,record,now)&&hasPlanHistory(row,record,dag,version);
 }
 
-export function deadlinePlanStep(row,record,dag,version){
- return claimedPlanDeadline(row,record)&&hasPlanHistory(row,record,dag,version);
+export function deadlinePlanStep(row,record,dag,version,now=Date.now()){
+ return claimedPlanDeadline(row,record,now)&&hasPlanHistory(row,record,dag,version);
 }
 
 function hasPlanHistory(row,record,dag,version){
