@@ -52,6 +52,7 @@ export async function selectAdaptiveLocalModel({
   performanceStore = null,
   task = null,
   coderIssueStats = null,
+  verifiedCoderSuccesses = null,
   eligibleModelIds = null,
 } = {}) {
   const complexity = estimateMissionComplexity(messages, phase);
@@ -119,6 +120,26 @@ export async function selectAdaptiveLocalModel({
         const alternative = rate(candidate.id);
         if (alternative !== null && baseline - alternative >= 0.25) selected = candidate.id;
       }
+    }
+  }
+
+  // Verified successes are positive evidence, not a success rate. Use them
+  // only as a tie-breaker when both models have comparable rejection risk.
+  if (wantedCap === 'CODE' && candidates.length > 1 && verifiedCoderSuccesses instanceof Map && coderIssueStats instanceof Map) {
+    const comparable = id => {
+      const s = coderIssueStats.get(id);
+      const n = verifiedCoderSuccesses.get(id) ?? 0;
+      return Number.isSafeInteger(s?.observations) && s.observations >= 5 &&
+        Number.isSafeInteger(s.rejections) && s.rejections >= 0 && s.rejections <= s.observations &&
+        Number.isSafeInteger(n) && n >= 0 && n <= s.observations - s.rejections
+        ? { risk: (s.rejections + 1) / (s.observations + 2), n, observations: s.observations } : null;
+    };
+    const baseline = comparable(selected);
+    if (baseline) for (const candidate of candidates) {
+      const alternative = comparable(candidate.id);
+      if (alternative && alternative.observations === baseline.observations &&
+          alternative.risk <= baseline.risk && baseline.risk - alternative.risk < 0.25 &&
+          alternative.n >= baseline.n + 3) selected = candidate.id;
     }
   }
 
