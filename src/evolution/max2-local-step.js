@@ -70,7 +70,7 @@ export async function createMax2LocalOperation(args={}){
 }
 
 export async function runMax2LocalCandidateStep({env,repository,operation,inputs,leaseOwner,
- verifyOwnerCutover,verifyRuntimeFence,signal,now=Date.now,observeOnly=false}={}){
+ verifyOwnerCutover,verifyRuntimeFence,signal,now=Date.now,observeOnly=false,contextPreflight=null}={}){
  if(!env?.DB?.prepare||typeof repository?.get!=='function'||typeof repository?.update!=='function'||
     typeof verifyOwnerCutover!=='function'||typeof verifyRuntimeFence!=='function')return wait('MAX2_LOCAL_AUTHORITY_REQUIRED');
  try{
@@ -196,6 +196,29 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
   }
   if(initial.job.updated_at!==op.jobRevision)return wait('MAX2_LOCAL_REVISION_CHANGED');
   if(!await localReady())return wait(localBlock);
+  // Candidate opt-in only: supplied by the trusted runtime, never job input.
+  // Existing receipt observation above remains read-only and unaffected.
+  let contextProof=null;
+  const contextBound=()=>{
+   const at=now();
+   return contextProof?.operationId===op.operationId&&
+    contextProof.requestDigest===op.requestDigest&&contextProof.deviceId===op.deviceId&&
+    contextProof.modelDigest===op.modelDigest&&contextProof.profile===requiredProfile&&
+    contextProof.outputTokens===payload.max_tokens&&
+    Number.isSafeInteger(at)&&Number.isSafeInteger(contextProof.observedAt)&&
+    contextProof.observedAt>0&&contextProof.observedAt<=at&&at-contextProof.observedAt<=15000;
+  };
+  const contextFresh=()=>contextProof?.kind==='FITS'&&contextBound();
+  if(contextPreflight!==null){
+   if(typeof contextPreflight!=='function'||!modelDigestValid(op.modelDigest))
+    return wait('MAX2_CONTEXT_PREFLIGHT_PROVIDER_REQUIRED');
+   contextProof=structuredClone(await contextPreflight({operation:op,inputs:structuredClone(payload),
+    profile:requiredProfile,signal}));
+   if(!await localReady())return wait(localBlock);
+   if(contextBound()&&contextProof.kind==='DECOMPOSE'&&contextProof.code==='MAX2_ROADMAP_PLAN_CONTEXT')
+    return wait('MAX2_ROADMAP_PLAN_CONTEXT');
+   if(!contextFresh())return wait('MAX2_CONTEXT_PREFLIGHT_UNVERIFIED');
+  }
   const store=createPeriodicCompanionReceiptStore(db,'ai');
   const heldSlot=await store.checkMax2Slot(payload.messages);
   if(heldSlot)return wait(heldSlot);
@@ -203,6 +226,7 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
    retryPreAdmissionContention:true,
    beforeDispatch:async(receipt,{sessionId,planJson})=>{
     if(receipt.device_id!==op.deviceId||receipt.action!=='sovereignty.ai.invoke'||!await localReady())return false;
+    if(contextPreflight!==null&&!contextFresh())return false;
     const plan=JSON.parse(planJson), p=plan.steps?.[0]?.payload;
     if(p?.model!==op.model||p.model_digest!==op.modelDigest||p.local_only!==true||p.required_compute_profile!==requiredProfile||
        JSON.stringify(p.messages)!==JSON.stringify(payload.messages)||p.max_tokens!==payload.max_tokens||p.schema_mode!==payload.schema_mode)return false;
@@ -226,7 +250,8 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
     }else await repository.update(op.jobId,{result_json:{...job.result_json,[field]:[...records,next]}},{expected:job});
     const saved=(await current()).record;
     // Never replace an uncertain command. The new ID must already be durable.
-    return JSON.stringify(saved)===JSON.stringify(next)&&await localReady();
+    return JSON.stringify(saved)===JSON.stringify(next)&&await localReady()&&
+     (contextPreflight===null||contextFresh());
    }});
   const dispatched=await execute({capability:'sovereignty.ai',action:'invoke',signal,
    payload:{model:op.model,...(op.modelDigest!==undefined?{model_digest:op.modelDigest}:{}),messages:payload.messages,max_tokens:payload.max_tokens,...(payload.schema_mode!==undefined?{schema_mode:payload.schema_mode}:{}),temperature:0,local_only:true,required_compute_profile:requiredProfile}});

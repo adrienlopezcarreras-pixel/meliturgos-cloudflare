@@ -27,7 +27,7 @@ function validNode(node,policy){
    Number.isSafeInteger(p.reservedNeurons)&&p.reservedNeurons>0&&p.reservedNeurons<=5400&&p.outputLimit<=8192);
 }
 export async function runMax2CandidateDag({env,jobId,candidateSha,workerSha,ownerControlVersion,teacherRequestId,leaseOwner,
- executionPolicy,verifyOwnerCutover,verifyRuntimeFence,inputsByNode,signal,now=Date.now,planningEvidenceOnly=false,expectedPlanningMessages=null}={}){
+ executionPolicy,verifyOwnerCutover,verifyRuntimeFence,inputsByNode,signal,now=Date.now,planningEvidenceOnly=false,expectedPlanningMessages=null,contextPreflight=null}={}){
  if(!env?.DB?.prepare||!id(jobId)||!sha(candidateSha)||!sha(workerSha)||!id(teacherRequestId)||
     !Number.isSafeInteger(ownerControlVersion)||ownerControlVersion<=0||!id(leaseOwner)||
     !['LOCAL_ONLY','METERED_CLOUD'].includes(executionPolicy)||
@@ -90,7 +90,10 @@ export async function runMax2CandidateDag({env,jobId,candidateSha,workerSha,owne
      await createMax2ProviderOperation({...args,reservedNeurons:p.reservedNeurons});
    if(operation.requestDigest!==p.requestDigest)throw deferred('MAX2_DAG_REQUEST_MISMATCH');
    const step={env,repository,leaseOwner,operation,inputs,executionPolicy,verifyOwnerCutover,verifyRuntimeFence:verifyFence,signal,now,observeOnly};
-   const result=local?await runMax2LocalCandidateStep(step):await runMax2CandidateProviderStep(step);
+   // Trusted candidate runtime option only; never read from signed node input.
+   // Observation of completed receipts must not call a tokenizer or allocation provider.
+   const result=local?await runMax2LocalCandidateStep({...step,
+    contextPreflight:observeOnly?null:contextPreflight}):await runMax2CandidateProviderStep(step);
    const kind=local?'MAX2_LOCAL_RESULT_OBSERVED':'MAX2_PROVIDER_RESULT_OBSERVED';
    if(result?.kind!==kind||!digest(result.resultDigest))throw deferred(result?.code||'MAX2_DAG_RESULT_UNVERIFIED');
    return {local,result};
