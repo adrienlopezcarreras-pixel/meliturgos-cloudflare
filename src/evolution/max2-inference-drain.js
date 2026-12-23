@@ -1,6 +1,6 @@
 import {readMax2ArchiveProfile, MAX2_ARCHIVE_PROFILE_SQL} from './max2-running-heartbeat.js';
 import {isMax2Profile} from '../devices/companion-compute-admission.js';
-import {otherPlanCommandConflictSql} from './max2-plan-command-history.js';
+import {otherPlanCommandConflictSql,otherPlanCommandConflictExceptTerminalSql} from './max2-plan-command-history.js';
 import {SINGLE_FLIGHT_AUTONOMY_JOB_SQL} from './provider-exhaustion-rotation.js';
 import {D1DevJobRepository} from '../dev/d1-dev-job-repository.js';
 import {aiIsolationKey} from '../portability/ai-isolation-key.js';
@@ -176,9 +176,10 @@ function validInference(state,now){
 // An isolated inference intentionally remains RUNNING to accept late results.
 // A verified isolation predating a different, unsubmitted plan is only
 // evidence for archiving that plan. Never grant execution or free a slot.
-export async function inspectPriorIsolation({env,policy,command,device,created,revision,now}){
+export async function inspectPriorIsolation({env,policy,command,device,created,revision,now,terminalCommand=null}){
  try{
   if(!validId(command)||!time(created)||!time(revision)||revision<created||revision>now)return null;
+  if(terminalCommand!==null&&(!validId(terminalCommand)||terminalCommand===command))return null;
   const db=env.DB;
   const rows=await db.prepare(`SELECT id,state_json,updated_at FROM mel_sovereignty_runtime_state
     WHERE id GLOB 'max2:inference-isolated:*' AND json_valid(state_json)
@@ -189,7 +190,10 @@ export async function inspectPriorIsolation({env,policy,command,device,created,r
   if(item.schema!=='mel.max2.isolated-inference/v1'||item.outcome!=='UNKNOWN'||item.replay_safe!==false||
      !time(item.isolated_at)||!time(row.updated_at)||row.updated_at>=created||item.isolated_at>=created||
      !validInference(state,item.isolated_at)||r.command_id!==command||r.device_id!==device||
-     await db.prepare(otherPlanCommandConflictSql).bind(device,command,created,now,created,revision).first())return null;
+     await db.prepare(terminalCommand?otherPlanCommandConflictExceptTerminalSql:otherPlanCommandConflictSql)
+      .bind(device,command,...(terminalCommand?[terminalCommand]:[]),created,now,created,revision).first())return null;
+  if(terminalCommand&&!await db.prepare("SELECT id FROM computer_commands WHERE id=? AND device_id=? AND status='FAILED'")
+   .bind(terminalCommand,device).first())return null;
   const prior=await readInference(db,state,policy);
   if(!prior?.key||prior.key!==row.id)return null;
   const proof=await readDrain(env,r,now);
@@ -197,6 +201,34 @@ export async function inspectPriorIsolation({env,policy,command,device,created,r
      proof.finished_at>item.isolated_at||proof.finished_at>row.updated_at)return null;
   return {row,r,prior,proof,session:state.session_id};
  }catch{return null;}
+}
+
+// Recheck the exact isolated command, drain proof and grant in the same write
+// that retires the later terminal command; neither command is modified.
+export function priorIsolationMutationFence({isolation,created,revision,now,terminalCommand,slotRaw}){
+ const {row,r,prior,proof,session}=isolation;
+ return {
+  sql:` AND EXISTS(SELECT 1 FROM mel_sovereignty_runtime_state WHERE id=? AND state_json=? AND updated_at=?)
+   AND EXISTS(SELECT 1 FROM mel_sovereignty_runtime_state WHERE id=? AND state_json=?)
+   AND EXISTS(SELECT 1 FROM computer_commands c WHERE c.id=? AND c.device_id=? AND c.session_id=?
+    AND c.status='RUNNING' AND c.created_at=? AND c.claimed_at=? AND c.plan_json=?
+    AND c.finished_at IS NULL AND c.result_json IS NULL AND c.error_code IS NULL)
+   AND NOT EXISTS(${otherPlanCommandConflictExceptTerminalSql})
+   AND NOT EXISTS(SELECT 1 FROM computer_commands c WHERE c.device_id=? AND c.id<>? AND c.id<>?
+    AND c.created_at>?)
+   AND EXISTS(SELECT 1 FROM computer_powershell_requests p JOIN computer_commands c ON p.command_id=c.id AND p.device_id=c.device_id
+    WHERE p.owner_id=? AND p.request_key=? AND p.device_id=? AND c.id=? AND c.status='SUCCEEDED' AND c.error_code IS NULL
+    AND c.plan_json=? AND c.result_json=? AND c.created_at=? AND c.claimed_at=? AND c.finished_at=?)
+   AND EXISTS(SELECT 1 FROM permission_grants WHERE grant_id=? AND owner_id=? AND scope='companion:powershell'
+    AND resource=? AND device_id=? AND status='ACTIVE' AND expires_at>${clock} AND revoked_at IS NULL)
+   AND EXISTS(SELECT 1 FROM computer_devices d WHERE d.id=? AND ${consent})`,
+  bindings:[row.id,row.state_json,row.updated_at,slot,slotRaw,
+   r.command_id,r.device_id,session,r.prepared_at,prior.claimed_at,prior.plan_json,
+   r.device_id,r.command_id,terminalCommand,created,now,created,revision,
+   r.device_id,r.command_id,terminalCommand,revision,
+   proof.owner,proof.key,r.device_id,proof.id,proof.plan_json,proof.result,proof.created_at,proof.claimed_at,proof.finished_at,
+   proof.grant,proof.owner,r.device_id,r.device_id,r.device_id],
+ };
 }
 
 // Commit the exact old-plan retirement with a fresh check of the archive,

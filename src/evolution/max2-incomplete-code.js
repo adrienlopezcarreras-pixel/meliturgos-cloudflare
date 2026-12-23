@@ -21,6 +21,7 @@ import {MAX_AUTONOMOUS_REPAIR_ATTEMPTS} from './autonomy-repair-policy.js';
 import {max2OwnerCutoverFromRow} from './max2-owner-cutover.js';
 import {MAX2_DEVICE_NOW_SQL,readMax2PinnedDevice,runningHeartbeatValid,MAX2_RUNNING_BEAT_SQL} from './max2-running-heartbeat.js';
 import {hasFreshMax2CompanionReceiptVeto} from './max2-local-only-policy.js';
+import {inspectPriorIsolation,priorIsolationMutationFence} from './max2-inference-drain.js';
 
 const controlFailures=new Set(['SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED',
  'SOVEREIGNTY_AI_OWNER_AUTHORITY_CHECK_UNAVAILABLE']);
@@ -169,7 +170,8 @@ function emptyControlFailure(x,r){
   x.created_at<=x.claimed_at&&x.claimed_at<=x.finished_at&&x.finished_at<=Date.now()&&
   x.finished_at<r.deadlineAt&&r.deadlineAt<=x.created_at+120000;
 }
-async function liveAfterInterruption(db,job,row,last,end){
+async function liveAfterInterruption(env,job,row,last,end,policy){
+ const db=env.DB;
  const auth=await max2OwnerCutoverFromRow(row,job,{required:true});
  if(!auth.allowed||auth.grant.localPublication!==true)return null;
  const device=await readMax2PinnedDevice(db,last.deviceId);
@@ -178,11 +180,34 @@ async function liveAfterInterruption(db,job,row,last,end){
  if(meta.engine_heartbeat_at<=end.finished_at||meta.remote_access_enabled!==true||
     !runningHeartbeatValid(meta,device.observed_at,Date.now(),profile)||hasFreshMax2CompanionReceiptVeto(meta)||
     meta.local_compute_telemetry?.active_jobs!==0)return null;
- return [last.deviceId,device.metadata,meta.engine_heartbeat_at,auth.grant.expiresAt,last.deviceId];
+ const active=await db.prepare("SELECT id,status FROM computer_commands WHERE device_id=? AND status IN ('PENDING','CLAIMED','RUNNING') LIMIT 2")
+  .bind(last.deviceId).all();
+ if(active.success===false||!Array.isArray(active.results)||active.results.length>1)return null;
+ let prior=null;
+ if(active.results.length){
+  if(active.results[0].status!=='RUNNING'||last.nodeId!=='max2-plan-1'||job.result_json.max2_local_journal.length!==1)return null;
+  const raw=await db.prepare("SELECT state_json FROM mel_sovereignty_runtime_state WHERE id='companion-ai-prevalidation:remote-receipt'").first();
+  const slot=JSON.parse(raw?.state_json||'null');
+  if(slot?.schema!=='mel.ai.remote-receipt/v1'||slot.status!=='SETTLED'||slot.dispatch_phase!=='DISPATCHING'||
+     slot.session_id!==last.sessionId||slot.plan_sha256!==last.planDigest||
+     slot.receipt?.command_id!==last.commandId||slot.receipt?.device_id!==last.deviceId||
+     slot.receipt?.action!=='sovereignty.ai.invoke'||slot.receipt?.deadline_at!==last.deadlineAt||
+     slot.diagnosis?.command_id!==last.commandId||slot.diagnosis?.device_id!==last.deviceId||
+     slot.diagnosis?.outcome!=='FAILED')return null;
+  const now=Date.now(),created=job.result_json.work_dag.created_at;
+  const isolation=await inspectPriorIsolation({env,policy,command:active.results[0].id,device:last.deviceId,
+   created,revision:job.updated_at,now,terminalCommand:last.commandId});
+  if(!isolation)return null;
+  prior={...priorIsolationMutationFence({isolation,created,revision:job.updated_at,now,
+   terminalCommand:last.commandId,slotRaw:raw.state_json}),commandId:active.results[0].id};
+ }
+ return {bindings:[last.deviceId,device.metadata,meta.engine_heartbeat_at,auth.grant.expiresAt,last.deviceId,
+   ...(prior?[prior.commandId]:[])],prior};
 }
-const liveGuard=" AND EXISTS(SELECT 1 FROM computer_devices WHERE id=? AND platform='windows' AND halted=0 AND metadata=?)"+
+const liveGuard=prior=>" AND EXISTS(SELECT 1 FROM computer_devices WHERE id=? AND platform='windows' AND halted=0 AND metadata=?)"+
  MAX2_RUNNING_BEAT_SQL+' AND ?>'+MAX2_DEVICE_NOW_SQL+
- " AND NOT EXISTS(SELECT 1 FROM computer_commands WHERE device_id=? AND status IN ('PENDING','CLAIMED','RUNNING'))";
+ " AND NOT EXISTS(SELECT 1 FROM computer_commands WHERE device_id=? AND status IN ('PENDING','CLAIMED','RUNNING')"+
+ (prior?' AND id<>?':'')+")"+(prior?.sql||'');
 
 export const parkInterruptedPlan=options=>recoverBeforePackage(options,true,true);
 export const recoverIncompleteCode=options=>recoverBeforePackage(options,false);
@@ -236,7 +261,7 @@ async function recoverBeforePackage({env,job,runtimeLeaseOwner:owner,signal},pla
      !await signedPackageReviewMatches(env,c,c.max2_cutover,job))return null;
  }else if(c.max2_one_click_review||a.ownerControlVersion>=scope.ownerControlVersion||
   !max2OneClickIntentMatches(c.max2_one_click_intent,c,policy))return null;
- const live=park?await liveAfterInterruption(db,job,row,last,end):null;
+ const live=park?await liveAfterInterruption(env,job,row,last,end,policy):null;
  if(park&&!live)return null;
  const snapshot={};
  if(!await verifyMax2LocalTeacherApprovalReceipt({env,job,policy,intent:a,snapshot}))return null;
@@ -275,10 +300,11 @@ async function recoverBeforePackage({env,job,runtimeLeaseOwner:owner,signal},pla
    " AND NOT EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND COALESCE(upper(status),'') NOT IN ('CLEAR','RUNNING'))"+commandFence.repeat(bindings.length/10);
  const state=park?'INTERRUPTED':planning||rejection?'REJECTED':'INCOMPLETE';
  const priorGuard=prior?' AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND last_seen=? AND status=? AND metadata_json=?)':'';
- const archiveRow=db.prepare("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM dev_jobs WHERE id=?"+guard+priorGuard+(park?liveGuard:'')+")")
+ const archiveRow=db.prepare("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM dev_jobs WHERE id=?"+guard+priorGuard+(park?liveGuard(live.prior):'')+")")
   .bind(key,now,state,archive,job.id,job.updated_at,job.goal,JSON.stringify(j),JSON.stringify(job.optional_context),
    job.plan_json==null?null:JSON.stringify(job.plan_json),row.status,row.last_seen,row.metadata_json,
-   AUTONOMY_RUNTIME_LEASE_KEY,'LEASED:'+owner,now,MAINTENANCE_FENCE_ID,...bindings,...(prior||[]),...(live||[]));
+   AUTONOMY_RUNTIME_LEASE_KEY,'LEASED:'+owner,now,MAINTENANCE_FENCE_ID,...bindings,...(prior||[]),
+   ...(live?.bindings||[]),...(live?.prior?.bindings||[]));
  const reopen=db.prepare("UPDATE dev_jobs SET status=?,result_json=?,updated_at=?,error=NULL,plan_json=? WHERE id=? AND updated_at=?"+
   " AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND last_seen=? AND status=? AND metadata_json=?)")
   .bind(status,result,now,JSON.stringify({max2_execution_policy:'LOCAL_ONLY'}),job.id,job.updated_at,key,now,state,archive);
