@@ -37,3 +37,30 @@ export function evaluateMax2ExactContextBudget({allocation,tokenization,expected
   promptTokens:tokenization.promptTokens,outputTokens,overheadTokens,promptBytes,transportLimitBytes}),
   admissionAuthorized:false};
 }
+
+// Preflight-only contract. The canonical caller must authenticate both
+// observations and pin the rendered template and inference options.
+// A successful budget calculation is not an execution authorization.
+const MAX_PREFLIGHT_AGE_MS=15000;
+const fresh=(at,now)=>Number.isSafeInteger(at)&&at>0&&at<=now&&now-at<=MAX_PREFLIGHT_AGE_MS;
+const preflightId=value=>typeof value==='string'&&/^[A-Za-z0-9_.:-]{1,180}$/.test(value);
+
+export function evaluateMax2PreflightContextBudget(input={}){
+ const {allocation,tokenization,expected,now}=input;
+ if(!expected||!preflightId(expected.preflightId)||!digest(expected.templateDigest)||
+    !digest(expected.optionsDigest)||!Number.isSafeInteger(now)||now<=0||
+    !Number.isSafeInteger(expected.requestedContextTokens)||expected.requestedContextTokens<=0)
+  return wait('MAX2_CONTEXT_PREFLIGHT_IDENTITY_REQUIRED');
+ if(!allocation||allocation.phase!=='PREFLIGHT'||allocation.preflightId!==expected.preflightId||
+    !fresh(allocation.observedAt,now)||allocation.requestedContextTokens!==expected.requestedContextTokens||
+    allocation.observedContextTokens!==expected.requestedContextTokens||
+    allocation.optionsDigest!==expected.optionsDigest)
+  return wait('MAX2_CONTEXT_PREFLIGHT_ALLOCATION_UNVERIFIED');
+ if(!tokenization||tokenization.phase!=='PREFLIGHT'||tokenization.preflightId!==expected.preflightId||
+    !fresh(tokenization.observedAt,now)||tokenization.templateDigest!==expected.templateDigest||
+    tokenization.optionsDigest!==expected.optionsDigest||
+    !Number.isSafeInteger(input.promptBytes)||input.promptBytes<=0||
+    tokenization.promptBytes!==input.promptBytes)
+  return wait('MAX2_CONTEXT_PREFLIGHT_TOKENIZATION_UNVERIFIED');
+ return evaluateMax2ExactContextBudget(input);
+}
