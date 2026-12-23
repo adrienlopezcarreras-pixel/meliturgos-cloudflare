@@ -582,6 +582,27 @@ function Invoke-MelJson {
     [ValidateRange(1,20)][int]$TimeoutSec = 20
   )
   $uri = "$Server$Path"
+  if ($script:CompanionContext.IsLaboratory) {
+    if ($Server -cne $script:CompanionContext.RequiredServer -or
+        ($Path -cnotmatch '^/api/computer/v1/(heartbeat|commands|result)$' -and
+         $Path -cnotmatch '^/api/computer/v1/control-state\?command_id=[A-Za-z0-9%._~-]+$')) {
+      throw "MAX3_LAB_WORKER_ENDPOINT_INVALID"
+    }
+    $options = @{
+      Uri = $uri; Method = $Method; Headers = (Headers); TimeoutSec = $TimeoutSec
+      MaximumRedirection = 0; UseBasicParsing = $true; ErrorAction = 'Stop'
+    }
+    if ($null -ne $Body) {
+      $options.ContentType = "application/json; charset=utf-8"
+      $options.Body = [Text.Encoding]::UTF8.GetBytes(($Body | ConvertTo-Json -Depth 12 -Compress))
+    }
+    $response = Invoke-WebRequest @options
+    if ([int]$response.StatusCode -lt 200 -or [int]$response.StatusCode -ge 300) {
+      throw "MAX3_LAB_WORKER_HTTP_STATUS_INVALID"
+    }
+    if ([string]::IsNullOrWhiteSpace($response.Content)) { return $null }
+    return ($response.Content | ConvertFrom-Json)
+  }
   $h = Headers
   if ($null -eq $Body) {
     return Invoke-RestMethod -Uri $uri -Method $Method -Headers $h -TimeoutSec $TimeoutSec
@@ -5280,8 +5301,13 @@ function Assert-ActiveRemoteCommand([string]$commandId) {
   Assert-LocalRemoteAccess
   if ([string]::IsNullOrWhiteSpace($commandId)) { throw "COMPUTER_CONTROL_COMMAND_REQUIRED" }
   try {
-    $uri = "$Server/api/computer/v1/control-state?command_id=$([uri]::EscapeDataString($commandId))"
-    $state = Invoke-RestMethod -Uri $uri -Method GET -Headers (Headers) -TimeoutSec 5
+    $path = "/api/computer/v1/control-state?command_id=$([uri]::EscapeDataString($commandId))"
+    if ($script:CompanionContext.IsLaboratory) {
+      $state = Invoke-MelJson -Path $path -Method GET -TimeoutSec 5
+    } else {
+      $uri = "$Server$path"
+      $state = Invoke-RestMethod -Uri $uri -Method GET -Headers (Headers) -TimeoutSec 5
+    }
   } catch {
     throw "COMPUTER_CONTROL_CHECK_UNAVAILABLE"
   }
