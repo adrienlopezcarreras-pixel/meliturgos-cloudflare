@@ -11,6 +11,7 @@ import { completedMax2LocalCommand,MAX2_LOCAL_MESSAGE_LIMIT,validateMax2LocalOpe
 import {unclaimedPlanExpiry,claimedPlanDeadline} from './max2-plan-expiry.js';
 import {PLAN_DEADLINE_WAIT,PLAN_EXPIRY_WAIT,PLAN_CPU_WAIT,inspectCpuPlanAbort,cpuPlanReady} from './max2-plan-cpu.js';
 import {isEmptyTeacherCpuAbort} from './max2-teacher-cpu-receipt.js';
+import {evaluateMax2ExactContextBudget} from './max2-context-budget.js';
 const wait=code=>({kind:'WAIT',code,replayAllowed:false,cloudFallbackAllowed:false,activationAuthorized:false});
 const sha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,180}$/.test(v);
@@ -160,6 +161,24 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
    const performance=normalizeOllamaPerformanceEvidence(result.outputs[0].inference_metrics);
    const contextSnapshots=normalizeMax2ContextSnapshots(result.outputs[0],op,row,record.commandId,plan.steps[0].payload.required_compute_profile);
    const contextEvidence=contextSnapshots?.after;
+   const promptDigest=await planSha256(JSON.stringify(payload.messages.map(m=>({role:m.role,content:m.content}))));
+   const promptBytes=payload.messages.reduce((n,m)=>n+new TextEncoder().encode(m.content).length,0);
+   const evaluatedPromptTokens=result.outputs[0].inference_metrics?.evaluated_prompt_tokens;
+   const tokenization=Number.isSafeInteger(evaluatedPromptTokens)&&evaluatedPromptTokens>0?{
+    kind:'EXACT_RENDERED_PROMPT',model:op.model,modelDigest:op.modelDigest,
+    deviceId:op.deviceId,promptDigest,promptTokens:evaluatedPromptTokens,
+   }:null;
+   const contextAdmission=evaluateMax2ExactContextBudget({
+    allocation:contextSnapshots?.before,
+    tokenization,
+    expected:{model:op.model,modelDigest:op.modelDigest,deviceId:op.deviceId,promptDigest},
+    outputTokens:payload.max_tokens,
+    overheadTokens:128,
+    promptBytes,
+    transportLimitBytes:MAX2_LOCAL_MESSAGE_LIMIT,
+   });
+   if(contextAdmission.kind==='WAIT')return wait(contextAdmission.code);
+   if(contextAdmission.kind==='DECOMPOSE')return wait(contextAdmission.code);
    if(!await fence())return wait('MAX2_LOCAL_FENCE_BLOCKED');
    return {kind:'MAX2_LOCAL_RESULT_OBSERVED',operationId:op.operationId,commandId:record.commandId,
     requestDigest:op.requestDigest,planDigest:record.planDigest,resultDigest,text:result.outputs[0].text,model:op.model,...(op.modelDigest!==undefined?{modelDigest:op.modelDigest}:{}),replayAllowed:false,

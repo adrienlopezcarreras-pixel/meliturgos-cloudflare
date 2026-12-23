@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { evaluateMax2ContextBudget as budget } from '../src/evolution/max2-context-budget.js';
+import { evaluateMax2ExactContextBudget as exactBudget } from '../src/evolution/max2-context-budget.js';
 
 const valid = {contextTokens:4096,promptTokens:3000,outputTokens:512,overheadTokens:128,promptBytes:1900,transportLimitBytes:2400};
 
@@ -29,4 +30,14 @@ test('missing or invalid measurements fail closed', () => {
 
 test('insufficient output reserve triggers decomposition without negative capacity', () => {
   assert.deepEqual(budget({...valid,contextTokens:256}),{kind:'DECOMPOSE',code:'MAX2_ROADMAP_PLAN_CONTEXT',availablePromptTokens:0});
+});
+
+test('exact local admission correlates allocation and rendered prompt', () => {
+  const model='qwen2.5-coder:7b',modelDigest='a'.repeat(64),promptDigest='b'.repeat(64);
+  const expected={model,modelDigest,deviceId:'paired-pc',promptDigest};
+  const allocation={status:'OBSERVED',model,modelDigest,deviceId:'paired-pc',observedContextTokens:4096};
+  const tokenization={kind:'EXACT_RENDERED_PROMPT',model,modelDigest,deviceId:'paired-pc',promptDigest,promptTokens:3000};
+  assert.equal(exactBudget({allocation,tokenization,expected,outputTokens:512,overheadTokens:128,promptBytes:1900,transportLimitBytes:2400}).kind,'FITS');
+  assert.equal(exactBudget({allocation:{...allocation,status:'UNKNOWN'},tokenization,expected,outputTokens:512,overheadTokens:128,promptBytes:1900,transportLimitBytes:2400}).code,'MAX2_CONTEXT_ALLOCATION_UNVERIFIED');
+  assert.equal(exactBudget({allocation,tokenization:{...tokenization,promptDigest:'c'.repeat(64)},expected,outputTokens:512,overheadTokens:128,promptBytes:1900,transportLimitBytes:2400}).code,'MAX2_CONTEXT_TOKENIZATION_UNVERIFIED');
 });
