@@ -64,6 +64,14 @@ export function createMax2ProductionContextPreflight({env,now=Date.now,authority
       !digest(output.prompt_digest)||!Number.isSafeInteger(output.prompt_bytes)||output.prompt_bytes<=0||
       !Number.isSafeInteger(output.prompt_tokens)||output.prompt_tokens<=0)
     return wait('MAX2_CONTEXT_PREFLIGHT_UNVERIFIED',{commandId});
+   const requestedContextTokens={light:1024,balanced:2048,performance:4096}[profile];
+   if(!Number.isSafeInteger(requestedContextTokens)||
+      allocation?.status!=='OBSERVED'||allocation.source!=='ollama-localhost/api/ps'||
+      allocation.model!==operation.model||allocation.model_digest!==operation.modelDigest||
+      allocation.requested_context_tokens!==requestedContextTokens||
+      !Number.isSafeInteger(allocation.observed_context_tokens)||
+      allocation.observed_context_tokens<=0||allocation.observed_at!==output.observed_at)
+    return wait('MAX2_CONTEXT_PREFLIGHT_ALLOCATION_UNVERIFIED',{commandId});
    const observedAt=typeof output.observed_at==='string'?Date.parse(output.observed_at):NaN;
    if(!Number.isSafeInteger(observedAt)||!Number.isSafeInteger(row.finished_at)||
       observedAt>row.finished_at||row.finished_at-observedAt>15000)
@@ -72,7 +80,7 @@ export function createMax2ProductionContextPreflight({env,now=Date.now,authority
     preflightId,deviceId:operation.deviceId,model:operation.model,
     modelDigest:operation.modelDigest,promptDigest:output.prompt_digest,
     templateDigest:output.template_digest,optionsDigest:output.options_digest,
-    requestedContextTokens:{light:1024,balanced:2048,performance:4096}[profile],
+    requestedContextTokens,
    };
    const observedAllocation={
     phase:'PREFLIGHT',preflightId,deviceId:operation.deviceId,model:operation.model,

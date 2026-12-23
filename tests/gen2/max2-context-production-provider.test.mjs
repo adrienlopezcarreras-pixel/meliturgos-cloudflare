@@ -55,7 +55,9 @@ test('production provider rejects stale allocation and overflow decompose',async
   device_id:operation.deviceId,model:operation.model,model_digest:operation.modelDigest,
   profile:'light',template_digest:'4'.repeat(64),options_digest:'5'.repeat(64),
   prompt_digest:'6'.repeat(64),prompt_bytes:2000,prompt_tokens:900,observed_at:stale,
-  pre_inference_context_evidence:{status:'OBSERVED',observed_context_tokens:1024}}]};
+  pre_inference_context_evidence:{status:'OBSERVED',source:'ollama-localhost/api/ps',
+   model:operation.model,model_digest:operation.modelDigest,requested_context_tokens:1024,
+   observed_context_tokens:1024,observed_at:stale}}]};
  await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',session_id='session-2',claimed_at=?,finished_at=?,result_json=? WHERE id=?")
   .bind(now,now,JSON.stringify(result),pending.commandId).run();
  assert.equal((await provider({operation,inputs,profile:'light'})).code,'MAX2_CONTEXT_DISPATCH_PROOF_STALE');
@@ -72,7 +74,9 @@ test('production provider rejects stale allocation and overflow decompose',async
   device_id:overflowOperation.deviceId,model:overflowOperation.model,model_digest:overflowOperation.modelDigest,
   profile:'light',template_digest:'a'.repeat(64),options_digest:'b'.repeat(64),
   prompt_digest:'c'.repeat(64),prompt_bytes:4000,prompt_tokens:900,observed_at:fresh,
-  pre_inference_context_evidence:{status:'OBSERVED',observed_context_tokens:1024}}]};
+  pre_inference_context_evidence:{status:'OBSERVED',source:'ollama-localhost/api/ps',
+   model:overflowOperation.model,model_digest:overflowOperation.modelDigest,requested_context_tokens:1024,
+   observed_context_tokens:1024,observed_at:fresh}}]};
  await overflowDb.prepare("UPDATE computer_commands SET status='SUCCEEDED',session_id='session-3',claimed_at=?,finished_at=?,result_json=? WHERE id=?")
   .bind(now,now,JSON.stringify(overflowResult),overflowPending.commandId).run();
  const overflow=await overflowProvider({operation:overflowOperation,
@@ -80,6 +84,36 @@ test('production provider rejects stale allocation and overflow decompose',async
  assert.equal(overflow.kind,'DECOMPOSE');
  assert.equal(overflow.code,'MAX2_ROADMAP_PLAN_CONTEXT');
  overflowDb.close();
+ db.close();
+});
+
+test('allocation must come from the same model, profile and observation as the preflight',async()=>{
+ const db=sqliteD1();
+ const now=Date.now();
+ const provider=createMax2ProductionContextPreflight({env:{DB:db},now:()=>now});
+ const operation={operationId:'local-'+'f'.repeat(64),requestDigest:'1'.repeat(64),
+  deviceId:'pc-1',model:'qwen2.5-coder:7b',modelDigest:'2'.repeat(64)};
+ const inputs={messages:[{role:'user',content:'x'}],max_tokens:64};
+ const request={operation,inputs,profile:'light'};
+ const pending=await provider(request);
+ const observedAt=new Date(now).toISOString();
+ const allocation={status:'OBSERVED',source:'ollama-localhost/api/ps',model:operation.model,
+  model_digest:operation.modelDigest,requested_context_tokens:1024,observed_context_tokens:1024,observed_at:observedAt};
+ const output={action:'sovereignty.ai.context-preflight',backend:'ollama-localhost',
+  network_scope:'localhost-only',ollama_cloud_disabled:true,preflight_id:operation.operationId,
+  request_digest:operation.requestDigest,device_id:operation.deviceId,model:operation.model,
+  model_digest:operation.modelDigest,profile:'light',template_digest:'3'.repeat(64),
+  options_digest:'4'.repeat(64),prompt_digest:'5'.repeat(64),prompt_bytes:1,prompt_tokens:1,
+  observed_at:observedAt,pre_inference_context_evidence:allocation};
+ for(const change of [
+  {status:'DECLARED'}, {source:'model-metadata'}, {model:'other'}, {model_digest:'6'.repeat(64)},
+  {requested_context_tokens:2048}, {observed_context_tokens:'1024'}, {observed_at:new Date(now-1).toISOString()},
+ ]) {
+  const result={outputs:[{...output,pre_inference_context_evidence:{...allocation,...change}}]};
+  await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',session_id='session',claimed_at=?,finished_at=?,result_json=? WHERE id=?")
+   .bind(now,now,JSON.stringify(result),pending.commandId).run();
+  assert.equal((await provider(request)).code,'MAX2_CONTEXT_PREFLIGHT_ALLOCATION_UNVERIFIED');
+ }
  db.close();
 });
 
