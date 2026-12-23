@@ -141,6 +141,11 @@ test('rejected coder diagnostics expose only a bounded JSON shape, never model o
  assert.equal(await shape('{PRIVATE}'), 'OBJECT_SYNTAX');
  assert.equal(await shape('{PRIVATE'), 'OBJECT_INCOMPLETE');
  assert.equal(await shape('```PRIVATE```'), 'FENCE_INVALID');
+ assert.equal(await shape('PRIVATE ["PRIVATE",{"PRIVATE":true}]'), 'PROSE_PLUS_VALID_ARRAY');
+ assert.equal(await shape('PRIVATE {"PRIVATE":true}'), 'PROSE_PLUS_VALID_OBJECT');
+ assert.equal(await shape('PRIVATE ```PRIVATE```'), 'PROSE_WITH_FENCE');
+ assert.equal(await shape('PRIVATE [PRIVATE'), 'PROSE_WITH_ARRAY');
+ assert.equal(await shape('PRIVATE {PRIVATE'), 'PROSE_WITH_OBJECT');
  assert.equal(await shape('["PRIVATE",{}]'), 'FIXTURE_INVALID');
  assert.equal(await shape('["PRIVATE",{"PRIVATE":true}]'), 'STRUCTURE_ACCEPTED');
  assert.equal(sanitizeActiveMissions([{code_output_shape:'PRIVATE'}]).jobs[0].code_output_shape,null);
