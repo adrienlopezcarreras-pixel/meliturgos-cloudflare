@@ -297,6 +297,35 @@ test('two pinned local model manifests produce separate read-only planning evide
  assert.equal((await evidence()).kind,proof.kind);
  assert.equal(dispatches(),2);
 }));
+test('version 8 emits and verifies one implementation-model planning receipt',()=>fixture(async({db,metadata,operation,dispatches,repository})=>{
+ metadata.local_only_model_digest_contract='v1';
+ metadata.engine_version='1.5.45';
+ await db.prepare('UPDATE computer_devices SET metadata=? WHERE id=?').bind(JSON.stringify(metadata),'pc-1').run();
+ const current=await repository.get(operation.jobId);
+ await repository.update(current.id,{result_json:{...current.result_json,teacher_bridge:{
+  ...current.result_json.teacher_bridge,request:{...current.result_json.teacher_bridge.request,
+   spec:{local_planning_prompt_version:8}}}}},{expected:current});
+ const authority={env:{DB:db},jobId:operation.jobId,candidateSha,workerSha,ownerControlVersion:1,
+  teacherRequestId:'teacher-1',leaseOwner:'local-test',executionPolicy:'LOCAL_ONLY',
+  verifyOwnerCutover:async()=>true,verifyRuntimeFence:async()=>true};
+ const spec={nodeId:'max2-plan-1',phase:'PLAN',model,deviceId:operation.deviceId,
+  modelDigest:'d'.repeat(64),inputs};
+ assert.equal((await prepareMax2ReceiptDag({...authority,steps:[spec]})).kind,'MAX2_DAG_PREPARED');
+ const inputsByNode={'max2-plan-1':inputs};
+ const tick=()=>runMax2CandidateDag({...authority,inputsByNode});
+ const evidence=()=>runMax2CandidateDag({...authority,inputsByNode,planningEvidenceOnly:true,expectedPlanningMessages:inputs.messages});
+ assert.equal((await evidence()).code,'MAX2_PLANNING_RECEIPTS_INCOMPLETE');
+ let result;
+ for(let i=0;i<3;i++){result=await tick();if(result.kind==='MAX2_DAG_RECEIPT_OBSERVED')break;}
+ assert.equal(result.kind,'MAX2_DAG_RECEIPT_OBSERVED',JSON.stringify(result));
+ const proof=await evidence();
+ assert.equal(proof.kind,'MAX2_LOCAL_PLANNING_EVIDENCE_OBSERVED',JSON.stringify(proof));
+ assert.deepEqual(proof.modelsAttempted,[{model,modelDigest:'d'.repeat(64)}]);
+ assert.equal(proof.candidates.length,1);
+ assert.deepEqual(proof.providersAttempted,[]);
+ assert.equal(proof.cloudFallbackAllowed,false);
+ assert.equal(dispatches(),1);
+}));
 test('different Ollama names with the same manifest digest cannot qualify local planning evidence',()=>fixture(async({db,metadata,operation,dispatches})=>{
  metadata.local_only_model_digest_contract='v1';
  metadata.engine_version='1.5.45';

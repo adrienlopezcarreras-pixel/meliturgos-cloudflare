@@ -151,11 +151,11 @@ function retirablePlanShape(job,completed,unsubmitted=false){
      !Array.isArray(d.nodes)||!d.nodes.every(n=>typeof n?.payload?.requestDigest==='string'&&/^[a-f0-9]{64}$/.test(n.payload.requestDigest)))return false;
  }
  if(version!==undefined){
-  if(![5,6,7].includes(version)||spec.local_teacher_prompt_version!==2)return false;
+  if(![5,6,7,8].includes(version)||spec.local_teacher_prompt_version!==2)return false;
   const paired=spec.local_coder_prompt_version===2&&spec.local_focus?.schema==='mel.max2.local-focus/v1';
   if((spec.local_focus!==undefined||spec.local_coder_prompt_version!==undefined)&&!paired)return false;
   if(version===7&&(paired||!isMax2ProofPlan(job)||spec.roadmap_id!==job.optional_context.roadmap_id))return false;
-  if(version===6&&(!paired||j.verify_existing_rejection?.repair_required))return false;
+  if((version===6||version===8)&&(!paired||j.verify_existing_rejection?.repair_required))return false;
  }
  // A second planner can expire unclaimed or terminate before its RUNNING
  // checkpoint is reconciled. The first receipt must remain fully proven.
@@ -170,8 +170,9 @@ function retirablePlanShape(job,completed,unsubmitted=false){
      events.at(-1)?.event!=='WORK_NODE_STARTED'||events.at(-1).node_id!=='max2-plan-2'||events.at(-1).attempt!==1||
      !events.every(e=>Number.isSafeInteger(e?.at)&&e.at>0&&e.at<=job.updated_at))return false;
  }
- const done=completed?2:interrupted?1:0;
- const dispatched=completed||interrupted?2:unsubmitted?0:1;
+ const planCount=version===8?1:2;
+ const done=completed?planCount:interrupted?1:0;
+ const dispatched=completed||interrupted?planCount:unsubmitted?0:1;
  const prior=j?.max2_local_planning_archive??[];
  const resumed=(completed||interrupted)&&hasResumedMax2TeacherSlot(job)&&Array.isArray(prior)&&prior.length===1&&
     ['mel.max2.completed-planning-archive/v1','mel.max2.failed-planning-archive/v1','mel.max2.interrupted-pair-archive/v1','mel.max2.unsubmitted-planning-archive/v1'].includes(prior[0]?.schema)&&prior[0].jobId===job.id;
@@ -188,7 +189,7 @@ function retirablePlanShape(job,completed,unsubmitted=false){
     d.max2_authority?.jobId!==job.id||d.max2_authority?.candidateSha!==d.candidate_sha||
     d.max2_authority?.teacherRequestId!==b?.request?.request_id||
     (!unsubmitted&&(!Array.isArray(r)||r.length!==dispatched||r.some((item,i)=>item?.nodeId!=='max2-plan-'+(i+1))))||
-    !Array.isArray(d.nodes)||d.nodes.length!==2||!Array.isArray(d.artifacts)||d.artifacts.length!==done)return false;
+    !Array.isArray(d.nodes)||d.nodes.length!==planCount||!Array.isArray(d.artifacts)||d.artifacts.length!==done)return false;
  if(dispatched===2&&['commandId','operationId','sessionId'].some(key=>r[0][key]===r[1][key]))return false;
  if(!d.nodes.every((n,i)=>{
    const running=i===done&&(!unsubmitted||started);

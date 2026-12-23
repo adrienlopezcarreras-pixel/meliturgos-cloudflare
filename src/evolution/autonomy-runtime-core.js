@@ -971,6 +971,8 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
     throw Object.assign(new Error('MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED'),{code:'MAX2_LOCAL_PROOF_STRATEGIES_EXHAUSTED',candidateSha:inspection.candidate_sha});
   }
   const roadmapFormat=productionLocalOnly&&localFocus&&!incidentPlan&&!proofPlan&&roadmapPlanFormat(current,localFocus);
+  const firstFocusedPlan=localFocus&&!current.result_json?.teacher_bridge_history?.length&&
+    !current.result_json?.max2_local_planning_archive?.length&&!current.result_json?.teacher_reinspection;
   const request = createTeacherReviewRequest({
     goal: current.goal,
     council: preflight.council,
@@ -992,7 +994,9 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
        ...(current.result_json?.teacher_reinspection?.strategy==='compact-feedback-v1'
          ?{local_teacher_reinspection:'compact-feedback-v1'}:{}),
        local_planning_prompt_version:proofPlan?7:
-        localFocus&&!current.result_json?.verify_existing_rejection?.repair_required&&!current.result_json?.max2_repair_revision?6:5} : {}),
+        incidentPlan||roadmapFormat?6:
+        firstFocusedPlan&&!current.result_json?.verify_existing_rejection?.repair_required&&!current.result_json?.max2_repair_revision?8:
+        localFocus?6:5} : {}),
       ...(localFocus ? {local_focus:localFocus,local_coder_prompt_version:2} : {}),
       ...(roadmapFormat?{local_roadmap_format:roadmapFormat}:{}),
       ...(incidentPlan?{local_incident_plan:transport}:{}),

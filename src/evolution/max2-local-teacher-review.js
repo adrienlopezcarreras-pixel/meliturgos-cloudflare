@@ -489,10 +489,13 @@ async function inspectPlanningArchive({env,db,job,policy,old,isolation,controlLo
   if((!completed&&!unsubmitted&&purpose!=='retire-failed-planning')||!old||!Number.isSafeInteger(now))return null;
   const j=job.result_json,d=j.work_dag,a=d.max2_authority;
   if(completed&&(await workMissionReceipt(d)).status!=='COMPLETED')return null;
+  const version=j.teacher_bridge?.request?.spec?.local_planning_prompt_version;
+  const planningSpecs=version===8?[policy.implementationSpec]:policy?.modelSpecs;
   if(a.workerSha!==old.workerSha||a.ownerControlVersion!==old.ownerControlVersion||
      !exactSha(a.workerSha)||!Number.isSafeInteger(a.ownerControlVersion)||a.ownerControlVersion<=0||
-     !Array.isArray(policy?.modelSpecs)||policy.modelSpecs.length!==2||
-     !d.nodes.every((node,i)=>['model','modelDigest','deviceId','outputLimit'].every(k=>node.payload[k]===policy.modelSpecs[i][k]))||
+     !Array.isArray(policy?.modelSpecs)||policy.modelSpecs.length!==2||!Array.isArray(planningSpecs)||
+     d.nodes.length!==planningSpecs.length||
+     !d.nodes.every((node,i)=>['model','modelDigest','deviceId','outputLimit'].every(k=>node.payload[k]===planningSpecs[i][k]))||
      !await verifyWorkDag(d))return null;
   if(unsubmitted){
    // The pinned executor persists the receipt before dispatch. Independently
@@ -508,7 +511,7 @@ async function inspectPlanningArchive({env,db,job,policy,old,isolation,controlLo
       !id(savedSlot.receipt?.command_id)||savedSlot.diagnosis.command_id!==savedSlot.receipt.command_id||
       !id(savedSlot.receipt.device_id)||savedSlot.diagnosis.device_id!==savedSlot.receipt.device_id)return null;
    const device=d.nodes[0].payload.deviceId;
-   if(!device||d.nodes[1].payload.deviceId!==device)return null;
+   if(!device||d.nodes.some(node=>node.payload.deviceId!==device))return null;
    const command=await db.prepare(planCommandForReviewSql)
     .bind(device,d.created_at,now,d.created_at,job.updated_at).first();
    if(command!==null){
@@ -537,7 +540,7 @@ async function inspectPlanningArchive({env,db,job,policy,old,isolation,controlLo
    const deadline=lastFailed&&deadlinePlanStep(row,r,d,j.teacher_bridge.request.spec.local_planning_prompt_version);
    // A native control error never authorizes another call. The dedicated
    // passive handoff below can also inspect the first empty termination.
-   const cpuAbort=isEmptyTeacherCpuAbort(row)&&[5,6,7].includes(j.teacher_bridge.request.spec.local_planning_prompt_version);
+   const cpuAbort=isEmptyTeacherCpuAbort(row)&&[5,6,7,8].includes(j.teacher_bridge.request.spec.local_planning_prompt_version);
    // A resumed pair with prior evidence can be retired here only when
    // an unclaimed expiry or an empty native deadline is proven.
    // Preserve both journals and reverify the previous Teacher and pair.
@@ -603,7 +606,7 @@ export async function inspectInterruptedPlan({env,job,policy}){
  const prior=j.max2_local_planning_archive??[];
  if(!old||!isRetirableMax2FailedPlanning(job)||
     !Array.isArray(prior)||(prior.length&&(prior.length!==1||!hasResumedMax2TeacherSlot(job)||hasRetainedProofSlot(job)))||
-    ![5,6,7].includes(j.teacher_bridge.request.spec.local_planning_prompt_version))return null;
+    ![5,6,7,8].includes(j.teacher_bridge.request.spec.local_planning_prompt_version))return null;
  const isolation={};
  const archive=await inspectPlanningArchive({env,db:env.DB,job,policy,old,isolation,controlLoss:true});
  const commands=isolation.commands,last=commands?.at(-1);

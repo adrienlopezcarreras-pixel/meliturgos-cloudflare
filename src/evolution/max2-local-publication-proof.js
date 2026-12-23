@@ -21,15 +21,18 @@ export async function verifyMax2LocalPublicationReceipts(db,job,grant){
   const j=job.result_json,p=j?.implementation_proposal,dag=j?.work_dag,b=j?.bridge_preparation;
   const proof=p?.max2_receipt_proof,receipt=b?.max2_receipt_proof,records=j?.max2_local_journal;
   const a=dag?.max2_authority;
-  if(j?.max2_provider_journal?.length||!Array.isArray(records)||records.length<2||records.length>3||
-     !Array.isArray(dag?.nodes)||dag.nodes.length!==2||dag.status!=='COMPLETED'||dag.max2_execution_policy!=='LOCAL_ONLY'||
+  const singlePlan=j?.teacher_bridge?.request?.spec?.local_planning_prompt_version===8;
+  const planningSpecs=singlePlan?[grant.implementationSpec]:grant.modelSpecs;
+  const planCount=planningSpecs.length;
+  if(j?.max2_provider_journal?.length||!Array.isArray(records)||records.length<planCount||records.length>planCount+1||
+     !Array.isArray(dag?.nodes)||dag.nodes.length!==planCount||dag.status!=='COMPLETED'||dag.max2_execution_policy!=='LOCAL_ONLY'||
      a?.schema!=='mel.max2.dag-authority/v1'||a.executionPolicy!=='LOCAL_ONLY'||a.jobId!==grant.jobId||
      a.candidateSha!==grant.candidateSha||a.workerSha!==grant.workerSha||a.ownerControlVersion!==grant.ownerControlVersion||
      a.teacherRequestId!==grant.teacherRequestId||p?.status!=='READY'||!Array.isArray(p.providers_attempted)||p.providers_attempted.length!==0||
      p.candidate_sha!==grant.candidateSha||p.teacher_request_id!==grant.teacherRequestId||
-     !same(p.models_attempted,grant.modelSpecs.map(s=>({model:s.model,modelDigest:s.modelDigest})))||
+     !same(p.models_attempted,planningSpecs.map(s=>({model:s.model,modelDigest:s.modelDigest})))||
      proof?.schema!=='mel.max2.planning-publication/v1'||proof.executionPolicy!=='LOCAL_ONLY'||
-     proof.dagId!==dag.id||proof.dagDigest!==dag.integrity_sha256||!Array.isArray(proof.receipts)||proof.receipts.length!==2||
+     proof.dagId!==dag.id||proof.dagDigest!==dag.integrity_sha256||!Array.isArray(proof.receipts)||proof.receipts.length!==planCount||
      receipt?.schema!=='mel.max2.bridge-publication/v1'||receipt.planDigest!==await planSha256(JSON.stringify(p))||
      receipt.publicationDigest!==await planSha256(JSON.stringify({files:job.files_json,tests:job.tests_json}))||
      b?.status!=='READY'||b.candidate_sha!==grant.candidateSha||b.teacher_request_id!==grant.teacherRequestId||
@@ -67,8 +70,8 @@ export async function verifyMax2LocalPublicationReceipts(db,job,grant){
    return result.outputs[0].text;
   }
   let chosen=false;
-  for(let i=0;i<2;i++){
-   const n=dag.nodes[i],spec=grant.modelSpecs[i],q=proof.receipts[i],v=n.payload;
+  for(let i=0;i<planCount;i++){
+   const n=dag.nodes[i],spec=planningSpecs[i],q=proof.receipts[i],v=n.payload;
    const art={type:'MAX2_RECEIPT',lane:'LOCAL_ONLY',receiptId:q?.receiptId,resultDigest:q?.resultDigest};
    if(n.id!=='max2-plan-'+(i+1)||n.status!=='COMPLETED'||v?.schema!=='mel.max2.receipt-step/v1'||
       v.policy!=='LOCAL_ONLY'||v.phase!=='PLAN'||v.deviceId!==spec.deviceId||v.model!==spec.model||
@@ -94,10 +97,10 @@ export async function verifyMax2LocalPublicationReceipts(db,job,grant){
   if(!provenance||provenance.package_sha256!==receipt.packageDigest||!digest(receipt.packageDigest))
    return invalid('MAX2_LOCAL_PACKAGE_PROVENANCE_INVALID');
   if(provenance.source==='prepared-package'){
-   if(intent||records.length!==2)return invalid('MAX2_LOCAL_PACKAGE_PROVENANCE_INVALID');
+   if(intent||records.length!==planCount)return invalid('MAX2_LOCAL_PACKAGE_PROVENANCE_INVALID');
   }else if(provenance.source==='max2-receipt-code'){
    const s=grant.implementationSpec;
-   if(records.length!==3||intent?.schema!=='mel.max2.implementation-intent/v1'||
+   if(records.length!==planCount+1||intent?.schema!=='mel.max2.implementation-intent/v1'||
       intent.executionPolicy!=='LOCAL_ONLY'||intent.nodeId!=='max2-implement-1'||intent.planDigest!==receipt.planDigest||
       intent.model!==s.model||intent.modelDigest!==s.modelDigest||intent.deviceId!==s.deviceId||intent.outputLimit!==s.outputLimit||
       intent.receiptId!==provenance.receiptId||provenance.executionPolicy!=='LOCAL_ONLY'||provenance.model!==s.model||

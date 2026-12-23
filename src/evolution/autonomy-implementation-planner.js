@@ -737,8 +737,8 @@ export function createMax2LocalPlanningMessages(job,bridge,code){
  const version=bridge?.request?.spec?.local_planning_prompt_version;
  const concise="Return only 8 short lines (9 for VERIFY_EXISTING), max 120 words. DECISION: IMPLEMENT or VERIFY_EXISTING. FICHIERS:, CHANGEMENTS:, REUTILISATION:, TESTS:, RISQUES:, ROLLBACK:, CRITERES_DE_FIN: each nonempty, one line. VERIFY_EXISTING adds LIVE_CHECKS: and missing proof. No prose or code.";
  const fail=code=>{throw Object.assign(Error(code),{code});};
- const focused=version===6;
- if((version!==undefined&&![2,3,4,5,6,7].includes(version))||
+ const focused=version===6||version===8;
+ if((version!==undefined&&![2,3,4,5,6,7,8].includes(version))||
     (focused&&(!code?.local_focus||!bridge.request.spec.local_focus||bridge.request.spec.local_coder_prompt_version!==2||
      code.files?.length!==2||code.repair_scope||job?.result_json?.max2_repair_revision||job?.result_json?.verify_existing_rejection?.repair_required)))
   fail('MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID');
@@ -905,6 +905,12 @@ export function validateMax2LocalModelSpecs(specs){
   specs[0].model.toLowerCase()!==specs[1].model.toLowerCase()&&
   specs[0].modelDigest!==specs[1].modelDigest&&specs[0].deviceId===specs[1].deviceId;
 }
+function validateMax2LocalModelSpec(s){
+ return typeof s?.model==='string'&&/^[A-Za-z0-9_.:/-]{1,120}$/.test(s.model)&&!/cloud/i.test(s.model)&&
+  typeof s.modelDigest==='string'&&/^[a-f0-9]{64}$/.test(s.modelDigest)&&
+  typeof s.deviceId==='string'&&/^[A-Za-z0-9_.:-]{1,180}$/.test(s.deviceId)&&
+  Number.isSafeInteger(s.outputLimit)&&s.outputLimit>0&&s.outputLimit<=512&&s.reservedNeurons===undefined;
+}
 
 // Candidate-only read path. Reuse the exact current planner prompt, code
 // inspection and quality gate; no proposal publication, legacy fanout or
@@ -932,9 +938,11 @@ export async function inspectApprovedMax2PlanningEvidence({env,job,authority,fet
   const inputsByNode=Object.fromEntries(dag.nodes.map(n=>[n.id,{messages,max_tokens:n.payload?.outputLimit,...(local&&max2PlanningSchemaMode(current,bridge.request.spec?.local_planning_prompt_version)?{schema_mode:max2PlanningSchemaMode(current,bridge.request.spec?.local_planning_prompt_version)}:{})}]));
   const evidence=await runMax2CandidateDag({...authority,env,inputsByNode,planningEvidenceOnly:true,expectedPlanningMessages:messages});
   if(evidence.kind!==(local?'MAX2_LOCAL_PLANNING_EVIDENCE_OBSERVED':'MAX2_PLANNING_EVIDENCE_OBSERVED'))return evidence;
-  if(local&&authority.localPublication===true&&(!validateMax2LocalModelSpecs(authority.modelSpecs)||
-    !dag.nodes.every((n,i)=>n.payload.model===authority.modelSpecs[i]?.model&&n.payload.modelDigest===authority.modelSpecs[i]?.modelDigest&&
-      n.payload.deviceId===authority.modelSpecs[i]?.deviceId&&n.payload.outputLimit===authority.modelSpecs[i]?.outputLimit)))
+  const promptVersion=bridge.request.spec?.local_planning_prompt_version;
+  const planningSpecs=local&&promptVersion===8?[authority.implementationSpec]:authority.modelSpecs;
+  if(local&&(!Array.isArray(planningSpecs)||!dag.nodes.every((n,i)=>n.payload.model===planningSpecs[i]?.model&&n.payload.modelDigest===planningSpecs[i]?.modelDigest&&
+      n.payload.deviceId===planningSpecs[i]?.deviceId&&n.payload.outputLimit===planningSpecs[i]?.outputLimit)||
+     authority.localPublication===true&&!validateMax2LocalModelSpecs(authority.modelSpecs)))
    return fail('MAX2_LOCAL_MODEL_GRANT_MISMATCH');
   if(!await fence())return fail('MAX2_PLANNING_FENCE_LOST');
   // Do not repair by calling the legacy fanout. An invalid result remains a
@@ -1093,7 +1101,10 @@ export async function runApprovedMax2PlanningTick({env,job,authority,modelSpecs,
   if(code.candidate_sha!==authority.candidateSha||code.branch!=='candidate/mel-clean-autonomy')
    return fail('MAX2_PLANNING_CONTEXT_MISMATCH');
   const messages=local?createMax2LocalPlanningMessages(current,bridge,code):[{role:'user',content:planningPrompt(current,bridge,code)}];
-  const steps=modelSpecs.map((s,i)=>({nodeId:'max2-plan-'+(i+1),phase:'PLAN',model:s.model,
+  const promptVersion=bridge.request.spec?.local_planning_prompt_version;
+  const planningSpecs=local&&promptVersion===8?[authority.implementationSpec]:modelSpecs;
+  if(local&&promptVersion===8&&!validateMax2LocalModelSpec(planningSpecs[0]))return fail('MAX2_PLANNING_MODEL_SELECTION_REQUIRED');
+  const steps=planningSpecs.map((s,i)=>({nodeId:'max2-plan-'+(i+1),phase:'PLAN',model:s.model,
     ...(local?{deviceId:s.deviceId,modelDigest:s.modelDigest}:{reservedNeurons:s.reservedNeurons}),inputs:{messages,max_tokens:s.outputLimit,...(local&&max2PlanningSchemaMode(current,bridge.request.spec?.local_planning_prompt_version)?{schema_mode:max2PlanningSchemaMode(current,bridge.request.spec?.local_planning_prompt_version)}:{})}}));
   const options={...authority,env};
   const prepared=await prepareMax2ReceiptDag({...options,steps});

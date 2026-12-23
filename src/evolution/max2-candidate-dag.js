@@ -36,6 +36,10 @@ export async function runMax2CandidateDag({env,jobId,candidateSha,workerSha,owne
  try{
   const repository=new D1DevJobRepository(env.DB);
   const store=new Max2D1WorkDagCasStore(repository,jobId);
+  const planningJob=planningEvidenceOnly===true?await repository.get(jobId):null;
+  const singleLocalPlan=executionPolicy==='LOCAL_ONLY'&&
+   planningJob?.result_json?.teacher_bridge?.request?.spec?.local_planning_prompt_version===8;
+  const expectedLocalPlans=singleLocalPlan?1:2;
   const authority={jobId,candidateSha,workerSha,ownerControlVersion,teacherRequestId,executionPolicy};
   const fence=createMax2CanonicalFence({db:env.DB,repository,leaseOwner,operation:authority,verifyOwnerCutover,verifyRuntimeFence,signal,now});
   if(!await fence())return wait('MAX2_DAG_FENCE_LOST');
@@ -52,9 +56,9 @@ export async function runMax2CandidateDag({env,jobId,candidateSha,workerSha,owne
    // signed model manifests and separate receipts, and return a distinct
    // evidence type that cannot publish a legacy/cloud planning proposal.
    if(executionPolicy==='LOCAL_ONLY'&&(!dag.max2_authority||
-     dag.nodes.length!==2||!dag.nodes.every(n=>digest(n.payload.modelDigest))||
-     new Set(dag.nodes.map(n=>n.payload.modelDigest)).size!==2||
-     new Set(dag.nodes.map(n=>n.payload.model.toLowerCase())).size!==2||
+     dag.nodes.length!==expectedLocalPlans||!dag.nodes.every(n=>digest(n.payload.modelDigest))||
+     (!singleLocalPlan&&(new Set(dag.nodes.map(n=>n.payload.modelDigest)).size!==2||
+      new Set(dag.nodes.map(n=>n.payload.model.toLowerCase())).size!==2))||
      new Set(dag.nodes.map(n=>n.payload.deviceId)).size!==1))
     return wait('MAX2_LOCAL_INDEPENDENT_ADAPTER_PROOF_REQUIRED');
    if(!Array.isArray(expectedPlanningMessages)||!expectedPlanningMessages.length||
@@ -119,10 +123,10 @@ export async function runMax2CandidateDag({env,jobId,candidateSha,workerSha,owne
   if(planningEvidenceOnly===true){
    if(!await verifyFence()||(await workMissionReceipt(dag)).status!=='COMPLETED')return wait('MAX2_PLANNING_RECEIPTS_INCOMPLETE');
    if(executionPolicy==='LOCAL_ONLY'){
-    if(completed.length!==2||!completed.every(n=>digest(n.modelDigest)&&id(n.commandId))||
-       new Set(completed.map(n=>n.modelDigest)).size!==2||
-       new Set(completed.map(n=>n.commandId)).size!==2||
-       new Set(completed.map(n=>n.receiptId)).size!==2)
+    if(completed.length!==expectedLocalPlans||!completed.every(n=>digest(n.modelDigest)&&id(n.commandId))||
+       (!singleLocalPlan&&new Set(completed.map(n=>n.modelDigest)).size!==2)||
+       new Set(completed.map(n=>n.commandId)).size!==expectedLocalPlans||
+       new Set(completed.map(n=>n.receiptId)).size!==expectedLocalPlans)
      return wait('MAX2_LOCAL_INDEPENDENT_ADAPTER_PROOF_REQUIRED');
     return {kind:'MAX2_LOCAL_PLANNING_EVIDENCE_OBSERVED',candidates:completed,
      modelsAttempted:completed.map(n=>({model:n.model,modelDigest:n.modelDigest})),providersAttempted:[],

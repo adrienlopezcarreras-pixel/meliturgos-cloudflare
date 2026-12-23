@@ -34,7 +34,7 @@ export async function inspectCpuPlanAbort({env,job,record,op,payload,row,now}){
     job.requested_by!=='mel-autonomy'||j.implementation_proposal||j.max2_implementation_intent||
     j.bridge_preparation||j.dev_bridge||j.repair_cycle||j.max2_repair_revision||
     dag?.status!=='RUNNING'||dag.job_id!==op.jobId||dag.candidate_sha!==op.candidateSha||
-    !/^max2-plan-[12]$/.test(op.nodeId)||dag.nodes.length!==2||node?.idempotent!==true||
+    !/^max2-plan-[12]$/.test(op.nodeId)||dag.nodes.length!==(version===8?1:2)||node?.idempotent!==true||
     node.status!=='RUNNING'||node.payload?.requestDigest!==op.requestDigest||node.payload.phase!=='PLAN'||
     a?.executionPolicy!=='LOCAL_ONLY'||['workerSha','candidateSha','jobId','ownerControlVersion','teacherRequestId']
      .some(k=>a[k]!==op[k])||!same(j.max2_local_journal?.at(-1),record)||!await verifyWorkDag(dag))return null;
@@ -48,7 +48,7 @@ export async function inspectCpuPlanAbort({env,job,record,op,payload,row,now}){
     !isMax2Profile(p.required_compute_profile)||p.owner_inference_deadline_ms!==record.deadlineAt||
     p.max_tokens!==payload.max_tokens||p.schema_mode!==payload.schema_mode||!same(p.messages,payload.messages))return null;
  const auth=await readMax2OwnerCutover(env.DB,job,{required:true,now}),g=auth.grant;
- const spec=g?.modelSpecs?.[op.nodeId==='max2-plan-1'?0:1];
+ const spec=version===8?g?.implementationSpec:g?.modelSpecs?.[op.nodeId==='max2-plan-1'?0:1];
  if(!auth.allowed||!g||typeof auth.controlRow?.metadata_json!=='string'||g.executionPolicy!=='LOCAL_ONLY'||g.repairRevisionDigest!==undefined||
     ['workerSha','candidateSha','jobId','ownerControlVersion','teacherRequestId'].some(k=>g[k]!==op[k])||
     spec?.model!==op.model||spec.modelDigest!==op.modelDigest||spec.deviceId!==op.deviceId)return null;
