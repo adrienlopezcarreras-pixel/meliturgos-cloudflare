@@ -1038,6 +1038,13 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
     }
   }
   let repository = options.repository || (env?.DB ? new D1DevJobRepository(env.DB) : null);
+  if (env?.MEL_AUTONOMY_ENGINE === 'MAX3_ONLY') {
+    const { runMax3RuntimeTick } = await import('../max3/runtime.js');
+    return runMax3RuntimeTick(env, { repository, onlyJobId: options.onlyJobId });
+  }
+  if (repository && typeof repository.listActiveAutonomyJobs === 'function' &&
+      (await repository.listActiveAutonomyJobs()).some(job => job.status === 'MAX3_ASSIGNED'))
+    return { status: 'MAX3_ASSIGNMENT_ACTIVE', advanced: false };
   const only=max2OnlyRuntime(env);
   const disabled=max2OnlyDisabledReason(env);
   // No MAX1 work, implicit resume, inference binding or legacy repair while
@@ -1324,6 +1331,10 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
     },
   });
   try {
+    // A MAX3 assignment may have won after the pre-lease check.
+    if (repository && typeof repository.listActiveAutonomyJobs === 'function' &&
+        (await repository.listActiveAutonomyJobs()).some(job => job.status === 'MAX3_ASSIGNED'))
+      return { status: 'MAX3_ASSIGNMENT_ACTIVE', advanced: false };
     // All mission mutations, including repair recovery/claims, must enter
     // under the same runtime lease. Re-read persisted control after waiting.
     if (env?.DB) {

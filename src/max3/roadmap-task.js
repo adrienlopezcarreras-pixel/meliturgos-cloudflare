@@ -12,7 +12,7 @@ export async function prepareRoadmapTask(repository, jobId) {
   if (!job) fail('MAX3_JOB_NOT_FOUND');
   const context = job.optional_context;
   if (job.requested_by !== 'mel-autonomy' ||
-      !['QUEUED', 'PLANNING'].includes(job.status) ||
+      !['QUEUED', 'PLANNING', 'MAX3_ASSIGNED'].includes(job.status) ||
       !context || typeof context !== 'object' ||
       typeof context.roadmap_id !== 'string') fail('MAX3_ROADMAP_JOB_REQUIRED');
 

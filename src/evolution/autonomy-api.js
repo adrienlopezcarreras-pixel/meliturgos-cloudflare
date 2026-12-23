@@ -417,7 +417,12 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
     const bridgeHandoffStarted = current.result_json?.bridge_preparation?.status === 'READY'
       || current.result_json?.dev_bridge != null;
     const hasMax2Receipt = isMax2ReceiptMission(current);
-    if (!['PLANNING', 'COUNCIL_COMPLETE', 'TEACHER_APPROVED', 'REPAIR_REQUIRED'].includes(status)
+    const emptyMax3Reservation = status === 'MAX3_ASSIGNED' && isDeleteMission
+      && Object.keys(current.result_json || {}).length === 1 && !!current.result_json?.max3_assignment
+      && current.plan_json == null && current.patch_json == null && current.candidate_branch == null
+      && Array.isArray(current.files_json) && current.files_json.length === 0
+      && Array.isArray(current.tests_json) && current.tests_json.length === 0;
+    if ((!['PLANNING', 'COUNCIL_COMPLETE', 'TEACHER_APPROVED', 'REPAIR_REQUIRED'].includes(status) && !emptyMax3Reservation)
         || (hasMax2Receipt && status !== 'TEACHER_APPROVED')
         || ['RUNNING', 'IN_PROGRESS', 'CLAIMED', 'READY_FOR_REVIEW'].includes(bridgeStatus)
         || ['WAITING_TEACHER', 'PENDING', 'REQUESTED'].includes(teacherStatus)

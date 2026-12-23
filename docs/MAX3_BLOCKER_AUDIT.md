@@ -1,9 +1,20 @@
 # MAX3 — audit initial des blocages hérités
 
 Cet audit décrit les choix pour MAX3, sans modifier ni désactiver MAX2.
-Le journal MAX3 est un premier composant isolé : aucune mission réelle n'est
-encore reliée à MEL, Companion, Ollama ou GPT. Les décisions indiquées ne
-prouvent pas que le parcours final est implémenté.
+Le runtime peut réserver une mission de la roadmap attribuée par MEL sous
+autorisation propriétaire. Il ne lance pas encore Companion ou Ollama et ne
+réalise pas la mission. Les décisions ci-dessous ne prouvent pas que le
+parcours final est implémenté.
+
+L'opt-in de réservation exige `MEL_AUTONOMY_ENGINE=MAX3_ONLY` et
+`MAX3_ASSIGNMENT_ENABLED=true`. Le propriétaire primaire autorise le poste lié,
+le dépôt configuré, la branche de base configurée et les identifiants de
+missions par `POST /api/permissions/v1/max3/authorization`, avec `confirm`,
+`action: "authorize"`, `device_id`, `repository`, `base_ref` et `roadmap_ids`.
+La même autorisation reste valide entre missions ; ses révisions de contrat
+sont figées. `action: "revoke"` et `confirm: true` la révoquent immédiatement.
+La révocation ne prouve pas l'arrêt d'une commande externe : aucun exécuteur
+MAX3 n'est encore raccordé. L'arrêt propriétaire suspend également le runtime.
 
 | Mécanisme MAX2 | Justification et impact observables | Décision MAX3 | Test ou travail restant |
 | --- | --- | --- | --- |
