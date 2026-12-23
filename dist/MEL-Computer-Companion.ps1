@@ -4626,6 +4626,40 @@ function Perform-SovereigntyAi([string]$operation,$payload,[string]$commandId=""
       # The owner may have revoked consent while we prepared the request.
       if ((Get-LocalComputeProfile) -ne $profile) { throw "LOCAL_COMPUTE_PROFILE_CHANGED" }
       if ((Get-LocalGpuConsent) -ne $gpuConsent) { throw "LOCAL_GPU_CONSENT_CHANGED" }
+      # Read-only residency snapshot before generation; never load a model
+      # merely to obtain telemetry. A cold model has unknown allocation.
+      $preContext = $null
+      if ($strictLocal -and $pinnedDigest) {
+        Assert-ActiveRemoteCommand $commandId
+        $preContext = @{
+          requested_context_tokens=$contextTokens
+          observed_context_tokens=$null
+          observed_at=$null
+          model_digest=$pinnedDigest
+          model=$pinnedModel
+          source="ollama-localhost/api/ps"
+          status="UNKNOWN"
+        }
+        try {
+          $preResident = Get-StrictLocalOllamaJson -Route "ps"
+          $preRows = @($preResident.models | Where-Object { [string]$_.name -ceq $pinnedModel -or [string]$_.model -ceq $pinnedModel })
+          if ($preRows.Count -eq 1) {
+            $preRow = $preRows[0]
+            $preLength = $preRow.context_length
+            if (([string]$preRow.digest -creplace '^sha256:','') -ceq $pinnedDigest -and
+                [string]$preRow.name -ceq $pinnedModel -and
+                ($null -eq $preRow.model -or [string]$preRow.model -ceq $pinnedModel) -and
+                ($preLength -is [int] -or $preLength -is [long]) -and $preLength -gt 0) {
+              $preContext.observed_context_tokens = [long]$preLength
+              $preContext.observed_at = [DateTime]::UtcNow.ToString("o")
+              $preContext.status = "OBSERVED"
+            }
+          }
+        } catch {}
+        Assert-ActiveRemoteCommand $commandId
+        Assert-SovereigntyAiPreflight -operation $operation -payload $payload -profile $profile
+        if ((Get-LocalGpuConsent) -ne $gpuConsent) { throw "LOCAL_GPU_CONSENT_CHANGED" }
+      }
       $deadlineMs = 0L
       try { $deadlineMs = [long]$payload.owner_inference_deadline_ms } catch {}
       try {
@@ -4723,6 +4757,7 @@ function Perform-SovereigntyAi([string]$operation,$payload,[string]$commandId=""
         Assert-SovereigntyAiPreflight -operation $operation -payload $payload -profile $profile
         if ((Get-LocalGpuConsent) -ne $gpuConsent) { throw "LOCAL_GPU_CONSENT_CHANGED" }
         $result.model_digest = $pinnedDigest
+        $result.pre_inference_context_evidence = $preContext
         $result.context_evidence = @{
           requested_context_tokens=$contextTokens
           observed_context_tokens=$observedContextTokens
