@@ -282,6 +282,15 @@ export async function persistImplementationDiagnostic(repository, jobId, diagnos
     status: diagnostic.status === 'READY' ? 'READY' : 'NOT_READY',
     code: diagnostic.status === 'READY' ? null : safeDiagnosticCode({ code: diagnostic.code }),
     observed_at: new Date().toISOString(),
+    ...(diagnostic.receipt ? {receipt:{
+      commandId:diagnostic.receipt.commandId||null,
+      deviceId:diagnostic.receipt.deviceId||null,
+      status:diagnostic.receipt.status||null,
+      errorCode:diagnostic.receipt.errorCode||null,
+      sessionId:diagnostic.receipt.sessionId||null,
+      claimedAt:diagnostic.receipt.claimedAt||null,
+      finishedAt:diagnostic.receipt.finishedAt||null,
+    }}:{}),
   };
   const previous = result.implementation_planning_diagnostic;
   const deferred = providerDeferral(next.code);
@@ -1961,7 +1970,26 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
           attemptId: job.result_json?.bridge_preparation_attempt?.attempt_id,
         });
       } else {
-        await persistImplementationDiagnostic(jobRepository, job.id, implementation);
+        const failedJournal=job?.result_json?.max2_local_journal?.at(-1)||null;
+        let failedReceipt=null;
+        if(failedJournal?.commandId&&failedJournal?.deviceId){
+          try{
+            failedReceipt=await env.DB.prepare('SELECT id,status,error_code,session_id,claimed_at,finished_at FROM computer_commands WHERE id=? AND device_id=?')
+              .bind(failedJournal.commandId,failedJournal.deviceId).first();
+          }catch{}
+        }
+        await persistImplementationDiagnostic(jobRepository, job.id, {
+          ...implementation,
+          receipt:failedJournal&&failedReceipt?{
+            commandId:failedJournal.commandId,
+            deviceId:failedJournal.deviceId,
+            status:failedReceipt.status,
+            errorCode:failedReceipt.error_code,
+            sessionId:failedReceipt.session_id,
+            claimedAt:failedReceipt.claimed_at,
+            finishedAt:failedReceipt.finished_at,
+          }:null,
+        });
         job = await jobRepository.get(job.id);
         const candidateSha=implementation.candidate_sha||implementation.candidateSha||
           job?.result_json?.teacher_bridge?.request?.target_sha;

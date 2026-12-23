@@ -42,6 +42,7 @@ test('C47 external consultation is a distinct Companion action and never a LOCAL
   const source=await readFile(new URL('../../'+path,import.meta.url),'utf8');
   assert.match(source,/Perform-SovereigntyConsultation/);
   assert.match(source,/sovereignty\.consultation\.submit/);
+  assert.match(source,/sovereignty\.consultation\.observe/);
   assert.match(source,/MAX2_EXTERNAL_CONSULTATION_NOT_AUTHORIZED/);
  }
 });

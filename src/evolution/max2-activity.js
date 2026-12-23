@@ -141,6 +141,13 @@ export function localMissionStage({activity,job,raw,access,now}){
    ?'Planification locale. La réponse unique doit être contrôlée.'
    :'Planification locale. Les deux réponses indépendantes doivent être contrôlées.');
  const intent=r.max2_implementation_intent;
+  const implementationDiagnostic=r.implementation_planning_diagnostic;
+  if(implementationDiagnostic?.status==='NOT_READY'){
+   const receipt=implementationDiagnostic.receipt;
+   const detail=receipt?.errorCode?` Reçu terminal: ${receipt.errorCode}.`:
+    ` Diagnostic: ${implementationDiagnostic.code||'INCONNU'}.`;
+   return stage('CODE_FAILED','Le codeur a échoué.'+detail+' Analyse et reprise à adapter.',true);
+  }
   const consultation=r.max2_consultation_state;
   if(consultation){
    if(consultation.status==='SENT')return stage('CONSULTATION','Question externe envoyée à ChatGPT · réponse en attente de vérification locale.',false);

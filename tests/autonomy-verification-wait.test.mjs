@@ -103,6 +103,24 @@ test('retryable Mentor provider failures receive a persistent bounded deferral',
   assert.equal(providerDeferral('MENTOR_UNINSPECTED_EDIT', now), null);
 });
 
+test('implementation diagnostic persists redacted local receipt identity and terminal status', async t => {
+  const { persistImplementationDiagnostic } = await import('../src/evolution/autonomy-runtime-core.js');
+  const { repository, id } = await fixture(t);
+  await persistImplementationDiagnostic(repository,id,{
+    status:'NOT_READY',
+    code:'MAX2_LOCAL_FENCE_BLOCKED',
+    receipt:{commandId:'coder-command-1',deviceId:'pc-1',status:'FAILED',
+      errorCode:'SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED',sessionId:'session-1',
+      claimedAt:100,finishedAt:200},
+  });
+  const job=await repository.get(id);
+  const diagnostic=job.result_json.implementation_planning_diagnostic;
+  assert.equal(diagnostic.code,'MAX2_LOCAL_FENCE_BLOCKED');
+  assert.equal(diagnostic.receipt.commandId,'coder-command-1');
+  assert.equal(diagnostic.receipt.errorCode,'SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED');
+  assert.equal(JSON.stringify(diagnostic).includes('PRIVATE_RESULT_TEXT'),false);
+});
+
 for (const phase of ['implementation','bridge']) test(`diagnostic deferral ownership and safe CAS recovery: ${phase}`, async t => {
   const { persistImplementationDiagnostic, persistBridgePreparationDiagnostic } = await import('../src/evolution/autonomy-runtime-core.js');
   const persist = phase === 'bridge' ? persistBridgePreparationDiagnostic : persistImplementationDiagnostic;

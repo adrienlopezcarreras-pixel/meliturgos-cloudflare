@@ -4535,11 +4535,55 @@ function Assert-SovereigntyAiPreflight([string]$operation,$payload,[string]$prof
 }
 
 function Perform-SovereigntyConsultation([string]$operation,$payload,[string]$commandId="") {
-  if ($operation -cne 'submit') { throw 'CONSULTATION_OPERATION_NOT_SUPPORTED' }
   if ($payload.owner_enabled -ne $true -or $payload.external_consultation_authorized -ne $true -or
       $payload.local_only -ne $false) { throw 'MAX2_EXTERNAL_CONSULTATION_NOT_AUTHORIZED' }
   if ([string]$payload.job_id -notmatch '^[A-Za-z0-9_.:-]{1,180}$' -or
       [string]$payload.candidate_sha -cnotmatch '^[a-f0-9]{40}$') { throw 'MAX2_CONSULTATION_CORRELATION_INVALID' }
+  if ($operation -eq 'observe') {
+    Assert-ActiveRemoteCommand $commandId
+    if ($script:MelExitRequested) { throw 'MAX2_CONSULTATION_OWNER_STOP' }
+    Assert-LocalRemoteAccess
+    $window=[MelNative]::GetForegroundWindow()
+    $browser=Assert-ForegroundBrowser
+    if ($window -eq [IntPtr]::Zero -or $browser -cne 'firefox') { throw 'MAX2_CONSULTATION_BROWSER_REQUIRED' }
+    Initialize-UiAutomation
+    $root=[System.Windows.Automation.AutomationElement]::FromHandle($window)
+    if ($null -eq $root) { throw 'MAX2_CONSULTATION_WINDOW_UNAVAILABLE' }
+    $items=[Collections.Generic.List[string]]::new()
+    $walker=[System.Windows.Automation.TreeWalker]::ControlViewWalker
+    $stack=[Collections.Generic.Stack[System.Windows.Automation.AutomationElement]]::new()
+    $stack.Push($root)
+    $bytes=0
+    while($stack.Count -gt 0){
+      if($bytes -ge 131072 -or [MelNative]::GetForegroundWindow() -ne $window){break}
+      $el=$stack.Pop()
+      $child=$walker.GetFirstChild($el)
+      if($null-ne $child){$stack.Push($child)}
+      $next=$walker.GetNextSibling($el)
+      if($null-ne $next){$stack.Push($next)}
+      $cur=$el.Current
+      if($cur.IsPassword){continue}
+      $kind=[string]$cur.ControlType.ProgrammaticName
+      if($kind-in @('ControlType.Text','ControlType.ListItem','ControlType.HeaderItem')) {
+        $name=[string]$cur.Name
+        if($name.Length-gt 0-and $name.Length-le 8192){
+          $size=[Text.UTF8Encoding]::new($false,$true).GetByteCount($name)
+          if($bytes+$size-le 131072){$items.Add($name);$bytes+=$size}
+        }
+      }
+    }
+    $answer=($items|Select-Object -Last 20)-join "`n"
+    if($answer.Length-lt 1){throw 'MAX2_CONSULTATION_ANSWER_NOT_READY'}
+    $hash=[Security.Cryptography.SHA256]::Create()
+    try{$answerSha=[BitConverter]::ToString($hash.ComputeHash([Text.UTF8Encoding]::new($false,$true).GetBytes($answer))).Replace('-','').ToLowerInvariant()}
+    finally{$hash.Dispose()}
+    return @{
+      action='sovereignty.consultation.observe';job_id=[string]$payload.job_id;
+      candidate_sha=[string]$payload.candidate_sha;question_digest=[string]$payload.question_digest;
+      answer_captured=$true;answer=$answer;answer_sha256=$answerSha
+    }
+  }
+  if ($operation -cne 'submit') { throw 'CONSULTATION_OPERATION_NOT_SUPPORTED' }
   $question=[string]$payload.question
   if ($question.Length -lt 1 -or $question.Length -gt 4096) { throw 'MAX2_CONSULTATION_QUESTION_INVALID' }
   Assert-ActiveRemoteCommand $commandId

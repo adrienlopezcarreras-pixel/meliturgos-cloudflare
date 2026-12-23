@@ -136,9 +136,41 @@ export async function queueMax2ExternalConsultation({env,deviceId,jobId,candidat
      output.candidate_sha!==candidateSha||output.question_digest!==fingerprint||
      output.submission_verified!==true)
    return wait('MAX2_CONSULTATION_UNVERIFIED',{commandId,fingerprint});
-  return {kind:'MAX2_CONSULTATION_SUBMITTED',consultationSent:true,commandId,fingerprint,
-   answer:typeof output.answer==='string'?redactMax2TechnicalReceipt(output.answer).slice(0,4096):null,
-   answerCaptured:output.answer_captured===true,releaseAuthorized:false};
+  const observeId='consult-observe-'+fingerprint;
+  const observePlan=JSON.stringify({schema:'mel.sovereignty.local-command/v1',owner_authorized:true,
+    internal_executor:true,steps:[{id:'consultation-observe-1',action:'sovereignty.consultation.observe',
+      payload:{job_id:jobId,candidate_sha:candidateSha,question_digest:fingerprint,
+       owner_enabled:true,local_only:false,external_consultation_authorized:true}}]});
+  await env.DB.prepare(`INSERT OR IGNORE INTO computer_commands
+    (id,device_id,session_id,plan_json,status,created_at,claimed_at,finished_at,result_json,error_code)
+    VALUES(?,?,'',?, 'PENDING',?,NULL,NULL,NULL,NULL)`)
+    .bind(observeId,deviceId,observePlan,now()).run();
+  const observed=await env.DB.prepare(`SELECT status,session_id,plan_json,result_json,error_code,
+    created_at,claimed_at,finished_at FROM computer_commands WHERE id=? AND device_id=?`)
+    .bind(observeId,deviceId).first();
+  if(!observed||typeof observed.plan_json!=='string'||await planSha256(observed.plan_json)!==await planSha256(observePlan))
+    return wait('MAX2_CONSULTATION_CORRELATION_MISMATCH',{commandId:observeId,fingerprint});
+  if(observed.status==='PENDING'||observed.status==='RUNNING'||observed.status==='CLAIMED')
+    return {kind:'WAIT',code:'MAX2_CONSULTATION_PENDING',consultationSent:true,
+      commandId:observeId,fingerprint,answerCaptured:false,releaseAuthorized:false};
+  if(observed.status==='FAILED')
+    return wait('MAX2_CONSULTATION_OBSERVATION_FAILED',{commandId:observeId,fingerprint});
+  if(observed.status!=='SUCCEEDED'||typeof observed.result_json!=='string')
+    return wait('MAX2_CONSULTATION_PENDING',{commandId:observeId,fingerprint});
+  let observeResult;try{observeResult=JSON.parse(observed.result_json);}catch{return wait('MAX2_CONSULTATION_UNVERIFIED',{commandId:observeId,fingerprint});}
+  const observeOutput=observeResult?.outputs?.[0];
+  if(!Array.isArray(observeResult.outputs)||observeResult.outputs.length!==1||
+     observeOutput.action!=='sovereignty.consultation.observe'||observeOutput.job_id!==jobId||
+     observeOutput.candidate_sha!==candidateSha||observeOutput.question_digest!==fingerprint||
+     observeOutput.answer_captured!==true||typeof observeOutput.answer!=='string'||
+     typeof observeOutput.answer_sha256!=='string'||!/^[a-f0-9]{64}$/.test(observeOutput.answer_sha256))
+    return wait('MAX2_CONSULTATION_UNVERIFIED',{commandId:observeId,fingerprint});
+  const answerDigest=await planSha256(observeOutput.answer);
+  if(answerDigest!==observeOutput.answer_sha256)
+    return wait('MAX2_CONSULTATION_UNVERIFIED',{commandId:observeId,fingerprint});
+  return {kind:'MAX2_CONSULTATION_SUBMITTED',consultationSent:true,commandId:observeId,fingerprint,
+   answer:redactMax2TechnicalReceipt(observeOutput.answer).slice(0,4096),
+   answerCaptured:true,releaseAuthorized:false};
  }catch(error){
   return wait(error?.code&&/^[A-Z0-9_]{1,120}$/.test(error.code)?error.code:'MAX2_CONSULTATION_PROVIDER_UNAVAILABLE');
  }
