@@ -13,17 +13,24 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - name: Compile Ollama-pinned native tokenizer probe
+      - name: Setup MSVC environment and compile probe
         shell: pwsh
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if (-not $vs) { throw "MSVC Build Tools unavailable" }
           $devcmd = Join-Path $vs "Common7\Tools\VsDevCmd.bat"
+          Write-Host "Using VsDevCmd: $devcmd"
           $script = Resolve-Path "./scripts/max2-build-native-tokenizer-probe.ps1"
           $output = Join-Path $env:RUNNER_TEMP "max2-native-tokenizer-probe"
-          cmd.exe /d /s /c "`"$devcmd`" -arch=x64 -host_arch=x64 && pwsh -NoLogo -NoProfile -Command `"& '$script' -OllamaTag v0.40.25 -OutputDirectory '$output'`""
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cmd = "`"$devcmd`" -arch=x64 -host_arch=x64 && pwsh -NoLogo -NoProfile -File `"$script`" -OllamaTag v0.40.25 -OutputDirectory `"$output`""
+          Write-Host "Running: cmd.exe /d /s /c $cmd"
+          cmd.exe /d /s /c $cmd
+          if ($LASTEXITCODE -ne 0) { 
+            Write-Host "Compilation failed with exit code $LASTEXITCODE"
+            exit $LASTEXITCODE 
+          }
+          Write-Host "Compilation succeeded, output in $output"
       - name: Run tokenizer probe contract
         shell: pwsh
         run: |
