@@ -2925,8 +2925,12 @@ function Invoke-ShutdownCommand([string]$action) {
 
 
 function Sovereignty-Root {
-  $base = if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) { Join-Path $env:USERPROFILE "AppData\Local" } else { $env:LOCALAPPDATA }
-  $root = Join-Path $base "MEL\Sovereignty"
+  if ($script:CompanionContext.IsLaboratory) {
+    $root = Join-Path $MelDir "Sovereignty"
+  } else {
+    $base = if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) { Join-Path $env:USERPROFILE "AppData\Local" } else { $env:LOCALAPPDATA }
+    $root = Join-Path $base "MEL\Sovereignty"
+  }
   [IO.Directory]::CreateDirectory($root) | Out-Null
   [IO.Directory]::CreateDirectory((Join-Path $root "repos")) | Out-Null
   [IO.Directory]::CreateDirectory((Join-Path $root "worktrees")) | Out-Null

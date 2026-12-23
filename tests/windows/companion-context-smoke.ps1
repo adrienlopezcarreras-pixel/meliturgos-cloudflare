@@ -4,7 +4,7 @@ $tokens = $null
 $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path $engine).Path, [ref]$tokens, [ref]$errors)
 if ($errors.Count -ne 0) { throw 'COMPANION_CONTEXT_PARSE_FAILED' }
-foreach ($name in @('New-CompanionExecutionContext', 'Test-CompanionContextConfiguration', 'Ensure-DevExecutor')) {
+foreach ($name in @('New-CompanionExecutionContext', 'Test-CompanionContextConfiguration', 'Ensure-DevExecutor', 'Sovereignty-Root')) {
   $function = $ast.Find({
     param($node)
     $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
@@ -32,4 +32,16 @@ $script:CompanionContext = $laboratory
 $script:DevExecutorCode = 'NOT_RUN'
 Ensure-DevExecutor
 Assert-Context ($script:DevExecutorCode -ceq 'DISABLED_LAB') 'legacy bridge'
+$testRoot = Join-Path $env:TEMP ('max3-context-' + [guid]::NewGuid().ToString('N'))
+try {
+  $script:CompanionContext = New-CompanionExecutionContext $true $testRoot
+  $MelDir = $script:CompanionContext.DataDirectory
+  $sandboxRoot = Sovereignty-Root
+  Assert-Context ($sandboxRoot -ceq [IO.Path]::GetFullPath((Join-Path $MelDir 'Sovereignty'))) 'sandbox root'
+  Assert-Context ([IO.Directory]::Exists((Join-Path $sandboxRoot 'repos'))) 'sandbox repos'
+  Assert-Context ([IO.Directory]::Exists((Join-Path $sandboxRoot 'worktrees'))) 'sandbox worktrees'
+  Assert-Context (-not [IO.Directory]::Exists((Join-Path $testRoot 'MEL'))) 'production root untouched'
+} finally {
+  if ([IO.Directory]::Exists($testRoot)) { [IO.Directory]::Delete($testRoot, $true) }
+}
 Write-Output 'COMPANION_POWERSHELL_CONTEXT_OK'
