@@ -49,7 +49,8 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
       branch.includes('..') || branch.includes('//') || branch.endsWith('/') ||
       !/^[a-f0-9]{40}$/.test(baseSha || '') || !/^[a-f0-9]{40}$/.test(workerSha || '') ||
       !/^[a-f0-9-]{36}$/.test(commandId || '') ||
-      proposal?.base_sha !== baseSha || proposal?.path !== target || proposal?.before !== before ||
+      proposal?.base_sha !== baseSha || proposal?.worker_sha !== workerSha ||
+      proposal?.path !== target || proposal?.before !== before ||
       typeof proposal?.after !== 'string' || proposal.after.length > 500)
     fail('MAX3_GIT_INPUT_INVALID');
   try { if (ast(proposal.after) !== expectedAst) fail('MAX3_GIT_EDIT_INVALID'); }

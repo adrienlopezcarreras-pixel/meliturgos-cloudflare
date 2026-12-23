@@ -198,6 +198,8 @@ export function createCompanionSovereigntyExecutor(env,{
     if(!qualifiedAction.startsWith(capabilityId+'.')||!isLocalSovereigntyAction(qualifiedAction)){
       return{ok:false,code:'SOVEREIGNTY_ACTION_NOT_ALLOWED'};
     }
+    if(qualifiedAction==='sovereignty.source_control.max3_audit'&&originEngine!=='MAX3')
+      return{ok:false,code:'MAX3_GIT_AUTHORITY_REQUIRED'};
 
     await ensureCompanionSovereigntyTables(env.DB);
     signal?.throwIfAborted();
@@ -264,7 +266,7 @@ export function createCompanionSovereigntyExecutor(env,{
     // Server-authoritative deadline prevents a queued AI inference from
     // continuing long after the native chat caller has already fallen back.
     const boundedWaitMs=Math.max(1000,Math.min(120000,Number(timeoutMs)||12000));
-    if(qualifiedAction==='sovereignty.ai.invoke')
+    if(qualifiedAction==='sovereignty.ai.invoke'||(originEngine==='MAX3'&&qualifiedAction==='sovereignty.source_control.max3_audit'))
       stepPayload.owner_inference_deadline_ms=now+boundedWaitMs;
     if(repository)stepPayload.repository=clean(repository,200);
     if(namespace)stepPayload.namespace=clean(namespace,200);

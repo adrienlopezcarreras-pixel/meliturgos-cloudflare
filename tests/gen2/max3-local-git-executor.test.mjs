@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { execFileSync, spawn } from 'node:child_process';
+import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { executeMax3AuditEdit } from '../../src/max3/local-git-executor.mjs';
 
@@ -47,7 +48,8 @@ export function auditChat(events, { now }) {
 function options(f, assertAuthority = async () => true) {
   return { repoRoot: f.repo, repository: 'test/repo', branch: 'candidate/test', baseSha: f.baseSha,
     workerSha: 'a'.repeat(40), commandId, assertAuthority,
-    proposal: { base_sha: f.baseSha, path: 'src/diagnostics/domain-audit.js', before: originalLine, after: correctedLine } };
+    proposal: { base_sha: f.baseSha, worker_sha: 'a'.repeat(40),
+      path: 'src/diagnostics/domain-audit.js', before: originalLine, after: correctedLine } };
 }
 
 test('MAX3 adapter tests the scoped edit before committing directly on the expected base', async t => {
@@ -117,4 +119,42 @@ test('MAX3 adapter refuses a remote update after tests and before the commit', a
   await assert.rejects(executeMax3AuditEdit(options(f, authority)), { code: 'MAX3_GIT_BASE_CHANGED' });
   const worktree = path.join(f.repo, '.git', 'max3-worktrees', commandId);
   assert.equal(run(worktree, 'rev-parse', 'HEAD'), f.baseSha);
+});
+
+test('Companion child executes through the stdin authority protocol', async t => {
+  const f = await fixture(t);
+  await mkdir(path.join(f.repo, 'scripts'));
+  await mkdir(path.join(f.repo, 'src/max3'));
+  for (const file of ['scripts/max3-git-companion.mjs', 'scripts/max3-audit-regression.mjs',
+    'src/max3/local-git-executor.mjs']) {
+    await writeFile(path.join(f.repo, file), await readFile(new URL(`../../${file}`, import.meta.url)));
+  }
+  run(f.repo, 'add', 'scripts', 'src/max3');
+  run(f.repo, 'commit', '-m', 'worker fixture');
+  const workerSha = run(f.repo, 'rev-parse', 'HEAD');
+  await mkdir(path.join(f.repo, 'node_modules'));
+  await cp(new URL('../../node_modules/acorn', import.meta.url), path.join(f.repo, 'node_modules/acorn'), { recursive: true });
+  const input = options(f);
+  input.workerSha = workerSha;
+  input.proposal.worker_sha = workerSha;
+  const payload = { repository: input.repository, branch: input.branch, max3_base_sha: input.baseSha,
+    max3_worker_sha: workerSha, proposal: input.proposal };
+  const child = spawn(process.execPath, [path.join(f.repo, 'scripts/max3-git-companion.mjs')],
+    { cwd: f.repo, stdio: ['pipe', 'pipe', 'pipe'] });
+  const closed = new Promise(resolve => child.once('close', resolve));
+  const output = createInterface({ input: child.stdout });
+  let checks = 0, result, stderr = '';
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', data => { stderr += data; });
+  child.stdin.write(JSON.stringify({ repoRoot: f.repo, commandId, payload }) + '\n');
+  for await (const line of output) {
+    const message = JSON.parse(line);
+    if (message.type === 'authority') { checks++; child.stdin.write('AUTHORIZED\n'); }
+    else if (message.type === 'result') result = message;
+  }
+  const code = await closed;
+  assert.equal(code, 0, stderr);
+  assert.ok(checks >= 5);
+  assert.equal(result.action, 'sovereignty.source_control.max3_audit');
+  assert.equal(run(f.repo, 'rev-parse', `${result.result_ref}^`), f.baseSha);
 });

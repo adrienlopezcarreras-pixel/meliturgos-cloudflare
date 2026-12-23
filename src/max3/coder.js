@@ -70,7 +70,8 @@ async function observe(env, receipt) {
       try { proposalAst = ast(line); } catch { return wait('MAX3_CODER_EDIT_INVALID'); }
       if (proposalAst !== correctedAuditAst)
         return wait('MAX3_CODER_EDIT_INVALID');
-      output.proposal = { base_sha: baseSha, path: auditPath, before: auditLine, after: line };
+      output.proposal = { base_sha: baseSha, worker_sha: plan.steps[0].payload.max3_worker_sha,
+        path: auditPath, before: auditLine, after: line };
     }
     if (JSON.stringify(JSON.parse(fence.raw.result_json).max3_coder_result) !== JSON.stringify(output)) {
       const saved = await db.prepare(`UPDATE dev_jobs

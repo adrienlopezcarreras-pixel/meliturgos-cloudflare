@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.51"
+$Version = "1.5.52"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -3441,8 +3441,78 @@ function Perform-SovereigntyStorage([string]$operation,$payload) {
   }
 }
 
-function Perform-SovereigntySourceControl([string]$operation,$payload) {
+function Perform-Max3AuditGit($payload,[string]$commandId) {
+  Assert-ActiveRemoteCommand $commandId
+  $saved = Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath | ConvertFrom-Json
+  if ($saved.dev_executor_enabled -ne $true) { throw "MAX3_DEV_EXECUTOR_DISABLED" }
+  $repo = Resolve-DevExecutorRepo ([string]$saved.dev_executor_repo)
+  $entry = Join-Path $repo "scripts\max3-git-companion.mjs"
+  if (-not (Test-Path -LiteralPath $entry -PathType Leaf)) { throw "MAX3_GIT_EXECUTOR_MISSING" }
+  $workerSha = [string]$payload.max3_worker_sha
+  if ($workerSha -cnotmatch '^[a-f0-9]{40}$' -or
+      (Invoke-SovereigntyGit $repo @("rev-parse","HEAD")) -cne $workerSha) { throw "MAX3_EXECUTOR_SHA_MISMATCH" }
+  [void](Invoke-SovereigntyGit $repo @("diff","--exit-code",$workerSha,"--","scripts/max3-git-companion.mjs","scripts/max3-audit-regression.mjs","src/max3/local-git-executor.mjs"))
+  $node = Get-Command node.exe -ErrorAction SilentlyContinue
+  if ($null -eq $node) { throw "MAX3_GIT_NODE_MISSING" }
+  $info = [Diagnostics.ProcessStartInfo]::new()
+  $info.FileName = $node.Source
+  $info.Arguments = '"' + $entry.Replace('"','\"') + '"'
+  $info.WorkingDirectory = $repo
+  $info.UseShellExecute = $false
+  $info.CreateNoWindow = $true
+  $info.RedirectStandardInput = $true
+  $info.RedirectStandardOutput = $true
+  $info.RedirectStandardError = $true
+  $process = [Diagnostics.Process]::new()
+  $process.StartInfo = $info
+  $started = $false
+  try {
+    if (-not $process.Start()) { throw "MAX3_GIT_START_FAILED" }
+    $started = $true
+    $stderr = $process.StandardError.ReadToEndAsync()
+    $inputData = @{ repoRoot=$repo; commandId=$commandId; payload=$payload } | ConvertTo-Json -Depth 12 -Compress
+    $process.StandardInput.WriteLine($inputData)
+    $process.StandardInput.Flush()
+    $answer = $null
+    $next = $process.StandardOutput.ReadLineAsync()
+    while ($true) {
+      if (-not $next.Wait(2000)) { Assert-ActiveRemoteCommand $commandId; continue }
+      $line = $next.GetAwaiter().GetResult()
+      if ($null -eq $line) { break }
+      $message = $line | ConvertFrom-Json
+      if ($message.type -ceq "authority") {
+        Assert-ActiveRemoteCommand $commandId
+        $current = Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath | ConvertFrom-Json
+        if ($current.dev_executor_enabled -ne $true -or
+            (Resolve-DevExecutorRepo ([string]$current.dev_executor_repo)) -ine $repo) { throw "MAX3_DEV_EXECUTOR_DISABLED" }
+        $process.StandardInput.WriteLine("AUTHORIZED")
+        $process.StandardInput.Flush()
+      } elseif ($message.type -ceq "result" -and $null -eq $answer) { $answer = $message }
+      else { throw "MAX3_GIT_PROTOCOL_INVALID" }
+      $next = $process.StandardOutput.ReadLineAsync()
+    }
+    $process.StandardInput.Close()
+    $process.WaitForExit()
+    Assert-ActiveRemoteCommand $commandId
+    if ($process.ExitCode -ne 0) {
+      $detail = $stderr.GetAwaiter().GetResult()
+      if ($detail -match '(MAX3_[A-Z0-9_]+)') { throw $Matches[1] }
+      throw "MAX3_GIT_EXECUTION_FAILED"
+    }
+    if ($null -eq $answer -or $answer.action -cne "sovereignty.source_control.max3_audit") { throw "MAX3_GIT_RESULT_INVALID" }
+    return $answer
+  } finally {
+    if ($started -and -not $process.HasExited) {
+      & "$env:SystemRoot\System32\taskkill.exe" /PID $process.Id /T /F | Out-Null
+      [void]$process.WaitForExit(5000)
+    }
+    $process.Dispose()
+  }
+}
+
+function Perform-SovereigntySourceControl([string]$operation,$payload,[string]$commandId="") {
   $repository = [string]$payload.repository
+  if ($operation -eq "max3_audit") { return Perform-Max3AuditGit $payload $commandId }
   if ($operation -eq "seed") { return Seed-SovereigntyGitRepo $repository ([string]$payload.expected_sha) }
 
   $repo = Require-SovereigntyGitRepo $repository
@@ -5532,7 +5602,7 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
     }
     if ($action.StartsWith("sovereignty.source_control.")) {
       $op = $action.Substring("sovereignty.source_control.".Length)
-      return Perform-SovereigntySourceControl $op $step.payload
+      return Perform-SovereigntySourceControl $op $step.payload $commandId
     }
     if ($action.StartsWith("sovereignty.ci.")) {
       $op = $action.Substring("sovereignty.ci.".Length)

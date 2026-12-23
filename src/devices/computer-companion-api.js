@@ -112,7 +112,7 @@ const MIN_SOVEREIGN_AI_ENGINE_VERSION="1.4.1";
 // the PC is told to refresh itself (engine_update_required). Bump it together
 // with $Version in assets/MEL-Computer-Companion.ps1 whenever the engine changes,
 // otherwise installed Companions keep the old engine forever.
-export const CURRENT_COMPANION_ENGINE_VERSION="1.5.51";
+export const CURRENT_COMPANION_ENGINE_VERSION="1.5.52";
 
 function versionAtLeast(actual,required){
  const a=String(actual||"").match(/^\d+(?:\.\d+){0,3}/)?.[0]?.split(".").map(Number)||[];
@@ -1491,6 +1491,8 @@ async function controlState(request,env,a,url){
  const historical=await historicalCommandDeny(env,id);
  if(!historical.ok)return json({ok:true,permitted:false,code:historical.code});
  const plan=parse(command.plan_json,{});
+ if(Array.isArray(plan.steps)&&plan.steps.some(step=>step?.action==="sovereignty.source_control.max3_audit")&&!isMax3Command(plan))
+  return json({ok:true,permitted:false,code:"MAX3_GIT_AUTHORITY_REQUIRED"});
  if(isMax3Command(plan)){
   if(command.status!=="RUNNING")return json({ok:true,permitted:false,code:"COMPUTER_CONTROL_COMMAND_NOT_RUNNING"});
   const fence=await readMax3CommandFence({env,row:command,plan});
@@ -1533,6 +1535,11 @@ async function claim(env,a){
  const historical=await historicalCommandDeny(env,r.id);
  if(!historical.ok)return json({ok:false,code:historical.code},historical.code==="HISTORICAL_COMMAND_NEVER_REPLAY"?409:503);
  const plan=parse(r.plan_json,{});
+ if(Array.isArray(plan.steps)&&plan.steps.some(step=>step?.action==="sovereignty.source_control.max3_audit")&&!isMax3Command(plan)){
+  if(!await failComputerCommand(env,r.id,a.device.id,COMPUTER_COMMAND_STATUS.PENDING,"MAX3_GIT_AUTHORITY_REQUIRED"))
+   return json({ok:false,code:"COMPUTER_CLAIM_REVALIDATION_RACE"},409);
+  return json({ok:true,halted:false,command:null,blocked_command:{id:r.id,code:"MAX3_GIT_AUTHORITY_REQUIRED"}});
+ }
  const needsPowerShell=requiresPowerShellPermission(plan);
  if(needsPowerShell){
   const grant=await checkPowerShellGrant(env,a.device.id,plan);

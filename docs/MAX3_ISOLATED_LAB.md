@@ -38,8 +38,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Clone impossible.' }
 Set-Location "$lab\repo"
 git fetch origin feat/max3-functional-core
 if ($LASTEXITCODE -ne 0) { throw 'Fetch impossible.' }
-# Remplacer par le SHA exact de la branche MAX3 à qualifier.
-$sha = '8da54a23afb0b30fd7ba30323468130854633b69'
+# Remplacer par le SHA exact publié dans le handoff.
+$sha = '<SHA_MAX3_PUBLIE>'
 git checkout --detach $sha
 if ($LASTEXITCODE -ne 0 -or (git rev-parse HEAD) -cne $sha) { throw 'SHA incorrect.' }
 npm ci
@@ -94,6 +94,54 @@ qualifiées avant toute commande. La coexistence d'une seconde instance
 Companion avec Companion Production, notamment ses ressources IPC et son
 identité locale, n'est pas démontrée. Ne pas modifier le `computer.json` de
 production ni déconnecter Companion Production.
+
+## Paquet de qualification et limites de coexistence
+
+L'action Git exige le moteur `1.5.52` ou supérieur ; la version réellement
+installée sur le PC n'est pas connue ici. Le moteur de cette branche n'est
+pas qualifié ni signé comme release Windows. Depuis le checkout au SHA exact,
+préparer **sans installer ni exécuter** une archive source distincte :
+
+```powershell
+git archive --format=zip --output="$lab\max3-companion-source.zip" $sha assets/MEL-Computer-Companion.ps1 scripts/max3-git-companion.mjs scripts/max3-audit-regression.mjs src/max3/local-git-executor.mjs
+if ($LASTEXITCODE -ne 0) { throw 'Archive impossible.' }
+Get-FileHash -Algorithm SHA256 "$lab\max3-companion-source.zip"
+```
+
+Le checkout complet et ses dépendances restent nécessaires ; cette archive
+source n'est ni un installeur signé ni une preuve de compatibilité physique.
+Ne pas remplacer le moteur installé ni lancer ce script avec la configuration
+de production.
+
+Une file et une identité séparées peuvent théoriquement être obtenues par un
+appairage distinct au worker local : D1 local séparé, identifiant et jeton
+générés pour ce seul worker, configuration et journaux distincts. Cela ne
+prouve pas la coexistence des processus. Le moteur lit
+`%LOCALAPPDATA%\MEL\computer.json`, utilise le mutex de session
+`Local\MEL.DevExecutor` et peut démarrer le bridge historique si
+`dev_executor_enabled` est actif. Le programme `MEL-Computer-Setup.ps1` peut
+aussi modifier le lanceur du dossier Startup de l'utilisateur, même quand
+`MEL_COMPANION_STARTUP=0` ; ne pas l'utiliser sous le compte de production.
+
+Le chemin le plus simple à qualifier est un **compte Windows de test distinct
+dans une session distincte**, ou une machine virtuelle isolée, avec son propre
+profil, sa propre copie du dépôt et son propre worker local. Vérifier d'abord
+que la session de production reste active, que les mutex et processus sont
+distincts, et qu'Ollama est accessible localement avec le digest autorisé.
+L'appairage doit cibler explicitement `http://127.0.0.1:17693` dans ce
+contexte et utiliser uniquement le mot de passe de laboratoire. L'installeur
+propose par défaut l'URL de production : ne jamais accepter cette valeur.
+Cette procédure de coexistence et les appels Windows n'ont pas été exécutés ;
+elle ne constitue pas encore une autorisation de lancer la mission.
+
+Pour la première mission physique, conserver les deux SHA : le SHA worker
+approuvé et le HEAD de la branche cible. Le checkout local du moteur doit être
+au SHA worker ; le worktree de la correction part du SHA cible. Collecter les
+identifiants de mission et commandes, leurs états `PENDING`, `RUNNING` et
+`SUCCEEDED`, le SHA et le parent du commit local, les deux résultats de test,
+et l'état du job MEL. Ne pas publier de jeton ou de configuration. Un commit
+local n'est pas une CI exacte et la mission ne doit pas être déclarée
+`DONE_VERIFIED` sur cette seule preuve.
 
 ## Arrêt
 

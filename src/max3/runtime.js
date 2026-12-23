@@ -248,6 +248,10 @@ export async function runMax3RuntimeTick(env, { repository, onlyJobId = null, fe
       return { status: 'MAX3_ASSIGNED', advanced: true, task, device_id: assignment.device_id };
     }
     if (env.MAX3_CODER_ENABLED === 'true') {
+      if (job.result_json?.max3_coder_result?.proposal) {
+        const { runMax3Git } = await import('./git-runner.js');
+        return runMax3Git(env, job, { workerSha: control.launch_approved_sha, fetchImpl });
+      }
       const { runMax3Coder } = await import('./coder.js');
       return runMax3Coder(env, job, task, { workerSha: control.launch_approved_sha, fetchImpl });
     }

@@ -18,12 +18,12 @@ runtime peut envoyer une question au modèle local `qwen2.5-coder:7b`. Son
 reçu est lié à la mission et contrôlé au claim et pendant l'exécution.
 La révocation et l'arrêt demandent l'annulation coopérative, sans prouver
 l'arrêt effectif d'Ollama. L'admission exacte du contexte et l'exécution de
-code ne sont pas encore qualifiées. Pour `MEL-AUDIT-03`, le runtime lit le
+code ne sont pas encore qualifiées physiquement. Pour `MEL-AUDIT-03`, le runtime lit le
 fichier sur le HEAD GitHub de la branche autorisée, demande la correction
 d'une ligne et conserve une proposition syntaxiquement bornée. Le SHA du
-worker et celui du fichier sont distincts. La proposition n'est ni appliquée
-ni testée, et un changement ultérieur de la branche devra être vérifié avant
-application ou commit.
+worker et celui du fichier sont distincts. Le runtime réserve ensuite une
+commande Git Companion corrélée à cette proposition et à la mission. Le HEAD
+distant et l'autorité sont revérifiés avant les effets.
 
 Le test de référence `scripts/max3-audit-regression.mjs` utilise une date
 fixe et vérifie l'exclusion des événements futurs ainsi que les bornes de la
@@ -36,9 +36,13 @@ entier ; l'admission du contexte par le modèle reste à qualifier.
 Un adaptateur local borné à cette modification existe dans
 `src/max3/local-git-executor.mjs`. Il exige un contrôle d'autorité fourni par
 son appelant, vérifie le HEAD distant, teste avant de committer et conserve
-le commit sous une référence locale. Il n'est pas encore appelé par le
-runtime ou Companion : ses tests sur des dépôts jetables ne constituent pas
-une mission réelle, et aucun résultat ne doit être transmis comme tel.
+le commit sous une référence locale. Un test intégré utilise une réponse Qwen
+simulée, le claim Companion et un dépôt Git jetable réel ; ce n'est pas une
+mission physique. L'application, les tests, le commit et leur rapport ne
+dépendent pas de l'admission de calcul LLM après la réponse. Le reçu indique
+`ci_verified: false` : ni publication du commit ni CI sur son SHA exact ne
+sont implémentées. Un échec ne relance pas automatiquement Qwen ; il exige
+une réconciliation. La mission reste `MAX3_ASSIGNED`.
 
 | Mécanisme MAX2 | Justification et impact observables | Décision MAX3 | Test ou travail restant |
 | --- | --- | --- | --- |

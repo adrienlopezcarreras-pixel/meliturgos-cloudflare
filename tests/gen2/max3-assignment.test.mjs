@@ -10,6 +10,12 @@ import { maybeHandleAutonomyApi } from '../../src/evolution/autonomy-api.js';
 import { maybeHandleComputerApi } from '../../src/devices/computer-companion-api.js';
 import { isMax2PinnedCommand, readMax2LocalCommandClaimFence } from '../../src/evolution/max2-local-command-fence.js';
 import { readFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { executeMax3AuditEdit } from '../../src/max3/local-git-executor.mjs';
 
 function request(path, body, authenticated = true) {
   return new Request(`https://mel.test${path}`, {
@@ -320,10 +326,165 @@ test('MAX3 asks Qwen for the scoped audit edit using source pinned to the approv
   assert.equal(job.status, 'MAX3_ASSIGNED');
   assert.equal(job.result_json.max3_coder_result.context_admission_verified, false);
   assert.deepEqual(job.result_json.max3_coder_result.proposal, {
-    base_sha: 'c'.repeat(40), path: 'src/diagnostics/domain-audit.js',
+    base_sha: 'c'.repeat(40), worker_sha: sha, path: 'src/diagnostics/domain-audit.js',
     before: 'const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS);',
     after: answer.split('\n')[1],
   });
+}, { roadmapId: 'MEL-AUDIT-03' }));
+
+async function prepareAuditGit(context, { source, sha, beforeGit } = {}) {
+  const { db, env, repository } = context;
+  await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.launch_approved_sha',?) WHERE bridge_id='mel-autonomy-control'")
+    .bind('a'.repeat(40)).run();
+  source ||= await readFile(new URL('../../src/diagnostics/domain-audit.js', import.meta.url), 'utf8');
+  const fetchImpl = auditSourceFetch(source, sha);
+  const { tick, command, deviceRequest } = await startCoder(context, { fetchImpl });
+  assert.equal((await (await maybeHandleComputerApi(deviceRequest('commands'), env)).json()).command.id, command.id);
+  const response = await maybeHandleComputerApi(deviceRequest('result', { command_id: command.id, ok: true, result: {
+    outputs: [{ action: 'sovereignty.ai.invoke', backend: 'ollama-localhost', model: 'qwen2.5-coder:7b',
+      model_digest: 'a'.repeat(64), text: 'const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS && time(row?.created_at) <= now);',
+      network_scope: 'localhost-only', ollama_cloud_disabled: true }],
+  } }), env);
+  assert.equal(response.status, 200);
+  assert.equal((await tick).status, 'MAX3_CODER_ANSWERED');
+  await db.prepare("UPDATE computer_devices SET metadata=json_set(metadata,'$.engine_version','1.5.52') WHERE id='pc-1'").run();
+  if (beforeGit) await beforeGit();
+  const gitTick = runAutonomyRuntimeTick(env, { repository, fetchImpl });
+  let gitCommand;
+  for (let i = 0; i < 100; i++) {
+    gitCommand = await db.prepare('SELECT * FROM computer_commands WHERE id<>? LIMIT 1').bind(command.id).first();
+    if (gitCommand) break;
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.ok(gitCommand, 'MAX3 should queue the correlated git command');
+  return { gitTick, gitCommand, deviceRequest };
+}
+
+test('MAX3 routes the saved Qwen edit to one fenced git command and reports its commit without claiming CI', () => fixture(async context => {
+  const { db, env, repository } = context;
+  const { gitTick, gitCommand, deviceRequest } = await prepareAuditGit(context);
+  const plan = JSON.parse(gitCommand.plan_json);
+  assert.equal(plan.steps[0].action, 'sovereignty.source_control.max3_audit');
+  assert.equal(plan.steps[0].payload.max3_base_sha, 'c'.repeat(40));
+  assert.equal(plan.steps[0].payload.max3_worker_sha, 'a'.repeat(40));
+  assert.equal((await (await maybeHandleComputerApi(deviceRequest('commands'), env)).json()).command.id, gitCommand.id);
+  const result = await maybeHandleComputerApi(deviceRequest('result', { command_id: gitCommand.id, ok: true, result: {
+    outputs: [{ action: 'sovereignty.source_control.max3_audit', commit_sha: 'd'.repeat(40),
+      base_sha: 'c'.repeat(40), worker_sha: 'a'.repeat(40), path: 'src/diagnostics/domain-audit.js',
+      tests: ['max3-audit-regression', 'domain-audit'], result_ref: `refs/max3/${gitCommand.id}` }],
+  } }), env);
+  assert.equal(result.status, 200);
+  const finished = await gitTick;
+  assert.equal(finished.status, 'MAX3_GIT_COMMITTED');
+  assert.equal(finished.ci_verified, false);
+  const job = await repository.get('max3-assignment-test');
+  assert.equal(job.status, 'MAX3_ASSIGNED');
+  assert.equal(job.result_json.max3_git_result.commit_sha, 'd'.repeat(40));
+  assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_GIT_COMMITTED');
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n, 2);
+}, { roadmapId: 'MEL-AUDIT-03' }));
+
+test('MAX3 git admission and running authority do not depend on inference readiness', () => fixture(async context => {
+  const { db, env } = context;
+  const { gitTick, gitCommand, deviceRequest } = await prepareAuditGit(context, { beforeGit: async () => {
+    await db.prepare(`UPDATE computer_devices SET metadata=json_set(metadata,
+      '$.local_compute_enabled',json('false'),'$.local_compute_profile','off',
+      '$.local_compute_telemetry.cpu_percent',100,'$.local_compute_telemetry.active_jobs',1)
+      WHERE id='pc-1'`).run();
+  } });
+  assert.equal((await (await maybeHandleComputerApi(deviceRequest('commands'), env)).json()).command.id, gitCommand.id);
+  const state = await (await maybeHandleComputerApi(deviceRequest(`control-state?command_id=${gitCommand.id}`), env)).json();
+  assert.equal(state.permitted, true);
+  await maybeHandleComputerApi(deviceRequest('result', { command_id: gitCommand.id, ok: false,
+    error_code: 'TEST_ONLY_FAILURE', result: { outputs: [] } }), env);
+  assert.equal((await gitTick).status, 'MAX3_GIT_FAILED');
+}, { roadmapId: 'MEL-AUDIT-03' }));
+
+test('a simulated Qwen response drives the real Git adapter and the result is recorded for MEL', t => fixture(async context => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'max3-full-git-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const repo = path.join(dir, 'repo'), remote = path.join(dir, 'remote.git');
+  await mkdir(repo);
+  const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  git(dir, 'init', '--bare', remote);
+  git(repo, 'init', '-b', 'candidate/mel-clean-autonomy');
+  git(repo, 'config', 'user.name', 'Test');
+  git(repo, 'config', 'user.email', 'test@localhost');
+  await mkdir(path.join(repo, 'src/diagnostics'), { recursive: true });
+  await mkdir(path.join(repo, 'tests'));
+  const source = `const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+const time = value => value;
+export function auditChat(events, { now }) {
+  const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS);
+  return week.length ? [{ code: 'CHAT_RAW_TOOL_CALL_SHOWN',
+    evidence_refs: week.map(row => ({ id: row.id })) }] : [];
+}
+`;
+  await writeFile(path.join(repo, 'package.json'), '{"type":"module"}\n');
+  await writeFile(path.join(repo, 'src/diagnostics/domain-audit.js'), source);
+  await writeFile(path.join(repo, 'tests/domain-audit.test.mjs'), "import test from 'node:test'; test('existing',()=>{});\n");
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-m', 'fixture');
+  const sha = git(repo, 'rev-parse', 'HEAD');
+  git(repo, 'remote', 'add', 'fixture', remote);
+  git(repo, 'push', 'fixture', 'candidate/mel-clean-autonomy');
+  git(repo, 'config', `url.${pathToFileURL(remote).href}.insteadOf`, 'https://github.com/owner/repo.git');
+  const { gitTick, gitCommand, deviceRequest } = await prepareAuditGit(context, { source, sha,
+    beforeGit: async () => {
+      await context.db.prepare(`UPDATE computer_devices SET metadata=json_set(metadata,
+        '$.local_compute_enabled',json('false'),'$.local_compute_profile','off',
+        '$.local_compute_telemetry.cpu_percent',100,'$.local_compute_telemetry.active_jobs',1)
+        WHERE id='pc-1'`).run();
+    } });
+  assert.equal((await (await maybeHandleComputerApi(deviceRequest('commands'), context.env)).json()).command.id, gitCommand.id);
+  const p = JSON.parse(gitCommand.plan_json).steps[0].payload;
+  const proof = await executeMax3AuditEdit({ repoRoot: repo, repository: p.repository, branch: p.branch,
+    baseSha: p.max3_base_sha, workerSha: p.max3_worker_sha, commandId: gitCommand.id, proposal: p.proposal,
+    assertAuthority: async () => {
+      const state = await maybeHandleComputerApi(deviceRequest(`control-state?command_id=${gitCommand.id}`), context.env);
+      return state.ok && (await state.json()).permitted === true;
+    } });
+  assert.equal(git(repo, 'rev-parse', `${proof.result_ref}^`), sha);
+  const response = await maybeHandleComputerApi(deviceRequest('result', { command_id: gitCommand.id, ok: true,
+    result: { outputs: [{ action: 'sovereignty.source_control.max3_audit', ...proof }] } }), context.env);
+  assert.equal(response.status, 200);
+  assert.equal((await gitTick).commit_sha, proof.commit_sha);
+  assert.equal((await context.repository.get('max3-assignment-test')).result_json.max3_git_result.commit_sha, proof.commit_sha);
+  assert.equal((await runAutonomyRuntimeTick(context.env, { repository: context.repository })).commit_sha, proof.commit_sha);
+}, { roadmapId: 'MEL-AUDIT-03' }));
+
+test('MAX3 git claim rejects a revoked owner authorization', () => fixture(async context => {
+  const { db, env } = context;
+  const { gitTick, gitCommand, deviceRequest } = await prepareAuditGit(context);
+  await db.prepare("UPDATE max3_authorizations SET status='REVOKED' WHERE owner_id='owner'").run();
+  const claim = await (await maybeHandleComputerApi(deviceRequest('commands'), env)).json();
+  assert.equal(claim.command, null);
+  assert.equal(claim.blocked_command.id, gitCommand.id);
+  assert.equal((await gitTick).status, 'MAX3_GIT_FAILED');
+}, { roadmapId: 'MEL-AUDIT-03' }));
+
+test('revocation stops an already claimed MAX3 git command', () => fixture(async context => {
+  const { db, env } = context;
+  const { gitTick, gitCommand, deviceRequest } = await prepareAuditGit(context);
+  assert.equal((await (await maybeHandleComputerApi(deviceRequest('commands'), env)).json()).command.id, gitCommand.id);
+  await db.prepare("UPDATE max3_authorizations SET status='REVOKED' WHERE owner_id='owner'").run();
+  const state = await (await maybeHandleComputerApi(deviceRequest(`control-state?command_id=${gitCommand.id}`), env)).json();
+  assert.equal(state.permitted, false);
+  await maybeHandleComputerApi(deviceRequest('result', { command_id: gitCommand.id, ok: false,
+    error_code: 'COMPUTER_REMOTE_COMMAND_REVOKED', result: { outputs: [] } }), env);
+  assert.equal((await gitTick).status, 'MAX3_GIT_FAILED');
+}, { roadmapId: 'MEL-AUDIT-03' }));
+
+test('a git command cannot bypass the MAX3 fence by hiding its engine', () => fixture(async context => {
+  const { db, env } = context;
+  const { gitTick, gitCommand, deviceRequest } = await prepareAuditGit(context);
+  const plan = JSON.parse(gitCommand.plan_json);
+  delete plan.origin_engine;
+  await db.prepare('UPDATE computer_commands SET plan_json=? WHERE id=?').bind(JSON.stringify(plan), gitCommand.id).run();
+  const claim = await (await maybeHandleComputerApi(deviceRequest('commands'), env)).json();
+  assert.equal(claim.command, null);
+  assert.equal(claim.blocked_command.code, 'MAX3_GIT_AUTHORITY_REQUIRED');
+  assert.equal((await gitTick).status, 'MAX3_GIT_RECONCILIATION_REQUIRED');
 }, { roadmapId: 'MEL-AUDIT-03' }));
 
 test('MAX3 rejects a scoped audit command if the approved launch changes before claim', () => fixture(async context => {

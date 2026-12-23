@@ -1,0 +1,35 @@
+import { execFile } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { promisify } from 'node:util';
+import path from 'node:path';
+import { executeMax3AuditEdit } from '../src/max3/local-git-executor.mjs';
+
+const git = promisify(execFile);
+const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const incoming = lines[Symbol.asyncIterator]();
+try {
+  const first = await incoming.next();
+  if (first.done || first.value.length > 16000) throw new Error('MAX3_INPUT_INVALID');
+  const { repoRoot, commandId, payload } = JSON.parse(first.value);
+  if (!path.isAbsolute(repoRoot || '') ||
+      !/^[a-f0-9]{40}$/.test(payload?.max3_worker_sha || '')) throw new Error('MAX3_INPUT_INVALID');
+  const head = await git('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, windowsHide: true });
+  if (head.stdout.trim() !== payload.max3_worker_sha) throw new Error('MAX3_EXECUTOR_SHA_MISMATCH');
+  await git('git', ['diff', '--exit-code', payload.max3_worker_sha, '--',
+    'scripts/max3-git-companion.mjs', 'scripts/max3-audit-regression.mjs', 'src/max3/local-git-executor.mjs'],
+  { cwd: repoRoot, windowsHide: true });
+  const assertAuthority = async () => {
+    console.log(JSON.stringify({ type: 'authority' }));
+    const reply = await incoming.next();
+    return !reply.done && reply.value === 'AUTHORIZED';
+  };
+  const result = await executeMax3AuditEdit({ repoRoot, commandId, assertAuthority,
+    repository: payload.repository, branch: payload.branch, baseSha: payload.max3_base_sha,
+    workerSha: payload.max3_worker_sha, proposal: payload.proposal });
+  console.log(JSON.stringify({ type: 'result', action: 'sovereignty.source_control.max3_audit', ...result }));
+} catch (error) {
+  console.error(String(error?.code || error?.message || 'MAX3_GIT_FAILED').slice(0, 200));
+  process.exitCode = 1;
+} finally {
+  lines.close();
+}
