@@ -29,6 +29,7 @@ export function evaluateMax2ExactContextBudget({allocation,tokenization,expected
     allocation.modelDigest!==expected.modelDigest||allocation.deviceId!==expected.deviceId)
   return wait('MAX2_CONTEXT_ALLOCATION_UNVERIFIED');
  if(!tokenization||tokenization.kind!=='EXACT_RENDERED_PROMPT'||
+    tokenization.truncated===true||
     tokenization.modelDigest!==expected.modelDigest||tokenization.promptDigest!==expected.promptDigest||
     tokenization.model!==expected.model||tokenization.deviceId!==expected.deviceId||
     !Number.isSafeInteger(tokenization.promptTokens)||tokenization.promptTokens<=0)

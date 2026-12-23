@@ -55,3 +55,9 @@ test('valid preflight still respects context overflow and transport ceiling',()=
  assert.equal(evaluate({...input,tokenization:{...tokenization,promptTokens:3457}}).kind,'DECOMPOSE');
  assert.equal(evaluate({...input,transportLimitBytes:11999}).kind,'DECOMPOSE');
 });
+
+test('explicitly truncated token evidence is never accepted',()=>{
+ const result=evaluate({...input,tokenization:{...tokenization,truncated:true}});
+ assert.equal(result.kind,'WAIT');
+ assert.equal(result.admissionAuthorized,false);
+});
