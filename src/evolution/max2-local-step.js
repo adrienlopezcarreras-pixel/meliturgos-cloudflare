@@ -35,6 +35,20 @@ export function normalizeMax2ContextEvidence(raw, op, row, commandId, profile){
   source:raw.source,status:'OBSERVED'};
 }
 
+// Keep snapshots separate: post-inference residency is not admission proof.
+export function normalizeMax2ContextSnapshots(output,op,row,commandId,profile){
+ const before=normalizeMax2ContextEvidence(output?.pre_inference_context_evidence,op,row,commandId,profile);
+ const after=normalizeMax2ContextEvidence(output?.context_evidence,op,row,commandId,profile);
+ if(!before||!after)return null;
+ const inconsistent=before.status==='OBSERVED'&&after.status==='OBSERVED'&&before.observedAt>after.observedAt;
+ const unknown=()=>normalizeMax2ContextEvidence(null,op,row,commandId,profile);
+ return {
+  before:{...(inconsistent?unknown():before),phase:'BEFORE_INFERENCE'},
+  after:{...(inconsistent?unknown():after),phase:'AFTER_INFERENCE'},
+  chronologicalOrder:inconsistent?'INVALID':before.status==='OBSERVED'&&after.status==='OBSERVED'?'CONSISTENT':'UNKNOWN'
+ };
+}
+
 export async function createMax2LocalOperation(args={}){
  const {jobId,nodeId,candidateSha,ownerControlVersion,phase,policy,jobRevision,workerSha,teacherRequestId,deviceId,model,modelDigest}=args;
  // Clone only the operation payload, never runtime bindings or callbacks.
@@ -144,12 +158,13 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
       (op.modelDigest!==undefined&&result.outputs[0].model_digest!==op.modelDigest))return wait('MAX2_LOCAL_RESULT_UNVERIFIED');
    const resultDigest=await planSha256(row.result_json);
    const performance=normalizeOllamaPerformanceEvidence(result.outputs[0].inference_metrics);
-   const contextEvidence=normalizeMax2ContextEvidence(result.outputs[0].context_evidence,op,row,record.commandId,plan.steps[0].payload.required_compute_profile);
+   const contextSnapshots=normalizeMax2ContextSnapshots(result.outputs[0],op,row,record.commandId,plan.steps[0].payload.required_compute_profile);
+   const contextEvidence=contextSnapshots?.after;
    if(!await fence())return wait('MAX2_LOCAL_FENCE_BLOCKED');
    return {kind:'MAX2_LOCAL_RESULT_OBSERVED',operationId:op.operationId,commandId:record.commandId,
     requestDigest:op.requestDigest,planDigest:record.planDigest,resultDigest,text:result.outputs[0].text,model:op.model,...(op.modelDigest!==undefined?{modelDigest:op.modelDigest}:{}),replayAllowed:false,
     ...(performance?{performance}:{}),
-    ...(contextEvidence?{contextEvidence}:{}),
+    ...(contextEvidence?{contextEvidence,contextSnapshots}:{}),
     cloudFallbackAllowed:false,cloudConsumptionVerified:false,activationAuthorized:false};
   }
   if(!await fence())return wait('MAX2_LOCAL_FENCE_BLOCKED');
