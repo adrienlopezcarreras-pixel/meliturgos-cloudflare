@@ -20,3 +20,6 @@ Related: #4398. Keep this branch independent of the activity-panel repair.
 - [ ] Require explicit owner-enabled external consultation; never use GPT as a hidden fallback for MAX2 LOCAL_ONLY inference. Redact secrets and minimize shared code and data.
 - [ ] Correlate question, answer, mission and candidate SHA; treat GPT advice as untrusted until locally verified. Prevent duplicate sends, respect owner stop and handle timeout or unavailable UI without claiming success.
 - [ ] Test the actual Windows interaction and receipt path, including refusal, interruption and recovery.
+
+### Automatic consultation trigger
+- [ ] Whenever MEL identifies an unresolved question during an authorized mission, automatically initiate Windows-assisted GPT consultation without requiring a new manual instruction for each question, provided the owner has enabled this mode. This applies to planning, implementation, diagnosis, verification and follow-up questions, not just failures. Reuse an existing correlated answer for an identical question; queue distinct questions, honor stop and permission boundaries, and verify answers before acting. In LOCAL_ONLY mode, report consultation unavailable rather than bypass policy.
