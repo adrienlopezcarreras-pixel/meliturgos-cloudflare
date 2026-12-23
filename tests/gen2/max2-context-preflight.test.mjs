@@ -69,3 +69,18 @@ test('abort during allocation and unavailable providers fail closed',async()=>{
  assert.equal((await prepare({...input,readAllocation:null})).kind,'WAIT');
  assert.equal((await prepare({...input,readAllocation:async()=>{throw Error('offline');}})).kind,'WAIT');
 });
+
+test('allocation cancellation releases caller even when provider never responds',{timeout:2000},async()=>{
+ const controller=new AbortController();
+ let entered,providerSignal;
+ const started=new Promise(resolve=>{entered=resolve;});
+ const pending=prepare({...input,signal:controller.signal,readAllocation:(_identity,{signal})=>{
+  providerSignal=signal;entered();return new Promise(()=>{});
+ }});
+ await started;
+ controller.abort();
+ const result=await pending;
+ assert.equal(providerSignal.aborted,true);
+ assert.equal(result.kind,'WAIT');
+ assert.equal(result.code,'MAX2_CONTEXT_PREFLIGHT_ALLOCATION_TIMEOUT_OR_ABORT');
+});

@@ -28,8 +28,20 @@ export async function prepareMax2ContextPreflight({request,readAllocation,tokeni
   signal?.throwIfAborted();
   if(await verifyAuthority(expected)!==true)return wait('MAX2_CONTEXT_PREFLIGHT_AUTHORITY_REVOKED');
   // Allocation is read after tokenization to minimize residency staleness.
-  // The trusted callback must implement its own bounded read and cancellation.
-  const allocation=structuredClone(await readAllocation(expected,{signal}));
+  const controller=new AbortController();
+  let resolveAbort;
+  const aborted=new Promise(resolve=>{resolveAbort=resolve;});
+  const abort=()=>{controller.abort();resolveAbort(null);};
+  signal?.addEventListener('abort',abort,{once:true});
+  if(signal?.aborted)abort();
+  let timer,allocation;
+  try{
+   const timeout=new Promise(resolve=>{timer=setTimeout(()=>{controller.abort();resolve(null);},4000);});
+   const observed=await Promise.race([Promise.resolve().then(()=>controller.signal.aborted?null:
+    readAllocation(expected,{signal:controller.signal})),aborted,timeout]);
+   if(controller.signal.aborted||!observed)return wait('MAX2_CONTEXT_PREFLIGHT_ALLOCATION_TIMEOUT_OR_ABORT');
+   allocation=structuredClone(observed);
+  }finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);}
   signal?.throwIfAborted();
   if(await verifyAllocation(allocation,expected)!==true)
    return wait('MAX2_CONTEXT_PREFLIGHT_ALLOCATION_UNVERIFIED');
