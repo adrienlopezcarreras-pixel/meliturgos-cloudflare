@@ -81,9 +81,9 @@ test('real Git CLI preserves exact paths and bytes and pushes one local-only bat
   writeFileSync(join(work,' leading.txt'),'fixture');git(work,'add','.');git(work,'commit','-m','second change');
   const head=git(work,'rev-parse','HEAD');
   const dry=cli(head,base);assert.equal(dry.status,'READY');assert.equal(dry.commits,2);assert.deepEqual(dry.files,[' leading.txt','dist/MEL-Computer-Companion.ps1']);
-  assert.equal(git(remote,'rev-parse','refs/heads/fix/batch'),base);
+  assert.equal(git(dir,'--git-dir',remote,'rev-parse','refs/heads/fix/batch'),base);
   assert.equal(cli(head,base,'--apply').status,'PUBLISHED');
-  assert.equal(git(remote,'rev-parse','refs/heads/fix/batch'),head);
+  assert.equal(git(dir,'--git-dir',remote,'rev-parse','refs/heads/fix/batch'),head);
   assert.equal(cli(head,head,'--apply').status,'UNCHANGED_SHA');
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
