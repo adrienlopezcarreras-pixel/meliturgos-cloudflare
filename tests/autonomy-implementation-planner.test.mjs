@@ -1110,7 +1110,7 @@ test('media.fixture.verify',async()=>{const id='media.fixture.verify';assert.equ
     workerSha,teacherRequestId:'approved-request',deviceId:implementationSpec.deviceId,model:implementationSpec.model,
     modelDigest:implementationSpec.modelDigest,requestDigest};
    assert.equal(receipt.operationId,'local-'+await planSha256(JSON.stringify(identity)));
-   for(const changed of [{...identity,model:b.model},{...identity,modelDigest:b.modelDigest},{...identity,deviceId:'pc-2'}]){
+   for(const changed of [{...identity,model:a.model},{...identity,modelDigest:a.modelDigest},{...identity,deviceId:'pc-2'}]){
     assert.notEqual(receipt.operationId,'local-'+await planSha256(JSON.stringify(changed)));
    }
    assert.equal(terminal.result_json.bridge_preparation.mentor.provenance.model,implementationSpec.model);
@@ -1130,8 +1130,8 @@ test('media.fixture.verify',async()=>{const id='media.fixture.verify';assert.equ
     readiness:{ok:true,execution_policy:'LOCAL_ONLY',device_id:'pc-1',profile:'light',
      adaptive_telemetry:{cpu_percent:5,free_ram_mb:8192,active_jobs:0,observed_at:Date.now(),gpu_available:false}}});
    assert.equal(fresh.model,b.model);
-   assert.notEqual(fresh.model,implementationSpec.model);
-   // A new advisory preference must not replace the already journaled grant.
+   assert.equal(fresh.model,implementationSpec.model);
+   // A renewed recommendation must not replace the already journaled grant.
    const before=structuredClone(terminal.result_json.max2_local_journal);
    const resumed=await run();
    assert.equal(resumed.kind,'MAX2_BRIDGE_PACKAGE_PREPARED');
@@ -1158,7 +1158,7 @@ test('media.fixture.verify',async()=>{const id='media.fixture.verify';assert.equ
    const receipt=terminal.result_json.max2_local_journal[version===8?1:2];
    const row=await db.prepare('SELECT result_json FROM computer_commands WHERE id=?').bind(receipt.commandId).first();
    if(adaptiveFixture){
-    for(const patch of [{model:b.model},{model_digest:b.modelDigest}]){
+    for(const patch of [{model:a.model},{model_digest:a.modelDigest}]){
      const altered=JSON.parse(row.result_json);
      Object.assign(altered.outputs[0],patch);
      await db.prepare('UPDATE computer_commands SET result_json=? WHERE id=?').bind(JSON.stringify(altered),receipt.commandId).run();
