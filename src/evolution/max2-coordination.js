@@ -5,6 +5,7 @@ import {candidateLaunch} from './max2-candidate-qualification.js';
 // model, a second submission, a publication or a change to the owner latch.
 import {readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
 import {normalizeMax2OwnerCutover} from './max2-owner-cutover.js';
+import {readMax2OwnerActionRequest} from './max2-owner-action-request.js';
 
 // Projection for CORE only. The executor rechecks the lease, job, revision,
 // consent and PC independently. No raw device, credential or launch digest.
@@ -498,6 +499,15 @@ function ownerPreflightNotice(jobs,control,watchdog,now) {
 // never render a database error, model text, job prompt or command identifier.
 export function coreMessages({control,access,council,watchdog,active,jobs=[],supervision,now=Date.now()}) {
   const messages=[];
+  const ownerJob=readMax2OwnerActionRequest(active)?active:jobs.find(job=>readMax2OwnerActionRequest(job));
+  const ownerRequest=readMax2OwnerActionRequest(ownerJob);
+  if(ownerRequest&&ownerRequest.requestedAt<=now)messages.push({
+    at:ownerRequest.requestedAt,key:'owner-action-'+ownerRequest.requestedAt,
+    title:title(roadmapLabel(ownerJob)),
+    text:ownerRequest.action==='cancel'
+      ?'La suppression de la mission est demandée. La confirmation de l’arrêt du Companion reste nécessaire.'
+      :'Le passage à la mission suivante est demandé. La confirmation de l’arrêt du Companion reste nécessaire.',
+  });
   const chatNotice=!active && ownerPreflightNotice(jobs,control,watchdog,now);
   if(chatNotice)messages.push(chatNotice);
   const row=!active&&Array.isArray(jobs)&&jobs.find(j=>j?.id===watchdog?.last_job_id);

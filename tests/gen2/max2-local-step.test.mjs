@@ -500,7 +500,7 @@ test('a SUCCEEDED plan requires a consistent recorded claim and cannot be replay
 
 import {assertRunningHeartbeat} from '../helpers/max2-running-heartbeat.mjs';
 test('MAX2 heartbeat during the running command check uses the device read time',()=>pinnedClaimFixture(async f=>{
- await assertRunningHeartbeat({...f,fence:await f.read()});
+ await assertRunningHeartbeat({...f,fence:await f.read(),expectPlan:true});
 }));
 
 import {MAX2_RUNNING_BEAT_SQL,MAX2_DEVICE_NOW_SQL} from '../../src/evolution/max2-running-heartbeat.js';

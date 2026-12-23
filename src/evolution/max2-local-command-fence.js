@@ -72,6 +72,7 @@ export async function readMax2LocalCommandClaimFence({env,row,plan,now=Date.now(
   const raw=live?live.raw:await db.prepare('SELECT id,status,requested_by,updated_at,result_json FROM dev_jobs WHERE id=?').bind(g.jobId).first();
   if(!raw||raw.id!==g.jobId||!['TEACHER_APPROVED','REPAIR_REQUIRED'].includes(raw.status)||typeof raw.result_json!=='string')return reject();
   const j=JSON.parse(raw.result_json),job={...raw,result_json:j};
+  if(j.max2_owner_action_request!=null)return reject('MAX2_OWNER_ACTION_REQUESTED');
   const auth=live?await max2OwnerCutoverFromRow(control,job,{now,required:true}):
    await readMax2OwnerCutover(db,job,{now,required:true});
   if(!auth.allowed||JSON.stringify(auth.grant)!==JSON.stringify(g)||

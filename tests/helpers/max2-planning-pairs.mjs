@@ -16,10 +16,10 @@ export async function inspectControlHistory(f,prior,read){
  assert.ok(await inspect());
  assert.deepEqual(await read(),prior);
 }
-export async function parkControlHistory(f,prior,read,isolated=false){
+export async function parkControlHistory(f,prior,read,ownerTick=null){
  const {parkInterruptedPlan}=await import('../../src/evolution/max2-incomplete-code.js');
  let historic;
- if(isolated){
+ if(ownerTick){
   historic=await f.db.prepare("SELECT * FROM computer_commands WHERE id='historic'").first();
   assert.equal(historic.status,'RUNNING');
   const r=prior.result_json.max2_local_journal.at(-1);
@@ -28,10 +28,15 @@ export async function parkControlHistory(f,prior,read,isolated=false){
    receipt:{command_id:r.commandId,device_id:r.deviceId,action:'sovereignty.ai.invoke',deadline_at:r.deadlineAt},
    diagnosis:{command_id:r.commandId,device_id:r.deviceId,outcome:'FAILED'}};
   await f.db.prepare("UPDATE mel_sovereignty_runtime_state SET state_json=? WHERE id='companion-ai-prevalidation:remote-receipt'").bind(JSON.stringify(slot)).run();
+  const {createMax2OwnerActionRequest}=await import('../../src/evolution/max2-owner-action-request.js');
+  const pending=createMax2OwnerActionRequest(prior,'skip');
+  assert.ok(pending);
+  await f.canonical.update(prior.id,{result_json:{...prior.result_json,max2_owner_action_request:pending}},{expected:prior});
+  prior=await read();
  }
  await f.db.prepare("UPDATE computer_devices SET metadata=json_set(metadata,'$.engine_heartbeat_at',?,'$.local_compute_telemetry.observed_at',?) WHERE id='pc-1'")
   .bind(Date.now(),Date.now()).run();
- const attempt=()=>parkInterruptedPlan({env:f.env,job:prior,runtimeLeaseOwner:f.lease});
+ const attempt=()=>parkInterruptedPlan({env:f.env,job:prior,runtimeLeaseOwner:f.lease,...(ownerTick?{ownerAction:'skip'}:{})});
  const first=await f.db.prepare("SELECT result_json FROM computer_commands WHERE id='planned-0'").first();
  const batch=f.db.batch;
  let raced=false;
@@ -45,14 +50,21 @@ export async function parkControlHistory(f,prior,read,isolated=false){
  try{assert.equal(await attempt(),null);assert.ok(raced);}
  finally{f.db.batch=batch;await f.db.prepare("UPDATE computer_commands SET result_json=? WHERE id='planned-0'").bind(first.result_json).run();}
  assert.deepEqual(await read(),prior);
- const result=await attempt();
- assert.equal(result?.kind,'LOCAL_TEACHER_STALE_ARCHIVED',JSON.stringify(result));
+ if(ownerTick){
+  const device=await f.db.prepare("SELECT metadata FROM computer_devices WHERE id='pc-1'").first();
+  await f.db.prepare("UPDATE computer_devices SET metadata=json_set(metadata,'$.remote_access_enabled',json('false')) WHERE id='pc-1'").run();
+  assert.equal((await ownerTick()).max2.code,'MAX2_OWNER_ACTION_PENDING');
+  assert.deepEqual(await read(),prior);
+  await f.db.prepare("UPDATE computer_devices SET metadata=? WHERE id='pc-1'").bind(device.metadata).run();
+ }
+ const result=ownerTick?(await ownerTick()).max2:await attempt();
+ assert.equal(result?.kind,ownerTick?'LOCAL_TEACHER_OWNER_ACTION':'LOCAL_TEACHER_STALE_ARCHIVED',JSON.stringify(result));
  const saved=await read();
- assert.equal(saved.status,'PLANNING');
+ assert.equal(saved.status,ownerTick?'QUEUED':'PLANNING');
  const archive=await f.db.prepare('SELECT metadata_json FROM dev_bridge_state WHERE bridge_id=?').bind(saved.result_json.max2_control_interruption.archive).first();
  assert.deepEqual(JSON.parse(archive.metadata_json).job,JSON.parse(JSON.stringify(prior)));
  assert.equal(f.dispatches(),2);
- if(isolated)assert.deepEqual(await f.db.prepare("SELECT * FROM computer_commands WHERE id='historic'").first(),historic);
+ if(ownerTick)assert.deepEqual(await f.db.prepare("SELECT * FROM computer_commands WHERE id='historic'").first(),historic);
 }
 
 export function planningPairFixture({planInputs,rotatedApproval,fixture}){

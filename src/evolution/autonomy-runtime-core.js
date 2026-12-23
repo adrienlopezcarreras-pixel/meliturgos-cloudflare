@@ -1097,6 +1097,14 @@ async function resumeOwnerPreflight({env,job,runtimeLeaseOwner,signal,fetchImpl}
 async function prepareMax2TeacherFromScheduler({env,job,runtimeLeaseOwner,signal,fetchImpl}) {
   const wait = code => ({handled:true,kind:'WAIT',code,advanced:false,
     releaseAuthorized:false,cloudFallbackAllowed:false});
+  if(job?.result_json?.max2_owner_action_request!=null){
+    const {readMax2OwnerActionRequest}=await import('./max2-owner-action-request.js');
+    const request=readMax2OwnerActionRequest(job);
+    if(!request)return wait('MAX2_OWNER_ACTION_INVALID');
+    const {parkInterruptedPlan}=await import('./max2-incomplete-code.js');
+    const parked=await parkInterruptedPlan({env,job,runtimeLeaseOwner,signal,ownerAction:request.action});
+    return parked||wait('MAX2_OWNER_ACTION_PENDING');
+  }
   if(job?.status==='TEACHER_APPROVED'&&localTeacherEnabled(env)){
     if(job.result_json?.work_dag?.status==='RUNNING'&&job.result_json?.max2_local_journal?.length){
       const {parkInterruptedPlan}=await import('./max2-incomplete-code.js');

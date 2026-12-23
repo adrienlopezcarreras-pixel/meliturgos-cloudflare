@@ -242,14 +242,17 @@ export function registerCodeRejection({fixture,sha,oldIsolatedReview}){
      repository:canonical,roadmap:[item,proofRecipeRoadmapItem({id:'GEN2-16',title:'Module Lab',priority:'P0'})]
     });
     const busy=await invoke();
-    assert.equal(busy.status,409);
-    assert.equal((await busy.json()).code,'AUTONOMY_MISSION_BUSY');
+    assert.equal(busy.status,202);
+    assert.equal((await busy.json()).tick.status,'MISSION_STOP_REQUESTED');
+    const requested=await read();
+    assert.equal(requested.status,'TEACHER_APPROVED');
+    assert.equal(requested.result_json.max2_owner_action_request.action,ownerAction);
     assert.equal(await releaseAutonomyRuntimeLease({db,owner:f.lease}),true);
     const isolation=await db.prepare("SELECT id,state_json FROM mel_sovereignty_runtime_state WHERE id GLOB 'max2:inference-isolated:*'").first();
     await db.prepare("UPDATE mel_sovereignty_runtime_state SET state_json=json_set(state_json,'$.replay_safe',json('true')) WHERE id=?").bind(isolation.id).run();
     const unproven=await invoke();
-    assert.equal(unproven.status,409);
-    assert.deepEqual(await read(),before);
+    assert.equal(unproven.status,202);
+    assert.deepEqual(await read(),requested);
     await db.prepare("UPDATE mel_sovereignty_runtime_state SET state_json=? WHERE id=?").bind(isolation.state_json,isolation.id).run();
     const previousBatch=db.batch;
     let raced=false;
@@ -257,9 +260,9 @@ export function registerCodeRejection({fixture,sha,oldIsolatedReview}){
      if(commands.length===3){raced=true;await write({...current,paused:true,owner_stopped:true});}
      return previousBatch.call(db,commands);
     };
-    try{assert.equal((await invoke()).status,409);assert.ok(raced);}
+    try{assert.equal((await invoke()).status,202);assert.ok(raced);}
     finally{db.batch=previousBatch;await write(current);}
-    assert.deepEqual(await read(),before);
+    assert.deepEqual(await read(),requested);
     const response=await invoke();
     assert.equal(response.status,200,JSON.stringify(await response.clone().json()));
     const result=await response.json(),saved=await read();
@@ -269,7 +272,7 @@ export function registerCodeRejection({fixture,sha,oldIsolatedReview}){
     assert.equal(saved.result_json[ownerAction==='cancel'?'autonomy_owner_cancel':'autonomy_owner_skip'].previous_status,'TEACHER_APPROVED');
     const archived=await db.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id=? AND status='INTERRUPTED'")
      .bind(saved.result_json.max2_control_interruption.archive).first();
-    assert.deepEqual(JSON.parse(archived.metadata_json).job.result_json,before.result_json);
+    assert.deepEqual(JSON.parse(archived.metadata_json).job.result_json,requested.result_json);
     assert.deepEqual(await rows(),old);
     assert.equal(f.dispatches(),turn);
     return;

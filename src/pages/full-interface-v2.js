@@ -1985,6 +1985,7 @@ async function autonomyAction(button,url,body,label,feedback=qs('#mobileAutonomy
       const on=observed?.control?.max_autonomy;
       const text=typeof on!=='boolean'?'État inconnu, relecture nécessaire':on?'MAX2 autorisé : attente des preuves locales et Teacher.':'MAX2 arrêté';
       if(feedback)feedback.textContent=text;
+    }else if(d?.tick?.status==='MISSION_STOP_REQUESTED'){if(feedback)feedback.textContent=label+' : demande enregistrée ; arrêt du Companion et mise à jour de la mission en attente de confirmation.';
     }else if(String(url).includes('/api/gen2/autonomy/tick')||d?.mission_request==='RUNTIME_TICK'){if(feedback)feedback.textContent=autonomyCycleFeedback(label,d?.tick);
       if(typeof rememberCycleFeedback==='function')rememberCycleFeedback(feedback,observed);
     }else{const st=d?.tick?.status||d?.tick?.job?.status||d?.control?.status||'';if(feedback)feedback.textContent=label+' : OK'+(st?' ('+st+')':'')}if(qs('#desktopActivityPanel')&&!qs('#desktopActivityPanel').hidden)showActivity(qs('#desktopActivityBody'));return d;

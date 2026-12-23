@@ -381,6 +381,65 @@ test('owner cannot defer a mission while Companion execution is active', async (
   assert.equal((await f.repository.get(created.id)).status, 'PLANNING');
 });
 
+test('owner can persist and replace a pending MAX2 plan stop without claiming it has stopped', async () => {
+  const f = fixture();
+  const created = await f.repository.create({
+    id:'pending-max2-owner-action', requested_by:'mel-autonomy', goal:'fixture',
+    optional_context:{roadmap_id:'TEST-API-01'},
+  });
+  const receipt = {schema:'mel.max2.local-receipt/v1',nodeId:'max2-plan-1',commandId:'command-1',
+    deviceId:'pc-1',sessionId:'session-1',planDigest:'a'.repeat(64)};
+  await f.repository.update(created.id, {status:'TEACHER_APPROVED',result_json:{
+    teacher_bridge:{status:'ANSWERED'},work_dag:{job_id:created.id,status:'RUNNING',
+      max2_execution_policy:'LOCAL_ONLY',nodes:[{id:'max2-plan-1',status:'RUNNING'}]},
+    max2_local_journal:[receipt],
+  }}, {expected:created});
+  const request = action => maybeHandleAutonomyApi(new Request(`http://mel/api/gen2/autonomy/${action}`, {
+    method:'POST',headers:{authorization:authHeader()},
+  }), f.env, {repository:f.repository,roadmap:TEST_ROADMAP,
+    autonomyControlState:{control:{paused:true,max_autonomy:false,owner_stopped:true}}});
+  const first = await request('next-mission');
+  assert.equal(first.status,202);
+  const body = await first.json();
+  assert.equal(body.tick.status,'MISSION_STOP_REQUESTED');
+  assert.match(body.state.core_messages.find(message=>message.key.startsWith('owner-action-')).text,/confirmation.*nécessaire/);
+  const pending = await f.repository.get(created.id);
+  assert.equal(pending.status,'TEACHER_APPROVED');
+  assert.equal(pending.result_json.max2_owner_action_request.action,'skip');
+  assert.deepEqual(pending.result_json.max2_local_journal,[receipt]);
+  assert.equal((await request('next-mission')).status,202);
+  assert.equal((await f.repository.get(created.id)).updated_at,pending.updated_at);
+  assert.equal((await request('delete-mission')).status,202);
+  assert.equal((await f.repository.get(created.id)).result_json.max2_owner_action_request.action,'cancel');
+  assert.equal(f.aiCalls.length,0);
+});
+
+test('a busy runtime lease does not lose a pending owner stop request in D1', async t => {
+  const {sqliteD1}=await import('./helpers/sqlite-d1.mjs');
+  const {tryAcquireAutonomyRuntimeLease}=await import('../src/evolution/autonomy-runtime-lease.js');
+  const db=sqliteD1();
+  t.after(()=>db.close());
+  const f=fixture();
+  f.env.DB=db;
+  f.repository=new D1DevJobRepository(db);
+  const job=await f.repository.create({id:'busy-max2-plan',requested_by:'mel-autonomy',goal:'fixture',
+    optional_context:{roadmap_id:'TEST-API-01'}});
+  await f.repository.update(job.id,{status:'TEACHER_APPROVED',result_json:{
+    teacher_bridge:{status:'ANSWERED'},work_dag:{job_id:job.id,status:'RUNNING',
+      max2_execution_policy:'LOCAL_ONLY',nodes:[{id:'max2-plan-1',status:'RUNNING'}]},
+    max2_local_journal:[{schema:'mel.max2.local-receipt/v1',nodeId:'max2-plan-1',commandId:'command-1',
+      deviceId:'pc-1',sessionId:'session-1',planDigest:'a'.repeat(64)}],
+  }},{expected:job});
+  assert.equal((await tryAcquireAutonomyRuntimeLease({db,owner:'busy'})).acquired,true);
+  const response=await maybeHandleAutonomyApi(new Request('http://mel/api/gen2/autonomy/next-mission',{
+    method:'POST',headers:{authorization:authHeader()},
+  }),f.env,{repository:f.repository,roadmap:TEST_ROADMAP});
+  assert.equal(response.status,202);
+  const saved=await f.repository.get(job.id);
+  assert.equal(saved.status,'TEACHER_APPROVED');
+  assert.equal(saved.result_json.max2_owner_action_request.action,'skip');
+});
+
 for (const [action, expectedStatus, marker] of [
   ['delete-mission', 'CANCELLED', 'autonomy_owner_cancel'],
   ['next-mission', 'QUEUED', 'autonomy_owner_skip'],
