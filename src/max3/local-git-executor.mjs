@@ -16,7 +16,7 @@ const ast = source => JSON.stringify(parse(source, { ecmaVersion: 'latest', sour
   (key, value) => ['start', 'end', 'raw'].includes(key) ? undefined : value);
 const expectedAst = ast(expected);
 
-async function command(program, args, cwd) {
+async function command(program, args, cwd, { trim = true } = {}) {
   try {
     const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
     delete env.NODE_TEST_CONTEXT;
@@ -30,7 +30,7 @@ async function command(program, args, cwd) {
       env,
       windowsHide: true,
     });
-    return result.stdout.trimEnd();
+    return trim ? result.stdout.trimEnd() : result.stdout;
   } catch (error) {
     throw Object.assign(new Error('MAX3_LOCAL_COMMAND_FAILED'), {
       code: 'MAX3_LOCAL_COMMAND_FAILED', exit_code: error.code,
@@ -56,7 +56,7 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
   try { if (ast(proposal.after) !== expectedAst) fail('MAX3_GIT_EDIT_INVALID'); }
   catch { fail('MAX3_GIT_EDIT_INVALID'); }
 
-  const git = (args, cwd = repoRoot) => command('git', ['-c', `core.hooksPath=${devNull}`, ...args], cwd);
+  const git = (args, cwd = repoRoot, options) => command('git', ['-c', `core.hooksPath=${devNull}`, ...args], cwd, options);
   const authorize = async () => {
     if (await assertAuthority() !== true) fail('MAX3_AUTHORITY_REQUIRED');
   };
@@ -69,11 +69,53 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
   };
   await authorize();
   await checkHead();
-  if (await git(['for-each-ref', '--format=%(refname)', resultRef])) fail('MAX3_GIT_ALREADY_RECORDED');
   const common = await git(['rev-parse', '--path-format=absolute', '--git-common-dir']);
   const root = path.join(common, 'max3-worktrees');
-  const worktree = path.join(root, commandId);
   await mkdir(root, { recursive: true });
+  if (await git(['for-each-ref', '--format=%(refname)', resultRef])) {
+    const commitSha = await git(['rev-parse', '--verify', `${resultRef}^{commit}`]);
+    if (!/^[a-f0-9]{40}$/.test(commitSha) ||
+        await git(['rev-list', '--parents', '-n', '1', commitSha]) !== `${commitSha} ${baseSha}` ||
+        await git(['diff', '--name-status', '--no-renames', baseSha, commitSha, '--']) !== `M\t${target}`)
+      fail('MAX3_GIT_RECORDED_COMMIT_INVALID');
+    const original = await git(['show', `${baseSha}:${target}`], repoRoot, { trim: false });
+    const committed = await git(['show', `${commitSha}:${target}`], repoRoot, { trim: false });
+    if (original.split(before).length !== 2 || committed !== original.replace(before, proposal.after))
+      fail('MAX3_GIT_RECORDED_COMMIT_INVALID');
+    await authorize();
+    const verification = path.join(root, `${commandId}-verify`);
+    try { await mkdir(verification); }
+    catch (error) {
+      if (error?.code === 'EEXIST') fail('MAX3_GIT_RECONCILIATION_WORKTREE_EXISTS');
+      throw error;
+    }
+    await git(['worktree', 'add', '--detach', '--', verification, commitSha]);
+    try {
+      const verifiedFile = path.join(verification, ...target.split('/'));
+      const verificationRoot = await realpath(verification);
+      if (!(await lstat(verifiedFile)).isFile() ||
+          !(await realpath(verifiedFile)).startsWith(verificationRoot + path.sep) ||
+          await readFile(verifiedFile, 'utf8') !== committed)
+        fail('MAX3_GIT_PATH_INVALID');
+      await authorize();
+      await command(process.execPath, [referenceTest], verification);
+      await authorize();
+      await command(process.execPath, ['--test', 'tests/domain-audit.test.mjs'], verification);
+      if (await readFile(verifiedFile, 'utf8') !== committed ||
+          await git(['status', '--porcelain=v1', '--untracked-files=all'], verification) ||
+          await git(['rev-parse', 'HEAD'], verification) !== commitSha)
+        fail('MAX3_GIT_SCOPE_CHANGED');
+      await authorize();
+      await checkHead();
+      if (await git(['rev-parse', '--verify', `${resultRef}^{commit}`]) !== commitSha)
+        fail('MAX3_GIT_RECORDED_COMMIT_CHANGED');
+      return { commit_sha: commitSha, base_sha: baseSha, worker_sha: workerSha,
+        path: target, tests: ['max3-audit-regression', 'domain-audit'], result_ref: resultRef };
+    } finally {
+      await git(['worktree', 'remove', '--', verification]);
+    }
+  }
+  const worktree = path.join(root, commandId);
   await mkdir(worktree);
   await git(['fetch', '--no-tags', '--no-write-fetch-head', remote, ref]);
   await git(['worktree', 'add', '--detach', '--', worktree, baseSha]);

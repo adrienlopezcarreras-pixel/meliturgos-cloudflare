@@ -62,7 +62,65 @@ test('MAX3 adapter tests the scoped edit before committing directly on the expec
     ['src/diagnostics/domain-audit.js']);
   assert.ok((await readFile(path.join(f.repo, 'src/diagnostics/domain-audit.js'), 'utf8')).includes(originalLine));
   assert.equal(run(f.repo, 'rev-parse', 'HEAD'), f.baseSha);
-  await assert.rejects(executeMax3AuditEdit(options(f)), { code: 'MAX3_GIT_ALREADY_RECORDED' });
+  const reconciled = await executeMax3AuditEdit(options(f));
+  assert.deepEqual(reconciled, result);
+  assert.equal(run(f.repo, 'rev-parse', result.result_ref), result.commit_sha);
+  assert.equal(run(f.repo, 'worktree', 'list', '--porcelain').match(/^worktree /gm).length, 1);
+});
+
+test('MAX3 refuses a recorded ref that is not the authorized edit', async t => {
+  const f = await fixture(t);
+  run(f.repo, 'update-ref', `refs/max3/${commandId}`, f.baseSha);
+  await assert.rejects(executeMax3AuditEdit(options(f)), { code: 'MAX3_GIT_RECORDED_COMMIT_INVALID' });
+  assert.equal(run(f.repo, 'rev-parse', `refs/max3/${commandId}`), f.baseSha);
+});
+
+test('MAX3 refuses a recorded commit with extra changes in the permitted file', async t => {
+  const f = await fixture(t);
+  const file = path.join(f.repo, 'src/diagnostics/domain-audit.js');
+  await writeFile(file, (await readFile(file, 'utf8')).replace(originalLine, correctedLine) + '\n// extra\n');
+  run(f.repo, 'add', 'src/diagnostics/domain-audit.js');
+  run(f.repo, 'commit', '-m', 'forged');
+  const forged = run(f.repo, 'rev-parse', 'HEAD');
+  run(f.repo, 'update-ref', `refs/max3/${commandId}`, forged);
+  await assert.rejects(executeMax3AuditEdit(options(f)), { code: 'MAX3_GIT_RECORDED_COMMIT_INVALID' });
+  assert.equal(run(f.repo, 'rev-parse', `refs/max3/${commandId}`), forged);
+});
+
+test('MAX3 rechecks tests before accepting a recorded commit', async t => {
+  const f = await fixture(t, { failTest: true });
+  const file = path.join(f.repo, 'src/diagnostics/domain-audit.js');
+  await writeFile(file, (await readFile(file, 'utf8')).replace(originalLine, correctedLine));
+  run(f.repo, 'add', 'src/diagnostics/domain-audit.js');
+  run(f.repo, 'commit', '-m', 'unverified');
+  const commit = run(f.repo, 'rev-parse', 'HEAD');
+  run(f.repo, 'update-ref', `refs/max3/${commandId}`, commit);
+  await assert.rejects(executeMax3AuditEdit(options(f)), { code: 'MAX3_LOCAL_COMMAND_FAILED' });
+  assert.equal(run(f.repo, 'rev-parse', `refs/max3/${commandId}`), commit);
+});
+
+test('MAX3 refuses to reconcile a recorded commit after authority is revoked', async t => {
+  const f = await fixture(t);
+  const result = await executeMax3AuditEdit(options(f));
+  await assert.rejects(executeMax3AuditEdit(options(f, async () => false)), { code: 'MAX3_AUTHORITY_REQUIRED' });
+  assert.equal(run(f.repo, 'rev-parse', result.result_ref), result.commit_sha);
+});
+
+test('MAX3 does not run two reconciliations of the same command concurrently', async t => {
+  const f = await fixture(t);
+  const result = await executeMax3AuditEdit(options(f));
+  let release, started, checks = 0;
+  const gate = new Promise(resolve => { release = resolve; });
+  const ready = new Promise(resolve => { started = resolve; });
+  const first = executeMax3AuditEdit(options(f, async () => {
+    if (++checks === 3) { started(); await gate; }
+    return true;
+  }));
+  try {
+    await ready;
+    await assert.rejects(executeMax3AuditEdit(options(f)), { code: 'MAX3_GIT_RECONCILIATION_WORKTREE_EXISTS' });
+  } finally { release(); }
+  assert.deepEqual(await first, result);
 });
 
 test('MAX3 adapter refuses a concurrent remote update before applying the edit', async t => {

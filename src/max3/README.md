@@ -24,3 +24,9 @@ proposition précise peut être appliquée dans un worktree, testée et commité
 localement par Companion. Ces étapes ont été exercées avec une réponse Qwen
 simulée ; l'admission exacte du contexte, la CI du commit et la qualification
 physique restent à prouver. Un reçu Git ne clôt pas la mission.
+Une référence `refs/max3/<commande>` déjà enregistrée peut être réconciliée
+sans nouveau commit après contrôle du parent et du contenu exact, puis
+réexécution des tests sous autorité dans un worktree distinct. Une interruption
+avant l'enregistrement de cette référence ou pendant sa vérification exige
+encore une réconciliation ; un worktree de vérification existant n'est pas
+réutilisé automatiquement.
