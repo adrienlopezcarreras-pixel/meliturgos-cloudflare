@@ -1,0 +1,110 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { lstat, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { devNull } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parse } from 'acorn';
+
+const execFileAsync = promisify(execFile);
+const target = 'src/diagnostics/domain-audit.js';
+const before = 'const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS);';
+const expected = 'const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS && time(row?.created_at) <= now);';
+const referenceTest = fileURLToPath(new URL('../../scripts/max3-audit-regression.mjs', import.meta.url));
+const fail = code => { throw Object.assign(new Error(code), { code }); };
+const ast = source => JSON.stringify(parse(source, { ecmaVersion: 'latest', sourceType: 'module' }),
+  (key, value) => ['start', 'end', 'raw'].includes(key) ? undefined : value);
+const expectedAst = ast(expected);
+
+async function command(program, args, cwd) {
+  try {
+    const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+    delete env.NODE_TEST_CONTEXT;
+    delete env.NODE_OPTIONS;
+    delete env.NODE_PATH;
+    delete env.GIT_DIR;
+    delete env.GIT_WORK_TREE;
+    delete env.GIT_INDEX_FILE;
+    const result = await execFileAsync(program, args, {
+      cwd, timeout: 110_000, maxBuffer: 1024 * 1024,
+      env,
+      windowsHide: true,
+    });
+    return result.stdout.trimEnd();
+  } catch (error) {
+    throw Object.assign(new Error('MAX3_LOCAL_COMMAND_FAILED'), {
+      code: 'MAX3_LOCAL_COMMAND_FAILED', exit_code: error.code,
+      stderr: String(error.stderr || '').slice(0, 4000),
+    });
+  }
+}
+
+// Only the Companion command handler may supply the authority callback.
+export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseSha, workerSha,
+  commandId, proposal, assertAuthority } = {}) {
+  if (typeof assertAuthority !== 'function') fail('MAX3_AUTHORITY_CALLBACK_REQUIRED');
+  if (typeof repoRoot !== 'string' || !path.isAbsolute(repoRoot) ||
+      !/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(repository || '') ||
+      !/^candidate\/[A-Za-z0-9._/-]+$/.test(branch || '') ||
+      branch.includes('..') || branch.includes('//') || branch.endsWith('/') ||
+      !/^[a-f0-9]{40}$/.test(baseSha || '') || !/^[a-f0-9]{40}$/.test(workerSha || '') ||
+      !/^[a-f0-9-]{36}$/.test(commandId || '') ||
+      proposal?.base_sha !== baseSha || proposal?.path !== target || proposal?.before !== before ||
+      typeof proposal?.after !== 'string' || proposal.after.length > 500)
+    fail('MAX3_GIT_INPUT_INVALID');
+  try { if (ast(proposal.after) !== expectedAst) fail('MAX3_GIT_EDIT_INVALID'); }
+  catch { fail('MAX3_GIT_EDIT_INVALID'); }
+
+  const git = (args, cwd = repoRoot) => command('git', ['-c', `core.hooksPath=${devNull}`, ...args], cwd);
+  const authorize = async () => {
+    if (await assertAuthority() !== true) fail('MAX3_AUTHORITY_REQUIRED');
+  };
+  const remote = `https://github.com/${repository}.git`;
+  const ref = `refs/heads/${branch}`;
+  const resultRef = `refs/max3/${commandId}`;
+  const checkHead = async () => {
+    const value = await git(['ls-remote', '--exit-code', remote, ref]);
+    if (value !== `${baseSha}\t${ref}`) fail('MAX3_GIT_BASE_CHANGED');
+  };
+  await authorize();
+  await checkHead();
+  if (await git(['for-each-ref', '--format=%(refname)', resultRef])) fail('MAX3_GIT_ALREADY_RECORDED');
+  const common = await git(['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  const root = path.join(common, 'max3-worktrees');
+  const worktree = path.join(root, commandId);
+  await mkdir(root, { recursive: true });
+  await mkdir(worktree);
+  await git(['fetch', '--no-tags', '--no-write-fetch-head', remote, ref]);
+  await git(['worktree', 'add', '--detach', '--', worktree, baseSha]);
+  const file = path.join(worktree, ...target.split('/'));
+  const rootPath = await realpath(worktree);
+  if (!(await lstat(file)).isFile() || !(await realpath(file)).startsWith(rootPath + path.sep))
+    fail('MAX3_GIT_PATH_INVALID');
+  const original = await readFile(file, 'utf8');
+  if (original.split(before).length !== 2) fail('MAX3_GIT_SOURCE_CHANGED');
+  const changed = original.replace(before, proposal.after);
+
+  await authorize();
+  await checkHead();
+  await writeFile(file, changed, 'utf8');
+  await authorize();
+  await command(process.execPath, [referenceTest], worktree);
+  await authorize();
+  await command(process.execPath, ['--test', 'tests/domain-audit.test.mjs'], worktree);
+  if (await readFile(file, 'utf8') !== changed) fail('MAX3_GIT_TEST_MODIFIED_SOURCE');
+  const status = await git(['status', '--porcelain=v1', '--untracked-files=all'], worktree);
+  if (status !== ` M ${target}`) fail('MAX3_GIT_SCOPE_CHANGED');
+  await authorize();
+  await checkHead();
+  await git(['add', '--', target], worktree);
+  await git(['-c', 'user.name=MEL MAX3', '-c', 'user.email=max3@localhost',
+    'commit', '-m', 'fix(audit): exclude future chat events',
+    '-m', 'Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>'], worktree);
+  const commitSha = await git(['rev-parse', 'HEAD'], worktree);
+  if (await git(['rev-parse', 'HEAD^'], worktree) !== baseSha) fail('MAX3_GIT_PARENT_MISMATCH');
+  await authorize();
+  await git(['update-ref', '--create-reflog', resultRef, commitSha, '0'.repeat(40)]);
+  await git(['worktree', 'remove', '--', worktree]);
+  return { commit_sha: commitSha, base_sha: baseSha, worker_sha: workerSha,
+    path: target, tests: ['max3-audit-regression', 'domain-audit'], result_ref: resultRef };
+}

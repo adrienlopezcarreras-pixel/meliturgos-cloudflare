@@ -1,0 +1,120 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { executeMax3AuditEdit } from '../../src/max3/local-git-executor.mjs';
+
+const originalLine = 'const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS);';
+const correctedLine = 'const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS && time(row?.created_at) <= now);';
+const commandId = '12345678-1234-1234-1234-123456789abc';
+const run = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+
+async function fixture(t, { failTest = false } = {}) {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'max3-git-test-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const repo = path.join(root, 'repo'), remote = path.join(root, 'remote.git');
+  await mkdir(repo);
+  run(root, 'init', '--bare', remote);
+  run(repo, 'init', '-b', 'candidate/test');
+  run(repo, 'config', 'user.name', 'Test');
+  run(repo, 'config', 'user.email', 'test@localhost');
+  await mkdir(path.join(repo, 'src/diagnostics'), { recursive: true });
+  await mkdir(path.join(repo, 'tests'));
+  await writeFile(path.join(repo, 'package.json'), '{"type":"module"}\n');
+  await writeFile(path.join(repo, 'src/diagnostics/domain-audit.js'), `
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+const time = value => value;
+export function auditChat(events, { now }) {
+  ${originalLine}
+  return week.length ? [{ code: 'CHAT_RAW_TOOL_CALL_SHOWN',
+    evidence_refs: week.map(row => ({ id: row.id })) }] : [];
+}
+`);
+  await writeFile(path.join(repo, 'tests/domain-audit.test.mjs'),
+    `import test from 'node:test'; import assert from 'node:assert/strict'; test('existing', () => assert.equal(${failTest ? 'false' : 'true'}, true));\n`);
+  run(repo, 'add', '.');
+  run(repo, 'commit', '-m', 'fixture');
+  const baseSha = run(repo, 'rev-parse', 'HEAD');
+  run(repo, 'remote', 'add', 'fixture', remote);
+  run(repo, 'push', 'fixture', 'candidate/test');
+  run(repo, 'config', `url.${pathToFileURL(remote).href}.insteadOf`, 'https://github.com/test/repo.git');
+  return { repo, remote, baseSha };
+}
+
+function options(f, assertAuthority = async () => true) {
+  return { repoRoot: f.repo, repository: 'test/repo', branch: 'candidate/test', baseSha: f.baseSha,
+    workerSha: 'a'.repeat(40), commandId, assertAuthority,
+    proposal: { base_sha: f.baseSha, path: 'src/diagnostics/domain-audit.js', before: originalLine, after: correctedLine } };
+}
+
+test('MAX3 adapter tests the scoped edit before committing directly on the expected base', async t => {
+  const f = await fixture(t);
+  const result = await executeMax3AuditEdit(options(f));
+  assert.equal(run(f.repo, 'rev-parse', `${result.result_ref}^`), f.baseSha);
+  assert.equal(run(f.repo, 'rev-parse', result.result_ref), result.commit_sha);
+  assert.deepEqual(result.tests, ['max3-audit-regression', 'domain-audit']);
+  assert.deepEqual(run(f.repo, 'diff-tree', '--no-commit-id', '--name-only', '-r', result.commit_sha).split('\n'),
+    ['src/diagnostics/domain-audit.js']);
+  assert.ok((await readFile(path.join(f.repo, 'src/diagnostics/domain-audit.js'), 'utf8')).includes(originalLine));
+  assert.equal(run(f.repo, 'rev-parse', 'HEAD'), f.baseSha);
+  await assert.rejects(executeMax3AuditEdit(options(f)), { code: 'MAX3_GIT_ALREADY_RECORDED' });
+});
+
+test('MAX3 adapter refuses a concurrent remote update before applying the edit', async t => {
+  const f = await fixture(t);
+  let checks = 0;
+  const authority = async () => {
+    if (++checks !== 2) return true;
+    await writeFile(path.join(f.repo, 'concurrent.txt'), 'new commit\n');
+    run(f.repo, 'add', 'concurrent.txt');
+    run(f.repo, 'commit', '-m', 'concurrent');
+    run(f.repo, 'push', 'fixture', 'candidate/test');
+    return true;
+  };
+  await assert.rejects(executeMax3AuditEdit(options(f, authority)), { code: 'MAX3_GIT_BASE_CHANGED' });
+  const worktree = path.join(f.repo, '.git', 'max3-worktrees', commandId);
+  assert.ok((await readFile(path.join(worktree, 'src/diagnostics/domain-audit.js'), 'utf8')).includes(originalLine));
+});
+
+test('MAX3 adapter never commits after a failed test or revoked authority', async t => {
+  for (const reason of ['test', 'revoke']) {
+    const f = await fixture(t, { failTest: reason === 'test' });
+    let checks = 0;
+    const authority = async () => {
+      if (++checks === 5 && reason === 'revoke') throw new Error('REVOKED');
+      return true;
+    };
+    await assert.rejects(executeMax3AuditEdit(options(f, authority)));
+    const worktree = path.join(f.repo, '.git', 'max3-worktrees', commandId);
+    assert.equal(run(worktree, 'rev-parse', 'HEAD'), f.baseSha);
+  }
+});
+
+test('MAX3 adapter refuses missing authority and extra code before creating a worktree', async t => {
+  const f = await fixture(t);
+  await assert.rejects(executeMax3AuditEdit(options(f, async () => false)), { code: 'MAX3_AUTHORITY_REQUIRED' });
+  const forged = options(f);
+  forged.proposal.after += '\nprocess.exit(0);';
+  await assert.rejects(executeMax3AuditEdit(forged), { code: 'MAX3_GIT_EDIT_INVALID' });
+  assert.equal(run(f.repo, 'worktree', 'list', '--porcelain').match(/^worktree /gm).length, 1);
+});
+
+test('MAX3 adapter refuses a remote update after tests and before the commit', async t => {
+  const f = await fixture(t);
+  let checks = 0;
+  const authority = async () => {
+    if (++checks === 5) {
+      await writeFile(path.join(f.repo, 'concurrent.txt'), 'new commit\n');
+      run(f.repo, 'add', 'concurrent.txt');
+      run(f.repo, 'commit', '-m', 'concurrent');
+      run(f.repo, 'push', 'fixture', 'candidate/test');
+    }
+    return true;
+  };
+  await assert.rejects(executeMax3AuditEdit(options(f, authority)), { code: 'MAX3_GIT_BASE_CHANGED' });
+  const worktree = path.join(f.repo, '.git', 'max3-worktrees', commandId);
+  assert.equal(run(worktree, 'rev-parse', 'HEAD'), f.baseSha);
+});

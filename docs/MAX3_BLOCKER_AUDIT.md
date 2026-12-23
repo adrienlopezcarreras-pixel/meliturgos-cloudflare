@@ -33,6 +33,13 @@ il ne fait pas partie de la suite générale avant la correction. La requête
 Qwen inclut le cas de régression et un extrait du fichier, pas le fichier
 entier ; l'admission du contexte par le modèle reste à qualifier.
 
+Un adaptateur local borné à cette modification existe dans
+`src/max3/local-git-executor.mjs`. Il exige un contrôle d'autorité fourni par
+son appelant, vérifie le HEAD distant, teste avant de committer et conserve
+le commit sous une référence locale. Il n'est pas encore appelé par le
+runtime ou Companion : ses tests sur des dépôts jetables ne constituent pas
+une mission réelle, et aucun résultat ne doit être transmis comme tel.
+
 | Mécanisme MAX2 | Justification et impact observables | Décision MAX3 | Test ou travail restant |
 | --- | --- | --- | --- |
 | Deux modèles locaux dans `src/evolution/max2-one-click-policy.js` | Politique historique à deux manifestes ; la PR #4400 réduit certains plans V8 à un modèle mais ne supprime pas cette exigence. | Remplacer par un seul codeur, sans enseignant local. | Adaptateur local et preuve physique à créer. |
