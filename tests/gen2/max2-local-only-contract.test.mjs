@@ -59,12 +59,12 @@ test('identity and receipt fields must be strings, never coerced arrays or numbe
 
 test('completion metadata preserves older receipts and rejects contradictory local generation fields',()=>{
  const ok=fields=>isMax2LocalOutputComplete(fields,64);
- for(const fields of [{},{ok:true},{eval_count:63},{eval_count:64,done_reason:'stop'},
+ for(const fields of [{},{ok:true},{eval_count:63},{eval_count:63,done_reason:'stop'},
     {done:true,finish_reason:'STOP',truncated:false,success:true}])assert.equal(ok(fields),true);
  for(const key of ['ok','done','success','truncated','eval_count','done_reason','finish_reason','stop_reason']){
   for(const value of [null,[],{},'false',0,'',NaN])assert.equal(ok({[key]:value}),false,key);
  }
  for(const fields of [{done_reason:'length',finish_reason:'stop'},{success:false,ok:true},
-    {done:true,eval_count:64},{truncated:true,done_reason:'stop'},{stop_reason:'error'},
+    {done:true,eval_count:64},{eval_count:64,done_reason:'stop'},{truncated:true,done_reason:'stop'},{stop_reason:'error'},
     {eval_count:1.5},{eval_count:'63'},{eval_count:65,finish_reason:'stop'}])assert.equal(ok(fields),false);
 });

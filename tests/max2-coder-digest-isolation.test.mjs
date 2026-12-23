@@ -25,7 +25,7 @@ test('persistent coder outcomes cannot pool distinct digests of the same model',
 });
 
 
-test('persisted pinned observations drive the actual adaptive recommendation', async () => {
+test('pinned implementation remains on the coder despite poorer observed outcomes', async () => {
   const { recommendPinnedAdaptiveModel } = await import('../src/evolution/max2-adaptive-model-selector.js');
   const modelSpecs = [LOCAL_PC_CODER_MODEL, LOCAL_PC_MODEL].map((model, i) => ({ model, modelDigest: (i ? 'b' : 'a').repeat(64), deviceId: 'pc-1' }));
   const rows = [];
@@ -42,8 +42,8 @@ test('persisted pinned observations drive the actual adaptive recommendation', a
   assert.equal((await recommendPinnedAdaptiveModel(args)).model, LOCAL_PC_CODER_MODEL);
   const selected = await recommendPinnedAdaptiveModel({ ...args, coderIssueStats });
   assert.equal(selected.ok, true);
-  assert.equal(selected.model, LOCAL_PC_MODEL);
-  assert.equal(selected.modelDigest, modelSpecs[1].modelDigest);
+  assert.equal(selected.model, LOCAL_PC_CODER_MODEL);
+  assert.equal(selected.modelDigest, modelSpecs[0].modelDigest);
   assert.equal(selected.deviceId, 'pc-1');
   assert.equal(selected.cloudFallbackAllowed, false);
   assert.equal(selected.activationAuthorized, false);
