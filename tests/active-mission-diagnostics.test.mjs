@@ -133,7 +133,9 @@ test('rejected coder diagnostics expose only a bounded JSON shape, never model o
   await db.prepare('UPDATE computer_commands SET result_json=?').bind(JSON.stringify({outputs:[{text}]})).run();
   const rows=(await db.prepare(ACTIVE_MISSION_DIAGNOSTIC_SQL).all()).results;
   assert.doesNotMatch(JSON.stringify(rows),/PRIVATE|[a]{64}/);
-  return sanitizeActiveMissions(rows).jobs[0].code_output_shape;
+  const safe=sanitizeActiveMissions(rows).jobs[0];
+  assert.equal(safe.code_output_format,'pair-v3');
+  return safe.code_output_shape;
  };
  assert.equal(await shape('PRIVATE invalid'), 'TEXT_NOT_JSON');
  assert.equal(await shape('[PRIVATE]'), 'ARRAY_SYNTAX');
