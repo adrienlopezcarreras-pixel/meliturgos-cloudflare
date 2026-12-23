@@ -452,8 +452,10 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
         const lease = await tryAcquireAutonomyRuntimeLease({ db:env.DB });
         if (lease.acquired) {
           try {
-            const { parkInterruptedPlan } = await import('./max2-incomplete-code.js');
-            parked = await parkInterruptedPlan({ env, job:current, runtimeLeaseOwner:lease.owner, ownerAction:action });
+            const { parkInterruptedPlan, parkInterruptedCode } = await import('./max2-incomplete-code.js');
+            const park = current.result_json?.max2_local_journal?.at(-1)?.nodeId === 'max2-implement-1'
+              ? parkInterruptedCode : parkInterruptedPlan;
+            parked = await park({ env, job:current, runtimeLeaseOwner:lease.owner, ownerAction:action });
           } finally {
             await releaseAutonomyRuntimeLease({ db:env.DB, owner:lease.owner });
           }

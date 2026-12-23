@@ -213,12 +213,13 @@ const liveGuard=prior=>" AND EXISTS(SELECT 1 FROM computer_devices WHERE id=? AN
  (prior?' AND id<>?':'')+")"+(prior?.sql||'');
 
 export const parkInterruptedPlan=options=>recoverBeforePackage(options,true,true);
+export const parkInterruptedCode=options=>recoverBeforePackage(options,false);
 export const recoverIncompleteCode=options=>recoverBeforePackage(options,false);
 export const recoverRejectedPlan=options=>recoverBeforePackage(options,true);
 
 async function recoverBeforePackage({env,job,runtimeLeaseOwner:owner,signal,ownerAction},planning,interruptedPlan=false){
  const db=env.DB,j=job?.result_json;
- if(ownerAction!==undefined&&(!interruptedPlan||!['cancel','skip'].includes(ownerAction)))return null;
+ if(ownerAction!==undefined&&(!['cancel','skip'].includes(ownerAction)||planning&&!interruptedPlan))return null;
  if(signal?.aborted||!owner||job?.status!=='TEACHER_APPROVED'||job.requested_by!=='mel-autonomy'||
     !job.optional_context?.roadmap_id||job.optional_context.work_mode==='VERIFY_RUNTIME'||
     !j?.max2_local_journal?.length||
@@ -233,6 +234,7 @@ async function recoverBeforePackage({env,job,runtimeLeaseOwner:owner,signal,owne
  if(!planning||interruptedPlan)end=await db.prepare(readCommand).bind(last.commandId,last.deviceId).first();
  const park=emptyControlFailure(end,last);
  if(interruptedPlan&&!park)return null;
+ if(ownerAction!==undefined&&!park)return null;
  const exhausted=!park&&count===MAX_MAX2_GENERATION_RECOVERIES;
  const defer=park||count>0;
  if(defer&&pass&&pass.round!==1&&!hasResumedMax2TeacherSlot(job))return null;

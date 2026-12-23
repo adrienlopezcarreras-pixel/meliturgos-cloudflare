@@ -37,6 +37,12 @@ export function initialLocalContract(job){
 }
 
 const bytes=s=>new TextEncoder().encode(s).length;
+function standalone(text){
+ try{
+  return parse(text,{ecmaVersion:'latest',sourceType:'module',allowReturnOutsideFunction:true,
+   allowSuperOutsideMethod:true}).body.some(n=>n.type!=='EmptyStatement'&&n.type!=='ImportDeclaration');
+ }catch{return false;}
+}
 function words(text){
  return new Set(text.replace(/([a-z])([A-Z])/g,'$1 $2').normalize('NFD').replace(/\p{M}/gu,'')
   .toLowerCase().match(/[a-z0-9]{4,}/g)||[]);
@@ -58,7 +64,7 @@ function anchors(paths,files,terms,maxBytes,test){
    if(assertions&&!assertions.has(index+1))continue;
    const line=lines[index],trimmed=line.trim();
    if(trimmed.length<8||line.length>maxBytes||/^(?:\/\/|\/\*|\*|import\b|export\s*\{)/.test(trimmed)||
-      counts.get(line)!==1||bytes(line)>maxBytes)continue;
+      counts.get(line)!==1||bytes(line)>maxBytes||!standalone(line))continue;
    const symbols=words(line);
    let score=0;
    for(const word of symbols)if(terms.has(word))score+=3;
@@ -247,7 +253,8 @@ function extend(a,v,direction,test){
   if(direction<0)startLine=other.startLine;else endLine=other.endLine;
  }
  if(startLine<1||endLine>lines.length||endLine-startLine>=80)return null;
- return {path:v.path,startLine,endLine,content:lines.slice(startLine-1,endLine).join('\n')};
+ const content=lines.slice(startLine-1,endLine).join('\n');
+ return standalone(content)?{path:v.path,startLine,endLine,content}:null;
 }
 
 function view(a){

@@ -1102,8 +1102,10 @@ async function prepareMax2TeacherFromScheduler({env,job,runtimeLeaseOwner,signal
     const {readMax2OwnerActionRequest}=await import('./max2-owner-action-request.js');
     const request=readMax2OwnerActionRequest(job);
     if(!request)return wait('MAX2_OWNER_ACTION_INVALID');
-    const {parkInterruptedPlan}=await import('./max2-incomplete-code.js');
-    const parked=await parkInterruptedPlan({env,job,runtimeLeaseOwner,signal,ownerAction:request.action});
+    const {parkInterruptedPlan,parkInterruptedCode}=await import('./max2-incomplete-code.js');
+    const park=job.result_json?.max2_local_journal?.at(-1)?.nodeId==='max2-implement-1'
+      ?parkInterruptedCode:parkInterruptedPlan;
+    const parked=await park({env,job,runtimeLeaseOwner,signal,ownerAction:request.action});
     return parked||wait('MAX2_OWNER_ACTION_PENDING');
   }
   if(job?.status==='TEACHER_APPROVED'&&localTeacherEnabled(env)){

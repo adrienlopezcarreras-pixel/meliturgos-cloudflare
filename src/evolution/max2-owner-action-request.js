@@ -5,10 +5,13 @@ export function createMax2OwnerActionRequest(job, action, now = Date.now()) {
   const j = job?.result_json, dag = j?.work_dag, journal = j?.max2_local_journal;
   const receipt = Array.isArray(journal) ? journal.at(-1) : null;
   const node = Array.isArray(dag?.nodes) ? dag.nodes.find(item => item?.id === receipt?.nodeId) : null;
+  const plan = dag?.status === 'RUNNING' && node?.status === 'RUNNING' &&
+    [1, 2].includes(journal?.length) && receipt?.nodeId === `max2-plan-${journal.length}`;
+  const code = dag?.status === 'COMPLETED' && journal?.length === 3 && receipt?.nodeId === 'max2-implement-1' &&
+    j?.max2_implementation_intent?.nodeId === receipt.nodeId;
   if (!['cancel', 'skip'].includes(action) || !Number.isSafeInteger(now) || now <= 0 ||
       job?.requested_by !== 'mel-autonomy' || job.status !== 'TEACHER_APPROVED' || !id(job.id) ||
-      dag?.status !== 'RUNNING' || dag?.job_id !== job.id || node?.status !== 'RUNNING' ||
-      ![1, 2].includes(journal?.length) || receipt?.nodeId !== `max2-plan-${journal.length}` ||
+      dag?.job_id !== job.id || !(plan || code) ||
       receipt.schema !== 'mel.max2.local-receipt/v1' || !id(receipt.commandId) ||
       !id(receipt.deviceId) || !id(receipt.sessionId) || !digest(receipt.planDigest)) return null;
   return { schema: 'mel.max2.owner-action-request/v1', action, jobId: job.id,

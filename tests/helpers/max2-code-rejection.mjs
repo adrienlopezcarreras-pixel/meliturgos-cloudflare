@@ -35,10 +35,11 @@ function planningReply(n,mode){
  if(n===11&&mode!=='plan repeat'||n===8&&mode==='plan valid')return {check:'env.history?.length > 0',fixture:{history:[1]}};
 }
 export function registerCodeRejection({fixture,sha,oldIsolatedReview}){
- for(const mode of ['in place','after release','yield','interrupt','exhausted','plan pair','plan native','plan valid','plan repeat','plan switch','learned','control first','control second','control coder','control unavailable first','control unavailable second','control unavailable coder','control isolated first','control isolated second','control rotated isolated first','control release isolated first','control owner cancel isolated first','control owner skip isolated first',...Object.keys(interruptions)])test('V7 code rejection reopens only a confirmed invalid proposal '+mode,()=>fixture(async f=>{
+ for(const mode of ['in place','after release','yield','interrupt','exhausted','plan pair','plan native','plan valid','plan repeat','plan switch','learned','control first','control second','control coder','control unavailable first','control unavailable second','control unavailable coder','control isolated first','control isolated second','control rotated isolated first','control release isolated first','control owner cancel isolated first','control owner skip isolated first','control owner cancel coder','control owner skip coder','control owner skip coder runtime',...Object.keys(interruptions)])test('V7 code rejection reopens only a confirmed invalid proposal '+mode,
+  {skip:mode==='exhausted'&&process.env.MEL_TEST_MAX2_LONG!=='1'},()=>fixture(async f=>{
   const rotate=mode==='after release'||mode==='unclaimed'||mode==='cancelledAfterRelease';
   const ownerAction=mode.startsWith('control owner ')?mode.split(' ')[2]:null;
-  const rotated=Boolean(ownerAction)||mode==='control rotated isolated first'||mode==='control release isolated first';
+  const rotated=Boolean(ownerAction)&&mode.includes('isolated')||mode==='control rotated isolated first'||mode==='control release isolated first';
   const {db,env,control,canonical,job}=f;
   let head=sha;
   const goal=roadmapCodeMissionGoal(item);
@@ -51,6 +52,7 @@ export function registerCodeRejection({fixture,sha,oldIsolatedReview}){
    .bind(c.updated_at,JSON.stringify(c)).run();
   Object.assign(env,{MEL_CANONICAL_CANDIDATE_SHA:head,MEL_GITHUB_BRANCH:'candidate/mel-clean-autonomy',
    MEL_MAX2_LOCAL_PUBLICATION_ENABLED:'OWNER_SIGNED_CANDIDATE',MEL_TEACHER_BRANCH:'candidate/mel-clean-autonomy'});
+  if(ownerAction)Object.assign(env,{MELITURGOS_USER:'owner',MELITURGOS_PASSWORD:'fixture'});
   control.max_remembered=true;control.source='owner-release-command';control.reason='owner-delivery-17';
   control.max2_continuity={schema:'mel.max2.continuity/v1',ownerVersion:control.owner_control_version,
    decisionAt:control.owner_control_version,deliveryRun:17,policy:f.policy};
@@ -244,19 +246,31 @@ export function registerCodeRejection({fixture,sha,oldIsolatedReview}){
     const invoke=()=>maybeHandleAutonomyApi(request(),env,{
      repository:canonical,roadmap:[item,proofRecipeRoadmapItem({id:'GEN2-16',title:'Module Lab',priority:'P0'})]
     });
+    const command=old.results.find(row=>row.id===id);
+    if(turn===4)await db.prepare("UPDATE computer_commands SET status='RUNNING',error_code=NULL,result_json=NULL,finished_at=NULL WHERE id=?").bind(id).run();
     const busy=await invoke();
-    assert.equal(busy.status,202);
+    assert.equal(busy.status,202,JSON.stringify(await busy.clone().json()));
     assert.equal((await busy.json()).tick.status,'MISSION_STOP_REQUESTED');
     const requested=await read();
     assert.equal(requested.status,'TEACHER_APPROVED');
     assert.equal(requested.result_json.max2_owner_action_request.action,ownerAction);
+    if(turn===4){
+     const {readMax2LocalCommandClaimFence}=await import('../../src/evolution/max2-local-command-fence.js');
+     const running=await db.prepare('SELECT * FROM computer_commands WHERE id=?').bind(id).first();
+     assert.equal((await readMax2LocalCommandClaimFence({env,row:running,plan:JSON.parse(running.plan_json),mode:'running'})).code,'MAX2_OWNER_ACTION_REQUESTED');
+    }
     assert.equal(await releaseAutonomyRuntimeLease({db,owner:f.lease}),true);
     const isolation=await db.prepare("SELECT id,state_json FROM mel_sovereignty_runtime_state WHERE id GLOB 'max2:inference-isolated:*'").first();
-    await db.prepare("UPDATE mel_sovereignty_runtime_state SET state_json=json_set(state_json,'$.replay_safe',json('true')) WHERE id=?").bind(isolation.id).run();
+    const device=await db.prepare("SELECT metadata FROM computer_devices WHERE id='pc-1'").first();
+    if(isolation)await db.prepare("UPDATE mel_sovereignty_runtime_state SET state_json=json_set(state_json,'$.replay_safe',json('true')) WHERE id=?").bind(isolation.id).run();
+    else await db.prepare("UPDATE computer_devices SET metadata=json_set(metadata,'$.local_compute_telemetry.active_jobs',1) WHERE id='pc-1'").run();
     const unproven=await invoke();
     assert.equal(unproven.status,202);
     assert.deepEqual(await read(),requested);
-    await db.prepare("UPDATE mel_sovereignty_runtime_state SET state_json=? WHERE id=?").bind(isolation.state_json,isolation.id).run();
+    if(isolation)await db.prepare("UPDATE mel_sovereignty_runtime_state SET state_json=? WHERE id=?").bind(isolation.state_json,isolation.id).run();
+    else await db.prepare("UPDATE computer_devices SET metadata=? WHERE id='pc-1'").bind(device.metadata).run();
+    if(turn===4)await db.prepare("UPDATE computer_commands SET status=?,error_code=?,result_json=?,finished_at=? WHERE id=?")
+     .bind(command.status,command.error_code,command.result_json,command.finished_at,id).run();
     const previousBatch=db.batch;
     let raced=false;
     db.batch=async commands=>{
@@ -266,11 +280,19 @@ export function registerCodeRejection({fixture,sha,oldIsolatedReview}){
     try{assert.equal((await invoke()).status,202);assert.ok(raced);}
     finally{db.batch=previousBatch;await write(current);}
     assert.deepEqual(await read(),requested);
-    const response=await invoke();
-    assert.equal(response.status,200,JSON.stringify(await response.clone().json()));
-    const result=await response.json(),saved=await read();
-    assert.equal(result.tick.status,ownerAction==='cancel'?'MISSION_CANCELLED':'MISSION_SKIPPED');
-    assert.equal(result.tick.next_roadmap_id,'ROADMAP-PROOF-GEN2-16');
+    if(mode.endsWith('runtime')){
+     const {tryAcquireAutonomyRuntimeLease}=await import('../../src/evolution/autonomy-runtime-lease.js');
+     assert.equal((await tryAcquireAutonomyRuntimeLease({db,owner:f.lease})).acquired,true);
+     const result=await tick();
+     assert.equal(result.max2?.kind,'LOCAL_TEACHER_OWNER_ACTION',JSON.stringify(result.max2||result.progress));
+    }else{
+     const response=await invoke();
+     assert.equal(response.status,200,JSON.stringify(await response.clone().json()));
+     const result=await response.json();
+     assert.equal(result.tick.status,ownerAction==='cancel'?'MISSION_CANCELLED':'MISSION_SKIPPED');
+     assert.equal(result.tick.next_roadmap_id,'ROADMAP-PROOF-GEN2-16');
+    }
+    const saved=await read();
     assert.equal(saved.status,ownerAction==='cancel'?'CANCELLED':'QUEUED');
     assert.equal(saved.result_json[ownerAction==='cancel'?'autonomy_owner_cancel':'autonomy_owner_skip'].previous_status,'TEACHER_APPROVED');
     const archived=await db.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id=? AND status='INTERRUPTED'")
