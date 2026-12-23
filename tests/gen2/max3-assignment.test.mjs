@@ -200,6 +200,28 @@ test('owner resume revalidates the same unstarted assignment without a new grant
   assert.equal((await runAutonomyRuntimeTick(env, { repository })).advanced, false);
 }));
 
+test('owner can activate, stop and resume MAX3 through the real control API', () => fixture(async ({ db, env, repository, authorize }) => {
+  env.MEL_PREVIEW_ISOLATED = 'true';
+  await db.prepare("UPDATE dev_bridge_state SET status='PAUSED',metadata_json=? WHERE bridge_id='mel-autonomy-control'")
+    .bind(JSON.stringify({ paused: true, owner_stopped: true, owner_control_version: 2 })).run();
+  assert.equal((await authorize()).status, 200);
+  const options = { repository, roadmap: [], prepareLaunch: async () => ({ ok: true, readiness: {
+    launch_ready: true, candidate_sha: 'a'.repeat(40), evaluated_at: new Date().toISOString(), gate_digest: 'b'.repeat(64),
+  } }) };
+  const change = enabled => maybeHandleAutonomyApi(request('/api/gen2/autonomy/owner-max', { enabled }), env, options);
+  const started = await change(true);
+  assert.equal(started.status, 200, JSON.stringify(await started.clone().json()));
+  const payload = await started.json();
+  assert.equal(payload.state.runtime_configuration.engine, 'MAX3_ONLY');
+  assert.equal(payload.state.runtime_configuration.local_execution_proven, false);
+  assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_ASSIGNED');
+  assert.equal((await change(false)).status, 200);
+  assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'PAUSED');
+  const restarted = await change(true);
+  assert.equal(restarted.status, 200, JSON.stringify(await restarted.clone().json()));
+  assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_ASSIGNED');
+}));
+
 test('full Worker exposes authorization only to the primary owner', () => fixture(async ({ env, item }) => {
   const { default: worker } = await import('../../src/index.js');
   const path = '/api/permissions/v1/max3/authorization';
