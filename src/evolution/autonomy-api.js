@@ -14,7 +14,7 @@ import { AutonomySupervisor, isSupervisedAutonomyJob } from './autonomy-supervis
 import { runAutonomyRuntimeTick } from './autonomy-runtime.js';
 import { max2OnlyDisabledReason, max2OnlyRuntime } from './max2-runtime-handoff.js';
 import { readAutonomyControl,postReleaseMax2Pause } from './autonomy-control.js';
-import { canAuthorizeMax2Pilot, max2CutoverClockExpiredOnly } from './max2-owner-cutover.js';
+import { canAuthorizeMax2Pilot, isMax2ReceiptMission, max2CutoverClockExpiredOnly } from './max2-owner-cutover.js';
 import { isMax2CanonicalJobId } from './max2-canonical-mission.js';
 import {readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
 import {continuousDeliveryPolicy} from './max2-continuity.js';
@@ -415,6 +415,7 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
     const bridgeHandoffStarted = current.result_json?.bridge_preparation?.status === 'READY'
       || current.result_json?.dev_bridge != null;
     if (!['PLANNING', 'COUNCIL_COMPLETE', 'TEACHER_APPROVED', 'REPAIR_REQUIRED'].includes(status)
+        || isMax2ReceiptMission(current)
         || ['RUNNING', 'IN_PROGRESS', 'CLAIMED', 'READY_FOR_REVIEW'].includes(bridgeStatus)
         || ['WAITING_TEACHER', 'PENDING', 'REQUESTED'].includes(teacherStatus)
         || bridgeHandoffStarted) {
