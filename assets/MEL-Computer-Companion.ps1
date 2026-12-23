@@ -4693,6 +4693,17 @@ function Perform-SovereigntyAi([string]$operation,$payload,[string]$commandId=""
       if ([string]::IsNullOrWhiteSpace($text)) { throw "SOVEREIGNTY_AI_LOCAL_EMPTY_RESPONSE" }
       if ($text.Length -gt 32000) { $text = $text.Substring(0,32000) }
       # Metrics are observed from this completed inference, not estimates.
+      # Post-inference prompt evaluation is not proof of the full untruncated input.
+      $evaluatedPromptTokens = $null
+      $promptEvalDurationNs = $null
+      $promptCount = $response.prompt_eval_count
+      $promptDuration = $response.prompt_eval_duration
+      if (($promptCount -is [int] -or $promptCount -is [long]) -and $promptCount -ge 0 -and $promptCount -le 9007199254740991L) {
+        $evaluatedPromptTokens = [long]$promptCount
+      }
+      if (($promptDuration -is [int] -or $promptDuration -is [long]) -and $promptDuration -ge 0 -and $promptDuration -le 9007199254740991L) {
+        $promptEvalDurationNs = [long]$promptDuration
+      }
       $generatedTokens = 0L
       $evalDurationNs = 0L
       try { $generatedTokens = [Math]::Max(0L,[long]$response.eval_count) } catch {}
@@ -4745,6 +4756,9 @@ function Perform-SovereigntyAi([string]$operation,$payload,[string]$commandId=""
         network_scope="localhost-only"
         ollama_cloud_disabled=$strictLocal
         inference_metrics=@{
+          evaluated_prompt_tokens=$evaluatedPromptTokens
+          prompt_eval_duration_ns=$promptEvalDurationNs
+          prompt_token_evidence=$(if ($null -ne $evaluatedPromptTokens) { "OLLAMA_POST_INFERENCE_EVAL_COUNT" } else { "UNKNOWN" })
           output_tokens=$generatedTokens
           eval_duration_ns=$evalDurationNs
           tokens_per_second=$tokensPerSecond
