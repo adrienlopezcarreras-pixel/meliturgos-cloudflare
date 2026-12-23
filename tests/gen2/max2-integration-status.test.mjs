@@ -13,3 +13,15 @@ test('C45-C52 report integration blockers without authorizing merge or deploymen
   assert.equal(ready.mergeAuthorized,false);
   assert.equal(composeMax2ProductionIntegrationStatus({candidateSha:sha,ownerStopped:true}).code,'MAX2_OWNER_STOP');
 });
+
+test('missing individual integration evidence never reports ready',()=>{
+ const complete={candidateSha:'a'.repeat(40),contextBudget:{kind:'FITS'},decomposition:{kind:'PARTITIONED'},evidence:{completionAuthorized:false},recovery:{releaseAuthorized:false},github:{kind:'MATCHED'},consultation:{kind:'MAX2_EXTERNAL_CONSULTATION_AUTHORIZED'},windowsRuntime:true};
+ for(const field of ['contextBudget','decomposition','github','consultation']){
+  for(const value of [undefined,{}, {kind:''},{kind:'WAIT'}]){
+   const result=composeMax2ProductionIntegrationStatus({...complete,[field]:value});
+   assert.equal(result.kind,'WAIT',field);
+   assert.equal(result.mergeAuthorized,false);
+   assert.ok(result.blockers.every(x=>typeof x==='string'&&x.length>0));
+  }
+ }
+});

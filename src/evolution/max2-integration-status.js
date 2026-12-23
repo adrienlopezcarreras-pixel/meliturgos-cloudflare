@@ -4,11 +4,15 @@ export function composeMax2ProductionIntegrationStatus({candidateSha,contextBudg
   if (!sha(candidateSha)) return {kind:'WAIT',code:'MAX2_INTEGRATION_CANDIDATE_SHA_REQUIRED',mergeAuthorized:false};
   if (ownerStopped) return {kind:'WAIT',code:'MAX2_OWNER_STOP',mergeAuthorized:false};
   const blockers=[];
-  if (contextBudget?.kind==='WAIT') blockers.push(contextBudget.code);
-  if (decomposition?.kind==='WAIT') blockers.push(decomposition.code);
+  for (const [name,value] of Object.entries({contextBudget,decomposition,github,consultation})) {
+    if (typeof value?.kind!=='string'||!value.kind.trim()) blockers.push('MAX2_INTEGRATION_'+name.replace(/([a-z])([A-Z])/g,'$1_$2').toUpperCase()+'_EVIDENCE_MISSING');
+  }
+  if (contextBudget?.kind==='WAIT') blockers.push(contextBudget.code||'MAX2_CONTEXT_BUDGET_UNVERIFIED');
+  if (decomposition?.kind==='WAIT') blockers.push(decomposition.code||'MAX2_DECOMPOSITION_UNVERIFIED');
   if (evidence?.completionAuthorized!==false) blockers.push('MAX2_EVIDENCE_NOT_CORRELATED');
   if (recovery?.releaseAuthorized!==false) blockers.push('MAX2_RESILIENCE_EVIDENCE_MISSING');
-  if (github?.kind==='WAIT') blockers.push(github.code);
+  if (github?.kind==='WAIT') blockers.push(github.code||'MAX2_GITHUB_UNVERIFIED');
+  if (consultation?.kind==='WAIT') blockers.push(consultation.code||'MAX2_CONSULTATION_UNVERIFIED');
   if (consultation?.kind?.includes?.('LOCAL_ONLY')) blockers.push(consultation.kind);
   if (windowsRuntime!==true) blockers.push('MAX2_WINDOWS_RUNTIME_NOT_QUALIFIED');
   return blockers.length
