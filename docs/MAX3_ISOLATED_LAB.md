@@ -243,9 +243,11 @@ La proposition `max3-qualification-signing.yml` et son précontrôle
 la PR. Ils ne constituent pas encore un workflow de confiance opérationnel :
 GitHub doit disposer du workflow sur la branche par défaut, et son
 environnement protégé doit être configuré **avant** tout secret ou lancement.
-La PR MAX3 ne doit pas être fusionnée pour cette seule raison. Un changement
-séparé et revu du workflow et du précontrôle sur `main` est nécessaire ; seul
-le propriétaire peut autoriser sa promotion.
+La proposition indépendante est la
+[PR #4403](https://github.com/adrienlopezcarreras-pixel/meliturgos-cloudflare/pull/4403),
+en brouillon. Après revue, le propriétaire peut la rendre prête, obtenir les
+contrôles et approbations exigés par GitHub et autoriser sa fusion dans
+`main`. Ne pas fusionner la PR MAX3 pour cette seule raison.
 
 Après revue de ce changement séparé, l'administrateur doit configurer
 l'environnement `max3-qualification-signing` dans
