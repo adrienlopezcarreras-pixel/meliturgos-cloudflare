@@ -33,7 +33,7 @@ function planningReply(n,mode){
  if(n===11||n===8&&mode==='plan valid')return {check:'env.history?.length > 0',fixture:{history:[1]}};
 }
 export function registerCodeRejection({fixture,sha}){
- for(const mode of ['in place','after release','yield','interrupt','exhausted','plan pair','plan native','plan valid','plan repeat','plan switch','learned','control first','control second','control coder',...Object.keys(interruptions)])test('V7 code rejection reopens only a confirmed invalid proposal '+mode,()=>fixture(async f=>{
+ for(const mode of ['in place','after release','yield','interrupt','exhausted','plan pair','plan native','plan valid','plan repeat','plan switch','learned','control first','control second','control coder','control unavailable first','control unavailable second','control unavailable coder',...Object.keys(interruptions)])test('V7 code rejection reopens only a confirmed invalid proposal '+mode,()=>fixture(async f=>{
   const rotate=mode==='after release'||mode==='unclaimed'||mode==='cancelledAfterRelease';
   const {db,env,control,canonical,job}=f;
   let head=sha;
@@ -91,8 +91,8 @@ export function registerCodeRejection({fixture,sha}){
   };
   let last;
   if(mode.startsWith('control ')){
-   const turn={'control first':2,'control second':3,'control coder':4}[mode];
-   const failure='SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED';
+   const turn=mode.endsWith('first')?2:mode.endsWith('second')?3:4;
+   const failure=mode.includes('unavailable')?'SOVEREIGNTY_AI_OWNER_AUTHORITY_CHECK_UNAVAILABLE':'SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED';
    const batch=db.batch;
    let id;
    db.batch=async statements=>{
@@ -120,6 +120,10 @@ export function registerCodeRejection({fixture,sha}){
    await alter('SOVEREIGNTY_AI_LOCAL_CONSENT_REVOKED',null);assert.equal(await attempt(),null);
    await alter(failure,'{"outputs":[{}]}');assert.equal(await attempt(),null);
    await alter(failure,'{"outputs":[]}');
+   const device=await db.prepare("SELECT metadata FROM computer_devices WHERE id='pc-1'").first();
+   await db.prepare("UPDATE computer_devices SET metadata=json_set(metadata,'$.local_compute_telemetry.active_jobs',1) WHERE id='pc-1'").run();
+   assert.equal(await attempt(),null);
+   await db.prepare("UPDATE computer_devices SET metadata=? WHERE id='pc-1'").bind(device.metadata).run();
    const rows=()=>db.prepare('SELECT * FROM computer_commands ORDER BY id').all();
    const old=await rows();
    if(turn===3){
@@ -146,7 +150,9 @@ export function registerCodeRejection({fixture,sha}){
    const ref=parked.result_json.max2_control_interruption;
    assert.equal(ref.replaySafe,false);
    const saved=await db.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id=? AND status='INTERRUPTED'").bind(ref.archive).first();
-   assert.deepEqual(JSON.parse(saved.metadata_json).job.result_json,before.result_json);
+   const archive=JSON.parse(saved.metadata_json);
+   assert.deepEqual(archive.job.result_json,before.result_json);
+   assert.equal(archive.reason,failure);
    assert.equal(await attempt(),null);
    assert.deepEqual(await rows(),old);
    const other=proofRecipeRoadmapItem({id:'GEN2-16',title:'Module Lab',priority:'P0'});

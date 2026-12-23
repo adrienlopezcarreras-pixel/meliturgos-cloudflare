@@ -22,7 +22,8 @@ import {max2OwnerCutoverFromRow} from './max2-owner-cutover.js';
 import {MAX2_DEVICE_NOW_SQL,readMax2PinnedDevice,runningHeartbeatValid,MAX2_RUNNING_BEAT_SQL} from './max2-running-heartbeat.js';
 import {hasFreshMax2CompanionReceiptVeto} from './max2-local-only-policy.js';
 
-const controlFailure='SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED';
+const controlFailures=new Set(['SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED',
+ 'SOVEREIGNTY_AI_OWNER_AUTHORITY_CHECK_UNAVAILABLE']);
 const errorCode='SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE';
 const cancelledBeforeClaim='COMPANION_SOVEREIGNTY_CANCELLED';
 const terminalCodes=new Set([errorCode,teacherCpuGuard,'SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED',
@@ -163,7 +164,7 @@ async function priorFailure(db,job,planning){
 // A confirmed empty failure may only yield the slot. Never restore its
 // operation, infer physical quiescence, or use it to authorize any work.
 function emptyControlFailure(x,r){
- return x?.status==='FAILED'&&x.error_code===controlFailure&&hasEmptyTeacherOutput(x)&&
+ return x?.status==='FAILED'&&controlFailures.has(x.error_code)&&hasEmptyTeacherOutput(x)&&
   time(x.created_at)&&time(x.claimed_at)&&time(x.finished_at)&&time(r.deadlineAt)&&
   x.created_at<=x.claimed_at&&x.claimed_at<=x.finished_at&&x.finished_at<=Date.now()&&
   x.finished_at<r.deadlineAt&&r.deadlineAt<=x.created_at+120000;
@@ -224,7 +225,7 @@ async function recoverBeforePackage({env,job,runtimeLeaseOwner:owner,signal},pla
   const final=verified.commands.at(-1);
   if(!Object.keys(end).every(k=>final[k]===end[k]))return null;
  }
- const reason=park?controlFailure:planning?planReason:rejection?.reason??verified.interruption;
+ const reason=park?end.error_code:planning?planReason:rejection?.reason??verified.interruption;
  if(!reason)return null;
  const needsPrior=!park&&(defer||planning&&count>0);
  const prior=needsPrior?await priorFailure(db,job,planning):null;
