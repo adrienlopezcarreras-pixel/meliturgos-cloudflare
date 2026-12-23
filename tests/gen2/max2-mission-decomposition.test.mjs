@@ -44,6 +44,22 @@ test('explicit objectives produce a deterministic sequential proposal', () => {
   assert.deepEqual(result[0].paths,['src/a.js','tests/a.test.mjs']);
   assert.throws(()=>proposeMax2MissionDecomposition([input[0],input[0]]), {code:'MAX2_DECOMPOSITION_OBJECTIVES_INVALID'});
 });
+
+test('C15 preserves scoped paths through review and plan digest', async () => {
+  const tasks=[{...task('a'),paths:['src/a.js','tests/a.test.mjs']},{...task('b',['a']),paths:['src/b.js','tests/b.test.mjs']}];
+  const dag=await signWorkDagCheckpoint(createMax2MissionDecompositionDag({
+    id:'dag-scoped',jobId:'job-scoped',goal:'Implement A and B',
+    candidateBranch:'candidate/mel-clean-autonomy',candidateSha:'a'.repeat(40),tasks,
+  }));
+  const request=await createMax2DecompositionReviewRequest(dag);
+  assert.deepEqual(request.tasks[0].paths,tasks[0].paths);
+  const digest=await max2DecompositionPlanDigest(dag);
+  assert.match(digest,/^[a-f0-9]{64}$/);
+  const edited=structuredClone(dag);
+  edited.nodes[0].payload.paths=['src/other.js'];
+  const changed=await signWorkDagCheckpoint(edited);
+  assert.notEqual(await max2DecompositionPlanDigest(changed),digest);
+});
 test('local decomposition prompt keeps mission data separate', () => {
   const goal = 'Implement A and B';
   const messages = createMax2DecompositionMessages(goal);
