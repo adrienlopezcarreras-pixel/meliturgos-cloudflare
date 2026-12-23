@@ -9,6 +9,8 @@ import { hasDistinctProviderAttempts } from './autonomy-provider-attempts.js';
 import { Augmentio } from '../augmentio/augmentio.js';
 import { createDefaultAugmentioPool } from '../augmentio/default-pool.js';
 
+// Transport envelope, not the model context window.
+const MAX2_CODER_PLAN_TRANSPORT_BYTES = 1900;
 const MAX_FILES = 5;
 const MAX_EXCERPT = 3500;
 const MAX_PLAN_TEXT = 12000;
@@ -967,7 +969,9 @@ export async function inspectApprovedMax2PlanningEvidence({env,job,authority,fet
     // planner. Prefer the next independently receipted plan over truncation.
     if(local&&bridge.request.spec?.local_coder_prompt_version===2&&classifyImplementationDecision(text)==='IMPLEMENT'){
      const visible=code.files.map(f=>({...f,content:f.excerpt}));
-     if(new TextEncoder().encode(localEditPrompt(current.goal,text,visible,bridge.request.spec.local_coder_feedback,bridge.request.spec.local_planning_prompt_version)).length>1900){
+     const coderPromptBytes=new TextEncoder().encode(localEditPrompt(current.goal,text,visible,bridge.request.spec.local_coder_feedback,bridge.request.spec.local_planning_prompt_version)).length;
+     // Transport overflow is independently provable, even without model telemetry.
+     if(coderPromptBytes>MAX2_CODER_PLAN_TRANSPORT_BYTES){
       if(bounded)refusal='MAX2_INCIDENT_PLAN_CONTEXT';
       if(roadmapPlan)refusal='MAX2_ROADMAP_PLAN_CONTEXT';
       continue;
