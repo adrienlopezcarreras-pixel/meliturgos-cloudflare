@@ -133,8 +133,11 @@ int main(int argc, char **argv) {
     const int32_t size = static_cast<int32_t>(input.size());
     int32_t special_needed = tokenize(vocab, input.data(), size, nullptr, 0, true, true);
     int32_t plain_needed = tokenize(vocab, input.data(), size, nullptr, 0, false, false);
+    constexpr int32_t max_output_tokens = 1048576;
     if (special_needed == std::numeric_limits<int32_t>::min() ||
-        plain_needed == std::numeric_limits<int32_t>::min()) {
+        plain_needed == std::numeric_limits<int32_t>::min() ||
+        special_needed < -max_output_tokens || special_needed > max_output_tokens ||
+        plain_needed < -max_output_tokens || plain_needed > max_output_tokens) {
         model_free(model);
         if (backend_free) backend_free();
 #ifdef _WIN32

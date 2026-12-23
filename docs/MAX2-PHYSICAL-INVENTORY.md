@@ -97,3 +97,6 @@ exacts `ExpectedOllamaCommit` et `ExpectedLlamaCommit` et refuse un répertoire
 `_source` préexistant. Le workflow épingle ces valeurs pour sa version
 d'Ollama ; une nouvelle version exige de nouvelles références vérifiées. Ces
 contrôles ne signent ni ne qualifient le binaire produit.
+Le probe refuse également toute entrée supérieure à 16 Mio et tout résultat
+annoncé supérieur à 1 048 576 tokens par mode. Ces plafonds ne sont pas un
+budget de contexte ni une autorisation d'inférence.
