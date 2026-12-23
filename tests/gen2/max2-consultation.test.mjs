@@ -47,3 +47,8 @@ test('unqualified Companion consultation fails closed without browser interactio
  const config=await readFile(new URL('../../wrangler.jsonc',import.meta.url),'utf8');
  assert.match(config,/"MEL_MAX2_EXTERNAL_CONSULTATION_ENABLED"\s*:\s*"false"/);
 });
+
+test('runtime cannot queue a consultation using fabricated mission authorization',async()=>{
+ const runtime=await readFile(new URL('../../src/evolution/autonomy-runtime-core.js',import.meta.url),'utf8');
+ assert.doesNotMatch(runtime,/\bqueueMax2ExternalConsultation\b/);
+});
