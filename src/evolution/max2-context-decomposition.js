@@ -34,3 +34,12 @@ export function partitionMax2ApprovedTasks(tasks, limits) {
   }
   return {kind:'PARTITIONED',batches};
 }
+
+export function routeMax2ContextOverflow({budget,partitionedTaskCount=0,repeated=false}={}){
+ if(!budget || budget.code===undefined) return {kind:'WAIT',code:'MAX2_CONTEXT_MEASUREMENT_REQUIRED'};
+ if(budget.code!=='MAX2_ROADMAP_PLAN_CONTEXT') return {kind:'WAIT',code:budget.code};
+ if(repeated!==false) return {kind:'WAIT',code:'MAX2_CONTEXT_DECOMPOSITION_REPEAT_FORBIDDEN'};
+ if(!Number.isSafeInteger(partitionedTaskCount)||partitionedTaskCount<2)
+  return {kind:'WAIT',code:'MAX2_CONTEXT_DECOMPOSITION_REQUIRED'};
+ return {kind:'DECOMPOSE',code:'MAX2_ROADMAP_PLAN_CONTEXT',taskCount:partitionedTaskCount};
+}

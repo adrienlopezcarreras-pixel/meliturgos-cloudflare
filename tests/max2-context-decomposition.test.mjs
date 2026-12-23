@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {partitionMax2ApprovedTasks as partition} from '../src/evolution/max2-context-decomposition.js';
+import {routeMax2ContextOverflow as routeOverflow} from '../src/evolution/max2-context-decomposition.js';
 const limits={contextTokens:4096,promptTokens:1000,outputTokens:512,overheadTokens:128,promptBytes:400,transportLimitBytes:2400};
 const task=(id,dependsOn=[],promptTokens=1400,promptBytes=1100)=>({id,dependsOn,promptTokens,promptBytes});
 
@@ -32,4 +33,10 @@ test('oversized atomic tasks cannot silently disappear or truncate evidence',()=
 test('unknown measurements do not authorize a batch',()=>{
   assert.equal(partition([task('a')],{}).kind,'WAIT');
   assert.equal(partition([task('a',[],NaN)],limits).kind,'WAIT');
+});
+
+test('C17 routes overflow to bounded decomposition instead of identical retry',()=>{
+  assert.equal(routeOverflow({budget:{code:'MAX2_ROADMAP_PLAN_CONTEXT'},partitionedTaskCount:2}).kind,'DECOMPOSE');
+  assert.equal(routeOverflow({budget:{code:'MAX2_ROADMAP_PLAN_CONTEXT'},partitionedTaskCount:1}).code,'MAX2_CONTEXT_DECOMPOSITION_REQUIRED');
+  assert.equal(routeOverflow({budget:{code:'MAX2_ROADMAP_PLAN_CONTEXT'},partitionedTaskCount:2,repeated:true}).code,'MAX2_CONTEXT_DECOMPOSITION_REPEAT_FORBIDDEN');
 });
