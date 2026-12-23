@@ -20,6 +20,22 @@ const identifier = value => typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,180
 const nonempty = value => typeof value === 'string' && value.trim().length > 0;
 const fail = code => { throw Object.assign(new Error(code), { code }); };
 
+export function prepareMax3Mission({ id, authority, goal, repository, branch, paths, successCriteria, maxAttempts, at = Date.now() } = {}) {
+  if (!identifier(id) || !nonempty(authority) || !nonempty(goal) ||
+      !nonempty(repository) || !nonempty(branch) || !Array.isArray(paths) ||
+      !paths.length || !paths.every(nonempty) || !Array.isArray(successCriteria) ||
+      !successCriteria.length || !successCriteria.every(nonempty) ||
+      !Number.isSafeInteger(maxAttempts) || maxAttempts < 1 ||
+      !Number.isSafeInteger(at) || at < 1) fail('MAX3_MISSION_INVALID');
+  return {
+    id, authority, goal, repository, branch, paths: [...paths],
+    successCriteria: [...successCriteria], budget: { maxAttempts },
+    state: 'RECEIVED', version: 0, createdAt: at,
+    history: [], evidence: [], result: null, blockedReason: null,
+    blockedResumeState: null, consultReturnState: null
+  };
+}
+
 // This journal records claims; it neither grants authority nor performs actions.
 export class Max3MissionJournal {
   constructor(db) {
@@ -33,23 +49,11 @@ export class Max3MissionJournal {
     )`).run();
   }
 
-  async create({ id, authority, goal, repository, branch, paths, successCriteria, maxAttempts, at = Date.now() } = {}) {
-    if (!identifier(id) || !nonempty(authority) || !nonempty(goal) ||
-        !nonempty(repository) || !nonempty(branch) || !Array.isArray(paths) ||
-        !paths.length || !paths.every(nonempty) || !Array.isArray(successCriteria) ||
-        !successCriteria.length || !successCriteria.every(nonempty) ||
-        !Number.isSafeInteger(maxAttempts) || maxAttempts < 1 ||
-        !Number.isSafeInteger(at) || at < 1) fail('MAX3_MISSION_INVALID');
-    const mission = {
-      id, authority, goal, repository, branch, paths: [...paths],
-      successCriteria: [...successCriteria], budget: { maxAttempts },
-      state: 'RECEIVED', version: 0, createdAt: at,
-      history: [], evidence: [], result: null, blockedReason: null,
-      blockedResumeState: null, consultReturnState: null
-    };
+  async create(input = {}) {
+    const mission = prepareMax3Mission(input);
     const written = await this.db.prepare(
       'INSERT OR IGNORE INTO max3_missions(id,version,document) VALUES(?,?,?)'
-    ).bind(id, 0, JSON.stringify(mission)).run();
+    ).bind(mission.id, 0, JSON.stringify(mission)).run();
     if (written?.meta?.changes !== 1) fail('MAX3_MISSION_ALREADY_EXISTS');
     return mission;
   }

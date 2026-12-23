@@ -6,7 +6,7 @@ import { flattenRoadmap, isClosedRoadmapStatus } from '../roadmap/master-roadmap
 import { AutonomySupervisor, currentRoadmap } from '../evolution/autonomy-supervisor.js';
 import { tryAcquireAutonomyRuntimeLease, releaseAutonomyRuntimeLease } from '../evolution/autonomy-runtime-lease.js';
 import { prepareRoadmapTask } from './roadmap-task.js';
-import { Max3MissionJournal } from './mission-journal.js';
+import { Max3MissionJournal, prepareMax3Mission } from './mission-journal.js';
 
 const fail = code => { throw Object.assign(new Error(code), { code }); };
 const activeControl = control => control && !control.paused && !control.owner_stopped &&
@@ -30,22 +30,20 @@ const journalSteps = [
   { to: 'COMMITTING', reason: 'Companion commit receipt verified', evidence: 'git' },
 ];
 
+function missionContract(job, task, authorization) {
+  const authority = JSON.stringify({ owner: authorization.owner_id, authorization_id: authorization.authorization_id,
+    device_id: authorization.device_id, job_created_at: job.created_at, contract_revision: task.contractRevision });
+  return { authority, goal: task.goal, repository: authorization.repository, branch: authorization.base_ref,
+    paths: task.files, successCriteria: task.acceptance };
+}
+
 async function syncMissionJournal(db, job, task, authorization, target, receipts = {}) {
   const journal = new Max3MissionJournal(db);
   await journal.initialize();
-  const authority = JSON.stringify({ owner: authorization.owner_id, authorization_id: authorization.authorization_id,
-    device_id: authorization.device_id, job_created_at: job.created_at, contract_revision: task.contractRevision });
-  const expected = { authority, goal: task.goal, repository: authorization.repository, branch: authorization.base_ref,
-    paths: task.files, successCriteria: task.acceptance };
+  const expected = missionContract(job, task, authorization);
   let mission = await journal.get(job.id);
-  if (!mission) {
-    try { mission = await journal.create({ id: job.id, ...expected, maxAttempts: 1 }); }
-    catch (error) {
-      if (error?.code !== 'MAX3_MISSION_ALREADY_EXISTS') throw error;
-      mission = await journal.get(job.id);
-    }
-  }
-  if (!mission || Object.entries(expected).some(([key, value]) => JSON.stringify(mission[key]) !== JSON.stringify(value)))
+  if (!mission) fail('MAX3_JOURNAL_MISSING');
+  if (Object.entries(expected).some(([key, value]) => JSON.stringify(mission[key]) !== JSON.stringify(value)))
     fail('MAX3_JOURNAL_ASSIGNMENT_MISMATCH');
   const targetIndex = journalSteps.findIndex(step => step.to === target);
   if (targetIndex < 0) fail('MAX3_JOURNAL_TARGET_INVALID');
@@ -198,6 +196,12 @@ async function assignMax3Mission(env, job, task, authorization, control, lease) 
   if (!raw || JSON.stringify(JSON.parse(raw.optional_context)) !== JSON.stringify(job.optional_context))
     fail('MAX3_ASSIGNMENT_CONFLICT');
   const now = Date.now();
+  await new Max3MissionJournal(env.DB).initialize();
+  const mission = prepareMax3Mission({ id: job.id, ...missionContract(job, task, authorization), maxAttempts: 1, at: now });
+  const missionJson = JSON.stringify(mission);
+  const assignmentJson = JSON.stringify(assignment);
+  const updatedAt = Math.max(now, Number(job.updated_at) + 1);
+  const auditId = crypto.randomUUID();
   const update = env.DB.prepare(`UPDATE dev_jobs
     SET status='MAX3_ASSIGNED', result_json=json_object('max3_assignment',json(?)), updated_at=?
     WHERE id=? AND created_at=? AND updated_at=? AND requested_by='mel-autonomy' AND status='QUEUED'
@@ -224,7 +228,7 @@ async function assignMax3Mission(env, job, task, authorization, control, lease) 
         AND status NOT IN ('CANCELLED','FAILED','COMPLETED','DONE','DONE_VERIFIED','VERIFIED','ACCEPTED','WAITING_DEPENDENCY')
         AND NOT COALESCE(${ROTATABLE_PROVIDER_EXHAUSTION_SQL},0)
         AND NOT COALESCE(${PASSIVE_QUEUED_AUTONOMY_SQL},0))`)
-    .bind(JSON.stringify(assignment), Math.max(now, Number(job.updated_at) + 1),
+    .bind(assignmentJson, updatedAt,
       job.id, job.created_at, job.updated_at, job.goal, raw.optional_context,
       authorization.owner_id, authorization.authorization_id, authorization.device_id,
       task.roadmapId, task.contractRevision, control.owner_control_version, MAINTENANCE_FENCE_ID,
@@ -232,10 +236,22 @@ async function assignMax3Mission(env, job, task, authorization, control, lease) 
   const audit = env.DB.prepare(`INSERT INTO permission_audit
     (event_id,owner_id,actor_id,grant_id,action,event_at,details_json)
     SELECT ?,?,?,NULL,'MAX3_JOB_ASSIGNED',?,? WHERE changes()=1`)
-    .bind(crypto.randomUUID(), authorization.owner_id, 'mel-core', now,
+    .bind(auditId, authorization.owner_id, 'mel-core', now,
       JSON.stringify({ job_id: job.id, job_created_at: job.created_at, authorization_id: authorization.authorization_id,
         device_id: authorization.device_id, roadmap_id: task.roadmapId, contract_revision: task.contractRevision }));
-  const [result] = await env.DB.batch([update, audit]);
+  const journalInsert = env.DB.prepare(`INSERT INTO max3_missions(id,version,document)
+    SELECT ?,0,? WHERE EXISTS (SELECT 1 FROM dev_jobs WHERE id=? AND created_at=? AND updated_at=?
+      AND status='MAX3_ASSIGNED' AND result_json=json_object('max3_assignment',json(?)))
+      AND EXISTS (SELECT 1 FROM permission_audit WHERE event_id=?)`)
+    .bind(job.id, missionJson, job.id, job.created_at, updatedAt, assignmentJson, auditId);
+  const invariant = env.DB.prepare(`SELECT CASE WHEN EXISTS (SELECT 1 FROM dev_jobs
+      WHERE id=? AND created_at=? AND updated_at=? AND status='MAX3_ASSIGNED'
+        AND result_json=json_object('max3_assignment',json(?)))
+      AND (NOT EXISTS (SELECT 1 FROM permission_audit WHERE event_id=?)
+        OR NOT EXISTS (SELECT 1 FROM max3_missions WHERE id=? AND version=0 AND document=?))
+    THEN json('MAX3_JOURNAL_TRANSACTION_FAILED') ELSE 1 END AS verified`)
+    .bind(job.id, job.created_at, updatedAt, assignmentJson, auditId, job.id, missionJson);
+  const [result] = await env.DB.batch([update, audit, journalInsert, invariant]);
   return Number(result?.meta?.changes) === 1;
 }
 

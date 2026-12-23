@@ -12,11 +12,12 @@ modifié ou périmé. Le runtime utilise ce contrat pour réserver une mission
 autorisée par le propriétaire.
 
 Le journal **ne vérifie pas l'autorité** et ne valide pas les preuves qu'il
-enregistre. Le runtime crée et réconcilie le journal après une affectation
-autorisée ; il y consigne les étapes observées et les identifiants des reçus
+enregistre. Le runtime crée le journal dans la même transaction que
+l'affectation autorisée, puis y consigne les étapes observées et les reçus
 Companion. Il réconcilie le reçu du codeur si le journal est incomplet ; les
 contrôles d'autorité Git restent indépendants du journal. Le budget actuel est
-d'une tentative et il n'existe pas encore de boucle de correction.
+d'une tentative et il n'existe pas encore de boucle de correction. Une mission
+déjà affectée sans journal est bloquée pour réconciliation, sans réexécution.
 
 Avec `MAX3_CODER_ENABLED=true` et `MAX3_QWEN_MODEL_DIGEST` défini, le runtime
 peut interroger `qwen2.5-coder:7b`. Pour `MEL-AUDIT-03` uniquement, une

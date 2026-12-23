@@ -81,10 +81,11 @@ test('one owner authorization allows MEL to assign a real roadmap contract and r
   assert.equal((await runAutonomyRuntimeTick({ ...env, MEL_AUTONOMY_ENGINE: '' }, { repository })).status, 'MAX3_ASSIGNMENT_ACTIVE');
 }));
 
-test('an interrupted journal initialization is reconciled without a second assignment', () => fixture(async ({ db, env, repository, job, authorize }) => {
+test('an interrupted journal transition is reconciled without a second assignment', () => fixture(async ({ db, env, repository, job, authorize }) => {
   assert.equal((await authorize()).status, 200);
   assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_ASSIGNED');
-  await db.prepare('DELETE FROM max3_missions WHERE id=?').bind(job.id).run();
+  await db.prepare(`UPDATE max3_missions SET version=0,
+    document=json_set(document,'$.version',0,'$.state','RECEIVED','$.history',json('[]')) WHERE id=?`).bind(job.id).run();
   assert.equal((await runAutonomyRuntimeTick(env, { repository: new D1DevJobRepository(db) })).status, 'MAX3_ASSIGNED');
   assert.equal((await new Max3MissionJournal(db).get(job.id)).state, 'PLANNING');
   assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM permission_audit WHERE action='MAX3_JOB_ASSIGNED'").first()).n, 1);
@@ -93,12 +94,32 @@ test('an interrupted journal initialization is reconciled without a second assig
 test('concurrent ticks reconcile one journal without duplicating its transitions', () => fixture(async ({ db, env, repository, job, authorize }) => {
   assert.equal((await authorize()).status, 200);
   assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_ASSIGNED');
-  await db.prepare('DELETE FROM max3_missions WHERE id=?').bind(job.id).run();
+  await db.prepare(`UPDATE max3_missions SET version=0,
+    document=json_set(document,'$.version',0,'$.state','RECEIVED','$.history',json('[]')) WHERE id=?`).bind(job.id).run();
   const ticks = await Promise.all([runAutonomyRuntimeTick(env, { repository }), runAutonomyRuntimeTick(env, { repository })]);
   assert.deepEqual(ticks.map(tick => tick.status), ['MAX3_ASSIGNED', 'MAX3_ASSIGNED']);
   const mission = await new Max3MissionJournal(db).get(job.id);
   assert.equal(mission.state, 'PLANNING');
   assert.equal(mission.history.length, 2);
+}));
+
+test('assignment and journal creation roll back together on journal failure', () => fixture(async ({ db, env, repository, job, authorize }) => {
+  assert.equal((await authorize()).status, 200);
+  await new Max3MissionJournal(db).initialize();
+  await db.prepare(`CREATE TRIGGER reject_max3_journal BEFORE INSERT ON max3_missions
+    BEGIN SELECT RAISE(ABORT, 'journal write failed'); END`).run();
+  await assert.rejects(runAutonomyRuntimeTick(env, { repository }), /journal write failed/);
+  assert.equal((await repository.get(job.id)).status, 'QUEUED');
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM permission_audit WHERE action='MAX3_JOB_ASSIGNED'").first()).n, 0);
+}));
+
+test('a missing journal cannot trigger a replacement command', () => fixture(async ({ db, env, repository, job, authorize }) => {
+  assert.equal((await authorize()).status, 200);
+  assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_ASSIGNED');
+  await db.prepare('DELETE FROM max3_missions WHERE id=?').bind(job.id).run();
+  env.MAX3_CODER_ENABLED = 'true';
+  await assert.rejects(runAutonomyRuntimeTick(env, { repository }), { code: 'MAX3_JOURNAL_MISSING' });
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n, 0);
 }));
 
 test('a journal for a different mission contract cannot trigger the coder', () => fixture(async ({ db, env, repository, job, authorize }) => {
