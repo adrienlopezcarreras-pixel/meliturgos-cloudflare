@@ -3,6 +3,7 @@ export const LOCAL_SOVEREIGNTY_ACTIONS=Object.freeze([
   "sovereignty.ai.context-preflight",
   "sovereignty.ai.invoke",
   "sovereignty.consultation.submit",
+  "sovereignty.consultation.observe",
   "sovereignty.source_control.seed",
   "sovereignty.source_control.health",
   "sovereignty.source_control.read_ref",
