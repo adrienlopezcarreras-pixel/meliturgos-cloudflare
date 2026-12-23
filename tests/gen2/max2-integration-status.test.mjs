@@ -1,0 +1,15 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {composeMax2ProductionIntegrationStatus} from '../../src/evolution/max2-integration-status.js';
+
+test('C45-C52 report integration blockers without authorizing merge or deployment',()=>{
+  const sha='a'.repeat(40);
+  assert.equal(composeMax2ProductionIntegrationStatus({candidateSha:sha}).code,'MAX2_PRODUCTION_INTEGRATION_INCOMPLETE');
+  const ready=composeMax2ProductionIntegrationStatus({candidateSha:sha,
+    contextBudget:{kind:'FITS'},decomposition:{kind:'PARTITIONED'},evidence:{completionAuthorized:false},
+    recovery:{releaseAuthorized:false},github:{kind:'MATCHED'},consultation:{kind:'MAX2_EXTERNAL_CONSULTATION_AUTHORIZED'},
+    windowsRuntime:true});
+  assert.equal(ready.kind,'MAX2_PRODUCTION_INTEGRATION_READY');
+  assert.equal(ready.mergeAuthorized,false);
+  assert.equal(composeMax2ProductionIntegrationStatus({candidateSha:sha,ownerStopped:true}).code,'MAX2_OWNER_STOP');
+});
