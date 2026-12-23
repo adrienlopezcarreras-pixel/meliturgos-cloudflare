@@ -13,6 +13,11 @@ import {evaluateMax2PreflightContextBudget} from '../../src/evolution/max2-conte
 import {max2ContextualTeacherReply} from '../helpers/max2-context-evidence.mjs';
 const workerSha='a'.repeat(40),candidateSha='b'.repeat(40),model='qwen2.5:1.5b';
 const inputs={messages:[{role:'user',content:'isolated test'}],max_tokens:64};
+const syntheticPreflight=async({operation,inputs:payload,profile})=>({
+ kind:'FITS',operationId:operation.operationId,requestDigest:operation.requestDigest,
+ deviceId:operation.deviceId,modelDigest:operation.modelDigest,profile,
+ outputTokens:payload.max_tokens,observedAt:Date.now()
+});
 async function fixture(fn){
  const db=sqliteD1();
  try{
@@ -97,6 +102,14 @@ test('local candidate binds durable receipt before atomic Companion dispatch and
  assert.equal((await run()).resultDigest,result.resultDigest);
  assert.equal(dispatches(),1);
  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n,1);
+}));
+test('stale or mismatched preflight evidence cannot dispatch',()=>fixture(async({run,dispatches,db})=>{
+ for(const patch of [{observedAt:Date.now()-16000},{requestDigest:'0'.repeat(64)}]){
+  const contextPreflight=async args=>({...await syntheticPreflight(args),...patch});
+  assert.equal((await run({contextPreflight})).code,'MAX2_CONTEXT_PREFLIGHT_UNVERIFIED');
+ }
+ assert.equal(dispatches(),0);
+ assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n,0);
 }));
 test('effective allocation, not theoretical context, blocks an oversized prompt before dispatch',()=>fixture(async({run,dispatches,db})=>{
  const theoreticalContextTokens=32768,observedContextTokens=16384,promptTokens=17000,overheadTokens=128;
@@ -194,6 +207,22 @@ test('MAX2 light-profile guard is present in both distributed engine copies befo
 
 import {createWorkDag,DevJobWorkDagStore} from '../../src/work/work-dag.js';
 import {runMax2CandidateDag,prepareMax2ReceiptDag} from '../../src/evolution/max2-candidate-dag.js';
+import {runMax2DecompositionPlanningTick} from '../../src/evolution/max2-mission-decomposition.js';
+test('decomposition forwards an available preflight provider before dispatch',()=>fixture(async({db,repository,operation,dispatches})=>{
+ const modelSpecs=[{model,modelDigest:'d'.repeat(64),deviceId:'pc-1',outputLimit:64},
+  {model:'other-local:1b',modelDigest:'e'.repeat(64),deviceId:'pc-1',outputLimit:64}];
+ const authority={jobId:operation.jobId,candidateSha,workerSha,ownerControlVersion:1,
+  teacherRequestId:'teacher-1',leaseOwner:'local-test',executionPolicy:'LOCAL_ONLY',missionDecomposition:true,
+  modelSpecs,verifyOwnerCutover:async()=>true,verifyRuntimeFence:async()=>true};
+ const tick=async contextPreflight=>runMax2DecompositionPlanningTick({
+  env:{DB:db},job:await repository.get(operation.jobId),authority,modelSpecs,contextPreflight});
+ const oversized=async args=>({...await syntheticPreflight(args),kind:'DECOMPOSE',code:'MAX2_ROADMAP_PLAN_CONTEXT'});
+ assert.equal((await tick(oversized)).kind,'MAX2_DAG_PREPARED');
+ assert.equal((await tick(oversized)).code,'MAX2_ROADMAP_PLAN_CONTEXT');
+ assert.equal(dispatches(),0);
+ await tick(syntheticPreflight);
+ assert.equal(dispatches(),1);
+}));
 test('canonical local DAG waits without checkpoint churn, resumes once and never requires a cloud binding',()=>fixture(async({db,repository,operation,metadata,dispatches})=>{
  const seed=new DevJobWorkDagStore(repository,operation.jobId);
  await seed.save(createWorkDag({id:'local-dag',jobId:operation.jobId,goal:'local qualification',

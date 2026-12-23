@@ -334,7 +334,7 @@ export async function prepareMax2DecompositionCheckpoint({ repository, jobId, ca
 
 // Reuse the canonical two-model receipt DAG, with distinct node IDs so
 // ordinary implementation planning cannot be mistaken for decomposition.
-export async function runMax2DecompositionPlanningTick({ env, job, authority, modelSpecs } = {}) {
+export async function runMax2DecompositionPlanningTick({ env, job, authority, modelSpecs, contextPreflight = null } = {}) {
   const wait = code => ({ kind: 'WAIT', code, activationAuthorized: false, releaseAuthorized: false, cloudFallbackAllowed: false });
   if (!job?.id || authority?.jobId !== job.id || authority.executionPolicy !== 'LOCAL_ONLY' ||
       authority.missionDecomposition !== true || typeof authority.verifyOwnerCutover !== 'function' ||
@@ -353,7 +353,7 @@ export async function runMax2DecompositionPlanningTick({ env, job, authority, mo
     const prepared = await prepareMax2ReceiptDag({ ...options, steps });
     if (prepared.kind !== 'MAX2_DAG_ALREADY_PREPARED') return prepared;
     const inputsByNode = Object.fromEntries(steps.map(s => [s.nodeId,s.inputs]));
-    const result = await runMax2CandidateDag({ ...options, inputsByNode });
+    const result = await runMax2CandidateDag({ ...options, inputsByNode, contextPreflight });
     if (result.kind !== 'MAX2_DAG_RECEIPT_OBSERVED') return result;
     return runMax2CandidateDag({ ...options, inputsByNode, planningEvidenceOnly: true, expectedPlanningMessages: messages });
   } catch {
@@ -397,7 +397,7 @@ export async function inspectMax2DecompositionPlanningTick({ env, job, authority
 
 // Persist the selected proposal as an inert checkpoint. The original receipt
 // DAG stays intact; semantic approval and dispatch are separate operations.
-export async function publishMax2DecompositionPlanningTick({ env, job, authority, modelSpecs } = {}) {
+export async function publishMax2DecompositionPlanningTick({ env, job, authority, modelSpecs, contextPreflight = null } = {}) {
   const wait = code => ({ kind: 'WAIT', code, activationAuthorized: false, releaseAuthorized: false, cloudFallbackAllowed: false });
   if (!env?.DB || !job?.id || authority?.jobId !== job.id || authority.missionDecomposition !== true ||
       authority.executionPolicy !== 'LOCAL_ONLY' || typeof authority.verifyOwnerCutover !== 'function' ||
@@ -427,7 +427,7 @@ export async function publishMax2DecompositionPlanningTick({ env, job, authority
         teacherRequestId: authority.teacherRequestId, jobRevision: current.updated_at,
         nodeId: 'max2-decomposition-review', phase: 'PLAN', policy: 'LOCAL_ONLY',
         model: spec.model, modelDigest: spec.modelDigest, deviceId: spec.deviceId, inputs });
-      const observed = await runMax2LocalCandidateStep({ ...authority, env, repository, operation, inputs, observeOnly: Boolean(approval) });
+      const observed = await runMax2LocalCandidateStep({ ...authority, env, repository, operation, inputs, observeOnly: Boolean(approval), contextPreflight });
       if (observed.kind !== 'MAX2_LOCAL_RESULT_OBSERVED') return wait(observed.code || 'MAX2_DECOMPOSITION_REVIEW_PENDING');
       const readReceipt = () => runMax2LocalCandidateStep({ ...authority, env, repository, operation, inputs, observeOnly: true });
       const receiptFrom = result => ({ text: result.text, receiptId: result.commandId,

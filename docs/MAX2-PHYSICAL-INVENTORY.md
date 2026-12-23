@@ -7,6 +7,13 @@ ci-dessous est une entrée historique de diagnostic, pas un chemin de
 distribution. Si ce fichier manque, arrêter sans télécharger ni exécuter
 automatiquement un autre binaire.
 
+Lorsque le fournisseur est activé, il est transmis à la décomposition et au
+codeur. Il reste toutefois facultatif dans `runMax2LocalCandidateStep` ; le
+dispatch Teacher emprunte un autre chemin. L'absence de préflight n'est donc
+pas encore interdite sur tous les chemins. Le Companion refuse le préflight
+non qualifié : les réponses synthétiques des tests ne rendent pas ce parcours
+opérationnel.
+
 ## Prérequis
 
 - Une copie Git propre de la branche PR, au SHA exact communiqué dans le
@@ -77,8 +84,9 @@ SHA-256 `8f80c8718d043a112e12764414fb029e28d07d851f153950bff930e780f393f6`).
 Les `FileVersion` étaient nulles ; la version CLI/serveur `0.40.25` a été
 rapportée séparément.
 
-L'archive officielle GitHub `ollama-windows-amd64.zip` de la release
-`v0.40.25` a été téléchargée et son SHA-256
+L'archive officielle GitHub `ollama-windows-amd64.zip` de la
+[release `v0.40.25`](https://github.com/ollama/ollama/releases/tag/v0.40.25)
+a été téléchargée et son SHA-256
 `200af8fb0c11526e1f35fff6302edd18908e571da77d30a228eeed49a73b0ec1`
 vérifié contre la release. Les empreintes et tailles des membres `ollama.exe`
 et `lib/ollama/libllama.dll` de cette archive correspondent aux valeurs

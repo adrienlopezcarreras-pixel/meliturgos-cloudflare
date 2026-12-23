@@ -105,12 +105,15 @@ export async function runMax2RuntimeHandoff({env,job,runtimeLeaseOwner,signal,fe
   ...(localGrant?{localPublication,modelSpecs:grant.modelSpecs,implementationSpec:grant.implementationSpec}:{}),
   verifyOwnerCutover:verifyGrant,verifyRuntimeFence:verifyGrant,signal};
  const before=await repository.get(job.id);
+ const contextPreflight=localGrant&&env.MEL_MAX2_CONTEXT_PRODUCTION_PROVIDER==='true'
+  ?(await import('./max2-context-production-provider.js')).createMax2ProductionContextPreflight({env,repository,now:Date.now,authority})
+  :null;
  // An explicitly delegated decomposition must not silently fall through
  // to the ordinary whole-mission planner before its receipt route is ready.
  if(grant.missionDecomposition===true){
   if(!localGrant||!await verify(before))return wait('MAX2_RUNTIME_AUTHORITY_REQUIRED');
   const decompositionAuthority={...authority,missionDecomposition:true};
-  const options={env,job:before,authority:decompositionAuthority,modelSpecs:grant.modelSpecs};
+  const options={env,job:before,authority:decompositionAuthority,modelSpecs:grant.modelSpecs,contextPreflight};
   const {runMax2DecompositionPlanningTick,publishMax2DecompositionPlanningTick}=await import('./max2-mission-decomposition.js');
   const existing=before?.result_json?.max2_mission_decomposition;
   const result=existing||before?.result_json?.work_dag?.status==='COMPLETED'
@@ -160,9 +163,6 @@ export async function runMax2RuntimeHandoff({env,job,runtimeLeaseOwner,signal,fe
  }
  // The default local pilot is evidence-only. Explicit local publication
  // can prepare candidate bytes but never claim, apply or deploy them.
- const contextPreflight=env.MEL_MAX2_CONTEXT_PRODUCTION_PROVIDER==='true'
-  ?(await import('./max2-context-production-provider.js')).createMax2ProductionContextPreflight({env,repository,now:Date.now,authority})
-  :null;
  const result=localGrant&&!localPublication?await (await import('./autonomy-implementation-planner.js')).runApprovedMax2PlanningTick({
    env,job:before,authority,modelSpecs:grant.modelSpecs,fetchImpl,persistProposal:false,contextPreflight
  }):await runApprovedMax2MissionTick({env,job:before,authority,modelSpecs:grant.modelSpecs,implementationSpec:grant.implementationSpec,fetchImpl,contextPreflight});

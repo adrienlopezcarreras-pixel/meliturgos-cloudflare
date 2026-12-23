@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { D1DevJobRepository } from '../src/dev/d1-dev-job-repository.js';
 import { prepareApprovedImplementationProposal, inspectionGoalTerms } from '../src/evolution/autonomy-implementation-planner.js';
 import { standardRegistry } from '../src/models/ModelRegistry.js';
-import {max2ContextualTeacherReply} from './helpers/max2-context-evidence.mjs';
+import {max2ContextualTeacherReply,installSyntheticContextPreflight} from './helpers/max2-context-evidence.mjs';
 
 const HEAD_SHA = '1111111111111111111111111111111111111111';
 const NEW_HEAD_SHA = '2222222222222222222222222222222222222222';
@@ -804,6 +804,7 @@ test('local planning requires two distinct pinned local artifacts without reserv
 for(const [runtimePilot,focused,version,paired,invalidCode,wide,shortProof] of [[false,false],[true,false],[true,true],[true,true,8],[true,false,3],[true,false,4],[true,false,5],[true,true,5,true],[true,true,5,true,true],[true,false,7],[true,false,7,false,true],[true,false,7,false,false,true],[true,false,7,false,false,false,true],[true,false,7,false,true,false,true],
  [true,false,7,false,true,false,'long-fields'],[true,false,7,false,false,false,'guided'],[true,false,7,false,true,false,'mixed'],[true,false,7,false,false,false,'keys'  ]])test(typeof shortProof==='string'?'V7 text recovery '+shortProof:shortProof?'V7 short fields preserve original receipts through '+(invalidCode?'rejection':'package verification'):wide?'V7 transports an accented plan for a registered parent and verifies all four output files':invalidCode&&version===7?'V7 guided proof rejects both incomplete plans, retains receipts and never executes the coder':invalidCode?'MAX2 local validation failure teaches once, never retries the same command or builds a package':'MAX2 LOCAL_ONLY '+(version?'V'+version+' ':'')+(runtimePilot?'owner-fenced runtime':'candidate')+(focused?' exact focus':'')+' generates and publishes a bounded Bridge package using '+(version===8?'one planning and one implementation receipt':'three durable local receipts')+', never cloud',async()=>{
  const db=sqliteD1();
+ const preflights=installSyntheticContextPreflight(db);
  try{
   const {roadmapCodeContract,roadmapContractRevision}=await import('../src/roadmap/roadmap-code-contracts.js');
   const {ensureCompanionSovereigntyTables}=await import('../src/portability/companion-sovereignty-executor.js');
@@ -1005,13 +1006,15 @@ test('media.fixture.verify',async()=>{const id='media.fixture.verify';assert.equ
    return f.fetchImpl(target.replace('/commits/candidate%2Fmel-clean-autonomy','/commits/candidate%2Faugmentio-core'));
   };
   const env={...f.env,DB:db,MEL_GITHUB_BRANCH:branch,MEL_TEACHER_BRANCH:branch,MEL_INFERENCE:'local-pc',
-   MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_PUBLICATION_ENABLED:'true',MEL_DEPLOYED_GIT_SHA:workerSha,
+   MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_PUBLICATION_ENABLED:'true',MEL_MAX2_CONTEXT_PRODUCTION_PROVIDER:'true',MEL_DEPLOYED_GIT_SHA:workerSha,
    AI:{run:async()=>{cloudCalls++;throw Error('UNEXPECTED_CLOUD_CALL');}}};
   const authority={jobId:job.id,candidateSha:HEAD_SHA,workerSha,ownerControlVersion,teacherRequestId:'approved-request',
    leaseOwner:'max2-local-coder',executionPolicy:'LOCAL_ONLY',localPublication:true,modelSpecs,implementationSpec,
    verifyOwnerCutover:async()=>true,verifyRuntimeFence:async()=>true};
+  const {createMax2ProductionContextPreflight}=await import('../src/evolution/max2-context-production-provider.js');
+  const contextPreflight=createMax2ProductionContextPreflight({env,authority});
   const run=async(overrides={})=>{
-   if(!runtimePilot)return runApprovedMax2MissionTick({env,job,authority,modelSpecs,implementationSpec,fetchImpl,...overrides});
+   if(!runtimePilot)return runApprovedMax2MissionTick({env,job,authority,modelSpecs,implementationSpec,fetchImpl,contextPreflight,...overrides});
    const result=await runMax2RuntimeHandoff({env,job:await f.repository.get(job.id),runtimeLeaseOwner:'max2-local-coder',fetchImpl,...overrides});
    assert.equal(result.handled,true);return {...result,package:result.bridgePreparation};
   };
@@ -1061,6 +1064,7 @@ test('media.fixture.verify',async()=>{const id='media.fixture.verify';assert.equ
   assert.equal(done.kind,'MAX2_BRIDGE_PACKAGE_PREPARED',JSON.stringify(done));
   assert.deepEqual(calls,version===8?[implementationSpec.model,implementationSpec.model]:
     adaptiveFixture?[a.model,b.model,b.model]:[a.model,b.model,a.model]);assert.equal(cloudCalls,0);
+  assert.equal(preflights.size,calls.length);
   const terminal=await f.repository.get(job.id),p=terminal.result_json.implementation_proposal;
   assert.deepEqual(p.providers_attempted,[]);assert.equal(p.models_attempted.length,version===8?1:2);
   assert.equal(p.max2_receipt_proof.executionPolicy,'LOCAL_ONLY');

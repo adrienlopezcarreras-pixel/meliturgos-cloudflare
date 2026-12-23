@@ -552,7 +552,7 @@ export { normalizeTests, repairMarker };
 // Candidate handoff: reuse the existing deterministic prepared-package route,
 // not the legacy Mentor fallback. All original planning receipts must still
 // match the published proposal. No production dispatch or release here.
-export async function prepareApprovedMax2BridgePackage({env,job,authority,fetchImpl=fetch,implementationSpec=null}={}){
+export async function prepareApprovedMax2BridgePackage({env,job,authority,fetchImpl=fetch,implementationSpec=null,contextPreflight=null}={}){
  const fail=code=>({kind:'WAIT',code,activationAuthorized:false,releaseAuthorized:false,cloudFallbackAllowed:false});
  try{
   if(!env?.DB?.prepare||!job?.id||authority?.jobId!==job.id)return fail('MAX2_BRIDGE_AUTHORITY_REQUIRED');
@@ -590,7 +590,7 @@ export async function prepareApprovedMax2BridgePackage({env,job,authority,fetchI
    catch(error){if(error?.code!=='MAX2_PREPARED_BRIDGE_PACKAGE_REQUIRED'||!implementationSpec)throw error;}
   }
   if(!implementationSpec)return fail(current.result_json.max2_repair_revision?'MAX2_PREPARED_BRIDGE_PACKAGE_REQUIRED':'MAX2_IMPLEMENTATION_SPEC_REQUIRED');
-  const generated=await generateMax2Implementation({env,repository,current,authority,implementationSpec,fetchImpl,verify,planDigest});
+  const generated=await generateMax2Implementation({env,repository,current,authority,implementationSpec,fetchImpl,verify,planDigest,contextPreflight});
   if(generated.kind!=='MAX2_IMPLEMENTATION_RESULT_VALIDATED')return generated;
   // Recheck the original planning proof after the provider's durable journal
   // write. No generated package may rely on a stale or altered plan receipt.
@@ -617,14 +617,14 @@ export async function runApprovedMax2MissionTick({env,job,authority,modelSpecs,i
   // Verification-only decisions must not turn into a code package.
   if(plan.proposal?.status==='VERIFY_EXISTING')return fail('MAX2_EXISTING_IMPLEMENTATION_EVIDENCE_REQUIRED');
   if(plan.proposal?.status!=='READY')return fail('MAX2_PUBLISHED_PLAN_REQUIRED');
-  return prepareApprovedMax2BridgePackage({env,job,authority,fetchImpl,implementationSpec:plan.reused===true?implementationSpec:null});
+  return prepareApprovedMax2BridgePackage({env,job,authority,fetchImpl,implementationSpec:plan.reused===true?implementationSpec:null,contextPreflight});
  }catch(error){return fail(typeof error?.code==='string'&&/^[A-Z0-9_]{1,120}$/.test(error.code)?error.code:'MAX2_MISSION_TICK_UNCONFIRMED');}
 }
 
 
 // Initial implementation only. Repair rounds and rejected Council packages
 // require a separately qualified transition rather than replaying a coder.
-async function generateMax2Implementation({env,repository,current,authority,implementationSpec:providedSpec,fetchImpl,verify,planDigest}){
+async function generateMax2Implementation({env,repository,current,authority,implementationSpec:providedSpec,fetchImpl,verify,planDigest,contextPreflight}){
  const wait=code=>({kind:'WAIT',code,activationAuthorized:false,releaseAuthorized:false,cloudFallbackAllowed:false});
  const {isMax2LocalOnly}=await import('./max2-local-only-policy.js');
  const local=authority.executionPolicy==='LOCAL_ONLY';
@@ -723,7 +723,7 @@ async function generateMax2Implementation({env,repository,current,authority,impl
   return JSON.stringify(fresh?.result_json?.max2_implementation_intent)===JSON.stringify(intent)&&await verify(fresh);
  };
  const result=await runStep({...authority,env,repository,operation,inputs,
-   verifyRuntimeFence,observeOnly:Boolean(current.result_json.bridge_preparation)});
+   verifyRuntimeFence,observeOnly:Boolean(current.result_json.bridge_preparation),...(local?{contextPreflight}:{})});
  if(result.kind!==(local?'MAX2_LOCAL_RESULT_OBSERVED':'MAX2_PROVIDER_RESULT_OBSERVED'))return result;
  if(local&&(result.modelDigest!==spec.modelDigest||result.operationId!==intent.receiptId))return wait('MAX2_CODE_LOCAL_PROOF_REQUIRED');
  // Only the authoritative, pinned contents endpoint may prove absence.
