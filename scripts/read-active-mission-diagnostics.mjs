@@ -152,6 +152,56 @@ const planCommandColumns = [0,1].map(i=>{
 // never sends response bytes, field values, command ids or session ids.
 // This projection explains likely causes. Only the runtime validates plans.
 const shapes = new Set(['FORMAT','FIELDS','DECISION','PATH','BLANK','LENGTH','PLACEHOLDER','MULTILINE','TEMPLATE','MARKUP','REVIEW','TEXT']);
+const codeShapes = new Set(['MISSING_OUTPUT','TOO_LONG','ARRAY_SYNTAX','ARRAY_INCOMPLETE','OBJECT_SYNTAX','OBJECT_INCOMPLETE','FENCE_INVALID','PROSE_PLUS_VALID_ARRAY','PROSE_PLUS_VALID_OBJECT','PROSE_WITH_FENCE','PROSE_WITH_VALID_PAIR','PROSE_WITH_ARRAY','PROSE_WITH_OBJECT','TEXT_NOT_JSON','ROOT_INVALID','FIELDS_INVALID','CHECK_INVALID','FIXTURE_INVALID','STRUCTURE_ACCEPTED','FORMAT_UNKNOWN']);
+const codeFormats = new Set(['pair-v3','check-fixture-v2','handler-fixture-v1']);
+const archiveMeta = "CASE WHEN json_valid(s.metadata_json) THEN s.metadata_json ELSE '{}' END";
+// Only fixed shape labels leave D1; command contents and archive IDs do not.
+const codeOutputShape = `(SELECT CASE
+ WHEN body IS NULL THEN 'MISSING_OUTPUT'
+ WHEN length(body)>4096 THEN 'TOO_LONG'
+ WHEN format NOT IN ('pair-v3','check-fixture-v2','handler-fixture-v1') OR format IS NULL THEN 'FORMAT_UNKNOWN'
+ WHEN NOT json_valid(body) AND substr(body,1,1)='[' THEN
+   CASE WHEN substr(body,-1)=']' THEN 'ARRAY_SYNTAX' ELSE 'ARRAY_INCOMPLETE' END
+ WHEN NOT json_valid(body) AND substr(body,1,1)='{' THEN
+   CASE WHEN substr(body,-1)='}' THEN 'OBJECT_SYNTAX' ELSE 'OBJECT_INCOMPLETE' END
+ WHEN NOT json_valid(body) AND substr(body,1,3)=char(96,96,96) THEN 'FENCE_INVALID'
+ WHEN NOT json_valid(body) AND instr(body,'[')>1 AND json_valid(substr(body,instr(body,'['))) THEN 'PROSE_PLUS_VALID_ARRAY'
+ WHEN NOT json_valid(body) AND instr(body,'{')>1 AND json_valid(substr(body,instr(body,'{'))) THEN 'PROSE_PLUS_VALID_OBJECT'
+ WHEN NOT json_valid(body) AND instr(body,char(96,96,96))>0 THEN 'PROSE_WITH_FENCE'
+ WHEN NOT json_valid(body) AND format='pair-v3' AND instr(body,'[')>0 AND
+   instr(substr(body,instr(body,'[')),']')>0 AND
+   json_valid(substr(body,instr(body,'['),instr(substr(body,instr(body,'[')),']'))) THEN
+   CASE WHEN json_type(substr(body,instr(body,'['),instr(substr(body,instr(body,'[')),']')))='array'
+     AND json_array_length(substr(body,instr(body,'['),instr(substr(body,instr(body,'[')),']')))=2
+     AND json_type(substr(body,instr(body,'['),instr(substr(body,instr(body,'[')),']')),'$[0]')='text'
+     AND json_type(substr(body,instr(body,'['),instr(substr(body,instr(body,'[')),']')),'$[1]')='object'
+   THEN 'PROSE_WITH_VALID_PAIR' ELSE 'PROSE_WITH_ARRAY' END
+ WHEN NOT json_valid(body) AND instr(body,'[')>0 THEN 'PROSE_WITH_ARRAY'
+ WHEN NOT json_valid(body) AND instr(body,'{')>0 THEN 'PROSE_WITH_OBJECT'
+ WHEN NOT json_valid(body) THEN 'TEXT_NOT_JSON'
+ WHEN format='pair-v3' AND (json_type(body)<>'array' OR json_array_length(body)<>2) THEN 'ROOT_INVALID'
+ WHEN format<>'pair-v3' AND json_type(body)<>'object' THEN 'ROOT_INVALID'
+ WHEN format<>'pair-v3' AND (SELECT count(*) FROM json_each(body))<>2 THEN 'FIELDS_INVALID'
+ WHEN format='pair-v3' AND json_type(body,'$[0]') IS NOT 'text' THEN 'CHECK_INVALID'
+ WHEN format='check-fixture-v2' AND json_type(body,'$.check') IS NOT 'text' THEN 'CHECK_INVALID'
+ WHEN format='handler-fixture-v1' AND json_type(body,'$.handler') IS NOT 'text' THEN 'CHECK_INVALID'
+ WHEN format='pair-v3' AND (json_type(body,'$[1]') IS NOT 'object' OR (SELECT count(*) FROM json_each(body,'$[1]'))=0) THEN 'FIXTURE_INVALID'
+ WHEN format<>'pair-v3' AND (json_type(body,'$.fixture') IS NOT 'object' OR (SELECT count(*) FROM json_each(body,'$.fixture'))=0) THEN 'FIXTURE_INVALID'
+ ELSE 'STRUCTURE_ACCEPTED' END
+ FROM (SELECT CASE WHEN json_valid(c.result_json) THEN
+   CASE WHEN lower(substr(trim(json_extract(c.result_json,'$.outputs[0].text')),1,7))=char(96,96,96)||'json'
+     AND substr(trim(json_extract(c.result_json,'$.outputs[0].text')),-3)=char(96,96,96)
+     THEN trim(substr(trim(json_extract(c.result_json,'$.outputs[0].text')),8,
+       length(trim(json_extract(c.result_json,'$.outputs[0].text')))-10))
+     ELSE trim(json_extract(c.result_json,'$.outputs[0].text')) END END AS body,
+   json_extract(${archiveMeta},'$.job.result_json.teacher_bridge.request.spec.local_proof_code') AS format
+  FROM dev_bridge_state s JOIN computer_commands c
+   ON c.id=json_extract(${archiveMeta},'$.job.result_json.max2_local_journal[#-1].commandId')
+   AND c.device_id=json_extract(${archiveMeta},'$.job.result_json.max2_local_journal[#-1].deviceId')
+   AND c.session_id=json_extract(${archiveMeta},'$.job.result_json.max2_local_journal[#-1].sessionId')
+  WHERE s.bridge_id=json_extract(dev_jobs.result_json,'$.max2_code_recovery.archive')
+   AND s.status='REJECTED' AND json_extract(${archiveMeta},'$.reason')='MAX2_PROOF_EDITS_INVALID'
+   AND json_extract(${archiveMeta},'$.job.id')=dev_jobs.id AND c.status='SUCCEEDED' LIMIT 1))`;
 // The journal disappears on a new review. Project the last rejection
 // separately for each phase, even on a passive job. Never export arbitrary
 // row values, previous requests, archive keys or response bytes.
@@ -305,6 +355,12 @@ export const ACTIVE_MISSION_DIAGNOSTIC_SQL = `SELECT status,
  json_extract(result_json,'$.dev_bridge.status') AS bridge_status,
  json_extract(result_json,'$.implementation_proposal.status') AS proposal_status,
  json_extract(result_json,'$.bridge_preparation.status') AS package_status,
+ ${codeOutputShape} AS code_output_shape,
+ (SELECT CASE json_extract(${archiveMeta},'$.job.result_json.teacher_bridge.request.spec.local_proof_code')
+   WHEN 'pair-v3' THEN 'pair-v3' WHEN 'check-fixture-v2' THEN 'check-fixture-v2'
+   WHEN 'handler-fixture-v1' THEN 'handler-fixture-v1' END
+  FROM dev_bridge_state s WHERE s.bridge_id=json_extract(dev_jobs.result_json,'$.max2_code_recovery.archive')
+   AND s.status='REJECTED' AND json_extract(${archiveMeta},'$.job.id')=dev_jobs.id LIMIT 1) AS code_output_format,
  (SELECT json_group_array(json_object('code',json_extract(value,'$.code'),'stage',json_extract(value,'$.stage')))
   FROM (SELECT value FROM json_each(dev_jobs.result_json,'$.bridge_preparation_diagnostic.mentor_failure_codes')
         WHERE json_valid(value) LIMIT 8)) AS mentor_failures,
@@ -335,6 +391,8 @@ export function sanitizeActiveMissions(rows) {
       mentor_failures: failures(row.mentor_failures),
       teacher_last_retry:['TERMINAL_FAILURE','INVALID_VERDICT','NOT_SUBMITTED'].includes(row.teacher_last_retry)
         ? row.teacher_last_retry : null,
+      code_output_shape:codeShapes.has(row.code_output_shape)?row.code_output_shape:null,
+      code_output_format:codeFormats.has(row.code_output_format)?row.code_output_format:null,
       ...Object.fromEntries(['plan_command_1','plan_command_2'].map(key=>[key,
         row.status==='TEACHER_APPROVED'&&['RUNNING','COMPLETED','FAILED','BLOCKED'].includes(row.plan_status)&&
           observedPlanStates.has(row[key])?row[key]:null])),

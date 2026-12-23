@@ -114,7 +114,48 @@ async function missionTables(db) {
   await db.prepare('CREATE TABLE dev_jobs(id TEXT,status TEXT,requested_by TEXT,candidate_branch TEXT,optional_context TEXT,result_json TEXT,created_at INTEGER,updated_at INTEGER)').run();
   await db.prepare('CREATE TABLE computer_commands(id TEXT,device_id TEXT,status TEXT,created_at INTEGER,finished_at INTEGER,plan_json TEXT,session_id TEXT,result_json TEXT,claimed_at INTEGER,error_code TEXT)').run();
   await db.prepare('CREATE TABLE mel_sovereignty_runtime_state(id TEXT,state_json TEXT)').run();
+  await db.prepare('CREATE TABLE dev_bridge_state(bridge_id TEXT,status TEXT,metadata_json TEXT)').run();
 }
+
+test('rejected coder diagnostics expose only a bounded JSON shape, never model output',async t=>{
+ const db=sqliteD1();t.after(()=>db.close());await missionTables(db);
+ const archive='max2-incomplete-code:'+'a'.repeat(64),job='PRIVATE_JOB';
+ const old={reason:'MAX2_PROOF_EDITS_INVALID',job:{id:job,result_json:{
+  teacher_bridge:{request:{spec:{local_proof_code:'pair-v3'}}},
+  max2_local_journal:[{commandId:'PRIVATE_COMMAND',deviceId:'PRIVATE_DEVICE',sessionId:'PRIVATE_SESSION'}]}}};
+ await db.prepare('INSERT INTO dev_jobs(id,status,requested_by,optional_context,result_json,created_at) VALUES(?,?,?,?,?,?)')
+  .bind(job,'WAITING_TEACHER','mel-autonomy','{}',JSON.stringify({max2_code_recovery:{archive}}),1).run();
+ await db.prepare('INSERT INTO dev_bridge_state(bridge_id,status,metadata_json) VALUES(?,?,?)')
+  .bind(archive,'REJECTED',JSON.stringify(old)).run();
+ await db.prepare('INSERT INTO computer_commands(id,device_id,session_id,status,result_json) VALUES(?,?,?,?,?)')
+  .bind('PRIVATE_COMMAND','PRIVATE_DEVICE','PRIVATE_SESSION','SUCCEEDED','{}').run();
+ const shape=async text=>{
+  await db.prepare('UPDATE computer_commands SET result_json=?').bind(JSON.stringify({outputs:[{text}]})).run();
+  const rows=(await db.prepare(ACTIVE_MISSION_DIAGNOSTIC_SQL).all()).results;
+  assert.doesNotMatch(JSON.stringify(rows),/PRIVATE|[a]{64}/);
+  const safe=sanitizeActiveMissions(rows).jobs[0];
+  assert.equal(safe.code_output_format,'pair-v3');
+  return safe.code_output_shape;
+ };
+ assert.equal(await shape('PRIVATE invalid'), 'TEXT_NOT_JSON');
+ assert.equal(await shape('[PRIVATE]'), 'ARRAY_SYNTAX');
+ assert.equal(await shape('[PRIVATE'), 'ARRAY_INCOMPLETE');
+ assert.equal(await shape('{PRIVATE}'), 'OBJECT_SYNTAX');
+ assert.equal(await shape('{PRIVATE'), 'OBJECT_INCOMPLETE');
+ assert.equal(await shape('```PRIVATE```'), 'FENCE_INVALID');
+ assert.equal(await shape('PRIVATE ["PRIVATE",{"PRIVATE":true}]'), 'PROSE_PLUS_VALID_ARRAY');
+ assert.equal(await shape('PRIVATE {"PRIVATE":true}'), 'PROSE_PLUS_VALID_OBJECT');
+ assert.equal(await shape('PRIVATE ```PRIVATE```'), 'PROSE_WITH_FENCE');
+ assert.equal(await shape('PRIVATE ["PRIVATE",{"PRIVATE":true}] PRIVATE'), 'PROSE_WITH_VALID_PAIR');
+ assert.equal(await shape('PRIVATE [PRIVATE'), 'PROSE_WITH_ARRAY');
+ assert.equal(await shape('PRIVATE {PRIVATE'), 'PROSE_WITH_OBJECT');
+ assert.equal(await shape('["PRIVATE",{}]'), 'FIXTURE_INVALID');
+ assert.equal(await shape('["PRIVATE",{"PRIVATE":true}]'), 'STRUCTURE_ACCEPTED');
+ assert.equal(sanitizeActiveMissions([{code_output_shape:'PRIVATE'}]).jobs[0].code_output_shape,null);
+ await db.prepare("UPDATE dev_bridge_state SET metadata_json='PRIVATE malformed'").run();
+ const [row]=(await db.prepare(ACTIVE_MISSION_DIAGNOSTIC_SQL).all()).results;
+ assert.equal(sanitizeActiveMissions([row]).jobs[0].code_output_shape,null);
+});
 
 test('Teacher diagnostic limits retry reasons to the current review and never returns archived content',async t=>{
  const db=sqliteD1();t.after(()=>db.close());await missionTables(db);
