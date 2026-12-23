@@ -5,6 +5,7 @@ import {boundaryObjective,reviewedReturn,suggestRegressionInput} from '../learni
 import {planSha256} from '../portability/atomic-dispatch.mjs';
 import {directFlagCase,missingKeyCase} from '../learning/max2-lookup-case.js';
 const fail=code=>{throw Object.assign(Error(code),{code});};
+const bytes=v=>new TextEncoder().encode(v).length;
 // The only non-src implementations in the roadmap are these two audit
 // scripts. They must also be in this job's exact contract AND inspection.
 const auditScript=p=>p==='scripts/ui-production-audit.mjs'||p==='scripts/workers-ai-catalog-diff.mjs';
@@ -164,4 +165,41 @@ export async function inspectMax2LocalFocus(focus,files){
   visible.push({path:r.path,content,startLine:r.startLine,endLine:r.endLine,excerptSha256:r.excerptSha256});
  }
  return visible;
+}
+
+// Select already pinned, immutable excerpts for the transport envelope.
+// This never expands a range, shortens source bytes or substitutes another file.
+// Ranking only chooses an existing approved code/test pair that fits.
+export async function selectMax2PinnedCodeExcerpts({goal,files,ranges,transportLimitBytes=1900}={}){
+ if(typeof goal!=='string'||goal.length>4000||!Array.isArray(files)||!Array.isArray(ranges)||
+    !Number.isSafeInteger(transportLimitBytes)||transportLimitBytes<=0||
+    ranges.length<2||ranges.length>4)fail('MAX2_LOCAL_FOCUS_CONTRACT_INVALID');
+ const terms=new Set(goal.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase()
+  .match(/[a-z0-9]{4,}/g)||[]);
+ const selected=[];
+ for(const range of ranges){
+  if(!pathValid(range?.path)||typeof range?.startLine!=='number'||typeof range?.endLine!=='number')fail('MAX2_LOCAL_FOCUS_RANGE_INVALID');
+  const found=files.filter(f=>f?.path===range.path);
+  if(found.length!==1||typeof found[0].content!=='string')fail('MAX2_LOCAL_FOCUS_SOURCE_MISSING');
+  const lines=found[0].content.split('\n');
+  if(range.startLine<1||range.endLine<range.startLine||range.endLine>lines.length)fail('MAX2_LOCAL_FOCUS_RANGE_INVALID');
+  const content=lines.slice(range.startLine-1,range.endLine).join('\n');
+  if(!content.trim()||await planSha256(content)!==range.excerptSha256)fail('MAX2_LOCAL_FOCUS_EXCERPT_MISMATCH');
+  const rank=[...terms].filter(term=>content.toLowerCase().includes(term)).length;
+  selected.push({range,content,rank});
+ }
+ if(!selected.some(v=>isLocalFocusCodePath(v.range.path))||
+    !selected.some(v=>/^tests\/.+\.test\.mjs$/.test(v.range.path)))fail('MAX2_LOCAL_FOCUS_SCOPE_INVALID');
+ selected.sort((a,b)=>b.rank-a.rank||a.range.path.localeCompare(b.range.path)||a.range.startLine-b.range.startLine);
+ const picked=[];
+ let usedBytes=bytes(goal);
+ for(const item of selected){
+  const next=bytes(item.content)+2;
+  if(usedBytes+next>transportLimitBytes)continue;
+  picked.push(item.range);
+  usedBytes+=next;
+ }
+ if(picked.length<2||!picked.some(v=>isLocalFocusCodePath(v.path))||
+    !picked.some(v=>/^tests\/.+\.test\.mjs$/.test(v.path)))fail('MAX2_LOCAL_FOCUS_TRANSPORT_OVERFLOW');
+ return picked.sort((a,b)=>ranges.indexOf(a)-ranges.indexOf(b));
 }

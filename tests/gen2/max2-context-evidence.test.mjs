@@ -96,3 +96,22 @@ test('invalidates both snapshots when chronological order contradicts phases',()
   assert.equal(phase.observedAt,null);
  }
 });
+
+import {selectMax2PinnedCodeExcerpts} from '../../src/evolution/max2-local-focus.js';
+import {planSha256} from '../../src/portability/atomic-dispatch.mjs';
+
+test('C12 selects only relevant pinned excerpts within transport limits', async()=>{
+ const code='export function candidate(){ return true; }';
+ const test='test("candidate",()=>assert.equal(candidate(),true));';
+ const files=[{path:'src/candidate.js',content:code},{path:'tests/candidate.test.mjs',content:test}];
+ const ranges=[
+  {path:'src/candidate.js',startLine:1,endLine:1,excerptSha256:await planSha256(code)},
+  {path:'tests/candidate.test.mjs',startLine:1,endLine:1,excerptSha256:await planSha256(test)},
+ ];
+ const selected=await selectMax2PinnedCodeExcerpts({goal:'candidate true behavior',files,ranges,transportLimitBytes:1900});
+ assert.deepEqual(selected,ranges);
+ await assert.rejects(selectMax2PinnedCodeExcerpts({goal:'candidate',files,ranges,transportLimitBytes:20}),
+  {code:'MAX2_LOCAL_FOCUS_TRANSPORT_OVERFLOW'});
+ await assert.rejects(selectMax2PinnedCodeExcerpts({goal:'candidate',files,ranges:[ranges[0]],transportLimitBytes:1900}),
+  {code:'MAX2_LOCAL_FOCUS_CONTRACT_INVALID'});
+});
