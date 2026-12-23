@@ -3648,6 +3648,15 @@ class Program
     [STAThread]
     static void Main(string[] args)
     {
+        if (args != null && Array.Exists(args, a =>
+            string.Equals(a, "--lab", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(a, "--max3-lab", StringComparison.OrdinalIgnoreCase)))
+        {
+            MessageBox.Show("Le mode laboratoire isolé n'est pas encore disponible. Aucun démarrage n'a été effectué.",
+                "MEL Companion", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            Environment.ExitCode = 2;
+            return;
+        }
         MelApp.EnableDpiAwareness();
         if(args!=null&&Array.Exists(args,a=>a=="--provision-local-action-attestation-key")) {
             if(args.Length!=1) { MessageBox.Show("Cette commande locale doit être utilisée seule.","VIA — clé d’attestation");return; }

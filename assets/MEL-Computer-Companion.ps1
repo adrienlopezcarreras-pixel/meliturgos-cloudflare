@@ -1,6 +1,11 @@
 ﻿param(
-  [switch]$Run
+  [switch]$Run,
+  [switch]$Max3Lab
 )
+
+if ($Max3Lab -or $env:MEL_LAB_MODE -eq "1") {
+  throw "MAX3_LAB_ISOLATION_NOT_IMPLEMENTED"
+}
 
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Security
