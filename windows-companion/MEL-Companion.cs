@@ -12,15 +12,53 @@ using System.Threading;
 using System.Windows.Forms;
 using System.Web.Script.Serialization;
 
+internal sealed class CompanionExecutionContext
+{
+    public readonly bool IsLaboratory;
+    public readonly string DataDirectory;
+    public readonly string ConfigPath;
+    public readonly string EnginePath;
+    public readonly string DesktopMutexName;
+    public readonly string RequiredServer;
+    public readonly string RequiredComputerIdPrefix;
+
+    CompanionExecutionContext(bool laboratory, string localAppData)
+    {
+        if (String.IsNullOrWhiteSpace(localAppData) || !Path.IsPathRooted(localAppData))
+            throw new ArgumentException("COMPANION_LOCAL_APPDATA_INVALID");
+        IsLaboratory = laboratory;
+        DataDirectory = Path.Combine(localAppData, laboratory ? "MEL-Max3-Lab" : "MEL");
+        ConfigPath = Path.Combine(DataDirectory, "computer.json");
+        EnginePath = Path.Combine(DataDirectory, "MEL-Computer-Companion.ps1");
+        DesktopMutexName = laboratory ? @"Global\MEL.Companion.Desktop.Max3Lab.v2" : @"Global\MEL.Companion.Desktop.v2";
+        RequiredServer = laboratory ? "http://127.0.0.1:17693" : null;
+        RequiredComputerIdPrefix = laboratory ? "max3-lab-" : null;
+    }
+
+    public static bool IsLaboratoryRequested(string[] args)
+    {
+        return args != null && Array.Exists(args, a =>
+            String.Equals(a, "--lab", StringComparison.OrdinalIgnoreCase) ||
+            String.Equals(a, "--max3-lab", StringComparison.OrdinalIgnoreCase));
+    }
+
+    public static CompanionExecutionContext FromArguments(string[] args, string localAppData)
+    {
+        return new CompanionExecutionContext(IsLaboratoryRequested(args), localAppData);
+    }
+}
+
 static class MelApp
 {
     public const string DefaultServer = "https://meliturgos.adrien-lopezcarreras.workers.dev";
     // Increment the patch version for every owner-facing Windows delivery.
     public const string Version = "2.3.25";
-    public static readonly string MelDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MEL");
-    public static readonly string ConfigPath = Path.Combine(MelDir, "computer.json");
+    internal static readonly CompanionExecutionContext ExecutionContext = CompanionExecutionContext.FromArguments(
+        Environment.GetCommandLineArgs(), Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+    public static readonly string MelDir = ExecutionContext.DataDirectory;
+    public static readonly string ConfigPath = ExecutionContext.ConfigPath;
     public static readonly string InstalledExe = Path.Combine(MelDir, "MEL-Companion.exe");
-    public static readonly string CompanionPath = Path.Combine(MelDir, "MEL-Computer-Companion.ps1");
+    public static readonly string CompanionPath = ExecutionContext.EnginePath;
     public static readonly string AdbWifiPath = Path.Combine(MelDir, "MEL-ADB-WiFi.ps1");
     public static readonly string AndroidWifiPairingPath = Path.Combine(MelDir, "MEL-Android-WiFi-Pairing.ps1");
     public static readonly string LocalAiBenchmarkPath = Path.Combine(MelDir, "MEL-Local-AI-Benchmark.ps1");
@@ -3648,9 +3686,7 @@ class Program
     [STAThread]
     static void Main(string[] args)
     {
-        if (args != null && Array.Exists(args, a =>
-            string.Equals(a, "--lab", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(a, "--max3-lab", StringComparison.OrdinalIgnoreCase)))
+        if (CompanionExecutionContext.IsLaboratoryRequested(args))
         {
             MessageBox.Show("Le mode laboratoire isolé n'est pas encore disponible. Aucun démarrage n'a été effectué.",
                 "MEL Companion", MessageBoxButtons.OK, MessageBoxIcon.Error);

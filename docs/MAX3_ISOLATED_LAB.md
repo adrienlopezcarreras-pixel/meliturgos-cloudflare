@@ -8,6 +8,10 @@ lancer avec ces options. Aucun mode de coexistence n'est qualifié.
 Les commandes ci-dessous ne constituent pas une procédure de démarrage
 Companion isolé ; ne pas les utiliser pour lancer une mission physique.
 
+Un contexte natif distingue désormais les chemins et paramètres prévus pour
+la production et le laboratoire. Il ne valide pas encore les jonctions,
+l'identité ou les processus : sa présence n'autorise pas le démarrage.
+
 Ce laboratoire ne déploie rien et ne modifie ni les données ni les secrets
 de production. Il ne démontre pas à lui seul l'accès de Companion ou
 l'exécution de Qwen.

@@ -5,10 +5,11 @@ import { readFile } from 'node:fs/promises';
 test('laboratory desktop switches refuse before any production startup', async () => {
   const source = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
   const main = source.slice(source.indexOf('static void Main(string[] args)'));
-  const gate = main.indexOf('string.Equals(a, "--lab", StringComparison.OrdinalIgnoreCase)');
+  const gate = main.indexOf('CompanionExecutionContext.IsLaboratoryRequested(args)');
   const exit = main.indexOf('return;', gate);
   assert.ok(gate >= 0 && exit > gate);
-  assert.match(main.slice(gate, exit), /"--max3-lab"/);
+  assert.match(source, /String\.Equals\(a, "--lab", StringComparison\.OrdinalIgnoreCase\)/);
+  assert.match(source, /String\.Equals\(a, "--max3-lab", StringComparison\.OrdinalIgnoreCase\)/);
   assert.match(main.slice(gate, exit), /Environment\.ExitCode = 2/);
   for (const action of ['MelApp.EnableDpiAwareness()', 'MelApp.LoadConfig()', 'new Mutex(', 'MelApp.InstallFiles(']) {
     assert.ok(main.indexOf(action) > exit, action);

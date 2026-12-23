@@ -18,6 +18,8 @@ on:
       - 'tests/windows/companion-system-exec-liveness-smoke.ps1'
       - 'tests/windows/companion-execution-cycle-retry.ps1'
       - 'windows-companion/ViaLocalExecutionFence.cs'
+      - 'windows-companion/MEL-Companion.cs'
+      - 'tests/windows/companion-execution-context.cs'
       - 'tests/windows/companion-local-slot-quarantine.ps1'
       - 'tests/windows/companion-local-execution-fence-smoke.cs'
       - '.github/workflows/companion-local-execution-fence.yml'
@@ -51,6 +53,20 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: '22'
+      - name: Compile desktop and test execution contexts
+        shell: powershell
+        run: |
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $test = Join-Path $env:RUNNER_TEMP 'CompanionExecutionContextSmoke.exe'
+          $native = (Resolve-Path 'windows-companion\MEL-Companion.cs').Path
+          $codec = (Resolve-Path 'windows-companion\ViaLocalActionReceiptContract.cs').Path
+          $journal = (Resolve-Path 'windows-companion\ViaLocalActionJournal.cs').Path
+          $consent = (Resolve-Path 'windows-companion\ViaLocalImmediateConsentStore.cs').Path
+          $smoke = (Resolve-Path 'tests\windows\companion-execution-context.cs').Path
+          & $csc /nologo /target:exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll /main:CompanionExecutionContextSmoke /out:$test $native $codec $journal $consent $smoke
+          if ($LASTEXITCODE -ne 0) { throw 'COMPANION_EXECUTION_CONTEXT_COMPILE_FAILED' }
+          & $test
+          if ($LASTEXITCODE -ne 0) { throw 'COMPANION_EXECUTION_CONTEXT_CONTRACT_FAILED' }
       - name: Select Windows runtime, fence and journal scope
         id: scope
         env:
