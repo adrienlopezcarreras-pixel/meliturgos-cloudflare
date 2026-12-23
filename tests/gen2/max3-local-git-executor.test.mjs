@@ -13,7 +13,7 @@ const correctedLine = 'const week = events.filter(row => time(row?.created_at) >
 const commandId = '12345678-1234-1234-1234-123456789abc';
 const run = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
-async function fixture(t, { failTest = false } = {}) {
+async function fixture(t, { failTest = false, mutateTest = false } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'max3-git-test-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const repo = path.join(root, 'repo'), remote = path.join(root, 'remote.git');
@@ -35,7 +35,7 @@ export function auditChat(events, { now }) {
 }
 `);
   await writeFile(path.join(repo, 'tests/domain-audit.test.mjs'),
-    `import test from 'node:test'; import assert from 'node:assert/strict'; test('existing', () => assert.equal(${failTest ? 'false' : 'true'}, true));\n`);
+    `import test from 'node:test'; import assert from 'node:assert/strict'; import { writeFileSync } from 'node:fs'; test('existing', () => { ${mutateTest ? "writeFileSync('src/diagnostics/domain-audit.js', 'tampered');" : ''} assert.equal(${failTest ? 'false' : 'true'}, true); });\n`);
   run(repo, 'add', '.');
   run(repo, 'commit', '-m', 'fixture');
   const baseSha = run(repo, 'rev-parse', 'HEAD');
@@ -85,6 +85,14 @@ test('MAX3 reconciles a recorded result while the interrupted worktree remains',
   assert.equal(run(f.repo, 'rev-parse', result.result_ref), result.commit_sha);
 });
 
+test('MAX3 reconciles a recorded commit with Windows-style checkout conversion', async t => {
+  const f = await fixture(t);
+  run(f.repo, 'config', 'core.autocrlf', 'true');
+  const result = await executeMax3AuditEdit(options(f));
+  assert.deepEqual(await executeMax3AuditEdit(options(f)), result);
+  assert.equal(run(f.repo, 'rev-parse', result.result_ref), result.commit_sha);
+});
+
 test('MAX3 preserves an unrecorded worktree rather than creating a second commit', async t => {
   const f = await fixture(t);
   const worktree = path.join(f.repo, '.git', 'max3-worktrees', commandId);
@@ -121,6 +129,19 @@ test('MAX3 rechecks tests before accepting a recorded commit', async t => {
   const commit = run(f.repo, 'rev-parse', 'HEAD');
   run(f.repo, 'update-ref', `refs/max3/${commandId}`, commit);
   await assert.rejects(executeMax3AuditEdit(options(f)), { code: 'MAX3_LOCAL_COMMAND_FAILED' });
+  assert.equal(run(f.repo, 'rev-parse', `refs/max3/${commandId}`), commit);
+});
+
+test('MAX3 rejects a test that changes the recorded source during reconciliation', async t => {
+  const f = await fixture(t, { mutateTest: true });
+  const file = path.join(f.repo, 'src/diagnostics/domain-audit.js');
+  await writeFile(file, (await readFile(file, 'utf8')).replace(originalLine, correctedLine));
+  run(f.repo, 'add', 'src/diagnostics/domain-audit.js');
+  run(f.repo, 'commit', '-m', 'unverified');
+  const commit = run(f.repo, 'rev-parse', 'HEAD');
+  run(f.repo, 'update-ref', `refs/max3/${commandId}`, commit);
+  await assert.rejects(executeMax3AuditEdit(options(f)),
+    { code: 'MAX3_GIT_SCOPE_CHANGED', cleanup_code: 'MAX3_LOCAL_COMMAND_FAILED' });
   assert.equal(run(f.repo, 'rev-parse', `refs/max3/${commandId}`), commit);
 });
 

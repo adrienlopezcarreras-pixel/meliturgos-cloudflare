@@ -82,6 +82,7 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
     const committed = await git(['show', `${commitSha}:${target}`], repoRoot, { trim: false });
     if (original.split(before).length !== 2 || committed !== original.replace(before, proposal.after))
       fail('MAX3_GIT_RECORDED_COMMIT_INVALID');
+    const checkoutMatches = text => text === committed || text === committed.replace(/\r?\n/g, '\r\n');
     await authorize();
     const verification = path.join(root, `${commandId}-verify`);
     try { await mkdir(verification); }
@@ -90,18 +91,19 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
       throw error;
     }
     await git(['worktree', 'add', '--detach', '--', verification, commitSha]);
+    let verificationError;
     try {
       const verifiedFile = path.join(verification, ...target.split('/'));
       const verificationRoot = await realpath(verification);
       if (!(await lstat(verifiedFile)).isFile() ||
           !(await realpath(verifiedFile)).startsWith(verificationRoot + path.sep) ||
-          await readFile(verifiedFile, 'utf8') !== committed)
+          !checkoutMatches(await readFile(verifiedFile, 'utf8')))
         fail('MAX3_GIT_PATH_INVALID');
       await authorize();
       await command(process.execPath, [referenceTest], verification);
       await authorize();
       await command(process.execPath, ['--test', 'tests/domain-audit.test.mjs'], verification);
-      if (await readFile(verifiedFile, 'utf8') !== committed ||
+      if (!checkoutMatches(await readFile(verifiedFile, 'utf8')) ||
           await git(['status', '--porcelain=v1', '--untracked-files=all'], verification) ||
           await git(['rev-parse', 'HEAD'], verification) !== commitSha)
         fail('MAX3_GIT_SCOPE_CHANGED');
@@ -111,8 +113,19 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
         fail('MAX3_GIT_RECORDED_COMMIT_CHANGED');
       return { commit_sha: commitSha, base_sha: baseSha, worker_sha: workerSha,
         path: target, tests: ['max3-audit-regression', 'domain-audit'], result_ref: resultRef };
+    } catch (error) {
+      verificationError = error;
+      throw error;
     } finally {
-      await git(['worktree', 'remove', '--', verification]);
+      try { await git(['worktree', 'remove', '--', verification]); }
+      catch (error) {
+        if (!verificationError) throw error;
+        throw Object.assign(new Error(String(verificationError?.message || 'MAX3_GIT_RECONCILIATION_FAILED'),
+          { cause: verificationError }), {
+          code: verificationError?.code || 'MAX3_GIT_RECONCILIATION_FAILED',
+          cleanup_code: error?.code || 'MAX3_GIT_CLEANUP_FAILED',
+        });
+      }
     }
   }
   const worktree = path.join(root, commandId);
