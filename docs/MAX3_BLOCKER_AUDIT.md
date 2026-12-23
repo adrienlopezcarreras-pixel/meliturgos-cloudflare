@@ -18,3 +18,39 @@ prouvent pas que le parcours final est implémenté.
 La branche de qualification MAX3 est expressément demandée par le
 propriétaire ; elle ne constitue pas une nouvelle branche de déploiement.
 Les contrôles d'unicité de branches existants ne sont pas modifiés.
+
+## RETEX octobre–décembre 2026 : scénarios à vérifier
+
+Source : [commentaire #8008665277](https://github.com/adrienlopezcarreras-pixel/meliturgos-cloudflare/pull/4401#issuecomment-8008665277).
+Les incidents ci-dessous sont **historiques**, pas une affirmation de défaut
+actuel. Les décisions sont des objectifs de conception, non des travaux déjà
+terminés. Chaque scénario reste à tester sur le parcours réel dès qu'il existe ;
+le test du journal cité ci-dessous ne démontre ni l'exécution ni la sécurité
+d'un effet externe.
+
+| Ancien blocage ou incident | Emplacement historique et justification initiale | Impact rapporté ; décision MAX3 motivée | Test ou preuve |
+| --- | --- | --- | --- |
+| Council insuffisant ou en cooldown | Council externe, lieu exact à recouper ; recherche d'avis indépendants | Mission locale en attente ; **supprimer** sa dépendance obligatoire pour le développement local déjà autorisé. | Vérifier une mission sans Council et la poursuite d'un travail indépendant pendant une consultation indisponible. |
+| Teacher local en attente | `src/evolution/max2-local-teacher-review.js` ; revue locale et file du poste | Créneau monopolisé ; **supprimer** le Teacher local obligatoire et utiliser un seul codeur. | Deux missions indépendantes, attente bornée et absence de second modèle. |
+| CPU cooldown ou profil rigide | `src/evolution/max2-plan-cpu.js` ; protection du poste | Reprise retardée ; **remplacer** les délais arbitraires par une admission basée sur ressources mesurées. | Charge réelle, raison affichée et reprise sans refroidissement systématique. |
+| Runtime affiché local mais routage incohérent | `src/evolution/max2-runtime-handoff.js` ; sélection et isolation de politique | Moteur désactivé ou fallback distant rapporté ; **simplifier** la sélection et **conserver** LOCAL_ONLY pour le codeur. | Vérifier l'activation réelle et zéro appel Workers AI ; GPT reste un canal distinct autorisé. |
+| HTTP 429 Workers AI d'un contrôle média | Chemin historique à recouper ; limitation de quota cloud | Développement local indirectement immobilisé ; **supprimer** cette dépendance sans rapport. | Panne média/429 : mission locale indépendante continue. |
+| UI active sans mandat transmis | Parcours historique #3740 à recouper ; contrôle d'autorité | État visuel différent du moteur ; **simplifier** autour de l'état réel et **conserver** l'autorisation MEL. | Test vertical UI → MEL → mandat → exécuteur et diagnostic exact. |
+| HTTP 409 D1, baux et mission ACTIVE | Persistance et bail MAX2, notamment `src/evolution/autonomy-runtime-lease.js` ; exclusivité et reprise | Concurrence et reprise ambiguës ; **remplacer** la coordination par une reprise ciblée et un CAS, sans libérer un bail valide. | `tests/gen2/max3-mission-journal.test.mjs` couvre le CAS du journal seulement ; ajouter expiration, concurrence et effet externe incertain. |
+| Export D1 long | Parcours historique #2783 à recouper ; maintenance du stockage | Travail indépendant en attente ; **isoler** cette indisponibilité, retry borné et diagnostic. | Export indisponible : tâche indépendante progresse, aucune suppression de données. |
+| Preuve de test absente ou GitHub indisponible | Validation historique des preuves, lieu exact à recouper ; éviter un faux succès | Échecs confondus ; **simplifier** le contrat en distinguant preuve absente, invalide et service indisponible. | Preuves réelles liées au SHA ; cas panne GitHub distinct d'un test échoué. |
+| `release_in_progress`, historique écrasé, erreur de journal | Supervision et persistance historiques, lieux à recouper ; coordination de release | Réparation interrompue ; **remplacer** les signaux ambigus par des états explicites et **isoler** la télémétrie facultative. | Reprise après interruption, historique conservé et panne de métrique non bloquante. |
+| Objectif terminé réapparu | Sélection roadmap historique #3164 à recouper ; reprise automatique | Mission déjà achevée relancée ; **conserver** l'identité et la version de mission. | Une mission vérifiée ne redémarre pas après reprise ou nouvelle sélection. |
+| Reprise sans `only_job_id` | Scheduler historique #3125 à recouper ; continuité automatique | Un tick ciblé devient global ; **simplifier** vers une reprise explicitement liée à la mission. | Reprise d'une mission sans déclencher d'autres missions. |
+| `COMPUTER_AGENT_TIMEOUT_NOT_CLAIMED`, `RELEASE_BATCH_WINDOW` | Commandes Companion et livraison historiques, lieux à recouper ; échéances et orchestration | Soumission confondue avec exécution et fenêtre arbitraire ; **remplacer** par des reçus corrélés et des expirations explicites. | Tester soumis, accepté, exécuté, vérifié et non-réception ; pas de doublon après timeout. |
+| Réponse GPT présente mais non reconnue | Lecteur historique SUPERVISION 4.0, lieu à recouper ; corrélation des réponses | Échange non repris ; **remplacer** par une conversation dédiée et une corrélation robuste, sans protocole de réponse inutile. | Variations de présentation, réponse d'une autre conversation, interruption et absence de double envoi. |
+| Contrats MAX1 imposés à MAX2 | Migration historique, lieux à recouper ; compatibilité descendante | Dépendances et exigences héritées ; **supprimer** les contrats MAX2 inutiles, **conserver** seulement les interfaces simplifiant la tranche réelle. | Aucun second modèle ou apprentissage préalable ; test du sélecteur et retour arrière. |
+| Inventaire 32→35, colonnes SQLite, `DataCloneError`, modèles obsolètes | PR #4386 et schémas/fixtures associés ; cohérence des données | Fixtures cassées et sérialisation d'objets runtime ; **remplacer** par données sérialisables et schéma réel. | Migration SQLite/D1 réelle, fonctions et connexions exclues des données ; inventaire et configuration vérifiés. |
+| Contexte théorique, compteurs tardifs et tokenizer | PR #4399 non fusionnée ; empêcher un dépassement | Limite théorique confondue avec allocation et compteurs post-inférence ; **remplacer** par une admission préalable sûre adaptée à Qwen. | 32 768 déclaré / 16 384 observé, template complet, réserve et aucune estimation présentée comme exacte. |
+| `engine_refresh_status=FAILED` et rollback | `windows-companion/MEL-Companion.cs`, rafraîchissement Engine ; intégrité et mise à jour | Cause inconnue et sauvegarde potentiellement effacée trop tôt ; **conserver** intégrité et **remplacer** le diagnostic/rollback défaillant après vérification. | Diagnostics sans secrets, sauvegarde authentifiée jusqu'au heartbeat Engine et rollback réel. |
+| CI verte sans mission réelle | CI et déploiement historiques ; contrôle logiciel | Succès technique confondu avec résultat métier ; **conserver** la CI et **ajouter** la preuve verticale réelle. | Une mission MEL → Qwen → édition → test → commit → rapport, puis dix missions consécutives. |
+| `action_required` sans jobs | GitHub Actions et politique administrative ; autorisation d'exécution | Aucun journal exploitable ; **conserver** les contrôles et **signaler** le blocage externe, sans correctif spéculatif. | Lire le motif avec les permissions appropriées et vérifier les runs du SHA exact. |
+
+Règle : un incident devient un test ciblé ou une simplification motivée,
+jamais automatiquement une nouvelle couche de supervision. Les références
+historiques mentionnées dans le commentaire restent à recouper.
