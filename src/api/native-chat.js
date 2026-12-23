@@ -1104,6 +1104,46 @@ export async function handleNativeChat(request, env, options = {}) {
     }
   }
 
+  const receiptAdvice = professorCodeChat && !releaseSmoke && !body.capability?.id && inputSource === 'text' && text.length <= 2000
+    && /^\s*r[ée]ponse\s+[àa]\s+(?:sa|ta|la)\s+question\s*:\s*(?:«[\s\S]+»|"[\s\S]+")\s*(?:je poursuis la correction\.)?\s*$/i.test(text)
+    && /\b(?:teacher|mandat)\b/i.test(text) && /\bre[çc]us?\b/i.test(text);
+  if (receiptAdvice) {
+    const answer = 'J’ai reçu ton conseil sur les reçus Teacher. Je n’ai pas encore relu les reçus ni appliqué ce conseil à la mission ; aucune commande n’a été envoyée dans cette réponse.';
+    const reply = (value, saved) => chatResult({
+      ok:true, text:value, model:'deterministic-owner-advice', provider:'mel',
+      response_mode:'owner-advice', archive_saved:saved, capability_used:[], tool_results:[],
+    }, { headers:{'cache-control':'no-store'} });
+    const conflict = () => chatResult({ok:false, code:'CLIENT_MESSAGE_ID_CONFLICT'},
+      {status:409, headers:{'cache-control':'no-store'}});
+    if (!service) return reply(answer + ' L’enregistrement dans l’historique est indisponible.', false);
+    try {
+      const archivedReply = prior => {
+        if (!prior) return null;
+        if (!prior.user || prior.user.content !== text ||
+            (prior.assistant && prior.assistant.model !== 'deterministic-owner-advice')) return conflict();
+        return prior.assistant ? reply(prior.assistant.content, true) : null;
+      };
+      if (clientMessageId) {
+        const prior = archivedReply(await service.getArchivedTurn(conversationId, clientMessageId, {includePartial:true}));
+        if (prior) return prior;
+      }
+      const saved = await service.archiveMessage({conversationId, deviceId, role:'user', content:text,
+        timestamp:Date.now(), provenance:userProvenance, metadata:userMetadata});
+      if (saved?.conflict) return conflict();
+      const response = await service.archiveMessage({conversationId, deviceId, role:'assistant', content:answer,
+        timestamp:Date.now()+1, model:'deterministic-owner-advice', provenance:'native-chat:owner-advice'});
+      if (response?.conflict) return conflict();
+      if (clientMessageId) {
+        const stored = archivedReply(await service.getArchivedTurn(conversationId, clientMessageId, {includePartial:true}));
+        if (stored) return stored;
+        throw new Error('OWNER_ADVICE_ARCHIVE_UNCONFIRMED');
+      }
+      return reply(answer, true);
+    } catch {
+      return reply(answer + ' L’enregistrement dans l’historique a échoué.', false);
+    }
+  }
+
   if (!releaseSmoke && !body.capability?.id && inputSource === 'text'
       && /^combien de conversations(?: (?:avons[- ]nous|a[- ]t[- ]on|on a)(?: (?:[ée]chang[ée]es?|eues?))?)?\s*[?!.]*$/iu.test(text)) {
     const reply = (answer, saved) => Response.json({
