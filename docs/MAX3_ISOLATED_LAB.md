@@ -184,6 +184,87 @@ l'empreinte approuvée du signataire, le SHA-256 du moteur signé et une
 approbation propriétaire explicite. Aucun de ces workflows ne produit
 actuellement un moteur signé pour le SHA de PR ci-dessus sans action externe.
 
+### Signature de qualification sans publication : état et prérequis
+
+Le build local existant `scripts/build-windows-release.ps1 -Sign` peut
+techniquement construire et signer un paquet sans appeler le job GitHub qui
+publie une release. Il signe le moteur **avant** de l'intégrer à l'EXE, puis
+signe les autres fichiers. Ce chemin exige un PFX autorisé et son mot de passe
+fournis par le circuit de signature approuvé, ainsi qu'une empreinte de
+signataire approuvée indépendamment. Il n'a pas été exécuté pour ce
+laboratoire : aucun paquet signé ni empreinte signée finale ne sont disponibles.
+Ne pas copier une clé ou un secret de production dans le laboratoire sans
+autorisation du propriétaire. La présence ou l'absence des secrets GitHub
+ne peut pas être déterminée avec les permissions de cette session : l'API
+de listing répond 403.
+
+Sur Windows, le propriétaire peut d'abord exécuter ce prédiagnostic **en
+lecture seule**, depuis le checkout propre de laboratoire au SHA indiqué :
+
+```powershell
+Set-Location "$lab\repo"
+if ((git rev-parse HEAD) -cne $sha -or $sha -cne '0a24e2dadcd7abb115fd206954e736a753b2233d') { throw 'SHA incorrect.' }
+$changes = @(git status --porcelain)
+if ($LASTEXITCODE -ne 0 -or $changes.Count -ne 0) { throw 'État Git invalide ou checkout modifié : arrêter.' }
+$installed = Join-Path $env:LOCALAPPDATA 'MEL\MEL-Companion.exe'
+.\scripts\inspect-windows-release-signing.ps1 -InstalledExe $installed
+```
+
+Cette inspection ne signe ni n'installe rien ; elle ne lit pas la clé privée.
+`matching_key_present_not_exercised` indique seulement qu'un certificat avec
+clé privée correspondante est visible dans le magasin de l'utilisateur, pas
+que la clé peut signer ni que son utilisation est approuvée. Une empreinte
+observée n'est pas une approbation indépendante. Transmettre uniquement les
+états du rapport, jamais la clé, les mots de passe ou les configurations.
+Le test interne `-FixtureOnly` a réussi sous PowerShell sur Linux ; ce n'est
+pas une vérification du magasin de certificats Windows.
+
+Après approbation explicite du propriétaire pour ce SHA et ce signataire,
+un opérateur autorisé disposant du PFX peut utiliser le build `-Sign` dans
+un checkout Windows dédié, propre et vérifié au SHA ci-dessus, sans toucher
+au Companion installé et sans publier de release. Le script recrée
+`.windows-release` dans ce checkout : ne jamais l'exécuter dans le répertoire
+de production. Les variables de signature doivent être fournies localement
+par le circuit autorisé, sans affichage ni transmission en conversation.
+Le paquet produit doit ensuite passer les vérifications Authenticode et
+`scripts/verify-windows-release.ps1`, avec une empreinte de signataire et
+un SHA-256 du moteur signé approuvés indépendamment. Cette possibilité
+conditionnelle n'est pas un paquet déjà signé ni une autorisation de lancer
+le moteur sur le PC de production.
+
+Le stage non signé du run `51454283617` contient déjà un EXE compilé avec le
+moteur non signé. Signer seulement son fichier moteur ne produit donc pas un
+EXE contenant les mêmes octets signés. Le mode local `-EngineOnly` peut
+signer un moteur après ses contrôles, mais ne recompile pas cet EXE : ne pas
+présenter ce stage comme un paquet complet prêt à installer.
+
+Si une signature GitHub sans publication est préférée, une **proposition à
+approuver séparément** devra utiliser un workflow de confiance hors contrôle
+du code de PR, un SHA et des artefacts figés et vérifiés, une approbation
+indépendante du propriétaire avant accès à la clé, des permissions minimales
+et un artefact de qualification sans création de release. Elle devra
+conserver l'ordre signature du moteur → compilation de l'EXE → signature →
+vérifications et ne pas exécuter du code arbitraire de PR avec les secrets.
+Aucun workflow de signature n'a été modifié ni déclenché ici.
+
+### Coexistence sur le PC réel : pas encore autorisée
+
+Un opt-in de laboratoire devra isoler ensemble le mutex, le dossier de
+configuration et les journaux, l'identité et la file de commandes ; conserver
+le comportement de production par défaut ; empêcher toute modification du
+dossier Startup et tout usage des pipes, clés et services globaux de
+production ; et conserver les contrôles d'autorité, d'arrêt, de signature et
+de sérialisation des actions sur le poste. Il faudra notamment traiter le
+bridge `DevExecutor`, les chemins `%LOCALAPPDATA%\MEL` codés en dur et les
+canaux VIA, puis prouver les refus et la coexistence sur Windows.
+
+Ce mode n'est pas implémenté ni testé. Changer uniquement le nom du mutex
+ou lancer directement le PowerShell avec une autre variable d'environnement
+ne suffit pas et contournerait les garanties du superviseur natif. Aucun
+second moteur ne doit donc être lancé sur le PC de production à ce stade.
+Une VM ou un autre PC reste l'isolement disponible à étudier, mais le paquet
+signé, l'appariement et les autorisations y restent eux aussi préalables.
+
 Une file et une identité séparées peuvent théoriquement être obtenues par un
 appairage distinct au worker local : D1 local séparé, identifiant et jeton
 générés pour ce seul worker, configuration et journaux distincts. Cela ne
