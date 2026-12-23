@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeMax2ContextEvidence as normalize} from '../../src/evolution/max2-local-step.js';
+import {normalizeMax2ContextEvidence as normalize, normalizeMax2ContextSnapshots as snapshots} from '../../src/evolution/max2-local-step.js';
 
 const op={deviceId:'paired-pc',model:'qwen2.5-coder:7b',modelDigest:'a'.repeat(64)};
 const at=Date.parse('2026-12-23T12:00:00.000Z');
@@ -53,5 +53,46 @@ test('requested context follows canonical profile, not device CPU',()=>{
   const result=read({...raw,requested_context_tokens:tokens,cpu_percent:99},op,row,'command-1',profile);
   assert.equal(result.status,'OBSERVED');
   assert.equal(result.requestedContextTokens,tokens);
+ }
+});
+
+const readSnapshots=(output)=>snapshots(output,op,row,'command-1','light');
+
+test('post-inference observation never substitutes for missing pre-inference context',()=>{
+ const result=readSnapshots({context_evidence:raw});
+ assert.equal(result.before.status,'UNKNOWN');
+ assert.equal(result.before.observedContextTokens,null);
+ assert.equal(result.before.phase,'BEFORE_INFERENCE');
+ assert.equal(result.after.status,'OBSERVED');
+ assert.equal(result.after.observedContextTokens,2048);
+ assert.equal(result.after.phase,'AFTER_INFERENCE');
+ assert.equal(result.chronologicalOrder,'UNKNOWN');
+});
+
+test('pre-inference observation survives missing post-inference residency',()=>{
+ const result=readSnapshots({pre_inference_context_evidence:raw});
+ assert.equal(result.before.status,'OBSERVED');
+ assert.equal(result.after.status,'UNKNOWN');
+ assert.equal(result.after.observedContextTokens,null);
+});
+
+test('keeps distinct valid allocations and timestamps across inference',()=>{
+ const result=readSnapshots({pre_inference_context_evidence:{...raw,observed_context_tokens:1024,
+  observed_at:new Date(at-100).toISOString()},context_evidence:raw});
+ assert.equal(result.before.observedContextTokens,1024);
+ assert.equal(result.after.observedContextTokens,2048);
+ assert.equal(result.chronologicalOrder,'CONSISTENT');
+ assert.equal(result.before.deviceId,result.after.deviceId);
+ assert.equal(result.before.commandId,result.after.commandId);
+});
+
+test('invalidates both snapshots when chronological order contradicts phases',()=>{
+ const result=readSnapshots({pre_inference_context_evidence:{...raw,
+  observed_at:new Date(at+100).toISOString()},context_evidence:raw});
+ assert.equal(result.chronologicalOrder,'INVALID');
+ for(const phase of [result.before,result.after]){
+  assert.equal(phase.status,'UNKNOWN');
+  assert.equal(phase.observedContextTokens,null);
+  assert.equal(phase.observedAt,null);
  }
 });
