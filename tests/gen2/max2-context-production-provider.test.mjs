@@ -83,13 +83,13 @@ test('production provider rejects stale allocation and overflow decompose',async
  db.close();
 });
 
-test('Companion scripts expose the context-preflight action with prompt and allocation evidence',async()=>{
+test('Companion rejects unqualified context preflight before model bootstrap or inference',async()=>{
  for(const path of ['assets/MEL-Computer-Companion.ps1','dist/MEL-Computer-Companion.ps1']){
   const source=await readFile(new URL('../../'+path,import.meta.url),'utf8');
-  assert.match(source,/\"context-preflight\"/);
-  assert.match(source,/prompt_eval_count/);
-  assert.match(source,/num_predict=0/);
-  assert.match(source,/template_digest/);
-  assert.match(source,/observed_context_tokens/);
+  const body=source.split('function Perform-SovereigntyAi(')[1].split('function ')[0];
+  const guard=body.indexOf('if ($operation -ceq "context-preflight") { throw "MAX2_CONTEXT_TOKENIZER_UNQUALIFIED" }');
+  assert.ok(guard>=0);
+  assert.ok(guard<body.indexOf('Get-SovereigntyLocalAiState'));
+  assert.doesNotMatch(body,/num_predict\s*=\s*0|preflightResponse/);
  }
 });
