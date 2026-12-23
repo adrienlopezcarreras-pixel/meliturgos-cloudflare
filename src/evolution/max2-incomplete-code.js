@@ -317,7 +317,8 @@ async function recoverBeforePackage({env,job,runtimeLeaseOwner:owner,signal},pla
  if(signal?.aborted)return null;
  const written=await db.batch([archiveRow,reopen,release]);
  if(written.length!==3||!written.every(x=>x.meta?.changes===1))return null;
- if(park)return {handled:true,kind:rotatedInterruption?'LOCAL_TEACHER_STALE_ARCHIVED':'LOCAL_TEACHER_PARKED',code:'MAX2_LOCAL_CONTROL_INTERRUPTED',
+ if(park)return {handled:true,kind:rotatedInterruption?'LOCAL_TEACHER_STALE_ARCHIVED':'LOCAL_TEACHER_PARKED',
+  code:rotatedInterruption?'MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED':'MAX2_LOCAL_CONTROL_INTERRUPTED',
   advanced:rotatedInterruption,releaseAuthorized:false,cloudFallbackAllowed:false};
  if(planning)return {handled:true,kind:defer?'LOCAL_TEACHER_PARKED':'LOCAL_PLAN_REJECTION_ARCHIVED',
   code:defer?(exhausted?'MAX2_LOCAL_PLAN_RETRY_LIMIT':'MAX2_LOCAL_PLAN_DEFERRED'):'MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED',

@@ -214,6 +214,7 @@ export function registerCodeRejection({fixture,sha,oldIsolatedReview}){
    }
    const rows=()=>db.prepare('SELECT * FROM computer_commands ORDER BY id').all();
    const old=await rows();
+   const direct=mode==='control rotated isolated first'||mode==='control release isolated first';
    if(turn===3){
     let raced=false;
     db.batch=async commands=>{
@@ -226,14 +227,13 @@ export function registerCodeRejection({fixture,sha,oldIsolatedReview}){
    }
    if(turn===2){
     const raced=await Promise.all([attempt(),attempt()]);
-    assert.equal(raced.filter(x=>x?.code==='MAX2_LOCAL_CONTROL_INTERRUPTED').length,1);
+    assert.equal(raced.filter(x=>x?.code===(direct?'MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED':'MAX2_LOCAL_CONTROL_INTERRUPTED')).length,1);
    }else{
     const out=await tick();
     assert.equal(out.max2?.code,'MAX2_LOCAL_CONTROL_INTERRUPTED',JSON.stringify(out.max2||out.progress));
     assert.equal(out.progress.active_jobs,0);
    }
    const parked=await read();
-   const direct=mode==='control rotated isolated first'||mode==='control release isolated first';
    assert.equal(parked.status,direct?'PLANNING':'QUEUED');
    if(direct)assert.deepEqual(parked.result_json.autonomy_queue_pass,before.result_json.autonomy_queue_pass);
    else assert.equal(parked.result_json.autonomy_queue_pass.passive,true);
