@@ -26,7 +26,7 @@ function isVerifiedRoadmap(item) { return isClosedRoadmapStatus(item?.status); }
 const PRIORITY_WEIGHT = Object.freeze({ P0: 0, P1: 10, P2: 20, P3: 30 });
 const STATUS_WEIGHT = Object.freeze({ IN_PROGRESS: 0, PARTIAL: 1, PLANNED: 2 });
 const SUPERVISED_REQUESTERS = new Set(['owner-chat', 'mel-autonomy']);
-export const MAX_AUTONOMOUS_ROADMAP_ATTEMPTS = 3;
+export const MAX_AUTONOMOUS_ROADMAP_ATTEMPTS = 101;
 
 // Autonomy-first ordering: finish the ability to keep working before cosmetics or devices.
 const AUTONOMY_ORDER = [

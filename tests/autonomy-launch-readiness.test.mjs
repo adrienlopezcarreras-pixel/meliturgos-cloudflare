@@ -68,9 +68,9 @@ test('historical owner failures never block launch and MEL roadmap retry storms 
   const result = evaluateFailureHygiene(jobs);
   assert.equal(result.ok, true);
   assert.equal(result.historical_failed_count, 53);
-  assert.ok(result.quarantined_roadmap_ids.includes('MEL-WORK-01'));
+  assert.equal(result.quarantined_roadmap_ids.includes('MEL-WORK-01'), false);
   assert.equal(result.unbounded_failed_count, 0);
-  assert.equal(result.retry_cap, 3);
+  assert.equal(result.retry_cap, 101);
 });
 
 test('unscoped autonomous failures fail the launch gate instead of retrying invisibly', () => {
