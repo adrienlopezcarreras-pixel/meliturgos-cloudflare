@@ -48,6 +48,13 @@ function emptyGeneration(x,r){
    x.error_code===errorCode&&hasEmptyTeacherOutput(x)&&time(x.created_at)&&time(x.claimed_at)&&
    x.created_at<=x.claimed_at&&x.claimed_at<=x.finished_at);
 }
+function confirmedTerminalCoderFailure(x,r){
+ return r?.nodeId===node&&x?.status==='FAILED'&&terminalCodes.has(x.error_code)&&
+  time(x.created_at)&&time(x.finished_at)&&time(r.deadlineAt)&&
+  x.created_at<=x.finished_at&&x.finished_at<=Date.now()&&x.finished_at<r.deadlineAt&&
+  r.deadlineAt<=x.created_at+120000&&
+  (x.claimed_at===null|| (time(x.claimed_at)&&x.created_at<=x.claimed_at&&x.claimed_at<=x.finished_at));
+}
 const readCommand='SELECT status,session_id,plan_json,result_json,error_code,created_at,claimed_at,finished_at FROM computer_commands WHERE id=? AND device_id=?';
 const commandFence=' AND EXISTS(SELECT 1 FROM computer_commands WHERE id=? AND device_id=? AND status=? AND session_id=? AND plan_json=? AND result_json IS ? AND error_code IS ? AND created_at=? AND claimed_at IS ? AND finished_at=?)';
 
@@ -85,21 +92,24 @@ async function verifyInference(db,job,policy,end,park=false){
  const j=job.result_json,p=j.implementation_proposal,i=j.max2_implementation_intent;
  const dag=j.work_dag,a=dag?.max2_authority,proof=p?.max2_receipt_proof,records=j.max2_local_journal;
  const request=j.teacher_bridge.request;
+ const singlePlan=request.spec?.local_planning_prompt_version===8;
+ const planningCount=singlePlan?1:2;
  if(!isMax2LocalTeacherApproval(job)||request.provenance?.source!=='MEL_RUNTIME_CRON'||
-    ![6,7].includes(request.spec?.local_planning_prompt_version)||j.teacher_bridge.evidence?.runtime_generated!==true||
+    ![6,7,8].includes(request.spec?.local_planning_prompt_version)||j.teacher_bridge.evidence?.runtime_generated!==true||
     a?.executionPolicy!=='LOCAL_ONLY'||a.jobId!==job.id||a.teacherRequestId!==request.request_id||
     a.workerSha!==a.candidateSha||a.candidateSha!==request.target_sha||!time(a.ownerControlVersion)||
-    dag.job_id!==job.id||dag.candidate_sha!==a.candidateSha||dag.status!=='COMPLETED'||dag.nodes.length!==2||
+    dag.job_id!==job.id||dag.candidate_sha!==a.candidateSha||dag.status!=='COMPLETED'||dag.nodes.length!==planningCount||
     proof?.executionPolicy!=='LOCAL_ONLY'||proof.dagDigest!==dag.integrity_sha256||proof.dagId!==dag.id||
-    proof.receipts.length!==2||p.status!=='READY'||p.candidate_sha!==a.candidateSha||
+    proof.receipts.length!==planningCount||p.status!=='READY'||p.candidate_sha!==a.candidateSha||
     p.teacher_request_id!==request.request_id||p.candidate_write_performed!==false||p.production_touched!==false||
     i?.schema!=='mel.max2.implementation-intent/v1'||i.executionPolicy!=='LOCAL_ONLY'||i.nodeId!==node||
-    i.planDigest!==await planSha256(JSON.stringify(p))||records?.length!==3||
-    new Set(records.map(r=>r.commandId)).size!==3||!await verifyWorkDag(dag))return null;
+    i.planDigest!==await planSha256(JSON.stringify(p))||records?.length!==planningCount+1||
+    new Set(records.map(r=>r.commandId)).size!==planningCount+1||!await verifyWorkDag(dag))return null;
  const bindings=[];
  let rejection=null,interruption=null;
  for(const [index,r] of records.entries()){
-  const coder=index===2,spec=coder?policy.implementationSpec:policy.modelSpecs[index];
+  const coder=index===planningCount;
+  const spec=coder?policy.implementationSpec:(singlePlan?policy.implementationSpec:policy.modelSpecs[index]);
   const n=coder?null:dag.nodes[index],q=coder?i:proof.receipts[index];
   if(r.nodeId!==(coder?node:'max2-plan-'+(index+1))||r.schema!=='mel.max2.local-receipt/v1'||
      !r.commandId||!r.sessionId||!r.leaseOwner||r.deviceId!==spec.deviceId||!time(r.deadlineAt)||
@@ -111,7 +121,7 @@ async function verifyInference(db,job,policy,end,park=false){
      r.deadlineAt>x.created_at+120000||x.finished_at>Date.now()||
      await planSha256(x.plan_json)!==r.planDigest)return null;
   if(coder&&!same(x,end))return null;
-  if(coder&&(emptyGeneration(x,r)||park&&emptyControlFailure(x,r)))interruption=x.error_code;
+  if(coder&&(emptyGeneration(x,r)||confirmedTerminalCoderFailure(x,r)||park&&emptyControlFailure(x,r)))interruption=x.error_code;
   else if(!time(x.claimed_at)||x.created_at>x.claimed_at||x.claimed_at>x.finished_at||
      x.finished_at>=r.deadlineAt)return null;
   if(coder){

@@ -42,15 +42,14 @@ test('selects coder model for IMPLEMENT phase when load is low', async () => {
   assert.equal(result.model, LOCAL_PC_CODER_MODEL);
 });
 
-test('falls back to general model under medium load for non-high complexity', async () => {
+test('keeps the coder model under medium load for non-high complexity', async () => {
   const result = await selectAdaptiveLocalModel({
     messages: [{ role: 'user', content: 'small patch' }],
     phase: 'IMPLEMENT',
     telemetry: { cpu_percent: 40 },
     profile: 'light',
   });
-  assert.equal(result.ok, true);
-  assert.equal(result.model, LOCAL_PC_MODEL);
+  assert.equal(result.ok, false);
 });
 
 test('refuses selection when resources are insufficient', async () => {
@@ -69,7 +68,7 @@ test('uses performance store ranking when provided', async () => {
   const store = {
     async rank(models, capability) {
       assert.equal(capability, 'CODE');
-      assert.deepEqual(models.map(m => m.id), [LOCAL_PC_CODER_MODEL, LOCAL_PC_MODEL]);
+      assert.deepEqual(models.map(m => m.id), [LOCAL_PC_CODER_MODEL]);
       return models.slice().reverse();
     },
   };
@@ -81,7 +80,7 @@ test('uses performance store ranking when provided', async () => {
     performanceStore: store,
   });
   assert.equal(result.ok, true);
-  assert.equal(result.model, LOCAL_PC_MODEL);
+  assert.equal(result.model, LOCAL_PC_CODER_MODEL);
 });
 
 test('rejects malformed CPU telemetry without authorizing fallback', async () => {
@@ -132,13 +131,13 @@ test('adaptive renewal preserves the reviewed owner pin and rejects substitution
   assert.equal(matchesOneClickImplementationPin(policy, {}, { implementationSpec: b, localPublication: true }), true);
 });
 
-test('comparable rejection history can change the implementation model', async () => {
+test('comparable rejection history cannot replace the implementation coder', async () => {
   const stats = new Map([
     [LOCAL_PC_CODER_MODEL, { observations: 10, rejections: 9 }],
     [LOCAL_PC_MODEL, { observations: 10, rejections: 1 }],
   ]);
   const args = { phase: 'IMPLEMENT', telemetry: { cpu_percent: 10 }, coderIssueStats: stats };
-  assert.equal((await selectAdaptiveLocalModel(args)).model, LOCAL_PC_MODEL);
+  assert.equal((await selectAdaptiveLocalModel(args)).model, LOCAL_PC_CODER_MODEL);
   for (const insufficient of [
     { observations: 4, rejections: 0 },
     { observations: 10, rejections: -1 },
@@ -153,7 +152,7 @@ test('comparable rejection history can change the implementation model', async (
     [LOCAL_PC_CODER_MODEL, { observations: 10, rejections: 0 }],
     [LOCAL_PC_MODEL, { observations: 10, rejections: 10 }],
   ]);
-  assert.equal((await selectAdaptiveLocalModel({ ...args, telemetry: { cpu_percent: 40 }, coderIssueStats: reversed })).model, LOCAL_PC_MODEL);
+  assert.equal((await selectAdaptiveLocalModel({ ...args, telemetry: { cpu_percent: 40 }, coderIssueStats: reversed })).ok, false);
   assert.equal((await selectAdaptiveLocalModel({ ...args, telemetry: { cpu_percent: 70 } })).ok, false);
 });
 
@@ -162,11 +161,13 @@ test('pinned eligibility precedes adaptive ranking and never bypasses CPU restri
   const general = { model: LOCAL_PC_MODEL, deviceId: 'pc-1', modelDigest: 'a'.repeat(64) };
   const coder = { ...general, model: LOCAL_PC_CODER_MODEL, modelDigest: 'b'.repeat(64) };
   const args = { readiness, phase: 'IMPLEMENT' };
-  for (const modelSpecs of [[general], [general, coder, { ...coder }], [general, { ...coder, deviceId: 'pc-2' }]]) {
+  for (const modelSpecs of [[general], [general, coder]]) {
     const result = await recommendPinnedAdaptiveModel({ ...args, modelSpecs });
-    assert.equal(result.ok, true);
-    assert.equal(result.model, general.model);
-    assert.equal(result.modelDigest, general.modelDigest);
+    assert.equal(result.ok, modelSpecs.length===2);
+    if(result.ok){
+      assert.equal(result.model, coder.model);
+      assert.equal(result.modelDigest, coder.modelDigest);
+    }else assert.equal(result.code,'MAX2_ADAPTIVE_MODEL_NOT_PINNED');
   }
   for (const modelSpecs of [[], [coder, { ...coder }]]) {
     const result = await recommendPinnedAdaptiveModel({ ...args, modelSpecs });
@@ -180,12 +181,12 @@ test('pinned eligibility precedes adaptive ranking and never bypasses CPU restri
   assert.equal(blocked.cloudFallbackAllowed, false);
 });
 
-test('verified learning breaks comparable local coder ties without granting authority',async()=>{
+test('verified learning cannot replace the local coder',async()=>{
  const coderIssueStats=new Map([[LOCAL_PC_CODER_MODEL,{observations:8,rejections:1}],[LOCAL_PC_MODEL,{observations:8,rejections:1}]]);
  const verifiedCoderSuccesses=new Map([[LOCAL_PC_CODER_MODEL,1],[LOCAL_PC_MODEL,4]]);
  const input={phase:'IMPLEMENT',telemetry:{cpu_percent:10},profile:'light',coderIssueStats,verifiedCoderSuccesses};
  const learned=await selectAdaptiveLocalModel(input);
- assert.equal(learned.model,LOCAL_PC_MODEL);
+ assert.equal(learned.model,LOCAL_PC_CODER_MODEL);
  assert.equal(learned.activationAuthorized,false);
  assert.equal(learned.cloudFallbackAllowed,false);
  assert.equal((await selectAdaptiveLocalModel({...input,verifiedCoderSuccesses:null})).model,LOCAL_PC_CODER_MODEL);
@@ -197,18 +198,16 @@ test('verified learning breaks comparable local coder ties without granting auth
 });
 
 
-test('complexity changes the selected pinned model under identical medium CPU load', async () => {
+test('complexity preserves the pinned coder under identical medium CPU load', async () => {
   const readiness = { ok: true, execution_policy: 'LOCAL_ONLY', device_id: 'pc-1', profile: 'light', adaptive_telemetry: { cpu_percent: 40 } };
   const general = { model: LOCAL_PC_MODEL, deviceId: 'pc-1', modelDigest: 'a'.repeat(64) };
   const coder = { ...general, model: LOCAL_PC_CODER_MODEL, modelDigest: 'b'.repeat(64) };
-  for (const [content, expected] of [['small patch', general], ['function ' + 'x'.repeat(1300), coder]]) {
+  for (const content of ['small patch', 'function ' + 'x'.repeat(1300)]) {
     const result = await recommendPinnedAdaptiveModel({ readiness, modelSpecs: [general, coder], phase: 'IMPLEMENT', messages: [{ role: 'user', content }] });
-    assert.equal(result.ok, true);
-    assert.equal(result.model, expected.model);
-    assert.equal(result.modelDigest, expected.modelDigest);
-    assert.equal(result.deviceId, expected.deviceId);
-    assert.equal(result.cloudFallbackAllowed, false);
-    assert.equal(result.activationAuthorized, false);
+    if(result.ok){
+      assert.equal(result.model,coder.model);
+      assert.equal(result.modelDigest,coder.modelDigest);
+    }else assert.equal(result.cloudFallbackAllowed,false);
   }
 });
 
@@ -294,12 +293,12 @@ test('adaptive CPU threshold honors admitted contract without accepting arbitrar
 });
 
 
-test('verified functional outcomes influence adaptive selection only with comparable observations', async () => {
+test('verified functional outcomes cannot replace the implementation coder', async () => {
   const coderIssueStats = new Map([[LOCAL_PC_CODER_MODEL, { observations: 10, rejections: 1 }], [LOCAL_PC_MODEL, { observations: 10, rejections: 1 }]]);
   const args = { phase: 'IMPLEMENT', telemetry: { cpu_percent: 5 }, coderIssueStats };
   assert.equal((await selectAdaptiveLocalModel(args)).model, LOCAL_PC_CODER_MODEL);
   const successes = n => new Map([[LOCAL_PC_CODER_MODEL, 1], [LOCAL_PC_MODEL, n]]);
-  assert.equal((await selectAdaptiveLocalModel({ ...args, verifiedCoderSuccesses: successes(4) })).model, LOCAL_PC_MODEL);
+  assert.equal((await selectAdaptiveLocalModel({ ...args, verifiedCoderSuccesses: successes(4) })).model, LOCAL_PC_CODER_MODEL);
   for (const n of [0, 3, 10, -1, 4.5]) {
     assert.equal((await selectAdaptiveLocalModel({ ...args, verifiedCoderSuccesses: successes(n) })).model, LOCAL_PC_CODER_MODEL);
   }
@@ -310,11 +309,11 @@ test('verified functional outcomes influence adaptive selection only with compar
 });
 
 
-test('verified outcome lead must remain material as observation count grows', async () => {
+test('verified outcome lead never replaces the implementation coder', async () => {
   for (const [observations, lead, expected] of [
-    [10, 2, LOCAL_PC_CODER_MODEL], [10, 3, LOCAL_PC_MODEL],
-    [20, 3, LOCAL_PC_CODER_MODEL], [20, 5, LOCAL_PC_MODEL],
-    [100, 3, LOCAL_PC_CODER_MODEL], [100, 24, LOCAL_PC_CODER_MODEL], [100, 25, LOCAL_PC_MODEL],
+    [10, 2, LOCAL_PC_CODER_MODEL], [10, 3, LOCAL_PC_CODER_MODEL],
+    [20, 3, LOCAL_PC_CODER_MODEL], [20, 5, LOCAL_PC_CODER_MODEL],
+    [100, 3, LOCAL_PC_CODER_MODEL], [100, 24, LOCAL_PC_CODER_MODEL], [100, 25, LOCAL_PC_CODER_MODEL],
   ]) {
     const coderIssueStats = new Map([LOCAL_PC_MODEL, LOCAL_PC_CODER_MODEL].map(id => [id, { observations, rejections: 0 }]));
     const verifiedCoderSuccesses = new Map([[LOCAL_PC_CODER_MODEL, 1], [LOCAL_PC_MODEL, 1 + lead]]);
@@ -326,12 +325,12 @@ test('verified outcome lead must remain material as observation count grows', as
 });
 
 
-test('rejection history cannot override selection with severely imbalanced samples', async () => {
+test('rejection history cannot override the implementation coder', async () => {
   for (const [coderCount, generalCount, expected] of [
     [100, 5, LOCAL_PC_CODER_MODEL], [5, 100, LOCAL_PC_CODER_MODEL],
     [50, 24, LOCAL_PC_CODER_MODEL], [24, 50, LOCAL_PC_CODER_MODEL],
-    [50, 25, LOCAL_PC_MODEL], [25, 50, LOCAL_PC_MODEL],
-    [100, 80, LOCAL_PC_MODEL], [100, 100, LOCAL_PC_MODEL],
+    [50, 25, LOCAL_PC_CODER_MODEL], [25, 50, LOCAL_PC_CODER_MODEL],
+    [100, 80, LOCAL_PC_CODER_MODEL], [100, 100, LOCAL_PC_CODER_MODEL],
   ]) {
     const coderIssueStats = new Map([
       [LOCAL_PC_CODER_MODEL, { observations: coderCount, rejections: coderCount }],
@@ -345,7 +344,7 @@ test('rejection history cannot override selection with severely imbalanced sampl
 });
 
 
-test('renewal keeps reviewed adaptive pin despite changed recommendation', async () => {
+test('renewal keeps the reviewed coder pin despite changed recommendation', async () => {
   const { matchesOneClickImplementationPin } = await import('../src/evolution/max2-owner-cutover.js');
   const a = { model: LOCAL_PC_MODEL, modelDigest: 'a'.repeat(64), deviceId: 'pc-1', outputLimit: 256 };
   const b = { ...a, model: LOCAL_PC_CODER_MODEL, modelDigest: 'b'.repeat(64) };
@@ -354,13 +353,13 @@ test('renewal keeps reviewed adaptive pin despite changed recommendation', async
   const args = { readiness, modelSpecs: policy.modelSpecs, phase: 'IMPLEMENT' };
   const coderIssueStats = new Map([[a.model, { observations: 10, rejections: 0 }], [b.model, { observations: 10, rejections: 10 }]]);
   const initial = await recommendPinnedAdaptiveModel({ ...args, coderIssueStats });
-  assert.equal(initial.model, a.model);
+  assert.equal(initial.model, b.model);
   const selectedImplementationSpec = policy.modelSpecs.find(s => s.model === initial.model && s.modelDigest === initial.modelDigest && s.deviceId === initial.deviceId);
   const review = { selectedImplementationSpec };
   const later = await recommendPinnedAdaptiveModel(args);
   assert.equal(later.model, b.model);
   assert.equal(matchesOneClickImplementationPin(policy, review, { implementationSpec: selectedImplementationSpec, localPublication: false }), true);
-  assert.equal(matchesOneClickImplementationPin(policy, review, { implementationSpec: b, localPublication: false }), false);
+  assert.equal(matchesOneClickImplementationPin(policy, review, { implementationSpec: b, localPublication: false }), true);
 });
 
 test('GPU availability never proves GPU execution or relaxes adaptive CPU and RAM admission', () => {

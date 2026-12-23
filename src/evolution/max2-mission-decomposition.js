@@ -344,7 +344,9 @@ export async function runMax2DecompositionPlanningTick({ env, job, authority, mo
     if (!validateMax2LocalModelSpecs(modelSpecs) || JSON.stringify(modelSpecs) !== JSON.stringify(authority.modelSpecs))
       return wait('MAX2_DECOMPOSITION_MODEL_GRANT_MISMATCH');
     const messages = createMax2DecompositionMessages(job.goal);
-    const steps = modelSpecs.map((s,i) => ({ nodeId: 'max2-decompose-' + (i+1), phase: 'PLAN',
+    const singleCoder=job?.result_json?.teacher_bridge?.request?.spec?.local_planning_prompt_version===8&&authority.implementationSpec;
+    const specs=singleCoder?[authority.implementationSpec]:modelSpecs;
+    const steps = specs.map((s,i) => ({ nodeId: 'max2-decompose-' + (i+1), phase: 'PLAN',
       model: s.model, deviceId: s.deviceId, modelDigest: s.modelDigest, inputs: { messages, max_tokens: s.outputLimit } }));
     const options = { ...authority, env };
     const { prepareMax2ReceiptDag, runMax2CandidateDag } = await import('./max2-candidate-dag.js');
@@ -371,7 +373,9 @@ export async function inspectMax2DecompositionPlanningTick({ env, job, authority
     if (!validateMax2LocalModelSpecs(modelSpecs) || JSON.stringify(modelSpecs) !== JSON.stringify(authority.modelSpecs))
       return wait('MAX2_DECOMPOSITION_MODEL_GRANT_MISMATCH');
     const messages = createMax2DecompositionMessages(job.goal);
-    const inputsByNode = Object.fromEntries(modelSpecs.map((s,i) => ['max2-decompose-' + (i+1), { messages, max_tokens: s.outputLimit }]));
+    const singleCoder=job?.result_json?.teacher_bridge?.request?.spec?.local_planning_prompt_version===8&&authority.implementationSpec;
+    const specs=singleCoder?[authority.implementationSpec]:modelSpecs;
+    const inputsByNode=Object.fromEntries(specs.map((s,i)=>['max2-decompose-'+(i+1),{messages,max_tokens:s.outputLimit}]));
     const { runMax2CandidateDag } = await import('./max2-candidate-dag.js');
     const observed = await runMax2CandidateDag({ ...authority, env, inputsByNode,
       planningEvidenceOnly: true, expectedPlanningMessages: messages });

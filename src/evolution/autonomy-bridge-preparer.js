@@ -624,10 +624,11 @@ export async function runApprovedMax2MissionTick({env,job,authority,modelSpecs,i
 
 // Initial implementation only. Repair rounds and rejected Council packages
 // require a separately qualified transition rather than replaying a coder.
-async function generateMax2Implementation({env,repository,current,authority,implementationSpec:spec,fetchImpl,verify,planDigest}){
+async function generateMax2Implementation({env,repository,current,authority,implementationSpec:providedSpec,fetchImpl,verify,planDigest}){
  const wait=code=>({kind:'WAIT',code,activationAuthorized:false,releaseAuthorized:false,cloudFallbackAllowed:false});
  const {isMax2LocalOnly}=await import('./max2-local-only-policy.js');
  const local=authority.executionPolicy==='LOCAL_ONLY';
+ let spec=providedSpec;
  if(local){
   const {isMax2LocalModelSpec}=await import('./max2-owner-cutover.js');
   if(authority.localPublication!==true||!isMax2LocalModelSpec(spec)||

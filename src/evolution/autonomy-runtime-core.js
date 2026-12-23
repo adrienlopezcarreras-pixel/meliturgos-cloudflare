@@ -1963,6 +1963,48 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
       } else {
         await persistImplementationDiagnostic(jobRepository, job.id, implementation);
         job = await jobRepository.get(job.id);
+        const candidateSha=implementation.candidate_sha||implementation.candidateSha||
+          job?.result_json?.teacher_bridge?.request?.target_sha;
+        if(env.MEL_MAX2_EXTERNAL_CONSULTATION_ENABLED==='true'&&/^[a-f0-9]{40}$/.test(String(candidateSha||''))){
+          const last=job?.result_json?.max2_local_journal?.at(-1);
+          if(last?.deviceId&&candidateSha){
+            const control=await getAutonomyControl(env.DB).catch(()=>null);
+            const ownerStopped=control?.paused===true||control?.owner_stopped===true;
+            let receipt=null;
+            try{
+              receipt=await env.DB.prepare("SELECT status,error_code,created_at,claimed_at,finished_at FROM computer_commands WHERE id=? AND device_id=?")
+                .bind(last.commandId,last.deviceId).first();
+            }catch{}
+            const question=[
+              'MEL implementation failed and must adapt its strategy.',
+              `job=${job.id}`,
+              `diagnostic=${implementation.code}`,
+              `candidate=${candidateSha}`,
+              `command=${last.commandId}`,
+              `status=${receipt?.status||'UNKNOWN'}`,
+              `error=${receipt?.error_code||'UNKNOWN'}`,
+            ].join('\n');
+            const {queueMax2ExternalConsultation}=await import('./max2-consultation.js');
+            const queued=await queueMax2ExternalConsultation({
+              env,deviceId:last.deviceId,jobId:job.id,candidateSha,question,
+              ownerEnabled:true,ownerStopped,localOnly:false,
+            });
+            if(queued.kind==='MAX2_CONSULTATION_SUBMITTED'||queued.code==='MAX2_CONSULTATION_PENDING'||queued.kind==='WAIT'){
+              const prior=Array.isArray(job.result_json?.max2_consultation_queue)?job.result_json.max2_consultation_queue:[];
+              const entry={jobId:job.id,candidateSha,question,commandId:queued.commandId||null,
+                fingerprint:queued.fingerprint||null,status:queued.consultationSent?'SENT':'PENDING',
+                diagnostic:implementation.code,at:Date.now()};
+              if(!prior.some(item=>item?.fingerprint===entry.fingerprint)){
+                await jobRepository.update(job.id,{result_json:{
+                  ...job.result_json,
+                  max2_consultation_queue:[...prior,entry],
+                  max2_consultation_state:{status:entry.status,diagnostic:implementation.code,at:entry.at},
+                }},{expected:job}).catch(()=>null);
+                job=await jobRepository.get(job.id);
+              }
+            }
+          }
+        }
       }
     }
 

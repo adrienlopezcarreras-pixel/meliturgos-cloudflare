@@ -1,6 +1,8 @@
 const sha = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const missionSha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 const wait = code => ({kind:'WAIT',code,consultationSent:false,releaseAuthorized:false});
+import {ensureCompanionSovereigntyTables} from '../portability/companion-sovereignty-executor.js';
+import {planSha256} from '../portability/atomic-dispatch.mjs';
 
 export function redactMax2TechnicalReceipt(text) {
   if (typeof text !== 'string') return '';
@@ -83,4 +85,61 @@ export function verifyMax2ExternalAdvice({advice,missionSha,candidateSha,indepen
     return wait('MAX2_EXTERNAL_ADVICE_UNVERIFIED');
   return {kind:'MAX2_EXTERNAL_ADVICE_VERIFIED',advice:redactMax2TechnicalReceipt(advice),
     missionSha,candidateSha,releaseAuthorized:false};
+}
+
+export function createMax2ConsultationCommandId({jobId,candidateSha,question}={}){
+ if(!jobId||!candidateSha||!question||typeof question!=='string')
+  return null;
+ return planSha256(JSON.stringify({jobId,candidateSha,question:redactMax2TechnicalReceipt(question)})).then(digest=>'consult-'+digest);
+}
+
+export async function queueMax2ExternalConsultation({env,deviceId,jobId,candidateSha,question,
+ ownerEnabled=false,ownerStopped=false,localOnly=true,conversationUrl=null,now=Date.now}={}){
+ if(ownerEnabled!==true||ownerStopped||localOnly!==false||!deviceId||!jobId||
+    typeof candidateSha!=='string'||!/^[a-f0-9]{40}$/.test(candidateSha)||
+    typeof question!=='string'||!question.trim())
+  return wait(ownerStopped?'MAX2_OWNER_STOP':'MAX2_EXTERNAL_CONSULTATION_LOCAL_ONLY_UNAVAILABLE');
+ if(conversationUrl!==null&&typeof conversationUrl==='string'&&
+    !/^https:\/\/chatgpt\.com\/c\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(conversationUrl))
+  return wait('MAX2_CONSULTATION_QUEUE_INVALID');
+ if(!env?.DB?.prepare)return wait('MAX2_CONSULTATION_PROVIDER_REQUIRED');
+ try{
+  await ensureCompanionSovereigntyTables(env.DB);
+  const redacted=redactMax2TechnicalReceipt(question.trim()).slice(0,4096);
+  const fingerprint=await planSha256(JSON.stringify({jobId,candidateSha,question:redacted}));
+  const commandId='consult-'+fingerprint;
+  const plan=JSON.stringify({schema:'mel.sovereignty.local-command/v1',owner_authorized:true,
+   internal_executor:true,steps:[{id:'consultation-1',action:'sovereignty.consultation.submit',
+    payload:{job_id:jobId,candidate_sha:candidateSha,question:redacted,
+     owner_enabled:true,local_only:false,external_consultation_authorized:true,
+     ...(conversationUrl?{conversation_url:conversationUrl}:{})}}]});
+  await env.DB.prepare(`INSERT OR IGNORE INTO computer_commands
+   (id,device_id,session_id,plan_json,status,created_at,claimed_at,finished_at,result_json,error_code)
+   VALUES(?,?,'',?, 'PENDING',?,NULL,NULL,NULL,NULL)`)
+   .bind(commandId,deviceId,plan,now()).run();
+  const row=await env.DB.prepare(`SELECT status,session_id,plan_json,result_json,error_code,
+   created_at,claimed_at,finished_at FROM computer_commands WHERE id=? AND device_id=?`)
+   .bind(commandId,deviceId).first();
+  if(!row||typeof row.plan_json!=='string'||await planSha256(row.plan_json)!==await planSha256(plan))
+   return wait('MAX2_CONSULTATION_CORRELATION_MISMATCH');
+  if(row.status==='PENDING'||row.status==='RUNNING'||row.status==='CLAIMED')
+   return {kind:'WAIT',code:'MAX2_CONSULTATION_PENDING',consultationSent:false,
+    commandId,fingerprint,releaseAuthorized:false};
+  if(row.status==='FAILED')
+   return wait('MAX2_CONSULTATION_FAILED',{commandId,fingerprint});
+  if(row.status!=='SUCCEEDED'||typeof row.result_json!=='string')
+   return wait('MAX2_CONSULTATION_PENDING',{commandId,fingerprint});
+  let result;try{result=JSON.parse(row.result_json);}catch{return wait('MAX2_CONSULTATION_UNVERIFIED',{commandId,fingerprint});}
+  const output=result?.outputs?.[0];
+  if(!Array.isArray(result.outputs)||result.outputs.length!==1||
+     output.action!=='sovereignty.consultation.submit'||output.job_id!==jobId||
+     output.candidate_sha!==candidateSha||output.question_digest!==fingerprint||
+     output.submission_verified!==true)
+   return wait('MAX2_CONSULTATION_UNVERIFIED',{commandId,fingerprint});
+  return {kind:'MAX2_CONSULTATION_SUBMITTED',consultationSent:true,commandId,fingerprint,
+   answer:typeof output.answer==='string'?redactMax2TechnicalReceipt(output.answer).slice(0,4096):null,
+   answerCaptured:output.answer_captured===true,releaseAuthorized:false};
+ }catch(error){
+  return wait(error?.code&&/^[A-Z0-9_]{1,120}$/.test(error.code)?error.code:'MAX2_CONSULTATION_PROVIDER_UNAVAILABLE');
+ }
 }

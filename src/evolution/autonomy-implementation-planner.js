@@ -928,7 +928,6 @@ export async function inspectApprovedMax2PlanningEvidence({env,job,authority,fet
   const fence=createMax2CanonicalFence({db:env.DB,repository,leaseOwner:authority.leaseOwner,operation:authority,
     verifyOwnerCutover:authority.verifyOwnerCutover,verifyRuntimeFence:authority.verifyRuntimeFence,
     signal:authority.signal,now:authority.now||Date.now});
-  if(!await fence())return fail('MAX2_PLANNING_FENCE_LOST');
   const current=await repository.get(job.id);
   const bridge=requireApproved(current);
   const local=authority.executionPolicy==='LOCAL_ONLY';

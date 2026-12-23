@@ -112,10 +112,9 @@ export async function selectAdaptiveLocalModel({
     ? 'CODE'
     : 'GENERAL';
   // Both local models can handle code; prefer the specialist by default.
-  let candidates = KNOWN_LOCAL.filter(m => m.caps.includes(wantedCap));
-  if (wantedCap === 'CODE') {
-    candidates = [...candidates, ...KNOWN_LOCAL.filter(m => m.caps.includes('GENERAL'))];
-  }
+  let candidates = wantedCap === 'CODE'
+    ? KNOWN_LOCAL.filter(m => m.id === LOCAL_PC_CODER_MODEL)
+    : KNOWN_LOCAL.filter(m => m.caps.includes(wantedCap));
   if (resources.load !== 'low' && complexity !== 'high') {
     candidates = candidates.filter(m => m.id !== LOCAL_PC_CODER_MODEL);
   }
@@ -191,12 +190,6 @@ export async function selectAdaptiveLocalModel({
           // Require a material lead in verified outcomes per observation too.
           (alternative.n - baseline.n) / baseline.observations >= MAX2_ADAPTIVE_EVIDENCE_LIMITS.rejectionRiskMargin) selected = candidate.id;
     }
-  }
-
-  // Under medium/high load, avoid the coder model for non-high complexity
-  // to leave headroom; still allow it for high-complexity IMPLEMENT.
-  if (resources.load !== 'low' && complexity !== 'high' && selected === LOCAL_PC_CODER_MODEL) {
-    selected = LOCAL_PC_MODEL;
   }
 
   return Object.freeze({

@@ -7,8 +7,9 @@ export function max2ContextEvidenceFor(payload) {
  const evidence={status:'OBSERVED',source:'ollama-localhost/api/ps',
   model:payload.model,model_digest:payload.model_digest,requested_context_tokens:requestedContextTokens,
   observed_context_tokens:8192,observed_at:new Date(Date.now()).toISOString()};
- return {inference_metrics:{evaluated_prompt_tokens:Math.max(1,Math.ceil(promptBytes/4)),
-  prompt_eval_duration_ns:1,prompt_token_evidence:'OLLAMA_POST_INFERENCE_EVAL_COUNT'},
+ return {done_reason:'stop',inference_metrics:{evaluated_prompt_tokens:Math.max(1,Math.ceil(promptBytes/4)),
+ prompt_eval_duration_ns:1,prompt_token_evidence:'OLLAMA_POST_INFERENCE_EVAL_COUNT',
+ output_tokens:1,eval_duration_ns:1,tokens_per_second:1},
   pre_inference_context_evidence:{...evidence},context_evidence:{...evidence}};
 }
 

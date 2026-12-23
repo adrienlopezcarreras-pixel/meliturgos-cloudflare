@@ -4534,6 +4534,70 @@ function Assert-SovereigntyAiPreflight([string]$operation,$payload,[string]$prof
   if ((Get-LocalComputeProfile) -ne $profile) { throw "LOCAL_COMPUTE_PROFILE_CHANGED" }
 }
 
+function Perform-SovereigntyConsultation([string]$operation,$payload,[string]$commandId="") {
+  if ($operation -cne 'submit') { throw 'CONSULTATION_OPERATION_NOT_SUPPORTED' }
+  if ($payload.owner_enabled -ne $true -or $payload.external_consultation_authorized -ne $true -or
+      $payload.local_only -ne $false) { throw 'MAX2_EXTERNAL_CONSULTATION_NOT_AUTHORIZED' }
+  if ([string]$payload.job_id -notmatch '^[A-Za-z0-9_.:-]{1,180}$' -or
+      [string]$payload.candidate_sha -cnotmatch '^[a-f0-9]{40}$') { throw 'MAX2_CONSULTATION_CORRELATION_INVALID' }
+  $question=[string]$payload.question
+  if ($question.Length -lt 1 -or $question.Length -gt 4096) { throw 'MAX2_CONSULTATION_QUESTION_INVALID' }
+  Assert-ActiveRemoteCommand $commandId
+  if ($script:MelExitRequested) { throw 'MAX2_CONSULTATION_OWNER_STOP' }
+  Assert-LocalRemoteAccess
+  $window=[MelNative]::GetForegroundWindow()
+  $browser=Assert-ForegroundBrowser
+  if ($window -eq [IntPtr]::Zero -or $browser -cne 'firefox') { throw 'MAX2_CONSULTATION_BROWSER_REQUIRED' }
+  Initialize-UiAutomation
+  $root=[System.Windows.Automation.AutomationElement]::FromHandle($window)
+  if ($null -eq $root) { throw 'MAX2_CONSULTATION_WINDOW_UNAVAILABLE' }
+  $conversationUrl=[string]$payload.conversation_url
+  if ($conversationUrl) {
+    if ($conversationUrl -cnotmatch '\Ahttps://chatgpt\.com/c/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z') {
+      throw 'MAX2_CONSULTATION_URL_INVALID'
+    }
+  }
+  if ([string]::IsNullOrWhiteSpace($conversationUrl)) {
+    [System.Windows.Forms.SendKeys]::SendWait('^l')
+    Type-BrowserText 'https://chatgpt.com/' $window $browser
+    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+  }
+  $submitted=$false
+  for ($i=0;$i -lt 40;$i++) {
+    if ($script:MelExitRequested) { throw 'MAX2_CONSULTATION_OWNER_STOP' }
+    if ([MelNative]::GetForegroundWindow() -ne $window) { throw 'MAX2_CONSULTATION_FOREGROUND_CHANGED' }
+    Start-Sleep -Milliseconds 250
+    $condition=[System.Windows.Automation.PropertyCondition]::new(
+      [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+      [System.Windows.Automation.ControlType]::Edit)
+    $edits=$root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition)
+    $edit=$null
+    foreach($candidate in $edits){
+      if($candidate.Current.IsPassword -or -not $candidate.Current.IsEnabled){continue}
+      $valuePattern=$null
+      if($candidate.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$valuePattern) -and
+         -not $valuePattern.Current.IsReadOnly){$edit=$candidate;break}
+    }
+    if($null-ne $edit){
+      $edit.SetFocus()
+      Assert-ForegroundBrowser | Out-Null
+      Type-BrowserText $question $window $browser
+      [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+      $submitted=$true
+      break
+    }
+  }
+  if(-not $submitted){throw 'MAX2_CONSULTATION_INPUT_NOT_FOUND'}
+  $hash=[Security.Cryptography.SHA256]::Create()
+  try{$questionDigest=[BitConverter]::ToString($hash.ComputeHash([Text.UTF8Encoding]::new($false,$true).GetBytes($question))).Replace('-','').ToLowerInvariant()}
+  finally{$hash.Dispose()}
+  return @{
+    action='sovereignty.consultation.submit';job_id=[string]$payload.job_id;
+    candidate_sha=[string]$payload.candidate_sha;question_digest=$questionDigest;
+    submission_verified=$true;answer_captured=$false;answer=$null
+  }
+}
+
 function Perform-SovereigntyAi([string]$operation,$payload,[string]$commandId="") {
   # Check owner consent and any deadline before Ollama bootstrap/install.
   $profile = Get-LocalComputeProfile
@@ -5690,6 +5754,10 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
   }
   if ($action.StartsWith("sovereignty.")) {
     if ($planSchema -ne "mel.sovereignty.local-command/v1") { throw "SOVEREIGNTY_COMMAND_SCHEMA_REQUIRED" }
+    if ($action.StartsWith("sovereignty.consultation.")) {
+      $op = $action.Substring("sovereignty.consultation.".Length)
+      return Perform-SovereigntyConsultation $op $step.payload $commandId
+    }
     if ($action.StartsWith("sovereignty.ai.")) {
       $op = $action.Substring("sovereignty.ai.".Length)
       return Perform-SovereigntyAi $op $step.payload $commandId

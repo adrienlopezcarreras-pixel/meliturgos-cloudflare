@@ -141,6 +141,11 @@ export function localMissionStage({activity,job,raw,access,now}){
    ?'Planification locale. La réponse unique doit être contrôlée.'
    :'Planification locale. Les deux réponses indépendantes doivent être contrôlées.');
  const intent=r.max2_implementation_intent;
+  const consultation=r.max2_consultation_state;
+  if(consultation){
+   if(consultation.status==='SENT')return stage('CONSULTATION','Question externe envoyée à ChatGPT · réponse en attente de vérification locale.',false);
+   if(consultation.status==='PENDING')return stage('CONSULTATION','Échec du codeur diagnostiqué · question ChatGPT en attente de pilotage Windows.',true);
+  }
  if(intent?.executionPolicy!=='LOCAL_ONLY'||intent.nodeId!=='max2-implement-1')
   return stage('PLAN','Plan enregistré. Vérification du paquet existant ou préparation du travail du codeur.');
  const logged=Array.isArray(r.max2_local_journal)&&r.max2_local_journal.some(row=>

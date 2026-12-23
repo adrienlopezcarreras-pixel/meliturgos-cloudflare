@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
 import {redactMax2TechnicalReceipt,ingestMax2AuthorizedTechnicalReceipt,feedMax2VerifiedLessons,
  evaluateMax2ConsultationPolicy,enqueueMax2Consultation,resumeMax2ConsultationQueue,
  verifyMax2ExternalAdvice} from '../../src/evolution/max2-consultation.js';
@@ -34,4 +35,13 @@ test('C37-C44 enforce policy, deduplicate, resume and verify external advice',()
     independentlyVerified:true}).kind,'MAX2_EXTERNAL_ADVICE_VERIFIED');
   assert.equal(verifyMax2ExternalAdvice({advice:'Use bounded retry',missionSha:'mission',candidateSha:'invalid',
     independentlyVerified:true}).code,'MAX2_EXTERNAL_ADVICE_INVALID');
+});
+
+test('C47 external consultation is a distinct Companion action and never a LOCAL_ONLY fallback',async()=>{
+ for(const path of ['assets/MEL-Computer-Companion.ps1','dist/MEL-Computer-Companion.ps1']){
+  const source=await readFile(new URL('../../'+path,import.meta.url),'utf8');
+  assert.match(source,/Perform-SovereigntyConsultation/);
+  assert.match(source,/sovereignty\.consultation\.submit/);
+  assert.match(source,/MAX2_EXTERNAL_CONSULTATION_NOT_AUTHORIZED/);
+ }
 });

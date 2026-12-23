@@ -857,6 +857,9 @@ for(const [runtimePilot,focused,version,paired,invalidCode,wide,shortProof] of [
   const b={...a,model:adaptiveFixture?LOCAL_PC_CODER_MODEL:'local-b:1b',modelDigest:'e'.repeat(64)};
   const modelSpecs=[a,b];
   let implementationSpec=a;
+  if(version===8){
+   implementationSpec={...a,model:LOCAL_PC_CODER_MODEL,modelDigest:'e'.repeat(64)};
+  }
   if(adaptiveFixture){
    const {recommendPinnedAdaptiveModel}=await import('../src/evolution/max2-adaptive-model-selector.js');
    const readiness={ok:true,execution_policy:'LOCAL_ONLY',device_id:'pc-1',profile:'light',
@@ -867,7 +870,7 @@ for(const [runtimePilot,focused,version,paired,invalidCode,wide,shortProof] of [
    const selected=await recommendPinnedAdaptiveModel({...args,coderIssueStats});
    assert.equal(selected.ok,true);
    implementationSpec=modelSpecs.find(s=>s.model===selected.model&&s.modelDigest===selected.modelDigest&&s.deviceId===selected.deviceId);
-   assert.deepEqual(implementationSpec,a);
+   assert.deepEqual(implementationSpec,b);
   }
   let ownerControlVersion=1;
   if(runtimePilot){
@@ -913,7 +916,8 @@ for(const [runtimePilot,focused,version,paired,invalidCode,wide,shortProof] of [
     assert.equal(payload.model_digest,expectedPin.modelDigest);
     assert.equal(row.device_id,expectedPin.deviceId);
     const isCoder=proof?payload.messages.some(m=>m.content.includes('name.verify')):paired?payload.messages.length===1:
-     version===8?payload.messages.some(m=>m.content.includes('Fix JavaScript and add a new assertion')):payload.messages[0].content.includes('PLAN APPROUVÉ:');
+     version===8?payload.schema_mode===undefined&&payload.messages.some(m=>m.content.includes('Fix JavaScript and add a new assertion')):
+     payload.messages[0].content.includes('PLAN APPROUVÉ:');
     if(adaptiveFixture&&isCoder){
      assert.equal(payload.model,implementationSpec.model,'adaptive implementation dispatch must retain the grant pin');
      assert.equal(payload.model_digest,implementationSpec.modelDigest);
@@ -1044,14 +1048,16 @@ test('media.fixture.verify',async()=>{const id='media.fixture.verify';assert.equ
     assert.equal((await run()).code,done.code);
     assert.equal((await rows()).results.length,1);
     assert.equal((await f.repository.get(job.id)).result_json.bridge_preparation,undefined);
-    assert.deepEqual(calls,version===8?[a.model,a.model]:[a.model,b.model,a.model]);assert.equal(cloudCalls,0);
+    assert.deepEqual(calls,version===8?[implementationSpec.model,implementationSpec.model]:
+      adaptiveFixture?[a.model,b.model,b.model]:[a.model,b.model,a.model]);assert.equal(cloudCalls,0);
     return;
    }
    assert.equal(issue,null);
    assert.equal(data.issue,'PARSED');
   }
   assert.equal(done.kind,'MAX2_BRIDGE_PACKAGE_PREPARED',JSON.stringify(done));
-  assert.deepEqual(calls,version===8?[a.model,a.model]:[a.model,b.model,a.model]);assert.equal(cloudCalls,0);
+  assert.deepEqual(calls,version===8?[implementationSpec.model,implementationSpec.model]:
+    adaptiveFixture?[a.model,b.model,b.model]:[a.model,b.model,a.model]);assert.equal(cloudCalls,0);
   const terminal=await f.repository.get(job.id),p=terminal.result_json.implementation_proposal;
   assert.deepEqual(p.providers_attempted,[]);assert.equal(p.models_attempted.length,version===8?1:2);
   assert.equal(p.max2_receipt_proof.executionPolicy,'LOCAL_ONLY');
