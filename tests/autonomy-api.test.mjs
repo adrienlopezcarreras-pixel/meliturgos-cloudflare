@@ -381,6 +381,43 @@ test('owner cannot defer a mission while Companion execution is active or autono
   assert.equal((await f.repository.get(created.id)).status, 'PLANNING');
 });
 
+test('owner mission actions preserve MAX2 receipts instead of requeueing or cancelling local work', async () => {
+  for (const result of [
+    { work_dag: { max2_authority: { executionPolicy: 'LOCAL_ONLY' } } },
+    { max2_local_journal: [{ commandId: 'local-command' }] },
+    { max2_local_journal: { damaged: true } },
+  ]) {
+    for (const [path, code] of [
+      ['next-mission', 'AUTONOMY_MISSION_NOT_SAFE_TO_SKIP'],
+      ['delete-mission', 'AUTONOMY_MISSION_NOT_SAFE_TO_CANCEL'],
+    ]) {
+      const f = fixture();
+      const created = await f.repository.create({
+        id: 'autonomy-owner-receipt',
+        requested_by: 'mel-autonomy',
+        goal: 'Private mission goal',
+        optional_context: { roadmap_id: 'TEST-API-01' },
+      });
+      const current = await f.repository.update(created.id, {
+        status: 'TEACHER_APPROVED',
+        result_json: { teacher_bridge: { status: 'ANSWERED' }, ...result },
+      }, { expected: created });
+      const response = await maybeHandleAutonomyApi(new Request(`http://mel/api/gen2/autonomy/${path}`, {
+        method: 'POST', headers: { authorization: authHeader() },
+      }), f.env, {
+        repository: f.repository,
+        roadmap: TEST_ROADMAP,
+        autonomyControlState: { control: { paused: false, max_autonomy: true, owner_stopped: false } },
+      });
+      assert.equal(response.status, 409);
+      assert.equal((await response.json()).code, code);
+      assert.deepEqual(await f.repository.get(created.id), current);
+      assert.equal((await f.repository.list()).length, 1);
+      assert.equal(f.aiCalls.length, 0);
+    }
+  }
+});
+
 test('MAX activation reports an already active control without starting another cycle', async () => {
   const f = fixture();
   let detached = 0;
