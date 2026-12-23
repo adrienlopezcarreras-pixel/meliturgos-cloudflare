@@ -38,8 +38,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Clone impossible.' }
 Set-Location "$lab\repo"
 git fetch origin feat/max3-functional-core
 if ($LASTEXITCODE -ne 0) { throw 'Fetch impossible.' }
-# Remplacer par le SHA exact publié dans le handoff.
-$sha = '<SHA_MAX3_PUBLIE>'
+# SHA exact du worker et du moteur de qualification compilés.
+$sha = '0a24e2dadcd7abb115fd206954e736a753b2233d'
 git checkout --detach $sha
 if ($LASTEXITCODE -ne 0 -or (git rev-parse HEAD) -cne $sha) { throw 'SHA incorrect.' }
 npm ci
@@ -113,6 +113,43 @@ source n'est ni un installeur signé ni une preuve de compatibilité physique.
 Ne pas remplacer le moteur installé ni lancer ce script avec la configuration
 de production.
 
+### Compilation Windows de référence
+
+Le worker et le checkout à qualifier sont au SHA
+`0a24e2dadcd7abb115fd206954e736a753b2233d`. Le
+[run Windows 51454283617](https://github.com/adrienlopezcarreras-pixel/meliturgos-cloudflare/actions/runs/51454283617)
+a réussi en mode **non signé** ; le job de publication signée a été ignoré.
+Les 31 fichiers du stage correspondent à `external-signing-stage.json`.
+
+| Fichier | SHA-256 |
+| --- | --- |
+| `MEL-Windows-2.3.25.zip` | `94f0831acf01e4ac1732597434058de3154b5c0a0eebc17036ddfd6effb0f997` |
+| `MEL-Windows-2.3.25.release.json` | `932360ac8dd98688935db5f6b18a2a8e9ff6eac89611370af1f9502c580b1462` |
+| `external-signing-stage.json` | `e95144a4b229f51d6e39d90e85fd040d1656c9f05f4bf66a558c3f6fce27a456` |
+| `MEL-Companion.exe` du stage | `7abb10346b213960b1b0db2a83e652db91538c8e0a7d3d6b59552f15c33c9751` |
+| `MEL-Computer-Companion.ps1` du stage | `b8ae56da36fe23c16e447b21134b03ae2bfc1fa5cdddcc90bbc0e03b253298c5` |
+
+Le manifeste dans le ZIP et le JSON du stage fournissent la liste et les
+empreintes des autres fichiers. Avec GitHub CLI authentifié en lecture, sur
+la VM de laboratoire et sans afficher le jeton :
+
+```powershell
+$lab = Join-Path $env:USERPROFILE 'max3-lab'
+$sha = '0a24e2dadcd7abb115fd206954e736a753b2233d'
+gh run download 51454283617 --repo adrienlopezcarreras-pixel/meliturgos-cloudflare --name "MEL-Windows-workflow_dispatch-2.3.25-$sha" --dir "$lab\windows-artifact"
+if ($LASTEXITCODE -ne 0) { throw 'Téléchargement impossible.' }
+$zip = "$lab\windows-artifact\MEL-Windows-2.3.25.zip"
+if ((Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant() -cne '94f0831acf01e4ac1732597434058de3154b5c0a0eebc17036ddfd6effb0f997') { throw 'SHA-256 du ZIP incorrect.' }
+Expand-Archive -LiteralPath $zip -DestinationPath "$lab\windows-unsigned"
+(Get-Content -Raw "$lab\windows-unsigned\release-manifest.json" | ConvertFrom-Json).files | Select-Object name,sha256
+```
+
+Le ZIP et le stage restent non signés : ne pas installer ni exécuter ce
+paquet. L'artefact de préparation est nommé
+`MEL-Windows-external-signing-2.3.25-0a24e2dadcd7abb115fd206954e736a753b2233d`.
+Le moteur signé, son empreinte finale, l'appariement et la coexistence
+physique restent à qualifier.
+
 Sur une VM Windows de test, depuis un checkout de laboratoire propre au SHA
 retenu, l'étape existante suivante prépare également un inventaire et un EXE
 **non signés**, sans installer le Companion :
@@ -134,6 +171,18 @@ signer ce SHA de PR tel quel. La signature modifie les octets ; l'EXE doit
 contenir exactement le même moteur signé que son fichier compagnon. Ne pas
 finaliser un stage externe sans vérifier cette propriété, et ne pas contourner
 les contrôles pour fabriquer un paquet de test.
+
+Le workflow `windows-release-build.yml` accepte `expected_sha`, `version`,
+`signed_release=true` et `expected_signer_thumbprint`. Son chemin signé exige
+un déclenchement propriétaire sur `main`, `expected_sha` égal au HEAD courant
+de `main`, ainsi qu'un certificat PFX et son mot de passe déjà provisionnés
+par le circuit autorisé. Il publie une release signée : ne pas le déclencher
+pour ce laboratoire sans autorisation de publication distincte. Le workflow
+`prepare-signed-engine-candidate.yml` ne signe rien : il prépare un candidat
+depuis une release signée existante et demande notamment le SHA, la version,
+l'empreinte approuvée du signataire, le SHA-256 du moteur signé et une
+approbation propriétaire explicite. Aucun de ces workflows ne produit
+actuellement un moteur signé pour le SHA de PR ci-dessus sans action externe.
 
 Une file et une identité séparées peuvent théoriquement être obtenues par un
 appairage distinct au worker local : D1 local séparé, identifiant et jeton
