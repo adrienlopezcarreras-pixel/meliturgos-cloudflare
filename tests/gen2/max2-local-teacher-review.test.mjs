@@ -1135,7 +1135,7 @@ test('no change to a completed plan on STOP, current version, unbound evidence, 
 
 // Run the scheduler across real SQLite claims and simulated isolated local reviews.
 // A second owner launch may invalidate an approval before the first PLAN is sent.
-for(const stage of ['approved','planned','resumed-expiry','control-history','roadmap-goal','cpu-plan','cpu-expiry','cpu-expiry-race','cpu-deadline','cpu-deadline-race','cpu-deadline-stop','cpu-delivery-incomplete','cpu-delivery-incomplete-release','cpu-delivery','cpu-delivery-heartbeat','cpu-delivery-legacy','cpu-stop','cpu-race','tampered','stop','failed-then-planned','failed-tampered','mixed-planned','mixed-tampered'])test('second-pass Teacher reinspection after a release: '+stage,()=>fixture(async f=>{
+for(const stage of ['approved','planned','resumed-expiry','control-history','control-history-isolated','roadmap-goal','cpu-plan','cpu-expiry','cpu-expiry-race','cpu-deadline','cpu-deadline-race','cpu-deadline-stop','cpu-delivery-incomplete','cpu-delivery-incomplete-release','cpu-delivery','cpu-delivery-heartbeat','cpu-delivery-legacy','cpu-stop','cpu-race','tampered','stop','failed-then-planned','failed-tampered','mixed-planned','mixed-tampered'])test('second-pass Teacher reinspection after a release: '+stage,()=>fixture(async f=>{
  const cpu=stage.startsWith('cpu-');
  const {readFileSync}=await import('node:fs');
  const {currentRoadmap}=await import('../../src/evolution/autonomy-supervisor.js');
@@ -1144,6 +1144,7 @@ for(const stage of ['approved','planned','resumed-expiry','control-history','roa
  const {consumeMax2OneClickIntent}=await import('../../src/evolution/max2-one-click-consumer.js');
  const preflight=prepareLocalDevelopmentRequest({goal:f.job.goal,context:{job_id:f.job.id}});
  await f.canonical.update(f.job.id,{plan_json:{...f.job.plan_json,preflight}},{expected:f.job});
+ if(stage==='control-history-isolated')await oldIsolatedReview(f);
  const revoke=({db})=>db.prepare("UPDATE computer_commands SET error_code='SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED' WHERE id='planned-1'").run();
  const {out,job,next}=await rotatedApproval(f,{mutate:async(f,j)=>stage.startsWith('failed-')?failedPlan(f,j):completedPlans(f,j,stage.startsWith('mixed-')?revoke:null)});
  assert.equal(out?.kind,'LOCAL_TEACHER_STALE_ARCHIVED');
@@ -1188,17 +1189,17 @@ for(const stage of ['approved','planned','resumed-expiry','control-history','roa
  assert.equal(reviewed.result_json.autonomy_queue_pass.passive,false);
  assert.equal(f.dispatches(),2);
  if(stage!=='approved'){
-  await completedPlans({...f,control:next},reviewed,stage==='resumed-expiry'?'next-expired':stage==='control-history'?'next-control':'next');
+  await completedPlans({...f,control:next},reviewed,stage==='resumed-expiry'?'next-expired':stage.startsWith('control-history')?'next-control':'next');
   if(stage==='mixed-tampered')await f.db.prepare("UPDATE computer_commands SET error_code='ALTERED' WHERE id='planned-1'").run();
   if(stage==='failed-tampered')await f.db.prepare("UPDATE computer_commands SET error_code='ALTERED' WHERE id='failed-plan-1'").run();
   if(stage==='tampered')await f.db.prepare("UPDATE computer_commands SET result_json='{}' WHERE id='planned-0'").run();
  }
  const prior=await read();
- if(stage==='control-history')await inspectControlHistory(f,prior,read);
+ if(stage.startsWith('control-history'))await inspectControlHistory(f,prior,read);
  head='9'.repeat(40);
  const now=Math.max(Date.now(),next.owner_control_version+1);
  const control={...next,owner_control_version:now,launch_approved_sha:head,updated_at:now};
- if(stage.startsWith('cpu-delivery')||stage==='control-history'){
+ if(stage.startsWith('cpu-delivery')||stage.startsWith('control-history')){
   Object.assign(f.env,{MEL_MAX2_LOCAL_PUBLICATION_ENABLED:'OWNER_SIGNED_CANDIDATE',MEL_TEACHER_BRANCH:'candidate/mel-clean-autonomy'});
   control.max_remembered=true;control.source='owner-release-command';control.reason='owner-delivery-17';
   control.max2_continuity={schema:'mel.max2.continuity/v1',ownerVersion:now,decisionAt:now,deliveryRun:17,policy:f.policy};
@@ -1208,7 +1209,7 @@ for(const stage of ['approved','planned','resumed-expiry','control-history','roa
  await f.db.prepare("UPDATE dev_bridge_state SET status=?,last_seen=?,metadata_json=? WHERE bridge_id='mel-autonomy-control'")
   .bind(stage==='stop'?'PAUSED':'MAX_AUTONOMY',now,JSON.stringify(control)).run();
  Object.assign(f.env,{MEL_DEPLOYED_GIT_SHA:head,MEL_CANONICAL_CANDIDATE_SHA:head});
- if(stage==='control-history')return parkControlHistory(f,prior,read);
+ if(stage.startsWith('control-history'))return parkControlHistory(f,prior,read,stage.endsWith('isolated'));
  if(stage==='stop'||stage==='tampered'||stage==='failed-tampered'||stage==='mixed-tampered'){
   const repo=f.canonical.scopeAutonomyRuntimeWrites({owner:f.lease,controlVersion:now});
   const result=await retireStaleMax2LocalTeacherApproval({env:f.env,job:prior,repository:repo,runtimeLeaseOwner:f.lease});

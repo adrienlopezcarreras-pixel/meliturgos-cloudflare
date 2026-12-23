@@ -16,8 +16,19 @@ export async function inspectControlHistory(f,prior,read){
  assert.ok(await inspect());
  assert.deepEqual(await read(),prior);
 }
-export async function parkControlHistory(f,prior,read){
+export async function parkControlHistory(f,prior,read,isolated=false){
  const {parkInterruptedPlan}=await import('../../src/evolution/max2-incomplete-code.js');
+ let historic;
+ if(isolated){
+  historic=await f.db.prepare("SELECT * FROM computer_commands WHERE id='historic'").first();
+  assert.equal(historic.status,'RUNNING');
+  const r=prior.result_json.max2_local_journal.at(-1);
+  const slot={schema:'mel.ai.remote-receipt/v1',status:'SETTLED',dispatch_phase:'DISPATCHING',
+   session_id:r.sessionId,plan_sha256:r.planDigest,
+   receipt:{command_id:r.commandId,device_id:r.deviceId,action:'sovereignty.ai.invoke',deadline_at:r.deadlineAt},
+   diagnosis:{command_id:r.commandId,device_id:r.deviceId,outcome:'FAILED'}};
+  await f.db.prepare("UPDATE mel_sovereignty_runtime_state SET state_json=? WHERE id='companion-ai-prevalidation:remote-receipt'").bind(JSON.stringify(slot)).run();
+ }
  await f.db.prepare("UPDATE computer_devices SET metadata=json_set(metadata,'$.engine_heartbeat_at',?,'$.local_compute_telemetry.observed_at',?) WHERE id='pc-1'")
   .bind(Date.now(),Date.now()).run();
  const attempt=()=>parkInterruptedPlan({env:f.env,job:prior,runtimeLeaseOwner:f.lease});
@@ -41,6 +52,7 @@ export async function parkControlHistory(f,prior,read){
  const archive=await f.db.prepare('SELECT metadata_json FROM dev_bridge_state WHERE bridge_id=?').bind(saved.result_json.max2_control_interruption.archive).first();
  assert.deepEqual(JSON.parse(archive.metadata_json).job,JSON.parse(JSON.stringify(prior)));
  assert.equal(f.dispatches(),2);
+ if(isolated)assert.deepEqual(await f.db.prepare("SELECT * FROM computer_commands WHERE id='historic'").first(),historic);
 }
 
 export function planningPairFixture({planInputs,rotatedApproval,fixture}){
