@@ -12,6 +12,7 @@ import { requireAuth } from '../core/security.js';
 import { D1DevJobRepository } from '../dev/d1-dev-job-repository.js';
 import { AutonomySupervisor, isSupervisedAutonomyJob } from './autonomy-supervisor.js';
 import { runAutonomyRuntimeTick } from './autonomy-runtime.js';
+import { tryAcquireAutonomyRuntimeLease, releaseAutonomyRuntimeLease } from './autonomy-runtime-lease.js';
 import { max2OnlyDisabledReason, max2OnlyRuntime } from './max2-runtime-handoff.js';
 import { readAutonomyControl,postReleaseMax2Pause } from './autonomy-control.js';
 import { canAuthorizeMax2Pilot, isMax2ReceiptMission, max2CutoverClockExpiredOnly } from './max2-owner-cutover.js';
@@ -414,8 +415,9 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
     const teacherStatus = String(current.result_json?.teacher_bridge?.status || '').toUpperCase();
     const bridgeHandoffStarted = current.result_json?.bridge_preparation?.status === 'READY'
       || current.result_json?.dev_bridge != null;
+    const hasMax2Receipt = isMax2ReceiptMission(current);
     if (!['PLANNING', 'COUNCIL_COMPLETE', 'TEACHER_APPROVED', 'REPAIR_REQUIRED'].includes(status)
-        || isMax2ReceiptMission(current)
+        || (hasMax2Receipt && status !== 'TEACHER_APPROVED')
         || ['RUNNING', 'IN_PROGRESS', 'CLAIMED', 'READY_FOR_REVIEW'].includes(bridgeStatus)
         || ['WAITING_TEACHER', 'PENDING', 'REQUESTED'].includes(teacherStatus)
         || bridgeHandoffStarted) {
@@ -425,7 +427,7 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
       }, { status: 409, headers: { 'cache-control': 'no-store' } });
     }
 
-    const changedAt = Date.now();
+    let changedAt = Date.now();
     const marker = isDeleteMission ? {
       autonomy_owner_cancel: {
         schema: 'mel.autonomy-owner-cancel/v1',
@@ -442,17 +444,36 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
     };
     const nextStatus = isDeleteMission ? 'CANCELLED' : 'QUEUED';
     let updatedMission;
-    try {
-      updatedMission = await repo.update(current.id, {
-        status: nextStatus,
-        result_json: {
-          ...(current.result_json || {}),
-          ...marker,
-        },
-      }, { expected: current });
-    } catch (error) {
-      if (error?.code !== 'JOB_UPDATE_CONFLICT') throw error;
-      return Response.json({ ok: false, code: 'AUTONOMY_MISSION_CHANGED' }, { status: 409, headers: { 'cache-control': 'no-store' } });
+    if (hasMax2Receipt) {
+      if (!env.DB?.prepare)
+        return Response.json({ ok:false, code:isDeleteMission?'AUTONOMY_MISSION_NOT_SAFE_TO_CANCEL':'AUTONOMY_MISSION_NOT_SAFE_TO_SKIP' }, { status:409 });
+      const lease = await tryAcquireAutonomyRuntimeLease({ db:env.DB });
+      if (!lease.acquired)
+        return Response.json({ ok:false, code:'AUTONOMY_MISSION_BUSY' }, { status:409 });
+      try {
+        const { parkInterruptedPlan } = await import('./max2-incomplete-code.js');
+        const parked = await parkInterruptedPlan({ env, job:current, runtimeLeaseOwner:lease.owner,
+          ownerAction:isDeleteMission?'cancel':'skip' });
+        if (parked?.kind!=='LOCAL_TEACHER_OWNER_ACTION'||parked.action!==(isDeleteMission?'cancel':'skip'))
+          return Response.json({ ok:false, code:isDeleteMission?'AUTONOMY_MISSION_NOT_SAFE_TO_CANCEL':'AUTONOMY_MISSION_NOT_SAFE_TO_SKIP' }, { status:409 });
+        updatedMission = await repo.get(current.id);
+        changedAt = parked.archivedAt;
+      } finally {
+        await releaseAutonomyRuntimeLease({ db:env.DB, owner:lease.owner });
+      }
+    } else {
+      try {
+        updatedMission = await repo.update(current.id, {
+          status: nextStatus,
+          result_json: {
+            ...(current.result_json || {}),
+            ...marker,
+          },
+        }, { expected: current });
+      } catch (error) {
+        if (error?.code !== 'JOB_UPDATE_CONFLICT') throw error;
+        return Response.json({ ok: false, code: 'AUTONOMY_MISSION_CHANGED' }, { status: 409, headers: { 'cache-control': 'no-store' } });
+      }
     }
     const markerName = isDeleteMission ? 'autonomy_owner_cancel' : 'autonomy_owner_skip';
     const timestampName = isDeleteMission ? 'cancelled_at' : 'skipped_at';

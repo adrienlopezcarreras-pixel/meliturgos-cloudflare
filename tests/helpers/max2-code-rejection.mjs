@@ -33,8 +33,10 @@ function planningReply(n,mode){
  if(n===11||n===8&&mode==='plan valid')return {check:'env.history?.length > 0',fixture:{history:[1]}};
 }
 export function registerCodeRejection({fixture,sha,oldIsolatedReview}){
- for(const mode of ['in place','after release','yield','interrupt','exhausted','plan pair','plan native','plan valid','plan repeat','plan switch','learned','control first','control second','control coder','control unavailable first','control unavailable second','control unavailable coder','control isolated first','control rotated isolated first','control release isolated first',...Object.keys(interruptions)])test('V7 code rejection reopens only a confirmed invalid proposal '+mode,()=>fixture(async f=>{
+ for(const mode of ['in place','after release','yield','interrupt','exhausted','plan pair','plan native','plan valid','plan repeat','plan switch','learned','control first','control second','control coder','control unavailable first','control unavailable second','control unavailable coder','control isolated first','control rotated isolated first','control release isolated first','control owner cancel isolated first','control owner skip isolated first',...Object.keys(interruptions)])test('V7 code rejection reopens only a confirmed invalid proposal '+mode,()=>fixture(async f=>{
   const rotate=mode==='after release'||mode==='unclaimed'||mode==='cancelledAfterRelease';
+  const ownerAction=mode.startsWith('control owner ')?mode.split(' ')[2]:null;
+  const rotated=Boolean(ownerAction)||mode==='control rotated isolated first'||mode==='control release isolated first';
   const {db,env,control,canonical,job}=f;
   let head=sha;
   const goal=roadmapCodeMissionGoal(item);
@@ -113,7 +115,7 @@ export function registerCodeRejection({fixture,sha,oldIsolatedReview}){
    const attempt=()=> (turn===4?recoverIncompleteCode:parkInterruptedPlan)({env,job:before,runtimeLeaseOwner:f.lease});
    const current=JSON.parse((await db.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first()).metadata_json);
    await new Promise(resolve=>setTimeout(resolve,5));
-   if(mode==='control rotated isolated first'||mode==='control release isolated first'){
+   if(rotated){
     delete current.max2_cutover;delete current.max2_one_click_review;
     current.owner_control_version=Math.max(current.owner_control_version+1,Date.now());
     current.updated_at=current.owner_control_version;
@@ -129,7 +131,7 @@ export function registerCodeRejection({fixture,sha,oldIsolatedReview}){
    await write({...current,paused:true,owner_stopped:true});
    assert.equal(await attempt(),null);
    await write(current);
-   if(mode==='control rotated isolated first'||mode==='control release isolated first'){
+   if(rotated){
     const intent=current.max2_one_click_intent;
     const expiredAt=Date.now()-1000;
     for(const invalid of [
@@ -214,7 +216,50 @@ export function registerCodeRejection({fixture,sha,oldIsolatedReview}){
    }
    const rows=()=>db.prepare('SELECT * FROM computer_commands ORDER BY id').all();
    const old=await rows();
-   const direct=mode==='control rotated isolated first'||mode==='control release isolated first';
+   if(ownerAction){
+    const {releaseAutonomyRuntimeLease}=await import('../../src/evolution/autonomy-runtime-lease.js');
+    const {maybeHandleAutonomyApi}=await import('../../src/evolution/autonomy-api.js');
+    const endpoint=ownerAction==='cancel'?'delete-mission':'next-mission';
+    const request=()=>new Request('http://mel/api/gen2/autonomy/'+endpoint,{
+     method:'POST',headers:{authorization:'Basic '+Buffer.from('owner:fixture').toString('base64')}
+    });
+    const invoke=()=>maybeHandleAutonomyApi(request(),env,{
+     repository:canonical,roadmap:[item,proofRecipeRoadmapItem({id:'GEN2-16',title:'Module Lab',priority:'P0'})]
+    });
+    const busy=await invoke();
+    assert.equal(busy.status,409);
+    assert.equal((await busy.json()).code,'AUTONOMY_MISSION_BUSY');
+    assert.equal(await releaseAutonomyRuntimeLease({db,owner:f.lease}),true);
+    const isolation=await db.prepare("SELECT id,state_json FROM mel_sovereignty_runtime_state WHERE id GLOB 'max2:inference-isolated:*'").first();
+    await db.prepare("UPDATE mel_sovereignty_runtime_state SET state_json=json_set(state_json,'$.replay_safe',json('true')) WHERE id=?").bind(isolation.id).run();
+    const unproven=await invoke();
+    assert.equal(unproven.status,409);
+    assert.deepEqual(await read(),before);
+    await db.prepare("UPDATE mel_sovereignty_runtime_state SET state_json=? WHERE id=?").bind(isolation.state_json,isolation.id).run();
+    const previousBatch=db.batch;
+    let raced=false;
+    db.batch=async commands=>{
+     if(commands.length===3){raced=true;await write({...current,paused:true,owner_stopped:true});}
+     return previousBatch.call(db,commands);
+    };
+    try{assert.equal((await invoke()).status,409);assert.ok(raced);}
+    finally{db.batch=previousBatch;await write(current);}
+    assert.deepEqual(await read(),before);
+    const response=await invoke();
+    assert.equal(response.status,200,JSON.stringify(await response.clone().json()));
+    const result=await response.json(),saved=await read();
+    assert.equal(result.tick.status,ownerAction==='cancel'?'MISSION_CANCELLED':'MISSION_SKIPPED');
+    assert.equal(result.tick.next_roadmap_id,'ROADMAP-PROOF-GEN2-16');
+    assert.equal(saved.status,ownerAction==='cancel'?'CANCELLED':'QUEUED');
+    assert.equal(saved.result_json[ownerAction==='cancel'?'autonomy_owner_cancel':'autonomy_owner_skip'].previous_status,'TEACHER_APPROVED');
+    const archived=await db.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id=? AND status='INTERRUPTED'")
+     .bind(saved.result_json.max2_control_interruption.archive).first();
+    assert.deepEqual(JSON.parse(archived.metadata_json).job.result_json,before.result_json);
+    assert.deepEqual(await rows(),old);
+    assert.equal(f.dispatches(),turn);
+    return;
+   }
+   const direct=rotated;
    if(turn===3){
     let raced=false;
     db.batch=async commands=>{

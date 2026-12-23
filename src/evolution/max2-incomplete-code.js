@@ -213,8 +213,9 @@ export const parkInterruptedPlan=options=>recoverBeforePackage(options,true,true
 export const recoverIncompleteCode=options=>recoverBeforePackage(options,false);
 export const recoverRejectedPlan=options=>recoverBeforePackage(options,true);
 
-async function recoverBeforePackage({env,job,runtimeLeaseOwner:owner,signal},planning,interruptedPlan=false){
+async function recoverBeforePackage({env,job,runtimeLeaseOwner:owner,signal,ownerAction},planning,interruptedPlan=false){
  const db=env.DB,j=job?.result_json;
+ if(ownerAction!==undefined&&(!interruptedPlan||!['cancel','skip'].includes(ownerAction)))return null;
  if(signal?.aborted||!owner||job?.status!=='TEACHER_APPROVED'||job.requested_by!=='mel-autonomy'||
     !job.optional_context?.roadmap_id||job.optional_context.work_mode==='VERIFY_RUNTIME'||
     !j?.max2_local_journal?.length||
@@ -281,14 +282,18 @@ async function recoverBeforePackage({env,job,runtimeLeaseOwner:owner,signal},pla
  if(!next.max2_one_click_intent||signal?.aborted)return null;
  // A rotated mandate resumes this mission directly after preserving evidence.
  // Other interrupted or repeated failures still yield their queue slot.
- const status=defer&&!rotatedInterruption?'QUEUED':'PLANNING';
- const queue=defer&&!rotatedInterruption?{passive:true,round:exhausted?3:2,deferred_at:now,previous_status:job.status}:pass;
+ const status=ownerAction==='cancel'?'CANCELLED':ownerAction==='skip'?'QUEUED':defer&&!rotatedInterruption?'QUEUED':'PLANNING';
+ const queue=ownerAction==='cancel'?pass:ownerAction==='skip'||defer&&!rotatedInterruption?
+  {passive:true,round:exhausted?3:2,deferred_at:now,previous_status:job.status}:pass;
  // Keep independent failure histories. A planning error must not reset
  // the coding strategy, and a code retry must keep its corrected format.
  const result=JSON.stringify(park?{
   autonomy_queue_pass:queue,max2_validation:j.max2_validation,max2_plan_recovery:j.max2_plan_recovery,
   max2_code_recovery:j.max2_code_recovery,max2_control_interruption:{
-   archive:key,archived_at:now,previous_request:a.teacherRequestId,step:last.nodeId,replaySafe:false}
+   archive:key,archived_at:now,previous_request:a.teacherRequestId,step:last.nodeId,replaySafe:false},
+  ...(ownerAction==='cancel'?{autonomy_owner_cancel:{schema:'mel.autonomy-owner-cancel/v1',
+   cancelled_at:now,previous_status:job.status,owner_control_version:c.owner_control_version}}:
+   ownerAction==='skip'?{autonomy_owner_skip:{schema:'mel.autonomy-owner-skip/v1',skipped_at:now,previous_status:job.status}}:{})
  }:{autonomy_queue_pass:queue,max2_validation:j.max2_validation,
   [recoveryField(!planning)]:j[recoveryField(!planning)],
   [recoveryField(planning)]:{archive:key,attempt:exhausted?count:count+1,reason,previous_request:a.teacherRequestId,
@@ -317,6 +322,8 @@ async function recoverBeforePackage({env,job,runtimeLeaseOwner:owner,signal},pla
  if(signal?.aborted)return null;
  const written=await db.batch([archiveRow,reopen,release]);
  if(written.length!==3||!written.every(x=>x.meta?.changes===1))return null;
+ if(ownerAction)return {handled:true,kind:'LOCAL_TEACHER_OWNER_ACTION',code:'MAX2_LOCAL_CONTROL_INTERRUPTED',
+  action:ownerAction,archivedAt:now,advanced:true,releaseAuthorized:false,cloudFallbackAllowed:false};
  if(park)return {handled:true,kind:rotatedInterruption?'LOCAL_TEACHER_STALE_ARCHIVED':'LOCAL_TEACHER_PARKED',
   code:rotatedInterruption?'MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED':'MAX2_LOCAL_CONTROL_INTERRUPTED',
   advanced:rotatedInterruption,releaseAuthorized:false,cloudFallbackAllowed:false};
