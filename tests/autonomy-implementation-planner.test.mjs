@@ -537,7 +537,7 @@ test('a diagnostic written by another tick during the fan-out does not discard t
 
 
 import {runApprovedMax2PlanningTick} from '../src/evolution/autonomy-implementation-planner.js';
-import {tryAcquireAutonomyRuntimeLease} from '../src/evolution/autonomy-runtime-lease.js';
+import {tryAcquireAutonomyRuntimeLease,releaseAutonomyRuntimeLease} from '../src/evolution/autonomy-runtime-lease.js';
 import {withRuntimeNeuronMeter} from '../src/augmentio/neuron-meter-entry.js';
 import {installNeuronCutoverSchema,initializeTrackedNeuronMeter} from '../src/augmentio/neuron-cutover.js';
 import {readNeuronBudget} from '../src/augmentio/neuron-budget.js';
@@ -641,7 +641,6 @@ test('legacy planner and bridge cannot take over a receipt-backed MAX2 mission',
 
 
 import {setOwnerMaxAutonomy,setAutonomyControl,getAutonomyControl} from '../src/evolution/autonomy-control.js';
-import {releaseAutonomyRuntimeLease} from '../src/evolution/autonomy-runtime-lease.js';
 import {readMax2OwnerCutover,verifyMax2BridgeAuthorization} from '../src/evolution/max2-owner-cutover.js';
 import {runMax2RuntimeHandoff} from '../src/evolution/max2-runtime-handoff.js';
 import {readyJobsFromD1} from '../src/evolution/cloud-bridge-dispatch.js';
@@ -715,6 +714,10 @@ for(const [preparedPacket,runtimePilot] of [[true,false],[false,false],[false,tr
   const authority={jobId:job.id,candidateSha:HEAD_SHA,workerSha,ownerControlVersion,teacherRequestId:'approved-request',
    leaseOwner:'max2-bridge-test',executionPolicy:'METERED_CLOUD',verifyOwnerCutover:async()=>true,verifyRuntimeFence:async()=>true,now:()=>t};
   const run=async(overrides={})=>{
+   if(runtimePilot){
+    await releaseAutonomyRuntimeLease({db,owner:'max2-local-coder'});
+    await tryAcquireAutonomyRuntimeLease({db,owner:'max2-local-coder',now:Date.now()});
+   }
    if(!runtimePilot)return runApprovedMax2MissionTick({env,job,authority,modelSpecs,implementationSpec,fetchImpl,...overrides});
    const result=await runMax2RuntimeHandoff({env,job:await f.repository.get(job.id),runtimeLeaseOwner:'max2-bridge-test',fetchImpl,...overrides});
    assert.equal(result.handled,true);
