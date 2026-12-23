@@ -116,7 +116,11 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
     }
   }
   const worktree = path.join(root, commandId);
-  await mkdir(worktree);
+  try { await mkdir(worktree); }
+  catch (error) {
+    if (error?.code === 'EEXIST') fail('MAX3_GIT_WORKTREE_RECONCILIATION_REQUIRED');
+    throw error;
+  }
   await git(['fetch', '--no-tags', '--no-write-fetch-head', remote, ref]);
   await git(['worktree', 'add', '--detach', '--', worktree, baseSha]);
   const file = path.join(worktree, ...target.split('/'));

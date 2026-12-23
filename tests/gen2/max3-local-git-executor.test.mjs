@@ -75,6 +75,31 @@ test('MAX3 refuses a recorded ref that is not the authorized edit', async t => {
   assert.equal(run(f.repo, 'rev-parse', `refs/max3/${commandId}`), f.baseSha);
 });
 
+test('MAX3 reconciles a recorded result while the interrupted worktree remains', async t => {
+  const f = await fixture(t);
+  const result = await executeMax3AuditEdit(options(f));
+  const worktree = path.join(f.repo, '.git', 'max3-worktrees', commandId);
+  run(f.repo, 'worktree', 'add', '--detach', worktree, result.commit_sha);
+  assert.deepEqual(await executeMax3AuditEdit(options(f)), result);
+  assert.equal(run(worktree, 'rev-parse', 'HEAD'), result.commit_sha);
+  assert.equal(run(f.repo, 'rev-parse', result.result_ref), result.commit_sha);
+});
+
+test('MAX3 preserves an unrecorded worktree rather than creating a second commit', async t => {
+  const f = await fixture(t);
+  const worktree = path.join(f.repo, '.git', 'max3-worktrees', commandId);
+  await mkdir(path.dirname(worktree), { recursive: true });
+  run(f.repo, 'worktree', 'add', '--detach', worktree, f.baseSha);
+  const file = path.join(worktree, 'src/diagnostics/domain-audit.js');
+  await writeFile(file, (await readFile(file, 'utf8')).replace(originalLine, correctedLine));
+  run(worktree, 'add', 'src/diagnostics/domain-audit.js');
+  run(worktree, '-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-m', 'interrupted');
+  const commit = run(worktree, 'rev-parse', 'HEAD');
+  await assert.rejects(executeMax3AuditEdit(options(f)), { code: 'MAX3_GIT_WORKTREE_RECONCILIATION_REQUIRED' });
+  assert.equal(run(worktree, 'rev-parse', 'HEAD'), commit);
+  assert.equal(run(f.repo, 'for-each-ref', '--format=%(refname)', `refs/max3/${commandId}`), '');
+});
+
 test('MAX3 refuses a recorded commit with extra changes in the permitted file', async t => {
   const f = await fixture(t);
   const file = path.join(f.repo, 'src/diagnostics/domain-audit.js');
