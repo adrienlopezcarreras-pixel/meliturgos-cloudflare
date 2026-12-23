@@ -263,7 +263,10 @@ $handlers=@($ast.FindAll({param($n)
 },$true))
 if($handlers.Count -ne 1){throw 'INFERENCE_CALLER_NOT_FOUND'}
 $invokeCaller=[ScriptBlock]::Create($handlers[0].Extent.Text)
-function Invoke-OllamaWithCooperativeCancel { throw $script:MockInferenceFailure }
+function Invoke-OllamaWithCooperativeCancel(
+  [string]$uri,[string]$json,[int]$timeoutSec,[string]$profile,[bool]$gpuConsent,
+  [long]$deadlineMs,[bool]$strictLocal=$false,[string]$commandId="",[bool]$guardLightCpu=$false
+) { throw $script:MockInferenceFailure }
 $state=[pscustomobject]@{endpoint='http://127.0.0.1:11434'}
 $body='{}'
 $timeout=1
