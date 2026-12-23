@@ -25,6 +25,14 @@ worker et celui du fichier sont distincts. La proposition n'est ni appliquée
 ni testée, et un changement ultérieur de la branche devra être vérifié avant
 application ou commit.
 
+Le test de référence `scripts/max3-audit-regression.mjs` utilise une date
+fixe et vérifie l'exclusion des événements futurs ainsi que les bornes de la
+semaine. L'exécuter avec `node /chemin/vers/scripts/max3-audit-regression.mjs`
+depuis la racine du worktree candidat. Il échoue sur le fichier non corrigé ;
+il ne fait pas partie de la suite générale avant la correction. La requête
+Qwen inclut le cas de régression et un extrait du fichier, pas le fichier
+entier ; l'admission du contexte par le modèle reste à qualifier.
+
 | Mécanisme MAX2 | Justification et impact observables | Décision MAX3 | Test ou travail restant |
 | --- | --- | --- | --- |
 | Deux modèles locaux dans `src/evolution/max2-one-click-policy.js` | Politique historique à deux manifestes ; la PR #4400 réduit certains plans V8 à un modèle mais ne supprime pas cette exigence. | Remplacer par un seul codeur, sans enseignant local. | Adaptateur local et preuve physique à créer. |

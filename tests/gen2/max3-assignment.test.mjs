@@ -294,7 +294,8 @@ test('MAX3 asks Qwen for the scoped audit edit using source pinned to the approv
   const sha = 'a'.repeat(40);
   await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.launch_approved_sha',?) WHERE bridge_id='mel-autonomy-control'")
     .bind(sha).run();
-  const source = await readFile(new URL('../../src/diagnostics/domain-audit.js', import.meta.url), 'utf8');
+  const source = (await readFile(new URL('../../src/diagnostics/domain-audit.js', import.meta.url), 'utf8'))
+    .replace('const time = value => {', 'const time = value => { /* pinned-source-marker */');
   const fetchImpl = auditSourceFetch(source);
   const { tick, command, deviceRequest } = await startCoder(context, { fetchImpl });
   const plan = JSON.parse(command.plan_json);
@@ -302,6 +303,10 @@ test('MAX3 asks Qwen for the scoped audit edit using source pinned to the approv
   assert.equal(payload.max3_base_sha, 'c'.repeat(40));
   assert.equal(payload.max3_worker_sha, sha);
   assert.match(payload.messages[0].content, /const week = events\.filter/);
+  assert.match(payload.messages[0].content, /const time = value =>/);
+  assert.match(payload.messages[0].content, /pinned-source-marker/);
+  assert.match(payload.messages[0].content, /2026-10-24T10:00:00Z/);
+  assert.match(payload.messages[0].content, /assert\.deepEqual\(auditChat/);
   assert.doesNotMatch(payload.messages[0].content, /sans générer de code/);
   assert.equal((await (await maybeHandleComputerApi(deviceRequest('commands'), env)).json()).command?.id, command.id);
   const answer = '```js\nconst week=events.filter(row => time(row?.created_at)>=now-WEEK_MS && time(row?.created_at)<=now);\n```';

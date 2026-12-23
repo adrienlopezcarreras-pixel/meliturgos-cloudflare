@@ -30,7 +30,15 @@ async function prepareAuditPrompt(env, task, workerSha, fetchImpl) {
   }
   catch (error) { return { ...wait('MAX3_CODER_SOURCE_UNAVAILABLE'), code: error?.code || 'CODE_READ_FAILED' }; }
   if (source.content.split(auditLine).length !== 2) return wait('MAX3_CODER_SOURCE_CHANGED');
-  return { content: `Corrige cette ligne JavaScript pour exclure aussi les événements futurs (created_at > now). Retourne uniquement la ligne corrigée, sans explication.\n${auditLine}`,
+  let timeDefinition;
+  try {
+    const declarations = parse(source.content, { ecmaVersion: 'latest', sourceType: 'module' }).body
+      .filter(node => node.type === 'VariableDeclaration' &&
+        node.declarations.some(declaration => declaration.id?.name === 'time'));
+    if (declarations.length !== 1) return wait('MAX3_CODER_SOURCE_CHANGED');
+    timeDefinition = source.content.slice(declarations[0].start, declarations[0].end);
+  } catch { return wait('MAX3_CODER_SOURCE_CHANGED'); }
+  return { content: `Corrige uniquement cette ligne de auditChat pour exclure les événements futurs. Retourne uniquement la ligne corrigée.\n${timeDefinition}\n${auditLine}\nTest de régression (assert.deepEqual) :\nconst now=Date.parse('2026-10-24T10:00:00Z');\nassert.deepEqual(auditChat([{id:'future',created_at:now+1,response_excerpt:'{"name":"d1.query","arguments":{}}'}],{now}),[]);`,
     baseSha: head.sha, workerSha };
 }
 
