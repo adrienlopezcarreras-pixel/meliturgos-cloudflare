@@ -4,7 +4,6 @@
 #include <cstdint>
 #include <cstring>
 #include <iostream>
-#include <iterator>
 #include <limits>
 #include <string>
 #include <vector>
@@ -68,8 +67,16 @@ int main(int argc, char **argv) {
 #ifdef _WIN32
     if (_setmode(_fileno(stdin), _O_BINARY) == -1) return 2;
 #endif
-    std::string input((std::istreambuf_iterator<char>(std::cin)), {});
-    if (std::cin.bad() || input.size() > 16777216 || !valid_utf8(input.data(), input.size())) return 2;
+    constexpr size_t max_input_bytes = 16777216;
+    std::string input;
+    char buffer[16384];
+    while (std::cin) {
+        std::cin.read(buffer, sizeof(buffer));
+        const auto count = static_cast<size_t>(std::cin.gcount());
+        if (count > max_input_bytes - input.size()) return 2;
+        input.append(buffer, count);
+    }
+    if (std::cin.bad() || !std::cin.eof() || !valid_utf8(input.data(), input.size())) return 2;
 
 #ifdef _WIN32
     HMODULE library = LoadLibraryA(argv[1]);
