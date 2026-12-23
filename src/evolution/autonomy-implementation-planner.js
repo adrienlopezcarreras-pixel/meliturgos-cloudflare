@@ -1074,7 +1074,7 @@ export async function inspectApprovedMax2PlanningEvidence({env,job,authority,fet
 // prompt, not an externally supplied plan. Each tick either prepares the
 // canonical checkpoint, advances one receipt, or validates the completed plan.
 // No implicit fallback, automatic release, or production scheduler hook.
-export async function runApprovedMax2PlanningTick({env,job,authority,modelSpecs,fetchImpl=fetch,persistProposal=false}={}){
+export async function runApprovedMax2PlanningTick({env,job,authority,modelSpecs,fetchImpl=fetch,persistProposal=false,contextPreflight=null}={}){
  const fail=code=>({kind:'WAIT',code,activationAuthorized:false,releaseAuthorized:false,cloudFallbackAllowed:false});
  try{
   if(!env?.DB?.prepare||!job?.id||authority?.jobId!==job.id||
@@ -1119,7 +1119,8 @@ export async function runApprovedMax2PlanningTick({env,job,authority,modelSpecs,
   if(local&&authority.localPublication===true&&current.result_json?.work_dag?.status==='COMPLETED')
    return inspectApprovedMax2PlanningEvidence({env,job,authority,fetchImpl,persistProposal});
   const inputsByNode=Object.fromEntries(steps.map(s=>[s.nodeId,s.inputs]));
-  const result=await runMax2CandidateDag({...options,inputsByNode});
+  // Runtime-only candidate preflight; never derive it from job or plan content.
+  const result=await runMax2CandidateDag({...options,inputsByNode,contextPreflight:local?contextPreflight:null});
   if(result.kind!=='MAX2_DAG_RECEIPT_OBSERVED')return result;
   return inspectApprovedMax2PlanningEvidence({env,job,authority,fetchImpl,persistProposal});
  }catch(error){return fail(typeof error?.code==='string'&&/^[A-Z0-9_]{1,120}$/.test(error.code)?error.code:'MAX2_PLANNING_TICK_UNCONFIRMED');}
