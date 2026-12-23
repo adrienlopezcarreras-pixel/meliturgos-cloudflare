@@ -48,4 +48,8 @@ test('PowerShell laboratory opt-in refuses before reading production credentials
   assert.match(assets, /\$MelDir = \$script:CompanionContext\.DataDirectory/);
   assert.match(assets, /\$script:ResultJournal = Join-Path \$MelDir /);
   assert.match(assets, /function Ensure-DevExecutor \{\s*if \(\$script:CompanionContext\.IsLaboratory\) \{ \$script:DevExecutorCode = "DISABLED_LAB"; return \}/);
+  const command = assets.slice(assets.indexOf('function Process-Command($command)'));
+  const planCheck = command.indexOf('Assert-CompanionLabPlan $command.plan');
+  assert.ok(planCheck >= 0 && planCheck < command.indexOf("mel.companion.desktop-view-request/v1"));
+  assert.ok(planCheck < command.indexOf('Perform-Step $step'));
 });

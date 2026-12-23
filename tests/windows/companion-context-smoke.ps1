@@ -4,7 +4,7 @@ $tokens = $null
 $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path $engine).Path, [ref]$tokens, [ref]$errors)
 if ($errors.Count -ne 0) { throw 'COMPANION_CONTEXT_PARSE_FAILED' }
-foreach ($name in @('New-CompanionExecutionContext', 'Test-CompanionContextConfiguration', 'Ensure-DevExecutor', 'Sovereignty-Root')) {
+foreach ($name in @('New-CompanionExecutionContext', 'Test-CompanionContextConfiguration', 'Ensure-DevExecutor', 'Sovereignty-Root', 'Assert-CompanionLabPlan', 'Perform-Step')) {
   $function = $ast.Find({
     param($node)
     $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
@@ -28,7 +28,33 @@ Assert-Context (-not (Test-CompanionContextConfiguration $laboratory 'http://127
 Assert-Context (-not (Test-CompanionContextConfiguration $laboratory 'http://127.0.0.1:17693' 'production-pc')) 'production identity'
 Assert-Context (-not (Test-CompanionContextConfiguration $laboratory 'http://127.0.0.1:17693' 'max3-lab-')) 'empty lab identity'
 Assert-Context (-not (Test-CompanionContextConfiguration $laboratory 'http://127.0.0.1:17693' 'max3-lab-../pc')) 'invalid lab identity'
+function New-TestPlan([string]$Action) {
+  [pscustomobject]@{
+    schema = 'mel.sovereignty.local-command/v1'; origin_engine = 'MAX3'
+    internal_executor = $true; owner_authorized = $true
+    steps = @([pscustomobject]@{ action = $Action; payload = @{} })
+  }
+}
+Assert-CompanionLabPlan (New-TestPlan 'sovereignty.ai.invoke')
+Assert-CompanionLabPlan (New-TestPlan 'sovereignty.source_control.max3_audit')
+foreach ($variant in @('action', 'origin', 'schema', 'authorization', 'multiple')) {
+  $plan = New-TestPlan 'sovereignty.ai.invoke'
+  switch ($variant) {
+    'action' { $plan.steps[0].action = 'ui.snapshot' }
+    'origin' { $plan.origin_engine = 'MAX2' }
+    'schema' { $plan.schema = 'mel.devices.pc-control.v1' }
+    'authorization' { $plan.owner_authorized = $false }
+    'multiple' { $plan.steps += [pscustomobject]@{ action = 'ui.snapshot' } }
+  }
+  $rejected = $false
+  try { Assert-CompanionLabPlan $plan } catch { $rejected = $_.Exception.Message -ceq 'MAX3_LAB_PLAN_INVALID' }
+  Assert-Context $rejected ('plan ' + $variant)
+}
 $script:CompanionContext = $laboratory
+$rejected = $false
+try { Perform-Step ([pscustomobject]@{ action = 'ui.snapshot' }) 'test' 'mel.sovereignty.local-command/v1' }
+catch { $rejected = $_.Exception.Message -ceq 'MAX3_LAB_ACTION_NOT_ALLOWED' }
+Assert-Context $rejected 'step action'
 $script:DevExecutorCode = 'NOT_RUN'
 Ensure-DevExecutor
 Assert-Context ($script:DevExecutorCode -ceq 'DISABLED_LAB') 'legacy bridge'

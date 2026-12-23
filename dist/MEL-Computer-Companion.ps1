@@ -5618,6 +5618,11 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
 
 function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
   $action = [string]$step.action
+  if ($script:CompanionContext.IsLaboratory -and
+      ($planSchema -cne "mel.sovereignty.local-command/v1" -or
+       $action -cnotin @("sovereignty.ai.invoke","sovereignty.source_control.max3_audit"))) {
+    throw "MAX3_LAB_ACTION_NOT_ALLOWED"
+  }
   if ($planSchema -eq "mel.devices.pc-control.v1") {
     Assert-LocalRemoteAccess
     if (-not ($step.PSObject.Properties.Name -contains "payload")) { throw "PC_CONTROL_PAYLOAD_REQUIRED" }
@@ -7923,6 +7928,19 @@ function Complete-CommandAppCleanup([string]$commandId) {
 
 $script:CommandAppCleanup = $null
 
+function Assert-CompanionLabPlan($plan) {
+  if ($null -eq $plan -or $plan -is [array] -or
+      $plan.schema -cne "mel.sovereignty.local-command/v1" -or
+      $plan.origin_engine -cne "MAX3" -or
+      $plan.internal_executor -isnot [bool] -or -not $plan.internal_executor -or
+      $plan.owner_authorized -isnot [bool] -or -not $plan.owner_authorized -or
+      $plan.steps -isnot [array] -or $plan.steps.Count -ne 1 -or
+      $null -eq $plan.steps[0] -or
+      [string]$plan.steps[0].action -cnotin @("sovereignty.ai.invoke","sovereignty.source_control.max3_audit")) {
+    throw "MAX3_LAB_PLAN_INVALID"
+  }
+}
+
 function Process-Command($command) {
   $outputs = @()
   $resultSubmissionStarted = $false
@@ -7930,6 +7948,7 @@ function Process-Command($command) {
   $script:CommandAppCleanup = $null
   $isRemoteGui = [string]$command.plan.schema -in @('mel.devices.computer-use.v1','mel.devices.pc-control.v1')
   try {
+    if ($script:CompanionContext.IsLaboratory) { Assert-CompanionLabPlan $command.plan }
     if ([string]$command.plan.schema -eq 'mel.devices.computer-use.v1' -and $command.plan.cleanup_on_completion -eq $true) {
       if ([string]::IsNullOrWhiteSpace([string]$command.session_id) -or [string]$command.session_id -cne [string]$command.plan.session_id) {
         throw "CLEANUP_SESSION_MISMATCH"
@@ -7969,7 +7988,8 @@ function Process-Command($command) {
     }
     if ($isRemoteGui) { Assert-ActiveRemoteCommand ([string]$command.id) }
     $cleanupReceipt = Complete-CommandAppCleanup ([string]$command.id)
-    $body = @{ command_id=$command.id; ok=$true; result=@{ outputs=$outputs; active_window=(Active-Window) } }
+    $activeWindow = if ($script:CompanionContext.IsLaboratory) { $null } else { Active-Window }
+    $body = @{ command_id=$command.id; ok=$true; result=@{ outputs=$outputs; active_window=$activeWindow } }
     if ($null -ne $cleanupReceipt) { $body.result.cleanup=$cleanupReceipt }
     $resultSubmissionStarted = $true
     [void](Submit-CommandResult $body)
