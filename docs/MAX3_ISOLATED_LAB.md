@@ -113,21 +113,48 @@ source n'est ni un installeur signé ni une preuve de compatibilité physique.
 Ne pas remplacer le moteur installé ni lancer ce script avec la configuration
 de production.
 
+Sur une VM Windows de test, depuis un checkout de laboratoire propre au SHA
+retenu, l'étape existante suivante prépare également un inventaire et un EXE
+**non signés**, sans installer le Companion :
+
+```powershell
+Set-Location "$lab\repo"
+if ((git rev-parse HEAD) -cne $sha) { throw 'SHA incorrect.' }
+# Cette commande recrée .windows-release dans ce checkout : laboratoire dédié uniquement.
+.\scripts\build-windows-release.ps1 -Version '2.3.25' -SourceSha $sha -PrepareForExternalSigning
+if ($LASTEXITCODE -ne 0) { throw 'Préparation Windows impossible.' }
+Get-FileHash -Algorithm SHA256 .windows-release\external-signing-stage.json
+```
+
+Cette étape n'est pas une signature. La chaîne de release signée exige le
+certificat de signature autorisé, son empreinte approuvée indépendamment et
+les contrôles Authenticode et d'inventaire. Le workflow automatique signé
+exige en outre le propriétaire et le SHA courant de `main` : il ne peut pas
+signer ce SHA de PR tel quel. La signature modifie les octets ; l'EXE doit
+contenir exactement le même moteur signé que son fichier compagnon. Ne pas
+finaliser un stage externe sans vérifier cette propriété, et ne pas contourner
+les contrôles pour fabriquer un paquet de test.
+
 Une file et une identité séparées peuvent théoriquement être obtenues par un
 appairage distinct au worker local : D1 local séparé, identifiant et jeton
 générés pour ce seul worker, configuration et journaux distincts. Cela ne
-prouve pas la coexistence des processus. Le moteur lit
+prouve pas la coexistence des processus. Le superviseur natif prend le mutex
+machine `Global\MEL.Companion.Desktop.v2` : une deuxième instance native ne
+peut pas être considérée comme indépendante, même dans une autre session
+Windows. Le moteur lit
 `%LOCALAPPDATA%\MEL\computer.json`, utilise le mutex de session
 `Local\MEL.DevExecutor` et peut démarrer le bridge historique si
 `dev_executor_enabled` est actif. Le programme `MEL-Computer-Setup.ps1` peut
 aussi modifier le lanceur du dossier Startup de l'utilisateur, même quand
 `MEL_COMPANION_STARTUP=0` ; ne pas l'utiliser sous le compte de production.
 
-Le chemin le plus simple à qualifier est un **compte Windows de test distinct
-dans une session distincte**, ou une machine virtuelle isolée, avec son propre
-profil, sa propre copie du dépôt et son propre worker local. Vérifier d'abord
-que la session de production reste active, que les mutex et processus sont
-distincts, et qu'Ollama est accessible localement avec le digest autorisé.
+Le chemin le plus simple à qualifier sans modifier la production est une
+**machine virtuelle Windows isolée** (ou un autre PC), avec son propre profil,
+sa propre copie du dépôt et son propre worker local. Une VM possède son propre
+espace de noms de mutex ; elle doit aussi disposer localement d'Ollama et du
+modèle au digest autorisé. L'Ollama `127.0.0.1` de l'hôte n'est pas celui de
+la VM. Vérifier d'abord que le Companion de production reste actif et que
+les ressources de la VM suffisent.
 L'appairage doit cibler explicitement `http://127.0.0.1:17693` dans ce
 contexte et utiliser uniquement le mot de passe de laboratoire. L'installeur
 propose par défaut l'URL de production : ne jamais accepter cette valeur.
