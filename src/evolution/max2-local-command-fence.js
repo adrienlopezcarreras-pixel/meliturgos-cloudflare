@@ -126,8 +126,9 @@ export async function readMax2LocalCommandClaimFence({env,row,plan,now=Date.now(
     modelDigest:spec.modelDigest,inputs:{messages,max_tokens:spec.outputLimit}})).requestDigest;
   }else if(ix>=0){
    const n=dag.nodes[ix],v=n.payload;
-   spec=g.modelSpecs[ix];phase='PLAN';requestDigest=v?.requestDigest;
-   if(dag.nodes.length!==2||n.status!=='RUNNING'||v?.schema!=='mel.max2.receipt-step/v1'||
+   const singlePlan=j.teacher_bridge?.request?.spec?.local_planning_prompt_version===8;
+   spec=singlePlan?g.implementationSpec:g.modelSpecs[ix];phase='PLAN';requestDigest=v?.requestDigest;
+   if(dag.nodes.length!==(singlePlan?1:2)||n.status!=='RUNNING'||v?.schema!=='mel.max2.receipt-step/v1'||
       v.policy!=='LOCAL_ONLY'||v.phase!=='PLAN'||v.deviceId!==spec?.deviceId||
       v.model!==spec?.model||v.modelDigest!==spec?.modelDigest||v.outputLimit!==spec?.outputLimit)return reject();
   }else{

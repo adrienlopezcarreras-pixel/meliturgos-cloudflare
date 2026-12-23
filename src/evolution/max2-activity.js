@@ -112,22 +112,24 @@ export function localMissionStage({activity,job,raw,access,now}){
  if(grant?.executionPolicy!=='LOCAL_ONLY')return null;
  if(!grant.localPublication){
   const dag=r.work_dag,a=dag?.max2_authority,records=r.max2_local_journal;
+  const onePlan=job.result_json?.teacher_bridge?.request?.spec?.local_planning_prompt_version===8;
+  const planCount=onePlan?1:2;
   const bound=dag?.job_id===job.id&&dag.candidate_sha===grant.candidateSha&&dag.max2_execution_policy==='LOCAL_ONLY'&&
    a?.schema==='mel.max2.dag-authority/v1'&&a.executionPolicy==='LOCAL_ONLY'&&a.jobId===job.id&&
    a.candidateSha===grant.candidateSha&&a.teacherRequestId===grant.teacherRequestId&&
    a.workerSha===grant.workerSha&&a.ownerControlVersion===grant.ownerControlVersion&&
-   Array.isArray(dag.nodes)&&dag.nodes.length===2&&dag.nodes.every((n,i)=>n?.id==='max2-plan-'+(i+1)&&
-    n.payload?.phase==='PLAN'&&n.payload.policy==='LOCAL_ONLY')&&Array.isArray(records)&&records.length<=2&&
+   Array.isArray(dag.nodes)&&dag.nodes.length===planCount&&dag.nodes.every((n,i)=>n?.id==='max2-plan-'+(i+1)&&
+   n.payload?.phase==='PLAN'&&n.payload.policy==='LOCAL_ONLY')&&Array.isArray(records)&&records.length<=planCount&&
    new Set(records.map(v=>v?.operationId)).size===records.length;
   if(bound){
    const count=dag.nodes.filter(n=>n.status==='COMPLETED'&&Array.isArray(n.artifacts)&&n.artifacts.length===1&&
     /^[a-f0-9]{64}$/.test(n.result?.resultDigest||'')&&n.result.resultDigest===n.artifacts[0]?.resultDigest&&
     n.artifacts[0]?.type==='MAX2_RECEIPT'&&n.artifacts[0].lane==='LOCAL_ONLY'&&
     records.some(v=>v?.nodeId===n.id&&v.operationId&&v.operationId===n.artifacts[0].receiptId)).length;
-   if(count===2&&current&&w.last_block_reason==='MAX2_LOCAL_PLANNING_ONLY_COMPLETE')
-    return stage('EVIDENCE','Planification terminée · 2/2 réponses vérifiées. La préparation du code attend la liaison du paquet à cette mission.',true);
-   return stage('EVIDENCE','Planification locale · '+count+'/2 réponses enregistrées. '+
-    (count===2?'Les réponses doivent être contrôlées avant le passage au codeur.':'Le codeur attend les deux réponses.'),count===2);
+   if(count===planCount&&current&&w.last_block_reason==='MAX2_LOCAL_PLANNING_ONLY_COMPLETE')
+    return stage('EVIDENCE','Planification terminée · '+count+'/'+planCount+' réponse vérifiée. La préparation du code attend la liaison du paquet à cette mission.',true);
+   return stage('EVIDENCE','Planification locale · '+count+'/'+planCount+' réponse enregistrée. '+
+    (count===planCount?'La réponse doit être contrôlée avant le passage au codeur.':'Le codeur attend sa réponse unique.'),count===planCount);
   }
   return stage('EVIDENCE','Planification locale. La préparation du code reste à vérifier sur cette version.');
  }
@@ -135,7 +137,9 @@ export function localMissionStage({activity,job,raw,access,now}){
  const plan=r.implementation_proposal;
  if(plan?.status!=='READY'||plan.teacher_request_id!==grant.teacherRequestId||
     plan.candidate_sha!==grant.candidateSha||plan.max2_receipt_proof?.executionPolicy!=='LOCAL_ONLY')
-  return stage('PLANNING','Planification locale. Les deux réponses indépendantes doivent être contrôlées.');
+  return stage('PLANNING',r.teacher_bridge?.request?.spec?.local_planning_prompt_version===8
+   ?'Planification locale. La réponse unique doit être contrôlée.'
+   :'Planification locale. Les deux réponses indépendantes doivent être contrôlées.');
  const intent=r.max2_implementation_intent;
  if(intent?.executionPolicy!=='LOCAL_ONLY'||intent.nodeId!=='max2-implement-1')
   return stage('PLAN','Plan enregistré. Vérification du paquet existant ou préparation du travail du codeur.');

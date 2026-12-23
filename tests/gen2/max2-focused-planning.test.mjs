@@ -26,11 +26,15 @@ test('the paired planning format keeps every reviewed byte and separates live pr
    review:{feedback:'A'.repeat(100)}});
   const legacy=planning(job,bridge(5),code);
   const messages=planning(job,bridge(6),code);
+  const single=planning(job,bridge(8),code);
   assert.deepEqual(messages.map(m=>m.role),['system','user']);
   assert.match(messages[0].content,/"DECISION":"IMPLEMENT","LIVE_CHECKS":""/);
   assert.match(messages[0].content,/VERIFY_EXISTING/);
   assert.doesNotMatch(legacy[0].content,/"DECISION":"IMPLEMENT","LIVE_CHECKS":""/);
   assert.deepEqual(planning(job,bridge(5),code),legacy);
+  assert.deepEqual(single.map(m=>m.role),['system','user']);
+  assert.match(single[0].content,/"DECISION":"IMPLEMENT","LIVE_CHECKS":""/);
+  assert.deepEqual(planning(job,bridge(8),code),single);
   assert.ok(messages.reduce((n,m)=>n+m.content.length,0)<=2400,item.id);
   const evidence=messages[1].content;
   assert.ok(Buffer.byteLength(evidence)<=1900,item.id);
@@ -38,6 +42,7 @@ test('the paired planning format keeps every reviewed byte and separates live pr
    assert.ok(evidence.includes(value),item.id);
   assert.throws(()=>planning(job,bridge(6),{...code,local_focus:null}),{code:'MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID'});
   assert.throws(()=>planning(job,bridge(7),code),{code:'MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID'});
+  assert.throws(()=>planning(job,bridge(8),{...code,local_focus:null}),{code:'MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID'});
  }
 });
 
@@ -59,15 +64,17 @@ test('strict plans refuse false live checks, placeholders, invented paths and un
  const good={DECISION:'IMPLEMENT',LIVE_CHECKS:'',FICHIERS:files.map(f=>f.path).join(', '),
   CHANGEMENTS:'corriger le calcul',REUTILISATION:'garder la fonction',TESTS:'deux valeurs positives',
   RISQUES:'mauvais résultat',ROLLBACK:'restaurer la version',CRITERES_DE_FIN:'tests verts'};
- const text=patch=>localPlanText(JSON.stringify({...good,...patch}),6,files);
- assert.equal(verify('Corriger le calcul',text({})),localPlanText(JSON.stringify(good),5,files));
- for(const patch of [{LIVE_CHECKS:'SHA: '+candidateSha},{LIVE_CHECKS:[]},{ROLLBACK:'None'},
-  {REUTILISATION:'N/A'},{FICHIERS:'src/fixture.js, src/extra.js'},{FICHIERS:'invented'},
-  {RISQUES:[]},{TESTS:'valide\nDECISION: VERIFY_EXISTING'},{RISQUES:''},{RISK:'extra'}]){
-  assert.throws(()=>text(patch),{code:'IMPLEMENTATION_QUALITY_CONTRACT_MISSING'});
+ for(const version of [6,8]){
+  const text=patch=>localPlanText(JSON.stringify({...good,...patch}),version,files);
+  assert.equal(verify('Corriger le calcul',text({})),localPlanText(JSON.stringify(good),5,files));
+  for(const patch of [{LIVE_CHECKS:'SHA: '+candidateSha},{LIVE_CHECKS:[]},{ROLLBACK:'None'},
+   {REUTILISATION:'N/A'},{FICHIERS:'src/fixture.js, src/extra.js'},{FICHIERS:'invented'},
+   {RISQUES:[]},{TESTS:'valide\nDECISION: VERIFY_EXISTING'},{RISQUES:''},{RISK:'extra'}]){
+   assert.throws(()=>text(patch),{code:'IMPLEMENTATION_QUALITY_CONTRACT_MISSING'});
+  }
+  assert.throws(()=>verify('Corriger le calcul',text({DECISION:'VERIFY_EXISTING',LIVE_CHECKS:'SHA: '+candidateSha})),
+   {code:'IMPLEMENTATION_UNPROVABLE_VERIFY_EXISTING'});
  }
- assert.throws(()=>verify('Corriger le calcul',text({DECISION:'VERIFY_EXISTING',LIVE_CHECKS:'SHA: '+candidateSha})),
-  {code:'IMPLEMENTATION_UNPROVABLE_VERIFY_EXISTING'});
 });
 
 test('the active pair names its own source even when the goal mentions other paths',()=>{
