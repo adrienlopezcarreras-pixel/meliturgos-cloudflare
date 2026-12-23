@@ -34,3 +34,9 @@ test('unknown and nonterminal statuses cannot report integration ready',()=>{
  assert.equal(composeMax2ProductionIntegrationStatus({...complete,contextBudget:{kind:'DECOMPOSE'}}).kind,'WAIT');
  assert.equal(composeMax2ProductionIntegrationStatus({...complete,consultation:{kind:'MAX2_CONSULTATION_PENDING'}}).kind,'WAIT');
 });
+
+test('explicit failed evidence and mismatched candidate cannot report ready',()=>{
+ const complete={candidateSha:'a'.repeat(40),contextBudget:{kind:'FITS'},decomposition:{kind:'PARTITIONED'},evidence:{completionAuthorized:false},recovery:{releaseAuthorized:false},github:{kind:'MATCHED'},consultation:{kind:'MAX2_EXTERNAL_CONSULTATION_AUTHORIZED'},windowsRuntime:true};
+ for(const field of ['evidence','recovery']) assert.equal(composeMax2ProductionIntegrationStatus({...complete,[field]:{...complete[field],kind:'WAIT'}}).kind,'WAIT');
+ for(const field of ['contextBudget','decomposition','evidence','recovery','github','consultation']) assert.equal(composeMax2ProductionIntegrationStatus({...complete,[field]:{...complete[field],candidateSha:'b'.repeat(40)}}).kind,'WAIT');
+});

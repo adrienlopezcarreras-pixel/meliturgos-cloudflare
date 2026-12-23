@@ -20,6 +20,12 @@ export function composeMax2ProductionIntegrationStatus({candidateSha,contextBudg
   }
   if (contextBudget?.kind==='WAIT') blockers.push(contextBudget.code||'MAX2_CONTEXT_BUDGET_UNVERIFIED');
   if (decomposition?.kind==='WAIT') blockers.push(decomposition.code||'MAX2_DECOMPOSITION_UNVERIFIED');
+  for (const [name,value] of Object.entries({contextBudget,decomposition,evidence,recovery,github,consultation})) {
+    if (value?.candidateSha!==undefined&&value.candidateSha!==candidateSha)
+      blockers.push('MAX2_INTEGRATION_'+name.replace(/([a-z])([A-Z])/g,'$1_$2').toUpperCase()+'_CANDIDATE_MISMATCH');
+  }
+  if (evidence?.kind==='WAIT') blockers.push(evidence.code||'MAX2_EVIDENCE_UNVERIFIED');
+  if (recovery?.kind==='WAIT') blockers.push(recovery.code||'MAX2_RECOVERY_UNVERIFIED');
   if (evidence?.completionAuthorized!==false) blockers.push('MAX2_EVIDENCE_NOT_CORRELATED');
   if (recovery?.releaseAuthorized!==false) blockers.push('MAX2_RESILIENCE_EVIDENCE_MISSING');
   if (github?.kind==='WAIT') blockers.push(github.code||'MAX2_GITHUB_UNVERIFIED');
