@@ -41,7 +41,12 @@ if ([string]::IsNullOrWhiteSpace($IncludeDirectory)) {
   if ($LASTEXITCODE -ne 0){throw "Ollama llama.cpp compatibility patch failed"}
 
   $build=Join-Path $root 'llama-cpp-build'
-  & $cmake -S $llamaRoot -B $build -G 'Visual Studio 17 2022' -A x64 `
+  $generator = switch -Regex ($env:VisualStudioVersion) {
+    '^18\.' { 'Visual Studio 18 2026'; break }
+    '^17\.' { 'Visual Studio 17 2022'; break }
+    default { throw "Unsupported or missing VisualStudioVersion: $env:VisualStudioVersion" }
+  }
+  & $cmake -S $llamaRoot -B $build -G $generator -A x64 `
     -DBUILD_SHARED_LIBS=ON -DGGML_NATIVE=OFF -DLLAMA_BUILD_TESTS=OFF `
     -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_CURL=OFF
   if ($LASTEXITCODE -ne 0){throw "llama.cpp configure failed"}
