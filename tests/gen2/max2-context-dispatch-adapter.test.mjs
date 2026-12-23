@@ -52,3 +52,10 @@ test('abort releases caller during unresponsive renderer',{timeout:2000},async()
  await started;controller.abort();
  assert.equal((await pending).kind,'WAIT');
 });
+
+test('expired dispatch proof cannot authorize a command',async()=>{
+ let clock=now;
+ const result=await create({...options,now:()=>clock,verifyAllocation:async()=>{clock=now+15001;return true;}})(args);
+ assert.equal(result.kind,'WAIT');
+ assert.equal(result.admissionAuthorized,false);
+});
