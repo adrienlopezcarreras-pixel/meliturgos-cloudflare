@@ -25,6 +25,14 @@ public static class CompanionExecutionContextSmoke
         Check(production.RequiredServer == null && production.RequiredComputerIdPrefix == null, "production restrictions");
         Check(laboratory.RequiredServer == "http://127.0.0.1:17693", "laboratory worker");
         Check(laboratory.RequiredComputerIdPrefix == "max3-lab-", "laboratory identity");
+        Check(production.IsConfigurationAllowed("https://production.example", "existing-device"), "production configuration");
+        Check(laboratory.IsConfigurationAllowed("http://127.0.0.1:17693", "max3-lab-pc-1"), "laboratory configuration");
+        Check(!laboratory.IsConfigurationAllowed("https://production.example", "max3-lab-pc-1"), "production URL");
+        Check(!laboratory.IsConfigurationAllowed("http://localhost:17693", "max3-lab-pc-1"), "worker alias");
+        Check(!laboratory.IsConfigurationAllowed("http://127.0.0.1:17693/", "max3-lab-pc-1"), "non-exact worker URL");
+        Check(!laboratory.IsConfigurationAllowed("http://127.0.0.1:17693", "production-pc"), "production identity");
+        Check(!laboratory.IsConfigurationAllowed("http://127.0.0.1:17693", "max3-lab-"), "empty laboratory identity");
+        Check(!laboratory.IsConfigurationAllowed("http://127.0.0.1:17693", "max3-lab-../pc"), "invalid laboratory identity");
         Check(!CompanionExecutionContext.IsLaboratoryRequested(null), "default mode");
         Check(!CompanionExecutionContext.IsLaboratoryRequested(new[] { "--laboratory" }), "explicit option");
         bool rejected = false;

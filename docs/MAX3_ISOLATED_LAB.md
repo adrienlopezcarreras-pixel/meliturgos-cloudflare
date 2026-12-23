@@ -8,9 +8,11 @@ lancer avec ces options. Aucun mode de coexistence n'est qualifié.
 Les commandes ci-dessous ne constituent pas une procédure de démarrage
 Companion isolé ; ne pas les utiliser pour lancer une mission physique.
 
-Un contexte natif distingue désormais les chemins et paramètres prévus pour
-la production et le laboratoire. Il ne valide pas encore les jonctions,
-l'identité ou les processus : sa présence n'autorise pas le démarrage.
+Le contexte natif distingue les chemins et mutex prévus pour la production
+et le laboratoire. Il impose au laboratoire une URL locale et un préfixe
+d'identité exacts, neutralise Startup et refuse les auxiliaires non isolés.
+Les jonctions, les processus et l'appairage ne sont pas encore qualifiés :
+ces protections n'autorisent pas le démarrage.
 
 Ce laboratoire ne déploie rien et ne modifie ni les données ni les secrets
 de production. Il ne démontre pas à lui seul l'accès de Companion ou

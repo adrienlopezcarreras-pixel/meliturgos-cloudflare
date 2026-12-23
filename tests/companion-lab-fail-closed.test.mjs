@@ -16,6 +16,25 @@ test('laboratory desktop switches refuse before any production startup', async (
   }
 });
 
+test('native laboratory cannot use production startup, helpers or updater', async () => {
+  const source = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
+  for (const [method, refusal] of [
+    ['public static void InstallFiles(bool startup)', 'MAX3_LAB_INSTALL_NOT_READY'],
+    ['public static void StartCompanion()', 'MAX3_LAB_ENGINE_NOT_READY'],
+    ['public static void StartAdbWifiMonitor()', 'MAX3_LAB_ADB_DISABLED'],
+    ['public static void StartBackgroundSupervisor()', 'MAX3_LAB_SUPERVISOR_NOT_READY'],
+    ['public static bool MaybeRefreshCompanionEngine(bool force)', 'MAX3_LAB_ENGINE_UPDATE_DISABLED'],
+  ]) {
+    const start = source.indexOf(method);
+    const guard = source.indexOf('if (ExecutionContext.IsLaboratory)', start);
+    assert.ok(start >= 0 && guard > start && guard - start < 160, method);
+    const error = source.indexOf(refusal, guard);
+    assert.ok(error > guard && error - guard < 130, method);
+  }
+  const startup = source.slice(source.indexOf('public static void ConfigureStartup(bool enabled)'), source.indexOf('public static bool StartupEnabled()'));
+  assert.ok(startup.indexOf('if (ExecutionContext.IsLaboratory) return;') < startup.indexOf('File.WriteAllText'));
+});
+
 test('PowerShell laboratory opt-in refuses before reading production credentials', async () => {
   const assets = await readFile(new URL('../assets/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
   const dist = await readFile(new URL('../dist/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');

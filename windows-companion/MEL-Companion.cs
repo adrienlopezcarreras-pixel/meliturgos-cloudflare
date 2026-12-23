@@ -46,6 +46,16 @@ internal sealed class CompanionExecutionContext
     {
         return new CompanionExecutionContext(IsLaboratoryRequested(args), localAppData);
     }
+
+    public bool IsConfigurationAllowed(string server, string computerId)
+    {
+        if (!IsLaboratory) return true;
+        if (!String.Equals(server, RequiredServer, StringComparison.Ordinal) ||
+            String.IsNullOrEmpty(computerId) ||
+            !computerId.StartsWith(RequiredComputerIdPrefix, StringComparison.Ordinal) ||
+            computerId.Length <= RequiredComputerIdPrefix.Length || computerId.Length > 80) return false;
+        return computerId.All(c => (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-');
+    }
 }
 
 static class MelApp
@@ -400,6 +410,7 @@ static class MelApp
 
     public static bool MaybeRefreshCompanionEngine(bool force)
     {
+        if (ExecutionContext.IsLaboratory) throw new InvalidOperationException("MAX3_LAB_ENGINE_UPDATE_DISABLED");
         if (Interlocked.Exchange(ref EngineRefreshBusy, 1) != 0) return false;
         try
         {
@@ -532,8 +543,14 @@ static class MelApp
         {
             if (!File.Exists(ConfigPath)) return false;
             Config = Obj(File.ReadAllText(ConfigPath, Encoding.UTF8));
-            Server = S(Config, "server_url").TrimEnd('/');
+            var configuredServer = S(Config, "server_url");
+            Server = configuredServer.TrimEnd('/');
             ComputerId = S(Config, "computer_id");
+            if (!ExecutionContext.IsConfigurationAllowed(configuredServer, ComputerId))
+            {
+                Config = null; Server = null; ComputerId = null; Token = null;
+                return false;
+            }
             var cipher = Convert.FromBase64String(S(Config, "token_protected"));
             Token = Encoding.UTF8.GetString(ProtectedData.Unprotect(cipher, null, DataProtectionScope.CurrentUser));
             return Server.Length > 0 && ComputerId.Length > 0 && Token.Length > 0;
@@ -901,6 +918,7 @@ static class MelApp
 
     public static void InstallFiles(bool startup)
     {
+        if (ExecutionContext.IsLaboratory) throw new InvalidOperationException("MAX3_LAB_INSTALL_NOT_READY");
         Directory.CreateDirectory(MelDir);
         InstallEmbeddedEngine();
         // Install the PowerShell diagnostic engine only as a complete bundle.
@@ -966,6 +984,7 @@ static class MelApp
 
     public static void ConfigureStartup(bool enabled)
     {
+        if (ExecutionContext.IsLaboratory) return;
         if (enabled)
         {
             File.WriteAllText(StartupCmd, "@echo off\r\nstart \"\" \"" + InstalledExe + "\" --background\r\n", Encoding.ASCII);
@@ -978,10 +997,11 @@ static class MelApp
         }
     }
 
-    public static bool StartupEnabled() { return File.Exists(StartupCmd) || File.Exists(LegacyStartupCmd); }
+    public static bool StartupEnabled() { return !ExecutionContext.IsLaboratory && (File.Exists(StartupCmd) || File.Exists(LegacyStartupCmd)); }
 
     public static void StartCompanion()
     {
+        if (ExecutionContext.IsLaboratory) throw new InvalidOperationException("MAX3_LAB_ENGINE_NOT_READY");
         try
         {
             if (CompanionProcess != null)
@@ -1182,6 +1202,7 @@ static class MelApp
 
     public static void StartAdbWifiMonitor()
     {
+        if (ExecutionContext.IsLaboratory) throw new InvalidOperationException("MAX3_LAB_ADB_DISABLED");
         // Avoid rapid PowerShell respawns when the helper is missing or Windows refuses creation.
         if (DateTime.UtcNow < NextAdbMonitorStartUtc) return;
         string failure = null;
@@ -1307,6 +1328,7 @@ static class MelApp
 
     public static void StartBackgroundSupervisor()
     {
+        if (ExecutionContext.IsLaboratory) throw new InvalidOperationException("MAX3_LAB_SUPERVISOR_NOT_READY");
         if (SupervisorTimer != null) return;
         SupervisorTimer = new System.Threading.Timer(delegate
         {
@@ -3724,7 +3746,7 @@ class Program
             return;
         }
 
-        bool created; mutex=new Mutex(true,@"Global\MEL.Companion.Desktop.v2",out created);
+        bool created; mutex=new Mutex(true,MelApp.ExecutionContext.DesktopMutexName,out created);
         if (!created)
         {
             if (args == null || !Array.Exists(args, a => a == "--background"))
