@@ -4,7 +4,7 @@ import {readMax2LocalCommandClaimFence} from '../../src/evolution/max2-local-com
 
 // The caller has already checked the pending claim. Only the scoped command
 // can become RUNNING. All subsequent requests are pure control-state reads.
-export async function assertRunningHeartbeat({env,db,row,plan,fence}){
+export async function assertRunningHeartbeat({env,db,row,plan,fence,expectPlan=false}){
  const result=await db.prepare("UPDATE computer_commands SET status='RUNNING',claimed_at=created_at WHERE id=? AND status='PENDING'"+fence.sql)
   .bind(row.id,...fence.bindings).run();
  assert.equal(result.meta.changes,1);
@@ -32,6 +32,15 @@ export async function assertRunningHeartbeat({env,db,row,plan,fence}){
  const check=proof=>runningCommandPermitted(db,command,plan,proof);
  assert.equal(await check(live),true);
  assert.equal(await check(fence),false,'a claim cannot authorize an ongoing command');
+ const job=await db.prepare(`SELECT id,result_json FROM dev_jobs WHERE json_valid(result_json)
+  AND EXISTS(SELECT 1 FROM json_each(result_json,'$.max2_local_journal') WHERE json_extract(value,'$.commandId')=?)`).bind(row.id).first();
+ if(expectPlan)assert.ok(job);
+ if(job){
+  await db.prepare("UPDATE dev_jobs SET result_json=json_set(result_json,'$.max2_owner_action_request',json('{}')) WHERE id=?").bind(job.id).run();
+  assert.equal((await read()).code,'MAX2_OWNER_ACTION_REQUESTED');
+  assert.equal(await check(live),false,'a previously read fence cannot override a new owner request');
+  await db.prepare('UPDATE dev_jobs SET result_json=? WHERE id=?').bind(job.result_json,job.id).run();
+ }
  const key='runtime-lease:autonomy-heartbeat';
  const lease=await db.prepare("SELECT * FROM dev_bridge_state WHERE bridge_id=?").bind(key).first();
  const change=(ms,status=lease.status,raw=lease.metadata_json)=>db.prepare("UPDATE dev_bridge_state SET last_seen=?,status=?,metadata_json=? WHERE bridge_id=?")

@@ -7,7 +7,7 @@ import { injectEvolutionPreflightCapability, inferAutonomyControlIntent, max2Rea
 import { formatVerifiedAutonomyRuntimeResponse } from '../src/api/response-grounding.js';
 import { suppliedProgrammingExample } from '../src/api/chat-routing-context.js';
 
-async function chat(t) {
+async function chat(t, modelText = 'assert.equal(somme(2, 3), 5);') {
   const DB = sqliteD1({maintenanceFence:true});
   t.after(() => DB.close());
   const metadata = JSON.stringify({paused:false, max_autonomy:true, owner_control_version:7, source:'test'});
@@ -16,11 +16,11 @@ async function chat(t) {
   const trap = async () => { outside.push(true); throw Error('UNEXPECTED_OUTBOUND'); };
   t.mock.method(globalThis, 'fetch', trap);
   const env = { DB, AI:{run:trap}, MEL_CLOUD_AI:{run:trap}, MEL_LOCAL_PC_MODEL:'qwen2.5:1.5b' };
-  const calls = await codeChatTransport(env, 'assert.equal(somme(2, 3), 5);');
-  const ask = async (text,stream=false) => {
+  const calls = await codeChatTransport(env, modelText);
+  const ask = async (text,stream=false, ids={}) => {
     const res = await handleChatRequest(new Request('https://mel.test/api/chat',{
       method:'POST', headers:{'content-type':'application/json'},
-      body:JSON.stringify({text,stream, use_companion_compute:true,
+      body:JSON.stringify({text,stream, use_companion_compute:true, ...ids,
         intent_context:{surface:'mel-full',role:'developer',requested_mode:'code'}}),
     }), env, {authorized:true});
     const body = await res.text();
@@ -31,8 +31,33 @@ async function chat(t) {
     assert.equal((await DB.prepare('SELECT COUNT(*) AS n FROM dev_jobs').first()).n,0);
     return body;
   };
-  return {ask,calls};
+  return {ask,calls,DB};
 }
+
+for (const stream of [false, true]) test('Code mode acknowledges the owner’s Teacher answer without inventing inspection, stream=' + stream, async t => {
+  const { ask, calls } = await chat(t,
+    'Je suis désolée, mais je ne peux pas relire ou analyser des résultats enregistrés sans une demande explicite et une autorisation appropriée.');
+  const body = await ask('Réponse à sa question : « Relis localement chaque reçu et vérifie l’identité de la mission, la commande, son état terminal, la version et le mandat. Conserve les reçus historiques ; ne réutilise la revue que si toutes les correspondances sont prouvées. » Je poursuis la correction.', stream);
+  assert.match(body, /reçu ton conseil/i);
+  assert.match(body, /pas encore relu/i);
+  assert.doesNotMatch(body, /autorisation appropriée/i);
+  const saved = stream ? body.trim().split('\n').map(JSON.parse).find(event => event.type === 'done')?.archived
+    : JSON.parse(body).archive_saved;
+  assert.equal(saved, true);
+  assert.equal((await calls()).length, 0);
+});
+
+test('a repeated owner answer keeps one archived turn and sends no command', async t => {
+  const { ask, calls, DB } = await chat(t);
+  const text = 'Réponse à sa question : « Vérifie les reçus du mandat Teacher. »';
+  const ids = { conversation_id:'owner-advice-test', client_message_id:'answer-1' };
+  assert.equal(JSON.parse(await ask(text, false, ids)).archive_saved, true);
+  assert.equal(JSON.parse(await ask(text, false, ids)).archive_saved, true);
+  const row = await DB.prepare('SELECT COUNT(*) AS n FROM archive_messages WHERE conversation_id=?')
+    .bind(ids.conversation_id).first();
+  assert.equal(row.n, 2);
+  assert.equal((await calls()).length, 0);
+});
 
 for (const stream of [false,true]) {
   test('write an example test with the local coder, no tool or development job, stream='+stream, async t => {

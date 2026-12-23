@@ -5,6 +5,8 @@ import {candidateLaunch} from './max2-candidate-qualification.js';
 // model, a second submission, a publication or a change to the owner latch.
 import {readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
 import {normalizeMax2OwnerCutover} from './max2-owner-cutover.js';
+import {readMax2OwnerActionRequest} from './max2-owner-action-request.js';
+import {isMax2RetryRound} from './max2-retry-round.js';
 
 // Projection for CORE only. The executor rechecks the lease, job, revision,
 // consent and PC independently. No raw device, credential or launch digest.
@@ -147,9 +149,9 @@ rule('FOLLOW_COMMAND', false, 'J’ai remis la même demande en attente de Teach
   'MAX2_TEACHER_PROOF_TURN_RETURNED');
 rule('FOLLOW_COMMAND', false, 'Le paquet local est prêt. Le pont doit appliquer les changements sur la candidate et vérifier les tests avant toute livraison.',
   'MAX2_LOCAL_BRIDGE_VALIDATION_PENDING');
-rule('FOLLOW_COMMAND', false, 'Un test a échoué. Les modèles du Council local examinent la cause. Le paquet refusé reste hors production.',
+rule('FOLLOW_COMMAND', false, 'Un test a échoué. Le codeur local examine la cause. Le paquet refusé reste hors production.',
   'MAX2_LOCAL_COUNCIL_WAIT');
-rule('FOLLOW_COMMAND', false, 'Le Council local a rendu ses avis. Je reprends la même mission avec une nouvelle revue Teacher et de nouveaux tests.',
+rule('FOLLOW_COMMAND', false, 'Le codeur local a rendu son avis. Je reprends la même mission avec une nouvelle revue Teacher et de nouveaux tests.',
   'MAX2_LOCAL_COUNCIL_REVIEWED');
 rule('FOLLOW_COMMAND', false, 'Le PC a interrompu Teacher pour protéger le processeur. J’attends une nouvelle mesure après une à deux minutes de repos avant de vérifier le mandat et les tentatives restantes.',
   'MAX2_LOCAL_TEACHER_CPU_COOLDOWN');
@@ -498,6 +500,15 @@ function ownerPreflightNotice(jobs,control,watchdog,now) {
 // never render a database error, model text, job prompt or command identifier.
 export function coreMessages({control,access,council,watchdog,active,jobs=[],supervision,now=Date.now()}) {
   const messages=[];
+  const ownerJob=readMax2OwnerActionRequest(active)?active:jobs.find(job=>readMax2OwnerActionRequest(job));
+  const ownerRequest=readMax2OwnerActionRequest(ownerJob);
+  if(ownerRequest&&ownerRequest.requestedAt<=now)messages.push({
+    at:ownerRequest.requestedAt,key:'owner-action-'+ownerRequest.requestedAt,
+    title:title(roadmapLabel(ownerJob)),
+    text:ownerRequest.action==='cancel'
+      ?'La suppression de la mission est demandée. La confirmation de l’arrêt du Companion reste nécessaire.'
+      :'Le passage à la mission suivante est demandé. La confirmation de l’arrêt du Companion reste nécessaire.',
+  });
   const chatNotice=!active && ownerPreflightNotice(jobs,control,watchdog,now);
   if(chatNotice)messages.push(chatNotice);
   const row=!active&&Array.isArray(jobs)&&jobs.find(j=>j?.id===watchdog?.last_job_id);
@@ -506,11 +517,13 @@ export function coreMessages({control,access,council,watchdog,active,jobs=[],sup
   const deferred=codeAt!==null&&control.owner_stopped!==true&&codeAt>=control.owner_control_version&&
      row.status==='QUEUED'&&pass?.passive===true&&pass.previous_status==='TEACHER_APPROVED'&&
      pass.deferred_at===row.updated_at;
+  const retryRound=isMax2RetryRound(row);
   if(deferred&&recovery?.attempt>=2&&
-     (pass.round===2&&!recovery.exhausted&&watchdog.last_block_reason==='MAX2_LOCAL_CODE_DEFERRED'||
-      pass.round===3&&recovery.exhausted===true&&watchdog.last_block_reason==='MAX2_LOCAL_CODE_RETRY_LIMIT'))
+     ((pass.round===2||retryRound&&pass.recovery==='code')&&!recovery.exhausted&&watchdog.last_block_reason==='MAX2_LOCAL_CODE_DEFERRED'||
+      (pass.round===3&&!pass.schema||retryRound&&pass.recovery==='code')&&recovery.exhausted===true&&watchdog.last_block_reason==='MAX2_LOCAL_CODE_RETRY_LIMIT'))
     messages.push({at:codeAt,key:'code-deferred-'+pass.deferred_at,title:title(roadmapLabel(row)),
-      text:max2Decision(watchdog.last_block_reason).message});
+      text:pass.round>2?max2Decision(watchdog.last_block_reason).message.replace('au second passage','pour un prochain passage'):
+        max2Decision(watchdog.last_block_reason).message});
   const loss=row?.result_json?.max2_control_interruption;
   if(deferred&&pass.round===2&&watchdog.last_block_reason==='MAX2_LOCAL_CONTROL_INTERRUPTED'&&
      loss?.archived_at===pass.deferred_at&&loss.replaySafe===false&&/^max2-control-interruption:[a-f0-9]{64}$/.test(loss.archive))
@@ -518,11 +531,12 @@ export function coreMessages({control,access,council,watchdog,active,jobs=[],sup
       text:max2Decision(watchdog.last_block_reason).message});
   const plan=row?.result_json?.max2_plan_recovery;
   if(deferred&&Number.isSafeInteger(plan?.attempt)&&plan.attempt>=2&&
-     (pass.round===2&&!plan.exhausted&&watchdog.last_block_reason==='MAX2_LOCAL_PLAN_DEFERRED'||
-      pass.round===3&&plan.exhausted===true&&watchdog.last_block_reason==='MAX2_LOCAL_PLAN_RETRY_LIMIT')){
+     ((pass.round===2||retryRound&&pass.recovery==='plan')&&!plan.exhausted&&watchdog.last_block_reason==='MAX2_LOCAL_PLAN_DEFERRED'||
+      (pass.round===3&&!pass.schema||retryRound&&pass.recovery==='plan')&&plan.exhausted===true&&watchdog.last_block_reason==='MAX2_LOCAL_PLAN_RETRY_LIMIT')){
     const detail=planReviewDetail(row);
     if(detail)messages.push({at:codeAt,key:'plan-deferred-'+pass.deferred_at,title:title(roadmapLabel(row)),
-      text:detail+' '+max2Decision(watchdog.last_block_reason).message});
+      text:detail+' '+(pass.round>2?max2Decision(watchdog.last_block_reason).message.replace('au second passage','pour un prochain passage'):
+        max2Decision(watchdog.last_block_reason).message)});
   }
   const review=currentTeacherDecision(row,control,watchdog,now);
   if(review)messages.push({at:review.at,key:'teacher-decision-'+row.updated_at,title:title(roadmapLabel(row)),text:review.message});

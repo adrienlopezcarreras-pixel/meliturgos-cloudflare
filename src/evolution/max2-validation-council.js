@@ -1,5 +1,4 @@
-// Advisory Council on the paired PC. Two distinct local models receive only
-// the failed checks, never private logs, source or a grant to execute code.
+// The local coder reviews failed checks without access to private logs or execution rights.
 import {classifyDeliveryTests} from './max2-delivery.js';
 import {authorizedPackage,candidateLaunch} from './max2-candidate-qualification.js';
 import {planSha256} from '../portability/atomic-dispatch.mjs';
@@ -9,7 +8,7 @@ import {readMax2OwnerCutover} from './max2-owner-cutover.js';
 import {SINGLE_FLIGHT_AUTONOMY_JOB_SQL} from './provider-exhaustion-rotation.js';
 import {D1DevJobRepository} from '../dev/d1-dev-job-repository.js';
 const eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
-export const councilIndex=node=>node==='max2-council-1'?0:node==='max2-council-2'?1:-1;
+export const councilIndex=node=>node==='max2-council-1'?0:node==='max2-council-2'?1:node==='max2-council-code-1'?2:-1;
 export function failureContext(job,control){
  const j=job?.result_json,b=j?.dev_bridge,g=control?.max2_cutover,r=j?.max2_delivery_result;
  if(!g||job.status!=='REPAIR_REQUIRED'||job.id!==g.jobId||g.localPublication!==true||
@@ -23,9 +22,9 @@ export function failureContext(job,control){
 }
 export function localCritique(job,control,index){
  const failed=failureContext(job,control);
- if(!failed||![0,1].includes(index))return null;
+ if(!failed||![0,1,2].includes(index))return null;
  return [{role:'system',content:'MAX2 local Council. Diagnose a failed candidate validation. No approval or commands. Return one category only: SYNTAX, API, SEARCH, REGRESSION, NO_CHANGE, FORMAT.'},
-  {role:'user',content:'Independent '+(index?'test':'code')+' review. Checks with a nonzero exit: '+failed.checks.join(', ')+'. Choose the correction focus for a new Teacher review.'}];
+  {role:'user',content:(index===2?'Local coder':('Independent '+(index?'test':'code')))+' review. Checks with a nonzero exit: '+failed.checks.join(', ')+'. Choose the correction focus for a new Teacher review.'}];
 }
 const wait=code=>({handled:true,kind:'WAIT',advanced:false,releaseAuthorized:false,cloudFallbackAllowed:false,code});
 
@@ -33,7 +32,7 @@ export async function consultValidationCouncil({env,job,runtimeLeaseOwner:owner,
  const db=env.DB,g=selection.grant,raw=JSON.parse(selection.controlRow.metadata_json);
  const failed=failureContext(job,raw);
  if(!failed||!candidateLaunch(env,raw)?.deliveryRun||!await authorizedPackage(env,selection,job))return null;
- if(!owner||signal?.aborted||new Set(g.modelSpecs.map(x=>x.modelDigest)).size!==2)return wait('MAX2_LOCAL_COUNCIL_WAIT');
+ if(!owner||signal?.aborted||!g.implementationSpec)return wait('MAX2_LOCAL_COUNCIL_WAIT');
  const repo=new D1DevJobRepository(db).scopeAutonomyRuntimeWrites({owner,controlVersion:g.ownerControlVersion,signal});
  const verify=async()=>{
   if(signal?.aborted||!await verifyMax2AutonomyLeaseFence({db,owner})||
@@ -43,22 +42,27 @@ export async function consultValidationCouncil({env,job,runtimeLeaseOwner:owner,
     eq(failureContext(fresh,raw),failed)&&await authorizedPackage(env,auth,fresh);
  };
  const {createMax2LocalOperation,runMax2LocalCandidateStep}=await import('./max2-local-step.js');
- const replies=[];
- for(const [index,spec] of g.modelSpecs.entries()){
-  if(!await verify())return wait('MAX2_LOCAL_FENCE_BLOCKED');
-  const current=await repo.get(job.id),nodeId='max2-council-'+(index+1);
-  const known=current.result_json.max2_council_journal?.some(r=>r.nodeId===nodeId);
-  const inputs={messages:localCritique(current,raw,index),max_tokens:spec.outputLimit};
-  const operation=await createMax2LocalOperation({jobId:job.id,nodeId,phase:'PLAN',policy:'LOCAL_ONLY',
-   candidateSha:g.candidateSha,ownerControlVersion:g.ownerControlVersion,teacherRequestId:g.teacherRequestId,
-   workerSha:g.workerSha,jobRevision:current.updated_at,model:spec.model,modelDigest:spec.modelDigest,deviceId:spec.deviceId,inputs});
-  const result=await runMax2LocalCandidateStep({env,repository:repo,operation,inputs,leaseOwner:owner,
-   verifyOwnerCutover:verify,verifyRuntimeFence:verify,signal});
-  if(result.kind!=='MAX2_LOCAL_RESULT_OBSERVED')return wait(result.code);
-  const word=result.text.trim().toUpperCase();
-  replies.push({digest:result.resultDigest,category:isCoderFeedback(word)?word:null});
-  if(!known&&index===0)return {...wait('MAX2_LOCAL_COUNCIL_WAIT'),advanced:true};
+ if(!await verify())return wait('MAX2_LOCAL_FENCE_BLOCKED');
+ const current=await repo.get(job.id),nodeId='max2-council-code-1',spec=g.implementationSpec;
+ const journal=current.result_json.max2_council_journal??[];
+ if(!Array.isArray(journal))return wait('MAX2_LOCAL_COUNCIL_WAIT');
+ for(const old of journal){
+  if(old?.nodeId===nodeId)continue;
+  if(!old||![0,1].includes(councilIndex(old.nodeId)))return wait('MAX2_LOCAL_COUNCIL_WAIT');
+  const command=await db.prepare("SELECT status,plan_json FROM computer_commands WHERE id=? AND device_id=? AND session_id=?")
+   .bind(old.commandId,old.deviceId,old.sessionId).first();
+  if(command?.status!=='SUCCEEDED'||typeof command.plan_json!=='string'||await planSha256(command.plan_json)!==old.planDigest)
+   return wait('MAX2_LOCAL_COUNCIL_WAIT');
  }
+ const inputs={messages:localCritique(current,raw,2),max_tokens:spec.outputLimit};
+ const operation=await createMax2LocalOperation({jobId:job.id,nodeId,phase:'PLAN',policy:'LOCAL_ONLY',
+  candidateSha:g.candidateSha,ownerControlVersion:g.ownerControlVersion,teacherRequestId:g.teacherRequestId,
+  workerSha:g.workerSha,jobRevision:current.updated_at,model:spec.model,modelDigest:spec.modelDigest,deviceId:spec.deviceId,inputs});
+ const result=await runMax2LocalCandidateStep({env,repository:repo,operation,inputs,leaseOwner:owner,
+  verifyOwnerCutover:verify,verifyRuntimeFence:verify,signal});
+ if(result.kind!=='MAX2_LOCAL_RESULT_OBSERVED')return wait(result.code);
+ const word=result.text.trim().toUpperCase();
+ const replies=[{digest:result.resultDigest,category:isCoderFeedback(word)?word:null}];
  if(!await verify())return wait('MAX2_LOCAL_FENCE_BLOCKED');
  const fresh=await repo.get(job.id);
  const feedback=replies.find(r=>r.category)?.category||(failed.checks.includes('check')?'SYNTAX':'REGRESSION');

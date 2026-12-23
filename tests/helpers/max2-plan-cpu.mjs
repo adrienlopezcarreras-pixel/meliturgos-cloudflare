@@ -133,7 +133,7 @@ export async function checkCpuPlanRecovery({f,tick,read,stage}){
  }finally{Date.now=real;}
 }
 
-export async function checkTestBridge({f,tick,read,heartbeat}){
+export async function checkTestBridge({f,tick,read,heartbeat,legacy}){
  const {verifyMax2BridgeAuthorization:check}=await import('../../src/evolution/max2-owner-cutover.js');
  const {readyJobsFromD1}=await import('../../src/evolution/cloud-bridge-dispatch.js');
  const {db,env}=f,opts={requireLocal:true,env};
@@ -175,6 +175,18 @@ export async function checkTestBridge({f,tick,read,heartbeat}){
  await db.prepare("UPDATE dev_bridge_state SET status='MAX_AUTONOMY' WHERE bridge_id='mel-autonomy-control'").run();
  await f.canonical.update(job.id,{status:'REPAIR_REQUIRED',result_json:{...claimed.result_json,dev_bridge:bridge,max2_delivery_result:receipt},
   tests_json:bridge.tests},{expected:claimed});
+ if(legacy){
+  const current=await read(),previous=current.result_json.max2_local_journal[0];
+  const original=await db.prepare('SELECT plan_json,created_at FROM computer_commands WHERE id=?').bind(previous.commandId).first();
+  await db.prepare("INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at) VALUES(?,?,?,?,?,?)")
+   .bind('legacy-council',previous.deviceId,previous.sessionId,original.plan_json,'RUNNING',original.created_at).run();
+  await f.canonical.update(job.id,{result_json:{...current.result_json,
+   max2_council_journal:[{...previous,nodeId:'max2-council-1',commandId:'legacy-council'}]}},{expected:current});
+  await tick();
+  assert.equal(f.dispatches(),6);
+  assert.equal((await read()).status,'REPAIR_REQUIRED');
+  await db.prepare("UPDATE computer_commands SET status='SUCCEEDED' WHERE id='legacy-council'").run();
+ }
  if(heartbeat){
   const {releaseAutonomyRuntimeLease}=await import('../../src/evolution/autonomy-runtime-lease.js');
   await releaseAutonomyRuntimeLease({db,owner:f.lease});
@@ -187,12 +199,22 @@ export async function checkTestBridge({f,tick,read,heartbeat}){
   log.push([result.status,result.max2?.code,result.progress?.block_reason,after.status,f.dispatches()]);
   if(after.status==='PLANNING')break;
  }
- assert.equal(f.dispatches(),8,JSON.stringify(log));
+ assert.equal(f.dispatches(),7,JSON.stringify(log));
  const fixed=await read();
  assert.equal(fixed.status,'PLANNING',JSON.stringify(log));
  assert.equal(fixed.result_json.max2_validation.feedback,'REGRESSION');
+ assert.equal(fixed.result_json.max2_validation.replies.length,1);
  const a=await db.prepare('SELECT metadata_json FROM dev_bridge_state WHERE bridge_id=?').bind(fixed.result_json.max2_validation.archive).first();
- assert.deepEqual(JSON.parse(a.metadata_json).job.files_json,claimed.files_json);
+ const archived=JSON.parse(a.metadata_json);
+ assert.deepEqual(archived.job.files_json,claimed.files_json);
+ const reviews=archived.job.result_json.max2_council_journal.filter(r=>r.nodeId==='max2-council-code-1');
+ assert.equal(reviews.length,1);
+ const review=reviews[0];
+ assert.equal(review.nodeId,'max2-council-code-1');
+ const command=await db.prepare('SELECT plan_json FROM computer_commands WHERE id=?').bind(review.commandId).first();
+ const payload=JSON.parse(command.plan_json).steps[0].payload;
+ assert.equal(payload.model,archived.grant.implementationSpec.model);
+ assert.equal(payload.model_digest,archived.grant.implementationSpec.modelDigest);
  assert.equal((await tick()).max2.kind,'TEACHER_REQUEST_QUEUED');
  assert.equal((await read()).result_json.teacher_bridge.request.spec.local_coder_feedback,'REGRESSION');
 }

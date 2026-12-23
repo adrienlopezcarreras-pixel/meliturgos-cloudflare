@@ -4,6 +4,20 @@ import fs from 'node:fs';
 
 const source = fs.readFileSync(new URL('../src/pages/full-interface-v2.js', import.meta.url), 'utf8');
 
+test('a pending mission stop is displayed as awaiting confirmation, not completed',async()=>{
+  const {runInNewContext}=await import('node:vm');
+  const start=source.indexOf('const pendingAutonomyActions=');
+  const end=source.indexOf('function renderPcMode(',start);
+  const action=runInNewContext(source.slice(start,end)+'\nautonomyAction',{
+    qs:()=>null,renderAutonomy:()=>{},reloadAutonomyAfterAction:async()=>({}),
+    jfetch:async()=>({tick:{status:'MISSION_STOP_REQUESTED'},state:{}}),
+  });
+  const button={id:'next',textContent:'Suivante'},feedback={};
+  await action(button,'/api/gen2/autonomy/next-mission',{},'Mission suivante',feedback);
+  assert.match(feedback.textContent,/demande enregistrée.*attente de confirmation/);
+  assert.doesNotMatch(feedback.textContent,/OK|arrêté|terminé/);
+});
+
 test('MAX2 cycle feedback follows a newer watchdog, preserves other actions and rejects older snapshots',async()=>{
   const {runInNewContext}=await import('node:vm');
   const start=source.indexOf('function autonomyCycleFeedback(');

@@ -23,6 +23,7 @@ import { createRuntimeEvolutionLoader } from '../roadmap/evolution-storage.js';
 import { D1DevJobRepository } from '../dev/d1-dev-job-repository.js';
 import { currentRoadmap, AutonomySupervisor, providerRetryContext, listAutonomySchedulerJobs } from './autonomy-supervisor.js';
 import { boundedCouncilDeferral, activeAutonomyMission, singleFlightAutonomyMission } from './provider-exhaustion-rotation.js';
+import {isResumableMax2Round} from './max2-retry-round.js';
 import { prepareDevelopmentRequest, prepareLocalDevelopmentRequest } from './development-preflight.js';
 import { isMax2LocalMission } from './max2-local-only-policy.js';
 import { inspectOwnerPreflightResume, matchesOwnerPreflight, inspectMax2PreTeacherAdmission, isDeferredCoreTeacher, isMax2LocalTeacherRequest, isRetirableMax1TeacherReview, max2RetirementPurpose } from './max2-preteacher-admission.js';
@@ -1000,7 +1001,7 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
       ...(incidentPlan&&transport==='bounded-text-v1'?{local_incident_format:INCIDENT_FIELDS_FORMAT}:{}),
       ...(proofPlan?{local_proof_result:'ok-v1'}:{}),
       ...(proofPlan&&env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED==='OWNER_SIGNED_CANDIDATE'
-        ?{local_proof_code:current.result_json?.autonomy_queue_pass?.round===2&&
+        ?{local_proof_code:isResumableMax2Round(current)&&
            current.result_json.autonomy_queue_pass.passive===false&&current.result_json.max2_code_recovery?.attempt>=2?
            'pair-v3':current.result_json?.max2_code_recovery?.attempt>=1?
            'check-fixture-v2':'handler-fixture-v1'}:{}),
@@ -1097,6 +1098,16 @@ async function resumeOwnerPreflight({env,job,runtimeLeaseOwner,signal,fetchImpl}
 async function prepareMax2TeacherFromScheduler({env,job,runtimeLeaseOwner,signal,fetchImpl}) {
   const wait = code => ({handled:true,kind:'WAIT',code,advanced:false,
     releaseAuthorized:false,cloudFallbackAllowed:false});
+  if(job?.result_json?.max2_owner_action_request!=null){
+    const {readMax2OwnerActionRequest}=await import('./max2-owner-action-request.js');
+    const request=readMax2OwnerActionRequest(job);
+    if(!request)return wait('MAX2_OWNER_ACTION_INVALID');
+    const {parkInterruptedPlan,parkInterruptedCode}=await import('./max2-incomplete-code.js');
+    const park=job.result_json?.max2_local_journal?.at(-1)?.nodeId==='max2-implement-1'
+      ?parkInterruptedCode:parkInterruptedPlan;
+    const parked=await park({env,job,runtimeLeaseOwner,signal,ownerAction:request.action});
+    return parked||wait('MAX2_OWNER_ACTION_PENDING');
+  }
   if(job?.status==='TEACHER_APPROVED'&&localTeacherEnabled(env)){
     if(job.result_json?.work_dag?.status==='RUNNING'&&job.result_json?.max2_local_journal?.length){
       const {parkInterruptedPlan}=await import('./max2-incomplete-code.js');
@@ -1172,7 +1183,7 @@ async function prepareMax2TeacherFromScheduler({env,job,runtimeLeaseOwner,signal
   }
   if (purpose === 'claim') {
     await recheck(job,'claim');
-    job = Number(job.result_json?.autonomy_queue_pass?.round || 1) === 2
+    job = isResumableMax2Round(job)
       ? await repository.resumeSecondPassQueued(job.id,{expected:job})
       : await repository.claimQueuedAutonomy(job.id,{expected:job});
     if (!job) return wait('MAX2_PRETEACHER_QUEUE_CLAIM_REQUIRED');
@@ -1487,7 +1498,7 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
     const scoped = canonical.scopeAutonomyRuntimeWrites({
       owner:runtimeLeaseOwner,controlVersion:admission.ownerControlVersion,signal:runtimeSignal});
     if (job.status === 'QUEUED') {
-      const claimed = Number(job.result_json?.autonomy_queue_pass?.round || 1) === 2
+      const claimed = isResumableMax2Round(job)
         ? await scoped.resumeSecondPassQueued(job.id,{expected:job})
         : await scoped.claimQueuedAutonomy(job.id,{expected:job});
       if (!claimed) return blocked('MAX2_PRETEACHER_QUEUE_CLAIM_REQUIRED');

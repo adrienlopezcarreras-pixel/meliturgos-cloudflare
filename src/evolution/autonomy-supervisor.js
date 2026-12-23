@@ -9,6 +9,7 @@ import { flattenRoadmap, ROADMAP_STATUSES, isClosedRoadmapStatus } from '../road
 import { isClaimedPreparedDevBridgeJob } from '../dev/bridge-job-state.js';
 import { providerRetryContext, isRotatableProviderExhaustion, isLegacyRequeuedMission, isSecondPassQueued, singleFlightAutonomyMission } from './provider-exhaustion-rotation.js';
 import { createSoftwarePrerequisiteChecker, preparedBypassesExhaustion } from './own-roadmap-advance.js';
+import {isResumableMax2Round} from './max2-retry-round.js';
 export { providerRetryContext } from './provider-exhaustion-rotation.js';
 
 // Strict category order: roadmap, recorded errors, then ecosystem watches.
@@ -26,7 +27,7 @@ function isVerifiedRoadmap(item) { return isClosedRoadmapStatus(item?.status); }
 const PRIORITY_WEIGHT = Object.freeze({ P0: 0, P1: 10, P2: 20, P3: 30 });
 const STATUS_WEIGHT = Object.freeze({ IN_PROGRESS: 0, PARTIAL: 1, PLANNED: 2 });
 const SUPERVISED_REQUESTERS = new Set(['owner-chat', 'mel-autonomy']);
-export const MAX_AUTONOMOUS_ROADMAP_ATTEMPTS = 3;
+export const MAX_AUTONOMOUS_ROADMAP_ATTEMPTS = 101;
 
 // Autonomy-first ordering: finish the ability to keep working before cosmetics or devices.
 const AUTONOMY_ORDER = [
@@ -309,14 +310,16 @@ export function manifestObjective(roadmap = flattenRoadmap()) {
     .slice(0, 900);
 }
 
-export function selectNextAutonomyItem({ roadmap = flattenRoadmap(), completedIds = [], verifiedIds = [], blockedIds = [], activeIds = [], quickWinsFirst = false, skipRuntimeRecertification = false } = {}) {
+export function selectNextAutonomyItem({ roadmap = flattenRoadmap(), completedIds = [], verifiedIds = [], blockedIds = [], activeIds = [], failedAttempts = {}, quickWinsFirst = false, skipRuntimeRecertification = false } = {}) {
   const completed = new Set(completedIds);
   const blocked = new Set(blockedIds);
   const active = new Set(activeIds);
   const unmet = createSoftwarePrerequisiteChecker(roadmap, verifiedIds);
   // First-pass admission only: never pre-empt the current job or promote a
   // second-pass QUEUED mission. All existing proof/dependency gates still run.
-  const rank = (a, b) => Number(a.mode !== 'VERIFY_RUNTIME') - Number(b.mode !== 'VERIFY_RUNTIME')
+  const failures = item => Number.isSafeInteger(failedAttempts[item.id]) && failedAttempts[item.id] > 0 ? failedAttempts[item.id] : 0;
+  const rank = (a, b) => failures(a) - failures(b)
+    || Number(a.mode !== 'VERIFY_RUNTIME') - Number(b.mode !== 'VERIFY_RUNTIME')
     || (quickWinsFirst ? Number(!isMaxQuickWin(a)) - Number(!isMaxQuickWin(b)) : 0)
     || score(a) - score(b) || String(a.id).localeCompare(String(b.id));
   const open = roadmap
@@ -500,12 +503,14 @@ export class AutonomySupervisor {
       verifiedIds: verifiedDependencyIds,
       blockedIds,
       activeIds: selectionActiveIds,
+      failedAttempts: Object.fromEntries(failedAttemptsByRoadmap),
       quickWinsFirst: this.quickWinsFirst,
       skipRuntimeRecertification: this.skipRuntimeRecertification,
     });
     if (!next && this.evolutionLoader && this.roadmap.every(row => verifiedRoadmapIds.has(row.id))) {
       const items = evolutionItems === null ? await readEvolution() : approvedEvolutionRoadmap(evolutionItems);
-      next = selectNextAutonomyItem({ roadmap: items, completedIds, blockedIds, activeIds: selectionActiveIds });
+      next = selectNextAutonomyItem({ roadmap: items, completedIds, blockedIds, activeIds: selectionActiveIds,
+        failedAttempts: Object.fromEntries(failedAttemptsByRoadmap) });
     }
     return { evolution,
       jobs,
@@ -817,12 +822,10 @@ export class AutonomySupervisor {
       }
     }
     if (!current.next) {
-      // All first-pass eligible roadmap work has been visited. Re-queued
-      // revisions get a SECOND turn; neither polling nor their D1 existence
-      // consumes inference resources while they wait. CAS admits just one.
+      // Re-queued revisions wait until first-pass work has been visited.
+      // Polling consumes no inference resources; CAS admits just one.
       const deferredSecondPass = current.active
-        .filter(job => isSecondPassQueued(job)
-          && Number(job.result_json?.autonomy_queue_pass?.round) === 2)
+        .filter(job => isSecondPassQueued(job) && isResumableMax2Round(job))
         // Do not revive historically retained work for a verified objective.
         // Candidate evidence is preserved for audits, never re-admitted.
         .filter(job => {

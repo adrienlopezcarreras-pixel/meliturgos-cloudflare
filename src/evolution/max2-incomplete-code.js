@@ -16,7 +16,7 @@ import {candidateLaunch,signedPackageReviewMatches} from './max2-candidate-quali
 import {makeMax2OneClickIntent,readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
 import {hasEmptyTeacherOutput,isEmptyTeacherCpuAbort,teacherCpuGuard} from './max2-teacher-cpu-receipt.js';
 import {claimedInferenceDeadline,unclaimedInferenceExpiry} from './max2-plan-expiry.js';
-import {MAX_AUTONOMOUS_REPAIR_ATTEMPTS} from './autonomy-repair-policy.js';
+import {MAX_MAX2_GENERATION_RECOVERIES} from './max2-retry-round.js';
 
 import {max2OwnerCutoverFromRow} from './max2-owner-cutover.js';
 import {MAX2_DEVICE_NOW_SQL,readMax2PinnedDevice,runningHeartbeatValid,MAX2_RUNNING_BEAT_SQL} from './max2-running-heartbeat.js';
@@ -170,10 +170,10 @@ function emptyControlFailure(x,r){
   x.created_at<=x.claimed_at&&x.claimed_at<=x.finished_at&&x.finished_at<=Date.now()&&
   x.finished_at<r.deadlineAt&&r.deadlineAt<=x.created_at+120000;
 }
-async function liveAfterInterruption(env,job,row,last,end,policy){
+async function liveAfterInterruption(env,job,row,last,end,policy,intent=null){
  const db=env.DB;
- const auth=await max2OwnerCutoverFromRow(row,job,{required:true});
- if(!auth.allowed||auth.grant.localPublication!==true)return null;
+ const auth=intent?null:await max2OwnerCutoverFromRow(row,job,{required:true});
+ if(!intent&&(!auth.allowed||auth.grant.localPublication!==true))return null;
  const device=await readMax2PinnedDevice(db,last.deviceId);
  if(device?.platform!=='windows'||device.halted!==0)return null;
  const meta=JSON.parse(device.metadata),profile=JSON.parse(end.plan_json).steps[0].payload.required_compute_profile;
@@ -185,7 +185,9 @@ async function liveAfterInterruption(env,job,row,last,end,policy){
  if(active.success===false||!Array.isArray(active.results)||active.results.length>1)return null;
  let prior=null;
  if(active.results.length){
-  if(active.results[0].status!=='RUNNING'||last.nodeId!=='max2-plan-1'||job.result_json.max2_local_journal.length!==1)return null;
+  const second=last.nodeId==='max2-plan-2'&&job.result_json.max2_local_journal.length===2;
+  const first=last.nodeId==='max2-plan-1'&&job.result_json.max2_local_journal.length===1;
+  if(active.results[0].status!=='RUNNING'||(!first&&!second))return null;
   const raw=await db.prepare("SELECT state_json FROM mel_sovereignty_runtime_state WHERE id='companion-ai-prevalidation:remote-receipt'").first();
   const slot=JSON.parse(raw?.state_json||'null');
   if(slot?.schema!=='mel.ai.remote-receipt/v1'||slot.status!=='SETTLED'||slot.dispatch_phase!=='DISPATCHING'||
@@ -195,13 +197,14 @@ async function liveAfterInterruption(env,job,row,last,end,policy){
      slot.diagnosis?.command_id!==last.commandId||slot.diagnosis?.device_id!==last.deviceId||
      slot.diagnosis?.outcome!=='FAILED')return null;
   const now=Date.now(),created=job.result_json.work_dag.created_at;
+  const verifiedCommand=second?job.result_json.max2_local_journal[0].commandId:null;
   const isolation=await inspectPriorIsolation({env,policy,command:active.results[0].id,device:last.deviceId,
-   created,revision:job.updated_at,now,terminalCommand:last.commandId});
+   created,revision:job.updated_at,now,terminalCommand:last.commandId,verifiedCommand});
   if(!isolation)return null;
   prior={...priorIsolationMutationFence({isolation,created,revision:job.updated_at,now,
-   terminalCommand:last.commandId,slotRaw:raw.state_json}),commandId:active.results[0].id};
+   terminalCommand:last.commandId,verifiedCommand,slotRaw:raw.state_json}),commandId:active.results[0].id};
  }
- return {bindings:[last.deviceId,device.metadata,meta.engine_heartbeat_at,auth.grant.expiresAt,last.deviceId,
+ return {bindings:[last.deviceId,device.metadata,meta.engine_heartbeat_at,intent?.expiresAt??auth.grant.expiresAt,last.deviceId,
    ...(prior?[prior.commandId]:[])],prior};
 }
 const liveGuard=prior=>" AND EXISTS(SELECT 1 FROM computer_devices WHERE id=? AND platform='windows' AND halted=0 AND metadata=?)"+
@@ -210,11 +213,13 @@ const liveGuard=prior=>" AND EXISTS(SELECT 1 FROM computer_devices WHERE id=? AN
  (prior?' AND id<>?':'')+")"+(prior?.sql||'');
 
 export const parkInterruptedPlan=options=>recoverBeforePackage(options,true,true);
+export const parkInterruptedCode=options=>recoverBeforePackage(options,false);
 export const recoverIncompleteCode=options=>recoverBeforePackage(options,false);
 export const recoverRejectedPlan=options=>recoverBeforePackage(options,true);
 
-async function recoverBeforePackage({env,job,runtimeLeaseOwner:owner,signal},planning,interruptedPlan=false){
+async function recoverBeforePackage({env,job,runtimeLeaseOwner:owner,signal,ownerAction},planning,interruptedPlan=false){
  const db=env.DB,j=job?.result_json;
+ if(ownerAction!==undefined&&(!['cancel','skip'].includes(ownerAction)||planning&&!interruptedPlan))return null;
  if(signal?.aborted||!owner||job?.status!=='TEACHER_APPROVED'||job.requested_by!=='mel-autonomy'||
     !job.optional_context?.roadmap_id||job.optional_context.work_mode==='VERIFY_RUNTIME'||
     !j?.max2_local_journal?.length||
@@ -223,14 +228,15 @@ async function recoverBeforePackage({env,job,runtimeLeaseOwner:owner,signal},pla
     j.repair_cycle||j.max2_council_journal||j.mentor_proposal_checkpoint||j.council_review||j.autonomy_completion||j.teacher_handoff||
     j.last_teacher_handoff||job.patch_json||!same(job.files_json,[])||!same(job.tests_json,[]))return null;
  const last=j.max2_local_journal.at(-1),count=j[recoveryField(planning)]?.attempt??0;
- if(!Number.isSafeInteger(count)||count<0||count>MAX_AUTONOMOUS_REPAIR_ATTEMPTS)return null;
+ if(!Number.isSafeInteger(count)||count<0||count>MAX_MAX2_GENERATION_RECOVERIES)return null;
  const pass=j.autonomy_queue_pass;
  let end;
  if(!planning||interruptedPlan)end=await db.prepare(readCommand).bind(last.commandId,last.deviceId).first();
  const park=emptyControlFailure(end,last);
  if(interruptedPlan&&!park)return null;
- const exhausted=!park&&count===MAX_AUTONOMOUS_REPAIR_ATTEMPTS;
- const defer=park||count>0&&(!pass||pass.round===1||exhausted);
+ if(ownerAction!==undefined&&!park)return null;
+ const exhausted=!park&&count===MAX_MAX2_GENERATION_RECOVERIES;
+ const defer=park||count>0;
  if(defer&&pass&&pass.round!==1&&!hasResumedMax2TeacherSlot(job))return null;
  if(!planning&&!park){
   if(end?.status==='SUCCEEDED'){
@@ -255,13 +261,17 @@ async function recoverBeforePackage({env,job,runtimeLeaseOwner:owner,signal},pla
  const needsPrior=!park&&(defer||planning&&count>0);
  const prior=needsPrior?await priorFailure(db,job,planning):null;
  if(needsPrior&&!prior)return null;
- if(a.ownerControlVersion<scope.decisionAt||a.ownerControlVersion>scope.ownerControlVersion)return null;
+ const rotatedInterruption=interruptedPlan&&!c.max2_cutover&&!c.max2_one_click_review&&
+  a.ownerControlVersion<scope.ownerControlVersion&&
+  max2OneClickIntentMatches(c.max2_one_click_intent,c,policy);
+ if(!rotatedInterruption&&(a.ownerControlVersion<scope.decisionAt||a.ownerControlVersion>scope.ownerControlVersion))return null;
  if(c.max2_cutover){
   if(c.max2_cutover.ownerControlVersion!==a.ownerControlVersion||
      !await signedPackageReviewMatches(env,c,c.max2_cutover,job))return null;
  }else if(c.max2_one_click_review||a.ownerControlVersion>=scope.ownerControlVersion||
   !max2OneClickIntentMatches(c.max2_one_click_intent,c,policy))return null;
- const live=park?await liveAfterInterruption(env,job,row,last,end,policy):null;
+ const live=park?await liveAfterInterruption(env,job,row,last,end,policy,
+  rotatedInterruption?c.max2_one_click_intent:null):null;
  if(park&&!live)return null;
  const snapshot={};
  if(!await verifyMax2LocalTeacherApprovalReceipt({env,job,policy,intent:a,snapshot}))return null;
@@ -273,19 +283,26 @@ async function recoverBeforePackage({env,job,runtimeLeaseOwner:owner,signal},pla
  const next={...c,updated_at:now};
  delete next.max2_cutover;
  delete next.max2_one_click_review;
- next.max2_one_click_intent=makeMax2OneClickIntent(policy,next,now);
+ next.max2_one_click_intent=rotatedInterruption?c.max2_one_click_intent:makeMax2OneClickIntent(policy,next,now);
  if(!next.max2_one_click_intent||signal?.aborted)return null;
- // First failure gets a fresh review immediately. Repeated failure yields
- // to first-pass work. A resumed second pass keeps the original budget.
- // As in the canonical queue, a spent round is retained, never auto-claimed.
- const status=defer?'QUEUED':'PLANNING';
- const queue=defer?{passive:true,round:exhausted?3:2,deferred_at:now,previous_status:job.status}:pass;
+ // A rotated mandate resumes this mission directly after preserving evidence.
+ // Other interrupted or repeated failures still yield their queue slot.
+ const status=ownerAction==='cancel'?'CANCELLED':ownerAction==='skip'?'QUEUED':defer&&!rotatedInterruption?'QUEUED':'PLANNING';
+ const nextRound=pass?pass.round+1:2;
+ if(!Number.isSafeInteger(nextRound)||nextRound>2*MAX_MAX2_GENERATION_RECOVERIES+1)return null;
+ const queue=ownerAction==='cancel'?pass:ownerAction==='skip'||park&&!rotatedInterruption?
+  {passive:true,round:2,deferred_at:now,previous_status:job.status}:defer&&!rotatedInterruption?
+  {schema:'mel.max2.retry-round/v1',passive:true,round:nextRound,deferred_at:now,previous_status:job.status,
+   recovery:planning?'plan':'code',attempt:exhausted?count:count+1,archive:key}:pass;
  // Keep independent failure histories. A planning error must not reset
  // the coding strategy, and a code retry must keep its corrected format.
  const result=JSON.stringify(park?{
   autonomy_queue_pass:queue,max2_validation:j.max2_validation,max2_plan_recovery:j.max2_plan_recovery,
   max2_code_recovery:j.max2_code_recovery,max2_control_interruption:{
-   archive:key,archived_at:now,previous_request:a.teacherRequestId,step:last.nodeId,replaySafe:false}
+   archive:key,archived_at:now,previous_request:a.teacherRequestId,step:last.nodeId,replaySafe:false},
+  ...(ownerAction==='cancel'?{autonomy_owner_cancel:{schema:'mel.autonomy-owner-cancel/v1',
+   cancelled_at:now,previous_status:job.status,owner_control_version:c.owner_control_version}}:
+   ownerAction==='skip'?{autonomy_owner_skip:{schema:'mel.autonomy-owner-skip/v1',skipped_at:now,previous_status:job.status}}:{})
  }:{autonomy_queue_pass:queue,max2_validation:j.max2_validation,
   [recoveryField(!planning)]:j[recoveryField(!planning)],
   [recoveryField(planning)]:{archive:key,attempt:exhausted?count:count+1,reason,previous_request:a.teacherRequestId,
@@ -314,8 +331,11 @@ async function recoverBeforePackage({env,job,runtimeLeaseOwner:owner,signal},pla
  if(signal?.aborted)return null;
  const written=await db.batch([archiveRow,reopen,release]);
  if(written.length!==3||!written.every(x=>x.meta?.changes===1))return null;
- if(park)return {handled:true,kind:'LOCAL_TEACHER_PARKED',code:'MAX2_LOCAL_CONTROL_INTERRUPTED',
-  advanced:false,releaseAuthorized:false,cloudFallbackAllowed:false};
+ if(ownerAction)return {handled:true,kind:'LOCAL_TEACHER_OWNER_ACTION',code:'MAX2_LOCAL_CONTROL_INTERRUPTED',
+  action:ownerAction,archivedAt:now,advanced:true,releaseAuthorized:false,cloudFallbackAllowed:false};
+ if(park)return {handled:true,kind:rotatedInterruption?'LOCAL_TEACHER_STALE_ARCHIVED':'LOCAL_TEACHER_PARKED',
+  code:rotatedInterruption?'MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED':'MAX2_LOCAL_CONTROL_INTERRUPTED',
+  advanced:rotatedInterruption,releaseAuthorized:false,cloudFallbackAllowed:false};
  if(planning)return {handled:true,kind:defer?'LOCAL_TEACHER_PARKED':'LOCAL_PLAN_REJECTION_ARCHIVED',
   code:defer?(exhausted?'MAX2_LOCAL_PLAN_RETRY_LIMIT':'MAX2_LOCAL_PLAN_DEFERRED'):'MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED',
   advanced:!defer,releaseAuthorized:false,cloudFallbackAllowed:false};

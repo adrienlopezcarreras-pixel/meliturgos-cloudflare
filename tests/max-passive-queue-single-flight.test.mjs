@@ -227,14 +227,20 @@ test('fresh QUEUED with no historic preflight is NOT misclassified as second-pas
 });
 
 
-for(const persistent of [false,true]) test('concurrent second pass claims cannot activate two queued jobs ('+(persistent?'D1':'memory')+')',async()=>{
+for(const persistent of [false,true]) for(const round of [2,3]) test('concurrent round '+round+' claims cannot activate two queued jobs ('+(persistent?'D1':'memory')+')',async()=>{
   const db=persistent?sqliteD1():null;
   const repo=new D1DevJobRepository(db);
   try{
     const seed=async id=>{
       await repo.create({id,requested_by:'mel-autonomy',goal:id,optional_context:{roadmap_id:id}});
       await repo.update(id,{status:'WAITING_TEACHER'});
-      return repo.update(id,{status:'QUEUED'});
+      const queued=await repo.update(id,{status:'QUEUED'});
+      if(round===2)return queued;
+      const archive='max2-incomplete-code:'+(id.endsWith('a')?'a':'b').repeat(64);
+      return repo.update(id,{result_json:{...queued.result_json,
+        autonomy_queue_pass:{...queued.result_json.autonomy_queue_pass,schema:'mel.max2.retry-round/v1',
+          previous_status:'TEACHER_APPROVED',round,recovery:'code',attempt:3,archive},
+        max2_code_recovery:{attempt:3,archive}}});
     };
     const a=await seed('parallel-a');
     const b=await seed('parallel-b');
@@ -247,6 +253,57 @@ for(const persistent of [false,true]) test('concurrent second pass claims cannot
     const all=await repo.list();
     assert.equal(all.filter(x=>x.result_json?.autonomy_queue_pass?.passive===false).length,1);
     assert.equal(singleFlightAutonomyMission(all)?.id,answers.find(Boolean).id);
+  }finally{db?.close();}
+});
+
+for(const persistent of [false,true]) test('later retry requires a matching non-exhausted recovery marker ('+(persistent?'D1':'memory')+')',async()=>{
+  const db=persistent?sqliteD1():null;
+  const repo=new D1DevJobRepository(db);
+  try{
+    await repo.create({id:'invalid-retry',requested_by:'mel-autonomy',goal:'invalid-retry'});
+    await repo.update('invalid-retry',{status:'WAITING_TEACHER'});
+    const queued=await repo.update('invalid-retry',{status:'QUEUED'});
+    const archive='max2-incomplete-code:'+'a'.repeat(64);
+    const pass={...queued.result_json.autonomy_queue_pass,schema:'mel.max2.retry-round/v1',
+      previous_status:'TEACHER_APPROVED',round:3,recovery:'code',attempt:3,archive};
+    const recovery={attempt:3,archive};
+    for(const result of [
+      {autonomy_queue_pass:{...pass,schema:undefined},max2_code_recovery:recovery},
+      {autonomy_queue_pass:pass,max2_code_recovery:{...recovery,archive:'max2-incomplete-code:'+'b'.repeat(64)}},
+      {autonomy_queue_pass:pass,max2_code_recovery:{...recovery,attempt:2}},
+      {autonomy_queue_pass:pass,max2_code_recovery:{...recovery,exhausted:true}},
+    ]){
+      const current=await repo.update('invalid-retry',{result_json:result});
+      assert.equal(await repo.resumeSecondPassQueued(current.id,{expected:current}),null);
+      assert.equal((await repo.get(current.id)).status,'QUEUED');
+    }
+  }finally{db?.close();}
+});
+
+for(const persistent of [false,true]) test('later retry yields to the oldest other mission ('+(persistent?'D1':'memory')+')',async()=>{
+  const db=persistent?sqliteD1():null;
+  const repo=new D1DevJobRepository(db);
+  try{
+    const defer=async(id,round,at)=>{
+      const current=await repo.get(id);
+      const archive='max2-incomplete-code:'+(id==='retry-a'?'a':'b').repeat(64);
+      return repo.update(id,{result_json:{...current.result_json,
+        autonomy_queue_pass:{schema:'mel.max2.retry-round/v1',passive:true,round,deferred_at:at,
+          previous_status:'TEACHER_APPROVED',recovery:'code',attempt:round,archive},
+        max2_code_recovery:{attempt:round,archive}}});
+    };
+    for(const [id,at] of [['retry-a',1],['retry-b',2]]){
+      await repo.create({id,requested_by:'mel-autonomy',goal:id,optional_context:{roadmap_id:id}});
+      await repo.update(id,{status:'WAITING_TEACHER'});
+      await repo.update(id,{status:'QUEUED'});
+      await defer(id,3,at);
+    }
+    const supervisor=new AutonomySupervisor({repository:repo,roadmap:[]});
+    assert.equal((await supervisor.ensureNextJob()).job?.id,'retry-a');
+    await repo.update('retry-a',{status:'WAITING_TEACHER'});
+    await repo.update('retry-a',{status:'QUEUED'});
+    await defer('retry-a',4,3);
+    assert.equal((await supervisor.ensureNextJob()).job?.id,'retry-b');
   }finally{db?.close();}
 });
 

@@ -326,7 +326,7 @@ test('autonomy supervisor advances to the next roadmap item after a completed au
 
 test('a retryable failed roadmap item receives the next deterministic attempt id', async () => {
   const repo = isolatedRepo();
-  const supervisor = new AutonomySupervisor({ repository: repo, roadmap });
+  const supervisor = new AutonomySupervisor({ repository: repo, roadmap: [roadmap[0]] });
   const first = await supervisor.ensureNextJob();
   await repo.update(first.job.id, { status: 'FAILED', error: 'TRANSIENT_TEST_FAILURE' });
 
@@ -399,21 +399,88 @@ test('autonomy supervisor skips roadmap items blocked by a real human dependency
 });
 
 
-test('three failed attempts quarantine one roadmap item and advance safely', async () => {
+test('one hundred failures still allow a new roadmap attempt without declaring success', async () => {
   const repo = isolatedRepo();
-  const supervisor = new AutonomySupervisor({ repository: repo, roadmap });
-  for (let attempt = 1; attempt <= 3; attempt += 1) {
+  const supervisor = new AutonomySupervisor({ repository: repo, roadmap: [roadmap[0]] });
+  for (let attempt = 1; attempt <= 100; attempt += 1) {
     const created = await supervisor.ensureNextJob();
     assert.equal(created.job.optional_context.roadmap_id, 'MEL-WORK-01');
     assert.equal(created.job.optional_context.attempt, attempt);
     await repo.update(created.job.id, { status: 'FAILED', error: 'TRANSIENT_FAILURE' });
   }
   const state = await supervisor.state();
-  assert.ok(state.retryExhaustedIds.includes('MEL-WORK-01'));
-  assert.equal(state.failedAttemptsByRoadmap['MEL-WORK-01'], 3);
+  assert.equal(state.retryExhaustedIds.includes('MEL-WORK-01'), false);
+  assert.equal(state.failedAttemptsByRoadmap['MEL-WORK-01'], 100);
   const next = await supervisor.ensureNextJob();
-  assert.notEqual(next.job.optional_context.roadmap_id, 'MEL-WORK-01');
-  assert.equal(next.job.optional_context.roadmap_id, 'GEN2-17');
+  assert.equal(next.job.optional_context.attempt, 101);
+  await repo.update(next.job.id, { status:'FAILED', error:'TRANSIENT_FAILURE' });
+  assert.equal((await supervisor.state()).retryExhaustedIds.includes('MEL-WORK-01'), true);
+  assert.equal((await supervisor.ensureNextJob()).complete, false);
+});
+
+test('a failed objective yields to other eligible missions and later retries', async () => {
+  const repo = isolatedRepo();
+  const supervisor = new AutonomySupervisor({ repository: repo, roadmap });
+  const first = await supervisor.ensureNextJob();
+  assert.equal(first.job.optional_context.roadmap_id, 'MEL-WORK-01');
+  await repo.update(first.job.id, { status: 'FAILED', error: 'TRANSIENT_FAILURE' });
+  const second = await supervisor.ensureNextJob();
+  assert.equal(second.job.optional_context.roadmap_id, 'GEN2-17');
+  await repo.update(second.job.id, { status: 'FAILED', error: 'TRANSIENT_FAILURE' });
+  const retry = await supervisor.ensureNextJob();
+  assert.equal(retry.job.optional_context.roadmap_id, 'MEL-WORK-01');
+  assert.equal(retry.job.optional_context.attempt, 2);
+  assert.equal((await repo.get(first.job.id)).status, 'FAILED');
+});
+
+test('repeated failed objectives alternate for one hundred attempts', async () => {
+  const repo = isolatedRepo();
+  const supervisor = new AutonomySupervisor({repository:repo,roadmap});
+  const ids = new Set();
+  for (let attempt=0;attempt<100;attempt++) {
+    const result = await supervisor.ensureNextJob();
+    assert.equal(result.job.optional_context.roadmap_id,roadmap[attempt%2].id);
+    assert.equal(result.job.optional_context.attempt,Math.floor(attempt/2)+1);
+    assert.equal(ids.has(result.job.id),false);
+    ids.add(result.job.id);
+    await repo.update(result.job.id,{status:'FAILED',error:'TRANSIENT_FAILURE'});
+  }
+  const next=await supervisor.ensureNextJob();
+  assert.equal(next.job.optional_context.roadmap_id,roadmap[0].id);
+  assert.equal(next.job.optional_context.attempt,51);
+  assert.notEqual(next.complete,true);
+});
+
+test('D1 preserves failure rotation when older attempts leave the recent activity window', async t => {
+  const { sqliteD1 } = await import('./helpers/sqlite-d1.mjs');
+  const db = sqliteD1();
+  t.after(() => db.close());
+  const repo = new D1DevJobRepository(db);
+  const supervisor = new AutonomySupervisor({ repository: repo, roadmap });
+  const first = await supervisor.ensureNextJob();
+  await repo.update(first.job.id, { status: 'FAILED', error: 'TRANSIENT_FAILURE' });
+  const list = repo.list.bind(repo);
+  repo.list = async options => (await list(options)).filter(row => row.id !== first.job.id);
+  const state = await supervisor.state();
+  assert.equal(state.failedAttemptsByRoadmap['MEL-WORK-01'], 1);
+  assert.equal(state.next.id, 'GEN2-17');
+});
+
+test('D1 retains one hundred failures and permits the next distinct attempt after restart', async t => {
+  const {sqliteD1}=await import('./helpers/sqlite-d1.mjs');
+  const db=sqliteD1();
+  t.after(()=>db.close());
+  const repo=new D1DevJobRepository(db);
+  const supervisor=new AutonomySupervisor({repository:repo,roadmap:[roadmap[0]]});
+  for(let n=1;n<=100;n++){
+    const {job}=await supervisor.ensureNextJob();
+    assert.equal(job.optional_context.attempt,n);
+    await repo.update(job.id,{status:'FAILED',error:'TRANSIENT_FAILURE'});
+  }
+  const restarted=new AutonomySupervisor({repository:new D1DevJobRepository(db),roadmap:[roadmap[0]]});
+  const {job}=await restarted.ensureNextJob();
+  assert.equal(job.optional_context.attempt,101);
+  assert.equal(await repo.countAutonomyObjectiveAttempts('MEL-WORK-01'),101);
 });
 
 
@@ -830,7 +897,7 @@ test('COMMITTED work keeps the atomic mission fence until verified delivery', as
 
 test('failed autonomy attempts remain quarantined beyond the last 100 UI rows', async () => {
   const repository = isolatedRepo();
-  for (let attempt = 1; attempt <= 3; attempt += 1) {
+  for (let attempt = 1; attempt <= 101; attempt += 1) {
     const job = await repository.create({
       id: 'old-failed-attempt-' + attempt,
       requested_by: 'mel-autonomy',
@@ -846,7 +913,7 @@ test('failed autonomy attempts remain quarantined beyond the last 100 UI rows', 
   repository.list = async () => (await fullList()).slice(-100);
   const supervisor = new AutonomySupervisor({ repository, roadmap });
   const state = await supervisor.state();
-  assert.equal(state.failedAttemptsByRoadmap['MEL-WORK-01'], 3);
+  assert.equal(state.failedAttemptsByRoadmap['MEL-WORK-01'], 101);
   assert.equal(state.retryExhaustedIds.includes('MEL-WORK-01'), true);
   const next = await supervisor.ensureNextJob();
   assert.equal(next.job?.optional_context?.roadmap_id, 'GEN2-17');

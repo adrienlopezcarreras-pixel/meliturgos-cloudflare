@@ -12,9 +12,11 @@ import { requireAuth } from '../core/security.js';
 import { D1DevJobRepository } from '../dev/d1-dev-job-repository.js';
 import { AutonomySupervisor, isSupervisedAutonomyJob } from './autonomy-supervisor.js';
 import { runAutonomyRuntimeTick } from './autonomy-runtime.js';
+import { tryAcquireAutonomyRuntimeLease, releaseAutonomyRuntimeLease } from './autonomy-runtime-lease.js';
 import { max2OnlyDisabledReason, max2OnlyRuntime } from './max2-runtime-handoff.js';
 import { readAutonomyControl,postReleaseMax2Pause } from './autonomy-control.js';
 import { canAuthorizeMax2Pilot, isMax2ReceiptMission, max2CutoverClockExpiredOnly } from './max2-owner-cutover.js';
+import { createMax2OwnerActionRequest, readMax2OwnerActionRequest } from './max2-owner-action-request.js';
 import { isMax2CanonicalJobId } from './max2-canonical-mission.js';
 import {readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
 import {continuousDeliveryPolicy} from './max2-continuity.js';
@@ -391,14 +393,14 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
     if (request.method !== 'POST') return Response.json({ ok: false, code: 'METHOD_NOT_ALLOWED' }, { status: 405, headers: { allow: 'POST' } });
     const repo = repository || new D1DevJobRepository(env.DB);
     const control = await getAutonomyControl(env.DB, { memoryState: autonomyControlState });
-    if (control.paused !== false || isOwnerAutonomyStop(control))
-      return Response.json({ ok: false, code: 'AUTONOMY_PAUSED' }, { status: 409, headers: { 'cache-control': 'no-store' } });
 
     const jobs = typeof repo.listActiveAutonomyJobs === 'function'
       ? await repo.listActiveAutonomyJobs()
       : await repo.list({ full: true });
     const current = activeAutonomyMission(jobs);
     if (!current && isNextMission) {
+      if (control.paused !== false || isOwnerAutonomyStop(control))
+        return Response.json({ ok: false, code: 'AUTONOMY_PAUSED' }, { status: 409, headers: { 'cache-control': 'no-store' } });
       const tick = await runAutonomyRuntimeTick(env, {
         repository: repo, fetchImpl, autonomyControlState, roadmap, ownerLeaseWaitMs: 90_000,
       });
@@ -414,8 +416,9 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
     const teacherStatus = String(current.result_json?.teacher_bridge?.status || '').toUpperCase();
     const bridgeHandoffStarted = current.result_json?.bridge_preparation?.status === 'READY'
       || current.result_json?.dev_bridge != null;
+    const hasMax2Receipt = isMax2ReceiptMission(current);
     if (!['PLANNING', 'COUNCIL_COMPLETE', 'TEACHER_APPROVED', 'REPAIR_REQUIRED'].includes(status)
-        || isMax2ReceiptMission(current)
+        || (hasMax2Receipt && status !== 'TEACHER_APPROVED')
         || ['RUNNING', 'IN_PROGRESS', 'CLAIMED', 'READY_FOR_REVIEW'].includes(bridgeStatus)
         || ['WAITING_TEACHER', 'PENDING', 'REQUESTED'].includes(teacherStatus)
         || bridgeHandoffStarted) {
@@ -425,7 +428,7 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
       }, { status: 409, headers: { 'cache-control': 'no-store' } });
     }
 
-    const changedAt = Date.now();
+    let changedAt = Date.now();
     const marker = isDeleteMission ? {
       autonomy_owner_cancel: {
         schema: 'mel.autonomy-owner-cancel/v1',
@@ -442,23 +445,67 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
     };
     const nextStatus = isDeleteMission ? 'CANCELLED' : 'QUEUED';
     let updatedMission;
-    try {
-      updatedMission = await repo.update(current.id, {
-        status: nextStatus,
-        result_json: {
-          ...(current.result_json || {}),
-          ...marker,
-        },
-      }, { expected: current });
-    } catch (error) {
-      if (error?.code !== 'JOB_UPDATE_CONFLICT') throw error;
-      return Response.json({ ok: false, code: 'AUTONOMY_MISSION_CHANGED' }, { status: 409, headers: { 'cache-control': 'no-store' } });
+    if (hasMax2Receipt) {
+      const action = isDeleteMission ? 'cancel' : 'skip';
+      let parked = null;
+      if (env.DB?.prepare) {
+        const lease = await tryAcquireAutonomyRuntimeLease({ db:env.DB });
+        if (lease.acquired) {
+          try {
+            const { parkInterruptedPlan, parkInterruptedCode } = await import('./max2-incomplete-code.js');
+            const park = current.result_json?.max2_local_journal?.at(-1)?.nodeId === 'max2-implement-1'
+              ? parkInterruptedCode : parkInterruptedPlan;
+            parked = await park({ env, job:current, runtimeLeaseOwner:lease.owner, ownerAction:action });
+          } finally {
+            await releaseAutonomyRuntimeLease({ db:env.DB, owner:lease.owner });
+          }
+        }
+      }
+      if (parked?.kind === 'LOCAL_TEACHER_OWNER_ACTION' && parked.action === action) {
+        updatedMission = await repo.get(current.id);
+        changedAt = parked.archivedAt;
+      } else {
+        const existing = readMax2OwnerActionRequest(current);
+        const pending = existing?.action === action ? existing : createMax2OwnerActionRequest(current, action, changedAt);
+        if (!pending)
+          return Response.json({ ok:false, code:isDeleteMission?'AUTONOMY_MISSION_NOT_SAFE_TO_CANCEL':'AUTONOMY_MISSION_NOT_SAFE_TO_SKIP' }, { status:409 });
+        try {
+          updatedMission = existing === pending ? current : await repo.update(current.id, {
+            result_json: { ...current.result_json, max2_owner_action_request: pending },
+          }, { expected:current });
+        } catch (error) {
+          if (error?.code !== 'JOB_UPDATE_CONFLICT') throw error;
+          return Response.json({ ok:false, code:'AUTONOMY_MISSION_CHANGED' }, { status:409 });
+        }
+        updatedMission = await repo.get(current.id);
+        if (JSON.stringify(readMax2OwnerActionRequest(updatedMission)) !== JSON.stringify(pending))
+          return Response.json({ ok:false, code:'AUTONOMY_MISSION_CHANGED' }, { status:409 });
+        const state = await getAutonomyState(env, { repository:repo, autonomyControlState, roadmap });
+        return Response.json({ ok:true, tick:{status:'MISSION_STOP_REQUESTED', mission_job_id:current.id}, state },
+          { status:202, headers:{'cache-control':'no-store'} });
+      }
+    } else {
+      try {
+        updatedMission = await repo.update(current.id, {
+          status: nextStatus,
+          result_json: {
+            ...(current.result_json || {}),
+            ...marker,
+          },
+        }, { expected: current });
+      } catch (error) {
+        if (error?.code !== 'JOB_UPDATE_CONFLICT') throw error;
+        return Response.json({ ok: false, code: 'AUTONOMY_MISSION_CHANGED' }, { status: 409, headers: { 'cache-control': 'no-store' } });
+      }
     }
     const markerName = isDeleteMission ? 'autonomy_owner_cancel' : 'autonomy_owner_skip';
     const timestampName = isDeleteMission ? 'cancelled_at' : 'skipped_at';
     if (updatedMission?.status !== nextStatus || updatedMission.result_json?.[markerName]?.[timestampName] !== changedAt)
       return Response.json({ ok: false, code: 'AUTONOMY_MISSION_CHANGED' }, { status: 409, headers: { 'cache-control': 'no-store' } });
-    const ensured = await new AutonomySupervisor({ repository: repo, ...(roadmap ? { roadmap } : {}) }).ensureNextJob();
+    const latestControl = await getAutonomyControl(env.DB, { memoryState: autonomyControlState });
+    const ensured = latestControl.paused === false && !isOwnerAutonomyStop(latestControl)
+      ? await new AutonomySupervisor({ repository: repo, ...(roadmap ? { roadmap } : {}) }).ensureNextJob()
+      : {};
     const state = await getAutonomyState(env, { repository: repo, autonomyControlState, roadmap });
     return Response.json({
       ok: true,
