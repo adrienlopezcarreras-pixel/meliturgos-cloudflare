@@ -4,7 +4,7 @@ $tokens = $null
 $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path $engine).Path, [ref]$tokens, [ref]$errors)
 if ($errors.Count -ne 0) { throw 'COMPANION_CONTEXT_PARSE_FAILED' }
-foreach ($name in @('New-CompanionExecutionContext', 'Test-CompanionContextConfiguration', 'Ensure-DevExecutor', 'Sovereignty-Root', 'Assert-CompanionLabPlan', 'Perform-Step')) {
+foreach ($name in @('New-CompanionExecutionContext', 'Test-CompanionContextConfiguration', 'Ensure-DevExecutor', 'Sovereignty-Root', 'Assert-CompanionLabPlan', 'Perform-Step', 'Wait-ProposalWake', 'Poll-SignedProposalOnce', 'Receive-DevExecutorControl', 'Invoke-ViaEnginePreviewOnce', 'Invoke-CompanionAccessRecovery', 'Start-HiddenImageEngine')) {
   $function = $ast.Find({
     param($node)
     $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
@@ -58,6 +58,16 @@ Assert-Context $rejected 'step action'
 $script:DevExecutorCode = 'NOT_RUN'
 Ensure-DevExecutor
 Assert-Context ($script:DevExecutorCode -ceq 'DISABLED_LAB') 'legacy bridge'
+$script:NetworkCalls = 0
+function Invoke-WebRequest { $script:NetworkCalls++; throw 'UNEXPECTED_NETWORK' }
+function Invoke-MelJson { $script:NetworkCalls++; throw 'UNEXPECTED_NETWORK' }
+Wait-ProposalWake 0
+Poll-SignedProposalOnce
+Receive-DevExecutorControl
+Invoke-ViaEnginePreviewOnce
+Invoke-CompanionAccessRecovery
+Start-HiddenImageEngine
+Assert-Context ($script:NetworkCalls -eq 0) 'optional services disabled'
 $testRoot = Join-Path $env:TEMP ('max3-context-' + [guid]::NewGuid().ToString('N'))
 try {
   $script:CompanionContext = New-CompanionExecutionContext $true $testRoot

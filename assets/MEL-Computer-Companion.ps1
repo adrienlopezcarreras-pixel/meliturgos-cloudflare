@@ -522,6 +522,7 @@ function Get-ProposalWakeFailure([System.Exception]$ErrorObject,[string]$Phase) 
 }
 
 function Wait-ProposalWake([int]$DelayMs) {
+  if ($script:CompanionContext.IsLaboratory) { Start-Sleep -Milliseconds ([Math]::Max(0,$DelayMs)); return }
   $clock = [System.Diagnostics.Stopwatch]::StartNew()
   do {
     try {
@@ -2093,6 +2094,7 @@ function Read-ViaAcknowledgedSignedReceipt([string]$RequestId,[byte[]]$ReceiptKe
 }
 
 function Poll-SignedProposalOnce([int]$WaitMs = 0) {
+  if ($script:CompanionContext.IsLaboratory) { return }
   try {
     if (-not (Flush-SignedProposalReceipt)) { return }
     if (Test-ViaLocalSlotQuarantined) { return }
@@ -2341,6 +2343,7 @@ function Invoke-DevExecutorControl([ValidateSet('Start','Stop','Restart')][strin
 # window may submit only a local allowlisted action, not shell or cloud code.
 $script:DevExecutorLastRequest = ''
 function Receive-DevExecutorControl {
+  if ($script:CompanionContext.IsLaboratory) { return }
   $requestFile = Join-Path $MelDir 'dev-executor-request.json'
   if (-not [IO.File]::Exists($requestFile)) { return }
   $processing = $requestFile + '.' + [Guid]::NewGuid().ToString('N')
@@ -6684,6 +6687,7 @@ function Test-ViaEnginePreviewLocalSafety {
   } catch { return $false }
 }
 function Invoke-ViaEnginePreviewOnce {
+  if ($script:CompanionContext.IsLaboratory) { return }
   $name=[string]$env:MEL_VIA_OBSERVATION_ENGINE_PIPE
   if ($name -cnotmatch '\AVIA\.Companion\.EnginePreview\.[0-9a-f]{32}\z' -or $ParentPid -le 0 -or
       $script:MelExitRequested -or $Headless -or $script:LocalStatusRemoteHalted -ne $false) { return }
@@ -7375,6 +7379,7 @@ function Test-CompanionVersionNewer([string]$Current, [string]$Candidate) {
 }
 $script:CompanionAccessRecoveryAt = [datetime]::MinValue
 function Invoke-CompanionAccessRecovery {
+  if ($script:CompanionContext.IsLaboratory) { return }
   # Authenticated rescue for the existing PC connection. It never claims a
   # command and it never runs a shell. It moves the local blockers aside and,
   # when this server has a newer engine, installs that exact served script.
@@ -8010,6 +8015,7 @@ function Process-Command($command) {
 $trayResources = $null
 
 function Start-HiddenImageEngine {
+  if ($script:CompanionContext.IsLaboratory) { return }
   try {
     try {
       Invoke-WebRequest 'http://127.0.0.1:7860/sdapi/v1/sd-models' -UseBasicParsing -TimeoutSec 2 | Out-Null
@@ -8082,7 +8088,7 @@ while (-not $script:MelExitRequested) {
     $script:LastGenericReceiptAckId = $null
     $script:LastSignedReceiptAckId = $null
     $genericReceiptReady = Flush-CommandResult
-    $signedReceiptReady = Flush-SignedProposalReceipt
+    $signedReceiptReady = if ($script:CompanionContext.IsLaboratory) { $true } else { Flush-SignedProposalReceipt }
     Complete-ViaExecutionIntent
     if (-not $genericReceiptReady -or -not $signedReceiptReady) {
       # Flush-CommandResult already sets a precise bounded failure state.
@@ -8093,7 +8099,7 @@ while (-not $script:MelExitRequested) {
     }
     Poll-SignedProposalOnce $proposalWait
     # A signed action may have produced a new unacknowledged receipt.
-    if (-not (Flush-SignedProposalReceipt)) {
+    if (-not $script:CompanionContext.IsLaboratory -and -not (Flush-SignedProposalReceipt)) {
       $script:CommandQueueState = "receipt_pending"
       $retryDelayMs = 2000
       continue

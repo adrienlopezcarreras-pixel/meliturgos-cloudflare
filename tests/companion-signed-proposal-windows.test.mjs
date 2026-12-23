@@ -113,9 +113,10 @@ test('signed proposal polling runs inside the existing Companion supervision loo
     'continue',
     'Release-CompanionQueueBlockers',
     'Invoke-CompanionAccessRecovery',
-    '$genericReceiptReady = Flush-CommandResult', '$signedReceiptReady = Flush-SignedProposalReceipt',
+    '$genericReceiptReady = Flush-CommandResult',
+    '$signedReceiptReady = if ($script:CompanionContext.IsLaboratory) { $true } else { Flush-SignedProposalReceipt }',
     'Poll-SignedProposalOnce $proposalWait',
-    'if (-not (Flush-SignedProposalReceipt))', 'if (-not (Flush-CommandResult))',
+    'if (-not $script:CompanionContext.IsLaboratory -and -not (Flush-SignedProposalReceipt))', 'if (-not (Flush-CommandResult))',
     'Invoke-MelJson -Path "/api/computer/v1/commands"',
     'Start-ViaExecutionIntent "generic"', 'Process-Command $reply.command',
     'finally {', '$executionCycle.Dispose()'];

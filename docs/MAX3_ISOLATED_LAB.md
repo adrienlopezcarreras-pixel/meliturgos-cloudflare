@@ -15,6 +15,8 @@ Les jonctions, les processus et l'appairage ne sont pas encore qualifiés :
 ces protections n'autorisent pas le démarrage.
 Le moteur PowerShell utilise lui aussi un contexte de chemins et de
 configuration ; son bridge historique est interdit en contexte laboratoire.
+Les propositions signées, le pipe d'observation, l'actualisation automatique
+et le moteur d'image sont également désactivés dans ce contexte.
 La transmission de ce contexte aux enfants n'est pas encore implémentée.
 
 Ce laboratoire ne déploie rien et ne modifie ni les données ni les secrets
