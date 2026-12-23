@@ -441,6 +441,10 @@ test('MAX3 routes the saved Qwen edit to one fenced git command and reports its 
   env.MAX3_QWEN_MODEL_DIGEST = 'b'.repeat(64);
   assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_GIT_COMMITTED');
   assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n, 2);
+  await db.prepare("UPDATE dev_jobs SET result_json=json_remove(result_json,'$.max3_git') WHERE id=?")
+    .bind(job.id).run();
+  await assert.rejects(runAutonomyRuntimeTick(env, { repository }), { code: 'MAX3_JOURNAL_RECONCILIATION_REQUIRED' });
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n, 2);
 }, { roadmapId: 'MEL-AUDIT-03' }));
 
 test('MAX3 git admission and running authority do not depend on inference readiness', () => fixture(async context => {

@@ -49,6 +49,11 @@ async function syncMissionJournal(db, job, task, authorization, target, receipts
     fail('MAX3_JOURNAL_ASSIGNMENT_MISMATCH');
   const targetIndex = journalSteps.findIndex(step => step.to === target);
   if (targetIndex < 0) fail('MAX3_JOURNAL_TARGET_INVALID');
+  const commandEvidence = {
+    ...(job.result_json?.max3_coder?.command_id ? { coder: `command:${job.result_json.max3_coder.command_id}` } : {}),
+    ...(job.result_json?.max3_git?.command_id ? { git: `command:${job.result_json.max3_git.command_id}` } : {}),
+    ...receipts,
+  };
   for (let attempt = 0; attempt < 12; attempt++) {
     const index = mission.state === 'RECEIVED' ? -1 : journalSteps.findIndex(step => step.to === mission.state);
     if ((index === -1 && mission.state !== 'RECEIVED') || mission.version !== index + 1 ||
@@ -63,7 +68,7 @@ async function syncMissionJournal(db, job, task, authorization, target, receipts
           event.to !== step.to || event.version !== i + 1 || event.reason !== step.reason ||
           event.result !== null || (step.evidence
             ? !/^command:[0-9a-f-]{36}$/.test(event.evidence || '') ||
-              (receipts[step.evidence] && receipts[step.evidence] !== event.evidence)
+              commandEvidence[step.evidence] !== event.evidence
             : event.evidence !== null))
         fail('MAX3_JOURNAL_RECONCILIATION_REQUIRED');
       if (event.evidence) recordedEvidence.push(event.evidence);
@@ -72,7 +77,7 @@ async function syncMissionJournal(db, job, task, authorization, target, receipts
       fail('MAX3_JOURNAL_RECONCILIATION_REQUIRED');
     if (index >= targetIndex) return mission;
     const step = journalSteps[index + 1];
-    const evidence = step.evidence ? receipts[step.evidence] : null;
+    const evidence = step.evidence ? commandEvidence[step.evidence] : null;
     if (step.evidence && !evidence) fail('MAX3_JOURNAL_EVIDENCE_REQUIRED');
     try {
       ({ mission } = await journal.transition({ id: job.id, expectedVersion: mission.version,
