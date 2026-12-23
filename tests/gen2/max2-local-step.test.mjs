@@ -9,6 +9,7 @@ import {ensureCompanionSovereigntyTables} from '../../src/portability/companion-
 import {tryAcquireAutonomyRuntimeLease} from '../../src/evolution/autonomy-runtime-lease.js';
 import {createMax2LocalOperation,runMax2LocalCandidateStep} from '../../src/evolution/max2-local-step.js';
 import {evaluateQueuedOptionalComputeClaim} from '../../src/devices/companion-compute-admission.js';
+import {evaluateMax2PreflightContextBudget} from '../../src/evolution/max2-context-budget.js';
 import {max2ContextualTeacherReply} from '../helpers/max2-context-evidence.mjs';
 const workerSha='a'.repeat(40),candidateSha='b'.repeat(40),model='qwen2.5:1.5b';
 const inputs={messages:[{role:'user',content:'isolated test'}],max_tokens:64};
@@ -96,6 +97,30 @@ test('local candidate binds durable receipt before atomic Companion dispatch and
  assert.equal((await run()).resultDigest,result.resultDigest);
  assert.equal(dispatches(),1);
  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n,1);
+}));
+test('effective allocation, not theoretical context, blocks an oversized prompt before dispatch',()=>fixture(async({run,dispatches,db})=>{
+ const theoreticalContextTokens=32768,observedContextTokens=16384,promptTokens=17000,overheadTokens=128;
+ assert.ok(promptTokens+inputs.max_tokens+overheadTokens<theoreticalContextTokens);
+ let preflights=0;
+ const result=await run({contextPreflight:async({operation,profile})=>{
+  preflights++;
+  const observedAt=Date.now(),promptBytes=60000;
+  const expected={model:operation.model,modelDigest:operation.modelDigest,promptDigest:operation.requestDigest,
+   deviceId:operation.deviceId,preflightId:'synthetic-preflight',templateDigest:'c'.repeat(64),
+   optionsDigest:'e'.repeat(64),requestedContextTokens:observedContextTokens};
+  const budget=evaluateMax2PreflightContextBudget({expected,now:observedAt,promptBytes,transportLimitBytes:100000,
+   outputTokens:inputs.max_tokens,overheadTokens,
+   allocation:{...expected,status:'OBSERVED',phase:'PREFLIGHT',observedAt,observedContextTokens},
+   tokenization:{...expected,kind:'EXACT_RENDERED_PROMPT',phase:'PREFLIGHT',observedAt,promptTokens,promptBytes}});
+  assert.equal(budget.kind,'DECOMPOSE');
+  assert.equal(budget.availablePromptTokens,observedContextTokens-inputs.max_tokens-overheadTokens);
+  return {...budget,operationId:operation.operationId,requestDigest:operation.requestDigest,
+   deviceId:operation.deviceId,modelDigest:operation.modelDigest,profile,outputTokens:inputs.max_tokens,observedAt};
+ }});
+ assert.equal(result.code,'MAX2_ROADMAP_PLAN_CONTEXT',JSON.stringify(result));
+ assert.equal(preflights,1);
+ assert.equal(dispatches(),0);
+ assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n,0);
 }));
 test('local candidate refuses busy CPU, missing cutover and changed request without dispatch',()=>fixture(async({run,dispatches,db,metadata})=>{
  assert.equal((await run({verifyOwnerCutover:async()=>false})).code,'MAX2_LOCAL_FENCE_BLOCKED');
