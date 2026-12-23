@@ -13,6 +13,9 @@ et le laboratoire. Il impose au laboratoire une URL locale et un préfixe
 d'identité exacts, neutralise Startup et refuse les auxiliaires non isolés.
 Les jonctions, les processus et l'appairage ne sont pas encore qualifiés :
 ces protections n'autorisent pas le démarrage.
+Le moteur PowerShell utilise lui aussi un contexte de chemins et de
+configuration ; son bridge historique est interdit en contexte laboratoire.
+La transmission de ce contexte aux enfants n'est pas encore implémentée.
 
 Ce laboratoire ne déploie rien et ne modifie ni les données ni les secrets
 de production. Il ne démontre pas à lui seul l'accès de Companion ou

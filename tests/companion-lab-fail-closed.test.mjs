@@ -45,4 +45,7 @@ test('PowerShell laboratory opt-in refuses before reading production credentials
   for (const action of ['Add-Type -AssemblyName', '$MelDir =', '$config =', '$Token =']) {
     assert.ok(assets.indexOf(action) > refusal, action);
   }
+  assert.match(assets, /\$MelDir = \$script:CompanionContext\.DataDirectory/);
+  assert.match(assets, /\$script:ResultJournal = Join-Path \$MelDir /);
+  assert.match(assets, /function Ensure-DevExecutor \{\s*if \(\$script:CompanionContext\.IsLaboratory\) \{ \$script:DevExecutorCode = "DISABLED_LAB"; return \}/);
 });

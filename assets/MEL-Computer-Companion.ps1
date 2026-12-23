@@ -3,6 +3,25 @@
   [switch]$Max3Lab
 )
 
+function New-CompanionExecutionContext([bool]$Laboratory, [string]$LocalAppData) {
+  if ([string]::IsNullOrWhiteSpace($LocalAppData) -or -not [IO.Path]::IsPathRooted($LocalAppData)) {
+    throw "COMPANION_LOCAL_APPDATA_INVALID"
+  }
+  $directory = if ($Laboratory) { "MEL-Max3-Lab" } else { "MEL" }
+  [pscustomobject]@{
+    IsLaboratory = $Laboratory
+    DataDirectory = Join-Path $LocalAppData $directory
+    RequiredServer = if ($Laboratory) { "http://127.0.0.1:17693" } else { $null }
+    RequiredComputerIdPrefix = if ($Laboratory) { "max3-lab-" } else { $null }
+  }
+}
+
+function Test-CompanionContextConfiguration($Context, [string]$Server, [string]$ComputerId) {
+  if (-not $Context.IsLaboratory) { return $true }
+  return ($Server -ceq $Context.RequiredServer -and
+    $ComputerId.Length -le 80 -and $ComputerId -cmatch '^max3-lab-[a-z0-9-]+$')
+}
+
 if ($Max3Lab -or $env:MEL_LAB_MODE -eq "1") {
   throw "MAX3_LAB_ISOLATION_NOT_IMPLEMENTED"
 }
@@ -13,7 +32,8 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Net.Http
 
-$MelDir = Join-Path $env:LOCALAPPDATA "MEL"
+$script:CompanionContext = New-CompanionExecutionContext $false $env:LOCALAPPDATA
+$MelDir = $script:CompanionContext.DataDirectory
 $ConfigPath = Join-Path $MelDir "computer.json"
 
 if (-not (Test-Path $ConfigPath)) {
@@ -22,6 +42,9 @@ if (-not (Test-Path $ConfigPath)) {
 }
 
 $config = Get-Content -Raw -Encoding UTF8 $ConfigPath | ConvertFrom-Json
+if (-not (Test-CompanionContextConfiguration $script:CompanionContext ([string]$config.server_url) ([string]$config.computer_id))) {
+  throw "MAX3_LAB_CONFIGURATION_INVALID"
+}
 
 function Unprotect-Text([string]$value) {
   $cipher = [Convert]::FromBase64String($value)
@@ -2237,6 +2260,7 @@ function Stop-DevExecutor {
 }
 
 function Ensure-DevExecutor {
+  if ($script:CompanionContext.IsLaboratory) { $script:DevExecutorCode = "DISABLED_LAB"; return }
   $enabled = $false
   $repo = ""
   try {
@@ -6255,7 +6279,7 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
 
 # One command is executed at a time. Keep its terminal outcome until MEL confirms it.
 # DPAPI protects the local record for the signed-in Windows user.
-$script:ResultJournal = Join-Path (Join-Path $env:LOCALAPPDATA "MEL") ("result-" + ($ComputerId -replace '[^a-zA-Z0-9_.-]','_') + ".bin")
+$script:ResultJournal = Join-Path $MelDir ("result-" + ($ComputerId -replace '[^a-zA-Z0-9_.-]','_') + ".bin")
 $script:SignedReceiptJournal = $script:ResultJournal + ".signed"
 $script:CommandQueueState = "starting"
 $script:LocalStatusRemoteHalted = $null

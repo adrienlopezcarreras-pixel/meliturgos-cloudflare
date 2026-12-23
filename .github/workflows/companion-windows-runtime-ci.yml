@@ -20,6 +20,7 @@ on:
       - 'windows-companion/ViaLocalExecutionFence.cs'
       - 'windows-companion/MEL-Companion.cs'
       - 'tests/windows/companion-execution-context.cs'
+      - 'tests/windows/companion-context-smoke.ps1'
       - 'tests/windows/companion-local-slot-quarantine.ps1'
       - 'tests/windows/companion-local-execution-fence-smoke.cs'
       - '.github/workflows/companion-local-execution-fence.yml'
@@ -67,6 +68,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'COMPANION_EXECUTION_CONTEXT_COMPILE_FAILED' }
           & $test
           if ($LASTEXITCODE -ne 0) { throw 'COMPANION_EXECUTION_CONTEXT_CONTRACT_FAILED' }
+      - name: Test PowerShell execution contexts
+        shell: powershell
+        run: .\tests\windows\companion-context-smoke.ps1
       - name: Select Windows runtime, fence and journal scope
         id: scope
         env:
