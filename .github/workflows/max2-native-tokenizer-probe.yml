@@ -1,0 +1,27 @@
+name: max2-native-tokenizer-probe
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compile-pinned-probe:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Compile Ollama-pinned native tokenizer probe
+        shell: pwsh
+        run: |
+          $result = & ./scripts/max2-build-native-tokenizer-probe.ps1 `
+            -OllamaTag v0.40.25 `
+            -OutputDirectory "$env:RUNNER_TEMP/max2-native-tokenizer-probe"
+          Write-Host $result
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run tokenizer probe contract
+        shell: pwsh
+        run: |
+          node --test tests/gen2/max2-native-tokenizer-probe.test.mjs
