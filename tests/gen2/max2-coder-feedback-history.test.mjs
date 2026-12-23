@@ -190,7 +190,7 @@ test('persisted verified history can influence the next local implementation rec
  const input={phase:'IMPLEMENT',telemetry:{cpu_percent:10},coderIssueStats};
  assert.equal((await selectAdaptiveLocalModel(input)).model,LOCAL_PC_CODER_MODEL);
  const learned=await selectAdaptiveLocalModel({...input,verifiedCoderSuccesses});
- assert.equal(learned.model,LOCAL_PC_MODEL);
+ assert.equal(learned.model,LOCAL_PC_CODER_MODEL);
  assert.equal(learned.activationAuthorized,false);
 });
 

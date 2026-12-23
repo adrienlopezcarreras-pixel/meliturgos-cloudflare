@@ -49,7 +49,8 @@ test('keeps the coder model under medium load for non-high complexity', async ()
     telemetry: { cpu_percent: 40 },
     profile: 'light',
   });
-  assert.equal(result.ok, false);
+  assert.equal(result.ok, true);
+  assert.equal(result.model, LOCAL_PC_CODER_MODEL);
 });
 
 test('refuses selection when resources are insufficient', async () => {
@@ -152,7 +153,7 @@ test('comparable rejection history cannot replace the implementation coder', asy
     [LOCAL_PC_CODER_MODEL, { observations: 10, rejections: 0 }],
     [LOCAL_PC_MODEL, { observations: 10, rejections: 10 }],
   ]);
-  assert.equal((await selectAdaptiveLocalModel({ ...args, telemetry: { cpu_percent: 40 }, coderIssueStats: reversed })).ok, false);
+  assert.equal((await selectAdaptiveLocalModel({ ...args, telemetry: { cpu_percent: 40 }, coderIssueStats: reversed })).model, LOCAL_PC_CODER_MODEL);
   assert.equal((await selectAdaptiveLocalModel({ ...args, telemetry: { cpu_percent: 70 } })).ok, false);
 });
 
@@ -177,7 +178,7 @@ test('pinned eligibility precedes adaptive ranking and never bypasses CPU restri
   }
   const blocked = await recommendPinnedAdaptiveModel({ ...args, modelSpecs: [coder],
     readiness: { ...readiness, adaptive_telemetry: { cpu_percent: 40 } } });
-  assert.equal(blocked.ok, false);
+  assert.equal(blocked.model, LOCAL_PC_CODER_MODEL);
   assert.equal(blocked.cloudFallbackAllowed, false);
 });
 

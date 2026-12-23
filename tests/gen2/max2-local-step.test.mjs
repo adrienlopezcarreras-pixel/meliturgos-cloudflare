@@ -174,7 +174,7 @@ test('canonical local DAG waits without checkpoint churn, resumes once and never
  await seed.save(createWorkDag({id:'local-dag',jobId:operation.jobId,goal:'local qualification',
   candidateBranch:'candidate/mel-clean-autonomy',candidateSha,nodes:[{id:operation.nodeId,kind:'TASK',idempotent:true,
    payload:{schema:'mel.max2.receipt-step/v1',policy:'LOCAL_ONLY',phase:'PLAN',model,deviceId:operation.deviceId,
-    outputLimit:inputs.max_tokens,requestDigest:operation.requestDigest}}]}));
+    modelDigest:operation.modelDigest,outputLimit:inputs.max_tokens,requestDigest:operation.requestDigest}}]}));
  const run=(overrides={})=>runMax2CandidateDag({env:{DB:db},jobId:operation.jobId,candidateSha,workerSha,ownerControlVersion:1,
   teacherRequestId:'teacher-1',leaseOwner:'local-test',executionPolicy:'LOCAL_ONLY',verifyOwnerCutover:async()=>true,
   verifyRuntimeFence:async()=>true,inputsByNode:{[operation.nodeId]:inputs},...overrides});
@@ -205,7 +205,7 @@ test('local read-only observation cannot create a queue command and terminal DAG
  await seed.save(createWorkDag({id:'local-proof-dag',jobId:operation.jobId,goal:'terminal local evidence',
   candidateBranch:'candidate/mel-clean-autonomy',candidateSha,nodes:[{id:operation.nodeId,kind:'TASK',idempotent:true,
    payload:{schema:'mel.max2.receipt-step/v1',policy:'LOCAL_ONLY',phase:'PLAN',model,deviceId:operation.deviceId,
-    outputLimit:inputs.max_tokens,requestDigest:operation.requestDigest}}]}));
+    modelDigest:operation.modelDigest,outputLimit:inputs.max_tokens,requestDigest:operation.requestDigest}}]}));
  const tick=()=>runMax2CandidateDag({env:{DB:db},jobId:operation.jobId,candidateSha,workerSha,ownerControlVersion:1,
   teacherRequestId:'teacher-1',leaseOwner:'local-test',executionPolicy:'LOCAL_ONLY',verifyOwnerCutover:async()=>true,
   verifyRuntimeFence:async()=>true,inputsByNode:{[operation.nodeId]:inputs}});
@@ -503,7 +503,7 @@ test('stored partial MAX2 results are not candidate proof and do not dispatch ag
   assert.equal(observed.cloudFallbackAllowed,false);
   assert.equal(observed.text,undefined);
  }
- const complete=await update({ok:true,done:true,done_reason:'stop',eval_count:64,truncated:false});
+ const complete=await update({ok:true,done:true,done_reason:'stop',eval_count:63,truncated:false});
  assert.equal(complete.kind,'MAX2_LOCAL_RESULT_OBSERVED');
  assert.equal(complete.text,valid.text);
  assert.equal(dispatches(),1);

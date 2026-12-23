@@ -81,8 +81,7 @@ export function isMax2LocalOutputComplete(output, maxTokens) {
   }
   if (Object.hasOwn(output, 'eval_count')) {
     const count = output.eval_count;
-    if (!Number.isSafeInteger(count) || count < 1 || count > maxTokens) return false;
-    if (count === maxTokens && !hasStop) return false;
+    if (!Number.isSafeInteger(count) || count < 1 || count >= maxTokens) return false;
   }
   return true;
 }

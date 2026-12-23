@@ -115,9 +115,6 @@ export async function selectAdaptiveLocalModel({
   let candidates = wantedCap === 'CODE'
     ? KNOWN_LOCAL.filter(m => m.id === LOCAL_PC_CODER_MODEL)
     : KNOWN_LOCAL.filter(m => m.caps.includes(wantedCap));
-  if (resources.load !== 'low' && complexity !== 'high') {
-    candidates = candidates.filter(m => m.id !== LOCAL_PC_CODER_MODEL);
-  }
 
   if (eligibleModelIds !== null) {
     candidates = candidates.filter(m => Array.isArray(eligibleModelIds) && eligibleModelIds.includes(m.id));
