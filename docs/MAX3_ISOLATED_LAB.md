@@ -238,14 +238,67 @@ EXE contenant les mêmes octets signés. Le mode local `-EngineOnly` peut
 signer un moteur après ses contrôles, mais ne recompile pas cet EXE : ne pas
 présenter ce stage comme un paquet complet prêt à installer.
 
-Si une signature GitHub sans publication est préférée, une **proposition à
-approuver séparément** devra utiliser un workflow de confiance hors contrôle
-du code de PR, un SHA et des artefacts figés et vérifiés, une approbation
-indépendante du propriétaire avant accès à la clé, des permissions minimales
-et un artefact de qualification sans création de release. Elle devra
-conserver l'ordre signature du moteur → compilation de l'EXE → signature →
-vérifications et ne pas exécuter du code arbitraire de PR avec les secrets.
-Aucun workflow de signature n'a été modifié ni déclenché ici.
+La proposition `max3-qualification-signing.yml` et son précontrôle
+`scripts/ci/max3-qualification-signing-preflight.mjs` sont dans la branche de
+la PR. Ils ne constituent pas encore un workflow de confiance opérationnel :
+GitHub doit disposer du workflow sur la branche par défaut, et son
+environnement protégé doit être configuré **avant** tout secret ou lancement.
+La PR MAX3 ne doit pas être fusionnée pour cette seule raison. Un changement
+séparé et revu du workflow et du précontrôle sur `main` est nécessaire ; seul
+le propriétaire peut autoriser sa promotion.
+
+Après revue de ce changement séparé, l'administrateur doit configurer
+l'environnement `max3-qualification-signing` dans
+[Settings → Environments](https://github.com/adrienlopezcarreras-pixel/meliturgos-cloudflare/settings/environments)
+avec le propriétaire comme seul approbateur obligatoire, l'interdiction du
+contournement administrateur et une seule règle de branche sélectionnée :
+`main` (type branche, pas de wildcard ni de tag). Le certificat autorisé
+peut ensuite être fourni par le circuit approuvé, uniquement comme secrets
+**de cet environnement** :
+`MAX3_QUALIFICATION_PFX_BASE64` et `MAX3_QUALIFICATION_PFX_PASSWORD`. Ne pas
+créer ces noms comme secrets de dépôt et ne pas modifier les secrets de
+production. La décision d'utiliser le certificat appartient au propriétaire.
+Si les règles imposent l'interdiction d'auto-approbation, ce workflow ne
+pourra pas être approuvé par son déclencheur : ne pas affaiblir la protection.
+
+Une fois le workflow de confiance et l'environnement effectivement en place,
+le propriétaire peut le déclencher depuis
+[Actions → MAX3 qualification signing](https://github.com/adrienlopezcarreras-pixel/meliturgos-cloudflare/actions/workflows/max3-qualification-signing.yml)
+sur `main` avec le HEAD exact de la PR #4401, la version native et l'empreinte
+de signataire approuvée indépendamment. Avant d'approuver le job protégé,
+l'approbateur doit examiner le code et vérifier que le SHA affiché est bien
+celui revu. Le contrôle refuse notamment un autre acteur, un `main` non
+protégé, un HEAD de PR différent, un environnement sans approbation du
+propriétaire, autorisant un contournement administrateur ou ouvert à d'autres
+branches. Il refuse aussi des scripts de construction/signature différents de
+ceux du `main` de confiance.
+Après l'approbation, le job relit la configuration de l'environnement et
+l'historique GitHub de l'exécution : une seule approbation du propriétaire
+pour l'identifiant de cet environnement est requise. Une relance (`rerun`)
+est refusée ; lancer une nouvelle exécution à approuver.
+
+Depuis PowerShell, après ces seuls prérequis, le déclenchement équivalent est :
+
+```powershell
+$sourceSha = '<SHA_HEAD_PR_4401_REVU>'
+$approvedSigner = '<EMPREINTE_SIGNATAIRE_APPROUVEE>'
+if ($sourceSha -cnotmatch '^[0-9a-f]{40}$' -or $approvedSigner -cnotmatch '^[0-9A-F]{40}$') { throw 'Approbations exactes manquantes.' }
+gh workflow run max3-qualification-signing.yml --repo adrienlopezcarreras-pixel/meliturgos-cloudflare --ref main -f "source_sha=$sourceSha" -f 'version=2.3.25' -f "expected_signer_thumbprint=$approvedSigner"
+if ($LASTEXITCODE -ne 0) { throw 'Déclenchement refusé.' }
+```
+
+La version doit être remplacée uniquement si elle correspond à la version
+native du SHA revu. L'approbation du job se fait dans l'exécution Actions
+correspondante, après contrôle des paramètres. Ne pas remplacer les valeurs
+entre chevrons par des valeurs simplement observées sans approbation.
+
+Le job signe le moteur avant la compilation de l'EXE, contrôle les
+signatures, le manifeste et les octets du moteur embarqué, puis produit
+l'artefact `MEL-MAX3-qualification-<version>-<source_sha>`, sans release ni
+déploiement. Son `qualification-proof.json` contient les empreintes calculées ;
+elles doivent encore être revues indépendamment avant utilisation. Le workflow
+proposé n'a pas été déclenché, l'environnement n'existe pas actuellement et
+aucun paquet signé n'a été produit.
 
 ### Coexistence sur le PC réel : pas encore autorisée
 
