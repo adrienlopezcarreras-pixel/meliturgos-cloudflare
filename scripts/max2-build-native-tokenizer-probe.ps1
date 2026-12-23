@@ -46,7 +46,8 @@ if ([string]::IsNullOrWhiteSpace($IncludeDirectory)) {
     '^17\.' { 'Visual Studio 17 2022'; break }
     default { throw "Unsupported or missing VisualStudioVersion: $env:VisualStudioVersion" }
   }
-  & $cmake -S $llamaRoot -B $build -G $generator -A x64 `
+  & $cmake -S (Join-Path $ollamaRoot 'llama\server') -B $build -G $generator -A x64 `
+    "-DFETCHCONTENT_SOURCE_DIR_LLAMA_CPP=$llamaRoot" -DOLLAMA_LLAMA_CPP_SKIP_COMPAT_PATCH=ON `
     -DBUILD_SHARED_LIBS=ON -DGGML_NATIVE=OFF -DLLAMA_BUILD_TESTS=OFF `
     -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_CURL=OFF
   if ($LASTEXITCODE -ne 0){throw "llama.cpp configure failed"}
