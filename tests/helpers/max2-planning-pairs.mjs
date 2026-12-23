@@ -3,10 +3,52 @@ import assert from 'node:assert/strict';
 import {planSha256} from '../../src/portability/atomic-dispatch.mjs';
 import {signWorkDagCheckpoint} from '../../src/work/work-dag.js';
 
+export async function inspectControlHistory(f,prior,read){
+ const {inspectInterruptedPlan}=await import('../../src/evolution/max2-local-teacher-review.js');
+ const inspect=()=>inspectInterruptedPlan({env:f.env,job:prior,policy:f.policy});
+ const proof=await inspect();
+ assert.ok(proof);
+ assert.equal(proof.commands.length,5);
+ const first=await f.db.prepare("SELECT result_json FROM computer_commands WHERE id='planned-0'").first();
+ await f.db.prepare("UPDATE computer_commands SET result_json='{}' WHERE id='planned-0'").run();
+ assert.equal(await inspect(),null);
+ await f.db.prepare("UPDATE computer_commands SET result_json=? WHERE id='planned-0'").bind(first.result_json).run();
+ assert.ok(await inspect());
+ assert.deepEqual(await read(),prior);
+}
+export async function parkControlHistory(f,prior,read){
+ const {parkInterruptedPlan}=await import('../../src/evolution/max2-incomplete-code.js');
+ await f.db.prepare("UPDATE computer_devices SET metadata=json_set(metadata,'$.engine_heartbeat_at',?,'$.local_compute_telemetry.observed_at',?) WHERE id='pc-1'")
+  .bind(Date.now(),Date.now()).run();
+ const attempt=()=>parkInterruptedPlan({env:f.env,job:prior,runtimeLeaseOwner:f.lease});
+ const first=await f.db.prepare("SELECT result_json FROM computer_commands WHERE id='planned-0'").first();
+ const batch=f.db.batch;
+ let raced=false;
+ f.db.batch=async commands=>{
+  if(commands.length===3){
+   raced=true;
+   await f.db.prepare("UPDATE computer_commands SET result_json='{}' WHERE id='planned-0'").run();
+  }
+  return batch.call(f.db,commands);
+ };
+ try{assert.equal(await attempt(),null);assert.ok(raced);}
+ finally{f.db.batch=batch;await f.db.prepare("UPDATE computer_commands SET result_json=? WHERE id='planned-0'").bind(first.result_json).run();}
+ assert.deepEqual(await read(),prior);
+ const result=await attempt();
+ assert.equal(result?.kind,'LOCAL_TEACHER_STALE_ARCHIVED',JSON.stringify(result));
+ const saved=await read();
+ assert.equal(saved.status,'PLANNING');
+ const archive=await f.db.prepare('SELECT metadata_json FROM dev_bridge_state WHERE bridge_id=?').bind(saved.result_json.max2_control_interruption.archive).first();
+ assert.deepEqual(JSON.parse(archive.metadata_json).job,JSON.parse(JSON.stringify(prior)));
+ assert.equal(f.dispatches(),2);
+}
+
 export function planningPairFixture({planInputs,rotatedApproval,fixture}){
 async function completedPlans(f,j,variant){
  const expired=variant==='next-expired';
+ const control=variant==='next-control';
  if(expired)variant=args=>expiredSecond(args,null,'COMPANION_SOVEREIGNTY_TIMEOUT');
+ if(control)variant=({db,journal})=>db.prepare("UPDATE computer_commands SET error_code='SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED',result_json='{\"outputs\":[]}' WHERE id=?").bind(journal[1].commandId).run();
  const {WorkDagRunner,workMissionReceipt}=await import('../../src/work/work-dag.js');
  const {dag,ops,messages,deviceId,shape}=await planInputs(f,j);
  const journal=[];
@@ -14,7 +56,7 @@ async function completedPlans(f,j,variant){
  const store={save:async d=>saved=await signWorkDagCheckpoint(d),load:async()=>saved};
  const runner=new WorkDagRunner({store,executors:{TASK:async node=>{
   const i=journal.length,op=ops[i],created=Date.now()-6000+2000*i,deadline=created+110000;
-  const prefix=expired||variant==='next'?'next-':'';
+  const prefix=expired||control||variant==='next'?'next-':'';
   const commandId=prefix+'planned-'+i,sessionId=prefix+'session-'+i;
   const payload={model:op.model,model_digest:op.modelDigest,messages,max_tokens:f.policy.modelSpecs[i].outputLimit,
    local_only:true,temperature:0,required_compute_profile:'light',owner_inference_deadline_ms:deadline,...shape};

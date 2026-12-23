@@ -185,7 +185,9 @@ async function liveAfterInterruption(env,job,row,last,end,policy,intent=null){
  if(active.success===false||!Array.isArray(active.results)||active.results.length>1)return null;
  let prior=null;
  if(active.results.length){
-  if(active.results[0].status!=='RUNNING'||last.nodeId!=='max2-plan-1'||job.result_json.max2_local_journal.length!==1)return null;
+  const second=last.nodeId==='max2-plan-2'&&job.result_json.max2_local_journal.length===2;
+  const first=last.nodeId==='max2-plan-1'&&job.result_json.max2_local_journal.length===1;
+  if(active.results[0].status!=='RUNNING'||(!first&&!second))return null;
   const raw=await db.prepare("SELECT state_json FROM mel_sovereignty_runtime_state WHERE id='companion-ai-prevalidation:remote-receipt'").first();
   const slot=JSON.parse(raw?.state_json||'null');
   if(slot?.schema!=='mel.ai.remote-receipt/v1'||slot.status!=='SETTLED'||slot.dispatch_phase!=='DISPATCHING'||
@@ -195,11 +197,12 @@ async function liveAfterInterruption(env,job,row,last,end,policy,intent=null){
      slot.diagnosis?.command_id!==last.commandId||slot.diagnosis?.device_id!==last.deviceId||
      slot.diagnosis?.outcome!=='FAILED')return null;
   const now=Date.now(),created=job.result_json.work_dag.created_at;
+  const verifiedCommand=second?job.result_json.max2_local_journal[0].commandId:null;
   const isolation=await inspectPriorIsolation({env,policy,command:active.results[0].id,device:last.deviceId,
-   created,revision:job.updated_at,now,terminalCommand:last.commandId});
+   created,revision:job.updated_at,now,terminalCommand:last.commandId,verifiedCommand});
   if(!isolation)return null;
   prior={...priorIsolationMutationFence({isolation,created,revision:job.updated_at,now,
-   terminalCommand:last.commandId,slotRaw:raw.state_json}),commandId:active.results[0].id};
+   terminalCommand:last.commandId,verifiedCommand,slotRaw:raw.state_json}),commandId:active.results[0].id};
  }
  return {bindings:[last.deviceId,device.metadata,meta.engine_heartbeat_at,intent?.expiresAt??auth.grant.expiresAt,last.deviceId,
    ...(prior?[prior.commandId]:[])],prior};

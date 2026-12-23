@@ -33,7 +33,7 @@ function planningReply(n,mode){
  if(n===11||n===8&&mode==='plan valid')return {check:'env.history?.length > 0',fixture:{history:[1]}};
 }
 export function registerCodeRejection({fixture,sha,oldIsolatedReview}){
- for(const mode of ['in place','after release','yield','interrupt','exhausted','plan pair','plan native','plan valid','plan repeat','plan switch','learned','control first','control second','control coder','control unavailable first','control unavailable second','control unavailable coder','control isolated first','control rotated isolated first','control release isolated first','control owner cancel isolated first','control owner skip isolated first',...Object.keys(interruptions)])test('V7 code rejection reopens only a confirmed invalid proposal '+mode,()=>fixture(async f=>{
+ for(const mode of ['in place','after release','yield','interrupt','exhausted','plan pair','plan native','plan valid','plan repeat','plan switch','learned','control first','control second','control coder','control unavailable first','control unavailable second','control unavailable coder','control isolated first','control isolated second','control rotated isolated first','control release isolated first','control owner cancel isolated first','control owner skip isolated first',...Object.keys(interruptions)])test('V7 code rejection reopens only a confirmed invalid proposal '+mode,()=>fixture(async f=>{
   const rotate=mode==='after release'||mode==='unclaimed'||mode==='cancelledAfterRelease';
   const ownerAction=mode.startsWith('control owner ')?mode.split(' ')[2]:null;
   const rotated=Boolean(ownerAction)||mode==='control rotated isolated first'||mode==='control release isolated first';
@@ -53,7 +53,7 @@ export function registerCodeRejection({fixture,sha,oldIsolatedReview}){
   control.max2_continuity={schema:'mel.max2.continuity/v1',ownerVersion:control.owner_control_version,
    decisionAt:control.owner_control_version,deliveryRun:17,policy:f.policy};
   await write(control);
-  if(mode.includes('isolated first'))await oldIsolatedReview(f);
+  if(mode.includes('isolated'))await oldIsolatedReview(f);
   const paths=new Set(item.code_paths.flatMap(file=>proofImports(readFileSync(file,'utf8')).map(
    dep=>posix.join(posix.dirname(file),dep))));
   const tree=[...paths].map(path=>({path,type:'blob',mode:'100644',sha:'a'.repeat(40),size:statSync(path).size}));
@@ -161,7 +161,7 @@ export function registerCodeRejection({fixture,sha,oldIsolatedReview}){
    await db.prepare("UPDATE computer_devices SET metadata=json_set(metadata,'$.local_compute_telemetry.active_jobs',1) WHERE id='pc-1'").run();
    assert.equal(await attempt(),null);
    await db.prepare("UPDATE computer_devices SET metadata=? WHERE id='pc-1'").bind(device.metadata).run();
-   if(mode.includes('isolated first')){
+   if(mode.includes('isolated')){
     const archive=await db.prepare("SELECT id,state_json FROM mel_sovereignty_runtime_state WHERE id GLOB 'max2:inference-isolated:*'").first();
     await db.prepare("UPDATE mel_sovereignty_runtime_state SET state_json=json_set(state_json,'$.replay_safe',json('true')) WHERE id=?").bind(archive.id).run();
     assert.equal(await attempt(),null);
@@ -201,6 +201,21 @@ export function registerCodeRejection({fixture,sha,oldIsolatedReview}){
      await db.prepare("UPDATE mel_sovereignty_runtime_state SET state_json=? WHERE id='companion-ai-prevalidation:remote-receipt'").bind(slot.state_json).run();
     }
     assert.deepEqual(await read(),before);
+    if(turn===3){
+     const firstId=before.result_json.max2_local_journal[0].commandId;
+     const first=await db.prepare("SELECT result_json FROM computer_commands WHERE id=?").bind(firstId).first();
+     raced=false;
+     db.batch=async commands=>{
+      if(commands.length===3){
+       raced=true;
+       await db.prepare("UPDATE computer_commands SET result_json='{}' WHERE id=?").bind(firstId).run();
+      }
+      return batch.call(db,commands);
+     };
+     try{assert.equal(await attempt(),null);assert.ok(raced);}
+     finally{db.batch=batch;await db.prepare("UPDATE computer_commands SET result_json=? WHERE id=?").bind(first.result_json,firstId).run();}
+     assert.deepEqual(await read(),before);
+    }
     raced=false;
     db.batch=async commands=>{
      if(commands.length===3){
