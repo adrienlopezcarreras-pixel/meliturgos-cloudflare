@@ -15,6 +15,7 @@ import {coreMessages} from '../../src/evolution/max2-coordination.js';
 import {singleFlightAutonomyMission} from '../../src/evolution/provider-exhaustion-rotation.js';
 import {AutonomySupervisor} from '../../src/evolution/autonomy-supervisor.js';
 import {recordAutonomyProgressWatchdog} from '../../src/evolution/autonomy-progress-watchdog.js';
+import {renewAutonomyRuntimeLease} from '../../src/evolution/autonomy-runtime-lease.js';
 
 const item=proofRecipeRoadmapItem({id:'GEN2-06',title:'Conversation Service',priority:'P0'});
 const plan={decision:'IMPLEMENT',path:item.code_paths[0],live_checks:'',fix:'check history',reuse:'conversation service',
@@ -29,8 +30,9 @@ function planningReply(n,mode){
  if((n===9||n===10)&&mode==='plan pair')return labels;
  if(n===6)return mode==='plan native'?{...nativePlan,FICHIERS:'src/wrong.js'}:{...plan,path:'src/wrong.js'};
  if(n===7)return mode==='plan native'?{...nativePlan,TESTS:''}:mode==='plan valid'?plan:{...plan,test:''};
+ if(mode==='plan repeat'&&(n===12||n===13))return {...details,risk:''};
  if(n===9||n===10)return mode==='plan repeat'?{...details,risk:''}:details;
- if(n===11||n===8&&mode==='plan valid')return {check:'env.history?.length > 0',fixture:{history:[1]}};
+ if(n===11&&mode!=='plan repeat'||n===8&&mode==='plan valid')return {check:'env.history?.length > 0',fixture:{history:[1]}};
 }
 export function registerCodeRejection({fixture,sha,oldIsolatedReview}){
  for(const mode of ['in place','after release','yield','interrupt','exhausted','plan pair','plan native','plan valid','plan repeat','plan switch','learned','control first','control second','control coder','control unavailable first','control unavailable second','control unavailable coder','control isolated first','control isolated second','control rotated isolated first','control release isolated first','control owner cancel isolated first','control owner skip isolated first',...Object.keys(interruptions)])test('V7 code rejection reopens only a confirmed invalid proposal '+mode,()=>fixture(async f=>{
@@ -77,6 +79,7 @@ export function registerCodeRejection({fixture,sha,oldIsolatedReview}){
    // The long budget test spans multiple telemetry windows. Emulate a
    // fresh idle heartbeat on each tick, without changing production limits.
    const at=Date.now();
+   if(mode==='exhausted')assert.equal(await renewAutonomyRuntimeLease({db,owner:f.lease,now:at}),true);
    await db.prepare("UPDATE computer_devices SET last_seen_at=?,metadata=json_set(metadata,'$.engine_heartbeat_at',?,'$.local_compute_telemetry.observed_at',?) WHERE id='pc-1'")
     .bind(at,at,at).run();
    const advance=()=>runAutonomyRuntimeTick(env,{repository:canonical,epochMs:0,runtimeLeaseOwner:f.lease,fetchImpl,roadmap});
@@ -500,6 +503,19 @@ export function registerCodeRejection({fixture,sha,oldIsolatedReview}){
      plan.issues=['LENGTH'];
      plan.archived_at--;
      assert.equal(notices().length,0);
+     plan.archived_at++;
+     assert.equal((await tick()).max2?.kind,'TEACHER_REQUEST_QUEUED');
+     for(let n=0;n<16&&(await read()).result_json.max2_plan_recovery?.attempt!==3;n++)last=await tick();
+     const repeated=await read();
+     assert.equal(repeated.status,'QUEUED',JSON.stringify(last.max2||last.progress));
+     assert.equal(repeated.result_json.autonomy_queue_pass.round,3);
+     assert.equal(repeated.result_json.autonomy_queue_pass.recovery,'plan');
+     assert.equal(repeated.result_json.max2_plan_recovery.attempt,3);
+     const nextWatchdog=await recordAutonomyProgressWatchdog(db,last,{maxAutonomy:true,now:repeated.updated_at+1});
+     const nextControl=JSON.parse((await db.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first()).metadata_json);
+     const nextNotices=coreMessages({control:nextControl,jobs:[repeated],watchdog:nextWatchdog,now:repeated.updated_at+10});
+     assert.match(nextNotices.find(m=>m.key.startsWith('plan-deferred-'))?.text||'',/prochain passage/);
+     assert.ok(await canonical.resumeSecondPassQueued(repeated.id,{expected:repeated}));
      return;
     }
    }
@@ -570,17 +586,22 @@ export function registerCodeRejection({fixture,sha,oldIsolatedReview}){
    assert.equal(next.result_json.teacher_bridge.request.spec.local_proof_code,'pair-v3');
    assert.notEqual(next.result_json.teacher_bridge.request.request_id,fresh.request_id);
    if(mode==='exhausted'){
-    for(let n=0;n<85&&(await read()).status!=='QUEUED';n++)last=await tick();
+    for(let n=0;n<2500&&!(await read()).result_json.max2_code_recovery?.exhausted;n++)last=await tick();
     const spent=await read();
     assert.equal(spent.result_json.max2_code_recovery.exhausted,true,JSON.stringify(last.max2||last.progress));
-    assert.equal(spent.result_json.autonomy_queue_pass.round,3);
+    assert.equal(spent.result_json.max2_code_recovery.attempt,101);
+    assert.equal(spent.result_json.autonomy_queue_pass.round,102);
     assert.equal(spent.status,'QUEUED');
-    assert.equal(f.dispatches(),36);
+    assert.equal(f.dispatches(),408);
+    const spentWatchdog=await recordAutonomyProgressWatchdog(db,last,{maxAutonomy:true,now:spent.updated_at+1});
+    const spentControl=JSON.parse((await db.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first()).metadata_json);
+    const spentNotices=coreMessages({control:spentControl,jobs:[spent],watchdog:spentWatchdog,now:spent.updated_at+10});
+    assert.match(spentNotices.find(m=>m.key.startsWith('code-deferred-'))?.text||'',/épuisés/);
     assert.equal(await canonical.resumeSecondPassQueued(spent.id,{expected:spent}),null);
     assert.equal((await supervisor.state()).next?.id,other.id);
     const nextTask=await tick([item,other]);
     assert.equal(nextTask.job?.roadmap_id,other.id,JSON.stringify(nextTask.progress));
-    assert.equal(f.dispatches(),36);
+    assert.equal(f.dispatches(),408);
     assert.equal((await read()).status,'QUEUED');
     assert.deepEqual(await row(),initial);
     return;

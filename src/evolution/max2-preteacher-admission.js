@@ -6,6 +6,7 @@ import {isBoundedIncidentPlan,isMax2ProofPlan} from './max2-local-plan-json.js';
 import { verifyMax2AutonomyLeaseFence } from './max2-runtime-lease-fence.js';
 import { canAuthorizeMax2Pilot, isMax2ReceiptMission } from './max2-owner-cutover.js';
 import { ROADMAP_RECERTIFICATION_PROFILES } from '../roadmap/runtime-recertification.js';
+import {isResumableMax2Round} from './max2-retry-round.js';
 
 const SHA = /^[a-f0-9]{40}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
@@ -99,7 +100,7 @@ export function isRetirableMax2LocalApproval(job){
 export function hasResumedMax2TeacherSlot(job){
  const p=job?.result_json?.autonomy_queue_pass;
  return job?.requested_by==='mel-autonomy'&&['TEACHER_APPROVED','WAITING_TEACHER'].includes(job.status)&&
-   p?.round===2&&p.passive===false&&['TEACHER_APPROVED','WAITING_TEACHER'].includes(p.previous_status)&&
+   isResumableMax2Round(job)&&p.passive===false&&['TEACHER_APPROVED','WAITING_TEACHER'].includes(p.previous_status)&&
    Number.isSafeInteger(p.deferred_at)&&p.deferred_at>0&&Number.isSafeInteger(p.resumed_at)&&p.resumed_at>0;
 }
 // A priority incident can keep its slot across a release without a

@@ -9,6 +9,7 @@ import { flattenRoadmap, ROADMAP_STATUSES, isClosedRoadmapStatus } from '../road
 import { isClaimedPreparedDevBridgeJob } from '../dev/bridge-job-state.js';
 import { providerRetryContext, isRotatableProviderExhaustion, isLegacyRequeuedMission, isSecondPassQueued, singleFlightAutonomyMission } from './provider-exhaustion-rotation.js';
 import { createSoftwarePrerequisiteChecker, preparedBypassesExhaustion } from './own-roadmap-advance.js';
+import {isResumableMax2Round} from './max2-retry-round.js';
 export { providerRetryContext } from './provider-exhaustion-rotation.js';
 
 // Strict category order: roadmap, recorded errors, then ecosystem watches.
@@ -821,12 +822,10 @@ export class AutonomySupervisor {
       }
     }
     if (!current.next) {
-      // All first-pass eligible roadmap work has been visited. Re-queued
-      // revisions get a SECOND turn; neither polling nor their D1 existence
-      // consumes inference resources while they wait. CAS admits just one.
+      // Re-queued revisions wait until first-pass work has been visited.
+      // Polling consumes no inference resources; CAS admits just one.
       const deferredSecondPass = current.active
-        .filter(job => isSecondPassQueued(job)
-          && Number(job.result_json?.autonomy_queue_pass?.round) === 2)
+        .filter(job => isSecondPassQueued(job) && isResumableMax2Round(job))
         // Do not revive historically retained work for a verified objective.
         // Candidate evidence is preserved for audits, never re-admitted.
         .filter(job => {

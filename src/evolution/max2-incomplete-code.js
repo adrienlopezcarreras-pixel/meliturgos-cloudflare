@@ -16,7 +16,7 @@ import {candidateLaunch,signedPackageReviewMatches} from './max2-candidate-quali
 import {makeMax2OneClickIntent,readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
 import {hasEmptyTeacherOutput,isEmptyTeacherCpuAbort,teacherCpuGuard} from './max2-teacher-cpu-receipt.js';
 import {claimedInferenceDeadline,unclaimedInferenceExpiry} from './max2-plan-expiry.js';
-import {MAX_AUTONOMOUS_REPAIR_ATTEMPTS} from './autonomy-repair-policy.js';
+import {MAX_MAX2_GENERATION_RECOVERIES} from './max2-retry-round.js';
 
 import {max2OwnerCutoverFromRow} from './max2-owner-cutover.js';
 import {MAX2_DEVICE_NOW_SQL,readMax2PinnedDevice,runningHeartbeatValid,MAX2_RUNNING_BEAT_SQL} from './max2-running-heartbeat.js';
@@ -227,14 +227,14 @@ async function recoverBeforePackage({env,job,runtimeLeaseOwner:owner,signal,owne
     j.repair_cycle||j.max2_council_journal||j.mentor_proposal_checkpoint||j.council_review||j.autonomy_completion||j.teacher_handoff||
     j.last_teacher_handoff||job.patch_json||!same(job.files_json,[])||!same(job.tests_json,[]))return null;
  const last=j.max2_local_journal.at(-1),count=j[recoveryField(planning)]?.attempt??0;
- if(!Number.isSafeInteger(count)||count<0||count>MAX_AUTONOMOUS_REPAIR_ATTEMPTS)return null;
+ if(!Number.isSafeInteger(count)||count<0||count>MAX_MAX2_GENERATION_RECOVERIES)return null;
  const pass=j.autonomy_queue_pass;
  let end;
  if(!planning||interruptedPlan)end=await db.prepare(readCommand).bind(last.commandId,last.deviceId).first();
  const park=emptyControlFailure(end,last);
  if(interruptedPlan&&!park)return null;
- const exhausted=!park&&count===MAX_AUTONOMOUS_REPAIR_ATTEMPTS;
- const defer=park||count>0&&(!pass||pass.round===1||exhausted);
+ const exhausted=!park&&count===MAX_MAX2_GENERATION_RECOVERIES;
+ const defer=park||count>0;
  if(defer&&pass&&pass.round!==1&&!hasResumedMax2TeacherSlot(job))return null;
  if(!planning&&!park){
   if(end?.status==='SUCCEEDED'){
@@ -286,8 +286,12 @@ async function recoverBeforePackage({env,job,runtimeLeaseOwner:owner,signal,owne
  // A rotated mandate resumes this mission directly after preserving evidence.
  // Other interrupted or repeated failures still yield their queue slot.
  const status=ownerAction==='cancel'?'CANCELLED':ownerAction==='skip'?'QUEUED':defer&&!rotatedInterruption?'QUEUED':'PLANNING';
- const queue=ownerAction==='cancel'?pass:ownerAction==='skip'||defer&&!rotatedInterruption?
-  {passive:true,round:exhausted?3:2,deferred_at:now,previous_status:job.status}:pass;
+ const nextRound=pass?pass.round+1:2;
+ if(!Number.isSafeInteger(nextRound)||nextRound>2*MAX_MAX2_GENERATION_RECOVERIES+1)return null;
+ const queue=ownerAction==='cancel'?pass:ownerAction==='skip'||park&&!rotatedInterruption?
+  {passive:true,round:2,deferred_at:now,previous_status:job.status}:defer&&!rotatedInterruption?
+  {schema:'mel.max2.retry-round/v1',passive:true,round:nextRound,deferred_at:now,previous_status:job.status,
+   recovery:planning?'plan':'code',attempt:exhausted?count:count+1,archive:key}:pass;
  // Keep independent failure histories. A planning error must not reset
  // the coding strategy, and a code retry must keep its corrected format.
  const result=JSON.stringify(park?{

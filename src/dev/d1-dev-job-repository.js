@@ -11,6 +11,7 @@ import { createDevJobCheckpoint, verifyDevJobCheckpoint } from './dev-job-checkp
 import { D1EvolutionLedger } from '../evolution/evolution-ledger.js';
 import { assertPermissionGrant } from '../security/permission-broker.js';
 import { isRotatableProviderExhaustion, ROTATABLE_PROVIDER_EXHAUSTION_SQL, PASSIVE_QUEUED_AUTONOMY_SQL, isPassiveQueuedAutonomyJob, isSecondPassQueued, singleFlightAutonomyMission, SINGLE_FLIGHT_AUTONOMY_JOB_SQL } from '../evolution/provider-exhaustion-rotation.js';
+import {isResumableMax2Round} from '../evolution/max2-retry-round.js';
 
 // Durable prerequisite waits own no execution slot; admission remains atomic.
 // The Bridge's CLAIM is a single D1 UPDATE, so its owner-stop check must
@@ -913,13 +914,13 @@ export class D1DevJobRepository {
     return updated;
   }
 
-  // Second pass: claim exactly one inert QUEUED row after the first sweep.
+  // Claim exactly one eligible inert QUEUED revision after the first sweep.
   // This is a D1 compare-and-swap with the same execution/maintenance fence
   // as normal admission, not a blanket activation of the waiting queue.
   async resumeSecondPassQueued(id, { expected = null } = {}) {
     await this.init();
     const job = await this.get(id);
-    if (!isSecondPassQueued(job) || Number(job.result_json?.autonomy_queue_pass?.round) !== 2) return null;
+    if (!isSecondPassQueued(job) || !isResumableMax2Round(job)) return null;
     if (expected && (expected.updated_at !== job.updated_at
         || expected.status !== job.status
         || JSON.stringify(expected.result_json) !== JSON.stringify(job.result_json))) return null;
