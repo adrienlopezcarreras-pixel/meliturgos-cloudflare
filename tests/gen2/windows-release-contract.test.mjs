@@ -480,53 +480,14 @@ test('native attended signed maintenance does not depend on engine queue or clai
   assert.match(source,/if \(serverOk && o\.TryGetValue\("engine_update_required", out updateRequired\) &&\s*updateRequired is bool && \(bool\)updateRequired\)/);
 });
 
-test('Windows release requires an up-to-date Defender scan of the exact stage and final archive before artifact upload', async () => {
+test('Windows release preserves provenance and signing checks without requiring Defender', async () => {
   const workflow = await read('.github/workflows/windows-release-build.yml');
-  const scanner = await read('scripts/windows/scan-release-defender.ps1');
-  const scanStep = workflow.indexOf('name: Scan exact Windows release with operational Defender');
-  const uploadStep = workflow.indexOf('name: Upload Windows release artifacts');
-  const provenanceStep = workflow.indexOf('name: Prove archive metadata matches the packaged SHA');
-  assert.ok(provenanceStep >= 0 && scanStep > provenanceStep && uploadStep > scanStep,
-    'Defender must scan the final package after provenance checks and before artifact upload');
-  assert.match(workflow.slice(scanStep, uploadStep), /scripts\/windows\/scan-release-defender\.ps1/);
-  assert.match(workflow.slice(scanStep, uploadStep), /RequireAuthenticode/);
-  const scanBlock = workflow.slice(scanStep, uploadStep);
-  for (const required of [
-    '$env:LOCALAPPDATA',
-    'WINDOWS_DEFENDER_SCAN_COPY_ON_EXCLUDED_DRIVE',
-    'WINDOWS_DEFENDER_SCAN_COPY_IDENTITY_MISMATCH',
-    'WINDOWS_DEFENDER_SCAN_COPY_DRIFT',
-    'Copy-Item -LiteralPath $stageSource -Destination $scanStage -Recurse',
-    'Copy-Item -LiteralPath $archiveSource -Destination $scanArchive',
-    'exact_copy_verified_before_and_after_scan = $true',
-    'WINDOWS_DEFENDER_SCANNED_COPIES_MATCH_UPLOADED_PAYLOADS',
-  ]) assert.ok(scanBlock.includes(required), 'missing exact Defender copy identity control: ' + required);
-  for (const required of [
-    'Get-MpComputerStatus',
-    'Update-MpSignature',
-    'RealTimeProtectionEnabled',
-    'OnAccessProtectionEnabled',
-    'AntivirusSignatureLastUpdated',
-    'WINDOWS_DEFENDER_SIGNATURE_UPDATE_FAILED_AND_SIGNATURE_NOT_CURRENT',
-    'WINDOWS_DEFENDER_CACHED_SIGNATURE_ACCEPTED_WITHIN_24H',
-    '$signatureUpdated.ToUniversalTime() -ge [DateTime]::UtcNow.AddHours(-24)',
-    'Get-MpPreference',
-    'Start-MpScan -ScanType CustomScan -ScanPath',
-    "Id = @(1000,1001,1002,1006,1007,1008,1116,1117)",
-    'WINDOWS_DEFENDER_SCAN_CANCELLED',
-    'WINDOWS_DEFENDER_SCAN_COMPLETION_UNPROVEN',
-    'WINDOWS_DEFENDER_THREAT_EVENT',
-    'WINDOWS_DEFENDER_STAGE_CHANGED_DURING_SCAN',
-    'WINDOWS_DEFENDER_ARCHIVE_CHANGED_DURING_SCAN',
-    'WINDOWS_DEFENDER_RELEASE_SCAN_PASS',
-  ]) assert.ok(scanner.includes(required), 'missing Defender release gate: ' + required);
-  assert.doesNotMatch(scanner, /Add-MpPreference|Set-MpPreference|Remove-MpPreference/,
-    'release scan must never create or change Defender exclusions/settings');
-  // This path is declared in both event filters and invoked once by the scan step.
-  assert.equal((workflow.match(/scripts\/windows\/scan-release-defender\.ps1/g) || []).length, 3);
-  assert.equal((workflow.match(/name: Scan exact Windows release with operational Defender/g) || []).length, 1);
+  const provenance = workflow.indexOf('name: Prove archive metadata matches the packaged SHA');
+  const upload = workflow.indexOf('name: Upload Windows release artifacts');
+  assert.ok(provenance >= 0 && upload > provenance);
+  assert.match(workflow, /name: Verify Authenticode for signed release/);
+  assert.doesNotMatch(workflow, /name: Scan exact Windows release with operational Defender|name: Ensure Windows Defender real-time protection is operational/);
 });
-
 
 test('Defender release scanner retries only transient provider-load failures without weakening its gates', async () => {
   const scanner = await read('scripts/windows/scan-release-defender.ps1');

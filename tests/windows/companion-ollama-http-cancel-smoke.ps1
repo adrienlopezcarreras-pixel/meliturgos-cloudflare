@@ -251,3 +251,35 @@ if($script:Posted){throw 'MAX2_PROFILE_CHANGED_REQUEST_SENT'}
 $script:ChangeAt=3
 ExpectCode 'SOVEREIGNTY_AI_LOCAL_CONSENT_REVOKED' {Invoke-PinnedTest 21 1600}
 Write-Output 'MAX2 v3 profiles and consent PASS (synthetic only)'
+
+# Exercise the actual inference caller's catch block with a synthetic failure.
+$tokens=$null
+$errors=$null
+$ast=[System.Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$errors)
+if($errors.Count -ne 0){throw 'COMPANION_PARSE_FAILED'}
+$handlers=@($ast.FindAll({param($n)
+  $n -is [System.Management.Automation.Language.TryStatementAst] -and
+    $n.Body.Extent.Text.Contains('$response = Invoke-OllamaWithCooperativeCancel')
+},$true))
+if($handlers.Count -ne 1){throw 'INFERENCE_CALLER_NOT_FOUND'}
+$invokeCaller=[ScriptBlock]::Create($handlers[0].Extent.Text)
+function Invoke-OllamaWithCooperativeCancel(
+  [string]$uri,[string]$json,[int]$timeoutSec,[string]$profile,[bool]$gpuConsent,
+  [long]$deadlineMs,[bool]$strictLocal=$false,[string]$commandId="",[bool]$guardLightCpu=$false
+) { throw $script:MockInferenceFailure }
+$state=[pscustomobject]@{endpoint='http://127.0.0.1:11434'}
+$body='{}'
+$timeout=1
+$profile='light'
+$gpuConsent=$false
+$deadlineMs=0
+$strictLocal=$true
+$pinnedDigest=''
+$commandId=''
+$payload=[pscustomobject]@{}
+$script:MockInferenceFailure='SOVEREIGNTY_AI_OWNER_AUTHORITY_CHECK_UNAVAILABLE'
+ExpectCode $script:MockInferenceFailure { & $invokeCaller }
+$script:MockInferenceFailure='SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED'
+ExpectCode $script:MockInferenceFailure { & $invokeCaller }
+$script:MockInferenceFailure='SYNTHETIC_OTHER_ERROR'
+ExpectCode 'SOVEREIGNTY_AI_LOCAL_INVOKE_FAILED' { & $invokeCaller }

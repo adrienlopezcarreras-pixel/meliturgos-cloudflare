@@ -107,4 +107,8 @@ test('the CPU preflight interval cannot extend owner authority across the POST b
  const control=src.slice(src.indexOf('function Assert-ActiveRemoteCommand('),src.indexOf('function Assert-LocalRemoteAccess {'));
  assert.match(control,/MAX2_LOCAL_COMMAND_AUTHORITY_CHECK_UNAVAILABLE/);
  assert.match(control,/COMPUTER_CONTROL_CHECK_UNAVAILABLE/);
+ const call=src.indexOf('$response = Invoke-OllamaWithCooperativeCancel');
+ const fallback=src.indexOf('throw "SOVEREIGNTY_AI_LOCAL_INVOKE_FAILED"',call);
+ assert.ok(call>=0&&fallback>call);
+ assert.match(src.slice(call,fallback),/\$code -eq "SOVEREIGNTY_AI_OWNER_AUTHORITY_CHECK_UNAVAILABLE"/);
  });

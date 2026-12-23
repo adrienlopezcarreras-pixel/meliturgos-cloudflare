@@ -42,7 +42,7 @@ registerTeacherExpiryTests({fixture,candidate});
 registerTeacherCpuReceiptTests({fixture,candidate});
 registerTeacherProofTurnTests({fixture,sha,candidate});
 import {registerCodeRejection} from '../helpers/max2-code-rejection.mjs';
-registerCodeRejection({fixture,sha});
+registerCodeRejection({fixture,sha,oldIsolatedReview});
 test('local Teacher requires exact inspected candidate and cannot accept bare or embellished approval',()=>{
  const j=waiting();assert.ok(buildLocalTeacherMessages(j));
  for(const mutate of [x=>x.result_json.teacher_bridge.request.inspection.candidate_remote_verified=false,

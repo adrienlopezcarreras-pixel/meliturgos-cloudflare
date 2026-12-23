@@ -4632,7 +4632,7 @@ function Perform-SovereigntyAi([string]$operation,$payload,[string]$commandId=""
         $response = Invoke-OllamaWithCooperativeCancel -uri ($state.endpoint + "/api/chat") -json $body -timeoutSec $timeout -profile $profile -gpuConsent $gpuConsent -deadlineMs $deadlineMs -strictLocal $strictLocal -commandId $(if ($pinnedDigest) { $commandId } else { "" }) -guardLightCpu:($null -ne $payload.PSObject.Properties['required_compute_profile'])
       } catch {
         $code = [string]$_.Exception.Message
-        if ($code -eq "SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED" -or $code -eq "SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED" -or $code -eq "SOVEREIGNTY_AI_LOCAL_CONSENT_REVOKED" -or $code -eq "SOVEREIGNTY_AI_LOCAL_CPU_SAMPLE_UNAVAILABLE" -or $code -eq "SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED") { throw $code }
+        if ($code -eq "SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED" -or $code -eq "SOVEREIGNTY_AI_OWNER_AUTHORITY_CHECK_UNAVAILABLE" -or $code -eq "SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED" -or $code -eq "SOVEREIGNTY_AI_LOCAL_CONSENT_REVOKED" -or $code -eq "SOVEREIGNTY_AI_LOCAL_CPU_SAMPLE_UNAVAILABLE" -or $code -eq "SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED") { throw $code }
         throw "SOVEREIGNTY_AI_LOCAL_INVOKE_FAILED"
       }
       if ($strictLocal) {

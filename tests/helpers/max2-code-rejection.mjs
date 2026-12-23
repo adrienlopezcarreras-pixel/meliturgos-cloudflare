@@ -32,8 +32,8 @@ function planningReply(n,mode){
  if(n===9||n===10)return mode==='plan repeat'?{...details,risk:''}:details;
  if(n===11||n===8&&mode==='plan valid')return {check:'env.history?.length > 0',fixture:{history:[1]}};
 }
-export function registerCodeRejection({fixture,sha}){
- for(const mode of ['in place','after release','yield','interrupt','exhausted','plan pair','plan native','plan valid','plan repeat','plan switch','learned','control first','control second','control coder',...Object.keys(interruptions)])test('V7 code rejection reopens only a confirmed invalid proposal '+mode,()=>fixture(async f=>{
+export function registerCodeRejection({fixture,sha,oldIsolatedReview}){
+ for(const mode of ['in place','after release','yield','interrupt','exhausted','plan pair','plan native','plan valid','plan repeat','plan switch','learned','control first','control second','control coder','control unavailable first','control unavailable second','control unavailable coder','control isolated first',...Object.keys(interruptions)])test('V7 code rejection reopens only a confirmed invalid proposal '+mode,()=>fixture(async f=>{
   const rotate=mode==='after release'||mode==='unclaimed'||mode==='cancelledAfterRelease';
   const {db,env,control,canonical,job}=f;
   let head=sha;
@@ -51,6 +51,7 @@ export function registerCodeRejection({fixture,sha}){
   control.max2_continuity={schema:'mel.max2.continuity/v1',ownerVersion:control.owner_control_version,
    decisionAt:control.owner_control_version,deliveryRun:17,policy:f.policy};
   await write(control);
+  if(mode==='control isolated first')await oldIsolatedReview(f);
   const paths=new Set(item.code_paths.flatMap(file=>proofImports(readFileSync(file,'utf8')).map(
    dep=>posix.join(posix.dirname(file),dep))));
   const tree=[...paths].map(path=>({path,type:'blob',mode:'100644',sha:'a'.repeat(40),size:statSync(path).size}));
@@ -91,8 +92,8 @@ export function registerCodeRejection({fixture,sha}){
   };
   let last;
   if(mode.startsWith('control ')){
-   const turn={'control first':2,'control second':3,'control coder':4}[mode];
-   const failure='SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED';
+   const turn=mode.endsWith('first')?2:mode.endsWith('second')?3:4;
+   const failure=mode.includes('unavailable')?'SOVEREIGNTY_AI_OWNER_AUTHORITY_CHECK_UNAVAILABLE':'SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED';
    const batch=db.batch;
    let id;
    db.batch=async statements=>{
@@ -120,6 +121,63 @@ export function registerCodeRejection({fixture,sha}){
    await alter('SOVEREIGNTY_AI_LOCAL_CONSENT_REVOKED',null);assert.equal(await attempt(),null);
    await alter(failure,'{"outputs":[{}]}');assert.equal(await attempt(),null);
    await alter(failure,'{"outputs":[]}');
+   const device=await db.prepare("SELECT metadata FROM computer_devices WHERE id='pc-1'").first();
+   await db.prepare("UPDATE computer_devices SET metadata=json_set(metadata,'$.local_compute_telemetry.active_jobs',1) WHERE id='pc-1'").run();
+   assert.equal(await attempt(),null);
+   await db.prepare("UPDATE computer_devices SET metadata=? WHERE id='pc-1'").bind(device.metadata).run();
+   if(mode==='control isolated first'){
+    const archive=await db.prepare("SELECT id,state_json FROM mel_sovereignty_runtime_state WHERE id GLOB 'max2:inference-isolated:*'").first();
+    await db.prepare("UPDATE mel_sovereignty_runtime_state SET state_json=json_set(state_json,'$.replay_safe',json('true')) WHERE id=?").bind(archive.id).run();
+    assert.equal(await attempt(),null);
+    await db.prepare("UPDATE mel_sovereignty_runtime_state SET state_json=? WHERE id=?").bind(archive.state_json,archive.id).run();
+    await db.prepare("UPDATE permission_grants SET status='REVOKED'").run();
+    assert.equal(await attempt(),null);
+    await db.prepare("UPDATE permission_grants SET status='ACTIVE'").run();
+    const slot=await db.prepare("SELECT state_json FROM mel_sovereignty_runtime_state WHERE id='companion-ai-prevalidation:remote-receipt'").first();
+    for(const [path,value] of [['$.session_id','other'],['$.plan_sha256','0'.repeat(64)],
+     ['$.receipt.action','sovereignty.ai.other'],['$.receipt.deadline_at',1]]){
+     await db.prepare("UPDATE mel_sovereignty_runtime_state SET state_json=json_set(state_json,?,?) WHERE id='companion-ai-prevalidation:remote-receipt'").bind(path,value).run();
+     assert.equal(await attempt(),null);
+     await db.prepare("UPDATE mel_sovereignty_runtime_state SET state_json=? WHERE id='companion-ai-prevalidation:remote-receipt'").bind(slot.state_json).run();
+    }
+    await db.prepare("INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at) VALUES('competitor','pc-1','other','{}','PENDING',?)").bind(Date.now()).run();
+    assert.equal(await attempt(),null);
+    await db.prepare("DELETE FROM computer_commands WHERE id='competitor'").run();
+    let raced=false;
+    db.batch=async commands=>{
+     if(commands.length===3){raced=true;await db.prepare("UPDATE permission_grants SET status='REVOKED'").run();}
+     return batch.call(db,commands);
+    };
+    try{assert.equal(await attempt(),null);assert.ok(raced);}
+    finally{db.batch=batch;await db.prepare("UPDATE permission_grants SET status='ACTIVE'").run();}
+    assert.deepEqual(await read(),before);
+    raced=false;
+    db.batch=async commands=>{
+     if(commands.length===3){
+      raced=true;
+      await db.prepare("UPDATE mel_sovereignty_runtime_state SET state_json=json_set(state_json,'$.session_id','other') WHERE id='companion-ai-prevalidation:remote-receipt'").run();
+     }
+     return batch.call(db,commands);
+    };
+    try{assert.equal(await attempt(),null);assert.ok(raced);}
+    finally{
+     db.batch=batch;
+     await db.prepare("UPDATE mel_sovereignty_runtime_state SET state_json=? WHERE id='companion-ai-prevalidation:remote-receipt'").bind(slot.state_json).run();
+    }
+    assert.deepEqual(await read(),before);
+    raced=false;
+    db.batch=async commands=>{
+     if(commands.length===3){
+      raced=true;
+      await db.prepare("INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at) VALUES('later','pc-1','other','{}','SUCCEEDED',?)")
+       .bind(before.updated_at+1).run();
+     }
+     return batch.call(db,commands);
+    };
+    try{assert.equal(await attempt(),null);assert.ok(raced);}
+    finally{db.batch=batch;await db.prepare("DELETE FROM computer_commands WHERE id='later'").run();}
+    assert.deepEqual(await read(),before);
+   }
    const rows=()=>db.prepare('SELECT * FROM computer_commands ORDER BY id').all();
    const old=await rows();
    if(turn===3){
@@ -146,7 +204,9 @@ export function registerCodeRejection({fixture,sha}){
    const ref=parked.result_json.max2_control_interruption;
    assert.equal(ref.replaySafe,false);
    const saved=await db.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id=? AND status='INTERRUPTED'").bind(ref.archive).first();
-   assert.deepEqual(JSON.parse(saved.metadata_json).job.result_json,before.result_json);
+   const archive=JSON.parse(saved.metadata_json);
+   assert.deepEqual(archive.job.result_json,before.result_json);
+   assert.equal(archive.reason,failure);
    assert.equal(await attempt(),null);
    assert.deepEqual(await rows(),old);
    const other=proofRecipeRoadmapItem({id:'GEN2-16',title:'Module Lab',priority:'P0'});

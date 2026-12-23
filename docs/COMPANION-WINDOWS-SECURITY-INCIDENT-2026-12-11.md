@@ -10,7 +10,7 @@ A Windows endpoint previously reported Trojan:Win32/Cloxer on an installed Compa
 2. Review the exact release commit, source changes, embedded engine, build scripts, toolchain provenance and dependency lockfiles. Review all privileged actions, process launches, update mechanisms, and access controls. Verify the source tree against an independently approved commit.
 3. Build only in an isolated disposable Windows environment with no production credentials or network access to production endpoints. Do not launch an unqualified artifact.
 4. Verify the complete candidate inventory, Authenticode identity and SHA-256 against independent build records. A successful signature or matching hash is not malware clearance.
-5. Scan the exact final artifact using a fully operational, up-to-date Defender instance. Retain the completed scan evidence and relevant event records. Missing evidence, unavailable protection, or any malware detection is a release blocker. A clean scan is necessary but not sufficient.
+5. An independent scan of the exact final artifact is recommended. A clean scan is not sufficient to establish safety.
 6. Obtain independent security review of the source and build provenance before approving a release. Recheck final signed bytes. No production publication or installation before review.
 
 The Microsoft submission process can run in parallel; it is not a substitute for source review or a prerequisite for starting local incident analysis.
@@ -38,21 +38,8 @@ be restored.
 
 ## Automated CI scan gate
 
-The Windows release workflow now has a fail-closed Defender gate before it
-uploads any package artifact. It refreshes Defender signatures, requires the
-antivirus service, antivirus/antispyware, real-time and on-access protection,
-rejects path or extension exclusions that could cover the package, scans both
-the unpacked release stage and the exact final ZIP, and requires correlated
-scan-start (1000) and scan-complete (1001) events. Cancelled scans (1002),
-threat/remediation events, unavailable or stale signatures, or any file-hash
-change during scanning block the artifact upload. Signed releases also
-re-verify Authenticode on every executable and PowerShell file before the
-scan. The sanitized scan receipt is retained beside the build artifacts.
-
-This automated scan is necessary for Windows package qualification. A clean
-Defender result and Authenticode signature are not substitutes for provenance
-review. The historical alert no longer imposes a blanket project-wide hold.
-Each Windows release must still satisfy its own independent review and final
-signed-byte scan requirements before publication or installation. A new
-malware detection or failed qualification blocks the affected release only;
-continue unrelated development and server work under their existing gates.
+The owner removed the Defender gate from the Windows release workflow. The
+workflow no longer produces Defender scan receipts or proves that the final
+package is malware-free. Authenticode and provenance checks remain separate.
+This increases the risk of publishing an undetected malicious artifact; the
+historical false-positive report does not establish safety for later builds.
