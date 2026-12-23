@@ -36,3 +36,26 @@ export function composeMax2ProductionIntegrationStatus({candidateSha,contextBudg
     ? {kind:'WAIT',code:'MAX2_PRODUCTION_INTEGRATION_INCOMPLETE',blockers:[...new Set(blockers)],mergeAuthorized:false}
     : {kind:'MAX2_PRODUCTION_INTEGRATION_READY',candidateSha,mergeAuthorized:false};
 }
+
+// Strict qualification entry. The runtime supplies an independent verifier
+// backed by canonical receipts, not by flags in the evidence itself.
+export async function verifyMax2ProductionIntegration(input={}, {verifyEvidence,signal}={}){
+ const fail=code=>({kind:'WAIT',code,mergeAuthorized:false});
+ if(typeof verifyEvidence!=='function')return fail('MAX2_INTEGRATION_VERIFIER_REQUIRED');
+ try{
+  signal?.throwIfAborted();
+  const snapshot=structuredClone(input);
+  const diagnostic=composeMax2ProductionIntegrationStatus(snapshot);
+  if(diagnostic.kind!=='MAX2_PRODUCTION_INTEGRATION_READY')return diagnostic;
+  const {candidateSha}=snapshot;
+  for(const name of ['contextBudget','decomposition','evidence','recovery','github','consultation','windowsEvidence']){
+   signal?.throwIfAborted();
+   const proof=snapshot[name];
+   if(!proof||proof.candidateSha!==candidateSha||
+      await verifyEvidence({name,candidateSha,proof:structuredClone(proof),signal})!==true)
+    return fail('MAX2_INTEGRATION_AUTHENTICATED_EVIDENCE_REQUIRED');
+  }
+  signal?.throwIfAborted();
+  return {...diagnostic,authenticatedEvidence:true,mergeAuthorized:false};
+ }catch{return fail('MAX2_INTEGRATION_VERIFICATION_UNAVAILABLE');}
+}
