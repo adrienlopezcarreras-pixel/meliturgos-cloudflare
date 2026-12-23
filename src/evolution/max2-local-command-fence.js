@@ -39,11 +39,12 @@ async function runningSnapshot(db,deviceId){
 }
 
 export function isMax2PinnedCommand(plan){
- return Array.isArray(plan?.steps)&&plan.steps.some(s=>s?.action==='sovereignty.ai.invoke'&&
+ return plan?.origin_engine!=='MAX3'&&Array.isArray(plan?.steps)&&plan.steps.some(s=>s?.action==='sovereignty.ai.invoke'&&
   s.payload&&Object.hasOwn(s.payload,'model_digest'));
 }
 
 export async function readMax2LocalCommandClaimFence({env,row,plan,now=Date.now(),mode='claim'}={}){
+ if(plan?.origin_engine==='MAX3')return reject('MAX2_COMMAND_ENGINE_MISMATCH');
  if(!isMax2PinnedCommand(plan))return {ok:true,required:false,sql:'',bindings:[]};
  try{
   if(!['claim','running'].includes(mode))return reject();

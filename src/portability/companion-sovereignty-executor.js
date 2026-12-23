@@ -173,6 +173,7 @@ export function createCompanionSovereigntyExecutor(env,{
   authorizeDispatch=null,
   dispatchReserved=null,
   bindReceiptToPlan=false,
+  originEngine=null,
 }={}){
   if(!env?.DB)throw Object.assign(new Error('COMPANION_SOVEREIGNTY_DB_REQUIRED'),{code:'COMPANION_SOVEREIGNTY_DB_REQUIRED'});
 
@@ -181,6 +182,7 @@ export function createCompanionSovereigntyExecutor(env,{
     throw new TypeError('COMPANION_DISPATCH_FENCE_INVALID');
   if(dispatchReserved!==null&&(typeof dispatchReserved!=='function'||typeof persistReceipt!=='function'||authorizeDispatch!==null))
     throw new TypeError('COMPANION_ATOMIC_DISPATCH_INVALID');
+  if(originEngine!==null&&originEngine!=='MAX3')throw new TypeError('COMPANION_ORIGIN_ENGINE_INVALID');
 
   return async function execute({capability,action,repository=null,namespace=null,database=null,service=null,payload={},signal}={}){
     signal?.throwIfAborted();
@@ -273,6 +275,7 @@ export function createCompanionSovereigntyExecutor(env,{
       schema:'mel.sovereignty.local-command/v1',
       owner_authorized:true,
       internal_executor:true,
+      ...(originEngine?{origin_engine:originEngine}:{}),
       steps:[{id:'sovereignty-1',action:qualifiedAction,payload:stepPayload}],
     };
 

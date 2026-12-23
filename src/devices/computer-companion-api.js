@@ -10,6 +10,7 @@ import { getVerifiedShardVaultCodeArchive } from "../continuity/shardvault-runti
 import { isLocalSovereigntyAction } from "../portability/local-sovereignty-actions.js";
 import {runningCommandPermitted} from "../evolution/max2-running-heartbeat.js";
 import {isMax2PinnedCommand,readMax2LocalCommandClaimFence} from "../evolution/max2-local-command-fence.js";
+import {isMax3Command,readMax3CommandFence} from "../max3/command-authority.js";
 import {
  evaluateMeasuredOptionalCompute,
  shouldInvalidateOptionalComputeTelemetryOnHeartbeat,
@@ -1490,7 +1491,14 @@ async function controlState(request,env,a,url){
  const historical=await historicalCommandDeny(env,id);
  if(!historical.ok)return json({ok:true,permitted:false,code:historical.code});
  const plan=parse(command.plan_json,{});
- if(isMax2PinnedCommand(plan)){
+ if(isMax3Command(plan)){
+  if(command.status!=="RUNNING")return json({ok:true,permitted:false,code:"COMPUTER_CONTROL_COMMAND_NOT_RUNNING"});
+  const fence=await readMax3CommandFence({env,row:command,plan});
+  if(!fence.ok)return json({ok:true,permitted:false,code:fence.code});
+  const live=await env.DB.prepare("SELECT id FROM computer_commands WHERE id=? AND device_id=? AND status='RUNNING' AND session_id=? AND plan_json=?"+fence.sql)
+   .bind(id,a.device.id,command.session_id,command.plan_json,...fence.bindings).first();
+  if(!live)return json({ok:true,permitted:false,code:"MAX3_COMMAND_AUTHORITY_REQUIRED"});
+ }else if(isMax2PinnedCommand(plan)){
   if(command.status!=="RUNNING")return json({ok:true,permitted:false,code:"COMPUTER_CONTROL_COMMAND_NOT_RUNNING"});
   try{
    const fence=await readMax2LocalCommandClaimFence({env,row:command,plan,mode:'running'});
@@ -1549,15 +1557,17 @@ async function claim(env,a){
    return json({ok:false,code:"COMPUTER_CLAIM_REVALIDATION_RACE"},409);
   return json({ok:true,halted:false,command:null,blocked_command:{id:r.id,code:"REMOTE_ACCESS_DISABLED_LOCALLY"}});
  }
- const max2Claim=await readMax2LocalCommandClaimFence({env,row:r,plan});
- const computeVerdict=max2Claim.ok?evaluateQueuedOptionalComputeClaim({
+ const commandFence=isMax3Command(plan)
+  ?await readMax3CommandFence({env,row:r,plan})
+  :await readMax2LocalCommandClaimFence({env,row:r,plan});
+ const computeVerdict=commandFence.ok?evaluateQueuedOptionalComputeClaim({
    plan,device:a.device,now:Date.now()
- }):max2Claim;
+ }):commandFence;
  if(!computeVerdict.ok){
    // Transient, measured resource pressure must not consume a real Teacher
    // attempt. Keep the same unclaimed command pending until its own signed
    // expiry; never treat an authority, signature or STOP rejection as a wait.
-   if(isMax2PinnedCommand(plan)&&isTransientPinnedLocalAiClaimDelay({
+   if(!isMax3Command(plan)&&isMax2PinnedCommand(plan)&&isTransientPinnedLocalAiClaimDelay({
     plan,device:a.device,code:computeVerdict.code,now:Date.now()
    }))return json({ok:true,halted:false,command:null,
      deferred_command:{id:r.id,code:computeVerdict.code}});
@@ -1585,9 +1595,18 @@ async function claim(env,a){
  if(needsPowerShell){
   claimBindings.push(plan.permission_grant_id,plan.permission_owner_id,a.device.id,a.device.id,Date.now());
  }
- const update=await env.DB.prepare("UPDATE computer_commands SET status=?,claimed_at=? WHERE id=? AND device_id=? AND status=? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0)"+grantFence+max2Claim.sql+historical.sql)
-  .bind(...claimBindings,...max2Claim.bindings).run();
+ const max3Identity=isMax3Command(plan)?" AND session_id=? AND plan_json=?":"";
+ if(max3Identity)claimBindings.push(r.session_id,r.plan_json);
+ const update=await env.DB.prepare("UPDATE computer_commands SET status=?,claimed_at=? WHERE id=? AND device_id=? AND status=? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0)"+grantFence+max3Identity+commandFence.sql+historical.sql)
+  .bind(...claimBindings,...commandFence.bindings).run();
  if(!update || update.success===false || Number(update.meta?.changes)!==1){
+  if(isMax3Command(plan)){
+   const current=await readMax3CommandFence({env,row:r,plan});
+   const allowed=current.ok&&await env.DB.prepare("SELECT id FROM computer_commands WHERE id=? AND device_id=? AND status='PENDING' AND session_id=? AND plan_json=?"+current.sql)
+    .bind(r.id,a.device.id,r.session_id,r.plan_json,...current.bindings).first();
+   if(!allowed&&await failComputerCommand(env,r.id,a.device.id,COMPUTER_COMMAND_STATUS.PENDING,"MAX3_COMMAND_AUTHORITY_REQUIRED"))
+    return json({ok:true,halted:false,command:null,blocked_command:{id:r.id,code:"MAX3_COMMAND_AUTHORITY_REQUIRED"}});
+  }
   if(needsPowerShell){
    const latestGrant=await checkPowerShellGrant(env,a.device.id,plan);
    if(!latestGrant.ok&&!latestGrant.unavailable){

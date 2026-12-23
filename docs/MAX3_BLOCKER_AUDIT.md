@@ -2,9 +2,9 @@
 
 Cet audit décrit les choix pour MAX3, sans modifier ni désactiver MAX2.
 Le runtime peut réserver une mission de la roadmap attribuée par MEL sous
-autorisation propriétaire. Il ne lance pas encore Companion ou Ollama et ne
-réalise pas la mission. Les décisions ci-dessous ne prouvent pas que le
-parcours final est implémenté.
+autorisation propriétaire. Il peut demander une proposition de petite tâche
+à Qwen via Companion, mais ne réalise pas encore la mission. Les décisions
+ci-dessous ne prouvent pas que le parcours final est implémenté.
 
 L'opt-in de réservation exige `MEL_AUTONOMY_ENGINE=MAX3_ONLY` et
 `MAX3_ASSIGNMENT_ENABLED=true`. Le propriétaire primaire autorise le poste lié,
@@ -13,8 +13,12 @@ missions par `POST /api/permissions/v1/max3/authorization`, avec `confirm`,
 `action: "authorize"`, `device_id`, `repository`, `base_ref` et `roadmap_ids`.
 La même autorisation reste valide entre missions ; ses révisions de contrat
 sont figées. `action: "revoke"` et `confirm: true` la révoquent immédiatement.
-La révocation ne prouve pas l'arrêt d'une commande externe : aucun exécuteur
-MAX3 n'est encore raccordé. L'arrêt propriétaire suspend également le runtime.
+Avec `MAX3_CODER_ENABLED=true` et `MAX3_QWEN_MODEL_DIGEST` configuré, le
+runtime peut envoyer une question au modèle local `qwen2.5-coder:7b`. Son
+reçu est lié à la mission et contrôlé au claim et pendant l'exécution.
+La révocation et l'arrêt demandent l'annulation coopérative, sans prouver
+l'arrêt effectif d'Ollama. L'admission exacte du contexte et l'exécution de
+code ne sont pas encore qualifiées.
 
 | Mécanisme MAX2 | Justification et impact observables | Décision MAX3 | Test ou travail restant |
 | --- | --- | --- | --- |

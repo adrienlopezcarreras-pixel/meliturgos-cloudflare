@@ -1,4 +1,5 @@
 import { flattenRoadmap, isClosedRoadmapStatus } from '../roadmap/master-roadmap.js';
+import { roadmapCodeMissionGoal } from '../evolution/roadmap-code-missions.js';
 
 const fail = code => { throw Object.assign(new Error(code), { code }); };
 const sameList = (left, right) => Array.isArray(left) && Array.isArray(right)
@@ -24,7 +25,8 @@ export async function prepareRoadmapTask(repository, jobId) {
       !Array.isArray(item.test_paths) || !item.test_paths.length ||
       !Array.isArray(item.acceptance) || !item.acceptance.length)
     fail('MAX3_ROADMAP_TASK_UNAVAILABLE');
-  if (context.roadmap_contract_revision !== item.contract_revision ||
+  if (job.goal !== roadmapCodeMissionGoal(item) ||
+      context.roadmap_contract_revision !== item.contract_revision ||
       context.work_mode !== item.mode || context.required_proof !== item.required_proof ||
       !sameList(context.code_paths, item.code_paths) ||
       !sameList(context.test_paths, item.test_paths) ||

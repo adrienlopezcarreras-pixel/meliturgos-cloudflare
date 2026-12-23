@@ -214,7 +214,6 @@ async function resumeUnstartedAssignment(env, job, authorization, control) {
   }
 }
 
-// This runtime reserves assignments only; it does not dispatch inference.
 export async function runMax3RuntimeTick(env, { repository, onlyJobId = null } = {}) {
   if (!enabled(env)) return { status: 'MAX3_ASSIGNMENT_DISABLED', advanced: false };
   if (!env.DB || !repository) return { status: 'MAX3_STORAGE_UNAVAILABLE', advanced: false };
@@ -247,6 +246,10 @@ export async function runMax3RuntimeTick(env, { repository, onlyJobId = null } =
       if (!await resumeUnstartedAssignment(env, job, authorization, control))
         return { status: 'MAX3_ASSIGNMENT_RECONCILIATION_REQUIRED', advanced: false };
       return { status: 'MAX3_ASSIGNED', advanced: true, task, device_id: assignment.device_id };
+    }
+    if (env.MAX3_CODER_ENABLED === 'true') {
+      const { runMax3Coder } = await import('./coder.js');
+      return runMax3Coder(env, job, task);
     }
     return { status: 'MAX3_ASSIGNED', advanced: false, task, device_id: assignment.device_id };
   }

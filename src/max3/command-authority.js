@@ -1,0 +1,96 @@
+import { permissionBrokerDeviceAllowed } from '../core/security.js';
+import { D1DevJobRepository } from '../dev/d1-dev-job-repository.js';
+import { getAutonomyControl, isLegacyOwnerMaxStop } from '../evolution/autonomy-control.js';
+import { MAINTENANCE_FENCE_ID, readMaintenanceFence } from '../maintenance/maintenance-gate.js';
+import { planSha256 } from '../portability/atomic-dispatch.mjs';
+import { prepareRoadmapTask } from './roadmap-task.js';
+
+const nowSql = "(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))";
+const denied = code => ({ ok: false, code, sql: '', bindings: [] });
+export const isMax3Command = plan => plan?.origin_engine === 'MAX3';
+
+// The declaration selects this fence; the persisted assignment and exact
+// command receipt, not the declaration, establish its authority.
+export async function readMax3CommandFence({ env, row, plan, mode = 'running' } = {}) {
+  try {
+    if (env?.MEL_AUTONOMY_ENGINE !== 'MAX3_ONLY' || env?.MAX3_ASSIGNMENT_ENABLED !== 'true' ||
+        env?.MAX3_CODER_ENABLED !== 'true') return denied('MAX3_CODER_DISABLED');
+    const p = plan?.steps?.[0]?.payload;
+    const digest = String(env.MAX3_QWEN_MODEL_DIGEST || '');
+    if (!isMax3Command(plan) || plan.schema !== 'mel.sovereignty.local-command/v1' ||
+        plan.internal_executor !== true || plan.owner_authorized !== true ||
+        !Array.isArray(plan.steps) || plan.steps.length !== 1 ||
+        plan.steps[0].action !== 'sovereignty.ai.invoke' ||
+        p?.model !== 'qwen2.5-coder:7b' || !/^[a-f0-9]{64}$/.test(digest) ||
+        p.model_digest !== digest || p.local_only !== true ||
+        !['light', 'balanced', 'performance'].includes(p.required_compute_profile) ||
+        typeof p.max3_job_id !== 'string' || typeof row?.id !== 'string' ||
+        typeof row.device_id !== 'string' || typeof row.session_id !== 'string' ||
+        typeof row.plan_json !== 'string' || JSON.stringify(JSON.parse(row.plan_json)) !== JSON.stringify(plan) ||
+        !Number.isSafeInteger(p.owner_inference_deadline_ms) ||
+        (mode === 'result' ? row.status !== 'SUCCEEDED' || !Number.isSafeInteger(row.finished_at) ||
+          row.finished_at > p.owner_inference_deadline_ms : p.owner_inference_deadline_ms <= Date.now()) ||
+        !['running', 'result'].includes(mode))
+      return denied('MAX3_COMMAND_INVALID');
+    const db = env.DB;
+    const raw = await db.prepare('SELECT * FROM dev_jobs WHERE id=?').bind(p.max3_job_id).first();
+    if (!raw || raw.status !== 'MAX3_ASSIGNED' || raw.requested_by !== 'mel-autonomy')
+      return denied('MAX3_ASSIGNMENT_REQUIRED');
+    const result = JSON.parse(raw.result_json), assignment = result?.max3_assignment;
+    const receipt = result?.max3_coder;
+    const owner = String(env.MEL_PERMISSION_OWNER_ID || env.MELITURGOS_USER || '');
+    if (!assignment || assignment.owner !== owner || assignment.device_id !== row.device_id ||
+        assignment.repository !== String(env.MEL_GITHUB_REPOSITORY || '') ||
+        assignment.base_ref !== String(env.MEL_GITHUB_BRANCH || 'candidate/mel-clean-autonomy') ||
+        assignment.job_created_at !== raw.created_at ||
+        !permissionBrokerDeviceAllowed(env, { owner, actor: String(env.MELITURGOS_USER || '') }, row.device_id))
+      return denied('MAX3_ASSIGNMENT_INVALID');
+    const task = await prepareRoadmapTask(new D1DevJobRepository(db), raw.id);
+    if (JSON.stringify(task) !== JSON.stringify(assignment.task))
+      return denied('MAX3_ASSIGNMENT_STALE');
+    if (!receipt || receipt.command_id !== row.id ||
+        receipt.device_id !== row.device_id || receipt.session_id !== row.session_id ||
+        receipt.plan_sha256 !== await planSha256(row.plan_json) ||
+        receipt.deadline_at !== p.owner_inference_deadline_ms)
+      return denied('MAX3_COMMAND_RECEIPT_INVALID');
+    const control = await getAutonomyControl(db);
+    if (!control || control.paused || control.owner_stopped || isLegacyOwnerMaxStop(control) ||
+        control.max_autonomy !== true || control.repair || control.repair_invalid ||
+        control.owner_control_version !== assignment.owner_control_version ||
+        (await readMaintenanceFence(db)).paused) return denied('MAX3_OWNER_STOPPED');
+
+    const sql = ` AND EXISTS (SELECT 1 FROM dev_jobs j
+      JOIN max3_authorizations a ON a.owner_id=?
+      JOIN permission_device_bindings b ON b.owner_id=a.owner_id AND b.device_id=a.device_id
+      JOIN computer_devices d ON d.id=b.device_id AND d.token_hash=b.token_hash
+      JOIN json_each(a.scope_json) s
+      WHERE j.id=? AND j.created_at=? AND j.updated_at=? AND j.status='MAX3_ASSIGNED'
+        AND j.requested_by='mel-autonomy' AND j.goal=? AND j.optional_context=? AND j.result_json=?
+        AND a.authorization_id=? AND a.device_id=? AND a.status='ACTIVE'
+        AND a.repository=? AND a.base_ref=? AND s.key=? AND s.value=?
+        AND b.revoked_at IS NULL AND d.halted=0 AND lower(d.platform)='windows'
+        AND json_extract(d.metadata,'$.remote_access_enabled')=1
+        AND json_extract(d.metadata,'$.local_compute_enabled')=1
+        AND json_extract(d.metadata,'$.local_compute_profile')=?
+        ${mode === 'result' ? '' : `AND (${nowSql}-json_extract(d.metadata,'$.engine_heartbeat_at')) BETWEEN 0 AND 34999`})
+      AND EXISTS (SELECT 1 FROM dev_bridge_state c WHERE c.bridge_id='mel-autonomy-control'
+        AND c.status='MAX_AUTONOMY' AND json_valid(c.metadata_json)
+        AND COALESCE(json_extract(c.metadata_json,'$.paused'),0)=0
+        AND COALESCE(json_extract(c.metadata_json,'$.owner_stopped'),0)=0
+        AND json_extract(c.metadata_json,'$.max_autonomy')=1
+        AND json_extract(c.metadata_json,'$.owner_control_version')=?
+        AND json_extract(c.metadata_json,'$.repair') IS NULL
+        AND COALESCE(json_extract(c.metadata_json,'$.repair_invalid'),0)=0)
+      AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='PAUSED')
+      ${mode === 'result' ? '' : `AND ?>${nowSql}`}`;
+    return { ok: true, required: true, sql, bindings: [
+      owner, raw.id, raw.created_at, raw.updated_at, raw.goal, raw.optional_context, raw.result_json,
+      assignment.authorization_id, row.device_id, assignment.repository, assignment.base_ref,
+      task.roadmapId, task.contractRevision, p.required_compute_profile,
+      assignment.owner_control_version, MAINTENANCE_FENCE_ID,
+      ...(mode === 'result' ? [] : [p.owner_inference_deadline_ms]),
+    ], raw, assignment, task };
+  } catch {
+    return denied('MAX3_COMMAND_AUTHORITY_UNAVAILABLE');
+  }
+}

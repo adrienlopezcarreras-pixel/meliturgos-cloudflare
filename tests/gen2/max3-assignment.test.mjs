@@ -7,6 +7,8 @@ import { roadmapCodeMissionContext, roadmapCodeMissionGoal } from '../../src/evo
 import { maybeHandlePermissionBroker } from '../../src/security/permission-broker.js';
 import { runAutonomyRuntimeTick } from '../../src/evolution/autonomy-runtime.js';
 import { maybeHandleAutonomyApi } from '../../src/evolution/autonomy-api.js';
+import { maybeHandleComputerApi } from '../../src/devices/computer-companion-api.js';
+import { isMax2PinnedCommand, readMax2LocalCommandClaimFence } from '../../src/evolution/max2-local-command-fence.js';
 
 function request(path, body, authenticated = true) {
   return new Request(`https://mel.test${path}`, {
@@ -238,4 +240,164 @@ test('full Worker exposes authorization only to the primary owner', () => fixtur
       authorization: `Basic ${btoa(`secondary:${'a'.repeat(32)}`)}` }, body: JSON.stringify(body),
   });
   assert.equal((await worker.fetch(secondary, env, {})).status, 401);
+}));
+
+async function startCoder({ db, env, repository, authorize }) {
+  const token = 'max3-test-device-token';
+  const digest = Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))).toString('hex');
+  const now = Date.now();
+  const metadata = { remote_access_enabled: true, local_compute_enabled: true,
+    local_compute_profile: 'light', engine_version: '1.5.50', engine_heartbeat_at: now,
+    local_only_ollama_contract: 'v1', local_only_model_digest_contract: 'v1',
+    max2_observed_cpu_guard_contract: 'v3',
+    local_compute_telemetry: { observed_at: now, cpu_percent: 5, free_ram_mb: 8192,
+      on_battery: false, user_busy: false, gpu_available: false, active_jobs: 0 } };
+  await db.prepare("UPDATE computer_devices SET token_hash=?,metadata=?,last_seen_at=? WHERE id='pc-1'")
+    .bind(digest, JSON.stringify(metadata), now).run();
+  await db.prepare("UPDATE permission_device_bindings SET token_hash=? WHERE device_id='pc-1'").bind(digest).run();
+  assert.equal((await authorize()).status, 200);
+  assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_ASSIGNED');
+  env.MAX3_CODER_ENABLED = 'true';
+  env.MAX3_QWEN_MODEL_DIGEST = 'a'.repeat(64);
+  const tick = runAutonomyRuntimeTick(env, { repository });
+  let command;
+  for (let i = 0; i < 100; i++) {
+    command = await db.prepare('SELECT * FROM computer_commands LIMIT 1').first();
+    if (command) break;
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.ok(command, 'MAX3 should queue a Companion command');
+  const deviceRequest = (path, body) => new Request('https://mel.test/api/computer/v1/' + path, {
+    method: body ? 'POST' : 'GET',
+    headers: { authorization: `Bearer ${token}`, 'x-mel-computer-id': 'pc-1',
+      ...(body ? { 'content-type': 'application/json' } : {}) },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  return { tick, command, deviceRequest };
+}
+
+test('MAX3 dispatches one Qwen command through actual claim and records the answer without MAX2', () => fixture(async context => {
+  const { db, env, repository } = context;
+  const { tick, command, deviceRequest } = await startCoder(context);
+  assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_CODER_QUEUED');
+  const claim = await maybeHandleComputerApi(deviceRequest('commands'), env);
+  const payload = await claim.json();
+  assert.equal(payload.command.id, command.id, JSON.stringify(payload));
+  assert.equal(payload.command.plan.origin_engine, 'MAX3');
+  assert.equal(payload.command.plan.steps[0].payload.model, 'qwen2.5-coder:7b');
+  assert.equal(isMax2PinnedCommand(payload.command.plan), false);
+  assert.equal((await readMax2LocalCommandClaimFence({ env, row: command, plan: payload.command.plan })).ok, false);
+  assert.equal((await (await maybeHandleComputerApi(deviceRequest('commands'), env)).json()).command, null);
+  const control = await maybeHandleComputerApi(deviceRequest('control-state?command_id=' + command.id), env);
+  assert.equal((await control.json()).permitted, true);
+  const response = await maybeHandleComputerApi(deviceRequest('result', { command_id: command.id, ok: true, result: {
+    outputs: [{ action: 'sovereignty.ai.invoke', backend: 'ollama-localhost', model: 'qwen2.5-coder:7b',
+      model_digest: 'a'.repeat(64), text: 'Inspecter le test existant.', network_scope: 'localhost-only',
+      ollama_cloud_disabled: true }],
+  } }), env);
+  assert.equal(response.status, 200, JSON.stringify(await response.clone().json()));
+  const finished = await tick;
+  assert.equal(finished.status, 'MAX3_CODER_ANSWERED');
+  assert.equal(finished.response, 'Inspecter le test existant.');
+  assert.equal(finished.context_admission_verified, false);
+  const saved = await repository.get('max3-assignment-test');
+  assert.equal(saved.result_json.max3_coder_result.text, 'Inspecter le test existant.');
+  assert.equal(saved.status, 'MAX3_ASSIGNED');
+  assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_CODER_ANSWERED');
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n, 1);
+}));
+
+for (const scenario of ['disabled', 'revoked', 'missing-grant', 'stopped', 'forged', 'origin', 'model', 'digest', 'scope']) {
+  test(`MAX3 claim rejects ${scenario} before execution`, () => fixture(async context => {
+    const { db, env } = context;
+    const { tick, command, deviceRequest } = await startCoder(context);
+    if (scenario === 'disabled') env.MAX3_CODER_ENABLED = 'false';
+    if (scenario === 'revoked') await db.prepare("UPDATE max3_authorizations SET status='REVOKED'").run();
+    if (scenario === 'missing-grant') await db.prepare('DELETE FROM max3_authorizations').run();
+    if (scenario === 'scope') await db.prepare("UPDATE max3_authorizations SET scope_json='{}'").run();
+    if (scenario === 'stopped') await db.prepare("UPDATE dev_bridge_state SET status='PAUSED' WHERE bridge_id='mel-autonomy-control'").run();
+    if (['forged', 'origin', 'model', 'digest'].includes(scenario)) {
+      const plan = JSON.parse(command.plan_json);
+      if (scenario === 'forged') plan.steps[0].payload.max3_job_id = 'another-job';
+      if (scenario === 'origin') delete plan.origin_engine;
+      if (scenario === 'model') plan.steps[0].payload.model = 'other-model';
+      if (scenario === 'digest') plan.steps[0].payload.model_digest = 'b'.repeat(64);
+      await db.prepare('UPDATE computer_commands SET plan_json=? WHERE id=?')
+        .bind(JSON.stringify(plan), command.id).run();
+    }
+    const claim = await maybeHandleComputerApi(deviceRequest('commands'), env);
+    const payload = await claim.json();
+    assert.equal(payload.command, null, JSON.stringify(payload));
+    const row = await db.prepare('SELECT status FROM computer_commands WHERE id=?').bind(command.id).first();
+    assert.equal(row.status, 'FAILED');
+    await tick;
+  }));
+}
+
+test('revocation racing the claim prevents delivery', () => fixture(async context => {
+    const { db, env } = context;
+    const { tick, command, deviceRequest } = await startCoder(context);
+    const prepare = db.prepare.bind(db);
+    let intercepted = false;
+    db.prepare = sql => {
+      const statement = prepare(sql);
+      if (sql.startsWith('UPDATE computer_commands SET status=?,claimed_at=?')) {
+        const bind = statement.bind.bind(statement);
+        statement.bind = (...values) => {
+          bind(...values);
+          const run = statement.run.bind(statement);
+          statement.run = async () => {
+            if (!intercepted) {
+              intercepted = true;
+              await prepare("UPDATE max3_authorizations SET status='REVOKED'").run();
+            }
+            return run();
+          };
+          return statement;
+        };
+      }
+      return statement;
+    };
+    const claim = await maybeHandleComputerApi(deviceRequest('commands'), env);
+    assert.equal((await claim.json()).command, null);
+    assert.equal(intercepted, true);
+    assert.equal((await prepare('SELECT status FROM computer_commands WHERE id=?').bind(command.id).first()).status, 'FAILED');
+    await tick;
+}));
+
+test('MAX3 running command loses authority immediately on revocation', () => fixture(async context => {
+  const { db, env } = context;
+  const { tick, command, deviceRequest } = await startCoder(context);
+  const claim = await maybeHandleComputerApi(deviceRequest('commands'), env);
+  assert.equal((await claim.json()).command?.id, command.id);
+  await db.prepare("UPDATE max3_authorizations SET status='REVOKED'").run();
+  const control = await maybeHandleComputerApi(deviceRequest('control-state?command_id=' + command.id), env);
+  assert.equal((await control.json()).permitted, false);
+  await db.prepare("UPDATE computer_commands SET status='FAILED',error_code='STOPPED' WHERE id=?").bind(command.id).run();
+  await tick;
+}));
+
+test('MAX3 running command loses authority on owner stop', () => fixture(async context => {
+  const { db, env } = context;
+  const { tick, command, deviceRequest } = await startCoder(context);
+  assert.equal((await (await maybeHandleComputerApi(deviceRequest('commands'), env)).json()).command?.id, command.id);
+  await db.prepare("UPDATE dev_bridge_state SET status='PAUSED' WHERE bridge_id='mel-autonomy-control'").run();
+  const control = await maybeHandleComputerApi(deviceRequest('control-state?command_id=' + command.id), env);
+  assert.equal((await control.json()).permitted, false);
+  await db.prepare("UPDATE computer_commands SET status='FAILED',error_code='STOPPED' WHERE id=?").bind(command.id).run();
+  await tick;
+}));
+
+test('revocation before result processing prevents publishing the answer to MEL', () => fixture(async context => {
+  const { db, env, repository, job } = context;
+  const { tick, command, deviceRequest } = await startCoder(context);
+  assert.equal((await (await maybeHandleComputerApi(deviceRequest('commands'), env)).json()).command?.id, command.id);
+  const response = await maybeHandleComputerApi(deviceRequest('result', { command_id: command.id, ok: true, result: {
+    outputs: [{ action: 'sovereignty.ai.invoke', backend: 'ollama-localhost', model: 'qwen2.5-coder:7b',
+      model_digest: 'a'.repeat(64), text: 'proposition', network_scope: 'localhost-only', ollama_cloud_disabled: true }],
+  } }), env);
+  assert.equal(response.status, 200);
+  await db.prepare("UPDATE max3_authorizations SET status='REVOKED'").run();
+  assert.equal((await tick).status, 'MAX3_CODER_RESULT_AUTHORITY_REQUIRED');
+  assert.equal((await repository.get(job.id)).result_json.max3_coder_result, undefined);
 }));

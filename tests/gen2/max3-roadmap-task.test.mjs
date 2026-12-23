@@ -38,6 +38,11 @@ test('rejects a stale or altered assigned contract rather than widening its scop
   await assert.rejects(prepareRoadmapTask(repository, job.id), { code: 'MAX3_ROADMAP_CONTRACT_STALE' });
 }));
 
+test('rejects an altered mission goal even when the roadmap scope is unchanged', () => fixture(async ({ repository, job }) => {
+  await repository.update(job.id, { goal: 'Unrelated development request' });
+  await assert.rejects(prepareRoadmapTask(repository, job.id), { code: 'MAX3_ROADMAP_CONTRACT_STALE' });
+}));
+
 test('does not prepare an unrelated, closed, missing or non-roadmap job', () => fixture(async ({ repository, job }) => {
   await assert.rejects(prepareRoadmapTask(repository, 'missing'), { code: 'MAX3_JOB_NOT_FOUND' });
   await repository.update(job.id, { status: 'CANCELLED' });
