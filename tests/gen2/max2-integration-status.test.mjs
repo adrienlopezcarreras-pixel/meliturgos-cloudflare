@@ -25,3 +25,12 @@ test('missing individual integration evidence never reports ready',()=>{
   }
  }
 });
+
+test('unknown and nonterminal statuses cannot report integration ready',()=>{
+ const complete={candidateSha:'a'.repeat(40),contextBudget:{kind:'FITS'},decomposition:{kind:'PARTITIONED'},evidence:{completionAuthorized:false},recovery:{releaseAuthorized:false},github:{kind:'MATCHED'},consultation:{kind:'MAX2_EXTERNAL_CONSULTATION_AUTHORIZED'},windowsRuntime:true};
+ for(const field of ['contextBudget','decomposition','github','consultation']){
+  assert.equal(composeMax2ProductionIntegrationStatus({...complete,[field]:{kind:'UNKNOWN'}}).kind,'WAIT');
+ }
+ assert.equal(composeMax2ProductionIntegrationStatus({...complete,contextBudget:{kind:'DECOMPOSE'}}).kind,'WAIT');
+ assert.equal(composeMax2ProductionIntegrationStatus({...complete,consultation:{kind:'MAX2_CONSULTATION_PENDING'}}).kind,'WAIT');
+});

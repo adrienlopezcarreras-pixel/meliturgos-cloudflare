@@ -7,6 +7,17 @@ export function composeMax2ProductionIntegrationStatus({candidateSha,contextBudg
   for (const [name,value] of Object.entries({contextBudget,decomposition,github,consultation})) {
     if (typeof value?.kind!=='string'||!value.kind.trim()) blockers.push('MAX2_INTEGRATION_'+name.replace(/([a-z])([A-Z])/g,'$1_$2').toUpperCase()+'_EVIDENCE_MISSING');
   }
+  // A nonempty status alone is not a successful integration result.
+  const accepted={
+    contextBudget:['FITS'],
+    decomposition:['PARTITIONED','MAX2_DECOMPOSITION_GLOBAL_VERIFIED'],
+    github:['MATCHED'],
+    consultation:['MAX2_EXTERNAL_CONSULTATION_AUTHORIZED','MAX2_EXTERNAL_ADVICE_VERIFIED'],
+  };
+  for (const [name,value] of Object.entries({contextBudget,decomposition,github,consultation})) {
+    if (typeof value?.kind==='string'&&value.kind.trim()&&value.kind!=='WAIT'&&!accepted[name].includes(value.kind))
+      blockers.push('MAX2_INTEGRATION_'+name.replace(/([a-z])([A-Z])/g,'$1_$2').toUpperCase()+'_STATUS_UNVERIFIED');
+  }
   if (contextBudget?.kind==='WAIT') blockers.push(contextBudget.code||'MAX2_CONTEXT_BUDGET_UNVERIFIED');
   if (decomposition?.kind==='WAIT') blockers.push(decomposition.code||'MAX2_DECOMPOSITION_UNVERIFIED');
   if (evidence?.completionAuthorized!==false) blockers.push('MAX2_EVIDENCE_NOT_CORRELATED');
